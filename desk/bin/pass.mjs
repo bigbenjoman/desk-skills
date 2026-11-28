@@ -121,7 +121,7 @@ import { decideDeadlines } from './pass/deadlines.mjs';
 import { decideSpawn, whyOf } from './pass/spawn-loop.mjs';
 import { decideFixTries, decideOutage, decideResumeConflicts, tryLabel } from './pass/fix-tries.mjs';
 import { decideReopen, decideRenames, decideUndraft, decideRelease, undraftWrite } from './pass/undraft.mjs';
-import { decideBaseGate, decideBaseRed } from './pass/base-gate.mjs';
+import { decideBaseGate, decideBaseRed, redChecks } from './pass/base-gate.mjs';
 import { decideFollowSteps, followAwaits } from './pass/follow-steps.mjs';
 import { decideTrackerSteps } from './pass/tracker-steps.mjs';
 import { startFollow, readFollow, failedRun, followComment, FOLLOW_TIMEOUT_MS } from './follow-steps.mjs';
@@ -3809,9 +3809,8 @@ function readBasePr(qx, extra, { fresh = false } = {}) {
 function promotionRed(qx, v) {
   if (!v || v.state !== 'OPEN' || v.head == null) return null;
   if (v.isDraft && Object.values(qx.tickets ?? {}).some((t) => !childDone(t))) return null;
-  const gate = evaluateGate(v.checks, gateLists());
-  const state = new Set(stateFailing(gate.failing, parseStateChecks(E.configValues('state-checks')).checks).map((f) => f.name));
-  const failing = [...new Set(gate.failing.map((f) => f.name))].filter((n) => !state.has(n));
+  const aside = new Set(parseStateChecks(E.configValues('state-checks')).checks.map((x) => x.name));
+  const failing = redChecks(v.checks, { lists: gateLists(), aside });
   return failing.length ? failing : null;
 }
 

@@ -969,26 +969,31 @@ instruction_held(){ # instruction_held <n> <key> <gate json> -> 0 when the merge
 # merged as a child is, under the epic's key. Holds its children carried into the base leave it to a
 # person, as pass.mjs says. -> `<n>\t<epic key>\tepic` for one to try, or nothing.
 epic_pr(){
-  local line n key carried st
+  local line n key carried open st
   line=$(node --input-type=module - "$DESK_RUN_BIN/batch-state.mjs" "$GATE" "$DESK_QUEUE" <<'NODE'
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 const [bs, gate, qf] = process.argv.slice(2);
-const { epicBatch } = await import(pathToFileURL(bs).href);
+const { epicBatch, epicChildren, holdThrough } = await import(pathToFileURL(bs).href);
 const { promotionHolds } = await import(pathToFileURL(gate).href);
 let q = {};
 try { q = JSON.parse(readFileSync(qf, 'utf8')); } catch { process.exit(0); }
 const p = q.promotion || {};
 if (!epicBatch(q) || p.pr == null || p.merged_at) process.exit(0);
 const carried = promotionHolds(Object.values(q.tickets || {}), p.since ?? null).length > 0;
-console.log([p.pr, q.epic, carried ? 'held' : '-'].join('\t'));
+const open = epicChildren(q).filter((t) => !holdThrough(q.tickets, t.key)).map((t) => t.key);
+console.log([p.pr, q.epic, carried ? 'held' : '-', open.join(', ') || '-'].join('\t'));
 NODE
 ) || return 0
   [ -n "$line" ] || return 0
-  IFS="$TAB" read -r n key carried <<EOF_EPIC
+  IFS="$TAB" read -r n key carried open <<EOF_EPIC
 $line
 EOF_EPIC
   # It runs in a $( ): what it logs goes to stderr, so only the PR's line is read.
+  # A child still in the batch and not through (batch-state.mjs holdThrough: its current work merged,
+  # so not one requeued since its first merge) would land on §0 Default branch half done, so the PR
+  # waits for it.
+  if [ "$open" != - ]; then log "epic PR #$n HELD: child(ren) $open not yet closed out (merged into $BASE_BRANCH, or dropped from the batch)" >&2; return 0; fi
   if [ "$carried" = held ]; then log "epic PR #$n HELD: its children carried §4 Merge holds into $BASE_BRANCH, so a person merges it" >&2; return 0; fi
   st=$(gh pr view "$n" --repo "$REPO" --json state,isDraft 2>/dev/null | jq -r '"\(.state) \(.isDraft)"' 2>/dev/null)
   [ -n "$st" ] || { log "epic PR #$n could not be read — not merging it this loop" >&2; return 0; }
