@@ -154,6 +154,7 @@ const BENCH_RULES = Object.freeze({
   // profile's memory-gb and cpu-cores.
   'person-use': onOffRule('person-use',
     'on drops the local cap to person-use-floor while the person uses this computer, and sends cloud-able tickets only to the cloud; off when unset'),
+  'person-idle-min': { ok: (n) => n > 0, want: 'a number of minutes over 0', why: 'minutes since the last keyboard or mouse input that still read as the person using this computer; 5 when unset' },
   'person-baseline-gb': { ok: (n) => n >= 0, want: 'a number of GB', why: 'GB that processes other than desk workers hold with nobody using this computer' },
   'person-baseline-cpu': { ok: (n) => n >= 0, want: 'a number of CPU cores', why: 'CPU cores that processes other than desk workers keep busy with nobody using this computer' },
   'person-use-gb': { ok: (n) => n > 0, want: 'a number of GB over 0', why: 'GB over person-baseline-gb that reads as the person using this computer' },
