@@ -1,12 +1,13 @@
 // suite: fix tries (a red or conflicted ready PR goes back to a worker, twice)
 // layer: L1
 import { readFileSync } from 'node:fs';
-import { deniedRoute, triesMade, fixCall, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, reviewFix, reviewGaps, reviewTry, verdictTry, draftChecksFix, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, resumeConflict, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry } from '../desk/bin/fix-tries.mjs';
+import { deniedRoute, triesMade, fixCall, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, reviewFix, reviewGaps, reviewTry, verdictTry, draftChecksFix, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, resumeConflict, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry } from '../desk/bin/fix-tries.mjs';
 import { externalPassed } from '../desk/bin/gate.mjs';
 import { askCategoryIn } from '../desk/bin/decisions.mjs';
 import { undraftCall, undraftComment, movedByBase, buildCall } from '../desk/bin/undraft.mjs';
 import { readVerdict, readThreads, localReviewSet, externalReview } from '../desk/bin/review-threads.mjs';
 import { verdictHandle } from '../desk/bin/pass/shared.mjs';
+import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
 import { pullbotRound, PULLBOT_SHA, PULLBOT_CLEAN_COUNTS } from './fixtures/pullbot-review.mjs';
 import { errorLinesIn, readError, pathsIn } from '../desk/bin/evidence.mjs';
 let fails = 0;
@@ -1005,6 +1006,25 @@ t('#989 beside a thread, each is named for what it is', verdictTry(tk(), extRed,
 t('#989 a feedback try that pushed nothing has spent its try at that head: the person\'s, not requeued at the same number',
   verdictTry(tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'feedback', what: ex989.fix.what, at: 'T0' }] }), extRed, body989)?.call, 'stuck');
 t('#989 the brief says a carried finding keeps the outside reviewer\'s check red', fixBrief(tk({ fix: ex989.fix })).includes('carrying a finding, or leaving one for later, does not clear it: fix each finding quoted below, whatever its severity, or park (AUTOPILOT_PARK)'), true);
+// issue-1730: a PullBot body (pullbot:verdict marker) gives a fix try only its open checklist items,
+// not the findings it quotes as refuted nor a checked item, and the try names exactly those.
+{
+  const body1730 = [pullbotRound(HEAD, 'p0=0 p1=0 p2=1 deferred=0 gaps=0'), '',
+    '- [ ] **P2** `a11y/email-fixtures.tsx:335` the fixture skips the dark-mode variant (see `emails.a11y.ts:12`)',
+    '- [x] **P2** `src/done.ts:4` fixed last round', '',
+    '> **P2 · Codex:** `emails.a11y.ts:33` gating on SCAN_PAGES skips pages', '> **Refuted by Claude:** the ticket asks for that gate',
+    '> **P2 · Codex:** `ci.yml:1362` the job runs twice', '> **Refuted by Claude:** it runs once per shard',
+    '> **P1 · Codex:** `emails.a11y.ts:50` the timeout is too short', '> **Refuted by Claude:** it matches the budget'].join('\n');
+  const c = verdictTry(tk(), extRed, extCtx(extPl([bot(HEAD, body1730)])));
+  const v = readVerdictOf(body1730);
+  t('issue-1730 AC3 the fix try names exactly the 1 open finding', JSON.stringify(c?.fix.threads.map((x) => x.text)), JSON.stringify(["agent-pullbot's review body: P2: **P2** `a11y/email-fixtures.tsx:335` the fixture skips the dark-mode variant (see `emails.a11y.ts:12`)"]));
+  t('issue-1730 AC2 the requeue line names only it, as many as the verdict counts', `${c?.call} | ${c?.fix.what} | ${v.p0 + v.p1 + v.p2}`, "requeue | review feedback: agent-pullbot's review body (findings at a11y/email-fixtures.tsx:335) | 1");
+  const brief = fixBrief(tk({ fix: c.fix }));
+  t('issue-1730 AC2 the brief names none of the refuted or checked findings', ['emails.a11y.ts:33', 'ci.yml:1362', 'emails.a11y.ts:50', 'src/done.ts:4', 'Refuted by'].filter((x) => brief.includes(x)).join(), '');
+  t('issue-1730 AC1 pullbotFindings reads only the open item, of the severities asked', JSON.stringify([pullbotFindings(body1730, ['P0', 'P1', 'P2'])?.length, pullbotFindings(body1730, ['P1']), pullbotFindings('- [ ] **P2** `a.ts:1` x', ['P2'])]), '[1,null,null]');
+  const rf = reviewFix(tk(), { pr: 697, head: HEAD, verdict: { p0: 0, p1: 0, p2: 1, deferred: 0, gaps: 0 }, body: body1730 });
+  t('issue-1730 AC1 a draft review fix from a PullBot body quotes only its open item', JSON.stringify(rf?.fix.findings.map((x) => x.text)), JSON.stringify(['**P2** `a11y/email-fixtures.tsx:335` the fixture skips the dark-mode variant (see `emails.a11y.ts:12`)']));
+}
 // #1249: a clean outside review that lists findings it refuted is no feedback, so no fix try goes.
 const LOCAL_MARKER_1249 = '<!-- desk-review:local -->';
 const refutedBody = ['**Verdict: Approvable** · p0=0 p1=0 p2=0', '', '### Cross-vendor findings refuted (2)',

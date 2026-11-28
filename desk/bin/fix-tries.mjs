@@ -812,6 +812,30 @@ export function reviewFindings(body, sevs = ['P0', 'P1']) {
   return found;
 }
 
+// The open findings of these severities a PullBot review body lists, as { sev, text }: its unchecked
+// checklist items (`- [ ] **P2** …`), each with the lines indented under it. A checked item, and a
+// quoted finding followed by its `Refuted by …` line, is no open finding. null for a body with no
+// `pullbot:verdict` marker, or one listing no such item (its format is PullBot's), which reviewFindings
+// reads as any other body.
+export function pullbotFindings(body, sevs = ['P0', 'P1']) {
+  const text = String(body ?? '');
+  if (markerOf(text.trim())?.kind !== 'pullbot') return null;
+  const found = [];
+  let open = null;
+  for (const line of text.split(/\r?\n/)) {
+    const item = /^(\s*)[-*]\s+\[ \]\s+[*_]*(P[0-3])\b/.exec(line);
+    const indent = /^\s*/.exec(line)[0].length;
+    if (item) {
+      open = sevs.includes(item[2]) ? indent : null;
+      if (open != null) found.push({ sev: item[2], text: line.trim().replace(/^[-*]\s+\[ \]\s+/, '') });
+    } else if (open != null && line.trim() && indent > open) found[found.length - 1].text += ` ${line.trim()}`;
+    else if (line.trim()) open = null;
+  }
+  return found.length ? found : null;
+}
+// A review body's findings: a PullBot body's open checklist items, else what reviewFindings reads.
+const openFindings = (body, sevs) => pullbotFindings(body, sevs) ?? reviewFindings(body, sevs);
+
 // The P0 and P1 findings among a review's inline comments ({ path, line, body }), as { sev, text, at }
 // with the text opening `at`, its `path:line`, as a body finding does. A comment's severity opens its
 // body (`**P1** …`); one with none, or a P2, is not a finding here.
@@ -968,7 +992,7 @@ export function reviewFix(t, review, opts = {}) {
   if (room <= 0 || fixedAt(done, review.head) || pulled) {
     // The review at this head is the last try's own, so its findings and gaps say what is still open.
     // Only the body's: its inline comments are not read once no try is left.
-    const left = [...(counts ? reviewFindings(review.body, sevs).map((x) => `${x.sev}: ${x.text}`) : []), ...allGaps.filter((g) => !persons(g)), ...tagged];
+    const left = [...(counts ? openFindings(review.body, sevs).map((x) => `${x.sev}: ${x.text}`) : []), ...allGaps.filter((g) => !persons(g)), ...tagged];
     // A review try withdrawn at this head (queue.mjs withdraw) was settled outside a worker, so no try
     // is drafted at it again: a push, a clean review of it, or the person's fix (desk-needs-you) moves it.
     const lead = pulled ? `review not clean at this head, whose review fix try was withdrawn (${pulled.withdrawn_why ?? 'settled outside a worker'}), so no try is drafted at it again: push to the branch, post a clean review of the head once it is settled, or send it back with desk-needs-you fix: ${what}`
@@ -976,7 +1000,7 @@ export function reviewFix(t, review, opts = {}) {
         ? after.replace(/: /, ', the most review fix tries a PR may make: ') : after;
     return { call: 'stuck', why: `${lead}${left.length ? ` — ${left.join('; ')}` : ''}` };
   }
-  const listed = counts ? reviewFindings(review.body, sevs) : [];
+  const listed = counts ? openFindings(review.body, sevs) : [];
   // A P2 is never posted inline.
   const comments = !counts || p2s ? null : typeof review.comments === 'function' ? review.comments() : review.comments;
   const inline = inlineFindings(comments).filter((x) => !listed.some((b) => owns(b.text, x.at)));
@@ -1152,7 +1176,9 @@ export function feedbackFix(t, { pr, head, decision, threads, external = null })
   // findings, with the file:line each names, so no one looks for a thread the PR does not have.
   const threadsN = left.filter((x) => x.id).length;
   const bodies = left.filter((x) => !x.id);
-  const at = [...new Set(bodies.flatMap((x) => String(x.text).match(new RegExp(AT.source, 'g')) ?? []))];
+  // A finding item names its own file:line first (any later one is evidence it cites); the body's own
+  // text, every one it names.
+  const at = [...new Set(bodies.flatMap((x) => (String(x.text).match(new RegExp(AT.source, 'g')) ?? []).slice(0, x.whole ? undefined : 1)))];
   const body = bodies.length ? `${external?.login ? `${external.login}'s` : 'the'} review body${at.length ? ` (findings at ${at.slice(0, 3).join(', ')}${at.length > 3 ? ` and ${at.length - 3} more` : ''})` : ''}` : '';
   const what = [threadsN ? threadCount(threadsN) : '', body, changes ? 'changes requested' : ''].filter(Boolean).join(', ');
   const done = t.fix_tries ?? [];
@@ -1292,12 +1318,16 @@ export function bodyFeedback(body, clean = null) {
 // weigh each against the body.
 const BODY_SEVS = ['P0', 'P1', 'P2'];
 const BODY_TEXT_MAX = 20000;
+// A PullBot body (pullbotFindings) goes as its open checklist items alone, without its text in full,
+// which also quotes the findings it refuted.
 function bodyItems(text, login) {
-  const found = reviewFindings(text, BODY_SEVS);
+  const pullbot = pullbotFindings(text, BODY_SEVS);
+  const found = pullbot ?? reviewFindings(text, BODY_SEVS);
   const item = (said, o = {}) => ({ id: null, body: true, ...o, text: `${login}'s review body: ${said}` });
   const flat = text.replace(/\s+/g, ' ').trim();
   const whole = item(flat.length > BODY_TEXT_MAX ? `${flat.slice(0, BODY_TEXT_MAX)} …` : flat, { whole: true });
-  return [...found.map((x) => { const line = x.text.replace(/^[-*]\s+/, ''); return item(line.startsWith(x.sev) ? line : `${x.sev}: ${line}`); }), whole];
+  const items = found.map((x) => { const line = x.text.replace(/^[-*]\s+/, ''); return item(line.startsWith(x.sev) ? line : `${x.sev}: ${line}`); });
+  return pullbot ? items : [...items, whole];
 }
 
 // A ready PR red on a §4 State check of kind external, which reads an outside reviewer's review: that
