@@ -91,7 +91,7 @@ import { runTrips, recordWait } from './levers-trips.mjs';
 import { queueWriter, layOrder, LOCK_WAIT_MS } from './queue-writer.mjs';
 import { resortQueue, resortLine, plannedFiles, placedMoves, projectedFinish, placedMoveText, placedMoveRecord, placedLanded, movesPlaced, moveThresholdMin, FALLBACK_SLOT_HOURS,
   priorityMode, priorityRank, priorityHold, priorityHoldLine, inheritedRank, deferringOrder, unstarted, reach } from './spawn-order.mjs';
-import { runAudits, endedFromExit, auditsRunning, auditWanted } from './levers-audit.mjs';
+import { runAudits, endedFromExit, auditsRunning, auditsIn, auditWanted } from './levers-audit.mjs';
 import { LANDED_FORMAT, landedOf, mergeMethodOf } from './merge-landed.mjs';
 import { MISSED_PREFIX, LEDGER_BY_ENV, ledgerOn, queueDifference, ledgerTarget, recordMode, restoreQueue, REBUILT_MARK } from './queue-ledger.mjs';
 import { fold as ledgerFold, append as ledgerAppend, verdictHeld } from './ticket-ledger.mjs';
@@ -3662,12 +3662,13 @@ let gateConflict = null;
 // machine budget and the repo's shared §3b cap bind it as they bind every worker, counted as wanting
 // its one slot even where no ticket wants one.
 // While the person uses this computer, the local cap is person-use-floor for each batch, counted against
-// this batch's own local workers only (its running local tickets and base conflict fix, and this repo's
-// blind audits), so one repo's or batch's workers never stall another's: a running worker over it is
-// left running, and no new one starts, a ticket's (localSlots), a base worker's (baseFixRoom, the epic
-// review's start) or a blind audit's alike. Each start this pass adds to `attempts`, which each of those
-// compares with it.
-const PERSON_USED = running.length + SLOTS_SNAP.ownBaseFix + SLOTS_SNAP.auditWorkers;
+// this batch's own local workers only (its running local tickets and base conflict fix, and the blind
+// audits its own passes spawned, which run in its state folder), so one repo's or batch's workers never
+// stall another's: a running worker over it is left running, and no new one starts, a ticket's
+// (localSlots), a base worker's (baseFixRoom, the epic review's start) or a blind audit's alike. Each
+// start this pass adds to `attempts`, which each of those compares with it.
+const ownAudits = (() => { try { return (auditsIn(REPO_SLUG, STATE) ?? []).filter((i) => i.state === 'running').length; } catch { return 0; } })();
+const PERSON_USED = running.length + SLOTS_SNAP.ownBaseFix + ownAudits;
 const PERSON_ROOM = PERSON.on ? Math.max(0, PERSON.rows.floor - PERSON_USED) : Infinity;
 if (PERSON.on) report.waits.push(`${personModeLine(PERSON.rows.floor)} — ${PERSON.next.why}; this batch's ${PERSON_USED} local worker(s) hold it`);
 const baseFixRoom = baseWorkerMay && MACHINE.room > 0 && BASE_REPO.room > 0 && !repoUnlocked && PERSON_ROOM > 0;

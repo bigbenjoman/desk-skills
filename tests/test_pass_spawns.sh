@@ -754,8 +754,12 @@ printf '  100     1 4194304 10.0 /Applications/IDE.app/ide\n  200     1 8388608 
 # No input idle time reads here, so memory and CPU decide (the fallback) until a check sets one.
 echo none > "$T/idle-pu.txt"
 pu_pass(){ out=$(AUTOPILOT_PERSON_USE=on AUTOPILOT_PERSON_USE_PS="$T/ps-pu.out" AUTOPILOT_PERSON_IDLE="$T/idle-pu.txt" DESK_MACHINE="$T/machine-pu.md" node "$B/pass.mjs" 2>&1); }
+# pu_audit <state folder>: the repo has one blind audit running, spawned into that batch's state folder.
+PU_AQ="$HOME/.desk-autopilot/acme__widgets/audit-queue.json"
+pu_audit(){ printf '{"v":1,"trials":{},"items":{"PA-1":{"ticket":"PA-1","key":"audit.PA-1","state":"running","session":"s-pa1","state_dir":"%s","started_at":"%s","merged_at":"%s"}}}\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$PU_AQ"; }
+mkdir -p "$(dirname "$PU_AQ")"; pu_audit "$X1S"
 pu_pass
-# The floor is each batch's own: batch X-1's running worker (X-9) does not hold it.
+# The floor is each batch's own: batch X-1's running worker (X-9) and the audit X-1 started do not hold it.
 check "DS-1060 setup: the sibling batch X-1 has a local worker running" '[ "$(x1field X-9 state)" = "\"running\"" ]'
 check "issue-1587 AC3 DS-1060 AC1 with the person using the computer, two local workers start of three ready: the floor of 2, which the sibling batch's running one does not hold" \
   '[ $(( $(spawns_of PU-1) + $(spawns_of PU-2) + $(spawns_of PU-3) )) = 2 ]'
@@ -763,9 +767,11 @@ check "issue-1587 AC3 AC4 the pass says the mode and why (the IDE counts, the de
   'echo "$out" | grep -qF "you'"'"'re using this computer: local cap 2, cloud first — no input idle time on this computer, so memory and CPU decide: other processes hold 4 GB, 3 over the 1 GB baseline" && [ "$(bfield person_use.on)" = true ]'
 check "DS-1060 AC3 the line names only this batch's workers as holding the floor, not the sibling batch's" \
   'echo "$out" | grep -qF "this batch'"'"'s 0 local worker(s) hold it"'
+pu_audit "$DESK_AUTOPILOT_STATE"
 pu_pass
-check "DS-1060 AC2 with this batch's own two running at the floor of 2, the next pass starts no other local worker, and says they hold it" \
-  '[ $(( $(spawns_of PU-1) + $(spawns_of PU-2) + $(spawns_of PU-3) )) = 2 ] && echo "$out" | grep -qF "this batch'"'"'s 2 local worker(s) hold it"'
+check "DS-1060 AC2 with this batch's own two running at the floor of 2, the next pass starts no other local worker, and says they and the audit it started hold it" \
+  '[ $(( $(spawns_of PU-1) + $(spawns_of PU-2) + $(spawns_of PU-3) )) = 2 ] && echo "$out" | grep -qF "this batch'"'"'s 3 local worker(s) hold it"'
+printf '{"v":1,"trials":{},"items":{}}\n' > "$PU_AQ"
 check "issue-1587 AC4 the started ticket records its place at start, and why" \
   '[ "$(jq -r "[.tickets[] | select(.start_place.where == \"local\") | .start_place.why] | unique | join(\",\")" "$DESK_QUEUE")" = "it must run on this computer" ]'
 printf '  100     1 102400 1.0 /Applications/IDE.app/ide\n' > "$T/ps-pu.out"
