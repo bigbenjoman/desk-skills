@@ -277,10 +277,11 @@ export function interactive({
   // `layout`: where the last draw put the breadcrumb, the tabs and the rows, for a click to find them.
   // `ask`: a change waiting on y or n, shown in place of the keys; nothing else acts until it is answered.
   // `unfold`: what a, y and f show in full on a ticket's page; folded again whenever the place changes.
+  // `details`: Home's notes show their raw detail under them (d).
   // `screen`, `crumbs`: what the last build made, which a frame writes without reading anything.
   // `reading`, `held`: an input read is being handled, and the frame it will write when it ends.
   let view = null, tab = 'queue', sel = 0, selId = null, scroll = null, msg = '', cmd = null, ask = null, screen = null, crumbs = [], done = false, timer = null, probeTimer = null, checkin = false, zoom = 'auto', layout = null;
-  let unfold = new Set(), reading = false, held = null;
+  let unfold = new Set(), reading = false, held = null, details = false;
   // Usage's account check: `checked` the last one's logins by checkKey, at `checkedAt`; `checking` while
   // one runs. `saving` while a rule change or removal runs, `saveGen` counting the saves begun, and
   // `recheck` once a check that overlapped a save was dropped; `undo`, what u puts back.
@@ -373,8 +374,8 @@ export function interactive({
     }
     if (view.kind === 'overview') {
       // Home's parked note goes in its notes, not on the tab line, where a 100-column terminal cuts it.
-      return { badge: '', ...overviewParts(repos, { all: view.all, now, avail, interactive: true, checkin, width: w, badge: badge(repos), pinUsage: true, hidden: readHidden(now) }), ...claude(shownRepos(repos, view.all)),
-        keys: `↑↓ select · enter open · ${VIEW_KEYS} · a ${view.all ? 'hide repos with no batch' : 'all repos'} · c parked dates · s supervisor · v levers · h hide warnings · H show hidden warnings · ${cmdKeys}` };
+      return { badge: '', ...overviewParts(repos, { all: view.all, now, avail, interactive: true, checkin, width: w, badge: badge(repos), pinUsage: true, hidden: readHidden(now), details }), ...claude(shownRepos(repos, view.all)),
+        keys: `↑↓ select · enter open · ${VIEW_KEYS} · a ${view.all ? 'hide repos with no batch' : 'all repos'} · c parked dates · s supervisor · v levers · h hide warnings for a day · H show all warnings · d details · ${cmdKeys}` };
     }
     if (view.kind === 'repo') {
       const rp = repoPlace(repos, view.slug);
@@ -981,6 +982,11 @@ export function interactive({
         try { writeHidden(str === 'H' ? new Map() : new Map([...hidden, ...fresh.map((k) => [k, at])])); msg = ''; }
         catch (e) { msg = `Could not save the hidden warnings: ${describeCrash(e)}`; }
       }
+    }
+    else if (str === 'd' && view.kind === 'overview' && tab === 'queue') {
+      // d shows each note's raw detail under it, and d again hides it.
+      if (!details && !screen?.detailed) msg = 'No note on Home has details to show.';
+      else { details = !details; msg = ''; }
     }
     else if (str === 'z' && hasTabs() && tab === 'timeline') { zoom = ZOOMS[(ZOOMS.indexOf(zoom) + 1) % ZOOMS.length]; msg = ''; }
     else if (str === 'c' && view.kind !== 'log') {

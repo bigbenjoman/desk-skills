@@ -17,7 +17,8 @@
 //   alive      the gate recorded as running still has its process
 //   baseFix    a base conflict fix worker holds the base worktree, running or about to start
 //   conflict   what became of a conflict the gate met ({ line, worker, said }), or null
-//   settled    every ticket has settled (batch-state.mjs batchSettled)
+//   slotWait   why this pass's base sync waits for the preview-build slot, or null
+//   settled   every ticket has settled (batch-state.mjs batchSettled)
 //   driverLive a merge driver is running
 //   slice      config §3b's promotion slice size
 //   base, source, repo   the batch base, the branch it promotes to, and the GitHub repo
@@ -130,6 +131,12 @@ function* gate(s) {
   // same way, so it waits for the approval rather than failing into the waiting list each pass.
   if (qx.base_push_ask && qx.approved?.base_push !== true) {
     yield out(`BASE GATE: waits on the base sync, asked once for the batch in /desk-needs-you (its base-push item)`);
+    return true;
+  }
+  // This pass's base sync waits for the preview-build slot, which the gate's own sync, and its push,
+  // would wait for too: a later pass starts it.
+  if (s.slotWait && (!g || (moved && (g.state === 'failed' || due)))) {
+    yield out(`BASE GATE: waits on the base sync, which waits for the preview-build slot (${s.slotWait}); a later pass starts it`);
     return true;
   }
   if (!g || (moved && (g.state === 'failed' || due))) {

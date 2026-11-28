@@ -454,7 +454,10 @@ forever) and **no preview build starts without its team's preview-build lease** 
   preview), and before updating a BEHIND PR's branch, labelled `<repo>#<n>`; while every unit is held
   it reruns or updates nothing and logs that the PR waits on the preview build, then tries again next
   loop. The pass does the same before each push it makes to a worker's branch, and leaves the push for
-  a later pass while every unit is held. A unit has no owner: the build outlives what
+  a later pass while every unit is held. So does a batch base sync's push of the base, the merge
+  push and the push recreating a base missing on origin, labelled `<repo>#<n>` for the base's open promotion PR or `<repo>@<base>`
+  without one: the pass's sync
+  leaves it for a later pass, and the base gate's sync waits for the unit. A unit has no owner: the build outlives what
   started it, so the unit lives until it is released or its 1200 seconds pass (`desk-env lease list`).
   Serialise any retrigger you start by hand the same way. Where this applies, it, not review or CI,
   caps how fast a batch can merge, and it is what a red preview-deploy check almost always means.
