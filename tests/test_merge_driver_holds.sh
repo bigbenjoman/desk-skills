@@ -64,6 +64,19 @@ out=$(DESK_CONFIG="$T/config-holds2.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GRE
 out=$(DESK_CONFIG="$T/config-holds2.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-53 2>&1)
 check "DS-657 a PR under two holds with no routine: the record quotes the first and counts the other" '[ "$(qf T-53 .merge_blocked)" = "merge hold: deploys the infrastructure on merge — infra/**, 1 file(s), e.g. infra/main.tf (and 1 more merge hold(s))" ]'
 
+# DS-1097 AC3: a file list neither gh (after its retries) nor git can give leaves the PR unmerged and
+# unevaluated, with no hold and nothing for the person, and its armed auto-merge disarmed.
+SHA54=e444444444444444444444444444444444444444
+jq --arg s "$SHA54" '. + { "154": { "head": "fix/T-54", "base": "main", "sha": $s, "state": "open", "draft": false, "autoMerge": true, "files": "unreadable", "checks": [["test", "SUCCESS"]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+q init merge-holds-unread
+q add T-54 Bug A; q set T-54 branch=fix/T-54 state=done result.pr=154
+: > "$T/merges.log"; : > "$T/gh.log"
+hloop T-54
+check "DS-1097 AC3: gh and git both failing, the PR is not merged and is logged as not evaluated, with no HELD line" \
+  '[ ! -s "$T/merges.log" ] && echo "$out" | grep -q "#154 could not be evaluated: PR #154'\''s files could not be read from gh or git" && ! echo "$out" | grep -q "#154 HELD"'
+check "DS-1097 AC3: and no person item is raised" '[ "$(qf T-54 .merge_blocked)" = null ]'
+check "DS-1097 AC3: its armed auto-merge is disarmed, as a hold would have it" 'grep -q "^pr merge 154 --repo acme/widgets --disable-auto" "$T/gh.log"'
+
 # ---- a code-owner hold whose every owner is the merging account holds nothing --------------------
 sed -e 's/| Merge holds | `none` |/| Merge holds | `frontend\/**: CODEOWNERS path, needs your code-owner approval` |/' "$T/config.md" > "$T/config-co.md"
 mkdir -p "$T/contents/.github"; printf '* @Tester\nfrontend/b/ @tester @alice\n' > "$T/contents/.github/CODEOWNERS"
