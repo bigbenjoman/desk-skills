@@ -219,6 +219,23 @@ describe('only the screens that exist', () => {
     expect(document.querySelector('[data-page-title]').textContent).toBe('Inbox');
   });
 
+  it('AC16 with Repos shipped, ⌘2 opens it from any screen, and the sidebar lists Repos ⌘2 with each repo under it', async () => {
+    await open({ routes: { ...SOME, repos: ({ path }) => <p>Repos page {path}</p> } });
+    cmd('1');
+    cmd('2');
+    expect(screen.getByText('Repos page /repos')).toBeTruthy();
+    expect(document.querySelector('[data-page-title]').textContent).toBe('Repos');
+    const label = within(nav()).getByRole('button', { name: 'Repos⌘2' });
+    expect(label.title).toBe('Repos ⌘2');
+    expect(label.getAttribute('aria-current')).toBe('page');
+    expect(within(nav()).getByRole('list', { name: 'Repos⌘2' }).querySelectorAll('li').length).toBe(5);
+    fireEvent.click(within(document.querySelector('[data-repos]')).getByRole('button', { name: /^studia-web/ }));
+    expect(screen.getByText('Repos page /repos/owner__studia-web')).toBeTruthy();
+    expect(document.querySelector('[data-page-title]').textContent).toBe('studia-web · Queue');
+    fireEvent.click(label);
+    expect(screen.getByText('Repos page /repos')).toBeTruthy();
+  });
+
   it('AC13 with no screen shipped, nothing opens one: no item, no pill link, the repos only listed', async () => {
     await open({ routes: {} });
     expect(within(nav()).queryAllByRole('button')).toEqual([]);

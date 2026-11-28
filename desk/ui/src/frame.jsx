@@ -231,7 +231,12 @@ function Sidebar({ snapshot, path, routes, go, nav: { screens, settings, badge }
   return (
     <nav aria-label="Desk" className="flex w-58 shrink-0 flex-col gap-px overflow-y-auto border-r border-border bg-sidebar px-2 pt-2.5 pb-2 text-sm">
       <ul className="flex flex-col gap-px">{shipped.filter((s) => s.id === 'inbox').map(item)}</ul>
-      <div className="px-2 pt-3 pb-1 text-xs font-medium text-muted-fg" id="repos-label">Repos</div>
+      {routes.repos ? (
+        <button type="button" id="repos-label" onClick={() => go('/repos')} title="Repos ⌘2" aria-current={path === '/repos' ? 'page' : undefined}
+          className={`${ITEM} mt-2 h-7 px-2 text-xs font-medium text-muted-fg hover:bg-sidebar-accent hover:text-foreground ${path === '/repos' ? `${ON} text-foreground` : ''}`}>
+          Repos<span className="ml-auto font-normal">⌘2</span>
+        </button>
+      ) : <div className="px-2 pt-3 pb-1 text-xs font-medium text-muted-fg" id="repos-label">Repos</div>}
       <ul aria-labelledby="repos-label" className="flex flex-col gap-px" data-repos="">
         {repos.length + idle.length === 0 && <li className="h-7 pl-4 text-[13px] leading-7 text-muted-fg">No repos set up yet</li>}
         {repos.flatMap((r) => [

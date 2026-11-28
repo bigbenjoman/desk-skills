@@ -12,16 +12,16 @@ export const NO_PR = 'No PR yet. The worker opens one at stage 7/9 (PR).';
 const FILES_SHOWN = 20;
 const REASON_LINES = 5;
 
-// Each state's glyph, word and colour (§1.3).
-const STATE = {
+// Each state's glyph, word and colour (§1.3). The Queue draws its rows' states from these too.
+export const STATE = {
   running: ['●', 'running', 'run'], finishing: ['●', 'running', 'run'], ready: ['○', 'ready', 'ready'], queued: ['○', 'ready', 'ready'],
   merging: ['▸', 'merging', 'merge'], checks: ['▸', 'on checks', 'merge'], waiting: ['·', 'waiting', 'wait'], needs: ['◆', 'needs you', 'needs'], stuck: ['◆', 'needs you', 'needs'],
   failed: ['✕', 'failed', 'fail'], done: ['✓', 'done', 'done'],
 };
-const stateOf = (t) => STATE[t.state] ?? STATE[t.group] ?? ['·', t.state ?? 'unknown', 'wait'];
+export const stateOf = (t) => STATE[t.state] ?? STATE[t.group] ?? ['·', t.state ?? 'unknown', 'wait'];
 const RULE = { run: 'border-l-run bg-run-bg', ready: 'border-l-ready bg-ready-bg', merge: 'border-l-merge bg-merge-bg', wait: 'border-l-border bg-subtle',
   needs: 'border-l-needs bg-needs-bg', fail: 'border-l-fail bg-fail-bg', done: 'border-l-done bg-done-bg' };
-const TEXT = { run: 'text-run', ready: 'text-ready', merge: 'text-merge', wait: 'text-wait', needs: 'text-needs', fail: 'text-fail', done: 'text-done' };
+export const TEXT = { run: 'text-run', ready: 'text-ready', merge: 'text-merge', wait: 'text-wait', needs: 'text-needs', fail: 'text-fail', done: 'text-done' };
 
 const capital = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 const sentence = (s) => (/[.!?]$/.test(s) ? s : `${s}.`);
