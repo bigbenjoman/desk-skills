@@ -8,6 +8,7 @@ import { attachArchive, mergedPrs } from './queue-store.mjs';
 import { PARK_KINDS, blockersOf } from './queue-states.mjs';
 import { postMergeUnmade } from './harvest.mjs';
 import { isRealDay, localDay } from './machine.mjs';
+import { ticketIssue } from './closing-keywords.mjs';
 
 // pass.mjs, plan-batch.mjs, queue.mjs and answer.mjs exit only with these, so the orchestrator branches
 // on a number rather than on wording: go on; nothing to do yet, keep looping; show the person (an
@@ -23,8 +24,8 @@ export const describeCrash = (e) => (e instanceof Refusal ? e.message : e?.stack
 // other id bounded so the slug after it (`fix/BUG-119-login`) matches and a longer id (`BUG-119-5`,
 // `BUG-1190`) does not. merge-driver.sh and intake.mjs landedOn both match PRs with it.
 export function keyPattern(k) {
-  const n = /^issue-([0-9]+)$/.exec(k)?.[1];
-  if (n) return `(^|[^A-Za-z0-9-])issue-${n}([^0-9]|$)|#${n}([^0-9]|$)`;
+  const n = ticketIssue(k);
+  if (n != null) return `(^|[^A-Za-z0-9-])issue-${n}([^0-9]|$)|#${n}([^0-9]|$)`;
   return `(^|[^A-Za-z0-9-])${k.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}($|[^A-Za-z0-9-]|-[^0-9])`;
 }
 
