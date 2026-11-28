@@ -9,10 +9,10 @@
 //   held(prefs, { kind, slug }, now) -> why it is not shown ('turned off', 'quiet hours', 'muted'), or null
 //   send({ title, body, key, route }, { show, ... }) -> { via: 'desk' | notify.mjs's via, error }
 // DESK_APP_PREFS and DESK_NOTIFIER_DIR stand in for the two locations in tests.
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { alive, tryLock, unlock } from './dir-lock.mjs';
+import { alive, tryLock, unlock, writeTextAtomic } from './dir-lock.mjs';
 import { platform } from './run-by.mjs';
 
 // The Tell me when list: production is always on; the rest can be turned off.
@@ -124,6 +124,10 @@ export function flushUnread({ show, dir = notifierDir(), now = Date.now(), isAli
   const lock = join(dir, 'outbox-taken.lock');
   if (tryLock(lock) !== true) return null; // another repo's supervisor is taking it now
   try {
+    // Desk beats before it reads and reads only while this lock is free (desk/shell/app.mjs drain), so a
+    // Desk starting now is either seen here or waits for the lock: never both showing one line.
+    if (notifierFresh(dir, now, isAlive)) return null;
+    buf = readFileSync(join(dir, 'notify-outbox.jsonl'));
     const within = (n) => (n <= buf.length ? n : 0); // a shorter outbox was started again
     const from = Math.max(within(offset(join(dir, 'notifier.json'), 'read')), within(offset(join(dir, TAKEN_FILE), 'end')));
     const last = buf.lastIndexOf(0x0a);
@@ -133,9 +137,7 @@ export function flushUnread({ show, dir = notifierDir(), now = Date.now(), isAli
     });
     const n = entries.length ? show(entries[0].title, entries.map((e) => e.body).filter(Boolean).join(' · ')) : { via: null, error: null };
     if (n.via && n.error) return { count: entries.length, said: null, error: n.error };
-    const file = join(dir, TAKEN_FILE);
-    writeFileSync(`${file}.tmp`, `${JSON.stringify({ end: last + 1, at: new Date(now).toISOString() })}\n`);
-    renameSync(`${file}.tmp`, file);
+    writeTextAtomic(join(dir, TAKEN_FILE), `${JSON.stringify({ end: last + 1, at: new Date(now).toISOString() })}\n`);
     return entries.length ? { count: entries.length, said: n.via ? 'sent' : `none shown, no notifier here could show one (${n.error})`, error: null } : null;
   } finally { unlock(lock); }
 }

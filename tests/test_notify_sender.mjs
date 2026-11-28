@@ -6,7 +6,7 @@
 // Settings set to "Always the supervisor", has the supervisor show it. held() keeps production always on
 // and holds back a kind turned off, a muted repo and quiet hours; once Desk has gone, flushUnread shows
 // what it never read, once. Runs nothing; writes a temp folder only.
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -110,6 +110,13 @@ shown = [];
 t('a line past both Desk\'s read and the supervisor\'s end is shown once', [flush()?.count, shown.map((s) => s[1])], [1, ['DS-3: refused']]);
 writeFileSync(join(fdir, 'notify-outbox.jsonl'), `${readFileSync(join(fdir, 'notify-outbox.jsonl'), 'utf8')}${JSON.stringify({ ...NOTE, body: 'DS-4' })}\n`);
 t('a notifier that fails leaves it for the next tick', [flush({ show: () => ({ via: 'osascript', error: 'timed out' }) })?.error, flush()?.count], ['timed out', 1]);
+writeFileSync(join(fdir, 'notify-outbox.jsonl'), `${readFileSync(join(fdir, 'notify-outbox.jsonl'), 'utf8')}${JSON.stringify({ ...NOTE, body: 'DS-5' })}\n`);
+mkdirSync(join(fdir, 'outbox-taken.lock'));
+writeFileSync(join(fdir, 'outbox-taken.lock', 'pid'), `${process.pid}\n`);
+shown = [];
+t('another supervisor taking the outbox leaves it to that one', [flush(), shown.length], [null, 0]);
+rmSync(join(fdir, 'outbox-taken.lock'), { recursive: true });
+t('once it is free, the line is shown', flush()?.count, 1);
 t('routeOf opens the ticket a production key names', routeOf('studia__studia-web', { key: 'urgent:studia__studia-web:SV-4021' }), '/inbox/studia__studia-web/SV-4021');
 t('routeOf prefers a push\'s own ticket', routeOf('acme__widgets', { key: 'digest:x', ticket: 'DS-1' }), '/inbox/acme__widgets/DS-1');
 t('routeOf opens the Inbox for a push with no ticket', routeOf('acme__widgets', { key: 'digest:x' }), '/inbox');

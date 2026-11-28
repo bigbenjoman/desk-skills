@@ -396,15 +396,17 @@ function toPush(v) {
   return (Array.isArray(v.push) ? v.push : []).filter((p) => p?.key && p.text);
 }
 // Settings · Notifications' "Something new needs me" (off by default, and then not built at all): each park and wait the verdict
-// hands the person that no other push this pass already names, keyed by its question, so it is told
-// once while it stands and again only when it asks something new.
+// hands the person, keyed by its question, so it is told once while it stands and again only when it
+// asks something new. -> { pushes, covered }: one another push this pass already names (an urgent park,
+// an ask) is not pushed, and its key is `covered`, recorded as told with the rest so a later pass does
+// not push it either.
 function needsPushes(v, others) {
   const named = new Set(others.map((p) => p.ticket ?? /^urgent:[^:]+:(.+)$/.exec(p.key)?.[1]).filter(Boolean));
   const items = [
     ...(Array.isArray(v.parked) ? v.parked : []).filter((p) => p?.key).map((p) => ({ ticket: p.key, text: `${p.key}: ${p.question || 'parked'}` })),
     ...(Array.isArray(v.waiting) ? v.waiting : []).filter((w) => typeof w === 'string' && w).map((w) => ({ ticket: w.split(':')[0], text: w })),
-  ];
-  return items.filter((i) => !named.has(i.ticket)).map((i) => ({ key: `needs:${i.text.slice(0, 160)}`, text: i.text.slice(0, 300), ticket: i.ticket }));
+  ].map((i) => ({ key: `needs:${i.text.slice(0, 160)}`, text: i.text.slice(0, 300), ticket: i.ticket }));
+  return { pushes: items.filter((i) => !named.has(i.ticket)), covered: items.filter((i) => named.has(i.ticket)).map((i) => i.key) };
 }
 
 // One notification: -> { err, said }. `err` is why it failed, so the next tick tries again; `said` is
@@ -468,10 +470,12 @@ const firstTime = (what) => !ranOnce.has(what) && ranOnce.add(what);
 // Every batch's state folder this tick runs, and the push keys it has sent for any of them.
 let tickStates = [];
 const sentThisTick = new Set();
-// The push keys of those Settings · Notifications held back: told, so never sent later, but not shown,
-// so an ask among them is not recorded as presented (markPushed) and the digest still carries it.
-const heldThisTick = new Set();
-const shownOnly = (asks) => asks.filter((p) => !heldThisTick.has(p.key));
+// The push keys Settings · Notifications held back, kept in the batch's state as `held` (the last
+// HELD_KEEP): told, so never sent later, but not shown, so an ask among them is never recorded as
+// presented (markPushed), on this tick or a later one, and the digest still carries it.
+const HELD_KEEP = 500;
+const holdKeys = (s, keys) => { if (keys.length) s.held = [...new Set([...(s.held ?? []), ...keys])].slice(-HELD_KEEP); };
+const shownOnly = (s, asks) => asks.filter((p) => !(s.held ?? []).includes(p.key));
 // Whether another batch has sent `key`: the repo's own pushes reach every batch, and go out once. Any
 // key sent this tick counts. From another batch's stored list only a key that names what it is about
 // counts, since it never comes back: the check-in digest (its slot) and main's failed release (its
@@ -811,7 +815,7 @@ function pushFresh(state, s, pushes, named, again) {
   const fresh = pushes.filter((p) => !s.notified.includes(p.key) && !sentElsewhere(state, p.key));
   if (!fresh.length) return { sent: true, line: pushes.length ? `notification: not sent, the last one already named ${named(pushes)}` : null };
   const { shown, held, note, prefs, route } = sortPushes(fresh);
-  held.forEach((h) => heldThisTick.add(h.p.key));
+  holdKeys(s, held.map((h) => h.p.key));
   if (!shown.length) {
     fresh.forEach((p) => sentThisTick.add(p.key));
     return { sent: true, line: `notification: ${note}` };
@@ -888,7 +892,7 @@ function pushOnce(state, s, log, stamp, what, p) {
   const { shown, note, prefs, route } = sortPushes([p]);
   if (!shown.length) {
     log([`== ${stamp()} ${what}: notification ${note}`]);
-    s.notified.push(p.key); sentThisTick.add(p.key); heldThisTick.add(p.key); writeState(state, s);
+    s.notified.push(p.key); sentThisTick.add(p.key); holdKeys(s, [p.key]); writeState(state, s);
     return;
   }
   const { err, said } = notify(title(), p.text, { key: p.key, route, prefs });
@@ -962,11 +966,12 @@ function runPass(state, q, s, log, stamp, intake = []) {
   // ask handed on that its question-handling arm pushes goes out with it.
   const asks = duePushes(state, qAfter, { queue: qf, slug });
   const told = [...toPush(v), ...asks];
-  const pushes = [...told, ...(v.status === 'error' || readNotifyPrefs().off.includes('needs') ? [] : needsPushes(v, told))];
-  const items = pushes.map((p) => p.key);
+  const needs = v.status === 'error' || readNotifyPrefs().off.includes('needs') ? { pushes: [], covered: [] } : needsPushes(v, told);
+  const pushes = [...told, ...needs.pushes];
+  const items = [...pushes.map((p) => p.key), ...needs.covered];
   const { sent, line } = pushFresh(state, s, pushes, (ps) => ps.map((p) => p.key).join(', '), 'pass');
   if (line) out.push(line);
-  if (sent) out.push(...markPushed(state, shownOnly(asks), { queue: qf }));
+  if (sent) out.push(...markPushed(state, shownOnly(s, asks), { queue: qf }));
   // A failed notification records nothing new, so the next pass sends it again. A pass that refused
   // or failed checked nothing, so it keeps the keys already sent rather than dropping them.
   if (v.status === 'error') s.notified = sent ? [...new Set([...s.notified, ...items])] : s.notified;
@@ -1145,7 +1150,7 @@ function idleAskPushes(state, s, log, q) {
   try {
     const due = duePushes(state, q, { queue: E.queueFile(), slug: E.repoSlug() });
     for (const p of due) pushOnce(state, s, log, stamp, 'ask', p);
-    const lines = markPushed(state, shownOnly(due.filter((p) => s.notified.includes(p.key))), { queue: E.queueFile() });
+    const lines = markPushed(state, shownOnly(s, due.filter((p) => s.notified.includes(p.key))), { queue: E.queueFile() });
     if (lines.length) log([`== ${stamp()} ${lines.join('\n')}`]);
   } finally { dropLock(state); }
 }

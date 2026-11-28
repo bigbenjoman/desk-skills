@@ -4,7 +4,7 @@
 // desk/shell/app.mjs driven with a stubbed Electron (BrowserWindow, session, ipcMain, app) against the
 // real desk-ui server on a throwaway HOME and a test-only port. Nothing touches your real ~/.claude,
 // ~/.config/desk, state, or a server on 4823.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { request } from 'node:http';
@@ -426,9 +426,9 @@ t('DS-736 Desk writes its heartbeat at once, past what the outbox held before it
   [heartbeat(), ticks.map((x) => x.ms).sort((a, b) => a - b), nf.notes.length], [{ pid: 4242, at: new Date(NOW).toISOString(), read: readFileSync(OUTBOX).length }, [2000, 30000], 0]);
 const nWin = nShell.open();
 await settle();
-writeFileSync(OUTBOX, `${readFileSync(OUTBOX, 'utf8')}${line()}${line({ body: 'too old', at: new Date(NOW - 6 * 60 * 1000).toISOString() })}{"half":`);
+writeFileSync(OUTBOX, `${readFileSync(OUTBOX, 'utf8')}${line()}{"half":`);
 poll();
-t('DS-736 AC1: a line the supervisor added shows as one native notification; a stale one and a half-written line do not',
+t('DS-736 AC1: a line the supervisor added shows as one native notification; a half-written line does not yet',
   nf.notes, [{ title: 'desk: studia__studia-web', body: 'SV-4021: PRODUCTION BROKEN' }]);
 t('DS-736 the heartbeat records how far it has shown, the half line not yet', heartbeat().read, readFileSync(OUTBOX).length - '{"half":'.length);
 poll();
@@ -450,6 +450,13 @@ writeFileSync(OUTBOX, `${readFileSync(OUTBOX, 'utf8')}${line({ body: 'the superv
 writeFileSync(join(ND, 'outbox-taken.json'), JSON.stringify({ end: readFileSync(OUTBOX).length }));
 poll();
 t('DS-736 Desk starts past what the supervisor showed while its heartbeat was stale', nf.notes.length, 2);
+mkdirSync(join(ND, 'outbox-taken.lock'));
+writeFileSync(OUTBOX, `${readFileSync(OUTBOX, 'utf8')}${line({ body: 'old, and unread', at: new Date(NOW - 60 * 60 * 1000).toISOString() })}`);
+poll();
+t('DS-736 while the supervisor holds the outbox, Desk reads nothing', nf.notes.length, 2);
+rmSync(join(ND, 'outbox-taken.lock'), { recursive: true });
+poll();
+t('DS-736 once it lets go, an unread line shows however old it is', nf.notes.at(-1).body, 'old, and unread');
 nf.appEvents['will-quit']();
 t('DS-736 on quit the heartbeat says so, and the supervisor shows the next one', heartbeat().quit, true);
 

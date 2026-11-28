@@ -10,7 +10,7 @@
 // own preferences (prefs, setPref).
 import { request } from 'node:http';
 import { execFile } from 'node:child_process';
-import { mkdirSync, readFileSync, renameSync, statSync, watchFile, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, watchFile, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -161,7 +161,6 @@ export function writePrefs(file, change) {
 // in outbox-taken.json how far it took the outbox, which Desk starts from when it is back.
 export const BEAT_MS = 30 * 1000;
 export const OUTBOX_POLL_MS = 2000;
-export const OUTBOX_KEEP_MS = 5 * 60 * 1000;
 export const ROUTE = /^\/[A-Za-z0-9/_.%:-]{0,300}$/;
 // The whole lines of the outbox from byte `from` on -> { entries, end }; a shorter file starts again at 0.
 export function readOutbox(dir, from = 0) {
@@ -288,7 +287,9 @@ export function createShell(electron, {
     let read = null;
     try { const b = JSON.parse(readFileSync(join(notifierDir, 'notifier.json'), 'utf8')); if (Number.isSafeInteger(b?.read) && b.read >= 0) read = b.read; } catch { /* first run */ }
     read ??= outboxSize(notifierDir);
+    let beatAt = -Infinity;
     const beat = (quit = false) => {
+      beatAt = now();
       try {
         mkdirSync(notifierDir, { recursive: true });
         const file = join(notifierDir, 'notifier.json');
@@ -298,17 +299,22 @@ export function createShell(electron, {
     };
     // How far the supervisor showed what Desk had not, while its heartbeat was stale (desk/bin/notify-sender.mjs flushUnread).
     const taken = () => { try { const n = JSON.parse(readFileSync(join(notifierDir, 'outbox-taken.json'), 'utf8'))?.end; return Number.isSafeInteger(n) ? n : 0; } catch { return 0; } };
+    // A fresh heartbeat first, and nothing read while the supervisor holds outbox-taken.lock: so the
+    // supervisor either sees Desk is back or Desk waits for it, and one line is shown by one of them.
+    // Every unread line shows, however old: one the supervisor has not taken is one nobody showed.
     const drain = () => {
+      if (now() - beatAt >= BEAT_MS) beat();
+      if (existsSync(join(notifierDir, 'outbox-taken.lock'))) return;
       const t = taken();
       if (t > read && t <= outboxSize(notifierDir)) read = t;
       const { entries, end } = readOutbox(notifierDir, read);
       if (end === read) return;
       read = end;
-      for (const e of entries) if (now() - Date.parse(e.at) < OUTBOX_KEEP_MS) showNative(e);
+      for (const e of entries) showNative(e);
       beat();
     };
-    drain();
     beat();
+    drain();
     every(beat, BEAT_MS);
     every(drain, OUTBOX_POLL_MS);
     app?.on?.('will-quit', () => beat(true));
