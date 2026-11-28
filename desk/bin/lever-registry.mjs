@@ -245,6 +245,7 @@ export const REASON_CODES = Object.freeze({
   audit_missing: 'no blind audit has been recorded in this repo yet',
   audits_pending: 'blind audits are due and not yet recorded',
   value_missing: 'a lever with more than two arms is kept or set by hand with no value of its own recorded, so its tickets cannot be assigned arms',
+  pair_revert_no_figure: 'the pair trial was ended on a guardrail with no figure, so that end no longer counts',
 });
 
 // The wording for a reason code, or null for a code not in the list.
@@ -336,6 +337,8 @@ export const armOff = (l, arm) => (isValued(l) ? arm === l.baseline : arm === 'o
 // The choices `levers decide` takes for a lever: off or trial, or a lever with more than two arms'
 // values or trial.
 export const decideChoices = (name, registry = REGISTRY) => (isValued(registry[name]) ? [...registry[name].values, 'trial'] : ['off', 'trial']);
+// The choices it takes for an ended pair trial (levers.mjs decidePair): off leaves it ended, trial tests it again.
+export const PAIR_CHOICES = Object.freeze(['off', 'trial']);
 
 // Which levers in a repo's levers row (its items, read as desk-env's parseLevers reads them) may be
 // trialled: the ones the registry declares. Every other name is refused, and `message` names each

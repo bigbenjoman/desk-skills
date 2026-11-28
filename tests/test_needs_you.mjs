@@ -3023,6 +3023,32 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     /If V-4, remove its "is blocked by V-5" link in Jira; .* If V-5, removing V-5's link leaves its hold, so release V-5 \(queue\.mjs set V-5 state=triaged park=null held_by=null, then queue\.mjs front V-5\), then hold V-4 behind it \(queue\.mjs hold V-4 V-5\), and this clears \(1 ticket waits behind this\)$/.test(link('link:V-4:V-5')?.need ?? ''), true);
   t('DS-718 AC3 the ticket held behind the dropped one is not listed a second time', items.some((i) => i.t.key === 'V-1'), false);
 }
+// DS-1031: a cycle through a merge order is settled by taking the ticket out of that merge order, not only
+// by a release, or each would wait for the other to merge.
+{
+  put('psi1031', { port: 4731, beat: 1, supervised: true, pattern: 'W-[0-9]+', tickets: {
+    'W-1': { state: 'triaged', lane: 'A', cycle_link: 'W-2' },
+    'W-2': { state: 'triaged', lane: 'A', merge_order: 'W-1|W-3' },
+    'W-3': { state: 'triaged', lane: 'A' },
+    'W-4': { state: 'triaged', lane: 'A', cycle_link: 'W-5' },
+    'W-5': { state: 'running', lane: 'A', merge_order: 'W-6' },
+    'W-6': { state: 'parked', lane: 'A', held_by: 'W-4', park: { question: 'held by orchestrator: blocked by W-4 — starts once their PRs merge', since: minsAgo(30) } },
+    'W-7': { state: 'triaged', lane: 'A', cycle_link: 'W-8' },
+    'W-8': { state: 'parked', lane: 'A', held_by: 'W-7|W-9|W-10', park: { question: 'held by orchestrator: blocked by W-7, W-9, W-10 — starts once their PRs merge', since: minsAgo(30) } },
+    'W-9': { state: 'parked', lane: 'A', held_by: 'W-7', park: { question: 'held by orchestrator: blocked by W-7 — starts once their PRs merge', since: minsAgo(30) } },
+    'W-10': { state: 'triaged', lane: 'A' },
+  }, triage: { 'W-1': { blockers: [{ key: 'W-2', category: 'new' }] }, 'W-4': { blockers: [{ key: 'W-5', category: 'new' }] }, 'W-7': { blockers: [{ key: 'W-8', category: 'new' }] } } });
+  const items1031 = N.collect({ word: 'psi1031' }).items;
+  const need = items1031.find((i) => i.t.key === 'link:W-1:W-2')?.need ?? '';
+  const through = items1031.find((i) => i.t.key === 'link:W-4:W-5')?.need ?? '';
+  const both = items1031.find((i) => i.t.key === 'link:W-7:W-8')?.need ?? '';
+  t('DS-1031 a release from two holds that lead back names both as freed, so the merge driver holds it behind neither',
+    /If W-8, removing W-8's link leaves its hold, so release W-8 from W-7 and W-9 \(queue\.mjs set W-8 held_by=W-10 'freed_from=W-7\|W-9'\), then hold W-7 behind it \(queue\.mjs hold W-7 W-8\), and this clears/.test(both), true);
+  t('DS-1031 a cycle through a third ticket cuts the wait that leads back, and releases nothing it does not hold',
+    /If W-5, removing W-5's link leaves its hold, so take W-6 out of W-5's merge order \(queue\.mjs set W-5 merge_order=null\), then hold W-4 behind it \(queue\.mjs hold W-4 W-5\), and this clears/.test(through), true);
+  t('DS-1031 a cycle through a merge order takes the ticket out of it before the hold, and releases nothing it does not hold',
+    /If W-2, removing W-2's link leaves its hold, so take W-1 out of W-2's merge order \(queue\.mjs set W-2 merge_order=W-3\), then hold W-1 behind it \(queue\.mjs hold W-1 W-2\), and this clears/.test(need), true);
+}
 
 // DS-657 AC1/AC2: a link item counts the ticket on the link and every ticket held behind that one, and
 // ranks by it, as the link is the only item the held chain is listed under.

@@ -386,6 +386,16 @@ const ELIGIBILITY_CAUSES = [
   [/^config §/, 'config', 'repo'], [/^the maintenance window/, 'maintenance', 'machine'], [/^the batch budget/, 'budget', 'batch'],
   [/^a failing health check/, 'health', 'repo'], [/usage|limit/i, 'usage', 'machine'],
 ];
+// An eligibility hold's words (pass/eligibility.mjs's `held`, memory harm's included) as the
+// structured hold's { cause, scope, detail }, or null for words that are no such hold: a base fix's
+// recorded `start.why` (pass.mjs noBaseFixRoom) is one of those or another reason it waited.
+export function heldHoldOf(text) {
+  const said = String(text ?? '');
+  if (/^memory harm:/.test(said)) return { cause: 'harm', scope: 'machine', detail: said };
+  if (!/holds every spawn/.test(said) && !/^config §3 \S+ is "[^"]*"$/.test(said)) return null;
+  const [, cause, scope] = ELIGIBILITY_CAUSES.find(([re]) => re.test(said)) ?? [null, 'config', 'repo'];
+  return { cause, scope, detail: said };
+}
 // What the person runs for a hold they can clear, from an eligibility hold's words, or null.
 function eligibilityAction(text, bins) {
   if (/^the batch budget/.test(text)) return { text: 'lift the batch budget (or set budget_usd to a higher figure in its place)', cmd: `node ${bins.queue} set-batch budget_usd=none` };
