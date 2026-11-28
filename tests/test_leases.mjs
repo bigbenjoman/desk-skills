@@ -811,7 +811,7 @@ try {
       t('DS-981 AC5 the slot goes to B, past the waiter whose owner exited', !!ask(d, b, { wt: '/w/b' }).lease, true);
       t('DS-981 AC5 whose place is dropped, with why', [wants(d), log(d).filter((e) => e.event === 'drop').map((e) => [e.owner.pid, e.why])], [[], [[a.pid, 'owner exited']]]);
     }
-    // DS-1090: a repair's run goes ahead of the standing ones with lock-priority-repair on, and only logs where it would in log.
+    // A repair's run goes ahead of the standing ones with lock-priority-repair on, and only logs where it would in log.
     {
       const askR = (d, o, { wt, reorder }) => tryAcquire({ kind: 'slot', key: 'light', units: 1, ttl: 600, label: `run ${o.pid}`, pid: o.pid, final: false, waited: 0,
         queue: { worktree: wt, cmd: 'c1', express: false, ...(reorder ? { priority: 'repair', reorder } : {}) } }, { env: qenv(), dir: d, caps: caps1 });
