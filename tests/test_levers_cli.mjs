@@ -298,7 +298,7 @@ rmSync(join(CONFIG, 'repos', ROW), { recursive: true, force: true });
 const ru = levers('decide', 'ai-agents', 'codex');
 t('usage: a missing choice exits 2', ru.status, 2);
 
-// DS-1084: Ben's call on an ended pair trial, `levers decide <repo> <a+b> off|trial`.
+// Ben's call on an ended pair trial, `levers decide <repo> <a+b> off|trial`.
 {
   const { pairTrial } = await import('../desk/bin/levers-auto.mjs');
   const pt = (slug) => pairTrial({ slug, events: events(slug), states: ALL_AUTO, values: null });

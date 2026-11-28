@@ -641,7 +641,7 @@ const rowOf = (h, lever) => section(h, 'lev-h').split(`<tr data-lever="${lever}"
   t('DS-1042 with no panel to link (a view saved before choices), the summary button links the levers table', P.renderPage(bare).includes(`<a class="cta" href="#lev-h">Decide on ${TL}</a>`), true);
   t('DS-1042 no fixed paused text', hTrip.includes('Paused until you decide'), false);
   t('DS-1042 the lever rows are still one per lever', count(section(hTrip, 'lev-h'), /<tr data-lever=/g), 13);
-  // DS-1084: a pair trial's item has no lever row for a panel, so Needs you draws its two choices itself.
+  // A pair trial's item has no lever row for a panel, so Needs you draws its two choices itself.
   const paired = structuredClone(tripped);
   const KEY = 'codex+review-reuse';
   paired.panels.waiting.items = [{ kind: 'lever', repo: 'desk-skills', lever: null, pair: KEY, levers: ['codex', 'review-reuse'], text: 'The trial of codex with review-reuse together was ended. Leave the pair ended, or test it again?',

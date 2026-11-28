@@ -501,21 +501,32 @@ export const frozenText = (lever, name, why) => `${lever} is frozen in ${name} a
 const voidedText = (lever, name, e, g) => `${lever} was turned off in ${name} on ${String(e.at).slice(0, 10)} because ${guardMetric(g.name)} read as worse, `
   + `but that check had ${NO_FIGURE}: the tickets with ${lever} off had none to compare against, so the revert no longer counts. Keep ${lever} off, or test it again?`;
 
-// Raises one needs-you item for each void revert in repo `r`'s log while it is still its lever's latest
-// change there, and never twice for one revert.
-function raiseVoided(r, at, written) {
+// Raises one needs-you item for each void end in repo `r`'s log, never twice for one end: `voidOf(e)` is
+// the no-estimate guardrail that voids event `e` (or null), `stands(events, e)` whether the end still
+// wants an answer in the log as it now reads, `item(e)` what the item is about, `code` its reason code
+// and `text(e, g)` its question.
+function raiseVoidItems(r, at, written, { voidOf, stands, item, code, text }) {
   for (const e of r.log.events ?? []) {
-    const g = voidedBy(e);
+    const g = voidOf(e);
     if (!g) continue;
     const ny = appendWith(r.slug, () => {
       const events = read(r.slug).events;
       if (events.some((x) => x.kind === 'needs_you' && x.revert_id === e.id)) return null;
-      if (events.filter((x) => isStateChange(x, e.lever)).at(-1)?.id !== e.id) return null;
-      return { kind: 'needs_you', lever: e.lever, actor: ACTOR, reason_code: 'revert_no_figure', at: stampAfter(events, at), revert_id: e.id,
-        eval_id: e.eval_id, evidence_file: e.evidence_file, evidence_sha256: e.evidence_sha256, reason: voidedText(e.lever, r.name, e, g) };
+      if (!stands(events, e)) return null;
+      return { kind: 'needs_you', ...item(e), actor: ACTOR, reason_code: code, at: stampAfter(events, at), revert_id: e.id,
+        eval_id: e.eval_id, evidence_file: e.evidence_file, evidence_sha256: e.evidence_sha256, reason: text(e, g) };
     });
     if (ny) written.events.push(ny);
   }
+}
+
+// Raises one needs-you item for each void revert in repo `r`'s log while it is still its lever's latest
+// change there, and never twice for one revert.
+function raiseVoided(r, at, written) {
+  raiseVoidItems(r, at, written, {
+    voidOf: voidedBy, item: (e) => ({ lever: e.lever }), code: 'revert_no_figure', text: (e, g) => voidedText(e.lever, r.name, e, g),
+    stands: (events, e) => events.filter((x) => isStateChange(x, e.lever)).at(-1)?.id === e.id,
+  });
 }
 
 // What the evaluation does with one lever in one repo. `n` is the repo's arms, `priorReverts` how many
@@ -886,20 +897,12 @@ const pairVoidedText = (e, name, g) => `The trial of ${e.levers.join(' with ')} 
 // (no later `pair` event of the pair) and the repo's pair is still that trial, ended (pairAsked), and
 // never twice for one end.
 function raisePairVoided(r, at, written, registry) {
-  for (const e of r.log.events ?? []) {
-    const g = pairVoidedBy(e);
-    if (!g) continue;
-    const ny = appendWith(r.slug, () => {
-      const events = read(r.slug).events;
-      if (events.some((x) => x.kind === 'needs_you' && x.revert_id === e.id)) return null;
-      const item = { pair: e.pair, levers: e.levers, trial_id: e.trial_id };
-      if (events.slice(events.findIndex((x) => x.id === e.id) + 1).some((x) => spendsNeedsYou(item, x))) return null;
-      if (!pairAsked(item, pairTrial({ slug: r.slug, events, states: r.states, values: null, registry }))) return null;
-      return { kind: 'needs_you', ...item, actor: ACTOR, reason_code: 'pair_revert_no_figure', at: stampAfter(events, at), revert_id: e.id,
-        eval_id: e.eval_id, evidence_file: e.evidence_file, evidence_sha256: e.evidence_sha256, reason: pairVoidedText(e, r.name, g) };
-    });
-    if (ny) written.events.push(ny);
-  }
+  const item = (e) => ({ pair: e.pair, levers: e.levers, trial_id: e.trial_id });
+  raiseVoidItems(r, at, written, {
+    voidOf: pairVoidedBy, item, code: 'pair_revert_no_figure', text: (e, g) => pairVoidedText(e, r.name, g),
+    stands: (events, e) => !events.slice(events.findIndex((x) => x.id === e.id) + 1).some((x) => spendsNeedsYou(item(e), x))
+      && pairAsked(item(e), pairTrial({ slug: r.slug, events, states: r.states, values: null, registry })),
+  });
 }
 
 // Writes an evaluation's evidence rows to its file in the repo's state folder.

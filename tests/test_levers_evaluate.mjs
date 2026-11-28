@@ -702,7 +702,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   const pairLines = pairChanges({ list: [{ slug: Q10b, state: stateOf(Q10b) }], now: new Date(NOW + 3_600_000) }).changes.map((c) => c.line);
   t('AC10 the digest lists the pair adopt as the repo\'s new default', pairLines.some((l) => l.startsWith('adopted codex with review-reuse together in q10b, now its default')), true);
 
-  // DS-1084: a pair trial ended on a guardrail with no estimate is put to Ben, and his "test it again"
+  // A pair trial ended on a guardrail with no estimate is put to Ben, and his "test it again"
   // runs the trial again under a new trial id.
   const { GUARDRAILS: GR } = await import('../desk/bin/lever-registry.mjs');
   const { spendsNeedsYou } = await import('../desk/bin/lever-log.mjs');
