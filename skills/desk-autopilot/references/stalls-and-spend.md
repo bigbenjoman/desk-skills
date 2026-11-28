@@ -133,7 +133,9 @@ for the whole last pass, and one free now beyond those the local-only tickets be
 ticket records where it started and why (`start_place`), which desk-q's ticket screen shows as Place.
 **While you use this computer** (the keyboard or mouse has had input within `person-idle-min`
 minutes, 5 unset), the local cap drops to `person-use-floor` (1 unset), for local-only tickets, and
-cloud-able tickets go only to the cloud. No running worker is stopped. Input idle for longer turns the
+cloud-able tickets go only to the cloud. The floor is each batch's: only that batch's own local
+workers count against it, so another repo's or batch's running workers never hold it. No running
+worker is stopped. Input idle for longer turns the
 mode off at once, whatever memory and CPU read. The idle time comes from `ioreg` on macOS,
 GetLastInputInfo through PowerShell on Windows and WSL, and `xprintidle` or logind on Linux. Only where
 none of those gives a reading does the fallback decide, and the line says so: processes that are not
@@ -145,7 +147,7 @@ machine profile's `person-baseline-gb` and `person-baseline-cpu` by `person-use-
 machine's own profile has `person-use=on` (`desk-env machine set person-use=on`): unset or `off`, and
 with no machine profile, it never reads and says nothing. Set any of the rows with
 `desk-env machine set`. desk-q and the pass say "you're using this computer: local cap 1, cloud first"
-while it is on.
+while it is on, and the pass adds how many of this batch's local workers hold the floor.
 With config §3b "Cloud environment" set, each cloud prompt first has the
 session check `DESK_CLOUD_ENV` names that environment, stopping with "wrong cloud environment" if not
 (a stall report on it names that as a cause), and says how to start the database (§4 Database migrate
