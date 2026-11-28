@@ -12,6 +12,12 @@
 //     suite runs is unclaimed, and changing it runs everything. The one exception is another suite
 //     (`# covers: tests/test_pass*.sh`, for a suite that replays them): it is claimed, and changing it
 //     runs the claiming suite too, but nothing that suite names is followed;
+//   - a path or glob in the file a `# covers-file: <path>` line (`//` in .mjs) in its first 30 lines
+//     names, one per line (`#` starts a comment), matches it: the same as a covers: line, except that it
+//     claims scripts too, so a long list of modules lives in a file of its own (tests/*.covers, merged
+//     by union in .gitattributes) and two branches adding one each do not conflict. A plain path claims
+//     a script as naming it does; a glob (`desk/bin/*.mjs`) claims the scripts it matches for its suite,
+//     but a script only such globs claim is still unclaimed, and changing it runs everything;
 //   - a script the suite claims loads it (an ES import, a shell `source`) or launches it by a path
 //     built from a directory (`join(BIN, 'x.mjs')`, `"$DIR/x.sh"`; see loads()), followed
 //     transitively, except through a foundational file (desk-env.mjs; changing it runs all). A file
@@ -533,14 +539,23 @@ function readLayer(text) {
   return LAYERS.includes(v) ? { layer: v, problem: '' } : { layer: null, problem: `declares an unknown layer: ${lines[0]} (one of ${LAYERS.join(', ')})` };
 }
 
+// A covers file's paths and globs: one per line, blank lines and `#` comments left out.
+export const coversList = (text) => String(text ?? '').split('\n').map((l) => l.replace(/(^|\s)#.*$/, '').trim()).filter(Boolean).flatMap((l) => l.split(/\s+/));
+
 // A suite's header, its first 30 lines: the `suite:` label ('' when none), its layer (null unless it
-// declares exactly one known layer), the `covers:` globs and whether it `claims: imports` only.
-export function suiteHeader(text) {
+// declares exactly one known layer), the `covers:` globs, the `covers-file:` paths (coversFiles) and
+// the globs `read(path)` finds in them (listed; none without `read`), every glob in `covers` too, and
+// whether it `claims: imports` only.
+export function suiteHeader(text, read = null) {
   const head = String(text).split('\n').slice(0, 30);
+  const coversFiles = head.filter((l) => /^(#|\/\/) covers-file: /.test(l)).flatMap((l) => l.replace(/^(#|\/\/) covers-file: /, '').trim().split(/\s+/));
+  const listed = read ? coversFiles.flatMap((p) => coversList(read(p))) : [];
   return {
     label: (head.slice(0, 10).find((l) => /^(#|\/\/) suite: /.test(l)) ?? '').replace(/^(#|\/\/) suite: /, ''),
     layer: readLayer(text).layer,
-    covers: head.filter((l) => /^(#|\/\/) covers: /.test(l)).flatMap((l) => l.replace(/^(#|\/\/) covers: /, '').trim().split(/\s+/)),
+    covers: [...head.filter((l) => /^(#|\/\/) covers: /.test(l)).flatMap((l) => l.replace(/^(#|\/\/) covers: /, '').trim().split(/\s+/)), ...listed],
+    coversFiles,
+    listed,
     importsOnly: head.some((l) => /^(#|\/\/) claims: imports\b/.test(l)),
   };
 }
@@ -591,29 +606,48 @@ export function buildMap(files, read) {
   };
   const claims = new Map();
   const direct = new Map(); // path -> the suites claiming it directly, not through what it is loaded by
+  const weak = new Map(); // path -> the suites claiming it only through a covers file glob's scripts
   const out = [];
   for (const s of suites) {
     const t = textOf(s);
-    const { label, layer, covers, importsOnly } = suiteHeader(t);
-    out.push({ file: s.slice(6), label: label || s.slice(6), layer, covers, importsOnly });
+    const { label, layer, covers, coversFiles, listed, importsOnly } = suiteHeader(t, textOf);
+    out.push({ file: s.slice(6), label: label || s.slice(6), layer, covers, coversFiles, listed, importsOnly });
     if (ALWAYS.includes(s.slice(6))) continue;
     const seen = new Set();
     const todo = importsOnly ? [...mentions(loads(s, t, { importsOnly }))].flatMap((k) => [...(names.get(k) ?? [])]) : [...namedBy(s)];
     const res = covers.map(globRe);
-    for (const f of nodes) if (!isCode(f) && res.some((r) => r.test(f))) todo.push(f);
-    // What the suite claims directly: what its text names or imports, and what its globs match.
-    const first = new Set(todo);
-    while (todo.length) {
-      const f = todo.pop();
-      if (seen.has(f)) continue;
-      seen.add(f);
-      if (isCode(f) && !FOUNDATION.some((r) => r.test(f))) for (const q of namedBy(f)) if (!seen.has(q)) todo.push(q);
+    // A covers file's plain paths claim scripts as naming them does; its globs claim them only weakly
+    // (globOnly(), below).
+    const lres = listed.filter((g) => !g.includes('*')).map(globRe);
+    const wres = listed.filter((g) => g.includes('*')).map(globRe);
+    const wild = [];
+    for (const f of nodes) {
+      if ((!isCode(f) && res.some((r) => r.test(f))) || lres.some((r) => r.test(f))) todo.push(f);
+      else if (wres.some((r) => r.test(f))) wild.push(f);
     }
+    // What the suite claims directly: what its text names or imports, what its globs match, and the
+    // scripts its covers file lists.
+    const first = new Set([...todo, ...wild]);
+    const walk = (todo) => {
+      while (todo.length) {
+        const f = todo.pop();
+        if (seen.has(f)) continue;
+        seen.add(f);
+        if (isCode(f) && !FOUNDATION.some((r) => r.test(f))) for (const q of namedBy(f)) if (!seen.has(q)) todo.push(q);
+      }
+    };
+    walk(todo);
+    const strong = new Set(seen);
+    walk(wild);
+    for (const f of seen) if (!strong.has(f)) { if (!weak.has(f)) weak.set(f, new Set()); weak.get(f).add(s.slice(6)); }
     // Another suite a glob matches is claimed as it stands, and nothing it names is followed.
     for (const f of suites) if (f !== s && res.some((r) => r.test(f))) { seen.add(f); first.add(f); }
     for (const f of seen) { if (!claims.has(f)) claims.set(f, new Set()); claims.get(f).add(s.slice(6)); }
     for (const f of first) { if (!direct.has(f)) direct.set(f, new Set()); direct.get(f).add(s.slice(6)); }
   }
+  // A script only covers file globs claim (a new module, say, under desk/bin/*.mjs) is still unclaimed,
+  // as a script a covers: line glob matches is: changing it runs every suite, not only the globbing ones.
+  const globOnly = (path) => { const by = claims.get(path); return !!by?.size && [...by].every((s) => weak.get(path)?.has(s)); };
   const shells = new Set(files.filter((f) => /\.(sh|bash)$/.test(f) || (!/\.[A-Za-z0-9]+$/.test(f.slice(f.lastIndexOf('/') + 1)) && /^#!.*[/ ](ba)?sh( |$)/.test(textOf(f).split('\n')[0]))));
   // The suites (bar ALWAYS) whose text names any of these identifiers as a whole word.
   const uses = (ids) => {
@@ -735,15 +769,15 @@ export function buildMap(files, read) {
   };
   // The suites a change to these top-level names of a BY_NAME module (not a foundational one) reaches:
   // users(), kept to the suites claiming the module, every suite naming the module other than in an
-  // import (one reading its text, launching it, or listing it on a covers: line), and every suite that
-  // takes it in whole where the names cannot be followed (untraced(); nothing loads a suite, so that
-  // reaches no further). Where the code the module runs only as a command (mainOnly()) reaches one, the
+  // import (one reading its text, launching it, or listing it on a covers: line or in its covers file),
+  // and every suite that takes it in whole where the names cannot be followed (untraced(); nothing loads
+  // a suite, so that reaches no further). Where the code the module runs only as a command (mainOnly()) reaches one, the
   // suites claiming each script that names the module other than in an import (one launching it) too.
   // -> { suites } (a Set), or { full: why } when users() is full, a script takes the module in whole
   // that way, or a foundational file launches it; the change then runs every suite claiming the module.
   const narrow = (mod, ids) => {
     const reaches = claims.get(mod);
-    if (!reaches?.size) return { full: `no suite claims ${mod}` };
+    if (!reaches?.size || globOnly(mod)) return { full: `no suite claims ${mod}${reaches?.size ? ' bar a covers file glob' : ''}` };
     const r = reach(textOf(mod), ids, { mainGuard: true });
     // `text` without its imports of `mod` (static, or an import() naming it).
     const unimported = (text) => {
@@ -794,10 +828,14 @@ export function buildMap(files, read) {
       if (FOUNDATION.some((x) => x.test(f))) return { full: `${f}, shared by every suite, runs ${mod}` };
       for (const s of claims.get(f) ?? []) got.add(s);
     }
-    for (const s of suites.filter(isDirect)) if (!out.find((x) => x.file === s.slice(6))?.importsOnly && isMod(unimported(textOf(s)), mod)) got.add(s.slice(6));
+    // A suite naming the module, or listing it in its covers file.
+    for (const s of suites.filter(isDirect)) {
+      const o = out.find((x) => x.file === s.slice(6));
+      if ((!o?.importsOnly && isMod(unimported(textOf(s)), mod)) || o?.listed.some((g) => globRe(g).test(mod))) got.add(s.slice(6));
+    }
     return { suites: new Set([...got].filter((s) => reaches.has(s))) };
   };
-  return { suites: out, claims, direct, shells, uses, users, narrow };
+  return { suites: out, claims, direct, shells, uses, users, narrow, globOnly };
 }
 
 // A static import that binds something: [, its clause, the quote, its specifier].
@@ -879,6 +917,7 @@ export function decide(changes, map, { l3Direct = false, byName = false } = {}) 
     if (rootConfig(path)) return full(`${path} is a root file`);
     const by = map.claims.get(path);
     if (!by?.size) return full(`no suite claims ${path}`);
+    if (map.globOnly?.(path)) return full(`no suite claims ${path} bar a covers file glob`);
     for (const s of by) (l3.has(s) && !map.direct?.get(path)?.has(s) ? left : pick).add(s);
   }
   if (changes.some((c) => c.path.startsWith('tests/'))) for (const s of TEST_CHECKS) if (all.includes(s)) pick.add(s);
