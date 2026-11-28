@@ -29,28 +29,26 @@ It lists §4 Jira project's unstarted Bugs and self-contained Tasks (no open "is
 not a child of an epic whose feature batch is running): first those already assigned to the person
 §1 names (§1 Jira account id, else the signed-in Jira user), under
 `your unstarted assigned tickets … ready to admit`, then the unassigned ones, each by §4 Priority, then
-Bugs before Tasks, then newest, clean unassigned ones first. A ticket assigned to anyone else is never
-listed. One whose summary or labels read as a decision, or as access, key
-or infrastructure work outside the repo, is left out naming the word.
-A ticket a merged PR or a commit on the default branch already names is shown as `already on main (PR
-#n)` and not offered. One an open PR names is left out as `open PR #n by <author>` when someone but
-§1 GitHub handle opened it, and offered flagged `open PR #n` when the person did, with
-`node ~/.claude/desk/bin/queue.mjs adopt <KEY> <n> --filed`, which takes it in on that PR for the
-merge driver (admitting it would open a second PR). With the open PRs unread, each says it is
-unchecked. One missing its Acceptance criteria or Design section says so, and one naming a
-file a PR merged in the last 7 days changed names that PR as possible overlap. Show the list and ask
-which to admit, then run step 0 and step 1 for the ones chosen, or that adopt command for one
-flagged so. It admits nothing itself. Exit 3 means
-the repo has no Jira tracker or project to list from: say so. While a slot stays free, the pass prints
-the person's own under `free slot:`, and with config §3b "Propose candidates for a free slot" on, the
-whole list. With §3b "Admit candidates for a free slot" on as well, the pass admits the first clean
-candidate itself, one a run, and names what it admitted and refused under `free slot:`.
+Bugs before Tasks, then newest, clean unassigned ones first. One assigned to anyone else is never
+listed. One whose summary or labels read as a decision, or as access, key or infrastructure work
+outside the repo, is left out naming the word. One a merged PR or a commit on the default branch
+names is shown as `already on main (PR #n)`, not offered. One an open PR names is left out as
+`open PR #n by <author>` when someone but §1 GitHub handle opened it, and offered flagged
+`open PR #n` when the person did, with `node ~/.claude/desk/bin/queue.mjs adopt <KEY> <n> --filed`,
+which takes it in on that PR for the merge driver (admitting it would open a second PR). With the
+open PRs unread, each says it is unchecked. One missing its Acceptance criteria or Design section says so, and one naming a
+file a PR merged in the last 7 days changed names that PR as possible overlap. Show the list, ask
+which to admit, then run steps 0 and 1 for those chosen (that adopt command for one flagged so); it
+admits nothing itself. Exit 3: the repo has no Jira tracker or project to list from; say so. While a
+slot stays free, the pass prints under `free slot:` the person's own, the whole list with config §3b
+"Propose candidates for a free slot" on, and with "Admit candidates for a free slot" on too, admits
+the first clean candidate itself (one a run), naming what it admitted and refused.
 
 ## 0. Snapshot each design
 
 A worker has no Artifact tool, and an artifact private to one subscription cannot be read from
 another, so a ticket's Claude Design canvas, and any other claude.ai artifact its description links
-(a spec or notes page), is saved now, by this session, before it is admitted. `check` reads the
+(a spec or notes page), is saved now, by this session, before admitting. `check` reads the
 description only, so an artifact linked only in a comment has its link moved there first.
 For each ticket the user named (an epic is skipped: its children are admitted on their own):
 
@@ -61,7 +59,7 @@ node ~/.claude/desk/bin/desk-design.mjs check <TICKET>
 `ok`, or an `advisory`, needs nothing. Each `blocking` line names an artifact URL with no copy a
 worker can read. **One made outside the user's organisation is read here too**: reading it asks
 whether Claude may read it for the rest of this conversation, and the user's yes covers every read
-of it after that, so read every such artifact in this call in one go, while they are here to answer.
+of it after that, so read every such artifact in this call at once, while they are here.
 Snapshot it with the Artifact tool, reading every file
 `desk-autopilot/references/design-snapshot.md` (read it now) lists, a single-page artifact's page
 and what it loads included, into `out_dir: $DESK_STATE/designs/<TICKET>/` (`desk-env paths` prints
@@ -74,9 +72,8 @@ node ~/.claude/desk/bin/desk-design.mjs check <TICKET>    # now an advisory nami
 ```
 
 The snapshot holds every file the boards need, so the worker builds from it even once the artifact
-can no longer be read. **An artifact that returns a summary, or an error, rather than its files** is
-not one this subscription can read (one holding a brand font is never shared): never admit that
-ticket on a summary. Ask the user now, before step 1, in one `AskUserQuestion` (header the ticket
+cannot be read. **An artifact that returns a summary or an error, not its files**, is not one this
+subscription can read (one holding a brand font is never shared): never admit on a summary. Ask the user now, before step 1, in one `AskUserQuestion` (header the ticket
 key): give the design's HTML export, the self-contained HTML file Claude Design downloads, by its
 path (Recommended: it needs no sharing), or share the artifact `<URL>` with this subscription and
 run /desk-admit for it again. Never search their folders for the file. Given a path, import it once
@@ -93,8 +90,8 @@ and admit them in step 1. Exit 4 names the first file the page loads from elsewh
 self-contained export, so ask once more for one that is, or for the artifact to be shared.
 
 What no session reads first (standing intake, a feature batch started headless, a ticket plan-batch
-seeds) is admitted parked on its unread artifact, and `/desk-needs-you` lists every such artifact in the
-repo, with the tickets each holds, as one item. Its `/desk-admit` is this step for all of them at once.
+seeds) is admitted parked on its unread artifact; `/desk-needs-you` lists every such artifact, with
+the tickets each holds, as one item, whose `/desk-admit` is this step for all of them at once.
 
 ## 1. Admit
 
@@ -106,20 +103,20 @@ node ~/.claude/desk/bin/intake.mjs admit <TICKET>... --by <who> [--front] [--ses
   blocks is admitted first and the other held behind it.
 - `--by`: the user's first name, lower case, no spaces (from `git config user.name`).
 - `--front`: only when the user asks for it first, or calls it urgent ("ASAP", "next"). It moves a
-  ticket already in a batch too, unless its worker has started, it is finished, or the user placed it
+  ticket already in a batch too, unless its worker started, it is finished, or the user placed it
   (`queue.mjs move`): the line after `is already in batch` says which.
 - `--session`: only when this session runs the batch (it started it with `/desk-autopilot`, and
   runs its passes); step 2's `is run by a session` row says when.
 
-It triages each ticket afresh, which takes a minute or two each, as many at once as config §3b
+It triages each ticket afresh (a minute or two each), as many at once as config §3b
 "Triage concurrency" allows, and admits each one as soon as it and its blockers in the call are
 triaged (at one at a time, a ticket behind another in the call waits for the last triage).
 **With more than 3 tickets, start the call in the background** (`run_in_background`, at the longest
 timeout the tool takes) and wait for its notification; with 3 or fewer, give it your longest
 foreground timeout, and if it moves to the background, wait the same way. Never run it again while
-it runs. It prints each line as it happens, in the order things happen: `triage: started`, `triage:
-done` and `waiting:` lines are progress, and its last line is a `summary:` of the call. While it runs
-in the background those lines land in its output file: read that when the user asks how it is going.
+it runs. It prints each line as it happens: `triage: started`, `triage: done` and `waiting:` lines
+are progress, and its last line is a `summary:` of the call. In the background those lines land in
+its output file: read it when the user asks how it is going.
 An epic's children, and a ticket joining another batch, are triaged in turn, each with its own
 `triage:` lines, and no other triage starts and nothing else is placed until that ends.
 Exit 0: every ticket was admitted
