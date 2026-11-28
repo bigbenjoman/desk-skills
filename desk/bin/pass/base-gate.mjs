@@ -38,6 +38,18 @@
 //   start-gate             -> the pid of the base gate started in the background
 //   pending {pending}      the last action: whether the gate keeps the batch from being idle
 import { BASE_RED_MS, baseRedWait } from './deadlines.mjs';
+import { evaluateGate } from '../gate.mjs';
+import { reviewGates } from '../fix-tries.mjs';
+
+// The promotion PR's red §4 Required checks, by name, as base-gate.mjs counts them before it marks the
+// PR ready. While the PR is a draft its review gates (reviewGates: the verdict job and every §4 State
+// check) are set aside: they read a review the PR gets only once out of draft, which is this gate's
+// to give it. Out of draft they count as any other.
+export function promotionRed(checks, { required = [], stateChecks = [], draft = false } = {}) {
+  const set = draft ? reviewGates(stateChecks) : new Set();
+  const req = new Set(required);
+  return [...new Set(evaluateGate(checks ?? [], { required }).failing.map((f) => f.name))].filter((n) => req.has(n) && !set.has(n));
+}
 
 export function* decideBaseGate(s) {
   const pending = yield* gate(s);

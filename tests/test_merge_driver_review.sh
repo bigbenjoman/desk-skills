@@ -175,6 +175,8 @@ check "DS-508 AC2: one with no clean review at its head is held for one" '[ -z "
 vp 301 "$SHA301" "$CLEAN"
 ep_q carried false; q set T-31 'promotion_hold=deploys the stack — infra/**'; rvloop; rvloop
 check "DS-508 AC3: §4 Merge holds its children carried into the base leave the epic PR to a person" '[ -z "$(merged)" ] && echo "$out" | grep -q "epic PR #301 HELD: its children carried §4 Merge holds into feat/E"'
+ep_q open false; q add T-32 Story B; q set T-32 branch=fix/T-32 state=running; q add T-33 Story C; q set T-33 branch=fix/T-33 state=done result.pr=330; rvloop; rvloop
+check "DS-1103 AC4: a child not yet closed out holds the epic PR's merge, named" '[ -z "$(merged)" ] && echo "$out" | grep -q "epic PR #301 HELD: child(ren) T-32, T-33 not yet closed out (merged into feat/E, or dropped from the batch)"'
 sed 's/| Merge holds | `none` |/| Merge holds | `infra\/**: deploys the stack` |/' "$T/config-rv.md" > "$T/config-rv-hold.md"
 ep_q hold false; jq '."301".files = ["infra/x.tf"]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 RV_CONFIG="$T/config-rv-hold.md"; rvloop; rvloop
