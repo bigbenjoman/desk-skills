@@ -85,6 +85,17 @@ for (const [d, s] of [['apps/web', { test: 'jest' }], ['apps/old', { test: 'moch
 }
 writeFileSync(join(WS, 'pnpm-workspace.yaml'), 'packages:\n  - "apps/*"\n  - packages/**\n  - "!apps/old"\nonlyBuiltDependencies:\n  - esbuild\n');
 t('#1753 workspacePackages gives the scripts of each package pnpm-workspace.yaml names', workspacePackages(WS).map((p) => p.scripts.test).sort(), ['jest', 'jest -w 1']);
+// A wildcard mid-path, or in part of a segment, is expanded too: a package it names that runs another
+// tool keeps -- --maxWorkers off the turbo run.
+const MID = scratch('locked-run-mid-');
+for (const [d, s] of [['apps/web', { test: 'jest' }], ['services/a/pay-svc', { test: 'mocha' }], ['libs/x/core', { test: 'jest' }], ['tools/{odd}', { test: 'ava' }]]) {
+  mkdirSync(join(MID, d), { recursive: true });
+  writeFileSync(join(MID, d, 'package.json'), JSON.stringify({ name: d, scripts: s }));
+}
+writeFileSync(join(MID, 'package.json'), JSON.stringify({ workspaces: ['apps/*', 'services/*/*-svc', 'libs/**/core', 'tools/{a,b}'] }));
+t('#1753 workspacePackages expands mid-path, part-segment, ** and {a,b} globs', workspacePackages(MID).map((p) => p.dir), ['apps/web', 'libs/x/core', 'services/a/pay-svc']);
+const bm = bound(['turbo', 'run', 'test'], L, { cwd: MID });
+t('#1753 AC2 a non-Jest task under a mid-path glob sets JEST_WORKER_CAP, not -- --maxWorkers', [bm.words.join(' '), bm.env], ['turbo run test --concurrency=1', { JEST_WORKER_CAP: 4 }]);
 
 // AC3: the Jest workers under a run, from its process tree.
 const procs = [{ pid: 10, ppid: 1, cmd: 'node with-lock' }, { pid: 11, ppid: 10, cmd: 'bun run test' }, { pid: 12, ppid: 11, cmd: 'node jest' },

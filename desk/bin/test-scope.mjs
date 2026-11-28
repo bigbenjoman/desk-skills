@@ -42,6 +42,28 @@ export function parseNameStatus(text) {
   return out;
 }
 
+// A glob with its `{a,b}` groups expanded. -> [globs]
+function braces(g) {
+  const m = /\{([^{}]*)\}/.exec(g);
+  if (!m) return [g];
+  return m[1].split(',').flatMap((alt) => braces(g.slice(0, m.index) + alt + g.slice(m.index + m[0].length)));
+}
+// One path segment of a glob as a RegExp: `*` any run, `?` one character, `[...]` a class.
+const segment = (s) => {
+  const esc = (x) => x.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]');
+  try { return new RegExp(`^${esc(s)}$`); } catch { return new RegExp(`^${esc(s.replace(/[[\]]/g, '\\$&'))}$`); }
+};
+// The directories a glob's segments match, `**` standing for zero or more directories in any segment
+// and `subdirs(dir)` listing a directory's own. -> [dirs]
+function globDirs(segs, subdirs, at = '') {
+  if (!segs.length) return at ? [at] : [];
+  const [s, ...rest] = segs;
+  if (s === '**') return [...globDirs(rest, subdirs, at), ...subdirs(at || '.').flatMap((d) => globDirs(segs, subdirs, d))];
+  if (!/[*?[]/.test(s)) return globDirs(rest, subdirs, at ? posix.join(at, s) : s);
+  const re = segment(s);
+  return subdirs(at || '.').filter((d) => re.test(posix.basename(d))).flatMap((d) => globDirs(rest, subdirs, d));
+}
+
 // The workspace globs of a JS monorepo (pnpm-workspace.yaml's `packages:`, else package.json's
 // `workspaces`), each expanded to the directories under the root that hold a package.json.
 // -> [{ dir, name, deps: [names], test: its package.json test script | null, scripts: { name: command } }]
@@ -64,14 +86,9 @@ export function workspacePackages(root) {
   const excluded = new Set();
   for (const raw of globs) {
     const neg = raw.startsWith('!');
-    const g = raw.replace(/^!/, '').replace(/^\.\//, '').replace(/\/+$/, '');
-    let found = [];
-    if (g.endsWith('/**')) {
-      const walk = (p) => { for (const d of subdirs(p)) { found.push(d); walk(d); } };
-      walk(g.slice(0, -3));
-    } else if (g.endsWith('/*')) found = subdirs(g.slice(0, -2));
-    else if (!g.includes('*')) found = [g];
-    for (const d of found) (neg ? excluded : dirs).add(d);
+    for (const g of braces(raw.replace(/^!/, '').replace(/^\.\//, '').replace(/\/+$/, ''))) {
+      for (const d of globDirs(g.split('/').filter(Boolean), subdirs)) (neg ? excluded : dirs).add(d);
+    }
   }
   const out = [];
   for (const dir of [...dirs].filter((d) => !excluded.has(d)).sort()) {
