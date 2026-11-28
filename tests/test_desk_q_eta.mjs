@@ -138,8 +138,10 @@ const FIXED = new Date(2026, 9, 19, 18, 51).getTime();
 const HOUR = 3_600_000;
 const Z = scratch('desk-q-ships-');
 const zenv = { HOME: join(Z, 'home'), DESK_HOME: join(Z, 'deskhome'), DESK_CONFIG_ROOT: join(Z, 'config'), DESK_MACHINE: join(Z, 'machine.md') };
-// A machine cap the fixture repos' workers together never fill, so each batch's own slots decide.
-writeFileSync(zenv.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 100` | x |\n');
+// A machine cap the fixture repos' workers together never fill, so each batch's own slots decide;
+// person-use on, so desk-q shows the mode a batch recorded (it never does on a machine that has not opted in).
+const SIZING = '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 100` | x |\n';
+writeFileSync(zenv.DESK_MACHINE, `${SIZING}| person-use | \`on\` | x |\n`);
 const heldBy = (by) => ({ state: 'parked', held_by: by, park: { question: `held by orchestrator: blocked by ${by}` } });
 
 // One repo: its config, queue, triage sizes and history. `history` is [size, hours] per merged
@@ -463,6 +465,19 @@ repo('inuse', 4680, { tickets: { 'P-1': { state: 'running', stage: '3/9', start_
 const inUse = Q.repoScreen(repoAt('inuse'), { now: FIXED, width: 200 });
 t('issue-1587 AC4 desk-q says the person is using this computer: local cap 1, cloud first', inUse.split('\n').some((l) => l.startsWith('you\'re using this computer: local cap 1, cloud first · since 09:05')), true);
 t('issue-1587 AC4 and says nothing of it with the mode off', cloudy.includes('using this computer'), false);
+{
+  // A batch still holding an "on" record from before its machine's row went off (its pass has not
+  // run since) shows nothing on a machine with no person-use row, or with it off.
+  let n = 0;
+  const screen = (rows) => {
+    const machine = join(Z, `machine-person-${++n}.md`);
+    writeFileSync(machine, `${SIZING}${rows}`);
+    return spawnSync(process.execPath, [DESK_Q, 'inuse'], { encoding: 'utf8', env: { ...zenv, DESK_MACHINE: machine, PATH: process.env.PATH } }).stdout;
+  };
+  t('DS-1058 AC2 desk-q shows the recorded mode on a machine with person-use on', screen('| person-use | `on` | x |\n').includes('using this computer'), true);
+  t('DS-1058 AC2 desk-q shows no mode line on a machine with no person-use row, whatever a batch recorded', screen('').includes('using this computer'), false);
+  t('DS-1058 AC4 nor with person-use off', screen('| person-use | `off` | x |\n').includes('using this computer'), false);
+}
 t('issue-1587 AC4 a started ticket\'s screen gives its place at start, and why', field(Q.ticketScreen(repoAt('inuse'), 'P-1', { now: FIXED }).split('\n'), 'Place'), 'Place     this computer · it must run on this computer');
 t('issue-1587 AC4 a cloud-able one not yet started is placed when it starts', field(Q.ticketScreen(repoAt('inuse'), 'P-2', { now: FIXED }).split('\n'), 'Place'), 'Place     cloud-able · placed when it starts: the cloud while it has room');
 const shipsW = Q.run(['ships', 'waiting', '--plain'], { now: FIXED });
@@ -939,6 +954,20 @@ t('issue-1553 AC3 and says why, leaving the local ticket off it', [cloudyCosts.s
 const cloudyJson = JSON.parse(JSON.stringify(Q.costsJson(Q.loadRepos(FIXED), {}, { now: FIXED, costs: { exists: false, entries: [] }, cache: {} })));
 t('issue-1553 AC3 desk-q --json costs carries it too', JSON.stringify((cloudyJson.data?.cloud ?? cloudyJson.cloud ?? []).find((x) => x.key === 'CL-1')),
   JSON.stringify({ repo: 'cloudy', key: 'CL-1', cost: null, why: 'cost unknown (cloud)', url: 'https://claude.ai/code/session_9' }));
+
+// ---- issue-1621 AC2: the cloud sessions the pass ended are listed on Costs, not on needs-you ----------
+const endRec = (key, ago, more = {}) => ({ key, session: `session_${key}`, url: `https://claude.ai/code/session_${key}`, branch: `feat/${key}`, head: 'a', at: iso(FIXED - ago), via: 'follow-up', ...more });
+writeFileSync(join(stateOf('cloudy'), 'cloud-archived.json'), JSON.stringify({ sessions: [], pending: [], ended: [
+  endRec('CL-5', 3 * HOUR), endRec('CL-6', 2 * HOUR, { pushed_at: iso(FIXED - HOUR), pushed_head: 'b' }), endRec('CL-7', HOUR, { error: 'no answer in 60s' }), endRec('CL-4', 8 * 24 * HOUR),
+] }));
+const endedCosts = Q.costsScreen(Q.loadRepos(FIXED), { now: FIXED, costs: { exists: false, entries: [] }, cache: {}, use: null, subs: { logins: [] }, pinUsage: true }).split('\n');
+const endedRow = (k) => endedCosts.find((l) => l.includes(`cloudy ${k} `)) ?? '';
+t('issue-1621 AC2 Costs lists each session the pass ended this week, newest first, with its state and URL',
+  [endedCosts.some((l) => /CLOUD SESSION\s+STATE\s+ENDED \(UTC\)\s+SESSION/.test(l)), /cloudy CL-7\s+end failed\s+\d{4}-\d\d-\d\d \d\d:\d\d\s+https:\/\/claude\.ai\/code\/session_CL-7$/.test(endedRow('CL-7')),
+    /cloudy CL-6\s+pushed after\s/.test(endedRow('CL-6')), /cloudy CL-5\s+ended\s/.test(endedRow('CL-5')),
+    endedCosts.indexOf(endedRow('CL-7')) < endedCosts.indexOf(endedRow('CL-5')), endedRow('CL-4')], [true, true, true, true, true, '']);
+const endedJson = JSON.parse(JSON.stringify(Q.costsJson(Q.loadRepos(FIXED), {}, { now: FIXED, costs: { exists: false, entries: [] }, cache: {} })));
+t('issue-1621 AC2 desk-q --json costs carries them too', (endedJson.data?.cloudEnded ?? endedJson.cloudEnded ?? []).map((x) => `${x.key}:${x.state}`).join(), 'CL-7:end failed,CL-6:pushed after,CL-5:ended');
 
 function recentHistoryOf(name) { return readFileSync(join(stateOf(name), 'eta-history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)); }
 

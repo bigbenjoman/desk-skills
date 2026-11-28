@@ -9,7 +9,7 @@
 //       each costing the ticket's whole spend; `carried_in` is the in-window spend of tickets
 //       admitted earlier, so rows plus carried_in equal the report's total for the same --days, and
 //       `rework` is the rows' cost-weighted rework share by cause (rework.mjs)
-//   node phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--stage <s>] [--model <m>]
+//   node phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--stage <s>] [--model <m>] [--model-fallback <m>] [--finder-fallback <m>]
 //       [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--log <worker log>]
 //       one JSON line for spawn-worker.sh to append to $DESK_STATE/workers/<KEY>.runs.jsonl, and with
 //       --log the desk_spawn line worker-cost.mjs reads appended to that log
@@ -39,6 +39,7 @@ import { pinDisagrees } from './lever-pin.mjs';
 import { ticketRework, reworkSummary } from './rework.mjs';
 import { toolOutcomes, codexCalls, waitCalls } from './log-tool-calls.mjs';
 import { everyTicket } from './queue-store.mjs';
+import { quantile } from './quantile.mjs';
 import { readQueue as readQueueFile, reworked } from './batch-state.mjs';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -56,11 +57,15 @@ export function claudeVersion(run = () => spawnSync('claude', ['--version'], { e
 // One worker start: when, which session and stage, its model and effort, the desk commit installed,
 // the levers on, the claude version, a hash of each lever's installed code (and any listed file that
 // was missing), and the bytes of the system prompt and first message it was handed.
-export function spawnLine({ ticket, session, stage = null, model = null, effort = null, systemBytes = null, promptBytes = null, now = new Date(),
+export function spawnLine({ ticket, session, stage = null, model = null, effort = null, modelFallback = null, finderFallback = null, systemBytes = null, promptBytes = null, now = new Date(),
   installed = readInstalled(), levers = E.levers(), claude = claudeVersion(), fingerprints = leverFingerprints() }) {
   const n = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
   return JSON.stringify({
     at: now.toISOString(), ticket, session, ...startFields({ stage, model, effort }),
+    // The model the worker-model lever drew that the CLI could not start on, so `model` ran instead; and
+    // the finder model the finder-model lever drew, so its finders ran on §3b Worker models' finder.
+    ...(modelFallback ? { model_fallback: modelFallback } : {}),
+    ...(finderFallback ? { finder_fallback: finderFallback } : {}),
     desk_commit: installed?.commit ?? null, levers: levers.on, unknown_levers: levers.unknown,
     claude_version: claude, lever_fp: fingerprints.fp, lever_fp_missing: fingerprints.missing,
     system_bytes: n(systemBytes), prompt_bytes: n(promptBytes),
@@ -146,6 +151,25 @@ export function logFacts(text) {
   return out;
 }
 
+// ---- time per ticket ------------------------------------------------------------------------------
+// Hours from a ticket's first recorded worker start (each start's `at`) to its merge: null with no
+// merge, no start with a time, or a first start after the merge, never 0.
+function hoursToMerge(starts, mergedAt) {
+  const merged = Date.parse(mergedAt ?? '');
+  const ats = (starts ?? []).map((s) => Date.parse(s?.at ?? '')).filter(Number.isFinite);
+  if (!Number.isFinite(merged) || !ats.length) return null;
+  const first = Math.min(...ats);
+  return first <= merged ? (merged - first) / 3_600_000 : null;
+}
+// Why a per-ticket row has no time: requeued after merging (its round is not finished, and merged_at
+// keeps only its first merge), not merged, or no recorded start. Null when it has one.
+export function timeMissing(r) {
+  if (r.reworked) return 'reworked';
+  if (!Number.isFinite(Date.parse(r.merged_at ?? ''))) return 'not_merged';
+  return hoursToMerge(r.start_records, r.merged_at) == null ? 'no_start' : null;
+}
+export const ticketHours = (r) => (timeMissing(r) ? null : hoursToMerge(r.start_records, r.merged_at));
+
 // ---- one batch -----------------------------------------------------------------------------------
 const add = (into, from) => { for (const [k, v] of Object.entries(from)) into[k] = (into[k] ?? 0) + v; };
 const addQuota = (into, readings) => {
@@ -161,7 +185,7 @@ const addQuota = (into, readings) => {
 // `acc*` only the accepted tickets whose every run did, which is what the per-ticket figure divides.
 const emptyFigures = () => ({
   tickets: 0, accepted: 0, runs: 0, unknownRuns: 0, input: 0, output: 0, cost: 0,
-  accKnown: 0, accInput: 0, accOutput: 0, accCost: 0, fixTries: 0, repairs: {},
+  accKnown: 0, accInput: 0, accOutput: 0, accCost: 0, accHours: [], fixTries: 0, repairs: {},
   parks: 0, answered: 0, denials: {}, reviewRounds: 0, quota: {}, badReadings: 0, starts: 0, spawns: [], ci: {},
 });
 
@@ -200,6 +224,16 @@ function ticketFacts(state, t, from, records) {
   }
   return x;
 }
+// A ticket's starts as its per-ticket row records them, from ticketFacts' session-matched starts.
+const startRecords = (x) => x.starts.map(({ sid, record: s }) => ({
+  at: s?.at ?? null, session: sid || null, stage: s?.stage ?? null, desk_commit: s?.desk_commit ?? null,
+  levers: Array.isArray(s?.levers) ? s.levers : null, claude_version: s?.claude_version ?? null,
+  lever_fp: s?.lever_fp ?? null, system_bytes: s?.system_bytes ?? null, prompt_bytes: s?.prompt_bytes ?? null,
+  ...(s?.model_fallback ? { model_fallback: s.model_fallback } : {}),
+  ...(s?.finder_fallback ? { finder_fallback: s.finder_fallback } : {}),
+}));
+// Only a live ticket goes round again: reworked is never for an archived one (batch-state.mjs).
+const liveReworked = (q, t) => Object.hasOwn(q.tickets ?? {}, t.key) && reworked(t);
 
 // One batch's figures for the window from `since` (epoch ms). `answered` is the digest's answered
 // record ({ "<slug>/<ticket>/<hash>": ISO time }). A queue that cannot be read is { unreadable }.
@@ -226,6 +260,13 @@ export function batchFigures({ queue, state, slug, since, answered = {} }) {
     for (const y of tries) add(f.repairs, { [y.kind ?? 'unknown']: 1 });
     // Per accepted ticket counts only accepted tickets' tries, as fix-tries.mjs counts a try.
     if (merged) f.fixTries += triesMade(tries);
+    // Time as the per-ticket rows read it (ticketRows): the session-matched starts since the ticket's
+    // admission, to its merge. A ticket with no readable admission has no row, so no time.
+    if (merged && Number.isFinite(Date.parse(t.added_at ?? ''))) {
+      const own = from === t.added_at ? x : ticketFacts(state, t, t.added_at, records);
+      const hours = ticketHours({ reworked: liveReworked(q, t), merged_at: t.merged_at, start_records: startRecords(own) });
+      if (hours != null) f.accHours.push(hours);
+    }
     const spent = { input: x.input, output: x.output, cost: x.cost };
     for (const k of Object.keys(spent)) f[k] += spent[k];
     f.parks += x.parks;
@@ -264,6 +305,7 @@ export function totalOf(list) {
       f.quota[r] = had ? { min: Math.min(had.min, q.min), max: Math.max(had.max, q.max) } : { ...q };
     }
     f.spawns.push(...b.spawns);
+    f.accHours.push(...b.accHours);
   }
   return f;
 }
@@ -339,16 +381,11 @@ export function ticketRows({ queue, state, slug, batch = null, since, until = In
     const size = sizeOf(state, t.key);
     const rework = ticketRework(x.logs, t, x.cost);
     const reds = ciRuns && t.branch ? ciRuns.filter((r) => r.branch === t.branch) : [];
-    const starts = x.starts.map(({ sid, record: s }) => ({
-      at: s?.at ?? null, session: sid || null, stage: s?.stage ?? null, desk_commit: s?.desk_commit ?? null,
-      levers: Array.isArray(s?.levers) ? s.levers : null, claude_version: s?.claude_version ?? null,
-      lever_fp: s?.lever_fp ?? null, system_bytes: s?.system_bytes ?? null, prompt_bytes: s?.prompt_bytes ?? null,
-    }));
+    const starts = startRecords(x);
     rows.push({
       slug, batch, key: t.key, type: t.type ?? null, lane: t.lane ?? null, size: size === 'unknown' ? null : size,
       admitted_at: t.added_at, merged_at: t.merged_at ?? null, state: t.state ?? null,
-      // Only a live ticket goes round again: reworked is never for an archived one (batch-state.mjs).
-      reworked: Object.hasOwn(q.tickets ?? {}, t.key) && reworked(t),
+      reworked: liveReworked(q, t),
       cost: x.cost, cost_complete: !x.c || (!x.c.cloud && !x.c.unknown), input: x.input, output: x.output,
       preflight_cost: x.c?.preflight.cost ?? 0, runs: x.c?.runs ?? 0, unknown_runs: x.c?.unknown ?? 0,
       starts: starts.length, fix_tries: triesMade(t.fix_tries), parks: x.parks, parks_by_class: x.parkClasses,
@@ -358,8 +395,9 @@ export function ticketRows({ queue, state, slug, batch = null, since, until = In
       ci_reds: ciRuns ? reds.length : null, ci_reds_by_job: ciRuns ? ciCounts(reds) : null,
       desk_commits: [...new Set(starts.map((s) => s.desk_commit).filter(Boolean))],
       start_records: starts, login: t.login?.name ?? null, pin: pinOf(t.levers),
-      // A start that recorded levers other than the pin's set: false with no pin.
-      pin_mismatch: starts.some((s) => pinDisagrees(t.levers?.set, s.levers)),
+      // A start that recorded levers other than the pin's set, or ran on another model than the one its
+      // worker-model or finder-model lever drew: false with no pin.
+      pin_mismatch: starts.some((s) => pinDisagrees(t.levers?.set, s.levers) || !!s.model_fallback || !!s.finder_fallback),
       // What the starts after the first cost, as a share of `cost`, by cause and failure class (rework.mjs).
       rework_share: rework.share, rework_cost: rework.cost, rework_by_cause: rework.by_cause, rework_by_class: rework.by_class,
       rework_starts: rework.starts,
@@ -512,6 +550,10 @@ export function figureLines(f, { ci, quotaMissing, perStart = false }) {
     : !f.accKnown ? `per accepted ticket: ${NR}: no accepted ticket has its spend fully recorded${leftOut}`
       : `per accepted ticket: ${num(f.accInput / f.accKnown)} input tokens · ${num(f.accOutput / f.accKnown)} output tokens · ${usd(f.accCost / f.accKnown)} API-equivalent, over ${f.accKnown} of ${f.accepted}${leftOut}`);
   lines.push(`fix tries per accepted ticket: ${f.accepted ? (f.fixTries / f.accepted).toFixed(2) : 'no ticket accepted'} (${f.fixTries} made by accepted tickets)`);
+  const timed = f.accHours.length;
+  lines.push(!f.accepted ? 'time per accepted ticket: no ticket accepted'
+    : !timed ? `time per accepted ticket: ${NR}: no accepted ticket has a recorded start`
+      : `time per accepted ticket: median ${quantile(f.accHours, 0.5).toFixed(2)} hours from first start to merge, over ${timed} of ${f.accepted}${timed < f.accepted ? `; ${f.accepted - timed} left out, with no recorded start or requeued after merging` : ''}`);
   lines.push(`repair cycles by kind: ${listOf(f.repairs)}`);
   lines.push(`needs-you items: ${f.parks} raised (worker parks) · ${f.answered} answered (from the digest)`);
   const denials = Object.values(f.denials).reduce((n, v) => n + v, 0);
@@ -594,10 +636,10 @@ if (isMain()) {
     if (args[0] === 'spawn-line') {
       const ticket = opt('--ticket');
       const session = opt('--session');
-      if (!ticket || !session) { console.error('usage: phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--stage <s>] [--model <m>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--log <worker log>]'); process.exit(2); }
+      if (!ticket || !session) { console.error('usage: phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--stage <s>] [--model <m>] [--model-fallback <m>] [--finder-fallback <m>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--log <worker log>]'); process.exit(2); }
       const start = { session, stage: opt('--stage'), model: opt('--model'), effort: opt('--effort') };
       if (opt('--log')) { try { appendFileSync(opt('--log'), spawnEvent(start)); } catch { /* a record that cannot be written never stops a spawn */ } }
-      console.log(spawnLine({ ticket, ...start, systemBytes: opt('--system-bytes'), promptBytes: opt('--prompt-bytes') }));
+      console.log(spawnLine({ ticket, ...start, modelFallback: opt('--model-fallback'), finderFallback: opt('--finder-fallback'), systemBytes: opt('--system-bytes'), promptBytes: opt('--prompt-bytes') }));
     } else if (args.includes('--per-ticket')) {
       const usage = 'usage: phase0-report.mjs --per-ticket [--json] [--days <n> | --since <iso> [--until <iso>]] [--no-ci]';
       const until = opt('--until') == null ? Date.now() : Date.parse(opt('--until'));
