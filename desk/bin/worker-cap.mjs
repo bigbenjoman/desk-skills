@@ -12,7 +12,7 @@
 //     which its page cache keeps low by design), at or over `worker-cap-raise-gb`;
 //   - the lock queues' waiting runs under `worker-cap-lock-share` of their hold points;
 //   - the login's 7-day usage at or under the even pace for the time left before its reset;
-//   - this batch's open PRs at or under `worker-cap-open-prs`;
+//   - the open PRs of every queue on this computer at or under `worker-cap-open-prs`;
 //   - the person not using this computer (person-use.mjs), which caps it regardless.
 // A reading that cannot be taken counts against a raise. A lower comes after
 // `worker-cap-lower-readings` readings in a row under `worker-cap-lower-gb`, or at once with swap use
