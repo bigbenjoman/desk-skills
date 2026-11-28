@@ -82,7 +82,7 @@ import { limitName, limitWord } from './usage-limit.mjs';
 import { startRefresh, readCache, chargesByName, forCosts, unreadSources, allUnread, isFull, fullMonth, prevMonth, actionsCharged, awsByName, vercelLabel, readUseFile, useIsThisMonth } from './cost-cache.mjs';
 import { readCosts, billingUrl, SUPPLIERS } from './costs.mjs';
 import { CLOUD_COST_UNKNOWN, CLOUD_COST_WHY, ranInCloud, readEnded, CLOUD_END_WATCH_MS } from './cloud-worker.mjs';
-import { itemKey, leaseTrialAsk, leaseTrialHome, needsCount, followCheckText } from './needs-you.mjs';
+import { itemKey, leaseTrialAsk, leaseTrialHome, needsCount, followCheckText, parkClaim } from './needs-you.mjs';
 import { readAsks } from './asks.mjs';
 import { latest as latestMerge, readLog as readMergeLog, shortSha } from './merge-log.mjs';
 import { agentVersion, lockVersion, oldCode, readInstalled } from './installed.mjs';
@@ -171,7 +171,8 @@ function stateOf(q, t, ctx, seen) {
   if (answeredPark(t, ctx) || readPark(t, ctx) || clearsPark(t)) return 'waiting';
   // A park a live session claimed is that session's, in any lane; plan-first work that has not waited
   // unclaimed past its wait yet needs nobody either.
-  if (claimOf(t) || (planFirst(t) && !planFirstDue(t, ctx.planFirstMs ?? NOBODY.planFirstMs))) return 'waiting';
+  // A park a batch session claimed (needs-you.mjs claim) is being handled by it.
+  if (claimOf(t) || ctx.handledBy?.(t) || (planFirst(t) && !planFirstDue(t, ctx.planFirstMs ?? NOBODY.planFirstMs))) return 'waiting';
   if (t.state === 'parked' || (t.open_questions ?? 0) > 0) return 'needs';
   if (slotWait(t)) return 'waiting';
   return t.state === 'queued' ? 'queued' : 'ready';
@@ -283,7 +284,12 @@ function holdContext(r) {
   // With passes running and no driver, a granted PR waits on whoever merges for the batch (the session
   // relaying its merge lines), not on the person. `mergeHolds`: §4 Merge holds names a path, and only the
   // driver records a PR's hold (merge_blocked), so with none running the words say a hold makes it theirs.
-  return { releases, merges: granted && (releases || !r.live), batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, basePush, live: r.live, stage, finished, printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug) };
+  // The session handling parked ticket `t` (needs-you.mjs parkClaim), or null.
+  const handledBy = (t) => {
+    if (t?.state !== 'parked' || !r.stateDir) return null;
+    try { return parkClaim(r, t)?.session ?? null; } catch { return null; }
+  };
+  return { releases, merges: granted && (releases || !r.live), batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, basePush, live: r.live, stage, finished, printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), handledBy };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -3870,6 +3876,8 @@ function needSegs(r, x, now = Date.now()) {
   if (k === 'waiting' && slotWait(t)) return [[slotWaitText(t), null]];
   if (k === 'ready') return [[readyWhy(r, t), null]];
   if (claimOf(t)) return [[`being worked in session ${claimOf(t).session}`, null]];
+  const by = k === 'waiting' && r.ctx?.handledBy?.(t);
+  if (by) return [[`being handled by ${by}`, null]];
   if (k === 'waiting' && planFirst(t)) return [[`plan-first work, waiting for a session to claim it (/desk-ticket ${t.key})`, null]];
   const sh = k === 'needs' && stalledHandoff(t, r.ctx);
   if (sh) return [[sh.requeue ? `${sh.text}: requeue it` : sh.text, null]];
@@ -4255,6 +4263,8 @@ function moveOf(r, row, k, t, h, now) {
     if (needsSession(t)) return { text: `Being worked in session ${claimOf(t).session}, which claimed it. It is lane ${t.lane}, so no worker takes it. Once that session has been idle past config §3b "Release idle claims after (hours)", a pass drops the claim and it needs you again${q ? `: ${q}` : '.'}` };
     return { text: `Being worked in session ${claimOf(t).session}, which claimed it. Once that session has been idle past config §3b "Release idle claims after (hours)", with nothing uncommitted in its worktree, a pass sends it back to the workers.` };
   }
+  const by = k === 'waiting' && r.ctx?.handledBy?.(t);
+  if (by) return { text: `Being handled by session ${by}, which claimed its question to answer it${q ? ` (${q})` : ''}. Once that session has been idle past config §3b "Release idle claims after (hours)", it needs you again.` };
   if (k === 'waiting' && planFirst(t)) {
     const h = (r.ctx?.planFirstMs ?? NOBODY.planFirstMs) / 3600e3;
     return { text: `Waits for a session: it is plan-first work, which only an interactive session takes on. Unclaimed for more than ${h}h since it parked (config §3b "${PLAN_FIRST_ROW}"), it reaches needs-you.`,
