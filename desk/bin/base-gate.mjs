@@ -22,6 +22,7 @@ import { join } from 'node:path';
 import * as E from './desk-env.mjs';
 import { readQueue, crashShowsPerson, describeCrash } from './batch-state.mjs';
 import { ensureBaseWorktree, syncBase, mergedTreeCheck } from './base-sync.mjs';
+import { baseSyncSlot } from './preview-slot.mjs';
 import { declarations, ownedSpecs, specFilesAt, runSpecs, batchSpecPaths, idScope } from './spine-check.mjs';
 import { runItem } from './baseline.mjs';
 import { takesFiles } from './test-scope.mjs';
@@ -106,7 +107,12 @@ function gate() {
 
   // The same grant every sync needs: one approval per batch where it is `ask`.
   const { perm, key, ok: push } = E.basePushGrant();
-  const s = syncBase({ path, base: BASE, branch: SOURCE, push, check: mergedTreeCheck() });
+  // Its push starts a preview build, so it holds the preview-build slot as the pass's sync does, waiting
+  // for a build in flight: the gate runs in the background.
+  const repo = E.ghRepo();
+  const openPr = (b) => { try { return execFileSync('gh', ['pr', 'list', '--repo', repo, '--head', b, '--state', 'open', '--json', 'number', '-q', '.[0].number'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; } };
+  const slot = baseSyncSlot(BASE, { repo, openPr, wait: E.PREVIEW_WAIT_S });
+  const s = syncBase({ path, base: BASE, branch: SOURCE, push, check: mergedTreeCheck(), slot });
   if (!s.ok) {
     if (s.reason === 'conflict' || s.reason === 'check') conflict = s.files;
     if (s.reason === 'check') treeCheck = s.check;
