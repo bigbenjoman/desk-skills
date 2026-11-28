@@ -880,7 +880,9 @@ async function byHand(keys, { state, by, front, into, session, assign, now, onLi
   const refuse = (key, text) => { refused.push(key); say(`not admitted ${key}: ${text}`); };
   // The refused tickets a usage limit stopped, refused or put off: each is admitted again once it lifts.
   const limited = new Set();
-  const done = (extra = {}) => ({ ran: true, lines, admitted, refused, limited: [...limited], plan, epics, ...extra });
+  // The tickets ownTicket assigned to the person in this call, for a caller that says so (candidates.mjs admitRun).
+  const assigned = [];
+  const done = (extra = {}) => ({ ran: true, lines, admitted, refused, limited: [...limited], plan, epics, assigned, ...extra });
   // Starting a standing batch has no plan approval, so it needs what standing intake needs.
   const mayStart = E.permission('autopilot-workers') === 'yes';
   // Where §3b Batches run by is `session`, no supervisor runs a standing batch (placeOne `bySession`).
@@ -1014,6 +1016,7 @@ async function byHand(keys, { state, by, front, into, session, assign, now, onLi
     if (own.assign.has(key)) {
       const o = ownTicket(key);
       if (o.why) return refuse(key, `it is unassigned, and was not assigned to you: ${o.why}: run /desk-admit ${key} again`);
+      if (o.assigned) assigned.push(key);
       say(o.line);
     }
     let r = into ? { elsewhere: { route: into, why: `${key} was named for batch ${into}` } } : placeOne(key, rec, { started, by, now, mayStart, session, bySession });

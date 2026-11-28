@@ -908,7 +908,7 @@ node -e 'import(process.argv[1]).then((m) => { const off = (t, b, cat) => consol
   off("J-70", "J-71", "to do"); off("J-80", "J-82", "in progress"); })' "$B/not-now.mjs" > "$T/state-a/not-now.jsonl"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-569 AC1 the held ticket's open blocker in no batch is admitted to its batch, and its hold is an ordinary one" \
-  'grep -qx "admit J-61 --by pass" "$T/admits-a" && [ "$(field J-61 state)" != null ] && [ "$(field J-60 held_by)" = "\"J-61\"" ] && [ "$(field J-60 held_outside)" = null ] && [ "$(field J-60 outside_blockers)" = "[]" ] && echo "$out" | grep -q "outside blockers: J-61, holding J-60, admitted to this batch"'
+  'grep -qx "admit J-61 --by pass --assign no" "$T/admits-a" && [ "$(field J-61 state)" != null ] && [ "$(field J-60 held_by)" = "\"J-61\"" ] && [ "$(field J-60 held_outside)" = null ] && [ "$(field J-60 outside_blockers)" = "[]" ] && echo "$out" | grep -q "outside blockers: J-61, holding J-60, admitted to this batch"'
 check "DS-569 AC2 a blocker that is the person's step is not admitted, and its ticket stays held outside" \
   '! grep -q "J-65" "$T/admits-a" && [ "$(field J-65 state)" = null ] && [ "$(field J-64 held_outside)" = "\"J-65\"" ]'
 check "DS-569 AC3 a Done blocker admits nothing, and the held ticket is released to start" \
@@ -916,14 +916,14 @@ check "DS-569 AC3 a Done blocker admits nothing, and the held ticket is released
 check "DS-569 a blocker in another Jira project, and one whose held item was put off, are not admitted" \
   '! grep -q "X-69" "$T/admits-a" && ! grep -q "J-71" "$T/admits-a" && [ "$(field J-70 held_outside)" = "\"J-71\"" ]'
 check "DS-569 a held item put off before its blockers changed is back, so its blocker is admitted" \
-  'grep -qx "admit J-81 --by pass" "$T/admits-a" && [ "$(field J-80 held_outside)" = null ]'
+  'grep -qx "admit J-81 --by pass --assign no" "$T/admits-a" && [ "$(field J-80 held_outside)" = null ]'
 check "DS-569 a blocker intake refuses is said with its reason, and the ticket stays held outside" \
-  'grep -qx "admit J-73 --by pass" "$T/admits-a" && [ "$(field J-72 held_outside)" = "\"J-73\"" ] && [ "$(field J-72 outside_admit_tried)" = "\"J-73\"" ] && echo "$out" | grep -qF "outside blockers: J-73, holding J-72, not admitted to this batch (not admitted J-73: lane C: needs a plan): admit it with /desk-admit J-73"'
+  'grep -qx "admit J-73 --by pass --assign no" "$T/admits-a" && [ "$(field J-72 held_outside)" = "\"J-73\"" ] && [ "$(field J-72 outside_admit_tried)" = "\"J-73\"" ] && echo "$out" | grep -qF "outside blockers: J-73, holding J-72, not admitted to this batch (not admitted J-73: lane C: needs a plan): admit it with /desk-admit J-73"'
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-569 a refused blocker is not tried again on the next pass" '[ "$(grep -c "J-73" "$T/admits-a")" = 1 ] && [ "$(wc -l < "$T/admits-a" | tr -d " ")" = 3 ]'
 held_on J-74 J-75 new
 out=$(DESK_BATCH=a node "$B/pass.mjs" 2>&1)
-check "DS-569 in a named batch the blocker is admitted into that batch" 'grep -qx "admit J-75 --by pass --into a" "$T/admits-a" && [ "$(field J-74 held_outside)" = null ]'
+check "DS-569 in a named batch the blocker is admitted into that batch" 'grep -qx "admit J-75 --by pass --assign no --into a" "$T/admits-a" && [ "$(field J-74 held_outside)" = null ]'
 held_on J-78 J-79 new; touch "$T/limit-J-79"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-569 a blocker whose triage a usage limit cut off is not counted as tried" '[ "$(field J-78 outside_admit_tried)" = null ] && [ "$(field J-79 state)" = null ]'

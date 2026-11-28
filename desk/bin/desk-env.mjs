@@ -704,7 +704,7 @@ export function admitInRepo(p, key, { by }) {
   const env = otherRepoEnv();
   for (const k of [...PER_REPO_ENV, 'DESK_AUTOPILOT_STATE', 'AUTOPILOT_WRITE_QUEUE']) delete env[k];
   Object.assign(env, { DESK_REPO_DIR: p.root, DESK_REPO_ROOT: p.root, DESK_ADMIT_FROM: from });
-  const x = spawnSync(process.execPath, [intake, 'admit', key, '--by', by, '--json'], { cwd: p.root, env, encoding: 'utf8', maxBuffer: 64 << 20 });
+  const x = spawnSync(process.execPath, [intake, 'admit', key, '--by', by, '--json', '--assign', 'no'], { cwd: p.root, env, encoding: 'utf8', maxBuffer: 64 << 20 });
   let out = null;
   try { out = JSON.parse(String(x.stdout ?? '').trim().split('\n').pop()); } catch { /* no report: the exit and stderr say why */ }
   const mine = (out?.lines ?? []).filter((l) => l.includes(key));

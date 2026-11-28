@@ -1675,6 +1675,14 @@ check "#1591 AC2 the person's no admits it unassigned, its tracker steps under j
 own_cfg no; status OW-5 "To Do" new; rec OW-5 A; : > "$T/jira.calls"
 out=$(admit OW-5 --by ben --assign yes); rc=$?
 check "#1591 AC2 at no, admit admits it without assigning, whatever the answer, and says its tracker steps run under jira-others" '[ $rc -eq 0 ] && [ "$(assigns)" = 0 ] && grep -qx "OW-5 is unassigned and config §3 jira-assign-self is not \"yes\": admitted unassigned, so its tracker steps run under §3 jira-others" <<< "$out" && [ "$(qget tickets.OW-5.state)" = triaged ]'
+# The pass admits unattended with --assign no (nobody answers ask): at ask it is admitted unassigned, and at
+# yes it is still assigned, the --json result naming it under assigned.
+own_cfg ask; status OW-11 "To Do" new; rec OW-11 A; : > "$T/jira.calls"
+out=$(admit OW-11 --by pass --json --assign no); rc=$?
+check "#1591 at ask an unattended admit (--assign no) admits it unassigned, and reports nothing assigned" '[ $rc -eq 0 ] && [ "$(assigns)" = 0 ] && [ "$(qget tickets.OW-11.state)" = triaged ] && [ "$(tail -1 <<< "$out" | jq -c "[.admitted, .assigned]")" = "[[\"OW-11\"],[]]" ]'
+own_cfg yes; status OW-12 "To Do" new; rec OW-12 A; : > "$T/jira.calls"
+out=$(admit OW-12 --by pass --json --assign no); rc=$?
+check "#1591 at yes an unattended admit still assigns it, and its --json result says so" '[ $rc -eq 0 ] && grep -qx "assign OW-12 acc-ben" "$T/jira.calls" && [ "$(tail -1 <<< "$out" | jq -c ".assigned")" = "[\"OW-12\"]" ]'
 out=$(admit OW-9 --assign maybe 2>&1); rc=$?
 check "#1591 --assign takes only yes or no" '[ $rc -eq 11 ] && grep -qx "intake: --assign wants yes or no" <<< "$out"'
 # A GitHub issue: gh issue edit --add-assignee @me, under §3 gh-issue-edit.

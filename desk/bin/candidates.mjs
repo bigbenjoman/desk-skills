@@ -404,12 +404,13 @@ export function admitText(run) {
 
 // One unattended admission for a free slot, at most every CANDIDATES_EVERY_MS: the listing read afresh,
 // and each offered candidate, in its order, checked (admitRefusal) until one passes; that one alone is
-// admitted, at normal position, with `admit(key)` -> {admitted, why, retry}. One the admit refused is
-// passed over for ADMIT_RETRY_MS unless `retry` (a usage limit). An unassigned one admitted is assigned
-// with `assign(key)` -> {ok, why} where `assignSelf` (config §3 jira-assign-self) is `yes`. The run is kept
+// admitted, at normal position, with `admit(key)` -> {admitted, assigned, why, retry}. One the admit
+// refused is passed over for ADMIT_RETRY_MS unless `retry` (a usage limit). The admit itself assigns an
+// unassigned one to the person (intake.mjs, own-ticket.mjs) where `assignSelf` (config §3
+// jira-assign-self) is `yes`; the run says whether it did. The run is kept
 // in <state>/candidate-admit.json, which desk-q reads, unless `dry`. `on` is both §3b rows on: off, it
 // does nothing. -> the pass's lines.
-export function admitRun({ state, base, now = Date.now(), dry = false, list = runList, checks, admit, assign, assignSelf = 'no',
+export function admitRun({ state, base, now = Date.now(), dry = false, list = runList, checks, admit, assignSelf = 'no',
   on = slotCandidatesOn() && admitCandidatesOn() }) {
   if (!on) return [];
   const file = join(state, ADMIT_FILE);
@@ -438,9 +439,8 @@ export function admitRun({ state, base, now = Date.now(), dry = false, list = ru
       run.admitted = { key: c.key };
       if (!c.own) {
         const yes = String(assignSelf ?? '').trim().toLowerCase() === 'yes';
-        const s = yes ? assign(c.key) : null;
-        run.admitted.note = !yes ? `not assigned: config §3 jira-assign-self is ${String(assignSelf ?? '').trim() || 'unset'}`
-          : s?.ok ? 'assigned to you' : `not assigned: ${s?.why ?? 'the assignment failed'}`;
+        run.admitted.note = a.assigned ? 'assigned to you'
+          : yes ? 'not assigned: the admit did not assign it' : `not assigned: config §3 jira-assign-self is ${String(assignSelf ?? '').trim() || 'unset'}`;
       }
       break;
     }
