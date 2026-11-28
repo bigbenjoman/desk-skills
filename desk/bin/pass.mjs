@@ -4140,6 +4140,7 @@ function preflight(key, wt, workerEnv, drawnFinder = null) {
   // A call refused at the usage limit (spawn-worker.sh says so): nothing about the worker failed.
   return { failure, cost, limit: !!failure && /^\[preflight\] usage-limit/m.test(pre), drawnOnly: !!failure && /^\[preflight\] drawn-only/m.test(pre) };
 }
+// lever-part: startModel start
 // The model a ticket's start runs on: the model its pin's worker-model lever drew, other than the
 // baseline, else `base`, §3b Worker models' model for the start. A pin that cannot be read keeps `base`.
 function startModel(t, base) {
@@ -4147,6 +4148,7 @@ function startModel(t, base) {
   try { v = leverValueFor('worker-model', t); } catch { /* a mangled pin: the row's model */ }
   return v && v !== E.MODEL_BASELINE ? v : base;
 }
+// lever-part: startModel end
 // A start's preflight on workerEnv's model. Where that is the model the worker-model lever drew and the
 // CLI cannot start on it (the MODEL check fails), the start runs on `base` instead: workerEnv is moved to
 // it, with AUTOPILOT_MODEL_FALLBACK naming the drawn model for the start's record, and preflighted
