@@ -610,11 +610,14 @@ t('issue-1552 nor does a review or capture try, which writes nothing to the bran
 t('issue-1552 nor a finished try, no session, or a ticket with no cloud PR', [cloudArchiveWait(onPr({ ...liveTry, fix: { ...checksFix, finished: true } }), new Set()), cloudArchiveWait(onPr({ cloud: { pr_at: 'x' } }), new Set()), cloudArchiveWait({ ...liveTry, location: 'local' }, new Set())].join(), ',,');
 // issue-1743 AC3: a conflict try whose session went quiet after the send, or would not take it, is not
 // held for the person to archive that session: its archive item is housekeeping.
-const goneConflict = onPr({ fix: { ...conflictFix }, cloud: { session: 'session_x', url: 'https://claude.ai/code/session_x', pr_at: 'x', abandoned_at: 'y' } });
-t('issue-1743 AC3 a conflict try whose session is recorded abandoned waits on no archive', cloudArchiveWait(goneConflict, new Set()), null);
+const goneConflict = onPr({ fix: { ...conflictFix }, cloud: { session: 'session_x', url: 'https://claude.ai/code/session_x', pr_at: 'x', abandoned_at: 'y', abandoned_after_send: true } });
+t('issue-1743 AC3 a conflict try whose session is recorded abandoned after a send waits on no archive', cloudArchiveWait(goneConflict, new Set()), null);
+const { abandoned_after_send: _sent, ...unsent } = goneConflict.cloud;
+t('issue-1743 AC1 a conflict try on a session recorded abandoned with nothing sent (a stop, the archive wait) still waits',
+  cloudArchiveWait(onPr({ ...goneConflict, cloud: unsent }), new Set()), 'https://claude.ai/code/session_x');
 t('issue-1743 AC3 a checks try on an abandoned session still waits, as before', cloudArchiveWait(onPr({ ...goneConflict, fix: { ...checksFix } }), new Set()), 'https://claude.ai/code/session_x');
 t('issue-1743 a merged-tree conflict try on an abandoned session still waits, as before', cloudArchiveWait(onPr({ ...goneConflict, fix: { ...conflictFix, check: { command: 'c', output: 'o' } } }), new Set()), 'https://claude.ai/code/session_x');
-t('issue-1743 a conflict try on a live session is not abandoned unsent: it is not held here (the pass sends it)', cloudArchiveWait(onPr({ ...liveTry, fix: { ...conflictFix } }), new Set()), 'https://claude.ai/code/session_x');
+t('issue-1743 a conflict try on a live session is still held from a local start: only one recorded abandoned after a send is exempt (cloudFixRoute sends it first)',cloudArchiveWait(onPr({ ...liveTry, fix: { ...conflictFix } }), new Set()), 'https://claude.ai/code/session_x');
 const cm = cloudFixMsg({ pr: 40, branch: 'claude/cw-3', fix: conflictFix, rules: {} });
 t('issue-1743 AC1 the conflict follow-up names the base, the files and how to merge it', cm.includes('It conflicts with `main`') && cm.includes('- src/a.mjs') && cm.includes('- src/b.mjs') && cm.includes('merge origin/main into the branch (git merge, never a rebase or a force push)'), true);
 t('issue-1743 AC1 and like every try it ends with a push to the same branch', cm.includes('push to that same branch: open no new PR') && cm.includes('always end it with a push'), true);
@@ -630,7 +633,9 @@ t('issue-1743 AC1 the session\'s latest PR comment after the send is its reply',
   cloudFixReply({ comments: [cmt('cw-bot', 'on it', '2026-11-28T10:20:00Z'), cmt('CW-Bot', 'merged main, pushing', '2026-11-28T10:40:00Z')], opener: 'cw-bot', since: fixSent }), '2026-11-28T10:40:00.000Z');
 t('issue-1743 AC2 a comment before the send, by someone else, or desk\'s own marker comment is no reply',
   cloudFixReply({ comments: [cmt('cw-bot', 'old', '2026-11-28T09:00:00Z'), cmt('person', 'ping', '2026-11-28T10:30:00Z'), cmt('cw-bot', '<!-- desk-review:verdict v=1 --> clean', '2026-11-28T10:30:00Z')], opener: 'cw-bot', since: fixSent }), null);
-t('issue-1743 AC2 with no opener recorded nothing counts as a reply', cloudFixReply({ comments: [cmt('cw-bot', 'on it', '2026-11-28T10:20:00Z')], opener: null, since: fixSent }), null);
+t('issue-1743 AC1 a review the session posts on its PR after the send is a reply too, desk\'s marker review is not',
+  cloudFixReply({ comments: [cmt('cw-bot', 'on it', '2026-11-28T10:20:00Z')], reviews: [{ author: { login: 'cw-bot' }, body: 'resolved the conflict in src/a.mjs', submittedAt: '2026-11-28T10:50:00Z' }, { author: { login: 'cw-bot' }, body: '<!-- desk-review:local -->', submittedAt: '2026-11-28T11:00:00Z' }], opener: 'cw-bot', since: fixSent }), '2026-11-28T10:50:00.000Z');
+t('issue-1743 AC2 with no opener recorded nothing counts as a reply',cloudFixReply({ comments: [cmt('cw-bot', 'on it', '2026-11-28T10:20:00Z')], opener: null, since: fixSent }), null);
 // issue-1743: a new session replacing one given up on leases its pushes; one with no head is as before.
 const fl = cloudFixPrompt({ key: 'CW-3', repo: 'acme/widgets', pr: 40, branch: 'claude/cw-3', fix: conflictFix, rules: {}, text: 'T', head: 'abcd1234' });
 t('issue-1743 a new session after an abandoned one pushes only with a lease on the head it starts from',

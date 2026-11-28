@@ -1186,14 +1186,14 @@ const cloudEnv = (c) => (c.login && 'config_dir' in c.login ? loginEnv({ tool: '
 // The PR of the fix try out to cloud session `c` (`c.fix`), once its head has moved past the one the try
 // was made for: a row as findCloudPr gives one, which advanceCloud reads on as any cloud PR. Null, said
 // in the report, while it has not: the session is waited on, until its window (cloud-worker.mjs
-// cloudFixWait: half the ticket's ETA) passes from the send, or from its last reply on the PR
-// (cloudFixReply), with no push, which counts it gone, and the try goes back to the queue for a new
+// cloudFixWait: CLOUD_STALL_SHARE of the ticket's ETA) passes from the send with no push and no reply,
+// a reply on the PR (cloudFixReply) renewing the window from it, which counts it gone, and the try goes back to the queue for a new
 // session (cloudFixRoute 'new'). A PR merged or closed meanwhile ends the ticket on it, done, its try
 // finished by its PR's status read.
 function cloudFixPr(t, c, where) {
   const f = c.fix;
   const label = tryLabel(f);
-  const got = shOut('gh', ['pr', 'view', String(f.pr), '--repo', GH_REPO, '--json', 'number,state,headRefOid,headRefName,title,url,createdAt,comments'], { fresh: true });
+  const got = shOut('gh', ['pr', 'view', String(f.pr), '--repo', GH_REPO, '--json', 'number,state,headRefOid,headRefName,title,url,createdAt,comments,reviews'], { fresh: true });
   let v = null;
   try { v = got.ok ? JSON.parse(got.out) : null; } catch { v = null; }
   if (!v?.state || !v.headRefOid) {
@@ -1209,7 +1209,7 @@ function cloudFixPr(t, c, where) {
   }
   if (v.headRefOid !== f.head) return { number: v.number ?? f.pr, title: v.title, url: v.url, headRefName: v.headRefName, createdAt: v.createdAt };
   const given = cloudFixWait(cloudEtaOf(t));
-  const reply = cloudFixReply({ comments: v.comments, opener: c.opener, since: f.sent_at });
+  const reply = cloudFixReply({ comments: v.comments, reviews: v.reviews, opener: c.opener, since: f.sent_at });
   const replied = reply ? `, its last reply at ${reply}` : '';
   const waited = Date.now() - Date.parse(reply ?? f.sent_at);
   if (!(waited > given)) {
@@ -4600,7 +4600,9 @@ function spawnCloud(t, pick) {
     return;
   }
   if (f) lateCloudPush(t, head.head);
-  const onPr = f ? { pr_at: t.cloud?.pr_at ?? PASS_AT, fix: cloudFixOut(f, started, head.head) } : {};
+  // A new session on the PR writes as the login that opened it, so its PR comments count as replies to
+  // its try (cloudFixReply) as the session it replaces did.
+  const onPr = f ? { pr_at: t.cloud?.pr_at ?? PASS_AT, fix: cloudFixOut(f, started, head.head), ...(t.cloud?.opener ? { opener: t.cloud.opener } : {}) } : {};
   // Recorded running before the session starts, which cannot be taken back. A start that fails parks,
   // which moves it off running. `cloud` holds `started` from here, so a refused write of the session
   // below still leaves a running ticket the pass watches for its PR (advanceCloud) rather than skips.
@@ -4652,8 +4654,11 @@ function cloudFixOut(f, at, head) {
 // still the session it replaces: where that session was given up on at another head (abandoned_head,
 // abandonCloud), it pushed after it was recorded abandoned. Reported as a push after a session was ended
 // is (the finished-sessions step below), and recorded on its ended record, so needs-you asks the person
-// to archive it with that reason (cloud-worker.mjs cloudArchiveAsks) (issue-1743). Read once: the head it
-// was given up at is then dropped, so the new writer's own pushes are never read as that session's.
+// to archive it with that reason (cloud-worker.mjs cloudArchiveAsks). Read once: the head it was given up
+// at is then dropped, so the new writer's own pushes are never read as that session's. A push from it
+// after the new writer starts is not read here: a new session leases its pushes against the head it
+// started from and says in a PR comment that the branch moved (cloud-worker.mjs cloudFixPrompt), and a
+// local worker's unforced push is refused, so that push is never overwritten.
 function lateCloudPush(t, head) {
   const c = t.cloud ?? {};
   if (!c.abandoned_head || !head) return;
@@ -4683,13 +4688,16 @@ function cloudFixHead(pr) {
 // Records ticket `t`'s cloud session abandoned (`cloud.abandoned_at`, and `why` as `send_error` where a
 // send failed), with no fix try out to it, and hands it to the repo's finished-session list, where
 // needs-you asks the person to archive it: nothing here can end a cloud session (queue.mjs stopCloud).
-// `sets` go in the same write. `head` is its PR's head as it was given up on (`abandoned_head`), which a
-// new writer's start reads it against (lateCloudPush). -> what was done, for the report
+// `sets` go in the same write. `head`, given where the session was sent a fix try first (its window
+// passed, or the send failed), is its PR's head as it was given up on (`abandoned_head`), which a new
+// writer's start reads it against (lateCloudPush), and marks it `abandoned_after_send`, which lets a
+// conflict try start elsewhere without the archive (pass/shared.mjs cloudArchiveWait).
+//   -> what was done, for the report
 function abandonCloud(t, why, sets = [], head = null) {
   const c = t.cloud ?? {};
   const at = new Date().toISOString();
   const { fix: _f, ...rest } = c;
-  const cloud = { ...rest, abandoned_at: at, ...(why ? { send_error: why } : {}), ...(head ? { abandoned_head: head } : {}) };
+  const cloud = { ...rest, abandoned_at: at, ...(why ? { send_error: why } : {}), ...(head ? { abandoned_head: head, abandoned_after_send: true } : {}) };
   q('set', t.key, `cloud=${JSON.stringify(cloud)}`, ...sets);
   t.cloud = cloud;
   return listForArchive(t, at);

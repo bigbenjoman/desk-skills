@@ -85,9 +85,10 @@ export function* decideSpawn(s) {
   // on needs-you's archive list first: until then the old session may still push there, and two writers
   // race each other's pushes, or its late push is read as the new session's. A try its PR no longer needs
   // (merged, closed, or moved past its head) is ended first, as at any spawn, and abandons nothing. A
-  // conflict try whose session was recorded abandoned after it was sent there has no wait (issue-1743:
-  // pass/shared.mjs cloudArchiveWait): its new writer leases its pushes, and a push from the old session
-  // after it was recorded abandoned is reported as a push after an end is (pass.mjs lateCloudPush).
+  // conflict try whose session was recorded abandoned after a fix try was sent there has no wait
+  // (pass/shared.mjs cloudArchiveWait): a push from the old session before its new writer starts is
+  // reported as a push after an end is (pass.mjs lateCloudPush), and one after is refused, never
+  // overwritten (a new session leases its pushes; a local worker never forces one).
   if (s.archiveWait) {
     if (yield { type: 'fix-try-stale', key }) return yield skip;
     const done = yield { type: 'cloud-archive-wait', key };

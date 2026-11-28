@@ -509,21 +509,21 @@ export function cloudFollowUpMsg({ pr, head, mark, checks = [] }) {
 // reply (cloudFixReply), is counted gone, and the try goes to a new session (pass.mjs advanceCloud).
 // CLOUD_FIX_WAIT_MS is the window of a ticket with no ETA.
 export const CLOUD_FIX_WAIT_MS = 2 * 3_600_000;
-// The window a sent fix try is given (issue-1743): cloudStall's margin, CLOUD_STALL_SHARE of the ticket's
-// ETA (cloudEta), or CLOUD_FIX_WAIT_MS with none. -> ms
+// The window a sent fix try is given: cloudStall's margin, CLOUD_STALL_SHARE of the ticket's ETA
+// (cloudEta), or CLOUD_FIX_WAIT_MS with none. -> ms
 export const cloudFixWait = (eta) => (eta?.ms > 0 ? eta.ms * CLOUD_STALL_SHARE : CLOUD_FIX_WAIT_MS);
-// When the session's latest reply on its PR since the send `since` was posted: a PR comment by the PR's
-// opener (`opener`, cloud.opener, whose login a cloud session writes as) created after `since`. A comment
-// opening with an HTML marker is desk's own, posted under the same login, and is no reply. `comments` are
-// gh pr view --json comments'. With no opener recorded nothing counts, as a person's comment would.
-//   -> ISO time, or null
-export function cloudFixReply({ comments = [], opener = null, since }) {
+// When the session's latest reply on its PR since the send `since` was posted: a PR comment or review by
+// the PR's opener (`opener`, cloud.opener, whose login a cloud session writes as) made after `since`. A
+// body opening with an HTML marker is desk's own, posted under the same login, and is no reply.
+// `comments` and `reviews` are gh pr view --json comments,reviews'. With no opener recorded nothing
+// counts, as a person's comment would. -> ISO time, or null
+export function cloudFixReply({ comments = [], reviews = [], opener = null, since }) {
   const from = Date.parse(since ?? '');
   if (!opener || !Number.isFinite(from)) return null;
   const own = String(opener).trim().toLowerCase();
-  const at = (comments ?? [])
-    .filter((c) => String(c?.author?.login ?? '').toLowerCase() === own && !/^\s*<!--/.test(String(c?.body ?? '')))
-    .map((c) => Date.parse(c.createdAt ?? ''))
+  const at = [...(comments ?? []).map((c) => [c, c?.createdAt]), ...(reviews ?? []).map((r) => [r, r?.submittedAt])]
+    .filter(([c]) => String(c?.author?.login ?? '').toLowerCase() === own && !/^\s*<!--/.test(String(c?.body ?? '')))
+    .map(([, when]) => Date.parse(when ?? ''))
     .filter((ms) => Number.isFinite(ms) && ms > from);
   return at.length ? new Date(Math.max(...at)).toISOString() : null;
 }
@@ -584,7 +584,7 @@ export function cloudFixMsg({ pr, branch, fix, rules }) {
 // "Cloud environment" set, it first checks it runs there, and is told how to start the database and
 // services its ticket needs. Its PR has its screenshots already, so it is given no screenshot ref.
 // `head` is the PR's head as the try started (pass.mjs cloudFixHead): every push leases against it, or
-// against its own last push, so a late push from the session it replaces is never overwritten (issue-1743).
+// against its own last push, so a late push from the session it replaces is never overwritten.
 export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, env = null, needs = null, setup = null, head = null }) {
   return [
     `Work a fix try on PR #${pr} of ticket ${key} in ${repo}, unattended: nobody reads this session, so take every call yourself and say what you chose in a PR comment. ` +
