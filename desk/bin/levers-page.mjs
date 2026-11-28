@@ -874,7 +874,7 @@ function changeDetails(e) {
 // new reading, an arm set by hand); only a reason desk wrote for the log (incomplete evidence, a lever's
 // code changing, anything naming missing files) gives way to its reason code's wording.
 const MACHINE_REASONS = Object.freeze(['evidence_incomplete', 'fp_reset']);
-const shownReason = (e) => (MACHINE_REASONS.includes(e.kind) || e.missing ? e.wording ?? e.reason : e.reason ?? e.wording);
+export const shownReason = (e) => (MACHINE_REASONS.includes(e.kind) || e.missing ? e.wording ?? e.reason : e.reason ?? e.wording);
 
 // ---- the change log: changes no test can split, with the tickets either side ------------------------------------
 const LOG_KIND = Object.freeze({ pr: { label: 'Merged PR', word: 'PR' }, config: { label: 'Settings', word: 'setting' }, claude: { label: 'Claude version', word: 'version' } });

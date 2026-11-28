@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { localDay } from './desk-env.mjs';
 import { addDays, keyMs } from './day-keys.mjs';
 import { ROWS, norm } from './config-schema.mjs';
-import { changeWhat, claudeTitle } from './levers-page.mjs';
+import { changeWhat, claudeTitle, shownReason } from './levers-page.mjs';
 
 const VERSION = 1;
 const PAGE_DAYS = 7;
@@ -170,7 +170,7 @@ export function changesSlices(view, { now = Date.now() } = {}) {
         const x = { kind: 'lever', at: e.at, repo: e.repo === '*' ? 'every repo' : e.repo };
         return {
           id: idOf(x, `${e.kind}|${e.lever ?? (e.levers ?? []).join(',')}|${j(e.to)}`), ...x, day: localDay(Date.parse(e.at), tz), title: changeWhat(e),
-          note: e.wording ?? e.reason ?? null, change: e.kind, lever: e.lever ?? null, levers: e.levers ?? (e.lever ? [e.lever] : []), from: e.from ?? null, to: e.to ?? null,
+          note: shownReason(e) ?? null, change: e.kind, lever: e.lever ?? null, levers: e.levers ?? (e.lever ? [e.lever] : []), from: e.from ?? null, to: e.to ?? null,
           ticket: e.ticket ?? null, eval_id: e.eval_id ?? null, before: null, after: null, why: { figures: 'a lever change is measured on its lever’s page' },
         };
       }),

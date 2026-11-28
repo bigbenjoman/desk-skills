@@ -763,8 +763,8 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     { kind: 'transition', lever: 'memory', from: 'trial', to: 'reverted', actor: 'levers-evaluate', reason_code: 'nope', reason: 'ask pat@example.com', at: iso(1 * DAY) },
     { kind: 'row_change', actor: 'ben', reason_code: 'row_change', reason: 'now reads `auto`', before: 'auto', after: 'auto', at: iso(2 * DAY) },
     // Two choices for one lever logged under one time are two changes.
-    { kind: 'override', lever: 'memory', to: 'on', actor: 'ben', reason_code: 'decide', reason: 'chosen', at: iso(1.5 * DAY) },
-    { kind: 'override', lever: 'memory', to: 'off', actor: 'ben', reason_code: 'decide', reason: 'chosen', at: iso(1.5 * DAY) },
+    { kind: 'override', lever: 'memory', to: 'on', actor: 'ben', reason_code: 'ben_override', reason: 'set on by hand with levers decide', at: iso(1.5 * DAY) },
+    { kind: 'override', lever: 'memory', to: 'off', actor: 'ben', reason_code: 'ben_override', reason: 'set off by hand with levers decide', at: iso(1.5 * DAY) },
   ]);
   // A freeze is written to every repo's lever log under one time.
   const freeze = jsonl([{ kind: 'freeze', repo: '*', actor: 'ben', reason_code: 'freeze', reason: 'frozen by hand', at: iso(3 * DAY) }]);
@@ -788,6 +788,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('AC1 a levers row change that changed nothing is left out', e1.some((e) => e.change === 'row_change'), false);
   t('AC1 the counts by kind, the page\'s, every page\'s and the day\'s', j([p1.counts, p1.totals.all, p1.days[0].counts.all]), j([{ all: 16, lever: 4, pr: 2, settings: 9, claude: 1 }, 17, 11]));
   t('AC1 two choices for one lever under one time are both kept', e1.filter((e) => e.change === 'override').length, 2);
+  t('AC4 a lever set by hand keeps the reason naming the value, as the Levers page shows it', j(e1.filter((e) => e.change === 'override').map((e) => e.note).sort()), j(['set off by hand with levers decide', 'set on by hand with levers decide']));
   t('AC1 a freeze in every repo\'s lever log is one entry', j(e1.filter((e) => e.change === 'freeze').map((e) => [e.title, e.repo])), j([['Trials frozen in every repo', 'every repo']]));
   const port = settings.find((e) => e.rows[0].row === 'Preferred dev-server port');
   t('AC2 several edits to one row in a minute are one entry naming the row and the count', j([port.title, port.rows.length, port.rows[0].edits, port.rows[0].was, port.rows[0].now]), j(['Preferred dev-server port changed', 1, 2, ['3200'], ['3202']]));
