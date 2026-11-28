@@ -371,16 +371,14 @@ export function createShell(electron, {
 
 // One copy only: a second launch hands over to the first, whose window comes to the front. A desk://
 // link reaches the running copy as open-url on macOS (from before the app is ready when it starts
-// Desk: main.mjs passes launch-links.mjs's onOpenUrl, which caught it), or as the second launch's
-// arguments elsewhere.
-const openUrls = (app) => (fn) => app.on('open-url', (e, url) => { e?.preventDefault?.(); fn(url); });
-export function run(electron, opts, argv = process.argv, onOpenUrl = openUrls(electron.app)) {
+// Desk), or as the second launch's arguments elsewhere.
+export function run(electron, opts, argv = process.argv) {
   const { app } = electron;
   if (!app.requestSingleInstanceLock()) { app.quit(); return null; }
   let shell = null, pending = linkIn(argv) ? deepLinkRoute(linkIn(argv)) : null;
   const open = () => shell?.open();
   const link = (url) => { const to = deepLinkRoute(url); if (shell) shell.navigate(to); else pending = to; };
-  onOpenUrl(link);
+  app.on('open-url', (e, url) => { e?.preventDefault?.(); link(url); });
   app.on('second-instance', (_e, args) => { const url = linkIn(args); if (url) link(url); else open(); });
   app.on('activate', open);
   app.whenReady().then(() => {
