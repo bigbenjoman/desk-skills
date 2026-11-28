@@ -62,7 +62,7 @@ export function apply(s, e) {
   const lastAt = at != null && (s.lastAt == null || at > s.lastAt) ? at : s.lastAt;
   const push = (x = e) => ({ events: [...s.events, { ...x, seq: s.seq + 1 }].slice(-KEEP), seq: s.seq + 1 });
   switch (e.kind) {
-    case 'rotated': return { ...s, lastAt, rounds: [...s.rounds, { round: s.round, events: s.events }], round: e.round, events: [{ ...e, seq: s.seq + 1 }], seq: s.seq + 1 };
+    case 'rotated': return { ...s, lastAt, waiting: false, rounds: [...s.rounds, { round: s.round, events: s.events }], round: e.round, events: [{ ...e, seq: s.seq + 1 }], seq: s.seq + 1 };
     case 'error': return { ...s, error: e };
     case 'waiting': return { ...s, waiting: true };
     case 'init': return { ...s, lastAt, model: e.model ?? s.model, session: e.session ?? s.session };
@@ -181,7 +181,7 @@ function Tile({ w, log, now, open }) {
       </div>
       {stuck != null ? (
         <div className="flex items-center gap-1.5 text-[12.5px] text-needs">
-          <Icon name="hourglass" size={14} />No activity for {Math.floor(stuck / 60000)} min. It may be stuck.
+          <Icon name="hourglass" size={14} /><span>No activity for {Math.floor(stuck / 60000)} min. It may be stuck.</span>
           <span className="grow" /><button type="button" className={OUTLINE} onClick={open}>Look closer</button>
         </div>
       ) : (
@@ -330,7 +330,7 @@ function Cards({ events, w, base, get, thinking, rounds, shownRounds, showRound 
         return (
           <Divider key={k}>
             Round {e.round}{w?.fix_try != null ? ` · fix try ${w.fix_try}` : ''} started {clock(e.at)}
-            {before.map((r) => <span key={r.round}>· <button type="button" className="underline" aria-expanded={shownRounds.has(r.round)} onClick={() => showRound(r.round)}>{shownRounds.has(r.round) ? 'Hide' : 'Show'} round {r.round}</button></span>)}
+            {before.map((r) => <span key={r.round}> · <button type="button" className="underline" aria-expanded={shownRounds.has(r.round)} onClick={() => showRound(r.round)}>{shownRounds.has(r.round) ? 'Hide' : 'Show'} round {r.round}</button></span>)}
           </Divider>
         );
       }

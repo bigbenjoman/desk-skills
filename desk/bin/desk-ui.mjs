@@ -788,7 +788,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       for (const r of all) {
         if (!r.q || r.error) continue;
         for (const x of r.rows ?? []) {
-          if (x.k === 'ready') ready.set(r.slug, (ready.get(r.slug) ?? 0) + 1);
+          // The Queue's Ready group: an untriaged (queued) ticket is ready too (desk-q-model GROUP_OF).
+          if (x.k === 'ready' || x.k === 'queued') ready.set(r.slug, (ready.get(r.slug) ?? 0) + 1);
           if (x.k !== 'running') continue;
           const t = x.t, key = t.key;
           let logAt = null;

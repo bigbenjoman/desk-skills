@@ -124,7 +124,7 @@ export const reasonOf = (e) => REASONS[e?.code] ?? String(e?.code ?? e?.message 
 function makeTailer(file, { emit, now, pollMs, backfillBytes, ring, tilde, counter }) {
   const events = [];
   let ino = null, offset = 0, partial = Buffer.alloc(0), round = roundOf(file), error = null, missing = false, closed = false;
-  let watcher = null, poll = null, pending = false;
+  let watcher = null, poll = null, pending = false, opened = false;
   const name = basename(file);
 
   const keep = (e) => { events.push(e); if (events.length > ring) events.shift(); };
@@ -162,13 +162,16 @@ function makeTailer(file, { emit, now, pollMs, backfillBytes, ring, tilde, count
       if (e.code === 'ENOENT') { if (!missing) { missing = true; push({ kind: 'waiting' }, ino != null); } return; }
       return fail(e);
     }
+    // `first`: the first read of this file. Only the read as the tailer opens is a backfill: a log that
+    // starts (or becomes readable) after that is read from its start, as it grows.
     const first = ino == null;
+    const backfilling = !opened;
     if (!first && (st.ino !== ino || st.size < offset)) {
       offset = 0; partial = Buffer.alloc(0); round = roundOf(file);
       push({ kind: 'rotated', round, at: new Date(now()).toISOString() }, true);
     }
     ino = st.ino; missing = false;
-    if (first) offset = Math.max(0, st.size - backfillBytes);
+    if (first) offset = backfilling ? Math.max(0, st.size - backfillBytes) : 0;
     if (st.size <= offset) return;
     let fd;
     try { fd = openSync(file, 'r'); } catch (e) { ino = first ? null : ino; return fail(e); }
@@ -179,16 +182,17 @@ function makeTailer(file, { emit, now, pollMs, backfillBytes, ring, tilde, count
       const n = readSync(fd, buf, 0, buf.length, offset);
       let chunk = buf.subarray(0, n), start = offset;
       // A backfill that starts inside the log starts at its next line.
-      if (first && offset > 0) { const nl = chunk.indexOf(10); start = offset + (nl < 0 ? n : nl + 1); chunk = nl < 0 ? Buffer.alloc(0) : chunk.subarray(nl + 1); }
+      if (first && backfilling && offset > 0) { const nl = chunk.indexOf(10); start = offset + (nl < 0 ? n : nl + 1); chunk = nl < 0 ? Buffer.alloc(0) : chunk.subarray(nl + 1); }
       offset += n;
       error = null;
-      lines(chunk, start, !first);
+      lines(chunk, start, !backfilling);
       if (offset < st.size) later();
     } catch (e) { fail(e); } finally { closeSync(fd); }
   }
   const later = () => { if (!pending && !closed) { pending = true; setImmediate(check); } };
 
   check();
+  opened = true;
   try {
     watcher = watch(dirname(file), (_t, f) => { if (f == null || String(f).startsWith(name)) later(); });
     watcher.on('error', () => { watcher?.close(); watcher = null; });
