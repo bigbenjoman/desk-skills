@@ -120,11 +120,15 @@ ticket goes to a cloud session while "Cloud sessions at once" has room. Local sl
 local-only tickets: a cloud-able one takes a local slot only with the cloud full, a local slot left free
 for the whole last pass, and one free now beyond those the local-only tickets behind it want. The
 ticket records where it started and why (`start_place`), which desk-q's ticket screen shows as Place.
-**While you use this computer** (processes that are not desk workers, their dev servers or test runs,
-or desk itself, hold more memory or CPU than the machine profile's `person-baseline-gb` and
-`person-baseline-cpu` by `person-use-gb` or `person-use-cpu`), the local cap drops to
-`person-use-floor` (1 unset), for local-only tickets, and cloud-able tickets go only to the cloud. No
-running worker is stopped. The cap comes back once your use has stayed under the threshold for
+**While you use this computer** (the keyboard or mouse has had input within `person-idle-min`
+minutes, 5 unset), the local cap drops to `person-use-floor` (1 unset), for local-only tickets, and
+cloud-able tickets go only to the cloud. No running worker is stopped. Input idle for longer turns the
+mode off at once, whatever memory and CPU read. The idle time comes from `ioreg` on macOS,
+GetLastInputInfo through PowerShell on Windows and WSL, and `xprintidle` or logind on Linux. Only where
+none of those gives a reading does the fallback decide, and the line says so: processes that are not
+desk workers, their dev servers or test runs, or desk itself, holding more memory or CPU than the
+machine profile's `person-baseline-gb` and `person-baseline-cpu` by `person-use-gb` or
+`person-use-cpu`, with the cap coming back once that has stayed under the threshold for
 `person-use-calm-min` minutes (10 unset). Unset, the baseline is 15% of `memory-gb` and 5% of
 `cpu-cores`, and the threshold 10% of `memory-gb` and 25% of `cpu-cores`. The mode is off unless the
 machine's own profile has `person-use=on` (`desk-env machine set person-use=on`): unset or `off`, and
