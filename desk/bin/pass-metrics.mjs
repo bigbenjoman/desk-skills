@@ -7,7 +7,7 @@
 // streak and whether it was warned live on the queue's `pass` record (collision_streak,
 // collision_warned), and a pass where the condition does not hold resets both.
 //
-// A line also carries `held_by` and `cap`, which desk-q audit checks the screens against (#1748):
+// A line also carries `held_by` and `cap`, which desk-q audit checks the screens against:
 //   held_by  { KEY: reason } for each ticket the pass held: `collision` for one behind a running
 //            ticket's files, else the hold that kept an eligible ticket unspawned (memory, lock, usage),
 //            `other` for any other spawn hold, `slots` where the worker slots were full
@@ -19,11 +19,12 @@
 // seconds each step took. `node pass-metrics.mjs setup-medians [<state dir> ...]` reports each repo's
 // median per step over its new worktrees: every repo under ~/.desk-autopilot when none is named, each
 // one's standing batch and named batches together, else each named state dir on its own.
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { namedBatches } from './batches.mjs';
+import { tailText } from './harvest.mjs';
 import { quantile } from './quantile.mjs';
 
 export const STREAK_PASSES = 10;
@@ -45,7 +46,6 @@ export function heldCounts({ collision = 0, unspawned = 0, why = null }) {
 // Each held ticket's reason, { KEY: reason }: `collisions` the keys held on a file's budget, `unspawned`
 // the eligible keys left unspawned, under `why` (memory, lock or usage), else `other` where another
 // spawn hold (`held`) kept them, else `slots`. A key held on a collision keeps that reason.
-export const HELD_BY_REASONS = [...HOLD_REASONS, 'other', 'slots'];
 export function heldBy({ collisions = [], unspawned = [], why = null, held = false }) {
   const rest = why && why !== 'collision' && HOLD_REASONS.includes(why) ? why : held ? 'other' : 'slots';
   return { ...Object.fromEntries(unspawned.map((k) => [k, rest])), ...Object.fromEntries(collisions.map((k) => [k, 'collision'])) };
@@ -68,14 +68,7 @@ export function effectiveCap({ config, machineCap = null, memRoom = Infinity, ru
 const TAIL_BYTES = 256 * 1024;
 export function latestLine(state) {
   let raw;
-  try {
-    const fd = openSync(metricsPath(state), 'r');
-    try {
-      const size = fstatSync(fd).size, n = Math.min(size, TAIL_BYTES), buf = Buffer.alloc(n);
-      readSync(fd, buf, 0, n, size - n);
-      raw = buf.toString('utf8');
-    } finally { closeSync(fd); }
-  } catch { return null; }
+  try { raw = tailText(metricsPath(state), TAIL_BYTES); } catch { return null; }
   const lines = raw.split('\n').filter((l) => l.trim());
   for (const l of lines.slice(-2).reverse()) {
     try { const e = JSON.parse(l); if (e && typeof e === 'object') return e; } catch { /* a torn line */ }

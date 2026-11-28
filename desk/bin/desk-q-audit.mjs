@@ -1,18 +1,19 @@
-// desk-q audit's checks (#1748): what desk-q shows for one repo, held against the queue, the last pass's
+// desk-q audit's checks: what desk-q shows for one repo, held against the queue, the last pass's
 // line in passes.jsonl and the session registry. desk-q.mjs auditInput renders every view and gathers
 // what each check reads; the checks here are pure, so a test feeds them a fixture of its own.
 //
-//   counts      each header count (repo JSON's running, ready, merging, waiting, needs_you,
-//               after_merge) equals the rows the Queue shows under that section, and each section's
-//               heading count equals its rows
+//   counts      each header count (the Queue's counts line as shown, and the repo JSON's running,
+//               ready, merging, waiting, needs_you, after_merge) equals the rows the Queue shows under
+//               that section, and each section's heading count equals its rows
 //   workers     the workers shown running (local and cloud) equal the live worker sessions (the
 //               registry's sessions of running tickets and the base conflict fix) plus the cloud
 //               sessions in use; skipped when the registry cannot be read
 //   ready-hold  every ready row's hold matches the hold the last pass recorded for that ticket
 //               (passes.jsonl `held_by`); skipped for a line from before the field
 //   finishing   no row reads finishing whose ticket has a fix try queued and not started
-//   cap         the cap shown equals the cap the last pass ran under (its `cap.effective`, else
-//               config's), and says why where that differs from config
+//   cap         the cap shown, on the Queue's header and on home's row, equals the cap the last pass
+//               ran under (its `cap.effective`, where it ran under the config read now, else config's),
+//               and says why where that differs from config
 //   width       no line of any view is wider than the terminal the audit renders at
 //   render      every view renders, as text and as JSON
 //
@@ -21,7 +22,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { addAsk } from './asks.mjs';
-import { writeJsonAtomic } from './dir-lock.mjs';
+import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { cloudSessionLive, runsInCloud } from './pass/shared.mjs';
 
 export const INVARIANTS = ['render', 'counts', 'workers', 'ready-hold', 'finishing', 'cap', 'width'];
@@ -45,12 +46,32 @@ export function sectionsOf(rows) {
 }
 
 // The hold a ready row's wait words (desk-q startWait) name, as pass-metrics.mjs heldBy's reasons:
-// collision, slots or other, `none` for a row with no hold.
+// collision, memory, lock, usage, slots or other, `none` for a row with no hold.
 export function shownHold(wait) {
   if (wait == null) return 'none';
   if (/\(collides on |\(shared files\)/.test(wait)) return 'collision';
+  if (/\bmemory\b/.test(wait)) return 'memory';
+  if (/\btest (lock|suite)\b/.test(wait)) return 'lock';
+  if (/\busage\b/.test(wait)) return 'usage';
   if (/^waits for (a worker|a machine slot|a cloud session) /.test(wait)) return 'slots';
   return 'other';
+}
+
+// The header's count of each Queue section, from the counts line as shown (desk-q countsLine), read up
+// to its first bar, past which come the done count and the merge drivers' log lines: a state it leaves
+// out counts 0. { 'Running': n, … }, keyed by SECTIONS' headings.
+const HEADER_COUNTS = [
+  ['Running', (t) => { const m = /(\d+) local · ☁ (\d+) cloud/.exec(t); return m ? Number(m[1]) + Number(m[2]) : num(/● (\d+) running/, t); }],
+  ['Ready', (t) => num(/○ (\d+) ready/, t)],
+  ['Merging', (t) => num(/▸ (\d+) merging/, t)],
+  ['Waiting', (t) => num(/(\d+) waiting\b/, t)],
+  ['Needs you', (t) => num(/◆ (\d+) tickets? needs? you/, t)],
+  ['Checks after merge', (t) => num(/(\d+) checks? after merge/, t)],
+];
+const num = (re, t) => Number(re.exec(t)?.[1] ?? 0);
+export function headerCounts(text) {
+  const t = String(text).split(' │ ')[0];
+  return Object.fromEntries(HEADER_COUNTS.map(([name, f]) => [name, f(t)]));
 }
 
 // The live sessions of a place's batches: each running ticket on this computer whose session the
@@ -68,7 +89,7 @@ export function liveWorkers(batches, liveSids) {
   return { local, cloud };
 }
 
-const SPAWN_HOLDS = ['memory', 'lock', 'usage', 'other'];
+const NAMED_HOLDS = ['memory', 'lock', 'usage'];
 
 const checks = {
   render: (v) => (v.renders ?? []).map((r) => `${r.view} does not render: ${r.error}`),
@@ -78,6 +99,12 @@ const checks = {
     const s = sectionsOf(v.queueRows);
     const out = [];
     for (const [name, sec] of Object.entries(s)) if (sec.n !== sec.rows) out.push(`${name} is headed ${sec.n} but shows ${sec.rows} row${sec.rows === 1 ? '' : 's'}`);
+    if (v.countsLine != null) {
+      for (const [name, n] of Object.entries(headerCounts(v.countsLine))) {
+        const rows = s[name]?.rows ?? 0;
+        if (n !== rows) out.push(`the header line shows ${n} ${name.toLowerCase()} but ${name} shows ${rows} row${rows === 1 ? '' : 's'}`);
+      }
+    }
     const repo = v.repoJson?.repo;
     if (repo && !repo.error) {
       for (const [field, name] of SECTIONS) {
@@ -103,23 +130,30 @@ const checks = {
     if (!x.heldBy) return [];
     const shown = shownHold(x.wait), last = x.heldBy[x.key] ?? 'none';
     // The pass and the screen count slots apart (the pass its batch's own, the screen the machine's too,
-    // and a slot frees between them), so a slot hold matches either way: a collision shown on one side
-    // only breaks, and so does a spawn hold the pass kept that the screen shows as no hold at all.
-    const breaks = (last === 'collision') !== (shown === 'collision') || (shown === 'none' && SPAWN_HOLDS.includes(last));
+    // and a slot frees between them), so slots and no hold match either way, and the pass's slots match
+    // a screen's other slot words ("workers set to 0"). Anything else must name the same hold: a
+    // collision, memory, lock or usage on one side only breaks, so does another spawn hold the pass kept
+    // that the screen shows as no hold, and a hold the screen names that the pass held nothing on.
+    const named = (h) => h === 'collision' || NAMED_HOLDS.includes(h);
+    const breaks = ((named(last) || named(shown)) && last !== shown) || (last === 'other' && shown === 'none') || (last === 'none' && shown === 'other');
     return breaks ? [`${x.key} shows ${x.wait == null ? 'no hold' : `"${x.wait}"`}, but the last pass held it on ${last}`] : [];
   }),
 
   finishing: (v) => (v.finishing ?? []).filter((x) => x.fix && !x.fix.finished && !x.fix.started)
     .map((x) => `${x.key} shows finishing while its fix try is queued`),
 
+  // A pass line from before a config change ran under another config, so it says nothing of the cap now.
   cap(v) {
-    if (v.capLine == null) return [];
-    const m = /· cap (\d+)( \(([^)]*)\))?/.exec(v.capLine);
-    if (!m) return [`the cap is not on the header line: ${v.capLine}`];
-    const shown = Number(m[1]), want = Number.isInteger(v.passCap?.effective) ? v.passCap.effective : v.configCap;
-    if (shown !== want) return [`the cap shows ${shown}, but the last pass ran under ${want}`];
-    if (want !== v.configCap && !m[3]) return [`the cap shows ${shown} without why it differs from config's ${v.configCap}`];
-    return [];
+    const p = v.passCap;
+    const want = Number.isInteger(p?.effective) && p.config === v.configCap ? p.effective : v.configCap;
+    return (v.capLines ?? []).flatMap(({ view, line }) => {
+      const m = /\bcap (\d+)( \(([^)]*)\))?/.exec(line);
+      if (!m) return [`the cap is not on ${view}'s line: ${line}`];
+      const shown = Number(m[1]);
+      if (shown !== want) return [`${view} shows cap ${shown}, but the last pass ran under ${want}`];
+      if (want !== v.configCap && !m[3]) return [`${view} shows cap ${shown} without why it differs from config's ${v.configCap}`];
+      return [];
+    });
   },
 
   width: (v) => (v.lines ?? []).filter((l) => l.text.length > v.width)
@@ -139,23 +173,38 @@ export function parseBreaks(out) {
   });
 }
 
+// What a pass's run of desk-q audit came to, from spawnSync's result `a`: { breaks } where it ran
+// (none when clean), else { why } it did not. Node exits 1 on its own when a module fails to load, so
+// an exit 1 that names no break did not run either.
+export function auditOutcome(a, timeoutMs) {
+  const breaks = a.status === 1 ? parseBreaks(a.stdout) : [];
+  if (a.error) return { why: a.error.message };
+  if (a.signal) return { why: `no answer within ${timeoutMs / 1000}s` };
+  if ((a.status !== 0 && a.status !== 1) || (a.status === 1 && !breaks.length)) return { why: `exited ${a.status}: ${String(a.stderr ?? '').trim().split('\n').pop()}` };
+  return { breaks };
+}
+
 // Logs each invariant `breaks` names as a needs-you ask of kind desk-bug in the repo's standing state
 // folder `repoState`, at most once per invariant per local day `day` (YYYY-MM-DD), kept in
 // <repoState>/audit-logged.json. Until the findings log (#1592) lands, that ask is the desk finding.
+// The standing batch's pass and a named batch's share the file and run apart, so it is read, decided
+// and written under its lock.
 //   -> the invariants logged now
 const loggedPath = (repoState) => join(repoState, 'audit-logged.json');
 export function logBreaks(repoState, breaks, { repo, day, now = Date.now() }) {
-  let logged = {};
-  try { logged = JSON.parse(readFileSync(loggedPath(repoState), 'utf8')) ?? {}; } catch { /* none logged yet */ }
-  const by = new Map();
-  for (const b of breaks) by.set(b.invariant, [...(by.get(b.invariant) ?? []), b.text]);
-  const fresh = [...by.keys()].filter((inv) => logged[inv] !== day);
-  for (const inv of fresh) {
-    const texts = by.get(inv);
-    addAsk(repoState, `desk bug: desk-q audit found ${repo}'s ${inv} invariant broken: ${texts[0]}${texts.length > 1 ? ` (and ${texts.length - 1} more)` : ''}. `
-      + `Run desk-q audit ${repo} for every break, and raise it against desk-skills.`, now, { kind: 'desk-bug', invariant: inv });
-    logged[inv] = day;
-  }
-  if (fresh.length) writeJsonAtomic(loggedPath(repoState), logged);
-  return fresh;
+  return withDirLock(`${loggedPath(repoState)}.lock`, () => {
+    let logged = {};
+    try { logged = JSON.parse(readFileSync(loggedPath(repoState), 'utf8')) ?? {}; } catch { /* none logged yet */ }
+    const by = new Map();
+    for (const b of breaks) by.set(b.invariant, [...(by.get(b.invariant) ?? []), b.text]);
+    const fresh = [...by.keys()].filter((inv) => logged[inv] !== day);
+    for (const inv of fresh) {
+      const texts = by.get(inv);
+      addAsk(repoState, `desk bug: desk-q audit found ${repo}'s ${inv} invariant broken: ${texts[0]}${texts.length > 1 ? ` (and ${texts.length - 1} more)` : ''}. `
+        + `Run desk-q audit ${repo} for every break, and raise it against desk-skills.`, now, { kind: 'desk-bug', invariant: inv });
+      logged[inv] = day;
+    }
+    if (fresh.length) writeJsonAtomic(loggedPath(repoState), logged);
+    return fresh;
+  });
 }

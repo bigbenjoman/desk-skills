@@ -1,6 +1,6 @@
 // suite: desk-q audit, each invariant broken by a fixture is named, a clean fixture passes, and a pass logs a break once a day
 // layer: L2
-// desk-q audit (#1748) against fixture repo configs, queues, passes.jsonl and a fake `claude agents`
+// desk-q audit against fixture repo configs, queues, passes.jsonl and a fake `claude agents`
 // registry under a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT; then the pure checks
 // (desk-q-audit.mjs auditViews) fed a fixture per invariant, pass-metrics.mjs's held_by and cap, and
 // logBreaks's once-a-day desk-bug ask. Nothing touches your real ~/.claude, ~/.config/desk or state.
@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
-import { auditViews, sectionsOf, shownHold, liveWorkers, parseBreaks, logBreaks, INVARIANTS } from '../desk/bin/desk-q-audit.mjs';
+import { auditViews, auditOutcome, headerCounts, sectionsOf, shownHold, liveWorkers, parseBreaks, logBreaks, INVARIANTS } from '../desk/bin/desk-q-audit.mjs';
 import { heldBy, effectiveCap, latestLine } from '../desk/bin/pass-metrics.mjs';
 import { readAsks } from '../desk/bin/asks.mjs';
 
@@ -88,13 +88,16 @@ const CAP = { config: 3, effective: 3, why: null };
   t('AC1 a pass line from before held_by skips ready-hold', O.run('audit', 'shop').code, 0);
 }
 
-// ---- AC1: the cap shown is the cap the last pass ran under, with why where it differs from config
+// ---- AC1: the cap shown, on the Queue's head and home's row, is the cap the last pass ran under
 {
+  // desk-q shows config's cap (showing the effective one is #1747's), so a lowered cap breaks on both.
   const W = world({ tickets: { 'SH-1': RUNNING }, line: { held_by: {}, cap: { config: 3, effective: 1, why: 'machine cap' } }, agents: LIVE });
-  t('AC1 the repo screen shows the effective cap and why', W.run('--plain', 'shop').out.includes('· cap 1 (machine cap; config 3)'), true);
-  t('AC1 so the audit passes on it', W.run('audit', 'shop').code, 0);
-  const json = JSON.parse(W.run('--json', 'repo', 'shop').out);
-  t('AC1 the repo JSON carries the effective cap', `${json.repo.workers.cap}/${json.repo.workers.cap_effective}/${json.repo.workers.cap_why}`, '3/1/machine cap');
+  const r = W.run('audit', 'shop');
+  t('AC1 a pass under a lowered cap the screens do not show breaks cap, exit 1', r.code, 1);
+  t('AC3 on the Queue and on home', r.out.trim(), 'cap: queue shows cap 3, but the last pass ran under 1\ncap: home shows cap 3, but the last pass ran under 1');
+  // A pass line from before a config change says nothing of the cap now.
+  const S = world({ tickets: { 'SH-1': RUNNING }, line: { held_by: {}, cap: { config: 2, effective: 1, why: 'machine cap' } }, agents: LIVE });
+  t('AC1 a pass line under another config leaves the cap to config', S.run('audit', 'shop').code, 0);
 }
 
 // ---- AC3: one fixture per invariant, fed to the pure checks
@@ -105,7 +108,9 @@ const base = () => ({
   workers: { local: 1, cloud: 0 }, liveSids: new Set(['sid-1']),
   batches: [{ tickets: [{ key: 'SH-1', ...RUNNING }, { key: 'SH-2', ...READY }], base_fix: null }],
   ready: [{ key: 'SH-2', wait: null, heldBy: {} }], finishing: [],
-  capLine: 'idle  last pass 1m ago  │  workers 1 of 2 · cap 3', passCap: CAP, configCap: 3,
+  countsLine: '● 1 running  ○ 1 ready │ ✓ 0 done, not shown',
+  capLines: [{ view: 'queue', line: 'idle  last pass 1m ago  │  workers 1 of 2 · cap 3' }, { view: 'home', line: '  shop  1m ago  1 of 2 · cap 3' }],
+  passCap: CAP, configCap: 3,
 });
 const names = (v) => [...new Set(auditViews(v).map((b) => b.invariant))].join(',');
 t('AC3 the clean pure fixture has no break', names(base()), '');
@@ -128,12 +133,32 @@ for (const [inv, breakIt] of Object.entries(broken)) {
   const v = base();
   v.repoJson.repo.ready = 2;
   t('AC1 a header count unlike its section\'s rows breaks counts', auditViews(v)[0]?.text, 'the header counts 2 ready but Ready shows 1 row');
+  const h = base();
+  h.countsLine = '● 2 running  ○ 1 ready │ ✓ 0 done, not shown';
+  t('AC1 the header line\'s count unlike its section\'s rows breaks counts', auditViews(h)[0]?.text, 'the header line shows 2 running but Running shows 1 row');
+  h.countsLine = '● 1 running  ○ 1 ready │ ✓ 3 done, not shown │ ▸ merge driver up 2m · last: 5 waiting';
+  t('AC1 the header line is read only up to its first bar', auditViews(h).length, 0);
+  t('headerCounts adds local and cloud running', headerCounts('◆ 1 ticket needs you  ● 1 local · ☁ 2 cloud  ▸ 1 merging').Running, 3);
   const c = base();
   c.passCap = { config: 3, effective: 2, why: 'machine cap' };
-  c.capLine = 'workers 1 of 2 · cap 2';
-  t('AC1 a lowered cap shown without why breaks cap', auditViews(c)[0]?.text, "the cap shows 2 without why it differs from config's 3");
-  c.capLine = 'workers 1 of 2 · cap 2 (machine cap; config 3)';
-  t('AC1 a lowered cap shown with why passes', auditViews(c).length, 0);
+  c.capLines = [{ view: 'queue', line: 'workers 1 of 2 · cap 2' }];
+  t('AC1 a lowered cap shown without why breaks cap', auditViews(c)[0]?.text, "queue shows cap 2 without why it differs from config's 3");
+  c.capLines = [{ view: 'queue', line: 'workers 1 of 2 · cap 2 (machine cap; config 3)' }, { view: 'home', line: '  shop  1/2 cap 3' }];
+  t('AC1 a lowered cap shown with why passes, home\'s row is checked too', auditViews(c).map((b) => b.text).join(), 'home shows cap 3, but the last pass ran under 2');
+  const s = base();
+  s.passCap = { config: 2, effective: 1, why: 'machine cap' };
+  t('AC1 a pass cap under another config is not wanted', auditViews(s).length, 0);
+  const n = base();
+  n.capLines = [{ view: 'home', line: '  shop  1m ago' }];
+  t('AC1 a cap left off a line breaks cap', auditViews(n)[0]?.text, "the cap is not on home's line:   shop  1m ago");
+  // ready-hold: a named hold must match on both sides, and another spawn hold is not no hold.
+  const hold = (wait, last) => auditViews({ ...base(), ready: [{ key: 'SH-2', wait, heldBy: { 'SH-2': last } }] }).length;
+  t('ready-hold: memory shown, usage held, breaks', hold('waits for memory (3.1 GiB free)', 'usage'), 1);
+  t('ready-hold: memory shown, memory held, passes', hold('waits for memory (3.1 GiB free)', 'memory'), 0);
+  t('ready-hold: the test lock shown, lock held, passes', hold('waits for the test lock', 'lock'), 0);
+  t('ready-hold: another hold held, none shown, breaks', hold(null, 'other'), 1);
+  t('ready-hold: none held, another hold shown, breaks', hold('workers set to 0', 'none'), 1);
+  t('ready-hold: slots held, workers set to 0 shown, passes', hold('workers set to 0', 'slots'), 0);
   const f = base();
   f.finishing = [{ key: 'SH-1', fix: { started: minsAgo(1) } }];
   t('AC1 a finishing row whose try has started passes', auditViews(f).length, 0);
@@ -148,6 +173,12 @@ t('shownHold reads a full batch as slots', shownHold('waits for a worker (2 of 2
 t('shownHold reads workers set to 0 as other', shownHold('workers set to 0'), 'other');
 t('liveWorkers counts a live base conflict fix and a cloud session in use',
   JSON.stringify(liveWorkers([{ tickets: [{ state: 'running', location: 'cloud', cloud: { session: 's' } }], base_fix: { running: 'bf' } }], new Set(['bf']))), '{"local":1,"cloud":1}');
+// A pass's run of the audit: an exit 1 naming no break is a run that failed (a module that did not load).
+t('auditOutcome: exit 0 is clean', JSON.stringify(auditOutcome({ status: 0, stdout: 'desk-q audit: shop clean' }, 60000)), '{"breaks":[]}');
+t('auditOutcome: exit 1 with breaks', JSON.stringify(auditOutcome({ status: 1, stdout: 'cap: x\n' }, 60000)), '{"breaks":[{"invariant":"cap","text":"x"}]}');
+t('auditOutcome: exit 1 naming no break did not run', auditOutcome({ status: 1, stdout: '', stderr: 'SyntaxError: x\n' }, 60000).why, 'exited 1: SyntaxError: x');
+t('auditOutcome: a timeout did not run', auditOutcome({ status: null, signal: 'SIGTERM' }, 60000).why, 'no answer within 60s');
+t('auditOutcome: exit 2 did not run', auditOutcome({ status: 2, stderr: 'usage' }, 60000).why, 'exited 2: usage');
 t('parseBreaks reads only known invariants', JSON.stringify(parseBreaks('cap: x\nnoise: y\ndesk-q audit: shop clean')), '[{"invariant":"cap","text":"x"}]');
 
 // ---- pass-metrics: held_by and the effective cap the pass records

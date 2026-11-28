@@ -34,7 +34,7 @@ import { urgentPromotion, promotionRef } from './promotion.mjs';
 import { incidentalGlobs, outOfScope, triagedScope, changedFiles, appendOnlyFrom, isTestFile } from './scope-report.mjs';
 import { conflictsPath, readConflicts, recordConflicts, conflictTimes, loweredBy, recentCount } from './conflict-record.mjs';
 import { heldCounts, heldBy, effectiveCap, collisionStep, warningText, appendMetrics, metricsPath, parseSetupSteps } from './pass-metrics.mjs';
-import { logBreaks, parseBreaks } from './desk-q-audit.mjs';
+import { auditOutcome, logBreaks } from './desk-q-audit.mjs';
 import { batchCost, batchTickets, costTable, preflightLine, wallTime } from './worker-cost.mjs';
 import { processRows, workerProcs, endProcs } from './worker-stop.mjs';
 import { cloudPrompt, deskReviewEnabled, cloudNeeds, cloudSetupRows, shotsRef, startCloud, findCloudPr, cloudWall, cloudName, cloudStall, cloudEta, sendCloud, cloudFixMsg, cloudFixPrompt, CLOUD_FIX_WAIT_MS, handOver, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, CLOUD_COST_UNKNOWN, readArchived, readPending, attributionFound, authorMismatches, stripAttribution, rewriteCommits } from './cloud-worker.mjs';
@@ -7944,16 +7944,16 @@ if (!DRY) {
     ...stuckWaits,
     ...externalWaits.filter((w) => down.has(w.login)).map((w) => ({ key: w.key, cause: 'gate reviewer down' })),
   ];
-  // desk-q audit (#1748): what desk-q shows for this batch, held against the queue, this line and the
+  // desk-q audit: what desk-q shows for this batch, held against the queue, this line and the
   // registry. Each invariant it finds broken is a desk-bug ask in needs-you, once a day; an audit that
-  // cannot run is said and the pass goes on.
+  // cannot run (desk-q-audit.mjs auditOutcome) is said and the pass goes on.
   {
     const id = batch ? `${SLUG}:${batch}` : SLUG;
     const a = spawnSync('node', [join(BIN, 'desk-q.mjs'), 'audit', id], { encoding: 'utf8', timeout: AUDIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
-    if (a.error || a.signal || (a.status !== 0 && a.status !== 1)) {
-      lines.push(`desk-q audit: did not run for ${id} (${a.error?.message ?? (a.signal ? `no answer within ${AUDIT_TIMEOUT_MS / 1000}s` : `exited ${a.status}: ${String(a.stderr ?? '').trim().split('\n').pop()}`)})`);
-    } else if (a.status === 1) {
-      const breaks = parseBreaks(a.stdout);
+    const { why, breaks = [] } = auditOutcome(a, AUDIT_TIMEOUT_MS);
+    if (why) {
+      lines.push(`desk-q audit: did not run for ${id} (${why})`);
+    } else if (breaks.length) {
       try {
         const fresh = logBreaks(E.repoStateOf(STATE), breaks, { repo: id, day: localDay() });
         lines.push(`desk-q audit: ${breaks.length} break${breaks.length === 1 ? '' : 's'} in ${id}${fresh.length ? `, ${fresh.join(', ')} logged to needs-you as a desk bug` : ', each logged to needs-you already today'}`);

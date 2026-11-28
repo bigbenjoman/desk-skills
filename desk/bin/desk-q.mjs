@@ -902,17 +902,6 @@ function passHolds(rec) {
   }]));
 }
 
-// The cap a batch shows: the one its last pass ran under (pass-metrics.mjs effectiveCap), with why,
-// where that pass lowered config §3b's; else config's. "2 (memory reservations; config 3)".
-const capOf = (r) => {
-  const c = r.passLine?.cap;
-  return Number.isInteger(c?.effective) && c.effective !== r.cap ? c.effective : r.cap;
-};
-const capText = (r) => {
-  const c = r.passLine?.cap;
-  return capOf(r) === r.cap ? String(r.cap) : `${c.effective} (${c.why ?? 'lowered'}; config ${r.cap})`;
-};
-
 // Whether the batch is not yet finished: a ticket not done, or a PR not merged.
 const unfinished = (r) => r.rows.length > 0 || r.prs.length > 0;
 
@@ -3372,8 +3361,8 @@ function homeLayout(list, w, width, now, checkin, needs, runsW = null) {
   const ok = list.filter((r) => !r.error);
   const needsW = Math.max(11, ...ok.map((r) => needsCell(needs.get(r)).length + 2));
   const numCols = NUM_COLS.map((c) => (c[1] === 'needs' ? [c[0], c[1], needsW] : c));
-  const workers = (r, slot, compact) => (compact ? `  ${r.workers == null ? '—' : `${workersRunning(r)}/${r.workers}`} cap ${capOf(r)}`
-    : `  ${r.workers == null ? '—' : `${workersRunning(r)} of ${r.workers}`} · cap ${capText(r)}${slot && unslotted(r) > 0 ? ` · ${unslotted(r)} ready with no free slot` : ''}${slot && triagingText(r) ? ` · ${triagingText(r)}` : ''}`);
+  const workers = (r, slot, compact) => (compact ? `  ${r.workers == null ? '—' : `${workersRunning(r)}/${r.workers}`} cap ${r.cap}`
+    : `  ${r.workers == null ? '—' : `${workersRunning(r)} of ${r.workers}`} · cap ${r.cap}${slot && unslotted(r) > 0 ? ` · ${unslotted(r)} ready with no free slot` : ''}${slot && triagingText(r) ? ` · ${triagingText(r)}` : ''}`);
   const lastFit = Math.max(24, ...ok.map((r) => lastPass(r, now)[0].length + 2)), qdFit = Math.max(12, ...ok.map((r) => queueDone(r, now, checkin).length));
   const wide = { lastW: LAST_W, qdW: QD_W, drop: [], runsW }, fit = { lastW: lastFit, qdW: qdFit, slot: false, runsW };
   const steps = [{ ...wide, slot: true }, { ...wide, slot: false }, { ...fit, drop: [] }, { ...fit, drop: ['DONE'] }, { ...fit, drop: ['DONE', 'MERGING'] },
@@ -3659,7 +3648,7 @@ function passHead(r, now) {
   const next = r.next == null ? [] : on ? [[r.next > now ? ' · next pass ' : ' · next pass due ', GREY], [clock(r.next), null]] : [[', next was due ', GREY], [clock(r.next), null]];
   const last = r.last == null ? [['no pass yet', GREY]] : [['last pass ', GREY], [on ? ago(now - r.last) : clock(r.last), null], ...next];
   const line = segLine([[on ? cell.split(' · ')[0] : cell, sgr], ['  ', null], ...last, BAR,
-    ['workers ', GREY], [`${workersRunning(r)} of ${r.workers}`, BOLD], [' · cap ', GREY], [capText(r), BOLD],
+    ['workers ', GREY], [`${workersRunning(r)} of ${r.workers}`, BOLD], [' · cap ', GREY], [String(r.cap), BOLD],
     ...(r.machine?.cap == null ? [] : [[' · machine ', GREY], [`${r.machine.running} of ${r.machine.cap}`, r.machine.running >= r.machine.cap ? WARN : BOLD]]),
     ...(triagingText(r) ? [[' · ', GREY], [triagingText(r), null]] : []),
     ...(r.batches?.length > 1 ? [] : [BAR, [`batch ${r.q.batch ?? '-'}`, GREY]])]);
@@ -4823,8 +4812,7 @@ function repoFigures(r, needs, now, checkin) {
   return { ...id, error: null, live: !!r.live, last_pass_at: isoOf(r.last), last_pass: lastPass(r, now)[0],
     running: count(r, 'running'), ready: count(r, 'ready'), merging: count(r, 'merging'), waiting: count(r, 'waiting'),
     needs_you: needs.shown, put_off: needs.putOff, after_merge: checksOf(needs), done: r.done,
-    workers: { running: workersRunning(r), allowed: r.workers, cap: r.cap, cap_effective: capOf(r),
-      cap_why: capOf(r) === r.cap ? null : r.passLine.cap.why ?? null, ready_no_slot: Math.max(0, unslotted(r)) },
+    workers: { running: workersRunning(r), allowed: r.workers, cap: r.cap, ready_no_slot: Math.max(0, unslotted(r)) },
     all_done_by: queueDone(r, now, checkin), wait_cause: waitCause(r) ?? null };
 }
 
@@ -4934,25 +4922,41 @@ function jsonCommand(repos, argv, now, costWith = startRefresh) {
 // ---- desk-q audit ------------------------------------------------------------------------------
 // What desk-q-audit.mjs's checks read for one place (a repo, or one of its batches): every view it
 // has rendered at `width` as plain lines, each view's JSON (a throw is a render break), and the figures
-// the screens draw from. `liveSids` is the registry's session ids, null when it cannot be read.
+// the screens draw from. Each view renders as the interactive screen builds it (its usage lines pinned
+// below, home's head as a terminal draws it), and the lines the screen adds around a view, its
+// breadcrumb, tab line, parked note and pinned usage lines, are checked for width too. `liveSids` is
+// the registry's session ids, null when it cannot be read.
 export const AUDIT_WIDTH = 175;
 export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH, liveSids = null } = {}) {
   const renders = [], lines = [];
   const fail = (view, e) => { renders.push({ view, error: String(e?.message ?? e).split('\n')[0] }); return null; };
+  const add = (view, ls) => { for (const l of ls) if (l != null) lines.push({ view, text: textOf(l) }); };
   const text = (view, fn) => {
     try {
       const p = fn();
-      for (const l of [...p.head, ...p.rows, ...p.foot]) lines.push({ view, text: textOf(l) });
+      add(view, [...p.head, ...p.rows, ...p.foot]);
       return p;
     } catch (e) { return fail(view, e); }
   };
   const json = (view, fn) => { try { return JSON.parse(JSON.stringify(fn())); } catch (e) { return fail(`${view} JSON`, e); } };
-  text('home', () => overviewParts(repos, { now, width }));
-  const queue = text('queue', () => repoParts(place, { now, width, title: true }));
-  text('timeline', () => timelineParts(repos, place.id, { now, width }));
-  text('days', () => daysParts(repos, place.id, { now, width }));
-  text('epics', () => epicsParts(repos, place.id, { now, width }));
-  text('costs', () => costsParts(repos, { now, width }));
+  // The screen's own lines: the breadcrumb, the tab line with the parked note where it fits beside the
+  // tabs (else on a line of its own), and the usage lines pinned above the keys.
+  const tabs = VIEWS.map(([, label], i) => `${i + 1} ${label}`).join('  ');
+  const chrome = (view, crumb, shown, fn) => {
+    try {
+      const note = shown.some((r) => !r.error && (needsCount(r)?.shown ?? 0) > 0) ? parkedBadge(false) : '';
+      const own = note && tabs.length + 4 + note.length > width;
+      add(view, [`${crumb} · ${clock(now)}`, own || !note ? tabs : `${tabs}    ${note}`, own ? note : null, ...fn()]);
+    } catch (e) { fail(`${view} screen`, e); }
+  };
+  const homeShown = shownRepos(repos, false);
+  const home = text('home', () => overviewParts(repos, { now, width, interactive: true, pinUsage: true }));
+  chrome('home', 'desk-q', homeShown, () => usageLines(usageOf(repos, now, homeShown), { now }));
+  const queue = text('queue', () => repoParts(place, { now, width, pinUsage: true }));
+  const own = place.q && !place.error ? [place] : [];
+  chrome('queue', `desk-q › ${place.name}`, [place], () => (own.length ? usageLines(usageOf(repos, now, own), { now }) : []));
+  for (const [view, parts] of [['timeline', timelineParts], ['days', daysParts], ['epics', epicsParts]]) text(view, () => parts(repos, place.id, { now, width, pinUsage: true }));
+  text('costs', () => costsParts(repos, { now, width, pinUsage: true }));
   text('usage', () => usageParts(repos, { now, width }));
   json('home', () => homeJson(repos, { now }));
   const repoJ = json('repo', () => repoJson(repos, place, { now }));
@@ -4961,6 +4965,15 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
   const batches = place.batches ?? [place];
   const of = (x) => x.b ?? place;
   const all = [...(place.rows ?? []), ...(place.prs ?? [])];
+  // Each queued ticket's own screen, as text and as JSON, from its batch.
+  for (const x of all) {
+    text(`ticket ${x.t.key}`, () => ticketParts(of(x), x.t.key, { now, width }));
+    json(`ticket ${x.t.key}`, () => ticketJson(of(x), x.t.key, { now }));
+  }
+  // The counts line is the Queue's first head line, wrapped at its bars; home's row of this place
+  // carries its cap as the Queue's head does.
+  const queueHead = queue ? queue.head.map(textOf) : [];
+  const homeRow = home?.rows.find((x) => x.id === place.id);
   return {
     repo: place.word, width, renders, lines, liveSids,
     queueRows: queue ? queue.rows.map(textOf) : null,
@@ -4969,7 +4982,11 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
     batches: batches.filter((b) => b.q).map((b) => ({ tickets: Object.values(b.q.tickets ?? {}), base_fix: b.q.base_fix ?? null })),
     ready: all.filter((x) => groupOf(x.k) === 'ready').map((x) => ({ key: x.t.key, wait: startWait(of(x), x.t), heldBy: of(x).passLine?.held_by ?? null })),
     finishing: all.filter((x) => x.k === 'finishing').map((x) => ({ key: x.t.key, fix: x.t.fix ?? null })),
-    capLine: place.q ? (queue?.head.map(textOf).find((l) => l.includes(' · cap ')) ?? null) : null,
+    countsLine: place.q ? (queueHead[0] ?? null) : null,
+    capLines: place.q ? [
+      { view: 'queue', line: queueHead.find((l) => l.includes(' · cap ')) ?? queueHead.join(' / ') },
+      ...(homeRow ? [{ view: 'home', line: textOf(homeRow) }] : []),
+    ] : [],
     passCap: place.passLine?.cap ?? null, configCap: place.cap,
   };
 }
