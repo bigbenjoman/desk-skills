@@ -800,13 +800,15 @@ check "DS-1059 AC2 input 30 s ago: the mode is on and its line names input as th
   'echo "$out" | grep -qF "you'"'"'re using this computer: local cap 2, cloud first — keyboard or mouse input 30 s ago, within person-idle-min 5" && [ "$(bfield person_use.on)" = true ]'
 for k in PI-1 PI-2 PI-3; do q set "$k" state=done session_id=null; done
 # DS-1061: the floor holds no near-done work. With it full (a floor of 0), a resume and a handoff
-# still start, and a new ticket still waits for it. Input 30 s ago keeps the mode on.
+# still start, and a new ticket still waits for it. A worker cap of 8 leaves the batch's 3 as the only
+# other limit, so the floor alone can hold the third start. Input 30 s ago keeps the mode on.
 pu_machine 10 on 0; echo 30 > "$T/idle-pu.txt"
+{ cat "$T/config.md"; printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Autopilot worker concurrency | `2 / 3` | `8 / 8` |\n'; } > "$T/config-ph.md"
 for k in PH-2 PH-3; do git -C "$T/repo" worktree add -q -b "fix/$k" "$T/wt/$k"; done
 q add PH-1; q set PH-1 state=triaged lane=A branch=fix/PH-1
 q add PH-2; q set PH-2 state=triaged lane=A branch=fix/PH-2 "worktree=$T/wt/PH-2" session_id=sess-ph2 resume=pending resume_why=x
 q add PH-3; q set PH-3 state=triaged lane=A branch=fix/PH-3 "worktree=$T/wt/PH-3" handoff=pending handoff_stage=7; hfile PH-3 7 "typecheck: pass"
-pu_pass
+out=$(AUTOPILOT_PERSON_USE=on AUTOPILOT_PERSON_USE_PS="$T/ps-pu.out" AUTOPILOT_PERSON_IDLE="$T/idle-pu.txt" DESK_MACHINE="$T/machine-pu.md" DESK_CONFIG="$T/config-ph.md" node "$B/pass.mjs" 2>&1)
 check "DS-1061 AC1 with person-use on and its floor full, a pending handoff starts its session" \
   '[ "$(spawns_of PH-3)" = 1 ] && [ "$(field PH-3 state)" = "\"running\"" ] && echo "$out" | grep -qF "local cap 0"'
 check "DS-1061 AC2 and a pending resume starts its session" '[ "$(spawns_of PH-2)" = 1 ] && [ "$(field PH-2 state)" = "\"running\"" ]'
