@@ -276,9 +276,11 @@ const copiesDir = () => join(logDir(), 'copies');
 const possessive = (name) => (name.endsWith('s') ? `${name}'` : `${name}'s`);
 
 // Who works in `ticket`'s worktree `wt` now, other than this server, as text, or null: its queue
-// worker while it runs on this computer, or any process whose working directory it is.
+// worker while it runs on this computer or is recorded running in `wt` (a cloud ticket the pass placed
+// here keeps its cloud location until its worker has started), or any process whose working directory it is.
 function worktreeUser(wt, ticket, batches) {
-  if (batches.some((b) => runningHere(b.q?.tickets?.[ticket]))) return `${ticket}'s worker is running in its worktree`;
+  const worker = (t) => runningHere(t) || (t?.state === 'running' && t.worktree === wt);
+  if (batches.some((b) => worker(b.q?.tickets?.[ticket]))) return `${ticket}'s worker is running in its worktree`;
   const users = dirUsers(wt, [process.pid], processCwds({ fresh: true })) ?? [];
   return users.length ? `its worktree is the working directory of ${usersText(users)}` : null;
 }

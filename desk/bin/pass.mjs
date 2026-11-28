@@ -5515,17 +5515,24 @@ function setUpWorktree(t) {
   const runSetup = () => shOut('bash', [join(BIN, 'setup-worktree.sh'), '--for-worker', t.key, t.branch], { cwd: MAIN, env: { ...process.env, DESK_GIT_FETCH_TIMEOUT_S: SETUP_FETCH_S, ...fromOrigin } });
   if (remoteHung()) return { wt, kept, renamed, hung: remoteHung() };
   const setUp = (r) => r.ok && [...r.out.matchAll(/\[setup-worktree\] worktree=(.+)/g)].pop()?.[1]?.trim() === wt && existsSync(wt);
-  let setupRun = runSetup();
-  // A remote-tracking ref that moved under setup's fetch is stale, not broken: re-fetch it and retry once.
-  const staleRef = !setUp(setupRun) && setupRun.out.match(/cannot lock ref '(refs\/remotes\/([^/']+)\/[^']+)'/);
-  let retried = '';
-  if (staleRef) {
-    const first = whyOf(setupRun.out);
-    const refetch = shOut('git', ['-C', MAIN, 'fetch', '--prune', staleRef[2]]);
+  // A worktree setup makes, it removes again when it fails, so the worktree's claim lock is held
+  // while it is built: a Desk conversation started meanwhile works in a copy (desk-ui worktreeClaim).
+  const claim = kept ? null : claimLock(E.HOME, wt);
+  let claimed = false;
+  if (claim) { try { takeLock(claim); claimed = true; } catch { /* no worktree yet for Desk to claim */ } }
+  let setupRun, retried = '';
+  try {
     setupRun = runSetup();
-    retried = `first try: ${first}; re-fetched ${staleRef[2]}${refetch.ok ? '' : ` (that fetch failed: ${lastLine(refetch.out)})`} and retried once: `;
-    if (setUp(setupRun)) report.recovered.push(`${t.key}: worktree setup could not lock the stale ref ${staleRef[1]}; re-fetched ${staleRef[2]} and the retry set it up`);
-  }
+    // A remote-tracking ref that moved under setup's fetch is stale, not broken: re-fetch it and retry once.
+    const staleRef = !setUp(setupRun) && setupRun.out.match(/cannot lock ref '(refs\/remotes\/([^/']+)\/[^']+)'/);
+    if (staleRef) {
+      const first = whyOf(setupRun.out);
+      const refetch = shOut('git', ['-C', MAIN, 'fetch', '--prune', staleRef[2]]);
+      setupRun = runSetup();
+      retried = `first try: ${first}; re-fetched ${staleRef[2]}${refetch.ok ? '' : ` (that fetch failed: ${lastLine(refetch.out)})`} and retried once: `;
+      if (setUp(setupRun)) report.recovered.push(`${t.key}: worktree setup could not lock the stale ref ${staleRef[1]}; re-fetched ${staleRef[2]} and the retry set it up`);
+    }
+  } finally { if (claimed) dropLock(claim); }
   const ok = setUp(setupRun);
   const steps = ok ? parseSetupSteps(setupRun.out) : null;
   if (steps) setupTimes.push({ key: t.key, kept: reused, steps });

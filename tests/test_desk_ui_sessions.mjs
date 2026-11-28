@@ -398,6 +398,16 @@ t('DS-744 with the worktree\'s claim lock held, a conversation on SV-3844 runs i
 await call('DELETE', `/api/sessions/${w5.json.id}`, { headers: auth });
 unlock(CL);
 await until(() => !existsSync(sw5?.cwd ?? ''));
+// A cloud ticket the pass placed on this computer is recorded running in its worktree before its
+// cloud location is cleared: its conversation goes to a copy all the same.
+writeFileSync(SW, JSON.stringify({ ...JSON.parse(swBefore), tickets: { 'SV-3844': { key: 'SV-3844', state: 'running', location: 'cloud', worktree: WT } } }));
+const w6 = await start({ purpose: 'ticket', repo: 'acme__studia-web', ticket: 'SV-3844' });
+await until(() => starts().length === nW + 4);
+const sw6 = starts()[nW + 3];
+t('DS-744 with a cloud ticket recorded running in its worktree, a conversation on it runs in a copy', [w6.status, real(sw6?.cwd ?? WT) !== real(WT)], [201, true]);
+await call('DELETE', `/api/sessions/${w6.json.id}`, { headers: auth });
+await until(() => !existsSync(sw6?.cwd ?? ''));
+writeFileSync(SW, swBefore);
 // A starting conversation holds its folder while the server starting its child lives; a restarted
 // server's registry keeps no pid, which another process may have since.
 const R2 = join(T, 'held.json');
