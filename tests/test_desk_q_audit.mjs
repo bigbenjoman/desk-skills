@@ -72,6 +72,11 @@ const CAP = { config: 3, effective: 3, why: null };
   const u = U.run('audit', 'shop');
   t('AC1 an unread registry skips workers, exit 0', u.code, 0);
   t('AC1 and says workers were not checked', /clean \(workers not checked: /.test(u.out), true);
+  // With another break, the skip is still said, on a line no pass reads as a break.
+  const B = world({ tickets: { 'SH-1': RUNNING }, line: { held_by: {}, cap: { config: 3, effective: 1, why: 'machine cap' } }, agents: null });
+  const b = B.run('audit', 'shop');
+  t('AC1 an unread registry beside a break still says workers were not checked', /\ndesk-q audit: workers not checked: /.test(b.out), true);
+  t('AC2 and a pass reads only the breaks from it', parseBreaks(b.out).map((x) => x.invariant).join(), 'cap,cap');
 }
 
 // ---- AC1/AC3: a ready row's hold against the last pass's held reason

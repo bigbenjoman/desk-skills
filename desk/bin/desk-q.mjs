@@ -4992,7 +4992,8 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
 }
 
 // `desk-q audit [<repo>]`: each break on its own line, "<invariant>: <text>", and exit 1 on any; one
-// clean line and exit 0 with none. With no repo, every place with a batch.
+// clean line and exit 0 with none. With no repo, every place with a batch. An unread registry is said
+// either way, on a line of its own after the breaks, which names no invariant (parseBreaks skips it).
 function auditCommand(argv, now) {
   const word = argv.filter((a) => !a.startsWith('--'))[1] ?? null;
   const repos = loadOrRefuse(now, word);
@@ -5004,9 +5005,9 @@ function auditCommand(argv, now) {
     const breaks = auditViews(auditInput(repos, place, { now, liveSids }));
     out.push(...breaks.map((b) => `${b.invariant}: ${places.length > 1 ? `${place.word}: ` : ''}${b.text}`));
   }
-  const skipped = liveSids ? '' : ` (workers not checked: ${reg.why ?? 'the session registry did not read'})`;
-  if (out.length) return { code: 1, text: out.join('\n') };
-  return { code: 0, text: `desk-q audit: ${places.map((p) => p.word).join(', ') || 'no batch'} clean${skipped}` };
+  const why = liveSids ? null : `workers not checked: ${reg.why ?? 'the session registry did not read'}`;
+  if (out.length) return { code: 1, text: [...out, ...(why ? [`desk-q audit: ${why}`] : [])].join('\n') };
+  return { code: 0, text: `desk-q audit: ${places.map((p) => p.word).join(', ') || 'no batch'} clean${why ? ` (${why})` : ''}` };
 }
 
 // ---- the interactive screen --------------------------------------------------------------------
