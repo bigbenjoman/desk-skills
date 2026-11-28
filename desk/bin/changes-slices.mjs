@@ -174,9 +174,7 @@ export function changesSlices(view, { now = Date.now() } = {}) {
           ticket: e.ticket ?? null, eval_id: e.eval_id ?? null, before: null, after: null, why: { figures: 'a lever change is measured on its lever’s page' },
         };
       }),
-  ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || (a.id < b.id ? -1 : 1))
-    // A machine-wide change (a freeze, a thaw) is in every repo's lever log under one time: one entry.
-    .filter((e, i, a) => !(e.kind === 'lever' && e.repo === 'every repo' && i && a[i - 1].id === e.id));
+  ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || (a.id < b.id ? -1 : 1));
 
   const today = localDay(now, tz);
   const pageOf = (e) => { const age = Math.round((keyMs(today) - keyMs(e.day)) / DAY_MS); return age < 0 ? null : Math.floor(age / PAGE_DAYS) + 1; };
