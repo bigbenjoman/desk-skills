@@ -133,7 +133,9 @@ for the whole last pass, and one free now beyond those the local-only tickets be
 ticket records where it started and why (`start_place`), which desk-q's ticket screen shows as Place.
 **While you use this computer** (the keyboard or mouse has had input within `person-idle-min`
 minutes, 5 unset), the local cap drops to `person-use-floor` (1 unset), for local-only tickets, and
-cloud-able tickets go only to the cloud. No running worker is stopped. Input idle for longer turns the
+cloud-able tickets go only to the cloud. No running worker is stopped. As pacing does, the floor holds
+no resume, handoff or base sync conflict fix: each starts within the machine and repo caps alone, and
+counts against the floor once it runs. Input idle for longer turns the
 mode off at once, whatever memory and CPU read. The idle time comes from `ioreg` on macOS,
 GetLastInputInfo through PowerShell on Windows and WSL, and `xprintidle` or logind on Linux. Only where
 none of those gives a reading does the fallback decide, and the line says so: processes that are not
