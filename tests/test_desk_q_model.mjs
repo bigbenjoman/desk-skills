@@ -1,4 +1,4 @@
-// suite: desk-q's model builds the home view's JSON on its own and loads no terminal code
+// suite: desk-q's model builds the home view's JSON on its own and loads no terminal code, with the health watchdog's failing checks
 // layer: L2
 // covers: desk/bin/desk-q-model.mjs desk/bin/desk-q.mjs
 // A Node process that imports desk-q-model.mjs alone builds home's JSON for a fixture repo under a
@@ -79,5 +79,12 @@ t('the hook saw the model\'s own imports (needs-you.mjs among them)', alone.load
 t('AC2 importing the model and building home loads neither node:readline nor desk-q.mjs', terminal(alone.loaded), []);
 t('importing desk-q.mjs does load both, so the hook would see them',
   terminal(run(DESK_Q, 'null').loaded).map((u) => u.replace(/^.*\//, '')).sort(), ['desk-q.mjs', 'node:readline']);
+
+// ---- home's health figure: the checks the health watchdog last found failing (DS-734) ------------
+t('with no health run recorded, nothing is failing', fromModel.health, { failing: [] });
+const stateDir = run(MODEL, 'm.loadRepos(Date.now())[0].stateDir').out;
+mkdirSync(stateDir, { recursive: true });
+writeFileSync(join(stateDir, 'health.json'), JSON.stringify({ at: new Date().toISOString(), results: {}, failing: ['jira', 'gh'] }));
+t('home names each check the batch\'s last health run found failing', run(MODEL, '(() => { const now = Date.now(); return m.homeJson(m.loadRepos(now), { now }).health; })()').out, { failing: ['gh', 'jira'] });
 
 process.exit(fails ? 1 : 0);

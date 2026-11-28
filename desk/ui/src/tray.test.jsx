@@ -38,7 +38,7 @@ describe('the menu-bar popover', () => {
   it('AC1 reads the count and the oldest, health, workers and usage, and the top 3 items, production broken first', async () => {
     render(<Tray desk={bridge()} get={serve({ '/api/snapshot': SNAPSHOT, '/api/inbox': INBOX })} store={null} online={() => true} />);
     const head = await screen.findByText(/need you/);
-    expect(head.closest('[data-head]').textContent).toBe('◆25 need you· oldest 12d 14h Healthy');
+    expect(head.closest('[data-head]').textContent).toBe('◆25 need you· oldest 12d 14hHealthy');
     expect(document.querySelector('[data-workers]').textContent).toBe('7 workers · cap 30 · 27.5 GiB free');
     const usage = document.querySelector('[data-usage]');
     expect(usage.textContent).toMatch(/^Claude 5h32%7d \w{3}88%$/);
@@ -58,7 +58,7 @@ describe('the menu-bar popover', () => {
   it('AC3 with nothing needing Ben, reads Nothing needs you and the next pass', async () => {
     const zero = { ...SNAPSHOT, needs_you: { count: 0, put_off: 0, after_merge: 0, oldest_at: null } };
     render(<Tray desk={bridge()} get={serve({ '/api/snapshot': zero, '/api/inbox': { items: [], next_pass_at: at(10, 11) } })} store={null} online={() => true} />);
-    expect((await screen.findByText(/Nothing needs you/)).closest('[data-head]').textContent).toBe('✓Nothing needs you Healthy');
+    expect((await screen.findByText(/Nothing needs you/)).closest('[data-head]').textContent).toBe('✓Nothing needs youHealthy');
     expect(document.querySelector('[data-quiet]').textContent).toBe('Next pass 10:11. 7 workers are running.');
     expect(screen.queryByRole('button', { name: 'Answer next' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Open Desk' })).toBeTruthy();
