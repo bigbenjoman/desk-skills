@@ -980,7 +980,7 @@ console.log(`${M.shownState(q, t)}|${M.worktreeBusyText(M.worktreeBusy(t))}`);
 EOF
 check "DS-744 AC5 desk-q shows that a conversation in Desk holds its worktree" \
   '[ "$(node "$T/busy-text.mjs" "$B/desk-q.mjs" "$DESK_QUEUE" CV-1)" = "needs|a conversation in Desk holds its worktree $T/wt/CV-1 (pid $$) · its worker starts once that conversation ends" ]'
-talks ended
+talks ended; q set CV-2 state=done session_id=null
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-744 AC2 once the conversation has ended, the next pass spawns the worker and drops the hold" \
   '[ "$(field CV-1 state)" = "\"running\"" ] && grep -qx CV-1 "$T/wb-spawns" && [ "$(field CV-1 worktree_busy)" = null ]'

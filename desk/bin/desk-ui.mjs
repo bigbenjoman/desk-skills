@@ -68,7 +68,7 @@
 //        no login is named, or at the broker's own limits. One about a ticket runs in its worktree, where
 //        the pass then spawns no worker, unless a worker or another process works there: then in a fresh
 //        clone of it, removed once the conversation ends. With no worktree, in the repo's checkout.
-//   GET /api/sessions                     { items }: every conversation, open and ended
+//   GET /api/sessions                      { items }: every conversation, open and ended
 //   POST /api/sessions/<id>/messages {text}  the person's next message; resumes one a restart ended
 //   DELETE /api/sessions/<id>               ends it; its transcript is kept
 import { createServer } from 'node:http';
