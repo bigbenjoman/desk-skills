@@ -86,5 +86,53 @@ const broken = D.recordDriftAsks({});
 t('#1361 a repo whose asks cannot be written is named, and the next repo still gets its ask',
   `${broken.some((l) => l.startsWith("acme__a1's drift could not be checked or recorded"))} ${readAsks(E.batchPaths('acme__a2').state).length}`, 'true 1');
 
+// #1714 §4 Stale-check paths: `none` (what desk did before the row existed) in every case, set by desk
+// and reported, never asked; where the branch need not be up to date, the note names the candidates.
+const locked = join(T, 'locked'), bare = join(T, 'bare');
+mkdirSync(join(locked, 'prisma'), { recursive: true });
+writeFileSync(join(locked, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n');
+writeFileSync(join(locked, 'prisma', 'schema.prisma'), 'model User { id Int @id }\n');
+mkdirSync(bare, { recursive: true });
+const stale = m('4', '"Stale-check paths"');
+const upd = D.considered(stale, { root: locked, upToDate: () => true });
+t('#1714 up to date required: none, candidates not named', `${upd?.value} ${/must be up to date/.test(upd?.why)} ${/pnpm-lock/.test(upd?.why)}`, 'none true false');
+const nob = D.considered(stale, { root: bare, upToDate: () => false });
+t('#1714 not up to date, no candidate files: none, saying none exist', `${nob?.value} ${/has none of the files step 1 would propose/.test(nob?.why)}`, 'none true');
+const nol = D.considered(stale, { root: locked, upToDate: () => false });
+t('#1714 not up to date, candidates exist: none, naming them', `${nol?.value} ${/this repo has pnpm-lock\.yaml, prisma\/schema\.prisma, which you can list/.test(nol?.why)}`, 'none true');
+t('#1714 protection unreadable reads as not up to date: candidates named', /pnpm-lock\.yaml/.test(D.considered(stale, { root: locked })?.why), true);
+
+// Where up to date is read: a ruleset's strict policy, classic protection's strict, else neither.
+const fake = ({ rules = [], classic }) => (path) => {
+  if (path === 'repos/o/r') return { default_branch: 'main' };
+  if (path.startsWith('repos/o/r/rules/branches/main')) return rules;
+  if (path === 'repos/o/r/branches/main/protection/required_status_checks') { if (classic instanceof Error) throw classic; return classic; }
+  throw new Error(`unexpected ${path}`);
+};
+const httpErr = (status) => Object.assign(new Error(`HTTP ${status}`), { status });
+const rsc = (strict) => ({ type: 'required_status_checks', parameters: { strict_required_status_checks_policy: strict, required_status_checks: [] } });
+t('#1714 a ruleset with strict_required_status_checks_policy true is up to date', D.liveUpToDate('o/r', fake({ rules: [rsc(true)], classic: httpErr(404) })), true);
+t('#1714 a ruleset with it false and no classic protection is not', D.liveUpToDate('o/r', fake({ rules: [rsc(false)], classic: httpErr(404) })), false);
+t('#1714 classic protection strict is up to date', D.liveUpToDate('o/r', fake({ rules: [rsc(false)], classic: { strict: true } })), true);
+t('#1714 classic protection not strict is not', D.liveUpToDate('o/r', fake({ classic: { strict: false } })), false);
+t('#1714 classic protection unreadable (403) is unknown', D.liveUpToDate('o/r', fake({ rules: [rsc(false)], classic: httpErr(403) })), null);
+t('#1714 the config row, as /desk-setup writes it', ['1 approval; up to date required', 'none', '1 approval; need not be up to date', '1 approval', 'TODO'].map(D.rowUpToDate).join(','), 'true,false,false,,');
+
+// End to end: each case writes the row and reports it, with no needs-you item.
+const staleTpl = join(T, 'stale-template.md');
+writeFileSync(staleTpl, `## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | TODO |\n\n${table([['Dev server', 'TODO'], ['Stale-check paths', 'TODO']])}`);
+const staleCase = (slug, root, up) => {
+  mkdirSync(join(T, 'cfg', 'repos', slug), { recursive: true });
+  writeFileSync(cfgPath(slug), `## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | \`${root}\` |\n\n${table([['Dev server', '`npm run dev`']])}`);
+  const out = D.recordDriftAsks({ short: 'a37a0c8c', template: staleTpl, repos: [{ slug, config: cfgPath(slug), ghRepo: 'o/r' }], upToDate: () => up });
+  return { out, row: /\| Stale-check paths \| `none` \(set by desk: ([^\n]*)\) \|/.exec(readFileSync(cfgPath(slug), 'utf8'))?.[1] ?? '', asks: readAsks(E.batchPaths(slug).state).length };
+};
+for (const [slug, root, up, named] of [['acme__strict', locked, true, false], ['acme__bare', bare, false, false], ['acme__locked', locked, false, true]]) {
+  const r = staleCase(slug, root, up);
+  t(`#1714 ${slug}: Stale-check paths written as none, one FYI line, no ask${named ? ', candidates named' : ''}`,
+    `${r.out.length} ${r.out[0]?.startsWith(`${slug} had 1 config row(s) desk set itself`) && r.out[0].includes('§4 "Stale-check paths" = none')} ${r.row !== ''} ${/pnpm-lock\.yaml, prisma\/schema\.prisma/.test(r.row)} ${r.asks}`,
+    `1 true true ${named} 0`);
+}
+
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
 console.log('all passed');
