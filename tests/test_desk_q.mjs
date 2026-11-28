@@ -2780,7 +2780,7 @@ put1048('tlc', 5870, { cause: 'memory', scope: 'machine', numbers: { availGB: 2.
 const hidden1048 = new Map([['⧗ tests queued hold test-lock machine', NOW], ['· tlc hold memory machine', NOW]]);
 const later1048 = Q.overview(repos1048(), { now: NOW, avail: 30, hidden: hidden1048 });
 t('DS-1048 AC3 hidden notes whose holders and counts moved on, but not their cause and scope, stay hidden',
-  `${/⧗ tests queued/.test(later1048)} ${greyIn(lines(later1048), 'tlc').length} ${lines(later1048).filter((l) => l.endsWith('2 warnings hidden · H shows them')).length}`, 'false 0 1');
+  `${/⧗ tests queued/.test(later1048)} ${greyIn(lines(later1048), 'tlc').length} ${lines(later1048).filter((l) => l.endsWith('2 warnings hidden until tomorrow · H to show')).length}`, 'false 0 1');
 t('DS-1048 AC2 with the test-lock note hidden, no WAIT cell carries its mark',
   ['tla', 'tlb', 'tlc'].map((r) => wait1048(r, later1048)).join('|'), '   0|   0|   0');
 // A pass the test and light locks both held names each queue by its own lock.
@@ -2882,6 +2882,66 @@ put1048('svb', 5910, lockQ1049(['SV-3643'], [run1049('~/studia/desk-skills-workt
 const screens1049 = [snap1049, lines(ov1049(['sva', 'svb'])), act1049, lines(ov1048), lines(ov219), lines(ov991), lines(ov454)];
 t('DS-1049 AC5 no note or band names a formula, a worktree path, a full test command, a PID, an exit code or an internal word',
   screens1049.flatMap((ls) => [...noteBlock(ls), ...bands(ls)]).filter((l) => banned1049.test(l)).join(' // '), '');
+
+// ---- DS-1050: d shows a note's raw detail, one item a line, and no note line loses a character at the right edge.
+// The test-lock scenario again, its queue as suite-wait.mjs lockQueue reads it.
+const q1050 = (holders) => ({ ...q1049(holders), at: 6, deep: true, active: 2, share: 3, own: 0, runsByRepo: [['sva', 2], ['svb', 1]] });
+for (const [name, port, tk] of [['sva', 5900, 'SV-4139'], ['svb', 5910, 'SV-3643']]) {
+  put1048(name, port, { ...lockQ1049([tk], calm1049), numbers: { waiting: 8, slots: 3, factor: 2, room: 0, stall: true, running: 2, concurrency: 3, queues: [q1050(calm1049)] } });
+}
+const W1050 = 100;
+const shut1050 = lines(ov1049(['sva', 'svb'], { width: W1050, details: false }));
+const open1050 = lines(ov1049(['sva', 'svb'], { width: W1050, details: true }));
+// The test-lock note's lines: its first, then each indented under it.
+const block1050 = (ls) => { const at = ls.findIndex((l) => /⧗ tests queued/.test(l)); if (at < 0) return []; let end = at + 1; while (end < ls.length && /^ {12,}\S/.test(ls[end])) end++; return ls.slice(at, end); };
+const last1050 = block1050(shut1050).at(-1) ?? '';
+t('DS-1050 a note with detail ends with "d details" at the right edge, on its last line',
+  `${last1050.length} ${/Nothing to do: workers start as tests finish\. {2,}d details$/.test(last1050)}`, `${W1050} true`);
+t('DS-1050 off the terminal, as desk-q prints it, no note names the d key', lines(ov1049(['sva', 'svb'])).some((l) => /d details/.test(l)), false);
+// Wide enough that no item wraps.
+const items1050 = block1050(lines(ov1049(['sva', 'svb'], { width: 200, details: true }))).slice(block1050(lines(ov1049(['sva', 'svb'], { width: 200, details: false }))).length).map((l) => l.trim());
+t('DS-1050 d adds only the detail, under the note as it was', block1050(open1050).slice(0, block1050(shut1050).length).join('\n'), block1050(shut1050).join('\n'));
+t('DS-1050 AC1 d lists the hold\'s raw detail under its note, one item a line, each holder on its own line',
+  items1050.join('\n'), [
+    'sva: test lock queue: 8 run(s) waiting on its 3 slot(s), at or over the hold at 3 x 2 = 6',
+    'sva: runs by repo: sva 2, svb 1',
+    "sva: this repo's share ceil(6 / 2) = 3, 0 its own",
+    'sva: held into Stage 4: SV-4139',
+    'sva: this pass had room for 0',
+    'svb: test lock queue: 8 run(s) waiting on its 3 slot(s), at or over the hold at 3 x 2 = 6',
+    'svb: runs by repo: sva 2, svb 1',
+    "svb: this repo's share ceil(6 / 2) = 3, 0 its own",
+    'svb: held into Stage 4: SV-3643',
+    'svb: this pass had room for 0',
+    'x: ~/studia/desk-skills-worktrees/AA-267: bash tests/run.sh --maxWorkers=4, held 6m, usually 10m',
+    'x: ~/studia-web-worktrees/base-feat-DS-691-desk-app: bash tests/run.sh --maxWorkers=4, held 11m, usually 10m',
+  ].join('\n'));
+// Narrow, each item wraps between words under its first line, and no line runs past the width.
+const narrow1050 = block1050(lines(ov1049(['sva', 'svb'], { width: 80, details: true })));
+const det1050 = narrow1050.slice(block1050(lines(ov1049(['sva', 'svb'], { width: 80, details: false }))).length);
+const at1050 = Math.min(...det1050.map((l) => l.search(/\S/)));
+// Each item's lines joined again: a line indented past an item's first line goes on with it.
+const rejoined1050 = det1050.reduce((a, l) => (l.search(/\S/) > at1050 ? [...a.slice(0, -1), `${a.at(-1)} ${l.trim()}`] : [...a, l.trim()]), []);
+t('DS-1050 AC1 narrow, an item wraps between words under its first line, no word broken and no line past the width',
+  `${narrow1050.every((l) => l.length <= 80)} ${det1050.length > rejoined1050.length} ${rejoined1050.join('\n') === items1050.join('\n')}`, 'true true true');
+// Narrower than the longest item word under the tag column: the notes drop to their own lines so it stays whole.
+const tight1050 = lines(ov1049(['sva', 'svb'], { width: 60, details: true }));
+const toks1050 = new Set(tight1050.flatMap((l) => l.trim().split(/\s+/)));
+t('DS-1050 AC1 at width 60 every word of every item is whole, the longest path included',
+  items1050.flatMap((s) => s.split(' ')).filter((x) => !toks1050.has(x)).join(' '), '');
+t('DS-1050 the hold note\'s hide key is its cause and scope, whatever its detail', Q.noteKey({ tag: '▲ x', hide: 'hold memory machine', text: [['a', null]], detail: ['b'] }), '▲ x hold memory machine');
+// AC2: wrapping at width N clips nothing: every line fits N and every character is kept, a word longer than N included.
+const long1050 = [['a note naming ', null], ['/a/very/long/path/that/is/wider/than/the/line ', 2], ['and a little more waiting', null]];
+const wrapped1050 = Q.wrapSegs(long1050, 20);
+t('DS-1050 AC2 wrapping at width 20 keeps every character, each line within 20',
+  `${wrapped1050.every((l) => l.reduce((a, [s]) => a + s.trimEnd().length, 0) <= 20)} ${wrapped1050.flat().map(([s]) => s).join('').replace(/\s+/g, '')}`,
+  `true ${long1050.map(([s]) => s).join('').replace(/\s+/g, '')}`);
+// AC4: the hidden count's line, one warning and two.
+const warn1050 = (x) => ({ tag: '▲ x', text: [[x, null]] });
+const count1050 = (ns) => Q.withoutHidden(ns, new Set(ns.map(Q.noteKey)))[0].text[0][0];
+t('DS-1050 AC4 the hidden count reads "<n> warnings hidden until tomorrow · H to show", one warning in the singular',
+  `${count1050([warn1050('a'), warn1050('b')])} / ${count1050([warn1050('a')])}`, '2 warnings hidden until tomorrow · H to show / 1 warning hidden until tomorrow · H to show');
+t('DS-1050 AC2 a line exactly the width is kept whole', Q.wrapSegs([['waiting for three test slots', null]], 28).length, 1);
 
 // ---- DS-490: a draft waiting on a check pending past the limit says how long, not "checks running".
 const pending490 = (h) => ({ name: 'Cookie Notice (local build)', status: 'in_progress', conclusion: null, started: new Date(NOW - h * 36e5).toISOString(), runner: true });
