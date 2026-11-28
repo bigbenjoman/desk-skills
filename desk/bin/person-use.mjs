@@ -153,10 +153,6 @@ export function idleSources({ platform = process.platform, wsl = false, uid = pr
   return [['xprintidle', [], 'xprintidle'], ['loginctl', ['show-user', String(uid), '-p', 'IdleHint', '-p', 'IdleSinceHint'], 'logind']];
 }
 
-const isWsl = (env) => {
-  if (env.WSL_DISTRO_NAME) return true;
-  try { return /microsoft/i.test(readFileSync('/proc/version', 'utf8')); } catch { return false; }
-};
 const runTool = (cmd, args) => {
   // ioreg prints the registry's whole tree around the match.
   const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 10_000, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -165,14 +161,15 @@ const runTool = (cmd, args) => {
 
 // This computer's input idle time, from the first source that gives a reading, or from the file
 // AUTOPILOT_PERSON_IDLE names (a fixture: seconds, or anything else for no reading).
-// -> { s, kind }, or null where none can be read. `run` gives (command, args) -> stdout or null.
-export function readIdle(env = process.env, { platform = process.platform, run = runTool, now = Date.now(), wsl } = {}) {
+// -> { s, kind }, or null where none can be read. `run` gives (command, args) -> stdout or null; `wsl`
+// is desk-env's isWSL answer.
+export function readIdle(env = process.env, { platform = process.platform, run = runTool, now = Date.now(), wsl = false } = {}) {
   if (env.AUTOPILOT_PERSON_IDLE) {
     let text = '';
     try { text = readFileSync(env.AUTOPILOT_PERSON_IDLE, 'utf8').trim(); } catch { /* no reading */ }
     return /^\d+(\.\d+)?$/.test(text) ? { s: Number(text), kind: 'fixture' } : null;
   }
-  for (const [cmd, args, kind] of idleSources({ platform, wsl: wsl ?? (platform === 'linux' && isWsl(env)) })) {
+  for (const [cmd, args, kind] of idleSources({ platform, wsl })) {
     let out = null;
     try { out = run(cmd, args); } catch { out = null; }
     const s = out == null ? null : parseIdle(kind, out, now);

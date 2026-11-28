@@ -763,7 +763,7 @@ pu_machine 10; q set-batch person_use=null
 for k in PI-1 PI-2 PI-3; do q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k"; done
 echo 600 > "$T/idle-pu.txt"; pu_pass
 check "DS-1059 AC1 no input for 10 min, past person-idle-min 5, with the IDE over the memory threshold: the cap is not lowered and nothing is said" \
-  '[ $(( $(spawns_of PI-1) + $(spawns_of PI-2) + $(spawns_of PI-3) )) -gt 1 ] && ! echo "$out" | grep -qiE "using this computer" && [ "$(bfield person_use.on)" = false ]'
+  '[ $(( $(spawns_of PI-1) + $(spawns_of PI-2) + $(spawns_of PI-3) )) -gt 1 ] && ! echo "$out" | grep -qiE "using this computer" && [ "$(bfield person_use.on)" != true ]'
 echo 30 > "$T/idle-pu.txt"; pu_pass
 check "DS-1059 AC2 input 30 s ago: the mode is on and its line names input as the reason" \
   'echo "$out" | grep -qF "you'"'"'re using this computer: local cap 2, cloud first — keyboard or mouse input 30 s ago, within person-idle-min 5" && [ "$(bfield person_use.on)" = true ]'

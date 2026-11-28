@@ -3448,7 +3448,7 @@ const PERSON = (() => {
   const rows = personUseRows((k) => E.machineValue(k));
   for (const p of rows.problems) report.waits.push(`person in use: ${p} (machine profile)`);
   if (!rows.on) return { on: false, rows, prev, next: null };
-  const idle = readIdle();
+  const idle = readIdle(process.env, { wsl: (() => { try { return E.isWSL(); } catch { return false; } })() });
   const procs = idle ? null : readProcs();
   const held = procs ? othersHold(procs, { marks: [SHOWN_BIN, BIN, WORKTREES].filter(Boolean), self: process.pid }) : null;
   const next = nextMode(prev, held, rows, PASS_AT, idle?.s ?? null);
