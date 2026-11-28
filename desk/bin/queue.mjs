@@ -744,7 +744,7 @@ function missingHolds(q, holdsFor) {
     if (!triagePark(t) || personStepPark(t) || blockersOf(t).length) continue;
     if (!existsSync(join(stateDir(), 'triage', `${t.key}.json`))) continue;
     const h = holdsFor(readTriage(stateDir(), t.key), q.tickets, baseOf(q));
-    const { holds, cycles, outside } = holdsAmong(t.key, [...h.held, ...h.outside], q.tickets, heldBehindOf(view, t.key));
+    const { holds, cycles, outside } = holdsAmong(t.key, [...h.held, ...h.outside], q.tickets, heldBehindOf(view, t.key, { merges: true }));
     if (holds.length) view.tickets[t.key].held_by = holds.join('|');
     if (holds.length || cycles.length || h.failed.length) found.push({ key: t.key, holds, outside, cycles, failed: h.failed, park: t.park.question });
   }
@@ -870,6 +870,15 @@ function transfer(q, key, to) {
   const there = (Array.isArray(r.blockers) ? r.blockers : []).filter((b) => b.category !== 'done' && tq.tickets[b.key]).map((b) => b.key);
   const holds = there.filter((k) => !stepThere(k));
   const mergeAfter = [...new Set([...String(t.merge_after ?? '').split('|').filter((p) => p && (!tq.tickets[p] || stepThere(p) || (gate(p) && !holds.includes(p)))), ...there.filter(stepThere)])];
+  // Its own merge order (merge_order) does not go: that batch's base shares none of this one's files. An
+  // entry on a Jira blocker it leaves behind, one triage judged it needs only to merge after (plan-batch's
+  // mergeBehind), still holds its merge until that lands: Done in Jira and on the base (merge_after), as at
+  // start, where the same blocker sits in held_by and goes with it. One merged here, or Done in Jira, may
+  // not be on that base yet, so it still goes: that batch's pass lifts it once it is. One it is also held
+  // behind to start (held_by) is left to the walk below, which keeps that start hold.
+  for (const p of String(t.merge_order ?? '').split('|')) {
+    if (p && p !== key && !tq.tickets[p] && own(p) && !blockersOf(t).includes(p) && !mergeAfter.includes(p)) mergeAfter.push(p);
+  }
   // Its holds go with it. One on a ticket in that batch is held behind there until it merges. A blocker
   // parked there as the person's step is a merge_after step already (above), or holds nothing once Done;
   // a hold on such a step that is no blocker stays a hold, since pass.mjs lifts an unlinked merge_after
@@ -894,6 +903,22 @@ function transfer(q, key, to) {
   }
   if (theirs.length) throw new Error(`${key} is held behind ${theirs.join(', ')}, which ${theirs.length === 1 ? 'is not a blocker' : 'are not blockers'} of it in Jira, so ${batchWord(dest)} could not keep the hold: release it first. Nothing was moved`);
   const said = admitInto(tq, key, r, { state: dest.state, by: t.admitted_by ?? null, holds, outside, mergeAfter, holdSpine: true, pin: t.levers ?? null });
+  // A ticket here merge-ordered behind it (merge_order) no longer orders its merge on a shared file, which
+  // this batch's base no longer shares. One whose Jira blocker it is still merges only once that lands:
+  // Done in Jira and on the base (merge_after), as a blocker in no batch holds it at plan-batch. Worked out
+  // in memory before anything is written, so a triage record that cannot be read refuses the move whole.
+  const ordered = [];
+  for (const o of Object.values(q.tickets)) {
+    const left = String(o.collides_with ?? '').split('|').filter((k) => k && k !== key);
+    if (o.collides_with) o.collides_with = left.join('|') || null;
+    const order = String(o.merge_order ?? '').split('|').filter(Boolean);
+    if (o.key === key || !order.includes(key)) continue;
+    o.merge_order = order.filter((k) => k !== key).join('|') || null;
+    const rec = existsSync(join(stateDir(), 'triage', `${o.key}.json`)) ? readTriage(stateDir(), o.key) : null;
+    if (!(Array.isArray(rec?.blockers) ? rec.blockers : []).some((b) => b?.key === key && b.category !== 'done')) continue;
+    o.merge_after = [...new Set([...String(o.merge_after ?? '').split('|').filter(Boolean), key])].join('|');
+    ordered.push(o.key);
+  }
   const removed = dropStaleWorktree(key, baseOf(q));
   // Its triage record goes with it: admit and every pass read a ticket's record from their own batch.
   mkdirSync(join(dest.state, 'triage'), { recursive: true });
@@ -905,12 +930,8 @@ function transfer(q, key, to) {
   // which batchHolding refuses naming both.
   writeQueue(dest.queue, tq);
   delete q.tickets[key];
-  for (const o of Object.values(q.tickets)) {
-    const left = String(o.collides_with ?? '').split('|').filter((k) => k && k !== key);
-    if (o.collides_with) o.collides_with = left.join('|') || null;
-  }
   save(q);
-  return `${key} moved from ${batchWord(from)} to ${batchWord(dest)}: ${said}${stays.length ? ` (its hold on ${stays.join(', ')}, for this batch's files, spine or epic, stays here)` : ''}; its next worker starts on ${dest.base}${removed ? `. Its worktree ${removed}, cut from ${baseOf(q)} with no work of its own, was removed` : ''}`;
+  return `${key} moved from ${batchWord(from)} to ${batchWord(dest)}: ${said}${stays.length ? ` (its hold on ${stays.join(', ')}, for this batch's files, spine or epic, stays here)` : ''}${ordered.length ? `; ${ordered.join(', ')} still ${ordered.length === 1 ? 'merges' : 'merge'} only once ${key} is Done and landed` : ''}; its next worker starts on ${dest.base}${removed ? `. Its worktree ${removed}, cut from ${baseOf(q)} with no work of its own, was removed` : ''}`;
 }
 
 const [, , cmd, ...args] = process.argv;
@@ -1099,6 +1120,11 @@ switch (cmd) {
     const t = ticket(q, key);
     // An archived blocker is found as done, and the merge driver releases a hold on it as on any merged one.
     for (const p of preds) { found(q, p); if (p === key) throw new Error(`${key} cannot be held behind itself`); }
+    // One already waiting behind it, to start (held_by) or to merge (merge_order), would wait for it while it
+    // waits for that one: neither would ever merge.
+    const behind = heldBehindOf(q, key, { merges: true });
+    const loops = preds.filter((p) => behind.has(p));
+    if (loops.length) throw new Error(`${key} cannot be held behind ${loops.join(', ')}, which ${loops.length === 1 ? 'waits' : 'wait'} behind it to start or to merge: release ${loops.length === 1 ? 'it' : 'them'} from ${key} first (held_by, merge_order)`);
     // A triage park (lane, size, design, the person's step) keeps its park, its holds in held_by beside
     // it, so no release can send it to a worker. Any other park of its own would lose its question.
     const keeps = !isHeld(t) && triagePark(t);
