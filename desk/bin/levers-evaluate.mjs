@@ -468,10 +468,11 @@ const hrs = (v) => (v == null ? NO_FIGURE : `${v.toFixed(1)}h`);
 const fig = (v) => (Number.isFinite(v) ? v : NO_FIGURE);
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 
-// The guardrail a logged revert `e` names, where it reverted on one with no estimate: an earlier
-// evaluation read a check with no figure as breached. Such a revert is void; null for any other event.
-const voidedBy = (e) => (e?.kind === 'transition' && ['reverted', 'frozen'].includes(e.to)
-  ? (e.guardrails ?? []).find((g) => guardCode(g.name) === e.reason_code && g.est == null) ?? null : null);
+// The guardrail logged event `e` ended on where that guardrail had no estimate (an earlier evaluation
+// read a check with no figure as breached), or null.
+const noEstimateGuard = (e) => (e.guardrails ?? []).find((g) => guardCode(g.name) === e.reason_code && g.est == null) ?? null;
+// That guardrail for a logged revert `e`: such a revert is void; null for any other event.
+const voidedBy = (e) => (e?.kind === 'transition' && ['reverted', 'frozen'].includes(e.to) ? noEstimateGuard(e) : null);
 // A guardrail with no figure: none to divide by, or no rows to measure. It never stands in the way of
 // an adopt as a failure does.
 const noFigure = (g) => g.est == null && ['too_early', 'no_data'].includes(g.status);
@@ -862,10 +863,8 @@ function evaluatePair({ r, pt, today, at, now, frozen, registry, written }) {
   };
 }
 
-// The guardrail a logged pair event `e` ended its trial on where that guardrail had no estimate, or
-// null: an earlier evaluation read a check with no figure as breached, so that end is void.
-const pairVoidedBy = (e) => (e?.kind === 'pair' && e.to === 'reverted'
-  ? (e.guardrails ?? []).find((g) => guardCode(g.name) === e.reason_code && g.est == null) ?? null : null);
+// That guardrail for a logged pair event `e` that ended its trial: that end is void; null otherwise.
+const pairVoidedBy = (e) => (e?.kind === 'pair' && e.to === 'reverted' ? noEstimateGuard(e) : null);
 // The needs-you item a void pair-trial end `e` raises, in repo `name`, `g` the guardrail it named.
 const pairVoidedText = (e, name, g) => `The trial of ${e.levers.join(' with ')} together was ended in ${name} on ${String(e.at).slice(0, 10)} because ${guardMetric(g.name)} read as worse, `
   + `but that check had ${NO_FIGURE}: the tickets without the pair had none to compare against, so the end no longer counts. Leave the pair ended, or test it again?`;

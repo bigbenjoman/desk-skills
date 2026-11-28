@@ -732,6 +732,19 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   byHand(P3, 'codex', 'off', at(-1));
   evalQ([repo(P3, [])]);
   t('DS-1084 a void pair end whose lever has changed since raises nothing', pairAsks(P3).length, 0);
+  // Settling an adopted lever keeps it kept: the pair stays ended under the same id, so it is still asked.
+  const P4 = 'acme__pairsettled';
+  const pt4 = kept2(P4);
+  pairEnd(P4, pt4, null);
+  const settle = byHand(P4, 'codex', 'settled', at(-1));
+  const pt4b = pairTrial({ slug: P4, events: read(P4).events, states: AUTO, values: null, registry: QR, now: NOW });
+  t('DS-1084 settling a kept lever leaves the pair ended under the same id', [pt4b.state, pt4b.id], ['reverted', pt4.id]);
+  t('DS-1084 so it does not spend a pair item', spendsNeedsYou({ pair: pt4.key, levers: pt4.levers }, settle ?? read(P4).events.at(-1)), false);
+  evalQ([repo(P4, [])]);
+  t('DS-1084 a void pair end whose lever was only settled since is still put to Ben', pairAsks(P4).length, 1);
+  append(P4, { kind: 'pair', levers: pt4.levers, pair: pt4.key, trial_id: pt4.id, from: 'reverted', to: 'reverted', actor: 'ben', reason_code: 'ben_override', reason: 'left ended by hand', at: at(1), decision_id: 'd4' });
+  const left = pairChanges({ list: [{ slug: P4, state: stateOf(P4) }], now: new Date(NOW + 2 * DAY) }).changes.map((c) => c.line);
+  t('DS-1084 the digest words Ben\'s off as leaving the trial ended, not as a new end', left.includes('left the trial of codex with review-reuse together ended in pairsettled, by ben (decision `d4`)'), true);
 
   // AC2: Ben's "test it again", a pair event to trial naming the trial it restarts.
   const again = append(P1, { kind: 'pair', levers: pt1.levers, pair: pt1.key, restarts: pt1.id, from: 'reverted', to: 'trial', actor: 'ben', reason_code: 'ben_override', reason: 'tested again by hand', at: at(1), decision_id: 'd1' });

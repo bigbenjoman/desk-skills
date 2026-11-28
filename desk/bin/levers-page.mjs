@@ -348,9 +348,11 @@ function needsYou(v) {
   const items = leverItems(v);
   if (!items.length) return `<section aria-labelledby="ny-h" class="stack4"><h2 id="ny-h">Needs you</h2><p class="muted small">Nothing needs you. desk asks here when a lever needs a decision.</p></section>`;
   const panelled = (a) => a.choices && evaluated(v) && (v.panels.board.levers ?? []).some((b) => b.lever === a.lever);
+  // A pair trial's item has no lever row to hold its panel, so its choices are drawn here.
   const cta = (a) => (a.lever
     ? `<a class="cta" href="#${panelled(a) ? decideId(a) : 'lev-h'}">Decide on ${esc(a.lever)}</a>`
-    : `<a class="cta" href="#lev-h">Review what needs you${a.repo ? ` in ${esc(a.repo)}` : ''}</a>`);
+    : a.pair && a.choices ? `<div class="choices">${a.choices.map((c) => pairChoiceCard(a, c)).join('')}</div>`
+      : `<a class="cta" href="#lev-h">Review what needs you${a.repo ? ` in ${esc(a.repo)}` : ''}</a>`);
   return `<section aria-labelledby="ny-h" class="card needs-box"><h2 id="ny-h" class="needs-label">Needs you · ${items.length}</h2>`
     + `${items.map((a) => `<div class="needs-item"${repoAttr(a.repo)}><p class="needs-q">${esc(askHead(a))}</p>${cta(a)}</div>`).join('')}</section>`;
 }
@@ -709,6 +711,18 @@ function choiceCard(row, a, { choice, command }) {
     title = `Set it to ${choice}`;
     does = `Every ticket in ${a.repo} runs on ${choice}.`;
   }
+  return choiceHtml(choice, title, does, command);
+}
+
+// One choice of pair-trial item `a`: `off` leaves the pair ended, `trial` tests it again.
+function pairChoiceCard(a, { choice, command }) {
+  const levers = andList(a.levers ?? []);
+  return choice === 'trial'
+    ? choiceHtml(choice, 'Test it again', `Starts a new trial of ${levers} together in ${a.repo}.`, command)
+    : choiceHtml(choice, 'Leave it ended', `${cap(levers)} stay on, each alone, in ${a.repo}.`, command);
+}
+
+function choiceHtml(choice, title, does, command) {
   const label = `Copy the ${title.toLowerCase().replace(/\s+/g, '-')} command`;
   return `<div class="choice" data-choice="${esc(choice)}"><div class="stack4"><span class="choice-h">${esc(title)}</span><span class="choice-d">${esc(does)}</span></div>`
     + `<div class="choice-cmd"><code class="mono cmd">${esc(command)}</code><button type="button" class="copy" data-copy="${esc(command)}" data-label="${esc(label)}" aria-label="${esc(label)}">Copy</button></div></div>`;

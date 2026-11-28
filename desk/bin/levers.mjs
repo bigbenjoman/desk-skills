@@ -26,7 +26,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { batchPaths, configuredRepos, deskConfigRoot, leverRow, repoConfigValues, rowStates } from './desk-env.mjs';
 import { auditP0Replay } from './levers-audit.mjs';
-import { KEPT_STATES, REGISTRY, decideChoices, isValued } from './lever-registry.mjs';
+import { KEPT_STATES, PAIR_CHOICES, REGISTRY, decideChoices, isValued } from './lever-registry.mjs';
 import { appendChecked, isStateChange, read, spendsNeedsYou, stampAfter as stamp } from './lever-log.mjs';
 import { isPairKey, leverStatesIn, pairKey, pairTrial } from './levers-auto.mjs';
 import { CATEGORY, VALUES, choicesOf, recordLeverDecision } from './lever-changes.mjs';
@@ -152,8 +152,6 @@ export function decide({ repo, lever, choice, configRoot = deskConfigRoot(), now
     text: `levers decide: override recorded in ${r.name}/levers.jsonl (${lever} → ${choice}, actor ${BY_HAND}, decision ${event.decision_id}) · decision logged in decisions.jsonl`,
   };
 }
-
-const PAIR_CHOICES = Object.freeze(['off', 'trial']);
 
 // Ben's call on the repo's ended pair trial `key` (levers-auto.mjs pairKey): `trial` tests it again, one
 // `pair` event to `trial` naming the trial it `restarts`, which pairTrial folds into a new trial id;
