@@ -3546,13 +3546,17 @@ function leaseNotes(repos, now) {
 }
 
 // The three locked runs of the last 24 hours that took the guest's memory highest (readLog's peaks),
-// as one sentence, or null with none.
+// as one sentence, then the latest test run whose Jest workers went over its test cap, or null with none.
 export function heaviestRuns(peaks, now) {
-  const top = (peaks ?? []).filter((e) => now - Date.parse(e.at) < 86_400_000 && Date.parse(e.at) <= now)
-    .sort((a, b) => b.peak_rss_gb - a.peak_rss_gb).slice(0, 3);
+  const today = (peaks ?? []).filter((e) => now - Date.parse(e.at) < 86_400_000 && Date.parse(e.at) <= now);
+  const top = [...today].sort((a, b) => b.peak_rss_gb - a.peak_rss_gb).slice(0, 3);
   if (!top.length) return null;
   const who = (e) => e.ticket ?? (e.worktree ? basename(e.worktree) : 'a session');
-  return `Heaviest locked runs today: ${top.map((e) => `${who(e)} ${SLOT_RUN[e.step] ?? e.step} ${e.peak_rss_gb} GB at ${clock(Date.parse(e.at))}`).join(', ')}.`;
+  const over = today.filter((e) => e.jest_cap && e.jest_workers > e.jest_cap);
+  const last = over.at(-1);
+  const more = over.length > 1 ? ` (${over.length} runs today)` : '';
+  const capNote = last ? ` ${who(last)}'s test run at ${clock(Date.parse(last.at))} ran ${last.jest_workers} Jest workers against a cap of ${last.jest_cap}${more}.` : '';
+  return `Heaviest locked runs today: ${top.map((e) => `${who(e)} ${SLOT_RUN[e.step] ?? e.step} ${e.peak_rss_gb} GB at ${clock(Date.parse(e.at))}`).join(', ')}.${capNote}`;
 }
 
 // A stuck lease's note: who holds what, since when it stopped checking in, and the command that frees it.
