@@ -177,6 +177,10 @@ const groupsFor = (a, b, match = 40) => ({ groups: [
   t('a group copying four words in a row of private evidence is dropped', ev('Seen when a worker held the test lock again.').comments.length, 0);
   const short = [findingEntry({ finding: { ...F1, evidence: ['src/billing.ts:42'] }, source: 'pass', ticket: null })];
   t('a group naming a short private path without its :line is dropped', j(checkGroups({ groups: [{ ids: [short[0].id], match: 40, comment: 'Seen again near src/billing.ts.' }] }, short, [EXISTING]).dropped), j(['a group repeated a finding\'s own words, so it was not posted']));
+  const embedded = [findingEntry({ finding: { ...F1, evidence: ['src/billing.ts:42:7', 'lib/tax.py#L9', 'pass: apps/api/rates.rb timed out'] }, source: 'pass', ticket: null })];
+  const emb = (comment) => checkGroups({ groups: [{ ids: [embedded[0].id], match: 40, comment }] }, embedded, [EXISTING], { isDeskFile: own }).comments.length;
+  t('a path inside a longer evidence entry (file:line:col, #L, a pass line) is dropped when copied bare', j(['Seen near src/billing.ts.', 'Seen in lib/tax.py.', 'Seen in apps/api/rates.rb.'].map(emb)), j([0, 0, 0]));
+  t('a rewrite naming no private path is kept beside such evidence', emb('The pass parked a worker that was waiting.'), 1);
   const pair = [fs[0], priv[0]];
   const cross = checkGroups({ groups: [{ ids: [fs[0].id], match: 40, comment: 'Seen again in apps/web/billing/page.tsx.' }, { ids: [fs[0].id], title: 't', what: 'It broke in apps/web/billing/page.tsx.', acs: ['a'] }] }, pair, [EXISTING], { isDeskFile: own });
   t('a group copying another finding\'s private evidence in the batch is dropped, as a comment or a new issue', j([cross.comments.length, cross.issues.length, cross.dropped.length]), j([0, 0, 2]));

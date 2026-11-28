@@ -195,7 +195,7 @@ export function filingPrompt(findings, candidates) {
 
 // Whether any of `texts` repeats a run of `n` words from a finding's what or fix, or copies its private
 // evidence (every entry deskFiles would not post): a run of `evidenceN` words from one, or a whole entry
-// of six characters or more, or such a path without its :line, case-insensitively. The check that a
+// of six characters or more, or any path in one (pathTokens), case-insensitively. The check that a
 // worker's own words and private evidence are not posted, whatever the model was steered to write.
 // checkGroups passes the whole batch, since the prompt carries every finding's evidence.
 const ECHO_WORDS = 8;
@@ -205,12 +205,16 @@ const wordRuns = (s, n) => {
   const w = String(s ?? '').toLowerCase().match(/[a-z0-9]+/g) ?? [];
   return Array.from({ length: Math.max(0, w.length - n + 1) }, (_, i) => w.slice(i, i + n).join(' '));
 };
+// Every path-like token anywhere in an evidence entry (one holding a `/` or a `.`), cut at whatever
+// follows it (`:42:7`, `#L42`, the rest of a pass line). A private entry's desk file is still caught: a
+// dropped group's findings only wait for the next run.
+const pathTokens = (e) => (e.match(/[\w-][\w./-]*/g) ?? []).map((t) => t.replace(/[./-]+$/, '')).filter((t) => /[./]/.test(t));
 export function echoes(texts, findings, { n = ECHO_WORDS, evidenceN = EVIDENCE_WORDS, isDeskFile } = {}) {
   const posted = new Set(deskFiles(findings, isDeskFile));
   const priv = [...new Set(findings.flatMap((f) => f.evidence ?? []).map((e) => String(e).trim()).filter((e) => e && !posted.has(e)))];
   const theirs = new Set(findings.flatMap((f) => [...wordRuns(f.what, n), ...wordRuns(f.fix, n)]));
   const runs = new Set(priv.flatMap((e) => wordRuns(e, evidenceN)));
-  const whole = priv.flatMap((e) => [e, REL_FILE.exec(e)?.[1]]).filter((e) => e && e.length >= EVIDENCE_WHOLE).map((e) => e.toLowerCase());
+  const whole = priv.flatMap((e) => [e, ...pathTokens(e)]).filter((e) => e && e.length >= EVIDENCE_WHOLE).map((e) => e.toLowerCase());
   return texts.some((t) => {
     const low = String(t ?? '').toLowerCase();
     return wordRuns(t, n).some((r) => theirs.has(r)) || wordRuns(t, evidenceN).some((r) => runs.has(r)) || whole.some((e) => low.includes(e));
