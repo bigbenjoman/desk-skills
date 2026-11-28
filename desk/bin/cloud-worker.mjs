@@ -503,7 +503,7 @@ export function cloudFollowUpMsg({ pr, head, mark, checks = [] }) {
 }
 
 // ---- a fix try on a cloud PR ------------------------------------------------------------------------
-// A fix try of a kind the session can work from the PR (pass/shared.mjs CLOUD_FIX_KINDS) goes to the
+// A fix try of a kind the session can work from the PR (pass/shared.mjs cloudTakes: a conflict too) goes to the
 // ticket's own session as a follow-up, or to a new session on the PR's branch where it has none. One
 // that has not pushed CLOUD_FIX_WAIT_MS after the send is counted gone, and the try goes to a new
 // session (pass.mjs advanceCloud).
@@ -535,6 +535,13 @@ function fixAsks(fix) {
     if (it.whole.length) lines.push('', 'The review body itself, for any finding it states with no file:line:', '', ...it.whole.map((x) => `> ${x.text}`));
     if (it.cut) lines.push('', `That body is cut here: read it in full with gh pr view ${f.pr} --json reviews.`);
     lines.push('', 'Fix what is right, and answer each thread with a PR comment naming it, saying what you changed or why the code stands. Do not resolve threads yourself.');
+  } else if (f.kind === 'conflict') {
+    const base = f.base ?? 'the base branch';
+    lines.push(`It conflicts with \`${base}\`, which has moved since${f.draft ? ', so it cannot leave draft' : ', so it cannot be merged'}.`);
+    list('Conflicting files:', f.files ?? []);
+    if (!f.files?.length) lines.push('', `The conflicting files were not listed: \`git merge-tree --write-tree --name-only origin/${base} HEAD\` names them.`);
+    lines.push('', `git fetch origin, then merge origin/${base} into the branch (git merge, never a rebase or a force push) and resolve the conflicts, keeping both sides' intent: this try is your authority to resolve them. ` +
+      `A conflicting file a generator writes is not resolved by hand: take ${base}'s version of it and run the generator once the other conflicts are resolved, committing what it regenerates with the merge.`);
   }
   return lines;
 }
