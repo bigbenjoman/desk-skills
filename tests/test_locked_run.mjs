@@ -5,7 +5,8 @@ import { chmodSync, existsSync, mkdirSync, realpathSync, writeFileSync } from 'n
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
-import { analyse, bound, unbounded, workspaceScripts } from '../desk/bin/run-bounds.mjs';
+import { analyse, bound, unbounded } from '../desk/bin/run-bounds.mjs';
+import { workspacePackages } from '../desk/bin/test-scope.mjs';
 import { jestWorkers, usedGiB } from '../desk/bin/locked-run.mjs';
 import { readLog } from '../desk/bin/leases.mjs';
 import { heaviestRuns } from '../desk/bin/desk-q.mjs';
@@ -51,7 +52,9 @@ t('#1526 AC4 unbounded proposes the default bounds with no limits', unbounded('t
 
 // #1753: Jest a package script or turbo task starts gets the cap, or JEST_WORKER_CAP where it cannot.
 const mono = { test: 'turbo run test --filter=!@x/*', npmt: 'turbo run test', unit: 'node scripts/test.js', lint: 'eslint .', capped: 'turbo run test --concurrency=2' };
-const jestPkgs = [{ test: 'jest --passWithNoTests', build: 'tsc' }, { test: 'jest' }, { lint: 'eslint .' }];
+const pkg = (name, scripts) => ({ name, scripts });
+const jestPkgs = [pkg('@s/web', { test: 'jest --passWithNoTests', build: 'tsc' }), pkg('@s/api', { test: 'jest' }), pkg('@s/lint', { lint: 'eslint .' })];
+const portal = [...jestPkgs, pkg('@x/portal', { test: 'vitest run' })];
 const bj = (ws, workspaces = jestPkgs, sc = mono) => { const r = bound(ws, L, { scripts: sc, workspaces }); return [r.words.join(' '), r.env]; };
 t('#1753 AC1 bun run test over turbo over jest gets turbo\'s concurrency and -- --maxWorkers', bj(['bun', 'run', 'test']), ['bun run test --concurrency=1 -- --maxWorkers=4', null]);
 t('#1753 AC1 so does the command that ran unbounded, its concurrency given already', bj(['bun', 'run', 'test', '--concurrency=1']), ['bun run test --concurrency=1 -- --maxWorkers=4', null]);
@@ -59,24 +62,29 @@ t('#1753 AC1 a turbo run of its own gets it after its --, adding one where it ha
   [['turbo run test --concurrency=1 -- --maxWorkers=4', null], ['turbo run test -F web --concurrency=1 -- --ci --maxWorkers=4', null]]);
 t('#1753 AC1 npm keeps its own -- and then passes turbo\'s', bj(['npm', 'run', 'npmt']), ['npm run npmt -- --concurrency=1 -- --maxWorkers=4', null]);
 t('#1753 AC1 a direct jest gets the flag and no environment', bj(['jest', 'src']), ['jest src --maxWorkers=4', null]);
-t('#1753 AC2 a task some package runs with another tool sets JEST_WORKER_CAP instead', bj(['turbo', 'run', 'test'], [...jestPkgs, { test: 'vitest run' }]), ['turbo run test --concurrency=1', { JEST_WORKER_CAP: 4 }]);
+t('#1753 AC2 a task some package runs with another tool sets JEST_WORKER_CAP instead', bj(['turbo', 'run', 'test'], portal), ['turbo run test --concurrency=1', { JEST_WORKER_CAP: 4 }]);
+t('#1753 AC1 a package the turbo run\'s --filter leaves out does not stop the flag', [bj(['bun', 'run', 'test'], portal), bj(['turbo', 'run', 'test', '--filter', '@s/*'], portal), bj(['turbo', 'run', 'test', '-F=@s/web', '-F', '@s/api'], portal)],
+  [['bun run test --concurrency=1 -- --maxWorkers=4', null], ['turbo run test --filter @s/* --concurrency=1 -- --maxWorkers=4', null], ['turbo run test -F=@s/web -F @s/api --concurrency=1 -- --maxWorkers=4', null]]);
+t('#1753 AC2 a filter it cannot read, or one naming no package, narrows nothing', [bj(['turbo', 'run', 'test', '--filter=./apps/*'], portal), bj(['turbo', 'run', 'test', '--filter=@s/web...'], portal), bj(['turbo', 'run', 'test', '--filter=web'], portal)],
+  [['turbo run test --filter=./apps/* --concurrency=1', { JEST_WORKER_CAP: 4 }], ['turbo run test --filter=@s/web... --concurrency=1', { JEST_WORKER_CAP: 4 }], ['turbo run test --filter=web --concurrency=1', { JEST_WORKER_CAP: 4 }]]);
+t('#1753 AC2 yarn sets JEST_WORKER_CAP, as yarn 1 and later yarns treat a -- in a script\'s arguments differently', bj(['yarn', 'run', 'test']), ['yarn run test --concurrency=1', { JEST_WORKER_CAP: 4 }]);
 t('#1753 AC2 so does a turbo -- that would be the first word bun passes the script', bj(['bun', 'run', 'capped']), ['bun run capped', { JEST_WORKER_CAP: 4 }]);
 t('#1753 AC2 and a script whose command this does not follow', bj(['bun', 'run', 'unit']), ['bun run unit', { JEST_WORKER_CAP: 4 }]);
 t('#1753 AC2 and a script holding jest it cannot append to', bj(['bun', 'run', 'both'], jestPkgs, scripts), ['bun run both', { JEST_WORKER_CAP: 4 }]);
 t('#1753 AC2 a script, task or tool that starts no Jest sets nothing', [bj(['bun', 'run', 'lint']), bj(['turbo', 'run', 'lint']), bj(['pytest', '-x']), bj(['bun', 'test'])],
   [['bun run lint', null], ['turbo run lint --concurrency=1', null], ['pytest -x', null], ['bun test', null]]);
-t('#1753 tasks that cap Jest themselves, or a cap after turbo\'s --, add nothing', [bj(['turbo', 'run', 'test'], [{ test: 'jest -w 2' }]), bj(['turbo', 'run', 'test', '--', '--maxWorkers=2'])],
+t('#1753 tasks that cap Jest themselves, or a cap after turbo\'s --, add nothing', [bj(['turbo', 'run', 'test'], [pkg('a', { test: 'jest -w 2' })]), bj(['turbo', 'run', 'test', '--', '--maxWorkers=2'])],
   [['turbo run test --concurrency=1', null], ['turbo run test --concurrency=1 -- --maxWorkers=2', null]]);
 t('#1753 no test cap sets nothing', bound(['bun', 'run', 'unit'], { jest: null, turbo: 1 }, { scripts: mono }).env, null);
 
-// workspaceScripts reads package.json workspaces or pnpm-workspace.yaml's packages, skipping a `!` one.
+// workspacePackages gives each package's scripts, following pnpm-workspace.yaml and skipping a `!` one.
 const WS = scratch('locked-run-ws-');
 for (const [d, s] of [['apps/web', { test: 'jest' }], ['apps/old', { test: 'mocha' }], ['packages/ui', { test: 'jest -w 1' }]]) {
   mkdirSync(join(WS, d), { recursive: true });
   writeFileSync(join(WS, d, 'package.json'), JSON.stringify({ scripts: s }));
 }
 writeFileSync(join(WS, 'pnpm-workspace.yaml'), 'packages:\n  - "apps/*"\n  - packages/**\n  - "!apps/old"\nonlyBuiltDependencies:\n  - esbuild\n');
-t('#1753 workspaceScripts follows pnpm-workspace.yaml and its exclusions', workspaceScripts(WS)?.map((s) => s.test).sort(), ['jest', 'jest -w 1']);
+t('#1753 workspacePackages gives the scripts of each package pnpm-workspace.yaml names', workspacePackages(WS).map((p) => p.scripts.test).sort(), ['jest', 'jest -w 1']);
 
 // AC3: the Jest workers under a run, from its process tree.
 const procs = [{ pid: 10, ppid: 1, cmd: 'node with-lock' }, { pid: 11, ppid: 10, cmd: 'bun run test' }, { pid: 12, ppid: 11, cmd: 'node jest' },

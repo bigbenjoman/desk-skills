@@ -13,8 +13,9 @@
 // A `turbo run` passes the words after its own `--` to every task it runs, so Jest's cap goes there
 // only when every workspace script those tasks name starts Jest. Where Jest may run but its cap
 // cannot be passed, bound asks for JEST_WORKER_CAP in the environment instead.
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { workspacePackages } from './test-scope.mjs';
 
 const PMS = new Set(['bun', 'npm', 'pnpm', 'yarn']);
 const RUNNERS = new Set(['npx', 'bunx', 'pnpx']);
@@ -62,51 +63,32 @@ function scriptOf(ws) {
 }
 
 // turbo's flags that take their value as the next word, which is then not a task.
-const TURBO_VALUE = new Set(['--filter', '-F', '--concurrency', '--cache-dir', '--output-logs', '--log-order', '--log-prefix', '--env-mode', '--cache', '--ui', '--profile', '--team', '--token', '--scope', '--since', '--ignore']);
-// The tasks a `turbo run`'s args name, a `<package>#<task>` as its task.
-function tasksOf(args) {
-  const out = [];
+const TURBO_VALUE = new Set(['--concurrency', '--cache-dir', '--output-logs', '--log-order', '--log-prefix', '--env-mode', '--cache', '--ui', '--profile', '--team', '--token', '--scope', '--since', '--ignore']);
+// The tasks a `turbo run`'s args name (a `<package>#<task>` as its task) and its --filter values.
+function turboArgs(args) {
+  const tasks = [];
+  const filters = [];
   const f = flagsOf(args);
   for (let i = 0; i < f.length; i++) {
+    const m = /^(?:--filter|-F)(?:=(.*))?$/.exec(f[i]);
+    if (m) { const v = m[1] ?? f[++i]; if (v) filters.push(v); continue; }
     if (f[i].startsWith('-')) { if (TURBO_VALUE.has(f[i])) i++; continue; }
-    out.push(f[i].split('#').pop());
+    tasks.push(f[i].split('#').pop());
   }
-  return out;
+  return { tasks, filters };
 }
 
-const subdirs = (d) => { try { return readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() && e.name !== 'node_modules' && !e.name.startsWith('.')).map((e) => e.name); } catch { return []; } };
-// The directories under `root` a workspace pattern (`apps/*`, `packages/**`, `tools/cli`) matches.
-function expand(root, pattern) {
-  const segs = pattern.replace(/^\.\//, '').replace(/\/+$/, '').split('/');
-  const out = [];
-  const walk = (dir, i) => {
-    if (i === segs.length) { out.push(dir); return; }
-    const s = segs[i];
-    if (s === '**') { walk(dir, i + 1); for (const d of subdirs(dir)) walk(join(dir, d), i); return; }
-    if (!/[*?]/.test(s)) { walk(join(dir, s), i + 1); return; }
-    const re = new RegExp(`^${s.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`);
-    for (const d of subdirs(dir)) if (re.test(d)) walk(join(dir, d), i + 1);
-  };
-  walk(root, 0);
-  return out;
-}
-
-// The scripts of every workspace package under `root` (package.json `workspaces`, else
-// pnpm-workspace.yaml's `packages`), or null where it names none.
-export function workspaceScripts(root) {
-  let globs = null;
-  try { const p = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')); globs = Array.isArray(p.workspaces) ? p.workspaces : p.workspaces?.packages ?? null; } catch { /* none here */ }
-  if (!globs) {
-    try {
-      const y = readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8');
-      const block = /^packages:\s*\n((?:[ \t]+.*\n?|\s*\n)*)/m.exec(y)?.[1] ?? '';
-      globs = [...block.matchAll(/^\s*-\s*['"]?([^'"#\n]+?)['"]?\s*$/gm)].map((m) => m[1]);
-    } catch { return null; }
-  }
-  if (!globs?.length) return null;
-  const skip = new Set(globs.filter((g) => g.startsWith('!')).flatMap((g) => expand(root, g.slice(1))));
-  const dirs = [...new Set(globs.filter((g) => !g.startsWith('!')).flatMap((g) => expand(root, g)))].filter((d) => !skip.has(d));
-  return dirs.filter((d) => existsSync(join(d, 'package.json'))).map((d) => readScripts(d));
+// The packages a turbo run's filters leave in. A package-name glob (`web`, `@x/*`) keeps what it
+// names and `!<glob>` drops it; any other form (a path, `...`, `[ref]`) or a name matching nothing
+// narrows nothing, so the result always holds every package turbo would run.
+export function filtered(pkgs, filters) {
+  const plain = (g) => /^[@\w*][\w@*/.-]*$/.test(g) && !g.includes('...');
+  const re = (g) => new RegExp(`^${g.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`);
+  const hits = (globs) => pkgs.filter((p) => p.name && globs.some((g) => re(g).test(p.name)));
+  const keep = filters.filter((x) => !x.startsWith('!'));
+  const kept = keep.length && keep.every(plain) ? hits(keep) : [];
+  const drop = new Set(hits(filters.filter((x) => x.startsWith('!') && plain(x.slice(1))).map((x) => x.slice(1))));
+  return (kept.length ? kept : pkgs).filter((p) => !drop.has(p));
 }
 
 const LAUNCHERS = /^(?:node|sh|bash|zsh|dash|turbo|nx|lerna|env|cross-env|mise)$/;
@@ -125,17 +107,17 @@ export function classify(body) {
   return opaque ? 'unknown' : 'none';
 }
 
-// What the tasks a `turbo run` names start, across every workspace package with that script:
-// 'jest' only where each starts Jest as classify's 'jest', 'capped' or 'none' where each sets its own
-// cap or starts none, else 'unknown'. `opts.workspaces` (a list of scripts objects) stands in for
-// reading them from `opts.cwd`.
+// What the tasks a `turbo run` names start, across every workspace package its filters leave in that
+// has that script: 'jest' only where each starts Jest as classify's 'jest', 'capped' or 'none' where
+// each sets its own cap or starts none, else 'unknown'. `opts.workspaces` (workspacePackages' list)
+// stands in for reading them from `opts.cwd`.
 function turboJest(args, opts) {
-  const tasks = tasksOf(args);
-  const pkgs = opts.workspaces ?? workspaceScripts(opts.cwd ?? process.cwd());
-  if (!tasks.length || !pkgs) return 'unknown';
+  const { tasks, filters } = turboArgs(args);
+  const pkgs = filtered(opts.workspaces ?? workspacePackages(opts.cwd ?? process.cwd()), filters);
+  if (!tasks.length) return 'unknown';
   const seen = new Set();
   for (const task of tasks) {
-    const bodies = pkgs.map((s) => s?.[task]).filter((x) => typeof x === 'string');
+    const bodies = pkgs.map((p) => p.scripts?.[task]).filter((x) => typeof x === 'string');
     if (!bodies.length) return 'unknown';
     for (const x of bodies) seen.add(classify(x));
   }
@@ -153,8 +135,8 @@ function scriptState(ws, opts) {
 }
 
 // What `ws` starts, with `scripts` (else `cwd`'s package.json) for a script it runs:
-// -> { tool, via: null | script, simple, has, npm, dashed, at, passed, jest } or null where it starts
-// neither tool. `simple` is false for a script that is not one simple command or holds a `--`, `has`
+// -> { tool, via: null | script, pm, simple, has, npm, dashed, at, passed, jest } or null where it starts
+// neither tool, `pm` the package manager running the script. `simple` is false for a script that is not one simple command or holds a `--`, `has`
 // whether the bound is set already, `at` where it goes in (a script's: the end), `passed` how many words
 // reach the script, `jest` for a turbo run what its tasks start (turboJest's states), and `dashed`
 // for a turbo run of its own whether it has a `--` already.
@@ -163,7 +145,7 @@ export function analyse(ws, { cwd = process.cwd(), scripts = null, workspaces = 
   const jestOf = (args, extra = []) => ([...after(args), ...extra].some((a) => FLAG.jest.test(a)) ? 'capped' : turboJest(args, { cwd, workspaces }));
   const own = toolOf(ws);
   if (own) {
-    return { tool: own.tool, via: null, simple: true, has: flagsOf(own.args).some((a) => FLAG[own.tool].test(a)), npm: false,
+    return { tool: own.tool, via: null, pm: null, simple: true, has: flagsOf(own.args).some((a) => FLAG[own.tool].test(a)), npm: false,
       dashed: own.args.includes('--'), at: own.at, passed: 0, jest: own.tool === 'turbo' ? jestOf(own.args) : null };
   }
   const s = scriptOf(ws);
@@ -177,7 +159,7 @@ export function analyse(ws, { cwd = process.cwd(), scripts = null, workspaces = 
   // What reaches the script: npm keeps the words before its `--`; another runner passes them all on.
   const passed = npm ? (dashed ? s.extra.slice(s.extra.indexOf('--') + 1) : []) : s.extra;
   const simple = !COMPOUND.test(body) && !t.args.includes('--') && !passed.includes('--') && (npm || !dashed);
-  return { tool: t.tool, via: s.script, simple, has: [...t.args, ...passed].some((a) => FLAG[t.tool].test(a)), npm, dashed, at: ws.length,
+  return { tool: t.tool, via: s.script, pm: s.pm, simple, has: [...t.args, ...passed].some((a) => FLAG[t.tool].test(a)), npm, dashed, at: ws.length,
     passed: passed.length, jest: t.tool === 'turbo' ? jestOf(t.args, after(passed)) : null };
 }
 
@@ -226,6 +208,7 @@ export function bound(ws, limits, opts = {}) {
     if (!a.via) out = [...out, ...(a.dashed ? [] : ['--']), flag];
     else if (!a.simple) why = `the ${a.via} script's turbo run cannot be given more words`;
     else if (a.npm) out = [...out, ...(a.dashed || turboAdded ? [] : ['--']), '--', flag];
+    else if (a.pm === 'yarn') why = `yarn 1 drops a -- in the ${a.via} script's arguments where later yarns keep it, so turbo's -- cannot be passed the same way to both`;
     else if (a.passed || turboAdded) out = [...out, '--', flag];
     else why = `turbo's -- would be the first word the ${a.via} script is given, which some package managers drop`;
     if (!why) added.push({ tool: 'jest', flag, via: 'turbo' });

@@ -44,7 +44,7 @@ export function parseNameStatus(text) {
 
 // The workspace globs of a JS monorepo (pnpm-workspace.yaml's `packages:`, else package.json's
 // `workspaces`), each expanded to the directories under the root that hold a package.json.
-// -> [{ dir, name, deps: [names], test: its package.json test script | null }]
+// -> [{ dir, name, deps: [names], test: its package.json test script | null, scripts: { name: command } }]
 export function workspacePackages(root) {
   const read = (p) => { try { return readFileSync(join(root, p), 'utf8'); } catch { return null; } };
   let globs = [];
@@ -81,7 +81,8 @@ export function workspacePackages(root) {
       const p = JSON.parse(text);
       const deps = Object.keys({ ...p.dependencies, ...p.devDependencies, ...p.peerDependencies, ...p.optionalDependencies });
       const test = typeof p.scripts?.test === 'string' && p.scripts.test.trim() ? p.scripts.test.trim() : null;
-      out.push({ dir, name: p.name ?? null, deps, test });
+      const scripts = Object.fromEntries(Object.entries(p.scripts ?? {}).filter(([, v]) => typeof v === 'string'));
+      out.push({ dir, name: p.name ?? null, deps, test, scripts });
     } catch { /* an unreadable manifest is no package */ }
   }
   return out;
