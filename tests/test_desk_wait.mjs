@@ -168,7 +168,9 @@ try {
       const w4 = wait(q2.out, ['--max', '4'], { DESK_WAIT_SKIP_AFTER: '1', DESK_EXIT_KEY: key });
       t(`DS-1090 ${key}: past the threshold the queued run is ${stopped ? 'stopped' : 'left waiting, with no skipped-tests line'}`,
         [/^waiting \(/.test(w4.out), w4.out.includes('not run locally'), w4.out.includes('stopped the queued run')], [true, stopped, stopped]);
-      t(`DS-1090 ${key}: and the queued run is ${stopped ? 'ended' : 'still queued'}`, alive(q2.c.pid), !stopped);
+      // The stop is a signal: give the run time to exit, as the check above does, before reading it.
+      const code2 = await Promise.race([q2.done, sleep(stopped ? 5000 : 300).then(() => 'still running')]);
+      t(`DS-1090 ${key}: and the queued run is ${stopped ? 'ended' : 'still queued'}`, code2 === 'still running', !stopped);
       q2.c.kill('SIGTERM'); await q2.done;
     }
     r.c.kill('SIGTERM'); await r.done;
