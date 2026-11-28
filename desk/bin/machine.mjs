@@ -13,7 +13,6 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { arch as osArch, cpus, platform as osPlatform } from 'node:os';
 import { join } from 'node:path';
-import { ADJUST_KEY as CLOUD_ADJUST_KEY, WINDOW_KEY as CLOUD_WINDOW_KEY, adjustProblem as cloudAdjustProblem } from './cloud-cap.mjs';
 
 export const HARDWARE_KEYS = Object.freeze([
   'model', 'chip', 'cpu-cores', 'performance-cores', 'efficiency-cores', 'gpu-cores',
@@ -117,6 +116,21 @@ const onOffRule = (key, why) => ({ text: true, problem: (v) => (ON_OFF.includes(
 export const JOB_TOKENS_KEY = 'job-tokens';
 export const jobTokensOn = (v) => String(v ?? '').trim() === 'on';
 // The bench's quota settings: Sizing rows no proposal makes, set by `desk-env machine set` from the
+// Cloud cap: adjust from data (cloud-cap.mjs reads them). Here, as this file imports nothing: some
+// suites run it on its own.
+export const CLOUD_ADJUST_KEY = 'cloud-cap-adjust';
+export const CLOUD_WINDOW_KEY = 'cloud-cap-window-min';
+export const CLOUD_ADJUST_FORM = /^on\s+(\d+)\s*-\s*(\d+)$/;
+// What is wrong with a cloud-cap-adjust value, or null: `off`, or `on <floor>-<ceiling>` with the floor
+// at most the ceiling.
+export function cloudAdjustProblem(raw) {
+  const v = String(raw ?? '').trim();
+  if (v === 'off') return null;
+  const m = CLOUD_ADJUST_FORM.exec(v);
+  if (!m) return `\`${CLOUD_ADJUST_KEY}\` is "${v}": want off, or on <floor>-<ceiling> (e.g. on 2-8)`;
+  if (Number(m[1]) > Number(m[2])) return `\`${CLOUD_ADJUST_KEY}\` is "${v}": want the floor (${m[1]}) at most the ceiling (${m[2]})`;
+  return null;
+}
 // user's answers and read by bench-quota.mjs.
 export const BENCH_CAP_KEY = 'bench-cap-points';
 export const BENCH_RESERVE_KEY = 'bench-reserve-percent';

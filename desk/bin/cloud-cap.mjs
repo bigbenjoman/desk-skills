@@ -23,8 +23,9 @@
 // The batch keeps { n, good_since, changed_at, last } as cloud_cap (pass.mjs); each change is appended
 // to <state>/cloud-cap.jsonl and named in the pass report, and desk-q shows the cap and the last change.
 
-export const ADJUST_KEY = 'cloud-cap-adjust';
-export const WINDOW_KEY = 'cloud-cap-window-min';
+import { CLOUD_ADJUST_KEY as ADJUST_KEY, CLOUD_WINDOW_KEY as WINDOW_KEY, CLOUD_ADJUST_FORM as ROW_FORM, cloudAdjustProblem as adjustProblem } from './machine.mjs';
+
+export { ADJUST_KEY, WINDOW_KEY, adjustProblem };
 export const DEFAULT_WINDOW_MIN = 60;
 // The fewest finished tickets with a review findings line each side needs before cloud and local
 // findings are compared.
@@ -35,18 +36,6 @@ const LOWERS = Object.freeze(['usage', 'prs', 'sessions', 'findings']);
 
 // The park line pass.mjs spawnCloud writes for a cloud start that failed, whatever failed.
 export const START_FAILED = /^cloud worker did not start\b/;
-
-const ROW_FORM = /^on\s+(\d+)\s*-\s*(\d+)$/;
-// What is wrong with a cloud-cap-adjust value, or null: `off`, or `on <floor>-<ceiling>` with the floor
-// at most the ceiling.
-export function adjustProblem(raw) {
-  const v = String(raw ?? '').trim();
-  if (v === 'off') return null;
-  const m = ROW_FORM.exec(v);
-  if (!m) return `\`${ADJUST_KEY}\` is "${v}": want off, or on <floor>-<ceiling> (e.g. on 2-8)`;
-  if (Number(m[1]) > Number(m[2])) return `\`${ADJUST_KEY}\` is "${v}": want the floor (${m[1]}) at most the ceiling (${m[2]})`;
-  return null;
-}
 
 // The rows through `get(key)` (a profile value or null): -> { on, floor, ceiling, windowMin, problems }.
 // On only where cloud-cap-adjust reads `on <floor>-<ceiling>`; a value that does not read is off and a
