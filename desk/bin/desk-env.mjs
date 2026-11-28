@@ -557,13 +557,9 @@ const expandSlug = (v) => (typeof v === 'string' && v.includes('<slug>') && curr
 // profile they read as unset exactly as before. The memory ceiling is the exception: the profile's
 // is a hard limit across every repo, so a repo row may set it lower, never higher (machineLimited).
 export const machineProfilePath = () => expandHome(process.env.DESK_MACHINE ?? join(deskConfigRoot(), 'machine.md'));
-// Read again once the file changes, so a long-running reader (desk-q's screen) sees a new cap.
-let machineCache, machineStamp;
+let machineCache;
 export function machineProfile() {
-  const path = machineProfilePath();
-  let stamp = null;
-  try { const st = statSync(path); stamp = `${path} ${st.mtimeMs} ${st.size}`; } catch { stamp = `${path} -`; }
-  if (machineCache === undefined || stamp !== machineStamp) { machineCache = M.readProfile(path); machineStamp = stamp; }
+  if (machineCache === undefined) machineCache = M.readProfile(machineProfilePath());
   return machineCache;
 }
 // A profile value by key (hardware or sizing), or null.

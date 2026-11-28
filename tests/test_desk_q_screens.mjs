@@ -4,7 +4,7 @@
 // desk-q's interactive screen, in process, against fixed queue, pass and needs-you fixtures under a
 // throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT: tabs 1 to 6 at 120, 175 and 200 columns, under
 // NO_COLOR, checked for each case issue-1747 names and for a header line that wraps.
-import { mkdirSync, writeFileSync, utimesSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
@@ -220,12 +220,34 @@ t('comment 19:10: its ticket page says the merge is the person\'s',
   Q.ticketScreen(bshown[0], 'B-9', { now: NOW, width: 200 }).replace(/\n▌ /g, ' ').includes('Moves without you until its merge, which is yours: PR #919, only a person merges it: .github/workflows/ci.yml · draft'), true);
 t('comment 18:44: no header line wraps with the longer workers text at 175', headOf(bq).every((l) => l.length <= 175) && headOf(bq).length === headOf(borrow[1000].Queue).length, true);
 
-// ---- AC2: a changed machine profile reaches a screen already open, with no restart
-const machineCap = () => /· machine \d+ of (\d+)/.exec(headOf(screens[175].Queue).join('\n'))?.[1];
-t('AC2 the machine cap is the profile\'s', machineCap(), '7');
-machine(4);
-utimesSync(env.DESK_MACHINE, (NOW + 60_000) / 1000, (NOW + 60_000) / 1000);
-t('AC2 a profile written since is read on the next load', Q.loadRepos(NOW).find((r) => r.name === 'screens').machine.cap, 4);
+// ---- AC6: a stopped batch's sentences (the lost loop, naming a long session, and how to resume) are
+// cut with … rather than wrapped; the comment 18:00 case of an overdue pass names the session.
+const stoppedState = repo('stopped', { conc: '2 / 3', tickets: { 'P-1': { state: 'triaged' } } });
+const LOOP = 'autopilot-loop-session-with-a-rather-long-name-0123456789abcdef';
+writeFileSync(join(stoppedState, 'orchestrators', 'q.json'), JSON.stringify({ queue: join(env.DESK_HOME, 'repos', 'acme__stopped', 'queue.json'), batch: 'stopped', pid: 1,
+  at: iso(NOW - 2 * HOUR), pass: iso(NOW - 2 * HOUR), next: iso(NOW - HOUR), loop: LOOP }));
+const stopped = {};
+for (const w of [...WIDTHS, 1000]) stopped[w] = await tabs('acme__stopped', w);
+for (const w of WIDTHS) {
+  const sh = headOf(stopped[w].Queue);
+  t(`AC6 stopped at ${w}: no header line wraps or runs past the edge`, sh.length === headOf(stopped[1000].Queue).length && sh.every((l) => l.length <= w), true);
+}
+const lostAt = (w) => headOf(stopped[w].Queue).find((l) => l.startsWith('The next pass was due at')) ?? '';
+t('AC6 stopped: the lost-loop sentence names its session in full at 200 and is cut with … at 120',
+  [lostAt(200).includes(`in session ${LOOP} stopped, so restart that session.`), lostAt(120).length === 120 && lostAt(120).endsWith('…')], [true, true]);
+
+// ---- comment 19:50: home's NEEDS YOU cell "0 (+1 put off)" stays inside its column, so DONE and the
+// columns after it line up with their headers at every width.
+const NN = await import(join(BIN, 'not-now.mjs'));
+const offState = repo('putoff', { conc: '2 / 3', tickets: { 'O-1': { state: 'parked', park: { question: 'which font?', since: iso(NOW - HOUR) } }, 'O-2': { state: 'done', merged_at: iso(NOW), result: { pr: 1 }, pr_status: { pr: 1, state: 'MERGED' } } } });
+NN.addPutOff(NN.putOffEntry({ question: 'which font?', ticket: 'O-1', inputs: {}, at: iso(NOW) }), offState);
+for (const w of WIDTHS) {
+  const L = Q.overview(Q.loadRepos(NOW), { now: NOW, avail: 30, width: w }).split('\n');
+  const hdr = L.find((l) => /NEEDS YOU/.test(l)) ?? '', row = L.find((l) => l.startsWith('  putoff ')) ?? '';
+  const needsEnd = hdr.indexOf('NEEDS YOU') + 'NEEDS YOU'.length, doneEnd = hdr.indexOf('DONE') + 4;
+  t(`comment 19:50 at ${w}: the put-off cell ends under NEEDS YOU${hdr.includes('DONE') ? ' and DONE\'s count under DONE' : ''}`,
+    [row.slice(0, needsEnd).endsWith('0 (+1 put off)'), !hdr.includes('DONE') || /\d$/.test(row.slice(0, doneEnd))], [true, true]);
+}
 
 console.log(fails ? `${fails} FAILED` : 'all desk-q screens checks passed');
 process.exit(fails ? 1 : 0);

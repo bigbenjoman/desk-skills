@@ -47,7 +47,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { emitKeypressEvents } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { repoStateOf, repoDirs, otherRepoEnv, batchPaths, deskConfigRoot, repoPortClaims, portClashes, repoConfigValue, repoConfigValues, isNone, repoPermission, mergeGrant, mergeDriverHolder, releaseCommand, concurrencyLimits, machineWhy, availableGiB, spawnGate, skillsDir, costsPath, baseFixKey, subscriptionsPath, repoSubscriptions, personStepLabels, personInputLabels, psRows, machineValue, machineProfilePath, shortName, shownNames, slugOf, cloudSessions } from './desk-env.mjs';
+import { repoStateOf, repoDirs, otherRepoEnv, batchPaths, deskConfigRoot, repoPortClaims, portClashes, repoConfigValue, repoConfigValues, isNone, repoPermission, mergeGrant, mergeDriverHolder, releaseCommand, concurrencyLimits, machineWhy, availableGiB, spawnGate, skillsDir, costsPath, baseFixKey, subscriptionsPath, repoSubscriptions, personStepLabels, personInputLabels, psRows, machineValue, shortName, shownNames, slugOf, cloudSessions } from './desk-env.mjs';
 import { runsInCloud, startsInCloud, toHandoff, placedFront, keysOf, cloudAble, cloudArchiveWait, cloudFixRoute } from './pass/shared.mjs';
 import { modeLine as personModeLine, personUseRows } from './person-use.mjs';
 import { isHeld, stoppedHold, bareHold, bareHoldText, dateHeld, badLabelText, spinePark, readJsonOrRefuse, describeCrash, batchConcurrency, needsSession, prStatusOf, checksRerun, waitingOnRead, failedWhy, settlesByScript, personStep, triagePark, holdsKept, blockerThrough, unpromotedHolds, promotionWords, openUnknowns, planFirst, planFirstClaim, planFirstDue, sessionClaim, slotHeldBy, handoffWaitText } from './batch-state.mjs';
@@ -470,6 +470,8 @@ export const BATCH_MERGES = 'waits on whoever merges for the batch';
 // Where §4 Merge holds is set, no driver has read the PR's files against it, so a hold may make it the person's.
 export const HOLD_CAVEAT = ', or on you where a merge hold covers its files';
 const batchMergesText = (ctx) => `${BATCH_MERGES}${ctx?.mergeHolds ? HOLD_CAVEAT : ''}`;
+// What a PR under a merge hold says: desk never merges it.
+export const PERSON_MERGES = 'only a person merges it';
 function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   const ps = prStatusOf(t);
   const needs = (why, ...segs) => ({ k: 'needs', why, segs }), merging = (...segs) => ({ k: 'merging', segs });
@@ -488,7 +490,7 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   const hold = parseHoldNote(t.merge_blocked);
   if (hold?.failed) return needs({ code: 'hold', ...hold }, [`merge hold routine failed: ${hold.failed.step}`, WARN], [' · settle it, then merge it', null]);
   if (hold && !hold.routine && !holdNeedsPerson(hold.why)) return needs({ code: 'hold', ...hold }, [`merge hold with no routine for its check: ${hold.why}`, WARN], [' · give the hold a routine (/desk-update)', null]);
-  if (hold) return needs({ code: 'hold', ...hold }, [`only a person merges it: ${hold.why}`, WARN], [hold.routine ? ` · run ${hold.routine}, then merge it` : ' · take that step, then merge it', null]);
+  if (hold) return needs({ code: 'hold', ...hold }, [`${PERSON_MERGES}: ${hold.why}`, WARN], [hold.routine ? ` · run ${hold.routine}, then merge it` : ' · take that step, then merge it', null]);
   // With both fix tries made the pass puts it to the person (fixCall), so it is theirs already.
   const triesLeft = triesMade(t.fix_tries) < FIX_TRIES_MAX;
   // It records a PR it has held for unresolved review threads on two loops, green or red, naming the
@@ -520,9 +522,11 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
     // rerun, so it waits on the reviewer (one repo-level ask on needs-you), its rerun count untouched.
     const down = waitingOnDown(red, ctx.stateChecks, ctx.outages);
     if (down) return merging([`waiting on ${down.login} (down${down.since ? ` since ${todayOrDay(Date.parse(down.since), now)}` : ''})`, WARN]);
-    // Only the merge driver reruns a red check, where §3 ci-rerun lets it, and a fix try waits for its
-    // reruns: without both nothing moves. After both tries the pass records it stuck once the reruns
-    // on the new head are spent (t.stuck, above), and until then the driver may still merge it.
+    // Only the merge driver reruns a red check, where §3 ci-rerun lets it. Without both, a fix try left
+    // is the pass's to send, so the PR waits on that worker, and it is the person's only once the tries
+    // are spent (issue-1747, 19:52). After both tries the pass records it stuck once the reruns on the
+    // new head are spent (t.stuck, above), and until then the driver may still merge it.
+    if ((!ctx.merges || !ctx.reruns) && triesLeft) return merging([checksFailed(red.length), FAIL], [` · a worker repairs it next, ${tryOf(t)}`, null]);
     if (!ctx.merges || !ctx.reruns) return needs({ code: 'red', names: red }, [checksFailed(red.length), FAIL], [' · fix or re-run it', null]);
     const names = red.length > 2 ? `${red[0]} +${red.length - 1}` : red.join(', ');
     // The driver reruns no check more than RERUNS_MAX times at a head, so past that it is red, not flaky.
@@ -827,7 +831,6 @@ function stateStamp() {
     for (const b of listBatches(slug)) { stampOf(dirname(b.queue), 1, out); stampOf(b.state, 1, out); }
   }
   stampOf(uploadQueueFile(), 0, out);
-  stampOf(machineProfilePath(), 0, out);
   return out.join('\n');
 }
 
@@ -1038,6 +1041,8 @@ const count = (r, k) => [...r.rows, ...(r.prs ?? [])].filter((x) => groupOf(x.k)
 const baseFixes = (r) => (r.batches ? r.batches.reduce((a, b) => a + baseFixes(b), 0) : r.q?.base_fix?.running ? 1 : 0);
 // A repo's or batch's running tickets in a cloud session: each holds no worker slot here, only one of
 // §3b "Cloud sessions at once".
+// §3b "Cloud sessions at once" as { n, bad }: its default where the repo has no config to read.
+const cloudLimit = (r) => { try { return cloudSessions(repoConfigValue(r.slug, 'cloud-sessions')); } catch { return cloudSessions(null); } };
 const cloudRunning = (r) => (r.rows ? [...r.rows, ...(r.prs ?? [])].filter((x) => groupOf(x.k) === 'running' && runsInCloud(x.t)).length : 0);
 // The workers a repo or batch has running on this computer: its running tickets but those in a cloud
 // session, and its base conflict fix.
@@ -1216,8 +1221,8 @@ export function forecastOf(r, { now = Date.now(), checkin = false } = {}) {
   // Nothing starts before the next pass; the cloud sessions this batch may take are §3b's less those
   // its repo's other batches hold.
   const start = r.live && r.next != null && r.next > at ? r.next : at;
-  let cloudSlots = 0;
-  try { const c = cloudSessions(repoConfigValue(r.slug, 'cloud-sessions')); cloudSlots = c.bad ? 0 : Math.max(0, c.n - Math.max(0, (r.repoCloud ?? 0) - cloudRunning(r))); } catch { /* no cloud sessions */ }
+  const c = cloudLimit(r);
+  const cloudSlots = c.bad ? 0 : Math.max(0, c.n - Math.max(0, (r.repoCloud ?? 0) - cloudRunning(r)));
   // Each ticket's step: its last requeue, which starts a step its first estimate is judged by.
   const steps = Object.fromEntries(r.rows.filter((x) => x.t.requeued_at).map((x) => [x.t.key, x.t.requeued_at]));
   // An epic with nothing left to run has shipped, so it is not run forward.
@@ -3695,8 +3700,8 @@ const supervisorLogLine = (r) => tailLines(join(r.stateDir, 'supervisor.log')).a
 // this computer drops it to the floor that pass recorded (person-use.mjs).
 const CAP_HOLDS = new Set(['harm', 'memory', 'machine', 'repo-cap']);
 const harmWords = (detail) => /\(([A-Z-]+): (.*)\)$/.exec(String(detail ?? ''))?.[2] ?? String(detail ?? '').replace(/^memory harm: /, '');
-const capWhy = (h) => (h.cause === 'harm' ? `memory: ${harmWords(h.detail)}` : h.cause === 'memory' ? heldText(h)
-  : h.cause === 'machine' ? `machine: ${h.detail ?? 'no room'}` : `repo's shared cap: ${h.detail ?? 'no room'}`);
+// The pass's own wording (heldText) for each but a harm signal, whose detail the pass logs raw.
+const capWhy = (h) => (h.cause === 'harm' ? `memory: ${harmWords(h.detail)}` : heldText(h));
 export function capNow(r) {
   if (r.cap == null || !r.live) return null;
   const h = r.stall?.hold;
@@ -3704,11 +3709,15 @@ export function capNow(r) {
     const n = Math.min(r.cap, workersRunning(r));
     if (n < r.cap) return { n, why: capWhy(h) };
   }
-  const p = r.q?.person_use;
+  const p = personMode(r);
   const floor = p?.floor ?? 1;
-  if (p?.on && floor < r.cap && personUseRows((k) => machineValue(k)).on) return { n: floor, why: "you're using this computer" };
+  if (p && floor < r.cap) return { n: floor, why: "you're using this computer" };
   return null;
 }
+// The person is using this computer (person-use.mjs), as the last pass of any of the repo's batches
+// recorded it, or null. Only where this machine's profile has `person-use` on: a batch whose pass has
+// not run since the row went off still holds its old record.
+const personMode = (r) => (personUseRows((k) => machineValue(k)).on ? (r.batches ?? [r]).map((b) => b.q?.person_use).find((x) => x?.on) ?? null : null);
 // "7", or "2 (set 7; memory: vmmem 17.0G over 15G)" while capNow lowers it: both caps lead, so a
 // narrow screen shortens the reason.
 const capSegs = (r) => { const c = capNow(r); return c ? [[String(c.n), WARN], [` (set ${r.cap}; ${c.why})`, GREY]] : [[String(r.cap), BOLD]]; };
@@ -3819,8 +3828,7 @@ function startHold(r, t) {
   // handoff of one runs here, so it waits as a local ticket does.
   if (startsInCloud(t)) {
     if (held) return { kind: 'files', text: held };
-    let limit;
-    try { limit = cloudSessions(repoConfigValue(r.slug, 'cloud-sessions')); } catch { limit = cloudSessions(null); }
+    const limit = cloudLimit(r);
     if (limit.bad) return { kind: 'config', text: `waits for config §3b "Cloud sessions at once" to read as a whole number` };
     const busy = Math.max(r.repoCloud ?? 0, cloudRunning(r));
     return busy >= limit.n ? { kind: 'cloud', text: `waits for a cloud session (${busy} of ${limit.n} busy)` } : null;
@@ -3909,7 +3917,6 @@ export const nowNeedsText = (t) => (t?.new_holds?.length ? `${NOW_NEEDS}: ${t.ne
 // read on drafts too: the merge driver never merges that PR, so a person must, though no merge_blocked
 // note says so until the driver tries. [] for none, or a read of another PR.
 export const ownHolds = (t) => (t?.hold_read && t.hold_read.pr === t.result?.pr && Array.isArray(t.hold_read.files) ? t.hold_read.files : []);
-export const PERSON_MERGES = 'only a person merges it';
 // Held own files, where no merge_blocked hold note (prNeed) already says the merge is the person's.
 const personMerge = (t) => (ownHolds(t).length && !parseHoldNote(t.merge_blocked) ? `${PERSON_MERGES}: ${ownHolds(t).join(', ')}` : null);
 const holdText = (t) => [nowNeedsText(t), personMerge(t)].filter(Boolean).join(' · ') || null;
@@ -4238,10 +4245,12 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     ...((p) => (p ? [uploadPauseText(p)] : []))(uploadPause()),
     ...(pinUsage ? [] : usageLines(usage ?? usageOf([r], now), { now, solid: solidBars(width) })),
   ];
-  // A sentence is wrapped to the terminal, so how to resume passes is never cut. A line of runs (the
-  // counts, who runs the batch, the merge time by stage, the time parked) stays one line: its longest
-  // parts are shortened with … (shortLine).
-  const fit = head.flatMap((s) => (width == null ? [s] : typeof s === 'string' ? wrap(s, width) : [shortLine(s, width)]));
+  // No header line wraps. A sentence (a stopped loop, how to resume, a supervisor's log line, an upload
+  // pause, an unreadable queue) is cut at the width with …, how to resume on a line of its own so it
+  // stays whole at any width it fits; drawn with no width, each is whole. A line of runs
+  // (the counts, who runs the batch, the merge time by stage, the time parked) has its longest parts
+  // shortened with … (shortLine).
+  const fit = head.flatMap((s) => (width == null ? [s] : typeof s === 'string' ? [cut(s, width)] : [shortLine(s, width)]));
   const rows0 = [...r.rows, ...r.prs];
   const list = epic ? rows0.filter((x) => F.of[x.t.key] === epic) : rows0;
   const summary = (x) => summaryOf({ r: of(x), x });
@@ -4310,12 +4319,9 @@ export function stateKey(ks, width, { personMerges = false } = {}) {
   return keyLine(keyLabels(ks).map((k) => [[LABEL[k], STATE_SGR[k]], [`: ${k === 'merging' && personMerges ? MERGING_HELD : MEANS[k]}`, GREY]]), width);
 }
 
-// The person is using this computer (person-use.mjs), as the last pass of any of the repo's batches
-// recorded it: the local cap it dropped to, and cloud first. Only where this machine's profile has
-// `person-use` on: a batch whose pass has not run since the row went off still holds its old record.
+// The person using this computer (personMode): the local cap it dropped to, and cloud first.
 const personHead = (r) => {
-  if (!personUseRows((k) => machineValue(k)).on) return [];
-  const p = (r.batches ?? [r]).map((b) => b.q?.person_use).find((x) => x?.on);
+  const p = personMode(r);
   return p ? [`${personModeLine(p.floor ?? 1)}${p.since ? ` · since ${p.since.slice(11, 16)}` : ''}`] : [];
 };
 
@@ -5015,7 +5021,7 @@ export function ticketJson(r, key, { now = Date.now() } = {}) {
 export function usageViewJson(repos, { now = Date.now() } = {}) {
   const u = usageTable(repos, now);
   const login = (x) => ({ tool: x.tool, label: loginLabel(x.login), plan: x.plan ?? null, default: !!x.use?.isDefault, pinned: x.use?.pinned ?? [],
-    workers: x.workers == null ? null : x.workers.local + x.workers.cloud, workers_split: x.workers ?? null, reading: x.reading ?? null, read: inputAge(x.reading?.at, now), limit: x.limit ?? null });
+    workers: x.workers == null ? null : x.workers.local + x.workers.cloud, reading: x.reading ?? null, read: inputAge(x.reading?.at, now), limit: x.limit ?? null });
   return envelope('usage', now, { usage: [...u.claude, ...u.codex].map((x) => ({ login: loginLabel(x.login), ...inputAge(x.reading?.at, now) })) },
     { logins: [...u.claude, ...u.codex].map(login), following: u.following }, usageParts(repos, { now }));
 }
