@@ -4982,6 +4982,14 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
     batches: batches.filter((b) => b.q).map((b) => ({ tickets: Object.values(b.q.tickets ?? {}), base_fix: b.q.base_fix ?? null })),
     ready: all.filter((x) => groupOf(x.k) === 'ready').map((x) => ({ key: x.t.key, wait: startWait(of(x), x.t), heldBy: of(x).passLine?.held_by ?? null })),
     finishing: all.filter((x) => x.k === 'finishing').map((x) => ({ key: x.t.key, fix: x.t.fix ?? null })),
+    // Each PR in conflict with both its conflict tries made and none in flight: its group, the files its
+    // last conflict try named, and what shows it, its Queue row (whose need column is cut short) and its
+    // own screen.
+    spent: all.filter((x) => x.t.result?.pr && prInConflict(prStatusOf(x.t)) && conflictTriesMade(x.t.fix_tries) >= FIX_TRIES_MAX && !(x.t.fix && !x.t.fix.finished))
+      .map((x) => ({ key: x.t.key, pr: x.t.result.pr, group: groupOf(x.k),
+        files: (x.t.fix_tries ?? []).filter((f) => f?.kind === 'conflict' && f.files?.length).at(-1)?.files ?? [],
+        row: [...(queue ? queue.rows.map(textOf).filter((l) => l.includes(`#${x.t.result.pr} `)) : []),
+          ...lines.filter((l) => l.view === `ticket ${x.t.key}`).map((l) => l.text)].join('\n') })),
     countsLine: place.q ? (queueHead[0] ?? null) : null,
     capLines: place.q ? [
       { view: 'queue', line: queueHead.find((l) => l.includes(' · cap ')) ?? queueHead.join(' / ') },

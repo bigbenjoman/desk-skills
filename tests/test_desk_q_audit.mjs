@@ -93,6 +93,20 @@ const CAP = { config: 3, effective: 3, why: null };
   t('AC1 a pass line from before held_by skips ready-hold', O.run('audit', 'shop').code, 0);
 }
 
+// ---- issue comment: a DIRTY PR with no conflict tries left shows as needs you, naming its file
+{
+  const dirty = (more = {}) => ({ state: 'done', result: { pr: 55 }, pr_status: { pr: 55, state: 'OPEN', url: null, isDraft: false, mergeable: 'CONFLICTING', mergeState: 'DIRTY', checks: [], at: minsAgo(1) },
+    fix_tries: [{ try: 1, kind: 'conflict', head: 'h1', files: ['src/cart.ts'] }, { try: 2, kind: 'conflict', head: 'h2', files: ['src/cart.ts'] }], ...more });
+  const W = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty() }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+  const r = W.run('audit', 'shop');
+  t('AC1 a spent conflict whose row names no file breaks conflict, exit 1', `${r.code} ${r.out.trim()}`,
+    "1 conflict: SH-5's PR #55 is in conflict with no conflict tries left, but neither its row nor its screen names its conflicting files (src/cart.ts)");
+  const S = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty({ stuck: { why: 'still in conflict with main after 2 fix tries: src/cart.ts' } }) }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+  // The Queue's need column cuts the reason short, so the ticket's own screen names the file.
+  const s = S.run('audit', 'shop');
+  t('AC1 one shown stuck naming its file on its screen passes', `${s.code} ${s.out.trim()}`, '0 desk-q audit: shop clean');
+}
+
 // ---- AC1: the cap shown, on the Queue's head and home's row, is the cap the last pass ran under
 {
   // desk-q shows config's cap (showing the effective one is #1747's), so a lowered cap breaks on both.
@@ -112,7 +126,7 @@ const base = () => ({
   repoJson: { repo: { running: 1, ready: 1, merging: 0, waiting: 0, needs_you: 0, after_merge: 0 } },
   workers: { local: 1, cloud: 0 }, liveSids: new Set(['sid-1']),
   batches: [{ tickets: [{ key: 'SH-1', ...RUNNING }, { key: 'SH-2', ...READY }], base_fix: null }],
-  ready: [{ key: 'SH-2', wait: null, heldBy: {} }], finishing: [],
+  ready: [{ key: 'SH-2', wait: null, heldBy: {} }], finishing: [], spent: [],
   countsLine: '● 1 running  ○ 1 ready │ ✓ 0 done, not shown',
   capLines: [{ view: 'queue', line: 'idle  last pass 1m ago  │  workers 1 of 2 · cap 3' }, { view: 'home', line: '  shop  1m ago  1 of 2 · cap 3' }],
   passCap: CAP, configCap: 3,
@@ -125,6 +139,7 @@ const broken = {
   workers: (v) => { v.workers = { local: 2, cloud: 0 }; },
   'ready-hold': (v) => { v.ready = [{ key: 'SH-2', wait: 'waits for SH-1 (collides on src/a.ts, 1 of 1 place taken)', heldBy: { 'SH-2': 'slots' } }]; },
   finishing: (v) => { v.finishing = [{ key: 'SH-1', fix: { reason: 'red checks', queued_at: minsAgo(3) } }]; },
+  conflict: (v) => { v.spent = [{ key: 'SH-3', pr: 33, group: 'merging', files: ['src/a.ts'], row: '  SH-3  ▸ merging  #33 · merge conflict with main' }]; },
   cap: (v) => { v.passCap = { config: 3, effective: 2, why: 'memory reservations' }; },
   width: (v) => { v.lines.push({ view: 'timeline', text: 'y'.repeat(176) }); },
 };
@@ -167,6 +182,13 @@ for (const [inv, breakIt] of Object.entries(broken)) {
   const f = base();
   f.finishing = [{ key: 'SH-1', fix: { started: minsAgo(1) } }];
   t('AC1 a finishing row whose try has started passes', auditViews(f).length, 0);
+  // conflict (issue comment): a PR in conflict with no conflict tries left shows as needs you, naming a file.
+  const spent = (group, files, row) => auditViews({ ...base(), spent: [{ key: 'SH-3', pr: 33, group, files, row }] }).map((b) => b.text).join();
+  t('conflict: needs you naming its file passes', spent('needs', ['src/a.ts'], '  SH-3  ◆ needs you  #33 · still in conflict with main after 2 fix tries: src/a.ts'), '');
+  t('conflict: shown merging breaks', spent('merging', ['src/a.ts'], '  #33 · merge conflict'), "SH-3's PR #33 is in conflict with no conflict tries left, but shows merging");
+  t('conflict: needs you without its file breaks', spent('needs', ['src/a.ts'], '  #33 · still in conflict with main after 2 fix tries'),
+    "SH-3's PR #33 is in conflict with no conflict tries left, but neither its row nor its screen names its conflicting files (src/a.ts)");
+  t('conflict: no file recorded breaks', spent('needs', [], '  #33 · still in conflict'), "SH-3's PR #33 is in conflict with no conflict tries left, and no conflict try recorded its files to name");
   const w = base();
   w.liveSids = null;
   w.workers = { local: 5, cloud: 0 };

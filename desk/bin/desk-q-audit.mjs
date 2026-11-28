@@ -11,6 +11,8 @@
 //   ready-hold  every ready row's hold matches the hold the last pass recorded for that ticket
 //               (passes.jsonl `held_by`); skipped for a line from before the field
 //   finishing   no row reads finishing whose ticket has a fix try queued and not started
+//   conflict    a PR in conflict with both conflict tries made and none in flight shows as needs you
+//               (or stuck), its Queue row or its own screen naming a file its last conflict try recorded
 //   cap         the cap shown, on the Queue's header and on home's row, equals the cap the last pass
 //               ran under (its `cap.effective`, where it ran under the config read now, else config's),
 //               and says why where that differs from config
@@ -25,7 +27,7 @@ import { addAsk } from './asks.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { cloudSessionLive, runsInCloud } from './pass/shared.mjs';
 
-export const INVARIANTS = ['render', 'counts', 'workers', 'ready-hold', 'finishing', 'cap', 'width'];
+export const INVARIANTS = ['render', 'counts', 'workers', 'ready-hold', 'finishing', 'conflict', 'cap', 'width'];
 
 // The Queue's sections, as repoParts heads them, and the repo JSON field that counts each.
 export const SECTIONS = [['running', 'Running'], ['ready', 'Ready'], ['merging', 'Merging'], ['waiting', 'Waiting'],
@@ -141,6 +143,13 @@ const checks = {
 
   finishing: (v) => (v.finishing ?? []).filter((x) => x.fix && !x.fix.finished && !x.fix.started)
     .map((x) => `${x.key} shows finishing while its fix try is queued`),
+
+  conflict: (v) => (v.spent ?? []).flatMap((x) => {
+    const what = `${x.key}'s PR #${x.pr} is in conflict with no conflict tries left`;
+    if (x.group !== 'needs') return [`${what}, but shows ${x.group}`];
+    if (!x.files.length) return [`${what}, and no conflict try recorded its files to name`];
+    return x.files.some((f) => x.row?.includes(f)) ? [] : [`${what}, but neither its row nor its screen names its conflicting files (${x.files.join(', ')})`];
+  }),
 
   // A pass line from before a config change ran under another config, so it says nothing of the cap now.
   cap(v) {
