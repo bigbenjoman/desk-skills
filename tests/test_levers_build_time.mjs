@@ -84,16 +84,41 @@ for (const r of REPOS) {
 }
 const changeLogs = (r) => ({ log: { window_days: 7, entries: logs[r.slug] ?? [] }, error: null });
 
-// AC1: the view and the page, built as the supervisor's refresh builds them, in under 30 seconds.
+// Each repo's merged tickets in one batch, as many as its changes, each with a worker log of about
+// 12 KB: the spend the change log's figures read, parsed from every log on a build with no cache yet.
+const usage = { input_tokens: 1200, cache_read_input_tokens: 40_000, cache_creation_input_tokens: 800, output_tokens: 300 };
+const workerLog = (i) => `${Array.from({ length: 40 }, (_, k) => JSON.stringify({ type: 'assistant', message: { id: `m${i}_${k}`, model: 'claude-opus-5-5', usage, content: [{ type: 'text', text: 'x'.repeat(120) }] } })).join('\n')}\n${JSON.stringify({ type: 'result', total_cost_usd: 12 + (i % 9), duration_ms: 600_000, modelUsage: { 'claude-opus-5-5': { inputTokens: 48_000, outputTokens: 12_000 } } })}\n`;
+const batchesOf = {};
+for (const r of REPOS) {
+  const state = join(base, 'batches', r.slug);
+  const tickets = {};
+  for (let i = 0; i < r.changes; i++) {
+    const added = NOW - 30 * DAY + Math.floor((i * 30 * DAY) / r.changes);
+    tickets[`T-${i}`] = { key: `T-${i}`, added_at: iso(added), merged_at: iso(added + 6 * HOUR) };
+    const log = join(state, 'logs', `T-${i}.log`);
+    w(log, workerLog(i));
+    utimesSync(log, new Date(added + 5 * HOUR), new Date(added + 5 * HOUR));
+  }
+  w(join(state, 'queue.json'), JSON.stringify({ tickets }));
+  batchesOf[r.slug] = [{ name: null, queue: join(state, 'queue.json'), state }];
+}
+
+// AC1: the view and the page in under 30 seconds, with every merged ticket's spend read from its
+// worker logs on a build with no cache yet. The change log's git read is the fixture's (`changeLogs`),
+// so the spend is read here as readChangeLog reads it.
 {
   const t0 = Date.now();
-  const view = V.buildView({ root, configRoot, now: NOW, tz: 'Europe/London', generatedAt: NOW, changeLogs });
+  const memo = V.spendMemo(join(base, 'cold', 'change-spend.json'));
+  const spent = REPOS.flatMap((r) => V.mergedSpend(r.slug, batchesOf[r.slug], NOW, memo));
+  memo.save();
   const t1 = Date.now();
-  const html = P.renderPage(view);
+  const view = V.buildView({ root, configRoot, now: NOW, tz: 'Europe/London', generatedAt: NOW, changeLogs });
   const t2 = Date.now();
-  console.log(`     view ${t1 - t0} ms, page ${t2 - t1} ms, ${(html.length / 1e6).toFixed(1)} MB`);
-  t('DS-1067 AC1 the fixture has 1,250 changes in 4 repos', `${view.panels.change_log.entries.length} ${view.repos.length}`, '1250 4');
-  t('DS-1067 AC1 the view and the page build in under 30 s', t2 - t0 < 30_000, true);
+  const html = P.renderPage(view);
+  const t3 = Date.now();
+  console.log(`     spend ${t1 - t0} ms, view ${t2 - t1} ms, page ${t3 - t2} ms, ${(html.length / 1e6).toFixed(1)} MB`);
+  t('DS-1067 AC1 the fixture has 1,250 merged tickets with their logs, and 1,250 changes in 4 repos', `${spent.filter((x) => x.cost > 0).length} ${view.panels.change_log.entries.length} ${view.repos.length}`, '1250 1250 4');
+  t('DS-1067 AC1 the spend, the view and the page build in under 30 s', t3 - t0 < 30_000, true);
 }
 
 // A merged ticket's spend is read from its worker logs once: a later build with the same queue entry

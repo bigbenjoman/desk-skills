@@ -6,17 +6,18 @@
 // in place, records the error in build.json under `failed`, and marks the page with it.
 //
 //   node levers-refresh.mjs                         one refresh; prints its result as one JSON line, and exits 0
-//   node levers-refresh.mjs --stopped timeout <ms>  records a build the supervisor stopped at its <ms> limit
-//   node levers-refresh.mjs --stopped error <why>   records a build that died with no result
+//   node levers-refresh.mjs --stopped timeout <ms> [<started>]  records a build the supervisor stopped at
+//                                                   its <ms> limit, started at ISO time <started>
+//   node levers-refresh.mjs --stopped error <why> [<started>]   records a build that died with no result
 //
 //   import { refresh, recordStopped, pageState, whereOf } from './levers-refresh.mjs'
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, statSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync, mkdirSync, utimesSync } from 'node:fs';
 import { basename, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deskConfigRoot } from './desk-env.mjs';
 import { autopilotRoot, buildLock, buildRecord, buildView, inputFiles, leversDir, writeChangesSlices } from './levers-view.mjs';
-import { ageWords, failureNote, renderPage, withFailure } from './levers-page.mjs';
+import { ageWords, failureNote, pageView, renderPage, withFailure } from './levers-page.mjs';
 import { writeSlices } from './levers-slices.mjs';
 import { lock, unlock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
 
@@ -62,31 +63,44 @@ export function pageState({ dir = leversDir(), now = Date.now() } = {}) {
 }
 
 // Records a failed build under the lock already held: build.json keeps the last good build's record
-// and adds `failed_at`, `last_good_at` (that build's time, null with none) and `failed` ({ at, reason,
-// limit_ms?, error, where }, `reason` 'timeout' or 'error'), and the last good page, kept, gets a banner
-// naming the failure. -> the `where` desk-q and the supervisor's log name it by.
+// and adds `failed_at`, `last_good_at` (the kept page's build time, else that record's, null with
+// neither) and `failed` ({ at, reason, limit_ms?, error, where }, `reason` 'timeout' or 'error'), and the
+// last good page, kept, gets a banner naming the failure. The page keeps its file time, which pageState
+// reads as no later than its build. -> the `where` desk-q and the supervisor's log name it by.
 function recordFailed(f, { attempted, fp, reason, limitMs = null, error, where }) {
   const prev = readJson(f.build);
   const { failed: _, failed_at: __, last_good_at: ___, ...kept } = prev ?? {};
   const at = new Date().toISOString();
   const failed = { at, reason, ...(limitMs ? { limit_ms: limitMs } : {}), error, where };
-  writeJsonAtomic(f.build, { ...kept, attempted_at: attempted, fingerprint: fp, failed_at: at, last_good_at: kept.generated_at ?? null, failed });
+  let shown = null;
   try {
-    if (existsSync(f.page)) writeTextAtomic(f.page, withFailure(readFileSync(f.page, 'utf8'), failureNote(failed, readJson(f.view)?.tz ?? 'UTC')));
+    if (existsSync(f.page)) {
+      const html = readFileSync(f.page, 'utf8');
+      const { mtime } = statSync(f.page);
+      shown = pageView(html)?.generated_at ?? null;
+      writeTextAtomic(f.page, withFailure(html, failureNote(failed, readJson(f.view)?.tz ?? 'UTC')));
+      utimesSync(f.page, mtime, mtime);
+    }
   } catch { /* build.json still names it */ }
+  writeJsonAtomic(f.build, { ...kept, attempted_at: attempted, fingerprint: fp, failed_at: at, last_good_at: shown ?? kept.generated_at ?? null, failed });
   return where;
 }
 
 // A build that never recorded its own end: the supervisor stopped it at its time limit (`reason`
-// 'timeout', `limitMs` that limit), or it died with `message`. Takes the build lock, which a stopped
-// build leaves behind with its dead pid, so the lock is cleared here. -> { ran: true, ok: false, where }
-export function recordStopped({ root = autopilotRoot(), configRoot = deskConfigRoot(), dir = leversDir(root), reason, limitMs = null, message = null, waitMs = LOCK_WAIT_MS } = {}) {
+// 'timeout', `limitMs` that limit), or it died with `message`; `startedAt` is when it was started. Takes
+// the build lock, which a stopped build leaves behind with its dead pid, so the lock is cleared here.
+// Another refresh may have taken that lock and built since, and then there is nothing to record.
+// -> { ran: true, ok: false, where }, or { ran: false, why: 'superseded' }
+export function recordStopped({ root = autopilotRoot(), configRoot = deskConfigRoot(), dir = leversDir(root), reason, limitMs = null, message = null, startedAt = null, waitMs = LOCK_WAIT_MS } = {}) {
   const f = filesIn(dir);
   mkdirSync(dir, { recursive: true });
   lock(f.lock, { waitMs });
   try {
+    const started = Date.parse(startedAt);
+    const since = Date.parse(readJson(f.build)?.attempted_at);
+    if (since >= started) return { ran: false, why: 'superseded' };
     const where = reason === 'timeout' ? `the build ran out of time after ${ageWords(limitMs / 1000).replace(/ ago$/, '')}` : message || 'the build stopped with no result';
-    const attempted = new Date(Date.now() - (limitMs ?? 0)).toISOString();
+    const attempted = new Date(Number.isNaN(started) ? Date.now() - (limitMs ?? 0) : started).toISOString();
     return { ran: true, ok: false, where: recordFailed(f, { attempted, fp: fingerprint({ root, configRoot }), reason, limitMs, error: { file: null, line: null, message: where }, where }) };
   } finally { unlock(f.lock); }
 }
@@ -132,11 +146,11 @@ const isMain = () => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 };
 if (isMain()) {
-  const [flag, reason, arg] = process.argv.slice(2);
+  const [flag, reason, arg, startedAt = null] = process.argv.slice(2);
   let r;
   try {
     r = flag === '--stopped'
-      ? recordStopped(reason === 'timeout' ? { reason, limitMs: Number(arg) || null } : { reason: 'error', message: arg ?? null })
+      ? recordStopped(reason === 'timeout' ? { reason, limitMs: Number(arg) || null, startedAt } : { reason: 'error', message: arg ?? null, startedAt })
       : refresh();
   } catch (e) { r = { ran: true, ok: false, where: e.message }; }
   console.log(JSON.stringify(r));

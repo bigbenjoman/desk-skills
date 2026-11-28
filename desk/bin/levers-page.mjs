@@ -33,9 +33,11 @@ export function pageAge(generatedAt, now) {
 }
 
 // The banner for an age, empty while the page is fresh. `failed`, when the builds since this one have
-// failed, is { at, why } as failureNote words it, and its banner comes first. Runs in the browser too.
-export function bannerHtml(age, since, failed) {
-  if (failed) {
+// failed, is { at, ts, why } as failureNote words it, and its banner comes first while that failure is
+// under an hour old at `now`: a running supervisor tries again every few minutes, so an older one means
+// nothing has tried since, and the age banner says the supervisor may have stopped. Runs in the browser too.
+export function bannerHtml(age, since, failed, now) {
+  if (failed && now - Date.parse(failed.ts) <= 3600 * 1000) {
     const h = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
     return `<div role="status" class="banner banner-stale"><span class="banner-title"><span class="dot" style="background:#D97706"></span>Levers couldn’t update at ${h(failed.at)}</span><span class="banner-body">${h(failed.why)} You’re seeing the build from ${since}. Press <span class="key">v</span> in desk-q to try again.</span></div>`;
   }
@@ -1165,7 +1167,7 @@ var banner = document.getElementById('age-banner');
 function tick() {
   var a = pageAge(data.generated_at, Date.now());
   document.getElementById('age-words').textContent = a.words;
-  banner.innerHTML = bannerHtml(a, banner.getAttribute('data-since'), failed);
+  banner.innerHTML = bannerHtml(a, banner.getAttribute('data-since'), failed, Date.now());
   document.body.setAttribute('data-age', a.state);
 }
 tick();
@@ -1312,25 +1314,33 @@ ${howDesk()}
 `;
 }
 
-// A failed build as the page's banner words it: { at, why }, `at` its time in `tz`. `failed` is
-// build.json's: { at, reason, limit_ms, error, where }, `reason` 'timeout' or 'error'.
+// A failed build as the page's banner words it: { at, ts, why }, `at` its time in `tz` and `ts` as ISO.
+// `failed` is build.json's: { at, reason, limit_ms, error, where }, `reason` 'timeout' or 'error'; a
+// timeout's `where` is already its sentence ("the build ran out of time after 2 minutes").
 export function failureNote(failed, tz = 'UTC') {
   const at = Number.isNaN(Date.parse(failed.at)) ? 'an unknown time' : clock(failed.at, tz);
-  const limit = failed.limit_ms ? ` after ${ageWords(failed.limit_ms / 1000).replace(/ ago$/, '')}` : '';
-  const why = failed.reason === 'timeout' ? `The build ran out of time${limit}.`
+  const why = failed.reason === 'timeout' ? `${String(failed.where ?? 'the build ran out of time').replace(/^./, (c) => c.toUpperCase())}.`
     : failed.error?.file ? `It couldn’t read ${failed.where}.` : `The build stopped with an error: ${failed.where}.`;
-  return { at, why };
+  return { at, ts: failed.at, why };
+}
+
+// The view a page rendered by renderPage carries, or null where it has none that parses.
+export function pageView(html) {
+  try { return JSON.parse(/<script type="application\/json" id="levers-view">([^]*?)<\/script>/.exec(html)[1]); } catch { return null; }
 }
 
 // A page rendered by renderPage, marked with the builds that failed since it: its banner names the
 // failure (`note`, as failureNote words it, or null to clear it), drawn as of `now`, and the rest is
-// untouched.
+// untouched. A page rendered before pages carried a failure is rendered again from its own view first,
+// so its script draws the failure too.
 export function withFailure(html, note, { now = Date.now() } = {}) {
+  const view = pageView(html);
+  if (view && !html.includes('<script type="application/json" id="levers-build">')) {
+    try { html = renderPage(view); } catch { /* the banner alone */ }
+  }
   const since = /<div id="age-banner" data-since="([^"]*)">/.exec(html)?.[1] ?? '';
-  const generated = /<script type="application\/json" id="levers-view">([^]*?)<\/script>/.exec(html);
-  let age = { state: 'fresh' };
-  try { age = pageAge(JSON.parse(generated[1]).generated_at, now); } catch { /* the banner alone */ }
+  const age = view ? pageAge(view.generated_at, now) : { state: 'fresh' };
   return html
     .replace(/<script type="application\/json" id="levers-build">[^<]*<\/script>/, () => `<script type="application/json" id="levers-build">${note ? inlineJson(note) : 'null'}</script>`)
-    .replace(/(<div id="age-banner" data-since="[^"]*">)(?:<div role="[^"]*" class="banner[^"]*">[^]*?<\/span><\/div>)?(<\/div>)/, (_, open, close) => `${open}${bannerHtml(age, since, note)}${close}`);
+    .replace(/(<div id="age-banner" data-since="[^"]*">)(?:<div role="[^"]*" class="banner[^"]*">[^]*?<\/span><\/div>)?(<\/div>)/, (_, open, close) => `${open}${bannerHtml(age, since, note, now)}${close}`);
 }

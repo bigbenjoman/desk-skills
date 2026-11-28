@@ -201,25 +201,35 @@ function openAt(html, openedAt) {
 }
 
 // A page whose later builds failed: the banner names the failure, never that the supervisor may have
-// stopped, and a page with no failure recorded keeps the age banner.
+// stopped, while the failure is under an hour old; a page with no failure recorded, or whose failure is
+// older than that, keeps the age banner.
 {
   const at = '2026-11-13T05:55:00.000Z';
   const ms = Date.parse(at);
+  const opened = ms + 95 * MIN; // 07:30, the page 95 minutes old and the failure 33
   const built = P.renderPage({ ...today, generated_at: at });
-  const timedOut = P.withFailure(built, P.failureNote({ at: '2026-11-13T06:57:00.000Z', reason: 'timeout', limit_ms: 120_000, where: 'the build ran out of time after 2 minutes' }, 'UTC'), { now: ms + 3 * HOUR });
-  const late = openAt(timedOut, ms + 3 * HOUR);
-  t('DS-1067 AC4 opened 3 hours after a timed-out build: the banner names the failure',
+  const timedOut = P.withFailure(built, P.failureNote({ at: '2026-11-13T06:57:00.000Z', reason: 'timeout', limit_ms: 120_000, where: 'the build ran out of time after 2 minutes' }, 'UTC'), { now: opened });
+  const late = openAt(timedOut, opened);
+  t('DS-1067 AC4 opened 95 minutes after the build and 33 after it timed out: the banner names the failure',
     late.banner.includes('Levers couldn’t update at 06:57') && late.banner.includes('The build ran out of time after 2 minutes. You’re seeing the build from Fri 13 Nov, 05:55.'), true);
   t('DS-1067 AC4 and not that the supervisor may have stopped', late.banner.includes('supervisor'), false);
   const drawn = /<div id="age-banner"[^]*?<main/.exec(timedOut)[0];
   t('DS-1067 AC4 the banner drawn into the file says the same', drawn.includes('Levers couldn’t update at 06:57') && !drawn.includes('supervisor'), true);
   t('DS-1067 AC4 the rest of the page is the last good build', timedOut.replace(/<div id="age-banner"[^]*?<main/, '').replace(/id="levers-build">[^<]*/, ''), built.replace(/<div id="age-banner"[^]*?<main/, '').replace(/id="levers-build">[^<]*/, ''));
-  const broken = P.withFailure(built, P.failureNote({ at: '2026-11-13T06:57:00.000Z', reason: 'error', error: { file: '/x/lever-evals.jsonl', line: 3 }, where: 'studia-web lever-evals.jsonl line 3' }, 'UTC'), { now: ms + 3 * HOUR });
-  t('DS-1067 AC4 a build that could not read an input names it', openAt(broken, ms + 3 * HOUR).banner.includes('It couldn’t read studia-web lever-evals.jsonl line 3.'), true);
+  const broken = P.withFailure(built, P.failureNote({ at: '2026-11-13T06:57:00.000Z', reason: 'error', error: { file: '/x/lever-evals.jsonl', line: 3 }, where: 'studia-web lever-evals.jsonl line 3' }, 'UTC'), { now: opened });
+  t('DS-1067 AC4 a build that could not read an input names it', openAt(broken, opened).banner.includes('It couldn’t read studia-web lever-evals.jsonl line 3.'), true);
   t('DS-1067 AC4 a failure is named before the page is an hour old too', openAt(timedOut, ms + 5 * MIN).banner.includes('Levers couldn’t update at 06:57'), true);
   t('DS-1067 a later mark with no failure clears it', P.withFailure(timedOut, null, { now: ms }), built);
   const stale = openAt(built, ms + 3 * HOUR);
   t('DS-1067 AC5 with no failure recorded, a page 3 hours old still says the supervisor may have stopped', stale.banner.includes('The supervisor may have stopped'), true);
+  const stopped = openAt(timedOut, ms + 3 * HOUR);
+  t('DS-1067 AC5 a failure 2 hours old with nothing tried since: the banner says the supervisor may have stopped', stopped.banner.includes('The supervisor may have stopped') && !stopped.banner.includes('couldn’t update'), true);
+  const drawnLater = /<div id="age-banner"[^]*?<main/.exec(P.withFailure(built, P.failureNote({ at: '2026-11-13T06:57:00.000Z', reason: 'timeout', where: 'the build ran out of time after 2 minutes' }, 'UTC'), { now: ms + 30 * HOUR }))[0];
+  t('DS-1067 AC5 and the banner drawn into the file says the page is out of date', drawnLater.includes('these numbers are out of date'), true);
+  // A page rendered before pages carried a failure: marking it renders it again from its own view.
+  const before = built.replace(/<script type="application\/json" id="levers-build">null<\/script>\n/, '');
+  const marked = P.withFailure(before, P.failureNote({ at: '2026-11-13T06:57:00.000Z', reason: 'timeout', where: 'the build ran out of time after 2 minutes' }, 'UTC'), { now: opened });
+  t('DS-1067 AC4 a page from before this change, once marked, names the failure when opened', !before.includes('id="levers-build"') && openAt(marked, opened).banner.includes('Levers couldn’t update at 06:57'), true);
 }
 
 const section = (h, id) => { const i = h.indexOf(`aria-labelledby="${id}"`); return i < 0 ? '' : h.slice(i, h.indexOf('</section>', i)); };
