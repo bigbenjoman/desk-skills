@@ -4,137 +4,938 @@
 // This is deliberately a script rather than model instructions: the orchestrator's
 // context must stay flat whether the batch has 2 tickets or 20, so the per-ticket
 // detail lives here and only a summary reaches the conversation.
-import { readFileSync, writeFileSync, existsSync, appendFileSync, unlinkSync, statSync, mkdirSync, openSync, closeSync, renameSync, readdirSync } from 'node:fs';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { dirname, join, resolve } from 'node:path';
-import { createHash } from 'node:crypto';
-import { uptime } from 'node:os';
-import * as E from './desk-env.mjs';
-import { tryLockFile, filePid, writeJsonAtomic, withDirLock } from './dir-lock.mjs';
-import { holdThrough, batchSettled, batchConcurrency, waitingOnMerge, waitingOnPark, isHeld, heldBehindOf, holdsAmong, triagePark, holdsKept, HELD_PREFIX, stoppedHold, bareHold, bareHoldText, dateHeld, badLabelText, localDay, spinePark, planPark, leftPark, SPINE_APPROVAL_PREFIX, SPINE_SPECS_PREFIX, EXIT, crashShowsPerson, describeCrash, readQueue, Refusal, openQuestion, parkApproval, parkFileFault, needsSession, planFirst, keyPattern, parkKind, epicBatch, epicDue, childDone, waitingOnRead, LIVE_READ, prParkWaits, passLeaseGrant, withLeaseInput, leaseRefusedBrief, failedWhy, shippedSet, mergedTailPr, mergedTailSteps, gitHold, gitHeld, personStep, personStepPark, IDLE_RECHECK_MS, blockerThrough, doneOnPr, readTriage, ownPr } from './batch-state.mjs';
-import { checkSpine, spineMerger, checkChild, ownedIds, ownedSpecs, specFilesAt, specsRun, runSpecs, batchSpecPaths, idScope, EXPECTED_FAIL, CHILD_SPECS_PREFIX } from './spine-check.mjs';
-import { ANSWER_HEAD, SIBLING_HEAD, collectAnswers, capBriefing, capNotes, MAX_BRIEF, MAX_NOTES, BRIEF_CUT } from './briefing.mjs';
-import { HANDOFF_STAGES, handoffStage, handoffPath, readHandoff, replaceUnreadable, handoffTarget, branchCommits, renderHandoff,
-  roundStage, resumeCheck, workerResumePath, answersSince, renderLastRound, renderNoResume, STAGELESS_RAISE, raisedThreshold, sessionThreshold } from './handoff.mjs';
-import { lastReviewAt, decisionsSince, newDecisions, decisionsBrief, settledCriteria } from './decisions-change.mjs';
-import { issueChanged, refreshTicket, refreshBrief } from './ticket-refresh.mjs';
-import { workerMarkers, saidDone, readLog, prBodyIn, FOLLOW_ON_MAX, followOnPending, sameStep, settleSteps, keepReviewResults } from './harvest.mjs';
-import { linkRequests, linkCall, linkCommand, linkMade, linkThere, KEY as LINK_KEY } from './link-requests.mjs';
-import { RECOMMENDS_MARK, parkRecommends, takeable, recommendedAnswer, pushPark, prTitleIn, mergedNaming } from './recoveries.mjs';
-import { samePark, answered } from './decider.mjs';
-import { parseDecision, decisionEntry, appendDecisions, workerCalls, appendNotes, triageCalls, ticketCalls } from './decisions.mjs';
-import { recordFindings, recordCarry } from './findings.mjs';
-import { readRegister, lookup, parseInputs, refreshInputs, clearPutOff } from './not-now.mjs';
-import { pruneReadRepos, refreshReadRepos } from './read-repos.mjs';
-import { REMOTE_GIT_MS, execGit, remoteHung, markRemoteHung } from './remote-git.mjs';
-import { prReads } from './pr-reads.mjs';
-import { openCache } from './read-cache.mjs';
-import { checkinTimes, checkinRow, checkin, readDecisions, repos as digestRepos, digestDir } from './digest.mjs';
-import { urgentPromotion, promotionRef } from './promotion.mjs';
-import { incidentalGlobs, outOfScope, triagedScope, changedFiles, appendOnlyFrom, isTestFile } from './scope-report.mjs';
-import { conflictsPath, readConflicts, recordConflicts, conflictTimes, loweredBy, recentCount } from './conflict-record.mjs';
-import { heldCounts, collisionStep, warningText, appendMetrics, metricsPath, parseSetupSteps } from './pass-metrics.mjs';
-import { batchCost, batchTickets, costTable, preflightLine, wallTime } from './worker-cost.mjs';
-import { processRows, workerProcs, endProcs } from './worker-stop.mjs';
-import { cloudPrompt, deskReviewEnabled, cloudNeeds, cloudSetupRows, shotsRef, startCloud, findCloudPr, cloudWall, cloudName, cloudStall, cloudEta, sendCloud, cloudFixMsg, cloudFixPrompt, CLOUD_FIX_WAIT_MS, handOver, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, CLOUD_COST_UNKNOWN, readArchived, readPending, attributionFound, authorMismatches, stripAttribution, rewriteCommits } from './cloud-worker.mjs';
-import { finishedCloud, readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, CLOUD_END_WATCH_MS } from './cloud-worker.mjs';
-import { ensureBaseWorktree, syncBase, openingCommit, mergedTreeCheck, dropUnpushed, keepUnpushed, startFromKept } from './base-sync.mjs';
-import * as BL from './baseline.mjs';
-import * as UQ from './upload-queue.mjs';
-import { renderLedger, syncLedger } from './ledger.mjs';
-import { limitName } from './usage-limit.mjs';
-import { probeShared, probeDue, noReadingProbeDue, loginProbeLog, usageDir } from './usage-probe.mjs';
-import { passClaims } from './port-claims.mjs';
-import { handToWorker, pickPort, spawnedPid, workerLabel } from './port-lease.mjs';
-import { readRegistry, workerLoginDir, loginOf, loginKey } from './claude-logins.mjs';
-import { defaultFull, fallbackCall } from './fallback-login.mjs';
-import { checkLogin, cloudStartPark, firstRunGaps, firstRunPark, loginEnv, readSubscriptions, repoSubscription, signInCommand } from './logins.mjs';
-import { firstSpawnFromLogs, readHistory, recentHistory, buildHistory, ghMergedPrs, readEstimates, sizeOf, sizeIn, typicalSlotHours, MIN_HISTORY, describe as describeHistory } from './desk-q-eta.mjs';
-import { health, markFailed as markHealthFailed, refusedIn, MISMATCH_WORDS } from './health.mjs';
-import { readCloseouts } from './closeout.mjs';
-import { parseClearsWhen, checkCond, condPath, queuedIn, recorded, RESTATE_MS, UNREADABLE, ownDraftWhy, withQuestion, describeCond, commitOnBranch } from './clears-when.mjs';
-import { transientPush, unreachedPush } from './push-retry.mjs';
-import { strayClosings } from './closing-keywords.mjs';
-import { claimHours, claimLive, transcriptOf, claimWorktree, uncommitted, claimQuestion } from './claims.mjs';
-import { maintenance, stopForWindow, runningWorkers, drainLimit, DRAIN_ROW, maintDir } from './maintenance.mjs';
-import { normaliseRollup, latestPerCheck, evaluateGate, parseFlaky, flakyWaiver, notesIn, parseStateChecks, stateFailing, PR_FILES_JQ, prFilesAt, untriggeredChecks, staleTriggers, readWorkflows, failureLines, failureNotes, jobAnnotations, runnerFault, FAILED, globToRegExp, loginIn, isBot } from './gate.mjs';
-import { buildCall, buildPark, mergePark, reviewCarries, reviewScope, movedByBase, humanReviewed, personHold, REDRAFT_JQ, UPLOAD_TRIES, crashOf, latestReview, postMergeSteps, parseVerdict, doneVerdictLine } from './undraft.mjs';
-import { buildRecord, startBuild, markReran, anyRunning, prepareTree, pruneTrees } from './check-build.mjs';
-import { parseLiveReads, liveReadPark, readRecord, readsRunning, startRead, prepareCheckout, saveFixture, copyFixtures, MAX_BYTES, estimateOf, capRefusal, spentOn, logSpend, spendFile, pounds } from './live-read.mjs';
-import { parseEvidenceRow, evidenceRunArgs, evidenceRecord, recordDispatch, missingShots, ticketShots, ticketShotDir, dragCells, dragFiles, errorLinesIn, pathsIn, readFixes, writeFixes, fixTicket } from './evidence.mjs';
-import { childRenames } from './migration-renames.mjs';
-import { parseRecipe, readRecords as readPreviewRecords, evidenceHold, uploadHold, teardownCalls, teardown as previewTeardown, runCommand, DELETE_STEP_MS } from './preview-db.mjs';
-import { fixBrief, fixTask, fixStartStage, parseOperatorChecks, failedSteps, redraftable, unrunFields, feedbackReply, stuckLessHeld, staleChecks, acceptedFix, awaitsAcceptance, grantedPost, RERUN_COOLDOWN_S, resumesAtSeven, prInConflict, stageSevenConflictPark, emptySevenTry, EMPTY_SEVEN_MAX } from './fix-tries.mjs';
 import { gapParts } from './accept-gaps.mjs';
-import { fixClass, WAITING_CLASSES, keptHold } from './failure-class.mjs';
-import { makeBaseReads, memo } from './base-reads.mjs';
-import { leverOnFor, leverValueFor } from './lever-pin.mjs';
-import { ALIAS } from './config-schema.mjs';
-import { readThreads, THREADS_QUERY, readVerdict, localReviewSet } from './review-threads.mjs';
-import { baseFixTicket, baseFixBrief, baseFixTask, epicReviewCall, epicReviewTicket, epicReviewBrief, epicReviewTask, promotionChecksCall, promotionChecksTicket, promotionChecksBrief, promotionChecksTask, mergeTry, cleanedTry, notStarted, FIX_TRIES_MAX, START_TRIES_MAX } from './base-fix.mjs';
-import { liveBaseRed, readBaseRed, readGreenRec, baseRedPath, batchLine, repairTicket, repairTriage, baseRerun, TIMEOUT_AGAIN_MS } from './base-red.mjs';
-import { decideSupersededRepairs, greenRead } from './pass/repair-superseded.mjs';
-import { processCwds, processList, lockHolders, suiteWait, dirUsers, usersText, lockWaiters, lockRunsByRepo, lockQueue, lockGate, lockHolderRuns, lockHolderStamps, processAges, holdersText, runRepo } from './suite-wait.mjs';
-import { expectedOf, holdStep } from './lock-holds.mjs';
-import { reclaimOrphans } from './lock-orphans.mjs';
-import { usagePace, newestReading } from './usage-pace.mjs';
-import { groupsNow, keysOf, andList } from './desk-q.mjs';
-import { blockersOf, FINISHED } from './queue-states.mjs';
-import { INTAKE_EVERY_MS, MAX_TRIAGE, landedOn, unpromotedBase, isProgress, holdsFor } from './intake.mjs';
-import { slotCandidatesOn, slotLines, priorityOf, admitRun } from './candidates.mjs';
-import { heldPutOff, outAt, followGateHeld } from './needs-you.mjs';
-import { batchLabel, borrowSetting, borrowedLine, otherBatches, otherQueues, machineCap, machineCeiling, repoCap, repoWeightRaw, repoWeights, workerWeight, takeBorrowLock, writeBeat, parseNext, queueLive, lastBeat, loopCarried, loopTick } from './borrow.mjs';
-import { listBatches, prState as batchPrState, repoTickets } from './batches.mjs';
-import { postMergeWatch } from './post-merge.mjs';
-import { evaluateDue } from './levers-evaluate.mjs';
-import { runTrips, recordWait } from './levers-trips.mjs';
-import { queueWriter, layOrder, LOCK_WAIT_MS } from './queue-writer.mjs';
-import { resortQueue, resortLine, plannedFiles, placedMoves, projectedFinish, placedMoveText, placedMoveRecord, placedLanded, movesPlaced, moveThresholdMin, FALLBACK_SLOT_HOURS,
-  priorityMode, priorityRank, priorityHold, priorityHoldLine, inheritedRank, deferringOrder, unstarted, reach } from './spawn-order.mjs';
-import { runAudits, endedFromExit, auditsRunning, auditsIn, auditWanted } from './levers-audit.mjs';
-import { LANDED_FORMAT, landedOf, mergeMethodOf } from './merge-landed.mjs';
-import { MISSED_PREFIX, LEDGER_BY_ENV, ledgerOn, queueDifference, ledgerTarget, recordMode, restoreQueue, REBUILT_MARK } from './queue-ledger.mjs';
-import { fold as ledgerFold, append as ledgerAppend, verdictHeld } from './ticket-ledger.mjs';
-import { recordAsks, measure as measureAsks, ASK_BY_ENV } from './ask-ledger.mjs';
-import { defaultsAtCheckin, defaultAnswer, defaultCall, digestPresented, raisedOf } from './question-arms.mjs';
-import * as MS from './merge-stages.mjs';
-import * as RM from './review-misses.mjs';
-import * as ST from './stuck-time.mjs';
-import { readLogLines } from './merge-log.mjs';
-import { runPhase, runSteps } from './pass/run-phase.mjs';
-import { crashedUploadBodies, decideCrashedUploads } from './pass/crashed-uploads.mjs';
-import { decideAdvance, decideUsageLimit } from './pass/advance.mjs';
-import { decidePrStatus, followState, onThisPr, tookPostMerge, repoOfPr } from './pass/pr-status.mjs';
-import { PACE_HELD, toResume, toHandoff, decideEligibility, decideSlots, ticketSlotsOf } from './pass/eligibility.mjs';
-import { decideEvidenceFailures } from './pass/evidence-failures.mjs';
-import { decideLapsedRestates, decideClears, decidePersonSteps, decidePersonInputs, decideDateHolds, decideOutsideBlockers, decideOutsideHolds, decideMergeHolds, decideMergeOrder } from './pass/parks.mjs';
-import { driftCandidates, decideDrift, decideReportOpening, blockedOf, decidePutOffRefresh, decideReportLines, decideGroups, verdictOf, decideVerdict, decideVerdictLines, holdOf, heldText, lockHeldLine, crashVerdict, ledgerLine, recordLine, rebuiltLine, mergeGaps, mergeGapLine } from './pass/report.mjs';
-import { decideBaseSync, decideBaseline } from './pass/batch-base.mjs';
-import { registryView, phaseSnapshot, LIMIT_GRACE_MS, sameLogin, subscriptionOffWrite,
-  isSpineOf, ownsSpecsOf, SPEC_RUN_MS, acceptanceSpecsOf, LINKS_HEAD, linksLine, LINKS_MADE, LINK_STEP, gateListsOf, reviewerGated,
-  HANDOFF_ORDER, FROM_ZERO, resumeSetting, resumeRefusal as resumeRefusalOf, bootTime, rebootReady as rebootReadyOf, liveReadsUnparsed,
-  tryWhat, tryNo, mergeOid, conflictFilesIn, fixTryQuote, runsInCloud, runningHere, startsInCloud, priorityPool, cloudPrHere, pinnedLocal, fromCloudPr, cloudFixRoute, cloudSessionLive, cloudArchiveWait, cloudHead, verdictHandle, reviewOnlyTry, placedFront, BUDGET_RESUME_USD, failedField, notOwnPr } from './pass/shared.mjs';
-import { decidePromotion, decideEpicReads, decideEpicPr, decideLedger, epicState, epicPending as epicPendingOf } from './pass/promotion-pr.mjs';
-import { decideTicketless } from './pass/ticketless-prs.mjs';
-import { decideDeadlines } from './pass/deadlines.mjs';
-import { decideSpawn, whyOf } from './pass/spawn-loop.mjs';
-import { decideFixTries, decideOutage, decideResumeConflicts, tryLabel } from './pass/fix-tries.mjs';
-import { decideReopen, decideRenames, decideUndraft, decideRelease, undraftWrite } from './pass/undraft.mjs';
-import { decideBaseGate, decideBaseRed } from './pass/base-gate.mjs';
-import { decideFollowSteps, followAwaits } from './pass/follow-steps.mjs';
-import { decideTrackerSteps } from './pass/tracker-steps.mjs';
-import { startFollow, readFollow, failedRun, followComment, FOLLOW_TIMEOUT_MS } from './follow-steps.mjs';
-import { claudeAncestor, kindMode, leaseCli, ledgerStarts, releasePreviews, slotPools } from './leases.mjs';
 import { liveWaiters } from './admit-ledger.mjs';
-import { handToWorker as handMemToWorker, memPool, reserveForWorker } from './mem-lease.mjs';
-import { pruneAsks, settleDrift, readAsks, dueAsks, answerAsk, unlogged, markLogged } from './asks.mjs';
-import { newHolds, writeHoldAsks } from './new-holds.mjs';
+import {
+  ASK_BY_ENV,
+  measure as measureAsks,
+  recordAsks,
+} from './ask-ledger.mjs';
+import {
+  answerAsk,
+  dueAsks,
+  markLogged,
+  pruneAsks,
+  readAsks,
+  settleDrift,
+  unlogged,
+} from './asks.mjs';
+import {
+  FIX_TRIES_MAX,
+  START_TRIES_MAX,
+  baseFixBrief,
+  baseFixTask,
+  baseFixTicket,
+  cleanedTry,
+  epicReviewBrief,
+  epicReviewCall,
+  epicReviewTask,
+  epicReviewTicket,
+  mergeTry,
+  notStarted,
+  promotionChecksBrief,
+  promotionChecksCall,
+  promotionChecksTask,
+  promotionChecksTicket,
+} from './base-fix.mjs';
+import {
+  makeBaseReads,
+  memo,
+} from './base-reads.mjs';
+import {
+  TIMEOUT_AGAIN_MS,
+  baseRedPath,
+  baseRerun,
+  batchLine,
+  liveBaseRed,
+  readBaseRed,
+  readGreenRec,
+  repairTicket,
+  repairTriage,
+} from './base-red.mjs';
+import {
+  dropUnpushed,
+  ensureBaseWorktree,
+  keepUnpushed,
+  mergedTreeCheck,
+  openingCommit,
+  startFromKept,
+  syncBase,
+} from './base-sync.mjs';
+import * as BL from './baseline.mjs';
+import {
+  EXIT,
+  HELD_PREFIX,
+  IDLE_RECHECK_MS,
+  LIVE_READ,
+  Refusal,
+  SPINE_APPROVAL_PREFIX,
+  SPINE_SPECS_PREFIX,
+  badLabelText,
+  bareHold,
+  bareHoldText,
+  batchConcurrency,
+  batchSettled,
+  blockerThrough,
+  childDone,
+  crashShowsPerson,
+  dateHeld,
+  describeCrash,
+  doneOnPr,
+  epicBatch,
+  epicDue,
+  failedWhy,
+  gitHeld,
+  gitHold,
+  heldBehindOf,
+  holdThrough,
+  holdsAmong,
+  holdsKept,
+  isHeld,
+  keyPattern,
+  leaseRefusedBrief,
+  leftPark,
+  localDay,
+  mergedTailPr,
+  mergedTailSteps,
+  needsSession,
+  openQuestion,
+  ownPr,
+  parkApproval,
+  parkFileFault,
+  parkKind,
+  passLeaseGrant,
+  personStep,
+  personStepPark,
+  planFirst,
+  planPark,
+  prParkWaits,
+  readQueue,
+  readTriage,
+  shippedSet,
+  spinePark,
+  stoppedHold,
+  triagePark,
+  waitingOnMerge,
+  waitingOnPark,
+  waitingOnRead,
+  withLeaseInput,
+} from './batch-state.mjs';
+import {
+  listBatches,
+  prState as batchPrState,
+  repoTickets,
+} from './batches.mjs';
+import {
+  batchLabel,
+  borrowSetting,
+  borrowedLine,
+  lastBeat,
+  loopCarried,
+  loopTick,
+  machineCap,
+  machineCeiling,
+  otherBatches,
+  otherQueues,
+  parseNext,
+  queueLive,
+  repoCap,
+  repoWeightRaw,
+  repoWeights,
+  takeBorrowLock,
+  workerWeight,
+  writeBeat,
+} from './borrow.mjs';
+import {
+  ANSWER_HEAD,
+  BRIEF_CUT,
+  MAX_BRIEF,
+  MAX_NOTES,
+  SIBLING_HEAD,
+  capBriefing,
+  capNotes,
+  collectAnswers,
+} from './briefing.mjs';
+import {
+  admitRun,
+  priorityOf,
+  slotCandidatesOn,
+  slotLines,
+} from './candidates.mjs';
+import {
+  anyRunning,
+  buildRecord,
+  markReran,
+  prepareTree,
+  pruneTrees,
+  startBuild,
+} from './check-build.mjs';
+import {
+  claimHours,
+  claimLive,
+  claimQuestion,
+  claimWorktree,
+  transcriptOf,
+  uncommitted,
+} from './claims.mjs';
+import {
+  loginKey,
+  loginOf,
+  readRegistry,
+  workerLoginDir,
+} from './claude-logins.mjs';
+import {
+  RESTATE_MS,
+  UNREADABLE,
+  checkCond,
+  commitOnBranch,
+  condPath,
+  describeCond,
+  ownDraftWhy,
+  parseClearsWhen,
+  queuedIn,
+  recorded,
+  withQuestion,
+} from './clears-when.mjs';
+import { readCloseouts } from './closeout.mjs';
+import { strayClosings } from './closing-keywords.mjs';
+import {
+  CLOUD_COST_UNKNOWN,
+  CLOUD_FIX_WAIT_MS,
+  CLOUD_IDLE_FOLLOWUPS,
+  CLOUD_NO_EFFORT,
+  CLOUD_RETRY_MSG,
+  attributionFound,
+  authorMismatches,
+  cloudEta,
+  cloudFixMsg,
+  cloudFixPrompt,
+  cloudFollowUpMsg,
+  cloudIdle,
+  cloudName,
+  cloudNeeds,
+  cloudPrompt,
+  cloudSetupRows,
+  cloudStall,
+  cloudWall,
+  deskReviewEnabled,
+  findCloudPr,
+  handOver,
+  readArchived,
+  readPending,
+  rewriteCommits,
+  sendCloud,
+  shotsRef,
+  startCloud,
+  stripAttribution,
+  unfinishedMark,
+} from './cloud-worker.mjs';
+import {
+  CLOUD_END_WATCH_MS,
+  archiveListed,
+  claudeHelp,
+  cloudPushedAfter,
+  endCloud,
+  finishedCloud,
+  readEnded,
+  recordEnded,
+} from './cloud-worker.mjs';
+import { ALIAS } from './config-schema.mjs';
+import {
+  conflictTimes,
+  conflictsPath,
+  loweredBy,
+  readConflicts,
+  recentCount,
+  recordConflicts,
+} from './conflict-record.mjs';
+import {
+  answered,
+  samePark,
+} from './decider.mjs';
+import {
+  decisionsBrief,
+  decisionsSince,
+  lastReviewAt,
+  newDecisions,
+  settledCriteria,
+} from './decisions-change.mjs';
+import {
+  appendDecisions,
+  appendNotes,
+  decisionEntry,
+  parseDecision,
+  ticketCalls,
+  triageCalls,
+  workerCalls,
+} from './decisions.mjs';
+import * as E from './desk-env.mjs';
+import {
+  MIN_HISTORY,
+  buildHistory,
+  describe as describeHistory,
+  firstSpawnFromLogs,
+  ghMergedPrs,
+  readEstimates,
+  readHistory,
+  recentHistory,
+  sizeIn,
+  sizeOf,
+  typicalSlotHours,
+} from './desk-q-eta.mjs';
+import {
+  andList,
+  groupsNow,
+  keysOf,
+} from './desk-q.mjs';
+import {
+  checkin,
+  checkinRow,
+  checkinTimes,
+  digestDir,
+  readDecisions,
+  repos as digestRepos,
+} from './digest.mjs';
+import {
+  filePid,
+  tryLockFile,
+  withDirLock,
+  writeJsonAtomic,
+} from './dir-lock.mjs';
+import {
+  considered,
+  devDirsIn,
+  takeRows,
+} from './drift-asks.mjs';
+import {
+  dragCells,
+  dragFiles,
+  errorLinesIn,
+  evidenceRecord,
+  evidenceRunArgs,
+  fixTicket,
+  missingShots,
+  parseEvidenceRow,
+  pathsIn,
+  readFixes,
+  recordDispatch,
+  ticketShotDir,
+  ticketShots,
+  writeFixes,
+} from './evidence.mjs';
+import {
+  WAITING_CLASSES,
+  fixClass,
+  keptHold,
+} from './failure-class.mjs';
+import {
+  defaultFull,
+  fallbackCall,
+} from './fallback-login.mjs';
+import {
+  recordCarry,
+  recordFindings,
+} from './findings.mjs';
+import {
+  EMPTY_SEVEN_MAX,
+  RERUN_COOLDOWN_S,
+  acceptedFix,
+  awaitsAcceptance,
+  emptySevenTry,
+  failedSteps,
+  feedbackReply,
+  fixBrief,
+  fixStartStage,
+  fixTask,
+  grantedPost,
+  parseOperatorChecks,
+  prInConflict,
+  redraftable,
+  resumesAtSeven,
+  stageSevenConflictPark,
+  staleChecks,
+  stuckLessHeld,
+  unrunFields,
+} from './fix-tries.mjs';
+import {
+  FOLLOW_TIMEOUT_MS,
+  failedRun,
+  followComment,
+  readFollow,
+  startFollow,
+} from './follow-steps.mjs';
 import * as GR from './gate-reviewer.mjs';
-import { tmpfsStep, settledLines as tmpfsSettled } from './tmp-sweep.mjs';
+import {
+  FAILED,
+  PR_FILES_JQ,
+  evaluateGate,
+  failureLines,
+  failureNotes,
+  flakyWaiver,
+  globToRegExp,
+  isBot,
+  jobAnnotations,
+  latestPerCheck,
+  loginIn,
+  normaliseRollup,
+  notesIn,
+  parseFlaky,
+  parseStateChecks,
+  prFilesAt,
+  readWorkflows,
+  runnerFault,
+  staleTriggers,
+  stateFailing,
+  untriggeredChecks,
+} from './gate.mjs';
+import {
+  HANDOFF_STAGES,
+  STAGELESS_RAISE,
+  answersSince,
+  branchCommits,
+  handoffPath,
+  handoffStage,
+  handoffTarget,
+  raisedThreshold,
+  readHandoff,
+  renderHandoff,
+  renderLastRound,
+  renderNoResume,
+  replaceUnreadable,
+  resumeCheck,
+  roundStage,
+  sessionThreshold,
+  workerResumePath,
+} from './handoff.mjs';
+import {
+  FOLLOW_ON_MAX,
+  followOnPending,
+  keepReviewResults,
+  prBodyIn,
+  readLog,
+  saidDone,
+  sameStep,
+  settleSteps,
+  workerMarkers,
+} from './harvest.mjs';
+import {
+  MISMATCH_WORDS,
+  health,
+  markFailed as markHealthFailed,
+  refusedIn,
+} from './health.mjs';
+import {
+  INTAKE_EVERY_MS,
+  MAX_TRIAGE,
+  holdsFor,
+  isProgress,
+  landedOn,
+  unpromotedBase,
+} from './intake.mjs';
+import {
+  claudeAncestor,
+  kindMode,
+  leaseCli,
+  ledgerStarts,
+  releasePreviews,
+  slotPools,
+} from './leases.mjs';
+import {
+  renderLedger,
+  syncLedger,
+} from './ledger.mjs';
+import {
+  leverOnFor,
+  leverValueFor,
+} from './lever-pin.mjs';
+import {
+  auditWanted,
+  auditsIn,
+  auditsRunning,
+  endedFromExit,
+  runAudits,
+} from './levers-audit.mjs';
+import { evaluateDue } from './levers-evaluate.mjs';
+import {
+  recordWait,
+  runTrips,
+} from './levers-trips.mjs';
+import {
+  KEY as LINK_KEY,
+  linkCall,
+  linkCommand,
+  linkMade,
+  linkRequests,
+  linkThere,
+} from './link-requests.mjs';
+import {
+  MAX_BYTES,
+  capRefusal,
+  copyFixtures,
+  estimateOf,
+  liveReadPark,
+  logSpend,
+  parseLiveReads,
+  pounds,
+  prepareCheckout,
+  readRecord,
+  readsRunning,
+  saveFixture,
+  spendFile,
+  spentOn,
+  startRead,
+} from './live-read.mjs';
+import {
+  expectedOf,
+  holdStep,
+} from './lock-holds.mjs';
+import { reclaimOrphans } from './lock-orphans.mjs';
+import {
+  checkLogin,
+  cloudStartPark,
+  firstRunGaps,
+  firstRunPark,
+  loginEnv,
+  readSubscriptions,
+  repoSubscription,
+  signInCommand,
+} from './logins.mjs';
+import {
+  DRAIN_ROW,
+  drainLimit,
+  maintDir,
+  maintenance,
+  runningWorkers,
+  stopForWindow,
+} from './maintenance.mjs';
+import {
+  handToWorker as handMemToWorker,
+  memPool,
+  reserveForWorker,
+} from './mem-lease.mjs';
+import {
+  LANDED_FORMAT,
+  landedOf,
+  mergeMethodOf,
+} from './merge-landed.mjs';
+import { readLogLines } from './merge-log.mjs';
+import * as MS from './merge-stages.mjs';
+import { childRenames } from './migration-renames.mjs';
+import {
+  followGateHeld,
+  heldPutOff,
+  outAt,
+} from './needs-you.mjs';
+import {
+  newHolds,
+  writeHoldAsks,
+} from './new-holds.mjs';
+import {
+  clearPutOff,
+  lookup,
+  parseInputs,
+  readRegister,
+  refreshInputs,
+} from './not-now.mjs';
+import {
+  appendMetrics,
+  collisionStep,
+  heldCounts,
+  metricsPath,
+  parseSetupSteps,
+  warningText,
+} from './pass-metrics.mjs';
+import {
+  decideAdvance,
+  decideUsageLimit,
+} from './pass/advance.mjs';
+import {
+  decideBaseGate,
+  decideBaseRed,
+} from './pass/base-gate.mjs';
+import {
+  decideBaseSync,
+  decideBaseline,
+} from './pass/batch-base.mjs';
+import {
+  crashedUploadBodies,
+  decideCrashedUploads,
+} from './pass/crashed-uploads.mjs';
+import { decideDeadlines } from './pass/deadlines.mjs';
+import {
+  PACE_HELD,
+  decideEligibility,
+  decideSlots,
+  ticketSlotsOf,
+  toHandoff,
+  toResume,
+} from './pass/eligibility.mjs';
+import { decideEvidenceFailures } from './pass/evidence-failures.mjs';
+import {
+  decideFixTries,
+  decideOutage,
+  decideResumeConflicts,
+  tryLabel,
+} from './pass/fix-tries.mjs';
+import {
+  decideFollowSteps,
+  followAwaits,
+} from './pass/follow-steps.mjs';
+import {
+  decideClears,
+  decideDateHolds,
+  decideLapsedRestates,
+  decideMergeHolds,
+  decideMergeOrder,
+  decideOutsideBlockers,
+  decideOutsideHolds,
+  decidePersonInputs,
+  decidePersonSteps,
+} from './pass/parks.mjs';
+import {
+  decidePrStatus,
+  followState,
+  onThisPr,
+  repoOfPr,
+  tookPostMerge,
+} from './pass/pr-status.mjs';
+import {
+  decideEpicPr,
+  decideEpicReads,
+  decideLedger,
+  decidePromotion,
+  epicPending as epicPendingOf,
+  epicState,
+} from './pass/promotion-pr.mjs';
+import {
+  decideSupersededRepairs,
+  greenRead,
+} from './pass/repair-superseded.mjs';
+import {
+  blockedOf,
+  crashVerdict,
+  decideDrift,
+  decideGroups,
+  decidePutOffRefresh,
+  decideReportLines,
+  decideReportOpening,
+  decideVerdict,
+  decideVerdictLines,
+  driftCandidates,
+  heldText,
+  holdOf,
+  ledgerLine,
+  lockHeldLine,
+  mergeGapLine,
+  mergeGaps,
+  rebuiltLine,
+  recordLine,
+  verdictOf,
+} from './pass/report.mjs';
+import {
+  runPhase,
+  runSteps,
+} from './pass/run-phase.mjs';
+import {
+  BUDGET_RESUME_USD,
+  FROM_ZERO,
+  HANDOFF_ORDER,
+  LIMIT_GRACE_MS,
+  LINKS_HEAD,
+  LINKS_MADE,
+  LINK_STEP,
+  SPEC_RUN_MS,
+  acceptanceSpecsOf,
+  bootTime,
+  cloudArchiveWait,
+  cloudFixRoute,
+  cloudHead,
+  cloudPrHere,
+  cloudSessionLive,
+  conflictFilesIn,
+  failedField,
+  fixTryQuote,
+  fromCloudPr,
+  gateListsOf,
+  isSpineOf,
+  linksLine,
+  liveReadsUnparsed,
+  mergeOid,
+  notOwnPr,
+  ownsSpecsOf,
+  phaseSnapshot,
+  pinnedLocal,
+  placedFront,
+  priorityPool,
+  rebootReady as rebootReadyOf,
+  registryView,
+  resumeRefusal as resumeRefusalOf,
+  resumeSetting,
+  reviewOnlyTry,
+  reviewerGated,
+  runningHere,
+  runsInCloud,
+  sameLogin,
+  startsInCloud,
+  subscriptionOffWrite,
+  tryNo,
+  tryWhat,
+  verdictHandle,
+} from './pass/shared.mjs';
+import {
+  decideSpawn,
+  whyOf,
+} from './pass/spawn-loop.mjs';
+import { decideTicketless } from './pass/ticketless-prs.mjs';
+import { decideTrackerSteps } from './pass/tracker-steps.mjs';
+import {
+  decideRelease,
+  decideRenames,
+  decideReopen,
+  decideUndraft,
+  undraftWrite,
+} from './pass/undraft.mjs';
+import {
+  modeLine as personModeLine,
+  nextMode,
+  othersHold,
+  personUseRows,
+  readIdle,
+  readProcs,
+} from './person-use.mjs';
+import { passClaims } from './port-claims.mjs';
+import {
+  handToWorker,
+  pickPort,
+  spawnedPid,
+  workerLabel,
+} from './port-lease.mjs';
+import { postMergeWatch } from './post-merge.mjs';
+import { prReads } from './pr-reads.mjs';
+import {
+  DELETE_STEP_MS,
+  evidenceHold,
+  parseRecipe,
+  readRecords as readPreviewRecords,
+  runCommand,
+  teardown as previewTeardown,
+  teardownCalls,
+  uploadHold,
+} from './preview-db.mjs';
+import {
+  promotionRef,
+  urgentPromotion,
+} from './promotion.mjs';
+import {
+  transientPush,
+  unreachedPush,
+} from './push-retry.mjs';
+import {
+  defaultAnswer,
+  defaultCall,
+  defaultsAtCheckin,
+  digestPresented,
+  raisedOf,
+} from './question-arms.mjs';
+import {
+  LEDGER_BY_ENV,
+  MISSED_PREFIX,
+  REBUILT_MARK,
+  ledgerOn,
+  ledgerTarget,
+  queueDifference,
+  recordMode,
+  restoreQueue,
+} from './queue-ledger.mjs';
+import {
+  FINISHED,
+  blockersOf,
+} from './queue-states.mjs';
+import {
+  archivedOf,
+  isArchived,
+  keepPrs,
+  mergedPrs,
+  owesReopen,
+  prClosed,
+  readArchive,
+  recordedPr,
+} from './queue-store.mjs';
+import {
+  LOCK_WAIT_MS,
+  layOrder,
+  queueWriter,
+} from './queue-writer.mjs';
+import { openCache } from './read-cache.mjs';
+import {
+  pruneReadRepos,
+  refreshReadRepos,
+} from './read-repos.mjs';
+import {
+  RECOMMENDS_MARK,
+  mergedNaming,
+  parkRecommends,
+  prTitleIn,
+  pushPark,
+  recommendedAnswer,
+  takeable,
+} from './recoveries.mjs';
+import {
+  REMOTE_GIT_MS,
+  execGit,
+  markRemoteHung,
+  remoteHung,
+} from './remote-git.mjs';
+import * as RM from './review-misses.mjs';
+import {
+  THREADS_QUERY,
+  localReviewSet,
+  readThreads,
+  readVerdict,
+} from './review-threads.mjs';
+import {
+  appendOnlyFrom,
+  changedFiles,
+  incidentalGlobs,
+  isTestFile,
+  outOfScope,
+  triagedScope,
+} from './scope-report.mjs';
+import {
+  FALLBACK_SLOT_HOURS,
+  deferringOrder,
+  inheritedRank,
+  moveThresholdMin,
+  movesPlaced,
+  placedLanded,
+  placedMoveRecord,
+  placedMoveText,
+  placedMoves,
+  plannedFiles,
+  priorityHold,
+  priorityHoldLine,
+  priorityMode,
+  priorityRank,
+  projectedFinish,
+  reach,
+  resortLine,
+  resortQueue,
+  unstarted,
+} from './spawn-order.mjs';
+import {
+  CHILD_SPECS_PREFIX,
+  EXPECTED_FAIL,
+  batchSpecPaths,
+  checkChild,
+  checkSpine,
+  idScope,
+  ownedIds,
+  ownedSpecs,
+  runSpecs,
+  specFilesAt,
+  specsRun,
+  spineMerger,
+} from './spine-check.mjs';
+import * as ST from './stuck-time.mjs';
+import {
+  dirUsers,
+  holdersText,
+  lockGate,
+  lockHolderRuns,
+  lockHolderStamps,
+  lockHolders,
+  lockQueue,
+  lockRunsByRepo,
+  lockWaiters,
+  processAges,
+  processCwds,
+  processList,
+  runRepo,
+  suiteWait,
+  usersText,
+} from './suite-wait.mjs';
+import {
+  append as ledgerAppend,
+  fold as ledgerFold,
+  verdictHeld,
+} from './ticket-ledger.mjs';
+import {
+  issueChanged,
+  refreshBrief,
+  refreshTicket,
+} from './ticket-refresh.mjs';
+import {
+  settledLines as tmpfsSettled,
+  tmpfsStep,
+} from './tmp-sweep.mjs';
+import {
+  REDRAFT_JQ,
+  UPLOAD_TRIES,
+  buildCall,
+  buildPark,
+  crashOf,
+  doneVerdictLine,
+  humanReviewed,
+  latestReview,
+  mergePark,
+  movedByBase,
+  parseVerdict,
+  personHold,
+  postMergeSteps,
+  reviewCarries,
+  reviewScope,
+} from './undraft.mjs';
+import * as UQ from './upload-queue.mjs';
+import { limitName } from './usage-limit.mjs';
+import {
+  newestReading,
+  usagePace,
+} from './usage-pace.mjs';
+import {
+  loginProbeLog,
+  noReadingProbeDue,
+  probeDue,
+  probeShared,
+  usageDir,
+} from './usage-probe.mjs';
 import { reclaimBeforeHold } from './vmmem-reclaim.mjs';
-import { considered, takeRows, devDirsIn } from './drift-asks.mjs';
-import { personUseRows, readIdle, readProcs, othersHold, nextMode, modeLine as personModeLine } from './person-use.mjs';
-import { readArchive, archivedOf, isArchived, keepPrs, mergedPrs, prClosed, owesReopen, recordedPr } from './queue-store.mjs';
+import {
+  batchCost,
+  batchTickets,
+  costTable,
+  preflightLine,
+  wallTime,
+} from './worker-cost.mjs';
+import {
+  endProcs,
+  processRows,
+  workerProcs,
+} from './worker-stop.mjs';
+import {
+  execFileSync,
+  spawn,
+  spawnSync,
+} from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { uptime } from 'node:os';
+import {
+  dirname,
+  join,
+  resolve,
+} from 'node:path';
 
 // The verdict is the exit code (EXIT): 0 something spawned, 10 nothing can spawn yet and nothing needs
 // the person, 11 the person is needed (a parked or failed ticket, anything under WAITING ON YOU, a

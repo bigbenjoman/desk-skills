@@ -37,61 +37,344 @@
 // is made then, with the label it is listed under. The supervisor command runs that repo's supervisor.mjs install, uninstall or
 // status, and changes no config row or approval. The one other write is a repo's <state>/eta.jsonl,
 // which gains a ticket's first ship estimate the first time a live batch's forecast dates it.
+import { readAsks } from './asks.mjs';
+import { START_TRIES_MAX } from './base-fix.mjs';
+import {
+  badLabelText,
+  bareHold,
+  bareHoldText,
+  batchConcurrency,
+  blockerThrough,
+  checksRerun,
+  dateHeld,
+  describeCrash,
+  failedWhy,
+  handoffWaitText,
+  holdsKept,
+  isHeld,
+  needsSession,
+  openUnknowns,
+  personStep,
+  planFirst,
+  planFirstClaim,
+  planFirstDue,
+  prStatusOf,
+  promotionWords,
+  readJsonOrRefuse,
+  sessionClaim,
+  settlesByScript,
+  slotHeldBy,
+  spinePark,
+  stoppedHold,
+  triagePark,
+  unpromotedHolds,
+  waitingOnRead,
+} from './batch-state.mjs';
+import { listBatches } from './batches.mjs';
+import {
+  LIVE_MS,
+  flatShare,
+  idlePass,
+  lastBeat,
+  liveBeat,
+  loopFrom,
+  machineCap,
+  machineCeiling,
+  memoryRoom,
+  repoWeightRaw,
+  repoWeights,
+  stoppedAt,
+  weighedGB,
+} from './borrow.mjs';
+import {
+  newBuild,
+  oneBuild,
+} from './build-memo.mjs';
+import { holdOn } from './call-login.mjs';
+import {
+  ADMIT_FILE,
+  admitText,
+} from './candidates.mjs';
+import {
+  DEFAULT_PLAN_FIRST_HOURS,
+  PLAN_FIRST_ROW,
+  planFirstWaitMs,
+} from './claims.mjs';
+import {
+  claudeLogins,
+  inUse,
+  loginKey,
+  loginOf,
+  probeLogins,
+  workLoginDirs,
+  workerLoginDir,
+} from './claude-logins.mjs';
+import {
+  describeCond,
+  restating,
+} from './clears-when.mjs';
+import {
+  CLOUD_COST_UNKNOWN,
+  CLOUD_COST_WHY,
+  CLOUD_END_WATCH_MS,
+  ranInCloud,
+  readEnded,
+} from './cloud-worker.mjs';
+import { codexReading } from './codex-login.mjs';
+import { codexLogins } from './codex-usage.mjs';
+import {
+  actionsCharged,
+  allUnread,
+  awsByName,
+  chargesByName,
+  forCosts,
+  fullMonth,
+  isFull,
+  prevMonth,
+  readCache,
+  readUseFile,
+  startRefresh,
+  unreadSources,
+  useIsThisMonth,
+  vercelLabel,
+} from './cost-cache.mjs';
+import {
+  SUPPLIERS,
+  billingUrl,
+  readCosts,
+} from './costs.mjs';
+import {
+  availableGiB,
+  baseFixKey,
+  batchPaths,
+  cloudSessions,
+  concurrencyLimits,
+  costsPath,
+  deskConfigRoot,
+  isNone,
+  machineValue,
+  machineWhy,
+  mergeDriverHolder,
+  mergeGrant,
+  otherRepoEnv,
+  personInputLabels,
+  personStepLabels,
+  portClashes,
+  psRows,
+  releaseCommand,
+  repoConfigValue,
+  repoConfigValues,
+  repoDirs,
+  repoPermission,
+  repoPortClaims,
+  repoStateOf,
+  repoSubscriptions,
+  shortName,
+  shownNames,
+  skillsDir,
+  slugOf,
+  spawnGate,
+  subscriptionsPath,
+} from './desk-env.mjs';
+import {
+  DAY,
+  HOUR,
+  MIN_HISTORY,
+  MIN_HITS,
+  RUNS,
+  WINDOW_DAYS,
+  calendarDays,
+  calibration,
+  dayAndTime,
+  dayAt,
+  epicsOf,
+  forecast,
+  hitRate,
+  nextCheckin,
+  readEstimates,
+  readHistory,
+  recentHistory,
+  saveEstimates,
+  sizeIn,
+  when,
+  wquantile,
+} from './desk-q-eta.mjs';
+import { writeJsonAtomic } from './dir-lock.mjs';
+import {
+  FIX_TRIES_MAX,
+  RERUNS_MAX,
+  RERUN_COOLDOWN_S,
+  conflictTriesMade,
+  personCall,
+  prInConflict,
+  stuckWhy,
+  triesMade,
+} from './fix-tries.mjs';
+import {
+  readRecord as gateReviewerRecord,
+  waitingOnDown,
+} from './gate-reviewer.mjs';
+import {
+  FAILED,
+  PENDING_LIMIT_MS,
+  SKIPPED_ON_DRAFT,
+  evaluateGate,
+  holdNeedsPerson,
+  parseStateChecks,
+  since,
+  skippedOnly,
+} from './gate.mjs';
+import {
+  STAGE_TAIL,
+  logStage,
+  saidDone,
+  tailText,
+} from './harvest.mjs';
+import {
+  agentVersion,
+  lockVersion,
+  oldCode,
+  readInstalled,
+} from './installed.mjs';
+import {
+  LeaseStoreError,
+  RESET_COMMAND,
+  SLOTS,
+  forceReleaseCommand,
+  kindMode,
+  overdue,
+  peek,
+  readLog,
+  trialOf,
+} from './leases.mjs';
+import {
+  pageState,
+  refresh as refreshLevers,
+  whereOf,
+} from './levers-refresh.mjs';
+import {
+  claudeAccount,
+  claudeJsonPath,
+  codexAccount,
+  codexAuthPath,
+  defaultLogin,
+  defaultOf,
+  dropNewFolder,
+  fallbackOf,
+  login as makeLogin,
+  loginLabelOf,
+  makeLabelledFolder,
+  migrateLogins,
+  multiAccount,
+  needsPinMigration,
+  nextLoginFolder,
+  readSubscriptions,
+  repoSubscription,
+  signInParts,
+  toolDefault,
+} from './logins.mjs';
+import {
+  LEASE_KINDS,
+  RULES,
+} from './machine.mjs';
+import {
+  latest as latestMerge,
+  readLog as readMergeLog,
+  shortSha,
+} from './merge-log.mjs';
 import * as MS from './merge-stages.mjs';
+import {
+  followCheckText,
+  itemKey,
+  leaseTrialAsk,
+  leaseTrialHome,
+  needsCount,
+} from './needs-you.mjs';
+import { metricsPath } from './pass-metrics.mjs';
+import { heldHoldOf } from './pass/report.mjs';
+import {
+  cloudAble,
+  keysOf,
+  placedFront,
+  runsInCloud,
+  startsInCloud,
+  toHandoff,
+} from './pass/shared.mjs';
+import {
+  modeLine as personModeLine,
+  personUseRows,
+} from './person-use.mjs';
+import { blockersOf } from './queue-states.mjs';
+import {
+  attachArchive,
+  owesReopen,
+} from './queue-store.mjs';
+import {
+  backend,
+  canSupervise,
+  runBySetting,
+  supervisorAgent,
+  supervisorRun,
+  supervisorState as readSupervisorState,
+  turnOn,
+} from './run-by.mjs';
+import {
+  gainText,
+  resortable,
+  unstarted,
+} from './spawn-order.mjs';
 import * as ST from './stuck-time.mjs';
-import { ADMIT_FILE, admitText } from './candidates.mjs';
-import { closeSync, existsSync, openSync, readFileSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs';
+import {
+  PAGE_RESUMES,
+  uploadPause,
+  uploadQueueFile,
+} from './upload-queue.mjs';
+import {
+  limitName,
+  limitWord,
+} from './usage-limit.mjs';
+import {
+  WINDOW_LABELS,
+  fullWindow,
+  pacingSetting,
+  stateDirs,
+  usagePace,
+  windowUse,
+} from './usage-pace.mjs';
+import {
+  PROBE_EVERY_MS,
+  probe,
+  probeDue,
+  readLoginUsage,
+  readUsage,
+  usageByLogin,
+  usageDir,
+} from './usage-probe.mjs';
+import {
+  execFileSync,
+  spawn,
+} from 'node:child_process';
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import {
+  basename,
+  dirname,
+  join,
+} from 'node:path';
 import { emitKeypressEvents } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { repoStateOf, repoDirs, otherRepoEnv, batchPaths, deskConfigRoot, repoPortClaims, portClashes, repoConfigValue, repoConfigValues, isNone, repoPermission, mergeGrant, mergeDriverHolder, releaseCommand, concurrencyLimits, machineWhy, availableGiB, spawnGate, skillsDir, costsPath, baseFixKey, subscriptionsPath, repoSubscriptions, personStepLabels, personInputLabels, psRows, machineValue, shortName, shownNames, slugOf, cloudSessions } from './desk-env.mjs';
-import { runsInCloud, startsInCloud, toHandoff, placedFront, keysOf, cloudAble } from './pass/shared.mjs';
-import { modeLine as personModeLine, personUseRows } from './person-use.mjs';
-import { isHeld, stoppedHold, bareHold, bareHoldText, dateHeld, badLabelText, spinePark, readJsonOrRefuse, describeCrash, batchConcurrency, needsSession, prStatusOf, checksRerun, waitingOnRead, failedWhy, settlesByScript, personStep, triagePark, holdsKept, blockerThrough, unpromotedHolds, promotionWords, openUnknowns, planFirst, planFirstClaim, planFirstDue, sessionClaim, slotHeldBy, handoffWaitText } from './batch-state.mjs';
-import { DEFAULT_PLAN_FIRST_HOURS, PLAN_FIRST_ROW, planFirstWaitMs } from './claims.mjs';
-import { attachArchive, owesReopen } from './queue-store.mjs';
-import { blockersOf } from './queue-states.mjs';
-import { resortable, unstarted, gainText } from './spawn-order.mjs';
-import { describeCond, restating } from './clears-when.mjs';
-import { LEASE_KINDS, RULES } from './machine.mjs';
-import { LeaseStoreError, RESET_COMMAND, SLOTS, forceReleaseCommand, kindMode, overdue, peek, readLog, trialOf } from './leases.mjs';
-import { LIVE_MS, flatShare, idlePass, lastBeat, liveBeat, loopFrom, machineCap, machineCeiling, memoryRoom, repoWeightRaw, repoWeights, stoppedAt, weighedGB } from './borrow.mjs';
-import { logStage, saidDone, tailText, STAGE_TAIL } from './harvest.mjs';
 // The stage reader desk-q's table shares with queue.mjs get, kept on desk-q's exports for its callers.
 export { logStage, STAGE_TAIL };
-import { listBatches } from './batches.mjs';
-import { metricsPath } from './pass-metrics.mjs';
-import { backend, canSupervise, runBySetting, supervisorAgent, supervisorRun, supervisorState as readSupervisorState, turnOn } from './run-by.mjs';
-import { FAILED, evaluateGate, skippedOnly, SKIPPED_ON_DRAFT, PENDING_LIMIT_MS, since, holdNeedsPerson, parseStateChecks } from './gate.mjs';
-import { readRecord as gateReviewerRecord, waitingOnDown } from './gate-reviewer.mjs';
-import { FIX_TRIES_MAX, RERUNS_MAX, RERUN_COOLDOWN_S, conflictTriesMade, personCall, stuckWhy, triesMade, prInConflict } from './fix-tries.mjs';
-import { readHistory, recentHistory, sizeIn, forecast, epicsOf, wquantile, when, dayAndTime, nextCheckin, dayAt, calendarDays, HOUR, DAY, RUNS, MIN_HISTORY, WINDOW_DAYS,
-  readEstimates, saveEstimates, hitRate, calibration, MIN_HITS } from './desk-q-eta.mjs';
-import { WINDOW_LABELS, fullWindow, pacingSetting, usagePace, stateDirs, windowUse } from './usage-pace.mjs';
-import { readUsage, readLoginUsage, usageByLogin, probeDue, probe, usageDir, PROBE_EVERY_MS } from './usage-probe.mjs';
-import { claudeLogins, inUse, loginKey, loginOf, probeLogins, workerLoginDir, workLoginDirs } from './claude-logins.mjs';
-import { holdOn } from './call-login.mjs';
-import { codexReading } from './codex-login.mjs';
-import { codexLogins } from './codex-usage.mjs';
-import { claudeAccount, claudeJsonPath, codexAccount, codexAuthPath, defaultLogin, defaultOf, dropNewFolder, fallbackOf, login as makeLogin, loginLabelOf, makeLabelledFolder, migrateLogins,
-  multiAccount, needsPinMigration, nextLoginFolder, readSubscriptions, repoSubscription, signInParts, toolDefault } from './logins.mjs';
-import { limitName, limitWord } from './usage-limit.mjs';
-import { startRefresh, readCache, chargesByName, forCosts, unreadSources, allUnread, isFull, fullMonth, prevMonth, actionsCharged, awsByName, vercelLabel, readUseFile, useIsThisMonth } from './cost-cache.mjs';
-import { readCosts, billingUrl, SUPPLIERS } from './costs.mjs';
-import { CLOUD_COST_UNKNOWN, CLOUD_COST_WHY, ranInCloud, readEnded, CLOUD_END_WATCH_MS } from './cloud-worker.mjs';
-import { itemKey, leaseTrialAsk, leaseTrialHome, needsCount, followCheckText } from './needs-you.mjs';
-import { readAsks } from './asks.mjs';
-import { latest as latestMerge, readLog as readMergeLog, shortSha } from './merge-log.mjs';
-import { agentVersion, lockVersion, oldCode, readInstalled } from './installed.mjs';
-import { START_TRIES_MAX } from './base-fix.mjs';
-import { heldHoldOf } from './pass/report.mjs';
-import { pageState, refresh as refreshLevers, whereOf } from './levers-refresh.mjs';
-import { PAGE_RESUMES, uploadPause, uploadQueueFile } from './upload-queue.mjs';
-import { newBuild, oneBuild } from './build-memo.mjs';
-import { writeJsonAtomic } from './dir-lock.mjs';
 
 export { LIVE_MS };
 // Each state reads as a glyph and a word, so it holds without colour. The screen draws five, named
