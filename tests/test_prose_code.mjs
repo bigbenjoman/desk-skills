@@ -1,19 +1,8 @@
 // suite: prose check, every code reference a skill makes is one the code has, and every tagged JSON example passes its contract's validator, and the baseline is empty
 // layer: L2
-// covers: tests/prose_check.mjs tests/prose_scan.mjs tests/prose_facts.mjs desk/bin/spawn-order.mjs desk/bin/fix-tries.mjs skills/desk-review/bin/verdict.mjs tests/command_shapes.mjs tests/fixtures/prose_baseline.json tests/fixtures/prose-code/*.md desk/bin/prose-facts.mjs desk/bin/queue-commands.mjs desk/bin/markers.mjs desk/bin/queue-writer.mjs desk/bin/batch-state.mjs desk/bin/with-lock.sh skills/**/*.md agents/*.md
-// covers: desk/bin/desk-env.mjs desk/bin/config-schema.mjs desk/bin/machine.mjs desk/bin/test-scope.mjs desk/bin/run-bounds.mjs desk/bin/workflow-yaml.mjs desk/bin/dir-lock.mjs desk/bin/failure-class.mjs desk/bin/queue-store.mjs desk/bin/clears-when.mjs desk/bin/harvest.mjs desk/bin/spine-check.mjs desk/bin/scope-report.mjs desk/bin/baseline.mjs desk/bin/gate.mjs desk/bin/desk-ci.mjs desk/bin/aws-fallback.mjs desk/bin/decisions.mjs desk/bin/decisions-change.mjs desk/templates/scripts/desk/review-gate.mjs
-// covers: desk/bin/base-red.mjs desk/bin/costs.mjs desk/bin/desk-lines.mjs desk/bin/leases.mjs desk/bin/admit-ledger.mjs desk/bin/logins.mjs desk/bin/quantile.mjs desk/bin/queue-fields.mjs desk/bin/queue-ledger.mjs desk/bin/queue-states.mjs desk/bin/ticket-ledger.mjs desk/bin/build-memo.mjs desk/bin/read-cache.mjs desk/bin/review-misses.mjs desk/bin/vmmem-reclaim.mjs
-// covers: desk/bin/ask-defaults.mjs desk/bin/accept-gaps.mjs desk/bin/merge-stages.mjs desk/bin/gate-reviewer.mjs desk/bin/stuck-time.mjs desk/bin/asks.mjs desk/bin/base-fix.mjs desk/bin/batches.mjs desk/bin/bench-checks.mjs desk/bin/bench-quota.mjs desk/bin/bench-report.mjs desk/bin/borrow.mjs desk/bin/briefing.mjs desk/bin/call-login.mjs desk/bin/check-build.mjs desk/bin/claude-logins.mjs desk/bin/cloud-worker.mjs desk/bin/codex-login.mjs
-// covers: desk/bin/codex-usage.mjs desk/bin/cost-cache.mjs desk/bin/decider.mjs desk/bin/desk-design.mjs desk/bin/desk-q-eta.mjs desk/bin/desk-q.mjs desk/bin/digest.mjs desk/bin/epic-plan.mjs desk/bin/evidence.mjs desk/bin/find-playwright.mjs desk/bin/findings.mjs desk/bin/follow-steps.mjs
-// covers: desk/bin/handoff.mjs desk/bin/health.mjs desk/bin/installed.mjs desk/bin/intake.mjs desk/bin/jira-search.mjs desk/bin/ledger.mjs desk/bin/lever-changes.mjs desk/bin/lever-log.mjs desk/bin/lever-pin.mjs desk/bin/lever-registry.mjs desk/bin/lever-stats.mjs desk/bin/levers-auto.mjs desk/bin/question-arms.mjs
-// covers: desk/bin/levers-evaluate.mjs desk/bin/levers-page.mjs desk/bin/levers-refresh.mjs desk/bin/levers-view.mjs desk/bin/live-read.mjs desk/bin/log-tool-calls.mjs desk/bin/maintenance.mjs desk/bin/merge-log.mjs desk/bin/needs-you.mjs desk/bin/not-now.mjs desk/bin/park-words.mjs desk/bin/pass-metrics.mjs desk/bin/pass/promotion-pr.mjs
-// covers: desk/bin/pass/shared.mjs desk/bin/phase0-report.mjs desk/bin/post-merge.mjs desk/bin/promotion.mjs desk/bin/read-repos.mjs desk/bin/recoveries.mjs desk/bin/remote-git.mjs desk/bin/repo-templates.mjs desk/bin/review-post.mjs desk/bin/rework.mjs desk/bin/run-by.mjs desk/bin/seeded-random.mjs
-// covers: desk/bin/stitch-boards.mjs desk/bin/undraft.mjs desk/bin/review-plain.mjs desk/bin/upload-batches.mjs desk/bin/upload-log.mjs desk/bin/upload-queue.mjs desk/bin/usage-limit.mjs desk/bin/usage-pace.mjs desk/bin/usage-probe.mjs desk/bin/worker-cost.mjs desk/bin/person-use.mjs
-// covers: desk/bin/preview-db.mjs desk/bin/own-pr.mjs desk/bin/migration-renames.mjs desk/bin/untracked.mjs desk/bin/pass/pr-status.mjs desk/bin/ticket-fill.mjs desk/bin/ticket-lint.mjs desk/bin/ask-ledger.mjs desk/bin/cache-report.mjs desk/bin/subscription-use.mjs
-// covers: desk/bin/claims.mjs desk/bin/release-watch.mjs desk/bin/loop-tick.mjs desk/bin/ps-rows.mjs
-// covers: desk/bin/desk-changes.mjs desk/bin/levers-audit.mjs desk/bin/levers-trips.mjs desk/bin/levers-slices.mjs desk/bin/day-keys.mjs desk/bin/pass/report.mjs desk/bin/suite-wait.mjs desk/bin/candidates.mjs desk/bin/lever-fp-history.mjs desk/bin/changes-slices.mjs desk/bin/closing-keywords.mjs desk/bin/desk-q-audit.mjs
-// The covers lines name every module the check imports, directly or through another (checked below),
-// so a change to any of them runs this suite.
+// covers-file: tests/prose_code.covers
+// tests/prose_code.covers (one path or glob per line, merged by union) names every module the check
+// imports, directly or through another (checked below), so a change to any of them runs this suite.
 // Each fixture under tests/fixtures/prose-code/ adds one kind of drift beside a reference the code has;
 // the check must name the bad one and pass the good one. Then the real skills and agents tree, against
 // the empty baseline, in-process and under two seconds.
@@ -214,8 +203,8 @@ tj('DS-884 AC4 the reference fixed with its entry left fails, telling the author
 t('DS-884 AC4 the summary says to delete it', fixed.out.some((l) => /^Delete each entry that no longer matches from tests\/fixtures\/prose_baseline\.json/.test(l)), true);
 t('an entry for a file the run did not check is not stale', verdict([], held, ['skills/desk-y/SKILL.md']).code, 0);
 
-// ---- DS-884 AC6: the covers lines hold every module the check imports ------------------------------
-const { importClosure, suiteHeader } = await import('./scope_sections.mjs');
+// ---- DS-884 AC6: the covers file holds every module the check imports -------------------------------
+const { importClosure, suiteHeader, globRe } = await import('./scope_sections.mjs');
 const graph = {
   'tests/x.mjs': "import { a } from '../desk/bin/a.mjs';\nimport fs from 'node:fs';",
   'desk/bin/a.mjs': "export { b } from './b.mjs';\n// import './commented.mjs'\nconst d = await import('./dynamic.mjs');\nconst s = \"import x from './in-a-string.mjs'\";",
@@ -226,12 +215,12 @@ const graph = {
 tj('the closure follows static and dynamic relative imports and re-exports, not node:, commented or quoted ones, and a /* in a line comment or a string hides none',
   importClosure('tests/x.mjs', (p) => graph[p]),
   ['desk/bin/a.mjs', 'desk/bin/b.mjs', 'desk/bin/dynamic.mjs', 'desk/bin/sub/c.mjs', 'desk/bin/sub/e.mjs', 'desk/bin/sub/f.mjs', 'tests/x.mjs']);
-const uncovered = (closure, covers) => closure.filter((p) => !covers.includes(p));
-tj('a module the covers lines do not list is named', uncovered(importClosure('desk/bin/b.mjs', (p) => graph[p]), ['desk/bin/b.mjs', 'desk/bin/sub/c.mjs', 'desk/bin/sub/e.mjs']), ['desk/bin/sub/f.mjs']);
-const own = suiteHeader(readFileSync(fileURLToPath(import.meta.url), 'utf8')).covers;
+const uncovered = (closure, covers) => closure.filter((p) => !covers.some((g) => globRe(g).test(p)));
+tj('a module no covers path or glob matches is named', uncovered(importClosure('desk/bin/b.mjs', (p) => graph[p]), ['desk/bin/b.mjs', 'desk/bin/sub/c.mjs', 'desk/bin/sub/e.mjs']), ['desk/bin/sub/f.mjs']);
+const own = suiteHeader(readFileSync(fileURLToPath(import.meta.url), 'utf8'), (p) => readFileSync(join(R, p), 'utf8')).covers;
 const closure = importClosure('tests/prose_check.mjs', (p) => readFileSync(join(R, p), 'utf8'));
 t('the real closure reaches through desk-env.mjs', closure.includes('desk/bin/machine.mjs'), true);
-tj('DS-884 AC6 every module tests/prose_check.mjs imports, directly or through another, is on a covers line',
+tj('DS-884 AC6 every module tests/prose_check.mjs imports, directly or through another, is in tests/prose_code.covers',
   uncovered(closure, own), []);
 
 process.exit(fails ? 1 : 0);
