@@ -1112,6 +1112,28 @@ git -C "$T/wt/H-13" -c user.name=t -c user.email=t@example.com commit -q --allow
 midhand H-13 4
 check "#1539 AC4 a session that moved a stage, then one that added a commit, raise nothing" '[ "$(field H-13 handoff_stuck)" = 0 ] && [ "$(field H-13 handoff_pct)" = null ] && ! grep -q "^H-13 " "$T/pcts" 2>/dev/null && ! echo "$out" | grep -q "threshold is raised"'
 q set H-13 state=done
+# A mid-stage handoff whose session added a commit of its own starts the streak again; one whose only
+# change to the branch is a base fast-forward still counts as a repeat.
+handing H-14; midhand H-14 3; midhand H-14 3
+git -C "$T/wt/H-14" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m wip
+midhand H-14 3
+check "DS-1087 AC1 a third Stage 3 handoff after a commit of its own spawns a fresh Stage 3 session rather than parking" '[ "$(field H-14 state)" = "\"running\"" ] && [ "$(field H-14 handoff_repeats)" = 0 ] && [ "$(spawned_for H-14 | wc -l | tr -d " ")" = 3 ] && [ "$(spawned_for H-14 | tail -1 | grep -o "stage=[^ ]*")" = stage=3 ]'
+q set H-14 state=done
+handing H-15; midhand H-15 3; midhand H-15 3
+base=$(git -C "$T/repo" -c user.name=t -c user.email=t@example.com commit-tree -p main -m "base moved" "main^{tree}")
+git -C "$T/repo" update-ref refs/heads/main "$base"; git -C "$T/repo" update-ref refs/remotes/origin/main "$base"
+git -C "$T/wt/H-15" merge -q --ff-only main
+midhand H-15 3
+check "DS-1087 AC3 a third Stage 3 handoff whose only change is a base fast-forward parks as a repeat" '[ "$(field H-15 state)" = "\"parked\"" ] && field H-15 park.question | grep -qF "handed off partway through Stage 3 3 times in a row on context" && [ "$(spawned_for H-15 | wc -l | tr -d " ")" = 2 ]'
+q set H-15 state=done
+# Sessions that each commit their work in progress and hand off are bounded too: the sixth mid-stage
+# handoff in a row at one stage parks, commits or none.
+handing H-16; midhand H-16 3
+for n in 2 3 4 5; do git -C "$T/wt/H-16" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "wip $n"; midhand H-16 3; done
+check "DS-1087 a fifth Stage 3 handoff in a row, each after a commit of its own, still spawns" '[ "$(field H-16 state)" = "\"running\"" ] && [ "$(field H-16 handoff_repeats)" = 0 ] && [ "$(field H-16 handoff_mid_runs)" = 5 ] && [ "$(spawned_for H-16 | wc -l | tr -d " ")" = 5 ]'
+git -C "$T/wt/H-16" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "wip 6"; midhand H-16 3
+check "DS-1087 the sixth in a row parks though its session committed, spawning nothing" '[ "$(field H-16 state)" = "\"parked\"" ] && field H-16 park.question | grep -qF "handed off partway through Stage 3 6 times in a row on context" && field H-16 park.question | grep -qF "its sessions add commits but do not finish Stage 3" && [ "$(spawned_for H-16 | wc -l | tr -d " ")" = 5 ] && [ "$(field H-16 handoff_mid_runs)" = null ]'
+q set H-16 state=done
 
 # #1680: a Stage 7 session is told to push and open its draft PR before any review round; after two
 # Stage 7 handoffs with no new commit and no review verdict posted, the PR's head goes to a review try

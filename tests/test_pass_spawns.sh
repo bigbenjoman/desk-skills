@@ -753,19 +753,33 @@ pu_machine 10
 printf '  100     1 4194304 10.0 /Applications/IDE.app/ide\n  200     1 8388608 90.0 bash -c x desk-worker claude -p go\n' > "$T/ps-pu.out"
 # No input idle time reads here, so memory and CPU decide (the fallback) until a check sets one.
 echo none > "$T/idle-pu.txt"
-pu_pass(){ out=$(AUTOPILOT_PERSON_USE=on AUTOPILOT_PERSON_USE_PS="$T/ps-pu.out" AUTOPILOT_PERSON_IDLE="$T/idle-pu.txt" DESK_MACHINE="$T/machine-pu.md" node "$B/pass.mjs" 2>&1); }
+# A repo cap of 8, so the sibling batch's worker and audit leave the repo room and only the floor binds.
+{ cat "$T/config.md"; printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Autopilot worker concurrency | `2 / 3` | `3 / 8` |\n'; } > "$T/config-pu.md"
+pu_pass(){ out=$(AUTOPILOT_PERSON_USE=on AUTOPILOT_PERSON_USE_PS="$T/ps-pu.out" AUTOPILOT_PERSON_IDLE="$T/idle-pu.txt" DESK_MACHINE="$T/machine-pu.md" DESK_CONFIG="$T/config-pu.md" node "$B/pass.mjs" 2>&1); }
+# pu_audit <state folder>: the repo has one blind audit running, spawned into that batch's state folder.
+PU_AQ="$HOME/.desk-autopilot/acme__widgets/audit-queue.json"
+pu_audit(){ printf '{"v":1,"trials":{},"items":{"PA-1":{"ticket":"PA-1","key":"audit.PA-1","state":"running","session":"s-pa1","state_dir":"%s","started_at":"%s","merged_at":"%s"}}}\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$PU_AQ"; }
+mkdir -p "$(dirname "$PU_AQ")"; pu_audit "$X1S"
 pu_pass
-# The floor counts every batch's local workers: batch X-1 has one running, so a floor of 2 leaves one.
-check "issue-1587 AC3 with the person using the computer, one local worker starts of three ready: the floor of 2, less the sibling batch's running one" \
-  '[ $(( $(spawns_of PU-1) + $(spawns_of PU-2) + $(spawns_of PU-3) )) = 1 ]'
+# The floor is each batch's own: batch X-1's running worker (X-9) and the audit X-1 started do not hold it.
+check "DS-1060 setup: the sibling batch X-1 has a local worker running" '[ "$(x1field X-9 state)" = "\"running\"" ]'
+check "issue-1587 AC3 DS-1060 AC1 with the person using the computer, two local workers start of three ready: the floor of 2, which the sibling batch's running one does not hold" \
+  '[ $(( $(spawns_of PU-1) + $(spawns_of PU-2) + $(spawns_of PU-3) )) = 2 ]'
 check "issue-1587 AC3 AC4 the pass says the mode and why (the IDE counts, the desk worker does not), and records it for desk-q" \
   'echo "$out" | grep -qF "you'"'"'re using this computer: local cap 2, cloud first — no input idle time on this computer, so memory and CPU decide: other processes hold 4 GB, 3 over the 1 GB baseline" && [ "$(bfield person_use.on)" = true ]'
+check "DS-1060 AC3 the line names only this batch's workers as holding the floor, not the sibling batch's" \
+  'echo "$out" | grep -qF "this batch'"'"'s 0 local worker(s) hold it"'
+pu_audit "$DESK_AUTOPILOT_STATE"
+pu_pass
+check "DS-1060 AC2 with this batch's own two running at the floor of 2, the next pass starts no other local worker, and says they and the audit it started hold it" \
+  '[ $(( $(spawns_of PU-1) + $(spawns_of PU-2) + $(spawns_of PU-3) )) = 2 ] && echo "$out" | grep -qF "this batch'"'"'s 3 local worker(s) hold it"'
+printf '{"v":1,"trials":{},"items":{}}\n' > "$PU_AQ"
 check "issue-1587 AC4 the started ticket records its place at start, and why" \
-  '[ "$(jq -r "[.tickets[] | select(.start_place.where == \"local\") | .start_place.why] | join(\",\")" "$DESK_QUEUE")" = "it must run on this computer" ]'
+  '[ "$(jq -r "[.tickets[] | select(.start_place.where == \"local\") | .start_place.why] | unique | join(\",\")" "$DESK_QUEUE")" = "it must run on this computer" ]'
 printf '  100     1 102400 1.0 /Applications/IDE.app/ide\n' > "$T/ps-pu.out"
 pu_pass
 check "issue-1587 AC3 back under the threshold, the mode stays on until it has stayed under for person-use-calm-min" \
-  '[ "$(bfield person_use.on)" = true ] && [ "$(bfield person_use.calm_since)" != null ] && [ $(( $(spawns_of PU-1) + $(spawns_of PU-2) + $(spawns_of PU-3) )) = 1 ]'
+  '[ "$(bfield person_use.on)" = true ] && [ "$(bfield person_use.calm_since)" != null ] && [ $(( $(spawns_of PU-1) + $(spawns_of PU-2) + $(spawns_of PU-3) )) = 2 ]'
 pu_machine 0; pu_pass
 check "issue-1587 AC3 once it has, the mode switches off and the pass says the local cap is back" \
   '[ "$(bfield person_use.on)" = false ] && echo "$out" | grep -qF "person in use: off, no input idle time on this computer, so memory and CPU decide: under the threshold for 0 min; the local cap is back"'
@@ -2443,8 +2457,8 @@ cat > "$T/stub/claude" <<EOF
 case "\$1 \$2" in
   "-p You are the autopilot follow-step checker for "*)
     echo started >> "$T/follow-prompts"
-    case "\$2" in *"FS-2's PR"*) r=fail ;; *"FS-4's PR"*) r=broken; [ -e "$T/fs4-pending" ] && r=pending ;; *) r=pass ;; esac
-    $NODE -e 'const r = process.argv[1]; console.log(JSON.stringify({ type: "result", total_cost_usd: 0.03, result: "FOLLOW_RESULT: " + JSON.stringify({ steps: [{ n: 0, result: r, found: r === "pass" ? "run 9 is green" : r === "broken" ? "the a11y scan crashed loading, 0 pages scanned" : "run 9 failed lint", evidence: "https://github.com/acme/widgets/actions/runs/9", ...(r === "broken" ? { source: "E2E (advisory) › a11y scan", issue: 812 } : {}) }] }) }))' "\$r"
+    case "\$2" in *"FS-2's PR"*) r=fail ;; *"FS-4's PR"*) r=broken; [ -e "$T/fs4-pending" ] && r=pending ;; *"FS-5's PR"*) r=unchecked ;; *) r=pass ;; esac
+    $NODE -e 'const r = process.argv[1]; console.log(JSON.stringify({ type: "result", total_cost_usd: 0.03, result: "FOLLOW_RESULT: " + JSON.stringify({ steps: [{ n: 0, result: r, found: r === "pass" ? "run 9 is green" : r === "broken" ? "the a11y scan crashed loading, 0 pages scanned" : "run 9 failed lint", evidence: "https://github.com/acme/widgets/actions/runs/9", ...(r === "broken" ? { source: "E2E (advisory) › a11y scan", issue: 812 } : {}), ...(r === "unchecked" ? { tried: "gh run view 9: denied" } : {}) }] }) }))' "\$r"
     exit 0 ;;
 esac
 exec "$T/claude-before-fs" "\$@"
@@ -2501,6 +2515,23 @@ check "#1318 a step still broken as it was is checked again and not said on the 
 : > "$T/fs4-pending"; fs4_recheck; rm -f "$T/fs4-pending"
 check "#1318 a re-check that finds the run still going keeps the step broken, with its source and issue" \
   '[ "$(field FS-4 follow_checks | jq -c "[.[] | [.result, .source, .issue]]")" = "[[\"broken\",\"E2E (advisory) › a11y scan\",812]]" ] && [ "$(field FS-4 follow_checks | jq -r ".[0].at")" != 2026-11-20T00:00:00.000Z ]'
+# #1599: a checker that could not read a step's evidence records it unchecked, with what it tried; the
+# next pass runs it once more, and only a second unchecked is retried (needs-you lists it then).
+fs5_run(){
+  n=0; for f in "$DESK_AUTOPILOT_STATE"/follow/FS-5-*.json; do case "$f" in *settings*|*'*'*) ;; *) n=$((n+1)) ;; esac; done
+  DESK_CONFIG="$T/config-fs.md" node "$B/pass.mjs" >/dev/null 2>&1
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do [ "$(grep -l FOLLOW_RESULT "$DESK_AUTOPILOT_STATE"/follow/FS-5-*.json 2>/dev/null | grep -vc settings)" -gt "$n" ] && break; sleep 0.2; done
+  : > "$T/gh-calls"; out=$(DESK_CONFIG="$T/config-fs.md" node "$B/pass.mjs" 2>&1)
+}
+fs_merged FS-5 805 "follow_on=[$CI_STEP]"
+fs5_run
+check "#1599 AC3 a step whose evidence the checker could not read is recorded unchecked with what it tried, not failed, and not said on the PR yet" \
+  '[ "$(field FS-5 follow_checks | jq -c "[.[] | [.result, .tried, .retried]]")" = "[[\"unchecked\",\"gh run view 9: denied\",null]]" ] && ! grep -q "^pr comment 805" "$T/gh-calls" && echo "$out" | grep -qF "FS-5 follow steps: its follow-step checker passed 0 and failed 0, 1 it could not check, run again on the next pass"'
+fs5_run
+check "#1599 AC3 the next pass runs it once more; unchecked again, it is retried, said on the PR as could not check, and listed" \
+  '[ "$(field FS-5 follow_checks | jq -c "[.[] | [.result, .retried]]")" = "[[\"unchecked\",true]]" ] && grep -q "^pr comment 805 " "$T/gh-calls" && grep -qF "**couldn'"'"'t check**: the CI run on main" "$T/gh-calls" && echo "$out" | grep -qF "1 it could not check a second time, listed in needs-you"'
+check "#1599 AC3 and is not run a third time" \
+  ': > "$T/follow-prompts"; DESK_CONFIG="$T/config-fs.md" node "$B/pass.mjs" >/dev/null 2>&1; [ ! -s "$T/follow-prompts" ]'
 cp "$T/claude-before-fs" "$T/stub/claude"
 
 # ---- DS-843 AC4: a config row the pass cannot read stops it before it starts any worker.
