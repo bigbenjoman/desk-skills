@@ -294,6 +294,28 @@ echo '{"sessions":["session_01Vy49H7Z4T3CSgAhSxsuhqj"]}' > "$T/state-cl/cloud-ar
 out=$(DESK_CONFIG="$T/config-ef.md" node "$B/pass.mjs" 2>&1)
 check "issue-1552 AC2 once archived, with the effort lever on a fix try on a cloud PR runs as a local worker" '[ "$(field CW-3 state)" = "\"running\"" ] && echo "$out" | grep -q "CW-3 port=.*(fix try 1 of 2 on PR #40)" && [ ! -e "$T/cloud-sent" ] && [ ! -e "$T/cloud-prompt" ]'
 q set CW-3 state=done
+# issue-1743: a conflict try on a cloud PR goes to its live session as a follow-up first. Only a session
+# with no push within the stall window is recorded abandoned and put on needs-you's archive list, and
+# the try then starts in a new cloud session at once, with that archive item still open.
+rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/cloud-prompt" "$T/cloud-fixpr.json" "$T/state-cl/cloud-archived.json"
+cw3_conflict='fix={"try":1,"of":2,"pr":40,"kind":"conflict","what":"conflicts with main","base":"main","files":["src/save.mjs"],"head":"x"}'
+q set CW-3 state=triaged stage=null levers=null result.pr=40 "$cw3_conflict" "$cw3_cloud"
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1743 AC1 a conflict try on a cloud PR is sent to its live session, not held for an archive" '[ "$(cut -d"|" -f1 "$T/cloud-sent")" = "session_01Vy49H7Z4T3CSgAhSxsuhqj" ] && grep -qF "It conflicts with \`main\`" "$T/cloud-sent-msg" && grep -qF "src/save.mjs" "$T/cloud-sent-msg" && [ "$(field CW-3 state)" = "\"running\"" ] && [ "$(field CW-3 cloud.abandoned_at)" = null ] && [ ! -e "$T/state-cl/cloud-archived.json" ] && ! echo "$out" | grep -qF "It starts once that session is archived"'
+check "issue-1743 AC1 no local worker and no new cloud session start for it" '[ ! -e "$T/cloud-prompt" ] && ! echo "$out" | grep -q "CW-3 port=" && echo "$out" | grep -qF "CW-3: fix try 1 of 2 on PR #40 sent to its cloud session"'
+echo '{"number":40,"state":"OPEN","headRefOid":"x","headRefName":"feat/CW-3","title":"feat: CW-3","url":"u","createdAt":"2026-11-20T10:00:00Z"}' > "$T/cloud-fixpr.json"
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1743 AC2 inside the stall window a live session is waited on, not recorded abandoned" '[ "$(field CW-3 state)" = "\"running\"" ] && [ "$(field CW-3 cloud.abandoned_at)" = null ] && echo "$out" | grep -qF "no push to PR #40 yet"'
+# The stall window passes with no push: the session is recorded abandoned and put on needs-you.
+q set CW-3 "cloud=$(node -e 'const c = JSON.parse(process.argv[1]); c.fix.sent_at = new Date(Date.now() - 3 * 3600e3).toISOString(); console.log(JSON.stringify(c))' "$(field CW-3 cloud)")"
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1743 AC2 a session with no push in the stall window is recorded abandoned and put on needs-you's archive list" 'echo "$out" | grep -F "CW-3: its fix try 1 of 2 out to cloud session" | grep -qF "is recorded abandoned" && echo "$out" | grep -F "CW-3: its fix try 1 of 2 out to cloud session" | grep -qF "needs-you asks you to archive it" && jq -e ".pending | map(.session) == [\"session_01Vy49H7Z4T3CSgAhSxsuhqj\"]" "$T/state-cl/cloud-archived.json" >/dev/null'
+# The same pass, or the next, starts it in a new cloud session while the archive item is still open
+# (a new session's start resets the ticket's cloud record, abandoned_at with it).
+[ -e "$T/cloud-prompt" ] || out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1743 AC3 the try starts in a new cloud session on the PR's branch with the archive item still open" '[ "$(field CW-3 state)" = "\"running\"" ] && grep -qF "Work a fix try on PR #40 of ticket CW-3" "$T/cloud-prompt" && grep -qF "It conflicts with \`main\`" "$T/cloud-prompt" && [ "$(field CW-3 cloud.fix.pr)" = 40 ] && [ "$(field CW-3 cloud.abandoned_at)" = null ] && jq -e "(.pending | map(.session) == [\"session_01Vy49H7Z4T3CSgAhSxsuhqj\"]) and ((.sessions // []) | length == 0)" "$T/state-cl/cloud-archived.json" >/dev/null && ! echo "$out" | grep -qF "It starts once that session is archived"'
+check "issue-1743 AC3 the old session is sent nothing more" '[ "$(wc -l < "$T/cloud-sent")" -eq 1 ]'
+q set CW-3 state=done; rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/cloud-prompt" "$T/cloud-fixpr.json" "$T/state-cl/cloud-archived.json"
 # issue-1569: where §5 forbids AI attribution, the session is told so, and its PR is read for it before
 # the ticket is done: found, the pass removes it where config §3 lets it, and otherwise parks naming it
 # and the row, on the PR's branch.

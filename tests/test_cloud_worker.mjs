@@ -586,7 +586,12 @@ t('issue-1552 AC1 a fix try on a cloud PR with a live session is sent to it', cl
 t('issue-1552 AC2 one whose session is recorded abandoned goes to a new session', cloudFixRoute(onPr({ cloud: { session: 'session_x', pr_at: 'x', abandoned_at: 'y' } })), 'new');
 t('issue-1552 AC2 one with no session recorded goes to a new session', cloudFixRoute(onPr({ cloud: { pr_at: 'x' } })), 'new');
 t('issue-1552 AC2 with the effort lever on it is a local worker', cloudFixRoute(onPr(), { effort: true }), null);
-t('issue-1552 a conflict try is a local worker', cloudFixRoute(onPr({ fix: { ...checksFix, kind: 'conflict' } })), null);
+// issue-1743: a conflict try goes to its live session first, as a checks try does.
+const conflictFix = { try: 1, of: 2, pr: 40, kind: 'conflict', what: 'conflicts with main', base: 'main', files: ['src/a.mjs', 'src/b.mjs'], head: 'aaaa1111bbbb2222' };
+t('issue-1743 AC1 a conflict try on a cloud PR with a live session is sent to it', cloudFixRoute(onPr({ fix: { ...conflictFix } })), 'send');
+t('issue-1743 AC3 one whose session is recorded abandoned goes to a new session, or a local worker as placement says', cloudFixRoute(onPr({ fix: { ...conflictFix }, cloud: { session: 'session_x', pr_at: 'x', abandoned_at: 'y' } })), 'new');
+t('issue-1743 a conflict try the merged-tree check holds runs that check here: a local worker', cloudFixRoute(onPr({ fix: { ...conflictFix, check: { command: 'npm run migrations:check', output: 'two heads' } } })), null);
+t('issue-1743 with the effort lever on a conflict try is a local worker, as any try is', cloudFixRoute(onPr({ fix: { ...conflictFix } }), { effort: true }), null);
 t('issue-1552 a review-only try is a local worker', cloudFixRoute(onPr({ fix: { ...checksFix, kind: 'rereview' } })), null);
 t('issue-1552 a resume runs here', cloudFixRoute(onPr({ resume: 'pending' })), null);
 t('issue-1552 a finished try goes nowhere', cloudFixRoute(onPr({ fix: { ...checksFix, finished: true } })), null);
@@ -602,6 +607,18 @@ t('issue-1552 an abandoned session is waited on too: recorded abandoned is not a
 t('issue-1552 an archived session holds nothing', cloudArchiveWait(liveTry, new Set(['session_x'])), null);
 t('issue-1552 nor does a review or capture try, which writes nothing to the branch', [cloudArchiveWait(onPr({ ...liveTry, fix: { ...checksFix, kind: 'rereview' } }), new Set()), cloudArchiveWait(onPr({ ...liveTry, fix: { ...checksFix, kind: 'capture' } }), new Set())].join(), ',');
 t('issue-1552 nor a finished try, no session, or a ticket with no cloud PR', [cloudArchiveWait(onPr({ ...liveTry, fix: { ...checksFix, finished: true } }), new Set()), cloudArchiveWait(onPr({ cloud: { pr_at: 'x' } }), new Set()), cloudArchiveWait({ ...liveTry, location: 'local' }, new Set())].join(), ',,');
+// issue-1743 AC3: a conflict try whose session went quiet after the send, or would not take it, is not
+// held for the person to archive that session: its archive item is housekeeping.
+const goneConflict = onPr({ fix: { ...conflictFix }, cloud: { session: 'session_x', url: 'https://claude.ai/code/session_x', pr_at: 'x', abandoned_at: 'y' } });
+t('issue-1743 AC3 a conflict try whose session is recorded abandoned waits on no archive', cloudArchiveWait(goneConflict, new Set()), null);
+t('issue-1743 AC3 a checks try on an abandoned session still waits, as before', cloudArchiveWait(onPr({ ...goneConflict, fix: { ...checksFix } }), new Set()), 'https://claude.ai/code/session_x');
+t('issue-1743 a merged-tree conflict try on an abandoned session still waits, as before', cloudArchiveWait(onPr({ ...goneConflict, fix: { ...conflictFix, check: { command: 'c', output: 'o' } } }), new Set()), 'https://claude.ai/code/session_x');
+t('issue-1743 a conflict try on a live session is not abandoned unsent: it is not held here (the pass sends it)', cloudArchiveWait(onPr({ ...liveTry, fix: { ...conflictFix } }), new Set()), 'https://claude.ai/code/session_x');
+const cm = cloudFixMsg({ pr: 40, branch: 'claude/cw-3', fix: conflictFix, rules: {} });
+t('issue-1743 AC1 the conflict follow-up names the base, the files and how to merge it', cm.includes('It conflicts with `main`') && cm.includes('- src/a.mjs') && cm.includes('- src/b.mjs') && cm.includes('merge origin/main into the branch (git merge, never a rebase or a force push)'), true);
+t('issue-1743 AC1 and like every try it ends with a push to the same branch', cm.includes('push to that same branch: open no new PR') && cm.includes('always end it with a push'), true);
+const cn = cloudFixMsg({ pr: 40, branch: 'b', fix: { ...conflictFix, files: null, draft: true } });
+t('issue-1743 a conflict try with no files listed says how to name them, and a draft why it stays one', cn.includes('git merge-tree --write-tree --name-only origin/main HEAD') && cn.includes('so it cannot leave draft'), true);
 // A cloud session's brief lists what a local fix worker's does (fix-tries.mjs fixItems).
 const pg = cloudFixMsg({ pr: 40, branch: 'b', fix: { try: 1, of: 2, pr: 40, kind: 'review', head: 'cccc', findings: [], person_gaps: ['AC3 price copy'] } });
 t('issue-1552 a review try names the gaps only the person settles, to leave alone', pg.includes('only the person\'s call') && pg.includes('- AC3 price copy'), true);
