@@ -67,6 +67,11 @@
 #                                            sends it to a fix worker (fix-tries.mjs)
 #   - BEHIND                                 updated with `gh pr update-branch` where §3 pr-update-branch
 #                                            is yes (once per head), else parked for a person
+#   - its checks are stale                   green, but the base changed a §4 Stale-check paths glob since
+#                                            the PR's merge base, which GitHub reports as no BEHIND where the
+#                                            base need not be up to date: updated as BEHIND is, so it merges
+#                                            once green at the new head (checks_current); with the row unset
+#                                            or `none` it merges as it stands
 #   - UNKNOWN past the limit                 no mergeability answer (a wedged merge ref): updated once with
 #                                            `gh pr update-branch` where §3 pr-update-branch is yes, then
 #                                            noted for the person (unknown_age)
@@ -172,6 +177,8 @@
 #                                set by --all-batches for each batch's loop: the lock it runs under is
 #                                that pid's, n numbers the sweep, and the open PRs are read from the file.
 #                                Its one loop exits 10 after a merge and 11 with ready PRs left
+#   MERGE_DRIVER_DUE=<file>      set by --all-batches too: a loop that merges nothing and leaves a PR
+#                                confirming appends the epoch its hold ends, so the sweep waits only that long
 #   MERGE_DRIVER_LIST_LIMIT=<n>  with --all-batches, the most open PRs its one list reads (default 1000);
 #                                a list that long has each batch list its own that sweep
 #   MERGE_DRIVER_GREEN_SECS=<n>  how long a head must stay green before it merges (default 60)
@@ -185,7 +192,7 @@
 #                                often within it the driver looks for a worker's exit or an undraft by the
 #                                pass, either of which ends it (default 60); each a whole number of
 #                                seconds above 0. After a merge it waits 30s, and with ready PRs still
-#                                waiting on CI 120s
+#                                waiting on CI 120s, or until the soonest confirmation hold ends
 #   MERGE_DRIVER_UNKNOWN_SECS=<n>  how long a ready PR may have no mergeability answer before its one
 #                                branch update, and again after it before the queue asks the person
 #                                (default DESK_UNKNOWN_SECS, which the pass's undraft reads too, else 1800)
@@ -675,17 +682,21 @@ update_branch(){
   UPDATE_OUT=$(gh pr update-branch "$1" --repo "$REPO" 2>&1) || return 1
 }
 
-behind(){ # behind <n> <sha> <key>
-  local rc=0
+# behind <n> <sha> <key> [<why> <what> <note>] -> 0 once it updated the branch: once per head where §3
+# pr-update-branch is yes, else parked for a person with queue note <note>. <why> is update_branch's
+# reason and <what> the log's word for the state; both default to BEHIND, as GitHub reports it.
+behind(){
+  local rc=0 why="${4:-BEHIND}" what="${5:-BEHIND}" note="${6:-behind $BASE_BRANCH; §3 pr-update-branch is $UPDATE_PERM}"
   if [ "$UPDATE_PERM" = yes ]; then
-    if [ -f "$SD/updated-$1-$2" ]; then log "#$1 BEHIND; update already requested at ${2:0:9} — waiting for it"; return; fi
-    update_branch "$1" BEHIND || rc=$?
-    if [ "$rc" = 0 ]; then touch "$SD/updated-$1-$2"; log "#$1 BEHIND -> gh pr update-branch (new head and fresh checks follow)"
-    elif [ "$rc" = 1 ]; then log "#$1 BEHIND and update-branch refused: $(printf '%s' "$UPDATE_OUT" | tail -1)"; back_off "$1"; fi
+    if [ -f "$SD/updated-$1-$2" ]; then log "#$1 $what; update already requested at ${2:0:9} — waiting for it"; return 1; fi
+    update_branch "$1" "$why" || rc=$?
+    if [ "$rc" = 0 ]; then touch "$SD/updated-$1-$2"; log "#$1 $what -> gh pr update-branch (new head and fresh checks follow)"; return 0
+    elif [ "$rc" = 1 ]; then log "#$1 $what and update-branch refused: $(printf '%s' "$UPDATE_OUT" | tail -1)"; back_off "$1"; fi
   else
-    log "#$1 BEHIND and §3 pr-update-branch is $UPDATE_PERM — parked for a person to update"
-    queue_note "$3" "behind $BASE_BRANCH; §3 pr-update-branch is $UPDATE_PERM"
+    log "#$1 $what and §3 pr-update-branch is $UPDATE_PERM — parked for a person to update"
+    queue_note "$3" "$note"
   fi
+  return 1
 }
 
 # Reruns per check per head (RERUNS_MAX, RERUN_COOLDOWN, reruns_at, rerun), shared with pass.mjs.
@@ -1091,6 +1102,35 @@ NODE
   esac
 }
 
+# checks_current <n> <sha> <key> -> 0 when no §4 Stale-check path changed on the base since #n branched
+# from it (or none is set), so its checks ran against them. Otherwise the branch is updated once per head
+# where §3 pr-update-branch is yes, and its new head merges once green; else the person updates it. A
+# base that could not be read holds the merge. The epic PR's base is synced by the pass, so it is not asked.
+checks_current(){
+  [ -n "$EPIC_KEY" ] && return 0
+  local r res files mb
+  r=$(node --input-type=module - "$DESK_RUN_BIN/base-sync.mjs" "$DESK_REPO_ROOT" "$BASE_BRANCH" "$1" "$2" <<'NODE'
+import { pathToFileURL } from 'node:url';
+const [mod, repo, base, pr, head] = process.argv.slice(2);
+const { prStalePaths } = await import(pathToFileURL(mod).href);
+console.log(JSON.stringify(prStalePaths({ repo, base, pr, head })));
+NODE
+) || r='{"result":"error","why":"the read could not be started"}'
+  res=$(printf '%s' "$r" | jq -r '.result // "error"' 2>/dev/null)
+  case "$res" in
+    none|current) blocked_clear "$3" "stale checks:"; return 0 ;;
+    stale) ;;
+    *) log "#$1 could not tell whether §4 Stale-check paths changed on $BASE_BRANCH: $(printf '%s' "$r" | jq -r '.why // "no result"' 2>/dev/null) — not merging it this loop"; return 1 ;;
+  esac
+  files=$(printf '%s' "$r" | jq -r '.files | if length > 3 then (.[:3] | join(", ")) + " and \(length - 3) more" else join(", ") end')
+  mb=$(printf '%s' "$r" | jq -r '.merge_base[:9]')
+  # The green mark stays: it is keyed by head, so the updated head confirms afresh on its own.
+  behind "$1" "$2" "$3" "stale checks" "green at ${2:0:9}, but its checks are stale ($BASE_BRANCH changed $files since it branched at $mb)" \
+    "stale checks: $BASE_BRANCH changed $files since #$1 branched at $mb; §3 pr-update-branch is $UPDATE_PERM, so a person updates its branch" \
+    && blocked_clear "$3" "stale checks:"
+  return 1
+}
+
 # A ready PR GitHub has no mergeability answer for (UNKNOWN) is aged from the loop that first saw it at
 # that head (`unknown-<n>`: the head and that time). A merge ref can wedge: no answer for hours, and no
 # run started for the head. Past UNKNOWN_LIMIT_SECS its branch is updated from its base once where §3
@@ -1176,6 +1216,10 @@ stale_base(){ # stale_base <n> <sha> <gate json> <key>
   return 1
 }
 
+# confirm_due <n> <epoch>: PR <n> is confirming until <epoch>; the loop keeps the soonest, so its pause
+# ends when that hold does.
+CONFIRM_DUE=""; CONFIRM_PR=""
+confirm_due(){ if [ -z "$CONFIRM_DUE" ] || [ "$2" -lt "$CONFIRM_DUE" ]; then CONFIRM_DUE="$2"; CONFIRM_PR="$1"; fi; }
 try_pr(){ # try_pr <n> <key> [epic] -> 0 when it merged
   local n="$1" key="$2" g sha ms state holds met carried="" bare nbare bare_more routines="" fb decision unresolved held settled tid text green_at out waived label grant steps="" review_required awaiting verdict carried_from carried_range want="$BASE_BRANCH" mat="" head="" pbase=""
   EPIC_KEY=""; [ "${3:-}" = epic ] && EPIC_KEY="$key"
@@ -1356,10 +1400,14 @@ EOF_RESOLVE
 
   # Green now. It must still be green at the same head on a later loop before it merges.
   green_at=$(awk -v s="$sha" '$1 == s { print $2 }' "$SD/green-$n" 2>/dev/null)
-  if [ -z "$green_at" ]; then echo "$sha $(date +%s)" > "$SD/green-$n"; log "#$n $label at ${sha:0:9} — confirming on the next loop before merging"; return 1; fi
-  if [ $(( $(date +%s) - green_at )) -lt "$GREEN_HOLD_SECS" ]; then log "#$n $label at ${sha:0:9} — confirming"; return 1; fi
+  if [ -z "$green_at" ]; then
+    green_at=$(date +%s); echo "$sha $green_at" > "$SD/green-$n"; confirm_due "$n" $((green_at + GREEN_HOLD_SECS))
+    log "#$n $label at ${sha:0:9} — confirming on the next loop before merging"; return 1
+  fi
+  if [ $(( $(date +%s) - green_at )) -lt "$GREEN_HOLD_SECS" ]; then confirm_due "$n" $((green_at + GREEN_HOLD_SECS)); log "#$n $label at ${sha:0:9} — confirming"; return 1; fi
 
   if [ -z "$EPIC_KEY" ] && repair_held "$n" "$g"; then return 1; fi
+  checks_current "$n" "$sha" "$key" || return 1
   # The epic PR too: §0 Default branch may have gained a migration since the base's last sync.
   if ! tree_checked "$n" "$sha" "$key" "$want"; then return 1; fi
 
@@ -1532,7 +1580,7 @@ while true; do
   fi
 
   REPAIRS=$(repaired_prs "$(printf '%s\n' "$list" | cut -f1 | paste -sd ' ' -)" </dev/null)
-  merged=""
+  merged=""; CONFIRM_DUE=""; CONFIRM_PR=""
   while IFS="$(printf '\t')" read -r n key kind; do
     [ -n "$n" ] || continue
     # stdin from /dev/null: nothing inside may eat the list this loop is reading.
@@ -1541,5 +1589,12 @@ while true; do
   done <<EOF_READY
 $ready
 EOF_READY
-  if [ -n "$merged" ]; then outcome 10; pause 30; else pause 120; fi
+  if [ -n "$merged" ]; then outcome 10; pause 30
+  elif [ -n "$CONFIRM_DUE" ]; then
+    # A PR left confirming is looked at again as its hold ends, not after the full idle pause. In a
+    # sweep the pause is the repo driver's, so the hold's end goes to it in MERGE_DRIVER_DUE.
+    [ -z "${MERGE_DRIVER_DUE:-}" ] || echo "$CONFIRM_DUE" >> "$MERGE_DRIVER_DUE"
+    left=$(hold_left "$CONFIRM_DUE")
+    log "looking again in ${left}s, as #$CONFIRM_PR's confirmation hold ends"; pause "$left"
+  else pause 120; fi
 done
