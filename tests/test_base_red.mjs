@@ -345,6 +345,7 @@ const fs = require('fs'), a = process.argv.slice(2);
 const ok = (body) => process.stdout.write('HTTP/2.0 200 OK\\r\\n\\r\\n' + JSON.stringify(body));
 if (a[0] === 'api' && a[1] === 'repos/acme/widgets/commits/main') ok({ sha: '${tip}', parents: [] });
 else if (a[0] === 'api' && a[1].startsWith('repos/acme/widgets/commits/${tip}/check-runs')) ok({ check_runs: JSON.parse(fs.readFileSync('${runsFile}', 'utf8')).map((r) => ({ ...r, details_url: r.url })) });
+else if (a[0] === 'api' && a[1] === 'repos/acme/widgets/actions/runs?head_sha=${tip}&branch=main&event=push&per_page=100') ok({ total_count: 1, workflow_runs: [{ id: 50 }] });
 else process.exit(1);
 `, { mode: 0o755 });
   const cfg = join(dir, 'config.md');
@@ -486,6 +487,7 @@ const fs = require('fs'), a = process.argv.slice(2), tip = fs.readFileSync('${ti
 const ok = (body) => process.stdout.write('HTTP/2.0 200 OK\\r\\n\\r\\n' + JSON.stringify(body));
 if (a[0] === 'api' && a[1] === 'repos/acme/widgets/commits/main') ok({ sha: tip, parents: [] });
 else if (a[0] === 'api' && a[1].startsWith('repos/acme/widgets/commits/' + tip + '/check-runs')) ok({ check_runs: JSON.parse(fs.readFileSync('${runsFile}', 'utf8')).map((r) => ({ ...r, details_url: r.url })) });
+else if (a[0] === 'api' && a[1] === 'repos/acme/widgets/actions/runs?head_sha=' + tip + '&branch=main&event=push&per_page=100') ok({ total_count: 1, workflow_runs: [{ id: 7 }] });
 else process.exit(1);
 `, { mode: 0o755 });
   const cfg = join(dir, 'config.md');
@@ -526,7 +528,7 @@ test('a base that could not be read keeps the record as it was', () => {
 
 // DS-970: the REST reads go conditionally, against a counting gh stub that answers 304 to the ETag it
 // last gave for a path, as GitHub does, and whose 304s the rate limit does not count.
-const { ghRead, condGet, parseHttp, COMMIT_JQ, RUNS_JQ, ETAG_MS } = await import('../desk/bin/base-red.mjs');
+const { ghRead, condGet, parseHttp, COMMIT_JQ, RUNS_JQ, PUSH_RUNS_JQ, ETAG_MS } = await import('../desk/bin/base-red.mjs');
 const api = (store) => {
   const calls = [];
   const run = (args) => {
@@ -647,6 +649,56 @@ test('DS-970 a spawn that errored (stdout cut at the buffer: ENOBUFS) is null an
   assert.equal(condGet('p', (j) => j, c, whole), null);
 });
 
+// The check-runs read names no event, so a commit's check runs are kept only where their Actions run is
+// one of its push runs to the base: a promotion PR whose head is the base's tip has its pull_request
+// runs (and its branch's push runs) on that same commit.
+const pushPath = (s) => `repos/${R}/actions/runs?head_sha=${s}&branch=main&event=push&per_page=100`;
+const actionsUrl = (id) => `https://github.com/${R}/actions/runs/${id}/job/1`;
+// Every workflow run on each commit, of every event; the API answers event=push&branch=main with the push runs to main only.
+const workflowRuns = {
+  [sha('d')]: [{ id: 30, event: 'push', head_branch: 'main' }, { id: 31, event: 'pull_request', head_branch: 'batch/x' }, { id: 32, event: 'push', head_branch: 'batch/x' }],
+  [sha('b')]: [{ id: 20, event: 'push', head_branch: 'main' }],
+};
+const pushAt = (s) => {
+  const w = workflowRuns[s].filter((r) => r.event === 'push' && r.head_branch === 'main');
+  return { etag: `W/"p${s.slice(0, 4)}"`, body: { total_count: w.length, workflow_runs: w } };
+};
+const mixed = (tipRuns) => ({
+  [tipPath]: commitAt(sha('d'), sha('b')),
+  [`repos/${R}/commits/${sha('b')}`]: commitAt(sha('b'), null),
+  [runsPath(sha('d'))]: runsAt('m', tipRuns),
+  [runsPath(sha('b'))]: runsAt('mb', [run('tests', 'success', actionsUrl(20))]),
+  [pushPath(sha('d'))]: pushAt(sha('d')),
+  [pushPath(sha('b'))]: pushAt(sha('b')),
+});
+const mixedState = (store, required = ['tests'], gh = api(store)) => baseState({ required, branch: 'main', read: ghRead(R, { cache: null, run: gh.run, viaGit: false, branch: 'main' }) });
+
+test('DS-1098 AC1 a promotion PR\'s failed pull_request run on the tip is not red main; the push run below stands', () => {
+  assert.deepEqual(mixedState(mixed([run('tests', 'failure', actionsUrl(31))])), { state: 'green', tip_pending: true });
+  // nor is a failed push run of the promotion branch on the same commit
+  assert.deepEqual(mixedState(mixed([run('tests', 'failure', actionsUrl(31)), run('e2e', 'failure', actionsUrl(32))]), ['tests', 'e2e']), { state: 'green', tip_pending: true, absent: ['e2e'] });
+});
+
+test('DS-1098 AC2 a failed push run on the tip is red main as before, beside a pull_request run', () => {
+  assert.deepEqual(mixedState(mixed([run('tests', 'failure', actionsUrl(30)), run('lint', 'failure', actionsUrl(31))])),
+    { state: 'red', sha: sha('d'), checks: [{ name: 'tests', sha: sha('d'), url: actionsUrl(30) }] });
+});
+
+test('DS-1098 a check run naming no Actions run is kept; with none, the push runs are not read; an unread push list is unread', () => {
+  const ci = 'https://ci.example.com/build/9';
+  assert.equal(mixedState(mixed([run('tests', 'failure', ci), run('lint', 'success', actionsUrl(31))])).state, 'red');
+  const store = mixed([run('tests', 'failure', ci)]), gh = api(store);
+  assert.equal(mixedState(store, ['tests'], gh).state, 'red');
+  assert.deepEqual(gh.calls.filter((c) => c.path.includes('/actions/runs?')), []);
+  const lost = mixed([run('tests', 'failure', actionsUrl(30))]);
+  delete lost[pushPath(sha('d'))];
+  assert.equal(mixedState(lost).state, 'unread');
+  // more push runs than one page is not a complete list
+  const many = mixed([run('tests', 'failure', actionsUrl(30))]);
+  many[pushPath(sha('d'))].body.total_count = 101;
+  assert.equal(mixedState(many).state, 'unread');
+});
+
 // jq stands in for gh's own (gojq): the projections use nothing the two differ on.
 const hasJq = spawnSync('jq', ['--version']).status === 0;
 if (!hasJq) console.log('skip DS-970 projection check: jq not installed');
@@ -669,6 +721,8 @@ if (hasJq) test('DS-970 each read sends its gh-side projection, and what it give
     [RUNS_JQ, { total_count: 2, check_runs: [{ name: 'tests', status: 'completed', conclusion: 'failure', details_url: 'u/1', html_url: 'h/1', output: { text: 'x'.repeat(5000) } }, { name: 'lint', status: 'queued', conclusion: null, html_url: 'h/2' }] }],
     [RUNS_JQ, { message: 'odd' }],
   ];
+  const pushBody = { total_count: 2, workflow_runs: [{ id: 30, event: 'push', head_commit: { message: 'x'.repeat(5000) } }, { id: 33, event: 'push' }] };
+  assert.deepEqual(JSON.parse(project(PUSH_RUNS_JQ, pushBody)), { total_count: 2, workflow_runs: [{ id: 30 }, { id: 33 }] });
   for (const [expr, body] of bodies) {
     const answer = (txt) => () => ({ status: 0, stdout: `HTTP/2.0 200 OK\r\nEtag: W/"e"\r\n\r\n${txt}` });
     const call = (txt) => { const g = ghRead(R, { cache: null, run: answer(txt), viaGit: false }); return expr === COMMIT_JQ ? g.commit(sha('a')) : g.runs(sha('a')); };
@@ -802,6 +856,7 @@ const fs = require('fs'), a = process.argv.slice(2), tip = fs.readFileSync('${ti
 const ok = (body) => process.stdout.write('HTTP/2.0 200 OK\\r\\n\\r\\n' + JSON.stringify(body));
 if (a[0] === 'api' && a[1] === 'repos/acme/widgets/commits/main') ok({ sha: tip, parents: [] });
 else if (a[0] === 'api' && a[1].startsWith('repos/acme/widgets/commits/' + tip + '/check-runs')) ok({ check_runs: JSON.parse(fs.readFileSync('${runsFile}', 'utf8')).map((r) => ({ ...r, details_url: r.url })) });
+else if (a[0] === 'api' && a[1] === 'repos/acme/widgets/actions/runs?head_sha=' + tip + '&branch=main&event=push&per_page=100') ok({ total_count: 1, workflow_runs: [{ id: 7 }] });
 else if (a[0] === 'api' && a[1] === 'repos/acme/widgets/actions/jobs/2/logs') process.stdout.write(fs.readFileSync('${logFile}', 'utf8'));
 else process.exit(1);
 `, { mode: 0o755 });
