@@ -112,7 +112,7 @@ import { decideBaseSync, decideBaseline } from './pass/batch-base.mjs';
 import { registryView, phaseSnapshot, LIMIT_GRACE_MS, sameLogin, subscriptionOffWrite,
   isSpineOf, ownsSpecsOf, SPEC_RUN_MS, acceptanceSpecsOf, LINKS_HEAD, linksLine, LINKS_MADE, LINK_STEP, gateListsOf, reviewerGated,
   HANDOFF_ORDER, FROM_ZERO, resumeSetting, resumeRefusal as resumeRefusalOf, bootTime, rebootReady as rebootReadyOf, liveReadsUnparsed,
-  tryWhat, tryNo, mergeOid, conflictFilesIn, fixTryQuote, runsInCloud, runningHere, startsInCloud, priorityPool, cloudPrHere, pinnedLocal, fromCloudPr, cloudFixRoute, cloudSessionLive, cloudArchiveWait, reviewOnlyTry, BUDGET_RESUME_USD, failedField, notOwnPr } from './pass/shared.mjs';
+  tryWhat, tryNo, mergeOid, conflictFilesIn, fixTryQuote, runsInCloud, runningHere, startsInCloud, priorityPool, cloudPrHere, pinnedLocal, fromCloudPr, cloudFixRoute, cloudSessionLive, cloudArchiveWait, reviewOnlyTry, placedFront, BUDGET_RESUME_USD, failedField, notOwnPr } from './pass/shared.mjs';
 import { decidePromotion, decideEpicReads, decideEpicPr, decideLedger, epicState, epicPending as epicPendingOf } from './pass/promotion-pr.mjs';
 import { decideTicketless } from './pass/ticketless-prs.mjs';
 import { decideDeadlines } from './pass/deadlines.mjs';
@@ -3318,8 +3318,7 @@ const alreadyFinished = (r) => {
 // login), so the handoff's deadline keeps running and a front ticket that never starts escalates it.
 const spawnPos = new Map(Object.keys(fresh.tickets).map((k, i) => [k, i]));
 const above = (a, b) => (spawnPos.get(a) ?? Infinity) < (spawnPos.get(b) ?? Infinity);
-const atFront = (t) => !!t?.placed && t.state === 'triaged' && !toHandoff(t) && !toResume(t) && !reviewOnlyTry(t)
-  && !runningKeys.has(t.key) && (t.open_questions ?? 0) === 0 && keysOf(t.cycle_link).length === 0 && !alreadyFinished(t);
+const atFront = (t) => placedFront(t) && !runningKeys.has(t.key) && !alreadyFinished(t);
 // Each file of r's at its budget: the file, its places, the running tickets of this batch that fill
 // them (`by`), its handoffs waiting for their next session (`handoff`; for a ticket not itself handed
 // off, leaving out those below it where it is at the front), the tickets at the front above it that
@@ -3438,15 +3437,18 @@ const auditDue = !DRY && REPO_SLUG != null && !lowMemory && !MAINT.hold && !PACE
   && (() => { try { return Object.values(E.leverStates({}).states).includes('auto') && auditWanted(REPO_SLUG); } catch { return false; } })();
 // The person is using this computer (person-use.mjs): while processes that are not desk's hold more
 // than the machine profile's baseline by its threshold, the local cap drops to person-use-floor and
-// cloud-able tickets go only to the cloud; running workers are left running. Read only with a machine
-// profile, and never with AUTOPILOT_PERSON_USE=off (every test suite but the one that tests it). A
-// reading that cannot be taken keeps the mode the last pass left.
+// cloud-able tickets go only to the cloud; running workers are left running. Read only where the machine
+// profile's person-use row is `on` (unset is off: a machine opts in), and never with
+// AUTOPILOT_PERSON_USE=off (every test suite but the one that tests it). Off, the batch keeps no
+// person_use record and the pass says nothing of it. A reading that cannot be taken keeps the mode the
+// last pass left.
 const PERSON = (() => {
   const prev = fresh.person_use ?? null;
   if (process.env.AUTOPILOT_PERSON_USE === 'off' || E.machineProfile() == null) return { on: false, rows: null, prev, next: null };
   const rows = personUseRows((k) => E.machineValue(k));
   for (const p of rows.problems) report.waits.push(`person in use: ${p} (machine profile)`);
-  const procs = rows.on ? readProcs() : null;
+  if (!rows.on) return { on: false, rows, prev, next: null };
+  const procs = readProcs();
   const held = procs ? othersHold(procs, { marks: [SHOWN_BIN, BIN, WORKTREES].filter(Boolean), self: process.pid }) : null;
   const next = nextMode(prev, held, rows, PASS_AT);
   return { on: next.on, rows, prev, next };
@@ -7761,7 +7763,10 @@ if (!DRY) {
   const holdWhy = !MAINT.hold && (held === PACE_HELD || USAGE_HOLD || usageStop) ? 'usage' : held && held !== harmWhy ? null : lowMemory ? 'memory' : repoUnlocked ? 'lock' : null;
   const collisions = heldBack.map((r) => {
     const holds = budgetHolds(r);
-    return { key: r.key, with: [...new Set(holds.flatMap((h) => [...h.by, ...h.handoff, ...h.front, ...h.elsewhere.map((o) => o.key)]))], files: holds.map((h) => h.file) };
+    // `holds`: each file at its budget, its places and the tickets that fill them, so desk-q names the
+    // same file, places and holders the pass held the ticket on.
+    return { key: r.key, with: [...new Set(holds.flatMap((h) => [...h.by, ...h.handoff, ...h.front, ...h.elsewhere.map((o) => o.key)]))], files: holds.map((h) => h.file),
+      holds: holds.map((h) => ({ file: h.file, k: h.k, with: [...h.by, ...h.handoff, ...h.front, ...h.elsewhere.map((o) => `${o.key} in ${batchLabel(o.batch)}`)] })) };
   });
   let batch = null;
   try { batch = E.batchName(); } catch { /* the standing batch */ }
