@@ -2495,9 +2495,18 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     `${N.needsCount(repo()).shown} ${groupOfK1()} ${/◆ nothing needs you/.test(scr())} ${/Needs you ·/.test(scr())} ${/K-1 +· waiting +(\S+ +)?being handled by sess-1745/.test(scr())}`, '0 Waiting true false true');
   t('issue-1745 AC2 needs-you list leaves it out too', N.collect({ word: 'kappa1745' }).items.some((i) => i.t.key === 'K-1'), false);
   t('issue-1745 AC2 claimed again while handled, it stays claimed', `${N.claim({ word: 'kappa1745', item: 'K-1', session: 'sess-1745' }).ok} ${groupOfK1()}`, 'true Waiting');
+  const kappaDigest = { slug: 'acme__kappa1745', state: join(env.HOME, '.desk-autopilot', 'acme__kappa1745'), queue: join(env.DESK_HOME, 'repos', 'acme__kappa1745', 'queue.json') };
+  t('issue-1745 AC2 the check-in digest does not ask a claimed park either', digestQuestions(kappaDigest).some((q) => q.ticket === 'K-1'), false);
   // Parked again after the claim (a fresh park.since), it is the person's again.
   put('kappa1745', { port: 4745, beat: 1, supervised: true, tickets: { 'K-1': parked('A', -60, 'Which price?') } });
   t('issue-1745 AC2 a park after the claim needs the person again', `${N.needsCount(repo()).shown} ${groupOfK1()}`, '1 Needs you');
+  t('issue-1745 AC2 and the check-in digest asks it again', digestQuestions(kappaDigest).some((q) => q.ticket === 'K-1' && q.kind === 'parked'), true);
+  // A park the orchestrator holds is settled only by its release: a claim would leave it in Needs you.
+  put('kappa1745', { port: 4745, beat: 1, supervised: true, tickets: { 'K-2': { state: 'parked', lane: 'A', park: { question: 'stopped: the person stopped it', kind: 'stopped', since: minsAgo(30) } } } });
+  const heldClaim = N.claim({ word: 'kappa1745', item: 'K-2', session: 'sess-1745' });
+  const heldShown = () => { const r = repo(); return r.rows.find((x) => x.t.key === 'K-2')?.k; };
+  t('issue-1745 AC2 claim refuses a held park it cannot move out of Needs you, and claims nothing',
+    `${heldShown()} ${heldClaim.ok} ${/ K-2 needs you for a reason a claim does not settle \(only its release or approval settles it\), so nothing was claimed\.$/.test(heldClaim.line)} ${!!NN.claimOf(NN.readRegister(kappaDigest.state), 'K-2')}`, 'needs false true false');
   // Idle past §3b Release idle claims after, the claim lapses.
   put('kappa1745', { port: 4745, beat: 1, supervised: true, tickets: { 'K-1': parked('A', 30, 'Dispatch e2e.yml and answer with the run id') } });
   rmSync(TR1745);

@@ -149,7 +149,7 @@ import { dayAndTime } from './desk-q-eta.mjs';
 import { browserSignins, reviewerRecord } from './health.mjs';
 import { PAGE_RESUMES, readUploadQueue, SIGNIN_CMD, uploadPause, waitingPrs } from './upload-queue.mjs';
 import { sessionFile } from './find-playwright.mjs';
-import { gateHeldAt, loadRepos, shownRepos, holdOf, holdShown, heldDraft, heldAsks, resolveRepo, resumeOf, needsSession, queueRun, checkoutOf, timeOf, needsRows, needText, prWhy, andList, capital, keysOf, triageOf, usageHoldOf, stuckOf, behindPrs, worktreeBusy,worktreeBusyText, busyPark, outsideOf, JIRA_CATEGORY, personStepOf, inputAge, mtimeOf, sessionStalled, unmergedBlockers, throughOnRecord, BATCH_MERGES, HOLD_CAVEAT, batchMerging } from './desk-q.mjs';
+import { gateHeldAt, loadRepos, shownRepos, holdOf, holdShown, heldDraft, heldAsks, resolveRepo, resumeOf, needsSession, queueRun, checkoutOf, timeOf, needsRows, needText, prWhy, andList, capital, keysOf, triageOf, usageHoldOf, stuckOf, behindPrs, worktreeBusy,worktreeBusyText, busyPark, outsideOf, JIRA_CATEGORY, personStepOf, inputAge, mtimeOf, sessionStalled, unmergedBlockers, throughOnRecord, BATCH_MERGES, HOLD_CAVEAT, batchMerging, shownState } from './desk-q.mjs';
 import { answer, override, readDecisions, openQuestions, PRODUCTION_BROKEN, checkinTimes, DEFAULT_TIMES } from './digest.mjs';
 import { addPutOff, putOffEntry, notNowPath, readRegister, lookup, changedLine, changes, inputsHash, questionKey, addClaim, claimOf, clearClaim } from './not-now.mjs';
 import { claimHoursOf, claimLive, transcriptOf, SESSION_ID } from './claims.mjs';
@@ -2992,12 +2992,18 @@ export function claim({ word = null, item, session, now = Date.now(), repos = lo
   // A parked ticket's item, listed as needing the person or already handled by a session.
   const parked = c.scope.filter((x) => !x.error && x.q).flatMap((r) => [...r.rows, ...(r.prs ?? [])]
     .filter((x) => x.t.key === item && x.t.state === 'parked' && (needsRows(r).includes(x) || parkClaim(x.b ?? r, x.t, readRegister((x.b ?? r).stateDir), now)))
-    .map((x) => ({ r: x.b ?? r, t: x.t, ticket: x.t.key, parked: true })));
+    .map((x) => ({ r: x.b ?? r, q: r.q, ctx: r.ctx, t: x.t, ticket: x.t.key, parked: true })));
   const hits = exact.length ? exact : parked.length ? parked : follows.filter((y) => y.ticket === item);
   const where = c.named ? ` in ${c.named.name}` : '';
   if (!hits.length) return { ok: false, line: `no check after merge or parked ticket${where} is listed as ${item}, so nothing was claimed: claim takes a follow item's key or a parked ticket's (needs-you.mjs list shows them).` };
   if (hits.length > 1) return { ok: false, line: `${item} names ${hits.length} items${where} (${hits.map((y) => `${y.t.key}${c.named ? '' : ` in ${y.r.name}`}`).join(', ')}): claim one by its key${c.named ? '' : ' and repo'}.` };
   const [i] = hits;
+  // A park the orchestrator holds, or that waits on the person's approval, is settled only by its
+  // release or approval (as queue.mjs park --claimed-by refuses); one that needs the person for a reason
+  // a claim does not settle (a stalled handoff, a busy worktree) would stay in Needs you.
+  if (i.parked && (isHeld(i.t) || spinePark(i.t) || shownState(i.q, i.t, { ...i.ctx, handledBy: () => session }) !== 'waiting')) {
+    return { ok: false, line: `${i.r.repo} ${i.t.key} needs you for a reason a claim does not settle (${isHeld(i.t) || spinePark(i.t) ? 'only its release or approval settles it' : 'it would stay in Needs you'}), so nothing was claimed.` };
+  }
   if (!transcriptOf(session)) return { ok: false, line: `no transcript for session ${session} on this computer, so nothing was claimed: --by wants the id of a session here.` };
   addClaim({ item: i.t.key, session, ticket: i.ticket, at: new Date(now).toISOString() }, i.r.stateDir);
   const { hours } = claimHoursOf(i.r.slug);
