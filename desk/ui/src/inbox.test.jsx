@@ -689,13 +689,13 @@ describe('items that answer differently', () => {
   });
 });
 
-// ---- DS-739: a parked write approved as written, and a batch grant behind a typed confirmation
+// ---- A parked write approved as written, and a batch grant behind a typed confirmation
 const GATE_TEXT = 'The fix is in PR #12.\nIt ships with the next release.';
 const SV3844_GATE = item('SV-3844', 'studia-web', 2, { question: 'SV-3844 parked before posting to Jira: approve this exact text.',
   approve: { kind: 'jira-comment', target: 'SV-3844', body: GATE_TEXT } });
 const SV3901 = item('base-push', 'studia-web', 6, { id: 'studia-web:base-push:base-push', kind: 'base-push', ticket: null,
   question: 'epic/SV-3890 is behind main, and config §3 batch-base-push is "ask", so no pass merges main into it: approve it once for this batch',
-  actions: [{ action: 'approve', recommended: true, why: 'it is only code: the next pass merges main into epic/SV-3890 and pushes it', note: null, needs_text: false }, notNow] });
+  actions: [{ action: 'approve', recommended: true, why: 'it is only code: the next pass merges main into epic/SV-3890 and pushes it', note: null, needs_text: false, confirm: 'typed' }, notNow] });
 const green = (n) => item(`SV-${3950 + n}`, 'studia-web', 10 - n, { kind: 'pr', id: `studia-web:SV-${3950 + n}:pr`, pr: 3110 + n, cause: 'acme__studia-web:pr-green:',
   question: `#${3110 + n} has all 14 checks green, and desk may not merge in this repo. Merge it on GitHub; the ticket is then done.`,
   actions: [{ action: 'done', recommended: true, why: 'once it has merged', note: null, needs_text: false }, notNow] });

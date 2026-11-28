@@ -44,7 +44,7 @@ const SW_ROOT = repo('acme__studia-web', 3700, {
   'SV-3845': { key: 'SV-3845', state: 'parked', park: { question: 'awaiting approval: post this comment?',
     approve: { kind: 'jira-comment', target: 'SV-3845', body: 'The fix is in PR #12.' } } },
   'SV-3846': { key: 'SV-3846', state: 'queued' },
-}, // DS-739: merging a green PR is asked, so a batch grant lets desk merge in studia-web's batch.
+}, // Merging a green PR is asked, so a batch grant lets desk merge in studia-web's batch.
 '## 3. Permissions\n\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| `autopilot-merge` | x | `yes` | `ask` |\n| `pr-merge-green` | x | `yes` | `ask` |\n\n');
 repo('acme__desk-skills', 3800, { 'DS-1': { key: 'DS-1', state: 'queued', open_questions: 1 } });
 // DS-737: the standing batch is held on a usage limit too, so needs-you lists its usage-limit item.
@@ -58,7 +58,7 @@ const DS_HOME = join(env.DESK_HOME, 'repos', 'acme__desk-skills');
 writeFileSync(join(DS_HOME, 'queue.archive.json'), JSON.stringify({ tickets: { 'DS-7': { key: 'DS-7', state: 'done', result: { pr: 1 } } } }));
 const E1_QUEUE = join(DS_HOME, 'batches', 'E-1', 'queue.json');
 mkdirSync(dirname(E1_QUEUE), { recursive: true });
-// DS-739: E-1's base is behind and its base push is asked, so needs-you lists its base-push item.
+// E-1's base is behind and its base push is asked, so needs-you lists its base-push item.
 writeFileSync(E1_QUEUE, JSON.stringify({ version: 1, batch: 'E-1', concurrency: 1, base_push_ask: { base: 'epic/E-1', source: 'main' }, tickets: {
   'DS-7': { key: 'DS-7', state: 'parked', park: { question: 'awaiting approval: post this comment?', approve: { kind: 'jira-comment', target: 'DS-7', body: 'Done.' } } } } }));
 
@@ -302,11 +302,15 @@ const inbox737 = await call('GET', '/api/inbox?settle=0', { headers: { Cookie: a
 t('DS-737 the usage item carries resets_at as an ISO time', inbox737.json?.items?.find((i) => i.key === 'usage-limit')?.resets_at, new Date(RESETS * 1000).toISOString());
 t('DS-737 recorded holds the last 6 hours of the records log', inbox737.json?.recorded?.map((e) => [e.key, e.line]), [['SV-3952', 'recorded studia-web SV-3952 done']]);
 
-// ---- DS-739: a batch grant runs queue.mjs set-batch on that batch's queue, only with the repo's name typed
+// ---- A batch grant runs queue.mjs set-batch on that batch's queue, only with the repo's name typed
 const SW_QUEUE = join(env.DESK_HOME, 'repos', 'acme__studia-web', 'queue.json');
 const grant = (slug, body) => post(`/api/repos/${slug}/batch/approve`, body);
-const inboxGrants = (await call('GET', '/api/inbox?settle=0', { headers: { Cookie: auth.Cookie, 'X-Desk-Load': auth['X-Desk-Load'] } })).json?.grants;
+const inbox739 = (await call('GET', '/api/inbox?settle=0', { headers: { Cookie: auth.Cookie, 'X-Desk-Load': auth['X-Desk-Load'] } })).json;
+const inboxGrants = inbox739?.grants;
 t('DS-739 the Inbox says which batches a merge grant would let desk merge in', [inboxGrants?.['studia-web'], inboxGrants?.['desk-skills']], [{ merge: 'ask' }, { merge: 'off' }]);
+const bpItem = inbox739?.items?.find((i) => i.kind === 'base-push');
+t('DS-739 the Inbox marks a base push\'s approve, and only it, as confirmed by typing',
+  bpItem?.actions?.map((a) => [a.action, a.confirm ?? null]), [['approve', 'typed'], ['not-now', null]]);
 const g8 = await grant('acme__studia-web', { grant: 'merge', confirm: 'studia-web', batch: 'studia-web' });
 t('DS-739 AC8 the grant runs queue.mjs set-batch approved.merge=true and answers with its output', [g8.status, last()?.file, last()?.argv, g8.json?.stdout], [200, 'queue.mjs', ['set-batch', 'approved.merge=true'], 'recorded\n']);
 t('DS-739 AC8 it runs on studia-web\'s batch queue', realpathSync(last()?.queue ?? T), realpathSync(SW_QUEUE));
@@ -318,6 +322,9 @@ for (const [name, slug, body, code] of [
   ['AC9 the slug typed in place of the name', 'acme__studia-web', { grant: 'merge', confirm: 'acme__studia-web', batch: 'studia-web' }, 'confirm'],
   ['AC9 no confirm at all', 'acme__studia-web', { grant: 'merge', batch: 'studia-web' }, 'confirm'],
   ['a grant desk does not read', 'acme__studia-web', { grant: 'deploy', confirm: 'studia-web', batch: 'studia-web' }, 'grant'],
+  ['a workers grant, which no screen asks for', 'acme__studia-web', { grant: 'workers', confirm: 'studia-web', batch: 'studia-web' }, 'grant'],
+  ['an undraft grant', 'acme__studia-web', { grant: 'undraft', confirm: 'studia-web', batch: 'studia-web' }, 'grant'],
+  ['a base push grant, which is needs-you\'s record', 'acme__studia-web', { grant: 'base_push', confirm: 'studia-web', batch: 'studia-web' }, 'grant'],
   ['a batch the repo does not have', 'acme__studia-web', { grant: 'merge', confirm: 'studia-web', batch: 'studia-web:nope' }, 'batch'],
   ['a field the route does not read', 'acme__studia-web', { grant: 'merge', confirm: 'studia-web', batch: 'studia-web', key: 'approved.merge' }, 'fields'],
 ]) {
@@ -330,7 +337,7 @@ t('DS-739 no command ran for any refused grant', calls().length - before739, 0);
 const audit739 = readFileSync(join(env.HOME, '.desk-autopilot', 'ui', 'audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).at(-1);
 t('DS-739 the grant is audited with its batch', [audit739.route, audit739.argv, audit739.batch], ['/api/repos/acme__studia-web/batch/approve', ['queue.mjs', 'set-batch', 'approved.merge=true'], 'studia-web']);
 
-// ---- DS-739: a base push's approve grants the batch, so the record route needs the repo's name typed
+// ---- A base push's approve grants the batch, so the record route needs the repo's name typed
 const bp = (body) => record('desk-skills', 'base-push', { action: 'approve', batch: 'desk-skills:E-1', ...body });
 const before739b = calls().length;
 const bpNone = await bp({});

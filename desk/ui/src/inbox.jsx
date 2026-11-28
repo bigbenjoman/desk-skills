@@ -84,9 +84,10 @@ const READ_MS = 1000;
 
 // The detail's answer cards: needs-you's actions, each run through record, except a PR merge hold's
 // (opening the PR comes first) and a usage hold's (waiting is not-now; moving the repo is Usage & costs').
-// A base push's approve, and a merge grant for the batch, each ask for the repo's name typed first.
+// An action the server marks confirm: 'typed' (a base push's approve), and a merge grant for the batch,
+// each ask for the repo's name typed first.
 function optionsOf(item, repo, gh, grants) {
-  const base = item.actions.map((a) => (item.kind === 'base-push' && a.action === 'approve'
+  const base = item.actions.map((a) => (a.confirm === 'typed'
     ? { ...a, id: a.action, label: 'approve for this batch', run: 'record', grant: 'base_push' }
     : { ...a, id: a.action, label: a.action, run: 'record' }));
   if (mergeHold(item)) {
@@ -314,7 +315,10 @@ function DetailSkeleton() {
 // The note under the action bar for a record that leaves the question open: exit 10 (nothing changed),
 // a put-off needs-you still lists (kept), exit 11 (needs-you refused it), or any other failure, each
 // with what the command or the server said.
+// Any other phase shows nothing here.
+const OUTCOMES = new Set(['nothing', 'kept', 'refused', 'failed']);
 function Outcome({ result, again }) {
+  if (!result || !OUTCOMES.has(result.phase)) return null;
   if (result.phase === 'nothing' || result.phase === 'kept') {
     return (
       <div role="status" data-outcome={result.phase} className="flex flex-col gap-1.5 rounded-lg border border-border bg-subtle px-3.5 py-3 text-[13px] leading-[19px]">
@@ -448,7 +452,7 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
   const [chosen, setChosen] = useKept(`inbox:chosen:${questionKey(item)}`, null);
   const [text, setText] = useKept(`inbox:draft:${questionKey(item)}`, '');
   const [hint, setHint] = useState(null);
-  // A park holding a write is approved as written, unless Ben chooses to answer instead.
+  // A park holding a write is approved as written, unless answered instead.
   const [instead, setInstead] = useState(false);
   // The option whose typed confirmation is open.
   const [asking, setAsking] = useState(null);
@@ -516,7 +520,7 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
     setHint(why);
     act();
   };
-  // Back to the options, which a park holding a write shows only once Ben answers instead.
+  // Back to the options, which a park holding a write shows only once it is answered instead.
   const again = () => { setInstead(true); setFocusOptions(true); };
 
   useEffect(() => {
@@ -589,7 +593,7 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
           </div>
           {hint && <p role="status" data-hint="" className="text-[12.5px] text-needs">{hint}</p>}
           <div data-runs="" className="truncate font-mono text-[11.5px] leading-4 text-muted-fg" title={approveCommand(item)}>Runs: {approveCommand(item)}</div>
-          {result && ['nothing', 'kept', 'refused', 'failed'].includes(result.phase) && <Outcome result={result} again={again} />}
+          <Outcome result={result} again={again} />
         </section>
         ) : (
         <section className="flex flex-col gap-2" aria-labelledby="your-answer">
@@ -650,7 +654,7 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
           {o?.run === 'open' && o.url && <div data-opens="" className="truncate font-mono text-[11.5px] leading-4 text-muted-fg">Opens: {o.url}</div>}
           {o?.run === 'go' && <div data-opens="" className="font-mono text-[11.5px] leading-4 text-muted-fg">Opens: Usage &amp; costs</div>}
           {item.kind === 'usage' && <p className="text-[12.5px] text-muted-fg">Every subscription change happens in Usage &amp; costs, not here.</p>}
-          {result && ['nothing', 'kept', 'refused', 'failed'].includes(result.phase) && <Outcome result={result} again={again} />}
+          <Outcome result={result} again={again} />
           {result?.phase === 'granted' && <Granted item={item} result={result} />}
         </section>)}</>}
         <div className="flex flex-wrap gap-1.5 text-[12.5px]">
@@ -840,57 +844,43 @@ export function Inbox({ get, snapshot, go }) {
     select(next.id, true);
   };
 
-  // `confirm`, the repo's name as typed, goes with an answer that grants the whole batch.
-  const record = async (item, option, text, confirm) => {
+  // One write through a route under the item's repo: `busy` shows while it runs, then its result, which
+  // `after` reads first; `failed` is what nothing was, had the server not been reached.
+  const post = async (item, route, body, busy, failed, after = (res) => res) => {
     const slug = repoOf(snapshot, item.repo)?.slug;
     const next = nextOf(item.id);
-    const approving = confirm !== undefined;
-    setResults((r) => ({ ...r, [item.id]: { phase: 'busy', action: option.action, label: option.id === 'wait' ? option.label : null, approving, item } }));
+    setResults((r) => ({ ...r, [item.id]: { phase: 'busy', ...busy, item } }));
     let res;
     try {
-      const r = await get(`/api/repos/${encodeURIComponent(slug)}/tickets/${encodeURIComponent(item.key)}/record`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: option.action, ...(text === undefined ? {} : { text }), batch: item.batch, ...(approving ? { confirm } : {}) }),
+      const r = await get(`/api/repos/${encodeURIComponent(slug)}/${route}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
-      res = await resultOf(r);
-      // An instruction (admit, a plan-first start) exits 0 having recorded nothing: the item stays.
-      const first = res.out.split('\n')[0];
-      if (res.phase === 'done' && (NOTHING_RECORDED.test(first) || (option.action === 'done' && NOTED_DONE.test(first)))) res = { ...res, phase: 'nothing' };
-      if (res.phase === 'done' && STILL_LISTED.test(res.out)) res = { ...res, phase: 'kept' };
-    } catch { res = { phase: 'failed', out: '', message: "Desk couldn't reach its server, so nothing was recorded. Try again once it's back." }; }
-    const at = new Date().toISOString();
-    setResults((r) => ({ ...r, [item.id]: { ...r[item.id], ...res, at, next } }));
+      res = after(await resultOf(r));
+    } catch { res = { phase: 'failed', out: '', message: `Desk couldn't reach its server, so nothing was ${failed}. Try again once it's back.` }; }
+    setResults((r) => ({ ...r, [item.id]: { ...r[item.id], ...res, at: new Date().toISOString(), next } }));
     return res;
   };
-  // A park's write, approved as written: answer.mjs --approve through the answer route.
-  const approve = async (item) => {
-    const slug = repoOf(snapshot, item.repo)?.slug;
-    const next = nextOf(item.id);
-    setResults((r) => ({ ...r, [item.id]: { phase: 'busy', action: 'approve', approving: true, posts: true, item } }));
-    let res;
-    try {
-      const r = await get(`/api/repos/${encodeURIComponent(slug)}/tickets/${encodeURIComponent(item.key)}/answer`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: APPROVED, approve: true }),
+  const ticketRoute = (item, what) => `tickets/${encodeURIComponent(item.key)}/${what}`;
+  // `confirm`, the repo's name as typed, goes with an answer that grants the whole batch.
+  const record = (item, option, text, confirm) => {
+    const approving = confirm !== undefined;
+    return post(item, ticketRoute(item, 'record'),
+      { action: option.action, ...(text === undefined ? {} : { text }), batch: item.batch, ...(approving ? { confirm } : {}) },
+      { action: option.action, label: option.id === 'wait' ? option.label : null, approving }, 'recorded', (res) => {
+        // An instruction (admit, a plan-first start) exits 0 having recorded nothing: the item stays.
+        const first = res.out.split('\n')[0];
+        if (res.phase === 'done' && (NOTHING_RECORDED.test(first) || (option.action === 'done' && NOTED_DONE.test(first)))) return { ...res, phase: 'nothing' };
+        if (res.phase === 'done' && STILL_LISTED.test(res.out)) return { ...res, phase: 'kept' };
+        return res;
       });
-      res = await resultOf(r);
-    } catch { res = { phase: 'failed', out: '', message: "Desk couldn't reach its server, so nothing was approved. Try again once it's back." }; }
-    setResults((r) => ({ ...r, [item.id]: { ...r[item.id], ...res, at: new Date().toISOString(), next } }));
   };
+  // A park's write, approved as written: answer.mjs --approve through the answer route.
+  const approve = (item) => post(item, ticketRoute(item, 'answer'), { text: APPROVED, approve: true },
+    { action: 'approve', approving: true, posts: true }, 'approved');
   // A grant for the item's whole batch, once its repo's name was typed. The item stays listed: its PR
   // leaves once desk has merged it.
-  const grant = async (item, what, confirm) => {
-    const slug = repoOf(snapshot, item.repo)?.slug;
-    setResults((r) => ({ ...r, [item.id]: { phase: 'busy', action: `grant ${what}`, granting: true, item } }));
-    let res;
-    try {
-      const r = await get(`/api/repos/${encodeURIComponent(slug)}/batch/approve`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ grant: what, confirm, batch: item.batch }),
-      });
-      res = await resultOf(r);
-      if (res.phase === 'done') res = { ...res, phase: 'granted' };
-    } catch { res = { phase: 'failed', out: '', message: "Desk couldn't reach its server, so nothing was granted. Try again once it's back." }; }
-    setResults((r) => ({ ...r, [item.id]: { ...r[item.id], ...res, at: new Date().toISOString() } }));
-  };
+  const grant = (item, what, confirm) => post(item, 'batch/approve', { grant: what, confirm, batch: item.batch },
+    { action: `grant ${what}`, granting: true }, 'granted', (res) => (res.phase === 'done' ? { ...res, phase: 'granted' } : res));
   // e: put the open item off at once, with 10 s to take it back.
   const putOff = async (item) => {
     const o = item.actions.find((a) => a.action === 'not-now');
