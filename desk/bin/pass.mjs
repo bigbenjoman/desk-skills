@@ -3475,8 +3475,8 @@ const PERSON = (() => {
   // Written when the mode, or when it went calm, changes: not every pass's reading.
   const changed = (was?.on ?? false) !== on || (was?.calm_since ?? null) !== (stored?.calm_since ?? null) || (was != null && stored == null);
   if (!DRY && changed) q('set-batch', `person_use=${stored ? JSON.stringify(stored) : 'null'}`);
-  if (on) report.waits.push(`${personModeLine(PERSON.rows.floor)} — ${PERSON.next.why}`);
-  else if (was?.on && PERSON.next) report.recovered.push(`person in use: off, ${PERSON.next.why}; the local cap is back`);
+  // While on, the mode's line is said with the workers holding the floor (PERSON_ROOM, below).
+  if (!on && was?.on && PERSON.next) report.recovered.push(`person in use: off, ${PERSON.next.why}; the local cap is back`);
 }
 // A cloud-able ticket takes a local slot only once a local slot stayed free for the whole last pass
 // (local_free_at, written at the end of the spawn loop) and the person is not using the computer.
@@ -3661,13 +3661,15 @@ let gateConflict = null;
 // Pacing holds new tickets, never a fix try (as for a PR's), so it does not hold this one either. The
 // machine budget and the repo's shared §3b cap bind it as they bind every worker, counted as wanting
 // its one slot even where no ticket wants one.
-// While the person uses this computer, the local cap is person-use-floor, counted across every repo's
-// local workers that this pass can read (each queue's running local tickets and base conflict fix, as
-// borrow.mjs counts them, and this repo's blind audits): a running worker over it is left running, and
-// no new one starts, a ticket's (localSlots), a base worker's (baseFixRoom, the epic review's start) or a
-// blind audit's alike. Each start this pass adds to `attempts`, which each of those compares with it.
-const localElsewhere = otherRepos.filter((o) => o.q).reduce((n, o) => n + Object.values(o.q.tickets ?? {}).filter(runningHere).length + (o.q.base_fix?.running ? 1 : 0), 0);
-const PERSON_ROOM = PERSON.on ? Math.max(0, PERSON.rows.floor - running.length - localElsewhere - SLOTS_SNAP.ownBaseFix - SLOTS_SNAP.auditWorkers) : Infinity;
+// While the person uses this computer, the local cap is person-use-floor for each batch, counted against
+// this batch's own local workers only (its running local tickets and base conflict fix, and this repo's
+// blind audits), so one repo's or batch's workers never stall another's: a running worker over it is
+// left running, and no new one starts, a ticket's (localSlots), a base worker's (baseFixRoom, the epic
+// review's start) or a blind audit's alike. Each start this pass adds to `attempts`, which each of those
+// compares with it.
+const PERSON_USED = running.length + SLOTS_SNAP.ownBaseFix + SLOTS_SNAP.auditWorkers;
+const PERSON_ROOM = PERSON.on ? Math.max(0, PERSON.rows.floor - PERSON_USED) : Infinity;
+if (PERSON.on) report.waits.push(`${personModeLine(PERSON.rows.floor)} — ${PERSON.next.why}; this batch's ${PERSON_USED} local worker(s) hold it`);
 const baseFixRoom = baseWorkerMay && MACHINE.room > 0 && BASE_REPO.room > 0 && !repoUnlocked && PERSON_ROOM > 0;
 // Why no base worker may start this pass, the first of the holds baseFixRoom tests.
 const noBaseFixRoom = () => baseWorkerHeld ?? (harmWhy ? harmWhy
