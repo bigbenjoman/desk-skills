@@ -5030,7 +5030,8 @@ export function queuePageJson(r, { now = Date.now(), checkin = false } = {}) {
   };
   const items = [...nc.items.map(item('needs')), ...[...nc.follows, ...nc.checking].map(item(AFTER)), ...nc.offItems.map(item(PUT_OFF))];
   // A repo with no batch but a session's ask has home's row for it (hasBatch), so its header counts what its rows show.
-  if (!r.q) return { ...id, error: null, figures: r.asks?.length ? repoFigures(r, nc, now, checkin) : null, passes: null, rows: items };
+  // A merged row's lead may have no queue while another of its batches has one, so every batch is asked.
+  if (!(r.batches ?? [r]).some((b) => b.q)) return { ...id, error: null, figures: r.asks?.length ? repoFigures(r, nc, now, checkin) : null, passes: null, rows: items };
   const bs = r.batches ?? [r];
   const Fs = new Map(bs.map((b) => [b, forecastOf(b, { now, checkin })]));
   const of = (x) => x.b ?? r;

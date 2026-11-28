@@ -136,6 +136,12 @@ addAsk(loneState, 'add the deploy key to the repo settings', NOW);
 const lone = (await get('/api/repos/acme__lone')).body;
 t('a repo with no batch but an ask: its Needs you rows and its header count agree', [lone.error, lone.rows.filter((r) => r.group === 'needs').map((r) => r.kind), lone.figures?.needs_you], [null, ['ask'], 1]);
 
+// ---- a merged row led by a standing batch with no queue, beside a named batch with one: its rows are the named batch's
+const named = Q.loadRepos(Date.now()).find((r) => r.slug === 'acme__desk-skills');
+const standing = { ...named, batch: null, q: null, rows: [], prs: [], done: 0, workers: null };
+const merged = Q.queuePageJson(Q.repoRow([standing, { ...named, batch: 'b2' }]));
+t('a queueless lead beside a named batch: the Queue lists the named batch, as its header counts', [merged.rows.filter((r) => r.group === 'ready').length, merged.figures?.ready], [12, 12]);
+
 server.close();
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }
 console.log('\nall passed');
