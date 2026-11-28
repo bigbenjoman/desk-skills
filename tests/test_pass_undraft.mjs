@@ -75,6 +75,7 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   const at = (sha) => review(marker(ALL_ZERO).replace(`sha=${HEAD}`, `sha=${sha}`));
   const { actions } = drive(decideUndraft, undraftSnap([{ t: cloudT(), s: status() }]), { 'pr-view': view([at(HEAD)]) });
   t('issue-1556 AC1 a cloud PR with its verdict at the head is undrafted, with no review try', j(acts(actions)), '["ready","comment"]');
+  t('issue-1557 AC1 the cloud verdict read carries its reviews and base, for its shadow review', j(actions.filter((a) => a.type === 'verdict-read').map((a) => [a.reviews.length, a.base, a.handle])), j([[1, 'main', 'ben']]));
   t('issue-1556 AC3 and its verdict is recorded as the cloud\'s', j(actions.filter((a) => a.type === 'verdict-read').map((a) => [a.key, a.pr, a.head === HEAD, a.location])), j([['A', 701, true, 'cloud']]));
   t('issue-1556 the undraft line says the cloud session\'s verdict let it on', lines(actions).some((l) => l.includes('on the verdict its cloud session posted')), true);
   const old = drive(decideUndraft, undraftSnap([{ t: cloudT(OLD), s: status() }]), { 'pr-view': view([at(OLD)]) }).actions;
