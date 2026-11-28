@@ -501,6 +501,14 @@ t('AC5 a job not yet listening leaves the popover on its card, with a retry queu
 await timers.at(-1).fn();
 await settle();
 t('AC5 once the retry signs in, the popover reads the server again', [gShell.view, pop.loads.at(-1)], ['app', `${ORIGIN}/?view=tray`]);
+// A server that answers but refuses the sign-in: the popover still reads again, and its page says so.
+pop.events['did-fail-load']({}, -102, 'ERR_CONNECTION_REFUSED', `${ORIGIN}/?view=tray`, true);
+shellToken = WRONG;
+await g.ipc['desk:tray-start'](from(pop, 'file:///x/status.html'));
+t('AC5 a refused sign-in after Start it still reloads the popover, off the server-down card', [gShell.view, pop.loads.at(-1)], ['signed-out', `${ORIGIN}/?view=tray`]);
+shellToken = TOKEN;
+await g.ipc['desk:tray-start'](from(pop, 'file:///x/status.html'));
+t('signed in again once the token is right', gShell.view, 'app');
 
 // AC10, AC11: the badge follows the count the page sends while Show dock badge is on.
 g.badges.length = 0;

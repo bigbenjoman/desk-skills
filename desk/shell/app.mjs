@@ -268,6 +268,12 @@ export function createShell(electron, {
     show('signed-out', from ? { checkout: from } : {});
     clearTimer(timer);
     timer = setTimer(watchServer, retryMs);
+    popReads();
+  }
+  // A popover waiting on the server reads again once the server answers, signed in or not: refused, its
+  // page says Desk isn't signed in, rather than the server-down card staying up with Start it spent.
+  function popReads() {
+    if (popWaiting && pop?.isVisible()) { popWaiting = false; quiet(pop.loadURL(`${origin}${TRAY_PAGE}`)); }
   }
   async function watchServer() {
     timer = null;
@@ -300,7 +306,7 @@ export function createShell(electron, {
       if (!win) return;
       load = r.loadToken; signedBoot = r.boot ?? ''; attempt = 0; fresh = true; view = 'app';
       quiet(win.loadURL(`${origin}/`));
-      if (popWaiting && pop?.isVisible()) { popWaiting = false; quiet(pop.loadURL(`${origin}${TRAY_PAGE}`)); }
+      popReads();
     })().catch(() => { if (win) unreachable(); }).finally(() => { busy = null; });
     return busy;
   }
