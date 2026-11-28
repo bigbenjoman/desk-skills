@@ -97,6 +97,12 @@ export function repoTickets({ own, ownState, siblings = [], repoState }) {
 }
 
 const clamp = (n, rows) => Math.min(rows.ceiling, Math.max(rows.floor, n));
+// The cap this pass starts from: the stored record's, else the §3b number `base`, within the floor and
+// ceiling. The one rule cloudSignals' cap and nextCap both use.
+export const currentCap = (prev, base, rows) => clamp(Number.isInteger(prev?.n) ? prev.n : base, rows);
+// The lowest the cap can be once this pass has moved it (by one at most, never under the floor): what a
+// guess made before the signals are read counts against, so it never counts on room the pass then takes away.
+export const lowestNext = (prev, base, rows) => Math.max(rows.floor, currentCap(prev, base, rows) - 1);
 const ms = (iso) => Date.parse(iso ?? '');
 const within = (iso, now, windowMs) => { const t = ms(iso); return Number.isFinite(t) && t <= now && now - t <= windowMs; };
 const sig = (ok, why) => ({ ok, why });
@@ -159,7 +165,7 @@ export function cloudSignals({ cap, running, waiting, usage = null, pace = null,
 export function nextCap(prev, base, signals, rows, now) {
   const t = ms(now);
   const windowMs = rows.windowMin * 60_000;
-  const n = clamp(Number.isInteger(prev?.n) ? prev.n : base, rows);
+  const n = currentCap(prev, base, rows);
   const keep = { good_since: prev?.good_since ?? null, changed_at: prev?.changed_at ?? null, last: prev?.last ?? null };
   const cooled = !Number.isFinite(ms(keep.changed_at)) || t - ms(keep.changed_at) >= windowMs;
   const bad = LOWERS.filter((k) => signals[k]?.ok === false);

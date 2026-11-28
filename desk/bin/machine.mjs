@@ -121,7 +121,6 @@ export const jobTokensOn = (v) => String(v ?? '').trim() === 'on';
 export const LOCK_PRIORITY_KEY = 'lock-priority-repair';
 const LOCK_PRIORITY_MODES = Object.freeze(['off', 'log', 'on']);
 export const lockPriorityMode = (v) => { const s = String(v ?? '').trim(); return LOCK_PRIORITY_MODES.includes(s) ? s : 'off'; };
-// The bench's quota settings: Sizing rows no proposal makes, set by `desk-env machine set` from the
 // Cloud cap: adjust from data (cloud-cap.mjs reads them). Here, as this file imports nothing: some
 // suites run it on its own.
 export const CLOUD_ADJUST_KEY = 'cloud-cap-adjust';
@@ -137,6 +136,7 @@ export function cloudAdjustProblem(raw) {
   if (Number(m[1]) > Number(m[2])) return `\`${CLOUD_ADJUST_KEY}\` is "${v}": want the floor (${m[1]}) at most the ceiling (${m[2]})`;
   return null;
 }
+// The bench's quota settings: Sizing rows no proposal makes, set by `desk-env machine set` from the
 // user's answers and read by bench-quota.mjs.
 export const BENCH_CAP_KEY = 'bench-cap-points';
 export const BENCH_RESERVE_KEY = 'bench-reserve-percent';

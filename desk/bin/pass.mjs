@@ -38,7 +38,7 @@ import { batchCost, batchTickets, costTable, preflightLine, wallTime } from './w
 import { processRows, workerProcs, endProcs } from './worker-stop.mjs';
 import { cloudPrompt, deskReviewEnabled, cloudNeeds, cloudSetupRows, shotsRef, startCloud, findCloudPr, cloudWall, cloudName, cloudStall, cloudEta, sendCloud, cloudFixMsg, cloudFixPrompt, CLOUD_FIX_WAIT_MS, handOver, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, CLOUD_COST_UNKNOWN, readArchived, readPending, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ranInCloud } from './cloud-worker.mjs';
 import { finishedCloud, readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, CLOUD_END_WATCH_MS } from './cloud-worker.mjs';
-import { cloudCapRows, cloudSignals, nextCap, changeLine as cloudCapChangeLine, readCap as readCloudCap, writeCap as writeCloudCap, dropCap as dropCloudCap, changesPath as cloudCapChanges, repoTickets as cloudCapTickets } from './cloud-cap.mjs';
+import { cloudCapRows, cloudSignals, nextCap, changeLine as cloudCapChangeLine, readCap as readCloudCap, writeCap as writeCloudCap, dropCap as dropCloudCap, changesPath as cloudCapChanges, repoTickets as cloudCapTickets, currentCap as currentCloudCap, lowestNext } from './cloud-cap.mjs';
 import { ensureBaseWorktree, syncBase, openingCommit, mergedTreeCheck, dropUnpushed, keepUnpushed, startFromKept } from './base-sync.mjs';
 import * as BL from './baseline.mjs';
 import * as UQ from './upload-queue.mjs';
@@ -3509,7 +3509,15 @@ const spawnableLocal = spawnable.filter((t) => cloudFixOf(t) !== 'send' && !arch
 // the cloud cannot take every cloud-able ticket, so the rest want local room counted, and the lock that
 // borrowing and a sibling batch's shared cap count it under (cloudOverflow).
 const CLOUD = E.cloudSessions();
-const cloudOverflowGuess = LOCAL_SPARE || PERSON.on ? 0 : Math.max(0, spawnableCloud.length - Math.max(0, CLOUD.n - runningCloud.length));
+// Cloud cap: adjust from data (cloud-cap.mjs): the machine profile's rows and the repo's stored cap,
+// read here so the guess below counts against the adjusted cap. The signals that move it need the
+// sibling batches' queues, read under the lock, so the guess takes the lowest this pass can leave it
+// (lowestNext): a guess too high only takes the lock when it was not needed.
+const CLOUD_CAP_ROWS = E.machineProfile() == null ? null : cloudCapRows((k) => E.machineValue(k));
+const CLOUD_CAP_PREV = readCloudCap(E.repoStateOf(STATE));
+const CLOUD_CAP_ON = !!CLOUD_CAP_ROWS?.on && !CLOUD.bad;
+const cloudCapGuess = CLOUD_CAP_ON ? lowestNext(CLOUD_CAP_PREV, CLOUD.n, CLOUD_CAP_ROWS) : CLOUD.n;
+const cloudOverflowGuess = LOCAL_SPARE || PERSON.on ? 0 : Math.max(0, spawnableCloud.length - Math.max(0, cloudCapGuess - runningCloud.length));
 const lockWanted = ((spawnableLocal.length || cloudOverflowGuess) && !spawnHeld) ||(gateFixDue && !baseWorkerHeld) || epicReviewDue || promotionChecksDue || auditDue;
 // A cloud start counts its sibling batches' cloud sessions against §3b "Cloud sessions at once", so it
 // takes the lock too, whatever the local slots, memory or the batch's number say: else two batches'
@@ -3563,15 +3571,15 @@ const cloudHeld = !!(ELIG_CLOUD_HELD || MAINT.hold || CLOUD.bad || cloudUnlocked
 // record and the cap is the row's number. Each change goes in the report and in cloud-cap.jsonl.
 const CLOUD_CAP = (() => {
   const repoState = E.repoStateOf(STATE);
-  const prev = readCloudCap(repoState);
-  const rows = E.machineProfile() == null ? null : cloudCapRows((k) => E.machineValue(k));
+  const prev = CLOUD_CAP_PREV;
+  const rows = CLOUD_CAP_ROWS;
   for (const p of rows?.problems ?? []) report.waits.push(`cloud cap: ${p} (machine profile)`);
-  if (!rows?.on || CLOUD.bad) {
+  if (!CLOUD_CAP_ON) {
     if (prev != null && !DRY) { try { dropCloudCap(repoState); } catch { /* removed next pass */ } }
     return null;
   }
-  const base = Math.min(rows.ceiling, Math.max(rows.floor, CLOUD.n));
-  const cap = Math.min(rows.ceiling, Math.max(rows.floor, Number.isInteger(prev?.n) ? prev.n : base));
+  const base = CLOUD.n;
+  const cap = currentCloudCap(prev, base, rows);
   const stateOf = cloudCapTickets({ own: fresh, ownState: STATE, siblings: siblingQueues, repoState });
   const u = READING.seven_day ?? null;
   const signals = cloudSignals({
@@ -5451,7 +5459,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     // stop: the base fix's preflight above was refused at the usage limit, or its worker is paused at it,
     // or a start in this loop met the limit.
     snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || usageStop, attempts, slots: memStop ? 0 : localSlots,
-      cloudAttempts, cloudSlots, cloudRunning: cloudRunning + cloudAttempts, cloudLimit: cloudCapN, cloudHeld,
+      cloudAttempts, cloudSlots, cloudRunning: cloudRunning + cloudAttempts, cloudLimit: cloudCapN, cloudAdjusted: !!CLOUD_CAP, cloudHeld,
       localSpare: LOCAL_SPARE, personUse: PERSON.on, reserve: localOnlyAhead(step.ahead),
       rerun: rerunAllowed.has(t.key), resume: toResume(t), handoff: toHandoff(t), cloudFix: cloudFixOf(t), archiveWait: archiveWaitOf(t),
       dbDown: !!dbDown, dbUp: !HEALTH.reused && HEALTH.results?.database?.ok === true, fetchLimit: SETUP_FETCH_S }),

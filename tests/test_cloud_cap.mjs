@@ -4,7 +4,7 @@
 // cloud-cap.mjs on fixed ticket records and a fixed clock; the machine profile's row checks.
 import { writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { cloudCapRows, cloudSignals, nextCap, changeLine, capLine, adjustProblem, repoTickets, readCap, writeCap, dropCap, capPath } from '../desk/bin/cloud-cap.mjs';
+import { cloudCapRows, cloudSignals, nextCap, changeLine, capLine, adjustProblem, currentCap, lowestNext, repoTickets, readCap, writeCap, dropCap, capPath } from '../desk/bin/cloud-cap.mjs';
 import { benchSettingError, benchWhy } from '../desk/bin/machine.mjs';
 import { latestPrFindings } from '../desk/bin/findings.mjs';
 import { scratch } from './scratch.mjs';
@@ -99,6 +99,12 @@ const bad = cloudSignals({ ...allGood, hold: true });
   t('issue-1711 AC4 at the ceiling it never rises', [atTop.n, atTop.change, /^held at the ceiling of 5/.test(atTop.why)], [5, null, true]);
   const over = nextCap(null, 9, good, rows, iso(NOW));
   t('issue-1711 AC4 a §3b number over the ceiling starts at the ceiling', over.n, 5);
+}
+
+// The cap a pass starts from, one rule for the signals and nextCap; and the lowest it can leave it.
+{
+  t('issue-1711 the starting cap is the record\'s, else §3b, within the floor and ceiling', [currentCap({ n: 3 }, 4, rows), currentCap(null, 4, rows), currentCap(null, 9, rows), currentCap({ n: 1 }, 4, rows)], [3, 4, 5, 2]);
+  t('issue-1711 the lock guess counts the lowest cap this pass can leave, never under the floor', [lowestNext({ n: 4 }, 4, rows), lowestNext({ n: 2 }, 4, rows), lowestNext(null, 9, rows)], [3, 2, 4]);
 }
 
 // AC3 lowering: by one when any signal turns bad, at most once a window; never under the floor.
