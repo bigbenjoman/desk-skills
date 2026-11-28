@@ -1030,8 +1030,10 @@ export function recount({ repos, checkout, dryRun = true, root = autopilotRoot()
   if (got !== true) throw new Error(`an evaluation is running (pid ${got ?? '?'}): run the recount again once it finishes`);
   try { return recountUnder({ repos, checkout, dryRun, root, fingerprints, registry, now, history }); } finally { unlock(lock); }
 }
-// Whether a lever turned off in `state` is asked about: its counts changed.
-const recountAsks = (state, c) => TURNED_OFF.includes(state) && (c.before.on !== c.after.on || c.before.off !== c.after.off);
+// Whether a lever turned off in `state` is asked about: its counts changed, or those of the pool across
+// repos it is weighed on (`c.pool`), which another repo's recounted tickets can change alone.
+const moved = (b, a) => b.on !== a.on || b.off !== a.off;
+const recountAsks = (state, c) => TURNED_OFF.includes(state) && (moved(c.before, c.after) || (!!c.pool && moved(c.pool.before, c.pool.after)));
 function recountUnder({ repos, checkout, dryRun, root, fingerprints, registry, now, history }) {
   const { levers: map, notes } = history({ checkout, registry });
   const at = new Date(now).toISOString();
@@ -1063,11 +1065,14 @@ function recountUnder({ repos, checkout, dryRun, root, fingerprints, registry, n
       const last = prior.filter((x) => x.lever === lever && x.evidence_file && !x.evidence_from && readsNext(x)).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).at(-1);
       if (!last) continue;
       if (!fingerprints[lever]) { lines.push(`${r.name} ${lever}: not counted again, as its code installed now has no fingerprint`); continue; }
-      const rows = readJsonl(join(r.state, last.evidence_file)).rows.filter((x) => (x.slug ?? r.slug) === r.slug && weighable(registry[lever])(x));
+      // A trial's or a reverted lever's evidence holds the pooled rows of every repo it is weighed with.
+      const all = readJsonl(join(r.state, last.evidence_file)).rows.filter((x) => weighable(registry[lever])(x));
+      const rows = all.filter((x) => (x.slug ?? r.slug) === r.slug);
       const splitIn = last.from ?? last.state;
-      const before = arms(rows.filter((x) => !x.excluded), lever, splitIn);
-      const after = arms(rows.filter((x) => !excludedWhy(x, lever, fingerprints[lever] ?? null, map)), lever, splitIn);
-      counts[lever] = { before, after, state: states[lever]?.state ?? null };
+      const split = (rs) => [arms(rs.filter((x) => !x.excluded), lever, splitIn), arms(rs.filter((x) => !excludedWhy(x, lever, fingerprints[lever] ?? null, map)), lever, splitIn)];
+      const [before, after] = split(rows);
+      const pool = all.length > rows.length ? (([b, a]) => ({ before: b, after: a }))(split(all)) : null;
+      counts[lever] = { before, after, ...(pool ? { pool } : {}), state: states[lever]?.state ?? null };
       const ask = recountAsks(counts[lever].state, counts[lever]);
       lines.push(`${r.name} ${lever}: on ${before.on} → ${after.on}, off ${before.off} → ${after.off}${ask ? ` (${counts[lever].state}: not judged again, Ben decides)` : ''}`);
     }
@@ -1102,7 +1107,9 @@ function recountUnder({ repos, checkout, dryRun, root, fingerprints, registry, n
 // The needs-you item for `lever` in repo `name`, turned off on `c.before` and recounted to `c.after`.
 export function recountText(lever, name, c, registry = REGISTRY) {
   const keep = isValued(registry[lever]) ? registry[lever].baseline : 'off';
-  return `${lever} was turned off in ${name} (${c.state}) on ${c.before.on} on and ${c.before.off} off tickets; counted again on the code each ran on, it has ${c.after.on} on and ${c.after.off} off. Keep it off (levers decide ${name} ${lever} ${keep}) or test it again (levers decide ${name} ${lever} trial)`;
+  const pool = c.pool && moved(c.pool.before, c.pool.after)
+    ? ` (with the repos it is weighed with, ${c.pool.before.on} on and ${c.pool.before.off} off, now ${c.pool.after.on} and ${c.pool.after.off})` : '';
+  return `${lever} was turned off in ${name} (${c.state}) on ${c.before.on} on and ${c.before.off} off tickets; counted again on the code each ran on, it has ${c.after.on} on and ${c.after.off} off${pool}. Keep it off (levers decide ${name} ${lever} ${keep}) or test it again (levers decide ${name} ${lever} trial)`;
 }
 
 const isMain = (() => {

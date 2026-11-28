@@ -1053,6 +1053,23 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-1065 AC6 a lever reverted in holdback is recounted on the trial tickets its next evaluation reads, and Ben is asked',
     recount({ ...args(rh, rhRoot), dryRun: true }).lines.filter((l) => l.startsWith('recounthb wrappers')), ['recounthb wrappers: on 5 → 35, off 5 → 35 (reverted: not judged again, Ben decides)']);
 
+  // A reverted lever weighed on a pool across repos: the map brings back only another repo's tickets in
+  // its evidence, so its own counts hold while the pool it is judged on grows. Ben is still asked.
+  const RP = 'acme__recountpool';
+  const rpRoot = join(T, 'recount-pool-root');
+  append(RP, { kind: 'transition', lever: 'wrappers', from: 'trial', to: 'reverted', actor: 'levers-auto', reason_code: 'guardrail_ci_reds', reason: 'reverted', eval_id: 'evl_p', evidence_file: 'levers-evidence/evl_p.jsonl', at: at(-5) });
+  const rp = repo(RP, arms(RP, initial(RP), 5, (i) => withFp('part')(better.on(i)), () => withFp('part')(better.off())));
+  evalAt(rp, rpRoot, NOW);
+  const rpEvidence = join(rp.state, wrappersRow(RP).evidence_file);
+  const theirs = readFileSync(rpEvidence, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).map((x) => ({ ...withFp('whole')(x), slug: 'acme__elsewhere', excluded: 'fp_reset' }));
+  appendFileSync(rpEvidence, theirs.map((x) => `${JSON.stringify(x)}\n`).join(''));
+  const rpDry = recount({ ...args(rp, rpRoot), dryRun: true });
+  t('DS-1065 AC6 a reverted lever whose pool another repo\'s recounted tickets change is not judged again, though its own counts hold',
+    rpDry.lines.filter((l) => l.startsWith('recountpool wrappers')), ['recountpool wrappers: on 5 → 5, off 5 → 5 (reverted: not judged again, Ben decides)']);
+  recount({ ...args(rp, rpRoot), dryRun: false });
+  const poolItem = eventsOf(RP, 'needs_you');
+  t('DS-1065 AC6 and its needs-you item names the pool\'s old and new counts', [poolItem.length, /with the repos it is weighed with, 5 on and 5 off, now 10 and 10/.test(poolItem[0]?.reason ?? '')], [1, true]);
+
   // finder-model's evidence from when it had two arms: its `off` rows are config's, never counted on.
   const RL = 'acme__recountlegacy';
   const rlRoot = join(T, 'recount-legacy-root');
