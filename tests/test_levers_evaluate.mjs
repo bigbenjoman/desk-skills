@@ -984,6 +984,18 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-1065 AC6 a lever reverted in holdback is recounted on the trial tickets its next evaluation reads, and Ben is asked',
     recount({ ...args(rh, rhRoot), dryRun: true }).lines.filter((l) => l.startsWith('recounthb wrappers')), ['recounthb wrappers: on 5 → 35, off 5 → 35 (reverted: not judged again, Ben decides)']);
 
+  // finder-model's evidence from when it had two arms: its `off` rows are config's, never counted on.
+  const RL = 'acme__recountlegacy';
+  const rlRoot = join(T, 'recount-legacy-root');
+  const rl = fixture(RL);
+  evalAt(rl, rlRoot, NOW);
+  const fmRows = readFileSync(join(rl.state, wrappersRow(RL).evidence_file), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((x) => !x.excluded).slice(0, 3)
+    .map((x, i) => ({ ...x, pin: { ...x.pin, arms: { ...x.pin.arms, 'finder-model': i === 0 ? 'on' : 'off' } } }));
+  writeFileSync(join(rl.state, 'levers-evidence', 'evl_fm.jsonl'), fmRows.map((x) => `${JSON.stringify(x)}\n`).join(''));
+  appendFileSync(join(rl.state, 'lever-evals.jsonl'), `${JSON.stringify({ v: 1, eval_id: 'evl_fm', at: new Date(NOW + 1000).toISOString(), repo: RL, lever: 'finder-model', state: 'trial', evidence_file: 'levers-evidence/evl_fm.jsonl' })}\n`);
+  t('DS-1065 a model lever\'s two-arm evidence splits its on and off as the values they meant',
+    recount({ ...args(rl, rlRoot), fingerprints: { ...NOWFP, 'finder-model': 'fpFM' }, dryRun: true }).lines.filter((l) => l.startsWith('recountlegacy finder-model')), ['recountlegacy finder-model: on 1 → 1, off 2 → 2']);
+
   // A frozen lever is not evaluated, so its rows from then on carry its last evidence forward in the
   // frozen state: the recount splits that evidence in the state the row that wrote it read it in.
   const RF = 'acme__recountfrz';

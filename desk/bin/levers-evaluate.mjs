@@ -69,6 +69,7 @@ import { ledgerTarget } from './queue-ledger.mjs';
 import { quantile } from './quantile.mjs';
 import { fpMapFile, readFpMap, mapFp, historyMap, writeFpMap } from './lever-fp-history.mjs';
 import { readInstalled } from './installed.mjs';
+import { legacyModelValue } from './config-schema.mjs';
 
 const DAY_MS = 86_400_000;
 const WEEK_MS = 7 * DAY_MS;
@@ -1006,10 +1007,11 @@ function recountUnder({ repos, checkout, dryRun, root, fingerprints, registry, n
   const lines = notes.map((n) => `note: ${n}`);
   const out = [];
   // On and off counts as the evaluation that wrote the evidence split them, in the state it read them in.
+  // A pin from when a model lever had two arms reads its `on` and `off` as the values they meant.
   const arms = (rows, lever, state) => {
     const off = offArm(registry[lever], state);
     const n = { on: 0, off: 0 };
-    for (const x of rows) n[x.pin?.arms?.[lever] === off ? 'off' : 'on'] += 1;
+    for (const x of rows) n[legacyModelValue(lever, x.pin?.arms?.[lever]) === off ? 'off' : 'on'] += 1;
     return n;
   };
   for (const r of repos) {
