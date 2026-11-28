@@ -196,7 +196,8 @@ export function* decideUndraft(snap) {
     // recorded in the ticket ledger with where it was reviewed; one carried to the head, where it was
     // reviewed at the commit it was carried from.
     const read = verdictReadAt(v.reviews, handle, head, cloudHead(t), c.carried ?? null);
-    if (read && !snap.dry) yield { type: 'verdict-read', key: t.key, pr: n, head, location: read.location };
+    // The reviews and base go with it, for a cloud verdict's shadow review (shadow-review.mjs enroll).
+    if (read && !snap.dry) yield { type: 'verdict-read', key: t.key, pr: n, head, location: read.location, reviews: v.reviews, base: v.baseRefName ?? null, handle };
     // A person who put it back to draft holds it, whatever the call: no undraft, no rerun or check
     // build, and no review or fix worker. The events are read only where the record cannot settle it
     // and the call would act.

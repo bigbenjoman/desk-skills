@@ -253,6 +253,7 @@ const kind = (id) => {
   return r.status === 0 ? r.stdout.trim() : `exit ${r.status}`;
 };
 t('AC3 audit.<key> is kind audit; an audit of an audit, or of no ticket, is refused', [kind('audit.DS-645'), kind('audit.audit.DS-645'), kind('audit.nope')], ['audit', 'exit 2', 'exit 2']);
+t('issue-1557 shadow.<key>, a cloud PR\'s shadow review, is the same review-only kind; a shadow of an audit or of a shadow is refused', [kind('shadow.DS-645'), kind('shadow.audit.DS-645'), kind('audit.shadow.DS-645'), kind('shadow.nope')], ['audit', 'exit 2', 'exit 2', 'exit 2']);
 // spawn-worker.sh exports what lever-pin.mjs env prints as DESK_LEVERS, before anything reads a lever.
 const pinEnv = (id) => {
   const r = spawnSync('node', [join(import.meta.dirname, '..', 'desk', 'bin', 'lever-pin.mjs'), 'env', id], { env: { ...process.env, DESK_CONFIG: CFG, DESK_REPO_OVERRIDE: 'acme/widgets', DESK_QUEUE: join(T, 'no-queue.json') }, encoding: 'utf8' });

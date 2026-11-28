@@ -83,12 +83,13 @@ import { limitName, limitWord } from './usage-limit.mjs';
 import { startRefresh, readCache, chargesByName, forCosts, unreadSources, allUnread, isFull, fullMonth, prevMonth, actionsCharged, awsByName, vercelLabel, readUseFile, useIsThisMonth } from './cost-cache.mjs';
 import { readCosts, billingUrl, SUPPLIERS } from './costs.mjs';
 import { CLOUD_COST_UNKNOWN, CLOUD_COST_WHY, ranInCloud, readEnded, CLOUD_END_WATCH_MS } from './cloud-worker.mjs';
-import { itemKey, leaseTrialAsk, leaseTrialHome, needsCount, followCheckText } from './needs-you.mjs';
+import { itemKey, leaseTrialAsk, leaseTrialHome, needsCount, followCheckText, parkClaim } from './needs-you.mjs';
 import { readAsks } from './asks.mjs';
 import { latest as latestMerge, readLog as readMergeLog, shortSha } from './merge-log.mjs';
 import { agentVersion, lockVersion, oldCode, readInstalled } from './installed.mjs';
 import { START_TRIES_MAX } from './base-fix.mjs';
 import { heldHoldOf } from './pass/report.mjs';
+import { holderText, queueLine } from './suite-wait.mjs';
 import { pageState, refresh as refreshLevers, whereOf } from './levers-refresh.mjs';
 import { PAGE_RESUMES, uploadPause, uploadQueueFile } from './upload-queue.mjs';
 import { newBuild, oneBuild } from './build-memo.mjs';
@@ -171,7 +172,8 @@ function stateOf(q, t, ctx, seen) {
   if (answeredPark(t, ctx) || readPark(t, ctx) || clearsPark(t)) return 'waiting';
   // A park a live session claimed is that session's, in any lane; plan-first work that has not waited
   // unclaimed past its wait yet needs nobody either.
-  if (claimOf(t) || (planFirst(t) && !planFirstDue(t, ctx.planFirstMs ?? NOBODY.planFirstMs))) return 'waiting';
+  // A park a batch session claimed (needs-you.mjs claim) is being handled by it.
+  if (claimOf(t) || ctx.handledBy?.(t) || (planFirst(t) && !planFirstDue(t, ctx.planFirstMs ?? NOBODY.planFirstMs))) return 'waiting';
   if (t.state === 'parked' || (t.open_questions ?? 0) > 0) return 'needs';
   if (slotWait(t)) return 'waiting';
   return t.state === 'queued' ? 'queued' : 'ready';
@@ -283,7 +285,12 @@ function holdContext(r) {
   // With passes running and no driver, a granted PR waits on whoever merges for the batch (the session
   // relaying its merge lines), not on the person. `mergeHolds`: §4 Merge holds names a path, and only the
   // driver records a PR's hold (merge_blocked), so with none running the words say a hold makes it theirs.
-  return { releases, merges: granted && (releases || !r.live), batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, basePush, live: r.live, stage, finished, printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug) };
+  // The session handling parked ticket `t` (needs-you.mjs parkClaim), or null.
+  const handledBy = (t) => {
+    if (t?.state !== 'parked' || !r.stateDir) return null;
+    try { return parkClaim(r, t)?.session ?? null; } catch { return null; }
+  };
+  return { releases, merges: granted && (releases || !r.live), batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, basePush, live: r.live, stage, finished, printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), handledBy };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -3039,6 +3046,23 @@ function holdCopy(h, g) {
   }
 }
 
+// The raw detail a hold note keeps for the d key, one item a line, paths with the home directory as ~:
+// the pass's own words for it split at each clause (each test lock queue's figures, for a stall on
+// it), then, unless `holders` is false, each run holding the test lock, and the command its action
+// runs. `s` is a batch's stall, its pass's `held` words and structured `hold`.   -> [text]
+const clauses = (said) => String(said ?? '').split(/; (?:and )?/).map((x) => x.trim()).filter(Boolean);
+function holdDetail(s, { holders = true } = {}) {
+  const h = structured(s?.hold) ? s.hold : null, n = h?.numbers;
+  const out = h?.cause === 'test-lock' && n?.stall && Array.isArray(n.queues)
+    ? [...n.queues.flatMap((q) => clauses(queueLine({ ...q, holders: [] }))), ...(h.tickets?.length ? [`held into Stage 4: ${h.tickets.join(', ')}`] : []),
+      ...(Number.isFinite(n.room) ? [`this pass had room for ${n.room}`] : [])]
+    : clauses(s?.held);
+  if (holders) out.push(...holderItems(h));
+  if (h?.action?.cmd) out.push(`${h.action.text}: ${h.action.cmd}`);
+  return [...new Set(out.map(tildeOf))];
+}
+const holderItems = (h) => (h?.holders ?? []).map((x) => `${x.repo ? `${String(x.repo).split('/').pop()}: ` : ''}${holderText(x, { cut: null, age: span })}${Number.isFinite(x.expectedS) ? `, usually ${span(x.expectedS * 1000)}` : ''}`).map(tildeOf);
+
 // The test lock is the one hold every repo's passes share: a batch's pass held by it, as its record's
 // structured hold says, or null.
 const throttleOf = (r) => ((h) => (h?.cause === 'test-lock' && h.scope === 'machine' ? h : null))(r.stall?.hold);
@@ -3073,7 +3097,7 @@ function quietNotes(shown) {
     const c = holdCopy(structured(h) ? h : null, g);
     const quiet = `${named}nothing started or merged for ${since(Math.min(...g.map((r) => r.stall.noProgress)))}`;
     const text = `${quiet}${c.what ? `: ${c.what}` : '.'} ${c.grey ? c.then : ''}`.trimEnd();
-    return [g[0], { text: c.grey ? text : `${text} `, grey: c.grey, fix: c.grey ? null : c.then, hide }];
+    return [g[0], { text: c.grey ? text : `${text} `, grey: c.grey, fix: c.grey ? null : c.then, hide, detail: [...new Set(g.flatMap((r) => holdDetail(r.stall)))] }];
   }));
   return { notes, shared: throttled.length ? throttleNote(throttled) : null, marked: new Set(throttled.map((r) => r.slug)) };
 }
@@ -3120,7 +3144,9 @@ function throttleNote(rs) {
     : 'Each pass starts only so many test runs, shared by all repos.';
   const tickets = [...new Set(rs.flatMap((r) => r.stall.hold.tickets ?? []))];
   const over = overrunLines(qs);
-  return { tag: `${THROTTLE_MARK} tests queued`, sgr: GREY, hide: `${holdHide(latest.stall.hold)}${over.length ? ' overrun' : ''}`,
+  // Its detail: each repo's pass's figures, named by repo, then the runs holding the lock at the latest reading.
+  const detail = [...new Set([...rs.flatMap((r) => holdDetail(r.stall, { holders: false }).map((x) => `${r.repo}: ${x}`)), ...holderItems(latest.stall.hold)])];
+  return { tag: `${THROTTLE_MARK} tests queued`, sgr: GREY, hide: `${holdHide(latest.stall.hold)}${over.length ? ' overrun' : ''}`, detail,
     text: [[queue, null]],
     more: [...(tickets.length ? [[[`${andList(tickets)} start${tickets.length === 1 ? 's' : ''} when a slot frees.`, null]]] : []),
       [['Nothing to do: workers start as tests finish.', null]], ...over] };
@@ -3171,7 +3197,7 @@ function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
   const u = allOut ? null : usageHoldOf(r);
   if (u) out.push(note(`${u}. `, 'Press 6 to switch subscription and lift it sooner.'));
   const q = quiet.notes.get(r);
-  if (q) out.push({ ...(q.grey ? greyNote(r.repo, q.text) : note(q.text, q.fix)), ...(q.hide ? { hide: q.hide } : {}) });
+  if (q) out.push({ ...(q.grey ? greyNote(r.repo, q.text) : note(q.text, q.fix)), ...(q.hide ? { hide: q.hide } : {}), detail: q.detail });
   // A base conflict fix that has waited BASE_FIX_WAIT_PASSES passes in a row to start (base-fix.mjs
   // notStarted), with no fix worker running, and why the last pass did not start it, in plain words.
   const bs = r.q?.base_fix?.start;
@@ -3190,6 +3216,8 @@ function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
     else if (/^memory( harm)?:/.test(why)) out.push(greyNote(r.repo, `${what}: the computer is low on memory. Nothing to do: it starts once memory frees up.`));
     else if ((bs.failed ?? 0) > 0) out.push(greyNote(r.repo, `${what}: its worker has failed to start. Nothing to do: the next pass tries again.`));
     else out.push(greyNote(r.repo, `${what}: every worker it may use is busy. Nothing to do: it starts once one is free.`));
+    // Its detail is the pass's own words for why it waited.
+    out.at(-1).detail = clauses(why).map(tildeOf);
   }
   if (s.sessionToo) out.push(note('a session is also running this supervised batch. Close the session, or run: ', `desk-q ${r.repo} supervisor off`));
   if (s.driver && drivers.get(r.slug) === r) {
@@ -3216,35 +3244,54 @@ function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
 // with no tag starts its text where the tag would.
 // Where the tags leave the text under 12 columns, or under its longest word, each tag takes a line of
 // its own, its text under it.
-function noteLines(notes, w, width = null) {
+// With `details` false, a note with a `detail` (its raw items: the pass's own words, holders, commands)
+// ends with DETAILS_HINT at the right edge; with it true, each item is a line of its own under the
+// note, wrapped between words. With it null, as off the terminal, neither shows.
+const DETAILS_HINT = 'd details';
+function noteLines(notes, w, width = null, { details = null } = {}) {
   const lead = 4 + 2 + w + 1;
-  const words = notes.flatMap((n) => [n.text, ...(n.more ?? [])]).flat().flatMap(([s]) => s.split(' '));
-  const under = width != null && width - lead < Math.max(12, ...words.map((x) => x.length));
+  // Shown detail items count too, each word with the 2 columns their wrap keeps back.
+  const words = notes.flatMap((n) => [n.text, ...(n.more ?? [])]).flat().flatMap(([s]) => s.split(' ')).map((x) => x.length);
+  const items = details ? notes.flatMap((n) => n.detail ?? []).flatMap((s) => s.split(' ')).map((x) => x.length + 2) : [];
+  const under = width != null && width - lead < Math.max(12, ...words, ...items);
   const ind = under ? 6 : lead;
-  const wrap = (segs) => (width == null ? [segs] : wrapSegs(segs, Math.max(12, width - ind)));
+  const wrap = (segs, by = 0) => (width == null ? [segs] : wrapSegs(segs, Math.max(12, width - ind - by)));
   return notes.flatMap((n, i) => {
     const head = [[i ? '    ' : 'note', GREY], ['  ', null]];
     const tag = n.tag == null ? head : [...head, [under ? n.tag : pad(n.tag, w + 1), n.sgr]];
     const own = under && n.tag != null;
-    return [
+    const out = [
       ...(own ? [segLine(tag)] : []),
-      ...[n.text, ...(n.more ?? [])].flatMap(wrap).map((text, j) => segLine(j || own ? [[' '.repeat(ind), null], ...text] : [...tag, ...text])),
+      ...[n.text, ...(n.more ?? [])].flatMap((segs) => wrap(segs)).map((text, j) => segLine(j || own ? [[' '.repeat(ind), null], ...text] : [...tag, ...text])),
       ...(n.cmd ? [{ ...segLine([[' '.repeat(ind), null], [n.cmd, BOLD]]), whole: true }] : []),
     ];
+    if (details == null || !n.detail?.length) return out;
+    // The hint goes at the end of the note's last line where it fits beside it, never on a command
+    // to copy, else on a line of its own.
+    const last = out.at(-1), room = width == null ? 2 : width - last.line.length - DETAILS_HINT.length;
+    if (!last.whole && room >= 2) out[out.length - 1] = segLine([...last.segs, [' '.repeat(room), null], [DETAILS_HINT, DIM]]);
+    else out.push(segLine([[' '.repeat(Math.max(ind, (width ?? 0) - DETAILS_HINT.length)), null], [DETAILS_HINT, DIM]]));
+    if (details) out.push(...n.detail.flatMap((item) => wrap([[item, GREY]], 2).map((segs, j) => segLine([[' '.repeat(ind + (j ? 2 : 0)), null], ...segs]))));
+    return out;
   });
 }
 
-// Coloured runs broken between words into lines of at most `w` columns, each word keeping its run's colour.
-function wrapSegs(segs, w) {
+// Coloured runs broken between words into lines of at most `w` columns, each word keeping its run's
+// colour. A word longer than a whole line is broken where the line ends, so no character is cut off.
+export function wrapSegs(segs, w) {
   const out = [[]];
   let len = 0;
+  const put = (s, k) => {
+    const line = out.at(-1);
+    if (line.length && line.at(-1)[1] === k) line.at(-1)[0] += s; else line.push([s, k]);
+    len += s.length;
+  };
   for (const [s, k] of segs) {
-    for (const word of s.split(/(?<= )/)) {
+    for (let word of s.split(/(?<= )/)) {
       if (len && len + word.trimEnd().length > w) { out.push([]); len = 0; }
       if (!len && !word.trim()) continue;
-      const line = out.at(-1);
-      if (line.length && line.at(-1)[1] === k) line.at(-1)[0] += word; else line.push([word, k]);
-      len += word.length;
+      while (word.trimEnd().length > w - len) { const n = w - len; put(word.slice(0, n), k); word = word.slice(n); out.push([]); len = 0; }
+      if (word) put(word, k);
     }
   }
   return out;
@@ -3277,11 +3324,11 @@ export function readHidden(now = Date.now(), file = hiddenWarningsFile()) {
 export const writeHidden = (hidden, file = hiddenWarningsFile()) =>
   writeJsonAtomic(file, { hidden: Object.fromEntries([...hidden].map(([k, at]) => [k, new Date(at).toISOString()])) });
 // Home's notes less those `hidden` holds, one grey line counting them where the first was.
-function withoutHidden(notes, hidden) {
+export function withoutHidden(notes, hidden) {
   const off = hidden ? notes.filter((n) => isWarning(n) && hidden.has(noteKey(n))) : [];
   if (!off.length) return notes;
   const out = notes.filter((n) => !off.includes(n));
-  out.splice(notes.indexOf(off[0]), 0, { tag: null, sgr: GREY, text: [[`${off.length} warning${off.length === 1 ? '' : 's'} hidden · H shows them`, GREY]] });
+  out.splice(notes.indexOf(off[0]), 0, { tag: null, sgr: GREY, text: [[`${off.length} warning${off.length === 1 ? '' : 's'} hidden until tomorrow · H to show`, GREY]] });
   return out;
 }
 
@@ -3368,7 +3415,7 @@ function fitRuns(segs, width) {
   return cutRuns(fields, width);
 }
 
-function overviewParts(repos, { all = false, now = Date.now(), avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), interactive = false, checkin = false, width = null, badge = '', pinUsage = false, costs, cache, hidden = null } = {}) {
+function overviewParts(repos, { all = false, now = Date.now(), avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), interactive = false, checkin = false, width = null, badge = '', pinUsage = false, costs, cache, hidden = null, details = null } = {}) {
   // One row per repo, adding up its batches on screen.
   const shown = shownRepos(repos, all), list = byRepo(shown);
   const cost = homeCost({ costs, cache });
@@ -3461,8 +3508,8 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   // `warnings` keys every ▲ note, hidden or not, for h to hide.
   const warnings = notes.filter(isWarning).map(noteKey);
   const kept = withoutHidden(notes, hidden);
-  if (kept.length) foot.push('', ...noteLines(kept, w, width));
-  return { head, rows, foot, warnings };
+  if (kept.length) foot.push('', ...noteLines(kept, w, width, { details }));
+  return { head, rows, foot, warnings, detailed: kept.some((n) => n.detail?.length) };
 }
 
 // Leases reach the Queue view only as notes: a ▲ note for each lease whose holder stopped checking in
@@ -3832,6 +3879,8 @@ function needSegs(r, x, now = Date.now()) {
   if (k === 'waiting' && slotWait(t)) return [[slotWaitText(t), null]];
   if (k === 'ready') return [[readyWhy(r, t), null]];
   if (claimOf(t)) return [[`being worked in session ${claimOf(t).session}`, null]];
+  const by = k === 'waiting' && r.ctx?.handledBy?.(t);
+  if (by) return [[`being handled by ${by}`, null]];
   if (k === 'waiting' && planFirst(t)) return [[`plan-first work, waiting for a session to claim it (/desk-ticket ${t.key})`, null]];
   const sh = k === 'needs' && stalledHandoff(t, r.ctx);
   if (sh) return [[sh.requeue ? `${sh.text}: requeue it` : sh.text, null]];
@@ -4229,6 +4278,8 @@ function moveOf(r, row, k, t, h, now) {
     if (needsSession(t)) return { text: `Being worked in session ${claimOf(t).session}, which claimed it. It is lane ${t.lane}, so no worker takes it. Once that session has been idle past config §3b "Release idle claims after (hours)", a pass drops the claim and it needs you again${q ? `: ${q}` : '.'}` };
     return { text: `Being worked in session ${claimOf(t).session}, which claimed it. Once that session has been idle past config §3b "Release idle claims after (hours)", with nothing uncommitted in its worktree, a pass sends it back to the workers.` };
   }
+  const by = k === 'waiting' && r.ctx?.handledBy?.(t);
+  if (by) return { text: `Being handled by session ${by}, which claimed its question to answer it${q ? ` (${q})` : ''}. Once that session has been idle past config §3b "Release idle claims after (hours)", it needs you again.` };
   if (k === 'waiting' && planFirst(t)) {
     const h = (r.ctx?.planFirstMs ?? NOBODY.planFirstMs) / 3600e3;
     return { text: `Waits for a session: it is plan-first work, which only an interactive session takes on. Unclaimed for more than ${h}h since it parked (config §3b "${PLAN_FIRST_ROW}"), it reaches needs-you.`,
@@ -5116,10 +5167,11 @@ export function interactive({
   // `layout`: where the last draw put the breadcrumb, the tabs and the rows, for a click to find them.
   // `ask`: a change waiting on y or n, shown in place of the keys; nothing else acts until it is answered.
   // `unfold`: what a, y and f show in full on a ticket's page; folded again whenever the place changes.
+  // `details`: Home's notes show their raw detail under them (d).
   // `screen`, `crumbs`: what the last build made, which a frame writes without reading anything.
   // `reading`, `held`: an input read is being handled, and the frame it will write when it ends.
   let view = null, tab = 'queue', sel = 0, selId = null, scroll = null, msg = '', cmd = null, ask = null, screen = null, crumbs = [], done = false, timer = null, probeTimer = null, checkin = false, zoom = 'auto', layout = null;
-  let unfold = new Set(), reading = false, held = null;
+  let unfold = new Set(), reading = false, held = null, details = false;
   // Usage's account check: `checked` the last one's logins by checkKey, at `checkedAt`; `checking` while
   // one runs. `saving` while a rule change or removal runs, `saveGen` counting the saves begun, and
   // `recheck` once a check that overlapped a save was dropped; `undo`, what u puts back.
@@ -5212,8 +5264,8 @@ export function interactive({
     }
     if (view.kind === 'overview') {
       // Home's parked note goes in its notes, not on the tab line, where a 100-column terminal cuts it.
-      return { badge: '', ...overviewParts(repos, { all: view.all, now, avail, interactive: true, checkin, width: w, badge: badge(repos), pinUsage: true, hidden: readHidden(now) }), ...claude(shownRepos(repos, view.all)),
-        keys: `↑↓ select · enter open · ${VIEW_KEYS} · a ${view.all ? 'hide repos with no batch' : 'all repos'} · c parked dates · s supervisor · v levers · h hide warnings · H show hidden warnings · ${cmdKeys}` };
+      return { badge: '', ...overviewParts(repos, { all: view.all, now, avail, interactive: true, checkin, width: w, badge: badge(repos), pinUsage: true, hidden: readHidden(now), details }), ...claude(shownRepos(repos, view.all)),
+        keys: `↑↓ select · enter open · ${VIEW_KEYS} · a ${view.all ? 'hide repos with no batch' : 'all repos'} · c parked dates · s supervisor · v levers · h hide warnings for a day · H show all warnings · d details · ${cmdKeys}` };
     }
     if (view.kind === 'repo') {
       const rp = repoPlace(repos, view.slug);
@@ -5820,6 +5872,11 @@ export function interactive({
         try { writeHidden(str === 'H' ? new Map() : new Map([...hidden, ...fresh.map((k) => [k, at])])); msg = ''; }
         catch (e) { msg = `Could not save the hidden warnings: ${describeCrash(e)}`; }
       }
+    }
+    else if (str === 'd' && view.kind === 'overview' && tab === 'queue') {
+      // d shows each note's raw detail under it, and d again hides it.
+      if (!details && !screen?.detailed) msg = 'No note on Home has details to show.';
+      else { details = !details; msg = ''; }
     }
     else if (str === 'z' && hasTabs() && tab === 'timeline') { zoom = ZOOMS[(ZOOMS.indexOf(zoom) + 1) % ZOOMS.length]; msg = ''; }
     else if (str === 'c' && view.kind !== 'log') {

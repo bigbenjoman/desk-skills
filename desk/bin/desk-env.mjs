@@ -217,6 +217,7 @@ import { jobKeyedPremerge } from './workflow-yaml.mjs';
 import { unbounded as unboundedRun } from './run-bounds.mjs';
 import { KNOWN_UNTRACKED, treeStatus } from './untracked.mjs';
 import { quantile } from './quantile.mjs';
+import { ticketIssue } from './closing-keywords.mjs';
 import {
   PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
   permValues, permValue, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
@@ -1143,6 +1144,7 @@ export function leverModel(name, env = process.env) {
   const v = leverValue(name, env);
   return v && v !== MODEL_BASELINE ? v : null;
 }
+// lever-part: model finder start
 // The model desk-review's Claude finder seats run on (`desk-env model finder`): the alias the
 // finder-model lever drew for this ticket, else §3b Worker models' `finder=`, null when unset. The row
 // is parsed either way, so a malformed one is refused on every arm. A drawn value that is no Agent
@@ -1154,6 +1156,7 @@ export function finderModel(env = process.env) {
     ?? (leverValue('finder-model', env) == null && leverOn('finder-model', levers(env)) ? legacyModelValue('finder-model', 'on') : null);
   return drew && ALIAS.test(drew) ? drew : finder;
 }
+// lever-part: model finder end
 
 // Where each lever's state comes from: `pinned` (named in the row, or in this ticket's pin), `auto`
 // (the row reads `auto` and does not name it) or `off`. `from` is `pin` inside a pinned worker, else
@@ -1189,7 +1192,13 @@ export function shownNames(slugs) {
   return slugs.map((s, i) => (short.filter((n) => n === short[i]).length > 1 ? s.replace('__', '/') : short[i]));
 }
 // The calendar day of `ms` in time zone `tz`, as YYYY-MM-DD: the levers' evaluation and view key days by it.
-export const localDay = (ms, tz) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+// One formatter per zone, since making one costs far more than formatting with it.
+const dayFormats = new Map();
+export const localDay = (ms, tz) => {
+  const key = tz ?? '';
+  if (!dayFormats.has(key)) dayFormats.set(key, new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }));
+  return dayFormats.get(key).format(new Date(ms));
+};
 
 // The machine-wide freeze: while ~/.desk-autopilot/levers.freeze exists, every trial in every repo is
 // stopped. `leversFrozen` is { at, reason } from the file, or null with no file; a file it cannot parse
@@ -1202,11 +1211,13 @@ export function leversFrozen(file = freezeFile()) {
   return { at: statSync(file).mtime.toISOString(), reason: null };
 }
 
+// lever-part: effort start
 // §3b Worker effort is read by parseWorkerEffort (config-schema.mjs), only with the effort lever on.
 export const DEFAULT_EFFORT = 'medium';
 export const NO_EFFORT = 'default';
 // The effort a session starting at `start` is launched at: NO_EFFORT (no --effort) with the lever off.
 export const workerEffort = (start) => (leverOn('effort') ? parseWorkerEffort(configValues('worker-effort'))[start] ?? DEFAULT_EFFORT : NO_EFFORT);
+// lever-part: effort end
 
 // §3b Codex review, read by parseCodexReview (config-schema.mjs): every role with the codex lever on,
 // and only its timeout with it off (codex-exec.mjs review).
@@ -1633,13 +1644,15 @@ export function ticketKind(key) {
     try { d = defaultBranch(); } catch { /* no usable base */ }
     if ([b, d].some((x) => x && isBaseRedKey(k, x))) return { ok: true, kind: 'base-red' };
   }
-  // A merged ticket's blind audit (levers-audit.mjs), worked under `audit.<its key>`.
-  if (k.startsWith('audit.')) {
-    const inner = ticketKind(k.slice('audit.'.length));
+  // A merged ticket's blind audit (levers-audit.mjs), worked under `audit.<its key>`, and a cloud PR's
+  // shadow review (shadow-review.mjs) under `shadow.<its key>`: both review and post nothing.
+  const reviewOnly = ['audit.', 'shadow.'].find((p) => k.startsWith(p));
+  if (reviewOnly) {
+    const inner = ticketKind(k.slice(reviewOnly.length));
     if (inner.ok && !['audit', 'base', 'base-red'].includes(inner.kind)) return { ok: true, kind: 'audit' };
   }
   if (/^none\b/.test(tracker)) {
-    if (/^issue-[0-9]+$/.test(k)) return { ok: true, kind: 'issue' };
+    if (ticketIssue(k) != null) return { ok: true, kind: 'issue' };
     if (/^[a-z0-9]+(-[a-z0-9]+)*$/.test(k)) return { ok: true, kind: 'slug' };
   }
   const want = [
@@ -2968,6 +2981,7 @@ if (isMain) {
         if (!PERMISSION_KEYS[args[0]]) throw new Error(`desk-env: unknown permission id "${args[0]}"`);
         console.log(PERMISSION_KEYS[args[0]]);
         break;
+      // lever-part: model finder start
       case 'model': {
         // §3b Worker models' finder or text model; `none` when it is unset (no override). Exits 0
         // either way, so a worker reads the answer without a compound `; echo $?`. The finder model
@@ -2978,11 +2992,14 @@ if (isMain) {
         console.log((args[0] === 'finder' && !row ? finderModel() : workerModels()[args[0]]) || 'none');
         break;
       }
+      // lever-part: model finder end
+      // lever-part: effort start
       case 'effort':
         // What spawn-worker.sh launches a session at; a malformed §3b Worker effort row exits 4.
         if (!args[0]) throw new Error(`usage: desk-env.mjs effort ${EFFORT_STARTS.join('|')}`);
         console.log(workerEffort(args[0]));
         break;
+      // lever-part: effort end
       case 'budget':
         printRead(cmd, args[0]);
         break;

@@ -3,8 +3,9 @@
 // figure the Levers page, the desk-q Levers line and the digest show, with the age of each input and
 // the honesty rules already applied, so no renderer words a result on its own.
 //
-//   node levers-view.mjs build      writes view.json, one slice per page under view/ (levers-slices.mjs)
-//                                   and build.json, and prints where; a build
+//   node levers-view.mjs build      writes view.json, one slice per page under view/ (levers-slices.mjs),
+//                                   build.json and the Changes page's slices (view/changes-<n>.json),
+//                                   and prints where; a build
 //                                   another process is running is waited for first
 //                                   (`levers-view build` on PATH runs the same)
 //   node levers-view.mjs render     writes the Levers page, index.html, from view.json beside it
@@ -15,17 +16,21 @@
 // repo's state folder and each named batch's its supervisor.json, health.json and post-merge.jsonl;
 // plus the machine-wide ~/.desk-autopilot/levers/pooled-evals.jsonl, and each repo's change log
 // (desk-changes.mjs: git on its primary checkout, its config backups). A line that does not parse makes
-// the panels that read its file `error`, naming the file and line, and the rest build.
+// the panels that read its file `error`, naming the file and line, and the rest build. The one file it
+// writes as it builds is its own cache of each merged ticket's spend, levers/change-spend.json
+// (spendMemo), so a build re-reads only the worker logs that changed.
 //
 // The honesty rules: no verdict below the minimum sample in the smaller arm; every effect carries its
 // 90% interval and n; a point estimate is hidden below 10 per arm; a guardrail may read breached early
 // but never ok early; cost is worded against its non-inferiority margin, and a saving is stated only
 // for an adopted lever whose whole interval is under 1.00; unknown is null, never 0.
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HOME, BATCHES_DIR, configuredRepos, deskConfigRoot, isNone, leverRow, localDay, repoConfigValue, repoConfigValues, repoDirs, rowStates, shownNames } from './desk-env.mjs';
 import { changeLog, costRecorded } from './desk-changes.mjs';
+import { changesSlices } from './changes-slices.mjs';
 import { DAY_MS, addDays, addMonths, keyMs, monthOf, weekStart } from './day-keys.mjs';
 import { REGISTRY, DECISION_RULE, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, PAIR_CHOICES, TESTING_STATES, decideChoices, fixTriesLimit, isValued, preconditions, reasonWording, repoValuesOf, unassignableText } from './lever-registry.mjs';
 import { parseBaseline } from './bench-report.mjs';
@@ -37,10 +42,13 @@ import { pairAsked, pairTrial } from './levers-auto.mjs';
 import * as MS from './merge-stages.mjs';
 import * as RM from './review-misses.mjs';
 import * as ST from './stuck-time.mjs';
-import { listBatches } from './batches.mjs';
+import { allBatches, listBatches } from './batches.mjs';
+import { readQueue } from './batch-state.mjs';
+import { everyTicket } from './queue-store.mjs';
+import { workerLogs } from './worker-cost.mjs';
 import { excludedWhy, priorRevertsOf, revertTarget } from './levers-evaluate.mjs';
 import { inputsOf, leverTally, writeSlices } from './levers-slices.mjs';
-import { ticketHours, timeMissing } from './phase0-report.mjs';
+import { ticketHours, ticketSpend, timeMissing } from './phase0-report.mjs';
 import { quantile } from './quantile.mjs';
 
 export const VERSION = 1;
@@ -247,20 +255,24 @@ const dayKey = localDay;
 // Each evidence file is one lever's evaluation: its copy of a ticket carries that lever's own fields, the
 // arm it drew (`on`, `arm`) and why that lever left it out (`excluded`, fp_reset when the lever's code
 // changed). The fleet-wide figures want the ticket itself, so each ticket is one row: the copy from the
-// newest evaluation (files read oldest first, by when each was written and then by name), with those
+// newest evaluation (files ordered by when each was written and then by name), with those
 // per-lever fields dropped and `excluded` only for a reason that holds for every lever (excludedWhy with
 // no lever: a pin mismatch, an incomplete cost). `day` is the day it was admitted, `merged_day` the day it
 // merged, in `tz`.
 const LEVER_FIELDS = ['on', 'arm', 'excluded'];
 function ticketRows(repos, tz) {
   const files = repos.flatMap((r) => r.evidence.map((f) => ({ ...f, repo: r }))).sort((a, b) => (a.at ?? '').localeCompare(b.at ?? '') || (a.file ?? '').localeCompare(b.file ?? ''));
+  // Newest copy first, so each ticket's row is made once, from the copy that wins.
   const byTicket = new Map();
-  for (const f of files) for (const row of f.rows) {
+  for (const f of files.reverse()) for (let i = f.rows.length - 1; i >= 0; i--) {
+    const row = f.rows[i];
     if (!row.key || !row.admitted_at || Number.isNaN(Date.parse(row.admitted_at))) continue;
-    const ticket = Object.fromEntries(Object.entries(row).filter(([k]) => !LEVER_FIELDS.includes(k)));
+    const k = `${row.slug ?? f.repo.slug}|${row.batch ?? ''}|${row.key}`;
+    if (byTicket.has(k)) continue;
+    const ticket = Object.fromEntries(Object.entries(row).filter(([key]) => !LEVER_FIELDS.includes(key)));
     const why = excludedWhy(ticket, null, null);
     const merged = row.merged_at && !Number.isNaN(Date.parse(row.merged_at)) ? dayKey(Date.parse(row.merged_at), tz) : null;
-    byTicket.set(`${row.slug ?? f.repo.slug}|${row.batch ?? ''}|${row.key}`, {
+    byTicket.set(k, {
       ...ticket, slug: row.slug ?? f.repo.slug, repo: f.repo.name, day: dayKey(Date.parse(row.admitted_at), tz), merged_day: merged, ...(why ? { excluded: why } : {}),
     });
   }
@@ -753,10 +765,13 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
     line = { state: 'early', ...common, testing: testing.size, smaller_arm: early ? { n: early.sample.n, min: early.sample.min } : null };
   } else line = { state: 'working', ...common, ...figures };
 
+  const memo = changeLogs ? null : spendMemo(join(leversDir(root), SPEND_FILE));
+  const changeLogView = changeLogPanel(repos, changeLogs ?? ((r) => readChangeLog(r, configRoot, now, tz, memo)), tz);
+  memo?.save();
   return {
     v: VERSION, generated_at: new Date(generatedAt).toISOString(), tz,
     repos: repoView, baseline,
-    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogPanel(repos, changeLogs ?? ((r) => readChangeLog(r, configRoot, now, tz)), tz), overhead, data_quality: dataQuality, trends, merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report') },
+    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report') },
     line,
   };
 }
@@ -792,16 +807,66 @@ const EARLIEST_MIDNIGHT_MS = 14 * 3_600_000;
 export const changeLogDays = (now, today) => (now - (keyMs(addDays(today, -30)) - EARLIEST_MIDNIGHT_MS)) / DAY_MS;
 
 // One repo's change log (desk-changes.mjs) over the 30 days the trend charts show, read from its §2
-// Primary repo root against its own default branch, ticket key pattern and config, `changeLogDays` back.
-// A repo with no root configured has none to read; one whose read fails is an error naming the root.
-// -> { log, error }
-function readChangeLog(r, configRoot, now, tz) {
+// Primary repo root against its own default branch, ticket key pattern and config, `changeLogDays` back,
+// its tickets' spend through `memo` (spendMemo). A repo with no root configured has none to read; one
+// whose read fails is an error naming the root. -> { log, error }
+function readChangeLog(r, configRoot, now, tz, memo) {
   const { root } = repoDirs(r.slug, configRoot);
   if (!root) return { log: null, error: null };
   const value = (id) => { const v = repoConfigValue(r.slug, id, configRoot); return v && !isNone(v) ? v : null; };
   try {
-    return { log: changeLog({ slug: r.slug, now, days: changeLogDays(now, dayKey(now, tz)), root, ref: `origin/${value('default-branch') ?? 'main'}`, pattern: value('ticket-pattern'), configPath: r.config }), error: null };
+    const batches = allBatches(r.slug);
+    return { log: changeLog({ slug: r.slug, now, days: changeLogDays(now, dayKey(now, tz)), root, ref: `origin/${value('default-branch') ?? 'main'}`, pattern: value('ticket-pattern'), configPath: r.config, batches, tickets: mergedSpend(r.slug, batches, now, memo) }), error: null };
   } catch (e) { return { log: null, error: { file: root, line: null, message: e.message } }; }
+}
+
+// Each merged ticket of `batches` admitted before `now`, as the change log figures a change by:
+// { key, merged_at, cost, cost_complete }, its spend phase0-report's (ticketSpend). Reading a ticket's
+// spend parses all its worker logs, so it is kept in `memo` under the ticket's queue entry and the
+// names, sizes and times of its logs, and read again only when one of those changes.
+export function mergedSpend(slug, batches, now, memo) {
+  const out = [];
+  for (const b of batches) {
+    let q;
+    try { q = readQueue(b.queue); } catch { continue; }
+    for (const t of Object.values(everyTicket(q))) {
+      const at = Date.parse(t.added_at);
+      if (!t.merged_at || !(at >= 0 && at < now)) continue;
+      const logs = workerLogs(b.state, t.key, t.added_at).map((f) => { try { const s = statSync(f); return `${f}\t${s.size}\t${s.mtimeMs}`; } catch { return `${f}\t-`; } });
+      const sig = createHash('sha256').update(JSON.stringify(t)).update(logs.sort().join('\n')).digest('hex').slice(0, 16);
+      const k = `${slug}|${b.name ?? ''}|${t.key}`;
+      out.push({ key: t.key, merged_at: t.merged_at, ...(memo.get(k, sig) ?? memo.put(k, sig, ticketSpend(b.state, t))) });
+    }
+  }
+  return out;
+}
+
+// The spend mergedSpend read on earlier builds, kept in `file` as { v, tickets: { <slug|batch|key>:
+// { sig, cost, cost_complete } } }. A build that runs out of time still keeps what it read, saved every
+// few seconds while reading, so the next build carries on from it; `save` at the end keeps only the
+// tickets this build asked for.
+const SPEND_SAVE_MS = 5000;
+const SPEND_FILE = 'change-spend.json';
+export function spendMemo(file) {
+  let was = {};
+  try { was = JSON.parse(readFileSync(file, 'utf8')).tickets ?? {}; } catch { /* none yet */ }
+  const now = {};
+  let saved = Date.now();
+  const write = (tickets) => { try { writeJsonAtomic(file, { v: 1, tickets }); } catch { /* read again next build */ } saved = Date.now(); };
+  return {
+    get(k, sig) {
+      const m = was[k];
+      if (m?.sig !== sig) return null;
+      now[k] = m;
+      return { cost: m.cost, cost_complete: m.cost_complete };
+    },
+    put(k, sig, spend) {
+      now[k] = { sig, ...spend };
+      if (Date.now() - saved > SPEND_SAVE_MS) write({ ...was, ...now });
+      return spend;
+    },
+    save: () => write(now),
+  };
 }
 
 // Every repo's change log entries as one list, oldest first, each numbered from 1 in that order (the
@@ -810,6 +875,7 @@ function readChangeLog(r, configRoot, now, tz) {
 function changeLogPanel(repos, read, tz) {
   const errors = [];
   const entries = [];
+  const clock = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   for (const r of repos) {
     const { log, error } = read(r) ?? {};
     if (error) errors.push(error);
@@ -817,7 +883,7 @@ function changeLogPanel(repos, read, tz) {
       const ms = Date.parse(e.at);
       if (Number.isNaN(ms)) continue;
       const day = dayKey(ms, tz);
-      const [h, m] = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(ms)).split(':').map(Number);
+      const [h, m] = clock.format(new Date(ms)).split(':').map(Number);
       entries.push({ ...e, repo: r.name, window_days: log.window_days ?? null, day, day_frac: round((h * 60 + m) / 1440, 4) });
     }
   }
@@ -855,9 +921,24 @@ export function buildRecord(view, ms) {
 export const buildLock = (out = leversDir()) => join(out, 'build.lock');
 const BUILD_WAIT_MS = 60_000;
 
-// Builds the view and writes view.json, its per-page slices (levers-slices.mjs) and build.json into
-// `out`, under the build lock: a build already running is waited for, up to `waitMs`, then this one
-// runs. -> { view, record, files }
+// The Changes page's slices (changes-slices.mjs) as view/changes-<n>.json under `out`, compact, and any
+// higher-numbered page an earlier build left removed. Both writers of view.json call it, the build below
+// and levers-refresh.mjs. -> the files written, page 1 first
+export function writeChangesSlices(view, out, now) {
+  const dir = join(out, 'view');
+  mkdirSync(dir, { recursive: true });
+  const pages = changesSlices(view, { now });
+  const files = pages.map((p) => { const f = join(dir, `changes-${p.page}.json`); writeTextAtomic(f, `${JSON.stringify(p)}\n`); return f; });
+  for (const f of listDir(dir)) {
+    const n = /^changes-(\d+)\.json$/.exec(f)?.[1];
+    if (n && Number(n) > pages.length) rmSync(join(dir, f), { force: true });
+  }
+  return files;
+}
+
+// Builds the view and writes view.json, its per-page slices (levers-slices.mjs), build.json and the
+// Changes slices into `out`, under the build lock: a build already running is waited for, up to
+// `waitMs`, then this one runs. -> { view, record, files }
 export function build({ out = leversDir(), waitMs = BUILD_WAIT_MS, ...opts } = {}) {
   mkdirSync(out, { recursive: true });
   const held = buildLock(out);
@@ -869,6 +950,7 @@ export function build({ out = leversDir(), waitMs = BUILD_WAIT_MS, ...opts } = {
     writeJsonAtomic(files.view, view);
     files.slices = writeSlices(out, view).files;
     writeJsonAtomic(files.build, record);
+    files.changes = writeChangesSlices(view, out, opts.now ?? Date.now());
     return { view, record, files };
   }, { waitMs, timeout: (pid) => new Error(`another Levers build (pid ${pid ?? '?'}) held ${held} past the ${waitMs / 1000}s wait: nothing was written`) });
 }

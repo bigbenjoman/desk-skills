@@ -306,14 +306,14 @@ export const holdersNow = (dir, locks = 'test') => lockHolderRuns({ procs: proce
 // null where unknown.
 export const holderOf = (r) => ({ pid: r.pid, repo: r.repo ?? null, where: r.cwd ? tilde(r.cwd) : `pid ${r.pid}`, cmd: r.args, heldS: r.seconds ?? null, expectedS: r.expectedS ?? null });
 
-// Each holder (holderOf) as `<where>: <command>, held <age>`, the command cut to 80 characters,
-// `; `-separated.
-export function holdersTextOf(holders) {
-  return holders.map((h) => {
-    const cmd = h.cmd.length > 80 ? `${h.cmd.slice(0, 79)}…` : h.cmd;
-    return `${h.where}: ${cmd}, ${h.heldS == null ? 'held for an unknown time' : `held ${since(h.heldS * 1000)}`}`;
-  }).join('; ');
+// A holder (holderOf) as `<where>: <command>, held <age>`, the command cut to `cut` characters (null
+// keeps it whole) and the age as `age` gives a span of milliseconds.
+export function holderText(h, { cut = 80, age = since } = {}) {
+  const cmd = cut != null && h.cmd.length > cut ? `${h.cmd.slice(0, cut - 1)}…` : h.cmd;
+  return `${h.where}: ${cmd}, ${Number.isFinite(h.heldS) ? `held ${age(h.heldS * 1000)}` : 'held for an unknown time'}`;
 }
+// Each holder (holderOf) as holderText gives it, `; `-separated.
+export const holdersTextOf = (holders) => holders.map((h) => holderText(h)).join('; ');
 // The same, of holder runs (lockHolderRuns).
 export const holdersText = (runs) => holdersTextOf(runs.map(holderOf));
 

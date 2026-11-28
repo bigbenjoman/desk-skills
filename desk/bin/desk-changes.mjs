@@ -12,7 +12,7 @@
 // Three kinds of entry, oldest first:
 //   pr      a first-parent commit on origin's default branch that changed a worker-facing path
 //           (isWorkerFacing): its time, the PR it names (a merge commit or a squash, post-merge.mjs
-//           landedPr), its ticket and title. A commit naming no PR, as a rebase merge, a revert or a
+//           landedPr), its ticket, title and the ticket's summary from desk's triage record. A commit naming no PR, as a rebase merge, a revert or a
 //           direct push lands, is an entry too, with `pr` null and its subject as the title
 //   config  a row whose items differ between two consecutive copies of the repo's config, the backups
 //           beside it (<config>.bak*, the config desk-env reads, DESK_CONFIG included) and the live file in modification order: the row, its old and new
@@ -92,10 +92,28 @@ export function prOf(subject, body) {
   return { pr, branch: null, title: subject.replace(/\s*\(#\d+\)\s*$/, '') };
 }
 
+// The ticket summaries desk's own records hold, from the triage record (<state>/triage/<KEY>.json) of
+// each batch in `batches`: (key) -> summary or null. Nothing is fetched.
+function triageSummaries(batches) {
+  const seen = new Map();
+  return (key) => {
+    if (!key) return null;
+    if (!seen.has(key)) {
+      let summary = null;
+      for (const b of batches) {
+        try { summary = String(JSON.parse(readFileSync(join(b.state, 'triage', `${key}.json`), 'utf8')).summary ?? '').trim() || null; } catch { continue; }
+        if (summary) break;
+      }
+      seen.set(key, summary);
+    }
+    return seen.get(key);
+  };
+}
+
 // The first-parent commits on `ref` since `since` (epoch ms) that changed a worker-facing path, each
-// diffed against its first parent: [{ kind: 'pr', at, pr, ticket, title, sha, paths }], `pr` null for a
-// commit naming no PR.
-function prEntries({ root, ref, since, pattern = null, git = runGit }) {
+// diffed against its first parent: [{ kind: 'pr', at, pr, ticket, title, summary, sha, paths }], `pr`
+// null for a commit naming no PR, `summary` its ticket's from `summaryOf`, or null.
+function prEntries({ root, ref, since, pattern = null, git = runGit, summaryOf = () => null }) {
   const out = git(root, ['log', '--first-parent', '-m', '--name-only', `--since=${new Date(since).toISOString()}`,
     '--format=%x1e%H%x1f%cI%x1f%s%x1f%b%x1d', ref]);
   const entries = [];
@@ -105,10 +123,8 @@ function prEntries({ root, ref, since, pattern = null, git = runGit }) {
     const paths = [...new Set(names.split('\n').map((l) => l.trim()).filter(Boolean))].filter(isWorkerFacing).sort();
     if (!paths.length) continue;
     const p = prOf(subject, body);
-    entries.push({
-      kind: 'pr', at: new Date(at).toISOString(), pr: p?.pr ?? null,
-      ticket: p ? ticketOf(pattern, p.branch, p.title) : ticketOf(pattern, subject), title: p ? p.title : subject, sha, paths,
-    });
+    const ticket = p ? ticketOf(pattern, p.branch, p.title) : ticketOf(pattern, subject);
+    entries.push({ kind: 'pr', at: new Date(at).toISOString(), pr: p?.pr ?? null, ticket, title: p ? p.title : subject, summary: summaryOf(ticket), sha, paths });
   }
   return entries;
 }
@@ -207,14 +223,14 @@ export function changeLog({
   configPath = E.configPathOrNull(), batches = allBatches(slug),
   records = batches.flatMap((b) => spawnRecords(b.state)),
   tickets = perTicket({ slug, batches, since: 0, until: now, ci: false }).rows,
-  audits = jsonlRows(auditFile(slug)).map((r) => r.rec), git = runGit,
+  audits = jsonlRows(auditFile(slug)).map((r) => r.rec), git = runGit, summaryOf = triageSummaries(batches),
 } = {}) {
   const since = now - days * DAY_MS;
   const windowMs = windowDays * DAY_MS;
   const pat = pattern && !E.isNone(pattern) ? pattern : null;
   const merged = mergedTickets(tickets);
   const entries = [
-    ...prEntries({ root, ref, since, pattern: pat, git }), ...configEntries({ path: configPath, since }), ...claudeEntries({ records, since }),
+    ...prEntries({ root, ref, since, pattern: pat, git, summaryOf }), ...configEntries({ path: configPath, since }), ...claudeEntries({ records, since }),
   ].filter((e) => Date.parse(e.at) <= now).sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.kind.localeCompare(b.kind))
     .map((e) => withFigures(e, { tickets: merged, audits, windowMs }));
   return { v: VERSION, slug, since: new Date(since).toISOString(), until: new Date(now).toISOString(), window_days: windowDays, ref, entries };

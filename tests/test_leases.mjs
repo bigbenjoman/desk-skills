@@ -811,6 +811,34 @@ try {
       t('DS-981 AC5 the slot goes to B, past the waiter whose owner exited', !!ask(d, b, { wt: '/w/b' }).lease, true);
       t('DS-981 AC5 whose place is dropped, with why', [wants(d), log(d).filter((e) => e.event === 'drop').map((e) => [e.owner.pid, e.why])], [[], [[a.pid, 'owner exited']]]);
     }
+    // A repair's run goes ahead of the standing ones with lock-priority-repair on, and only logs where it would in log.
+    {
+      const askR = (d, o, { wt, reorder }) => tryAcquire({ kind: 'slot', key: 'light', units: 1, ttl: 600, label: `run ${o.pid}`, pid: o.pid, final: false, waited: 0,
+        queue: { worktree: wt, cmd: 'c1', express: false, ...(reorder ? { priority: 'repair', reorder } : {}) } }, { env: qenv(), dir: d, caps: caps1 });
+      const caseOf = (reorder) => { const d = fresh(); const x = holdOne(d); const s1 = owner(); const s2 = owner(); const r = owner(); return { d, x, s1, s2, r, reorder }; };
+      {
+        const { d, x, s1, s2, r } = caseOf('on');
+        askR(d, s1, { wt: '/w/s1' }); askR(d, s2, { wt: '/w/s2' });
+        const rr = askR(d, r, { wt: '/w/r', reorder: 'on' });
+        t('DS-1090 AC2 a repair arriving after two standing runs is first in the queue', rr.at, { position: 1, waiting: 3, held: 1, capacity: 1 });
+        t('DS-1090 AC2 a standing run is told it is behind the repair', askR(d, s1, { wt: '/w/s1' }).at.position, 2);
+        free(d, x);
+        t('DS-1090 AC2 the slot that frees goes to the repair, not to the older standing runs', [askR(d, s1, { wt: '/w/s1' }).lease, !!askR(d, r, { wt: '/w/r', reorder: 'on' }).lease], [undefined, true]);
+      }
+      {
+        const { d, s1, s2, r } = caseOf('log');
+        askR(d, s1, { wt: '/w/s1' }); askR(d, s2, { wt: '/w/s2' });
+        const rr = askR(d, r, { wt: '/w/r', reorder: 'log' });
+        askR(d, r, { wt: '/w/r', reorder: 'log' });
+        t('DS-1090 AC4 in log the queue order is unchanged: the repair stays last', rr.at.position, 3);
+        t('DS-1090 AC4 and one would-reorder line records where it would go', log(d).filter((e) => e.event === 'would-reorder').map((e) => [e.owner.pid, e.position, e.would_position]), [[r.pid, 3, 1]]);
+      }
+      {
+        const { d, s1, r } = caseOf('off');
+        askR(d, s1, { wt: '/w/s1' });
+        t('DS-1090 with the lever off a repair queues like any run, and logs nothing', [askR(d, r, { wt: '/w/r' }).at.position, log(d).filter((e) => e.event === 'would-reorder').length], [2, 0]);
+      }
+    }
     // AC7: small runs take the express lane oldest first among them; a free pool slot goes to the oldest waiter.
     {
       const d = fresh(); const x = holdOne(d); const big = owner(); const s1 = owner(); const s2 = owner();
