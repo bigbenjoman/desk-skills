@@ -26,7 +26,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HOME, BATCHES_DIR, configuredRepos, deskConfigRoot, isNone, leverRow, localDay, repoConfigValue, repoConfigValues, repoDirs, shownNames } from './desk-env.mjs';
 import { changeLog, costRecorded } from './desk-changes.mjs';
-import { DAY_MS, addDays, addMonths, monthOf, weekStart } from './day-keys.mjs';
+import { DAY_MS, addDays, addMonths, keyMs, monthOf, weekStart } from './day-keys.mjs';
 import { REGISTRY, DECISION_RULE, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, TESTING_STATES, decideChoices, fixTriesLimit, isValued, preconditions, reasonWording, repoValuesOf, unassignableText } from './lever-registry.mjs';
 import { parseBaseline } from './bench-report.mjs';
 import { ageWords, dayLabel, renderPage } from './levers-page.mjs';
@@ -748,7 +748,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   return {
     v: VERSION, generated_at: new Date(generatedAt).toISOString(), tz,
     repos: repoView, baseline,
-    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogPanel(repos, changeLogs ?? ((r) => readChangeLog(r, configRoot, now)), tz), overhead, data_quality: dataQuality, trends, merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report') },
+    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogPanel(repos, changeLogs ?? ((r) => readChangeLog(r, configRoot, now, tz)), tz), overhead, data_quality: dataQuality, trends, merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report') },
     line,
   };
 }
@@ -777,16 +777,22 @@ function armPanel(repos, latest, key) {
   };
 }
 
+// How many days back from `now` the change log reads so the charts' first day, 30 calendar days before
+// `today`, is read whole: from that day's UTC midnight less 14 hours, the earliest any zone's midnight
+// for that date falls, so neither the zone's offset nor a clock change between then and now cuts it.
+const EARLIEST_MIDNIGHT_MS = 14 * 3_600_000;
+export const changeLogDays = (now, today) => (now - (keyMs(addDays(today, -30)) - EARLIEST_MIDNIGHT_MS)) / DAY_MS;
+
 // One repo's change log (desk-changes.mjs) over the 30 days the trend charts show, read from its §2
-// Primary repo root against its own default branch, ticket key pattern and config. It reads 31 days back,
-// so the charts' first day, 30 calendar days before today, is read whole. A repo with no root configured
-// has none to read; one whose read fails is an error naming the root. -> { log, error }
-function readChangeLog(r, configRoot, now) {
+// Primary repo root against its own default branch, ticket key pattern and config, `changeLogDays` back.
+// A repo with no root configured has none to read; one whose read fails is an error naming the root.
+// -> { log, error }
+function readChangeLog(r, configRoot, now, tz) {
   const { root } = repoDirs(r.slug, configRoot);
   if (!root) return { log: null, error: null };
   const value = (id) => { const v = repoConfigValue(r.slug, id, configRoot); return v && !isNone(v) ? v : null; };
   try {
-    return { log: changeLog({ slug: r.slug, now, days: 31, root, ref: `origin/${value('default-branch') ?? 'main'}`, pattern: value('ticket-pattern'), configPath: r.config }), error: null };
+    return { log: changeLog({ slug: r.slug, now, days: changeLogDays(now, dayKey(now, tz)), root, ref: `origin/${value('default-branch') ?? 'main'}`, pattern: value('ticket-pattern'), configPath: r.config }), error: null };
   } catch (e) { return { log: null, error: { file: root, line: null, message: e.message } }; }
 }
 

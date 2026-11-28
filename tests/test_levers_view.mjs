@@ -731,5 +731,14 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-1070 AC3 a baseline with no start times is null with its reason', `${old.value} ${old.why}`, 'null this baseline report has no time per accepted ticket line: it predates start times being reported');
 }
 
+{
+  // The change log reaches back to the first daily point's local midnight, in any zone and across a clock change.
+  const sinceOf = (now, tz) => now - V.changeLogDays(now, new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(now))) * DAY;
+  const late = Date.parse('2026-11-24T23:30:00Z');
+  t('DS-1068 AC2 a change at 00:15 on the first daily point, the day the clocks went back, is read', sinceOf(late, 'Europe/London') <= Date.parse('2026-10-24T23:15:00Z'), true);
+  t('DS-1068 AC2 the first daily point starting at UTC+14 is read whole', sinceOf(Date.parse('2026-11-24T09:30:00Z'), 'Pacific/Kiritimati') <= Date.parse('2026-10-24T10:00:00Z'), true);
+  t('DS-1068 AC2 the read starts no more than a day before the first daily point', sinceOf(late, 'Europe/London') >= Date.parse('2026-10-24T00:00:00Z'), true);
+}
+
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');
 process.exit(fails ? 1 : 0);
