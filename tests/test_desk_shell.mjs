@@ -438,7 +438,7 @@ const focusedBefore = nWin.focused;
 nf.natives[0].events.click();
 t('DS-736 AC2: clicking it brings the window to the front, and waits for the page before opening the item',
   [nWin.minimized, nWin.focused - focusedBefore, nWin.sent.filter(([ch]) => ch === 'desk:deep-link')], [false, 1, []]);
-nWin.webContents.events['did-finish-load']();
+nWin.events['did-finish-load']();
 t('DS-736 AC2: once the page has loaded, it opens on SV-4021\'s Inbox item', nWin.sent.filter(([ch]) => ch === 'desk:deep-link'), [['desk:deep-link', '/inbox/studia__studia-web/SV-4021']]);
 // The half line ends as a record with no title, which shows nothing.
 writeFileSync(OUTBOX, `${readFileSync(OUTBOX, 'utf8')}"x"}\n${line({ route: 'https://evil.example/' })}`);
