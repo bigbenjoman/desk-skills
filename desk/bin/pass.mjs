@@ -38,7 +38,7 @@ import { batchCost, batchTickets, costTable, preflightLine, wallTime } from './w
 import { processRows, workerProcs, endProcs } from './worker-stop.mjs';
 import { cloudPrompt, deskReviewEnabled, cloudNeeds, cloudSetupRows, shotsRef, startCloud, findCloudPr, cloudWall, cloudName, cloudStall, cloudEta, sendCloud, cloudFixMsg, cloudFixPrompt, CLOUD_FIX_WAIT_MS, handOver, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, CLOUD_COST_UNKNOWN, readArchived, readPending, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ranInCloud } from './cloud-worker.mjs';
 import { finishedCloud, readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, CLOUD_END_WATCH_MS } from './cloud-worker.mjs';
-import { cloudCapRows, cloudSignals, nextCap, changeLine as cloudCapChangeLine, readCap as readCloudCap, writeCap as writeCloudCap, dropCap as dropCloudCap, changesPath as cloudCapChanges, repoTickets as cloudCapTickets, currentCap as currentCloudCap, lowestNext } from './cloud-cap.mjs';
+import { cloudCapRows, cloudSignals, nextCap, changeLine as cloudCapChangeLine, readCap as readCloudCap, moveCap as moveCloudCap, dropCap as dropCloudCap, changesPath as cloudCapChanges, repoTickets as cloudCapTickets, currentCap as currentCloudCap, lowestNext } from './cloud-cap.mjs';
 import { ensureBaseWorktree, syncBase, openingCommit, mergedTreeCheck, dropUnpushed, keepUnpushed, startFromKept } from './base-sync.mjs';
 import * as BL from './baseline.mjs';
 import * as UQ from './upload-queue.mjs';
@@ -93,7 +93,7 @@ import { queueWriter, layOrder, LOCK_WAIT_MS } from './queue-writer.mjs';
 import { resortQueue, resortLine, plannedFiles, placedMoves, projectedFinish, placedMoveText, placedMoveRecord, placedLanded, movesPlaced, moveThresholdMin, FALLBACK_SLOT_HOURS,
   priorityMode, priorityRank, priorityHold, priorityHoldLine, inheritedRank, deferringOrder, unstarted, reach } from './spawn-order.mjs';
 import { runAudits, endedFromExit, auditsRunning, auditsIn, auditWanted, reviewModel } from './levers-audit.mjs';
-import { enroll as shadowEnroll, wanted as shadowWanted, shadowFile, runShadows, shadowsRunning, trialFromLedger as shadowTrial } from './shadow-review.mjs';
+import { enroll as shadowEnroll, wanted as shadowWanted, shadowFile, runShadows, shadowsRunning, trialFromLedger as shadowTrial, readTrial as readShadowTrial } from './shadow-review.mjs';
 import { LANDED_FORMAT, landedOf, mergeMethodOf } from './merge-landed.mjs';
 import { MISSED_PREFIX, LEDGER_BY_ENV, ledgerOn, queueDifference, ledgerTarget, recordMode, restoreQueue, REBUILT_MARK } from './queue-ledger.mjs';
 import { fold as ledgerFold, append as ledgerAppend, verdictHeld } from './ticket-ledger.mjs';
@@ -3571,29 +3571,46 @@ const cloudHeld = !!(ELIG_CLOUD_HELD || MAINT.hold || CLOUD.bad || cloudUnlocked
 // record and the cap is the row's number. Each change goes in the report and in cloud-cap.jsonl.
 const CLOUD_CAP = (() => {
   const repoState = E.repoStateOf(STATE);
-  const prev = CLOUD_CAP_PREV;
   const rows = CLOUD_CAP_ROWS;
   for (const p of rows?.problems ?? []) report.waits.push(`cloud cap: ${p} (machine profile)`);
   if (!CLOUD_CAP_ON) {
-    if (prev != null && !DRY) { try { dropCloudCap(repoState); } catch { /* removed next pass */ } }
+    if (CLOUD_CAP_PREV != null && !DRY) { try { dropCloudCap(repoState); } catch { /* removed next pass */ } }
     return null;
   }
   const base = CLOUD.n;
-  const cap = currentCloudCap(prev, base, rows);
   const stateOf = cloudCapTickets({ own: fresh, ownState: STATE, siblings: siblingQueues, repoState });
+  // #1557's shadow trial: its logged cloud-beside-local reviews, which the findings signal reads first.
+  let shadow = [];
+  try { shadow = readShadowTrial(REPO_SLUG, ledgerTarget(QUEUE_FILE).repoDir).reviews ?? []; } catch { /* none read: the signal falls back */ }
   const u = READING.seven_day ?? null;
-  const signals = cloudSignals({
-    cap, running: cloudRunning, waiting: spawnableCloud.length, usage: u, pace: u ? paceAt(u.resetsAt, Date.now()) : null, hold: PACE.hold && !PACE.bad,
-    tickets: [...stateOf.keys()], cloud: ranInCloud, findings: (t) => (t?.key ? latestPrFindings(stateOf.get(t) ?? STATE, t.key) : null), now: Date.parse(PASS_AT), windowMin: rows.windowMin,
-  });
-  const next = nextCap(prev, base, signals, rows, PASS_AT);
-  const { change, why: _why, ...stored } = next;
-  if (!DRY && JSON.stringify(stored) !== JSON.stringify(prev)) { try { writeCloudCap(repoState, stored); } catch (e) { report.waits.push(`cloud cap: not recorded (${describeCrash(e)})`); } }
+  // Moved from the record as it stands now, not the copy read before the borrow lock (CLOUD_CAP_PREV,
+  // only the lock's guess): another batch's pass may have moved it meanwhile.
+  const move = (prev) => {
+    const signals = cloudSignals({
+      cap: currentCloudCap(prev, base, rows), running: cloudRunning, waiting: spawnableCloud.length, usage: u, pace: u ? paceAt(u.resetsAt, Date.now()) : null, hold: PACE.hold && !PACE.bad,
+      tickets: [...stateOf.keys()], cloud: ranInCloud, findings: (t) => (t?.key ? latestPrFindings(stateOf.get(t) ?? STATE, t.key) : null), shadow, now: Date.parse(PASS_AT), windowMin: rows.windowMin,
+    });
+    return nextCap(prev, base, signals, rows, PASS_AT);
+  };
+  let next;
+  if (DRY) next = move(readCloudCap(repoState));
+  else {
+    try {
+      moveCloudCap(repoState, (prev) => { next = move(prev); const { change: _c, why: _w, ...stored } = next; return stored; });
+    } catch (e) {
+      // Not moved this pass (its lock not taken, or the record not written): the cap stands as recorded.
+      next = null;
+      report.waits.push(`cloud cap: not moved this pass (${describeCrash(e)})`);
+      const now = readCloudCap(repoState);
+      if (now) next = { n: currentCloudCap(now, base, rows), change: null, why: 'not moved this pass' };
+    }
+  }
+  const change = next?.change ?? null;
   if (change) {
     report.advanced.push(cloudCapChangeLine(change));
     if (!DRY) { try { appendFileSync(cloudCapChanges(repoState), `${JSON.stringify({ batch: E.batchName(), ...change })}\n`); } catch { /* the report line stands */ } }
   }
-  return next;
+  return next ?? { n: currentCloudCap(null, base, rows), change: null, why: 'not moved this pass' };
 })();
 const cloudCapN = CLOUD_CAP?.n ?? CLOUD.n;
 const cloudSlots = cloudHeld ? 0 : Math.max(0, cloudCapN - cloudRunning);

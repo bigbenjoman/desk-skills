@@ -4,14 +4,19 @@
 // §3b row's number and nothing here runs.
 //
 // Up by one once every one of these has held for the whole window (cloud-cap-window-min):
-//   demand    the cloud cap is full and ready cloud-able tickets are waiting
+//   demand    the cloud cap is full and ready cloud-able tickets are waiting. Each batch's pass sees only
+//             its own waiting tickets, so a pass with none waiting is no witness: it keeps the record's
+//             window where some pass saw demand within it (demand_at), and restarts it otherwise
 //   usage     7-day usage is at or under an even pace to its reset (usage-pace.mjs)
 //   prs       open cloud PRs are not piling up: no more than the cap open, or as many merged as opened
-//             in the window
+//             in the window (a PR read closed unmerged is not open)
 //   sessions  no cloud session is erroring (a start that failed and parked, or one abandoned, in the
 //             window) or stalling (sent the retry follow-up for going quiet, with no PR yet)
-//   findings  cloud PRs' review findings are no worse than local ones; with too few logged to compare
-//             (MIN_FINDINGS finished tickets a side) it holds, and its reason says it had no data
+//   findings  cloud PRs' review findings are no worse than local ones: where #1557's shadow trial has
+//             logged reviews (shadow-review.mjs readTrial), desk's local review of a cloud PR's head finds
+//             no more P0+P1 a PR than the cloud review did; with none logged, cloud tickets' latest PR
+//             review findings against local tickets' (MIN_FINDINGS finished tickets a side); with
+//             neither it holds, and its reason says it had no data
 // Down by one when any of usage, prs, sessions or findings reads bad (demand only says whether more
 // cloud room is wanted: no waiting ticket is not the cloud doing badly), at most once a window. Never
 // under the floor or over the ceiling. A signal that cannot be read (no usage reading) is neither: it
@@ -22,15 +27,15 @@
 //   cloud-cap-window-min  minutes each raise needs every signal good, and between changes   60
 //
 // The cap is the repo's, as the running count it limits is (every batch's cloud sessions): the repo's
-// state folder keeps { n, good_since, changed_at, last } in cloud-cap.json (capPath), which every
-// batch's pass reads and writes, and each change is appended to cloud-cap.jsonl beside it, named in the
+// state folder keeps { n, good_since, changed_at, demand_at, last } in cloud-cap.json (capPath), which
+// every batch's pass reads, moves and writes back under its own lock (moveCap), and each change is appended to cloud-cap.jsonl beside it, named in the
 // pass report, and shown by desk-q. The signals read every batch's tickets, archived ones included
 // (a done ticket whose PR merged or closed moves to its queue's archive).
 
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { writeJsonAtomic } from './dir-lock.mjs';
-import { everyTicket, attachArchive } from './queue-store.mjs';
+import { writeJsonAtomic, withDirLock } from './dir-lock.mjs';
+import { everyTicket, attachArchive, prClosed } from './queue-store.mjs';
 import { BATCHES_DIR } from './desk-env.mjs';
 import { CLOUD_ADJUST_KEY as ADJUST_KEY, CLOUD_WINDOW_KEY as WINDOW_KEY, CLOUD_ADJUST_FORM as ROW_FORM, cloudAdjustProblem as adjustProblem } from './machine.mjs';
 
@@ -81,6 +86,17 @@ export function readCap(repoState) {
 }
 export const writeCap = (repoState, rec) => writeJsonAtomic(capPath(repoState), rec);
 export const dropCap = (repoState) => rmSync(capPath(repoState), { force: true });
+// The record read, moved by `fn(prev)` (-> the record to keep, or null to leave it), and written back
+// under the repo's cloud-cap lock, so two batches' passes never move it from the same read: the second
+// reads what the first wrote. -> { prev, next } with `next` what fn returned.
+export function moveCap(repoState, fn, { waitMs = 10_000 } = {}) {
+  return withDirLock(join(repoState, 'cloud-cap.lock'), () => {
+    const prev = readCap(repoState);
+    const next = fn(prev);
+    if (next && JSON.stringify(next) !== JSON.stringify(prev)) writeCap(repoState, next);
+    return { prev, next };
+  }, { waitMs });
+}
 
 // The repo's tickets the signals read, each with the state folder its findings file is in, as a Map:
 // this batch's queue `own` (state `ownState`), then each of `siblings` (borrow.mjs otherQueues entries of
@@ -116,12 +132,16 @@ const sig = (ok, why) => ({ ok, why });
 //   tickets     the repo's ticket records, every batch's and their archives' (a list or a map)
 //   cloud(t)    whether ticket t ran in a cloud session (cloud-worker.mjs ranInCloud)
 //   findings(t) ticket t's latest PR review findings line { p0, p1 } or null
-export function cloudSignals({ cap, running, waiting, usage = null, pace = null, hold = false, tickets = [], cloud, findings = () => null, now, windowMin }) {
+//   shadow      #1557's logged shadow reviews (shadow-review.mjs readTrial().reviews), each with its
+//               `cloud` and `local` side { p0, p1 } (a side with no review body is null)
+export function cloudSignals({ cap, running, waiting, usage = null, pace = null, hold = false, tickets = [], cloud, findings = () => null, shadow = [], now, windowMin }) {
   const windowMs = windowMin * 60_000;
   const list = Object.values(tickets ?? {}).filter((t) => t && typeof t === 'object');
   const out = {};
-  out.demand = running >= cap && waiting > 0 ? sig(true, `the cloud cap is full (${running} of ${cap}) with ${waiting} cloud-able ticket(s) waiting`)
-    : sig(false, waiting > 0 ? `the cloud cap is not full (${running} of ${cap})` : 'no cloud-able ticket is waiting');
+  // No ticket waiting here is no witness (null): another batch's may be waiting (nextCap).
+  out.demand = waiting > 0 ? (running >= cap ? sig(true, `the cloud cap is full (${running} of ${cap}) with ${waiting} cloud-able ticket(s) waiting`)
+    : sig(false, `the cloud cap is not full (${running} of ${cap})`))
+    : sig(null, 'no cloud-able ticket of this batch is waiting');
 
   if (hold) out.usage = sig(false, 'usage is past its pacing headroom');
   else if (!usage || pace == null || !(usage.resetsAt * 1000 > now)) out.usage = sig(null, 'no 7-day usage reading');
@@ -132,7 +152,7 @@ export function cloudSignals({ cap, running, waiting, usage = null, pace = null,
   }
 
   const cloudTickets = list.filter((t) => cloud(t));
-  const open = cloudTickets.filter((t) => t.cloud?.pr_at && !t.merged_at && t.state !== 'failed').length;
+  const open = cloudTickets.filter((t) => t.cloud?.pr_at && !t.merged_at && !prClosed(t) && t.state !== 'failed').length;
   const opened = cloudTickets.filter((t) => within(t.cloud?.pr_at, now, windowMs)).length;
   const merged = cloudTickets.filter((t) => within(t.merged_at, now, windowMs)).length;
   const prFig = `${open} cloud PR(s) open; ${opened} opened and ${merged} merged in the last ${windowMin} min`;
@@ -145,6 +165,18 @@ export function cloudSignals({ cap, running, waiting, usage = null, pace = null,
     ? sig(false, [erroring.length ? `${erroring.map((t) => t.key).join(', ')} erroring` : null, stalling.length ? `${stalling.map((t) => t.key).join(', ')} stalling` : null].filter(Boolean).join('; '))
     : sig(true, 'no cloud session erroring or stalling');
 
+  // #1557's shadow trial, where it has logged reviews: the same cloud PR head, reviewed by the cloud
+  // session and by desk locally. Local finding more P0+P1 than the cloud review is the cloud's worse.
+  const paired = (shadow ?? []).filter((r) => r?.cloud && r?.local);
+  const pp = (side) => paired.reduce((a, r) => a + (Number(r[side].p0) || 0) + (Number(r[side].p1) || 0), 0) / paired.length;
+  const r1 = (x) => Math.round(x * 10) / 10;
+  if (paired.length) {
+    const cm = pp('cloud'), lm = pp('local');
+    const fig = `desk's local review found ${r1(lm)} P0+P1 a PR beside the cloud review's ${r1(cm)}, over ${paired.length} shadow-reviewed cloud PR(s)`;
+    out.findings = lm <= cm ? sig(true, `cloud findings are no worse than local: ${fig}`) : sig(false, `cloud findings are worse than local: ${fig}`);
+    return out;
+  }
+
   const score = (side) => {
     const rows = list.filter((t) => ['done', 'failed'].includes(t.state) && cloud(t) === side).map((t) => findings(t)).filter(Boolean);
     return { n: rows.length, mean: rows.length ? rows.reduce((a, r) => a + (Number(r.p0) || 0) + (Number(r.p1) || 0), 0) / rows.length : null };
@@ -153,25 +185,27 @@ export function cloudSignals({ cap, running, waiting, usage = null, pace = null,
   const fig = (s) => (s.mean == null ? 'none' : `${Math.round(s.mean * 10) / 10} P0+P1 a PR over ${s.n}`);
   // Too few to compare holds (#1711's triage call): a cloud session writes no local worker log, so the
   // cloud side may stay short for long, and an unread signal there would hold back every raise.
-  if (c.n < MIN_FINDINGS || l.n < MIN_FINDINGS) out.findings = sig(true, `findings had no data: too few review findings to compare (cloud ${c.n}, local ${l.n}; ${MIN_FINDINGS} each wanted), read as holding`);
+  if (c.n < MIN_FINDINGS || l.n < MIN_FINDINGS) out.findings = sig(true, `findings had no data: no shadow review logged, and too few review findings to compare (cloud ${c.n}, local ${l.n}; ${MIN_FINDINGS} each wanted), read as holding`);
   else out.findings = c.mean <= l.mean ? sig(true, `cloud findings ${fig(c)} are no worse than local ${fig(l)}`)
     : sig(false, `cloud findings ${fig(c)} are worse than local ${fig(l)}`);
   return out;
 }
 
-// The cap after this pass. `prev` is the batch's stored cloud_cap ({ n, good_since, changed_at, last }
-// or null), `base` the §3b number, `signals` cloudSignals' result, `now` an ISO string.
+// The cap after this pass. `prev` is the repo's stored record ({ n, good_since, changed_at, demand_at,
+// last } or null), `base` the §3b number, `signals` cloudSignals' result, `now` an ISO string.
 // -> { n, good_since, changed_at, last, change: null | { from, to, why, at }, why }
 export function nextCap(prev, base, signals, rows, now) {
   const t = ms(now);
   const windowMs = rows.windowMin * 60_000;
   const n = currentCap(prev, base, rows);
-  const keep = { good_since: prev?.good_since ?? null, changed_at: prev?.changed_at ?? null, last: prev?.last ?? null };
+  // demand_at: when a pass last saw demand (the cap full with its tickets waiting), whichever batch's.
+  const demandAt = signals.demand?.ok === true ? now : prev?.demand_at ?? null;
+  const keep = { good_since: prev?.good_since ?? null, changed_at: prev?.changed_at ?? null, demand_at: demandAt, last: prev?.last ?? null };
   const cooled = !Number.isFinite(ms(keep.changed_at)) || t - ms(keep.changed_at) >= windowMs;
   const bad = LOWERS.filter((k) => signals[k]?.ok === false);
   const step = (to, why) => {
     const change = { from: n, to, why, at: now };
-    return { n: to, good_since: null, changed_at: now, last: change, change, why };
+    return { n: to, good_since: null, changed_at: now, demand_at: demandAt, last: change, change, why };
   };
   if (bad.length) {
     const why = bad.map((k) => signals[k].why).join('; ');
@@ -179,8 +213,15 @@ export function nextCap(prev, base, signals, rows, now) {
     if (!cooled) return { n, ...keep, good_since: null, change: null, why: `held at ${n}, changed at ${keep.changed_at}, under ${rows.windowMin} min ago: ${why}` };
     return step(n - 1, why);
   }
-  const notGood = SIGNALS.filter((k) => signals[k]?.ok !== true);
+  const notGood = SIGNALS.filter((k) => signals[k]?.ok !== true && !(k === 'demand' && signals[k]?.ok === null));
   if (notGood.length) return { n, ...keep, good_since: null, change: null, why: `held at ${n}: ${notGood.map((k) => signals[k]?.why ?? `${k} unread`).join('; ')}` };
+  if (signals.demand?.ok === null) {
+    // This batch has no cloud-able ticket waiting, so it cannot say whether the repo wants more room:
+    // the window stands where a pass saw demand inside it, and it never rises on this pass's word.
+    const seen = keep.good_since && Number.isFinite(ms(demandAt)) && t - ms(demandAt) < windowMs;
+    return seen ? { n, ...keep, change: null, why: `held at ${n}: ${signals.demand.why}; the window since ${keep.good_since} stands, demand last seen at ${demandAt}` }
+      : { n, ...keep, good_since: null, change: null, why: `held at ${n}: ${signals.demand.why}, and no pass saw demand in the last ${rows.windowMin} min` };
+  }
   const since = keep.good_since ?? now;
   if (n >= rows.ceiling) return { n, ...keep, good_since: since, change: null, why: `held at the ceiling of ${rows.ceiling}: every signal is good` };
   if (t - ms(since) < windowMs) return { n, ...keep, good_since: since, change: null, why: `held at ${n}: every signal good since ${since}; it rises after ${rows.windowMin} min of that` };

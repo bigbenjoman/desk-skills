@@ -137,6 +137,10 @@ export function trialFromLedger(repoDir) {
   }
   return { reviews: reviews.sort(byAt), holds: holds.sort(byAt), from: 'ledger' };
 }
+// The trial for repo `slug`: from its ticket ledger (in `repoDir`, the standing queue's folder unless
+// given) with the ledger lever on, else from shadow-review.json. The summary and the cloud cap's
+// findings signal (cloud-cap.mjs) read it.
+export const readTrial = (slug, repoDir = ledgerDir(slug)) => (ledgerOn() ? trialFromLedger(repoDir) : trialFromCache(load(shadowFile(slug))));
 // The same from shadow-review.json, for a repo whose ledger lever is off (nothing is logged there then).
 export function trialFromCache(q) {
   const items = Object.values(q?.items ?? {});
@@ -470,8 +474,7 @@ if (isMain) {
   const [cmd, a, b] = process.argv.slice(2);
   if (cmd === 'summary') {
     const slug = a || repoSlug();
-    const trial = ledgerOn() ? trialFromLedger(ledgerDir(slug)) : trialFromCache(load(shadowFile(slug)));
-    console.log(summaryLines(trial).join('\n'));
+    console.log(summaryLines(readTrial(slug)).join('\n'));
   } else if (cmd === 'file') {
     console.log(shadowFile(a || repoSlug()));
   } else if (cmd === 'held' && /^\d+$/.test(String(a ?? ''))) {
