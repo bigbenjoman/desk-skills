@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Keeps the Levers page current: builds the view model and renders the page under one machine-wide
+// Keeps the Levers page current: builds the view model, its Changes slices (view/changes-<n>.json) and
+// renders the page under one machine-wide
 // lock, and skips both while no input has changed and the last attempt is under REBUILD_MS old. A
 // build that throws, or whose desk-q line reads broken, leaves the last good view.json and index.html
 // in place and records the error in build.json under `failed`.
@@ -12,7 +13,7 @@ import { existsSync, readFileSync, realpathSync, statSync, mkdirSync } from 'nod
 import { basename, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deskConfigRoot } from './desk-env.mjs';
-import { autopilotRoot, buildLock, buildRecord, buildView, inputFiles, leversDir } from './levers-view.mjs';
+import { autopilotRoot, buildLock, buildRecord, buildView, inputFiles, leversDir, writeChangesSlices } from './levers-view.mjs';
 import { renderPage } from './levers-page.mjs';
 import { writeSlices } from './levers-slices.mjs';
 import { lock, unlock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
@@ -90,6 +91,7 @@ export function refresh({ root = autopilotRoot(), configRoot = deskConfigRoot(),
       const html = renderPage(view);
       writeJsonAtomic(f.view, view);
       writeSlices(dir, view);
+      writeChangesSlices(view, dir, Date.now());
       writeTextAtomic(f.page, html);
       writeJsonAtomic(f.build, { ...buildRecord(view, Date.now() - t0), attempted_at: attempted, fingerprint: fp });
       return { ran: true, ok: true, line: view.line.state };

@@ -824,7 +824,7 @@ function leverTable(v, today) {
 
 // ---- the change list ---------------------------------------------------------------------------------------------
 const you = (e) => e.actor && !['controller', 'supervisor', 'desk'].includes(e.actor);
-function changeWhat(e) {
+export function changeWhat(e) {
   // A change the view merged from one per lever names every lever it was recorded for.
   const many = (e.levers?.length ?? 0) > 1;
   const lever = many ? andList(e.levers) : e.lever ?? 'a lever';
@@ -893,8 +893,11 @@ function logHead(e) {
     const label = cap(String(e.row ?? 'A config').replace(/^§\S+\s*/, ''));
     return { title: `${label} row${e.repo ? ` in ${e.repo}` : ''}: ${rowItems(e.from)} to ${rowItems(e.to)}`, meta: `Config ${e.row ?? ''}${where}` };
   }
-  return { title: e.from ? `Claude Code ${e.from} to ${e.to}` : `Claude Code ${e.to}`, meta: `First worker start on the new version${where}` };
+  return { title: claudeTitle(e), meta: `First worker start on the new version${where}` };
 }
+// A Claude Code version change in words, each version without the " (Claude Code)" `claude --version` adds.
+const bare = (v) => String(v).replace(/\s*\(Claude Code\)$/, '');
+export const claudeTitle = (e) => (e.from ? `Claude Code ${bare(e.from)} to ${bare(e.to)}` : `Claude Code ${bare(e.to)}`);
 
 // "Too early" with the count while either side has fewer than MIN_SIDE tickets; null once both have.
 function tooEarly(e) {
