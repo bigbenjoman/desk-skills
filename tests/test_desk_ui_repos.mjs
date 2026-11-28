@@ -89,7 +89,7 @@ t('AC1 desk-skills: 2 running, 12 ready, 1 waiting, 2 done', [ds.running, ds.rea
 
 // ---- AC3: twelve ready with no free slot, DS-606 holding them
 t('AC3 desk-skills has 12 ready with no free slot', ds.workers.ready_no_slot, 12);
-t('AC3 the holder is DS-606, holding all 12', ds.no_slot_holders, [{ key: 'DS-606', ready: 12 }]);
+t('AC3 the holder is DS-606, holding all 12, and it is running', ds.no_slot_holders, [{ key: 'DS-606', ready: 12, state: 'running' }]);
 
 // ---- AC4, AC5: who runs the passes and whether the supervisor is off
 const aa = repos.repos.find((r) => r.slug === 'acme__ai-agents');
@@ -115,7 +115,10 @@ t('AC9 the ready group, in spawn order', byGroup('ready'), READY);
 t('AC9 the waiting group', byGroup('waiting'), ['DS-673']);
 t('AC9 the done group, newest merge first', byGroup('done'), ['DS-591', 'DS-590']);
 t('AC9 every unfinished row has its spawn position, state, need, starts and ships',
-  q.rows.filter((r) => r.group !== 'done').every((r) => Number.isInteger(r.pos) && r.state && typeof r.need === 'string' && typeof r.starts === 'string' && typeof r.ships === 'string'), true);
+  q.rows.filter((r) => r.group !== 'done' && !r.kind).every((r) => Number.isInteger(r.pos) && r.state && typeof r.need === 'string' && typeof r.starts === 'string' && typeof r.ships === 'string'), true);
+t('a row carries only the fields the Queue draws', [...new Set(q.rows.flatMap((r) => Object.keys(r)))].filter((k) => !['key', 'kind', 'group', 'state', 'pos', 'need', 'holders', 'behind', 'starts', 'ships', 'title', 'lane', 'size'].includes(k)), []);
+const webQ = (await get('/api/repos/acme__studia-web')).body;
+t("the Queue's Needs you rows are as many as its header's count", [webQ.rows.filter((r) => r.group === 'needs').length, webQ.figures.needs_you], [3, 3]);
 const r615 = q.rows.find((r) => r.key === 'DS-615');
 t('AC10 DS-615 waits for DS-606 on a shared file', [r615.state, r615.holders, r615.need, r615.title], ['ready', ['DS-606'], 'waits for DS-606 (shared files)', 'autopilot: a park waiting on a PR']);
 t('a waiting ticket names the blocker it is behind', q.rows.find((r) => r.key === 'DS-673').behind, ['DS-672']);

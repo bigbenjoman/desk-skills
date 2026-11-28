@@ -3,12 +3,12 @@
 // (/repos/<id>, queue.jsx). The rows come from the server's home read (desk-ui.mjs GET /api/repos), the
 // live snapshot's until it answers.
 import { useId } from 'react';
-import { TicketLink } from './frame.jsx';
+import { fullName, TicketLink } from './frame.jsx';
+import { useRead } from './connection.jsx';
 import { ticketPath } from './routes.js';
-import { Queue, passLine, useRead } from './queue.jsx';
+import { Queue, passLine } from './queue.jsx';
 import { TEXT } from './ticket.jsx';
 
-const fullName = (slug) => slug.replace('__', '/');
 const DASH = <span className="text-muted-fg">–</span>;
 const COLS = [['Repo'], ['Last pass'], ['Run', 'r'], ['Ready', 'r'], ['Merging', 'r'], ['Wait', 'r'], ['Needs you'], ['Done', 'r'], ['All done by'], ['Workers']];
 
@@ -25,7 +25,7 @@ function SlotCard({ r, id, open }) {
       <p className="m-0 mb-1 font-semibold">{w.ready_no_slot} ready, no free slot</p>
       {holders.length ? holders.slice(0, 3).map((h) => (
         <p key={h.key} className="m-0 mt-1">
-          <TicketLink ticket={h.key} browse={r.jira_browse} open={() => open(h.key)} /> is running and collides with {h.ready} ready ticket{h.ready === 1 ? '' : 's'}, so they wait for it.
+          <TicketLink ticket={h.key} browse={r.jira_browse} open={() => open(h.key)} /> {h.state === 'running' ? 'is running and ' : ''}collides with {h.ready} ready ticket{h.ready === 1 ? '' : 's'}, so they wait for it.
           {' '}Raising workers won’t help until {h.key} finishes.
         </p>
       )) : <p className="m-0">They wait for a free worker: {w.running} of {w.allowed ?? w.cap} are running. More start as workers finish, or when the count is raised.</p>}
@@ -122,7 +122,7 @@ function Stat({ label, glyph, tone, value, sub }) {
 }
 
 export function Repos({ go, snapshot, get = (u, o) => fetch(u, o) }) {
-  const read = useRead(get, '/api/repos', snapshot?.at);
+  const read = useRead(get, '/api/repos', snapshot);
   const home = read?.body ?? null;
   const repos = sortRepos(home?.repos ?? snapshot?.repos ?? []);
   const notSetUp = home?.not_set_up ?? [];

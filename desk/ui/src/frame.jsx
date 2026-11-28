@@ -46,7 +46,10 @@ export function waited(iso, now = Date.now()) {
 
 // A repo's name as the sidebar draws it: at most NAME_MAX characters, the rest an ellipsis.
 export const shortName = (name) => (name.length > NAME_MAX ? `${name.slice(0, NAME_MAX - 1)}…` : name);
-const fullName = (slug) => slug.replace('__', '/');
+// A repo's GitHub name from its desk slug: owner__repo is owner/repo.
+export const fullName = (slug) => slug.replace('__', '/');
+// Whether a key press is typing into a field, which a single-key shortcut leaves alone.
+export const typing = (e) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? '') || !!e.target?.isContentEditable;
 
 // The link rule (§1.6): ⌘-click, or the ↗ that follows the key on hover and focus, opens the ticket's
 // Jira page in the Mac's browser and leaves the window where it was. `browse` is the repo's

@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Icon } from './icons.jsx';
 import { TicketLink } from './frame.jsx';
+import { useRead } from './connection.jsx';
 import { ticketPath } from './routes.js';
 import { clock } from './system.jsx';
 
@@ -16,7 +17,7 @@ const REASON_LINES = 5;
 export const STATE = {
   running: ['●', 'running', 'run'], finishing: ['●', 'running', 'run'], ready: ['○', 'ready', 'ready'], queued: ['○', 'ready', 'ready'],
   merging: ['▸', 'merging', 'merge'], checks: ['▸', 'on checks', 'merge'], waiting: ['·', 'waiting', 'wait'], needs: ['◆', 'needs you', 'needs'], stuck: ['◆', 'needs you', 'needs'],
-  failed: ['✕', 'failed', 'fail'], done: ['✓', 'done', 'done'],
+  failed: ['✕', 'failed', 'fail'], done: ['✓', 'done', 'done'], follow: ['▹', 'check', 'wait'],
 };
 export const stateOf = (t) => STATE[t.state] ?? STATE[t.group] ?? ['·', t.state ?? 'unknown', 'wait'];
 const RULE = { run: 'border-l-run bg-run-bg', ready: 'border-l-ready bg-ready-bg', merge: 'border-l-merge bg-merge-bg', wait: 'border-l-border bg-subtle',
@@ -299,19 +300,8 @@ export function TicketPage({ path, go, snapshot, get = (u, o) => fetch(u, o) }) 
   const [, , name = '', key = '', tab = 'overview'] = path.split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
   const repo = (snapshot?.repos ?? []).find((r) => r.name === name);
   const api = repo ? `/api/repos/${encodeURIComponent(repo.slug)}/tickets/${encodeURIComponent(key)}` : null;
-  const [t, setT] = useState(null);
-  useEffect(() => {
-    if (!api) return undefined;
-    let live = true;
-    (async () => {
-      try {
-        const r = await get(api);
-        const body = await r.json();
-        if (live) setT(r.ok ? body : { error: body?.error?.message ?? `desk can't read ${key}.` });
-      } catch { if (live) setT((was) => was ?? { error: "The server didn't answer." }); }
-    })();
-    return () => { live = false; };
-  }, [api, get, key, snapshot?.at]);
+  const read = useRead(get, api, snapshot?.at, `desk can't read ${key}.`);
+  const t = read?.error ? { error: read.error } : read?.body ?? null;
   if (!repo) return <p className="p-5 text-sm text-muted-fg">No repo named {name} is set up in desk.</p>;
   if (!t || t.key !== key) return t?.error ? <p role="alert" className="p-5 text-sm">{t.error}</p> : <p className="p-5 text-sm text-muted-fg">Reading {key}…</p>;
   const base = ticketPath(name, key);

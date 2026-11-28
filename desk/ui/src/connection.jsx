@@ -156,6 +156,16 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
       if (!summary) return { ...s, repos: repos.filter((r) => r.slug !== slug) };
       return { ...s, repos: at < 0 ? [...repos, summary] : repos.map((r, i) => (i === at ? summary : r)) };
     }));
+    // `tickets` is the repo's rows that moved: each upsert replaces its key's row (or joins the end),
+    // each removed key leaves.
+    es.addEventListener('tickets', (e) => onto(e, (s, { slug, upsert = [], remove = [] }) => {
+      const by = new Map(upsert.map((t) => [t.key, t]));
+      const gone = new Set(remove);
+      const was = s.tickets?.[slug] ?? [];
+      const had = new Set(was.map((t) => t.key));
+      const rows = [...was.filter((t) => !gone.has(t.key)).map((t) => by.get(t.key) ?? t), ...upsert.filter((t) => !had.has(t.key))];
+      return { ...s, tickets: { ...s.tickets, [slug]: rows } };
+    }));
     es.onerror = () => {
       if (t.current.stream !== es) return;
       closeStream();
@@ -173,6 +183,27 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
   const retry = useCallback(() => { check(); }, []);
   const dismiss = useCallback(() => set({ toast: null }), []);
   return { ...state, retry, dismiss };
+}
+
+// What the server says at `url`, read again whenever `again` moves (the snapshot, or its time): { url,
+// body } once it answers, { url, error } when it refuses (its message, else `refused`) or does not
+// answer, null before the first answer and while `url` is null. A read that fails after one answered
+// keeps the answer.
+export function useRead(get, url, again, refused = "desk can't read this.") {
+  const [read, setRead] = useState(null);
+  useEffect(() => {
+    if (!url) return undefined;
+    let live = true;
+    (async () => {
+      try {
+        const r = await get(url);
+        const body = await r.json();
+        if (live) setRead(r.ok ? { url, body } : { url, error: body?.error?.message ?? refused });
+      } catch { if (live) setRead((was) => (was?.url === url ? was : { url, error: "The server didn't answer." })); }
+    })();
+    return () => { live = false; };
+  }, [get, url, again, refused]);
+  return url && read?.url === url ? read : null;
 }
 
 // Why writes are off right now, or null when they are allowed (blockedIn's text).

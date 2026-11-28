@@ -19,7 +19,7 @@ const row = (name, more = {}) => ({
 const HOME = {
   repos: [
     row('desk-skills', { running: 4, ready: 17, merging: 2, waiting: 14, done: 90, workers: { running: 4, allowed: 30, cap: 30, ready_no_slot: 12 },
-      no_slot_holders: [{ key: 'DS-606', ready: 12 }], batches: [{ id: 'acme__desk-skills:DS-631', name: 'desk-skills:DS-631', running: 0, needs_you: 0 }] }),
+      no_slot_holders: [{ key: 'DS-606', ready: 12, state: 'running' }], batches: [{ id: 'acme__desk-skills:DS-631', name: 'desk-skills:DS-631', running: 0, needs_you: 0 }] }),
     row('studia-web', { live: false, supervisor_off: true, last_pass_at: ago(125), last_pass: '✕ supervisor off · 2h 5m', needs_you: 14, waiting: 59, done: 36 }),
     row('studia-zendesk', { needs_you: 5, waiting: 15, done: 8 }),
     row('ai-agents', { needs_you: 6, put_off: 17, running: 3, ready: 3, waiting: 14, done: 141, run_by: 'session', last_pass: '● session · just now',
@@ -63,9 +63,19 @@ describe('the Repos table', () => {
     const callout = within(await waitFor(() => cell('acme__desk-skills', 'workers'))).getByRole('button', { name: '12 ready, no free slot' });
     const card = document.getElementById(callout.getAttribute('aria-describedby'));
     expect(card.textContent).toBe('12 ready, no free slotDS-606 is running and collides with 12 ready tickets, so they wait for it. Raising workers won’t help until DS-606 finishes.');
-    // The card shows on the callout's hover and on focus within it, not on hover alone.
-    expect(card.className).toMatch(/group-hover:visible/);
-    expect(card.className).toMatch(/group-focus-within:visible/);
+    // It is the callout's description, and the callout takes keyboard focus, so the card is reached without a pointer.
+    expect(card.getAttribute('role')).toBe('tooltip');
+    expect(callout.parentElement.contains(card)).toBe(true);
+    callout.focus();
+    expect(document.activeElement).toBe(callout);
+  });
+
+  it('a holder that is not running is not said to be running', async () => {
+    const holders = [{ key: 'DS-606', ready: 2, state: 'waiting' }];
+    open({ ...HOME, repos: [row('desk-skills', { ready: 2, workers: { running: 0, allowed: 4, cap: 30, ready_no_slot: 2 }, no_slot_holders: holders })] });
+    const callout = within(await waitFor(() => cell('acme__desk-skills', 'workers'))).getByRole('button', { name: '2 ready, no free slot' });
+    expect(document.getElementById(callout.getAttribute('aria-describedby')).textContent)
+      .toBe('2 ready, no free slotDS-606 collides with 2 ready tickets, so they wait for it. Raising workers won’t help until DS-606 finishes.');
   });
 
   it('AC4 studia-web with its supervisor off two hours is muted and says so', async () => {

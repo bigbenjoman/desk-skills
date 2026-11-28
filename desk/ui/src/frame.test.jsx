@@ -88,6 +88,17 @@ describe('the title bar, sidebar and status bar', () => {
     expect(within(document.querySelector('[data-repos]')).getByText('◆ 13')).toBeTruthy();
   });
 
+  it("a tickets event lands on the snapshot's rows for its repo: upserts replace or join, removed keys leave", async () => {
+    const snapshot = fixture();
+    snapshot.tickets = { owner__x: [{ key: 'X-1', state: 'ready' }, { key: 'X-2', state: 'ready' }] };
+    const Rows = ({ snapshot: s }) => <p data-rows="">{(s?.tickets?.owner__x ?? []).map((t) => `${t.key}:${t.state}`).join(' ')}</p>;
+    const s = await open({ routes: { ...SOME, inbox: Rows }, snapshot });
+    cmd('1');
+    const rows = () => document.querySelector('[data-rows]').textContent;
+    s.send('tickets', { slug: 'owner__x', upsert: [{ key: 'X-2', state: 'running' }, { key: 'X-3', state: 'ready' }], remove: ['X-1'] });
+    expect(rows()).toBe('X-2:running X-3:ready');
+  });
+
   it('AC2 a repo set up with no batch yet is listed too, with no counts', async () => {
     const snapshot = fixture();
     snapshot.repos = [];

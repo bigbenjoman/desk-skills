@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Queue, WAITING_SHOWN, passAgo } from './queue.jsx';
 
@@ -7,8 +7,10 @@ const ago = (min) => new Date(NOW - min * 60000).toISOString();
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
 // One of queuePageJson's rows.
-const row = (key, group, more = {}) => ({ key, group, state: group, pos: null, placed: false, stage: null, need: '', holders: [], behind: [], collides: [],
-  starts: '—', ships: '—', title: `${key} title`, lane: 'A', size: 'M', pr: null, merged_at: null, ...more });
+const row = (key, group, more = {}) => ({ key, group, state: group, pos: null, need: '', holders: [], behind: [],
+  starts: '—', ships: '—', title: `${key} title`, lane: 'A', size: 'M', ...more });
+// One of its rows for a counted item that is not a ticket row.
+const item = (key, kind, group, more = {}) => ({ ...row(key, group, { state: group === 'follow' ? 'follow' : 'needs', title: null, lane: null, size: null }), kind, ...more });
 const ROWS = [
   row('DS-700', 'needs', { pos: 12, need: 'answer the park' }),
   row('DS-606', 'running', { pos: 7, need: 'stage 4/9 Verify since 09:53', starts: 'running', ships: 'today 11:51' }),
@@ -18,8 +20,8 @@ const ROWS = [
     title: 'autopilot: a park waiting on a PR re-reads it before asking again' }),
   row('DS-660', 'ready', { pos: 9, need: 'waits for a free worker', starts: 'today 12:40', ships: 'today 19:02' }),
   row('DS-673', 'waiting', { pos: 3, need: 'behind DS-672 (running, stage 0/9)', behind: ['DS-672'], starts: 'Tue 00:33', ships: 'Tue 08:32' }),
-  row('DS-591', 'done', { merged_at: ago(30), pr: 650 }),
-  row('DS-590', 'done', { merged_at: ago(90), pr: 649 }),
+  row('DS-591', 'done'),
+  row('DS-590', 'done'),
 ];
 const figures = (rows) => {
   const n = (g) => rows.filter((x) => x.group === g).length;
@@ -62,9 +64,27 @@ describe('the Queue list', () => {
   });
 
   it('a needs-you row put off with not now has its own Put off group, which shows only when it has rows', async () => {
-    await open(queue({ rows: [...ROWS, row('DS-701', 'put_off', { state: 'needs' })] }));
-    expect(groups()).toEqual(['needs', 'running', 'merging', 'ready', 'waiting', 'put_off', 'done']);
+    await open(queue({ rows: [...ROWS, row('DS-701', 'putoff', { state: 'needs' })] }));
+    expect(groups()).toEqual(['needs', 'running', 'merging', 'ready', 'waiting', 'putoff', 'done']);
     expect(rowsIn('needs')).toEqual(['DS-700']);
+    expect(rowsIn('putoff')).toEqual(['DS-701']);
+  });
+
+  it("lists desk-q's counted items that are not ticket rows: Needs you's under it, checks after merge in their own group just below", async () => {
+    const rows = [...ROWS, item('DS-700', 'step', 'needs', { need: 'add the secret' }), item('sign-in', 'auth', 'needs', { need: 'sign in to GitHub' }),
+      item('DS-590', 'follow', 'follow', { need: 'check the prod page' })];
+    await open(queue({ rows }));
+    expect(groups()).toEqual(['needs', 'follow', 'running', 'merging', 'ready', 'waiting', 'done']);
+    // A ticket row and an item about the same ticket are both drawn.
+    expect(rowsIn('needs')).toEqual(['DS-700', 'DS-700', 'sign-in']);
+    expect(header('follow').textContent).toBe('▹Checks after merge· 1');
+    const follow = document.querySelector('[data-group="follow"] [data-row]');
+    expect([...follow.children].map((td) => td.textContent)).toEqual(['–', 'DS-590', '▹ check', 'check the prod page', '—', '—', '']);
+    // An item about no ticket is plain text, not a link.
+    const signIn = document.querySelector('[data-row="sign-in"]');
+    expect(signIn.dataset.kind).toBe('auth');
+    expect(within(signIn).queryByRole('link')).toBeNull();
+    expect(signIn.children[2].textContent).toBe('◆ needs you');
   });
 
   it('AC10 DS-615, ready and held by DS-606, reads "waits for DS-606 (collides)", and DS-606 opens its page', async () => {
@@ -73,9 +93,11 @@ describe('the Queue list', () => {
     expect(need.textContent).toBe('waits for DS-606 (collides)');
     fireEvent.click(within(need).getByRole('link', { name: 'DS-606' }));
     expect(go.mock.calls).toEqual([['/t/desk-skills/DS-606']]);
-    // A plain row opens its own ticket.
+    // A row and its own key open nothing here (the ticket page from the Queue is DS-1044's).
+    go.mockClear();
     fireEvent.click(document.querySelector('[data-row="DS-673"]'));
-    expect(go).toHaveBeenLastCalledWith('/t/desk-skills/DS-673');
+    fireEvent.click(within(document.querySelector('[data-row="DS-673"]').children[1]).getByText('DS-673'));
+    expect(go).not.toHaveBeenCalled();
     // Its blocker is a link too.
     expect(within(document.querySelector('[data-row="DS-673"] [data-need]')).getByRole('link', { name: 'DS-672' })).toBeTruthy();
   });
@@ -159,6 +181,20 @@ describe('reading the queue', () => {
     render(<Queue path="/repos/acme__desk-skills:DS-631" go={vi.fn()} snapshot={{ at: ago(0) }} get={get} />);
     await screen.findByRole('heading', { name: 'desk-skills', level: 1 });
     expect(get).toHaveBeenCalledWith('/api/repos/acme__desk-skills%3ADS-631');
+  });
+
+  it('reads the queue again whenever the snapshot changes, though its time does not', async () => {
+    let q = queue();
+    const get = vi.fn(async () => json(q));
+    const snap = { at: ago(0), repos: [] };
+    const { rerender } = render(<Queue path="/repos/acme__desk-skills" go={vi.fn()} snapshot={snap} get={get} />);
+    await screen.findByRole('heading', { name: 'desk-skills', level: 1 });
+    expect(rowsIn('ready')).toEqual(['DS-615', 'DS-660']);
+    q = queue({ rows: ROWS.filter((x) => x.key !== 'DS-660') });
+    // A tickets or repo event lands on the snapshot held without moving its `at`.
+    rerender(<Queue path="/repos/acme__desk-skills" go={vi.fn()} snapshot={{ ...snap, tickets: {} }} get={get} />);
+    await waitFor(() => expect(rowsIn('ready')).toEqual(['DS-615']));
+    expect(get).toHaveBeenCalledTimes(2);
   });
 
   it('says a pass time the way the headers do', () => {

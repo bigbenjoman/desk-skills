@@ -3,7 +3,7 @@
 // desk-ui's record route, the exact command shown under the options as "Runs: …" (and copyable for
 // Terminal); e puts the item off at once, with ⌘Z to take it back for 10 s.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { COMPACT_BELOW, ExternalLink, TicketLink, useWidth, waited } from './frame.jsx';
+import { COMPACT_BELOW, ExternalLink, fullName, TicketLink, typing, useWidth, waited } from './frame.jsx';
 import { Button, clock, Command, useCopy, WriteButton } from './system.jsx';
 import { useKept } from './kept.js';
 
@@ -130,7 +130,7 @@ const waitedText = (item) => (item.since ? waited(item.since) : item.waited_s !=
 
 // A repo's snapshot row, by the name needs-you gives it.
 const repoOf = (snapshot, name) => (snapshot?.repos ?? []).find((r) => r.name === name) ?? null;
-const ghRepo = (r) => (r?.slug ? r.slug.replace('__', '/') : null);
+const ghRepo = (r) => (r?.slug ? fullName(r.slug) : null);
 
 // Ticket keys, PR numbers and commit SHAs in a question, each a link by the link rule (§1.6).
 const TOKENS = /(PR #\d+|#\d+\b|\b[A-Z][A-Z0-9]+-\d+\b|(?<![\w./-])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![\w/-]))/g;
@@ -145,7 +145,6 @@ function Linked({ text, repo }) {
   });
 }
 
-const typing = (e) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? '') || e.target?.isContentEditable;
 
 function Kind({ kind }) {
   return (

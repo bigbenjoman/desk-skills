@@ -1,12 +1,15 @@
 // One repo's or named batch's Queue (screen-spec §5), at /repos/<id>: the header with its counts and who
-// runs the passes, then every ticket grouped as Needs you, Running, Merging, Ready, Waiting, Put off and
-// Done, as a list or (v) a board. Read only. The rows come from the server's queue read (desk-ui.mjs
-// GET /api/repos/<id>, desk-q-model.mjs queuePageJson), so what each needs, starts and ships is desk-q's.
+// runs the passes, then every row grouped as Needs you, Checks after merge, Running, Merging, Ready,
+// Waiting, Put off and Done, as a list or (v) a board. Read only. The rows come from the server's queue
+// read (desk-ui.mjs GET /api/repos/<id>, desk-q-model.mjs queuePageJson), so what each needs, starts and
+// ships is desk-q's, and a row that is not a ticket (a step, an ask, a check after merge) has a `kind`.
+// It reads again whenever the snapshot changes.
 import { useEffect, useState } from 'react';
 import { Icon } from './icons.jsx';
-import { TicketLink } from './frame.jsx';
+import { fullName, TicketLink, typing } from './frame.jsx';
+import { useRead } from './connection.jsx';
 import { queueName, ticketPath } from './routes.js';
-import { STATE, TEXT } from './ticket.jsx';
+import { STATE, stateOf, TEXT } from './ticket.jsx';
 import { clock } from './system.jsx';
 
 // Above this many, the Waiting group starts collapsed behind "Show all <n> waiting".
@@ -21,24 +24,6 @@ export function passAgo(iso, now = Date.now()) {
   if (m < 60) return `${m}m ago`;
   if (m < 1440) return `${Math.floor(m / 60)}h ago`;
   return `${Math.floor(m / 1440)}d ago`;
-}
-
-// What the server says at `url`, read again whenever `at` (the snapshot's time) moves: { body } once it
-// answers, { error } when it refuses or does not answer, null before the first answer.
-export function useRead(get, url, at) {
-  const [read, setRead] = useState(null);
-  useEffect(() => {
-    let live = true;
-    (async () => {
-      try {
-        const r = await get(url);
-        const body = await r.json();
-        if (live) setRead(r.ok ? { url, body } : { url, error: body?.error?.message ?? "desk can't read this." });
-      } catch { if (live) setRead((was) => (was?.url === url ? was : { url, error: "The server didn't answer." })); }
-    })();
-    return () => { live = false; };
-  }, [get, url, at]);
-  return read?.url === url ? read : null;
 }
 
 // Who runs the passes and when the last was, as one line with its glyph's colour: { text, tone, title }.
@@ -68,22 +53,31 @@ function Need({ x, known, open, browse }) {
 }
 
 const stopping = (e) => e.stopPropagation();
+const TICKET_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
 
 function State({ x }) {
-  const [glyph, word, tone] = STATE[x.state] ?? STATE[x.group] ?? ['·', x.state, 'wait'];
+  const [glyph, word, tone] = stateOf(x);
   return <span className={`whitespace-nowrap font-medium ${TEXT[tone]}`} data-state={x.state}><span aria-hidden="true">{glyph}</span> {word}</span>;
 }
 
-// The groups in the list's order: id, heading, the state whose glyph and colour it takes, and what an empty one says.
+// A row's key: a ticket's is its link by the link rule, an item about no ticket plain text.
+const Key = ({ x, browse }) => (TICKET_KEY.test(x.key) ? <TicketLink ticket={x.key} browse={browse} /> : <span className="font-mono text-xs">{x.key}</span>);
+
+// The groups in the list's order: id, heading, the state whose glyph and colour it takes, what an empty
+// one says, and whether it is drawn only when it has rows. Checks after merge sits under Needs you, as
+// desk-q's does.
 const GROUPS = (name) => [
-  ['needs', 'Needs you', 'needs', 'Nothing needs you here.'],
-  ['running', 'Running', 'running', `No worker on ${name} right now.`],
-  ['merging', 'Merging', 'merging', null],
-  ['ready', 'Ready', 'ready', 'Nothing ready. Waiting tickets start as their blockers finish.'],
-  ['waiting', 'Waiting', 'waiting', null],
-  ['put_off', 'Put off', 'needs', null],
-  ['done', 'Done', 'done', null],
+  ['needs', 'Needs you', 'needs', 'Nothing needs you here.', false],
+  ['follow', 'Checks after merge', 'follow', null, true],
+  ['running', 'Running', 'running', `No worker on ${name} right now.`, false],
+  ['merging', 'Merging', 'merging', null, false],
+  ['ready', 'Ready', 'ready', 'Nothing ready. Waiting tickets start as their blockers finish.', false],
+  ['waiting', 'Waiting', 'waiting', null, false],
+  ['putoff', 'Put off', 'needs', null, true],
+  ['done', 'Done', 'done', null, false],
 ];
+// Rows' React keys: an item and a ticket row may share a key, and two items may too.
+const rowKey = (x, i) => `${x.kind ?? 'ticket'} ${x.key} ${i}`;
 const BOARD = ['needs', 'running', 'ready', 'merging', 'waiting'];
 const COLS = ['#', 'Ticket', 'State', 'What it needs', 'Starts', 'Ships', 'Title'];
 
@@ -120,10 +114,10 @@ function List({ q, name, open, known }) {
   const by = (g) => q.rows.filter((x) => x.group === g);
   const shutAt = (g, n) => toggled[g] ?? (g === 'done' || (g === 'waiting' && n > WAITING_SHOWN));
   const noSlot = q.figures?.workers?.ready_no_slot ?? 0;
-  const row = (x) => (
-    <tr key={x.key} data-row={x.key} onClick={() => open(x.key)} className="cursor-pointer border-b border-faint align-top hover:bg-muted">
+  const row = (x, i) => (
+    <tr key={rowKey(x, i)} data-row={x.key} data-kind={x.kind} className="border-b border-faint align-top hover:bg-muted">
       <td className="w-10 px-2 py-2 text-right font-mono text-xs text-muted-fg tabular-nums">{x.pos ?? '–'}</td>
-      <td className="px-3 py-2 whitespace-nowrap" onClick={stopping}><TicketLink ticket={x.key} browse={q.jira_browse} open={() => open(x.key)} /></td>
+      <td className="px-3 py-2 whitespace-nowrap"><Key x={x} browse={q.jira_browse} /></td>
       <td className="px-3 py-2"><State x={x} /></td>
       <td className="max-w-[44ch] px-3 py-2" data-need=""><Need x={x} known={known} open={open} browse={q.jira_browse} /></td>
       <td className="px-3 py-2 whitespace-nowrap tabular-nums">{x.starts}</td>
@@ -138,9 +132,9 @@ function List({ q, name, open, known }) {
           {COLS.map((c) => <th key={c} scope="col" className={`px-3 py-2 font-medium ${c === '#' ? 'w-10 px-2 text-right' : ''} ${c === 'Title' ? 'w-[34%]' : ''}`}>{c}</th>)}
         </tr>
       </thead>
-      {GROUPS(name).map(([id, label, state, empty]) => {
+      {GROUPS(name).map(([id, label, state, empty, onlyWithRows]) => {
         const rows = by(id);
-        if (id === 'put_off' && !rows.length) return null;
+        if (onlyWithRows && !rows.length) return null;
         const shut = shutAt(id, rows.length) && rows.length > 0;
         return <Group key={id} id={id} label={label} state={state} empty={empty} rows={rows} shut={shut} row={row}
           extra={id === 'ready' && noSlot > 0 ? `${noSlot} with no free slot` : null}
@@ -164,10 +158,10 @@ function Board({ q, open, known }) {
               <h2 className="flex items-center gap-1.5 px-1 py-1 text-[13px] font-semibold">
                 <span className={TEXT[tone]} aria-hidden="true">{glyph}</span>{label}<span className="font-normal text-muted-fg tabular-nums" data-count="">{rows.length}</span>
               </h2>
-              {rows.map((x) => (
-                <article key={x.key} onClick={() => open(x.key)} className="flex cursor-pointer flex-col gap-1.5 rounded-md border border-border bg-card px-3 py-2.5 text-[12.5px] hover:border-ring">
-                  <span className="flex items-center gap-2" onClick={stopping}>
-                    <TicketLink ticket={x.key} browse={q.jira_browse} open={() => open(x.key)} />
+              {rows.map((x, i) => (
+                <article key={rowKey(x, i)} data-kind={x.kind} className="flex flex-col gap-1.5 rounded-md border border-border bg-card px-3 py-2.5 text-[12.5px]">
+                  <span className="flex items-center gap-2">
+                    <Key x={x} browse={q.jira_browse} />
                     {(x.lane || x.size) && <span className="rounded-sm border border-border px-1 text-[11px] text-muted-fg">{[x.lane, x.size].filter(Boolean).join(' · ')}</span>}
                   </span>
                   {x.title && <span className="line-clamp-2 text-[13px] leading-[18px]">{x.title}</span>}
@@ -206,7 +200,7 @@ function Header({ q, name, view, setView, go, now }) {
         <div className="flex min-w-0 flex-col gap-1.5">
           <div className="flex items-baseline gap-2.5">
             <h1 className="m-0 text-xl font-semibold tracking-tight">{name}</h1>
-            <span className="text-[13px] text-muted-fg">{q.slug?.replace('__', '/')}</span>
+            <span className="text-[13px] text-muted-fg">{q.slug ? fullName(q.slug) : null}</span>
           </div>
           <p className="m-0 flex flex-wrap gap-x-3.5 gap-y-1 text-[13px] tabular-nums" data-counts="">
             {counts.map(([s, text]) => <span key={s} className={TEXT[STATE[s][2]]}><span aria-hidden="true">{STATE[s][0]}</span> <span className="text-foreground">{text}</span></span>)}
@@ -226,13 +220,11 @@ export function Queue({ path, go, snapshot, get = (u, o) => fetch(u, o), now = D
   const raw = path.slice('/repos/'.length);
   let id = raw;
   try { id = decodeURIComponent(raw); } catch { /* keep it as it came */ }
-  const read = useRead(get, `/api/repos/${encodeURIComponent(id)}`, snapshot?.at);
+  const read = useRead(get, `/api/repos/${encodeURIComponent(id)}`, snapshot);
   const [view, setView] = useState('list');
   useEffect(() => {
     const key = (e) => {
-      if (e.key !== 'v' || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-      const t = e.target;
-      if (t?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+      if (e.key !== 'v' || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || typing(e)) return;
       setView((v) => (v === 'list' ? 'board' : 'list'));
     };
     window.addEventListener('keydown', key);
