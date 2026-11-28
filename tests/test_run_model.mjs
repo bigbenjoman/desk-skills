@@ -25,6 +25,9 @@ const named = JSON.parse(RM.runModel('p', { claude: bin, env, raw: true, model: 
 t('issue-1592 runModel with a model passes it', (named.argv ?? []).join(' ').includes('--model sonnet'), true);
 t('runModel by default gives the reply text', RM.runModel('p', { claude: bin, env }), 'ok');
 t('#1422 a runModel the login refuses makes no call', RM.runModel('p', { claude: bin, env, refused: () => 'refused' }), RM.NOT_RUN);
+const held = () => ({ login: null, env, wait: 'held on the weekly limit', refuse: null });
+t('issue-1592 with waitOnHold, a subscription held at its limit makes no call', RM.runModel('p', { claude: bin, env, login: held, waitOnHold: true }), RM.NOT_RUN);
+t('issue-1592 without it, a held subscription still runs (triage\'s behaviour)', RM.runModel('p', { claude: bin, env, login: held }), 'ok');
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');

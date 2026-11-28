@@ -241,9 +241,9 @@ home repo (the origin of the checkout desk installs from): a match gets a commen
 issue in desk-skills' format. Each is filed as your `gh` login, and desk-q shows the last run. The home
 repo is public, so only the model's rewrite is posted, scrubbed of this repo's name, its ticket keys,
 secrets, emails, absolute paths and outside links, with only the evidence that names desk's own files;
-a worker's own words never are. At `ask` the pass files nothing, and needs-you gives you
-`desk-findings.mjs file --dry-run` to see what would be posted and `desk-findings.mjs file --approved`
-to post it. Unset or `no` files nothing; findings are still logged.
+a worker's own words never are (a group repeating eight in a row is dropped). At `ask` the pass files
+nothing, and needs-you gives you `desk-findings.mjs file --dry-run` to see what would be posted and
+`desk-findings.mjs file --approved` to post exactly that, with no new model call. Unset or `no` files nothing; findings are still logged.
 `worker-dependency-install`, `worker-screenshots`, `worker-local-services`, `worker-web-read`,
 `worker-workflow-dispatch` and `worker-preview-db` are read by `worker-settings.mjs` when a worker spawns: anything short of
 `yes`, unset included, is refused to the worker, which parks naming the row. At `worker-web-read`

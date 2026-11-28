@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import {
   parseFinding, findingEntry, addFindings, workerFindings, findingsPath, waiting, lastRun, due, file, step, statusLines,
   checkGroups, createdNumber, issueText, commentBody, readRuns, askText, fileCommand, DAY_MS, publicText, batchFor,
-  MAX_FINDINGS, MAX_PROMPT_BYTES, withFilingLock, unreadableNote, deskFiles,
+  MAX_FINDINGS, MAX_PROMPT_BYTES, withFilingLock, unreadableNote, deskFiles, fileDraft,
 } from '../desk/bin/desk-findings.mjs';
 import { tryLockFile, unlockFile } from '../desk/bin/dir-lock.mjs';
 import { workerMarkers } from '../desk/bin/harvest.mjs';
@@ -89,6 +89,7 @@ const groupsFor = (a, b, match = 40) => ({ groups: [
   const r = file(dir, { gh, target: () => 'acme/desk', now: clock(NOW), isDeskFile, model: (p) => { prompt = p; return { payload: groupsFor(a, b), cost: 0.01 }; } });
   t('AC2 it searches the home repo for issues like each finding', calls.filter((c) => c.args[1] === 'list').every((c) => c.args.includes('acme/desk') && c.args.includes('--search')), true);
   t('AC2 the grouping call is shown the findings and the issues the search found', [a.id, b.id, '#40'].every((s) => prompt.includes(s)), true);
+  t('no issue body from the public repo reaches the grouping call, nor is one asked for', [prompt.includes(EXISTING.body), calls.some((c) => c.args[1] === 'list' && c.args.join(' ').includes('body'))].join(), 'false,false');
   t('AC4 a finding matching an existing issue is a comment on it, not a new issue', j(r.commented.map((x) => [x.number, x.ids])), j([[40, [a.id]]]));
   t('AC4 the other is filed as a new issue', j(r.filed.map((x) => [x.number, x.title, x.ids])), j([[77, 'fix(triage): a two-file change is not lane C', [b.id]]]));
   const body = calls.find((c) => c.args[1] === 'create').input;
@@ -166,7 +167,10 @@ const groupsFor = (a, b, match = 40) => ({ groups: [
   t('a new issue without criteria is dropped', j([g.issues.length, g.dropped.length]), j([0, 1]));
   const two = checkGroups({ groups: [{ ids: [fs[0].id], match: 40 }, { ids: [fs[0].id], match: 40 }] }, fs, [EXISTING]);
   t('a finding is used by one group only', two.comments.length, 1);
-  t('criteria are renumbered from 1', issueText({ title: 't', what: 'w', acs: ['3. a', 'b'], design: 'No UI.', outOfScope: 'o', verification: 'v', findings: fs }).body.includes('1. a\n2. b'), true);
+  const echoed = checkGroups({ groups: [{ ids: [fs[0].id], match: 40, comment: `Again: ${F1.what}.` }, { ids: [fs[0].id], title: 't', what: `It ${F1.fix} first.`, acs: ['a'] }] }, fs, [EXISTING]);
+  t('a group repeating eight of a finding\'s own words in a row is dropped, as a comment or a new issue', j([echoed.comments.length, echoed.issues.length, echoed.dropped.length]), j([0, 0, 2]));
+  t('a rewrite sharing a few words is kept', checkGroups({ groups: [{ ids: [fs[0].id], match: 40, comment: 'The pass parked a worker that was waiting.' }] }, fs, [EXISTING]).comments.length, 1);
+  t('criteria are renumbered from 1',issueText({ title: 't', what: 'w', acs: ['3. a', 'b'], design: 'No UI.', outOfScope: 'o', verification: 'v', findings: fs }).body.includes('1. a\n2. b'), true);
 }
 
 // Every model-written field goes through the scrub before it is posted.
@@ -209,6 +213,18 @@ const groupsFor = (a, b, match = 40) => ({ groups: [
   t('a dry run makes no comment or create call', calls.filter((c) => c.args[1] !== 'list').length, 0);
   t('and records no run', readRuns(dir).length, 0);
   t('it shows the comment and the new issue', ['--- comment on #40', '--- new issue: fix(triage)'].every((s) => r.lines.some((l) => l.includes(s))), true);
+  // --approved posts the dry run's draft exactly, with no new model call.
+  const shown = r.lines.join('\n');
+  const p = stubGh();
+  const posted = fileDraft(dir, { gh: p.gh, now: clock(NOW) });
+  const sent = p.calls.filter((c) => c.args[1] !== 'list');
+  t('the approved run posts the comment and the issue the dry run showed, word for word', sent.length === 2 && sent.every((c) => shown.includes(c.input)), true);
+  t('and makes no issue search (so no model call either)', p.calls.some((c) => c.args[1] === 'list'), false);
+  t('and records them, so nothing waits', j([posted.filed.map((x) => x.number), posted.commented.map((x) => x.number), waiting(dir).length]), j([[77], [40], 0]));
+  const again = stubGh();
+  fileDraft(dir, { gh: again.gh, now: clock(NOW) });
+  t('posting the same draft again posts nothing', again.calls.length, 0);
+  t('with no dry run there is no draft to post', fileDraft(scratch('desk-findings-nodraft-'), { gh: stubGh().gh }).missing, true);
 }
 
 // The filing lock: a second filer gets null, not a second run.
