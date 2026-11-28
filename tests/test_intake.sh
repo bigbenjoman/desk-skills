@@ -923,7 +923,11 @@ cat > "$T/bin/plan-batch.mjs" <<EOF
 import { existsSync, readFileSync, appendFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 const s = process.env.DESK_AUTOPILOT_STATE, epic = process.env.DESK_BATCH, seed = Boolean(process.env.AUTOPILOT_WRITE_QUEUE);
-const keys = process.argv.slice(2).filter((a) => a !== '--json');
+const keys = process.argv.slice(2).filter((a, i, all) => a !== '--json' && a !== '--assign' && all[i - 1] !== '--assign');
+// While \$T/assign.ask exists, §3 jira-assign-self is ask (#1591): every key is unassigned, so the plan
+// asks once per key, and a seed without --assign yes is refused and seeds nothing.
+const askAssign = existsSync('$T/assign.ask'), answered = process.argv.includes('--assign');
+if (askAssign && seed && !answered) { console.log(JSON.stringify({ status: 'error', code: 11, message: 'the queue is not seeded: ' + keys.join(' ') + ' are unassigned: seed again with --assign yes' })); process.exit(11); }
 appendFileSync('$T/plan.calls', epic + ' ' + process.argv.slice(2).join(' ') + (seed ? ' (seed)' : '') + '\n');
 const plan = existsSync(s + '/feature.json') ? JSON.parse(readFileSync(s + '/feature.json', 'utf8')) : null;
 const owner = plan?.owners?.AC1;
@@ -933,6 +937,7 @@ const message = ['FEATURE MODE — on', plan ? '  AC1 owner ' + plan.owners.AC1 
 // queue and asks the person, as plan-batch's hand-over does.
 const refused = keys.filter((k) => existsSync('$T/refused.' + k));
 const needs = [...(plan?.spine && keys.includes(plan.spine) ? [] : [{ ticket: epic, why: 'feature_plan', detail: 'the plan' }]), ...qs.map((q) => ({ ticket: epic, why: 'question', detail: q })),
+  ...(askAssign && !seed ? keys.map((k) => ({ ticket: k, why: 'question', detail: keys.join(' ') + ' are unassigned: seed with --assign yes' })) : []),
   ...(seed ? refused.map((k) => ({ ticket: k, why: 'question', detail: k + ' was not admitted in acme/web (the queue is locked): admit it there with node intake.mjs admit ' + k })) : [])];
 if (seed) {
   const q = (...a) => execFileSync(process.execPath, ['$T/bin/queue.mjs', ...a], { stdio: 'ignore' });
@@ -1101,7 +1106,7 @@ editor '{"plan": {"draft": "Spine: one strict expected-fail spec for AC1\nIt lan
 answer E-12 "make E-14 own AC1, not E-13"; out=$(btick)
 check "DS-354 AC2: the edit is applied to the plan" '[ "$(node -e "const f=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\")); console.log(f.owners.AC1, f.spine)" "$ES/E-12/feature.json")" = "E-14 E-11" ] && grep -q "^Edited on your answer: make E-14 own AC1, not E-13$" "$ES/E-12/plan.md"'
 check "DS-354 AC2: the spine is filed under the epic from the edited draft" 'grep -q "^create Story Spine: one strict expected-fail spec for AC1 $ES/E-12/spine.md parent=E-12$" "$T/jira.calls" && grep -q "^It lands the AC1 spec.$" "$ES/E-12/spine.md" && [ -f "$ES/E-12/triage/E-11.json" ]'
-check "DS-354 AC2: the batch starts, seeded spine first, with no second needs-you round" 'grep -q "^E-12 --json E-11 E-13 E-14 (seed)$" "$T/plan.calls" && [ "$(eget E-12 tickets.E-12)" = undefined ] && [ "$(eget E-12 tickets.E-11.state)" = triaged ] && [ "$(eget E-12 tickets.E-11.park)" = null ] && [ "$(eget E-12 tickets.E-14.held_by)" = E-11 ]'
+check "DS-354 AC2: the batch starts, seeded spine first, with no second needs-you round" 'grep -q "^E-12 --json --assign yes E-11 E-13 E-14 (seed)$" "$T/plan.calls" && [ "$(eget E-12 tickets.E-12)" = undefined ] && [ "$(eget E-12 tickets.E-11.state)" = triaged ] && [ "$(eget E-12 tickets.E-11.park)" = null ] && [ "$(eget E-12 tickets.E-14.held_by)" = E-11 ]'
 check "DS-354 AC2: the batch's log says what was done" 'grep -q "^your edit to E-12.s plan was applied$" "$ES/E-12/supervisor.log" && grep -q "^E-12.s feature batch started on feat/E-12-edited, with its spine E-11 first: 2 children seeded by plan-batch$" "$ES/E-12/supervisor.log"'
 
 # AC1: approved as it stands. The edited batch above is cleared away, so a second epic can start.
@@ -1112,8 +1117,21 @@ cat > "$T/claude.out" <<'EOF'
 EOF
 out=$(admit E-15 --by ben); n=$(count "$T/claude.calls")
 answer E-15 start; out=$(btick)
-check "DS-354 AC1: an approved plan starts the feature batch on its feature branch" '[ "$(eget E-15 base)" = feat/E-15-approved ] && [ "$(eget E-15 tickets.E-15)" = undefined ] && [ "$(eget E-15 tickets.E-11.state)" = triaged ] && [ "$(eget E-15 tickets.E-16.held_by)" = E-11 ] && grep -q "^E-15 --json E-11 E-16 (seed)$" "$T/plan.calls"'
+check "DS-354 AC1: an approved plan starts the feature batch on its feature branch" '[ "$(eget E-15 base)" = feat/E-15-approved ] && [ "$(eget E-15 tickets.E-15)" = undefined ] && [ "$(eget E-15 tickets.E-11.state)" = triaged ] && [ "$(eget E-15 tickets.E-16.held_by)" = E-11 ] && grep -q "^E-15 --json --assign yes E-11 E-16 (seed)$" "$T/plan.calls"'
 check "DS-354 AC1: no editor runs on a plain start" '[ "$(count "$T/claude.calls")" = "$n" ] && grep -q "^E-15.s feature batch started on feat/E-15-approved, with its spine E-11 first: 1 child seeded by plan-batch$" "$ES/E-15/supervisor.log"'
+
+# #1591: at jira-assign-self ask, the plan says starting assigns the unassigned children, and the
+# person's start seeds with --assign yes, so the batch starts rather than being refused again.
+rm -rf "$EB/E-15" "$ES/E-15"; touch "$T/assign.ask"
+rec E-96 A '"summary":"an unassigned child"'; printf 'E-96\n' > "$T/children/E-95"; rec E-95 A '"type":"Epic","branch":"feat/E-95-assign"'
+cat > "$T/claude.out" <<'EOF'
+{"type":"result","total_cost_usd":0.12,"result":"Drafted.\nPLAN_RESULT: {\"draft\": \"Spine: the AC1 spec\", \"owners\": {\"AC1\": \"E-96\"}}"}
+EOF
+out=$(admit E-95 --by ben)
+check "#1591 at ask, the plan the person reads says starting assigns the unassigned children to them" 'grep -q "^Starting it assigns E-96 to you, as no one has it: your start is the answer to the assign question above.$" "$ES/E-95/plan.md"'
+answer E-95 start; out=$(btick)
+check "#1591 at ask, the person's start seeds the feature batch with --assign yes, and it starts" '[ "$(tail -1 "$T/plan.calls")" = "E-95 --json --assign yes E-11 E-96 (seed)" ] && [ "$(eget E-95 tickets.E-95)" = undefined ] && [ "$(eget E-95 tickets.E-96.held_by)" = E-11 ] && grep -q "^E-95.s feature batch started on feat/E-95-assign" "$ES/E-95/supervisor.log"'
+rm -rf "$EB/E-95" "$ES/E-95"; rm -f "$T/assign.ask"
 
 # DS-591: a child the seed takes out because its own repo refused it still reaches the person: the epic
 # stays, parked on the refusal, where needs-you and the digest read it, and the rest of the batch starts.
