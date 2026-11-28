@@ -1,0 +1,155 @@
+// The desk app's Jira tab, read by desk-ui.mjs: a ticket as Jira has it now, fetched with the repo's own
+// desk-jira sign-in from its checkout, so the token stays in desk-jira and never reaches this process's
+// answer. Only the fields named here reach the window; Jira's rendered HTML is rebuilt from an allow-list
+// of tags (sanitiseHtml), with every attribute dropped but a link's https href.
+//   makeJiraReader({ jira, now }) -> { read(ticket, repo) }
+// `ticket` is desk-q-model.mjs ticketPageJson's; `repo` is { name, tracker, at() }, at() the repo's
+// checkout as { cwd, env } (desk-q-model.mjs checkoutOf), which may throw. A read less than 30 s old
+// is answered from the cache without running desk-jira.
+import { execFile } from 'node:child_process';
+
+const JIRA_TTL_MS = 30 * 1000;
+const JIRA_TIMEOUT_MS = 30 * 1000;
+export const COMMENTS_SHOWN = 5;
+const FIELDS = 'summary,status,issuetype,priority,assignee,description,updated';
+const JIRA_KEY = /^[A-Z][A-Z0-9_]*-[0-9]+$/;
+
+// desk-jira with no shell, in the repo's checkout: { exit, stdout, stderr }.
+export const runJira = (args, { cwd, env }) => new Promise((resolve) => {
+  execFile('desk-jira', args, { cwd, env, shell: false, timeout: JIRA_TIMEOUT_MS, maxBuffer: 32 << 20, encoding: 'utf8' },
+    (err, stdout, stderr) => resolve({ exit: err ? (Number.isInteger(err.code) ? err.code : null) : 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') }));
+});
+
+// ---- the sanitiser ---------------------------------------------------------------------------
+
+const KEEP = new Set(['p', 'br', 'hr', 'b', 'strong', 'i', 'em', 'u', 's', 'del', 'ins', 'sub', 'sup', 'small', 'code', 'pre', 'tt', 'kbd',
+  'blockquote', 'q', 'cite', 'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption', 'span', 'div', 'a']);
+const VOID = new Set(['br', 'hr']);
+// Tags whose content is dropped with them, as none of it is text to read.
+const DROP = new Set(['script', 'style', 'iframe', 'frame', 'frameset', 'object', 'embed', 'noscript', 'noembed', 'template',
+  'textarea', 'select', 'svg', 'math', 'title', 'head', 'xmp', 'plaintext', 'applet']);
+const TOKEN = /<!--[\s\S]*?(?:-->|$)|<!\[CDATA\[[\s\S]*?(?:\]\]>|$)|<[!?][^>]*>?|<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:[^>"']|"[^"]*"|'[^']*')*)>|</g;
+const ENTITY = /&(?!(?:#[0-9]{1,7}|#x[0-9a-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]{1,31});)/g;
+const text = (s) => s.replace(ENTITY, '&amp;').replace(/>/g, '&gt;');
+const NAMED = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', colon: ':', sol: '/', tab: '\t', newline: '\n' };
+const decode = (s) => s.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);?/g, (m, e) => {
+  if (e[0] !== '#') return NAMED[e.toLowerCase()] ?? m;
+  const n = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+  return Number.isFinite(n) && n > 0 && n < 0x110000 ? String.fromCodePoint(n) : '';
+});
+const escAttr = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+// A link's href as the window may follow it: https only, a site-relative one resolved against the
+// Jira site; anything else (javascript:, data:, a protocol-relative //host) is no link.
+function hrefOf(attrs, site) {
+  const m = /(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs);
+  if (!m) return null;
+  // Control characters and spaces are dropped as a browser does before it reads the scheme.
+  const raw = decode(m[1] ?? m[2] ?? m[3] ?? '').replace(/[\u0000- \u007f]+/g, '');
+  let url;
+  try { url = raw.startsWith('/') && !raw.startsWith('//') && site ? new URL(raw, `https://${site}`) : new URL(raw); } catch { return null; }
+  return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
+}
+
+// Jira's rendered HTML as the window may draw it: the allowed tags with no attributes but an <a>'s
+// https href, every other tag gone (with its content, for DROP), comments gone, and text kept as text.
+export function sanitiseHtml(html, site = null) {
+  const s = String(html ?? '');
+  let out = '', last = 0, m;
+  TOKEN.lastIndex = 0;
+  while ((m = TOKEN.exec(s))) {
+    out += text(s.slice(last, m.index));
+    last = TOKEN.lastIndex;
+    const [whole, close, rawName, attrs = ''] = m;
+    if (whole === '<') { out += '&lt;'; continue; }
+    if (!rawName) continue; // a comment, CDATA, doctype or processing instruction
+    const name = rawName.toLowerCase();
+    if (DROP.has(name)) {
+      if (close || /\/\s*$/.test(attrs)) continue;
+      const end = new RegExp(`</${name}\\s*>`, 'ig');
+      end.lastIndex = last;
+      const e = end.exec(s);
+      last = e ? end.lastIndex : s.length;
+      TOKEN.lastIndex = last;
+      continue;
+    }
+    if (!KEEP.has(name)) continue;
+    if (close) { if (!VOID.has(name)) out += `</${name}>`; continue; }
+    if (name === 'a') {
+      const href = hrefOf(attrs, site);
+      out += href ? `<a href="${escAttr(href)}" rel="noreferrer">` : '<a>';
+      continue;
+    }
+    out += `<${name}>`;
+  }
+  return out + text(s.slice(last));
+}
+
+// ---- the reader ------------------------------------------------------------------------------
+
+const asNone = (t, repo) => {
+  const n = /^issue-([0-9]+)$/.exec(t.key)?.[1];
+  return { state: 'none', text: `${repo.name} has no Jira site set, so tickets link to GitHub issues.`,
+    issue: n && t.gh_repo ? { number: Number(n), url: `https://github.com/${t.gh_repo}/issues/${n}` } : null };
+};
+// What a failed desk-jira run says, as the tab says it. Its stderr is read here and never sent.
+function failed(ran, t, repo) {
+  const err = ran.stderr;
+  if (/^HTTP 401 from /m.test(err) || /authentication failed/.test(err)) {
+    return { state: 'auth', text: `Jira didn't accept ${repo.name}'s token. Run /desk-setup to add a new one.` };
+  }
+  if (/^no (?:token|email) for /m.test(err)) return { state: 'auth', text: `desk-jira has no Jira sign-in for ${repo.name}. Run /desk-setup to add one.` };
+  if (/^no Jira site for |^Tracker is none for /m.test(err)) return asNone(t, repo);
+  if (/^HTTP 404 from /m.test(err)) return { state: 'error', text: `Jira has no ${t.key}, or ${repo.name}'s Jira sign-in can't see it.` };
+  return { state: 'error', text: `Jira isn't answering, so ${t.key} can't be read. Try Refresh in a minute.` };
+}
+
+const nameOf = (x) => (x && typeof x === 'object' ? String(x.displayName ?? x.name ?? '') || null : null);
+const siteOf = (browse) => /^https:\/\/([^/]+)\/browse\/$/.exec(browse ?? '')?.[1] ?? null;
+
+// The issue and its newest comments, as the tab shows them: only the fields named here.
+function fromJira(t, issue, comments) {
+  const f = issue.fields ?? {}, r = issue.renderedFields ?? {};
+  const site = siteOf(t.jira_browse);
+  const list = (Array.isArray(comments.comments) ? comments.comments : []).slice(0, COMMENTS_SHOWN).map((c) => ({
+    author: nameOf(c.author) ?? 'Someone', at: typeof c.created === 'string' ? c.created : null,
+    html: sanitiseHtml(c.renderedBody ?? '', site) }));
+  return { key: String(issue.key ?? t.key), type: nameOf(f.issuetype), status: nameOf(f.status), priority: nameOf(f.priority), assignee: nameOf(f.assignee),
+    summary: String(f.summary ?? ''), description_html: sanitiseHtml(r.description ?? '', site), updated: typeof f.updated === 'string' ? f.updated : null,
+    comments: list, comments_total: Number.isInteger(comments.total) ? comments.total : list.length, url: `${t.jira_browse}${t.key}` };
+}
+
+export function makeJiraReader({ jira = runJira, now = Date.now } = {}) {
+  const cache = new Map(); // `<repo name>#<KEY>` -> { at, issue }
+
+  // { status, body }: body.state is ok, none, auth or error, with `text` for all but ok.
+  async function read(t, repo) {
+    if (!t.jira_browse || repo.tracker === 'none') return { status: 200, body: asNone(t, repo) };
+    if (!JIRA_KEY.test(t.key)) return { status: 200, body: { state: 'error', text: `${t.key} is not a Jira key, so it has no Jira ticket.` } };
+    const id = `${repo.name}#${t.key}`;
+    const hit = cache.get(id);
+    if (hit && now() - hit.at < JIRA_TTL_MS) return { status: 200, body: shaped(hit) };
+    let at;
+    try { at = repo.at(); } catch (e) { return { status: 200, body: { state: 'error', text: e.message } }; }
+    const key = encodeURIComponent(t.key);
+    const [issueRun, commentRun] = await Promise.all([
+      jira(['api', `api/2/issue/${key}?fields=${FIELDS}&expand=renderedFields`], at),
+      jira(['api', `api/2/issue/${key}/comment?orderBy=-created&maxResults=${COMMENTS_SHOWN}&expand=renderedBody`], at),
+    ]);
+    const bad = [issueRun, commentRun].find((x) => x.exit !== 0);
+    if (bad) {
+      console.error(`desk-ui: desk-jira api ${id} exited ${bad.exit}`);
+      return { status: 200, body: failed(bad, t, repo) };
+    }
+    let issue;
+    try { issue = fromJira(t, JSON.parse(issueRun.stdout), JSON.parse(commentRun.stdout)); }
+    catch { console.error(`desk-ui: desk-jira api ${id} answered with no JSON`); return { status: 200, body: failed({ stderr: '' }, t, repo) }; }
+    const entry = { at: now(), issue };
+    cache.set(id, entry);
+    return { status: 200, body: shaped(entry) };
+  }
+  const shaped = ({ at, issue }) => ({ state: 'ok', issue, as_of: new Date(at).toISOString() });
+
+  return { read };
+}

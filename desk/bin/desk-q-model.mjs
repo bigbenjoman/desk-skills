@@ -4907,7 +4907,7 @@ function mergedAtOf(t, pr, ps) {
 }
 
 // What the desk app's ticket page reads (desk-ui GET /api/repos/<slug>/tickets/<KEY>): the facts its
-// state line, Overview tab and PR & CI tab are drawn from, each as the queue and the last pass hold it.
+// state line, Overview, PR & CI and Jira tabs are drawn from, each as the queue and the last pass hold it.
 // null where batch `r` has no ticket `key`.
 export function ticketPageJson(r, key, { now = Date.now(), checkin = false } = {}) {
   const t = r.q?.tickets?.[key];
@@ -4934,6 +4934,9 @@ export function ticketPageJson(r, key, { now = Date.now(), checkin = false } = {
     pos: x?.pos ?? null, places: r.places ?? null, title: tr.summary ?? null,
     stage: k === 'running' ? stageOf(x) : null,
     question: t.state === 'parked' ? t.park?.question ?? null : null, open_questions: t.open_questions ?? 0,
+    // The write its park waits for the person to approve, its text verbatim.
+    approve: t.state === 'parked' && typeof t.park?.approve?.body === 'string'
+      ? { kind: String(t.park.approve.kind ?? ''), target: String(t.park.approve.target ?? ''), body: t.park.approve.body } : null,
     hold: h ? { text: h.text } : null, stopped: stoppedBy(r, k, t, heldAsks(t) ? null : h), behind, wait: ['ready', 'queued'].includes(k) ? startWait(r, t) : null,
     collides: keysOf(t.collides_with),
     fix: f ? { try: f.try ?? null, of: f.of ?? null } : null,

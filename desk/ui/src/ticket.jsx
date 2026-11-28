@@ -1,6 +1,7 @@
-// The ticket page (screen-spec §6.1-6.3, §6.5), at /t/<repo>/<KEY>[/pr]: the header and its state line,
-// then the Overview or PR & CI tab. Read only. The ticket comes from the server's queue reader and the
-// PR from its GitHub read (desk-ui.mjs), so no GitHub or Jira credential reaches the window.
+// The ticket page (screen-spec §6.1-6.3, §6.5, §6.6), at /t/<repo>/<KEY>[/pr|/jira]: the header and its
+// state line, then the Overview, PR & CI or Jira tab. Read only. The ticket comes from the server's queue
+// reader, the PR from its GitHub read and the Jira ticket from its desk-jira read (desk-ui.mjs), so no
+// GitHub or Jira credential reaches the window.
 import { useCallback, useEffect, useState } from 'react';
 import { Icon } from './icons.jsx';
 import { TicketLink } from './frame.jsx';
@@ -75,7 +76,7 @@ function Header({ t, tab, go, base }) {
   const [glyph, word, tone] = stateOf(t);
   const line = stateLine(t);
   const meta = [t.type, t.size && `size ${t.size}`, t.lane && t.lane !== '?' && `lane ${t.lane}`, t.pos != null && t.places != null && `position ${t.pos} of ${t.places}`].filter(Boolean).join(' · ');
-  const tabs = [['overview', 'Overview', base], ['pr', 'PR & CI', `${base}/pr`]];
+  const tabs = [['overview', 'Overview', base], ['pr', 'PR & CI', `${base}/pr`], ['jira', 'Jira', `${base}/jira`]];
   return (
     <header className="flex flex-col gap-2.5 border-b border-border px-5 pt-4">
       <div className="flex items-center gap-1 text-xs text-muted-fg">{t.repo} <Icon name="chevron-right" size={12} /> Queue <Icon name="chevron-right" size={12} /><b className="font-medium text-foreground">{t.key}</b></div>
@@ -294,7 +295,116 @@ export function PrTab({ t, get, base }) {
   );
 }
 
-// /t/<repo>/<KEY>[/pr]: <repo> is the snapshot's repos[].name.
+// The writes a parked worker waits for the person to approve that go to Jira, each its gate block's kind.
+const JIRA_WRITES = { 'jira-comment': 'JIRA COMMENT', 'jira-transition': 'JIRA TRANSITION', 'jira-edit': 'JIRA EDIT', 'jira-ticket': 'JIRA TICKET' };
+export const jiraWrites = (t) => (t.approve && Object.hasOwn(JIRA_WRITES, t.approve.kind) ? [t.approve] : []);
+// A write as its gate block reads: the kind, the target, then the exact text.
+export const gateBlock = (w) => `${JIRA_WRITES[w.kind]} — awaiting approval${w.target ? `\ntarget : ${w.target}` : ''}\n---\n${w.body}`;
+const DESC_LONG = 1500;
+const when = (iso) => {
+  const d = new Date(iso);
+  return d.toDateString() === new Date().toDateString() ? clock(iso) : `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${clock(iso)}`;
+};
+// The server's sanitised HTML (desk-ui-jira.mjs sanitiseHtml); a link in it opens in the browser.
+const followLink = (e) => {
+  const a = e.target.closest?.('a');
+  if (!a) return;
+  e.preventDefault();
+  const href = a.getAttribute('href');
+  if (href) window.desk?.openExternal?.(href);
+};
+const HTML = 'min-w-0 break-words text-[13px] leading-5 [&_a]:underline [&_a]:underline-offset-2 [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3 [&_code]:font-mono [&_code]:text-xs '
+  + '[&_h1]:font-semibold [&_h2]:font-semibold [&_h3]:font-semibold [&_h4]:font-semibold [&_li]:my-0.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-1.5 [&_pre]:my-1.5 [&_pre]:overflow-auto [&_pre]:rounded-md '
+  + '[&_pre]:bg-subtle [&_pre]:p-2.5 [&_pre]:font-mono [&_pre]:text-xs [&_table]:border-collapse [&_td]:border [&_td]:border-border [&_td]:px-2 [&_td]:py-1 [&_th]:border [&_th]:border-border [&_th]:px-2 [&_th]:py-1 [&_ul]:list-disc [&_ul]:pl-5';
+const Html = ({ html, className = '' }) => <div className={`${HTML} ${className}`} onClick={followLink} dangerouslySetInnerHTML={{ __html: html }} />;
+
+function Description({ html }) {
+  const [all, setAll] = useState(false);
+  if (!html.trim()) return <p className="m-0 text-[13px] text-muted-fg">No description.</p>;
+  const long = html.length > DESC_LONG;
+  return (
+    <div data-jira-description="">
+      <Html html={html} className={long && !all ? 'max-h-60 overflow-hidden' : ''} />
+      {long && <button type="button" className={`${LINK} mt-1.5`} onClick={() => setAll((x) => !x)}>{all ? 'Show less' : 'Show all'}</button>}
+    </div>
+  );
+}
+
+function PendingWrites({ writes }) {
+  if (!writes.length) return null;
+  const one = writes.length === 1;
+  return (
+    <div data-jira-writes={writes.length} className="flex flex-col gap-2 rounded-lg border border-needs-bd bg-needs-bg px-4 py-3 text-[13px]">
+      <b className="font-semibold">{writes.length} Jira write{one ? '' : 's'} wait{one ? 's' : ''} for your approval</b>
+      {writes.map((w, i) => (
+        <pre key={i} className="m-0 rounded-md border border-border bg-background px-3 py-2.5 font-mono text-[12.5px] leading-5 break-words whitespace-pre-wrap">{gateBlock(w)}</pre>
+      ))}
+    </div>
+  );
+}
+
+function JiraIssue({ issue, asOf, refresh }) {
+  const rest = [issue.priority && `Priority ${issue.priority}`, issue.assignee ? `Assignee ${issue.assignee}` : 'Unassigned'].filter(Boolean).join(' · ');
+  return (
+    <section className="flex flex-col gap-3 rounded-lg border border-border bg-card px-4 py-3.5">
+      <div className="flex flex-wrap items-center gap-2 text-[13px]">
+        <span className="font-mono font-semibold">{issue.key}</span>
+        {issue.type && <span className="text-muted-fg">· {issue.type} ·</span>}
+        {issue.status && <span data-jira-status="" className="rounded-full border border-border px-2 text-xs leading-5 font-medium">{issue.status}</span>}
+        <span className="text-muted-fg">· {rest}</span>
+        <span className="ml-auto shrink-0 text-xs text-muted-fg">As of {clock(asOf)} · <button type="button" className="underline" onClick={refresh}>Refresh</button></span>
+      </div>
+      {issue.summary && <h2 className="m-0 text-sm font-semibold">{issue.summary}</h2>}
+      <Description html={issue.description_html} />
+      <div className="border-t border-border" />
+      {issue.comments.length ? (
+        <ul aria-label="Comments" className="m-0 flex list-none flex-col gap-3 p-0">
+          {issue.comments.map((c, i) => (
+            <li key={i} data-jira-comment="" className="flex flex-col gap-0.5">
+              <span className="text-[13px]"><b className="font-semibold">{c.author}</b>{c.at && <span className="text-muted-fg"> {when(c.at)}</span>}</span>
+              <Html html={c.html} />
+            </li>
+          ))}
+          {issue.comments_total > issue.comments.length && <li className="text-xs text-muted-fg">The last {issue.comments.length} of {issue.comments_total} comments. Open in Jira for the rest.</li>}
+        </ul>
+      ) : <p className="m-0 text-[13px] text-muted-fg">No comments yet.</p>}
+    </section>
+  );
+}
+
+export function JiraTab({ t, get, base }) {
+  const [read, setRead] = useState(null);
+  const [n, setN] = useState(0);
+  const refresh = useCallback(() => setN((x) => x + 1), []);
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      try {
+        const r = await get(`${base}/jira`);
+        const body = await r.json();
+        if (live) setRead(r.ok ? body : { state: 'error', text: body?.error?.message ?? `${t.key} can't be read from Jira.` });
+      } catch { if (live) setRead({ state: 'error', text: `The server didn't answer, so ${t.key} can't be read from Jira.` }); }
+    })();
+    return () => { live = false; };
+  }, [get, base, n, t.key]);
+  const writes = jiraWrites(t);
+  const url = read?.issue?.url ?? (t.jira_browse ? `${t.jira_browse}${t.key}` : null);
+  return (
+    <div className="flex min-w-0 flex-col gap-4 p-5" data-jira-state={read?.state ?? 'loading'}>
+      {!read && <p role="status" className="m-0 text-[13px] text-muted-fg">Reading {t.key} from Jira…</p>}
+      {read?.state === 'none' && (
+        <p className="m-0 text-[13px] text-muted-fg">{read.text}{read.issue && <>{' '}<button type="button" className={`${LINK} inline-flex items-center gap-0.5`} onClick={external(read.issue.url)}>Open issue #{read.issue.number} <Icon name="arrow-up-right" size={12} /></button></>}</p>
+      )}
+      {(read?.state === 'auth' || read?.state === 'error') && <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{read.text}</p>}
+      {read?.state === 'ok' && <JiraIssue issue={read.issue} asOf={read.as_of} refresh={refresh} />}
+      <PendingWrites writes={writes} />
+      {url && read?.state !== 'none' && <span><button type="button" className={BTN} onClick={external(url)}>Open in Jira <Icon name="arrow-up-right" size={12} /></button></span>}
+    </div>
+  );
+}
+
+const TABS = ['overview', 'pr', 'jira'];
+// /t/<repo>/<KEY>[/pr|/jira]: <repo> is the snapshot's repos[].name.
 export function TicketPage({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
   const [, , name = '', key = '', tab = 'overview'] = path.split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
   const repo = (snapshot?.repos ?? []).find((r) => r.name === name);
@@ -317,8 +427,8 @@ export function TicketPage({ path, go, snapshot, get = (u, o) => fetch(u, o) }) 
   const base = ticketPath(name, key);
   return (
     <div className="flex min-h-full flex-col">
-      <Header t={t} tab={tab === 'pr' ? 'pr' : 'overview'} go={go} base={base} />
-      {tab === 'pr' ? <PrTab t={t} get={get} base={api} /> : <Overview t={t} go={go} />}
+      <Header t={t} tab={TABS.includes(tab) ? tab : 'overview'} go={go} base={base} />
+      {tab === 'pr' ? <PrTab t={t} get={get} base={api} /> : tab === 'jira' ? <JiraTab t={t} get={get} base={api} /> : <Overview t={t} go={go} />}
     </div>
   );
 }
