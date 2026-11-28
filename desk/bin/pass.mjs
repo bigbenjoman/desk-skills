@@ -847,6 +847,15 @@ const MID_STAGE_CEILING = 6;
 // it runs after the raise: one spawned from its handoff and one resumed after it was stopped.
 const handoffPctEnv = (t) => (t.handoff_pct != null ? { DESK_HANDOFF_PCT: String(t.handoff_pct) } : {});
 
+// The PR a Stage 7 or 4b handoff works on: the one the ticket recorded, else the one open PR whose head
+// is its branch, since a PR the session opened itself is not recorded on the ticket yet. Null with none.
+function handoffPr(t) {
+  const own = ownPr(t);
+  if (own != null) return own;
+  const open = openPrOf({ key: t.key, repo: GH_REPO, worktree: t.worktree });
+  return open?.head === t.branch ? open.number : null;
+}
+
 function handedOff(t, said, { log, h, imgs, stopped }) {
   logDecisions(t, log, null);
   const stage = handoffStage(said);
@@ -873,14 +882,7 @@ function handedOff(t, said, { log, h, imgs, stopped }) {
   if (repeats && head && t.handoff_head && head !== t.handoff_head
     && Number(sh('git', ['-C', t.worktree, 'rev-list', '--count', '--no-merges', '--cherry-pick', '--right-only', `${t.handoff_head}...${head}`, `^origin/${DEFAULT_BRANCH}`], { tolerant: true })) > 0) repeats = 0;
   // At Stage 7 or 4b a session that posted a review verdict at the head moved the PR on, commit or none.
-  // A PR the session opened itself is not recorded on the ticket yet: it is the open PR on its branch.
-  const prOf = () => {
-    const own = ownPr(queue().tickets[t.key] ?? t);
-    if (own != null) return own;
-    const open = openPrOf({ key: t.key, repo: GH_REPO, worktree: t.worktree });
-    return open?.head === t.branch ? open.number : null;
-  };
-  const seven = stageless && EMPTY_STAGES[stage] ? prAtHandoff(prOf()) : null;
+  const seven = stageless && EMPTY_STAGES[stage] ? prAtHandoff(handoffPr(queue().tickets[t.key] ?? t)) : null;
   const posted = Boolean(seven?.verdict && head.startsWith(seven.verdict.sha));
   const stuck = stageless && !posted ? (Number(t.handoff_stuck) || 0) + 1 : 0;
   // Stage 7 or 4b stops resuming in a session after EMPTY_SEVEN_MAX empty handoffs: its PR's head goes
@@ -4737,7 +4739,7 @@ async function spawnHandoff(t, pick) {
   const stage = restart?.stage ?? handedTo;
   const { data } = readHandoff(STATE, t.key);
   const commits = branchCommits(t.worktree, `origin/${DEFAULT_BRANCH}`);
-  const briefPath = writeBrief(t, t.worktree, `${restart?.brief ?? refreshed.brief}${renderHandoff({ key: t.key, stage: handedTo, data, branch: t.branch, worktree: t.worktree, base: `origin/${DEFAULT_BRANCH}`, commits, pr: ownPr(t) })}`);
+  const briefPath = writeBrief(t, t.worktree, `${restart?.brief ?? refreshed.brief}${renderHandoff({ key: t.key, stage: handedTo, data, branch: t.branch, worktree: t.worktree, base: `origin/${DEFAULT_BRANCH}`, commits, pr: EMPTY_STAGES[handedTo] ? handoffPr(t) : ownPr(t) })}`);
   // The ticket's tier as the fresh spawn reads it, so a tier a requeue raised reaches this session too.
   // A Stage 7 session runs on §3b Worker models' text model where one is set, which the worker-model
   // lever leaves alone; the tier is kept, so a requeue raises the same tier it would have.

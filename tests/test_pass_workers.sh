@@ -1186,7 +1186,7 @@ check "#1762 AC1 and that comes before the findings so far" 'b=$(brief H-23); [ 
 h23=$(git -C "$T/wt/H-23" rev-parse HEAD)
 printf '#!/bin/sh\ncase "$*" in *"pr list"*) echo "[{\\"number\\":79,\\"headRefName\\":\\"fix/H-23\\",\\"title\\":\\"fix: H-23 the widget\\",\\"isCrossRepository\\":false}]" ;; *"pr view 79 "*) echo "{\\"number\\":79,\\"state\\":\\"OPEN\\",\\"headRefOid\\":\\"%s\\",\\"headRefName\\":\\"fix/H-23\\",\\"isCrossRepository\\":false,\\"reviews\\":[]}" ;; esac\nexit 0\n' "$h23" > "$T/stub/gh"
 midhand H-23 4b
-check "#1762 AC3 the first empty Stage 4b handoff resumes Stage 4b, its briefing naming the PR to push to" '[ "$(field H-23 handoff_stuck)" = 1 ] && [ "$(spawned_for H-23 | tail -1 | grep -o "stage=[^ ]*")" = stage=4b ]'
+check "#1762 AC3 the first empty Stage 4b handoff resumes Stage 4b, its briefing naming the PR to push to" '[ "$(field H-23 handoff_stuck)" = 1 ] && [ "$(spawned_for H-23 | tail -1 | grep -o "stage=[^ ]*")" = stage=4b ] && brief H-23 | grep -qF "Your PR #79 is open on this branch" && ! brief H-23 | grep -qF "no PR yet"'
 midhand H-23 4b
 check "#1762 AC3 the second sends the head of the PR on its branch to a review try, not a third Stage 4b session" 'echo "$out" | grep -qF "H-23 sent for PR #79 — review its head: its last 2 Stage 4b sessions handed off partway through on context" && [ "$(field H-23 fix.kind)" = "\"rereview\"" ] && [ "$(field H-23 fix.then)" = "\"5\"" ] && [ "$(field H-23 fix.replaces)" = "\"4b\"" ] && [ "$(field H-23 handoff)" = null ] && [ "$(spawned_for H-23 | wc -l | tr -d " ")" = 3 ] && [ "$(spawned_for H-23 | tail -1 | grep -o "stage=[^ ]*")" = stage= ]'
 hlog H-23 "AUTOPILOT_DONE: pr=79 jira=none"
