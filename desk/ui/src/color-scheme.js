@@ -2,19 +2,36 @@ import { createContext, useCallback, useContext, useEffect, useState } from 'rea
 
 const DARK = '(prefers-color-scheme: dark)';
 
-// The app's own display preferences (screen-spec §9.2): Theme and Density. Desk.app keeps them in its
+// The app's own display preferences (screen-spec §9.2): Theme, Density and Notifications. Desk.app keeps them in its
 // preferences file outside desk's state (window.desk.prefs / setPref); no desk command runs. A window
 // without that bridge (an older Desk.app) shows a choice at once but saves nothing, so setPref answers
 // false. Anything missing or unreadable is the default, with no error. The choices are declared here
 // only: the shell's file keeps whatever the window sends for a known key.
 export const THEMES = ['system', 'light', 'dark'];
 export const DENSITIES = ['comfortable', 'compact'];
-export const DEFAULT_PREFS = { theme: 'system', density: 'comfortable' };
+// Settings · Notifications, which the supervisor reads from the same file (desk/bin/notify-sender.mjs):
+// the kinds turned off, quiet hours (null for none), the repos muted and who sends them.
+export const NOTIFY_KINDS = ['production', 'digest', 'health', 'refused', 'driver', 'needs'];
+export const DEFAULT_NOTIFY = { off: ['needs'], quiet: null, muted: [], sender: 'desk' };
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+export function validNotify(n) {
+  if (!n || typeof n !== 'object' || Array.isArray(n)) return { ...DEFAULT_NOTIFY };
+  const q = n.quiet;
+  return {
+    off: Array.isArray(n.off) ? [...new Set(n.off.filter((k) => NOTIFY_KINDS.includes(k) && k !== 'production'))] : DEFAULT_NOTIFY.off,
+    quiet: q && HHMM.test(q.from) && HHMM.test(q.to) && q.from !== q.to ? { from: q.from, to: q.to } : null,
+    muted: Array.isArray(n.muted) ? [...new Set(n.muted.filter((s) => typeof s === 'string'))] : [],
+    sender: n.sender === 'supervisor' ? 'supervisor' : 'desk',
+  };
+}
+export const DEFAULT_PREFS = { theme: 'system', density: 'comfortable', notifications: DEFAULT_NOTIFY };
 const valid = (p) => ({
   theme: THEMES.includes(p?.theme) ? p.theme : DEFAULT_PREFS.theme,
   density: DENSITIES.includes(p?.density) ? p.density : DEFAULT_PREFS.density,
+  notifications: validNotify(p?.notifications),
 });
 const CHOICES = { theme: THEMES, density: DENSITIES };
+const allowed = (key, value) => (key === 'notifications' ? !!value && typeof value === 'object' && !Array.isArray(value) : !!CHOICES[key]?.includes(value));
 
 // `bridge` is window.desk (the tests pass a stub). -> { prefs, setPref(key, value) -> Promise<boolean> }
 export function usePrefs(bridge = globalThis.window?.desk) {
@@ -26,7 +43,8 @@ export function usePrefs(bridge = globalThis.window?.desk) {
     return () => { live = false; };
   }, [bridge]);
   const setPref = useCallback(async (key, value) => {
-    if (!CHOICES[key]?.includes(value)) return false;
+    if (!allowed(key, value)) return false;
+    if (key === 'notifications') value = validNotify(value);
     let saved = null;
     // Shown at once; the file follows.
     setPrefs((p) => ({ ...p, [key]: value }));

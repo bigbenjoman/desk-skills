@@ -10,7 +10,7 @@
 // own preferences (prefs, setPref).
 import { request } from 'node:http';
 import { execFile } from 'node:child_process';
-import { mkdirSync, readFileSync, renameSync, watchFile, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, statSync, watchFile, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -127,22 +127,63 @@ export async function externalUrl(raw, sites = async () => []) {
 // state, and written by no desk command. The window owns the choices and their defaults
 // (desk/ui/src/color-scheme.js): this file keeps a known key's one-word value, and a missing or
 // unreadable file reads as nothing, which the window shows as the defaults, with no error.
-export const PREF_KEYS = ['theme', 'density'];
+// Settings · Notifications is kept the same way, as { off, quiet, muted, sender }; the supervisor reads
+// it from here (desk/bin/notify-sender.mjs normalizeNotify, whose shape this keeps).
+export const PREF_KEYS = ['theme', 'density', 'notifications'];
 const word = (v) => typeof v === 'string' && /^[a-z][a-z-]{0,31}$/.test(v);
-const pick = (raw) => Object.fromEntries(PREF_KEYS.filter((k) => word(raw?.[k])).map((k) => [k, raw[k]]));
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const SLUG = /^[A-Za-z0-9._-]+__[A-Za-z0-9._-]+$/;
+// Settings · Notifications -> the value kept, or null for one that is not that shape.
+export function notifyPref(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const words = (a, max, ok) => (Array.isArray(a) ? [...new Set(a.filter(ok))].slice(0, max) : []);
+  const q = v.quiet;
+  return {
+    off: words(v.off, 10, word),
+    quiet: q && HHMM.test(q.from) && HHMM.test(q.to) ? { from: q.from, to: q.to } : null,
+    muted: words(v.muted, 200, (s) => typeof s === 'string' && SLUG.test(s)),
+    sender: v.sender === 'supervisor' ? 'supervisor' : 'desk',
+  };
+}
+const valueOf = (k, v) => (k === 'notifications' ? notifyPref(v) : word(v) ? v : null);
+const pick = (raw) => Object.fromEntries(PREF_KEYS.map((k) => [k, valueOf(k, raw?.[k])]).filter(([, v]) => v != null));
 export function readPrefs(file) {
   try { return pick(JSON.parse(readFileSync(file, 'utf8'))); } catch { return {}; }
 }
-// One choice changed -> the preferences as saved, or null for a key it does not keep or a value that is not a word.
+// One choice changed -> the preferences as saved, or null for a key it does not keep or a value not of its shape.
 export function writePrefs(file, change) {
   const keys = change && typeof change === 'object' && !Array.isArray(change) ? Object.keys(change) : [];
-  if (!keys.length || keys.some((k) => !PREF_KEYS.includes(k) || !word(change[k]))) return null;
-  const next = { ...readPrefs(file), ...Object.fromEntries(keys.map((k) => [k, change[k]])) };
+  if (!keys.length || keys.some((k) => !PREF_KEYS.includes(k) || valueOf(k, change[k]) == null)) return null;
+  const next = { ...readPrefs(file), ...Object.fromEntries(keys.map((k) => [k, valueOf(k, change[k])])) };
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(`${file}.tmp`, `${JSON.stringify(next, null, 2)}\n`);
   renameSync(`${file}.tmp`, file);
   return next;
 }
+
+// Desk as the notifier (desktop architecture §8): while it runs it writes notifier.json, { pid, at,
+// read }, every BEAT_MS, and shows each line the supervisor appends to notify-outbox.jsonl, { key,
+// title, body, route, at }, as a native notification whose click opens the window on `route`. `read` is
+// how far into the outbox it has shown, so a Desk that crashed shows what came while the heartbeat was
+// still fresh, unless it is older than OUTBOX_KEEP_MS. On quit the heartbeat says so, and the supervisor
+// shows the next one itself.
+export const BEAT_MS = 30 * 1000;
+export const OUTBOX_POLL_MS = 2000;
+export const OUTBOX_KEEP_MS = 5 * 60 * 1000;
+export const ROUTE = /^\/[A-Za-z0-9/_.%:-]{0,300}$/;
+// The whole lines of the outbox from byte `from` on -> { entries, end }; a shorter file starts again at 0.
+export function readOutbox(dir, from = 0) {
+  let buf;
+  try { buf = readFileSync(join(dir, 'notify-outbox.jsonl')); } catch { return { entries: [], end: 0 }; }
+  const start = from > buf.length ? 0 : from;
+  const last = buf.lastIndexOf(0x0a);
+  if (last < start) return { entries: [], end: start };
+  const entries = buf.subarray(start, last).toString('utf8').split('\n').flatMap((l) => {
+    try { const e = JSON.parse(l); return e && typeof e === 'object' ? [e] : []; } catch { return []; }
+  });
+  return { entries, end: last + 1 };
+}
+const outboxSize = (dir) => { try { return statSync(join(dir, 'notify-outbox.jsonl')).size; } catch { return 0; } };
 
 // Starts the desk-ui server's launchd job if it is not running; a running one is left alone.
 export const startJob = () => new Promise((resolve) => {
@@ -158,10 +199,13 @@ export function createShell(electron, {
   watch = (fn) => watchFile(tokenFile(paths), { interval: 2000 }, (cur, prev) => { if (cur.mtimeMs !== prev.mtimeMs) fn(); }),
   retryMs = RETRY_MS, setTimer = setTimeout, clearTimer = clearTimeout,
   prefsFile = () => join(electron.app.getPath('userData'), 'preferences.json'),
+  notifierDir = null, every = setInterval, now = Date.now, pid = process.pid,
 } = {}) {
   const { BrowserWindow, session, ipcMain, app, Notification } = electron;
   const ses = session.fromPartition(PARTITION);
   let win = null, view = null, load = null, timer = null, attempt = 0;
+  let pageReady = false;   // the server's page has finished loading in the window
+  let pending = null;      // the route a clicked notification opens once the page is ready
   let refusedToken = null; // the token the server refused at sign-in: not tried again until it changes
   let cardBoot = null;     // the run of the server the not-signed-in card is for: a new run gets one more try
   let signedBoot = null;   // the run of the server the window signed in to
@@ -224,7 +268,54 @@ export function createShell(electron, {
 
   function show(state, extra = {}) {
     view = state;
+    pageReady = false;
     if (win) quiet(win.loadFile(page, { query: { state, ...extra } }));
+  }
+  // A clicked notification: the window to the front, then on its route once the app's page is showing.
+  function deliver() {
+    if (!pending || !win || view !== 'app' || !pageReady) return;
+    win.webContents.send('desk:deep-link', pending);
+    pending = null;
+  }
+  function goTo(route) {
+    pending = ROUTE.test(route ?? '') ? route : '/inbox';
+    open();
+    deliver();
+  }
+  const kept = new Set(); // a notification is held until clicked or closed, or its click is lost
+  function showNative(e) {
+    const title = text(e?.title, 120);
+    if (!title || !Notification?.isSupported?.()) return;
+    const n = new Notification({ title, body: text(e.body, 500) ?? '' });
+    kept.add(n);
+    n.on?.('click', () => { kept.delete(n); goTo(e.route); });
+    n.on?.('close', () => kept.delete(n));
+    n.show();
+  }
+  if (notifierDir) {
+    let read = null;
+    try { const b = JSON.parse(readFileSync(join(notifierDir, 'notifier.json'), 'utf8')); if (Number.isSafeInteger(b?.read) && b.read >= 0) read = b.read; } catch { /* first run */ }
+    read ??= outboxSize(notifierDir);
+    const beat = (quit = false) => {
+      try {
+        mkdirSync(notifierDir, { recursive: true });
+        const file = join(notifierDir, 'notifier.json');
+        writeFileSync(`${file}.tmp`, `${JSON.stringify({ pid, at: new Date(now()).toISOString(), read, ...(quit ? { quit: true } : {}) })}\n`);
+        renameSync(`${file}.tmp`, file);
+      } catch { /* the supervisor finds it stale and shows its own */ }
+    };
+    const drain = () => {
+      const { entries, end } = readOutbox(notifierDir, read);
+      if (end === read) return;
+      read = end;
+      for (const e of entries) if (now() - Date.parse(e.at) < OUTBOX_KEEP_MS) showNative(e);
+      beat();
+    };
+    drain();
+    beat();
+    every(beat, BEAT_MS);
+    every(drain, OUTBOX_POLL_MS);
+    app?.on?.('will-quit', () => beat(true));
   }
   function unreachable() {
     refusedToken = null; // the server that comes back is a new one: its refusal is worth one more try
@@ -271,7 +362,7 @@ export function createShell(electron, {
       if (r.cookie.maxAge) cookie.expirationDate = Date.now() / 1000 + r.cookie.maxAge;
       await ses.cookies.set(cookie);
       if (!win) return;
-      load = r.loadToken; signedBoot = r.boot ?? ''; attempt = 0; fresh = true; view = 'app';
+      load = r.loadToken; signedBoot = r.boot ?? ''; attempt = 0; fresh = true; view = 'app'; pageReady = false;
       quiet(win.loadURL(`${origin}/`));
     })().catch(() => { if (win) unreachable(); }).finally(() => { busy = null; });
     return busy;
@@ -303,11 +394,12 @@ export function createShell(electron, {
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     // -3 is a load that another navigation replaced, not a failure.
     win.webContents.on('did-fail-load', (_e, code, _desc, url, isMain) => { if (isMain && code !== -3 && fromServer(url)) unreachable(); });
-    win.on('closed', () => { win = null; view = null; clearTimer(timer); timer = null; });
+    win.webContents.on('did-finish-load', () => { if (view === 'app') { pageReady = true; deliver(); } });
+    win.on('closed', () => { win = null; view = null; pageReady = false; clearTimer(timer); timer = null; });
     connect();
     return win;
   }
-  return { open, connect, get view() { return view; } };
+  return { open, connect, goTo, get view() { return view; } };
 }
 
 // One copy only: a second launch hands over to the first, whose window comes to the front.

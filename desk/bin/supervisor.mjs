@@ -26,7 +26,8 @@
 //     becomes AUTOPILOT_USER_APPROVED=1, `approved.base_push` AUTOPILOT_BASE_PUSH_APPROVED=1, and either
 //     one inherited from the environment is dropped, so the supervisor never grants what it was not given;
 //   - appends the report to <state>/supervisor.log;
-//   - sends one desktop notification (notify.mjs) for the pass's `push` entries the last notification did not carry
+//   - sends one desktop notification (notify-sender.mjs: Desk.app's while it runs, else notify.mjs's, and
+//     none for what Settings · Notifications holds back) for the pass's `push` entries the last notification did not carry
 //     (the check-in digest, a production-broken park, a failing health check), or for a pass that
 //     refused or failed, and for each ask handed on whose question-handling arm pushes it
 //     (question-arms.mjs), an idle tick included;
@@ -107,6 +108,7 @@ import { auditEnded } from './levers-audit.mjs';
 import { readInstalled, oldCode, lockVersion, AGENTS, plistPath, unitDir, unitPath, readUnit, restartDriver } from './installed.mjs';
 import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, launchctl, plist } from './run-by.mjs';
 import { notify as show } from './notify.mjs';
+import { held as heldBy, kindOf, readNotifyPrefs, routeOf, send } from './notify-sender.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
 import { lastBeat, writeBeat } from './borrow.mjs';
 import { recordAsks } from './ask-ledger.mjs';
@@ -397,11 +399,26 @@ function toPush(v) {
 // One notification: -> { err, said }. `err` is why it failed, so the next tick tries again; `said` is
 // what the log says went out. A computer with no notifier that works shows none and the log is the
 // record, so that counts as told: retrying could never succeed, and a batch is recorded idle only once
-// it is told.
-function notify(title, body) {
-  const n = show(title, body);
+// it is told. Desk.app shows it instead while it is the notifier (notify-sender.mjs), and `route` is
+// where its click opens.
+function notify(title, body, { key = null, route = '/inbox', prefs } = {}) {
+  const n = send({ title, body, key, route }, { show, ...(prefs ? { prefs } : {}) });
+  if (n.via === 'desk') return { err: null, said: 'sent to Desk' };
   if (!n.via) return { err: null, said: `none shown, no notifier here could show one (${n.error})` };
   return { err: n.error, said: 'sent' };
+}
+// Settings · Notifications: of `pushes`, those to show now and those it holds back ({ p, why }). A push
+// held back counts as told, so it is not sent once quiet hours end or the kind is turned back on.
+function sortPushes(pushes) {
+  const prefs = readNotifyPrefs();
+  const slug = E.repoSlug();
+  const shown = [], held = [];
+  for (const p of pushes) {
+    const why = heldBy(prefs, { kind: kindOf(p.key), slug });
+    if (why) held.push({ p, why }); else shown.push(p);
+  }
+  const note = held.length ? `not shown for ${held.map((h) => `${h.p.key} (${h.why})`).join(', ')}` : null;
+  return { shown, held, note, prefs, route: routeOf(slug, shown.find((p) => kindOf(p.key) === 'production') ?? shown[0]) };
 }
 // A notification's title names the repo, and the batch where it is a named one.
 const title = () => `desk: ${E.repoSlug()}${E.batchName() ? ` ${E.batchName()}` : ''}`;
@@ -772,10 +789,15 @@ function configRefused(state, s, log, intake) {
 function pushFresh(state, s, pushes, named, again) {
   const fresh = pushes.filter((p) => !s.notified.includes(p.key) && !sentElsewhere(state, p.key));
   if (!fresh.length) return { sent: true, line: pushes.length ? `notification: not sent, the last one already named ${named(pushes)}` : null };
-  const { err, said } = notify(title(), fresh.map((p) => p.text).join(' · '));
-  if (err) return { sent: false, line: `notification: failed (${err}) for ${named(fresh)}; the next ${again} tries again` };
+  const { shown, note, prefs, route } = sortPushes(fresh);
+  if (!shown.length) {
+    fresh.forEach((p) => sentThisTick.add(p.key));
+    return { sent: true, line: `notification: ${note}` };
+  }
+  const { err, said } = notify(title(), shown.map((p) => p.text).join(' · '), { key: shown[0].key, route, prefs });
+  if (err) return { sent: false, line: `notification: failed (${err}) for ${named(shown)}; the next ${again} tries again` };
   fresh.forEach((p) => sentThisTick.add(p.key));
-  return { sent: true, line: `notification: ${said} for ${named(fresh)}` };
+  return { sent: true, line: `notification: ${said} for ${named(shown)}${note ? `; ${note}` : ''}` };
 }
 
 // Takes <state>/supervisor.lock for this process: -> null, or the pid of the live run that holds it
@@ -841,7 +863,13 @@ function idleCheckin(state, s, log, stamp, { maintenance = true } = {}) {
 function pushOnce(state, s, log, stamp, what, p) {
   if (!p?.key || !p.text || s.notified.includes(p.key)) return;
   if (sentElsewhere(state, p.key)) { s.notified.push(p.key); writeState(state, s); return; }
-  const { err, said } = notify(title(), p.text);
+  const { shown, note, prefs, route } = sortPushes([p]);
+  if (!shown.length) {
+    log([`== ${stamp()} ${what}: notification ${note}`]);
+    s.notified.push(p.key); sentThisTick.add(p.key); writeState(state, s);
+    return;
+  }
+  const { err, said } = notify(title(), p.text, { key: p.key, route, prefs });
   log([`== ${stamp()} ${what}: ${err ? `notification failed (${err}) for ${p.key}; the next tick tries again` : `notification ${said} for ${p.key}`}`]);
   if (!err) { s.notified.push(p.key); sentThisTick.add(p.key); writeState(state, s); }
 }
@@ -1032,9 +1060,11 @@ function watchDriver(state, s, holder) {
   }
   // Retried each tick until it is out, so a notification that failed is not lost.
   if (d.failures >= DRIVER_NOTIFY_AFTER && !d.notified) {
-    const { err, said } = notify(title(), `The merge driver failed ${d.failures} starts in a row: ${d.reason}`);
+    const { shown, note, prefs } = sortPushes([{ key: 'merge-driver' }]);
+    const { err, said } = shown.length ? notify(title(), `The merge driver failed ${d.failures} starts in a row: ${d.reason}`, { key: 'merge-driver', prefs }) : { err: null, said: null };
     d.notified = !err;
-    lines.push(err ? `notification: failed (${err}) for the merge driver; the next tick tries again` : `notification: ${said} for the merge driver (${d.failures} failed starts in a row)`);
+    lines.push(err ? `notification: failed (${err}) for the merge driver; the next tick tries again`
+      : said ? `notification: ${said} for the merge driver (${d.failures} failed starts in a row)` : `notification: ${note.replace('merge-driver', 'the merge driver')}`);
   }
   return lines;
 }
