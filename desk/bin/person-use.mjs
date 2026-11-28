@@ -135,7 +135,7 @@ export function parseIdle(kind, text, now = Date.now()) {
 }
 
 // GetLastInputInfo's age in ms, or nothing where Windows will not say. Sent as -EncodedCommand, so
-// no quoting survives WSL's handing of it to Windows by luck.
+// its quotes reach PowerShell intact, through WSL's interop too.
 const WINDOWS_IDLE = 'Add-Type -TypeDefinition \'using System; using System.Runtime.InteropServices; public static class DeskIdle { '
   + '[StructLayout(LayoutKind.Sequential)] struct L { public uint cbSize; public uint dwTime; } '
   + '[DllImport("user32.dll")] static extern bool GetLastInputInfo(ref L l); '
