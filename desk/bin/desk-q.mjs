@@ -48,7 +48,7 @@ import { emitKeypressEvents } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { repoStateOf, repoDirs, otherRepoEnv, batchPaths, deskConfigRoot, repoPortClaims, portClashes, repoConfigValue, repoConfigValues, isNone, repoPermission, mergeGrant, mergeDriverHolder, releaseCommand, concurrencyLimits, machineWhy, availableGiB, spawnGate, skillsDir, costsPath, baseFixKey, subscriptionsPath, repoSubscriptions, personStepLabels, personInputLabels, psRows, machineValue, machineProfilePath, shortName, shownNames, slugOf, cloudSessions } from './desk-env.mjs';
-import { runsInCloud, startsInCloud, toHandoff, placedFront, keysOf, cloudAble, cloudArchiveWait } from './pass/shared.mjs';
+import { runsInCloud, startsInCloud, toHandoff, placedFront, keysOf, cloudAble, cloudArchiveWait, cloudFixRoute } from './pass/shared.mjs';
 import { modeLine as personModeLine, personUseRows } from './person-use.mjs';
 import { isHeld, stoppedHold, bareHold, bareHoldText, dateHeld, badLabelText, spinePark, readJsonOrRefuse, describeCrash, batchConcurrency, needsSession, prStatusOf, checksRerun, waitingOnRead, failedWhy, settlesByScript, personStep, triagePark, holdsKept, blockerThrough, unpromotedHolds, promotionWords, openUnknowns, planFirst, planFirstClaim, planFirstDue, sessionClaim, slotHeldBy, handoffWaitText } from './batch-state.mjs';
 import { DEFAULT_PLAN_FIRST_HOURS, PLAN_FIRST_ROW, planFirstWaitMs } from './claims.mjs';
@@ -3810,9 +3810,7 @@ function heldWords(r, key) {
 function startHold(r, t) {
   // A fix try that writes to a cloud PR's branch waits, whatever slot is free, until the person archives
   // that PR's session (spawn-loop's archiveWait).
-  let archived = new Set();
-  try { archived = r.stateDir ? readArchived(r.stateDir) : archived; } catch { /* none read as archived */ }
-  const session = cloudArchiveWait(t, archived);
+  const session = archiveSession(r, t);
   if (session) return { kind: 'archive', text: `waits for you to archive cloud session ${session} (needs-you)` };
   const held = heldWords(r, t.key);
   // A ticket that starts in a cloud session waits on shared files, which the pass holds a cloud start
@@ -3844,10 +3842,19 @@ function startHold(r, t) {
   if (r.live && m?.cap != null && m.running + ahead >= m.cap) return { kind: 'slot', text: `waits for a machine slot (${m.running} of ${m.cap} busy${more(m.running, m.cap)})` };
   return null;
 }
-const archiveHeld = (r, t) => { try { return cloudArchiveWait(t, r.stateDir ? readArchived(r.stateDir) : new Set()) != null; } catch { return false; } };
+// The cloud session ticket `t` waits on the person archiving, or null, as the pass's archiveWaitOf: a
+// fix try the pass sends to its live session (cloudFixRoute 'send') waits on no archive. desk-q cannot
+// read the effort lever, so it routes as with the lever off. An unreadable archive list reads as none
+// archived.
+function archiveSession(r, t) {
+  if (cloudFixRoute(t) === 'send') return null;
+  let archived = new Set();
+  try { archived = r.stateDir ? readArchived(r.stateDir) : archived; } catch { /* none read as archived */ }
+  return cloudArchiveWait(t, archived);
+}
 const localAhead = (r, t) => {
   const rows = r.rows ?? [], at = rows.findIndex((x) => x.t === t || x.t.key === t.key);
-  return rows.slice(0, Math.max(0, at)).filter((x) => x.k === 'ready' && !startsInCloud(x.t) && !heldWords(r, x.t.key) && !archiveHeld(r, x.t)).length;
+  return rows.slice(0, Math.max(0, at)).filter((x) => x.k === 'ready' && !startsInCloud(x.t) && !heldWords(r, x.t.key) && !archiveSession(r, x.t)).length;
 };
 const startWait = (r, t) => startHold(r, t)?.text ?? null;
 // Why a ready ticket has not started: startWait, or the pass that will start it.

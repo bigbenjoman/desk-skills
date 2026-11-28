@@ -327,6 +327,9 @@ const workers = (n) => `${n} worker${n === 1 ? '' : 's'}`;
 //   memory    { avail, start }: nothing starts, borrowed or not, below the spawn gate
 //   held      any other reason nothing starts this pass, or null
 //   lock      null when the lock was taken, else why it was not
+// The machine's count, as every borrowing line words it.
+const machineCount = (machine, running, claimed) => `machine ${machine}: ${running} running, ${claimed} claimed by other batches`;
+
 // -> { slots, own, borrow, line, count }   line is null when there is nothing to say
 export function borrowPlan({ on, share, cap, running, wanted, others = [], machine, memory = null, held = null, lock = null }) {
   const base = Math.max(0, share - running);
@@ -348,7 +351,7 @@ export function borrowPlan({ on, share, cap, running, wanted, others = [], machi
   const claims = others.filter((o) => o.live).map((o) => ({ ...o, claim: Math.min(Math.max(0, o.share - o.running), o.ready) })).filter((o) => o.claim > 0);
   const claimed = claims.reduce((n, o) => n + o.claim, 0);
   const room = Math.max(0, machine - runningAll);
-  const count = `machine ${machine}: ${runningAll} running, ${claimed} claimed by other batches`;
+  const count = machineCount(machine, runningAll, claimed);
   // Its own number first, as far as the machine has room; then borrowing, after the others' claims.
   const want = Math.min(base, wanted);
   const own = Math.min(want, room);
@@ -378,7 +381,7 @@ export function borrowedLine(plan, { share, running, spawned, lockHeld = 0 }) {
   const gate = lockHeld > 0 ? `: the lock gate held ${lockHeld}` : '';
   // The machine's running count after this pass's spawns, as desk-q then shows it: the plan's was
   // counted before them.
-  const count = plan.runningAll == null ? plan.count : `machine ${plan.machine}: ${plan.runningAll + spawned} running, ${plan.claimed} claimed by other batches`;
+  const count = machineCount(plan.machine, plan.runningAll + spawned, plan.claimed);
   if (!borrowed) return `borrowing: ${plan.borrow} may be borrowed, none started${gate} (${count})`;
   const unused = borrowed < plan.borrow && gate ? `, ${plan.borrow - borrowed} left unused${gate}` : '';
   return `borrowing: ${workers(borrowed)} borrowed this pass, so the batch runs ${running + spawned}: its own ${share} + ${total} borrowed${unused} (${count})`;
