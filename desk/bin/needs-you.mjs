@@ -84,7 +84,10 @@
 //                                                     after merge) on: desk-q shows it as checking (<session>)
 //                                                     and leaves it out of the person's count until it is
 //                                                     done, or the session is idle past §3b Release idle
-//                                                     claims after (hours) (the not-now register keeps it)
+//                                                     claims after (hours) (the not-now register keeps it).
+//                                                     A parked ticket's key takes its question on: desk-q
+//                                                     shows it under Waiting as being handled by <session>
+//                                                     until it is answered or parks again
 //
 // Two items are the repo's rather than a ticket's, and are named in place of one: `unset:<key>`, every
 // ticket parked naming a §3 row the repo's config does not set (done requeues them once it is set), and
@@ -146,7 +149,7 @@ import { dayAndTime } from './desk-q-eta.mjs';
 import { browserSignins, reviewerRecord } from './health.mjs';
 import { PAGE_RESUMES, readUploadQueue, SIGNIN_CMD, uploadPause, waitingPrs } from './upload-queue.mjs';
 import { sessionFile } from './find-playwright.mjs';
-import { gateHeldAt, loadRepos, shownRepos, holdOf, holdShown, heldDraft, heldAsks, resolveRepo, resumeOf, needsSession, queueRun, checkoutOf, timeOf, needsRows, needText, prWhy, andList, capital, keysOf, triageOf, usageHoldOf, stuckOf, behindPrs, worktreeBusy,worktreeBusyText, busyPark, outsideOf, JIRA_CATEGORY, personStepOf, inputAge, mtimeOf, sessionStalled, unmergedBlockers, throughOnRecord, BATCH_MERGES, HOLD_CAVEAT, batchMerging } from './desk-q.mjs';
+import { gateHeldAt, loadRepos, shownRepos, holdOf, holdShown, heldDraft, heldAsks, resolveRepo, resumeOf, needsSession, queueRun, checkoutOf, timeOf, needsRows, needText, prWhy, andList, capital, keysOf, triageOf, usageHoldOf, stuckOf, behindPrs, worktreeBusy,worktreeBusyText, busyPark, outsideOf, JIRA_CATEGORY, personStepOf, inputAge, mtimeOf, sessionStalled, unmergedBlockers, throughOnRecord, BATCH_MERGES, HOLD_CAVEAT, batchMerging, shownState } from './desk-q.mjs';
 import { answer, override, readDecisions, openQuestions, PRODUCTION_BROKEN, checkinTimes, DEFAULT_TIMES } from './digest.mjs';
 import { addPutOff, putOffEntry, notNowPath, readRegister, lookup, changedLine, changes, inputsHash, questionKey, addClaim, claimOf, clearClaim } from './not-now.mjs';
 import { claimHoursOf, claimLive, transcriptOf, SESSION_ID } from './claims.mjs';
@@ -1240,6 +1243,13 @@ export function liveClaim(r, key, register = readRegister(r.stateDir), now = Dat
   const c = claimOf(register, key);
   return c && claimLive(transcriptOf(c.session), c.at, claimHoursOf(r.slug).hours, now) ? c : null;
 }
+// A session's live claim on parked ticket `t` (claim <KEY> --by <session>), made since it last parked:
+// desk-q's Waiting row "being handled by <session>". A park after the claim needs the person again.
+export function parkClaim(r, t, register = readRegister(r.stateDir), now = Date.now()) {
+  if (t?.state !== 'parked' || !t.key) return null;
+  const c = liveClaim(r, t.key, register, now);
+  return c && !(Date.parse(c.at) < Date.parse(t.park?.since ?? '')) ? c : null;
+}
 // A follow item's need from its first "Check: " on (followItem's wording), whitespace folded: what
 // desk-q's and the digest's Checks after merge show. Any other item's need is kept whole.
 export function followCheckText(item) {
@@ -1283,6 +1293,7 @@ function followItem(r, t, { gate, ready, waiting }) {
   const checks = ready.map(({ s, failed }) => {
     const said = `${reviewStep(one(s.step)).trim().replace(/([^\s.])\.$/, '$1')}${rowSaid(s.row)}`;
     const ran = !failed ? '' : broken(failed) ? brokenWords(r, failed)
+      : failed.result === 'unchecked' ? ` A follow-step checker could not check it, twice: ${one(failed.found).replace(/\.$/, '')} (tried: ${one(failed.tried ?? '').replace(/\.$/, '')}; evidence: ${one(failed.evidence)}).`
       : ` A follow-step checker ran it and it failed: ${one(failed.found).replace(/\.$/, '')} (evidence: ${one(failed.evidence)}).`;
     return ` Check: ${stop(said)}${ran}`;
   }).join('');
@@ -2971,21 +2982,33 @@ export function ask({ word, text, until = [], options = [], recommend = null, ap
 // A session takes a follow item on (claim <item> --by <session>): desk-q shows it as checking (<session>)
 // and leaves it out of the person's count until done, or until the session is idle past §3b "Release
 // idle claims after (hours)" (liveClaim). `item` is its key (follow:<KEY>…) or the ticket it is about,
-// where that names one item.   -> { ok, line }
+// where that names one item. A parked ticket's key claims its question: desk-q shows it under Waiting
+// as being handled by <session> (parkClaim).   -> { ok, line }
 export function claim({ word = null, item, session, now = Date.now(), repos = loadRepos(now, word) }) {
   if (!SESSION_ID.test(String(session ?? ''))) return { ok: false, line: `--by wants a session id (letters, digits, - and _), not "${session ?? ''}"` };
   const c = collect({ word, now, repos, reads: null, ciRed: null });
   const follows = [...c.items, ...c.checking].filter((y) => y.kind === 'follow');
   const exact = follows.filter((y) => y.t.key === item || y.t.key === `${FOLLOW}${item}`);
-  const hits = exact.length ? exact : follows.filter((y) => y.ticket === item);
+  // A parked ticket's item, listed as needing the person or already handled by a session.
+  const parked = c.scope.filter((x) => !x.error && x.q).flatMap((r) => [...r.rows, ...(r.prs ?? [])]
+    .filter((x) => x.t.key === item && x.t.state === 'parked' && (needsRows(r).includes(x) || parkClaim(x.b ?? r, x.t, readRegister((x.b ?? r).stateDir), now)))
+    .map((x) => ({ r: x.b ?? r, q: r.q, ctx: r.ctx, t: x.t, ticket: x.t.key, parked: true })));
+  const hits = exact.length ? exact : parked.length ? parked : follows.filter((y) => y.ticket === item);
   const where = c.named ? ` in ${c.named.name}` : '';
-  if (!hits.length) return { ok: false, line: `no check after merge${where} is listed as ${item}, so nothing was claimed: claim takes a follow item's key (needs-you.mjs list shows them).` };
-  if (hits.length > 1) return { ok: false, line: `${item} names ${hits.length} checks after merge${where} (${hits.map((y) => `${y.t.key}${c.named ? '' : ` in ${y.r.name}`}`).join(', ')}): claim one by its key.` };
+  if (!hits.length) return { ok: false, line: `no check after merge or parked ticket${where} is listed as ${item}, so nothing was claimed: claim takes a follow item's key or a parked ticket's (needs-you.mjs list shows them).` };
+  if (hits.length > 1) return { ok: false, line: `${item} names ${hits.length} items${where} (${hits.map((y) => `${y.t.key}${c.named ? '' : ` in ${y.r.name}`}`).join(', ')}): claim one by its key${c.named ? '' : ' and repo'}.` };
   const [i] = hits;
+  // A park the orchestrator holds, or that waits on the person's approval, is settled only by its
+  // release or approval (as queue.mjs park --claimed-by refuses); one that needs the person for a reason
+  // a claim does not settle (a stalled handoff, a busy worktree) would stay in Needs you.
+  if (i.parked && (isHeld(i.t) || spinePark(i.t) || shownState(i.q, i.t, { ...i.ctx, handledBy: () => session }) !== 'waiting')) {
+    return { ok: false, line: `${i.r.repo} ${i.t.key} needs you for a reason a claim does not settle (${isHeld(i.t) || spinePark(i.t) ? 'only its release or approval settles it' : 'it would stay in Needs you'}), so nothing was claimed.` };
+  }
   if (!transcriptOf(session)) return { ok: false, line: `no transcript for session ${session} on this computer, so nothing was claimed: --by wants the id of a session here.` };
   addClaim({ item: i.t.key, session, ticket: i.ticket, at: new Date(now).toISOString() }, i.r.stateDir);
   const { hours } = claimHoursOf(i.r.slug);
   const until = hours > 0 ? `, or session ${session} has been idle past §3b Release idle claims after (${hours} hours)` : '';
+  if (i.parked) return { ok: true, line: `${i.r.repo} ${i.t.key}: claimed by session ${session}. desk-q shows it under Waiting as being handled by ${session} and leaves it out of your count until it is answered${until}.` };
   return { ok: true, line: `${i.r.repo} ${i.t.key}: claimed by session ${session}. desk-q shows it as checking (${session}) and leaves it out of your count until it is done${until}.` };
 }
 
