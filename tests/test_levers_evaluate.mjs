@@ -701,6 +701,51 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   const { leverChanges: pairChanges } = await import('../desk/bin/digest.mjs');
   const pairLines = pairChanges({ list: [{ slug: Q10b, state: stateOf(Q10b) }], now: new Date(NOW + 3_600_000) }).changes.map((c) => c.line);
   t('AC10 the digest lists the pair adopt as the repo\'s new default', pairLines.some((l) => l.startsWith('adopted codex with review-reuse together in q10b, now its default')), true);
+
+  // DS-1084: a pair trial ended on a guardrail with no estimate is put to Ben, and his "test it again"
+  // runs the trial again under a new trial id.
+  const { GUARDRAILS: GR } = await import('../desk/bin/lever-registry.mjs');
+  const { spendsNeedsYou } = await import('../desk/bin/lever-log.mjs');
+  const pairEnd = (slug, ptx, est) => append(slug, { kind: 'pair', levers: ptx.levers, pair: ptx.key, trial_id: ptx.id, from: 'trial', to: 'reverted', actor: 'levers-auto', reason_code: 'guardrail_review_p0_p1',
+    reason: 'review P0 and P1 findings per ticket worse than its margin with 97% probability', eval_id: 'evl_p', evidence_file: 'levers-evidence/evl_p.jsonl', at: at(-3),
+    guardrails: [{ name: 'acceptance', est: 0.1, p_worse: 0.05, status: 'ok' }, { name: 'review-p0-p1', scope: 'repo', est, lo90: null, hi90: null, margin: 1.25, p_worse: 0.9725, status: 'breached' }] });
+  const kept2 = (slug) => { byHand(slug, 'codex', 'adopted', at(-60)); byHand(slug, 'review-reuse', 'settled', at(-40)); return pairTrial({ slug, events: read(slug).events, states: AUTO, values: null, registry: QR, now: NOW }); };
+  const pairAsks = (slug) => eventsOf(slug, 'needs_you').filter((x) => x.reason_code === 'pair_revert_no_figure');
+  const P1 = 'acme__pairvoid';
+  const pt1 = kept2(P1);
+  const end1 = pairEnd(P1, pt1, null);
+  t('the pair trial reads ended before', pairTrial({ slug: P1, events: read(P1).events, states: AUTO, values: null, registry: QR, now: NOW }).state, 'reverted');
+  evalQ([repo(P1, [])]);
+  const ask = pairAsks(P1)[0];
+  t('DS-1084 AC1 the void pair end raises one needs-you item on the pair, naming it', [pairAsks(P1).length, ask?.pair, ask?.levers, ask?.revert_id, ask?.lever ?? null], [1, pt1.key, pt1.levers, end1.id, null]);
+  t('DS-1084 AC1 it names the check, says why the end no longer counts, and asks leave ended or test again',
+    [ask?.reason.includes(GR['review-p0-p1'].metric), /had no figure/.test(ask?.reason), /no longer counts/.test(ask?.reason), /Leave the pair ended, or test it again\?$/.test(ask?.reason), /null/.test(ask?.reason)], [true, true, true, true, false]);
+  evaluate({ repos: [repo(P1, [])], now: NOW + DAY, tz: 'UTC', root: join(T, `pooled-q-${++seq}`), frozen: false, fingerprints: FP, registry: QR });
+  t('DS-1084 AC1 it is raised once per end', pairAsks(P1).length, 1);
+
+  const P2 = 'acme__pairfigured';
+  pairEnd(P2, kept2(P2), 1.6);
+  evalQ([repo(P2, [])]);
+  t('DS-1084 a pair end on a guardrail with an estimate raises nothing', pairAsks(P2).length, 0);
+  const P3 = 'acme__pairmoved';
+  pairEnd(P3, kept2(P3), null);
+  byHand(P3, 'codex', 'off', at(-1));
+  evalQ([repo(P3, [])]);
+  t('DS-1084 a void pair end whose lever has changed since raises nothing', pairAsks(P3).length, 0);
+
+  // AC2: Ben's "test it again", a pair event to trial naming the trial it restarts.
+  const again = append(P1, { kind: 'pair', levers: pt1.levers, pair: pt1.key, restarts: pt1.id, from: 'reverted', to: 'trial', actor: 'ben', reason_code: 'ben_override', reason: 'tested again by hand', at: at(1), decision_id: 'd1' });
+  const pt2 = pairTrial({ slug: P1, events: read(P1).events, states: AUTO, values: null, registry: QR, now: NOW });
+  t('DS-1084 AC2 after Ben tests it again, the pair trial runs under a new trial id', [pt2.state, pt2.id !== pt1.id, pt2.id], ['trial', true, `${pt1.id}/${again.id}`]);
+  t('DS-1084 AC2 his call spends the needs-you item', spendsNeedsYou(ask, again), true);
+  evaluate({ repos: [repo(P1, qarms(P1, pt2.key, pt2.id, 5))], now: NOW + 2 * DAY, tz: 'UTC', root: join(T, `pooled-q-${++seq}`), frozen: false, fingerprints: FP, registry: QR });
+  const again1 = evalsOf(P1).filter((x) => x.lever === pt2.key).at(-1);
+  t('DS-1084 AC2 the next evaluation weighs the pair trial again under the new id', [again1?.state, again1?.trial_id, again1?.n.on, again1?.n.off], ['trial', pt2.id, 5, 5]);
+  t('DS-1084 AC2 and raises no second item for the old end', pairAsks(P1).length, 1);
+  const pin2 = assignPin('N-2', { slug: P1, size: 'S', states: AUTO, random: () => 0, now: new Date(NOW), inFlight: [], values: { 'worker-location': 'local' }, registry: QR }).pin;
+  t('DS-1084 AC2 a ticket admitted now draws the pair under the new id', pin2.trial_ids[pt2.key], pt2.id);
+  const restarted = pairChanges({ list: [{ slug: P1, state: stateOf(P1) }], now: new Date(NOW + 2 * DAY) }).changes.map((c) => c.line);
+  t('DS-1084 the digest words Ben\'s call as the trial started again', restarted.some((l) => l === 'started the trial of codex with review-reuse together again in pairvoid, by ben (decision `d1`)'), true);
 }
 
 // ---- a lever with more than two arms: each value weighed against the baseline ------------------------------

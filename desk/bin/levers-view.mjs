@@ -426,6 +426,11 @@ const LEVER_OFF = Object.freeze(['reverted', 'frozen']);
 // times desk has turned the lever off there and whether one more would freeze it, the sample a new test
 // starts towards, and each `levers decide` choice with its command. Empty for a lever the registry lacks.
 function decisionView({ e, before, all, repo, base }) {
+  // An item on a pair trial (levers-evaluate.mjs raisePairVoided) is decided on the pair's key.
+  if (e.pair != null) {
+    return { reason_code: e.reason_code ?? null, pair: e.pair, levers: e.levers ?? null, evidence: e.evidence_file ? { file: e.evidence_file, line: null } : null,
+      choices: ['off', 'trial'].map((choice) => ({ choice, command: `levers decide ${repo} ${e.pair} ${choice}` })) };
+  }
   const reg = REGISTRY[e.lever];
   if (!reg) return {};
   const last = before.filter((x) => isStateChange(x, e.lever)).at(-1);

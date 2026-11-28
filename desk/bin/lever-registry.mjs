@@ -223,6 +223,7 @@ export const REASON_CODES = Object.freeze({
   audit_missing: 'no blind audit has been recorded in this repo yet',
   audits_pending: 'blind audits are due and not yet recorded',
   value_missing: 'a lever with more than two arms is kept or set by hand with no value of its own recorded, so its tickets cannot be assigned arms',
+  pair_revert_no_figure: 'the pair trial was ended on a guardrail with no figure, so that end no longer counts',
 });
 
 // The wording for a reason code, or null for a code not in the list.

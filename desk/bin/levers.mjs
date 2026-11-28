@@ -5,6 +5,9 @@
 //                                            in the repo's lever log, and one line in its decision log
 //                                            with the same id. A lever with more than two arms takes
 //                                            one of its values or trial, never off
+//   levers decide <repo> <a+b> off|trial     Ben's call on the repo's ended pair trial of a with b:
+//                                            trial tests it again under a new trial id, off leaves it
+//                                            ended; one `pair` event, actor ben, and one decision line
 //   levers undo <repo> <lever>               reverses the lever's latest change there: desk's adopt is
 //                                            turned off by hand; Ben's own call puts the lever back in
 //                                            the state it had before it, with the needs-you items that
@@ -24,8 +27,8 @@ import { fileURLToPath } from 'node:url';
 import { batchPaths, configuredRepos, deskConfigRoot, leverRow, repoConfigValues, rowStates } from './desk-env.mjs';
 import { auditP0Replay } from './levers-audit.mjs';
 import { KEPT_STATES, REGISTRY, decideChoices, isValued } from './lever-registry.mjs';
-import { appendChecked, isStateChange, spendsNeedsYou, stampAfter as stamp } from './lever-log.mjs';
-import { leverStatesIn } from './levers-auto.mjs';
+import { appendChecked, isStateChange, read, spendsNeedsYou, stampAfter as stamp } from './lever-log.mjs';
+import { isPairKey, leverStatesIn, pairKey, pairTrial } from './levers-auto.mjs';
 import { CATEGORY, VALUES, choicesOf, recordLeverDecision } from './lever-changes.mjs';
 import { appendDecisions } from './decisions.mjs';
 import { readDecisions } from './digest.mjs';
@@ -112,8 +115,10 @@ function logDecision(state, entry) {
   }
 }
 
-// Ben's call on `lever` in `repo`: `off` or `trial`, or one of a valued lever's values. -> { event, entry, repo, text }
+// Ben's call on `lever` in `repo`: `off` or `trial`, or one of a valued lever's values. A pair's key
+// (`a+b`) in place of a lever is his call on its ended pair trial (decidePair). -> { event, entry, repo, text }
 export function decide({ repo, lever, choice, configRoot = deskConfigRoot(), now = new Date(), registry = REGISTRY }) {
+  if (isPairKey(lever)) return decidePair({ repo, key: lever, choice, configRoot, now, registry });
   const r = resolveRepo(repo, configRoot);
   checkLever(lever, registry);
   const choices = decideChoices(lever, registry);
@@ -145,6 +150,61 @@ export function decide({ repo, lever, choice, configRoot = deskConfigRoot(), now
   return {
     event, entry, repo: r,
     text: `levers decide: override recorded in ${r.name}/levers.jsonl (${lever} → ${choice}, actor ${BY_HAND}, decision ${event.decision_id}) · decision logged in decisions.jsonl`,
+  };
+}
+
+const PAIR_CHOICES = Object.freeze(['off', 'trial']);
+
+// Ben's call on the repo's ended pair trial `key` (levers-auto.mjs pairKey): `trial` tests it again, one
+// `pair` event to `trial` naming the trial it `restarts`, which pairTrial folds into a new trial id;
+// `off` leaves it ended, one `pair` event that keeps it reverted. Either spends the pair's needs-you item.
+// Refuses a pair the repo is not running, or one whose trial has not ended. -> { event, entry, repo, text }
+function decidePair({ repo, key, choice, configRoot, now, registry }) {
+  const r = resolveRepo(repo, configRoot);
+  const levers = key.split('+');
+  for (const l of levers) checkLever(l, registry);
+  if (levers.length !== 2 || pairKey(...levers) !== key) refuse(`levers decide: a pair is named by its two levers sorted and joined by +, as ${pairKey(...levers.slice(0, 2))}, not "${key}"`);
+  if (!PAIR_CHOICES.includes(choice)) refuse(`levers decide: the choice for a pair is ${PAIR_CHOICES.join(' or ')}, not "${choice}"`);
+  for (const l of levers) checkRow(r, l, configRoot);
+  const state = batchPaths(r.slug).state;
+  const states = rowStates(repoConfigValues(r.slug, 'levers', configRoot));
+  const to = choice === 'trial' ? 'trial' : 'reverted';
+  // A run that wrote its pair event but not its decision line is finished, not repeated.
+  const unlogged = (events) => {
+    const last = events.filter((e) => e.kind === 'pair' && e.pair === key).at(-1);
+    return last?.actor === BY_HAND && !!last.decision_id && last.to === to && !loggedIds(state).has(last.decision_id) ? last : null;
+  };
+  const why = (events) => {
+    const pt = pairTrial({ slug: r.slug, events, states, values: null, registry });
+    if (pt?.key !== key) return `levers decide: ${r.name} is not running a pair trial of ${levers.join(' with ')}${pt ? ` (its pair is ${pt.key})` : ''}`;
+    if (pt.state !== 'reverted') return `levers decide: the pair trial of ${levers.join(' with ')} in ${r.name} is ${pt.state}, not ended, so there is nothing to decide`;
+    return null;
+  };
+  const before = read(r.slug).events;
+  if (!unlogged(before) && why(before)) refuse(why(before));
+  let pending = null;
+  const written = appendFrom(r.slug, (events) => {
+    pending = unlogged(events);
+    if (pending) return null;
+    if (why(events)) return { why: why(events) };
+    const pt = pairTrial({ slug: r.slug, events, states, values: null, registry });
+    const at = stamp(events, now);
+    return {
+      kind: 'pair', levers, pair: key, ...(to === 'trial' ? { restarts: pt.id } : { trial_id: pt.id }), from: pt.state, to, actor: BY_HAND, reason_code: 'ben_override', at,
+      decision_id: decisionId(r.slug, key, choice, at),
+      reason: choice === 'trial' ? 'tested again by hand with levers decide (it was ended)' : 'left ended by hand with levers decide',
+    };
+  }, registry);
+  const event = written ?? pending;
+  const entry = {
+    id: event.decision_id, at: event.at, repo: r.ghRepo, ticket: null, question: `Is the pair trial of ${levers.join(' with ')} tested again in ${r.name}?`,
+    options: [choice, ...PAIR_CHOICES.filter((c) => c !== choice)], chose: choice, category: CATEGORY, pr: null, source: 'levers', run: null,
+    by: BY_HAND, slug: r.slug, lever: key, pair: levers,
+  };
+  logDecision(state, entry);
+  return {
+    event, entry, repo: r,
+    text: `levers decide: pair event recorded in ${r.name}/levers.jsonl (${key} → ${choice === 'trial' ? 'tested again' : 'left ended'}, actor ${BY_HAND}, decision ${event.decision_id}) · decision logged in decisions.jsonl`,
   };
 }
 

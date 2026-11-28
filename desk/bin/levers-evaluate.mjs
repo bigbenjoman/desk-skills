@@ -45,7 +45,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { basename, isAbsolute, join, relative } from 'node:path';
 import * as E from './desk-env.mjs';
 import { REGISTRY, DECISION_RULE, GUARDRAILS, leverFingerprints, isValued } from './lever-registry.mjs';
-import { appendWith, isStateChange, read, stampAfter } from './lever-log.mjs';
+import { appendWith, isStateChange, read, spendsNeedsYou, stampAfter } from './lever-log.mjs';
 import { leverStatesIn, trialId, holdbackEnd, pairTrial, ACTOR } from './levers-auto.mjs';
 import { recordLeverDecision } from './lever-changes.mjs';
 import { tryLock, unlock } from './dir-lock.mjs';
@@ -802,6 +802,7 @@ export function evaluate({
       });
     }
     // The repo's pair trial, once two quality-risk levers are kept alone.
+    if (!r.unreadable) raisePairVoided(r, at, written);
     const pt = r.unreadable ? null : pairTrial({ slug: r.slug, events: r.log.events, states: r.states, values: null, registry, now });
     if (pt?.state === 'trial') lines.push(evaluatePair({ r, pt, today, at, now, frozen, registry, written }));
     if (lines.length) {
@@ -859,6 +860,32 @@ function evaluatePair({ r, pt, today, at, now, frozen, registry, written }) {
     decision: to ? d.decision : 'hold', reason_code: d.reason_code, reason: d.to && !to ? `${d.reason}; not written, as the pair trial changed while it was evaluated` : d.reason, next: d.next,
     ...(incomplete.length ? { missing: incomplete } : {}), audits, ...evidence, desk_commit_range: commitRange(used), claude_versions: [], inputs_age_s: inputsAge(r, now),
   };
+}
+
+// The guardrail a logged pair event `e` ended its trial on where that guardrail had no estimate, or
+// null: an earlier evaluation read a check with no figure as breached, so that end is void.
+const pairVoidedBy = (e) => (e?.kind === 'pair' && e.to === 'reverted'
+  ? (e.guardrails ?? []).find((g) => guardCode(g.name) === e.reason_code && g.est == null) ?? null : null);
+// The needs-you item a void pair-trial end `e` raises, in repo `name`, `g` the guardrail it named.
+const pairVoidedText = (e, name, g) => `The trial of ${e.levers.join(' with ')} together was ended in ${name} on ${String(e.at).slice(0, 10)} because ${guardMetric(g.name)} read as worse, `
+  + `but that check had ${NO_FIGURE}: the tickets without the pair had none to compare against, so the end no longer counts. Leave the pair ended, or test it again?`;
+
+// Raises one needs-you item for each void pair-trial end in repo `r`'s log while nothing has changed the
+// pair since (no later event of the pair, no change to either lever), and never twice for one end.
+function raisePairVoided(r, at, written) {
+  for (const e of r.log.events ?? []) {
+    const g = pairVoidedBy(e);
+    if (!g) continue;
+    const ny = appendWith(r.slug, () => {
+      const events = read(r.slug).events;
+      if (events.some((x) => x.kind === 'needs_you' && x.revert_id === e.id)) return null;
+      const item = { pair: e.pair, levers: e.levers };
+      if (events.slice(events.findIndex((x) => x.id === e.id) + 1).some((x) => spendsNeedsYou(item, x))) return null;
+      return { kind: 'needs_you', ...item, actor: ACTOR, reason_code: 'pair_revert_no_figure', at: stampAfter(events, at), revert_id: e.id, trial_id: e.trial_id,
+        eval_id: e.eval_id, evidence_file: e.evidence_file, evidence_sha256: e.evidence_sha256, reason: pairVoidedText(e, r.name, g) };
+    });
+    if (ny) written.events.push(ny);
+  }
 }
 
 // Writes an evaluation's evidence rows to its file in the repo's state folder.

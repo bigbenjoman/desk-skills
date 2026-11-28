@@ -201,7 +201,9 @@ function keptSince(events, lever) {
 
 // The pair trial a repo runs, or null: its first two kept quality-risk levers, from the moment both are
 // kept. Its id names the event each lever was kept from, so a lever reverted and kept again starts a new
-// one. `state` is the latest `pair` event's `to` for that id, `trial` with none.
+// one, and Ben's call to test the pair again (levers decide <repo> <pair> trial: a `pair` event to `trial`
+// naming the trial it `restarts`) folds that event's id in, so the trial runs again under a new one.
+// `state` is the latest `pair` event's `to` for that id, `trial` with none.
 //   -> { key, id, levers, state, at } | null
 export function pairTrial({ slug, events, states, values = repoValues(), registry = REGISTRY }) {
   const byLever = leverStatesIn(events, registry);
@@ -209,7 +211,9 @@ export function pairTrial({ slug, events, states, values = repoValues(), registr
   if (kept.length < 2) return null;
   const [a, b] = kept;
   const key = pairKey(a, b);
-  const id = `${slug}/${key}/${keptSince(events, a) ?? 'initial'}+${keptSince(events, b) ?? 'initial'}`;
+  const base = `${slug}/${key}/${keptSince(events, a) ?? 'initial'}+${keptSince(events, b) ?? 'initial'}`;
+  let id = base;
+  for (const e of events) if (e.kind === 'pair' && e.to === 'trial' && e.restarts === id && e.id) id = `${base}/${e.id}`;
   const last = events.filter((e) => e.kind === 'pair' && e.trial_id === id && e.to != null).at(-1);
   return { key, id, levers: [a, b].sort(), state: last ? last.to : 'trial', at: last?.at ?? null, event_id: last?.id ?? null };
 }
