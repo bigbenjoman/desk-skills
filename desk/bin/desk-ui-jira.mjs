@@ -50,11 +50,17 @@ function hrefOf(attrs, site) {
   return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
 }
 
+// Whether Desk.app's browser bridge opens this link (desk/shell/app.mjs externalUrl): github.com or the
+// ticket's own Jira site.
+const opens = (href, site) => { const h = new URL(href).host; return h === 'github.com' || (!!site && h === site); };
+
 // Jira's rendered HTML as the window may draw it: the allowed tags with no attributes but an <a>'s
 // https href, every other tag gone (with its content, for DROP), comments gone, and text kept as text.
+// An https link the bridge would not open is its text with the URL after it, to copy.
 export function sanitiseHtml(html, site = null) {
   const s = String(html ?? '');
-  let out = '', last = 0, m;
+  let out = '', last = 0, m, shown = null;
+  const flush = () => { if (shown) out += ` (${escAttr(shown)})`; shown = null; };
   TOKEN.lastIndex = 0;
   while ((m = TOKEN.exec(s))) {
     out += text(s.slice(last, m.index));
@@ -73,15 +79,23 @@ export function sanitiseHtml(html, site = null) {
       continue;
     }
     if (!KEEP.has(name)) continue;
-    if (close) { if (!VOID.has(name)) out += `</${name}>`; continue; }
+    if (close) {
+      if (name === 'a' && shown) flush();
+      else if (!VOID.has(name)) out += `</${name}>`;
+      continue;
+    }
     if (name === 'a') {
+      flush();
       const href = hrefOf(attrs, site);
+      if (href && !opens(href, site)) { shown = href; continue; }
       out += href ? `<a href="${escAttr(href)}" rel="noreferrer">` : '<a>';
       continue;
     }
     out += `<${name}>`;
   }
-  return out + text(s.slice(last));
+  out += text(s.slice(last));
+  flush();
+  return out;
 }
 
 // ---- the reader ------------------------------------------------------------------------------

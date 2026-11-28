@@ -119,7 +119,10 @@ const S = (html) => sanitiseHtml(html, SITE);
 t('a javascript: href, entity-encoded and with control characters, is no link', [S('<a href="java&#x09;script:alert(1)">x</a>'), S('<a href="&#106;avascript:alert(1)">x</a>'), S('<a href=" javascript:alert(1)">x</a>')],
   ['<a>x</a>', '<a>x</a>', '<a>x</a>']);
 t('data:, http: and protocol-relative hrefs are no link', [S('<a href="data:text/html,x">x</a>'), S('<a href="http://evil.example/">x</a>'), S('<a href="//evil.example/">x</a>')], ['<a>x</a>', '<a>x</a>', '<a>x</a>']);
-t('an https href is kept, its quotes escaped', S('<a href=\'https://x.example/?q="a"\'>x</a>'), '<a href="https://x.example/?q=%22a%22" rel="noreferrer">x</a>');
+t('an https href on GitHub or the Jira site is kept, its quotes escaped', [S('<a href=\'https://github.com/?q="a"\'>x</a>'), S(`<a href="https://${SITE}/wiki/x">x</a>`)],
+  ['<a href="https://github.com/?q=%22a%22" rel="noreferrer">x</a>', `<a href="https://${SITE}/wiki/x" rel="noreferrer">x</a>`]);
+t('an https href Desk.app would not open is its text with the URL after it', [S('<p>See <a href="https://docs.example/a?b=1&amp;c=2">the doc</a>.</p>'), S('<a href="https://x.example/">x')],
+  ['<p>See the doc (https://docs.example/a?b=1&amp;c=2).</p>', 'x (https://x.example/)']);
 t('a site-relative href is resolved against the Jira site', S('<a href="/browse/SV-1">x</a>'), `<a href="https://${SITE}/browse/SV-1" rel="noreferrer">x</a>`);
 t('with no site a relative href is no link', sanitiseHtml('<a href="/browse/SV-1">x</a>'), '<a>x</a>');
 t('every attribute but a link\'s href is dropped', S('<p onclick="x()" style="color:red" class="c"><b onmouseover=y()>b</b></p>'), '<p><b>b</b></p>');
