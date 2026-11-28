@@ -949,6 +949,22 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   evalAt(rv, rvRoot, NOW + DAY);
   t('DS-1065 AC6 the evaluation holds it for Ben, and turns nothing back on', [wrappersRow(RV).state, wrappersRow(RV).decision, wrappersRow(RV).reason_code, transitionOf(RV).length], ['reverted', 'hold', 'recount_review', 1]);
 
+  // A lever reverted during its holdback: the revert's evaluation wrote adopted and holdback evidence,
+  // which the map leaves as it was, but the next evaluation reads the trial's on and off tickets, which
+  // the map counts again. The recount compares those, so Ben is still asked.
+  const RH = 'acme__recounthb';
+  const rhRoot = join(T, 'recount-holdback-root');
+  append(RH, { kind: 'transition', lever: 'wrappers', from: 'adopted', to: 'reverted', actor: 'levers-auto', reason_code: 'guardrail_ci_reds', reason: 'reverted in holdback', eval_id: 'evl_h', evidence_file: 'levers-evidence/evl_h.jsonl', at: at(-5) });
+  const rh = fixture(RH);
+  evalAt(rh, rhRoot, NOW);
+  const trialRow = wrappersRow(RH);
+  const hbRows = readFileSync(join(rh.state, trialRow.evidence_file), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((x) => !x.excluded)
+    .map((x) => ({ ...x, pin: { ...x.pin, arms: { ...x.pin.arms, wrappers: x.pin.arms.wrappers === 'on' ? 'adopted' : 'holdback' } } }));
+  writeFileSync(join(rh.state, 'levers-evidence', 'evl_hb.jsonl'), hbRows.map((x) => `${JSON.stringify(x)}\n`).join(''));
+  appendFileSync(join(rh.state, 'lever-evals.jsonl'), `${JSON.stringify({ ...trialRow, eval_id: 'evl_hb', at: new Date(NOW + 1000).toISOString(), state: 'reverted', from: 'adopted', evidence_file: 'levers-evidence/evl_hb.jsonl' })}\n`);
+  t('DS-1065 AC6 a lever reverted in holdback is recounted on the trial tickets its next evaluation reads, and Ben is asked',
+    recount({ ...args(rh, rhRoot), dryRun: true }).lines.filter((l) => l.startsWith('recounthb wrappers')), ['recounthb wrappers: on 5 → 35, off 5 → 35 (reverted: not judged again, Ben decides)']);
+
   // A frozen lever is not evaluated, so its rows from then on carry its last evidence forward in the
   // frozen state: the recount splits that evidence in the state the row that wrote it read it in.
   const RF = 'acme__recountfrz';

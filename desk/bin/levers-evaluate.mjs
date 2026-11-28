@@ -1006,9 +1006,15 @@ function recountUnder({ repos, checkout, dryRun, root, fingerprints, registry, n
     const states = leverStatesIn(events, registry);
     const counts = {};
     for (const lever of Object.keys(registry)) {
+      // A turned-off lever evaluations still read (reverted) is judged next on the arms of its state: a
+      // revert during holdback wrote adopted and holdback evidence, but its next evaluation reads the
+      // trial's on and off tickets, so those are the ones compared.
+      const cur = states[lever]?.state ?? null;
+      const next = TURNED_OFF.includes(cur) && EVALUATED.includes(cur) ? armsOf(registry[lever], cur) : null;
+      const readsNext = (x) => !next || String(armsOf(registry[lever], x.from ?? x.state)) === String(next);
       // The row that wrote the latest evidence: a lever not evaluated (frozen, say) carries its last
       // evidence forward on rows of its own (`evidence_from`), in a state that split none of it.
-      const last = prior.filter((x) => x.lever === lever && x.evidence_file && !x.evidence_from).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).at(-1);
+      const last = prior.filter((x) => x.lever === lever && x.evidence_file && !x.evidence_from && readsNext(x)).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).at(-1);
       if (!last) continue;
       if (!fingerprints[lever]) { lines.push(`${r.name} ${lever}: not counted again, as its code installed now has no fingerprint`); continue; }
       const rows = readJsonl(join(r.state, last.evidence_file)).rows.filter((x) => (x.slug ?? r.slug) === r.slug && weighable(registry[lever])(x));
