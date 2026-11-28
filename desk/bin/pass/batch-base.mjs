@@ -80,6 +80,7 @@ export function* decideBaseSync(s) {
   let baseHold = false;
   let baseLag = null;
   let baseNotSynced = null;
+  let baseSlotWait = null;
   let baseFix = null;
   let baseFixLive = false;
   let baseFixResume = null;
@@ -315,6 +316,7 @@ export function* decideBaseSync(s) {
     } else if (sync.reason === 'slot') {
       // Another push's preview build holds the slot: a later pass syncs, and it is nobody's to clear.
       const gone = !!sync.recreate;
+      baseSlotWait = sync.why;
       baseNotSynced = `waits for the preview-build slot (${sync.why})`;
       yield baseLine(`base sync: ${baseNotSynced}; nothing pushed, and a later pass syncs it — ${gone ? goneNote : holdNote}`);
       if (gone) baseHold = true;
@@ -371,7 +373,7 @@ export function* decideBaseSync(s) {
   }
   // The base worktree is a running fix worker's, or about to be, so nothing else works in it this pass.
   const fixOwns = baseFixLive || baseFix != null;
-  yield { type: 'synced', state: { bf, baseHold, baseLag, baseNotSynced, baseWt: wt.ok ? wt.path : null, baseFix, baseFixLive, baseFixResume, gateConflict } };
+  yield { type: 'synced', state: { bf, baseHold, baseLag, baseNotSynced, baseSlotWait, baseWt: wt.ok ? wt.path : null, baseFix, baseFixLive, baseFixResume, gateConflict } };
   if (wt.ok && s.willSpawn && !gateBusy && !baseHold && !fixOwns && s.baselineOn) yield { type: 'baseline', path: wt.path };
   // The promotion or epic PR it opens next is pass/promotion-pr.mjs decidePromotion's.
 }

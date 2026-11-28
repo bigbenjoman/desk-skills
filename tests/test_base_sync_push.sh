@@ -369,7 +369,7 @@ gone gonedry; out=$(AUTOPILOT_DRY_RUN=1 node "$B/pass.mjs" 2>&1)
 check "DS-964 a dry run says it would recreate the base, and pushes nothing" \
   '! git -C "$C/origin.git" rev-parse -q --verify refs/heads/feat/x >/dev/null && [[ "$out" == *"base sync (dry run): feat/x is missing on origin"*"would recreate it at main'"'"'s head"* ]]'
 
-# DS-1086: a base push starts a preview build, so with §4 Vercel set it holds the preview-build slot.
+# A base push starts a preview build, so with §4 Vercel set it holds the preview-build slot.
 # vercel <mode>: the case's config names team acme, and its machine profile sets the kind to <mode>.
 # held: another push's preview build holds acme's one slot. lease_log: the case's lease events.
 vercel(){

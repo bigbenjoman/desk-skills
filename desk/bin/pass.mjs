@@ -124,7 +124,8 @@ import { decideBaseGate, decideBaseRed } from './pass/base-gate.mjs';
 import { decideFollowSteps, followAwaits } from './pass/follow-steps.mjs';
 import { decideTrackerSteps } from './pass/tracker-steps.mjs';
 import { startFollow, readFollow, failedRun, followComment, FOLLOW_TIMEOUT_MS } from './follow-steps.mjs';
-import { claudeAncestor, kindMode, leaseCli, ledgerStarts, releasePreviews, slotPools } from './leases.mjs';
+import { claudeAncestor, kindMode, ledgerStarts, releasePreviews, slotPools } from './leases.mjs';
+import { LEASE_ENV, baseSyncSlot, freePreviewSlot, keepPreviewSlot, takePreviewSlot } from './preview-slot.mjs';
 import { liveWaiters } from './admit-ledger.mjs';
 import { handToWorker as handMemToWorker, memPool, reserveForWorker } from './mem-lease.mjs';
 import { pruneAsks, settleDrift, readAsks, dueAsks, answerAsk, unlogged, markLogged } from './asks.mjs';
@@ -289,39 +290,17 @@ const sh = (cmd, args, { fresh, ...opts } = {}) => {
   try { const out = execGit(cmd, args, { encoding: 'utf8', ...opts }).trim(); PR_READS.after(cmd, args, out); return out; }
   catch (e) { return opts.tolerant ? '' : `ERROR: ${e.message}`; }
 };
-// The preview-build slot a push of ticket `t`'s `branch` takes first (desk-env previewSlotArgs), labelled
-// with the branch's open PR as GitHub reads it, or the branch before one exists (E.previewLabel), as
-// push-retry.mjs and rerun.sh label it, waiting for none: a pass never blocks on a build. -> { wait }
-// naming why the push waits for a later pass, else { id, renewed, expires } of the lease taken
-// (`renewed`: the PR's unit was already held, for a build that may still run), or {} where there is
-// nothing to take (no §4 Vercel team, the lease kind off, or a lease store it cannot read, where
-// leases.mjs says to go on without it). A push that fails starts no build, so freeSlot gives back a
-// unit it placed, unless another taker renewed it since, and keeps one it only renewed.
-const LEASE_ENV = { machineValue: E.machineValue, testLockSlots: E.testLockSlots, lightLockSlots: E.lightLockSlots, psRows: E.psRows };
-const leaseQuiet = (args) => leaseCli(args, { env: LEASE_ENV, out: () => {}, err: () => {} });
-function previewSlot(t, branch) {
-  if (DRY || !E.previewSlotArgs('', 0)) return {};
+// The preview-build slot a push of ticket `t`'s `branch` takes first, labelled with the branch's open PR
+// as GitHub reads it (preview-slot.mjs). freeSlot gives back a unit a failed push took; keepSlot renews
+// one a push that went through took, for its build, with `pr` once the pass has opened the PR.
+const openPr = (branch) => {
   const open = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', branch, '--state', 'open', '--json', 'number', '-q', '.[0].number']);
-  const args = E.previewSlotArgs(E.previewLabel(GH_REPO, { pr: open.ok && /^\d+$/.test(open.out) ? open.out : null, branch }), 0);
-  const said = [];
-  const code = leaseCli(args, { env: LEASE_ENV, out: (s) => said.push(s), err: (s) => said.push(s) });
-  if (code === 3 || code === 75) return { wait: `waits on the preview build for ${args[2]}: ${String(said.at(-1) ?? 'refused').replace(/^refused: /, '').split('\n')[0]}` };
-  if (code !== 0) return {};
-  const id = said.find((l) => /^L-\w+$/.test(l));
-  const listed = [];
-  if (id) leaseCli(['list', '--json'], { env: LEASE_ENV, out: (s) => listed.push(s), err: () => {} });
-  const expires = listed.flatMap((l) => l.split('\n')).map((l) => { try { return JSON.parse(l); } catch { return null; } }).find((l) => l?.id === id)?.expires;
-  return { id, renewed: said.some((l) => /^renewed /.test(l)), expires };
-}
-function freeSlot(slot) {
-  if (slot?.id && !slot.renewed) leaseQuiet(['release', slot.id, ...(slot.expires ? ['--if-expires', slot.expires] : [])]);
-}
-// A push that went through renews its slot from now, for its build: the push itself may have taken
-// minutes. `pr`, once the pass has opened the PR, puts its number on a unit taken for the branch.
-function keepSlot(slot, pr = null) {
-  const team = slot?.id && E.previewTeam();
-  if (team) leaseQuiet(['renew', slot.id, 'preview-build', team, '--ttl', String(E.PREVIEW_TTL_S), '--no-owner', ...(pr != null ? ['--label', E.previewLabel(GH_REPO, { pr })] : [])]);
-}
+  return open.ok ? open.out : null;
+};
+const slotOpts = () => ({ repo: GH_REPO, openPr, dry: DRY });
+function previewSlot(t, branch) { return takePreviewSlot(branch, slotOpts()); }
+function freeSlot(slot) { freePreviewSlot(slot); }
+function keepSlot(slot, pr = null) { keepPreviewSlot(slot, { repo: GH_REPO, pr }); }
 // Like sh, but keeps what the command printed when it fails — a refusal's reason is the report.
 // `unreached`: a remote call that got no answer in time, or was not tried after one did not.
 const shOut = (cmd, args, { fresh, ...opts } = {}) => {
@@ -3446,6 +3425,9 @@ const baseLines = [];
 // Why this pass did not sync the base, for a park waiting on it ("parks waiting on the base"); null when it did,
 // or had no need to.
 let baseNotSynced = null;
+// Why this pass's base sync waits for the preview-build slot, which the base gate's own sync would wait
+// for too; null otherwise.
+let baseSlotWait = null;
 // An epic batch not in feature mode (epicBatch), and its epic PR as readEpicPr read it.
 const epicOn = !!BASE && !!SOURCE && BASE !== SOURCE && epicBatch(fresh);
 const epicPr = epicOn ? readEpicPr(fresh) : null;
@@ -3747,11 +3729,11 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       // A base push moves its PRs' merge state and the base's refs, and syncBase runs git without sh or shOut.
       // Each push starts a preview build, so it holds the base's preview-build unit.
       sync: (a) => (PR_READS.clear(), refsMoved++, syncBase({ path: a.path, base: BASE, branch: SOURCE, push: mayPushBase, dry: DRY, check: mergedTreeCheck(),
-        slot: { take: () => previewSlot(null, BASE), give: freeSlot, keep: (u) => keepSlot(u) } })),
+        slot: baseSyncSlot(BASE, slotOpts()) })),
       'drop-ref': (a) => { sh('git', ['-C', MAIN, 'update-ref', '-d', a.ref], quiet); },
       'note-conflict': (a) => noteConflict(a.what, a.entry),
       fetch: () => { fetchBase({ tolerant: true }); },
-      synced: (a) => { ({ bf, baseHold, baseLag, baseNotSynced, baseWt, baseFix, baseFixLive, baseFixResume, gateConflict } = a.state); },
+      synced: (a) => { ({ bf, baseHold, baseLag, baseNotSynced, baseSlotWait, baseWt, baseFix, baseFixLive, baseFixResume, gateConflict } = a.state); },
       baseline: (a) => recordBaseline(a.path),
     },
     report,
@@ -7473,7 +7455,7 @@ if (featureBase) {
     name: 'base gate',
     snapshot: () => {
       const qx = queue();
-      return { queue: qx, alive: gateAlive(qx.gate), baseFix: !!(baseFixLive || baseFix), conflict: gateConflict, settled: batchSettled(qx, prState),
+      return { queue: qx, alive: gateAlive(qx.gate), baseFix: !!(baseFixLive || baseFix), conflict: gateConflict, slotWait: baseSlotWait, settled: batchSettled(qx, prState),
         driverLive, slice: SLICE.size, base: BASE, source: SOURCE, repo: GH_REPO, log: GATE_LOG, dry: DRY, now: Date.now() };
     },
     decide: decideBaseGate,

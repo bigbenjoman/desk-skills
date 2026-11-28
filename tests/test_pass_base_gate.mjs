@@ -98,6 +98,11 @@ const fiveMerged = byKey(...['T-1', 'T-2', 'T-3', 'T-4', 'T-5'].map((k) => merge
   t('an unapproved base sync holds the gate before it starts', j([types(ask).includes('start-gate'), lines(ask), pending(ask)]),
     j([false, ['BASE GATE: waits on the base sync, asked once for the batch in /desk-needs-you (its base-push item)'], true]));
   t('an approved one does not', types(drive(snap({ tickets: fiveMerged, base_push_ask: true, approved: { base_push: true } }))).includes('start-gate'), true);
+  const slot = drive(snap({ tickets: fiveMerged }, { slotWait: 'the push to feat/x waits on the preview build for acme: held' }));
+  t('a base sync waiting for the preview-build slot holds a due gate before it starts', j([types(slot).includes('start-gate'), lines(slot), pending(slot)]),
+    j([false, ['BASE GATE: waits on the base sync, which waits for the preview-build slot (the push to feat/x waits on the preview build for acme: held); a later pass starts it'], true]));
+  const live = { state: 'running', pid: 77, started: '2026-11-18T11:00:00.000Z', sha: HEAD, slice: { n: 1, keys: ['T-1'], of: 6, last: false } };
+  t('and leaves a running gate as it is', lines(drive(snap({ gate: live }, { alive: true, slotWait: 'held' })))[0].startsWith('BASE GATE: running on feat/x'), true);
   const dry = drive(snap({ tickets: fiveMerged }, { dry: true }));
   t('a dry run says it would start, writes nothing, and holds nothing', j([lines(dry), batchWrites(dry), pending(dry)]), j([['BASE GATE (dry run): would start on feat/x'], [], false]));
   const refused = drive(snap({ tickets: fiveMerged }), { flush: { ok: false, conflicts: [] } });
