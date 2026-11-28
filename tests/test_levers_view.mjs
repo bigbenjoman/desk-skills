@@ -577,6 +577,8 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     cfg(iso(8 * HOUR), '§2 Handoff directory', ['~/desk-handoff/'], ['/Users/pat/handoff/']),
     cfg(iso(8 * HOUR + 90_000), '§4 Command prefix', ['none'], ['mise exec --']),
     cfg(iso(8 * HOUR + 200_000), '§2 Primary repo root', ['/srv'], ['/opt']),
+    cfg(iso(8 * HOUR + 300_000), '§4 **check builds**', ['none'], ['Flows image: ./scripts/ensure-flows-image.sh']),
+    cfg(iso(8 * HOUR + 400_000), '§4 Acceptance specs', ['none'], ['tests/acceptance/', 'pnpm vitest run tests/acceptance -t "{ids}"']),
     cfg(iso(9 * HOUR), '§3b Preferred dev-server port', ['3202'], ['3203']),
     cfg(iso(9 * HOUR - 5_000), '§3b Preferred dev-server port', ['3203'], ['3202']),
     { kind: 'claude', at: iso(4 * DAY), from: '2.0.1 (Claude Code)', to: '2.0.2 (Claude Code)', ticket: 'DS-9', session: 's', before: side({ accepted: 5, costed: 5, median_usd: 12 }), after: side() },
@@ -585,6 +587,9 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   const levers = jsonl([
     { kind: 'transition', lever: 'memory', from: 'trial', to: 'reverted', actor: 'levers-evaluate', reason_code: 'nope', reason: 'ask pat@example.com', at: iso(1 * DAY) },
     { kind: 'row_change', actor: 'ben', reason_code: 'row_change', reason: 'now reads `auto`', before: 'auto', after: 'auto', at: iso(2 * DAY) },
+    // Two choices for one lever logged under one time are two changes.
+    { kind: 'override', lever: 'memory', to: 'on', actor: 'ben', reason_code: 'decide', reason: 'chosen', at: iso(1.5 * DAY) },
+    { kind: 'override', lever: 'memory', to: 'off', actor: 'ben', reason_code: 'decide', reason: 'chosen', at: iso(1.5 * DAY) },
   ]);
   // A freeze is written to every repo's lever log under one time.
   const freeze = jsonl([{ kind: 'freeze', repo: '*', actor: 'ben', reason_code: 'freeze', reason: 'frozen by hand', at: iso(3 * DAY) }]);
@@ -606,7 +611,8 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('AC1 a row that reads none on both sides is left out', settings.some((e) => e.rows.some((r) => r.row === 'Unit tests' && r.now?.length === 0)), false);
   t('AC1 edits in one minute that end where they began are left out', settings.filter((e) => e.rows.some((r) => r.row === 'Preferred dev-server port')).length, 1);
   t('AC1 a levers row change that changed nothing is left out', e1.some((e) => e.change === 'row_change'), false);
-  t('AC1 the counts by kind, the page\'s, every page\'s and the day\'s', j([p1.counts, p1.totals.all, p1.days[0].counts.all]), j([{ all: 12, lever: 2, pr: 2, settings: 7, claude: 1 }, 13, 9]));
+  t('AC1 the counts by kind, the page\'s, every page\'s and the day\'s', j([p1.counts, p1.totals.all, p1.days[0].counts.all]), j([{ all: 16, lever: 4, pr: 2, settings: 9, claude: 1 }, 17, 11]));
+  t('AC1 two choices for one lever under one time are both kept', e1.filter((e) => e.change === 'override').length, 2);
   t('AC1 a freeze in every repo\'s lever log is one entry', j(e1.filter((e) => e.change === 'freeze').map((e) => [e.title, e.repo])), j([['Trials frozen in every repo', 'every repo']]));
   const port = settings.find((e) => e.rows[0].row === 'Preferred dev-server port');
   t('AC2 several edits to one row in a minute are one entry naming the row and the count', j([port.title, port.rows.length, port.rows[0].edits, port.rows[0].was, port.rows[0].now]), j(['Preferred dev-server port changed', 1, 2, ['3200'], ['3202']]));
@@ -621,6 +627,8 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('AC4 a command reads as a command', j([valueOf('Unit tests').was, valueOf('Unit tests').redacted]), j([['a command'], ['command']]));
   t('AC4 an absolute path reads as a file path', j(valueOf('Handoff directory').now), j(['a file path']));
   t('AC4 a command in a text row reads as a command', j(valueOf('Command prefix').now), j(['a command']));
+  t('AC4 a named check\'s command is hidden, its name kept, under a label written with emphasis', j(valueOf('Check builds').now), j(['Flows image: a command']));
+  t('AC4 the acceptance specs command is hidden, its directory kept', j(valueOf('Acceptance specs').now), j(['tests/acceptance/', 'a command']));
   t('AC4 a one-segment path reads as a file path', j([valueOf('Primary repo root').was, valueOf('Primary repo root').now]), j([['a file path'], ['a file path']]));
   const turnedOff = e1.find((e) => e.change === 'transition');
   t('AC4 a lever change is worded as the Levers page words it, its reason scrubbed', j([turnedOff.title.startsWith('Turned off memory'), turnedOff.note]), j([true, 'ask an email address']));

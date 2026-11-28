@@ -10,7 +10,7 @@
 // scrubbed of those last. A figure desk does not have is null, with its reason in the side's `why`.
 import { createHash } from 'node:crypto';
 import { addDays, keyMs, localDay } from './desk-env.mjs';
-import { ROWS } from './config-schema.mjs';
+import { ROWS, norm } from './config-schema.mjs';
 import { changeWhat, claudeTitle } from './levers-page.mjs';
 
 const VERSION = 1;
@@ -50,10 +50,15 @@ function plainTitle(text, ticket = null) {
 }
 
 // ---- settings rows -----------------------------------------------------------------------------------
-const ROW_OF = new Map(ROWS.map((r) => [`§${r.section} ${r.label}`, r]));
+// A change log row ("§<section> <label>") to its schema row, its label compared as the config parser
+// compares it.
+const ROW_OF = new Map(ROWS.map((r) => [`${r.section}\t${norm(r.label)}`, r]));
+const rowOf = (row) => { const m = /^§(\S+)\s+(.*)$/.exec(String(row)); return m ? ROW_OF.get(`${m[1]}\t${norm(m[2])}`) : undefined; };
 const COMMAND_TYPES = new Set(['command', 'preview-db', 'live-read']);
+// Rows of "<name>: <a command or step>" items: the name is kept, the rest hidden.
+const NAMED_COMMAND_TYPES = new Set(['operator-check', 'merge-hold']);
 // Text rows that hold a command or a path whatever their value looks like.
-const COMMAND_ROWS = new Set(['command-prefix', 'local-review']);
+const COMMAND_ROWS = new Set(['command-prefix', 'local-review', 'worker-workflows']);
 const PATH_ROWS = new Set(['repo-root', 'worktrees-dir', 'handoff-dir', 'backups-dir', 'browser-profile']);
 // Rows whose values name a person, an account or a secret, shown as what they are whatever they hold.
 const SECRET_TYPES = new Set(['test-signin', 'signin-permissions', 'field-defaults', 'git-author', 'review-account', 'cloud-env']);
@@ -65,7 +70,10 @@ function hidden(item, row) {
   const type = row?.type;
   if (re(EMAIL).test(s)) return [type === 'test-signin' ? 'the sign-in account' : 'an email address', 'email'];
   if (re(FIELD_ID, 'i').test(s)) return ['a Jira field', 'field_id'];
-  if (COMMAND_TYPES.has(type) || COMMAND_ROWS.has(row?.id) || s.includes('; desk runs: ')) return ['a command', 'command'];
+  if (NAMED_COMMAND_TYPES.has(type)) return [s.includes(': ') ? `${s.slice(0, s.indexOf(': '))}: a command` : 'a command', 'command'];
+  // Acceptance specs: a directory, then the command that runs them.
+  const spacedCommand = row?.id === 'acceptance-specs' && /\s/.test(s);
+  if (COMMAND_TYPES.has(type) || COMMAND_ROWS.has(row?.id) || spacedCommand || s.includes('; desk runs: ')) return ['a command', 'command'];
   if (PATH_ROWS.has(row?.id) || re(ABS_PATH).test(s) || /^(?:~|\/[\w.@-]+)\/?$/.test(s)) return ['a file path', 'path'];
   if (SECRET_TYPES.has(type)) return ['a value not shown', 'secret'];
   return null;
@@ -95,7 +103,7 @@ function settingsEntries(config) {
   }
   return [...byMinute.values()].map((g) => {
     const rows = [...g.rows.values()].filter((r) => !sameItems(r.from, r.to))
-      .map((r) => ({ repo: r.repo, row: rowName(r.row), edits: r.edits, ...shownValues(ROW_OF.get(r.row), r.from, r.to) }));
+      .map((r) => ({ repo: r.repo, row: rowOf(r.row)?.label ?? rowName(r.row), edits: r.edits, ...shownValues(rowOf(r.row), r.from, r.to) }));
     if (!rows.length) return null;
     const repos = [...new Set(rows.map((r) => r.repo))].sort();
     const title = rows.length === 1 ? `${rows[0].row} changed` : `${rows.length} settings changed at once`;
@@ -133,6 +141,7 @@ const sides = (e, now) => {
 
 // ---- the pages ---------------------------------------------------------------------------------------
 const idOf = (e, what) => createHash('sha1').update(`${e.kind}|${e.repo}|${what}|${e.at}`).digest('hex').slice(0, 8);
+const j = (v) => JSON.stringify(v ?? null);
 const KINDS = Object.freeze(['lever', 'pr', 'settings', 'claude']);
 const countsOf = (es) => Object.fromEntries([['all', es.length], ...KINDS.map((k) => [k, es.filter((e) => e.kind === k).length])]);
 
@@ -159,14 +168,14 @@ export function changesSlices(view, { now = Date.now() } = {}) {
       .map((e) => {
         const x = { kind: 'lever', at: e.at, repo: e.repo === '*' ? 'every repo' : e.repo };
         return {
-          id: idOf(x, `${e.kind}|${e.lever ?? (e.levers ?? []).join(',')}`), ...x, day: localDay(Date.parse(e.at), tz), title: changeWhat(e),
+          id: idOf(x, `${e.kind}|${e.lever ?? (e.levers ?? []).join(',')}|${j(e.to)}`), ...x, day: localDay(Date.parse(e.at), tz), title: changeWhat(e),
           note: e.wording ?? e.reason ?? null, change: e.kind, lever: e.lever ?? null, levers: e.levers ?? (e.lever ? [e.lever] : []), from: e.from ?? null, to: e.to ?? null,
           ticket: e.ticket ?? null, eval_id: e.eval_id ?? null, before: null, after: null, why: { figures: 'a lever change is measured on its lever’s page' },
         };
       }),
   ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || (a.id < b.id ? -1 : 1))
     // A machine-wide change (a freeze, a thaw) is in every repo's lever log under one time: one entry.
-    .filter((e, i, a) => !i || a[i - 1].id !== e.id);
+    .filter((e, i, a) => !(e.kind === 'lever' && e.repo === 'every repo' && i && a[i - 1].id === e.id));
 
   const today = localDay(now, tz);
   const pageOf = (e) => { const age = Math.round((keyMs(today) - keyMs(e.day)) / DAY_MS); return age < 0 ? null : Math.floor(age / PAGE_DAYS) + 1; };
