@@ -105,6 +105,16 @@ const CAP = { config: 3, effective: 3, why: null };
   // The Queue's need column cuts the reason short, so the ticket's own screen names the file.
   const s = S.run('audit', 'shop');
   t('AC1 one shown stuck naming its file on its screen passes', `${s.code} ${s.out.trim()}`, '0 desk-q audit: shop clean');
+  // Spent by the pass's own test (fix-tries.mjs conflictSpent), not by try count alone: a try already
+  // made at the PR's head, or the repair cap reached by tries that each worked.
+  const atHead = { fix_tries: [{ try: 1, kind: 'conflict', head: 'h1', files: ['src/cart.ts'] }] };
+  const H = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty({ ...atHead, pr_status: { ...dirty().pr_status, head: 'h1' } }) }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+  t('AC1 one conflict try made at the PR\'s head counts as spent', ((x) => `${x.code} ${x.out.trim()}`)(H.run('audit', 'shop')), "1 conflict: SH-5's PR #55 is in conflict with no conflict tries left, but shows merging");
+  const N = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty({ ...atHead, pr_status: { ...dirty().pr_status, head: 'h2' } }) }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+  t('AC1 one conflict try made at an older head leaves a try', N.run('audit', 'shop').code, 0);
+  const worked = ['a', 'b', 'c', 'd', 'e'].map((x, i) => ({ try: i + 1, kind: 'conflict', head: `h${x}`, base_sha: `b${x}`, merge_base: `m${x}`, files: ['src/cart.ts'] }));
+  const R = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty({ fix_tries: worked, pr_status: { ...dirty().pr_status, head: 'hf' } }) }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+  t('AC1 the repair cap reached counts as spent', ((x) => `${x.code} ${x.out.trim()}`)(R.run('audit', 'shop')), "1 conflict: SH-5's PR #55 is in conflict with no conflict tries left, but shows merging");
 }
 
 // ---- AC1: the cap shown, on the Queue's head and home's row, is the cap the last pass ran under

@@ -71,7 +71,7 @@ import { latestLine } from './pass-metrics.mjs';
 import { backend, canSupervise, runBySetting, supervisorAgent, supervisorRun, supervisorState as readSupervisorState, turnOn } from './run-by.mjs';
 import { FAILED, evaluateGate, skippedOnly, SKIPPED_ON_DRAFT, PENDING_LIMIT_MS, since, holdNeedsPerson, parseStateChecks } from './gate.mjs';
 import { readRecord as gateReviewerRecord, waitingOnDown } from './gate-reviewer.mjs';
-import { FIX_TRIES_MAX, RERUNS_MAX, RERUN_COOLDOWN_S, conflictTriesMade, personCall, stuckWhy, triesMade, prInConflict } from './fix-tries.mjs';
+import { FIX_TRIES_MAX, RERUNS_MAX, RERUN_COOLDOWN_S, conflictSpent, conflictTriesMade, personCall, stuckWhy, triesMade, prInConflict } from './fix-tries.mjs';
 import { readHistory, recentHistory, sizeIn, forecast, epicsOf, wquantile, when, dayAndTime, nextCheckin, dayAt, calendarDays, HOUR, DAY, RUNS, MIN_HISTORY, WINDOW_DAYS,
   readEstimates, saveEstimates, hitRate, calibration, MIN_HITS } from './desk-q-eta.mjs';
 import { WINDOW_LABELS, fullWindow, pacingSetting, usagePace, stateDirs, windowUse } from './usage-pace.mjs';
@@ -4982,10 +4982,11 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
     batches: batches.filter((b) => b.q).map((b) => ({ tickets: Object.values(b.q.tickets ?? {}), base_fix: b.q.base_fix ?? null })),
     ready: all.filter((x) => groupOf(x.k) === 'ready').map((x) => ({ key: x.t.key, wait: startWait(of(x), x.t), heldBy: of(x).passLine?.held_by ?? null })),
     finishing: all.filter((x) => x.k === 'finishing').map((x) => ({ key: x.t.key, fix: x.t.fix ?? null })),
-    // Each PR in conflict with both its conflict tries made and none in flight: its group, the files its
-    // last conflict try named, and what shows it, its Queue row (whose need column is cut short) and its
-    // own screen.
-    spent: all.filter((x) => x.t.result?.pr && prInConflict(prStatusOf(x.t)) && conflictTriesMade(x.t.fix_tries) >= FIX_TRIES_MAX && !(x.t.fix && !x.t.fix.finished))
+    // Each PR in conflict with no conflict try left and none in flight, by the pass's own test
+    // (fix-tries.mjs conflictSpent: both tries made, the repair cap reached, or a try already made at
+    // its head): its group, the files its last conflict try named, and what shows it, its Queue row
+    // (whose need column is cut short) and its own screen.
+    spent: all.filter((x) => x.t.result?.pr && prInConflict(prStatusOf(x.t)) && conflictSpent(x.t.fix_tries, prStatusOf(x.t)?.head ?? null) && !(x.t.fix && !x.t.fix.finished))
       .map((x) => ({ key: x.t.key, pr: x.t.result.pr, group: groupOf(x.k),
         files: (x.t.fix_tries ?? []).filter((f) => f?.kind === 'conflict' && f.files?.length).at(-1)?.files ?? [],
         row: [...(queue ? queue.rows.map(textOf).filter((l) => l.includes(`#${x.t.result.pr} `)) : []),

@@ -340,7 +340,8 @@ export const conflictTriesMade = (done, now) => {
   return all.filter((x, i) => !repairWorked(x, all[i + 1] ?? now)).length;
 };
 const repairsCapped = (done) => conflictTries(done).length >= CONFLICT_REPAIRS_MAX;
-const conflictSpent = (done, head, now) => repairsCapped(done) || conflictTriesMade(done, now) >= FIX_TRIES_MAX || conflictTries(done).some((x) => x.head === head);
+// Exported for desk-q audit, which picks spent PRs by the pass's own test.
+export const conflictSpent = (done, head, now) => repairsCapped(done) || conflictTriesMade(done, now) >= FIX_TRIES_MAX || conflictTries(done).some((x) => x.head === head);
 const nextConflictTry = (done, pr, head, fix, now) => ({ call: 'requeue', fix: { try: conflictTriesMade(done, now) + 1, of: FIX_TRIES_MAX, pr, head, ...fix } });
 // A try a worker finished, not one the pass ended before any worker ran it (pass.mjs fixTryStale,
 // `no_worker`): only a worker's try has a summary of its own or pushed past its head.
