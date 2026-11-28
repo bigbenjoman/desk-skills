@@ -133,6 +133,7 @@ export const GRANT_WORDS = {
   'batch-base-push': 'push the batch base',
   'autopilot-judgement': 'make product, design and wording calls',
   'accept-review-gaps': 'accept review gaps for you',
+  'desk-file-findings': "file desk's own defects as issues",
 };
 
 // Edges a grant id or a desk word must not touch, so one inside a path, a branch or a package name

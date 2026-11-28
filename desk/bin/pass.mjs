@@ -57,6 +57,7 @@ import { transientPush, unreachedPush } from './push-retry.mjs';
 import { strayClosings } from './closing-keywords.mjs';
 import { claimHours, claimLive, transcriptOf, claimWorktree, uncommitted, claimQuestion } from './claims.mjs';
 import { maintenance, stopForWindow, runningWorkers, drainLimit, DRAIN_ROW } from './maintenance.mjs';
+import { workerFindings, addFindings, runStep as findingsStep } from './desk-findings.mjs';
 import { normaliseRollup, latestPerCheck, evaluateGate, parseFlaky, flakyWaiver, notesIn, parseStateChecks, stateFailing, PR_FILES_JQ, prFilesAt, untriggeredChecks, staleTriggers, readWorkflows, failureLines, failureNotes, jobAnnotations, runnerFault, FAILED, globToRegExp, loginIn, isBot } from './gate.mjs';
 import { buildCall, buildPark, mergePark, reviewCarries, reviewScope, movedByBase, humanReviewed, personHold, REDRAFT_JQ, UPLOAD_TRIES, crashOf, latestReview, postMergeSteps, parseVerdict, doneVerdictLine } from './undraft.mjs';
 import { buildRecord, startBuild, markReran, anyRunning, prepareTree, pruneTrees } from './check-build.mjs';
@@ -429,6 +430,8 @@ const { read: registryOk, sessions: live } = REGISTRY;
 const Q = queue();
 const rows = Object.values(Q.tickets);
 const notes = [];
+// Desk defects met this pass, for the findings log (desk-findings.mjs): workers' DESK_FINDING lines and the pass's own.
+const deskFindings = [];
 // `waiting` is WAITING ON YOU, the person's; `waits` is what waits on a slot or the next pass, nobody's.
 const report = { advanced: [], parked: [], done: [], failed: [], spawned: [], waiting: [], waits: [], quiet: [], stalled: [], personStalls: [], outOfScope: [], paused: [], unrecognised: [], putOff: [], clears: [], inputs: [], recovered: [] };
 // The handlers every phase's actions share (pass/run-phase.mjs): a queue write and a report line.
@@ -1550,6 +1553,7 @@ const ADVANCE_HANDLERS = {
   cloud: (a, s) => advanceCloud(s.t),
   'open-pr': (a) => sh('gh', ['pr', 'list', '--repo', GH_REPO, '--head', a.branch, '--state', 'open', '--json', 'number', '-q', '.[0].number'], { tolerant: true }),
   note: (a) => { notes.push(a.line); },
+  finding: (a) => { deskFindings.push(...workerFindings([a.raw], { ticket: a.key, source: a.source ?? 'worker' }).entries); },
   hold: (a, s) => { usageHolds.push({ key: a.key, limit: a.limit, was: a.was, login: loginOf(loginDirOf(s.t)) }); },
   'suite-wait': (a) => suiteWait(a.worktree ?? join(WORKTREES, a.key), { procs: processList(), cwds: processCwds(), holders: lockHolders(E.lockDir(), { locks: 'both' }) }),
   // Two git reads: the worktree's HEAD, and its branch as last pushed (the remote-tracking ref a push updates).
@@ -1682,6 +1686,7 @@ if (USAGE_HOLD && fallBackMidPass(USAGE_HOLD)) USAGE_HOLD = null;
 
 // ---- batch notes ---------------------------------------------------------
 if (notes.length) appendNotes(notes, STATE);
+if (deskFindings.length && !DRY) addFindings(deskFindings, STATE);
 
 // ---- interactive close-outs --------------------------------------------------
 // A ticket an interactive session merged or moved to Done (closeout.mjs) is done here too, rather than
@@ -2433,6 +2438,11 @@ const MAINT = await maintenance({
     },
   }),
 });
+
+// ---- desk findings -------------------------------------------------------------
+// Files the findings log as issues in desk's home repo, at most once a day, under config §3
+// desk-file-findings (desk-findings.mjs).
+const FILING = DRY ? { lines: [] } : await findingsStep(STATE);
 
 const triageRec = (key) => { try { return JSON.parse(readFileSync(join(STATE, 'triage', `${key}.json`), 'utf8')); } catch { return null; } };
 const dateLines = [];
@@ -5980,7 +5990,7 @@ const OUT_HANDLERS = { ...PHASE_HANDLERS, out: (a) => out.push(a.line) };
 runPhase({
   name: 'report',
   snapshot: () => ({
-    ...baseSnapshot(), report, baseLines, maintLines: MAINT.lines, dateLines, linkLines, orderLines, epicLines,
+    ...baseSnapshot(), report, baseLines, maintLines: [...MAINT.lines, ...FILING.lines], dateLines, linkLines, orderLines, epicLines,
     incidentalBad, appendOnlyBad, fileBudgetBad: FILE_BUDGET.bad, budgetUnread: [...budgetUnread], conflictRecordBad: conflictRecord.bad,
     conflicts: [...conflictsBy].map(([f, times]) => ({ file: f, configured: configuredPlaces(f), now: placesFor(f), recent: recentCount(times, PASS_MS) })),
     unreadableQueues: [...unreadableQueues], portLeaseLines: [...portLeaseLines], concurrency, eligible: eligible.length, queueBin: join(SHOWN_BIN, 'queue.mjs'),

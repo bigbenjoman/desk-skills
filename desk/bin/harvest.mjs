@@ -35,8 +35,8 @@ export const readLogFile = (path) => (path.endsWith('.gz') ? gunzipSync(readFile
 
 // Workers wrap markers in backticks, bullets or headings often enough that a strict
 // line-start grep silently finds nothing. Be tolerant about the decoration, strict
-// about the marker itself.
-export const MARKER = /^[\s`>*#-]*(AUTOPILOT_[A-Z_]+):[ \t]*(.*?)[\s`]*$/gm;
+// about the marker itself. DESK_FINDING (desk-findings.mjs) is read the same way.
+export const MARKER = /^[\s`>*#-]*(AUTOPILOT_[A-Z_]+|DESK_FINDING):[ \t]*(.*?)[\s`]*$/gm;
 
 // A Bash command that opens by echoing a stage: `echo "AUTOPILOT_STAGE: 4/9 verify"; <command>`.
 // STAGE only, and only as the command's start: DONE, PARK and IMAGES must stay in the worker's text.

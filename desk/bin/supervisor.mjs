@@ -55,7 +55,8 @@
 //     park a pass settles waits on an Actions run or a PR's checks. Each idle tick refreshes the
 //     batch's heartbeat (so desk-q and needs-you read it as run, not stopped), and still runs the
 //     check-in (killed past 5 minutes, DESK_CHECKIN_TIMEOUT_MS) and moves the weekly maintenance
-//     window and the auto-release on (maintenance.mjs step), pushing what the step pushes.
+//     window and the auto-release on (maintenance.mjs step), pushing what the step pushes, and runs the
+//     batch's findings filing (desk-findings.mjs step) once it is due.
 // Each tick also keeps `code` in supervisor.json: the installed version (installed.mjs), and whether
 // this agent and the running merge driver started at an older one (`old_code`). It records what that
 // tick saw; desk-q judges old code for itself, from the loaded agent's plist and the driver's lock.
@@ -110,6 +111,7 @@ import { limitName, resetText } from './usage-limit.mjs';
 import { lastBeat, writeBeat } from './borrow.mjs';
 import { recordAsks } from './ask-ledger.mjs';
 import { raised, duePushes, markPushed } from './question-arms.mjs';
+import { due as findingsDue } from './desk-findings.mjs';
 import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine } from './decider.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -823,6 +825,8 @@ const CHECKIN_TIMEOUT_MS = Number(process.env.DESK_CHECKIN_TIMEOUT_MS) || 5 * 60
 function idleCheckin(state, s, log, stamp, { maintenance = true } = {}) {
   // Both are the repo's, not a batch's: a tick with several idle batches runs each once.
   if (maintenance && firstTime('maintenance')) idleMaintenance(state, s, log, stamp);
+  // The findings log is the batch's, so each idle batch's step runs.
+  if (maintenance) idleFindings(state, log, stamp);
   if (!firstTime('checkin')) return;
   const r = spawnSync(process.execPath, [join(HERE, 'digest.mjs'), 'checkin'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: CHECKIN_TIMEOUT_MS, killSignal: 'SIGKILL' });
   if (r.error?.code === 'ETIMEDOUT') {
@@ -857,6 +861,19 @@ function idleMaintenance(state, s, log, stamp) {
   }
   if (m.lines?.length) log([`== ${stamp()} idle maintenance:`, ...m.lines]);
   for (const p of Array.isArray(m.push) ? m.push : []) pushOnce(state, s, log, stamp, 'idle maintenance', p);
+}
+
+// An idle batch runs no pass, so its findings log is filed from here too (desk-findings.mjs step, at
+// most once a day under config §3 desk-file-findings).
+function idleFindings(state, log, stamp) {
+  if (!findingsDue(state)) return;
+  const r = spawnSync(process.execPath, [join(HERE, 'desk-findings.mjs'), 'step'], { cwd: process.cwd(), env: { ...process.env, DESK_AUTOPILOT_STATE: state }, encoding: 'utf8', timeout: PASS_TIMEOUT_MS });
+  let m;
+  try { m = JSON.parse(String(r.stdout ?? '').trim()); } catch {
+    log([`== ${stamp()} idle findings: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ')})`]);
+    return;
+  }
+  if (m.lines?.length) log([`== ${stamp()} idle findings:`, ...m.lines]);
 }
 
 function runPass(state, q, s, log, stamp, intake = []) {

@@ -194,6 +194,7 @@ AUTOPILOT_DECISION: <one JSON object per call you took (section 1)>
 AUTOPILOT_IMAGES: <the absolute screenshot directory from your briefing>
 AUTOPILOT_PARK:  <question>
 AUTOPILOT_DONE:  pr=<number> jira=<status, or "none" with no tracker>
+DESK_FINDING: {"what": "<a defect in desk itself>", "evidence": ["<ticket, PR, pass line, file:line>"], "fix": "<suggested fix>"}
 ```
 
 Emit `AUTOPILOT_STAGE` **as you reach each stage**, not batched into your final message: a worker
@@ -209,3 +210,8 @@ nothing.
 `AUTOPILOT_NOTE` matters: you are isolated from the other tickets, so a helper you just found or
 wrote is invisible to them, and two workers adding the same helper is a duplicate a reviewer will
 reject.
+
+`DESK_FINDING` is for desk's own defects, not your ticket's: a pass that stalled or misplaced you, a
+check or rule that misled you, a script that failed on input it should take. One line, one JSON
+object, per defect. The pass logs it and, under config §3 `desk-file-findings`, files it as an issue
+in desk's home repo.
