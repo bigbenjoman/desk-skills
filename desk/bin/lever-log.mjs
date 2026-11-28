@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { batchPaths, SAFE_ID } from './desk-env.mjs';
 import { withDirLock } from './dir-lock.mjs';
-import { REGISTRY, REASON_CODES, KEPT_STATES } from './lever-registry.mjs';
+import { REGISTRY, REASON_CODES } from './lever-registry.mjs';
 
 export const VERSION = 1;
 export const KINDS = Object.freeze(['assign', 'transition', 'trip', 'ramp', 'override', 'freeze', 'thaw', 'row_change', 'fp_reset', 'evidence_incomplete', 'audit', 'audit_deferred', 'needs_you', 'pair']);
@@ -142,14 +142,13 @@ export function appendChecked(slug, build, { registry = REGISTRY } = {}) {
 }
 
 // What spends a needs-you event `item`: a later change to its lever, or to any lever for an item that
-// names none. An item about a pair trial (its `pair`) is spent by a later `pair` event of that pair, or
-// a change that takes either of its `levers` out of the kept states, which ends the pair: settling an
-// adopted lever keeps it kept, so the pair and its question stand. The levers view lists an item until
-// one follows it; levers undo relists the ones a decision it reverses spent.
+// names none. An item about a pair trial (its `pair`) is spent only by a later `pair` event of that pair,
+// Ben's answer: while a lever change has moved the pair off it, it is hidden instead (levers-auto.mjs
+// pairAsked), so an undo that puts the pair back asks again. The levers view lists an item until one
+// follows it; levers undo relists the ones a decision it reverses spent.
 const SPENDS = Object.freeze(['transition', 'override', 'thaw', 'trip']);
 export const spendsNeedsYou = (item, later) => (item.pair != null
-  ? (later.kind === 'pair' && later.pair === item.pair)
-    || (SPENDS.includes(later.kind) && (item.levers ?? []).includes(later.lever) && !KEPT_STATES.includes(later.to))
+  ? later.kind === 'pair' && later.pair === item.pair
   : SPENDS.includes(later.kind) && (item.lever == null || later.lever === item.lever));
 
 // The log's events, oldest first, narrowed to `kinds` and to those at or after `since` when given. A

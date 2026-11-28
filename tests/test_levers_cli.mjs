@@ -313,7 +313,7 @@ t('usage: a missing choice exits 2', ru.status, 2);
     const p = pt(DS);
     writeFileSync(logFile(DS), `${readFileSync(logFile(DS), 'utf8')}${JSON.stringify({ v: 1, repo: DS, id: 'p1', at: at(3), kind: 'pair', levers: p.levers, pair: KEY, trial_id: p.id, from: 'trial', to: 'reverted', actor: 'levers-auto', reason_code: 'guardrail_review_p0_p1', reason: 'worse', ...ev,
       guardrails: [{ name: 'review-p0-p1', est: gest, p_worse: 0.97, status: 'breached' }] })}\n`);
-    writeFileSync(logFile(DS), `${readFileSync(logFile(DS), 'utf8')}${JSON.stringify({ v: 1, repo: DS, id: 'n1', at: at(2), kind: 'needs_you', pair: KEY, levers: p.levers, actor: 'levers-auto', reason_code: 'pair_revert_no_figure', revert_id: 'p1', reason: 'Leave the pair ended, or test it again?', ...ev })}\n`);
+    writeFileSync(logFile(DS), `${readFileSync(logFile(DS), 'utf8')}${JSON.stringify({ v: 1, repo: DS, id: 'n1', at: at(2), kind: 'needs_you', pair: KEY, levers: p.levers, trial_id: p.id, actor: 'levers-auto', reason_code: 'pair_revert_no_figure', revert_id: 'p1', reason: 'Leave the pair ended, or test it again?', ...ev })}\n`);
     return p;
   };
   const pairItems = () => buildView({ root: autopilotRoot(), configRoot: CONFIG }).panels.waiting.items.filter((i) => i.kind === 'lever' && i.pair === KEY);
@@ -336,6 +336,33 @@ t('usage: a missing choice exits 2', ru.status, 2);
   t('DS-1084 a pair key not in sorted order is refused, exit 2', [rBad.status, rBad.stderr.includes(KEY)], [2, true]);
   const rWrong = levers('decide', 'desk-skills', 'codex+wrappers', 'trial');
   t('DS-1084 a pair the repo is not running is refused, exit 2', [rWrong.status, /not running a pair trial of codex with wrappers/.test(rWrong.stderr)], [2, true]);
+
+  // A lever turned off moves the pair off the ended trial: its item is hidden, not spent, so the undo that
+  // puts the pair back under the same id lists it again.
+  const p2 = ended(null);
+  levers('decide', 'desk-skills', 'codex', 'off');
+  t('DS-1084 a pair lever turned off hides the pair item', [pt(DS)?.id ?? null, pairItems().length], [null, 0]);
+  levers('undo', 'desk-skills', 'codex');
+  t('DS-1084 undone, the pair is back under the same id, still ended, and its item is listed again', [pt(DS).id, pt(DS).state, pairItems().length], [p2.id, 'reverted', 1]);
+
+  // Another lever kept ahead of one moves the repo's pair to a new one: the old pair's item, which levers
+  // decide would refuse, is hidden.
+  const OLD = 'effort+review-reuse';
+  reset(DS);
+  mkdirSync(state(DS), { recursive: true });
+  writeFileSync(logFile(DS), [
+    { id: 'k1', at: at(60), kind: 'override', lever: 'review-reuse', from: 'trial', to: 'adopted', actor: 'ben', reason_code: 'ben_override', reason: 'kept' },
+    { id: 'k2', at: at(40), kind: 'override', lever: 'effort', from: 'trial', to: 'adopted', actor: 'ben', reason_code: 'ben_override', reason: 'kept' },
+  ].map((e) => `${JSON.stringify({ v: 1, repo: DS, ...e })}\n`).join(''));
+  const po = pt(DS);
+  writeFileSync(logFile(DS), `${readFileSync(logFile(DS), 'utf8')}${[
+    { id: 'p1', at: at(3), kind: 'pair', levers: po.levers, pair: OLD, trial_id: po.id, from: 'trial', to: 'reverted', actor: 'levers-auto', reason_code: 'guardrail_review_p0_p1', reason: 'worse', ...ev, guardrails: [{ name: 'review-p0-p1', est: null, p_worse: 0.97, status: 'breached' }] },
+    { id: 'n1', at: at(2), kind: 'needs_you', pair: OLD, levers: po.levers, trial_id: po.id, actor: 'levers-auto', reason_code: 'pair_revert_no_figure', revert_id: 'p1', reason: 'Leave the pair ended, or test it again?', ...ev },
+  ].map((e) => `${JSON.stringify({ v: 1, repo: DS, ...e })}\n`).join('')}`);
+  const oldItems = () => buildView({ root: autopilotRoot(), configRoot: CONFIG }).panels.waiting.items.filter((i) => i.kind === 'lever' && i.pair === OLD);
+  t('DS-1084 the old pair\'s item is listed while it is the repo\'s pair', [po.key, oldItems().length], [OLD, 1]);
+  writeFileSync(logFile(DS), `${readFileSync(logFile(DS), 'utf8')}${JSON.stringify({ v: 1, repo: DS, id: 'k3', at: at(1), kind: 'override', lever: 'codex', from: 'trial', to: 'adopted', actor: 'ben', reason_code: 'ben_override', reason: 'kept' })}\n`);
+  t('DS-1084 once codex is kept ahead of effort, the pair is codex with review-reuse and the old item is hidden', [pt(DS).key, oldItems().length], [KEY, 0]);
   reset(DS);
 }
 

@@ -218,6 +218,11 @@ export function pairTrial({ slug, events, states, values = repoValues(), registr
   return { key, id, levers: [a, b].sort(), state: last ? last.to : 'trial', at: last?.at ?? null, event_id: last?.id ?? null };
 }
 
+// Whether a pair trial's needs-you item (levers-evaluate.mjs raisePairVoided) is Ben's to answer now, `pt`
+// the repo's pair trial (pairTrial): the trial it names, still ended. A lever change that moves the pair
+// off it (one turned off, another kept ahead of one) hides it, and an undo that puts the pair back shows it.
+export const pairAsked = (item, pt) => pt != null && pt.id === item.trial_id && pt.state === 'reverted';
+
 // Every quality-risk trial running in a repo, singles first in registry order, then the pair:
 //   -> [{ key, id, levers }]
 export function qualityTrials({ slug, events, states, values = repoValues(), registry = REGISTRY, now = Date.now() }) {

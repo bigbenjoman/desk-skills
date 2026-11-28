@@ -732,6 +732,17 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   byHand(P3, 'codex', 'off', at(-1));
   evalQ([repo(P3, [])]);
   t('DS-1084 a void pair end whose lever has changed since raises nothing', pairAsks(P3).length, 0);
+  // Another lever kept ahead of one moves the repo's pair on: the old pair's end is not put to Ben, since
+  // levers decide would refuse its pair.
+  const P5 = 'acme__pairpassed';
+  byHand(P5, 'review-reuse', 'adopted', at(-60));
+  byHand(P5, 'effort', 'adopted', at(-50));
+  const pt5 = pairTrial({ slug: P5, events: read(P5).events, states: AUTO, values: null, registry: QR, now: NOW });
+  pairEnd(P5, pt5, null);
+  byHand(P5, 'codex', 'adopted', at(-1));
+  evalQ([repo(P5, [])]);
+  t('DS-1084 a void end of a pair another lever has since moved ahead of raises nothing',
+    [pt5.key, pairTrial({ slug: P5, events: read(P5).events, states: AUTO, values: null, registry: QR, now: NOW }).key, pairAsks(P5).length], ['effort+review-reuse', 'codex+review-reuse', 0]);
   // Settling an adopted lever keeps it kept: the pair stays ended under the same id, so it is still asked.
   const P4 = 'acme__pairsettled';
   const pt4 = kept2(P4);
