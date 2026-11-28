@@ -499,7 +499,8 @@ for (const rerun of ['ask', 'no']) t(`DS-402 AC3 ci-rerun ${rerun}, so the pass 
     /^1 follow_on= step "read base-red\.jsonl for main read red twice" names base-red\.jsonl, which no desk file is and desk does not write[\s\S]*Reword it/.test(checkStep('read base-red.jsonl for main read red twice')), true);
   t('#1599 AC2 it refuses a state .json desk never writes, naming it', /^1 follow_on= step .* names \$DESK_STATE\/red-reads\.json, which/.test(checkStep('read $DESK_STATE/red-reads.json for main read red twice')), true);
   t('#1599 AC2 and passes one naming a log desk writes', checkStep("read maintenance.log for main's tests check read red twice"), '0 reads as 1 follow-on step(s)');
-  t('#1599 AC2 a step with a row is the person\'s, and not checked for files', checkStep('read base-red.jsonl on staging', 'staging-read'), '0 reads as 1 follow-on step(s)');
+  t('#1599 AC2 the same runnable step is refused with no row and accepted with one: a step with a row is the person\'s, not checked for files',
+    [checkStep('read base-red.jsonl for main read red twice')[0], checkStep('read base-red.jsonl for main read red twice', 'staging-read')].join(' | '), '1 | 0 reads as 1 follow-on step(s)');
   t('issue-1549 AC4 follow_on=none is rejected, saying to leave it out',
     check('AUTOPILOT_DONE: pr=1 jira=none follow_on=none').startsWith('1 follow_on= "none" names no step, read as none; with no steps leave follow_on= out'), true);
   t('DS-785 AC1 a step whose "after" is production keeps that gate',

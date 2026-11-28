@@ -233,6 +233,9 @@ t('#1628 the prompt asks for the absent line, the run\'s conclusion and the suit
   t('#1599 AC2 one desk writes is known, and a bare .json name (a repo file) is left alone',
     j(['$DESK_STATE/queue.json has follow_on_done', 'the CI run on main reads package.json version 2'].map((step) => followFilesUnknown({ step }))), '[[],[]]');
   t('#1599 AC2 a path that exists is known', j(followFilesUnknown({ step: 'read /x/mine.jsonl' }, { exists: (f) => f === '/x/mine.jsonl' })), '[]');
+  t('#1599 AC2 a missing absolute path is unknown, though desk writes a file by that name', j(followFilesUnknown({ step: 'read /x/passes.jsonl' }, { exists: () => false })), '["/x/passes.jsonl"]');
+  t('#1599 AC2 a name is known only as a whole token of desk\'s source, not as the tail of one (es.jsonl in passes.jsonl)',
+    j(['read es.jsonl', 'read $DESK_STATE/ue.json'].map((step) => followFilesUnknown({ step }))), j([['es.jsonl'], ['$DESK_STATE/ue.json']]));
 }
 t('a checker that left no result line is an error', readFollow(output('none', 'I could not finish.'), STEPS).error, `gave no ${FOLLOW_RESULT_MARK} line`);
 t('a checker with no output is an error', readFollow(join(T, 'missing.json'), STEPS).error, 'gave no output');

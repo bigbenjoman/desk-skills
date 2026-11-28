@@ -82,28 +82,25 @@ export function followKind(s, labels = []) {
 }
 
 // The desk files step `s` names (a `.jsonl` or `.log` name, or a path to one, or a `.json` path rooted
-// at desk's state: $DESK_STATE, ~/.desk-autopilot or ~/.claude/desk) that neither exist nor are
-// written by desk: a name no file under desk's bin (`bin`, this file's directory by default) carries.
-// A bare `.json` name is left alone, as a repo's own file (`package.json`) may be meant. A checker
-// runs such a step only to find nothing, so the worker's DONE check (harvest.mjs --check-done)
-// refuses it, and the worker rewords it by the file, command or log desk writes. -> the names, []
-// where every one is known.
+// at desk's state: $DESK_STATE, ~/.desk-autopilot or ~/.claude/desk) that desk does not know. An
+// absolute path is known only when it exists; any other name only when desk's own source (every
+// script under this file's directory) carries its file name as a whole token, never as the tail of
+// a longer name. A bare `.json` name is left alone, as a repo's own file (`package.json`)
+// may be meant. A checker runs such a step only to find nothing, so the worker's DONE check
+// (harvest.mjs --check-done) refuses it, and the worker rewords it by the file, command or log desk
+// writes. -> the names, [] where every one is known.
 const DESK_FILE = /(?:~|\$?\bDESK_STATE\b|[\w.-]*)(?:\/[\w.-]+)*\/?\b[\w.-]+\.(?:jsonl|log)\b|(?:\$\{?DESK_STATE\}?|\bDESK_STATE\b|(?:~|\$\{?HOME\}?)\/\.desk-autopilot|(?:~|\$\{?HOME\}?)\/\.claude\/desk)(?:\/[\w.-]+)*\/[\w.-]+\.json\b(?!l)/g;
 const HERE = dirname(fileURLToPath(import.meta.url));
 let sources = null;
-const deskSources = (bin) => {
-  if (sources?.bin === bin) return sources.text;
+const deskSources = () => {
   const read = (d) => { try { return readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? read(join(d, e.name)) : /\.m?js$/.test(e.name) ? [readFileSync(join(d, e.name), 'utf8')] : [])); } catch { return []; } };
-  sources = { bin, text: read(bin).join('\n') };
-  return sources.text;
+  sources ??= read(HERE).join('\n');
+  return sources;
 };
-export function followFilesUnknown(s, { bin = HERE, exists = existsSync } = {}) {
+const carriesName = (text, name) => new RegExp(`(?<![\\w.-])${escape(name)}(?![\\w.-])`).test(text);
+export function followFilesUnknown(s, { exists = existsSync } = {}) {
   const names = [...new Set(String(s?.step ?? '').match(DESK_FILE) ?? [])];
-  return names.filter((n) => {
-    const base = n.split('/').pop();
-    if (n.startsWith('/') && exists(n)) return false;
-    return !deskSources(bin).includes(base);
-  });
+  return names.filter((n) => (n.startsWith('/') ? !exists(n) : !carriesName(deskSources(), n.split('/').pop())));
 }
 
 // Whether step `s` is due at `now`, its code having gone out at `out` (ms): a step that waits no set time
