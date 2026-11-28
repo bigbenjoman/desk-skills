@@ -142,7 +142,7 @@ const BENCH_RULES = Object.freeze({
   [JOB_TOKENS_KEY]: onOffRule(JOB_TOKENS_KEY,
     'on makes each suite tests/run.sh starts hold one of test-lock-slots x test-cap job tokens across the machine; off when unset'),
   [LOCK_PRIORITY_KEY]: { text: true, problem: (v) => (LOCK_PRIORITY_MODES.includes(v) ? null : `\`${LOCK_PRIORITY_KEY}\` is "${v}": want off, log or on`),
-    why: 'log records where a base sync or red-main repair waiting for a lock slot would go to the head of the queue; on moves it there and never skips its wait; off when unset' },
+    why: 'log records where a base sync or red-main repair waiting for a lock slot would go to the head of the queue; on moves it there (with lease-kinds slot=on) and never skips its wait; off when unset' },
   // The WSL page-cache reclaim (vmmem-reclaim.mjs): off unless `on`, its gap and interval 3 GB and 5
   // minutes when unset.
   'vmmem-reclaim': onOffRule('vmmem-reclaim',

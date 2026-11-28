@@ -386,6 +386,7 @@ function joinQueue(store, log, req, p, owner, t) {
   if (back) {
     log({ event: 'rejoin', ...wantBrief(back), was: back.owner, left: back.left, owner });
     delete back.left;
+    delete back.priority; delete back.reorder; delete back.reorderLogged;
     return Object.assign(back, { owner, units: req.units, label: req.label, express: !!q.express, ...repairOf(q) });
   }
   const w = { want: `W-${randomBytes(5).toString('hex')}`, kind: req.kind, pool: p.pool, key: p.key, units: req.units, owner, label: req.label,
