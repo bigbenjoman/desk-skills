@@ -1767,16 +1767,23 @@ export function fixBrief(t, review = null) {
         lines.push('');
       }
       // A PullBot body's text is context only: its open checklist items, listed above, are what is worked.
+      // One listing none is feedback for its gaps or deferred items (bodyFeedback), which are worked instead.
       const openOnly = whole.some((x) => x.open_only);
+      const noneListed = openOnly && !listed.length;
+      const bodyName = f.external ? `${f.external.login}'s review body` : 'The review body';
       if (whole.length) {
-        lines.push(openOnly
-          ? `${f.external ? `${f.external.login}'s review body` : 'The review body'} itself, as context only: work only the open findings listed above, not a finding it quotes as refuted or checks off as done:`
-          : `${f.external ? `${f.external.login}'s review body` : 'The review body'} itself, for any finding it states with no file:line and what it says of each:`, '', ...whole.map((x) => `> ${x.text}`), '');
+        lines.push(noneListed
+          ? `${bodyName} itself: it lists no open finding, so work the gaps and deferred items it raises, not a finding it quotes as refuted or checks off as done:`
+          : openOnly
+            ? `${bodyName} itself, as context only: work only the open findings listed above, not a finding it quotes as refuted or checks off as done:`
+            : `${bodyName} itself, for any finding it states with no file:line and what it says of each:`, '', ...whole.map((x) => `> ${x.text}`), '');
         if (cut) lines.push(`That body is cut here: read it in full with gh pr view ${f.pr} --json reviews.`, '');
       }
-      lines.push(openOnly
-        ? 'Fix each open finding listed above, as you would a thread; leave the ones the body refutes or checks off as they are. Having no thread, a body finding is answered in your gh pr comment, naming its file:line, not on a thread.'
-        : 'Fix each finding the review body still holds open, as you would a thread. One the body itself marks refuted, or not a finding, needs no fix: say so in your comment. Having no thread, a body finding is answered in your gh pr comment, naming its file:line (or quoting it, where it names none), not on a thread.', '');
+      lines.push(noneListed
+        ? 'Work each gap and deferred item the body raises, as you would a thread; leave the findings it refutes or checks off as they are. Having no thread, each is answered in your gh pr comment, quoting it, not on a thread.'
+        : openOnly
+          ? 'Fix each open finding listed above, as you would a thread; leave the ones the body refutes or checks off as they are. Having no thread, a body finding is answered in your gh pr comment, naming its file:line, not on a thread.'
+          : 'Fix each finding the review body still holds open, as you would a thread. One the body itself marks refuted, or not a finding, needs no fix: say so in your comment. Having no thread, a body finding is answered in your gh pr comment, naming its file:line (or quoting it, where it names none), not on a thread.', '');
     }
     lines.push('Read each thread in full (gh pr view --json reviews,comments, or desk-gh read for the thread), and validate it with desk-review-response before changing any code: fix what is right, and for what is not, say why.',
       'Answer every thread with gh pr comment, naming it by its file:line and quoting its first line, saying what you changed in which commit or why the code stands. Do not resolve threads yourself: once you have pushed past this head and finished, the pass replies on each thread quoted here and resolves it.',

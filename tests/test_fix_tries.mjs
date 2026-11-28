@@ -10,6 +10,7 @@ import { verdictHandle } from '../desk/bin/pass/shared.mjs';
 import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
 import { pullbotRound, PULLBOT_SHA, PULLBOT_CLEAN_COUNTS } from './fixtures/pullbot-review.mjs';
 import { errorLinesIn, readError, pathsIn } from '../desk/bin/evidence.mjs';
+import { cloudFixMsg } from '../desk/bin/cloud-worker.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 
@@ -1029,7 +1030,13 @@ t('#989 the brief says a carried finding keeps the outside reviewer\'s check red
   const gapsOnly = [pullbotRound(HEAD, 'p0=0 p1=0 p2=0 deferred=0 gaps=1'), '', '> **P2 · Codex:** `emails.a11y.ts:33` gating skips pages', '> **Refuted by Claude:** the ticket asks for that gate'].join('\n');
   t('issue-1730 AC1 a PullBot body with no open item gives no finding, not its refuted ones', JSON.stringify([pullbotFindings(gapsOnly, ['P0', 'P1', 'P2']), openFindings(gapsOnly, ['P2'])]), '[[],[]]');
   const g = verdictTry(tk(), extRed, extCtx(extPl([bot(HEAD, gapsOnly)])));
-  t('issue-1730 AC1 so its try carries the body as context only, naming no location', `${g?.fix.threads.filter((x) => !x.whole).length} ${g?.fix.what}`, "0 review feedback: agent-pullbot's review body");
+  t('issue-1730 AC1 so its try carries the body alone, naming no refuted location', `${g?.fix.threads.filter((x) => !x.whole).length} ${g?.fix.what}`, "0 review feedback: agent-pullbot's review body");
+  // Its gaps are the try's work, so the brief sends the worker to them, never to a list it does not have.
+  const gb = fixBrief(tk({ fix: g.fix }));
+  t('issue-1730 a PullBot body listing no open finding has its gaps and deferred items worked', gb.includes("agent-pullbot's review body itself: it lists no open finding, so work the gaps and deferred items it raises, not a finding it quotes as refuted or checks off as done") && gb.includes('Work each gap and deferred item the body raises') && !/open findings? listed above/.test(gb), true);
+  const gc = cloudFixMsg({ pr: 1, branch: 'b', fix: g.fix });
+  t('issue-1730 the cloud brief sends it to the gaps too', gc.includes('it lists no open finding, so work the gaps and deferred items it raises') && !/open findings? listed above/.test(gc), true);
+  t('issue-1730 the cloud brief of a body with an open item still works only that item', cloudFixMsg({ pr: 1, branch: 'b', fix: c.fix }).includes('as context only: work only the open findings listed above'), true);
   const rf = reviewFix(tk(), { pr: 697, head: HEAD, verdict: { p0: 0, p1: 0, p2: 1, deferred: 0, gaps: 0 }, body: body1730 });
   // The draft gate reads a PullBot body as reviewFix does: its open P2 item is a fix worker's.
   const openOnly = [pullbotRound(HEAD, 'p0=0 p1=0 p2=1 deferred=0 gaps=0'), '', '- [ ] **P2** `src/a.ts:3` drops the row'].join('\n');
