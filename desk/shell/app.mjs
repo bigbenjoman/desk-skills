@@ -155,36 +155,36 @@ const text = (s, max) => (typeof s === 'string' && s.trim() ? s.trim().slice(0, 
 // ---- desk:// links ------------------------------------------------------------------------------
 // A link is desk:// followed by one of the app's routes (desktop-architecture.md §10). Anything else,
 // or a ticket key that is not shaped like one, opens the Inbox and nothing else.
-export const SCHEME = 'desk';
-export const INBOX = '/inbox';
-const REPO = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
-// A tracker key (DS-676), a work id (BUG-119-5), issue-81 or a ticket slug: letters and digits in
-// hyphen-joined parts, starting with a letter.
-const TICKET = /^[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+$/;
-const WORD = /^[a-z][a-z0-9-]{0,39}$/;
+const SCHEME = 'desk';
+const LINK = new RegExp(`^${SCHEME}://([^?#]*)`, 'i');
+const INBOX = '/inbox';
+// A repo, or a ticket key as the server's ticket page reads one: any id a queue admits (a tracker key,
+// a work id, audit.DS-676, a slug), with no `..`.
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+const id = (s) => ID.test(s) && !s.includes('..');
+const WORD = /^[a-z][a-z0-9-]{0,39}$/;
+const word = (s) => WORD.test(s);
 const oneOf = (...xs) => (s) => xs.includes(s);
-const like = (re) => (s) => re.test(s);
 // Each screen's segments after its name, as [test per segment] alternatives; [] is the screen alone.
 const ROUTE_TABLE = {
-  inbox: [[], [like(REPO), like(TICKET), like(WORD)]],
-  repos: [[], [like(REPO)], [like(REPO), oneOf('queue', 'timeline', 'decisions', 'settings')]],
-  t: [[like(REPO), like(TICKET)], [like(REPO), like(TICKET), oneOf('overview', 'live', 'pr', 'jira', 'cost', 'history')]],
-  workers: [[], [like(REPO), like(TICKET)]],
+  inbox: [[], [id, id, word]],
+  repos: [[], [id], [id, oneOf('queue', 'timeline', 'decisions', 'settings')]],
+  t: [[id, id], [id, id, oneOf('overview', 'live', 'pr', 'jira', 'cost', 'history')]],
+  workers: [[], [id, id]],
   usage: [[]], levers: [[]], health: [[]], decisions: [[]],
-  conversations: [[], [like(ID)]],
-  settings: [[], [like(WORD)]],
+  conversations: [[], [id]],
+  settings: [[], [word]],
 };
 // desk://<route> -> the route it opens.
 export function deepLinkRoute(url) {
-  const m = /^desk:\/\/([^?#]*)/i.exec(typeof url === 'string' ? url : '');
+  const m = LINK.exec(typeof url === 'string' ? url : '');
   const [name, ...rest] = (m?.[1] ?? '').replace(/\/+$/, '').split('/');
   const shapes = Object.hasOwn(ROUTE_TABLE, name) ? ROUTE_TABLE[name] : [];
   const fits = shapes.some((s) => s.length === rest.length && s.every((ok, i) => ok(rest[i])));
   return fits ? `/${[name, ...rest].join('/')}` : INBOX;
 }
 // The desk:// link among a launch's arguments, or null: how a link reaches Desk off macOS.
-export const linkIn = (argv) => [].concat(argv ?? []).find((a) => typeof a === 'string' && /^desk:\/\//i.test(a)) ?? null;
+const linkIn = (argv) => [].concat(argv ?? []).find((a) => typeof a === 'string' && LINK.test(a)) ?? null;
 
 const quiet = (p) => { Promise.resolve(p).catch(() => {}); }; // a load another one replaced; did-fail-load reports real failures
 
@@ -304,8 +304,9 @@ export function createShell(electron, {
   }
 
   let busy = null;
+  // Every connect ends in a new page or a card, so a link from now on waits for that page to ask.
   function connect() {
-    clearTimer(timer); timer = null;
+    clearTimer(timer); timer = null; listening = false;
     busy ??= (async () => {
       const t = token();
       if (!t || t === refusedToken) {
@@ -322,7 +323,7 @@ export function createShell(electron, {
       if (r.cookie.maxAge) cookie.expirationDate = Date.now() / 1000 + r.cookie.maxAge;
       await ses.cookies.set(cookie);
       if (!win) return;
-      load = r.loadToken; signedBoot = r.boot ?? ''; attempt = 0; fresh = true; view = 'app'; listening = false;
+      load = r.loadToken; signedBoot = r.boot ?? ''; attempt = 0; fresh = true; view = 'app';
       quiet(win.loadURL(`${origin}/`));
     })().catch(() => { if (win) unreachable(); }).finally(() => { busy = null; });
     return busy;
@@ -365,19 +366,21 @@ export function createShell(electron, {
     deliver();
     return win;
   }
-  return { open, connect, navigate, get view() { return view; }, get route() { return route; } };
+  return { open, connect, navigate, get view() { return view; } };
 }
 
 // One copy only: a second launch hands over to the first, whose window comes to the front. A desk://
 // link reaches the running copy as open-url on macOS (from before the app is ready when it starts
-// Desk), or as the second launch's arguments elsewhere.
-export function run(electron, opts, argv = process.argv) {
+// Desk: main.mjs passes launch-links.mjs's onOpenUrl, which caught it), or as the second launch's
+// arguments elsewhere.
+const openUrls = (app) => (fn) => app.on('open-url', (e, url) => { e?.preventDefault?.(); fn(url); });
+export function run(electron, opts, argv = process.argv, onOpenUrl = openUrls(electron.app)) {
   const { app } = electron;
   if (!app.requestSingleInstanceLock()) { app.quit(); return null; }
   let shell = null, pending = linkIn(argv) ? deepLinkRoute(linkIn(argv)) : null;
   const open = () => shell?.open();
   const link = (url) => { const to = deepLinkRoute(url); if (shell) shell.navigate(to); else pending = to; };
-  app.on('open-url', (e, url) => { e?.preventDefault?.(); link(url); });
+  onOpenUrl(link);
   app.on('second-instance', (_e, args) => { const url = linkIn(args); if (url) link(url); else open(); });
   app.on('activate', open);
   app.whenReady().then(() => {

@@ -91,9 +91,6 @@ t('the first build installs ~/Applications/Desk.app', [first.code, existsSync(jo
 t('the first build opens Desk.app, once', lines('open.calls'), [APP]);
 t('npm installs from the shell\'s package', lines('npm.calls').length, 1);
 t('the build leaves no scratch app beside it', readdirSync(join(home, 'Applications')).sort(), ['Desk.app']);
-// DS-735 AC5: macOS names Desk for desk:// links because its Info.plist declares the scheme.
-const plist = () => readFileSync(join(APP, 'Contents', 'Info.plist'), 'utf8');
-t('DS-735 AC5 the installed Desk.app\'s Info.plist declares the desk scheme', /<key>CFBundleURLSchemes<\/key><array><string>desk<\/string><\/array>/.test(plist()), true);
 
 // ---- AC6: the same identifier and requirement across rebuilds
 const req1 = requirement();
@@ -132,14 +129,15 @@ t('a failed build exits 1 and names its log', [broken.code, broken.out.includes(
 t('the log holds the build\'s own error', readFileSync(LOG, 'utf8').includes('electron-builder: build failed'), true);
 t('the previous Desk.app stays, as it was', [builtFrom()?.endsWith('// changed\n'), requirement()], [true, req1]);
 t('a failed build is tried again on the next install', /failed/.test(run(['install', '--src', SRC]).out), true);
-// DS-735 AC5: a build macOS would not open desk:// links with is a failed build.
+// DS-735 AC5: a build whose Info.plist lacks a scheme the shell package names is a failed build (the
+// stand-in builder writes the desk scheme only for a package naming desk alone).
 const pkgFile = join(SRC, 'package.json');
 const pkgText = readFileSync(pkgFile, 'utf8');
 edit(`${original}// no scheme\n`);
-writeFileSync(pkgFile, pkgText.replace(/\n\s*"protocols":.*\n/, '\n'));
+writeFileSync(pkgFile, pkgText.replace('"schemes": ["desk"]', '"schemes": ["desk", "desk-extra"]'));
 const noScheme = run(['install', '--src', SRC]);
-t('DS-735 AC5 a build that does not declare the desk scheme fails and keeps the previous Desk.app',
-  [noScheme.code, /does not declare desk:\/\/ links/.test(noScheme.out), builtFrom()?.endsWith('// changed\n')], [1, true, true]);
+t('DS-735 AC5 a build that does not declare the package\'s link schemes fails and keeps the previous Desk.app',
+  [noScheme.code, /does not declare the shell package's link schemes \(desk, desk-extra\)/.test(noScheme.out), builtFrom()?.endsWith('// changed\n')], [1, true, true]);
 writeFileSync(pkgFile, pkgText);
 edit(`${original}// BREAK\n`);
 

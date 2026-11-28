@@ -416,11 +416,13 @@ t('opening it again brings the one window to the front', [first.windows.length, 
 // ---- DS-735: a desk:// link opens Desk on that ticket or the Inbox --------------------------------
 t('DS-735 a link is desk:// followed by one of the app\'s routes', [
   'desk://t/desk-skills/DS-676', 'desk://t/desk-skills/DS-676/pr', 'desk://t/desk-skills/BUG-119-5', 'desk://t/desk-skills/issue-81/', 'desk://inbox',
-  'desk://inbox/desk-skills/DS-676/pr', 'desk://repos/desk-skills/queue', 'desk://usage', 'desk://t/desk-skills/DS-676?from=slack#x'].map(deepLinkRoute),
+  'desk://inbox/desk-skills/DS-676/pr', 'desk://repos/desk-skills/queue', 'desk://usage', 'desk://t/desk-skills/DS-676?from=slack#x',
+  'desk://t/desk-skills/audit.DS-676', 'desk://t/widgets/cleanup', 'desk://t/desk-skills/base-red-release-1.2'].map(deepLinkRoute),
 ['/t/desk-skills/DS-676', '/t/desk-skills/DS-676/pr', '/t/desk-skills/BUG-119-5', '/t/desk-skills/issue-81', '/inbox',
-  '/inbox/desk-skills/DS-676/pr', '/repos/desk-skills/queue', '/usage', '/t/desk-skills/DS-676']);
+  '/inbox/desk-skills/DS-676/pr', '/repos/desk-skills/queue', '/usage', '/t/desk-skills/DS-676',
+  '/t/desk-skills/audit.DS-676', '/t/widgets/cleanup', '/t/desk-skills/base-red-release-1.2']);
 t('DS-735 AC4 a path that is not a route, or a key not shaped like a ticket key, opens the Inbox', [
-  'desk://nowhere', 'desk://', 'desk://t/desk-skills', 'desk://t/desk-skills/676', 'desk://t/desk-skills/../../etc', 'desk://t/desk-skills/DS%2D676',
+  'desk://nowhere', 'desk://', 'desk://t/desk-skills', 'desk://t/desk-skills/-DS-676', 'desk://t/desk-skills/../../etc', 'desk://t/desk-skills/DS%2D676',
   'desk://t/desk-skills/DS-676/bogus', 'desk://t/desk-skills/DS-676/pr/x', 'desk://constructor', 'desk://__proto__', 'desk://usage/x', 'https://desk/t/a/DS-1', 42, null].map(deepLinkRoute),
 Array(14).fill('/inbox'));
 
@@ -455,12 +457,23 @@ const sentBefore = cw.sent.length;
 cold2.appEvents['open-url']({ preventDefault: () => {} }, 'desk://t/desk-skills/rm -rf');
 t('DS-735 AC4 a link with no ticket key opens the Inbox and nothing else', [cw.sent.length - sentBefore, cw.sent.at(-1), cold2.windows.length], [1, ['desk:deep-link', '/inbox'], 1]);
 
-// A link that arrives while the window signs in again waits for the new page to ask.
-await coldRun.shell.connect();
-const sentNow = cw.sent.length;
-cold2.appEvents['open-url']({ preventDefault: () => {} }, 'desk://t/desk-skills/DS-678');
-t('DS-735 a link during a reload is kept, not sent to the page that is going', [cw.sent.length - sentNow, coldRun.shell.route], [0, '/t/desk-skills/DS-678']);
-t('DS-735 the reloaded page takes it', await cold2.ipc['desk:deep-link'](from(cw)), '/t/desk-skills/DS-678');
+// A link that arrives while the window is still signing in again (a 401's connect) waits for the new
+// page to ask, rather than going to the page that is about to be replaced.
+let release = null, signIns = 0;
+const held = async (o, tok) => { signIns += 1; if (signIns > 1) await new Promise((r) => { release = r; }); return signIn(o, tok); };
+const re = fakeElectron();
+const reRun = run(re.electron, opts({ signIn: held }), []);
+re.ready();
+await settle();
+const rw = re.windows[0];
+await re.ipc['desk:deep-link'](from(rw));
+const reSign = reRun.shell.connect();
+const sentMid = rw.sent.length;
+re.appEvents['open-url']({ preventDefault: () => {} }, 'desk://t/desk-skills/DS-678');
+t('DS-735 a link while the window signs in again is not sent to the page that is going', [release !== null, rw.sent.length - sentMid], [true, 0]);
+release();
+await reSign;
+t('DS-735 the signed-in page takes it', [rw.loads, await re.ipc['desk:deep-link'](from(rw))], [[`${ORIGIN}/`, `${ORIGIN}/`], '/t/desk-skills/DS-678']);
 // A closed window: the link opens a new one on the route.
 cw.events.closed();
 cold2.appEvents['open-url']({ preventDefault: () => {} }, 'desk://inbox');
@@ -483,7 +496,7 @@ t('DS-735 a second launch with no link sends no route', [argvRun.windows.length,
 // ---- the package Desk.app is built from ----------------------------------------------------------
 const pkg = JSON.parse(readFileSync(join(SHELL, 'package.json'), 'utf8'));
 t('the bundle identifier and name are fixed', [pkg.build.appId, pkg.build.productName, pkg.main], ['com.desk-skills.desk', 'Desk', 'main.mjs']);
-t('every file the app loads is packaged', ['main.mjs', 'app.mjs', 'preload.cjs', 'status.html', 'status.js'].every((x) => pkg.build.files.includes(x)), true);
+t('every file the app loads is packaged', ['main.mjs', 'launch-links.mjs', 'app.mjs', 'preload.cjs', 'status.html', 'status.js'].every((x) => pkg.build.files.includes(x)), true);
 t('the Electron major is pinned', /^\^\d+\.\d+\.\d+$/.test(pkg.devDependencies.electron), true);
 t('DS-735 AC5 the package declares the desk scheme, which electron-builder writes into Info.plist', pkg.build.protocols?.flatMap((p) => p.schemes), ['desk']);
 
