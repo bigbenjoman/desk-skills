@@ -274,11 +274,13 @@ export const METRICS = Object.freeze({
 const pct = (a, b) => (a == null || b == null || b === 0 ? null : round(((a - b) / b) * 100, 1));
 const val = (v) => round(v, 4);
 
-// Why a figure is null, in words: before desk's first recorded day, a period with no tickets, or one
-// whose merged tickets none recorded what the metric reads.
+// Why a figure is null, in words: before desk's first recorded day, a period with no tickets, one
+// whose merged tickets none recorded what the metric reads, or one whose merged tickets were all left
+// out (an incomplete cost, say).
 const noData = (first) => (first == null ? 'no data yet' : `no data before ${dayLabel(first)}`);
 const NO_TICKETS = 'no tickets merged';
 const NOT_RECORDED = 'tickets merged, none with this figure recorded';
+const ALL_EXCLUDED = 'tickets merged, every one left out of the figures';
 const NO_BASELINE = 'no baseline recorded';
 const NO_ADMITTED = 'no tickets admitted';
 const NO_ADMITTED_COST = 'tickets admitted, none with their cost recorded';
@@ -299,13 +301,14 @@ function limitOf(metric, base) {
 // each null callout.
 function trend(metric, rows, base, today, first) {
   const mine = metric.over(rows);
-  const merged = rows.filter(accepted).filter(counted);
+  const merged = rows.filter(accepted);
   const at = (pred) => mine.filter((r) => pred(r.merged_day));
   const point = (pred, before) => {
     if (first == null || before < first) return { value: null, reason: noData(first) };
     const v = val(metric.of(at(pred)));
     if (v != null) return { value: v };
-    return { value: null, reason: merged.some((r) => pred(r.merged_day)) ? NOT_RECORDED : NO_TICKETS };
+    const there = merged.filter((r) => pred(r.merged_day));
+    return { value: null, reason: !there.length ? NO_TICKETS : there.some(counted) ? NOT_RECORDED : ALL_EXCLUDED };
   };
   const yesterday = addDays(today, -1);
   const daily = Array.from({ length: 30 }, (_, i) => addDays(yesterday, i - 29)).map((d) => ({ date: d, ...point((x) => x === d, d) }));
@@ -382,6 +385,18 @@ export function missingView(paths) {
 // changing), for one repo on one day, as one event naming each lever. A merged event cites no one
 // lever's evaluation, and its `missing` is every copy's. Decisions are never merged.
 const PER_LEVER = Object.freeze(['evidence_incomplete', 'fp_reset']);
+// A machine-wide change (a freeze, a thaw) is written to every repo's log, each copy with its own id
+// and `repo: '*'`: it is one change, so one copy is kept.
+function onceMachineWide(events) {
+  const seen = new Set();
+  return events.filter((e) => {
+    if (e.repo !== '*') return true;
+    const k = `${e.kind}|${e.at}|${e.reason_code}|${e.reason}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
 function mergePerLever(events, tz) {
   const out = [];
   const byKey = new Map();
@@ -614,7 +629,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
       ...(e.pair && Array.isArray(e.levers) ? { levers: [...e.levers].sort() } : {}),
     };
   }));
-  const changesAll = mergePerLever(changesRaw, tz).sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || (a.repo < b.repo ? -1 : 1));
+  const changesAll = mergePerLever(onceMachineWide(changesRaw), tz).sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || (a.repo < b.repo ? -1 : 1));
   const week = changesAll.filter((e) => Date.parse(e.at) >= weekAgo);
   const changes = panel(week.length ? 'ok' : 'empty', { events: week, all: changesAll }, errs(repos.map((r) => r.log)));
 

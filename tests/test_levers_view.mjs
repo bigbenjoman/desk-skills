@@ -559,7 +559,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     const d = m.markers.daily;
     t('DS-1068 AC2 at most 5 markers on the 30 days', d.length, 5);
     t('DS-1068 AC2 the newest kept, oldest first', d.map((x) => x.date).join(), '2026-11-06,2026-11-09,2026-11-10,2026-11-11,2026-11-13');
-    t('DS-1068 AC2 two changes on one day are one marker with a count', j([d.at(-1).count, d.at(-1).items.map((i) => i.lever)]), '[2,["wrappers","memory"]]');
+    t('DS-1068 AC2 two changes on one day are one marker with a count', j([d.at(-1).count, d.at(-1).items.map((i) => i.lever)]), '[2,["memory","wrappers"]]');
     t('DS-1068 AC2 the 30 days mark Claude Code updates', d.find((x) => x.date === '2026-11-10')?.kinds.join(), 'claude');
     t('DS-1068 AC2 and say how many were left out: 8 days in the window, the change 45 days ago not among them', m.markers_left_out.daily, 3);
     t('DS-1068 AC2 nor anything that is not a lever changing', d.some((x) => x.kinds.includes('evidence_incomplete')), false);
@@ -576,6 +576,16 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     const mk = S.trendsSlice(view(machine({ files: evidence(DS, [row('DS-1', 3)]) }), { changeLogs: logs([pr, cfg]) })).metrics.cost.markers;
     t('DS-1068 AC2 the 30 days mark worker-facing PRs and settings changes too', mk.daily.map((x) => `${x.date}:${x.kinds.join()}`).join(), '2026-11-05:config,2026-11-06:pr');
     t('DS-1068 AC6 but the weeks and months do not', `${mk.weekly.length} ${mk.monthly.length}`, '0 0');
+  }
+  {
+    // One freeze, written to all four repos' logs with its own id in each: one change, one marker of 1.
+    const at = iso(8 * DAY);
+    const fz = (slug) => ({ v: 1, id: `fz-${slug}`, at, repo: '*', kind: 'freeze', actor: 'ben', reason_code: 'freeze', reason: 'holiday week' });
+    const files = Object.fromEntries(REPOS.map((r) => [`${r.slug}/levers.jsonl`, jsonl([fz(r.slug)])]));
+    const v = view(machine({ repos: autoRepos, files: { ...files, ...evidence(DS, [row('DS-1', 3)]) } }));
+    t('DS-1068 AC2 a machine-wide freeze is one change, not one per repo', v.panels.changes.all.filter((e) => e.kind === 'freeze').length, 1);
+    const mk = S.trendsSlice(v).metrics.cost.markers;
+    t('DS-1068 AC2 and one marker counting 1 on every chart', ['daily', 'weekly', 'monthly'].map((r) => mk[r].map((x) => `${x.count}:${x.items.length}`).join()).join(' '), '1:1 1:1 1:1');
   }
 
   // AC3: the verdict names the lever nearest a decision, counts the reverted ones and never hides a
@@ -644,6 +654,8 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     t('DS-1068 AC7 a merged ticket costing $0 is not averaged in as $0', at('2026-11-12').value, 10);
     t('DS-1068 AC7 a day whose tickets recorded no cost says so', j(at('2026-11-10')), '{"date":"2026-11-10","value":null,"reason":"tickets merged, none with this figure recorded"}');
     t('DS-1068 AC7 a change carries its file count, not its paths', j([o.files, 'paths' in o]), '[1,false]');
+    const out = S.trendsSlice(view(machine({ files: evidence(DS, [row('DS-1', 5), row('DS-2', 3, { cost: 0, complete: false })]) }))).metrics.cost;
+    t('DS-1068 AC7 a day whose merged tickets were all left out says so, not that none merged', j(out.daily.find((p) => p.date === '2026-11-12')), '{"date":"2026-11-12","value":null,"reason":"tickets merged, every one left out of the figures"}');
   }
 
   // Size: a machine as busy as the live one (four repos, 344 changes, a month of tickets, every lever
