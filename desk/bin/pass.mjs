@@ -91,7 +91,8 @@ import { runTrips, recordWait } from './levers-trips.mjs';
 import { queueWriter, layOrder, LOCK_WAIT_MS } from './queue-writer.mjs';
 import { resortQueue, resortLine, plannedFiles, placedMoves, projectedFinish, placedMoveText, placedMoveRecord, placedLanded, movesPlaced, moveThresholdMin, FALLBACK_SLOT_HOURS,
   priorityMode, priorityRank, priorityHold, priorityHoldLine, inheritedRank, deferringOrder, unstarted, reach } from './spawn-order.mjs';
-import { runAudits, endedFromExit, auditsRunning, auditWanted } from './levers-audit.mjs';
+import { runAudits, endedFromExit, auditsRunning, auditWanted, reviewModel } from './levers-audit.mjs';
+import { enroll as shadowEnroll, wanted as shadowWanted, shadowFile, runShadows, shadowsRunning } from './shadow-review.mjs';
 import { LANDED_FORMAT, landedOf, mergeMethodOf } from './merge-landed.mjs';
 import { MISSED_PREFIX, LEDGER_BY_ENV, ledgerOn, queueDifference, ledgerTarget, recordMode, restoreQueue, REBUILT_MARK } from './queue-ledger.mjs';
 import { fold as ledgerFold, append as ledgerAppend, verdictHeld } from './ticket-ledger.mjs';
@@ -3558,7 +3559,8 @@ const SLOTS_SNAP = {
   // This batch's own base conflict fix is a running worker too, as other batches count it (borrow.mjs).
   ownBaseFix: fresh.base_fix?.running ? 1 : 0,
   // So are the repo's blind audits (levers-audit.mjs), which belong to no batch's queue.
-  auditWorkers: (() => { try { return auditsRunning(REPO_SLUG); } catch { return 0; } })(),
+  // And its shadow reviews of cloud verdicts (shadow-review.mjs).
+  auditWorkers: (() => { try { return auditsRunning(REPO_SLUG); } catch { return 0; } })() + (() => { try { return shadowsRunning(REPO_SLUG); } catch { return 0; } })(),
   // A base conflict fix, epic review or promotion check try due with no ticket to spawn still wants its one slot.
   baseWanted: !!(gateFixDue || epicReviewDue || promotionChecksDue),
   auditWanted: auditDue,
@@ -6150,6 +6152,19 @@ function recordVerdict(key, pr, head, location) {
       { by: 'pass', skip: verdictHeld });
   } catch (e) { report.failed.push(`${MISSED_PREFIX} for ${key}'s verdict at ${String(head).slice(0, 12)} (${location}): ${String(e?.message ?? e).split('\n')[0]}`); }
 }
+// A verdict a cloud session posted at PR pr's head `head`, taken by this pass: one of the first
+// shadow-review.mjs SHADOW_LIMIT is enrolled for a local review at that head, its cloud findings read
+// from the latest desk-format review `handle` posted among `reviews` (GraphQL nodes or gh pr view's).
+function enrollShadow(key, pr, head, reviews, handle, base = null) {
+  // With no §4 Local review command there is no local review to run, nor a verdict for the driver to hold on.
+  if (DRY || REPO_SLUG == null || !key || pr == null || !head || !localReviewSet(E.configValue('local-review'))) return;
+  try {
+    const file = shadowFile(REPO_SLUG);
+    if (!shadowWanted(file, key, pr)) return;
+    const item = shadowEnroll(file, { ticket: key, pr, head, base, body: latestReview(reviews, handle)?.body });
+    if (item) out.push(`shadow review: ${key} PR #${pr} queued for a local review at ${String(head).slice(0, 12)}, beside its cloud verdict`);
+  } catch (e) { report.failed.push(`shadow review of ${key} PR #${pr} not queued: ${String(e?.message ?? e).split('\n')[0]}`); }
+}
 const mergeLogNow = () => { try { return readLogLines(); } catch { return null; } };
 // null until the log has named this batch: an event appended first would stop its seeding
 // (queue-ledger.mjs recordWrite), so its lines wait for a pass after the seed. Only the tickets the log
@@ -6489,7 +6504,10 @@ const UNDRAFT_HANDLERS = {
   // The update is a new head, so a new preview build: it takes the branch's preview-build unit first.
   'update-branch': (a) => updateBranch(a.t, a.pr, a.branch),
   comment: (a) => shOut('gh', ['pr', 'comment', String(a.pr), '--repo', GH_REPO, '--body', a.body]),
-  'verdict-read': (a) => recordVerdict(a.key, a.pr, a.head, a.location),
+  'verdict-read': (a) => {
+    recordVerdict(a.key, a.pr, a.head, a.location);
+    if (a.location === 'cloud') enrollShadow(a.key, a.pr, a.head, a.reviews, a.handle ?? conflictHandle, a.base);
+  },
   'record-carry': (a) => recordCarry(STATE, a.t.key, { head: a.head, from: a.from, reviews: a.reviews, handle: a.handle ?? conflictHandle }),
   carried: (a) => { try { mkdirSync(DRIVER_DIR, { recursive: true }); writeFileSync(join(DRIVER_DIR, `carried-${a.pr}-${a.head}`), ''); } catch { /* the driver says it once more */ } },
   note: (a) => {
@@ -6870,6 +6888,7 @@ function fixReads(t, s, dirty, dirtyFiles) {
       if (!localReviewSet(E.configValue('local-review')) || !E.mergeGrant(queue()).by) return null;
       const r = readVerdict(payload, { handle: verdictHandle(t, n, conflictHandle), clean: E.configValue('clean-verdict'), carry, scope, cloudHead: cloudHead(t) });
       if (r?.location) recordVerdict(t.key, n, r.head, r.location);
+      if (r?.location === 'cloud') enrollShadow(t.key, n, r.head, payload?.data?.repository?.pullRequest?.reviews?.nodes, verdictHandle(t, n, conflictHandle));
       return r;
     },
   };
@@ -7134,12 +7153,13 @@ if (!DRY) {
 }
 // A sample of each quality-risk trial's merged PRs is reviewed again, blind, one at a time per repo:
 // as worker audit.<TICKET> in a worktree detached at the merge commit, with every lever off.
-async function spawnAudit({ key, item, sha, model, task, brief }) {
+// `what` names the review in the spawn line; `fetch`, a refspec fetched where `sha` is not here (a PR's head).
+async function spawnAudit({ key, item, sha, model, task, brief, what = `blind audit of PR #${item.pr} at ${sha.slice(0, 12)}`, fetch = null }) {
   const pick = repoLogin();
   if (!pick) return { wait: 'no login', why: 'this repo has no signed-in login to start on' };
   const wt = join(WORKTREES, key);
   if (!existsSync(wt)) {
-    if (!shOut('git', ['-C', MAIN, 'cat-file', '-e', `${sha}^{commit}`]).ok) sh('git', ['-C', MAIN, 'fetch', '-q', 'origin'], { tolerant: true });
+    if (!shOut('git', ['-C', MAIN, 'cat-file', '-e', `${sha}^{commit}`]).ok) sh('git', ['-C', MAIN, 'fetch', '-q', 'origin', ...(fetch ? [fetch] : [])], { tolerant: true });
     const add = shOut('git', ['-C', MAIN, 'worktree', 'add', '--detach', wt, sha]);
     if (!add.ok) return { error: `git worktree add at ${sha.slice(0, 12)} failed: ${add.out.split('\n').pop()}` };
   }
@@ -7168,7 +7188,7 @@ async function spawnAudit({ key, item, sha, model, task, brief }) {
   leaseToWorker(key, port, spawned.out);
   // It takes a slot, as a ticket worker does, so a promotion check try later this pass counts it.
   attempts += 1;
-  report.spawned.push(`${key} port=${port} model=${model}${pick.line} (blind audit of PR #${item.pr} at ${sha.slice(0, 12)}); ${preflightNote(pre.cost)}`);
+  report.spawned.push(`${key} port=${port} model=${model}${pick.line} (${what}); ${preflightNote(pre.cost)}`);
   return { session: sid, worktree: wt, state: STATE, preflight_usd };
 }
 // The PR's merge commit, how many commits it had, and how it merged (merge-landed.mjs), so a rebase
@@ -7185,6 +7205,10 @@ function auditMergeCommit(item) {
   const landed = landedOf(sh('git', ['-C', MAIN, 'log', '--first-parent', `-n${Math.max(1, commits.length)}`, `--format=${LANDED_FORMAT}`, sha], quiet));
   return { sha, commits: commits.length, method: mergeMethodOf({ landed, commits }) };
 }
+// The room the pass counted, less what it has spawned since, within the batch's own number less its base
+// conflict fix, running or started this pass: for a blind audit, and for a shadow review.
+const reviewRoom = () => (lowMemory || usageStop || MAINT.hold || repoUnlocked || MACHINE.room - localSpawned() <= 0 || REPO.room - localSpawned() <= 0
+  || attempts >= Math.min(concurrency - running.length - (baseFixLive || baseFix ? 1 : 0), MACHINE.room, REPO.room, PERSON_ROOM) ? 'no room' : null);
 if (!DRY) {
   try {
     const au = await runAudits({
@@ -7196,14 +7220,46 @@ if (!DRY) {
       ended: (item) => endedFromExit(item) ?? (registryOk && !REGISTRY.liveSids.has(item.session) && Date.now() - Date.parse(item.started_at) > 120_000 ? { at: new Date().toISOString() } : null),
       cleanup: (item) => { if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); },
       pace: () => PACE,
-      // The room the pass counted, less what it has spawned since, within the batch's own number less
-      // its base conflict fix, running or started this pass.
-      room: () => (lowMemory || usageStop || MAINT.hold || repoUnlocked || MACHINE.room - localSpawned() <= 0 || REPO.room - localSpawned() <= 0
-        || attempts >= Math.min(concurrency - running.length - (baseFixLive || baseFix ? 1 : 0), MACHINE.room, REPO.room, PERSON_ROOM) ? 'no room' : null),
+      room: reviewRoom,
     });
     if (au.line) out.push(au.line);
   } catch (e) { out.push(`levers audits: not run (${String(e?.message ?? e).split('\n')[0]})`); }
-  // An audit's preflight the usage limit refused held the batch after the save.
+  // The first cloud PRs whose verdict a pass took are reviewed here too, at the same head, one at a time
+  // per repo, as worker shadow.<TICKET> (shadow-review.mjs). It holds nothing while it runs.
+  if (REPO_SLUG != null) {
+    try {
+      const sr = await runShadows({
+        slug: REPO_SLUG, repo: GH_REPO ?? REPO_SLUG,
+        spawn: ({ key, item, task, brief }) => (PACE.hold ? { wait: 'window_tight', why: 'usage pacing is holding spawns' }
+          : spawnAudit({ key, item, sha: item.head, model: reviewModel(), task, brief, what: `shadow review of cloud PR #${item.pr} at ${item.head.slice(0, 12)}`, fetch: `pull/${item.pr}/head` })),
+        // Where the worker may write (worker-settings.mjs: its reviews/<KEY>/ folder).
+        outFile: (item) => { const d = join(STATE, 'reviews', item.key); mkdirSync(d, { recursive: true }); return join(d, 'shadow-review.md'); },
+        ended: (item) => endedFromExit(item) ?? (registryOk && !REGISTRY.liveSids.has(item.session) && Date.now() - Date.parse(item.started_at) > 120_000 ? { at: new Date().toISOString() } : null),
+        body: (item) => { try { return readFileSync(item.out, 'utf8'); } catch { return null; } },
+        prHead: (pr) => { try { const v = JSON.parse(sh('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'state,headRefOid'], { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] })); return { state: v.state, head: v.headRefOid }; } catch { return null; } },
+        post: (item, body) => {
+          const f = join(dirname(item.out), 'posted.md');
+          writeFileSync(f, body);
+          const r = shOut('node', [join(BIN, 'review-post.mjs'), String(item.pr), '--repo', GH_REPO, '--body-file', f, '--comment']);
+          return r.ok ? { ok: true } : { ok: false, why: r.out.split('\n').pop() };
+        },
+        // Logged beside the cloud review in the ticket ledger; a batch the log has not named yet waits a pass.
+        ledger: (item, rec) => {
+          if (!LEDGER_ON) return true;
+          let unnamed = false;
+          ledgerAppend(LEDGER_AT.repoDir, [{ id: `shadow_review:${item.ticket}:${item.pr}:${item.head}`, type: 'shadow_review', batch: LEDGER_AT.batch, key: item.ticket,
+            data: { pr: item.pr, head_sha: item.head, cloud: rec.cloud, local: rec.local, missed: rec.missed } }],
+          { by: 'pass', skip: (st, ev) => { unnamed = !Object.hasOwn(st.batches, ev.batch ?? ''); return unnamed || (st.tickets[ev.key]?.shadow_reviews ?? []).some((x) => x.pr === ev.data.pr && x.head_sha === ev.data.head_sha); } });
+          return !unnamed;
+        },
+        cleanup: (item) => { if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); },
+        room: reviewRoom,
+      });
+      if (sr.line) out.push(sr.line);
+      if (sr.summary) out.push(...sr.summary);
+    } catch (e) { out.push(`shadow reviews: not run (${String(e?.message ?? e).split('\n')[0]})`); }
+  }
+  // An audit's or shadow review's preflight the usage limit refused held the batch after the save.
   saveUsage();
 }
 if (auditDue && !baseKeepsLock) borrowLock?.release();

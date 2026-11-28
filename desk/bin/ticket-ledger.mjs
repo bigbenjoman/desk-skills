@@ -86,6 +86,10 @@ export const EVENTS = Object.freeze({
   merge_stages: { scope: 'ticket', data: { pr: 'int', stages: 'object' } },
   // A desk-format verdict the pass read at PR pr's head head_sha, and where it was reviewed (location).
   verdict_read: { scope: 'ticket', data: { pr: 'int', head_sha: 'sha', location: 'location' } },
+  // A cloud PR's shadow review (shadow-review.mjs): the cloud review's findings at head_sha beside the
+  // local review's there (null where its worker wrote no review body), and the local findings the cloud
+  // one missed.
+  shadow_review: { scope: 'ticket', data: { pr: 'int', head_sha: 'sha', cloud: 'object', local: 'object?', missed: 'list' } },
   // A park, hold or stall interval as stuck-time.mjs records it: opened (end null) or closed.
   stuck: { scope: 'ticket', data: { cause: 'string', start: 'string', end: 'string?' } },
   // An ask, a park handed to the person or the decider, as ask-ledger.mjs records each step of it: `ask`
@@ -116,7 +120,7 @@ export const ASK_EVENTS = ['ask_raised', 'ask_presented', 'ask_answered', 'ask_a
 // lines from the merge log, a merged PR's stages, a stuck interval, an ask's steps), naming the batch
 // that writer is in. They are history, so they never move a ticket into that batch, and queue.json
 // never owes the log one (queue-ledger.mjs).
-export const HISTORY_EVENTS = ['automerge_armed', 'automerge_disarmed', 'merge_stages', 'stuck', 'verdict_read', ...ASK_EVENTS];
+export const HISTORY_EVENTS = ['automerge_armed', 'automerge_disarmed', 'merge_stages', 'stuck', 'verdict_read', 'shadow_review', ...ASK_EVENTS];
 const UNFINISHED = STATES.filter((s) => !FINISHED.includes(s));
 const ANY = [null, ...STATES];
 const KEEP = Symbol('unchanged');
@@ -144,6 +148,7 @@ export const TRANSITIONS = Object.freeze({
   merge_stages: { from: ANY, to: KEEP },
   // A verdict is read whatever the ticket's state by then.
   verdict_read: { from: ANY, to: KEEP },
+  shadow_review: { from: ANY, to: KEEP },
   // A stuck interval opens and closes whatever the ticket's state, as a pass reads it.
   stuck: { from: ANY, to: KEEP },
   // An ask's steps are recorded whatever the ticket's state by the time each is written.
@@ -291,6 +296,8 @@ function apply(state, ev) {
     case 'merge_stages': t.merge_stages = { pr: d.pr, ...d.stages }; break;
     // t.verdicts: each verdict read, once per PR and head, with where it was reviewed (verdictRead).
     case 'verdict_read': t.verdicts ??= []; if (!verdictRead(t, d)) t.verdicts.push({ pr: d.pr, head_sha: d.head_sha, location: d.location, at: ev.at }); break;
+    // t.shadow_reviews: each shadow review logged, once per PR and head, both sides as they were logged.
+    case 'shadow_review': t.shadow_reviews ??= []; if (!t.shadow_reviews.some((x) => x.pr === d.pr && x.head_sha === d.head_sha)) t.shadow_reviews.push({ ...d, at: ev.at }); break;
     // t.stuck: each open interval's cause and its start.
     case 'stuck': t.stuck ??= {}; if (d.end == null) t.stuck[d.cause] = d.start; else delete t.stuck[d.cause]; break;
     // t.asks: each ask's record, its steps as they were written (ask-ledger.mjs readAsks). No queue field

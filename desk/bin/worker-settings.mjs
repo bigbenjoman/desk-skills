@@ -589,8 +589,8 @@ if (mode === 'triage') {
   // the exact payload. Enforcement is the rule, not the wording. A row the config lacks reads as
   // `no` but is named `unset`: it was never asked, and /desk-update asks it.
   const setting = (id) => (E.permissionMissing(id) ? 'unset' : E.permission(id));
-  // A blind audit (levers-audit.mjs) reviews a merged PR and posts nothing: no tracker or PR write is
-  // granted to it, whatever §3 says.
+  // A blind audit (levers-audit.mjs) reviews a merged PR and posts nothing, as a shadow review
+  // (shadow-review.mjs) does a cloud PR: no tracker or PR write is granted to either, whatever §3 says.
   const AUDIT = E.ticketKind(T).kind === 'audit';
   const AUDIT_NEVER = new Set(['pr-open', 'pr-edit', 'pr-self-review-comment', 'pr-reply', 'pr-update-branch', 'ci-rerun', 'jira-comment', 'jira-transition', 'jira-create', 'jira-edit']);
   const grant = (id, rules, denyRules = rules) => {

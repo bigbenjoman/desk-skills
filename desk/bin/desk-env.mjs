@@ -1624,9 +1624,11 @@ export function ticketKind(key) {
     try { d = defaultBranch(); } catch { /* no usable base */ }
     if ([b, d].some((x) => x && isBaseRedKey(k, x))) return { ok: true, kind: 'base-red' };
   }
-  // A merged ticket's blind audit (levers-audit.mjs), worked under `audit.<its key>`.
-  if (k.startsWith('audit.')) {
-    const inner = ticketKind(k.slice('audit.'.length));
+  // A merged ticket's blind audit (levers-audit.mjs), worked under `audit.<its key>`, and a cloud PR's
+  // shadow review (shadow-review.mjs) under `shadow.<its key>`: both review and post nothing.
+  const reviewOnly = ['audit.', 'shadow.'].find((p) => k.startsWith(p));
+  if (reviewOnly) {
+    const inner = ticketKind(k.slice(reviewOnly.length));
     if (inner.ok && !['audit', 'base', 'base-red'].includes(inner.kind)) return { ok: true, kind: 'audit' };
   }
   if (/^none\b/.test(tracker)) {
