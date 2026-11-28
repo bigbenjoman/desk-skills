@@ -14,7 +14,7 @@
 // The rows (machine profile Sizing, set with `desk-env machine set`; machine.mjs checks each):
 //   person-use           on | off                          off when unset: a machine opts in
 //   person-idle-min      minutes since input that is use   5
-//   person-baseline-gb  GB others hold at rest            15% of memory-gb (2 where unknown)
+//   person-baseline-gb   GB others hold at rest           15% of memory-gb (2 where unknown)
 //   person-baseline-cpu  cores others keep busy at rest    5% of cpu-cores, at least 0.5
 //   person-use-gb        GB over the baseline that is use  10% of memory-gb, at least 2
 //   person-use-cpu       cores over the baseline that is use  25% of cpu-cores, at least 1
