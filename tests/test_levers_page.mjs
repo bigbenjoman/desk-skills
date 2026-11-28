@@ -644,6 +644,17 @@ const rowOf = (h, lever) => section(h, 'lev-h').split(`<tr data-lever="${lever}"
   t('DS-1042 with no panel to link (a view saved before choices), the summary button links the levers table', P.renderPage(bare).includes(`<a class="cta" href="#lev-h">Decide on ${TL}</a>`), true);
   t('DS-1042 no fixed paused text', hTrip.includes('Paused until you decide'), false);
   t('DS-1042 the lever rows are still one per lever', count(section(hTrip, 'lev-h'), /<tr data-lever=/g), 13);
+  // A pair trial's item has no lever row for a panel, so Needs you draws its two choices itself.
+  const paired = structuredClone(tripped);
+  const KEY = 'codex+review-reuse';
+  paired.panels.waiting.items = [{ kind: 'lever', repo: 'desk-skills', lever: null, pair: KEY, levers: ['codex', 'review-reuse'], text: 'The trial of codex with review-reuse together was ended. Leave the pair ended, or test it again?',
+    command: 'needs-you list desk-skills', choices: ['off', 'trial'].map((choice) => ({ choice, command: `levers decide desk-skills ${KEY} ${choice}` })) }];
+  const ny = section(P.renderPage(paired), 'ny-h');
+  const pairCards = [...ny.matchAll(/<div class="choice" data-choice="([^"]+)"><div class="stack4"><span class="choice-h">([^<]+)<\/span><span class="choice-d">([^<]+)<\/span>.*?<code class="mono cmd">([^<]+)<\/code>/g)].map((m) => `${m[1]}|${m[2]}|${m[3]}|${m[4]}`);
+  t('DS-1084 Needs you shows a pair item\'s two choices, each with its command', j(pairCards), j([
+    `off|Leave it ended|Codex and review-reuse stay on, each alone, in desk-skills.|levers decide desk-skills ${KEY} off`,
+    `trial|Test it again|Starts a new trial of codex and review-reuse together in desk-skills.|levers decide desk-skills ${KEY} trial`]));
+  t('DS-1084 in place of a link to the levers table', ny.includes('Review what needs you'), false);
 }
 {
   const later = P.renderPage(tripState({ evalAt: '2026-11-26T06:00:00.000Z', evalState: 'reverted' }));

@@ -316,7 +316,7 @@ check "DS-221 AC3 a blocker now Done is no longer among the outside blockers" '[
 check "DS-656 a queued ticket left with no outside blockers is still read from Jira, for links added since" 'grep -q "^search key in (.*J-1[,)]" "$T/jira-calls"'
 # AC5 and AC6: a ticket that could spawn, held by memory, then spawned.
 q add J-5; q set J-5 state=triaged
-out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-221 AC5 a pass memory held records why it spawned nothing" '[ "$(field J-5 state)" = "\"triaged\"" ] && pass_rec held | grep -q "^\"memory: "'
 check "DS-221 AC6 a pass that started, merged and released nothing records no progress" '[ "$(pass_rec progress_at)" = null ]'
 out=$(node "$B/pass.mjs" 2>&1)
@@ -496,17 +496,17 @@ check "DS-656 AC1 a link to an open ticket in the batch added after admission ho
   '[ "$(field J-60 held_by)" = "\"J-61\"" ] && [ "$(field J-60 state)" = "\"parked\"" ] && [ "$(field J-60 held_outside)" = null ] && echo "$out" | grep -q "blocker link: J-60: newly linked as blocked by J-61: HELD behind J-61" || { echo "     J-60: $(field J-60 state) $(field J-60 held_by); $(echo "$out" | grep "J-60")"; false; }'
 q drop J-60
 q add J-62; q set J-62 state=triaged; no_links J-62; links J-62 X-62 new Open
-out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-656 AC2 a link to an open ticket in no batch holds it in held_by and held_outside, and the report names the hold" \
   '[ "$(field J-62 held_by)" = "\"X-62\"" ] && [ "$(field J-62 held_outside)" = "\"X-62\"" ] && echo "$out" | grep -q "blocker link: J-62: newly linked as blocked by X-62 (X-62 in no batch, lifted once Done and on main): HELD behind X-62"'
 q drop J-62
 q add J-63; q set J-63 state=parked worktree="$T/wt-j63" 'park={"question":"which size should it be?"}'; no_links J-63; links J-63 J-61 new Open
-out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-656 AC3 a link added once the worker started leaves held_by as it was and says it arrived late" \
   '[ "$(field J-63 held_by)" = null ] && [ "$(field J-63 park.question)" = "\"which size should it be?\"" ] && echo "$out" | grep -q "blocker link: J-63: linked as blocked by J-61 after its worker started: no hold added"'
 q drop J-63
 q add J-64; q set J-64 state=triaged; no_links J-64; links J-64 X-64 'done' Done; resolved X-64 Done
-out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-656 AC4 a link to a blocker already Done and on the base adds no hold" \
   '[ "$(field J-64 held_by)" = null ] && [ "$(field J-64 state)" = "\"triaged\"" ] && ! echo "$out" | grep -q "blocker link: J-64"'
 q drop J-64; rm -f "$T/jira/X-64.json"
@@ -514,32 +514,41 @@ q add J-65; q set J-65 state=triaged; no_links J-65
 q add J-66; q set J-66 state=parked held_by=J-65 'park={"question":"held by orchestrator: blocked by J-65 — starts once their PRs merge"}'
 printf '%s\n' '{"epic":null,"blockers":[{"key":"J-65","category":"new"}]}' > "$T/state-j/triage/J-66.json"
 links J-66 J-65 new Open; links J-65 J-66 new Open
-out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-656 AC5 a link that would hold a ticket behind one already held behind it adds no hold, and the report names the cycle" \
   '[ "$(field J-65 held_by)" = null ] && [ "$(field J-65 state)" = "\"triaged\"" ] && echo "$out" | grep -q "blocker link: J-65: linked as blocked by J-66, which waits behind it: not held, as that is a cycle"'
 check "DS-656 AC5 the ticket already held keeps its hold, its link unchanged" '[ "$(field J-66 held_by)" = "\"J-65\"" ] && ! echo "$out" | grep -q "blocker link: J-66"'
 q drop J-65; q drop J-66
+# A ticket that merges after J-68 (merge_order) waits on it too: holding J-68 from starting behind it would never release.
+q add J-68; q set J-68 state=triaged; no_links J-68
+q add J-69; q set J-69 state=triaged merge_order=J-68; no_links J-69
+links J-68 J-69 new Open
+out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+check "DS-1031 a late link that would hold a ticket behind one merge-ordered behind it adds no hold, and the report names the cycle" \
+  '[ "$(field J-68 held_by)" = null ] && [ "$(field J-68 state)" = "\"triaged\"" ] && echo "$out" | grep -q "blocker link: J-68: linked as blocked by J-69, which waits behind it: not held, as that is a cycle"'
+check "DS-1031 that cycle stays raised after the pass, so the ticket does not start while it stands" '[ "$(field J-68 cycle_link)" = "\"J-69\"" ]'
+q drop J-68; q drop J-69
 q add J-67; q set J-67 state=parked held_by=J-61 'park={"question":"held by orchestrator: blocked by J-61 — starts once their PRs merge"}'
 printf '%s\n' '{"epic":null,"blockers":[{"key":"J-61","category":"new"}]}' > "$T/state-j/triage/J-67.json"
 links J-67
-out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-656 AC6 a link removed from an in-batch hold keeps the hold and says the link went" \
   '[ "$(field J-67 held_by)" = "\"J-61\"" ] && [ "$(field J-67 state)" = "\"parked\"" ] && echo "$out" | grep -q "blocker link: J-67: no longer linked as blocked by J-61, and still held behind it"'
 q drop J-67
 q add J-69; q set J-69 state=triaged 'links_seen=[]'; links J-69 J-61 new Open
 printf '%s\n' '{"epic":null,"blockers":[{"key":"J-61","category":"new"}]}' > "$T/state-j/triage/J-69.json"
-out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-656 a link a cut-off read already wrote into the triage record still holds the queued ticket, and is recorded as seen" \
   '[ "$(field J-69 held_by)" = "\"J-61\"" ] && [ "$(field J-69 links_seen | jq -c .)" = "[\"J-61\"]" ] && echo "$out" | grep -q "blocker link: J-69: newly linked as blocked by J-61: HELD behind J-61"'
 q drop J-69
 q add J-70; q set J-70 state=triaged; links J-70 J-61 new Open
 printf '%s\n' '{"epic":null,"blockers":[{"key":"J-61","category":"new"}]}' > "$T/state-j/triage/J-70.json"
-out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-656 a ticket released by hand from a hold its record still links is not held again on its first read" \
   '[ "$(field J-70 held_by)" = null ] && [ "$(field J-70 links_seen | jq -c .)" = "[\"J-61\"]" ] && ! echo "$out" | grep -q "blocker link: J-70"'
 q drop J-70
 q add J-68; q set J-68 state=triaged; no_links J-68; links J-68 J-61 new Open; touch "$T/jira-down"
-out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-656 AC7 a blockers read that fails leaves held_by as it was and says when it is tried again" \
   '[ "$(field J-68 held_by)" = null ] && [ "$(field J-68 state)" = "\"triaged\"" ] && echo "$out" | grep -q "blocker links: J-68 not read, holds kept as they were and tried again in [0-9]* minutes"'
 rm -f "$T/jira-down"; q drop J-68; q drop J-61
@@ -547,13 +556,13 @@ rm -f "$T/jira-down"; q drop J-68; q drop J-61
 # park, and a link no hold settles (a dropped sibling, one closed as Won't Do, a cycle) is raised once.
 batch718="J-100 J-101 J-102 J-103 J-104 J-105 J-106 J-107 J-108 J-109 J-110 J-111 J-112 J-113"
 for k in $batch718; do q add "$k"; q set "$k" state=triaged; no_links "$k"; links "$k"; done
-: > "$T/jira-calls"; out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+: > "$T/jira-calls"; out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-718 AC1 a pass reads the links of 14 queued tickets in one Jira search" \
   '[ "$(grep -c -- "--fields=issuelinks" "$T/jira-calls")" = 1 ] && ! grep -q "^get " "$T/jira-calls" && [ "$(for k in $batch718; do grep -q "^search key in (.*$k[,)].*--fields=issuelinks" "$T/jira-calls" || echo "$k"; done)" = "" ] || { echo "     calls: $(tr "\n" "," < "$T/jira-calls")"; false; }'
 for k in $batch718; do q drop "$k"; done
 q add J-81; q set J-81 state=triaged outside_blockers_read=2099-01-01T00:00:00.000Z
 q add J-80; q set J-80 state=parked lane=C 'park={"question":"lane C — the plan needs agreeing"}'; no_links J-80; links J-80 J-81 new Open
-out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-718 AC2 a lane C park with no holds newly linked as blocked by an open sibling is held behind it, its park unchanged" \
   '[ "$(field J-80 held_by)" = "\"J-81\"" ] && [ "$(field J-80 state)" = "\"parked\"" ] && [ "$(field J-80 park.question)" = "\"lane C — the plan needs agreeing\"" ] && echo "$out" | grep -q "blocker link: J-80: newly linked as blocked by J-81: held behind J-81, and it stays parked: lane C" || { echo "     J-80: $(field J-80 state) $(field J-80 held_by); $(echo "$out" | grep "J-80")"; false; }'
 q drop J-80
@@ -571,16 +580,16 @@ q add J-85; q set J-85 state=triaged outside_blockers_read=2099-01-01T00:00:00.0
 q add J-84; q set J-84 state=parked held_by=J-85 'park={"question":"held by orchestrator: blocked by J-85 — starts once their PRs merge"}'
 printf '%s\n' '{"epic":null,"blockers":[{"key":"J-85","category":"new"}]}' > "$T/state-j/triage/J-84.json"
 resolved J-85 "Won't Do"; links J-84 J-85 'done' "Won't Do"
-out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-718 AC5 a sibling in the batch closed as Won't Do with its PR unmerged raises one triage item, and the hold stays" \
   '[ "$(echo "$out" | grep -c "triage: J-84 is blocked by J-85, closed without landing (Won'"'"'t Do): is the link still right?")" = 1 ] && [ "$(field J-84 wont_do_link)" = "\"J-85\"" ] && [ "$(field J-84 held_by)" = "\"J-85\"" ] || { echo "     J-84: $(field J-84 held_by) $(field J-84 wont_do_link); $(echo "$out" | grep "J-84")"; false; }'
-links J-84 J-85 'done' "Won't Do"; out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+links J-84 J-85 'done' "Won't Do"; out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-718 AC5 the next pass raises it no second time" '! echo "$out" | grep -q "triage: J-84" && [ "$(field J-84 wont_do_link)" = "\"J-85\"" ]'
 q drop J-84; q drop J-85; rm -f "$T/jira/J-85.json"
 q add J-86; q set J-86 state=triaged; no_links J-86
 q add J-87; q set J-87 state=triaged; no_links J-87
 links J-86 J-87 new Open; links J-87 J-86 new Open
-out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-718 AC6 two queued tickets now linked as blocking each other keep DS-656's line and raise one triage item naming the cycle" \
   '[ "$(echo "$out" | grep -c "blocker link: J-87: linked as blocked by J-86, which waits behind it: not held, as that is a cycle")" = 1 ] && [ "$(echo "$out" | grep -c "^triage: .*J-8[67] ↔ J-8[67] block each other in Jira, so neither is released")" = 1 ] && [ "$(field J-87 cycle_link)" = "\"J-86\"" ] && [ "$(field J-86 cycle_link)" = null ] || { echo "     $(echo "$out" | grep "J-8[67]")"; false; }'
 check "DS-718 AC6 neither ticket is released: the one held stays held, the other is not held" \
@@ -588,20 +597,20 @@ check "DS-718 AC6 neither ticket is released: the one held stays held, the other
 check "DS-718 AC6 neither ticket is released: the one not held does not spawn while the cycle stands" \
   'echo "$out" | grep -q "not spawning J-87 (linked in Jira as blocked by J-86, which is held behind it): which comes first is asked in needs-you"'
 # links_seen emptied, so the next read sees J-86 as newly linked again and only cycle_link stops a second item.
-links J-86 J-87 new Open; links J-87 J-86 new Open; q set J-87 'links_seen=[]'; out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+links J-86 J-87 new Open; links J-87 J-86 new Open; q set J-87 'links_seen=[]'; out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-718 AC6 the next pass raises no second item for the cycle" 'echo "$out" | grep -q "blocker link: J-87: linked as blocked by J-86, which waits behind it" && ! echo "$out" | grep -q "block each other" && [ "$(field J-87 cycle_link)" = "\"J-86\"" ]'
-links J-87; out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+links J-87; out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-718 AC6 once the link is gone the cycle clears" '[ "$(field J-87 cycle_link)" = null ]'
 q drop J-86; q drop J-87
 q add J-88; q set J-88 state=parked held_by=J-81 'park={"question":"held by orchestrator: blocked by J-81 — starts once their PRs merge"}'
 printf '%s\n' '{"epic":null,"blockers":[{"key":"J-81","category":"new"}]}' > "$T/state-j/triage/J-88.json"
 q add J-89; q set J-89 state=parked lane=D 'park={"question":"lane D — the design needs a canvas"}'; no_links J-89
 links J-88; links J-89 J-81 new Open; touch "$T/jira-down"
-out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-718 AC7 a search that fails keeps every hold and says when it is tried again" \
   '[ "$(field J-88 held_by)" = "\"J-81\"" ] && [ "$(field J-88 state)" = "\"parked\"" ] && [ "$(field J-89 held_by)" = null ] && echo "$out" | grep -q "blocker links: .*J-88.* not read, holds kept as they were and tried again in [0-9]* minutes" && echo "$out" | grep -q "blocker links: .*J-89.* not read"'
 rm -f "$T/jira-down"; touch "$T/jira-blockers-down"; q set J-88 outside_blockers_read=null; q set J-89 outside_blockers_read=null
-out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-718 AC7 the blockers' search failing keeps every hold the same way" \
   '[ "$(field J-89 held_by)" = null ] && echo "$out" | grep -q "blocker links: .*J-89.* not read, holds kept as they were and tried again in [0-9]* minutes: .*blockers. search failed" || { echo "     $(echo "$out" | grep "J-89")"; false; }'
 rm -f "$T/jira-blockers-down"; q drop J-88; q drop J-89; q drop J-81
