@@ -275,6 +275,10 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   t('AC11 the prompts baseline is per start: 374 denials over 138 starts', m.prompts.baseline.value, 2.7101);
   t('AC11 the fix tries baseline', m.fixes.baseline.value, 0.13);
   t('AC11 prompts per start yesterday', m.prompts.callouts.yesterday, 2);
+  // 1 denial in 1,200 starts before levers, 1 in 1,250 last week: both round to 0.0008, but it is 4% fewer.
+  const few = BASELINE.replace('374 in all', '1 in all').replace('114 start(s)', '1176 start(s)');
+  const small = view(machine({ files: { ...evidence(DS, [row('DS-1', 9, { denials: 1, starts: 1250 })]), [`${DS}/phase0-baseline-2026-11-13.txt`]: few } })).panels.trends.metrics.prompts;
+  t('DS-1068 a small figure is compared with its baseline unrounded', `${small.baseline.value} ${small.callouts.last_week} ${small.callouts.last_week_vs_before_pct}`, '0.0008 0.0008 -4');
   t('AC11 yesterday\'s cost', m.cost.callouts.yesterday, 16);
   t('AC11 DoD% against the day before', m.cost.callouts.dod_pct, -3);
   t('AC11 the baseline is labelled per accepted ticket', v.baseline.label, 'per accepted ticket');

@@ -347,7 +347,10 @@ function trend(metric, rows, base, today, first, baseWhy = null) {
   const month = monthOf(today);
   const monthly = Array.from({ length: 12 }, (_, i) => addMonths(month, i - 11)).map((m) => ({ month: m, ...point((x) => monthOf(x) === m && x < today, `${m}-31`) }));
   const toDate = first == null ? { value: null, reason: noData(first) } : point((x) => x < today, today);
-  const baseline = base == null ? { value: null, reason: baseWhy ?? NO_BASELINE } : { value: val(base) };
+  // Compared unrounded, as the points are rounded only once: a small figure (denials per start) rounded
+  // to four places would read a real change as none.
+  const before = base == null ? { value: null, reason: baseWhy ?? NO_BASELINE } : { value: base };
+  const baseline = base == null ? before : { value: val(base) };
   const lastWeekStart = addDays(thisWeek, -WEEK_DAYS);
   const counts = {
     yesterday: at((x) => x === yesterday).length, last_week: at((x) => x >= lastWeekStart && x < thisWeek).length,
@@ -355,9 +358,9 @@ function trend(metric, rows, base, today, first, baseWhy = null) {
   };
   const pts = {
     yesterday: daily.at(-1), dod_pct: [daily.at(-1), daily.at(-2)],
-    last_week: weekly.at(-1), wow_pct: [weekly.at(-1), weekly.at(-2)], last_week_vs_before_pct: [weekly.at(-1), baseline],
+    last_week: weekly.at(-1), wow_pct: [weekly.at(-1), weekly.at(-2)], last_week_vs_before_pct: [weekly.at(-1), before],
     mtd: monthly.at(-1), mom_pct: [monthly.at(-1), monthly.at(-2)],
-    to_date: toDate, to_date_vs_before_pct: [toDate, baseline],
+    to_date: toDate, to_date_vs_before_pct: [toDate, before],
   };
   const callouts = Object.fromEntries(Object.entries(pts).map(([k, p]) => [k, Array.isArray(p) ? pct(p[0].value, p[1].value) : p.value]));
   const reasons = Object.fromEntries(Object.entries(pts).filter(([k]) => callouts[k] == null).map(([k, p]) => [k, Array.isArray(p) ? pctWhy(...p) : p.reason]));
