@@ -353,7 +353,7 @@ export function borrowPlan({ on, share, cap, running, wanted, others = [], machi
   const want = Math.min(base, wanted);
   const own = Math.min(want, room);
   const borrow = own < base ? 0 : Math.max(0, Math.min(cap - Math.max(running, share), room - claimed - own, wanted - own));
-  const plan = (line) => ({ slots: own + borrow, own, borrow, line, count });
+  const plan = (line) => ({ slots: own + borrow, own, borrow, line, count, machine, runningAll, claimed });
   if (own < want) {
     return plan(`borrowing: starting ${own} of the ${want} the batch's own number of ${share} leaves room for: the machine is full (${count}), and the rest start as running workers finish`);
   }
@@ -376,9 +376,12 @@ export function borrowedLine(plan, { share, running, spawned, lockHeld = 0 }) {
   const borrowed = Math.max(0, spawned - plan.own);
   const total = Math.max(0, running + spawned - share);
   const gate = lockHeld > 0 ? `: the lock gate held ${lockHeld}` : '';
-  if (!borrowed) return `borrowing: ${plan.borrow} may be borrowed, none started${gate} (${plan.count})`;
+  // The machine's running count after this pass's spawns, as desk-q then shows it: the plan's was
+  // counted before them.
+  const count = plan.runningAll == null ? plan.count : `machine ${plan.machine}: ${plan.runningAll + spawned} running, ${plan.claimed} claimed by other batches`;
+  if (!borrowed) return `borrowing: ${plan.borrow} may be borrowed, none started${gate} (${count})`;
   const unused = borrowed < plan.borrow && gate ? `, ${plan.borrow - borrowed} left unused${gate}` : '';
-  return `borrowing: ${workers(borrowed)} borrowed this pass, ${total} above the batch's own number of ${share}${unused} (${plan.count})`;
+  return `borrowing: ${workers(borrowed)} borrowed this pass, so the batch runs ${running + spawned}: its own ${share} + ${total} borrowed${unused} (${count})`;
 }
 
 // One lock shared by every repo, around counting the free slots and starting workers into them: a

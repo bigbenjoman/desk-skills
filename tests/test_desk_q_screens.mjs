@@ -188,6 +188,38 @@ t('AC7 the Usage tab splits WORKERS into local and cloud, on the login and on th
 const home = Q.overview(Q.loadRepos(NOW), { now: NOW, avail: 30 }).split('\n');
 t('AC3 home names one ready ticket with no free slot in screens', (home.find((l) => l.startsWith('  screens ')) ?? '').endsWith('· 1 ready with no free slot'), true);
 
+// ---- issue-1747 comments: borrowed workers in words, today's done count, and a PR only a person merges.
+// borrow: 5 running against its own 2 (cap 7); done today, one archived and one live, and one done
+// yesterday that does not count; a draft PR whose files the pass read under §4 Merge holds. Drawn after
+// the checks above, as its workers fill the machine.
+repo('borrow', {
+  conc: '2 / 7',
+  tickets: {
+    ...Object.fromEntries(range(5, (i) => [`B-${i}`, { state: 'running', stage: '4/9' }])),
+    'B-8': { state: 'done', result: { pr: 818 }, merged_at: iso(NOW), pr_status: { pr: 818, state: 'MERGED' } },
+    'B-7': { state: 'done', result: { pr: 817 }, merged_at: iso(NOW - 30 * HOUR), pr_status: { pr: 817, state: 'MERGED' } },
+    'B-9': { state: 'done', result: { pr: 919 }, pr_status: { pr: 919, state: 'OPEN', isDraft: true, checks: [{ name: 'Review gate', status: 'in_progress', started_at: iso(NOW - 5 * MIN) }] },
+      undraft: { call: 'wait', why: 'checks still running (Review gate)' }, hold_read: { pr: 919, head: 'abc', files: ['.github/workflows/ci.yml'], asked: [], asks: [] } },
+  },
+});
+writeFileSync(join(env.DESK_HOME, 'repos', 'acme__borrow', 'queue.archive.json'),
+  JSON.stringify({ tickets: { 'B-6': { key: 'B-6', state: 'done', result: { pr: 816 }, merged_at: iso(NOW), pr_status: { pr: 816, state: 'MERGED' } } } }));
+const borrow = {};
+for (const w of [175, 1000]) borrow[w] = await tabs('acme__borrow', w);
+const bq = borrow[175].Queue, bh = headOf(bq);
+t('comment 18:44: workers above the batch\'s own number read as borrowing in words, never "5 of 2"',
+  [bh.some((l) => l.includes('workers 5 (2 own + 3 borrowed) · cap 7')), bh.some((l) => /workers 5 of 2/.test(l))], [true, false]);
+t('comment 18:30: the done count is today\'s, an archived ticket merged today counted and yesterday\'s not',
+  bh[0].includes('✓ 2 done today, not shown'), true);
+t('comment 19:10: a draft PR under a merge hold says first that only a person merges it, at 175 too',
+  [175, 1000].map((w) => /▸ merging\s+#919 · only a person merges it: \.github\//.test(rowOf(borrow[w].Queue, 'B-9'))), [true, true]);
+t('comment 19:10: and the key no longer promises that every Merging row merges by itself',
+  [bq.some((l) => l.includes('▸ merging: merges by itself once green, unless it says only a person merges it')), bq.some((l) => /▸ merging: merges by itself once green(?!,)/.test(l))], [true, false]);
+const bshown = Q.loadRepos(NOW).filter((r) => r.name === 'borrow');
+t('comment 19:10: its ticket page says the merge is the person\'s',
+  Q.ticketScreen(bshown[0], 'B-9', { now: NOW, width: 200 }).replace(/\n▌ /g, ' ').includes('Moves without you until its merge, which is yours: PR #919, only a person merges it: .github/workflows/ci.yml · draft'), true);
+t('comment 18:44: no header line wraps with the longer workers text at 175', headOf(bq).every((l) => l.length <= 175) && headOf(bq).length === headOf(borrow[1000].Queue).length, true);
+
 // ---- AC2: a changed machine profile reaches a screen already open, with no restart
 const machineCap = () => /· machine \d+ of (\d+)/.exec(headOf(screens[175].Queue).join('\n'))?.[1];
 t('AC2 the machine cap is the profile\'s', machineCap(), '7');

@@ -71,7 +71,7 @@ repo('acme__b', { conc: '5 / 6', share: 5 });
 t('the machine cap comes from the machine profile', B.machineCap(), 10);
 let p = plan('acme__a', { share: 2, running: 2, wanted: 1 });
 t('AC1 A may start its ready ticket', p.slots, 1);
-t('AC1 the report says 1 worker is borrowed', /^borrowing: 1 worker borrowed this pass, 1 above the batch's own number of 2/.test(B.borrowedLine(p, { share: 2, running: 2, spawned: 1 })), true);
+t('AC1 the report says 1 worker is borrowed', /^borrowing: 1 worker borrowed this pass, so the batch runs 3: its own 2 \+ 1 borrowed/.test(B.borrowedLine(p, { share: 2, running: 2, spawned: 1 })), true);
 
 // AC2: a machine cap of 6; A at 2 with 3 running (1 borrowed) and 1 ready; B live at 3, nothing
 // running and 3 ready.
@@ -363,7 +363,7 @@ let W = passWorld(10);
 repo('acme__idle', { conc: '5 / 6', share: 5 });
 let out = await passRepo(W, 'acme__widgets', { floor: 45100 })();
 t('pass AC1: with borrowing on it starts 2 above its own number of 2, to its cap of 4', runningIn('acme__widgets'), 4);
-t('pass AC1: the report says 2 workers are borrowed', /^borrowing: 2 workers borrowed this pass, 2 above the batch's own number of 2 \(machine 10: 2 running, 0 claimed by other batches\)$/m.test(out), true);
+t('pass AC1 (issue-1747): the report says 2 workers are borrowed, the batch\'s total in words, and the machine counted after its spawns', /^borrowing: 2 workers borrowed this pass, so the batch runs 4: its own 2 \+ 2 borrowed \(machine 10: 4 running, 0 claimed by other batches\)$/m.test(out), true);
 
 // AC8 through a pass: the same, with no Borrow idle workers row.
 W = passWorld(10);
@@ -460,7 +460,7 @@ t('DS-308 pass AC6: and prints no repo workers line', /repo workers/.test(out), 
   t('#1544 AC4 none started: the borrowing line names the lock gate and how many it held',
     B.borrowedLine(p, { share: 2, running: 2, spawned: 0, lockHeld: 17 }), 'borrowing: 2 may be borrowed, none started: the lock gate held 17 (machine 3 of 10)');
   t('#1544 AC4 some borrowed: the line says how many were left unused and names the lock gate',
-    B.borrowedLine(p, { share: 2, running: 0, spawned: 3, lockHeld: 4 }), 'borrowing: 1 worker borrowed this pass, 1 above the batch\'s own number of 2, 1 left unused: the lock gate held 4 (machine 3 of 10)');
+    B.borrowedLine(p, { share: 2, running: 0, spawned: 3, lockHeld: 4 }), 'borrowing: 1 worker borrowed this pass, so the batch runs 3: its own 2 + 1 borrowed, 1 left unused: the lock gate held 4 (machine 3 of 10)');
   t('#1544 AC4 every borrowed slot used: the line does not name the gate',
     /lock gate/.test(B.borrowedLine(p, { share: 2, running: 0, spawned: 4, lockHeld: 4 })), false);
   t('#1544 AC4 nothing held by the gate: the line reads as before',
