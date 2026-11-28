@@ -1,0 +1,91 @@
+// suite: notify-sender: which sender shows the supervisor's notifications, and which Settings hold back
+// layer: L1
+// covers: desk/bin/notify-sender.mjs
+// notify-sender.mjs with a scratch notifier folder and a fake show: while Desk.app's heartbeat is fresh
+// a notification goes to its outbox and the supervisor shows none; a stale, quit or dead heartbeat, or
+// Settings set to "Always the supervisor", has the supervisor show it. held() keeps production always on
+// and holds back a kind turned off, a muted repo and quiet hours. Runs nothing; writes a temp folder only.
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+
+const N = await import(join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'notify-sender.mjs'));
+const { DEFAULT_NOTIFY, held, inQuiet, kindOf, normalizeNotify, notifierFresh, readNotifyPrefs, routeOf, send } = N;
+
+const dir = mkdtempSync(join(tmpdir(), 'notify-sender-'));
+process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
+const NOW = Date.parse('2026-11-28T10:01:00Z');
+const beat = (b) => writeFileSync(join(dir, 'notifier.json'), JSON.stringify({ pid: 4242, at: '2026-11-28T10:00:40Z', read: 0, ...b }));
+const outbox = () => { try { return readFileSync(join(dir, 'notify-outbox.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+const live = (pid) => pid === 4242;
+let shown = [];
+const show = (title, body) => { shown.push([title, body]); return { via: 'osascript', error: null }; };
+const PREFS = normalizeNotify(null);
+const NOTE = { title: 'desk: studia__studia-web', body: 'SV-4021: PRODUCTION BROKEN: checkout 500s', key: 'urgent:studia__studia-web:SV-4021', route: '/inbox/studia__studia-web/SV-4021' };
+const go = (prefs = PREFS) => send(NOTE, { show, prefs, dir, now: NOW, isAlive: live });
+
+// ---- which sender -----------------------------------------------------------------------------------
+beat();
+t('AC1: a fresh heartbeat sends it to Desk', go(), { via: 'desk', error: null });
+t('AC1: the supervisor shows nothing itself', shown.length, 0);
+const [line] = outbox();
+t('AC1: the outbox line carries the key, title, body, route and time', line && [line.key, line.title, line.body, line.route, line.at], [NOTE.key, NOTE.title, NOTE.body, NOTE.route, new Date(NOW).toISOString()]);
+
+beat({ at: '2026-11-28T10:00:00Z' });
+t('AC3: a heartbeat 60 s old (Desk quit at 10:00) is not fresh', notifierFresh(dir, NOW, live), false);
+shown = []; go();
+t('AC3: so the supervisor shows it', shown.length === 1 && outbox().length === 1, true);
+beat({ quit: true });
+shown = []; go();
+t('AC3: a heartbeat that says Desk quit has the supervisor show it', shown.length === 1 && outbox().length === 1, true);
+beat({ pid: 9999 });
+shown = []; go();
+t('AC3: a heartbeat whose process is gone has the supervisor show it', shown.length === 1 && outbox().length === 1, true);
+beat({ at: '2026-11-28T10:05:00Z' });
+t('a heartbeat from the future is not trusted', notifierFresh(dir, NOW, live), false);
+writeFileSync(join(dir, 'notifier.json'), 'not json');
+t('an unreadable heartbeat is not fresh', notifierFresh(dir, NOW, live), false);
+t('no heartbeat at all is not fresh', notifierFresh(join(dir, 'missing'), NOW, live), false);
+
+beat();
+shown = [];
+t('AC5: Always the supervisor shows it by osascript even while Desk runs', go({ ...PREFS, sender: 'supervisor' }).via, 'osascript');
+t('AC5: and Desk gets none', shown.length === 1 && outbox().length === 1, true);
+
+// ---- Settings · Notifications, as saved -------------------------------------------------------------
+t('missing settings read as the defaults', readNotifyPrefs(join(dir, 'no-prefs.json')), DEFAULT_NOTIFY);
+writeFileSync(join(dir, 'prefs.json'), JSON.stringify({ theme: 'dark', notifications: { off: ['refused', 'production', 'nonsense'], quiet: { from: '19:00', to: '08:00' }, muted: ['studia__studia-zendesk', 'not a slug'], sender: 'robot' } }));
+t('saved settings keep only what is known, and production cannot be turned off', readNotifyPrefs(join(dir, 'prefs.json')),
+  { off: ['refused'], quiet: { from: '19:00', to: '08:00' }, muted: ['studia__studia-zendesk'], sender: 'desk' });
+t('quiet hours from and to the same minute are none', normalizeNotify({ quiet: { from: '09:00', to: '09:00' } }).quiet, null);
+t('quiet hours not in HH:MM are none', normalizeNotify({ quiet: { from: '7pm', to: '08:00' } }).quiet, null);
+
+// ---- what is held back --------------------------------------------------------------------------------
+const at = (h, m = 0) => new Date(2026, 10, 28, h, m);
+const QUIET = { ...PREFS, off: [], quiet: { from: '19:00', to: '08:00' } };
+t('AC6: a refused pass with A pass is refused unchecked is held, turned off', held({ ...PREFS, off: ['refused'] }, { kind: 'refused', slug: 'acme__widgets' }, at(12)), 'turned off');
+t('AC6: a refused pass with it checked shows', held({ ...PREFS, off: [] }, { kind: 'refused', slug: 'acme__widgets' }, at(12)), null);
+t('AC8: a failing health check at 21:00 in quiet hours 19:00-08:00 is held', held(QUIET, { kind: 'health', slug: 'acme__widgets' }, at(21)), 'quiet hours');
+t('AC8: at 07:59 it is still held', held(QUIET, { kind: 'health', slug: 'acme__widgets' }, at(7, 59)), 'quiet hours');
+t('AC8: at 08:00 it shows', held(QUIET, { kind: 'health', slug: 'acme__widgets' }, at(8)), null);
+t('quiet hours within one day (12:00-14:00) hold 13:00 only', [at(13), at(15)].map((d) => inQuiet({ from: '12:00', to: '14:00' }, d)), [true, false]);
+t('AC9: production at 21:00 in quiet hours shows', held(QUIET, { kind: 'production', slug: 'acme__widgets' }, at(21)), null);
+const MUTED = { ...PREFS, off: [], muted: ['studia__studia-zendesk'] };
+t('AC10: a muted repo\'s item is held, muted', held(MUTED, { kind: 'digest', slug: 'studia__studia-zendesk' }, at(12)), 'muted');
+t('AC10: an item with no kind from a muted repo is held too', held(MUTED, { kind: null, slug: 'studia__studia-zendesk' }, at(12)), 'muted');
+t('AC10: another repo shows', held(MUTED, { kind: 'digest', slug: 'studia__studia-web' }, at(12)), null);
+t('production in a muted repo still shows', held(MUTED, { kind: 'production', slug: 'studia__studia-zendesk' }, at(12)), null);
+
+// ---- kinds and routes -----------------------------------------------------------------------------------
+t('kindOf reads each push key', ['urgent:a__b:X1', 'digest:2026-11-28T17:00', 'health:gh', 'the pass refused or failed: REFUSED: x', 'merge-driver', 'release-failed-abc'].map(kindOf),
+  ['production', 'digest', 'health', 'refused', 'driver', null]);
+t('routeOf opens the ticket a production key names', routeOf('studia__studia-web', { key: 'urgent:studia__studia-web:SV-4021' }), '/inbox/studia__studia-web/SV-4021');
+t('routeOf prefers a push\'s own ticket', routeOf('acme__widgets', { key: 'digest:x', ticket: 'DS-1' }), '/inbox/acme__widgets/DS-1');
+t('routeOf opens the Inbox for a push with no ticket', routeOf('acme__widgets', { key: 'digest:x' }), '/inbox');
+
+if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
+console.log('all passed');

@@ -95,6 +95,25 @@ describe('the Inbox list', () => {
     expect(await screen.findByRole('article', { name: 'SV-4021 detail' })).toBeTruthy();
   });
 
+  it('DS-736 AC2 a clicked notification\'s route opens on that ticket\'s item, then the path goes back to /inbox', async () => {
+    const s = server(listOf(ITEMS));
+    const go = vi.fn();
+    window.innerWidth = 1440;
+    render(<Inbox get={s.get} snapshot={snapshot()} go={go} path="/inbox/studia__studia-web/SV-4007" />);
+    expect(await screen.findByRole('article', { name: 'SV-4007 detail' })).toBeTruthy();
+    expect(row('SV-4007').getAttribute('aria-selected')).toBe('true');
+    expect(go).toHaveBeenCalledWith('/inbox');
+  });
+
+  it('DS-736 a route naming a ticket not in the list opens the Inbox as it is', async () => {
+    const s = server(listOf(ITEMS));
+    const go = vi.fn();
+    window.innerWidth = 1440;
+    render(<Inbox get={s.get} snapshot={snapshot()} go={go} path="/inbox/studia__studia-web/SV-9999" />);
+    await waitFor(() => expect(go).toHaveBeenCalledWith('/inbox'));
+    expect(await screen.findByRole('article', { name: 'SV-3844 detail' })).toBeTruthy();
+  });
+
   it('AC9 with nothing to answer it says so, with the running workers, the next pass and the next check-in', async () => {
     await open({ list: listOf([], { next_pass_at: new Date(2026, 10, 26, 10, 11).toISOString(), next_checkin_at: new Date(2026, 10, 26, 17, 0).toISOString() }) });
     expect(screen.getByRole('heading', { name: 'Nothing needs you' })).toBeTruthy();

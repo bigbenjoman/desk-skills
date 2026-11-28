@@ -257,6 +257,15 @@ const page = { sender: fakeWin.webContents, senderFrame: { url: `${ORIGIN}/` } }
 t('the window reads nothing before anything is saved', await ipc['desk:prefs-get'](page), {});
 t('the window saves a theme to userData/preferences.json', [await ipc['desk:prefs-set'](page, { theme: 'dark' }), JSON.parse(readFileSync(join(T, 'userData2', 'preferences.json'), 'utf8')).theme], [{ theme: 'dark' }, 'dark']);
 t('another page can neither read nor save them', [await ipc['desk:prefs-get']({ sender: {}, senderFrame: { url: `${ORIGIN}/` } }), await ipc['desk:prefs-set']({ sender: fakeWin.webContents, senderFrame: { url: 'https://evil.example/' } }, { theme: 'light' })], [null, false]);
+// DS-736: Settings · Notifications is kept there too, in the shape the supervisor reads back.
+const NOTIFY = { off: ['digest', 'refused'], quiet: { from: '19:00', to: '08:00' }, muted: ['studia__studia-zendesk'], sender: 'supervisor' };
+t('DS-736 the window saves Settings · Notifications beside the theme', await ipc['desk:prefs-set'](page, { notifications: NOTIFY }), { theme: 'dark', notifications: NOTIFY });
+const { readNotifyPrefs } = await import('../desk/bin/notify-sender.mjs');
+t('DS-736 the supervisor reads back what the window saved', readNotifyPrefs(join(T, 'userData2', 'preferences.json')), NOTIFY);
+t('DS-736 a Notifications value that is not that shape writes nothing',
+  [await ipc['desk:prefs-set'](page, { notifications: 'on' }), await ipc['desk:prefs-set'](page, { notifications: [1] }), await ipc['desk:prefs-set'](page, { notifications: null })], [false, false, false]);
+t('DS-736 unknown words and slugs inside it are dropped, not kept', writePrefs(prefsFile, { notifications: { off: ['digest', 'Not A Word', 3], quiet: { from: '25:00', to: '08:00' }, muted: ['../etc', 'a__b'], sender: 'x' } }).notifications,
+  { off: ['digest'], quiet: null, muted: ['a__b'], sender: 'desk' });
 
 server.close();
 process.exit(fails ? 1 : 0);

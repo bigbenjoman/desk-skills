@@ -56,7 +56,7 @@ const call = (path, headers = {}) => callPort(PORT, 'GET', path, { headers }).ca
 
 // ---- a stubbed Electron ------------------------------------------------------------------------
 function fakeElectron({ lock = true } = {}) {
-  const ipc = {}, appEvents = {}, windows = [], cookies = [], opened = [], notes = [], badges = [];
+  const ipc = {}, appEvents = {}, windows = [], cookies = [], opened = [], notes = [], badges = [], natives = [];
   let completed = null, sending = null, ready = null, quit = 0, permRequest = null, permCheck = null;
   class BrowserWindow {
     constructor(opts) {
@@ -79,7 +79,8 @@ function fakeElectron({ lock = true } = {}) {
   };
   class Notification {
     static isSupported() { return true; }
-    constructor(o) { this.o = o; }
+    constructor(o) { this.o = o; this.events = {}; natives.push(this); }
+    on(ev, fn) { this.events[ev] = fn; }
     show() { notes.push(this.o); }
   }
   const electron = {
@@ -95,7 +96,7 @@ function fakeElectron({ lock = true } = {}) {
       dock: { setBadge: (s) => { badges.push(s); } },
     },
   };
-  return { electron, ipc, appEvents, windows, cookies, ses, opened, notes, badges, completed: () => completed, sending: () => sending,
+  return { electron, ipc, appEvents, windows, cookies, ses, opened, notes, badges, natives, completed: () => completed, sending: () => sending,
     permRequest: () => permRequest, permCheck: () => permCheck, ready: () => ready?.(), quits: () => quit };
 }
 // What the preload's call looks like to the main process: from this window, on this frame's URL.
@@ -349,6 +350,17 @@ const routes = [];
 exposed.desk.onDeepLink((...a) => routes.push(a));
 listeners['desk:deep-link']({ sender: 'the IPC event' }, '/inbox/x');
 t('a deep link reaches the page as its route alone, never the IPC event', routes, [['/inbox/x']]);
+// DS-736: a clicked notification's route can arrive before the page subscribes; it waits for it.
+const early = {}, earlyListeners = {};
+runInNewContext(readFileSync(join(SHELL, 'preload.cjs'), 'utf8'), {
+  require: (m) => (m === 'electron' ? { contextBridge: { exposeInMainWorld: (k, v) => { early[k] = v; } }, ipcRenderer: { invoke: () => null, on: (ch, fn) => { earlyListeners[ch] = fn; } } } : null),
+});
+earlyListeners['desk:deep-link']({}, '/inbox/a__b/X-1');
+earlyListeners['desk:deep-link']({}, { not: 'a route' });
+const earlyRoutes = [];
+early.desk.onDeepLink((r) => earlyRoutes.push(r));
+early.desk.onDeepLink((r) => earlyRoutes.push(`again ${r}`));
+t('DS-736 a deep link sent before the page subscribed reaches it once, and only a string', earlyRoutes, ['/inbox/a__b/X-1']);
 t('the main process answers only those channels', Object.keys(f.ipc).sort(), ['desk:badge', 'desk:notify', 'desk:open-external', 'desk:prefs-get', 'desk:prefs-set', 'desk:start-server']);
 t('no webview tag', prefs.webviewTag, false);
 
@@ -395,6 +407,45 @@ t('each configured repo\'s Jira site, from desk-env', await jiraSites({ configRo
 t('no desk-env to read: no Jira site', await jiraSites({ configRoot: cfgRoot, deskHome: join(T, 'nowhere') }), []);
 t('externalUrl matches a Jira site by its whole host', [await externalUrl('https://acme.atlassian.net/x', async () => ['acme.atlassian.net']), await externalUrl('https://acme.atlassian.net.evil.example/x', async () => ['acme.atlassian.net'])],
   ['https://acme.atlassian.net/x', null]);
+
+// ---- DS-736: Desk as the notifier ----------------------------------------------------------------
+// The heartbeat, the outbox the supervisor writes, a native notification, and its click opening the
+// window on the item once the server's page has loaded.
+const ND = join(T, 'notifier');
+mkdirSync(ND, { recursive: true });
+const NOW = Date.parse('2026-11-28T10:00:00Z');
+const OUTBOX = join(ND, 'notify-outbox.jsonl');
+const line = (o) => `${JSON.stringify({ key: 'urgent:studia__studia-web:SV-4021', title: 'desk: studia__studia-web', body: 'SV-4021: PRODUCTION BROKEN', route: '/inbox/studia__studia-web/SV-4021', at: new Date(NOW).toISOString(), ...o })}\n`;
+writeFileSync(OUTBOX, line({ body: 'from before Desk started' }));
+const heartbeat = () => JSON.parse(readFileSync(join(ND, 'notifier.json'), 'utf8'));
+const ticks = [];
+const nf = fakeElectron();
+const nShell = createShell(nf.electron, opts({ notifierDir: ND, every: (fn, ms) => { ticks.push({ fn, ms }); }, now: () => NOW, pid: 4242 }));
+const poll = () => ticks.filter((x) => x.ms === 2000).forEach((x) => x.fn());
+t('DS-736 Desk writes its heartbeat at once, past what the outbox held before it started',
+  [heartbeat(), ticks.map((x) => x.ms).sort((a, b) => a - b), nf.notes.length], [{ pid: 4242, at: new Date(NOW).toISOString(), read: readFileSync(OUTBOX).length }, [2000, 30000], 0]);
+const nWin = nShell.open();
+await settle();
+writeFileSync(OUTBOX, `${readFileSync(OUTBOX, 'utf8')}${line()}${line({ body: 'too old', at: new Date(NOW - 6 * 60 * 1000).toISOString() })}{"half":`);
+poll();
+t('DS-736 AC1: a line the supervisor added shows as one native notification; a stale one and a half-written line do not',
+  nf.notes, [{ title: 'desk: studia__studia-web', body: 'SV-4021: PRODUCTION BROKEN' }]);
+t('DS-736 the heartbeat records how far it has shown, the half line not yet', heartbeat().read, readFileSync(OUTBOX).length - '{"half":'.length);
+poll();
+t('DS-736 the next poll shows nothing again', nf.notes.length, 1);
+nWin.minimized = true;
+const focusedBefore = nWin.focused;
+nf.natives[0].events.click();
+t('DS-736 AC2: clicking it brings the window to the front, and waits for the page before opening the item',
+  [nWin.minimized, nWin.focused - focusedBefore, nWin.sent.filter(([ch]) => ch === 'desk:deep-link')], [false, 1, []]);
+nWin.webContents.events['did-finish-load']();
+t('DS-736 AC2: once the page has loaded, it opens on SV-4021\'s Inbox item', nWin.sent.filter(([ch]) => ch === 'desk:deep-link'), [['desk:deep-link', '/inbox/studia__studia-web/SV-4021']]);
+writeFileSync(OUTBOX, `${readFileSync(OUTBOX, 'utf8')}${line({ route: 'https://evil.example/' })}`);
+poll();
+nf.natives.at(-1).events.click();
+t('DS-736 a route that is not one of the app\'s opens the Inbox instead, straight away on a loaded page', nWin.sent.at(-1), ['desk:deep-link', '/inbox']);
+nf.appEvents['will-quit']();
+t('DS-736 on quit the heartbeat says so, and the supervisor shows the next one', heartbeat().quit, true);
 
 // ---- AC4: one copy only ------------------------------------------------------------------------
 const second = fakeElectron({ lock: false });
