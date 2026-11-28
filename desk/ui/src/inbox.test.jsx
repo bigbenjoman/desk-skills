@@ -668,6 +668,25 @@ describe('a group with one cause', () => {
     expect(s.posts.map((p) => p.url.split('/')[5])).toEqual(['SV-3952', 'SV-3960']);
   });
 
+  it('an open group whose other member leaves on a refresh stays open, keeping what Ben typed', async () => {
+    const resume = { action: 'resume', recommended: true, why: 'a worker finishes it once it has your answer', note: null, needs_text: true };
+    const two = GROUP.slice(0, 2).map((m) => ({ ...m, actions: [resume, notNow] }));
+    const s = server(listOf([...two, ...ITEMS.slice(0, 2)]));
+    window.innerWidth = 1440;
+    const { rerender } = render(<Inbox get={s.get} snapshot={snapshot()} />);
+    await waitFor(() => expect(document.querySelector('[data-skeleton]')).toBeNull());
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply to all 2' }));
+    fireEvent.click(within(detail()).getByRole('radio', { name: /^resume/ }));
+    const typed = 'Post the review, then merge.';
+    fireEvent.change(within(detail()).getByRole('textbox'), { target: { value: typed } });
+    s.list = listOf([two[0], ...ITEMS.slice(0, 2)]);
+    rerender(<Inbox get={s.get} snapshot={snapshot({ needs_you: { count: 3 } })} />);
+    await waitFor(() => expect(s.calls.length).toBe(2));
+    await waitFor(() => expect(within(detail()).getAllByRole('checkbox').map((b) => b.getAttribute('aria-label'))).toEqual(['Include SV-3952']));
+    expect(detail().querySelector('[data-group-detail]')).toBeTruthy();
+    expect(within(detail()).getByRole('textbox').value).toBe(typed);
+  });
+
   it('AC4 while it runs the detail reads "Recording 4 of 9…" with ✓ or ✕ beside each member done so far', async () => {
     const s = server(listOf([...GROUP, ...ITEMS.slice(0, 2)]));
     const waiting = [];
