@@ -1174,7 +1174,7 @@ export function leverModel(name, env = process.env) {
 // tool alias is not passed on. A pin from when the lever had two arms has it on with no value: the
 // model its on arm meant.
 export function finderModel(env = process.env) {
-  const { finder = null } = workerModels();
+  const { finder = null } = /** @type {{ finder?: string | null }} */ (workerModels());
   const drew = leverModel('finder-model', env)
     ?? (leverValue('finder-model', env) == null && leverOn('finder-model', levers(env)) ? legacyModelValue('finder-model', 'on') : null);
   return drew && ALIAS.test(drew) ? drew : finder;
