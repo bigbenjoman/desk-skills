@@ -112,11 +112,17 @@ const fake = ({ rules = [], classic }) => (path) => {
 const httpErr = (status) => Object.assign(new Error(`HTTP ${status}`), { status });
 const rsc = (strict) => ({ type: 'required_status_checks', parameters: { strict_required_status_checks_policy: strict, required_status_checks: [] } });
 t('#1714 a ruleset with strict_required_status_checks_policy true is up to date', D.liveUpToDate('o/r', fake({ rules: [rsc(true)], classic: httpErr(404) })), true);
-t('#1714 a ruleset with it false and no classic protection is not', D.liveUpToDate('o/r', fake({ rules: [rsc(false)], classic: httpErr(404) })), false);
+const notFound = (message) => Object.assign(httpErr(404), { body: { message } });
+
 t('#1714 classic protection strict is up to date', D.liveUpToDate('o/r', fake({ rules: [rsc(false)], classic: { strict: true } })), true);
 t('#1714 classic protection not strict is not', D.liveUpToDate('o/r', fake({ classic: { strict: false } })), false);
 t('#1714 classic protection unreadable (403) is unknown', D.liveUpToDate('o/r', fake({ rules: [rsc(false)], classic: httpErr(403) })), null);
+t('#1714 a ruleset with it false and no classic protection ("Branch not protected") is not up to date', D.liveUpToDate('o/r', fake({ rules: [rsc(false)], classic: notFound('Branch not protected') })), false);
+t('#1714 a 404 saying "Required status checks not enabled" is not up to date', D.liveUpToDate('o/r', fake({ classic: notFound('Required status checks not enabled') })), false);
+t('#1714 a bare 404 (a token without admin rights on a protected branch) is unknown, not false', D.liveUpToDate('o/r', fake({ classic: notFound('Not Found') })), null);
 t('#1714 the config row, as /desk-setup writes it', ['1 approval; up to date required', 'none', '1 approval; need not be up to date', '1 approval', 'TODO'].map(D.rowUpToDate).join(','), 'true,false,false,,');
+t('#1714 free-text rows: a negation after "up to date", and one about approvals only',
+  ['1 approval; up to date: no', 'no approvals required and up to date required', 'up to date not required', 'must be up to date', 'up-to-date: off', 'CHANGES_REQUESTED does not block, up to date required'].map(D.rowUpToDate).join(','), 'false,true,false,true,false,true');
 
 // End to end: each case writes the row and reports it, with no needs-you item.
 const staleTpl = join(T, 'stale-template.md');
@@ -129,10 +135,12 @@ const staleCase = (slug, root, up) => {
 };
 for (const [slug, root, up, named] of [['acme__strict', locked, true, false], ['acme__bare', bare, false, false], ['acme__locked', locked, false, true]]) {
   const r = staleCase(slug, root, up);
-  t(`#1714 ${slug}: Stale-check paths written as none, one FYI line, no ask${named ? ', candidates named' : ''}`,
-    `${r.out.length} ${r.out[0]?.startsWith(`${slug} had 1 config row(s) desk set itself`) && r.out[0].includes('§4 "Stale-check paths" = none')} ${r.row !== ''} ${/pnpm-lock\.yaml, prisma\/schema\.prisma/.test(r.row)} ${r.asks}`,
-    `1 true true ${named} 0`);
+  t(`#1714 ${slug}: Stale-check paths written as none, one FYI line, no ask${named ? ', candidates named in the FYI line and the note' : ', no candidates in the FYI line'}`,
+    `${r.out.length} ${r.out[0]?.startsWith(`${slug} had 1 config row(s) desk set itself`) && r.out[0].includes('§4 "Stale-check paths" = none')} ${r.row !== ''} ${/pnpm-lock\.yaml, prisma\/schema\.prisma/.test(r.row)} ${/§4 "Stale-check paths" = none \(candidates pnpm-lock\.yaml, prisma\/schema\.prisma: list them with \/desk-setup/.test(r.out[0])} ${/candidates/.test(r.out[0])} ${r.asks}`,
+    `1 true true ${named} ${named} ${named} 0`);
 }
+t('#1714 the FYI line with candidates, as install.sh prints it', staleCase('acme__locked2', locked, false).out[0],
+  'acme__locked2 had 1 config row(s) desk set itself, each noted as desk\'s and in the check-in digest (§4 "Stale-check paths" = none (candidates pnpm-lock.yaml, prisma/schema.prisma: list them with /desk-setup to update a PR when the base changes them))');
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
 console.log('all passed');

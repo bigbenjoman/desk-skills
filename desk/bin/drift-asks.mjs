@@ -65,7 +65,9 @@ const staleCandidates = (root) => (root && existsSync(root) ? STALE_CANDIDATES.f
 // Whether GitHub repo `ghRepo`'s default branch must be up to date to merge: true where its classic
 // protection's required status checks are `strict` or a ruleset's required_status_checks rule has
 // `strict_required_status_checks_policy`, false where neither does, null where it cannot be read
-// (no gh, no access: classic protection needs admin rights, and answers 404 when unprotected).
+// (no gh, no access). Classic protection needs admin rights, and GitHub answers 404 both for an
+// unprotected branch and for a token that cannot see it, so only its "Branch not protected" (or
+// "Required status checks not enabled") message reads as false, as desk-ci.mjs readClassic does.
 export function liveUpToDate(ghRepo, api = ghCall) {
   if (!ghRepo) return null;
   try {
@@ -75,21 +77,24 @@ export function liveUpToDate(ghRepo, api = ghCall) {
     const rules = api(`repos/${ghRepo}/rules/branches/${b}?per_page=100`) ?? [];
     if (rules.some((r) => r.type === 'required_status_checks' && r.parameters?.strict_required_status_checks_policy === true)) return true;
     try { return api(`repos/${ghRepo}/branches/${b}/protection/required_status_checks`)?.strict === true; } catch (e) {
-      // 404: no classic protection, or no required checks in it; anything else (403) is unknown.
-      return e?.status === 404 ? false : null;
+      const msg = String(e?.body?.message ?? e?.message ?? '');
+      return e?.status === 404 && /branch not protected|required status checks not enabled/i.test(msg) ? false : null;
     }
   } catch { return null; }
 }
 
-// The same, from the config's §4 Branch protection row as /desk-setup wrote it: true where it says the
-// branch must be up to date, false where it says it need not or is `none`, null unset or unclear.
+// The same, from the config's §4 Branch protection row as /desk-setup wrote it (free text): true where
+// it says the branch must be up to date, false where it says it need not or is `none`, null unset or
+// silent on it. Only the clause naming "up to date" counts (clauses split at ; , and "and"), so a
+// negation about approvals elsewhere in the row does not flip it.
+const NEGATED = /\b(not|no|never|needn't|off|false|optional)\b/i;
 export function rowUpToDate(text) {
   if (text == null || /^todo\b/i.test(String(text).trim())) return null;
   const s = [].concat(text).join(' ');
   if (isNone(s)) return false;
-  if (/\b(not|no|need not|needn't)\b[^;,]*up[ -]to[ -]date|up[ -]to[ -]date[^;,]*\b(not|off)\b/i.test(s)) return false;
-  if (/up[ -]to[ -]date/i.test(s)) return true;
-  return null;
+  const clauses = s.split(/[;,]|\band\b/i).filter((c) => /up[ -]to[ -]date/i.test(c));
+  if (!clauses.length) return null;
+  return !clauses.some((c) => NEGATED.test(c));
 }
 
 // The value desk takes for MISSING row `m` itself, as { value, why }, { leave: true } for a row whose
@@ -115,7 +120,8 @@ export function considered(m, { root = null, devDirs = [], upToDate = () => null
     if (upToDate() === true) return { value: 'none', why: `the branch must be up to date, so GitHub already holds a PR whose base moved; ${kept}` };
     const c = staleCandidates(root);
     return c.length
-      ? { value: 'none', why: `${kept}; this repo has ${c.join(', ')}, which you can list so a PR is updated when the base changes ${c.length === 1 ? 'it' : 'one'} (/desk-setup)` }
+      ? { value: 'none', why: `${kept}; this repo has ${c.join(', ')}, which you can list so a PR is updated when the base changes ${c.length === 1 ? 'it' : 'one'} (/desk-setup)`,
+        fyi: `candidates ${c.join(', ')}: list them with /desk-setup to update a PR when the base changes them` }
       : { value: 'none', why: `${kept}; this repo has none of the files step 1 would propose (${STALE_CANDIDATES.join(', ')})` };
   }
   const d = r.default == null ? [] : [].concat(r.default);
@@ -137,14 +143,15 @@ export const devDirsIn = (dev) => (!dev || isNone(dev) ? [] : [...new Set(dev.ma
 
 // Writes `taken` ({ m, value, why }) into `config`, each row noted as desk's with its reason, and logs
 // each as a taken decision in the repo's state, so the check-in digest lists it with how to change it.
-// -> { done: the rows written, as "§<section> <row> = <value>", failed: [{ m, why }] the config refused,
+// -> { done: the rows written, as "§<section> <row> = <value>", with " (<fyi>)" where the row's
+//    considered value carries a note for the person (§4 Stale-check paths' candidates), failed: [{ m, why }] the config refused,
 //    which go to the person instead, unlogged: the rows written whose decision could not be logged }
 export function takeRows(config, taken, { slug, state, short = null, template } = {}) {
   const done = [], failed = [], unlogged = [];
-  for (const { m, value, why } of taken) {
+  for (const { m, value, why, fyi } of taken) {
     try { E.addTemplateRow({ config, section: m.section, row: rowName(m), value, note: `set by desk: ${why}`, ...(template ? { template } : {}) }); }
     catch (e) { failed.push({ m, why: String(e?.message ?? e) }); continue; }
-    done.push(`§${m.section} ${m.label} = ${value}`);
+    done.push(`§${m.section} ${m.label} = ${value}${fyi ? ` (${fyi})` : ''}`);
     try {
       appendDecisions([decisionEntry({
         decision: { question: `What should config §${m.section} ${m.label} be? ${short ? `desk ${short}` : 'A desk release'} added the row, and desk set it (${why}). To change it, edit the row in ${config} or run /desk-setup.`,
