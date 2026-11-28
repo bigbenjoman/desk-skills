@@ -49,7 +49,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realp
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { REGISTRY, DECISION_RULE, GUARDRAILS, leverFingerprints, isValued } from './lever-registry.mjs';
+import { REGISTRY, DECISION_RULE, GUARDRAILS, OFF_STATES, leverFingerprints, isValued } from './lever-registry.mjs';
 import { appendWith, isStateChange, read, spendsNeedsYou, stampAfter } from './lever-log.mjs';
 import { leverStatesIn, trialId, holdbackEnd, pairAsked, pairTrial, ACTOR } from './levers-auto.mjs';
 import { recordLeverDecision } from './lever-changes.mjs';
@@ -491,13 +491,11 @@ const hrs = (v) => (v == null ? NO_FIGURE : `${v.toFixed(1)}h`);
 const fig = (v) => (Number.isFinite(v) ? v : NO_FIGURE);
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 
-// The states of a lever desk turned off. A recount never turns one back on: it asks Ben instead.
-const TURNED_OFF = Object.freeze(['reverted', 'frozen']);
 // The guardrail logged event `e` ended on where that guardrail had no estimate (an earlier evaluation
 // read a check with no figure as breached), or null.
 const noEstimateGuard = (e) => (e.guardrails ?? []).find((g) => guardCode(g.name) === e.reason_code && g.est == null) ?? null;
 // That guardrail for a logged revert `e`: such a revert is void; null for any other event.
-const voidedBy = (e) => (e?.kind === 'transition' && TURNED_OFF.includes(e.to) ? noEstimateGuard(e) : null);
+const voidedBy = (e) => (e?.kind === 'transition' && OFF_STATES.includes(e.to) ? noEstimateGuard(e) : null);
 // A guardrail with no figure: none to divide by, or no rows to measure. It never stands in the way of
 // an adopt as a failure does.
 const noFigure = (g) => g.est == null && ['too_early', 'no_data'].includes(g.status);
@@ -506,7 +504,7 @@ const noFigure = (g) => g.est == null && ['too_early', 'no_data'].includes(g.sta
 // state its next revert goes to: a lever already reverted once is frozen instead. A void revert does
 // not count.
 export const priorRevertsOf = (events, lever) => (events ?? [])
-  .filter((e) => ['transition', 'trip'].includes(e.kind) && e.lever === lever && TURNED_OFF.includes(e.to) && !voidedBy(e)).length;
+  .filter((e) => ['transition', 'trip'].includes(e.kind) && e.lever === lever && OFF_STATES.includes(e.to) && !voidedBy(e)).length;
 export const revertTarget = (priorReverts) => (priorReverts >= 1 ? 'frozen' : 'reverted');
 // The recount's needs-you item for `lever` among a repo's log `events` that no later change has
 // answered, or null.
@@ -783,7 +781,7 @@ export function evaluate({
         if (isValued(reg) && s.value) d = { ...d, value: s.value };
       }
       // A lever desk turned off whose evidence a recount changed is not judged again: Ben decides.
-      const waiting = TURNED_OFF.includes(s.state) ? recountWaiting(r.log.events, lever) : null;
+      const waiting = OFF_STATES.includes(s.state) ? recountWaiting(r.log.events, lever) : null;
       if (waiting) {
         d = { decision: 'hold', to: null, reason_code: 'recount_review', reason: waiting.reason, next: { earliest_change: null, needs: 'your call: keep it off or test it again (levers decide)' }, ...(d.value ? { value: d.value } : {}) };
       }
@@ -824,7 +822,7 @@ export function evaluate({
           const nowState = leverStatesIn(events, registry)[lever];
           if (nowState.state !== s.state || nowState.id !== s.id) return null;
           return {
-            kind: 'transition', lever, from: s.state, to: d.to, ...(d.value && d.to !== 'reverted' && d.to !== 'frozen' ? { value: d.value } : {}),
+            kind: 'transition', lever, from: s.state, to: d.to, ...(d.value && !OFF_STATES.includes(d.to) ? { value: d.value } : {}),
             actor: ACTOR, reason_code: d.reason_code, reason: d.reason, ...evidence, at: stampAfter(events, at),
             n, mechanism, cost, time, guardrails, desk_commit_range: range, lever_fp: fingerprints[lever] ?? null, ...(holdback ? { holdback } : {}),
           };
@@ -1033,7 +1031,7 @@ export function recount({ repos, checkout, dryRun = true, root = autopilotRoot()
 // Whether a lever turned off in `state` is asked about: its counts changed, or those of the pool across
 // repos it is weighed on (`c.pool`), which another repo's recounted tickets can change alone.
 const moved = (b, a) => b.on !== a.on || b.off !== a.off;
-const recountAsks = (state, c) => TURNED_OFF.includes(state) && (moved(c.before, c.after) || (!!c.pool && moved(c.pool.before, c.pool.after)));
+const recountAsks = (state, c) => OFF_STATES.includes(state) && (moved(c.before, c.after) || (!!c.pool && moved(c.pool.before, c.pool.after)));
 function recountUnder({ repos, checkout, dryRun, root, fingerprints, registry, now, history }) {
   const { levers: map, notes } = history({ checkout, registry });
   const at = new Date(now).toISOString();
@@ -1058,7 +1056,7 @@ function recountUnder({ repos, checkout, dryRun, root, fingerprints, registry, n
       // revert during holdback wrote adopted and holdback evidence, but its next evaluation reads the
       // trial's on and off tickets, so those are the ones compared.
       const cur = states[lever]?.state ?? null;
-      const next = TURNED_OFF.includes(cur) && EVALUATED.includes(cur) ? armsOf(registry[lever], cur) : null;
+      const next = OFF_STATES.includes(cur) && EVALUATED.includes(cur) ? armsOf(registry[lever], cur) : null;
       const readsNext = (x) => !next || String(armsOf(registry[lever], x.from ?? x.state)) === String(next);
       // The row that wrote the latest evidence: a lever not evaluated (frozen, say) carries its last
       // evidence forward on rows of its own (`evidence_from`), in a state that split none of it.
