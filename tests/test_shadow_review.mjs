@@ -87,6 +87,7 @@ const w = world({ local, pr: { 5: { state: 'MERGED', head: sha(5) } } });
   await S.runShadows({ ...w.deps, now: NOW + 21 * MIN });
   t('issue-1557 one shadow review runs at a time per repo', w.spawned.length, 1);
   t('issue-1557 a running shadow review counts as a worker', S.shadowsRunning(SLUG), 1);
+  t('issue-1557 for the person-use floor it counts only for the batch whose state folder spawned it', [S.shadowsRunning(SLUG, '/state'), S.shadowsRunning(SLUG, '/other-batch')], [1, 0]);
   t('issue-1557 no room: none starts', (await S.runShadows({ ...w.deps, room: () => 'no room' })).started.length, 0);
 }
 

@@ -3681,7 +3681,7 @@ let gateConflict = null;
 // a ticket's (localSlots), a base worker's (baseFixRoom, the epic review's start), a blind audit's or a
 // shadow review's alike. Each start this pass adds to `attempts`, which each of those compares with it.
 const ownAudits = (() => { try { return (auditsIn(REPO_SLUG, STATE) ?? []).filter((i) => i.state === 'running').length; } catch { return 0; } })()
-  + (() => { try { return REPO_SLUG == null ? 0 : shadowsRunning(REPO_SLUG); } catch { return 0; } })();
+  + (() => { try { return REPO_SLUG == null ? 0 : shadowsRunning(REPO_SLUG, STATE); } catch { return 0; } })();
 const PERSON_USED = running.length + SLOTS_SNAP.ownBaseFix + ownAudits;
 const PERSON_ROOM = PERSON.on ? Math.max(0, PERSON.rows.floor - PERSON_USED) : Infinity;
 if (PERSON.on) report.waits.push(`${personModeLine(PERSON.rows.floor)} — ${PERSON.next.why}; this batch's ${PERSON_USED} local worker(s) hold it`);

@@ -23,9 +23,9 @@
 //
 //   import { enroll, wanted, runShadows, summaryLines, shadowsRunning } from './shadow-review.mjs'
 import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { batchPaths, repoSlug } from './desk-env.mjs';
+import { batchPaths, expandHome, repoSlug } from './desk-env.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { parseVerdict } from './undraft.mjs';
 import { reviewFindings } from './fix-tries.mjs';
@@ -119,7 +119,13 @@ export function enroll(file, { ticket, pr, head, base = null, body, now = Date.n
 }
 
 // How many of the repo's shadow reviews are running or claimed for recording, for the pass's worker counts.
-export const shadowsRunning = (slug) => Object.values(load(shadowFile(slug)).items).filter((i) => i.state === 'running' || i.state === 'recording').length;
+// With `state`, only those whose worker was spawned into that batch state folder (as levers-audit's
+// auditsIn), for the per-batch person-use floor.
+export const shadowsRunning = (slug, state = null) => {
+  const here = state == null ? null : resolve(expandHome(state));
+  return Object.values(load(shadowFile(slug)).items).filter((i) => (i.state === 'running' || i.state === 'recording')
+    && (here == null || (typeof i.state_dir === 'string' && resolve(expandHome(i.state_dir)) === here))).length;
+};
 
 // The prompt the shadow worker starts with (spawn-worker.sh's AUTOPILOT_TASK).
 export function shadowTask({ pr, head, base, repo, out }) {
