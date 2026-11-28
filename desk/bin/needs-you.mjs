@@ -1724,7 +1724,10 @@ function leaseTrialAnswer(verb, now, say) {
 // ---- what a session handed the person (asks.mjs): one item an ask, on the repo's standing batch ----
 const ASK = 'ask:';
 const askItems = (batches) => batches.filter((b) => b.batch == null && !b.error).flatMap((r) => (r.asks ?? []).map((a) => ({ r, dir: r.stateDir, t: { key: `${ASK}${a.id}` },
-  item: { kind: 'ask', repoLevel: true, id: a.id, ...(a.settles ? { settles: a.settles } : {}), ...askShape(a), since: timeOf(a.at) } })));
+  // A desk bug desk-q audit found (pass.mjs) stays an ask, so done and not-now act on it, and carries
+  // its kind and the invariant it broke.
+  item: { kind: 'ask', repoLevel: true, id: a.id, ...(a.settles ? { settles: a.settles } : {}), ...(a.kind ? { ask_kind: a.kind } : {}),
+    ...(a.invariant ? { invariant: a.invariant } : {}), ...askShape(a), since: timeOf(a.at) } })));
 // An ask's need and actions: a plain ask is done once done; a choice offers each option, the recommended
 // one first, saying when it applies by itself (ask-defaults.mjs deadlineText).
 function askShape(a, now = new Date()) {

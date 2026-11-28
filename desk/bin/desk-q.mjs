@@ -24,6 +24,10 @@
 //   desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]
 //                                        the view as JSON: its figures, each input's age, and its plain
 //                                        lines; home carries the Levers line's figures from view.json
+//   desk-q audit [<repo>]                renders every view, as JSON and as text at 175 columns, and
+//                                        checks what they show against the queue, passes.jsonl and the
+//                                        session registry (desk-q-audit.mjs): one line per break, exit 1
+//                                        on any; each pass runs it for its repo
 //
 // A repo is named by its short name or any unique prefix of it, which is its standing batch; a named
 // batch (an epic's) has a row of its own and is named `<repo>:<name>`. In a terminal, without --plain,
@@ -63,7 +67,7 @@ import { logStage, saidDone, tailText, STAGE_TAIL } from './harvest.mjs';
 // The stage reader desk-q's table shares with queue.mjs get, kept on desk-q's exports for its callers.
 export { logStage, STAGE_TAIL };
 import { listBatches } from './batches.mjs';
-import { metricsPath } from './pass-metrics.mjs';
+import { latestLine } from './pass-metrics.mjs';
 import { backend, canSupervise, runBySetting, supervisorAgent, supervisorRun, supervisorState as readSupervisorState, turnOn } from './run-by.mjs';
 import { FAILED, evaluateGate, skippedOnly, SKIPPED_ON_DRAFT, PENDING_LIMIT_MS, since, holdNeedsPerson, parseStateChecks } from './gate.mjs';
 import { readRecord as gateReviewerRecord, waitingOnDown } from './gate-reviewer.mjs';
@@ -72,7 +76,8 @@ import { readHistory, recentHistory, sizeIn, forecast, epicsOf, wquantile, when,
   readEstimates, saveEstimates, hitRate, calibration, MIN_HITS } from './desk-q-eta.mjs';
 import { WINDOW_LABELS, fullWindow, pacingSetting, usagePace, stateDirs, windowUse } from './usage-pace.mjs';
 import { readUsage, readLoginUsage, usageByLogin, probeDue, probe, usageDir, PROBE_EVERY_MS } from './usage-probe.mjs';
-import { claudeLogins, inUse, loginKey, loginOf, probeLogins, workerLoginDir, workLoginDirs } from './claude-logins.mjs';
+import { claudeLogins, inUse, loginKey, loginOf, probeLogins, readRegistry, workerLoginDir, workLoginDirs } from './claude-logins.mjs';
+import { auditViews } from './desk-q-audit.mjs';
 import { holdOn } from './call-login.mjs';
 import { codexReading } from './codex-login.mjs';
 import { codexLogins } from './codex-usage.mjs';
@@ -876,7 +881,9 @@ function loadBatch(c, repoName, batch, limits, now) {
   r.done = rows.length - r.rows.length - r.prs.length;
   r.workers = r.q ? batchConcurrency(r.q, limits).n : null;
   r.triaging = triagingKeys(stateDir, r.q, now);
-  r.passHolds = passHolds(stateDir);
+  // The last pass's line (pass-metrics.mjs): its collisions, per-ticket holds and the cap it ran under.
+  r.passLine = latestLine(stateDir);
+  r.passHolds = passHolds(r.passLine);
   r.run = r.q ? whoRuns(r) : null;
   r.stall = r.q ? stallOf(r, now) : null;
   return r;
@@ -885,24 +892,26 @@ function loadBatch(c, repoName, batch, limits, now) {
 // The tickets the last pass held back on a shared file's budget, { key: { with, holds } }, running or
 // handed off, from the collisions its line in passes.jsonl records (pass.mjs budgetHolds): a collision
 // recorded on a ticket holds nothing until those tickets fill a file's places. None with no line to read.
-const PASS_TAIL = 64 * 1024;
-function passHolds(stateDir) {
-  let lines;
-  try { lines = tailText(metricsPath(stateDir), PASS_TAIL).split('\n').filter((l) => l.trim()); } catch { return {}; }
-  // The last line is whole unless a pass is writing it now, so a torn one falls back to the one before.
-  for (const l of lines.slice(-2).reverse()) {
-    try {
-      const rec = JSON.parse(l);
-      return Object.fromEntries((rec.collisions ?? []).filter((c) => c?.key && Array.isArray(c.with)).map((c) => [c.key, {
-        with: c.with,
-        // Each file at its budget with its places and the tickets filling them, where the pass recorded
-        // them; a line from before that records none, and desk-q then names no file.
-        holds: (Array.isArray(c.holds) ? c.holds : []).filter((h) => typeof h?.file === 'string' && Number.isInteger(h.k) && Array.isArray(h.with)),
-      }]));
-    } catch { /* a torn line */ }
-  }
-  return {};
+// `rec` is the last whole line (pass-metrics.mjs latestLine), null with none.
+function passHolds(rec) {
+  return Object.fromEntries((rec?.collisions ?? []).filter((c) => c?.key && Array.isArray(c.with)).map((c) => [c.key, {
+    with: c.with,
+    // Each file at its budget with its places and the tickets filling them, where the pass recorded
+    // them; a line from before that records none, and desk-q then names no file.
+    holds: (Array.isArray(c.holds) ? c.holds : []).filter((h) => typeof h?.file === 'string' && Number.isInteger(h.k) && Array.isArray(h.with)),
+  }]));
 }
+
+// The cap a batch shows: the one its last pass ran under (pass-metrics.mjs effectiveCap), with why,
+// where that pass lowered config §3b's; else config's. "2 (memory reservations; config 3)".
+const capOf = (r) => {
+  const c = r.passLine?.cap;
+  return Number.isInteger(c?.effective) && c.effective !== r.cap ? c.effective : r.cap;
+};
+const capText = (r) => {
+  const c = r.passLine?.cap;
+  return capOf(r) === r.cap ? String(r.cap) : `${c.effective} (${c.why ?? 'lowered'}; config ${r.cap})`;
+};
 
 // Whether the batch is not yet finished: a ticket not done, or a PR not merged.
 const unfinished = (r) => r.rows.length > 0 || r.prs.length > 0;
@@ -3363,8 +3372,8 @@ function homeLayout(list, w, width, now, checkin, needs, runsW = null) {
   const ok = list.filter((r) => !r.error);
   const needsW = Math.max(11, ...ok.map((r) => needsCell(needs.get(r)).length + 2));
   const numCols = NUM_COLS.map((c) => (c[1] === 'needs' ? [c[0], c[1], needsW] : c));
-  const workers = (r, slot, compact) => (compact ? `  ${r.workers == null ? '—' : `${workersRunning(r)}/${r.workers}`} cap ${r.cap}`
-    : `  ${r.workers == null ? '—' : `${workersRunning(r)} of ${r.workers}`} · cap ${r.cap}${slot && unslotted(r) > 0 ? ` · ${unslotted(r)} ready with no free slot` : ''}${slot && triagingText(r) ? ` · ${triagingText(r)}` : ''}`);
+  const workers = (r, slot, compact) => (compact ? `  ${r.workers == null ? '—' : `${workersRunning(r)}/${r.workers}`} cap ${capOf(r)}`
+    : `  ${r.workers == null ? '—' : `${workersRunning(r)} of ${r.workers}`} · cap ${capText(r)}${slot && unslotted(r) > 0 ? ` · ${unslotted(r)} ready with no free slot` : ''}${slot && triagingText(r) ? ` · ${triagingText(r)}` : ''}`);
   const lastFit = Math.max(24, ...ok.map((r) => lastPass(r, now)[0].length + 2)), qdFit = Math.max(12, ...ok.map((r) => queueDone(r, now, checkin).length));
   const wide = { lastW: LAST_W, qdW: QD_W, drop: [], runsW }, fit = { lastW: lastFit, qdW: qdFit, slot: false, runsW };
   const steps = [{ ...wide, slot: true }, { ...wide, slot: false }, { ...fit, drop: [] }, { ...fit, drop: ['DONE'] }, { ...fit, drop: ['DONE', 'MERGING'] },
@@ -3650,7 +3659,7 @@ function passHead(r, now) {
   const next = r.next == null ? [] : on ? [[r.next > now ? ' · next pass ' : ' · next pass due ', GREY], [clock(r.next), null]] : [[', next was due ', GREY], [clock(r.next), null]];
   const last = r.last == null ? [['no pass yet', GREY]] : [['last pass ', GREY], [on ? ago(now - r.last) : clock(r.last), null], ...next];
   const line = segLine([[on ? cell.split(' · ')[0] : cell, sgr], ['  ', null], ...last, BAR,
-    ['workers ', GREY], [`${workersRunning(r)} of ${r.workers}`, BOLD], [' · cap ', GREY], [String(r.cap), BOLD],
+    ['workers ', GREY], [`${workersRunning(r)} of ${r.workers}`, BOLD], [' · cap ', GREY], [capText(r), BOLD],
     ...(r.machine?.cap == null ? [] : [[' · machine ', GREY], [`${r.machine.running} of ${r.machine.cap}`, r.machine.running >= r.machine.cap ? WARN : BOLD]]),
     ...(triagingText(r) ? [[' · ', GREY], [triagingText(r), null]] : []),
     ...(r.batches?.length > 1 ? [] : [BAR, [`batch ${r.q.batch ?? '-'}`, GREY]])]);
@@ -4762,7 +4771,8 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
   if (argv.includes('--help')) return 'usage: desk-q [--plain] [--all] | desk-q [--plain] <repo> [show <KEY>] | desk-q ships|days [<repo>] | desk-q costs [<repo>]\n'
     + '       desk-q <repo> up|down|top|bottom <KEY> | desk-q <repo> move <KEY> <n> | desk-q <repo> workers <n>\n'
     + '       desk-q <repo> supervisor [on|off] | desk-q levers [--plain] | desk-q rollback <commit> | desk-q rollback --unpin\n'
-    + '       desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]';
+    + '       desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]\n'
+    + '       desk-q audit [<repo>]';
   checkFlags(argv);
   const word = scopeWord(argv);
   const repos = loadOrRefuse(now, word);
@@ -4813,7 +4823,8 @@ function repoFigures(r, needs, now, checkin) {
   return { ...id, error: null, live: !!r.live, last_pass_at: isoOf(r.last), last_pass: lastPass(r, now)[0],
     running: count(r, 'running'), ready: count(r, 'ready'), merging: count(r, 'merging'), waiting: count(r, 'waiting'),
     needs_you: needs.shown, put_off: needs.putOff, after_merge: checksOf(needs), done: r.done,
-    workers: { running: workersRunning(r), allowed: r.workers, cap: r.cap, ready_no_slot: Math.max(0, unslotted(r)) },
+    workers: { running: workersRunning(r), allowed: r.workers, cap: r.cap, cap_effective: capOf(r),
+      cap_why: capOf(r) === r.cap ? null : r.passLine.cap.why ?? null, ready_no_slot: Math.max(0, unslotted(r)) },
     all_done_by: queueDone(r, now, checkin), wait_cause: waitCause(r) ?? null };
 }
 
@@ -4918,6 +4929,67 @@ function jsonCommand(repos, argv, now, costWith = startRefresh) {
     out = costsJson(repos, v, { now });
   }
   return JSON.stringify(out, null, 2);
+}
+
+// ---- desk-q audit ------------------------------------------------------------------------------
+// What desk-q-audit.mjs's checks read for one place (a repo, or one of its batches): every view it
+// has rendered at `width` as plain lines, each view's JSON (a throw is a render break), and the figures
+// the screens draw from. `liveSids` is the registry's session ids, null when it cannot be read.
+export const AUDIT_WIDTH = 175;
+export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH, liveSids = null } = {}) {
+  const renders = [], lines = [];
+  const fail = (view, e) => { renders.push({ view, error: String(e?.message ?? e).split('\n')[0] }); return null; };
+  const text = (view, fn) => {
+    try {
+      const p = fn();
+      for (const l of [...p.head, ...p.rows, ...p.foot]) lines.push({ view, text: textOf(l) });
+      return p;
+    } catch (e) { return fail(view, e); }
+  };
+  const json = (view, fn) => { try { return JSON.parse(JSON.stringify(fn())); } catch (e) { return fail(`${view} JSON`, e); } };
+  text('home', () => overviewParts(repos, { now, width }));
+  const queue = text('queue', () => repoParts(place, { now, width, title: true }));
+  text('timeline', () => timelineParts(repos, place.id, { now, width }));
+  text('days', () => daysParts(repos, place.id, { now, width }));
+  text('epics', () => epicsParts(repos, place.id, { now, width }));
+  text('costs', () => costsParts(repos, { now, width }));
+  text('usage', () => usageParts(repos, { now, width }));
+  json('home', () => homeJson(repos, { now }));
+  const repoJ = json('repo', () => repoJson(repos, place, { now }));
+  json('usage', () => usageViewJson(repos, { now }));
+  json('costs', () => costsJson(repos, {}, { now }));
+  const batches = place.batches ?? [place];
+  const of = (x) => x.b ?? place;
+  const all = [...(place.rows ?? []), ...(place.prs ?? [])];
+  return {
+    repo: place.word, width, renders, lines, liveSids,
+    queueRows: queue ? queue.rows.map(textOf) : null,
+    repoJson: repoJ,
+    workers: place.q ? { local: workersRunning(place), cloud: cloudRunning(place) } : null,
+    batches: batches.filter((b) => b.q).map((b) => ({ tickets: Object.values(b.q.tickets ?? {}), base_fix: b.q.base_fix ?? null })),
+    ready: all.filter((x) => groupOf(x.k) === 'ready').map((x) => ({ key: x.t.key, wait: startWait(of(x), x.t), heldBy: of(x).passLine?.held_by ?? null })),
+    finishing: all.filter((x) => x.k === 'finishing').map((x) => ({ key: x.t.key, fix: x.t.fix ?? null })),
+    capLine: place.q ? (queue?.head.map(textOf).find((l) => l.includes(' · cap ')) ?? null) : null,
+    passCap: place.passLine?.cap ?? null, configCap: place.cap,
+  };
+}
+
+// `desk-q audit [<repo>]`: each break on its own line, "<invariant>: <text>", and exit 1 on any; one
+// clean line and exit 0 with none. With no repo, every place with a batch.
+function auditCommand(argv, now) {
+  const word = argv.filter((a) => !a.startsWith('--'))[1] ?? null;
+  const repos = loadOrRefuse(now, word);
+  const places = word ? [repoPlace(repos, resolveRepo(repos, word).id)] : byRepo(repos.filter(hasBatch));
+  const reg = readRegistry();
+  const liveSids = Array.isArray(reg.live) ? new Set(reg.live.map((a) => a.sessionId)) : null;
+  const out = [];
+  for (const place of places) {
+    const breaks = auditViews(auditInput(repos, place, { now, liveSids }));
+    out.push(...breaks.map((b) => `${b.invariant}: ${places.length > 1 ? `${place.word}: ` : ''}${b.text}`));
+  }
+  const skipped = liveSids ? '' : ` (workers not checked: ${reg.why ?? 'the session registry did not read'})`;
+  if (out.length) return { code: 1, text: out.join('\n') };
+  return { code: 0, text: `desk-q audit: ${places.map((p) => p.word).join(', ') || 'no batch'} clean${skipped}` };
 }
 
 // ---- the interactive screen --------------------------------------------------------------------
@@ -5927,6 +5999,12 @@ if (isMain && process.argv[2] === 'rollback') {
     (r.code === 2 ? console.error : console.log)(r.text);
     process.exit(r.code);
   }).catch((e) => { console.error(`desk-q rollback: ${e.message}`); process.exit(1); });
+} else if (isMain && process.argv[2] === 'audit') {
+  try {
+    const r = oneBuild(() => auditCommand(process.argv.slice(2), Date.now()));
+    console.log(r.text);
+    process.exitCode = r.code;
+  } catch (e) { console.error(e instanceof Usage ? e.message : `desk-q audit: ${describeCrash(e)}`); process.exitCode = 2; }
 } else if (isMain) {
   const argv = process.argv.slice(2);
   try {

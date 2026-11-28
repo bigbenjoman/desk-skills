@@ -33,7 +33,8 @@ import { checkinTimes, checkinRow, checkin, readDecisions, repos as digestRepos,
 import { urgentPromotion, promotionRef } from './promotion.mjs';
 import { incidentalGlobs, outOfScope, triagedScope, changedFiles, appendOnlyFrom, isTestFile } from './scope-report.mjs';
 import { conflictsPath, readConflicts, recordConflicts, conflictTimes, loweredBy, recentCount } from './conflict-record.mjs';
-import { heldCounts, collisionStep, warningText, appendMetrics, metricsPath, parseSetupSteps } from './pass-metrics.mjs';
+import { heldCounts, heldBy, effectiveCap, collisionStep, warningText, appendMetrics, metricsPath, parseSetupSteps } from './pass-metrics.mjs';
+import { logBreaks, parseBreaks } from './desk-q-audit.mjs';
 import { batchCost, batchTickets, costTable, preflightLine, wallTime } from './worker-cost.mjs';
 import { processRows, workerProcs, endProcs } from './worker-stop.mjs';
 import { cloudPrompt, deskReviewEnabled, cloudNeeds, cloudSetupRows, shotsRef, startCloud, findCloudPr, cloudWall, cloudName, cloudStall, cloudEta, sendCloud, cloudFixMsg, cloudFixPrompt, CLOUD_FIX_WAIT_MS, handOver, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, CLOUD_COST_UNKNOWN, readArchived, readPending, attributionFound, authorMismatches, stripAttribution, rewriteCommits } from './cloud-worker.mjs';
@@ -127,7 +128,7 @@ import { startFollow, readFollow, failedRun, followComment, FOLLOW_TIMEOUT_MS } 
 import { claudeAncestor, kindMode, ledgerStarts, releasePreviews, slotPools } from './leases.mjs';
 import { LEASE_ENV, baseSyncSlot, freePreviewSlot, keepPreviewSlot, takePreviewSlot } from './preview-slot.mjs';
 import { liveWaiters } from './admit-ledger.mjs';
-import { handToWorker as handMemToWorker, memPool, reserveForWorker } from './mem-lease.mjs';
+import { handToWorker as handMemToWorker, memBudget, memPool, reserveForWorker } from './mem-lease.mjs';
 import { pruneAsks, settleDrift, readAsks, dueAsks, answerAsk, unlogged, markLogged } from './asks.mjs';
 import { newHolds, writeHoldAsks } from './new-holds.mjs';
 import * as GR from './gate-reviewer.mjs';
@@ -7885,11 +7886,13 @@ if (!DRY && ledgerOn()) {
 // kept it: the usage limit or pacing, then the memory gate, then the repo's shared cap with no lock.
 // Any other hold, or full slots, counts it under none. A line not written is said, and the pass goes on.
 let collisionRec = {};
+const AUDIT_TIMEOUT_MS = 60_000;
 if (!DRY) {
   const prevPass = (() => { try { return readQueue(QUEUE_FILE).pass ?? {}; } catch { return {}; } })();
   // The local workers, beside the batch's number: a cloud session holds no slot.
   const runningEnd = Object.values(qEnd.tickets).filter(runningHere);
-  const unspawned = eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged').length;
+  const unspawnedKeys = eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged').map((r) => r.key);
+  const unspawned = unspawnedKeys.length;
   // usageStop and USAGE_HOLD also cover a limit met mid-pass, after `held` was fixed.
   // A harm signal holds through `held` and is a memory hold all the same.
   const holdWhy = !MAINT.hold && (held === PACE_HELD || USAGE_HOLD || usageStop) ? 'usage' : held && held !== harmWhy ? null : lowMemory ? 'memory' : repoUnlocked ? 'lock' : null;
@@ -7906,6 +7909,9 @@ if (!DRY) {
     at: PASS_AT, repo: SLUG, batch, by: PASS_BY,
     running: runningEnd.length, concurrency, eligible: eligible.length,
     held: heldCounts({ collision: heldBack.length, unspawned, why: holdWhy }),
+    // Per ticket, and the cap the pass ran under, which desk-q audit checks the screens against.
+    held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held }),
+    cap: effectiveCap({ config: E.concurrencyLimits().cap, machineCap: MACHINE_CAP, memRoom: memBudget(MEM_POOL).room, running: running.length }),
     spawned: report.spawned.length, duration_ms: Date.now() - Date.parse(PASS_AT),
     queue_write_failures: report.failed.filter((x) => x.includes('queue write refused')).length,
     collisions,
@@ -7938,6 +7944,22 @@ if (!DRY) {
     ...stuckWaits,
     ...externalWaits.filter((w) => down.has(w.login)).map((w) => ({ key: w.key, cause: 'gate reviewer down' })),
   ];
+  // desk-q audit (#1748): what desk-q shows for this batch, held against the queue, this line and the
+  // registry. Each invariant it finds broken is a desk-bug ask in needs-you, once a day; an audit that
+  // cannot run is said and the pass goes on.
+  {
+    const id = batch ? `${SLUG}:${batch}` : SLUG;
+    const a = spawnSync('node', [join(BIN, 'desk-q.mjs'), 'audit', id], { encoding: 'utf8', timeout: AUDIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
+    if (a.error || a.signal || (a.status !== 0 && a.status !== 1)) {
+      lines.push(`desk-q audit: did not run for ${id} (${a.error?.message ?? (a.signal ? `no answer within ${AUDIT_TIMEOUT_MS / 1000}s` : `exited ${a.status}: ${String(a.stderr ?? '').trim().split('\n').pop()}`)})`);
+    } else if (a.status === 1) {
+      const breaks = parseBreaks(a.stdout);
+      try {
+        const fresh = logBreaks(E.repoStateOf(STATE), breaks, { repo: id, day: localDay() });
+        lines.push(`desk-q audit: ${breaks.length} break${breaks.length === 1 ? '' : 's'} in ${id}${fresh.length ? `, ${fresh.join(', ')} logged to needs-you as a desk bug` : ', each logged to needs-you already today'}`);
+      } catch (e) { lines.push(`desk-q audit: ${breaks.length} break(s) in ${id} not logged to needs-you (${String(e?.message ?? e).split('\n')[0]})`); }
+    }
+  }
   const parkedEnd = Object.values(qEnd.tickets).filter((t) => t.state === 'parked').map((t) => ({ key: t.key, kind: parkKind(t), class: t.park?.class ?? null, since: t.park?.since ?? null }));
   lines.push(...ST.stuckStep(E.repoStateOf(STATE), {
     batch, batchState: STATE, parked: parkedEnd, waits, now: PASS_AT,
