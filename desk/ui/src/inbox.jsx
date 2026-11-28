@@ -62,7 +62,7 @@ const recordsHere = (action) => !['override', 'move', 'drop'].includes(action.sp
 const ANSWER_MJS = ['node', '~/.claude/desk/bin/answer.mjs'];
 const APPROVED = 'Approved. Post it exactly as shown.';
 const writeWords = (approve) => WRITE_WORDS[approve.kind] ?? approve.kind.replace(/-/g, ' ');
-const approveCommand = (item) => [...ANSWER_MJS, item.key, '--approve', APPROVED].map(shellArg).join(' ');
+const approveCommand = (item) => [...ANSWER_MJS, ...[item.key, '--approve', APPROVED].map(shellArg)].join(' ');
 // A batch grant's command, run on the item's batch queue.
 const grantCommand = (grant) => `node ~/.claude/desk/bin/queue.mjs set-batch approved.${grant}=true`;
 // A green PR desk may not merge, in a batch whose merge a grant would allow (the list's grants).
@@ -397,7 +397,7 @@ function Recorded({ item, result, next, nextPass }) {
 }
 
 // What the detail shows once an approval went through (exit 0): the question and the text approved stay,
-// read only, with what happens next.
+// read only, with what happens next and the command's own lines, which say the ticket stays parked.
 function Approved({ item, result, next }) {
   const lines = recordLines(result.out);
   return (
@@ -407,7 +407,7 @@ function Approved({ item, result, next }) {
         <span><span className="font-semibold">Approved at {clock(result.at)}.</span>
           {item.approve ? ' The worker posts exactly this text at its next pass.' : ''}</span>
       </div>
-      {!item.approve && lines && <pre data-record-line="" className="m-0 rounded-md border border-border bg-subtle px-3 py-2 font-mono text-[12.5px] break-words whitespace-pre-wrap">{lines}</pre>}
+      {lines && <pre data-record-line="" className="m-0 rounded-md border border-border bg-subtle px-3 py-2 font-mono text-[12.5px] break-words whitespace-pre-wrap">{lines}</pre>}
       <NextCard next={next} />
     </div>
   );
@@ -874,8 +874,9 @@ export function Inbox({ get, snapshot, go }) {
         return res;
       });
   };
-  // A park's write, approved as written: answer.mjs --approve through the answer route.
-  const approve = (item) => post(item, ticketRoute(item, 'answer'), { text: APPROVED, approve: true },
+  // A park's write, approved as written: answer.mjs --approve through the answer route, with the text
+  // shown, which the server refuses once the park holds another.
+  const approve = (item) => post(item, ticketRoute(item, 'answer'), { text: APPROVED, approve: true, shown: item.approve.body },
     { action: 'approve', approving: true, posts: true }, 'approved');
   // A grant for the item's whole batch, once its repo's name was typed. The item stays listed: its PR
   // leaves once desk has merged it.

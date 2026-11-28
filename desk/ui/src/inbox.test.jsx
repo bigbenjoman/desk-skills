@@ -705,9 +705,15 @@ const dialog = () => screen.queryByRole('dialog');
 describe('approving a parked write', () => {
   beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(at(10, 14)); });
   afterEach(() => { vi.useRealTimers(); });
+  // The lone item opens in the detail once the list has read; wait for its gate before pressing it.
+  const openGate = async () => {
+    const s = await open({ list: listOf([SV3844_GATE]) });
+    await waitFor(() => expect(detail().querySelector('[data-gate]')).toBeTruthy());
+    return s;
+  };
 
   it('AC1 the block shows verbatim in mono with Copy, the caption, Approve this Jira comment ⏎ and Answer instead…', async () => {
-    await open({ list: listOf([SV3844_GATE]) });
+    await openGate();
     const gate = detail().querySelector('[data-gate]');
     expect([gate.querySelector('pre').textContent, gate.querySelector('pre').className.includes('font-mono')]).toEqual([GATE_TEXT, true]);
     expect(within(gate).getByRole('button', { name: 'Copy the exact text' })).toBeTruthy();
@@ -721,11 +727,11 @@ describe('approving a parked write', () => {
   });
 
   it('AC2 Approve runs answer.mjs --approve for SV-3844, reads "Approving…", and locks the block and buttons until it exits', async () => {
-    const s = await open({ list: listOf([SV3844_GATE]) });
+    const s = await openGate();
     let exit;
     s.write = new Promise((r) => { exit = r; });
     fireEvent.click(button(/^Approve this Jira comment/));
-    expect(s.posts).toEqual([{ url: '/api/repos/acme__studia-web/tickets/SV-3844/answer', body: { text: 'Approved. Post it exactly as shown.', approve: true } }]);
+    expect(s.posts).toEqual([{ url: '/api/repos/acme__studia-web/tickets/SV-3844/answer', body: { text: 'Approved. Post it exactly as shown.', approve: true, shown: GATE_TEXT } }]);
     expect(detail().querySelector('[data-runs]').textContent).toBe("Runs: node ~/.claude/desk/bin/answer.mjs SV-3844 --approve 'Approved. Post it exactly as shown.'");
     expect(button(/Approving…/).disabled).toBe(true);
     expect([button('Copy the exact text').disabled, button('Answer instead…').disabled]).toEqual([true, true]);
@@ -734,17 +740,20 @@ describe('approving a parked write', () => {
 
   it('AC3 exit 0 reads "✓ Approved at 10:14. The worker posts exactly this text at its next pass." and the block stays, read only', async () => {
     const s = await open({ list: listOf([SV3844_GATE, ...ITEMS.slice(1, 2)]) });
-    s.answer = { exit: 0, stdout: 'SV-3844: answer recorded\n', stderr: '' };
+    const stillParked = 'SV-3844: answer recorded in its briefing. It is STILL PARKED — the orchestrator decides whether it resumes.';
+    s.answer = { exit: 0, stdout: `${stillParked}\n`, stderr: '' };
     fireEvent.click(row('SV-3844'));
     fireEvent.click(button(/^Approve this Jira comment/));
     const done = await waitFor(() => { const n = detail().querySelector('[data-approved] [role="status"]'); expect(n).toBeTruthy(); return n; });
     expect(done.textContent).toBe('✓Approved at 10:14. The worker posts exactly this text at its next pass.');
+    // answer.mjs's own line says the ticket stays parked: it shows as written, under the status.
+    expect(detail().querySelector('[data-approved] [data-record-line]').textContent).toBe(stillParked);
     expect(detail().querySelector('[data-gate] pre').textContent).toBe(GATE_TEXT);
     expect([within(detail()).queryByRole('button', { name: /^Approve this/ }), within(detail()).queryByRole('button', { name: 'Answer instead…' })]).toEqual([null, null]);
   });
 
   it('AC4 exit 11 shows the stdout as written in an alert, the block stays, and Choose another answer focuses the options', async () => {
-    const s = await open({ list: listOf([SV3844_GATE]) });
+    const s = await openGate();
     const refusal = "SV-3844's park changed at 10:13: its worker rewrote the comment. Read the new text, then approve it.";
     s.answer = { exit: 11, stdout: `${refusal}\n`, stderr: '' };
     s.status = 409;

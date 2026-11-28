@@ -185,7 +185,7 @@ for (const [name, p, body] of [
   ['a ticket in another repo', '/api/repos/acme__desk-skills/tickets/SV-3844/record', { action: 'answer', text: 'a' }],
   ['a ticket that needs nothing', '/api/repos/acme__studia-web/tickets/SV-9999/record', { action: 'answer', text: 'a' }],
   ['an answer for a ticket in no batch', '/api/repos/acme__studia-web/tickets/SV-9999/answer', { text: 'a' }],
-  ['an approval on a ticket with nothing awaiting one', '/api/repos/acme__studia-web/tickets/SV-3844/answer', { text: 'yes', approve: true }],
+  ['an approval on a ticket with nothing awaiting one', '/api/repos/acme__studia-web/tickets/SV-3844/answer', { text: 'yes', approve: true, shown: 'yes' }],
   ['answer text that reads as a flag', '/api/repos/acme__studia-web/tickets/SV-3845/answer', { text: '--approve' }],
   ['text that is not a string', '/api/repos/acme__studia-web/tickets/SV-3844/record', { action: 'answer', text: ['a', 'b'] }],
 ]) {
@@ -226,15 +226,24 @@ t('AC9 desk-skills\'s write finished while studia-web\'s was still running', [or
 ctl({});
 
 // ---- AC11: approving a parked gate block runs answer.mjs with --approve, in the repo's checkout
-const r11 = await answer('studia-web', 'SV-3845', { text: 'approved as written', approve: true });
+const SHOWN = 'The fix is in PR #12.';
+const r11 = await answer('studia-web', 'SV-3845', { text: 'approved as written', approve: true, shown: SHOWN });
 t('AC11 the approval answers 200', r11.status, 200);
 t('AC11 it runs answer.mjs SV-3845 --approve with the text', [last()?.file, last()?.argv], ['answer.mjs', ['SV-3845', '--approve', 'approved as written']]);
 t('AC11 it runs in studia-web\'s checkout', realpathSync(last()?.cwd ?? T), realpathSync(SW_ROOT));
 ctl({ 'SV-3845': { exit: 11, stdout: 'SV-3845: refused\n' } });
-const r11b = await answer('studia-web', 'SV-3845', { text: 'approved', approve: true });
+const r11b = await answer('studia-web', 'SV-3845', { text: 'approved', approve: true, shown: SHOWN });
 t('AC11 its result follows the same rules', [r11b.status, r11b.json?.stdout], [409, 'SV-3845: refused\n']);
 ctl({});
-const r11c = await answer('desk-skills', 'DS-7', { text: 'approved', approve: true });
+const n11 = calls().length;
+const staleText = await answer('studia-web', 'SV-3845', { text: 'approved', approve: true, shown: 'The fix is in PR #11.' });
+const unshown = await answer('studia-web', 'SV-3845', { text: 'approved', approve: true });
+const shownAlone = await answer('studia-web', 'SV-3845', { text: 'go on', shown: SHOWN });
+t('an approval of text the park no longer holds is refused with 409 and runs nothing',
+  [staleText.status, /changed since it was shown/.test(staleText.json?.error?.message ?? ''), calls().length - n11], [409, true, 0]);
+t('an approval that sends no text shown, or shown on an answer that approves nothing, is refused with 400',
+  [unshown.status, shownAlone.status, calls().length - n11], [400, 400, 0]);
+const r11c = await answer('desk-skills', 'DS-7', { text: 'approved', approve: true, shown: 'Done.' });
 t('AC11 a ticket live in a named batch is approved there, not as its archived copy in the standing batch',
   [r11c.status, last()?.argv, realpathSync(last()?.queue ?? T)], [200, ['DS-7', '--approve', 'approved'], realpathSync(E1_QUEUE)]);
 const r11d = await record('desk-skills', 'DS-7', { action: 'resume', text: 'go on' });
