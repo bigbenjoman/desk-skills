@@ -33,7 +33,10 @@ writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'repos', SLUG, 'config.md'),
 const SPAWNED = new Date(Date.now() - 40 * 60e3).toISOString();
 const QUEUE_FILE = join(process.env.DESK_HOME, 'repos', SLUG, 'queue.json');
 mkdirSync(join(process.env.DESK_HOME, 'repos', SLUG), { recursive: true });
-writeFileSync(QUEUE_FILE, JSON.stringify({ version: 1, batch: 'w', concurrency: 2, tickets: {
+const FIX_AT = new Date(Date.now() - 60e3).toISOString();
+writeFileSync(QUEUE_FILE, JSON.stringify({ version: 1, batch: 'w', concurrency: 2, base: 'main',
+  base_fix: { running: 's-9', tries: [{ try: 1, at: FIX_AT, session: 's-9' }] }, tickets: {
+  'DS-679': { key: 'DS-679', state: 'running', location: 'cloud', spawned_at: SPAWNED },
   'DS-676': { key: 'DS-676', state: 'running', spawned_at: SPAWNED, model: 'claude-opus-5-5', effort: 'high', idle_passes: 0, port: 4831, login: { email: 'ben@studia.example' } },
   'DS-677': { key: 'DS-677', state: 'running', spawned_at: new Date(Date.now() - 5 * 60e3).toISOString(), idle_passes: 2, fix: { pr: 9, try: 1, of: 2 } },
   'DS-678': { key: 'DS-678', state: 'running', spawned_at: SPAWNED },
@@ -118,6 +121,15 @@ t('a worker\'s log time is its log\'s mtime, and one with no log has none', [typ
 t('a worker on a fix try says which, and its idle passes', [list.workers.find((w) => w.key === 'DS-677').fix_try, list.workers.find((w) => w.key === 'DS-677').idle_passes], [1, 2]);
 t('AC10 each repo\'s ready tickets and the next pass are counted', [list.ready, list.next_pass_at], [[{ slug: SLUG, repo: 'desk-skills', count: 2 }], NEXT]);
 t('the workers read needs the window signed in', (await call('GET', '/api/workers')).status, 401);
+t('a ticket running in a cloud session is not a worker here', list.workers.some((w) => w.key === 'DS-679'), false);
+const fixW = list.workers.find((w) => w.key === 'base-main');
+t('a batch\'s running base conflict fix is a worker, on its try, with its log', [fixW?.spawned_at, fixW?.fix_try, fixW?.log?.endsWith('/logs/base-main.log')], [FIX_AT, 1, true]);
+writeFileSync(join(LOGS, 'base-main.log'), line(L.spawn()));
+const fx = stream([`${SLUG}/base-main`]);
+await until(() => fx.events.length);
+t('a base conflict fix\'s log is streamed by its id', [fx.status, fx.events[0]?.data.events.map((e) => e.kind)], [200, ['spawn']]);
+fx.close();
+await until(() => server.workers.open === 0);
 
 // ---- the stream's own refusals
 const refused = async (ids, headers = app) => { const s = stream(ids, headers); await until(() => s.status); await sleep(30); s.close(); return s.status; };
@@ -182,7 +194,19 @@ t('AC9 a log renamed to a new round is a rotated event, round 2', [rot?.data.kin
 appendFileSync(LOG, line(L.result('r2', 'two')));
 const o2 = await until(() => a.of('output').find((e) => e.data.id === 'r2'));
 t('AC9 the new round\'s output names round 2', o2?.data.round, 2);
-t('a round the log has moved on from is a 410', (await get(api('DS-676', `?at=${before}&round=1`))).status, 410);
+const old = await get(api('DS-676', `?at=${before}&round=1`));
+t('AC9 a round the log has moved on from is read from the file it was kept in', [old.status, old.body?.results?.[0]?.id, old.body?.results?.[0]?.text.split('\n')[0]], [200, 't1', BODY]);
+const rounds = (n) => get(`/api/repos/${SLUG}/tickets/DS-676/rounds/${n}`);
+const r1 = await rounds(1);
+t('AC9 an earlier round is read as its events, its output naming that round', [r1.status, r1.body?.round, r1.body?.events.find((e) => e.kind === 'output' && e.id === 't1')?.round], [200, 1, 1]);
+t('AC9 an earlier round\'s events carry no result body', JSON.stringify(r1.body).includes('0xC0FFEE'), false);
+t('the round the log is on is not read as an earlier one', (await rounds(2)).status, 404);
+t('a round the log never had is a 404', (await rounds(7)).status, 404);
+const join2 = stream([ID]);
+await until(() => join2.events.length);
+const j2 = join2.events[0].data;
+t('AC9 a window joining a shared log on round 2 is sent round 1, the divider, then round 2', [j2.round, j2.events.filter((e) => e.kind === 'rotated').map((e) => e.round), j2.events.at(-1)?.id], [2, [2], 'r2']);
+join2.close();
 
 // ---- AC7: no window watching, no read
 a.close();
@@ -192,6 +216,12 @@ const reads = server.workers.reads;
 appendFileSync(LOG, line(L.tool('z', 'Bash', { command: 'true' })));
 await sleep(300);
 t('AC7 a log nobody watches is not read as it grows', server.workers.reads - reads, 0);
+const fresh = stream([ID]);
+await until(() => fresh.events.length);
+const fr = fresh.events[0].data;
+t('AC9 a window opening a log already on round 2 starts at that round\'s divider', [fr.round, fr.events[0]?.kind, fr.events[0]?.round, typeof fr.events[0]?.at], [2, 'rotated', 2, 'string']);
+fresh.close();
+await until(() => server.workers.open === 0);
 
 // ---- a worker with no log yet
 const c = stream([`${SLUG}/DS-678`]);

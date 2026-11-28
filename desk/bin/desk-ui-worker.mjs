@@ -11,7 +11,8 @@
 // A window is sent at most PER_SECOND events a second. Past that, events wait in order, and
 // consecutive tool calls of one worker that wait are merged into one `tools` event (+N tool calls).
 // A tool result's body is never sent: only its `output` event, naming the line's byte offset, which
-// GET /api/repos/<slug>/tickets/<KEY>/log?at=<offset>&round=<n> reads on demand (resultBody).
+// GET /api/repos/<slug>/tickets/<KEY>/log?at=<offset>&round=<n> reads on demand (resultBody), from the
+// round's kept file once the log has moved on. GET …/<KEY>/rounds/<n> is an earlier round's events (roundEvents).
 //
 // SSE frames, each with `key` "<slug>/<KEY>":
 //   backfill  { key, round, log_at, events: [WorkerEvent] }   first, for each log the window watches
@@ -246,14 +247,15 @@ function enqueue(queue, e) {
 
 const frame = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 
-// The server's worker streams. `perSecond`, `pollMs`, `backfillBytes` and `now` are the tests' stand-ins.
-export function makeWorkerStreams({ perSecond = PER_SECOND, pollMs = POLL_MS, backfillBytes = BACKFILL_BYTES, ring = RING, now = Date.now, tilde = (p) => p } = {}) {
+// The server's worker streams. `pollMs` is the tests' stand-in.
+export function makeWorkerStreams({ pollMs = POLL_MS, tilde = (p) => p } = {}) {
+  const now = Date.now;
   const tailers = new Map(); // file -> { tailer, keys: Map<client, key> }
   const clients = new Set();
   const counter = { reads: 0 };
 
   function write(c, text) { if (!c.res.writableEnded) c.res.write(text); }
-  const canSend = (c) => { const t = now(); while (c.sent.length && c.sent[0] <= t - 1000) c.sent.shift(); return c.sent.length < perSecond; };
+  const canSend = (c) => { const t = now(); while (c.sent.length && c.sent[0] <= t - 1000) c.sent.shift(); return c.sent.length < PER_SECOND; };
   function drain(c) {
     c.timer = null;
     while (c.queue.length && canSend(c)) { c.sent.push(now()); write(c, frame('worker', c.queue.shift())); }
@@ -271,7 +273,7 @@ export function makeWorkerStreams({ perSecond = PER_SECOND, pollMs = POLL_MS, ba
       const keys = new Map();
       t = { keys, tailer: null };
       tailers.set(file, t);
-      t.tailer = makeTailer(file, { emit: (e) => { for (const [cl, k] of keys) deliver(cl, { key: k, ...e }); }, now, pollMs, backfillBytes, ring, tilde, counter });
+      t.tailer = makeTailer(file, { emit: (e) => { for (const [cl, k] of keys) deliver(cl, { key: k, ...e }); }, pollMs, tilde, counter });
     }
     t.keys.set(c, key);
     return t.tailer;
@@ -298,18 +300,19 @@ export function makeWorkerStreams({ perSecond = PER_SECOND, pollMs = POLL_MS, ba
     return true;
   }
   function stop() { for (const c of [...clients]) { c.res.end(); } for (const t of tailers.values()) t.tailer.close(); tailers.clear(); clients.clear(); }
-  return { subscribe, stop, get open() { return tailers.size; }, get reads() { return counter.reads; }, roundOf };
+  return { subscribe, stop, get open() { return tailers.size; }, get reads() { return counter.reads; } };
 }
 
-// One tool result's body, from the log line at byte `offset`: { id, text, lines, truncated, error }
-// for each tool_result the line holds, or { status, message } when there is none there.
-export function resultBody(file, offset) {
+const NO_LINE = { status: 404, message: 'No line starts there.' };
+
+// The current round's line at byte `offset`, read from the log: its text, or { status, message }.
+function lineInLog(file, offset) {
   let fd;
   try { fd = openSync(file, 'r'); } catch (e) { return { status: e.code === 'ENOENT' ? 404 : 500, message: `Can't read ${basename(file)} (${reasonOf(e)}).` }; }
   try {
     const size = statSync(file).size;
-    if (!Number.isSafeInteger(offset) || offset < 0 || offset >= size) return { status: 404, message: 'No line starts there.' };
-    if (offset > 0) { const b = Buffer.alloc(1); readSync(fd, b, 0, 1, offset - 1); if (b[0] !== 10) return { status: 404, message: 'No line starts there.' }; }
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset >= size) return NO_LINE;
+    if (offset > 0) { const b = Buffer.alloc(1); readSync(fd, b, 0, 1, offset - 1); if (b[0] !== 10) return NO_LINE; }
     const parts = [];
     let at = offset, got = 0;
     for (;;) {
@@ -322,13 +325,55 @@ export function resultBody(file, offset) {
       at += n;
       if (nl >= 0 || got > LINE_MAX || n === 0) break;
     }
-    let d;
-    try { d = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { return { status: 404, message: 'That line is not a tool result.' }; }
-    const results = d?.type === 'user' && Array.isArray(d.message?.content) ? d.message.content.filter((c) => c?.type === 'tool_result') : [];
-    if (!results.length) return { status: 404, message: 'That line is not a tool result.' };
-    return { status: 200, body: { results: results.map((c) => {
-      const text = resultText(c.content);
-      return { id: c.tool_use_id ?? null, text: text.slice(0, BODY_MAX), lines: lineCount(text), truncated: text.length > BODY_MAX, error: c.is_error === true };
-    }) } };
+    return Buffer.concat(parts).toString('utf8');
   } catch (e) { return { status: 500, message: `Can't read ${basename(file)} (${reasonOf(e)}).` }; } finally { closeSync(fd); }
+}
+
+// Round `n` of a log that has moved on from it, read whole (decompressed) from the file rotateRound
+// kept: a Buffer, or { status, message }.
+function archived(file, n) {
+  const path = earlierRounds(file)[n];
+  if (!path) return { status: 404, message: `${basename(file)} has no earlier round ${n}.` };
+  try {
+    if (statSync(path).size > ROUND_MAX) return { status: 413, message: `Round ${n} of ${basename(file)} is too big to show here.` };
+    const buf = Buffer.from(readLogFile(path), 'utf8');
+    return buf.length > ROUND_MAX ? { status: 413, message: `Round ${n} of ${basename(file)} is too big to show here.` } : buf;
+  } catch (e) { return { status: e.code === 'ENOENT' ? 404 : 500, message: `Can't read ${basename(path)} (${reasonOf(e)}).` }; }
+}
+function lineInBuffer(buf, offset) {
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset >= buf.length || (offset > 0 && buf[offset - 1] !== 10)) return NO_LINE;
+  const nl = buf.indexOf(10, offset);
+  return buf.subarray(offset, nl < 0 ? buf.length : nl).toString('utf8');
+}
+
+// One tool result's body, from the log line at byte `offset` of round `round` (the current one when
+// null): { results: [{ id, text, lines, truncated, error }] } for each tool_result the line holds, as
+// log-tool-calls.mjs resultsIn reads it, or { status, message } when there is none there.
+export function resultBody(file, offset, round = null) {
+  let line;
+  if (round == null || round === roundOf(file)) line = lineInLog(file, offset);
+  else { const buf = archived(file, round); line = Buffer.isBuffer(buf) ? lineInBuffer(buf, offset) : buf; }
+  if (typeof line !== 'string') return line;
+  let d;
+  try { d = JSON.parse(line); } catch { d = null; }
+  const results = resultsIn(d);
+  if (!results.length) return { status: 404, message: 'That line is not a tool result.' };
+  return { status: 200, body: { results: results.map(({ id, failed, text }) => ({ id, text: text.slice(0, BODY_MAX), lines: lineCount(text), truncated: text.length > BODY_MAX, error: failed })) } };
+}
+
+// Round `n` of a log that has moved on from it, as the window shows it: the events of its last
+// BACKFILL_BYTES, from a line's start, each output naming round n. -> { status, body: { round, events } }.
+export function roundEvents(file, n) {
+  if (n === roundOf(file)) return { status: 404, message: `Round ${n} is the round ${basename(file)} is on: the stream sends it.` };
+  const buf = archived(file, n);
+  if (!Buffer.isBuffer(buf)) return buf;
+  let from = Math.max(0, buf.length - BACKFILL_BYTES);
+  if (from > 0) { const nl = buf.indexOf(10, from - 1); from = nl < 0 ? buf.length : nl + 1; }
+  const events = [];
+  for (let nl = buf.indexOf(10, from); from < buf.length; nl = buf.indexOf(10, from)) {
+    const end = nl < 0 ? buf.length : nl;
+    if (end > from) for (const e of parseLine(buf.subarray(from, end).toString('utf8'), from, end - from)) events.push(e.kind === 'output' ? { ...e, round: n } : e);
+    from = end + 1;
+  }
+  return { status: 200, body: { round: n, events: events.slice(-RING) } };
 }

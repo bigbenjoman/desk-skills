@@ -71,7 +71,8 @@
 //   DELETE /api/sessions/<id>               ends it; its transcript is kept
 //
 // Workers (screen-spec §7, desk-ui-worker.mjs): the running workers and their logs, read only.
-//   GET /api/workers   { workers, ready, next_pass_at }: each running worker as the queue holds it
+//   GET /api/workers   { workers, ready, next_pass_at }: each worker running here as the queue holds it
+//        (a ticket in a cloud session is not one), and each batch's running base conflict fix
 //        ({ slug, repo, key, title, stage, spawned_at, model, effort, subscription, idle_passes, fix_try,
 //        log_at, log, port }), longest running first; `log_at` is its log's mtime, from a stat that never
 //        reads the log. `ready` is each repo's ready tickets ({ slug, repo, count }).
@@ -79,7 +80,10 @@
 //        the change stream's Origin rule: at most MAX_WATCH logs, each a ticket a batch of <slug> holds.
 //   GET /api/repos/<slug>/tickets/<KEY>/log?at=<offset>&round=<n>   one tool result's body (capped at
 //        BODY_MAX), from the log line at that byte offset, which the stream's `output` event names; a
-//        round the log has moved on from is 410.
+//        round the log has moved on from is read from the file rotateRound kept it in.
+//   GET /api/repos/<slug>/tickets/<KEY>/rounds/<n>   { round, events }: an earlier round's events (its
+//        last part), for the stream's Show round <n>. A running base conflict fix's log is read by its
+//        id (desk-env baseFixKey) on these routes and the stream, as GET /api/workers lists it.
 import { createServer } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -93,7 +97,7 @@ import { makeFeed } from './desk-ui-events.mjs';
 import { ID as SESSION_ID, makeBroker, seedPrompt, shownArgs } from './desk-ui-sessions.mjs';
 import { makePrReader } from './desk-ui-ticket.mjs';
 import * as S from './desk-ui-settings.mjs';
-import { makeWorkerStreams, resultBody, roundOf } from './desk-ui-worker.mjs';
+import { makeWorkerStreams, resultBody, roundEvents } from './desk-ui-worker.mjs';
 import { AGENTS, forwardOnMain, gitIn, oldCode, readInstalled, runningVersion } from './installed.mjs';
 import { loginEnv, readSubscriptions, repoSubscription, tilde } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
@@ -524,14 +528,11 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     let t, recorded, verdict;
     try {
       const { Q, all } = await loadAll();
-      const batches = all.filter((r) => r.slug === slug);
-      if (!batches.length) return refuse(res, 404, 'repo', 'That is not a configured repo.');
-      const { holdersOf } = await import('./batches.mjs');
-      const held = holdersOf(batches.map((b) => ({ b, q: b.q ?? {} })), key);
-      if (held.length > 1) return refuse(res, 409, 'ticket', `${key} is in more than one batch of ${batches[0].repo}.`);
-      const r = held[0];
-      t = r ? Q.ticketPageJson(r, key, { now: Date.now() }) : null;
-      if (!t) return refuse(res, 404, 'ticket', `${key} is in no batch of ${batches[0].repo}.`);
+      const h = await holding(all, slug, key);
+      if (h.refuse) return refuse(res, ...h.refuse);
+      const r = h.r;
+      t = Q.ticketPageJson(r, key, { now: Date.now() });
+      if (!t) return refuse(res, 404, 'ticket', `${key} is in no batch of ${nameOf(all, slug)}.`);
       const { prStatusOf } = await import('./batch-state.mjs');
       const q = r.q.tickets[key];
       // A ticket on a fix try keeps the copy the pass recorded while it was done.
@@ -584,13 +585,12 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         : want && clock() - inboxState.lastSettle >= SETTLE_EVERY_MS ? await settleInbox() : await needsYouList(false);
       const { all } = await loadAll();
       const now = clock();
-      const passes = all.filter((r) => r.live && Number.isFinite(Number(r.next)) && Number(r.next) > now).map((r) => Number(r.next));
       const iso = (ms) => (ms == null ? null : new Date(ms).toISOString());
       const { readRecords } = await import('./needs-you.mjs');
       const recorded = readRecords({ since: now - RECORDED_MS }).slice(-MAX_RECORDED)
         .map(({ at, batch, key, action, line }) => ({ at, batch, key, action, line }));
       return send(res, 200, { ...list, settled_at: inboxState.settledAt, github: inboxState.github,
-        next_pass_at: iso(passes.length ? Math.min(...passes) : null), next_checkin_at: iso(await nextCheckinOf(all.map((r) => r.slug), now)), recorded });
+        next_pass_at: nextPassAt(all, now), next_checkin_at: iso(await nextCheckinOf(all.map((r) => r.slug), now)), recorded });
     } catch (e) { console.error(`desk-ui: inbox: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 
@@ -764,7 +764,6 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
 
   // ---- Workers ----
   const logOf = (r, key) => join(r.stateDir, 'logs', `${key}.log`);
-  const isoOf = (t) => { if (t == null) return null; const d = new Date(typeof t === 'number' ? t : String(t)); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };
   // The repo name the snapshot shows for `slug` (its standing batch's), which the window's routes use.
   const nameOf = (all, slug) => { const b = all.filter((r) => r.slug === slug); return (b.find((r) => r.batch == null) ?? b[0])?.name ?? slug; };
   // The batch of `slug` holding `key`: { r }, or { refuse }.
@@ -774,39 +773,61 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const { holdersOf } = await import('./batches.mjs');
     const held = holdersOf(batches.map((b) => ({ b, q: b.q ?? {} })), key);
     if (held.length > 1) return { refuse: [409, 'ticket', `${key} is in more than one batch of ${nameOf(all, slug)}.`] };
-    if (!held.length || !held[0].stateDir) return { refuse: [404, 'ticket', `${key} is in no batch of ${nameOf(all, slug)}.`] };
+    if (!held.length) return { refuse: [404, 'ticket', `${key} is in no batch of ${nameOf(all, slug)}.`] };
     return { r: held[0] };
   }
-  const subscriptionOf = (slug) => { try { return repoSubscription(readSubscriptions(E.subscriptionsPath()), { value: E.repoConfigValue(slug, 'subscription'), source: 'row' }).email ?? null; } catch { return null; } };
+  // The id a batch's running base conflict fix runs as, its log's name (desk-env baseFixKey), or null.
+  const baseFixOf = (r) => (r.q?.base_fix?.running ? E.baseFixKey(r.q.base ?? 'base') : null);
+  // The batch of `slug` whose worker log `key` is: the one holding the ticket, or the one whose running
+  // base fix it is. -> { r } with a state folder, or { refuse }.
+  async function logHolder(all, slug, key) {
+    const fix = all.find((r) => r.slug === slug && r.stateDir && baseFixOf(r) === key);
+    if (fix) return { r: fix };
+    const h = await holding(all, slug, key);
+    return h.r && !h.r.stateDir ? { refuse: [404, 'ticket', `${key} has no worker log in ${nameOf(all, slug)}.`] } : h;
+  }
+  // When the next pass of any live batch is due, or null.
+  const nextPassAt = (all, now) => {
+    const passes = all.filter((r) => r.live && Number.isFinite(Number(r.next)) && Number(r.next) > now).map((r) => Number(r.next));
+    return passes.length ? new Date(Math.min(...passes)).toISOString() : null;
+  };
 
   async function workersList(res) {
     try {
       const { Q, all } = await loadAll();
+      const { runsInCloud } = await import('./pass/shared.mjs');
       const now = clock();
       const list = [];
       const ready = new Map();
+      const logAtOf = (r, key) => { try { return statSync(logOf(r, key)).mtime.toISOString(); } catch { return null; } };
       for (const r of all) {
         if (!r.q || r.error) continue;
         for (const x of r.rows ?? []) {
           // The Queue's Ready group: an untriaged (queued) ticket is ready too (desk-q-model GROUP_OF).
           if (x.k === 'ready' || x.k === 'queued') ready.set(r.slug, (ready.get(r.slug) ?? 0) + 1);
-          if (x.k !== 'running') continue;
+          // A ticket in a cloud session holds no worker here and writes no log here (machineRunning).
+          if (x.k !== 'running' || runsInCloud(x.t)) continue;
           const t = x.t, key = t.key;
-          let logAt = null;
-          try { logAt = statSync(logOf(r, key)).mtime.toISOString(); } catch { logAt = null; }
           const fix = t.fix ?? null;
           list.push({ slug: r.slug, repo: nameOf(all, r.slug), key, title: Q.triageOf(r, key)?.summary ?? null,
-            stage: x.st?.label ? { label: x.st.label, at: isoOf(x.st.at) } : null, spawned_at: isoOf(t.spawned_at),
+            stage: x.st?.label ? { label: x.st.label, at: Q.isoOrNull(x.st.at) } : null, spawned_at: Q.isoOrNull(t.spawned_at),
             model: t.model && t.model !== 'default' ? t.model : null, effort: t.effort ?? null,
-            subscription: t.login?.email ?? subscriptionOf(r.slug), idle_passes: Number(t.idle_passes) || 0,
+            subscription: t.login?.email ?? Q.subscriptionEmail(r.slug), idle_passes: Number(t.idle_passes) || 0,
             fix_try: fix && Number.isInteger(Number(fix.try)) ? Number(fix.try) : null,
-            log_at: logAt, log: tilde(logOf(r, key)), port: t.port ?? null });
+            log_at: logAtOf(r, key), log: tilde(logOf(r, key)), port: t.port ?? null });
+        }
+        // A batch's base conflict fix holds a worker too, and the header counts it (machineRunning).
+        const fixKey = r.stateDir ? baseFixOf(r) : null;
+        if (fixKey) {
+          const bf = r.q.base_fix, last = bf.tries?.at(-1) ?? {};
+          list.push({ slug: r.slug, repo: nameOf(all, r.slug), key: fixKey, title: `Base conflict fix for ${r.q.base ?? 'the base'}`, stage: null,
+            spawned_at: Q.isoOrNull(last.at), model: null, effort: null, subscription: Q.subscriptionEmail(r.slug), idle_passes: 0,
+            fix_try: Number.isInteger(Number(last.try)) ? Number(last.try) : null, log_at: logAtOf(r, fixKey), log: tilde(logOf(r, fixKey)), port: bf.port ?? null });
         }
       }
       list.sort((a, b) => (Date.parse(a.spawned_at ?? '') || now) - (Date.parse(b.spawned_at ?? '') || now));
-      const passes = all.filter((r) => r.live && Number.isFinite(Number(r.next)) && Number(r.next) > now).map((r) => Number(r.next));
       return send(res, 200, { workers: list, ready: [...ready].map(([slug, count]) => ({ slug, repo: nameOf(all, slug), count })),
-        next_pass_at: passes.length ? new Date(Math.min(...passes)).toISOString() : null });
+        next_pass_at: nextPassAt(all, now) });
     } catch (e) { console.error(`desk-ui: workers: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 
@@ -820,7 +841,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       for (const id of new Set(ids)) {
         const m = /^([^/]+)\/([^/]+)$/.exec(id);
         if (!m || !SLUG.test(m[1]) || !E.SAFE_ID.test(m[2]) || m[2].includes('..')) return refuse(res, 400, 'watch', `${id.slice(0, 80)} is not <repo slug>/<KEY>.`);
-        const h = await holding(all, m[1], m[2]);
+        const h = await logHolder(all, m[1], m[2]);
         if (h.refuse) return refuse(res, ...h.refuse);
         watches.push({ key: id, file: logOf(h.r, m[2]) });
       }
@@ -828,23 +849,32 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return streams.subscribe(res, watches, { ...BASE_HEADERS, 'X-Desk-Boot': boot });
   }
 
-  // GET …/<KEY>/log?at=<offset>&round=<n>: one tool result's body.
-  async function logRead(res, slugPart, keyPart, query) {
+  // The worker log of <slug>/<KEY> from a route's parts: its path, or null once refused.
+  async function workerLogFile(res, slugPart, keyPart) {
     let slug, key;
-    try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); } catch { return refuse(res, 400, 'ticket', 'That is not a ticket key.'); }
-    if (!E.SAFE_ID.test(key) || key.includes('..')) return refuse(res, 400, 'ticket', 'That is not a ticket key.');
-    const at = query.get('at'), round = query.get('round');
-    if (!/^\d{1,15}$/.test(at ?? '') || (round != null && !/^\d{1,6}$/.test(round))) return refuse(res, 400, 'at', 'at is the byte offset a stream event named, and round its round.');
-    let file;
+    try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); } catch { refuse(res, 400, 'ticket', 'That is not a ticket key.'); return null; }
+    if (!E.SAFE_ID.test(key) || key.includes('..')) { refuse(res, 400, 'ticket', 'That is not a ticket key.'); return null; }
     try {
       const { all } = await loadAll();
-      const h = await holding(all, slug, key);
-      if (h.refuse) return refuse(res, ...h.refuse);
-      file = logOf(h.r, key);
-    } catch (e) { console.error(`desk-ui: log: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
-    if (round != null && Number(round) !== roundOf(file)) return refuse(res, 410, 'round', `${key}'s log has moved on to round ${roundOf(file)}, so round ${round}'s output is in its compressed log: open the log file to read it.`);
-    const out = resultBody(file, Number(at));
-    return out.status === 200 ? send(res, 200, out.body) : refuse(res, out.status, 'log', out.message);
+      const h = await logHolder(all, slug, key);
+      if (h.refuse) { refuse(res, ...h.refuse); return null; }
+      return logOf(h.r, key);
+    } catch (e) { console.error(`desk-ui: log: ${e.message}`); refuse(res, 500, 'read', "Could not read desk's state; see the server log."); return null; }
+  }
+  const sendOut = (res, out) => (out.status === 200 ? send(res, 200, out.body) : refuse(res, out.status, 'log', out.message));
+
+  // GET …/<KEY>/log?at=<offset>&round=<n>: one tool result's body, from an earlier round's kept log
+  // once the log has moved on.
+  async function logRead(res, slugPart, keyPart, query) {
+    const at = query.get('at'), round = query.get('round');
+    if (!/^\d{1,15}$/.test(at ?? '') || (round != null && !/^\d{1,6}$/.test(round))) return refuse(res, 400, 'at', 'at is the byte offset a stream event named, and round its round.');
+    const file = await workerLogFile(res, slugPart, keyPart);
+    return file && sendOut(res, resultBody(file, Number(at), round == null ? null : Number(round)));
+  }
+  // GET …/<KEY>/rounds/<n>: an earlier round's events, as the stream sent them.
+  async function roundRead(res, slugPart, keyPart, n) {
+    const file = await workerLogFile(res, slugPart, keyPart);
+    return file && sendOut(res, roundEvents(file, Number(n)));
   }
 
   async function handle(req, res) {
@@ -896,6 +926,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (!reading) return refuse(res, 405, 'method', 'Not allowed.');
       const lg = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/log$/);
       if (lg) return logRead(res, lg[1], lg[2], new URLSearchParams(query));
+      const rd = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/rounds\/(\d{1,6})$/);
+      if (rd) return roundRead(res, rd[1], rd[2], rd[3]);
       const tk = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)(?:\/(pr)(?:\/jobs\/(\d{1,20})\/log)?)?$/);
       if (tk) return ticketRead(res, tk[1], tk[2], tk[3], tk[4]);
       if (path === '/api/workers') return workersList(res);
