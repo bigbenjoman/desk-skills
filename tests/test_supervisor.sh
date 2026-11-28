@@ -883,7 +883,7 @@ pageview(){ grep -o 'id="levers-view">[^<]*' "$LV/index.html" | cksum; }
 page0=$(pageview); rm "$LV/view.json"; mkdir "$LV/view.json"; echo >> "$LS/levers.jsonl"
 out=$(tick); rc=$?
 check "DS-654 AC3: a build that throws leaves index.html on the last good build, build.json holds the error, and the tick succeeds" '[ $rc -eq 0 ] && [ "$(pageview)" = "$page0" ] && grep -q "\"failed\"" "$LV/build.json" && grep -q "view.json" "$LV/build.json" && grep -q "levers: couldn.t update the page" "$LOG"'
-check "DS-1067 AC4: and the page names the failure" 'grep -q "Levers couldn’t update at" "$LV/index.html" && grep -q "The build stopped with an error: " "$LV/index.html"'
+check "DS-1067 AC4: and the page names the failure" 'grep -q "Levers couldn.t update at" "$LV/index.html" && grep -q "The build stopped with an error: " "$LV/index.html"'
 rmdir "$LV/view.json"; echo >> "$LS/levers.jsonl"
 b0=$(built)
 for _ in 1 2 3 4; do tick > /dev/null & done; wait
@@ -904,7 +904,7 @@ view0=$(cksum < "$LV/view.json"); good=$(node -e 'console.log(JSON.parse(require
 out=$(DESK_LEVERS_TIMEOUT_MS=1500 tick); rc=$?
 field(){ node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(process.argv[2].split(".").reduce((o,k)=>o?.[k],r)??"")' "$LV/build.json" "$1"; }
 check "DS-1067 AC2: a build stopped at the time limit records failed_at, the reason and the last good build's time" '[ $rc -eq 0 ] && [ -n "$(field failed_at)" ] && [ "$(field failed.reason)" = timeout ] && [ "$(field last_good_at)" = "$good" ]'
-check "DS-1067 AC2: the last good build stays, its page marked with the failure" '[ "$(cksum < "$LV/view.json")" = "$view0" ] && grep -q "Levers couldn’t update at" "$LV/index.html" && grep -q "The build ran out of time after" "$LV/index.html" && ! grep -q "id=\"levers-build\">null<" "$LV/index.html"'
+check "DS-1067 AC2: the last good build stays, its page marked with the failure" '[ "$(cksum < "$LV/view.json")" = "$view0" ] && grep -q "Levers couldn.t update at" "$LV/index.html" && grep -q "The build ran out of time after" "$LV/index.html" && ! grep -q "id=\"levers-build\">null<" "$LV/index.html"'
 check "DS-1067 AC2: the log names the timeout" 'grep -q "levers: couldn.t update the page: the build ran out of time after" "$LOG"'
 check "DS-1067 AC3: the lock the stopped build left is cleared" '[ ! -e "$LV/build.lock" ]'
 # A lock whose holder has exited, left as a stopped build leaves it.
