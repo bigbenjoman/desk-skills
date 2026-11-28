@@ -389,6 +389,36 @@ node -e 'const s = Date.parse(JSON.parse(process.argv[1])); console.log(JSON.str
 printf '%s\n' '{"baseRefName":"main","headRefName":"pat/cw-11","author":{"login":"pat"},"body":"Done.\n\n🤖 Generated with [Claude Code](https://claude.ai/code)","commits":[],"comments":[]}' > "$T/cloud-view.json"
 out=$(DESK_CONFIG="$T/config-ai.md" node "$B/pass.mjs" 2>&1)
 check "issue-1569 a teammate's PR keeps the ticket on its own branch where config §3 grants neither row too" '[ "$(field CW-11 state)" = "\"parked\"" ] && [ "$(field CW-11 branch)" = "\"feat/CW-11\"" ] && field CW-11 park.question | grep -q "The pass will not rewrite or edit it: it is on pat/cw-11" && ! field CW-11 park.question | grep -q "may not remove it"'
+# issue-1621: once a cloud ticket's PR merges, the pass ends its session with the closing follow-up and
+# records it ended with its branch's head on origin; a push past that head is recorded, and a failed
+# end is recorded with why and not retried.
+# The sessions recorded archived above are set aside, as this session id is among them, and put back after.
+CW_ARCH=$(cat "$T/state-cl/cloud-archived.json" 2>/dev/null || echo '{}')
+rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/cloud-send-fail" "$T/state-cl/cloud-archived.json"
+git clone -q "$T/origin.git" "$T/cw30"; git -C "$T/cw30" checkout -q -b feat/CW-30
+git -C "$T/cw30" commit -q --allow-empty -m one; git -C "$T/cw30" push -q origin feat/CW-30; CW30_HEAD=$(git -C "$T/cw30" rev-parse HEAD)
+CW_MERGED=$(node -e 'console.log(new Date(Date.now() - 3600e3).toISOString())')
+q add CW-30; q set CW-30 state=done location=cloud branch=feat/CW-30 result.pr=70 "merged_at=$CW_MERGED" \
+  'cloud={"session":"session_01Vy49H7Z4T3CSgAhSxsuhqj","url":"https://claude.ai/code/session_cw30","name":"widgets-ticket-CW-30","started":"2026-11-20T09:00:00Z"}'
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1621 AC1 a done cloud ticket's session is sent the closing follow-up" '[ "$(cut -d"|" -f1 "$T/cloud-sent")" = "session_01Vy49H7Z4T3CSgAhSxsuhqj" ] && grep -qxF "The ticket is finished: stop, make no more commits or pushes" "$T/cloud-sent-msg" && echo "$out" | grep -qF "CW-30: cloud session https://claude.ai/code/session_cw30 ended, sent the closing follow-up; a push to feat/CW-30 after it goes on needs-you"'
+check "issue-1621 AC1 and recorded ended, with its branch's head on origin then" 'jq -e --arg h "$CW30_HEAD" ".ended | map(select(.key == \"CW-30\")) | length == 1 and .[0].head == \$h and .[0].via == \"follow-up\" and .[0].branch == \"feat/CW-30\" and (.[0] | has(\"error\") | not)" "$T/state-cl/cloud-archived.json" >/dev/null'
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1621 a later pass with nothing pushed sends nothing more and records no push" '[ "$(wc -l < "$T/cloud-sent")" -eq 1 ] && jq -e ".ended[0] | has(\"pushed_at\") | not" "$T/state-cl/cloud-archived.json" >/dev/null && ! echo "$out" | grep -q "CW-30: .*after desk ended it"'
+git -C "$T/cw30" commit -q --allow-empty -m two; git -C "$T/cw30" push -q origin feat/CW-30; CW30_NEW=$(git -C "$T/cw30" rev-parse HEAD)
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1621 AC4 a session that pushes after it is ended is recorded, and said" 'jq -e --arg h "$CW30_NEW" ".ended | map(select(.key == \"CW-30\")) | .[0].pushed_head == \$h and .[0].pushed_at != null" "$T/state-cl/cloud-archived.json" >/dev/null && echo "$out" | grep -qF "CW-30: cloud session https://claude.ai/code/session_cw30 pushed feat/CW-30 to ${CW30_NEW:0:7} after desk ended it" && [ "$(wc -l < "$T/cloud-sent")" -eq 1 ]'
+: > "$T/cloud-send-fail"
+q add CW-31; q set CW-31 state=done location=cloud branch=feat/CW-31 result.pr=71 "merged_at=$CW_MERGED" \
+  'cloud={"session":"session_cw31","url":"https://claude.ai/code/session_cw31","started":"2026-11-20T09:00:00Z"}'
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1621 AC2 a closing follow-up that fails is recorded with why, and said" 'jq -e ".ended | map(select(.key == \"CW-31\")) | .[0].error | test(\"does not support\")" "$T/state-cl/cloud-archived.json" >/dev/null && echo "$out" | grep -qF "CW-31: cloud session https://claude.ai/code/session_cw31 could not be ended (the closing follow-up: Error: --cloud <session_id> does not support"'
+rm -f "$T/cloud-send-fail"
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1621 a failed end is not tried again" '[ "$(grep -c "^session_cw31|" "$T/cloud-sent")" -eq 1 ]'
+# Both are taken off the finished list for what follows: recorded archived, as the person's done would.
+q set CW-30 merged_at=null; q set CW-31 merged_at=null; rm -f "$T/cloud-sent" "$T/cloud-sent-msg"; rm -rf "$T/cw30"
+echo "$CW_ARCH" | jq -c '.sessions = ((.sessions // []) + ["session_01Vy49H7Z4T3CSgAhSxsuhqj", "session_cw31"] | unique)' > "$T/state-cl/cloud-archived.json"
 git -C "$T/repo" remote remove origin; rm -rf "$T/cw8" "$T/origin.git"
 # AC5: whatever §5 says, a commit authored as anyone but the repo's author parks the ticket, naming it.
 rm -f "$T/cloud-prompt"; cloud_ticket CW-7
@@ -712,16 +742,23 @@ for k in LL-1 LL-2; do q set "$k" state=done session_id=null; done
 pu_prev=$DESK_QUEUE; export DESK_QUEUE="$T/queue-pu.json"
 q init pu; q set-batch concurrency=3
 for k in PU-1 PU-2 PU-3; do q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k"; done
-pu_machine(){ printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `person-baseline-gb` | `1` | test |\n| `person-use-gb` | `2` | test |\n| `person-baseline-cpu` | `1` | test |\n| `person-use-cpu` | `8` | test |\n| `person-use-floor` | `2` | test |\n| `person-use-calm-min` | `%s` | test |\n' "$1" > "$T/machine-pu.md"; }
+# pu_machine <calm-min> [<person-use row value>, default on; - for no row]
+pu_machine(){
+  local mode=${2:-on} row=''
+  [ "$mode" = - ] || row="| \`person-use\` | \`$mode\` | test |\n"
+  printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n%b| `person-baseline-gb` | `1` | test |\n| `person-use-gb` | `2` | test |\n| `person-baseline-cpu` | `1` | test |\n| `person-use-cpu` | `8` | test |\n| `person-use-floor` | `2` | test |\n| `person-use-calm-min` | `%s` | test |\n' "$row" "$1" > "$T/machine-pu.md"
+}
 pu_machine 10
 printf '  100     1 4194304 10.0 /Applications/IDE.app/ide\n  200     1 8388608 90.0 bash -c x desk-worker claude -p go\n' > "$T/ps-pu.out"
-pu_pass(){ out=$(AUTOPILOT_PERSON_USE=on AUTOPILOT_PERSON_USE_PS="$T/ps-pu.out" DESK_MACHINE="$T/machine-pu.md" node "$B/pass.mjs" 2>&1); }
+# No input idle time reads here, so memory and CPU decide (the fallback) until a check sets one.
+echo none > "$T/idle-pu.txt"
+pu_pass(){ out=$(AUTOPILOT_PERSON_USE=on AUTOPILOT_PERSON_USE_PS="$T/ps-pu.out" AUTOPILOT_PERSON_IDLE="$T/idle-pu.txt" DESK_MACHINE="$T/machine-pu.md" node "$B/pass.mjs" 2>&1); }
 pu_pass
 # The floor counts every batch's local workers: batch X-1 has one running, so a floor of 2 leaves one.
 check "issue-1587 AC3 with the person using the computer, one local worker starts of three ready: the floor of 2, less the sibling batch's running one" \
   '[ $(( $(spawns_of PU-1) + $(spawns_of PU-2) + $(spawns_of PU-3) )) = 1 ]'
 check "issue-1587 AC3 AC4 the pass says the mode and why (the IDE counts, the desk worker does not), and records it for desk-q" \
-  'echo "$out" | grep -qF "you'"'"'re using this computer: local cap 2, cloud first — other processes hold 4 GB, 3 over the 1 GB baseline" && [ "$(bfield person_use.on)" = true ]'
+  'echo "$out" | grep -qF "you'"'"'re using this computer: local cap 2, cloud first — no input idle time on this computer, so memory and CPU decide: other processes hold 4 GB, 3 over the 1 GB baseline" && [ "$(bfield person_use.on)" = true ]'
 check "issue-1587 AC4 the started ticket records its place at start, and why" \
   '[ "$(jq -r "[.tickets[] | select(.start_place.where == \"local\") | .start_place.why] | join(\",\")" "$DESK_QUEUE")" = "it must run on this computer" ]'
 printf '  100     1 102400 1.0 /Applications/IDE.app/ide\n' > "$T/ps-pu.out"
@@ -730,8 +767,37 @@ check "issue-1587 AC3 back under the threshold, the mode stays on until it has s
   '[ "$(bfield person_use.on)" = true ] && [ "$(bfield person_use.calm_since)" != null ] && [ $(( $(spawns_of PU-1) + $(spawns_of PU-2) + $(spawns_of PU-3) )) = 1 ]'
 pu_machine 0; pu_pass
 check "issue-1587 AC3 once it has, the mode switches off and the pass says the local cap is back" \
-  '[ "$(bfield person_use.on)" = false ] && echo "$out" | grep -qF "person in use: off, under the threshold for 0 min; the local cap is back"'
+  '[ "$(bfield person_use.on)" = false ] && echo "$out" | grep -qF "person in use: off, no input idle time on this computer, so memory and CPU decide: under the threshold for 0 min; the local cap is back"'
 for k in PU-1 PU-2 PU-3; do q set "$k" state=done session_id=null; done
+# The mode is opt-in per machine. With no person-use row, or `off`, the pass reads nothing,
+# keeps no person_use record (clearing one an earlier pass left) and says nothing of it.
+printf '  100     1 4194304 10.0 /Applications/IDE.app/ide\n' > "$T/ps-pu.out"
+pu_off(){ # pu_off <row value, or - for none> <ticket prefix>
+  pu_machine 10 "$1"
+  for k in "$2-1" "$2-2" "$2-3"; do q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k"; done
+  q set-batch 'person_use={"on":true,"since":"2026-11-28T00:00:00.000Z","calm_since":null,"gb":4,"cpu":0.1,"floor":2}'
+  pu_pass
+}
+pu_off - PN
+check "DS-1058 AC1 with no person-use row and the IDE over the threshold, the local cap is not lowered: more than the floor's one start" \
+  '[ $(( $(spawns_of PN-1) + $(spawns_of PN-2) + $(spawns_of PN-3) )) -gt 1 ]'
+check "DS-1058 AC1 AC2 and the pass says nothing of it and clears the record desk-q reads" \
+  '! echo "$out" | grep -qiE "using this computer|person in use" && [ "$(bfield person_use)" = null ]'
+for k in PN-1 PN-2 PN-3; do q set "$k" state=done session_id=null; done
+pu_off off PF
+check "DS-1058 AC4 with person-use=off, the mode is off and nothing about it is shown" \
+  '[ $(( $(spawns_of PF-1) + $(spawns_of PF-2) + $(spawns_of PF-3) )) -gt 1 ] && ! echo "$out" | grep -qiE "using this computer|person in use" && [ "$(bfield person_use)" = null ]'
+for k in PF-1 PF-2 PF-3; do q set "$k" state=done session_id=null; done
+# Where input idle time reads, it alone decides: the IDE over the memory threshold does not count.
+pu_machine 10; q set-batch person_use=null
+for k in PI-1 PI-2 PI-3; do q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k"; done
+echo 600 > "$T/idle-pu.txt"; pu_pass
+check "DS-1059 AC1 no input for 10 min, past person-idle-min 5, with the IDE over the memory threshold: the cap is not lowered and nothing is said" \
+  '[ $(( $(spawns_of PI-1) + $(spawns_of PI-2) + $(spawns_of PI-3) )) -gt 1 ] && ! echo "$out" | grep -qiE "using this computer" && [ "$(bfield person_use.on)" != true ]'
+echo 30 > "$T/idle-pu.txt"; pu_pass
+check "DS-1059 AC2 input 30 s ago: the mode is on and its line names input as the reason" \
+  'echo "$out" | grep -qF "you'"'"'re using this computer: local cap 2, cloud first — keyboard or mouse input 30 s ago, within person-idle-min 5" && [ "$(bfield person_use.on)" = true ]'
+for k in PI-1 PI-2 PI-3; do q set "$k" state=done session_id=null; done
 export DESK_QUEUE="$pu_prev"
 rm -f "$T/ps.out" "$T/lsof.out"
 rm "$T/desk/bin/queue.mjs"; ln -s "$B/queue.mjs" "$T/desk/bin/queue.mjs"
@@ -1549,7 +1615,7 @@ check "DS-758 AC1 a pass appends one metrics line with its time, repo, batch, co
 check "DS-758 AC2 a ticket held for memory counts under memory, not collision" \
   'echo "$ml" | jq -e ".held.memory == 1 and .held.collision == 1" >/dev/null'
 check "DS-758 the line names the held ticket, the running one holding it and the file" \
-  'echo "$ml" | jq -e ".collisions == [{\"key\":\"MX-2\",\"with\":[\"MX-1\"],\"files\":[\"src/a.ts\"]}]" >/dev/null'
+  'echo "$ml" | jq -e ".collisions == [{\"key\":\"MX-2\",\"with\":[\"MX-1\"],\"files\":[\"src/a.ts\"],\"holds\":[{\"file\":\"src/a.ts\",\"k\":1,\"with\":[\"MX-1\"]}]}]" >/dev/null'
 check "the pass opens a stuck interval for each ticket a hold kept waiting, with its cause, from the pass's time" \
   '[ "$(jq -sc "map(select(.end == null) | [.key, .cause, .start == .recorded]) | sort" "$T/state-mx/stuck-intervals.jsonl")" = "[[\"MX-2\",\"collision\",true],[\"MX-3\",\"memory: low available\",true]]" ]'
 check "DS-758 AC4 after nine such passes, this 10th one (1 of 5 running) carries the warning, stamped when written" \
@@ -1822,7 +1888,7 @@ check "DS-755 AC3 AC9 DS-1032 AC3 of three naming a 1,000-line file, the first t
 check "DS-755 AC5 a ticket naming two files, one at its budget, does not start" '! spawned FB-7 && [ "$(field FB-7 state)" = "\"triaged\"" ]'
 check "DS-755 AC7 an admission-time collides_with naming a running ticket that shares no file in the triage records holds nothing" 'spawned FB-8'
 check "DS-755 the metrics line names each held ticket's files at their budget and the running tickets filling them" \
-  'tail -n 1 "$T/state-fba/passes.jsonl" | jq -e ".held.collision == 3 and (.collisions | map(select(.key == \"FB-7\")) == [{\"key\":\"FB-7\",\"with\":[\"FB-1\",\"FB-2\",\"FB-3\"],\"files\":[\"src/big.ts\"]}])" >/dev/null'
+  'tail -n 1 "$T/state-fba/passes.jsonl" | jq -e ".held.collision == 3 and (.collisions | map(select(.key == \"FB-7\")) == [{\"key\":\"FB-7\",\"with\":[\"FB-1\",\"FB-2\",\"FB-3\"],\"files\":[\"src/big.ts\"],\"holds\":[{\"file\":\"src/big.ts\",\"k\":3,\"with\":[\"FB-1\",\"FB-2\",\"FB-3\"]}]}])" >/dev/null'
 
 fbq fbb ''
 fbt FB-11 running src/big.ts; fbt FB-12 running src/big.ts; fbt FB-13 running src/big.ts
@@ -1905,7 +1971,7 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "DS-664 AC1 a ticket naming a file at its budget once another batch's running ticket counts does not start, naming the batch, ticket and file" \
   '! spawned XA-1 && spawned XA-2 && [ "$(field XA-1 state)" = "\"triaged\"" ] && echo "$out" | grep "^held back by a collision:" | grep -qF "XA-1 (src/big.ts has 1 running of its 1: XO-1 in batch XB-1)"'
 check "DS-664 the metrics line names the other batch's ticket among those filling the file" \
-  'tail -n 1 "$T/state-xba/passes.jsonl" | jq -e "(.collisions | map(select(.key == \"XA-1\")) == [{\"key\":\"XA-1\",\"with\":[\"XO-1\"],\"files\":[\"src/big.ts\"]}])" >/dev/null'
+  'tail -n 1 "$T/state-xba/passes.jsonl" | jq -e "(.collisions | map(select(.key == \"XA-1\")) == [{\"key\":\"XA-1\",\"with\":[\"XO-1\"],\"files\":[\"src/big.ts\"],\"holds\":[{\"file\":\"src/big.ts\",\"k\":1,\"with\":[\"XO-1 in batch XB-1\"]}]}])" >/dev/null'
 xb 'done'
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-664 AC2 once the other batch's ticket stops running, the held ticket starts" 'spawned XA-1'
@@ -1980,7 +2046,7 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "#1515 AC1 AC2 a new ticket naming a file a handed-off ticket names does not start, and the report names the handoff holding it" \
   '! spawned HO-2 && [ "$(field HO-2 state)" = "\"triaged\"" ] && echo "$out" | grep "^held back by a collision:" | grep -qF "HO-2 (src/big.ts has 1 running or handed off of its 1: HO-1 (handed off))"'
 check "#1515 the metrics line names the handoff among those filling the file" \
-  'tail -n 1 "$T/state-hoa/passes.jsonl" | jq -e "(.collisions | map(select(.key == \"HO-2\")) == [{\"key\":\"HO-2\",\"with\":[\"HO-1\"],\"files\":[\"src/big.ts\"]}])" >/dev/null'
+  'tail -n 1 "$T/state-hoa/passes.jsonl" | jq -e "(.collisions | map(select(.key == \"HO-2\")) == [{\"key\":\"HO-2\",\"with\":[\"HO-1\"],\"files\":[\"src/big.ts\"],\"holds\":[{\"file\":\"src/big.ts\",\"k\":1,\"with\":[\"HO-1\"]}]}])" >/dev/null'
 q set HO-0 state=done; : > "$T/fb-spawns"
 out=$(node "$B/pass.mjs" 2>&1)
 check "#1515 AC3 when the slot frees, the handed-off ticket takes it and the new ticket naming its file still waits" \
@@ -2583,5 +2649,49 @@ check "question handling: with the lever off, and for a product call, nothing ap
 check "question handling: a production-broken park raised by the pass's own push carries its arm" \
   'echo "$out" | grep -q "PUSH: QH-6: PRODUCTION BROKEN" && [ "$(qh_raised QH-6 | jq -c "map(.[0])")" = "[\"one-at-a-time\"]" ]'
 export DESK_CONFIG="$AK_CONFIG"
+
+# ---- DS-1036: a ticket the worker-model lever drew a model for starts on it; a model the CLI cannot
+# start on (the preflight's MODEL check fails) runs the worker on the row's model, and the start says so.
+export DESK_QUEUE="$T/queue-wm.json" DESK_AUTOPILOT_STATE="$T/state-wm"; mkdir -p "$T/state-wm/logs"
+cat > "$T/desk/bin/setup-worktree.sh" <<EOF
+mkdir -p "$T/wt/\$2"; echo "[setup-worktree] worktree=$T/wt/\$2"; echo "[setup-worktree] branch=\$3"
+EOF
+cat > "$T/desk/bin/spawn-worker.sh" <<EOF
+if [ "\$3" = preflight ]; then
+  echo "\$1 model=\${AUTOPILOT_MODEL:-} drawn=\${AUTOPILOT_MODEL_DRAWN:-} finder=\${AUTOPILOT_FINDER_MODEL:-} drawn_finder=\${AUTOPILOT_FINDER_DRAWN:-}" >> "$T/wm-preflights"
+  # WM-5's drawn finder fails beside a boundary check, so the preflight does not call it drawn-only.
+  if [ "\$1" = WM-5 ]; then echo "[preflight] \$1"; echo "  W_OUT  OK       FAIL (wanted BLOCKED)"; echo "  FINDER-DRAWN  FAIL     (the CLI did not answer on haiku)"; exit 1; fi
+  if [ "\${AUTOPILOT_FINDER_DRAWN:-}" = haiku ]; then echo "[preflight] \$1"; echo "  FINDER-DRAWN  FAIL     (the CLI did not answer on haiku)"; echo "[preflight] drawn-only: every failure is a model a lever drew"; exit 1; fi
+  if [ "\$1" = WM-2 ] && [ -n "\${AUTOPILOT_MODEL:-}" ]; then echo "[preflight] \$1"; echo "  MODEL  FAIL     (no check answered on --model \$AUTOPILOT_MODEL)"; echo "[preflight] drawn-only: every failure is a model a lever drew"; exit 1; fi
+  echo "[preflight] pass"; exit 0
+fi
+echo "\$1 model=\${AUTOPILOT_MODEL:-} fallback=\${AUTOPILOT_MODEL_FALLBACK:-}\${AUTOPILOT_FINDER_FALLBACK:+ finder_fallback=\$AUTOPILOT_FINDER_FALLBACK}" >> "$T/wm-spawns"; echo "[spawn] ticket=\$1"
+EOF
+: > "$T/wm-spawns"; : > "$T/wm-preflights"
+# The repo's worker cap is 3 and X-1's running X-9 holds one: free it, so WM-1 to WM-3 all start, and
+# start WM-4 in a pass of its own once they are done.
+DESK_QUEUE="$X1Q" q set X-9 state=done session_id=null
+q init wm; q set-batch concurrency=3
+wm_pin(){ printf 'levers={"set":[%s],"arms":{"worker-model":"%s"},"trial_ids":{},"values":{"worker-model":"%s"},"at":"2026-11-27T00:00:00Z"}' "$2" "$1" "$1"; }
+q add WM-1; q set WM-1 state=triaged lane=A branch=feat/WM-1 "$(wm_pin sonnet '"worker-model"')"
+q add WM-2; q set WM-2 state=triaged lane=A branch=feat/WM-2 "$(wm_pin sonnet '"worker-model"')"
+q add WM-3; q set WM-3 state=triaged lane=A branch=feat/WM-3 "$(wm_pin config '')"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1036 AC2 a ticket that drew sonnet starts on sonnet, and its queue entry names it" \
+  'grep -qx "WM-1 model=sonnet fallback=" "$T/wm-spawns" && [ "$(field WM-1 model)" = "\"sonnet\"" ] && [ "$(field WM-1 model_fallback)" = null ]'
+check "DS-1036 a ticket on config starts on the row's model" 'grep -qx "WM-3 model= fallback=" "$T/wm-spawns" && [ "$(field WM-3 model)" = "\"default\"" ]'
+check "DS-1036 AC5 a drawn model the CLI cannot start on: the worker runs on the row's model, and its start names the model it drew" \
+  'grep -qx "WM-2 model= fallback=sonnet" "$T/wm-spawns" && [ "$(field WM-2 state)" = "\"running\"" ] && [ "$(field WM-2 model)" = "\"default\"" ] && [ "$(field WM-2 model_fallback)" = "\"sonnet\"" ] && echo "$out" | grep -q "WM-2 .*model=default (the worker-model lever drew sonnet, which the CLI could not start on)"'
+check "DS-1036 the drawn model's preflight tells spawn-worker.sh it was drawn, so a rejection is not the preflight lever's step; the baseline's retry does not" \
+  'grep -qx "WM-2 model=sonnet drawn=1 finder= drawn_finder=" "$T/wm-preflights" && grep -qx "WM-2 model= drawn= finder= drawn_finder=" "$T/wm-preflights" && grep -qx "WM-3 model= drawn= finder= drawn_finder=" "$T/wm-preflights"'
+for k in WM-1 WM-2 WM-3; do q set "$k" state=done session_id=null; done
+fm_pin='levers={"set":["finder-model"],"arms":{"finder-model":"haiku"},"trial_ids":{},"values":{"finder-model":"haiku"},"at":"2026-11-27T00:00:00Z"}'
+q add WM-4; q set WM-4 state=triaged lane=A branch=feat/WM-4 "$fm_pin"
+q add WM-5; q set WM-5 state=triaged lane=A branch=feat/WM-5 "$fm_pin"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1036 AC5 a drawn finder model the CLI cannot start on: proved beside the row's, then the finders run on the row's, and the start says so" \
+  'grep -qx "WM-4 model= drawn= finder= drawn_finder=haiku" "$T/wm-preflights" && [ "$(grep -c "^WM-4 model= drawn= finder= drawn_finder=$" "$T/wm-preflights")" = 1 ] && grep -qx "WM-4 model= fallback= finder_fallback=haiku" "$T/wm-spawns" && [ "$(field WM-4 finder_fallback)" = "\"haiku\"" ] && [ "$(field WM-1 finder_fallback)" = null ] && echo "$out" | grep -q "WM-4 .*the finder-model lever drew haiku, which the CLI could not start on"'
+check "DS-1036 a drawn finder model failing beside another check is no fallback: the preflight's failure stands and nothing starts" \
+  '[ "$(grep -c "^WM-5 " "$T/wm-preflights")" = 1 ] && ! grep -q "^WM-5 " "$T/wm-spawns" && [ "$(field WM-5 state)" != "\"running\"" ] && [ "$(field WM-5 finder_fallback)" = null ]'
 
 echo "pass: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

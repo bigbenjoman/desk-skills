@@ -105,8 +105,8 @@ t('AC14 the evidence file holds every row the evaluation read, with the excluded
 t('AC14 the row holds the evidence file\'s sha256', a1.evidence_sha256, createHash('sha256').update(readFileSync(join(stateOf(A1), a1.evidence_file))).digest('hex'));
 t('AC14 the transition cites the same evaluation and file', [e.eval_id, e.evidence_file, e.evidence_sha256], [a1.eval_id, a1.evidence_file, a1.evidence_sha256]);
 const a1all = evalsOf(A1);
-t('AC13 every trialled lever gets one row, holds included', a1all.map((x) => x.lever).sort(), ['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'memory', 'preflight', 'question-handling', 'review-reuse', 'wrappers']);
-t('AC13 a quality-risk lever with no state recorded is on trial and weighed', a1all.filter((x) => x.layer === 'quality-risk').map((x) => [x.state, x.reason_code]), [['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample']]);
+t('AC13 every trialled lever gets one row, holds included', a1all.map((x) => x.lever).sort(), ['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'memory', 'preflight', 'question-handling', 'review-reuse', 'worker-model', 'wrappers']);
+t('AC13 a quality-risk lever with no state recorded is on trial and weighed', a1all.filter((x) => x.layer === 'quality-risk').map((x) => [x.state, x.reason_code]), [['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample']]);
 const pre = a1all.find((x) => x.lever === 'preflight');
 t('AC13 a hold carries its reason code and what would change it next', [pre.decision, pre.reason_code, pre.next.needs], ['hold', 'below_min_sample', '30 more tickets in the smaller arm']);
 t('AC13 the row is in the view\'s schema', ['v', 'eval_id', 'at', 'repo', 'lever', 'layer', 'state', 'arm_share_7d', 'n', 'min_n', 'max_n', 'mechanism', 'cost', 'guardrails', 'decision', 'reason_code', 'next', 'evidence_file', 'evidence_sha256', 'lever_fp', 'claude_versions', 'inputs_age_s'].filter((k) => !(k in a1)), []);
@@ -325,7 +325,7 @@ t('AC15 the first of four passes evaluates; the rest find today done', passes, [
 const pooled = jsonl(join(T, 'home', '.desk-autopilot', 'levers', 'pooled-evals.jsonl'));
 t('AC15 the pooled estimates are written once that day, across the four repos', [pooled.filter((p) => p.lever === 'wrappers').length, pooled.find((p) => p.lever === 'wrappers')?.n, pooled.find((p) => p.lever === null)?.repos.length], [1, { on: 32, off: 32 }, 4]);
 t('AC15 every repo got its rows from that one run', ['one', 'two', 'three', 'four'].map((n) => evalsOf(`acme__${n}`).filter((x) => x.lever === 'wrappers').length), [1, 1, 1, 1]);
-t('AC15 its line names what it did', /^levers evaluate: 40 lever row\(s\) across 4 repo\(s\); no change$/.test(first.line), true);
+t('AC15 its line names what it did', /^levers evaluate: 44 lever row\(s\) across 4 repo\(s\); no change$/.test(first.line), true);
 t('AC15 the next day it runs again', evaluateDue({ now: NOW + DAY, configRoot, tz: 'UTC', rowsFor }).status, 'ran');
 
 // ---- review findings: each guarded -------------------------------------------------------------------------------------------------------------------
@@ -544,8 +544,29 @@ t('red CI for the evaluation is one list call, no per-run view', [ghCalls, liste
 // ---- the rule itself ------------------------------------------------------------------------------------------------------------------------------
 t('the rule: no cost interval (a singular fit) does not adopt', decide({ ...{ state: 'trial', n: { on: 40, off: 40 }, minN: 30, maxN: 150, now: NOW, holdbackWeeks: 4 }, mechanism: { metric: 'm', min_benefit: -0.25, est: -0.6, p_benefit: 1 }, cost: { ratio: null, lo90: null, hi90: null }, guardrails: [{ status: 'ok' }] }).reason_code, 'adopt_conditions_unmet');
 const ok = { status: 'ok' };
-const good = { mechanism: { metric: 'm', min_benefit: -0.25, est: -0.6, lo90: -0.7, hi90: -0.5, p_benefit: 1 }, cost: { ratio: 1, lo90: 0.95, hi90: 1.02 }, guardrails: [ok, ok] };
+const good = { mechanism: { metric: 'm', min_benefit: -0.25, est: -0.6, lo90: -0.7, hi90: -0.5, p_benefit: 1 }, cost: { ratio: 1, lo90: 0.95, hi90: 1.02 }, time: { ratio: 0.97, lo90: 0.9, hi90: 1.03, hours: { on: 5.8, off: 6 }, n: { on: 40, off: 40 } }, guardrails: [ok, ok] };
 const base = { state: 'trial', n: { on: 40, off: 40 }, minN: 30, maxN: 150, now: NOW, holdbackWeeks: 4 };
+// DS-1070 AC7: kept only if cheaper and no slower.
+{
+  const cheaper = { ...good, cost: { ratio: 0.9, lo90: 0.85, hi90: 0.95 } };
+  const timedN = { on: 40, off: 40 };
+  const slower = decide({ ...base, ...cheaper, time: { ratio: 1.2, lo90: 1.1, hi90: 1.31, hours: { on: 7.2, off: 6 }, n: timedN } });
+  t('DS-1070 AC7 a cheaper lever that is slower is held, never kept', [slower.decision, slower.reason_code], ['hold', 'adopt_conditions_unmet']);
+  t('DS-1070 AC7 and its reason names time', slower.reason, 'time per ticket ratio 1.20× (90%: 1.10× to 1.31×; median 7.2h on, 6.0h off) does not rule out 1.05× slower');
+  t('DS-1070 AC7 a time interval reaching 1.05 holds too', decide({ ...base, ...cheaper, time: { ratio: 1, lo90: 0.9, hi90: 1.05, n: timedN } }).decision, 'hold');
+  const fewTimed = decide({ ...base, ...cheaper, time: { ...cheaper.time, ratio: 1, lo90: 1, hi90: 1, n: { on: 1, off: 1 } } });
+  t('DS-1070 AC7 too few timed tickets on a side holds, as too few tickets does', [fewTimed.decision, /time per ticket has 1 of 30 timed tickets in the smaller arm/.test(fewTimed.reason)], ['hold', true]);
+  t('DS-1070 AC7 with no time recorded nothing is kept', /time per ticket is not recorded/.test(decide({ ...base, ...cheaper, time: null }).reason), true);
+  const kept = decide({ ...base, ...cheaper });
+  t('DS-1070 AC7 cheaper and no slower is kept, its reason naming time', [kept.decision, /time per ticket ratio 0\.97× \(0\.90× to 1\.03×\) under 1\.05×/.test(kept.reason)], ['adopt', true]);
+  const { timeEstimate } = await import('../desk/bin/levers-evaluate.mjs');
+  const h = (on, hours, o = {}) => ({ slug: 's', on, merged_at: at(0), start_records: [{ at: at(-hours / 24) }], ...o });
+  const te = timeEstimate([h(true, 4), h(true, 6), h(true, 8), h(false, 8), h(false, 10), h(false, 12), h(true, 1, { start_records: [{}] }), h(false, 1, { reworked: true }), h(false, 1, { merged_at: null })], { seed: 'x', scope: 'repo' });
+  t('DS-1070 AC5 each side\'s median hours, from first start to merge', te.hours, { on: 6, off: 10 });
+  t('DS-1070 AC5 the ratio of the medians', te.ratio, 0.6);
+  t('DS-1070 AC5 a ticket with no start, no merge or reworked is left out and counted', te.n, { on: 3, off: 3, excluded: { no_start: 1, reworked: 1, not_merged: 1 } });
+  t('DS-1070 AC7 the margin mirrors the cost one', [te.margin, DECISION_RULE.time_ratio_max], [1.05, DECISION_RULE.cost_ratio_max]);
+}
 t('the rule: a cost interval reaching 1.05 does not adopt', decide({ ...base, ...good, cost: { ratio: 1, lo90: 0.9, hi90: 1.05 } }).reason_code, 'adopt_conditions_unmet');
 t('the rule: a guardrail only watching does not adopt', decide({ ...base, ...good, guardrails: [ok, { status: 'watching' }] }).reason_code, 'adopt_conditions_unmet');
 t('the rule: a lever with no registered minimum never adopts', decide({ ...base, ...good, mechanism: { ...good.mechanism, min_benefit: null, p_benefit: null } }).reason_code, 'adopt_conditions_unmet');
@@ -815,6 +836,25 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   // In a holdback the arms are adopted and holdback: read as the adopted value and the baseline.
   const held = handoffReport([{ lever: HT, cost: 6, handoffs: 2, pin: { arms: { [HT]: 'adopted' } } }, { lever: HT, cost: 8, handoffs: 1, pin: { arms: { [HT]: 'holdback' } } }], '30', 'config');
   t('in a holdback, the report is keyed by the adopted value and the baseline, not on and off', JSON.stringify(held), JSON.stringify({ 30: { tickets: 1, usd_per_ticket: 6, handoffs_per_ticket: 2 }, config: { tickets: 1, usd_per_ticket: 8, handoffs_per_ticket: 1 } }));
+}
+
+// ---- DS-1036: a quality-risk model lever with three values, each weighed against config --------------
+{
+  const { ENTRIES, loadRegistry } = await import('../desk/bin/lever-registry.mjs');
+  const WM = 'worker-model';
+  const QV = loadRegistry({ ...ENTRIES, [WM]: { ...ENTRIES[WM], values: ['config', 'sonnet', 'haiku'] } });
+  const S = 'acme__wm3';
+  const wrow = (v, cost) => row(S, 'off', null, { cost, pin: { set: v === 'config' ? [] : [WM], arms: { [WM]: v }, trial_ids: { [WM]: `${S}/${WM}/initial` }, fp: null } });
+  const rows = [['config', 10], ['sonnet', 6], ['haiku', 4]].flatMap(([v, c]) => Array.from({ length: 12 }, (_, i) => wrow(v, c + (i % 2) * 0.5)));
+  evaluate({ repos: [repo(S, rows)], now: NOW, tz: 'UTC', root: join(T, `pooled-wm-${++seq}`), frozen: false, fingerprints: FP, registry: QV });
+  const line = evalsOf(S).filter((e) => e.lever === WM).at(-1);
+  t('DS-1036 a quality-risk lever with three values: each value but config is weighed against it', Object.keys(line?.values ?? {}).sort(), ['haiku', 'sonnet']);
+  t('DS-1036 each at the probability its two values share', line?.p_required, 0.95);
+  const rep = line?.value_report ?? {};
+  t('DS-1036 AC4 its line carries a report per value: tickets and dollars per ticket', [Object.keys(rep).sort(), rep.config?.tickets, rep.config?.usd_per_ticket, rep.haiku?.usd_per_ticket], [['config', 'haiku', 'sonnet'], 12, 10.25, 4.25]);
+  t('DS-1036 AC4 and each model\'s own decision against config, as its row weighed it', ['sonnet', 'haiku'].map((v) => !!rep[v]?.decision && rep[v].decision === line.values[v].decision && rep[v].reason === line.values[v].reason), [true, true]);
+  t('DS-1036 the baseline carries no decision of its own', 'decision' in (rep.config ?? {}), false);
+  t('DS-1036 only the model levers\' lines carry one', evalsOf(S).filter((e) => e.value_report).map((e) => e.lever).sort(), ['finder-model', WM]);
 }
 
 // ---- a guardrail with no estimate reads too early and never reverts a lever ----------------------------------

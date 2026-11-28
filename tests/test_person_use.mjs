@@ -1,4 +1,4 @@
-// suite: person in use (the rows and their defaults, what processes other than desk's hold, the mode switching on and off, placement at start)
+// suite: person in use (the rows and their defaults, input idle time per OS, what processes other than desk's hold, the mode switching on and off, placement at start)
 // layer: L1
 // covers: desk/bin/person-use.mjs desk/bin/machine.mjs desk/bin/pass/shared.mjs
 // person-use.mjs on fixture `ps` output and a fixed clock; the machine profile's row checks; the
@@ -6,8 +6,8 @@
 // test_pass_spawns.sh).
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { personUseRows, parsePs, othersHold, overThreshold, nextMode, readProcs, modeLine } from '../desk/bin/person-use.mjs';
-import { benchSettingError } from '../desk/bin/machine.mjs';
+import { personUseRows, parsePs, othersHold, overThreshold, nextMode, readProcs, modeLine, parseIdle, idleSources, readIdle } from '../desk/bin/person-use.mjs';
+import { benchSettingError, benchWhy } from '../desk/bin/machine.mjs';
 import { placeAtStart, cloudAble, startsInCloud, fromCloudPr } from '../desk/bin/pass/shared.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -19,16 +19,21 @@ const S = scratch('person-use-');
 // its default, said.
 {
   const get = (rows) => (k) => rows[k] ?? null;
-  const d = personUseRows(get({ 'memory-gb': '64', 'cpu-cores': '16' }));
+  const d = personUseRows(get({ 'memory-gb': '64', 'cpu-cores': '16', 'person-use': 'on' }));
   t('issue-1587 AC3 unset rows default from the profile (64 GB, 16 cores)', [d.on, d.baselineGb, d.baselineCpu, d.overGb, d.overCpu, d.floor, d.calmMin], [true, 9.6, 0.8, 6.4, 4, 1, 10]);
   t('issue-1587 AC3 with no hardware rows, the fallbacks', (({ baselineGb, baselineCpu, overGb, overCpu }) => [baselineGb, baselineCpu, overGb, overCpu])(personUseRows(get({}))), [2, 0.5, 2, 1]);
   const set = personUseRows(get({ 'memory-gb': '64', 'cpu-cores': '16', 'person-baseline-gb': '12', 'person-use-gb': '3', 'person-use-floor': '2', 'person-use-calm-min': '5' }));
   t('issue-1587 AC3 set rows are read', [set.baselineGb, set.overGb, set.floor, set.calmMin], [12, 3, 2, 5]);
-  const bad = personUseRows(get({ 'memory-gb': '64', 'person-use-floor': '1.5', 'person-use': 'maybe' }));
-  t('issue-1587 AC3 a row set wrong reads as its default, and says so', [bad.floor, bad.on, bad.problems], [1, true, ['`person-use-floor` is "1.5": read as 1', '`person-use` is "maybe": want on or off; read as on']]);
-  t('issue-1587 AC3 off turns it off', personUseRows(get({ 'person-use': 'off' })).on, false);
+  const bad = personUseRows(get({ 'memory-gb': '64', 'person-use-floor': '1.5', 'person-use': 'on' }));
+  t('issue-1587 AC3 a row set wrong reads as its default, and says so', [bad.floor, bad.on, bad.problems], [1, true, ['`person-use-floor` is "1.5": read as 1']]);
+  const maybe = personUseRows(get({ 'memory-gb': '64', 'person-use-floor': '1.5', 'person-use': 'maybe' }));
+  t('DS-1058 AC4 a person-use row set wrong reads as off, and only that row is said', [maybe.on, maybe.problems], [false, ['`person-use` is "maybe": want on or off; read as off']]);
+  t('DS-1058 AC1 no person-use row is off, and says nothing, whatever the other rows hold', (({ on, problems }) => [on, problems])(personUseRows(get({ 'memory-gb': '64', 'person-use-floor': '1.5' }))), [false, []]);
+  t('DS-1058 AC4 off turns it off', (({ on, problems }) => [on, problems])(personUseRows(get({ 'person-use': 'off' }))), [false, []]);
+  t('DS-1058 AC3 on turns it on', personUseRows(get({ 'person-use': 'on' })).on, true);
   t('issue-1587 AC3 desk-env machine set checks each row', [benchSettingError('person-use-gb', '4'), benchSettingError('person-use-floor', '1'), benchSettingError('person-use', 'on'), benchSettingError('person-use-gb', '0')],
     [null, null, null, '`person-use-gb` is "0": want a number of GB over 0']);
+  t('DS-1058 AC5 the person-use row\'s description says it is off when unset', /; off when unset$/.test(benchWhy('person-use')), true);
 }
 
 // AC3 what processes other than desk's hold: a worker's tree (its dev server and test run under it), the
@@ -58,7 +63,7 @@ const PS = [
 
 // AC3 the mode: on at once while over the threshold, off only after calm-min minutes under it.
 {
-  const rows = personUseRows((k) => ({ 'memory-gb': '64', 'cpu-cores': '16', 'person-baseline-gb': '8', 'person-baseline-cpu': '1', 'person-use-gb': '4', 'person-use-cpu': '2', 'person-use-calm-min': '10' })[k] ?? null);
+  const rows = personUseRows((k) => ({ 'person-use': 'on', 'memory-gb': '64', 'cpu-cores': '16', 'person-baseline-gb': '8', 'person-baseline-cpu': '1', 'person-use-gb': '4', 'person-use-cpu': '2', 'person-use-calm-min': '10' })[k] ?? null);
   const quiet = { gb: 9, cpu: 1.5 }, busy = { gb: 14, cpu: 1.5 }, hot = { gb: 9, cpu: 4 };
   t('issue-1587 AC3 under the threshold is not use', overThreshold(quiet, rows).over, false);
   t('issue-1587 AC3 memory over baseline + person-use-gb is use, and says by how much', overThreshold(busy, rows), { over: true, why: 'other processes hold 14 GB, 6 over the 8 GB baseline (person-use-gb 4)' });
@@ -73,9 +78,72 @@ const PS = [
   const calm2 = nextMode(nextMode(busyAgain, quiet, rows, at(6)), quiet, rows, at(15));
   t('issue-1587 AC3 nine minutes under it is not enough', calm2.on, true);
   const off = nextMode(calm2, quiet, rows, at(16));
-  t('issue-1587 AC3 the cap comes back once it has stayed under for person-use-calm-min', [off.on, off.why], [false, 'under the threshold for 10 min']);
+  t('issue-1587 AC3 the cap comes back once it has stayed under for person-use-calm-min', [off.on, off.why], [false, 'no input idle time on this computer, so memory and CPU decide: under the threshold for 10 min']);
   t('issue-1587 AC3 no reading keeps the mode as it was', nextMode(on, null, rows, at(2)).on, true);
   t('issue-1587 AC3 with person-use off, the mode is off', nextMode(on, busy, { ...rows, on: false }, at(2)).on, false);
+
+  // Input idle time, where it can be read, decides alone.
+  const away = nextMode(on, busy, rows, at(3), 6 * 60);
+  t('DS-1059 AC1 no input for longer than person-idle-min: off at once, whatever memory and CPU read',
+    [away.on, away.since, away.why], [false, null, 'no keyboard or mouse input for 6 min, past person-idle-min 5']);
+  t('DS-1059 AC1 off with the calm count of an earlier fallback reading cleared too', nextMode(calm1, hot, rows, at(3), 3600).calm_since, null);
+  const here = nextMode(null, quiet, rows, at(4), 40);
+  t('DS-1059 AC2 input within person-idle-min: on, naming input as the reason, however little memory and CPU hold',
+    [here.on, here.since, here.why], [true, at(4), 'keyboard or mouse input 40 s ago, within person-idle-min 5']);
+  t('DS-1059 AC2 staying on keeps the time it went on', nextMode(here, quiet, rows, at(6), 130).since, at(4));
+  t('DS-1059 AC2 minutes once past one', nextMode(null, null, rows, at(4), 4 * 60 + 59).why, 'keyboard or mouse input 4 min ago, within person-idle-min 5');
+  const fb = nextMode(null, busy, rows, at(5), null);
+  t('DS-1059 AC3 no idle time: memory and CPU decide, and the reason says it is the fallback',
+    [fb.on, fb.why], [true, 'no input idle time on this computer, so memory and CPU decide: other processes hold 14 GB, 6 over the 8 GB baseline (person-use-gb 4)']);
+  t('DS-1059 AC3 nor a process reading: the mode stays as it was, said as the fallback',
+    [nextMode(on, null, rows, at(5), null).on, nextMode(on, null, rows, at(5), null).why], [true, 'no input idle time on this computer, so memory and CPU decide, and this computer\'s processes could not be read']);
+}
+
+// AC4 person-idle-min: 5 unset, read where set, its default where set wrong.
+{
+  const rows = (o) => personUseRows((k) => ({ 'person-use': 'on', ...o })[k] ?? null);
+  t('DS-1059 AC4 person-idle-min unset reads as 5', rows({}).idleMin, 5);
+  t('DS-1059 AC4 set, it is read', rows({ 'person-idle-min': '2.5' }).idleMin, 2.5);
+  t('DS-1059 AC4 set wrong, 5 and said', (({ idleMin, problems }) => [idleMin, problems])(rows({ 'person-idle-min': '0' })), [5, ['`person-idle-min` is "0": read as 5']]);
+  t('DS-1059 AC4 desk-env machine set checks it', [benchSettingError('person-idle-min', '5'), benchSettingError('person-idle-min', '0')], [null, '`person-idle-min` is "0": want a number of minutes over 0']);
+}
+
+// AC5 each OS's idle reading, parsed from its tool's output.
+{
+  const IOREG = [
+    '+-o Root  <class IORegistryEntry, id 0x100000100, retain 31>',
+    '  +-o IOResources  <class IOResources, id 0x100000110, registered, matched, active, busy 0 (0 ms), retain 52>',
+    '    +-o IOHIDSystem  <class IOHIDSystem, id 0x10000052f, registered, matched, active, busy 0 (0 ms), retain 26>',
+    '    | {',
+    '    |   "IOClass" = "IOHIDSystem"',
+    '    |   "HIDIdleTime" = 372514208',
+    '    |   "HIDParameters" = {"HIDClickTime"=500000000,"HIDKeyRepeat"=83333333}',
+    '    | }',
+  ].join('\n');
+  const now = Date.UTC(2026, 10, 28, 9, 0);
+  t('DS-1059 AC5 macOS ioreg HIDIdleTime is nanoseconds', parseIdle('ioreg', IOREG), 0.372514208);
+  t('DS-1059 AC5 macOS: the least where several IOHIDSystem entries show one', parseIdle('ioreg', `${IOREG}\n    |   "HIDIdleTime" = 125000000000`), 0.372514208);
+  t('DS-1059 AC5 macOS: no HIDIdleTime is no reading', parseIdle('ioreg', '+-o Root  <class IORegistryEntry>'), null);
+  t('DS-1059 AC5 Windows GetLastInputInfo is milliseconds', parseIdle('windows', '183250\r\n'), 183.25);
+  t('DS-1059 AC5 Windows: nothing printed is no reading', parseIdle('windows', '\r\n'), null);
+  t('DS-1059 AC5 Linux xprintidle is milliseconds', parseIdle('xprintidle', '7200\n'), 7.2);
+  t('DS-1059 AC5 Linux logind IdleHint=no is input now', parseIdle('logind', 'IdleHint=no\nIdleSinceHint=1764319000000000\n', now), 0);
+  t('DS-1059 AC5 Linux logind idle since IdleSinceHint (microseconds)', parseIdle('logind', `IdleHint=yes\nIdleSinceHint=${(now - 420_000) * 1000}\n`, now), 420);
+  t('DS-1059 AC5 Linux logind idle with no time is no reading', parseIdle('logind', 'IdleHint=yes\nIdleSinceHint=0\n', now), null);
+
+  // Which tool each OS asks, and the first reading taken.
+  const kinds = (o) => idleSources(o).map((x) => x[2]);
+  t('DS-1059 AC5 the sources per OS: WSL asks Windows, whose keyboard it is',
+    [kinds({ platform: 'darwin' }), kinds({ platform: 'win32' }), kinds({ platform: 'linux', wsl: true }), kinds({ platform: 'linux', wsl: false, uid: 501 }), kinds({ platform: 'freebsd' })],
+    [['ioreg'], ['windows'], ['windows'], ['xprintidle', 'logind'], []]);
+  const outs = { xprintidle: null, loginctl: 'IdleHint=no\n' };
+  t('DS-1059 AC3 AC5 Linux without X falls through to logind', readIdle({}, { platform: 'linux', wsl: false, run: (cmd) => outs[cmd] }), { s: 0, kind: 'logind' });
+  t('DS-1059 AC3 no source gives a reading: null, so memory and CPU decide', readIdle({}, { platform: 'linux', wsl: false, run: () => { throw new Error('ENOENT'); } }), null);
+  const fx = join(S, 'idle.txt');
+  writeFileSync(fx, '420\n');
+  t('DS-1059 AUTOPILOT_PERSON_IDLE stands in for the reading', readIdle({ AUTOPILOT_PERSON_IDLE: fx }), { s: 420, kind: 'fixture' });
+  writeFileSync(fx, 'none\n');
+  t('DS-1059 and anything but seconds in it is no reading', readIdle({ AUTOPILOT_PERSON_IDLE: fx }), null);
 }
 
 // AC1 AC2 AC3 placement at start, by itself (the spawn loop's cases are in test_pass_spawn_loop.mjs).
