@@ -878,6 +878,11 @@ function handedOff(t, said, { log, h, imgs, stopped }) {
   // in a row raises the ticket's threshold once, for the sessions after it, before any repeat parks.
   const head = t.worktree ? sh('git', ['-C', t.worktree, 'rev-parse', 'HEAD'], { tolerant: true }) : '';
   const stageless = Boolean(mid && head && t.handoff_stage != null && String(t.handoff_stage) === stage && head === t.handoff_head);
+  // A session that added a commit of its own since the last handoff made progress, so its handoff
+  // starts the streak again. Commits from the base, merges, and a rebase's copies of commits the
+  // branch already had are not its own.
+  if (repeats && head && t.handoff_head && head !== t.handoff_head
+    && Number(sh('git', ['-C', t.worktree, 'rev-list', '--count', '--no-merges', '--cherry-pick', '--right-only', `${t.handoff_head}...${head}`, `^origin/${DEFAULT_BRANCH}`], { tolerant: true })) > 0) repeats = 0;
   // At Stage 7 a session that posted a review verdict at the head moved the PR on, commit or none.
   const seven = stageless && stage === '7' ? prAtHandoff(ownPr(queue().tickets[t.key] ?? t)) : null;
   const posted = Boolean(seven?.verdict && head.startsWith(seven.verdict.sha));
