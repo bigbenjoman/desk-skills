@@ -89,6 +89,22 @@ describe('Desk install', () => {
   });
 });
 
+describe('App preferences: Open at login and Show dock badge (DS-734)', () => {
+  it('AC11 AC12 default to Off and On, and save each through the app\'s own preferences', async () => {
+    const bridge = { prefs: vi.fn(async () => ({})), setPref: vi.fn(async (k, v) => ({ [k]: v })) };
+    render(<Harness path="/settings/app" get={serve(TABLE)} bridge={bridge} />);
+    await act(async () => {});
+    const login = screen.getByRole('radiogroup', { name: 'Open at login' });
+    const badge = screen.getByRole('radiogroup', { name: 'Show dock badge' });
+    expect(within(login).getByRole('radio', { name: 'Off' }).getAttribute('aria-checked')).toBe('true');
+    expect(within(badge).getByRole('radio', { name: 'On' }).getAttribute('aria-checked')).toBe('true');
+    await act(async () => { fireEvent.click(within(badge).getByRole('radio', { name: 'Off' })); });
+    expect(bridge.setPref).toHaveBeenLastCalledWith('dockBadge', 'off');
+    await act(async () => { fireEvent.click(within(login).getByRole('radio', { name: 'On' })); });
+    expect(bridge.setPref).toHaveBeenLastCalledWith('openAtLogin', 'on');
+  });
+});
+
 describe('App preferences', () => {
   it('AC13 Theme Dark turns the window dark at once, and shows Saved for 2 s', async () => {
     let resolve;

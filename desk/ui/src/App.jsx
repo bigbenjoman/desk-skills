@@ -1,10 +1,31 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Prefs, useColorScheme, usePrefs } from './color-scheme.js';
 import { Frame, WINDOW_DRAG } from './frame.jsx';
 import { keep, kept, saveKept, useKept } from './kept.js';
 import { ROUTES, screenAt } from './routes.js';
 import { blockedIn, useConnection, Writes } from './connection.jsx';
 import { clock, FirstRun, NotInstalled, SignedOut, Toast, Unreachable } from './system.jsx';
+import { OFFLINE_SINCE } from './tray.jsx';
+
+// Desk.app's shell features, from the window: the Dock badge follows the needs-you count on every change
+// (the shell shows it only while Show dock badge is on); the popover's rows and buttons open a screen here
+// (onDeepLink); and the time the Mac went offline is kept for the popover's "As of".
+function useShell(desk, count, go) {
+  useEffect(() => { if (Number.isSafeInteger(count)) desk?.badge?.(count); }, [desk, count]);
+  const to = useRef(go);
+  to.current = go;
+  useEffect(() => {
+    desk?.onDeepLink?.((route) => { if (typeof route === 'string' && route.startsWith('/')) to.current(route); });
+  }, [desk]);
+  useEffect(() => {
+    const down = () => keep('localStorage', OFFLINE_SINCE, String(Date.now()));
+    const up = () => keep('localStorage', OFFLINE_SINCE, null);
+    if (navigator.onLine === false) { if (!kept('localStorage', OFFLINE_SINCE)) down(); } else up();
+    window.addEventListener('offline', down);
+    window.addEventListener('online', up);
+    return () => { window.removeEventListener('offline', down); window.removeEventListener('online', up); };
+  }, []);
+}
 
 // Opens Terminal running /desk-setup in one of the repos /api/setup found.
 const openFolder = (get) => (folder) => get('/api/terminal', {
@@ -62,9 +83,10 @@ function useAppBanners(c, get, reload) {
   return out;
 }
 
-function Body({ c, get, routes, reload }) {
+function Body({ c, get, routes, reload, desk }) {
   // Kept across a reload for a new app, so the window comes back on the same screen (§2.5).
   const [path, go] = useKept('path', '/');
+  useShell(desk, c.snapshot?.needs_you?.count, go);
   const banners = useAppBanners(c, get, reload);
   const card = systemView(c, get);
   // The window has no native title bar, so a card keeps the top 40 px to drag it by.
@@ -87,7 +109,8 @@ function Body({ c, get, routes, reload }) {
 // `routes` for the screens that exist (routes.js ROUTES), `desk` for Desk.app's bridge (window.desk)
 // and `reload` for reloading the window.
 export default function App({ deps = {} }) {
-  const prefs = usePrefs(deps.desk ?? globalThis.window?.desk);
+  const desk = deps.desk ?? globalThis.window?.desk;
+  const prefs = usePrefs(desk);
   useColorScheme(document.documentElement, prefs.prefs);
   const c = useConnection(deps);
   // One function for the window's life: a screen reads again when the `get` it holds changes.
@@ -96,7 +119,7 @@ export default function App({ deps = {} }) {
   return (
     <Prefs.Provider value={prefs}>
       <Writes.Provider value={blockedIn(c.view)}>
-        <Body c={c} get={get} routes={deps.routes ?? ROUTES} reload={deps.reload ?? reloadApp} />
+        <Body c={c} get={get} routes={deps.routes ?? ROUTES} reload={deps.reload ?? reloadApp} desk={desk} />
         <Toast text={c.toast} onDismiss={c.dismiss} />
       </Writes.Provider>
     </Prefs.Provider>

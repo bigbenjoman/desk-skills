@@ -1,6 +1,7 @@
 // Everything a page in Desk's window can ask of the main process, and nothing else: the Dock badge, a
-// notification, a GitHub or Jira link in the browser, deep links into the app, and the unreachable
-// card's Try now. The main process checks who is asking. No Electron object reaches the page.
+// notification, a GitHub or Jira link in the browser, deep links into the app, the unreachable
+// card's Try now, and the menu-bar popover's buttons. The main process checks who is asking. No
+// Electron object reaches the page.
 // CommonJS, because a sandboxed preload cannot be an ES module.
 const { contextBridge, ipcRenderer } = require('electron');
 
@@ -15,4 +16,8 @@ contextBridge.exposeInMainWorld('desk', {
   // Settings · App's theme and density, kept in the app's own preferences file.
   prefs: () => ipcRenderer.invoke('desk:prefs-get'),
   setPref: (key, value) => ipcRenderer.invoke('desk:prefs-set', { [key]: value }),
+  // The menu-bar popover's: Desk's window to the front (on an Inbox route), Start it, and Esc.
+  trayOpen: (route) => ipcRenderer.invoke('desk:tray-open', typeof route === 'string' ? route : null),
+  trayStart: () => ipcRenderer.invoke('desk:tray-start'),
+  trayClose: () => ipcRenderer.invoke('desk:tray-close'),
 });

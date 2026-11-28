@@ -621,8 +621,8 @@ async function resultOf(r) {
 }
 
 // `get` is the window's fetch, `snapshot` the live one: a change to its needs-you figures reads the list
-// again. `go` opens another screen.
-export function Inbox({ get, snapshot, go }) {
+// again. `go` opens another screen; `path` /inbox/<item id> (Desk.app's popover) opens that item.
+export function Inbox({ get, snapshot, go, path = '/inbox' }) {
   const [data, setData] = useState(null);
   const [results, setResults] = useState({});
   const [toast, setToast] = useState(null);
@@ -730,6 +730,15 @@ export function Inbox({ get, snapshot, go }) {
     setSel(id);
     if (focus) requestAnimationFrame(() => rows.current.get(id)?.focus());
   };
+  // A route naming an item opens it, then the route goes back to the Inbox's own.
+  useEffect(() => {
+    const m = /^\/inbox\/(.+)$/.exec(path ?? '');
+    if (!m) return;
+    let id = null;
+    try { id = decodeURIComponent(m[1]); } catch { id = null; }
+    go('/inbox');
+    if (id) select(id, true);
+  }, [path]);
   const step = (by) => {
     if (!shown.length) return;
     // From an item that just left the list, j goes to the one that was after it.

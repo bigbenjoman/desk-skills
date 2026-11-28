@@ -1,4 +1,4 @@
-// suite: Desk.app's main process (sign-in, re-sign-in, the unreachable card, one copy only)
+// suite: Desk.app's main process (sign-in, re-sign-in, the unreachable card, one copy only, the menu-bar popover, ⌃⌥D, the Dock badge, open at login)
 // layer: L2
 // covers: desk/shell/** desk/shell/app.mjs desk/shell/main.mjs desk/shell/preload.cjs desk/shell/status.html desk/shell/status.js desk/shell/package.json desk/bin/desk-ui.mjs
 // desk/shell/app.mjs driven with a stubbed Electron (BrowserWindow, session, ipcMain, app) against the
@@ -55,21 +55,35 @@ process.on('exit', () => srv?.kill());
 const call = (path, headers = {}) => callPort(PORT, 'GET', path, { headers }).catch(() => ({ status: 0 }));
 
 // ---- a stubbed Electron ------------------------------------------------------------------------
-function fakeElectron({ lock = true } = {}) {
-  const ipc = {}, appEvents = {}, windows = [], cookies = [], opened = [], notes = [], badges = [];
+let fakes = 0;
+function fakeElectron({ lock = true, atLogin = false, taken = false } = {}) {
+  const ipc = {}, appEvents = {}, windows = [], cookies = [], opened = [], notes = [], badges = [], trays = [], shortcuts = {}, loginItems = [];
   let completed = null, sending = null, ready = null, quit = 0, permRequest = null, permCheck = null;
+  const userData = join(T, `userdata-${++fakes}`); // the app's own folder: each fake Electron its own
   class BrowserWindow {
     constructor(opts) {
-      this.opts = opts; this.loads = []; this.events = {}; this.sent = []; this.minimized = false; this.focused = 0;
-      this.webContents = { id: 40 + windows.length, on: (ev, fn) => { this.events[ev] = fn; }, setWindowOpenHandler: (fn) => { this.openHandler = fn; }, send: (ch, ...a) => { this.sent.push([ch, ...a]); } };
+      this.opts = opts; this.loads = []; this.events = {}; this.sent = []; this.minimized = false; this.focused = 0; this.visible = opts.show !== false; this.hides = 0;
+      this.webContents = { id: 40 + windows.length, on: (ev, fn) => { this.events[ev] = fn; }, once: (ev, fn) => { this.events[ev] = fn; },
+        setWindowOpenHandler: (fn) => { this.openHandler = fn; }, send: (ch, ...a) => { this.sent.push([ch, ...a]); } };
       windows.push(this);
     }
     loadURL(u) { this.loads.push(u); }
     loadFile(p, { query } = {}) { this.loads.push(`card:${query.state}`); this.page = p; this.query = query; }
     isMinimized() { return this.minimized; }
+    isVisible() { return this.visible; }
     restore() { this.minimized = false; }
-    show() {}
+    show() { this.visible = true; }
+    hide() { this.visible = false; this.hides += 1; }
     focus() { this.focused += 1; }
+    center() { this.position = 'center'; }
+    setPosition(x, y) { this.position = [x, y]; }
+    on(ev, fn) { this.events[ev] = fn; }
+  }
+  class Tray {
+    constructor(image) { this.image = image; this.events = {}; trays.push(this); }
+    setTitle(s) { this.title = s; }
+    setToolTip(s) { this.tip = s; }
+    getBounds() { return { x: 1000, y: 0, width: 24, height: 24 }; }
     on(ev, fn) { this.events[ev] = fn; }
   }
   const ses = {
@@ -83,7 +97,9 @@ function fakeElectron({ lock = true } = {}) {
     show() { notes.push(this.o); }
   }
   const electron = {
-    BrowserWindow, Notification,
+    BrowserWindow, Notification, Tray,
+    nativeImage: { createEmpty: () => ({ empty: true }) },
+    globalShortcut: { register: (k, fn) => { if (taken) return false; shortcuts[k] = fn; return true; }, unregisterAll: () => { for (const k of Object.keys(shortcuts)) delete shortcuts[k]; } },
     shell: { openExternal: async (u) => { opened.push(u); } },
     session: { fromPartition: (p) => { ses.partition = p; return ses; } },
     ipcMain: { handle: (name, fn) => { ipc[name] = fn; } },
@@ -93,9 +109,12 @@ function fakeElectron({ lock = true } = {}) {
       on: (ev, fn) => { appEvents[ev] = fn; },
       whenReady: () => new Promise((r) => { ready = r; }),
       dock: { setBadge: (s) => { badges.push(s); } },
+      setLoginItemSettings: (s) => { loginItems.push(s); },
+      getLoginItemSettings: () => ({ wasOpenedAtLogin: atLogin }),
+      getPath: () => userData,
     },
   };
-  return { electron, ipc, appEvents, windows, cookies, ses, opened, notes, badges, completed: () => completed, sending: () => sending,
+  return { electron, ipc, appEvents, windows, cookies, ses, opened, notes, badges, trays, shortcuts, loginItems, completed: () => completed, sending: () => sending,
     permRequest: () => permRequest, permCheck: () => permCheck, ready: () => ready?.(), quits: () => quit };
 }
 // What the preload's call looks like to the main process: from this window, on this frame's URL.
@@ -339,17 +358,20 @@ runInNewContext(readFileSync(join(SHELL, 'preload.cjs'), 'utf8'), {
     ipcRenderer: { invoke: (ch, ...a) => { invoked.push([ch, ...a]); return null; }, on: (ch, fn) => { listeners[ch] = fn; } },
   } : null),
 });
-t('the preload exposes desk.badge, notify, openExternal, onDeepLink, startServer, prefs and setPref only',
-  Object.fromEntries(Object.entries(exposed).map(([k, v]) => [k, Object.keys(v)])), { desk: ['badge', 'notify', 'openExternal', 'onDeepLink', 'startServer', 'prefs', 'setPref'] });
+t('the preload exposes desk.badge, notify, openExternal, onDeepLink, startServer, prefs, setPref and the popover\'s three only',
+  Object.fromEntries(Object.entries(exposed).map(([k, v]) => [k, Object.keys(v)])), { desk: ['badge', 'notify', 'openExternal', 'onDeepLink', 'startServer', 'prefs', 'setPref', 'trayOpen', 'trayStart', 'trayClose'] });
 exposed.desk.badge(3); exposed.desk.notify({ title: 'T', body: 'B', extra: 1 }); exposed.desk.openExternal('https://github.com/x'); exposed.desk.startServer();
 exposed.desk.prefs(); exposed.desk.setPref('theme', 'dark');
+exposed.desk.trayOpen('/inbox/x'); exposed.desk.trayOpen({ route: '/inbox' }); exposed.desk.trayStart(); exposed.desk.trayClose();
 t('each call goes to its own channel, passing only plain values', invoked,
-  [['desk:badge', 3], ['desk:notify', { title: 'T', body: 'B' }], ['desk:open-external', 'https://github.com/x'], ['desk:start-server'], ['desk:prefs-get'], ['desk:prefs-set', { theme: 'dark' }]]);
+  [['desk:badge', 3], ['desk:notify', { title: 'T', body: 'B' }], ['desk:open-external', 'https://github.com/x'], ['desk:start-server'], ['desk:prefs-get'], ['desk:prefs-set', { theme: 'dark' }],
+    ['desk:tray-open', '/inbox/x'], ['desk:tray-open', null], ['desk:tray-start'], ['desk:tray-close']]);
 const routes = [];
 exposed.desk.onDeepLink((...a) => routes.push(a));
 listeners['desk:deep-link']({ sender: 'the IPC event' }, '/inbox/x');
 t('a deep link reaches the page as its route alone, never the IPC event', routes, [['/inbox/x']]);
-t('the main process answers only those channels', Object.keys(f.ipc).sort(), ['desk:badge', 'desk:notify', 'desk:open-external', 'desk:prefs-get', 'desk:prefs-set', 'desk:start-server']);
+t('the main process answers only those channels', Object.keys(f.ipc).sort(),
+  ['desk:badge', 'desk:notify', 'desk:open-external', 'desk:prefs-get', 'desk:prefs-set', 'desk:start-server', 'desk:tray-close', 'desk:tray-open', 'desk:tray-start']);
 t('no webview tag', prefs.webviewTag, false);
 
 // AC2: the page cannot leave the server or open a window.
@@ -395,6 +417,101 @@ t('each configured repo\'s Jira site, from desk-env', await jiraSites({ configRo
 t('no desk-env to read: no Jira site', await jiraSites({ configRoot: cfgRoot, deskHome: join(T, 'nowhere') }), []);
 t('externalUrl matches a Jira site by its whole host', [await externalUrl('https://acme.atlassian.net/x', async () => ['acme.atlassian.net']), await externalUrl('https://acme.atlassian.net.evil.example/x', async () => ['acme.atlassian.net'])],
   ['https://acme.atlassian.net/x', null]);
+
+// ---- the glance: the menu-bar popover, ⌃⌥D, the Dock badge and Open at login (DS-734) ------------
+kicks = 0;
+const g = fakeElectron();
+const gShell = createShell(g.electron, opts());
+const gWin = gShell.open();
+await settle();
+t('the menu-bar icon shows, as the needs-you glyph, and ⌃⌥D is registered',
+  [g.trays.length, g.trays[0]?.title, g.trays[0]?.tip, Object.keys(g.shortcuts), gShell.hotkey], [1, '◆', 'Desk', ['Control+Alt+D'], true]);
+t('no popover exists until it is asked for', [gShell.popover, g.windows.length], [null, 1]);
+const opened0 = Date.now();
+g.trays[0].events.click();
+const pop = gShell.popover;
+t('AC1 a click on the icon opens the 320 x 360 popover on the app\'s tray page, under the icon, at once',
+  [pop?.opts.width, pop?.opts.height, pop?.opts.frame, pop?.opts.skipTaskbar, pop?.loads.at(-1), pop?.visible, pop?.position, Date.now() - opened0 < 2000],
+  [320, 360, false, true, `${ORIGIN}/?view=tray`, true, [852, 28], true]);
+t('the popover is as sandboxed as the window, in the same session', [pop.opts.webPreferences.sandbox, pop.opts.webPreferences.nodeIntegration, pop.opts.webPreferences.partition], [true, false, PARTITION]);
+const popSent = sentHeaders(g, pop, { url: `${ORIGIN}/api/snapshot`, frame: `${ORIGIN}/?view=tray` });
+const popSnap = await call('/api/snapshot', { Cookie: `desk_ui=${g.cookies.at(-1).value}`, 'X-Desk-Load': popSent['X-Desk-Load'] ?? '' });
+t('the popover\'s requests to the server are signed in, so it reads the snapshot', [typeof popSent['X-Desk-Load'], popSnap.status], ['string', 200]);
+t('the popover cannot leave the server or open a window', [(() => { let b = false; pop.events['will-navigate']({ url: 'https://evil.example/', preventDefault: () => { b = true; } }); return b; })(), pop.openHandler({ url: 'https://github.com/' }).action], [true, 'deny']);
+g.trays[0].events.click();
+t('a second click closes it', pop.visible, false);
+g.trays[0].events.click();
+pop.events.blur();
+g.trays[0].events.click();
+t('clicking away closes it, and the click on the icon that did so does not reopen it', pop.visible, false);
+await sleep(350);
+const loads0 = pop.loads.length;
+const viaKey = Date.now();
+g.shortcuts['Control+Alt+D']();
+t('AC2 ⌃⌥D from any app opens the same popover, reading afresh, at once', [pop.visible, pop.loads.length - loads0, pop.loads.at(-1), g.windows.length, Date.now() - viaKey < 2000], [true, 1, `${ORIGIN}/?view=tray`, 2, true]);
+
+// AC7-AC9: the popover brings Desk's window to the front, hidden or not.
+let prevented = false;
+gWin.events.close({ preventDefault: () => { prevented = true; } });
+t('closing the window hides it, so it stays signed in behind the menu-bar icon', [prevented, gWin.visible, gShell.view], [true, false, 'app']);
+const focus0 = gWin.focused;
+t('AC7 a row opens Desk\'s window on that Inbox item', [await g.ipc['desk:tray-open'](from(pop, `${ORIGIN}/?view=tray`), '/inbox/studia-web%20SV-3844'), pop.visible, gWin.visible, gWin.focused - focus0, gWin.sent.at(-1)],
+  [true, false, true, 1, ['desk:deep-link', '/inbox/studia-web%20SV-3844']]);
+t('AC8 Answer next opens it on the first item', [await g.ipc['desk:tray-open'](from(pop), '/inbox/studia-web%20SV-4001'), gWin.sent.at(-1)], [true, ['desk:deep-link', '/inbox/studia-web%20SV-4001']]);
+const sent0 = gWin.sent.length;
+gWin.visible = false;
+t('AC9 Open Desk brings the window back where it was, with no route', [await g.ipc['desk:tray-open'](from(pop), null), gWin.visible, gWin.sent.length - sent0], [true, true, 0]);
+t('the popover may open only the Inbox, and only the popover may ask',
+  [await g.ipc['desk:tray-open'](from(pop), '/settings'), await g.ipc['desk:tray-open'](from(pop), 'https://evil.example/'), await g.ipc['desk:tray-open'](from(pop), '/inbox/a/b'),
+    await g.ipc['desk:tray-open'](from(gWin), '/inbox'), await g.ipc['desk:tray-close'](from(gWin))], [false, false, false, false, false]);
+g.shortcuts['Control+Alt+D']();
+t('Esc closes the popover', [await g.ipc['desk:tray-close'](from(pop)), pop.visible], [true, false]);
+t('the popover reads the app\'s preferences for its theme', typeof await g.ipc['desk:prefs-get'](from(pop, `${ORIGIN}/?view=tray`)), 'object');
+
+// AC4, AC5: with nothing kept to show, the shell's own card; Start it starts the job and reads again.
+g.shortcuts['Control+Alt+D']();
+pop.events['did-fail-load']({}, -102, 'ERR_CONNECTION_REFUSED', `${ORIGIN}/?view=tray`, true);
+t('AC4 a popover that cannot load the server shows the server-down card', [pop.loads.at(-1), pop.query?.state], ['card:tray-down', 'tray-down']);
+const down = card({ state: 'tray-down' });
+t('AC4 the card reads Desk\'s server isn\'t running. with Start it, and nothing else', [down['tray-down']?.includes("Desk's server isn't running."), down['tray-down']?.includes('Start it'), 'unreachable' in down, 'signed-out' in down],
+  [true, true, false, false]);
+exchanges = 0;
+t('AC5 Start it kickstarts the server\'s job, signs in, and the popover reads again', [await g.ipc['desk:tray-start'](from(pop, 'file:///x/status.html')), kicks, exchanges, pop.loads.at(-1), gShell.view],
+  [true, 1, 1, `${ORIGIN}/?view=tray`, 'app']);
+t('Start it from the window does nothing', [await g.ipc['desk:tray-start'](from(gWin)), kicks], [false, 1]);
+
+// AC10, AC11: the badge follows the count the page sends while Show dock badge is on.
+g.badges.length = 0;
+await g.ipc['desk:badge'](from(gWin), 25);
+await g.ipc['desk:badge'](from(gWin), 24);
+t('AC10 the Dock badge reads each new count', g.badges, ['25', '24']);
+await g.ipc['desk:badge'](from(gWin), 0);
+t('AC10 and no badge at 0', g.badges.at(-1), '');
+await g.ipc['desk:badge'](from(gWin), 25);
+const off = await g.ipc['desk:prefs-set'](from(gWin), { dockBadge: 'off' });
+await g.ipc['desk:badge'](from(gWin), 26);
+t('AC11 with Show dock badge off, the badge goes and stays gone as the count changes', [off.dockBadge, g.badges.slice(-2)], ['off', ['', '']]);
+await g.ipc['desk:prefs-set'](from(gWin), { dockBadge: 'on' });
+t('turned on again, it shows the count now', g.badges.at(-1), '26');
+t('the popover cannot set the badge or a preference', [await g.ipc['desk:badge'](from(pop), 3), await g.ipc['desk:prefs-set'](from(pop), { dockBadge: 'off' })], [false, false]);
+
+// AC12: Open at login is a login item that starts Desk hidden behind the menu-bar icon.
+await g.ipc['desk:prefs-set'](from(gWin), { openAtLogin: 'on' });
+t('AC12 Open at login on makes Desk a login item that opens hidden', g.loginItems.at(-1), { openAtLogin: true, openAsHidden: true });
+await g.ipc['desk:prefs-set'](from(gWin), { openAtLogin: 'off' });
+t('and off removes it', g.loginItems.at(-1).openAtLogin, false);
+t('a value that is not on or off is refused', [await g.ipc['desk:prefs-set'](from(gWin), { openAtLogin: 'yes please' }), g.loginItems.length], [false, 2]);
+const login = fakeElectron({ atLogin: true });
+const atLoginRun = run(login.electron, opts());
+login.ready();
+await settle();
+t('AC12 started at login, the window starts hidden and the menu-bar icon shows', [login.windows[0]?.opts.show, login.windows[0]?.visible, login.trays.length, atLoginRun.shell.view], [false, false, 1, 'app']);
+const taken = fakeElectron({ taken: true });
+t('a hotkey another app holds leaves the popover on the icon alone', createShell(taken.electron, opts()).hotkey, false);
+login.appEvents['before-quit']();
+let quitPrevented = false;
+login.windows[0].events.close({ preventDefault: () => { quitPrevented = true; } });
+t('quitting closes the window rather than hiding it', quitPrevented, false);
 
 // ---- AC4: one copy only ------------------------------------------------------------------------
 const second = fakeElectron({ lock: false });

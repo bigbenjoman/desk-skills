@@ -60,6 +60,18 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); });
 
+describe('the Inbox opened from the menu-bar popover (DS-734)', () => {
+  it('AC7 /inbox/<item> opens that item, and the route goes back to the Inbox', async () => {
+    const go = vi.fn();
+    const s = server();
+    render(<Inbox get={s.get} snapshot={snapshot()} go={go} path={`/inbox/${encodeURIComponent('studia-web:SV-4003:parked')}`} />);
+    await waitFor(() => expect(detail()).not.toBeNull());
+    expect(go).toHaveBeenCalledWith('/inbox');
+    expect(within(detail()).getAllByText('SV-4003').length).toBeGreaterThan(0);
+    expect(row('SV-4003').getAttribute('aria-selected')).toBe('true');
+  });
+});
+
 describe('the Inbox list', () => {
   it('AC1 lists the 25 items in needs-you\'s order, each with its key, kind tag, repo chip and waited time', async () => {
     const s = await open();

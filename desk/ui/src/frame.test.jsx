@@ -63,6 +63,41 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); delete window.desk; });
 
+describe("Desk.app's shell features, from the window (DS-734)", () => {
+  // Desk.app's bridge: the badge it was sent, and the popover's deep link as the shell delivers it.
+  const bridge = () => { const b = { badges: [], link: null }; b.badge = vi.fn(async (n) => { b.badges.push(n); return true; }); b.onDeepLink = (fn) => { b.link = fn; }; return b; };
+
+  it('AC10 sends the Dock badge the needs-you count, and each new count as it changes', async () => {
+    const desk = bridge();
+    const s = stubServer();
+    render(<App deps={{ get: s.get, Events: s.Events, store: undefined, routes: SOME, desk }} />);
+    await screen.findByText(/^As of /);
+    expect(desk.badges).toEqual([25]);
+    s.send('home', { ...fixture(), needs_you: { count: 24, put_off: 0, oldest_at: null } });
+    s.send('home', { ...fixture(), needs_you: { count: 0, put_off: 0, oldest_at: null } });
+    expect(desk.badges).toEqual([25, 24, 0]);
+  });
+
+  it('AC7 a deep link from the popover opens its screen', async () => {
+    const desk = bridge();
+    const s = stubServer();
+    render(<App deps={{ get: s.get, Events: s.Events, store: undefined, routes: SOME, desk }} />);
+    await screen.findByText(/^As of /);
+    act(() => desk.link('/inbox/studia-web%20SV-3844'));
+    expect(await screen.findByText('Inbox page')).toBeTruthy();
+    act(() => desk.link('https://evil.example/'));
+    expect(screen.getByText('Inbox page')).toBeTruthy();
+  });
+
+  it('AC6 keeps when the Mac went offline, for the popover, and forgets it once back', async () => {
+    await open();
+    act(() => { window.dispatchEvent(new Event('offline')); });
+    expect(Number(localStorage.getItem('desk:offline-since'))).toBeGreaterThan(Date.now() - 5000);
+    act(() => { window.dispatchEvent(new Event('online')); });
+    expect(localStorage.getItem('desk:offline-since')).toBeNull();
+  });
+});
+
 describe('the title bar, sidebar and status bar', () => {
   it('AC1 the needs-you pill and the Inbox badge follow the count, live, with no reload', async () => {
     const s = await open();

@@ -1,7 +1,17 @@
-// The card Desk.app shows before the desk-ui server's page can: ?state=unreachable|signed-out.
+// The card Desk.app shows before the desk-ui server's page can: ?state=unreachable|signed-out, and in
+// the menu-bar popover tray-down.
 const q = new URLSearchParams(location.search);
-const state = q.get('state') === 'signed-out' ? 'signed-out' : 'unreachable';
+const state = ['signed-out', 'tray-down'].includes(q.get('state')) ? q.get('state') : 'unreachable';
 document.getElementById(state).hidden = false;
+
+if (state === 'tray-down') {
+  const start = document.getElementById('start');
+  start.addEventListener('click', () => {
+    start.textContent = 'Starting…';
+    start.disabled = true;
+    window.desk?.trayStart();
+  });
+}
 
 const from = q.get('checkout');
 if (from) document.getElementById('install-cmd').textContent = `cd ${from} && ./install.sh`;

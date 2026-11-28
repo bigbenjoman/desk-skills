@@ -4659,6 +4659,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
  * @typedef {JsonEnvelope<'home', { queues: QueueAge[], usage: InputAge, levers: InputAge, memory: InputAge }> & {
  *   needs_you: { count: number, put_off: number, after_merge: number, oldest_at: string | null },
  *   machine: { running: number, cap: number | null, room: number, avail_gib: number },
+ *   health: { failing: string[] },
  *   levers: LeversFigures, usage: UsageFigures, repos: (RepoFigures | RepoFault)[], no_batch: string[] }} HomeView
  */
 /**
@@ -4761,6 +4762,18 @@ export function leversJson(p, now) {
     page: p.page ? p.file : null, built: inputAge(p.builtAt, now), figures: p.view?.line ?? null };
 }
 
+// The health watchdog's checks failing in any shown batch, by id, as each batch's last health run
+// recorded them (health.mjs, <state>/health.json): none read is none failing.
+/** @type {(list: any[]) => { failing: string[] }} */
+function healthJson(list) {
+  const failing = new Set();
+  for (const b of list.flatMap((r) => r.batches ?? [r])) {
+    if (!b.stateDir) continue;
+    try { for (const id of JSON.parse(readFileSync(join(b.stateDir, 'health.json'), 'utf8')).failing ?? []) if (typeof id === 'string') failing.add(id); } catch { /* no health run recorded */ }
+  }
+  return { failing: [...failing].sort() };
+}
+
 /** @type {(u: ReturnType<typeof usageOf>) => UsageFigures} */
 const usageJson = (u) => ({ reading: u.reading, running: u.running, held: u.held, held_by: u.heldBy });
 
@@ -4786,6 +4799,7 @@ export function homeJson(repos, { all = false, now = Date.now(), avail = availab
       const w = weightedRoom(headroom({ running, cap, avail, gate, perWorker }), mem);
       return { running, cap: cap ?? null, room: w.room, avail_gib: avail, ...(mem ? { gb_used: mem.used, gb_ceiling: mem.ceiling, room_light: w.light } : {}) };
     })(),
+    health: healthJson(ok),
     levers: leversJson(levers, now),
     usage: usageJson(usage),
     repos: list.map((r) => repoFigures(r, needs.get(r), now, checkin)),
