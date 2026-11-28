@@ -1,6 +1,6 @@
 // suite: gate (one definition of green)
 // layer: L2
-import { evaluateGate, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, agentLast, NO_REASON, UNREAD_FILES } from '../desk/bin/gate.mjs';
+import { evaluateGate, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, agentLast, NO_REASON } from '../desk/bin/gate.mjs';
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -308,8 +308,8 @@ t('DS-585 and an agent check still is not a person\'s step', holdNeedsPerson('li
 const factsAndCopy = ['launch/**: Ben confirms the launch date first', 'marketing/**: the client signs off the wording', 'sms/**: SMS template text, each message is billed',
   'content/**: design review by Sam before merging', 'partners/**: ask the partner for their logo'];
 t('DS-503 AC3 a fact only the person holds, or copy that costs, stays a person\'s', kinds(factsAndCopy), factsAndCopy.map(() => 'person').join());
-t('DS-503 a reason desk wrote itself (no reason given, the PR\'s files unreadable) is a person\'s, never a config gap',
-  `${kinds(['legacy/**'])} ${holdKind({ why: UNREAD_FILES })} ${holdKind({ why: `${NO_REASON} (scripts could not be compared, so held)` })}`, 'person person person');
+t('DS-503 a reason desk wrote itself (no reason given) is a person\'s, never a config gap',
+  `${kinds(['legacy/**'])} ${holdKind({ why: `${NO_REASON} (scripts could not be compared, so held)` })}`, 'person person');
 const order = [{ glob: 'a', why: 'read the bot comment' }, { glob: 'b', why: 'legal sign-off' }, { glob: 'c', why: 'x', routine: './c.sh' }, { glob: 'd', why: 'read the dry-run' }, { glob: 'e', why: 'y', routine: './e.sh' }];
 t('DS-503 agentLast puts a person\'s hold before an agent\'s, so the merge driver\'s note names the person\'s step', agentLast(order).map((h) => h.glob).join(''), 'bcead');
 const ciRows = [...setup.matchAll(/\| `` `([^`]+)` `` \|/g)].map((m) => m[1]).filter((x) => /^[^:]+: changes /.test(x));
@@ -632,5 +632,36 @@ rmSync(gtmp, { recursive: true, force: true });
   fail = false;
   t('DS-989 a failed read throws and keeps nothing, so the next loop reads again', JSON.stringify([threw, at(t0 + 60_000, 'h3').length, reads]), JSON.stringify([true, 2, 5]));
   t('DS-989 with no cache file every call reads', JSON.stringify([prFilesAt({ cache: openCache(null), repo: 'a/b', n: '7', head: 'h1', read }).length, prFilesAt({ cache: openCache(null), repo: 'a/b', n: '7', head: 'h1', read }).length, reads]), JSON.stringify([2, 2, 7]));
+}
+{
+  // DS-1097: an unreadable PR file list is read again after each wait, then from git, and throws (no hold)
+  // only when neither reads.
+  const { readPrFiles, nameStatusFiles, FILES_RETRY_MS } = await import('../desk/bin/gate.mjs');
+  const { execFileSync } = await import('node:child_process');
+  const dir = scratch('gate-git-');
+  const g = (args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  g(['init', '-q', '-b', 'main']);
+  g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'root']);
+  writeFileSync(join(dir, 'old.txt'), 'a\nb\nc\nd\ne\n'); writeFileSync(join(dir, 'keep.txt'), 'k\n');
+  g(['add', '.']); g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base']);
+  g(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+  g(['checkout', '-q', '-b', 'pr']);
+  g(['mv', 'old.txt', 'new.txt']); writeFileSync(join(dir, 'keep.txt'), 'k2\n');
+  g(['add', '.']); g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'pr']);
+  const head = g(['rev-parse', 'HEAD']).trim();
+  g(['checkout', '-q', 'main']);
+  writeFileSync(join(dir, 'main-only.txt'), 'm\n'); g(['add', '.']); g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'main moves']);
+  g(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+  const ghFailing = (times) => { const calls = { gh: 0 }; return { calls, run: () => { if (++calls.gh <= times) throw new Error('HTTP 502'); return 'from-gh.ts\n'; } }; };
+  const read = (gh, git = g) => { const waits = []; const files = (() => { try { return readPrFiles({ repo: 'a/b', n: '7', base: 'main', head, run: gh.run, git, sleep: (ms) => waits.push(ms) }); } catch { return null; } })(); return { files, waits, calls: gh.calls.gh }; };
+  t('DS-1097 the retries wait 2 then 8 seconds: three gh reads in all', JSON.stringify(FILES_RETRY_MS), '[2000,8000]');
+  t('DS-1097 AC1 gh failing once then answering: the retry\'s list is used, after one 2s wait', JSON.stringify(read(ghFailing(1))), JSON.stringify({ files: ['from-gh.ts'], waits: [2000], calls: 2 }));
+  t('DS-1097 AC2 gh failing three times: the files come from git\'s diff since the merge base, both sides of the rename, nothing main changed',
+    JSON.stringify(read(ghFailing(3))), JSON.stringify({ files: ['keep.txt', 'new.txt', 'old.txt'], waits: [2000, 8000], calls: 3 }));
+  t('DS-1097 AC3 gh and git both failing: readPrFiles throws, so prHolds gives no files and no hold',
+    JSON.stringify(read(ghFailing(3), () => { throw new Error('not a git repository'); })), JSON.stringify({ files: null, waits: [2000, 8000], calls: 3 }));
+  t('DS-1097 a head git does not have is not read as no files', read(ghFailing(3), (args) => (args[0] === 'fetch' ? '' : g(args.map((a) => (a === head ? 'f'.repeat(40) : a))))).files, null);
+  t('DS-1097 nameStatusFiles keeps both sides of a rename or copy, NUL-separated paths whole',
+    JSON.stringify(nameStatusFiles('M\0a b.ts\0R087\0old/x.ts\0new/x.ts\0C100\0src.ts\0copy.ts\0D\0gone.ts\0')), JSON.stringify(['a b.ts', 'new/x.ts', 'old/x.ts', 'copy.ts', 'src.ts', 'gone.ts']));
 }
 process.exit(fails ? 1 : 0);

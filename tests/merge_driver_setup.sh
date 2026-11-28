@@ -165,6 +165,8 @@ if (a[0] === 'pr' && a[1] === 'list') {
   process.stdout.write(fs.readFileSync(f, 'utf8'));
 } else if (a[0] === 'api') {
   const n = /pulls\/(\d+)\/files/.exec(a.join(' '))?.[1];
+  // "files": "unreadable": a file list GitHub never returns.
+  if (n && prs[n]?.files === 'unreadable') { console.error('gh: Server Error (HTTP 502)'); process.exit(1); }
   out(((n && prs[n]?.files) || ['src/a.txt']).join('\n'));
 } else if (a[0] === 'pr' && (a[1] === 'comment' || a[1] === 'update-branch')) {
   // recorded in gh.log above
