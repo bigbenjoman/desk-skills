@@ -142,10 +142,14 @@ export function appendChecked(slug, build, { registry = REGISTRY } = {}) {
 }
 
 // What spends a needs-you event `item`: a later change to its lever, or to any lever for an item that
-// names none. The levers view lists an item until one follows it; levers undo relists the ones a
-// decision it reverses spent.
+// names none. An item about a pair trial (its `pair`) is spent only by a later `pair` event of that pair,
+// Ben's answer: while a lever change has moved the pair off it, it is hidden instead (levers-auto.mjs
+// pairAsked), so an undo that puts the pair back asks again. The levers view lists an item until one
+// follows it; levers undo relists the ones a decision it reverses spent.
 const SPENDS = Object.freeze(['transition', 'override', 'thaw', 'trip']);
-export const spendsNeedsYou = (item, later) => SPENDS.includes(later.kind) && (item.lever == null || later.lever === item.lever);
+export const spendsNeedsYou = (item, later) => (item.pair != null
+  ? later.kind === 'pair' && later.pair === item.pair
+  : SPENDS.includes(later.kind) && (item.lever == null || later.lever === item.lever));
 
 // The log's events, oldest first, narrowed to `kinds` and to those at or after `since` when given. A
 // line that does not parse as an event is skipped and named in `bad` by its 1-based line number.

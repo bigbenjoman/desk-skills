@@ -50,8 +50,8 @@ import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { REGISTRY, DECISION_RULE, GUARDRAILS, leverFingerprints, isValued } from './lever-registry.mjs';
-import { appendWith, isStateChange, read, stampAfter, spendsNeedsYou } from './lever-log.mjs';
-import { leverStatesIn, trialId, holdbackEnd, pairTrial, ACTOR } from './levers-auto.mjs';
+import { appendWith, isStateChange, read, spendsNeedsYou, stampAfter } from './lever-log.mjs';
+import { leverStatesIn, trialId, holdbackEnd, pairAsked, pairTrial, ACTOR } from './levers-auto.mjs';
 import { recordLeverDecision } from './lever-changes.mjs';
 import { tryLock, unlock } from './dir-lock.mjs';
 import { seededRandom } from './seeded-random.mjs';
@@ -493,10 +493,11 @@ const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 
 // The states of a lever desk turned off. A recount never turns one back on: it asks Ben instead.
 const TURNED_OFF = Object.freeze(['reverted', 'frozen']);
-// The guardrail a logged revert `e` names, where it reverted on one with no estimate: an earlier
-// evaluation read a check with no figure as breached. Such a revert is void; null for any other event.
-const voidedBy = (e) => (e?.kind === 'transition' && TURNED_OFF.includes(e.to)
-  ? (e.guardrails ?? []).find((g) => guardCode(g.name) === e.reason_code && g.est == null) ?? null : null);
+// The guardrail logged event `e` ended on where that guardrail had no estimate (an earlier evaluation
+// read a check with no figure as breached), or null.
+const noEstimateGuard = (e) => (e.guardrails ?? []).find((g) => guardCode(g.name) === e.reason_code && g.est == null) ?? null;
+// That guardrail for a logged revert `e`: such a revert is void; null for any other event.
+const voidedBy = (e) => (e?.kind === 'transition' && TURNED_OFF.includes(e.to) ? noEstimateGuard(e) : null);
 // A guardrail with no figure: none to divide by, or no rows to measure. It never stands in the way of
 // an adopt as a failure does.
 const noFigure = (g) => g.est == null && ['too_early', 'no_data'].includes(g.status);
@@ -520,21 +521,32 @@ export const frozenText = (lever, name, why) => `${lever} is frozen in ${name} a
 const voidedText = (lever, name, e, g) => `${lever} was turned off in ${name} on ${String(e.at).slice(0, 10)} because ${guardMetric(g.name)} read as worse, `
   + `but that check had ${NO_FIGURE}: the tickets with ${lever} off had none to compare against, so the revert no longer counts. Keep ${lever} off, or test it again?`;
 
-// Raises one needs-you item for each void revert in repo `r`'s log while it is still its lever's latest
-// change there, and never twice for one revert.
-function raiseVoided(r, at, written) {
+// Raises one needs-you item for each void end in repo `r`'s log, never twice for one end: `voidOf(e)` is
+// the no-estimate guardrail that voids event `e` (or null), `stands(events, e)` whether the end still
+// wants an answer in the log as it now reads, `item(e)` what the item is about, `code` its reason code
+// and `text(e, g)` its question.
+function raiseVoidItems(r, at, written, { voidOf, stands, item, code, text }) {
   for (const e of r.log.events ?? []) {
-    const g = voidedBy(e);
+    const g = voidOf(e);
     if (!g) continue;
     const ny = appendWith(r.slug, () => {
       const events = read(r.slug).events;
       if (events.some((x) => x.kind === 'needs_you' && x.revert_id === e.id)) return null;
-      if (events.filter((x) => isStateChange(x, e.lever)).at(-1)?.id !== e.id) return null;
-      return { kind: 'needs_you', lever: e.lever, actor: ACTOR, reason_code: 'revert_no_figure', at: stampAfter(events, at), revert_id: e.id,
-        eval_id: e.eval_id, evidence_file: e.evidence_file, evidence_sha256: e.evidence_sha256, reason: voidedText(e.lever, r.name, e, g) };
+      if (!stands(events, e)) return null;
+      return { kind: 'needs_you', ...item(e), actor: ACTOR, reason_code: code, at: stampAfter(events, at), revert_id: e.id,
+        eval_id: e.eval_id, evidence_file: e.evidence_file, evidence_sha256: e.evidence_sha256, reason: text(e, g) };
     });
     if (ny) written.events.push(ny);
   }
+}
+
+// Raises one needs-you item for each void revert in repo `r`'s log while it is still its lever's latest
+// change there, and never twice for one revert.
+function raiseVoided(r, at, written) {
+  raiseVoidItems(r, at, written, {
+    voidOf: voidedBy, item: (e) => ({ lever: e.lever }), code: 'revert_no_figure', text: (e, g) => voidedText(e.lever, r.name, e, g),
+    stands: (events, e) => events.filter((x) => isStateChange(x, e.lever)).at(-1)?.id === e.id,
+  });
 }
 
 // What the evaluation does with one lever in one repo. `n` is the repo's arms, `priorReverts` how many
@@ -840,6 +852,7 @@ export function evaluate({
       });
     }
     // The repo's pair trial, once two quality-risk levers are kept alone.
+    if (!r.unreadable) raisePairVoided(r, at, written, registry);
     const pt = r.unreadable ? null : pairTrial({ slug: r.slug, events: r.log.events, states: r.states, values: null, registry, now });
     if (pt?.state === 'trial') lines.push(evaluatePair({ r, pt, today, at, now, frozen, registry, written }));
     if (lines.length) {
@@ -897,6 +910,24 @@ function evaluatePair({ r, pt, today, at, now, frozen, registry, written }) {
     decision: to ? d.decision : 'hold', reason_code: d.reason_code, reason: d.to && !to ? `${d.reason}; not written, as the pair trial changed while it was evaluated` : d.reason, next: d.next,
     ...(incomplete.length ? { missing: incomplete } : {}), audits, ...evidence, desk_commit_range: commitRange(used), claude_versions: [], inputs_age_s: inputsAge(r, now),
   };
+}
+
+// That guardrail for a logged pair event `e` that ended its trial: that end is void; null otherwise.
+const pairVoidedBy = (e) => (e?.kind === 'pair' && e.to === 'reverted' ? noEstimateGuard(e) : null);
+// The needs-you item a void pair-trial end `e` raises, in repo `name`, `g` the guardrail it named.
+const pairVoidedText = (e, name, g) => `The trial of ${e.levers.join(' with ')} together was ended in ${name} on ${String(e.at).slice(0, 10)} because ${guardMetric(g.name)} read as worse, `
+  + `but that check had ${NO_FIGURE}: the tickets without the pair had none to compare against, so the end no longer counts. Leave the pair ended, or test it again?`;
+
+// Raises one needs-you item for each void pair-trial end in repo `r`'s log while Ben has not answered it
+// (no later `pair` event of the pair) and the repo's pair is still that trial, ended (pairAsked), and
+// never twice for one end.
+function raisePairVoided(r, at, written, registry) {
+  const item = (e) => ({ pair: e.pair, levers: e.levers, trial_id: e.trial_id });
+  raiseVoidItems(r, at, written, {
+    voidOf: pairVoidedBy, item, code: 'pair_revert_no_figure', text: (e, g) => pairVoidedText(e, r.name, g),
+    stands: (events, e) => !events.slice(events.findIndex((x) => x.id === e.id) + 1).some((x) => spendsNeedsYou(item(e), x))
+      && pairAsked(item(e), pairTrial({ slug: r.slug, events, states: r.states, values: null, registry })),
+  });
 }
 
 // Writes an evaluation's evidence rows to its file in the repo's state folder.
