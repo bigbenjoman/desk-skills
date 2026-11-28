@@ -699,6 +699,20 @@ test('DS-1098 a check run naming no Actions run is kept; with none, the push run
   assert.equal(mixedState(many).state, 'unread');
 });
 
+// Recorded from GitHub for one main tip: filter=latest keeps a same-named check run per suite, and the
+// push runs' ids are the ones its Actions check runs' details_url name.
+test('DS-1098 on a recorded main tip only the push runs\' check runs are kept, not the workflow_run or schedule ones', () => {
+  const rec = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'base-red-main-tip.json'), 'utf8'));
+  const repo = 'bigbenjoman/desk-skills';
+  const gh = api({
+    [`repos/${repo}/commits/${rec.sha}/check-runs?filter=latest&per_page=100`]: { etag: 'W/"rc"', body: rec.check_runs },
+    [`repos/${repo}/actions/runs?head_sha=${rec.sha}&branch=main&event=push&per_page=100`]: { etag: 'W/"rp"', body: rec.push_runs },
+  });
+  const kept = ghRead(repo, { cache: null, run: gh.run, viaGit: false, branch: 'main' }).runs(rec.sha);
+  assert.deepEqual(kept.map((r) => r.name).sort(), ['bash 3.2', 'macOS plan', 'macOS shard 1/4', 'macOS shard 2/4', 'macOS shard 3/4', 'macOS shard 4/4',
+    'plan', 'shard 1/6', 'shard 2/6', 'shard 3/6', 'shard 4/6', 'shard 5/6', 'shard 6/6']);
+});
+
 // jq stands in for gh's own (gojq): the projections use nothing the two differ on.
 const hasJq = spawnSync('jq', ['--version']).status === 0;
 if (!hasJq) console.log('skip DS-970 projection check: jq not installed');
