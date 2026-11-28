@@ -5,8 +5,9 @@
 // Open Desk bring Desk's window to the front (window.desk.trayOpen); Start it starts the server's job.
 import { useCallback, useEffect, useState } from 'react';
 import { useColorScheme, usePrefs } from './color-scheme.js';
-import { waited } from './frame.jsx';
+import { machineLine, waited } from './frame.jsx';
 import { Icon } from './icons.jsx';
+import { ageTone, brokenFirst, hoursOf, waitedText } from './inbox.jsx';
 import { kept } from './kept.js';
 import { CACHE, SNAPSHOT } from './snapshot.js';
 import { Button, clock } from './system.jsx';
@@ -20,14 +21,13 @@ export const OFFLINE_SINCE = 'desk:offline-since';
 export const itemRoute = (item) => `/inbox/${encodeURIComponent(item.id)}`;
 // A time as a weekday and a clock, Tue 08:00.
 const dayTime = (ms) => `${new Date(ms).toLocaleDateString('en-GB', { weekday: 'short' })} ${clock(ms)}`;
-const ageOf = (item) => (item.since ? item.since : item.waited_s != null ? new Date(Date.now() - item.waited_s * 1000).toISOString() : null);
-const daysOf = (iso) => (iso ? (Date.now() - Date.parse(iso)) / 86_400_000 : 0);
 
-// The first TOP items as the Inbox orders them: production broken first, then needs-you's order.
-export const topItems = (items = []) => [...items.filter((i) => i.production_broken), ...items.filter((i) => !i.production_broken)].slice(0, TOP);
+// The first TOP items as the Inbox orders them.
+export const topItems = (items = []) => brokenFirst(items).slice(0, TOP);
 
-// One read: { state, snapshot, inbox }, state ok | down | signed-out. `get` is the page's fetch and
-// `store` Cache Storage, for the copy the window kept last while the server is down.
+// One read: { state, snapshot, inbox }, state ok | down | signed-out | error. `get` is the page's fetch
+// and `store` Cache Storage, for the copy the window kept last while the server is down. A server that
+// answers but cannot give its snapshot is `error`: running, so Start it would do nothing.
 export async function readGlance({ get = (u) => fetch(u), store = globalThis.caches } = {}) {
   let r;
   try { r = await get(SNAPSHOT); } catch {
@@ -36,8 +36,9 @@ export async function readGlance({ get = (u) => fetch(u), store = globalThis.cac
     return { state: 'down', snapshot, inbox: null };
   }
   if (r.status === 401) return { state: 'signed-out', snapshot: null, inbox: null };
-  if (r.status !== 200) return { state: 'down', snapshot: null, inbox: null };
-  const snapshot = await r.json();
+  let snapshot = null;
+  try { if (r.status === 200) snapshot = await r.json(); } catch { snapshot = null; }
+  if (!snapshot) return { state: 'error', snapshot: null, inbox: null };
   let inbox = null;
   try { const i = await get('/api/inbox'); if (i.status === 200) inbox = await i.json(); } catch { inbox = null; }
   return { state: 'ok', snapshot, inbox };
@@ -51,14 +52,6 @@ function Health({ health }) {
     : <span data-health="" className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-done"><span aria-hidden="true" className="size-[7px] rounded-full bg-done" />Healthy</span>;
 }
 
-// "● 7 workers · cap 30 · 27.5 GiB free"
-export function workersLine(m) {
-  if (!m) return null;
-  return [plural(m.running ?? 0, 'worker'), m.cap != null ? `cap ${m.cap}` : null, m.avail_gib != null ? `${Number(m.avail_gib).toFixed(1)} GiB free` : null].filter(Boolean).join(' · ');
-}
-
-// A usage window's use now, in percent: one whose reset has passed reads 0 (usage-pace.mjs windowUse).
-const use = (w, now) => (!w ? null : w.resetsAt * 1000 <= now ? 0 : Math.round(w.utilization * 100));
 function Meter({ label, pct, title }) {
   const tone = pct >= 100 ? 'text-fail' : pct >= 80 ? 'text-needs' : 'text-foreground';
   const fill = pct >= 100 ? 'bg-fail' : pct >= 80 ? 'bg-needs-solid' : 'bg-foreground';
@@ -70,12 +63,12 @@ function Meter({ label, pct, title }) {
     </div>
   );
 }
-function Usage({ usage, now }) {
-  const r = usage?.reading;
-  if (!r?.at) return null;
-  const five = r.none?.includes('five_hour') ? null : use(r.five_hour, now);
-  const seven = r.none?.includes('seven_day') ? null : use(r.seven_day, now);
-  const reset = r.seven_day?.resetsAt ? r.seven_day.resetsAt * 1000 : null;
+// Each window's use as the server worked it out (desk-q's home view, usage.pct).
+function Usage({ usage }) {
+  const pct = usage?.pct;
+  if (!pct) return null;
+  const five = pct.five_hour, seven = pct.seven_day;
+  const reset = usage.reading?.seven_day?.resetsAt ? usage.reading.seven_day.resetsAt * 1000 : null;
   return (
     <div data-usage="" className="flex flex-col gap-1.5">
       {five != null && <Meter label="Claude 5h" pct={five} title={`Claude 5h ${five}%`} />}
@@ -85,7 +78,7 @@ function Usage({ usage, now }) {
 }
 
 function Row({ item, open }) {
-  const at = ageOf(item);
+  const at = waitedText(item);
   const broken = item.production_broken;
   return (
     <li>
@@ -93,7 +86,7 @@ function Row({ item, open }) {
         className={`-mx-1.5 flex h-[34px] w-[calc(100%+12px)] items-center gap-2 rounded-md px-1.5 text-left text-[13px] hover:bg-muted focus-visible:shadow-[inset_0_0_0_2px_var(--focus)] focus-visible:outline-none ${broken ? 'text-fail' : ''}`}>
         <span className="w-[58px] shrink-0 truncate font-mono font-medium">{broken && <span aria-label="Production is broken">! </span>}{item.ticket ?? item.key}</span>
         <span className={`min-w-0 flex-1 truncate ${broken ? 'font-medium' : ''}`}>{item.question}</span>
-        {at && <span data-waited="" className={`shrink-0 font-mono text-xs tabular-nums ${broken || daysOf(at) >= 7 ? 'text-fail' : 'text-muted-fg'}`}>{waited(at)}</span>}
+        {at && <span data-waited="" className={`shrink-0 font-mono text-xs tabular-nums ${broken ? 'text-fail' : ageTone(hoursOf(item))}`}>{at}</span>}
         <span aria-hidden="true" className="text-muted-fg"><Icon name="chevron-right" size={14} /></span>
       </button>
     </li>
@@ -126,6 +119,10 @@ export function Tray({ desk = globalThis.window?.desk, get, store, online = () =
   const n = s?.needs_you?.count ?? 0;
   const offline = g?.state === 'ok' && !online();
   const items = topItems(g?.inbox?.items);
+  // Offline, the figures are the copy from when the Mac went offline: the stamp says when.
+  const stamp = offline
+    ? <span data-stamp="" className="ml-auto shrink-0 font-mono text-xs font-normal text-muted-fg">◌ As of {clock(Number(kept('localStorage', OFFLINE_SINCE)) || s?.at || t)}</span>
+    : <Health health={s?.health} />;
   let head, body = null, actions;
   if (!g) {
     head = <span className="text-[13px] text-muted-fg">Reading Desk…</span>;
@@ -134,23 +131,22 @@ export function Tray({ desk = globalThis.window?.desk, get, store, online = () =
     head = <><span className="text-fail"><Icon name="server-off" size={16} /></span>Desk's server isn't running.</>;
     body = <p className="py-2.5 text-[13px] text-muted-fg">Workers and the supervisor keep running.{s?.at ? ` The window shows the copy from ${clock(s.at)}.` : ''}</p>;
     actions = <Button variant="primary" onClick={start} disabled={starting}>{starting ? 'Starting…' : 'Start it'}</Button>;
-  } else if (g.state === 'signed-out') {
-    head = <>Desk isn't signed in</>;
+  } else if (g.state === 'signed-out' || g.state === 'error') {
+    head = g.state === 'error' ? <>Desk can't read its state</> : <>Desk isn't signed in</>;
     body = <p className="py-2.5 text-[13px] text-muted-fg">Open Desk to see why.</p>;
     actions = <Button variant="outline" onClick={() => open()}>Open Desk</Button>;
   } else if (n === 0) {
     const pass = g.inbox?.next_pass_at ? `Next pass ${clock(g.inbox.next_pass_at)}. ` : '';
     const running = s?.machine?.running ?? 0;
-    head = <><span aria-hidden="true" className="text-done">✓</span>Nothing needs you<Health health={s?.health} /></>;
+    head = <><span aria-hidden="true" className="text-done">✓</span>Nothing needs you{stamp}</>;
     body = <p data-quiet="" className="py-3.5 text-[13px] text-muted-fg">{pass}{running ? `${plural(running, 'worker')} ${running === 1 ? 'is' : 'are'} running.` : 'No workers are running.'}</p>;
     actions = <Button variant="outline" onClick={() => open()}>Open Desk</Button>;
   } else {
-    const since = Number(kept('localStorage', OFFLINE_SINCE)) || null;
     head = (
       <>
         <span aria-hidden="true" className="text-needs">◆</span>{n} need{n === 1 ? 's' : ''} you
         {!offline && s?.needs_you?.oldest_at && <span className="text-[12.5px] font-normal text-muted-fg">· oldest {waited(s.needs_you.oldest_at, t)}</span>}
-        {offline ? <span data-stamp="" className="ml-auto shrink-0 font-mono text-xs font-normal text-muted-fg">◌ As of {clock(since ?? s?.at ?? t)}</span> : <Health health={s?.health} />}
+        {stamp}
       </>
     );
     body = items.length
@@ -165,8 +161,8 @@ export function Tray({ desk = globalThis.window?.desk, get, store, online = () =
   return (
     <main aria-label="Desk" className="flex h-screen flex-col gap-2 overflow-hidden bg-popover px-4 py-3.5 text-foreground">
       <h1 data-head="" className="flex min-h-[22px] items-center gap-1.5 text-[15px] font-semibold">{head}</h1>
-      {figures && s?.machine && <p data-workers="" className="flex items-center gap-1.5 text-[12.5px] text-muted-fg tabular-nums"><span aria-hidden="true" className="size-[7px] rounded-full bg-run" />{workersLine(s.machine)}</p>}
-      {figures && <Usage usage={s?.usage} now={t} />}
+      {figures && s?.machine && <p data-workers="" className="flex items-center gap-1.5 text-[12.5px] text-muted-fg tabular-nums"><span aria-hidden="true" className="size-[7px] rounded-full bg-run" />{machineLine(s.machine, { dot: false, room: false })}</p>}
+      {figures && <Usage usage={s?.usage} />}
       {g && <div className="h-px shrink-0 bg-border" />}
       <div className="min-h-0 flex-1">{body}</div>
       {actions && <div className="flex items-center gap-2">{actions}</div>}

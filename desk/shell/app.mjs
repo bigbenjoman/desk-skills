@@ -24,7 +24,7 @@ export const ORIGIN = 'http://127.0.0.1:4823';
 export const PARTITION = 'persist:desk';
 export const RETRY_MS = 5000;
 export const UI_JOB = 'com.desk-skills.ui';
-// The glance (screen-spec §12): the popover's size, its page, and the global hotkey (Ben, 16 Nov).
+// The glance (screen-spec §12): the popover's size, its page, and the global hotkey.
 export const HOTKEY = 'Control+Alt+D';
 export const POPOVER = { width: 320, height: 360 };
 export const TRAY_PAGE = '/?view=tray';
@@ -174,6 +174,7 @@ export function createShell(electron, {
   const ses = session.fromPartition(PARTITION);
   let win = null, view = null, load = null, timer = null, attempt = 0;
   let pop = null;          // the menu-bar popover's window, once opened
+  let popWaiting = false;  // the popover could not read the server: it reads again once the window signs in
   let count = null;        // the needs-you count the page last sent, for the Dock badge
   let quitting = false;    // closing the window hides it, until the app quits
   let refusedToken = null; // the token the server refused at sign-in: not tried again until it changes
@@ -299,6 +300,7 @@ export function createShell(electron, {
       if (!win) return;
       load = r.loadToken; signedBoot = r.boot ?? ''; attempt = 0; fresh = true; view = 'app';
       quiet(win.loadURL(`${origin}/`));
+      if (popWaiting && pop?.isVisible()) { popWaiting = false; quiet(pop.loadURL(`${origin}${TRAY_PAGE}`)); }
     })().catch(() => { if (win) unreachable(); }).finally(() => { busy = null; });
     return busy;
   }
@@ -355,7 +357,7 @@ export function createShell(electron, {
     harden(pop);
     // Nothing kept to show with the server down: the shell's own card says so, with Start it.
     pop.webContents.on('did-fail-load', (_e, code, _desc, url, isMain) => {
-      if (isMain && code !== -3 && fromServer(url)) quiet(pop?.loadFile(page, { query: { state: 'tray-down' } }));
+      if (isMain && code !== -3 && fromServer(url)) { popWaiting = true; quiet(pop?.loadFile(page, { query: { state: 'tray-down' } })); }
     });
     pop.on('blur', () => { hiddenAt = Date.now(); pop?.hide(); });
     pop.on('closed', () => { pop = null; });
@@ -392,12 +394,13 @@ export function createShell(electron, {
     }
     return true;
   });
-  // Start it: the server's job, then a sign-in, then the popover reads again.
+  // Start it: the server's job, then a sign-in. The job takes a moment to listen, so the window's
+  // sign-in retries until it answers, and the popover reads again once it has.
   ipcMain.handle('desk:tray-start', async (e) => {
     if (!fromPop(e)) return false;
+    popWaiting = true;
     await kick();
     if (!win) open({ hidden: true }); else await connect();
-    if (pop?.isVisible()) quiet(pop.loadURL(`${origin}${TRAY_PAGE}`));
     return true;
   });
   ipcMain.handle('desk:tray-close', (e) => { if (!fromPop(e)) return false; pop.hide(); return true; });
@@ -413,7 +416,7 @@ export function createShell(electron, {
   const hotkey = electron.globalShortcut?.register?.(HOTKEY, togglePopover) ?? false;
   app?.on?.('will-quit', () => electron.globalShortcut?.unregisterAll?.());
 
-  return { open, connect, togglePopover, get view() { return view; }, get hotkey() { return hotkey; }, get tray() { return tray; }, get popover() { return pop; } };
+  return { open, connect, get view() { return view; }, get hotkey() { return hotkey; }, get popover() { return pop; } };
 }
 
 // One copy only: a second launch hands over to the first, whose window comes to the front.

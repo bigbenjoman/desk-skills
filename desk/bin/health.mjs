@@ -334,6 +334,8 @@ async function reviewerCheck(env, timeoutMs, retryMs) {
 function readRecord(state) {
   try { return JSON.parse(readFileSync(healthFile(state), 'utf8')); } catch { return null; }
 }
+// The checks a batch's last health run recorded as failing, by id: none recorded is none failing.
+export const failingChecks = (state) => (readRecord(state)?.failing ?? []).filter((id) => typeof id === 'string');
 
 // The real call of a login whose sign-in passed: the one made under HEALTH_TTL_MS ago, kept in
 // health.json's `calls` under `key`, or a new one. -> { refused: { status, why } | null, kept: { at } | null }

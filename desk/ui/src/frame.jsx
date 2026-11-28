@@ -145,11 +145,12 @@ function Pill({ needs, broken, onClick }) {
     : <span title={tip} aria-label={tip} className={cls}>{body}</span>;
 }
 
-// "● 7 workers · cap 30 · room for 7 more · 27.5 GiB free"
-export function machineLine(m) {
+// "● 7 workers · cap 30 · room for 7 more · 27.5 GiB free"; the menu-bar popover's, with its own dot,
+// "7 workers · cap 30 · 27.5 GiB free" (`dot` and `room` false).
+export function machineLine(m, { dot = true, room = true } = {}) {
   if (!m) return null;
-  return [`● ${plural(m.running, 'worker')}`, m.cap != null ? `cap ${m.cap}` : null,
-    m.room != null ? `room for ${m.room} more` : null, m.avail_gib != null ? `${Number(m.avail_gib).toFixed(1)} GiB free` : null]
+  return [`${dot ? '● ' : ''}${plural(m.running ?? 0, 'worker')}`, m.cap != null ? `cap ${m.cap}` : null,
+    room && m.room != null ? `room for ${m.room} more` : null, m.avail_gib != null ? `${Number(m.avail_gib).toFixed(1)} GiB free` : null]
     .filter(Boolean).join(' · ');
 }
 

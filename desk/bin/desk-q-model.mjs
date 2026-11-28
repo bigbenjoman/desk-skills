@@ -51,6 +51,7 @@ import { startRefresh, readCache, chargesByName, forCosts, unreadSources, allUnr
 import { readCosts, billingUrl, SUPPLIERS } from './costs.mjs';
 import { CLOUD_COST_UNKNOWN, CLOUD_COST_WHY } from './cloud-worker.mjs';
 import { itemKey, leaseTrialAsk, leaseTrialHome, needsCount, followCheckText } from './needs-you.mjs';
+import { failingChecks } from './health.mjs';
 import { readAsks } from './asks.mjs';
 import { latest as latestMerge, readLog as readMergeLog, shortSha } from './merge-log.mjs';
 import { agentVersion, lockVersion, oldCode, readInstalled } from './installed.mjs';
@@ -4630,7 +4631,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
  */
 /** @typedef {{ utilization: number, resetsAt: number }} UsageWindow */
 /** @typedef {{ five_hour: UsageWindow | null, seven_day: UsageWindow | null, at: number | null, none: string[] }} UsageReading */
-/** @typedef {{ reading: UsageReading, running: number, held: boolean, held_by: string[] }} UsageFigures */
+/** @typedef {{ reading: UsageReading, running: number, held: boolean, held_by: string[], pct: { five_hour: number | null, seven_day: number | null } | null }} UsageFigures */
 /** @typedef {{ id: string, slug: string, name: string }} RepoIdentity */
 /**
  * A repo row (repoRow) as homeJson and repoFigures read it: only the fields their JSON copies, so a
@@ -4763,19 +4764,21 @@ export function leversJson(p, now) {
 }
 
 // The health watchdog's checks failing in any shown batch, by id, as each batch's last health run
-// recorded them (health.mjs, <state>/health.json): none read is none failing.
+// recorded them.
 /** @type {(list: any[]) => { failing: string[] }} */
 function healthJson(list) {
-  const failing = new Set();
-  for (const b of list.flatMap((r) => r.batches ?? [r])) {
-    if (!b.stateDir) continue;
-    try { for (const id of JSON.parse(readFileSync(join(b.stateDir, 'health.json'), 'utf8')).failing ?? []) if (typeof id === 'string') failing.add(id); } catch { /* no health run recorded */ }
-  }
+  const failing = new Set(list.flatMap((r) => r.batches ?? [r]).filter((b) => b.stateDir).flatMap((b) => failingChecks(b.stateDir)));
   return { failing: [...failing].sort() };
 }
 
-/** @type {(u: ReturnType<typeof usageOf>) => UsageFigures} */
-const usageJson = (u) => ({ reading: u.reading, running: u.running, held: u.held, held_by: u.heldBy });
+// `pct`: each window's use at `now`, null for one the reading has none of, and null with no reading.
+/** @type {(u: ReturnType<typeof usageOf>, now: number) => UsageFigures} */
+const usageJson = (u, now) => {
+  const r = u.reading;
+  const pct = r?.at == null ? null : { five_hour: null, seven_day: null };
+  for (const k of pct ? Object.keys(pct) : []) if (r[k] && !r.none?.includes(k)) pct[k] = windowUse(r[k], now).pct;
+  return { reading: r, running: u.running, held: u.held, held_by: u.heldBy, pct };
+};
 
 /**
  * @param {Batch[]} repos
@@ -4801,7 +4804,7 @@ export function homeJson(repos, { all = false, now = Date.now(), avail = availab
     })(),
     health: healthJson(ok),
     levers: leversJson(levers, now),
-    usage: usageJson(usage),
+    usage: usageJson(usage, now),
     repos: list.map((r) => repoFigures(r, needs.get(r), now, checkin)),
     no_batch: none.map((r) => r.name),
   }, parts);
@@ -4822,7 +4825,7 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false } = {}) {
     tickets.push({ key: row.id, group, state: x?.k ?? null, pos: x?.pos ?? null, placed: !!x?.t.placed, lane: x?.t.lane ?? null, pr: x?.t.result?.pr ?? null, line: row.line });
   }
   const repo = r.error || !r.q ? { id: r.id, slug: r.slug, name: r.name, error: r.error ?? null } : repoFigures(r, needsCount(r), now, checkin);
-  return envelope('repo', now, { queues: queueAges([r], now), usage: inputAge(usage.reading?.at, now) }, { repo, tickets, usage: usageJson(usage) }, parts);
+  return envelope('repo', now, { queues: queueAges([r], now), usage: inputAge(usage.reading?.at, now) }, { repo, tickets, usage: usageJson(usage, now) }, parts);
 }
 
 /** @returns {TicketView} */

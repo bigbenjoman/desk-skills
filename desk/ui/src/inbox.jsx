@@ -124,9 +124,11 @@ const messageOf = (stdout) => {
 const recordLines = (stdout) => String(stdout ?? '').split('\n').filter((l) => l && !l.startsWith('MESSAGE ')).join('\n');
 
 // How long an item has waited, and whether that is past 3 days (amber) or 7 (red).
-const hoursOf = (item) => (item.since ? (Date.now() - Date.parse(item.since)) / 3_600_000 : (item.waited_s ?? 0) / 3600);
-const ageTone = (h) => (h >= 7 * 24 ? 'text-fail' : h >= 3 * 24 ? 'text-needs' : 'text-muted-fg');
-const waitedText = (item) => (item.since ? waited(item.since) : item.waited_s != null ? waited(new Date(Date.now() - item.waited_s * 1000).toISOString()) : '');
+export const hoursOf = (item) => (item.since ? (Date.now() - Date.parse(item.since)) / 3_600_000 : (item.waited_s ?? 0) / 3600);
+export const ageTone = (h) => (h >= 7 * 24 ? 'text-fail' : h >= 3 * 24 ? 'text-needs' : 'text-muted-fg');
+export const waitedText = (item) => (item.since ? waited(item.since) : item.waited_s != null ? waited(new Date(Date.now() - item.waited_s * 1000).toISOString()) : '');
+// The Inbox's order: production broken first, then the list's own.
+export const brokenFirst = (items) => [...items.filter((i) => i.production_broken), ...items.filter((i) => !i.production_broken)];
 
 // A repo's snapshot row, by the name needs-you gives it.
 const repoOf = (snapshot, name) => (snapshot?.repos ?? []).find((r) => r.name === name) ?? null;
@@ -669,7 +671,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox' }) {
     let out = items.filter((i) => (!repoF || i.repo === repoF) && (!kindF || i.kind === kindF));
     if (sort === 'held') out = [...out].sort((a, b) => (b.behind ?? 0) - (a.behind ?? 0));
     if (sort === 'repo') out = [...out].sort((a, b) => a.repo.localeCompare(b.repo));
-    return [...out.filter((i) => i.production_broken), ...out.filter((i) => !i.production_broken)];
+    return brokenFirst(out);
   }, [items, repoF, kindF, sort]);
   const broken = shown.filter((i) => i.production_broken);
   const rest = shown.filter((i) => !i.production_broken);
