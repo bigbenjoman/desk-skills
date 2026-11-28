@@ -107,7 +107,7 @@ t('AC6 the unfinished setup is listed as not set up, and only it', repos.not_set
 
 // ---- AC9, AC10: the Queue's groups and rows
 t('an id no repo has is a 404', (await get('/api/repos/acme__nope')).status, 404);
-t('an id that is not one is refused', (await get('/api/repos/..%2Fetc')).status, 400);
+t('an id that is a path is no repo: a 404', (await get('/api/repos/..%2Fetc')).status, 404);
 const q = (await get('/api/repos/acme__desk-skills')).body;
 t('the Queue names its repo', [q.id, q.repo, q.error, q.jira_browse], ['acme__desk-skills', 'desk-skills', null, 'https://jira.example.net/browse/']);
 const byGroup = (g) => q.rows.filter((r) => r.group === g).map((r) => r.key);
@@ -141,6 +141,21 @@ const named = Q.loadRepos(Date.now()).find((r) => r.slug === 'acme__desk-skills'
 const standing = { ...named, batch: null, q: null, rows: [], prs: [], done: 0, workers: null };
 const merged = Q.queuePageJson(Q.repoRow([standing, { ...named, batch: 'b2' }]));
 t('a queueless lead beside a named batch: the Queue lists the named batch, as its header counts', [merged.rows.filter((r) => r.group === 'ready').length, merged.figures?.ready], [12, 12]);
+
+// ---- a batch of a merged row that cannot be read: the Queue says so, as desk-q's head does
+const partly = Q.queuePageJson(Q.repoRow([{ ...named, batch: 'b2' }, { ...named, batch: 'bad', id: 'acme__desk-skills:bad', error: 'Unexpected end of JSON input' }]));
+t('an unreadable batch is named in the Queue', partly.unreadable, ["Batch bad's queue is unreadable, so its tickets are not counted: Unexpected end of JSON input"]);
+t('a Queue with every batch read names none', q.unreadable, []);
+
+// ---- a holder in another batch is recorded as "<key> in batch <x>": the row and the Repos card name its key
+const across = Q.queuePageJson({ ...named, passHolds: { 'DS-615': { with: ['DS-999 in batch other'], holds: [] } } }).rows.find((r) => r.key === 'DS-615');
+t('a holder in another batch is held by its key', [across.holders, across.need], [['DS-999'], 'waits for DS-999 in batch other (shared files)']);
+
+// ---- a repo whose slug has a space (a remote-less checkout's): its Queue opens
+mkdirSync(join(process.env.DESK_CONFIG_ROOT, 'repos', 'local__my app-1a2b'), { recursive: true });
+writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'repos', 'local__my app-1a2b', 'config.md'),
+  `## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${join(T, 'my app')}\` |\n\n`);
+t('a slug with a space opens its Queue', (await get('/api/repos/local__my%20app-1a2b')).status, 200);
 
 server.close();
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

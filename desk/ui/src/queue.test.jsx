@@ -64,10 +64,26 @@ describe('the Queue list', () => {
   });
 
   it('a needs-you row put off with not now has its own Put off group, which shows only when it has rows', async () => {
-    await open(queue({ rows: [...ROWS, row('DS-701', 'putoff', { state: 'needs' })] }));
+    await open(queue({ rows: [...ROWS, row('DS-701', 'putoff', { state: 'putoff' })] }));
     expect(groups()).toEqual(['needs', 'running', 'merging', 'ready', 'waiting', 'putoff', 'done']);
     expect(rowsIn('needs')).toEqual(['DS-700']);
     expect(rowsIn('putoff')).toEqual(['DS-701']);
+    // It reads as put off, as desk-q labels it, not as needing you.
+    expect(document.querySelector('[data-row="DS-701"] [data-state]').textContent).toBe('◇ put off');
+    expect(header('putoff').textContent).toBe('◇Put off· 1');
+  });
+
+  it("AC10 desk-q's longer hold names the files: the row still reads (collides), the files in its hover", async () => {
+    const rows = ROWS.map((x) => (x.key === 'DS-615' ? { ...x, need: 'waits for DS-606 (collides on src/f.ts, 1 of 1 place taken)' } : x));
+    await open(queue({ rows }));
+    const need = document.querySelector('[data-row="DS-615"]').children[3];
+    expect(need.textContent).toBe('waits for DS-606 (collides)');
+    expect(within(need).getByText('(collides)').title).toBe("DS-615 and DS-606 change the same files (src/f.ts, 1 of 1 place taken), so they don't run at the same time.");
+  });
+
+  it('names a batch whose queue cannot be read', async () => {
+    await open({ ...queue(), unreadable: ["Batch bad's queue is unreadable, so its tickets are not counted: Unexpected end of JSON input"] });
+    expect(screen.getAllByRole('alert').map((a) => a.textContent)).toContain("▲ Batch bad's queue is unreadable, so its tickets are not counted: Unexpected end of JSON input");
   });
 
   it("lists desk-q's counted items that are not ticket rows: Needs you's under it, checks after merge in their own group just below", async () => {

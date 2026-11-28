@@ -37,14 +37,18 @@ export function passLine({ supervisor_off: off, live, run_by: by, last, next }, 
 }
 
 const KEY = /(\b[A-Z][A-Z0-9]*-\d+\b|\(collides\))/;
+// desk-q's words for a hold on shared files: "(shared files)", or "(collides on <file>, <n> of <k> places taken; …)".
+const COLLIDES = /\((shared files|collides on [^)]*)\)/;
 
 // desk-q's WHAT IT NEEDS for a row, every key the queue knows a link to its page. A ready ticket held on
-// a shared file says "(collides)", as the canvas does, where desk-q says "(shared files)".
+// a shared file says "(collides)", as the canvas does, with the files desk-q names in its hover.
 function Need({ x, known, open, browse }) {
-  const text = x.holders?.length ? x.need.replace('(shared files)', '(collides)') : x.need;
+  const m = x.holders?.length ? x.need.match(COLLIDES) : null;
+  const text = m ? x.need.replace(COLLIDES, '(collides)') : x.need;
+  const files = m && m[1] !== 'shared files' ? ` (${m[1].slice('collides on '.length)})` : '';
   return text.split(KEY).map((part, i) => {
     if (part === '(collides)') {
-      return <span key={i} title={`${x.key} and ${x.holders.join(', ')} change the same files, so they don't run at the same time.`}
+      return <span key={i} title={`${x.key} and ${x.holders.join(', ')} change the same files${files}, so they don't run at the same time.`}
         className="underline decoration-dotted underline-offset-3">{part}</span>;
     }
     if (i % 2 && known.has(part)) return <span key={i} onClick={stopping}><TicketLink ticket={part} browse={browse} open={() => open(part)} /></span>;
@@ -73,7 +77,7 @@ const GROUPS = (name) => [
   ['merging', 'Merging', 'merging', null, false],
   ['ready', 'Ready', 'ready', 'Nothing ready. Waiting tickets start as their blockers finish.', false],
   ['waiting', 'Waiting', 'waiting', null, false],
-  ['putoff', 'Put off', 'needs', null, true],
+  ['putoff', 'Put off', 'putoff', null, true],
   ['done', 'Done', 'done', null, false],
 ];
 // Rows' React keys: an item and a ticket row may share a key, and two items may too.
@@ -247,6 +251,11 @@ export function Queue({ path, go, snapshot, get = (u, o) => fetch(u, o), now = D
           <span className="ml-auto text-[12.5px] text-muted-fg">Or run /desk-autopilot in a session.</span>
         </div>
       )}
+      {(q.unreadable ?? []).map((text) => (
+        <p key={text} role="alert" data-banner="unreadable" className="m-0 border-b border-b-fail-bd bg-fail-bg px-5 py-2.5 text-[13px]">
+          <span className="text-fail" aria-hidden="true">▲</span> {text}
+        </p>
+      ))}
       {view === 'board' ? <Board q={q} open={open} known={known} /> : <List q={q} name={name} open={open} known={known} />}
     </div>
   );

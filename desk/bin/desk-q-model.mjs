@@ -726,6 +726,8 @@ export function triageOf(at, key) {
 }
 // A ticket's lane: the queue's, else its triage record's `tr`.
 const laneOf = (t, tr) => (t.lane && t.lane !== '?' ? t.lane : tr?.lane ?? '?');
+// A ticket row's lane in the JSON views (repoJson's tickets, queuePageJson's rows): laneOf's, null where none is known.
+const rowLane = (b, t) => { const l = laneOf(t, triageOf(b, t.key)); return l === '?' ? null : l; };
 
 // A running ticket's stage: its worker's last marker, so it is never behind the worker, else the last
 // pass's reading of the queue. `log` says which; `at` is when the worker said it, or the last pass.
@@ -3709,8 +3711,9 @@ function holding(r, key) {
   }
   return { who: (rec?.with ?? []).filter((w) => holderHolds(r, w, key)), files: null };
 }
-// The tickets that still hold ticket `t` back on a shared file's budget.
-const holdersOf = (r, t) => holding(r, t.key).who;
+// The tickets that still hold ticket `t` back on a shared file's budget, by key: another batch's holder
+// is recorded as "key in batch x", whose key alone names its ticket.
+const holdersOf = (r, t) => [...new Set(holding(r, t.key).who.map((w) => String(w).split(' in ')[0]))];
 function heldWords(r, key) {
   const { who, files } = holding(r, key);
   if (!who.length) return null;
@@ -4834,7 +4837,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
  *   workers: { running: number, allowed: number | null, cap: number, ready_no_slot: number },
  *   all_done_by: string, wait_cause: string | null,
  *   batches: { id: string, name: string, running: number, needs_you: number }[], production_broken: string[],
- *   jira_browse: string | null, supervisor_off: boolean, run_by: string | null, no_slot_holders: { key: string, ready: number }[] }} RepoFigures
+ *   jira_browse: string | null, supervisor_off: boolean, run_by: string | null, no_slot_holders: { key: string, ready: number, state: string | null }[] }} RepoFigures
  */
 /** @typedef {RepoIdentity & { error: string }} RepoFault */
 /**
@@ -5004,7 +5007,7 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false } = {}) {
   for (const row of parts.rows) {
     if (row.open?.kind !== 'ticket') { group = groupKey.get(String(row.segs?.[0]?.[0] ?? '').trim()) ?? group; continue; }
     const x = all.find((y) => y.t.key === row.id);
-    tickets.push({ key: row.id, group, state: x?.k ?? null, pos: x?.pos ?? null, placed: !!x?.t.placed, lane: x?.t.lane ?? null, pr: x?.t.result?.pr ?? null, line: row.line });
+    tickets.push({ key: row.id, group, state: x?.k ?? null, pos: x?.pos ?? null, placed: !!x?.t.placed, lane: x ? rowLane(x.b ?? r, x.t) : null, pr: x?.t.result?.pr ?? null, line: row.line });
   }
   const repo = r.error || !r.q ? { id: r.id, slug: r.slug, name: r.name, error: r.error ?? null } : repoFigures(r, needsCount(r), now, checkin);
   return envelope('repo', now, { queues: queueAges([r], now), usage: inputAge(usage.reading?.at, now) }, { repo, tickets, usage: usageJson(usage) }, parts);
@@ -5020,12 +5023,15 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false } = {}) {
 // unmerged blockers. A repo with no batch yet has only its items, and figures only while a session's ask
 // gives it a home row.
 export function queuePageJson(r, { now = Date.now(), checkin = false } = {}) {
-  const id = { v: JSON_VERSION, generated_at: new Date(now).toISOString(), id: r.id, slug: r.slug, name: r.name, repo: r.repo ?? r.name, jira_browse: jiraBrowseOf(r.slug) };
+  // `unreadable`: each batch of a merged row whose queue cannot be read, said as desk-q's Queue head says it.
+  const id = { v: JSON_VERSION, generated_at: new Date(now).toISOString(), id: r.id, slug: r.slug, name: r.name, repo: r.repo ?? r.name, jira_browse: jiraBrowseOf(r.slug),
+    unreadable: (r.unreadable ?? []).map(unreadableText) };
   if (r.error) return { ...id, error: r.error, figures: null, passes: null, rows: [] };
   const { nc, gk } = needsGroups(r);
+  // A row put off reads as put off, as desk-q labels it (LABEL[gk(x)]).
   const item = (k) => (it) => {
     const { need, what } = itemTexts(r, it);
-    return { key: itemKey(it.t, it.item), kind: it.item.kind ?? 'item', group: k, state: k === AFTER ? AFTER : 'needs', pos: null, need,
+    return { key: itemKey(it.t, it.item), kind: it.item.kind ?? 'item', group: k, state: k === AFTER || k === PUT_OFF ? k : 'needs', pos: null, need,
       holders: [], behind: [], starts: '—', ships: '—', title: what || null, lane: null, size: null };
   };
   const items = [...nc.items.map(item('needs')), ...[...nc.follows, ...nc.checking].map(item(AFTER)), ...nc.offItems.map(item(PUT_OFF))];
@@ -5037,15 +5043,15 @@ export function queuePageJson(r, { now = Date.now(), checkin = false } = {}) {
   const of = (x) => x.b ?? r;
   const row = (x) => {
     const b = of(x), F = Fs.get(b), t = x.t, tr = triageOf(b, t.key) ?? {};
-    return { key: t.key, group: groupOf(gk(x)), state: x.k, pos: x.pos ?? null, need: segText(needSegs(b, x, now)),
+    return { key: t.key, group: groupOf(gk(x)), state: gk(x) === PUT_OFF ? PUT_OFF : x.k, pos: x.pos ?? null, need: segText(needSegs(b, x, now)),
       holders: x.k === 'ready' ? holdersOf(b, t) : [], behind: unmergedBlockers(b.q, t),
       starts: startsText(b, F, x, now), ships: shipsText(F, x, now), title: summaryOf({ r: b, x }) || null,
-      lane: laneOf(t, tr), size: tr.size ?? null };
+      lane: rowLane(b, t), size: tr.size ?? null };
   };
   const done = bs.flatMap((b) => Object.entries(b.q?.tickets ?? {}).filter(([, t]) => t.state === 'done' && !prRow(t)).map(([key, t]) => {
     const tr = triageOf(b, key) ?? {};
     return [String(isoOrNull(t.merged_at) ?? ''), { key, group: 'done', state: 'done', pos: null, need: '', holders: [], behind: [],
-      starts: '—', ships: '—', title: tr.summary ?? null, lane: laneOf(t, tr), size: tr.size ?? null }];
+      starts: '—', ships: '—', title: tr.summary ?? null, lane: rowLane(b, t), size: tr.size ?? null }];
   })).sort(([a], [c]) => c.localeCompare(a)).map(([, x]) => x);
   return { ...id, error: null, figures: repoFigures(r, nc, now, checkin),
     passes: { live: !!r.live, last: isoOrNull(r.last), next: isoOrNull(r.next), run_by: r.run?.by ?? null, supervisor_off: supervisorOff(r) },

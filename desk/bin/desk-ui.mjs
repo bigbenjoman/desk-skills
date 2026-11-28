@@ -244,15 +244,13 @@ function gitRepos(root = join(E.HOME, 'studia')) {
 // The repos the first run offers, and the only folders /api/terminal opens: none once desk is missing
 // or any repo is configured.
 const firstRun = (installed = deskInstalled(), repos = E.configuredRepos().length) => (installed && !repos ? gitRepos() : []);
-// A repo's Queue id: its slug, or <slug>:<batch> for a named batch.
-const QUEUE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,99})?$/;
 // The folders under the config root's repos/ with no config.md: a setup begun and never finished.
 // -> [{ slug, name }], `name` the repo's part of its slug.
 function notSetUp() {
   let slugs = [];
   try { slugs = readdirSync(join(E.deskConfigRoot(), 'repos'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort(); } catch { return []; }
   return slugs.filter((s) => E.SAFE_ID.test(s) && !existsSync(join(E.deskConfigRoot(), 'repos', s, 'config.md')))
-    .map((slug) => ({ slug, name: slug.includes('__') ? slug.slice(slug.indexOf('__') + 2) : slug }));
+    .map((slug) => ({ slug, name: E.shortName(slug) }));
 }
 function setup() {
   const installed = deskInstalled();
@@ -556,7 +554,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   async function queueRead(res, idPart) {
     let id;
     try { id = decodeURIComponent(idPart); } catch { return refuse(res, 400, 'repo', 'That is not a repo.'); }
-    if (!QUEUE_ID.test(id) || id.includes('..')) return refuse(res, 400, 'repo', 'That is not a repo.');
+    // Only ever compared with the loaded repos' and batches' ids, which desk made (a remote-less repo's
+    // slug may hold a space), so any id no repo has is a 404 rather than a pattern's 400.
+    if (!id || id.length > 300) return refuse(res, 400, 'repo', 'That is not a repo.');
     try {
       const { Q, all } = await loadAll();
       const r = Q.repoPlace(all, id);

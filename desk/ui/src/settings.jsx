@@ -4,6 +4,7 @@
 // & costs; nothing here runs a desk command.
 import { useEffect, useRef, useState } from 'react';
 import { DENSITIES, THEMES, usePrefsContext } from './color-scheme.js';
+import { useRead as useServerRead } from './connection.jsx';
 import { Button, clock } from './system.jsx';
 import { plural, short } from './words.js';
 
@@ -15,24 +16,10 @@ const day = (at) => {
     : `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${clock(at)}`;
 };
 
-// One read of a settings route: { data, failed }, read again when `url` changes.
+// One read of a settings route: { data, failed }, read again when `url` changes (connection.jsx useRead).
 function useRead(get, url) {
-  const [state, setState] = useState({ data: null, failed: false });
-  useEffect(() => {
-    if (!url) return undefined;
-    let live = true;
-    setState({ data: null, failed: false });
-    (async () => {
-      try {
-        const r = await get(url);
-        if (r.status !== 200) throw new Error(String(r.status));
-        const data = await r.json();
-        if (live) setState({ data, failed: false });
-      } catch { if (live) setState({ data: null, failed: true }); }
-    })();
-    return () => { live = false; };
-  }, [get, url]);
-  return state;
+  const read = useServerRead(get, url);
+  return { data: read?.body ?? null, failed: !!read?.error };
 }
 
 const COULD_NOT = "Couldn't read this from Desk's server. It tries again when you open the page.";
