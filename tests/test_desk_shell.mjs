@@ -478,12 +478,15 @@ release();
 await reSign;
 t('DS-735 the signed-in page takes it', [rw.loads, await re.ipc['desk:deep-link'](from(rw))], [[`${ORIGIN}/`, `${ORIGIN}/`], '/t/desk-skills/DS-678']);
 // A reload (the App updated banner's Reload) replaces the page: a link that arrives before the new
-// page asks waits for it. A same-document navigation or a subframe's leaves the page listening.
+// page asks waits for it. A same-document navigation, a subframe's, or one to another site (which
+// will-navigate then blocks, so the page stays) leaves the page listening.
 const reSent = rw.sent.length;
 rw.events['did-start-navigation']({ url: `${ORIGIN}/`, isMainFrame: true, isSameDocument: true });
 rw.events['did-start-navigation']({ url: `${ORIGIN}/x`, isMainFrame: false, isSameDocument: false });
+rw.events['did-start-navigation']({ url: 'https://github.com/x', isMainFrame: true, isSameDocument: false });
+rw.events['will-navigate']({ url: 'https://github.com/x', preventDefault: () => {} }, 'https://github.com/x');
 re.appEvents['open-url']({ preventDefault: () => {} }, 'desk://inbox');
-t('DS-735 a same-document or subframe navigation keeps the page listening', [rw.sent.length - reSent, rw.sent.at(-1)], [1, ['desk:deep-link', '/inbox']]);
+t('DS-735 a same-document, subframe or blocked navigation keeps the page listening', [rw.sent.length - reSent, rw.sent.at(-1)], [1, ['desk:deep-link', '/inbox']]);
 rw.events['did-start-navigation']({ url: `${ORIGIN}/`, isMainFrame: true, isSameDocument: false });
 re.appEvents['open-url']({ preventDefault: () => {} }, 'desk://t/desk-skills/DS-680');
 t('DS-735 a link during a reload is not sent to the page that is going', rw.sent.length - reSent, 1);

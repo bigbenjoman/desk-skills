@@ -354,9 +354,10 @@ export function createShell(electron, {
     win.webContents.on('will-navigate', stay);
     win.webContents.on('will-redirect', stay);
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    // A new document (a reload included) has not asked for links yet: one arriving now waits for it.
-    win.webContents.on('did-start-navigation', (d, _url, inPlace, isMain) => {
-      if ((d?.isMainFrame ?? isMain) && !(d?.isSameDocument ?? inPlace)) listening = false;
+    // A new document from the server (a reload included) has not asked for links yet: one arriving now
+    // waits for it. A navigation elsewhere is cancelled by `stay` below, so the page stays and listens.
+    win.webContents.on('did-start-navigation', (d, url, inPlace, isMain) => {
+      if ((d?.isMainFrame ?? isMain) && !(d?.isSameDocument ?? inPlace) && fromServer(d?.url ?? url)) listening = false;
     });
     // -3 is a load that another navigation replaced, not a failure.
     win.webContents.on('did-fail-load', (_e, code, _desc, url, isMain) => { if (isMain && code !== -3 && fromServer(url)) unreachable(); });
