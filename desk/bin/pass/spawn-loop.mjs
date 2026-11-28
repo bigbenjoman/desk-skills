@@ -86,7 +86,8 @@ export function* decideSpawn(s) {
   // race each other's pushes, or its late push is read as the new session's. A try its PR no longer needs
   // (merged, closed, or moved past its head) is ended first, as at any spawn, and abandons nothing. A
   // conflict try whose session was recorded abandoned after it was sent there has no wait (issue-1743:
-  // pass/shared.mjs cloudArchiveWait).
+  // pass/shared.mjs cloudArchiveWait): its new writer leases its pushes, and a push from the old session
+  // after it was recorded abandoned is reported as a push after an end is (pass.mjs lateCloudPush).
   if (s.archiveWait) {
     if (yield { type: 'fix-try-stale', key }) return yield skip;
     const done = yield { type: 'cloud-archive-wait', key };

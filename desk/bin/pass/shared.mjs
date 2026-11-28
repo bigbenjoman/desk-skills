@@ -259,8 +259,10 @@ export const cloudSessionLive = (t) => Boolean(t?.cloud?.session) && !t.cloud.ab
 // (cloud-worker.mjs readArchived). Recorded abandoned is not enough: nothing here can end a cloud
 // session, so until the person archives it, it may still push to the branch. The one exception is a
 // conflict try a session takes (cloudTakes), which went to that session first and found it gone (no
-// push in CLOUD_FIX_WAIT_MS, or a send that failed) before it was recorded abandoned (issue-1743): it
-// starts elsewhere at once, and the archive item on needs-you is housekeeping. -> its URL or id
+// push and no reply in its window, cloud-worker.mjs cloudFixWait, or a send that failed) before it was
+// recorded abandoned (issue-1743): it starts elsewhere at once, and the archive item on needs-you is
+// housekeeping. Its new writer guards against a late push from it instead (pass.mjs lateCloudPush, and
+// a new session's leased pushes, cloud-worker.mjs cloudFixPrompt). -> its URL or id
 export function cloudArchiveWait(t, archived) {
   const f = t?.fix, s = t?.cloud?.session;
   if (!cloudPrHere(t) || !f || f.finished || ['rereview', 'capture'].includes(f.kind) || !s || archived.has(s)) return null;

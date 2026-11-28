@@ -306,16 +306,27 @@ check "issue-1743 AC1 no local worker and no new cloud session start for it" '[ 
 echo '{"number":40,"state":"OPEN","headRefOid":"x","headRefName":"feat/CW-3","title":"feat: CW-3","url":"u","createdAt":"2026-11-20T10:00:00Z"}' > "$T/cloud-fixpr.json"
 out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1743 AC2 inside the stall window a live session is waited on, not recorded abandoned" '[ "$(field CW-3 state)" = "\"running\"" ] && [ "$(field CW-3 cloud.abandoned_at)" = null ] && echo "$out" | grep -qF "no push to PR #40 yet"'
-# The stall window passes with no push: the session is recorded abandoned and put on needs-you.
-q set CW-3 "cloud=$(node -e 'const c = JSON.parse(process.argv[1]); c.fix.sent_at = new Date(Date.now() - 3 * 3600e3).toISOString(); console.log(JSON.stringify(c))' "$(field CW-3 cloud)")"
+# Past the stall window from the send (3h, past the 2h a ticket with no ETA is given), but the session
+# replied on the PR half an hour ago: a reply counts as an answer, and the window runs from it.
+q set CW-3 "cloud=$(node -e 'const c = JSON.parse(process.argv[1]); c.fix.sent_at = new Date(Date.now() - 3 * 3600e3).toISOString(); c.opener = "cw-bot"; console.log(JSON.stringify(c))' "$(field CW-3 cloud)")"
+node -e 'const ago = (h) => new Date(Date.now() - h * 3600e3).toISOString(); console.log(JSON.stringify({ number: 40, state: "OPEN", headRefOid: "x", headRefName: "feat/CW-3", title: "feat: CW-3", url: "u", createdAt: "2026-11-20T10:00:00Z",
+  comments: [{ author: { login: "cw-bot" }, body: "<!-- desk-review:verdict -->", createdAt: ago(0.2) }, { author: { login: "cw-bot" }, body: "Merging main now", createdAt: ago(0.5) }] }))' > "$T/cloud-fixpr.json"
 out=$(node "$B/pass.mjs" 2>&1)
-check "issue-1743 AC2 a session with no push in the stall window is recorded abandoned and put on needs-you's archive list" 'echo "$out" | grep -F "CW-3: its fix try 1 of 2 out to cloud session" | grep -qF "is recorded abandoned" && echo "$out" | grep -F "CW-3: its fix try 1 of 2 out to cloud session" | grep -qF "needs-you asks you to archive it" && jq -e ".pending | map(.session) == [\"session_01Vy49H7Z4T3CSgAhSxsuhqj\"]" "$T/state-cl/cloud-archived.json" >/dev/null'
+check "issue-1743 AC2 a session that replied on the PR within the window is still waited on, not recorded abandoned" '[ "$(field CW-3 state)" = "\"running\"" ] && [ "$(field CW-3 cloud.abandoned_at)" = null ] && echo "$out" | grep -F "no push to PR #40 yet" | grep -qF "its last reply at"'
+# The stall window passes with no push and no reply since the send: the session is recorded abandoned
+# and put on needs-you. Meanwhile it pushes once more, late, before the new session starts.
+echo '{"number":40,"state":"OPEN","headRefOid":"x","headRefName":"feat/CW-3","title":"feat: CW-3","url":"u","createdAt":"2026-11-20T10:00:00Z","comments":[]}' > "$T/cloud-fixpr.json"
+echo '{"headRefOid":"late1234abcd"}' > "$T/cloud-head.json"
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1743 AC2 a session with no push and no reply in the stall window is recorded abandoned and put on needs-you's archive list" 'echo "$out" | grep -F "CW-3: its fix try 1 of 2 out to cloud session" | grep -F "no push to PR #40 and no reply in" | grep -qF "is recorded abandoned" && echo "$out" | grep -F "CW-3: its fix try 1 of 2 out to cloud session" | grep -qF "needs-you asks you to archive it" && jq -e ".pending | map(.session) == [\"session_01Vy49H7Z4T3CSgAhSxsuhqj\"]" "$T/state-cl/cloud-archived.json" >/dev/null'
 # The same pass, or the next, starts it in a new cloud session while the archive item is still open
 # (a new session's start resets the ticket's cloud record, abandoned_at with it).
-[ -e "$T/cloud-prompt" ] || out=$(node "$B/pass.mjs" 2>&1)
+out2=''; [ -e "$T/cloud-prompt" ] || out2=$(node "$B/pass.mjs" 2>&1); out="$out$out2"
 check "issue-1743 AC3 the try starts in a new cloud session on the PR's branch with the archive item still open" '[ "$(field CW-3 state)" = "\"running\"" ] && grep -qF "Work a fix try on PR #40 of ticket CW-3" "$T/cloud-prompt" && grep -qF "It conflicts with \`main\`" "$T/cloud-prompt" && [ "$(field CW-3 cloud.fix.pr)" = 40 ] && [ "$(field CW-3 cloud.abandoned_at)" = null ] && jq -e "(.pending | map(.session) == [\"session_01Vy49H7Z4T3CSgAhSxsuhqj\"]) and ((.sessions // []) | length == 0)" "$T/state-cl/cloud-archived.json" >/dev/null && ! echo "$out" | grep -qF "It starts once that session is archived"'
 check "issue-1743 AC3 the old session is sent nothing more" '[ "$(wc -l < "$T/cloud-sent")" -eq 1 ]'
-q set CW-3 state=done; rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/cloud-prompt" "$T/cloud-fixpr.json" "$T/state-cl/cloud-archived.json"
+check "issue-1743 the new session leases every push against the head it starts from" 'grep -qF "git push --force-with-lease=feat/CW-3:<sha> origin feat/CW-3" "$T/cloud-prompt" && grep -qF "where <sha> is late1234abcd, the head you start from" "$T/cloud-prompt" && [ "$(field CW-3 cloud.fix.head)" = "\"late1234abcd\"" ]'
+check "issue-1743 the old session's push after it was recorded abandoned is reported, and recorded for needs-you" 'echo "$out" | grep -qF "CW-3: cloud session https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj pushed feat/CW-3 to late123 after desk recorded it abandoned" && jq -e "(.ended | map(select(.session == \"session_01Vy49H7Z4T3CSgAhSxsuhqj\"))[0] | .via == \"abandoned\" and .head == \"x\" and .pushed_head == \"late1234abcd\" and (.pushed_at != null))" "$T/state-cl/cloud-archived.json" >/dev/null'
+q set CW-3 state=done; rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/cloud-prompt" "$T/cloud-fixpr.json" "$T/cloud-head.json" "$T/state-cl/cloud-archived.json"
 # issue-1569: where §5 forbids AI attribution, the session is told so, and its PR is read for it before
 # the ticket is done: found, the pass removes it where config §3 lets it, and otherwise parks naming it
 # and the row, on the PR's branch.

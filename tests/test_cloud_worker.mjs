@@ -17,6 +17,7 @@ import { attributionForbidden } from '../desk/bin/desk-env.mjs';
 import { costTable, ticketCost, preflightLine } from '../desk/bin/worker-cost.mjs';
 import { runningHere } from '../desk/bin/maintenance.mjs';
 import { ranInCloud } from '../desk/bin/cloud-worker.mjs';
+import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE } from '../desk/bin/cloud-worker.mjs';
 import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, CLOUD_END_MSG } from '../desk/bin/cloud-worker.mjs';
 import { cloudStartCommand, cloudStartPark, loginEnv, firstRunGaps, firstRunPark, externalImports, tilde } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
@@ -619,6 +620,24 @@ t('issue-1743 AC1 the conflict follow-up names the base, the files and how to me
 t('issue-1743 AC1 and like every try it ends with a push to the same branch', cm.includes('push to that same branch: open no new PR') && cm.includes('always end it with a push'), true);
 const cn = cloudFixMsg({ pr: 40, branch: 'b', fix: { ...conflictFix, files: null, draft: true } });
 t('issue-1743 a conflict try with no files listed says how to name them, and a draft why it stays one', cn.includes('git merge-tree --write-tree --name-only origin/main HEAD') && cn.includes('so it cannot leave draft'), true);
+// issue-1743 AC1/AC2: the window a sent try is given is cloudStall's margin of the ticket's ETA.
+t('issue-1743 AC2 a sent try is given CLOUD_STALL_SHARE of the ticket\'s ETA', cloudFixWait({ ms: 4 * 3_600_000, from: 'estimate' }), 4 * 3_600_000 * CLOUD_STALL_SHARE);
+t('issue-1743 AC2 with no ETA it is given CLOUD_FIX_WAIT_MS', [cloudFixWait(null), cloudFixWait({ ms: 0 })].join(), `${CLOUD_FIX_WAIT_MS},${CLOUD_FIX_WAIT_MS}`);
+// A reply is a PR comment by the PR's opener after the send, not one of desk's marker comments.
+const fixSent = '2026-11-28T10:00:00Z';
+const cmt = (login, body, createdAt) => ({ author: { login }, body, createdAt });
+t('issue-1743 AC1 the session\'s latest PR comment after the send is its reply',
+  cloudFixReply({ comments: [cmt('cw-bot', 'on it', '2026-11-28T10:20:00Z'), cmt('CW-Bot', 'merged main, pushing', '2026-11-28T10:40:00Z')], opener: 'cw-bot', since: fixSent }), '2026-11-28T10:40:00.000Z');
+t('issue-1743 AC2 a comment before the send, by someone else, or desk\'s own marker comment is no reply',
+  cloudFixReply({ comments: [cmt('cw-bot', 'old', '2026-11-28T09:00:00Z'), cmt('person', 'ping', '2026-11-28T10:30:00Z'), cmt('cw-bot', '<!-- desk-review:verdict v=1 --> clean', '2026-11-28T10:30:00Z')], opener: 'cw-bot', since: fixSent }), null);
+t('issue-1743 AC2 with no opener recorded nothing counts as a reply', cloudFixReply({ comments: [cmt('cw-bot', 'on it', '2026-11-28T10:20:00Z')], opener: null, since: fixSent }), null);
+// issue-1743: a new session replacing one given up on leases its pushes; one with no head is as before.
+const fl = cloudFixPrompt({ key: 'CW-3', repo: 'acme/widgets', pr: 40, branch: 'claude/cw-3', fix: conflictFix, rules: {}, text: 'T', head: 'abcd1234' });
+t('issue-1743 a new session after an abandoned one pushes only with a lease on the head it starts from',
+  fl.includes('git push --force-with-lease=claude/cw-3:<sha> origin claude/cw-3') && fl.includes('where <sha> is abcd1234, the head you start from') && fl.includes('push nothing more'), true);
+t('issue-1743 with no head given the new session prompt names no lease', cloudFixPrompt({ key: 'CW-3', repo: 'r', pr: 40, branch: 'b', fix: conflictFix, rules: {}, text: 'T' }).includes('force-with-lease'), false);
+t('issue-1743 needs-you says a session pushed after desk recorded it abandoned, not after it ended it',
+  cloudArchiveAsks([{ key: 'A', session: 'session_a', url: 'u/a', at: 'x' }], new Map([['session_a', { session: 'session_a', branch: 'feat/a', via: 'abandoned', pushed_at: 'z' }]]))[0]?.why, 'it pushed to feat/a after desk recorded it abandoned');
 // A cloud session's brief lists what a local fix worker's does (fix-tries.mjs fixItems).
 const pg = cloudFixMsg({ pr: 40, branch: 'b', fix: { try: 1, of: 2, pr: 40, kind: 'review', head: 'cccc', findings: [], person_gaps: ['AC3 price copy'] } });
 t('issue-1552 a review try names the gaps only the person settles, to leave alone', pg.includes('only the person\'s call') && pg.includes('- AC3 price copy'), true);
