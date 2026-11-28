@@ -92,7 +92,7 @@ import { queueWriter, layOrder, LOCK_WAIT_MS } from './queue-writer.mjs';
 import { resortQueue, resortLine, plannedFiles, placedMoves, projectedFinish, placedMoveText, placedMoveRecord, placedLanded, movesPlaced, moveThresholdMin, FALLBACK_SLOT_HOURS,
   priorityMode, priorityRank, priorityHold, priorityHoldLine, inheritedRank, deferringOrder, unstarted, reach } from './spawn-order.mjs';
 import { runAudits, endedFromExit, auditsRunning, auditsIn, auditWanted, reviewModel } from './levers-audit.mjs';
-import { enroll as shadowEnroll, wanted as shadowWanted, shadowFile, runShadows, shadowsRunning } from './shadow-review.mjs';
+import { enroll as shadowEnroll, wanted as shadowWanted, shadowFile, runShadows, shadowsRunning, trialFromLedger as shadowTrial } from './shadow-review.mjs';
 import { LANDED_FORMAT, landedOf, mergeMethodOf } from './merge-landed.mjs';
 import { MISSED_PREFIX, LEDGER_BY_ENV, ledgerOn, queueDifference, ledgerTarget, recordMode, restoreQueue, REBUILT_MARK } from './queue-ledger.mjs';
 import { fold as ledgerFold, append as ledgerAppend, verdictHeld } from './ticket-ledger.mjs';
@@ -6175,8 +6175,10 @@ function enrollShadow(key, pr, head, reviews, handle, base = null) {
   if (DRY || REPO_SLUG == null || !key || pr == null || !head || !localReviewSet(E.configValue('local-review'))) return;
   try {
     const file = shadowFile(REPO_SLUG);
-    if (!shadowWanted(file, key, pr)) return;
-    const item = shadowEnroll(file, { ticket: key, pr, head, base, body: latestReview(reviews, handle)?.body });
+    // The PRs taken are counted from the ticket ledger's shadow_review events (with no ledger, from the file).
+    const trial = LEDGER_ON ? shadowTrial(LEDGER_AT.repoDir) : null;
+    if (!shadowWanted(file, key, pr, trial)) return;
+    const item = shadowEnroll(file, { ticket: key, pr, head, base, trial, body: latestReview(reviews, handle)?.body });
     if (item) out.push(`shadow review: ${key} PR #${pr} queued for a local review at ${String(head).slice(0, 12)}, beside its cloud verdict`);
   } catch (e) { report.failed.push(`shadow review of ${key} PR #${pr} not queued: ${String(e?.message ?? e).split('\n')[0]}`); }
 }
@@ -7240,7 +7242,8 @@ if (!DRY) {
     if (au.line) out.push(au.line);
   } catch (e) { out.push(`levers audits: not run (${String(e?.message ?? e).split('\n')[0]})`); }
   // The first cloud PRs whose verdict a pass took are reviewed here too, at the same head, one at a time
-  // per repo, as worker shadow.<TICKET> (shadow-review.mjs). It holds nothing while it runs.
+  // per repo, as worker shadow.<TICKET> (shadow-review.mjs). The merge driver holds each PR until its
+  // review is logged, and one with a missed P0/P1 until a local review at a later head is clean.
   if (REPO_SLUG != null) {
     try {
       const sr = await runShadows({
@@ -7263,10 +7266,21 @@ if (!DRY) {
           if (!LEDGER_ON) return true;
           let unnamed = false;
           ledgerAppend(LEDGER_AT.repoDir, [{ id: `shadow_review:${item.ticket}:${item.pr}:${item.head}`, type: 'shadow_review', batch: LEDGER_AT.batch, key: item.ticket,
-            data: { pr: item.pr, head_sha: item.head, cloud: rec.cloud, local: rec.local, missed: rec.missed } }],
+            data: { pr: item.pr, head_sha: item.head, cloud: rec.cloud, local: rec.local, missed: rec.missed, round: rec.round } }],
           { by: 'pass', skip: (st, ev) => { unnamed = !Object.hasOwn(st.batches, ev.batch ?? ''); return unnamed || (st.tickets[ev.key]?.shadow_reviews ?? []).some((x) => x.pr === ev.data.pr && x.head_sha === ev.data.head_sha); } });
           return !unnamed;
         },
+        // A hold's outcome (lifted, or missed: merged unheld), beside it in the ledger.
+        ledgerHold: (item, outcome, head) => {
+          if (!LEDGER_ON) return true;
+          let unnamed = false;
+          ledgerAppend(LEDGER_AT.repoDir, [{ id: `shadow_hold:${item.ticket}:${item.pr}:${head}:${outcome}`, type: 'shadow_hold', batch: LEDGER_AT.batch, key: item.ticket,
+            data: { pr: item.pr, head_sha: head, outcome } }],
+          { by: 'pass', skip: (st, ev) => { unnamed = !Object.hasOwn(st.batches, ev.batch ?? ''); return unnamed || (st.tickets[ev.key]?.shadow_holds ?? []).some((x) => x.pr === ev.data.pr && x.head_sha === ev.data.head_sha && x.outcome === ev.data.outcome); } });
+          return !unnamed;
+        },
+        // The trial's record, read back from the ledger: the count and the summary are its.
+        readLedger: () => (LEDGER_ON ? shadowTrial(LEDGER_AT.repoDir) : null),
         cleanup: (item) => { if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); },
         room: reviewRoom,
       });

@@ -430,6 +430,10 @@ AUTHOR="$DESK_GITHUB_HANDLE"
 VERDICT_BY="$(node "$DESK_ENV_MJS" verdict-logins 2>/dev/null || printf '%s' "$AUTHOR")"
 BASE_BRANCH="$DESK_DEFAULT_BRANCH"
 SD="$DESK_STATE/merge-driver"; mkdir -p "$SD"
+# The repo's shadow trial of cloud verdicts (shadow-review.mjs): each PR in it is held from the moment its
+# local review is queued until it is logged, and one with a missed P0/P1 until a later head's is clean.
+SHADOW="$DESK_RUN_BIN/shadow-review.mjs"
+SHADOW_FILE="$(node "$SHADOW" file 2>/dev/null || true)"
 # What this run has logged per PR starts empty, so each start says every PR's state once. Only the
 # lock holder gets here, so a killed run's record is no one's. A sweep's batch loops share one record
 # per sweep driver, numbered by its sweep, so a line said on the last sweep is not said again.
@@ -1373,6 +1377,19 @@ EOF_RESOLVE
   fi
 
   approval_clear "$key"
+
+  # The shadow trial's hold, before any verdict is read and before an outside review's pass stands in
+  # for one: a clean cloud verdict, or an external §4 State check, does not lift it.
+  if [ -n "$SHADOW_FILE" ] && [ -f "$SHADOW_FILE" ]; then
+    src=0; shadow_why=$(node "$SHADOW" held "$n" 2>/dev/null) || src=$?
+    if [ "$src" -ne 1 ]; then
+      disarm "$n" "$g"
+      rm -f "$SD/green-$n"
+      if [ "$src" -eq 0 ]; then log "#$n $label at ${sha:0:9}, HELD by the shadow trial of cloud verdicts: $shadow_why — the pass lifts it"
+      else log "#$n could not read the shadow trial's holds (${shadow_why:-shadow-review.mjs failed}) — not merging it this loop"; fi
+      return 1
+    fi
+  fi
 
   # A clean review at the head stands in for a person's approval, for every PR whatever its title. Green
   # alone does not show one: only a repo whose CI runs a §4 State check reading the verdict has it in green.
