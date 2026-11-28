@@ -193,6 +193,28 @@ export function parseWorkerLocation(raw) {
   throw new DeskConfigError(`desk: config §3b "Worker location" is "${raw}" — want \`local\` or \`cloud\`. Refusing to guess.`);
 }
 
+// Config §3b "Cloud environment": the claude.ai/code environment cloud sessions run in and what it
+// provides, `<name>` or `<name>: <provides>`, each provided thing `db`, `browser` or
+// `services:<name>[,<name>…]` (§4 Local services by their compose service name). `none` or unset is no
+// environment: placement keeps every ticket that needs any of them local.
+//   -> { name, db, browser, services: [name] } | null, or throws DeskConfigError
+export function parseCloudEnv(raw) {
+  const v = String(raw ?? '').trim();
+  if (!v || isNone(v) || /^todo$/i.test(v)) return null;
+  const m = /^([^:\s][^:]*?)(?::\s+(.*))?$/.exec(v);
+  const bad = (why) => new DeskConfigError(`desk: config §3b "Cloud environment" is "${raw}" — ${why}; want \`<environment name>: db browser services:<name>,<name>\`, any of the three, or \`none\`. Refusing to guess.`);
+  if (!m) throw bad('it names no environment');
+  const env = { name: m[1].trim(), db: false, browser: false, services: [] };
+  for (const word of (m[2] ?? '').split(/\s+/).filter(Boolean)) {
+    const s = /^services:(.+)$/i.exec(word);
+    if (/^db$/i.test(word)) env.db = true;
+    else if (/^browser$/i.test(word)) env.browser = true;
+    else if (s && s[1].split(',').every(Boolean)) env.services.push(...s[1].split(','));
+    else throw bad(`\`${word}\` is none of them`);
+  }
+  return env;
+}
+
 // Config §3b "Phase 0 levers": names, one per backtick span (a span may hold several, split on commas
 // and spaces). Each lever named is pinned on for every ticket, outside any trial; `auto` beside them
 // hands every lever not named to desk's trials; `none` alone is every lever off and no trials. No row,
@@ -201,10 +223,14 @@ export function parseWorkerLocation(raw) {
 // the caller to name, and is never on.
 //   leverRow -> { on: [lever], unknown: [name], auto, invalid: message | null }
 //   parseLevers -> { on, unknown }
-export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'memory', 'preflight', 'question-handling', 'review-reuse', 'wrappers']);
-// The finder-model lever's on arm: the Agent tool alias desk-review's Claude finder seats run on while
-// the lever is on (desk-env model finder). One of the aliases parseWorkerModels takes for `finder=`.
-export const FINDER_MODEL_LEVER = 'sonnet';
+export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'memory', 'preflight', 'question-handling', 'review-reuse', 'worker-model', 'wrappers']);
+// A model lever's baseline arm (lever-registry.mjs `model`): the model §3b Worker models names for the
+// start, so a ticket on it runs as it would with no trial. Every other value is a model name.
+export const MODEL_BASELINE = 'config';
+// The model a model lever's on arm meant while it had two arms, by lever: a log event or a ticket's pin
+// written then names `on` (or `off`, the baseline), never a value, and reads as this model.
+export const MODEL_LEGACY_ON = Object.freeze({ 'finder-model': 'sonnet' });
+export const legacyModelValue = (lever, v) => (Object.hasOwn(MODEL_LEGACY_ON, lever) ? (v === 'on' ? MODEL_LEGACY_ON[lever] : v === 'off' ? MODEL_BASELINE : v) : v);
 export const LEVERS_AUTO = 'auto';
 export const leverWords = (items) => [...new Set((items ?? []).flatMap((x) => String(x).toLowerCase().split(/[\s,]+/)).filter(Boolean))];
 export function leverRow(items) {
@@ -289,12 +315,12 @@ export function spawnGateOf(row) {
 // §3b "Per-file collision budget": how many running tickets may name one file before a ticket naming
 // it waits. `<big> over <lines> lines, else <small>` gives a file longer than <lines> on the batch base
 // <big> places and any other <small>; a bare `<k>` gives every file k. `; serial: <glob>, ...` (or
-// `none`) keeps the files it names at 1. Unset (null) is `3 over 1000 lines, else 1; serial: none`. A
+// `none`) keeps the files it names at 1. Unset (null) is `3 over 1000 lines, else 2; serial: none`. A
 // row that does not read is 1 for every file, with `bad` saying so: a typo never loosens the guard. The
 // row is one code span: a cell of more than one is read whole and does not read, since its first span
 // alone would drop the serial list without a word.
 //   -> { big, lines, small, serial: [glob], bad: string | null }
-const FILE_BUDGET_DEFAULT = { big: 3, lines: 1000, small: 1, serial: [] };
+const FILE_BUDGET_DEFAULT = { big: 3, lines: 1000, small: 2, serial: [] };
 export function fileBudget(row) {
   if (row == null) return { ...FILE_BUDGET_DEFAULT, bad: null };
   const spans = [].concat(row);
@@ -518,6 +544,9 @@ export const TYPES = Object.freeze({
   'merge-method': oneOf('squash', 'merge', 'rebase'),
   'suite-weight': oneOf('heavy', 'light'),
   'status-table': oneOf('full', 'quiet'),
+  'queue-priority': oneOf('strict', 'soft', 'off'),
+  'placed-order': oneOf('keep', 'move-and-say'),
+  'overlap-holds': oneOf('merge', 'start'),
   'batches-run-by': oneOf('supervisor', 'session'),
   'ai-attribution': oneOf('forbidden', 'allowed'),
   regex: matching('a regular expression', (s) => { try { new RegExp(s); return true; } catch { return false; } }),
@@ -536,6 +565,7 @@ export const TYPES = Object.freeze({
   'worker-models': refusing(parseWorkerModels),
   'worker-effort': cell(refusing(parseWorkerEffort)),
   'worker-location': refusing(parseWorkerLocation),
+  'cloud-env': refusing(parseCloudEnv),
   'codex-review': cell(refusing(parseCodexReview)),
   'spawn-gate': matching('a spawn gate', () => true, spawnGateOf),
   'file-budget': cell({ parse(items) { const r = fileBudget(items); return r.bad ? fail(r.bad) : ok(r); } }, false),
@@ -663,11 +693,13 @@ export const ROWS = Object.freeze([
   v('dev-port', '3b', 'Preferred dev-server port', 'port', '3000', dflt('3000')),
   v('concurrency', '3b', 'Autopilot worker concurrency', 'concurrency', '2 / 3', dflt('2 / 3', { machine: 'autopilot-concurrency' })),
   v('memory-ceiling', '3b', 'Memory ceiling for parallel work (GB)', 'gb', '16', { machine: 'memory-ceiling-gb' }),
+  v('worker-memory', '3b', 'Worker memory weight (GB)', 'whole-or-none', '2', dflt('none')),
   v('spawn-gate', '3b', 'Spawn gate (available memory)', 'spawn-gate', 'start work > 8 GiB · hold 4–8 · drop to 1 below 4', dflt('start work > 8 GiB · hold 4–8 · drop to 1 below 4')),
   v('harm-swap-growth', '3b', 'Swap growth that holds spawns (GB)', 'gb', '2', dflt('2')),
   v('harm-tmpfs', '3b', 'tmpfs /tmp size that holds spawns (GB)', 'gb', '2', dflt('2')),
   v('harm-vmmem', '3b', 'WSL VM share of its grant that holds spawns (%)', 'whole', '90', dflt('90')),
-  v('file-budget', '3b', 'Per-file collision budget', 'file-budget', '3 over 1000 lines, else 1; serial: none', dflt('3 over 1000 lines, else 1; serial: none')),
+  v('file-budget', '3b', 'Per-file collision budget', 'file-budget', '3 over 1000 lines, else 2; serial: none', dflt('3 over 1000 lines, else 2; serial: none')),
+  v('overlap-holds', '3b', 'Overlap holds', 'overlap-holds', 'merge', dflt('merge')),
   v('test-cap', '3b', 'Test worker cap under the test lock', 'whole', '4', { machine: 'test-cap' }),
   v('light-lock-slots', '3b', 'Light lock slots', 'whole', '2', dflt('1', { machine: 'light-lock-slots' })),
   v('worker-budget', '3b', 'Autopilot per-worker budget (USD)', 'budget', '25', dflt('25')),
@@ -675,6 +707,8 @@ export const ROWS = Object.freeze([
   v('worker-models', '3b', 'Worker models', 'worker-models', 'standard=sonnet high=opus', dflt('default')),
   v('worker-effort', '3b', 'Worker effort', 'worker-effort', '0=medium 4b=high task=low', dflt('none')),
   v('worker-location', '3b', 'Worker location', 'worker-location', 'local', dflt('local')),
+  v('cloud-sessions', '3b', 'Cloud sessions at once', 'whole', '4', dflt('4')),
+  v('cloud-env', '3b', 'Cloud environment', 'cloud-env', 'widgets: db browser services:redis', dflt('none')),
   v('batches-run-by', '3b', 'Batches run by', 'batches-run-by', 'supervisor', dflt('session')),
   v('borrow-idle', '3b', 'Borrow idle workers', 'on-off', 'off', dflt('off')),
   v('park-after', '3b', 'Park an unanswered question after (minutes)', 'whole', '15'),
@@ -696,6 +730,10 @@ export const ROWS = Object.freeze([
   v('intake-query', '3b', 'Intake query', 'text', 'project = ABC AND labels = autopilot AND statusCategory = "To Do"', dflt('none')),
   v('triage-concurrency', '3b', 'Triage concurrency', 'whole', '1', dflt('1')),
   v('slot-candidates', '3b', 'Propose candidates for a free slot', 'on-off', 'off', dflt('off')),
+  v('queue-priority', '3b', 'Queue order: priority', 'queue-priority', 'soft', dflt('soft')),
+  l('checkout-worklogs', '3b', 'Check-out work logs', 'text', ['~/notes/worklog.md', '~/notes/daily/*.md'], dflt(['none'])),
+  v('placed-order', '3b', 'Queue order: placed tickets', 'placed-order', 'keep', dflt('keep')),
+  v('move-threshold', '3b', 'Queue order: move threshold', 'whole', '30', dflt('30')),
   // §4 Tracker
   v('tracker', '4', 'Tracker', 'tracker', 'jira'),
   v('jira-site', '4', 'Jira site', 'text', 'yourteam.atlassian.net'),
@@ -735,6 +773,7 @@ export const ROWS = Object.freeze([
   l('merge-holds', '4', 'Merge holds', 'merge-hold', ['backend/**: build and push Lambda images first (./scripts/build-lambda-images-local.sh)']),
   l('incidental-paths', '4', 'Incidental paths', 'text', ['pnpm-lock.yaml', 'docs/**']),
   l('append-only-paths', '4', 'Append-only paths', 'text', ['messages/*.json'], dflt(['none'])),
+  l('stale-check-paths', '4', 'Stale-check paths', 'text', ['pnpm-lock.yaml', 'prisma/schema.prisma']),
   v('merge-method', '4', 'Merge method', 'merge-method', 'squash'),
   v('repo-merge-settings', '4', 'Repo merge settings', 'text', 'auto-merge allowed; delete_branch_on_merge on'),
   v('gh-token-scopes', '4', 'gh token scopes', 'text', 'repo, workflow', unread),

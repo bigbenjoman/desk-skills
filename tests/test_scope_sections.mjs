@@ -294,7 +294,7 @@ const cw = decide(M('desk/bin/clears-when.mjs'), real);
 t('clears-when.mjs, reached through queue.mjs, runs the suites that claim it', [cw.scope, cw.suites], ['some', real.suites.map((s) => s.file).filter((s) => ALWAYS.includes(s) || real.claims.get('desk/bin/clears-when.mjs')?.has(s))]);
 // A script no suite names is unclaimed, and changing it runs everything: each of these has a claim.
 for (const [f, suite] of [['desk/bin/github-signin.mjs', 'test_playwright.mjs'],
-  ...['claude_activity.py', 'desk_repos.py', 'github_activity.py', 'jira_activity.py', 'window.py'].map((s) => [`skills/desk-checkout/scripts/${s}`, 'test_checkout.mjs'])]) {
+  ...['claude_activity.py', 'desk_repos.py', 'github_activity.py', 'jira_activity.py', 'window.py', 'worklog_activity.py'].map((s) => [`skills/desk-checkout/scripts/${s}`, 'test_checkout.mjs'])]) {
   const d = decide(M(f), real);
   t(`${f} runs ${suite}, not everything`, [d.scope, d.suites.includes(suite)], ['some', true]);
 }
@@ -385,7 +385,7 @@ t('DS-999 a new helper that runs code on load, or an edit that does not stand al
 ], ['a top-level statement that runs code when the module loads changed: const b = read();', 'a top-level statement that runs code when the module loads changed: export function f() {} main();', 'f does not stand alone', 'g moved',
   'the new b is a let, or a name already in use']);
 // DS-1003: a constant set by Object.freeze of a literal only holds data, so an edit to it narrows by name.
-const leversOld = schema.replace("'review-reuse', 'wrappers']);", "'review-reuse']);");
+const leversOld = schema.replace("'worker-model', 'wrappers']);", "'worker-model']);");
 const levers = byName(N('desk/bin/config-schema.mjs', leversOld, schema));
 // AC1: adding a lever reads as an edit to LEVERS by name, not as load-time code,
 // but TYPES, built on load, reaches LEVERS (through leverRow), so the real edit stays full and the reason says why.

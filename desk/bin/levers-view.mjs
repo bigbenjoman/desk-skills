@@ -12,7 +12,8 @@
 // under ~/.desk-autopilot/<slug>/ its levers.jsonl, lever-evals.jsonl, audit.jsonl, levers-evidence/
 // (the per-ticket outcome rows each evaluation used), the newest phase0-baseline-*.txt, and in the
 // repo's state folder and each named batch's its supervisor.json, health.json and post-merge.jsonl;
-// plus the machine-wide ~/.desk-autopilot/levers/pooled-evals.jsonl. A line that does not parse makes
+// plus the machine-wide ~/.desk-autopilot/levers/pooled-evals.jsonl, and each repo's change log
+// (desk-changes.mjs: git on its primary checkout, its config backups). A line that does not parse makes
 // the panels that read its file `error`, naming the file and line, and the rest build.
 //
 // The honesty rules: no verdict below the minimum sample in the smaller arm; every effect carries its
@@ -22,18 +23,22 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HOME, BATCHES_DIR, configuredRepos, deskConfigRoot, leverRow, localDay, repoConfigValues, shownNames } from './desk-env.mjs';
-import { REGISTRY, DECISION_RULE, KEPT_STATES as KEPT, decideChoices, isValued, preconditions, reasonWording, repoValuesOf, unassignableText } from './lever-registry.mjs';
+import { HOME, BATCHES_DIR, configuredRepos, deskConfigRoot, isNone, leverRow, localDay, repoConfigValue, repoConfigValues, repoDirs, rowStates, shownNames } from './desk-env.mjs';
+import { changeLog } from './desk-changes.mjs';
+import { REGISTRY, DECISION_RULE, KEPT_STATES as KEPT, PAIR_CHOICES, decideChoices, isValued, preconditions, reasonWording, repoValuesOf, unassignableText } from './lever-registry.mjs';
 import { parseBaseline } from './bench-report.mjs';
 import { ageWords, renderPage } from './levers-page.mjs';
 import { reworkSummary } from './rework.mjs';
 import { withDirLock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
 import { isStateChange, spendsNeedsYou } from './lever-log.mjs';
+import { pairAsked, pairTrial } from './levers-auto.mjs';
 import * as MS from './merge-stages.mjs';
 import * as RM from './review-misses.mjs';
 import * as ST from './stuck-time.mjs';
 import { listBatches } from './batches.mjs';
 import { excludedWhy, priorRevertsOf, revertTarget } from './levers-evaluate.mjs';
+import { ticketHours, timeMissing } from './phase0-report.mjs';
+import { quantile } from './quantile.mjs';
 
 export const VERSION = 1;
 const HOUR_S = 3600;
@@ -41,6 +46,8 @@ const HOUR_S = 3600;
 export const MAX_AGE_S = Object.freeze({ supervisor: 10 * 60, health: 20 * 60, evals: 26 * HOUR_S, pooled: 26 * HOUR_S, post_merge: 26 * HOUR_S });
 // Below this many tickets per arm a point estimate is not shown, only its interval.
 export const POINT_MIN_N = 10;
+// How far, in percent, time per ticket must move from before levers for the verdict to name it.
+const TIME_NAMED_PCT = 1;
 const WEEK_DAYS = 7;
 const DAY_MS = 86_400_000;
 // Events the change list shows: every automatic or manual change, not the per-ticket assignments.
@@ -91,9 +98,27 @@ export function costView(c, n, minN, adopted = false) {
     : { ...out, verdict: 'cant_rule_out_worse', label: "can't rule out worse" };
 }
 
+// Time per ticket on against off: each side's median hours, and the ratio of the medians worded
+// against its margin under the same minimum sample as cost. `n` is the smaller side of the tickets with
+// a time, which can be fewer than the lever's.
+export function timeView(t, minN) {
+  if (!t) return null;
+  const n = smallerArm(t.n);
+  const lo = t.lo90 ?? null;
+  const hi = t.hi90 ?? null;
+  const margin = t.margin ?? DECISION_RULE.time_ratio_max;
+  const out = { ratio: n != null && n >= POINT_MIN_N ? t.ratio ?? null : null, lo90: lo, hi90: hi, margin, scope: t.scope ?? null, n, min_n: minN,
+    hours: t.hours ?? null, excluded: t.n?.excluded ?? null };
+  if (n == null || n < minN) return { ...out, verdict: null, label: tooEarly(n, minN) };
+  if (lo == null || hi == null) return { ...out, verdict: null, label: 'no interval recorded' };
+  return hi < margin ? { ...out, verdict: 'not_slower', label: 'no slower than off' } : { ...out, verdict: 'cant_rule_out_slower', label: "can't rule out slower" };
+}
+
 // A guardrail's status from its probability of being worse than its margin: breached may show before
-// the minimum sample, because the revert rule fires early; ok and watching may not.
+// the minimum sample, because the revert rule fires early; ok and watching may not. One with no
+// estimate but a probability, or recorded too early, has no figure yet: too early, never breached.
 export function guardrailStatus(g, n, minN) {
+  if (g && g.est == null && (g.p_worse != null || g.status === 'too_early')) return 'too_early';
   if (!g || (g.p_worse == null && g.est == null)) return 'no_data';
   if (g.p_worse != null && g.p_worse >= DECISION_RULE.probability) return 'breached';
   if (n == null || n < minN) return 'too_early';
@@ -157,7 +182,7 @@ export function readBaseline(file) {
     base: {
       window: b.window, accepted: b.accepted, tickets_costed: b.perTicket?.over ?? null, starts: b.starts,
       cost: b.usdPerTicket, input_tokens: b.perTicket?.input ?? null, output_tokens: b.perTicket?.output ?? null,
-      fix_tries: b.fixTries, denials: b.denials,
+      fix_tries: b.fixTries, denials: b.denials, time_hours: b.timeHours, time_why: b.timeWhy,
     },
     error: null,
   };
@@ -259,10 +284,18 @@ const accepted = (r) => !!r.merged_at && !!r.merged_day;
 const mean = (xs) => (xs.length ? xs.reduce((n, v) => n + v, 0) / xs.length : null);
 const usdMean = (rows) => mean(rows.filter(costed).map((r) => r.cost));
 const sumOver = (rows, k) => rows.reduce((a, r) => a + r[k], 0);
-// Each metric: the tickets it reads (`of` them is its value), and the field its days are keyed by.
+// Each metric: the tickets it reads (`of` them is its value), and the field its days are keyed by. A
+// metric with `missing` leaves out each counted ticket it names a reason for, and counts it as excluded.
+const timed = (rows) => rows.filter(counted).filter((r) => !timeMissing(r));
 export const METRICS = Object.freeze({
   cost: { title: 'Cost per ticket', unit: 'usd', keyed_by: 'merged_at', over: (rows) => rows.filter(accepted).filter(costed), of: (rs) => mean(rs.map((r) => r.cost)), base: (b) => b?.cost ?? null, basis: 'per accepted ticket' },
   tokens: { title: 'Tokens per ticket', unit: 'input tokens', keyed_by: 'merged_at', over: (rows) => rows.filter(accepted).filter(costed).filter((r) => Number.isFinite(r.input)), of: (rs) => mean(rs.map((r) => r.input)), base: (b) => b?.input_tokens ?? null, basis: 'per accepted ticket' },
+  // The median, so one ticket parked for days cannot swamp it.
+  time: {
+    title: 'Time per ticket', unit: 'hours, first start to merge (median)', keyed_by: 'merged_at', over: (rows) => timed(rows).filter(accepted),
+    of: (rs) => quantile(rs.map(ticketHours), 0.5), base: (b) => b?.time_hours ?? null, base_why: (b) => (b ? (b.time_hours == null ? b.time_why ?? null : null) : 'no Phase 0 baseline'), basis: 'per accepted ticket',
+    missing: (rows) => rows.filter(counted).map(timeMissing).filter(Boolean),
+  },
   prompts: {
     title: 'Permission prompts per start', unit: 'denials per start', keyed_by: 'merged_at',
     over: (rows) => rows.filter(accepted).filter(counted).filter((r) => r.starts > 0 && Number.isFinite(r.denials)),
@@ -276,8 +309,9 @@ const val = (v) => round(v, 4);
 
 // One metric's 30 daily points ending yesterday, 6 weekly points ending last week, 12 monthly points
 // ending this month, its baseline and its nine callouts. A point with no tickets, or before the first
-// recorded day, is null.
-function trend(metric, rows, base, today, first) {
+// recorded day, is null. A metric with `missing` carries the tickets it left out, by reason; one with
+// `base_why` says why its baseline is null.
+function trend(metric, rows, base, today, first, baseWhy = null) {
   const mine = metric.over(rows);
   const at = (pred) => mine.filter((r) => pred(r.merged_day));
   const point = (pred, before) => (first == null || before < first ? null : val(metric.of(at(pred))));
@@ -296,9 +330,11 @@ function trend(metric, rows, base, today, first) {
     yesterday: at((x) => x === yesterday).length, last_week: at((x) => x >= lastWeekStart && x < thisWeek).length,
     mtd: at((x) => monthOf(x) === month && x < today).length, to_date: at((x) => x < today).length,
   };
+  const left = metric.missing ? metric.missing(rows) : null;
+  const excluded = left ? { total: left.length, by_reason: Object.fromEntries([...new Set(left)].sort().map((k) => [k, left.filter((x) => x === k).length])) } : null;
   return {
-    title: metric.title, unit: metric.unit, first_recorded: first, keyed_by: metric.keyed_by, counts,
-    baseline: { value: base == null ? null : val(base), basis: metric.basis },
+    title: metric.title, unit: metric.unit, first_recorded: first, keyed_by: metric.keyed_by, counts, ...(excluded ? { excluded } : {}),
+    baseline: { value: base == null ? null : val(base), basis: metric.basis, ...(metric.base_why ? { why: base == null ? baseWhy : null } : {}) },
     daily, weekly, monthly,
     callouts: {
       yesterday: day, dod_pct: pct(day, daily.at(-2).value),
@@ -319,7 +355,7 @@ function evalEvidence(e, layerMin) {
   return {
     eval_id: e.eval_id ?? null, at: e.at ?? null, state: e.state ?? null,
     n: { on: e.n?.on ?? null, off: e.n?.off ?? null, smaller: n, min: minN, ...(e.value && e.baseline ? { arms: [e.value, e.baseline] } : {}) },
-    effect: effectView(e.mechanism, n, minN), cost: costView(e.cost, n, minN, KEPT.includes(e.state)),
+    effect: effectView(e.mechanism, n, minN), cost: costView(e.cost, n, minN, KEPT.includes(e.state)), time: timeView(e.time, minN),
     guardrails: (e.guardrails ?? []).map((g) => ({ ...g, status: guardrailStatus(g, n, minN) })),
   };
 }
@@ -391,6 +427,11 @@ const LEVER_OFF = Object.freeze(['reverted', 'frozen']);
 // times desk has turned the lever off there and whether one more would freeze it, the sample a new test
 // starts towards, and each `levers decide` choice with its command. Empty for a lever the registry lacks.
 function decisionView({ e, before, all, repo, base }) {
+  // An item on a pair trial (levers-evaluate.mjs raisePairVoided) is decided on the pair's key.
+  if (e.pair != null) {
+    return { reason_code: e.reason_code ?? null, pair: e.pair, levers: e.levers ?? null, evidence: e.evidence_file ? { file: e.evidence_file, line: null } : null,
+      choices: PAIR_CHOICES.map((choice) => ({ choice, command: `levers decide ${repo} ${e.pair} ${choice}` })) };
+  }
   const reg = REGISTRY[e.lever];
   if (!reg) return {};
   const last = before.filter((x) => isStateChange(x, e.lever)).at(-1);
@@ -424,7 +465,8 @@ const panel = (state, body = {}, errors = []) => ({ state: errors.length ? 'erro
 const errs = (...reads) => reads.flat(Infinity).map((x) => x?.error).filter(Boolean);
 
 // The view model for the inputs under `root` and the configs under `configRoot`, as of `now`.
-export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(), now = Date.now(), tz = Intl.DateTimeFormat().resolvedOptions().timeZone, generatedAt = Date.now() } = {}) {
+// `changeLogs`, given, stands in for reading each repo's change log: (repo) -> { log, error }.
+export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(), now = Date.now(), tz = Intl.DateTimeFormat().resolvedOptions().timeZone, generatedAt = Date.now(), changeLogs = null } = {}) {
   const configured = configuredRepos(configRoot);
   const names = shownNames(configured.map((r) => r.slug));
   const repos = configured.map((r, i) => readRepo({ ...r, root: configRoot, name: names[i] }, root));
@@ -484,10 +526,12 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   for (const r of repos) {
     const evs = r.log.rows.filter((e) => !Number.isNaN(Date.parse(e.at))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     let unassignable = false;
+    let pt;
+    const pairNow = () => (pt === undefined ? (pt = r.items ? pairTrial({ slug: r.slug, events: evs, states: rowStates(r.items), values: null }) : null) : pt);
     evs.forEach((e, i) => {
       if (e.kind !== 'needs_you') return;
       const spent = evs.slice(i + 1).some((x) => spendsNeedsYou(e, x));
-      if (spent) return;
+      if (spent || (e.pair != null && !pairAsked(e, pairNow()))) return;
       leverItems.push({ kind: 'lever', repo: r.name, lever: e.lever ?? null, at: e.at, text: e.reason ?? null, command: `needs-you list ${r.name}`,
         ...decisionView({ e, before: evs.slice(0, i), all: evs, repo: r.name, base: `${join(root, r.slug)}/` }) });
       if (e.reason_code === 'state_unreadable') unassignable = true;
@@ -530,7 +574,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
         }
         const minN = e.min_n ?? min;
         const n = smallerArm(e.n);
-        const { effect, cost, guardrails } = evalEvidence(e, min);
+        const { effect, cost, time, guardrails } = evalEvidence(e, min);
         const chip = {};
         for (const g of guardrails) chip[g.status] = (chip[g.status] ?? 0) + 1;
         const last = changesBy.get(r.slug).get(lever);
@@ -539,7 +583,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
           repo: r.name, state: tripped ? tripped.to : e.state ?? null, ...(tripped ? { turned_off_at: tripped.at } : {}), as_of: e.at, stale: col.column === 'stale' || age(e.at, now, MAX_AGE_S.evals).stale,
           arm_share_7d: e.arm_share_7d ?? null,
           sample: { n, min: minN, max: e.max_n ?? DECISION_RULE.max_per_arm, on: e.n?.on ?? null, off: e.n?.off ?? null, pooled_on: e.n?.pooled_on ?? null, pooled_off: e.n?.pooled_off ?? null },
-          effect, cost,
+          effect, cost, time,
           guardrails, guardrail_chip: chip, decision: e.decision ?? null, reason_code: e.reason_code ?? null, reason: reasonWording(e.reason_code), next: e.next ?? null,
         };
       }),
@@ -587,7 +631,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   }));
   const changesAll = mergePerLever(changesRaw, tz).sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || (a.repo < b.repo ? -1 : 1));
   const week = changesAll.filter((e) => Date.parse(e.at) >= weekAgo);
-  const changes = panel(week.length ? 'ok' : 'empty', { events: week, all: changesAll, last_change: changesAll[0] ?? null }, errs(repos.map((r) => r.log)));
+  const changes = panel(week.length ? 'ok' : 'empty', { events: week, all: changesAll }, errs(repos.map((r) => r.log)));
 
   // P7 experiment overhead.
   const audits = repos.flatMap((r) => r.audit.rows.filter((a) => Date.parse(a.at) >= weekAgo).map((a) => ({ ...a, repo: r.name })));
@@ -630,7 +674,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   }, [...rowErrors, ...errs(repos.map((r) => r.evals), baseRead)]);
 
   // Trends.
-  const metrics = Object.fromEntries(Object.entries(METRICS).map(([k, m]) => [k, trend(m, rows, m.base(baseline), today, first)]));
+  const metrics = Object.fromEntries(Object.entries(METRICS).map(([k, m]) => [k, trend(m, rows, m.base(baseline), today, first, m.base_why?.(baseline) ?? null)]));
   const trends = panel(rows.length ? 'ok' : 'empty', { first_recorded: first, metrics }, [...rowErrors, ...errs(baseRead)]);
 
   // The desk-q line.
@@ -641,7 +685,10 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   const lineErrors = errs(repos.map((r) => r.evals), repos.map((r) => r.log), repos.map((r) => r.configRead), baseRead, rowErrors.map((error) => ({ error })));
   const common = { on_auto: status.on_auto, repos: repos.length, pinned: pinnedList };
   const vsBefore = metrics.cost.callouts.last_week_vs_before_pct;
-  const figures = { cheaper_pct: vsBefore == null ? null : round(-vsBefore, 1), kept: kept.size, testing: testing.size, needs_you: leverItems.length };
+  // Time is named only once it is at least TIME_NAMED_PCT faster or slower than before levers.
+  const timeVs = metrics.time.callouts.last_week_vs_before_pct;
+  const time = timeVs == null ? null : timeVs <= -TIME_NAMED_PCT ? 'faster' : timeVs >= TIME_NAMED_PCT ? 'slower' : 'same';
+  const figures = { cheaper_pct: vsBefore == null ? null : round(-vsBefore, 1), faster_pct: timeVs == null ? null : round(-timeVs, 1), time, kept: kept.size, testing: testing.size, needs_you: leverItems.length };
   let line;
   if (lineErrors.length) line = { state: 'broken', error: lineErrors[0], ...common };
   else if (!testing.size && !kept.size) line = { state: 'today', ...common, needs_you: leverItems.length };
@@ -653,7 +700,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   return {
     v: VERSION, generated_at: new Date(generatedAt).toISOString(), tz,
     repos: repoView, baseline,
-    panels: { status, waiting, cost, guardrails, board, changes, overhead, data_quality: dataQuality, trends, merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report') },
+    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogPanel(repos, changeLogs ?? ((r) => readChangeLog(r, configRoot, now)), tz), overhead, data_quality: dataQuality, trends, merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report') },
     line,
   };
 }
@@ -672,13 +719,48 @@ function mergeStagesPanel(configured, root) {
 
 // Each repo's latest per-arm report under `key` (levers-evaluate.mjs: `ask_report`, the asks' tokens and
 // dollars per ticket by step, pushes, digests, the share defaulted and the median answer latency;
-// `handoff_report`, tickets, dollars and handoffs per ticket), for each lever whose evaluation carries
+// `handoff_report`, tickets, dollars and handoffs per ticket; `value_report`, a model lever's tickets,
+// dollars per ticket and each value's decision against the baseline), for each lever whose evaluation carries
 // one, with that lever's baseline arm: { repos: [{ name, lever, at, state, baseline, arms: { <arm>: report } }] }.
 function armPanel(repos, latest, key) {
   return {
     repos: repos.flatMap((r) => [...latest.entries()].filter(([k, e]) => k.startsWith(`${r.slug}|`) && e[key] && Object.keys(e[key]).length)
       .map(([, e]) => ({ name: r.name, lever: e.lever, at: e.at, state: e.state ?? null, baseline: REGISTRY[e.lever]?.baseline ?? null, arms: e[key] }))),
   };
+}
+
+// One repo's change log (desk-changes.mjs) over the 30 days the trend charts show, read from its §2
+// Primary repo root against its own default branch, ticket key pattern and config. A repo with no root
+// configured has none to read; one whose read fails is an error naming the root. -> { log, error }
+function readChangeLog(r, configRoot, now) {
+  const { root } = repoDirs(r.slug, configRoot);
+  if (!root) return { log: null, error: null };
+  const value = (id) => { const v = repoConfigValue(r.slug, id, configRoot); return v && !isNone(v) ? v : null; };
+  try {
+    return { log: changeLog({ slug: r.slug, now, root, ref: `origin/${value('default-branch') ?? 'main'}`, pattern: value('ticket-pattern'), configPath: r.config }), error: null };
+  } catch (e) { return { log: null, error: { file: root, line: null, message: e.message } }; }
+}
+
+// Every repo's change log entries as one list, oldest first, each numbered from 1 in that order (the
+// number its line on the trend charts carries) and dated by its day in `tz` and how far through that day
+// it landed, for the charts to place it.
+function changeLogPanel(repos, read, tz) {
+  const errors = [];
+  const entries = [];
+  for (const r of repos) {
+    const { log, error } = read(r) ?? {};
+    if (error) errors.push(error);
+    for (const e of log?.entries ?? []) {
+      const ms = Date.parse(e.at);
+      if (Number.isNaN(ms)) continue;
+      const day = dayKey(ms, tz);
+      const [h, m] = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(ms)).split(':').map(Number);
+      entries.push({ ...e, repo: r.name, window_days: log.window_days ?? null, day, day_frac: round((h * 60 + m) / 1440, 4) });
+    }
+  }
+  entries.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : 0));
+  entries.forEach((e, i) => { e.n = i + 1; });
+  return panel(entries.length ? 'ok' : 'empty', { entries }, errors);
 }
 
 // Each repo's time parked by cause (stuck-time.mjs weekSummary) this ISO week and last, for the repos

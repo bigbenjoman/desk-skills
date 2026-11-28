@@ -34,8 +34,8 @@
 // worker fixes is red or no try is left, synced by a fix worker when its build failed behind the base.
 import { evaluateGate, stateFailing, approvalFiles, staleVerdict, stepFailed, latestPerCheck, externalPassed, loginIn, PENDING_LIMIT_MS, FAILED } from './gate.mjs';
 import { baseSplit, runnerOrResource } from './failure-class.mjs';
-import { IDLE_RECHECK_MS } from './batch-state.mjs';
-import { normaliseLine, readError } from './evidence.mjs';
+import { IDLE_RECHECK_MS, outsideRerunRecord } from './batch-state.mjs';
+import { normaliseLine, readError, pathsIn } from './evidence.mjs';
 import { stepFits } from './workflow-yaml.mjs';
 import { askCategoryIn } from './decisions.mjs';
 import { GRANTED, acceptOnly, acceptanceOn, acceptedAnswer, evidenceIn, grantComment, nameable, personsCall, recommendedOf, spokenFor } from './accept-gaps.mjs';
@@ -138,11 +138,17 @@ const operatorStuck = (notMine, ctx) => checksStuck(null, [], notMine, ctx);
 // against the base (againstBase), it also names the checks red on the base too, and those whose base
 // state is unknown.
 const checksFix = (mine, notMine, repo, base = null) => ({
-  kind: 'checks', what: `red: ${mine.map((f) => f.name).join(', ')}${base?.unknown.length ? `; base state unknown for ${base.unknown.map((f) => f.name).join(', ')} (no run of it read on ${base.branch} at the merge base or since)` : ''}`,
-  checks: mine.map((f) => ({ name: f.name, url: runUrl(repo, f.runId) })),
+  kind: 'checks', what: `red: ${mine.map((f) => f.name).join(', ')}${ownOf(mine, base)}${base?.unknown.length ? `; base state unknown for ${base.unknown.map((f) => f.name).join(', ')} (no run of it read on ${base.branch} at the merge base or since)` : ''}`,
+  checks: mine.map((f) => ({ name: f.name, url: runUrl(repo, f.runId), ...(f.own?.length ? { own_tests: f.own } : {}) })),
   not_mine: notMine.map(({ name, command, state }) => ({ name, command, ...(state ? { state: true } : {}) })),
   ...(base ? { base: base.branch, base_red: base.red.map((f) => f.name), ...(base.latest?.length ? { base_latest: base.latest.map((f) => f.name) } : {}) } : {}),
 });
+// The checks red on the base too whose failing tests are not all the base's (failure-class.mjs
+// baseSplit's `own`), each with the tests that are this PR's own, for a fix's `what`.
+const ownOf = (mine, base) => {
+  const own = mine.filter((f) => f.own?.length);
+  return own.length ? `; red on ${base?.branch ?? 'the base'} too, but failing its own tests there: ${own.map((f) => `${f.name} (${f.own.join(', ')})`).join('; ')}` : '';
+};
 // The red checks a worker would fix, read against the base (ctx.baseRead, failure-class.mjs
 // baseSplit): -> null with no read, a `held` call when every one is red on the base too, at the PR's
 // merge base or on the job's latest run since (no try is spent: the hold clears once the job passes
@@ -354,6 +360,37 @@ const lastLine = (s) => String(s ?? '').split('\n').filter(Boolean).at(-1) ?? ''
 // The merge driver's record that this head, merged into the base, fails §4 Merged-tree check: what git
 // and GitHub call clean, two migrations taking one revision above all. Held at a later head, it is spent.
 export const treeHeld = (t, s) => (t?.tree_check?.head && t.tree_check.head === s?.head ? t.tree_check : null);
+// A requeued ticket about to resume at Stage 7 (a handoff to it, or a parked round it resumes) whose PR
+// is in conflict with its base, or whose requeue note names a conflict, goes to a conflict fix try
+// instead (issue-1669): a Stage 7 session reads its PR as done and finishes with nothing to push, never
+// bringing the base in. An unfinished fix try keeps its own task, so it is never one of these.
+export const resumesAtSeven = (t) => !(t?.fix && !t.fix.finished) && t?.state === 'triaged'
+  && /^\s*7(?:\/9)?\b/.test(String((t?.handoff === 'pending' ? t.handoff_stage : t?.last_round?.stage) ?? ''));
+// A note that asks for the base to be brought in: names a conflict, a rebase, or merging the base in.
+// "No conflicts" names none.
+const CONFLICT_NOTE = /\bconflict(?:s|ing|ed)?\b|\brebas(?:e|ing)\b|\bmerge\s+(?:in\s+)?(?:origin\/)?(?:main|master|the base|base)\b/i;
+export const notesConflict = (notes) => (notes ?? []).some((n) => CONFLICT_NOTE.test(String(n).replace(/\bno (?:merge )?conflicts?\b/gi, '')));
+export const prInConflict = (s) => s?.mergeable === 'CONFLICTING' || s?.mergeState === 'DIRTY';
+// The park a Stage 7 session's DONE becomes when its PR is in conflict (pass/advance.mjs): the pass
+// sends a ticket parked so to the conflict fix try as it would a resume (pass.mjs).
+export const STAGE7_CONFLICT = 'CONFLICT at Stage 7 —';
+export const stageSevenConflictPark = (t) => t?.state === 'parked' && String(t.park?.question ?? '').startsWith(STAGE7_CONFLICT);
+// t: the queue ticket (resumesAtSeven); s: its PR's status as readPrStatus reads it; base: the default
+// branch; files: the files the PR conflicts on, or null (pass/fix-tries.mjs decideResumeConflicts reads
+// them only for a try that goes ahead); notes: the answers
+// recorded since its last park. -> null where Stage 7 goes ahead (the PR not open, or neither in
+// conflict nor named so), else fixCall's conflict answer: a requeue with the try, or stuck once the
+// PR's conflict tries are spent; `why` says which of the two sent it, and `noted` that the note did.
+export function resumeConflict(t, s, { base, files, notes }) {
+  if (s?.state !== 'OPEN' || !s.head) return null;
+  const dirty = prInConflict(s);
+  const noted = !dirty && notesConflict(notes);
+  if (!dirty && !noted) return null;
+  const why = dirty ? `PR #${s.pr} conflicts with ${base}` : `its requeue note names a conflict with ${base}`;
+  const done = t.fix_tries ?? [];
+  if (conflictSpent(done, s.head)) return { call: 'stuck', why: `${why}, and it is ${stillInConflict(t, done, base, null)}`, noted };
+  return { ...nextConflictTry(done, s.pr, s.head, conflictTry(base, files, s.isDraft !== false, null)), why, noted };
+}
 // A merged-tree failure goes the conflict's way, as a base's does (base-fix.mjs), with the check's output.
 const treeTry = (base, held, at) => ({ ...conflictTry(base, null, false, at), what: `fails §4 Merged-tree check merged into ${base}`, check: { command: held.command, output: held.output } });
 
@@ -370,7 +407,7 @@ const treeTry = (base, held, at) => ({ ...conflictTry(base, null, false, at), wh
 export function fixCall(t, s, ctx) {
   if (s?.state !== 'OPEN' || s.isDraft !== false || !s.head) return null;
   const done = t.fix_tries ?? [];
-  const dirty = s.mergeable === 'CONFLICTING' || s.mergeState === 'DIRTY';
+  const dirty = prInConflict(s);
   const tree = dirty ? null : treeHeld(t, s);
   const conflict = dirty || !!tree;
   let fix, split, base, now, built = null, waiting = false;
@@ -841,9 +878,39 @@ function takenGaps(person, judgement, alone, workerMay) {
 // A gap the review did not tag whose recommendation needs a denied route is the person's all the same:
 // tagged as their call wherever it is quoted, so a stuck reason gives it up to needs-you (personGapsIn).
 const personLabel = (workerMay) => (g) => (!personsCall(g) && deniedRoute(g, workerMay) ? `PERSON'S CALL · ${g}` : g);
+// A requirement gap whose only missing piece is a measurement no worker can run: tagged the person's
+// call, naming the command after `MEASURE:` in backticks (desk-review phase-5-requirements.md). -> the
+// command, or null.
+export const measureOf = (gap) => (personsCall(gap) ? /\bMEASURE:\s*`([^`\r\n]+)`/.exec(String(gap ?? ''))?.[1] ?? null : null);
+// A measurement gap on a criterion the ticket's Decisions already settle (`settled`, the labels
+// decisions-change.mjs settledCriteria reads, or a function returning them): it was asked and answered,
+// so it is never put to the person again. A worker posts the verdict again, citing the entry, and its
+// gap goes to that worker untagged, so if it outlasts the try it is not read back as the person's.
+// The criterion a measurement gap names before its command, as the ticket numbers it (AC3, DoD2), or null.
+const measuredCriterion = (gap) => {
+  const m = /\b(AC|DoD)\s?(\d+)\b/i.exec(String(gap ?? '').split(/\bMEASURE:/)[0]);
+  return m ? `${/^dod$/i.test(m[1]) ? 'DoD' : 'AC'}${m[2]}` : null;
+};
+const answeredMeasure = (gap, settled) => {
+  if (!measureOf(gap) || settled == null) return false;
+  const c = measuredCriterion(gap);
+  const have = typeof settled === 'function' ? settled() : settled;
+  return c != null && Array.isArray(have) && have.map((x) => String(x).toUpperCase()).includes(c.toUpperCase());
+};
+const ANSWERED_NOTE = ' [answered: the ticket\'s Decisions settle it, so post the verdict again with it under settled, citing the entry]';
+const untagged = (g) => g.replace(/PERSON['’]S CALL\s*·?\s*/, '');
+// How a draft's review gap reads to the person (needs-you.mjs): a measurement asks for its command's
+// number as the stuck reason does (personGapText), and one the ticket's Decisions already settle is
+// untagged and marked answered, so it is never asked again. Any other gap as the review wrote it.
+export const ANSWERED_ITEM = ' [answered: the ticket\'s Decisions settle it, so it is not asked again: send the PR back to a worker, which posts the verdict again citing the entry]';
+export const personGapLines = (gaps, { settled, workerMay } = {}) => (gaps ?? []).map((g) => (answeredMeasure(g, settled) ? `${untagged(g)}${ANSWERED_ITEM}` : measureOf(g) ? personGapText(g, workerMay) : g));
 // A tagged gap as the person's item names: with a recommendation no worker may carry out, the action
-// and the row, so the person, or a session §3 grants it, does it without asking anyone else.
+// and the row, so the person, or a session §3 grants it, does it without asking anyone else; a
+// measurement, the command and the one reply that settles it.
 const personGapText = (gap, workerMay) => {
+  const cmd = measureOf(gap);
+  const c = measuredCriterion(gap);
+  if (cmd) return `${gap} [no worker can run this measurement: run \`${cmd}\` and reply with the number${c ? `, naming ${c} ("${c}: <number>")` : ''}; answer.mjs writes it into the ticket's Decisions, which settles it, so it is not asked again]`;
   const r = deniedRoute(gap, workerMay);
   return r ? `${gap} [no fix try: its recommendation, "${recommendedOf(gap)}", needs config §3 ${r.row}, which workers are not granted: ${r.action} on the PR's branch yourself, or from a session allowed to, or take the other option]` : gap;
 };
@@ -883,7 +950,7 @@ export function reviewFix(t, review, opts = {}) {
   const gapsOpen = opts.judgement === 'yes' ? Number(review.verdict?.gaps) || 0 : 0;
   const allGaps = gapsOpen ? reviewGaps(review.body) : [];
   // The person's: a gap tagged their call, or one whose recommendation needs a route §3 denies workers.
-  const persons = (g) => personsCall(g) || deniedRoute(g, opts.workerMay) != null;
+  const persons = (g) => (personsCall(g) || deniedRoute(g, opts.workerMay) != null) && !answeredMeasure(g, opts.settled);
   const label = personLabel(opts.workerMay);
   const tagged = allGaps.filter(persons).map(label);
   // As personGapsCall reads a review with nothing open but the person's gaps.
@@ -914,7 +981,7 @@ export function reviewFix(t, review, opts = {}) {
   const comments = !counts || p2s ? null : typeof review.comments === 'function' ? review.comments() : review.comments;
   const inline = inlineFindings(comments).filter((x) => !listed.some((b) => owns(b.text, x.at)));
   const findings = [...listed, ...inline.map(({ sev, text }) => ({ sev, text }))];
-  const gaps = codeGaps ? allGaps.filter((g) => !persons(g)) : [];
+  const gaps = codeGaps ? allGaps.filter((g) => !persons(g)).map((g) => (answeredMeasure(g, opts.settled) ? `${untagged(g)}${ANSWERED_NOTE}` : g)) : [];
   if (counts ? !findings.length : !gaps.length && !taken.length) return null;
   // Before survivors: a gap repeating an earlier one's words at new sites reads to survivors as the same gap.
   const wide = !findings.length && !taken.length ? widening(done, gaps, opts) : null;
@@ -970,7 +1037,7 @@ export function personGapsCall(review, opts = {}) {
   const v = review.verdict, open = Number(v?.gaps) || 0;
   // A deferred P2 earns no try either (reviewFix), so it does not keep the gaps from the person.
   if (opts.judgement !== 'yes' || !open || reviewCounts(v) || (Number(v?.p2) > 0 && !(Number(v?.deferred) > 0))) return null;
-  const person = reviewGaps(review.body).filter((g) => personsCall(g) || deniedRoute(g, opts.workerMay) != null).map(personLabel(opts.workerMay));
+  const person = reviewGaps(review.body).filter((g) => (personsCall(g) || deniedRoute(g, opts.workerMay) != null) && !answeredMeasure(g, opts.settled)).map(personLabel(opts.workerMay));
   return person.length && open <= person.length ? { call: 'stuck', why: `${PERSON_GAPS}${person.map((g) => personGapText(g, opts.workerMay)).join('; ')}` } : null;
 }
 
@@ -1146,6 +1213,27 @@ export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, tar
     what: `review its head${moved ? `, moved by a merge from ${base ?? 'its base'}` : ''}: ${why}`, ...(targeted ? { targeted } : {}) } };
 }
 
+// A Stage 7 session that hands off partway through on context, leaving the branch where the last
+// handoff left it and no review verdict posted at its head, moved its PR no further. After
+// EMPTY_SEVEN_MAX of them in a row the pass stops resuming Stage 7 in a session: the PR's head goes to a
+// review try, and for a tracker ticket a Stage 8 session follows that try for the tracker step (`then`).
+export const EMPTY_SEVEN_MAX = 2;
+// t: the queue ticket. empties: its empty Stage 7 handoffs in a row, this one included. s: its open PR
+// as read now ({ pr, state, head }), or null. head: its worktree's HEAD, which must be the PR's head, or
+// the try would review a head without the session's commits. A PR head behind it parks too: the try is
+// recorded at the worktree's head, so fixTryStale would end it unspawned as a moved head before
+// busyWorktree could push the commits. tracker: the ticket is a tracker key.
+// -> null where Stage 7 resumes as before; { call: 'park', why } where there is no PR head for a try to
+// read, so Stage 7 stops resuming all the same; else reviewTry's answer, its try marked as replacing
+// Stage 7 (`replaces`) and carrying `then: '8'` where a Stage 8 session follows it.
+export function emptySevenTry(t, { empties, s, head, tracker }) {
+  if (empties < EMPTY_SEVEN_MAX) return null;
+  if (s?.state !== 'OPEN' || !s.head) return { call: 'park', why: 'it has no open PR, so its commits were never pushed for review' };
+  if (s.head !== head) return { call: 'park', why: `PR #${s.pr}'s head ${s.head.slice(0, 9)} is not its branch's head ${String(head).slice(0, 9)}, so the branch's commits were not all pushed for review` };
+  const c = reviewTry(t, { pr: s.pr, head, why: `its last ${empties} Stage 7 sessions handed off partway through on context with no new commit and no review verdict posted at its head` });
+  return c?.call === 'requeue' ? { ...c, fix: { ...c.fix, replaces: '7', ...(tracker ? { then: '8' } : {}) } } : c;
+}
+
 // A ready PR whose §4 State check of kind `verdict` is red, with no review at its head that reads as
 // not clean (that is reviewFix's), has a verdict the check rejects: none, one for an older head, or one
 // in a form the gate does not accept. The driver never reruns it, so it goes to a review worker under
@@ -1288,7 +1376,7 @@ export function gateTry(t, s, ctx) {
 }
 // A PR's gate, read only where it is red with nothing pending and no conflict holds it; else null.
 function readGate(s, ctx) {
-  if (s.mergeable === 'CONFLICTING' || s.mergeState === 'DIRTY') return null;
+  if (prInConflict(s)) return null;
   const gate = evaluateGate(s.checks ?? [], { required: ctx.required ?? [], advisory: ctx.advisory ?? [] });
   return gate.state === 'fail' && !gate.pending.length ? gate : null;
 }
@@ -1328,7 +1416,7 @@ export function draftGateTry(t, s, ctx) {
 // rerun once at its head first (classedRerun). ctx: { repo, operator, premerge (parsed), steps }, as
 // fixCall's, and classRerun { perm (§3 ci-rerun), reruns(name), rerunsOk(name), classes (the lever, on
 // unless false), changed ([path] the PR changes, or null unread) }. checks: its pr_status checks, which
-// hold each one's error lines and annotation paths.
+// hold each one's error lines, annotation paths and the paths its failed log names.
 const CLASSED = 'classed runner or resource';
 const OUTSIDE = 'its failed log names no file this PR changes';
 // Whether a check's error lines or annotation paths name a changed file: its full path, that path less
@@ -1342,11 +1430,29 @@ const GENERIC = new Set(['index', 'main', 'init', '__init__', 'setup', 'config',
   'function', 'group', 'operation']);
 const stem = (p) => String(p).split('/').pop().replace(/\.[^.]*$/, '');
 const wordIn = (name) => new RegExp(`(?:^|[^A-Za-z0-9_])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_])`);
+// Beyond those lines, every path the failed log names (log_paths, pass.mjs withErrors, read past the first
+// few error lines) is matched against each changed file, added, renamed or edited alike, by its file name, a
+// generic one too: the same repo path, or one ending in the other, has the same file name. A path the
+// failure itself names (on an error line, or an annotation's) also counts when it sits directly in a changed
+// file's own folder, as a suite's file sits beside the module it tests, or a repo-wide check names the
+// folder's files. Only that folder, as the repo names it or a package runner prints it: not its ancestors
+// or subfolders, and not a folder of the same name elsewhere (`packages/x/src/` for a change in `src/`); a
+// file directly in `tests/` has `tests/` as its own folder, so any failing suite there is related.
+const base = (p) => p.split('/').pop();
+const sameName = (p, ch) => base(p) === base(ch);
+const dirOf = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
+// A path as the repo names it, and less leading folders while two segments are left.
+const pathTails = (p) => { const s = p.split('/'); return [p, ...s.slice(1, -1).map((_, i) => s.slice(i + 1).join('/'))]; };
+const inDir = (p, ch) => !!dirOf(ch) && pathTails(dirOf(ch)).includes(dirOf(p));
 function namesChanged(c, changed) {
-  const text = [...errorLines(c), ...(c?.error_paths ?? [])];
-  const tails = changed.flatMap((p) => { const s = p.split('/'); return [p, ...s.slice(1, -1).map((_, i) => s.slice(i + 1).join('/'))]; });
+  const lines = errorLines(c);
+  const text = [...lines, ...(c?.error_paths ?? [])];
+  const tails = changed.flatMap(pathTails);
   const names = [...new Set(changed.map(stem))].filter((n) => n.length >= 4 && !GENERIC.has(n.toLowerCase())).map(wordIn);
-  return text.some((l) => tails.some((p) => l.includes(p)) || names.some((re) => re.test(l)));
+  if (text.some((l) => tails.some((p) => l.includes(p)) || names.some((re) => re.test(l)))) return true;
+  const failing = [...pathsIn(lines.join('\n')), ...(c?.error_paths ?? []), ...(c?.log_fail_paths ?? [])];
+  const all = [...failing, ...(c?.log_paths ?? [])];
+  return all.some((p) => changed.some((ch) => sameName(p, ch))) || failing.some((p) => changed.some((ch) => inDir(p, ch)));
 }
 // A `rerun` call while a rerun is left at this head, a `wait` while another job of a run to re-run is still
 // going (GitHub refuses a run in progress, and a refusal counts as a rerun tried) and the run is inside
@@ -1372,10 +1478,21 @@ function classedRerun(mine, checks, ctx) {
   const starts = inRuns.map((c) => Date.parse(c.started ?? '')).filter((x) => x > 0);
   const names = mine.map((f) => `"${f.name}"`).join(', '), one = mine.length === 1;
   if (going.length && starts.length && (ctx.now ?? Date.now()) - Math.min(...starts) < PENDING_LIMIT_MS) {
-    return { call: 'wait', why: `checks still running (${going.join(', ')}) in the run of ${runner ? `ones ${CLASSED}` : names}, re-run once they finish` };
+    // The outside case says why it waits as the rerun does, so the ticket reads as waiting on checks
+    // (batch-state.mjs checksRerun) before the rerun as well as after it.
+    return { call: 'wait', why: `checks still running (${going.join(', ')}) in the run of ${runner ? `ones ${CLASSED}` : `${names}, whose failed ${one ? 'log names' : 'logs name'} no file this PR changes`}, re-run once they finish` };
   }
   if (runner) return { call: 'rerun', why: `its ${names} ${one ? 'check is' : 'checks are'} ${CLASSED}, ended by the runner or a resource and not the code, so ${one ? 'it is' : 'they are'} re-run once before any fix worker`, gate: rerun.gate };
   return { call: 'rerun', why: `its ${names} ${one ? 'check\'s failed log names' : 'checks\' failed logs name'} no file this PR changes, so ${one ? 'its run is' : 'their runs are'} re-run once at this head, every job, before any fix worker`, gate: { ...rerun.gate, full: true } };
+}
+// While that rerun runs, undraftCall reads only pending checks and waits on them: the wait's reason, as
+// the draft's record (pass/undraft.mjs), keeps saying whose rerun it is, so the ticket still reads as
+// waiting on checks (batch-state.mjs checksRerun). Only while the record before it is that rerun, or
+// this wait, on the same PR at the same head; null otherwise.
+export function outsideRerunWait(t, c, pr, head) {
+  const u = t?.undraft;
+  if (c?.call !== 'wait' || !/^checks still running/.test(c.why ?? '') || !outsideRerunRecord(u) || u.pr !== pr || u.sha !== head) return null;
+  return /no file this PR changes/.test(c.why) ? c.why : `${c.why} in the rerun of checks whose failed logs name no file this PR changes`;
 }
 // A fix try or stuck reason for checks classedRerun left to go ahead, saying so.
 function withRerunNote(c, note) {
@@ -1501,6 +1618,22 @@ function reviewStep(review, what, how = '') {
 }
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
 
+// What fix try record `f` lists, read from its fields once for every brief that words it (fixBrief, and
+// cloud-worker.mjs cloudFixMsg for a cloud session): a review's findings as `<sev>: <text>`; the checks
+// left red as not its to fix; and a feedback try's threads, split into those with a thread (or with no
+// body flag), the review body's findings with a file:line (`listed`) and the body itself (`whole`), with
+// `cut` where that body was cut short.
+export function fixItems(f) {
+  const all = f?.threads ?? [];
+  const inBody = all.filter((x) => !x.id && x.body), whole = inBody.filter((x) => x.whole);
+  return {
+    findings: (f?.findings ?? []).map((x) => `${x.sev}: ${x.text}`),
+    leaveRed: [...(f?.not_mine ?? []).map((c) => c.name), ...(f?.builds ?? []), ...(f?.base_red ?? [])],
+    threads: all.filter((x) => x.id || !x.body), listed: inBody.filter((x) => !x.whole), whole,
+    cut: whole.some((x) => x.text.endsWith(' …')),
+  };
+}
+
 // The fix worker's briefing section, while its try is open. `review` as reviewStep reads it.
 export function fixBrief(t, review = null) {
   const f = t.fix;
@@ -1589,15 +1722,14 @@ export function fixBrief(t, review = null) {
       ? `Your PR #${f.pr} is open and out of draft on this branch, and its "${f.external.check}" check, which reads ${f.external.login}'s review, is red: ${f.external.login} reviewed its head ${String(f.head).slice(0, 12)}${f.decision === 'CHANGES_REQUESTED' ? ' and requested changes' : ''}. Post no desk review on this PR: ${f.external.login}'s next review of the head you push is what the check reads. ` +
         `That check stays red while that review still lists a finding it blocks on, so carrying a finding, or leaving one for later, does not clear it: fix each finding quoted below, whatever its severity, or park (AUTOPILOT_PARK) naming the one you cannot fix and why. Ending with nothing pushed leaves the check red and spends this try.`
       : `Your PR #${f.pr} is open and out of draft on this branch, and the merge driver will not merge it while its review feedback is open (§3 merge-feedback-first)${f.decision === 'CHANGES_REQUESTED' ? ': a reviewer has requested changes' : ''}.`);
-    const threads = (f.threads ?? []).filter((x) => x.id || !x.body), inBody = (f.threads ?? []).filter((x) => !x.id && x.body);
+    const { threads, listed, whole, cut } = fixItems(f);
     if (threads.length) {
       lines.push('Its unresolved review threads:', '');
       for (const x of threads) lines.push(`- ${x.text}`);
       lines.push('');
     }
-    if (inBody.length) {
+    if (listed.length || whole.length) {
       const who = f.external ? `${f.external.login}'s` : 'the';
-      const listed = inBody.filter((x) => !x.whole), whole = inBody.filter((x) => x.whole);
       if (listed.length) {
         lines.push(`The findings ${who} review body lists with a file:line, none with a thread of its own (one on a line outside the diff has none):`, '');
         for (const x of listed) lines.push(`- ${x.text}`);
@@ -1605,7 +1737,7 @@ export function fixBrief(t, review = null) {
       }
       if (whole.length) {
         lines.push(`${f.external ? `${f.external.login}'s review body` : 'The review body'} itself, for any finding it states with no file:line and what it says of each:`, '', ...whole.map((x) => `> ${x.text}`), '');
-        if (whole.some((x) => x.text.endsWith(' …'))) lines.push(`That body is cut here: read it in full with gh pr view ${f.pr} --json reviews.`, '');
+        if (cut) lines.push(`That body is cut here: read it in full with gh pr view ${f.pr} --json reviews.`, '');
       }
       lines.push('Fix each finding the review body still holds open, as you would a thread. One the body itself marks refuted, or not a finding, needs no fix: say so in your comment. Having no thread, a body finding is answered in your gh pr comment, naming its file:line (or quoting it, where it names none), not on a thread.', '');
     }
@@ -1616,7 +1748,7 @@ export function fixBrief(t, review = null) {
     lines.push(`Your PR #${f.pr} is ${f.ready ? 'open and out of draft' : 'a draft'} on this branch, and the ${reviewName(review)} posted on its head ${String(f.head).slice(0, 12)} is not clean${f.verdict ? ` (\`${f.verdict}\`)` : ''}.`);
     if (f.findings?.length) {
       lines.push(`Fix each ${findingKinds(f.findings)} finding it lists${f.findings.some((x) => x.sev === 'P2') ? ', or carry one in your next review where fixing it would mean another round (worker contract Stage 4)' : ''}:`, '');
-      for (const x of f.findings) lines.push(`- ${x.sev}: ${x.text}`);
+      for (const x of fixItems(f).findings) lines.push(`- ${x}`);
       lines.push('');
     }
     if (f.gaps?.length) {
@@ -1646,7 +1778,7 @@ export function fixBrief(t, review = null) {
     lines.push(f.draft
       ? `Your PR #${f.pr} is a draft on this branch, and these required checks are red at ${String(f.head).slice(0, 12)}, so it cannot leave draft:`
       : `Your PR #${f.pr} is open and out of draft on this branch, and these checks are still red at ${String(f.head).slice(0, 12)} after the merge driver's two reruns:`, '');
-    for (const c of f.checks) lines.push(`- ${c.name}: ${c.url ?? 'no run URL reported'}`);
+    for (const c of f.checks) lines.push(`- ${c.name}: ${c.url ?? 'no run URL reported'}${c.own_tests?.length ? `. It is red on ${f.base ?? 'the base'} too, but these of its failing tests are not failing there, so they are yours: ${c.own_tests.join(', ')}` : ''}`);
     for (const c of f.not_mine ?? []) lines.push(`- ${c.name} is red too, and it is not yours to fix: ${c.command}.${c.state ? ' Leave it red.' : ' A person runs that; leave it red.'}`);
     for (const name of f.builds ?? []) lines.push(`- ${name} is red too, and it is not yours to fix: §4 Check builds names it, so the pass builds your head once the rest are green. Do not run that build yourself; leave it red.`);
     for (const name of f.base_red ?? []) lines.push(`- ${name} is red too, and on ${f.base} ${f.base_latest?.includes(name) ? 'in its latest run of that job' : 'at your merge base'} as well, so it is not yours to fix: leave it red.`);

@@ -35,14 +35,26 @@
 // one at a time, in the order they arrived; another repo's do not wait. Each command's exit maps to
 // the status (0 200, 10 202, 11 409, anything else 500), and the body is { exit, stdout, stderr }.
 // Every command run is appended to ~/.desk-autopilot/ui/audit.jsonl with its free text redacted.
-//   POST /api/repos/<slug>/tickets/<KEY>/record {action, text?}   needs-you.mjs record <repo> <KEY> <action> [text]
+//   POST /api/repos/<slug>/tickets/<KEY>/record {action, text?, batch?}   needs-you.mjs record <batch> <KEY> <action> [text]
 //   POST /api/repos/<slug>/tickets/<KEY>/answer {text, approve?}  answer.mjs <KEY> [--approve] <text>
-// <slug> is the snapshot's repos[].slug; <repo> is that repo's name, as needs-you names it.
+//   POST /api/repos/<slug>/tickets/<KEY>/undo-not-now {}          not-now.mjs clear "<question>", in that batch's
+//                                 state: the newest entry the not-now register holds for <KEY>, put off in
+//                                 the last UNDO_MS; none is 400 and runs nothing
+// <slug> is the snapshot's repos[].slug; <repo> is that repo's name, as needs-you names it. For record
+// and undo-not-now <KEY> is needs-you's item key (a ticket key, usage-limit, step:…), which needs-you
+// must list for the repo; for answer it is a ticket key.
 // DESK_UI_TEST_BIN names the folder those commands run from, read only under a test HOME.
+//
+// The ticket page: GET /api/repos/<slug>/tickets/<KEY> is desk-q-model.mjs ticketPageJson, from the batch
+// of <slug> holding the ticket. GET …/<KEY>/pr is its PR as GitHub has it now (desk-ui-ticket.mjs), read
+// with this computer's gh and cached for 60 s, or the last pass's copy when gh does not answer, its verdict
+// desk-q-model.mjs prVerdictJson's; GET …/<KEY>/pr/jobs/<id>/log is the last 40 lines of one of its checks' job logs.
 //
 // The Inbox: GET /api/inbox is needs-you.mjs list --json --no-settle, which writes nothing, with
 // `settled_at` (the last settling list's time), `github` (what the last check of GitHub found:
-// { ok } or { ok: false, reason: 'down' | 'signin', detail }) and `next_pass_at` / `next_checkin_at`.
+// { ok } or { ok: false, reason: 'down' | 'signin', detail }), `next_pass_at` / `next_checkin_at`, and
+// `recorded`: the answers needs-you's records log holds from the last RECORDED_MS, wherever they were
+// recorded ({ at, batch, key, action, line }, at most MAX_RECORDED, newest last).
 // ?settle=1 first checks GitHub, then, while it answers, runs the settling list: at most once a
 // minute, and a request while one runs gets that one's answer.
 //
@@ -70,11 +82,14 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFile
 import { userInfo } from 'node:os';
 import { dirname, extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { makeFeed } from './desk-ui-events.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
 import { ID as SESSION_ID, makeBroker, seedPrompt, shownArgs } from './desk-ui-sessions.mjs';
-import { AGENTS, readInstalled, runningVersion } from './installed.mjs';
+import { makePrReader } from './desk-ui-ticket.mjs';
+import * as S from './desk-ui-settings.mjs';
+import { AGENTS, forwardOnMain, gitIn, oldCode, readInstalled, runningVersion } from './installed.mjs';
 import { loginEnv, readSubscriptions, repoSubscription, tilde } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
@@ -126,7 +141,16 @@ const bearerOf = (req) => { const m = /^Bearer (\S+)$/.exec(String(req.headers.a
 // ---- writes ----------------------------------------------------------------------------------
 
 const KEY = /^[A-Z][A-Z0-9]+-\d+$/;
-const VERB = /^[a-z][a-z-]*$/;
+// A needs-you item key: printable, starting with a letter or digit (never a flag or a path), and
+// still only one the repo's list holds.
+const ITEM_KEY = /^[A-Za-z0-9][^\p{Cc}]{0,199}$/u;
+// needs-you's verbs, and a session ask's own choices (ask-defaults.mjs OPTION: Plan2, A); the item
+// must still offer it.
+const VERB = /^[A-Za-z][A-Za-z0-9-]{0,39}$/;
+// How recent a put-off undo-not-now takes back: the Inbox's toast offers it for 10 s.
+const UNDO_MS = 2 * 60 * 1000;
+const RECORDED_MS = 6 * 60 * 60 * 1000;
+const MAX_RECORDED = 200;
 // Taken with an argument of their own that this route does not send: their own routes add them.
 const NOT_HERE = new Set(['override', 'move']);
 // answer.mjs reads a leading argument equal to one of these as its flag, so such text is refused.
@@ -136,7 +160,7 @@ const MAX_TEXT = 2000;
 const MAX_WRITE_BODY = 6 * MAX_TEXT + 1024;
 const WRITE_TIMEOUT_MS = 5 * 60 * 1000;
 const READ_TIMEOUT_MS = 60 * 1000;
-const WRITES = { record: 'needs-you.mjs', answer: 'answer.mjs' };
+const WRITES = { record: 'needs-you.mjs', answer: 'answer.mjs', 'undo-not-now': 'not-now.mjs' };
 const STATUS = { 0: 200, 10: 202, 11: 409 };
 const binDir = () => (testHome() && process.env.DESK_UI_TEST_BIN) || HERE;
 const auditFile = () => join(logDir(), 'audit.jsonl');
@@ -260,11 +284,40 @@ function parkSeed({ ticket, batches }) {
   return t ? [{ source: 'desk park', text: t.park.question }] : [];
 }
 
+// ---- Settings (screen-spec §9, desk-ui-settings.mjs) --------------------------------------------
+//   GET  /api/settings/repos                 [{ slug, name }]: every repo folder under the config root,
+//                                            with or without its config.md
+//   GET  /api/settings/repos/<slug>          repoSettings: its rows, or why they can't be read
+//   GET  /api/settings/subscriptions         subscriptionsView, read only
+//   GET  /api/settings/install               installView, with the skill and plugin updates counted
+//                                            at most every 6 h in the background (skills-upstream)
+//   POST /api/settings/install-log           opens the app build's log (desk-ui-build.log) on the Mac;
+//                                            nothing else, so the request carries nothing
+// The `server` event, on the change stream, and /api/meta carry appState: { app: { build, failed },
+// installed, restartRequired }. The event is sent when install.sh moves one of them, with `released`
+// ({ from, commits }) when the installed commit moved forward on main, and `restarting` when this server is stopped
+// while the installed commit is not the one it runs.
+const SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]*__[A-Za-z0-9._-]+$/;
+const repoFolders = (root = E.deskConfigRoot()) => {
+  let slugs;
+  try { slugs = readdirSync(join(root, 'repos')).filter((s) => SLUG.test(s)).sort(); } catch { return []; }
+  const names = E.shownNames(slugs);
+  return slugs.map((slug, i) => ({ slug, name: names[i] }));
+};
+const CHECK_EVERY_MS = 60 * 1000;
+const openFile = (file) => new Promise((resolve) => {
+  execFile('open', [file], { shell: false, timeout: 30_000 }, (err) => resolve(err ? (Number.isInteger(err.code) ? err.code : null) : 0));
+});
+
 // `events` passes options to the change stream's feed (makeFeed): the tests' clock and intervals.
 // `terminal(dir)` opens Terminal for /api/terminal (openTerminal), and `github()` checks GitHub before
-// the Inbox settles (probeGitHub); the tests pass stubs.
+// the Inbox settles (probeGitHub); the tests pass stubs. `settings` holds Settings' stand-ins:
+// `check(src, sha)` for main's tests check (releaseCheck), `updates()` for the skill and plugin count
+// (readUpdates), `open(file)` for the install log (openFile), `appEveryMs` for the app build's watch and
+// `running()` for the desk commit this server runs (runningVersion).
 // `chat` passes the conversations' options: `seed(about)` -> the quotes (parkSeed), `now`, `checkMs`.
-export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, github = probeGitHub, chat = {} } = {}) {
+// `pr` passes options to the ticket page's PR reader (makePrReader): the tests' gh stub and clock.
+export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, github = probeGitHub, chat = {}, pr = {}, settings = {} } = {}) {
   const origin = `http://${HOST}:${p}`;
   const hosts = new Set([`${HOST}:${p}`, `localhost:${p}`]);
   const sessions = new Map(); // session id -> { load, expires }
@@ -274,6 +327,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   const boot = randomBytes(8).toString('hex');
   const feed = makeFeed(events);
   const clock = events.now ?? Date.now; // the feed's, which dates each model it reads
+  const prs = makePrReader(pr);
   const seed = chat.seed ?? parkSeed;
   // A conversation's child runs in its repo's checkout on its subscription's login folder, with no
   // API key, so it is billed to that subscription.
@@ -353,11 +407,13 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // The item's actions are needs-you's own list (--no-settle writes nothing), run as a child so its
   // GitHub reads stall no other repo's write. The record names the batch whose item offers the action,
   // so needs-you records it there and not against an archived copy elsewhere.
-  async function planRecord(repo, key, { action, text }) {
+  // `batch`, where sent, is the item's own batch as the list names it: two batches can list one key
+  // (each held on the usage limit lists usage-limit), and the answer goes to the one shown.
+  async function planRecord(repo, key, { action, text, batch }) {
     const at = { env: E.otherRepoEnv() };
     const listed = await run(join(HERE, 'needs-you.mjs'), ['list', '--json', '--no-settle', repo], at, READ_TIMEOUT_MS);
     let items;
-    try { items = JSON.parse(listed.stdout).items.filter((i) => i.ticket === key); } catch { items = null; }
+    try { items = JSON.parse(listed.stdout).items.filter((i) => i.key === key && (batch === undefined || i.batch === batch)); } catch { items = null; }
     if (listed.exit !== 0 || !items) throw new Error(`needs-you list ${repo} exited ${listed.exit}: ${listed.stderr.trim().slice(0, 300)}`);
     const offered = [...new Set(items.flatMap((i) => i.actions.map((a) => a.action)))];
     const item = items.find((i) => i.actions.some((a) => a.action === action));
@@ -383,16 +439,39 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       at: { cwd: at.cwd, env: { ...at.env, DESK_AUTOPILOT_STATE: r.stateDir, DESK_QUEUE: r.queuePath } } };
   }
 
+  // The newest not-now entry for the key across the registers needs-you puts items off into (the repo's
+  // batches', and desk's own for machine-level items such as the screenshot uploader's page), put off in
+  // the last UNDO_MS: cleared in the register that holds it, by its question as the register keeps it.
+  async function planUndo(batches, repo, key) {
+    const { readRegister } = await import('./not-now.mjs');
+    const now = clock();
+    let best = null;
+    for (const dir of new Set([...batches.map((r) => r.stateDir).filter(Boolean), E.deskHome()])) {
+      const reg = readRegister(dir);
+      if (!reg.ok) continue;
+      for (const e of reg.entries.values()) {
+        const at = Date.parse(e.at);
+        if (e.ticket !== key || e.dismissed || !(now - at <= UNDO_MS) || !e.question) continue;
+        if (!best || at > best.at) best = { at, e, stateDir: dir };
+      }
+    }
+    if (!best) return { refuse: [400, 'undo', `${repo} ${key} has nothing put off in the last ${UNDO_MS / 60000} minutes to take back.`] };
+    return { args: ['clear', best.e.question], shown: ['clear', '<redacted>'],
+      at: { env: { ...E.otherRepoEnv(), DESK_AUTOPILOT_STATE: best.stateDir } } };
+  }
+
   async function write(req, res, path, kind, slugPart, keyPart) {
     const body = await jsonOnly(req, res, '', null, MAX_WRITE_BODY);
     if (!body) return;
     let slug, key;
     try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); }
     catch { return refuse(res, 400, 'body', 'Send the request as JSON.'); }
-    if (!KEY.test(key)) return refuse(res, 400, 'ticket', 'That is not a ticket key.');
+    if (!(kind === 'answer' ? KEY : ITEM_KEY).test(key)) return refuse(res, 400, 'ticket', kind === 'answer' ? 'That is not a ticket key.' : 'That is not a needs-you item key.');
+    if (kind === 'undo-not-now' && Object.keys(body).length) return refuse(res, 400, 'body', 'Send {} and nothing else.');
     const { text } = body;
     if (text !== undefined && (typeof text !== 'string' || text.length > MAX_TEXT)) return refuse(res, 400, 'text', `The text must be a string of at most ${MAX_TEXT} characters.`);
     if (kind === 'record' && (typeof body.action !== 'string' || !VERB.test(body.action) || NOT_HERE.has(body.action))) return refuse(res, 400, 'action', 'That action is not one this route records.');
+    if (kind === 'record' && body.batch !== undefined && (typeof body.batch !== 'string' || body.batch.length > 200)) return refuse(res, 400, 'batch', 'The batch must be the item\'s batch as the list names it.');
     if (kind === 'answer') {
       if (typeof text !== 'string' || !text.trim()) return refuse(res, 400, 'text', 'An answer needs its text.');
       if (ANSWER_FLAGS.has(text)) return refuse(res, 400, 'text', 'That text reads as one of answer.mjs\'s flags.');
@@ -408,7 +487,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         const batches = all.filter((r) => r.slug === slug);
         // needs-you names a repo by its name, the standing batch's.
         const repo = (batches.find((r) => r.batch == null) ?? batches[0]).repo;
-        const plan = kind === 'record' ? await planRecord(repo, key, body) : await planAnswer(Q, batches, slug, repo, key, body);
+        const plan = kind === 'record' ? await planRecord(repo, key, body)
+          : kind === 'undo-not-now' ? await planUndo(batches, repo, key) : await planAnswer(Q, batches, slug, repo, key, body);
         if (plan.refuse) return plan;
         const ran = await run(join(binDir(), WRITES[kind]), plan.args, plan.at);
         audit(path, [WRITES[kind], ...plan.shown], ran.exit);
@@ -417,6 +497,41 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     } catch (e) { console.error(`desk-ui: ${kind}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     if (done.refuse) return refuse(res, ...done.refuse);
     return send(res, STATUS[done.ran.exit] ?? 500, done.ran);
+  }
+
+  // A repo's required, advisory and known flaky checks (§4), by name, as the PR & CI tab labels them.
+  async function checkKinds(slug) {
+    const G = await import('./gate.mjs');
+    const list = (id) => { try { return (E.repoConfigValues(slug, id) ?? []).filter((v) => !E.isNone(v)); } catch { return []; } };
+    return { required: list('required-checks'), advisory: list('advisory-checks'), flaky: G.parseFlaky(list('flaky-checks')).flaky.map((f) => f.name) };
+  }
+
+  // The ticket page's reads: the ticket, its PR, or one of its PR's job logs (`sub`, `job`).
+  async function ticketRead(res, slugPart, keyPart, sub, job) {
+    let slug, key;
+    try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); } catch { return refuse(res, 400, 'ticket', 'That is not a ticket key.'); }
+    // Any id a queue admits (desk-env.mjs SAFE_ID), a lowercase base-red- one included.
+    if (!E.SAFE_ID.test(key) || key.includes('..')) return refuse(res, 400, 'ticket', 'That is not a ticket key.');
+    let t, recorded, verdict;
+    try {
+      const { Q, all } = await loadAll();
+      const batches = all.filter((r) => r.slug === slug);
+      if (!batches.length) return refuse(res, 404, 'repo', 'That is not a configured repo.');
+      const { holdersOf } = await import('./batches.mjs');
+      const held = holdersOf(batches.map((b) => ({ b, q: b.q ?? {} })), key);
+      if (held.length > 1) return refuse(res, 409, 'ticket', `${key} is in more than one batch of ${batches[0].repo}.`);
+      const r = held[0];
+      t = r ? Q.ticketPageJson(r, key, { now: Date.now() }) : null;
+      if (!t) return refuse(res, 404, 'ticket', `${key} is in no batch of ${batches[0].repo}.`);
+      const { prStatusOf } = await import('./batch-state.mjs');
+      const q = r.q.tickets[key];
+      // A ticket on a fix try keeps the copy the pass recorded while it was done.
+      recorded = t.pr && q.pr_status?.pr === t.pr.number ? (prStatusOf(q) ?? q.pr_status) : null;
+      verdict = (ps) => Q.prVerdictJson(r, key, ps, { now: Date.now() });
+    } catch (e) { console.error(`desk-ui: ticket: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+    if (!sub) return send(res, 200, t);
+    const out = job === undefined ? await prs.pr(t, await checkKinds(slug), recorded, verdict) : await prs.log(t, job, recorded);
+    return send(res, out.status, out.body);
   }
 
   // Terminal for one folder setup lists as found, sent as {folder: <its name>} and nothing else.
@@ -462,8 +577,11 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const now = clock();
       const passes = all.filter((r) => r.live && Number.isFinite(Number(r.next)) && Number(r.next) > now).map((r) => Number(r.next));
       const iso = (ms) => (ms == null ? null : new Date(ms).toISOString());
+      const { readRecords } = await import('./needs-you.mjs');
+      const recorded = readRecords({ since: now - RECORDED_MS }).slice(-MAX_RECORDED)
+        .map(({ at, batch, key, action, line }) => ({ at, batch, key, action, line }));
       return send(res, 200, { ...list, settled_at: inboxState.settledAt, github: inboxState.github,
-        next_pass_at: iso(passes.length ? Math.min(...passes) : null), next_checkin_at: iso(await nextCheckinOf(all.map((r) => r.slug), now)) });
+        next_pass_at: iso(passes.length ? Math.min(...passes) : null), next_checkin_at: iso(await nextCheckinOf(all.map((r) => r.slug), now)), recorded });
     } catch (e) { console.error(`desk-ui: inbox: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 
@@ -559,6 +677,82 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return send(res, 200, { id, state: 'ended' });
   }
 
+  // ---- Settings ----
+  const { check = null, updates = S.readUpdates, open = openFile, appEveryMs = 2000, running = version } = settings;
+  const appNow = () => { const a = S.appState(); return { ...a, restartRequired: oldCode(running(), { commit: a.installed }) }; };
+  let appWas = S.appState();
+  const appWatch = setInterval(() => {
+    const next = S.appState();
+    if (JSON.stringify(next) === JSON.stringify(appWas)) return;
+    const was = appWas;
+    appWas = next;
+    // A release is the installed commit moving forward along origin/main, as the release watch reads
+    // one (installed.mjs forwardOnMain): a move back (a rollback), off main or one it can't count is
+    // no release, so the window shows no toast for it.
+    const from = readInstalled()?.from;
+    const commits = next.installed && was.installed && next.installed !== was.installed && typeof from === 'string' && from && existsSync(from)
+      ? forwardOnMain(gitIn(from), was.installed, next.installed).merges : null;
+    feed.announce('server', { ...appNow(), ...(commits > 0 ? { released: { from: was.installed, commits } } : {}) });
+  }, appEveryMs);
+  appWatch.unref?.();
+  // The skill and plugin updates, counted in the background at most every UPDATES_EVERY_MS.
+  const upd = { value: null, at: -Infinity, running: null };
+  const updatesNow = () => {
+    if (!upd.running && clock() - upd.at >= S.UPDATES_EVERY_MS) {
+      upd.at = clock();
+      upd.running = Promise.resolve().then(updates).then((v) => { if (v) upd.value = v; }, (e) => console.error(`desk-ui: updates: ${e.message}`))
+        .finally(() => { upd.running = null; });
+    }
+    return upd.value;
+  };
+  // main's tests check on one commit, read again at most once a minute and never on the request's own
+  // thread: gh can take up to a minute. A commit's first read is waited on; after that the last answer
+  // stands while the next one is read in the background. Each read resolves to its own commit's answer,
+  // so a request waiting on one commit never takes the answer of another that replaced it meanwhile.
+  const checked = { sha: null, at: -Infinity, value: null, running: null };
+  const checkOf = (src, sha, real) => {
+    if (checked.sha !== sha) Object.assign(checked, { sha, at: -Infinity, value: null, running: null });
+    if (!checked.running && clock() - checked.at >= CHECK_EVERY_MS) {
+      checked.at = clock();
+      const p = Promise.resolve().then(() => (check ?? real)(src, sha))
+        .catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
+        .then((v) => {
+          if (checked.running === p) Object.assign(checked, { value: v, running: null });
+          return v;
+        });
+      checked.running = p;
+    }
+    return checked.value ?? checked.running;
+  };
+  async function settingsRoute(req, res, path, method, query) {
+    const fail = (what, e) => { console.error(`desk-ui: settings ${what}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); };
+    if (path === '/api/settings/install-log') {
+      if (method !== 'POST') return refuse(res, 405, 'method', 'POST only.');
+      if (query) return refuse(res, 400, 'body', 'This route takes nothing.');
+      const file = uiLogFile();
+      if (!existsSync(file)) return refuse(res, 404, 'log', "There's no install log yet.");
+      const exit = await open(file);
+      audit(path, ['open', tilde(file)], exit);
+      return exit === 0 ? send(res, 200, { opened: tilde(file) }) : refuse(res, 500, 'open', "The install log didn't open. See the server log.");
+    }
+    if (method !== 'GET' && method !== 'HEAD') return refuse(res, 405, 'method', 'GET only.');
+    try {
+      if (path === '/api/settings/repos') return send(res, 200, repoFolders());
+      const r = path.match(/^\/api\/settings\/repos\/([^/]+)$/);
+      if (r) {
+        let slug;
+        try { slug = decodeURIComponent(r[1]); } catch { slug = null; }
+        if (!slug || !repoFolders().some((x) => x.slug === slug)) return refuse(res, 404, 'repo', 'That is not a repo desk is set up for.');
+        return send(res, 200, S.repoSettings(slug));
+      }
+      if (path === '/api/settings/subscriptions') return send(res, 200, await S.readSubscriptionsView(clock()));
+      if (path === '/api/settings/install') {
+        return send(res, 200, await S.installView({ check: checkOf, updates: updatesNow() }));
+      }
+    } catch (e) { return fail(path, e); }
+    return refuse(res, 404, 'not_found', 'No such route.');
+  }
+
   async function handle(req, res) {
     const [path, query = ''] = String(req.url ?? '/').split('?');
     const method = req.method ?? 'GET';
@@ -594,7 +788,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const s = session(req);
     if (path.startsWith('/api/')) {
       if (!s || !same(String(req.headers[LOAD_HEADER] ?? ''), s.load)) return refuse(res, 401, 'unauthorized', 'Not signed in.');
-      const w = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/(record|answer)$/);
+      const w = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/(record|answer|undo-not-now)$/);
       if (w) return method === 'POST' ? write(req, res, path, w[3], w[1], w[2]) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/terminal') return method === 'POST' ? openFolder(req, res, query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/sessions') {
@@ -604,7 +798,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       }
       const c = path.match(/^\/api\/sessions\/([^/]+)(?:\/([^/]+))?$/);
       if (c) return sessionRoute(req, res, method, c[1], c[2], query);
+      if (path === '/api/settings' || path.startsWith('/api/settings/')) return settingsRoute(req, res, path, method, query);
       if (!reading) return refuse(res, 405, 'method', 'Not allowed.');
+      const tk = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)(?:\/(pr)(?:\/jobs\/(\d{1,20})\/log)?)?$/);
+      if (tk) return ticketRead(res, tk[1], tk[2], tk[3], tk[4]);
       if (path === '/api/setup') {
         try { return send(res, 200, setup()); } catch (e) { console.error(`desk-ui: setup: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
       }
@@ -620,7 +817,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         const opened = await feed.subscribe(req, res, { headers: { ...BASE_HEADERS, 'X-Desk-Boot': boot }, query: new URLSearchParams(query) });
         return opened || refuse(res, 500, 'read', "Could not read desk's state; see the server log.");
       }
-      if (path === '/api/meta') return send(res, 200, { version: version(), nodeVersion: process.version, shell: 'electron', port: p });
+      if (path === '/api/meta') {
+        updatesNow();
+        return send(res, 200, { version: version(), nodeVersion: process.version, shell: 'electron', port: p, ...appNow(), updates: upd.value });
+      }
       return refuse(res, 404, 'not_found', 'No such route.');
     }
     if (!s) return send(res, 401, 'Not signed in. Open Desk.app.\n', 'text/plain; charset=utf-8');
@@ -645,11 +845,16 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     log(`${new Date().toISOString()} UPGRADE ${String(req.url ?? '').split('?')[0].slice(0, 200)} ${status.slice(0, 3)}`);
     socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\nX-Desk-Boot: ${boot}\r\n\r\n`);
   });
-  server.on('close', () => { feed.stop(); broker.stop(); });
+  server.on('close', () => { clearInterval(appWatch); feed.stop(); broker.stop(); });
   server.headersTimeout = 10_000;
   server.requestTimeout = 10_000;
   server.feed = feed;
   server.sessions = broker;
+  // Before the streams end: a stop while the installed commit is not the one this server runs is
+  // install.sh restarting it after an update, which the window says while it reconnects.
+  server.restarting = () => { const a = appNow(); if (a.restartRequired) feed.announce('server', { ...a, restarting: true }); };
+  // The tests wait on the background count of skill and plugin updates.
+  server.updates = () => upd.running ?? Promise.resolve();
   return server;
 }
 
@@ -679,7 +884,7 @@ async function serve() {
   // The usage probe loop runs for as long as the server does, a window open or not (desk-ui-probes.mjs).
   const probes = await serverScheduler({ changed: () => server.feed.changed() });
   probes.start();
-  const stop = () => { probes.stop(); server.feed.stop(); server.sessions.stop(); server.close(() => process.exit(0)); };
+  const stop = () => { server.restarting(); probes.stop(); server.feed.stop(); server.sessions.stop(); server.close(() => process.exit(0)); };
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
 }

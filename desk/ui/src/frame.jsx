@@ -2,8 +2,9 @@
 // or the 56 px rail in Compact), the banner slot and the 28 px status bar, all read from the live snapshot.
 import { useEffect, useState } from 'react';
 import { Icon } from './icons.jsx';
-import { SCREENS } from './routes.js';
+import { SCREENS, ticketPath } from './routes.js';
 import { andList, dayTime, defaultSub, paceOf, step, useNow, usageBadge, windowWord } from './usage-figures.js';
+import { plural } from './words.js';
 
 export const SERVER = '127.0.0.1:4823';
 // Below this width the window is Compact: Standard's sidebar, list and detail pane need 1192 px.
@@ -50,25 +51,26 @@ const fullName = (slug) => slug.replace('__', '/');
 
 // The link rule (§1.6): ⌘-click, or the ↗ that follows the key on hover and focus, opens the ticket's
 // Jira page in the Mac's browser and leaves the window where it was. `browse` is the repo's
-// `jira_browse` from the server; with none the key is plain text. A plain click does nothing until
-// the ticket page exists.
-export function TicketLink({ ticket, browse }) {
-  return <ExternalLink text={ticket} url={browse ? `${browse}${ticket}` : null} where="Jira" />;
+// `jira_browse` from the server. A plain click runs `open`, which opens the ticket's page where there
+// is one, and does nothing without it; with neither the key is plain text.
+export function TicketLink({ ticket, browse, open = null }) {
+  return <ExternalLink text={ticket} url={browse ? `${browse}${ticket}` : null} where="Jira" open={open} />;
 }
 
 // The same rule for any key, PR number or SHA: `url` is where it opens, `where` names the site in its
-// tooltip. With no url it is plain text.
-export function ExternalLink({ text, url, where }) {
-  if (!url) return <span className="font-mono text-[.93em] font-medium">{text}</span>;
+// tooltip, and `open` is what a plain click does (none: nothing). With no url and no open it is plain text.
+export function ExternalLink({ text, url, where, open = null }) {
+  if (!url && !open) return <span className="font-mono text-[.93em] font-medium">{text}</span>;
   const click = (e) => {
     e.preventDefault();
-    if (e.metaKey || e.target.closest?.('[data-ext]')) window.desk?.openExternal?.(url);
+    if (url && (e.metaKey || e.target.closest?.('[data-ext]'))) window.desk?.openExternal?.(url);
+    else open?.();
   };
   return (
-    <a href={url} onClick={click} title={`⌘-click to open ${text} in ${where}`} style={noDrag}
+    <a href={url ?? '#'} onClick={click} title={[open && `Open ${text}`, url && `⌘-click to open ${text} in ${where}`].filter(Boolean).join(' · ')} style={noDrag}
       className="group inline-flex items-center gap-0.5 rounded-sm font-mono text-[.93em] font-medium text-foreground no-underline hover:underline hover:decoration-ring hover:underline-offset-3">
       {text}
-      <span data-ext="" className="hidden group-hover:inline-block group-focus-visible:inline-block"><Icon name="arrow-up-right" size={12} /></span>
+      {url && <span data-ext="" className="hidden group-hover:inline-block group-focus-visible:inline-block"><Icon name="arrow-up-right" size={12} /></span>}
     </a>
   );
 }
@@ -113,21 +115,24 @@ function usageBanners({ subs, routes, go, now, dismissed, dismiss }) {
   return out;
 }
 
-// The banners due now, highest first in §2.5's priority order. Each is { id, tone, glyph, body, action,
-// dismiss? }. A production-broken park, a subscription at its limit and being offline cannot be
-// dismissed; the pace banner can, until the window's next 5%.
-export function bannersFor({ snapshot, online, routes, go, now = Date.now(), dismissed = null, dismiss = () => {} }) {
+// The banners due now, highest first in §2.5's priority order. Each is { id, tone, glyph, body, sub?,
+// action, dismiss? } or with several buttons { ..., actions: [action] }. A production-broken park, a
+// subscription at its limit and being offline cannot be dismissed; the pace banner can, until the
+// window's next 5%. `system` holds the app's own (updated, restarting, build failed: App.jsx
+// appBanners), which sit after the usage banners and before offline.
+export function bannersFor({ snapshot, online, routes, go, now = Date.now(), dismissed = null, dismiss = () => {}, system = [] }) {
   const out = [];
   for (const r of snapshot?.repos ?? []) {
     for (const key of r.production_broken ?? []) {
       out.push({
         id: `broken ${r.slug} ${key}`, tone: 'crit', glyph: '!',
-        body: <>Production is broken in {r.name}: <TicketLink ticket={key} browse={r.jira_browse} /> is waiting for your answer.</>,
+        body: <>Production is broken in {r.name}: <TicketLink ticket={key} browse={r.jira_browse} open={routes.ticket ? () => go(ticketPath(r.name, key)) : null} /> is waiting for your answer.</>,
         action: routes.inbox ? { label: 'Answer now', run: () => go('/inbox') } : null,
       });
     }
   }
   out.push(...usageBanners({ subs: snapshot?.subscriptions, routes, go, now, dismissed, dismiss }));
+  out.push(...system);
   if (!online) out.push({ id: 'offline', tone: 'info', glyph: null, body: OFFLINE, action: null });
   return out;
 }
@@ -136,16 +141,19 @@ const TONE = { crit: 'bg-fail-bg border-b-fail-bd', warn: 'bg-needs-bg border-b-
 const GLYPH = { crit: 'text-fail', warn: 'text-needs', info: 'text-muted-fg' };
 
 function Banner({ b, more = null }) {
+  const actions = b.actions ?? (b.action ? [b.action] : []);
   return (
     <div role={b.tone === 'crit' ? 'alert' : 'status'} data-banner={b.id}
-      className={`flex h-10 shrink-0 items-center gap-2.5 border-b pr-3 pl-5 text-[13px] text-foreground ${TONE[b.tone]}`}>
+      className={`flex shrink-0 items-center gap-2.5 border-b pr-3 pl-5 text-[13px] text-foreground ${b.sub ? 'min-h-10 py-1.5' : 'h-10'} ${TONE[b.tone]}`}>
       {b.glyph && <span className={`font-semibold ${GLYPH[b.tone]}`}>{b.glyph}</span>}
-      <span className="min-w-0 truncate">{b.body}</span>
+      {b.sub
+        ? <span className="flex min-w-0 flex-col"><span className="truncate">{b.body}</span><span className="truncate text-[12.5px] text-muted-fg">{b.sub}</span></span>
+        : <span className="min-w-0 truncate">{b.body}</span>}
       <span className="ml-auto flex items-center gap-1.5">
-        {b.action && (
-          <button type="button" onClick={b.action.run}
-            className="inline-flex h-7 items-center rounded-md border border-border bg-background px-2.5 text-[12.5px] font-medium">{b.action.label}</button>
-        )}
+        {actions.map((a, i) => (
+          <button key={a.label} type="button" onClick={a.run}
+            className={`inline-flex h-7 items-center rounded-md px-2.5 text-[12.5px] font-medium ${i === 0 ? 'border border-border bg-background' : 'text-muted-fg hover:bg-muted'}`}>{a.label}</button>
+        ))}
         {b.dismiss && (
           <button type="button" onClick={b.dismiss} aria-label="Dismiss" title="Dismiss"
             className="inline-flex size-7 items-center justify-center rounded-md text-muted-fg hover:bg-muted"><Icon name="x" size={14} /></button>
@@ -187,7 +195,7 @@ function Pill({ needs, broken, onClick }) {
 // "● 7 workers · cap 30 · room for 7 more · 27.5 GiB free"
 export function machineLine(m) {
   if (!m) return null;
-  return [`● ${m.running} worker${m.running === 1 ? '' : 's'}`, m.cap != null ? `cap ${m.cap}` : null,
+  return [`● ${plural(m.running, 'worker')}`, m.cap != null ? `cap ${m.cap}` : null,
     m.room != null ? `room for ${m.room} more` : null, m.avail_gib != null ? `${Number(m.avail_gib).toFixed(1)} GiB free` : null]
     .filter(Boolean).join(' · ');
 }
@@ -340,7 +348,7 @@ function StatusBar({ snapshot, live }) {
 }
 
 // `path` is the screen showing, `go` opens another, and `routes` holds the screens that exist.
-export function Frame({ snapshot, live, path, go, routes, title, children }) {
+export function Frame({ snapshot, live, path, go, routes, title, banners = [], children }) {
   const width = useWidth();
   const online = useOnline();
   const [hidden, setHidden] = useState(false);
@@ -367,7 +375,7 @@ export function Frame({ snapshot, live, path, go, routes, title, children }) {
       <div className="flex min-h-0 flex-1">
         {!hidden && (compact ? <Rail {...side} /> : <Sidebar {...side} />)}
         <div className="relative flex min-w-0 flex-1 flex-col">
-          <Banners list={bannersFor({ snapshot, online, routes, go, now, dismissed, dismiss })} />
+          <Banners list={bannersFor({ snapshot, online, routes, go, now, dismissed, dismiss, system: banners })} />
           <div className="min-h-0 flex-1 overflow-auto">{children}</div>
         </div>
       </div>

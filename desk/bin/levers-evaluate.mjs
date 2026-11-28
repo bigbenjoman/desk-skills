@@ -3,13 +3,14 @@
 // reverted, settled or held. A quality-risk lever on trial adopts only once a blind audit of its merged
 // PRs is recorded in that repo and none due is still waiting (levers-audit.mjs), at the layer's 40 per
 // arm; so does a pair trial of two quality-risk levers kept alone (levers-auto.mjs pairTrial), weighed
-// on the cost bound and the guardrails, which on an adopt becomes the repo's default. The mechanism metric and the cost ratio pool every such repo's tickets
+// on the cost and time bounds and the guardrails, which on an adopt becomes the repo's default. The mechanism metric and the cost ratio pool every such repo's tickets
 // (cost through a Student-t fit of log cost with repo and size as covariates); the guardrails are
 // judged per repo, so a harm in one repo cannot hide in the pool. Every interval and probability is
 // read from a seeded bootstrap of the per-ticket rows, so the same inputs give the same decision.
 //
 // The rule (lever-registry.mjs DECISION_RULE): an adopt needs the mechanism better by its registered
-// minimum with 90% probability, the cost ratio's 90% upper bound under 1.05, every repo guardrail
+// minimum with 90% probability, the cost ratio's 90% upper bound under 1.05, the time per ticket
+// ratio's (each arm's median hours from first start to merge) 90% upper bound under 1.05, every repo guardrail
 // within its margin and complete outcome files, on at least the layer's minimum tickets per arm in the
 // repo. A guardrail worse than its margin with 90% probability reverts the lever in that repo from
 // `revert_min_per_arm` per arm, before the minimum. At the maximum sample a lever that cannot adopt
@@ -44,8 +45,8 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { basename, isAbsolute, join, relative } from 'node:path';
 import * as E from './desk-env.mjs';
 import { REGISTRY, DECISION_RULE, GUARDRAILS, leverFingerprints, isValued } from './lever-registry.mjs';
-import { appendWith, read, stampAfter } from './lever-log.mjs';
-import { leverStatesIn, trialId, holdbackEnd, pairTrial, ACTOR } from './levers-auto.mjs';
+import { appendWith, isStateChange, read, spendsNeedsYou, stampAfter } from './lever-log.mjs';
+import { leverStatesIn, trialId, holdbackEnd, pairAsked, pairTrial, ACTOR } from './levers-auto.mjs';
 import { recordLeverDecision } from './lever-changes.mjs';
 import { tryLock, unlock } from './dir-lock.mjs';
 import { seededRandom } from './seeded-random.mjs';
@@ -54,7 +55,7 @@ import { guardrailStatus, leversDir, autopilotRoot, readJsonl } from './levers-v
 import { findingsPath, runsPath, stillMissing } from './findings.mjs';
 import { postMergePath, readPostMerge } from './post-merge.mjs';
 import { parkedHours, liveOf, batchIdentity } from './stuck-time.mjs';
-import { perTicket, allBatches, failedRuns } from './phase0-report.mjs';
+import { perTicket, allBatches, failedRuns, ticketHours, timeMissing } from './phase0-report.mjs';
 import { everyTicket } from './queue-store.mjs';
 import { readQueue } from './batch-state.mjs';
 import { readAsks } from './ask-ledger.mjs';
@@ -76,6 +77,8 @@ export const evalsFile = (state) => join(state, 'lever-evals.jsonl');
 export const evidenceDir = (state) => join(state, 'levers-evidence');
 export const pooledFile = (root = autopilotRoot()) => join(leversDir(root), 'pooled-evals.jsonl');
 const snake = (k) => k.replace(/-/g, '_');
+// The reason code a revert on guardrail `name` is logged under.
+const guardCode = (name) => `guardrail_${snake(String(name))}`;
 const dayOf = E.localDay;
 const fin = (v) => (Number.isFinite(v) ? v : 0);
 const r4 = (v) => (v == null || !Number.isFinite(v) ? null : Math.round(v * 1e4) / 1e4);
@@ -95,6 +98,7 @@ export const MECHANISMS = Object.freeze({
   // Dollars at list prices over every measured step of the ticket's asks (withAsks), per asking ticket.
   'question-handling': { num: (r) => r.ask_usd, den: () => 1 },
   'handoff-threshold': { num: (r) => r.cost, den: () => 1 },
+  'worker-model': { num: (r) => r.cost, den: () => 1 },
 });
 
 // The tickets a lever is weighed on, by the registry's `rows`: every ticket unless it names some.
@@ -255,12 +259,23 @@ function askReport(rows) {
 // Per value of `rows` (a valued lever's tickets, each with its `arm`; in a holdback, `adopted` read as the
 // adopted `value` and `holdback` as the `baseline`), the tickets, dollars per ticket and handoffs to a
 // fresh session per ticket: what the handoff-threshold lever's row shows for each value.
+const namedArms = (rows, value, baseline) => rows.map((r) => {
+  const a = r.pin?.arms?.[r.lever] ?? r.arm;
+  return a === 'adopted' && value ? { ...r, arm: value } : a === 'holdback' ? { ...r, arm: baseline } : r;
+});
+
+const costByArm = (rows, value, baseline, more = () => ({})) =>
+  byArm(namedArms(rows, value, baseline), (rs) => ({ tickets: rs.length, usd_per_ticket: per(rs, (r) => fin(r.cost)), ...more(rs) }));
+
 export function handoffReport(rows, value, baseline) {
-  const named = rows.map((r) => {
-    const a = r.pin?.arms?.[r.lever] ?? r.arm;
-    return a === 'adopted' && value ? { ...r, arm: value } : a === 'holdback' ? { ...r, arm: baseline } : r;
-  });
-  return byArm(named, (rs) => ({ tickets: rs.length, usd_per_ticket: per(rs, (r) => fin(r.cost)), handoffs_per_ticket: per(rs, (r) => fin(r.handoffs)) }));
+  return costByArm(rows, value, baseline, (rs) => ({ handoffs_per_ticket: per(rs, (r) => fin(r.handoffs)) }));
+}
+// The same per value of a model lever (lever-registry.mjs `model`): the tickets and dollars per ticket,
+// and for each value but the baseline its own decision against the baseline (`decided`, by value).
+export function valueReport(rows, value, baseline, decided = {}) {
+  const out = costByArm(rows, value, baseline);
+  for (const [v, d] of Object.entries(decided)) if (out[v]) out[v] = { ...out[v], decision: d.decision, reason: d.reason };
+  return out;
 }
 
 // ---- outcome files -----------------------------------------------------------------------------------
@@ -415,6 +430,30 @@ export function costEstimate(rows, { seed, scope }) {
   };
 }
 
+// Time per ticket on against off over `rows`: the ratio of each side's median hours from first start to
+// merge, with its interval, over the tickets that have a time; the rest are counted by reason.
+const medianHours = (rs) => quantile(rs.map((r) => r.hours), 0.5);
+export function timeEstimate(rows, { seed, scope }) {
+  const excluded = {};
+  const timed = [];
+  for (const r of rows) {
+    const why = timeMissing(r);
+    if (why) excluded[why] = (excluded[why] ?? 0) + 1;
+    else timed.push({ ...r, hours: ticketHours(r) });
+  }
+  const ratio = (rs) => {
+    const on = medianHours(rs.filter((r) => r.on));
+    const off = medianHours(rs.filter((r) => !r.on));
+    return on == null || off == null || off <= 0 ? null : on / off;
+  };
+  const iv = interval(bootstrap(strata(timed), ratio, { random: seededRandom(seedOf(seed)) }));
+  const median = (on) => r4(medianHours(timed.filter((r) => r.on === on)));
+  return {
+    ratio: r4(ratio(timed)), lo90: r4(iv.lo90), hi90: r4(iv.hi90), margin: DECISION_RULE.time_ratio_max,
+    hours: { on: median(true), off: median(false) }, n: { ...counts(timed), excluded }, scope,
+  };
+}
+
 // Each guardrail over one repo's rows: estimate, interval, the probability it is worse than its
 // margin, and its status as the Levers view words it.
 export function guardrailEstimates(rows, { seed, minN, names = Object.keys(GUARDRAILS) }) {
@@ -424,6 +463,8 @@ export function guardrailEstimates(rows, { seed, minN, names = Object.keys(GUARD
     const stat = g.kind === 'diff' ? (rs) => meanDiff(rs, g.value) : (rs) => rateRatio(rs, g.value);
     const est = stat(have);
     if (est == null) return { name, scope: 'repo', est: null, lo90: null, hi90: null, margin: g.margin, p_worse: null, status: 'no_data' };
+    // A ratio over an off arm with none to divide by has no figure yet: too early, never a breach.
+    if (!Number.isFinite(est)) return { name, scope: 'repo', est: null, lo90: null, hi90: null, margin: g.margin, p_worse: null, status: 'too_early' };
     const worse = g.kind === 'diff' ? (d) => d < g.margin : (d) => d > g.margin;
     const iv = interval(bootstrap(strata(have), stat, { random: seededRandom(seedOf(`${seed}|${name}`)) }), worse);
     const out = { name, scope: 'repo', est: r4(est), lo90: r4(iv.lo90), hi90: r4(iv.hi90), margin: g.margin, p_worse: r4(iv.p) };
@@ -432,27 +473,71 @@ export function guardrailEstimates(rows, { seed, minN, names = Object.keys(GUARD
 }
 
 // ---- the decision ----------------------------------------------------------------------------------------
-const pct = (v) => (v == null ? '?' : `${v > 0 ? '+' : ''}${Math.round(v * 100)}%`);
-const x2 = (v) => (v == null ? '?' : `${v.toFixed(2)}×`);
+const NO_FIGURE = 'no figure yet';
+const pct = (v) => (v == null ? NO_FIGURE : `${v > 0 ? '+' : ''}${Math.round(v * 100)}%`);
+const x2 = (v) => (v == null ? NO_FIGURE : `${v.toFixed(2)}×`);
+const hrs = (v) => (v == null ? NO_FIGURE : `${v.toFixed(1)}h`);
+const fig = (v) => (Number.isFinite(v) ? v : NO_FIGURE);
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 
+// The guardrail logged event `e` ended on where that guardrail had no estimate (an earlier evaluation
+// read a check with no figure as breached), or null.
+const noEstimateGuard = (e) => (e.guardrails ?? []).find((g) => guardCode(g.name) === e.reason_code && g.est == null) ?? null;
+// That guardrail for a logged revert `e`: such a revert is void; null for any other event.
+const voidedBy = (e) => (e?.kind === 'transition' && ['reverted', 'frozen'].includes(e.to) ? noEstimateGuard(e) : null);
+// A guardrail with no figure: none to divide by, or no rows to measure. It never stands in the way of
+// an adopt as a failure does.
+const noFigure = (g) => g.est == null && ['too_early', 'no_data'].includes(g.status);
+
 // How many times repo log `events` have reverted `lever` (an evaluation's transition or a trip), and the
-// state its next revert goes to: a lever already reverted once is frozen instead.
+// state its next revert goes to: a lever already reverted once is frozen instead. A void revert does
+// not count.
 export const priorRevertsOf = (events, lever) => (events ?? [])
-  .filter((e) => ['transition', 'trip'].includes(e.kind) && e.lever === lever && ['reverted', 'frozen'].includes(e.to)).length;
+  .filter((e) => ['transition', 'trip'].includes(e.kind) && e.lever === lever && ['reverted', 'frozen'].includes(e.to) && !voidedBy(e)).length;
 export const revertTarget = (priorReverts) => (priorReverts >= 1 ? 'frozen' : 'reverted');
 // The needs-you item a freeze raises, for `lever` in repo `name`, `why` being what reverted it.
 export const frozenText = (lever, name, why) => `${lever} is frozen in ${name} after its second revert (${why}): it stays off there until you set it by hand`;
+// The needs-you item a void revert `e` raises, for `lever` in repo `name`, `g` the guardrail it named.
+const voidedText = (lever, name, e, g) => `${lever} was turned off in ${name} on ${String(e.at).slice(0, 10)} because ${guardMetric(g.name)} read as worse, `
+  + `but that check had ${NO_FIGURE}: the tickets with ${lever} off had none to compare against, so the revert no longer counts. Keep ${lever} off, or test it again?`;
+
+// Raises one needs-you item for each void end in repo `r`'s log, never twice for one end: `voidOf(e)` is
+// the no-estimate guardrail that voids event `e` (or null), `stands(events, e)` whether the end still
+// wants an answer in the log as it now reads, `item(e)` what the item is about, `code` its reason code
+// and `text(e, g)` its question.
+function raiseVoidItems(r, at, written, { voidOf, stands, item, code, text }) {
+  for (const e of r.log.events ?? []) {
+    const g = voidOf(e);
+    if (!g) continue;
+    const ny = appendWith(r.slug, () => {
+      const events = read(r.slug).events;
+      if (events.some((x) => x.kind === 'needs_you' && x.revert_id === e.id)) return null;
+      if (!stands(events, e)) return null;
+      return { kind: 'needs_you', ...item(e), actor: ACTOR, reason_code: code, at: stampAfter(events, at), revert_id: e.id,
+        eval_id: e.eval_id, evidence_file: e.evidence_file, evidence_sha256: e.evidence_sha256, reason: text(e, g) };
+    });
+    if (ny) written.events.push(ny);
+  }
+}
+
+// Raises one needs-you item for each void revert in repo `r`'s log while it is still its lever's latest
+// change there, and never twice for one revert.
+function raiseVoided(r, at, written) {
+  raiseVoidItems(r, at, written, {
+    voidOf: voidedBy, item: (e) => ({ lever: e.lever }), code: 'revert_no_figure', text: (e, g) => voidedText(e.lever, r.name, e, g),
+    stands: (events, e) => events.filter((x) => isStateChange(x, e.lever)).at(-1)?.id === e.id,
+  });
+}
 
 // What the evaluation does with one lever in one repo. `n` is the repo's arms, `priorReverts` how many
 // times the repo's log has reverted it before, `changedAt` when it last changed state there (ms or
 // null). A quality-risk trial passes `audits`, its blind audits in the repo: it adopts only once one is
 // recorded and none due is still waiting; `auditP0`, one reverted by a blind audit's P0, never adopts.
 // `probability` is what the mechanism's benefit must clear: the rule's, or a valued lever's corrected
-// one. A pair trial (`pair`) is weighed on the rule's cost bound and
-// guardrails alone, each lever's mechanism having been proven when it was adopted alone.
+// one. `time` is timeEstimate's: a lever is kept only if it is no slower, so with none it holds. A
+// pair trial (`pair`) is weighed on the rule's cost and time bounds and guardrails alone, each lever's mechanism having been proven when it was adopted alone.
 //   -> { decision, to, reason_code, reason, next }
-export function decide({ state, n, minN, maxN, mechanism, cost, guardrails, frozen = false, incomplete = [], changedAt = null, priorReverts = 0, now, holdbackWeeks, audits = null, auditP0 = false, pair = false, probability = DECISION_RULE.probability }) {
+export function decide({ state, n, minN, maxN, mechanism, cost, time = null, guardrails, frozen = false, incomplete = [], changedAt = null, priorReverts = 0, now, holdbackWeeks, audits = null, auditP0 = false, pair = false, probability = DECISION_RULE.probability }) {
   const R = { ...DECISION_RULE, probability };
   const smaller = Math.min(n.on, n.off);
   const earliest = changedAt == null ? now : changedAt + R.cooldown_days * DAY_MS;
@@ -466,9 +551,9 @@ export function decide({ state, n, minN, maxN, mechanism, cost, guardrails, froz
   const breached = state === 'reverted' ? [] : guardrails.filter((g) => g.status === 'breached');
   if (breached.length && smaller >= R.revert_min_per_arm) {
     const g = breached[0];
-    const why = `${guardMetric(g.name)} worse than its margin with ${Math.round(g.p_worse * 100)}% probability (${g.est} against ${g.margin}, 90%: ${g.lo90} to ${g.hi90}) at ${sample}`;
+    const why = `${guardMetric(g.name)} worse than its margin with ${Math.round(g.p_worse * 100)}% probability (${fig(g.est)} against ${g.margin}, 90%: ${fig(g.lo90)} to ${fig(g.hi90)}) at ${sample}`;
     if (cooling) return hold('change_cooldown', `would revert (${why}), but it changed state less than ${R.cooldown_days} days ago`, `the ${R.cooldown_days}-day wait to pass`);
-    return { decision: 'revert', to: revertTo, reason_code: `guardrail_${snake(g.name)}`, reason: why, next: next(null) };
+    return { decision: 'revert', to: revertTo, reason_code: guardCode(g.name), reason: why, next: next(null) };
   }
   if (state === 'adopted') {
     if (incomplete.length) return hold('evidence_incomplete', `outcome files missing: ${incomplete.join(', ')}`, 'the missing outcome files');
@@ -486,8 +571,13 @@ export function decide({ state, n, minN, maxN, mechanism, cost, guardrails, froz
   if (pair) { /* no mechanism of its own */ } else if (mechanism.min_benefit == null) unmet.push(`${mechanism.metric} has no registered minimum`);
   else if (!(mechanism.p_benefit >= R.probability)) unmet.push(`${mechanism.metric} ${pct(mechanism.est)} (90%: ${pct(mechanism.lo90)} to ${pct(mechanism.hi90)}) is ${pct(mechanism.min_benefit)} or better with only ${Math.round((mechanism.p_benefit ?? 0) * 100)}% probability${probability !== DECISION_RULE.probability ? `, under the ${Math.round(probability * 1000) / 10}% each of its values needs` : ''}`);
   if (!(Number.isFinite(cost.hi90) && cost.hi90 < R.cost_ratio_max)) unmet.push(`cost ratio ${x2(cost.ratio)} (90%: ${x2(cost.lo90)} to ${x2(cost.hi90)}) does not rule out ${x2(R.cost_ratio_max)}`);
+  // Kept only if no slower: a cheaper lever that cannot rule out slower tickets holds.
+  const timedSmaller = time ? Math.min(time.n?.on ?? 0, time.n?.off ?? 0) : 0;
+  if (!time) unmet.push('time per ticket is not recorded, so desk cannot rule out slower tickets');
+  else if (timedSmaller < minN) unmet.push(`time per ticket has ${timedSmaller} of ${minN} timed tickets in the smaller arm, so desk cannot rule out slower tickets`);
+  else if (!(Number.isFinite(time.hi90) && time.hi90 < R.time_ratio_max)) unmet.push(`time per ticket ratio ${x2(time.ratio)} (90%: ${x2(time.lo90)} to ${x2(time.hi90)}; median ${hrs(time.hours?.on)} on, ${hrs(time.hours?.off)} off) does not rule out ${x2(R.time_ratio_max)} slower`);
   const notOk = guardrails.filter((g) => g.status !== 'ok');
-  if (notOk.length) unmet.push(`guardrails not within margin: ${notOk.map((g) => `${g.name} ${g.status}`).join(', ')}`);
+  if (notOk.length) unmet.push(`guardrails not within margin: ${notOk.map((g) => `${g.name} ${noFigure(g) ? `has ${NO_FIGURE}` : g.status}`).join(', ')}`);
   const noAudit = !!audits && !(audits.recorded > 0);
   if (noAudit) unmet.push('no blind audit of its merged PRs is recorded in this repo yet');
   if (auditP0) unmet.push('a blind audit found a P0 in a merged PR drawn on for it, which reverted it');
@@ -497,11 +587,16 @@ export function decide({ state, n, minN, maxN, mechanism, cost, guardrails, froz
   }
   if (!unmet.length) {
     const effect = pair ? 'the pair against the kept set' : `${mechanism.metric} ${pct(mechanism.est)} (90%: ${pct(mechanism.lo90)} to ${pct(mechanism.hi90)}) beat the ${pct(mechanism.min_benefit)} minimum`;
-    const why = `${effect}; cost ratio ${x2(cost.ratio)} (${x2(cost.lo90)} to ${x2(cost.hi90)}) under ${x2(R.cost_ratio_max)}; ${guardrails.length} guardrails within margin${audits ? `; ${audits.recorded} blind audit(s) recorded` : ''}; ${sample}`;
+    const why = `${effect}; cost ratio ${x2(cost.ratio)} (${x2(cost.lo90)} to ${x2(cost.hi90)}) under ${x2(R.cost_ratio_max)}; time per ticket ratio ${x2(time.ratio)} (${x2(time.lo90)} to ${x2(time.hi90)}) under ${x2(R.time_ratio_max)}; ${guardrails.length} guardrails within margin${audits ? `; ${audits.recorded} blind audit(s) recorded` : ''}; ${sample}`;
     if (cooling) return hold('change_cooldown', `every adopt condition holds, but it changed state less than ${R.cooldown_days} days ago`, `the ${R.cooldown_days}-day wait to pass`);
     return { decision: 'adopt', to: 'adopted', reason_code: 'adopt_all_conditions', reason: why, next: next(null) };
   }
   if (state === 'trial' && smaller >= maxN) {
+    // A guardrail with no figure is not a failure: when it is all that stands between the lever and an
+    // adopt, the lever holds rather than reverts.
+    if (unmet.length === 1 && notOk.length && notOk.every(noFigure)) {
+      return hold('no_figure_yet', `every other adopt condition holds, but ${unmet[0]} (${sample})`, `a figure for ${notOk.map((g) => g.name).join(', ')}`);
+    }
     const noBenefit = !pair && (mechanism.min_benefit == null || !(mechanism.p_benefit >= R.probability));
     if (cooling) return hold('change_cooldown', `would revert at the maximum sample, but it changed state less than ${R.cooldown_days} days ago`, `the ${R.cooldown_days}-day wait to pass`);
     return { decision: 'revert', to: revertTo, reason_code: noBenefit ? 'no_benefit_max_sample' : 'max_sample_no_adopt', reason: `${noBenefit ? 'no benefit at maximum sample' : 'maximum sample reached'}: ${unmet.join('; ')} (${sample})`, next: next(null) };
@@ -590,6 +685,7 @@ export function evaluate({
       n: counts(rs),
       mechanism: mechanismEstimate(rs, lever, { seed: `${sd}|mechanism`, scope: 'pooled', registry }),
       cost: costEstimate(rs, { seed: `${sd}|cost`, scope: 'pooled' }),
+      time: timeEstimate(rs, { seed: `${sd}|time`, scope: 'pooled' }),
     });
     const reg = registry[lever];
     // A valued lever pools each value against its baseline.
@@ -601,6 +697,7 @@ export function evaluate({
 
   for (const r of prepared) {
     if (r.done) continue;
+    if (!r.unreadable) raiseVoided(r, at, written);
     const lines = [];
     for (const lever of levers) {
       if (r.states[lever] !== 'auto') continue;
@@ -617,7 +714,7 @@ export function evaluate({
         // The lever's last weighed evidence stays on its row, so the board keeps its figures.
         const st = r.byLever[lever];
         const last = r.prior.filter((x) => x.lever === lever && x.n).at(-1);
-        const kept = last ? { n: last.n, mechanism: last.mechanism, cost: last.cost, guardrails: last.guardrails, evidence_from: last.eval_id, evidence_file: last.evidence_file, evidence_sha256: last.evidence_sha256 } : {};
+        const kept = last ? { n: last.n, mechanism: last.mechanism, cost: last.cost, ...(last.time ? { time: last.time } : {}), guardrails: last.guardrails, evidence_from: last.eval_id, evidence_file: last.evidence_file, evidence_sha256: last.evidence_sha256 } : {};
         lines.push({ ...base, ...kept, state: st.state, decision: 'hold', reason_code: 'not_evaluated', reason: `${lever} is ${st.state} in ${r.name}${st.at ? ` since ${st.at.slice(0, 10)}` : ''}`, next: { earliest_change: null, needs: 'a change by hand' } });
         continue;
       }
@@ -630,6 +727,7 @@ export function evaluate({
       const weigh = (rs, pl, sd) => ({
         mechanism: pl ? pl.mechanism : mechanismEstimate(rs, lever, { seed: `${sd}|mechanism`, scope: 'repo', registry }),
         cost: pl ? pl.cost : costEstimate(rs, { seed: `${sd}|cost`, scope: 'repo' }),
+        time: pl ? pl.time : timeEstimate(rs, { seed: `${sd}|time`, scope: 'repo' }),
         guardrails: guardrailEstimates(rs, { seed: sd, minN, names: Object.keys(reg.guardrails) }),
         n: { ...counts(rs), pooled_on: (pl?.n ?? counts(rs)).on, pooled_off: (pl?.n ?? counts(rs)).off, excluded: excludedCounts(p.rows) },
       });
@@ -642,7 +740,7 @@ export function evaluate({
       const quality = reg.layer === 'quality-risk' && ['trial', 'reverted'].includes(s.state);
       const audits = quality ? auditCount(r.audits, s.state === 'trial' ? trialId(r.slug, lever, s) : p.rows[0]?.pin?.trial_ids?.[lever] ?? null) : null;
       const auditP0 = quality && s.state === 'reverted' && (r.log.events ?? []).filter((e) => e.lever === lever && e.id === s.id).some((e) => e.reason_code === 'audit_p0');
-      const decideOn = (w, probability) => decide({ state: s.state, n: w.n, minN, maxN: DECISION_RULE.max_per_arm, mechanism: w.mechanism, cost: w.cost, guardrails: w.guardrails, frozen, incomplete: named, changedAt, priorReverts, now, holdbackWeeks: reg.ramp.holdback_weeks, audits, auditP0, probability });
+      const decideOn = (w, probability) => decide({ state: s.state, n: w.n, minN, maxN: DECISION_RULE.max_per_arm, mechanism: w.mechanism, cost: w.cost, time: w.time, guardrails: w.guardrails, frozen, incomplete: named, changedAt, priorReverts, now, holdbackWeeks: reg.ramp.holdback_weeks, audits, auditP0, probability });
       // A valued lever's values are weighed at once: each clears the rule's probability shared among them.
       const others = isValued(reg) ? reg.values.filter((v) => v !== reg.baseline) : [];
       const pRequired = r4(1 - (1 - DECISION_RULE.probability) / Math.max(1, others.length));
@@ -664,7 +762,7 @@ export function evaluate({
         // A valued lever keeps the value it was adopted on when it settles.
         if (isValued(reg) && s.value) d = { ...d, value: s.value };
       }
-      const { mechanism, cost, guardrails, n } = w;
+      const { mechanism, cost, time, guardrails, n } = w;
 
       // The evidence this evaluation used: the pooled rows for a lever on trial, else the repo's.
       const evidence = writeEvidence(r.state, evalId, pooled ? pooled.rows : p.rows);
@@ -703,7 +801,7 @@ export function evaluate({
           return {
             kind: 'transition', lever, from: s.state, to: d.to, ...(d.value && d.to !== 'reverted' && d.to !== 'frozen' ? { value: d.value } : {}),
             actor: ACTOR, reason_code: d.reason_code, reason: d.reason, ...evidence, at: stampAfter(events, at),
-            n, mechanism, cost, guardrails, desk_commit_range: range, lever_fp: fingerprints[lever] ?? null, ...(holdback ? { holdback } : {}),
+            n, mechanism, cost, time, guardrails, desk_commit_range: range, lever_fp: fingerprints[lever] ?? null, ...(holdback ? { holdback } : {}),
           };
         });
         if (e) {
@@ -718,16 +816,18 @@ export function evaluate({
         }
       }
       lines.push({
-        ...base, state: to ?? s.state, ...(to ? { from: s.state } : {}), arm_share_7d: share, n, mechanism, cost, guardrails,
+        ...base, state: to ?? s.state, ...(to ? { from: s.state } : {}), arm_share_7d: share, n, mechanism, cost, time, guardrails,
         decision: to ? d.decision : 'hold', reason_code: d.reason_code, reason: d.to && !to ? `${d.reason}; not written, as the lever changed state while it was evaluated` : d.reason, next: d.next,
         ...(incomplete.length ? { missing: incomplete } : {}), ...(audits ? { audits } : {}),
         ...(reg.rows === ASKING ? { ask_report: askReport(used) } : {}),
         ...(lever === 'handoff-threshold' ? { handoff_report: handoffReport(used.map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline) } : {}),
-        ...(perValue ? { value: d.value, baseline: reg.baseline, p_required: pRequired, values: Object.fromEntries(Object.entries(perValue).map(([v, x]) => [v, { n: x.n, mechanism: x.mechanism, cost: x.cost, guardrails: x.guardrails, decision: x.d.decision, reason_code: x.d.reason_code, reason: x.d.reason }])) } : {}),
+        ...(reg.model ? { value_report: valueReport(used.map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline, Object.fromEntries(Object.entries(perValue ?? {}).map(([v, x]) => [v, x.d]))) } : {}),
+        ...(perValue ? { value: d.value, baseline: reg.baseline, p_required: pRequired, values: Object.fromEntries(Object.entries(perValue).map(([v, x]) => [v, { n: x.n, mechanism: x.mechanism, cost: x.cost, time: x.time, guardrails: x.guardrails, decision: x.d.decision, reason_code: x.d.reason_code, reason: x.d.reason }])) } : {}),
         ...evidence, desk_commit_range: range, claude_versions: versions, inputs_age_s: inputsAge(r, now),
       });
     }
     // The repo's pair trial, once two quality-risk levers are kept alone.
+    if (!r.unreadable) raisePairVoided(r, at, written, registry);
     const pt = r.unreadable ? null : pairTrial({ slug: r.slug, events: r.log.events, states: r.states, values: null, registry, now });
     if (pt?.state === 'trial') lines.push(evaluatePair({ r, pt, today, at, now, frozen, registry, written }));
     if (lines.length) {
@@ -759,12 +859,13 @@ function evaluatePair({ r, pt, today, at, now, frozen, registry, written }) {
     .map((x) => ({ ...x, slug: x.slug ?? r.slug, on: x.pin.arms[key] === 'on', excluded: excludedWhy(x, null, null) }));
   const used = rows.filter((x) => !x.excluded);
   const cost = costEstimate(used, { seed: `${evalId}|cost`, scope: 'repo' });
+  const time = timeEstimate(used, { seed: `${evalId}|time`, scope: 'repo' });
   const guardrails = guardrailEstimates(used, { seed: evalId, minN });
   const n = { ...counts(used), excluded: excludedCounts(rows) };
   const incomplete = [...new Set(used.flatMap((x) => x.outcome_missing ?? []))].sort();
   const audits = auditCount(r.audits, pt.id);
   const kept = pt.levers.map((l) => Date.parse(r.byLever[l]?.at)).filter(Number.isFinite);
-  const d = decide({ state: 'trial', n, minN, maxN: DECISION_RULE.max_per_arm, mechanism: null, cost, guardrails, frozen, incomplete: incomplete.map((f) => shortName(r.state, f)),
+  const d = decide({ state: 'trial', n, minN, maxN: DECISION_RULE.max_per_arm, mechanism: null, cost, time, guardrails, frozen, incomplete: incomplete.map((f) => shortName(r.state, f)),
     changedAt: kept.length ? Math.max(...kept) : null, now, holdbackWeeks: registry[pt.levers[0]].ramp.holdback_weeks, audits, pair: true });
   const evidence = writeEvidence(r.state, evalId, rows);
   let to = null;
@@ -774,16 +875,34 @@ function evaluatePair({ r, pt, today, at, now, frozen, registry, written }) {
       const events = read(r.slug).events;
       const live = pairTrial({ slug: r.slug, events, states: r.states, values: null, registry, now });
       if (live?.id !== pt.id || live.state !== 'trial') return null;
-      return { kind: 'pair', levers: pt.levers, pair: key, trial_id: pt.id, from: 'trial', to: d.to === 'frozen' ? 'reverted' : d.to, actor: ACTOR, reason_code: d.reason_code, reason: d.reason, ...evidence, at: stampAfter(events, at), n, cost, guardrails };
+      return { kind: 'pair', levers: pt.levers, pair: key, trial_id: pt.id, from: 'trial', to: d.to === 'frozen' ? 'reverted' : d.to, actor: ACTOR, reason_code: d.reason_code, reason: d.reason, ...evidence, at: stampAfter(events, at), n, cost, time, guardrails };
     });
     if (e) { written.events.push(e); to = e.to; }
   }
   return {
     v: 1, eval_id: evalId, at, repo: r.slug, lever: key, pair: pt.levers, layer: 'quality-risk', min_n: minN, max_n: DECISION_RULE.max_per_arm, lever_fp: null,
-    state: to ?? 'trial', ...(to ? { from: 'trial' } : {}), trial_id: pt.id, arm_share_7d: shareOf(r.log.events, pt.levers, now), n, mechanism: null, cost, guardrails,
+    state: to ?? 'trial', ...(to ? { from: 'trial' } : {}), trial_id: pt.id, arm_share_7d: shareOf(r.log.events, pt.levers, now), n, mechanism: null, cost, time, guardrails,
     decision: to ? d.decision : 'hold', reason_code: d.reason_code, reason: d.to && !to ? `${d.reason}; not written, as the pair trial changed while it was evaluated` : d.reason, next: d.next,
     ...(incomplete.length ? { missing: incomplete } : {}), audits, ...evidence, desk_commit_range: commitRange(used), claude_versions: [], inputs_age_s: inputsAge(r, now),
   };
+}
+
+// That guardrail for a logged pair event `e` that ended its trial: that end is void; null otherwise.
+const pairVoidedBy = (e) => (e?.kind === 'pair' && e.to === 'reverted' ? noEstimateGuard(e) : null);
+// The needs-you item a void pair-trial end `e` raises, in repo `name`, `g` the guardrail it named.
+const pairVoidedText = (e, name, g) => `The trial of ${e.levers.join(' with ')} together was ended in ${name} on ${String(e.at).slice(0, 10)} because ${guardMetric(g.name)} read as worse, `
+  + `but that check had ${NO_FIGURE}: the tickets without the pair had none to compare against, so the end no longer counts. Leave the pair ended, or test it again?`;
+
+// Raises one needs-you item for each void pair-trial end in repo `r`'s log while Ben has not answered it
+// (no later `pair` event of the pair) and the repo's pair is still that trial, ended (pairAsked), and
+// never twice for one end.
+function raisePairVoided(r, at, written, registry) {
+  const item = (e) => ({ pair: e.pair, levers: e.levers, trial_id: e.trial_id });
+  raiseVoidItems(r, at, written, {
+    voidOf: pairVoidedBy, item, code: 'pair_revert_no_figure', text: (e, g) => pairVoidedText(e, r.name, g),
+    stands: (events, e) => !events.slice(events.findIndex((x) => x.id === e.id) + 1).some((x) => spendsNeedsYou(item(e), x))
+      && pairAsked(item(e), pairTrial({ slug: r.slug, events, states: r.states, values: null, registry })),
+  });
 }
 
 // Writes an evaluation's evidence rows to its file in the repo's state folder.

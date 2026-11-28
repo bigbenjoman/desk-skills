@@ -10,12 +10,23 @@ does not hold, that is in the core or in the file the core's reference table nam
 `plan-batch` sets the merge order: triage records each ticket's `change_kind` (`relocate`, `schema`,
 `shared` or `surface`), and the plan's `MERGE ORDER` section lists the admitted tickets largest blast
 radius first, each with its kind and why. Two tickets that share files are chained, the larger blast
-radius first (two of a kind: the smaller first, then the order named), as holds in the queue and
-entries in the `--deps` it prints, which already carries the chain; tickets that share no files are
-never chained. Each ticket in a chain is held behind every earlier one it shares a file with, not
-only the one just before it, so dropping or freeing that one by hand never lets it start ahead of
-the rest. Jira Blocks links win over the kinds, and `CONTRADICTIONS` names each place they
-disagree. **Say the order in the Stage 2 report** and put it in the status table's Notes; a
+radius first (two of a kind: the smaller first, then the order named); tickets that share no files are
+never chained. Config §3b "Overlap holds" (`desk-env get overlap-holds`) says what the chain holds. At
+`merge` (unset reads as `merge`) both tickets start, and the later one carries a merge-order hold,
+`merge_order`, naming the earlier one: the merge driver does not merge its PR, green or not, and the
+first pass after the earlier PR merges lifts the hold (`MERGE-ORDER HOLDS` in the plan). The pass
+lifts it after reading PR status, so a PR merged by hand frees its successor that same pass. An
+earlier ticket done with no PR lands nothing, so that lifts it too; one done by another ticket's PR
+waits for that PR to merge. desk-q's Merging row reads `merges after the PR of <X>` meanwhile. A
+transfer of the earlier ticket to another batch (`queue.mjs transfer`) drops a file-overlap hold,
+since the files are no longer shared on this base, but turns a Jira blocker's into `merge_after`, so
+it still merges only once that blocker is Done and landed. Every cycle check that holds a ticket
+later (a late Jira link, a triage park's missing holds) counts `merge_order` as well as `held_by`.
+At `start`
+the later one is held from starting instead, as holds in the queue and entries in the `--deps` it
+prints. Each ticket in a chain waits on every earlier one it shares a file with, not only the one
+just before it, so dropping or freeing that one by hand never lets it go ahead of the rest. Jira
+Blocks links win over the kinds, and `CONTRADICTIONS` names each place they disagree. **Say the order in the Stage 2 report** and put it in the status table's Notes; a
 contradiction is worth one line to the user, since the link may be stale.
 
 **A file tickets only add to is not shared.** A path §4 Append-only paths (`desk-env list
@@ -27,13 +38,37 @@ reads as `none`, and the pass report names it.
 SPAWN ORDER under the rule it applies:
 
 <!-- facts: spawn-order -->
-Blockers start first, then the tickets that gate the most others (directly or through any chain of holds), then, among tickets that gate none, the fewest planned files, then the order named.
+Blockers start first, then the tickets that gate the most others (directly or through any chain of holds), then the fewest planned files, then the order named.
 With --keep-order, tickets start in the order named, blockers still first.
 <!-- /facts -->
 
 `pass.mjs` spawns in queue order. Tickets already queued (an epic's children, admitted before its
 plan seeds them) are put in that order too (`queue.mjs order`), apart from one the user placed with
-`queue.mjs move`. If the user asks for a literal chain that would idle a gate,
+`queue.mjs move` or `/desk-admit --front`. A plan that keeps the order named places each seeded
+ticket too (`queue.mjs order --placed`), so that order holds. **Every pass re-sorts the unstarted tickets nobody placed
+by the same rule**, so the order keeps up as tickets merge, park and are admitted. There a ticket
+gates every other unstarted ticket that shares a planned file with it, and every ticket blocked by it
+or by one of those, through any chain. Cloud-able tickets and local-only ones are sorted as two lists,
+each in the places its own kind holds, so a free cloud session takes the first ready cloud-able ticket
+and a free local slot the first ready local-only one; gates and shared files still count across both. The pass report prints the new order only when it changed,
+and desk-q marks each ticket the re-sort moved ahead with `^` and why (`gates 4`, `clears
+desk-checkout chain`, `fills an idle slot`, `higher priority`). Config §3b "Queue order: priority"
+bounds both the re-sort and which ticket starts by the tracker priority (each triage record's
+`priority`, ranked by §4 Priority): at `strict` a lower priority never starts while a higher one waits
+to start; at `soft` (unset or invalid reads as `soft`) higher priorities sort first, and a lower one
+starts first only into a slot that would otherwise sit idle, or past a higher one held anyway (a file
+collision, a blocker, the test lock) that it shares no file with; at `off` priority is not read. A
+ticket that blocks a higher one is never held by it, nor is a ticket placed at the front that goes first
+for a file ahead of a handoff by a higher one waiting behind that handoff. A ticket priority holds is in the report's
+waiting list, naming the higher one. Placed tickets stay put while config §3b "Queue order:
+placed tickets" is `keep`. At `move-and-say` the pass also moves a placed ticket, one at a time in
+queue order and only among the places of its own kind (cloud-able or local-only), when that brings the projected finish of the whole queue forward by more than §3b
+"Queue order: move threshold" (minutes). The projection fills the batch's local slots and cloud sessions apart, in queue order,
+blockers and shared files holding as they do at spawn (other batches' tickets included), with each ticket's slot time read from its
+size: the repo's recent merge times (`desk-q-eta.mjs`) where it has enough, else a fixed time per
+size. A placed ticket it lets go lands behind every higher priority, as an unplaced one does. A ticket it moves stays placed at its new place, so only another such move shifts it again. The pass report, the check-in digest ("Placed tickets
+moved") and desk-q (`~`) each say what moved, from where to where, and the time saved, once the
+move is written to the queue: a move another writer's change overruled is not said. If the user asks for a literal chain that would idle a gate,
 say what that costs and ask. Sharing a file never holds a ticket at admission: `queue.mjs admit`
 records `collides_with` for the plan and `desk-q` only, and the pass starts tickets that share a file
 up to that file's per-file budget (`concurrency-and-memory.md`). A ticket added mid-batch is not
@@ -46,7 +81,8 @@ chained for you: hold it with `queue.mjs hold <SUCCESSOR> <TICKET>` where its me
 
 | Blocker | What `plan-batch` does |
 |---|---|
-| in the batch, admitted or parked for its lane or size | holds the successor: parked `held by orchestrator: blocked by … (Jira link)`, `held_by` set, and an entry in the `--deps` it prints |
+| in the batch, admitted or parked for its lane or size, and triage's `blocker_needs` calls it `merge`, with §3b "Overlap holds" `merge` | built now, its merge held: `merge_order` set, lifted by the pass once the blocker's PR merges (or it is done with no PR); a transfer of the blocker turns it into `merge_after` |
+| in the batch otherwise (`build`, no call, or "Overlap holds" `start`) | holds the successor: parked `held by orchestrator: blocked by … (Jira link)`, `held_by` set, and an entry in the `--deps` it prints |
 | outside the batch and done | nothing (noted) |
 | outside the batch, not done, and triage's `blocker_needs` calls it `build` (needed to build) | holds the successor, `held_outside` set, with no question: the pass lifts the hold once the blocker is Done and on the base |
 | outside the batch, not done, and `blocker_needs` calls it `merge` (needed only to merge) | built now, its merge held: `merge_after` set, lifted by the pass once the blocker is Done and on the base (Done alone where its Jira Repository is another configured repo) |
@@ -67,8 +103,8 @@ A ticket parked for its lane (C, D), its size (L, XL) or its design is planned l
 blockers go in `held_by` (and `held_outside`) **beside its park**, and the plan reads `HELD (blocked
 by … , and parked: <its park>)`. The park wins and it is **never in `--deps`**, so a release can never
 send one to a headless worker; `queue.mjs hold`, `admit` and `transfer` keep that park beside the hold. `plan-batch` seeds the queue
-in spawn order (above), and its `--deps` already carries the merge chain for tickets that share files (*Order
-the batch by blast radius*): pass it to the merge driver as it stands.
+in spawn order (above), and its `--deps` already carries the start holds, the merge chain's too at
+"Overlap holds" `start` (*Order the batch by blast radius*): pass it to the merge driver as it stands.
 
 **A batch planned before those parks kept their blockers** has them with `held_by` empty. `queue.mjs
 backfill-holds --dry-run` (with `--batch <name>` for a named batch) prints the hold each would gain from

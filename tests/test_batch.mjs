@@ -537,6 +537,19 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     'T-14': { key: 'T-14', ...held('S-5') },
     'T-15': { key: 'T-15', state: 'triaged', merge_after: 'S-6' },
     'T-16': { key: 'T-16', state: 'triaged', merge_after: 'S-6' },
+    'P-1': { key: 'P-1', state: 'triaged' },
+    'O-1': { key: 'O-1', state: 'triaged', merge_order: 'P-1' },
+    'O-2': { key: 'O-2', state: 'triaged', merge_order: 'P-1|B-2' },
+    'P-2': { key: 'P-2', state: 'triaged' },
+    'O-3': { key: 'O-3', state: 'triaged', merge_order: 'P-2' },
+    'P-3': { key: 'P-3', state: 'triaged' },
+    'O-4': { key: 'O-4', state: 'triaged', merge_order: 'P-3|B-2' },
+    'P-4': { key: 'P-4', state: 'triaged' },
+    'O-5': { key: 'O-5', ...held('P-4'), merge_order: 'P-4' },
+    'P-5': { key: 'P-5', state: 'done', result: { pr: 15 }, merged_at: MERGED_AT },
+    'O-6': { key: 'O-6', state: 'triaged', merge_order: 'P-5' },
+    'P-6': { key: 'P-6', state: 'done', result: { pr: 16 }, merged_at: MERGED_AT },
+    'O-7': { key: 'O-7', state: 'triaged', merge_order: 'P-6' },
   } });
   const yState = (...p) => join(namedS('Y-1'), ...p);
   mkdirSync(yState('triage'), { recursive: true });
@@ -545,10 +558,17 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     'T-12': { blockers: [{ key: 'S-4', category: 'done' }] }, 'T-13': { blockers: [{ key: 'S-4', category: 'indeterminate' }] },
     'T-14': { blockers: [{ key: 'S-5', category: 'indeterminate' }] },
     'T-15': { blockers: [{ key: 'S-6', category: 'done' }], blocker_needs: { 'S-6': { needs: 'merge', why: 'the rollout flag must land first' } } },
-    'T-16': { blockers: [{ key: 'S-6', category: 'done' }], blocker_needs: { 'S-6': { needs: 'none', why: 'independent' } } } };
-  for (const k of ['T-1', 'T-2', 'T-3', 'T-4', 'T-5', 'T-6', 'T-7', 'T-8', 'T-9', 'T-10', 'T-11', 'T-12', 'T-13', 'T-14', 'T-15', 'T-16']) {
+    'T-16': { blockers: [{ key: 'S-6', category: 'done' }], blocker_needs: { 'S-6': { needs: 'none', why: 'independent' } } },
+    'O-1': { blockers: [{ key: 'P-1', category: 'indeterminate' }], blocker_needs: { 'P-1': { needs: 'merge', why: 'both add a line to one list' } } },
+    'O-4': { blockers: [{ key: 'P-3', category: 'indeterminate' }], blocker_needs: { 'P-3': { needs: 'merge', why: 'both add a line to one list' } } },
+    'O-5': { blockers: [{ key: 'P-4', category: 'indeterminate' }], blocker_needs: { 'P-4': { needs: 'build', why: 'it reads the new table' } } },
+    'O-6': { blockers: [{ key: 'P-5', category: 'indeterminate' }], blocker_needs: { 'P-5': { needs: 'merge', why: 'both add a line to one list' } } },
+    'O-7': { blockers: [{ key: 'P-6', category: 'done' }], blocker_needs: { 'P-6': { needs: 'merge', why: 'both add a line to one list' } } } };
+  for (const k of ['T-1', 'T-2', 'T-3', 'T-4', 'T-5', 'T-6', 'T-7', 'T-8', 'T-9', 'T-10', 'T-11', 'T-12', 'T-13', 'T-14', 'T-15', 'T-16', 'P-1', 'O-1', 'O-2', 'P-2', 'P-3', 'O-4', 'P-4', 'O-5', 'P-5', 'O-6', 'P-6', 'O-7']) {
     writeFileSync(yState('triage', `${k}.json`), JSON.stringify({ ticket: k, type: 'Bug', lane: 'A', lane_reason: 'r', summary: 's', branch: `fix/${k}`, files_in_scope: [`f/${k}`], unknowns: [], blockers: [], ...recs[k] }));
   }
+  // A record caught mid-rewrite: the move must refuse before writing either queue.
+  writeFileSync(yState('triage', 'O-3.json'), '{"ticket": "O-3", "blockers": [');
   const answer = (text) => `\n## Answer from the user (2026-11-14T10:00:00Z)\n\n${text}\n`;
   mkdirSync(yState('briefings'), { recursive: true });
   mkdirSync(yState('answers'), { recursive: true });
@@ -573,6 +593,32 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   r = moveTo('T-2');
   const t2 = sq()['T-2'] ?? {};
   t('DS-665 AC4 a ticket with no holds and no briefing arrives as before', `${r.code} ${t2.state} ${t2.held_by} ${'held_outside' in t2} ${existsSync(join(standingS, 'briefings', 'T-2.md'))}`, '0 triaged null false false');
+
+  r = moveTo('P-1');
+  const yq = readQ('Y-1').tickets;
+  t('DS-1031 a ticket merge-ordered behind its Jira blocker that moves still merges only once that blocker is Done and landed',
+    `${r.code} ${yq['O-1'].merge_order} ${yq['O-1'].merge_after} ${r.out.includes('O-1 still merges only once P-1 is Done and landed')}`, '0 null P-1 true');
+  t('DS-1031 one merge-ordered behind it for a shared file alone keeps only its other merge order',
+    `${yq['O-2'].merge_order} ${yq['O-2'].merge_after ?? null}`, 'B-2 null');
+  r = moveTo('O-4');
+  const o4 = sq()['O-4'] ?? {};
+  t('DS-1031 a ticket merge-ordered behind a Jira blocker it leaves behind still merges only once that blocker is Done and landed',
+    `${r.code} ${o4.merge_after} ${o4.merge_order ?? null} ${'O-4' in readQ('Y-1').tickets}`, '0 P-3 null false');
+  r = moveTo('O-5');
+  const o5 = sq()['O-5'] ?? {};
+  t('DS-1031 one held behind that blocker to start as well arrives held behind it, not only merge-ordered',
+    `${r.code} ${o5.state} ${o5.held_by} ${o5.held_outside} ${o5.merge_after ?? null}`, '0 parked P-4 P-4 null');
+  r = moveTo('O-6');
+  const o6 = sq()['O-6'] ?? {};
+  t('DS-1031 a blocker merged here, not yet on that batch\'s base, still gates the merge there',
+    `${r.code} ${o6.merge_after}`, '0 P-5');
+  r = moveTo('O-7');
+  t('DS-1031 and so does one Done in Jira, which that batch\'s pass lifts once it has landed there',
+    `${r.code} ${sq()['O-7']?.merge_after}`, '0 P-6');
+  const beforeP2 = `${readFileSync(standingQ, 'utf8')}\n${readFileSync(namedQ('Y-1'), 'utf8')}`;
+  r = moveTo('P-2');
+  t('DS-1031 a move whose merge-ordered ticket has a triage record that cannot be read refuses, and neither queue changes',
+    `${r.code !== 0} ${`${readFileSync(standingQ, 'utf8')}\n${readFileSync(namedQ('Y-1'), 'utf8')}` === beforeP2}`, 'true true');
 
   r = moveTo('T-3');
   const t3 = sq()['T-3'] ?? {};
@@ -668,6 +714,15 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   const bad = planned('messages and the locales', ['AO-1', 'AO-2']);
   t('DS-689 AC6 plan-batch reads a malformed row as none and names it', `${bad.includes('AO-1 ~ AO-2: messages/en.json')} ${bad.includes('collisions: config §4 "Append-only paths" is not a list of path globs (messages and the locales) — read as none')}`, 'true true');
 
+  // A file the test globs cover is no collision, with no Append-only paths row.
+  aoRec('TF-1', ['tests/test_agent/test_prompts.py', 'src/a.test.ts', 'src/one.ts']);
+  aoRec('TF-2', ['tests/test_agent/test_prompts.py', 'src/a.test.ts', 'src/two.ts']);
+  aoRec('TF-3', ['tests/test_agent/test_prompts.py', 'src/one.ts']);
+  const tf = planned(null, ['TF-1', 'TF-2']);
+  t('DS-1032 AC1 plan-batch lists no collision between tickets sharing only test files', `${tf.includes('QUESTIONS')} ${tf.includes('COLLISIONS')}`, 'true false');
+  t('DS-1032 AC1 two tickets sharing only test files are no collision at admit', admitBoth(null, 'TF-1', 'TF-2').got, '0 0 triaged null null');
+  t('DS-1032 AC1 a shared non-test file still collides, and the test file is not named', planned(null, ['TF-1', 'TF-3']).split('\n').includes('  TF-1 ~ TF-3: src/one.ts'), true);
+
   // DS-755 AC8: a ticket admitted sharing a file with unfinished tickets is held behind none of them,
   // even when admit is passed the retired --hold-collisions flag: the collision is recorded for the
   // plan and desk-q, and the pass's per-file budget decides at spawn time.
@@ -702,7 +757,8 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     const x = cli('plan-batch.mjs', ['--json', ...flags, ...keys], env);
     let msg = x.out;
     try { msg = String(JSON.parse(x.out).message); } catch { /* the raw output, to show what failed */ }
-    return { seeded: Object.keys(JSON.parse(readFileSync(env.DESK_QUEUE, 'utf8')).tickets ?? {}).join(' '), msg };
+    const tickets = JSON.parse(readFileSync(env.DESK_QUEUE, 'utf8')).tickets ?? {};
+    return { seeded: Object.keys(tickets).join(' '), placed: Object.keys(tickets).filter((k) => tickets[k].placed === true).join(' '), msg };
   };
   // SO-3 gates SO-4 and SO-6 directly and SO-5 through SO-4; SO-1 and SO-2 gate none.
   rec('SO-1'); rec('SO-2'); rec('SO-3'); rec('SO-4', 1, ['SO-3']); rec('SO-5', 1, ['SO-4']); rec('SO-6', 1, ['SO-3']);
@@ -728,6 +784,8 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   t('DS-847 AC5 --keep-order keeps a larger ticket named first ahead', seed(['SO-11', 'SO-12'], ['--keep-order']).seeded, 'SO-11 SO-12');
   t('DS-847 AC5 --keep-order still puts a blocker first', seed(['SO-31', 'SO-32'], ['--keep-order']).seeded, 'SO-32 SO-31');
   t('DS-847 AC5 and the plan says the order named is kept', kept.msg.includes(`\nSPAWN ORDER — ${KEEP_ORDER_RULE}\n  1. SO-1`), true);
+  t('#1623 --keep-order places each seeded ticket, so the pass\'s re-sort keeps the order named', kept.placed, 'SO-1 SO-2 SO-3 SO-4 SO-5 SO-6');
+  t('#1623 a plain seed places none', hub.placed, '');
 }
 
 // The standing batch is never archived, even with a promotion that would archive a named one.

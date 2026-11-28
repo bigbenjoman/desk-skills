@@ -68,11 +68,22 @@ Stage 7 session on the ticket's tier. Every
 preflight also asks each one set for one word on its own, so a value the CLI rejects fails the
 preflight with a `FINDER` or `TEXT` line naming the row and the value, and no worker spawns. Neither
 is set until the eval harness shows finding quality holds on the cheaper model. The `finder-model`
-lever trials exactly that: on a ticket whose arms have it on, `desk-env model finder` prints the
-lever's alias (`sonnet`, config-schema's `FINDER_MODEL_LEVER`, which its registry entry records as
-`model`) whatever `finder=` says, and the blind audit compares the two arms. Only the routed finders
-move: the simplicity finder reads `desk-env model finder --row`. A repo whose `finder=` already
-names that alias never draws it.
+lever trials exactly that: a ticket drawn on for it carries one of its models (`sonnet` or `haiku`,
+the registry entry's `values`), `desk-env model finder` prints that alias whatever `finder=` says,
+and each model is weighed against `config`, the row's finders, with the blind audit as for any
+quality-risk lever. Only the routed finders move: the simplicity finder reads
+`desk-env model finder --row`. A repo whose `finder=` already names one of its models never draws it.
+The preflight proves the drawn alias as its `FINDER` check; one the CLI cannot start on runs the
+ticket's finders on the row's `finder=` instead, named by the queue's `finder_fallback` and the start's
+`runs.jsonl` line, and the ticket is left out of the lever's evidence. A ticket pinned while the lever
+had two arms (on, with no model) reads as `sonnet`, which its on arm meant then.
+
+The `worker-model` lever trials the worker's own model the same way: a ticket drawn on for it runs
+every start on its model (`sonnet`) in place of the standard and high models, its Stage 7 text model
+and finder model left as the row sets them. A model the CLI cannot start on fails the preflight's
+`MODEL` check, and the start runs on the row's model instead: the queue's `model_fallback` and the
+start's `runs.jsonl` line name the model it drew, and the ticket is left out of the lever's evidence.
+A repo whose `standard=` already names its model never draws it, nor does one with cloud workers.
 
 **The effort each worker session runs at is config §3b "Worker effort"** (`desk-env effort <start>`
 prints it), read only with the `effort` lever on (config §3b "Phase 0 levers"). Off, no `--effort` is
@@ -107,24 +118,101 @@ of tickets. There, compare each lowered start with that all-`medium` stretch ins
 
 **Where workers run is config §3b "Worker location"**: `local` (also when the row is absent) or
 `cloud`. Any other value refuses the plan, naming the row. At `cloud`, the batch plan's `workers:`
-and `budget:` lines say how many tickets run in a cloud session and that a cloud session takes no
-per-worker budget, and each admitted ticket's `runs:` line says where it runs. A ticket stays local,
+and `budget:` lines say how many tickets can run in a cloud session and that a cloud session takes no
+per-worker budget, and each admitted ticket's `runs:` line says where it can run. A ticket stays local,
 with the reason, when its triage record says it renders (the browser lock and a dev server), needs a
-database, or names in `needs_local` anything else only this computer has (stub binaries, a local
-service), and when the record predates `needs_local`. A cloud ticket (`location: cloud` on the queue)
+database, or names a §4 Local service in `needs_services`, unless config §3b "Cloud environment"
+says its environment provides it (`db`, `browser`, `services:<names>`). It also stays local when the
+record names in `needs_local` anything else only this computer has (stub binaries, a clone of another
+repo), and when the record predates `needs_local`; with the row set, a `needs_local` from before
+`needs_services` says to re-run triage.sh. Admission records only that a ticket can run in
+the cloud (`cloud_ok: true` on the queue); the pass places it when it starts. Cloud first: a cloud-able
+ticket goes to a cloud session while "Cloud sessions at once" has room. Local slots go first to
+local-only tickets: a cloud-able one takes a local slot only with the cloud full, a local slot left free
+for the whole last pass, and one free now beyond those the local-only tickets behind it want. The
+ticket records where it started and why (`start_place`), which desk-q's ticket screen shows as Place.
+**While you use this computer** (the keyboard or mouse has had input within `person-idle-min`
+minutes, 5 unset), the local cap drops to `person-use-floor` (1 unset), for local-only tickets, and
+cloud-able tickets go only to the cloud. The floor is each batch's: only that batch's own local
+workers count against it, so another repo's or batch's running workers never hold it. No running
+worker is stopped. Input idle for longer turns the
+mode off at once, whatever memory and CPU read. The idle time comes from `ioreg` on macOS,
+GetLastInputInfo through PowerShell on Windows and WSL, and `xprintidle` or logind on Linux. Only where
+none of those gives a reading does the fallback decide, and the line says so: processes that are not
+desk workers, their dev servers or test runs, or desk itself, holding more memory or CPU than the
+machine profile's `person-baseline-gb` and `person-baseline-cpu` by `person-use-gb` or
+`person-use-cpu`, with the cap coming back once that has stayed under the threshold for
+`person-use-calm-min` minutes (10 unset). Unset, the baseline is 15% of `memory-gb` and 5% of
+`cpu-cores`, and the threshold 10% of `memory-gb` and 25% of `cpu-cores`. The mode is off unless the
+machine's own profile has `person-use=on` (`desk-env machine set person-use=on`): unset or `off`, and
+with no machine profile, it never reads and says nothing. Set any of the rows with
+`desk-env machine set`. desk-q and the pass say "you're using this computer: local cap 1, cloud first"
+while it is on, and the pass adds how many of this batch's local workers hold the floor.
+With config §3b "Cloud environment" set, each cloud prompt first has the
+session check `DESK_CLOUD_ENV` names that environment, stopping with "wrong cloud environment" if not
+(a stall report on it names that as a cause), and says how to start the database (§4 Database migrate
+and Seed after it), the services and the dev server. A session that renders pushes its screenshots to
+`desk-shots/<branch>/<its start time>` and leaves
+`_drag <file>_` cells in its PR. Before recording it done, the pass copies them into the ticket's
+screenshot directory, where the undraft step uploads them as a local worker's, and deletes that ref
+where §3 branch-delete allows. A ticket started in the cloud (`location: cloud` on the queue)
 gets no worktree, preflight or local worker: the pass starts `claude --cloud` under `script` with a
 prompt carrying the ticket's text, and the session pushes a branch and opens a draft PR. The pass
 records the ticket done once that PR shows (on its branch, or with the key in its title, opened since
 the session started), on that PR's branch; the session cannot reach the tracker, so its Jira steps are
-left for you. A start that fails parks with the CLI's error and is never run locally without asking.
+left for you. A PR the session marked unfinished (WIP in its title or body, "what is left", or "could
+not finish", as the prompt's step 5 asks of a session that cannot finish) is not recorded done: the
+ticket stays running at stage `cloud`, recorded as `cloud.unfinished`, the pass reads the PR again
+each pass, and desk-q shows it as "cloud session idle since <time>, PR #n unfinished". Once CI on its
+head has finished (or an hour passes with no checks), the pass sends the session one follow-up with the
+check results; with no push an hour after that, a second; and an hour after the second, still with no
+push, it is moved to this computer: pinned local and requeued, a local worker carrying on from the
+PR's branch, and the pass names the session URL. A push starts the count over. **A pin to this
+computer**: `queue.mjs set <KEY> location=local` (or `queue.mjs local <KEY>`) keeps a ticket off the
+cloud whatever its `runs:` line said, until `location=auto` clears it; `location=null` is refused, and so
+is a pin on a ticket still running in a cloud session (`queue.mjs stop` it first, then pin and requeue). The session starts on the login a local worker for the repo would get, its §3b
+Subscription row and never the fallback, and the spawn line and the desk-q row name its account.
+A start that fails parks with the CLI's error and is never run locally without asking; one that does
+not answer within its timeout parks naming the login and the one-time `claude --cloud` to run on it
+in a terminal, since a first start on a login asks a question nothing answers in the background.
+Cloud starts have their own limit, §3b "Cloud sessions at once" (unset is 4): a cloud session takes
+no local slot and is not counted in the repo or machine cap or the memory pool, so it starts beside the
+local workers; pacing, the usage limit and maintenance still hold it.
 Once its PR is read the session is over: any later work on that PR (a review try, a fix try of any
 kind, a rework) goes to a local worker on the PR's branch at origin's tip, which pushes there.
 The report's cost table shows a cloud worker's session URL and its wall time from session start to
-PR, and its tokens and cost as "not reported for cloud".
+PR, and its tokens as "unknown (cloud)" and its cost as "cost unknown (cloud)". Claude Code reports
+no tokens or cost for a cloud session, and no OpenTelemetry collector is set up for one. desk-q's
+Costs view (and `--json costs`) lists each queued cloud ticket the same way, with its session URL.
+Its Timeline and By-day views date a cloud ticket with the local ones and put `cloud ·` before its
+title. Nothing reads a cloud session's state back, so a session that stopped on "Claude Code hit an
+error" looks the same as a quiet one: no PR and no push. Past its start plus the ticket's ETA, with
+no push to its branch for half that ETA, the pass sends it one retry follow-up (`claude -p <msg>
+--cloud <session>`, recorded as `cloud.retried_at`), which restarts an errored session. Past its start
+plus the ETA plus half that again, with no push since that retry, it is reported **possibly stuck**
+with its session URL; a retry that cannot be sent reports it at once. A push after the retry starts
+it over. Its ETA is
+its saved first estimate's span from start to ship (`eta.jsonl`), or with none the forecast's
+typical slot time for its size; with no history either, it is not called stuck. To start a stuck one
+again, `queue.mjs stop <KEY>` records its session abandoned (`cloud.abandoned_at`), puts it on the
+finished-session list below and holds the ticket as a stopped worker; `queue.mjs requeue <KEY>` (or
+needs-you's start) then gives it a new session. A requeue refuses a running cloud ticket until it is
+stopped. A cloud spawn is held by weekly
+usage pacing like a local one. Since a cloud session writes no usage reading here, a held pass
+still makes its probe call while only cloud workers run.
 The session is named `<repo>-ticket-<KEY>` (`--name`) and stays open in claude.ai/code once its PR
-merges: nothing here can archive it. So the batch's finished cloud sessions are one desk-needs-you
-item, naming each with its URL, which the person archives by hand; its done records them so none is
-asked about twice.
+merges, since the CLI has no archive command. So once its PR merges (or the queue archives the
+ticket) the pass ends it: it sends the closing follow-up (`claude -p "The ticket is finished: stop,
+make no more commits or pushes" --cloud <id>`), or runs `claude archive <id>` where `claude --help`
+lists one, and records it as ended in the repo's `cloud-archived.json` with its branch's head on
+origin then. desk-q's Costs view lists the sessions ended in the last week, each `ended`, `end
+failed` or `pushed after`. A pass that sees the branch move past that head within the week records
+the push. The batch's desk-needs-you item lists only the sessions the person must archive by hand:
+one whose end failed (it is not retried), one that pushed after it, and one recorded abandoned
+(`queue.mjs stop`, a fix try's restart), which the pass leaves alone because a new session may be
+working the same branch. A done one not yet ended waits for the next pass, which says why it could
+not end it. Its done records them so none is asked about twice. A clean end is kept 30 days, then
+recorded as archived, so no pass ends that session again.
 
 **A ticket admitted mid-batch is placed the same way.** `queue.mjs admit`, which every mid-batch
 route admits through (intake, `/desk-admit`, an approved epic plan's children, a ticket handed over
@@ -139,8 +227,8 @@ suite under the test lock, or waiting for it (a `with-lock.sh test|tsc` working 
 it as quiet, "running its suite" or "waiting on the test lock", until it has been held that way for
 30 minutes, and then stops and parks it as wedged, naming the ceiling. A worker at a usage limit (5-hour, weekly
 or any other) is not stalled: the pass reports it as paused, holds the repo's spawns and resumes
-until its subscription's reset (no work moves to another subscription; other subscriptions' work
-carries on), and resumes it in its own session on the login it started on once the limit lifts, at
+until its subscription's reset (no running work moves to another subscription; other subscriptions' work
+carries on, and a repo following the default starts new work on a `fallback` login meanwhile), and resumes it in its own session on the login it started on once the limit lifts, at
 its reset or sooner when a probe call succeeds (orchestrator-recovery.md). Log growth
 alone can lie (a hung `codex exec` heartbeats into the log until the harness moves it to the
 background at 600s), so on a batch that has gone
@@ -167,10 +255,14 @@ starts from Stage 0.
 
 **A worker also hands off partway through a stage on context.** From Stage 3 on, once a worker's
 context passes its threshold (the ticket's `handoff-threshold` value, else config §2's Handoff at
-context % rows), `hooks/desk-handoff.py` has it commit, write a briefing with what is left of the
-stage, and print `AUTOPILOT_HANDOFF: <that stage>`. The next pass starts a fresh session at that
-same stage (`handed off partway through Stage 5 on context (31% used; handoff-threshold 30)`). The
-third such handoff in a row at one stage parks the ticket instead, naming the stage.
+context % rows) and has grown 30,000 tokens since the session started, `hooks/desk-handoff.py` has
+it commit, write a briefing with what is left of the stage, and print `AUTOPILOT_HANDOFF: <that
+stage>`. The next pass starts a fresh session at that same stage (`handed off partway through Stage
+5 on context (31% used; handoff-threshold 30)`). When two sessions in a row hand off partway through
+the stage they started at with no new commit, the pass raises the ticket's threshold once, to the
+one they ran on plus 25 points (at most 80), and says so on that line. The third such handoff in a
+row at one stage parks the ticket instead, naming the stage. `desk-env drift` names a §2 row that a
+fresh worker's measured start-up use already reaches (`STARTUP`).
 
 **A requeue after a park at Stage 3 or later resumes that round.** When a worker parks, the pass
 records the stage it reached and its question on the ticket (`last_round`). The fresh spawn after a
@@ -192,4 +284,6 @@ Decisions entry dated after PR #<n>'s last review`). The spawn records the time 
 session's own handoff to 4b, and a requeue after a session that found every entry met and pushed
 nothing, do not restart again. A round whose worktree or resume file is refused starts at Stage 0
 with the entries instead. An unfinished fix try keeps its own task, and a PR gh cannot read is said in
-the report and resumes as before.
+the report and resumes as before. For a GitHub issue (`issue-<n>`), the spawn first refreshes the
+ticket file from the issue when its updated time is after the last read, and a criterion or comment
+change with the PR open is written in as such an entry (`refreshed from issue #<n>` on the spawn line).

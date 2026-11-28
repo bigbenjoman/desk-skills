@@ -161,6 +161,33 @@ const batchWrites = (as) => as.filter((a) => a.type === 'set-batch').flatMap((a)
   t('a merged-tree check that fails is a merged-tree fix, with no conflict record', j([types(check).includes('note-conflict'), lines(check).at(-1).startsWith('base sync: merging main into feat/x fails §4 Merged-tree check (make check), nothing pushed. Its output: a / b. Merged-tree fix try 1 of 2 starts this pass')]), '[false,true]');
 }
 
+// DS-1034: a conflict fix try that waits for room is recorded on base_fix.start, pass by pass, and a
+// sync that lands drops it.
+{
+  const conflict = { ok: false, reason: 'conflict', files: ['src/a.ts'] };
+  const why = 'repo workers: 1 of the §3b cap of 1 running';
+  const first = sync(snap({}, { fixRoom: false, noFixRoom: why }), { sync: conflict });
+  const start1 = { try: 1, files: ['src/a.ts'], since: '2026-11-18T12:00:00.000Z', passes: 1, failed: 0, why };
+  t('DS-1034 AC3 a try with no room is kept as a start, with why', j(batchWrites(first)), j([`base_fix=${j({ tries: [], running: null, port: null, start: start1 })}`]));
+  const again = sync(snap({ base_fix: { tries: [], running: null, port: null, start: { ...start1, since: 'earlier', passes: 2 } } }, { fixRoom: false, noFixRoom: why }), { sync: conflict });
+  t('DS-1034 AC3 each pass it waits adds one, keeping its first time', j(batchWrites(again)), j([`base_fix=${j({ tries: [], running: null, port: null, start: { ...start1, since: 'earlier', passes: 3 } })}`]));
+  t('DS-1034 a dry run writes nothing', batchWrites(sync(snap({}, { fixRoom: false, dry: true }), { sync: conflict })).length, 0);
+  const landed = sync(snap({ base_fix: { tries: [], running: null, port: null, start: start1 } }));
+  t('DS-1034 a sync that lands drops the start', j(batchWrites(landed)), j(['base_fix=null']));
+  const byHand = sync(snap({ base_fix: { tries: [], running: null, port: null, start: { ...start1, failed: 3 } } }, { willSpawn: false }), { behind: 0, sync: { ok: true, merged: 0 } });
+  t('DS-1034 a start is synced for with nothing else to sync, so a base resolved by hand drops it', j([types(byHand).includes('sync'), batchWrites(byHand)]), j([true, ['base_fix=null']]));
+  const gate = { state: 'failed', conflict: ['src/a.ts'], sha: HEAD };
+  const atHead = sync(snap({ gate, base_fix: { tries: [], running: null, port: null, start: start1 } }, { fixRoom: false, noFixRoom: why }), { sync: { ok: true, merged: 0 } });
+  t('DS-1034 a gate conflict still at the base\'s head keeps its start counting', j(batchWrites(atHead)), j([`base_fix=${j({ tries: [], running: null, port: null, start: { ...start1, passes: 2 } })}`]));
+  const checkStart = sync(snap({}, { fixRoom: false, noFixRoom: why }), { sync: { ok: false, reason: 'check', files: [], check: { command: 'make check', output: 'a' } } });
+  t('DS-1034 a merged-tree fix\'s start names its check', j(batchWrites(checkStart)), j([`base_fix=${j({ tries: [], running: null, port: null, start: { try: 1, files: [], check: 'make check', since: start1.since, passes: 1, failed: 0, why } })}`]));
+  const failedOut = { tries: [], running: null, port: null, start: { ...start1, passes: 3, failed: 3, why: 'failed its spawn: no seat' } };
+  const person = sync(snap({ feature: true, base_fix: failedOut }), { sync: conflict });
+  t('DS-1034 AC2 three failed starts are the person\'s, naming the files and why', waiting(person)[0],
+    `base sync: merging main into feat/x conflicts, nothing pushed. Conflicting files: src/a.ts. Its fix worker could not be started in 3 tries; the last: failed its spawn: no seat: resolve it by hand in ${WT} and push — feature mode, so nothing spawns this pass`);
+  t('DS-1034 and no worker is started for it', state(person).baseFix, null);
+}
+
 // The base push grant.
 {
   const ask = { perm: 'ask', key: 'batch-base-push', ok: false };
@@ -195,11 +222,49 @@ const batchWrites = (as) => as.filter((a) => a.type === 'set-batch').flatMap((a)
   t('a dry run stops no process', types(sync(snap({ base_fix: running }, { dry: true, registry: registryView({ live: [{ sessionId: 'sid-fix', pid: 4321 }] }) }),
     { 'fix-log': { raw: Buffer.from(done), text: done, recent: false, bytes: done.length }, 'end-try': ended })).includes('kill'), false);
   const live = sync(snap({ base_fix: running }, { registry: registryView({ live: [{ sessionId: 'sid-fix', pid: 4321 }] }) }));
-  t('one still at it, with a quiet log, has its idle count kept', j(batchWrites(live)), j([`base_fix=${JSON.stringify({ ...running, log_bytes: 0, idle_passes: 1 })}`]));
+  t('DS-1057 AC3 one still at it, with a quiet log, waits and has its idle count kept', j(batchWrites(live)), j([`base_fix=${JSON.stringify({ ...running, log_bytes: 0, idle_passes: 1 })}`]));
   t('and the record kept for the rest of the pass', state(live).bf.idle_passes, 1);
+  t('DS-1057 AC3 and the base waits on it, said to be merging', j([state(live).baseFixLive, types(live).includes('end-try'), lines(live).some((l) => l.includes('is merging main into feat/x'))]), '[true,false,true]');
   const woken = sync(snap({ base_fix: running }, { woken: true, registry: registryView({ live: [{ sessionId: 'sid-fix', pid: 4321 }] }) }));
   t('DS-695 a pass a worker\'s exit woke counts no quiet pass for it', state(woken).bf.idle_passes, 0);
-  t('an unread registry reads it as still at it, never ended', j([types(sync(snap({ base_fix: running }, { registry: registryView({ why: 'x' }) }))).includes('end-try'), state(sync(snap({ base_fix: running }, { registry: registryView({ why: 'x' }) }))).baseFixLive]), '[false,true]');
+  // issue-1490: one paused at the limit on the repo's login holds the batch, unless new work moves to
+  // the fallback login (usage-hold answers true), where it alone waits for its own login.
+  const limited = `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: Math.floor(NOW / 1000) + 3600 } })}\n`;
+  const pausedLog = { 'fix-log': { raw: Buffer.from(limited), text: limited, recent: true, bytes: limited.length } };
+  const liveReg = { registry: registryView({ live: [{ sessionId: 'sid-fix', pid: 4321 }] }) };
+  const pausedHeld = sync(snap({ base_fix: running }, liveReg), pausedLog);
+  t('issue-1490 a fix worker paused on the repo\'s login holds the batch', j(['usage-hold', 'usage-stop'].map((x) => types(pausedHeld).includes(x))), '[true,true]');
+  t('issue-1490 and says it stalled', pausedHeld.some((a) => a.type === 'report' && a.list === 'stalled'), true);
+  const pausedMoved = sync(snap({ base_fix: running }, liveReg), { ...pausedLog, 'usage-hold': true });
+  t('issue-1490 with new work moved to the fallback, nothing stops and nothing stalls', j([types(pausedMoved).includes('usage-stop'), pausedMoved.some((a) => a.type === 'report' && a.list === 'stalled')]), '[false,false]');
+  t('issue-1490 and the worker is still reported paused', pausedMoved.some((a) => a.type === 'report' && a.list === 'paused'), true);
+  // A fix worker that exited at a weekly limit on a login new work has moved off (the fallback took
+  // over) no longer holds the base for days: its try ends, spending none, and a new try starts at once.
+  const weekly = `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day', resetsAt: Math.floor(NOW / 1000) + 4 * 86400 } })}\n`;
+  const exitedLog = { 'fix-log': { raw: Buffer.from(weekly), text: weekly, recent: false, bytes: weekly.length } };
+  const onL4 = { 'fix-login': { dir: '/login-4', name: 'login-4' } };
+  const endedMoved = { ...running, tries: [{ ...running.tries[0], outcome: 'x', usage_moved: true }], running: null, port: null };
+  const conflict = { ok: false, reason: 'conflict', files: ['src/a.ts'] };
+  const moved = sync(snap({ base_fix: running }, { repoLogin: { dir: '/login-3', name: 'login-3' } }), { ...exitedLog, ...onL4, 'end-try': endedMoved, sync: conflict });
+  const movedEnd = moved.find((a) => a.type === 'end-try');
+  t('DS-1057 AC1 a fix worker gone at a limit on a login new work moved off has its try ended', j([movedEnd?.extra, (movedEnd?.outcome ?? '').startsWith('exited at the weekly usage limit') && movedEnd.outcome.endsWith('on login login-4, which new work has moved off, so it ends')]), j([{ usage_moved: true }, true]));
+  t('DS-1057 AC1 AC2 the base no longer waits on it: the sync runs and a new try starts', j([state(moved).baseFixLive, types(moved).includes('sync'), state(moved).baseFix?.fix.try]), j([false, true, 1]));
+  t('DS-1057 AC2 the report says it ended, spending no try, and that a new try starts', j([lines(moved)[0].endsWith('; it spends no try'), lines(moved).some((l) => l.includes('Conflict fix try 1 of 2 starts this pass'))]), '[true,true]');
+  t('no usage hold or stop is raised for it', j(['usage-hold', 'usage-stop'].map((x) => types(moved).includes(x))), '[false,false]');
+  // On the repo's own login it still waits for its limit, holding the batch as before.
+  const own = sync(snap({ base_fix: running }, { repoLogin: { dir: '/login-4', name: 'login-4' } }), { ...exitedLog, ...onL4 });
+  t('DS-1057 AC4 one gone at a limit with no other login free waits for it', j([types(own).includes('end-try'), state(own).baseFixLive, types(own).includes('usage-stop')]), '[false,true,true]');
+  t('DS-1057 AC4 the batch shows a usage item naming the limit', own.some((a) => a.type === 'report' && a.list === 'stalled' && a.line.includes('weekly')), true);
+  t('DS-1057 AC4 and its line names the limit, not a try still merging', j([lines(own).some((l) => l.includes('is merging')), lines(own).some((l) => l.includes('exited at the weekly usage limit') && l.includes('on login login-4') && l.includes(', and no other login takes new work: it resumes its own session there once the limit lifts'))]), '[false,true]');
+  // A review try waits on its own login whatever new work does, so its line never says no other login takes it.
+  const review = { ...running, tries: [{ kind: 'review', try: 1, head: HEAD, pr: 300 }] };
+  const rv = sync(snap({ base_fix: review }, { repoLogin: { dir: '/login-3', name: 'login-3' } }), { ...exitedLog, ...onL4 });
+  const rvLine = lines(rv).find((l) => l.includes('exited at the weekly usage limit')) ?? '';
+  t('a review try gone at a limit on another login waits for it, its line not claiming no other login is free', j([types(rv).includes('end-try'), state(rv).baseFixLive, rvLine.includes('on login login-4 (session sid-fix): it resumes its own session there once the limit lifts'), rvLine.includes('no other login')]), '[false,true,true,false]');
+  // Once its limit has lifted it resumes its own session, wherever new work starts.
+  const upMoved = sync(snap({ base_fix: running }, { repoLogin: { dir: '/login-3', name: 'login-3' } }), { ...exitedLog, ...onL4, lifted: true });
+  t('one whose limit lifted resumes rather than ending', j([types(upMoved).includes('end-try'), !!state(upMoved).baseFixResume]), '[false,true]');
+  t('an unread registry reads it as still at it, never ended',j([types(sync(snap({ base_fix: running }, { registry: registryView({ why: 'x' }) }))).includes('end-try'), state(sync(snap({ base_fix: running }, { registry: registryView({ why: 'x' }) }))).baseFixLive]), '[false,true]');
 }
 
 // A conflict the base gate met.

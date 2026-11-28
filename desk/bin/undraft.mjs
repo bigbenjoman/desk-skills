@@ -57,8 +57,8 @@
 // verdict it read, for the comment the PR gets on leaving draft (undraftComment), and `carried`, the
 // commit that verdict was posted on when it was carried to the head (verdictCarries, or with the
 // review-reuse lever on restsOnCarries, whose base range checked is `range`).
-import { evaluateGate, latestPerCheck, skippedOnly, SKIPPED_ON_DRAFT, isHuman, loginIn, PENDING_LIMIT_MS, since } from './gate.mjs';
-import { RERUNS_MAX, runnerRerunsSpent, rerunGate, reviewFindings, syncSaid, captureTry, VERDICT_CHECK, reviewGates } from './fix-tries.mjs';
+import { evaluateGate, latestPerCheck, skippedOnly, SKIPPED_ON_DRAFT, isHuman, loginIn, PENDING_LIMIT_MS, since, ghTime } from './gate.mjs';
+import { RERUNS_MAX, runnerRerunsSpent, rerunGate, reviewFindings, syncSaid, captureTry, VERDICT_CHECK, reviewGates, prInConflict } from './fix-tries.mjs';
 import { dragCells, dragFiles, hasEvidenceBlock, runFailed } from './evidence.mjs';
 import { isLockfile, isConfig } from './test-scope.mjs';
 import { pairs } from './desk-env.mjs';
@@ -90,6 +90,17 @@ function ownReviews(reviews, handle) {
 // null. The body and the id (its GraphQL node id, for its inline comments) are for the findings it lists.
 export function latestReview(reviews, handle) {
   return ownReviews(reviews, handle).map((r) => ({ verdict: parseVerdict(r.body), body: r.body, id: r.id ?? null })).filter((r) => r.verdict).pop() ?? null;
+}
+
+// A cloud ticket's verdict is read as a local one is: whoever ran desk-review, it is the handle's
+// desk-format review at the head. `cloudHead` (pass/shared.mjs cloudHead) is the head its cloud session
+// left, which no local review try has reviewed: a verdict at it is the session's own, so `location`
+// says `cloud`, and any other verdict `local`. A verdict `carried` to the head from an older commit
+// (verdictAtHead's `carried`, that commit's SHA) is read where it was reviewed, at that commit.
+export function verdictReadAt(reviews, handle, head, cloudHead = null, carried = null) {
+  const sha = carried || latestReview(reviews, handle)?.verdict?.sha;
+  if (!sha || !head || (!carried && !head.startsWith(sha))) return null;
+  return { sha, location: cloudHead && cloudHead.startsWith(sha) ? 'cloud' : 'local' };
 }
 
 // What a finished ticket's done line says of its review, read from its PR (gh pr view --json
@@ -435,7 +446,7 @@ function rerunCall(gate, cfg, n) {
 // cfg.cancels(name), what was tried for it at this head. The first stuck check gives a `rerun` of its job
 // (an orphan) or a `cancel` of its run (still in progress), and the person once one was tried at this
 // head or §3 ci-rerun is not yes. Null while every pending check may yet finish.
-const isoMs = (s) => (s && !String(s).startsWith('0001-') ? Date.parse(s) || null : null);
+const isoMs = (s) => (ghTime(s) ? Date.parse(s) || null : null);
 function stuckCall(gate, checks, cfg, n) {
   if (!cfg.runOf || !gate.pending.length) return null;
   const now = cfg.now ?? Date.now();
@@ -785,7 +796,8 @@ export function undraftCall(t, pr, cfg) {
   // the inline comments it reads by the review's id.
   // Under a plain-text row the latest review may still be a desk-review verdict (plainVerdictAt reads
   // it against desk-review's own counts), and its P0s and P1s go the same way.
-  const { plain, review, verdict, v, found, carried, range, targeted } = verdictAtHead(pr.reviews, cfg.handle, pr.head, clean, pr.carry, pr.scope);
+  // `verdictHandle`, where given, is the logins whose verdict counts on this PR (pass/shared.mjs verdictHandle).
+  const { plain, review, verdict, v, found, carried, range, targeted } = verdictAtHead(pr.reviews, cfg.verdictHandle ?? cfg.handle, pr.head, clean, pr.carry, pr.scope);
   const withCarried = (c) => (carried ? { ...c, carried, ...(range ? { range } : {}) } : c);
   // Under §3 autopilot-judgement yes, its requirement gaps go the same way: a worker makes the call.
   const gaps = cfg.judgement === 'yes' && Number(found?.gaps) > 0;
@@ -794,7 +806,7 @@ export function undraftCall(t, pr, cfg) {
   if (v.settle && found && (Number(found.p0) > 0 || Number(found.p1) > 0 || p2s || gaps)) {
     return { ...person(v.why, `settle the ${gaps ? 'findings or gaps' : 'findings'} on #${n}`), call: 'findings', verdict: found, review: review.body, reviewId: review.id };
   }
-  if (pr.mergeState === 'DIRTY' || pr.mergeable === 'CONFLICTING') {
+  if (prInConflict(pr)) {
     const c = person('it has a merge conflict with its base', `resolve the conflict on #${n}; it then needs a fresh review`);
     return (humanReviewed(pr, cfg.handle) ? cfg.conflictReviewed : cfg.conflictUnreviewed) === 'yes' ? { ...c, call: 'conflict' } : c;
   }

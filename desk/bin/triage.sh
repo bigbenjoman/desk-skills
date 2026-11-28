@@ -42,6 +42,9 @@ TRACKER="$(cfg_opt tracker '')"
 TRACKER="$(printf '%s' "$TRACKER" | tr 'A-Z' 'a-z')"
 BRANCH_CONV="$(cfg_opt branch-names '<type>/<TICKET>-<kebab-slug>')"
 REPO_DESC="$(cfg_opt repo-description '')"
+# §4 Local services, for needs_services: cloud placement keeps a ticket local for a service config §3b
+# "Cloud environment" does not provide (cloud-worker.mjs placement).
+LOCAL_SERVICES="$(cfg_opt local-services none)"
 INSTRUCTIONS="$(cfg_opt repo-instructions 'CLAUDE.md or AGENTS.md, where they exist')"
 if [ "$KIND" = work-id ] || [ "$KIND" = slug ] || [ "$KIND" = issue ]; then
   if [ "$KIND" = issue ]; then
@@ -297,11 +300,12 @@ Write ONLY this JSON to $OUT — no prose, no code fence:
   "ben_steps": [{"step": "<a step only the user can take, from the routing file's list>", "blocker": "<the proposed blocker ticket's summary: what the user does, and what it unblocks>"}],
   "renders": <true if the change alters what a user sees, so Stage 5 evidence is required>,
   "needs_db": <true if verifying it needs a database, seed, or integration test>,
-  "needs_local": <null, or one clause naming what verifying it needs that only this computer has: a local dev server, the browser, local stub binaries, a local service, a clone of another repo to read. A cloud session has the repo from GitHub and nothing else>
+  "needs_services": [<the name of each of this repo's local services ($LOCAL_SERVICES) that verifying it needs running, the name only, without its port>],
+  "needs_local": <null, or one clause naming what verifying it needs that only this computer has, beyond the browser and dev server a rendered change's screenshots need, the database and the services the three fields above cover (never name those here): local stub binaries, a clone of another repo to read, anything else. A cloud session has the repo from GitHub, and only what config §3b "Cloud environment" says its environment provides>
 }
 
 files_in_scope drives collision detection across the batch, so be concrete and do not pad it.
-unknowns and already_met are [] when there are none.
+unknowns, already_met and needs_services are [] when there are none.
 drafted_criteria is written into the ticket as desk's draft, so draft each from the ticket's own words:
 a value, name or number its text does not hold is never guessed, and an outcome it leaves open is not one.
 ben_steps is [] when the ticket needs no step only the user can take.
@@ -711,6 +715,28 @@ if (canvases.length && canvases.every((c) => c.snapshot || c.saved)) {
   }
 }
 SNAPPED_END
+
+# The §4 Merge holds the planned files fall under, read from the config rather than judged by the model:
+# each one that leaves the merge to a person goes in merge_holds, so the plan says the PR will need the
+# person's merge and names the path. With no diff to read, a `#<key>` hold on a planned file holds.
+# Only this repo's files are matched (desk-env scopeEntry): an entry prefixed `<other repo>: ` is not
+# under this repo's holds, and one prefixed with this repo's name is matched without it.
+node --input-type=module - "$OUT" "$DESK_RUN_BIN" <<'HOLDS_END' || { echo "FAIL: $TICKET triage record's merge holds could not be read" >&2; exit 1; }
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+const [out, bin] = process.argv.slice(2);
+const E = await import(pathToFileURL(join(bin, 'desk-env.mjs')).href);
+const { matchHolds, personHolds, parseHolds, routinePerm } = await import(pathToFileURL(join(bin, 'gate.mjs')).href);
+const d = JSON.parse(readFileSync(out, 'utf8'));
+const files = (Array.isArray(d.files_in_scope) ? d.files_in_scope : []).map((f) => E.scopeEntry(f).path).filter(Boolean);
+const held = personHolds(matchHolds(files, parseHolds(E.configValues('merge-holds'))), routinePerm(E)).map(({ glob, why, files: f }) => ({ glob, why, files: f }));
+if (held.length) d.merge_holds = held;
+else if (!('merge_holds' in d)) process.exit(0);
+else delete d.merge_holds;
+writeFileSync(out, `${JSON.stringify(d, null, 2)}\n`);
+if (held.length) console.log(`[triage] ${d.ticket}  needs your merge: ${held.flatMap((h) => h.files).join(', ')}`);
+HOLDS_END
 
 node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(`[triage] ${d.ticket}  lane ${d.lane}  ${(d.files_in_scope??[]).length} files  ${(d.unknowns??[]).length} unknowns`)' "$OUT"
 rm -f "$EARLIER"

@@ -246,6 +246,9 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
 
   // A change the watcher cannot see (a usage probe's .log): a rebuild, debounced as a write's is.
   const changed = () => schedule();
+  // An event that is not the model's (the server's own `server` event), sent to every open stream and
+  // held in the ring like any other.
+  const announce = (event, data) => { if (!stopped) publish(event, data); };
 
-  return { current, snapshot, subscribe, stop, tick, changed, get rev() { return rev; }, get clients() { return clients.size; } };
+  return { current, snapshot, subscribe, stop, tick, changed, announce, get rev() { return rev; }, get clients() { return clients.size; } };
 }

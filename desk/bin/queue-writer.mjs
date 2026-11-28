@@ -1,5 +1,6 @@
-// The queue commands that change one ticket's fields or the batch's (set, set-batch, park, front), as
-// functions on a queue in memory, and the writer a pass records its changes through.
+// The queue commands that change one ticket's fields, the batch's or the spawn order (set, set-batch,
+// park, front, order), as functions on a queue in memory, and the writer a pass records its changes
+// through.
 //
 // queue.mjs runs each command against the file, one process and one write per command. A pass makes
 // dozens, so it applies them here instead, to its own copy, and writes them in one go (flush): one hold
@@ -10,8 +11,8 @@ import { readFileSync } from 'node:fs';
 import { lock, unlock } from './dir-lock.mjs';
 import { parkClass } from './failure-class.mjs';
 import { versionOf, writeQueueFile, mergeQueue, archiveDone, attachArchive, same, LedgerRefusal } from './queue-store.mjs';
-import { STATES, FINISHED, PARK_KINDS } from './queue-states.mjs';
-import { parkKindOf } from './batch-state.mjs';
+import { STATES, FINISHED, PARK_KINDS, blockersOf } from './queue-states.mjs';
+import { parkKindOf, bareHold } from './batch-state.mjs';
 
 export { STATES, FINISHED };
 
@@ -19,6 +20,16 @@ export { STATES, FINISHED };
 // that release and STUCK never read (they read result.pr), so set refuses it and names the right one.
 // A refusal list rather than a list of allowed keys, because pass.mjs writes many fields through set.
 const RESULT_KEYS = ['pr'];
+
+// Where a ticket runs, as `set <KEY> location=…` takes it (issue-1689): `local` pins it to this
+// computer, and placement at start (pass/shared.mjs cloudAble) honours that over triage's `runs:` call
+// until `auto` clears it; `cloud` runs it in a cloud session (the pass writes it when one starts); `auto`
+// leaves it to placement at start, stored as no location. `null` says none of these, so it is refused.
+export const LOCATIONS = ['local', 'cloud', 'auto'];
+const locationOf = (raw) => {
+  if (LOCATIONS.includes(raw)) return raw === 'auto' ? null : raw;
+  throw new Error(`location=${raw} does not say where it runs: use location=local (pin it to this computer), location=cloud (run it in a cloud session) or location=auto (clear the pin: placement at start decides). Nothing written.`);
+};
 
 export function setPath(obj, path, value) {
   const parts = path.split('.');
@@ -68,22 +79,63 @@ export function toFront(q, key) {
   return 'moved to the front of the spawn order';
 }
 
+// `order <KEY>…`: the keys named take the places they hold now, in the order named. A ticket running,
+// finished or placed by the user keeps its place, and so does every ticket not named. -> the keys laid.
+export function layOrder(q, named) {
+  const { keys, order } = laidOrder(q, named);
+  q.tickets = Object.setPrototypeOf(Object.fromEntries(order.map((k) => [k, q.tickets[k]])), Object.getPrototypeOf(q.tickets));
+  return keys;
+}
+// What layOrder would lay, leaving q as it is -> { keys: the keys laid, order: every key of the queue
+// in its new order }. spawn-order.mjs projects the queue's finish from it.
+export function laidOrder(q, named) {
+  const free = (k) => Object.hasOwn(q.tickets, k) && !FINISHED.includes(q.tickets[k].state) && q.tickets[k].state !== 'running' && !q.tickets[k].placed;
+  const keys = [...new Set(named)].filter(free);
+  const slots = new Set(keys);
+  const next = keys[Symbol.iterator]();
+  return { keys, order: Object.keys(q.tickets).map((k) => (slots.has(k) ? next.next().value : k)) };
+}
+
 const pairsOf = (pairs) => pairs.map((p) => {
   const i = p.indexOf('=');
   if (i < 0) throw new Error(`expected key=value, got: ${p}`);
   return [p.slice(0, i), p.slice(i + 1)];
 });
 
-// `set <KEY> k=v …` on ticket `t`: every pair is checked before any is written.
+// `set <KEY> k=v …` on ticket `t`: every pair is checked before any is written. A set that clears the
+// last blocker from a hold's held_by and names neither state nor park releases it in the same write
+// (bareHold): nothing else would, and it would sit held behind nothing. -> the words saying so, or ''.
 export function applySet(t, pairs, now = new Date().toISOString()) {
   const sets = pairsOf(pairs).map(([k, raw]) => {
-    const v = coerce(raw);
+    const v = k === 'location' ? locationOf(raw) : coerce(raw);
     if (k === 'state' && !STATES.includes(v)) throw new Error(`bad state "${v}" (want: ${STATES.join('|')})`);
     if (RESULT_KEYS.includes(k.split('.')[0])) throw new Error(`no ticket carries a top-level "${k}", so nothing would read it: did you mean result.${k}=${raw}? Nothing written.`);
     return [k, v];
   });
+  const held = blockersOf(t).length > 0, bare = bareHold(t);
+  // A ticket running in a cloud session is watched only while its location reads cloud (pass/shared.mjs
+  // runsInCloud): pinned local, or unpinned (location=auto, stored as none), while it still runs there,
+  // no pass reads its PR, stop finds no session and requeue refuses it, so it stays running for good. It
+  // is stopped first. A write that moves it off running in the same set (the pass's own move, pass.mjs
+  // cloudUnfinished) is let through. Running in a cloud session is what queue.mjs stop reads as one: a
+  // local worker started on a ticket triage placed in the cloud records its session id first, and the
+  // pass's place handler then unpins it (location=auto), which is no cloud session to strand.
+  const loc = sets.findLast(([k]) => k === 'location');
+  const state = sets.findLast(([k]) => k === 'state')?.[1] ?? t.state;
+  const inCloudSession = t.state === 'running' && t.location === 'cloud' && t.cloud && !t.session_id;
+  if (loc && loc[1] !== 'cloud' && inCloudSession && state === 'running') {
+    throw new Error(`${t.key ?? 'this ticket'} is running in a cloud session, so its location cannot be changed while it runs there (location=${loc[1] ?? 'auto'}): queue.mjs stop ${t.key ?? '<KEY>'} first (it records the session abandoned), then pin it and requeue it. Nothing written.`);
+  }
   for (const [k, v] of sets) setPath(t, k, v);
   t.updated_at = now;
+  const named = new Set(sets.map(([k]) => k.split('.')[0]));
+  if (named.has('park')) return '';
+  // `set <KEY> state=triaged` on a bare hold, as desk shows it (bareHoldText), takes its hold's park too.
+  if (bare && t.state === 'triaged' && t.park) { t.park = null; return '; its hold is lifted: park=null'; }
+  if (!held || !named.has('held_by') || named.has('state') || !bareHold(t)) return '';
+  t.state = 'triaged';
+  t.park = null;
+  return '; no blocker is left, so it is released: state=triaged park=null';
 }
 
 // `set-batch k=v …` on queue `q`. `setBase(q, v)` sets the batch base, which asks origin.
@@ -159,6 +211,12 @@ export function queueWriter(file, { waitMs = LOCK_WAIT_MS } = {}) {
       ops.push(args);
       return { ok: true, out: `batch: ${rest.join(' ')}` };
     }
+    if (cmd === 'order') {
+      rebase();
+      const keys = layOrder(mine, rest);
+      ops.push(args);
+      return { ok: true, out: `spawn order: ${keys.join(' ') || 'nothing to reorder'}` };
+    }
     if (!['set', 'park', 'front'].includes(cmd) || (cmd === 'park' && rest.includes('--claimed-by'))) return { direct: true };
     const [key, ...more] = rest;
     rebase();
@@ -166,7 +224,7 @@ export function queueWriter(file, { waitMs = LOCK_WAIT_MS } = {}) {
     const t = mine.tickets[key];
     let out;
     try {
-      if (cmd === 'set') { applySet(t, more); out = `${key}: ${more.join(' ')}`; }
+      if (cmd === 'set') { const freed = applySet(t, more); out = `${key}: ${more.join(' ')}${freed}`; }
       else if (cmd === 'park') { const p = parkArgs(more); t.state = 'parked'; t.park = newPark(p.question, undefined, p.kind); out = `${key} parked`; }
       else out = `${key} ${toFront(mine, key)}`;
     } catch (e) { return { ok: false, why: e.message }; }
@@ -184,10 +242,12 @@ export function queueWriter(file, { waitMs = LOCK_WAIT_MS } = {}) {
     rebase();
     const t = Object.hasOwn(mine.tickets ?? {}, key) ? mine.tickets[key] : null;
     if (!t || !when(t, mine)) return { ok: true, skipped: true, out: `${key}: not written, it changed since it was read` };
-    try { applySet(t, pairs); } catch (e) { return { ok: false, why: e.message }; }
+    let freed;
+    try { freed = applySet(t, pairs); } catch (e) { return { ok: false, why: e.message }; }
     ops.push(args);
-    guards.push({ key, fields: pairs.map((p) => p.split('=')[0].split('.')[0]), when });
-    return { ok: true, out: `${key}: ${pairs.join(' ')}` };
+    // A release the set made (applySet) is taken back with it.
+    guards.push({ key, fields: [...new Set([...pairs.map((p) => p.split('=')[0].split('.')[0]), ...(freed ? ['state', 'park'] : [])])], when });
+    return { ok: true, out: `${key}: ${pairs.join(' ')}${freed}` };
   }
 
   // Under the lock, after the rebase: each conditional `set` whose ticket no longer meets its condition

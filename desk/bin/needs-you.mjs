@@ -14,7 +14,10 @@
 //       (listItems): each item's question, actions, `cause` and how many held tickets wait behind it,
 //       its PR, and the exact text its park waits for approval of
 //   needs-you.mjs record <repo> <TICKET> <action> ["<text>"]
-//       resume "<answer>"   answer it (digest.mjs answer), then requeue it, or mark it answered and
+//       Each record run from the command line that succeeds appends {at, batch, key, action, line} to
+//       ~/.desk-autopilot/needs-you-records.jsonl (chmod 600, one older copy kept past 512 KB), so the
+//       desk app can say an item it shows was answered elsewhere (recordsLogPath, readRecords).
+//       resume "<answer>"  answer it (digest.mjs answer), then requeue it, or mark it answered and
 //                           name the session to ask. On a lane C or D session item whose step the
 //                           person has done, "<what was done>": handed back to a worker that starts at
 //                           self-review, with it in its briefing (queue.mjs handback). On a PR open on
@@ -80,6 +83,12 @@
 //                                                     must never default (ask-defaults.mjs)
 //   needs-you.mjs ask-status <repo> <id>              whether ask <id> is open, or which option was chosen,
 //                                                     by the person or by default, and when
+//   needs-you.mjs claim [<repo>] <item> --by <session>
+//                                                     a session takes a follow item (`follow:<KEY>…`, a check
+//                                                     after merge) on: desk-q shows it as checking (<session>)
+//                                                     and leaves it out of the person's count until it is
+//                                                     done, or the session is idle past §3b Release idle
+//                                                     claims after (hours) (the not-now register keeps it)
 //
 // Two items are the repo's rather than a ticket's, and are named in place of one: `unset:<key>`, every
 // ticket parked naming a §3 row the repo's config does not set (done requeues them once it is set), and
@@ -107,14 +116,15 @@
 // refused push, the command that pushes it (done records nothing; the next pass clears it once the base is current).
 // `stalled` (`stalled:<batch>` for a named batch) is a batch's: a session runs it and its passes stopped
 // with work left (done records nothing; the next pass clears it).
-// Items are what desk-q's home screen counts as "◆ needs you", in order: a PRODUCTION BROKEN park
+// Items are what desk-q's home screen counts as "◆ needs you", and its follow items it counts apart as
+// checks after merge, in order: a PRODUCTION BROKEN park
 // first, then most held tickets waiting behind it (each item says how many), then the longest waiting,
 // less any put off with not-now whose inputs are unchanged and, where its entry recorded the actions it
 // offered, that offers none it did not offer then; one put off is listed anyway while three or more
 // held tickets wait behind it. Exits 0, or 11
 // (show the person) on anything it refuses.
-import { existsSync, realpathSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { appendFileSync, chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { runOnce, outOrNull } from './build-memo.mjs';
 import { createHash } from 'node:crypto';
@@ -122,11 +132,13 @@ import { fileURLToPath } from 'node:url';
 import { dragCells, evidenceRecord, missingShots, parseEvidenceRow, ticketShots } from './evidence.mjs';
 import { evidenceHold } from './preview-db.mjs';
 import { cellPlan, reviewStep, RUNNER_FIX, UPLOAD_CRASHED } from './undraft.mjs';
-import { conflictTriesMade, draftHasGaps, gapsFix, lastTrySaid, instructionFix, personGapsIn, personReviewFix, reviewGaps as reviewGapLines, stuckFindings, verdictReviewAt } from './fix-tries.mjs';
-import { approvalFiles, evaluateGate, globToRegExp, holdNeedsPerson, FAILED, latestPerCheck, normaliseRollup } from './gate.mjs';
-import { SAFE_ID, deskHome, expandHome, machineValue, psRows, slugOf, repoConfigValue, repoConfigValues, parseLevers, releaseCommand, repoPermission, repoPermissionUnset, repoVerdictLogins, isNone, fullMatch, personStepLabels, personInputLabels, repoPortClaims, repoDirs, PERMISSION_KEYS } from './desk-env.mjs';
+import { conflictTriesMade, draftHasGaps, gapsFix, lastTrySaid, instructionFix, personGapsIn, personGapLines, ANSWERED_ITEM, personReviewFix, reviewGaps as reviewGapLines, stuckFindings, verdictReviewAt } from './fix-tries.mjs';
+import { settledCriteria } from './decisions-change.mjs';
+import { approvalFiles, evaluateGate, globToRegExp, holdNeedsPerson, FAILED, latestPerCheck, normaliseRollup, ghTime } from './gate.mjs';
+import { HOME, SAFE_ID, deskHome, expandHome, machineValue, psRows, slugOf, repoConfigValue, repoConfigValues, parseLevers, releaseCommand, repoPermission, repoPermissionUnset, repoVerdictLogins, isNone, fullMatch, personStepLabels, personInputLabels, repoPortClaims, repoDirs, PERMISSION_KEYS } from './desk-env.mjs';
 import { fixClass } from './failure-class.mjs';
 import { liveBaseRed, MERGES_SHOWN } from './base-red.mjs';
+import { START_TRIES_MAX } from './base-fix.mjs';
 import { describeCond } from './clears-when.mjs';
 import { readRecord as templatesRecord, check as templatesCheck } from './repo-templates.mjs';
 import { landedPr } from './post-merge.mjs';
@@ -140,7 +152,8 @@ import { PAGE_RESUMES, readUploadQueue, SIGNIN_CMD, uploadPause, waitingPrs } fr
 import { sessionFile } from './find-playwright.mjs';
 import { gateHeldAt, loadRepos, shownRepos, holdOf, holdShown, heldDraft, heldAsks, resolveRepo, resumeOf, needsSession, queueRun, checkoutOf, timeOf, needsRows, needText, prWhy, andList, capital, keysOf, triageOf, usageHoldOf, stuckOf, behindPrs, worktreeBusy,worktreeBusyText, busyPark, outsideOf, JIRA_CATEGORY, personStepOf, inputAge, mtimeOf, sessionStalled, unmergedBlockers, throughOnRecord, BATCH_MERGES, HOLD_CAVEAT, batchMerging } from './desk-q-model.mjs';
 import { answer, override, readDecisions, openQuestions, PRODUCTION_BROKEN, repoCheckinTimes } from './digest.mjs';
-import { addPutOff, putOffEntry, notNowPath, readRegister, lookup, changedLine, changes, inputsHash, questionKey } from './not-now.mjs';
+import { addPutOff, putOffEntry, notNowPath, readRegister, lookup, changedLine, changes, inputsHash, questionKey, addClaim, claimOf, clearClaim } from './not-now.mjs';
+import { claimHoursOf, claimLive, transcriptOf, SESSION_ID } from './claims.mjs';
 import { batchHolding, listBatches, otherRunningBatches, finishedOnRecord, queuedCopies, copiesElsewhere, copyWhere } from './batches.mjs';
 import { followOnPending, postMergeOwed } from './harvest.mjs';
 import { followKind, checkOf, settled, broken, followDue, followDueAt, followDelayMs, FOLLOW_WAIT_MS, FOLLOW_TIMEOUT_MS, FOLLOW_BROKEN_RETRY_MS } from './follow-steps.mjs';
@@ -150,7 +163,7 @@ import { LEASE_KINDS } from './machine.mjs';
 import { saveAnswer } from './briefing.mjs';
 import { addAsk, removeAsk, readAsks, answerAsk, answerOf } from './asks.mjs';
 import { OPTION, applyByOf, neverDefault, nextCheckin, deadlineText } from './ask-defaults.mjs';
-import { finishedCloud, readArchived, readPending, recordArchived } from './cloud-worker.mjs';
+import { finishedCloud, readArchived, readPending, recordArchived, readEnded, cloudArchiveAsks } from './cloud-worker.mjs';
 import { readArchive } from './queue-store.mjs';
 import { saveNamedFixtures, MAX_BYTES, NAMED_MAX_BYTES } from './live-read.mjs';
 import { prsNaming } from './recoveries.mjs';
@@ -238,7 +251,9 @@ function draftGapsOf(r, t, reads) {
   const { v } = reads.pr(r, t.result.pr, ',reviews');
   const review = verdictReviewAt(v?.reviews, logins, at);
   const gaps = review ? reviewGapLines(review.body) : [];
-  return gaps.length ? gaps : null;
+  // A measurement asks for its command's number, and one the ticket file's Decisions settle is not asked again.
+  const settled = () => { try { return settledCriteria(readFileSync(join(r.stateDir, 'tickets', `${t.key}.md`), 'utf8')); } catch { return []; } };
+  return gaps.length ? personGapLines(gaps, { settled }) : null;
 }
 // The evidence a PR's body already holds for each gap only the person accepts (accept-gaps.mjs
 // acceptNeed): the body's lines naming the gap's criterion label, keyed by label (`AC2`), at most
@@ -590,7 +605,9 @@ function draftPlain(r, n, u, gapLines = null, t = null, reads = null) {
       const toAccept = `${accepts.length === 1 ? 'The gap' : 'Gaps'} only you can accept: ${acceptNeed(t.result.pr, ghRepoOf(r), accepts.map(one), prEvidence(r, t, reads, accepts))}`;
       return `${n} is a draft, and its code review left ${what}${rest.length ? `: ${rest.join('; ')}. ${settle}` : '.'} ${toAccept}`;
     }
-    if (gaps && gapLines?.length) return `${n} is a draft, and its code review left ${what}: ${gapLines.map((g) => one(g).replace(/[.;]$/, '')).join('; ')}. ${settle}`;
+    // Gaps all answered already in the ticket's Decisions ask nothing: a worker posts the verdict again.
+    const answered = gapLines?.length && gapLines.every((g) => g.endsWith(ANSWERED_ITEM));
+    if (gaps && gapLines?.length) return `${n} is a draft, and its code review left ${what}: ${gapLines.map((g) => one(g).replace(/[.;]$/, '')).join('; ')}.${answered ? '' : ` ${settle}`}`;
     if (gaps) return `${n} is a draft, and its code review left ${what}. Desk could not read the review to quote ${gaps === 1 ? 'the gap' : 'the gaps'}, so read ${gaps === 1 ? 'it' : 'them'} on the PR. ${settle}`;
     // No fix try ran on these: one that did and ran out is stuck (stuckPlain), so the reason is the review's.
     const it = found.length === 1 && found[0].startsWith('1 ') ? 'it' : 'them';
@@ -830,10 +847,14 @@ const subOffRow = (r) => (r.q?.subscription_off?.email ? { t: { key: SUB_OFF_ITE
 // one item, named by this: every ticket ready to spawn waits on it, so it is listed first.
 const BASE_SYNC_ITEM = 'base-sync';
 const baseSyncRow = (r) => (r.q?.base_sync_stuck?.base ? { t: { key: BASE_SYNC_ITEM }, baseSync: true } : null);
-const batchRows = (r) => [baseSyncRow(r), usageRow(r), basePushRow(r), subOffRow(r)].filter(Boolean);
-// The base-sync, base-push and subscription-off items desk-q counts, one per batch of a repo row (each
-// keyed in its batch, `b`): unlike a usage hold none lifts by itself, so each needs the person.
-const countedBatchRows = (r) => (r.batches ?? [r]).flatMap((b) => [baseSyncRow(b), basePushRow(b), subOffRow(b)].filter(Boolean).map((x) => ({ ...x, b })));
+// A batch whose base conflict fix worker could not be started in START_TRIES_MAX tries (base-fix.mjs
+// notStarted, base_fix.start) is one item, named by this: the conflict is the person's to resolve.
+const BASE_FIX_START_ITEM = 'base-fix-start';
+const baseFixStartRow = (r) => ((r.q?.base_fix?.start?.failed ?? 0) >= START_TRIES_MAX ? { t: { key: BASE_FIX_START_ITEM }, baseFixStart: true } : null);
+const batchRows = (r) => [baseSyncRow(r), baseFixStartRow(r), usageRow(r), basePushRow(r), subOffRow(r)].filter(Boolean);
+// The base-sync, base-fix-start, base-push and subscription-off items desk-q counts, one per batch of a
+// repo row (each keyed in its batch, `b`): unlike a usage hold none lifts by itself, so each needs the person.
+const countedBatchRows = (r) => (r.batches ?? [r]).flatMap((b) => [baseSyncRow(b), baseFixStartRow(b), basePushRow(b), subOffRow(b)].filter(Boolean).map((x) => ({ ...x, b })));
 
 // ---- repo-level items: one for the repo, not one per ticket ------------------------------------
 // A §3 row the repo's config does not set reads as `no`, so every ticket whose worker needed it parks
@@ -1214,6 +1235,34 @@ function followItems(r, reads = null) {
   });
 }
 const GATE_WORDS = { main: 'the default branch has', production: 'production runs' };
+// A session's claim on follow item `key` (needs-you.mjs claim), { item, session, at }, while it is live:
+// the session's transcript has changed within the repo's §3b "Release idle claims after (hours)", counted
+// from the claim at the latest (claimLive, as pass.mjs releases a ticket's claim). 0 never lapses while a
+// transcript is there; with none the claim has lapsed, and the item needs the person again. Null where
+// none is live.
+export function liveClaim(r, key, register = readRegister(r.stateDir), now = Date.now()) {
+  const c = claimOf(register, key);
+  return c && claimLive(transcriptOf(c.session), c.at, claimHoursOf(r.slug).hours, now) ? c : null;
+}
+// A follow item's need from its first "Check: " on (followItem's wording), whitespace folded: what
+// desk-q's and the digest's Checks after merge show. Any other item's need is kept whole.
+export function followCheckText(item) {
+  const need = String(item.need ?? '').replace(/\s+/g, ' ').trim();
+  return item.kind === 'follow' && need.includes('Check: ') ? need.slice(need.indexOf('Check: ')) : need;
+}
+// The batch's listed follow items (neither put off nor dropped), each with `item.claim` where a session
+// has a live claim on it: desk-q's and the check-in digest's "Checks after merge". Those put off go in
+// `off`, where one is given.   -> [{ r, t, item }]
+export function followChecks(r, register = readRegister(r.stateDir), now = Date.now(), off = null) {
+  if (!r?.q) return [];
+  return followItems(r).flatMap((f) => {
+    const st = lookupItem(register, putOffKey(f.r, f.t, f.item)).status;
+    if (st === 'put_off') off?.push(f);
+    if (st === 'put_off' || st === 'dismissed') return [];
+    const claim = liveClaim(f.r, f.t.key, register, now);
+    return [claim ? { ...f, item: { ...f.item, claim } } : f];
+  });
+}
 // A step whose evidence source a checker found broken (follow-steps.mjs broken): not unchecked, but
 // waiting on that source's fix, so the item names the broken step, what it printed, and the open issue
 // tracking it, or drafts one to file where none does. A checker runs it again every
@@ -1421,7 +1470,25 @@ function linkItem(r, t, b, kind = 'wontDo') {
   if (kind === 'dropped') {
     need = `${t.key} is held behind ${about}, which is no longer in this batch, so nothing releases it. Is the link still right? If not, release ${t.key} from it (${freeCommand(t, b)}); if ${t.key} still needs that work, admit ${b} again (/desk-admit ${b}), and this clears`;
   } else if (kind === 'cycle') {
-    need = `${t.key} and ${about} are linked in Jira as blocking each other, so neither can wait for the other: ${b} is held behind ${t.key}, and ${t.key} does not start until this is settled. Which comes first? If ${t.key}, remove its "is blocked by ${b}" link in Jira; the next pass that reads its blockers clears this. If ${b}, removing ${b}'s link leaves its hold, so release ${b} (${freeCommand(r.q?.tickets?.[b] ?? { key: b }, t.key)}), then hold ${t.key} behind it (queue.mjs hold ${t.key} ${b}), and this clears`;
+    // b waits behind t.key, to start (held_by) or to merge (merge_order), directly or through tickets that
+    // wait behind t.key themselves. Each of b's own waits on t.key or on one of those is undone before t.key
+    // is held behind b, or each waits for the other and queue.mjs hold refuses it.
+    const bt = r.q?.tickets?.[b] ?? { key: b };
+    const behind = heldBehindOf(r.q, t.key, { merges: true });
+    const onIt = (k) => k === t.key || behind.has(k);
+    const order = keysOf(bt.merge_order);
+    const cut = order.filter(onIt);
+    const held = blockersOf(bt).filter(onIt);
+    if (!held.length && !cut.length) held.push(t.key);
+    // One command frees b from every hold in `held`: freeCommand on the last, with the others dropped first
+    // and named in freed_from, so the merge driver's --deps do not hold b behind them still.
+    const last = held.at(-1);
+    const before = held.filter((k) => k !== last);
+    const freeAll = freeCommand({ ...bt, held_by: blockersOf(bt).filter((k) => !before.includes(k)).join('|') || null,
+      freed_from: [...new Set([...keysOf(bt.freed_from), ...before])].join('|') || null }, last);
+    const undo = [...(held.length ? [`release ${b}${held.length === 1 && last === t.key ? '' : ` from ${andList(held)}`} (${freeAll})`] : []),
+      ...(cut.length ? [`take ${andList(cut)} out of ${b}'s merge order (queue.mjs set ${b} ${shellArg(`merge_order=${order.filter((k) => !cut.includes(k)).join('|') || 'null'}`)})`] : [])];
+    need = `${t.key} and ${about} are linked in Jira as blocking each other, so neither can wait for the other: ${b} is held behind ${t.key}, and ${t.key} does not start until this is settled. Which comes first? If ${t.key}, remove its "is blocked by ${b}" link in Jira; the next pass that reads its blockers clears this. If ${b}, removing ${b}'s link leaves its hold, so ${undo.join(', then ')}, then hold ${t.key} behind it (queue.mjs hold ${t.key} ${b}), and this clears`;
   } else {
     const closed = rec?.resolution ? `closed as ${rec.resolution}` : 'closed';
     const inBatch = !!r.q?.tickets?.[b];
@@ -1754,23 +1821,23 @@ function ticketlessItems(batches) {
         since: timeOf(p.since) } })));
 }
 
-// ---- finished cloud sessions (cloud-worker.mjs finishedCloud): one item a batch --------------------
-// Nothing here can archive a cloud session, so each batch's finished ones are one item, naming each
-// session and its URL; the standing batch's also lists those an archived named batch handed it. Its
-// key, `cloud-archive:<id>` (`cloud-archive:<batch>:<id>` for a named batch), carries a hash of the
-// sessions it names, so a done answers only the list that was shown: once another session finishes,
-// the old key is no longer listed and its done is refused. Done records every session it named as
-// archived (cloud-worker.mjs recordArchived).
+// ---- finished cloud sessions to archive (cloud-worker.mjs cloudArchiveAsks): one item a batch -------
+// The pass ends a done ticket's session itself, so a batch's item names only the finished sessions
+// cloudArchiveAsks says the person must archive, each with its URL and why; the standing batch's also
+// lists those an archived named batch handed it. Its key, `cloud-archive:<id>`
+// (`cloud-archive:<batch>:<id>` for a named batch), carries a hash of the sessions it names, so a done
+// answers only the list that was shown: once another session joins it, the old key is no longer listed
+// and its done is refused. Done records every session it named as archived (cloud-worker.mjs recordArchived).
 const CLOUD_ARCHIVE = 'cloud-archive';
 function cloudItems(batches) {
   return batches.filter((b) => !b.error && b.q).flatMap((r) => {
     let archive = {};
     try { archive = readArchive(r.queuePath).tickets; } catch { /* an unreadable archive lists none of its tickets */ }
-    const done = finishedCloud(r.q.tickets, archive, readArchived(r.stateDir), r.batch == null ? readPending(r.stateDir) : []);
+    const done = cloudArchiveAsks(finishedCloud(r.q.tickets, archive, readArchived(r.stateDir), r.batch == null ? readPending(r.stateDir) : []), readEnded(r.stateDir));
     if (!done.length) return [];
     const sessions = done.map((d) => d.session);
     const id = createHash('sha256').update(sessions.join('\n')).digest('hex').slice(0, 8);
-    const list = done.map((d) => `${d.name ?? d.key} ${d.url}`).join('; ');
+    const list = done.map((d) => `${d.name ?? d.key} ${d.url}${d.why ? ` (${d.why})` : ''}`).join('; ');
     return [{ r, dir: r.stateDir, t: { key: `${CLOUD_ARCHIVE}:${r.batch == null ? '' : `${r.batch}:`}${id}` }, item: { kind: CLOUD_ARCHIVE, repoLevel: true, sessions,
       need: `${done.length === 1 ? '1 cloud session has' : `${done.length} cloud sessions have`} finished in ${r.name ?? r.slug} and ${done.length === 1 ? 'is' : 'are'} still open: archive ${done.length === 1 ? 'it' : 'these'} in claude.ai/code: ${list}`,
       actions: [['done', 'once you have archived them, done records them so they are not listed again'], ['not-now']],
@@ -1827,6 +1894,15 @@ function itemOf(r, x, reads = null, finds = reads) {
       need: b.cmd ? `the base sync of ${b.base} could not push, so ${frozen}. Run it by hand to see the hook's full output and push it: ${b.cmd}`
         : `the base sync of ${b.base} failed, so ${frozen}. It clears once a pass syncs ${b.base}: fix what stopped it (a base missing on origin is restored or recreated there)`,
       actions: [['done', `once the base is ${b.cmd ? 'pushed' : 'fixed'}, the next pass finds it current, spawns again and drops this item`], ['not-now']] };
+  }
+  if (x.baseFixStart) {
+    const s = r.q.base_fix.start;
+    const base = r.q.base ?? 'the batch base';
+    const files = s.files?.length ? s.files.join(', ') : 'files not listed';
+    const stays = s.check ? `merging ${defaultOf(r)} into ${base} still fails §4 Merged-tree check (${s.check})` : `${base} stays in conflict with ${defaultOf(r)} (${files})`;
+    const fixIt = s.check ? 'Merge it by hand in the base worktree, fix what the check fails' : 'Resolve the conflict by hand in the base worktree';
+    return { kind: 'base-fix-start', need: `the ${s.check ? 'merged-tree' : 'conflict'} fix worker for ${base} in ${r.name ?? r.slug} could not be started in ${s.failed} tries, so ${stays}. The last try: ${s.why}. ${fixIt} and push ${base}`,
+      actions: [['done', `once ${base} is pushed, the next pass finds it current and drops this item`], ['not-now']] };
   }
   if (x.basePush) {
     const a = r.q.base_push_ask;
@@ -2099,6 +2175,8 @@ function stampItem(r, x, item) {
 // `stepRows` as needing the person too, so a row whose every step is put off is drawn put off.
 // `items` are the counted items that are not ticket rows (steps, follow-ons, asks, sign-ins, …), each
 // { r, t, item }, so a reader can draw a row for every one it counts; `offItems` those put off.
+// Follow steps are not in `shown` or `items`: `follows` lists those nobody has taken on and `checking`
+// those a session has claimed (followChecks), desk-q's "checks after merge".
 export function needsCount(r) {
   const registers = new Map();
   const register = (b) => { if (!registers.has(b.stateDir)) registers.set(b.stateDir, readRegister(b.stateDir)); return registers.get(b.stateDir); };
@@ -2140,12 +2218,21 @@ export function needsCount(r) {
     return startSteps(b.q, x.t, b.ctx?.stepOf).some((k) => live.has(k)) || unmergedBlockers(b.q, x.t).some((k) => liveNoPr.has(`${b.stateDir}\t${k}`))
       || (planFirstHeld(x) && livePlanFirst.has(b.stateDir));
   });
-  for (const f of (r.batches ?? [r]).filter((x) => x.q).flatMap((b) => [...followItems(b), ...linkItems(b), ...unpromotedItems(b), ...promotionItems(b), ...baseRedItems(b), ...duplicateItems(b)])) place(f, f.r.stateDir);
+  // A follow step is a check after a merge, counted apart from what needs the person: `follows` those
+  // nobody has taken on, `checking` those a session has a live claim on (item.claim), neither in `shown`.
+  const follows = [], checking = [];
+  for (const b of (r.batches ?? [r]).filter((x) => x.q)) {
+    const off = [];
+    for (const f of followChecks(b, register(b), Date.now(), off)) (f.item.claim ? checking : follows).push(f);
+    putOff += off.length;
+    offItems.push(...off);
+  }
+  for (const f of (r.batches ?? [r]).filter((x) => x.q).flatMap((b) => [...linkItems(b), ...unpromotedItems(b), ...promotionItems(b), ...baseRedItems(b), ...duplicateItems(b)])) place(f, f.r.stateDir);
   for (const s of reviewerItems((r.batches ?? [r]).filter((x) => x.q))) place(s, s.dir);
   const own = (r.batches ?? [r]).filter((x) => x.q);
   for (const s of [...signinItems(own, own), ...pageItems(own, { home: true })]) place(s, s.dir);
   for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...ticketlessItems(own), ...cloudItems(own), ...proposalItems(own)]) place(s, s.dir);
-  return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems };
+  return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, follows, checking };
 }
 
 // The batches `word` names, else every batch desk-q's home screen shows.
@@ -2189,7 +2276,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
       if (l.status === 'dismissed') continue;
       // A put-off batch-wide hold is no ticket row, so a drop finds it in `off` as a repo-level item.
       if (l.status === 'put_off') { putOff++; if (!r.q.tickets?.[x.t.key]) off.push({ r, t: x.t, ...item, putOffKey: putOffKey(r, x.t, item), putOffDir: r.stateDir }); continue; }
-      const since = x.baseSync ? timeOf(r.q.base_sync_stuck.since) : x.usage ? timeOf(r.q.usage_hold.since) : x.basePush ? timeOf(r.q.base_push_ask.since) : x.subOff ? timeOf(r.q.subscription_off.since) : timeOf(x.t.park?.since ?? (x.pr ? x.t.undraft?.at : null) ?? x.t.added_at);
+      const since = x.baseSync ? timeOf(r.q.base_sync_stuck.since) : x.baseFixStart ? timeOf(r.q.base_fix.start.since) : x.usage ? timeOf(r.q.usage_hold.since) : x.basePush ? timeOf(r.q.base_push_ask.since) : x.subOff ? timeOf(r.q.subscription_off.since) : timeOf(x.t.park?.since ?? (x.pr ? x.t.undraft?.at : null) ?? x.t.added_at);
       const row = item.kind === 'parked' ? unsetRowOf(r, x.t, unsetIn) : null;
       if (row) {
         const id = `${r.slug}\t${row}`;
@@ -2215,7 +2302,15 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
       if ([...s.in].some((b) => dirs.has(resolve(b.stateDir)))) repoItem(s.r, s.t, s.item, s.item.since, s.dir, s.behind, s.said);
     }
   }
-  for (const f of inScope.flatMap((b) => [...followItems(b, reads), ...linkItems(b), ...unpromotedItems(b), ...duplicateItems(b)])) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind ?? 0);
+  // A follow item a session has a live claim on (claim) is that session's to check: in `checking`, not
+  // listed, until it is done or the claim lapses. Put off or dropped, it stays so.
+  const checking = [];
+  for (const f of inScope.flatMap((b) => [...followItems(b, reads), ...linkItems(b), ...unpromotedItems(b), ...duplicateItems(b)])) {
+    const claim = f.item.kind === 'follow' ? liveClaim(f.r, f.t.key, readRegister(f.r.stateDir), now) : null;
+    const key = claim && putOffKey(f.r, f.t, f.item);
+    if (claim && !['put_off', 'dismissed'].includes(lookupItem(readRegister(f.r.stateDir), key).status)) checking.push({ r: f.r, t: f.t, ...f.item, claim, putOffKey: key, putOffDir: f.r.stateDir, since: f.item.since, broken: false });
+    else repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind ?? 0);
+  }
   for (const f of inScope.flatMap(noPrItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, f.said);
   for (const f of inScope.flatMap(planFirstItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, true, true);
   for (const f of inScope.flatMap(baseRedItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
@@ -2249,7 +2344,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   items.sort((a, b) => (b.broken - a.broken) || (!!b.holdsAll - !!a.holdsAll) || ((b.behind ?? 0) - (a.behind ?? 0)) || heads(a, b) || ((a.since ?? Infinity) - (b.since ?? Infinity)) || a.t.key.localeCompare(b.t.key));
   // Green PRs whoever merges for the batch takes (desk-q batchMerging): shown, never the person's items.
   const moving = scope.filter((x) => !x.error && x.q).flatMap((r) => batchMerging(r).map((m) => ({ r, ...m })));
-  return { repos, scope, items, named, putOff, off, moving };
+  return { repos, scope, items, named, putOff, off, moving, checking };
 }
 
 const actionText = ([name, why, note], i) => `${i + 1}. ${name}${why ? ` (recommended: ${why})` : note ? ` (${note})` : ''}`;
@@ -2263,7 +2358,8 @@ const runLine = (r) => {
 // The put-off count, after the item count: they are not listed again until their inputs change.
 const putOffLine = (c) => (c.putOff ? ` ${c.putOff} put off with not-now, left out until ${c.putOff === 1 ? 'it changes' : 'they change'}.` : '');
 // The PRs that move without the person, on the same line, in desk-q's words for its Merging row.
-const movingLine = (c) => (c.moving ?? []).map((m) => ` Moves without you: PR #${m.pr} (${m.key}${c.named ? '' : `, ${m.r.name}`}), ${m.text}.`).join('');
+const movingLine = (c) => (c.moving ?? []).map((m) => ` Moves without you: PR #${m.pr} (${m.key}${c.named ? '' : `, ${m.r.name}`}), ${m.text}.`).join('')
+  + (c.checking ?? []).map((i) => ` Checking (${i.claim.session}): ${i.t.key}${c.named ? '' : `, ${i.r.name}`}, a check after merge that session took on.`).join('');
 
 // A parked write awaiting approval, as listText prints it under its item: a header naming its kind and
 // target, the body line for line as the worker wrote it, and an end line, so the body is never cut or
@@ -2338,6 +2434,8 @@ function itemJson(i, now) {
     question: i.need, note: i.note || null, behind: i.behind ?? 0, production_broken: !!i.broken, repo_level: !!i.repoLevel,
     pr: Number.isInteger(pr) && pr > 0 ? pr : null,
     approve: a?.body ? { kind: String(a.kind ?? ''), target: String(a.target ?? ''), body: String(a.body) } : null,
+    // A usage hold's reset, as an ISO time (the queue keeps it in seconds), or null where the pass did not learn it.
+    ...(i.kind === 'usage' ? { resets_at: Number.isFinite(Number(i.r.q?.usage_hold?.resets_at)) && i.r.q?.usage_hold?.resets_at != null ? new Date(Number(i.r.q.usage_hold.resets_at) * 1000).toISOString() : null } : {}),
     actions: i.actions.map(([action, why, note]) => ({ action, recommended: why != null, why: why ?? null, note: note ?? null, needs_text: needsText(i, action) })) };
 }
 
@@ -2489,7 +2587,7 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
     const { v, err, repo } = readPr(pr, ',body');
     if (!v?.state) return say(false, `could not read PR #${pr}'s state from GitHub${err ? ` (${err})` : ''}, so it is not marked done and stays on your list.`);
     if (v.state === 'MERGED') {
-      const at = v.mergedAt && !String(v.mergedAt).startsWith('0001-') ? v.mergedAt : new Date(now).toISOString();
+      const at = ghTime(v.mergedAt) ?? new Date(now).toISOString();
       const m = queueCmd(r, ['set', ticket, 'pr_status.state=MERGED', `pr_status.merged_at=${at}`]);
       if (!m.ok) return say(false, `GitHub shows PR #${pr} merged, but recording it was refused: ${m.out}`);
       return say(true, `GitHub shows PR #${pr} merged, so it is off your list.`);
@@ -2554,7 +2652,7 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
   // (pr_status and merged_at), so no pass reads its number as one of this repo's PRs and the tickets
   // held behind it are released as behind any merge.
   const elsewhereDone = ({ repo, pr, mergedAt }) => {
-    const at = mergedAt && !String(mergedAt).startsWith('0001-') ? new Date(mergedAt).toISOString() : new Date(now).toISOString();
+    const at = new Date(ghTime(mergedAt) ?? now).toISOString();
     const how = `you said done; PR #${pr} merged in ${repo}${mergedAt ? ` at ${utc(at)}` : ''}`;
     const status = { pr, state: 'MERGED', merged_at: at, url: `https://github.com/${repo}/pull/${pr}` };
     const m = queueCmd(r, [...shippedSet(x.t, how, pr, at), `pr_status=${JSON.stringify(status)}`]);
@@ -2712,6 +2810,7 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
     if (item.kind === 'session') return sessionDone();
     if (item.kind === 'usage') return say(true, 'noted: the batch carries on by itself once the usage limit lifts.');
     if (item.kind === 'base-sync') return say(true, 'noted: the next pass reads the base again, and spawns once it is current.');
+    if (item.kind === 'base-fix-start') return say(true, 'noted: the next pass syncs the base again, and drops this item once it is current.');
     if (item.kind === 'subscription-off') return say(true, 'noted: the next pass reads the repo\'s subscription again, and starts its work once that is not off.');
     if (item.kind === 'worktree') return say(true, 'noted: the next pass that finds the worktree clean drops the record and starts it.');
     return say(true, 'noted: the next pass reads it again and moves it on once your step shows.');
@@ -2762,7 +2861,8 @@ function donePutOff(c, ticket, { word, now, repos, reads }) {
 // checks the copies again now; done on a step records nothing, since the pass reads the step from Jira.
 function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = READS }) {
   const c = collect({ word, now, repos, reads: null, ciRed: ticket.startsWith(CI_RED) ? (reads ?? READS).ciRed : null });
-  let i = c.items.find((y) => (y.repoLevel || y.proposal || y.kind === 'step' || y.kind === 'follow' || y.blocker || y.unpromoted || y.finished || y.planFirst || y.promotion != null) && y.t.key === ticket);
+  let i = c.items.find((y) => (y.repoLevel || y.proposal || y.kind === 'step' || y.kind === 'follow' || y.blocker || y.unpromoted || y.finished || y.planFirst || y.promotion != null) && y.t.key === ticket)
+    ?? c.checking.find((y) => y.t.key === ticket);
   // A row set since the list was shown no longer groups its parks there; done still finds them. One
   // put off is dropped as it stands, before that.
   if (!i && ticket.startsWith(UNSET) && c.named && !(action.split(/\s+/)[0] === 'drop' && c.off.some((y) => y.t.key === ticket))) {
@@ -2802,7 +2902,10 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   // lock, so the ticket's other steps (another gate's, or one written since this read) are kept.
   if (i.kind === 'follow') {
     const m = queueCmd(i.r, ['follow-ran', i.ticket, JSON.stringify(i.steps), new Date(now).toISOString()]);
-    return m.ok ? say(true, 'recorded done, so it is off your list.') : say(false, `recording it was refused: ${m.out}`);
+    if (!m.ok) return say(false, `recording it was refused: ${m.out}`);
+    // A session's claim on it ends with it.
+    try { clearClaim(i.t.key, i.r.stateDir, new Date(now).toISOString()); } catch { /* an unreadable register holds no claim to clear */ }
+    return say(true, 'recorded done, so it is off your list.');
   }
   if (i.proposal) return proposalAnswer(i, verb, text, reads ?? READS, now, say);
   if (i.unpromoted) return verb === 'promote' ? promoteBase(i, say) : startWithout(i, say);
@@ -2885,6 +2988,27 @@ export function ask({ word, text, until = [], options = [], recommend = null, ap
   return { ok: true, line: `${r.repo} ${ASK}${id}: ${added ? 'recorded' : 'already recorded'}; /desk-needs-you and desk-q list it until you ${choice ? `choose (${options.join(', ')})` : 'say done'}${kept.length ? `, or a pass finds ${kept.join(', ')} merged or done` : ''}${when ? `; it ${when}` : ''}.` };
 }
 
+// A session takes a follow item on (claim <item> --by <session>): desk-q shows it as checking (<session>)
+// and leaves it out of the person's count until done, or until the session is idle past §3b "Release
+// idle claims after (hours)" (liveClaim). `item` is its key (follow:<KEY>…) or the ticket it is about,
+// where that names one item.   -> { ok, line }
+export function claim({ word = null, item, session, now = Date.now(), repos = loadRepos(now, word) }) {
+  if (!SESSION_ID.test(String(session ?? ''))) return { ok: false, line: `--by wants a session id (letters, digits, - and _), not "${session ?? ''}"` };
+  const c = collect({ word, now, repos, reads: null, ciRed: null });
+  const follows = [...c.items, ...c.checking].filter((y) => y.kind === 'follow');
+  const exact = follows.filter((y) => y.t.key === item || y.t.key === `${FOLLOW}${item}`);
+  const hits = exact.length ? exact : follows.filter((y) => y.ticket === item);
+  const where = c.named ? ` in ${c.named.name}` : '';
+  if (!hits.length) return { ok: false, line: `no check after merge${where} is listed as ${item}, so nothing was claimed: claim takes a follow item's key (needs-you.mjs list shows them).` };
+  if (hits.length > 1) return { ok: false, line: `${item} names ${hits.length} checks after merge${where} (${hits.map((y) => `${y.t.key}${c.named ? '' : ` in ${y.r.name}`}`).join(', ')}): claim one by its key.` };
+  const [i] = hits;
+  if (!transcriptOf(session)) return { ok: false, line: `no transcript for session ${session} on this computer, so nothing was claimed: --by wants the id of a session here.` };
+  addClaim({ item: i.t.key, session, ticket: i.ticket, at: new Date(now).toISOString() }, i.r.stateDir);
+  const { hours } = claimHoursOf(i.r.slug);
+  const until = hours > 0 ? `, or session ${session} has been idle past §3b Release idle claims after (${hours} hours)` : '';
+  return { ok: true, line: `${i.r.repo} ${i.t.key}: claimed by session ${session}. desk-q shows it as checking (${session}) and leaves it out of your count until it is done${until}.` };
+}
+
 // ask's flags after the repo and text: { until, options, recommend, applyBy, neverDefault }, or null where
 // one is unknown or has no value.
 function askFlags(args) {
@@ -2950,9 +3074,51 @@ export function run(argv, { reads } = {}) {
       if (!res.ok) return end(EXIT.SHOW_PERSON);
     } else if (cmd === 'ask-status' && rest.length === 2 && /^(ask:)?\d+$/.test(rest[1])) {
       lines.push(askStatus({ word: rest[0], id: Number(rest[1].replace(/^ask:/, '')) }).line);
-    } else return end(EXIT.SHOW_PERSON, 'usage: needs-you.mjs list [--json] [--no-settle] [<repo>] | record <repo> <TICKET> <action> ["<text>"] | move <repo> <TICKET> <batch> | left [<repo>] | ask <repo> "<what to do>" [--until <TICKET>[,<TICKET>...]] [--options <a>|<b> [--recommend <a>] [--apply-by <HH:MM|ISO>] [--never-default "<why>"]] | ask-status <repo> <id>\n');
+    } else if (cmd === 'claim' && rest.indexOf('--by') >= 1 && rest.indexOf('--by') <= 2 && rest.length === rest.indexOf('--by') + 2) {
+      const by = rest.indexOf('--by');
+      const [word, item] = by === 2 ? rest : [null, rest[0]];
+      const res = claim({ word, item, session: rest[by + 1] });
+      lines.push(res.line);
+      if (!res.ok) return end(EXIT.SHOW_PERSON);
+    } else return end(EXIT.SHOW_PERSON, 'usage: needs-you.mjs list [--json] [--no-settle] [<repo>] | record <repo> <TICKET> <action> ["<text>"] | move <repo> <TICKET> <batch> | left [<repo>] | ask <repo> "<what to do>" [--until <TICKET>[,<TICKET>...]] [--options <a>|<b> [--recommend <a>] [--apply-by <HH:MM|ISO>] [--never-default "<why>"]] | ask-status <repo> <id> | claim [<repo>] <item> --by <session>\n');
   } catch (e) { return end(EXIT.SHOW_PERSON, `${e.message}\n`); }
   return end(0);
+}
+
+// The machine's log of answers recorded from the command line, whichever session or window ran them.
+const recordsLogPath = (home = HOME) => join(home, '.desk-autopilot', 'needs-you-records.jsonl');
+const RECORDS_ROLL_BYTES = 512 * 1024;
+function logRecord(entry, path = recordsLogPath()) {
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    if (existsSync(path) && statSync(path).size > RECORDS_ROLL_BYTES) renameSync(path, `${path}.1`);
+    appendFileSync(path, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    chmodSync(path, 0o600);
+  } catch (e) { console.error(`needs-you: the records log was not written (${e.code ?? e.message})`); }
+}
+// The batch a record named by `word` went to, as list --json names it (`<repo>` or `<repo>:<batch>`):
+// the one holding the ticket, as record finds it, else the batch the word names; the word as typed
+// where it names none.
+function recordedBatch(word, key, repos = null) {
+  try {
+    const { named, scope } = batchesNamed(repos ?? loadRepos(Date.now(), word), word);
+    return (scope.find((b) => b.q?.tickets?.[key]) ?? named).word ?? word;
+  } catch { return word; }
+}
+// The log's entries recorded at or after `since` (ms), oldest first, read from at most its last `tail` bytes.
+export function readRecords({ since = 0, tail = 256 * 1024, path = recordsLogPath() } = {}) {
+  let text = '';
+  try {
+    const fd = openSync(path, 'r');
+    try {
+      const size = fstatSync(fd).size, from = Math.max(0, size - tail);
+      const buf = Buffer.alloc(size - from);
+      readSync(fd, buf, 0, buf.length, from);
+      text = buf.toString('utf8');
+      if (from > 0) text = text.slice(text.indexOf('\n') + 1);
+    } finally { closeSync(fd); }
+  } catch { return []; }
+  return text.split('\n').flatMap((l) => { try { const e = JSON.parse(l); return e && Date.parse(e.at) >= since ? [e] : []; } catch { return []; } });
 }
 
 const isMain = (() => {
@@ -2960,7 +3126,12 @@ const isMain = (() => {
   catch { return false; }
 })();
 if (isMain) {
-  const { code, out, err } = run(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  const { code, out, err } = run(argv);
+  if (code === 0 && argv[0] === 'record' && argv.length >= 4) {
+    const [, word, key, verb, ...more] = argv;
+    logRecord({ at: new Date().toISOString(), batch: recordedBatch(word, key), key, action: verb === 'override' ? `override ${more[0] ?? ''}` : verb, line: out.split('\n')[0] });
+  }
   // Through console, which drops a write to a closed pipe rather than throwing EPIPE and exiting 1.
   if (out) console.log(out.replace(/\n$/, ''));
   if (err) console.error(err.replace(/\n$/, ''));

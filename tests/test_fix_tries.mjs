@@ -1,13 +1,14 @@
 // suite: fix tries (a red or conflicted ready PR goes back to a worker, twice)
 // layer: L1
 import { readFileSync } from 'node:fs';
-import { deniedRoute, triesMade, fixCall, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, reviewFix, reviewGaps, reviewTry, verdictTry, draftChecksFix, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING } from '../desk/bin/fix-tries.mjs';
+import { deniedRoute, triesMade, fixCall, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, reviewFix, reviewGaps, reviewTry, verdictTry, draftChecksFix, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, resumeConflict, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry } from '../desk/bin/fix-tries.mjs';
 import { externalPassed } from '../desk/bin/gate.mjs';
 import { askCategoryIn } from '../desk/bin/decisions.mjs';
 import { undraftCall, undraftComment, movedByBase, buildCall } from '../desk/bin/undraft.mjs';
 import { readVerdict, readThreads, localReviewSet, externalReview } from '../desk/bin/review-threads.mjs';
+import { verdictHandle } from '../desk/bin/pass/shared.mjs';
 import { pullbotRound, PULLBOT_SHA, PULLBOT_CLEAN_COUNTS } from './fixtures/pullbot-review.mjs';
-import { errorLinesIn, readError } from '../desk/bin/evidence.mjs';
+import { errorLinesIn, readError, pathsIn } from '../desk/bin/evidence.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 
@@ -518,6 +519,24 @@ t('DS-558 AC1 both fix tries spent, a head whose verdict is for an older head st
 const afterReview = fixCall(tk({ fix_tries: [{ try: 1, head: 'b'.repeat(40), kind: 'checks' }, { try: 1, head: 'c'.repeat(40), kind: 'rereview' }, { try: 2, head: 'c'.repeat(40), kind: 'rereview' }] }), both, ctx());
 t('DS-558 AC2 review tries use no fix try: a red check after a fix try and two review tries gets try 2 of 2', `${afterReview?.call} ${afterReview?.fix.try}/${afterReview?.fix.of}`, 'requeue 2/2');
 t('DS-316 a review try at this head does not use up a fix of the findings it then posts', reviewFix(tk({ fix_tries: rvTried }), { pr: 702, head: HEAD, verdict: u1.verdict, body: u1.review })?.call, 'requeue');
+
+// ---- #1680 AC3: after 2 empty Stage 7 handoffs the PR's head goes to a review try, then Stage 8 ----
+const open7 = { pr: 702, state: 'OPEN', head: HEAD };
+t('#1680 AC3 one empty Stage 7 handoff resumes Stage 7 as before', emptySevenTry(tk(), { empties: 1, s: open7, head: HEAD, tracker: true }), null);
+const e7 = emptySevenTry(tk(), { empties: 2, s: open7, head: HEAD, tracker: true });
+t('#1680 AC3 the second sends the PR head to a review try, not a Stage 7 session', `${e7?.call} ${e7?.fix.kind} ${e7?.fix.pr} ${e7?.fix.head === HEAD} ${e7?.fix.try}/${e7?.fix.of}`, 'requeue rereview 702 true 1/2');
+t('#1680 AC3 its try says why', e7?.fix.what, 'review its head: its last 2 Stage 7 sessions handed off partway through on context with no new commit and no review verdict posted at its head');
+t('#1680 AC3 and a Stage 8 session follows it for a tracker ticket', `${e7?.fix.then} ${e7?.fix.replaces}`, '8 7');
+const e7n = emptySevenTry(tk(), { empties: 2, s: open7, head: HEAD, tracker: false }).fix;
+t('#1680 AC3 a ticket with no tracker has no Stage 8 to follow, its try still replacing Stage 7', `${'then' in e7n} ${e7n.replaces}`, 'false 7');
+t('#1680 AC3 its brief and task are the review try\'s', fixBrief(tk({ fix: e7.fix })).includes('## Review try 1 of 2: PR #702') && fixTask(tk({ fix: e7.fix })).includes('change no code'), true);
+const behind = { ...open7, head: 'b'.repeat(40) };
+const off7 = emptySevenTry(tk(), { empties: 2, s: behind, head: HEAD, tracker: true });
+t('#1680 AC3 a PR head that is not the branch\'s head, behind it or off it, stops Stage 7 with a park, not a third session or a try the pass would end unspawned', `${off7?.call} ${off7?.why}`, `park PR #702's head bbbbbbbbb is not its branch's head ${HEAD.slice(0, 9)}, so the branch's commits were not all pushed for review`);
+t('#1680 AC3 so does no open PR', [null, { ...open7, state: 'CLOSED' }].map((s) => emptySevenTry(tk(), { empties: 3, s, head: HEAD, tracker: true })?.why).join(' | '),
+  'it has no open PR, so its commits were never pushed for review | it has no open PR, so its commits were never pushed for review');
+t('#1680 AC3 one empty handoff with no PR resumes Stage 7 as before', emptySevenTry(tk(), { empties: 1, s: null, head: HEAD, tracker: true }), null);
+t('#1680 AC3 two review tries spent at that head are stuck, for the person', emptySevenTry(tk({ fix_tries: rvTwice }), { empties: 2, s: open7, head: HEAD, tracker: true })?.call, 'stuck');
 
 // ---- DS-377: a head a merge from the base moved gets a review try of its own, outside the fix tries
 const unread = 'its latest review is for ccccccccc, not the head aaaaaaaaa';
@@ -1060,7 +1079,7 @@ const OLD = 'b'.repeat(40);
 const read433 = (payload, o = {}) => readVerdict(payload, { handle: 'ben', clean: CLEAN, ...o });
 t('DS-433 clean at the head reads clean', read433(pl(HEAD, marked(HEAD))).clean, true);
 t('DS-433 no payload is no answer', readVerdict({}, { handle: 'ben', clean: CLEAN }), null);
-t('DS-433 no verdict is a review worker\'s', JSON.stringify(read433(pl(HEAD))), JSON.stringify({ head: HEAD, clean: false, carried: null, why: 'no desk-review verdict is posted on it', settle: false, person: false }));
+t('DS-433 no verdict is a review worker\'s', JSON.stringify(read433(pl(HEAD))), JSON.stringify({ head: HEAD, clean: false, carried: null, why: 'no desk-review verdict is posted on it', settle: false, person: false, location: null }));
 t('DS-433 a stale verdict is too', `${read433(pl(HEAD, marked(OLD))).clean} ${read433(pl(HEAD, marked(OLD))).settle}`, 'false false');
 t('DS-433 someone else\'s clean verdict attests nothing', read433(pl(HEAD, marked(HEAD, CLEAN, 'mallory'))).clean, false);
 t('DS-433 the latest verdict counts: a dirty one after a clean one holds it', read433(pl(HEAD, marked(HEAD), marked(HEAD, 'p0=0 p1=1 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0'))).settle, true);
@@ -1087,6 +1106,31 @@ for (const clean of ['no P0, P1 or P2 findings', PULLBOT_CLEAN_COUNTS]) {
   t(`DS-544 AC3 a P1 in it under "${clean}" is a review at the head to settle, named`, `${p1.clean} ${p1.settle} ${p1.why.includes('p1=1')}`, 'false true true');
   t(`DS-544 AC6 the thread read takes it as the clean verdict under "${clean}"`, readThreads(pl(PULLBOT_SHA, round544(PULLBOT_SHA)), { handle: 'ben', clean }).verdict, PULLBOT_SHA);
 }
+// issue-1556: a cloud ticket's verdict at its current head is read as a local one is, and says where it
+// was reviewed; one at an older head does not count, as today.
+const CLOUD = 'd'.repeat(40);
+const cloudRead = read433(pl(CLOUD, marked(CLOUD)), { cloudHead: CLOUD });
+t('issue-1556 AC1 a cloud verdict at the head reads clean, as a local one does', `${cloudRead.clean} ${cloudRead.person} ${cloudRead.location}`, 'true false cloud');
+t('issue-1556 AC1 so the driver spends no review try on it', verdictTry(tk(), { ...green433, head: CLOUD }, ctx433(cloudRead)), null);
+const cloudOld = read433(pl(HEAD, marked(CLOUD)), { cloudHead: CLOUD });
+t('issue-1556 AC2 a cloud verdict at an older head does not count, and names no location', `${cloudOld.clean} ${cloudOld.settle} ${cloudOld.location}`, 'false false null');
+t('issue-1556 AC2 so the head gets a review try', verdictTry(tk(), green433, ctx433(cloudOld))?.fix?.kind, 'rereview');
+t('issue-1556 AC3 a verdict at the head that is not the cloud session\'s is local', read433(pl(HEAD, marked(HEAD)), { cloudHead: CLOUD }).location, 'local');
+t('issue-1556 AC3 and so is any verdict on a local ticket', read433(pl(HEAD, marked(HEAD))).location, 'local');
+t('issue-1556 AC3 a cloud verdict that is not clean still says cloud', read433(pl(CLOUD, marked(CLOUD, 'p0=0 p1=1 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0')), { cloudHead: CLOUD }).location, 'cloud');
+t('issue-1556 AC3 a cloud verdict carried from an older head is read where it was reviewed, the cloud', read433(pl(HEAD, marked(CLOUD)), { cloudHead: CLOUD, carry: () => true }).location, 'cloud');
+t('issue-1556 AC3 a local verdict carried from an older head is local', read433(pl(HEAD, marked(OLD)), { cloudHead: CLOUD, carry: () => true }).location, 'local');
+t('issue-1556 AC3 an unclean verdict carried to the head names no location', read433(pl(HEAD, marked(OLD, 'p0=0 p1=1 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0')), { carry: () => true }).location, null);
+// The login that opened a cloud ticket's PR counts on that PR alone (pass/shared.mjs verdictHandle).
+const j = (x) => JSON.stringify(x);
+const openerT = tk({ location: 'cloud', cloud: { head: CLOUD, pr: 701, opener: 'cloudbot' } });
+const byOpener = read433(pl(CLOUD, marked(CLOUD, CLEAN, 'cloudbot')), { handle: verdictHandle(openerT, 701, 'ben'), cloudHead: CLOUD });
+t('issue-1556 AC1 the cloud PR opener\'s verdict at its head counts on its own PR', `${byOpener.clean} ${byOpener.location}`, 'true cloud');
+t('issue-1556 AC1 and on no other PR', read433(pl(CLOUD, marked(CLOUD, CLEAN, 'cloudbot')), { handle: verdictHandle(openerT, 702, 'ben'), cloudHead: CLOUD }).clean, false);
+t('issue-1556 AC1 nor on a local ticket\'s PR', read433(pl(CLOUD, marked(CLOUD, CLEAN, 'cloudbot')), { handle: verdictHandle({ ...openerT, location: 'local' }, 701, 'ben') }).clean, false);
+t('issue-1556 AC1 anyone else\'s verdict at the cloud head still attests nothing', read433(pl(CLOUD, marked(CLOUD, CLEAN, 'mallory')), { handle: verdictHandle(openerT, 701, 'ben'), cloudHead: CLOUD }).location, null);
+// The merge driver's own reads of the opener, as a process, are test_review_threads_cli.mjs's (L2).
+t('issue-1556 verdictHandle: the handle alone with no opener kept, and once with the opener already in it', j([verdictHandle(tk({ location: 'cloud', cloud: { pr: 701 } }), 701, 'ben'), verdictHandle(tk({ location: 'cloud', cloud: { pr: 701, opener: 'Ben' } }), 701, 'ben,bot'), verdictHandle(openerT, 701, 'ben,bot')]), j(['ben', 'ben,bot', ['ben', 'bot', 'cloudbot']]));
 t('DS-433 §4 Local review command: set, none, TODO, empty', [localReviewSet('/desk-review'), localReviewSet('none'), localReviewSet('TODO (run before)'), localReviewSet(null)].join(), 'true,false,false,false');
 }
 
@@ -1228,6 +1272,23 @@ t('DS-433 §4 Local review command: set, none, TODO, empty', [localReviewSet('/d
   t('DS-494 negative: an exit line, a clean summary and plain output name none', errorLinesIn('##[error]Process completed with exit code 1.\nTests: 0 failed, 3 passed\nbuilding…').length, 0);
   t('DS-494 a build tool\'s capitalised error lines name a cause', errorLinesIn('ERROR: Could not find a version\n[ERROR] Failed to execute goal\nFailed to compile.\nBUILD FAILURE').length, 4);
   t('DS-494 each line once, at most five', errorLinesIn(['a error', 'a error', 'b error', 'c error', 'd error', 'e error', 'f error'].join('\n')).length, 5);
+}
+
+// Every path a failed log names, past the five error lines, less GitHub's echo of the step script; and the
+// error lines keep the one naming the failing file ahead of the runner's headings.
+{
+  const J = (s) => `shard 6/6\tRun tests\t2026-11-20T16:29:00.000Z ${s}`;
+  const LOG = [J('##[group]Run bash tests/ci_shard.sh 6 6'), J('failed=$(grep -c FAIL tests/out.txt)'), J('##[endgroup]'),
+    ...['a', 'b', 'c', 'd', 'e', 'f'].map((x) => J(`== suite ${x} errors ==`)), J('ok   ./desk/bin/queue.mjs loads.'), J('FAIL tests/test_new_holds.mjs: holds a PR')].join('\n');
+  t('#1640 AC1 the fix try\'s error lines lead with the one naming the failing file, past six headings', errorLinesIn(LOG)[0] === 'FAIL tests/test_new_holds.mjs: holds a PR', true);
+  t('#1640 and leave out the echoed step script', errorLinesIn(LOG).some((l) => l.includes('grep -c FAIL')), false);
+  t('#1640 the headings fill the rest, five lines at most', errorLinesIn(LOG).slice(1).join('|'), '== suite a errors ==|== suite b errors ==|== suite c errors ==|== suite d errors ==');
+  t('#1640 pathsIn reads it, the error lines\' paths first, less ./ and a trailing dot', pathsIn(LOG).join(' '), 'tests/test_new_holds.mjs desk/bin/queue.mjs');
+  const ABS = ['Error: at /home/runner/work/r/r/desk/bin/queue.mjs:3', 'at /__w/r/r/src/a.ts', 'at /opt/actions/_work/r/r/lib/b.py', 'at /Users/runner/work/r/r/c/d.js', 'at /usr/lib/node/e.js'].map(J).join('\n');
+  t('#1640 pathsIn reads a path under a runner\'s workspace folder as the repo names it, and leaves any other absolute path', pathsIn(ABS).join(' '), 'desk/bin/queue.mjs src/a.ts lib/b.py c/d.js /usr/lib/node/e.js');
+  t('#1640 pathsIn skips the echoed step script', pathsIn(LOG).includes('tests/ci_shard.sh') || pathsIn(LOG).includes('tests/out.txt'), false);
+  t('#1640 with failing, only the error lines\' paths', pathsIn(LOG, { failing: true }).join(' '), 'tests/test_new_holds.mjs');
+  t('#1640 a word with no letter or no slash or extension is no path', pathsIn('error at 12/34 in foo and v1').length, 0);
 }
 
 {
@@ -1415,6 +1476,47 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const both = { ...rec, pr: 701, checks: [{ name: 'Vercel Preview', command: 'red on main too' }, { name: 'Deploy preview', command: 'red on main too' }] };
   t('stuckLessHeld: whole, an entry for a check still red on the base stays', JSON.stringify(stuckLessHeld(both, 701, twoHeld, { whole: true, onBase: partBase?.base_red_checks ?? [] })?.checks), JSON.stringify([{ name: 'Deploy preview', command: 'red on main too' }]));
   t('stuckLessHeld: whole, with every one still red on the base, the record is unchanged', stuckLessHeld(both, 701, twoHeld, { whole: true, onBase: ['Vercel Preview', 'Deploy preview'] }), undefined);
+}
+
+// issue-1669: a requeued ticket about to resume at Stage 7 whose PR is CONFLICTING, or whose requeue note
+// names a conflict, goes to a conflict fix try (merge the base in, resolve, push), not a Stage 7 session.
+{
+  const seven = tk({ state: 'triaged', handoff: 'pending', handoff_stage: 7 });
+  t('issue-1669 a handoff to Stage 7 resumes at Stage 7', resumesAtSeven(seven), true);
+  t('issue-1669 so does a parked round at 7/9 requeued with no handoff', resumesAtSeven(tk({ state: 'triaged', last_round: { stage: '7/9' } })), true);
+  t('issue-1669 a handoff to 4b does not', resumesAtSeven(tk({ state: 'triaged', handoff: 'pending', handoff_stage: '4b' })), false);
+  t('issue-1669 nor one with an unfinished fix try, which keeps its own task', resumesAtSeven({ ...seven, fix: { kind: 'checks' } }), false);
+  t('issue-1669 nor one still running', resumesAtSeven({ ...seven, state: 'running' }), false);
+  const conflicting = pr([], { pr: 1655, mergeable: 'CONFLICTING', mergeState: 'DIRTY', isDraft: true });
+  const files = ['src/a.ts'];
+  const c = resumeConflict(seven, conflicting, { base: 'main', files, notes: [] });
+  t('issue-1669 AC1 a CONFLICTING PR resumed at Stage 7 goes to a conflict fix try', JSON.stringify([c?.call, c?.fix?.kind, c?.fix?.try, c?.fix?.of, c?.fix?.pr, c?.fix?.head, c?.fix?.draft, c?.fix?.files, c?.noted]), JSON.stringify(['requeue', 'conflict', 1, FIX_TRIES_MAX, 1655, HEAD, true, ['src/a.ts'], false]));
+  t('issue-1669 AC1 and says why', c?.why, 'PR #1655 conflicts with main');
+  t('issue-1669 a ready PR\'s try is not marked draft', resumeConflict(seven, { ...conflicting, isDraft: false }, { base: 'main', files, notes: [] })?.fix?.draft, undefined);
+  t('issue-1669 DIRTY alone is a conflict too', resumeConflict(seven, { ...conflicting, mergeable: 'UNKNOWN' }, { base: 'main', files, notes: [] })?.call, 'requeue');
+  // Every other value GitHub sets: MERGEABLE or UNKNOWN with any merge state but DIRTY is no conflict.
+  // (decideResumeConflicts reads the files only for a try: tests/test_pass_fix_tries.mjs.)
+  const clean = ['BEHIND', 'BLOCKED', 'CLEAN', 'DRAFT', 'HAS_HOOKS', 'UNKNOWN', 'UNSTABLE'].flatMap((m) => ['MERGEABLE', 'UNKNOWN'].map((g) => resumeConflict(seven, { ...conflicting, mergeable: g, mergeState: m }, { base: 'main', files, notes: [] })));
+  t('issue-1669 a PR not in conflict resumes at Stage 7 as before', clean.every((x) => x === null), true);
+  t('issue-1669 a merged or closed PR is no try', JSON.stringify(['MERGED', 'CLOSED'].map((st) => resumeConflict(seven, { ...conflicting, state: st }, { base: 'main', files, notes: [] }))), '[null,null]');
+  const mergeable = { ...conflicting, mergeable: 'MERGEABLE', mergeState: 'BLOCKED' };
+  const noted = resumeConflict(seven, mergeable, { base: 'main', files, notes: ['Merge main in and resolve the conflict with #1656.'] });
+  t('issue-1669 AC1 a requeue note naming a conflict does the same', JSON.stringify([noted?.call, noted?.fix?.kind, noted?.noted, noted?.why]), JSON.stringify(['requeue', 'conflict', true, 'its requeue note names a conflict with main']));
+  t('issue-1669 notes: a rebase and merging the base in name one too', JSON.stringify([notesConflict(['rebase onto main']), notesConflict(['please merge origin/main in']), notesConflict(['merge in main first'])]), '[true,true,true]');
+  t('issue-1669 notes: "no conflicts", or none, name none', JSON.stringify([notesConflict(['There are no conflicts; fix the title.']), notesConflict([]), notesConflict(undefined)]), '[false,false,false]');
+  const spent = resumeConflict({ ...seven, fix_tries: [{ kind: 'conflict', head: HEAD, try: 1 }] }, conflicting, { base: 'main', files, notes: [] });
+  t('issue-1669 with a conflict try already at this head it is stuck, naming the conflict', JSON.stringify([spent?.call, /^PR #1655 conflicts with main, and it is still in conflict with main after/.test(spent?.why)]), '["stuck",true]');
+  t('issue-1669 the advance step\'s park is told apart from any other', JSON.stringify([stageSevenConflictPark({ state: 'parked', park: { question: `${STAGE7_CONFLICT} PR #1 conflicts with main` } }), stageSevenConflictPark({ state: 'parked', park: { question: 'which colour?' } }), stageSevenConflictPark({ state: 'triaged', park: { question: `${STAGE7_CONFLICT} x` } })]), '[true,false,false]');
+}
+
+// issue-1552: what every fix brief lists, read once (fixBrief, and a cloud session's cloudFixMsg).
+{
+  const it = fixItems({ findings: [{ sev: 'P1', text: 'leaks' }], not_mine: [{ name: 'E2E' }], builds: ['Vercel'], base_red: ['Lint'],
+    threads: [{ id: 'T1', text: 'rename' }, { text: 'no body flag' }, { body: true, text: 'a.mjs:3 off by one' }, { body: true, whole: true, text: 'Overall …' }] });
+  t('issue-1552 fixItems: findings as sev: text', JSON.stringify(it.findings), JSON.stringify(['P1: leaks']));
+  t('issue-1552 fixItems: the checks left red, not its to fix', it.leaveRed.join(), 'E2E,Vercel,Lint');
+  t('issue-1552 fixItems: threads, body findings with a file:line, and the body itself apart', [it.threads.map((x) => x.text).join('|'), it.listed.map((x) => x.text).join(), it.whole.map((x) => x.text).join(), it.cut].join(' / '), 'rename|no body flag / a.mjs:3 off by one / Overall … / true');
+  t('issue-1552 fixItems: an empty record lists nothing', JSON.stringify(fixItems({})), JSON.stringify({ findings: [], leaveRed: [], threads: [], listed: [], whole: [], cut: false }));
 }
 
 process.exit(fails ? 1 : 0);

@@ -7,6 +7,7 @@ import { personClears } from './clears-when.mjs';
 import { attachArchive, mergedPrs } from './queue-store.mjs';
 import { PARK_KINDS, blockersOf } from './queue-states.mjs';
 import { postMergeUnmade } from './harvest.mjs';
+import { isRealDay, localDay } from './machine.mjs';
 
 // pass.mjs, plan-batch.mjs, queue.mjs and answer.mjs exit only with these, so the orchestrator branches
 // on a number rather than on wording: go on; nothing to do yet, keep looping; show the person (an
@@ -58,12 +59,31 @@ export const openUnknowns = (unknowns, t) => {
 // Nothing here calls GitHub.
 export const prStatusOf = (t) => (t?.state === 'done' && t.result?.pr != null && t.pr_status?.pr === t.result.pr ? t.pr_status : null);
 
+// An undraft record of the one rerun the pass gives a draft's red checks whose failed logs name no file its
+// PR changes (fix-tries.mjs classedRerun): the `rerun`, its `wait` for the run's other jobs to finish first,
+// or the `wait` while the rerun runs (fix-tries.mjs outsideRerunWait).
+export const outsideRerunRecord = (u) => (u?.call === 'rerun' || (u?.call === 'wait' && /^checks/.test(u.why ?? ''))) && /names? no file this PR changes/.test(u.why ?? '');
+// A done ticket whose open draft holds such a record: its PR is open but nothing is done with it until
+// that rerun finishes, so the ticket waits on checks, which the queue table and desk-q both show as its state.
+export const checksRerun = (t) => {
+  const ps = prStatusOf(t);
+  return ps?.state === 'OPEN' && ps.isDraft === true && outsideRerunRecord(t.undraft);
+};
+
 // The words for a pending handoff that full slots hold, `heldBy` naming what holds them: the pass report
 // (pass/deadlines.mjs) and desk-q both say it in these words.
 export const slotWaitWords = (heldBy) => `waiting for a slot (held by ${heldBy.join(', ')})`;
 // What holds the slots a pending handoff waits for, as the last pass recorded on its handoff wait
 // (pass/deadlines.mjs), or null where none holds it.
 export const slotHeldBy = (t) => (t?.state === 'triaged' && t.handoff === 'pending' && t.waits?.handoff?.held_by?.length ? t.waits.handoff.held_by : null);
+// The words for a pending handoff a running ticket's files hold back, `collision` being
+// [{ file, with: [the tickets holding it] }]: the pass report and desk-q both say it in these words.
+export const collisionWaitWords = (collision) => `held by collision on ${collision.map((c) => `${c.file} with ${c.with.join(', ')}`).join('; ')}`;
+// The collision a pending handoff waits on, as the last pass recorded on its handoff wait, or null.
+export const collisionHeldBy = (t) => (t?.state === 'triaged' && t.handoff === 'pending' && t.waits?.handoff?.collision?.length ? t.waits.handoff.collision : null);
+// What a pending handoff waits on with nothing for the person to do, in those words: full slots or a
+// collision, or null where neither holds it.
+export const handoffWaitText = (t) => (slotHeldBy(t) ? slotWaitWords(slotHeldBy(t)) : collisionHeldBy(t) ? collisionWaitWords(collisionHeldBy(t)) : null);
 
 // merged_at keeps only a ticket's first merge, so a live ticket requeued after it is not merged on it: only
 // its current PR merging counts (merge-driver.sh release_chain, queue.mjs requeue's own holds). Whether t,
@@ -275,12 +295,15 @@ export const promotionState = (u) => (u.state === 'draft' ? 'a draft' : u.state)
 // An unpromoted record's promotion PR: "no promotion PR", or "promotion PR #N, a draft" / ", open" / ", red".
 export const promotionWords = (u) => (u.pr == null ? 'no promotion PR' : `promotion PR #${u.pr}, ${promotionState(u)}`);
 
-// The keys of `q`'s held tickets that wait behind `key`: held by it, or by a ticket held behind it.
-export function heldBehindOf(q, key) {
-  const held = Object.values(q?.tickets ?? {}).filter((o) => o.key !== key && holdsKept(o));
+// The keys of `q`'s held tickets that wait behind `key`: held by it, or by a ticket held behind it. With
+// `merges`, a ticket merge-ordered behind one of those (merge_order), started or not, waits too: a hold
+// that puts `key` behind it would wait on a merge that waits on `key`, so the cycle checks pass it.
+export function heldBehindOf(q, key, { merges = false } = {}) {
+  const waits = (o) => [...(holdsKept(o) ? blockersOf(o) : []), ...(merges ? String(o.merge_order ?? '').split('|').filter(Boolean) : [])];
+  const held = Object.values(q?.tickets ?? {}).filter((o) => o.key !== key && waits(o).length);
   const behind = new Set();
   for (let edge = new Set([key]); edge.size;) {
-    const next = held.filter((o) => !behind.has(o.key) && blockersOf(o).some((k) => edge.has(k))).map((o) => o.key);
+    const next = held.filter((o) => !behind.has(o.key) && waits(o).some((k) => edge.has(k))).map((o) => o.key);
     next.forEach((k) => behind.add(k));
     edge = new Set(next);
   }
@@ -289,14 +312,11 @@ export function heldBehindOf(q, key) {
 
 // A label that holds a ticket until a calendar day, read on this machine's local date.
 const UNTIL_LABEL = /^blocked-until-(.*)$/i;
-export const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+export { localDay };
 // The YYYY-MM-DD day a blocked-until label names, or null when that is not a real day.
 export function untilDay(label) {
   const m = UNTIL_LABEL.exec(String(label ?? '').trim());
-  const d = m && /^(\d{4})-(\d{2})-(\d{2})$/.exec(m[1]);
-  if (!d) return null;
-  const at = new Date(Date.UTC(Number(d[1]), Number(d[2]) - 1, Number(d[3])));
-  return at.getUTCMonth() === Number(d[2]) - 1 && at.getUTCDate() === Number(d[3]) ? m[1] : null;
+  return m && isRealDay(m[1]) ? m[1] : null;
 }
 // The hold a ticket's labels ask for: { label, bad: true } for a blocked-until label whose date cannot
 // be read (it wins), else { label, until } for the latest day one names, else null.
@@ -312,6 +332,11 @@ export function dateHoldOf(labels) {
 // release left behind stays, so its start is not held again on that label, but never starts it.
 /** @type {(t: any) => { label: string, until?: string, bad?: boolean } | null} */
 export const dateHeld = (t) => (isHeld(t) && !stoppedHold(t) && t.held_label && !blockersOf(t).length ? dateHoldOf([t.held_label]) : null);
+// Held behind blockers, with none left in its held_by and no other reason to hold it (not stopped, no
+// date): nothing will ever release it but a release, so `set held_by=null` and the pass both release it.
+export const bareHold = (t) => isHeld(t) && parkKind(t) === 'hold' && !blockersOf(t).length && !dateHeld(t);
+// The words for a bare hold (bareHold) wherever one is shown.
+export const bareHoldText = (key) => `held, no blocker: release with queue.mjs set ${key} state=triaged`;
 // What the person is told about a blocked-until label whose date cannot be read.
 export const badLabelText = (label) => `its label ${label} names no date desk can read (blocked-until-YYYY-MM-DD): fix the label and re-run triage.sh, or let it start`;
 

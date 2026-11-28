@@ -4,10 +4,15 @@
 // FIX_TRIES_MAX tries, one per head of the base, as a PR in conflict does (fix-tries.mjs).
 //
 // pass.mjs keeps the tries on the queue as `base_fix`:
-//   { tries: [{ try, head, source, files, at, session, outcome, lock_wait?, kept?, from?, kept_stale? }], running: <session id> | null }
+//   { tries: [{ try, head, source, files, at, session, outcome, lock_wait?, usage_moved?, kept?, from?, kept_stale? }], running: <session id> | null }
 // `kept` is the merge a try committed and did not push ({ ref, sha }), `from` the kept merge a try
 // started from, `kept_stale` why the kept merge could not be, and `lock_wait` a try that parked only
-// on the busy test lock, which counts against no try.
+// on the busy test lock, which counts against no try, as `usage_moved` does: one ended at a usage limit
+// on a login new work had moved off.
+// A merge try that is due and does not start is kept as `start` (notStarted), never as a try:
+//   { try, files, check, since, passes, failed, why }   (check: the §4 Merged-tree check's command, for a merged-tree fix)
+// `passes` counts the passes it waited, `failed` the spawns that failed or were refused, and `why` the
+// last reason. A sync that lands drops it, and so does a try that starts.
 // and asks baseFixCall what to do whenever the sync, or the base gate, meets the conflict:
 //
 //   spawn   start try `fix.try` in the base worktree
@@ -28,6 +33,10 @@ export const mergeTry = (x) => !x?.kind;
 export const cleanedTry = (x) => mergeTry(x) || x?.kind === 'checks';
 const fileList = (files) => (files?.length ? files.join(', ') : 'not listed');
 
+// Whether merge try `x` counts against FIX_TRIES_MAX: not one that parked only on the busy test lock, nor
+// one ended at a usage limit on a login new work had moved off (pass/batch-base.mjs decideBaseSync).
+export const countedTry = (x) => !x.lock_wait && !x.usage_moved;
+
 // rec: the queue's base_fix, or null. c: { head (origin's base), source (origin's default branch),
 // files, perm (§3 pr-conflict-unreviewed), alive (the running try's worker is live), push (E.basePushGrant())
 // }. A try already made at this head is one whose worker finished without moving the base. A worker that
@@ -42,12 +51,24 @@ export function baseFixCall(rec, c) {
   const done = (rec?.tries ?? []).filter(mergeTry);
   const last = done[done.length - 1] ?? null;
   if (rec?.running && c.alive) return { call: 'wait', try: last };
-  // A try that parked only on the busy test lock spends nothing.
-  const counted = done.filter((x) => !x.lock_wait);
+  const counted = done.filter(countedTry);
   if (triesSpent(counted, c.head)) {
     return { call: 'stuck', why: `still ${c.check ? 'failing the check' : 'in conflict'} after ${tries(counted.length)}${last?.outcome ? `; the last try ${last.outcome}` : ''}` };
   }
+  if ((rec?.start?.failed ?? 0) >= START_TRIES_MAX) {
+    return { call: 'stuck', why: `its fix worker could not be started in ${rec.start.failed} tries; the last: ${rec.start.why}` };
+  }
   return { call: 'spawn', fix: { try: counted.length + 1, of: FIX_TRIES_MAX, head: c.head, source: c.source, files: c.files ?? null, ...(c.check ? { check: c.check } : {}) } };
+}
+
+// How many times a due merge try's spawn may fail or be refused before the conflict is the person's.
+export const START_TRIES_MAX = 3;
+// base_fix `rec` once merge try `fix` was due this pass and did not start, for `why`; `failed` where
+// its spawn failed or was refused rather than waited. `at` is when the pass began.
+export function notStarted(rec, fix, why, { failed = false, at }) {
+  const was = rec?.start ?? null;
+  const start = { try: fix.try, files: fix.files ?? null, ...(fix.check ? { check: fix.check.command } : {}), since: was?.since ?? at, passes: (was?.passes ?? 0) + 1, failed: (was?.failed ?? 0) + (failed ? 1 : 0), why };
+  return { ...(rec ?? { tries: [], running: null, port: null }), start };
 }
 
 // What a finished try's worker left, from its log's markers (harvest.mjs workerMarkers): whichever of

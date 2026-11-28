@@ -194,6 +194,17 @@ function slots(s) {
   t('and it is not a person stall', j(held.stalls), '[]');
   t('AC7 it holds every spawn, so no ticket gets a slot with avail high', j([held.spawnHeld, slots(slotsSnap(held)).slots]), j([harm, 0]));
   t('AC9 with no harm signal, avail high gives the slots as before', slots(slotsSnap(eligibility(snap(byKey(triaged('A'), triaged('B')))))).slots, 2);
+  // #1564 AC3: memory harm is this computer's, so it holds no cloud start; every other hold does, and a
+  // pacing hold behind it still does.
+  const harmed = { memory: { low: false, avail: 20, hold: 4, start: 8, dropTo: 1, harm } };
+  const pace = { bad: null, hold: true, line: 'pace: 7-day 70% against 50% even' };
+  const cloudOf = (more) => { const e = eligibility(snap(byKey(triaged('A', { location: 'cloud' })), more)); return [e.spawnHeld, e.cloudHeld, keys(e.spawnable)]; };
+  t('#1564 AC3 memory harm alone holds the local starts, not a cloud one', j(cloudOf(harmed)), j([harm, null, ['A']]));
+  t('#1564 AC3 behind memory harm, pacing still holds a cloud start', j(cloudOf({ ...harmed, pace })), j([harm, PACE_HELD, []]));
+  t('#1564 AC3 pacing alone holds a cloud start', j(cloudOf({ pace })), j([PACE_HELD, PACE_HELD, []]));
+  t('#1564 AC3 so do the maintenance window and the usage limit', j([cloudOf({ maintHold: true })[1], cloudOf({ usageHold: { type: 'five_hour', resetsAt: null } })[1] != null]), j(['the maintenance window holds every spawn', true]));
+  const fixTry = eligibility(snap(byKey(triaged('A', { location: 'cloud' }), triaged('B', { location: 'cloud', fix: { finished: false } })), { ...harmed, pace }));
+  t('#1564 AC3 behind memory harm and pacing, a cloud fix try still may start', j([fixTry.cloudHeld, keys(fixTry.spawnable)]), j([null, ['B']]));
 }
 
 // ---- slots, and borrowing ----
@@ -221,6 +232,13 @@ function slots(s) {
   t('under the lock, the repo\'s cap is shared with its sibling', j([shared.slots, shared.repo.room]), j([2, 2]));
   const base = slots(slotsSnap(eligibility(snap({})), { machineCap: 1, machineProfiled: true, baseWanted: true, otherRepos: [{ slug: 'x', batch: null, q: { tickets: { Z: { state: 'running' } } } }] }));
   t('a base worker with no ticket still wants its one slot', base.machineLine.endsWith(': the machine is at its cap, so nothing starts this pass'), true);
+  // DS-1034 AC1: a conflict the sync meets later in the pass wants its slot under the shared repo cap,
+  // though no ticket is spawnable and the gate has not failed.
+  const idle = slots(slotsSnap(eligibility(snap({})), { repoBatches: [sibling] }));
+  t('DS-1034 AC1 with a live sibling and nothing spawnable, the base conflict fix still has room', j([idle.repo.room, idle.baseRepo.room, idle.slots]), j([0, 1, 0]));
+  const full = slots(slotsSnap(eligibility(snap({})), { cap: 1, repoBatches: [sibling] }));
+  t('DS-1034 and none where the sibling fills the repo cap', full.baseRepo.room, 0);
+  t('DS-1034 with a ticket wanting a slot, the base fix reads the same budget', shared.baseRepo, shared.repo);
 }
 {
   const e = eligibility(snap(byKey(triaged('A'), triaged('B'))));
