@@ -1476,9 +1476,12 @@ function linkItem(r, t, b, kind = 'wontDo') {
     const cut = order.filter(onIt);
     const held = blockersOf(bt).filter(onIt);
     if (!held.length && !cut.length) held.push(t.key);
-    // One command frees b from every hold in `held`: freeCommand on the last, with the others dropped first.
+    // One command frees b from every hold in `held`: freeCommand on the last, with the others dropped first
+    // and named in freed_from, so the merge driver's --deps do not hold b behind them still.
     const last = held.at(-1);
-    const freeAll = freeCommand({ ...bt, held_by: blockersOf(bt).filter((k) => !held.includes(k) || k === last).join('|') || null }, last);
+    const before = held.filter((k) => k !== last);
+    const freeAll = freeCommand({ ...bt, held_by: blockersOf(bt).filter((k) => !before.includes(k)).join('|') || null,
+      freed_from: [...new Set([...keysOf(bt.freed_from), ...before])].join('|') || null }, last);
     const undo = [...(held.length ? [`release ${b}${held.length === 1 && last === t.key ? '' : ` from ${andList(held)}`} (${freeAll})`] : []),
       ...(cut.length ? [`take ${andList(cut)} out of ${b}'s merge order (queue.mjs set ${b} ${shellArg(`merge_order=${order.filter((k) => !cut.includes(k)).join('|') || 'null'}`)})`] : [])];
     need = `${t.key} and ${about} are linked in Jira as blocking each other, so neither can wait for the other: ${b} is held behind ${t.key}, and ${t.key} does not start until this is settled. Which comes first? If ${t.key}, remove its "is blocked by ${b}" link in Jira; the next pass that reads its blockers clears this. If ${b}, removing ${b}'s link leaves its hold, so ${undo.join(', then ')}, then hold ${t.key} behind it (queue.mjs hold ${t.key} ${b}), and this clears`;

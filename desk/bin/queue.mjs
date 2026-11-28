@@ -873,11 +873,11 @@ function transfer(q, key, to) {
   // Its own merge order (merge_order) does not go: that batch's base shares none of this one's files. An
   // entry on a Jira blocker it leaves behind, one triage judged it needs only to merge after (plan-batch's
   // mergeBehind), still holds its merge until that lands: Done in Jira and on the base (merge_after), as at
-  // start, where the same blocker sits in held_by and goes with it. One merged here may not be on that
-  // base yet, so it still goes: that batch's pass lifts it once it is. One it is also held behind to start
-  // (held_by) is left to the walk below, which keeps that start hold.
+  // start, where the same blocker sits in held_by and goes with it. One merged here, or Done in Jira, may
+  // not be on that base yet, so it still goes: that batch's pass lifts it once it is. One it is also held
+  // behind to start (held_by) is left to the walk below, which keeps that start hold.
   for (const p of String(t.merge_order ?? '').split('|')) {
-    if (p && p !== key && !tq.tickets[p] && own(p) && own(p).category !== 'done' && !blockersOf(t).includes(p) && !mergeAfter.includes(p)) mergeAfter.push(p);
+    if (p && p !== key && !tq.tickets[p] && own(p) && !blockersOf(t).includes(p) && !mergeAfter.includes(p)) mergeAfter.push(p);
   }
   // Its holds go with it. One on a ticket in that batch is held behind there until it merges. A blocker
   // parked there as the person's step is a merge_after step already (above), or holds nothing once Done;

@@ -548,6 +548,8 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     'O-5': { key: 'O-5', ...held('P-4'), merge_order: 'P-4' },
     'P-5': { key: 'P-5', state: 'done', result: { pr: 15 }, merged_at: MERGED_AT },
     'O-6': { key: 'O-6', state: 'triaged', merge_order: 'P-5' },
+    'P-6': { key: 'P-6', state: 'done', result: { pr: 16 }, merged_at: MERGED_AT },
+    'O-7': { key: 'O-7', state: 'triaged', merge_order: 'P-6' },
   } });
   const yState = (...p) => join(namedS('Y-1'), ...p);
   mkdirSync(yState('triage'), { recursive: true });
@@ -560,8 +562,9 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     'O-1': { blockers: [{ key: 'P-1', category: 'indeterminate' }], blocker_needs: { 'P-1': { needs: 'merge', why: 'both add a line to one list' } } },
     'O-4': { blockers: [{ key: 'P-3', category: 'indeterminate' }], blocker_needs: { 'P-3': { needs: 'merge', why: 'both add a line to one list' } } },
     'O-5': { blockers: [{ key: 'P-4', category: 'indeterminate' }], blocker_needs: { 'P-4': { needs: 'build', why: 'it reads the new table' } } },
-    'O-6': { blockers: [{ key: 'P-5', category: 'indeterminate' }], blocker_needs: { 'P-5': { needs: 'merge', why: 'both add a line to one list' } } } };
-  for (const k of ['T-1', 'T-2', 'T-3', 'T-4', 'T-5', 'T-6', 'T-7', 'T-8', 'T-9', 'T-10', 'T-11', 'T-12', 'T-13', 'T-14', 'T-15', 'T-16', 'P-1', 'O-1', 'O-2', 'P-2', 'P-3', 'O-4', 'P-4', 'O-5', 'P-5', 'O-6']) {
+    'O-6': { blockers: [{ key: 'P-5', category: 'indeterminate' }], blocker_needs: { 'P-5': { needs: 'merge', why: 'both add a line to one list' } } },
+    'O-7': { blockers: [{ key: 'P-6', category: 'done' }], blocker_needs: { 'P-6': { needs: 'merge', why: 'both add a line to one list' } } } };
+  for (const k of ['T-1', 'T-2', 'T-3', 'T-4', 'T-5', 'T-6', 'T-7', 'T-8', 'T-9', 'T-10', 'T-11', 'T-12', 'T-13', 'T-14', 'T-15', 'T-16', 'P-1', 'O-1', 'O-2', 'P-2', 'P-3', 'O-4', 'P-4', 'O-5', 'P-5', 'O-6', 'P-6', 'O-7']) {
     writeFileSync(yState('triage', `${k}.json`), JSON.stringify({ ticket: k, type: 'Bug', lane: 'A', lane_reason: 'r', summary: 's', branch: `fix/${k}`, files_in_scope: [`f/${k}`], unknowns: [], blockers: [], ...recs[k] }));
   }
   // A record caught mid-rewrite: the move must refuse before writing either queue.
@@ -609,6 +612,9 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   const o6 = sq()['O-6'] ?? {};
   t('DS-1031 a blocker merged here, not yet on that batch\'s base, still gates the merge there',
     `${r.code} ${o6.merge_after}`, '0 P-5');
+  r = moveTo('O-7');
+  t('DS-1031 and so does one Done in Jira, which that batch\'s pass lifts once it has landed there',
+    `${r.code} ${sq()['O-7']?.merge_after}`, '0 P-6');
   const beforeP2 = `${readFileSync(standingQ, 'utf8')}\n${readFileSync(namedQ('Y-1'), 'utf8')}`;
   r = moveTo('P-2');
   t('DS-1031 a move whose merge-ordered ticket has a triage record that cannot be read refuses, and neither queue changes',

@@ -3033,10 +3033,17 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     'W-4': { state: 'triaged', lane: 'A', cycle_link: 'W-5' },
     'W-5': { state: 'running', lane: 'A', merge_order: 'W-6' },
     'W-6': { state: 'parked', lane: 'A', held_by: 'W-4', park: { question: 'held by orchestrator: blocked by W-4 — starts once their PRs merge', since: minsAgo(30) } },
-  }, triage: { 'W-1': { blockers: [{ key: 'W-2', category: 'new' }] }, 'W-4': { blockers: [{ key: 'W-5', category: 'new' }] } } });
+    'W-7': { state: 'triaged', lane: 'A', cycle_link: 'W-8' },
+    'W-8': { state: 'parked', lane: 'A', held_by: 'W-7|W-9|W-10', park: { question: 'held by orchestrator: blocked by W-7, W-9, W-10 — starts once their PRs merge', since: minsAgo(30) } },
+    'W-9': { state: 'parked', lane: 'A', held_by: 'W-7', park: { question: 'held by orchestrator: blocked by W-7 — starts once their PRs merge', since: minsAgo(30) } },
+    'W-10': { state: 'triaged', lane: 'A' },
+  }, triage: { 'W-1': { blockers: [{ key: 'W-2', category: 'new' }] }, 'W-4': { blockers: [{ key: 'W-5', category: 'new' }] }, 'W-7': { blockers: [{ key: 'W-8', category: 'new' }] } } });
   const items1031 = N.collect({ word: 'psi1031' }).items;
-  const need = items1031.find((i) => i.t.key === 'W-1')?.need ?? '';
-  const through = items1031.find((i) => i.t.key === 'W-4')?.need ?? '';
+  const need = items1031.find((i) => i.t.key === 'link:W-1:W-2')?.need ?? '';
+  const through = items1031.find((i) => i.t.key === 'link:W-4:W-5')?.need ?? '';
+  const both = items1031.find((i) => i.t.key === 'link:W-7:W-8')?.need ?? '';
+  t('DS-1031 a release from two holds that lead back names both as freed, so the merge driver holds it behind neither',
+    /If W-8, removing W-8's link leaves its hold, so release W-8 from W-7 and W-9 \(queue\.mjs set W-8 held_by=W-10 'freed_from=W-7\|W-9'\), then hold W-7 behind it \(queue\.mjs hold W-7 W-8\), and this clears/.test(both), true);
   t('DS-1031 a cycle through a third ticket cuts the wait that leads back, and releases nothing it does not hold',
     /If W-5, removing W-5's link leaves its hold, so take W-6 out of W-5's merge order \(queue\.mjs set W-5 merge_order=null\), then hold W-4 behind it \(queue\.mjs hold W-4 W-5\), and this clears/.test(through), true);
   t('DS-1031 a cycle through a merge order takes the ticket out of it before the hold, and releases nothing it does not hold',
