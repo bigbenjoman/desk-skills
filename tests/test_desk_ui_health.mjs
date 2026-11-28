@@ -1,5 +1,5 @@
 // suite: desk-ui Health and Decisions reads (GET /api/health, GET /api/decisions, and their sidebar badges)
-// layer: L1
+// layer: L2
 // covers: desk/bin/desk-ui-health.mjs desk/bin/desk-ui.mjs desk/bin/desk-ui-events.mjs desk/bin/health.mjs desk/bin/installed.mjs
 // The server on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT and a free port, over fixture health
 // records, decision logs, an install record, release.json and a merge driver lock, with a source
