@@ -1,6 +1,5 @@
 // suite: levers build time (the Levers view and page built from inputs as large as the machine's)
 // layer: L2
-// budget: 60 DS-1067
 import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { scratch } from './scratch.mjs';

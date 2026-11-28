@@ -879,9 +879,11 @@ printf '{"at":"%s","kind":"transition","lever":"preflight","from":"trial","to":"
 b0=$(built); out=$(tick)
 check "DS-654 AC2: a new levers.jsonl line, the next tick builds, and the page and its view model show it" '[ "$(built)" = $((b0 + 1)) ] && grep -q WID-654 "$LV/view.json" && grep -q WID-654 "$LV/index.html"'
 # A folder where view.json goes makes the build's write throw.
-page0=$(cksum < "$LV/index.html"); rm "$LV/view.json"; mkdir "$LV/view.json"; echo >> "$LS/levers.jsonl"
+pageview(){ grep -o 'id="levers-view">[^<]*' "$LV/index.html" | cksum; }
+page0=$(pageview); rm "$LV/view.json"; mkdir "$LV/view.json"; echo >> "$LS/levers.jsonl"
 out=$(tick); rc=$?
-check "DS-654 AC3: a build that throws leaves index.html unchanged, build.json holds the error, and the tick succeeds" '[ $rc -eq 0 ] && [ "$(cksum < "$LV/index.html")" = "$page0" ] && grep -q "\"failed\"" "$LV/build.json" && grep -q "view.json" "$LV/build.json" && grep -q "levers: couldn.t update the page" "$LOG"'
+check "DS-654 AC3: a build that throws leaves index.html on the last good build, build.json holds the error, and the tick succeeds" '[ $rc -eq 0 ] && [ "$(pageview)" = "$page0" ] && grep -q "\"failed\"" "$LV/build.json" && grep -q "view.json" "$LV/build.json" && grep -q "levers: couldn.t update the page" "$LOG"'
+check "DS-1067 AC4: and the page names the failure" 'grep -q "Levers couldn’t update at" "$LV/index.html" && grep -q "The build stopped with an error: " "$LV/index.html"'
 rmdir "$LV/view.json"; echo >> "$LS/levers.jsonl"
 b0=$(built)
 for _ in 1 2 3 4; do tick > /dev/null & done; wait
