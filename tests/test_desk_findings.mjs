@@ -1,5 +1,6 @@
 // suite: desk findings (the findings log, DESK_FINDING lines, and the daily filing step)
 // layer: L1
+// covers: desk/bin/desk-findings.mjs
 import { readFileSync } from 'node:fs';
 import {
   parseFinding, findingEntry, addFindings, workerFindings, findingsPath, waiting, lastRun, due, file, step, statusLines,
