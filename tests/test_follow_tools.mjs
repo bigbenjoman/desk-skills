@@ -62,10 +62,10 @@ console.log(JSON.stringify({ type: 'result', total_cost_usd: 0, result: 'done\\n
     const log = readFileSync(LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
     return { rec, state, log, read: readFollow(rec.out, rec.steps).results?.[0] };
   };
-  const a = run('read', [`rg -n '"ok":true' ${ST}/passes.jsonl`, `touch ${ST}/written`, `cat ${ST}/passes.jsonl | tee ${ST}/copy`]);
+  const a = run('read', [`grep -n '"ok":true' ${ST}/passes.jsonl`, `touch ${ST}/written`, `cat ${ST}/passes.jsonl | tee ${ST}/copy`]);
   const ran = a.log.filter((x) => x.command);
   t('#1775 AC2 the setup asked the running claude for its tools before the checker ran', a.log[0]?.probe === true && ran.length === 3, true);
-  t('#1775 AC4 the checker ran an allowed search on the fixture state file, and the step passed',
+  t('#1775 AC4 the checker ran an allowed search (grep, which every runner has; CI has no rg) on the fixture state file, and the step passed',
     j([ran[0].decision, a.read.result, a.read.found]), j(['allow', 'pass', '1:{"ticket":"DS-1","ok":true}']));
   t('#1775 AC4 a write command is refused, alone (by the rules) or piped from a search (by the hook), and wrote nothing',
     j([ran[1].decision, ran[2].decision, existsSync(join(ST, 'written')), existsSync(join(ST, 'copy'))]), '["deny","deny",false,false]');
@@ -76,9 +76,9 @@ console.log(JSON.stringify({ type: 'result', total_cost_usd: 0, result: 'done\\n
 
   // AC3: a step naming a state file that a search finds nothing in is unchecked, listing the commands.
   writeFileSync(join(ST, 'empty.jsonl'), '');
-  const b = run('empty', [`rg -n '"ok":true' ${ST}/empty.jsonl`, `wc -l ${ST}/empty.jsonl`], ['Bash']);
+  const b = run('empty', [`grep -n '"ok":true' ${ST}/empty.jsonl`, `wc -l ${ST}/empty.jsonl`], ['Bash']);
   t('#1775 AC3 a search that finds nothing records unchecked, with tried listing each command run',
-    j([b.read.result, b.read.tried]), j(['unchecked', `rg -n '"ok":true' ${ST}/empty.jsonl: no output; wc -l ${ST}/empty.jsonl: 0 ${ST}/empty.jsonl`]));
+    j([b.read.result, b.read.tried]), j(['unchecked', `grep -n '"ok":true' ${ST}/empty.jsonl: no output; wc -l ${ST}/empty.jsonl: 0 ${ST}/empty.jsonl`]));
   t('#1775 AC2 a tool the running claude lacks is a desk finding naming its Bash stand-in, logged under the state',
     j([b.rec.findings, readFileSync(join(b.state, 'follow', 'findings.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).tool)]),
     j([['the follow-step checker was not granted Read: Claude Code 9.9.9 (Claude Code) has no tool by that name; Bash\'s cat, head and tail stand in for it'], ['Read']]));
