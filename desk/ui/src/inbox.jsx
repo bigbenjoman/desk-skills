@@ -1118,8 +1118,9 @@ export function Inbox({ get, snapshot, go }) {
     </GroupRow>];
   });
   const groupCause = sel?.startsWith(GROUP) ? sel.slice(GROUP.length) : null;
-  // The members its row counted: shown, and not production-broken.
-  const groupMembers = groupCause ? (groups.get(groupCause) ?? []) : [];
+  // The members its row counts: shown, and not production-broken. An open group stays open while one is
+  // left, so what Ben has typed stays too.
+  const groupMembers = groupCause ? shown.filter((i) => i.cause === groupCause && !i.production_broken) : [];
   const groupRunOf = groupCause && groupRun?.cause === groupCause ? groupRun : null;
 
   let list;
