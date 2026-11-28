@@ -410,7 +410,7 @@ export function* decideAdvance(s) {
     // The review the line states is the verdict on the PR at its head, whatever the marker says; the
     // worker's own words follow it.
     const review = pr ? yield { type: 'pr-verdict', key: t.key, pr } : null;
-    // A review try sent in place of a Stage 7 session (fix-tries.mjs emptySevenTry) is followed by the
+    // A review try sent in place of a Stage 7 or 4b session (fix-tries.mjs emptySevenTry) is followed by the
     // stage its try names, in a fresh session, rather than recorded done.
     if (pr && t.fix && !t.fix.finished && t.fix.then) {
       yield { type: 'then-stage', key: t.key, pr, stage: String(t.fix.then), line: `${review ? `${review}; its worker said: ` : ''}${done.trim()}${stopped}` };
