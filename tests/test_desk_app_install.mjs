@@ -39,10 +39,12 @@ mkdir -p "$A/MacOS" "$A/Resources"
 cp /usr/bin/true "$A/MacOS/Desk"
 cp main.mjs "$A/Resources/main.mjs"
 cp desk-paths.json "$A/Resources/desk-paths.json"
-cat > "$A/Info.plist" <<'EOP'
+URLS=""
+grep -q '"schemes": *\\[ *"desk" *\\]' package.json && URLS='<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>Desk link</string><key>CFBundleURLSchemes</key><array><string>desk</string></array></dict></array>'
+cat > "$A/Info.plist" <<EOP
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Desk</string><key>CFBundleIdentifier</key><string>com.desk-skills.desk</string><key>CFBundleName</key><string>Desk</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>
+<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Desk</string><key>CFBundleIdentifier</key><string>com.desk-skills.desk</string><key>CFBundleName</key><string>Desk</string><key>CFBundlePackageType</key><string>APPL</string>$URLS</dict></plist>
 EOP
 EOB
 chmod +x node_modules/.bin/electron-builder`);
@@ -89,6 +91,9 @@ t('the first build installs ~/Applications/Desk.app', [first.code, existsSync(jo
 t('the first build opens Desk.app, once', lines('open.calls'), [APP]);
 t('npm installs from the shell\'s package', lines('npm.calls').length, 1);
 t('the build leaves no scratch app beside it', readdirSync(join(home, 'Applications')).sort(), ['Desk.app']);
+// DS-735 AC5: macOS names Desk for desk:// links because its Info.plist declares the scheme.
+const plist = () => readFileSync(join(APP, 'Contents', 'Info.plist'), 'utf8');
+t('DS-735 AC5 the installed Desk.app\'s Info.plist declares the desk scheme', /<key>CFBundleURLSchemes<\/key><array><string>desk<\/string><\/array>/.test(plist()), true);
 
 // ---- AC6: the same identifier and requirement across rebuilds
 const req1 = requirement();
@@ -127,6 +132,16 @@ t('a failed build exits 1 and names its log', [broken.code, broken.out.includes(
 t('the log holds the build\'s own error', readFileSync(LOG, 'utf8').includes('electron-builder: build failed'), true);
 t('the previous Desk.app stays, as it was', [builtFrom()?.endsWith('// changed\n'), requirement()], [true, req1]);
 t('a failed build is tried again on the next install', /failed/.test(run(['install', '--src', SRC]).out), true);
+// DS-735 AC5: a build macOS would not open desk:// links with is a failed build.
+const pkgFile = join(SRC, 'package.json');
+const pkgText = readFileSync(pkgFile, 'utf8');
+edit(`${original}// no scheme\n`);
+writeFileSync(pkgFile, pkgText.replace(/\n\s*"protocols":.*\n/, '\n'));
+const noScheme = run(['install', '--src', SRC]);
+t('DS-735 AC5 a build that does not declare the desk scheme fails and keeps the previous Desk.app',
+  [noScheme.code, /does not declare desk:\/\/ links/.test(noScheme.out), builtFrom()?.endsWith('// changed\n')], [1, true, true]);
+writeFileSync(pkgFile, pkgText);
+edit(`${original}// BREAK\n`);
 
 // install.sh's own step, taken from install.sh with stand-ins for its output helpers: a failed build
 // is a warning naming the log, and the install goes on.
