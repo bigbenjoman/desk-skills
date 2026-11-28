@@ -102,11 +102,8 @@ export function candidatesJqls(project, { field, names }, assignee = 'assignee i
     `${base} AND (${f} is EMPTY OR ${f} not in (${names.map(jqlValue).join(', ')})) ${byField}`];
 }
 
-// §1 Jira account id, or null where it is unset or `none`.
-export function personOf(raw = E.configValue('jira-account-id')) {
-  const v = String(raw ?? '').trim().replace(/^`|`$/g, '');
-  return v && !E.isNone(v) && !/^todo\b/i.test(v) ? v : null;
-}
+// §1 Jira account id (desk-env.mjs), kept here for the callers that read it from candidates.mjs.
+export const personOf = E.personOf;
 // The assignee clause for the tickets of `person` (§1 Jira account id), else of the signed-in Jira user.
 export const ownAssignee = (person) => `assignee = ${person ? jqlValue(person) : 'currentUser()'}`;
 

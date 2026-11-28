@@ -734,6 +734,12 @@ export function configValue(id) {
   return id === 'suite-weight' ? suiteWeightFrom(parsed).value : configValueIn(parsed, id);
 }
 
+// §1 Jira account id, or null where it is unset, `none` or a TODO.
+export function personOf(raw = configValue('jira-account-id')) {
+  const v = String(raw ?? '').trim().replace(/^`|`$/g, '');
+  return v && !isNone(v) && !/^todo\b/i.test(v) ? v : null;
+}
+
 // The main checkout a config's repo settings live in: its §2 Primary repo root, else (with `cwd`,
 // for the cwd's own repo) the cwd's checkout, else null.
 const configRepoRoot = (parsed, { cwd = true } = {}) => {

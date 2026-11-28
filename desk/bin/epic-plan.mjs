@@ -376,8 +376,8 @@ function planOf(children, env) {
 // (an owner table it cannot use).
 const wantsSpine = (v, epic) => (v.needs_person ?? []).some((n) => n.ticket === epic && n.why === 'feature_plan');
 const epicQuestions = (v, epic) => (v.needs_person ?? []).filter((n) => n.ticket === epic && n.why === 'question').map((n) => n.detail);
-// The children plan-batch asks to assign to the person (§3 jira-assign-self, or gh-issue-edit, at `ask`;
-// #1591): the person's start is that answer (startPlan seeds with --assign yes), so the plan says so
+// The children plan-batch asks to assign to the person (§3 jira-assign-self, or gh-issue-edit, at `ask`):
+// the person's start is that answer (startPlan seeds with --assign yes), so the plan says so
 // once, in a line for the plan file, or ''.
 export function assignNote(v, epic) {
   const keys = [...new Set((v.needs_person ?? []).filter((n) => n.ticket !== epic && n.why === 'question' && String(n.detail).includes('--assign yes')).map((n) => n.ticket))];
@@ -635,7 +635,7 @@ function startPlan({ epic, state, env, children }) {
   }
   const late = unsettled(v);
   if (late) return late;
-  // The person's start answers plan-batch's one assign question as well (#1591): the plan they approved
+  // The person's start answers plan-batch's one assign question as well: the plan they approved
   // said starting assigns its unassigned children to them (assignNote). At §3 `no` it assigns nothing.
   const seed = node('plan-batch.mjs', ['--json', '--assign', 'yes', ...(spine ? [spine] : []), ...children], { ...env, AUTOPILOT_WRITE_QUEUE: '1' });
   let sv = null;

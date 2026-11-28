@@ -1,4 +1,4 @@
-// Taking a ticket makes it the person's (#1591): an unassigned ticket that /desk-admit admits, or that
+// Taking a ticket makes it the person's: an unassigned ticket that /desk-admit admits, or that
 // plan-batch seeds, is assigned to the person before it is placed, so it never reaches Done unowned and
 // its tracker steps act on a ticket the person owns. A ticket assigned to anyone else is never touched:
 // moving it is routing (§3 jira-route).
@@ -27,12 +27,8 @@ function person(kind) {
   if (kind === 'issue') {
     try { return { id: E.githubHandle() }; } catch (e) { return { why: `the person's GitHub handle could not be read (${e.message})` }; }
   }
-  // §1 Jira account id, unless it is unset, `none` or a TODO (as candidates.mjs personOf reads it).
   let id = null;
-  try {
-    const v = String(E.configValue('jira-account-id') ?? '').trim().replace(/^`|`$/g, '');
-    id = v && !E.isNone(v) && !/^todo\b/i.test(v) ? v : null;
-  } catch { /* no config row: ask Jira */ }
+  try { id = E.personOf(); } catch { /* no config row: ask Jira */ }
   if (id) return { id };
   const w = run('desk-jira', ['whoami']);
   const m = w.status === 0 && /accountId=(\S+)/.exec(w.stdout ?? '');

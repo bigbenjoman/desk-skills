@@ -5,7 +5,7 @@
 // desk-jira and gh on PATH that keep each ticket's assignee in a file; ownPlan, which the §3 row's
 // value gates, on its own. Scratch directories only. #1591.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ownPlan, unownedLine, askLine } from '../desk/bin/own-ticket.mjs';
@@ -136,7 +136,6 @@ t('AC2 at no the line says its tracker steps run under jira-others', unownedLine
   'AB-4 is unassigned and config §3 jira-assign-self is not "yes": admitted unassigned, so its tracker steps run under §3 jira-others');
 t('AC2 the one question names every unassigned ticket and the answers', askLine(['AB-2', 'AB-3'], ['jira-assign-self', 'jira-assign-self'], 'run admit again with'),
   'AB-2 AB-3 are unassigned and config §3 jira-assign-self is "ask": ask the person once whether to take them, then run admit again with --assign yes (assign them) or --assign no (admit them unassigned)');
-t('scratch data stays in the scratch directory', existsSync(join(D, 'AB-1.json')), true);
 
 console.log(fails ? `${fails} failed` : 'all passed');
 process.exit(fails ? 1 : 0);

@@ -43,7 +43,7 @@ crashShowsPerson((e) => verdict('error', describeCrash(e)));
 const STATE = stateDir();
 const QUEUE = join(runBin(), 'queue.mjs');
 // --assign yes|no: the person's answer, at §3 jira-assign-self (a GitHub issue: gh-issue-edit) `ask`, to
-// whether seeding assigns them the plan's unassigned tickets (#1591).
+// whether seeding assigns them the plan's unassigned tickets.
 const ASSIGN_AT = process.argv.indexOf('--assign');
 const ASSIGN = ASSIGN_AT >= 0 ? process.argv[ASSIGN_AT + 1] : null;
 if (ASSIGN_AT >= 0 && !['yes', 'no'].includes(ASSIGN)) refuse('plan-batch: --assign wants yes or no');
@@ -85,7 +85,7 @@ const handedOff = (k) => !!elsewhere({ ticket: k }) && !elsewhere({ ticket: k })
 const handed = ours.filter((r) => handedOff(r.ticket));
 const unplaced = ours.filter((r) => elsewhere(r)?.unknown);
 const here = ours.filter((r) => !elsewhere(r));
-// The tickets built here that no one has (#1591): seeding makes each the person's before it is placed,
+// The tickets built here that no one has: seeding makes each the person's before it is placed,
 // at §3 jira-assign-self `yes` (a GitHub issue: gh-issue-edit), on the person's one answer at `ask`;
 // at `no` each is seeded unassigned. ownTicket reads the assignee again, and never moves one someone has.
 const unownedHere = here.filter((r) => !r.assignee && r.type !== 'Epic' && ownRow(r.ticket)).map((r) => ({ key: r.ticket, row: ownRow(r.ticket), perm: ownPerm(ownRow(r.ticket)) }));
