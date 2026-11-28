@@ -12,7 +12,7 @@ const SNAPSHOT = {
   at: at(10, 6),
   needs_you: { count: 25, put_off: 0, after_merge: 0, oldest_at: ago(12 * DAY + 14 * 60 + 5) },
   machine: { running: 7, cap: 30, room: 7, avail_gib: 27.5 },
-  usage: { reading: { at: Date.now(), none: [], five_hour: { utilization: 0.32, resetsAt: Date.now() / 1000 + 3600 }, seven_day: { utilization: 0.88, resetsAt: Date.parse(at(8, 0)) / 1000 + 4 * 86400 } } },
+  usage: { pct: { five_hour: 32, seven_day: 88 }, reading: { at: Date.now(), none: [], five_hour: { utilization: 0.32, resetsAt: Date.now() / 1000 + 3600 }, seven_day: { utilization: 0.88, resetsAt: Date.parse(at(8, 0)) / 1000 + 4 * 86400 } } },
   health: { failing: [] },
   repos: [],
 };
@@ -91,6 +91,24 @@ describe('the menu-bar popover', () => {
     render(<Tray desk={bridge()} get={serve({ '/api/snapshot': SNAPSHOT, '/api/inbox': INBOX })} store={null} online={() => false} />);
     expect((await screen.findByText(/As of/)).textContent).toBe('◌ As of 10:02');
     expect(screen.getByText(/25 need you/).closest('[data-head]').textContent).not.toContain('oldest');
+  });
+
+  it('AC6 with nothing needing Ben and the Mac offline since 10:02, still reads As of 10:02', async () => {
+    localStorage.setItem(OFFLINE_SINCE, String(Date.parse(at(10, 2))));
+    const zero = { ...SNAPSHOT, needs_you: { count: 0, put_off: 0, after_merge: 0, oldest_at: null } };
+    render(<Tray desk={bridge()} get={serve({ '/api/snapshot': zero, '/api/inbox': { items: [], next_pass_at: at(10, 11) } })} store={null} online={() => false} />);
+    expect((await screen.findByText(/Nothing needs you/)).closest('[data-head]').textContent).toBe('✓Nothing needs you◌ As of 10:02');
+  });
+
+  it('a server that answers without its snapshot says Desk can\'t read its state, with Open Desk and no Start it', async () => {
+    const get = vi.fn(() => json({ error: 'boom' }, 500));
+    expect((await readGlance({ get, store: null })).state).toBe('error');
+    const desk = bridge();
+    render(<Tray desk={desk} get={get} store={null} online={() => true} />);
+    expect(await screen.findByText("Desk can't read its state")).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Start it' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Open Desk' }));
+    expect(desk.trayOpen).toHaveBeenCalledWith(null);
   });
 
   it('AC7 a row brings Desk\'s window to the front on that item', async () => {

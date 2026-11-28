@@ -157,7 +157,8 @@ t('with none written, the environment, then the defaults', [deskPaths(join(T, 'n
 let shellToken = TOKEN;
 let exchanges = 0;
 const timers = [];
-const signIn = (o, tok) => { exchanges += 1; return exchange(o, tok); };
+let notListening = 0; // the next sign-ins that find nothing listening yet, as a job that has just started
+const signIn = (o, tok) => { exchanges += 1; if (notListening > 0) { notListening -= 1; return Promise.resolve({ status: 0 }); } return exchange(o, tok); };
 const opts = (more = {}) => ({ origin: ORIGIN, preload: join(SHELL, 'preload.cjs'), page: join(SHELL, 'status.html'), token: () => shellToken, signIn,
   install: () => '~/src/desk-skills', watch: (fn) => { watchers.push(fn); }, setTimer: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimer: () => {},
   jira: async () => ['acme.atlassian.net'], kick: async () => { kicks += 1; }, ...more });
@@ -323,20 +324,25 @@ await startServer();
 
 // The cards themselves, as the window shows them: status.html with status.js run against its markup.
 const html = readFileSync(join(SHELL, 'status.html'), 'utf8');
-function card(query) {
+// cardPage returns every element by id, each with the handlers status.js gave it (`on.click()` runs
+// one), with `desk` as the preload's window.desk; card returns the shown ones' text.
+function cardPage(query, desk = {}) {
   const els = {};
   for (const m of html.matchAll(/<(\w+)([^>]*\bid="([^"]+)"[^>]*)>/g)) {
     const from = m.index + m[0].length;
     const text = html.slice(from, html.indexOf(`</${m[1]}>`, from)).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-    els[m[3]] = { hidden: /\shidden\b/.test(m[2]), textContent: text, addEventListener: () => {} };
+    const el = { hidden: /\shidden\b/.test(m[2]), disabled: false, textContent: text, on: {} };
+    el.addEventListener = (ev, fn) => { el.on[ev] = fn; };
+    els[m[3]] = el;
   }
   runInNewContext(readFileSync(join(SHELL, 'status.js'), 'utf8'), {
     location: { search: `?${new URLSearchParams(query)}` }, URLSearchParams,
     document: { getElementById: (id) => els[id] ?? null, querySelectorAll: () => [] },
-    setInterval: () => 0, setTimeout: () => 0, navigator: {}, window: {},
+    setInterval: () => 0, setTimeout: () => 0, navigator: {}, window: { desk },
   });
-  return Object.fromEntries(Object.entries(els).filter(([, e]) => !e.hidden).map(([id, e]) => [id, e.textContent]));
+  return els;
 }
+const card = (query) => Object.fromEntries(Object.entries(cardPage(query)).filter(([, e]) => !e.hidden).map(([id, e]) => [id, e.textContent]));
 const shown = card({ state: 'unreachable', attempt: '2', retry: '5' });
 t('the unreachable card is the one shown, with the spec\'s copy and command', [shown.unreachable?.includes("Desk can't reach its local server"),
   shown.unreachable?.includes("The desk-ui server on 127.0.0.1:4823 isn't answering. Your queues are safe: workers and the supervisor keep running without it."),
@@ -466,7 +472,10 @@ t('the popover may open only the Inbox, and only the popover may ask',
     await g.ipc['desk:tray-open'](from(gWin), '/inbox'), await g.ipc['desk:tray-close'](from(gWin))], [false, false, false, false, false]);
 g.shortcuts['Control+Alt+D']();
 t('Esc closes the popover', [await g.ipc['desk:tray-close'](from(pop)), pop.visible], [true, false]);
-t('the popover reads the app\'s preferences for its theme', typeof await g.ipc['desk:prefs-get'](from(pop, `${ORIGIN}/?view=tray`)), 'object');
+await g.ipc['desk:prefs-set'](from(gWin), { theme: 'dark' });
+t('the popover reads the app\'s preferences for its theme, and no other page may',
+  [(await g.ipc['desk:prefs-get'](from(pop, `${ORIGIN}/?view=tray`)))?.theme, await g.ipc['desk:prefs-get'](from(pop, 'https://evil.example/')),
+    await g.ipc['desk:prefs-get']({ sender: { id: 999 }, senderFrame: { url: `${ORIGIN}/` } })], ['dark', null, null]);
 
 // AC4, AC5: with nothing kept to show, the shell's own card; Start it starts the job and reads again.
 g.shortcuts['Control+Alt+D']();
@@ -475,10 +484,23 @@ t('AC4 a popover that cannot load the server shows the server-down card', [pop.l
 const down = card({ state: 'tray-down' });
 t('AC4 the card reads Desk\'s server isn\'t running. with Start it, and nothing else', [down['tray-down']?.includes("Desk's server isn't running."), down['tray-down']?.includes('Start it'), 'unreachable' in down, 'signed-out' in down],
   [true, true, false, false]);
+const pressed = [];
+const downPage = cardPage({ state: 'tray-down' }, { trayStart: () => { pressed.push(1); } });
+downPage.start.on.click();
+t('AC5 pressing Start it on the card calls the shell once, and the button says it is starting', [pressed.length, downPage.start.textContent, downPage.start.disabled], [1, 'Starting…', true]);
 exchanges = 0;
 t('AC5 Start it kickstarts the server\'s job, signs in, and the popover reads again', [await g.ipc['desk:tray-start'](from(pop, 'file:///x/status.html')), kicks, exchanges, pop.loads.at(-1), gShell.view],
   [true, 1, 1, `${ORIGIN}/?view=tray`, 'app']);
 t('Start it from the window does nothing', [await g.ipc['desk:tray-start'](from(gWin)), kicks], [false, 1]);
+// The job takes a moment to listen: the first sign-in finds nothing, and the retry's sign-in reloads the popover.
+pop.events['did-fail-load']({}, -102, 'ERR_CONNECTION_REFUSED', `${ORIGIN}/?view=tray`, true);
+notListening = 1;
+const timers0 = timers.length;
+await g.ipc['desk:tray-start'](from(pop, 'file:///x/status.html'));
+t('AC5 a job not yet listening leaves the popover on its card, with a retry queued', [kicks, gShell.view, pop.loads.at(-1), timers.length > timers0], [2, 'unreachable', 'card:tray-down', true]);
+await timers.at(-1).fn();
+await settle();
+t('AC5 once the retry signs in, the popover reads the server again', [gShell.view, pop.loads.at(-1)], ['app', `${ORIGIN}/?view=tray`]);
 
 // AC10, AC11: the badge follows the count the page sends while Show dock badge is on.
 g.badges.length = 0;

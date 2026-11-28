@@ -80,6 +80,12 @@ t('AC2 importing the model and building home loads neither node:readline nor des
 t('importing desk-q.mjs does load both, so the hook would see them',
   terminal(run(DESK_Q, 'null').loaded).map((u) => u.replace(/^.*\//, '')).sort(), ['desk-q.mjs', 'node:readline']);
 
+// ---- home's usage percent: each window's use as windowUse reads it, null with no reading (DS-734) --
+const pctOf = (r, now) => (r?.at == null ? null : Object.fromEntries(['five_hour', 'seven_day'].map((k) => [k, r[k] && !r.none?.includes(k) ? (r[k].resetsAt * 1000 <= now ? 0 : Math.round(r[k].utilization * 100)) : null])));
+t('home\'s usage.pct is each window\'s use from its reading', fromModel.usage.pct, pctOf(fromModel.usage.reading, Date.parse(fromModel.generated_at)));
+const repoUsage = run(MODEL, '(() => { const now = Date.now(); const rs = m.loadRepos(now); return m.repoJson(rs, rs[0], { now }).usage; })()').out;
+t('the repo view carries usage.pct the same way', [Object.hasOwn(repoUsage, 'pct'), repoUsage.pct], [true, pctOf(repoUsage.reading, Date.now())]);
+
 // ---- home's health figure: the checks the health watchdog last found failing (DS-734) ------------
 t('with no health run recorded, nothing is failing', fromModel.health, { failing: [] });
 const stateDir = run(MODEL, 'm.loadRepos(Date.now())[0].stateDir').out;
