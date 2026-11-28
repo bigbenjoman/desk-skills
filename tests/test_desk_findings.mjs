@@ -175,6 +175,11 @@ const groupsFor = (a, b, match = 40) => ({ groups: [
   const ev = (comment) => checkGroups({ groups: [{ ids: [priv[0].id], match: 40, comment }] }, priv, [EXISTING], { isDeskFile: own });
   t('a group copying a whole private evidence entry, in any case, is dropped as ECHOED', j([ev('It broke in APPS/WEB/BILLING/PAGE.TSX:12 again.').comments.length, ev('It broke in APPS/WEB/BILLING/PAGE.TSX:12 again.').dropped]), j([0, ['a group repeated a finding\'s own words, so it was not posted']]));
   t('a group copying four words in a row of private evidence is dropped', ev('Seen when a worker held the test lock again.').comments.length, 0);
+  const short = [findingEntry({ finding: { ...F1, evidence: ['src/billing.ts:42'] }, source: 'pass', ticket: null })];
+  t('a group naming a short private path without its :line is dropped', j(checkGroups({ groups: [{ ids: [short[0].id], match: 40, comment: 'Seen again near src/billing.ts.' }] }, short, [EXISTING]).dropped), j(['a group repeated a finding\'s own words, so it was not posted']));
+  const pair = [fs[0], priv[0]];
+  const cross = checkGroups({ groups: [{ ids: [fs[0].id], match: 40, comment: 'Seen again in apps/web/billing/page.tsx.' }, { ids: [fs[0].id], title: 't', what: 'It broke in apps/web/billing/page.tsx.', acs: ['a'] }] }, pair, [EXISTING], { isDeskFile: own });
+  t('a group copying another finding\'s private evidence in the batch is dropped, as a comment or a new issue', j([cross.comments.length, cross.issues.length, cross.dropped.length]), j([0, 0, 2]));
   t('evidence desk posts anyway, its own file, may be named', ev('The stall check in desk/bin/pass/advance.mjs:180 runs first.').comments.length, 1);
   t('criteria are renumbered from 1',issueText({ title: 't', what: 'w', acs: ['3. a', 'b'], design: 'No UI.', outOfScope: 'o', verification: 'v', findings: fs }).body.includes('1. a\n2. b'), true);
 }

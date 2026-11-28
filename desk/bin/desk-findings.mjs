@@ -195,8 +195,9 @@ export function filingPrompt(findings, candidates) {
 
 // Whether any of `texts` repeats a run of `n` words from a finding's what or fix, or copies its private
 // evidence (every entry deskFiles would not post): a run of `evidenceN` words from one, or a whole entry
-// of six characters or more, case-insensitively. The check that a worker's own words and private
-// evidence are not posted, whatever the model was steered to write.
+// of six characters or more, or such a path without its :line, case-insensitively. The check that a
+// worker's own words and private evidence are not posted, whatever the model was steered to write.
+// checkGroups passes the whole batch, since the prompt carries every finding's evidence.
 const ECHO_WORDS = 8;
 const EVIDENCE_WORDS = 4;
 const EVIDENCE_WHOLE = 6;
@@ -209,7 +210,7 @@ export function echoes(texts, findings, { n = ECHO_WORDS, evidenceN = EVIDENCE_W
   const priv = [...new Set(findings.flatMap((f) => f.evidence ?? []).map((e) => String(e).trim()).filter((e) => e && !posted.has(e)))];
   const theirs = new Set(findings.flatMap((f) => [...wordRuns(f.what, n), ...wordRuns(f.fix, n)]));
   const runs = new Set(priv.flatMap((e) => wordRuns(e, evidenceN)));
-  const whole = priv.map((e) => e.toLowerCase()).filter((e) => e.length >= EVIDENCE_WHOLE);
+  const whole = priv.flatMap((e) => [e, REL_FILE.exec(e)?.[1]]).filter((e) => e && e.length >= EVIDENCE_WHOLE).map((e) => e.toLowerCase());
   return texts.some((t) => {
     const low = String(t ?? '').toLowerCase();
     return wordRuns(t, n).some((r) => theirs.has(r)) || wordRuns(t, evidenceN).some((r) => runs.has(r)) || whole.some((e) => low.includes(e));
@@ -231,14 +232,14 @@ export function checkGroups(payload, findings, candidates, { isDeskFile } = {}) 
     if (g.match != null) {
       const n = Number(g.match);
       if (!numbers.has(n)) { dropped.push(`a group matched #${g.match}, which the search did not list`); continue; }
-      if (echoes([g.comment], ids.map((id) => known.get(id)), { isDeskFile })) { dropped.push(ECHOED); continue; }
+      if (echoes([g.comment], findings, { isDeskFile })) { dropped.push(ECHOED); continue; }
       ids.forEach((id) => used.add(id));
       comments.push({ number: n, ids, comment: clean(g.comment), findings: ids.map((id) => known.get(id)) });
       continue;
     }
     const acs = [].concat(g.acs ?? []).map((a) => clean(a)).filter(Boolean);
     if (!clean(g.title) || !clean(g.what) || !acs.length) { dropped.push('a new issue came back without a title, a what or criteria'); continue; }
-    if (echoes([g.title, g.what, ...acs, g.design, g.out_of_scope, g.verification], ids.map((id) => known.get(id)), { isDeskFile })) { dropped.push(ECHOED); continue; }
+    if (echoes([g.title, g.what, ...acs, g.design, g.out_of_scope, g.verification], findings, { isDeskFile })) { dropped.push(ECHOED); continue; }
     ids.forEach((id) => used.add(id));
     issues.push({ ids, title: clean(g.title), what: String(g.what).trim(), acs, design: clean(g.design) || 'No UI.',
       outOfScope: clean(g.out_of_scope) || 'Anything the findings below do not name.', verification: clean(g.verification) || 'The targeted suites for the files it changes. CI runs the full suite.',
