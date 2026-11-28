@@ -463,17 +463,6 @@ describe('answering from the Inbox', () => {
     fireEvent.keyDown(field, { key: 'Enter', metaKey: true });
     await waitFor(() => expect(s.posts.map((p) => p.body)).toEqual([{ action: 'resume', text: 'go on', batch: 'studia-web' }]));
   });
-
-  it('a lever\'s drop is a lever decision, not recorded here: its button is off and points at the needs-you command', async () => {
-    const lever = item('codex', 'ai-agents', 3, { kind: 'lever', ticket: null, actions: [{ action: 'keep', recommended: false, why: null, note: null, needs_text: false },
-      { action: 'drop', recommended: false, why: null, note: null, needs_text: false }] });
-    await open({ list: listOf([lever, ...ITEMS.slice(0, 2)]) });
-    fireEvent.click(row('codex'));
-    fireEvent.click(radio(/^drop/));
-    const b = button(/^Record "drop"/);
-    expect([b.disabled, b.closest('[title]')?.getAttribute('title')]).toEqual([true, "Desk can't record this one yet. Copy the needs-you command and run it in Terminal."]);
-    expect(button('Copy needs-you command').disabled).toBe(false);
-  });
 });
 
 describe('drop, in two steps', () => {
@@ -643,6 +632,39 @@ describe('a group with one cause', () => {
     expect(alert.querySelector('pre').textContent).toBe(REFUSED);
     expect(alert.querySelector('[data-not-applied]').textContent).toBe('Not applied: SV-3961, SV-3962, SV-3963');
     expect(rows().map((r) => r.dataset.item).filter((id) => id.endsWith(':pr'))).toEqual(['studia-web:SV-3961:pr', 'studia-web:SV-3962:pr', 'studia-web:SV-3963:pr']);
+    // Once it has stopped, ⏎ and a number key record nothing more: the rest wait for Ben.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      later();
+      key('2');
+      key('Enter');
+      await act(async () => {});
+      expect(s.posts.length).toBe(3);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('a member recorded for a live session\'s batch shows its MESSAGE to pass on, beside its ✓', async () => {
+    const s = server(listOf([...GROUP.slice(0, 2), ...ITEMS.slice(0, 2)]));
+    s.answerFor = (url) => (url.includes('/SV-3960/')
+      ? Promise.resolve(json({ exit: 0, stdout: 'studia-web SV-3960: done recorded\nMESSAGE desk-autopilot-web: SV-3960 done\n', stderr: '' })) : null);
+    const d = await openGroup(s, 2);
+    fireEvent.click(d.getByRole('radio', { name: /^done/ }));
+    fireEvent.click(d.getByRole('button', { name: /^Record "done" for 2/ }));
+    await waitFor(() => expect(detail().querySelector('[data-group-outcome="done"]')).toBeTruthy());
+    expect(detail().querySelector('[data-member="studia-web:SV-3952:pr"] [data-message]')).toBeNull();
+    const m = detail().querySelector('[data-member="studia-web:SV-3960:pr"] [data-message]');
+    expect(m.querySelector('pre').textContent).toBe('MESSAGE desk-autopilot-web: SV-3960 done');
+  });
+
+  it('the group detail answers the members its row counts: a production-broken one with the same cause is not among them', async () => {
+    const broken = member('SV-3990', 10, { production_broken: true });
+    const s = server(listOf([broken, ...GROUP.slice(0, 2), ...ITEMS.slice(0, 2)]));
+    const d = await openGroup(s, 2);
+    expect(d.getAllByRole('checkbox').map((b) => b.getAttribute('aria-label'))).toEqual(['Include SV-3952', 'Include SV-3960']);
+    fireEvent.click(d.getByRole('radio', { name: /^done/ }));
+    fireEvent.click(d.getByRole('button', { name: /^Record "done" for 2/ }));
+    await waitFor(() => expect(s.posts.length).toBe(2));
+    expect(s.posts.map((p) => p.url.split('/')[5])).toEqual(['SV-3952', 'SV-3960']);
   });
 
   it('AC4 while it runs the detail reads "Recording 4 of 9…" with ✓ or ✕ beside each member done so far', async () => {

@@ -53,12 +53,11 @@ export function recordCommand(item, action, text = '') {
 // A time as a weekday and a clock, Tue 08:00.
 const dayTime = (at) => `${new Date(at).toLocaleDateString('en-GB', { weekday: 'short' })} ${clock(at)}`;
 
-// Actions the record route does not take here: override and move name an argument of their own, a base
-// push's approve gets a confirm of its own first, and a lever's drop is a lever decision. They stay
-// copy-only. A ticket's drop records here, after its two-step confirm.
+// Actions the record route does not take here: override and move name an argument of their own, and a
+// base push's approve gets a confirm of its own first. They stay copy-only. A drop records here, after
+// its two-step confirm.
 const recordsHere = (item, action) => {
   const verb = action.split(' ')[0];
-  if (verb === 'drop') return item.kind !== 'lever';
   return !['override', 'move'].includes(verb) && !(item.kind === 'base-push' && verb === 'approve');
 };
 const isDrop = (item, o) => o?.run === 'record' && o.action === 'drop' && recordsHere(item, 'drop');
@@ -130,6 +129,7 @@ const recordLines = (stdout) => String(stdout ?? '').split('\n').filter((l) => l
 
 // How long an item has waited, and whether that is past 3 days (amber) or 7 (red).
 const hoursOf = (item) => (item.since ? (Date.now() - Date.parse(item.since)) / 3_600_000 : (item.waited_s ?? 0) / 3600);
+const oldestOf = (items) => items.reduce((a, b) => (hoursOf(b) > hoursOf(a) ? b : a));
 const ageTone = (h) => (h >= 7 * 24 ? 'text-fail' : h >= 3 * 24 ? 'text-needs' : 'text-muted-fg');
 const waitedText = (item) => (item.since ? waited(item.since) : item.waited_s != null ? waited(new Date(Date.now() - item.waited_s * 1000).toISOString()) : '');
 
@@ -395,13 +395,72 @@ const questionKey = (item) => {
   return `${item.id}:${(h >>> 0).toString(36)}`;
 };
 
-// A drop's second step, in place of the action bar: Keep is focused, and Esc keeps it too.
+// A detail's keys: ⏎ presses (except on a button, link or text field), and while not `blocked` a number
+// key chooses its card; `more` takes any other key.
+function useAnswerKeys({ press, options, choose, blocked, more }) {
+  useEffect(() => {
+    const key = (e) => {
+      if (e.key === 'Enter') {
+        const t = e.target, tag = t?.tagName ?? '';
+        if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || t?.isContentEditable) return;
+        if (/^(BUTTON|A|TEXTAREA|SELECT)$/.test(tag) || (tag === 'INPUT' && t.type !== 'radio')) return;
+        e.preventDefault();
+        press();
+        return;
+      }
+      if (blocked || typing(e) || e.metaKey || e.ctrlKey || e.altKey) return;
+      const n = /^[1-9]$/.test(e.key) ? options.find((x) => x.n === Number(e.key)) : null;
+      if (n) { e.preventDefault(); choose(n.id); }
+      more?.(e);
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  });
+}
+
+// One answer card: its radio, label, Recommended, number key and why, and the text its action asks for
+// once chosen (⌘⏎ presses from it). `name` names the radio group; `free` is the text field's placeholder
+// where the action names none of its own.
+function AnswerCard({ c, on, name, choose, text, setText, press, field, free }) {
+  return (
+    <label className={`flex cursor-default gap-3 rounded-lg border bg-background px-3 py-2.5 ${on ? 'border-foreground shadow-[0_0_0_1px_var(--foreground)]' : 'border-border'}`}>
+      <input type="radio" name={`answer ${name}`} value={c.id} checked={on} onChange={choose} className="mt-0.5 size-4 accent-foreground" />
+      <div className="flex min-w-0 grow flex-col">
+        <span className="flex items-center gap-2 text-[13.5px] font-medium">
+          {c.run === 'open' || c.run === 'go' ? <span aria-hidden="true" className="text-muted-fg">↗</span> : null}
+          {c.label}
+          {c.recommended && <span className="rounded-md border border-border px-1.5 text-[11px] font-medium text-foreground">Recommended</span>}
+          <span className="ml-auto">{c.n != null && <Kbd>{c.n}</Kbd>}</span>
+        </span>
+        {(c.why ?? c.note) && <span className="mt-0.5 text-[13px] leading-[18px] text-muted-fg">{c.why ?? c.note}</span>}
+        {on && c.needs_text && (
+          <span className="mt-2.5 flex flex-col gap-1.5">
+            <span className="text-xs font-medium text-foreground" id={`text-${name}`}>{textAsk(c.action)}</span>
+            <textarea ref={field} aria-labelledby={`text-${name}`} value={text} maxLength={MAX_TEXT} rows={3}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') e.currentTarget.blur();
+                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); press(); }
+              }}
+              placeholder={TEXT_ASKS[c.action.split(' ')[0]] ? (c.note ?? '') : free}
+              className="rounded-md border border-input bg-background px-2.5 py-2 text-[13px]" />
+            <span className="flex text-xs text-muted-fg">
+              Don't paste tokens or passwords. This text is saved and passed on as written.
+              {text.length > 1500 && <span className="ml-auto tabular-nums">{text.length.toLocaleString('en-GB')} / 2,000</span>}
+            </span>
+          </span>
+        )}
+      </div>
+    </label>
+  );
+}
+
+// A drop's second step, in place of the action bar: Keep is focused (Detail's Esc keeps it too).
 function DropConfirm({ name, busy, keep, drop }) {
   const keepRef = useRef(null);
   useEffect(() => { keepRef.current?.focus(); }, []);
   return (
     <div role="group" aria-label={`Confirm dropping ${name}`} data-confirm="drop"
-      onKeyDown={(e) => { if (e.key === 'Escape' && !busy) { e.preventDefault(); e.stopPropagation(); keep(); } }}
       className="mt-1 flex flex-col gap-2.5 rounded-lg border border-fail-bd bg-fail-bg px-3.5 py-3 text-[13px] leading-[19px]">
       <p>Drop {name}? This deletes it from the batch and removes its worktree. It can't be undone. To bring it back, run /desk-admit.</p>
       <div className="flex flex-wrap items-center gap-3">
@@ -482,24 +541,8 @@ function Detail({ item, snapshot, compact, step, result, record, go, next, nextP
     (radios.find((r) => r.checked) ?? radios[0])?.focus();
   };
 
-  useEffect(() => {
-    const key = (e) => {
-      if (e.key === 'Enter') {
-        const t = e.target, tag = t?.tagName ?? '';
-        if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || t?.isContentEditable) return;
-        if (/^(BUTTON|A|TEXTAREA|SELECT)$/.test(tag) || (tag === 'INPUT' && t.type !== 'radio')) return;
-        e.preventDefault();
-        press();
-        return;
-      }
-      if (busy || confirm || typing(e) || e.metaKey || e.ctrlKey || e.altKey) return;
-      const n = /^[1-9]$/.test(e.key) ? options.find((x) => x.n === Number(e.key)) : null;
-      if (n) { e.preventDefault(); setChosen(n.id); setHint(null); }
-      if (e.key === 'a' && field.current) { e.preventDefault(); field.current.focus(); }
-    };
-    window.addEventListener('keydown', key);
-    return () => window.removeEventListener('keydown', key);
-  });
+  useAnswerKeys({ press, options, choose: (id) => { setChosen(id); setHint(null); }, blocked: busy || confirm,
+    more: (e) => { if (e.key === 'a' && field.current) { e.preventDefault(); field.current.focus(); } } });
   // Esc during the confirm keeps the ticket wherever the focus is, before the Inbox reads it as leaving.
   useEffect(() => {
     if (!confirm) return undefined;
@@ -551,40 +594,10 @@ function Detail({ item, snapshot, compact, step, result, record, go, next, nextP
           {!recommended && <p className="text-[13px] text-muted-fg">No recommendation: this needs something only you know.</p>}
           <fieldset disabled={busy} className="m-0 min-w-0 border-0 p-0">
           <div role="radiogroup" aria-labelledby="your-answer" className={`flex flex-col gap-2 ${busy ? 'opacity-60' : ''}`}>
-            {options.map((c) => {
-              const on = chosen === c.id;
-              return (
-                <label key={c.id} className={`flex cursor-default gap-3 rounded-lg border bg-background px-3 py-2.5 ${on ? 'border-foreground shadow-[0_0_0_1px_var(--foreground)]' : 'border-border'}`}>
-                  <input type="radio" name={`answer ${item.id}`} value={c.id} checked={on} onChange={() => { setChosen(c.id); setHint(null); }} className="mt-0.5 size-4 accent-foreground" />
-                  <div className="flex min-w-0 grow flex-col">
-                    <span className="flex items-center gap-2 text-[13.5px] font-medium">
-                      {c.run === 'open' || c.run === 'go' ? <span aria-hidden="true" className="text-muted-fg">↗</span> : null}
-                      {c.label}
-                      {c.recommended && <span className="rounded-md border border-border px-1.5 text-[11px] font-medium text-foreground">Recommended</span>}
-                      <span className="ml-auto">{c.n != null && <Kbd>{c.n}</Kbd>}</span>
-                    </span>
-                    {(c.why ?? c.note) && <span className="mt-0.5 text-[13px] leading-[18px] text-muted-fg">{c.why ?? c.note}</span>}
-                    {on && c.needs_text && (
-                      <span className="mt-2.5 flex flex-col gap-1.5">
-                        <span className="text-xs font-medium text-foreground" id={`text-${item.id}`}>{textAsk(c.action)}</span>
-                        <textarea ref={field} aria-labelledby={`text-${item.id}`} value={text} maxLength={MAX_TEXT} rows={3}
-                          onChange={(e) => setText(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Escape') e.currentTarget.blur();
-                            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); press(); }
-                          }}
-                          placeholder={TEXT_ASKS[c.action.split(' ')[0]] ? (c.note ?? '') : "Say what to do, in the worker's terms. It's passed on word for word."}
-                          className="rounded-md border border-input bg-background px-2.5 py-2 text-[13px]" />
-                        <span className="flex text-xs text-muted-fg">
-                          Don't paste tokens or passwords. This text is saved and passed on as written.
-                          {text.length > 1500 && <span className="ml-auto tabular-nums">{text.length.toLocaleString('en-GB')} / 2,000</span>}
-                        </span>
-                      </span>
-                    )}
-                  </div>
-                </label>
-              );
-            })}
+            {options.map((c) => (
+              <AnswerCard key={c.id} c={c} on={chosen === c.id} name={item.id} choose={() => { setChosen(c.id); setHint(null); }}
+                text={text} setText={setText} press={press} field={field} free="Say what to do, in the worker's terms. It's passed on word for word." />
+            ))}
           </div>
           </fieldset>
           {confirm && isDrop(item, o) ? <DropConfirm name={ticket ?? item.key} busy={busy} keep={keep} drop={drop} /> : (
@@ -623,15 +636,15 @@ const CAUSE_WORDS = { approval: (w) => w, 'pr-gate': (w) => w, 'pr-hold': (w) =>
   outside: (w) => `Held by ${w.split('|').join(', ')}, outside the batch.`, usage: () => KIND_TIPS.usage };
 // The question a group shares: its members' own where they all ask the same, else what the cause names,
 // else the oldest member's.
-export function groupQuestion(cause, members) {
+function groupQuestion(cause, members) {
   if (new Set(members.map((m) => m.question)).size === 1) return members[0].question;
   const [, kind = '', ...rest] = String(cause).split(':');
   const words = CAUSE_WORDS[kind]?.(rest.join(':'));
-  return words || members.reduce((a, b) => (hoursOf(b) > hoursOf(a) ? b : a)).question;
+  return words || oldestOf(members).question;
 }
 // The answers a group offers: those every member offers and records here, in the first member's order.
 // Drop is never one: it is one ticket's, behind its own confirm.
-export function groupOptions(members) {
+function groupOptions(members) {
   const every = (f) => members.every(f);
   return members[0].actions
     .filter((a) => a.action.split(' ')[0] !== 'drop' && every((m) => m.actions.some((x) => x.action === a.action) && recordsHere(m, a.action)))
@@ -656,6 +669,8 @@ function Mark({ res }) {
 // One row of the group's list: ☑ key #PR, a chevron that shows its own question word for word, and its mark.
 function Member({ m, repo, on, toggle, open, expand, res, locked }) {
   const key = keyOf(m);
+  // A record a live session's batch must be told of: its MESSAGE line, as the single item's view shows it.
+  const message = res && ['done', 'kept', 'nothing'].includes(res.phase) ? messageOf(res.out) : null;
   return (
     <li data-member={m.id} className="flex flex-col border-b border-faint py-1.5 last:border-b-0">
       <div className="flex items-center gap-2 text-[13px]">
@@ -675,6 +690,7 @@ function Member({ m, repo, on, toggle, open, expand, res, locked }) {
       {res && ['refused', 'failed'].includes(res.phase) && (
         <pre data-refusal="" className="m-0 mt-1.5 ml-6 font-mono text-[12.5px] break-words whitespace-pre-wrap text-fail">{res.out || res.message}</pre>
       )}
+      {message && <div className="mt-1.5 ml-6"><SessionMessage message={message} /></div>}
     </li>
   );
 }
@@ -700,30 +716,15 @@ function GroupDetail({ cause, members, snapshot, compact, run, apply }) {
       : o.needs_text && !text.trim() ? 'Say what to do first.'
         : !repo?.slug ? `Desk can't find ${list[0].repo} among its repos, so it can't record this.` : null;
   const first = o && picked[0] ? recordCommand(picked[0], o.action, o.needs_text ? text : '') : null;
-  const go = () => { if (!why && !busy) apply(cause, picked, o, o.needs_text ? text : undefined); };
+  // One apply per opening: once it has run, nothing here records again (Apply to all starts over).
+  const go = () => { if (!why && !run) apply(cause, picked, o, o.needs_text ? text : undefined); };
   const press = () => {
-    if (busy) return;
+    if (run) return;
     if (Date.now() - opened.current < READ_MS) { setHint('Read the question first, then press ⏎.'); return; }
     setHint(why);
     go();
   };
-  useEffect(() => {
-    const key = (e) => {
-      if (e.key === 'Enter') {
-        const t = e.target, tag = t?.tagName ?? '';
-        if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || t?.isContentEditable) return;
-        if (/^(BUTTON|A|TEXTAREA|SELECT)$/.test(tag) || (tag === 'INPUT' && t.type !== 'radio')) return;
-        e.preventDefault();
-        press();
-        return;
-      }
-      if (busy || typing(e) || e.metaKey || e.ctrlKey || e.altKey) return;
-      const n = /^[1-9]$/.test(e.key) ? options.find((x) => x.n === Number(e.key)) : null;
-      if (n) { e.preventDefault(); setChosen(n.id); setHint(null); }
-    };
-    window.addEventListener('keydown', key);
-    return () => window.removeEventListener('keydown', key);
-  });
+  useAnswerKeys({ press, options, choose: (id) => { setChosen(id); setHint(null); }, blocked: !!run });
   const flip = (set, id) => set((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
 
   const ran = run ? run.members.filter((m) => run.status[m.id]) : [];
@@ -736,7 +737,7 @@ function GroupDetail({ cause, members, snapshot, compact, run, apply }) {
     <article aria-label={`${n} ${noun(list)} with one cause`} className="flex min-h-0 flex-1 flex-col" data-group-detail={cause}>
       <header className="flex shrink-0 items-center gap-2 border-b border-border px-5 pt-3.5 pb-3 text-[12.5px] whitespace-nowrap text-muted-fg">
         <span className="font-mono text-[13px] font-semibold text-needs">◆ {n} {noun(list)}</span>
-        <span>·</span><span>{list[0].repo}</span><span>·</span><span>oldest {waitedText(list.reduce((a, b) => (hoursOf(b) > hoursOf(a) ? b : a)))}</span>
+        <span>·</span><span>{list[0].repo}</span><span>·</span><span>oldest {waitedText(oldestOf(list))}</span>
       </header>
       <div className={`flex min-h-0 flex-1 flex-col gap-4 overflow-auto py-4 ${compact ? 'px-4' : 'px-5'}`}>
         <section className="flex flex-col gap-2" aria-labelledby="group-needs">
@@ -760,27 +761,8 @@ function GroupDetail({ cause, members, snapshot, compact, run, apply }) {
             {!options.length && <p className="text-[13px] text-muted-fg">These have no answer in common that Desk records. Open each one to answer it.</p>}
             <div role="radiogroup" aria-labelledby="group-answer" className="flex flex-col gap-2">
               {options.map((c) => (
-                <label key={c.id} className={`flex cursor-default gap-3 rounded-lg border bg-background px-3 py-2.5 ${chosen === c.id ? 'border-foreground shadow-[0_0_0_1px_var(--foreground)]' : 'border-border'}`}>
-                  <input type="radio" name={`answer ${cause}`} value={c.id} checked={chosen === c.id} onChange={() => { setChosen(c.id); setHint(null); }} className="mt-0.5 size-4 accent-foreground" />
-                  <div className="flex min-w-0 grow flex-col">
-                    <span className="flex items-center gap-2 text-[13.5px] font-medium">
-                      {c.label}
-                      {c.recommended && <span className="rounded-md border border-border px-1.5 text-[11px] font-medium text-foreground">Recommended</span>}
-                      <span className="ml-auto"><Kbd>{c.n}</Kbd></span>
-                    </span>
-                    {(c.why ?? c.note) && <span className="mt-0.5 text-[13px] leading-[18px] text-muted-fg">{c.why ?? c.note}</span>}
-                    {chosen === c.id && c.needs_text && (
-                      <span className="mt-2.5 flex flex-col gap-1.5">
-                        <span className="text-xs font-medium text-foreground" id={`text-${cause}`}>{textAsk(c.action)}</span>
-                        <textarea aria-labelledby={`text-${cause}`} value={text} maxLength={MAX_TEXT} rows={3} onChange={(e) => setText(e.target.value)}
-                          onKeyDown={(e) => { if (e.key === 'Escape') e.currentTarget.blur(); }}
-                          placeholder="Say what to do, in the worker's terms. Each one gets it word for word."
-                          className="rounded-md border border-input bg-background px-2.5 py-2 text-[13px]" />
-                        <span className="text-xs text-muted-fg">Don't paste tokens or passwords. This text is saved and passed on as written.</span>
-                      </span>
-                    )}
-                  </div>
-                </label>
+                <AnswerCard key={c.id} c={c} on={chosen === c.id} name={cause} choose={() => { setChosen(c.id); setHint(null); }}
+                  text={text} setText={setText} press={press} free="Say what to do, in the worker's terms. Each one gets it word for word." />
               ))}
             </div>
           </section>
@@ -822,17 +804,20 @@ function GroupDetail({ cause, members, snapshot, compact, run, apply }) {
   );
 }
 
-// The list's row for a group: ▼ cause · 9 PRs · repo · oldest 1d, and Apply to all 9.
-function GroupRow({ cause, members, open, toggle, apply, showRepo }) {
-  const oldest = members.reduce((a, b) => (hoursOf(b) > hoursOf(a) ? b : a));
+// The list's entry for a group, a named group in the listbox: ▼ cause · 9 PRs · repo · oldest 1d, and
+// Apply to all 9, then its members' rows while it is open.
+function GroupRow({ cause, members, open, toggle, apply, showRepo, children }) {
+  const oldest = oldestOf(members);
+  const line = `${String(groupQuestion(cause, members)).split('\n')[0]} · ${members.length} ${noun(members)}${showRepo ? ` · ${members[0].repo}` : ''} · oldest ${waitedText(oldest)}`;
   return (
-    <li role="presentation" data-group={cause} className="flex h-9 shrink-0 items-center gap-2 border-b border-faint pr-3.5 pl-[22px] text-[13px]">
-      <button type="button" aria-expanded={open} onClick={toggle} aria-label={`${open ? 'Collapse' : 'Expand'} the group`}
-        className="flex w-3 items-center justify-center text-muted-fg">{open ? '▼' : '▶'}</button>
-      <span className="min-w-0 flex-1 truncate font-medium">
-        {String(groupQuestion(cause, members)).split('\n')[0]} · {members.length} {noun(members)}{showRepo ? ` · ${members[0].repo}` : ''} · oldest {waitedText(oldest)}
-      </span>
-      <Button variant="secondary" onClick={apply}>Apply to all {members.length}</Button>
+    <li role="group" aria-label={line} data-group={cause} className="flex shrink-0 flex-col">
+      <div className="flex h-9 items-center gap-2 border-b border-faint pr-3.5 pl-[22px] text-[13px]">
+        <button type="button" aria-expanded={open} onClick={toggle} aria-label={`${open ? 'Collapse' : 'Expand'} the group`}
+          className="flex w-3 items-center justify-center text-muted-fg">{open ? '▼' : '▶'}</button>
+        <span className="min-w-0 flex-1 truncate font-medium">{line}</span>
+        <Button variant="secondary" onClick={apply}>Apply to all {members.length}</Button>
+      </div>
+      {open && <ul role="none" className="flex flex-col">{children}</ul>}
     </li>
   );
 }
@@ -1096,7 +1081,7 @@ export function Inbox({ get, snapshot, go }) {
       if (e.key === 'j' || e.key === 'k') { e.preventDefault(); step(e.key === 'j' ? 1 : -1); }
       else if (e.key === 'r') { e.preventDefault(); load(true); }
       else if (e.key === 'e' && current) { e.preventDefault(); putOff(current); }
-      else if (e.key === 'Escape' && !e.defaultPrevented && results[sel]?.phase !== 'busy' && !(groupRun?.phase === 'busy' && sel === GROUP + groupRun.cause)) { setSel(null); setGone(null); }
+      else if (e.key === 'Escape' && results[sel]?.phase !== 'busy' && !(groupRun?.phase === 'busy' && sel === GROUP + groupRun.cause)) { setSel(null); setGone(null); }
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
@@ -1128,11 +1113,13 @@ export function Inbox({ get, snapshot, go }) {
     if (members[0] !== i) return [];
     const open = isOpen(i.cause);
     return [<GroupRow key={GROUP + i.cause} cause={i.cause} members={members} open={open} showRepo={!repoF}
-      toggle={() => setFolded((f) => ({ ...f, [i.cause]: !open }))} apply={() => openGroup(i.cause)} />,
-    ...(open ? members.map((m) => rowOf(m, true)) : [])];
+      toggle={() => setFolded((f) => ({ ...f, [i.cause]: !open }))} apply={() => openGroup(i.cause)}>
+      {open ? members.map((m) => rowOf(m, true)) : null}
+    </GroupRow>];
   });
   const groupCause = sel?.startsWith(GROUP) ? sel.slice(GROUP.length) : null;
-  const groupMembers = groupCause ? items.filter((i) => i.cause === groupCause) : [];
+  // The members its row counted: shown, and not production-broken.
+  const groupMembers = groupCause ? (groups.get(groupCause) ?? []) : [];
   const groupRunOf = groupCause && groupRun?.cause === groupCause ? groupRun : null;
 
   let list;
