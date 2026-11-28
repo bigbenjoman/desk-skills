@@ -21,6 +21,7 @@ import { decisionEntry, appendDecisions } from './decisions.mjs';
 import { placement, featureRole, runsText } from './cloud-worker.mjs';
 import { SIZES, queueEpic } from './desk-q-eta.mjs';
 import { belongsElsewhere } from './batches.mjs';
+import { ownRow, ownPerm, rowUnset, ownTicket, ownPlan, unownedLine, askLine } from './own-ticket.mjs';
 import { perTicketDb } from './health.mjs';
 import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
 import { leverOnFor } from './lever-pin.mjs';
@@ -41,8 +42,13 @@ const refuse = (message) => process.exit(verdict('error', message));
 crashShowsPerson((e) => verdict('error', describeCrash(e)));
 const STATE = stateDir();
 const QUEUE = join(runBin(), 'queue.mjs');
-const tickets = process.argv.slice(2).filter((a) => a !== '--json' && a !== '--keep-order');
-if (!tickets.length) refuse('usage: plan-batch.mjs [--json] [--keep-order] <TICKET> [<TICKET> ...]');
+// --assign yes|no: the person's answer, at §3 jira-assign-self (a GitHub issue: gh-issue-edit) `ask`, to
+// whether seeding assigns them the plan's unassigned tickets (#1591).
+const ASSIGN_AT = process.argv.indexOf('--assign');
+const ASSIGN = ASSIGN_AT >= 0 ? process.argv[ASSIGN_AT + 1] : null;
+if (ASSIGN_AT >= 0 && !['yes', 'no'].includes(ASSIGN)) refuse('plan-batch: --assign wants yes or no');
+const tickets = process.argv.slice(2).filter((a, i, all) => a !== '--json' && a !== '--keep-order' && a !== '--assign' && all[i - 1] !== '--assign');
+if (!tickets.length) refuse('usage: plan-batch.mjs [--json] [--keep-order] [--assign yes|no] <TICKET> [<TICKET> ...]');
 
 const records = [];
 for (const t of tickets) {
@@ -79,6 +85,11 @@ const handedOff = (k) => !!elsewhere({ ticket: k }) && !elsewhere({ ticket: k })
 const handed = ours.filter((r) => handedOff(r.ticket));
 const unplaced = ours.filter((r) => elsewhere(r)?.unknown);
 const here = ours.filter((r) => !elsewhere(r));
+// The tickets built here that no one has (#1591): seeding makes each the person's before it is placed,
+// at §3 jira-assign-self `yes` (a GitHub issue: gh-issue-edit), on the person's one answer at `ask`;
+// at `no` each is seeded unassigned. ownTicket reads the assignee again, and never moves one someone has.
+const unownedHere = here.filter((r) => !r.assignee && r.type !== 'Epic' && ownRow(r.ticket)).map((r) => ({ key: r.ticket, row: ownRow(r.ticket), perm: ownPerm(ownRow(r.ticket)) }));
+const own = ownPlan(unownedHere, ASSIGN);
 const awayWhy = (r) => (elsewhere(r).unknown
   ? `its Jira Repository, ${elsewhere(r).repository}, is ${elsewhere(r).slugs.length ? `the name of ${elsewhere(r).slugs.length} repos configured on this computer (${elsewhere(r).slugs.join(', ')})` : 'no repo configured on this computer'}`
   : `its Jira Repository is ${elsewhere(r).repository}, so it runs in ${elsewhere(r).ghRepo}`);
@@ -661,6 +672,20 @@ const featureUnsettled = feature?.on && (!feature.filed || featureQs.length)
       : `${featureQs.length} question(s) on the owner table: settle them in feature.json`)
   : null;
 const handFailed = [];  // needs_person entries for tickets the other repo did not admit
+const askRows = unownedHere.filter((u) => own.ask.includes(u.key)).map((u) => u.row);
+if (own.assign.size) say(`\nASSIGN — seeding assigns ${[...own.assign].join(', ')} to you, as no one has ${own.assign.size === 1 ? 'it' : 'them'}`);
+if (own.ask.length) say(`\nASSIGN — ${askLine(own.ask, askRows, 'seed with')}`);
+for (const u of own.unowned.filter((x) => !rowUnset(x.row))) say(`\n${unownedLine(u).replace('admitted unassigned', 'seeded unassigned')}`);
+if (process.env.AUTOPILOT_WRITE_QUEUE && !featureUnsettled) {
+  if (own.ask.length) refuse(`the queue is not seeded: ${askLine(own.ask, askRows, 'seed again with')}`);
+  const notOwned = [];
+  for (const key of own.assign) {
+    const o = ownTicket(key);
+    if (o.why) notOwned.push(`${key}: ${o.why}`);
+    else say(o.line);
+  }
+  if (notOwned.length) refuse(`the queue is not seeded: ${notOwned.length === 1 ? 'an unassigned ticket was' : 'unassigned tickets were'} not assigned to you (${notOwned.join('; ')}): re-run plan-batch to seed`);
+}
 if (process.env.AUTOPILOT_WRITE_QUEUE && featureUnsettled) refuse(`feature mode is on for ${batchEpic}, so the queue is not seeded: ${featureUnsettled}, then re-run plan-batch`);
 if (process.env.AUTOPILOT_WRITE_QUEUE) {
   // pass.mjs reads this decision rather than re-deriving it from feature.json, which can name the
@@ -747,6 +772,7 @@ const needsPerson = [
     : { ticket: r.ticket, why: 'challenge_not_run', detail: `lane ${r.lane} is unreviewed: ${r.lane_challenge?.reason ?? 'no challenge recorded'}` })),
   ...[...stepped, ...parked, ...sized, ...undesigned, ...cycled].map((r) => ({ ticket: r.ticket, why: 'parked', detail: ticketVerdict(r) })),
   ...handFailed,
+  ...own.ask.map((key) => ({ ticket: key, why: 'question', detail: askLine(own.ask, askRows, 'seed with') })),
   ...(feature?.on && !feature.filed ? [{ ticket: batchEpic, why: 'feature_plan',
     detail: feature.plan ? 'approve the drafted spine and owner table, then file the spine under the epic and plan it with the rest' : `draft the spine and the owner table into ${featurePath}, then re-run plan-batch` }] : []),
 ];

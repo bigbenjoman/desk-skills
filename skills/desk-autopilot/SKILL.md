@@ -216,6 +216,12 @@ Run `plan-batch.mjs --json` too. It exits 0 when every ticket can start with not
 | `needs_person` | `{ticket, why, detail}`. `why` is `question` (ask it at Stage 3), `lint` (a blocking lint finding: fix the ticket or ask), `challenge_inconclusive` (the lane challenge could not read the code: ask the user to confirm or re-lane), `challenge_not_run` (the park is one unreviewed opinion: report it as that, never as settled), `parked` (lane C or D, size, or a dependency cycle: report it; a hold is not one), or `feature_plan` (on the epic: draft the spine and owner table, or put the draft to the person for approval; *Feature mode*) |
 | `notify` | true exactly when the exit is 11 |
 
+Seeding (`AUTOPILOT_WRITE_QUEUE=1`) makes each unassigned ticket the person's before it is placed,
+under §3 `jira-assign-self` (a GitHub issue: `gh-issue-edit`), and never moves one someone else has.
+At `ask` the plan's `needs_person` carries one `question` per unassigned ticket, all with the same
+detail: ask it once at Stage 3, then seed with `--assign yes` or `--assign no`; a seed without the
+answer is refused and seeds nothing.
+
 `queue.mjs` and `answer.mjs` exit 0 or 11 only, and say what to do on 11. `expand-parent.mjs` and
 `desk-env` keep their own codes.
 

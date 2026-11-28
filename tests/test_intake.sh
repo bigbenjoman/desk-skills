@@ -41,6 +41,7 @@ config(){ mkdir -p "$T/cfg/repos/acme__widgets"; cat > "$T/cfg/repos/acme__widge
 | \`jira-create\` | Create a ticket | \`ask\` | \`yes\` |
 | \`jira-edit\` | Edit a ticket | \`ask\` | \`${JIRA_EDIT:-yes}\` |
 ${GH_ISSUE_EDIT:+| \`gh-issue-edit\` | Edit an issue body | \`ask\` | \`$GH_ISSUE_EDIT\` |
+}${ASSIGN_SELF:+| \`jira-assign-self\` | Assign your ticket to yourself | \`yes\` | \`$ASSIGN_SELF\` |
 }${JUDGEMENT:+| \`autopilot-judgement\` | Take calls outside the ask categories | \`yes\` | \`$JUDGEMENT\` |}
 
 ## 3b. Cost and autonomy
@@ -69,6 +70,7 @@ echo "\$*" >> "$T/jira.calls"
 [ "\$1" = get ] && [ -f "$T/get/\$2.fails" ] && { echo "desk-jira: HTTP 404 from Jira" >&2; exit 1; }
 [ "\$1" = link ] && [ -f "$T/link.fails" ] && { echo "desk-jira: HTTP 400 from Jira" >&2; exit 1; }
 [ "\$1" = link ] && { echo "linked: \$2 blocks \$4 (read back)"; exit 0; }
+[ "\$1" = assign ] && { [ -f "$T/get/\$2.json" ] && jq -c --arg a "\$3" '.fields.assignee = {accountId: \$a, displayName: "Ben"}' "$T/get/\$2.json" > "$T/get/\$2.tmp" && mv "$T/get/\$2.tmp" "$T/get/\$2.json"; echo "assigned \$2 - read back:"; exit 0; }
 [ "\$1" = fields ] && { [ -f "$T/fields.fails" ] && { echo "desk-jira: HTTP 503 from Jira" >&2; exit 1; }; printf 'customfield_10208\tT-shirt\toption\ncustomfield_10207\tLaunch Priority\toption\ncustomfield_10513\tTeam / Squad (owner)\toption\ncustomfield_10300\tSize\toption\ncustomfield_10301\t2nd Approver\tstring\n'; exit 0; }
 [ "\$1" = meta ] && { printf '== %s\n  customfield_10207 (Launch Priority) allows: P0, P1, P2\n  customfield_10513 (Team / Squad (owner)) allows: Core, Growth, None\n' "\$2"; exit 0; }
 [ -f "$T/search.fails" ] && { echo "desk-jira: HTTP 503 from Jira" >&2; exit 1; }
@@ -140,6 +142,8 @@ case "\$*" in
   "pr list "*"--head "*) [ -f "$T/promos.fails" ] && exit 1
     node -e 'const a = process.argv, h = a[a.indexOf("--head") + 1], b = a[a.indexOf("--base") + 1], s = a[a.indexOf("--state") + 1]; let v = []; try { v = JSON.parse(require("fs").readFileSync("$T/promos.json", "utf8")); } catch {} console.log(JSON.stringify(v.filter((p) => p.headRefName === h && p.baseRefName === b && (!p.state || p.state === s))))' -- "\$@" ;;
   "pr list "*) cat "$T/prs.json" 2>/dev/null || echo "[]" ;;
+  "issue view "*"--json assignees"*) cat "$T/issues/\$3.assignees" 2>/dev/null || echo '{"assignees":[{"login":"someone"}]}' ;;
+  "issue edit "*"--add-assignee @me"*) echo "\$*" >> "$T/assign.calls"; echo '{"assignees":[{"login":"me"}]}' > "$T/issues/\$3.assignees" ;;
   "issue view "*) cat "$T/issues/\$3.md" ;;
   "issue edit "*) echo "\$*" >> "$T/issue-edit.calls"; cat "\$7" > "$T/issues/\$3.md" ;;
   "api repos/"*"/contents/.github/workflows?ref="*) [ -d "$T/wf" ] && echo .github/workflows/ci.yml || exit 1 ;;
@@ -1626,6 +1630,43 @@ check "push AC9: a push and an intake reaching one ticket triage and admit it on
 SUP="$S/../skills/desk-autopilot/references/supervisor.md"
 check "push AC10: the autopilot skill names push as the contract: the command, its exits and what a producer does first" \
   'grep -q "^#### Raising a ticket from an event: push$" "$SUP" && grep -q "intake.mjs push <KEY>" "$SUP" && grep -q "^| 10 | " "$SUP" && grep -q "^| 11 | " "$SUP" && grep -q "lint-clean" "$SUP" && grep -q "Raising a ticket from an event: push" "$S/../skills/desk-autopilot/SKILL.md"'
+
+# ---- #1591: taking an unassigned ticket assigns it to the person, before it is placed -------------
+# own_cfg <jira-assign-self>: Jira keys, the person's §1 Jira account id acc-ben. owned <KEY> <id>: Jira
+# has it assigned to <id>; status leaves it unassigned.
+own_cfg(){ ASSIGN_SELF="$1" tracker; printf '\n## 1. Who you are in this repo\n| Field | Value |\n|---|---|\n| Jira account id | `acc-ben` |\n' >> "$T/cfg/repos/acme__widgets/config.md"; }
+owned(){ mkdir -p "$T/get"; printf '{"key":"%s","fields":{"status":{"name":"To Do","statusCategory":{"key":"new"}},"assignee":{"accountId":"%s","displayName":"%s"}}}\n' "$1" "$2" "$2" > "$T/get/$1.json"; }
+assigns(){ grep -c "^assign " "$T/jira.calls" 2>/dev/null || true; }
+own_cfg yes; running_batch; status OW-1 "To Do" new; rec OW-1 A; : > "$T/jira.calls"
+out=$(admit OW-1 --by ben); rc=$?
+check "#1591 AC1 at jira-assign-self yes, admit assigns an unassigned ticket to the person's account id with desk-jira assign" '[ $rc -eq 0 ] && grep -qx "assign OW-1 acc-ben" "$T/jira.calls" && [ "$(qget tickets.OW-1.state)" = triaged ]'
+check "#1591 AC1 the assignee is read back, and the ticket is assigned before it is placed" '[ "$(sed -n "/^assign OW-1/,\$p" "$T/jira.calls" | grep -c "^get OW-1 --json")" -ge 1 ] && [ "$(grep -E "^(assigned|admitted) OW-1" <<< "$out" | cut -d" " -f1 | tr "\n" " ")" = "assigned admitted " ] && grep -qx "assigned OW-1 to you (Ben), read back" <<< "$out"'
+owned OW-7 acc-ben; rec OW-7 A; : > "$T/jira.calls"
+out=$(admit OW-7 --by ben); rc=$?
+check "#1591 AC5 a ticket already assigned to the person is admitted with no assign" '[ $rc -eq 0 ] && [ "$(assigns)" = 0 ] && ! grep -q "OW-7 is unassigned" <<< "$out" && [ "$(qget tickets.OW-7.state)" = triaged ]'
+own_cfg ask; status OW-2 "To Do" new; status OW-3 "To Do" new; owned OW-4 acc-sam; rec OW-2 A; rec OW-3 A; rec OW-4 A
+n=$(count "$T/triage.calls"); : > "$T/jira.calls"
+out=$(admit OW-2 OW-3 OW-4 --by ben); rc=$?
+check "#1591 AC2 at ask, admit asks once for all the unassigned tickets in the call, and triages and admits nothing" '[ $rc -eq 11 ] && [ "$(grep -c "unassigned" <<< "$out")" = 1 ] && grep -qx "admits nothing: OW-2 OW-3 are unassigned and config §3 jira-assign-self is \"ask\": ask the person once whether to take them, then run admit again for OW-2 OW-3 OW-4 with --assign yes (assign them) or --assign no (admit them unassigned)" <<< "$out" && [ "$(count "$T/triage.calls")" = "$n" ] && [ "$(assigns)" = 0 ] && [ "$(qget tickets.OW-2)" = undefined ]'
+out=$(admit OW-2 OW-3 OW-4 --by ben --assign yes); rc=$?
+check "#1591 AC2 the person's yes assigns each unassigned one and admits them" '[ $rc -eq 0 ] && grep -qx "assign OW-2 acc-ben" "$T/jira.calls" && grep -qx "assign OW-3 acc-ben" "$T/jira.calls" && [ "$(qget tickets.OW-2.state)" = triaged ] && [ "$(qget tickets.OW-3.state)" = triaged ]'
+check "#1591 AC3 a ticket assigned to someone else is never reassigned" '! grep -q "^assign OW-4" "$T/jira.calls" && [ "$(qget tickets.OW-4.state)" = triaged ]'
+status OW-6 "To Do" new; rec OW-6 A; : > "$T/jira.calls"
+out=$(admit OW-6 --by ben --assign no); rc=$?
+check "#1591 AC2 the person's no admits it unassigned, its tracker steps under jira-others" '[ $rc -eq 0 ] && [ "$(assigns)" = 0 ] && grep -qx "OW-6 is unassigned and config §3 jira-assign-self is not \"yes\": admitted unassigned, so its tracker steps run under §3 jira-others" <<< "$out" && [ "$(qget tickets.OW-6.state)" = triaged ]'
+own_cfg no; status OW-5 "To Do" new; rec OW-5 A; : > "$T/jira.calls"
+out=$(admit OW-5 --by ben --assign yes); rc=$?
+check "#1591 AC2 at no, admit admits it without assigning, whatever the answer, and says its tracker steps run under jira-others" '[ $rc -eq 0 ] && [ "$(assigns)" = 0 ] && grep -qx "OW-5 is unassigned and config §3 jira-assign-self is not \"yes\": admitted unassigned, so its tracker steps run under §3 jira-others" <<< "$out" && [ "$(qget tickets.OW-5.state)" = triaged ]'
+out=$(admit OW-9 --assign maybe 2>&1); rc=$?
+check "#1591 --assign takes only yes or no" '[ $rc -eq 11 ] && grep -qx "intake: --assign wants yes or no" <<< "$out"'
+# A GitHub issue: gh issue edit --add-assignee @me, under §3 gh-issue-edit.
+issues_cfg yes; printf '{"version":1,"batch":"s1","supervised":false,"tickets":{"P":{"key":"P","state":"running"}}}\n' > "$DESK_QUEUE"
+rm -f "$T/assign.calls"; issue_body 81; echo '{"assignees":[]}' > "$T/issues/81.assignees"; rec issue-81 A '"renders":false'
+out=$(DESK_GITHUB_HANDLE=me admit issue-81 --session); rc=$?
+check "#1591 AC4 at gh-issue-edit yes, an unassigned GitHub issue is assigned with gh issue edit --add-assignee @me, read back, and admitted" '[ $rc -ne 11 ] && [ "$(cat "$T/assign.calls")" = "issue edit 81 --repo acme/widgets --add-assignee @me" ] && grep -qx "assigned issue-81 to you (me), read back" <<< "$out" && grep -q "^admitted issue-81 by hand" <<< "$out"'
+issues_cfg no; rm -f "$T/assign.calls"; issue_body 82; echo '{"assignees":[]}' > "$T/issues/82.assignees"; rec issue-82 A '"renders":false'
+out=$(DESK_GITHUB_HANDLE=me admit issue-82 --session); rc=$?
+check "#1591 AC4 at gh-issue-edit no, it is admitted unassigned and gh is not asked to assign it" '[ ! -f "$T/assign.calls" ] && grep -qx "issue-82 is unassigned and config §3 gh-issue-edit is not \"yes\": admitted unassigned, so its tracker steps run under §3 jira-others" <<< "$out" && grep -q "^admitted issue-82 by hand" <<< "$out"'
 
 out=$(cat "$T/gate.timeouts" 2>/dev/null)
 check "no triage gate timed out: each case ran in the order its gates set" '[ -z "$out" ]'

@@ -788,6 +788,49 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   t('#1623 a plain seed places none', hub.placed, '');
 }
 
+// #1591: seeding makes each unassigned ticket the person's before it is placed, under §3
+// jira-assign-self: yes assigns (desk-jira assign, read back), ask is asked once and refuses the seed
+// until answered, no seeds it unassigned. A ticket someone else has is never in the queue, nor assigned.
+{
+  const OT = join(T, 'own-ticket');
+  const FK = join(OT, 'fakes');
+  mkdirSync(join(OT, 'triage'), { recursive: true });
+  mkdirSync(FK, { recursive: true });
+  // desk-jira: get prints $OT/<KEY>.jira; assign logs to $OT/calls and sets it there, unless $OT/<KEY>.drop exists.
+  writeFileSync(join(FK, 'desk-jira'), `#!/bin/sh\necho "$*" >> "${OT}/calls"\ncase "$1" in\n  get) cat "${OT}/$2.jira" ;;\n  assign) [ -f "${OT}/$2.drop" ] || printf '{"fields":{"assignee":{"accountId":"%s","displayName":"Me"}}}' "$3" > "${OT}/$2.jira" ;;\nesac\n`, { mode: 0o755 });
+  const cfg = (perm) => { const f = join(OT, `config-${perm}.md`); writeFileSync(f, `${readFileSync(base.DESK_CONFIG, 'utf8')}\n## 1. Who you are\n\n| Field | Value |\n|---|---|\n| Jira account id | \`acc-me\` |\n\n## 3. Permissions\n\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| \`jira-assign-self\` | Assign your ticket to yourself | \`yes\` | \`${perm}\` |\n\n## 4. Tracker\n\n| Field | Value |\n|---|---|\n| Tracker | \`jira\` |\n| Ticket key pattern | \`OT-[0-9]+\` |\n| Local database | \`none\` |\n`); return f; };
+  // rec(key, the assignee triage read, by display name) and Jira's assignee now.
+  const rec = (k, who = null) => {
+    writeFileSync(join(OT, 'triage', `${k}.json`), JSON.stringify({ ticket: k, type: 'Task', lane: 'A', lane_reason: 'r', summary: 's', size: 'S', branch: `feat/${k}`, files_in_scope: [`src/${k}.ts`], unknowns: [], blockers: [], ...(who ? { assignee: who } : {}) }));
+    writeFileSync(join(OT, `${k}.jira`), JSON.stringify({ fields: { assignee: who ? { accountId: who === 'Me' ? 'acc-me' : 'acc-sam', displayName: who } : null } }));
+  };
+  const seed = (perm, keys, flags = []) => {
+    writeFileSync(join(OT, 'calls'), '');
+    const env = { DESK_CONFIG: cfg(perm), DESK_QUEUE: join(OT, `queue-${Math.random().toString(36).slice(2)}.json`), DESK_AUTOPILOT_STATE: OT, AUTOPILOT_WRITE_QUEUE: '1', PATH: `${FK}:${process.env.PATH}` };
+    writeFileSync(env.DESK_QUEUE, JSON.stringify({ version: 1, batch: 'ot', tickets: {} }));
+    const x = cli('plan-batch.mjs', ['--json', ...flags, ...keys], env);
+    let o = { message: x.out };
+    try { o = JSON.parse(x.out); } catch { /* the raw output, to show what failed */ }
+    return { code: x.code, seeded: Object.keys(JSON.parse(readFileSync(env.DESK_QUEUE, 'utf8')).tickets ?? {}).sort().join(' '), msg: String(o.message), calls: readFileSync(join(OT, 'calls'), 'utf8').split('\n').filter((l) => l.startsWith('assign')) };
+  };
+  rec('OT-1'); rec('OT-2', 'Me'); rec('OT-3', 'Sam');
+  const tj = (name, got, want) => t(name, JSON.stringify(got), JSON.stringify(want));
+  let s = seed('yes', ['OT-1', 'OT-2', 'OT-3']);
+  tj('#1591 AC1 at yes a plan-batch seed assigns the unassigned ticket to the person before it is placed, and no other', [s.code, s.calls, s.seeded], [0, ['assign OT-1 acc-me'], 'OT-1 OT-2']);
+  tj('#1591 AC1 the plan says so, and the assignee read back', [s.msg.includes('ASSIGN — seeding assigns OT-1 to you'), s.msg.includes('assigned OT-1 to you (Me), read back')], [true, true]);
+  rec('OT-1');
+  s = seed('ask', ['OT-1', 'OT-2']);
+  tj('#1591 AC2 at ask the seed is refused with the one question, and nothing is assigned or seeded', [s.code, s.calls, s.seeded, s.msg.includes('the queue is not seeded: OT-1 is unassigned and config §3 jira-assign-self is "ask": ask the person once whether to take it, then seed again with --assign yes')], [11, [], '', true]);
+  s = seed('ask', ['OT-1', 'OT-2'], ['--assign', 'yes']);
+  tj('#1591 AC2 the person\'s yes seeds it assigned', [s.code, s.calls, s.seeded], [0, ['assign OT-1 acc-me'], 'OT-1 OT-2']);
+  rec('OT-1');
+  s = seed('no', ['OT-1']);
+  tj('#1591 AC2 at no it is seeded unassigned, saying its tracker steps run under jira-others', [s.code, s.calls, s.seeded, s.msg.includes('OT-1 is unassigned and config §3 jira-assign-self is not "yes": seeded unassigned, so its tracker steps run under §3 jira-others')], [0, [], 'OT-1', true]);
+  writeFileSync(join(OT, 'OT-1.drop'), '');
+  s = seed('yes', ['OT-1', 'OT-2']);
+  tj('#1591 AC1 an assignment that does not read back refuses the seed, naming why', [s.code, s.seeded, s.msg.includes('OT-1: desk-jira assign ran, but it reads back as unassigned: the assignment did not stick')], [11, '', true]);
+}
+
 // The standing batch is never archived, even with a promotion that would archive a named one.
 writeFileSync(standingQ, JSON.stringify({ version: 1, batch: 's1', promotion: { pr: 9 }, tickets: {} }));
 t('the standing batch is never archived', res(run(`console.log(JSON.stringify(A.archiveCheck(B.listBatches()[0], { state: () => 'MERGED', mergedAt: () => '${MERGED_AT}' })))`)).archived === false && existsSync(standingQ), true);

@@ -130,6 +130,14 @@ this session stopped (a pass found it idle) or lost: run the pass it names and r
 `desk-autopilot` Stage 4 runs it, recording the next pass, before you end the turn. Without it nothing
 picks the tickets up.
 
+**An unassigned ticket is made the user's before it is placed** (`assigned <TICKET> to you (…), read
+back`), under config §3 `jira-assign-self` (a GitHub issue: `gh-issue-edit`); one assigned to anyone
+else is left as it is. At `ask` the call stops before any triage with one `admits nothing: … are
+unassigned … --assign yes … or --assign no` line: ask the user once, in one `AskUserQuestion` naming
+every ticket it lists, then run step 1 again with `--assign yes` or `--assign no` and the same
+tickets. At `no` each is admitted unassigned, saying so, and its tracker steps then run under §3
+`jira-others`.
+
 A ticket blocked by one in no batch is admitted held by it (`waiting for <B>, outside the batch, until
 it is Done and on <base>`), and one blocked by a ticket in another live batch joins that batch. **An
 `admit next: <B>...` line** names the open blockers in no batch of what was just admitted: run step 1
