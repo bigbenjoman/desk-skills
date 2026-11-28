@@ -7,18 +7,12 @@
 // other ticket, or a repo with a tracker, prints nothing.
 //
 //   issue-close.mjs <issue-n> --pr <n> [--repo <owner/name>]   (the repo defaults to §0 GitHub repo)
-import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { ticketIssue } from './closing-keywords.mjs';
+import { sh, why, parse, issueNotOpen, closeIssue } from './linked-issues.mjs';
 
-const sh = (cmd, args) => {
-  const r = spawnSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  return { ok: r.status === 0, out: r.stdout ?? '', err: String(r.stderr || r.error?.message || '').trim() };
-};
-const why = (r) => r.err.split('\n').pop() || r.out.trim().split('\n').pop() || 'no output';
-const parse = (r) => { try { return JSON.parse(r.out); } catch { return undefined; } };
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 // How long a keyword GitHub should act on is given to close the issue itself, read every WAIT_MS.
@@ -39,19 +33,15 @@ export function closeTicketIssue({ ticket, pr, repo, perm, run = sh, sleep = pau
   // GitHub acts on a keyword it honours a few seconds after the merge, so where the PR lists the issue
   // the state is read again for a while before desk closes it itself.
   const keyword = (p.closingIssuesReferences ?? []).some((i) => Number(i?.number) === n);
-  let st;
   for (let i = 0; i < (keyword ? WAIT_TRIES : 1); i++) {
     if (i) sleep(WAIT_MS);
-    const r = run('gh', ['issue', 'view', String(n), '--repo', repo, '--json', 'state']);
-    st = r.ok ? parse(r)?.state : undefined;
-    if (!st) return [`${ref} left open: its state could not be read (${r.ok ? 'no state' : why(r)})`];
-    if (st !== 'OPEN') return [`${ref} already ${String(st).toLowerCase()}`];
+    const notOpen = issueNotOpen(n, repo, run);
+    if (notOpen) return [notOpen];
   }
-  const comment = `Merged in #${pr}.`;
-  const byHand = `gh issue close ${n} --repo ${repo} --comment '${comment}'`;
-  if (perm !== 'yes') return [`${ref} is ready to close, PR #${pr} merged without closing it (config §3 gh-issue-close is ${perm ?? 'unset'}): ${byHand}`];
-  const closed = run('gh', ['issue', 'close', String(n), '--repo', repo, '--comment', comment]);
-  return [closed.ok ? `${ref} closed: ${comment} (its closing keyword did not close it; §3 gh-issue-close)` : `${ref} not closed: ${why(closed)} — close it by hand: ${byHand}`];
+  return [closeIssue({
+    n, repo, comment: `Merged in #${pr}.`, perm, row: 'gh-issue-close', run,
+    ready: `, PR #${pr} merged without closing it`, done: ' (its closing keyword did not close it; §3 gh-issue-close)',
+  })];
 }
 
 const isMain = (() => {

@@ -36,7 +36,9 @@ export const closedBy = (body) => [...String(body ?? '').matchAll(USE)].map((m) 
   return { repo: r ? r[1] ?? r[2] : null, number: Number(/(\d+)$/.exec(m[0])[1]) };
 });
 
-// The issue a GitHub-issue ticket key (`issue-<n>`) names, or null for any other key.
+// The issue a GitHub-issue ticket key (`issue-<n>`) names, or null for any other key. The one place
+// that key's shape is written: desk-env ticketKind and batch-state keyPattern read it from here, as
+// this module imports nothing.
 export const ticketIssue = (key) => { const m = /^issue-([0-9]+)$/.exec(String(key ?? '')); return m ? Number(m[1]) : null; };
 // Whether `body` closes issue <n> of the PR's own repo at merge.
 export const closesIssue = (body, n) => closedBy(body).some((c) => c.repo == null && c.number === n);
