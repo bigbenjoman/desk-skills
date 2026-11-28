@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NO_FILES, NO_PR, TicketPage, gateBlock, stateLine } from './ticket.jsx';
 
@@ -127,6 +127,8 @@ describe('the Jira tab', () => {
     summary: 'Basket total rounds each line, not the order', updated: at(9, 12), url: 'https://jira.example.net/browse/SV-3844', comments, comments_total: 8,
     description_html: '<p>Totals are off by a penny. See <a href="https://jira.example.net/browse/SV-3801" rel="noreferrer">SV-3801</a>.</p>' } };
   const path = '/t/desk-skills/SV-3844/jira';
+  // The tab itself: the page's header above it carries the title and an Open in Jira of its own.
+  const tab = () => document.querySelector('[data-jira-state]');
 
   it('AC1: shows the type, status, priority, assignee, summary, description, the last 5 comments, Open in Jira and As of', async () => {
     window.desk = { openExternal: vi.fn() };
@@ -135,12 +137,12 @@ describe('the Jira tab', () => {
     expect(get).toHaveBeenCalledWith(`/api/repos/${SNAP.repos[0].slug}/tickets/SV-3844/jira`);
     expect(screen.getByText('· Bug ·')).toBeTruthy();
     expect(screen.getByText('· Priority High · Assignee Ben Lavender')).toBeTruthy();
-    expect(screen.getByRole('heading', { name: READ.issue.summary })).toBeTruthy();
+    expect(within(tab()).getByRole('heading', { name: READ.issue.summary })).toBeTruthy();
     expect(document.querySelector('[data-jira-description]').textContent).toBe('Totals are off by a penny. See SV-3801.');
     expect([...document.querySelectorAll('[data-jira-comment]')].map((c) => c.textContent.split(' ')[1])).toEqual(['9', '8', '7', '6', '5']);
     expect(screen.getByText('The last 5 of 8 comments. Open in Jira for the rest.')).toBeTruthy();
     expect(screen.getByText(/^As of 10:07/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Open in Jira' }));
+    fireEvent.click(within(tab()).getByRole('button', { name: 'Open in Jira' }));
     expect(window.desk.openExternal).toHaveBeenCalledWith(READ.issue.url);
     fireEvent.click(screen.getByText('SV-3801'));
     expect(window.desk.openExternal).toHaveBeenLastCalledWith('https://jira.example.net/browse/SV-3801');
@@ -176,13 +178,13 @@ describe('the Jira tab', () => {
     expect((await screen.findByText(none.text, { exact: false })).textContent).toBe(`${none.text} Open issue #212 `);
     fireEvent.click(screen.getByRole('button', { name: 'Open issue #212' }));
     expect(window.desk.openExternal).toHaveBeenCalledWith(none.issue.url);
-    expect(screen.queryByRole('button', { name: 'Open in Jira' })).toBe(null);
+    expect(within(tab()).queryByRole('button', { name: 'Open in Jira' })).toBe(null);
   });
 
   it('AC5: a refused token says to run /desk-setup', async () => {
     const auth = { state: 'auth', text: "Jira didn't accept studia-web's token. Run /desk-setup to add a new one." };
     open(SV, { path, jira: auth });
     expect((await screen.findByRole('alert')).textContent).toBe(auth.text);
-    expect(screen.getByRole('button', { name: 'Open in Jira' })).toBeTruthy();
+    expect(within(tab()).getByRole('button', { name: 'Open in Jira' })).toBeTruthy();
   });
 });
