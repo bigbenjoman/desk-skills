@@ -633,7 +633,7 @@ export const readPending = (stateDir) => { const f = readFile(stateDir); return 
 //   -> Map(session -> { key, session, name, url, branch, head, at, via, error?, pushed_at?, pushed_head? })
 export const readEnded = (stateDir) => { const f = readFile(stateDir); return new Map((Array.isArray(f.ended) ? f.ended : []).filter((e) => e?.session).map((e) => [e.session, e])); };
 
-// Changes the file under its lock: `change(f)` mutates { sessions, pending }.
+// Changes the file under its lock: `change(f)` mutates { sessions, pending, ended, kept }.
 function update(stateDir, change) {
   const file = archivedPath(stateDir), held = `${file}.lock`;
   mkdirSync(dirname(file), { recursive: true });
@@ -652,13 +652,35 @@ function update(stateDir, change) {
   } finally { unlock(held); }
 }
 
-// Records `sessions` as archived, and takes them off what was handed here.
+// Records `sessions` as archived, and takes them off what was handed here and any mark kept on them.
 export function recordArchived(stateDir, sessions) {
   update(stateDir, (f) => {
     f.sessions = [...new Set([...f.sessions, ...sessions])];
     f.pending = f.pending.filter((d) => !sessions.includes(d?.session));
+    if (Array.isArray(f.kept)) f.kept = f.kept.filter((k) => !sessions.includes(k?.session));
+    if (!f.kept?.length) delete f.kept;
   });
 }
+
+// A mark the person or the orchestrator put on one session of a needs-you archive item: `not-now` (the
+// item's not-now, on each session it named) or `live` (its drop, on one session that still answers).
+// It is kept per session, not per item, because the item is regrouped every pass and its key changes
+// whenever a session joins or leaves it; a mark on the item would be lost then and bring the session
+// back. A mark holds while the session is listed for the reason it was marked under (`why`, as
+// cloudArchiveAsks gives it): a new reason, such as a push after it was recorded abandoned, lists it
+// again. -> Map(session -> { session, mark, why, at })
+export const readKept = (stateDir) => { const f = readFile(stateDir); return new Map((Array.isArray(f.kept) ? f.kept : []).filter((k) => k?.session).map((k) => [k.session, k])); };
+// Records marks `rows` ([{ session, mark, why }]), each over any kept on its session.
+export function recordKept(stateDir, rows, now = Date.now()) {
+  if (!rows.length) return;
+  update(stateDir, (f) => {
+    const by = new Map((Array.isArray(f.kept) ? f.kept : []).filter((k) => k?.session).map((k) => [k.session, k]));
+    for (const r of rows) by.set(r.session, { session: r.session, mark: r.mark, why: r.why ?? null, at: new Date(now).toISOString() });
+    f.kept = [...by.values()];
+  });
+}
+// Whether a mark kept on archive ask `d` (a cloudArchiveAsks row) still keeps it off the list.
+export const keptOff = (kept, d) => { const k = kept.get(d.session); return !!k && (k.why ?? null) === (d.why ?? null); };
 
 // Hands finished sessions (finishedCloud rows) to `stateDir`, each once.
 export function handOver(stateDir, rows) {

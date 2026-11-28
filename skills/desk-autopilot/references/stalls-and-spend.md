@@ -211,7 +211,11 @@ the push. The batch's desk-needs-you item lists only the sessions the person mus
 one whose end failed (it is not retried), one that pushed after it, and one recorded abandoned
 (`queue.mjs stop`, a fix try's restart), which the pass leaves alone because a new session may be
 working the same branch. A done one not yet ended waits for the next pass, which says why it could
-not end it. Its done records them so none is asked about twice. A clean end is kept 30 days, then
+not end it. Its done records them so none is asked about twice. The item is regrouped every pass,
+so its not-now marks each session it names rather than the item, and `needs-you.mjs record <repo>
+cloud-archive:<id> drop <session>` (its id, URL or name) takes one session that still answers off it
+while the rest stay; both marks are kept per session in `cloud-archived.json` (`kept`) and hold until
+that session is listed for a new reason, such as a push after it. A clean end is kept 30 days, then
 recorded as archived, so no pass ends that session again.
 
 **A ticket admitted mid-batch is placed the same way.** `queue.mjs admit`, which every mid-batch
