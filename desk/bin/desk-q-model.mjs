@@ -4039,10 +4039,14 @@ const ITEM_TITLE = { follow: 'check after merge', ask: 'a session asked you' };
 // it names none. TICKET is the ticket the item is about (itemKey), the key a drop of a put-off item takes.
 // How long an item has waited, for WAITING, or ''.
 const itemWait = (item, now) => (item.since != null ? span(Math.max(0, now - item.since)) : '');
-const itemRowOf = (r, k, { now, kw, ww, nw, sw, hw, tw, width = null }) => ({ r: b, t, item }) => {
+// An item's WHAT IT NEEDS (`need`) and TITLE (`what`), for desk-q's row and the app's alike.
+const itemTexts = (r, { r: b, item }) => {
   const checks = followCheckText(item);
-  const shown = item.claim ? `checking (${item.claim.session}) · ${checks}` : checks;
-  const what = `${ITEM_TITLE[item.kind] ?? item.kind ?? ''}${(r.batches?.length ?? 0) > 1 && item.kind !== 'step' ? ` · ${b?.batch ?? 'standing batch'}` : ''}`;
+  return { need: item.claim ? `checking (${item.claim.session}) · ${checks}` : checks,
+    what: `${ITEM_TITLE[item.kind] ?? item.kind ?? ''}${(r.batches?.length ?? 0) > 1 && item.kind !== 'step' ? ` · ${b?.batch ?? 'standing batch'}` : ''}` };
+};
+const itemRowOf = (r, k, { now, kw, ww, nw, sw, hw, tw, width = null }) => ({ r: b, t, item }) => {
+  const { need: shown, what } = itemTexts(r, { r: b, item });
   return segRow(null, cutRuns([
     [[`  ${rpad('-', 4)}  ${cutPad(itemKey(t, item), kw)}`, null]], [[pad(LABEL[k], STATE_W), STATE_SGR[k]]],
     ...(ww ? [[[pad(itemWait(item, now), ww), null]]] : []),
@@ -4051,6 +4055,12 @@ const itemRowOf = (r, k, { now, kw, ww, nw, sw, hw, tw, width = null }) => ({ r:
   ], width), null);
 };
 const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Needs you', 'needs'], ['Checks after merge', AFTER], ['Put off', PUT_OFF]];
+// needsCount's rows (and stepRows, held by a person's step) are those not put off: the rest of Needs
+// you is Put off. `gk` is the state key a row draws as, PUT_OFF for a put-off Needs you row.
+function needsGroups(r) {
+  const nc = needsCount(r), asked = new Set([...nc.rows, ...nc.stepRows]);
+  return { nc, gk: (x) => (groupOf(x.k) === 'needs' && !asked.has(x) ? PUT_OFF : x.k) };
+}
 
 // `width` is the terminal's: titles take what the row has left, rather than a fixed 60. `epic` keeps
 // to that epic's tickets, each keeping its place in the whole queue. A group's heading is a row with
@@ -4114,10 +4124,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const list = epic ? rows0.filter((x) => F.of[x.t.key] === epic) : rows0;
   const summary = (x) => summaryOf({ r: of(x), x });
   const tt = titler(list.map(summary));
-  // needsCount's rows (and stepRows, held by a person's step) are those not put off: the rest of
-  // Needs you is Put off.
-  const nc = needsCount(r), asked = new Set([...nc.rows, ...nc.stepRows]);
-  const gk = (x) => (groupOf(x.k) === 'needs' && !asked.has(x) ? PUT_OFF : x.k);
+  const { nc, gk } = needsGroups(r);
   // Every counted item that is not a ticket row (a step, a follow-on check, an ask, a sign-in, …) is a
   // Needs you row too, so the count above never names more than the table shows.
   // A put-off item goes under Put off, grey, as a put-off ticket row does.
@@ -4925,14 +4932,16 @@ function repoFigures(r, needs, now, checkin) {
     supervisor_off: supervisorOff(r), run_by: /** @type {any} */ (r).run?.by ?? null, no_slot_holders: slotHolders(r) };
 }
 // The tickets holding ready ones back on a shared file's budget (holdersOf), over every batch of the
-// repo: each holder's key and how many ready tickets it holds, most first.
-/** @param {Batch} r @returns {{ key: string, ready: number }[]} */
+// repo: each holder's key, how many ready tickets it holds, most first, and its state key in the repo's
+// Queue (running, a handoff's waiting, …), null for a holder no batch of the repo lists (another batch's).
+/** @param {Batch} r @returns {{ key: string, ready: number, state: string | null }[]} */
 function slotHolders(r) {
-  const held = new Map();
+  const held = new Map(), state = new Map();
   for (const b of /** @type {any[]} */ (r.batches ?? [r])) {
+    for (const x of [...(b.rows ?? []), ...(b.prs ?? [])]) state.set(x.t.key, x.k);
     for (const x of b.rows ?? []) if (x.k === 'ready') for (const k of holdersOf(b, x.t)) held.set(k, (held.get(k) ?? 0) + 1);
   }
-  return [...held].map(([key, ready]) => ({ key, ready })).sort((a, c) => c.ready - a.ready || a.key.localeCompare(c.key));
+  return [...held].map(([key, ready]) => ({ key, ready, state: state.get(key) ?? null })).sort((a, c) => c.ready - a.ready || a.key.localeCompare(c.key));
 }
 // Where a repo's ticket pages live on its §4 Jira site, `https://<site>/browse/`, the key to append;
 // null where it has no site.
@@ -5002,35 +5011,42 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false } = {}) {
 }
 
 // What the desk app's Queue reads (desk-ui GET /api/repos/<id>): the repo's or batch's home figures, who
-// runs its passes, and every ticket in queue order under the group the app shows it in: needs, running,
-// merging, ready, waiting, put_off (a Needs you row put off with not-now, which no count includes) and
-// done, newest merge first. `need` is desk-q's WHAT IT NEEDS and `starts` / `ships` its STARTS and SHIPS;
-// `holders` are the tickets a ready one waits for on a shared file's budget, and `behind` its unmerged blockers.
+// runs its passes, and every row desk-q's Queue draws, under the group the app shows it in (desk-q's
+// state keys): ticket rows in queue order, then each counted item that is not a ticket row (a step, an
+// ask, a sign-in, …; `kind` says which) as desk-q adds them, so a count never names more than the rows
+// show: needs, follow (Checks after merge), putoff (put off with not-now, which no count includes), the
+// rest, and done, newest merge first. `need` is desk-q's WHAT IT NEEDS and `starts` / `ships` its STARTS
+// and SHIPS; `holders` are the tickets a ready one waits for on a shared file's budget, and `behind` its
+// unmerged blockers. A repo with no batch yet has only its items, and no figures.
 export function queuePageJson(r, { now = Date.now(), checkin = false } = {}) {
   const id = { v: JSON_VERSION, generated_at: new Date(now).toISOString(), id: r.id, slug: r.slug, name: r.name, repo: r.repo ?? r.name, jira_browse: jiraBrowseOf(r.slug) };
-  if (r.error || !r.q) return { ...id, error: r.error ?? null, figures: null, passes: null, rows: [] };
+  if (r.error) return { ...id, error: r.error, figures: null, passes: null, rows: [] };
+  const { nc, gk } = needsGroups(r);
+  const item = (k) => (it) => {
+    const { need, what } = itemTexts(r, it);
+    return { key: itemKey(it.t, it.item), kind: it.item.kind ?? 'item', group: k, state: k === AFTER ? AFTER : 'needs', pos: null, need,
+      holders: [], behind: [], starts: '—', ships: '—', title: what || null, lane: null, size: null };
+  };
+  const items = [...nc.items.map(item('needs')), ...[...nc.follows, ...nc.checking].map(item(AFTER)), ...nc.offItems.map(item(PUT_OFF))];
+  if (!r.q) return { ...id, error: null, figures: null, passes: null, rows: items };
   const bs = r.batches ?? [r];
   const Fs = new Map(bs.map((b) => [b, forecastOf(b, { now, checkin })]));
   const of = (x) => x.b ?? r;
-  const nc = needsCount(r), asked = new Set([...nc.rows, ...nc.stepRows]);
-  const groupFor = (x) => { const g = groupOf(x.k); return g === 'needs' && !asked.has(x) ? 'put_off' : g; };
   const row = (x) => {
     const b = of(x), F = Fs.get(b), t = x.t, tr = triageOf(b, t.key) ?? {};
-    return { key: t.key, group: groupFor(x), state: x.k, pos: x.pos ?? null, placed: !!t.placed,
-      stage: x.k === 'running' && x.st?.label ? x.st.label : null, need: segText(needSegs(b, x, now)),
-      holders: x.k === 'ready' ? holdersOf(b, t) : [], behind: unmergedBlockers(b.q, t), collides: keysOf(t.collides_with),
+    return { key: t.key, group: groupOf(gk(x)), state: x.k, pos: x.pos ?? null, need: segText(needSegs(b, x, now)),
+      holders: x.k === 'ready' ? holdersOf(b, t) : [], behind: unmergedBlockers(b.q, t),
       starts: startsText(b, F, x, now), ships: shipsText(F, x, now), title: summaryOf({ r: b, x }) || null,
-      lane: laneOf(t, tr), size: tr.size ?? null, pr: t.result?.pr ?? t.fix?.pr ?? null, merged_at: null };
+      lane: laneOf(t, tr), size: tr.size ?? null };
   };
   const done = bs.flatMap((b) => Object.entries(b.q?.tickets ?? {}).filter(([, t]) => t.state === 'done' && !prRow(t)).map(([key, t]) => {
     const tr = triageOf(b, key) ?? {};
-    return { key, group: 'done', state: 'done', pos: null, placed: false, stage: null, need: '', holders: [], behind: [], collides: [],
-      starts: '—', ships: '—', title: tr.summary ?? null, lane: laneOf(t, tr), size: tr.size ?? null, pr: t.result?.pr ?? null,
-      merged_at: isoOrNull(t.merged_at) };
-  })).sort((a, c) => String(c.merged_at ?? '').localeCompare(String(a.merged_at ?? '')));
+    return [String(isoOrNull(t.merged_at) ?? ''), { key, group: 'done', state: 'done', pos: null, need: '', holders: [], behind: [],
+      starts: '—', ships: '—', title: tr.summary ?? null, lane: laneOf(t, tr), size: tr.size ?? null }];
+  })).sort(([a], [c]) => c.localeCompare(a)).map(([, x]) => x);
   return { ...id, error: null, figures: repoFigures(r, nc, now, checkin),
     passes: { live: !!r.live, last: isoOrNull(r.last), next: isoOrNull(r.next), run_by: r.run?.by ?? null, supervisor_off: supervisorOff(r) },
-    rows: [...[...r.rows, ...r.prs].map(row), ...done] };
+    rows: [...[...r.rows, ...r.prs].map(row), ...items, ...done] };
 }
 
 /** @returns {TicketView} */
