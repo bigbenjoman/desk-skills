@@ -13,7 +13,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { repoStateOf, repoDirs, otherRepoEnv, batchPaths, deskConfigRoot, repoPortClaims, portClashes, repoConfigValue, repoConfigValues, isNone, repoPermission, mergeGrant, mergeDriverHolder, releaseCommand, concurrencyLimits, machineWhy, availableGiB, spawnGate, skillsDir, costsPath, baseFixKey, subscriptionsPath, repoSubscriptions, personStepLabels, personInputLabels, psRows, machineValue, shortName, shownNames, slugOf, quietStateName, cloudSessions } from './desk-env.mjs';
+import { repoStateOf, repoDirs, otherRepoEnv, batchPaths, deskConfigRoot, repoPortClaims, portClashes, repoConfigValue, repoConfigValues, isNone, repoPermission, mergeGrant, mergeDriverHolder, releaseCommand, concurrencyLimits, machineWhy, availableGiB, spawnGate, skillsDir, costsPath, baseFixKey, subscriptionsPath, repoSubscriptions, personStepLabels, personInputLabels, psRows, machineValue, shortName, shownNames, slugOf, quietStateName, cloudSessions, ghRepoOfSlug } from './desk-env.mjs';
 import { runsInCloud, startsInCloud, toHandoff, placedFront, keysOf, cloudAble } from './pass/shared.mjs';
 import { modeLine as personModeLine, personUseRows } from './person-use.mjs';
 import { isHeld, stoppedHold, bareHold, bareHoldText, dateHeld, badLabelText, spinePark, readJsonOrRefuse, describeCrash, batchConcurrency, needsSession, prStatusOf, checksRerun, waitingOnRead, failedWhy, settlesByScript, personStep, triagePark, holdsKept, blockerThrough, unpromotedHolds, promotionWords, openUnknowns, planFirst, planFirstClaim, planFirstDue, sessionClaim, slotHeldBy, handoffWaitText, approveOf } from './batch-state.mjs';
@@ -4993,8 +4993,7 @@ function spawnOf(file) {
 // the repo's §0 GitHub repo, else its slug's.
 const prRepoOf = (r, ps) => String(ps?.url ?? '').match(/github\.com\/([^/]+\/[^/]+)\/pull\//)?.[1] ?? ghRepoOf(r);
 // Batch `r`'s repo on GitHub, where its own issues are: its §0 GitHub repo, else its slug's.
-export const ghRepoOf = (r) => (() => { try { const v = repoConfigValue(r.slug, 'gh-repo'); return v && !isNone(v) ? v : null; } catch { return null; } })()
-  ?? r.slug.replace('__', '/');
+export const ghRepoOf = (r) => ghRepoOfSlug(r.slug);
 
 // The PR & CI tab's verdict on ticket `key`'s PR as GitHub has it now, `ps` shaped as the pass records
 // pr_status (pass.mjs readPrStatus), read as prNeed reads the last pass's copy: { tone, text }.

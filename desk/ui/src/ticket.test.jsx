@@ -150,14 +150,13 @@ describe('the Jira tab', () => {
 
   it('AC3: a parked JIRA COMMENT gate block reads 1 Jira write waits for your approval, with the block verbatim', async () => {
     const approve = { kind: 'jira-comment', target: 'SV-3844', body: 'Shipped in #2699: the basket total now rounds once, at the end.\n\n  Indented, kept.' };
-    const { go } = open({ ...SV, state: 'parked', approve }, { path, jira: READ });
+    open({ ...SV, state: 'parked', approve }, { path, jira: READ });
     expect((await screen.findByText('1 Jira write waits for your approval')).tagName).toBe('B');
     const gate = document.querySelector('[data-jira-writes] [data-gate]');
     expect(within(gate).getByText('Jira comment on SV-3844')).toBeTruthy();
     expect(gate.querySelector('pre').textContent).toBe(approve.body);
     expect(within(gate).getByText('This is the exact text that will be posted.')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Approve in Inbox' }));
-    expect(go).toHaveBeenCalledWith('/inbox');
+    expect(screen.queryByRole('button', { name: 'Approve in Inbox' })).toBeNull();
   });
 
   it('a failed read can be tried again from the tab', async () => {

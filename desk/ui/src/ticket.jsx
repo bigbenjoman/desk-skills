@@ -6,7 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Icon } from './icons.jsx';
 import { TicketLink } from './frame.jsx';
 import { ticketPath } from './routes.js';
-import { clock } from './system.jsx';
+import { clock, dayClock } from './system.jsx';
 import { GateBlock, isJiraWrite } from './gate.jsx';
 
 export const NO_FILES = 'No files listed. The worker decides scope.';
@@ -296,10 +296,6 @@ export function PrTab({ t, get, base }) {
 }
 
 const DESC_LONG = 1500;
-const when = (iso) => {
-  const d = new Date(iso);
-  return d.toDateString() === new Date().toDateString() ? clock(iso) : `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${clock(iso)}`;
-};
 // The server's sanitised HTML (desk-ui-jira.mjs sanitiseHtml); a link in it opens in the browser.
 const followLink = (e) => {
   const a = e.target.closest?.('a');
@@ -326,13 +322,12 @@ function Description({ html }) {
 }
 
 // The Jira write a parked worker waits for the person to approve: a park holds one.
-function PendingWrite({ approve, go }) {
+function PendingWrite({ approve }) {
   if (!isJiraWrite(approve)) return null;
   return (
     <div data-jira-writes="1" className="flex flex-col gap-2 rounded-lg border border-needs-bd bg-needs-bg px-4 py-3 text-[13px]">
       <b className="font-semibold">1 Jira write waits for your approval</b>
       <GateBlock approve={approve} />
-      <span><button type="button" className={BTN} onClick={() => go('/inbox')}>Approve in Inbox</button></span>
     </div>
   );
 }
@@ -355,7 +350,7 @@ function JiraIssue({ issue, asOf, refresh }) {
         <ul aria-label="Comments" className="m-0 flex list-none flex-col gap-3 p-0">
           {issue.comments.map((c, i) => (
             <li key={i} data-jira-comment="" className="flex flex-col gap-0.5">
-              <span className="text-[13px]"><b className="font-semibold">{c.author}</b>{c.at && <span className="text-muted-fg"> {when(c.at)}</span>}</span>
+              <span className="text-[13px]"><b className="font-semibold">{c.author}</b>{c.at && <span className="text-muted-fg"> {dayClock(c.at, '')}</span>}</span>
               <Html html={c.html} />
             </li>
           ))}
@@ -366,7 +361,7 @@ function JiraIssue({ issue, asOf, refresh }) {
   );
 }
 
-export function JiraTab({ t, get, base, go }) {
+function JiraTab({ t, get, base }) {
   const [read, refresh] = useRead(get, `${base}/jira`, (m) => ({ state: 'error',
     text: m === null ? `The server didn't answer, so ${t.key} can't be read from Jira.` : m || `${t.key} can't be read from Jira.` }), [t.key]);
   const url = read?.issue?.url ?? (t.jira_browse ? `${t.jira_browse}${t.key}` : null);
@@ -383,7 +378,7 @@ export function JiraTab({ t, get, base, go }) {
         </div>
       )}
       {read?.state === 'ok' && <JiraIssue issue={read.issue} asOf={read.as_of} refresh={refresh} />}
-      <PendingWrite approve={t.approve} go={go} />
+      <PendingWrite approve={t.approve} />
       {url && read?.state !== 'none' && <span><button type="button" className={BTN} onClick={external(url)}>Open in Jira <Icon name="arrow-up-right" size={12} /></button></span>}
     </div>
   );
@@ -402,7 +397,7 @@ export function TicketPage({ path, go, snapshot, get = (u, o) => fetch(u, o) }) 
   return (
     <div className="flex min-h-full flex-col">
       <Header t={t} tab={TABS.includes(tab) ? tab : 'overview'} go={go} base={base} />
-      {tab === 'pr' ? <PrTab t={t} get={get} base={api} /> : tab === 'jira' ? <JiraTab t={t} get={get} base={api} go={go} /> : <Overview t={t} go={go} />}
+      {tab === 'pr' ? <PrTab t={t} get={get} base={api} /> : tab === 'jira' ? <JiraTab t={t} get={get} base={api} /> : <Overview t={t} go={go} />}
     </div>
   );
 }

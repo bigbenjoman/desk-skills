@@ -614,7 +614,13 @@ export function configuredRepos(root = deskConfigRoot()) {
   try { slugs = readdirSync(join(root, 'repos')).sort(); } catch { return []; }
   return slugs.map((slug) => ({ slug, config: join(root, 'repos', slug, 'config.md') }))
     .filter((r) => existsSync(r.config))
-    .map((r) => ({ ...r, ghRepo: repoConfigValue(r.slug, 'gh-repo', root) ?? r.slug.replace('__', '/') }));
+    .map((r) => ({ ...r, ghRepo: ghRepoOfSlug(r.slug, root) }));
+}
+// Repo `slug`'s GitHub repo: its §0 GitHub repo, else its slug's (a `none` or unreadable row reads as unset).
+export function ghRepoOfSlug(slug, root = deskConfigRoot()) {
+  let v = null;
+  try { v = repoConfigValue(slug, 'gh-repo', root); } catch { /* unreadable: the slug's */ }
+  return v && !isNone(v) ? v : slug.replace('__', '/');
 }
 
 // Where a ticket's Jira Repository field (ticket-facts.mjs `repository`) sends it, matched against each

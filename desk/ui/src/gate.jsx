@@ -3,7 +3,7 @@
 // and the ticket page's Jira tab both show it.
 import { Button, useCopy } from './system.jsx';
 
-export const WRITE_WORDS = { 'jira-comment': 'Jira comment', 'jira-transition': 'Jira transition', 'jira-edit': 'Jira edit', 'jira-ticket': 'New Jira ticket',
+const WRITE_WORDS = { 'jira-comment': 'Jira comment', 'jira-transition': 'Jira transition', 'jira-edit': 'Jira edit', 'jira-ticket': 'New Jira ticket',
   'pr-body': 'PR description', 'pr-review': 'PR review' };
 // A write that goes to Jira, the rest going to GitHub.
 export const isJiraWrite = (approve) => /^jira-/.test(approve?.kind ?? '');

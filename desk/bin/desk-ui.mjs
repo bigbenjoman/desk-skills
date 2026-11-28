@@ -424,7 +424,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const t = r.q.tickets[key];
     // What answer.mjs answers: a parked ticket's question or a triage question still open.
     if (!(t.state === 'parked' || (t.open_questions ?? 0) > 0)) return { refuse: [400, 'answer', `${repo} ${key} has no question to answer.`] };
-    if (approve && !(t.state === 'parked' && t.park?.approve)) return { refuse: [400, 'approve', `${repo} ${key} has no write awaiting approval.`] };
+    const { approveOf } = await import('./batch-state.mjs');
+    if (approve && !approveOf(t)) return { refuse: [400, 'approve', `${repo} ${key} has no write awaiting approval.`] };
     let at;
     try { at = Q.checkoutOf(r, 'answer it'); } catch (e) { return { refuse: [409, 'checkout', e.message] }; }
     const flag = approve ? ['--approve'] : [];

@@ -12,11 +12,11 @@ import { execOut } from './desk-ui-ticket.mjs';
 
 const JIRA_TTL_MS = 30 * 1000;
 const JIRA_TIMEOUT_MS = 30 * 1000;
-export const COMMENTS_SHOWN = 5;
+const COMMENTS_SHOWN = 5;
 const FIELDS = 'summary,status,issuetype,assignee,description,updated';
 
 // desk-jira in the repo's checkout.
-export const runJira = (args, { cwd, env }) => execOut('desk-jira', args, { cwd, env, timeout: JIRA_TIMEOUT_MS });
+const runJira = (args, { cwd, env }) => execOut('desk-jira', args, { cwd, env, timeout: JIRA_TIMEOUT_MS });
 
 // ---- the sanitiser ---------------------------------------------------------------------------
 
@@ -50,8 +50,9 @@ function hrefOf(attrs, site) {
   return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
 }
 
-// Whether Desk.app's browser bridge opens this link (desk/shell/app.mjs externalUrl): github.com or the
-// ticket's own Jira site.
+// Whether a link stays a link: github.com or the ticket's own Jira site. That is a subset of what
+// Desk.app's browser bridge opens (desk/shell/app.mjs externalUrl: github.com or any configured repo's
+// Jira site), so every link kept here opens; the bridge's own check stays the gate, in its own process.
 const opens = (href, site) => { const h = new URL(href).host; return h === 'github.com' || (!!site && h === site); };
 
 // Jira's rendered HTML as the window may draw it: the allowed tags with no attributes but an <a>'s
