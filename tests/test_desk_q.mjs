@@ -3753,7 +3753,11 @@ try {
   const usageHold = { cause: 'usage', scope: 'batch', numbers: null, holders: [], tickets: [], action: null };
   put(I.T, I.env, 'bfixu', { port: 5942, conc: '2 / 3', beat: 1, queue: { batch: 'bfixu', base: 'feat/x', concurrency: 2, base_fix: fixOf(3, null, { why: 'usage: the 5-hour window is at its limit' }), tickets,
     pass: { at: minsAgo(1), by: 'session', held: 'held: usage', hold: usageHold, errors: 0, progress_at: minsAgo(185) } } });
-  const bfix = ['bfix3', 'bfix2', 'bfixr', 'bfixf', 'bfixg', 'bfixl', 'bfixm', 'bfixh', 'bfixu'];
+  // No ticket ready to start: the pass records no structured hold, and the fix's reason is the batch's.
+  const busy = { 'BF-1': { state: 'running', open_questions: 0 } };
+  put(I.T, I.env, 'bfixb', { port: 5943, conc: '2 / 3', beat: 1, queue: { batch: 'bfixb', base: 'feat/x', concurrency: 2, base_fix: fixOf(3, null, { why: 'the batch budget holds every spawn' }), tickets: busy,
+    pass: { at: minsAgo(1), by: 'session', held: null, hold: null, errors: 0, progress_at: minsAgo(185) } } });
+  const bfix = ['bfix3', 'bfix2', 'bfixr', 'bfixf', 'bfixg', 'bfixl', 'bfixm', 'bfixh', 'bfixu', 'bfixb'];
   const ov1034 = lines(Q.overview(Q.loadRepos(NOW).filter((r) => bfix.includes(r.repo)), { now: NOW, avail: 30 }));
   t('DS-1034 AC3 DS-1049 AC1 three passes waiting for a worker: a grey note says the conflict fix waits, why, and that nothing is to do', greyIn(ov1034, 'bfix3').join(' / '),
     `feat/x's conflict fix has waited to start since ${at}: every worker it may use is busy. Nothing to do: it starts once one is free.`);
@@ -3769,6 +3773,9 @@ try {
   t('DS-1049 AC2 a base fix held by the batch\'s usage hold is amber with the hold\'s key, never grey',
     `${notesIn(ov1034, 'bfixu').filter((l) => l.includes('conflict fix')).join(' / ')} // ${greyIn(ov1034, 'bfixu').filter((l) => l.includes('conflict fix')).length}`,
     `feat/x's conflict fix has waited to start since ${at}: a usage limit is reached. Press 6 to switch subscription. // 0`);
+  t('DS-1049 AC2 a base fix a spent budget keeps waiting, with no ticket ready to start, is amber with where to raise the budget, never grey',
+    `${notesIn(ov1034, 'bfixb').filter((l) => l.includes('conflict fix')).join(' / ')} // ${greyIn(ov1034, 'bfixb').filter((l) => l.includes('conflict fix')).length}`,
+    `feat/x's conflict fix has waited to start since ${at}: the batch has spent its budget. Run /desk-autopilot in bfixb to raise the default batch's budget. // 0`);
   t('DS-1049 AC5 no base-fix note shows the pass\'s own reason', noteBlock(ov1034).filter((l) => banned1049.test(l) || /preflight|ceiling|§3b/.test(l)).join(' // '), '');
 }
 

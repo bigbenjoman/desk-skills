@@ -86,6 +86,7 @@ import { readAsks } from './asks.mjs';
 import { latest as latestMerge, readLog as readMergeLog, shortSha } from './merge-log.mjs';
 import { agentVersion, lockVersion, oldCode, readInstalled } from './installed.mjs';
 import { START_TRIES_MAX } from './base-fix.mjs';
+import { heldHoldOf } from './pass/report.mjs';
 import { pageState, refresh as refreshLevers, whereOf } from './levers-refresh.mjs';
 import { PAGE_RESUMES, uploadPause, uploadQueueFile } from './upload-queue.mjs';
 import { newBuild, oneBuild } from './build-memo.mjs';
@@ -3144,7 +3145,10 @@ function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
     const what = `${r.batch != null ? `${batchName(r)}: ` : ''}${r.q.base ?? 'the base'}'s ${bs.check ? 'failing check' : 'conflict'} fix has waited to start${bs.since ? ` since ${clock(bs.since)}` : ''}`;
     const why = String(bs.why ?? '');
     // A hold on every start in the batch keeps the fix waiting too, and says why as its own note does.
-    const h = structured(s.hold) && SPAWN_HOLDS.has(s.hold.cause) ? holdCopy(s.hold, [r]) : null;
+    // A pass with no ticket to start records no structured hold, so the fix's own reason, where it is
+    // such a hold's words, is read as that hold.
+    const spawnHold = (x) => (structured(x) && SPAWN_HOLDS.has(x.cause) ? x : null);
+    const h = ((x) => (x ? holdCopy(x, [r]) : null))(spawnHold(s.hold) ?? (/^memory( harm)?:/.test(why) ? null : spawnHold(heldHoldOf(why))));
     // Below START_TRIES_MAX failed starts the pass tries again by itself; from it, the fix is the person's.
     if ((bs.failed ?? 0) >= START_TRIES_MAX) out.push(note(`${what}: its worker failed to start. `, 'Run /desk-needs-you in a Claude session.'));
     else if (/^no Claude login/.test(why)) out.push(note(`${what}: no signed-in Claude login may start it. `, 'Press 6 to switch subscription.'));
