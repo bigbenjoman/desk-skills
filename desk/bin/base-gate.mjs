@@ -8,7 +8,7 @@
 // every acceptance spec and the repo's Typecheck, Lint and Unit tests. It passes only when each one
 // passes, no spec under the acceptance directory is still marked expected-fail or skipped, and none of
 // the promotion PR's own §4 Required checks is red, its review gates aside while it is a draft
-// (pass/base-gate.mjs promotionRed); then the promotion PR is marked ready (config §3 pr-ready).
+// (pass/base-gate.mjs baseGateRed); then the promotion PR is marked ready (config §3 pr-ready).
 // Merging the promotion PR stays the person's.
 // An acceptance directory several epics share holds the batch to its own specs only: those the base
 // changed against the default branch (spine-check.mjs batchSpecPaths). Another epic's are not run.
@@ -29,7 +29,7 @@ import { declarations, ownedSpecs, specFilesAt, runSpecs, batchSpecPaths, idScop
 import { runItem } from './baseline.mjs';
 import { takesFiles } from './test-scope.mjs';
 import { normaliseRollup, parseStateChecks } from './gate.mjs';
-import { promotionRed } from './pass/base-gate.mjs';
+import { baseGateRed } from './pass/base-gate.mjs';
 
 const BIN = E.runBin();
 const started = new Date().toISOString();
@@ -48,7 +48,7 @@ let conflict = null;
 let treeCheck = null;
 const git = (cwd, args) => { try { return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
 
-// The promotion PR's red §4 Required checks (promotionRed): { red, draft }, or { why } where they could
+// The promotion PR's red §4 Required checks (baseGateRed): { red, draft }, or { why } where they could
 // not be read, which leaves the PR as it is.
 function promotionChecks(pr) {
   try {
@@ -58,7 +58,7 @@ function promotionChecks(pr) {
     const { checks: stateChecks, errors } = parseStateChecks(E.configValues('state-checks'));
     if (errors.length) return { why: `config §4 State checks does not parse (${errors.join(', ')}), so PR #${pr}'s checks were not read: run /desk-setup` };
     const draft = v.isDraft === true;
-    return { red: promotionRed(normaliseRollup(v.statusCheckRollup ?? []), { required: list('required-checks'), stateChecks, draft }), draft };
+    return { red: baseGateRed(normaliseRollup(v.statusCheckRollup ?? []), { required: list('required-checks'), stateChecks, draft }), draft };
   } catch (e) {
     return { why: `PR #${pr}'s checks could not be read (${String(e.stderr ?? e.message).trim().split('\n').pop()}), so it was left as it is: gh pr checks ${pr}` };
   }
