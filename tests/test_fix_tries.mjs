@@ -1,7 +1,7 @@
 // suite: fix tries (a red or conflicted ready PR goes back to a worker, twice)
 // layer: L1
 import { readFileSync } from 'node:fs';
-import { deniedRoute, triesMade, fixCall, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, reviewFix, reviewGaps, reviewTry, verdictTry, draftChecksFix, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, resumeConflict, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry } from '../desk/bin/fix-tries.mjs';
+import { deniedRoute, triesMade, fixCall, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix, reviewGaps, reviewTry, verdictTry, draftChecksFix, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, resumeConflict, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry } from '../desk/bin/fix-tries.mjs';
 import { externalPassed } from '../desk/bin/gate.mjs';
 import { askCategoryIn } from '../desk/bin/decisions.mjs';
 import { undraftCall, undraftComment, movedByBase, buildCall } from '../desk/bin/undraft.mjs';
@@ -1017,12 +1017,26 @@ t('#989 the brief says a carried finding keeps the outside reviewer\'s check red
     '> **P1 · Codex:** `emails.a11y.ts:50` the timeout is too short', '> **Refuted by Claude:** it matches the budget'].join('\n');
   const c = verdictTry(tk(), extRed, extCtx(extPl([bot(HEAD, body1730)])));
   const v = readVerdictOf(body1730);
-  t('issue-1730 AC3 the fix try names exactly the 1 open finding', JSON.stringify(c?.fix.threads.map((x) => x.text)), JSON.stringify(["agent-pullbot's review body: P2: **P2** `a11y/email-fixtures.tsx:335` the fixture skips the dark-mode variant (see `emails.a11y.ts:12`)"]));
+  t('issue-1730 AC3 the fix try names exactly the 1 open finding', JSON.stringify(c?.fix.threads.filter((x) => !x.whole).map((x) => x.text)), JSON.stringify(["agent-pullbot's review body: P2: **P2** `a11y/email-fixtures.tsx:335` the fixture skips the dark-mode variant (see `emails.a11y.ts:12`)"]));
+  t('issue-1730 AC2 the body itself rides beside it as context only', JSON.stringify(c?.fix.threads.filter((x) => x.whole).map((x) => [!!x.open_only, x.text.includes('Refuted by Claude')])), '[[true,true]]');
   t('issue-1730 AC2 the requeue line names only it, as many as the verdict counts', `${c?.call} | ${c?.fix.what} | ${v.p0 + v.p1 + v.p2}`, "requeue | review feedback: agent-pullbot's review body (findings at a11y/email-fixtures.tsx:335) | 1");
   const brief = fixBrief(tk({ fix: c.fix }));
-  t('issue-1730 AC2 the brief names none of the refuted or checked findings', ['emails.a11y.ts:33', 'ci.yml:1362', 'emails.a11y.ts:50', 'src/done.ts:4', 'Refuted by'].filter((x) => brief.includes(x)).join(), '');
-  t('issue-1730 AC1 pullbotFindings reads only the open item, of the severities asked', JSON.stringify([pullbotFindings(body1730, ['P0', 'P1', 'P2'])?.length, pullbotFindings(body1730, ['P1']), pullbotFindings('- [ ] **P2** `a.ts:1` x', ['P2'])]), '[1,null,null]');
+  const listedPart = brief.split('itself, as context only')[0];
+  t('issue-1730 AC2 the brief lists none of the refuted or checked findings as one to work', ['emails.a11y.ts:33', 'ci.yml:1362', 'emails.a11y.ts:50', 'src/done.ts:4'].filter((x) => listedPart.includes(x)).join(), '');
+  t('issue-1730 AC2 its lead line says only the listed open findings are worked', brief.includes("agent-pullbot's review body itself, as context only: work only the open findings listed above, not a finding it quotes as refuted or checks off as done") && brief.includes('leave the ones the body refutes or checks off as they are') && !brief.includes('for any finding it states with no file:line'), true);
+  t('issue-1730 AC1 pullbotFindings reads only the open item, of the severities asked', JSON.stringify([pullbotFindings(body1730, ['P0', 'P1', 'P2'])?.length, pullbotFindings(body1730, ['P1']), pullbotFindings('- [ ] **P2** `a.ts:1` x', ['P2'])]), '[1,[],null]');
+  // A PullBot body with no open item lists no finding: never its refuted items, read as any other body.
+  const gapsOnly = [pullbotRound(HEAD, 'p0=0 p1=0 p2=0 deferred=0 gaps=1'), '', '> **P2 · Codex:** `emails.a11y.ts:33` gating skips pages', '> **Refuted by Claude:** the ticket asks for that gate'].join('\n');
+  t('issue-1730 AC1 a PullBot body with no open item gives no finding, not its refuted ones', JSON.stringify([pullbotFindings(gapsOnly, ['P0', 'P1', 'P2']), openFindings(gapsOnly, ['P2'])]), '[[],[]]');
+  const g = verdictTry(tk(), extRed, extCtx(extPl([bot(HEAD, gapsOnly)])));
+  t('issue-1730 AC1 so its try carries the body as context only, naming no location', `${g?.fix.threads.filter((x) => !x.whole).length} ${g?.fix.what}`, "0 review feedback: agent-pullbot's review body");
   const rf = reviewFix(tk(), { pr: 697, head: HEAD, verdict: { p0: 0, p1: 0, p2: 1, deferred: 0, gaps: 0 }, body: body1730 });
+  // The draft gate reads a PullBot body as reviewFix does: its open P2 item is a fix worker's.
+  const openOnly = [pullbotRound(HEAD, 'p0=0 p1=0 p2=1 deferred=0 gaps=0'), '', '- [ ] **P2** `src/a.ts:3` drops the row'].join('\n');
+  const ucfgPb = { ...ucfg, clean: PULLBOT_CLEAN_COUNTS };
+  t('issue-1730 undraftCall: a PullBot body whose only P2 is an open item goes to a fix worker', undraftCall(tk(), draft(openOnly), ucfgPb)?.call, 'findings');
+  const refutedOnly = [pullbotRound(HEAD, 'p0=0 p1=0 p2=1 deferred=0 gaps=0'), '', '> **P2 · Codex:** `src/a.ts:3` drops the row', '> **Refuted by Claude:** it does not'].join('\n');
+  t('issue-1730 undraftCall: one whose only P2 is refuted lists it nowhere, so it is the person\'s', undraftCall(tk(), draft(refutedOnly), ucfgPb)?.call !== 'findings', true);
   t('issue-1730 AC1 a draft review fix from a PullBot body quotes only its open item', JSON.stringify(rf?.fix.findings.map((x) => x.text)), JSON.stringify(['**P2** `a11y/email-fixtures.tsx:335` the fixture skips the dark-mode variant (see `emails.a11y.ts:12`)']));
 }
 // #1249: a clean outside review that lists findings it refuted is no feedback, so no fix try goes.
