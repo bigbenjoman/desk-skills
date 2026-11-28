@@ -3030,8 +3030,15 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     'W-1': { state: 'triaged', lane: 'A', cycle_link: 'W-2' },
     'W-2': { state: 'triaged', lane: 'A', merge_order: 'W-1|W-3' },
     'W-3': { state: 'triaged', lane: 'A' },
-  }, triage: { 'W-1': { blockers: [{ key: 'W-2', category: 'new' }] } } });
-  const need = N.collect({ word: 'psi1031' }).items.find((i) => i.t.key === 'W-1')?.need ?? '';
+    'W-4': { state: 'triaged', lane: 'A', cycle_link: 'W-5' },
+    'W-5': { state: 'running', lane: 'A', merge_order: 'W-6' },
+    'W-6': { state: 'parked', lane: 'A', held_by: 'W-4', park: { question: 'held by orchestrator: blocked by W-4 — starts once their PRs merge', since: minsAgo(30) } },
+  }, triage: { 'W-1': { blockers: [{ key: 'W-2', category: 'new' }] }, 'W-4': { blockers: [{ key: 'W-5', category: 'new' }] } } });
+  const items1031 = N.collect({ word: 'psi1031' }).items;
+  const need = items1031.find((i) => i.t.key === 'W-1')?.need ?? '';
+  const through = items1031.find((i) => i.t.key === 'W-4')?.need ?? '';
+  t('DS-1031 a cycle through a third ticket cuts the wait that leads back, and releases nothing it does not hold',
+    /If W-5, removing W-5's link leaves its hold, so take W-6 out of W-5's merge order \(queue\.mjs set W-5 merge_order=null\), then hold W-4 behind it \(queue\.mjs hold W-4 W-5\), and this clears/.test(through), true);
   t('DS-1031 a cycle through a merge order takes the ticket out of it before the hold, and releases nothing it does not hold',
     /If W-2, removing W-2's link leaves its hold, so take W-1 out of W-2's merge order \(queue\.mjs set W-2 merge_order=W-3\), then hold W-1 behind it \(queue\.mjs hold W-1 W-2\), and this clears/.test(need), true);
 }

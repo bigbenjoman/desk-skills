@@ -1466,12 +1466,21 @@ function linkItem(r, t, b, kind = 'wontDo') {
   if (kind === 'dropped') {
     need = `${t.key} is held behind ${about}, which is no longer in this batch, so nothing releases it. Is the link still right? If not, release ${t.key} from it (${freeCommand(t, b)}); if ${t.key} still needs that work, admit ${b} again (/desk-admit ${b}), and this clears`;
   } else if (kind === 'cycle') {
-    // b waits behind t.key in its start holds (held_by), its merge order (merge_order), or both: each that
-    // names t.key is undone before t.key is held behind b, or each waits for the other to merge.
+    // b waits behind t.key, to start (held_by) or to merge (merge_order), directly or through tickets that
+    // wait behind t.key themselves. Each of b's own waits on t.key or on one of those is undone before t.key
+    // is held behind b, or each waits for the other and queue.mjs hold refuses it.
     const bt = r.q?.tickets?.[b] ?? { key: b };
+    const behind = heldBehindOf(r.q, t.key, { merges: true });
+    const onIt = (k) => k === t.key || behind.has(k);
     const order = keysOf(bt.merge_order);
-    const undo = [...(blockersOf(bt).includes(t.key) || !order.includes(t.key) ? [`release ${b} (${freeCommand(bt, t.key)})`] : []),
-      ...(order.includes(t.key) ? [`take ${t.key} out of ${b}'s merge order (queue.mjs set ${b} ${shellArg(`merge_order=${order.filter((k) => k !== t.key).join('|') || 'null'}`)})`] : [])];
+    const cut = order.filter(onIt);
+    const held = blockersOf(bt).filter(onIt);
+    if (!held.length && !cut.length) held.push(t.key);
+    // One command frees b from every hold in `held`: freeCommand on the last, with the others dropped first.
+    const last = held.at(-1);
+    const freeAll = freeCommand({ ...bt, held_by: blockersOf(bt).filter((k) => !held.includes(k) || k === last).join('|') || null }, last);
+    const undo = [...(held.length ? [`release ${b}${held.length === 1 && last === t.key ? '' : ` from ${andList(held)}`} (${freeAll})`] : []),
+      ...(cut.length ? [`take ${andList(cut)} out of ${b}'s merge order (queue.mjs set ${b} ${shellArg(`merge_order=${order.filter((k) => !cut.includes(k)).join('|') || 'null'}`)})`] : [])];
     need = `${t.key} and ${about} are linked in Jira as blocking each other, so neither can wait for the other: ${b} is held behind ${t.key}, and ${t.key} does not start until this is settled. Which comes first? If ${t.key}, remove its "is blocked by ${b}" link in Jira; the next pass that reads its blockers clears this. If ${b}, removing ${b}'s link leaves its hold, so ${undo.join(', then ')}, then hold ${t.key} behind it (queue.mjs hold ${t.key} ${b}), and this clears`;
   } else {
     const closed = rec?.resolution ? `closed as ${rec.resolution}` : 'closed';
