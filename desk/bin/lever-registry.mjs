@@ -16,6 +16,9 @@ import { ALIAS, ROWS } from './config-schema.mjs';
 export const LAYERS = Object.freeze(['low-risk', 'quality-risk']);
 // The evaluation states in which a lever has been kept.
 export const KEPT_STATES = Object.freeze(['adopted', 'settled']);
+// The states in which a lever is being tested, and those in which desk has turned it off.
+export const TESTING_STATES = Object.freeze(['trial']);
+export const OFF_STATES = Object.freeze(['reverted', 'frozen']);
 
 // The epic's decision rule, shared by every lever: an adopt needs the mechanism metric better by at
 // least the lever's minimum with this probability, the cost ratio's upper bound below `cost_ratio_max`,
@@ -42,6 +45,9 @@ export const GUARDRAILS = Object.freeze({
   'post-merge': Object.freeze({ metric: 'post-merge reverts or red main within 24 hours per ticket', margin: Object.freeze({ max_rate_ratio: 1.25 }) }),
   'parked-hours': Object.freeze({ metric: 'parked hours per ticket', margin: Object.freeze({ max_rate_ratio: 1.25 }) }),
 });
+// The fix tries per ticket a kept lever must stay under: the guardrail's rate ratio over the baseline
+// `base`, to 2 places, or null with no baseline.
+export const fixTriesLimit = (base) => (base == null ? null : Math.round(base * GUARDRAILS['fix-tries-parks'].margin.max_rate_ratio * 100) / 100);
 
 // How much of a repo's tickets a lever reaches. The low-risk layer is a factorial, each lever drawn on
 // for half the tickets; the quality-risk layer is exclusive (one such lever per ticket), steps through
@@ -245,6 +251,7 @@ export const REASON_CODES = Object.freeze({
   audit_missing: 'no blind audit has been recorded in this repo yet',
   audits_pending: 'blind audits are due and not yet recorded',
   value_missing: 'a lever with more than two arms is kept or set by hand with no value of its own recorded, so its tickets cannot be assigned arms',
+  pair_revert_no_figure: 'the pair trial was ended on a guardrail with no figure, so that end no longer counts',
 });
 
 // The wording for a reason code, or null for a code not in the list.
@@ -336,6 +343,8 @@ export const armOff = (l, arm) => (isValued(l) ? arm === l.baseline : arm === 'o
 // The choices `levers decide` takes for a lever: off or trial, or a lever with more than two arms'
 // values or trial.
 export const decideChoices = (name, registry = REGISTRY) => (isValued(registry[name]) ? [...registry[name].values, 'trial'] : ['off', 'trial']);
+// The choices it takes for an ended pair trial (levers.mjs decidePair): off leaves it ended, trial tests it again.
+export const PAIR_CHOICES = Object.freeze(['off', 'trial']);
 
 // Which levers in a repo's levers row (its items, read as desk-env's parseLevers reads them) may be
 // trialled: the ones the registry declares. Every other name is refused, and `message` names each
