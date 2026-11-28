@@ -19,7 +19,7 @@ export const SCREENS = [
 
 // The pages a link opens rather than the sidebar: a ticket's is /t/<repo>/<KEY>[/<tab>], titled by its key.
 export const PAGES = [
-  { id: 'ticket', path: '/t', label: 'Ticket', title: (path) => path.split('/')[3] ?? 'Ticket' },
+  { id: 'ticket', path: '/t', label: 'Ticket', title: (path) => ticketAt(path)?.key ?? 'Ticket' },
 ];
 
 // The ticket page is read when a screen draws, not as this module loads: it imports the frame, which

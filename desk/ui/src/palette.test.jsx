@@ -168,6 +168,20 @@ describe('the command palette', () => {
     expect(document.activeElement).toBe(search);
   });
 
+  it('moves past a ticket listed in both Recent and Needs you', async () => {
+    await open();
+    cmdK();
+    type('ds-585');
+    press('Enter');
+    cmdK();
+    const [recent, needs] = screen.getAllByRole('group');
+    expect(current()).toBe(within(recent).getByRole('option'));
+    press('ArrowDown');
+    expect(current()).toBe(within(needs).getAllByRole('option')[0]);
+    press('ArrowDown');
+    expect(current().textContent).toContain('DS-600');
+  });
+
   it('keeps the row picked when the change stream moves the rows above it', async () => {
     const s = await open();
     cmdK();

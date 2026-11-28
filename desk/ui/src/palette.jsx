@@ -26,7 +26,7 @@ export function indexOf(snapshot, routes) {
         const page = ticketPath(r.name, row.key);
         tickets.push({ id: `t ${r.slug} ${row.key}`, kind: 'ticket', repo: r, key: row.key, row, open: page, url: r.jira_browse ? `${r.jira_browse}${row.key}` : null });
         if (row.pr != null) {
-          prs.push({ id: `p ${r.slug} ${row.pr}`, kind: 'pr', repo: r, key: row.key, pr: row.pr, open: `${page}/pr`, url: row.pr_url ?? null });
+          prs.push({ id: `p ${r.slug} ${row.pr} ${row.key}`, kind: 'pr', repo: r, key: row.key, pr: row.pr, open: `${page}/pr`, url: row.pr_url ?? null });
         }
       }
     }
@@ -129,7 +129,8 @@ function RowBody({ row }) {
 
 function Panel({ snapshot, routes, go, recent, close }) {
   const [query, setQuery] = useState('');
-  // The row picked, by id, so a live update that moves rows keeps it; the first row while it is not listed.
+  // The row picked, as its group and id, so a live update that moves rows keeps it; the first row while it
+  // is not listed. The group tells apart a ticket listed twice, in Recent and in Needs you.
   const [picked, setPicked] = useState(null);
   const index = useMemo(() => indexOf(snapshot, routes), [snapshot, routes]);
   const commands = useMemo(() => commandsFor(routes), [routes]);
@@ -137,8 +138,9 @@ function Panel({ snapshot, routes, go, recent, close }) {
   const groups = useMemo(() => resultsFor(query, { index, commands, recent: recentRows }), [query, index, commands, recentRows]);
   const flat = groups.flatMap((g) => g.rows);
   const starts = groups.reduce((acc, g, i) => [...acc, i ? acc[i - 1] + groups[i - 1].rows.length : 0], []);
-  const at = Math.max(0, flat.findIndex((r) => r.id === picked));
-  const setAt = (n) => setPicked(flat[n]?.id ?? null);
+  const sels = groups.flatMap((g) => g.rows.map((r) => `${g.label} ${r.id}`));
+  const at = Math.max(0, sels.indexOf(picked));
+  const setAt = (n) => setPicked(sels[n] ?? null);
   const list = useRef(null);
   const field = useRef(null);
 
