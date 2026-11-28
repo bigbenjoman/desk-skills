@@ -3,7 +3,8 @@
 // figure the Levers page, the desk-q Levers line and the digest show, with the age of each input and
 // the honesty rules already applied, so no renderer words a result on its own.
 //
-//   node levers-view.mjs build      writes view.json and build.json, and prints where; a build
+//   node levers-view.mjs build      writes view.json, build.json and the Changes page's slices
+//                                   (view/changes-<n>.json), and prints where; a build
 //                                   another process is running is waited for first
 //                                   (`levers-view build` on PATH runs the same)
 //   node levers-view.mjs render     writes the Levers page, index.html, from view.json beside it
@@ -20,11 +21,12 @@
 // 90% interval and n; a point estimate is hidden below 10 per arm; a guardrail may read breached early
 // but never ok early; cost is worded against its non-inferiority margin, and a saving is stated only
 // for an adopted lever whose whole interval is under 1.00; unknown is null, never 0.
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HOME, BATCHES_DIR, configuredRepos, deskConfigRoot, isNone, leverRow, localDay, repoConfigValue, repoConfigValues, repoDirs, shownNames } from './desk-env.mjs';
 import { changeLog } from './desk-changes.mjs';
+import { changesSlices } from './changes-slices.mjs';
 import { REGISTRY, DECISION_RULE, KEPT_STATES as KEPT, decideChoices, isValued, preconditions, reasonWording, repoValuesOf, unassignableText } from './lever-registry.mjs';
 import { parseBaseline } from './bench-report.mjs';
 import { ageWords, renderPage } from './levers-page.mjs';
@@ -791,8 +793,23 @@ export function buildRecord(view, ms) {
 export const buildLock = (out = leversDir()) => join(out, 'build.lock');
 const BUILD_WAIT_MS = 60_000;
 
-// Builds the view and writes view.json and build.json into `out`, under the build lock: a build
-// already running is waited for, up to `waitMs`, then this one runs. -> { view, record, files }
+// The Changes page's slices (changes-slices.mjs) as view/changes-<n>.json under `out`, compact, and any
+// higher-numbered page an earlier build left removed. -> the files written, page 1 first
+export const slicesDir = (out = leversDir()) => join(out, 'view');
+function writeChangesSlices(view, out, now) {
+  const dir = slicesDir(out);
+  mkdirSync(dir, { recursive: true });
+  const pages = changesSlices(view, { now });
+  const files = pages.map((p) => { const f = join(dir, `changes-${p.page}.json`); writeTextAtomic(f, `${JSON.stringify(p)}\n`); return f; });
+  for (const f of listDir(dir)) {
+    const n = /^changes-(\d+)\.json$/.exec(f)?.[1];
+    if (n && Number(n) > pages.length) rmSync(join(dir, f), { force: true });
+  }
+  return files;
+}
+
+// Builds the view and writes view.json, build.json and the Changes slices into `out`, under the build
+// lock: a build already running is waited for, up to `waitMs`, then this one runs. -> { view, record, files }
 export function build({ out = leversDir(), waitMs = BUILD_WAIT_MS, ...opts } = {}) {
   mkdirSync(out, { recursive: true });
   const held = buildLock(out);
@@ -803,6 +820,7 @@ export function build({ out = leversDir(), waitMs = BUILD_WAIT_MS, ...opts } = {
     const files = { view: join(out, 'view.json'), build: join(out, 'build.json') };
     writeJsonAtomic(files.view, view);
     writeJsonAtomic(files.build, record);
+    files.changes = writeChangesSlices(view, out, opts.now ?? Date.now());
     return { view, record, files };
   }, { waitMs, timeout: (pid) => new Error(`another Levers build (pid ${pid ?? '?'}) held ${held} past the ${waitMs / 1000}s wait: nothing was written`) });
 }

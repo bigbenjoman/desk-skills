@@ -556,5 +556,99 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-1070 AC3 a baseline with no start times is null with its reason', `${old.value} ${old.why}`, 'null this baseline report has no time per accepted ticket line: it predates start times being reported');
 }
 
+// DS-1083: the Changes page's slices, view/changes-<n>.json, 7 days a page, only changes with an effect,
+// in plain words.
+{
+  const { existsSync, readdirSync } = await import('node:fs');
+  const side = (o = {}) => ({ accepted: 0, costed: 0, median_usd: null, audited: 0, p0: null, p1: null, p2: null, ...o });
+  const pr = (at, o = {}) => ({ kind: 'pr', at, pr: o.pr ?? 1687, ticket: o.ticket ?? null, title: o.title ?? 'fix(needs-you): #1687 a change', summary: o.summary ?? null,
+    sha: 'ab'.repeat(20), paths: o.paths ?? ['skills/desk-pr/SKILL.md'], before: side(o.before), after: side(o.after) });
+  const cfg = (at, row, from, to) => ({ kind: 'config', at, row, from, to, file: '/Users/pat/.config/desk/config.md', was_file: '/Users/pat/.config/desk/config.md.bak', was_at: at, before: side(), after: side() });
+  const entries = [
+    pr(iso(1 * HOUR), { ticket: 'DS-1687', summary: 'needs-you: checks after a merge are counted apart from what needs you', title: 'fix(needs-you): #1687 DS-1687 count post-merge checks apart' }),
+    pr(iso(2 * HOUR), { pr: 1688, ticket: 'DS-1688', title: 'fix(desk-q): #1688 DS-1688 headless sessions fold into one line', before: side({ accepted: 4, costed: 4, median_usd: 16.2 }) }),
+    pr(iso(9 * DAY), { pr: 1500, title: 'feat: a skill change', before: side({ accepted: 3, costed: 0 }), after: side({ accepted: 2, costed: 2, median_usd: 9, audited: 1, p0: 0, p1: 1, p2: 0 }) }),
+    cfg(iso(3 * HOUR + 20_000), '§3b Preferred dev-server port', ['3200'], ['3201']),
+    cfg(iso(3 * HOUR + 10_000), '§3b Preferred dev-server port', ['3201'], ['3202']),
+    cfg(iso(4 * HOUR), '§4 Priority', ['customfield_10300', 'P0'], ['customfield_10301', 'P0']),
+    cfg(iso(5 * HOUR), '§4 Test sign-in', ['e2e@example.test'], ['qa-user@example.test']),
+    cfg(iso(6 * HOUR), '§4 Unit tests', null, ['none']),
+    cfg(iso(7 * HOUR), '§4 Unit tests', ['pnpm test'], ['pnpm vitest run']),
+    cfg(iso(8 * HOUR), '§2 Handoff directory', ['~/desk-handoff/'], ['/Users/pat/handoff/']),
+    cfg(iso(9 * HOUR), '§3b Preferred dev-server port', ['3202'], ['3203']),
+    cfg(iso(9 * HOUR - 5_000), '§3b Preferred dev-server port', ['3203'], ['3202']),
+    { kind: 'claude', at: iso(4 * DAY), from: '2.0.1 (Claude Code)', to: '2.0.2 (Claude Code)', ticket: 'DS-9', session: 's', before: side({ accepted: 5, costed: 5, median_usd: 12 }), after: side() },
+  ];
+  const log = { v: 1, window_days: 7, entries };
+  const levers = jsonl([
+    { kind: 'transition', lever: 'memory', from: 'trial', to: 'reverted', actor: 'levers-evaluate', reason_code: 'nope', reason: 'ask pat@example.com', at: iso(1 * DAY) },
+    { kind: 'row_change', actor: 'ben', reason_code: 'row_change', reason: 'now reads `auto`', before: 'auto', after: 'auto', at: iso(2 * DAY) },
+  ]);
+  const m = machine({ files: { [`${DS}/levers.jsonl`]: levers } });
+  const out = join(m.out, 'slices');
+  w(join(out, 'view', 'changes-9.json'), '{}\n');
+  const changeLogs = (r) => (r.slug === DS ? { log, error: null } : { log: null, error: null });
+  const { files } = V.build({ root: m.root, configRoot: m.configRoot, now: NOW, tz: 'UTC', out, changeLogs });
+  const pages = files.changes.map((f) => JSON.parse(readFileSync(f, 'utf8')));
+  const [p1, p2] = pages;
+  const e1 = p1.days.flatMap((d) => d.entries);
+  const e2 = p2.days.flatMap((d) => d.entries);
+  t('AC1 the slices are written beside the view as view/changes-<n>.json', j(readdirSync(join(out, 'view')).sort()), '["changes-1.json","changes-2.json"]');
+  t('AC1 a page an earlier build left beyond the last is removed', existsSync(join(out, 'view', 'changes-9.json')), false);
+  t('AC1 7 calendar days a page, page 1 ending today', j([p1.from_day, p1.to_day, p2.from_day, p2.to_day, p1.window_days, p1.pages]), '["2026-11-09","2026-11-15","2026-11-02","2026-11-08",7,2]');
+  t('AC1 newest first, by day and within it', j([p1.days.map((d) => d.day), e1.every((e, i, a) => !i || Date.parse(a[i - 1].at) >= Date.parse(e.at))]), j([['2026-11-15', '2026-11-14', '2026-11-11'], true]));
+  t('AC1 an older change is on the page holding its day', j(e2.map((e) => e.pr)), '[1500]');
+  const settings = e1.filter((e) => e.kind === 'settings');
+  t('AC1 a row that reads none on both sides is left out', settings.some((e) => e.rows.some((r) => r.row === 'Unit tests' && r.now?.length === 0)), false);
+  t('AC1 edits in one minute that end where they began are left out', settings.filter((e) => e.rows.some((r) => r.row === 'Preferred dev-server port')).length, 1);
+  t('AC1 a levers row change that changed nothing is left out', e1.some((e) => e.change === 'row_change'), false);
+  t('AC1 the counts by kind, the page\'s, every page\'s and the day\'s', j([p1.counts, p1.totals.all, p1.days[0].counts.all]), j([{ all: 9, lever: 1, pr: 2, settings: 5, claude: 1 }, 10, 7]));
+  const port = settings.find((e) => e.rows[0].row === 'Preferred dev-server port');
+  t('AC2 several edits to one row in a minute are one entry naming the row and the count', j([port.title, port.rows.length, port.rows[0].edits, port.rows[0].was, port.rows[0].now]), j(['Preferred dev-server port changed', 1, 2, ['3200'], ['3202']]));
+  const prs = e1.filter((e) => e.kind === 'pr');
+  t('AC3 a PR naming a ticket is titled by its summary, in plain words', prs[0].title, 'Checks after a merge are counted apart from what needs you');
+  t('AC3 otherwise its title without the type, scope, PR number or key', j([prs[1].title, prs[1].ticket, prs[1].pr]), j(['Headless sessions fold into one line', 'DS-1688', 1688]));
+  t('AC3 a squash title is sentence case too', e2[0].title, 'A skill change');
+  t('AC3 no title reads as a conventional-commit subject', [...e1, ...e2].some((e) => /^[a-z]+(\(|:)|#\d/.test(e.title)), false);
+  const valueOf = (row) => settings.flatMap((e) => e.rows).find((r) => r.row === row);
+  t('AC4 a sign-in email reads as the sign-in account', j([valueOf('Test sign-in').was, valueOf('Test sign-in').now, valueOf('Test sign-in').redacted]), j([['the sign-in account'], ['the sign-in account'], ['email']]));
+  t('AC4 a Jira field id reads as a Jira field', j(valueOf('Priority').now), j(['a Jira field', 'P0']));
+  t('AC4 a command reads as a command', j([valueOf('Unit tests').was, valueOf('Unit tests').redacted]), j([['a command'], ['command']]));
+  t('AC4 an absolute path reads as a file path', j(valueOf('Handoff directory').now), j(['a file path']));
+  t('AC4 a lever reason is scrubbed too', j([e1.find((e) => e.kind === 'lever').title, e1.find((e) => e.kind === 'lever').note]), j(['desk turned memory off', 'ask an email address']));
+  const bytes = files.changes.map((f) => readFileSync(f, 'utf8')).join('');
+  t('AC4 no slice holds an email address or a Jira field id', /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}|customfield_/i.test(bytes), false);
+  t('AC4 nor an absolute path', /\/Users\//.test(bytes), false);
+  t('AC5 a figure desk lacks is null with its reason', j([e2[0].before.median_usd, e2[0].before.why.median_usd, e2[0].before.p0, e2[0].before.why.p0]), j([null, 'no merged ticket had its cost recorded', null, 'no merged PR was audited']));
+  t('AC5 a side with every figure has no reasons, and a final after side no final_on', j([e2[0].after.median_usd, e2[0].after.p0, e2[0].after.why ?? null, e2[0].after.final_on ?? null]), '[9,0,null,null]');
+  const claude = e1.find((e) => e.kind === 'claude');
+  t('AC5 an after side still filling in says so, and when it is final', j([claude.title, claude.after.median_usd, claude.after.why.median_usd, claude.after.final_on]), j(['Claude Code 2.0.1 to 2.0.2', null, 'no ticket has finished since', iso(-3 * DAY)]));
+  t('AC5 a settings change has no figures, and says why', j([port.before, port.why.figures]), j([null, 'a settings change has no before-and-after']));
+  const L = await import('../desk/bin/desk-changes.mjs');
+  const zero = L.sideOf({ tickets: [{ key: 'Z', merged_at: iso(HOUR), cost: 0, cost_complete: true }], audits: [], from: NOW - DAY, to: NOW });
+  t('AC5 a merged ticket with no cost record is not a $0 figure', j([zero.median_usd, zero.costed, zero.accepted]), '[null,0,1]');
+}
+
+// DS-1083: a live-sized change log fits in 300 KB of slices: 1,253 changes in 30 days, the PRs at the
+// rate the saved Changes board shows (176 in 7 days), the settings rows in bursts of ten a minute, 143 of
+// them rows that changed nothing.
+{
+  const side = (n) => ({ accepted: n, costed: n, median_usd: 15.37, audited: 3, p0: 0, p1: 0.33, p2: 1.67 });
+  const entries = [];
+  for (let i = 0; i < 760; i++) {
+    entries.push({ kind: 'pr', at: iso(i * 56 * MIN), pr: 700 + i, ticket: `DS-${700 + i}`, title: `fix(levers-view): #${700 + i} DS-${700 + i} the change log slices hold seven days a page, in plain words`,
+      summary: null, sha: 'cd'.repeat(20), paths: Array.from({ length: 6 }, (_, k) => `desk/bin/worker-file-${k}.mjs`), before: side(180), after: side(i < 120 ? 20 : 170) });
+  }
+  for (let i = 0; i < 340; i++) entries.push({ kind: 'config', at: iso(Math.floor(i / 10) * 20 * HOUR + i * 1000), row: `§3b Row ${i % 40}`, from: [`${i}`], to: [`${i + 1}`], before: side(180), after: side(170) });
+  for (let i = 0; i < 143; i++) entries.push({ kind: 'config', at: iso(i * 5 * HOUR), row: `§4 Row ${i}`, from: null, to: ['none'], before: side(180), after: side(170) });
+  for (let i = 0; i < 10; i++) entries.push({ kind: 'claude', at: iso(i * 3 * DAY + HOUR), from: `2.0.${i}`, to: `2.0.${i + 1}`, ticket: 'DS-1', session: 's', before: side(180), after: side(170) });
+  const m = machine();
+  const out = join(m.out, 'size');
+  const changeLogs = (r) => (r.slug === DS ? { log: { v: 1, window_days: 7, entries }, error: null } : { log: null, error: null });
+  const { files } = V.build({ root: m.root, configRoot: m.configRoot, now: NOW, tz: 'UTC', out, changeLogs });
+  const kb = files.changes.reduce((n, f) => n + readFileSync(f).length, 0) / 1024;
+  t(`DS-1083 Verification the slices for a live-sized log are under 300 KB together (${Math.round(kb)} KB)`, kb < 300, true);
+}
+
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');
 process.exit(fails ? 1 : 0);
