@@ -238,9 +238,12 @@ run. Workers print `DESK_FINDING:` lines and a batch session runs `desk-findings
 batch's `findings.jsonl`. At `yes`, at most once a day, one headless call on §3b Worker models' text
 model groups the new findings by cause and judges each group against the matching issues in desk's
 home repo (the origin of the checkout desk installs from): a match gets a comment, anything else a new
-issue in desk-skills' format. Each is filed as your `gh` login, and desk-q shows the last run. At
-`ask` the pass files nothing, and needs-you gives you `desk-findings.mjs file --approved` to run. Unset
-or `no` files nothing; findings are still logged.
+issue in desk-skills' format. Each is filed as your `gh` login, and desk-q shows the last run. The home
+repo is public, so only the model's rewrite is posted, scrubbed of this repo's name, its ticket keys,
+secrets, emails, absolute paths and outside links, with only the evidence that names desk's own files;
+a worker's own words never are. At `ask` the pass files nothing, and needs-you gives you
+`desk-findings.mjs file --dry-run` to see what would be posted and `desk-findings.mjs file --approved`
+to post it. Unset or `no` files nothing; findings are still logged.
 `worker-dependency-install`, `worker-screenshots`, `worker-local-services`, `worker-web-read`,
 `worker-workflow-dispatch` and `worker-preview-db` are read by `worker-settings.mjs` when a worker spawns: anything short of
 `yes`, unset included, is refused to the worker, which parks naming the row. At `worker-web-read`

@@ -22,7 +22,7 @@ import { workerMarkers, saidDone, readLog, prBodyIn, FOLLOW_ON_MAX, followOnPend
 import { linkRequests, linkCall, linkCommand, linkMade, linkThere, KEY as LINK_KEY } from './link-requests.mjs';
 import { RECOMMENDS_MARK, parkRecommends, takeable, recommendedAnswer, pushPark, prTitleIn, mergedNaming } from './recoveries.mjs';
 import { samePark, answered } from './decider.mjs';
-import { parseDecision, decisionEntry, appendDecisions, workerCalls, appendNotes, triageCalls, ticketCalls } from './decisions.mjs';
+import { parseDecision, decisionEntry, appendDecisions, workerCalls, appendNotes, noteLine, triageCalls, ticketCalls } from './decisions.mjs';
 import { recordFindings, recordCarry } from './findings.mjs';
 import { readRegister, lookup, parseInputs, refreshInputs, clearPutOff } from './not-now.mjs';
 import { pruneReadRepos, refreshReadRepos } from './read-repos.mjs';
@@ -57,7 +57,7 @@ import { transientPush, unreachedPush } from './push-retry.mjs';
 import { strayClosings } from './closing-keywords.mjs';
 import { claimHours, claimLive, transcriptOf, claimWorktree, uncommitted, claimQuestion } from './claims.mjs';
 import { maintenance, stopForWindow, runningWorkers, drainLimit, DRAIN_ROW } from './maintenance.mjs';
-import { workerFindings, addFindings, runStep as findingsStep } from './desk-findings.mjs';
+import { workerFindings, addFindings, unreadableNote, runStep as findingsStep } from './desk-findings.mjs';
 import { normaliseRollup, latestPerCheck, evaluateGate, parseFlaky, flakyWaiver, notesIn, parseStateChecks, stateFailing, PR_FILES_JQ, prFilesAt, untriggeredChecks, staleTriggers, readWorkflows, failureLines, failureNotes, jobAnnotations, runnerFault, FAILED, globToRegExp, loginIn, isBot } from './gate.mjs';
 import { buildCall, buildPark, mergePark, reviewCarries, reviewScope, movedByBase, humanReviewed, personHold, REDRAFT_JQ, UPLOAD_TRIES, crashOf, latestReview, postMergeSteps, parseVerdict, doneVerdictLine } from './undraft.mjs';
 import { buildRecord, startBuild, markReran, anyRunning, prepareTree, pruneTrees } from './check-build.mjs';
@@ -1553,7 +1553,11 @@ const ADVANCE_HANDLERS = {
   cloud: (a, s) => advanceCloud(s.t),
   'open-pr': (a) => sh('gh', ['pr', 'list', '--repo', GH_REPO, '--head', a.branch, '--state', 'open', '--json', 'number', '-q', '.[0].number'], { tolerant: true }),
   note: (a) => { notes.push(a.line); },
-  finding: (a) => { deskFindings.push(...workerFindings([a.raw], { ticket: a.key, source: a.source ?? 'worker' }).entries); },
+  finding: (a) => {
+    const { entries, unreadable } = workerFindings([a.raw], { ticket: a.key, source: a.source ?? 'worker' });
+    deskFindings.push(...entries);
+    notes.push(...unreadable.map((u) => noteLine(a.key, unreadableNote(u))));
+  },
   hold: (a, s) => { usageHolds.push({ key: a.key, limit: a.limit, was: a.was, login: loginOf(loginDirOf(s.t)) }); },
   'suite-wait': (a) => suiteWait(a.worktree ?? join(WORKTREES, a.key), { procs: processList(), cwds: processCwds(), holders: lockHolders(E.lockDir(), { locks: 'both' }) }),
   // Two git reads: the worktree's HEAD, and its branch as last pushed (the remote-tracking ref a push updates).
@@ -2439,11 +2443,6 @@ const MAINT = await maintenance({
   }),
 });
 
-// ---- desk findings -------------------------------------------------------------
-// Files the findings log as issues in desk's home repo, at most once a day, under config §3
-// desk-file-findings (desk-findings.mjs).
-const FILING = DRY ? { lines: [] } : await findingsStep(STATE);
-
 const triageRec = (key) => { try { return JSON.parse(readFileSync(join(STATE, 'triage', `${key}.json`), 'utf8')); } catch { return null; } };
 const dateLines = [];
 
@@ -2847,6 +2846,9 @@ try { CHECKIN = checkinTimes(checkinRow()); } catch (e) { CHECKIN = { ok: false,
 // The browser profile's login failing holds none: the upload queue runs no upload until it passes.
 // Running workers carry on; the report names each failure and its fix, and the push names it once.
 const HEALTH = await health({ state: STATE });
+// Files the findings log as issues in desk's home repo, at most once a day, under config §3
+// desk-file-findings (desk-findings.mjs). After HEALTH: its model call skips a login the health check refuses.
+const FILING = DRY ? { lines: [] } : await findingsStep(STATE, { refused: refusedOf });
 // The reviewer check passing, or not required, lifts every PR hold it made (gate_hold, below).
 if (!HEALTH.reviewer && !DRY) for (const t of all.filter((x) => x.gate_hold)) { q('set', t.key, 'gate_hold=null'); t.gate_hold = null; }
 // Weekly usage pacing (usage-pace.mjs): new spawns hold while 7-day usage is ahead of an even pace by

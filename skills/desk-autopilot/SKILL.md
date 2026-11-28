@@ -174,12 +174,6 @@ merge driver moves a ticket whose last open PR it merged, under §3 `jira-close-
 nothing else in the batch does. Never treat a triage "already fixed" as grounds to close one: a per-criterion
 check once overturned four of six such verdicts.
 
-**A defect in desk itself goes to the findings log, not only the report**: a pass that stalled or
-misplaced a ticket, a check that misread, a gap in a script. Record each with
-`node ~/.claude/desk/bin/desk-findings.mjs add [--ticket <TICKET>] '{"what": "…", "evidence": ["…"], "fix": "…"}'`;
-workers print the same object as `DESK_FINDING:`. Under config §3 `desk-file-findings` a daily step
-files them as issues in desk's home repo, and desk-q shows its last run.
-
 ### What a script's exit tells you
 
 `pass.mjs`, `plan-batch.mjs`, `queue.mjs` and `answer.mjs` share one exit-code contract. **Decide

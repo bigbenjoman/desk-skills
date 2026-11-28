@@ -2,10 +2,13 @@
 // layer: L1
 // covers: desk/bin/desk-findings.mjs
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   parseFinding, findingEntry, addFindings, workerFindings, findingsPath, waiting, lastRun, due, file, step, statusLines,
-  checkGroups, createdNumber, issueBody, readRuns, ASK_TEXT, DAY_MS,
+  checkGroups, createdNumber, issueText, commentBody, readRuns, askText, fileCommand, DAY_MS, publicText, batchFor,
+  MAX_FINDINGS, MAX_PROMPT_BYTES, withFilingLock, unreadableNote, deskFiles,
 } from '../desk/bin/desk-findings.mjs';
+import { tryLockFile, unlockFile } from '../desk/bin/dir-lock.mjs';
 import { workerMarkers } from '../desk/bin/harvest.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -21,6 +24,10 @@ t('evidence may be one string', j(parseFinding(j({ ...F1, evidence: 'ABC-1' })).
 t('not JSON is refused', parseFinding('{"what":').why, 'not JSON');
 t('a finding with no evidence is refused', parseFinding(j({ ...F1, evidence: [] })).why, 'no evidence');
 t('a finding with no suggested fix is refused', parseFinding(j({ ...F1, fix: ' ' })).why, 'no fix');
+{
+  const big = parseFinding(j({ what: 'w'.repeat(5000), evidence: Array.from({ length: 30 }, (_, i) => `${i}${'e'.repeat(500)}`), fix: 'f'.repeat(5000) })).finding;
+  t('a finding\'s fields are clamped as it is read', j([big.what.length, big.fix.length, big.evidence.length, Math.max(...big.evidence.map((e) => e.length))]), j([600, 600, 8, 200]));
+}
 
 // AC4: a DESK_FINDING line a worker says is recorded in the findings log, once however often a pass reads
 // its log; one inside a tool call is not the worker saying it.
@@ -39,8 +46,10 @@ t('a finding with no suggested fix is refused', parseFinding(j({ ...F1, fix: ' '
   t('AC4 the finding is appended to findings.jsonl', addFindings(entries, dir).length, 1);
   const kept = readFileSync(findingsPath(dir), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   t('AC4 the entry holds what happened, the evidence, the fix, the ticket and its source', j([kept.length, kept[0].what, kept[0].evidence, kept[0].fix, kept[0].ticket, kept[0].source]), j([1, F1.what, F1.evidence, F1.fix, 'ABC-1', 'worker']));
-  t('AC4 a pass reading the same log again appends nothing', addFindings(workerFindings(raws, { ticket: 'ABC-1' }).entries, dir).length, 0);
-  t('an unreadable line is named, not logged', workerFindings(['{nope'], { ticket: 'ABC-1' }).unreadable[0].why, 'not JSON');
+  t('AC4 the same finding read again is not logged twice (its id dedupes it)', addFindings(workerFindings(raws, { ticket: 'ABC-1' }).entries, dir).length, 0);
+  const bad = workerFindings(['{nope'], { ticket: 'ABC-1' }).unreadable;
+  t('an unreadable line is named, not logged', bad[0].why, 'not JSON');
+  t('and its batch-notes line says why it was not recorded', unreadableNote(bad[0]), 'DESK_FINDING not recorded (not JSON): {nope');
 }
 
 // The filing step, with gh, the model and the home repo stubbed.
@@ -76,15 +85,18 @@ const groupsFor = (a, b, match = 40) => ({ groups: [
   const { dir, a, b } = seed();
   const { gh, calls } = stubGh();
   let prompt = '';
-  const r = file(dir, { gh, target: () => 'acme/desk', now: clock(NOW), model: (p) => { prompt = p; return { payload: groupsFor(a, b), cost: 0.01 }; } });
+  const isDeskFile = (p) => p === 'desk/bin/pass/advance.mjs';
+  const r = file(dir, { gh, target: () => 'acme/desk', now: clock(NOW), isDeskFile, model: (p) => { prompt = p; return { payload: groupsFor(a, b), cost: 0.01 }; } });
   t('AC2 it searches the home repo for issues like each finding', calls.filter((c) => c.args[1] === 'list').every((c) => c.args.includes('acme/desk') && c.args.includes('--search')), true);
   t('AC2 the grouping call is shown the findings and the issues the search found', [a.id, b.id, '#40'].every((s) => prompt.includes(s)), true);
   t('AC4 a finding matching an existing issue is a comment on it, not a new issue', j(r.commented.map((x) => [x.number, x.ids])), j([[40, [a.id]]]));
   t('AC4 the other is filed as a new issue', j(r.filed.map((x) => [x.number, x.title, x.ids])), j([[77, 'fix(triage): a two-file change is not lane C', [b.id]]]));
   const body = calls.find((c) => c.args[1] === 'create').input;
   t('AC2 the new issue is in desk-skills issue format', ['## What happens', '## Acceptance criteria', '1. A two-file change', '## Design', '## Out of scope', '## Verification'].every((s) => body.includes(s)), true);
-  t('AC2 it carries the finding\'s evidence and suggested fix', body.includes('ABC-2') && body.includes(F2.fix), true);
-  t('AC2 the comment carries the matched finding', calls.find((c) => c.args[1] === 'comment').input.includes(F1.fix), true);
+  t('the public issue carries neither the ticket key nor the worker\'s own words', ['ABC-2', F2.fix, F2.what].some((s) => body.includes(s)), false);
+  t('it names its finding by id, for the next run\'s dedupe', body.includes(`<!-- desk-finding:${b.id} -->`), true);
+  const comment = calls.find((c) => c.args[1] === 'comment').input;
+  t('the comment carries the model\'s note and only the evidence that is desk\'s own file', j(['Seen again on a second ticket.', 'desk/bin/pass/advance.mjs:180', 'ABC-1', F1.fix].map((s) => comment.includes(s))), j([true, true, false, false]));
   t('nothing waits once both are handled', waiting(dir).length, 0);
   const last = lastRun(dir);
   t('AC3 the last run records what it filed and commented on', j([last.repo, last.filed.map((x) => x.number), last.commented.map((x) => x.number), last.left]), j(['acme/desk', [77], [40], 0]));
@@ -136,10 +148,11 @@ const groupsFor = (a, b, match = 40) => ({ groups: [
 {
   const { dir, a, b } = seed();
   const deps = { gh: stubGh().gh, target: () => 'acme/desk', model: () => ({ payload: groupsFor(a, b) }) };
-  t('AC2 at no the step files nothing', j(step(dir, { perm: 'no', deps, now: clock(NOW) })), j({ lines: [], push: [] }));
+  t('AC2 at no the step files nothing', j(step(dir, { perm: 'no', deps, now: clock(NOW) })), j({ lines: [] }));
   const asked = [];
   const r = step(dir, { perm: 'ask', deps, now: clock(NOW), ask: (text) => { asked.push(text); return { added: true }; } });
-  t('AC2 at ask it hands the person the command, and files nothing', j([asked, waiting(dir).length]), j([[ASK_TEXT], 2]));
+  t('AC2 at ask it hands the person the command, and files nothing', j([asked, waiting(dir).length]), j([[askText(dir)], 2]));
+  t('the ask says the repo is public and offers a dry run first', ['public', 'file --dry-run', 'file --approved'].every((s) => asked[0].includes(s)), true);
   t('AC2 and says so once', r.lines.length, 1);
   t('AC2 an ask already recorded is not said again', step(dir, { perm: 'ask', deps, now: clock(NOW), ask: () => ({ added: false }) }).lines.length, 0);
   t('AC2 at yes it files', step(dir, { perm: 'yes', deps, now: clock(NOW) }).lines[0], 'desk findings → acme/desk: filed #77 fix(triage): a two-file change is not lane C, commented on #40');
@@ -153,8 +166,64 @@ const groupsFor = (a, b, match = 40) => ({ groups: [
   t('a new issue without criteria is dropped', j([g.issues.length, g.dropped.length]), j([0, 1]));
   const two = checkGroups({ groups: [{ ids: [fs[0].id], match: 40 }, { ids: [fs[0].id], match: 40 }] }, fs, [EXISTING]);
   t('a finding is used by one group only', two.comments.length, 1);
-  t('criteria are renumbered from 1', issueBody({ what: 'w', acs: ['3. a', 'b'], design: 'No UI.', outOfScope: 'o', verification: 'v', findings: fs }).includes('1. a\n2. b'), true);
+  t('criteria are renumbered from 1', issueText({ title: 't', what: 'w', acs: ['3. a', 'b'], design: 'No UI.', outOfScope: 'o', verification: 'v', findings: fs }).body.includes('1. a\n2. b'), true);
 }
+
+// Every model-written field goes through the scrub before it is posted.
+{
+  const fs = [findingEntry({ finding: F1, source: 'worker', ticket: 'ABC-1' })];
+  const scrub = (s) => `[${s}]`;
+  const x = issueText({ title: 't', what: 'w', acs: ['a'], design: 'd', outOfScope: 'o', verification: 'v', findings: fs }, { scrub });
+  t('issueText scrubs the title and each section', j([x.title, ...['[w]', '1. [a]', '[d]', '[o]', '[v]'].map((s) => x.body.includes(s))]), j(['[t]', true, true, true, true, true]));
+  t('commentBody scrubs the comment', commentBody({ comment: 'c', findings: fs }, { scrub }).includes('[c]'), true);
+  t('deskFiles keeps only paths isDeskFile passes, never a .. path', j(deskFiles([{ evidence: ['desk/bin/a.mjs:3', 'ABC-1', 'desk/../x.mjs', 'apps/web/page.tsx'] }], (p) => p.startsWith('desk/'))), j(['desk/bin/a.mjs:3']));
+}
+
+// publicText: what may reach the public home repo.
+{
+  const s = publicText(
+    'ABC-12 in acme-client: token ghp_abcdefghijklmnopqrstuv1234 for jo@acme.io at /home/jo/acme/x.ts, see https://acme.atlassian.net/browse/ABC-12 and https://github.com/me/desk/issues/3, ask @jo',
+    { repo: 'me/desk', names: ['ABC-12', 'acme-client'] });
+  t('private names are replaced', ['ABC-12', 'acme-client'].some((n) => s.includes(n)), false);
+  t('a secret token is redacted', s.includes('ghp_') || !s.includes('<redacted>'), false);
+  t('an email is taken out', s.includes('jo@acme.io') || !s.includes('<email>'), false);
+  t('an absolute path is taken out', s.includes('/home/jo') || !s.includes('<path>'), false);
+  t('a link off the home repo is taken out, one on it kept', [s.includes('atlassian'), s.includes('https://github.com/me/desk/issues/3')].join(), 'false,true');
+  t('an @-mention is defused', /(^|\s)@jo\b/.test(s), false);
+}
+
+// batchFor: one run's share of the backlog.
+{
+  const many = Array.from({ length: MAX_FINDINGS + 5 }, (_, i) => findingEntry({ finding: { ...F1, what: `${F1.what} ${i}` }, source: 'worker', ticket: null }));
+  t('a run takes at most MAX_FINDINGS findings, oldest first', j(batchFor(many, new Map()).findings.map((f) => f.id)), j(many.slice(0, MAX_FINDINGS).map((f) => f.id)));
+  const fat = many.slice(0, 5).map((f) => ({ ...f, what: 'x'.repeat(30_000) }));
+  const b = batchFor(fat, new Map());
+  t('and fewer where the prompt would pass MAX_PROMPT_BYTES', b.findings.length < 5 && Buffer.byteLength(b.prompt) <= MAX_PROMPT_BYTES, true);
+}
+
+// A dry run posts and records nothing, and shows what would be posted.
+{
+  const { dir, a, b } = seed();
+  const { gh, calls } = stubGh();
+  const r = file(dir, { gh, target: () => 'acme/desk', now: clock(NOW), dryRun: true, model: () => ({ payload: groupsFor(a, b) }) });
+  t('a dry run makes no comment or create call', calls.filter((c) => c.args[1] !== 'list').length, 0);
+  t('and records no run', readRuns(dir).length, 0);
+  t('it shows the comment and the new issue', ['--- comment on #40', '--- new issue: fix(triage)'].every((s) => r.lines.some((l) => l.includes(s))), true);
+}
+
+// The filing lock: a second filer gets null, not a second run.
+{
+  const dir = scratch('desk-findings-lock-');
+  const lock = join(dir, 'findings-filing.lock');
+  tryLockFile(lock);
+  t('withFilingLock returns null while the lock is held', withFilingLock(dir, () => 'ran'), null);
+  unlockFile(lock);
+  t('and runs once it is free', withFilingLock(dir, () => 'ran'), 'ran');
+}
+
+// A named batch's command selects it.
+t('a standing batch\'s command takes no prefix', fileCommand('/s/repo'), 'node ~/.claude/desk/bin/desk-findings.mjs file');
+t('a named batch\'s command names it', fileCommand('/s/repo/batches/b2', '/s/repo'), 'DESK_BATCH=b2 node ~/.claude/desk/bin/desk-findings.mjs file');
 
 t('no findings, no desk-q line', j(statusLines(scratch('desk-findings-empty-'))), '[]');
 t('findings waiting before any run', statusLines(seed().dir)[0], 'Desk findings: 2 findings waiting, none filed yet');

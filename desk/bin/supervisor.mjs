@@ -824,9 +824,11 @@ function idleBeat(state, q) {
 const CHECKIN_TIMEOUT_MS = Number(process.env.DESK_CHECKIN_TIMEOUT_MS) || 5 * 60 * 1000;
 function idleCheckin(state, s, log, stamp, { maintenance = true } = {}) {
   // Both are the repo's, not a batch's: a tick with several idle batches runs each once.
-  if (maintenance && firstTime('maintenance')) idleMaintenance(state, s, log, stamp);
-  // The findings log is the batch's, so each idle batch's step runs.
-  if (maintenance) idleFindings(state, log, stamp);
+  // Maintenance moves the weekly window and the auto-release on; its log says the rest.
+  if (maintenance && firstTime('maintenance')) idleStep(state, s, log, stamp, { script: 'maintenance.mjs', what: 'maintenance' });
+  // The findings log is the batch's, so each idle batch's step runs (desk-findings.mjs, at most once a
+  // day under config §3 desk-file-findings).
+  if (maintenance && findingsDue(state)) idleStep(state, s, log, stamp, { script: 'desk-findings.mjs', what: 'findings', env: { ...process.env, DESK_AUTOPILOT_STATE: state } });
   if (!firstTime('checkin')) return;
   const r = spawnSync(process.execPath, [join(HERE, 'digest.mjs'), 'checkin'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: CHECKIN_TIMEOUT_MS, killSignal: 'SIGKILL' });
   if (r.error?.code === 'ETIMEDOUT') {
@@ -850,30 +852,17 @@ function pushOnce(state, s, log, stamp, what, p) {
   if (!err) { s.notified.push(p.key); sentThisTick.add(p.key); writeState(state, s); }
 }
 
-// An idle batch runs no pass, so the weekly maintenance window and the auto-release are moved on here;
-// their log says the rest. What the step pushes goes out once per key, as a pass's push would.
-function idleMaintenance(state, s, log, stamp) {
-  const r = spawnSync(process.execPath, [join(HERE, 'maintenance.mjs'), 'step'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: PASS_TIMEOUT_MS });
+// An idle batch runs no pass, so a pass's scheduled steps run from here: `script step`, whose JSON
+// {lines, push} is logged as `idle <what>`, and each push sent once per key, as a pass's would.
+function idleStep(state, s, log, stamp, { script, what, env = process.env }) {
+  const r = spawnSync(process.execPath, [join(HERE, script), 'step'], { cwd: process.cwd(), env, encoding: 'utf8', timeout: PASS_TIMEOUT_MS });
   let m;
   try { m = JSON.parse(String(r.stdout ?? '').trim()); } catch {
-    log([`== ${stamp()} idle maintenance: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ')})`]);
+    log([`== ${stamp()} idle ${what}: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ')})`]);
     return;
   }
-  if (m.lines?.length) log([`== ${stamp()} idle maintenance:`, ...m.lines]);
-  for (const p of Array.isArray(m.push) ? m.push : []) pushOnce(state, s, log, stamp, 'idle maintenance', p);
-}
-
-// An idle batch runs no pass, so its findings log is filed from here too (desk-findings.mjs step, at
-// most once a day under config §3 desk-file-findings).
-function idleFindings(state, log, stamp) {
-  if (!findingsDue(state)) return;
-  const r = spawnSync(process.execPath, [join(HERE, 'desk-findings.mjs'), 'step'], { cwd: process.cwd(), env: { ...process.env, DESK_AUTOPILOT_STATE: state }, encoding: 'utf8', timeout: PASS_TIMEOUT_MS });
-  let m;
-  try { m = JSON.parse(String(r.stdout ?? '').trim()); } catch {
-    log([`== ${stamp()} idle findings: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ')})`]);
-    return;
-  }
-  if (m.lines?.length) log([`== ${stamp()} idle findings:`, ...m.lines]);
+  if (m.lines?.length) log([`== ${stamp()} idle ${what}:`, ...m.lines]);
+  for (const p of Array.isArray(m.push) ? m.push : []) pushOnce(state, s, log, stamp, `idle ${what}`, p);
 }
 
 function runPass(state, q, s, log, stamp, intake = []) {
