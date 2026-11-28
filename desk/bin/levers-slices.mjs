@@ -171,6 +171,7 @@ function tableCell(c) {
     ...(c.sample ? pick(c.sample, COUNTS) : {}),
     ...(c.effect ? { effect: pick(c.effect, ['metric', 'unit', 'est', 'lo90', 'hi90', 'verdict', 'label']) } : {}),
     ...(c.cost ? { cost: pick(c.cost, ['ratio', 'lo90', 'hi90', 'margin', 'verdict', 'label', 'saving_usd']) } : {}),
+    ...(c.time ? { time: pick(c.time, ['ratio', 'lo90', 'hi90', 'margin', 'verdict', 'label']) } : {}),
     ...(c.error ? { error: c.error } : {}),
   };
   return c.sample ? withReasons(cell, COUNTS, NOT_COUNTED) : cell;
