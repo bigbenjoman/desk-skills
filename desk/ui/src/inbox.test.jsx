@@ -592,7 +592,8 @@ describe('a group with one cause', () => {
     expect(g.textContent).toContain('Review gate needs an agent-pullbot review · 9 PRs · studia-web · oldest 1d 0h');
     // Nine members: folded by default, so the list shows the group row and not its rows.
     expect(row('SV-3960')).toBeUndefined();
-    const d = await openGroup(s);
+    fireEvent.click(screen.getByRole('button', { name: 'Apply to all 9' }));
+    const d = within(detail());
     expect(detail().querySelector('[data-question]').textContent).toBe('Review gate needs an agent-pullbot review');
     const boxes = d.getAllByRole('checkbox');
     expect(boxes.map((b) => [b.getAttribute('aria-label'), b.checked])).toEqual(PRS.map((k) => [`Include ${k}`, true]));
