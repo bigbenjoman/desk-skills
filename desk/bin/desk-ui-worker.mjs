@@ -23,9 +23,10 @@
 //   · result {ok, duration_ms, cost_usd, turns, text} · tools {n, names} · rotated {round, at}
 //   · waiting {} (no log yet) · error {file, code, reason, path} (the log can't be read)
 // Every event read as the log grows carries `at`: the line's own time where it has one, else when it was read.
-import { closeSync, openSync, readSync, statSync, watch } from 'node:fs';
+import { closeSync, openSync, readFileSync, readSync, statSync, watch } from 'node:fs';
 import { basename, dirname } from 'node:path';
-import { markersIn, readLogFile, saidIn } from './harvest.mjs';
+import { gunzipSync } from 'node:zlib';
+import { markersIn, saidIn } from './harvest.mjs';
 import { resultsIn } from './log-tool-calls.mjs';
 import { workerLogs } from './worker-cost.mjs';
 
@@ -336,9 +337,14 @@ function archived(file, n) {
   if (!path) return { status: 404, message: `${basename(file)} has no earlier round ${n}.` };
   try {
     if (statSync(path).size > ROUND_MAX) return { status: 413, message: `Round ${n} of ${basename(file)} is too big to show here.` };
-    const buf = Buffer.from(readLogFile(path), 'utf8');
+    // A gzipped round is unpacked no further than the cap, so one too big stops there.
+    const raw = readFileSync(path);
+    const buf = path.endsWith('.gz') ? gunzipSync(raw, { maxOutputLength: ROUND_MAX + 1 }) : raw;
     return buf.length > ROUND_MAX ? { status: 413, message: `Round ${n} of ${basename(file)} is too big to show here.` } : buf;
-  } catch (e) { return { status: e.code === 'ENOENT' ? 404 : 500, message: `Can't read ${basename(path)} (${reasonOf(e)}).` }; }
+  } catch (e) {
+    if (e.code === 'ERR_BUFFER_TOO_LARGE') return { status: 413, message: `Round ${n} of ${basename(file)} is too big to show here.` };
+    return { status: e.code === 'ENOENT' ? 404 : 500, message: `Can't read ${basename(path)} (${reasonOf(e)}).` };
+  }
 }
 function lineInBuffer(buf, offset) {
   if (!Number.isSafeInteger(offset) || offset < 0 || offset >= buf.length || (offset > 0 && buf[offset - 1] !== 10)) return NO_LINE;

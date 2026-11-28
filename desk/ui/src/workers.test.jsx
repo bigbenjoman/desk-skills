@@ -238,6 +238,32 @@ describe('a worker\'s live view', () => {
     expect(within(divider).getByRole('button', { name: 'Hide round 1' })).toBeTruthy();
   });
 
+  it('AC9: Show round 1 stays once the round\'s divider is past the last 2000 events kept', async () => {
+    const s = focused({ workers: [worker('DS-676', { fix_try: 1 })], ready: [], next_pass_at: null });
+    await screen.findByText('Reading its log…');
+    backfill(s, [tool('t0', 'Read', '/w/round-one.mjs')]);
+    s.send('worker', { key: ID, kind: 'rotated', round: 2, at: at(11, 20) });
+    for (let i = 0; i < 2001; i += 1) s.send('worker', { key: ID, ...tool(`n${i}`, 'Grep', `p${i}`, 1000) });
+    const divider = [...document.querySelectorAll('[data-marker]')].find((d) => d.textContent.startsWith('Round 2'));
+    expect(divider.textContent).toBe('Round 2 · fix try 1 started 11:20 · Show round 1');
+    fireEvent.click(within(divider).getByRole('button', { name: 'Show round 1' }));
+    expect(screen.getByText('/w/round-one.mjs')).toBeTruthy();
+  });
+
+  it('AC9: a round shown from memory that a reconnect\'s backfill drops is read from the server', async () => {
+    const s = focused({ workers: [worker('DS-676', { fix_try: 1 })], ready: [], next_pass_at: null },
+      { [`/api/repos/${SLUG}/tickets/DS-676/rounds/1`]: { round: 1, events: [tool('t9', 'Read', '/w/round-one-kept.mjs')] } });
+    await screen.findByText('Reading its log…');
+    backfill(s, [tool('t0', 'Read', '/w/round-one.mjs'), { kind: 'rotated', round: 2, at: at(11, 20) }], { round: 2 });
+    const divider = () => [...document.querySelectorAll('[data-marker]')].find((d) => d.textContent.startsWith('Round 2'));
+    fireEvent.click(within(divider()).getByRole('button', { name: 'Show round 1' }));
+    expect(screen.getByText('/w/round-one.mjs')).toBeTruthy();
+    await act(async () => { backfill(s, [{ kind: 'rotated', round: 2, at: at(11, 20) }], { round: 2 }); });
+    expect(s.get.mock.calls.map(([u]) => u).filter((u) => u.includes('/rounds/'))).toEqual([`/api/repos/${SLUG}/tickets/DS-676/rounds/1`]);
+    expect(await screen.findByText('/w/round-one-kept.mjs')).toBeTruthy();
+    expect(screen.queryByText(/Reading round 1/)).toBeNull();
+  });
+
   it('AC11: a log the server cannot read says so and gives the command to tail it', async () => {
     const s = focused();
     await screen.findByText('Reading its log…');

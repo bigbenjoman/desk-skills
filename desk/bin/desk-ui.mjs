@@ -778,10 +778,11 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
   // The id a batch's running base conflict fix runs as, its log's name (desk-env baseFixKey), or null.
   const baseFixOf = (r) => (r.q?.base_fix?.running ? E.baseFixKey(r.q.base ?? 'base') : null);
-  // The batch of `slug` whose worker log `key` is: the one holding the ticket, or the one whose running
-  // base fix it is. -> { r } with a state folder, or { refuse }.
+  // The batch of `slug` whose worker log `key` is: the one holding the ticket, or the one whose base fix
+  // it is, running or finished, as its log stays readable once the pass clears it. -> { r } with a
+  // state folder, or { refuse }.
   async function logHolder(all, slug, key) {
-    const fix = all.find((r) => r.slug === slug && r.stateDir && baseFixOf(r) === key);
+    const fix = all.find((r) => r.slug === slug && r.stateDir && r.q && E.baseFixKey(r.q.base ?? 'base') === key);
     if (fix) return { r: fix };
     const h = await holding(all, slug, key);
     return h.r && !h.r.stateDir ? { refuse: [404, 'ticket', `${key} has no worker log in ${nameOf(all, slug)}.`] } : h;
@@ -821,7 +822,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         if (fixKey) {
           const bf = r.q.base_fix, last = bf.tries?.at(-1) ?? {};
           list.push({ slug: r.slug, repo: nameOf(all, r.slug), key: fixKey, title: `Base conflict fix for ${r.q.base ?? 'the base'}`, stage: null,
-            spawned_at: Q.isoOrNull(last.at), model: null, effort: null, subscription: Q.subscriptionEmail(r.slug), idle_passes: 0,
+            spawned_at: Q.isoOrNull(last.at), model: null, effort: null, subscription: Q.subscriptionEmail(r.slug), idle_passes: Number(bf.idle_passes) || 0,
             fix_try: Number.isInteger(Number(last.try)) ? Number(last.try) : null, log_at: logAtOf(r, fixKey), log: tilde(logOf(r, fixKey)), port: bf.port ?? null });
         }
       }

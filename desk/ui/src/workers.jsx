@@ -53,7 +53,7 @@ function useNow(every = 1000) {
 
 // `seq` numbers every event kept, and `arrived` counts the ones that add to the stream (all but a
 // call's output, which fills in its card): both only grow, though only the last KEEP events are kept.
-const EMPTY = { events: [], rounds: [], round: 1, seq: 0, arrived: 0, lastAt: null, logAt: null, model: null, effort: null, session: null, stage: null, stages: {},
+const EMPTY = { events: [], rounds: [], round: 1, roundAt: null, seq: 0, arrived: 0, lastAt: null, logAt: null, model: null, effort: null, session: null, stage: null, stages: {},
   progress: {}, error: null, waiting: false, backfilled: false };
 // `s` with event `e` applied.
 function apply(s, e) {
@@ -62,7 +62,7 @@ function apply(s, e) {
   const arrived = s.arrived + (e.kind === 'output' ? 0 : 1);
   const push = (x = e) => ({ events: [...s.events, { ...x, seq: s.seq + 1 }].slice(-KEEP), seq: s.seq + 1, arrived });
   switch (e.kind) {
-    case 'rotated': return { ...s, lastAt, waiting: false, rounds: [...s.rounds, { round: s.round, events: s.events }], round: e.round, events: [{ ...e, seq: s.seq + 1 }], seq: s.seq + 1, arrived };
+    case 'rotated': return { ...s, lastAt, waiting: false, rounds: [...s.rounds, { round: s.round, events: s.events }], round: e.round, roundAt: e.at ?? null, events: [{ ...e, seq: s.seq + 1 }], seq: s.seq + 1, arrived };
     case 'error': return { ...s, error: e };
     case 'waiting': return { ...s, waiting: true };
     case 'init': return { ...s, lastAt, model: e.model ?? s.model, session: e.session ?? s.session };
@@ -319,6 +319,18 @@ const Divider = ({ children }) => (
   <div data-marker="" className="flex items-center gap-2.5 text-xs text-muted-fg before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">{children}</div>
 );
 
+// The divider a round starts with, offering every round before it, whether this window saw it or the
+// server reads it from its kept log.
+function RoundDivider({ round, at, w, shownRounds, showRound }) {
+  const before = Array.from({ length: Math.max(0, round - 1) }, (_, i) => i + 1);
+  return (
+    <Divider>
+      Round {round}{w?.fix_try != null ? ` · fix try ${w.fix_try}` : ''}{at ? ` started ${clock(at)}` : ''}
+      {before.map((n) => <span key={n}> · <button type="button" className="underline" aria-expanded={shownRounds.has(n)} onClick={() => showRound(n)}>{shownRounds.has(n) ? 'Hide' : 'Show'} round {n}</button></span>)}
+    </Divider>
+  );
+}
+
 // The cards of one round's events.
 function Cards({ events, w, base, get, thinking, shownRounds, showRound }) {
   const outs = useMemo(() => new Map(events.filter((e) => e.kind === 'output').map((e) => [e.id, e])), [events]);
@@ -333,16 +345,7 @@ function Cards({ events, w, base, get, thinking, shownRounds, showRound }) {
       case 'spawn': return <Divider key={k}>{[`Spawned${e.at ? ` ${clock(e.at)}` : ''}`, w?.port && `port ${w.port}`, w?.subscription].filter(Boolean).join(' · ')}</Divider>;
       case 'preflight': return <Divider key={k}>Preflight{e.at ? ` ${clock(e.at)}` : ''}</Divider>;
       case 'stage': return <Divider key={k}>Stage {stageName(e.label)}{e.at ? ` · ${clock(e.at)}` : ''}</Divider>;
-      case 'rotated': {
-        // Every round before this one, whether this window saw it or the server reads it from its kept log.
-        const before = Array.from({ length: Math.max(0, e.round - 1) }, (_, i) => i + 1);
-        return (
-          <Divider key={k}>
-            Round {e.round}{w?.fix_try != null ? ` · fix try ${w.fix_try}` : ''}{e.at ? ` started ${clock(e.at)}` : ''}
-            {before.map((n) => <span key={n}> · <button type="button" className="underline" aria-expanded={shownRounds.has(n)} onClick={() => showRound(n)}>{shownRounds.has(n) ? 'Hide' : 'Show'} round {n}</button></span>)}
-          </Divider>
-        );
-      }
+      case 'rotated': return <RoundDivider key={k} round={e.round} at={e.at} w={w} shownRounds={shownRounds} showRound={showRound} />;
       case 'result': return (
         <div key={k} data-result="" className={`rounded-lg border px-4 py-3 text-[13px] ${e.ok ? 'border-done-bd bg-done-bg' : 'border-fail-bd bg-fail-bg'}`}>
           {e.ok ? '✓ Finished' : '✕ Ended with an error'}{e.duration_ms != null ? ` in ${took(e.duration_ms)}` : ''}{e.cost_usd != null ? ` · $${Number(e.cost_usd).toFixed(2)} notional` : ''}
@@ -420,20 +423,28 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
   const fresh = follow ? 0 : Math.max(0, arrived - seen);
   const rounds = log?.rounds ?? [];
   const inMemory = (n) => rounds.find((r) => r.round === n && r.events.length) ?? null;
-  const readRound = async (n) => {
-    setFetched((f) => ({ ...f, [n]: { reading: true } }));
-    let got;
-    try {
-      const r = await get(`${base}/rounds/${n}`);
-      const b = await r.json();
-      got = r.ok ? { events: (b.events ?? []).map((e, i) => ({ ...e, seq: `r${n}.${i}` })) } : { error: b?.error?.message ?? `Round ${n} can't be read.` };
-    } catch { got = { error: `The server didn't answer, so round ${n} can't be read.` }; }
-    setFetched((f) => ({ ...f, [n]: got }));
-  };
+  // Every shown round neither in memory nor read yet is read, so one a reconnect's backfill drops from
+  // memory is read too.
+  useEffect(() => {
+    const want = [...shownRounds].filter((n) => !fetched[n] && !rounds.some((r) => r.round === n && r.events.length));
+    if (!want.length) return;
+    setFetched((f) => ({ ...f, ...Object.fromEntries(want.map((n) => [n, { reading: true }])) }));
+    for (const n of want) {
+      (async () => {
+        let got;
+        try {
+          const r = await get(`${base}/rounds/${n}`);
+          const b = await r.json();
+          got = r.ok ? { events: (b.events ?? []).map((e, i) => ({ ...e, seq: `r${n}.${i}` })) } : { error: b?.error?.message ?? `Round ${n} can't be read.` };
+        } catch { got = { error: `The server didn't answer, so round ${n} can't be read.` }; }
+        setFetched((f) => ({ ...f, [n]: got }));
+      })();
+    }
+  }, [shownRounds, rounds, fetched, get, base]);
   const showRound = (n) => {
-    const opening = !shownRounds.has(n);
+    // Opening a round whose read failed reads it again.
+    if (!shownRounds.has(n) && fetched[n]?.error) setFetched((f) => { const g = { ...f }; delete g[n]; return g; });
     setShownRounds((was) => { const s = new Set(was); if (s.has(n)) s.delete(n); else s.add(n); return s; });
-    if (opening && !inMemory(n) && (!fetched[n] || fetched[n].error)) readRound(n);
   };
   const hero = nowLine(log, label, now);
   const verdict = stuckVerdict(w, log, now);
@@ -496,6 +507,8 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
                       </div>
                     );
                   })}
+                  {/* The round's own divider once the kept events no longer start with it. */}
+                  {log.round > 1 && !log.events.some((e) => e.kind === 'rotated') && <RoundDivider round={log.round} at={log.roundAt} w={w} shownRounds={shownRounds} showRound={showRound} />}
                   <Cards events={log.events} {...cardProps} />
                 </>
               )}

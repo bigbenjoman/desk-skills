@@ -5,9 +5,10 @@
 // fixture worker logs in the batch's state folder that the test appends to, renames and locks while a
 // window's stream is open. The log lines keep the shape of a real worker's stream-json log
 // (claude -p --output-format stream-json, as ~/.desk-autopilot/<slug>/logs/<KEY>.log holds it).
-import { appendFileSync, chmodSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { scratch } from './scratch.mjs';
 import { call as callPort, freePort } from './local-http.mjs';
 
@@ -35,7 +36,7 @@ const QUEUE_FILE = join(process.env.DESK_HOME, 'repos', SLUG, 'queue.json');
 mkdirSync(join(process.env.DESK_HOME, 'repos', SLUG), { recursive: true });
 const FIX_AT = new Date(Date.now() - 60e3).toISOString();
 writeFileSync(QUEUE_FILE, JSON.stringify({ version: 1, batch: 'w', concurrency: 2, base: 'main',
-  base_fix: { running: 's-9', tries: [{ try: 1, at: FIX_AT, session: 's-9' }] }, tickets: {
+  base_fix: { running: 's-9', idle_passes: 3, tries: [{ try: 1, at: FIX_AT, session: 's-9' }] }, tickets: {
   'DS-679': { key: 'DS-679', state: 'running', location: 'cloud', spawned_at: SPAWNED },
   'DS-676': { key: 'DS-676', state: 'running', spawned_at: SPAWNED, model: 'claude-opus-5-5', effort: 'high', idle_passes: 0, port: 4831, login: { email: 'ben@studia.example' } },
   'DS-677': { key: 'DS-677', state: 'running', spawned_at: new Date(Date.now() - 5 * 60e3).toISOString(), idle_passes: 2, fix: { pr: 9, try: 1, of: 2 } },
@@ -124,11 +125,21 @@ t('the workers read needs the window signed in', (await call('GET', '/api/worker
 t('a ticket running in a cloud session is not a worker here', list.workers.some((w) => w.key === 'DS-679'), false);
 const fixW = list.workers.find((w) => w.key === 'base-main');
 t('a batch\'s running base conflict fix is a worker, on its try, with its log', [fixW?.spawned_at, fixW?.fix_try, fixW?.log?.endsWith('/logs/base-main.log')], [FIX_AT, 1, true]);
+t('AC3 a base conflict fix carries the idle passes the pass counted for it', fixW?.idle_passes, 3);
 writeFileSync(join(LOGS, 'base-main.log'), line(L.spawn()));
 const fx = stream([`${SLUG}/base-main`]);
 await until(() => fx.events.length);
 t('a base conflict fix\'s log is streamed by its id', [fx.status, fx.events[0]?.data.events.map((e) => e.kind)], [200, ['spawn']]);
 fx.close();
+await until(() => server.workers.open === 0);
+const queue = JSON.parse(readFileSync(QUEUE_FILE, 'utf8'));
+writeFileSync(QUEUE_FILE, JSON.stringify({ ...queue, base_fix: { ...queue.base_fix, running: null } }));
+const fx2 = stream([`${SLUG}/base-main`, ID]);
+await until(() => fx2.events.length >= 2);
+t('a base conflict fix the pass has finished is still streamed, beside the other logs watched', [fx2.status, fx2.events.map((e) => e.data.key).sort()], [200, [`${SLUG}/DS-676`, `${SLUG}/base-main`]]);
+t('a finished base conflict fix is no longer a running worker', (await get('/api/workers')).body.workers.some((w) => w.key === 'base-main'), false);
+fx2.close();
+writeFileSync(QUEUE_FILE, JSON.stringify(queue));
 await until(() => server.workers.open === 0);
 
 // ---- the stream's own refusals
@@ -231,6 +242,10 @@ writeFileSync(join(LOGS, 'DS-678.log'), line(L.spawn()));
 const sp = await until(() => c.of('spawn')[0]);
 t('its log starting is streamed as it is written', sp?.data.key, `${SLUG}/DS-678`);
 c.close();
+// A finished round the pass kept gzipped is read unpacked.
+writeFileSync(join(LOGS, 'DS-678.log.round1.gz'), gzipSync([L.spawn(), L.tool('g1', 'Read', { file_path: '/w/a.mjs' })].map(line).join('')));
+const gz = await get(`/api/repos/${SLUG}/tickets/DS-678/rounds/1`);
+t('AC9 a gzipped earlier round is read as its events', [gz.status, gz.body?.events?.map((e) => e.kind)], [200, ['spawn', 'tool']]);
 
 // ---- AC11: a log the server cannot read
 const root = process.getuid?.() === 0;
