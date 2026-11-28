@@ -68,11 +68,22 @@ Stage 7 session on the ticket's tier. Every
 preflight also asks each one set for one word on its own, so a value the CLI rejects fails the
 preflight with a `FINDER` or `TEXT` line naming the row and the value, and no worker spawns. Neither
 is set until the eval harness shows finding quality holds on the cheaper model. The `finder-model`
-lever trials exactly that: on a ticket whose arms have it on, `desk-env model finder` prints the
-lever's alias (`sonnet`, config-schema's `FINDER_MODEL_LEVER`, which its registry entry records as
-`model`) whatever `finder=` says, and the blind audit compares the two arms. Only the routed finders
-move: the simplicity finder reads `desk-env model finder --row`. A repo whose `finder=` already
-names that alias never draws it.
+lever trials exactly that: a ticket drawn on for it carries one of its models (`sonnet` or `haiku`,
+the registry entry's `values`), `desk-env model finder` prints that alias whatever `finder=` says,
+and each model is weighed against `config`, the row's finders, with the blind audit as for any
+quality-risk lever. Only the routed finders move: the simplicity finder reads
+`desk-env model finder --row`. A repo whose `finder=` already names one of its models never draws it.
+The preflight proves the drawn alias as its `FINDER` check; one the CLI cannot start on runs the
+ticket's finders on the row's `finder=` instead, named by the queue's `finder_fallback` and the start's
+`runs.jsonl` line, and the ticket is left out of the lever's evidence. A ticket pinned while the lever
+had two arms (on, with no model) reads as `sonnet`, which its on arm meant then.
+
+The `worker-model` lever trials the worker's own model the same way: a ticket drawn on for it runs
+every start on its model (`sonnet`) in place of the standard and high models, its Stage 7 text model
+and finder model left as the row sets them. A model the CLI cannot start on fails the preflight's
+`MODEL` check, and the start runs on the row's model instead: the queue's `model_fallback` and the
+start's `runs.jsonl` line name the model it drew, and the ticket is left out of the lever's evidence.
+A repo whose `standard=` already names its model never draws it, nor does one with cloud workers.
 
 **The effort each worker session runs at is config §3b "Worker effort"** (`desk-env effort <start>`
 prints it), read only with the `effort` lever on (config §3b "Phase 0 levers"). Off, no `--effort` is
@@ -120,11 +131,15 @@ ticket goes to a cloud session while "Cloud sessions at once" has room. Local sl
 local-only tickets: a cloud-able one takes a local slot only with the cloud full, a local slot left free
 for the whole last pass, and one free now beyond those the local-only tickets behind it want. The
 ticket records where it started and why (`start_place`), which desk-q's ticket screen shows as Place.
-**While you use this computer** (processes that are not desk workers, their dev servers or test runs,
-or desk itself, hold more memory or CPU than the machine profile's `person-baseline-gb` and
-`person-baseline-cpu` by `person-use-gb` or `person-use-cpu`), the local cap drops to
-`person-use-floor` (1 unset), for local-only tickets, and cloud-able tickets go only to the cloud. No
-running worker is stopped. The cap comes back once your use has stayed under the threshold for
+**While you use this computer** (the keyboard or mouse has had input within `person-idle-min`
+minutes, 5 unset), the local cap drops to `person-use-floor` (1 unset), for local-only tickets, and
+cloud-able tickets go only to the cloud. No running worker is stopped. Input idle for longer turns the
+mode off at once, whatever memory and CPU read. The idle time comes from `ioreg` on macOS,
+GetLastInputInfo through PowerShell on Windows and WSL, and `xprintidle` or logind on Linux. Only where
+none of those gives a reading does the fallback decide, and the line says so: processes that are not
+desk workers, their dev servers or test runs, or desk itself, holding more memory or CPU than the
+machine profile's `person-baseline-gb` and `person-baseline-cpu` by `person-use-gb` or
+`person-use-cpu`, with the cap coming back once that has stayed under the threshold for
 `person-use-calm-min` minutes (10 unset). Unset, the baseline is 15% of `memory-gb` and 5% of
 `cpu-cores`, and the threshold 10% of `memory-gb` and 25% of `cpu-cores`. The mode is off unless the
 machine's own profile has `person-use=on` (`desk-env machine set person-use=on`): unset or `off`, and
@@ -184,9 +199,18 @@ stopped. A cloud spawn is held by weekly
 usage pacing like a local one. Since a cloud session writes no usage reading here, a held pass
 still makes its probe call while only cloud workers run.
 The session is named `<repo>-ticket-<KEY>` (`--name`) and stays open in claude.ai/code once its PR
-merges: nothing here can archive it. So the batch's finished cloud sessions are one desk-needs-you
-item, naming each with its URL, which the person archives by hand; its done records them so none is
-asked about twice.
+merges, since the CLI has no archive command. So once its PR merges (or the queue archives the
+ticket) the pass ends it: it sends the closing follow-up (`claude -p "The ticket is finished: stop,
+make no more commits or pushes" --cloud <id>`), or runs `claude archive <id>` where `claude --help`
+lists one, and records it as ended in the repo's `cloud-archived.json` with its branch's head on
+origin then. desk-q's Costs view lists the sessions ended in the last week, each `ended`, `end
+failed` or `pushed after`. A pass that sees the branch move past that head within the week records
+the push. The batch's desk-needs-you item lists only the sessions the person must archive by hand:
+one whose end failed (it is not retried), one that pushed after it, and one recorded abandoned
+(`queue.mjs stop`, a fix try's restart), which the pass leaves alone because a new session may be
+working the same branch. A done one not yet ended waits for the next pass, which says why it could
+not end it. Its done records them so none is asked about twice. A clean end is kept 30 days, then
+recorded as archived, so no pass ends that session again.
 
 **A ticket admitted mid-batch is placed the same way.** `queue.mjs admit`, which every mid-batch
 route admits through (intake, `/desk-admit`, an approved epic plan's children, a ticket handed over
