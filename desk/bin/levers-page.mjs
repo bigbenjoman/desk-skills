@@ -38,8 +38,7 @@ export function pageAge(generatedAt, now) {
 // nothing has tried since, and the age banner says the supervisor may have stopped. Runs in the browser too.
 export function bannerHtml(age, since, failed, now) {
   if (failed && now - Date.parse(failed.ts) <= 3600 * 1000) {
-    const h = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-    return `<div role="status" class="banner banner-stale"><span class="banner-title"><span class="dot" style="background:#D97706"></span>Levers couldn’t update at ${h(failed.at)}</span><span class="banner-body">${h(failed.why)} You’re seeing the build from ${since}. Press <span class="key">v</span> in desk-q to try again.</span></div>`;
+    return `<div role="status" class="banner banner-stale"><span class="banner-title"><span class="dot" style="background:#D97706"></span>Levers couldn’t update at ${esc(failed.at)}</span><span class="banner-body">${esc(failed.why)} You’re seeing the build from ${since}. Press <span class="key">v</span> in desk-q to try again.</span></div>`;
   }
   if (age.state === 'stale') {
     return `<div role="status" class="banner banner-stale"><span class="banner-title"><span class="dot" style="background:#D97706"></span>Updated ${age.words}</span><span class="banner-body">The supervisor may have stopped, so these numbers may be behind. Press <span class="key">v</span> in desk-q to rebuild the page.</span></div>`;
@@ -1159,6 +1158,7 @@ button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid #11
 const SCRIPT = `(function () {
 var ageWords = ${ageWords.toString()};
 var pageAge = ${pageAge.toString()};
+var esc = ${esc.toString()};
 var bannerHtml = ${bannerHtml.toString()};
 var data = JSON.parse(document.getElementById('levers-view').textContent);
 var build = document.getElementById('levers-build');

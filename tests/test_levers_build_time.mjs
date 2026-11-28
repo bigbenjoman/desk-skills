@@ -1,6 +1,6 @@
 // suite: levers build time (the Levers view and page built from inputs as large as the machine's)
 // layer: L1
-import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -8,6 +8,9 @@ const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; cons
 process.env.HOME = scratch('levers-build-home-');
 const V = await import('../desk/bin/levers-view.mjs');
 const P = await import('../desk/bin/levers-page.mjs');
+const C = await import('../desk/bin/desk-changes.mjs');
+const { writeSlices } = await import('../desk/bin/levers-slices.mjs');
+const { writeJsonAtomic, writeTextAtomic } = await import('../desk/bin/dir-lock.mjs');
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -72,17 +75,21 @@ for (const r of REPOS) {
     v: 1, id: `l${i}`, at: iso(NOW - 30 * DAY + i * Math.floor((30 * DAY) / r.events)), repo: r.slug, lever: LEVERS[i % LEVERS.length],
     kind: 'transition', from: 'off', to: 'trial', actor: 'controller', reason_code: 'row_change',
   }))));
-  // The change log, 1,250 entries over the 30 days across the four repos.
-  const side = (k) => ({ accepted: 8 + (k % 5), costed: 8, median_usd: 14.2 + (k % 3), audited: 4, p0: 0, p1: 0.25, p2: 1 });
+  // The change log, 1,250 entries over the 30 days across the four repos; their before and after
+  // figures are worked out from the spend inside the timed build, as changeLog does.
   logs[r.slug] = Array.from({ length: r.changes }, (_, i) => {
     const kind = i % 10 === 0 ? 'config' : i % 25 === 1 ? 'claude' : 'pr';
     const at = iso(NOW - 30 * DAY + Math.floor((i * 30 * DAY) / r.changes));
-    if (kind === 'config') return { kind, at, row: '§3b Phase 0 levers', from: ['none'], to: ['auto'], before: side(i), after: side(i + 1) };
-    if (kind === 'claude') return { kind, at, from: '2.1.40', to: '2.1.41', ticket: `T-${i}`, before: side(i), after: side(i + 1) };
-    return { kind, at, pr: 1000 + i, ticket: `T-${i}`, title: `fix(levers): change number ${i} to how a worker behaves`, sha: `${i}`.padStart(40, 'a'), paths: ['skills/desk-ticket/SKILL.md'], before: side(i), after: side(i + 1) };
+    if (kind === 'config') return { kind, at, row: '§3b Phase 0 levers', from: ['none'], to: ['auto'] };
+    if (kind === 'claude') return { kind, at, from: '2.1.40', to: '2.1.41', ticket: `T-${i}` };
+    return { kind, at, pr: 1000 + i, ticket: `T-${i}`, title: `fix(levers): change number ${i} to how a worker behaves`, sha: `${i}`.padStart(40, 'a'), paths: ['skills/desk-ticket/SKILL.md'] };
   });
 }
-const changeLogs = (r) => ({ log: { window_days: 7, entries: logs[r.slug] ?? [] }, error: null });
+const WINDOW = 7 * DAY;
+const withFigures = (entries, tickets) => entries.map((e) => {
+  const at = Date.parse(e.at);
+  return { ...e, before: C.sideOf({ tickets, audits: [], from: at - WINDOW, to: at }), after: C.sideOf({ tickets, audits: [], from: at, to: at + WINDOW }) };
+});
 
 // Each repo's merged tickets in one batch, as many as its changes, each with a worker log of about
 // 12 KB: the spend the change log's figures read, parsed from every log on a build with no cache yet.
@@ -103,22 +110,33 @@ for (const r of REPOS) {
   batchesOf[r.slug] = [{ name: null, queue: join(state, 'queue.json'), state }];
 }
 
-// AC1: the view and the page in under 30 seconds, with every merged ticket's spend read from its
-// worker logs on a build with no cache yet. The change log's git read is the fixture's (`changeLogs`),
-// so the spend is read here as readChangeLog reads it.
+// AC1: everything a refresh does in under 30 seconds: every merged ticket's spend read from its worker
+// logs on a build with no cache yet, the change log's figures from that spend, the view, the page, and
+// writing view.json, its slices, the Changes slices and the page. The change log's git read is the
+// fixture's (`changeLogs`), so the spend and figures are worked out here as readChangeLog does.
 {
+  const out = join(base, 'cold');
   const t0 = Date.now();
-  const memo = V.spendMemo(join(base, 'cold', 'change-spend.json'));
-  const spent = REPOS.flatMap((r) => V.mergedSpend(r.slug, batchesOf[r.slug], NOW, memo));
+  const memo = V.spendMemo(join(out, 'change-spend.json'));
+  const spent = Object.fromEntries(REPOS.map((r) => [r.slug, V.mergedSpend(r.slug, batchesOf[r.slug], NOW, memo)]));
   memo.save();
+  const figured = Object.fromEntries(REPOS.map((r) => [r.slug, withFigures(logs[r.slug], spent[r.slug])]));
   const t1 = Date.now();
+  const changeLogs = (r) => ({ log: { window_days: 7, entries: figured[r.slug] ?? [] }, error: null });
   const view = V.buildView({ root, configRoot, now: NOW, tz: 'Europe/London', generatedAt: NOW, changeLogs });
   const t2 = Date.now();
   const html = P.renderPage(view);
+  writeJsonAtomic(join(out, 'view.json'), view);
+  writeSlices(out, view);
+  V.writeChangesSlices(view, out, NOW);
+  writeTextAtomic(join(out, 'index.html'), html);
   const t3 = Date.now();
-  console.log(`     spend ${t1 - t0} ms, view ${t2 - t1} ms, page ${t3 - t2} ms, ${(html.length / 1e6).toFixed(1)} MB`);
-  t('DS-1067 AC1 the fixture has 1,250 merged tickets with their logs, and 1,250 changes in 4 repos', `${spent.filter((x) => x.cost > 0).length} ${view.panels.change_log.entries.length} ${view.repos.length}`, '1250 1250 4');
-  t('DS-1067 AC1 the spend, the view and the page build in under 30 s', t3 - t0 < 30_000, true);
+  console.log(`     spend and figures ${t1 - t0} ms, view ${t2 - t1} ms, page and writes ${t3 - t2} ms, ${(html.length / 1e6).toFixed(1)} MB`);
+  const costed = Object.values(spent).flat().filter((x) => x.cost > 0).length;
+  t('DS-1067 AC1 the fixture has 1,250 merged tickets with their logs, and 1,250 changes in 4 repos', `${costed} ${view.panels.change_log.entries.length} ${view.repos.length}`, '1250 1250 4');
+  t('DS-1067 AC1 each change\'s figures come from the spend read', figured['bigbenjoman__desk-skills'][500].before.costed > 0, true);
+  t('DS-1067 AC1 the refresh wrote the view, the page and the Changes slices', ['view.json', 'index.html', join('view', 'changes-1.json')].every((f) => existsSync(join(out, f))), true);
+  t('DS-1067 AC1 the spend, the figures, the view, the page and their writes take under 30 s', t3 - t0 < 30_000, true);
 }
 
 // A merged ticket's spend is read from its worker logs once: a later build with the same queue entry
