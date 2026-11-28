@@ -88,7 +88,7 @@ import { latest as latestMerge, readLog as readMergeLog, shortSha } from './merg
 import { agentVersion, lockVersion, oldCode, readInstalled } from './installed.mjs';
 import { START_TRIES_MAX } from './base-fix.mjs';
 import { heldHoldOf } from './pass/report.mjs';
-import { queueLine } from './suite-wait.mjs';
+import { holderText, queueLine } from './suite-wait.mjs';
 import { pageState, refresh as refreshLevers, whereOf } from './levers-refresh.mjs';
 import { PAGE_RESUMES, uploadPause, uploadQueueFile } from './upload-queue.mjs';
 import { newBuild, oneBuild } from './build-memo.mjs';
@@ -3054,7 +3054,7 @@ function holdDetail(s, { holders = true } = {}) {
   if (h?.action?.cmd) out.push(`${h.action.text}: ${h.action.cmd}`);
   return [...new Set(out.map(tildeOf))];
 }
-const holderItems = (h) => (h?.holders ?? []).map((x) => `${x.repo ? `${String(x.repo).split('/').pop()}: ` : ''}${x.where}: ${x.cmd}, ${Number.isFinite(x.heldS) ? `held ${span(x.heldS * 1000)}` : 'held for an unknown time'}${Number.isFinite(x.expectedS) ? `, usually ${span(x.expectedS * 1000)}` : ''}`).map(tildeOf);
+const holderItems = (h) => (h?.holders ?? []).map((x) => `${x.repo ? `${String(x.repo).split('/').pop()}: ` : ''}${holderText(x, { cut: null, age: span })}${Number.isFinite(x.expectedS) ? `, usually ${span(x.expectedS * 1000)}` : ''}`).map(tildeOf);
 
 // The test lock is the one hold every repo's passes share: a batch's pass held by it, as its record's
 // structured hold says, or null.
@@ -3243,8 +3243,10 @@ function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
 const DETAILS_HINT = 'd details';
 function noteLines(notes, w, width = null, { details = null } = {}) {
   const lead = 4 + 2 + w + 1;
-  const words = notes.flatMap((n) => [n.text, ...(n.more ?? [])]).flat().flatMap(([s]) => s.split(' '));
-  const under = width != null && width - lead < Math.max(12, ...words.map((x) => x.length));
+  // Shown detail items count too, each word with the 2 columns their wrap keeps back.
+  const words = notes.flatMap((n) => [n.text, ...(n.more ?? [])]).flat().flatMap(([s]) => s.split(' ')).map((x) => x.length);
+  const items = details ? notes.flatMap((n) => n.detail ?? []).flatMap((s) => s.split(' ')).map((x) => x.length + 2) : [];
+  const under = width != null && width - lead < Math.max(12, ...words, ...items);
   const ind = under ? 6 : lead;
   const wrap = (segs, by = 0) => (width == null ? [segs] : wrapSegs(segs, Math.max(12, width - ind - by)));
   return notes.flatMap((n, i) => {
@@ -3315,7 +3317,7 @@ export function readHidden(now = Date.now(), file = hiddenWarningsFile()) {
 export const writeHidden = (hidden, file = hiddenWarningsFile()) =>
   writeJsonAtomic(file, { hidden: Object.fromEntries([...hidden].map(([k, at]) => [k, new Date(at).toISOString()])) });
 // Home's notes less those `hidden` holds, one grey line counting them where the first was.
-function withoutHidden(notes, hidden) {
+export function withoutHidden(notes, hidden) {
   const off = hidden ? notes.filter((n) => isWarning(n) && hidden.has(noteKey(n))) : [];
   if (!off.length) return notes;
   const out = notes.filter((n) => !off.includes(n));
