@@ -145,6 +145,18 @@ const BENCH_RULES = Object.freeze({
   'person-use-cpu': { ok: (n) => n > 0, want: 'a number of CPU cores over 0', why: 'CPU cores over person-baseline-cpu that read as the person using this computer' },
   'person-use-floor': { ok: (n) => Number.isInteger(n) && n >= 0, want: 'a whole number of local workers', why: 'the local cap while the person uses this computer, for local-only tickets' },
   'person-use-calm-min': { ok: (n) => n >= 0, want: 'a number of minutes', why: 'minutes the person\'s use must stay under the threshold before the local cap comes back' },
+  // The worker-cap rows (worker-cap.mjs): each unset reads as its default, worked out from the profile.
+  'worker-cap-adjust': onOffRule('worker-cap-adjust',
+    'on raises or lowers the cap in autopilot-concurrency by one from measured memory, swap, lock waits, usage and open PRs, between worker-cap-floor and worker-cap-ceiling; off when unset'),
+  'worker-cap-floor': { ok: (n) => Number.isInteger(n) && n >= 1, want: 'a whole number of workers, 1 or more', why: 'the lowest local worker cap worker-cap-adjust lowers to' },
+  'worker-cap-ceiling': { ok: (n) => Number.isInteger(n) && n >= 1, want: 'a whole number of workers, 1 or more', why: 'the highest local worker cap worker-cap-adjust raises to' },
+  'worker-cap-raise-min': { ok: (n) => n >= 0, want: 'a number of minutes', why: 'minutes at the cap with room to spare before worker-cap-adjust raises it' },
+  'worker-cap-raise-gb': { ok: (n) => n > 0, want: 'a number of GB over 0', why: 'GB available (MemAvailable) that must hold for the whole time before a raise' },
+  'worker-cap-lower-gb': { ok: (n) => n >= 0, want: 'a number of GB', why: 'GB available (MemAvailable) under which readings count toward a lower' },
+  'worker-cap-lower-readings': { ok: (n) => Number.isInteger(n) && n >= 1, want: 'a whole number of readings, 1 or more', why: 'readings in a row under worker-cap-lower-gb before the cap is lowered' },
+  'worker-cap-swap-gb': { ok: (n) => n >= 0, want: 'a number of GB', why: 'GB of swap in use over which the cap is lowered' },
+  'worker-cap-lock-share': { ok: (n) => n > 0 && n <= 1, want: 'a share over 0, at most 1', why: 'lock waits as a share of the hold point that a raise must stay under' },
+  'worker-cap-open-prs': { ok: (n) => Number.isInteger(n) && n >= 0, want: 'a whole number of PRs', why: 'open PRs a raise must stay at or under; 2 x the cap when unset' },
 });
 // The lever rows profileProblems checks, each with what reads as off when its row is wrong.
 const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off']]);
