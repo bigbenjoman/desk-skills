@@ -7,7 +7,7 @@ import { TicketLink } from './frame.jsx';
 import { ticketPath } from './routes.js';
 import { clock } from './system.jsx';
 import { WorkerLive } from './workers.jsx';
-import { listed } from './words.js';
+import { listed, stageName } from './words.js';
 
 const TABS = new Set(['overview', 'live', 'pr']);
 
@@ -29,8 +29,6 @@ const TEXT = { run: 'text-run', ready: 'text-ready', merge: 'text-merge', wait: 
 
 const capital = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 const sentence = (s) => (/[.!?]$/.test(s) ? s : `${s}.`);
-// "4/9 verify" as the page says it: "4/9 Verify".
-const stageName = (label) => String(label).replace(/^(\S+)\s+(\S)/, (_, n, c) => `${n} ${c.toUpperCase()}`);
 const stageText = (s) => (s ? `stage ${stageName(s.label)}${s.at ? ` since ${clock(s.at)}` : ''}` : 'stage not reported yet');
 
 // The state line: whether the ticket moves without Ben, as { lead, rest, tone } (§6.1).

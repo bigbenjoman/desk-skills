@@ -179,6 +179,51 @@ describe('a worker\'s live view', () => {
     expect(screen.queryByRole('button', { name: /Jump to latest/ })).toBeNull();
   });
 
+  it('AC8: turning Follow off with its button counts only the events that arrive after', async () => {
+    const s = focused();
+    await screen.findByText('Reading its log…');
+    backfill(s, [tool('t0', 'Read', '/w/a.mjs'), tool('t1', 'Read', '/w/b.mjs')]);
+    fireEvent.click(screen.getByRole('button', { name: /Follow/ }));
+    expect(screen.getByRole('button', { name: /Follow/ }).getAttribute('aria-pressed')).toBe('false');
+    expect(screen.queryByRole('button', { name: /Jump to latest/ })).toBeNull();
+    for (let i = 1; i <= 3; i += 1) s.send('worker', { key: ID, ...tool(`n${i}`, 'Grep', `p${i}`, 1000) });
+    s.send('worker', { key: ID, kind: 'output', id: 'n3', offset: 9, round: 1, lines: 1, error: false, at: iso(500) });
+    expect(screen.getByRole('button', { name: /Jump to latest/ }).textContent).toBe('Jump to latest ↓ (3 new)');
+  });
+
+  it('AC8: the new count keeps growing once the window keeps only its last 2000 events', async () => {
+    const s = focused();
+    await screen.findByText('Reading its log…');
+    backfill(s, Array.from({ length: 2000 }, (_, i) => tool(`b${i}`, 'Grep', `q${i}`)));
+    fireEvent.click(screen.getByRole('button', { name: /Follow/ }));
+    for (let i = 1; i <= 12; i += 1) s.send('worker', { key: ID, ...tool(`n${i}`, 'Grep', `p${i}`, 1000) });
+    expect(screen.getByRole('button', { name: /Jump to latest/ }).textContent).toBe('Jump to latest ↓ (12 new)');
+  });
+
+  it('AC9: a backfill holding a rotation files the round before it as round 1, which Show round 1 shows', async () => {
+    const s = focused({ workers: [worker('DS-676', { fix_try: 1 })], ready: [], next_pass_at: null });
+    await screen.findByText('Reading its log…');
+    backfill(s, [tool('t0', 'Read', '/w/round-one.mjs'), { kind: 'rotated', round: 2, at: at(11, 20) }, tool('t1', 'Read', '/w/round-two.mjs')], { round: 2 });
+    const divider = [...document.querySelectorAll('[data-marker]')].find((d) => d.textContent.startsWith('Round 2'));
+    expect(divider.textContent).toBe('Round 2 · fix try 1 started 11:20 · Show round 1');
+    expect(screen.queryByText('/w/round-one.mjs')).toBeNull();
+    fireEvent.click(within(divider).getByRole('button', { name: 'Show round 1' }));
+    expect(screen.getByText('/w/round-one.mjs')).toBeTruthy();
+    expect(s.get.mock.calls.filter(([u]) => u.includes('/rounds/'))).toHaveLength(0);
+  });
+
+  it('AC9: a window opening on round 2 shows its divider, and Show round 1 reads round 1 from the server', async () => {
+    const s = focused({ workers: [worker('DS-676', { fix_try: 1 })], ready: [], next_pass_at: null },
+      { [`/api/repos/${SLUG}/tickets/DS-676/rounds/1`]: { round: 1, events: [tool('t0', 'Read', '/w/round-one.mjs')] } });
+    await screen.findByText('Reading its log…');
+    backfill(s, [{ kind: 'rotated', round: 2, at: at(11, 20) }, tool('t1', 'Read', '/w/round-two.mjs')], { round: 2 });
+    const divider = [...document.querySelectorAll('[data-marker]')].find((d) => d.textContent.startsWith('Round 2'));
+    expect(divider.textContent).toBe('Round 2 · fix try 1 started 11:20 · Show round 1');
+    await act(async () => { fireEvent.click(within(divider).getByRole('button', { name: 'Show round 1' })); });
+    expect(s.get.mock.calls.map(([u]) => u).filter((u) => u.includes('/rounds/'))).toEqual([`/api/repos/${SLUG}/tickets/DS-676/rounds/1`]);
+    expect(await screen.findByText('/w/round-one.mjs')).toBeTruthy();
+  });
+
   it('AC9: a log rotated to a new round shows the round\'s divider, and Show round 1 shows the round before', async () => {
     const s = focused({ workers: [worker('DS-676', { fix_try: 1 })], ready: [], next_pass_at: null });
     await screen.findByText('Reading its log…');

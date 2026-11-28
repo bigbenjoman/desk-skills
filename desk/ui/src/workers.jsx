@@ -6,45 +6,42 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './icons.jsx';
 import { clock } from './system.jsx';
-import { plural } from './words.js';
+import { listed, plural, stageName } from './words.js';
 
 export const NO_STOP = 'To stop a worker, use /desk-reboot or the terminal. Desk has no safe stop button yet.';
 export const NO_LOG_YET = 'Preflight: getting the worktree and subscription ready. The log starts when the worker does.';
-export const STAGE_NOTE = "desk-ticket's stages. The PR opens at 7/9. Merging comes after, from the merge driver, not the worker.";
+const STAGE_NOTE = "desk-ticket's stages. The PR opens at 7/9. Merging comes after, from the merge driver, not the worker.";
 // A worker is shown as maybe stuck once its log has not grown for STUCK_PASSES passes and nothing has
 // happened in it for STUCK_MS (§7.1).
-export const STUCK_MS = 10 * 60 * 1000;
-export const STUCK_PASSES = 2;
+const STUCK_MS = 10 * 60 * 1000;
+const STUCK_PASSES = 2;
 const TLOG_LINES = 4;
 const OUTPUT_LINES = 8;
 const KEEP = 2000;
 const REFRESH_MS = 15_000;
 
 // desk-ticket's stages, as its SKILL.md numbers them (§7.2), with what the hero line says a worker in each is doing.
-export const STAGES = [['0', 'Triage', 'Triaging'], ['1', 'Branch', 'Branching'], ['2', 'Understand', 'Understanding'], ['3', 'Implement', 'Implementing'],
+const STAGES = [['0', 'Triage', 'Triaging'], ['1', 'Branch', 'Branching'], ['2', 'Understand', 'Understanding'], ['3', 'Implement', 'Implementing'],
   ['4', 'Verify', 'Verifying'], ['4b', 'Self-review', 'Self-reviewing'], ['5', 'Evidence', 'Gathering evidence'], ['6', 'Hygiene', 'Tidying up'],
   ['7', 'PR', 'Opening the PR'], ['8', 'Jira', 'Updating Jira'], ['9', 'Cleanup', 'Cleaning up']];
 // "4/9 verify" -> "4"; "4b/9 self-review" -> "4b".
 const stageId = (label) => { const m = /^\s*(\d+b?)\s*\//i.exec(String(label ?? '')); return m ? m[1].toLowerCase() : null; };
 const stageAt = (label) => STAGES.findIndex(([id]) => id === stageId(label));
-// "4/9 verify" as the screen says it: "4/9 Verify".
-export const stageName = (label) => String(label ?? '').replace(/^(\S+)\s+(\S)/, (_, n, c) => `${n} ${c.toUpperCase()}`);
 
 // "15m", "2h 14m", "3h 02m".
-export const took = (ms) => {
+const took = (ms) => {
   const m = Math.max(0, Math.floor(ms / 60000));
   return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
 };
 // "4 s ago", "3 min ago".
-export const ago = (ms) => (ms < 60_000 ? `${Math.max(0, Math.floor(ms / 1000))} s ago` : `${Math.floor(ms / 60_000)} min ago`);
+const ago = (ms) => (ms < 60_000 ? `${Math.max(0, Math.floor(ms / 1000))} s ago` : `${Math.floor(ms / 60_000)} min ago`);
 // A model id as a word: "claude-opus-5-5" -> "opus".
-export const modelWord = (m) => {
+const modelWord = (m) => {
   if (!m || m === 'default') return null;
   const w = /(opus|sonnet|haiku|fable)/i.exec(m);
   return w ? w[1].toLowerCase() : /codex|gpt/i.test(m) ? 'codex' : m;
 };
 const ms = (iso) => { const t = Date.parse(iso ?? ''); return Number.isNaN(t) ? null : t; };
-const list = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
 
 function useNow(every = 1000) {
   const [now, setNow] = useState(() => Date.now());
@@ -54,15 +51,18 @@ function useNow(every = 1000) {
 
 // ---- one log, as the stream builds it ----
 
-const EMPTY = { events: [], rounds: [], round: 1, seq: 0, lastAt: null, logAt: null, model: null, effort: null, session: null, stage: null, stages: {},
+// `seq` numbers every event kept, and `arrived` counts the ones that add to the stream (all but a
+// call's output, which fills in its card): both only grow, though only the last KEEP events are kept.
+const EMPTY = { events: [], rounds: [], round: 1, seq: 0, arrived: 0, lastAt: null, logAt: null, model: null, effort: null, session: null, stage: null, stages: {},
   progress: {}, error: null, waiting: false, backfilled: false };
 // `s` with event `e` applied.
-export function apply(s, e) {
+function apply(s, e) {
   const at = ms(e.at);
   const lastAt = at != null && (s.lastAt == null || at > s.lastAt) ? at : s.lastAt;
-  const push = (x = e) => ({ events: [...s.events, { ...x, seq: s.seq + 1 }].slice(-KEEP), seq: s.seq + 1 });
+  const arrived = s.arrived + (e.kind === 'output' ? 0 : 1);
+  const push = (x = e) => ({ events: [...s.events, { ...x, seq: s.seq + 1 }].slice(-KEEP), seq: s.seq + 1, arrived });
   switch (e.kind) {
-    case 'rotated': return { ...s, lastAt, waiting: false, rounds: [...s.rounds, { round: s.round, events: s.events }], round: e.round, events: [{ ...e, seq: s.seq + 1 }], seq: s.seq + 1 };
+    case 'rotated': return { ...s, lastAt, waiting: false, rounds: [...s.rounds, { round: s.round, events: s.events }], round: e.round, events: [{ ...e, seq: s.seq + 1 }], seq: s.seq + 1, arrived };
     case 'error': return { ...s, error: e };
     case 'waiting': return { ...s, waiting: true };
     case 'init': return { ...s, lastAt, model: e.model ?? s.model, session: e.session ?? s.session };
@@ -74,8 +74,16 @@ export function apply(s, e) {
   }
 }
 
+// A backfill as the log it starts: its events from the round the first of them is in, which is the
+// round the log is on less the rotations among them.
+const backfilled = (d) => {
+  const evs = d.events ?? [];
+  const round = Math.max(1, (d.round ?? 1) - evs.filter((e) => e.kind === 'rotated').length);
+  return { ...evs.reduce(apply, { ...EMPTY, round, logAt: ms(d.log_at) }), backfilled: true };
+};
+
 // The stream of the logs `ids` ("<slug>/<KEY>") name: { [id]: log }.
-export function useWorkerStream(ids, Events) {
+function useWorkerStream(ids, Events) {
   const [logs, setLogs] = useState({});
   const watch = ids.join(',');
   useEffect(() => {
@@ -87,7 +95,7 @@ export function useWorkerStream(ids, Events) {
       if (typeof d?.key !== 'string') return;
       setLogs((was) => ({ ...was, [d.key]: fn(was[d.key] ?? EMPTY, d) }));
     };
-    es.addEventListener('backfill', on((_, d) => ({ ...(d.events ?? []).reduce(apply, { ...EMPTY, round: d.round ?? 1, logAt: ms(d.log_at) }), backfilled: true })));
+    es.addEventListener('backfill', on((_, d) => backfilled(d)));
     es.addEventListener('worker', on((s, d) => apply(s, d)));
     return () => es.close();
   }, [watch, Events]);
@@ -118,7 +126,7 @@ function useWorkers(get, running, given = null) {
 // When a worker last did anything: the newest of its log's mtime and the events read from it.
 const lastOf = (w, log) => Math.max(ms(w?.log_at) ?? 0, log?.logAt ?? 0, log?.lastAt ?? 0) || null;
 // Whether it may be stuck (§7.1): no activity for STUCK_MS and a log that has not grown for STUCK_PASSES passes.
-export const stuckFor = (w, log, now) => {
+const stuckFor = (w, log, now) => {
   const last = lastOf(w, log);
   return (w?.idle_passes ?? 0) >= STUCK_PASSES && last != null && now - last > STUCK_MS ? now - last : null;
 };
@@ -202,11 +210,11 @@ export function idleLine(read) {
   if (!ready.length) return 'No worker is running. Nothing is ready to start.';
   const [first, ...rest] = ready;
   const where = [`${plural(first.count, 'ticket')} ${first.count === 1 ? 'is' : 'are'} ready in ${first.repo}`, ...rest.map((r) => `${r.count} in ${r.repo}`)];
-  return `No worker is running. ${list(where)}${read.next_pass_at ? `, and the next pass is at ${clock(read.next_pass_at)}` : ''}.`;
+  return `No worker is running. ${listed(where)}${read.next_pass_at ? `, and the next pass is at ${clock(read.next_pass_at)}` : ''}.`;
 }
 
 // "7 running · machine cap 30 · 27.5 GiB free"
-export function headerLine(m, n) {
+function headerLine(m, n) {
   const running = m?.running ?? n;
   return [`${running} running`, m?.cap != null && `machine cap ${m.cap}`, m?.avail_gib != null && `${Number(m.avail_gib).toFixed(1)} GiB free`].filter(Boolean).join(' · ');
 }
@@ -312,7 +320,7 @@ const Divider = ({ children }) => (
 );
 
 // The cards of one round's events.
-function Cards({ events, w, base, get, thinking, rounds, shownRounds, showRound }) {
+function Cards({ events, w, base, get, thinking, shownRounds, showRound }) {
   const outs = useMemo(() => new Map(events.filter((e) => e.kind === 'output').map((e) => [e.id, e])), [events]);
   const lastTool = events.findLast?.((e) => e.kind === 'tool');
   return events.map((e) => {
@@ -326,11 +334,12 @@ function Cards({ events, w, base, get, thinking, rounds, shownRounds, showRound 
       case 'preflight': return <Divider key={k}>Preflight{e.at ? ` ${clock(e.at)}` : ''}</Divider>;
       case 'stage': return <Divider key={k}>Stage {stageName(e.label)}{e.at ? ` · ${clock(e.at)}` : ''}</Divider>;
       case 'rotated': {
-        const before = rounds.filter((r) => r.round < e.round && r.events.length);
+        // Every round before this one, whether this window saw it or the server reads it from its kept log.
+        const before = Array.from({ length: Math.max(0, e.round - 1) }, (_, i) => i + 1);
         return (
           <Divider key={k}>
-            Round {e.round}{w?.fix_try != null ? ` · fix try ${w.fix_try}` : ''} started {clock(e.at)}
-            {before.map((r) => <span key={r.round}> · <button type="button" className="underline" aria-expanded={shownRounds.has(r.round)} onClick={() => showRound(r.round)}>{shownRounds.has(r.round) ? 'Hide' : 'Show'} round {r.round}</button></span>)}
+            Round {e.round}{w?.fix_try != null ? ` · fix try ${w.fix_try}` : ''}{e.at ? ` started ${clock(e.at)}` : ''}
+            {before.map((n) => <span key={n}> · <button type="button" className="underline" aria-expanded={shownRounds.has(n)} onClick={() => showRound(n)}>{shownRounds.has(n) ? 'Hide' : 'Show'} round {n}</button></span>)}
           </Divider>
         );
       }
@@ -395,24 +404,42 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
   const [follow, setFollow] = useState(true);
   const [seen, setSeen] = useState(0);
   const [shownRounds, setShownRounds] = useState(() => new Set());
+  // Earlier rounds this window did not see, read from the server: { [n]: { events } | { error } | { reading } }.
+  const [fetched, setFetched] = useState({});
   const box = useRef(null);
-  const counted = (log?.events ?? []).filter((e) => e.kind !== 'output').length + (log?.rounds ?? []).reduce((n, r) => n + r.events.length, 0);
-  // Follow keeps the newest event in view; scrolling up turns it off.
-  useLayoutEffect(() => { if (follow && box.current) box.current.scrollTop = box.current.scrollHeight; }, [follow, counted]);
+  const arrived = log?.arrived ?? 0;
+  // Follow keeps the newest event in view; scrolling up, or the Follow button, turns it off.
+  useLayoutEffect(() => { if (follow && box.current) box.current.scrollTop = box.current.scrollHeight; }, [follow, arrived]);
+  const stopFollowing = useCallback(() => { setFollow(false); setSeen(arrived); }, [arrived]);
   const onScroll = useCallback(() => {
     const el = box.current;
     if (!el) return;
     const bottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
-    if (!bottom && follow) { setFollow(false); setSeen(counted); } else if (bottom && !follow) setFollow(true);
-  }, [follow, counted]);
-  const fresh = follow ? 0 : Math.max(0, counted - seen);
-  const showRound = (n) => setShownRounds((was) => { const s = new Set(was); if (s.has(n)) s.delete(n); else s.add(n); return s; });
+    if (!bottom && follow) stopFollowing(); else if (bottom && !follow) setFollow(true);
+  }, [follow, stopFollowing]);
+  const fresh = follow ? 0 : Math.max(0, arrived - seen);
+  const rounds = log?.rounds ?? [];
+  const inMemory = (n) => rounds.find((r) => r.round === n && r.events.length) ?? null;
+  const readRound = async (n) => {
+    setFetched((f) => ({ ...f, [n]: { reading: true } }));
+    let got;
+    try {
+      const r = await get(`${base}/rounds/${n}`);
+      const b = await r.json();
+      got = r.ok ? { events: (b.events ?? []).map((e, i) => ({ ...e, seq: `r${n}.${i}` })) } : { error: b?.error?.message ?? `Round ${n} can't be read.` };
+    } catch { got = { error: `The server didn't answer, so round ${n} can't be read.` }; }
+    setFetched((f) => ({ ...f, [n]: got }));
+  };
+  const showRound = (n) => {
+    const opening = !shownRounds.has(n);
+    setShownRounds((was) => { const s = new Set(was); if (s.has(n)) s.delete(n); else s.add(n); return s; });
+    if (opening && !inMemory(n) && (!fetched[n] || fetched[n].error)) readRound(n);
+  };
   const hero = nowLine(log, label, now);
   const verdict = stuckVerdict(w, log, now);
   const last = lastOf(w, log);
   const err = log?.error;
-  const rounds = log?.rounds ?? [];
-  const cardProps = { w, base, get, thinking, rounds, shownRounds, showRound };
+  const cardProps = { w, base, get, thinking, shownRounds, showRound };
 
   return (
     <div className="flex min-h-full flex-col">
@@ -438,7 +465,7 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
       <div className="grid min-h-0 grow grid-cols-[1fr_340px]">
         <section className="relative flex min-h-0 flex-col gap-3 border-r border-border px-5 py-4">
           <div className="flex items-center gap-2">
-            <button type="button" aria-pressed={follow} className={follow ? `${OUTLINE} bg-secondary` : OUTLINE} onClick={() => setFollow((f) => !f)}><Icon name="arrow-down-to-line" size={14} />Follow</button>
+            <button type="button" aria-pressed={follow} className={follow ? `${OUTLINE} bg-secondary` : OUTLINE} onClick={() => (follow ? stopFollowing() : setFollow(true))}><Icon name="arrow-down-to-line" size={14} />Follow</button>
             <button type="button" aria-pressed={thinking} className={GHOST} onClick={() => setThinking((t) => !t)}>{thinking ? 'Hide thinking' : 'Show thinking'}</button>
           </div>
           <div aria-live="polite" className="sr-only">{label ? `Stage ${stageName(label)}. ` : ''}{verdict.text}</div>
@@ -458,12 +485,17 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
                 </div>
               ) : (
                 <>
-                  {rounds.filter((r) => shownRounds.has(r.round)).map((r) => (
-                    <div key={`round${r.round}`} data-round={r.round} className="flex flex-col gap-3 opacity-80">
-                      <Divider>Round {r.round}</Divider>
-                      <Cards events={r.events} {...cardProps} />
-                    </div>
-                  ))}
+                  {[...shownRounds].sort((a, b) => a - b).map((n) => {
+                    const got = inMemory(n) ?? fetched[n];
+                    return (
+                      <div key={`round${n}`} data-round={n} className="flex flex-col gap-3 opacity-80">
+                        <Divider>Round {n}</Divider>
+                        {got?.events ? <Cards events={got.events} {...cardProps} />
+                          : got?.error ? <p role="alert" className="m-0 text-[13px] text-fail">{got.error}</p>
+                            : <p className="m-0 text-sm text-muted-fg">Reading round {n}…</p>}
+                      </div>
+                    );
+                  })}
                   <Cards events={log.events} {...cardProps} />
                 </>
               )}
