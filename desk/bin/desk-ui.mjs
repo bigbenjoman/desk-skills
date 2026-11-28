@@ -29,8 +29,14 @@
 // one at a time, in the order they arrived; another repo's do not wait. Each command's exit maps to
 // the status (0 200, 10 202, 11 409, anything else 500), and the body is { exit, stdout, stderr }.
 // Every command run is appended to ~/.desk-autopilot/ui/audit.jsonl with its free text redacted.
-//   POST /api/repos/<slug>/tickets/<KEY>/record {action, text?, batch?}   needs-you.mjs record <batch> <KEY> <action> [text]
+//   POST /api/repos/<slug>/tickets/<KEY>/record {action, text?, batch?, confirm?}   needs-you.mjs record <batch> <KEY> <action> [text]
+//                                 a base-push item's approve grants the whole batch, so it needs confirm,
+//                                 the repo's name as typed; anything else is 400 and runs nothing
 //   POST /api/repos/<slug>/tickets/<KEY>/answer {text, approve?}  answer.mjs <KEY> [--approve] <text>
+//   POST /api/repos/<slug>/batch/approve {grant, confirm, batch}  queue.mjs set-batch approved.<grant>=true on that
+//                                 batch's queue (batch as needs-you names it); grant one of GRANTS, confirm the
+//                                 repo's name as typed: any other is 400 and runs nothing. A merge grant the
+//                                 config does not let the batch take, or one it has already, is 409
 //   POST /api/repos/<slug>/tickets/<KEY>/undo-not-now {}          not-now.mjs clear "<question>", in that batch's
 //                                 state: the newest entry the not-now register holds for <KEY>, put off in
 //                                 the last UNDO_MS; none is 400 and runs nothing
@@ -45,6 +51,8 @@
 // desk-q-model.mjs prVerdictJson's; GET …/<KEY>/pr/jobs/<id>/log is the last 40 lines of one of its checks' job logs.
 //
 // The Inbox: GET /api/inbox is needs-you.mjs list --json --no-settle, which writes nothing, with
+// `grants` ({ <batch as needs-you names it>: { merge: 'config' | 'batch' | 'ask' | 'off' } }: whether its
+// green PRs merge by the config, by the batch's grant, could on a grant, or never), and
 // `settled_at` (the last settling list's time), `github` (what the last check of GitHub found:
 // { ok } or { ok: false, reason: 'down' | 'signin', detail }), `next_pass_at` / `next_checkin_at`, and
 // `recorded`: the answers needs-you's records log holds from the last RECORDED_MS, wherever they were
@@ -154,6 +162,17 @@ const MAX_WRITE_BODY = 6 * MAX_TEXT + 1024;
 const WRITE_TIMEOUT_MS = 5 * 60 * 1000;
 const READ_TIMEOUT_MS = 60 * 1000;
 const WRITES = { record: 'needs-you.mjs', answer: 'answer.mjs', 'undo-not-now': 'not-now.mjs' };
+// The batch-wide approvals desk reads from a queue (queue.mjs set-batch approved.<grant>=true).
+const GRANTS = new Set(['merge', 'undraft', 'base_push', 'workers']);
+const GRANT_FIELDS = new Set(['grant', 'confirm', 'batch']);
+// A batch's merge grant, as the Inbox offers it: 'config' or 'batch' where its green PRs merge already,
+// 'ask' where a batch grant would let them, 'off' where the config never does.
+function mergeGrantState(r) {
+  const perm = (id) => E.repoPermission(r.slug, id);
+  const now = E.mergeGrant(r.q, perm).by;
+  if (now) return now;
+  return E.mergeGrant({ ...r.q, approved: { ...(r.q?.approved ?? {}), merge: true } }, perm).by ? 'ask' : 'off';
+}
 const STATUS = { 0: 200, 10: 202, 11: 409 };
 const binDir = () => (testHome() && process.env.DESK_UI_TEST_BIN) || HERE;
 const auditFile = () => join(logDir(), 'audit.jsonl');
@@ -402,7 +421,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // so needs-you records it there and not against an archived copy elsewhere.
   // `batch`, where sent, is the item's own batch as the list names it: two batches can list one key
   // (each held on the usage limit lists usage-limit), and the answer goes to the one shown.
-  async function planRecord(repo, key, { action, text, batch }) {
+  async function planRecord(repo, key, { action, text, batch, confirm }) {
     const at = { env: E.otherRepoEnv() };
     const listed = await run(join(HERE, 'needs-you.mjs'), ['list', '--json', '--no-settle', repo], at, READ_TIMEOUT_MS);
     let items;
@@ -411,6 +430,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const offered = [...new Set(items.flatMap((i) => i.actions.map((a) => a.action)))];
     const item = items.find((i) => i.actions.some((a) => a.action === action));
     if (!item) return { refuse: [400, 'action', `${repo} ${key} does not offer ${action}${offered.length ? ` (it offers ${offered.join(', ')})` : ': nothing there needs you'}.`] };
+    // needs-you records a base push's approve for every later pass of the batch.
+    const grants = item.kind === 'base-push' && action === 'approve';
+    if (grants && confirm !== repo) return { refuse: [400, 'confirm', `Approving the base push lets every later sync in ${repo}'s batch run without asking, so it needs ${repo} typed to confirm. Nothing ran.`] };
+    if (!grants && confirm !== undefined) return { refuse: [400, 'confirm', 'Only an answer that grants a whole batch is confirmed by typing. Nothing ran.'] };
     const free = text === undefined ? [] : [text];
     return { args: ['record', item.batch, key, action, ...free], shown: ['record', item.batch, key, action, ...free.map(() => '<redacted>')], at };
   }
@@ -465,6 +488,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (text !== undefined && (typeof text !== 'string' || text.length > MAX_TEXT)) return refuse(res, 400, 'text', `The text must be a string of at most ${MAX_TEXT} characters.`);
     if (kind === 'record' && (typeof body.action !== 'string' || !VERB.test(body.action) || NOT_HERE.has(body.action))) return refuse(res, 400, 'action', 'That action is not one this route records.');
     if (kind === 'record' && body.batch !== undefined && (typeof body.batch !== 'string' || body.batch.length > 200)) return refuse(res, 400, 'batch', 'The batch must be the item\'s batch as the list names it.');
+    if (body.confirm !== undefined && (kind !== 'record' || typeof body.confirm !== 'string' || body.confirm.length > 200)) return refuse(res, 400, 'confirm', 'Only a record that grants a whole batch takes confirm, the repo\'s name as typed.');
     if (kind === 'answer') {
       if (typeof text !== 'string' || !text.trim()) return refuse(res, 400, 'text', 'An answer needs its text.');
       if (ANSWER_FLAGS.has(text)) return refuse(res, 400, 'text', 'That text reads as one of answer.mjs\'s flags.');
@@ -488,6 +512,46 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         return { ran };
       });
     } catch (e) { console.error(`desk-ui: ${kind}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+    if (done.refuse) return refuse(res, ...done.refuse);
+    return send(res, STATUS[done.ran.exit] ?? 500, done.ran);
+  }
+
+  // POST …/batch/approve: a grant for one batch, only once the repo's name is typed as confirm. The
+  // window's own check is not trusted: the typed text is checked here, against desk's state read in turn.
+  async function grantBatch(req, res, path, slugPart, query) {
+    const body = await jsonOnly(req, res, query, GRANT_FIELDS);
+    if (!body) return;
+    let slug;
+    try { slug = decodeURIComponent(slugPart); } catch { return refuse(res, 400, 'repo', 'That is not a configured repo.'); }
+    const { grant, confirm, batch } = body;
+    if (typeof grant !== 'string' || !GRANTS.has(grant)) return refuse(res, 400, 'grant', `grant is one of ${[...GRANTS].join(', ')}.`);
+    if (typeof confirm !== 'string' || confirm.length > 200) return refuse(res, 400, 'confirm', 'confirm is the repo\'s name, as typed.');
+    if (typeof batch !== 'string' || batch.length > 200) return refuse(res, 400, 'batch', 'The batch must be the batch as the Inbox names it.');
+    let done;
+    try {
+      const first = await loadAll();
+      if (!first.all.some((r) => r.slug === slug)) return refuse(res, 400, 'repo', 'That is not a configured repo.');
+      done = await inLane(slug, async () => {
+        const { all } = await loadAll();
+        const batches = all.filter((r) => r.slug === slug);
+        const repo = (batches.find((r) => r.batch == null) ?? batches[0]).repo;
+        if (confirm !== repo) return { refuse: [400, 'confirm', `Type ${repo} exactly to confirm. Nothing ran.`] };
+        const r = batches.find((b) => b.word === batch);
+        if (!r) return { refuse: [400, 'batch', `${repo} has no batch ${batch}.`] };
+        if (!r.q) return { refuse: [409, 'batch', `${r.name}'s queue could not be read, so nothing ran.`] };
+        if (grant === 'merge') {
+          const state = mergeGrantState(r);
+          if (state !== 'ask') {
+            const why = E.mergeGrant(r.q, (id) => E.repoPermission(r.slug, id)).why;
+            return { refuse: [409, 'grant', state === 'off' ? `A batch grant would not let desk merge here: ${why}. Nothing ran.` : `${r.name} merges its green PRs already: ${why}. Nothing ran.`] };
+          }
+        }
+        const args = ['set-batch', `approved.${grant}=true`];
+        const ran = await run(join(binDir(), 'queue.mjs'), args, { env: { ...E.otherRepoEnv(), DESK_QUEUE: r.queuePath, DESK_AUTOPILOT_STATE: r.stateDir } });
+        audit(path, ['queue.mjs', ...args], ran.exit, { batch: r.word });
+        return { ran };
+      });
+    } catch (e) { console.error(`desk-ui: grant: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     if (done.refuse) return refuse(res, ...done.refuse);
     return send(res, STATUS[done.ran.exit] ?? 500, done.ran);
   }
@@ -573,7 +637,12 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const { readRecords } = await import('./needs-you.mjs');
       const recorded = readRecords({ since: now - RECORDED_MS }).slice(-MAX_RECORDED)
         .map(({ at, batch, key, action, line }) => ({ at, batch, key, action, line }));
-      return send(res, 200, { ...list, settled_at: inboxState.settledAt, github: inboxState.github,
+      const grants = {};
+      for (const r of all) {
+        if (!r.q || r.error) continue;
+        try { grants[r.word] = { merge: mergeGrantState(r) }; } catch { /* a grant that cannot be read is offered nowhere */ }
+      }
+      return send(res, 200, { ...list, grants, settled_at: inboxState.settledAt, github: inboxState.github,
         next_pass_at: iso(passes.length ? Math.min(...passes) : null), next_checkin_at: iso(await nextCheckinOf(all.map((r) => r.slug), now)), recorded });
     } catch (e) { console.error(`desk-ui: inbox: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
@@ -783,6 +852,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (!s || !same(String(req.headers[LOAD_HEADER] ?? ''), s.load)) return refuse(res, 401, 'unauthorized', 'Not signed in.');
       const w = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/(record|answer|undo-not-now)$/);
       if (w) return method === 'POST' ? write(req, res, path, w[3], w[1], w[2]) : refuse(res, 405, 'method', 'POST only.');
+      const g = path.match(/^\/api\/repos\/([^/]+)\/batch\/approve$/);
+      if (g) return method === 'POST' ? grantBatch(req, res, path, g[1], query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/terminal') return method === 'POST' ? openFolder(req, res, query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/sessions') {
         if (method === 'POST') return startConversation(req, res, query);
