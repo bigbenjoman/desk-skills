@@ -1,0 +1,489 @@
+#!/usr/bin/env node
+// The shadow trial of cloud-posted verdicts (issue-1557): before a verdict a cloud session posted
+// replaces desk's local review, the first SHADOW_LIMIT cloud PRs whose verdict the pass takes at their
+// head (pass/shared.mjs cloudHead, undraft.mjs verdictReadAt `cloud`) are also reviewed here, at that
+// same head, in the background. Nothing waits on it: the PR goes on as part 3 lets it.
+//
+// Each enrolled PR is an item in <repo state>/shadow-review.json, keyed `<ticket>#<pr>`, holding the
+// cloud review's findings as its posted body lists them. One shadow review runs at a time per repo,
+// spawned by the pass as worker `shadow.<TICKET>` (a worker kind that posts nothing, as a blind audit's:
+// desk-env.mjs ticketKind, worker-settings.mjs) in a worktree detached at the head. It runs desk-review
+// over the PR's change and writes the review body it would have posted to the file its task names.
+//
+// When it ends, the pass logs both reviews' findings side by side, as one `shadow_review` event in the
+// ticket ledger (ticket-ledger.mjs), and in the item. A local finding the cloud one missed is one no
+// cloud finding cites in the same file within LINE_NEAR lines (missedBy). The ledger's events are the
+// trial's record: the count of PRs taken and the summary are read back from it (trialFromLedger), and
+// shadow-review.json is only the pass's working copy, read for them only where the ledger lever is off.
+//
+// The merge driver holds an enrolled PR from the moment it is queued until its review is logged
+// (heldBy, `shadow-review.mjs held <pr>`), before it reads any verdict or outside review. Where the
+// local review found a P0 or P1 the cloud one missed, the hold stays: the pass posts the local review on
+// the PR (review-post.mjs), retrying on each pass until it posts, so a fix try takes its findings; each
+// later head of the PR is reviewed locally again (round 2 on), and only a local review at a later head
+// with no P0 or P1 lifts it (a `shadow_hold` event, outcome `lifted`). A clean cloud verdict alone does
+// not. A PR that merges with its missed P0/P1 not held is logged as a missed hold (outcome `missed`).
+// Once SHADOW_LIMIT PRs are logged the pass prints the summary once: what the local review found that
+// the cloud one missed, by severity, and any missed hold (summaryLines).
+//
+//   node shadow-review.mjs summary [<repo slug>]   prints the summary so far, whatever the count
+//   node shadow-review.mjs held <pr> [<repo slug>] prints why the merge is held and exits 0; 1 when not
+//                                                   held, 2 when the file cannot be read
+//   node shadow-review.mjs file [<repo slug>]      prints where the repo's shadow-review.json is
+//
+//   import { enroll, wanted, runShadows, summaryLines, shadowsRunning, trialFromLedger } from './shadow-review.mjs'
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { batchPaths, expandHome, repoSlug } from './desk-env.mjs';
+import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
+import { fold as ledgerFold } from './ticket-ledger.mjs';
+import { ledgerOn } from './queue-ledger.mjs';
+import { parseVerdict } from './undraft.mjs';
+import { reviewFindings } from './fix-tries.mjs';
+
+export const SHADOW_LIMIT = 10;
+// Two findings in one file this many lines apart or fewer are the same finding.
+export const LINE_NEAR = 3;
+export const SEVERITIES = ['P0', 'P1', 'P2'];
+// A spawn that fails this many times is left failed, and its place goes to the next cloud PR.
+export const SPAWN_TRIES = 3;
+// A recording a crashed pass left part way is claimed again after this long.
+const RECORDING_MS = 600_000;
+// A start a crashed pass left part way is claimed again after this long, as levers-audit's.
+const STARTING_MS = 3_600_000;
+
+export const shadowFile = (slug) => join(batchPaths(slug).state, 'shadow-review.json');
+export const shadowKey = (ticket) => `shadow.${ticket}`;
+// The repo's ticket ledger folder (the standing queue's, as queue-ledger.mjs ledgerTarget names it).
+export const ledgerDir = (slug) => dirname(batchPaths(slug).queue);
+const itemId = (ticket, pr) => `${ticket}#${Number(pr)}`;
+// A review whose worker is running, being recorded, or part way through a start no crashed pass has
+// left past its retry window: one is busy per repo.
+const startingNow = (i, now) => i.state === 'starting' && now - Date.parse(i.starting_at) < STARTING_MS;
+const busy = (i, now) => i.state === 'running' || i.state === 'recording' || startingNow(i, now);
+// A round 1 review not logged yet, whatever its state but failed for good: the merge waits on it.
+const pending = (i) => !i.first && i.state !== 'failed' && i.state !== 'logged';
+
+function load(file) {
+  try {
+    const q = JSON.parse(readFileSync(file, 'utf8'));
+    return { v: 1, items: q?.items ?? {}, summary_at: q?.summary_at ?? null };
+  } catch { return { v: 1, items: {}, summary_at: null }; }
+}
+// Runs `fn(file's contents)` under its lock and writes it back.
+function withFile(file, fn) {
+  mkdirSync(dirname(file), { recursive: true });
+  return withDirLock(`${file}.lock`, () => {
+    const q = load(file);
+    const r = fn(q);
+    writeJsonAtomic(file, q);
+    return r;
+  }, { waitMs: 10_000, pollMs: 20 });
+}
+
+// The `path:line` a finding's text cites first, as { path, line } (line null for a bare path), or null.
+export function citeOf(text) {
+  const s = String(text ?? '');
+  const m = /([\w./-]+):(\d+)/.exec(s);
+  if (m) return { path: m[1], line: Number(m[2]) };
+  const p = /(?:^|[\s`(])((?:[\w.-]+\/)+[\w.-]+\.[\w-]+)/.exec(s);
+  return p ? { path: p[1], line: null } : null;
+}
+// What a posted desk-review body says at `head`: its counts and its findings, each { sev, text, at },
+// `at` the `path:line` it cites. Null where the body carries no verdict, or one at another commit.
+export function reviewSide(body, head) {
+  const v = parseVerdict(body);
+  if (!v || !head || !String(head).startsWith(v.sha)) return null;
+  const findings = reviewFindings(body, SEVERITIES).map((f) => {
+    const c = citeOf(f.text);
+    return { sev: f.sev, text: f.text.replace(/^[-*]\s+/, ''), at: c ? (c.line != null ? `${c.path}:${c.line}` : c.path) : null };
+  });
+  return { p0: Number(v.p0) || 0, p1: Number(v.p1) || 0, p2: Number(v.p2) || 0, findings };
+}
+
+// The local findings the cloud review missed: those no cloud finding cites in the same file within
+// LINE_NEAR lines (a finding citing a file with no line matches any finding in that file). A local
+// finding citing nothing can match none, so it counts as missed.
+export function missedBy(local, cloud) {
+  const near = (a, b) => {
+    const x = citeOf(a), y = citeOf(b);
+    if (!x || !y || x.path !== y.path) return false;
+    return x.line == null || y.line == null || Math.abs(x.line - y.line) <= LINE_NEAR;
+  };
+  return (local?.findings ?? []).filter((f) => !(cloud?.findings ?? []).some((c) => f.at && c.at && near(f.at, c.at)));
+}
+// The P0s and P1s among `missed`: the findings that hold the PR.
+export const blocking = (missed) => (missed ?? []).filter((f) => f.sev === 'P0' || f.sev === 'P1');
+
+const short = (sha) => String(sha ?? '').slice(0, 12);
+const byAt = (a, b) => String(a.at ?? '').localeCompare(String(b.at ?? ''));
+
+// The trial as the ticket ledger in `repoDir` has it, its record: { reviews, holds, from: 'ledger' }.
+// `reviews` holds each PR's round 1 review once, { ticket, pr, head_sha, cloud, local, missed, at };
+// `holds` each hold's outcome, { ticket, pr, head_sha, outcome, at }.
+export function trialFromLedger(repoDir) {
+  const st = ledgerFold(repoDir);
+  const reviews = [];
+  const holds = [];
+  for (const [ticket, t] of Object.entries(st?.tickets ?? {})) {
+    const seen = new Set();
+    for (const r of [...(t.shadow_reviews ?? [])].sort(byAt)) {
+      if ((r.round ?? 1) !== 1 || seen.has(r.pr)) continue;
+      seen.add(r.pr);
+      reviews.push({ ticket, ...r });
+    }
+    for (const h of t.shadow_holds ?? []) holds.push({ ticket, ...h });
+  }
+  return { reviews: reviews.sort(byAt), holds: holds.sort(byAt), from: 'ledger' };
+}
+// The same from shadow-review.json, for a repo whose ledger lever is off (nothing is logged there then).
+export function trialFromCache(q) {
+  const items = Object.values(q?.items ?? {});
+  return {
+    reviews: items.filter((i) => i.first).map((i) => ({ ticket: i.ticket, pr: i.pr, head_sha: i.first.head, cloud: i.cloud, local: i.first.local, missed: i.first.missed ?? [], at: i.first.logged_at })).sort(byAt),
+    holds: items.flatMap((i) => (i.outcomes ?? []).map((o) => ({ ticket: i.ticket, pr: i.pr, ...o }))).sort(byAt),
+    from: 'cache',
+  };
+}
+
+// The PRs the trial has taken: those its record logged, and those enrolled whose round 1 review is not
+// logged yet (no event names them until it is), but not one whose review failed for good.
+const taken = (q, trial) => new Set([
+  ...(trial?.reviews ?? []).map((r) => itemId(r.ticket, r.pr)),
+  ...Object.values(q.items).filter(pending).map((i) => itemId(i.ticket, i.pr)),
+]);
+
+// Whether ticket `ticket`'s PR `pr` is one the trial still takes: not taken already, and fewer than
+// SHADOW_LIMIT PRs taken. `trial` is the record (trialFromLedger), or null to read it from the file.
+// Read without the lock, so the pass asks GitHub for nothing it would not enroll; enroll asks again under it.
+export function wanted(file, ticket, pr, trial = null) {
+  if (!ticket || pr == null) return false;
+  const q = load(file);
+  const t = taken(q, trial ?? trialFromCache(q));
+  return !q.items[itemId(ticket, pr)] && !t.has(itemId(ticket, pr)) && t.size < SHADOW_LIMIT;
+}
+
+// Enrolls ticket `ticket`'s cloud PR `pr`, its verdict taken at `head` from the cloud review `body`
+// (the posted desk-review the pass read there), to be reviewed locally at that head against `base`
+// (the PR's base branch, or null where the read had none). -> the item, or null where the trial does
+// not take it (wanted) or the body has no verdict at the head.
+export function enroll(file, { ticket, pr, head, base = null, body, trial = null, now = Date.now() }) {
+  const cloud = reviewSide(body, head);
+  if (!cloud || !wanted(file, ticket, pr, trial)) return null;
+  return withFile(file, (q) => {
+    const id = itemId(ticket, pr);
+    const t = taken(q, trial ?? trialFromCache(q));
+    if (q.items[id] || t.has(id) || t.size >= SHADOW_LIMIT) return null;
+    q.items[id] = { ticket, pr: Number(pr), head, base, key: shadowKey(ticket), state: 'queued', round: 1, queued_at: new Date(now).toISOString(), tries: 0, cloud };
+    return { ...q.items[id] };
+  });
+}
+
+// Why the merge of PR `pr` is held by the trial, or null: its round 1 review is not logged yet, or a
+// logged review found a P0/P1 the cloud one missed and no local review at a later head is clean yet.
+export function heldBy(items, pr) {
+  for (const i of Object.values(items ?? {})) {
+    if (Number(i.pr) !== Number(pr)) continue;
+    if (pending(i)) return `its shadow review (${i.ticket}: desk's local review beside its cloud verdict at ${short(i.head)}) is not logged yet`;
+    if (i.hold?.active) {
+      const list = (i.hold.findings ?? []).map((f) => `${f.at ?? '(no file:line)'} ${f.sev}`).join(', ');
+      const now = i.state !== 'logged' ? `; the local review at ${short(i.head)} is under way` : '';
+      return `desk's local review at ${short(i.hold.head)} found a P0/P1 the cloud review missed${list ? ` (${list})` : ''}, and no local review at a later head is clean yet${now}`;
+    }
+  }
+  return null;
+}
+
+// How many of the repo's shadow reviews are running, claimed for recording, or part way through
+// starting, for the pass's worker counts. With `state`, only those whose worker was spawned into that
+// batch state folder (as levers-audit's auditsIn), for the per-batch person-use floor.
+export const shadowsRunning = (slug, state = null, now = Date.now()) => {
+  const here = state == null ? null : resolve(expandHome(state));
+  return Object.values(load(shadowFile(slug)).items).filter((i) => busy(i, now)
+    && (here == null || (typeof i.state_dir === 'string' && resolve(expandHome(i.state_dir)) === here))).length;
+};
+
+// The prompt the shadow worker starts with (spawn-worker.sh's AUTOPILOT_TASK).
+export function shadowTask({ pr, head, base, repo, out }) {
+  const range = base ? `origin/${base}...${head}` : `the PR's base branch (gh pr view ${pr} --json baseRefName names it)...${head}`;
+  return 'Follow the autopilot worker contract in your system prompt exactly. Your ticket is $TICKET: ' +
+    `a local review of PR #${pr} in ${repo} at its head ${head}, beside the review its cloud session posted there. ` +
+    `Your worktree $WT is checked out at that commit, detached. Your task is that one review and nothing else: run the review desk-env review-cmd prints over ${range}, the PR's change, as round 1, and fix nothing. ` +
+    `When it ends, write the review body desk-review would post, its verdict lines from verdict.mjs on the results file first and then every finding under its severity heading with its file:line, to ${out}, ` +
+    'and print its findings line with verdict.mjs --findings <results> --reviewer pr. ' +
+    'Post nothing anywhere: no PR review or comment, no Jira ticket, comment or transition, and no commit or push. ' +
+    `End with AUTOPILOT_DONE: pr=${pr} jira=none.`;
+}
+export function shadowBrief({ ticket, pr, head, repo }) {
+  return [
+    `## Local review of PR #${pr}`, '',
+    `PR #${pr} in ${repo} (${ticket}) was reviewed by its cloud session at ${head}. It is one of the first ${SHADOW_LIMIT} cloud PRs reviewed here as well, at the same head, so the two reviews can be compared.`,
+    'Review it as you would any PR, at that commit, with the review your config names. The cloud review is left out of this briefing on purpose.', '',
+  ].join('\n');
+}
+
+// The PR comment the pass posts beneath the local review it posts as a hold.
+export function holdNote(item, held) {
+  const what = (item.round ?? 1) > 1
+    ? `desk's local review of this head still finds ${held.length} P0/P1 (shadow trial of cloud verdicts, ${item.ticket}); `
+    : `desk's local review of this head found ${held.length} P0/P1 the review posted from the cloud session did not (shadow trial of cloud verdicts, ${item.ticket}); `;
+  return [
+    '', '### Shadow review', '',
+    `${what}desk holds the merge until its local review of a later head finds no P0 or P1, whatever the cloud review says there:`,
+    // Each line opens with its file, not its severity, so no reader counts the finding twice (fix-tries.mjs reviewFindings).
+    ...held.map((f) => `- ${f.at ?? '(no file:line)'} (${f.sev})`), '',
+  ].join('\n');
+}
+
+const SPAWNED = ['session', 'worktree', 'state_dir', 'out', 'started_at', 'ended', 'recording_at', 'starting_at', 'error'];
+// A review that cannot run again for good: round 1's place goes to the next cloud PR; a later round
+// leaves the hold standing, until the PR's head moves again or the person merges it.
+function giveUp(i, why) {
+  i.error = String(why).slice(0, 300);
+  if ((i.round ?? 1) > 1) { i.state = 'logged'; if (i.hold) i.hold.stuck = i.head; } else i.state = 'failed';
+}
+
+// One pass's shadow reviews for repo `slug`: records each that ended, keeps each hold (posts it where
+// its post failed, queues a later head's local review, notes a merge or close), then starts the oldest
+// queued review where none is busy. Every effect outside this module is a dependency, so a stub stands
+// in for each in tests:
+//   spawn({ key, item, task, brief, out }) -> { session, worktree, state } | { error } | { wait, why }
+//   ended(item) -> { at } | null           body(item) -> the local review body, or null
+//   prHead(pr) -> { state, head } | null   post(item, body) -> { ok, why? }
+//   ledger(item, record) -> true once written (or with no ledger), false to try again next pass
+//   ledgerHold(item, outcome, head) -> as ledger, for a hold's outcome (`lifted` or `missed`)
+//   readLedger() -> the trial's record (trialFromLedger), or null with no ledger (the file stands in)
+//   cleanup(item)                          room() -> why no worker may start now, or null
+//   outFile(item) -> where the worker writes its body
+//   -> { logged: [item], held: [item], started: [item], failed: [text], summary: [line] | null, line }
+export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, ended, body, prHead, post, ledger, ledgerHold = () => true, readLedger = () => null, cleanup = () => {}, room = () => null, outFile }) {
+  const file = shadowFile(slug);
+  const out = { logged: [], held: [], started: [], failed: [], notes: [], summary: null, line: null };
+  if (!existsSync(file)) return out;
+  const iso = new Date(now).toISOString();
+  const idOf = (i) => itemId(i.ticket, i.pr);
+  // A hold's outcome, to the ledger; one it cannot take yet waits on the item for a later pass.
+  const logOutcome = (item, outcome, head) => { let ok = false; try { ok = ledgerHold(item, outcome, head) !== false; } catch { ok = false; } return ok ? null : { outcome, head }; };
+
+  const ending = withFile(file, (q) => Object.values(q.items).flatMap((i) => {
+    const stale = i.state === 'recording' && !(now - Date.parse(i.recording_at) < RECORDING_MS);
+    const e = stale ? i.ended : i.state === 'running' ? ended(i) : null;
+    if (!e) return [];
+    Object.assign(i, { state: 'recording', recording_at: iso, ended: e });
+    return [{ ...i }];
+  }));
+  for (const item of ending) {
+    try {
+      const round = item.round ?? 1;
+      const text = body(item);
+      const local = text ? reviewSide(text, item.head) : null;
+      if (round > 1 && !local) {
+        // A later head's review with no body says nothing of the finding: it runs again, up to SPAWN_TRIES.
+        try { cleanup(item); } catch { /* a worktree left behind is not the review's result */ }
+        withFile(file, (q) => {
+          const i = q.items[idOf(item)];
+          if (!i) return;
+          i.tries = (i.tries ?? 0) + 1;
+          if (i.tries >= SPAWN_TRIES) giveUp(i, `no local review body at ${short(i.head)}`);
+          else { for (const k of SPAWNED) delete i[k]; i.state = 'queued'; }
+        });
+        out.failed.push(`${item.ticket} PR #${item.pr} local review at ${short(item.head)} wrote no review body; its hold stands`);
+        continue;
+      }
+      const missed = round === 1 ? (local ? missedBy(local, item.cloud) : []) : blocking(local.findings);
+      const record = { round, cloud: round === 1 ? item.cloud : null, local, missed };
+      if (!ledger(item, record)) {
+        withFile(file, (q) => { const i = q.items[idOf(item)]; if (i) i.state = 'running'; });
+        out.failed.push(`${item.ticket} shadow review waits to be logged: the ticket ledger has not named its batch yet`);
+        continue;
+      }
+      const held = blocking(missed);
+      const clean = round > 1 && !held.length && !local.p0 && !local.p1;
+      let hold = item.hold ?? null;
+      let outcome = null;
+      if (held.length || (round > 1 && !clean)) {
+        const pr = prHead(item.pr);
+        const h = { active: true, posted: false, head: item.head, findings: held.map((f) => ({ sev: f.sev, at: f.at })), since: item.hold?.since ?? iso };
+        if (pr?.state === 'MERGED') { hold = { ...h, active: false, missed: true, why: `PR #${item.pr} merged at ${short(pr.head)} before its shadow review was logged` }; outcome = { outcome: 'missed', head: pr.head }; }
+        else if (pr?.state === 'CLOSED') hold = { ...h, active: false, why: `PR #${item.pr} is closed` };
+        else if (!pr) hold = { ...h, why: `PR #${item.pr} could not be read; the review is posted on a later pass` };
+        else if (pr.head !== item.head) hold = { ...h, why: `PR #${item.pr} moved to ${short(pr.head)}; that head is reviewed locally next` };
+        else {
+          const r = post(item, `${text.trimEnd()}\n${holdNote(item, held)}`);
+          hold = r?.ok ? { ...h, posted: true } : { ...h, why: `${r?.why ?? 'the review could not be posted'}; posted again on a later pass` };
+        }
+      } else if (clean) {
+        hold = { ...(item.hold ?? {}), active: false, lifted: { head: item.head, at: iso } };
+        outcome = { outcome: 'lifted', head: item.head };
+      }
+      if (hold && outcome) { const u = logOutcome(item, outcome.outcome, outcome.head); if (u) hold.unlogged = u; }
+      try { cleanup(item); } catch { /* a worktree left behind is not the review's result */ }
+      const done = withFile(file, (q) => {
+        const i = q.items[idOf(item)];
+        if (!i) return null;
+        Object.assign(i, { state: 'logged', logged_at: iso, local, missed, round, tries: 0, ...(hold ? { hold } : {}) });
+        if (round === 1) i.first = { head: item.head, local, missed, logged_at: iso };
+        if (outcome) (i.outcomes ??= []).push({ outcome: outcome.outcome, head_sha: outcome.head, at: iso });
+        return { ...i };
+      });
+      if (done) { out.logged.push(done); if (hold?.active && hold.posted) out.held.push(done); }
+    } catch (err) {
+      out.failed.push(`${item.ticket} shadow review not logged, a later pass finishes it: ${String(err?.message ?? err).split('\n')[0]}`);
+    }
+  }
+
+  // Each standing hold: its outcome logged where the ledger could not take it, a merge (a missed hold)
+  // or close noted, a later head queued for a local review, and a post that failed tried again.
+  for (const item of Object.values(load(file).items).filter((i) => i.state === 'logged' && (i.hold?.active || i.hold?.unlogged))) {
+    try {
+      const same = (i) => i && i.state === 'logged' && i.hold?.active && i.hold.head === item.hold.head;
+      if (item.hold.unlogged && !logOutcome(item, item.hold.unlogged.outcome, item.hold.unlogged.head)) {
+        withFile(file, (q) => { const i = q.items[idOf(item)]; if (i?.hold) delete i.hold.unlogged; });
+      }
+      if (!item.hold.active) continue;
+      const pr = prHead(item.pr);
+      if (!pr) continue;
+      if (pr.state === 'MERGED') {
+        const u = logOutcome(item, 'missed', pr.head);
+        withFile(file, (q) => {
+          const i = q.items[idOf(item)];
+          if (!same(i)) return;
+          Object.assign(i.hold, { active: false, missed: true, why: `PR #${item.pr} merged at ${short(pr.head)} with its P0/P1 not fixed`, ...(u ? { unlogged: u } : {}) });
+          (i.outcomes ??= []).push({ outcome: 'missed', head_sha: pr.head, at: iso });
+        });
+        out.notes.push(`${item.ticket} PR #${item.pr} merged under its shadow hold: a missed hold`);
+      } else if (pr.state === 'CLOSED') {
+        withFile(file, (q) => { const i = q.items[idOf(item)]; if (same(i)) Object.assign(i.hold, { active: false, why: `PR #${item.pr} is closed` }); });
+      } else if (pr.head && pr.head !== item.hold.head && pr.head !== item.hold.stuck) {
+        const r = withFile(file, (q) => {
+          const i = q.items[idOf(item)];
+          if (!same(i)) return null;
+          for (const k of SPAWNED) delete i[k];
+          Object.assign(i, { state: 'queued', round: (i.round ?? 1) + 1, head: pr.head, queued_at: iso, tries: 0 });
+          return { ...i };
+        });
+        if (r) out.notes.push(`${item.ticket} PR #${item.pr} moved to ${short(pr.head)} under its shadow hold: queued for a local review there`);
+      } else if (pr.head === item.hold.head && !item.hold.posted) {
+        // Claimed under the lock first, so a sibling batch's pass does not post it as well.
+        const claim = withFile(file, (q) => {
+          const i = q.items[idOf(item)];
+          if (!same(i) || i.hold.posted || now - Date.parse(i.hold.posting_at ?? 0) < RECORDING_MS) return null;
+          i.hold.posting_at = iso;
+          return { ...i };
+        });
+        if (!claim) continue;
+        const text = body(claim);
+        const held = (claim.hold.findings ?? []);
+        const r = text ? post(claim, `${text.trimEnd()}\n${holdNote(claim, held)}`) : { ok: false, why: 'its review body could not be read' };
+        withFile(file, (q) => {
+          const i = q.items[idOf(item)];
+          if (!same(i)) return;
+          delete i.hold.posting_at;
+          if (r?.ok) { i.hold.posted = true; delete i.hold.why; out.held.push({ ...i }); }
+          else i.hold.why = `${r?.why ?? 'the review could not be posted'}; posted again on a later pass`;
+        });
+      }
+    } catch (err) {
+      out.failed.push(`${item.ticket} shadow hold not kept this pass: ${String(err?.message ?? err).split('\n')[0]}`);
+    }
+  }
+
+  // The oldest queued review starts where none is busy. It is claimed `starting` under the lock, so a
+  // sibling batch's pass on the same repo neither picks it nor starts another while it spawns.
+  const next = withFile(file, (q) => {
+    const items = Object.values(q.items);
+    if (items.some((i) => busy(i, now))) return null;
+    const due = items.filter((i) => i.state === 'queued' || i.state === 'starting').sort((a, b) => Date.parse(a.queued_at) - Date.parse(b.queued_at))[0];
+    if (!due || room()) return null;
+    Object.assign(due, { state: 'starting', starting_at: iso });
+    return { ...due };
+  });
+  if (next) {
+    const outPath = outFile(next);
+    let s;
+    try { s = await spawn({ key: next.key, item: next, out: outPath, task: shadowTask({ pr: next.pr, head: next.head, base: next.base, repo, out: outPath }), brief: shadowBrief({ ticket: next.ticket, pr: next.pr, head: next.head, repo }) }); } catch (e) { s = { error: e?.message ?? String(e) }; }
+    withFile(file, (q) => {
+      const i = q.items[idOf(next)];
+      if (!i || i.state !== 'starting' || i.starting_at !== next.starting_at) return;
+      if (s?.wait) { i.state = 'queued'; delete i.starting_at; out.failed.push(`${next.ticket} shadow review waits: ${s.why ?? s.wait}`); return; }
+      if (!s || s.error || !s.session) {
+        i.tries = (i.tries ?? 0) + 1;
+        const why = String(s?.error ?? 'the spawn returned no session').slice(0, 300);
+        if (i.tries >= SPAWN_TRIES) giveUp(i, why); else { i.state = 'queued'; i.error = why; delete i.starting_at; }
+        out.failed.push(`${next.ticket} shadow review not started (try ${i.tries} of ${SPAWN_TRIES}): ${why}`);
+        return;
+      }
+      delete i.starting_at;
+      Object.assign(i, { state: 'running', session: s.session, worktree: s.worktree ?? null, state_dir: s.state ?? null, out: outPath, started_at: iso });
+      out.started.push({ ...i });
+    });
+  }
+
+  // The summary, once, the pass after the record has SHADOW_LIMIT PRs logged.
+  try {
+    const trial = readLedger() ?? trialFromCache(load(file));
+    out.summary = withFile(file, (q) => {
+      if (q.summary_at || trial.reviews.length < SHADOW_LIMIT) return null;
+      q.summary_at = iso;
+      return summaryLines(trial);
+    });
+  } catch (err) {
+    out.failed.push(`shadow trial summary not read this pass: ${String(err?.message ?? err).split('\n')[0]}`);
+  }
+  const loggedText = (i) => ((i.round ?? 1) > 1
+    ? `${i.ticket} PR #${i.pr} reviewed locally again at ${short(i.head)} (${i.hold?.lifted ? 'clean: merge hold lifted' : i.hold?.active ? `still ${i.missed.length} P0/P1; merge held` : `not held: ${i.hold?.why}`})`
+    : `${i.ticket} PR #${i.pr} logged (${i.local ? `the cloud review missed ${i.missed.length}` : 'no local review body'}${i.hold ? (i.hold.active ? (i.hold.posted ? '; merge held' : `; merge held, review not posted: ${i.hold.why}`) : `; not held: ${i.hold.why}`) : ''})`);
+  const parts = [
+    ...out.logged.map(loggedText),
+    ...out.notes,
+    ...out.started.map((i) => `${i.ticket} PR #${i.pr} local review started at ${short(i.head)}`),
+    ...out.failed,
+  ];
+  out.line = parts.length ? `shadow reviews: ${parts.join(', ')}` : null;
+  return out;
+}
+
+// The trial's summary from its record (trialFromLedger): the findings the local review had that the
+// cloud one missed, by severity, then each of them by PR, then the merges held and any missed hold.
+export function summaryLines(trial) {
+  const reviews = trial?.reviews ?? [];
+  const holds = trial?.holds ?? [];
+  const missed = reviews.flatMap((r) => (r.missed ?? []).map((f) => ({ ...f, ticket: r.ticket, pr: r.pr })));
+  const by = Object.fromEntries(SEVERITIES.map((s) => [s, missed.filter((f) => f.sev === s)]));
+  const noBody = reviews.filter((r) => !r.local).length;
+  const heldPrs = reviews.filter((r) => blocking(r.missed).length).length;
+  const lifted = holds.filter((h) => h.outcome === 'lifted');
+  const missedHolds = holds.filter((h) => h.outcome === 'missed');
+  return [
+    `shadow trial of cloud verdicts: ${reviews.length} PR(s) reviewed locally at the cloud verdict's head${noBody ? ` (${noBody} with no local review body)` : ''}${trial?.from === 'cache' ? ', read from shadow-review.json: the ticket ledger is off' : ''}`,
+    `findings the local review had that the cloud review missed: ${SEVERITIES.map((s) => `${s} ${by[s].length}`).join(', ')}`,
+    ...SEVERITIES.flatMap((s) => by[s].map((f) => `  ${s} ${f.ticket} PR #${f.pr}: ${f.text}`)),
+    `merges held for a missed P0/P1: ${heldPrs} PR(s), ${lifted.length} lifted by a clean local review at a later head; missed holds (merged with it not held): ${missedHolds.length}`,
+    ...missedHolds.map((h) => `  missed hold ${h.ticket} PR #${h.pr} merged at ${short(h.head_sha)}`),
+    'Whether to keep cloud-posted verdicts is the person\'s call.',
+  ];
+}
+
+const isMain = (() => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
+if (isMain) {
+  const [cmd, a, b] = process.argv.slice(2);
+  if (cmd === 'summary') {
+    const slug = a || repoSlug();
+    const trial = ledgerOn() ? trialFromLedger(ledgerDir(slug)) : trialFromCache(load(shadowFile(slug)));
+    console.log(summaryLines(trial).join('\n'));
+  } else if (cmd === 'file') {
+    console.log(shadowFile(a || repoSlug()));
+  } else if (cmd === 'held' && /^\d+$/.test(String(a ?? ''))) {
+    const f = shadowFile(b || repoSlug());
+    if (!existsSync(f)) process.exit(1);
+    let q;
+    try { q = JSON.parse(readFileSync(f, 'utf8')); } catch { console.log(`${f} could not be read`); process.exit(2); }
+    const why = heldBy(q?.items, a);
+    if (!why) process.exit(1);
+    console.log(why);
+  } else {
+    console.error('usage: shadow-review.mjs summary [<repo slug>] | held <pr> [<repo slug>] | file [<repo slug>]');
+    process.exit(2);
+  }
+}

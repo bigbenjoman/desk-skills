@@ -1,6 +1,6 @@
 // suite: levers evaluate (the daily adopt, revert, settle or hold of each lever on trial, per repo)
 // layer: L1
-// covers: desk/bin/levers-evaluate.mjs desk/bin/lever-changes.mjs desk/bin/digest.mjs desk/bin/levers-trips.mjs desk/bin/decisions.mjs desk/bin/lever-stats.mjs desk/bin/levers-auto.mjs desk/bin/lever-registry.mjs desk/bin/lever-log.mjs desk/bin/phase0-report.mjs
+// covers-file: tests/levers_evaluate.covers
 // evaluate() runs on synthetic per-ticket rows, findings files and post-merge files in a scratch HOME,
 // with a fixed clock, so its seeded bootstrap draws the same numbers every run.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -105,8 +105,8 @@ t('AC14 the evidence file holds every row the evaluation read, with the excluded
 t('AC14 the row holds the evidence file\'s sha256', a1.evidence_sha256, createHash('sha256').update(readFileSync(join(stateOf(A1), a1.evidence_file))).digest('hex'));
 t('AC14 the transition cites the same evaluation and file', [e.eval_id, e.evidence_file, e.evidence_sha256], [a1.eval_id, a1.evidence_file, a1.evidence_sha256]);
 const a1all = evalsOf(A1);
-t('AC13 every trialled lever gets one row, holds included', a1all.map((x) => x.lever).sort(), ['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'memory', 'preflight', 'question-handling', 'review-reuse', 'wrappers']);
-t('AC13 a quality-risk lever with no state recorded is on trial and weighed', a1all.filter((x) => x.layer === 'quality-risk').map((x) => [x.state, x.reason_code]), [['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample']]);
+t('AC13 every trialled lever gets one row, holds included', a1all.map((x) => x.lever).sort(), ['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'memory', 'preflight', 'question-handling', 'review-reuse', 'worker-model', 'wrappers']);
+t('AC13 a quality-risk lever with no state recorded is on trial and weighed', a1all.filter((x) => x.layer === 'quality-risk').map((x) => [x.state, x.reason_code]), [['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample']]);
 const pre = a1all.find((x) => x.lever === 'preflight');
 t('AC13 a hold carries its reason code and what would change it next', [pre.decision, pre.reason_code, pre.next.needs], ['hold', 'below_min_sample', '30 more tickets in the smaller arm']);
 t('AC13 the row is in the view\'s schema', ['v', 'eval_id', 'at', 'repo', 'lever', 'layer', 'state', 'arm_share_7d', 'n', 'min_n', 'max_n', 'mechanism', 'cost', 'guardrails', 'decision', 'reason_code', 'next', 'evidence_file', 'evidence_sha256', 'lever_fp', 'claude_versions', 'inputs_age_s'].filter((k) => !(k in a1)), []);
@@ -325,7 +325,7 @@ t('AC15 the first of four passes evaluates; the rest find today done', passes, [
 const pooled = jsonl(join(T, 'home', '.desk-autopilot', 'levers', 'pooled-evals.jsonl'));
 t('AC15 the pooled estimates are written once that day, across the four repos', [pooled.filter((p) => p.lever === 'wrappers').length, pooled.find((p) => p.lever === 'wrappers')?.n, pooled.find((p) => p.lever === null)?.repos.length], [1, { on: 32, off: 32 }, 4]);
 t('AC15 every repo got its rows from that one run', ['one', 'two', 'three', 'four'].map((n) => evalsOf(`acme__${n}`).filter((x) => x.lever === 'wrappers').length), [1, 1, 1, 1]);
-t('AC15 its line names what it did', /^levers evaluate: 40 lever row\(s\) across 4 repo\(s\); no change$/.test(first.line), true);
+t('AC15 its line names what it did', /^levers evaluate: 44 lever row\(s\) across 4 repo\(s\); no change$/.test(first.line), true);
 t('AC15 the next day it runs again', evaluateDue({ now: NOW + DAY, configRoot, tz: 'UTC', rowsFor }).status, 'ran');
 
 // ---- review findings: each guarded -------------------------------------------------------------------------------------------------------------------
@@ -701,6 +701,75 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   const { leverChanges: pairChanges } = await import('../desk/bin/digest.mjs');
   const pairLines = pairChanges({ list: [{ slug: Q10b, state: stateOf(Q10b) }], now: new Date(NOW + 3_600_000) }).changes.map((c) => c.line);
   t('AC10 the digest lists the pair adopt as the repo\'s new default', pairLines.some((l) => l.startsWith('adopted codex with review-reuse together in q10b, now its default')), true);
+
+  // A pair trial ended on a guardrail with no estimate is put to Ben, and his "test it again"
+  // runs the trial again under a new trial id.
+  const { GUARDRAILS: GR } = await import('../desk/bin/lever-registry.mjs');
+  const { spendsNeedsYou } = await import('../desk/bin/lever-log.mjs');
+  const pairEnd = (slug, ptx, est) => append(slug, { kind: 'pair', levers: ptx.levers, pair: ptx.key, trial_id: ptx.id, from: 'trial', to: 'reverted', actor: 'levers-auto', reason_code: 'guardrail_review_p0_p1',
+    reason: 'review P0 and P1 findings per ticket worse than its margin with 97% probability', eval_id: 'evl_p', evidence_file: 'levers-evidence/evl_p.jsonl', at: at(-3),
+    guardrails: [{ name: 'acceptance', est: 0.1, p_worse: 0.05, status: 'ok' }, { name: 'review-p0-p1', scope: 'repo', est, lo90: null, hi90: null, margin: 1.25, p_worse: 0.9725, status: 'breached' }] });
+  const kept2 = (slug) => { byHand(slug, 'codex', 'adopted', at(-60)); byHand(slug, 'review-reuse', 'settled', at(-40)); return pairTrial({ slug, events: read(slug).events, states: AUTO, values: null, registry: QR, now: NOW }); };
+  const pairAsks = (slug) => eventsOf(slug, 'needs_you').filter((x) => x.reason_code === 'pair_revert_no_figure');
+  const P1 = 'acme__pairvoid';
+  const pt1 = kept2(P1);
+  const end1 = pairEnd(P1, pt1, null);
+  t('the pair trial reads ended before', pairTrial({ slug: P1, events: read(P1).events, states: AUTO, values: null, registry: QR, now: NOW }).state, 'reverted');
+  evalQ([repo(P1, [])]);
+  const ask = pairAsks(P1)[0];
+  t('DS-1084 AC1 the void pair end raises one needs-you item on the pair, naming it', [pairAsks(P1).length, ask?.pair, ask?.levers, ask?.revert_id, ask?.lever ?? null], [1, pt1.key, pt1.levers, end1.id, null]);
+  t('DS-1084 AC1 it names the check, says why the end no longer counts, and asks leave ended or test again',
+    [ask?.reason.includes(GR['review-p0-p1'].metric), /had no figure/.test(ask?.reason), /no longer counts/.test(ask?.reason), /Leave the pair ended, or test it again\?$/.test(ask?.reason), /null/.test(ask?.reason)], [true, true, true, true, false]);
+  evaluate({ repos: [repo(P1, [])], now: NOW + DAY, tz: 'UTC', root: join(T, `pooled-q-${++seq}`), frozen: false, fingerprints: FP, registry: QR });
+  t('DS-1084 AC1 it is raised once per end', pairAsks(P1).length, 1);
+
+  const P2 = 'acme__pairfigured';
+  pairEnd(P2, kept2(P2), 1.6);
+  evalQ([repo(P2, [])]);
+  t('DS-1084 a pair end on a guardrail with an estimate raises nothing', pairAsks(P2).length, 0);
+  const P3 = 'acme__pairmoved';
+  pairEnd(P3, kept2(P3), null);
+  byHand(P3, 'codex', 'off', at(-1));
+  evalQ([repo(P3, [])]);
+  t('DS-1084 a void pair end whose lever has changed since raises nothing', pairAsks(P3).length, 0);
+  // Another lever kept ahead of one moves the repo's pair on: the old pair's end is not put to Ben, since
+  // levers decide would refuse its pair.
+  const P5 = 'acme__pairpassed';
+  byHand(P5, 'review-reuse', 'adopted', at(-60));
+  byHand(P5, 'effort', 'adopted', at(-50));
+  const pt5 = pairTrial({ slug: P5, events: read(P5).events, states: AUTO, values: null, registry: QR, now: NOW });
+  pairEnd(P5, pt5, null);
+  byHand(P5, 'codex', 'adopted', at(-1));
+  evalQ([repo(P5, [])]);
+  t('DS-1084 a void end of a pair another lever has since moved ahead of raises nothing',
+    [pt5.key, pairTrial({ slug: P5, events: read(P5).events, states: AUTO, values: null, registry: QR, now: NOW }).key, pairAsks(P5).length], ['effort+review-reuse', 'codex+review-reuse', 0]);
+  // Settling an adopted lever keeps it kept: the pair stays ended under the same id, so it is still asked.
+  const P4 = 'acme__pairsettled';
+  const pt4 = kept2(P4);
+  pairEnd(P4, pt4, null);
+  const settle = byHand(P4, 'codex', 'settled', at(-1));
+  const pt4b = pairTrial({ slug: P4, events: read(P4).events, states: AUTO, values: null, registry: QR, now: NOW });
+  t('DS-1084 settling a kept lever leaves the pair ended under the same id', [pt4b.state, pt4b.id], ['reverted', pt4.id]);
+  t('DS-1084 so it does not spend a pair item', spendsNeedsYou({ pair: pt4.key, levers: pt4.levers }, settle ?? read(P4).events.at(-1)), false);
+  evalQ([repo(P4, [])]);
+  t('DS-1084 a void pair end whose lever was only settled since is still put to Ben', pairAsks(P4).length, 1);
+  append(P4, { kind: 'pair', levers: pt4.levers, pair: pt4.key, trial_id: pt4.id, from: 'reverted', to: 'reverted', actor: 'ben', reason_code: 'ben_override', reason: 'left ended by hand', at: at(1), decision_id: 'd4' });
+  const left = pairChanges({ list: [{ slug: P4, state: stateOf(P4) }], now: new Date(NOW + 2 * DAY) }).changes.map((c) => c.line);
+  t('DS-1084 the digest words Ben\'s off as leaving the trial ended, not as a new end', left.includes('left the trial of codex with review-reuse together ended in pairsettled, by ben (decision `d4`)'), true);
+
+  // AC2: Ben's "test it again", a pair event to trial naming the trial it restarts.
+  const again = append(P1, { kind: 'pair', levers: pt1.levers, pair: pt1.key, restarts: pt1.id, from: 'reverted', to: 'trial', actor: 'ben', reason_code: 'ben_override', reason: 'tested again by hand', at: at(1), decision_id: 'd1' });
+  const pt2 = pairTrial({ slug: P1, events: read(P1).events, states: AUTO, values: null, registry: QR, now: NOW });
+  t('DS-1084 AC2 after Ben tests it again, the pair trial runs under a new trial id', [pt2.state, pt2.id !== pt1.id, pt2.id], ['trial', true, `${pt1.id}/${again.id}`]);
+  t('DS-1084 AC2 his call spends the needs-you item', spendsNeedsYou(ask, again), true);
+  evaluate({ repos: [repo(P1, qarms(P1, pt2.key, pt2.id, 5))], now: NOW + 2 * DAY, tz: 'UTC', root: join(T, `pooled-q-${++seq}`), frozen: false, fingerprints: FP, registry: QR });
+  const again1 = evalsOf(P1).filter((x) => x.lever === pt2.key).at(-1);
+  t('DS-1084 AC2 the next evaluation weighs the pair trial again under the new id', [again1?.state, again1?.trial_id, again1?.n.on, again1?.n.off], ['trial', pt2.id, 5, 5]);
+  t('DS-1084 AC2 and raises no second item for the old end', pairAsks(P1).length, 1);
+  const pin2 = assignPin('N-2', { slug: P1, size: 'S', states: AUTO, random: () => 0, now: new Date(NOW), inFlight: [], values: { 'worker-location': 'local' }, registry: QR }).pin;
+  t('DS-1084 AC2 a ticket admitted now draws the pair under the new id', pin2.trial_ids[pt2.key], pt2.id);
+  const restarted = pairChanges({ list: [{ slug: P1, state: stateOf(P1) }], now: new Date(NOW + 2 * DAY) }).changes.map((c) => c.line);
+  t('DS-1084 the digest words Ben\'s call as the trial started again', restarted.some((l) => l === 'started the trial of codex with review-reuse together again in pairvoid, by ben (decision `d1`)'), true);
 }
 
 // ---- a lever with more than two arms: each value weighed against the baseline ------------------------------
@@ -838,6 +907,25 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('in a holdback, the report is keyed by the adopted value and the baseline, not on and off', JSON.stringify(held), JSON.stringify({ 30: { tickets: 1, usd_per_ticket: 6, handoffs_per_ticket: 2 }, config: { tickets: 1, usd_per_ticket: 8, handoffs_per_ticket: 1 } }));
 }
 
+// ---- DS-1036: a quality-risk model lever with three values, each weighed against config --------------
+{
+  const { ENTRIES, loadRegistry } = await import('../desk/bin/lever-registry.mjs');
+  const WM = 'worker-model';
+  const QV = loadRegistry({ ...ENTRIES, [WM]: { ...ENTRIES[WM], values: ['config', 'sonnet', 'haiku'] } });
+  const S = 'acme__wm3';
+  const wrow = (v, cost) => row(S, 'off', null, { cost, pin: { set: v === 'config' ? [] : [WM], arms: { [WM]: v }, trial_ids: { [WM]: `${S}/${WM}/initial` }, fp: null } });
+  const rows = [['config', 10], ['sonnet', 6], ['haiku', 4]].flatMap(([v, c]) => Array.from({ length: 12 }, (_, i) => wrow(v, c + (i % 2) * 0.5)));
+  evaluate({ repos: [repo(S, rows)], now: NOW, tz: 'UTC', root: join(T, `pooled-wm-${++seq}`), frozen: false, fingerprints: FP, registry: QV });
+  const line = evalsOf(S).filter((e) => e.lever === WM).at(-1);
+  t('DS-1036 a quality-risk lever with three values: each value but config is weighed against it', Object.keys(line?.values ?? {}).sort(), ['haiku', 'sonnet']);
+  t('DS-1036 each at the probability its two values share', line?.p_required, 0.95);
+  const rep = line?.value_report ?? {};
+  t('DS-1036 AC4 its line carries a report per value: tickets and dollars per ticket', [Object.keys(rep).sort(), rep.config?.tickets, rep.config?.usd_per_ticket, rep.haiku?.usd_per_ticket], [['config', 'haiku', 'sonnet'], 12, 10.25, 4.25]);
+  t('DS-1036 AC4 and each model\'s own decision against config, as its row weighed it', ['sonnet', 'haiku'].map((v) => !!rep[v]?.decision && rep[v].decision === line.values[v].decision && rep[v].reason === line.values[v].reason), [true, true]);
+  t('DS-1036 the baseline carries no decision of its own', 'decision' in (rep.config ?? {}), false);
+  t('DS-1036 only the model levers\' lines carry one', evalsOf(S).filter((e) => e.value_report).map((e) => e.lever).sort(), ['finder-model', WM]);
+}
+
 // ---- a guardrail with no estimate reads too early and never reverts a lever ----------------------------------
 {
   const { guardrailEstimates, priorRevertsOf } = await import('../desk/bin/levers-evaluate.mjs');
@@ -895,6 +983,133 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   append(G3, { kind: 'override', lever: 'failure-class', from: 'reverted', to: 'trial', actor: 'ben', reason_code: 'ben_override', reason: 'put back on trial', at: at(-0.5) });
   run([repo(G3, [])]);
   t('AC4 a void revert Ben has already acted on raises nothing', eventsOf(G3, 'needs_you').filter((x) => x.reason_code === 'revert_no_figure').length, 0);
+}
+
+// ---- DS-1065: the recount, on evidence whose old whole-file fingerprints were reset ---------------------
+// 30 tickets per arm ran on the code before its fingerprint covered only its part ('whole'), 5 since
+// ('part'). The history the map comes from is lever-fp-history.mjs's, tested in test_lever_fp_history.mjs.
+{
+  const { recount } = await import('../desk/bin/levers-evaluate.mjs');
+  const NOWFP = { ...FP, wrappers: 'part' };
+  const history = () => ({ levers: { wrappers: { fp: 'part', from: ['whole'] } }, notes: [] });
+  const fixture = (slug) => repo(slug, [
+    ...arms(slug, initial(slug), 30, (i) => withFp('whole')(better.on(i)), () => withFp('whole')(better.off())),
+    ...arms(slug, initial(slug), 5, (i) => withFp('part')(better.on(i)), () => withFp('part')(better.off())),
+  ]);
+  const evalAt = (r, root, now) => evaluate({ repos: [r], now, tz: 'UTC', root, frozen: false, fingerprints: NOWFP });
+  const args = (r, root) => ({ repos: [{ slug: r.slug, name: r.name, state: r.state }], checkout: null, root, fingerprints: NOWFP, now: NOW + 60_000, history });
+
+  const RC = 'acme__recount';
+  const rcRoot = join(T, 'recount-root');
+  const rc = fixture(RC);
+  evalAt(rc, rcRoot, NOW);
+  t('DS-1065 the fixture: the 60 tickets on the old fingerprint are left out', [wrappersRow(RC).n.on, wrappersRow(RC).n.off, wrappersRow(RC).n.excluded.fp_reset], [5, 5, 60]);
+  const logged = read(RC).events.length;
+  const dry = recount({ ...args(rc, rcRoot), dryRun: true });
+  t('DS-1065 AC4 the dry run prints each lever\'s on and off counts, before and after', dry.lines.filter((l) => l.startsWith('recount wrappers')), ['recount wrappers: on 5 → 35, off 5 → 35']);
+  t('DS-1065 AC4 a lever whose evidence nothing remaps keeps its counts', dry.lines.filter((l) => l.startsWith('recount memory')), ['recount memory: on 0 → 0, off 0 → 0']);
+  t('DS-1065 AC4 and it writes nothing', [existsSync(join(rcRoot, 'levers', 'fp-map.json')), read(RC).events.length, dry.lines.at(-1)], [false, logged, 'dry run: nothing written']);
+  recount({ ...args(rc, rcRoot), dryRun: false });
+  const rcEv = eventsOf(RC, 'recount');
+  t('DS-1065 AC5 one recount event in the repo\'s lever log, with each lever\'s before and after', [rcEv.length, rcEv[0]?.counts?.wrappers, rcEv[0]?.reason_code], [1, { before: { on: 5, off: 5 }, after: { on: 35, off: 35 } }, 'recount']);
+  t('DS-1065 AC5 the map is written for every evaluation after it', JSON.parse(readFileSync(join(rcRoot, 'levers', 'fp-map.json'), 'utf8')).levers, { wrappers: { fp: 'part', from: ['whole'] } });
+  evalAt(rc, rcRoot, NOW + DAY);
+  t('DS-1065 AC5 the next evaluation counts every ticket whose code reads as today\'s', [wrappersRow(RC).n.on, wrappersRow(RC).n.off, wrappersRow(RC).n.excluded.fp_reset], [35, 35, 0]);
+  t('DS-1065 no turned-off lever, so no needs-you item', eventsOf(RC, 'needs_you').length, 0);
+
+  // AC6: a lever desk reverted is not judged again on its recounted evidence: Ben is asked.
+  const RV = 'acme__recountoff';
+  const rvRoot = join(T, 'recount-off-root');
+  append(RV, { kind: 'transition', lever: 'wrappers', from: 'trial', to: 'reverted', actor: 'levers-auto', reason_code: 'guardrail_ci_reds', reason: 'reverted', eval_id: 'evl_r', evidence_file: 'levers-evidence/evl_r.jsonl', at: at(-5) });
+  const rv = fixture(RV);
+  evalAt(rv, rvRoot, NOW);
+  const rvDry = recount({ ...args(rv, rvRoot), dryRun: true });
+  t('DS-1065 AC6 the dry run says the reverted lever is not judged again', rvDry.lines.filter((l) => l.startsWith('recountoff wrappers')), ['recountoff wrappers: on 5 → 35, off 5 → 35 (reverted: not judged again, Ben decides)']);
+  recount({ ...args(rv, rvRoot), dryRun: false });
+  const item = eventsOf(RV, 'needs_you');
+  t('DS-1065 AC6 one needs-you item, naming the lever, its old and new counts, and both choices', [item.length, item[0]?.lever, item[0]?.reason_code, item[0]?.reason],
+    [1, 'wrappers', 'recount_review', 'wrappers was turned off in recountoff (reverted) on 5 on and 5 off tickets; counted again on the code each ran on, it has 35 on and 35 off. Keep it off (levers decide recountoff wrappers off) or test it again (levers decide recountoff wrappers trial)']);
+  // Run again before any evaluation re-reads the evidence, as after a recount stopped part way: the
+  // counts still differ, so only the waiting item keeps it from asking twice.
+  rmSync(join(rvRoot, 'levers', 'fp-map.json'), { force: true });
+  recount({ ...args(rv, rvRoot), dryRun: false });
+  t('DS-1065 AC6 a recount run again asks once: the item still waiting gets no second', [eventsOf(RV, 'needs_you').length, eventsOf(RV, 'recount').length], [1, 2]);
+  evalAt(rv, rvRoot, NOW + DAY);
+  t('DS-1065 AC6 the evaluation holds it for Ben, and turns nothing back on', [wrappersRow(RV).state, wrappersRow(RV).decision, wrappersRow(RV).reason_code, transitionOf(RV).length], ['reverted', 'hold', 'recount_review', 1]);
+
+  // A lever reverted during its holdback: the revert's evaluation wrote adopted and holdback evidence,
+  // which the map leaves as it was, but the next evaluation reads the trial's on and off tickets, which
+  // the map counts again. The recount compares those, so Ben is still asked.
+  const RH = 'acme__recounthb';
+  const rhRoot = join(T, 'recount-holdback-root');
+  append(RH, { kind: 'transition', lever: 'wrappers', from: 'adopted', to: 'reverted', actor: 'levers-auto', reason_code: 'guardrail_ci_reds', reason: 'reverted in holdback', eval_id: 'evl_h', evidence_file: 'levers-evidence/evl_h.jsonl', at: at(-5) });
+  const rh = fixture(RH);
+  evalAt(rh, rhRoot, NOW);
+  const trialRow = wrappersRow(RH);
+  const hbRows = readFileSync(join(rh.state, trialRow.evidence_file), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((x) => !x.excluded)
+    .map((x) => ({ ...x, pin: { ...x.pin, arms: { ...x.pin.arms, wrappers: x.pin.arms.wrappers === 'on' ? 'adopted' : 'holdback' } } }));
+  writeFileSync(join(rh.state, 'levers-evidence', 'evl_hb.jsonl'), hbRows.map((x) => `${JSON.stringify(x)}\n`).join(''));
+  appendFileSync(join(rh.state, 'lever-evals.jsonl'), `${JSON.stringify({ ...trialRow, eval_id: 'evl_hb', at: new Date(NOW + 1000).toISOString(), state: 'reverted', from: 'adopted', evidence_file: 'levers-evidence/evl_hb.jsonl' })}\n`);
+  t('DS-1065 AC6 a lever reverted in holdback is recounted on the trial tickets its next evaluation reads, and Ben is asked',
+    recount({ ...args(rh, rhRoot), dryRun: true }).lines.filter((l) => l.startsWith('recounthb wrappers')), ['recounthb wrappers: on 5 → 35, off 5 → 35 (reverted: not judged again, Ben decides)']);
+
+  // A reverted lever weighed on a pool across repos: the map brings back only another repo's tickets in
+  // its evidence, so its own counts hold while the pool it is judged on grows. Ben is still asked.
+  const RP = 'acme__recountpool';
+  const rpRoot = join(T, 'recount-pool-root');
+  append(RP, { kind: 'transition', lever: 'wrappers', from: 'trial', to: 'reverted', actor: 'levers-auto', reason_code: 'guardrail_ci_reds', reason: 'reverted', eval_id: 'evl_p', evidence_file: 'levers-evidence/evl_p.jsonl', at: at(-5) });
+  const rp = repo(RP, arms(RP, initial(RP), 5, (i) => withFp('part')(better.on(i)), () => withFp('part')(better.off())));
+  evalAt(rp, rpRoot, NOW);
+  const rpEvidence = join(rp.state, wrappersRow(RP).evidence_file);
+  const theirs = readFileSync(rpEvidence, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).map((x) => ({ ...withFp('whole')(x), slug: 'acme__elsewhere', excluded: 'fp_reset' }));
+  appendFileSync(rpEvidence, theirs.map((x) => `${JSON.stringify(x)}\n`).join(''));
+  const rpDry = recount({ ...args(rp, rpRoot), dryRun: true });
+  t('DS-1065 AC6 a reverted lever whose pool another repo\'s recounted tickets change is not judged again, though its own counts hold',
+    rpDry.lines.filter((l) => l.startsWith('recountpool wrappers')), ['recountpool wrappers: on 5 → 5, off 5 → 5 (reverted: not judged again, Ben decides)']);
+  recount({ ...args(rp, rpRoot), dryRun: false });
+  const poolItem = eventsOf(RP, 'needs_you');
+  t('DS-1065 AC6 and its needs-you item names the pool\'s old and new counts', [poolItem.length, /with the repos it is weighed with, 5 on and 5 off, now 10 and 10/.test(poolItem[0]?.reason ?? '')], [1, true]);
+
+  // finder-model's evidence from when it had two arms: its `off` rows are config's, never counted on.
+  const RL = 'acme__recountlegacy';
+  const rlRoot = join(T, 'recount-legacy-root');
+  const rl = fixture(RL);
+  evalAt(rl, rlRoot, NOW);
+  const fmRows = readFileSync(join(rl.state, wrappersRow(RL).evidence_file), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((x) => !x.excluded).slice(0, 3)
+    .map((x, i) => ({ ...x, pin: { ...x.pin, arms: { ...x.pin.arms, 'finder-model': i === 0 ? 'on' : 'off' } } }));
+  writeFileSync(join(rl.state, 'levers-evidence', 'evl_fm.jsonl'), fmRows.map((x) => `${JSON.stringify(x)}\n`).join(''));
+  appendFileSync(join(rl.state, 'lever-evals.jsonl'), `${JSON.stringify({ v: 1, eval_id: 'evl_fm', at: new Date(NOW + 1000).toISOString(), repo: RL, lever: 'finder-model', state: 'trial', evidence_file: 'levers-evidence/evl_fm.jsonl' })}\n`);
+  t('DS-1065 a model lever\'s two-arm evidence splits its on and off as the values they meant',
+    recount({ ...args(rl, rlRoot), fingerprints: { ...NOWFP, 'finder-model': 'fpFM' }, dryRun: true }).lines.filter((l) => l.startsWith('recountlegacy finder-model')), ['recountlegacy finder-model: on 1 → 1, off 2 → 2']);
+
+  // A frozen lever is not evaluated, so its rows from then on carry its last evidence forward in the
+  // frozen state: the recount splits that evidence in the state the row that wrote it read it in.
+  const RF = 'acme__recountfrz';
+  const rfRoot = join(T, 'recount-frozen-root');
+  append(RF, { kind: 'transition', lever: 'wrappers', from: 'trial', to: 'reverted', actor: 'levers-auto', reason_code: 'guardrail_ci_reds', reason: 'reverted', eval_id: 'evl_f1', evidence_file: 'levers-evidence/evl_f1.jsonl', at: at(-5) });
+  const rf = fixture(RF);
+  evalAt(rf, rfRoot, NOW);
+  append(RF, { kind: 'transition', lever: 'wrappers', from: 'reverted', to: 'frozen', actor: 'levers-auto', reason_code: 'guardrail_ci_reds', reason: 'frozen', eval_id: 'evl_f2', evidence_file: 'levers-evidence/evl_f2.jsonl', at: at(0.5) });
+  evalAt(rf, rfRoot, NOW + DAY);
+  t('DS-1065 the fixture: the frozen lever\'s newest row carries its evidence forward', [wrappersRow(RF).state, !!wrappersRow(RF).evidence_from], ['frozen', true]);
+  t('DS-1065 AC6 a frozen lever is recounted on both arms, and Ben is asked', recount({ ...args(rf, rfRoot), now: NOW + DAY + 60_000, dryRun: true }).lines.filter((l) => l.startsWith('recountfrz wrappers')),
+    ['recountfrz wrappers: on 5 → 35, off 5 → 35 (frozen: not judged again, Ben decides)']);
+
+  // While an evaluation holds its lock the recount writes nothing, so no evaluation reads the map
+  // without the holds it needs.
+  const RB = 'acme__recountbusy';
+  const rbRoot = join(T, 'recount-busy-root');
+  append(RB, { kind: 'transition', lever: 'wrappers', from: 'trial', to: 'reverted', actor: 'levers-auto', reason_code: 'guardrail_ci_reds', reason: 'reverted', eval_id: 'evl_b', evidence_file: 'levers-evidence/evl_b.jsonl', at: at(-5) });
+  const rb = fixture(RB);
+  evalAt(rb, rbRoot, NOW);
+  const busy = join(rbRoot, 'levers', 'evaluate.lock.d');
+  mkdirSync(busy, { recursive: true });
+  writeFileSync(join(busy, 'pid'), `${process.pid}\n`);
+  let refused = null;
+  try { recount({ ...args(rb, rbRoot), dryRun: false }); } catch (e) { refused = e.message; }
+  t('DS-1065 a recount while an evaluation runs is refused, and writes neither the map nor the holds',
+    [/an evaluation is running/.test(refused ?? ''), existsSync(join(rbRoot, 'levers', 'fp-map.json')), eventsOf(RB, 'needs_you').length, eventsOf(RB, 'recount').length], [true, false, 0, 0]);
+  rmSync(busy, { recursive: true, force: true });
 }
 
 rmSync(T, { recursive: true, force: true });

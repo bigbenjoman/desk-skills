@@ -58,7 +58,7 @@
 // commit that verdict was posted on when it was carried to the head (verdictCarries, or with the
 // review-reuse lever on restsOnCarries, whose base range checked is `range`).
 import { evaluateGate, latestPerCheck, skippedOnly, SKIPPED_ON_DRAFT, isHuman, loginIn, PENDING_LIMIT_MS, since } from './gate.mjs';
-import { RERUNS_MAX, runnerRerunsSpent, rerunGate, reviewFindings, syncSaid, captureTry, VERDICT_CHECK, reviewGates, prInConflict } from './fix-tries.mjs';
+import { RERUNS_MAX, runnerRerunsSpent, rerunGate, openFindings, syncSaid, captureTry, VERDICT_CHECK, reviewGates, prInConflict } from './fix-tries.mjs';
 import { dragCells, dragFiles, hasEvidenceBlock, runFailed } from './evidence.mjs';
 import { isLockfile, isConfig } from './test-scope.mjs';
 import { pairs } from './desk-env.mjs';
@@ -90,6 +90,17 @@ function ownReviews(reviews, handle) {
 // null. The body and the id (its GraphQL node id, for its inline comments) are for the findings it lists.
 export function latestReview(reviews, handle) {
   return ownReviews(reviews, handle).map((r) => ({ verdict: parseVerdict(r.body), body: r.body, id: r.id ?? null })).filter((r) => r.verdict).pop() ?? null;
+}
+
+// A cloud ticket's verdict is read as a local one is: whoever ran desk-review, it is the handle's
+// desk-format review at the head. `cloudHead` (pass/shared.mjs cloudHead) is the head its cloud session
+// left, which no local review try has reviewed: a verdict at it is the session's own, so `location`
+// says `cloud`, and any other verdict `local`. A verdict `carried` to the head from an older commit
+// (verdictAtHead's `carried`, that commit's SHA) is read where it was reviewed, at that commit.
+export function verdictReadAt(reviews, handle, head, cloudHead = null, carried = null) {
+  const sha = carried || latestReview(reviews, handle)?.verdict?.sha;
+  if (!sha || !head || (!carried && !head.startsWith(sha))) return null;
+  return { sha, location: cloudHead && cloudHead.startsWith(sha) ? 'cloud' : 'local' };
 }
 
 // What a finished ticket's done line says of its review, read from its PR (gh pr view --json
@@ -217,6 +228,7 @@ export const movedByBase = ({ from, head, base, git }) => {
   return !!chain && isBaseMerge(chain[0], base, git);
 };
 
+// lever-part: review reuse start
 // The files a desk-review rests on, as verdict.mjs records them on a line of their own after the method
 // marker: the files its seats read. null when the body records none, or not in that form.
 const RESTS_ON = /^<!-- desk-review:rests-on v=1 files=(\[.*\]) -->$/m;
@@ -228,6 +240,7 @@ export function restsOn(body) {
     return Array.isArray(files) && files.length && files.every((f) => typeof f === 'string' && f) ? files : null;
   } catch { return null; }
 }
+// lever-part: review reuse end
 
 // The criteria a desk-review leaves for after the merge, as verdict.mjs records them on a
 // line of their own after the accepted line: { gap, needs, step } each, which verdict.mjs checked
@@ -258,6 +271,7 @@ const NEEDS_GATE = { production: 'production', staging: 'main', deployed: 'main'
 export const postMergeSteps = (body) => postMergeIn(body).map((p) => ({ step: p.step, row: null, from: 'review',
   ...(NEEDS_GATE[p.needs] ? { after: NEEDS_GATE[p.needs] } : {}) }));
 
+// lever-part: review reuse start
 // Whether a path is a dependency manifest, a lockfile or repo configuration, which every review rests
 // on whatever its seats read: a change to one can change what the code does without touching it.
 // test-scope.mjs owns lockfiles and test or build config, any root file but documentation included;
@@ -366,6 +380,7 @@ const short = (sha) => `\`${String(sha ?? '').slice(0, 12)}\``;
 const carriedTo = (head, range) => `carried to this head (${short(head)}), which no review has read: the PR's own diff is unchanged, and the base range \`${range}\` changed none of the files the review rests on, no dependency manifest, lockfile or configuration file`;
 // The merge driver's comment on such a carry, for a PR that left draft before its head moved.
 export const carryComment = (from, head, range) => `The review posted on ${short(from)} is ${carriedTo(head, range)}.`;
+// lever-part: review reuse end
 
 // The comment on a PR the pass took out of draft: why, and the verdict it read, quoted (a plain
 // review's line stating the §4 value, as a string). `carried` is the commit the verdict was posted on
@@ -785,12 +800,13 @@ export function undraftCall(t, pr, cfg) {
   // the inline comments it reads by the review's id.
   // Under a plain-text row the latest review may still be a desk-review verdict (plainVerdictAt reads
   // it against desk-review's own counts), and its P0s and P1s go the same way.
-  const { plain, review, verdict, v, found, carried, range, targeted } = verdictAtHead(pr.reviews, cfg.handle, pr.head, clean, pr.carry, pr.scope);
+  // `verdictHandle`, where given, is the logins whose verdict counts on this PR (pass/shared.mjs verdictHandle).
+  const { plain, review, verdict, v, found, carried, range, targeted } = verdictAtHead(pr.reviews, cfg.verdictHandle ?? cfg.handle, pr.head, clean, pr.carry, pr.scope);
   const withCarried = (c) => (carried ? { ...c, carried, ...(range ? { range } : {}) } : c);
   // Under §3 autopilot-judgement yes, its requirement gaps go the same way: a worker makes the call.
   const gaps = cfg.judgement === 'yes' && Number(found?.gaps) > 0;
   // A P2 it lists is a fix worker's too; one deferred, or listed nowhere, is the person's.
-  const p2s = Number(found?.p2) > 0 && !(Number(found?.deferred) > 0) && reviewFindings(review?.body, ['P2']).length > 0;
+  const p2s = Number(found?.p2) > 0 && !(Number(found?.deferred) > 0) && openFindings(review?.body, ['P2']).length > 0;
   if (v.settle && found && (Number(found.p0) > 0 || Number(found.p1) > 0 || p2s || gaps)) {
     return { ...person(v.why, `settle the ${gaps ? 'findings or gaps' : 'findings'} on #${n}`), call: 'findings', verdict: found, review: review.body, reviewId: review.id };
   }

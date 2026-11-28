@@ -37,16 +37,21 @@
 // overridden lever is not evaluated. The pooled estimates go once a day to ~/.desk-autopilot/levers/pooled-evals.jsonl, by whichever
 // repo's pass takes the machine-wide lock first; that pass evaluates every `auto` repo.
 //
-//   import { evaluate, evaluateDue } from './levers-evaluate.mjs'
-//   node levers-auto.mjs evaluate      runs it now if today's has not run
+// A ticket's recorded fingerprints are read through the recount's map (lever-fp-history.mjs), so one
+// recorded before a lever's fingerprint covered only its part counts where that part is today's.
+//
+//   import { evaluate, evaluateDue, recount } from './levers-evaluate.mjs'
+//   node levers-auto.mjs evaluate                      runs it now if today's has not run
+//   node levers-evaluate.mjs --recount [--dry-run]     counts each lever's latest evidence again (recount)
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { REGISTRY, DECISION_RULE, GUARDRAILS, leverFingerprints, isValued } from './lever-registry.mjs';
-import { appendWith, isStateChange, read, stampAfter } from './lever-log.mjs';
-import { leverStatesIn, trialId, holdbackEnd, pairTrial, ACTOR } from './levers-auto.mjs';
+import { REGISTRY, DECISION_RULE, GUARDRAILS, OFF_STATES, leverFingerprints, isValued } from './lever-registry.mjs';
+import { appendWith, isStateChange, read, spendsNeedsYou, stampAfter } from './lever-log.mjs';
+import { leverStatesIn, trialId, holdbackEnd, pairAsked, pairTrial, ACTOR } from './levers-auto.mjs';
 import { recordLeverDecision } from './lever-changes.mjs';
 import { tryLock, unlock } from './dir-lock.mjs';
 import { seededRandom } from './seeded-random.mjs';
@@ -62,6 +67,9 @@ import { readAsks } from './ask-ledger.mjs';
 import { fold, ASK_TOKEN_STEPS } from './ticket-ledger.mjs';
 import { ledgerTarget } from './queue-ledger.mjs';
 import { quantile } from './quantile.mjs';
+import { fpMapFile, readFpMap, mapFp, historyMap, writeFpMap } from './lever-fp-history.mjs';
+import { readInstalled } from './installed.mjs';
+import { legacyModelValue } from './config-schema.mjs';
 
 const DAY_MS = 86_400_000;
 const WEEK_MS = 7 * DAY_MS;
@@ -98,6 +106,7 @@ export const MECHANISMS = Object.freeze({
   // Dollars at list prices over every measured step of the ticket's asks (withAsks), per asking ticket.
   'question-handling': { num: (r) => r.ask_usd, den: () => 1 },
   'handoff-threshold': { num: (r) => r.cost, den: () => 1 },
+  'worker-model': { num: (r) => r.cost, den: () => 1 },
 });
 
 // The tickets a lever is weighed on, by the registry's `rows`: every ticket unless it names some.
@@ -258,12 +267,23 @@ function askReport(rows) {
 // Per value of `rows` (a valued lever's tickets, each with its `arm`; in a holdback, `adopted` read as the
 // adopted `value` and `holdback` as the `baseline`), the tickets, dollars per ticket and handoffs to a
 // fresh session per ticket: what the handoff-threshold lever's row shows for each value.
+const namedArms = (rows, value, baseline) => rows.map((r) => {
+  const a = r.pin?.arms?.[r.lever] ?? r.arm;
+  return a === 'adopted' && value ? { ...r, arm: value } : a === 'holdback' ? { ...r, arm: baseline } : r;
+});
+
+const costByArm = (rows, value, baseline, more = () => ({})) =>
+  byArm(namedArms(rows, value, baseline), (rs) => ({ tickets: rs.length, usd_per_ticket: per(rs, (r) => fin(r.cost)), ...more(rs) }));
+
 export function handoffReport(rows, value, baseline) {
-  const named = rows.map((r) => {
-    const a = r.pin?.arms?.[r.lever] ?? r.arm;
-    return a === 'adopted' && value ? { ...r, arm: value } : a === 'holdback' ? { ...r, arm: baseline } : r;
-  });
-  return byArm(named, (rs) => ({ tickets: rs.length, usd_per_ticket: per(rs, (r) => fin(r.cost)), handoffs_per_ticket: per(rs, (r) => fin(r.handoffs)) }));
+  return costByArm(rows, value, baseline, (rs) => ({ handoffs_per_ticket: per(rs, (r) => fin(r.handoffs)) }));
+}
+// The same per value of a model lever (lever-registry.mjs `model`): the tickets and dollars per ticket,
+// and for each value but the baseline its own decision against the baseline (`decided`, by value).
+export function valueReport(rows, value, baseline, decided = {}) {
+  const out = costByArm(rows, value, baseline);
+  for (const [v, d] of Object.entries(decided)) if (out[v]) out[v] = { ...out[v], decision: d.decision, reason: d.reason };
+  return out;
 }
 
 // ---- outcome files -----------------------------------------------------------------------------------
@@ -339,23 +359,26 @@ const ARMS = { trial: ['on', 'off'], reverted: ['on', 'off'], adopted: ['adopted
 // The arms a lever's evaluation in state `state` reads: a valued lever's values on trial or reverted
 // from one, its adopted and holdback arms once adopted.
 const armsOf = (l, state) => (isValued(l) && state !== 'adopted' ? l.values : ARMS[state]);
+// The arm a row on lever `l` is off on, read in state `state`: a valued lever's baseline on trial or
+// reverted from one, else the state's second arm.
+const offArm = (l, state) => (isValued(l) && state !== 'adopted' ? l.baseline : armsOf(l, state)?.[1]);
 // A ticket requeued after merging (batch-state.mjs reworked: its row's `reworked`) has no outcome until its
 // current round finishes: merged_at keeps only its first merge.
 export const outcomeIn = (r) => !r.reworked && (!!r.merged_at || OUTCOME_STATES.includes(r.state));
 
-// The fingerprints of a lever's code a row ran on: its starts' records, else its pin's at admission.
-function rowFps(r, lever) {
+// The fingerprints of a lever's code a row ran on: its starts' records, else its pin's at admission,
+// each read through the recount's map (lever-fp-history.mjs) as that code's part-only fingerprint.
+function rowFps(r, lever, map) {
   const starts = (r.start_records ?? []).map((s) => s.lever_fp?.[lever]).filter(Boolean);
-  if (starts.length) return starts;
   const p = r.pin?.fp?.[lever];
-  return p ? [p] : [];
+  return (starts.length ? starts : p ? [p] : []).map((x) => mapFp(map, lever, x));
 }
 
-// Why a row is left out of a lever's evidence, or null.
-export function excludedWhy(r, lever, fp) {
+// Why a row is left out of a lever's evidence, or null. `map` is the recount's fingerprint map.
+export function excludedWhy(r, lever, fp, map = null) {
   if (r.pin_mismatch) return 'pin_mismatch';
   if (r.cost_complete !== true || !Number.isFinite(r.cost)) return 'cost_incomplete';
-  if (fp && rowFps(r, lever).some((x) => x !== fp)) return 'fp_reset';
+  if (fp && rowFps(r, lever, map).some((x) => x !== fp)) return 'fp_reset';
   return null;
 }
 
@@ -363,10 +386,10 @@ export function excludedWhy(r, lever, fp) {
 // state's arms under its trial id and whose outcome is in, each with `on` and `excluded`. A valued
 // lever's row carries its `arm` too, and is `on` on any value but the baseline; valueRows pairs each
 // value with the baseline.
-export function leverRows(rows, slug, lever, s, fp, registry = REGISTRY) {
+export function leverRows(rows, slug, lever, s, fp, registry = REGISTRY, map = null) {
   const arms = armsOf(registry[lever], s.state);
   const valued = isValued(registry[lever]) && s.state !== 'adopted';
-  const off = valued ? registry[lever].baseline : arms[1];
+  const off = offArm(registry[lever], s.state);
   const keep = rowFilter(registry[lever]);
   const drew = rows.filter((r) => arms.includes(r.pin?.arms?.[lever]) && keep(r));
   let id;
@@ -375,7 +398,7 @@ export function leverRows(rows, slug, lever, s, fp, registry = REGISTRY) {
     id = [...drew].sort((a, b) => Date.parse(a.admitted_at) - Date.parse(b.admitted_at)).at(-1)?.pin?.trial_ids?.[lever] ?? null;
   } else id = trialId(slug, lever, s);
   return drew.filter((r) => r.pin?.trial_ids?.[lever] === id && outcomeIn(r))
-    .map((r) => ({ ...r, slug: r.slug ?? slug, on: r.pin.arms[lever] !== off, ...(valued ? { arm: r.pin.arms[lever] } : {}), excluded: excludedWhy(r, lever, fp) }));
+    .map((r) => ({ ...r, slug: r.slug ?? slug, on: r.pin.arms[lever] !== off, ...(valued ? { arm: r.pin.arms[lever] } : {}), excluded: excludedWhy(r, lever, fp, map) }));
 }
 // A valued lever's rows on `value` against its `baseline`, `on` marking the value's.
 const valueRows = (rows, value, baseline) => rows.filter((r) => r.arm === value || r.arm === baseline).map((r) => ({ ...r, on: r.arm === value }));
@@ -468,10 +491,11 @@ const hrs = (v) => (v == null ? NO_FIGURE : `${v.toFixed(1)}h`);
 const fig = (v) => (Number.isFinite(v) ? v : NO_FIGURE);
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 
-// The guardrail a logged revert `e` names, where it reverted on one with no estimate: an earlier
-// evaluation read a check with no figure as breached. Such a revert is void; null for any other event.
-const voidedBy = (e) => (e?.kind === 'transition' && ['reverted', 'frozen'].includes(e.to)
-  ? (e.guardrails ?? []).find((g) => guardCode(g.name) === e.reason_code && g.est == null) ?? null : null);
+// The guardrail logged event `e` ended on where that guardrail had no estimate (an earlier evaluation
+// read a check with no figure as breached), or null.
+const noEstimateGuard = (e) => (e.guardrails ?? []).find((g) => guardCode(g.name) === e.reason_code && g.est == null) ?? null;
+// That guardrail for a logged revert `e`: such a revert is void; null for any other event.
+const voidedBy = (e) => (e?.kind === 'transition' && OFF_STATES.includes(e.to) ? noEstimateGuard(e) : null);
 // A guardrail with no figure: none to divide by, or no rows to measure. It never stands in the way of
 // an adopt as a failure does.
 const noFigure = (g) => g.est == null && ['too_early', 'no_data'].includes(g.status);
@@ -480,29 +504,47 @@ const noFigure = (g) => g.est == null && ['too_early', 'no_data'].includes(g.sta
 // state its next revert goes to: a lever already reverted once is frozen instead. A void revert does
 // not count.
 export const priorRevertsOf = (events, lever) => (events ?? [])
-  .filter((e) => ['transition', 'trip'].includes(e.kind) && e.lever === lever && ['reverted', 'frozen'].includes(e.to) && !voidedBy(e)).length;
+  .filter((e) => ['transition', 'trip'].includes(e.kind) && e.lever === lever && OFF_STATES.includes(e.to) && !voidedBy(e)).length;
 export const revertTarget = (priorReverts) => (priorReverts >= 1 ? 'frozen' : 'reverted');
+// The recount's needs-you item for `lever` among a repo's log `events` that no later change has
+// answered, or null.
+function recountWaiting(events, lever) {
+  const es = events ?? [];
+  return es.filter((e, i) => e.kind === 'needs_you' && e.lever === lever && e.reason_code === 'recount_review'
+    && !es.slice(i + 1).some((x) => spendsNeedsYou(e, x))).at(-1) ?? null;
+}
 // The needs-you item a freeze raises, for `lever` in repo `name`, `why` being what reverted it.
 export const frozenText = (lever, name, why) => `${lever} is frozen in ${name} after its second revert (${why}): it stays off there until you set it by hand`;
 // The needs-you item a void revert `e` raises, for `lever` in repo `name`, `g` the guardrail it named.
 const voidedText = (lever, name, e, g) => `${lever} was turned off in ${name} on ${String(e.at).slice(0, 10)} because ${guardMetric(g.name)} read as worse, `
   + `but that check had ${NO_FIGURE}: the tickets with ${lever} off had none to compare against, so the revert no longer counts. Keep ${lever} off, or test it again?`;
 
-// Raises one needs-you item for each void revert in repo `r`'s log while it is still its lever's latest
-// change there, and never twice for one revert.
-function raiseVoided(r, at, written) {
+// Raises one needs-you item for each void end in repo `r`'s log, never twice for one end: `voidOf(e)` is
+// the no-estimate guardrail that voids event `e` (or null), `stands(events, e)` whether the end still
+// wants an answer in the log as it now reads, `item(e)` what the item is about, `code` its reason code
+// and `text(e, g)` its question.
+function raiseVoidItems(r, at, written, { voidOf, stands, item, code, text }) {
   for (const e of r.log.events ?? []) {
-    const g = voidedBy(e);
+    const g = voidOf(e);
     if (!g) continue;
     const ny = appendWith(r.slug, () => {
       const events = read(r.slug).events;
       if (events.some((x) => x.kind === 'needs_you' && x.revert_id === e.id)) return null;
-      if (events.filter((x) => isStateChange(x, e.lever)).at(-1)?.id !== e.id) return null;
-      return { kind: 'needs_you', lever: e.lever, actor: ACTOR, reason_code: 'revert_no_figure', at: stampAfter(events, at), revert_id: e.id,
-        eval_id: e.eval_id, evidence_file: e.evidence_file, evidence_sha256: e.evidence_sha256, reason: voidedText(e.lever, r.name, e, g) };
+      if (!stands(events, e)) return null;
+      return { kind: 'needs_you', ...item(e), actor: ACTOR, reason_code: code, at: stampAfter(events, at), revert_id: e.id,
+        eval_id: e.eval_id, evidence_file: e.evidence_file, evidence_sha256: e.evidence_sha256, reason: text(e, g) };
     });
     if (ny) written.events.push(ny);
   }
+}
+
+// Raises one needs-you item for each void revert in repo `r`'s log while it is still its lever's latest
+// change there, and never twice for one revert.
+function raiseVoided(r, at, written) {
+  raiseVoidItems(r, at, written, {
+    voidOf: voidedBy, item: (e) => ({ lever: e.lever }), code: 'revert_no_figure', text: (e, g) => voidedText(e.lever, r.name, e, g),
+    stands: (events, e) => events.filter((x) => isStateChange(x, e.lever)).at(-1)?.id === e.id,
+  });
 }
 
 // What the evaluation does with one lever in one repo. `n` is the repo's arms, `priorReverts` how many
@@ -621,7 +663,7 @@ const excludedCounts = (rows) => {
 //   -> { day, rows: [eval row], events: [event], pooled: [pooled row] }
 export function evaluate({
   repos, now = Date.now(), tz = Intl.DateTimeFormat().resolvedOptions().timeZone, root = autopilotRoot(),
-  frozen = !!E.leversFrozen(), fingerprints = leverFingerprints().fp, registry = REGISTRY,
+  frozen = !!E.leversFrozen(), fingerprints = leverFingerprints().fp, registry = REGISTRY, fpMap = readFpMap(root),
 }) {
   const today = dayOf(now, tz);
   const at = new Date(now).toISOString();
@@ -648,7 +690,7 @@ export function evaluate({
       if (r.states[lever] !== 'auto') continue;
       const s = r.byLever[lever];
       if (!EVALUATED.includes(s.state)) continue;
-      plan.push({ r, lever, s, rows: leverRows(r.outcomes.rows, r.slug, lever, s, fingerprints[lever] ?? null, registry) });
+      plan.push({ r, lever, s, rows: leverRows(r.outcomes.rows, r.slug, lever, s, fingerprints[lever] ?? null, registry, fpMap) });
     }
   }
   const pooledBy = {};
@@ -738,6 +780,11 @@ export function evaluate({
         // A valued lever keeps the value it was adopted on when it settles.
         if (isValued(reg) && s.value) d = { ...d, value: s.value };
       }
+      // A lever desk turned off whose evidence a recount changed is not judged again: Ben decides.
+      const waiting = OFF_STATES.includes(s.state) ? recountWaiting(r.log.events, lever) : null;
+      if (waiting) {
+        d = { decision: 'hold', to: null, reason_code: 'recount_review', reason: waiting.reason, next: { earliest_change: null, needs: 'your call: keep it off or test it again (levers decide)' }, ...(d.value ? { value: d.value } : {}) };
+      }
       const { mechanism, cost, time, guardrails, n } = w;
 
       // The evidence this evaluation used: the pooled rows for a lever on trial, else the repo's.
@@ -753,7 +800,7 @@ export function evaluate({
 
       // The lever's own code changed since its last evaluation here.
       const last = r.prior.filter((x) => x.lever === lever && x.lever_fp).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).at(-1);
-      if (last && fingerprints[lever] && last.lever_fp !== fingerprints[lever]) {
+      if (last && fingerprints[lever] && mapFp(fpMap, lever, last.lever_fp) !== fingerprints[lever]) {
         append({ kind: 'fp_reset', lever, actor: ACTOR, reason_code: 'fp_reset', at, ...evidence, from_fp: last.lever_fp, to_fp: fingerprints[lever],
           dropped: n.excluded.fp_reset, reason: `${lever}'s code fingerprint changed from ${last.lever_fp} to ${fingerprints[lever]}: ${n.excluded.fp_reset} ticket(s) run on the old code are left out and the count restarts` });
       }
@@ -775,7 +822,7 @@ export function evaluate({
           const nowState = leverStatesIn(events, registry)[lever];
           if (nowState.state !== s.state || nowState.id !== s.id) return null;
           return {
-            kind: 'transition', lever, from: s.state, to: d.to, ...(d.value && d.to !== 'reverted' && d.to !== 'frozen' ? { value: d.value } : {}),
+            kind: 'transition', lever, from: s.state, to: d.to, ...(d.value && !OFF_STATES.includes(d.to) ? { value: d.value } : {}),
             actor: ACTOR, reason_code: d.reason_code, reason: d.reason, ...evidence, at: stampAfter(events, at),
             n, mechanism, cost, time, guardrails, desk_commit_range: range, lever_fp: fingerprints[lever] ?? null, ...(holdback ? { holdback } : {}),
           };
@@ -797,11 +844,13 @@ export function evaluate({
         ...(incomplete.length ? { missing: incomplete } : {}), ...(audits ? { audits } : {}),
         ...(reg.rows === ASKING ? { ask_report: askReport(used) } : {}),
         ...(lever === 'handoff-threshold' ? { handoff_report: handoffReport(used.map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline) } : {}),
+        ...(reg.model ? { value_report: valueReport(used.map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline, Object.fromEntries(Object.entries(perValue ?? {}).map(([v, x]) => [v, x.d]))) } : {}),
         ...(perValue ? { value: d.value, baseline: reg.baseline, p_required: pRequired, values: Object.fromEntries(Object.entries(perValue).map(([v, x]) => [v, { n: x.n, mechanism: x.mechanism, cost: x.cost, time: x.time, guardrails: x.guardrails, decision: x.d.decision, reason_code: x.d.reason_code, reason: x.d.reason }])) } : {}),
         ...evidence, desk_commit_range: range, claude_versions: versions, inputs_age_s: inputsAge(r, now),
       });
     }
     // The repo's pair trial, once two quality-risk levers are kept alone.
+    if (!r.unreadable) raisePairVoided(r, at, written, registry);
     const pt = r.unreadable ? null : pairTrial({ slug: r.slug, events: r.log.events, states: r.states, values: null, registry, now });
     if (pt?.state === 'trial') lines.push(evaluatePair({ r, pt, today, at, now, frozen, registry, written }));
     if (lines.length) {
@@ -859,6 +908,24 @@ function evaluatePair({ r, pt, today, at, now, frozen, registry, written }) {
     decision: to ? d.decision : 'hold', reason_code: d.reason_code, reason: d.to && !to ? `${d.reason}; not written, as the pair trial changed while it was evaluated` : d.reason, next: d.next,
     ...(incomplete.length ? { missing: incomplete } : {}), audits, ...evidence, desk_commit_range: commitRange(used), claude_versions: [], inputs_age_s: inputsAge(r, now),
   };
+}
+
+// That guardrail for a logged pair event `e` that ended its trial: that end is void; null otherwise.
+const pairVoidedBy = (e) => (e?.kind === 'pair' && e.to === 'reverted' ? noEstimateGuard(e) : null);
+// The needs-you item a void pair-trial end `e` raises, in repo `name`, `g` the guardrail it named.
+const pairVoidedText = (e, name, g) => `The trial of ${e.levers.join(' with ')} together was ended in ${name} on ${String(e.at).slice(0, 10)} because ${guardMetric(g.name)} read as worse, `
+  + `but that check had ${NO_FIGURE}: the tickets without the pair had none to compare against, so the end no longer counts. Leave the pair ended, or test it again?`;
+
+// Raises one needs-you item for each void pair-trial end in repo `r`'s log while Ben has not answered it
+// (no later `pair` event of the pair) and the repo's pair is still that trial, ended (pairAsked), and
+// never twice for one end.
+function raisePairVoided(r, at, written, registry) {
+  const item = (e) => ({ pair: e.pair, levers: e.levers, trial_id: e.trial_id });
+  raiseVoidItems(r, at, written, {
+    voidOf: pairVoidedBy, item, code: 'pair_revert_no_figure', text: (e, g) => pairVoidedText(e, r.name, g),
+    stands: (events, e) => !events.slice(events.findIndex((x) => x.id === e.id) + 1).some((x) => spendsNeedsYou(item(e), x))
+      && pairAsked(item(e), pairTrial({ slug: r.slug, events, states: r.states, values: null, registry })),
+  });
 }
 
 // Writes an evaluation's evidence rows to its file in the repo's state folder.
@@ -941,4 +1008,118 @@ export function evaluateDue({ now = Date.now(), root = autopilotRoot(), configRo
     const changes = w.events.filter((e) => e.kind === 'transition').map((e) => `${e.lever} ${e.from} → ${e.to} in ${e.repo}`);
     return { status: 'ran', line: `levers evaluate: ${w.rows.length} lever row(s) across ${full.length} repo(s)${changes.length ? `; ${changes.join(', ')}` : '; no change'}` };
   } finally { unlock(lock); }
+}
+
+// ---- the recount -------------------------------------------------------------------------------------------
+// Each repo's latest evidence for every lever counted again, its tickets read through the fingerprint map
+// the source checkout's history gives (lever-fp-history.mjs historyMap): a ticket whose recorded
+// fingerprint is that of code whose own part is today's counts. Each lever's on and off counts before
+// (as its evidence file recorded them) and after. A dry run writes nothing; otherwise the map is written,
+// which every evaluation from then on reads, and each repo's lever log gets one `recount` event with its
+// counts, and one needs_you event for each lever desk turned off whose counts changed, which the
+// evaluation then holds until Ben keeps it off or tests it again.
+//   -> { lines: [text], repos: [{ slug, name, counts: { <lever>: { before, after, state } }, events }], notes, file }
+export function recount({ repos, checkout, dryRun = true, root = autopilotRoot(), fingerprints = leverFingerprints().fp, registry = REGISTRY, now = Date.now(), history = historyMap }) {
+  if (dryRun) return recountUnder({ repos, checkout, dryRun, root, fingerprints, registry, now, history });
+  // A real run holds the daily evaluation's lock from its first read to its last write, so no evaluation
+  // changes a lever's state or evidence under it, nor reads the map between its writes.
+  const lock = join(leversDir(root), 'evaluate.lock.d');
+  const got = tryLock(lock);
+  if (got !== true) throw new Error(`an evaluation is running (pid ${got ?? '?'}): run the recount again once it finishes`);
+  try { return recountUnder({ repos, checkout, dryRun, root, fingerprints, registry, now, history }); } finally { unlock(lock); }
+}
+// Whether a lever turned off in `state` is asked about: its counts changed, or those of the pool across
+// repos it is weighed on (`c.pool`), which another repo's recounted tickets can change alone.
+const moved = (b, a) => b.on !== a.on || b.off !== a.off;
+const recountAsks = (state, c) => OFF_STATES.includes(state) && (moved(c.before, c.after) || (!!c.pool && moved(c.pool.before, c.pool.after)));
+function recountUnder({ repos, checkout, dryRun, root, fingerprints, registry, now, history }) {
+  const { levers: map, notes } = history({ checkout, registry });
+  const at = new Date(now).toISOString();
+  const lines = notes.map((n) => `note: ${n}`);
+  const out = [];
+  // On and off counts as the evaluation that wrote the evidence split them, in the state it read them in.
+  // A pin from when a model lever had two arms reads its `on` and `off` as the values they meant.
+  const arms = (rows, lever, state) => {
+    const off = offArm(registry[lever], state);
+    const n = { on: 0, off: 0 };
+    for (const x of rows) n[legacyModelValue(lever, x.pin?.arms?.[lever]) === off ? 'off' : 'on'] += 1;
+    return n;
+  };
+  for (const r of repos) {
+    const prior = readJsonl(evalsFile(r.state)).rows;
+    let events = [];
+    try { events = read(r.slug).events; } catch { /* no log: every lever reads as never trialled */ }
+    const states = leverStatesIn(events, registry);
+    const counts = {};
+    for (const lever of Object.keys(registry)) {
+      // A turned-off lever evaluations still read (reverted) is judged next on the arms of its state: a
+      // revert during holdback wrote adopted and holdback evidence, but its next evaluation reads the
+      // trial's on and off tickets, so those are the ones compared.
+      const cur = states[lever]?.state ?? null;
+      const next = OFF_STATES.includes(cur) && EVALUATED.includes(cur) ? armsOf(registry[lever], cur) : null;
+      const readsNext = (x) => !next || String(armsOf(registry[lever], x.from ?? x.state)) === String(next);
+      // The row that wrote the latest evidence: a lever not evaluated (frozen, say) carries its last
+      // evidence forward on rows of its own (`evidence_from`), in a state that split none of it.
+      const last = prior.filter((x) => x.lever === lever && x.evidence_file && !x.evidence_from && readsNext(x)).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).at(-1);
+      if (!last) continue;
+      if (!fingerprints[lever]) { lines.push(`${r.name} ${lever}: not counted again, as its code installed now has no fingerprint`); continue; }
+      // A trial's or a reverted lever's evidence holds the pooled rows of every repo it is weighed with.
+      const all = readJsonl(join(r.state, last.evidence_file)).rows.filter((x) => weighable(registry[lever])(x));
+      const rows = all.filter((x) => (x.slug ?? r.slug) === r.slug);
+      const splitIn = last.from ?? last.state;
+      const split = (rs) => [arms(rs.filter((x) => !x.excluded), lever, splitIn), arms(rs.filter((x) => !excludedWhy(x, lever, fingerprints[lever] ?? null, map)), lever, splitIn)];
+      const [before, after] = split(rows);
+      const pool = all.length > rows.length ? (([b, a]) => ({ before: b, after: a }))(split(all)) : null;
+      counts[lever] = { before, after, ...(pool ? { pool } : {}), state: states[lever]?.state ?? null };
+      const ask = recountAsks(counts[lever].state, counts[lever]);
+      lines.push(`${r.name} ${lever}: on ${before.on} → ${after.on}, off ${before.off} → ${after.off}${ask ? ` (${counts[lever].state}: not judged again, Ben decides)` : ''}`);
+    }
+    out.push({ slug: r.slug, name: r.name, counts, events: [] });
+  }
+  if (dryRun) return { lines: [...lines, 'dry run: nothing written'], repos: out, notes, file: null };
+  // Every repo's holds are in its log before the map is written, so no evaluation reads the map without
+  // the holds it needs. Each hold is decided on the log as it reads under its own lock, so a lever a trip
+  // turned off since is asked about too. A recount stopped part way leaves the map unwritten and is safe
+  // to run again: a lever whose hold is already waiting gets no second one.
+  const file = fpMapFile(root);
+  for (const r of out) {
+    if (!Object.keys(r.counts).length) continue;
+    const written = appendWith(r.slug, () => {
+      const events = read(r.slug).events;
+      const states = leverStatesIn(events, registry);
+      const changed = Object.entries(r.counts).map(([lever, c]) => [lever, { ...c, state: states[lever]?.state ?? null }])
+        .filter(([lever, c]) => recountAsks(c.state, c) && !recountWaiting(events, lever));
+      const stamp = stampAfter(events, at);
+      return [
+        { kind: 'recount', actor: ACTOR, reason_code: 'recount', at: stamp, fp_map: file,
+          counts: Object.fromEntries(Object.entries(r.counts).map(([l, c]) => [l, { before: c.before, after: c.after }])),
+          reason: `${Object.keys(r.counts).length} lever(s)' latest evidence counted again on the code each ticket ran on, read through ${file}` },
+        ...changed.map(([lever, c]) => ({ kind: 'needs_you', lever, actor: ACTOR, reason_code: 'recount_review', at: stamp, reason: recountText(lever, r.name, c, registry) })),
+      ];
+    });
+    r.events = written ?? [];
+  }
+  writeFpMap(map, { root, at });
+  return { lines: [...lines, `fingerprint map written: ${file}`, ...out.filter((r) => r.events.length).map((r) => `${r.name}: ${r.events.length} event(s) in its lever log`)], repos: out, notes, file };
+}
+// The needs-you item for `lever` in repo `name`, turned off on `c.before` and recounted to `c.after`.
+export function recountText(lever, name, c, registry = REGISTRY) {
+  const keep = isValued(registry[lever]) ? registry[lever].baseline : 'off';
+  const pool = c.pool && moved(c.pool.before, c.pool.after)
+    ? ` (with the repos it is weighed with, ${c.pool.before.on} on and ${c.pool.before.off} off, now ${c.pool.after.on} and ${c.pool.after.off})` : '';
+  return `${lever} was turned off in ${name} (${c.state}) on ${c.before.on} on and ${c.before.off} off tickets; counted again on the code each ran on, it has ${c.after.on} on and ${c.after.off} off${pool}. Keep it off (levers decide ${name} ${lever} ${keep}) or test it again (levers decide ${name} ${lever} trial)`;
+}
+
+const isMain = (() => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+})();
+if (isMain) {
+  const args = process.argv.slice(2);
+  if (args[0] !== '--recount' || args.slice(1).some((a) => a !== '--dry-run')) { console.error('usage: levers-evaluate.mjs --recount [--dry-run]'); process.exit(2); }
+  const checkout = readInstalled()?.from ?? null;
+  if (!checkout) { console.error('levers-evaluate: no source checkout is recorded in installed.json, so the fingerprint history cannot be read; run install.sh'); process.exit(1); }
+  try {
+    const repos = E.configuredRepos(E.deskConfigRoot()).map((c) => ({ slug: c.slug, name: (c.ghRepo ?? c.slug).split('/').pop(), state: join(autopilotRoot(), c.slug) }));
+    for (const l of recount({ repos, checkout, dryRun: args.includes('--dry-run') }).lines) console.log(l);
+  } catch (e) { console.error(`levers-evaluate: ${e.message}`); process.exit(1); }
 }

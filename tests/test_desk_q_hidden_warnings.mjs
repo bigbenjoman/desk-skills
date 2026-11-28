@@ -75,7 +75,7 @@ async function open() {
 const NOTE = /^(note| {4}) {2}/;
 const notes = (f) => f.filter((l) => NOTE.test(l)).map((l) => l.replace(NOTE, '').trimEnd());
 const warns = (f) => notes(f).filter((l) => l.startsWith('▲'));
-const summary = (f) => notes(f).filter((l) => / hidden · H shows them$/.test(l));
+const summary = (f) => notes(f).filter((l) => / hidden until tomorrow · H to show$/.test(l));
 
 // ---- AC10 and AC11, before anything is hidden.
 let s = await open();
@@ -84,13 +84,15 @@ t('AC10 the repo with two live batches shows its stopped merge driver once',
   before.filter((l) => /^▲ alpha +the merge driver stopped at \d\d:\d\d: gh is signed out\. Run gh auth login\.$/.test(l)).length, 1);
 t('three ▲ warnings to start: the merge driver and the two port clashes',
   `${before.length} ${before.filter((l) => l.startsWith('▲ ports')).length}`, '3 2');
-t('AC11 the key help names h and H', s.frame().some((l) => /(^|· )h hide warnings · H show hidden warnings( ·|$)/.test(l)), true);
+t('AC11 the key help names h, H and d', s.frame().some((l) => /(^|· )h hide warnings for a day · H show all warnings · d details( ·|$)/.test(l)), true);
+await s.press('d');
+t('d with no note that has details says so', s.frame().includes('No note on Home has details to show.'), true);
 
 // ---- AC1 and AC7: h hides the three, the ◆ needs you note stays.
 await s.press('h');
 let f = s.frame();
 t('AC1 h takes the three warnings off Home', warns(f).length, 0);
-t('AC1 one grey line reads that three are hidden', f.filter((l) => l === 'note  3 warnings hidden · H shows them').length, 1);
+t('AC1 one grey line reads that three are hidden', f.filter((l) => l === 'note  3 warnings hidden until tomorrow · H to show').length, 1);
 t('AC7 the ◆ needs you note stays on screen', notes(f).some((l) => l.startsWith('◆ needs you')), true);
 t('the hidden list is saved', Object.keys(JSON.parse(readFileSync(HIDDEN, 'utf8')).hidden).length, 3);
 
@@ -102,7 +104,7 @@ t('AC9 and nothing else changes', `${warns(s.frame()).length} ${summary(s.frame(
 // ---- AC8: quit and open again.
 s.close();
 s = await open();
-t('AC8 the same warnings are still hidden after desk-q opens again', `${warns(s.frame()).length} ${summary(s.frame())[0]}`, '0 3 warnings hidden · H shows them');
+t('AC8 the same warnings are still hidden after desk-q opens again', `${warns(s.frame()).length} ${summary(s.frame())[0]}`, '0 3 warnings hidden until tomorrow · H to show');
 
 // ---- AC6: the clock time in the merge driver's note moves on.
 const later = new Date(Date.now() - 97 * 60000);
@@ -118,7 +120,7 @@ const until = (at) => ({ tag: '▲ usage', text: [[`ben, the default, is at its 
 t('AC6 a reset time that gains or loses its weekday keeps the note\'s key', Q.noteKey(until('Mon 14:00')) === Q.noteKey(until('14:00')), true);
 const unreadable = (n) => ({ tag: '▲ alpha', text: [[`Batch ${n}'s queue is unreadable: Unexpected end of JSON input.`, null]] });
 t('AC3 a note naming another batch is another warning', Q.noteKey(unreadable(2)) === Q.noteKey(unreadable(3)), false);
-const ports = (a, b) => ({ tag: '▲ ports', text: [[`beta + gamma share ${a}–${b}. Two batches there at once can get the same worker port.`, null]] });
+const ports = (a, b) => ({ tag: '▲ ports', text: [[`beta + gamma both use ports ${a}–${b}. Two batches there at once can get the same worker port.`, null]] });
 t('AC3 a port clash on other ports is another warning', Q.noteKey(ports(5200, 5201)) === Q.noteKey(ports(5300, 5301)), false);
 t('AC3 a ticket key is wording', Q.noteKey({ tag: '▲ alpha', text: [['no PR for AL-1.', null]] }) === Q.noteKey({ tag: '▲ alpha', text: [['no PR for AL-7.', null]] }), false);
 
@@ -129,7 +131,7 @@ s.close();
 s = await open();
 f = s.frame();
 t('AC3 a hidden warning whose wording changed shows again', warns(f).filter((l) => /^▲ alpha +the merge driver stopped at \d\d:\d\d: no PR for AL-1\.$/.test(l)).length, 1);
-t('AC3 and the hidden count drops by one', summary(f)[0], '2 warnings hidden · H shows them');
+t('AC3 and the hidden count drops by one', summary(f)[0], '2 warnings hidden until tomorrow · H to show');
 
 // ---- AC4: a new warning appears.
 repo('delta', 5400);
@@ -137,8 +139,8 @@ repo('epsilon', 5402);
 s.close();
 s = await open();
 f = s.frame();
-t('AC4 a new warning shows', warns(f).some((l) => /^▲ ports +delta \+ epsilon share /.test(l)), true);
-t('AC4 and the hidden ones stay hidden', `${warns(f).filter((l) => /beta \+ gamma/.test(l)).length} ${summary(f)[0]}`, '0 2 warnings hidden · H shows them');
+t('AC4 a new warning shows', warns(f).some((l) => /^▲ ports +delta \+ epsilon both use ports /.test(l)), true);
+t('AC4 and the hidden ones stay hidden', `${warns(f).filter((l) => /beta \+ gamma/.test(l)).length} ${summary(f)[0]}`, '0 2 warnings hidden until tomorrow · H to show');
 
 // ---- AC5: hidden 24 hours ago and still true.
 const file = JSON.parse(readFileSync(HIDDEN, 'utf8'));
@@ -150,7 +152,7 @@ t('AC5 a warning hidden 24 hours ago shows again on the next redraw', `${warns(f
 
 // ---- AC2: H shows every hidden warning again.
 await s.press('h');
-t('h hides every warning on Home', `${warns(s.frame()).length} ${summary(s.frame())[0]}`, '0 4 warnings hidden · H shows them');
+t('h hides every warning on Home', `${warns(s.frame()).length} ${summary(s.frame())[0]}`, '0 4 warnings hidden until tomorrow · H to show');
 await s.press('H');
 f = s.frame();
 t('AC2 H shows all of them again and the summary line goes', `${warns(f).length} ${summary(f).length}`, '4 0');

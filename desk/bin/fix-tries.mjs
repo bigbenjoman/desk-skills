@@ -812,6 +812,30 @@ export function reviewFindings(body, sevs = ['P0', 'P1']) {
   return found;
 }
 
+// The open findings of these severities a PullBot review body lists, as { sev, text }: its unchecked
+// checklist items (`- [ ] **P2** …`), each with the lines indented under it. A checked item, and a
+// quoted finding followed by its `Refuted by …` line, is no open finding, so a PullBot body listing no
+// open item lists no finding ([]). null for a body with no `pullbot:verdict` marker, which reviewFindings
+// reads as any other body.
+export function pullbotFindings(body, sevs = ['P0', 'P1']) {
+  const text = String(body ?? '');
+  if (markerOf(text.trim())?.kind !== 'pullbot') return null;
+  const found = [];
+  let open = null;
+  for (const line of text.split(/\r?\n/)) {
+    const item = /^(\s*)[-*]\s+\[ \]\s+[*_]*(P[0-3])\b/.exec(line);
+    const indent = /^\s*/.exec(line)[0].length;
+    if (item) {
+      open = sevs.includes(item[2]) ? indent : null;
+      if (open != null) found.push({ sev: item[2], text: line.trim().replace(/^[-*]\s+\[ \]\s+/, '') });
+    } else if (open != null && line.trim() && indent > open) found[found.length - 1].text += ` ${line.trim()}`;
+    else if (line.trim()) open = null;
+  }
+  return found;
+}
+// A review body's findings: a PullBot body's open checklist items, else what reviewFindings reads.
+export const openFindings = (body, sevs) => pullbotFindings(body, sevs) ?? reviewFindings(body, sevs);
+
 // The P0 and P1 findings among a review's inline comments ({ path, line, body }), as { sev, text, at }
 // with the text opening `at`, its `path:line`, as a body finding does. A comment's severity opens its
 // body (`**P1** …`); one with none, or a P2, is not a finding here.
@@ -968,7 +992,7 @@ export function reviewFix(t, review, opts = {}) {
   if (room <= 0 || fixedAt(done, review.head) || pulled) {
     // The review at this head is the last try's own, so its findings and gaps say what is still open.
     // Only the body's: its inline comments are not read once no try is left.
-    const left = [...(counts ? reviewFindings(review.body, sevs).map((x) => `${x.sev}: ${x.text}`) : []), ...allGaps.filter((g) => !persons(g)), ...tagged];
+    const left = [...(counts ? openFindings(review.body, sevs).map((x) => `${x.sev}: ${x.text}`) : []), ...allGaps.filter((g) => !persons(g)), ...tagged];
     // A review try withdrawn at this head (queue.mjs withdraw) was settled outside a worker, so no try
     // is drafted at it again: a push, a clean review of it, or the person's fix (desk-needs-you) moves it.
     const lead = pulled ? `review not clean at this head, whose review fix try was withdrawn (${pulled.withdrawn_why ?? 'settled outside a worker'}), so no try is drafted at it again: push to the branch, post a clean review of the head once it is settled, or send it back with desk-needs-you fix: ${what}`
@@ -976,7 +1000,7 @@ export function reviewFix(t, review, opts = {}) {
         ? after.replace(/: /, ', the most review fix tries a PR may make: ') : after;
     return { call: 'stuck', why: `${lead}${left.length ? ` — ${left.join('; ')}` : ''}` };
   }
-  const listed = counts ? reviewFindings(review.body, sevs) : [];
+  const listed = counts ? openFindings(review.body, sevs) : [];
   // A P2 is never posted inline.
   const comments = !counts || p2s ? null : typeof review.comments === 'function' ? review.comments() : review.comments;
   const inline = inlineFindings(comments).filter((x) => !listed.some((b) => owns(b.text, x.at)));
@@ -1152,7 +1176,9 @@ export function feedbackFix(t, { pr, head, decision, threads, external = null })
   // findings, with the file:line each names, so no one looks for a thread the PR does not have.
   const threadsN = left.filter((x) => x.id).length;
   const bodies = left.filter((x) => !x.id);
-  const at = [...new Set(bodies.flatMap((x) => String(x.text).match(new RegExp(AT.source, 'g')) ?? []))];
+  // A finding item names its own file:line first (any later one is evidence it cites); the body's own
+  // text, every one it names, unless it is a PullBot body's, which is context only (bodyItems).
+  const at = [...new Set(bodies.flatMap((x) => (x.open_only ? [] : (String(x.text).match(new RegExp(AT.source, 'g')) ?? []).slice(0, x.whole ? undefined : 1))))];
   const body = bodies.length ? `${external?.login ? `${external.login}'s` : 'the'} review body${at.length ? ` (findings at ${at.slice(0, 3).join(', ')}${at.length > 3 ? ` and ${at.length - 3} more` : ''})` : ''}` : '';
   const what = [threadsN ? threadCount(threadsN) : '', body, changes ? 'changes requested' : ''].filter(Boolean).join(', ');
   const done = t.fix_tries ?? [];
@@ -1165,7 +1191,7 @@ export function feedbackFix(t, { pr, head, decision, threads, external = null })
     const named = left.map((x) => (x.whole ? `${external?.login ? `${external.login}'s` : 'the'} review body` : x.text)).join('; ');
     return { call: 'stuck', why: `review feedback still open after ${tries(triesMade(done))}: ${what}${named ? ` — ${named}` : ''}` };
   }
-  return nextTry(done, pr, head, { kind: 'feedback', what: `review feedback: ${what}`, decision: decision ?? null, threads: left.map(({ id, text, last, body, whole }) => ({ id, text, ...(body ? { body: true } : {}), ...(whole ? { whole: true } : {}), ...(last?.at ? { last_at: last.at } : {}) })), ...(external ? { external } : {}) });
+  return nextTry(done, pr, head, { kind: 'feedback', what: `review feedback: ${what}`, decision: decision ?? null, threads: left.map(({ id, text, last, body, whole, open_only }) => ({ id, text, ...(body ? { body: true } : {}), ...(whole ? { whole: true } : {}), ...(open_only ? { open_only: true } : {}), ...(last?.at ? { last_at: last.at } : {}) })), ...(external ? { external } : {}) });
 }
 // The threads a finished feedback try quoted that the pass replies on and resolves: its worker
 // finished, did not park, and pushed past the try's head. [] otherwise.
@@ -1292,12 +1318,17 @@ export function bodyFeedback(body, clean = null) {
 // weigh each against the body.
 const BODY_SEVS = ['P0', 'P1', 'P2'];
 const BODY_TEXT_MAX = 20000;
+// A PullBot body (pullbotFindings) goes as its open checklist items alone, its text in full beside them
+// as context only (`open_only`): the brief says only the listed items are worked, and the requeue line
+// names none of the locations that text cites (it quotes the findings PullBot refuted).
 function bodyItems(text, login) {
-  const found = reviewFindings(text, BODY_SEVS);
+  const pullbot = pullbotFindings(text, BODY_SEVS);
+  const found = pullbot ?? reviewFindings(text, BODY_SEVS);
   const item = (said, o = {}) => ({ id: null, body: true, ...o, text: `${login}'s review body: ${said}` });
   const flat = text.replace(/\s+/g, ' ').trim();
-  const whole = item(flat.length > BODY_TEXT_MAX ? `${flat.slice(0, BODY_TEXT_MAX)} …` : flat, { whole: true });
-  return [...found.map((x) => { const line = x.text.replace(/^[-*]\s+/, ''); return item(line.startsWith(x.sev) ? line : `${x.sev}: ${line}`); }), whole];
+  const whole = item(flat.length > BODY_TEXT_MAX ? `${flat.slice(0, BODY_TEXT_MAX)} …` : flat, { whole: true, ...(pullbot ? { open_only: true } : {}) });
+  const items = found.map((x) => { const line = x.text.replace(/^[-*]\s+/, ''); return item(line.startsWith(x.sev) ? line : `${x.sev}: ${line}`); });
+  return [...items, whole];
 }
 
 // A ready PR red on a §4 State check of kind external, which reads an outside reviewer's review: that
@@ -1735,11 +1766,24 @@ export function fixBrief(t, review = null) {
         for (const x of listed) lines.push(`- ${x.text}`);
         lines.push('');
       }
+      // A PullBot body's text is context only: its open checklist items, listed above, are what is worked.
+      // One listing none is feedback for its gaps or deferred items (bodyFeedback), which are worked instead.
+      const openOnly = whole.some((x) => x.open_only);
+      const noneListed = openOnly && !listed.length;
+      const bodyName = f.external ? `${f.external.login}'s review body` : 'The review body';
       if (whole.length) {
-        lines.push(`${f.external ? `${f.external.login}'s review body` : 'The review body'} itself, for any finding it states with no file:line and what it says of each:`, '', ...whole.map((x) => `> ${x.text}`), '');
+        lines.push(noneListed
+          ? `${bodyName} itself: it lists no open finding, so work the gaps and deferred items it raises, not a finding it quotes as refuted or checks off as done:`
+          : openOnly
+            ? `${bodyName} itself, as context only: work only the open findings listed above, not a finding it quotes as refuted or checks off as done:`
+            : `${bodyName} itself, for any finding it states with no file:line and what it says of each:`, '', ...whole.map((x) => `> ${x.text}`), '');
         if (cut) lines.push(`That body is cut here: read it in full with gh pr view ${f.pr} --json reviews.`, '');
       }
-      lines.push('Fix each finding the review body still holds open, as you would a thread. One the body itself marks refuted, or not a finding, needs no fix: say so in your comment. Having no thread, a body finding is answered in your gh pr comment, naming its file:line (or quoting it, where it names none), not on a thread.', '');
+      lines.push(noneListed
+        ? 'Work each gap and deferred item the body raises, as you would a thread; leave the findings it refutes or checks off as they are. Having no thread, each is answered in your gh pr comment, quoting it, not on a thread.'
+        : openOnly
+          ? 'Fix each open finding listed above, as you would a thread; leave the ones the body refutes or checks off as they are. Having no thread, a body finding is answered in your gh pr comment, naming its file:line, not on a thread.'
+          : 'Fix each finding the review body still holds open, as you would a thread. One the body itself marks refuted, or not a finding, needs no fix: say so in your comment. Having no thread, a body finding is answered in your gh pr comment, naming its file:line (or quoting it, where it names none), not on a thread.', '');
     }
     lines.push('Read each thread in full (gh pr view --json reviews,comments, or desk-gh read for the thread), and validate it with desk-review-response before changing any code: fix what is right, and for what is not, say why.',
       'Answer every thread with gh pr comment, naming it by its file:line and quoting its first line, saying what you changed in which commit or why the code stands. Do not resolve threads yourself: once you have pushed past this head and finished, the pass replies on each thread quoted here and resolves it.',

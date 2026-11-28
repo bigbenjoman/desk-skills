@@ -39,6 +39,7 @@
 // which gains a ticket's first ship estimate the first time a live batch's forecast dates it.
 import * as MS from './merge-stages.mjs';
 import * as ST from './stuck-time.mjs';
+import { ADMIT_FILE, admitText } from './candidates.mjs';
 import { closeSync, existsSync, openSync, readFileSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -71,7 +72,7 @@ import { FIX_TRIES_MAX, RERUNS_MAX, RERUN_COOLDOWN_S, conflictTriesMade, personC
 import { readHistory, recentHistory, sizeIn, forecast, epicsOf, wquantile, when, dayAndTime, nextCheckin, dayAt, calendarDays, HOUR, DAY, RUNS, MIN_HISTORY, WINDOW_DAYS,
   readEstimates, saveEstimates, hitRate, calibration, MIN_HITS } from './desk-q-eta.mjs';
 import { WINDOW_LABELS, fullWindow, pacingSetting, usagePace, stateDirs, windowUse } from './usage-pace.mjs';
-import { readUsage, readLoginUsage, probeDue, probe, usageDir, PROBE_EVERY_MS } from './usage-probe.mjs';
+import { readUsage, readLoginUsage, usageByLogin, probeDue, probe, usageDir, PROBE_EVERY_MS } from './usage-probe.mjs';
 import { claudeLogins, inUse, loginKey, loginOf, probeLogins, workerLoginDir, workLoginDirs } from './claude-logins.mjs';
 import { holdOn } from './call-login.mjs';
 import { codexReading } from './codex-login.mjs';
@@ -81,11 +82,14 @@ import { claudeAccount, claudeJsonPath, codexAccount, codexAuthPath, defaultLogi
 import { limitName, limitWord } from './usage-limit.mjs';
 import { startRefresh, readCache, chargesByName, forCosts, unreadSources, allUnread, isFull, fullMonth, prevMonth, actionsCharged, awsByName, vercelLabel, readUseFile, useIsThisMonth } from './cost-cache.mjs';
 import { readCosts, billingUrl, SUPPLIERS } from './costs.mjs';
-import { CLOUD_COST_UNKNOWN, CLOUD_COST_WHY, ranInCloud } from './cloud-worker.mjs';
-import { itemKey, leaseTrialAsk, leaseTrialHome, needsCount, followCheckText } from './needs-you.mjs';
+import { CLOUD_COST_UNKNOWN, CLOUD_COST_WHY, ranInCloud, readEnded, CLOUD_END_WATCH_MS } from './cloud-worker.mjs';
+import { itemKey, leaseTrialAsk, leaseTrialHome, needsCount, followCheckText, parkClaim } from './needs-you.mjs';
 import { readAsks } from './asks.mjs';
 import { latest as latestMerge, readLog as readMergeLog, shortSha } from './merge-log.mjs';
 import { agentVersion, lockVersion, oldCode, readInstalled } from './installed.mjs';
+import { START_TRIES_MAX } from './base-fix.mjs';
+import { heldHoldOf } from './pass/report.mjs';
+import { holderText, queueLine } from './suite-wait.mjs';
 import { pageState, refresh as refreshLevers, whereOf } from './levers-refresh.mjs';
 import { PAGE_RESUMES, uploadPause, uploadQueueFile } from './upload-queue.mjs';
 import { newBuild, oneBuild } from './build-memo.mjs';
@@ -168,7 +172,8 @@ function stateOf(q, t, ctx, seen) {
   if (answeredPark(t, ctx) || readPark(t, ctx) || clearsPark(t)) return 'waiting';
   // A park a live session claimed is that session's, in any lane; plan-first work that has not waited
   // unclaimed past its wait yet needs nobody either.
-  if (claimOf(t) || (planFirst(t) && !planFirstDue(t, ctx.planFirstMs ?? NOBODY.planFirstMs))) return 'waiting';
+  // A park a batch session claimed (needs-you.mjs claim) is being handled by it.
+  if (claimOf(t) || ctx.handledBy?.(t) || (planFirst(t) && !planFirstDue(t, ctx.planFirstMs ?? NOBODY.planFirstMs))) return 'waiting';
   if (t.state === 'parked' || (t.open_questions ?? 0) > 0) return 'needs';
   if (slotWait(t)) return 'waiting';
   return t.state === 'queued' ? 'queued' : 'ready';
@@ -280,7 +285,12 @@ function holdContext(r) {
   // With passes running and no driver, a granted PR waits on whoever merges for the batch (the session
   // relaying its merge lines), not on the person. `mergeHolds`: §4 Merge holds names a path, and only the
   // driver records a PR's hold (merge_blocked), so with none running the words say a hold makes it theirs.
-  return { releases, merges: granted && (releases || !r.live), batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, basePush, live: r.live, stage, finished, printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug) };
+  // The session handling parked ticket `t` (needs-you.mjs parkClaim), or null.
+  const handledBy = (t) => {
+    if (t?.state !== 'parked' || !r.stateDir) return null;
+    try { return parkClaim(r, t)?.session ?? null; } catch { return null; }
+  };
+  return { releases, merges: granted && (releases || !r.live), batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, basePush, live: r.live, stage, finished, printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), handledBy };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -557,6 +567,9 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // every PR waiting on it, so the PR itself is not a second item.
   const steps = keysOf(t.merge_after);
   if (steps.length) return merging([`waits on your step ${steps.join(', ')}`, WARN], [' · merges once it is Done in Jira', null]);
+  // Held by the merge driver for the batch's merge order (merge_order) until each named ticket's PR merges.
+  const firsts = keysOf(t.merge_order);
+  if (firsts.length) return merging([`merges after the PR of ${firsts.join(', ')}`, WARN], [' · the merge order holds it until then', null]);
   const advisory = checks.filter(checkFailed).length;
   const done = checks.filter((c) => c.status === 'completed').length;
   if (checks.length && done === checks.length) {
@@ -685,14 +698,15 @@ export const landing = (t) => prStatusOf(t)?.state === 'OPEN';
 export const behindPrs = (q) => Object.values(q?.tickets ?? {}).filter((t) => landing(t) && Object.keys(t.pr_status.behind ?? {}).length).map((t) => `PR #${t.result.pr}`);
 // How long an open PR's head and check results have gone unchanged, as the last pass read it
 // (pr_status changed_at), once that is STALL_MS or more; else null. desk-q flags a Merging row that
-// is, and the check-in digest lists it (stalledPrs). One waiting on the person's step (merge_after), or
-// on a fix ticket for its evidence workflow, or on the repo's reviewer check, is held, not stalled.
+// is, and the check-in digest lists it (stalledPrs). One waiting on the person's step (merge_after), on
+// another ticket's PR to merge first (merge_order), on a fix ticket for its evidence workflow, or on the
+// repo's reviewer check, is held, not stalled.
 export const STALL_MS = 2 * 60 * 60 * 1000;
 export const STALL_FOR = span(STALL_MS);
 const stalledFor = (t, now) => {
   const ps = prStatusOf(t), at = Date.parse(ps?.changed_at ?? '');
   if (t.undraft?.call === 'evidence-fix' || gateHeldAt(t)) return null;
-  return ps?.state === 'OPEN' && !keysOf(t.merge_after).length && Number.isFinite(at) && now - at >= STALL_MS ? now - at : null;
+  return ps?.state === 'OPEN' && !keysOf(t.merge_after).length && !keysOf(t.merge_order).length && Number.isFinite(at) && now - at >= STALL_MS ? now - at : null;
 };
 // A PR the pass holds for the repo's failing reviewer check (gate_hold), at the head it read.
 export const gateHeldAt = (t) => !!t?.gate_hold && prStatusOf(t)?.state === 'OPEN' && (t.gate_hold.head ?? null) === (prStatusOf(t)?.head ?? null);
@@ -1139,7 +1153,7 @@ export function repoRow(bs) {
     workers: Math.min(lead.cap, ok.reduce((a, b) => a + (b.workers ?? 0), 0)) };
 }
 // A merged row's batch whose queue cannot be read, said where its tickets would have been.
-const unreadableText = (b) => `${b.batch ? `Batch ${b.batch}` : 'The standing batch'}'s queue is unreadable, so its tickets are not counted: ${b.error}`;
+const unreadableText = (b) => `${b.batch ? `Batch ${b.batch}` : 'The default batch'}'s queue is unreadable, so its tickets are not counted: ${b.error}`;
 // Each repo in `list` once, in the order its first batch comes.
 export const byRepo = (list) => [...new Set(list.map((r) => r.slug))].map((s) => repoRow(list.filter((r) => r.slug === s)));
 // A repo's place shows every batch of it with a queue; a named batch's place shows that batch.
@@ -1935,7 +1949,7 @@ function homeCost({ costs = readCosts(costsPath()), cache = readCache() } = {}) 
 function costsParts(repos, { now = Date.now(), costs = readCosts(costsPath()), cache = readCache(), pinUsage = false, width = null, use: useRead = readUseFile(), subs = readSubscriptions(subscriptionsPath()) } = {}) {
   const foot = pinUsage ? [] : ['', ...usageLines(usageOf(repos, now, shownRepos(repos, false)), { now })];
   const use = useThisMonth(useRead, now);
-  const subsBlock = [...subscriptionLines(repos, { use, subs, width }), ...cloudCostLines(repos, width)];
+  const subsBlock = [...subscriptionLines(repos, { use, subs, width }), ...cloudCostLines(repos, width), ...cloudEndedLines(repos, width, now)];
   if (!costs.exists || !costs.entries.length) return { head: [NO_COST_SOURCES], rows: [], foot: [...useOnlyLines(repos, use, width), ...subsBlock, ...foot] };
   const fc = forCosts(cache, costs);
   const c = chargesByName({ cache: fc, names: [...new Set(costs.entries.map((e) => e.name))] });
@@ -2018,6 +2032,26 @@ function cloudCostLines(repos, width) {
   return ['', bold(`  ${pad('CLOUD WORKER', nw)}${pad('COST', cw)}SESSION`),
     ...rows.map((x) => segLine(fitRuns([[`  ${pad(x.name, nw)}`, null], [pad(CLOUD_COST_UNKNOWN, cw), GREY], [x.url, null]], width))),
     '', ...noteLines(notes, Math.max(nw, noteWidth(notes)), width)];
+}
+// The cloud sessions the pass ended (cloud-worker.mjs readEnded) within CLOUD_END_WATCH_MS, once per
+// repo, newest first: `ended`, `end failed`, or `pushed after` where its branch moved since, which two
+// needs-you asks the person to archive.
+const CLOUD_END_STATES = ['ended', 'end failed', 'pushed after'];
+const cloudEnded = (repos, now = Date.now()) => {
+  const seen = new Set();
+  return (repos ?? []).filter((r) => !r.error && r.stateDir && !seen.has(r.slug) && seen.add(r.slug))
+    .flatMap((r) => [...readEnded(r.stateDir).values()].filter((e) => now - (Date.parse(e.at) || 0) <= CLOUD_END_WATCH_MS)
+      .map((e) => ({ repo: r.repo ?? r.name, key: e.key, url: e.url ?? null, at: e.at, via: e.via ?? null, state: e.error ? 'end failed' : e.pushed_at ? 'pushed after' : 'ended' })))
+    .sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
+};
+function cloudEndedLines(repos, width, now = Date.now()) {
+  const rows = cloudEnded(repos, now).map((x) => ({ ...x, name: `${x.repo} ${x.key}`, when: String(x.at ?? '').slice(0, 16).replace('T', ' ') }));
+  if (!rows.length) return [];
+  const nw = Math.max(14, ...rows.map((x) => x.name.length + 1));
+  const sw = Math.max(...CLOUD_END_STATES.map((s) => s.length)) + 2;
+  const ww = 'YYYY-MM-DD HH:MM'.length + 2;
+  return ['', bold(`  ${pad('CLOUD SESSION', nw)}${pad('STATE', sw)}${pad('ENDED (UTC)', ww)}SESSION`),
+    ...rows.map((x) => segLine(fitRuns([[`  ${pad(x.name, nw)}`, null], [pad(x.state, sw), x.state === 'ended' ? GREY : WARN], [pad(x.when, ww), GREY], [x.url ?? 'its session URL was not recorded', null]], width)))];
 }
 // One monthly line per Claude and Codex login: its fee and plan as subscriptions.md records them, or
 // that none is, then the repos it ran this month, which share the fee. Shown once any login has a fee
@@ -2463,7 +2497,10 @@ function claudeSide(repos, now, subs) {
   if (!login) return null;
   const reading = readUsage({ dirs: stateDirs({ self: usageDir() }), login, now });
   const on = (s) => s.source === 'default' || s.login?.dir === login.dir;
-  return { login, name: loginLabel(login), reading, n: claudeLogins().length, pinned: [...bySlug.values()].filter((s) => !on(s)).length, bySlug,
+  // Every other Claude login with a reading of its own, whatever its rule: its own figures and resets.
+  const others = usageByLogin({ now }).filter((x) => x.login.dir !== login.dir && x.reading.at != null)
+    .map(({ login: l, reading: r }) => ({ login: l, name: loginLabel(l), reading: r, running: runningOn(repos, l) }));
+  return { login, name: loginLabel(login), reading, others, n: claudeLogins().length, pinned: [...bySlug.values()].filter((s) => !on(s)).length, bySlug,
     follows: (slug) => !bySlug.has(slug) || on(bySlug.get(slug)),
     limit: limitOf({ out: holdOut(repos, login, now), reading }, now) };
 }
@@ -2517,20 +2554,25 @@ export function usageLine({ reading, running, held, heldBy }, { now, solid = fal
 // many repos are pinned elsewhere. The Codex line has no "as of" or pace note: its reading changes only
 // when Codex is used, which logs anew. The names take the longest one's width, so the two lines' bars
 // line up. Weekly pace is judged on desk-q's own login (usageOf), which need not be the one named, so a
-// hold is the note alone.
-function loginLine(tool, s, { now, solid = false, nameW = 0 }, { held = false, heldBy = [], running = null } = {}) {
+// hold is the note alone. Below the Claude default, a line for each other Claude login with a reading
+// (claudeSide's `others`), with its own figures and resets, its old reading's time while no worker runs
+// on it, and no "│ default".
+function loginLine(tool, s, { now, solid = false, nameW = 0 }, { held = false, heldBy = [], running = null } = {}, isDefault = true) {
   const r = s.reading;
   const segs = [[pad(tool, 8), GREY], [`${s.name.padEnd(nameW)}  `, null]];
   if (r?.at == null) segs.push(['no reading yet', GREY]);
   else segs.push(...barSegs(r, false, now, solid));
-  segs.push([`  │ default${s.pinned ? ` · ${s.pinned} repo${s.pinned === 1 ? '' : 's'} pinned` : ''}`, GREY]);
+  if (isDefault) segs.push([`  │ default${s.pinned ? ` · ${s.pinned} repo${s.pinned === 1 ? '' : 's'} pinned` : ''}`, GREY]);
   segs.push(...tailSegs(r, { running, held, heldBy }, now));
   return segLine(segs.filter(([x]) => x));
 }
 export function usageLines(u, opts) {
   const l = u.logins;
-  const o = { ...opts, nameW: Math.max(0, ...[l?.claude, l?.codex].map((s) => s?.name.length ?? 0)) };
-  return [l?.claude ? loginLine('Claude', l.claude, o, u) : usageLine(u, opts), ...(l?.codex ? [loginLine('Codex', l.codex, o)] : [])];
+  const others = l?.claude?.others ?? [];
+  const o = { ...opts, nameW: Math.max(0, ...[l?.claude, ...others, l?.codex].map((s) => s?.name.length ?? 0)) };
+  return [l?.claude ? loginLine('Claude', l.claude, o, u) : usageLine(u, opts),
+    ...others.map((x) => loginLine('', x, o, { running: x.running }, false)),
+    ...(l?.codex ? [loginLine('Codex', l.codex, o)] : [])];
 }
 
 // The Claude default at its limit `l` ({ type, at }, from limitOf): which limit, until when, and that its
@@ -2538,8 +2580,8 @@ export function usageLines(u, opts) {
 const defaultLimitSegs = (name, l, now) => [[name, BOLD], [`, the default, is at its ${limitWord(l.type) ? `${limitWord(l.type)} ` : ''}limit`, GREY],
   ...(l.at != null ? [[' until ', GREY], [resetText(l.at * 1000, now), null], ['. Its workers start again then.', GREY]] : [['. Its workers start again once it lifts.', GREY]])];
 // Home's note while the Claude default is at its limit, which holds every repo not pinned elsewhere:
-// the same words, in the text colour as every note's are.
-const defaultOutNote = (s, now) => ({ tag: '▲ usage', sgr: WARN, text: defaultLimitSegs(s.name, s.limit, now).map(([t]) => [t, null]) });
+// the same words, in the text colour as every note's are, then the key that switches subscription.
+const defaultOutNote = (s, now) => ({ tag: '▲ usage', sgr: WARN, text: [...defaultLimitSegs(s.name, s.limit, now).map(([t]) => [t, null]), [' Press 6 to switch subscription and lift it sooner.', BOLD]] });
 
 // ---- Usage -------------------------------------------------------------------------------------
 // View 6: every Claude and Codex login on this computer, a table per tool, each login with its plan, its
@@ -2948,20 +2990,78 @@ function fixNote(x) {
 
 // The red bands, one for each reason no pass can run: a batch handed to a supervisor that is not
 // loaded, a session's loop that stopped, a loaded supervisor that cannot start, or passes that keep failing.
-// A session's loop stopped on an idle batch is a grey line instead: nothing is wrong.
+// A session's loop stopped on an idle batch is a grey line instead: nothing is wrong. Each band ends
+// with what to run.
 const band = (text) => segLine([[` ✕ ${text}`, BAND]]);
+const errorsFix = (r) => (r.run?.by === 'supervisor' ? `Check it: desk-q ${r.repo} supervisor` : `Run /desk-autopilot in ${r.name} to see it.`);
 const bandsOf = (r) => [
   ...(supervisorOff(r) ? [band(`${r.name}: the supervisor is off, so no passes run. Run: desk-q ${r.repo} supervisor on`)] : []),
-  ...(sessionStalled(r) ? [band(`${r.name}: ${r.session ? `the loop in session ${r.session}` : "the session's loop"} has stopped, so no passes run. ${resumeLine(r)}`)] : []),
-  ...(r.stall?.cannotStart ? [band(`${r.name}: the supervisor cannot start (exit ${r.stall.cannotStart.code}): ${r.stall.cannotStart.why ?? 'it logged nothing'}`)] : []),
-  ...(r.stall?.errors ? [band(`${r.name}: the last ${r.stall.errors.n} passes errored: ${r.stall.errors.error}`)] : []),
-  ...(idleStopped(r) ? [segLine([[` · ${r.name}: idle, loop stopped.${movable(r) ? ` Tickets admitted since wait for its next pass: ${resumeOf(r)}.` : ''}`, GREY]])] : []),
+  ...(sessionStalled(r) ? [band(`${r.name}: ${r.session ? `the loop in session ${r.session}` : "the session's loop"} has stopped, so no passes run. ${resumeLine(r, '')}`)] : []),
+  ...(r.stall?.cannotStart ? [band(`${r.name}: the supervisor cannot start, so no passes run: ${String(r.stall.cannotStart.why ?? 'it logged nothing').replace(/\.$/, '')}. Check it: desk-q ${r.repo} supervisor`)] : []),
+  ...(r.stall?.errors ? [band(`${r.name}: the last ${r.stall.errors.n} passes errored: ${r.stall.errors.error.replace(/\.$/, '')}. ${errorsFix(r)}`)] : []),
+  ...(idleStopped(r) ? [segLine([[` · ${r.name}: idle, loop stopped.${movable(r) ? ` Tickets admitted since wait for its next pass: ${resumeOf(r, '')}.` : ' Nothing to do: the next /desk-autopilot run here starts it again.'}`, GREY]])] : []),
 ];
 
 // A pass's hold reason with the order of its listed batches and its "(this pass)" mark left out, so
 // two batches of a repo held for the same reason read the same.
 const holdKey = (held) => String(held).replace(/ \(this pass\)/g, '').split(/[,;:—] /).sort().join('\n');
-const batchName = (r) => (r.batch ? `batch ${r.batch}` : 'the standing batch');
+const batchName = (r) => (r.batch ? `batch ${r.batch}` : 'the default batch');
+// A path or a command with the home directory as ~.
+const tildeOf = (s) => { const h = process.env.HOME || homedir(); return String(s).replaceAll(`${h}/`, '~/'); };
+
+// What a pass's structured hold means for a person, after "nothing started or merged for <time>": what
+// is happening, then, where it clears by itself (`grey`), "Nothing to do: <when it clears>", else the
+// fix to run. A hold of no cause known here, or none (a pass from before holds were recorded), points at
+// the batch's own screen. A fix names the batch it acts on, since the Queue view shows every repo's and
+// the pass's own action command acts on whichever batch the shell it runs in is. `g` is the note's
+// batches, one repo's held for the same reason, and a fix to run names each of them.
+//   -> { what, grey, then }
+const NOTHING = 'Nothing to do: new workers start as running ones finish.';
+function holdCopy(h, g) {
+  const r = g[0], each = (f) => g.map(f).join(', then ');
+  const gb = (v) => (Number.isFinite(v) ? `${Math.round(v * 10) / 10} GB` : null);
+  switch (h?.cause) {
+    case 'machine': return { what: 'every worker this computer allows is running.', grey: true, then: NOTHING };
+    case 'repo-cap': return { what: 'this repo is running as many workers as its cap allows.', grey: true, then: NOTHING };
+    case 'memory': {
+      const free = gb(h.numbers?.availGB), need = gb(h.numbers?.minAvailGB);
+      return { what: `the computer is low on memory${free && need ? ` (${free} free, ${need} needed to start a worker)` : ''}.`, grey: true, then: 'Nothing to do: workers start once memory frees up.' };
+    }
+    case 'harm': return { what: 'the computer is under strain.', grey: true, then: 'Nothing to do: workers start once it eases.' };
+    case 'maintenance': return { what: 'the maintenance window is on.', grey: true, then: 'Nothing to do: workers start when it ends.' };
+    case 'collision': return { what: 'the ready tickets change the same files as running ones.', grey: true, then: 'Nothing to do: they start as those merge.' };
+    case 'base':
+      return r.q?.base_fix?.running
+        ? { what: "the batch's base needs fixing before new work can start from it.", grey: true, then: 'Nothing to do: a worker is fixing it.' }
+        : { what: "the batch's base cannot take the latest changes, so no new work starts from it.", grey: false, then: 'Run /desk-needs-you in a Claude session.' };
+    case 'concurrency': return { what: g.length > 1 ? `the worker count of ${andList(g.map(batchName))} is 0.` : "the batch's worker count is 0.", grey: false, then: `Run: ${each((b) => `desk-q ${b.word} workers 1`)}` };
+    case 'usage': return { what: 'a usage limit is reached.', grey: false, then: 'Press 6 to switch subscription.' };
+    case 'budget': return { what: g.length > 1 ? `${andList(g.map(batchName))} have spent their budgets.` : 'the batch has spent its budget.', grey: false,
+      then: `Run /desk-autopilot in ${r.repo} to raise ${g.length > 1 ? 'them' : `${batchName(r)}'s budget`}.` };
+    case 'health': return { what: 'a health check is failing.', grey: false, then: 'Run /desk-needs-you in a Claude session.' };
+    case 'config': return /"ask"$/.test(h.detail ?? '')
+      ? { what: 'a config row asks for your approval before passes run.', grey: false, then: `Run /desk-autopilot in ${r.repo} to approve them.` }
+      : { what: 'a config row stops new work.', grey: false, then: `Run /desk-setup in ${r.repo}.` };
+    default: return { what: '', grey: false, then: `See why: ${g.map((b) => `desk-q ${b.word}`).join(' or ')}` };
+  }
+}
+
+// The raw detail a hold note keeps for the d key, one item a line, paths with the home directory as ~:
+// the pass's own words for it split at each clause (each test lock queue's figures, for a stall on
+// it), then, unless `holders` is false, each run holding the test lock, and the command its action
+// runs. `s` is a batch's stall, its pass's `held` words and structured `hold`.   -> [text]
+const clauses = (said) => String(said ?? '').split(/; (?:and )?/).map((x) => x.trim()).filter(Boolean);
+function holdDetail(s, { holders = true } = {}) {
+  const h = structured(s?.hold) ? s.hold : null, n = h?.numbers;
+  const out = h?.cause === 'test-lock' && n?.stall && Array.isArray(n.queues)
+    ? [...n.queues.flatMap((q) => clauses(queueLine({ ...q, holders: [] }))), ...(h.tickets?.length ? [`held into Stage 4: ${h.tickets.join(', ')}`] : []),
+      ...(Number.isFinite(n.room) ? [`this pass had room for ${n.room}`] : [])]
+    : clauses(s?.held);
+  if (holders) out.push(...holderItems(h));
+  if (h?.action?.cmd) out.push(`${h.action.text}: ${h.action.cmd}`);
+  return [...new Set(out.map(tildeOf))];
+}
+const holderItems = (h) => (h?.holders ?? []).map((x) => `${x.repo ? `${String(x.repo).split('/').pop()}: ` : ''}${holderText(x, { cut: null, age: span })}${Number.isFinite(x.expectedS) ? `, usually ${span(x.expectedS * 1000)}` : ''}`).map(tildeOf);
 
 // The test lock is the one hold every repo's passes share: a batch's pass held by it, as its record's
 // structured hold says, or null.
@@ -2976,7 +3076,8 @@ const structured = (h) => !!(h?.cause && h.scope);
 // reason, timed from the repo's latest progress, its text the first batch's. Where a repo's batches
 // are held for different reasons, each note names its batches. A batch the test lock holds is in none
 // of those: every such batch, whatever its repo, is one grey note, `shared`, and `marked` holds the
-// slugs of the repos it names.   -> { notes: Map(batch -> { text, hide }), shared, marked }
+// slugs of the repos it names. Each note says what holdCopy says of its hold.
+//   -> { notes: Map(batch -> { text, grey, fix, hide }), shared, marked }
 function quietNotes(shown) {
   const groups = new Map(), throttled = [];
   for (const r of shown) {
@@ -2993,14 +3094,39 @@ function quietNotes(shown) {
     // stalling for another reason adds those, and must not show a hidden note again. A hold on a batch
     // (its base) is that batch's, so its key names the batches it holds whatever the text says.
     const hide = !structured(h) ? null : h.scope === 'batch' ? `${andList(g.map(batchName))} ${holdHide(h)}` : holdHide(h);
-    return [g[0], { text: `${named}nothing started or merged for ${since(Math.min(...g.map((r) => r.stall.noProgress)))}. Last pass: ${g[0].stall.held}.`, hide }];
+    const c = holdCopy(structured(h) ? h : null, g);
+    const quiet = `${named}nothing started or merged for ${since(Math.min(...g.map((r) => r.stall.noProgress)))}`;
+    const text = `${quiet}${c.what ? `: ${c.what}` : '.'} ${c.grey ? c.then : ''}`.trimEnd();
+    return [g[0], { text: c.grey ? text : `${text} `, grey: c.grey, fix: c.grey ? null : c.then, hide, detail: [...new Set(g.flatMap((r) => holdDetail(r.stall)))] }];
   }));
   return { notes, shared: throttled.length ? throttleNote(throttled) : null, marked: new Set(throttled.map((r) => r.slug)) };
 }
 
+// A run holding a test slot past OVERRUN times its usual time is called out in the test-lock note.
+const OVERRUN = 2;
+// One amber line for each holder (suite-wait.mjs holderOf) in `queues` that has held its slot more than
+// OVERRUN times its usual time: who, how long against that time, and how to stop it, which for a
+// ticket's run is stopping its worker, and never names a pid.
+function overrunLines(queues) {
+  const seen = new Set(), out = [];
+  for (const q of queues) {
+    for (const h of q.holders ?? []) {
+      if (!(Number.isFinite(h?.heldS) && Number.isFinite(h.expectedS) && h.expectedS > 0 && h.heldS > OVERRUN * h.expectedS)) continue;
+      if (seen.has(h.pid)) continue;
+      seen.add(h.pid);
+      const run = slotRun(q.lock ?? 'test', h.where), repo = h.repo ? String(h.repo).split('/').pop() : null;
+      out.push([[`${capital(run.name)} has had a slot for ${span(h.heldS * 1000)}; it usually takes ${span(h.expectedS * 1000)}. `, WARN],
+        ...(run.ticket ? [["If it is stuck, stop its worker: ", WARN], [`node ~/.claude/desk/bin/queue.mjs stop ${run.ticket}`, BOLD], [repo ? `, in ${repo}.` : '.', WARN]]
+          : [['If it is stuck, stop it in the terminal that started it.', WARN]])]);
+    }
+  }
+  return out;
+}
+
 // The one note for every batch the test lock holds: each lock queue the passes were held on (the test
 // lock or the light one, as each pass named them; a repo's suite weight picks which), at its latest
-// reading, then each repo with the tickets it keeps waiting.
+// reading, then the tickets it keeps waiting, that nothing needs doing, and an amber line for each run
+// holding a slot far past its usual time.
 function throttleNote(rs) {
   const latest = rs.reduce((a, r) => ((r.last ?? -Infinity) > (a.last ?? -Infinity) ? r : a));
   const s = (x) => (x === 1 ? '' : 's');
@@ -3016,12 +3142,14 @@ function throttleNote(rs) {
   const queue = qs.length
     ? `${andList(qs.map((q) => `${q.waiting} run${s(q.waiting)} waiting for ${q.slots} ${q.lock ?? 'test'} slot${s(q.slots)}`))}, shared by all repos.`
     : 'Each pass starts only so many test runs, shared by all repos.';
-  const repos = new Map();
-  for (const r of rs) repos.set(r.repo, [...new Set([...(repos.get(r.repo) ?? []), ...(r.stall.hold.tickets ?? [])])]);
-  const each = [...repos].map(([repo, ts]) => (ts.length ? `${andList(ts)} in ${repo}` : repo));
-  const quiet = since(Math.min(...rs.map((r) => r.stall.noProgress)));
-  return { tag: `${THROTTLE_MARK} tests queued`, sgr: GREY, hide: holdHide(latest.stall.hold),
-    text: [[`${queue} Waiting for a slot: ${andList(each)}. Nothing started or merged for ${quiet}.`, null]] };
+  const tickets = [...new Set(rs.flatMap((r) => r.stall.hold.tickets ?? []))];
+  const over = overrunLines(qs);
+  // Its detail: each repo's pass's figures, named by repo, then the runs holding the lock at the latest reading.
+  const detail = [...new Set([...rs.flatMap((r) => holdDetail(r.stall, { holders: false }).map((x) => `${r.repo}: ${x}`)), ...holderItems(latest.stall.hold)])];
+  return { tag: `${THROTTLE_MARK} tests queued`, sgr: GREY, hide: `${holdHide(latest.stall.hold)}${over.length ? ' overrun' : ''}`, detail,
+    text: [[queue, null]],
+    more: [...(tickets.length ? [[[`${andList(tickets)} start${tickets.length === 1 ? 's' : ''} when a slot frees.`, null]]] : []),
+      [['Nothing to do: workers start as tests finish.', null]], ...over] };
 }
 
 // Each old desk code note, keyed by the batch it shows under. The supervisor agent runs per repo, so
@@ -3029,10 +3157,11 @@ function throttleNote(rs) {
 // several repos have it, one note naming them all, on the first one's batch.
 const OLD_CODE = [
   ['supervisor', 'the supervisor runs old desk code. ', (repos) => `the supervisors of ${repos} run old desk code. `, 'Run ./install.sh in desk-skills.'],
-  // The supervisor restarts its driver on the installed code by itself, so the driver's note has no fix.
-  ['driver', 'the merge driver runs old desk code. It moves to the installed code when it next waits between loops.',
-    (repos) => `the merge drivers of ${repos} run old desk code. Each moves to the installed code when it next waits between loops.`, null],
+  // The supervisor restarts its driver on the installed code by itself, so the driver's note is grey.
+  ['driver', 'the merge driver runs old desk code. Nothing to do: it moves to the installed code when it next waits between loops.',
+    (repos) => `the merge drivers of ${repos} run old desk code. Nothing to do: each moves to the installed code when it next waits between loops.`, null],
 ];
+const greyNote = (tag, text) => ({ tag: `· ${tag}`, sgr: GREY, text: [[text, null]] });
 function oldCodeNotes(shown) {
   const at = new Map();
   for (const [kind, one, many, fix] of OLD_CODE) {
@@ -3040,7 +3169,8 @@ function oldCodeNotes(shown) {
     for (const r of shown) if (r.stall?.oldCode?.[kind] && !first.has(r.slug)) first.set(r.slug, r);
     const rs = [...first.values()];
     if (!rs.length) continue;
-    const note = rs.length === 1 ? warnNote(`▲ ${rs[0].repo}`, one, fix) : warnNote('▲ desk code', many(andList(rs.map((r) => r.repo))), fix);
+    const make = fix ? (tag, text) => warnNote(`▲ ${tag}`, text, fix) : greyNote;
+    const note = rs.length === 1 ? make(rs[0].repo, one) : make('desk code', many(andList(rs.map((r) => r.repo))));
     at.set(rs[0], [...(at.get(rs[0]) ?? []), note]);
   }
   return at;
@@ -3050,33 +3180,57 @@ function oldCodeNotes(shown) {
 // `quiet` is quietNotes's, whose `notes` say which batch carries its repo's no-progress note, and `old`
 // oldCodeNotes's, which batch carries the old desk code notes, and `drivers` which batch carries its
 // repo's stopped merge driver note: the driver is the repo's, so it is one note. With `allOut`, Home's note on the
-// Claude default's limit stands for the batch's hold on it.
+// Claude default's limit stands for the batch's hold on it. A merge driver stopped with no reason is
+// grey for DRIVER_WAIT_MS, while the supervisor's next round can start it again, then amber with its log.
 const BASE_FIX_WAIT_PASSES = 3;
-function stallNotes(r, quiet, old, drivers, allOut = false) {
+// The structured holds that stop every start in a batch, a base fix's included, as holdCopy words them.
+const SPAWN_HOLDS = new Set(['memory', 'harm', 'maintenance', 'concurrency', 'usage', 'budget', 'health', 'config']);
+const DRIVER_WAIT_MS = 5 * 60e3;
+const RESTARTS = 'Nothing to do: the supervisor starts it again once a PR is ready to merge.';
+const logCmd = (r, file) => `tail -n 40 ${tildeOf(join(r.stateDir, file))}`;
+function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
   const s = r.stall, tag = `▲ ${r.repo}`;
   if (!s) return [];
   const note = (text, fix) => warnNote(tag, text, fix);
+  const logNote = (text, file) => ({ ...note(text), more: [[['Its log says why:', null]]], cmd: logCmd(r, file) });
   const out = [];
   const u = allOut ? null : usageHoldOf(r);
-  if (u) out.push(note(`${u}. `, 'Switch subscription to lift it sooner.'));
+  if (u) out.push(note(`${u}. `, 'Press 6 to switch subscription and lift it sooner.'));
   const q = quiet.notes.get(r);
-  if (q) out.push({ ...note(q.text), ...(q.hide ? { hide: q.hide } : {}) });
+  if (q) out.push({ ...(q.grey ? greyNote(r.repo, q.text) : note(q.text, q.fix)), ...(q.hide ? { hide: q.hide } : {}), detail: q.detail });
   // A base conflict fix that has waited BASE_FIX_WAIT_PASSES passes in a row to start (base-fix.mjs
-  // notStarted), with no fix worker running, and why the last pass did not start it.
+  // notStarted), with no fix worker running, and why the last pass did not start it, in plain words.
   const bs = r.q?.base_fix?.start;
   if (bs && (bs.passes ?? 0) >= BASE_FIX_WAIT_PASSES && !r.q.base_fix.running) {
-    out.push(note(`${r.batch != null ? `${batchName(r)}: ` : ''}${r.q.base ?? 'the base'}'s ${bs.check ? 'merged-tree' : 'conflict'} fix has not started for ${bs.passes} passes: ${String(bs.why ?? 'no reason recorded').replace(/\.$/, '')}.`));
+    const what = `${r.batch != null ? `${batchName(r)}: ` : ''}${r.q.base ?? 'the base'}'s ${bs.check ? 'failing check' : 'conflict'} fix has waited to start${bs.since ? ` since ${clock(bs.since)}` : ''}`;
+    const why = String(bs.why ?? '');
+    // A hold on every start in the batch keeps the fix waiting too, and says why as its own note does.
+    // A pass with no ticket to start records no structured hold, so the fix's own reason, where it is
+    // such a hold's words, is read as that hold.
+    const spawnHold = (x) => (structured(x) && SPAWN_HOLDS.has(x.cause) ? x : null);
+    const h = ((x) => (x ? holdCopy(x, [r]) : null))(spawnHold(s.hold) ?? (/^memory( harm)?:/.test(why) ? null : spawnHold(heldHoldOf(why))));
+    // Below START_TRIES_MAX failed starts the pass tries again by itself; from it, the fix is the person's.
+    if ((bs.failed ?? 0) >= START_TRIES_MAX) out.push(note(`${what}: its worker failed to start. `, 'Run /desk-needs-you in a Claude session.'));
+    else if (/^no Claude login/.test(why)) out.push(note(`${what}: no signed-in Claude login may start it. `, 'Press 6 to switch subscription.'));
+    else if (h) out.push(h.grey ? greyNote(r.repo, `${what}: ${h.what} ${h.then}`) : note(`${what}: ${h.what} `, h.then));
+    else if (/^memory( harm)?:/.test(why)) out.push(greyNote(r.repo, `${what}: the computer is low on memory. Nothing to do: it starts once memory frees up.`));
+    else if ((bs.failed ?? 0) > 0) out.push(greyNote(r.repo, `${what}: its worker has failed to start. Nothing to do: the next pass tries again.`));
+    else out.push(greyNote(r.repo, `${what}: every worker it may use is busy. Nothing to do: it starts once one is free.`));
+    // Its detail is the pass's own words for why it waited.
+    out.at(-1).detail = clauses(why).map(tildeOf);
   }
   if (s.sessionToo) out.push(note('a session is also running this supervised batch. Close the session, or run: ', `desk-q ${r.repo} supervisor off`));
   if (s.driver && drivers.get(r.slug) === r) {
     const d = s.driver, at = d.at == null ? '' : ` at ${clock(d.at)}`;
-    if (d.code === 143) out.push(note(`the merge driver was stopped${at} (exit 143) and is not running.`));
-    else if (d.reason == null) out.push(note(`the merge driver stopped${at} (${d.code == null ? 'no exit code logged' : `exit ${d.code}`}) and logged no failure.`));
-    else {
+    if (d.code === 143) out.push(greyNote(r.repo, `the merge driver was stopped${at} and has not started again yet. ${RESTARTS}`));
+    else if (d.reason == null) {
+      out.push(d.at != null && now - d.at < DRIVER_WAIT_MS ? greyNote(r.repo, `the merge driver stopped${at} without saying why. ${RESTARTS}`)
+        : logNote(`the merge driver stopped${at} without saying why, and has not started again.`, 'merge-driver.log'));
+    } else {
       const what = d.start ? 'the merge driver could not start' : `the merge driver stopped${at}`;
       const reason = d.reason.replace(/^FAIL:\s*/, '').replace(/\.$/, '');
-      const fix = /signed out/i.test(reason) ? 'Run gh auth login.' : null;
-      out.push(note(`${what}: ${reason}.${fix ? ' ' : ''}`, fix));
+      if (/signed out/i.test(reason)) out.push(note(`${what}: ${reason}. `, 'Run gh auth login.'));
+      else out.push(logNote(`${what}: ${reason}.`, d.start ? 'supervisor.log' : 'merge-driver.log'));
     }
   }
   out.push(...(old.get(r) ?? []));
@@ -3090,35 +3244,54 @@ function stallNotes(r, quiet, old, drivers, allOut = false) {
 // with no tag starts its text where the tag would.
 // Where the tags leave the text under 12 columns, or under its longest word, each tag takes a line of
 // its own, its text under it.
-function noteLines(notes, w, width = null) {
+// With `details` false, a note with a `detail` (its raw items: the pass's own words, holders, commands)
+// ends with DETAILS_HINT at the right edge; with it true, each item is a line of its own under the
+// note, wrapped between words. With it null, as off the terminal, neither shows.
+const DETAILS_HINT = 'd details';
+function noteLines(notes, w, width = null, { details = null } = {}) {
   const lead = 4 + 2 + w + 1;
-  const words = notes.flatMap((n) => [n.text, ...(n.more ?? [])]).flat().flatMap(([s]) => s.split(' '));
-  const under = width != null && width - lead < Math.max(12, ...words.map((x) => x.length));
+  // Shown detail items count too, each word with the 2 columns their wrap keeps back.
+  const words = notes.flatMap((n) => [n.text, ...(n.more ?? [])]).flat().flatMap(([s]) => s.split(' ')).map((x) => x.length);
+  const items = details ? notes.flatMap((n) => n.detail ?? []).flatMap((s) => s.split(' ')).map((x) => x.length + 2) : [];
+  const under = width != null && width - lead < Math.max(12, ...words, ...items);
   const ind = under ? 6 : lead;
-  const wrap = (segs) => (width == null ? [segs] : wrapSegs(segs, Math.max(12, width - ind)));
+  const wrap = (segs, by = 0) => (width == null ? [segs] : wrapSegs(segs, Math.max(12, width - ind - by)));
   return notes.flatMap((n, i) => {
     const head = [[i ? '    ' : 'note', GREY], ['  ', null]];
     const tag = n.tag == null ? head : [...head, [under ? n.tag : pad(n.tag, w + 1), n.sgr]];
     const own = under && n.tag != null;
-    return [
+    const out = [
       ...(own ? [segLine(tag)] : []),
-      ...[n.text, ...(n.more ?? [])].flatMap(wrap).map((text, j) => segLine(j || own ? [[' '.repeat(ind), null], ...text] : [...tag, ...text])),
+      ...[n.text, ...(n.more ?? [])].flatMap((segs) => wrap(segs)).map((text, j) => segLine(j || own ? [[' '.repeat(ind), null], ...text] : [...tag, ...text])),
       ...(n.cmd ? [{ ...segLine([[' '.repeat(ind), null], [n.cmd, BOLD]]), whole: true }] : []),
     ];
+    if (details == null || !n.detail?.length) return out;
+    // The hint goes at the end of the note's last line where it fits beside it, never on a command
+    // to copy, else on a line of its own.
+    const last = out.at(-1), room = width == null ? 2 : width - last.line.length - DETAILS_HINT.length;
+    if (!last.whole && room >= 2) out[out.length - 1] = segLine([...last.segs, [' '.repeat(room), null], [DETAILS_HINT, DIM]]);
+    else out.push(segLine([[' '.repeat(Math.max(ind, (width ?? 0) - DETAILS_HINT.length)), null], [DETAILS_HINT, DIM]]));
+    if (details) out.push(...n.detail.flatMap((item) => wrap([[item, GREY]], 2).map((segs, j) => segLine([[' '.repeat(ind + (j ? 2 : 0)), null], ...segs]))));
+    return out;
   });
 }
 
-// Coloured runs broken between words into lines of at most `w` columns, each word keeping its run's colour.
-function wrapSegs(segs, w) {
+// Coloured runs broken between words into lines of at most `w` columns, each word keeping its run's
+// colour. A word longer than a whole line is broken where the line ends, so no character is cut off.
+export function wrapSegs(segs, w) {
   const out = [[]];
   let len = 0;
+  const put = (s, k) => {
+    const line = out.at(-1);
+    if (line.length && line.at(-1)[1] === k) line.at(-1)[0] += s; else line.push([s, k]);
+    len += s.length;
+  };
   for (const [s, k] of segs) {
-    for (const word of s.split(/(?<= )/)) {
+    for (let word of s.split(/(?<= )/)) {
       if (len && len + word.trimEnd().length > w) { out.push([]); len = 0; }
       if (!len && !word.trim()) continue;
-      const line = out.at(-1);
-      if (line.length && line.at(-1)[1] === k) line.at(-1)[0] += word; else line.push([word, k]);
-      len += word.length;
+      while (word.trimEnd().length > w - len) { const n = w - len; put(word.slice(0, n), k); word = word.slice(n); out.push([]); len = 0; }
+      if (word) put(word, k);
     }
   }
   return out;
@@ -3151,20 +3324,19 @@ export function readHidden(now = Date.now(), file = hiddenWarningsFile()) {
 export const writeHidden = (hidden, file = hiddenWarningsFile()) =>
   writeJsonAtomic(file, { hidden: Object.fromEntries([...hidden].map(([k, at]) => [k, new Date(at).toISOString()])) });
 // Home's notes less those `hidden` holds, one grey line counting them where the first was.
-function withoutHidden(notes, hidden) {
+export function withoutHidden(notes, hidden) {
   const off = hidden ? notes.filter((n) => isWarning(n) && hidden.has(noteKey(n))) : [];
   if (!off.length) return notes;
   const out = notes.filter((n) => !off.includes(n));
-  out.splice(notes.indexOf(off[0]), 0, { tag: null, sgr: GREY, text: [[`${off.length} warning${off.length === 1 ? '' : 's'} hidden · H shows them`, GREY]] });
+  out.splice(notes.indexOf(off[0]), 0, { tag: null, sgr: GREY, text: [[`${off.length} warning${off.length === 1 ? '' : 's'} hidden until tomorrow · H to show`, GREY]] });
   return out;
 }
 
 // The note for a session-run batch the repo sets to the supervisor: running, its next batch hands
 // over; stopped, how to resume it, which hands it over.
 function handOverNote(r) {
-  const text = r.live ? 'set to the supervisor, but a session runs this batch. Its next batch hands over.'
-    : `${r.last == null ? 'no pass yet' : 'passes stopped'}. To resume: run /desk-autopilot in ${r.repo}; it hands the batch to the supervisor at Stage 4.`;
-  return warnNote(`▲ ${r.repo}`, text);
+  if (r.live) return greyNote(r.repo, 'set to the supervisor, but a session runs this batch. Nothing to do: its next batch hands over.');
+  return warnNote(`▲ ${r.repo}`, `${r.last == null ? 'no pass yet' : 'passes stopped'}. To resume: run /desk-autopilot in ${r.repo}; it hands the batch to the supervisor.`);
 }
 
 const needsYouSkill = () => existsSync(join(skillsDir(), 'desk-needs-you', 'SKILL.md'));
@@ -3243,7 +3415,7 @@ function fitRuns(segs, width) {
   return cutRuns(fields, width);
 }
 
-function overviewParts(repos, { all = false, now = Date.now(), avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), interactive = false, checkin = false, width = null, badge = '', pinUsage = false, costs, cache, hidden = null } = {}) {
+function overviewParts(repos, { all = false, now = Date.now(), avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), interactive = false, checkin = false, width = null, badge = '', pinUsage = false, costs, cache, hidden = null, details = null } = {}) {
   // One row per repo, adding up its batches on screen.
   const shown = shownRepos(repos, all), list = byRepo(shown);
   const cost = homeCost({ costs, cache });
@@ -3295,7 +3467,7 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   const out = claude?.limit ? claude : null;
   const leases = leaseNotes(repos, now);
   const notes = [...(out ? [defaultOutNote(out, now)] : []), ...leases.warn, ...list.flatMap((r) => (r.unreadable ?? []).map((b) => warnNote(`▲ ${r.name}`, unreadableText(b)))),
-    ...(quiet.shared ? [quiet.shared] : []), ...readable.flatMap((r) => stallNotes(r, quiet, old, drivers, !!out && out.follows(r.slug))), ...shown.filter((r) => !r.error && handsOver(r) && (r.live || unfinished(r))).map(handOverNote)];
+    ...(quiet.shared ? [quiet.shared] : []), ...readable.flatMap((r) => stallNotes(r, quiet, old, drivers, !!out && out.follows(r.slug), now)), ...shown.filter((r) => !r.error && handsOver(r) && (r.live || unfinished(r))).map(handOverNote)];
   // GitHub's page change pauses every repo's uploads, so it is one note for the machine, not one per PR.
   const pause = uploadPause();
   if (pause) notes.unshift(warnNote('▲ uploads', uploadPauseText(pause)));
@@ -3308,7 +3480,7 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
       const pair = [r.name, o.name].sort();
       if (seen.has(pair.join())) continue;
       seen.add(pair.join());
-      notes.push(warnNote('▲ ports', `${pair.join(' + ')} share ${Math.max(r.claim.port, c.port)}–${Math.min(r.claim.last, c.last)}. Two batches there at once can get the same worker port.`));
+      notes.push(warnNote('▲ ports', `${pair.join(' + ')} both use ports ${Math.max(r.claim.port, c.port)}–${Math.min(r.claim.last, c.last)}. Two batches there at once can get the same worker port.`));
     }
   }
   notes.push(...cost.notes);
@@ -3336,8 +3508,8 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   // `warnings` keys every ▲ note, hidden or not, for h to hide.
   const warnings = notes.filter(isWarning).map(noteKey);
   const kept = withoutHidden(notes, hidden);
-  if (kept.length) foot.push('', ...noteLines(kept, w, width));
-  return { head, rows, foot, warnings };
+  if (kept.length) foot.push('', ...noteLines(kept, w, width, { details }));
+  return { head, rows, foot, warnings, detailed: kept.some((n) => n.detail?.length) };
 }
 
 // Leases reach the Queue view only as notes: a ▲ note for each lease whose holder stopped checking in
@@ -3399,15 +3571,22 @@ function stuckNote(l, repos, now) {
 // a batch's port range, what a slot's run is and where, a preview build's PR, else the label itself.
 // `repo` is the owner/name the label names, where it names one.
 const SLOT_RUN = { test: 'test run', tsc: 'typecheck', lint: 'lint run', browser: 'browser run', light: 'light run' };
+// A run holding a `lock` slot from directory `where` (a path, or `pid <n>` where none was read), as a
+// person reads it: a ticket's by its worktree's name, else the run in the folder it works in, never the
+// path. -> { name, ticket }, `ticket` null where the folder is no ticket's.
+function slotRun(lock, where) {
+  const run = SLOT_RUN[lock] ?? `${lock} run`;
+  const dir = /^pid \d+$/.test(where ?? '') ? null : String(where ?? '').split('/').filter(Boolean).pop();
+  if (!dir) return { name: `a ${run}`, ticket: null };
+  const ticket = /^[A-Z][A-Z0-9]*-\d+$/.test(dir) ? dir : null;
+  return { name: ticket ? `${ticket}'s ${run}` : `the ${run} in ${dir}`, ticket };
+}
 function leaseHolder(kind, label) {
   const s = printable(String(label ?? ''));
   const port = kind === 'port' && /^(\S+\/\S+) (\S+) (\S+)$/.exec(s);
-  if (port) return port[3] === 'range' ? { name: `the session running ${port[2] === 'standing' ? 'the standing batch' : `batch ${port[2]}`}`, repo: port[1] } : { name: port[3], worker: true, repo: port[1] };
+  if (port) return port[3] === 'range' ? { name: `the session running ${port[2] === 'standing' ? 'the default batch' : `batch ${port[2]}`}`, repo: port[1] } : { name: port[3], worker: true, repo: port[1] };
   const slot = kind === 'slot' && /^([\w-]+) (\S+): /.exec(s);
-  if (slot) {
-    const dir = slot[2].split('/').pop();
-    return { name: `a ${SLOT_RUN[slot[1]] ?? `${slot[1]} run`} in ${/^[A-Z][A-Z0-9]*-\d+$/.test(dir) ? `${dir}'s worktree` : slot[2]}` };
-  }
+  if (slot) return { name: slotRun(slot[1], slot[2]).name };
   const pr = kind === 'preview-build' && /^(\S+\/\S+?)(#\d+|@\S+)$/.exec(s);
   if (pr) return { name: pr[2].startsWith('#') ? `PR ${pr[2]}` : `branch ${pr[2].slice(1)}`, repo: pr[1] };
   return { name: s || 'an unlabelled holder' };
@@ -3458,11 +3637,12 @@ function passLines(r, now) {
 function stoppedLines(r) {
   return ['Running workers carry on, but nothing new starts and stages are not updated.', `To resume: ${resumeOf(r)}.`];
 }
-export const resumeOf = (r) => (supervisorOff(r) ? `desk-q ${r.repo} supervisor on`
+// `at` is when a session hands the batch over; the Queue view's notes leave it out ('').
+export const resumeOf = (r, at = ' at Stage 4') => (supervisorOff(r) ? `desk-q ${r.repo} supervisor on`
   : r.run?.by === 'supervisor' ? `check the supervisor with node ~/.claude/desk/bin/supervisor.mjs status, in ${r.name}`
-    : `run /desk-autopilot in ${r.name}${handsOver(r) ? '; it hands the batch to the supervisor at Stage 4' : ''}`);
+    : `run /desk-autopilot in ${r.name}${handsOver(r) ? `; it hands the batch to the supervisor${at}` : ''}`);
 // The same, as a sentence of its own: a bare command follows "Run:".
-const resumeLine = (r) => (supervisorOff(r) ? `Run: ${resumeOf(r)}` : capital(resumeOf(r)));
+const resumeLine = (r, at) => (supervisorOff(r) ? `Run: ${resumeOf(r, at)}` : capital(resumeOf(r, at)));
 
 // The supervisor log's last line, or null with no log: its last 4 KB is read.
 const supervisorLogLine = (r) => tailLines(join(r.stateDir, 'supervisor.log')).at(-1) ?? null;
@@ -3697,6 +3877,8 @@ function needSegs(r, x, now = Date.now()) {
   if (k === 'waiting' && slotWait(t)) return [[slotWaitText(t), null]];
   if (k === 'ready') return [[readyWhy(r, t), null]];
   if (claimOf(t)) return [[`being worked in session ${claimOf(t).session}`, null]];
+  const by = k === 'waiting' && r.ctx?.handledBy?.(t);
+  if (by) return [[`being handled by ${by}`, null]];
   if (k === 'waiting' && planFirst(t)) return [[`plan-first work, waiting for a session to claim it (/desk-ticket ${t.key})`, null]];
   const sh = k === 'needs' && stalledHandoff(t, r.ctx);
   if (sh) return [[sh.requeue ? `${sh.text}: requeue it` : sh.text, null]];
@@ -3894,6 +4076,13 @@ function stuckHead(r, now) {
   const line = ST.stuckLine(ST.weekSummary(repoStateOf(r.stateDir), { now, live }));
   return line ? [line] : [];
 }
+// The pass's last admission for a free slot (candidates.mjs admitRun), one line once it has run.
+export function admitHead(r, now) {
+  if (!r.stateDir) return [];
+  const run = readJson(join(repoStateOf(r.stateDir), ADMIT_FILE));
+  const at = Date.parse(run?.at);
+  return Number.isFinite(at) ? [`free-slot admit ${ago(now - at)}: ${admitText(run).join(' · ')}`] : [];
+}
 function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = null, title = false, usage = null, pinUsage = false } = {}) {
   const none = { rows: [], foot: [] };
   if (r.error) return { head: [`${r.name} · queue unreadable: ${r.error}`], ...none };
@@ -3923,6 +4112,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     ...passHead(r, now),
     ...stagesHead(r),
     ...stuckHead(r, now),
+    ...admitHead(r, now),
     ...(r.unreadable ?? []).map(unreadableText),
     ...((p) => (p ? [uploadPauseText(p)] : []))(uploadPause()),
     ...(pinUsage ? [] : usageLines(usage ?? usageOf([r], now), { now, solid: solidBars(width) })),
@@ -4083,6 +4273,8 @@ function moveOf(r, row, k, t, h, now) {
     if (needsSession(t)) return { text: `Being worked in session ${claimOf(t).session}, which claimed it. It is lane ${t.lane}, so no worker takes it. Once that session has been idle past config §3b "Release idle claims after (hours)", a pass drops the claim and it needs you again${q ? `: ${q}` : '.'}` };
     return { text: `Being worked in session ${claimOf(t).session}, which claimed it. Once that session has been idle past config §3b "Release idle claims after (hours)", with nothing uncommitted in its worktree, a pass sends it back to the workers.` };
   }
+  const by = k === 'waiting' && r.ctx?.handledBy?.(t);
+  if (by) return { text: `Being handled by session ${by}, which claimed its question to answer it${q ? ` (${q})` : ''}. Once that session has been idle past config §3b "Release idle claims after (hours)", it needs you again.` };
   if (k === 'waiting' && planFirst(t)) {
     const h = (r.ctx?.planFirstMs ?? NOBODY.planFirstMs) / 3600e3;
     return { text: `Waits for a session: it is plan-first work, which only an interactive session takes on. Unclaimed for more than ${h}h since it parked (config §3b "${PLAN_FIRST_ROW}"), it reaches needs-you.`,
@@ -4721,7 +4913,7 @@ export function costsJson(repos, v, { now = Date.now(), costs = readCosts(costsP
     : { period: c.period, total: c.total, suppliers: c.suppliers, names: c.names, shared: c.shared, credits: c.credits };
   const use = v.name !== undefined ? null : useThisMonth(readUseFile(), now);
   const fees = v.name !== undefined ? null : readSubscriptions(subscriptionsPath()).logins.map((l) => ({ tool: l.tool, name: l.name, plan: l.fee?.plan ?? null, usd: l.fee?.usd ?? null }));
-  return envelope('costs', now, inputs, { name: v.name ?? null, charges, ...(v.name !== undefined ? {} : { listPrice: use && { period: use.period, repos: use.repos, other: use.other, unpriced: use.unpriced }, fees, cloud: cloudCosts(repos) }) }, parts);
+  return envelope('costs', now, inputs, { name: v.name ?? null, charges, ...(v.name !== undefined ? {} : { listPrice: use && { period: use.period, repos: use.repos, other: use.other, unpriced: use.unpriced }, fees, cloud: cloudCosts(repos), cloudEnded: cloudEnded(repos, now) }) }, parts);
 }
 
 const JSON_USAGE = 'Which view? desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>].';
@@ -4970,10 +5162,11 @@ export function interactive({
   // `layout`: where the last draw put the breadcrumb, the tabs and the rows, for a click to find them.
   // `ask`: a change waiting on y or n, shown in place of the keys; nothing else acts until it is answered.
   // `unfold`: what a, y and f show in full on a ticket's page; folded again whenever the place changes.
+  // `details`: Home's notes show their raw detail under them (d).
   // `screen`, `crumbs`: what the last build made, which a frame writes without reading anything.
   // `reading`, `held`: an input read is being handled, and the frame it will write when it ends.
   let view = null, tab = 'queue', sel = 0, selId = null, scroll = null, msg = '', cmd = null, ask = null, screen = null, crumbs = [], done = false, timer = null, probeTimer = null, checkin = false, zoom = 'auto', layout = null;
-  let unfold = new Set(), reading = false, held = null;
+  let unfold = new Set(), reading = false, held = null, details = false;
   // Usage's account check: `checked` the last one's logins by checkKey, at `checkedAt`; `checking` while
   // one runs. `saving` while a rule change or removal runs, `saveGen` counting the saves begun, and
   // `recheck` once a check that overlapped a save was dropped; `undo`, what u puts back.
@@ -5066,8 +5259,8 @@ export function interactive({
     }
     if (view.kind === 'overview') {
       // Home's parked note goes in its notes, not on the tab line, where a 100-column terminal cuts it.
-      return { badge: '', ...overviewParts(repos, { all: view.all, now, avail, interactive: true, checkin, width: w, badge: badge(repos), pinUsage: true, hidden: readHidden(now) }), ...claude(shownRepos(repos, view.all)),
-        keys: `↑↓ select · enter open · ${VIEW_KEYS} · a ${view.all ? 'hide repos with no batch' : 'all repos'} · c parked dates · s supervisor · v levers · h hide warnings · H show hidden warnings · ${cmdKeys}` };
+      return { badge: '', ...overviewParts(repos, { all: view.all, now, avail, interactive: true, checkin, width: w, badge: badge(repos), pinUsage: true, hidden: readHidden(now), details }), ...claude(shownRepos(repos, view.all)),
+        keys: `↑↓ select · enter open · ${VIEW_KEYS} · a ${view.all ? 'hide repos with no batch' : 'all repos'} · c parked dates · s supervisor · v levers · h hide warnings for a day · H show all warnings · d details · ${cmdKeys}` };
     }
     if (view.kind === 'repo') {
       const rp = repoPlace(repos, view.slug);
@@ -5674,6 +5867,11 @@ export function interactive({
         try { writeHidden(str === 'H' ? new Map() : new Map([...hidden, ...fresh.map((k) => [k, at])])); msg = ''; }
         catch (e) { msg = `Could not save the hidden warnings: ${describeCrash(e)}`; }
       }
+    }
+    else if (str === 'd' && view.kind === 'overview' && tab === 'queue') {
+      // d shows each note's raw detail under it, and d again hides it.
+      if (!details && !screen?.detailed) msg = 'No note on Home has details to show.';
+      else { details = !details; msg = ''; }
     }
     else if (str === 'z' && hasTabs() && tab === 'timeline') { zoom = ZOOMS[(ZOOMS.indexOf(zoom) + 1) % ZOOMS.length]; msg = ''; }
     else if (str === 'c' && view.kind !== 'log') {

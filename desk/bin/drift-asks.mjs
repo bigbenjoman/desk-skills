@@ -15,6 +15,7 @@ import * as E from './desk-env.mjs';
 import { addAsk, settleDrift, readAsks } from './asks.mjs';
 import { ROWS, isNone, parseCommandItem } from './config-schema.mjs';
 import { decisionEntry, appendDecisions } from './decisions.mjs';
+import { ghCall } from './desk-ci.mjs';
 
 const DRIFT_PREFIX = 'config drift:';
 const SEED_EXT = /\.(ts|js|mjs|cjs|sql|json|ya?ml|rb|py|exs?)$/;
@@ -56,14 +57,57 @@ const schemaOf = (m) => {
 };
 const rowName = (m) => m.label.replace(/^"(.*)"$/, '$1');
 
+// The files /desk-setup step 1 proposes for §4 Stale-check paths (step-1-detect.md): the lockfiles,
+// and a schema the build generates code from.
+export const STALE_CANDIDATES = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'uv.lock', 'prisma/schema.prisma'];
+const staleCandidates = (root) => (root && existsSync(root) ? STALE_CANDIDATES.filter((f) => existsSync(join(root, f))) : []);
+
+// Whether GitHub repo `ghRepo`'s default branch must be up to date to merge: true where its classic
+// protection's required status checks are `strict` or a ruleset's required_status_checks rule has
+// `strict_required_status_checks_policy`, false where neither does, null where it cannot be read
+// (no gh, no access). Classic protection needs admin rights, and GitHub answers 404 both for an
+// unprotected branch and for a token that cannot see it, so only its "Branch not protected" (or
+// "Required status checks not enabled") message reads as false, as desk-ci.mjs readClassic does.
+export function liveUpToDate(ghRepo, api = ghCall) {
+  if (!ghRepo) return null;
+  try {
+    const def = api(`repos/${ghRepo}`)?.default_branch;
+    if (!def) return null;
+    const b = encodeURIComponent(def);
+    const rules = api(`repos/${ghRepo}/rules/branches/${b}?per_page=100`) ?? [];
+    if (rules.some((r) => r.type === 'required_status_checks' && r.parameters?.strict_required_status_checks_policy === true)) return true;
+    try { return api(`repos/${ghRepo}/branches/${b}/protection/required_status_checks`)?.strict === true; } catch (e) {
+      const msg = String(e?.body?.message ?? e?.message ?? '');
+      return e?.status === 404 && /branch not protected|required status checks not enabled/i.test(msg) ? false : null;
+    }
+  } catch { return null; }
+}
+
+// The same, from the config's §4 Branch protection row as /desk-setup wrote it (free text): true where
+// it says the branch must be up to date, false where it says it need not or is `none`, null unset or
+// silent on it. Only the clause naming "up to date" counts (clauses split at ; , and "and"), so a
+// negation about approvals elsewhere in the row does not flip it.
+const NEGATED = /\b(not|no|never|needn't|off|false|optional)\b/i;
+export function rowUpToDate(text) {
+  if (text == null || /^todo\b/i.test(String(text).trim())) return null;
+  const s = [].concat(text).join(' ');
+  if (isNone(s)) return false;
+  const clauses = s.split(/[;,]|\band\b/i).filter((c) => /up[ -]to[ -]date/i.test(c));
+  if (!clauses.length) return null;
+  return !clauses.some((c) => NEGATED.test(c));
+}
+
 // The value desk takes for MISSING row `m` itself, as { value, why }, { leave: true } for a row whose
 // absence is right (it falls back to the machine profile), or null where it needs the person:
 // - a §3 permission: `no`, which a row the config lacks already reads as, so nothing is widened;
 // - a row whose template default already applies while it is unset: that default;
 // - §4 Test sign-in: a user the repo's seed files create, for its one app (devDirs, the §4 Dev server
 //   items' directories, '.' for the root). An email a seed file creates is read, not guessed.
+// - §4 Stale-check paths: `none`, what desk did before the row existed, in every case; where the branch
+//   need not be up to date (upToDate() is not true) and step 1's candidate files exist, the reason
+//   names them, so turning them on stays the person's choice.
 // A value that widens what workers may do, spends, or names a person is never one of these.
-export function considered(m, { root = null, devDirs = [] } = {}) {
+export function considered(m, { root = null, devDirs = [], upToDate = () => null } = {}) {
   const r = schemaOf(m);
   if (!r) return null;
   if (r.kind === 'perm') return r.type === 'perm' && r.example === 'yes'
@@ -71,6 +115,15 @@ export function considered(m, { root = null, devDirs = [] } = {}) {
   // A row with a machine-profile fallback reads the profile while it is absent, not its default: absent
   // is its right state, so it is neither set nor asked.
   if (r.machine) return { leave: true };
+  if (r.id === 'stale-check-paths') {
+    const kept = 'what desk did before the row existed: a green PR merges as it stands';
+    if (upToDate() === true) return { value: 'none', why: `the branch must be up to date, so GitHub already holds a PR whose base moved; ${kept}` };
+    const c = staleCandidates(root);
+    return c.length
+      ? { value: 'none', why: `${kept}; this repo has ${c.join(', ')}, which you can list so a PR is updated when the base changes ${c.length === 1 ? 'it' : 'one'} (/desk-setup)`,
+        fyi: `candidates ${c.join(', ')}: list them with /desk-setup to update a PR when the base changes them` }
+      : { value: 'none', why: `${kept}; this repo has none of the files step 1 would propose (${STALE_CANDIDATES.join(', ')})` };
+  }
   const d = r.default == null ? [] : [].concat(r.default);
   if (d.length === 1) return { value: String(d[0]), why: "the template's default, which already applies while the row is unset" };
   if (r.id === 'test-signin' && devDirs.length <= 1) {
@@ -90,14 +143,15 @@ export const devDirsIn = (dev) => (!dev || isNone(dev) ? [] : [...new Set(dev.ma
 
 // Writes `taken` ({ m, value, why }) into `config`, each row noted as desk's with its reason, and logs
 // each as a taken decision in the repo's state, so the check-in digest lists it with how to change it.
-// -> { done: the rows written, as "§<section> <row> = <value>", failed: [{ m, why }] the config refused,
+// -> { done: the rows written, as "§<section> <row> = <value>", with " (<fyi>)" where the row's
+//    considered value carries a note for the person (§4 Stale-check paths' candidates), failed: [{ m, why }] the config refused,
 //    which go to the person instead, unlogged: the rows written whose decision could not be logged }
 export function takeRows(config, taken, { slug, state, short = null, template } = {}) {
   const done = [], failed = [], unlogged = [];
-  for (const { m, value, why } of taken) {
+  for (const { m, value, why, fyi } of taken) {
     try { E.addTemplateRow({ config, section: m.section, row: rowName(m), value, note: `set by desk: ${why}`, ...(template ? { template } : {}) }); }
     catch (e) { failed.push({ m, why: String(e?.message ?? e) }); continue; }
-    done.push(`§${m.section} ${m.label} = ${value}`);
+    done.push(`§${m.section} ${m.label} = ${value}${fyi ? ` (${fyi})` : ''}`);
     try {
       appendDecisions([decisionEntry({
         decision: { question: `What should config §${m.section} ${m.label} be? ${short ? `desk ${short}` : 'A desk release'} added the row, and desk set it (${why}). To change it, edit the row in ${config} or run /desk-setup.`,
@@ -114,11 +168,11 @@ export function takeRows(config, taken, { slug, state, short = null, template } 
 
 // One repo's drift: the rows desk takes itself (`taken`, each { m, value, why }), the rest (`left`), and
 // the ask for them ({ text, rows }, null with none). `short` names the release.
-export function driftAsk(config, { root = null, short = null, template, devDirs = [] } = {}) {
+export function driftAsk(config, { root = null, short = null, template, devDirs = [], upToDate } = {}) {
   const { missing } = E.configDrift({ config, root, ...(template ? { template } : {}) });
   const taken = [], left = [];
   for (const m of missing) {
-    const c = considered(m, { root, devDirs });
+    const c = considered(m, { root, devDirs, ...(upToDate ? { upToDate } : {}) });
     if (c?.leave) continue;
     if (c) taken.push({ m, ...c }); else left.push(m);
   }
@@ -135,15 +189,21 @@ function askFor(left, short) {
 
 // For each configured repo, replaces its drift ask with the current one (none where nothing is
 // missing). -> one line per repo with drift, or one that says none has any.
-export function recordDriftAsks({ short = null, repos = E.configuredRepos(), template, cfgRoot = null } = {}) {
+// `upToDate(ghRepo, slug)` says whether the repo's branch must be up to date (true, false or null),
+// read only for a repo that lacks §4 Stale-check paths: GitHub's protection, else the config's
+// §4 Branch protection row (which /desk-setup wrote from it, so it can be stale).
+const upToDateOf = (cfgRoot) => (ghRepo, slug) => liveUpToDate(ghRepo)
+  ?? rowUpToDate((() => { try { return E.repoConfigValue(slug, 'branch-protection', ...(cfgRoot ? [cfgRoot] : [])); } catch { return null; } })());
+export function recordDriftAsks({ short = null, repos = E.configuredRepos(), template, cfgRoot = null, upToDate = upToDateOf(cfgRoot) } = {}) {
   const lines = [];
-  for (const { slug, config } of repos) {
+  for (const { slug, config, ghRepo = slug.replace('__', '/') } of repos) {
     if (!existsSync(config)) continue;
     // Each repo on its own: a config or an asks file one cannot read leaves the others' asks recorded.
     try {
       const root = (() => { try { return E.configFileRoot(config); } catch { return null; } })();
       const state = E.batchPaths(slug).state;
-      const drift = driftAsk(config, { root, short, template, devDirs: devDirsOf(slug, cfgRoot) });
+      let known;
+      const drift = driftAsk(config, { root, short, template, devDirs: devDirsOf(slug, cfgRoot), upToDate: () => (known === undefined ? (known = upToDate(ghRepo, slug)) : known) });
       const { done: set, failed, unlogged } = drift.taken.length ? takeRows(config, drift.taken, { slug, state, short, template }) : { done: [], failed: [], unlogged: [] };
       if (set.length) lines.push(`${slug} had ${set.length} config row(s) desk set itself, each noted as desk's${unlogged.length ? '' : ' and in the check-in digest'} (${set.join('; ')})`);
       if (unlogged.length) lines.push(`${slug}'s decision log could not be written for ${unlogged.join('; ')}: the check-in digest does not list ${unlogged.length === 1 ? 'it' : 'them'}`);

@@ -1,13 +1,16 @@
 // suite: fix tries (a red or conflicted ready PR goes back to a worker, twice)
 // layer: L1
 import { readFileSync } from 'node:fs';
-import { deniedRoute, triesMade, fixCall, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, reviewFix, reviewGaps, reviewTry, verdictTry, draftChecksFix, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, resumeConflict, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry } from '../desk/bin/fix-tries.mjs';
+import { deniedRoute, triesMade, fixCall, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix, reviewGaps, reviewTry, verdictTry, draftChecksFix, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, resumeConflict, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry } from '../desk/bin/fix-tries.mjs';
 import { externalPassed } from '../desk/bin/gate.mjs';
 import { askCategoryIn } from '../desk/bin/decisions.mjs';
 import { undraftCall, undraftComment, movedByBase, buildCall } from '../desk/bin/undraft.mjs';
 import { readVerdict, readThreads, localReviewSet, externalReview } from '../desk/bin/review-threads.mjs';
+import { verdictHandle } from '../desk/bin/pass/shared.mjs';
+import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
 import { pullbotRound, PULLBOT_SHA, PULLBOT_CLEAN_COUNTS } from './fixtures/pullbot-review.mjs';
 import { errorLinesIn, readError, pathsIn } from '../desk/bin/evidence.mjs';
+import { cloudFixMsg } from '../desk/bin/cloud-worker.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 
@@ -1004,6 +1007,45 @@ t('#989 beside a thread, each is named for what it is', verdictTry(tk(), extRed,
 t('#989 a feedback try that pushed nothing has spent its try at that head: the person\'s, not requeued at the same number',
   verdictTry(tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'feedback', what: ex989.fix.what, at: 'T0' }] }), extRed, body989)?.call, 'stuck');
 t('#989 the brief says a carried finding keeps the outside reviewer\'s check red', fixBrief(tk({ fix: ex989.fix })).includes('carrying a finding, or leaving one for later, does not clear it: fix each finding quoted below, whatever its severity, or park (AUTOPILOT_PARK)'), true);
+// issue-1730: a PullBot body (pullbot:verdict marker) gives a fix try only its open checklist items,
+// not the findings it quotes as refuted nor a checked item, and the try names exactly those.
+{
+  const body1730 = [pullbotRound(HEAD, 'p0=0 p1=0 p2=1 deferred=0 gaps=0'), '',
+    '- [ ] **P2** `a11y/email-fixtures.tsx:335` the fixture skips the dark-mode variant (see `emails.a11y.ts:12`)',
+    '- [x] **P2** `src/done.ts:4` fixed last round', '',
+    '> **P2 · Codex:** `emails.a11y.ts:33` gating on SCAN_PAGES skips pages', '> **Refuted by Claude:** the ticket asks for that gate',
+    '> **P2 · Codex:** `ci.yml:1362` the job runs twice', '> **Refuted by Claude:** it runs once per shard',
+    '> **P1 · Codex:** `emails.a11y.ts:50` the timeout is too short', '> **Refuted by Claude:** it matches the budget'].join('\n');
+  const c = verdictTry(tk(), extRed, extCtx(extPl([bot(HEAD, body1730)])));
+  const v = readVerdictOf(body1730);
+  t('issue-1730 AC3 the fix try names exactly the 1 open finding', JSON.stringify(c?.fix.threads.filter((x) => !x.whole).map((x) => x.text)), JSON.stringify(["agent-pullbot's review body: P2: **P2** `a11y/email-fixtures.tsx:335` the fixture skips the dark-mode variant (see `emails.a11y.ts:12`)"]));
+  t('issue-1730 AC2 the body itself rides beside it as context only', JSON.stringify(c?.fix.threads.filter((x) => x.whole).map((x) => [!!x.open_only, x.text.includes('Refuted by Claude')])), '[[true,true]]');
+  t('issue-1730 AC2 the requeue line names only it, as many as the verdict counts', `${c?.call} | ${c?.fix.what} | ${v.p0 + v.p1 + v.p2}`, "requeue | review feedback: agent-pullbot's review body (findings at a11y/email-fixtures.tsx:335) | 1");
+  const brief = fixBrief(tk({ fix: c.fix }));
+  const listedPart = brief.split('itself, as context only')[0];
+  t('issue-1730 AC2 the brief lists none of the refuted or checked findings as one to work', ['emails.a11y.ts:33', 'ci.yml:1362', 'emails.a11y.ts:50', 'src/done.ts:4'].filter((x) => listedPart.includes(x)).join(), '');
+  t('issue-1730 AC2 its lead line says only the listed open findings are worked', brief.includes("agent-pullbot's review body itself, as context only: work only the open findings listed above, not a finding it quotes as refuted or checks off as done") && brief.includes('leave the ones the body refutes or checks off as they are') && !brief.includes('for any finding it states with no file:line'), true);
+  t('issue-1730 AC1 pullbotFindings reads only the open item, of the severities asked', JSON.stringify([pullbotFindings(body1730, ['P0', 'P1', 'P2'])?.length, pullbotFindings(body1730, ['P1']), pullbotFindings('- [ ] **P2** `a.ts:1` x', ['P2'])]), '[1,[],null]');
+  // A PullBot body with no open item lists no finding: never its refuted items, read as any other body.
+  const gapsOnly = [pullbotRound(HEAD, 'p0=0 p1=0 p2=0 deferred=0 gaps=1'), '', '> **P2 · Codex:** `emails.a11y.ts:33` gating skips pages', '> **Refuted by Claude:** the ticket asks for that gate'].join('\n');
+  t('issue-1730 AC1 a PullBot body with no open item gives no finding, not its refuted ones', JSON.stringify([pullbotFindings(gapsOnly, ['P0', 'P1', 'P2']), openFindings(gapsOnly, ['P2'])]), '[[],[]]');
+  const g = verdictTry(tk(), extRed, extCtx(extPl([bot(HEAD, gapsOnly)])));
+  t('issue-1730 AC1 so its try carries the body alone, naming no refuted location', `${g?.fix.threads.filter((x) => !x.whole).length} ${g?.fix.what}`, "0 review feedback: agent-pullbot's review body");
+  // Its gaps are the try's work, so the brief sends the worker to them, never to a list it does not have.
+  const gb = fixBrief(tk({ fix: g.fix }));
+  t('issue-1730 a PullBot body listing no open finding has its gaps and deferred items worked', gb.includes("agent-pullbot's review body itself: it lists no open finding, so work the gaps and deferred items it raises, not a finding it quotes as refuted or checks off as done") && gb.includes('Work each gap and deferred item the body raises') && !/open findings? listed above/.test(gb), true);
+  const gc = cloudFixMsg({ pr: 1, branch: 'b', fix: g.fix });
+  t('issue-1730 the cloud brief sends it to the gaps too', gc.includes('it lists no open finding, so work the gaps and deferred items it raises') && !/open findings? listed above/.test(gc), true);
+  t('issue-1730 the cloud brief of a body with an open item still works only that item', cloudFixMsg({ pr: 1, branch: 'b', fix: c.fix }).includes('as context only: work only the open findings listed above'), true);
+  const rf = reviewFix(tk(), { pr: 697, head: HEAD, verdict: { p0: 0, p1: 0, p2: 1, deferred: 0, gaps: 0 }, body: body1730 });
+  // The draft gate reads a PullBot body as reviewFix does: its open P2 item is a fix worker's.
+  const openOnly = [pullbotRound(HEAD, 'p0=0 p1=0 p2=1 deferred=0 gaps=0'), '', '- [ ] **P2** `src/a.ts:3` drops the row'].join('\n');
+  const ucfgPb = { ...ucfg, clean: PULLBOT_CLEAN_COUNTS };
+  t('issue-1730 undraftCall: a PullBot body whose only P2 is an open item goes to a fix worker', undraftCall(tk(), draft(openOnly), ucfgPb)?.call, 'findings');
+  const refutedOnly = [pullbotRound(HEAD, 'p0=0 p1=0 p2=1 deferred=0 gaps=0'), '', '> **P2 · Codex:** `src/a.ts:3` drops the row', '> **Refuted by Claude:** it does not'].join('\n');
+  t('issue-1730 undraftCall: one whose only P2 is refuted lists it nowhere, so it is the person\'s', undraftCall(tk(), draft(refutedOnly), ucfgPb)?.call !== 'findings', true);
+  t('issue-1730 AC1 a draft review fix from a PullBot body quotes only its open item', JSON.stringify(rf?.fix.findings.map((x) => x.text)), JSON.stringify(['**P2** `a11y/email-fixtures.tsx:335` the fixture skips the dark-mode variant (see `emails.a11y.ts:12`)']));
+}
 // #1249: a clean outside review that lists findings it refuted is no feedback, so no fix try goes.
 const LOCAL_MARKER_1249 = '<!-- desk-review:local -->';
 const refutedBody = ['**Verdict: Approvable** · p0=0 p1=0 p2=0', '', '### Cross-vendor findings refuted (2)',
@@ -1078,7 +1120,7 @@ const OLD = 'b'.repeat(40);
 const read433 = (payload, o = {}) => readVerdict(payload, { handle: 'ben', clean: CLEAN, ...o });
 t('DS-433 clean at the head reads clean', read433(pl(HEAD, marked(HEAD))).clean, true);
 t('DS-433 no payload is no answer', readVerdict({}, { handle: 'ben', clean: CLEAN }), null);
-t('DS-433 no verdict is a review worker\'s', JSON.stringify(read433(pl(HEAD))), JSON.stringify({ head: HEAD, clean: false, carried: null, why: 'no desk-review verdict is posted on it', settle: false, person: false }));
+t('DS-433 no verdict is a review worker\'s', JSON.stringify(read433(pl(HEAD))), JSON.stringify({ head: HEAD, clean: false, carried: null, why: 'no desk-review verdict is posted on it', settle: false, person: false, location: null }));
 t('DS-433 a stale verdict is too', `${read433(pl(HEAD, marked(OLD))).clean} ${read433(pl(HEAD, marked(OLD))).settle}`, 'false false');
 t('DS-433 someone else\'s clean verdict attests nothing', read433(pl(HEAD, marked(HEAD, CLEAN, 'mallory'))).clean, false);
 t('DS-433 the latest verdict counts: a dirty one after a clean one holds it', read433(pl(HEAD, marked(HEAD), marked(HEAD, 'p0=0 p1=1 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0'))).settle, true);
@@ -1105,6 +1147,31 @@ for (const clean of ['no P0, P1 or P2 findings', PULLBOT_CLEAN_COUNTS]) {
   t(`DS-544 AC3 a P1 in it under "${clean}" is a review at the head to settle, named`, `${p1.clean} ${p1.settle} ${p1.why.includes('p1=1')}`, 'false true true');
   t(`DS-544 AC6 the thread read takes it as the clean verdict under "${clean}"`, readThreads(pl(PULLBOT_SHA, round544(PULLBOT_SHA)), { handle: 'ben', clean }).verdict, PULLBOT_SHA);
 }
+// issue-1556: a cloud ticket's verdict at its current head is read as a local one is, and says where it
+// was reviewed; one at an older head does not count, as today.
+const CLOUD = 'd'.repeat(40);
+const cloudRead = read433(pl(CLOUD, marked(CLOUD)), { cloudHead: CLOUD });
+t('issue-1556 AC1 a cloud verdict at the head reads clean, as a local one does', `${cloudRead.clean} ${cloudRead.person} ${cloudRead.location}`, 'true false cloud');
+t('issue-1556 AC1 so the driver spends no review try on it', verdictTry(tk(), { ...green433, head: CLOUD }, ctx433(cloudRead)), null);
+const cloudOld = read433(pl(HEAD, marked(CLOUD)), { cloudHead: CLOUD });
+t('issue-1556 AC2 a cloud verdict at an older head does not count, and names no location', `${cloudOld.clean} ${cloudOld.settle} ${cloudOld.location}`, 'false false null');
+t('issue-1556 AC2 so the head gets a review try', verdictTry(tk(), green433, ctx433(cloudOld))?.fix?.kind, 'rereview');
+t('issue-1556 AC3 a verdict at the head that is not the cloud session\'s is local', read433(pl(HEAD, marked(HEAD)), { cloudHead: CLOUD }).location, 'local');
+t('issue-1556 AC3 and so is any verdict on a local ticket', read433(pl(HEAD, marked(HEAD))).location, 'local');
+t('issue-1556 AC3 a cloud verdict that is not clean still says cloud', read433(pl(CLOUD, marked(CLOUD, 'p0=0 p1=1 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0')), { cloudHead: CLOUD }).location, 'cloud');
+t('issue-1556 AC3 a cloud verdict carried from an older head is read where it was reviewed, the cloud', read433(pl(HEAD, marked(CLOUD)), { cloudHead: CLOUD, carry: () => true }).location, 'cloud');
+t('issue-1556 AC3 a local verdict carried from an older head is local', read433(pl(HEAD, marked(OLD)), { cloudHead: CLOUD, carry: () => true }).location, 'local');
+t('issue-1556 AC3 an unclean verdict carried to the head names no location', read433(pl(HEAD, marked(OLD, 'p0=0 p1=1 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0')), { carry: () => true }).location, null);
+// The login that opened a cloud ticket's PR counts on that PR alone (pass/shared.mjs verdictHandle).
+const j = (x) => JSON.stringify(x);
+const openerT = tk({ location: 'cloud', cloud: { head: CLOUD, pr: 701, opener: 'cloudbot' } });
+const byOpener = read433(pl(CLOUD, marked(CLOUD, CLEAN, 'cloudbot')), { handle: verdictHandle(openerT, 701, 'ben'), cloudHead: CLOUD });
+t('issue-1556 AC1 the cloud PR opener\'s verdict at its head counts on its own PR', `${byOpener.clean} ${byOpener.location}`, 'true cloud');
+t('issue-1556 AC1 and on no other PR', read433(pl(CLOUD, marked(CLOUD, CLEAN, 'cloudbot')), { handle: verdictHandle(openerT, 702, 'ben'), cloudHead: CLOUD }).clean, false);
+t('issue-1556 AC1 nor on a local ticket\'s PR', read433(pl(CLOUD, marked(CLOUD, CLEAN, 'cloudbot')), { handle: verdictHandle({ ...openerT, location: 'local' }, 701, 'ben') }).clean, false);
+t('issue-1556 AC1 anyone else\'s verdict at the cloud head still attests nothing', read433(pl(CLOUD, marked(CLOUD, CLEAN, 'mallory')), { handle: verdictHandle(openerT, 701, 'ben'), cloudHead: CLOUD }).location, null);
+// The merge driver's own reads of the opener, as a process, are test_review_threads_cli.mjs's (L2).
+t('issue-1556 verdictHandle: the handle alone with no opener kept, and once with the opener already in it', j([verdictHandle(tk({ location: 'cloud', cloud: { pr: 701 } }), 701, 'ben'), verdictHandle(tk({ location: 'cloud', cloud: { pr: 701, opener: 'Ben' } }), 701, 'ben,bot'), verdictHandle(openerT, 701, 'ben,bot')]), j(['ben', 'ben,bot', ['ben', 'bot', 'cloudbot']]));
 t('DS-433 §4 Local review command: set, none, TODO, empty', [localReviewSet('/desk-review'), localReviewSet('none'), localReviewSet('TODO (run before)'), localReviewSet(null)].join(), 'true,false,false,false');
 }
 
