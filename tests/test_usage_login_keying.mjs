@@ -1,6 +1,6 @@
 // suite: usage reading keyed per login (a login named in the subscriptions file, whatever its rule, keeps its own probe log and reading)
 // layer: L2
-// issue-1588: a subscriptions file listing `studia` (rule default, ~/.claude-logins/studia) and `gmail`
+// A subscriptions file listing `studia` (rule default, ~/.claude-logins/studia) and `gmail`
 // (rule unused, ~/.claude-logins/gmail), each with its own probe reading and resets, under a scratch HOME
 // and a fake claude that records the folder it runs in. Nothing reads this computer's logins.
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';

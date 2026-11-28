@@ -142,7 +142,7 @@ t('AC9 with none pinned', quiet(home()), true);
 subscriptions([...CLAUDE, ...CODEX]);
 const AC5 = `Codex   ${'codex-2'.padEnd('ben.lavender@me.com'.length)}  5h ██········ 16% 16:40 · 7d ███······· 27% Mon 09:00  │ default`;
 t('AC5 the Codex line names codex-2 with its bars, and no count of other logins', lines()[1], AC5);
-// issue-1588 AC2: each other Claude login with a reading has a line of its own, between the two, with
+// Each other Claude login with a reading has a line of its own, between the two, with
 // its own figures and resets.
 const W = 'ben.lavender@me.com'.length;
 const OTHERS = [`        ${'ben@voicepa.ai'.padEnd(W)}  5h █████····· 50% 13:20 · 7d ███████··· 70% Mon 09:00`,

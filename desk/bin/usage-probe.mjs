@@ -32,7 +32,7 @@ export { usageDir, probeLog };
 // The login a caller names: a login as given, or by name, the Claude login of that name the
 // subscriptions file lists (or finds) whatever its rule, `default` being ~/.claude where no login
 // takes that name. A name no login has is an error, never read as the default's.
-export function asLogin(login) {
+function asLogin(login) {
   if (typeof login !== 'string') return login;
   const named = (x) => x.tool === 'claude' && x.name === login;
   const l = claudeLogins().find(named) ?? readSubscriptions(E.subscriptionsPath()).logins.find(named) ?? (login === 'default' ? defaultLogin('claude') : null);

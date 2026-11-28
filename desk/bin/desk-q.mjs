@@ -70,7 +70,7 @@ import { FIX_TRIES_MAX, RERUNS_MAX, RERUN_COOLDOWN_S, conflictTriesMade, personC
 import { readHistory, recentHistory, sizeIn, forecast, epicsOf, wquantile, when, dayAndTime, nextCheckin, dayAt, calendarDays, HOUR, DAY, RUNS, MIN_HISTORY, WINDOW_DAYS,
   readEstimates, saveEstimates, hitRate, calibration, MIN_HITS } from './desk-q-eta.mjs';
 import { WINDOW_LABELS, fullWindow, pacingSetting, usagePace, stateDirs, windowUse } from './usage-pace.mjs';
-import { readUsage, readLoginUsage, probeDue, probe, usageDir, PROBE_EVERY_MS } from './usage-probe.mjs';
+import { readUsage, readLoginUsage, usageByLogin, probeDue, probe, usageDir, PROBE_EVERY_MS } from './usage-probe.mjs';
 import { claudeLogins, inUse, loginKey, loginOf, probeLogins, workerLoginDir, workLoginDirs } from './claude-logins.mjs';
 import { holdOn } from './call-login.mjs';
 import { codexReading } from './codex-login.mjs';
@@ -2458,8 +2458,8 @@ function claudeSide(repos, now, subs) {
   const reading = readUsage({ dirs: stateDirs({ self: usageDir() }), login, now });
   const on = (s) => s.source === 'default' || s.login?.dir === login.dir;
   // Every other Claude login with a reading of its own, whatever its rule: its own figures and resets.
-  const others = claudeLogins().filter((l) => l.dir !== login.dir).map((l) => ({ login: l, name: loginLabel(l), reading: readUsage({ dirs: stateDirs({ self: usageDir() }), login: l, now }),
-    running: runningOn(repos, l) })).filter((x) => x.reading.at != null);
+  const others = usageByLogin({ now }).filter((x) => x.login.dir !== login.dir && x.reading.at != null)
+    .map(({ login: l, reading: r }) => ({ login: l, name: loginLabel(l), reading: r, running: runningOn(repos, l) }));
   return { login, name: loginLabel(login), reading, others, n: claudeLogins().length, pinned: [...bySlug.values()].filter((s) => !on(s)).length, bySlug,
     follows: (slug) => !bySlug.has(slug) || on(bySlug.get(slug)),
     limit: limitOf({ out: holdOut(repos, login, now), reading }, now) };
