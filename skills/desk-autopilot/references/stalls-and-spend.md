@@ -273,7 +273,9 @@ stage>`. The next pass starts a fresh session at that same stage (`handed off pa
 5 on context (31% used; handoff-threshold 30)`). When two sessions in a row hand off partway through
 the stage they started at with no new commit, the pass raises the ticket's threshold once, to the
 one they ran on plus 25 points (at most 80), and says so on that line. The third such handoff in a
-row at one stage parks the ticket instead, naming the stage. `desk-env drift` names a §2 row that a
+row at one stage parks the ticket instead, naming the stage. A session that added a commit of its own
+since the last handoff starts that count again; a base fast-forward or merge is not its own. The sixth
+mid-stage handoff in a row at one stage parks it whatever its sessions committed. `desk-env drift` names a §2 row that a
 fresh worker's measured start-up use already reaches (`STARTUP`).
 
 **A requeue after a park at Stage 3 or later resumes that round.** When a worker parks, the pass
