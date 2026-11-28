@@ -9,7 +9,6 @@
 // Any other kind (a ticket file, a work id) has no assignee and is left as it is.
 import { spawnSync } from 'node:child_process';
 import * as E from './desk-env.mjs';
-import { personOf } from './candidates.mjs';
 
 const lastLine = (r) => `${r.stderr ?? ''}${r.stdout ?? ''}${r.error?.message ?? ''}`.trim().split('\n').pop() || `exited ${r.status ?? r.signal}`;
 const run = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', env: process.env, maxBuffer: 64 << 20 });
@@ -28,8 +27,12 @@ function person(kind) {
   if (kind === 'issue') {
     try { return { id: E.githubHandle() }; } catch (e) { return { why: `the person's GitHub handle could not be read (${e.message})` }; }
   }
+  // §1 Jira account id, unless it is unset, `none` or a TODO (as candidates.mjs personOf reads it).
   let id = null;
-  try { id = personOf(); } catch { /* no config row: ask Jira */ }
+  try {
+    const v = String(E.configValue('jira-account-id') ?? '').trim().replace(/^`|`$/g, '');
+    id = v && !E.isNone(v) && !/^todo\b/i.test(v) ? v : null;
+  } catch { /* no config row: ask Jira */ }
   if (id) return { id };
   const w = run('desk-jira', ['whoami']);
   const m = w.status === 0 && /accountId=(\S+)/.exec(w.stdout ?? '');
