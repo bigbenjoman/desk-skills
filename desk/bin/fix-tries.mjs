@@ -398,7 +398,8 @@ const treeTry = (base, held, at) => ({ ...conflictTry(base, null, false, at), wh
 // checks, parsed: never sent to a fix worker nor waited on for reruns), operator, builds and
 // premerge (§4 Checks workers can't fix, Check builds and Pre-merge steps, parsed), steps(check) ->
 // the step names its run failed at, reruns(name) -> reruns tried at s.head, cooledDown (the last rerun
-// has had its gap to report), waived(names) -> the driver merges past these as known flaky checks,
+// has had its gap to report), rerunsRun (false: no merge driver the grant covers runs, nor a supervisor
+// to start one, or §3 ci-rerun is not yes, so nothing reruns a red check and no try waits for reruns), waived(names) -> the driver merges past these as known flaky checks,
 // conflictFiles() -> [file] | null, baseRead (failure-class.mjs baseSplit's reads, which the pass
 // gives wherever it knows the head), refreshBase (§3 pr-update-branch is yes: a PR red only where its
 // base was red, the base green since, gets its branch updated, staleBase), build(failing, gate) -> undraft.mjs buildCall's answer for the red §4 Check builds
@@ -471,7 +472,9 @@ export function fixCall(t, s, ctx) {
     mine = mine.filter((f) => !held.includes(f));
     notMine = [...notMine, ...outageNotMine(held)];
     split = { ...split, mine, notMine };
-    if (!ctx.cooledDown || mine.some((f) => (ctx.reruns?.(f.name) ?? 0) < RERUNS_MAX)) {
+    // Only the merge driver reruns a red check, and only where §3 ci-rerun lets it: with nothing to rerun
+    // it (ctx.rerunsRun false), the try goes now rather than wait on reruns that never come (issue-1747).
+    if (ctx.rerunsRun !== false && (!ctx.cooledDown || mine.some((f) => (ctx.reruns?.(f.name) ?? 0) < RERUNS_MAX))) {
       if (!noTryLeft) return null;
       waiting = true;
     }

@@ -2375,7 +2375,7 @@ const rMbRed = Q.loadRepos(NOW).find((r) => r.name === 'mergeby1015red');
 t('issue-1747 (19:52) a red PR in a granted session-run batch with no merge driver and a fix try left is no need of yours: a worker repairs it next',
   `${Q.prWhy(rMbRed, rMbRed.q.tickets['M-3'])?.code ?? null} ${Q.needsRows(rMbRed).length} | ${rail279('M-3', rMbRed)}`, 'null 0 | Moves without you: PR #832, 1 check failed · a worker repairs it next, try 1 of 2.');
 const advQ = { tickets: { 'A-1': { key: 'A-1', ...prOn(810, [okCheck('build'), { ...red, name: 'lint' }]) }, 'A-2': { key: 'A-2', ...heldBy('A-1') } } };
-const advCtx = (advisory, required = []) => ({ releases: true, merges: true, reruns: true, stage: () => null, base: 'main', required, advisory });
+const advCtx = (advisory, required = []) => ({ releases: true, merges: true, reruns: true, rerunsRun: true, stage: () => null, base: 'main', required, advisory });
 t('DS-279 a failed advisory check is no repair: the PR merges past it, as the fix tries read it',
   `${Q.holdOf(advQ, advQ.tickets['A-2'], advCtx(['lint'])).text} | ${Q.holdOf(advQ, advQ.tickets['A-2'], advCtx([])).text}`, 'behind #810: 1 check failed, advisory only | behind #810: lint failed');
 // A §4 Required check that never reported, or finished neutral, is not green: the merge driver never

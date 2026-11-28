@@ -540,6 +540,8 @@ export function forecast({ rows, workers, history, now, checkin = false, epics =
   const first = Math.max(now, start ?? now);
   const checkinAt = checkin ? nextCheckin(now) : null;
   const avail = (x) => (x.k === 'needs' ? (checkinAt == null ? null : Math.max(first, checkinAt)) : ['stuck', 'failed'].includes(x.k) ? null : first);
+  // A cloud row takes a cloud session, and a worker only with none for it (a cloud-able ticket goes
+  // local when the cloud is full, pass/shared.mjs placeAtStart), so with no workers it still starts in one.
   const cloudN = Math.max(0, cloudSlots ?? 0);
   const poolOf = (x) => (x.cloud && cloudN > 0 ? 'cloud' : 'local');
   const rand = rng(42);
@@ -575,7 +577,8 @@ export function forecast({ rows, workers, history, now, checkin = false, epics =
       u[x.key] = now + draw(x) * (1 - stageDone(x.stage));
       f[x.key] = merged(u[x.key], extDraw() * HOUR);
     }
-    let pending = workers > 0 ? rows.filter((x) => !['running', 'finishing'].includes(x.k)) : [];
+    // With no workers only a cloud row with a cloud session to take starts; the rest are left undated.
+    let pending = rows.filter((x) => !['running', 'finishing'].includes(x.k) && (workers > 0 || poolOf(x) === 'cloud'));
     // The earliest slot of the pool a pending row needs that has a row it can start, `best`, at `bestT`.
     const pick = () => {
       const kinds = [...new Set(pending.map(poolOf))].sort((a, b) => Math.min(...pools[a]) - Math.min(...pools[b]));

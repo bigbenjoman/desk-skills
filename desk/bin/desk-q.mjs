@@ -47,7 +47,8 @@ import { execFileSync, spawn } from 'node:child_process';
 import { emitKeypressEvents } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { repoStateOf, repoDirs, otherRepoEnv, batchPaths, deskConfigRoot, repoPortClaims, portClashes, repoConfigValue, repoConfigValues, isNone, repoPermission, mergeGrant, mergeDriverHolder, releaseCommand, concurrencyLimits, machineWhy, availableGiB, spawnGate, skillsDir, costsPath, baseFixKey, subscriptionsPath, repoSubscriptions, personStepLabels, personInputLabels, psRows, machineValue, shortName, shownNames, slugOf, cloudSessions } from './desk-env.mjs';
+import { repoStateOf, repoDirs, otherRepoEnv, batchPaths, deskConfigRoot, repoPortClaims, portClashes, repoConfigValue, repoConfigValues, isNone, repoPermission, mergeGrant, mergeDriverHolder, releaseCommand, concurrencyLimits, machineWhy, availableGiB, spawnGate, skillsDir, costsPath, baseFixKey, subscriptionsPath, repoSubscriptions, personStepLabels, personInputLabels, psRows, machineValue, shortName, shownNames, slugOf, cloudSessions, parseLevers } from './desk-env.mjs';
+import { pinnedSet } from './lever-pin.mjs';
 import { runsInCloud, startsInCloud, toHandoff, placedFront, keysOf, cloudAble, cloudArchiveWait, cloudFixRoute } from './pass/shared.mjs';
 import { modeLine as personModeLine, personUseRows } from './person-use.mjs';
 import { isHeld, stoppedHold, bareHold, bareHoldText, dateHeld, badLabelText, spinePark, readJsonOrRefuse, describeCrash, batchConcurrency, needsSession, prStatusOf, checksRerun, waitingOnRead, failedWhy, settlesByScript, personStep, triagePark, holdsKept, blockerThrough, unpromotedHolds, promotionWords, openUnknowns, planFirst, planFirstClaim, planFirstDue, sessionClaim, slotHeldBy, handoffWaitText } from './batch-state.mjs';
@@ -193,7 +194,7 @@ function stalledHandoff(t, ctx) {
   return null;
 }
 
-const NOBODY = { releases: false, merges: false, batchMerges: false, reruns: false, live: false, stage: () => null, finished: () => false, printedDone: () => false, blockerCategory: () => undefined, stepOf: () => null, base: 'main', required: [], advisory: [], uploadPage: null, planFirstMs: DEFAULT_PLAN_FIRST_HOURS * 3600e3 };
+const NOBODY = { releases: false, merges: false, batchMerges: false, reruns: false, rerunsRun: false, live: false, stage: () => null, finished: () => false, printedDone: () => false, blockerCategory: () => undefined, stepOf: () => null, base: 'main', required: [], advisory: [], uploadPage: null, planFirstMs: DEFAULT_PLAN_FIRST_HOURS * 3600e3 };
 
 // The one note a screen gives the machine's upload pause on GitHub's PR page (upload-queue.mjs
 // uploadPause), however many of its PRs wait on it.
@@ -283,7 +284,10 @@ function holdContext(r) {
   // With passes running and no driver, a granted PR waits on whoever merges for the batch (the session
   // relaying its merge lines), not on the person. `mergeHolds`: §4 Merge holds names a path, and only the
   // driver records a PR's hold (merge_blocked), so with none running the words say a hold makes it theirs.
-  return { releases, merges: granted && (releases || !r.live), batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, basePush, live: r.live, stage, finished, printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug) };
+  // `rerunsRun`: a fix try waits on reruns only from a merge driver the grant covers, running or started
+  // by a supervisor, with §3 ci-rerun (pass.mjs fixReads, fix-tries.mjs fixCall): the screen reads it so.
+  const merges = granted && (releases || !r.live);
+  return { releases, merges, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug) };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -522,12 +526,13 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
     // rerun, so it waits on the reviewer (one repo-level ask on needs-you), its rerun count untouched.
     const down = waitingOnDown(red, ctx.stateChecks, ctx.outages);
     if (down) return merging([`waiting on ${down.login} (down${down.since ? ` since ${todayOrDay(Date.parse(down.since), now)}` : ''})`, WARN]);
-    // Only the merge driver reruns a red check, where §3 ci-rerun lets it. Without both, a fix try left
-    // is the pass's to send, so the PR waits on that worker, and it is the person's only once the tries
-    // are spent (issue-1747, 19:52). After both tries the pass records it stuck once the reruns on the
-    // new head are spent (t.stuck, above), and until then the driver may still merge it.
-    if ((!ctx.merges || !ctx.reruns) && triesLeft) return merging([checksFailed(red.length), FAIL], [` · a worker repairs it next, ${tryOf(t)}`, null]);
-    if (!ctx.merges || !ctx.reruns) return needs({ code: 'red', names: red }, [checksFailed(red.length), FAIL], [' · fix or re-run it', null]);
+    // Only the merge driver reruns a red check, where the grant runs it and §3 ci-rerun lets it. Without
+    // that (ctx.rerunsRun), the pass sends a fix try left at once (fix-tries.mjs fixCall), so the PR waits
+    // on that worker, and it is the person's only once the tries are spent (issue-1747, 19:52). After
+    // both tries the pass records it stuck once the reruns on the new head are spent (t.stuck, above),
+    // and until then the driver may still merge it.
+    if (!ctx.rerunsRun && triesLeft) return merging([checksFailed(red.length), FAIL], [` · a worker repairs it next, ${tryOf(t)}`, null]);
+    if (!ctx.rerunsRun) return needs({ code: 'red', names: red }, [checksFailed(red.length), FAIL], [' · fix or re-run it', null]);
     const names = red.length > 2 ? `${red[0]} +${red.length - 1}` : red.join(', ');
     // The driver reruns no check more than RERUNS_MAX times at a head, so past that it is red, not flaky.
     if (rerunsTried(ps, red) >= RERUNS_MAX) return merging([`red after ${RERUNS_MAX} reruns: ${names}`, FAIL], [` · ${triesLeft ? 'a worker repairs it next' : 'no fix tries left'}`, null]);
@@ -808,7 +813,7 @@ export function loadRepos(now = Date.now(), word = null) {
 }
 
 // What loadRepos reads, as one string of modification times and sizes, so an open screen rereads only
-// once it changes: the repos' configs, the machine profile, and each batch's queue folder and state
+// once it changes: the repos' configs, the upload queue, and each batch's queue folder and state
 // folder with every entry in it. A folder's own time moves as an entry in it is added, removed or replaced. Logs (logs/, any
 // *.log) and the read-only clones (ref/) are left out: workers write them all the time.
 const UNSTAMPED = new Set(['logs', 'ref']);
@@ -1324,7 +1329,10 @@ const undatedBlockers = (r, F, t) => blockersOf(t).filter((b) => r.q.tickets[b] 
 
 // Why a ticket has no date, short enough for a row.
 function undatedWhy(r, F, x) {
-  if (r.workers === 0) return 'workers set to 0: nothing starts';
+  // A cloud row needs no worker (startHold): with no cloud session free it says which.
+  const cloud = ['ready', 'queued'].includes(x.k) && startsInCloud(x.t) ? startHold(r, x.t) : null;
+  if (cloud?.kind === 'cloud' || cloud?.kind === 'config') return cloud.text;
+  if (r.workers === 0 && !startsInCloud(x.t)) return 'workers set to 0: nothing starts';
   // Passes stopped: what each would be doing, without a date.
   if (F.paused && ['ready', 'waiting', 'queued'].includes(x.k)) return detail(r, x);
   const sh = x.k === 'needs' && stalledHandoff(x.t, r.ctx);
@@ -3851,11 +3859,14 @@ function startHold(r, t) {
   return null;
 }
 // The cloud session ticket `t` waits on the person archiving, or null, as the pass's archiveWaitOf: a
-// fix try the pass sends to its live session (cloudFixRoute 'send') waits on no archive. desk-q cannot
-// read the effort lever, so it routes as with the lever off. An unreadable archive list reads as none
-// archived.
+// fix try the pass sends to its live session (cloudFixRoute 'send') waits on no archive. The effort
+// lever is read as the pass's leverFor reads it: the ticket's pin, else its repo's row; an unreadable
+// pin or row reads as off. An unreadable archive list reads as none archived.
+const effortOn = (r, t) => {
+  try { return (pinnedSet(t) ?? parseLevers(repoConfigValues(r.slug, 'levers')).on).includes('effort'); } catch { return false; }
+};
 function archiveSession(r, t) {
-  if (cloudFixRoute(t) === 'send') return null;
+  if (cloudFixRoute(t, { effort: effortOn(r, t) }) === 'send') return null;
   let archived = new Set();
   try { archived = r.stateDir ? readArchived(r.stateDir) : archived; } catch { /* none read as archived */ }
   return cloudArchiveWait(t, archived);
@@ -4066,7 +4077,7 @@ export function groupsNow({ slug, stateDir, queuePath, q, now = Date.now() }) {
 // reruns them, and they are worded as Merging words them.
 export function stalledPrs({ slug, stateDir, queuePath, q, now = Date.now() }) {
   const r = { slug, stateDir, queuePath, q, live: true, last: now };
-  const ctx = { ...holdContext(r), merges: true, reruns: true };
+  const ctx = { ...holdContext(r), merges: true, reruns: true, rerunsRun: true };
   return Object.entries(q?.tickets ?? {}).filter(([, t]) => prRow(t) && t.group?.g === 'merging')
     .map(([key, t]) => ({ key, t, ms: stalledFor(t, now) })).filter((x) => x.ms != null)
     .sort((a, b) => b.ms - a.ms)

@@ -6890,6 +6890,10 @@ function fixReads(t, s, dirty, dirtyFiles) {
     repo: GH_REPO, base: DEFAULT_BRANCH, ...gateLists(), ...clearsRows, stateChecks: stateRow.checks,
     build: (failing, gate) => buildCall({ pending: gate?.pending ?? [], running: gate?.running, failing }, { builds: buildRow.checks, rerun: E.permission('ci-rerun'), built: (head) => buildRecord(BUILD_DIR, n, head), behind }, n, s.head, t),
     ...driverReruns(n, s.head),
+    // Only a merge driver the grant covers reruns a red check, running or started by the supervisor,
+    // where §3 ci-rerun lets it (desk-q.mjs holdContext rerunsRun): without one a try waits on no rerun.
+    rerunsRun: !!E.mergeGrant(queue()).by && (E.mergeDriverHolder(STATE) != null || queue().supervised === true || PASS_BY === 'supervisor')
+      && E.permission('ci-rerun') === 'yes',
     rerunPerm: E.permission('ci-rerun'),
     waived: (names) => waivedAt(n, s.head, s.checks, names),
     conflictFiles: () => (dirty ? dirtyFiles : conflictFiles(t.branch)),

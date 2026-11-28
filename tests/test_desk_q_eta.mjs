@@ -982,6 +982,14 @@ const c1747 = E.forecast({ rows: [{ key: 'L-1', k: 'running', size: 'M', stage: 
   { key: 'L-2', k: 'ready', size: 'M', held: [], collides: [], now: true }], workers: 1, history: hist10, now: FIXED, start: FIXED + 5 * MIN, cloudSlots: 1 });
 t('issue-1747 AC4 a cloud ticket starts at the next pass in a free cloud session while the one worker is busy; a local one waits for the worker',
   [c1747.T['C-9'].start, c1747.T['L-2'].start > FIXED + 5 * MIN], [FIXED + 5 * MIN, true]);
+// issue-1747 AC4: a cloud session needs no worker, so with workers at 0 a cloud ticket is still dated
+// at the next pass; a local one, or a cloud one with no session for it, is not.
+const z1747 = E.forecast({ rows: [{ key: 'C-9', k: 'ready', size: 'M', held: [], collides: [], cloud: true, now: true },
+  { key: 'L-2', k: 'ready', size: 'M', held: [], collides: [], now: true }], workers: 0, history: hist10, now: FIXED, start: FIXED + 5 * MIN, cloudSlots: 1 });
+t('issue-1747 AC4 with 0 workers a cloud ticket starts at the next pass in a free cloud session; a local one has no date',
+  [z1747.T['C-9']?.start, z1747.T['L-2'] ?? null], [FIXED + 5 * MIN, null]);
+const zc1747 = E.forecast({ rows: [{ key: 'C-9', k: 'ready', size: 'M', held: [], collides: [], cloud: true, now: true }], workers: 0, history: hist10, now: FIXED, start: FIXED + 5 * MIN, cloudSlots: 0 });
+t('issue-1747 AC4 with 0 workers and no cloud session free, a cloud ticket has no date', zc1747.T['C-9'] ?? null, null);
 // issue-1747 AC4: the hit rate's two error figures are the median signed miss and the miss 80% stayed within.
 t('issue-1747 AC4 the hit rate gives the p80 miss apart from the median', [errs.signed, errs.p80], [4, 8.2]);
 // issue-1747 AC5: a requeued ticket's step has a first estimate of its own, and overdue is judged by it.

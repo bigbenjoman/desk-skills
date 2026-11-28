@@ -1,6 +1,6 @@
 // suite: desk-q screens say what is true (needs-you count, cap, holds, finishing, forecast, wraps)
 // layer: L1
-// budget: 40 issue-1747 (desk-q's six tabs drawn three times each, in process)
+// budget: 40 GH-1747 (desk-q's six tabs drawn three times each, in process)
 // desk-q's interactive screen, in process, against fixed queue, pass and needs-you fixtures under a
 // throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT: tabs 1 to 6 at 120, 175 and 200 columns, under
 // NO_COLOR, checked for each case issue-1747 names and for a header line that wraps.
