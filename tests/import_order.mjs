@@ -10,7 +10,6 @@
 // The import block runs from the first top-level `import` to the end of the last. A comment inside it
 // travels with the import below it; anything else inside it but blank lines is a file --fix refuses.
 import { readFileSync, writeFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 
 const cmp = (a, b) => {
   const x = [...a], y = [...b];
@@ -25,7 +24,7 @@ const nameKey = (n) => n.split(/\s+as\s+/)[0];
 // The top-level import statements in `text`, each { start, end } (0-based line indexes, end inclusive),
 // its module path, default and namespace parts, its named list (null for none), the line each named
 // item sits on, any text after it on its last line, and whether it is a side-effect import.
-export function parseImports(text) {
+function parseImports(text) {
   const lines = text.split('\n'), out = [];
   for (let i = 0; i < lines.length; i++) {
     if (!/^import(?=[\s{*'"])/.test(lines[i])) continue;
@@ -57,7 +56,7 @@ export function parseImports(text) {
 }
 
 // What is wrong with `text`'s imports, as [{ line (1-based), problem }].
-export function importProblems(text) {
+function importProblems(text) {
   const out = [], sts = parseImports(text), lines = text.split('\n');
   for (const st of sts) {
     if (!st.names || st.names.length < 2) continue;
@@ -98,7 +97,7 @@ const render = (st) => {
 };
 
 // `text` with its imports in the shape importProblems holds it to. Throws on a block holding code.
-export function formatImports(text) {
+function formatImports(text) {
   const sts = parseImports(text);
   if (!sts.length) return text;
   const lines = text.split('\n');
@@ -121,17 +120,15 @@ export function formatImports(text) {
   return [...lines.slice(0, sts[0].start), ...body.join('\n').split('\n'), ...lines.slice(prevEnd + 1)].join('\n');
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const args = process.argv.slice(2), fix = args[0] === '--fix';
-  let failed = false;
-  for (const f of fix ? args.slice(1) : args) {
-    try {
-      const text = readFileSync(f, 'utf8');
-      if (fix) {
-        const next = formatImports(text);
-        if (next !== text) writeFileSync(f, next);
-      } else for (const p of importProblems(text)) { failed = true; console.log(`${f}:${p.line}: ${p.problem}`); }
-    } catch (e) { failed = true; console.log(`${f}: ${e.message}`); }
-  }
-  process.exit(failed ? 1 : 0);
+const args = process.argv.slice(2), fix = args[0] === '--fix';
+let failed = false;
+for (const f of fix ? args.slice(1) : args) {
+  try {
+    const text = readFileSync(f, 'utf8');
+    if (fix) {
+      const next = formatImports(text);
+      if (next !== text) writeFileSync(f, next);
+    } else for (const p of importProblems(text)) { failed = true; console.log(`${f}:${p.line}: ${p.problem}`); }
+  } catch (e) { failed = true; console.log(`${f}: ${e.message}`); }
 }
+process.exit(failed ? 1 : 0);
