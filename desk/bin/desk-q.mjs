@@ -47,9 +47,9 @@ import { emitKeypressEvents } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { repoStateOf, repoDirs, otherRepoEnv, batchPaths, deskConfigRoot, repoPortClaims, portClashes, repoConfigValue, repoConfigValues, isNone, repoPermission, mergeGrant, mergeDriverHolder, releaseCommand, concurrencyLimits, machineWhy, availableGiB, spawnGate, skillsDir, costsPath, baseFixKey, subscriptionsPath, repoSubscriptions, personStepLabels, personInputLabels, psRows, machineValue, shortName, shownNames, slugOf, cloudSessions } from './desk-env.mjs';
-import { runsInCloud, startsInCloud, toHandoff, cloudAble } from './pass/shared.mjs';
-import { modeLine as personModeLine } from './person-use.mjs';
-import { isHeld, stoppedHold, dateHeld, badLabelText, spinePark, readJsonOrRefuse, describeCrash, batchConcurrency, needsSession, prStatusOf, checksRerun, waitingOnRead, failedWhy, settlesByScript, personStep, triagePark, holdsKept, blockerThrough, unpromotedHolds, promotionWords, openUnknowns, planFirst, planFirstClaim, planFirstDue, sessionClaim, slotHeldBy, handoffWaitText } from './batch-state.mjs';
+import { runsInCloud, startsInCloud, toHandoff, placedFront, keysOf, cloudAble } from './pass/shared.mjs';
+import { modeLine as personModeLine, personUseRows } from './person-use.mjs';
+import { isHeld, stoppedHold, bareHold, bareHoldText, dateHeld, badLabelText, spinePark, readJsonOrRefuse, describeCrash, batchConcurrency, needsSession, prStatusOf, checksRerun, waitingOnRead, failedWhy, settlesByScript, personStep, triagePark, holdsKept, blockerThrough, unpromotedHolds, promotionWords, openUnknowns, planFirst, planFirstClaim, planFirstDue, sessionClaim, slotHeldBy, handoffWaitText } from './batch-state.mjs';
 import { DEFAULT_PLAN_FIRST_HOURS, PLAN_FIRST_ROW, planFirstWaitMs } from './claims.mjs';
 import { attachArchive, owesReopen } from './queue-store.mjs';
 import { blockersOf } from './queue-states.mjs';
@@ -80,7 +80,7 @@ import { claudeAccount, claudeJsonPath, codexAccount, codexAuthPath, defaultLogi
 import { limitName, limitWord } from './usage-limit.mjs';
 import { startRefresh, readCache, chargesByName, forCosts, unreadSources, allUnread, isFull, fullMonth, prevMonth, actionsCharged, awsByName, vercelLabel, readUseFile, useIsThisMonth } from './cost-cache.mjs';
 import { readCosts, billingUrl, SUPPLIERS } from './costs.mjs';
-import { CLOUD_COST_UNKNOWN, CLOUD_COST_WHY } from './cloud-worker.mjs';
+import { CLOUD_COST_UNKNOWN, CLOUD_COST_WHY, ranInCloud } from './cloud-worker.mjs';
 import { itemKey, leaseTrialAsk, leaseTrialHome, needsCount, followCheckText } from './needs-you.mjs';
 import { readAsks } from './asks.mjs';
 import { latest as latestMerge, readLog as readMergeLog, shortSha } from './merge-log.mjs';
@@ -217,7 +217,7 @@ export const worktreeBusyText = (w) => `worktree in use: ${w.why} · commit, pus
 // The park a requeue cleared on a ticket its worktree then held back, before any worker started on it
 // (queue.mjs keeps it as `prev_park`; a spawn sets `session_id`): why its last worker stopped.
 export const busyPark = (t) => (worktreeBusy(t) && t.session_id == null && t.prev_park?.question ? t.prev_park : null);
-export const keysOf = (s) => String(s ?? '').split('|').filter(Boolean);
+export { keysOf };
 // The open Jira blockers outside the batch the last pass recorded.
 export const outsideOf = (t) => (Array.isArray(t?.outside_blockers) ? t.outside_blockers : []);
 // A held ticket with a question of its own: it needs the user for that, whatever its blockers do.
@@ -294,6 +294,8 @@ export function holdOf(q, t, ctx = NOBODY, seen = new Set()) {
   if (day) return { k: 'waiting', text: `held until ${day.until}, by its label ${day.label}` };
   // Neither the pass nor the merge driver lets a ticket start whose hold names no blocker.
   if (stoppedHold(t)) return { k: 'needs', text: 'its worker was stopped: let it start', act: releaseCmd(t.key) };
+  // A bare hold the next pass releases (pass.mjs) waits on it while passes run.
+  if (bareHold(t)) return ctx.live ? { k: 'waiting', text: `${bareHoldText(t.key)}, or the next pass releases it` } : { k: 'needs', text: bareHoldText(t.key), act: releaseCmd(t.key) };
   if (!blockersOf(t).length) return { k: 'needs', text: 'held behind no recorded blocker: let it start', act: releaseCmd(t.key) };
   const open = unmergedBlockers(q, t);
   if (!open.length) {
@@ -872,7 +874,7 @@ function loadBatch(c, repoName, batch, limits, now) {
   return r;
 }
 
-// The tickets the last pass held back on a shared file's budget, { key: [keys holding it] }, running or
+// The tickets the last pass held back on a shared file's budget, { key: { with, holds } }, running or
 // handed off, from the collisions its line in passes.jsonl records (pass.mjs budgetHolds): a collision
 // recorded on a ticket holds nothing until those tickets fill a file's places. None with no line to read.
 const PASS_TAIL = 64 * 1024;
@@ -883,7 +885,12 @@ function passHolds(stateDir) {
   for (const l of lines.slice(-2).reverse()) {
     try {
       const rec = JSON.parse(l);
-      return Object.fromEntries((rec.collisions ?? []).filter((c) => c?.key && Array.isArray(c.with)).map((c) => [c.key, c.with]));
+      return Object.fromEntries((rec.collisions ?? []).filter((c) => c?.key && Array.isArray(c.with)).map((c) => [c.key, {
+        with: c.with,
+        // Each file at its budget with its places and the tickets filling them, where the pass recorded
+        // them; a line from before that records none, and desk-q then names no file.
+        holds: (Array.isArray(c.holds) ? c.holds : []).filter((h) => typeof h?.file === 'string' && Number.isInteger(h.k) && Array.isArray(h.with)),
+      }]));
     } catch { /* a torn line */ }
   }
   return {};
@@ -1999,7 +2006,7 @@ function useOnlyLines(repos, use, width) {
 // (cloud-worker.mjs CLOUD_COST_WHY), so it is listed as such with its session URL rather than left out
 // of what the list-price use counts. A ticket the queue has archived is no longer listed.
 const cloudCosts = (repos) => (repos ?? []).flatMap((r) => Object.values(r.q?.tickets ?? {})
-  .filter((t) => t?.location === 'cloud' && t.cloud?.started)
+  .filter((t) => ranInCloud(t) && t.cloud?.started)
   .map((t) => ({ repo: r.repo ?? r.name, key: t.key, cost: null, why: CLOUD_COST_UNKNOWN, url: t.cloud.url ?? null })));
 function cloudCostLines(repos, width) {
   const rows = cloudCosts(repos).map((x) => ({ name: `${x.repo} ${x.key}`, url: x.url ?? 'its session URL was not recorded' }));
@@ -3043,6 +3050,7 @@ function oldCodeNotes(shown) {
 // oldCodeNotes's, which batch carries the old desk code notes, and `drivers` which batch carries its
 // repo's stopped merge driver note: the driver is the repo's, so it is one note. With `allOut`, Home's note on the
 // Claude default's limit stands for the batch's hold on it.
+const BASE_FIX_WAIT_PASSES = 3;
 function stallNotes(r, quiet, old, drivers, allOut = false) {
   const s = r.stall, tag = `▲ ${r.repo}`;
   if (!s) return [];
@@ -3052,6 +3060,12 @@ function stallNotes(r, quiet, old, drivers, allOut = false) {
   if (u) out.push(note(`${u}. `, 'Switch subscription to lift it sooner.'));
   const q = quiet.notes.get(r);
   if (q) out.push({ ...note(q.text), ...(q.hide ? { hide: q.hide } : {}) });
+  // A base conflict fix that has waited BASE_FIX_WAIT_PASSES passes in a row to start (base-fix.mjs
+  // notStarted), with no fix worker running, and why the last pass did not start it.
+  const bs = r.q?.base_fix?.start;
+  if (bs && (bs.passes ?? 0) >= BASE_FIX_WAIT_PASSES && !r.q.base_fix.running) {
+    out.push(note(`${r.batch != null ? `${batchName(r)}: ` : ''}${r.q.base ?? 'the base'}'s ${bs.check ? 'merged-tree' : 'conflict'} fix has not started for ${bs.passes} passes: ${String(bs.why ?? 'no reason recorded').replace(/\.$/, '')}.`));
+  }
   if (s.sessionToo) out.push(note('a session is also running this supervised batch. Close the session, or run: ', `desk-q ${r.repo} supervisor off`));
   if (s.driver && drivers.get(r.slug) === r) {
     const d = s.driver, at = d.at == null ? '' : ` at ${clock(d.at)}`;
@@ -3500,14 +3514,41 @@ function countsLine(r, now = Date.now()) {
 }
 
 // What holds a ready ticket back from the next free worker, or null: the tickets the last pass held it
-// behind on a shared file's budget (passHolds), running or handed off and waiting for their next
+// behind on a shared file's budget (passHolds, named with each file and its places), running or handed off and waiting for their next
 // session, whose hold outlasts a free worker, its batch's worker slots, or the machine cap, which every
 // repo's workers share. A holder this batch has since moved on from holds nothing; one from another
-// batch stays named until the next pass.
+// batch stays named until the next pass. A ticket placed at the front of the queue that has not started
+// holds a pending handoff only while it is still above it and still one atFront counts (budgetHolds `front`).
 const stillHolds = (o) => !o || o.state === 'running' || (o.state === 'triaged' && toHandoff(o));
+const frontHolds = (r, k, o, held) => {
+  const h = r.q?.tickets?.[held];
+  if (!placedFront(o) || !h || !toHandoff(h)) return false;
+  const order = Object.keys(r.q.tickets);
+  return order.indexOf(k) < order.indexOf(held);
+};
+// A recorded holder is a key, or "key in batch x" for another batch's ticket.
+const holderHolds = (r, w, held) => {
+  const k = String(w).split(' in ')[0];
+  const o = r.q?.tickets?.[k];
+  return stillHolds(o) || frontHolds(r, k, o, held);
+};
+// "waits for F-1 (collides on src/f.ts, 1 of 1 place taken; …)": each file the pass held the ticket on
+// whose places the holders that still hold fill, as budgetHolds counts them, with those holders. A file
+// one of them has since left has a free place, so it holds nothing. A pass line that recorded no files
+// says only that the ticket shares them, while any of its holders still holds.
+function heldWords(r, key) {
+  const rec = r.passHolds?.[key];
+  if (rec?.holds?.length) {
+    const files = rec.holds.map((h) => ({ ...h, with: h.with.filter((w) => holderHolds(r, w, key)) })).filter((h) => h.with.length >= h.k);
+    if (!files.length) return null;
+    const who = [...new Set(files.flatMap((h) => h.with))];
+    return `waits for ${who.join(', ')} (collides on ${files.map((h) => `${h.file}, ${h.with.length} of ${h.k} place${h.k === 1 ? '' : 's'} taken`).join('; ')})`;
+  }
+  const clash = (rec?.with ?? []).filter((w) => holderHolds(r, w, key));
+  return clash.length ? `waits for ${clash.join(', ')} (shared files)` : null;
+}
 function startWait(r, t) {
-  const clash = (r.passHolds?.[t.key] ?? []).filter((k) => stillHolds(r.q?.tickets?.[k]));
-  const held = clash.length ? `waits for ${clash.join(', ')} (shared files)` : null;
+  const held = heldWords(r, t.key);
   // A ticket that starts in a cloud session waits on shared files, which the pass holds a cloud start
   // behind too (spawn-loop's file-budget step), then only on §3b "Cloud sessions at once", never on a
   // worker or machine slot, counted over every batch of its repo (loadRepos repoCloud). A resume or
@@ -3954,8 +3995,10 @@ export function stateKey(ks, width) {
 }
 
 // The person is using this computer (person-use.mjs), as the last pass of any of the repo's batches
-// recorded it: the local cap it dropped to, and cloud first.
+// recorded it: the local cap it dropped to, and cloud first. Only where this machine's profile has
+// `person-use` on: a batch whose pass has not run since the row went off still holds its old record.
 const personHead = (r) => {
+  if (!personUseRows((k) => machineValue(k)).on) return [];
   const p = (r.batches ?? [r]).map((b) => b.q?.person_use).find((x) => x?.on);
   return p ? [`${personModeLine(p.floor ?? 1)}${p.since ? ` · since ${p.since.slice(11, 16)}` : ''}`] : [];
 };

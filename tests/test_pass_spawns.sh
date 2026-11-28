@@ -350,6 +350,28 @@ printf '%s\n' '{"body":"Done.\n\n🤖 Generated with [Claude Code](https://claud
 : > "$T/gh-calls"
 out=$(DESK_CONFIG="$T/config-ai-ok.md" node "$B/pass.mjs" 2>&1)
 check "issue-1569 AC2 a PR that still carries it after one scrub parks, and is not edited again" '[ "$(field CW-9 state)" = "\"parked\"" ] && field CW-9 park.question | grep -q "It still does after the pass removed what it found once" && ! grep -q "pr edit" "$T/gh-calls"'
+# A cloud session pushes its screenshots to desk-shots/<branch> on origin. Once its PR
+# is found, the pass copies the screenshots at that ref's root into images/<KEY>/ for the undraft upload,
+# and deletes the ref on origin only where config §3 branch-delete is yes.
+node -e 'const fs = require("fs"); const [i, o] = process.argv.slice(1); fs.writeFileSync(o, fs.readFileSync(i, "utf8").replace(/^(\| `pr-images` .*)$/m, "$1\n| `branch-delete` | Delete branches | `ask` | `yes` |"))' "$T/config.md" "$T/config-bd.md"
+shots_ticket(){ # <key> <pr number> <config>
+  rm -f "$T/cloud-prompt" "$T/cloud-view.json"; cloud_ticket "$1"
+  DESK_CONFIG="$3" node "$B/pass.mjs" > /dev/null 2>&1
+  q set "$1" "cloud=$(field "$1" cloud | jq -c --arg r "desk-shots/feat/$1" '.shots = $r')"
+  git clone -q "$T/origin.git" "$T/sh-$1"; git -C "$T/sh-$1" checkout -q --orphan "desk-shots/feat/$1"; git -C "$T/sh-$1" rm -rqf --ignore-unmatch .
+  printf png > "$T/sh-$1/after-save.png"; echo notes > "$T/sh-$1/notes.txt"; git -C "$T/sh-$1" add after-save.png notes.txt
+  git -C "$T/sh-$1" commit -q -m shots; git -C "$T/sh-$1" push -q origin "desk-shots/feat/$1"
+  node -e 'const [k, n, st] = process.argv.slice(1); console.log(JSON.stringify([{ number: +n, title: `feat(w): ${k} save`, url: "u", headRefName: `feat/${k}`, createdAt: new Date(Date.parse(JSON.parse(st)) + 600e3).toISOString() }]))' "$1" "$2" "$(field "$1" cloud.started)" > "$T/cloud-prs.json"
+  out=$(DESK_CONFIG="$3" node "$B/pass.mjs" 2>&1); }
+shots_ticket CW-20 66 "$T/config.md"
+check "issue-1550 AC4 a cloud PR's screenshots on its side ref are copied into its screenshot directory, and nothing else" '[ "$(field CW-20 state)" = "\"done\"" ] && [ "$(cat "$T/state-cl/images/CW-20/after-save.png")" = png ] && [ ! -e "$T/state-cl/images/CW-20/notes.txt" ] && echo "$out" | grep -qF "CW-20: 1 screenshot(s) from desk-shots/feat/CW-20 copied into $T/state-cl/images/CW-20, for the undraft step to upload into PR #66"'
+check "issue-1550 with branch-delete not yes, the side ref is left on origin and said, and no fetched ref is kept" 'git -C "$T/origin.git" rev-parse -q --verify refs/heads/desk-shots/feat/CW-20 > /dev/null && echo "$out" | grep -qF "desk-shots/feat/CW-20 on origin is left, since config §3 branch-delete is \"no\"" && [ -z "$(git -C "$T/repo" for-each-ref refs/desk-shots)" ]'
+check "issue-1550 AC4 with pr-images yes, nothing is asked: the undraft step uploads them" '[ "$(field CW-20 images_reported)" != true ] && ! echo "$out" | grep -qF "CW-20: screenshots for PR #66 are in"'
+node -e 'const fs = require("fs"); const [i, o] = process.argv.slice(1); fs.writeFileSync(o, fs.readFileSync(i, "utf8").replace(/^\| `pr-images` .*$/m, "| `pr-images` | Upload PR screenshots | `ask` | `ask` |"))' "$T/config.md" "$T/config-pi.md"
+shots_ticket CW-22 90 "$T/config-pi.md"
+check "issue-1550 AC4 with pr-images not yes, the upload is asked as a local worker's, and the undraft step holds on it" '[ "$(field CW-22 state)" = "\"done\"" ] && [ "$(field CW-22 images_reported)" = true ] && echo "$out" | grep -qF "CW-22: screenshots for PR #90 are in $T/state-cl/images/CW-22 — config §3 pr-images is \"ask\". Ask, then: DESK_UPLOAD_APPROVED=1 node "'
+shots_ticket CW-21 67 "$T/config-bd.md"
+check "issue-1550 with branch-delete yes, the side ref is deleted on origin once copied" '[ "$(field CW-21 state)" = "\"done\"" ] && [ -e "$T/state-cl/images/CW-21/after-save.png" ] && ! git -C "$T/origin.git" rev-parse -q --verify refs/heads/desk-shots/feat/CW-21 > /dev/null && ! echo "$out" | grep -q "desk-shots/feat/CW-21 on origin is left"'
 # A PR found only by the key in its title, off the session's branch and opened by someone else, may be a
 # teammate's: it parks, and nothing of it is rewritten or edited.
 cloud_ticket CW-10
@@ -426,6 +448,13 @@ out=$(DESK_CONFIG="$T/config-cs.md" node "$B/pass.mjs" 2>&1)
 check "issue-1587 AC2 and the next pass starts it on that local slot" \
   '[ "$(field CS-2 state)" = "\"running\"" ] && [ "$(field CS-2 start_place.where)" = "\"local\"" ] && [ ! -e "$T/cloud-prompt" ]'
 q set CS-1 state=done; q set LS-1 state=done session_id=null; q set LS-2 state=done; q set CS-2 state=done
+# issue-1689 AC1: with a cloud session free, a cloud-able ticket pinned to this computer still starts
+# here, and the pin stays.
+cloud_ticket CS-3; q set CS-3 cloud_ok=true location=local; rm -f "$T/cloud-prompt"
+out=$(DESK_CONFIG="$T/config-cs.md" node "$B/pass.mjs" 2>&1)
+check "issue-1689 AC1 a pin to local overrides runs: cloud: it starts on this computer, and stays pinned" \
+  '[ "$(field CS-3 state)" = "\"running\"" ] && [ "$(field CS-3 start_place.where)" = "\"local\"" ] && [ "$(field CS-3 location)" = "\"local\"" ] && [ ! -e "$T/cloud-prompt" ]'
+q set CS-3 state=done
 # issue-1570: a cloud PR its session marked unfinished keeps the ticket running on its session. Once CI
 # on its head finishes the session is sent the results; after 2 follow-ups with no push it parks.
 cl_view(){ node -e 'const [title, body, status, conclusion] = process.argv.slice(1); console.log(JSON.stringify({ title, body, headRefOid: "aaaaaaa111", author: { login: "me" }, comments: [],
@@ -448,8 +477,13 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1570 AC2 the next pass, within the wait, sends no second follow-up" '[ "$(wc -l < "$T/cloud-sent")" -eq 1 ]'
 cl_quiet CW-13; out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1570 AC2 an hour on with no push, it is sent a second" '[ "$(wc -l < "$T/cloud-sent")" -eq 2 ] && [ "$(field CW-13 cloud.unfinished.sent)" = 2 ]'
-cl_quiet CW-13; out=$(node "$B/pass.mjs" 2>&1)
-check "issue-1570 AC2 after 2 idle follow-ups it parks, naming the session URL, on the PR's branch" '[ "$(field CW-13 state)" = "\"parked\"" ] && field CW-13 park.question | grep -qF "cloud session https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj" && field CW-13 park.question | grep -qF "left PR #67 unfinished (WIP)" && field CW-13 park.question | grep -qF "after 2 follow-ups" && [ "$(field CW-13 branch)" = "\"claude/cw-13-abc\"" ] && [ "$(field CW-13 cloud.unfinished)" = null ] && [ "$(wc -l < "$T/cloud-sent")" -eq 2 ]'
+cl_quiet CW-13; rm -f "$T/cloud-prompt"; out=$(node "$B/pass.mjs" 2>&1)
+# issue-1689 AC3: after its follow-ups run out it is moved to this computer, pinned local, rather than
+# parked or started in another cloud session, and a local worker goes on from the PR's branch.
+check "issue-1689 AC3 after 2 idle follow-ups it is moved local, pinned, on the PR's branch, naming the session" '[ "$(field CW-13 state)" != "\"parked\"" ] && [ "$(field CW-13 location)" = "\"local\"" ] && [ "$(field CW-13 park)" = null ] && echo "$out" | grep -qF "cloud session https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj" && echo "$out" | grep -qF "left PR #67 unfinished (WIP)" && echo "$out" | grep -qF "after 2 follow-ups, so it was moved to this computer: pinned local" && [ "$(field CW-13 branch)" = "\"claude/cw-13-abc\"" ] && [ "$(field CW-13 cloud.unfinished)" = null ] && [ "$(field CW-13 cloud.pr_at)" != null ] && [ "$(wc -l < "$T/cloud-sent")" -eq 2 ] && [ "$(field CW-13 start_place.where)" = "\"local\"" ] && [ ! -e "$T/cloud-prompt" ]'
+rm -f "$T/cloud-prompt"; out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1689 AC3 no pass starts another cloud session for it: a local worker runs it, still pinned" '[ ! -e "$T/cloud-prompt" ] && [ "$(field CW-13 location)" = "\"local\"" ] && [ "$(field CW-13 start_place.where)" = "\"local\"" ]'
+q set CW-13 state=done
 # Once its session finishes the PR (WIP and what is left taken out), the ticket is recorded done.
 cloud_ticket CW-14
 out=$(node "$B/pass.mjs" 2>&1)
@@ -679,7 +713,12 @@ for k in LL-1 LL-2; do q set "$k" state=done session_id=null; done
 pu_prev=$DESK_QUEUE; export DESK_QUEUE="$T/queue-pu.json"
 q init pu; q set-batch concurrency=3
 for k in PU-1 PU-2 PU-3; do q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k"; done
-pu_machine(){ printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `person-baseline-gb` | `1` | test |\n| `person-use-gb` | `2` | test |\n| `person-baseline-cpu` | `1` | test |\n| `person-use-cpu` | `8` | test |\n| `person-use-floor` | `2` | test |\n| `person-use-calm-min` | `%s` | test |\n' "$1" > "$T/machine-pu.md"; }
+# pu_machine <calm-min> [<person-use row value>, default on; - for no row]
+pu_machine(){
+  local mode=${2:-on} row=''
+  [ "$mode" = - ] || row="| \`person-use\` | \`$mode\` | test |\n"
+  printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n%b| `person-baseline-gb` | `1` | test |\n| `person-use-gb` | `2` | test |\n| `person-baseline-cpu` | `1` | test |\n| `person-use-cpu` | `8` | test |\n| `person-use-floor` | `2` | test |\n| `person-use-calm-min` | `%s` | test |\n' "$row" "$1" > "$T/machine-pu.md"
+}
 pu_machine 10
 printf '  100     1 4194304 10.0 /Applications/IDE.app/ide\n  200     1 8388608 90.0 bash -c x desk-worker claude -p go\n' > "$T/ps-pu.out"
 pu_pass(){ out=$(AUTOPILOT_PERSON_USE=on AUTOPILOT_PERSON_USE_PS="$T/ps-pu.out" DESK_MACHINE="$T/machine-pu.md" node "$B/pass.mjs" 2>&1); }
@@ -699,6 +738,25 @@ pu_machine 0; pu_pass
 check "issue-1587 AC3 once it has, the mode switches off and the pass says the local cap is back" \
   '[ "$(bfield person_use.on)" = false ] && echo "$out" | grep -qF "person in use: off, under the threshold for 0 min; the local cap is back"'
 for k in PU-1 PU-2 PU-3; do q set "$k" state=done session_id=null; done
+# The mode is opt-in per machine. With no person-use row, or `off`, the pass reads nothing,
+# keeps no person_use record (clearing one an earlier pass left) and says nothing of it.
+printf '  100     1 4194304 10.0 /Applications/IDE.app/ide\n' > "$T/ps-pu.out"
+pu_off(){ # pu_off <row value, or - for none> <ticket prefix>
+  pu_machine 10 "$1"
+  for k in "$2-1" "$2-2" "$2-3"; do q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k"; done
+  q set-batch 'person_use={"on":true,"since":"2026-11-28T00:00:00.000Z","calm_since":null,"gb":4,"cpu":0.1,"floor":2}'
+  pu_pass
+}
+pu_off - PN
+check "DS-1058 AC1 with no person-use row and the IDE over the threshold, the local cap is not lowered: more than the floor's one start" \
+  '[ $(( $(spawns_of PN-1) + $(spawns_of PN-2) + $(spawns_of PN-3) )) -gt 1 ]'
+check "DS-1058 AC1 AC2 and the pass says nothing of it and clears the record desk-q reads" \
+  '! echo "$out" | grep -qiE "using this computer|person in use" && [ "$(bfield person_use)" = null ]'
+for k in PN-1 PN-2 PN-3; do q set "$k" state=done session_id=null; done
+pu_off off PF
+check "DS-1058 AC4 with person-use=off, the mode is off and nothing about it is shown" \
+  '[ $(( $(spawns_of PF-1) + $(spawns_of PF-2) + $(spawns_of PF-3) )) -gt 1 ] && ! echo "$out" | grep -qiE "using this computer|person in use" && [ "$(bfield person_use)" = null ]'
+for k in PF-1 PF-2 PF-3; do q set "$k" state=done session_id=null; done
 export DESK_QUEUE="$pu_prev"
 rm -f "$T/ps.out" "$T/lsof.out"
 rm "$T/desk/bin/queue.mjs"; ln -s "$B/queue.mjs" "$T/desk/bin/queue.mjs"
@@ -1516,7 +1574,7 @@ check "DS-758 AC1 a pass appends one metrics line with its time, repo, batch, co
 check "DS-758 AC2 a ticket held for memory counts under memory, not collision" \
   'echo "$ml" | jq -e ".held.memory == 1 and .held.collision == 1" >/dev/null'
 check "DS-758 the line names the held ticket, the running one holding it and the file" \
-  'echo "$ml" | jq -e ".collisions == [{\"key\":\"MX-2\",\"with\":[\"MX-1\"],\"files\":[\"src/a.ts\"]}]" >/dev/null'
+  'echo "$ml" | jq -e ".collisions == [{\"key\":\"MX-2\",\"with\":[\"MX-1\"],\"files\":[\"src/a.ts\"],\"holds\":[{\"file\":\"src/a.ts\",\"k\":1,\"with\":[\"MX-1\"]}]}]" >/dev/null'
 check "the pass opens a stuck interval for each ticket a hold kept waiting, with its cause, from the pass's time" \
   '[ "$(jq -sc "map(select(.end == null) | [.key, .cause, .start == .recorded]) | sort" "$T/state-mx/stuck-intervals.jsonl")" = "[[\"MX-2\",\"collision\",true],[\"MX-3\",\"memory: low available\",true]]" ]'
 check "DS-758 AC4 after nine such passes, this 10th one (1 of 5 running) carries the warning, stamped when written" \
@@ -1789,7 +1847,7 @@ check "DS-755 AC3 AC9 DS-1032 AC3 of three naming a 1,000-line file, the first t
 check "DS-755 AC5 a ticket naming two files, one at its budget, does not start" '! spawned FB-7 && [ "$(field FB-7 state)" = "\"triaged\"" ]'
 check "DS-755 AC7 an admission-time collides_with naming a running ticket that shares no file in the triage records holds nothing" 'spawned FB-8'
 check "DS-755 the metrics line names each held ticket's files at their budget and the running tickets filling them" \
-  'tail -n 1 "$T/state-fba/passes.jsonl" | jq -e ".held.collision == 3 and (.collisions | map(select(.key == \"FB-7\")) == [{\"key\":\"FB-7\",\"with\":[\"FB-1\",\"FB-2\",\"FB-3\"],\"files\":[\"src/big.ts\"]}])" >/dev/null'
+  'tail -n 1 "$T/state-fba/passes.jsonl" | jq -e ".held.collision == 3 and (.collisions | map(select(.key == \"FB-7\")) == [{\"key\":\"FB-7\",\"with\":[\"FB-1\",\"FB-2\",\"FB-3\"],\"files\":[\"src/big.ts\"],\"holds\":[{\"file\":\"src/big.ts\",\"k\":3,\"with\":[\"FB-1\",\"FB-2\",\"FB-3\"]}]}])" >/dev/null'
 
 fbq fbb ''
 fbt FB-11 running src/big.ts; fbt FB-12 running src/big.ts; fbt FB-13 running src/big.ts
@@ -1872,7 +1930,7 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "DS-664 AC1 a ticket naming a file at its budget once another batch's running ticket counts does not start, naming the batch, ticket and file" \
   '! spawned XA-1 && spawned XA-2 && [ "$(field XA-1 state)" = "\"triaged\"" ] && echo "$out" | grep "^held back by a collision:" | grep -qF "XA-1 (src/big.ts has 1 running of its 1: XO-1 in batch XB-1)"'
 check "DS-664 the metrics line names the other batch's ticket among those filling the file" \
-  'tail -n 1 "$T/state-xba/passes.jsonl" | jq -e "(.collisions | map(select(.key == \"XA-1\")) == [{\"key\":\"XA-1\",\"with\":[\"XO-1\"],\"files\":[\"src/big.ts\"]}])" >/dev/null'
+  'tail -n 1 "$T/state-xba/passes.jsonl" | jq -e "(.collisions | map(select(.key == \"XA-1\")) == [{\"key\":\"XA-1\",\"with\":[\"XO-1\"],\"files\":[\"src/big.ts\"],\"holds\":[{\"file\":\"src/big.ts\",\"k\":1,\"with\":[\"XO-1 in batch XB-1\"]}]}])" >/dev/null'
 xb 'done'
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-664 AC2 once the other batch's ticket stops running, the held ticket starts" 'spawned XA-1'
@@ -1947,7 +2005,7 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "#1515 AC1 AC2 a new ticket naming a file a handed-off ticket names does not start, and the report names the handoff holding it" \
   '! spawned HO-2 && [ "$(field HO-2 state)" = "\"triaged\"" ] && echo "$out" | grep "^held back by a collision:" | grep -qF "HO-2 (src/big.ts has 1 running or handed off of its 1: HO-1 (handed off))"'
 check "#1515 the metrics line names the handoff among those filling the file" \
-  'tail -n 1 "$T/state-hoa/passes.jsonl" | jq -e "(.collisions | map(select(.key == \"HO-2\")) == [{\"key\":\"HO-2\",\"with\":[\"HO-1\"],\"files\":[\"src/big.ts\"]}])" >/dev/null'
+  'tail -n 1 "$T/state-hoa/passes.jsonl" | jq -e "(.collisions | map(select(.key == \"HO-2\")) == [{\"key\":\"HO-2\",\"with\":[\"HO-1\"],\"files\":[\"src/big.ts\"],\"holds\":[{\"file\":\"src/big.ts\",\"k\":1,\"with\":[\"HO-1\"]}]}])" >/dev/null'
 q set HO-0 state=done; : > "$T/fb-spawns"
 out=$(node "$B/pass.mjs" 2>&1)
 check "#1515 AC3 when the slot frees, the handed-off ticket takes it and the new ticket naming its file still waits" \

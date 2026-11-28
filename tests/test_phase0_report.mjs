@@ -396,6 +396,11 @@ const cloudQ = join(PR_ROOT, 'cloud-queue.json');
 writeFileSync(cloudQ, JSON.stringify({ tickets: { 'C-1': { key: 'C-1', added_at: iso(DAY_MS), location: 'cloud', cloud: { url: 'https://claude.ai/code/s1', started_at: iso(DAY_MS) } } } }));
 const cloudRow = ticketRows({ queue: cloudQ, state: liveS, slug: 'o__r', since: SINCE }).rows[0];
 t('per-ticket AC4: a cloud worker\'s row is incomplete, not a complete zero', `${cloudRow.key} ${cloudRow.cost_complete} ${cloudRow.runs} ${cloudRow.cost}`, 'C-1 false 1 0');
+// issue-1689: moved local after its session went idle, then its pin cleared (location=auto, stored as none).
+const movedQ = join(PR_ROOT, 'moved-queue.json');
+writeFileSync(movedQ, JSON.stringify({ tickets: { 'C-2': { key: 'C-2', added_at: iso(DAY_MS), location: null, cloud: { url: 'https://claude.ai/code/s2', started_at: iso(DAY_MS), pr_at: iso(DAY_MS), moved_local_at: iso(DAY_MS) } } } }));
+const movedRow = ticketRows({ queue: movedQ, state: liveS, slug: 'o__r', since: SINCE }).rows[0];
+t('issue-1689 a ticket moved local keeps its cloud session\'s row once its pin is cleared', `${movedRow.key} ${movedRow.cost_complete} ${movedRow.runs}`, 'C-2 false 1');
 // A done, merged ticket moves to the queue's archive file (queue-store.mjs archiveDone): it still has a row.
 const archivedQ = join(PR_ROOT, 'archived-queue.json');
 writeFileSync(archivedQ, JSON.stringify({ tickets: { 'L-1': { key: 'L-1', added_at: iso(DAY_MS), state: 'parked' } } }));
@@ -517,6 +522,26 @@ t('AC8: the bytes handed over, counted in bytes', `${w1.system_bytes} ${w1.promp
 t('AC8: the record is read back by the report', spawnRecords(S3).length, 2);
 t('AC1: spawn-worker\'s line carries the claude version and a hash per declared lever',
   `${'claude_version' in w1} ${JSON.stringify(Object.keys(w1.lever_fp ?? {}))}`, `true ${JSON.stringify(Object.keys(REGISTRY))}`);
+
+// Time per accepted ticket reads the starts the per-ticket rows read: a record whose session left no
+// worker log here is not the ticket's first start.
+{
+  const S3 = join(T, 'state-time');
+  mkdirSync(join(S3, 'logs'), { recursive: true });
+  mkdirSync(join(S3, 'workers'), { recursive: true });
+  writeFileSync(join(S3, 'logs', 'C-1.log'), `${init('c1')}\n${result(1, 10, 10)}\n`);
+  const HOUR = DAY_MS / 24;
+  const startAt = (session, hoursAgo) => writeFileSync(join(S3, 'workers', 'C-1.runs.jsonl'),
+    `${spawnLine({ ticket: 'C-1', session, now: new Date(NOW - hoursAgo * HOUR), installed: null, levers: { on: [], unknown: [] }, claude: null, fingerprints: { fp: {}, missing: [] } })}\n`, { flag: 'a' });
+  startAt('ghost', 20);
+  startAt('c1', 10);
+  const q3 = join(S3, 'queue.json');
+  writeFileSync(q3, JSON.stringify({ tickets: { 'C-1': { key: 'C-1', state: 'done', added_at: iso(30 * HOUR), merged_at: iso(2 * HOUR) } } }));
+  const since = NOW - 7 * DAY_MS;
+  const rowHours = ticketRows({ queue: q3, state: S3, slug: 'o__r', since }).rows.map((r) => (Date.parse(r.merged_at) - Date.parse(r.start_records[0].at)) / HOUR);
+  t('time per ticket: the baseline reads the session-matched starts the rows read, as the rows do',
+    `${batchFigures({ queue: q3, state: S3, slug: 'o__r', since }).accHours.map((h) => h.toFixed(2))} ${rowHours.map((h) => h.toFixed(2))}`, '8.00 8.00');
+}
 
 if (fails) { console.log(`\n${fails} failure(s)`); process.exit(1); }
 console.log('\nall passed');

@@ -878,9 +878,39 @@ function takenGaps(person, judgement, alone, workerMay) {
 // A gap the review did not tag whose recommendation needs a denied route is the person's all the same:
 // tagged as their call wherever it is quoted, so a stuck reason gives it up to needs-you (personGapsIn).
 const personLabel = (workerMay) => (g) => (!personsCall(g) && deniedRoute(g, workerMay) ? `PERSON'S CALL · ${g}` : g);
+// A requirement gap whose only missing piece is a measurement no worker can run: tagged the person's
+// call, naming the command after `MEASURE:` in backticks (desk-review phase-5-requirements.md). -> the
+// command, or null.
+export const measureOf = (gap) => (personsCall(gap) ? /\bMEASURE:\s*`([^`\r\n]+)`/.exec(String(gap ?? ''))?.[1] ?? null : null);
+// A measurement gap on a criterion the ticket's Decisions already settle (`settled`, the labels
+// decisions-change.mjs settledCriteria reads, or a function returning them): it was asked and answered,
+// so it is never put to the person again. A worker posts the verdict again, citing the entry, and its
+// gap goes to that worker untagged, so if it outlasts the try it is not read back as the person's.
+// The criterion a measurement gap names before its command, as the ticket numbers it (AC3, DoD2), or null.
+const measuredCriterion = (gap) => {
+  const m = /\b(AC|DoD)\s?(\d+)\b/i.exec(String(gap ?? '').split(/\bMEASURE:/)[0]);
+  return m ? `${/^dod$/i.test(m[1]) ? 'DoD' : 'AC'}${m[2]}` : null;
+};
+const answeredMeasure = (gap, settled) => {
+  if (!measureOf(gap) || settled == null) return false;
+  const c = measuredCriterion(gap);
+  const have = typeof settled === 'function' ? settled() : settled;
+  return c != null && Array.isArray(have) && have.map((x) => String(x).toUpperCase()).includes(c.toUpperCase());
+};
+const ANSWERED_NOTE = ' [answered: the ticket\'s Decisions settle it, so post the verdict again with it under settled, citing the entry]';
+const untagged = (g) => g.replace(/PERSON['’]S CALL\s*·?\s*/, '');
+// How a draft's review gap reads to the person (needs-you.mjs): a measurement asks for its command's
+// number as the stuck reason does (personGapText), and one the ticket's Decisions already settle is
+// untagged and marked answered, so it is never asked again. Any other gap as the review wrote it.
+export const ANSWERED_ITEM = ' [answered: the ticket\'s Decisions settle it, so it is not asked again: send the PR back to a worker, which posts the verdict again citing the entry]';
+export const personGapLines = (gaps, { settled, workerMay } = {}) => (gaps ?? []).map((g) => (answeredMeasure(g, settled) ? `${untagged(g)}${ANSWERED_ITEM}` : measureOf(g) ? personGapText(g, workerMay) : g));
 // A tagged gap as the person's item names: with a recommendation no worker may carry out, the action
-// and the row, so the person, or a session §3 grants it, does it without asking anyone else.
+// and the row, so the person, or a session §3 grants it, does it without asking anyone else; a
+// measurement, the command and the one reply that settles it.
 const personGapText = (gap, workerMay) => {
+  const cmd = measureOf(gap);
+  const c = measuredCriterion(gap);
+  if (cmd) return `${gap} [no worker can run this measurement: run \`${cmd}\` and reply with the number${c ? `, naming ${c} ("${c}: <number>")` : ''}; answer.mjs writes it into the ticket's Decisions, which settles it, so it is not asked again]`;
   const r = deniedRoute(gap, workerMay);
   return r ? `${gap} [no fix try: its recommendation, "${recommendedOf(gap)}", needs config §3 ${r.row}, which workers are not granted: ${r.action} on the PR's branch yourself, or from a session allowed to, or take the other option]` : gap;
 };
@@ -920,7 +950,7 @@ export function reviewFix(t, review, opts = {}) {
   const gapsOpen = opts.judgement === 'yes' ? Number(review.verdict?.gaps) || 0 : 0;
   const allGaps = gapsOpen ? reviewGaps(review.body) : [];
   // The person's: a gap tagged their call, or one whose recommendation needs a route §3 denies workers.
-  const persons = (g) => personsCall(g) || deniedRoute(g, opts.workerMay) != null;
+  const persons = (g) => (personsCall(g) || deniedRoute(g, opts.workerMay) != null) && !answeredMeasure(g, opts.settled);
   const label = personLabel(opts.workerMay);
   const tagged = allGaps.filter(persons).map(label);
   // As personGapsCall reads a review with nothing open but the person's gaps.
@@ -951,7 +981,7 @@ export function reviewFix(t, review, opts = {}) {
   const comments = !counts || p2s ? null : typeof review.comments === 'function' ? review.comments() : review.comments;
   const inline = inlineFindings(comments).filter((x) => !listed.some((b) => owns(b.text, x.at)));
   const findings = [...listed, ...inline.map(({ sev, text }) => ({ sev, text }))];
-  const gaps = codeGaps ? allGaps.filter((g) => !persons(g)) : [];
+  const gaps = codeGaps ? allGaps.filter((g) => !persons(g)).map((g) => (answeredMeasure(g, opts.settled) ? `${untagged(g)}${ANSWERED_NOTE}` : g)) : [];
   if (counts ? !findings.length : !gaps.length && !taken.length) return null;
   // Before survivors: a gap repeating an earlier one's words at new sites reads to survivors as the same gap.
   const wide = !findings.length && !taken.length ? widening(done, gaps, opts) : null;
@@ -1007,7 +1037,7 @@ export function personGapsCall(review, opts = {}) {
   const v = review.verdict, open = Number(v?.gaps) || 0;
   // A deferred P2 earns no try either (reviewFix), so it does not keep the gaps from the person.
   if (opts.judgement !== 'yes' || !open || reviewCounts(v) || (Number(v?.p2) > 0 && !(Number(v?.deferred) > 0))) return null;
-  const person = reviewGaps(review.body).filter((g) => personsCall(g) || deniedRoute(g, opts.workerMay) != null).map(personLabel(opts.workerMay));
+  const person = reviewGaps(review.body).filter((g) => (personsCall(g) || deniedRoute(g, opts.workerMay) != null) && !answeredMeasure(g, opts.settled)).map(personLabel(opts.workerMay));
   return person.length && open <= person.length ? { call: 'stuck', why: `${PERSON_GAPS}${person.map((g) => personGapText(g, opts.workerMay)).join('; ')}` } : null;
 }
 
@@ -1181,6 +1211,27 @@ export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, tar
   const moved = !here && last && last !== head && baseMerge?.(last);
   return { call: 'requeue', fix: { try: here + 1, of: REVIEW_TRIES_PER_HEAD, pr, head, kind: 'rereview',
     what: `review its head${moved ? `, moved by a merge from ${base ?? 'its base'}` : ''}: ${why}`, ...(targeted ? { targeted } : {}) } };
+}
+
+// A Stage 7 session that hands off partway through on context, leaving the branch where the last
+// handoff left it and no review verdict posted at its head, moved its PR no further. After
+// EMPTY_SEVEN_MAX of them in a row the pass stops resuming Stage 7 in a session: the PR's head goes to a
+// review try, and for a tracker ticket a Stage 8 session follows that try for the tracker step (`then`).
+export const EMPTY_SEVEN_MAX = 2;
+// t: the queue ticket. empties: its empty Stage 7 handoffs in a row, this one included. s: its open PR
+// as read now ({ pr, state, head }), or null. head: its worktree's HEAD, which must be the PR's head, or
+// the try would review a head without the session's commits. A PR head behind it parks too: the try is
+// recorded at the worktree's head, so fixTryStale would end it unspawned as a moved head before
+// busyWorktree could push the commits. tracker: the ticket is a tracker key.
+// -> null where Stage 7 resumes as before; { call: 'park', why } where there is no PR head for a try to
+// read, so Stage 7 stops resuming all the same; else reviewTry's answer, its try marked as replacing
+// Stage 7 (`replaces`) and carrying `then: '8'` where a Stage 8 session follows it.
+export function emptySevenTry(t, { empties, s, head, tracker }) {
+  if (empties < EMPTY_SEVEN_MAX) return null;
+  if (s?.state !== 'OPEN' || !s.head) return { call: 'park', why: 'it has no open PR, so its commits were never pushed for review' };
+  if (s.head !== head) return { call: 'park', why: `PR #${s.pr}'s head ${s.head.slice(0, 9)} is not its branch's head ${String(head).slice(0, 9)}, so the branch's commits were not all pushed for review` };
+  const c = reviewTry(t, { pr: s.pr, head, why: `its last ${empties} Stage 7 sessions handed off partway through on context with no new commit and no review verdict posted at its head` });
+  return c?.call === 'requeue' ? { ...c, fix: { ...c.fix, replaces: '7', ...(tracker ? { then: '8' } : {}) } } : c;
 }
 
 // A ready PR whose §4 State check of kind `verdict` is red, with no review at its head that reads as

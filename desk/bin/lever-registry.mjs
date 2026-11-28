@@ -19,12 +19,14 @@ export const KEPT_STATES = Object.freeze(['adopted', 'settled']);
 
 // The epic's decision rule, shared by every lever: an adopt needs the mechanism metric better by at
 // least the lever's minimum with this probability, the cost ratio's upper bound below `cost_ratio_max`,
-// and every guardrail within its margin, on at least the layer's `min_per_arm` tickets per arm and at
+// the time per ticket ratio's (median hours, first start to merge) below `time_ratio_max`, and every
+// guardrail within its margin, on at least the layer's `min_per_arm` tickets per arm and at
 // most `max_per_arm`. A lever changes state at most once per repo every `cooldown_days`, and a revert
 // on a guardrail may come before the minimum sample but not below `revert_min_per_arm`.
 export const DECISION_RULE = Object.freeze({
   probability: 0.9,
   cost_ratio_max: 1.05,
+  time_ratio_max: 1.05,
   min_per_arm: Object.freeze({ 'low-risk': 30, 'quality-risk': 40 }),
   max_per_arm: 150,
   cooldown_days: 7,
@@ -211,6 +213,8 @@ export const REASON_CODES = Object.freeze({
   fp_reset: 'the lever\'s own code changed, so evidence from before the change was dropped',
   evidence_incomplete: 'some outcomes the evaluation reads weren’t recorded',
   frozen_second_revert: 'the lever was reverted a second time in this repo, so it is frozen there',
+  no_figure_yet: 'a guardrail has no figure yet, so the maximum sample holds rather than reverts',
+  revert_no_figure: 'the lever was reverted on a guardrail with no figure, so that revert no longer counts',
   audit_recorded: 'a blind audit of a merged PR was recorded',
   audit_p0: 'a blind audit found a P0 in a merged PR drawn on for the lever',
   state_unreadable: 'the repo\'s lever log could not be read, so its tickets cannot be assigned arms',
