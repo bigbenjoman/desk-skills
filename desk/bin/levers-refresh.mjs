@@ -63,9 +63,9 @@ export function pageState({ dir = leversDir(), now = Date.now() } = {}) {
 }
 
 // Records a failed build under the lock already held: build.json keeps the last good build's record
-// and adds `failed_at`, `last_good_at` (the kept page's build time, else that record's, null with
-// neither) and `failed` ({ at, reason, limit_ms?, error, where }, `reason` 'timeout' or 'error'), and the
-// last good page, kept, gets a banner naming the failure. The page keeps its file time, which pageState
+// and adds `failed_at`, `last_good_at` (the kept page's build time, null with no page or one drawn
+// from a broken view) and `failed` ({ at, reason, limit_ms?, error, where }, `reason` 'timeout' or
+// 'error'), and the last good page, kept, gets a banner naming the failure. The page keeps its file time, which pageState
 // reads as no later than its build. -> the `where` desk-q and the supervisor's log name it by.
 function recordFailed(f, { attempted, fp, reason, limitMs = null, error, where }) {
   const prev = readJson(f.build);
@@ -77,12 +77,13 @@ function recordFailed(f, { attempted, fp, reason, limitMs = null, error, where }
     if (existsSync(f.page)) {
       const html = readFileSync(f.page, 'utf8');
       const { mtime } = statSync(f.page);
-      shown = pageView(html)?.generated_at ?? null;
+      const drawn = pageView(html);
+      shown = drawn && drawn.line?.state !== 'broken' ? drawn.generated_at ?? null : null;
       writeTextAtomic(f.page, withFailure(html, failureNote(failed, readJson(f.view)?.tz ?? 'UTC')));
       utimesSync(f.page, mtime, mtime);
     }
   } catch { /* build.json still names it */ }
-  writeJsonAtomic(f.build, { ...kept, attempted_at: attempted, fingerprint: fp, failed_at: at, last_good_at: shown ?? kept.generated_at ?? null, failed });
+  writeJsonAtomic(f.build, { ...kept, attempted_at: attempted, fingerprint: fp, failed_at: at, last_good_at: shown, failed });
   return where;
 }
 
@@ -97,8 +98,9 @@ export function recordStopped({ root = autopilotRoot(), configRoot = deskConfigR
   lock(f.lock, { waitMs });
   try {
     const started = Date.parse(startedAt);
-    const since = Date.parse(readJson(f.build)?.attempted_at);
-    if (since >= started) return { ran: false, why: 'superseded' };
+    // A refresh records when it was attempted, a `levers-view build` only when it was built.
+    const rec = readJson(f.build);
+    if ([rec?.attempted_at, rec?.generated_at].some((t) => Date.parse(t) >= started)) return { ran: false, why: 'superseded' };
     const where = reason === 'timeout' ? `the build ran out of time after ${ageWords(limitMs / 1000).replace(/ ago$/, '')}` : message || 'the build stopped with no result';
     const attempted = new Date(Number.isNaN(started) ? Date.now() - (limitMs ?? 0) : started).toISOString();
     return { ran: true, ok: false, where: recordFailed(f, { attempted, fp: fingerprint({ root, configRoot }), reason, limitMs, error: { file: null, line: null, message: where }, where }) };
