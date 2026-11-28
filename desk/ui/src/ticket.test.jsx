@@ -1,9 +1,9 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { json } from './test-server.js';
 import { NO_FILES, NO_PR, TicketPage, stateLine } from './ticket.jsx';
 
 const at = (h, m) => new Date(2026, 10, 26, h, m).toISOString();
-const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const SNAP = { at: at(10, 8), repos: [{ id: 'bigbenjoman__desk-skills', slug: 'bigbenjoman__desk-skills', name: 'desk-skills', jira_browse: 'https://jira.example.net/browse/' }] };
 
 // DS-676 as the server's ticket read gives it, running at stage 4/9 Verify since 09:53.
