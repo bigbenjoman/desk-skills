@@ -94,7 +94,7 @@ export function prOf(subject, body) {
 
 // The ticket summaries desk's own records hold, from the triage record (<state>/triage/<KEY>.json) of
 // each batch in `batches`: (key) -> summary or null. Nothing is fetched.
-export function triageSummaries(batches) {
+function triageSummaries(batches) {
   const seen = new Map();
   return (key) => {
     if (!key) return null;

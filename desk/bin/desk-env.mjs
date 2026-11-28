@@ -1181,6 +1181,10 @@ export function shownNames(slugs) {
 }
 // The calendar day of `ms` in time zone `tz`, as YYYY-MM-DD: the levers' evaluation and view key days by it.
 export const localDay = (ms, tz) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+// A localDay key as the UTC midnight of that date, and the key `n` days from it, so day arithmetic never
+// crosses a clock change.
+export const keyMs = (k) => Date.UTC(Number(k.slice(0, 4)), Number(k.slice(5, 7)) - 1, Number(k.slice(8, 10)));
+export const addDays = (k, n) => new Date(keyMs(k) + n * 86_400_000).toISOString().slice(0, 10);
 
 // The machine-wide freeze: while ~/.desk-autopilot/levers.freeze exists, every trial in every repo is
 // stopped. `leversFrozen` is { at, reason } from the file, or null with no file; a file it cannot parse

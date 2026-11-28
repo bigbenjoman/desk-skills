@@ -24,7 +24,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HOME, BATCHES_DIR, configuredRepos, deskConfigRoot, isNone, leverRow, localDay, repoConfigValue, repoConfigValues, repoDirs, shownNames } from './desk-env.mjs';
+import { HOME, BATCHES_DIR, addDays, configuredRepos, deskConfigRoot, isNone, keyMs, leverRow, localDay, repoConfigValue, repoConfigValues, repoDirs, shownNames } from './desk-env.mjs';
 import { changeLog } from './desk-changes.mjs';
 import { changesSlices } from './changes-slices.mjs';
 import { REGISTRY, DECISION_RULE, KEPT_STATES as KEPT, decideChoices, isValued, preconditions, reasonWording, repoValuesOf, unassignableText } from './lever-registry.mjs';
@@ -242,8 +242,6 @@ export function inputFiles({ root = autopilotRoot(), configRoot = deskConfigRoot
 
 // ---- dates, in the person's own time zone ---------------------------------------------------------------
 const dayKey = localDay;
-const keyMs = (k) => Date.UTC(Number(k.slice(0, 4)), Number(k.slice(5, 7)) - 1, Number(k.slice(8, 10)));
-const addDays = (k, n) => new Date(keyMs(k) + n * DAY_MS).toISOString().slice(0, 10);
 const weekStart = (k) => addDays(k, -((new Date(keyMs(k)).getUTCDay() + 6) % 7));
 const monthOf = (k) => k.slice(0, 7);
 const addMonths = (m, n) => { const d = new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)) - 1 + n, 1)); return d.toISOString().slice(0, 7); };
@@ -794,10 +792,10 @@ export const buildLock = (out = leversDir()) => join(out, 'build.lock');
 const BUILD_WAIT_MS = 60_000;
 
 // The Changes page's slices (changes-slices.mjs) as view/changes-<n>.json under `out`, compact, and any
-// higher-numbered page an earlier build left removed. -> the files written, page 1 first
-export const slicesDir = (out = leversDir()) => join(out, 'view');
-function writeChangesSlices(view, out, now) {
-  const dir = slicesDir(out);
+// higher-numbered page an earlier build left removed. Both writers of view.json call it, the build below
+// and levers-refresh.mjs. -> the files written, page 1 first
+export function writeChangesSlices(view, out, now) {
+  const dir = join(out, 'view');
   mkdirSync(dir, { recursive: true });
   const pages = changesSlices(view, { now });
   const files = pages.map((p) => { const f = join(dir, `changes-${p.page}.json`); writeTextAtomic(f, `${JSON.stringify(p)}\n`); return f; });

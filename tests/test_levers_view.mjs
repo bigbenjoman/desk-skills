@@ -556,8 +556,8 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-1070 AC3 a baseline with no start times is null with its reason', `${old.value} ${old.why}`, 'null this baseline report has no time per accepted ticket line: it predates start times being reported');
 }
 
-// DS-1083: the Changes page's slices, view/changes-<n>.json, 7 days a page, only changes with an effect,
-// in plain words.
+// The Changes page's slices, view/changes-<n>.json, 7 days a page, only changes with an effect, in plain
+// words.
 {
   const { existsSync, readdirSync } = await import('node:fs');
   const side = (o = {}) => ({ accepted: 0, costed: 0, median_usd: null, audited: 0, p0: null, p1: null, p2: null, ...o });
@@ -575,6 +575,8 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     cfg(iso(6 * HOUR), '§4 Unit tests', null, ['none']),
     cfg(iso(7 * HOUR), '§4 Unit tests', ['pnpm test'], ['pnpm vitest run']),
     cfg(iso(8 * HOUR), '§2 Handoff directory', ['~/desk-handoff/'], ['/Users/pat/handoff/']),
+    cfg(iso(8 * HOUR + 90_000), '§4 Command prefix', ['none'], ['mise exec --']),
+    cfg(iso(8 * HOUR + 200_000), '§2 Primary repo root', ['/srv'], ['/opt']),
     cfg(iso(9 * HOUR), '§3b Preferred dev-server port', ['3202'], ['3203']),
     cfg(iso(9 * HOUR - 5_000), '§3b Preferred dev-server port', ['3203'], ['3202']),
     { kind: 'claude', at: iso(4 * DAY), from: '2.0.1 (Claude Code)', to: '2.0.2 (Claude Code)', ticket: 'DS-9', session: 's', before: side({ accepted: 5, costed: 5, median_usd: 12 }), after: side() },
@@ -584,7 +586,9 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     { kind: 'transition', lever: 'memory', from: 'trial', to: 'reverted', actor: 'levers-evaluate', reason_code: 'nope', reason: 'ask pat@example.com', at: iso(1 * DAY) },
     { kind: 'row_change', actor: 'ben', reason_code: 'row_change', reason: 'now reads `auto`', before: 'auto', after: 'auto', at: iso(2 * DAY) },
   ]);
-  const m = machine({ files: { [`${DS}/levers.jsonl`]: levers } });
+  // A freeze is written to every repo's lever log under one time.
+  const freeze = jsonl([{ kind: 'freeze', repo: '*', actor: 'ben', reason_code: 'freeze', reason: 'frozen by hand', at: iso(3 * DAY) }]);
+  const m = machine({ files: { [`${DS}/levers.jsonl`]: `${levers}${freeze}`, 'acme__ai-agents/levers.jsonl': freeze } });
   const out = join(m.out, 'slices');
   w(join(out, 'view', 'changes-9.json'), '{}\n');
   const changeLogs = (r) => (r.slug === DS ? { log, error: null } : { log: null, error: null });
@@ -596,13 +600,14 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('AC1 the slices are written beside the view as view/changes-<n>.json', j(readdirSync(join(out, 'view')).sort()), '["changes-1.json","changes-2.json"]');
   t('AC1 a page an earlier build left beyond the last is removed', existsSync(join(out, 'view', 'changes-9.json')), false);
   t('AC1 7 calendar days a page, page 1 ending today', j([p1.from_day, p1.to_day, p2.from_day, p2.to_day, p1.window_days, p1.pages]), '["2026-11-09","2026-11-15","2026-11-02","2026-11-08",7,2]');
-  t('AC1 newest first, by day and within it', j([p1.days.map((d) => d.day), e1.every((e, i, a) => !i || Date.parse(a[i - 1].at) >= Date.parse(e.at))]), j([['2026-11-15', '2026-11-14', '2026-11-11'], true]));
+  t('AC1 newest first, by day and within it', j([p1.days.map((d) => d.day), e1.every((e, i, a) => !i || Date.parse(a[i - 1].at) >= Date.parse(e.at))]), j([['2026-11-15', '2026-11-14', '2026-11-12', '2026-11-11'], true]));
   t('AC1 an older change is on the page holding its day', j(e2.map((e) => e.pr)), '[1500]');
   const settings = e1.filter((e) => e.kind === 'settings');
   t('AC1 a row that reads none on both sides is left out', settings.some((e) => e.rows.some((r) => r.row === 'Unit tests' && r.now?.length === 0)), false);
   t('AC1 edits in one minute that end where they began are left out', settings.filter((e) => e.rows.some((r) => r.row === 'Preferred dev-server port')).length, 1);
   t('AC1 a levers row change that changed nothing is left out', e1.some((e) => e.change === 'row_change'), false);
-  t('AC1 the counts by kind, the page\'s, every page\'s and the day\'s', j([p1.counts, p1.totals.all, p1.days[0].counts.all]), j([{ all: 9, lever: 1, pr: 2, settings: 5, claude: 1 }, 10, 7]));
+  t('AC1 the counts by kind, the page\'s, every page\'s and the day\'s', j([p1.counts, p1.totals.all, p1.days[0].counts.all]), j([{ all: 12, lever: 2, pr: 2, settings: 7, claude: 1 }, 13, 9]));
+  t('AC1 a freeze in every repo\'s lever log is one entry', j(e1.filter((e) => e.change === 'freeze').map((e) => [e.title, e.repo])), j([['Trials frozen in every repo', 'every repo']]));
   const port = settings.find((e) => e.rows[0].row === 'Preferred dev-server port');
   t('AC2 several edits to one row in a minute are one entry naming the row and the count', j([port.title, port.rows.length, port.rows[0].edits, port.rows[0].was, port.rows[0].now]), j(['Preferred dev-server port changed', 1, 2, ['3200'], ['3202']]));
   const prs = e1.filter((e) => e.kind === 'pr');
@@ -615,23 +620,33 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('AC4 a Jira field id reads as a Jira field', j(valueOf('Priority').now), j(['a Jira field', 'P0']));
   t('AC4 a command reads as a command', j([valueOf('Unit tests').was, valueOf('Unit tests').redacted]), j([['a command'], ['command']]));
   t('AC4 an absolute path reads as a file path', j(valueOf('Handoff directory').now), j(['a file path']));
-  t('AC4 a lever reason is scrubbed too', j([e1.find((e) => e.kind === 'lever').title, e1.find((e) => e.kind === 'lever').note]), j(['desk turned memory off', 'ask an email address']));
+  t('AC4 a command in a text row reads as a command', j(valueOf('Command prefix').now), j(['a command']));
+  t('AC4 a one-segment path reads as a file path', j([valueOf('Primary repo root').was, valueOf('Primary repo root').now]), j([['a file path'], ['a file path']]));
+  const turnedOff = e1.find((e) => e.change === 'transition');
+  t('AC4 a lever change is worded as the Levers page words it, its reason scrubbed', j([turnedOff.title.startsWith('Turned off memory'), turnedOff.note]), j([true, 'ask an email address']));
   const bytes = files.changes.map((f) => readFileSync(f, 'utf8')).join('');
   t('AC4 no slice holds an email address or a Jira field id', /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}|customfield_/i.test(bytes), false);
   t('AC4 nor an absolute path', /\/Users\//.test(bytes), false);
   t('AC5 a figure desk lacks is null with its reason', j([e2[0].before.median_usd, e2[0].before.why.median_usd, e2[0].before.p0, e2[0].before.why.p0]), j([null, 'no merged ticket had its cost recorded', null, 'no merged PR was audited']));
   t('AC5 a side with every figure has no reasons, and a final after side no final_on', j([e2[0].after.median_usd, e2[0].after.p0, e2[0].after.why ?? null, e2[0].after.final_on ?? null]), '[9,0,null,null]');
   const claude = e1.find((e) => e.kind === 'claude');
-  t('AC5 an after side still filling in says so, and when it is final', j([claude.title, claude.after.median_usd, claude.after.why.median_usd, claude.after.final_on]), j(['Claude Code 2.0.1 to 2.0.2', null, 'no ticket has finished since', iso(-3 * DAY)]));
+  t('AC5 an after side still filling in says so, and when it is final', j([claude.title, claude.after.median_usd, claude.after.why.median_usd, claude.after.final_on]), j(['Claude Code 2.0.1 to 2.0.2', null, 'no ticket has finished since', iso(-3 * DAY).replace(/\.\d{3}Z$/, 'Z')]));
   t('AC5 a settings change has no figures, and says why', j([port.before, port.why.figures]), j([null, 'a settings change has no before-and-after']));
   const L = await import('../desk/bin/desk-changes.mjs');
   const zero = L.sideOf({ tickets: [{ key: 'Z', merged_at: iso(HOUR), cost: 0, cost_complete: true }], audits: [], from: NOW - DAY, to: NOW });
   t('AC5 a merged ticket with no cost record is not a $0 figure', j([zero.median_usd, zero.costed, zero.accepted]), '[null,0,1]');
+
+  // The routine refresh writes the slices too, from the view it writes.
+  const R = await import('../desk/bin/levers-refresh.mjs');
+  const dir = join(m.out, 'refresh');
+  const r = R.refresh({ root: m.root, configRoot: m.configRoot, dir });
+  const live = JSON.parse(readFileSync(join(dir, 'view.json'), 'utf8'));
+  const first = existsSync(join(dir, 'view', 'changes-1.json')) ? JSON.parse(readFileSync(join(dir, 'view', 'changes-1.json'), 'utf8')) : null;
+  t('AC1 a refresh writes the slices beside the view.json it writes', j([r.ok, first?.page, first?.generated_at === live.generated_at]), j([true, 1, true]));
 }
 
-// DS-1083: a live-sized change log fits in 300 KB of slices: 1,253 changes in 30 days, the PRs at the
-// rate the saved Changes board shows (176 in 7 days), the settings rows in bursts of ten a minute, 143 of
-// them rows that changed nothing.
+// A live-sized change log fits in 300 KB of slices: 1,253 changes in 30 days, the PRs at 176 in 7 days,
+// the settings rows in bursts of ten a minute, 143 of them rows that changed nothing.
 {
   const side = (n) => ({ accepted: n, costed: n, median_usd: 15.37, audited: 3, p0: 0, p1: 0.33, p2: 1.67 });
   const entries = [];
@@ -647,7 +662,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   const changeLogs = (r) => (r.slug === DS ? { log: { v: 1, window_days: 7, entries }, error: null } : { log: null, error: null });
   const { files } = V.build({ root: m.root, configRoot: m.configRoot, now: NOW, tz: 'UTC', out, changeLogs });
   const kb = files.changes.reduce((n, f) => n + readFileSync(f).length, 0) / 1024;
-  t(`DS-1083 Verification the slices for a live-sized log are under 300 KB together (${Math.round(kb)} KB)`, kb < 300, true);
+  t(`Verification the slices for a live-sized log are under 300 KB together (${Math.round(kb)} KB)`, kb < 300, true);
 }
 
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');
