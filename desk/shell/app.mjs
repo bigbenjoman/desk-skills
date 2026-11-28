@@ -162,18 +162,19 @@ const INBOX = '/inbox';
 // a work id, audit.DS-676, a slug), with no `..`.
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const id = (s) => ID.test(s) && !s.includes('..');
-const WORD = /^[a-z][a-z0-9-]{0,39}$/;
-const word = (s) => WORD.test(s);
+const KIND = /^[a-z][a-z0-9-]{0,39}$/;
+const kind = (s) => KIND.test(s);
 const oneOf = (...xs) => (s) => xs.includes(s);
 // Each screen's segments after its name, as [test per segment] alternatives; [] is the screen alone.
 const ROUTE_TABLE = {
-  inbox: [[], [id, id, word]],
+  inbox: [[], [id, id, kind]],
   repos: [[], [id], [id, oneOf('queue', 'timeline', 'decisions', 'settings')]],
   t: [[id, id], [id, id, oneOf('overview', 'live', 'pr', 'jira', 'cost', 'history')]],
   workers: [[], [id, id]],
   usage: [[]], levers: [[]], health: [[]], decisions: [[]],
   conversations: [[], [id]],
-  settings: [[], [word]],
+  // Settings' sections (desk/ui/src/settings.jsx sectionOf).
+  settings: [[], [oneOf('app', 'subscriptions', 'install')], [oneOf('repos'), id]],
 };
 // desk://<route> -> the route it opens.
 export function deepLinkRoute(url) {
@@ -353,6 +354,10 @@ export function createShell(electron, {
     win.webContents.on('will-navigate', stay);
     win.webContents.on('will-redirect', stay);
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    // A new document (a reload included) has not asked for links yet: one arriving now waits for it.
+    win.webContents.on('did-start-navigation', (d, _url, inPlace, isMain) => {
+      if ((d?.isMainFrame ?? isMain) && !(d?.isSameDocument ?? inPlace)) listening = false;
+    });
     // -3 is a load that another navigation replaced, not a failure.
     win.webContents.on('did-fail-load', (_e, code, _desc, url, isMain) => { if (isMain && code !== -3 && fromServer(url)) unreachable(); });
     win.on('closed', () => { win = null; view = null; listening = false; clearTimer(timer); timer = null; });
