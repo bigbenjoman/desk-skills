@@ -57,16 +57,14 @@ t('5m later: runs again', `${r3.ran} ${drops} ${readReclaims(file).length}`, 'tr
 const failed = reclaimStep({ now: 200 * MIN, settings: on, read: () => ({ usedGiB: 10, rssGiB: 4 }), file, drop: () => ({ ok: false, error: 'wsl.exe exited 1' }) });
 t('a failed drop is said and logged as failed', `${failed.line} | ${lastReclaim(file).ok}`, 'VMMEM-RECLAIM: failed (watch): wsl.exe exited 1; vmmem 10.0G -> 10.0G, RSS 4.0G | false');
 
-// ---- the drop: root runs the script itself, anyone else through wsl.exe -u root, the stub where set
+// ---- the drop: root runs the script itself, anyone else through wsl.exe -u root
 const calls = [];
 const spy = (cmd, args) => { calls.push([cmd, ...args].join(' ')); return { status: 0, stderr: '' }; };
-dropCaches({ run: spy, uid: 0, env: {} });
-dropCaches({ run: spy, uid: 1000, env: {} });
-dropCaches({ run: spy, uid: 1000, env: { DESK_VMMEM_RECLAIM_CMD: 'true' } });
+dropCaches({ run: spy, uid: 0 });
+dropCaches({ run: spy, uid: 1000 });
 t('as root: sh -c the script', calls[0], `sh -c ${RECLAIM_SCRIPT}`);
 t('not root: through wsl.exe as root', calls[1], `wsl.exe -u root -e sh -c ${RECLAIM_SCRIPT}`);
-t('DESK_VMMEM_RECLAIM_CMD stands in', calls[2], 'sh -c true');
-t('a non-zero exit is a failure naming stderr', dropCaches({ run: () => ({ status: 1, stderr: 'permission denied\n' }), uid: 1000, env: {} }).error, 'wsl.exe exited 1: permission denied');
+t('a non-zero exit is a failure naming stderr', dropCaches({ run: () => ({ status: 1, stderr: 'permission denied\n' }), uid: 1000 }).error, 'wsl.exe exited 1: permission denied');
 
 // ---- before VMMEM-HIGH holds: one reclaim, then vmmem read again against the line
 const holdFile = join(dir, 'hold.jsonl');
@@ -85,6 +83,9 @@ t('and the hold stands, saying why', JSON.stringify(stuck.lines), JSON.stringify
   'VMMEM-HIGH: the WSL VM still holds 11.4G of its 12.0G grant (95%), at or over its 90% line: hold new spawns']));
 const small = reclaimBeforeHold({ settings: on, vmmemShare: 0.9, read: () => ({ usedGiB: 11, grantGiB: 12, rssGiB: 10.5 }), file: join(dir, 'small.jsonl'), now: 0, drop: () => { drops++; return { ok: true, error: null }; } });
 t('a gap under the watch\'s 3G still gets the one reclaim', `${drops} ${small.over}`, '2 true');
+const cleared = reclaimBeforeHold({ settings: on, vmmemShare: 0.9, read: () => ({ usedGiB: 6, grantGiB: 12, rssGiB: 4.9 }), file: join(dir, 'cleared.jsonl'), now: 0, drop: () => { drops++; return { ok: true, error: null }; } });
+t('a VMMEM-HIGH the record still holds but that has cleared: no reclaim, the hold released', `${drops} ${cleared.over} ${readReclaims(join(dir, 'cleared.jsonl')).length}`, '2 false 0');
+t('and it says only the reading', JSON.stringify(cleared.lines), JSON.stringify(['VMMEM-HIGH: the WSL VM holds 6.0G of its 12.0G grant now (50%), under its 90% line, so it no longer holds spawns']));
 t('with the reclaim off: nothing runs, the hold stands', JSON.stringify(reclaimBeforeHold({ settings: { ...on, on: false }, vmmemShare: 0.9, read, file: holdFile, drop })), JSON.stringify({ lines: [], over: true }));
 t('a dry run reads again but drops nothing', `${reclaimBeforeHold({ settings: on, vmmemShare: 0.9, read: () => ({ usedGiB: 5, grantGiB: 12, rssGiB: 4 }), file: join(dir, 'dry.jsonl'), dry: true, drop: () => { throw new Error('dropped'); } }).over}`, 'false');
 t('vmmem unreadable after: the hold stands', reclaimBeforeHold({ settings: on, vmmemShare: 0.9, read: () => ({ usedGiB: NaN, grantGiB: NaN, rssGiB: NaN }), file: join(dir, 'nan.jsonl'), drop }).over, true);
@@ -102,6 +103,7 @@ t('empty file: the section is added', withDropCache(''), '[experimental]\nautoMe
 t('no section: added at the end, CRLF kept', withDropCache('[wsl2]\r\nmemory=12GB\r\n'), '[wsl2]\r\nmemory=12GB\r\n\r\n[experimental]\r\nautoMemoryReclaim=dropCache\r\n');
 t('the section without the key: added under its header', withDropCache('[experimental]\nsparseVhd=true\n'), '[experimental]\nautoMemoryReclaim=dropCache\nsparseVhd=true\n');
 t('an existing value: replaced', withDropCache('[experimental]\nautoMemoryReclaim=gradual\n'), '[experimental]\nautoMemoryReclaim=dropCache\n');
+t('a later setting in the section is rewritten too, so it never outlives the change', wslconfigReclaim(withDropCache('[experimental]\nautoMemoryReclaim=dropCache\nsparseVhd=true\nautoMemoryReclaim=gradual\n')), 'dropCache');
 t('what it writes reads back as dropCache', wslconfigReclaim(withDropCache('[wsl2]\nmemory=12GB')), 'dropCache');
 
 writeFileSync(join(dir, 'garbled.jsonl'), 'not json\n{"at":1,"ok":true}\n');

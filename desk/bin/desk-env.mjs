@@ -1723,10 +1723,10 @@ export const memCeilingGiB = () => memoryCeiling().gb;
 // runs, and what it reads, vmmem against the grant (MemTotal) and Linux RSS, NaN where unread.
 export const reclaimSettings = () => RC.reclaimSettings(machineValue);
 export const reclaimLogFile = () => RC.reclaimLogPath(HOME);
-export function vmmemNow() {
-  const m = linuxMeminfo();
-  return { usedGiB: m ? (m.MemTotal - m.MemFree) / GiB : NaN, grantGiB: m ? m.MemTotal / GiB : NaN, rssGiB: rssGiB() };
-}
+// The VM's footprint against its .wslconfig grant (MemTotal), from a /proc/meminfo reading: the one
+// figure VMMEM-HIGH is judged on, by the watch (harmSample) and the pass's release (vmmemNow) alike.
+const vmmemOf = (m) => ({ usedGiB: m ? (m.MemTotal - m.MemFree) / GiB : NaN, grantGiB: m ? m.MemTotal / GiB : NaN });
+export const vmmemNow = () => ({ ...vmmemOf(linuxMeminfo()), rssGiB: rssGiB() });
 // The Windows user's .wslconfig as a path inside WSL: DESK_WSLCONFIG where set (tests), else
 // %USERPROFILE% read through cmd.exe and turned into a WSL path; null where either cannot be read.
 export function wslconfigPath() {
@@ -1988,9 +1988,7 @@ export function harmSample() {
   if (platform() !== 'linux') return { swapGiB: null, oom: undefined, tmpGiB: null, tmpInodes: null, vmmem: null };
   const m = linuxMeminfo();
   const swapGiB = m?.SwapTotal != null && m?.SwapFree != null ? (m.SwapTotal - m.SwapFree) / GiB : null;
-  let wsl = false;
-  try { wsl = isWSL(); } catch { /* no config here: not known to be WSL */ }
-  const vmmem = wsl && m ? { usedGiB: (m.MemTotal - m.MemFree) / GiB, grantGiB: m.MemTotal / GiB } : null;
+  const vmmem = m && wslOrNot() ? vmmemOf(m) : null;
   let oom = null;
   try {
     const out = execFileSync('dmesg', [], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, maxBuffer: 64 * 1024 * 1024 });
