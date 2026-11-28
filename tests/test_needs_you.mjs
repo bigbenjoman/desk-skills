@@ -3023,6 +3023,18 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     /If V-4, remove its "is blocked by V-5" link in Jira; .* If V-5, removing V-5's link leaves its hold, so release V-5 \(queue\.mjs set V-5 state=triaged park=null held_by=null, then queue\.mjs front V-5\), then hold V-4 behind it \(queue\.mjs hold V-4 V-5\), and this clears \(1 ticket waits behind this\)$/.test(link('link:V-4:V-5')?.need ?? ''), true);
   t('DS-718 AC3 the ticket held behind the dropped one is not listed a second time', items.some((i) => i.t.key === 'V-1'), false);
 }
+// DS-1031: a cycle through a merge order is settled by taking the ticket out of that merge order, not only
+// by a release, or each would wait for the other to merge.
+{
+  put('psi1031', { port: 4731, beat: 1, supervised: true, pattern: 'W-[0-9]+', tickets: {
+    'W-1': { state: 'triaged', lane: 'A', cycle_link: 'W-2' },
+    'W-2': { state: 'triaged', lane: 'A', merge_order: 'W-1|W-3' },
+    'W-3': { state: 'triaged', lane: 'A' },
+  }, triage: { 'W-1': { blockers: [{ key: 'W-2', category: 'new' }] } } });
+  const need = N.collect({ word: 'psi1031' }).items.find((i) => i.t.key === 'W-1')?.need ?? '';
+  t('DS-1031 a cycle through a merge order takes the ticket out of it before the hold, and releases nothing it does not hold',
+    /If W-2, removing W-2's link leaves its hold, so take W-1 out of W-2's merge order \(queue\.mjs set W-2 merge_order=W-3\), then hold W-1 behind it \(queue\.mjs hold W-1 W-2\), and this clears/.test(need), true);
+}
 
 // DS-657 AC1/AC2: a link item counts the ticket on the link and every ticket held behind that one, and
 // ranks by it, as the link is the only item the held chain is listed under.

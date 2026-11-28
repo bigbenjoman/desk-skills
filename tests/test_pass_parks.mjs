@@ -383,6 +383,10 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
   t('DS-1031 a ticket named that finished with no PR lands nothing, so it holds nothing', j([sets(noPr), lines(noPr, 'out')]), j([['merge_order=null'], ['merge order: B: A done with no PR; C no longer in this batch; free to merge']]));
   const by = drive(decideMergeOrder, s({ key: 'A', state: 'done', done_by: 'Z' }), {}, false);
   t('DS-1031 one done by another ticket\'s PR holds until that PR merges', j(by), '[]');
+  const again = drive(decideMergeOrder, s({ key: 'A', state: 'running', merged_at: '2026-11-28T10:00:00Z', merged_pr: [11] }), {}, false);
+  t('DS-1031 one merged once and requeued since holds until its current PR merges', j(again), '[]');
+  const reopened = drive(decideMergeOrder, s({ key: 'A', state: 'done', result: { pr: 13 }, merged_at: '2026-11-28T10:00:00Z', merged_pr: [11], pr_status: { pr: 13, state: 'OPEN', at: '2026-11-28T12:00:00Z' } }), {}, false);
+  t('DS-1031 and still holds once that round is done on an unmerged PR', j(reopened), '[]');
   const dry = drive(decideMergeOrder, { ...s({ key: 'A', merged_at: 'x' }, null), dry: true }, {}, false);
   t('DS-1031 a dry run writes nothing', j(sets(dry)), '[]');
 }

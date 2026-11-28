@@ -34,7 +34,7 @@
 //   unpromoted {key, into}        -> intake.mjs unpromotedBase(key, into): the branch key merged into instead, and its promotion PR into `into`
 //   landed-here {key}             -> whether key is in another configured repo, or landed on the default branch
 import { isHeld, spinePark, leftPark, needsSession, mergedTailPr, holdsKept, stoppedHold, dateHeld, dateHoldOf, badLabelText, UNPROMOTED_AFTER_MS, promotionWords,
-  HELD_PREFIX, LIVE_READ, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough } from '../batch-state.mjs';
+  HELD_PREFIX, LIVE_READ, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent } from '../batch-state.mjs';
 import { describeCond, recorded, restateLapsed, RESTATE_MS } from '../clears-when.mjs';
 import { splitOwnEpic, closedUnlanded } from '../desk-q-eta.mjs';
 import { keysOf } from '../desk-q.mjs';
@@ -531,7 +531,7 @@ export function* decideMergeHolds(s) {
 // ---- merge-order holds -----------------------------------------------------
 // A ticket merge-ordered behind others in its batch (merge_order: plan-batch's merge chain, for shared
 // files or an in-batch blocker triage judged it needs only to merge after) starts as any other, and the
-// merge driver holds its PR. Each ticket named is lifted once its PR has merged (merged_at), once it is
+// merge driver holds its PR. Each ticket named is lifted once its current PR has merged (mergedCurrent), once it is
 // done with no PR (holdThrough), which lands nothing to merge after, or once it is no longer in this
 // queue (dropped, or moved: queue.mjs transfer turns a Jira blocker's into a merge_after hold first).
 // It runs after the pass reads PR status, so a PR merged by hand frees its successor that same pass.
@@ -542,7 +542,8 @@ export function decideMergeOrder(s) {
   const outLine = (line) => ({ type: 'out', line });
   for (const t of Object.values(s.tickets).filter((x) => keysOf(x.merge_order).length)) {
     const firsts = keysOf(t.merge_order);
-    const merged = firsts.filter((p) => s.tickets[p]?.merged_at);
+    // merged_at keeps a ticket's first merge: one requeued since has not merged its current PR (mergedCurrent).
+    const merged = firsts.filter((p) => mergedCurrent(s.tickets, p));
     // One done by another ticket's PR (done_by) lands with that PR, whose merge is its merged_at.
     const noPr = firsts.filter((p) => !merged.includes(p) && !s.tickets[p]?.done_by && holdThrough(s.tickets, p));
     const gone = firsts.filter((p) => !s.tickets[p]);
