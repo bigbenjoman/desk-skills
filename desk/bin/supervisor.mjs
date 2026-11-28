@@ -104,7 +104,7 @@ import { followDueSince } from './follow-steps.mjs';
 import { outAt } from './needs-you.mjs';
 import { auditEnded } from './levers-audit.mjs';
 import { readInstalled, oldCode, lockVersion, AGENTS, plistPath, unitDir, unitPath, readUnit, restartDriver } from './installed.mjs';
-import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, launchctl, plist } from './run-by.mjs';
+import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, launchctl, plist, unloadAgent } from './run-by.mjs';
 import { notify as show } from './notify.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
 import { lastBeat, writeBeat } from './borrow.mjs';
@@ -280,15 +280,9 @@ function uninstall() {
       : `supervisor: ${label(slug)} was not installed`);
     return;
   }
-  const file = plistPath(slug);
-  const was = loaded(slug);
-  if (was) {
-    const r = launchctl('bootout', `${domain()}/${label(slug)}`);
-    if (r.status !== 0) die(`launchctl bootout ${domain()}/${label(slug)} failed: ${(r.stderr || r.stdout || '').trim()}`);
-  }
-  const had = existsSync(file);
-  rmSync(file, { force: true });
-  console.log(was || had
+  const u = unloadAgent(label(slug), plistPath(slug));
+  if (!u.ok) die(u.error);
+  console.log(u.removed
     ? `supervisor: removed ${label(slug)}: no further passes run for this repo. A merge driver it started keeps running until it is stopped`
     : `supervisor: ${label(slug)} was not installed`);
 }

@@ -34,11 +34,10 @@ import { userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { AGENTS, runningVersion } from './installed.mjs';
-import { loginEnv } from './logins.mjs';
-import { agentLoaded, launchctl, launchdDomain as domain, platform, plist, unloadAgent } from './run-by.mjs';
+import { isDir, loginEnv, tilde } from './logins.mjs';
+import { agentLoaded, agentPlist, launchctl, launchdDomain as domain, loadAgent, platform, unloadAgent } from './run-by.mjs';
 import { npmInstall, readStamp, rebuild, stage, step, swapIn } from './desk-app.mjs';
 
-const HERE = dirname(fileURLToPath(import.meta.url));
 export const LABEL = 'com.desk-skills.ptyd';
 export const RING = 256 * 1024;
 const MAX_LIVE = 8;
@@ -62,13 +61,11 @@ const sessionsFile = () => join(dirname(socketPath()), 'sessions.json');
 const plistFile = () => join(AGENTS, `${LABEL}.plist`);
 const logFile = () => join(uiDir(), 'ptyd.log');
 export const buildLog = () => join(uiDir(), 'ptyd-build.log');
-const tilde = (p) => p.replace(E.HOME, '~');
 const version = () => { try { return runningVersion() ?? 'unknown'; } catch { return 'unknown'; } };
 
 // ---- what may run ----------------------------------------------------------------------------
 
 const real = (p) => { try { return realpathSync(p); } catch { return null; } };
-const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
 
 // The session ids a resume may name: the terminals this daemon opened and desk-ui's conversations.
 export function knownSessions() {
@@ -338,14 +335,7 @@ function build(src, hash, had) {
 }
 
 const loaded = () => agentLoaded(LABEL);
-function job() {
-  const env = { PATH: process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin' };
-  for (const k of ['DESK_HOME', 'DESK_CONFIG_ROOT']) if (process.env[k]) env[k] = process.env[k];
-  // Loaded from a release folder, the job runs through ~/.claude/desk/bin, so its next start loads the current release.
-  const dir = E.runBin() === HERE ? E.binDir() : HERE;
-  return plist({ Label: LABEL, ProgramArguments: [process.execPath, join(dir, 'desk-ptyd.mjs'), 'serve'], EnvironmentVariables: env,
-    RunAtLoad: true, KeepAlive: true, ThrottleInterval: 5, StandardOutPath: logFile(), StandardErrorPath: logFile() });
-}
+const job = () => ({ script: 'desk-ptyd.mjs', log: logFile() });
 
 export function install(src) {
   if (platform() !== 'darwin') { console.log('desk-ptyd: skipped: Desk\'s terminals run under macOS launchd only'); return 0; }
@@ -354,17 +344,13 @@ export function install(src) {
   const had = !!loadPty();
   const failed = (!had || readStamp(join(ptydDir(), 'source-hash')) !== hash) && !build(src, hash, had);
   if (failed && !had) return 1;
-  mkdirSync(uiDir(), { recursive: true });
-  const text = job();
-  const same = existsSync(plistFile()) && readFileSync(plistFile(), 'utf8') === text;
+  const same = existsSync(plistFile()) && readFileSync(plistFile(), 'utf8') === agentPlist(LABEL, job());
   let said;
   if (same && loaded()) said = `${LABEL} already running; its terminals keep running`;
   else {
     if (loaded()) launchctl('bootout', `${domain()}/${LABEL}`);
-    mkdirSync(AGENTS, { recursive: true });
-    writeFileSync(plistFile(), text);
-    const r = launchctl('bootstrap', domain(), plistFile());
-    if (r.status !== 0) { console.error(`desk-ptyd: launchctl bootstrap ${domain()} ${plistFile()} failed: ${(r.stderr || r.stdout || '').trim()}`); return 1; }
+    const r = loadAgent(LABEL, plistFile(), job());
+    if (!r.ok) { console.error(`desk-ptyd: ${r.error}`); return 1; }
     said = `${LABEL} loaded (${tilde(socketPath())})`;
   }
   if (failed) return 1;

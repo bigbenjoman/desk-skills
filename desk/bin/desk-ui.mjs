@@ -93,7 +93,7 @@ import { AGENTS, forwardOnMain, gitIn, oldCode, readInstalled, runningVersion } 
 import { loginEnv, readSubscriptions, repoSubscription, tilde } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
-import { agentLoaded, launchctl, launchdDomain as domain, platform, plist, unloadAgent } from './run-by.mjs';
+import { agentLoaded, launchctl, launchdDomain as domain, loadAgent, platform, unloadAgent } from './run-by.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PORT = 4823;
@@ -953,25 +953,8 @@ async function install() {
   if (taken) { console.error(takenMessage(p)); return 3; }
   const claim = claimOn(p);
   if (claim) { console.error(claimMessage(p, claim)); return 3; }
-  const env = { PATH: process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin' };
-  for (const k of ['DESK_HOME', 'DESK_CONFIG_ROOT']) if (process.env[k]) env[k] = process.env[k];
-  // Loaded from a release folder, the job runs through ~/.claude/desk/bin, so a restart loads the current release.
-  const dir = E.runBin() === HERE ? E.binDir() : HERE;
-  mkdirSync(logDir(), { recursive: true });
-  const job = {
-    Label: LABEL,
-    ProgramArguments: [process.execPath, join(dir, 'desk-ui.mjs'), 'serve'],
-    EnvironmentVariables: env,
-    RunAtLoad: true,
-    KeepAlive: true,
-    ThrottleInterval: 5,
-    StandardOutPath: join(logDir(), 'server.log'),
-    StandardErrorPath: join(logDir(), 'server.log'),
-  };
-  mkdirSync(AGENTS, { recursive: true });
-  writeFileSync(plistFile(), plist(job));
-  const r = launchctl('bootstrap', domain(), plistFile());
-  if (r.status !== 0) { console.error(`desk-ui: launchctl bootstrap ${domain()} ${plistFile()} failed: ${(r.stderr || r.stdout || '').trim()}`); return 1; }
+  const r = loadAgent(LABEL, plistFile(), { script: 'desk-ui.mjs', log: join(logDir(), 'server.log') });
+  if (!r.ok) { console.error(`desk-ui: ${r.error}`); return 1; }
   for (let i = 0; i < 50; i++) {
     if (await portTaken(p)) { console.log(`desk-ui: ${LABEL} loaded and answering on http://${HOST}:${p} (token ${made}: ${tokenFile().replace(E.HOME, '~')})`); return 0; }
     await sleep(200);
