@@ -131,7 +131,7 @@ export function presort(items, state = null) {
   const ask = [];
   const waits = [];
   const drop = [];
-  const short =(s) => (s.length > 160 ? `${s.slice(0, 159)}…` : s);
+  const short = (s) => (s.length > 160 ? `${s.slice(0, 159)}…` : s);
   for (const item of items) {
     const row = /config §3 `?([\w-]+)`? is "([^"]*)"/.exec(item.text);
     const prevAt = item.prev?.since ?? item.prev?.requeued_at;
