@@ -9,7 +9,8 @@
 // Jira field id, a command or an absolute path is replaced by what it is; and every string in a page is
 // scrubbed of those last. A figure desk does not have is null, with its reason in the side's `why`.
 import { createHash } from 'node:crypto';
-import { addDays, keyMs, localDay } from './desk-env.mjs';
+import { localDay } from './desk-env.mjs';
+import { addDays, keyMs } from './day-keys.mjs';
 import { ROWS, norm } from './config-schema.mjs';
 import { changeWhat, claudeTitle } from './levers-page.mjs';
 
