@@ -9,9 +9,10 @@
 //   held(prefs, { kind, slug }, now) -> why it is not shown ('turned off', 'quiet hours', 'muted'), or null
 //   send({ title, body, key, route }, { show, ... }) -> { via: 'desk' | notify.mjs's via, error }
 // DESK_APP_PREFS and DESK_NOTIFIER_DIR stand in for the two locations in tests.
-import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { alive, tryLock, unlock } from './dir-lock.mjs';
 import { platform } from './run-by.mjs';
 
 // The Tell me when list: production is always on; the rest can be turned off.
@@ -31,10 +32,12 @@ export function appPrefsFile(plat = platform()) {
 
 // The kind a push key is, for the Tell me when list; null for one the list does not name (a refused
 // config row, main's failed release, an ask the question-handling lever pushes), which only quiet hours
-// and a mute hold back.
+// and a mute hold back. Production is a production-broken park (digest.mjs urgentParks) and the ask to
+// promote its merged fix (promotion.mjs, `promotion:<slug>:<sha>:urgent`).
 export function kindOf(key) {
   const k = String(key ?? '');
-  if (k.startsWith('urgent:')) return 'production';
+  if (k.startsWith('urgent:') || (k.startsWith('promotion:') && k.endsWith(':urgent'))) return 'production';
+  if (k.startsWith('needs:')) return 'needs';
   if (k.startsWith('digest:')) return 'digest';
   if (k.startsWith('health:')) return 'health';
   if (k.startsWith('the pass refused or failed')) return 'refused';
@@ -68,18 +71,16 @@ export function inQuiet(quiet, now = new Date()) {
 }
 
 // Why a notification of `kind` from repo `slug` is not shown now, or null when it is. Production breaks
-// always show.
+// always show. A mute holds back only what is one repo's: the check-in digest counts every repo's, so
+// the repo that happened to build it does not decide.
 export function held(prefs, { kind, slug }, now = new Date()) {
   if (kind === 'production') return null;
   if (kind && prefs.off.includes(kind)) return 'turned off';
-  if (slug && prefs.muted.includes(slug)) return 'muted';
+  if (slug && kind !== 'digest' && prefs.muted.includes(slug)) return 'muted';
   if (inQuiet(prefs.quiet, now)) return 'quiet hours';
   return null;
 }
 
-const alive = (pid) => {
-  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
-};
 // Whether Desk.app is the notifier now: its heartbeat is under NOTIFIER_STALE_MS old, it has not quit,
 // and the process that wrote it is still running.
 export function notifierFresh(dir = notifierDir(), now = Date.now(), isAlive = alive) {
@@ -105,4 +106,36 @@ export function send({ title, body, key = null, route = '/inbox' }, { show, pref
     } catch { /* Desk's folder can't be written: the supervisor shows it */ }
   }
   return show(title, body);
+}
+
+// What Desk never showed. The supervisor records a key as told once it is in the outbox, so a Desk that
+// quit or crashed before its next read (it reads every 2 s) would lose it. Once the heartbeat is stale,
+// the supervisor shows every whole line past both Desk's `read` and its own outbox-taken.json `end`, in
+// one notification, and records the new end, which Desk also starts from, so neither shows it twice.
+// -> null with nothing to show, else { count, said, error }; an error leaves `end` for the next tick.
+export const TAKEN_FILE = 'outbox-taken.json';
+const offset = (file, field) => {
+  try { const n = JSON.parse(readFileSync(file, 'utf8'))?.[field]; return Number.isSafeInteger(n) && n >= 0 ? n : 0; } catch { return 0; }
+};
+export function flushUnread({ show, dir = notifierDir(), now = Date.now(), isAlive = alive } = {}) {
+  if (notifierFresh(dir, now, isAlive)) return null;
+  let buf;
+  try { buf = readFileSync(join(dir, 'notify-outbox.jsonl')); } catch { return null; }
+  const lock = join(dir, 'outbox-taken.lock');
+  if (tryLock(lock) !== true) return null; // another repo's supervisor is taking it now
+  try {
+    const within = (n) => (n <= buf.length ? n : 0); // a shorter outbox was started again
+    const from = Math.max(within(offset(join(dir, 'notifier.json'), 'read')), within(offset(join(dir, TAKEN_FILE), 'end')));
+    const last = buf.lastIndexOf(0x0a);
+    if (last < from) return null;
+    const entries = buf.subarray(from, last).toString('utf8').split('\n').flatMap((l) => {
+      try { const e = JSON.parse(l); return e && typeof e === 'object' && typeof e.title === 'string' ? [e] : []; } catch { return []; }
+    });
+    const n = entries.length ? show(entries[0].title, entries.map((e) => e.body).filter(Boolean).join(' · ')) : { via: null, error: null };
+    if (n.via && n.error) return { count: entries.length, said: null, error: n.error };
+    const file = join(dir, TAKEN_FILE);
+    writeFileSync(`${file}.tmp`, `${JSON.stringify({ end: last + 1, at: new Date(now).toISOString() })}\n`);
+    renameSync(`${file}.tmp`, file);
+    return entries.length ? { count: entries.length, said: n.via ? 'sent' : `none shown, no notifier here could show one (${n.error})`, error: null } : null;
+  } finally { unlock(lock); }
 }

@@ -63,19 +63,26 @@ const Note = ({ children, tone = 'muted' }) => (
   <p role={tone === 'fail' ? 'alert' : undefined} className={`rounded-md border px-3 py-2 text-[13px] ${tone === 'fail' ? 'border-fail-bd bg-fail-bg' : 'border-border bg-subtle'}`}>{children}</p>
 );
 
-// ---- App ------------------------------------------------------------------------------------------
-
-// A choice of one, saved at once: `Saved` shows beside it for 2 s once the file has it.
-function Choice({ label, value, options, onPick }) {
-  const [saved, setSaved] = useState(false);
+// Which control last saved: its id shows `Saved` for 2 s once the file has it. -> [savedId, save(id, ok-promise)]
+function useSaved() {
+  const [saved, setSaved] = useState(null);
   const timer = useRef(null);
   useEffect(() => () => clearTimeout(timer.current), []);
-  const pick = async (v) => {
-    if (v === value) return;
+  const save = async (id, pending) => {
     clearTimeout(timer.current);
-    setSaved(false);
-    if (await onPick(v)) { setSaved(true); timer.current = setTimeout(() => setSaved(false), SAVED_MS); }
+    setSaved(null);
+    if (await pending) { setSaved(id); timer.current = setTimeout(() => setSaved(null), SAVED_MS); }
   };
+  return [saved, save];
+}
+const Saved = ({ on, className = 'ml-auto shrink-0' }) => (on ? <span role="status" className={`${className} flex items-center gap-1 text-[12.5px] text-done`}><span aria-hidden="true">✓</span>Saved</span> : null);
+
+// ---- App ------------------------------------------------------------------------------------------
+
+// A choice of one, saved at once.
+function Choice({ label, value, options, onPick }) {
+  const [saved, save] = useSaved();
+  const pick = (v) => { if (v !== value) save(label, onPick(v)); };
   const id = `pref-${label.toLowerCase()}`;
   return (
     <div className="flex items-center gap-4 px-4 py-3">
@@ -86,7 +93,7 @@ function Choice({ label, value, options, onPick }) {
             className={`h-7 rounded-[5px] px-3 text-[13px] ${o === value ? 'bg-background font-medium shadow-sm' : 'text-muted-fg hover:text-foreground'}`}>{cap(o)}</button>
         ))}
       </div>
-      {saved && <span role="status" className="flex items-center gap-1 text-[12.5px] text-done"><span aria-hidden="true">✓</span>Saved</span>}
+      <Saved on={saved === label} className="" />
     </div>
   );
 }
@@ -104,20 +111,6 @@ function AppSection() {
 }
 
 // ---- Notifications --------------------------------------------------------------------------------
-
-// Which control last saved: its id shows `Saved` for 2 s. -> [savedId, save(id, ok-promise)]
-function useSaved() {
-  const [saved, setSaved] = useState(null);
-  const timer = useRef(null);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const save = async (id, pending) => {
-    clearTimeout(timer.current);
-    setSaved(null);
-    if (await pending) { setSaved(id); timer.current = setTimeout(() => setSaved(null), SAVED_MS); }
-  };
-  return [saved, save];
-}
-const Saved = ({ on }) => (on ? <span role="status" className="ml-auto flex shrink-0 items-center gap-1 text-[12.5px] text-done"><span aria-hidden="true">✓</span>Saved</span> : null);
 
 function Switch({ on, locked = false, label, onFlip }) {
   return (

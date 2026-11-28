@@ -5,23 +5,27 @@ const DARK = '(prefers-color-scheme: dark)';
 // The app's own display preferences (screen-spec §9.2): Theme, Density and Notifications. Desk.app keeps them in its
 // preferences file outside desk's state (window.desk.prefs / setPref); no desk command runs. A window
 // without that bridge (an older Desk.app) shows a choice at once but saves nothing, so setPref answers
-// false. Anything missing or unreadable is the default, with no error. The choices are declared here
-// only: the shell's file keeps whatever the window sends for a known key.
+// false. Anything missing or unreadable is the default, with no error. The choices are declared here:
+// the shell's file keeps whatever the window sends for a known key.
 export const THEMES = ['system', 'light', 'dark'];
 export const DENSITIES = ['comfortable', 'compact'];
-// Settings · Notifications, which the supervisor reads from the same file (desk/bin/notify-sender.mjs):
-// the kinds turned off, quiet hours (null for none), the repos muted and who sends them.
+// Settings · Notifications, which the supervisor reads from the same file: the kinds turned off, quiet
+// hours (null for none), the repos muted and who sends them. The supervisor's reading of it is
+// desk/bin/notify-sender.mjs normalizeNotify, which this must match rule for rule: the window is built
+// from a copy of desk/ui alone, so it cannot import it (tests/test_desk_ui_settings.mjs holds the two to
+// the same answers).
 export const NOTIFY_KINDS = ['production', 'digest', 'health', 'refused', 'driver', 'needs'];
 export const DEFAULT_NOTIFY = { off: ['needs'], quiet: null, muted: [], sender: 'desk' };
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const SLUG = /^[A-Za-z0-9._-]+__[A-Za-z0-9._-]+$/;
 export function validNotify(n) {
-  if (!n || typeof n !== 'object' || Array.isArray(n)) return { ...DEFAULT_NOTIFY };
-  const q = n.quiet;
+  const r = n && typeof n === 'object' && !Array.isArray(n) ? n : {};
+  const q = r.quiet;
   return {
-    off: Array.isArray(n.off) ? [...new Set(n.off.filter((k) => NOTIFY_KINDS.includes(k) && k !== 'production'))] : DEFAULT_NOTIFY.off,
+    off: Array.isArray(r.off) ? [...new Set(r.off.filter((k) => NOTIFY_KINDS.includes(k) && k !== 'production'))] : DEFAULT_NOTIFY.off,
     quiet: q && HHMM.test(q.from) && HHMM.test(q.to) && q.from !== q.to ? { from: q.from, to: q.to } : null,
-    muted: Array.isArray(n.muted) ? [...new Set(n.muted.filter((s) => typeof s === 'string'))] : [],
-    sender: n.sender === 'supervisor' ? 'supervisor' : 'desk',
+    muted: Array.isArray(r.muted) ? [...new Set(r.muted.filter((s) => typeof s === 'string' && SLUG.test(s)))].slice(0, 200) : [],
+    sender: r.sender === 'supervisor' ? 'supervisor' : 'desk',
   };
 }
 export const DEFAULT_PREFS = { theme: 'system', density: 'comfortable', notifications: DEFAULT_NOTIFY };

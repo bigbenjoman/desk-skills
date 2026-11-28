@@ -440,10 +440,16 @@ t('DS-736 AC2: clicking it brings the window to the front, and waits for the pag
   [nWin.minimized, nWin.focused - focusedBefore, nWin.sent.filter(([ch]) => ch === 'desk:deep-link')], [false, 1, []]);
 nWin.webContents.events['did-finish-load']();
 t('DS-736 AC2: once the page has loaded, it opens on SV-4021\'s Inbox item', nWin.sent.filter(([ch]) => ch === 'desk:deep-link'), [['desk:deep-link', '/inbox/studia__studia-web/SV-4021']]);
-writeFileSync(OUTBOX, `${readFileSync(OUTBOX, 'utf8')}${line({ route: 'https://evil.example/' })}`);
+// The half line ends as a record with no title, which shows nothing.
+writeFileSync(OUTBOX, `${readFileSync(OUTBOX, 'utf8')}"x"}\n${line({ route: 'https://evil.example/' })}`);
 poll();
+t('DS-736 the finished half line shows nothing, the line after it shows', nf.notes.length, 2);
 nf.natives.at(-1).events.click();
 t('DS-736 a route that is not one of the app\'s opens the Inbox instead, straight away on a loaded page', nWin.sent.at(-1), ['desk:deep-link', '/inbox']);
+writeFileSync(OUTBOX, `${readFileSync(OUTBOX, 'utf8')}${line({ body: 'the supervisor showed this while Desk was away' })}`);
+writeFileSync(join(ND, 'outbox-taken.json'), JSON.stringify({ end: readFileSync(OUTBOX).length }));
+poll();
+t('DS-736 Desk starts past what the supervisor showed while its heartbeat was stale', nf.notes.length, 2);
 nf.appEvents['will-quit']();
 t('DS-736 on quit the heartbeat says so, and the supervisor shows the next one', heartbeat().quit, true);
 

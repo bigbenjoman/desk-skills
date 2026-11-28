@@ -127,23 +127,15 @@ export async function externalUrl(raw, sites = async () => []) {
 // state, and written by no desk command. The window owns the choices and their defaults
 // (desk/ui/src/color-scheme.js): this file keeps a known key's one-word value, and a missing or
 // unreadable file reads as nothing, which the window shows as the defaults, with no error.
-// Settings · Notifications is kept the same way, as { off, quiet, muted, sender }; the supervisor reads
-// it from here (desk/bin/notify-sender.mjs normalizeNotify, whose shape this keeps).
+// Settings · Notifications is kept the same way, as the window sends it: an object, whose fields its
+// readers (the window, and the supervisor's desk/bin/notify-sender.mjs) check for themselves.
 export const PREF_KEYS = ['theme', 'density', 'notifications'];
 const word = (v) => typeof v === 'string' && /^[a-z][a-z-]{0,31}$/.test(v);
-const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
-const SLUG = /^[A-Za-z0-9._-]+__[A-Za-z0-9._-]+$/;
-// Settings · Notifications -> the value kept, or null for one that is not that shape.
-export function notifyPref(v) {
+const NOTIFY_MAX = 16 * 1024;
+// Settings · Notifications -> the value kept, or null for one that is not a small plain object.
+function notifyPref(v) {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
-  const words = (a, max, ok) => (Array.isArray(a) ? [...new Set(a.filter(ok))].slice(0, max) : []);
-  const q = v.quiet;
-  return {
-    off: words(v.off, 10, word),
-    quiet: q && HHMM.test(q.from) && HHMM.test(q.to) ? { from: q.from, to: q.to } : null,
-    muted: words(v.muted, 200, (s) => typeof s === 'string' && SLUG.test(s)),
-    sender: v.sender === 'supervisor' ? 'supervisor' : 'desk',
-  };
+  try { const s = JSON.stringify(v); return s.length <= NOTIFY_MAX ? JSON.parse(s) : null; } catch { return null; }
 }
 const valueOf = (k, v) => (k === 'notifications' ? notifyPref(v) : word(v) ? v : null);
 const pick = (raw) => Object.fromEntries(PREF_KEYS.map((k) => [k, valueOf(k, raw?.[k])]).filter(([, v]) => v != null));
@@ -164,9 +156,9 @@ export function writePrefs(file, change) {
 // Desk as the notifier (desktop architecture §8): while it runs it writes notifier.json, { pid, at,
 // read }, every BEAT_MS, and shows each line the supervisor appends to notify-outbox.jsonl, { key,
 // title, body, route, at }, as a native notification whose click opens the window on `route`. `read` is
-// how far into the outbox it has shown, so a Desk that crashed shows what came while the heartbeat was
-// still fresh, unless it is older than OUTBOX_KEEP_MS. On quit the heartbeat says so, and the supervisor
-// shows the next one itself.
+// how far into the outbox it has shown. On quit the heartbeat says so; then, or once a crashed Desk's
+// heartbeat is stale, the supervisor shows what Desk had not read and the next ones itself, and records
+// in outbox-taken.json how far it took the outbox, which Desk starts from when it is back.
 export const BEAT_MS = 30 * 1000;
 export const OUTBOX_POLL_MS = 2000;
 export const OUTBOX_KEEP_MS = 5 * 60 * 1000;
@@ -304,7 +296,11 @@ export function createShell(electron, {
         renameSync(`${file}.tmp`, file);
       } catch { /* the supervisor finds it stale and shows its own */ }
     };
+    // How far the supervisor showed what Desk had not, while its heartbeat was stale (desk/bin/notify-sender.mjs flushUnread).
+    const taken = () => { try { const n = JSON.parse(readFileSync(join(notifierDir, 'outbox-taken.json'), 'utf8'))?.end; return Number.isSafeInteger(n) ? n : 0; } catch { return 0; } };
     const drain = () => {
+      const t = taken();
+      if (t > read && t <= outboxSize(notifierDir)) read = t;
       const { entries, end } = readOutbox(notifierDir, read);
       if (end === read) return;
       read = end;

@@ -264,8 +264,10 @@ const { readNotifyPrefs } = await import('../desk/bin/notify-sender.mjs');
 t('DS-736 the supervisor reads back what the window saved', readNotifyPrefs(join(T, 'userData2', 'preferences.json')), NOTIFY);
 t('DS-736 a Notifications value that is not that shape writes nothing',
   [await ipc['desk:prefs-set'](page, { notifications: 'on' }), await ipc['desk:prefs-set'](page, { notifications: [1] }), await ipc['desk:prefs-set'](page, { notifications: null })], [false, false, false]);
-t('DS-736 unknown words and slugs inside it are dropped, not kept', writePrefs(prefsFile, { notifications: { off: ['digest', 'Not A Word', 3], quiet: { from: '25:00', to: '08:00' }, muted: ['../etc', 'a__b'], sender: 'x' } }).notifications,
-  { off: ['digest'], quiet: null, muted: ['a__b'], sender: 'desk' });
+const ODD = { off: ['digest', 'Not A Word', 3], quiet: { from: '25:00', to: '08:00' }, muted: ['../etc', 'a__b'], sender: 'x' };
+t('DS-736 the shell keeps the object as sent', writePrefs(prefsFile, { notifications: ODD }).notifications, ODD);
+t('DS-736 the supervisor reads unknown words and slugs in it as nothing', readNotifyPrefs(prefsFile), { off: ['digest'], quiet: null, muted: ['a__b'], sender: 'desk' });
+t('DS-736 a Notifications value too big to be the window\'s writes nothing', writePrefs(prefsFile, { notifications: { muted: ['x'.repeat(20000)] } }), null);
 
 server.close();
 process.exit(fails ? 1 : 0);

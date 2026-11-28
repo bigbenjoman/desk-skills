@@ -4,7 +4,8 @@
 // notify-sender.mjs with a scratch notifier folder and a fake show: while Desk.app's heartbeat is fresh
 // a notification goes to its outbox and the supervisor shows none; a stale, quit or dead heartbeat, or
 // Settings set to "Always the supervisor", has the supervisor show it. held() keeps production always on
-// and holds back a kind turned off, a muted repo and quiet hours. Runs nothing; writes a temp folder only.
+// and holds back a kind turned off, a muted repo and quiet hours; once Desk has gone, flushUnread shows
+// what it never read, once. Runs nothing; writes a temp folder only.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -75,14 +76,40 @@ t('AC8: at 08:00 it shows', held(QUIET, { kind: 'health', slug: 'acme__widgets' 
 t('quiet hours within one day (12:00-14:00) hold 13:00 only', [at(13), at(15)].map((d) => inQuiet({ from: '12:00', to: '14:00' }, d)), [true, false]);
 t('AC9: production at 21:00 in quiet hours shows', held(QUIET, { kind: 'production', slug: 'acme__widgets' }, at(21)), null);
 const MUTED = { ...PREFS, off: [], muted: ['studia__studia-zendesk'] };
-t('AC10: a muted repo\'s item is held, muted', held(MUTED, { kind: 'digest', slug: 'studia__studia-zendesk' }, at(12)), 'muted');
+t('AC10: a muted repo\'s item is held, muted', held(MUTED, { kind: 'health', slug: 'studia__studia-zendesk' }, at(12)), 'muted');
 t('AC10: an item with no kind from a muted repo is held too', held(MUTED, { kind: null, slug: 'studia__studia-zendesk' }, at(12)), 'muted');
-t('AC10: another repo shows', held(MUTED, { kind: 'digest', slug: 'studia__studia-web' }, at(12)), null);
+t('AC10: another repo shows', held(MUTED, { kind: 'health', slug: 'studia__studia-web' }, at(12)), null);
 t('production in a muted repo still shows', held(MUTED, { kind: 'production', slug: 'studia__studia-zendesk' }, at(12)), null);
+t('the check-in digest counts every repo, so the muted repo that built it does not hold it', held(MUTED, { kind: 'digest', slug: 'studia__studia-zendesk' }, at(12)), null);
 
 // ---- kinds and routes -----------------------------------------------------------------------------------
-t('kindOf reads each push key', ['urgent:a__b:X1', 'digest:2026-11-28T17:00', 'health:gh', 'the pass refused or failed: REFUSED: x', 'merge-driver', 'release-failed-abc'].map(kindOf),
-  ['production', 'digest', 'health', 'refused', 'driver', null]);
+t('kindOf reads each push key', ['urgent:a__b:X1', 'promotion:a__b:3f9c2a1:urgent', 'promotion:a__b:3f9c2a1', 'digest:2026-11-28T17:00', 'health:gh', 'the pass refused or failed: REFUSED: x', 'merge-driver', 'needs:DS-1: which copy?', 'release-failed-abc'].map(kindOf),
+  ['production', 'production', null, 'digest', 'health', 'refused', 'driver', 'needs', null]);
+t('the ask to promote a production-broken fix shows in quiet hours and a mute', held({ ...MUTED, quiet: { from: '19:00', to: '08:00' } }, { kind: kindOf('promotion:studia__studia-zendesk:3f9c2a1:urgent'), slug: 'studia__studia-zendesk' }, at(21)), null);
+
+// ---- what Desk never showed ------------------------------------------------------------------------------
+const { flushUnread, TAKEN_FILE } = N;
+const fdir = mkdtempSync(join(tmpdir(), 'notify-flush-'));
+process.on('exit', () => rmSync(fdir, { recursive: true, force: true }));
+const fbeat = (b) => writeFileSync(join(fdir, 'notifier.json'), JSON.stringify({ pid: 4242, at: '2026-11-28T10:00:40Z', read: 0, ...b }));
+const flush = (over = {}) => flushUnread({ show, dir: fdir, now: NOW, isAlive: live, ...over });
+fbeat();
+send(NOTE, { show, prefs: PREFS, dir: fdir, now: NOW, isAlive: live });
+send({ ...NOTE, body: 'DS-2: health check failed', key: 'health:x' }, { show, prefs: PREFS, dir: fdir, now: NOW, isAlive: live });
+shown = [];
+t('while Desk is the notifier the supervisor leaves its outbox alone', [flush(), shown.length], [null, 0]);
+fbeat({ quit: true, read: 0 });
+t('once Desk quit before reading them, the supervisor shows both in one notification', [flush(), shown], [{ count: 2, said: 'sent', error: null }, [[NOTE.title, `${NOTE.body} · DS-2: health check failed`]]]);
+const outboxEnd = readFileSync(join(fdir, 'notify-outbox.jsonl')).length;
+t('and records how far it took the outbox', JSON.parse(readFileSync(join(fdir, TAKEN_FILE), 'utf8')).end, outboxEnd);
+shown = [];
+t('the next tick shows them no more', [flush(), shown.length], [null, 0]);
+writeFileSync(join(fdir, 'notify-outbox.jsonl'), `${readFileSync(join(fdir, 'notify-outbox.jsonl'), 'utf8')}${JSON.stringify({ ...NOTE, body: 'DS-3: refused' })}\n`);
+fbeat({ quit: true, read: outboxEnd - 10 });
+shown = [];
+t('a line past both Desk\'s read and the supervisor\'s end is shown once', [flush()?.count, shown.map((s) => s[1])], [1, ['DS-3: refused']]);
+writeFileSync(join(fdir, 'notify-outbox.jsonl'), `${readFileSync(join(fdir, 'notify-outbox.jsonl'), 'utf8')}${JSON.stringify({ ...NOTE, body: 'DS-4' })}\n`);
+t('a notifier that fails leaves it for the next tick', [flush({ show: () => ({ via: 'osascript', error: 'timed out' }) })?.error, flush()?.count], ['timed out', 1]);
 t('routeOf opens the ticket a production key names', routeOf('studia__studia-web', { key: 'urgent:studia__studia-web:SV-4021' }), '/inbox/studia__studia-web/SV-4021');
 t('routeOf prefers a push\'s own ticket', routeOf('acme__widgets', { key: 'digest:x', ticket: 'DS-1' }), '/inbox/acme__widgets/DS-1');
 t('routeOf opens the Inbox for a push with no ticket', routeOf('acme__widgets', { key: 'digest:x' }), '/inbox');

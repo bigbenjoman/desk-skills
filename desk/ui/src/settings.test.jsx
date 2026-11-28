@@ -408,3 +408,17 @@ describe('a desk release', () => {
     expect(screen.getByText('Desk updated to 3e91b0d2 (2 commits). Supervisors move to it by themselves.').parentElement.textContent).toContain('✓');
   });
 });
+
+describe('Settings · Notifications as the supervisor reads it', () => {
+  it('the window keeps exactly what the supervisor reads back', async () => {
+    const { validNotify, NOTIFY_KINDS, DEFAULT_NOTIFY } = await import('./color-scheme.js');
+    const { normalizeNotify, KINDS, DEFAULT_NOTIFY: SUPERVISOR_DEFAULT } = await import('../../bin/notify-sender.mjs');
+    expect(NOTIFY_KINDS).toEqual(KINDS);
+    expect(DEFAULT_NOTIFY).toEqual(SUPERVISOR_DEFAULT);
+    const samples = [null, 'on', [1], {}, { off: ['digest', 'production', 'nope', 3, 'digest'] }, { off: 'digest' },
+      { quiet: { from: '19:00', to: '08:00' } }, { quiet: { from: '08:00', to: '08:00' } }, { quiet: { from: '25:00', to: '08:00' } },
+      { muted: ['a__b', '../etc', 'repo', 7, 'a__b'] }, { muted: Array.from({ length: 250 }, (_, i) => `o__r${i}`) },
+      { sender: 'supervisor' }, { sender: 'x' }];
+    for (const s of samples) expect(validNotify(s)).toEqual(normalizeNotify(s));
+  });
+});

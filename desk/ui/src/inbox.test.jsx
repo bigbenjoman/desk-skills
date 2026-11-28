@@ -111,7 +111,8 @@ describe('the Inbox list', () => {
     window.innerWidth = 1440;
     render(<Inbox get={s.get} snapshot={snapshot()} go={go} path="/inbox/studia__studia-web/SV-9999" />);
     await waitFor(() => expect(go).toHaveBeenCalledWith('/inbox'));
-    expect(await screen.findByRole('article', { name: 'SV-3844 detail' })).toBeTruthy();
+    expect(screen.getByText(/Choose an item to read its question/)).toBeTruthy();
+    expect(screen.queryByRole('article')).toBeNull();
   });
 
   it('AC9 with nothing to answer it says so, with the running workers, the next pass and the next check-in', async () => {
