@@ -284,6 +284,7 @@ const ALL_EXCLUDED = 'tickets merged, every one left out of the figures';
 const NO_BASELINE = 'no baseline recorded';
 const NO_ADMITTED = 'no tickets admitted';
 const NO_ADMITTED_COST = 'tickets admitted, none with their cost recorded';
+const ADMITTED_EXCLUDED = 'tickets admitted, every one with a cost left out of the figures';
 // Why a percentage change of `a` (a point) against `b` (a point, or the baseline) is null.
 const pctWhy = (a, b) => (a.value == null ? a.reason : b.value == null ? b.reason : b.value === 0 ? 'nothing to compare with: the earlier figure is 0' : null);
 // A metric's limit: the fix tries guardrail's rate ratio over the baseline. The page and the overview
@@ -659,10 +660,12 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
 
   // P3 cost per admitted ticket.
   const window = (from, to) => rows.filter((r) => Date.parse(r.admitted_at) >= from && Date.parse(r.admitted_at) < to);
-  // A period's tickets admitted and their mean cost, or null with the reason.
+  // A period's tickets admitted and their mean cost, or null with the reason: none admitted, none with
+  // a cost, or every one with a cost left out (a pin mismatch, say).
   const perAdmitted = (rs) => {
     const usd = round(usdMean(rs), 2);
-    return { admitted: rs.length, usd_per_admitted: usd, ...(usd == null ? { reasons: { usd_per_admitted: rs.length ? NO_ADMITTED_COST : NO_ADMITTED } } : {}) };
+    const why = !rs.length ? NO_ADMITTED : rs.some((r) => costRecorded(r.cost)) ? ADMITTED_EXCLUDED : NO_ADMITTED_COST;
+    return { admitted: rs.length, usd_per_admitted: usd, ...(usd == null ? { reasons: { usd_per_admitted: why } } : {}) };
   };
   const thisWeek = window(weekAgo, now);
   const perRepo = repos.map((r) => {

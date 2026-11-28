@@ -218,6 +218,9 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   t('DS-1068 AC7 the overview\'s cost per admitted ticket is null with a reason, never 0', j([
     why(cost.per_repo.find((r) => r.repo === 'studia-zendesk')), why(cost.per_repo.find((r) => r.repo === 'ai-agents')), why(cost.weeks_before[0]), why(cost.this_week),
   ]), '["null:tickets admitted, none with their cost recorded","null:no tickets admitted","null:no tickets admitted","16.8:"]');
+  // A week whose only ticket recorded its cost but is left out for a pin mismatch: its cost was recorded.
+  const pm = view(machine({ files: evidence(DS, [{ ...row('DS-1', 2, { cost: 20 }), pin_mismatch: true, excluded: 'pin_mismatch' }]) })).panels.cost.this_week;
+  t('DS-1068 AC7 a week whose costed tickets were all left out says so, not that none recorded a cost', why(pm), 'null:tickets admitted, every one with a cost left out of the figures');
 }
 
 // Each repo's rework share this week, cost-weighted, with its data age.
