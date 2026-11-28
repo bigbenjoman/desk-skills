@@ -312,6 +312,13 @@ export function* decideBaseSync(s) {
       if (c.person) yield* blocked(c.person);
       if (c.line) yield* heldForFix(c.line);
       gateConflict = { worker: !!c.line, line: c.line ?? c.person, said: !c.line };
+    } else if (sync.reason === 'slot') {
+      // Another push's preview build holds the slot: a later pass syncs, and it is nobody's to clear.
+      const gone = !!sync.recreate;
+      baseNotSynced = `waits for the preview-build slot (${sync.why})`;
+      yield baseLine(`base sync: ${baseNotSynced}; nothing pushed, and a later pass syncs it — ${gone ? goneNote : holdNote}`);
+      if (gone) baseHold = true;
+      else holdSpawns();
     } else if (sync.reason === 'permission') {
       const gone = !!sync.recreate;
       const why = gone
