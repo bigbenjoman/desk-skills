@@ -158,6 +158,12 @@ if (a[0] === 'pr' && a[1] === 'list') {
   const http = (body) => process.stdout.write('HTTP/2.0 200 OK\r\n\r\n' + JSON.stringify(body));
   if (m[2]) http({ check_runs: (c.runs ?? []).map(([name, status, conclusion, url]) => ({ name, status, conclusion, details_url: url ?? null })) });
   else http({ sha, parents: c.parent ? [{ sha: c.parent }] : [] });
+} else if (a[0] === 'api' && /^repos\/acme\/widgets\/actions\/runs\?head_sha=[0-9a-f]{40}&.*event=push/.test(a[1] ?? '')) {
+  // A commit's push runs to the base (base-red.mjs): every Actions run its check runs in base.json name.
+  const b = fs.existsSync('$T/base.json') ? JSON.parse(fs.readFileSync('$T/base.json', 'utf8')) : { commits: {} };
+  const c = b.commits[/head_sha=([0-9a-f]{40})/.exec(a[1])[1]] ?? {};
+  const ids = [...new Set((c.runs ?? []).map((r) => /\/actions\/runs\/(\d+)/.exec(r[3] ?? '')?.[1]).filter(Boolean))];
+  process.stdout.write('HTTP/2.0 200 OK\r\n\r\n' + JSON.stringify({ total_count: ids.length, workflow_runs: ids.map((id) => ({ id: Number(id) })) }));
 } else if (a[0] === 'api' && a.join(' ').includes('/contents/')) {
   // A file at a ref, from contents/<path>; one with no file there is GitHub's 404.
   const f = '$T/contents/' + decodeURIComponent(/contents\/([^?]+)/.exec(a.join(' '))[1]);
