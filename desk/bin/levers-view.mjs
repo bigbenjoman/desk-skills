@@ -23,14 +23,15 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HOME, BATCHES_DIR, configuredRepos, deskConfigRoot, isNone, leverRow, localDay, repoConfigValue, repoConfigValues, repoDirs, shownNames } from './desk-env.mjs';
+import { HOME, BATCHES_DIR, configuredRepos, deskConfigRoot, isNone, leverRow, localDay, repoConfigValue, repoConfigValues, repoDirs, rowStates, shownNames } from './desk-env.mjs';
 import { changeLog } from './desk-changes.mjs';
-import { REGISTRY, DECISION_RULE, KEPT_STATES as KEPT, decideChoices, isValued, preconditions, reasonWording, repoValuesOf, unassignableText } from './lever-registry.mjs';
+import { REGISTRY, DECISION_RULE, KEPT_STATES as KEPT, PAIR_CHOICES, decideChoices, isValued, preconditions, reasonWording, repoValuesOf, unassignableText } from './lever-registry.mjs';
 import { parseBaseline } from './bench-report.mjs';
 import { ageWords, renderPage } from './levers-page.mjs';
 import { reworkSummary } from './rework.mjs';
 import { withDirLock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
 import { isStateChange, spendsNeedsYou } from './lever-log.mjs';
+import { pairAsked, pairTrial } from './levers-auto.mjs';
 import * as MS from './merge-stages.mjs';
 import * as RM from './review-misses.mjs';
 import * as ST from './stuck-time.mjs';
@@ -426,6 +427,11 @@ const LEVER_OFF = Object.freeze(['reverted', 'frozen']);
 // times desk has turned the lever off there and whether one more would freeze it, the sample a new test
 // starts towards, and each `levers decide` choice with its command. Empty for a lever the registry lacks.
 function decisionView({ e, before, all, repo, base }) {
+  // An item on a pair trial (levers-evaluate.mjs raisePairVoided) is decided on the pair's key.
+  if (e.pair != null) {
+    return { reason_code: e.reason_code ?? null, pair: e.pair, levers: e.levers ?? null, evidence: e.evidence_file ? { file: e.evidence_file, line: null } : null,
+      choices: PAIR_CHOICES.map((choice) => ({ choice, command: `levers decide ${repo} ${e.pair} ${choice}` })) };
+  }
   const reg = REGISTRY[e.lever];
   if (!reg) return {};
   const last = before.filter((x) => isStateChange(x, e.lever)).at(-1);
@@ -520,10 +526,12 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   for (const r of repos) {
     const evs = r.log.rows.filter((e) => !Number.isNaN(Date.parse(e.at))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     let unassignable = false;
+    let pt;
+    const pairNow = () => (pt === undefined ? (pt = r.items ? pairTrial({ slug: r.slug, events: evs, states: rowStates(r.items), values: null }) : null) : pt);
     evs.forEach((e, i) => {
       if (e.kind !== 'needs_you') return;
       const spent = evs.slice(i + 1).some((x) => spendsNeedsYou(e, x));
-      if (spent) return;
+      if (spent || (e.pair != null && !pairAsked(e, pairNow()))) return;
       leverItems.push({ kind: 'lever', repo: r.name, lever: e.lever ?? null, at: e.at, text: e.reason ?? null, command: `needs-you list ${r.name}`,
         ...decisionView({ e, before: evs.slice(0, i), all: evs, repo: r.name, base: `${join(root, r.slug)}/` }) });
       if (e.reason_code === 'state_unreadable') unassignable = true;
@@ -692,7 +700,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   return {
     v: VERSION, generated_at: new Date(generatedAt).toISOString(), tz,
     repos: repoView, baseline,
-    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogPanel(repos, changeLogs ?? ((r) => readChangeLog(r, configRoot, now)), tz), overhead, data_quality: dataQuality, trends, merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report') },
+    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogPanel(repos, changeLogs ?? ((r) => readChangeLog(r, configRoot, now)), tz), overhead, data_quality: dataQuality, trends, merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report') },
     line,
   };
 }
@@ -711,7 +719,8 @@ function mergeStagesPanel(configured, root) {
 
 // Each repo's latest per-arm report under `key` (levers-evaluate.mjs: `ask_report`, the asks' tokens and
 // dollars per ticket by step, pushes, digests, the share defaulted and the median answer latency;
-// `handoff_report`, tickets, dollars and handoffs per ticket), for each lever whose evaluation carries
+// `handoff_report`, tickets, dollars and handoffs per ticket; `value_report`, a model lever's tickets,
+// dollars per ticket and each value's decision against the baseline), for each lever whose evaluation carries
 // one, with that lever's baseline arm: { repos: [{ name, lever, at, state, baseline, arms: { <arm>: report } }] }.
 function armPanel(repos, latest, key) {
   return {

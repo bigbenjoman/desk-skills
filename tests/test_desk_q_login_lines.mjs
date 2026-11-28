@@ -142,7 +142,12 @@ t('AC9 with none pinned', quiet(home()), true);
 subscriptions([...CLAUDE, ...CODEX]);
 const AC5 = `Codex   ${'codex-2'.padEnd('ben.lavender@me.com'.length)}  5h ██········ 16% 16:40 · 7d ███······· 27% Mon 09:00  │ default`;
 t('AC5 the Codex line names codex-2 with its bars, and no count of other logins', lines()[1], AC5);
-t('AC5 drawn at 120 columns, under the Claude line', (await drawn()).slice(0, 2).join('\n'), `${AC3}\n${AC5}`);
+// Each other Claude login with a reading has a line of its own, between the two, with
+// its own figures and resets.
+const W = 'ben.lavender@me.com'.length;
+const OTHERS = [`        ${'ben@voicepa.ai'.padEnd(W)}  5h █████····· 50% 13:20 · 7d ███████··· 70% Mon 09:00`,
+  `        ${'ben@studia.io'.padEnd(W)}  5h ·········· 0% 15:00 · 7d ·········· 4% Thu 22:00`];
+t('AC5 drawn at 120 columns, under the Claude line and the other Claude logins\'', (await drawn()).slice(0, 4).join('\n'), [AC3, ...OTHERS, AC5].join('\n'));
 codexReading(join(H, '.codex'), [100, at(24, 16, 40)], [27, at(26, 9, 0)]);
 t('AC5 the Codex default at its limit is still the one named', lines()[1].startsWith('Codex   codex-2 '), true);
 t('AC9 with the Codex default at its limit', quiet(home()), true);
@@ -176,9 +181,9 @@ t('AC7 and the narrowest drop RUNS ON too', heads.at(-1).includes('RUNS ON'), fa
 // ---- AC8: the default at its 5-hour limit until 14:05
 claudeReading(null, [1, at(24, 14, 5)], [0.61, at(27, 6, 0)]);
 const h8 = home();
-t('AC8 Home\'s ▲ usage note names the default, its limit and when its workers start again',
+t('AC8 / DS-1049 AC2 Home\'s ▲ usage note names the default, its limit, when its workers start again and the key that switches subscription',
   h8.find((l) => l.includes('▲ usage'))?.replace(/^note {2}▲ usage +/, ''),
-  'ben.lavender@me.com, the default, is at its 5-hour limit until 14:05. Its workers start again then.');
+  'ben.lavender@me.com, the default, is at its 5-hour limit until 14:05. Its workers start again then. Press 6 to switch subscription and lift it sooner.');
 t('AC8 the Claude line still names the default, its 5h bar full', lines()[0].startsWith('Claude  ben.lavender@me.com  5h ██████████ 100% 14:05'), true);
 t('AC9 with the default at its limit', quiet(h8), true);
 claudeReading(null, [0.31, at(24, 14, 5)], [0.61, at(27, 6, 0)]);

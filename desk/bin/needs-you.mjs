@@ -163,7 +163,7 @@ import { LEASE_KINDS } from './machine.mjs';
 import { saveAnswer } from './briefing.mjs';
 import { addAsk, removeAsk, readAsks, answerAsk, answerOf } from './asks.mjs';
 import { OPTION, applyByOf, neverDefault, nextCheckin, deadlineText } from './ask-defaults.mjs';
-import { finishedCloud, readArchived, readPending, recordArchived } from './cloud-worker.mjs';
+import { finishedCloud, readArchived, readPending, recordArchived, readEnded, cloudArchiveAsks } from './cloud-worker.mjs';
 import { readArchive } from './queue-store.mjs';
 import { saveNamedFixtures, MAX_BYTES, NAMED_MAX_BYTES } from './live-read.mjs';
 import { prsNaming } from './recoveries.mjs';
@@ -1470,7 +1470,25 @@ function linkItem(r, t, b, kind = 'wontDo') {
   if (kind === 'dropped') {
     need = `${t.key} is held behind ${about}, which is no longer in this batch, so nothing releases it. Is the link still right? If not, release ${t.key} from it (${freeCommand(t, b)}); if ${t.key} still needs that work, admit ${b} again (/desk-admit ${b}), and this clears`;
   } else if (kind === 'cycle') {
-    need = `${t.key} and ${about} are linked in Jira as blocking each other, so neither can wait for the other: ${b} is held behind ${t.key}, and ${t.key} does not start until this is settled. Which comes first? If ${t.key}, remove its "is blocked by ${b}" link in Jira; the next pass that reads its blockers clears this. If ${b}, removing ${b}'s link leaves its hold, so release ${b} (${freeCommand(r.q?.tickets?.[b] ?? { key: b }, t.key)}), then hold ${t.key} behind it (queue.mjs hold ${t.key} ${b}), and this clears`;
+    // b waits behind t.key, to start (held_by) or to merge (merge_order), directly or through tickets that
+    // wait behind t.key themselves. Each of b's own waits on t.key or on one of those is undone before t.key
+    // is held behind b, or each waits for the other and queue.mjs hold refuses it.
+    const bt = r.q?.tickets?.[b] ?? { key: b };
+    const behind = heldBehindOf(r.q, t.key, { merges: true });
+    const onIt = (k) => k === t.key || behind.has(k);
+    const order = keysOf(bt.merge_order);
+    const cut = order.filter(onIt);
+    const held = blockersOf(bt).filter(onIt);
+    if (!held.length && !cut.length) held.push(t.key);
+    // One command frees b from every hold in `held`: freeCommand on the last, with the others dropped first
+    // and named in freed_from, so the merge driver's --deps do not hold b behind them still.
+    const last = held.at(-1);
+    const before = held.filter((k) => k !== last);
+    const freeAll = freeCommand({ ...bt, held_by: blockersOf(bt).filter((k) => !before.includes(k)).join('|') || null,
+      freed_from: [...new Set([...keysOf(bt.freed_from), ...before])].join('|') || null }, last);
+    const undo = [...(held.length ? [`release ${b}${held.length === 1 && last === t.key ? '' : ` from ${andList(held)}`} (${freeAll})`] : []),
+      ...(cut.length ? [`take ${andList(cut)} out of ${b}'s merge order (queue.mjs set ${b} ${shellArg(`merge_order=${order.filter((k) => !cut.includes(k)).join('|') || 'null'}`)})`] : [])];
+    need = `${t.key} and ${about} are linked in Jira as blocking each other, so neither can wait for the other: ${b} is held behind ${t.key}, and ${t.key} does not start until this is settled. Which comes first? If ${t.key}, remove its "is blocked by ${b}" link in Jira; the next pass that reads its blockers clears this. If ${b}, removing ${b}'s link leaves its hold, so ${undo.join(', then ')}, then hold ${t.key} behind it (queue.mjs hold ${t.key} ${b}), and this clears`;
   } else {
     const closed = rec?.resolution ? `closed as ${rec.resolution}` : 'closed';
     const inBatch = !!r.q?.tickets?.[b];
@@ -1803,23 +1821,23 @@ function ticketlessItems(batches) {
         since: timeOf(p.since) } })));
 }
 
-// ---- finished cloud sessions (cloud-worker.mjs finishedCloud): one item a batch --------------------
-// Nothing here can archive a cloud session, so each batch's finished ones are one item, naming each
-// session and its URL; the standing batch's also lists those an archived named batch handed it. Its
-// key, `cloud-archive:<id>` (`cloud-archive:<batch>:<id>` for a named batch), carries a hash of the
-// sessions it names, so a done answers only the list that was shown: once another session finishes,
-// the old key is no longer listed and its done is refused. Done records every session it named as
-// archived (cloud-worker.mjs recordArchived).
+// ---- finished cloud sessions to archive (cloud-worker.mjs cloudArchiveAsks): one item a batch -------
+// The pass ends a done ticket's session itself, so a batch's item names only the finished sessions
+// cloudArchiveAsks says the person must archive, each with its URL and why; the standing batch's also
+// lists those an archived named batch handed it. Its key, `cloud-archive:<id>`
+// (`cloud-archive:<batch>:<id>` for a named batch), carries a hash of the sessions it names, so a done
+// answers only the list that was shown: once another session joins it, the old key is no longer listed
+// and its done is refused. Done records every session it named as archived (cloud-worker.mjs recordArchived).
 const CLOUD_ARCHIVE = 'cloud-archive';
 function cloudItems(batches) {
   return batches.filter((b) => !b.error && b.q).flatMap((r) => {
     let archive = {};
     try { archive = readArchive(r.queuePath).tickets; } catch { /* an unreadable archive lists none of its tickets */ }
-    const done = finishedCloud(r.q.tickets, archive, readArchived(r.stateDir), r.batch == null ? readPending(r.stateDir) : []);
+    const done = cloudArchiveAsks(finishedCloud(r.q.tickets, archive, readArchived(r.stateDir), r.batch == null ? readPending(r.stateDir) : []), readEnded(r.stateDir));
     if (!done.length) return [];
     const sessions = done.map((d) => d.session);
     const id = createHash('sha256').update(sessions.join('\n')).digest('hex').slice(0, 8);
-    const list = done.map((d) => `${d.name ?? d.key} ${d.url}`).join('; ');
+    const list = done.map((d) => `${d.name ?? d.key} ${d.url}${d.why ? ` (${d.why})` : ''}`).join('; ');
     return [{ r, dir: r.stateDir, t: { key: `${CLOUD_ARCHIVE}:${r.batch == null ? '' : `${r.batch}:`}${id}` }, item: { kind: CLOUD_ARCHIVE, repoLevel: true, sessions,
       need: `${done.length === 1 ? '1 cloud session has' : `${done.length} cloud sessions have`} finished in ${r.name ?? r.slug} and ${done.length === 1 ? 'is' : 'are'} still open: archive ${done.length === 1 ? 'it' : 'these'} in claude.ai/code: ${list}`,
       actions: [['done', 'once you have archived them, done records them so they are not listed again'], ['not-now']],
