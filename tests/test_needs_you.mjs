@@ -1986,8 +1986,9 @@ const rvWhy = 'the review gate counts agent-pullbot; desk posts verdicts as bigb
 const gated = (pr) => redPr(pr, { gate_hold: { item: 'health:acme__rv:reviewer', head: `h${pr}`, why: rvWhy, at: minsAgo(30 + pr - 300) } });
 put('rv', { port: 4302, beat: 1, supervised: true, gateReviewers: 'agent-pullbot', tickets: {
   'RV-1': gated(301), 'RV-2': gated(302), 'RV-3': gated(303), 'RV-4': gated(304), 'RV-5': gated(305),
-  'RV-6': redPr(306),
-  'RV-7': { ...gated(307), pr_status: { ...gated(307).pr_status, head: 'h307-moved' } },
+  // Their fix tries are spent, so their red checks need a person (issue-1747 comment 19:52).
+  'RV-6': redPr(306, { fix_tries: spentTries }),
+  'RV-7': { ...gated(307), fix_tries: spentTries, pr_status: { ...gated(307).pr_status, head: 'h307-moved' } },
 } });
 writeFileSync(join(env.HOME, '.desk-autopilot', 'acme__rv', 'health.json'), JSON.stringify({ at: minsAgo(2), results: {}, failing: [], streak: {},
   reviewer: { ok: false, kind: 'mismatch', gate: ['agent-pullbot'], login: 'bigbenjoman', why: rvWhy, fix: 'set §4 Review account to agent-pullbot with its gh config directory, or add bigbenjoman to the gate\'s reviewer list and to §4 Gate reviewers', told: true } }));

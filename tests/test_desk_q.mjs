@@ -1359,17 +1359,17 @@ await Gm.click(5, readyHeading + 1);
 t('DS-187 a click on a group heading selects nothing and opens nothing', `${Gm.crumbs()} ${selKey()}`, 'desk-q › mixed M-5');
 Gm.ui.finish(0);
 
-// AC5: passes stopped for five hours; at 60 columns the resume instruction wraps rather than being cut.
+// AC5: passes stopped for five hours; at 60 columns the resume instruction stays whole on its own line.
 put(I.T, I.env, 'halted', { port: 4840, conc: '1 / 2', beat: 300, queue: { batch: 'halted', concurrency: 1, tickets: { 'HL-1': ready } } });
 const Hs = screen({ kind: 'repo', slug: 'acme__halted' }, 60);
 await sleep(20);
 const hsFrame = Hs.frame();
 // The lines under the dates badge, which the stopped passes' item (#911) brings in, cut at this width as any badge is.
 const hsHead = hsFrame.slice(2, hsFrame.findIndex((l) => /^ +# {2}TICKET/.test(l))).filter((l) => !l.startsWith('Tickets that need your answer'));
-// A status line (the counts, who runs it) is shortened to one line (issue-1747 AC6); a sentence wraps.
-const statusLine = (l) => /^[◆●■▲✕]/.test(l);
-t('DS-187 AC5 on a narrow terminal the stopped batch\'s resume instruction wraps, never cut with …',
-  `${hsHead.filter((l) => !statusLine(l)).some((l) => l.endsWith('…'))} ${hsHead.every((l) => l.length <= 60)} ${hsHead.includes('To resume: run /desk-autopilot in halted.')}`, 'false true true');
+// No header line wraps (issue-1747 AC6): a long sentence is cut with …, but how to resume is a line
+// of its own, so it is never the one cut.
+t('DS-187 AC5 on a narrow terminal the stopped batch\'s resume instruction is whole, never cut with …',
+  `${hsHead.some((l) => l.startsWith('To resume') && l.endsWith('…'))} ${hsHead.every((l) => l.length <= 60)} ${hsHead.includes('To resume: run /desk-autopilot in halted.')}`, 'false true true');
 Hs.ui.finish(0);
 
 // ---- DS-194: a done ticket whose PR is still in CI shows as landing, from the pass's pr_status.

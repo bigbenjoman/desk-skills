@@ -236,6 +236,27 @@ const lostAt = (w) => headOf(stopped[w].Queue).find((l) => l.startsWith('The nex
 t('AC6 stopped: the lost-loop sentence names its session in full at 200 and is cut with … at 120',
   [lostAt(200).includes(`in session ${LOOP} stopped, so restart that session.`), lostAt(120).length === 120 && lostAt(120).endsWith('…')], [true, true]);
 
+// ---- comment 19:52: with no merge driver, a red PR with a fix try left waits on a worker, not on you;
+// one whose tries are spent needs you.
+const redCheck = [{ name: 'build', status: 'completed', conclusion: 'failure' }];
+repo('redpr', { conc: '2 / 3', tickets: {
+  'D-1': { state: 'done', result: { pr: 501 }, pr_status: { pr: 501, state: 'OPEN', head: 'h501', checks: redCheck } },
+  'D-2': { state: 'done', result: { pr: 502 }, pr_status: { pr: 502, state: 'OPEN', head: 'h502', checks: redCheck }, fix_tries: [{ try: 1, head: 'h0', kind: 'checks' }, { try: 2, head: 'h1', kind: 'checks' }] },
+} });
+const red = {};
+for (const w of [...WIDTHS, 1000]) red[w] = await tabs('acme__redpr', w);
+for (const w of WIDTHS) {
+  const rq = red[w].Queue, rh = headOf(rq);
+  t(`comment 19:52 at ${w}: no header line wraps`, rh.every((l) => l.length <= w) && rh.length === headOf(red[1000].Queue).length, true);
+  t(`comment 19:52 at ${w}: only the PR with its tries spent counts as needing you`, /^◆ 1 ticket needs you/.test(rh[0]), true);
+  if (w < 175) continue;
+  t(`comment 19:52 at ${w}: the red PR with a try left is merging, a worker repairs it next`, /▸ merging\s+#501 · 1 check failed · a worker repairs it next/.test(rowOf(rq, 'D-1')), true);
+  t(`comment 19:52 at ${w}: the one with its tries spent needs you to fix or re-run it`, /◆ needs you\s+#502 · 1 check failed · fix or re-run it/.test(rowOf(rq, 'D-2')), true);
+}
+const rshown = Q.loadRepos(NOW).filter((r) => r.name === 'redpr');
+t('comment 19:52: the ticket page names the try the worker makes',
+  Q.ticketScreen(rshown[0], 'D-1', { now: NOW, width: 200 }).replace(/\n▌ /g, ' ').includes('1 check failed · a worker repairs it next, try 1 of 2'), true);
+
 // ---- comment 19:50: home's NEEDS YOU cell "0 (+1 put off)" stays inside its column, so DONE and the
 // columns after it line up with their headers at every width.
 const NN = await import(join(BIN, 'not-now.mjs'));
@@ -244,9 +265,10 @@ NN.addPutOff(NN.putOffEntry({ question: 'which font?', ticket: 'O-1', inputs: {}
 for (const w of WIDTHS) {
   const L = Q.overview(Q.loadRepos(NOW), { now: NOW, avail: 30, width: w }).split('\n');
   const hdr = L.find((l) => /NEEDS YOU/.test(l)) ?? '', row = L.find((l) => l.startsWith('  putoff ')) ?? '';
-  const needsEnd = hdr.indexOf('NEEDS YOU') + 'NEEDS YOU'.length, doneEnd = hdr.indexOf('DONE') + 4;
-  t(`comment 19:50 at ${w}: the put-off cell ends under NEEDS YOU${hdr.includes('DONE') ? ' and DONE\'s count under DONE' : ''}`,
-    [row.slice(0, needsEnd).endsWith('0 (+1 put off)'), !hdr.includes('DONE') || /\d$/.test(row.slice(0, doneEnd))], [true, true]);
+  // DONE's own column, not ALL DONE BY's; narrow widths drop it.
+  const needsEnd = hdr.indexOf('NEEDS YOU') + 'NEEDS YOU'.length, doneAt = hdr.search(/ DONE(?! BY)/), doneEnd = doneAt + 5;
+  t(`comment 19:50 at ${w}: the put-off cell ends under NEEDS YOU${doneAt >= 0 ? ' and DONE\'s count under DONE' : ''}`,
+    [row.slice(0, needsEnd).endsWith('0 (+1 put off)'), doneAt < 0 || /\d$/.test(row.slice(0, doneEnd))], [true, true]);
 }
 
 console.log(fails ? `${fails} FAILED` : 'all desk-q screens checks passed');
