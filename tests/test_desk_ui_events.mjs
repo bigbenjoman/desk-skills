@@ -55,7 +55,7 @@ const WID = {
 };
 writeQueue('acme__widgets', [WID[1], WID[2], WID[4]]);
 // GAD-2 is on a fix try: its worker started on the PR it opened, so `result` is cleared and `fix` names the PR.
-writeQueue('acme__gadgets', [{ key: 'GAD-1', state: 'queued' }, { key: 'GAD-2', state: 'running', stage: '4/9', result: null, fix: { pr: 41, try: 1, of: 2 } }]);
+writeQueue('acme__gadgets', [{ key: 'GAD-1', state: 'queued' }, { key: 'GAD-2', state: 'running', stage: '4/9', result: null, fix: { pr: 41, try: 1, of: 2, what: 'install failed' } }]);
 writeFileSync(join(env.DESK_HOME, 'installed.json'), JSON.stringify({ commit: 'c0ffee1234567890', dirty: false, at: new Date().toISOString() }));
 
 // The server, with the test's clock: `skew` moves it forward without anyone waiting.
