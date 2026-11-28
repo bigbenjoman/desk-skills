@@ -38,7 +38,7 @@ import { batchCost, batchTickets, costTable, preflightLine, wallTime } from './w
 import { processRows, workerProcs, endProcs } from './worker-stop.mjs';
 import { cloudPrompt, deskReviewEnabled, cloudNeeds, cloudSetupRows, shotsRef, startCloud, findCloudPr, cloudWall, cloudName, cloudStall, cloudEta, sendCloud, cloudFixMsg, cloudFixPrompt, CLOUD_FIX_WAIT_MS, handOver, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, CLOUD_COST_UNKNOWN, readArchived, readPending, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ranInCloud } from './cloud-worker.mjs';
 import { finishedCloud, readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, CLOUD_END_WATCH_MS } from './cloud-worker.mjs';
-import { cloudCapRows, cloudSignals, nextCap, changeLine as cloudCapChangeLine } from './cloud-cap.mjs';
+import { cloudCapRows, cloudSignals, nextCap, changeLine as cloudCapChangeLine, readCap as readCloudCap, writeCap as writeCloudCap, dropCap as dropCloudCap, changesPath as cloudCapChanges, repoTickets as cloudCapTickets } from './cloud-cap.mjs';
 import { ensureBaseWorktree, syncBase, openingCommit, mergedTreeCheck, dropUnpushed, keepUnpushed, startFromKept } from './base-sync.mjs';
 import * as BL from './baseline.mjs';
 import * as UQ from './upload-queue.mjs';
@@ -3573,30 +3573,33 @@ if (cloudUnread.length && !cloudUnlocked) report.waits.push(`cloud sessions: non
 const cloudHeld = !!(ELIG_CLOUD_HELD || MAINT.hold || CLOUD.bad || cloudUnlocked || cloudUnread.length);
 // Cloud cap: adjust from data (cloud-cap.mjs): with the machine profile's cloud-cap-adjust row on, the
 // cap starts from §3b "Cloud sessions at once" and moves by one from what this pass measures, between
-// the row's floor and ceiling; the batch keeps it as cloud_cap. Off, or with a §3b row that does not
-// read, the batch keeps no record and the cap is the row's number. Each change goes in the report and
-// in <state>/cloud-cap.jsonl.
+// the row's floor and ceiling. It is the repo's, as cloudRunning is: the repo's state folder keeps it
+// (cloud-cap.json), every batch's pass reads and writes the one record, and its signals read every
+// batch's tickets, archived ones included. Off, or with a §3b row that does not read, there is no
+// record and the cap is the row's number. Each change goes in the report and in cloud-cap.jsonl.
 const CLOUD_CAP = (() => {
-  const prev = fresh.cloud_cap ?? null;
+  const repoState = E.repoStateOf(STATE);
+  const prev = readCloudCap(repoState);
   const rows = E.machineProfile() == null ? null : cloudCapRows((k) => E.machineValue(k));
   for (const p of rows?.problems ?? []) report.waits.push(`cloud cap: ${p} (machine profile)`);
   if (!rows?.on || CLOUD.bad) {
-    if (prev != null && !DRY) q('set-batch', 'cloud_cap=null');
+    if (prev != null && !DRY) { try { dropCloudCap(repoState); } catch { /* removed next pass */ } }
     return null;
   }
   const base = Math.min(rows.ceiling, Math.max(rows.floor, CLOUD.n));
   const cap = Math.min(rows.ceiling, Math.max(rows.floor, Number.isInteger(prev?.n) ? prev.n : base));
+  const stateOf = cloudCapTickets({ own: fresh, ownState: STATE, siblings: siblingQueues, repoState });
   const u = READING.seven_day ?? null;
   const signals = cloudSignals({
     cap, running: cloudRunning, waiting: spawnableCloud.length, usage: u, pace: u ? paceAt(u.resetsAt, Date.now()) : null, hold: PACE.hold && !PACE.bad,
-    tickets: fresh.tickets, cloud: ranInCloud, findings: (t) => latestPrFindings(STATE, t.key), now: Date.parse(PASS_AT), windowMin: rows.windowMin,
+    tickets: [...stateOf.keys()], cloud: ranInCloud, findings: (t) => (t?.key ? latestPrFindings(stateOf.get(t) ?? STATE, t.key) : null), now: Date.parse(PASS_AT), windowMin: rows.windowMin,
   });
   const next = nextCap(prev, base, signals, rows, PASS_AT);
   const { change, why: _why, ...stored } = next;
-  if (!DRY && JSON.stringify(stored) !== JSON.stringify(prev)) q('set-batch', `cloud_cap=${JSON.stringify(stored)}`);
+  if (!DRY && JSON.stringify(stored) !== JSON.stringify(prev)) { try { writeCloudCap(repoState, stored); } catch (e) { report.waits.push(`cloud cap: not recorded (${describeCrash(e)})`); } }
   if (change) {
     report.advanced.push(cloudCapChangeLine(change));
-    if (!DRY) { try { appendFileSync(join(STATE, 'cloud-cap.jsonl'), `${JSON.stringify({ batch: E.batchName(), ...change })}\n`); } catch { /* the report line stands */ } }
+    if (!DRY) { try { appendFileSync(cloudCapChanges(repoState), `${JSON.stringify({ batch: E.batchName(), ...change })}\n`); } catch { /* the report line stands */ } }
   }
   return next;
 })();

@@ -50,7 +50,7 @@ import { fileURLToPath } from 'node:url';
 import { repoStateOf, repoDirs, otherRepoEnv, batchPaths, deskConfigRoot, repoPortClaims, portClashes, repoConfigValue, repoConfigValues, isNone, repoPermission, mergeGrant, mergeDriverHolder, releaseCommand, concurrencyLimits, machineWhy, availableGiB, spawnGate, skillsDir, costsPath, baseFixKey, subscriptionsPath, repoSubscriptions, personStepLabels, personInputLabels, psRows, machineValue, shortName, shownNames, slugOf, cloudSessions } from './desk-env.mjs';
 import { runsInCloud, startsInCloud, toHandoff, placedFront, keysOf, cloudAble } from './pass/shared.mjs';
 import { modeLine as personModeLine, personUseRows } from './person-use.mjs';
-import { cloudCapRows, capLine as cloudCapLine } from './cloud-cap.mjs';
+import { cloudCapRows, capLine as cloudCapLine, readCap as readCloudCap } from './cloud-cap.mjs';
 import { isHeld, stoppedHold, bareHold, bareHoldText, dateHeld, badLabelText, spinePark, readJsonOrRefuse, describeCrash, batchConcurrency, needsSession, prStatusOf, checksRerun, waitingOnRead, failedWhy, settlesByScript, personStep, triagePark, holdsKept, blockerThrough, unpromotedHolds, promotionWords, openUnknowns, planFirst, planFirstClaim, planFirstDue, sessionClaim, slotHeldBy, handoffWaitText } from './batch-state.mjs';
 import { DEFAULT_PLAN_FIRST_HOURS, PLAN_FIRST_ROW, planFirstWaitMs } from './claims.mjs';
 import { attachArchive, owesReopen } from './queue-store.mjs';
@@ -4148,12 +4148,13 @@ const personHead = (r) => {
   return p ? [`${personModeLine(p.floor ?? 1)}${p.since ? ` · since ${p.since.slice(11, 16)}` : ''}`] : [];
 };
 
-// Cloud cap: adjust from data (cloud-cap.mjs), as the last pass of any of the repo's batches recorded
-// it: the cap and its last change. Only where this machine's profile has cloud-cap-adjust on.
+// Cloud cap: adjust from data (cloud-cap.mjs): the repo's one cap, as the last pass of any of its
+// batches recorded it in the repo's state folder, and its last change. Only where this machine's
+// profile has cloud-cap-adjust on.
 const cloudCapOf = (r) => {
   const rows = cloudCapRows((k) => machineValue(k));
-  if (!rows.on) return null;
-  const c = (r.batches ?? [r]).map((b) => b.q?.cloud_cap).find((x) => Number.isInteger(x?.n));
+  if (!rows.on || !r.stateDir) return null;
+  const c = readCloudCap(repoStateOf(r.stateDir));
   return c ? { rec: c, rows, n: c.n } : null;
 };
 const cloudCapHead = (r) => { const c = cloudCapOf(r); return c ? [cloudCapLine(c.rec, c.rows)] : []; };

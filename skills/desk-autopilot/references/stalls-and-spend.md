@@ -184,12 +184,15 @@ local workers; pacing, the usage limit and maintenance still hold it.
 `cloud-cap-window-min` minutes (60 unset): the cap is full with cloud-able tickets waiting, 7-day usage
 is at or under an even pace to its reset, open cloud PRs are no more than the cap or as many merged as
 opened in the window, no cloud session is erroring (a failed start, one abandoned in the window) or
-stalling (sent the retry follow-up with no PR), and cloud PRs' review findings (P0+P1 a PR, 3 finished
-tickets a side at least) are no worse than local ones. It lowers it by one when usage passes its pacing
-headroom, PRs pile up, a session errors or stalls, or cloud findings read worse, at most once a window,
-and never goes under the floor or over the ceiling. A signal it cannot read holds a raise back and
-lowers nothing. Each change is a report line ("cloud cap 4 → 5: …") and a line in
-`<state>/cloud-cap.jsonl`, and desk-q shows "cloud cap 5 (adjusts from data, 2-8) · last 4 → 5 at 13:00".
+stalling (sent the retry follow-up with no PR), and cloud PRs' review findings (P0+P1 a PR) are no
+worse than local ones; with fewer than 3 finished tickets a side logged, findings counts as holding and
+the line says "findings had no data". It lowers it by one when usage passes its pacing headroom, PRs
+pile up, a session errors or stalls, or cloud findings read worse, at most once a window, and never goes
+under the floor or over the ceiling. No usage reading holds a raise back and lowers nothing. The cap is
+the repo's, as the count it limits is: every batch's pass reads and moves the one record in the repo's
+state folder (`cloud-cap.json`), and the signals read every batch's tickets, archived ones included.
+Each change is a report line ("cloud cap 4 → 5: …") and a line in the repo's `cloud-cap.jsonl`, and
+desk-q shows "cloud cap 5 (adjusts from data, 2-8) · last 4 → 5 at 13:00".
 Once its PR is read the session is over: any later work on that PR (a review try, a fix try of any
 kind, a rework) goes to a local worker on the PR's branch at origin's tip, which pushes there.
 The report's cost table shows a cloud worker's session URL and its wall time from session start to

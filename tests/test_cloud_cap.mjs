@@ -2,9 +2,9 @@
 // layer: L1
 // covers: desk/bin/cloud-cap.mjs desk/bin/machine.mjs desk/bin/findings.mjs
 // cloud-cap.mjs on fixed ticket records and a fixed clock; the machine profile's row checks.
-import { writeFileSync, mkdirSync } from 'node:fs';
+import { writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { cloudCapRows, cloudSignals, nextCap, changeLine, capLine, adjustProblem } from '../desk/bin/cloud-cap.mjs';
+import { cloudCapRows, cloudSignals, nextCap, changeLine, capLine, adjustProblem, repoTickets, readCap, writeCap, dropCap, capPath } from '../desk/bin/cloud-cap.mjs';
 import { benchSettingError, benchWhy } from '../desk/bin/machine.mjs';
 import { latestPrFindings } from '../desk/bin/findings.mjs';
 import { scratch } from './scratch.mjs';
@@ -65,7 +65,9 @@ const allGood = { ...base, tickets: [...done('C', [0, 1, 0]), ...done('L', [1, 1
   const abandoned = { key: 'E-2', state: 'triaged', location: 'cloud', cloud: { session: 'session_2', abandoned_at: ago(200) } };
   t('issue-1711 AC2 sessions: one abandoned before the window is not', cloudSignals({ ...allGood, tickets: [...allGood.tickets, abandoned] }).sessions.ok, true);
   t('issue-1711 AC2 findings: cloud worse than local is bad', cloudSignals({ ...allGood, tickets: [...done('C', [3, 2, 2]), ...done('L', [1, 1, 0])] }).findings.ok, false);
-  t('issue-1711 AC2 findings: too few to compare is unread', cloudSignals({ ...allGood, tickets: [...done('C', [0]), ...done('L', [1, 1, 0])] }).findings.ok, null);
+  const few = cloudSignals({ ...allGood, tickets: [...done('C', [0]), ...done('L', [1, 1, 0])] }).findings;
+  t('issue-1711 AC2 findings: too few to compare holds, and says it had no data', [few.ok, /^findings had no data: .*cloud 1, local 3.*read as holding$/.test(few.why)], [true, true]);
+  t('issue-1711 AC2 findings: none logged at all holds', cloudSignals({ ...allGood, findings: () => null }).findings.ok, true);
 }
 
 const rows = { on: true, floor: 2, ceiling: 5, windowMin: 60, problems: [] };
@@ -84,6 +86,9 @@ const bad = cloudSignals({ ...allGood, hold: true });
   t('issue-1711 AC3 desk-q\'s line shows the cap and the last change', capLine(up, rows), 'cloud cap 5 (adjusts from data, 2-5) · last 4 → 5 at 13:00');
   const broken = nextCap(mid, 4, cloudSignals({ ...allGood, running: 3 }), rows, ago(-60));
   t('issue-1711 AC2 a signal not good restarts the window and holds', [broken.n, broken.good_since, broken.change], [4, null, null]);
+  const noData = cloudSignals({ ...allGood, findings: () => null });
+  const raised = nextCap(nextCap(null, 4, noData, rows, iso(NOW)), 4, noData, rows, ago(-60));
+  t('issue-1711 AC2 with no findings logged it still rises, and the change line says findings had no data', [raised.n, /findings had no data/.test(changeLine(raised.change))], [5, true]);
   const unread = nextCap(mid, 4, cloudSignals({ ...allGood, usage: null }), rows, ago(-60));
   t('issue-1711 AC2 an unread signal holds a raise back and lowers nothing', [unread.n, unread.change], [4, null]);
 }
@@ -128,6 +133,56 @@ const bad = cloudSignals({ ...allGood, hold: true });
   ].map((l) => JSON.stringify(l)).join('\n'));
   t('issue-1711 AC2 a ticket\'s findings are its latest PR review round', latestPrFindings(S, 'K-1')?.head, 'c');
   t('issue-1711 AC2 a ticket with none has none', latestPrFindings(S, 'K-2'), null);
+}
+
+// The tickets the signals read are the repo's: this batch's and its sibling batches', archived ones
+// included, each with the state folder its findings file is in. A plain batch archives a done ticket
+// whose PR merged, so the merged PRs and finished tickets live in the archive, not the live queue.
+{
+  const H = scratch('cloud-cap-repo-');
+  const repoState = join(H, 'state');
+  const sibState = join(repoState, 'batches', 'b2');
+  const own = join(H, 'repos', 'r', 'queue.json');
+  const sib = join(H, 'repos', 'r', 'batches', 'b2', 'queue.json');
+  mkdirSync(join(H, 'repos', 'r', 'batches', 'b2'), { recursive: true });
+  const fin = (key, at) => ({ key, state: 'done', location: 'cloud', result: { pr: 1 }, cloud: { pr_at: ago(at + 120) }, merged_at: ago(at) });
+  // This batch: six cloud PRs open (more than the cap of 4), its merged ones archived.
+  const live = Object.fromEntries([0, 1, 2, 3, 4, 5].map((i) => [`O-${i}`, { key: `O-${i}`, state: 'parked', location: 'cloud', cloud: { pr_at: ago(10 + i) } }]));
+  writeFileSync(own, JSON.stringify({ tickets: live }));
+  writeFileSync(own.replace(/\.json$/, '.archive.json'), JSON.stringify({ tickets: Object.fromEntries([0, 1, 2].map((i) => [`M-${i}`, fin(`M-${i}`, 5)])) }));
+  // The sibling batch: its merged ones archived too, and local finished tickets.
+  writeFileSync(sib, JSON.stringify({ tickets: {} }));
+  writeFileSync(sib.replace(/\.json$/, '.archive.json'), JSON.stringify({ tickets: Object.fromEntries([
+    ...[3, 4, 5].map((i) => [`M-${i}`, fin(`M-${i}`, 5)]),
+    ...[0, 1, 2].map((i) => [`L-${i}`, { key: `L-${i}`, state: 'done', location: 'local', result: { pr: 2 }, merged_at: ago(300) }]),
+  ]) }));
+  const { attachArchive } = await import('../desk/bin/queue-store.mjs');
+  const { readFileSync } = await import('node:fs');
+  const ownQ = attachArchive(JSON.parse(readFileSync(own, 'utf8')), own);
+  const sibs = [{ slug: 'r', batch: 'b2', path: sib, q: JSON.parse(readFileSync(sib, 'utf8')) }, { slug: 'r', batch: 'b3', path: 'x', error: 'unread' }];
+  const m = repoTickets({ own: ownQ, ownState: repoState, siblings: sibs, repoState });
+  t('issue-1711 AC2 the signals read every batch\'s tickets, archived ones included', [...m.keys()].map((x) => x.key).sort(),
+    ['L-0', 'L-1', 'L-2', 'M-0', 'M-1', 'M-2', 'M-3', 'M-4', 'M-5', 'O-0', 'O-1', 'O-2', 'O-3', 'O-4', 'O-5']);
+  t('issue-1711 AC2 a sibling\'s ticket reads its findings from that batch\'s state folder', [m.get([...m.keys()].find((x) => x.key === 'M-4')), m.get([...m.keys()].find((x) => x.key === 'M-0'))], [sibState, repoState]);
+  const fileFindings = (x) => latestPrFindings(m.get(x), x.key);
+  for (const [dir, keys, p1] of [[repoState, ['M-0', 'M-1', 'M-2'], 0], [sibState, ['M-3', 'M-4', 'M-5'], 0], [sibState, ['L-0', 'L-1', 'L-2'], 1]]) {
+    mkdirSync(join(dir, 'workers'), { recursive: true });
+    for (const k of keys) writeFileSync(join(dir, 'workers', `${k}.findings.jsonl`), JSON.stringify({ ticket: k, round: 1, reviewer: 'pr', head: 'a', p0: 0, p1 }));
+  }
+  const s = cloudSignals({ ...base, tickets: [...m.keys()], findings: fileFindings });
+  t('issue-1711 AC2 prs: archived merges count, so as many merged as opened keeps up', [s.prs.ok, /6 cloud PR\(s\) open; 6 opened and 6 merged/.test(s.prs.why)], [true, true]);
+  t('issue-1711 AC2 findings: archived finished tickets are compared', [s.findings.ok, /over 6 .* local 1 P0\+P1 a PR over 3/.test(s.findings.why)], [true, true]);
+  const liveOnly = cloudSignals({ ...base, tickets: Object.values(ownQ.tickets), findings: fileFindings });
+  t('issue-1711 AC2 read from the live tickets alone the same repo would read as piling up', liveOnly.prs.ok, false);
+
+  // The cap is the repo's: one record in the repo's state folder, which every batch reads.
+  t('issue-1711 AC3 no record reads as none', readCap(repoState), null);
+  writeCap(repoState, { n: 3, good_since: null, changed_at: ago(0), last: { from: 4, to: 3, why: 'x', at: ago(0) } });
+  t('issue-1711 AC3 the repo\'s record reads back for any batch', [readCap(repoState)?.n, capPath(repoState)], [3, join(repoState, 'cloud-cap.json')]);
+  writeFileSync(capPath(repoState), '{nope');
+  t('issue-1711 AC3 a record that does not read is none', readCap(repoState), null);
+  dropCap(repoState);
+  t('issue-1711 AC3 turned off, the record goes', existsSync(capPath(repoState)), false);
 }
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

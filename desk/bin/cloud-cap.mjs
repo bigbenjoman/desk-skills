@@ -10,19 +10,28 @@
 //             in the window
 //   sessions  no cloud session is erroring (a start that failed and parked, or one abandoned, in the
 //             window) or stalling (sent the retry follow-up for going quiet, with no PR yet)
-//   findings  cloud PRs' review findings are no worse than local ones
+//   findings  cloud PRs' review findings are no worse than local ones; with too few logged to compare
+//             (MIN_FINDINGS finished tickets a side) it holds, and its reason says it had no data
 // Down by one when any of usage, prs, sessions or findings reads bad (demand only says whether more
 // cloud room is wanted: no waiting ticket is not the cloud doing badly), at most once a window. Never
-// under the floor or over the ceiling. A signal that cannot be read (no usage reading, too few findings
-// to compare) is neither: it holds a raise back and lowers nothing.
+// under the floor or over the ceiling. A signal that cannot be read (no usage reading) is neither: it
+// holds a raise back and lowers nothing.
 //
 // The rows (machine profile Sizing, set with `desk-env machine set`; machine.mjs checks each):
 //   cloud-cap-adjust      off | on <floor>-<ceiling>   off when unset, e.g. `on 2-8`
 //   cloud-cap-window-min  minutes each raise needs every signal good, and between changes   60
 //
-// The batch keeps { n, good_since, changed_at, last } as cloud_cap (pass.mjs); each change is appended
-// to <state>/cloud-cap.jsonl and named in the pass report, and desk-q shows the cap and the last change.
+// The cap is the repo's, as the running count it limits is (every batch's cloud sessions): the repo's
+// state folder keeps { n, good_since, changed_at, last } in cloud-cap.json (capPath), which every
+// batch's pass reads and writes, and each change is appended to cloud-cap.jsonl beside it, named in the
+// pass report, and shown by desk-q. The signals read every batch's tickets, archived ones included
+// (a done ticket whose PR merged or closed moves to its queue's archive).
 
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { writeJsonAtomic } from './dir-lock.mjs';
+import { everyTicket, attachArchive } from './queue-store.mjs';
+import { BATCHES_DIR } from './desk-env.mjs';
 import { CLOUD_ADJUST_KEY as ADJUST_KEY, CLOUD_WINDOW_KEY as WINDOW_KEY, CLOUD_ADJUST_FORM as ROW_FORM, cloudAdjustProblem as adjustProblem } from './machine.mjs';
 
 export { ADJUST_KEY, WINDOW_KEY, adjustProblem };
@@ -58,6 +67,35 @@ export function cloudCapRows(get) {
   };
 }
 
+// The repo's cap record, in its state folder (desk-env.mjs repoStateOf).
+export const capPath = (repoState) => join(repoState, 'cloud-cap.json');
+export const changesPath = (repoState) => join(repoState, 'cloud-cap.jsonl');
+// The record, or null when there is none or it does not read (the cap then starts again from §3b).
+export function readCap(repoState) {
+  try {
+    const p = capPath(repoState);
+    if (!existsSync(p)) return null;
+    const r = JSON.parse(readFileSync(p, 'utf8'));
+    return r && typeof r === 'object' && Number.isInteger(r.n) ? r : null;
+  } catch { return null; }
+}
+export const writeCap = (repoState, rec) => writeJsonAtomic(capPath(repoState), rec);
+export const dropCap = (repoState) => rmSync(capPath(repoState), { force: true });
+
+// The repo's tickets the signals read, each with the state folder its findings file is in, as a Map:
+// this batch's queue `own` (state `ownState`), then each of `siblings` (borrow.mjs otherQueues entries of
+// this repo; one that did not read is skipped, as cloudRunning's count holds starts for it), every queue's
+// archived tickets included: a done ticket whose PR merged or closed moves to its queue's archive, where
+// Object.values on the live tickets does not see it, and those are the merged PRs and finished tickets
+// the prs and findings signals count. A ticket in both a queue and its archive is the live copy.
+export function repoTickets({ own, ownState, siblings = [], repoState }) {
+  const out = new Map();
+  const add = (q, dir) => { for (const t of Object.values(everyTicket(q))) if (t && typeof t === 'object') out.set(t, dir); };
+  if (own) add(own, ownState);
+  for (const o of siblings) if (o?.q) add(attachArchive(o.q, o.path), o.batch ? join(repoState, BATCHES_DIR, o.batch) : repoState);
+  return out;
+}
+
 const clamp = (n, rows) => Math.min(rows.ceiling, Math.max(rows.floor, n));
 const ms = (iso) => Date.parse(iso ?? '');
 const within = (iso, now, windowMs) => { const t = ms(iso); return Number.isFinite(t) && t <= now && now - t <= windowMs; };
@@ -69,7 +107,7 @@ const sig = (ok, why) => ({ ok, why });
 //   waiting     ready cloud-able tickets the pass could start in the cloud
 //   usage       the 7-day reading { utilization, resetsAt } or null, and `pace` its even pace in percent
 //               (usage-pace.mjs paceAt) or null, and `hold` whether pacing holds spawns
-//   tickets     the batch's ticket records
+//   tickets     the repo's ticket records, every batch's and their archives' (a list or a map)
 //   cloud(t)    whether ticket t ran in a cloud session (cloud-worker.mjs ranInCloud)
 //   findings(t) ticket t's latest PR review findings line { p0, p1 } or null
 export function cloudSignals({ cap, running, waiting, usage = null, pace = null, hold = false, tickets = [], cloud, findings = () => null, now, windowMin }) {
@@ -107,7 +145,9 @@ export function cloudSignals({ cap, running, waiting, usage = null, pace = null,
   };
   const c = score(true), l = score(false);
   const fig = (s) => (s.mean == null ? 'none' : `${Math.round(s.mean * 10) / 10} P0+P1 a PR over ${s.n}`);
-  if (c.n < MIN_FINDINGS || l.n < MIN_FINDINGS) out.findings = sig(null, `too few review findings to compare (cloud ${c.n}, local ${l.n}; ${MIN_FINDINGS} each wanted)`);
+  // Too few to compare holds (#1711's triage call): a cloud session writes no local worker log, so the
+  // cloud side may stay short for long, and an unread signal there would hold back every raise.
+  if (c.n < MIN_FINDINGS || l.n < MIN_FINDINGS) out.findings = sig(true, `findings had no data: too few review findings to compare (cloud ${c.n}, local ${l.n}; ${MIN_FINDINGS} each wanted), read as holding`);
   else out.findings = c.mean <= l.mean ? sig(true, `cloud findings ${fig(c)} are no worse than local ${fig(l)}`)
     : sig(false, `cloud findings ${fig(c)} are worse than local ${fig(l)}`);
   return out;
