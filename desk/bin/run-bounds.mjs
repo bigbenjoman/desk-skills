@@ -109,12 +109,13 @@ export function classify(body) {
 
 // What the tasks a `turbo run` names start, across every workspace package its filters leave in that
 // has that script: 'jest' only where each starts Jest as classify's 'jest', 'capped' or 'none' where
-// each sets its own cap or starts none, else 'unknown'. `opts.workspaces` (workspacePackages' list)
-// stands in for reading them from `opts.cwd`.
+// each sets its own cap or starts none, else 'unknown', as it is for a package list workspacePackages
+// marks partial. `opts.workspaces` (workspacePackages' list) stands in for reading them from `opts.cwd`.
 function turboJest(args, opts) {
   const { tasks, filters } = turboArgs(args);
-  const pkgs = filtered(opts.workspaces ?? workspacePackages(opts.cwd ?? process.cwd()), filters);
-  if (!tasks.length) return 'unknown';
+  const all = opts.workspaces ?? workspacePackages(opts.cwd ?? process.cwd());
+  if (!tasks.length || all.partial) return 'unknown';
+  const pkgs = filtered(all, filters);
   const seen = new Set();
   for (const task of tasks) {
     const bodies = pkgs.map((p) => p.scripts?.[task]).filter((x) => typeof x === 'string');

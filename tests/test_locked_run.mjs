@@ -96,6 +96,24 @@ writeFileSync(join(MID, 'package.json'), JSON.stringify({ workspaces: ['apps/*',
 t('#1753 workspacePackages expands mid-path, part-segment, ** and {a,b} globs', workspacePackages(MID).map((p) => p.dir), ['apps/web', 'libs/x/core', 'services/a/pay-svc']);
 const bm = bound(['turbo', 'run', 'test'], L, { cwd: MID });
 t('#1753 AC2 a non-Jest task under a mid-path glob sets JEST_WORKER_CAP, not -- --maxWorkers', [bm.words.join(' '), bm.env], ['turbo run test --concurrency=1', { JEST_WORKER_CAP: 4 }]);
+// A negated class excludes what it names, `[!x]` and `[^x]` alike; a ']' first in a class is one of its characters.
+const NEG = scratch('locked-run-neg-');
+for (const [d, s] of [['apps/web', { test: 'jest' }], ['apps/old', { test: 'mocha' }], ['libs/]x', { test: 'jest' }]]) {
+  mkdirSync(join(NEG, d), { recursive: true });
+  writeFileSync(join(NEG, d, 'package.json'), JSON.stringify({ name: d, scripts: s }));
+}
+writeFileSync(join(NEG, 'package.json'), JSON.stringify({ workspaces: ['apps/[!o]*', 'libs/[]]x'] }));
+const negPkgs = workspacePackages(NEG);
+writeFileSync(join(NEG, 'package.json'), JSON.stringify({ workspaces: ['apps/[^o]*'] }));
+t('#1753 workspacePackages reads [!x] and [^x] as negated classes', [negPkgs.map((p) => p.dir), negPkgs.partial, workspacePackages(NEG).map((p) => p.dir)], [['apps/web', 'libs/]x'], undefined, ['apps/web']]);
+const bn = bound(['turbo', 'run', 'test'], L, { cwd: NEG });
+t('#1753 AC1 so a negated class leaving only Jest tasks gets -- --maxWorkers', [bn.words.join(' '), bn.env], ['turbo run test --concurrency=1 -- --maxWorkers=4', null]);
+// An extglob is not read: the list is marked partial and the run falls back to JEST_WORKER_CAP.
+writeFileSync(join(NEG, 'package.json'), JSON.stringify({ workspaces: ['apps/web', 'apps/!(web)'] }));
+const ext = workspacePackages(NEG);
+const be = bound(['turbo', 'run', 'test'], L, { cwd: NEG });
+t('#1753 AC2 an extglob marks the list partial, and turbo sets JEST_WORKER_CAP, not -- --maxWorkers', [ext.map((p) => p.dir), ext.partial, be.words.join(' '), be.env],
+  [['apps/web'], true, 'turbo run test --concurrency=1', { JEST_WORKER_CAP: 4 }]);
 
 // AC3: the Jest workers under a run, from its process tree.
 const procs = [{ pid: 10, ppid: 1, cmd: 'node with-lock' }, { pid: 11, ppid: 10, cmd: 'bun run test' }, { pid: 12, ppid: 11, cmd: 'node jest' },
