@@ -33,6 +33,7 @@ import * as A from './admission.mjs';
 import { LOCK_OF, liveWaiters, lockWaitingDir } from './admit-ledger.mjs';
 import { alive, tryLock } from './dir-lock.mjs';
 import { tilde } from './logins.mjs';
+import { callerClass, priorityMode } from './lock-priority.mjs';
 import { EXIT_GAVE_UP, EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, LeaseStoreError, SAMPLE_TIMEOUT_MS, acquire, capacities, kindMode, ledgerStarts, logEvent, poolOf, sampleLoad, waitFields } from './leases.mjs';
 
 // How often a run waiting in `on` tries again: each try reads the process table.
@@ -171,7 +172,7 @@ function take({ cls, pid, timeout, words, waited = 0, express = null, lockFiles,
   const t0 = Date.now();
   const sofar = () => waited + Math.round((Date.now() - t0) / 1000);
   const look = headroom(cls, pid, say);
-  const queue = { worktree: worktree(), cmd: commandHash(words), express: !!express };
+  const queue = { worktree: worktree(), cmd: commandHash(words), express: !!express, ...(callerClass() === 'repair' ? { priority: 'repair', reorder: priorityMode(E.machineValue) } : {}) };
   const placeFields = (at) => (at ? { position: at.position, waiting: at.waiting } : {});
   try {
     const caps = capacities(E);

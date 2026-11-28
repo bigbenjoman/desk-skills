@@ -24,14 +24,16 @@
 //
 //   not run locally: test lock busy (<holder>); CI's required tests cover it
 //
-// A run queued on the browser lock is never stopped: CI does not cover a screenshot.
+// A run queued on the browser lock is never stopped: CI does not cover a screenshot. Nor is a base
+// sync's or red-main repair's, with the lock-priority-repair lever on (lock-priority.mjs): it waits.
 // It never detaches or re-parents anything: the run stays a child of the worker's session, so the
 // session ending kills it as before and no lock slot outlives the worker.
 // Exits 0 with one of those, 2 on a usage error or a run it cannot read.
 import { existsSync, readFileSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { lockDir, psRows } from './desk-env.mjs';
+import { lockDir, machineValue, psRows } from './desk-env.mjs';
+import { waitsForever } from './lock-priority.mjs';
 import { etimeSeconds, holdersNow, holdersText, wrapperOf } from './suite-wait.mjs';
 import { claudeAncestor } from './leases.mjs';
 
@@ -166,7 +168,7 @@ export function main(argv = process.argv.slice(2), { out = console.log, err = co
     a.file = real;
   }
   const poll = Number(process.env.DESK_WAIT_POLL_MS) || 2000;
-  const skipAfter = Number(process.env.DESK_WAIT_SKIP_AFTER) || SKIP_AFTER;
+  const skipAfter = waitsForever(machineValue) ? Infinity : Number(process.env.DESK_WAIT_SKIP_AFTER) || SKIP_AFTER;
   const deadline = Date.now() + a.max * 1000;
   let started = null; // a pid's start (ms), so a reused pid is not the run
   // The run as it stands now, from a fresh read of the process table; null when ps cannot be read.
