@@ -605,7 +605,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('AC1 the slices are written beside the view as view/changes-<n>.json', j(readdirSync(join(out, 'view')).sort()), '["changes-1.json","changes-2.json"]');
   t('AC1 a page an earlier build left beyond the last is removed', existsSync(join(out, 'view', 'changes-9.json')), false);
   t('AC1 7 calendar days a page, page 1 ending today', j([p1.from_day, p1.to_day, p2.from_day, p2.to_day, p1.window_days, p1.pages]), '["2026-11-09","2026-11-15","2026-11-02","2026-11-08",7,2]');
-  t('AC1 newest first, by day and within it', j([p1.days.map((d) => d.day), e1.every((e, i, a) => !i || Date.parse(a[i - 1].at) >= Date.parse(e.at))]), j([['2026-11-15', '2026-11-14', '2026-11-12', '2026-11-11'], true]));
+  t('AC1 newest first, by day and within it', j([p1.days.map((d) => d.day), e1.every((e, i, a) => !i || Date.parse(a[i - 1].at) >= Date.parse(e.at))]), j([['2026-11-15', '2026-11-14', '2026-11-13', '2026-11-12', '2026-11-11'], true]));
   t('AC1 an older change is on the page holding its day', j(e2.map((e) => e.pr)), '[1500]');
   const settings = e1.filter((e) => e.kind === 'settings');
   t('AC1 a row that reads none on both sides is left out', settings.some((e) => e.rows.some((r) => r.row === 'Unit tests' && r.now?.length === 0)), false);
