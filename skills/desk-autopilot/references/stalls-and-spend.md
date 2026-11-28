@@ -161,6 +161,18 @@ in a terminal, since a first start on a login asks a question nothing answers in
 Cloud starts have their own limit, §3b "Cloud sessions at once" (unset is 4): a cloud session takes
 no local slot and is not counted in the repo or machine cap or the memory pool, so it starts beside the
 local workers; pacing, the usage limit and maintenance still hold it.
+**Cloud cap: adjust from data** (the machine profile's `cloud-cap-adjust`, off unless set to
+`on <floor>-<ceiling>`, e.g. `desk-env machine set cloud-cap-adjust="on 2-8"`): the cap starts from
+"Cloud sessions at once" and the pass raises it by one once all of these have held for
+`cloud-cap-window-min` minutes (60 unset): the cap is full with cloud-able tickets waiting, 7-day usage
+is at or under an even pace to its reset, open cloud PRs are no more than the cap or as many merged as
+opened in the window, no cloud session is erroring (a failed start, one abandoned in the window) or
+stalling (sent the retry follow-up with no PR), and cloud PRs' review findings (P0+P1 a PR, 3 finished
+tickets a side at least) are no worse than local ones. It lowers it by one when usage passes its pacing
+headroom, PRs pile up, a session errors or stalls, or cloud findings read worse, at most once a window,
+and never goes under the floor or over the ceiling. A signal it cannot read holds a raise back and
+lowers nothing. Each change is a report line ("cloud cap 4 → 5: …") and a line in
+`<state>/cloud-cap.jsonl`, and desk-q shows "cloud cap 5 (adjusts from data, 2-8) · last 4 → 5 at 13:00".
 Once its PR is read the session is over: any later work on that PR (a review try, a fix try of any
 kind, a rework) goes to a local worker on the PR's branch at origin's tip, which pushes there.
 The report's cost table shows a cloud worker's session URL and its wall time from session start to

@@ -13,6 +13,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { arch as osArch, cpus, platform as osPlatform } from 'node:os';
 import { join } from 'node:path';
+import { ADJUST_KEY as CLOUD_ADJUST_KEY, WINDOW_KEY as CLOUD_WINDOW_KEY, adjustProblem as cloudAdjustProblem } from './cloud-cap.mjs';
 
 export const HARDWARE_KEYS = Object.freeze([
   'model', 'chip', 'cpu-cores', 'performance-cores', 'efficiency-cores', 'gpu-cores',
@@ -145,6 +146,11 @@ const BENCH_RULES = Object.freeze({
   'person-use-cpu': { ok: (n) => n > 0, want: 'a number of CPU cores over 0', why: 'CPU cores over person-baseline-cpu that read as the person using this computer' },
   'person-use-floor': { ok: (n) => Number.isInteger(n) && n >= 0, want: 'a whole number of local workers', why: 'the local cap while the person uses this computer, for local-only tickets' },
   'person-use-calm-min': { ok: (n) => n >= 0, want: 'a number of minutes', why: 'minutes the person\'s use must stay under the threshold before the local cap comes back' },
+  // Cloud cap: adjust from data (cloud-cap.mjs).
+  [CLOUD_ADJUST_KEY]: { text: true, problem: (v) => cloudAdjustProblem(v),
+    why: 'Cloud cap: adjust from data: on <floor>-<ceiling> raises or lowers the cloud cap by one from measured cloud signals; off when unset' },
+  [CLOUD_WINDOW_KEY]: { ok: (n) => n > 0, want: 'a number of minutes over 0',
+    why: 'minutes every cloud signal must stay good before the cloud cap rises, and between changes; 60 when unset' },
 });
 // The lever rows profileProblems checks, each with what reads as off when its row is wrong.
 const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off']]);
