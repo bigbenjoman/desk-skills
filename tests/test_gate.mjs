@@ -653,7 +653,9 @@ rmSync(gtmp, { recursive: true, force: true });
   writeFileSync(join(dir, 'main-only.txt'), 'm\n'); g(['add', '.']); g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'main moves']);
   g(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
   const ghFailing = (times) => { const calls = { gh: 0 }; return { calls, run: () => { if (++calls.gh <= times) throw new Error('HTTP 502'); return 'from-gh.ts\n'; } }; };
-  const read = (gh, git = g) => { const waits = []; const files = (() => { try { return readPrFiles({ repo: 'a/b', n: '7', base: 'main', head, run: gh.run, git, sleep: (ms) => waits.push(ms) }); } catch { return null; } })(); return { files, waits, calls: gh.calls.gh }; };
+  // The scratch repo has no remote: its fetch answers as a reached origin would, with origin/main set above.
+  const fetched = (args) => (args[0] === 'fetch' ? '' : g(args));
+  const read = (gh, git = fetched) => { const waits = []; const files = (() => { try { return readPrFiles({ repo: 'a/b', n: '7', base: 'main', head, run: gh.run, git, sleep: (ms) => waits.push(ms) }); } catch { return null; } })(); return { files, waits, calls: gh.calls.gh }; };
   t('DS-1097 the retries wait 2 then 8 seconds: three gh reads in all', JSON.stringify(FILES_RETRY_MS), '[2000,8000]');
   t('DS-1097 AC1 gh failing once then answering: the retry\'s list is used, after one 2s wait', JSON.stringify(read(ghFailing(1))), JSON.stringify({ files: ['from-gh.ts'], waits: [2000], calls: 2 }));
   t('DS-1097 AC2 gh failing three times: the files come from git\'s diff since the merge base, both sides of the rename, nothing main changed',
@@ -661,6 +663,7 @@ rmSync(gtmp, { recursive: true, force: true });
   t('DS-1097 AC3 gh and git both failing: readPrFiles throws, so prHolds gives no files and no hold',
     JSON.stringify(read(ghFailing(3), () => { throw new Error('not a git repository'); })), JSON.stringify({ files: null, waits: [2000, 8000], calls: 3 }));
   t('DS-1097 a head git does not have is not read as no files', read(ghFailing(3), (args) => (args[0] === 'fetch' ? '' : g(args.map((a) => (a === head ? 'f'.repeat(40) : a))))).files, null);
+  t('DS-1097 a fetch that fails is git failing: no diff against a base that may be stale', read(ghFailing(3), g).files, null);
   t('DS-1097 nameStatusFiles keeps both sides of a rename or copy, NUL-separated paths whole',
     JSON.stringify(nameStatusFiles('M\0a b.ts\0R087\0old/x.ts\0new/x.ts\0C100\0src.ts\0copy.ts\0D\0gone.ts\0')), JSON.stringify(['a b.ts', 'new/x.ts', 'old/x.ts', 'copy.ts', 'src.ts', 'gone.ts']));
 }

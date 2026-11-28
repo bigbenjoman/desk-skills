@@ -1231,6 +1231,14 @@ try_pr(){ # try_pr <n> <key> [epic] -> 0 when it merged
   EPIC_KEY=""; [ "${3:-}" = epic ] && EPIC_KEY="$key"
   backed_off "$n" && { log "#$n backed off after a refused merge — retrying later"; return 1; }
   g=$(node "$GATE" pr "$n" --repo "$REPO" --merger "$AUTHOR" --files-cache "$SD/pr-files.json" 2>&1) || { log "#$n could not be evaluated: $(printf '%s' "$g" | tail -1)"; return 1; }
+  # Files neither gh nor git could give: no merge and no person's hold, and an armed auto-merge is
+  # disarmed where its holds apply, as a hold would have it.
+  out=$(printf '%s' "$g" | jq -r '.unevaluated // empty')
+  if [ -n "$out" ]; then
+    [ "$(printf '%s' "$g" | jq -r .holdsApply)" = true ] && disarm "$n" "$g"
+    log "#$n could not be evaluated: $out"
+    return 1
+  fi
   sha=$(printf '%s' "$g" | jq -r .sha); ms=$(printf '%s' "$g" | jq -r .mergeState); state=$(printf '%s' "$g" | jq -r .gate.state)
   # The epic PR merges the batch base into §0 Default branch.
   [ -n "$EPIC_KEY" ] && want=$(printf '%s' "$g" | jq -r .defaultBranch)

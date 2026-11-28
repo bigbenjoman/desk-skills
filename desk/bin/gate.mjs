@@ -31,7 +31,7 @@
 //                            class, an approval, a change to the checks, or `person only`)
 //   holdKind(hold)           'routine' (it names one), 'person', or 'agent' (a check with no routine)
 //   agentLast(holds)         the holds with every 'agent' one after the rest, the row's order otherwise
-//   readPrFiles({ repo, n, base, head, run, git, sleep, delays }) -> the PR's files from gh, retried
+//   readPrFiles({ repo, n, base, head, run, git, sleep }) -> the PR's files from gh, retried
 //                            after each FILES_RETRY_MS wait, else from git's diff since the merge base; throws
 //                            when neither reads
 //   matchHolds(files, holds, contents) -> [{ glob, why, routine, files }]
@@ -72,7 +72,9 @@
 //     holds (each { glob, why, routine, files, count }), holdsMet (the code-owner holds `merger` alone
 //     owns, so not holding it),
 //     defaultBranch (§0), holdsApply (the PR's base is that branch, so its holds hold it),
-//     waiver (flakyWaiver's verdict, with the failing run ids of the checks it would waive)
+//     waiver (flakyWaiver's verdict, with the failing run ids of the checks it would waive);
+//     or, when §4 Merge holds are set and neither gh nor git gives the files, only { number, sha, base,
+//     autoMerge, holdsApply, unevaluated: why }
 //   node gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]
 //     one JSON object { head, base, holds: [{ glob, why, files }] }: the holds the PR's files fall under
 //     that leave its merge to a person, read as `pr` reads them; none on a PR into any other base
@@ -93,6 +95,8 @@ import { fileURLToPath } from 'node:url';
 import { parseWorkflow, branchEvents, checkNameOf, checkIsJob } from './desk-ci.mjs';
 import { ASK_TERMS } from './decisions.mjs';
 import { openCache } from './read-cache.mjs';
+import { sleepSync } from './dir-lock.mjs';
+import { execGit } from './remote-git.mjs';
 import { parseFlaky, parseStateChecks, STATE_KINDS, DEFAULT_STATE_CHECKS, parseHolds, ROUTINE_MARK, NO_REASON } from './config-schema.mjs';
 
 export const FAILED = new Set(['failure', 'error', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
@@ -414,7 +418,6 @@ export function prFilesAt({ cache, repo, n, head, read }) {
 
 // The waits before each gh retry of a PR's file list: three reads in all, then git.
 export const FILES_RETRY_MS = [2000, 8000];
-const sleepMs = (ms) => { if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
 // `git diff --name-status -z` output as paths, both sides of a rename or copy, as PR_FILES_JQ reads them.
 export function nameStatusFiles(out) {
   const parts = String(out ?? '').split('\0').filter(Boolean), files = [];
@@ -425,15 +428,16 @@ export function nameStatusFiles(out) {
   return files.filter(Boolean);
 }
 // The files PR n changes: gh's list, read again after each FILES_RETRY_MS wait when it fails, then the
-// local repo's diff from the merge base with origin/<base> to the head (fetched first, best effort).
-// Throws when neither can be read. run: gh; git: git in the repo the driver runs in.
-export function readPrFiles({ repo, n, base, head, run = gh, git = gitRun, sleep = sleepMs, delays = FILES_RETRY_MS }) {
+// local repo's diff from the merge base with origin/<base> to the head, both fetched first: a stale
+// origin/<base> would put files the base has since changed on the PR. Throws when neither can be read.
+// run: gh; git: git in the repo the driver runs in, a fetch bounded by remote-git.mjs.
+export function readPrFiles({ repo, n, base, head, run = gh, git = gitRun, sleep = sleepSync }) {
   for (let i = 0; ; i++) {
     try { return run(['api', '--paginate', `repos/${repo}/pulls/${n}/files?per_page=100`, '--jq', PR_FILES_JQ]).split('\n').filter(Boolean); }
-    catch (e) { if (i >= delays.length) { if (!head || !base) throw e; break; } }
-    sleep(delays[i]);
+    catch (e) { if (i >= FILES_RETRY_MS.length) { if (!head || !base) throw e; break; } }
+    sleep(FILES_RETRY_MS[i]);
   }
-  try { git(['fetch', '-q', 'origin', base, `pull/${n}/head`]); } catch { /* the refs already here may do */ }
+  git(['fetch', '-q', 'origin', base, `pull/${n}/head`]);
   const since = git(['merge-base', `origin/${base}`, head]).trim();
   return nameStatusFiles(git(['diff', '--name-status', '-M', '-z', since, head]));
 }
@@ -789,7 +793,7 @@ export const staleVerdict = (line) => {
   return verdict || /\bno (?:[\w.-]+ ){0,2}review (?:at|for|on) |\breview\b[^.]*\bnot (?:at |for )?the head\b/i.test(s);
 };
 export const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
-const gitRun = (args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+const gitRun = (args) => execGit('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
 // The workflow runs on a commit, in the shape evaluateGate reads. Throws when gh cannot list them.
 export const readRuns = (repo, sha) =>
   JSON.parse(gh(['run', 'list', '--repo', repo, '--commit', sha, '--limit', '100', '--json', 'databaseId,name,workflowName,status,conclusion']));
@@ -862,27 +866,31 @@ if (isMain) {
         for (const r of byJob) ids.delete(r);
       }
       const owned = await prHolds({ repo, n, pr, holds, defaultBranch, cache: optOf(rest, '--files-cache'), merger: optOf(rest, '--merger') });
-      // Never merged on an unknown file list, and never held for a person over one: the driver logs it
-      // not evaluated and reads it again next loop.
-      if (owned.files == null && holds.length) throw new Error(`PR #${n}'s files could not be read from gh or git, so §4 Merge holds were not checked`);
-      const filesOk = owned.files != null;
-      const files = owned.files ?? [];
-      const held = agentLast(owned.held);
-      const notes = (f) => { const a = jobAnnotations(repo, jobOf(f)); return a === undefined ? undefined : failureNotes(a); };
-      const waiver = flakyWaiver(checks, { required, advisory, runs, flaky: loadFlaky(E), files: filesOk ? files : null, notes });
-      // The failing runs of the checks it would waive, for the ticket filed after the merge.
-      if (waiver) waiver.runs = [...new Set(gate.failing.filter((f) => waiver.checks.includes(f.name)).map((f) => f.runId).filter(Boolean))];
-      if (waiver && !waiver.runs.length) waiver.runs = [...ids];
-      console.log(JSON.stringify({
-        number: pr.number, title: pr.title ?? '', sha: pr.headRefOid, head: pr.headRefName, base: pr.baseRefName, isDraft: pr.isDraft,
-        mergeState: pr.mergeStateStatus, reviewDecision: pr.reviewDecision || 'NONE', autoMerge: !!pr.autoMergeRequest,
-        gate: { ...gate, failedRuns: [...ids], failedJobs, stateFailing: state },
-        externalReview: externalPassed(checks, stateChecks),
-        holds: held.map((h) => ({ glob: h.glob, why: h.why, routine: h.routine ?? null, files: h.files.slice(0, 5), count: h.files.length })),
-        holdsMet: owned.satisfied.map(({ glob, why }) => ({ glob, why })),
-        defaultBranch, holdsApply: pr.baseRefName === defaultBranch,
-        waiver, files: filesOk ? files : null,
-      }));
+      // Never merged on an unknown file list, and never held for a person over one: the driver disarms
+      // its auto-merge, logs it not evaluated and reads it again next loop.
+      if (owned.files == null && holds.length) {
+        console.log(JSON.stringify({ number: pr.number, sha: pr.headRefOid, base: pr.baseRefName, autoMerge: !!pr.autoMergeRequest,
+          holdsApply: pr.baseRefName === defaultBranch, unevaluated: `PR #${n}'s files could not be read from gh or git, so §4 Merge holds were not checked` }));
+      } else {
+        const filesOk = owned.files != null;
+        const files = owned.files ?? [];
+        const held = agentLast(owned.held);
+        const notes = (f) => { const a = jobAnnotations(repo, jobOf(f)); return a === undefined ? undefined : failureNotes(a); };
+        const waiver = flakyWaiver(checks, { required, advisory, runs, flaky: loadFlaky(E), files: filesOk ? files : null, notes });
+        // The failing runs of the checks it would waive, for the ticket filed after the merge.
+        if (waiver) waiver.runs = [...new Set(gate.failing.filter((f) => waiver.checks.includes(f.name)).map((f) => f.runId).filter(Boolean))];
+        if (waiver && !waiver.runs.length) waiver.runs = [...ids];
+        console.log(JSON.stringify({
+          number: pr.number, title: pr.title ?? '', sha: pr.headRefOid, head: pr.headRefName, base: pr.baseRefName, isDraft: pr.isDraft,
+          mergeState: pr.mergeStateStatus, reviewDecision: pr.reviewDecision || 'NONE', autoMerge: !!pr.autoMergeRequest,
+          gate: { ...gate, failedRuns: [...ids], failedJobs, stateFailing: state },
+          externalReview: externalPassed(checks, stateChecks),
+          holds: held.map((h) => ({ glob: h.glob, why: h.why, routine: h.routine ?? null, files: h.files.slice(0, 5), count: h.files.length })),
+          holdsMet: owned.satisfied.map(({ glob, why }) => ({ glob, why })),
+          defaultBranch, holdsApply: pr.baseRefName === defaultBranch,
+          waiver, files: filesOk ? files : null,
+        }));
+      }
     } else if (cmd === 'held') {
       const n = rest[0];
       if (!/^\d+$/.test(n ?? '')) throw new Error('usage: gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]');
