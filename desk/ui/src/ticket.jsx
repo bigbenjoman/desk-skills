@@ -330,7 +330,7 @@ function Description({ html }) {
   );
 }
 
-function PendingWrites({ writes }) {
+function PendingWrites({ writes, go }) {
   if (!writes.length) return null;
   const one = writes.length === 1;
   return (
@@ -339,6 +339,7 @@ function PendingWrites({ writes }) {
       {writes.map((w, i) => (
         <pre key={i} className="m-0 rounded-md border border-border bg-background px-3 py-2.5 font-mono text-[12.5px] leading-5 break-words whitespace-pre-wrap">{gateBlock(w)}</pre>
       ))}
+      <span><button type="button" className={BTN} onClick={() => go('/inbox')}>Approve in Inbox</button></span>
     </div>
   );
 }
@@ -372,7 +373,7 @@ function JiraIssue({ issue, asOf, refresh }) {
   );
 }
 
-export function JiraTab({ t, get, base }) {
+export function JiraTab({ t, get, base, go }) {
   const [read, setRead] = useState(null);
   const [n, setN] = useState(0);
   const refresh = useCallback(() => setN((x) => x + 1), []);
@@ -397,7 +398,7 @@ export function JiraTab({ t, get, base }) {
       )}
       {(read?.state === 'auth' || read?.state === 'error') && <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{read.text}</p>}
       {read?.state === 'ok' && <JiraIssue issue={read.issue} asOf={read.as_of} refresh={refresh} />}
-      <PendingWrites writes={writes} />
+      <PendingWrites writes={writes} go={go} />
       {url && read?.state !== 'none' && <span><button type="button" className={BTN} onClick={external(url)}>Open in Jira <Icon name="arrow-up-right" size={12} /></button></span>}
     </div>
   );
@@ -428,7 +429,7 @@ export function TicketPage({ path, go, snapshot, get = (u, o) => fetch(u, o) }) 
   return (
     <div className="flex min-h-full flex-col">
       <Header t={t} tab={TABS.includes(tab) ? tab : 'overview'} go={go} base={base} />
-      {tab === 'pr' ? <PrTab t={t} get={get} base={api} /> : tab === 'jira' ? <JiraTab t={t} get={get} base={api} /> : <Overview t={t} go={go} />}
+      {tab === 'pr' ? <PrTab t={t} get={get} base={api} /> : tab === 'jira' ? <JiraTab t={t} get={get} base={api} go={go} /> : <Overview t={t} go={go} />}
     </div>
   );
 }
