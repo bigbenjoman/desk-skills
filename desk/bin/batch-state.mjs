@@ -214,6 +214,12 @@ export function parkApproval(stateDir, key, question) {
       ? `its park file is on another question ("${fileQ}") than the one parked on, so its approve is an earlier round's`
       : 'its park file carries no approve object ({"kind", "target", "body"}) holding the exact text to approve' };
 }
+// The write parked ticket `t` waits for the person to approve, as the Inbox and the ticket page show it:
+// { kind, target, body }, the body verbatim; null where it waits on none.
+export function approveOf(t) {
+  const a = t?.state === 'parked' ? t.park?.approve : null;
+  return a?.body ? { kind: String(a.kind ?? ''), target: String(a.target ?? ''), body: String(a.body) } : null;
+}
 
 // The fields a worker's park file declares: its question, and the write it awaits approval of.
 const PARK_FILE_FIELDS = Object.freeze({ question: null, approve: Object.freeze([...APPROVE_FIELDS]) });

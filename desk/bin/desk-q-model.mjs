@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { repoStateOf, repoDirs, otherRepoEnv, batchPaths, deskConfigRoot, repoPortClaims, portClashes, repoConfigValue, repoConfigValues, isNone, repoPermission, mergeGrant, mergeDriverHolder, releaseCommand, concurrencyLimits, machineWhy, availableGiB, spawnGate, skillsDir, costsPath, baseFixKey, subscriptionsPath, repoSubscriptions, personStepLabels, personInputLabels, psRows, machineValue, shortName, shownNames, slugOf, quietStateName, cloudSessions } from './desk-env.mjs';
 import { runsInCloud, startsInCloud, toHandoff, placedFront, keysOf, cloudAble } from './pass/shared.mjs';
 import { modeLine as personModeLine } from './person-use.mjs';
-import { isHeld, stoppedHold, bareHold, bareHoldText, dateHeld, badLabelText, spinePark, readJsonOrRefuse, describeCrash, batchConcurrency, needsSession, prStatusOf, checksRerun, waitingOnRead, failedWhy, settlesByScript, personStep, triagePark, holdsKept, blockerThrough, unpromotedHolds, promotionWords, openUnknowns, planFirst, planFirstClaim, planFirstDue, sessionClaim, slotHeldBy, handoffWaitText } from './batch-state.mjs';
+import { isHeld, stoppedHold, bareHold, bareHoldText, dateHeld, badLabelText, spinePark, readJsonOrRefuse, describeCrash, batchConcurrency, needsSession, prStatusOf, checksRerun, waitingOnRead, failedWhy, settlesByScript, personStep, triagePark, holdsKept, blockerThrough, unpromotedHolds, promotionWords, openUnknowns, planFirst, planFirstClaim, planFirstDue, sessionClaim, slotHeldBy, handoffWaitText, approveOf } from './batch-state.mjs';
 import { DEFAULT_PLAN_FIRST_HOURS, PLAN_FIRST_ROW, planFirstWaitMs } from './claims.mjs';
 import { attachArchive, mergedPrs, owesReopen } from './queue-store.mjs';
 import { PRODUCTION_BROKEN } from './promotion.mjs';
@@ -4857,8 +4857,9 @@ function spawnOf(file) {
 }
 // The repo a ticket's PR is in: the one its status names (a ticket done on a PR in another repo), else
 // the repo's §0 GitHub repo, else its slug's.
-const prRepoOf = (r, ps) => String(ps?.url ?? '').match(/github\.com\/([^/]+\/[^/]+)\/pull\//)?.[1]
-  ?? (() => { try { const v = repoConfigValue(r.slug, 'gh-repo'); return v && !isNone(v) ? v : null; } catch { return null; } })()
+const prRepoOf = (r, ps) => String(ps?.url ?? '').match(/github\.com\/([^/]+\/[^/]+)\/pull\//)?.[1] ?? ghRepoOf(r);
+// Batch `r`'s repo on GitHub, where its own issues are: its §0 GitHub repo, else its slug's.
+export const ghRepoOf = (r) => (() => { try { const v = repoConfigValue(r.slug, 'gh-repo'); return v && !isNone(v) ? v : null; } catch { return null; } })()
   ?? r.slug.replace('__', '/');
 
 // The PR & CI tab's verdict on ticket `key`'s PR as GitHub has it now, `ps` shaped as the pass records
@@ -4934,9 +4935,7 @@ export function ticketPageJson(r, key, { now = Date.now(), checkin = false } = {
     pos: x?.pos ?? null, places: r.places ?? null, title: tr.summary ?? null,
     stage: k === 'running' ? stageOf(x) : null,
     question: t.state === 'parked' ? t.park?.question ?? null : null, open_questions: t.open_questions ?? 0,
-    // The write its park waits for the person to approve, its text verbatim.
-    approve: t.state === 'parked' && typeof t.park?.approve?.body === 'string'
-      ? { kind: String(t.park.approve.kind ?? ''), target: String(t.park.approve.target ?? ''), body: t.park.approve.body } : null,
+    approve: approveOf(t),
     hold: h ? { text: h.text } : null, stopped: stoppedBy(r, k, t, heldAsks(t) ? null : h), behind, wait: ['ready', 'queued'].includes(k) ? startWait(r, t) : null,
     collides: keysOf(t.collides_with),
     fix: f ? { try: f.try ?? null, of: f.of ?? null } : null,

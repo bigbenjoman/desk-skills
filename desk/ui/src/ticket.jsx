@@ -7,6 +7,7 @@ import { Icon } from './icons.jsx';
 import { TicketLink } from './frame.jsx';
 import { ticketPath } from './routes.js';
 import { clock } from './system.jsx';
+import { GateBlock, isJiraWrite } from './gate.jsx';
 
 export const NO_FILES = 'No files listed. The worker decides scope.';
 export const NO_PR = 'No PR yet. The worker opens one at stage 7/9 (PR).';
@@ -200,18 +201,8 @@ function Verdict({ v, asOf, refresh }) {
 }
 
 function JobLog({ get, base, job }) {
-  const [log, setLog] = useState(null);
-  useEffect(() => {
-    let live = true;
-    (async () => {
-      try {
-        const r = await get(`${base}/pr/jobs/${job}/log`);
-        const body = await r.json();
-        if (live) setLog(r.ok ? body : { error: body?.error?.message ?? "The job log can't be read." });
-      } catch { if (live) setLog({ error: "The server didn't answer, so the job log can't be read." }); }
-    })();
-    return () => { live = false; };
-  }, [get, base, job]);
+  const [log] = useRead(get, `${base}/pr/jobs/${job}/log`,
+    (m) => ({ error: m === null ? "The server didn't answer, so the job log can't be read." : m || "The job log can't be read." }), []);
   if (!log) return <p className="m-0 text-xs text-muted-fg">Reading the job log…</p>;
   if (log.error) return <p className="m-0 text-xs text-fail">{log.error}</p>;
   return (
@@ -251,22 +242,31 @@ function Checks({ checks, get, base }) {
   );
 }
 
-export function PrTab({ t, get, base }) {
+// GET `url`'s JSON, read again when `deps` change or on refresh(), none while `url` is null: [read,
+// refresh], read null until the first answer. A refused read is failed(its message, else ''), and no
+// answer failed(null, the last read).
+function useRead(get, url, failed, deps) {
   const [read, setRead] = useState(null);
   const [n, setN] = useState(0);
   const refresh = useCallback(() => setN((x) => x + 1), []);
   useEffect(() => {
-    if (!t.pr) return undefined;
+    if (!url) return undefined;
     let live = true;
     (async () => {
       try {
-        const r = await get(`${base}/pr`);
+        const r = await get(url);
         const body = await r.json();
-        if (live) setRead(r.ok ? body : { error: body?.error?.message ?? "The PR can't be read." });
-      } catch { if (live) setRead({ error: "The server didn't answer, so the PR can't be read." }); }
+        if (live) setRead(r.ok ? body : failed(String(body?.error?.message ?? '')));
+      } catch { if (live) setRead((was) => failed(null, was)); }
     })();
     return () => { live = false; };
-  }, [get, base, n, t.pr?.number]);
+  }, [get, url, n, ...deps]);
+  return [read, refresh];
+}
+
+export function PrTab({ t, get, base }) {
+  const [read, refresh] = useRead(get, t.pr ? `${base}/pr` : null,
+    (m) => ({ error: m === null ? "The server didn't answer, so the PR can't be read." : m || "The PR can't be read." }), [t.pr?.number]);
   if (!t.pr) return <div className="p-5"><p data-pr-state="none" className="m-0 text-sm text-muted-fg">{NO_PR}</p></div>;
   const pr = read?.pr;
   return (
@@ -295,11 +295,6 @@ export function PrTab({ t, get, base }) {
   );
 }
 
-// The writes a parked worker waits for the person to approve that go to Jira, each its gate block's kind.
-const JIRA_WRITES = { 'jira-comment': 'JIRA COMMENT', 'jira-transition': 'JIRA TRANSITION', 'jira-edit': 'JIRA EDIT', 'jira-ticket': 'JIRA TICKET' };
-export const jiraWrites = (t) => (t.approve && Object.hasOwn(JIRA_WRITES, t.approve.kind) ? [t.approve] : []);
-// A write as its gate block reads: the kind, the target, then the exact text.
-export const gateBlock = (w) => `${JIRA_WRITES[w.kind]} — awaiting approval${w.target ? `\ntarget : ${w.target}` : ''}\n---\n${w.body}`;
 const DESC_LONG = 1500;
 const when = (iso) => {
   const d = new Date(iso);
@@ -330,15 +325,13 @@ function Description({ html }) {
   );
 }
 
-function PendingWrites({ writes, go }) {
-  if (!writes.length) return null;
-  const one = writes.length === 1;
+// The Jira write a parked worker waits for the person to approve: a park holds one.
+function PendingWrite({ approve, go }) {
+  if (!isJiraWrite(approve)) return null;
   return (
-    <div data-jira-writes={writes.length} className="flex flex-col gap-2 rounded-lg border border-needs-bd bg-needs-bg px-4 py-3 text-[13px]">
-      <b className="font-semibold">{writes.length} Jira write{one ? '' : 's'} wait{one ? 's' : ''} for your approval</b>
-      {writes.map((w, i) => (
-        <pre key={i} className="m-0 rounded-md border border-border bg-background px-3 py-2.5 font-mono text-[12.5px] leading-5 break-words whitespace-pre-wrap">{gateBlock(w)}</pre>
-      ))}
+    <div data-jira-writes="1" className="flex flex-col gap-2 rounded-lg border border-needs-bd bg-needs-bg px-4 py-3 text-[13px]">
+      <b className="font-semibold">1 Jira write waits for your approval</b>
+      <GateBlock approve={approve} />
       <span><button type="button" className={BTN} onClick={() => go('/inbox')}>Approve in Inbox</button></span>
     </div>
   );
@@ -374,21 +367,8 @@ function JiraIssue({ issue, asOf, refresh }) {
 }
 
 export function JiraTab({ t, get, base, go }) {
-  const [read, setRead] = useState(null);
-  const [n, setN] = useState(0);
-  const refresh = useCallback(() => setN((x) => x + 1), []);
-  useEffect(() => {
-    let live = true;
-    (async () => {
-      try {
-        const r = await get(`${base}/jira`);
-        const body = await r.json();
-        if (live) setRead(r.ok ? body : { state: 'error', text: body?.error?.message ?? `${t.key} can't be read from Jira.` });
-      } catch { if (live) setRead({ state: 'error', text: `The server didn't answer, so ${t.key} can't be read from Jira.` }); }
-    })();
-    return () => { live = false; };
-  }, [get, base, n, t.key]);
-  const writes = jiraWrites(t);
+  const [read, refresh] = useRead(get, `${base}/jira`, (m) => ({ state: 'error',
+    text: m === null ? `The server didn't answer, so ${t.key} can't be read from Jira.` : m || `${t.key} can't be read from Jira.` }), [t.key]);
   const url = read?.issue?.url ?? (t.jira_browse ? `${t.jira_browse}${t.key}` : null);
   return (
     <div className="flex min-w-0 flex-col gap-4 p-5" data-jira-state={read?.state ?? 'loading'}>
@@ -396,9 +376,14 @@ export function JiraTab({ t, get, base, go }) {
       {read?.state === 'none' && (
         <p className="m-0 text-[13px] text-muted-fg">{read.text}{read.issue && <>{' '}<button type="button" className={`${LINK} inline-flex items-center gap-0.5`} onClick={external(read.issue.url)}>Open issue #{read.issue.number} <Icon name="arrow-up-right" size={12} /></button></>}</p>
       )}
-      {(read?.state === 'auth' || read?.state === 'error') && <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{read.text}</p>}
+      {(read?.state === 'auth' || read?.state === 'error') && (
+        <div className="flex items-center gap-3 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">
+          <p role="alert" className="m-0 grow">{read.text}</p>
+          <button type="button" className={BTN} onClick={refresh}>Refresh</button>
+        </div>
+      )}
       {read?.state === 'ok' && <JiraIssue issue={read.issue} asOf={read.as_of} refresh={refresh} />}
-      <PendingWrites writes={writes} go={go} />
+      <PendingWrite approve={t.approve} go={go} />
       {url && read?.state !== 'none' && <span><button type="button" className={BTN} onClick={external(url)}>Open in Jira <Icon name="arrow-up-right" size={12} /></button></span>}
     </div>
   );
@@ -410,19 +395,7 @@ export function TicketPage({ path, go, snapshot, get = (u, o) => fetch(u, o) }) 
   const [, , name = '', key = '', tab = 'overview'] = path.split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
   const repo = (snapshot?.repos ?? []).find((r) => r.name === name);
   const api = repo ? `/api/repos/${encodeURIComponent(repo.slug)}/tickets/${encodeURIComponent(key)}` : null;
-  const [t, setT] = useState(null);
-  useEffect(() => {
-    if (!api) return undefined;
-    let live = true;
-    (async () => {
-      try {
-        const r = await get(api);
-        const body = await r.json();
-        if (live) setT(r.ok ? body : { error: body?.error?.message ?? `desk can't read ${key}.` });
-      } catch { if (live) setT((was) => was ?? { error: "The server didn't answer." }); }
-    })();
-    return () => { live = false; };
-  }, [api, get, key, snapshot?.at]);
+  const [t] = useRead(get, api, (m, was) => (m === null ? was ?? { error: "The server didn't answer." } : { error: m || `desk can't read ${key}.` }), [key, snapshot?.at]);
   if (!repo) return <p className="p-5 text-sm text-muted-fg">No repo named {name} is set up in desk.</p>;
   if (!t || t.key !== key) return t?.error ? <p role="alert" className="p-5 text-sm">{t.error}</p> : <p className="p-5 text-sm text-muted-fg">Reading {key}…</p>;
   const base = ticketPath(name, key);

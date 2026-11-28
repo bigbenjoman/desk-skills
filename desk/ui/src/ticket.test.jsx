@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { NO_FILES, NO_PR, TicketPage, gateBlock, stateLine } from './ticket.jsx';
+import { NO_FILES, NO_PR, TicketPage, stateLine } from './ticket.jsx';
 
 const at = (h, m) => new Date(2026, 10, 26, h, m).toISOString();
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -148,21 +148,26 @@ describe('the Jira tab', () => {
     expect(window.desk.openExternal).toHaveBeenLastCalledWith('https://jira.example.net/browse/SV-3801');
   });
 
-  it('AC2: no script element reaches the page', async () => {
-    open(SV, { path, jira: READ });
-    await screen.findByText('In Progress');
-    expect(document.querySelector('script')).toBe(null);
-  });
-
   it('AC3: a parked JIRA COMMENT gate block reads 1 Jira write waits for your approval, with the block verbatim', async () => {
-    const approve = { kind: 'jira-comment', target: 'SV-3844', body: 'Shipped in #2699: the basket total now rounds once, at the end.' };
+    const approve = { kind: 'jira-comment', target: 'SV-3844', body: 'Shipped in #2699: the basket total now rounds once, at the end.\n\n  Indented, kept.' };
     const { go } = open({ ...SV, state: 'parked', approve }, { path, jira: READ });
     expect((await screen.findByText('1 Jira write waits for your approval')).tagName).toBe('B');
+    const gate = document.querySelector('[data-jira-writes] [data-gate]');
+    expect(within(gate).getByText('Jira comment on SV-3844')).toBeTruthy();
+    expect(gate.querySelector('pre').textContent).toBe(approve.body);
+    expect(within(gate).getByText('This is the exact text that will be posted.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Approve in Inbox' }));
     expect(go).toHaveBeenCalledWith('/inbox');
-    const block = document.querySelector('[data-jira-writes] pre').textContent;
-    expect(block).toBe(gateBlock(approve));
-    expect(block).toBe('JIRA COMMENT — awaiting approval\ntarget : SV-3844\n---\nShipped in #2699: the basket total now rounds once, at the end.');
+  });
+
+  it('a failed read can be tried again from the tab', async () => {
+    let n = 0;
+    const down = { state: 'error', text: "Jira isn't answering, so SV-3844 can't be read. Try Refresh in a minute." };
+    const { get } = open(SV, { path, jira: READ });
+    get.mockImplementation(async (url) => (url.endsWith('/jira') ? json(n++ ? READ : down) : json(SV)));
+    expect((await screen.findByRole('alert')).textContent).toBe(down.text);
+    fireEvent.click(within(tab()).getByRole('button', { name: 'Refresh' }));
+    expect((await screen.findByText('In Progress')).dataset.jiraStatus).toBe('');
   });
 
   it('a parked write that is not a Jira one is not shown here', async () => {

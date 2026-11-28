@@ -1,6 +1,6 @@
 // suite: desk-ui Jira tab reads (the ticket as Jira has it from a stubbed desk-jira, sanitised; no site; a refused token; the 30 s cache)
 // layer: L1
-// covers: desk/bin/desk-ui.mjs desk/bin/desk-ui-jira.mjs desk/bin/desk-q-model.mjs
+// covers: desk/bin/desk-ui.mjs desk/bin/desk-ui-jira.mjs desk/bin/desk-q-model.mjs desk/bin/batch-state.mjs
 // The server in this process on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT and a free port, with a
 // stub in place of desk-jira that counts its calls. The issue and comment fixtures keep the shapes of real
 // `desk-jira api api/2/issue/DS-725?…&expand=renderedFields` and `desk-jira api api/2/issue/DS-733/comment?…`
@@ -156,6 +156,18 @@ t('AC4 a repo with no Jira site says so, with the issue link, and runs no desk-j
 answer = () => ({ exit: 1, stdout: '', stderr: `HTTP 401 from GET api/2/issue/SV-3846?fields=summary: {"errorMessages":["Client must be authenticated"],"token":"${JIRA_TOKEN}"}\n` });
 const refused = (await get(api(WEB, 'SV-3846'))).body;
 t('AC5 a refused token says so, and how to fix it', [refused.state, refused.text], ['auth', "Jira didn't accept studia-web's token. Run /desk-setup to add a new one."]);
+// desk-jira api does not check the sign-in, and Jira reads an anonymous issue read as a 404: whoami, which does, tells the two apart.
+const ranAuth = calls.length;
+const whoami = (stderr) => (args) => (args[0] === 'whoami'
+  ? { exit: stderr ? 1 : 0, stdout: stderr ? '' : 'Ben <b@x>', stderr }
+  : { exit: 1, stdout: '', stderr: `HTTP ${args[1].includes('/comment') ? 404 : 403} from GET ${args[1]}\n` });
+answer = whoami(`desk-jira: authentication failed for ${SITE} as b@x (HTTP 401). Check the token in /x/jira-token.\n`);
+now += 31_000;
+t('AC5 a 403 or 404 read whose sign-in check fails is a refused token', [(await get(api(WEB, 'SV-3846'))).body.state, calls.slice(ranAuth).map((c) => c.args[0])], ['auth', ['api', 'api', 'whoami']]);
+answer = whoami('');
+now += 31_000;
+t('a 403 or 404 read with a sign-in Jira accepts is a ticket it can\'t see', (await get(api(WEB, 'SV-3846'))).body,
+  { state: 'error', text: "Jira has no SV-3846, or studia-web's Jira sign-in can't see it." });
 answer = () => ({ exit: 1, stdout: '', stderr: 'HTTP 503 from GET api/2/issue/SV-3846: Service Unavailable\n' });
 now += 31_000;
 t('Jira not answering says so, and to try again', (await get(api(WEB, 'SV-3846'))).body, { state: 'error', text: "Jira isn't answering, so SV-3846 can't be read. Try Refresh in a minute." });
@@ -164,6 +176,21 @@ t('an answer that is not JSON reads as Jira not answering', (await get(api(WEB, 
 const failedRead = calls.length;
 await get(api(WEB, 'SV-3846'));
 t('a failed read is not cached: the next read runs desk-jira again', calls.length - failedRead, 2);
+
+// ---- the reader on its own: the repo's own priority field, and its own GitHub repo for an issue's link
+const { makeJiraReader } = await import('../desk/bin/desk-ui-jira.mjs');
+const asked = [];
+const custom = makeJiraReader({ now: () => now, jira: async (args) => {
+  asked.push(args[1]);
+  const body = args[1].includes('/comment') ? commentPage(0) : issue('SV-1', {});
+  if (!args[1].includes('/comment')) body.fields.customfield_10300 = { self: 'x', value: 'P2', id: '10091' };
+  return { exit: 0, stdout: JSON.stringify(body), stderr: '' };
+} });
+const repoOf = (more) => ({ name: 'studia-web', tracker: 'jira', gh: 'acme/studia-web', priority: 'priority', at: () => ({ cwd: T, env: {} }), ...more });
+const cf = (await custom.read({ key: 'SV-1', jira_browse: `https://${SITE}/browse/` }, repoOf({ priority: 'customfield_10300' }))).body;
+t('a repo whose §4 Priority names a custom field shows that field\'s value', [cf.issue.priority, asked[0].includes('fields=summary,status,issuetype,assignee,description,updated,customfield_10300&')], ['P2', true]);
+const elsewhere = (await custom.read({ key: 'issue-7', jira_browse: null, gh_repo: 'acme/other' }, repoOf({ name: 'studia-zendesk', tracker: 'none', gh: 'acme/studia-zendesk' }))).body;
+t('the issue link is the repo\'s own GitHub repo, not its PR\'s', elsewhere.issue.url, 'https://github.com/acme/studia-zendesk/issues/7');
 
 // ---- AC6: no Jira token in any response
 t('AC6 no response carries the Jira token', [texts.length > 10, texts.filter((s) => s.includes(JIRA_TOKEN)).length], [true, 0]);

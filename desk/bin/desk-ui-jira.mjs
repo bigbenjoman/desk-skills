@@ -3,22 +3,20 @@
 // answer. Only the fields named here reach the window; Jira's rendered HTML is rebuilt from an allow-list
 // of tags (sanitiseHtml), with every attribute dropped but a link's https href.
 //   makeJiraReader({ jira, now }) -> { read(ticket, repo) }
-// `ticket` is desk-q-model.mjs ticketPageJson's; `repo` is { name, tracker, at() }, at() the repo's
-// checkout as { cwd, env } (desk-q-model.mjs checkoutOf), which may throw. A read less than 30 s old
-// is answered from the cache without running desk-jira.
-import { execFile } from 'node:child_process';
+// `ticket` is desk-q-model.mjs ticketPageJson's; `repo` is { name, tracker, gh, priority, at() }: `gh` its
+// GitHub repo (desk-q-model.mjs ghRepoOf), `priority` the Jira field its §4 Priority names (candidates.mjs
+// priorityOf), and at() its checkout as { cwd, env } (desk-q-model.mjs checkoutOf), which may throw. A
+// read less than 30 s old is answered from the cache without running desk-jira.
+import { JIRA_KEY } from './desk-env.mjs';
+import { execOut } from './desk-ui-ticket.mjs';
 
 const JIRA_TTL_MS = 30 * 1000;
 const JIRA_TIMEOUT_MS = 30 * 1000;
 export const COMMENTS_SHOWN = 5;
-const FIELDS = 'summary,status,issuetype,priority,assignee,description,updated';
-const JIRA_KEY = /^[A-Z][A-Z0-9_]*-[0-9]+$/;
+const FIELDS = 'summary,status,issuetype,assignee,description,updated';
 
-// desk-jira with no shell, in the repo's checkout: { exit, stdout, stderr }.
-export const runJira = (args, { cwd, env }) => new Promise((resolve) => {
-  execFile('desk-jira', args, { cwd, env, shell: false, timeout: JIRA_TIMEOUT_MS, maxBuffer: 32 << 20, encoding: 'utf8' },
-    (err, stdout, stderr) => resolve({ exit: err ? (Number.isInteger(err.code) ? err.code : null) : 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') }));
-});
+// desk-jira in the repo's checkout.
+export const runJira = (args, { cwd, env }) => execOut('desk-jira', args, { cwd, env, timeout: JIRA_TIMEOUT_MS });
 
 // ---- the sanitiser ---------------------------------------------------------------------------
 
@@ -91,31 +89,36 @@ export function sanitiseHtml(html, site = null) {
 const asNone = (t, repo) => {
   const n = /^issue-([0-9]+)$/.exec(t.key)?.[1];
   return { state: 'none', text: `${repo.name} has no Jira site set, so tickets link to GitHub issues.`,
-    issue: n && t.gh_repo ? { number: Number(n), url: `https://github.com/${t.gh_repo}/issues/${n}` } : null };
+    issue: n && repo.gh ? { number: Number(n), url: `https://github.com/${repo.gh}/issues/${n}` } : null };
 };
-// What a failed desk-jira run says, as the tab says it. Its stderr is read here and never sent.
-function failed(ran, t, repo) {
+// A read Jira refused or could not find, which a token Jira did not accept also gives: an anonymous
+// read of an issue is a 404 (desk-jira's get checks the sign-in first for this reason).
+const REFUSED = /^HTTP 40[134] from /m;
+// What a failed desk-jira run says, as the tab says it. Its stderr is read here and never sent;
+// `signin` is the stderr of desk-jira whoami's sign-in check, run after a refused read, else ''.
+function failed(ran, t, repo, signin = '') {
   const err = ran.stderr;
-  if (/^HTTP 401 from /m.test(err) || /authentication failed/.test(err)) {
+  if (/^HTTP 401 from /m.test(err) || /authentication failed/.test(signin)) {
     return { state: 'auth', text: `Jira didn't accept ${repo.name}'s token. Run /desk-setup to add a new one.` };
   }
   if (/^no (?:token|email) for /m.test(err)) return { state: 'auth', text: `desk-jira has no Jira sign-in for ${repo.name}. Run /desk-setup to add one.` };
   if (/^no Jira site for |^Tracker is none for /m.test(err)) return asNone(t, repo);
-  if (/^HTTP 404 from /m.test(err)) return { state: 'error', text: `Jira has no ${t.key}, or ${repo.name}'s Jira sign-in can't see it.` };
+  if (REFUSED.test(err)) return { state: 'error', text: `Jira has no ${t.key}, or ${repo.name}'s Jira sign-in can't see it.` };
   return { state: 'error', text: `Jira isn't answering, so ${t.key} can't be read. Try Refresh in a minute.` };
 }
 
-const nameOf = (x) => (x && typeof x === 'object' ? String(x.displayName ?? x.name ?? '') || null : null);
+// A user's, status's or option's name; a custom priority field's option is a `value`.
+const nameOf = (x) => (x && typeof x === 'object' ? String(x.displayName ?? x.name ?? x.value ?? '') || null : null);
 const siteOf = (browse) => /^https:\/\/([^/]+)\/browse\/$/.exec(browse ?? '')?.[1] ?? null;
 
 // The issue and its newest comments, as the tab shows them: only the fields named here.
-function fromJira(t, issue, comments) {
+function fromJira(t, repo, issue, comments) {
   const f = issue.fields ?? {}, r = issue.renderedFields ?? {};
   const site = siteOf(t.jira_browse);
   const list = (Array.isArray(comments.comments) ? comments.comments : []).slice(0, COMMENTS_SHOWN).map((c) => ({
     author: nameOf(c.author) ?? 'Someone', at: typeof c.created === 'string' ? c.created : null,
     html: sanitiseHtml(c.renderedBody ?? '', site) }));
-  return { key: String(issue.key ?? t.key), type: nameOf(f.issuetype), status: nameOf(f.status), priority: nameOf(f.priority), assignee: nameOf(f.assignee),
+  return { key: String(issue.key ?? t.key), type: nameOf(f.issuetype), status: nameOf(f.status), priority: nameOf(f[repo.priority]), assignee: nameOf(f.assignee),
     summary: String(f.summary ?? ''), description_html: sanitiseHtml(r.description ?? '', site), updated: typeof f.updated === 'string' ? f.updated : null,
     comments: list, comments_total: Number.isInteger(comments.total) ? comments.total : list.length, url: `${t.jira_browse}${t.key}` };
 }
@@ -134,16 +137,18 @@ export function makeJiraReader({ jira = runJira, now = Date.now } = {}) {
     try { at = repo.at(); } catch (e) { return { status: 200, body: { state: 'error', text: e.message } }; }
     const key = encodeURIComponent(t.key);
     const [issueRun, commentRun] = await Promise.all([
-      jira(['api', `api/2/issue/${key}?fields=${FIELDS}&expand=renderedFields`], at),
+      jira(['api', `api/2/issue/${key}?fields=${FIELDS},${repo.priority}&expand=renderedFields`], at),
       jira(['api', `api/2/issue/${key}/comment?orderBy=-created&maxResults=${COMMENTS_SHOWN}&expand=renderedBody`], at),
     ]);
     const bad = [issueRun, commentRun].find((x) => x.exit !== 0);
     if (bad) {
       console.error(`desk-ui: desk-jira api ${id} exited ${bad.exit}`);
-      return { status: 200, body: failed(bad, t, repo) };
+      // desk-jira api does not check the sign-in, so a refused read is told from a refused token by whoami, which does.
+      const signin = REFUSED.test(bad.stderr) && !/^HTTP 401 from /m.test(bad.stderr) ? (await jira(['whoami'], at)).stderr : '';
+      return { status: 200, body: failed(bad, t, repo, signin) };
     }
     let issue;
-    try { issue = fromJira(t, JSON.parse(issueRun.stdout), JSON.parse(commentRun.stdout)); }
+    try { issue = fromJira(t, repo, JSON.parse(issueRun.stdout), JSON.parse(commentRun.stdout)); }
     catch { console.error(`desk-ui: desk-jira api ${id} answered with no JSON`); return { status: 200, body: failed({ stderr: '' }, t, repo) }; }
     const entry = { at: now(), issue };
     cache.set(id, entry);

@@ -160,8 +160,8 @@ export function putOffQuestions(r, register = readRegister(r.state)) {
   return [...out.values()].map((o) => ({ ...o, tickets: o.tickets.sort() })).sort((a, b) => a.tickets[0].localeCompare(b.tickets[0]));
 }
 
-// A key `key in (...)` can take: anything else a queue holds (a work id, an issue slug) is not asked about.
-const JIRA_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
+// A key `key in (...)` can take (E.JIRA_KEY): anything else a queue holds (a work id, an issue slug) is not asked about.
+const { JIRA_KEY } = E;
 
 // Where to run a repo's own desk-jira, so its search uses that repo's config and credentials:
 // {cwd, env}, or {why} when its Jira status cannot be checked. The calling repo runs it as this process

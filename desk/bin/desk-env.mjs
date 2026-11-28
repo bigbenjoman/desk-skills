@@ -1580,6 +1580,8 @@ export function fileBudget(row = fileBudgetSpans()) { return fileBudgetOf(row); 
 //   slug      lower-case kebab with §4 Tracker none           -> text from $DESK_STATE/tickets/<id>.md
 // -> { ok: true, kind } | { ok: false, error }
 export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+// A whole Jira issue key, as Jira writes one.
+export const JIRA_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
 // `--batch <name>` (or `--batch=<name>`) on any desk command names its batch as DESK_BATCH does, for a
 // caller whose exports do not outlive one shell call. It leaves argv before the command reads its own
 // arguments (up to a bare `--`, past which arguments belong to another command), and is set in the

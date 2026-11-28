@@ -82,9 +82,10 @@ import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { makeFeed } from './desk-ui-events.mjs';
 import { ID as SESSION_ID, makeBroker, seedPrompt, shownArgs } from './desk-ui-sessions.mjs';
-import { makePrReader } from './desk-ui-ticket.mjs';
+import { execOut, makePrReader } from './desk-ui-ticket.mjs';
 import { makeJiraReader } from './desk-ui-jira.mjs';
 import * as S from './desk-ui-settings.mjs';
+import { priorityOf } from './candidates.mjs';
 import { AGENTS, forwardOnMain, gitIn, oldCode, readInstalled, runningVersion } from './installed.mjs';
 import { loginEnv, readSubscriptions, repoSubscription, tilde } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
@@ -162,13 +163,7 @@ const binDir = () => (testHome() && process.env.DESK_UI_TEST_BIN) || HERE;
 const auditFile = () => join(logDir(), 'audit.jsonl');
 
 // A desk command at `file`, through no shell: { exit, stdout, stderr }, exit null when it did not exit with a code.
-function run(file, args, { cwd, env }, timeout = WRITE_TIMEOUT_MS) {
-  return new Promise((resolve) => {
-    execFile(process.execPath, [file, ...args],
-      { cwd, env, shell: false, timeout, maxBuffer: 1 << 20, encoding: 'utf8' },
-      (err, stdout, stderr) => resolve({ exit: err ? (Number.isInteger(err.code) ? err.code : null) : 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') }));
-  });
-}
+const run = (file, args, { cwd, env }, timeout = WRITE_TIMEOUT_MS) => execOut(process.execPath, [file, ...args], { cwd, env, timeout, maxBuffer: 1 << 20 });
 
 function audit(route, argv, exit, more = {}) {
   try {
@@ -527,7 +522,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       recorded = t.pr && q.pr_status?.pr === t.pr.number ? (prStatusOf(q) ?? q.pr_status) : null;
       verdict = (ps) => Q.prVerdictJson(r, key, ps, { now: Date.now() });
       const tracker = String(E.repoConfigValue(slug, 'tracker') ?? '').trim().split(/\s/)[0].toLowerCase();
-      repo = { name: t.repo, tracker, at: () => Q.checkoutOf(r, `read ${key} from Jira`) };
+      repo = { name: t.repo, tracker, gh: Q.ghRepoOf(r), priority: priorityOf(E.repoConfigValues(slug, 'jira-priority')).field, at: () => Q.checkoutOf(r, `read ${key} from Jira`) };
     } catch (e) { console.error(`desk-ui: ticket: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     if (!sub) return send(res, 200, t);
     const out = sub === 'jira' ? await jiras.read(t, repo)
