@@ -181,6 +181,9 @@ const groupsFor = (a, b, match = 40) => ({ groups: [
   const emb = (comment) => checkGroups({ groups: [{ ids: [embedded[0].id], match: 40, comment }] }, embedded, [EXISTING], { isDeskFile: own }).comments.length;
   t('a path inside a longer evidence entry (file:line:col, #L, a pass line) is dropped when copied bare', j(['Seen near src/billing.ts.', 'Seen in lib/tax.py.', 'Seen in apps/api/rates.rb.'].map(emb)), j([0, 0, 0]));
   t('a rewrite naming no private path is kept beside such evidence', emb('The pass parked a worker that was waiting.'), 1);
+  const uni = [findingEntry({ finding: { ...F1, evidence: ['src/数据库.ts:42', 'pass: app/página/café.tsx timed out', 'ошибка базы данных снова сломалась'] }, source: 'pass', ticket: null })];
+  const un = (comment) => checkGroups({ groups: [{ ids: [uni[0].id], match: 40, comment }] }, uni, [EXISTING], { isDeskFile: own }).comments.length;
+  t('a private path or run of words in any script is dropped when copied', j(['Seen in src/数据库.ts.', 'Seen in app/página/café.tsx.', 'It said ОШИБКА базы данных снова again.', 'The pass parked a worker that was waiting.'].map(un)), j([0, 0, 0, 1]));
   const pair = [fs[0], priv[0]];
   const cross = checkGroups({ groups: [{ ids: [fs[0].id], match: 40, comment: 'Seen again in apps/web/billing/page.tsx.' }, { ids: [fs[0].id], title: 't', what: 'It broke in apps/web/billing/page.tsx.', acs: ['a'] }] }, pair, [EXISTING], { isDeskFile: own });
   t('a group copying another finding\'s private evidence in the batch is dropped, as a comment or a new issue', j([cross.comments.length, cross.issues.length, cross.dropped.length]), j([0, 0, 2]));

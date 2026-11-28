@@ -202,13 +202,14 @@ const ECHO_WORDS = 8;
 const EVIDENCE_WORDS = 4;
 const EVIDENCE_WHOLE = 6;
 const wordRuns = (s, n) => {
-  const w = String(s ?? '').toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  const w = String(s ?? '').toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
   return Array.from({ length: Math.max(0, w.length - n + 1) }, (_, i) => w.slice(i, i + n).join(' '));
 };
 // Every path-like token anywhere in an evidence entry (one holding a `/` or a `.`), cut at whatever
-// follows it (`:42:7`, `#L42`, the rest of a pass line). A private entry's desk file is still caught: a
-// dropped group's findings only wait for the next run.
-const pathTokens = (e) => (e.match(/[\w-][\w./-]*/g) ?? []).map((t) => t.replace(/[./-]+$/, '')).filter((t) => /[./]/.test(t));
+// follows it (`:42:7`, `#L42`, the rest of a pass line). Any script's letters and digits count, so
+// `src/数据库.ts` is a path too. A private entry's desk file is still caught: a dropped group's findings
+// only wait for the next run.
+const pathTokens = (e) => (e.match(/[\p{L}\p{N}\p{M}_-][\p{L}\p{N}\p{M}_./-]*/gu) ?? []).map((t) => t.replace(/[./-]+$/, '')).filter((t) => /[./]/.test(t));
 export function echoes(texts, findings, { n = ECHO_WORDS, evidenceN = EVIDENCE_WORDS, isDeskFile } = {}) {
   const posted = new Set(deskFiles(findings, isDeskFile));
   const priv = [...new Set(findings.flatMap((f) => f.evidence ?? []).map((e) => String(e).trim()).filter((e) => e && !posted.has(e)))];
