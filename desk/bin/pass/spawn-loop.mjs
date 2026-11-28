@@ -84,7 +84,9 @@ export function* decideSpawn(s) {
   // taking no slot, until the person has archived that PR's session, which is recorded abandoned and put
   // on needs-you's archive list first: until then the old session may still push there, and two writers
   // race each other's pushes, or its late push is read as the new session's. A try its PR no longer needs
-  // (merged, closed, or moved past its head) is ended first, as at any spawn, and abandons nothing.
+  // (merged, closed, or moved past its head) is ended first, as at any spawn, and abandons nothing. A
+  // conflict try whose session was recorded abandoned after it was sent there has no wait (issue-1743:
+  // pass/shared.mjs cloudArchiveWait).
   if (s.archiveWait) {
     if (yield { type: 'fix-try-stale', key }) return yield skip;
     const done = yield { type: 'cloud-archive-wait', key };
