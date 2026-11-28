@@ -1,13 +1,10 @@
 // suite: lever registry (each lever's layer, metrics, trips, code and preconditions in one place)
 // layer: L1
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, LeverRegistryError, loadRegistry, lever, trialable, preconditions, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints } from '../desk/bin/lever-registry.mjs';
-import { historyMap, mapFp } from '../desk/bin/lever-fp-history.mjs';
 import { LEVERS, FINDER_MODEL_LEVER, parseLevers, parseWorkerModels } from '../desk/bin/desk-env.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -154,30 +151,7 @@ t('DS-1065 AC3 the parts declared: the preflight block, effort, model finder, wr
   'desk/bin/spawn-worker.sh:preflight block desk/bin/worker-settings.mjs:wrappers desk/bin/undraft.mjs:review reuse desk/bin/review-threads.mjs:review reuse desk/bin/desk-env.mjs:effort desk/bin/desk-env.mjs:model finder');
 const inTree = (p) => join(ROOT, p);
 t('DS-1065 AC3 every lever has a fingerprint of the code in this tree', Object.entries(leverFingerprints(REGISTRY, inTree).fp).filter(([, v]) => !v).map(([k]) => k).join(' '), '');
-
-// The recount's map: each version of the file in git whose part was today's maps to today's fingerprint.
-const G = mkdtempSync(join(tmpdir(), 'lever-fp-history-'));
-const git = (...a) => execFileSync('git', ['-C', G, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-git('init', '-q');
-const commit = (body, msg) => { writeFileSync(join(G, 'a.sh'), body); git('add', 'a.sh'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', msg); };
-const v1 = 'echo before\nrun it\necho after\n';
-const v2 = 'echo something else\nrun it\necho after\n';
-const v3 = 'echo something else\nrun it twice\necho after\n';
-[v1, v2, v3].forEach((b, i) => commit(b, `v${i + 1}`));
-const INSTALLED = join(G, 'installed');
-mkdirSync(INSTALLED);
-writeFileSync(join(INSTALLED, 'a.sh'), marked('run it', 'echo moved on'));
-const reg = { lv: { code: PART }, plain: { code: [{ path: 'a.sh' }] } };
-const hm = historyMap({ checkout: G, registry: reg, resolve: (p) => join(INSTALLED, p) });
-// A version's fingerprint as it was recorded before parts: the whole file, hashed as asBefore is.
-const whole = (body) => createHash('sha256').update(`a.sh\0${Buffer.byteLength(body)}\0`).update(body).digest('hex').slice(0, 16);
-t('DS-1065 AC5 the versions whose part is today\'s map to today\'s part-only fingerprint', JSON.stringify(hm.levers.lv), JSON.stringify({ fp: fpOf({ 'a.sh': marked('run it') }).fp, from: [whole(v1), whole(v2)].sort() }));
-t('DS-1065 AC5 a version whose part differs is not mapped', hm.levers.lv.from.includes(whole(v3)), false);
-t('DS-1065 a lever with no part is left out of the map', 'plain' in hm.levers, false);
-t('DS-1065 an old fingerprint reads through the map; any other as recorded', [mapFp(hm.levers, 'lv', whole(v1)), mapFp(hm.levers, 'lv', whole(v3))].join(' '), `${hm.levers.lv.fp} ${whole(v3)}`);
-const noGit = historyMap({ checkout: join(G, 'nowhere'), registry: reg, resolve: (p) => join(INSTALLED, p) });
-t('DS-1065 a checkout whose history cannot be read maps nothing, and says so', `${Object.keys(noGit.levers).length} ${/lv: the git history of a\.sh cannot be read/.test(noGit.notes[0] ?? '')}`, '0 true');
-rmSync(G, { recursive: true, force: true });
+// The recount's map from git history starts git, so it is tested in the L2 test_lever_fp_history.mjs.
 
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }
 console.log('all checks passed');

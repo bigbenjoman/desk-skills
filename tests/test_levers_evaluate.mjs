@@ -878,7 +878,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
 
 // ---- DS-1065: the recount, on evidence whose old whole-file fingerprints were reset ---------------------
 // 30 tickets per arm ran on the code before its fingerprint covered only its part ('whole'), 5 since
-// ('part'). The history the map comes from is lever-fp-history.mjs's, tested in test_lever_registry.mjs.
+// ('part'). The history the map comes from is lever-fp-history.mjs's, tested in test_lever_fp_history.mjs.
 {
   const { recount } = await import('../desk/bin/levers-evaluate.mjs');
   const NOWFP = { ...FP, wrappers: 'part' };
