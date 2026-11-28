@@ -3699,16 +3699,23 @@ const holderHolds = (r, w, held) => {
 // whose places the holders that still hold fill, as budgetHolds counts them, with those holders. A file
 // one of them has since left has a free place, so it holds nothing. A pass line that recorded no files
 // says only that the ticket shares them, while any of its holders still holds.
-function heldWords(r, key) {
+// The holders that still hold ticket `key` back, each as recorded, with the files they fill (null for a
+// pass line that recorded none).
+function holding(r, key) {
   const rec = r.passHolds?.[key];
   if (rec?.holds?.length) {
     const files = rec.holds.map((h) => ({ ...h, with: h.with.filter((w) => holderHolds(r, w, key)) })).filter((h) => h.with.length >= h.k);
-    if (!files.length) return null;
-    const who = [...new Set(files.flatMap((h) => h.with))];
-    return `waits for ${who.join(', ')} (collides on ${files.map((h) => `${h.file}, ${h.with.length} of ${h.k} place${h.k === 1 ? '' : 's'} taken`).join('; ')})`;
+    return { who: [...new Set(files.flatMap((h) => h.with))], files };
   }
-  const clash = (rec?.with ?? []).filter((w) => holderHolds(r, w, key));
-  return clash.length ? `waits for ${clash.join(', ')} (shared files)` : null;
+  return { who: (rec?.with ?? []).filter((w) => holderHolds(r, w, key)), files: null };
+}
+// The tickets that still hold ticket `t` back on a shared file's budget.
+const holdersOf = (r, t) => holding(r, t.key).who;
+function heldWords(r, key) {
+  const { who, files } = holding(r, key);
+  if (!who.length) return null;
+  if (!files) return `waits for ${who.join(', ')} (shared files)`;
+  return `waits for ${who.join(', ')} (collides on ${files.map((h) => `${h.file}, ${h.with.length} of ${h.k} place${h.k === 1 ? '' : 's'} taken`).join('; ')})`;
 }
 function startWait(r, t) {
   const held = heldWords(r, t.key);
@@ -3940,6 +3947,13 @@ function afterPrs(r, x) {
   const open = x.k === 'waiting' ? unmergedBlockers(r.q, x.t) : [];
   return open.length && open.every((b) => prOf(r, b)) ? `after ${open.map((b) => prOf(r, b)).join(', ')}` : null;
 }
+// STARTS and SHIPS for row `x` of batch `b` under its forecast `F`: a ticket with a PR open has started
+// and has no ship date of its own. `max` cuts an "after #…" start to the column, where there is one.
+const startsText = (b, F, x, now, max = null) => {
+  const a = afterPrs(b, x);
+  return x.pr ? 'started' : a ? (max ? cut(a, max) : a) : startsCell(F, x, now);
+};
+const shipsText = (F, x, now) => (x.pr ? '—' : shipsCell(F, x, now));
 
 // Coloured runs cut to `max` columns as `cut` would, then padded to `w`.
 function fitSegs(segs, max, w) {
@@ -4113,9 +4127,8 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   // amber or red by that age.
   const wait = (x) => { const g = ageOf(x, now); return g == null ? '' : span(g); };
   const its = [...items, ...after, ...offItems];
-  // A ticket with a PR open has started and has no ship date of its own.
-  const starts = (x) => { const a = afterPrs(of(x), x); return x.pr ? 'started' : a ? cut(a, 12) : startsCell(Fof(x), x, now); };
-  const ships = (x) => (x.pr ? '—' : shipsCell(Fof(x), x, now));
+  const starts = (x) => startsText(of(x), Fof(x), x, now, 12);
+  const ships = (x) => shipsText(Fof(x), x, now);
   const dash = its.length ? ['—'] : [];
   const w = queueWidths(width, [...list.map((x) => x.t.key), ...its.map(({ t, item }) => itemKey(t, item))], [...list.map(wait), ...its.map(({ item }) => itemWait(item, now))],
     { starts: [...list.map(starts), ...dash], ships: [...list.map(ships), ...dash] });
@@ -4814,7 +4827,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
  *   workers: { running: number, allowed: number | null, cap: number, ready_no_slot: number },
  *   all_done_by: string, wait_cause: string | null,
  *   batches: { id: string, name: string, running: number, needs_you: number }[], production_broken: string[],
- *   jira_browse: string | null }} RepoFigures
+ *   jira_browse: string | null, supervisor_off: boolean, run_by: string | null, no_slot_holders: { key: string, ready: number }[] }} RepoFigures
  */
 /** @typedef {RepoIdentity & { error: string }} RepoFault */
 /**
@@ -4908,7 +4921,18 @@ function repoFigures(r, needs, now, checkin) {
     all_done_by: queueDone(r, now, checkin), wait_cause: waitCause(r) ?? null,
     batches: (r.batches ?? []).filter((b) => b.batch).map((b) => ({ id: b.id, name: b.word, running: count(b, 'running'), needs_you: needsCount(b).shown })),
     production_broken: needs.rows.filter((x) => PRODUCTION_BROKEN.test(x.t.park?.question ?? '')).map((x) => x.t.key),
-    jira_browse: jiraBrowseOf(r.slug) };
+    jira_browse: jiraBrowseOf(r.slug),
+    supervisor_off: supervisorOff(r), run_by: /** @type {any} */ (r).run?.by ?? null, no_slot_holders: slotHolders(r) };
+}
+// The tickets holding ready ones back on a shared file's budget (holdersOf), over every batch of the
+// repo: each holder's key and how many ready tickets it holds, most first.
+/** @param {Batch} r @returns {{ key: string, ready: number }[]} */
+function slotHolders(r) {
+  const held = new Map();
+  for (const b of /** @type {any[]} */ (r.batches ?? [r])) {
+    for (const x of b.rows ?? []) if (x.k === 'ready') for (const k of holdersOf(b, x.t)) held.set(k, (held.get(k) ?? 0) + 1);
+  }
+  return [...held].map(([key, ready]) => ({ key, ready })).sort((a, c) => c.ready - a.ready || a.key.localeCompare(c.key));
 }
 // Where a repo's ticket pages live on its §4 Jira site, `https://<site>/browse/`, the key to append;
 // null where it has no site.
@@ -4975,6 +4999,38 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false } = {}) {
   }
   const repo = r.error || !r.q ? { id: r.id, slug: r.slug, name: r.name, error: r.error ?? null } : repoFigures(r, needsCount(r), now, checkin);
   return envelope('repo', now, { queues: queueAges([r], now), usage: inputAge(usage.reading?.at, now) }, { repo, tickets, usage: usageJson(usage) }, parts);
+}
+
+// What the desk app's Queue reads (desk-ui GET /api/repos/<id>): the repo's or batch's home figures, who
+// runs its passes, and every ticket in queue order under the group the app shows it in: needs, running,
+// merging, ready, waiting, put_off (a Needs you row put off with not-now, which no count includes) and
+// done, newest merge first. `need` is desk-q's WHAT IT NEEDS and `starts` / `ships` its STARTS and SHIPS;
+// `holders` are the tickets a ready one waits for on a shared file's budget, and `behind` its unmerged blockers.
+export function queuePageJson(r, { now = Date.now(), checkin = false } = {}) {
+  const id = { v: JSON_VERSION, generated_at: new Date(now).toISOString(), id: r.id, slug: r.slug, name: r.name, repo: r.repo ?? r.name, jira_browse: jiraBrowseOf(r.slug) };
+  if (r.error || !r.q) return { ...id, error: r.error ?? null, figures: null, passes: null, rows: [] };
+  const bs = r.batches ?? [r];
+  const Fs = new Map(bs.map((b) => [b, forecastOf(b, { now, checkin })]));
+  const of = (x) => x.b ?? r;
+  const nc = needsCount(r), asked = new Set([...nc.rows, ...nc.stepRows]);
+  const groupFor = (x) => { const g = groupOf(x.k); return g === 'needs' && !asked.has(x) ? 'put_off' : g; };
+  const row = (x) => {
+    const b = of(x), F = Fs.get(b), t = x.t, tr = triageOf(b, t.key) ?? {};
+    return { key: t.key, group: groupFor(x), state: x.k, pos: x.pos ?? null, placed: !!t.placed,
+      stage: x.k === 'running' && x.st?.label ? x.st.label : null, need: segText(needSegs(b, x, now)),
+      holders: x.k === 'ready' ? holdersOf(b, t) : [], behind: unmergedBlockers(b.q, t), collides: keysOf(t.collides_with),
+      starts: startsText(b, F, x, now), ships: shipsText(F, x, now), title: summaryOf({ r: b, x }) || null,
+      lane: laneOf(t, tr), size: tr.size ?? null, pr: t.result?.pr ?? t.fix?.pr ?? null, merged_at: null };
+  };
+  const done = bs.flatMap((b) => Object.entries(b.q?.tickets ?? {}).filter(([, t]) => t.state === 'done' && !prRow(t)).map(([key, t]) => {
+    const tr = triageOf(b, key) ?? {};
+    return { key, group: 'done', state: 'done', pos: null, placed: false, stage: null, need: '', holders: [], behind: [], collides: [],
+      starts: '—', ships: '—', title: tr.summary ?? null, lane: laneOf(t, tr), size: tr.size ?? null, pr: t.result?.pr ?? null,
+      merged_at: isoOrNull(t.merged_at) };
+  })).sort((a, c) => String(c.merged_at ?? '').localeCompare(String(a.merged_at ?? '')));
+  return { ...id, error: null, figures: repoFigures(r, nc, now, checkin),
+    passes: { live: !!r.live, last: isoOrNull(r.last), next: isoOrNull(r.next), run_by: r.run?.by ?? null, supervisor_off: supervisorOff(r) },
+    rows: [...[...r.rows, ...r.prs].map(row), ...done] };
 }
 
 /** @returns {TicketView} */

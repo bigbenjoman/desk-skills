@@ -1,0 +1,127 @@
+// suite: desk-ui Repos and Queue reads (GET /api/repos, GET /api/repos/<id>, the figures the rows draw from)
+// layer: L1
+// covers: desk/bin/desk-ui.mjs desk/bin/desk-q-model.mjs
+// The server in this process on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT and a free port: four
+// configured repos, one folder whose setup was never finished, and a passes.jsonl that holds twelve
+// ready tickets behind DS-606 on a shared file.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { scratch } from './scratch.mjs';
+import { call as callPort, freePort } from './local-http.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+
+const T = scratch('desk-ui-repos-');
+const HOME = join(T, 'home');
+Object.assign(process.env, { HOME, DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md') });
+mkdirSync(HOME, { recursive: true });
+writeFileSync(process.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 30` | x |\n');
+const TOKEN = ['tok', 'r7'.repeat(30)].join('');
+mkdirSync(process.env.DESK_CONFIG_ROOT, { recursive: true });
+writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'ui-token'), `${TOKEN}\n`, { mode: 0o600 });
+
+const NOW = Date.now();
+const iso = (ms) => new Date(ms).toISOString();
+const MIN = 60e3;
+// Each repo: its config, its queue and, where `pass` is given, a session's heartbeat at that time.
+function repo(slug, port, tickets, { pass = null, concurrency = 2 } = {}) {
+  mkdirSync(join(process.env.DESK_CONFIG_ROOT, 'repos', slug), { recursive: true });
+  writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'),
+    `## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${join(T, slug)}\` |\n\n`
+    + `## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | \`3000\` | \`${port}\` |\n| Autopilot worker concurrency | \`2 / 30\` | \`2 / 30\` |\n\n`
+    + '## 4. Tools\n\n| Field | Value |\n|---|---|\n| Jira site | `jira.example.net` |\n');
+  const qp = join(process.env.DESK_HOME, 'repos', slug, 'queue.json');
+  mkdirSync(join(process.env.DESK_HOME, 'repos', slug), { recursive: true });
+  writeFileSync(qp, JSON.stringify({ version: 1, batch: 'b', concurrency, tickets }));
+  const state = join(HOME, '.desk-autopilot', slug);
+  mkdirSync(join(state, 'orchestrators'), { recursive: true });
+  if (pass != null) writeFileSync(join(state, 'orchestrators', 'o.json'), JSON.stringify({ queue: qp, batch: 'b', pid: process.pid, at: iso(pass), pass: iso(pass), next: iso(NOW + 10 * MIN) }));
+  return state;
+}
+
+// desk-skills: DS-606 running holds its one worker, and twelve ready tickets wait for it on a shared file.
+const READY = Array.from({ length: 12 }, (_, i) => `DS-${610 + i}`);
+const skills = repo('acme__desk-skills', 3900, {
+  'DS-606': { key: 'DS-606', state: 'running', stage: 4 },
+  ...Object.fromEntries(READY.map((k) => [k, { key: k, state: 'triaged' }])),
+  'DS-672': { key: 'DS-672', state: 'running', stage: 0 },
+  'DS-673': { key: 'DS-673', state: 'parked', held_by: 'DS-672', park: { question: 'held by orchestrator: blocked by DS-672' } },
+  'DS-590': { key: 'DS-590', state: 'done', merged_at: iso(NOW - 60 * MIN), result: { pr: 640 } },
+  'DS-591': { key: 'DS-591', state: 'done', merged_at: iso(NOW - 30 * MIN), result: { pr: 641 } },
+}, { pass: NOW - MIN, concurrency: 2 });
+writeFileSync(join(skills, 'passes.jsonl'), `${JSON.stringify({ at: iso(NOW - MIN), collisions: READY.map((k) => ({ key: k, with: ['DS-606'], files: ['skills/desk-pr/scripts/upload.mjs'] })) })}\n`);
+mkdirSync(join(skills, 'triage'), { recursive: true });
+writeFileSync(join(skills, 'triage', 'DS-615.json'), JSON.stringify({ summary: 'autopilot: a park waiting on a PR', lane: 'A', size: 'M' }));
+// studia-web: three tickets parked on a question each.
+repo('acme__studia-web', 3910, Object.fromEntries(['SV-1', 'SV-2', 'SV-3'].map((k) => [k, { key: k, state: 'parked', park: { question: `${k}: which copy?` } }])), { pass: NOW - 120 * MIN });
+// studia-zendesk: one waiting for a question, nothing running.
+repo('acme__studia-zendesk', 3920, { 'ZD-1': { key: 'ZD-1', state: 'parked', park: { question: 'pick a macro' } }, 'ZD-2': { key: 'ZD-2', state: 'triaged' } }, { pass: NOW - 2 * MIN });
+// ai-agents: a session runs its batch.
+repo('acme__ai-agents', 3930, { 'AA-1': { key: 'AA-1', state: 'running' } }, { pass: NOW - MIN });
+// forewatt: a folder setup began and never wrote config.md.
+mkdirSync(join(process.env.DESK_CONFIG_ROOT, 'repos', 'acme__forewatt'), { recursive: true });
+
+const { makeServer } = await import('../desk/bin/desk-ui.mjs');
+const Q = await import('../desk/bin/desk-q-model.mjs');
+const PORT = await freePort();
+const server = makeServer({ p: PORT, log: () => {} });
+await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
+const call = (method, path, opts) => callPort(PORT, method, path, opts);
+const ex = await call('POST', '/api/auth/exchange', { headers: { Origin: `http://127.0.0.1:${PORT}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
+const signed = { Cookie: String(ex.headers['set-cookie']).split(';')[0], 'X-Desk-Load': JSON.parse(ex.text).loadToken };
+const get = async (path) => { const r = await call('GET', path, { headers: signed }); return { status: r.status, body: (() => { try { return JSON.parse(r.text); } catch { return null; } })() }; };
+
+t('the Repos read needs the window signed in', (await call('GET', '/api/repos')).status, 401);
+t('the Queue read needs the window signed in', (await call('GET', '/api/repos/acme__desk-skills')).status, 401);
+t('a POST to the Repos read is refused', (await call('POST', '/api/repos', { headers: { ...signed, Origin: `http://127.0.0.1:${PORT}`, 'Content-Type': 'application/json' }, body: '{}' })).status, 405);
+
+// ---- AC1: one row per repo, each count desk-q's JSON home view's
+const repos = (await get('/api/repos')).body;
+const home = Q.homeJson(Q.loadRepos(Date.now()), { all: true, now: Date.now() });
+const COLS = ['running', 'ready', 'merging', 'waiting', 'needs_you', 'put_off', 'done', 'all_done_by', 'workers'];
+const pick = (r) => [r.slug, ...COLS.map((c) => r[c])];
+t('AC1 one row per configured repo', repos.repos.map((r) => r.slug).sort(), ['acme__ai-agents', 'acme__desk-skills', 'acme__studia-web', 'acme__studia-zendesk']);
+t('AC1 every count equals desk-q --json home --all', repos.repos.map(pick).sort(), home.repos.map(pick).sort());
+t('AC1 every row has its last pass', repos.repos.every((r) => typeof r.last_pass === 'string' && r.last_pass_at), true);
+const ds = repos.repos.find((r) => r.slug === 'acme__desk-skills');
+t('AC1 desk-skills: 2 running, 12 ready, 1 waiting, 2 done', [ds.running, ds.ready, ds.waiting, ds.done], [2, 12, 1, 2]);
+
+// ---- AC3: twelve ready with no free slot, DS-606 holding them
+t('AC3 desk-skills has 12 ready with no free slot', ds.workers.ready_no_slot, 12);
+t('AC3 the holder is DS-606, holding all 12', ds.no_slot_holders, [{ key: 'DS-606', ready: 12 }]);
+
+// ---- AC4, AC5: who runs the passes and whether the supervisor is off
+const aa = repos.repos.find((r) => r.slug === 'acme__ai-agents');
+t('AC5 a session runs ai-agents, live', [aa.live, aa.run_by, aa.supervisor_off], [true, 'session', false]);
+const off = Q.loadRepos(Date.now());
+const web = off.find((r) => r.slug === 'acme__studia-web');
+web.run = { ...web.run, by: 'supervisor', agent: 'off' };
+const webRow = Q.homeJson(off, { all: true, now: Date.now() }).repos.find((r) => r.slug === 'acme__studia-web');
+t('AC4 a supervisor that is off reads as off, its last pass kept', [webRow.supervisor_off, webRow.run_by, Math.round((Date.now() - Date.parse(webRow.last_pass_at)) / 60e3)], [true, 'supervisor', 120]);
+t('AC13 the Queue says the supervisor is off too', Q.queuePageJson(Q.repoPlace(off, 'acme__studia-web')).passes.supervisor_off, true);
+
+// ---- AC6: a folder with no config.md
+t('AC6 the unfinished setup is listed as not set up, and only it', repos.not_set_up, [{ slug: 'acme__forewatt', name: 'forewatt' }]);
+
+// ---- AC9, AC10: the Queue's groups and rows
+t('an id no repo has is a 404', (await get('/api/repos/acme__nope')).status, 404);
+t('an id that is not one is refused', (await get('/api/repos/..%2Fetc')).status, 400);
+const q = (await get('/api/repos/acme__desk-skills')).body;
+t('the Queue names its repo', [q.id, q.repo, q.error, q.jira_browse], ['acme__desk-skills', 'desk-skills', null, 'https://jira.example.net/browse/']);
+const byGroup = (g) => q.rows.filter((r) => r.group === g).map((r) => r.key);
+t('AC9 the running group', byGroup('running'), ['DS-606', 'DS-672']);
+t('AC9 the ready group, in spawn order', byGroup('ready'), READY);
+t('AC9 the waiting group', byGroup('waiting'), ['DS-673']);
+t('AC9 the done group, newest merge first', byGroup('done'), ['DS-591', 'DS-590']);
+t('AC9 every unfinished row has its spawn position, state, need, starts and ships',
+  q.rows.filter((r) => r.group !== 'done').every((r) => Number.isInteger(r.pos) && r.state && typeof r.need === 'string' && typeof r.starts === 'string' && typeof r.ships === 'string'), true);
+const r615 = q.rows.find((r) => r.key === 'DS-615');
+t('AC10 DS-615 waits for DS-606 on a shared file', [r615.state, r615.holders, r615.need, r615.title], ['ready', ['DS-606'], 'waits for DS-606 (shared files)', 'autopilot: a park waiting on a PR']);
+t('a waiting ticket names the blocker it is behind', q.rows.find((r) => r.key === 'DS-673').behind, ['DS-672']);
+t('the Queue carries the repo figures the header counts from', [q.figures.running, q.figures.ready, q.figures.done], [ds.running, ds.ready, ds.done]);
+t('the Queue says who runs the passes', [q.passes.live, q.passes.run_by], [true, ds.run_by]);
+
+server.close();
+if (fails) { console.log(`\n${fails} failed`); process.exit(1); }
+console.log('\nall passed');

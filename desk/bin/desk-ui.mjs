@@ -44,6 +44,11 @@
 // with this computer's gh and cached for 60 s, or the last pass's copy when gh does not answer, its verdict
 // desk-q-model.mjs prVerdictJson's; GET …/<KEY>/pr/jobs/<id>/log is the last 40 lines of one of its checks' job logs.
 //
+// The Repos screen: GET /api/repos is { repos, no_batch, not_set_up }: desk-q's home view's rows with
+// --all, the repos set up with no batch, and each folder under the config root's repos/ with no config.md
+// ([{ slug, name }]). GET /api/repos/<id> is one repo's Queue (desk-q-model.mjs queuePageJson), <id> the
+// snapshot's repos[].id or a named batch's <slug>:<batch>; an id no repo or batch has is a 404.
+//
 // The Inbox: GET /api/inbox is needs-you.mjs list --json --no-settle, which writes nothing, with
 // `settled_at` (the last settling list's time), `github` (what the last check of GitHub found:
 // { ok } or { ok: false, reason: 'down' | 'signin', detail }), `next_pass_at` / `next_checkin_at`, and
@@ -239,6 +244,16 @@ function gitRepos(root = join(E.HOME, 'studia')) {
 // The repos the first run offers, and the only folders /api/terminal opens: none once desk is missing
 // or any repo is configured.
 const firstRun = (installed = deskInstalled(), repos = E.configuredRepos().length) => (installed && !repos ? gitRepos() : []);
+// A repo's Queue id: its slug, or <slug>:<batch> for a named batch.
+const QUEUE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,99})?$/;
+// The folders under the config root's repos/ with no config.md: a setup begun and never finished.
+// -> [{ slug, name }], `name` the repo's part of its slug.
+function notSetUp() {
+  let slugs = [];
+  try { slugs = readdirSync(join(E.deskConfigRoot(), 'repos'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort(); } catch { return []; }
+  return slugs.filter((s) => E.SAFE_ID.test(s) && !existsSync(join(E.deskConfigRoot(), 'repos', s, 'config.md')))
+    .map((slug) => ({ slug, name: slug.includes('__') ? slug.slice(slug.indexOf('__') + 2) : slug }));
+}
 function setup() {
   const installed = deskInstalled();
   const from = readInstalled()?.from;
@@ -527,6 +542,29 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return send(res, out.status, out.body);
   }
 
+  // The Repos screen: every repo as home lists it with --all, the repos set up with no batch yet, and the
+  // folders under the config root's repos/ that hold no config.md, whose setup was never finished.
+  async function reposRead(res) {
+    try {
+      const { Q, all } = await loadAll();
+      const home = Q.homeJson(all, { all: true, now: clock() });
+      return send(res, 200, { repos: home.repos, no_batch: home.no_batch, not_set_up: notSetUp() });
+    } catch (e) { console.error(`desk-ui: repos: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+  }
+  // One repo's or named batch's Queue (desk-q-model.mjs queuePageJson): <id> is the snapshot's repos[].id
+  // or one of its batches[].id (<slug>:<batch>).
+  async function queueRead(res, idPart) {
+    let id;
+    try { id = decodeURIComponent(idPart); } catch { return refuse(res, 400, 'repo', 'That is not a repo.'); }
+    if (!QUEUE_ID.test(id) || id.includes('..')) return refuse(res, 400, 'repo', 'That is not a repo.');
+    try {
+      const { Q, all } = await loadAll();
+      const r = Q.repoPlace(all, id);
+      if (!r) return refuse(res, 404, 'repo', 'That is not a configured repo or batch.');
+      return send(res, 200, Q.queuePageJson(r, { now: clock() }));
+    } catch (e) { console.error(`desk-ui: queue: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+  }
+
   // Terminal for one folder setup lists as found, sent as {folder: <its name>} and nothing else.
   async function openFolder(req, res, query) {
     const body = await jsonOnly(req, res, query, FOLDER_FIELDS);
@@ -795,6 +833,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (!reading) return refuse(res, 405, 'method', 'Not allowed.');
       const tk = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)(?:\/(pr)(?:\/jobs\/(\d{1,20})\/log)?)?$/);
       if (tk) return ticketRead(res, tk[1], tk[2], tk[3], tk[4]);
+      if (path === '/api/repos') return reposRead(res);
+      const qu = path.match(/^\/api\/repos\/([^/]+)$/);
+      if (qu) return queueRead(res, qu[1]);
       if (path === '/api/setup') {
         try { return send(res, 200, setup()); } catch (e) { console.error(`desk-ui: setup: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
       }
