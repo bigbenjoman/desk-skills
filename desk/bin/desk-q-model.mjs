@@ -5017,7 +5017,8 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false } = {}) {
 // show: needs, follow (Checks after merge), putoff (put off with not-now, which no count includes), the
 // rest, and done, newest merge first. `need` is desk-q's WHAT IT NEEDS and `starts` / `ships` its STARTS
 // and SHIPS; `holders` are the tickets a ready one waits for on a shared file's budget, and `behind` its
-// unmerged blockers. A repo with no batch yet has only its items, and no figures.
+// unmerged blockers. A repo with no batch yet has only its items, and figures only while a session's ask
+// gives it a home row.
 export function queuePageJson(r, { now = Date.now(), checkin = false } = {}) {
   const id = { v: JSON_VERSION, generated_at: new Date(now).toISOString(), id: r.id, slug: r.slug, name: r.name, repo: r.repo ?? r.name, jira_browse: jiraBrowseOf(r.slug) };
   if (r.error) return { ...id, error: r.error, figures: null, passes: null, rows: [] };
@@ -5028,7 +5029,8 @@ export function queuePageJson(r, { now = Date.now(), checkin = false } = {}) {
       holders: [], behind: [], starts: '—', ships: '—', title: what || null, lane: null, size: null };
   };
   const items = [...nc.items.map(item('needs')), ...[...nc.follows, ...nc.checking].map(item(AFTER)), ...nc.offItems.map(item(PUT_OFF))];
-  if (!r.q) return { ...id, error: null, figures: null, passes: null, rows: items };
+  // A repo with no batch but a session's ask has home's row for it (hasBatch), so its header counts what its rows show.
+  if (!r.q) return { ...id, error: null, figures: r.asks?.length ? repoFigures(r, nc, now, checkin) : null, passes: null, rows: items };
   const bs = r.batches ?? [r];
   const Fs = new Map(bs.map((b) => [b, forecastOf(b, { now, checkin })]));
   const of = (x) => x.b ?? r;

@@ -64,6 +64,7 @@ mkdirSync(join(process.env.DESK_CONFIG_ROOT, 'repos', 'acme__forewatt'), { recur
 
 const { makeServer } = await import('../desk/bin/desk-ui.mjs');
 const Q = await import('../desk/bin/desk-q-model.mjs');
+const { addAsk } = await import('../desk/bin/asks.mjs');
 const PORT = await freePort();
 const server = makeServer({ p: PORT, log: () => {} });
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
@@ -124,6 +125,16 @@ t('AC10 DS-615 waits for DS-606 on a shared file', [r615.state, r615.holders, r6
 t('a waiting ticket names the blocker it is behind', q.rows.find((r) => r.key === 'DS-673').behind, ['DS-672']);
 t('the Queue carries the repo figures the header counts from', [q.figures.running, q.figures.ready, q.figures.done], [ds.running, ds.ready, ds.done]);
 t('the Queue says who runs the passes', [q.passes.live, q.passes.run_by], [true, ds.run_by]);
+
+// ---- a repo with no batch whose session asked the person something: its Queue's header counts the ask its rows show
+mkdirSync(join(process.env.DESK_CONFIG_ROOT, 'repos', 'acme__lone'), { recursive: true });
+writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'repos', 'acme__lone', 'config.md'),
+  `## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${join(T, 'acme__lone')}\` |\n\n`);
+const loneState = join(HOME, '.desk-autopilot', 'acme__lone');
+mkdirSync(loneState, { recursive: true });
+addAsk(loneState, 'add the deploy key to the repo settings', NOW);
+const lone = (await get('/api/repos/acme__lone')).body;
+t('a repo with no batch but an ask: its Needs you rows and its header count agree', [lone.error, lone.rows.filter((r) => r.group === 'needs').map((r) => r.kind), lone.figures?.needs_you], [null, ['ask'], 1]);
 
 server.close();
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }
