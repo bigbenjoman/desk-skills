@@ -154,7 +154,10 @@
 # kind on, a merge call that does not return within its bound releases the lease and is noted as
 # unconfirmed.
 # A ticket that is Done then has the GitHub issues its web links name closed by linked-issues.mjs, each
-# once every ticket linking it is done, under §3 gh-close-linked-issue.
+# once every ticket linking it is done, under §3 gh-close-linked-issue. With §4 Tracker none, a merged
+# `issue-<n>` ticket's issue is closed by issue-close.mjs where its PR's `Closes #<n>` did not close it
+# (another base, a squash that dropped it), with a "Merged in #<pr>" comment, under §3 gh-issue-close;
+# a follow step left for later does not hold it open.
 # Where §3 ci-rerun is yes, a red PR whose runs have all completed gets `gh run rerun --failed` on
 # the runs behind its failing non-advisory checks, at most twice per check per head, 12 minutes apart.
 # A check still red after both goes back to a fix worker: pass.mjs reads reruns-<n>-<sha> and
@@ -430,6 +433,10 @@ AUTHOR="$DESK_GITHUB_HANDLE"
 VERDICT_BY="$(node "$DESK_ENV_MJS" verdict-logins 2>/dev/null || printf '%s' "$AUTHOR")"
 BASE_BRANCH="$DESK_DEFAULT_BRANCH"
 SD="$DESK_STATE/merge-driver"; mkdir -p "$SD"
+# The repo's shadow trial of cloud verdicts (shadow-review.mjs): each PR in it is held from the moment its
+# local review is queued until it is logged, and one with a missed P0/P1 until a later head's is clean.
+SHADOW="$DESK_RUN_BIN/shadow-review.mjs"
+SHADOW_FILE="$(node "$SHADOW" file 2>/dev/null || true)"
 # What this run has logged per PR starts empty, so each start says every PR's state once. Only the
 # lock holder gets here, so a killed run's record is no one's. A sweep's batch loops share one record
 # per sweep driver, numbered by its sweep, so a line said on the last sweep is not said again.
@@ -843,6 +850,7 @@ flaky_ticket(){
 # Nothing else in the batch closes a ticket. A failure is logged and never undoes the merge.
 close_merged(){
   local n="$1" key="$2" open st out
+  if [ "$(node "$DESK_ENV_MJS" ticket-kind "$key" 2>/dev/null)" = issue ]; then close_ticket_issue "$n" "$key"; return 0; fi
   [ "$TRACKER" = jira ] && [ "$(node "$DESK_ENV_MJS" ticket-kind "$key" 2>/dev/null)" = tracker ] || return 0
   if [ "$CLOSE_PERM" != yes ]; then log "#$n $key left as it is: config §3 jira-close-own-merged is $CLOSE_PERM"; return 0; fi
   case "$DONE_STATE" in ''|TODO*|none) log "#$n $key not moved: config §4 Done state is not set — run /desk-setup"; return 0 ;; esac
@@ -859,6 +867,14 @@ close_merged(){
   st=$(desk-jira get "$key" --json 2>/dev/null | jq -r '.fields.status.name // empty')
   if [ "$st" = "$DONE_STATE" ]; then log "#$n $key moved to $DONE_STATE (read back; §3 jira-close-own-merged)"; close_issues "$n" "$key"
   else log "#$n $key transition sent but it reads ${st:-unreadable}, not $DONE_STATE — check it by hand"; fi
+}
+# close_ticket_issue <n> <issue-key>: with §4 Tracker none, the issue the merged ticket works from is
+# closed where #n's closing keyword did not close it (issue-close.mjs, §3 gh-issue-close); its line is logged.
+close_ticket_issue(){
+  local line
+  while IFS= read -r line; do
+    [ -n "$line" ] && log "#$1 $2 $line"
+  done < <(node "$DESK_RUN_BIN/issue-close.mjs" "$2" --pr "$1" --repo "$REPO" 2>&1)
 }
 # close_issues <n> <key>: once the ticket is Done, each GitHub issue in this repo its web links name is
 # closed when every ticket linking it is done (linked-issues.mjs, §3 gh-close-linked-issue); each line
@@ -1231,6 +1247,14 @@ try_pr(){ # try_pr <n> <key> [epic] -> 0 when it merged
   EPIC_KEY=""; [ "${3:-}" = epic ] && EPIC_KEY="$key"
   backed_off "$n" && { log "#$n backed off after a refused merge — retrying later"; return 1; }
   g=$(node "$GATE" pr "$n" --repo "$REPO" --merger "$AUTHOR" --files-cache "$SD/pr-files.json" 2>&1) || { log "#$n could not be evaluated: $(printf '%s' "$g" | tail -1)"; return 1; }
+  # Files neither gh nor git could give: no merge and no person's hold, and an armed auto-merge is
+  # disarmed where its holds apply, as a hold would have it.
+  out=$(printf '%s' "$g" | jq -r '.unevaluated // empty')
+  if [ -n "$out" ]; then
+    [ "$(printf '%s' "$g" | jq -r .holdsApply)" = true ] && disarm "$n" "$g"
+    log "#$n could not be evaluated: $out"
+    return 1
+  fi
   sha=$(printf '%s' "$g" | jq -r .sha); ms=$(printf '%s' "$g" | jq -r .mergeState); state=$(printf '%s' "$g" | jq -r .gate.state)
   # The epic PR merges the batch base into §0 Default branch.
   [ -n "$EPIC_KEY" ] && want=$(printf '%s' "$g" | jq -r .defaultBranch)
@@ -1373,6 +1397,19 @@ EOF_RESOLVE
   fi
 
   approval_clear "$key"
+
+  # The shadow trial's hold, before any verdict is read and before an outside review's pass stands in
+  # for one: a clean cloud verdict, or an external §4 State check, does not lift it.
+  if [ -n "$SHADOW_FILE" ] && [ -f "$SHADOW_FILE" ]; then
+    src=0; shadow_why=$(node "$SHADOW" held "$n" 2>/dev/null) || src=$?
+    if [ "$src" -ne 1 ]; then
+      disarm "$n" "$g"
+      rm -f "$SD/green-$n"
+      if [ "$src" -eq 0 ]; then log "#$n $label at ${sha:0:9}, HELD by the shadow trial of cloud verdicts: $shadow_why — the pass lifts it"
+      else log "#$n could not read the shadow trial's holds (${shadow_why:-shadow-review.mjs failed}) — not merging it this loop"; fi
+      return 1
+    fi
+  fi
 
   # A clean review at the head stands in for a person's approval, for every PR whatever its title. Green
   # alone does not show one: only a repo whose CI runs a §4 State check reading the verdict has it in green.
