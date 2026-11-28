@@ -5,7 +5,7 @@ import { Health, healthLine } from './health.jsx';
 const at = (h, m) => new Date(2026, 10, 28, h, m).toISOString();
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const ok = (id, text) => ({ id, name: id, state: 'ok', text });
-const DESK_OK = { id: 'desk', name: 'desk', state: 'ok', text: 'Desk c47f43ab · up to date with main · every merge driver runs the installed code', at: at(10, 5) };
+const DESK_OK = { id: 'desk', name: 'desk', state: 'ok', text: 'Desk c47f43ab · up to date with main · every supervisor and merge driver runs the installed code', at: at(10, 5) };
 const PASSING = [ok('gh', 'desk-skills'), ok('jira', 'studia-web, studia-zendesk'), ok('claude', 'desk-skills, studia-web'), ok('codex', 'desk-skills'),
   ok('disk', '212 GB free (floor 20 GB)'), ok('database', 'studia-web'), ok('reviewer', 'desk posts verdicts as bigbenjoman')];
 
@@ -62,6 +62,26 @@ describe('Health', () => {
     screen.getByText('See the check ↗').click();
     expect(window.desk.openExternal).toHaveBeenCalledWith(link);
     delete window.desk;
+  });
+
+  it('a supervisor on old desk code is the desk row, ◆, with ./install.sh to copy', async () => {
+    const desk = { id: 'desk', name: 'desk', state: 'stale', at: at(10, 7), run: 'cd ~/studia/desk-skills && ./install.sh',
+      text: "desk-skills' supervisor runs old desk code. Run ./install.sh in desk-skills." };
+    open({ at: at(10, 7), rows: [...PASSING, desk] });
+    await screen.findByText(/1 to reinstall/);
+    expect(line('desk').textContent.startsWith("◆deskdesk-skills' supervisor runs old desk code. Run ./install.sh in desk-skills.")).toBe(true);
+    expect(screen.getByRole('button', { name: 'Copy cd ~/studia/desk-skills && ./install.sh' })).toBeTruthy();
+    expect(sub()).toBe('1 to reinstall · 7 pass · checked 10:07');
+  });
+
+  it('reads again when the stream\'s health badge carries a new rev, the snapshot\'s time unchanged', async () => {
+    const get = vi.fn(async () => json({ at: at(10, 7), rows: [...PASSING, DESK_OK] }));
+    const { rerender } = render(<Health snapshot={{ at: at(10, 8), health: { failing: 0, total: 8, rev: 'a' } }} get={get} />);
+    await screen.findByText('All 8 checks pass · checked 10:07');
+    rerender(<Health snapshot={{ at: at(10, 8), health: { failing: 0, total: 8, rev: 'a' } }} get={get} />);
+    expect(get).toHaveBeenCalledTimes(1);
+    rerender(<Health snapshot={{ at: at(10, 8), health: { failing: 0, total: 8, rev: 'b' } }} get={get} />);
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2));
   });
 
   it('says so when the server cannot read the checks', async () => {

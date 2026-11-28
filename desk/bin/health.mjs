@@ -286,6 +286,9 @@ async function runCheck(id, env, timeoutMs, retryMs) {
     const [r, engine] = await Promise.all([runCommand(dbCmd(env), timeoutMs), runCommand(DOCKER_PROBE, timeoutMs)]);
     delete r.kind;
     if (!r.ok && !engine.ok && engine.why === 'timed out') r.engine = await engineName(timeoutMs);
+    // The container this repo checked, kept so a reader with another repo's config (the Health screen)
+    // names the right one in the fix.
+    if (!r.ok) r.container = perTicketDb(env).container;
     return r;
   }
   // Both tries go through this, so a limit the retry meets is still a limit, not a sign-out.
@@ -362,7 +365,7 @@ const notResponding = (r) => `Docker not responding: restart ${r.engine}`;
 export const fixOf = (id, r) => {
   if (id === 'disk') return `free space on ${r.path ?? 'the worktrees disk'}`;
   if (id === 'database' && r.engine) return `${notResponding(r)} (docker ps timed out); the queued tickets spawn on the first pass it answers`;
-  if (id === 'database') return `start Docker and the container ${perTicketDb().container}; the queued tickets spawn on the first pass it answers`;
+  if (id === 'database') return `start Docker and the container ${r.container ?? perTicketDb().container}; the queued tickets spawn on the first pass it answers`;
   if (r.kind === 'network') return `check this machine's connection to ${byId[id].name}; it is not reaching it, which is not a sign-in`;
   if (r.refused) return `${byId[id].fix}; ${REFUSED_ELSE}`;
   return byId[id].fix;

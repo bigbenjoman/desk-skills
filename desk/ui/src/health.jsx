@@ -1,6 +1,6 @@
 // The Health screen (screen-spec 9.7): every check the passes last ran, failing ones first with why,
 // how long, what each holds and its fix, then desk's own row. Read from GET /api/health, again on each
-// snapshot, so it moves as the passes record.
+// snapshot and whenever the stream's health badge carries a new `rev`, so it moves as the passes record.
 import { useEffect, useState } from 'react';
 import { Command, clock } from './system.jsx';
 
@@ -31,17 +31,19 @@ export function PageHead({ title, sub }) {
 }
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-const GLYPH = { ok: ['●', 'text-done'], moving: ['◌', 'text-run'], failed: ['✕', 'text-fail'] };
+const GLYPH = { ok: ['●', 'text-done'], moving: ['◌', 'text-run'], stale: ['◆', 'text-needs'], failed: ['✕', 'text-fail'] };
 const Glyph = ({ state }) => <span aria-hidden="true" className={`w-3 shrink-0 text-center font-semibold ${GLYPH[state][1]}`}>{GLYPH[state][0]}</span>;
 
 // "1 check failing · 8 pass · checked 10:07", or with every row passing only "All 8 checks pass · checked 10:07".
 export function healthLine({ rows, at }) {
   const failing = rows.filter((r) => r.state === 'failed').length;
   const moving = rows.filter((r) => r.state === 'moving').length;
-  const pass = rows.length - failing - moving;
+  const stale = rows.filter((r) => r.state === 'stale').length;
+  const pass = rows.length - failing - moving - stale;
   const checked = at ? ` · checked ${clock(at)}` : '';
-  if (!failing && !moving) return `All ${plural(rows.length, 'check')} pass${checked}`;
-  return [failing && `${plural(failing, 'check')} failing`, moving && `${moving} moving`, `${pass} pass`].filter(Boolean).join(' · ') + checked;
+  if (!failing && !moving && !stale) return `All ${plural(rows.length, 'check')} pass${checked}`;
+  return [failing && `${plural(failing, 'check')} failing`, stale && `${stale} to reinstall`, moving && `${moving} moving`, `${pass} pass`]
+    .filter(Boolean).join(' · ') + checked;
 }
 
 function FailingCheck({ row }) {
@@ -70,6 +72,7 @@ function DeskRow({ row }) {
         {row.text}
         {row.link && <> <a href={row.link} title="Opens in your browser" onClick={(e) => { e.preventDefault(); window.desk?.openExternal?.(row.link); }}
           className="font-medium whitespace-nowrap text-foreground underline decoration-ring underline-offset-3">See the check ↗</a></>}
+        {row.run && <div className="mt-2" data-run=""><Command text={row.run} /></div>}
       </span>
       <span className="shrink-0 text-xs text-muted-fg tabular-nums">{row.state === 'moving' && row.since ? `since ${clock(row.since)}` : `checked ${clock(row.at)}`}</span>
     </li>
@@ -87,7 +90,7 @@ function PassingCheck({ row }) {
 }
 
 export function Health({ snapshot, get = (u, o) => fetch(u, o) }) {
-  const read = useRead(get, '/api/health', snapshot?.at, 'the health checks');
+  const read = useRead(get, '/api/health', `${snapshot?.at} ${snapshot?.health?.rev}`, 'the health checks');
   const h = read?.body;
   const failing = h?.rows.filter((r) => r.state === 'failed' && r.id !== 'desk') ?? [];
   const desk = h?.rows.find((r) => r.id === 'desk');

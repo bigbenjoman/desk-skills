@@ -6,24 +6,25 @@
 // row for desk itself. A check failing anywhere is one row saying why, how many runs in a row it has
 // failed, what it holds and its fix; a passing one names the repos it ran for. The desk row is:
 //   failed  main's `tests` check failed on origin/main's head, which is not what is installed
-//           (maintenance.mjs's release.json `notified`, as releasePush reads it)
+//           (maintenance.mjs releaseState, as releasePush reads it)
+//   stale   a loaded supervisor runs a desk version other than the installed one, until ./install.sh
 //   moving  a merge driver still runs a desk version other than the installed one (its lock's version)
 //   ok      otherwise
 //
 // Decisions are the calls the workers and triage took on their recommendation (decisions.jsonl,
 // digest.mjs readDecisions) since a time, by default the latest check-in slot across the repos, each
 // with the person's override applied as decisions.mjs ticketCalls applies it.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as E from './desk-env.mjs';
 import { CHECKS, HOLDS_NO_SPAWN, fixOf, readRecord } from './health.mjs';
 import { lockVersion, oldCode, readInstalled, runningDrivers } from './installed.mjs';
-import { maintDir, releaseFile, sourceCheckout } from './maintenance.mjs';
+import { releaseState, sourceCheckout } from './maintenance.mjs';
 import { latestSlot, readDecisions, repoCheckinTimes } from './digest.mjs';
 import { ticketCalls } from './decisions.mjs';
 
 const short = (sha) => String(sha ?? '').slice(0, 8);
-const readJson = (path) => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; } };
 const NAMES = { ...Object.fromEntries(CHECKS.map((c) => [c.id, c.id])), reviewer: 'reviewer' };
 const RUN = Object.fromEntries(CHECKS.filter((c) => c.run).map((c) => [c.id, c.run]));
 
@@ -41,23 +42,38 @@ function reposOf(loaded) {
 }
 
 // A repo's newest health record across its batches, or null with none.
-function newestRecord(states, read = readRecord) {
+function newestRecord(states) {
   let best = null;
   for (const s of states) {
-    const rec = read(s);
+    const rec = readRecord(s);
     const at = Date.parse(rec?.at ?? '');
     if (Number.isFinite(at) && (!best || at > Date.parse(best.at))) best = rec;
   }
   return best;
 }
 
-// What a failing check holds, in the repos named.
+// What a failing check holds, in the repos named, as health.mjs's pass applies it: the reviewer holds
+// review and fix tries only once told (its record's `told`), and a used-up API limit holds nothing.
 function holdsOf(id, r, names) {
-  if (id === 'reviewer') return 'holds review and fix tries, not spawns';
+  if (r.kind === 'limit') return id === 'reviewer' ? 'holds no review or fix try; it clears at its reset' : 'holds no spawn; it clears at its reset';
+  if (id === 'reviewer') return r.told ? 'holds review and fix tries on PRs red only on a verdict check, not spawns' : 'holds nothing until the next pass checks it again';
   if (id === 'browser') return 'holds screenshot uploads, not spawns';
-  if (r.kind === 'limit') return 'holds no spawn; it clears at its reset';
   if (HOLDS_NO_SPAWN.has(id)) return 'holds no spawn';
   return `holds every spawn in ${names.join(', ')}`;
+}
+
+// A failing check's fix: health.mjs's, except where it cannot know this row's repos (a database
+// recorded before its container was kept) or where nothing is to be done (a used-up API limit).
+function fixFor(id, failing) {
+  const r = failing[0].r;
+  if (r.kind === 'limit') return `nothing to do: it is no sign-in, and the GitHub API limit resets${r.reset ? ` at ${r.reset}` : ' by itself'}`;
+  if (id === 'reviewer') return r.fix ?? null;
+  if (id === 'database' && !r.engine) {
+    const containers = [...new Set(failing.map((f) => f.r.container).filter(Boolean))];
+    const which = containers.length ? `the container${containers.length > 1 ? 's' : ''} ${containers.join(', ')}` : `the database container of ${failing.map((f) => f.name).join(', ')}`;
+    return `start Docker and ${which}; the queued tickets spawn on the first pass it answers`;
+  }
+  try { return fixOf(id, r); } catch { return null; }
 }
 
 function failingRow(id, failing) {
@@ -65,8 +81,8 @@ function failingRow(id, failing) {
   const r = first.r;
   const runs = Math.max(...failing.map((f) => f.rec.failing_runs?.[id]?.n ?? f.rec.streak?.[id]?.n ?? 1));
   const since = failing.map((f) => f.rec.failing_runs?.[id]?.since).filter(Boolean).sort()[0] ?? null;
-  const fix = id === 'reviewer' ? r.fix ?? null : (() => { try { return fixOf(id, r); } catch { return null; } })();
-  const run = r.kind === 'network' || id === 'reviewer' ? null : RUN[id] ?? null;
+  const fix = fixFor(id, failing);
+  const run = r.kind === 'network' || r.kind === 'limit' || id === 'reviewer' ? null : RUN[id] ?? null;
   return { id, name: NAMES[id], state: 'failed', why: r.why ?? 'failing', runs, since,
     holds: holdsOf(id, r, failing.map((f) => f.name)), fix: fix === run ? null : fix, run, repos: failing.map((f) => f.name) };
 }
@@ -79,8 +95,8 @@ const passText = (id, passing) => {
 };
 
 // The rows of every check a repo's last health run recorded: [{ id, name, state, ... }].
-export function checkRows(repos, read = readRecord) {
-  const recs = repos.map((p) => ({ ...p, rec: newestRecord(p.states, read) })).filter((p) => p.rec);
+function checkRows(repos) {
+  const recs = repos.map((p) => ({ ...p, rec: newestRecord(p.states) })).filter((p) => p.rec);
   const rows = [];
   for (const id of [...CHECKS.map((c) => c.id), 'reviewer']) {
     const ran = recs.map((p) => ({ ...p, r: id === 'reviewer' ? p.rec.reviewer : p.rec.results?.[id] })).filter((p) => p.r);
@@ -96,52 +112,68 @@ const git = (dir, ...args) => {
   const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 10_000 });
   return r.status === 0 ? r.stdout.trim() : null;
 };
-// The GitHub page of `sha`'s checks, from the checkout's origin, or null where origin is not GitHub.
-export function checksUrl(remote, sha) {
-  const m = /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/.exec(String(remote ?? '').trim());
-  return m && sha ? `https://github.com/${m[1]}/commit/${sha}/checks` : null;
+// The GitHub page of `sha`'s checks, from the checkout's origin (an ssh host alias included), or null
+// where origin names no owner/repo.
+function checksUrl(remote, sha) {
+  const repo = E.ownerRepoFromUrl(remote);
+  return repo && sha ? `https://github.com/${repo}/commit/${sha}/checks` : null;
 }
 
 // What the desk row is read from, on this computer: the installed commit, release.json's notice of a
-// failed check, origin/main's head and origin's URL in the source checkout, and the running drivers
-// with the version each started at.
-export function deskInputs() {
+// failed check, origin/main's head and origin's URL in the source checkout, the running drivers with
+// the version each started at, and the repos whose loaded supervisor runs old code (desk-q-model.mjs
+// stallOf's oldCode, which desk-q reads too).
+function deskInputs(loaded) {
   const src = sourceCheckout();
   const here = src && existsSync(src);
+  const { head, failed } = releaseState({ src });
   return {
     installed: readInstalled(),
-    notified: readJson(releaseFile(maintDir()))?.notified ?? null,
-    head: here ? git(src, 'rev-parse', '--verify', '-q', 'refs/remotes/origin/main') : null,
+    failed,
+    head,
     remote: here ? git(src, 'remote', 'get-url', 'origin') : null,
+    src: here ? src : null,
     drivers: (() => { try { return runningDrivers().map((d) => ({ ...d, version: lockVersion(d.dir, d.lock) })); } catch { return []; } })(),
+    supervisors: [...new Set(loaded.filter((r) => r?.slug && r.stall?.oldCode?.supervisor).map((r) => r.slug))],
   };
 }
 
-// The desk row: { id: 'desk', name, state, text, link?, since?, at }.
-export function deskRow({ installed, notified, head, remote, drivers = [] }, { names = new Map(), now = Date.now() } = {}) {
+// "studia-web's", "desk-skills'"; and a list of names as "a, b and c".
+const whose = (name) => (/s$/.test(name) ? `${name}'` : `${name}'s`);
+const listOf = (who) => (who.length === 1 ? who[0] : `${who.slice(0, -1).join(', ')} and ${who.at(-1)}`);
+
+// The desk row: { id: 'desk', name, state, text, link?, run?, since?, at }. `stale` is a supervisor
+// loaded at old desk code, which only a reinstall moves; `moving` a merge driver, which moves itself.
+export function deskRow({ installed, failed, head, remote, src = null, drivers = [], supervisors = [] }, { names = new Map(), now = Date.now() } = {}) {
   const at = new Date(now).toISOString();
   const row = (state, text, more = {}) => ({ id: 'desk', name: 'desk', state, text, at, ...more });
+  const nameOf = (slug) => names.get(slug) ?? String(slug).split('__').pop();
   if (!installed?.commit) return row('failed', 'No install of desk is recorded on this computer. Run ./install.sh in the desk-skills checkout.');
-  if (notified?.sha && head && notified.sha === head && installed.commit !== head) {
+  if (failed && installed.commit !== head) {
     return row('failed', `main's tests check failed on ${short(head)}, so it wasn't installed. You stay on ${short(installed.commit)}.`,
       { link: checksUrl(remote, head) });
   }
+  if (supervisors.length) {
+    const who = [...new Set(supervisors.map(nameOf))];
+    const many = who.length > 1;
+    return row('stale', `${many ? `The supervisors of ${listOf(who)} run` : `${whose(who[0])} supervisor runs`} old desk code. Run ./install.sh in desk-skills.`,
+      { run: src ? `cd ${src} && ./install.sh` : './install.sh' });
+  }
   const old = drivers.filter((d) => d.version && oldCode(d.version, installed));
   if (old.length) {
-    const who = [...new Set(old.map((d) => names.get(d.slug) ?? String(d.slug).split('__').pop()))];
-    const list = who.length === 1 ? who[0] : `${who.slice(0, -1).join(', ')} and ${who.at(-1)}`;
-    return row('moving', `${list}'s merge driver${old.length === 1 ? '' : 's'} run${old.length === 1 ? 's' : ''} old desk code. ${old.length === 1 ? 'It moves' : 'Each moves'} to the installed code when it next waits between loops.`,
+    const who = [...new Set(old.map((d) => nameOf(d.slug)))];
+    return row('moving', `${whose(listOf(who))} merge driver${old.length === 1 ? '' : 's'} run${old.length === 1 ? 's' : ''} old desk code. ${old.length === 1 ? 'It moves' : 'Each moves'} to the installed code when it next waits between loops.`,
       { since: installed.at ?? null });
   }
   const main = head && head !== installed.commit ? `main at ${short(head)} not installed yet` : 'up to date with main';
-  return row('ok', `Desk ${short(installed.commit)} · ${main} · every merge driver runs the installed code`);
+  return row('ok', `Desk ${short(installed.commit)} · ${main} · every supervisor and merge driver runs the installed code`);
 }
 
 // GET /api/health: { at, rows, failing, moving, total }. `loaded` is desk-q-model.mjs loadRepos's batches.
-export function healthJson(loaded, { now = Date.now(), desk = deskInputs(), read = readRecord } = {}) {
+export function healthJson(loaded, { now = Date.now() } = {}) {
   const repos = reposOf(loaded);
-  const { rows, at } = checkRows(repos, read);
-  rows.push(deskRow(desk, { names: new Map(repos.map((p) => [p.slug, p.name])), now }));
+  const { rows, at } = checkRows(repos);
+  rows.push(deskRow(deskInputs(loaded), { names: new Map(repos.map((p) => [p.slug, p.name])), now }));
   return { at, rows, failing: rows.filter((r) => r.state === 'failed').length, moving: rows.filter((r) => r.state === 'moving').length, total: rows.length };
 }
 
@@ -180,9 +212,15 @@ export function decisionsJson(loaded, { since = null, now = Date.now() } = {}) {
   return { since: from, checkin: !since, items };
 }
 
-// The sidebar's two badges: { health: { failing, total }, decisions: { count, since } }.
+// A short digest of what a screen shows, so the stream moves when its detail does (a reason, a run
+// count, an override) and not only when a count does.
+const revOf = (v) => createHash('sha1').update(JSON.stringify(v)).digest('hex').slice(0, 12);
+
+// The sidebar's two badges: { health: { failing, total, rev }, decisions: { count, since, rev } }. `rev`
+// is what the open screen re-reads on; the desk row's `at` is left out of it, as it is only the clock.
 export function badges(loaded, { now = Date.now() } = {}) {
   const h = healthJson(loaded, { now });
   const d = decisionsJson(loaded, { now });
-  return { health: { failing: h.failing, total: h.total }, decisions: { count: d.items.length, since: d.since } };
+  return { health: { failing: h.failing, total: h.total, rev: revOf([h.at, h.rows.map(({ at, ...r }) => r)]) },
+    decisions: { count: d.items.length, since: d.since, rev: revOf(d.items) } };
 }

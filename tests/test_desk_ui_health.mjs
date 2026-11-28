@@ -86,7 +86,25 @@ t('AC2 every check and desk pass, 8 rows', [h.rows.map((r) => [r.id, r.state]), 
   [[['gh', 'ok'], ['jira', 'ok'], ['claude', 'ok'], ['codex', 'ok'], ['browser', 'ok'], ['disk', 'ok'], ['database', 'ok'], ['desk', 'ok']], 0, 8]);
 t('AC2 checked at the newest record', h.at, iso(10, 7));
 t('AC2 a passing check names the repos it ran for', row(h, 'jira').text, 'studia-web');
-t('AC2 desk up to date', row(h, 'desk').text, `Desk ${HEAD.slice(0, 8)} · up to date with main · every merge driver runs the installed code`);
+t('AC2 desk up to date', row(h, 'desk').text, `Desk ${HEAD.slice(0, 8)} · up to date with main · every supervisor and merge driver runs the installed code`);
+
+// ---- What a failing row holds and its fix, as the pass applies them
+health(WEB, { at: iso(10, 7), failing: ['gh', 'database'],
+  results: ALL({ gh: { ok: false, why: 'API rate limit exceeded', kind: 'limit', reset: '10:42' }, database: { ok: false, why: 'no such container', container: 'web-pg' } }),
+  reviewer: { ok: false, kind: 'network', why: 'gh api user failed: timeout', fix: "check this machine's connection to GitHub", told: false } });
+h = await read('/api/health');
+t('a used-up API limit holds nothing, offers no sign-in, and names its reset', [row(h, 'gh').holds, row(h, 'gh').run, row(h, 'gh').fix],
+  ['holds no spawn; it clears at its reset', null, 'nothing to do: it is no sign-in, and the GitHub API limit resets at 10:42']);
+t('a database fix names the container the failing repo checked', row(h, 'database').fix,
+  'start Docker and the container web-pg; the queued tickets spawn on the first pass it answers');
+t('a reviewer not yet told holds nothing', row(h, 'reviewer').holds, 'holds nothing until the next pass checks it again');
+health(WEB, { at: iso(10, 7), failing: [], results: ALL({ database: { ok: false, why: 'no such container' } }),
+  reviewer: { ok: false, kind: 'mismatch', why: 'the gate counts a', fix: 'set §4 Review account', told: true } });
+h = await read('/api/health');
+t('a database record with no container names the repo, not this server\'s config', row(h, 'database').fix,
+  'start Docker and the database container of studia-web; the queued tickets spawn on the first pass it answers');
+t('a told reviewer holds review and fix tries', row(h, 'reviewer').holds, 'holds review and fix tries on PRs red only on a verdict check, not spawns');
+health(WEB, { at: iso(10, 7), results: ALL(), failing: [] });
 
 // ---- AC1: the browser failing for 3 passes; and a check that holds every spawn
 health(SKILLS, { at: iso(10, 7), results: ALL({ browser: { ok: false, why: "Playwright can't start Chrome" }, gh: { ok: false, why: 'not logged in', kind: 'auth' } }),
@@ -116,7 +134,20 @@ t('AC3 the desk row is moving, since the install', [row(h, 'desk').state, row(h,
 driver(WEB, INSTALLED);
 h = await read('/api/health');
 t('AC3 once it runs the installed code, the row passes, naming main not installed', [row(h, 'desk').state, row(h, 'desk').text],
-  ['ok', `Desk c47f43ab · main at ${HEAD.slice(0, 8)} not installed yet · every merge driver runs the installed code`]);
+  ['ok', `Desk c47f43ab · main at ${HEAD.slice(0, 8)} not installed yet · every supervisor and merge driver runs the installed code`]);
+
+// ---- A loaded supervisor on old desk code: only a reinstall moves it, so the row says so with the command
+// (whether launchd has it loaded is desk-q-model's stallOf, which this server cannot fake, so the row is built directly)
+const { deskRow } = await import('../desk/bin/desk-ui-health.mjs');
+const inputs = { installed: { commit: INSTALLED, at: iso(9, 58) }, failed: null, head: HEAD, remote: 'git@github-work:bigbenjoman/desk-skills.git', src: SRC, drivers: [] };
+const names = new Map([[SKILLS, 'desk-skills'], [WEB, 'studia-web']]);
+let dr = deskRow({ ...inputs, supervisors: [SKILLS] }, { names });
+t('a stale supervisor is the desk row, with ./install.sh to copy', [dr.state, dr.text, dr.run],
+  ['stale', "desk-skills' supervisor runs old desk code. Run ./install.sh in desk-skills.", `cd ${SRC} && ./install.sh`]);
+dr = deskRow({ ...inputs, supervisors: [SKILLS, WEB], drivers: [{ slug: WEB, version: 'oldoldold' }] }, { names });
+t('two stale supervisors come before a moving driver', [dr.state, dr.text], ['stale', 'The supervisors of desk-skills and studia-web run old desk code. Run ./install.sh in desk-skills.']);
+dr = deskRow({ ...inputs, failed: { sha: HEAD } }, { names });
+t('See the check reads an ssh host alias origin', dr.link, `https://github.com/bigbenjoman/desk-skills/commit/${HEAD}/checks`);
 
 // ---- AC5, AC6: decisions since the 08:00 check-in
 const dec = (id, ticket, at, more = {}) => ({ id, at, repo: 'acme/x', ticket, question: `Q ${id}?`, options: ['a', 'b'], chose: 'a', category: 'engineering', pr: null, source: 'worker', ...more });
@@ -140,7 +171,18 @@ t('a since that is no ISO time is 400', await read('/api/decisions?since=yesterd
 
 // ---- AC8, AC9: the badges ride the snapshot
 const snap = await read('/api/snapshot');
-t('the snapshot carries the badges', [snap.health, snap.decisions], [{ failing: 2, total: 8 }, { count: 3, since: iso(8, 0) }]);
+const counts = ({ rev, ...b }) => b;
+t('the snapshot carries the badges', [counts(snap.health), counts(snap.decisions)], [{ failing: 2, total: 8 }, { count: 3, since: iso(8, 0) }]);
+// An override changes what Decisions shows but not its count; a new reason, Health's row but not its count.
+writeFileSync(join(STATE(WEB), 'decisions.jsonl'), `${lines([dec('w1', 'SV-1', iso(8, 31), { options: ['x', 'y', 'z'], chose: 'y' }),
+  { override_of: 'w1', ticket: 'SV-1', chose: 'z', by: 'ben', at: iso(9, 50) }])}\n`);
+health(SKILLS, { at: iso(10, 7), results: ALL({ browser: { ok: false, why: 'profile locked' }, gh: { ok: false, why: 'not logged in', kind: 'auth' } }),
+  failing: ['browser', 'gh'], failing_runs: { browser: { n: 3, since: iso(9, 58) }, gh: { n: 2, since: iso(10, 0) } } });
+const moved = await read('/api/snapshot');
+t('the badges\' rev moves with the detail while the counts stay', [counts(moved.health), counts(moved.decisions), moved.health.rev !== snap.health.rev, moved.decisions.rev !== snap.decisions.rev],
+  [{ failing: 2, total: 8 }, { count: 3, since: iso(8, 0) }, true, true]);
+now += 60_000;
+t('the clock alone does not move Health\'s rev', (await read('/api/snapshot')).health.rev, moved.health.rev);
 
 // health.mjs keeps failing_runs as runs go
 const { markFailed } = await import('../desk/bin/health.mjs');

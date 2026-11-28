@@ -337,9 +337,19 @@ const waitedText = (w, at) =>
 // whoever sends the pass's pushes keeps its key, sends it once, and tries again when sending failed.
 export function releasePush({ dir = maintDir(), src = sourceCheckout() } = {}) {
   const n = readRelease(dir).notified;
-  if (!n?.sha || !n.text || n.by !== selfSlug() || !src || !existsSync(src)) return [];
-  const head = run('git', ['-C', src, 'rev-parse', '--verify', '-q', 'refs/remotes/origin/main']).out;
-  return head === n.sha ? [{ key: `release-failed-${n.sha}`, text: n.text }] : [];
+  if (!n?.text || n.by !== selfSlug()) return [];
+  const { failed } = releaseState({ dir, src });
+  return failed ? [{ key: `release-failed-${failed.sha}`, text: failed.text }] : [];
+}
+
+// origin/main's head in the source checkout, and release.json's notice of main's failed check while
+// origin/main is still at the commit it names: { head, failed }, each null where there is none. The
+// Health screen's desk row reads it as releasePush does.
+export function releaseState({ dir = maintDir(), src = sourceCheckout() } = {}) {
+  const r = src && existsSync(src) ? run('git', ['-C', src, 'rev-parse', '--verify', '-q', 'refs/remotes/origin/main']) : null;
+  const head = r?.ok && r.out ? r.out : null;
+  const n = readRelease(dir).notified;
+  return { head, failed: n?.sha && head === n.sha ? n : null };
 }
 
 // One step of the auto-release. -> {lines}

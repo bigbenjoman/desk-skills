@@ -1,14 +1,14 @@
 // The Decisions screen (screen-spec 10): the calls desk took on its recommendation since the latest
 // check-in, grouped by ticket, the ticket with the newest call first and the newest call first within
 // it. Each shows its question as it was asked, what was chosen and the other options. Read from
-// GET /api/decisions, again on each snapshot.
+// GET /api/decisions, again on each snapshot and whenever the stream's decisions badge carries a new `rev`.
 import { PageHead, useRead } from './health.jsx';
 import { clock } from './system.jsx';
 
 const sinceText = (d) => (d.checkin ? `the ${clock(d.since)} check-in` : clock(d.since));
 
 // The items as groups by ticket: [{ ticket, repo, items }], in the order above.
-export function byTicket(items) {
+function byTicket(items) {
   const groups = new Map();
   for (const i of [...items].sort((a, b) => Date.parse(b.at) - Date.parse(a.at))) {
     const k = `${i.repo}\0${i.ticket}`;
@@ -42,7 +42,7 @@ function Decision({ d }) {
 }
 
 export function Decisions({ snapshot, get = (u, o) => fetch(u, o) }) {
-  const read = useRead(get, '/api/decisions', snapshot?.at, 'the decisions');
+  const read = useRead(get, '/api/decisions', `${snapshot?.at} ${snapshot?.decisions?.rev}`, 'the decisions');
   const d = read?.body;
   const groups = d ? byTicket(d.items) : [];
   return (
