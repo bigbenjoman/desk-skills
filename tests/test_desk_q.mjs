@@ -195,7 +195,7 @@ t('AC12 piped with no arguments prints the overview', bare.code === 0 && /^◆ .
   writeFileSync(join(st, 'stuck-links.json'), JSON.stringify({ 'park: hold': { ref: '#42', url: null } }));
   const stuckLines = lines(W.run('--plain', 'voicepa').out).filter((l) => l.startsWith('time parked by cause'));
   t('the repo screen names the week\'s hours parked, the tickets and the top causes with their tracking issues',
-    stuckLines.length === 1 && /^time parked by cause, week \d{4}-W\d\d: \d+\.\dh over 1 ticket; top: park: hold \d+\.\dh \(1 ticket, #42\)$/.test(stuckLines[0]), true);
+    stuckLines.length === 1 && /^time parked by cause, week \d{4}-W\d\d: \d+\.\dh over 1 ticket; top: parked: hold \d+\.\dh \(1 ticket, #42\)$/.test(stuckLines[0]), true);
   rmSync(join(st, 'stuck-intervals.jsonl'));
   rmSync(join(st, 'stuck-links.json'));
 }
@@ -1366,8 +1366,10 @@ await sleep(20);
 const hsFrame = Hs.frame();
 // The lines under the dates badge, which the stopped passes' item (#911) brings in, cut at this width as any badge is.
 const hsHead = hsFrame.slice(2, hsFrame.findIndex((l) => /^ +# {2}TICKET/.test(l))).filter((l) => !l.startsWith('Tickets that need your answer'));
+// A status line (the counts, who runs it) is shortened to one line (issue-1747 AC6); a sentence wraps.
+const statusLine = (l) => /^[◆●■▲✕]/.test(l);
 t('DS-187 AC5 on a narrow terminal the stopped batch\'s resume instruction wraps, never cut with …',
-  `${hsHead.some((l) => l.endsWith('…'))} ${hsHead.every((l) => l.length <= 60)} ${hsHead.includes('To resume: run /desk-autopilot in halted.')}`, 'false true true');
+  `${hsHead.filter((l) => !statusLine(l)).some((l) => l.endsWith('…'))} ${hsHead.every((l) => l.length <= 60)} ${hsHead.includes('To resume: run /desk-autopilot in halted.')}`, 'false true true');
 Hs.ui.finish(0);
 
 // ---- DS-194: a done ticket whose PR is still in CI shows as landing, from the pass's pr_status.
@@ -1662,7 +1664,8 @@ t('DS-215 AC4 a handed-over batch whose agent is not loaded: ✕ supervisor off 
 t('DS-215 AC15 home keeps the tab line under the breadcrumb, the Queue in reverse video, and the red band follows it after a blank line',
   `${S215.frame()[1].startsWith('1 Queue  2 Timeline  3 By day  4 Epics')} ${S215.tabOn()} ${S215.frame()[2] === '' && S215.frame()[3].startsWith(' ✕ ')}`, 'true 1 Queue true');
 // DS-215 AC16-19: home fits the terminal. mixed has one ready ticket with no free slot.
-const fit215 = (width) => lines(Q.overview(Q.loadRepos(NOW).filter((r) => ['hold', 'hue', 'mixed'].includes(r.name)), { now: NOW, avail: 30, width }));
+// The other fixture repos overfill the machine cap of 10: here the machine has room, so only mixed's own workers hold its ready ticket.
+const fit215 = (width) => lines(Q.overview(Q.loadRepos(NOW).filter((r) => ['hold', 'hue', 'mixed'].includes(r.name)).map((r) => Object.assign(r, { machine: { running: 0, cap: 10, others: [] } })), { now: NOW, avail: 30, width }));
 const cols215 = (ls) => ls.find((l) => l.startsWith('  REPO ')).trim().split(/ {2,}/).join('|');
 const wider = (ls, w) => ls.filter((l) => [...l].length > w).length;
 const f104 = fit215(104), f120 = fit215(120), f160 = fit215(160);
@@ -2281,12 +2284,12 @@ t('DS-279 AC7 all 23 checks passed: merges at the next pass, or needs you to mer
   `${row279('V-701').includes('#701 · all 23 checks passed · merges at the next')} ${rail279('V-701')} | ${rail279('V-701', repos279.find((r) => r.name === 'boardask'))}`,
   'true Moves without you: PR #701, all 23 checks passed · merges at the next pass. | Needs you: PR #701, all 23 checks passed · merge it.');
 t('DS-279 AC8 the check holding it, how long, and how many are done', row279('V-693').includes('#693 · Backend tests running, 4m · 18 of 21 done'), true);
-t('DS-279 AC9 11 failed checks on try 1: a worker repairs it while running, the next free worker while queued',
-  `${rail279('V-705').includes('11 checks failed · a worker repairs it, try 1 of 2')} ${rail279('V-697').includes('#697 · 11 checks failed · next free worker repairs it, try 1 of 2')}`, 'true true');
+t('DS-279 AC9 11 failed checks on try 1: a worker repairs it while running, a worker at the next pass while queued with nothing holding it',
+  `${rail279('V-705').includes('11 checks failed · a worker repairs it, try 1 of 2')} ${rail279('V-697').includes('#697 · 11 checks failed · a worker at the next pass repairs it, try 1 of 2')}`, 'true true');
 t('DS-279 AC9 no row with a failed check leads with a pass count', q279.filter((l) => /failed/.test(l) && /passed|\d+ of \d+ done/.test(l)).join(' | '), '');
-t('DS-279 AC10 a DIRTY PR on its first try names the base branch', rail279('V-704'), 'Moves without you: #704 · merge conflict with main · next free worker repairs it, try 1 of 2.');
+t('DS-279 AC10 a DIRTY PR on its first try names the base branch', rail279('V-704'), 'Moves without you: #704 · merge conflict with main · a worker at the next pass repairs it, try 1 of 2.');
 t('issue-1530 AC2 a fix try\'s row still says its PR now needs the person\'s merge, after the try',
-  Q.needText(r279, { t: { key: 'V-697', ...board['V-697'], new_holds: ['infra/main.tf'] }, k: 'ready' }), '#697 · 11 checks failed · next free worker repairs it, try 1 of 2 · now needs your merge: infra/main.tf');
+  Q.needText(r279, { t: { key: 'V-697', ...board['V-697'], new_holds: ['infra/main.tf'] }, k: 'ready' }), '#697 · 11 checks failed · a worker at the next pass repairs it, try 1 of 2 · now needs your merge: infra/main.tf');
 // The machine cap is shared by every repo: a batch with free workers still waits while it is full.
 for (const r of repos279) r.machine = { running: 10, cap: 10 };
 t('desk-q machine cap: a queued fix try waits for a machine slot while every repo\'s workers fill the cap',
@@ -2305,7 +2308,7 @@ t('DS-279 AC14 home counts RUN, READY, MERGING, WAIT, NEEDS YOU and DONE, the me
   `${cols215(ov279)} | ${(rowOf(ov279.join('\n'), 'board') ?? '').trim().split(/\s+/).slice(6, 12).join(' ')} | ${q279[1].startsWith('◆ 6 tickets need you  ● 1 running  ○ 3 ready  ▸ 2 merging  · 1 waiting │ ✓ 1 done')} ${ov279.find((l) => l.startsWith('◆ '))?.startsWith('◆ 7 tickets need you')}`,
   'REPO|LAST PASS|RUN|READY|MERGING|WAIT|NEEDS YOU|DONE|ALL DONE BY|WORKERS | 1 3 2 1 6 1 | true true');
 t('DS-279 AC15 the key line names each state on screen, in order, with what moves it', q279.find((l) => l.startsWith('key ')),
-  'key   ● running: holds a worker │ ○ ready: next free worker takes it │ ▸ merging: merges by itself once green │ · waiting: moves by itself │ ◆ needs you: nothing moves until you act');
+  'key   ● running: holds a worker │ ○ ready: a pass starts it once a slot is free and nothing holds it │ ▸ merging: merges by itself once green │ · waiting: moves by itself │ ◆ needs you: nothing moves until you act');
 const drawn279 = [ov279.join('\n'), q279.join('\n'), Q.timelineScreen(repos279, 'acme__board', { now: NOW }), Q.daysScreen(repos279, 'acme__board', { now: NOW }),
   ...Object.keys(board).map((k) => Q.ticketScreen(r279, k, { now: NOW }))].join('\n');
 t('DS-279 AC16 no screen draws a retired word: fixing, stuck, blocked, landing, release, waiting on you, QUEUE DONE',

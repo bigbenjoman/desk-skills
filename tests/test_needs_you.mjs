@@ -1274,13 +1274,15 @@ writeFileSync(join(phiState, 'passes.jsonl'), `${JSON.stringify({ at: new Date()
   phiHold('F-12', [{ file: 'src/four.ts', k: 2, with: ['F-1', 'F-13'] }]),
 ] })}\n`);
 const phr = loadRepos().find((x) => x.slug === 'acme__phi');
-const phiText = (k) => rowText(phr, phr.rows.find((x) => x.t.key === k));
+// Free slots for every ready ticket here, so only a file hold keeps one back (a slot goes to those ahead first).
+Object.assign(phr, { workers: 20, machine: { running: 1, cap: 20, others: [] } });
+const phiText =(k) => rowText(phr, phr.rows.find((x) => x.t.key === k));
 const phi = strip(repoScreen(phr));
 const phiWait = 'waits for F-1 (collides on a.mjs, 1 of 1 place taken)';
 t('a fix try held back by a collision waits for the running ticket, not the next free worker, in Ready',
   `${phiText('F-2')} ${/F-2 +○ ready +#131/.test(phi)}`, `#131 · 1 check failed · ${phiWait}, then a worker repairs it, try 1 of 2 true`);
 t('a ticket held back by a collision names the holder, the file and its places', `${phiText('F-3')} ${/F-3 +○ ready +waits for F-1 \(collides/.test(phi)}`, `${phiWait} true`);
-t('a fix try with nothing holding it back still goes to the next free worker', phiText('F-4'), '#132 · 1 check failed · next free worker repairs it, try 1 of 2');
+t('a fix try with nothing holding it back goes to a worker at the next pass', phiText('F-4'), '#132 · 1 check failed · a worker at the next pass repairs it, try 1 of 2');
 t('its ticket page says the same', strip(ticketScreen(phr, 'F-2', { width: 200 })).replace(/\n▌ /g, ' ').includes(`${phiWait}, then a worker repairs it`), true);
 t('DS-1033 AC2 a ready ticket whose collides_with names a running one, but which the pass did not hold, starts at the next pass',
   `${phiText('F-5')} ${/F-5 +○ ready +starts at the next pass/.test(phi)}`, 'starts at the next pass true');
