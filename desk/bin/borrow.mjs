@@ -235,7 +235,16 @@ export function machineBudget({ running, wanted = 0, machine = machineCap(), que
   const full = byMemory < byCount ? `the memory ceiling has no room for another ${weight.gb}G worker` : 'the machine is at its cap';
   const tail = room === 0 && wanted > 0 ? `: ${full}, so nothing starts this pass`
     : room < wanted ? `: starting at most ${room}` : '';
-  return { room, line: head + tail };
+  return { room, line: head + tail, all };
+}
+
+// The machine budget line once the pass has spawned: it was counted before the spawns, so it adds the
+// running count after them, the same count the borrowing line (borrowedLine) and desk-q show (#1747 18:44).
+//   all       machineBudget's count of running workers before the spawns, or null with no machine total
+//   spawned   this pass's new local workers
+export function machineSpawnedLine(line, { all, spawned }) {
+  if (all == null || !(spawned > 0)) return line;
+  return `${line}; ${all + spawned} running after this pass started ${workers(spawned)}`;
 }
 
 // A ticket another batch could start now on a local slot: triaged, with no question open, not held, and
@@ -375,13 +384,14 @@ export function borrowPlan({ on, share, cap, running, wanted, others = [], machi
 // The report line once the pass has spawned: how many of its new workers were borrowed. `lockHeld` is
 // how many tickets the pass's lock-queue gate held: with borrowed slots left unused, the line names it.
 export function borrowedLine(plan, { share, running, spawned, lockHeld = 0 }) {
-  if (plan.line != null || !plan.borrow) return plan.line;
+  // The machine's running count after this pass's spawns, as desk-q then shows it: the plan's was
+  // counted before them, so a plan line naming it takes the count after them too.
+  const count = plan.count != null ? machineCount(plan.machine, plan.runningAll + spawned, plan.claimed) : null;
+  if (plan.line != null) return count != null && spawned > 0 ? plan.line.replace(plan.count, count) : plan.line;
+  if (!plan.borrow) return plan.line;
   const borrowed = Math.max(0, spawned - plan.own);
   const total = Math.max(0, running + spawned - share);
   const gate = lockHeld > 0 ? `: the lock gate held ${lockHeld}` : '';
-  // The machine's running count after this pass's spawns, as desk-q then shows it: the plan's was
-  // counted before them.
-  const count = machineCount(plan.machine, plan.runningAll + spawned, plan.claimed);
   if (!borrowed) return `borrowing: ${plan.borrow} may be borrowed, none started${gate} (${count})`;
   const unused = borrowed < plan.borrow && gate ? `, ${plan.borrow - borrowed} left unused${gate}` : '';
   return `borrowing: ${workers(borrowed)} borrowed this pass, so the batch runs ${running + spawned}: its own ${share} + ${total} borrowed${unused} (${count})`;

@@ -220,6 +220,33 @@ t('comment 19:10: its ticket page says the merge is the person\'s',
   Q.ticketScreen(bshown[0], 'B-9', { now: NOW, width: 200 }).replace(/\n▌ /g, ' ').includes('Moves without you until its merge, which is yours: PR #919, only a person merges it: .github/workflows/ci.yml · draft'), true);
 t('comment 18:44: no header line wraps with the longer workers text at 175', headOf(bq).every((l) => l.length <= 175) && headOf(bq).length === headOf(borrow[1000].Queue).length, true);
 
+// ---- AC3, AC8: a cloud-able ready ticket with every cloud session §3b allows busy waits for a cloud
+// session, never a worker, though a local slot is free; and it counts in no "ready with no free slot".
+repo('cloudfull', {
+  conc: '2 / 3',
+  tickets: {
+    'C-1': { state: 'running', stage: '3/9', location: 'cloud', cloud: { session: 'session_c1', url: 'https://claude.ai/code/session_c1', started: iso(NOW - HOUR) } },
+    'C-2': { state: 'triaged', cloud_ok: true },
+  },
+});
+writeFileSync(join(env.DESK_CONFIG_ROOT, 'repos', 'acme__cloudfull', 'config.md'),
+  '## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | `3000` | `3900` |\n| Autopilot worker concurrency | `2 / 3` | `2 / 3` |\n| Cloud sessions at once | `4` | `1` |\n');
+const cloudfull = {};
+for (const w of [...WIDTHS, 1000]) cloudfull[w] = await tabs('acme__cloudfull', w);
+for (const w of WIDTHS) {
+  const wrapped = Object.keys(cloudfull[w]).filter((tab) => headOf(cloudfull[w][tab]).length !== headOf(cloudfull[1000][tab]).length || headOf(cloudfull[w][tab]).some((l) => l.length > w));
+  t(`AC6 AC8 cloudfull at ${w} columns: no tab's header wraps or runs past the edge`, wrapped, []);
+}
+for (const w of [175, 200]) {
+  t(`AC3 AC8 at ${w}: a cloud-able ready ticket with the cloud cap full waits for a cloud session, not a worker`,
+    [/○ ready\s+waits for a cloud session \(1 of 1 busy\)/.test(rowOf(cloudfull[w].Queue, 'C-2')), /waits for a worker|next free worker/.test(rowOf(cloudfull[w].Queue, 'C-2'))], [true, false]);
+}
+const cfShown = Q.loadRepos(NOW).filter((r) => r.name === 'cloudfull');
+t('AC3 AC8 its ticket page names the cloud cap that holds it',
+  Q.ticketScreen(cfShown[0], 'C-2', { now: NOW, width: 200 }).replace(/\n▌ /g, ' ').includes('waits for a cloud session (1 of 1 busy)'), true);
+const cfHome = Q.overview(Q.loadRepos(NOW), { now: NOW, avail: 30 }).split('\n').find((l) => l.startsWith('  cloudfull ')) ?? '';
+t('AC3 AC8 home does not count the cloud-held ticket as ready with no free slot', [cfHome !== '', /ready with no free slot/.test(cfHome)], [true, false]);
+
 // ---- AC6: a stopped batch's sentences (the lost loop, naming a long session, and how to resume) are
 // cut with … rather than wrapped; the comment 18:00 case of an overdue pass names the session.
 const stoppedState = repo('stopped', { conc: '2 / 3', tickets: { 'P-1': { state: 'triaged' } } });

@@ -467,5 +467,19 @@ t('DS-308 pass AC6: and prints no repo workers line', /repo workers/.test(out), 
     B.borrowedLine(p, { share: 2, running: 2, spawned: 0, lockHeld: 0 }), 'borrowing: 2 may be borrowed, none started (machine 10: 3 running, 0 claimed by other batches)');
 }
 
+// issue-1747 comment 18:44: every line the pass prints after its spawns counts the machine after them.
+{
+  const p = B.borrowPlan({ on: true, share: 3, cap: 5, running: 0, wanted: 3, others: [], machine: 2 });
+  t('issue-1747 18:44 a plan line with its own wording counts the machine after the pass\'s spawns',
+    B.borrowedLine(p, { share: 3, running: 0, spawned: 2 }), 'borrowing: starting 2 of the 3 the batch\'s own number of 3 leaves room for: the machine is full (machine 2: 2 running, 0 claimed by other batches), and the rest start as running workers finish');
+  t('issue-1747 18:44 with nothing spawned the plan line reads as counted',
+    B.borrowedLine(p, { share: 3, running: 0, spawned: 0 }), p.line);
+  t('issue-1747 18:44 the machine budget line adds the running count after the spawns',
+    B.machineSpawnedLine('machine budget: 8 of the machine\'s 10 worker(s) running across every repo: starting at most 2', { all: 8, spawned: 2 }),
+    'machine budget: 8 of the machine\'s 10 worker(s) running across every repo: starting at most 2; 10 running after this pass started 2 workers');
+  t('issue-1747 18:44 the machine budget line is unchanged with nothing spawned', B.machineSpawnedLine('machine budget: x', { all: 8, spawned: 0 }), 'machine budget: x');
+  t('issue-1747 18:44 the machine budget line is unchanged with no machine total', B.machineSpawnedLine('machine budget: none', { all: null, spawned: 2 }), 'machine budget: none');
+}
+
 console.log(fails ? `${fails} FAILED` : 'all borrow checks passed');
 process.exit(fails ? 1 : 0);
