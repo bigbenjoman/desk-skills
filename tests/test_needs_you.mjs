@@ -2427,7 +2427,7 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('issue-1687 AC2 claim refuses a session with no transcript here, and claims nothing',
     `${noTr.ok} ${/no transcript for session sess-1687/.test(noTr.line)} ${phiCount().checking.length} ${phiCount().follows.length}`, 'false true 0 1');
   const noItem = N.claim({ word: 'phi934', item: 'follow:P-9', session: 'sess-1687' });
-  t('issue-1687 AC2 claim refuses an item that is not a listed check after merge', `${noItem.ok} ${/no check after merge in \S+ is listed as follow:P-9/.test(noItem.line)}`, 'false true');
+  t('issue-1687 AC2 claim refuses an item that is not a listed check after merge', `${noItem.ok} ${/no check after merge or parked ticket in \S+ is listed as follow:P-9/.test(noItem.line)}`, 'false true');
   mkdirSync(dirname(TR1687), { recursive: true });
   writeFileSync(TR1687, '{}\n');
   const claimed = cli('claim', 'phi934', 'follow:P-1', '--by', 'sess-1687');
@@ -2473,6 +2473,44 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   const chiDone = N.record({ word: 'chi934', ticket: 'base-push', action: 'done' });
   t('issue-1494 done on a put-off base-push approve, which has no done action, is refused naming what it takes and that drop closes it',
     `${chiDone.ok} ${/ base-push: done is not an action for a put-off base-push item, so nothing was recorded\. It takes approve, and drop closes it\.$/.test(chiDone.line)} ${/Put off · 1\b/.test(bpScr())}`, 'false true true');
+}
+
+// issue-1745 AC2: a parked ticket's question a batch session claims (claim <KEY> --by <session>) is a
+// Waiting row, "being handled by <session>", out of the count; parked again after the claim, it needs
+// the person again.
+{
+  put('kappa1745', { port: 4745, beat: 1, supervised: true, tickets: { 'K-1': parked('A', 30, 'Dispatch e2e.yml and answer with the run id') } });
+  const repo = () => loadRepos().find((r) => r.slug === 'acme__kappa1745');
+  const scr = () => strip(repoScreen(repo()));
+  const groupOfK1 = () => { let g = null; for (const l of scr().split('\n')) { const h = l.match(/^ {2}(Needs you|Waiting|Ready|Running|Merging) · \d+$/); if (h) g = h[1]; else if (/^ +\S+ {2}K-1 /.test(l)) return g; } return null; };
+  t('issue-1745 AC3 unclaimed, the parked ticket needs you: counted, under Needs you, and the header says so',
+    `${N.needsCount(repo()).shown} ${groupOfK1()} ${/◆ 1 ticket needs you/.test(scr())}`, '1 Needs you true');
+  const TR1745 = join(env.HOME, '.claude', 'projects', '-x', 'sess-1745.jsonl');
+  mkdirSync(dirname(TR1745), { recursive: true });
+  writeFileSync(TR1745, '{}\n');
+  const claimed = N.claim({ word: 'kappa1745', item: 'K-1', session: 'sess-1745' });
+  t('issue-1745 AC2 claim takes a parked ticket\'s key, and says where desk-q shows it',
+    `${claimed.ok} ${/ K-1: claimed by session sess-1745\. desk-q shows it under Waiting as being handled by sess-1745 and leaves it out of your count until it is answered, or session sess-1745 has been idle past §3b Release idle claims after \(12 hours\)\.$/.test(claimed.line)}`, 'true true');
+  t('issue-1745 AC2 AC3 claimed, it leaves the count and the header, and is a Waiting row being handled by the session',
+    `${N.needsCount(repo()).shown} ${groupOfK1()} ${/◆ nothing needs you/.test(scr())} ${/Needs you ·/.test(scr())} ${/K-1 +· waiting +(\S+ +)?being handled by sess-1745/.test(scr())}`, '0 Waiting true false true');
+  t('issue-1745 AC2 needs-you list leaves it out too', N.collect({ word: 'kappa1745' }).items.some((i) => i.t.key === 'K-1'), false);
+  t('issue-1745 AC2 claimed again while handled, it stays claimed', `${N.claim({ word: 'kappa1745', item: 'K-1', session: 'sess-1745' }).ok} ${groupOfK1()}`, 'true Waiting');
+  const kappaDigest = { slug: 'acme__kappa1745', state: join(env.HOME, '.desk-autopilot', 'acme__kappa1745'), queue: join(env.DESK_HOME, 'repos', 'acme__kappa1745', 'queue.json') };
+  t('issue-1745 AC2 the check-in digest does not ask a claimed park either', digestQuestions(kappaDigest).some((q) => q.ticket === 'K-1'), false);
+  // Parked again after the claim (a fresh park.since), it is the person's again.
+  put('kappa1745', { port: 4745, beat: 1, supervised: true, tickets: { 'K-1': parked('A', -60, 'Which price?') } });
+  t('issue-1745 AC2 a park after the claim needs the person again', `${N.needsCount(repo()).shown} ${groupOfK1()}`, '1 Needs you');
+  t('issue-1745 AC2 and the check-in digest asks it again', digestQuestions(kappaDigest).some((q) => q.ticket === 'K-1' && q.kind === 'parked'), true);
+  // A park the orchestrator holds is settled only by its release: a claim would leave it in Needs you.
+  put('kappa1745', { port: 4745, beat: 1, supervised: true, tickets: { 'K-2': { state: 'parked', lane: 'A', park: { question: 'stopped: the person stopped it', kind: 'stopped', since: minsAgo(30) } } } });
+  const heldClaim = N.claim({ word: 'kappa1745', item: 'K-2', session: 'sess-1745' });
+  const heldShown = () => { const r = repo(); return r.rows.find((x) => x.t.key === 'K-2')?.k; };
+  t('issue-1745 AC2 claim refuses a held park it cannot move out of Needs you, and claims nothing',
+    `${heldShown()} ${heldClaim.ok} ${/ K-2 needs you for a reason a claim does not settle \(only its release or approval settles it\), so nothing was claimed\.$/.test(heldClaim.line)} ${!!NN.claimOf(NN.readRegister(kappaDigest.state), 'K-2')}`, 'needs false true false');
+  // Idle past §3b Release idle claims after, the claim lapses.
+  put('kappa1745', { port: 4745, beat: 1, supervised: true, tickets: { 'K-1': parked('A', 30, 'Dispatch e2e.yml and answer with the run id') } });
+  rmSync(TR1745);
+  t('issue-1745 AC2 a claim whose session has no transcript lapses: it needs the person again', `${N.needsCount(repo()).shown} ${groupOfK1()}`, '1 Needs you');
 }
 
 // An item put off with not-now is still settled by done, as a listed one is, and leaves Put off.

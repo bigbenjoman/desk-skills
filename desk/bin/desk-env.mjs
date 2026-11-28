@@ -217,6 +217,7 @@ import { jobKeyedPremerge } from './workflow-yaml.mjs';
 import { unbounded as unboundedRun } from './run-bounds.mjs';
 import { KNOWN_UNTRACKED, treeStatus } from './untracked.mjs';
 import { quantile } from './quantile.mjs';
+import { ticketIssue } from './closing-keywords.mjs';
 import {
   PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
   permValues, permValue, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
@@ -1191,7 +1192,13 @@ export function shownNames(slugs) {
   return slugs.map((s, i) => (short.filter((n) => n === short[i]).length > 1 ? s.replace('__', '/') : short[i]));
 }
 // The calendar day of `ms` in time zone `tz`, as YYYY-MM-DD: the levers' evaluation and view key days by it.
-export const localDay = (ms, tz) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+// One formatter per zone, since making one costs far more than formatting with it.
+const dayFormats = new Map();
+export const localDay = (ms, tz) => {
+  const key = tz ?? '';
+  if (!dayFormats.has(key)) dayFormats.set(key, new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }));
+  return dayFormats.get(key).format(new Date(ms));
+};
 
 // The machine-wide freeze: while ~/.desk-autopilot/levers.freeze exists, every trial in every repo is
 // stopped. `leversFrozen` is { at, reason } from the file, or null with no file; a file it cannot parse
@@ -1637,13 +1644,15 @@ export function ticketKind(key) {
     try { d = defaultBranch(); } catch { /* no usable base */ }
     if ([b, d].some((x) => x && isBaseRedKey(k, x))) return { ok: true, kind: 'base-red' };
   }
-  // A merged ticket's blind audit (levers-audit.mjs), worked under `audit.<its key>`.
-  if (k.startsWith('audit.')) {
-    const inner = ticketKind(k.slice('audit.'.length));
+  // A merged ticket's blind audit (levers-audit.mjs), worked under `audit.<its key>`, and a cloud PR's
+  // shadow review (shadow-review.mjs) under `shadow.<its key>`: both review and post nothing.
+  const reviewOnly = ['audit.', 'shadow.'].find((p) => k.startsWith(p));
+  if (reviewOnly) {
+    const inner = ticketKind(k.slice(reviewOnly.length));
     if (inner.ok && !['audit', 'base', 'base-red'].includes(inner.kind)) return { ok: true, kind: 'audit' };
   }
   if (/^none\b/.test(tracker)) {
-    if (/^issue-[0-9]+$/.test(k)) return { ok: true, kind: 'issue' };
+    if (ticketIssue(k) != null) return { ok: true, kind: 'issue' };
     if (/^[a-z0-9]+(-[a-z0-9]+)*$/.test(k)) return { ok: true, kind: 'slug' };
   }
   const want = [
