@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { localDay } from './desk-env.mjs';
 import { addDays, keyMs } from './day-keys.mjs';
 import { ROWS, norm } from './config-schema.mjs';
-import { changeWhat, claudeTitle, shownReason } from './levers-page.mjs';
+import { changeWhat, claudeTitle } from './levers-page.mjs';
 
 const VERSION = 1;
 const PAGE_DAYS = 7;
@@ -144,6 +144,10 @@ const sides = (e, now) => {
 const idOf = (e, what) => createHash('sha1').update(`${e.kind}|${e.repo}|${what}|${e.at}`).digest('hex').slice(0, 8);
 const j = (v) => JSON.stringify(v ?? null);
 const KINDS = Object.freeze(['lever', 'pr', 'settings', 'claude']);
+// The line under a lever change: its reason code's plain wording, since a reason desk wrote for the log can
+// carry operational text (a refused probe's command). A lever set by hand keeps its reason, which desk writes
+// to name the value chosen (levers.mjs's decide), as the Levers page shows it.
+const noteOf = (e) => (e.kind === 'override' ? e.reason ?? e.wording : e.wording ?? e.reason) ?? null;
 const countsOf = (es) => Object.fromEntries([['all', es.length], ...KINDS.map((k) => [k, es.filter((e) => e.kind === k).length])]);
 
 // Every change in `view` (levers-view.mjs buildView) as its pages, page 1 first: [{ v, generated_at, tz,
@@ -170,7 +174,7 @@ export function changesSlices(view, { now = Date.now() } = {}) {
         const x = { kind: 'lever', at: e.at, repo: e.repo === '*' ? 'every repo' : e.repo };
         return {
           id: idOf(x, `${e.kind}|${e.lever ?? (e.levers ?? []).join(',')}|${j(e.to)}`), ...x, day: localDay(Date.parse(e.at), tz), title: changeWhat(e),
-          note: shownReason(e) ?? null, change: e.kind, lever: e.lever ?? null, levers: e.levers ?? (e.lever ? [e.lever] : []), from: e.from ?? null, to: e.to ?? null,
+          note: noteOf(e), change: e.kind, lever: e.lever ?? null, levers: e.levers ?? (e.lever ? [e.lever] : []), from: e.from ?? null, to: e.to ?? null,
           ticket: e.ticket ?? null, eval_id: e.eval_id ?? null, before: null, after: null, why: { figures: 'a lever change is measured on its lever’s page' },
         };
       }),

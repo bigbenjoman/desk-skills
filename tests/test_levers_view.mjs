@@ -761,6 +761,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   const log = { v: 1, window_days: 7, entries };
   const levers = jsonl([
     { kind: 'transition', lever: 'memory', from: 'trial', to: 'reverted', actor: 'levers-evaluate', reason_code: 'nope', reason: 'ask pat@example.com', at: iso(1 * DAY) },
+    { kind: 'transition', lever: 'memory', from: 'trial', to: 'reverted', actor: 'levers-trips', reason_code: 'skipped_preflight_failure', reason: 'a worker was refused `pnpm --version`', at: iso(2.5 * DAY) },
     { kind: 'row_change', actor: 'ben', reason_code: 'row_change', reason: 'now reads `auto`', before: 'auto', after: 'auto', at: iso(2 * DAY) },
     // Two choices for one lever logged under one time are two changes.
     { kind: 'override', lever: 'memory', to: 'on', actor: 'ben', reason_code: 'ben_override', reason: 'set on by hand with levers decide', at: iso(1.5 * DAY) },
@@ -786,8 +787,9 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('AC1 a row that reads none on both sides is left out', settings.some((e) => e.rows.some((r) => r.row === 'Unit tests' && r.now?.length === 0)), false);
   t('AC1 edits in one minute that end where they began are left out', settings.filter((e) => e.rows.some((r) => r.row === 'Preferred dev-server port')).length, 1);
   t('AC1 a levers row change that changed nothing is left out', e1.some((e) => e.change === 'row_change'), false);
-  t('AC1 the counts by kind, the page\'s, every page\'s and the day\'s', j([p1.counts, p1.totals.all, p1.days[0].counts.all]), j([{ all: 16, lever: 4, pr: 2, settings: 9, claude: 1 }, 17, 11]));
+  t('AC1 the counts by kind, the page\'s, every page\'s and the day\'s', j([p1.counts, p1.totals.all, p1.days[0].counts.all]), j([{ all: 17, lever: 5, pr: 2, settings: 9, claude: 1 }, 18, 11]));
   t('AC1 two choices for one lever under one time are both kept', e1.filter((e) => e.change === 'override').length, 2);
+  t('AC4 a trip whose reason holds a command reads as its reason code\'s wording', e1.find((e) => e.change === 'transition' && e.at === iso(2.5 * DAY).replace(/\.\d{3}Z$/, 'Z'))?.note, 'a worker that skipped its preflight failed on something the preflight checks');
   t('AC4 a lever set by hand keeps the reason naming the value, as the Levers page shows it', j(e1.filter((e) => e.change === 'override').map((e) => e.note).sort()), j(['set off by hand with levers decide', 'set on by hand with levers decide']));
   t('AC1 a freeze in every repo\'s lever log is one entry', j(e1.filter((e) => e.change === 'freeze').map((e) => [e.title, e.repo])), j([['Trials frozen in every repo', 'every repo']]));
   const port = settings.find((e) => e.rows[0].row === 'Preferred dev-server port');
