@@ -225,10 +225,12 @@ describe('only the screens that exist', () => {
     cmd('2');
     expect(screen.getByText('Repos page /repos')).toBeTruthy();
     expect(document.querySelector('[data-page-title]').textContent).toBe('Repos');
-    const label = within(nav()).getByRole('button', { name: 'Repos⌘2' });
+    const label = within(nav()).getByRole('button', { name: 'Repos' });
     expect(label.title).toBe('Repos ⌘2');
+    expect(label.textContent).toBe('Repos⌘2');
+    expect(label.getAttribute('aria-keyshortcuts')).toBe('Meta+2');
     expect(label.getAttribute('aria-current')).toBe('page');
-    expect(within(nav()).getByRole('list', { name: 'Repos⌘2' }).querySelectorAll('li').length).toBe(5);
+    expect(within(nav()).getByRole('list', { name: 'Repos' }).querySelectorAll('li').length).toBe(5);
     fireEvent.click(within(document.querySelector('[data-repos]')).getByRole('button', { name: /^studia-web/ }));
     expect(screen.getByText('Repos page /repos/owner__studia-web')).toBeTruthy();
     expect(document.querySelector('[data-page-title]').textContent).toBe('studia-web · Queue');

@@ -232,7 +232,7 @@ function Sidebar({ snapshot, path, routes, go, nav: { screens, settings, badge }
     <nav aria-label="Desk" className="flex w-58 shrink-0 flex-col gap-px overflow-y-auto border-r border-border bg-sidebar px-2 pt-2.5 pb-2 text-sm">
       <ul className="flex flex-col gap-px">{shipped.filter((s) => s.id === 'inbox').map(item)}</ul>
       {routes.repos ? (
-        <button type="button" id="repos-label" onClick={() => go('/repos')} title="Repos ⌘2" aria-current={path === '/repos' ? 'page' : undefined}
+        <button type="button" id="repos-label" onClick={() => go('/repos')} title="Repos ⌘2" aria-label="Repos" aria-keyshortcuts="Meta+2" aria-current={path === '/repos' ? 'page' : undefined}
           className={`${ITEM} mt-2 h-7 px-2 text-xs font-medium text-muted-fg hover:bg-sidebar-accent hover:text-foreground ${path === '/repos' ? `${ON} text-foreground` : ''}`}>
           Repos<span className="ml-auto font-normal">⌘2</span>
         </button>
