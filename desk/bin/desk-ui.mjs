@@ -69,6 +69,17 @@
 //   GET /api/sessions                      { items }: every conversation, open and ended
 //   POST /api/sessions/<id>/messages {text}  the person's next message; resumes one a restart ended
 //   DELETE /api/sessions/<id>               ends it; its transcript is kept
+//
+// Workers (screen-spec §7, desk-ui-worker.mjs): the running workers and their logs, read only.
+//   GET /api/workers   { workers, ready, next_pass_at }: each running worker as the queue holds it
+//        ({ slug, repo, key, title, stage, spawned_at, model, effort, subscription, idle_passes, fix_try,
+//        log_at, log, port }), longest running first; `log_at` is its log's mtime, from a stat that never
+//        reads the log. `ready` is each repo's ready tickets ({ slug, repo, count }).
+//   GET /api/events?watch=<slug>/<KEY>[,…]   that worker log stream in place of the change stream, under
+//        the change stream's Origin rule: at most MAX_WATCH logs, each a ticket a batch of <slug> holds.
+//   GET /api/repos/<slug>/tickets/<KEY>/log?at=<offset>&round=<n>   one tool result's body (capped at
+//        BODY_MAX), from the log line at that byte offset, which the stream's `output` event names; a
+//        round the log has moved on from is 410.
 import { createServer } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -82,6 +93,7 @@ import { makeFeed } from './desk-ui-events.mjs';
 import { ID as SESSION_ID, makeBroker, seedPrompt, shownArgs } from './desk-ui-sessions.mjs';
 import { makePrReader } from './desk-ui-ticket.mjs';
 import * as S from './desk-ui-settings.mjs';
+import { makeWorkerStreams, resultBody, roundOf } from './desk-ui-worker.mjs';
 import { AGENTS, forwardOnMain, gitIn, oldCode, readInstalled, runningVersion } from './installed.mjs';
 import { loginEnv, readSubscriptions, repoSubscription, tilde } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
@@ -149,6 +161,8 @@ const NOT_HERE = new Set(['override', 'move']);
 // answer.mjs reads a leading argument equal to one of these as its flag, so such text is refused.
 const ANSWER_FLAGS = new Set(['--approve', '--all', '--taken']);
 const MAX_TEXT = 2000;
+// The most worker logs one window's stream follows: the Workers grid watches every running worker.
+const MAX_WATCH = 40;
 // Room for any text MAX_TEXT allows: one UTF-16 unit is at most 6 bytes of JSON (a \u escape).
 const MAX_WRITE_BODY = 6 * MAX_TEXT + 1024;
 const WRITE_TIMEOUT_MS = 5 * 60 * 1000;
@@ -310,7 +324,8 @@ const openFile = (file) => new Promise((resolve) => {
 // `running()` for the desk commit this server runs (runningVersion).
 // `chat` passes the conversations' options: `seed(about)` -> the quotes (parkSeed), `now`, `checkMs`.
 // `pr` passes options to the ticket page's PR reader (makePrReader): the tests' gh stub and clock.
-export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, github = probeGitHub, chat = {}, pr = {}, settings = {} } = {}) {
+// `workers` passes options to the worker log streams (makeWorkerStreams): the tests' rate and poll.
+export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, github = probeGitHub, chat = {}, pr = {}, settings = {}, workers = {} } = {}) {
   const origin = `http://${HOST}:${p}`;
   const hosts = new Set([`${HOST}:${p}`, `localhost:${p}`]);
   const sessions = new Map(); // session id -> { load, expires }
@@ -321,6 +336,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   const feed = makeFeed(events);
   const clock = events.now ?? Date.now; // the feed's, which dates each model it reads
   const prs = makePrReader(pr);
+  const streams = makeWorkerStreams({ tilde, ...workers });
   const seed = chat.seed ?? parkSeed;
   // A conversation's child runs in its repo's checkout on its subscription's login folder, with no
   // API key, so it is billed to that subscription.
@@ -746,6 +762,90 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return refuse(res, 404, 'not_found', 'No such route.');
   }
 
+  // ---- Workers ----
+  const logOf = (r, key) => join(r.stateDir, 'logs', `${key}.log`);
+  const isoOf = (t) => { if (t == null) return null; const d = new Date(typeof t === 'number' ? t : String(t)); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };
+  // The repo name the snapshot shows for `slug` (its standing batch's), which the window's routes use.
+  const nameOf = (all, slug) => { const b = all.filter((r) => r.slug === slug); return (b.find((r) => r.batch == null) ?? b[0])?.name ?? slug; };
+  // The batch of `slug` holding `key`: { r }, or { refuse }.
+  async function holding(all, slug, key) {
+    const batches = all.filter((r) => r.slug === slug);
+    if (!batches.length) return { refuse: [404, 'repo', 'That is not a configured repo.'] };
+    const { holdersOf } = await import('./batches.mjs');
+    const held = holdersOf(batches.map((b) => ({ b, q: b.q ?? {} })), key);
+    if (held.length > 1) return { refuse: [409, 'ticket', `${key} is in more than one batch of ${nameOf(all, slug)}.`] };
+    if (!held.length || !held[0].stateDir) return { refuse: [404, 'ticket', `${key} is in no batch of ${nameOf(all, slug)}.`] };
+    return { r: held[0] };
+  }
+  const subscriptionOf = (slug) => { try { return repoSubscription(readSubscriptions(E.subscriptionsPath()), { value: E.repoConfigValue(slug, 'subscription'), source: 'row' }).email ?? null; } catch { return null; } };
+
+  async function workersList(res) {
+    try {
+      const { Q, all } = await loadAll();
+      const now = clock();
+      const list = [];
+      const ready = new Map();
+      for (const r of all) {
+        if (!r.q || r.error) continue;
+        for (const x of r.rows ?? []) {
+          if (x.k === 'ready') ready.set(r.slug, (ready.get(r.slug) ?? 0) + 1);
+          if (x.k !== 'running') continue;
+          const t = x.t, key = t.key;
+          let logAt = null;
+          try { logAt = statSync(logOf(r, key)).mtime.toISOString(); } catch { logAt = null; }
+          const fix = t.fix ?? null;
+          list.push({ slug: r.slug, repo: nameOf(all, r.slug), key, title: Q.triageOf(r, key)?.summary ?? null,
+            stage: x.st?.label ? { label: x.st.label, at: isoOf(x.st.at) } : null, spawned_at: isoOf(t.spawned_at),
+            model: t.model && t.model !== 'default' ? t.model : null, effort: t.effort ?? null,
+            subscription: t.login?.email ?? subscriptionOf(r.slug), idle_passes: Number(t.idle_passes) || 0,
+            fix_try: fix && Number.isInteger(Number(fix.try)) ? Number(fix.try) : null,
+            log_at: logAt, log: tilde(logOf(r, key)), port: t.port ?? null });
+        }
+      }
+      list.sort((a, b) => (Date.parse(a.spawned_at ?? '') || now) - (Date.parse(b.spawned_at ?? '') || now));
+      const passes = all.filter((r) => r.live && Number.isFinite(Number(r.next)) && Number(r.next) > now).map((r) => Number(r.next));
+      return send(res, 200, { workers: list, ready: [...ready].map(([slug, count]) => ({ slug, repo: nameOf(all, slug), count })),
+        next_pass_at: passes.length ? new Date(Math.min(...passes)).toISOString() : null });
+    } catch (e) { console.error(`desk-ui: workers: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+  }
+
+  // GET /api/events?watch=…: the worker logs named, each "<slug>/<KEY>".
+  async function workerStream(req, res, raw) {
+    const ids = String(raw).split(',').filter(Boolean);
+    if (!ids.length || ids.length > MAX_WATCH) return refuse(res, 400, 'watch', `Watch from 1 to ${MAX_WATCH} workers, each as <repo slug>/<KEY>.`);
+    const watches = [];
+    try {
+      const { all } = await loadAll();
+      for (const id of new Set(ids)) {
+        const m = /^([^/]+)\/([^/]+)$/.exec(id);
+        if (!m || !SLUG.test(m[1]) || !E.SAFE_ID.test(m[2]) || m[2].includes('..')) return refuse(res, 400, 'watch', `${id.slice(0, 80)} is not <repo slug>/<KEY>.`);
+        const h = await holding(all, m[1], m[2]);
+        if (h.refuse) return refuse(res, ...h.refuse);
+        watches.push({ key: id, file: logOf(h.r, m[2]) });
+      }
+    } catch (e) { console.error(`desk-ui: workers: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+    return streams.subscribe(res, watches, { ...BASE_HEADERS, 'X-Desk-Boot': boot });
+  }
+
+  // GET …/<KEY>/log?at=<offset>&round=<n>: one tool result's body.
+  async function logRead(res, slugPart, keyPart, query) {
+    let slug, key;
+    try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); } catch { return refuse(res, 400, 'ticket', 'That is not a ticket key.'); }
+    if (!E.SAFE_ID.test(key) || key.includes('..')) return refuse(res, 400, 'ticket', 'That is not a ticket key.');
+    const at = query.get('at'), round = query.get('round');
+    if (!/^\d{1,15}$/.test(at ?? '') || (round != null && !/^\d{1,6}$/.test(round))) return refuse(res, 400, 'at', 'at is the byte offset a stream event named, and round its round.');
+    let file;
+    try {
+      const { all } = await loadAll();
+      const h = await holding(all, slug, key);
+      if (h.refuse) return refuse(res, ...h.refuse);
+      file = logOf(h.r, key);
+    } catch (e) { console.error(`desk-ui: log: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+    if (round != null && Number(round) !== roundOf(file)) return refuse(res, 410, 'round', `${key}'s log has moved on to round ${roundOf(file)}, so round ${round}'s output is in its compressed log: open the log file to read it.`);
+    const out = resultBody(file, Number(at));
+    return out.status === 200 ? send(res, 200, out.body) : refuse(res, out.status, 'log', out.message);
+  }
+
   async function handle(req, res) {
     const [path, query = ''] = String(req.url ?? '/').split('?');
     const method = req.method ?? 'GET';
@@ -793,8 +893,11 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (c) return sessionRoute(req, res, method, c[1], c[2], query);
       if (path === '/api/settings' || path.startsWith('/api/settings/')) return settingsRoute(req, res, path, method, query);
       if (!reading) return refuse(res, 405, 'method', 'Not allowed.');
+      const lg = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/log$/);
+      if (lg) return logRead(res, lg[1], lg[2], new URLSearchParams(query));
       const tk = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)(?:\/(pr)(?:\/jobs\/(\d{1,20})\/log)?)?$/);
       if (tk) return ticketRead(res, tk[1], tk[2], tk[3], tk[4]);
+      if (path === '/api/workers') return workersList(res);
       if (path === '/api/setup') {
         try { return send(res, 200, setup()); } catch (e) { console.error(`desk-ui: setup: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
       }
@@ -807,6 +910,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         // As strictly as a POST (the ticket's ruling): the app's Origin, never none or null. A
         // same-origin GET carries none, so Desk.app adds it to its own window's stream request.
         if (from !== origin) return refuse(res, 403, 'origin', `Requests must come from ${origin}.`);
+        const watching = new URLSearchParams(query).get('watch');
+        if (watching != null) return workerStream(req, res, watching);
         const opened = await feed.subscribe(req, res, { headers: { ...BASE_HEADERS, 'X-Desk-Boot': boot }, query: new URLSearchParams(query) });
         return opened || refuse(res, 500, 'read', "Could not read desk's state; see the server log.");
       }
@@ -838,11 +943,12 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     log(`${new Date().toISOString()} UPGRADE ${String(req.url ?? '').split('?')[0].slice(0, 200)} ${status.slice(0, 3)}`);
     socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\nX-Desk-Boot: ${boot}\r\n\r\n`);
   });
-  server.on('close', () => { clearInterval(appWatch); feed.stop(); broker.stop(); });
+  server.on('close', () => { clearInterval(appWatch); feed.stop(); broker.stop(); streams.stop(); });
   server.headersTimeout = 10_000;
   server.requestTimeout = 10_000;
   server.feed = feed;
   server.sessions = broker;
+  server.workers = streams;
   // Before the streams end: a stop while the installed commit is not the one this server runs is
   // install.sh restarting it after an update, which the window says while it reconnects.
   server.restarting = () => { const a = appNow(); if (a.restartRequired) feed.announce('server', { ...a, restarting: true }); };
@@ -874,7 +980,7 @@ async function serve() {
   server.listen(p, HOST, () => console.log(`${new Date().toISOString()} desk-ui ${version()} listening on http://${HOST}:${p}`));
   // Open change streams never end by themselves, so they are ended (each closes its connection), while
   // a write in flight is let finish, so its command's result is answered and audited.
-  const stop = () => { server.restarting(); server.feed.stop(); server.sessions.stop(); server.close(() => process.exit(0)); };
+  const stop = () => { server.restarting(); server.feed.stop(); server.sessions.stop(); server.workers.stop(); server.close(() => process.exit(0)); };
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
 }

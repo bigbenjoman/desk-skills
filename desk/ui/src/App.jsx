@@ -62,7 +62,7 @@ function useAppBanners(c, get, reload) {
   return out;
 }
 
-function Body({ c, get, routes, reload }) {
+function Body({ c, get, routes, reload, Events }) {
   // Kept across a reload for a new app, so the window comes back on the same screen (§2.5).
   const [path, go] = useKept('path', '/');
   const banners = useAppBanners(c, get, reload);
@@ -73,7 +73,7 @@ function Body({ c, get, routes, reload }) {
   const Screen = screen ? routes[screen.id] : null;
   return (
     <Frame snapshot={c.snapshot} live={c.view === 'app'} path={screen ? path : '/'} go={go} routes={routes} title={screen ? screen.title?.(path) ?? screen.label : null} banners={banners}>
-      {Screen ? <Screen path={path} go={go} snapshot={c.snapshot} get={get} routes={routes} /> : (
+      {Screen ? <Screen path={path} go={go} snapshot={c.snapshot} get={get} routes={routes} Events={Events} /> : (
         <main className="flex h-full flex-col items-center justify-center gap-1">
           <h1 className="text-base font-semibold">Desk</h1>
           {c.snapshot?.at && <p className="text-xs text-muted-fg">As of {clock(c.snapshot.at)}</p>}
@@ -96,7 +96,7 @@ export default function App({ deps = {} }) {
   return (
     <Prefs.Provider value={prefs}>
       <Writes.Provider value={blockedIn(c.view)}>
-        <Body c={c} get={get} routes={deps.routes ?? ROUTES} reload={deps.reload ?? reloadApp} />
+        <Body c={c} get={get} routes={deps.routes ?? ROUTES} reload={deps.reload ?? reloadApp} Events={deps.Events ?? globalThis.EventSource} />
         <Toast text={c.toast} onDismiss={c.dismiss} />
       </Writes.Provider>
     </Prefs.Provider>

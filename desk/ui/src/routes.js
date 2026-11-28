@@ -4,11 +4,12 @@
 import { Inbox } from './inbox.jsx';
 import { Settings } from './settings.jsx';
 import { TicketPage } from './ticket.jsx';
+import { Workers } from './workers.jsx';
 
 export const SCREENS = [
   { id: 'inbox', path: '/inbox', label: 'Inbox', key: '1', icon: 'inbox' },
   { id: 'repos', path: '/repos', label: 'Repos', key: '2', icon: 'folder-git-2' },
-  { id: 'workers', path: '/workers', label: 'Workers', key: '3' },
+  { id: 'workers', path: '/workers', label: 'Workers', key: '3', icon: 'cpu', title: (path) => (path.split('/')[3] ? `${decodeURIComponent(path.split('/')[3])} · Live` : 'Workers') },
   { id: 'conversations', path: '/conversations', label: 'Conversations', key: '4' },
   { id: 'usage', path: '/usage', label: 'Usage & costs', key: '5' },
   { id: 'levers', path: '/levers', label: 'Levers', key: '6' },
@@ -24,7 +25,7 @@ export const PAGES = [
 
 // The ticket page is read when a screen draws, not as this module loads: it imports the frame, which
 // imports this.
-export const ROUTES = { inbox: Inbox, settings: Settings, get ticket() { return TicketPage; } };
+export const ROUTES = { inbox: Inbox, settings: Settings, workers: Workers, get ticket() { return TicketPage; } };
 
 // The screen `path` opens, among those `routes` holds, or null.
 export const screenAt = (path, routes) =>

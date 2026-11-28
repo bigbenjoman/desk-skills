@@ -1,11 +1,14 @@
-// The ticket page (screen-spec §6.1-6.3, §6.5), at /t/<repo>/<KEY>[/pr]: the header and its state line,
-// then the Overview or PR & CI tab. Read only. The ticket comes from the server's queue reader and the
+// The ticket page (screen-spec §6.1-6.5), at /t/<repo>/<KEY>[/live|/pr]: the header and its state line,
+// then the Overview, Live or PR & CI tab. Read only. The ticket comes from the server's queue reader and the
 // PR from its GitHub read (desk-ui.mjs), so no GitHub or Jira credential reaches the window.
 import { useCallback, useEffect, useState } from 'react';
 import { Icon } from './icons.jsx';
 import { TicketLink } from './frame.jsx';
 import { ticketPath } from './routes.js';
 import { clock } from './system.jsx';
+import { WorkerLive } from './workers.jsx';
+
+const TABS = new Set(['overview', 'live', 'pr']);
 
 export const NO_FILES = 'No files listed. The worker decides scope.';
 export const NO_PR = 'No PR yet. The worker opens one at stage 7/9 (PR).';
@@ -75,7 +78,7 @@ function Header({ t, tab, go, base }) {
   const [glyph, word, tone] = stateOf(t);
   const line = stateLine(t);
   const meta = [t.type, t.size && `size ${t.size}`, t.lane && t.lane !== '?' && `lane ${t.lane}`, t.pos != null && t.places != null && `position ${t.pos} of ${t.places}`].filter(Boolean).join(' · ');
-  const tabs = [['overview', 'Overview', base], ['pr', 'PR & CI', `${base}/pr`]];
+  const tabs = [['overview', 'Overview', base], ['live', 'Live', `${base}/live`], ['pr', 'PR & CI', `${base}/pr`]];
   return (
     <header className="flex flex-col gap-2.5 border-b border-border px-5 pt-4">
       <div className="flex items-center gap-1 text-xs text-muted-fg">{t.repo} <Icon name="chevron-right" size={12} /> Queue <Icon name="chevron-right" size={12} /><b className="font-medium text-foreground">{t.key}</b></div>
@@ -294,8 +297,9 @@ export function PrTab({ t, get, base }) {
   );
 }
 
-// /t/<repo>/<KEY>[/pr]: <repo> is the snapshot's repos[].name.
-export function TicketPage({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
+// /t/<repo>/<KEY>[/pr|/live]: <repo> is the snapshot's repos[].name. Live is the Workers screen's
+// live view of its worker (workers.jsx WorkerLive), under this header.
+export function TicketPage({ path, go, snapshot, get = (u, o) => fetch(u, o), Events = globalThis.EventSource }) {
   const [, , name = '', key = '', tab = 'overview'] = path.split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
   const repo = (snapshot?.repos ?? []).find((r) => r.name === name);
   const api = repo ? `/api/repos/${encodeURIComponent(repo.slug)}/tickets/${encodeURIComponent(key)}` : null;
@@ -317,8 +321,10 @@ export function TicketPage({ path, go, snapshot, get = (u, o) => fetch(u, o) }) 
   const base = ticketPath(name, key);
   return (
     <div className="flex min-h-full flex-col">
-      <Header t={t} tab={tab === 'pr' ? 'pr' : 'overview'} go={go} base={base} />
-      {tab === 'pr' ? <PrTab t={t} get={get} base={api} /> : <Overview t={t} go={go} />}
+      <Header t={t} tab={TABS.has(tab) ? tab : 'overview'} go={go} base={base} />
+      {tab === 'pr' ? <PrTab t={t} get={get} base={api} />
+        : tab === 'live' ? <WorkerLive embedded slug={repo.slug} repo={name} ticket={key} title={t.title} get={get} go={go} Events={Events} />
+          : <Overview t={t} go={go} />}
     </div>
   );
 }
