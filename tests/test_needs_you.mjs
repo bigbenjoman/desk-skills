@@ -4391,6 +4391,18 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('issue-1743 a marked session listed for a new reason comes back', named(), 'session_e2,session_e4');
   N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'done' });
   t('issue-1743 done records them archived and clears their marks', `${items().length} ${readKeptOf().has('session_e2')} ${readKeptOf().has('session_e3')}`, '0 false true');
+  // Two sessions of one ticket share its key and name: a drop by either names both, so it is refused
+  // naming each by id and URL, and a drop by id still takes the one it names.
+  const twin = (s, at) => ({ key: 'E-7', session: `session_e7${s}`, name: 'cloud1311-ticket-E-7', url: `https://claude.ai/code/session_e7${s}?from=cli`, at: minsAgo(at) });
+  hand(twin('a', 4), twin('b', 3));
+  const both1743 = N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'drop', text: 'E-7' });
+  t('issue-1743 a drop by a ticket key two listed sessions share is refused, naming each id and URL, and records nothing',
+    `${both1743.ok} ${both1743.line.includes('"E-7" names 2 sessions it lists (session_e7a https://claude.ai/code/session_e7a?from=cli; session_e7b https://claude.ai/code/session_e7b?from=cli)')} ${readKeptOf().has('session_e7a')} ${named()}`,
+    'false true false session_e7a,session_e7b');
+  t('issue-1743 so is a drop by the name they share', N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'drop', text: 'cloud1311-ticket-E-7' }).ok, false);
+  N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'drop', text: 'session_e7b' });
+  t('issue-1743 a drop by one of their session ids takes that one alone', `${named()} ${readKeptOf().get('session_e7b')?.mark}`, 'session_e7a live');
+  N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'done' });
 }
 
 // ---- DS-896: a ticket's blockers, read by desk-q, needs-you and queue.mjs watch from one helper, in the

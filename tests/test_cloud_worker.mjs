@@ -8,7 +8,7 @@
 import { mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, cloudFixPrompt, cloudNeeds, shotsRef, CLOUD_ENV_VAR } from '../desk/bin/cloud-worker.mjs';
+import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, cloudFixPrompt, cloudNeeds, shotsRef, CLOUD_ENV_VAR } from '../desk/bin/cloud-worker.mjs';
 import { cloudFixRoute, runsInCloud, fixInCloud, cloudArchiveWait } from '../desk/bin/pass/shared.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { cloudIdleText } from '../desk/bin/desk-q.mjs';
@@ -432,6 +432,25 @@ t('issue-1553 no follow-up is sent with no session id recorded', sendCloud(null,
   chmodSync(fake, 0o755);
   const got = sendCloud('session_01Vy49H7Z4T3CSgAhSxsuhqj', CLOUD_RETRY_MSG, { claude: fake });
   t('issue-1553 the retry follow-up goes as claude -p <msg> --cloud <session> --output-format json', `${JSON.stringify(got)} ${readFileSync(join(d, 'args'), 'utf8').split('\n').slice(2).join(' ').trim()}`, '{"ok":true} --cloud session_01Vy49H7Z4T3CSgAhSxsuhqj --output-format json');
+  rmSync(d, { recursive: true, force: true });
+}
+// issue-1743 AC2: only a send saying the session itself is gone counts it ended; a timeout, a CLI that
+// did not run or a refusal may have reached, or may yet reach, a live session.
+{
+  const d = scratch('cloud-send-gone');
+  const fake = join(d, 'claude');
+  writeFileSync(fake, '#!/bin/sh\necho "Error: session session_01Vy49H7Z4T3CSgAhSxsuhqj not found" >&2\nexit 1\n');
+  chmodSync(fake, 0o755);
+  const gone = sendCloud('session_01Vy49H7Z4T3CSgAhSxsuhqj', 'x', { claude: fake }).error;
+  t('issue-1743 AC2 a send the CLI says found no session is an ended session', `${gone} ${cloudSendEnded(gone)}`, 'Error: session session_01Vy49H7Z4T3CSgAhSxsuhqj not found (exit 1) true');
+  writeFileSync(fake, '#!/bin/sh\nsleep 2\n');
+  const slow = sendCloud('session_01Vy49H7Z4T3CSgAhSxsuhqj', 'x', { claude: fake, timeout: 200 }).error;
+  t('issue-1743 AC2 a send with no answer in time is not', `${slow} ${cloudSendEnded(slow)}`, 'no answer in 0.2s false');
+  const missing = sendCloud('session_01Vy49H7Z4T3CSgAhSxsuhqj', 'x', { claude: join(d, 'no-such-claude') }).error;
+  t('issue-1743 AC2 nor is a CLI that did not run', cloudSendEnded(missing), false);
+  t('issue-1743 AC2 nor a refusal of the call', cloudSendEnded(parseCloudSend(fixture('stream-json-refused.txt'), 'session_01Vy49H7Z4T3CSgAhSxsuhqj').error), false);
+  t('issue-1743 AC2 a session the CLI says has ended, or archived, is', ['Error: session has ended', 'Error: this session was archived'].map(cloudSendEnded).join(), 'true,true');
+  t('issue-1743 AC2 so is one with no session id to send to', cloudSendEnded(sendCloud(null, 'x').error), true);
   rmSync(d, { recursive: true, force: true });
 }
 

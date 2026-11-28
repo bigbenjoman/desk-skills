@@ -1848,11 +1848,14 @@ function cloudItems(batches) {
       since: timeOf(done[done.length - 1].at) } }];
   });
 }
-// The ask in cloud-archive item `i` that `which` names: its session id, its URL, or its name or ticket key. null where none does.
-const cloudAskOf = (i, which) => {
+// Every ask in cloud-archive item `i` that `which` names: by its session id or URL (one session), else
+// by its name or ticket key, which two sessions of one ticket can share. [] where none does.
+const cloudAsksOf = (i, which) => {
   const w = String(which ?? '').trim();
-  if (!w) return null;
-  return (i.asks ?? []).find((d) => d.session === w || d.url === w || String(d.url ?? '').split(/[?#]/)[0].endsWith(`/${w}`) || (d.name != null && d.name === w) || d.key === w) ?? null;
+  if (!w) return [];
+  const asks = i.asks ?? [];
+  const exact = asks.filter((d) => d.session === w || d.url === w || String(d.url ?? '').split(/[?#]/)[0].endsWith(`/${w}`));
+  return exact.length ? exact : asks.filter((d) => (d.name != null && d.name === w) || d.key === w);
 };
 
 // ---- a session-run batch whose passes stopped (desk-q sessionStalled): one item a batch -------------
@@ -2871,7 +2874,7 @@ function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = R
   // (another session joined or left the list since it was shown): the batch's item as it stands now.
   if (!i && verb === 'drop' && ticket.startsWith(`${CLOUD_ARCHIVE}:`)) {
     const scope = ticket.slice(0, ticket.lastIndexOf(':') + 1);
-    i = c.items.find((y) => y.kind === CLOUD_ARCHIVE && y.t.key.slice(0, y.t.key.lastIndexOf(':') + 1) === scope && cloudAskOf(y, text)) ?? null;
+    i = c.items.find((y) => y.kind === CLOUD_ARCHIVE && y.t.key.slice(0, y.t.key.lastIndexOf(':') + 1) === scope && cloudAsksOf(y, text).length) ?? null;
   }
   const dropped = !i && verb === 'drop' ? dropPutOff(c, ticket, now) : null;
   if (dropped) return dropped;
@@ -2892,7 +2895,9 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   const say = (ok, line, message = null) => ({ ok, line: `${i.r.repo} ${ticket}: ${line}`, message });
   if (!i.actions.some(([a]) => a === verb)) return say(false, `${verb} is not an action for a ${i.kind} item (${i.actions.map(([a]) => a).join(', ')}).`);
   if (i.kind === CLOUD_ARCHIVE && verb === 'drop') {
-    const d = cloudAskOf(i, text);
+    const named = cloudAsksOf(i, text);
+    if (named.length > 1) return say(false, `"${one(text)}" names ${named.length} sessions it lists (${named.map((x) => `${x.session} ${x.url}`).join('; ')}); drop one by its id or URL, so nothing was recorded.`);
+    const [d] = named;
     if (!d) return say(false, `drop names one session it lists, by its id, URL or name (${(i.asks ?? []).map((x) => x.session).join(', ')}); ${String(text ?? '').trim() ? `"${one(text)}" is none of them` : 'none was named'}, so nothing was recorded.`);
     try { recordKept(i.r.stateDir, [{ session: d.session, mark: 'live', why: d.why }], now); } catch (e) { return say(false, `recording it was refused (${one(e.message)}), so it stays on your list.`); }
     const left = i.asks.length - 1;

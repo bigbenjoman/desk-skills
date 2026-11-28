@@ -148,6 +148,8 @@ if [ "\$1" = -p ] && [ "\$3" = --cloud ]; then
   printf '%s|%s|%s\n' "\$4" "\$5" "\$6" >> "$T/cloud-sent"
   printf '%s\n' "\$2" >> "$T/cloud-sent-msg"
   printf '%s' "\${CLAUDE_CONFIG_DIR-unset}" > "$T/cloud-send-login"
+  # A failure file with text in it is the CLI's error for that send; an empty one is a refusal.
+  [ -s "$T/cloud-send-fail" ] && { cat "$T/cloud-send-fail" >&2; exit 1; }
   [ -e "$T/cloud-send-fail" ] && { cat "$S/fixtures/cloud/stream-json-refused.txt" >&2; exit 1; }
   cat "$S/fixtures/cloud/send-json.json"; exit 0
 fi
@@ -250,14 +252,23 @@ echo '{"number":40,"state":"OPEN","headRefOid":"bbbb2222","headRefName":"feat/CW
 out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1552 AC3 once its push lands the pass reads the new head and the ticket is done on its PR again" '[ "$(field CW-3 state)" = "\"done\"" ] && [ "$(field CW-3 result.pr)" = 40 ] && field CW-3 result.summary | grep -qF "pushed its fix try 1 of 2" && [ "$(field CW-3 cloud.fix)" = null ] && [ "$(field CW-3 cloud.pr_at)" = "\"2026-11-20T10:00:00Z\"" ]'
 check "issue-1552 AC4 the try is the one it was, of the same count" '[ "$(field CW-3 fix.try)" = 1 ] && [ "$(field CW-3 fix.of)" = 2 ]'
-# A send that fails: the session is recorded abandoned and the ticket stays queued, and the next pass
-# starts the try in a new cloud session on the PR's branch.
+# issue-1743 AC2: a send whose error does not say the session has ended (here the CLI's refusal; a
+# timeout is the same) may have reached a live session, so it is not recorded abandoned: the try stays
+# queued, unsent, and the next pass sends it again.
 rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/cloud-fixpr.json"; : > "$T/cloud-send-fail"
 q set CW-3 state=triaged stage=null result.pr=40 "$cw3_fix" "$cw3_cloud"
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1743 AC2 a send that fails without saying the session ended keeps the session live and the try queued to send again" '[ "$(field CW-3 state)" = "\"triaged\"" ] && [ "$(field CW-3 cloud.abandoned_at)" = null ] && [ "$(field CW-3 cloud.fix)" = null ] && [ "$(field CW-3 cloud.send_failed_at)" != null ] && field CW-3 cloud.send_error | grep -q "does not support" && echo "$out" | grep -F "CW-3: its fix try 1 of 2 on PR #40 could not be sent to its cloud session" | grep -qF "which does not say the session has ended. It stays queued and is sent again next pass" && [ ! -e "$T/state-cl/cloud-archived.json" ]'
+cw3_failed_at=$(field CW-3 cloud.send_failed_at)
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1743 AC2 the next pass sends it again, timing the failures from the first" '[ "$(wc -l < "$T/cloud-sent")" -eq 2 ] && [ "$(field CW-3 cloud.abandoned_at)" = null ] && [ "$(field CW-3 cloud.send_failed_at)" = "$cw3_failed_at" ]'
+# A send that says the session has ended: the session is recorded abandoned and the ticket stays
+# queued, and the next pass starts the try in a new cloud session on the PR's branch.
+echo 'Error: session session_01Vy49H7Z4T3CSgAhSxsuhqj not found' > "$T/cloud-send-fail"
 # The archive list cannot be read as the send fails, so the session is not put on it yet.
 echo 'not json' > "$T/state-cl/cloud-archived.json"
 out=$(node "$B/pass.mjs" 2>&1)
-check "issue-1552 AC2 a send that fails records the session abandoned and keeps the ticket queued" '[ "$(field CW-3 state)" = "\"triaged\"" ] && [ "$(field CW-3 cloud.abandoned_at)" != null ] && [ "$(field CW-3 cloud.fix)" = null ] && field CW-3 cloud.send_error | grep -q "does not support" && echo "$out" | grep -qF "CW-3: its fix try 1 of 2 on PR #40 could not be sent to its cloud session"'
+check "issue-1552 AC2 a send that says the session has ended records it abandoned and keeps the ticket queued" '[ "$(field CW-3 state)" = "\"triaged\"" ] && [ "$(field CW-3 cloud.abandoned_at)" != null ] && [ "$(field CW-3 cloud.fix)" = null ] && field CW-3 cloud.send_error | grep -q "not found" && echo "$out" | grep -qF "CW-3: its fix try 1 of 2 on PR #40 could not be sent to its cloud session"'
 check "issue-1552 comment AC an archive list that cannot be read is named, not taken for the session being on it" 'echo "$out" | grep -F "CW-3: its fix try 1 of 2 on PR #40 could not be sent" | grep -qF "could not be put on needs-you'"'"'s archive list"'
 rm -f "$T/cloud-send-fail" "$T/cloud-sent" "$T/state-cl/cloud-archived.json"
 # Comment AC: the old session may still push, so the new one waits, taking no slot, for it to be archived;
@@ -294,6 +305,13 @@ echo '{"sessions":["session_01Vy49H7Z4T3CSgAhSxsuhqj"]}' > "$T/state-cl/cloud-ar
 out=$(DESK_CONFIG="$T/config-ef.md" node "$B/pass.mjs" 2>&1)
 check "issue-1552 AC2 once archived, with the effort lever on a fix try on a cloud PR runs as a local worker" '[ "$(field CW-3 state)" = "\"running\"" ] && echo "$out" | grep -q "CW-3 port=.*(fix try 1 of 2 on PR #40)" && [ ! -e "$T/cloud-sent" ] && [ ! -e "$T/cloud-prompt" ]'
 q set CW-3 state=done
+# issue-1743 AC2: sends that keep failing without saying the session ended count it gone once they have
+# failed for the window a sent fix is given (2h with no ETA), from the first failure.
+rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/cloud-prompt" "$T/state-cl/cloud-archived.json"; : > "$T/cloud-send-fail"
+q set CW-3 state=triaged stage=null levers=null result.pr=40 "$cw3_fix" "cloud=$(node -e 'const c = JSON.parse(process.argv[1].slice(6)); c.send_failed_at = new Date(Date.now() - 3 * 3600e3).toISOString(); console.log(JSON.stringify(c))' "$cw3_cloud")"
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1743 AC2 sends failing past the window from the first failure record the session abandoned" '[ "$(field CW-3 state)" = "\"triaged\"" ] && [ "$(field CW-3 cloud.abandoned_at)" != null ] && field CW-3 cloud.send_error | grep -qF "past the 2h" && echo "$out" | grep -F "CW-3: its fix try 1 of 2 on PR #40 could not be sent to its cloud session" | grep -qF "sends have failed for 3h"'
+rm -f "$T/cloud-send-fail"; q set CW-3 state=done
 # issue-1743: a conflict try on a cloud PR goes to its live session as a follow-up first. Only a session
 # with no push within the stall window is recorded abandoned and put on needs-you's archive list, and
 # the try then starts in a new cloud session at once, with that archive item still open.
@@ -317,8 +335,15 @@ check "issue-1743 AC2 a session that replied on the PR within the window is stil
 # and put on needs-you. Meanwhile it pushes once more, late, before the new session starts.
 echo '{"number":40,"state":"OPEN","headRefOid":"x","headRefName":"feat/CW-3","title":"feat: CW-3","url":"u","createdAt":"2026-11-20T10:00:00Z","comments":[]}' > "$T/cloud-fixpr.json"
 echo '{"headRefOid":"late1234abcd"}' > "$T/cloud-head.json"
+# Its first replacement fails to start.
+: > "$T/cloud-fail"
 out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1743 AC2 a session with no push and no reply in the stall window is recorded abandoned and put on needs-you's archive list" 'echo "$out" | grep -F "CW-3: its fix try 1 of 2 out to cloud session" | grep -F "no push to PR #40 and no reply in" | grep -qF "is recorded abandoned" && echo "$out" | grep -F "CW-3: its fix try 1 of 2 out to cloud session" | grep -qF "needs-you asks you to archive it" && jq -e ".pending | map(.session) == [\"session_01Vy49H7Z4T3CSgAhSxsuhqj\"]" "$T/state-cl/cloud-archived.json" >/dev/null'
+# A replacement whose start fails keeps the head the session was given up at, so its late push is still
+# seen when the next writer does start.
+[ -e "$T/cloud-prompt" ] || out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1743 a failed replacement start keeps the head the session was given up at, and reads no late push yet" '[ -e "$T/cloud-prompt" ] && [ "$(field CW-3 state)" = "\"parked\"" ] && [ "$(field CW-3 cloud.abandoned_head)" = "\"x\"" ] && [ "$(field CW-3 cloud.abandoned_at)" != null ] && ! echo "$out" | grep -qF "after desk recorded it abandoned" && ! jq -e ".ended" "$T/state-cl/cloud-archived.json" >/dev/null'
+rm -f "$T/cloud-fail" "$T/cloud-prompt"; q set CW-3 state=triaged park=null; out=''
 # The same pass, or the next, starts it in a new cloud session while the archive item is still open
 # (a new session's start resets the ticket's cloud record, abandoned_at with it).
 out2=''; [ -e "$T/cloud-prompt" ] || out2=$(node "$B/pass.mjs" 2>&1); out="$out$out2"

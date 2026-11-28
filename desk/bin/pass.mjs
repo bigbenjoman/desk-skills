@@ -36,7 +36,7 @@ import { conflictsPath, readConflicts, recordConflicts, conflictTimes, loweredBy
 import { heldCounts, collisionStep, warningText, appendMetrics, metricsPath, parseSetupSteps } from './pass-metrics.mjs';
 import { batchCost, batchTickets, costTable, preflightLine, wallTime } from './worker-cost.mjs';
 import { processRows, workerProcs, endProcs } from './worker-stop.mjs';
-import { cloudPrompt, deskReviewEnabled, cloudNeeds, cloudSetupRows, shotsRef, startCloud, findCloudPr, cloudWall, cloudName, cloudStall, cloudEta, sendCloud, cloudFixMsg, cloudFixPrompt, cloudFixWait, cloudFixReply, handOver, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, CLOUD_COST_UNKNOWN, readArchived, readPending, attributionFound, authorMismatches, stripAttribution, rewriteCommits } from './cloud-worker.mjs';
+import { cloudPrompt, deskReviewEnabled, cloudNeeds, cloudSetupRows, shotsRef, startCloud, findCloudPr, cloudWall, cloudName, cloudStall, cloudEta, sendCloud, cloudFixMsg, cloudFixPrompt, cloudFixWait, cloudFixReply, cloudSendEnded, handOver, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, CLOUD_COST_UNKNOWN, readArchived, readPending, attributionFound, authorMismatches, stripAttribution, rewriteCommits } from './cloud-worker.mjs';
 import { finishedCloud, readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, CLOUD_END_WATCH_MS } from './cloud-worker.mjs';
 import { ensureBaseWorktree, syncBase, openingCommit, mergedTreeCheck, dropUnpushed, keepUnpushed, startFromKept } from './base-sync.mjs';
 import * as BL from './baseline.mjs';
@@ -4599,7 +4599,6 @@ function spawnCloud(t, pick) {
     report.waiting.push(`${t.key}: its ${tryLabel(f)} on PR #${f.pr} was not started in a new cloud session, since the PR's head could not be read (${head.why}), and its push is told from it. It stays queued; the next pass tries again`);
     return;
   }
-  if (f) lateCloudPush(t, head.head);
   // A new session on the PR writes as the login that opened it, so its PR comments count as replies to
   // its try (cloudFixReply) as the session it replaces did.
   const onPr = f ? { pr_at: t.cloud?.pr_at ?? PASS_AT, fix: cloudFixOut(f, started, head.head), ...(t.cloud?.opener ? { opener: t.cloud.opener } : {}) } : {};
@@ -4627,6 +4626,10 @@ function spawnCloud(t, pick) {
     park(cloudStartPark(s, { who, login, checkout: MAIN }));
     return;
   }
+  // Only once the new writer runs, so a start that failed or was refused keeps the head the session it
+  // replaces was given up at for the next try. `t.cloud` is still that session's here, and the write
+  // below records the new one without it.
+  if (f) lateCloudPush(t, head.head, { strip: false });
   // config_dir is kept so the retry follow-up (advanceCloud) reaches the session on the same login.
   // `shots` is the ref a first session's prompt told it to push its screenshots to, which advanceCloud
   // fetches (a fix try's prompt names none), and `env` the environment it was told to check it runs in,
@@ -4654,16 +4657,17 @@ function cloudFixOut(f, at, head) {
 // still the session it replaces: where that session was given up on at another head (abandoned_head,
 // abandonCloud), it pushed after it was recorded abandoned. Reported as a push after a session was ended
 // is (the finished-sessions step below), and recorded on its ended record, so needs-you asks the person
-// to archive it with that reason (cloud-worker.mjs cloudArchiveAsks). Read once: the head it was given up
-// at is then dropped, so the new writer's own pushes are never read as that session's. A push from it
+// to archive it with that reason (cloud-worker.mjs cloudArchiveAsks). Read once, only after the new writer
+// has started: the head it was given up at is then dropped (`strip`, or by the caller's own write of the
+// new session), so the new writer's own pushes are never read as that session's. A push from it
 // after the new writer starts is not read here: a new session leases its pushes against the head it
 // started from and says in a PR comment that the branch moved (cloud-worker.mjs cloudFixPrompt), and a
 // local worker's unforced push is refused, so that push is never overwritten.
-function lateCloudPush(t, head) {
+function lateCloudPush(t, head, { strip = true } = {}) {
   const c = t.cloud ?? {};
   if (!c.abandoned_head || !head) return;
   const { abandoned_head: was, ...rest } = c;
-  if (!DRY) { q('set', t.key, `cloud=${JSON.stringify(rest)}`); t.cloud = rest; }
+  if (!DRY && strip) { q('set', t.key, `cloud=${JSON.stringify(rest)}`); t.cloud = rest; }
   if (!c.abandoned_at || head === was || !c.session) return;
   const where = c.url ?? c.session;
   report.stalled.push(`${t.key}: cloud session ${where} pushed ${t.branch ?? 'its branch'} to ${head.slice(0, 7)} after desk recorded it abandoned at ${c.abandoned_at}; ` +
@@ -4721,8 +4725,10 @@ function listForArchive(t, at = new Date().toISOString()) {
 
 // A fix try on a cloud PR sent to the ticket's own session (cloudFixRoute 'send'): the try is recorded
 // running in the cloud, out to that session (`cloud.fix`), and advanceCloud reads its PR for the push.
-// A send that fails records the session abandoned, and the ticket stays queued, so the next pass routes
-// the try to a new cloud session, or to a local worker as placement says.
+// A send that says the session has ended (cloud-worker.mjs cloudSendEnded), or that keeps failing past a
+// sent try's window, records the session abandoned, and the ticket stays queued, so the next pass routes
+// the try to a new cloud session, or to a local worker as placement says. Any other failed send leaves
+// the try queued for the next pass to send again.
 function sendCloudFix(t) {
   const c = t.cloud ?? {};
   const f = t.fix;
@@ -4736,14 +4742,30 @@ function sendCloudFix(t) {
     return;
   }
   const at = new Date().toISOString();
-  const { scrubbed: _s, unfinished: _u, retried_at: _r, ...round } = c;
+  const { scrubbed: _s, unfinished: _u, retried_at: _r, send_failed_at: _sf, send_error: _se, ...round } = c;
   if (!recordRunning(t.key, ['stage=cloud', `cloud=${JSON.stringify({ ...round, fix: cloudFixOut(f, at, head.head) })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'spawn_failed=null'],
     `its ${tryLabel(f)} was not sent to cloud session ${where}`)) return;
   const sent = sendCloud(c.session, cloudFixMsg({ pr: f.pr, branch: t.branch, fix: f, rules: cloudRules() }), { env: cloudEnv(c) });
   if (sent.error) {
-    // Back to queued as it was, its try unstarted, and the session no longer counted live.
-    const done = abandonCloud(t, sent.error, ['state=triaged', `stage=${t.stage ?? 'null'}`, `result=${t.result ? JSON.stringify(t.result) : 'null'}`], head.head);
-    report.waiting.push(`${t.key}: its ${tryLabel(f)} on PR #${f.pr} could not be sent to its cloud session (${sent.error}): ${done}. The next pass starts the try in a new cloud session, or a local worker where placement says local`);
+    // Back to queued as it was, its try unstarted.
+    const back = ['state=triaged', `stage=${t.stage ?? 'null'}`, `result=${t.result ? JSON.stringify(t.result) : 'null'}`];
+    // Only a send that says the session is gone, or one failing past the window a sent try is given
+    // (cloudFixWait) from the first failure, counts the session abandoned. Any other failure (no answer
+    // in time, a CLI that did not run) may have reached a live session, which would then race a new
+    // writer: the try stays queued, unsent, and the next pass sends it again.
+    const first = c.send_failed_at ?? at;
+    const given = cloudFixWait(cloudEtaOf(t));
+    const failing = Date.now() - Date.parse(first);
+    if (!cloudSendEnded(sent.error) && !(failing > given)) {
+      q('set', t.key, ...back, `cloud=${JSON.stringify({ ...c, send_failed_at: first, send_error: sent.error })}`);
+      t.cloud = { ...c, send_failed_at: first, send_error: sent.error };
+      report.waiting.push(`${t.key}: its ${tryLabel(f)} on PR #${f.pr} could not be sent to its cloud session ${where} (${sent.error}), which does not say the session has ended. It stays queued and is sent again next pass; ` +
+        `sends failing for ${wallTime(given)} from the first (${first}) count the session gone`);
+      return;
+    }
+    const why = cloudSendEnded(sent.error) ? sent.error : `${sent.error}; sends have failed for ${wallTime(failing)}, past the ${wallTime(given)} a sent fix is given`;
+    const done = abandonCloud(t, why, back, head.head);
+    report.waiting.push(`${t.key}: its ${tryLabel(f)} on PR #${f.pr} could not be sent to its cloud session (${why}): ${done}. The next pass starts the try in a new cloud session, or a local worker where placement says local`);
     return;
   }
   if (fixStarted(t).length) q('set', t.key, ...fixStarted(t));
@@ -5290,6 +5312,9 @@ const SETUP_FETCH_S = String(Math.max(1, Math.ceil(REMOTE_GIT_MS / 1000)));
 // renamed, hung } where origin was found hung before it ran, else { wt, kept, renamed, ok, exitOk, out,
 // retried }. `ok` is the verdict, never the directory's existence: setup-worktree.sh removes a
 // worktree it could not finish, and a half-built one must not get a worker.
+// The tip of a cloud PR's branch each local fix try's worktree was set up from, by ticket key, where the
+// session it replaces was given up at a head (setUpWorktree): read by the spawn once its worker runs.
+const lateTips = new Map();
 function setUpWorktree(t) {
   const wt = join(WORKTREES, t.key);
   // Read before setup-worktree.sh, which makes a worktree that is not there: a round left in one the
@@ -5329,11 +5354,13 @@ function setUpWorktree(t) {
   }
   const ok = setUp(setupRun);
   // A fix try's local worker replacing a cloud session given up on starts from origin's tip of the PR's
-  // branch, read against the head that session was given up at (lateCloudPush). Its own pushes are never
-  // forced, so a later push from that session makes them fail rather than be overwritten.
+  // branch, read against the head that session was given up at (lateCloudPush), once spawn-worker.sh has
+  // started it: a spawn refused or never reached keeps that head for the next try. Its own pushes are
+  // never forced, so a later push from that session makes them fail rather than be overwritten.
+  lateTips.delete(t.key);
   if (ok && fromCloudPr(t) && t.fix && !t.fix.finished && t.cloud?.abandoned_head) {
     const tip = shOut('git', ['-C', wt, 'rev-parse', '--verify', '--quiet', `refs/remotes/origin/${t.branch}`]);
-    if (tip.ok) lateCloudPush(t, tip.out.trim());
+    if (tip.ok) lateTips.set(t.key, tip.out.trim());
   }
   const steps = ok ? parseSetupSteps(setupRun.out) : null;
   if (steps) setupTimes.push({ key: t.key, kept: reused, steps });
@@ -5618,6 +5645,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     continue;
   }
   leaseToWorker(t.key, port, spawned.out);
+  if (lateTips.has(t.key)) lateCloudPush(t, lateTips.get(t.key));
   // Its place at start, only now that its worker runs: every refusal above leaves it as cloud-able as it was.
   if (verdict.place) SPAWN_HANDLERS.place({ key: t.key, ...verdict.place }, { t });
   // The first spawn is kept across requeues: the eta history measures spawn to merge from it.

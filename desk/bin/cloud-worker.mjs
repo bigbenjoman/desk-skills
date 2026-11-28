@@ -440,6 +440,13 @@ export function parseCloudSend(out, session) {
   return { error: err ? err.slice(err.search(/\bError\b/)) : j ? `it answered ${JSON.stringify(j).slice(0, 200)}` : (lines.slice(-3).join(' ') || 'it printed nothing') };
 }
 
+// Whether a failed send's `error` (sendCloud's) says the session itself is gone, so no later send can
+// reach it: no session id recorded, or the CLI saying the session is not found, ended, archived, expired
+// or deleted. Anything else (no answer in time, a CLI that did not run, another error) may be passing,
+// and may even have reached a live session, so it is sent again rather than given up on.
+const SEND_ENDED = /\bnot found\b|\bno such session\b|\b(?:does not|doesn't|no longer) exists?\b|\bunknown session\b|\b(?:ended|archived|expired|deleted|terminated)\b|\b404\b/i;
+export const cloudSendEnded = (error) => /session id was not recorded/.test(String(error ?? '')) || SEND_ENDED.test(String(error ?? ''));
+
 // Sends `msg` to cloud session `session` as a follow-up. Print mode takes a follow-up to an existing
 // session, so no terminal is needed. -> parseCloudSend's result
 export function sendCloud(session, msg, { claude = 'claude', timeout = 60_000, env = process.env } = {}) {
