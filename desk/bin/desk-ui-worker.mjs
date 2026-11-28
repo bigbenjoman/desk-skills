@@ -22,12 +22,14 @@
 //   · result {ok, duration_ms, cost_usd, turns, text} · tools {n, names} · rotated {round, at}
 //   · waiting {} (no log yet) · error {file, code, reason, path} (the log can't be read)
 // Every event read as the log grows carries `at`: the line's own time where it has one, else when it was read.
-import { closeSync, openSync, readdirSync, readSync, statSync, watch } from 'node:fs';
+import { closeSync, openSync, readSync, statSync, watch } from 'node:fs';
 import { basename, dirname } from 'node:path';
-import { markersIn, saidIn } from './harvest.mjs';
+import { markersIn, readLogFile, saidIn } from './harvest.mjs';
+import { resultsIn } from './log-tool-calls.mjs';
+import { workerLogs } from './worker-cost.mjs';
 
-export const BACKFILL_BYTES = 256 * 1024;
-export const PER_SECOND = 20;
+const BACKFILL_BYTES = 256 * 1024;
+const PER_SECOND = 20;
 const POLL_MS = 500;
 const RING = 2000;
 const MAX_READ = 4 * 1024 * 1024;
@@ -35,8 +37,10 @@ const MAX_QUEUE = 2000;
 const SUMMARY = 120;
 const TEXT_MAX = 4000;
 const PING_MS = 15_000;
-export const BODY_MAX = 64 * 1024;
+const BODY_MAX = 64 * 1024;
 const LINE_MAX = 8 * 1024 * 1024;
+// The most of an earlier round's log, decompressed, that is read to show it.
+const ROUND_MAX = 64 * 1024 * 1024;
 
 const cut = (s, n = SUMMARY) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 // A path cut from its start, so the file's name stays: "…/desk-pr/scripts/stitch.mjs".
@@ -65,9 +69,6 @@ export function summarise(name, input = {}) {
   }
 }
 
-// The text of a tool result's content: a string, or its text blocks.
-const resultText = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b) => b?.type === 'text').map((b) => String(b.text ?? '')).join('\n') : '');
-
 // One log line as the WorkerEvents it holds, [] for none or a line that isn't JSON. `offset` is the
 // line's byte offset in the log and `bytes` its length, which an `output` event names.
 export function parseLine(line, offset = 0, bytes = Buffer.byteLength(String(line))) {
@@ -91,12 +92,7 @@ export function parseLine(line, offset = 0, bytes = Buffer.byteLength(String(lin
       }
       return out;
     }
-    case 'user': {
-      const content = d.message?.content;
-      if (!Array.isArray(content)) return [];
-      return content.filter((c) => c?.type === 'tool_result').map((c) => stamp({ kind: 'output', id: c.tool_use_id ?? null, offset, bytes,
-        lines: lineCount(resultText(c.content)), error: c.is_error === true }));
-    }
+    case 'user': return resultsIn(d).map(({ id, failed, text }) => stamp({ kind: 'output', id, offset, bytes, lines: lineCount(text), error: failed }));
     case 'tool_progress': return [stamp({ kind: 'progress', id: d.tool_use_id ?? null, elapsed_s: Number(d.elapsed_time_seconds) || 0 })];
     case 'rate_limit_event': {
       const r = d.rate_limit_info ?? {};
@@ -109,25 +105,39 @@ export function parseLine(line, offset = 0, bytes = Buffer.byteLength(String(lin
   }
 }
 
-// The round a log is on: one more than the earlier rounds rotateRound kept beside it.
-export function roundOf(file) {
-  const base = `${basename(file)}.round`;
-  try { return 1 + readdirSync(dirname(file)).filter((n) => n.startsWith(base) && /^\d+(\.gz)?$/.test(n.slice(base.length))).length; } catch { return 1; }
+// The earlier rounds rotateRound kept beside `file` (<state>/logs/<KEY>.log), through worker-cost.mjs's
+// workerLogs: { [n]: path }.
+function earlierRounds(file) {
+  const name = basename(file);
+  const out = {};
+  for (const f of workerLogs(dirname(dirname(file)), name.replace(/\.log$/, ''))) {
+    const m = /\.round(\d+)(?:\.gz)?$/.exec(f);
+    if (m && basename(f) !== name) out[m[1]] = f;
+  }
+  return out;
+}
+// The round a log is on: one more than the earlier rounds kept beside it.
+export const roundOf = (file) => 1 + Object.keys(earlierRounds(file)).length;
+// When the current round started: when the round before it was moved aside, or null.
+function roundStart(file, round) {
+  const before = earlierRounds(file)[round - 1];
+  try { return before ? statSync(before).mtime.toISOString() : null; } catch { return null; }
 }
 
 // An errno as the window says it: "permission denied".
 const REASONS = { EACCES: 'permission denied', EPERM: 'permission denied', EISDIR: 'it is a folder', EMFILE: 'too many files are open', EIO: 'a disk error' };
-export const reasonOf = (e) => REASONS[e?.code] ?? String(e?.code ?? e?.message ?? 'unknown error').toLowerCase();
+const reasonOf = (e) => REASONS[e?.code] ?? String(e?.code ?? e?.message ?? 'unknown error').toLowerCase();
 
 // One log, followed for whoever watches it. `emit(event)` hears each new event; `tilde(path)` words the
 // Terminal path; `counter.reads` counts every read of the file (the tests read it).
-function makeTailer(file, { emit, now, pollMs, backfillBytes, ring, tilde, counter }) {
+function makeTailer(file, { emit, pollMs, tilde, counter }) {
+  const now = Date.now;
   const events = [];
   let ino = null, offset = 0, partial = Buffer.alloc(0), round = roundOf(file), error = null, missing = false, closed = false;
   let watcher = null, poll = null, pending = false, opened = false;
   const name = basename(file);
 
-  const keep = (e) => { events.push(e); if (events.length > ring) events.shift(); };
+  const keep = (e) => { events.push(e); if (events.length > RING) events.shift(); };
   const push = (e, live) => { keep(e); if (live) emit(e); };
 
   function lines(buf, start, live) {
@@ -171,7 +181,9 @@ function makeTailer(file, { emit, now, pollMs, backfillBytes, ring, tilde, count
       push({ kind: 'rotated', round, at: new Date(now()).toISOString() }, true);
     }
     ino = st.ino; missing = false;
-    if (first) offset = backfilling ? Math.max(0, st.size - backfillBytes) : 0;
+    // A log already past its first round opens with that round's divider, so the window can show the earlier ones.
+    if (first && backfilling && round > 1) keep({ kind: 'rotated', round, at: roundStart(file, round) });
+    if (first) offset = backfilling ? Math.max(0, st.size - BACKFILL_BYTES) : 0;
     if (st.size <= offset) return;
     let fd;
     try { fd = openSync(file, 'r'); } catch (e) { ino = first ? null : ino; return fail(e); }
@@ -208,19 +220,26 @@ function makeTailer(file, { emit, now, pollMs, backfillBytes, ring, tilde, count
 }
 
 // Folds `e` into a window's waiting events: consecutive tool calls of one worker (and their results)
-// become one `tools` event.
+// become one `tools` event, which keeps the ids it stands for. A result whose call was sent on its own
+// stays in the queue, so that call's card still gets it.
 function enqueue(queue, e) {
   if (e.kind === 'tool') {
-    let n = 1, names = [e.name], i = queue.length, any = false;
+    let n = 1, names = [e.name], ids = [e.id], i = queue.length, any = false;
+    const kept = [];
     while (i > 0) {
       const x = queue[i - 1];
       if (x.key !== e.key || !['tool', 'tools', 'output'].includes(x.kind)) break;
-      if (x.kind === 'tool') { n += 1; names.unshift(x.name); any = true; }
-      if (x.kind === 'tools') { n += x.n; names = [...x.names, ...names]; any = true; }
+      if (x.kind === 'tool') { n += 1; names.unshift(x.name); ids.push(x.id); any = true; }
+      if (x.kind === 'tools') { n += x.n; names = [...x.names, ...names]; ids.push(...x.ids); any = true; }
+      if (x.kind === 'output') kept.unshift(x);
       i -= 1;
     }
-    if (any) { queue.splice(i); queue.push({ key: e.key, kind: 'tools', n, names: [...new Set(names)], at: e.at ?? null }); return; }
-  } else if (e.kind === 'output' && queue.at(-1)?.kind === 'tools' && queue.at(-1).key === e.key) return;
+    if (any) {
+      queue.splice(i);
+      queue.push(...kept.filter((x) => !ids.includes(x.id)), { key: e.key, kind: 'tools', n, names: [...new Set(names)], ids, at: e.at ?? null });
+      return;
+    }
+  } else if (e.kind === 'output' && queue.at(-1)?.kind === 'tools' && queue.at(-1).key === e.key && queue.at(-1).ids.includes(e.id)) return;
   queue.push(e);
   if (queue.length > MAX_QUEUE) queue.shift();
 }
