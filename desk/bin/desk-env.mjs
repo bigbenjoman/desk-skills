@@ -1192,7 +1192,13 @@ export function shownNames(slugs) {
   return slugs.map((s, i) => (short.filter((n) => n === short[i]).length > 1 ? s.replace('__', '/') : short[i]));
 }
 // The calendar day of `ms` in time zone `tz`, as YYYY-MM-DD: the levers' evaluation and view key days by it.
-export const localDay = (ms, tz) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+// One formatter per zone, since making one costs far more than formatting with it.
+const dayFormats = new Map();
+export const localDay = (ms, tz) => {
+  const key = tz ?? '';
+  if (!dayFormats.has(key)) dayFormats.set(key, new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }));
+  return dayFormats.get(key).format(new Date(ms));
+};
 
 // The machine-wide freeze: while ~/.desk-autopilot/levers.freeze exists, every trial in every repo is
 // stopped. `leversFrozen` is { at, reason } from the file, or null with no file; a file it cannot parse

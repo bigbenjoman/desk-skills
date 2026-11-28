@@ -886,6 +886,30 @@ rmdir "$LV/view.json"; echo >> "$LS/levers.jsonl"
 b0=$(built)
 for _ in 1 2 3 4; do tick > /dev/null & done; wait
 check "DS-654 AC4: four ticks ending within a second run exactly one build" '[ "$(built)" = $((b0 + 1)) ] && ! grep -q "\"failed\"" "$LV/build.json"'
+
+# ---- DS-1067: a build the time limit stops records its failure, and a dead lock is cleared --------
+# A build that takes the build lock and hangs; its --stopped run is the real one.
+rm -f "$T/bin/levers-refresh.mjs"
+cat > "$T/bin/levers-refresh.mjs" <<EOF
+import { spawnSync } from 'node:child_process';
+import { lock } from '$B/dir-lock.mjs';
+import { buildLock } from '$B/levers-view.mjs';
+const args = process.argv.slice(2);
+if (args[0] === '--stopped') spawnSync(process.execPath, ['$B/levers-refresh.mjs', ...args], { stdio: 'inherit' });
+else { lock(buildLock()); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000); }
+EOF
+view0=$(cksum < "$LV/view.json"); good=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).generated_at)' "$LV/view.json")
+out=$(DESK_LEVERS_TIMEOUT_MS=1500 tick); rc=$?
+field(){ node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(process.argv[2].split(".").reduce((o,k)=>o?.[k],r)??"")' "$LV/build.json" "$1"; }
+check "DS-1067 AC2: a build stopped at the time limit records failed_at, the reason and the last good build's time" '[ $rc -eq 0 ] && [ -n "$(field failed_at)" ] && [ "$(field failed.reason)" = timeout ] && [ "$(field last_good_at)" = "$good" ]'
+check "DS-1067 AC2: the last good build stays, its page marked with the failure" '[ "$(cksum < "$LV/view.json")" = "$view0" ] && grep -q "Levers couldn’t update at" "$LV/index.html" && grep -q "The build ran out of time after" "$LV/index.html" && ! grep -q "id=\"levers-build\">null<" "$LV/index.html"'
+check "DS-1067 AC2: the log names the timeout" 'grep -q "levers: couldn.t update the page: the build ran out of time after" "$LOG"'
+check "DS-1067 AC3: the lock the stopped build left is cleared" '[ ! -e "$LV/build.lock" ]'
+# A lock whose holder has exited, left as a stopped build leaves it.
+ln -sf "$B/levers-refresh.mjs" "$T/bin/levers-refresh.mjs"
+mkdir -p "$LV/build.lock"; sh -c 'echo $$' > "$LV/build.lock/pid"; echo >> "$LS/levers.jsonl"
+b0=$(built); out=$(tick)
+check "DS-1067 AC3: a lock whose owner is gone is cleared, and the next build runs" '[ "$(built)" = $((b0 + 1)) ] && [ ! -e "$LV/build.lock" ] && [ -z "$(field failed)" ] && grep -q "id=\"levers-build\">null<" "$LV/index.html"'
 rm -f "$T/bin/levers-refresh.mjs"
 
 # ---- AC10: uninstall ----------------------------------------------------------------------------

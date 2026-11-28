@@ -587,17 +587,25 @@ function intervalRound(named) {
 
 // The Levers page, refreshed after the batches (levers-refresh.mjs): built only when an input changed
 // or the last attempt is 10 minutes old, under one machine-wide lock. Run apart, so a build that fails
-// or hangs never fails the tick; a build, or a failed one, is logged in the standing batch's log.
-const LEVERS_TIMEOUT_MS = 2 * 60 * 1000;
+// or hangs never fails the tick; a build, or a failed one, is logged in the standing batch's log. A
+// build stopped at the time limit, or one that died, records nothing itself, so a second short run
+// records it (`--stopped`) and clears the lock it left.
+const LEVERS_TIMEOUT_MS = Number(process.env.DESK_LEVERS_TIMEOUT_MS) || 2 * 60 * 1000;
+const LEVERS_RECORD_MS = 30 * 1000;
 function leversRefresh(standing) {
   const script = join(HERE, 'levers-refresh.mjs');
   if (!existsSync(script)) return;
+  const last = (out) => { try { return JSON.parse(String(out).trim().split('\n').at(-1)); } catch { return null; } };
   const r = spawnSync(process.execPath, [script], { encoding: 'utf8', env: process.env, timeout: LEVERS_TIMEOUT_MS });
-  let res = null;
-  try { res = JSON.parse(String(r.stdout).trim().split('\n').at(-1)); } catch { /* said below */ }
+  let res = last(r.stdout);
+  const why = String(r.stderr || r.error?.message || `exit ${r.status}`).trim().split('\n')[0];
+  if (!res) {
+    const args = r.error?.code === 'ETIMEDOUT' ? ['timeout', String(LEVERS_TIMEOUT_MS)] : ['error', why];
+    res = last(spawnSync(process.execPath, [script, '--stopped', ...args], { encoding: 'utf8', env: process.env, timeout: LEVERS_RECORD_MS }).stdout);
+  }
   const line = res?.ran === false ? null
     : res?.ok ? `levers: built the page (line: ${res.line})`
-      : `levers: couldn't update the page: ${res?.where ?? String(r.stderr || r.error?.message || `exit ${r.status}`).trim().split('\n')[0]}`;
+      : `levers: couldn't update the page: ${res?.where ?? why}`;
   if (!line) return;
   try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} ${line}`]); } catch { /* nowhere to say it */ }
 }
