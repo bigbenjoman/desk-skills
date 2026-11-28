@@ -314,7 +314,7 @@ const NO_ADMITTED = 'no tickets admitted';
 const NO_ADMITTED_COST = 'tickets admitted, none with their cost recorded';
 const ADMITTED_EXCLUDED = 'tickets admitted, every one with a cost left out of the figures';
 // Why a percentage change of `a` (a point) against `b` (a point, or the baseline) is null.
-const pctWhy = (a, b) => (a.value == null ? a.reason : b.value == null ? b.reason : b.value === 0 ? 'nothing to compare with: the earlier figure is 0' : null);
+const pctWhy = (a, b) => (a.value == null ? a.reason : b.value == null ? b.reason : b.exact === 0 ? 'nothing to compare with: the earlier figure is 0' : null);
 // A metric's limit: the fix tries guardrail's rate ratio over the baseline. The page and the overview
 // verdict both judge against this one figure.
 const FIX_LIMIT = GUARDRAILS['fix-tries-parks'];
@@ -335,8 +335,9 @@ function trend(metric, rows, base, today, first, baseWhy = null) {
   const at = (pred) => mine.filter((r) => pred(r.merged_day));
   const point = (pred, before) => {
     if (first == null || before < first) return { value: null, reason: noData(first) };
-    const v = val(metric.of(at(pred)));
-    if (v != null) return { value: v };
+    const exact = metric.of(at(pred));
+    const v = val(exact);
+    if (v != null) return { value: v, exact };
     const there = merged.filter((r) => pred(r.merged_day));
     return { value: null, reason: !there.length ? NO_TICKETS : there.some(counted) ? NOT_RECORDED : ALL_EXCLUDED };
   };
@@ -347,10 +348,9 @@ function trend(metric, rows, base, today, first, baseWhy = null) {
   const month = monthOf(today);
   const monthly = Array.from({ length: 12 }, (_, i) => addMonths(month, i - 11)).map((m) => ({ month: m, ...point((x) => monthOf(x) === m && x < today, `${m}-31`) }));
   const toDate = first == null ? { value: null, reason: noData(first) } : point((x) => x < today, today);
-  // Compared unrounded, as the points are rounded only once: a small figure (denials per start) rounded
-  // to four places would read a real change as none.
-  const before = base == null ? { value: null, reason: baseWhy ?? NO_BASELINE } : { value: base };
-  const baseline = base == null ? before : { value: val(base) };
+  // Every percentage compares the `exact` figures, never the four-place ones shown: a small figure
+  // (denials per start) rounded first would read a change as none, or no change as one.
+  const baseline = base == null ? { value: null, reason: baseWhy ?? NO_BASELINE } : { value: val(base), exact: base };
   const lastWeekStart = addDays(thisWeek, -WEEK_DAYS);
   const counts = {
     yesterday: at((x) => x === yesterday).length, last_week: at((x) => x >= lastWeekStart && x < thisWeek).length,
@@ -358,11 +358,12 @@ function trend(metric, rows, base, today, first, baseWhy = null) {
   };
   const pts = {
     yesterday: daily.at(-1), dod_pct: [daily.at(-1), daily.at(-2)],
-    last_week: weekly.at(-1), wow_pct: [weekly.at(-1), weekly.at(-2)], last_week_vs_before_pct: [weekly.at(-1), before],
+    last_week: weekly.at(-1), wow_pct: [weekly.at(-1), weekly.at(-2)], last_week_vs_before_pct: [weekly.at(-1), baseline],
     mtd: monthly.at(-1), mom_pct: [monthly.at(-1), monthly.at(-2)],
-    to_date: toDate, to_date_vs_before_pct: [toDate, before],
+    to_date: toDate, to_date_vs_before_pct: [toDate, baseline],
   };
-  const callouts = Object.fromEntries(Object.entries(pts).map(([k, p]) => [k, Array.isArray(p) ? pct(p[0].value, p[1].value) : p.value]));
+  const callouts = Object.fromEntries(Object.entries(pts).map(([k, p]) => [k, Array.isArray(p) ? pct(p[0].exact, p[1].exact) : p.value]));
+  const shown = ({ exact: _exact, ...p }) => p;
   const reasons = Object.fromEntries(Object.entries(pts).filter(([k]) => callouts[k] == null).map(([k, p]) => [k, Array.isArray(p) ? pctWhy(...p) : p.reason]));
   const left = metric.missing ? metric.missing(rows) : null;
   const excluded = left ? { total: left.length, by_reason: Object.fromEntries([...new Set(left)].sort().map((k) => [k, left.filter((x) => x === k).length])) } : null;
@@ -373,7 +374,7 @@ function trend(metric, rows, base, today, first, baseWhy = null) {
       ...(metric.base_why ? { why: base == null ? baseWhy : null } : {}),
     },
     limit: limitOf(metric, baseline.value),
-    daily, weekly, monthly, callouts, reasons,
+    daily: daily.map(shown), weekly: weekly.map(shown), monthly: monthly.map(shown), callouts, reasons,
   };
 }
 

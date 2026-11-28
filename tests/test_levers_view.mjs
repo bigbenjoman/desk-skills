@@ -279,6 +279,9 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   const few = BASELINE.replace('374 in all', '1 in all').replace('114 start(s)', '1176 start(s)');
   const small = view(machine({ files: { ...evidence(DS, [row('DS-1', 9, { denials: 1, starts: 1250 })]), [`${DS}/phase0-baseline-2026-11-13.txt`]: few } })).panels.trends.metrics.prompts;
   t('DS-1068 a small figure is compared with its baseline unrounded', `${small.baseline.value} ${small.callouts.last_week} ${small.callouts.last_week_vs_before_pct}`, '0.0008 0.0008 -4');
+  const vs = (starts) => view(machine({ files: { ...evidence(DS, [row('DS-1', 9, { denials: 1, starts })]), [`${DS}/phase0-baseline-2026-11-13.txt`]: few } })).panels.trends.metrics.prompts.callouts;
+  t('DS-1068 and both sides unrounded: the same rate is no change, a little more is more', `${vs(1200).last_week_vs_before_pct} ${vs(1190).last_week_vs_before_pct} ${vs(1190).to_date_vs_before_pct}`, '0 0.8 0.8');
+  t('DS-1068 no point carries its unrounded figure', 'exact' in small.weekly.at(-1), false);
   t('AC11 yesterday\'s cost', m.cost.callouts.yesterday, 16);
   t('AC11 DoD% against the day before', m.cost.callouts.dod_pct, -3);
   t('AC11 the baseline is labelled per accepted ticket', v.baseline.label, 'per accepted ticket');
