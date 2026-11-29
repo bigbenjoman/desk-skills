@@ -280,6 +280,34 @@ const other = (f, change) => { const q = read(f); change(q); q.version = version
   t('AC9 queue.mjs writes it as version 1', read(g).version, 1);
 }
 
+// issue-1840: the pass's clear of a login-trust pin (pass/shared.mjs trustPinClearHolds), with another
+// writer's change between the pass's read and its write. Only an untouched trust pin is cleared, and
+// the flush names the ones it left.
+{
+  const { applySet } = await import('../desk/bin/queue-writer.mjs');
+  const { trustPinClearHolds, trustPinned } = await import('../desk/bin/pass/shared.mjs');
+  const R = 'login-trust:default';
+  const pin = (key) => tk(key, { location: 'local', pinned: R });
+  const f = fixture({ version: 1, batch: 'b', tickets: { A: pin('A'), B: pin('B'), C: pin('C'), D: pin('D') } });
+  const w = queueWriter(f);
+  for (const k of ['A', 'B', 'C', 'D']) w.apply(['set', k, 'location=auto', 'pinned=null'], { when: trustPinClearHolds(R) });
+  // Meanwhile, as queue.mjs writes them: B re-pinned by hand with no reason, C with another reason, D started.
+  other(f, (q) => {
+    applySet(q.tickets.B, ['location=local']);
+    applySet(q.tickets.C, ['location=local', 'pinned=render']);
+    applySet(q.tickets.D, ['state=running', 'session_id=s-d']);
+  });
+  const r = w.flush();
+  const q = read(f);
+  t('issue-1840 an untouched trust pin is cleared', [q.tickets.A.location, q.tickets.A.pinned].join('|'), '|');
+  t('issue-1840 the flush names every clear it left', r.skipped.join(' '), 'B C D');
+  t('issue-1840 a no-reason re-pin made meanwhile stands', `${q.tickets.B.location}|${'pinned' in q.tickets.B}`, 'local|false');
+  t('issue-1840 a pin with another reason made meanwhile stands', `${q.tickets.C.location}|${q.tickets.C.pinned}`, 'local|render');
+  t('issue-1840 a ticket started meanwhile keeps its pin', `${q.tickets.D.location}|${q.tickets.D.pinned}`, `local|${R}`);
+  t('issue-1840 a ticket with a start placement is not a trust pin to clear', trustPinned(tk('E', { location: 'local', pinned: R, start_place: { where: 'local' } }), R), false);
+  t('issue-1840 no reason, no trust pin', trustPinned(tk('F', { location: 'local' }), R), false);
+}
+
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} failed` : 'all checks passed');
 process.exit(fails ? 1 : 0);

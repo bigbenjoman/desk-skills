@@ -743,6 +743,9 @@ import {
   sameLogin,
   startsInCloud,
   subscriptionOffWrite,
+  trustPinClearHolds,
+  trustPinReason,
+  trustPinned,
   tryNo,
   tryWhat,
   verdictHandle,
@@ -3808,22 +3811,32 @@ runSteps({
 // one with a session, a cloud record or a start placement (a requeued ticket keeps its place).
 {
   const cloudLogin = INHERITS ? OWN_LOGIN : REPO_SUB.login;
-  const reason = cloudLogin ? `login-trust:${cloudLogin.name}` : null;
-  const unstarted = (t) => ['queued', 'triaged', 'parked'].includes(t.state) && !t.session_id && !t.cloud && !t.start_place;
-  const trustPin = (t) => t.pinned === reason && t.location === 'local' && unstarted(t);
-  const pins = reason ? Object.values(queue().tickets).filter(trustPin) : [];
+  const reason = trustPinReason(cloudLogin);
+  const pins = reason ? Object.values(queue().tickets).filter((t) => trustPinned(t, reason)) : [];
   if (pins.length && !cloudUntrusted(cloudLogin)) {
-    const keys = pins.map((t) => t.key);
-    // Only while the ticket has not started and no other reason has been written since, now and under
-    // the lock at the write (checked on the ticket with this clear applied, so its own pinned=null passes).
+    // Each clear holds only while the ticket is still that pin, unstarted (pass/shared.mjs
+    // trustPinClearHolds), now and under the lock; it is written at once, so the line names only the
+    // pins the write cleared, and says which were left because another writer changed them first.
+    let cleared = pins.map((t) => t.key); let left = [];
     if (!DRY) {
-      for (const k of keys) {
+      const applied = [];
+      for (const k of cleared) {
         const args = ['set', k, 'location=auto', 'pinned=null'];
-        const w = QW.apply(args, { when: (t) => unstarted(t) && (t.pinned ?? reason) === reason });
+        const w = QW.apply(args, { when: trustPinClearHolds(reason) });
         if (!w.ok) report.failed.push(refusedLine(args, 'not recorded', w.why));
+        else if (w.skipped) left.push(k);
+        else applied.push(k);
       }
+      const f = applied.length ? flushQueue() : null;
+      cleared = f?.ok ? applied.filter((k) => !f.skipped.includes(k)) : [];
+      left = [...left, ...(f?.ok ? applied.filter((k) => f.skipped.includes(k)) : [])];
     }
-    report.advanced.push(`cloud trust: claude ${cloudLogin.name} now trusts this checkout, so ${DRY ? 'would clear' : 'cleared'} the local pin${keys.length === 1 ? '' : 's'} it made on ${keys.join(', ')}; placement at start decides where ${keys.length === 1 ? 'it runs' : 'they run'}`);
+    const s = (n) => (n === 1 ? '' : 's');
+    const parts = [
+      ...(cleared.length ? [`${DRY ? 'would clear' : 'cleared'} the local pin${s(cleared.length)} it made on ${cleared.join(', ')}; placement at start decides where ${cleared.length === 1 ? 'it runs' : 'they run'}`] : []),
+      ...(left.length ? [`left the pin${s(left.length)} on ${left.join(', ')}, changed by another writer since this pass read ${left.length === 1 ? 'it' : 'them'}`] : []),
+    ];
+    if (parts.length) report.advanced.push(`cloud trust: claude ${cloudLogin.name} now trusts this checkout, so ${parts.join('; ')}`);
   }
 }
 
