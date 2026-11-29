@@ -705,7 +705,6 @@ import {
 import {
   BUDGET_RESUME_USD,
   FROM_ZERO,
-  FRONT_WAITS_FIRST,
   HANDOFF_ORDER,
   LIMIT_GRACE_MS,
   LINKS_HEAD,
@@ -723,7 +722,7 @@ import {
   failedField,
   fixTryQuote,
   fromCloudPr,
-  frontWaitsAfter,
+  frontWaitsPass,
   gateListsOf,
   isSpineOf,
   linksLine,
@@ -6902,21 +6901,16 @@ const capHolder = localNow.length + (baseFixLive ? 1 : 0) >= concurrency ? null
 const slotHolders = [...localNow, ...(baseFixLive ? ['the base conflict fix'] : []), ...(capHolder ? [capHolder] : [])];
 const slotsAllStarted = localNow.length - loopFrom.running >= attempts - loopFrom.attempts;
 const slotsHeld = slotStopAt != null && slotsAllStarted && (capHolder != null || localNow.length + (baseFixLive ? 1 : 0) >= concurrency);
-const SLOT_HELD = !slotsHeld || spawnHeld || lowMemory || MAINT.hold || repoUnlocked ? {}
-  : Object.fromEntries(spawnable.slice(slotStopAt).filter(toHandoff).map((t) => [t.key, slotHolders]));
-// A fronted start (queue.mjs front, or a person's placing) held for a free local slot counts the passes
-// in a row it was (`front_waits`); from FRONT_WAITS_FIRST it goes ahead of pending resumes and handoffs
-// (pass/eligibility.mjs, issue-1854), and the report names it with its count.
+// A hold on every spawn is its own report, so a stop on slots under one holds nothing for a slot.
 const everyHeld = !!(spawnHeld || lowMemory || MAINT.hold || repoUnlocked);
-const frontSlotHeld = new Set(slotsHeld && !everyHeld ? spawnable.slice(slotStopAt).map((t) => t.key) : []);
+const SLOT_HELD = !slotsHeld || everyHeld ? {}
+  : Object.fromEntries(spawnable.slice(slotStopAt).filter(toHandoff).map((t) => [t.key, slotHolders]));
+// A fronted start counts the passes in a row it was held for a free local slot (`front_waits`), which
+// the eligibility order reads to put it ahead of pending resumes and handoffs (pass/shared.mjs).
 if (!DRY) {
-  for (const t of Object.values(fresh.tickets)) {
-    const { sets, waits } = frontWaitsAfter(t, { started: startedNow.has(t.key), slotHeld: frontSlotHeld.has(t.key), everyHeld });
-    if (sets.length) q('set', t.key, ...sets);
-    if (waits == null) continue;
-    const first = `it takes the next free local slot ahead of any pending resume or handoff`;
-    report.waits.push(`${t.key}: at the front of the spawn order, held for a free local slot ${waits} pass${waits === 1 ? '' : 'es'} in a row (${andList(slotHolders)} hold the slots); ${waits >= FRONT_WAITS_FIRST ? first : `from ${FRONT_WAITS_FIRST} in a row ${first}`}`);
-  }
+  const front = frontWaitsPass(fresh.tickets, { spawnable, slotStopAt, slotsHeld, everyHeld, running: runningKeys, tried: startedNow, holders: andList(slotHolders) });
+  for (const w of front.writes) q('set', w.key, ...w.sets);
+  report.waits.push(...front.lines);
 }
 const LOCK_HELD = lockHeldLine({ gate: LOCK_QUEUE, held: lockQueueHeld, running: localNow.length, concurrency });
 if (LOCK_HELD) report[LOCK_HELD.stall ? 'stalled' : 'waits'].push(LOCK_HELD.line);

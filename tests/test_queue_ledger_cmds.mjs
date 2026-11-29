@@ -171,7 +171,7 @@ const run = (q0, args, { file, env = {} } = {}) => {
 
 // front and order change the spawn order, which is the queue's key order and no ticket's field: the
 // queue is written, and the log, which records tickets, gains nothing for the order. front also marks
-// the ticket it moved `fronted` until it starts (issue-1854), and that field is logged.
+// the ticket it moved `fronted` until it starts, and that field is logged.
 {
   const { r, f, evs } = run({ tickets: { 'FT-1': tk('FT-1'), 'FT-2': tk('FT-2') } }, ['front', 'FT-2']);
   t('AC3 front: the queue is reordered, and only the mark on the ticket it moved is appended', `${r.status} ${Object.keys(read(f).tickets).join(' ')} ${read(f).version} ${evs.length} ${evs[0]?.ticket ?? evs[0]?.key} ${evs[0]?.data?.fields?.fronted}`, '0 FT-2 FT-1 2 1 FT-2 true');
