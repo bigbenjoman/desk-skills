@@ -80,8 +80,9 @@ export function* decideFixTries(s) {
 // The snapshot: { prs (the pass's drafts and ready PRs, [{ t, s }]), gate, was (the hold kept from the
 // last pass, or {}), now (ms), unread (a Set of the PRs whose read failed this pass: what the hold
 // keeps of one stays; a PR it holds that the pass neither read nor tried to is gone), dry, rowErrors,
-// recorded (the queue's `platform_outage`, or null), base (the default branch), baseRed (the default
-// branch is red: the queue's `base_red` for it or base-red.mjs liveBaseRed), rerunsMax (config §3b
+// recorded (the queue's `platform_outage`, or null), base (the default branch, a named batch's base),
+// repoDefault (§0 Default branch; unset, base), baseRed (that base is red: the queue's `base_red` for it
+// or base-red.mjs liveBaseRed), rerunsMax (config §3b
 // "Outage re-runs per run", outageRerunsMax), staleOf (t, s, names)
 // -> the names red only as its base was, green on the base since (fix-tries.mjs staleChecks), or absent }.
 // Actions, beside `report` and `out`:
@@ -97,12 +98,13 @@ export function* decideFixTries(s) {
 // (fix-tries.mjs staleChecks), are red because its base was, not because a platform fails: the outage
 // reads the PR without them, so they neither start, join nor re-run a hold, and its fix tries update
 // its branch from the base (staleBase). So is every red check of a PR into a branch other than the
-// default (a feature base, which no base red record reads), and of a PR into the default branch while
-// that is recorded red (s.baseRed): such a PR waits on its base's repair, not on a platform.
-const baseOut = ({ staleOf, base, baseRed }) => (e) => {
+// repo's default (s.repoDefault, §0 Default branch: a feature base, the batch's own base in a feature
+// batch), and of a PR into the base while that is recorded red (s.baseRed): such a PR waits on its
+// base's repair, not on a platform.
+const baseOut = ({ staleOf, base, repoDefault, baseRed }) => (e) => {
   const red = [...new Set((e.s?.checks ?? []).filter((c) => FAILED.has(String(c.conclusion ?? '').toLowerCase())).map((c) => c.name))];
   const into = e.s?.base ?? base;
-  const offBase = red.length && (into !== base || baseRed) ? red : [];
+  const offBase = red.length && (into !== (repoDefault ?? base) || baseRed) ? red : [];
   const off = new Set([...baseHeldAt(e.t, e.s?.head), ...offBase, ...(red.length && staleOf ? staleOf(e.t, e.s, red) : [])]);
   return off.size ? { ...e, s: { ...e.s, checks: (e.s.checks ?? []).filter((c) => !off.has(c.name)) } } : e;
 };
@@ -154,7 +156,7 @@ export function* decideOutage(s) {
     const how = !h.runnable
       ? 'No Actions run reports it, so nothing desk re-runs turns it green: once the platform is back, redeploy there or push to the PRs'
       : h.spent
-        ? `${probed.has(name) ? `It ${probed.get(name)}. ` : ''}It has been re-run ${outageRerunsMax(s.rerunsMax)} times at each PR's head (${runs}) and stayed red, so the pass re-runs it no more there (config §3b "Outage re-runs per run"): check the platform's status, then re-run ${h.spent.length === 1 ? 'that run' : 'one of those runs'} or push to the PR`
+        ? `${probed.has(name) ? `It ${probed.get(name)}. ` : ''}It has been re-run ${outageRerunsMax(s.rerunsMax)} times at the same head (${runs}) and stayed red, so the pass re-runs it no more (config §3b "Outage re-runs per run"): check the platform's status, then re-run ${h.spent.length === 1 ? 'that run' : 'one of those runs'} or push to the PR`
       : `${probed.has(name) ? `It ${probed.get(name)}; the` : 'The'} next re-run on one PR whose run has completed is due at ${clock(next)} UTC (${Math.round(outageGap(n) / 60)} minutes after the last, doubling to ${Math.round(OUTAGE_GAP_MAX_S / 60)}); once one passes, the hold clears and the other PRs' runs are re-run`;
     yield say(null, 'waiting', `OUTAGE — the deploy platform is failing for every PR: "${name}" is red on ${h.prs.length} open PRs (${prList(h.prs)}) with the same error, "${h.text}", so no fix try is spent on it and none of them is stuck. ${how}`);
   }
@@ -176,7 +178,8 @@ function* outageRecord(s, held, keep) {
   const since = was?.since ?? [...held.keys()].map((n) => keep[n]?.since).filter(Boolean).sort()[0] ?? new Date(s.now).toISOString();
   const rec = was ? { ...was, check } : { check, since, deadline: new Date(Date.parse(since) + OUTAGE_MS).toISOString() };
   const runnable = [...held.values()].some((h) => h.runnable && !h.spent);
-  const { rec: next, line } = outageWait(rec, new Date(s.now).toISOString(), s.base ?? 'the base', { runnable });
+  const spent = !runnable && [...held.values()].some((h) => h.spent);
+  const { rec: next, line } = outageWait(rec, new Date(s.now).toISOString(), s.base ?? 'the base', { runnable, spent });
   if (line) yield say(null, 'waiting', line);
   if (!s.dry && JSON.stringify(next) !== JSON.stringify(was)) yield { type: 'set-batch', fields: [`platform_outage=${JSON.stringify(next)}`] };
 }
