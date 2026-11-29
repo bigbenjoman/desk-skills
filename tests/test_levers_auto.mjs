@@ -643,6 +643,16 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('DS-1038 AC4 a ticket that would draw it draws the baseline', fell.length > 0 && fell.every((e) => e.arms['worker-model'] === 'config' && e.values['worker-model'] === 'config' && !e.set.includes('worker-model')), true);
   t('DS-1038 AC4 its assign record names the model and why', [fell[0]?.fallbacks['worker-model'].value, /worker-model runs on config instead of opencode-go\/kimi-k3\.1-pro: the bench has used 12\.5% of OpenCode Go model opencode-go\/kimi-k3\.1-pro's 5-hour allowance/.test(fell[0]?.reason ?? '')], [EP, true]);
 
+  // DS-1200 AC3: passed, but its key file is missing: the baseline instead, and the assign record says why.
+  const KEY_WHY = 'the key file /keys/go.key does not exist: write the provider\'s key into it, then chmod 600 /keys/go.key';
+  const keyGate = endpointGate({ rows: passing, ledger: EMPTY, settings, now: NOW.getTime(), endpointWhy: (v) => (v === EP ? KEY_WHY : null) });
+  t('DS-1200 AC3 a passed model whose key file is missing is refused by the gate, naming why', keyGate(EP), { kind: 'endpoint', why: KEY_WHY });
+  wmOnly('ds1200-key', reg);
+  admit('ds1200-key', 100, reg, keyGate);
+  const keyFell = read('ds1200-key', { kinds: ['assign'] }).events.filter((e) => e.fallbacks);
+  t('DS-1200 AC3 a ticket that would draw it runs on the baseline, its assign record saying why',
+    [keyFell.length > 0 && keyFell.every((e) => e.arms['worker-model'] === 'config'), keyFell[0]?.fallbacks['worker-model']], [true, { value: EP, why: KEY_WHY }]);
+
   // A bench arm spelled in capitals spends the ledger under its own spelling, and the gate reads that.
   const CAPS = 'OpenCode-Go/Kimi-K3.1-Pro';
   const SPENT_CAPS = join(T, 'ledger-spent-caps.jsonl');

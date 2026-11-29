@@ -17,7 +17,7 @@ Object.assign(process.env, { HOME: join(dir, 'home'), DESK_HOME: join(dir, 'desk
 mkdirSync(process.env.HOME, { recursive: true });
 const { addDenies, endpointStartWhy, keyDenies, ledgerLine, runWorker } = await import('../desk/bin/worker-endpoint.mjs');
 const { liveEndpointDirs, runsDir } = await import('../desk/bin/endpoint-runs.mjs');
-const { readLedger } = await import('../desk/bin/bench-quota.mjs');
+const { goUse, readLedger } = await import('../desk/bin/bench-quota.mjs');
 const fx = JSON.parse(readFileSync(new URL('./fixtures/opencode-go-responses.json', import.meta.url), 'utf8'));
 const EP = 'opencode-go/kimi-k3.1-pro';
 
@@ -43,10 +43,13 @@ const upstream = spawn(process.execPath, [upstreamScript, portFile, upstreamLog,
 for (let i = 0; i < 200 && !existsSync(portFile); i++) await new Promise((r) => setTimeout(r, 25));
 const port = readFileSync(portFile, 'utf8').trim();
 
-// The stub claude: one Messages call through the proxy, then what it saw into its log.
+// The stub claude: one Messages call through the proxy, then what it saw into its log, and its session
+// into its config folder, as claude keeps one there.
 const claude = join(dir, 'claude.mjs');
 writeFileSync(claude, `import fs from 'node:fs';
 const e = process.env;
+fs.mkdirSync(e.CLAUDE_CONFIG_DIR + '/projects', { recursive: true });
+fs.appendFileSync(e.CLAUDE_CONFIG_DIR + '/projects/session.jsonl', '{}\\n');
 const r = await fetch(e.ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: { authorization: 'Bearer ' + e.ANTHROPIC_AUTH_TOKEN, 'content-type': 'application/json' }, body: '{}' });
 await r.text();
 const hold = Number(process.argv[3] || 0);
@@ -74,7 +77,7 @@ writeFileSync(results, `${JSON.stringify({ at: new Date().toISOString(), report:
 const ledger = join(dir, 'ledger.jsonl');
 const runs = join(dir, 'runs');
 const settings = { cap: 50, reserve: 10 };
-const opts = { providers, results, ledger, runs };
+const opts = { providers, results, ledger, runs, settings };
 const start = (o = {}) => runWorker({ ticket: 'DS-9', session: 's1', model: EP, configDir: join(dir, 'endpoint', 'DS-9', 's1'), command: process.execPath, args: [claude, claudeLog], every: 50, ...opts,
   env: { ...process.env, ANTHROPIC_API_KEY: 'a-claude-key', CLAUDE_CODE_OAUTH_TOKEN: 'a-claude-token', CLAUDE_CONFIG_DIR: join(dir, 'a-login') }, ...o });
 
@@ -124,10 +127,24 @@ t('DS-1200 AC6 a resume runs through the proxy in its session\'s folder, which h
   [0, join(dir, 'endpoint', 'DS-9', 's1'), 200, true]);
 t('DS-1200 AC6 a resume is a ledger line of its own', readLedger(ledger).filter((e) => e.ticket === 'DS-9').length, 2);
 t('DS-1200 AC6 a resume whose folder is gone is refused', await start({ resume: true, session: 's9', configDir: join(dir, 'endpoint', 'DS-9', 's9') }), 1);
+const s1 = join(dir, 'endpoint', 'DS-9', 's1');
+const ran = readFileSync(claudeLog, 'utf8');
+t('DS-1200 AC2 a fresh start on a folder holding a session is refused before claude runs', [await start(), readFileSync(claudeLog, 'utf8') === ran], [1, true]);
+writeFileSync(join(s1, '.credentials.json'), '{}');
+t('DS-1200 AC6 a resume on a folder holding a Claude login is refused before claude runs', [await start({ resume: true }), readFileSync(claudeLog, 'utf8') === ran], [1, true]);
+rmSync(join(s1, '.credentials.json'));
+t('DS-1200 AC4 a resume is refused once the allowance has no room', [await start({ resume: true, settings: { cap: 0.4, reserve: 10 } }), readFileSync(claudeLog, 'utf8') === ran], [1, true]);
 
 // A response with no allowance makes the line unknown, which holds the model's draws.
 t('ledger line: no response yet counts nothing', ledgerLine({ id: 'x' }, []), { id: 'x', allowance: 0, responses: 0 });
-t('ledger line: a response with no allowance is unknown, with why', ledgerLine({ id: 'x' }, [0.1, null], 0).why, 'response 2 of 2 carries no opencode.allowance');
+t('ledger line: a response with no allowance is unknown, with why', ledgerLine({ id: 'x' }, [0.1, null], { ended: 0 }).why, 'response 2 of 2 carries no opencode.allowance');
+t('ledger line: a line still open carries when its spend was read', ledgerLine({ id: 'x' }, [0.1], { seen: 0 }), { id: 'x', seen: '1970-01-01T00:00:00.000Z', allowance: 0.1, responses: 1 });
+// AC4: a worker running longer than a window still has its spend counted in it, from when it was read.
+const H = 3_600_000;
+const NOW = Date.parse('2026-11-29T12:00:00Z');
+const open = { account: 'a', at: new Date(NOW - 6 * H).toISOString(), allowance: 1 };
+t('DS-1200 AC4 an open line started 6 hours ago, read a minute ago, counts in the 5-hour window', [goUse([{ ...open, id: 'o', seen: new Date(NOW - 60_000).toISOString() }], { key: 'a' }, 60, NOW).windows[0].used,
+  goUse([{ ...open, id: 'o' }], { key: 'a' }, 60, NOW).windows[0].used], [1, 0]);
 
 // AC5: the key file and its folder are denied to every tool in the worker's settings.
 const settingsFile = join(dir, 'worker.settings.json');

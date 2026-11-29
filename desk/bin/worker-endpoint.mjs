@@ -6,30 +6,27 @@
 // goes to the bench's allowance ledger (bench-quota.mjs) beside the bench's own runs, so the allowance
 // guard that gates the draw counts live workers too.
 //
-//   node worker-endpoint.mjs check <model>
-//       exit 0 where a worker may start on the model now; else exit 1, printing why
 //   node worker-endpoint.mjs deny <settings file> <model>
 //       adds the provider's key file and its folder to the settings' deny rules, for every tool, and
 //       prints `<provider> <base url>`; exit 1, printing why, where the endpoint cannot be used
 //   node worker-endpoint.mjs run --ticket <KEY> --session <id> --model <model> --config-dir <dir> [--resume] -- <command> [args...]
 //       runs the command (claude) through the proxy on the endpoint, the config folder fresh and empty
-//       unless --resume, and exits with its code. The ledger line is written when it starts, again
+//       unless --resume, and exits with its code; refused, exit 1, where the model's allowance has no
+//       room, a resume included. The ledger line is written when it starts, again
 //       after each response the proxy records, and when it ends; endpoint-runs.mjs lists the folder
 //       while it runs.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { homeForms } from './bench.mjs';
-import { endpointEnv, endpointOf, loadProviders, loginReach, providersPath } from './bench-endpoint.mjs';
+import { both, keyPaths, secretDenies } from './bench.mjs';
+import { endpointEnv, endpointOf, loadProviders, loginReach, providersPath, proxyCommand, readAllowance } from './bench-endpoint.mjs';
 import { allowanceWhy, benchStanding, isEndpointModel, readResults } from './bench-gate.mjs';
 import { GO, accountFor, allowanceOf, armVendor, goLimit, ledgerPath, record } from './bench-quota.mjs';
 import { loadPlans } from './bench-report.mjs';
-import { HOME } from './desk-env.mjs';
 import { removeRun, writeRun } from './endpoint-runs.mjs';
 
-const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)));
 // How often a running worker's ledger line is brought up to date with the responses the proxy recorded.
 const LEDGER_EVERY_MS = 10_000;
 
@@ -66,12 +63,8 @@ export function endpointStartWhy(model, { providers, rows, results, plansOf, led
   return allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now });
 }
 
-// The deny rules that keep the key file and its folder from every tool, as a bench arm's settings deny
-// them (bench.mjs armSettings), never $HOME itself.
-export function keyDenies(keyFile) {
-  const paths = [keyFile, dirname(keyFile)].filter((p) => p !== HOME && p !== '/');
-  return paths.flatMap((d) => [`Read(/${d})`, `Read(/${d}/**)`, ...homeForms(d).map((f) => `Bash(*${f}*)`)]);
-}
+// The deny rules that keep the key file and its folder from every tool, under their real paths too.
+export const keyDenies = (keyFile) => secretDenies(keyPaths(keyFile).flatMap((p) => (existsSync(p) ? both(p) : [p])));
 
 export function addDenies(settingsPath, keyFile) {
   const s = JSON.parse(readFileSync(settingsPath, 'utf8'));
@@ -83,25 +76,28 @@ export function addDenies(settingsPath, keyFile) {
 
 // A start's ledger line, given the allowance values the proxy has recorded so far: a run with no
 // response yet has counted nothing, and one whose responses cannot be read is unknown, which holds the
-// model's draws as the bench's unreadable runs do.
-export function ledgerLine(entry, values, ended = null) {
-  const done = ended == null ? {} : { ended: new Date(ended).toISOString() };
+// model's draws as the bench's unreadable runs do. A line still open carries `seen`, when its values
+// were read, so the guard's windows place its spend then rather than at its start (bench-quota.mjs goUse).
+export function ledgerLine(entry, values, { ended = null, seen = null } = {}) {
+  const done = ended != null ? { ended: new Date(ended).toISOString() } : seen != null ? { seen: new Date(seen).toISOString() } : {};
   if (!Array.isArray(values) || !values.length) return { ...entry, ...done, allowance: 0, responses: 0 };
   const a = allowanceOf(values);
   if (a.why) return { ...entry, ...done, allowance: null, responses: values.length, why: a.why };
   return { ...entry, ...done, allowance: a.usd, responses: values.length };
 }
 
-const readValues = (file) => { try { const v = JSON.parse(readFileSync(file, 'utf8')); return Array.isArray(v) ? v : []; } catch { return []; } };
-
 // One start of a worker on the model.  -> Promise of its exit code
 export function runWorker({ ticket, session, model, configDir, resume = false, command, args = [], providers, results, plansOf,
-  ledger = ledgerPath(), env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS }) {
+  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS }) {
   const refuse = (why) => { console.error(`worker-endpoint: refusing to start ${ticket} on ${model}: ${why}`); return Promise.resolve(1); };
   const ep = workerEndpoint(model, { providers });
   if (ep.why) return refuse(ep.why);
   const a = endpointAccount(model, { results, plansOf, env });
   if (a.why) return refuse(a.why);
+  // Checked at every start, a resume's too: the pass checks a fresh start before its preflight, and
+  // the allowance may have filled since.
+  const full = allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
+  if (full) return refuse(full);
   const dir = resolve(configDir);
   if (resume && !existsSync(dir)) return refuse(`its config folder ${dir} is gone, so its session cannot be resumed there`);
   mkdirSync(dir, { recursive: true });
@@ -115,9 +111,10 @@ export function runWorker({ ticket, session, model, configDir, resume = false, c
   let last = ledgerLine(entry, []);
   record(last, ledger);
   const runFile = writeRun({ configDir: dir, ticket, session, slug: env.DESK_SLUG ?? '' }, runs);
-  const child = spawnFn(process.execPath, [join(HERE, 'endpoint-proxy.mjs'), ep.endpoint.keyFile, allowanceFile, command, ...args], { stdio: 'inherit', env: e });
+  const [node, ...proxy] = proxyCommand(ep.endpoint.keyFile, allowanceFile, command);
+  const child = spawnFn(node, [...proxy, ...args], { stdio: 'inherit', env: e });
   const update = (ended = null) => {
-    const line = ledgerLine(entry, readValues(allowanceFile), ended);
+    const line = ledgerLine(entry, readAllowance(allowanceFile), ended == null ? { seen: now() } : { ended });
     if (ended == null && line.responses === last.responses && line.allowance === last.allowance) return;
     record(line, ledger);
     last = line;
@@ -156,17 +153,14 @@ function parseRun(argv) {
   return { ...o, command: argv[cut + 1], args: argv.slice(cut + 2) };
 }
 
-const USAGE = 'usage: worker-endpoint.mjs check <model> | deny <settings file> <model> | run --ticket <KEY> --session <id> --model <model> --config-dir <dir> [--resume] -- <command> [args...]';
+const USAGE = 'usage: worker-endpoint.mjs deny <settings file> <model> | run --ticket <KEY> --session <id> --model <model> --config-dir <dir> [--resume] -- <command> [args...]';
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
 })();
 if (isMain) {
   const [cmd, ...rest] = process.argv.slice(2);
-  if (cmd === 'check' && rest.length === 1) {
-    const why = endpointStartWhy(rest[0]);
-    if (why) { console.log(why); process.exit(1); }
-  } else if (cmd === 'deny' && rest.length === 2) {
+  if (cmd === 'deny' && rest.length === 2) {
     const ep = workerEndpoint(rest[1]);
     if (ep.why) { console.error(`worker-endpoint: ${rest[1]}: ${ep.why}`); process.exit(1); }
     addDenies(rest[0], ep.endpoint.keyFile);

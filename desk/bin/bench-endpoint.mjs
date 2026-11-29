@@ -137,9 +137,13 @@ export function endpointArms(arms, path = providersPath()) {
   });
 }
 
-function readAllowance(file) {
+// The allowance values endpoint-proxy.mjs recorded in the file, one per response; [] while it holds none.
+export function readAllowance(file) {
   try { const v = JSON.parse(readFileSync(file, 'utf8')); return Array.isArray(v) ? v : []; } catch { return []; }
 }
+
+// The command that runs `cmd` behind endpoint-proxy.mjs, which alone reads the key; '-' records no allowance.
+export const proxyCommand = (keyFile, allowanceFile, cmd) => [process.execPath, join(HERE, 'endpoint-proxy.mjs'), keyFile, allowanceFile, cmd];
 
 // One run on the arm's endpoint. -> bench.mjs's runner result.
 export function runEndpoint(task, arm, wt, settings, opts, dir, { env = armEnv() } = {}) {
@@ -158,7 +162,7 @@ export function runEndpoint(task, arm, wt, settings, opts, dir, { env = armEnv()
   if (reach) return refuse(reach);
   const go = ep.provider === GO;
   const allowance = join(home, 'allowance.json');
-  const command = [process.execPath, join(HERE, 'endpoint-proxy.mjs'), ep.keyFile, go ? allowance : '-', 'claude'];
+  const command = proxyCommand(ep.keyFile, go ? allowance : '-', 'claude');
   const run = runClaude(task, { ...arm, model: ep.model }, wt, settings, opts, dir, { env: e, command, killSignal: 'SIGTERM' });
   return { ...run, cost: null, extra: { runner: 'endpoint', provider: ep.provider, claude_priced_usd: run.cost ?? null, ...(go ? { opencode_allowance: readAllowance(allowance) } : {}) } };
 }

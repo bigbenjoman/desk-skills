@@ -212,10 +212,14 @@ A ticket that drew an endpoint value runs its worker the way the bench runs an e
 fresh and empty when the session first starts, and a resume runs in the same folder, which then
 holds only that session. Its settings deny the key file and its folder to every tool. Each start's
 spend is a line in `bench-quota.jsonl`, written as the proxy records each response's allowance, so
-the allowance guard counts live workers beside the bench's own runs. The spawn record names the
-endpoint. At each start the pass checks the key file (it must exist and be `chmod 600`), the bench row
-and the allowance again. Where any refuses, the start runs on the baseline, and the spawn line and
-the start's record (`model_fallback_why`) say why.
+the allowance guard counts live workers beside the bench's own runs; a worker still running counts in
+each window from when its spend was last read. The spawn record names the endpoint. The draw checks
+the key file (it must exist and be `chmod 600`) beside the bench row and the allowance, and a ticket it
+refuses runs on the baseline with the assign record's `fallbacks` saying why. At each start the pass
+checks all three again: where any refuses a fresh start, it runs on the baseline, and the spawn line
+and the start's record (`model_fallback_why`) say why; a resume waits for the next pass instead, since
+its session can only resume on its own model. `worker-endpoint.mjs` checks the allowance once more
+just before claude starts.
 
 **`bench-replay.mjs`** asks whether the spawn preflight and the decider need Opus. It samples
 calls Opus answered in the last `--days` from every batch of this repo (or each `--state`): a

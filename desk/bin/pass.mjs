@@ -5451,6 +5451,10 @@ async function resumeKilled(t) {
   }
   // The model its session started on, and the drawn model it fell back from, if it did.
   const model = t.model && t.model !== 'default' ? t.model : '';
+  // A session on an endpoint model resumes there or not at all: while its endpoint refuses a start (its
+  // key file, its allowance), it waits.
+  const endpointWhy = isEndpointModel(model) ? endpointStartWhy(model) : null;
+  if (endpointWhy) { report.waits.push(`${t.key}: its session runs on ${model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
   const workerEnv = { AUTOPILOT_BRANCH: t.branch ?? '', AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: model,
     ...(t.model_fallback ? { AUTOPILOT_MODEL_FALLBACK: t.model_fallback } : {}),
     ...(t.finder_fallback ? { AUTOPILOT_FINDER_FALLBACK: t.finder_fallback } : {}), ...loginVars(loginDir), ...handoffPctEnv(t) };
