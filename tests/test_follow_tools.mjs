@@ -54,6 +54,14 @@ for (const [name, command] of ESCAPES) {
   const r = sh(command);
   t(`#1775 review round 1 ${name}: refused, reading nothing outside`, refusedNoLeak(r) || r.out, true);
 }
+for (const [name, command] of [
+  ['P0-1 grep <file outside> -e .', `${node} grep ../outside/secret -e .`],
+  ['P0-1 rg <file outside> --regexp=.', `${node} rg ../outside/secret --regexp=.`],
+  ['P0-2 rg --files <dir outside>', `${node} rg --files --hidden ../outside`],
+]) {
+  const r = sh(command);
+  t(`#1775 review round 2 ${name}: refused, reading nothing outside`, (refusedNoLeak(r) && !/secret\n/.test(r.out.replace(/refused: .*/, ''))) || r.out, true);
+}
 t('#1775 the credentials directory is refused, though under a root', refusedNoLeak(sh(`${node} cat '${CREDS}/token'`, { env: { DESK_FOLLOW_ROOTS: j({ roots: [T], creds: CREDS }) } })), true);
 t('#1775 an allowed read runs and prints', j(sh(`${node} grep -n '"ok":true' passes.jsonl`)), j({ code: 0, out: '1:{"ticket":"DS-1","ok":true}\n' }));
 t('#1775 without its roots in the environment, nothing runs', sh(`${node} cat passes.jsonl`, { env: { DESK_FOLLOW_ROOTS: '' } }).code, 2);

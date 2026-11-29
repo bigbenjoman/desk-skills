@@ -312,6 +312,21 @@ t('an error fails every step of the run, naming why and where', j(failedRun({ ou
     ['P0-7 an rg config passed as a flag', ['rg', '--pre', 'sh', 'x', ST]],
   ];
   for (const [name, argv, more] of ESCAPES) t(`#1775 review round 1 ${name} is refused`, v(argv, more), 'refused');
+  // Review round 2: the first grep or rg operand is a file once -e, --regexp or rg's --files appears
+  // anywhere on the line, not only before it.
+  const ESCAPES2 = [
+    ['P0-1 grep <file outside> -e .', ['grep', join(OUT, 'secret'), '-e', '.']],
+    ['P0-1 grep <file outside> --regexp=.', ['grep', join(OUT, 'secret'), '--regexp=.']],
+    ['P0-1 grep -n <file outside> -ie .', ['grep', '-n', join(OUT, 'secret'), '-ie', '.']],
+    ['P0-1 rg <file outside> --regexp=.', ['rg', join(OUT, 'secret'), '--regexp=.']],
+    ['P0-1 rg <credentials file> -e .', ['rg', `${CREDS}/token`, '-e', '.']],
+    ['P0-2 rg --files <dir outside>', ['rg', '--files', OUT]],
+    ['P0-2 rg <dir outside> --files --hidden', ['rg', OUT, '--files', '--hidden']],
+    ['P0-2 rg --files <credentials dir>', ['rg', '--files', CREDS]],
+  ];
+  for (const [name, argv] of ESCAPES2) t(`#1775 review round 2 ${name} is refused`, v(argv), 'refused');
+  t('#1775 review round 2 a pattern in the first operand, with no -e, is still a pattern; with -e after it, it is a file in the roots',
+    j([v(['grep', '/etc/passwd', `${ST}/passes.jsonl`]), v(['grep', `${ST}/passes.jsonl`, '-e', 'ok']), v(['rg', '--files', ST])]), '["run","run","run"]');
   const MORE = [['cat', '/etc/passwd'], ['cat', `${CREDS}/token`], ['find', ST, '-delete'], ['find', ST, '-exec', 'rm', '{}', '+'], ['find', '-L', ST], ['ls', '-L', ST],
     ['grep', '-R', 'x', ST], ['tail', '-f', `${ST}/passes.jsonl`], ['jq', '-n', 'env'], ['jq', '$ENV', `${ST}/passes.jsonl`], ['jq', '-L', OUT, 'import "x" as x; .', `${ST}/passes.jsonl`],
     ['rg', '-L', 'x', ST], ['rg', '--follow', 'x', ST], ['rg', '-z', 'x', ST], ['ls', 'ghp_abcdefghijklmnop'], ['tee', `${ST}/x`], ['sh', '-c', 'cat /etc/passwd'], ['head', '-n', 'x', `${ST}/passes.jsonl`]];

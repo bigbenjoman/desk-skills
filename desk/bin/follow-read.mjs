@@ -130,13 +130,11 @@ export function readVerdict(argv, { roots, creds = null, cwd = process.cwd(), en
     if (kind === 'path') return pathWhy(v, ctx);
     return null;
   };
-  let operands = 0; let patternGiven = false; let ended = false; let inPredicates = false;
-  const operand = (a) => {
-    operands++;
-    if (spec.operands === 'jq' && operands === 1) return JQ_REFUSED.test(a) ? 'a jq filter may not read the environment or load a module' : null;
-    if (spec.operands === 'pattern' && operands === 1 && !patternGiven) return null;
-    return pathWhy(a, ctx);
-  };
+  // Operands are judged once every flag has been read: grep permutes its options and rg reads them all
+  // before its positionals, so a -e/--regexp anywhere (or rg's --files, which takes no pattern) makes
+  // every operand a file, the first one included.
+  const ops = []; let patternGiven = false; let noPattern = false; let ended = false; let inPredicates = false;
+  const operand = (a) => { ops.push(a); return null; };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (spec.operands === 'find') {
@@ -151,7 +149,7 @@ export function readVerdict(argv, { roots, creds = null, cwd = process.cwd(), en
     if (a === '--') { ended = true; continue; }
     if (a.startsWith('--')) {
       const [name, glued] = a.includes('=') ? [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)] : [a, undefined];
-      if (spec.bool.includes(a)) continue;
+      if (spec.bool.includes(a)) { if (cmd === 'rg' && a === '--files') noPattern = true; continue; }
       if (spec.pair?.includes(name) && glued === undefined) {
         if (args[i + 1] === undefined || args[i + 2] === undefined) return refused(`${cmd} ${name} needs a name and a value`);
         i += 2; continue;
@@ -176,6 +174,9 @@ export function readVerdict(argv, { roots, creds = null, cwd = process.cwd(), en
       break;
     }
   }
+  const skip = (spec.operands === 'pattern' && !patternGiven && !noPattern) || spec.operands === 'jq' ? 1 : 0;
+  if (spec.operands === 'jq' && ops.length && JQ_REFUSED.test(ops[0])) return refused('a jq filter may not read the environment or load a module');
+  for (const a of ops.slice(skip)) { const w = pathWhy(a, ctx); if (w) return refused(w); }
   return { ok: true, cmd, args: [...(spec.first ?? []), ...args] };
 }
 
