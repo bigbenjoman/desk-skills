@@ -98,6 +98,7 @@ import { pageState, refresh as refreshLevers, whereOf } from './levers-refresh.m
 import { PAGE_RESUMES, uploadPause, uploadQueueFile } from './upload-queue.mjs';
 import { newBuild, oneBuild } from './build-memo.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import { statusLines as findingsStatus } from './desk-findings.mjs';
 
 export { LIVE_MS };
 // Each state reads as a glyph and a word, so it holds without colour. The screen draws five, named
@@ -4077,6 +4078,9 @@ function stuckHead(r, now) {
   const line = ST.stuckLine(ST.weekSummary(repoStateOf(r.stateDir), { now, live }));
   return line ? [line] : [];
 }
+// The batch's last desk findings filing run and what it filed or commented on (desk-findings.mjs), once
+// it has findings or a run.
+const findingsHead = (dir, now) => (dir ? findingsStatus(dir, now) : []);
 // The pass's last admission for a free slot (candidates.mjs admitRun), one line once it has run.
 export function admitHead(r, now) {
   if (!r.stateDir) return [];
@@ -4112,6 +4116,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     ...passHead(r, now),
     ...stagesHead(r),
     ...stuckHead(r, now),
+    ...findingsHead(r.stateDir, now),
     ...admitHead(r, now),
     ...(r.unreadable ?? []).map(unreadableText),
     ...((p) => (p ? [uploadPauseText(p)] : []))(uploadPause()),

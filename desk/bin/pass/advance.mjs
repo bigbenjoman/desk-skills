@@ -27,6 +27,7 @@
 //   cloud {key}                    advance a cloud session (no log here)
 //   open-pr {key, branch}          -> the number of the open PR on branch, or '' (gh pr list)
 //   note {line}                    a batch-notes line
+//   finding {key, raw, source?}    a desk defect for the findings log: a DESK_FINDING payload (desk-findings.mjs)
 //   hold {key, limit, was}         the worker is paused at `limit`, its usage_paused `was`
 //   suite-wait {key, worktree}     -> the suite the worktree runs or waits for, or null
 //   progress {key}                 -> {head (the worktree's HEAD), pushed (origin's branch, or null)}, or null unread
@@ -144,6 +145,7 @@ export function* decideAdvance(s) {
 
   const { park, done, handoff, reboot, reboots } = logMarkers(h, t);
   for (const m of h.matchAll(/AUTOPILOT_NOTE:\s*(.+)/g)) yield { type: 'note', line: noteLine(t.key, m[1]) };
+  for (const m of h.matchAll(/DESK_FINDING:\s*(.+)/g)) yield { type: 'finding', key: t.key, raw: m[1].trim() };
 
   // A worker at a usage limit (usage-limit.mjs decides; nothing here reads the event). Only a worker
   // that has neither parked nor finished, and has not answered since the limit, is acted on.
@@ -151,6 +153,11 @@ export function* decideAdvance(s) {
   const limit = !park && !done && !handoff && !reboot && usage.last?.kind === 'limit' && !usage.last.resumed ? usage.last : null;
   if (usage.unrecognised.length > (t.usage_unrecognised ?? 0)) {
     yield* setAndSay(t.key, [`usage_unrecognised=${usage.unrecognised.length}`], 'unrecognised', `${t.key}: ${usage.unrecognised.at(-1)}`);
+    yield { type: 'finding', key: t.key, source: 'pass', raw: JSON.stringify({
+      what: `usage-limit.mjs did not recognise a usage event in a worker's log: ${usage.unrecognised.at(-1)}`,
+      evidence: [`ticket ${t.key}`, log.path ?? `logs/${t.key}.log`],
+      fix: 'teach usage-limit.mjs this event, so the pass pauses the worker for its limit rather than falling back to the stall check',
+    }) };
   }
   for (const l of usage.limits.filter((x) => x.resumed)) {
     yield { type: 'note', line: `- [${t.key}] resumed after ${limitName(l.type)}${l.resetsAt != null ? ` (reset at ${resetText(l.resetsAt)})` : ''}` };

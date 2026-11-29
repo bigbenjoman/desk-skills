@@ -201,6 +201,7 @@ protection is `none`, nothing on GitHub stops a red merge, so `pr-merge-green` a
 | `accept-review-gaps` | Accept a desk-review requirement gap whose recommendation is to accept it, by posting the acceptance on the PR as your §1 GitHub handle: it names each gap's criterion and cites only evidence already on the PR, and the ticket requeues by itself. Otherwise you are given the ready comment to post | `ask` | `TODO` |
 | `autopilot-reclaim` | Under memory pressure, kill an orphaned dev server or stale typecheck (never a worker mid-commit, never another session's) | `yes` | `TODO` |
 | `machine-reboot` | Restart this computer at the end of the §3b Maintenance window, once it has drained, updated desk-skills and the reboot check found no blocker | `ask` | `TODO` |
+| `desk-file-findings` | Once a day, file the defects in desk that workers, passes and batch sessions logged as issues in desk's home repo, grouped by cause, commenting on an issue that already covers one instead of filing it again | `ask` | `TODO` |
 | `worker-dependency-install` | Let a worker add a dependency or sync the lockfile with §4 Package manager (`pnpm add <pkg>`, `uv add <pkg>`, `uv sync`); never global, never another directory | `ask` | `TODO` |
 | `worker-screenshots` | Let a worker run a Storybook, Playwright, Node or Python script from its worktree that captures a screenshot or generates an image, under the browser lock | `ask` | `TODO` |
 | `worker-local-services` | Let a worker start a §4 Local services entry in the main checkout's compose project (`docker compose -f <main checkout>/compose.yaml up -d --no-recreate --no-deps <service>`); stopping, removing or recreating one stays refused | `ask` | `TODO` |
@@ -233,6 +234,17 @@ matching auto-mode entry at `yes`.
 `machine-reboot` is `yes`, `ask` or `no`, and unset reads as `ask`: at `ask` the maintenance window
 puts "ready to reboot" in the next check-in rather than restarting, and at `no` it does neither. With
 FileVault on, `yes` does as `ask` does: a restarted Mac waits at the unlock screen until you log in.
+`desk-file-findings` is read by `desk-findings.mjs`, which the pass and the supervisor's idle tick
+run. Workers print `DESK_FINDING:` lines and a batch session runs `desk-findings.mjs add`, into the
+batch's `findings.jsonl`. At `yes`, at most once a day, one headless call on §3b Worker models' text
+model groups the new findings by cause and judges each group against the matching issues in desk's
+home repo (the origin of the checkout desk installs from): a match gets a comment, anything else a new
+issue in desk-skills' format. Each is filed as your `gh` login, and desk-q shows the last run. The home
+repo is public, so only the model's rewrite is posted, scrubbed of this repo's name, its ticket keys,
+secrets, emails, absolute paths and outside links, with only the evidence that names desk's own files;
+a worker's own words never are (a group repeating eight in a row is dropped). At `ask` the pass files
+nothing, and needs-you gives you `desk-findings.mjs file --dry-run` to see what would be posted and
+`desk-findings.mjs file --approved` to post exactly that, with no new model call. Unset or `no` files nothing; findings are still logged.
 `worker-dependency-install`, `worker-screenshots`, `worker-local-services`, `worker-web-read`,
 `worker-workflow-dispatch` and `worker-preview-db` are read by `worker-settings.mjs` when a worker spawns: anything short of
 `yes`, unset included, is refused to the worker, which parks naming the row. At `worker-web-read`

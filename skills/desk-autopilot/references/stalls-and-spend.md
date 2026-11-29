@@ -289,3 +289,13 @@ with the entries instead. An unfinished fix try keeps its own task, and a PR gh 
 the report and resumes as before. For a GitHub issue (`issue-<n>`), the spawn first refreshes the
 ticket file from the issue when its updated time is after the last read, and a criterion or comment
 change with the PR open is written in as such an entry (`refreshed from issue #<n>` on the spawn line).
+
+## A defect in desk itself
+
+**A defect in desk itself goes to the findings log, not only the report**: a pass that stalled or
+misplaced a ticket, a check that misread, a gap in a script. Record each with
+`node ~/.claude/desk/bin/desk-findings.mjs add [--ticket <TICKET>] '{"what": "…", "evidence": ["…"], "fix": "…"}'`;
+workers print the same object as `DESK_FINDING:` (`worker-findings.md`). Under config §3
+`desk-file-findings` a daily step files them as issues in desk's public home repo, posting only a
+scrubbed rewrite in desk's own terms and the evidence that names desk's own files
+(`desk-findings.mjs file --dry-run` shows what it would post), and desk-q shows its last run.
