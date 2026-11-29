@@ -57,9 +57,9 @@ node ~/.claude/desk/bin/desk-design.mjs check <TICKET>
 ```
 
 `ok`, or an `advisory`, needs nothing. Each `blocking` line names an artifact URL with no copy a
-worker can read. **One made outside the user's organisation is read here too**: reading it asks
-whether Claude may read it for the rest of this conversation, and the user's yes covers every read
-of it after that, so read every such artifact in this call at once, while they are here.
+worker can read. **One made outside the user's organisation is read here too**: the user's yes to
+reading it covers every later read of it in this conversation, so read every such artifact in this
+call at once, while they are here.
 Snapshot it with the Artifact tool, reading every file
 `desk-autopilot/references/design-snapshot.md` (read it now) lists, a single-page artifact's page
 and what it loads included, into `out_dir: $DESK_STATE/designs/<TICKET>/` (`desk-env paths` prints
@@ -90,8 +90,8 @@ and admit them in step 1. Exit 4 names the first file the page loads from elsewh
 self-contained export, so ask once more for one that is, or for the artifact to be shared.
 
 What no session reads first (standing intake, a feature batch started headless, a ticket plan-batch
-seeds) is admitted parked on its unread artifact; `/desk-needs-you` lists every such artifact, with
-the tickets each holds, as one item, whose `/desk-admit` is this step for all of them at once.
+seeds) is admitted parked on its unread artifact; `/desk-needs-you` lists each such artifact as one
+item naming its tickets, whose `/desk-admit` is this step for all of them at once.
 
 ## 1. Admit
 
@@ -114,9 +114,9 @@ triaged (at one at a time, a ticket behind another in the call waits for the las
 **With more than 3 tickets, start the call in the background** (`run_in_background`, at the longest
 timeout the tool takes) and wait for its notification; with 3 or fewer, give it your longest
 foreground timeout, and if it moves to the background, wait the same way. Never run it again while
-it runs. It prints each line as it happens: `triage: started`, `triage: done` and `waiting:` lines
-are progress, and its last line is a `summary:` of the call. In the background those lines land in
-its output file: read it when the user asks how it is going.
+it runs. Its `triage: started`, `triage: done` and `waiting:` lines are progress, and its last is a
+`summary:` of the call. In the background they land in its output file: read it when the user asks
+how it is going.
 An epic's children, and a ticket joining another batch, are triaged in turn, each with its own
 `triage:` lines, and no other triage starts and nothing else is placed until that ends.
 Exit 0: every ticket was admitted
@@ -139,7 +139,7 @@ Where config §3 `autopilot-workers` is `yes`, an epic gets its own feature batc
 batch, with no session: `started feature batch <E> on <branch>` (its branch pushed to origin under
 §3 `git-push`), its children triaged there and held behind it, and its spine and owner table drafted
 headless. Its plan then waits for the user as one `/desk-needs-you` item, and the batch waits with
-it. Start nothing for it, and do not load `desk-autopilot`. The supervisor's next tick picks the admitted tickets up, so start no
+it. Start nothing for it, nor load `desk-autopilot`: the supervisor's next tick picks the admitted tickets up, so start no
 pass, loop or driver for them. A child of an epic whose feature batch is running is admitted into
 that batch (`into feature batch <E>`), held behind its spine, its blockers there and the children it
 shares files with: the user naming it is the approval.
@@ -159,19 +159,19 @@ node ~/.claude/desk/bin/desk-design.mjs propose $DESK_STATE/designs/<FOLDER>
 - `committed: <path> on <branch> in <worktree> (…, base <base>)`: render it there (desk-ticket
   `design-canvas.md`: `with-lock.sh browser … render <worktree>/<path>`), commit the screens in that
   worktree, then open its PR with `desk-pr` against `<base>`, title `docs(design): <FOLDER> design
-  canvas`. It goes through the normal review and is never merged on its own. Until it merges, the
-  tickets run from the snapshot; once it has, every later ticket on the canvas reads the committed copy.
+  canvas`. It is reviewed as normal and never merged on its own; until it merges, the tickets run
+  from the snapshot, and after, every later ticket on the canvas reads the committed copy.
 - `unchanged: …`: its branch already holds this version, so its PR needs nothing more.
 
 ## 1b. An epic to plan
 
 This line comes only where config §3 `autopilot-workers` is not `yes`.
 Each `plan <EPIC> as a feature batch beside the standing batch: /desk-autopilot <EPIC>` line means
-the user wants the epic run exactly as `/desk-autopilot <EPIC>` runs it: its own feature batch, beside
-the standing batch, which carries on untouched. Load `desk-autopilot` and run its epic flow for
+the user wants the epic run exactly as `/desk-autopilot <EPIC>` runs it: its own feature batch, the
+standing batch carrying on untouched. Load `desk-autopilot` and run its epic flow for
 `<EPIC>` (*An epic as a batch*, from Stage 0), plan approval included; do not ask first how the epic
-should run. More than one such line: run the first, then each of the others in turn; every epic gets
-its own feature batch, on its own branch.
+should run. More than one such line: run each in turn, every epic in its own feature batch on its
+own branch.
 
 ## 2. Refused (exit 11)
 
@@ -233,7 +233,7 @@ below as `(Recommended)`, with its reason as the description:
 | `lane C` or `lane D` | Work it in its own session: `/desk-ticket <TICKET>` (a worker would only park on it) | Leave it out of the batch |
 | `open question(s): …` | Answer each one now; record the answers on the ticket (`desk-jira`). One a linked design frame answers was read above | Run step 1 again for it |
 | `lint (blocking): …` | Fix what no comment settled (above) as the finding says (`desk-jira`) | Run step 1 again for it |
-| `already covered by <path>: <share>` | Only the user can weigh the overlap, so recommend none: ask build anyway, narrow it to the part not covered, or drop it, and record the answer on its needs-you question (`build`, `narrow` or `drop`) | build: run step 1 again, which admits it; narrow: rewrite the ticket to the part not covered (`desk-jira`), then step 1 again; drop: admit nothing for it |
+| `already covered by <path>: <share>` | None (the user's call): build anyway, narrow it to the uncovered part (`desk-jira`), or drop it; answer its needs-you question to match | Run step 1 again, unless dropped |
 | `design not snapshotted: <URL>…` | Snapshot it as step 0 says, or, where it will not read, import its HTML export (step 0) | Run step 1 again for it |
 | `size L` or `XL` | Split it into tickets of size M or less (`desk-jira`) | Admit the new tickets |
 | `blocked by <B>, which failed in the batch` | Requeue `<B>` (`queue.mjs requeue <B>`), or drop it if it will not be done | Run step 1 again for it |
