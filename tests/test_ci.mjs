@@ -217,6 +217,7 @@ const own = ownWf('tests.yml');
 t('own workflow classifies', placed(own), 'plan=self-hosted@26 bash32=self-hosted@74 shard=self-hosted@93 tests=self-hosted@166 record=self-hosted@209');
 t('own workflow lints clean', linted(own), '');
 t('own nightly and red-main workflows lint clean', linted(ownWf('nightly-macos.yml')) + linted(ownWf('ci-main-red.yml')), '');
+t('DS-1188 own macOS PR workflow lints clean', linted(ownWf('macos-pr.yml')), '');
 
 // A repo's declared AWS runner labels (.github/desk-ci.yml) are its cloud runners: a job that can
 // land only on one of them, or on a GitHub-hosted label, may receive a secret.

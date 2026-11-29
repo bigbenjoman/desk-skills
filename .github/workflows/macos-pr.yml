@@ -1,0 +1,85 @@
+name: macOS PR
+
+# One macOS job per ready pull request, running the suites tests/related.sh maps from the PR's change,
+# under the system /bin/bash (3.2.57) and the runner's own TMPDIR, so a change that breaks only on
+# macOS is caught before it reaches main (nightly-macos.yml runs the full suite there after). A draft
+# PR skips it, and a PR changing only Markdown passes without running a suite. Its check is not named
+# `tests`, so branch protection does not require it: the merge driver waits for it through config §4
+# Merge extra checks.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+# A newer push to the PR makes the run on its old head worthless, so cancel it.
+concurrency:
+  group: macos-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  related:
+    name: macOS related suites
+    if: github.event.pull_request.draft == false
+    runs-on: macos-latest
+    # A change related.sh cannot place runs every suite, in this one job.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # The PR's merge commit, whose first parent is the base it merges into.
+          fetch-depth: 2
+      - name: Only Markdown changed?
+        id: docs
+        # --no-renames lists both sides of a rename, so renaming a script to .md still runs suites.
+        run: |
+          git diff --name-only --no-renames HEAD^1 HEAD
+          if git diff --name-only --no-renames HEAD^1 HEAD | grep -qv '\.md$'; then echo only=false >> "$GITHUB_OUTPUT"
+          else echo "only Markdown changed, so no suite runs"; echo only=true >> "$GITHUB_OUTPUT"; fi
+      # The runner's own long temp path (/var/folders/…), never a shortened one, so a test that assumes a
+      # short temp path fails here as it would on a Mac.
+      - name: The runner's own TMPDIR
+        if: steps.docs.outputs.only != 'true'
+        run: |
+          echo "TMPDIR=${TMPDIR:-}"
+          case "${TMPDIR:-}" in /var/folders/*) ;; *) echo "::error::TMPDIR is '${TMPDIR:-}', not the runner's own /var/folders temp path"; exit 1 ;; esac
+      - uses: actions/setup-node@v4
+        if: steps.docs.outputs.only != 'true'
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        if: steps.docs.outputs.only != 'true'
+        with:
+          python-version: 3.x
+      - name: Warm up Python
+        if: steps.docs.outputs.only != 'true'
+        # The first launch of a freshly installed Python on macOS is scanned and can take seconds;
+        # do it here so a stub's start-up wait measures the stub, not the scan.
+        run: python3 -c 'import http.server, json, urllib.parse; print("python ok")'
+      - name: Ensure jq
+        if: steps.docs.outputs.only != 'true'
+        run: |
+          command -v jq >/dev/null || brew install jq
+          jq --version
+      # Run the system /bin/bash (3.2.57), not a Homebrew bash 5 the runner may put first on PATH.
+      # Scripts with `#!/usr/bin/env bash` follow PATH, so /bin/bash goes first there too.
+      - name: Use the system bash
+        if: steps.docs.outputs.only != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/sysbash"
+          ln -sf /bin/bash "$RUNNER_TEMP/sysbash/bash"
+          echo "$RUNNER_TEMP/sysbash" >> "$GITHUB_PATH"
+      # Scoped against the merge commit's first parent, the PR's base; DESK_LOCK_HELD stands in for the
+      # test slot a desk machine would hold, which a runner has no peers to share.
+      - name: Run the related suites
+        if: steps.docs.outputs.only != 'true'
+        env:
+          DESK_RELATED_BASE: HEAD^1
+          DESK_LOCK_HELD: test
+          # 2 suites at once on the 3 vCPU runner
+          DESK_TEST_JOBS: '2'
+        run: |
+          bash --version | head -1
+          bash tests/related.sh

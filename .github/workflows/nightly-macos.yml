@@ -1,8 +1,9 @@
 name: macOS
 
 # The full suite on macOS under the system /bin/bash (3.2.57), the bash every Mac running desk has, on
-# every push to main. Pull requests run Linux only (tests.yml), so this catches what only macOS or bash
-# 3.2 shows: a BSD tool's flags, a bash 4 feature at run time. Every job here, like tests.yml, runs
+# every push to main. Pull requests run every suite they reach on Linux (tests.yml) and, once ready,
+# only the related ones on macOS (macos-pr.yml), so this catches what only macOS or bash 3.2 shows in
+# the rest: a BSD tool's flags, a bash 4 feature at run time. Every job here, like tests.yml, runs
 # Node 24, the version desk runs on. It is not a required check: no job is
 # named `tests`, so nothing here writes a check the merge gate counts. The schedule is the quiet-day
 # fallback, running the suite only when no push or dispatch run on main passed in the last 24 h

@@ -327,6 +327,27 @@ t('DS-503 AC1 hold-kind sorts the items it is given', gcli(['a/**: legal sign-of
 const update = readFileSync(new URL('../skills/desk-update/references/repo-drift.md', import.meta.url), 'utf8').replace(/\s+/g, ' ');
 t('DS-503 AC2 desk-update proposes a routine for each agent line hold-kind prints', /gate\.mjs hold-kind/.test(update) && /\*\*Each `agent` line gets a routine proposed\*\*/.test(update), true);
 rmSync(gtmp, { recursive: true, force: true });
+// DS-1188 AC5: a §4 Merge extra checks check holds the merge until it completed with success on the head.
+{
+  const mac = 'macOS related suites';
+  const run = (status, conclusion, id, startedAt) => ({ name: mac, workflowName: 'macOS PR', status, conclusion, startedAt,
+    detailsUrl: `https://github.com/o/r/actions/runs/${id}/job/${id}` });
+  const ok = [cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS')];
+  const X = (nodes) => G([...ok, ...nodes], { extra: [mac] });
+  t('DS-1188 AC5 an extra check that has not reported holds the merge', X([]).state, 'pending');
+  t('DS-1188 AC5 and says which', X([]).reasons.join('; '), `merge extra check "${mac}" has not reported`);
+  t('DS-1188 AC5 an extra check still running holds it', X([run('IN_PROGRESS', null, 5, '2026-11-29T10:00:00Z')]).state, 'pending');
+  t('DS-1188 AC5 a failed extra check is red', X([run('COMPLETED', 'FAILURE', 5, '2026-11-29T10:00:00Z')]).state, 'fail');
+  t('DS-1188 AC5 a cancelled extra check is red', X([run('COMPLETED', 'CANCELLED', 5, '2026-11-29T10:00:00Z')]).state, 'fail');
+  t('DS-1188 AC5 an extra check skipped on a draft does not pass: the ready run is still to come', X([run('COMPLETED', 'SKIPPED', 5, '2026-11-29T10:00:00Z')]).state, 'pending');
+  t('DS-1188 AC5 the ready run after the draft\'s skip passes', X([run('COMPLETED', 'SKIPPED', 5, '2026-11-29T10:00:00Z'), run('COMPLETED', 'SUCCESS', 6, '2026-11-29T10:05:00Z')]).state, 'pass');
+  t('DS-1188 AC5 a ready run queued after the skip still holds it', X([run('COMPLETED', 'SKIPPED', 5, '2026-11-29T10:00:00Z'), run('QUEUED', null, 6, null)]).state, 'pending');
+  t('DS-1188 AC5 a success passes', X([run('COMPLETED', 'SUCCESS', 6, '2026-11-29T10:05:00Z')]).state, 'pass');
+  t('DS-1188 an empty row adds no wait', G(ok, { extra: [] }).state, 'pass');
+  const waiver = flakyWaiver(normaliseRollup([...ok, run('COMPLETED', 'FAILURE', 5, '2026-11-29T10:00:00Z')]),
+    { required: req, extra: [mac], flaky: [{ name: mac, paths: ['nothing/**'] }], files: ['src/x.ts'] });
+  t('DS-1188 AC5 an extra check is never waived as a known flake', `${waiver?.applies} ${waiver?.reason}`, 'false required');
+}
 // DS-647: each pending check carries its run, so a check build's re-run waits only on its own run.
 {
   const g = evaluateGate([
