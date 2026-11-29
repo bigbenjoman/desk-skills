@@ -3465,12 +3465,9 @@ try {
   // A world of supervised repos, each `{ port, batches, agent, driver }`: its named batches beside the
   // standing one, the code its agent loaded, and the code each batch's live driver runs (a batch left
   // out has no driver; `stopped` is one that failed). install.sh installed new1.
-  // Its heartbeats and driver start are dated from desk-q's clock, not the suite's NOW: a slow runner
-  // reaches this block well after NOW, and a batch whose heartbeat reads stale shows no notes at all.
-  const ago944 = (m) => new Date(Date.now() - m * 60000).toISOString();
   const make944 = (repos) => {
     const W = world({ ...none944, ...Object.fromEntries(Object.entries(repos).map(([n, r]) => [n, { ...sup944(n, r.port), beat: null }])) });
-    const beatAt = ago944(1);
+    const beatAt = clockAgo(1);
     writeFileSync(join(W.env.DESK_HOME, 'installed.json'), JSON.stringify({ commit: 'new1' }));
     mkdirSync(join(W.env.HOME, 'Library', 'LaunchAgents'), { recursive: true });
     for (const [name, r] of Object.entries(repos)) {
@@ -3491,7 +3488,7 @@ try {
       for (const [b, v] of Object.entries(r.driver ?? {})) {
         const state = join(W.env.HOME, '.desk-autopilot', slug, ...(b === 'standing' ? [] : ['batches', b]));
         if (v === 'stopped') {
-          writeFileSync(join(state, 'supervisor.json'), JSON.stringify({ driver: { pid: null, started: ago944(20), from: 0, failures: 1, notified: false, code: 1, reason: 'FAIL: no ready batch PRs' } }));
+          writeFileSync(join(state, 'supervisor.json'), JSON.stringify({ driver: { pid: null, started: clockAgo(20), from: 0, failures: 1, notified: false, code: 1, reason: 'FAIL: no ready batch PRs' } }));
           writeFileSync(join(state, 'merge-driver.log'), 'FAIL: no ready batch PRs\nmerge driver exited 1\n');
           continue;
         }
