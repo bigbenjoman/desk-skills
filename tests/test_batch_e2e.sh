@@ -50,8 +50,11 @@ rm -f "$T/preflight-text"
 check "DS-158 AC3 a preflight that gives no result says its cost is unknown, not zero" 'echo "$out" | grep "^spawned: " | grep -q "T-3 .*; preflight cost unknown, turns unknown"'
 check "both tickets reach done with the PRs their workers printed" '[ "$(state T-1)" = done ] && [ "$(field T-1 result.pr)" = 101 ] && [ "$(state T-2)" = done ] && [ "$(field T-2 result.pr)" = 102 ]'
 check "the stage a worker printed is recorded"                  '[ "$(field T-1 stage)" = "\"4/9\"" ]'
-check "DS-554 AC1 the worker's exit code is recorded for its session once it exits" 'grep -qE "^\{\"session\":\"[0-9a-f-]{36}\",\"code\":0,\"at\":\"[0-9T:-]+Z\"\}$" "$T/state/workers/T-1.exit.json"'
-check "DS-695 AC1 the same record is renamed into the repo's exits folder, with no temp file left" '[ "$(cat "$T/state/exits"/T-1.[0-9]*.json)" = "$(cat "$T/state/workers/T-1.exit.json")" ] && ! ls -A "$T/state/exits" | grep -q "^\."'
+# The exit file also holds the stop row the pass wrote once it recorded T-1 done (DS-1099), so the
+# wrapper's record is read as its three fields.
+check "DS-554 AC1 the worker's exit code is recorded for its session once it exits" '"$JQ" -e "(.session | test(\"^[0-9a-f-]{36}$\")) and .code == 0 and (.at | test(\"^[0-9T:-]+Z$\"))" "$T/state/workers/T-1.exit.json" >/dev/null'
+check "DS-695 AC1 the same record is renamed into the repo's exits folder, with no temp file left" 'grep -qE "^\{\"session\":\"[0-9a-f-]{36}\",\"code\":0,\"at\":\"[0-9T:-]+Z\"\}$" "$T/state/exits"/T-1.[0-9]*.json && [ "$(cat "$T/state/exits"/T-1.[0-9]*.json)" = "$("$JQ" -c "{session, code, at}" "$T/state/workers/T-1.exit.json")" ] && ! ls -A "$T/state/exits" | grep -q "^\."'
+check "DS-1099 AC1 the exit file keeps the wrapper's record beside the stop row of a session that ended done" '"$JQ" -e ".stop.class == \"done\" and .stop.end_marker_inferred == false and .stop.host_action == \"record-done\"" "$T/state/workers/T-1.exit.json" >/dev/null'
 check "the held ticket spawns once its blocker has finished"    '[ $rc -eq 0 ] && [ "$(state T-3)" = running ] && live T-3'
 
 finish T-3
