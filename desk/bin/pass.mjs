@@ -23,7 +23,7 @@ import { linkRequests, linkCall, linkCommand, linkMade, linkThere, KEY as LINK_K
 import { RECOMMENDS_MARK, parkRecommends, takeable, recommendedAnswer, pushPark, prTitleIn, mergedNaming } from './recoveries.mjs';
 import { samePark, answered } from './decider.mjs';
 import { parseDecision, decisionEntry, appendDecisions, workerCalls, appendNotes, noteLine, triageCalls, ticketCalls } from './decisions.mjs';
-import { recordFindings, recordCarry } from './findings.mjs';
+import { recordFindings, recordCarry, latestPrFindings } from './findings.mjs';
 import { readRegister, lookup, parseInputs, refreshInputs, clearPutOff } from './not-now.mjs';
 import { pruneReadRepos, refreshReadRepos } from './read-repos.mjs';
 import { REMOTE_GIT_MS, execGit, remoteHung, markRemoteHung } from './remote-git.mjs';
@@ -37,8 +37,9 @@ import { heldCounts, heldBy, effectiveCap, collisionStep, warningText, appendMet
 import { auditOutcome, logBreaks } from './desk-q-audit.mjs';
 import { batchCost, batchTickets, costTable, preflightLine, wallTime } from './worker-cost.mjs';
 import { processRows, workerProcs, endProcs } from './worker-stop.mjs';
-import { cloudPrompt, deskReviewEnabled, cloudNeeds, cloudSetupRows, shotsRef, startCloud, findCloudPr, cloudWall, cloudName, cloudStall, cloudEta, sendCloud, cloudFixMsg, cloudFixPrompt, cloudFixWait, cloudFixReply, cloudSendEnded, handOver, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, CLOUD_COST_UNKNOWN, readArchived, readPending, attributionFound, authorMismatches, stripAttribution, rewriteCommits, deskCommitOf, staleDesk, relayFor } from './cloud-worker.mjs';
+import { cloudPrompt, deskReviewEnabled, cloudNeeds, cloudSetupRows, shotsRef, startCloud, findCloudPr, cloudWall, cloudName, cloudStall, cloudEta, sendCloud, cloudFixMsg, cloudFixPrompt, cloudFixWait, cloudFixReply, cloudSendEnded, handOver, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, CLOUD_COST_UNKNOWN, readArchived, readPending, attributionFound, authorMismatches, stripAttribution, rewriteCommits, deskCommitOf, staleDesk, relayFor, ranInCloud } from './cloud-worker.mjs';
 import { finishedCloud, readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, CLOUD_END_WATCH_MS, writerSaid, claimedHead, madeHere, writerMade, CLOUD_CLAIM_GRACE_MS, writerId, goneClaims, carryGone } from './cloud-worker.mjs';
+import { cloudCapRows, cloudSignals, nextCap as nextCloudCap, changeLine as cloudCapChangeLine, readCap as readCloudCap, moveCap as moveCloudCap, dropCap as dropCloudCap, changesPath as cloudCapChanges, repoTickets as cloudCapTickets, currentCap as currentCloudCap, lowestNext } from './cloud-cap.mjs';
 import { ensureBaseWorktree, syncBase, openingCommit, mergedTreeCheck, dropUnpushed, keepUnpushed, startFromKept } from './base-sync.mjs';
 import * as BL from './baseline.mjs';
 import * as UQ from './upload-queue.mjs';
@@ -79,7 +80,7 @@ import { decideSupersededRepairs, greenRead } from './pass/repair-superseded.mjs
 import { processCwds, processList, lockHolders, suiteWait, dirUsers, usersText, lockWaiters, lockRunsByRepo, lockQueue, lockGate, lockHolderRuns, lockHolderStamps, processAges, holdersText, runRepo } from './suite-wait.mjs';
 import { expectedOf, holdStep } from './lock-holds.mjs';
 import { reclaimOrphans } from './lock-orphans.mjs';
-import { usagePace, newestReading } from './usage-pace.mjs';
+import { usagePace, newestReading, paceAt } from './usage-pace.mjs';
 import { groupsNow, keysOf, andList } from './desk-q.mjs';
 import { blockersOf, FINISHED } from './queue-states.mjs';
 import { INTAKE_EVERY_MS, MAX_TRIAGE, landedOn, unpromotedBase, isProgress, holdsFor } from './intake.mjs';
@@ -94,7 +95,7 @@ import { queueWriter, layOrder, LOCK_WAIT_MS } from './queue-writer.mjs';
 import { resortQueue, resortLine, plannedFiles, placedMoves, projectedFinish, placedMoveText, placedMoveRecord, placedLanded, movesPlaced, moveThresholdMin, FALLBACK_SLOT_HOURS,
   priorityMode, priorityRank, priorityHold, priorityHoldLine, inheritedRank, deferringOrder, unstarted, reach } from './spawn-order.mjs';
 import { runAudits, endedFromExit, auditsRunning, auditsIn, auditWanted, reviewModel } from './levers-audit.mjs';
-import { enroll as shadowEnroll, wanted as shadowWanted, shadowFile, runShadows, shadowsRunning, trialFromLedger as shadowTrial } from './shadow-review.mjs';
+import { enroll as shadowEnroll, wanted as shadowWanted, shadowFile, runShadows, shadowsRunning, trialFromLedger as shadowTrial, readTrial as readShadowTrial } from './shadow-review.mjs';
 import { LANDED_FORMAT, landedOf, mergeMethodOf } from './merge-landed.mjs';
 import { MISSED_PREFIX, LEDGER_BY_ENV, ledgerOn, queueDifference, ledgerTarget, recordMode, restoreQueue, REBUILT_MARK } from './queue-ledger.mjs';
 import { fold as ledgerFold, append as ledgerAppend, verdictHeld } from './ticket-ledger.mjs';
@@ -3608,7 +3609,15 @@ const spawnableLocal = spawnable.filter((t) => cloudFixOf(t) !== 'send' && !arch
 // the cloud cannot take every cloud-able ticket, so the rest want local room counted, and the lock that
 // borrowing and a sibling batch's shared cap count it under (cloudOverflow).
 const CLOUD = E.cloudSessions();
-const cloudOverflowGuess = LOCAL_SPARE || PERSON.on ? 0 : Math.max(0, spawnableCloud.length - Math.max(0, CLOUD.n - runningCloud.length));
+// Cloud cap: adjust from data (cloud-cap.mjs): the machine profile's rows and the repo's stored cap,
+// read here so the guess below counts against the adjusted cap. The signals that move it need the
+// sibling batches' queues, read under the lock, so the guess takes the lowest this pass can leave it
+// (lowestNext): a guess too high only takes the lock when it was not needed.
+const CLOUD_CAP_ROWS = E.machineProfile() == null ? null : cloudCapRows((k) => E.machineValue(k));
+const CLOUD_CAP_PREV = readCloudCap(E.repoStateOf(STATE));
+const CLOUD_CAP_ON = !!CLOUD_CAP_ROWS?.on && !CLOUD.bad;
+const cloudCapGuess = CLOUD_CAP_ON ? lowestNext(CLOUD_CAP_PREV, CLOUD.n, CLOUD_CAP_ROWS) : CLOUD.n;
+const cloudOverflowGuess = LOCAL_SPARE || PERSON.on ? 0 : Math.max(0, spawnableCloud.length - Math.max(0, cloudCapGuess - runningCloud.length));
 const lockWanted = ((spawnableLocal.length || cloudOverflowGuess) && !spawnHeld) ||(gateFixDue && !baseWorkerHeld) || epicReviewDue || promotionChecksDue || auditDue;
 // A cloud start counts its sibling batches' cloud sessions against §3b "Cloud sessions at once", so it
 // takes the lock too, whatever the local slots, memory or the batch's number say: else two batches'
@@ -3654,7 +3663,57 @@ if (cloudUnlocked) report.waits.push(`cloud sessions: none starts this pass, its
 const cloudUnread = spawnableCloud.length > 0 ? siblingQueues.filter((o) => o.error) : [];
 if (cloudUnread.length && !cloudUnlocked) report.waits.push(`cloud sessions: none starts this pass, a sibling batch's queue does not read (${cloudUnread.map((o) => o.error).join('; ')})`);
 const cloudHeld = !!(ELIG_CLOUD_HELD || MAINT.hold || CLOUD.bad || cloudUnlocked || cloudUnread.length);
-const cloudSlots = cloudHeld ? 0 : Math.max(0, CLOUD.n - cloudRunning);
+// Cloud cap: adjust from data (cloud-cap.mjs): with the machine profile's cloud-cap-adjust row on, the
+// cap starts from §3b "Cloud sessions at once" and moves by one from what this pass measures, between
+// the row's floor and ceiling. It is the repo's, as cloudRunning is: the repo's state folder keeps it
+// (cloud-cap.json), every batch's pass reads and writes the one record, and its signals read every
+// batch's tickets, archived ones included. Off, or with a §3b row that does not read, there is no
+// record and the cap is the row's number. Each change goes in the report and in cloud-cap.jsonl.
+const CLOUD_CAP = (() => {
+  const repoState = E.repoStateOf(STATE);
+  const rows = CLOUD_CAP_ROWS;
+  for (const p of rows?.problems ?? []) report.waits.push(`cloud cap: ${p} (machine profile)`);
+  if (!CLOUD_CAP_ON) {
+    if (CLOUD_CAP_PREV != null && !DRY) { try { dropCloudCap(repoState); } catch { /* removed next pass */ } }
+    return null;
+  }
+  const base = CLOUD.n;
+  const stateOf = cloudCapTickets({ own: fresh, ownState: STATE, siblings: siblingQueues, repoState });
+  // #1557's shadow trial: its logged cloud-beside-local reviews, which the findings signal reads first.
+  let shadow = [];
+  try { shadow = readShadowTrial(REPO_SLUG, ledgerTarget(QUEUE_FILE).repoDir).reviews ?? []; } catch { /* none read: the signal falls back */ }
+  const u = READING.seven_day ?? null;
+  // Moved from the record as it stands now, not the copy read before the borrow lock (CLOUD_CAP_PREV,
+  // only the lock's guess): another batch's pass may have moved it meanwhile.
+  const move = (prev) => {
+    const signals = cloudSignals({
+      cap: currentCloudCap(prev, base, rows), running: cloudRunning, waiting: spawnableCloud.length, usage: u, pace: u ? paceAt(u.resetsAt, Date.now()) : null, hold: PACE.hold && !PACE.bad,
+      tickets: [...stateOf.keys()], cloud: ranInCloud, findings: (t) => (t?.key ? latestPrFindings(stateOf.get(t) ?? STATE, t.key) : null), shadow, now: Date.parse(PASS_AT), windowMin: rows.windowMin,
+    });
+    return nextCloudCap(prev, base, signals, rows, PASS_AT);
+  };
+  let next;
+  if (DRY) next = move(readCloudCap(repoState));
+  else {
+    try {
+      moveCloudCap(repoState, (prev) => { next = move(prev); const { change: _c, why: _w, ...stored } = next; return stored; });
+    } catch (e) {
+      // Not moved this pass (its lock not taken, or the record not written): the cap stands as recorded.
+      next = null;
+      report.waits.push(`cloud cap: not moved this pass (${describeCrash(e)})`);
+      const now = readCloudCap(repoState);
+      if (now) next = { n: currentCloudCap(now, base, rows), change: null, why: 'not moved this pass' };
+    }
+  }
+  const change = next?.change ?? null;
+  if (change) {
+    report.advanced.push(cloudCapChangeLine(change));
+    if (!DRY) { try { appendFileSync(cloudCapChanges(repoState), `${JSON.stringify({ batch: E.batchName(), ...change })}\n`); } catch { /* the report line stands */ } }
+  }
+  return next ?? { n: currentCloudCap(null, base, rows), change: null, why: 'not moved this pass' };
+})();
+const cloudCapN = CLOUD_CAP?.n ?? CLOUD.n;
+const cloudSlots = cloudHeld ? 0 : Math.max(0, cloudCapN - cloudRunning);
 // The cloud-able tickets the cloud has no room for this pass, while they may not take a local slot yet
 // (LOCAL_SPARE): counted in the local demand all the same, so that where borrowing or a sibling batch
 // caps the slots at the demand, a slot they could take still shows as free and local_free_at is written.
@@ -4693,6 +4752,7 @@ function cloudReview() {
   return { config: cloudReviewRows(), post };
 }
 function spawnCloud(t, pick) {
+  // Its first words are what the cloud cap reads as a failed start (cloud-cap.mjs START_FAILED).
   const park = (why) => {
     const line = `cloud worker did not start — ${why}. It is not run here instead: requeue it to try the cloud again (queue.mjs requeue ${t.key}), ` +
       `or run it on this computer with queue.mjs local ${t.key}, then queue.mjs requeue ${t.key}`;
@@ -5708,7 +5768,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     // stop: the base fix's preflight above was refused at the usage limit, or its worker is paused at it,
     // or a start in this loop met the limit.
     snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || usageStop, attempts, slots: memStop ? 0 : localSlots,
-      cloudAttempts, cloudSlots, cloudRunning: cloudRunning + cloudAttempts, cloudLimit: CLOUD.n, cloudHeld, cloudUntrusted: CLOUD_UNTRUSTED?.why ?? null,
+      cloudAttempts, cloudSlots, cloudRunning: cloudRunning + cloudAttempts, cloudLimit: cloudCapN, cloudAdjusted: !!CLOUD_CAP, cloudHeld, cloudUntrusted: CLOUD_UNTRUSTED?.why ?? null,
       localSpare: LOCAL_SPARE, personUse: PERSON.on, reserve: localOnlyAhead(step.ahead),
       rerun: rerunAllowed.has(t.key), resume: toResume(t), handoff: toHandoff(t), cloudFix: cloudFixOf(t), archiveWait: archiveWaitOf(t),
       dbDown: !!dbDown, dbUp: !HEALTH.reused && HEALTH.results?.database?.ok === true, fetchLimit: SETUP_FETCH_S }),

@@ -40,13 +40,13 @@ const sets = (as) => as.filter((a) => a.type === 'set').flatMap((a) => a.fields)
 // is running for the next candidate's per-file budget (a file `files` gives two tickets has one place),
 // and `onStart` stands in for the start's effects.
 // A full verdict goes on to the next candidate, as pass.mjs does: one on the other kind of slot may start.
-function loop(cands, { slots = 2, cloudSlots = 4, files = {}, answers = {}, per = {}, onStart = () => {} } = {}) {
+function loop(cands, { slots = 2, cloudSlots = 4, files = {}, answers = {}, per = {}, onStart = () => {}, cloudAdjusted = false } = {}) {
   const st = { attempts: 0, cloudAttempts: 0, running: [], stop: false, dbDown: false };
   const atBudget = (key) => (files[key] ?? []).some((f) => st.running.some((k) => (files[k] ?? []).includes(f)));
   const verdicts = [];
   const said = [];
   for (const tk of cands) {
-    const s = snap(tk, { attempts: st.attempts, slots, stop: st.stop, dbDown: st.dbDown, cloudAttempts: st.cloudAttempts, cloudSlots, cloudRunning: st.cloudAttempts, cloudLimit: cloudSlots });
+    const s = snap(tk, { attempts: st.attempts, slots, stop: st.stop, dbDown: st.dbDown, cloudAttempts: st.cloudAttempts, cloudSlots, cloudRunning: st.cloudAttempts, cloudLimit: cloudSlots, cloudAdjusted });
     const actions = runSteps({ name: 'spawn loop', snapshot: () => s, decide: decideSpawn,
       handlers: handlersFor({ 'file-budget': (a) => atBudget(a.key), ...answers, ...(per[tk.key] ?? {}) },
         { 'take-slot': () => { st.attempts += 1; }, 'take-cloud-slot': () => { st.cloudAttempts += 1; }, 'db-down': () => { st.dbDown = true; } }),
@@ -240,6 +240,9 @@ const { threw, calls } = withNoIo(() => {
     t('#1564 AC5 at the cloud limit, the next cloud ticket does not start, and a local one still does', brief(atLimit.verdicts), 'C:start(cloud) D:skip(full) A:start(local)');
     t('#1564 AC4 its wait names the cloud limit, not the worker count', atLimit.said.at(-1),
       'D: waits for a cloud session (1 of 1 running, §3b "Cloud sessions at once"); local slots go first to tickets that must run here. The next pass looks again');
+    const adjusted = loop([cloud('C'), cloud('D'), ticket('A')], { slots: 2, cloudSlots: 1, cloudAdjusted: true });
+    t('issue-1711 with the cap adjusted from data, its wait names that cap, not the §3b row', adjusted.said.at(-1),
+      'D: waits for a cloud session (1 of 1 running, the cloud cap, adjusted from data); local slots go first to tickets that must run here. The next pass looks again');
     // #1626 AC3: each kind takes its own slot, and a file shared across the two is still held.
     const localWaits = loop([ticket('A'), ticket('B'), cloud('C')], { slots: 1, cloudSlots: 1 });
     t('#1626 AC3 a cloud ticket starts while a local ticket ahead of it waits for a local slot', brief(localWaits.verdicts), 'A:start(local) B:skip(full) C:start(cloud)');

@@ -121,6 +121,21 @@ export const jobTokensOn = (v) => String(v ?? '').trim() === 'on';
 export const LOCK_PRIORITY_KEY = 'lock-priority-repair';
 const LOCK_PRIORITY_MODES = Object.freeze(['off', 'log', 'on']);
 export const lockPriorityMode = (v) => { const s = String(v ?? '').trim(); return LOCK_PRIORITY_MODES.includes(s) ? s : 'off'; };
+// Cloud cap: adjust from data (cloud-cap.mjs reads them). Here, as this file imports nothing: some
+// suites run it on its own.
+export const CLOUD_ADJUST_KEY = 'cloud-cap-adjust';
+export const CLOUD_WINDOW_KEY = 'cloud-cap-window-min';
+export const CLOUD_ADJUST_FORM = /^on\s+(\d+)\s*-\s*(\d+)$/;
+// What is wrong with a cloud-cap-adjust value, or null: `off`, or `on <floor>-<ceiling>` with the floor
+// at most the ceiling.
+export function cloudAdjustProblem(raw) {
+  const v = String(raw ?? '').trim();
+  if (v === 'off') return null;
+  const m = CLOUD_ADJUST_FORM.exec(v);
+  if (!m) return `\`${CLOUD_ADJUST_KEY}\` is "${v}": want off, or on <floor>-<ceiling> (e.g. on 2-8)`;
+  if (Number(m[1]) > Number(m[2])) return `\`${CLOUD_ADJUST_KEY}\` is "${v}": want the floor (${m[1]}) at most the ceiling (${m[2]})`;
+  return null;
+}
 // The bench's quota settings: Sizing rows no proposal makes, set by `desk-env machine set` from the
 // user's answers and read by bench-quota.mjs.
 export const BENCH_CAP_KEY = 'bench-cap-points';
@@ -172,6 +187,11 @@ const BENCH_RULES = Object.freeze({
   'worker-cap-swap-gb': { ok: (n) => n >= 0, want: 'a number of GB', why: 'GB of swap in use over which the cap is lowered' },
   'worker-cap-lock-share': { ok: (n) => n > 0 && n <= 1, want: 'a share over 0, at most 1', why: 'lock waits as a share of the hold point that a raise must stay under' },
   'worker-cap-open-prs': { ok: (n) => Number.isInteger(n) && n >= 0, want: 'a whole number of PRs', why: 'open PRs a raise must stay at or under; 2 x the cap when unset' },
+  // Cloud cap: adjust from data (cloud-cap.mjs).
+  [CLOUD_ADJUST_KEY]: { text: true, problem: (v) => cloudAdjustProblem(v),
+    why: 'Cloud cap: adjust from data: on <floor>-<ceiling> raises or lowers the cloud cap by one from measured cloud signals; off when unset' },
+  [CLOUD_WINDOW_KEY]: { ok: (n) => n > 0, want: 'a number of minutes over 0',
+    why: 'minutes every cloud signal must stay good before the cloud cap rises, and between changes; 60 when unset' },
 });
 // The lever rows profileProblems checks, each with what reads as off when its row is wrong.
 const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], ['vmmem-reclaim', 'the WSL reclaim stays off']]);
