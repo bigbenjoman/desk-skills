@@ -6,10 +6,10 @@
 // Settings set to "Always the supervisor", has the supervisor show it. held() keeps production always on
 // and holds back a kind turned off, a muted repo and quiet hours; once Desk has gone, flushUnread shows
 // what it never read, once. Runs nothing; writes a temp folder only.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { scratch } from './scratch.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -17,8 +17,7 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
 const N = await import(join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'notify-sender.mjs'));
 const { DEFAULT_NOTIFY, held, inQuiet, kindOf, normalizeNotify, notifierFresh, readNotifyPrefs, routeOf, send } = N;
 
-const dir = mkdtempSync(join(tmpdir(), 'notify-sender-'));
-process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
+const dir = scratch('notify-sender-');
 const NOW = Date.parse('2026-11-28T10:01:00Z');
 const beat = (b) => writeFileSync(join(dir, 'notifier.json'), JSON.stringify({ pid: 4242, at: '2026-11-28T10:00:40Z', read: 0, ...b }));
 const outbox = () => { try { return readFileSync(join(dir, 'notify-outbox.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
@@ -89,8 +88,7 @@ t('the ask to promote a production-broken fix shows in quiet hours and a mute', 
 
 // ---- what Desk never showed ------------------------------------------------------------------------------
 const { flushUnread, TAKEN_FILE } = N;
-const fdir = mkdtempSync(join(tmpdir(), 'notify-flush-'));
-process.on('exit', () => rmSync(fdir, { recursive: true, force: true }));
+const fdir = scratch('notify-flush-');
 const fbeat = (b) => writeFileSync(join(fdir, 'notifier.json'), JSON.stringify({ pid: 4242, at: '2026-11-28T10:00:40Z', read: 0, ...b }));
 const flush = (over = {}) => flushUnread({ show, dir: fdir, now: () => NOW, isAlive: live, ...over });
 fbeat();
