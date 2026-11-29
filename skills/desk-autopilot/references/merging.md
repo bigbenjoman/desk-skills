@@ -35,12 +35,14 @@ say so rather than letting them queue.
 `desk-clearance`, in `desk-ticket` and here: on the **exact head commit** being merged, every §4
 Required checks entry completed with success (**a skipped one passes**, as branch protection counts it); no other check failed, errored,
 timed out or is still queued or running, unless §4 Advisory checks names it; and at least one check
-completed with success. With Required checks `none`, the second and third clauses still apply.
-The driver also waits for every §4 Merge extra checks entry to complete with success on that head
-(not reported, running or skipped holds the merge; failed is red, and never waived as flaky). The
+completed with success. With Required checks `none`, the second and third clauses still apply. The
 merge is pinned to that commit, `gh pr merge <n> --<§4 Merge method> --match-head-commit <sha>`, so a
 push after the checks cannot be merged unchecked. With §4 Branch protection `none`, GitHub will
 accept a merge with red checks, so the rule is enforced only by you and the driver.
+
+**The merge driver also waits for every §4 Merge extra checks entry** to complete with success on
+that same head: not reported, running or skipped holds the merge; failed is red, and never waived as
+flaky.
 
 **Every merge is claimed and recorded** in the machine-wide merge log, so the merge driver and
 another session never race one PR and who merged it is on record. Before merging or arming:
