@@ -19,11 +19,14 @@ const GH_TIMEOUT_MS = 30 * 1000;
 const FIELDS = 'number,title,url,state,isDraft,mergeable,mergeStateStatus,reviewDecision,latestReviews,headRefOid,headRefName,baseRefName,mergedAt,statusCheckRollup';
 export const NO_PR = 'No PR yet. The worker opens one at stage 7/9 (PR).';
 
-// gh with no shell, in an environment without the calling repo's own variables: { exit, stdout, stderr }.
-export const runGh = (args) => new Promise((resolve) => {
-  execFile('gh', args, { env: otherRepoEnv(), shell: false, timeout: GH_TIMEOUT_MS, maxBuffer: 32 << 20, encoding: 'utf8' },
+// Command `file` with no shell: { exit, stdout, stderr }, exit null when it did not exit with a code (a
+// timeout, or no such command). desk-ui.mjs runs desk's own commands with it, and the tabs gh and desk-jira.
+export const execOut = (file, args, { cwd, env, timeout, maxBuffer = 32 << 20 }) => new Promise((resolve) => {
+  execFile(file, args, { cwd, env, shell: false, timeout, maxBuffer, encoding: 'utf8' },
     (err, stdout, stderr) => resolve({ exit: err ? (Number.isInteger(err.code) ? err.code : null) : 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') }));
 });
+// gh in an environment without the calling repo's own variables.
+export const runGh = (args) => execOut('gh', args, { env: otherRepoEnv(), timeout: GH_TIMEOUT_MS });
 
 const clock = (iso) => new Date(iso).toTimeString().slice(0, 5);
 // A link the window may open: GitHub's own pages only.

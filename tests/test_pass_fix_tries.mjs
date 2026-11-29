@@ -3,7 +3,7 @@
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideFixTries, decideOutage, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { reviewerGated } from '../desk/bin/pass/shared.mjs';
-import { parseOperatorChecks } from '../desk/bin/fix-tries.mjs';
+import { parseOperatorChecks, confirmMergeable } from '../desk/bin/fix-tries.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -179,7 +179,7 @@ const lines = (as, type = 'out') => as.filter((a) => a.type === type).map((a) =>
   const wide = applied(drive(snap([[wideTk, green]]), { feedback: wideFb, reads: wideReads(['src/card.tsx']) }))[0]?.call;
   t('a ready PR\'s widening round past triage\'s files is the person\'s scope question, not a fix try', j([wide?.call, /^review gaps only you can settle: PERSON'S CALL: AC2 reads wider than the title \("Show the avatar on the people list"\)/.test(wide?.why ?? '')]), j(['stuck', true]));
   const inside = applied(drive(snap([[wideTk, green]]), { feedback: wideFb, reads: wideReads([]) }))[0]?.call;
-  t('inside triage\'s files it is not', inside?.why?.startsWith('review gaps only you can settle'), false);
+  t('inside triage\'s files it is not: the gap at its new file:line gets its try', j([inside?.call, (inside?.why ?? '').startsWith('review gaps only you can settle')]), j(['requeue', false]));
   const moved = drive(snap([[tk(), green]]), { feedback: { ...fb, head: 'd'.repeat(40) } });
   t('threads read at another head make no try', applied(moved).length, 0);
   const worked = { head: HEAD, left: [{ id: 'TH1', text: 'a thread' }], decision: null, review: null, payload: {} };
@@ -464,6 +464,12 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1669 AC1 it is neither parked nor reported apart from the try', j(types(tried).filter((x) => x === 'park' || x === 'report')), '[]');
   const parkedTry = rDrive(rSnap([[parkedT, conflicting, { parked: true }]]));
   t('issue-1669 AC1 a ticket the advance step parked is requeued for the try', j(applied(parkedTry).map((x) => x.parked)), '[true]');
+  // issue-1743: GitHub calls it MERGEABLE, merge-tree against the base finds the conflict (pass.mjs reads
+  // the resume's status through confirmMergeable, as the advance step's conflict read does): the parked
+  // ticket goes to its conflict try, not back to a Stage 7 that would park it again.
+  const treeDirty = confirmMergeable({ ...mergeable, base_head: 'c'.repeat(40) }, null, () => ['src/a.ts']);
+  const treeTry = rDrive(rSnap([[parkedT, treeDirty, { parked: true }]]));
+  t('issue-1743 a parked Stage 7 ticket whose PR only merge-tree finds in conflict goes to its conflict try', j(applied(treeTry).map((x) => [x.call?.fix?.kind, x.parked])), j([['conflict', true]]));
   // A §3 row that is not yes: parked, not resumed and not sent; its files are never read.
   const rowPark = rDrive(rSnap([[seven, conflicting]], { conflictRows: ask }));
   const pk = rowPark.find((x) => x.type === 'park');

@@ -369,6 +369,43 @@ gone gonedry; out=$(AUTOPILOT_DRY_RUN=1 node "$B/pass.mjs" 2>&1)
 check "DS-964 a dry run says it would recreate the base, and pushes nothing" \
   '! git -C "$C/origin.git" rev-parse -q --verify refs/heads/feat/x >/dev/null && [[ "$out" == *"base sync (dry run): feat/x is missing on origin"*"would recreate it at main'"'"'s head"* ]]'
 
+# A base push starts a preview build, so with §4 Vercel set it holds the preview-build slot.
+# vercel <mode>: the case's config names team acme, and its machine profile sets the kind to <mode>.
+# held: another push's preview build holds acme's one slot. lease_log: the case's lease events.
+vercel(){
+  printf '## 4. Tools\n| Field | Value |\n|---|---|\n| Vercel | `acme` |\n' >> "$C/config.md"
+  printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `lease-kinds` | `preview-build=%s` | test |\n' "$1" > "$C/machine.md"
+  export DESK_MACHINE="$C/machine.md" DESK_LEASE_DIR="$C/leases"
+}
+held(){ node "$B/desk-env.mjs" lease acquire preview-build acme --ttl 600 --no-owner --label "another PR's push" >/dev/null 2>&1; }
+lease_log(){ cat "$C/leases/"*.jsonl 2>/dev/null; }
+base_units(){ node "$B/leases.mjs" list --json 2>/dev/null | jq -c 'select(.label == "acme/widgets@feat/x")'; }
+fresh slotbusy; vercel on; held; tip=$(origin_tip); pass
+check "DS-1086 AC1 a base sync with the preview-build slot taken pushes nothing" "[ \"\$(origin_tip)\" = \"$tip\" ] && [ -z \"\$(git -C $BWT status --porcelain)\" ] && [ \"\$(git -C $BWT rev-parse HEAD)\" = \"$tip\" ]"
+check "DS-1086 AC1 and logs that it waits for the preview-build slot" \
+  '[[ "$out" == *"base sync: waits for the preview-build slot (the push to feat/x waits on the preview build for acme: "*"another PR'"'"'s push"*"); nothing pushed, and a later pass syncs it"* ]]'
+check "DS-1086 AC1 it records no stuck sync for the person" '[ "$(jq -r .base_sync_stuck "$DESK_QUEUE")" = null ]'
+rm -rf "$C/leases"; pass
+check "DS-1086 AC2 once the slot is free the base is synced and pushed" 'origin_has_main && [[ "$out" == *"merged 2 commit(s) from main into feat/x and pushed"* ]]'
+check "DS-1086 AC2 the lease log shows the base push's preview-build grant" 'lease_log | jq -e "select(.event == \"grant\" and .kind == \"preview-build\" and .label == \"acme/widgets@feat/x\")" >/dev/null'
+check "DS-1086 AC2 the unit is kept for the push's build, lapsing at its TTL" '[ "$(base_units | jq -r .ttl)" = 1200 ]'
+# A refused push started no build, so it gives back the unit it took.
+fresh slotrefused; vercel on; printf '#!/bin/sh\necho "error: GH006: Protected branch update failed for refs/heads/feat/x." >&2\nexit 1\n' > "$C/origin.git/hooks/pre-receive"
+chmod +x "$C/origin.git/hooks/pre-receive"; pass
+check "DS-1086 a refused base push releases the unit it took" \
+  '[[ "$out" == *"the push to feat/x was refused"* ]] && [ -z "$(base_units)" ] && lease_log | jq -e "select(.event == \"release\" and .label == \"acme/widgets@feat/x\")" >/dev/null'
+gone slotgone; vercel on; held; pass
+check "DS-1086 AC3 a merged, deleted base is not recreated while the slot is taken" \
+  '! git -C "$C/origin.git" rev-parse -q --verify refs/heads/feat/x >/dev/null && [[ "$out" == *"base sync: waits for the preview-build slot (feat/x is missing on origin, and recreating it at main'"'"'s head "*" waits on the preview build for acme: "* ]] && ! spawned'
+rm -rf "$C/leases"; pass
+check "DS-1086 AC3 once the slot is free it is recreated, under the slot" \
+  '[ "$(origin_tip)" = "$(git -C "$C/origin.git" rev-parse main)" ] && [[ "$out" == *"so it was recreated at main"* ]] && [ "$(base_units | jq -r .ttl)" = 1200 ]'
+for mode in off shadow; do
+  fresh "slot$mode"; vercel "$mode"; held; pass
+  check "DS-1086 AC4 preview-build $mode: the base sync pushes as before, the slot taken or not" 'origin_has_main && [[ "$out" == *"merged 2 commit(s) from main into feat/x and pushed"* ]] && [[ "$out" != *"waits for the preview-build slot"* ]]'
+done
+unset DESK_MACHINE DESK_LEASE_DIR
+
 # A dry run probes and pushes nothing.
 fresh dry; tip=$(origin_tip); out=$(AUTOPILOT_DRY_RUN=1 node "$B/pass.mjs" 2>&1)
 check "a dry run pushes nothing and says what it would merge" '[ "$(origin_tip)" = "$tip" ] && [[ "$out" == *"would merge 2 commit(s)"* ]]'

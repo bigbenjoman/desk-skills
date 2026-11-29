@@ -1,9 +1,10 @@
 // suite: lever registry (each lever's layer, metrics, trips, code and preconditions in one place)
 // layer: L1
-import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, LeverRegistryError, loadRegistry, lever, trialable, preconditions, REASON_CODES, isValued } from '../desk/bin/lever-registry.mjs';
+import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, LeverRegistryError, loadRegistry, lever, trialable, preconditions, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints } from '../desk/bin/lever-registry.mjs';
 import { LEVERS, MODEL_BASELINE, parseLevers, parseWorkerModels } from '../desk/bin/desk-env.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -140,6 +141,30 @@ const ownGuard = (g) => ({ ...ENTRIES, memory: { ...ENTRIES.memory, guardrails: 
 t('a guardrail of a lever\'s own may not reuse a shared key', loadError(ownGuard({ acceptance: { metric: 'x', margin: { max_rate_ratio: 1.1 } } })), 'lever-registry: lever "memory" has guardrail "acceptance", which is a shared one');
 t('a guardrail of a lever\'s own needs a margin', loadError(ownGuard({ pings: { metric: 'pings per ticket' } })), 'lever-registry: lever "memory" has guardrail "pings" with no metric or rate-ratio margin');
 t('rows that name nothing fail loading', loadError({ ...ENTRIES, memory: { ...ENTRIES.memory, rows: '' } }), 'lever-registry: lever "memory" is missing "rows"');
+
+// A part's fingerprint covers only the lines its markers hold.
+const files = (o) => (p) => (Object.hasOwn(o, p) ? Buffer.from(o[p]) : null);
+const PART = [{ path: 'a.sh', part: 'p' }];
+const marked = (inside, outside = 'echo before') => `${outside}\n# lever-part: p start\n${inside}\n# lever-part: p end\necho after\n`;
+const fpOf = (o, code = PART) => codeFingerprint(code, files(o));
+t('DS-1065 AC1 only the part is hashed: an edit outside it leaves the fingerprint', fpOf({ 'a.sh': marked('run it') }).fp, fpOf({ 'a.sh': marked('run it', 'echo something else') }).fp);
+t('DS-1065 AC1 an edit inside the part changes it', fpOf({ 'a.sh': marked('run it') }).fp === fpOf({ 'a.sh': marked('run it twice') }).fp, false);
+t('DS-1065 AC1 the part is the lines between its markers', partOf(marked('one\ntwo'), 'p'), 'one\ntwo');
+t('DS-1065 a part marked in two places is both blocks, in order', partOf('# lever-part: p start\na\n# lever-part: p end\nx\n// lever-part: p start\nb\n// lever-part: p end\n', 'p'), 'a\nb');
+t('DS-1065 another part\'s markers are not its text', partOf('# lever-part: p start\na\n# lever-part: q start\nb\n# lever-part: q end\n# lever-part: p end\n', 'p'), 'a\nb');
+t('DS-1065 an end with no start, or a start never ended, is no part', [partOf('a\n# lever-part: p end\n', 'p'), partOf('# lever-part: p start\na\n', 'p'), partOf('# lever-part: p start\n# lever-part: p start\na\n# lever-part: p end\n', 'p')].join(' '), '  ');
+const unmarked = fpOf({ 'a.sh': 'echo before\nrun it\n' });
+t('DS-1065 AC2 a part whose markers are missing makes the lever null, never a whole-file hash', `${unmarked.fp} ${unmarked.missing.join(' ')}`, 'null a.sh');
+const mixed = fpOf({ 'a.sh': 'no markers\n', 'b.mjs': 'whole\n' }, [...PART, { path: 'b.mjs' }]);
+t('DS-1065 AC2 even beside a whole file that reads', `${mixed.fp} ${mixed.missing.join(' ')}`, 'null a.sh');
+const asBefore = createHash('sha256').update(`b.mjs\0${6}\0`).update('whole\n').digest('hex').slice(0, 16);
+t('DS-1065 a whole file hashes as it always has, so a lever with no part keeps its fingerprint', fpOf({ 'b.mjs': 'whole\n' }, [{ path: 'b.mjs' }]).fp, asBefore);
+t('DS-1065 AC3 every declared part has its markers in its file', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.part && partOf(readFileSync(join(ROOT, c.path), 'utf8'), c.part) == null).map((c) => `${c.path} (${c.part})`).join(', '), '');
+t('DS-1065 AC3 the parts declared: the preflight block, effort, model finder, startModel, wrappers and review reuse', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.part).map((c) => `${c.path}:${c.part}`).sort().join(' '),
+  ['desk/bin/spawn-worker.sh:preflight block', 'desk/bin/worker-settings.mjs:wrappers', 'desk/bin/undraft.mjs:review reuse', 'desk/bin/review-threads.mjs:review reuse', 'desk/bin/desk-env.mjs:effort', 'desk/bin/desk-env.mjs:model finder', 'desk/bin/pass.mjs:startModel'].sort().join(' '));
+const inTree = (p) => join(ROOT, p);
+t('DS-1065 AC3 every lever has a fingerprint of the code in this tree', Object.entries(leverFingerprints(REGISTRY, inTree).fp).filter(([, v]) => !v).map(([k]) => k).join(' '), '');
+// The recount's map from git history starts git, so it is tested in the L2 test_lever_fp_history.mjs.
 
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }
 console.log('all checks passed');

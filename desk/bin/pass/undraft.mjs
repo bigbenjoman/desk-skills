@@ -38,7 +38,7 @@
 //   undraft-error {line}               a gh pr ready that failed, for the pass record
 //   evidence-failures {items}          settle the drafts whose evidence run failed, together
 import { undraftCall, undraftComment, personHold, repairSaid, verdictReadAt } from '../undraft.mjs';
-import { reviewFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, prInConflict } from '../fix-tries.mjs';
+import { reviewFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, prInConflict, treeConflicting } from '../fix-tries.mjs';
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { dragCells, dragFiles } from '../evidence.mjs';
 import { set, say, cloudHead, verdictHandle } from './shared.mjs';
@@ -176,7 +176,10 @@ export function* decideUndraft(snap) {
     const { carry, scope, baseMerge, behind } = reads.baseMoves(t, head);
     // The logins whose verdict counts on this PR: the handle's, and a cloud ticket's PR opener's on its own PR.
     const handle = verdictHandle(t, n, cfg.handle);
-    const c = undraftCall(t, { number: n, head, base: v.baseRefName ?? null, baseHead: s.base_head ?? null, branch: v.headRefName ?? null, mergeState: v.mergeStateStatus, mergeable: v.mergeable, body: v.body, reviews: v.reviews, comments: v.comments, checks: latestPerCheck(normaliseRollup(v.statusCheckRollup)), carry, scope },
+    // A head merge-tree found in conflict with the base though GitHub said MERGEABLE (fix-tries.mjs
+    // confirmMergeable, on this pass's status read) reads as in conflict here too.
+    const merge = treeConflicting(s, head) ? { mergeState: 'DIRTY', mergeable: 'CONFLICTING' } : { mergeState: v.mergeStateStatus, mergeable: v.mergeable };
+    const c = undraftCall(t, { number: n, head, base: v.baseRefName ?? null, baseHead: s.base_head ?? null, branch: v.headRefName ?? null, ...merge, body: v.body, reviews: v.reviews, comments: v.comments, checks: latestPerCheck(normaliseRollup(v.statusCheckRollup)), carry, scope },
       { ...passCfg, verdictHandle: handle, passAt: snap.at, spine, ...reads.driver(n, head), built: (h) => reads.built(n, h), behind, evidenceRun: (h) => reads.evidenceRun(n, h), shotDir: reads.shotDir(t),
         // Files a preview-database PR's cells name that did not pass its error-page check as they are count
         // as not taken, so a capture worker takes and checks them rather than their being uploaded.
@@ -196,7 +199,8 @@ export function* decideUndraft(snap) {
     // recorded in the ticket ledger with where it was reviewed; one carried to the head, where it was
     // reviewed at the commit it was carried from.
     const read = verdictReadAt(v.reviews, handle, head, cloudHead(t), c.carried ?? null);
-    if (read && !snap.dry) yield { type: 'verdict-read', key: t.key, pr: n, head, location: read.location };
+    // The reviews and base go with it, for a cloud verdict's shadow review (shadow-review.mjs enroll).
+    if (read && !snap.dry) yield { type: 'verdict-read', key: t.key, pr: n, head, location: read.location, reviews: v.reviews, base: v.baseRefName ?? null, handle };
     // A person who put it back to draft holds it, whatever the call: no undraft, no rerun or check
     // build, and no review or fix worker. The events are read only where the record cannot settle it
     // and the call would act.

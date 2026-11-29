@@ -111,7 +111,7 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "AC1: files all in another configured repo: no worker, admitted there, out of this queue" \
   '! spawned SV-3986 && admitted SV-3986 && [ "$(qg SV-3986 "")" = null ]'
 check "AC1: intake.mjs admit ran in the other repo's checkout, with none of this batch's state or queue" \
-  '[ "$(jq -r "select(.key == \"SV-3986\") | [.cwd, .dir, (.args | join(\" \")), (.state | tostring), (.queue | tostring)] | join(\",\")" "$T/intake.log")" = "$(cd "$T/studia-web" && pwd -P),$T/studia-web,admit SV-3986 --by pass --json,null,null" ]'
+  '[ "$(jq -r "select(.key == \"SV-3986\") | [.cwd, .dir, (.args | join(\" \")), (.state | tostring), (.queue | tostring)] | join(\",\")" "$T/intake.log")" = "$(cd "$T/studia-web" && pwd -P),$T/studia-web,admit SV-3986 --by pass --json --assign no,null,null" ]'
 check "DS-800: the admit there names this repo as the one handing it over, so this repo's copy does not refuse it" \
   '[ "$(jq -r "select(.key == \"SV-3986\") | .from" "$T/intake.log")" = acme__zendesk ]'
 check "AC1: the report names the repo it went to" \

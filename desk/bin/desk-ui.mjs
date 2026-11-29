@@ -43,6 +43,8 @@
 // of <slug> holding the ticket. GET …/<KEY>/pr is its PR as GitHub has it now (desk-ui-ticket.mjs), read
 // with this computer's gh and cached for 60 s, or the last pass's copy when gh does not answer, its verdict
 // desk-q-model.mjs prVerdictJson's; GET …/<KEY>/pr/jobs/<id>/log is the last 40 lines of one of its checks' job logs.
+// GET …/<KEY>/jira is the ticket as Jira has it now (desk-ui-jira.mjs), read with desk-jira in the repo's
+// checkout and cached for 30 s, its HTML sanitised here; or why it can't be (no Jira site, a refused token).
 //
 // The Inbox: GET /api/inbox is needs-you.mjs list --json --no-settle, which writes nothing, with
 // `settled_at` (the last settling list's time), `github` (what the last check of GitHub found:
@@ -84,10 +86,15 @@
 //   GET /api/repos/<slug>/tickets/<KEY>/rounds/<n>   { round, events }: an earlier round's events (its
 //        last part), for the stream's Show round <n>. A running base conflict fix's log is read by its
 //        id (desk-env baseFixKey) on these routes and the stream, as GET /api/workers lists it.
+//
+// Terminals (desk-ui-terminals.mjs): held by the pty daemon (desk-ptyd.mjs, launchd com.desk-skills.ptyd),
+// so they outlive this server. server.terminals.openSkill({ repo, skill, ticket? }) opens /<skill>
+// [ticket] in the ticket's worktree on the repo's subscription; attach answers with the last 256 KB.
+// GET /api/meta's features.ptyd is false while no daemon answers: Desk then has no terminals.
 import { createServer } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { dirname, extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -95,14 +102,19 @@ import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { makeFeed } from './desk-ui-events.mjs';
 import { ID as SESSION_ID, makeBroker, seedPrompt, shownArgs } from './desk-ui-sessions.mjs';
-import { makePrReader } from './desk-ui-ticket.mjs';
+import { execOut, makePrReader } from './desk-ui-ticket.mjs';
+import { makeJiraReader } from './desk-ui-jira.mjs';
 import * as S from './desk-ui-settings.mjs';
 import { makeWorkerStreams, resultBody, roundEvents } from './desk-ui-worker.mjs';
+import { priorityOf } from './candidates.mjs';
+import { makeTerminals } from './desk-ui-terminals.mjs';
+import { socketPath as ptydSocket } from './desk-ptyd.mjs';
 import { AGENTS, forwardOnMain, gitIn, oldCode, readInstalled, runningVersion } from './installed.mjs';
 import { loginEnv, readSubscriptions, repoSubscription, tilde } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
+import { claimWorktree } from './claims.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
-import { launchctl, launchdDomain as domain, platform, plist } from './run-by.mjs';
+import { agentLoaded, launchctl, launchdDomain as domain, loadAgent, platform, unloadAgent } from './run-by.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PORT = 4823;
@@ -177,13 +189,7 @@ const binDir = () => (testHome() && process.env.DESK_UI_TEST_BIN) || HERE;
 const auditFile = () => join(logDir(), 'audit.jsonl');
 
 // A desk command at `file`, through no shell: { exit, stdout, stderr }, exit null when it did not exit with a code.
-function run(file, args, { cwd, env }, timeout = WRITE_TIMEOUT_MS) {
-  return new Promise((resolve) => {
-    execFile(process.execPath, [file, ...args],
-      { cwd, env, shell: false, timeout, maxBuffer: 1 << 20, encoding: 'utf8' },
-      (err, stdout, stderr) => resolve({ exit: err ? (Number.isInteger(err.code) ? err.code : null) : 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') }));
-  });
-}
+const run = (file, args, { cwd, env }, timeout = WRITE_TIMEOUT_MS) => execOut(process.execPath, [file, ...args], { cwd, env, timeout, maxBuffer: 1 << 20 });
 
 function audit(route, argv, exit, more = {}) {
   try {
@@ -281,6 +287,7 @@ const openTerminal = (dir) => new Promise((resolve) => {
 const START_FIELDS = new Set(['purpose', 'repo', 'ticket', 'mode', 'login']);
 const FOLDER_FIELDS = new Set(['folder']);
 const PURPOSES = new Set(['park', 'ticket', 'blank']);
+const SKILL = /^desk-[a-z][a-z0-9-]{0,40}$/;
 const EMAIL = /^[^\s@`]{1,128}@[^\s@`]{1,128}\.[^\s@`]{1,63}$/;
 const MAX_MESSAGE = 16000;
 const MAX_MESSAGE_BODY = 6 * MAX_MESSAGE + 1024;
@@ -327,9 +334,11 @@ const openFile = (file) => new Promise((resolve) => {
 // (readUpdates), `open(file)` for the install log (openFile), `appEveryMs` for the app build's watch and
 // `running()` for the desk commit this server runs (runningVersion).
 // `chat` passes the conversations' options: `seed(about)` -> the quotes (parkSeed), `now`, `checkMs`.
-// `pr` passes options to the ticket page's PR reader (makePrReader): the tests' gh stub and clock.
+// `pr` passes options to the ticket page's PR reader (makePrReader): the tests' gh stub and clock; `jira`
+// the same to its Jira reader (makeJiraReader): a desk-jira stub and clock.
 // `workers` passes options to the worker log streams (makeWorkerStreams): the tests' rate and poll.
-export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, github = probeGitHub, chat = {}, pr = {}, settings = {}, workers = {} } = {}) {
+// `ptyd` names the pty daemon's socket (desk-ptyd.mjs socketPath).
+export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, github = probeGitHub, chat = {}, pr = {}, jira = {}, settings = {}, workers = {}, ptyd = ptydSocket() } = {}) {
   const origin = `http://${HOST}:${p}`;
   const hosts = new Set([`${HOST}:${p}`, `localhost:${p}`]);
   const sessions = new Map(); // session id -> { load, expires }
@@ -341,11 +350,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   const clock = events.now ?? Date.now; // the feed's, which dates each model it reads
   const prs = makePrReader(pr);
   const streams = makeWorkerStreams({ tilde, ...workers });
+  const jiras = makeJiraReader(jira);
   const seed = chat.seed ?? parkSeed;
   // A conversation's child runs in its repo's checkout on its subscription's login folder, with no
   // API key, so it is billed to that subscription.
   const broker = makeBroker({ file: sessionsFile(), now: chat.now, checkMs: chat.checkMs,
     envOf: (e) => ({ ...loginEnv({ tool: 'claude', configDir: e.configDir }, E.otherRepoEnv()), DESK_REPO_DIR: e.cwd, DESK_REPO_ROOT: e.cwd }) });
+  // The terminals live in the pty daemon, so they outlast this server; it only asks for them.
+  const terminals = makeTerminals({ socket: ptyd });
 
   const send = (res, status, body, type = 'application/json; charset=utf-8', extra = {}) => {
     const text = Buffer.isBuffer(body) ? body : type.startsWith('application/json') ? JSON.stringify(body) : String(body);
@@ -444,7 +456,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const t = r.q.tickets[key];
     // What answer.mjs answers: a parked ticket's question or a triage question still open.
     if (!(t.state === 'parked' || (t.open_questions ?? 0) > 0)) return { refuse: [400, 'answer', `${repo} ${key} has no question to answer.`] };
-    if (approve && !(t.state === 'parked' && t.park?.approve)) return { refuse: [400, 'approve', `${repo} ${key} has no write awaiting approval.`] };
+    const { approveOf } = await import('./batch-state.mjs');
+    if (approve && !approveOf(t)) return { refuse: [400, 'approve', `${repo} ${key} has no write awaiting approval.`] };
     let at;
     try { at = Q.checkoutOf(r, 'answer it'); } catch (e) { return { refuse: [409, 'checkout', e.message] }; }
     const flag = approve ? ['--approve'] : [];
@@ -519,13 +532,13 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return { required: list('required-checks'), advisory: list('advisory-checks'), flaky: G.parseFlaky(list('flaky-checks')).flaky.map((f) => f.name) };
   }
 
-  // The ticket page's reads: the ticket, its PR, or one of its PR's job logs (`sub`, `job`).
+  // The ticket page's reads: the ticket, its PR, one of its PR's job logs, or its Jira ticket (`sub`, `job`).
   async function ticketRead(res, slugPart, keyPart, sub, job) {
     let slug, key;
     try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); } catch { return refuse(res, 400, 'ticket', 'That is not a ticket key.'); }
     // Any id a queue admits (desk-env.mjs SAFE_ID), a lowercase base-red- one included.
     if (!E.SAFE_ID.test(key) || key.includes('..')) return refuse(res, 400, 'ticket', 'That is not a ticket key.');
-    let t, recorded, verdict;
+    let t, recorded, verdict, repo;
     try {
       const { Q, all } = await loadAll();
       const h = await holding(all, slug, key);
@@ -538,9 +551,12 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       // A ticket on a fix try keeps the copy the pass recorded while it was done.
       recorded = t.pr && q.pr_status?.pr === t.pr.number ? (prStatusOf(q) ?? q.pr_status) : null;
       verdict = (ps) => Q.prVerdictJson(r, key, ps, { now: Date.now() });
+      const tracker = String(E.repoConfigValue(slug, 'tracker') ?? '').trim().split(/\s/)[0].toLowerCase();
+      repo = { name: t.repo, tracker, gh: Q.ghRepoOf(r), priority: priorityOf(E.repoConfigValues(slug, 'jira-priority')).field, at: () => Q.checkoutOf(r, `read ${key} from Jira`) };
     } catch (e) { console.error(`desk-ui: ticket: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     if (!sub) return send(res, 200, t);
-    const out = job === undefined ? await prs.pr(t, await checkKinds(slug), recorded, verdict) : await prs.log(t, job, recorded);
+    const out = sub === 'jira' ? await jiras.read(t, repo)
+      : job === undefined ? await prs.pr(t, await checkKinds(slug), recorded, verdict) : await prs.log(t, job, recorded);
     return send(res, out.status, out.body);
   }
 
@@ -614,6 +630,65 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return h ? `${who} is at ${limitName(h.type)}${h.at != null ? ` until ${resetText(h.at)}` : ''}` : null;
   };
 
+  // The login a Claude run for `slug` (named `name`) starts on: the repo's own subscription (§3b
+  // Subscription), as its workers start on it, with no subscriptions file and the row at default the
+  // login the server itself runs as; `other`, an email, only once the repo's own is at its limit.
+  // `what` names the run in a refusal. -> { login, email } | { refuse: [status, code, message] }
+  function chooseLogin(Q, all, slug, name, other, what) {
+    const subs = readSubscriptions(E.subscriptionsPath());
+    const own = loginOf(process.env.CLAUDE_CONFIG_DIR);
+    const sub = repoSubscription(subs, { value: E.repoConfigValue(slug, 'subscription'), source: 'row' });
+    const mine = !subs.exists && sub.source === 'default' ? own : sub.login;
+    // Signed out is fixed by signing in, not by another subscription (screen-spec 8.3), so it refuses
+    // whatever the request names.
+    if (!mine) return { refuse: [409, 'subscription', `${possessive(name)} subscription, ${sub.email ?? 'the default'}, is not signed in to any login here, so nothing started. Sign it in, then try again.`] };
+    const mineHeld = heldReason(Q, all, mine, `${possessive(name)} subscription${sub.email ? `, ${sub.email},` : ''}`);
+    if (other === undefined) {
+      if (mineHeld) return { refuse: [429, 'usage_limit', `${mineHeld}, so nothing started. Name another subscription for this ${what} to start it there.`] };
+      return { login: mine, email: sub.email ?? null };
+    }
+    const o = repoSubscription(subs, { value: other, source: 'request' });
+    if (!o.login) return { refuse: [400, 'login', `${other} is not one of this computer's subscriptions.`] };
+    if (!mineHeld) return { refuse: [409, 'subscription', `${possessive(name)} own subscription has room, so a ${what} runs on it: another is named only once it is at its limit. Nothing started.`] };
+    const held = heldReason(Q, all, o.login, o.email);
+    if (held) return { refuse: [429, 'usage_limit', `${held}, so nothing started.`] };
+    return { login: o.login, email: o.email };
+  }
+
+  // Opens `/<skill> [ticket]` in a terminal the pty daemon hosts, on the repo's subscription: in the
+  // ticket's worktree (the one the queue recorded, else <§2 Worktrees directory>/<ticket>) where it has
+  // one, else the repo's checkout;
+  // refused while a worker runs the ticket. The argv is built here; the daemon checks it again.
+  // `o` is { repo: slug, skill, ticket?, login?, cols?, rows? }. -> the daemon's answer ({ ok, id,
+  // sessionId, pid } plus cwd and subscription) or { ok: false, error: { code, message } }
+  async function openSkill(o = {}) {
+    const no = (code, message) => ({ ok: false, error: { code, message } });
+    const { repo: slug, skill, ticket, login: other, cols, rows } = o;
+    if (typeof skill !== 'string' || !SKILL.test(skill)) return no('skill', 'skill is a desk skill\'s name.');
+    if (ticket !== undefined && (typeof ticket !== 'string' || !KEY.test(ticket))) return no('ticket', 'ticket is a ticket key.');
+    if (other !== undefined && (typeof other !== 'string' || !EMAIL.test(other))) return no('login', 'login is the email of one of this computer\'s subscriptions.');
+    const { Q, all } = await loadAll();
+    const batches = typeof slug === 'string' ? all.filter((r) => r.slug === slug) : [];
+    if (!batches.length) return no('repo', 'That is not a configured repo.');
+    const main = batches.find((r) => r.batch == null) ?? batches[0];
+    let root;
+    try { root = Q.checkoutOf(main, `open ${skill} in`).cwd; } catch (e) { return no('checkout', e.message); }
+    let cwd = root;
+    if (ticket) {
+      if (batches.some((b) => b.q?.tickets?.[ticket]?.state === 'running')) return no('running', `A worker is running ${ticket} in its worktree, so nothing opened: wait for it to finish.`);
+      const rec = batches.map((b) => b.q?.tickets?.[ticket]).find(Boolean);
+      cwd = claimWorktree({ ...rec, key: ticket }, E.repoDirs(slug).worktrees) ?? root;
+    }
+    const chosen = chooseLogin(Q, all, slug, main.repo, other, 'terminal');
+    if (chosen.refuse) return no(chosen.refuse[1], chosen.refuse[2]);
+    const argv = ['claude', `/${skill}${ticket ? ` ${ticket}` : ''}`];
+    // DESK_REPO_ROOT stays the primary checkout, as a worker's does, even when claude runs in a worktree.
+    const env = { DESK_REPO_DIR: cwd, DESK_REPO_ROOT: root, ...(chosen.login.configDir ? { CLAUDE_CONFIG_DIR: chosen.login.configDir } : {}) };
+    const r = await terminals.open({ argv, cwd, env, cols, rows });
+    audit('terminal', argv, r.ok ? 'started' : null, { repo: slug, ticket: ticket ?? null, subscription: chosen.email, id: r.id ?? null, refused: r.ok ? null : r.error?.code ?? null });
+    return r.ok ? { ...r, cwd: tilde(cwd), subscription: chosen.email } : r;
+  }
+
   // POST /api/sessions: what the conversation is about, checked; the subscription it runs on; then the broker.
   async function startConversation(req, res, query) {
     const body = await jsonOnly(req, res, query, START_FIELDS);
@@ -634,29 +709,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       try { at = loaded.Q.checkoutOf(batches.find((r) => r.batch == null) ?? batches[0], 'talk about it'); } catch (e) { return refuse(res, 409, 'checkout', e.message); }
     } catch (e) { console.error(`desk-ui: sessions: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     const name = (batches.find((r) => r.batch == null) ?? batches[0]).repo;
-
-    // The repo's own subscription (§3b Subscription), as its workers start on it; with no subscriptions
-    // file and the row at default, the login the server itself runs as.
-    const subs = readSubscriptions(E.subscriptionsPath());
-    const own = loginOf(process.env.CLAUDE_CONFIG_DIR);
-    const sub = repoSubscription(subs, { value: E.repoConfigValue(slug, 'subscription'), source: 'row' });
-    const mine = !subs.exists && sub.source === 'default' ? own : sub.login;
-    // Signed out is fixed by signing in, not by another subscription (screen-spec 8.3), so it refuses
-    // whatever the request names. Another subscription only once the repo's own is at its limit.
-    if (!mine) return refuse(res, 409, 'subscription', `${possessive(name)} subscription, ${sub.email ?? 'the default'}, is not signed in to any login here, so nothing started. Sign it in, then try again.`);
-    const mineHeld = heldReason(Q, all, mine, `${possessive(name)} subscription${sub.email ? `, ${sub.email},` : ''}`);
-    let login, email;
-    if (other === undefined) {
-      if (mineHeld) return refuse(res, 429, 'usage_limit', `${mineHeld}, so nothing started. Name another subscription for this conversation to start it there.`);
-      login = mine; email = sub.email ?? null;
-    } else {
-      const o = repoSubscription(subs, { value: other, source: 'request' });
-      if (!o.login) return refuse(res, 400, 'login', `${other} is not one of this computer's subscriptions.`);
-      if (!mineHeld) return refuse(res, 409, 'subscription', `${possessive(name)} own subscription has room, so a conversation runs on it: another is named only once it is at its limit. Nothing started.`);
-      const held = heldReason(Q, all, o.login, o.email);
-      if (held) return refuse(res, 429, 'usage_limit', `${held}, so nothing started.`);
-      login = o.login; email = o.email;
-    }
+    const chosen = chooseLogin(Q, all, slug, name, other, 'conversation');
+    if (chosen.refuse) return refuse(res, ...chosen.refuse);
+    const { login, email } = chosen;
 
     let quotes;
     try { quotes = await seed({ slug, repo: name, ticket, purpose, batches }); } catch (e) { console.error(`desk-ui: sessions: seed: ${e.message}`); quotes = []; }
@@ -929,7 +984,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (lg) return logRead(res, lg[1], lg[2], new URLSearchParams(query));
       const rd = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/rounds\/(\d{1,6})$/);
       if (rd) return roundRead(res, rd[1], rd[2], rd[3]);
-      const tk = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)(?:\/(pr)(?:\/jobs\/(\d{1,20})\/log)?)?$/);
+      const tk = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)(?:\/(pr)(?:\/jobs\/(\d{1,20})\/log)?|\/(jira))?$/);
+      if (tk?.[5]) return ticketRead(res, tk[1], tk[2], 'jira');
       if (tk) return ticketRead(res, tk[1], tk[2], tk[3], tk[4]);
       if (path === '/api/workers') return workersList(res);
       if (path === '/api/setup') {
@@ -951,7 +1007,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       }
       if (path === '/api/meta') {
         updatesNow();
-        return send(res, 200, { version: version(), nodeVersion: process.version, shell: 'electron', port: p, ...appNow(), updates: upd.value });
+        return send(res, 200, { version: version(), nodeVersion: process.version, shell: 'electron', port: p, ...appNow(), updates: upd.value, features: { ptyd: await terminals.available() } });
       }
       return refuse(res, 404, 'not_found', 'No such route.');
     }
@@ -977,7 +1033,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     log(`${new Date().toISOString()} UPGRADE ${String(req.url ?? '').split('?')[0].slice(0, 200)} ${status.slice(0, 3)}`);
     socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\nX-Desk-Boot: ${boot}\r\n\r\n`);
   });
-  server.on('close', () => { clearInterval(appWatch); feed.stop(); broker.stop(); streams.stop(); });
+  server.on('close', () => { clearInterval(appWatch); feed.stop(); broker.stop(); streams.stop(); terminals.stop(); });
   server.headersTimeout = 10_000;
   server.requestTimeout = 10_000;
   server.feed = feed;
@@ -988,6 +1044,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   server.restarting = () => { const a = appNow(); if (a.restartRequired) feed.announce('server', { ...a, restarting: true }); };
   // The tests wait on the background count of skill and plugin updates.
   server.updates = () => upd.running ?? Promise.resolve();
+  server.terminals = { ...terminals, openSkill };
   return server;
 }
 
@@ -1014,14 +1071,14 @@ async function serve() {
   server.listen(p, HOST, () => console.log(`${new Date().toISOString()} desk-ui ${version()} listening on http://${HOST}:${p}`));
   // Open change streams never end by themselves, so they are ended (each closes its connection), while
   // a write in flight is let finish, so its command's result is answered and audited.
-  const stop = () => { server.restarting(); server.feed.stop(); server.sessions.stop(); server.workers.stop(); server.close(() => process.exit(0)); };
+  const stop = () => { server.restarting(); server.feed.stop(); server.sessions.stop(); server.workers.stop(); server.terminals.stop(); server.close(() => process.exit(0)); };
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
 }
 
 // ---- launchd ---------------------------------------------------------------------------------
 
-const loaded = () => launchctl('print', `${domain()}/${LABEL}`).status === 0;
+const loaded = () => agentLoaded(LABEL);
 
 // The token file: 32 random bytes, readable only by this user. An existing one is kept.
 function ensureToken() {
@@ -1043,25 +1100,8 @@ async function install() {
   if (taken) { console.error(takenMessage(p)); return 3; }
   const claim = claimOn(p);
   if (claim) { console.error(claimMessage(p, claim)); return 3; }
-  const env = { PATH: process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin' };
-  for (const k of ['DESK_HOME', 'DESK_CONFIG_ROOT']) if (process.env[k]) env[k] = process.env[k];
-  // Loaded from a release folder, the job runs through ~/.claude/desk/bin, so a restart loads the current release.
-  const dir = E.runBin() === HERE ? E.binDir() : HERE;
-  mkdirSync(logDir(), { recursive: true });
-  const job = {
-    Label: LABEL,
-    ProgramArguments: [process.execPath, join(dir, 'desk-ui.mjs'), 'serve'],
-    EnvironmentVariables: env,
-    RunAtLoad: true,
-    KeepAlive: true,
-    ThrottleInterval: 5,
-    StandardOutPath: join(logDir(), 'server.log'),
-    StandardErrorPath: join(logDir(), 'server.log'),
-  };
-  mkdirSync(AGENTS, { recursive: true });
-  writeFileSync(plistFile(), plist(job));
-  const r = launchctl('bootstrap', domain(), plistFile());
-  if (r.status !== 0) { console.error(`desk-ui: launchctl bootstrap ${domain()} ${plistFile()} failed: ${(r.stderr || r.stdout || '').trim()}`); return 1; }
+  const r = loadAgent(LABEL, plistFile(), { script: 'desk-ui.mjs', log: join(logDir(), 'server.log') });
+  if (!r.ok) { console.error(`desk-ui: ${r.error}`); return 1; }
   for (let i = 0; i < 50; i++) {
     if (await portTaken(p)) { console.log(`desk-ui: ${LABEL} loaded and answering on http://${HOST}:${p} (token ${made}: ${tokenFile().replace(E.HOME, '~')})`); return 0; }
     await sleep(200);
@@ -1071,14 +1111,9 @@ async function install() {
 }
 
 function uninstall() {
-  const was = loaded();
-  if (was) {
-    const r = launchctl('bootout', `${domain()}/${LABEL}`);
-    if (r.status !== 0) { console.error(`desk-ui: launchctl bootout ${domain()}/${LABEL} failed: ${(r.stderr || r.stdout || '').trim()}`); return 1; }
-  }
-  const had = existsSync(plistFile());
-  rmSync(plistFile(), { force: true });
-  console.log(was || had ? `desk-ui: removed ${LABEL}; the server no longer runs` : `desk-ui: ${LABEL} was not installed`);
+  const u = unloadAgent(LABEL, plistFile());
+  if (!u.ok) { console.error(`desk-ui: ${u.error}`); return 1; }
+  console.log(u.removed ? `desk-ui: removed ${LABEL}; the server no longer runs` : `desk-ui: ${LABEL} was not installed`);
   return 0;
 }
 

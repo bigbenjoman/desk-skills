@@ -33,12 +33,14 @@ import { isSha } from './ticket-ledger.mjs';
 import { newPark, parkArgs, FINISHED, unfinished, toFront, layOrder, applySet, applySetBatch, LOCK_WAIT_MS } from './queue-writer.mjs';
 import { followOnPending, postMergeUnmade, workerMarkers, lastStage, logStage, settleSteps, unreadableFollowOn } from './harvest.mjs';
 import { workerCalls, appendDecisions, noteLine, appendNotes } from './decisions.mjs';
+import { workerFindings, addFindings, unreadableNote } from './desk-findings.mjs';
 import { SESSION_ID, transcriptOf, claimQuestion } from './claims.mjs';
 import { projectsDirs, readRegistry } from './claude-logins.mjs';
 import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBatches, ownRows } from './batches.mjs';
 import { assignPin } from './levers-auto.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { QUEUE_COMMANDS, unknownQueueCommand } from './queue-commands.mjs';
+import { coveredPark } from './covered.mjs';
 
 crashShowsPerson((e) => console.error(`queue: ${e?.message ?? e}`));
 
@@ -203,7 +205,7 @@ function pausedGone(t) {
 }
 
 // A ticket still recorded running whose worker has exited on a park, before a pass harvested it:
-// { question, since, stage, markers, notes } from its log, or null. Its worker is gone when a recorded
+// { question, since, stage, markers, notes } from its log (its DESK_FINDING lines among the markers), or null. Its worker is gone when a recorded
 // pid is dead and the agent registry, read across every login, lacks its session; a registry that
 // cannot be read, or a ticket with neither, is never taken as gone. Its park is the last ending marker
 // the worker said after the log's last `desk_spawn` line, so a park an earlier session answered is not
@@ -430,9 +432,10 @@ function requeue(q, key, { handedBack = false } = {}) {
   // The park this requeue clears, and which park in a row it was, so the decider can tell when the
   // next worker parks the same way again (decider.mjs deciderItems). A requeue that clears no park (a
   // fix try, a failed worker) ends the run: the next park is not asking again. So does one that clears
-  // a stall: the pass parked it, the worker asked nothing.
+  // a stall: the pass parked it, the worker asked nothing. Its clears-when too, so a worker parking on the
+  // same run again is not given that finished run as a timer (pass.mjs clearsWhenOf).
   const prevPark = t.state === 'parked' && t.park?.question && !wedged
-    ?{ question: String(t.park.question), since: t.park.since ?? null, requeued_at: new Date().toISOString(), round: (t.prev_park?.round ?? 0) + 1 }
+    ?{ question: String(t.park.question), since: t.park.since ?? null, requeued_at: new Date().toISOString(), round: (t.prev_park?.round ?? 0) + 1, clears_when: t.park.clears_when ?? null }
     : null;
   // A ticket admitted parked on its design kept its blockers in held_by (admit): it goes back behind the
   // ones not yet merged, never straight to a worker. A released hold clears held_by, so nothing else
@@ -459,6 +462,12 @@ function requeue(q, key, { handedBack = false } = {}) {
   const placed = toFront(q, key);
   if (calls?.entries.length) appendDecisions(calls.entries, stateDir());
   if (p?.notes.length) appendNotes(p.notes, stateDir());
+  if (p) {
+    const found = workerFindings(p.markers.filter(([k]) => k === 'DESK_FINDING').map(([, v]) => v), { ticket: key });
+    addFindings(found.entries, stateDir());
+    // A finding that did not read goes to the batch notes, so it is seen rather than dropped.
+    if (found.unreadable.length) appendNotes(found.unreadable.map((u) => noteLine(key, unreadableNote(u))), stateDir());
+  }
   save(q);
   if (pausedWip?.error) process.exitCode = EXIT.SHOW_PERSON;
   const wip = !pausedWip ? '' : `; its worker, paused at a usage limit, was gone: its work so far is ${keptText(pausedWip)}, and a new worker starts on whichever login the next spawn picks`;
@@ -677,7 +686,9 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
   const size = String(r.size ?? '').toUpperCase();
   // A ticket labelled as the person's step is theirs whatever its lane or size: no worker takes it.
   const stepPark = labelPark(r, personStepLabels(), personInputLabels());
-  const park = stepPark ?? lanePark(r) ?? designPark(r) ?? sizePark(size);
+  // One triage found mostly covered by code the repo already has waits on the person's call, as intake
+  // refuses it (covered.mjs).
+  const park = stepPark ?? lanePark(r) ?? designPark(r) ?? sizePark(size) ?? coveredPark(r, state);
   const unknowns = (r.unknowns ?? []).length + (r.facts_error ? 1 : 0);
   // The collision check plan-batch makes, against every ticket still to finish, recorded both ways for
   // the plan and desk-q. It holds nothing: pass.mjs works out the per-file budget at spawn time from

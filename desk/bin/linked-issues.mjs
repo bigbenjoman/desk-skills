@@ -28,12 +28,33 @@ export const issueJql = (project, ticket, repo, n) =>
   `project = "${project}" AND key != ${ticket} AND (text ~ "\\"https://github.com/${repo}/issues/${n}\\"" OR text ~ "\\"#${n}\\"")`;
 export const SEARCH_MAX = 100;
 
-const sh = (cmd, args) => {
+// Runs a command -> {ok, out, err}; why() is its last line of error or output, parse() its JSON or
+// undefined. issue-close.mjs shares them.
+export const sh = (cmd, args) => {
   const r = spawnSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   return { ok: r.status === 0, out: r.stdout ?? '', err: String(r.stderr || r.error?.message || '').trim() };
 };
-const why = (r) => r.err.split('\n').pop() || r.out.trim().split('\n').pop() || 'no output';
-const parse = (r) => { try { return JSON.parse(r.out); } catch { return undefined; } };
+export const why = (r) => r.err.split('\n').pop() || r.out.trim().split('\n').pop() || 'no output';
+export const parse = (r) => { try { return JSON.parse(r.out); } catch { return undefined; } };
+
+// The line for issue <n> in <repo> when it is not open (already closed) or its state cannot be read;
+// null while it is open.
+export function issueNotOpen(n, repo, run = sh) {
+  const r = run('gh', ['issue', 'view', String(n), '--repo', repo, '--json', 'state']);
+  const st = r.ok ? parse(r)?.state : undefined;
+  if (!st) return `${repo}#${n} left open: its state could not be read (${r.ok ? 'no state' : why(r)})`;
+  return st === 'OPEN' ? null : `${repo}#${n} already ${String(st).toLowerCase()}`;
+}
+// Closes open issue <n> with <comment> where `perm` (§3 <row>'s value, or null when unset) is yes, and
+// says so; short of yes, or when the close fails, names the command that closes it by hand. `ready`
+// and `done` are added to the ready-to-close and closed lines.
+export function closeIssue({ n, repo, comment, perm, row, ready = '', done = '', run = sh }) {
+  const ref = `${repo}#${n}`;
+  const byHand = `gh issue close ${n} --repo ${repo} --comment '${comment}'`;
+  if (perm !== 'yes') return `${ref} is ready to close${ready} (config §3 ${row} is ${perm ?? 'unset'}): ${byHand}`;
+  const closed = run('gh', ['issue', 'close', String(n), '--repo', repo, '--comment', comment]);
+  return closed.ok ? `${ref} closed: ${comment}${done}` : `${ref} not closed: ${why(closed)} — close it by hand: ${byHand}`;
+}
 const isDone = (fields, doneState) => fields?.status?.statusCategory?.key === 'done' || (!!doneState && fields?.status?.name === doneState);
 
 // One line per issue the ticket links in <repo>: closed, ready to close, left open or not read. `run`
@@ -74,10 +95,8 @@ export function closeLinkedIssues({ ticket, repo, project, doneState, perm, run 
     if (unread) { lines.push(`${ref} left open: ${unread}`); continue; }
     const open = linking.filter((t) => !t.done);
     if (open.length) { lines.push(`${ref} left open: ${open.map((t) => `${t.key} is ${t.status}`).join(', ')}`); continue; }
-    const state = run('gh', ['issue', 'view', String(n), '--repo', repo, '--json', 'state']);
-    const st = state.ok ? parse(state)?.state : undefined;
-    if (!st) { lines.push(`${ref} left open: its state could not be read (${state.ok ? 'no state' : why(state)})`); continue; }
-    if (st !== 'OPEN') { lines.push(`${ref} already ${String(st).toLowerCase()}`); continue; }
+    const notOpen = issueNotOpen(n, repo, run);
+    if (notOpen) { lines.push(notOpen); continue; }
     const named = linking.map((t) => t.key).sort().map((key) => {
       const r = run('gh', ['pr', 'list', '--repo', repo, '--state', 'merged', '--search', key, '--json', 'number,title,headRefName', '--limit', '30']);
       const prs = (r.ok ? parse(r) : null);
@@ -87,12 +106,7 @@ export function closeLinkedIssues({ ticket, repo, project, doneState, perm, run 
       return `${key} (${ns.length ? ns.map((x) => `#${x}`).join(', ') : 'no merged PR'})`;
     });
     const comment = `Closed by desk: every ticket filed for this issue is done: ${named.join(', ')}.`;
-    if (perm !== 'yes') {
-      lines.push(`${ref} is ready to close (config §3 gh-close-linked-issue is ${perm ?? 'unset'}): gh issue close ${n} --repo ${repo} --comment '${comment}'`);
-      continue;
-    }
-    const closed = run('gh', ['issue', 'close', String(n), '--repo', repo, '--comment', comment]);
-    lines.push(closed.ok ? `${ref} closed: ${comment}` : `${ref} not closed: ${why(closed)} — close it by hand: gh issue close ${n} --repo ${repo} --comment '${comment}'`);
+    lines.push(closeIssue({ n, repo, comment, perm, row: 'gh-close-linked-issue', run }));
   }
   return lines;
 }

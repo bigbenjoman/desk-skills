@@ -191,7 +191,7 @@ say "AUTOPILOT_PARK: needs a force-push of feat/F-3. Approve?" "AUTOPILOT_PARK_I
 say "AUTOPILOT_PARK: should I merge rather than force-push?" > "$T/state/logs/F-4.log"
 say "AUTOPILOT_PARK: needs a force-push of feat/F-5, which my settings deny. Approve?" > "$T/state/logs/F-5.log"
 out=$(node "$B/queue.mjs" clears-when E-2 "when it rains" 2>&1); rc=$?
-check "queue.mjs clears-when refuses a condition it cannot read, naming the forms" '[ $rc -ne 0 ] && grep -q "pr <n> merged, pr <n> ready, ticket <KEY> done, variable <NAME> set, run <id> completed, git push origin <branch> succeeds, base contains <branch>, pr <n> reviewed by <login> at head, file <path> exists, ticket <KEY> in <repo> batch, check \"<name>\" on pr <n> passes, commit <sha> on <branch>, gh pr view <n> \[--repo <owner/name>\] reports MERGED, or none" <<< "$out"'
+check "queue.mjs clears-when refuses a condition it cannot read, naming the forms" '[ $rc -ne 0 ] && grep -q "pr <n> merged, pr <n> ready, ticket <KEY> done, variable <NAME> set, run <id> completed, git push origin <branch> succeeds, base contains <branch>, pr <n> reviewed by <login> at head, file <path> exists, ticket <KEY> in <repo> batch, check \"<name>\" on pr <n> passes, commit <sha> on <branch>, gh pr view <n> \[--repo <owner/name>\] reports MERGED, after <ISO time>, or none" <<< "$out"'
 # DS-563 AC4: a worker checks its line before it ends, through queue.mjs or the clears-when.mjs its settings allow.
 out=$(node "$B/queue.mjs" clears-when --check "when the fix PR is merged to main" 2>&1); rc=$?
 check "DS-563 AC4 queue.mjs clears-when --check on an unreadable line exits non-zero and prints the forms, one a line" \
@@ -437,7 +437,25 @@ parked O-4 A "its PR #883 is not its own: PR #883 is on branch fix/other-883, no
 printf '{"state":"MERGED","isDraft":false,"mergedAt":"2026-11-23T11:00:00Z","headRefName":"fix/other-883","author":{"login":"someone-else"}}\n' > "$T/gh/pr-883.json"
 parked O-2 A "waiting on my PR #881" "pr 881 merged"
 printf '{"state":"MERGED","isDraft":false,"headRefName":"feat/O-2","author":{"login":"someone-else"}}\n' > "$T/gh/pr-881.json"
+# DS-1093: after a time. TA-1 waits on one two days off, TA-2 on one gone. Each transient park a worker
+# names with no condition is harvested as a timer: TW-1 a usage reset in 3 hours, TW-2 a CI run, TW-3 a
+# reset as resetText prints it three days off, TW-4 its own after line three days off, TW-5 the run its
+# last park cleared on, TW-6 a reset it asks the person to wait out by running a command.
+at(){ node -e 'console.log(new Date(Date.now() + Number(process.argv[1]) * 3600e3).toISOString().slice(0, Number(process.argv[2] || 24)))' "$@"; }
+parked TA-1 A "waiting for the usage reset" "after $(at 48 19)Z"
+parked TA-2 A "waiting for the usage reset" "after 2020-01-01T00:00:00Z"
+for k in TW-1 TW-2 TW-3 TW-4 TW-5 TW-6; do q add "$k" Story A; q set "$k" state=running "branch=feat/$k" session_id=gone; done
+RESET=$(at 3 19)Z; FAR=$(at 72 16); FAR=${FAR/T/ }
+say "AUTOPILOT_PARK: codex is out of usage: its usage limit resets at $RESET. Not reached: the review, the PR" > "$T/state/logs/TW-1.log"
+say "AUTOPILOT_PARK: waiting for CI run 41048026799 to finish before the Stage 4b review. Not reached: the PR" "AUTOPILOT_PARK_CLEARS_WHEN: none" > "$T/state/logs/TW-2.log"
+say "AUTOPILOT_PARK: stopped at the weekly usage limit, which resets at $FAR UTC" > "$T/state/logs/TW-3.log"
+say "AUTOPILOT_PARK: waiting for the usage reset" "AUTOPILOT_PARK_CLEARS_WHEN: after $(at 72 19)Z" > "$T/state/logs/TW-4.log"
+q set TW-5 'prev_park={"question":"waiting on run 41048026798","clears_when":{"kind":"run-completed","run":41048026798}}'
+say "AUTOPILOT_PARK: waiting on run 41048026798 again: it passed but the evidence is missing" > "$T/state/logs/TW-5.log"
+say "AUTOPILOT_PARK: the rate limit resets at $RESET; please run desk-env mem status first" > "$T/state/logs/TW-6.log"
+BEFORE=$(node -e 'console.log(Date.now())')
 out=$(node "$B/pass.mjs" 2>&1)
+AFTER=$(node -e 'console.log(Date.now())')
 check "#1290 a park on another branch's PR merging is done by it, with no requeue and no result PR" \
   '[ "$(field O-1 state)" = "\"done\"" ] && [ "$(field O-1 done_by.pr)" = 880 ] && [ "$(field O-1 result.pr)" = null ] && [ "$(field O-1 park)" = null ] && grep -qF "O-1: \"PR #880 merged\" holds, and #880 is not its own (PR #880 is on branch fix/other-880, not O-1'"'"'s branch feat/O-1) with no work of its own beside it: recorded done by #880, no worker spawned" <<< "$out" && ! grep -q "\[spawn\] ticket=O-1" <<< "$out"'
 check "#1294 a ticket held behind one done by another's PR is released" \
@@ -490,11 +508,30 @@ check "DS-349 AC8 a finished run: requeued with no person, and the report names 
   '[ "$(field R-1 state)" = "\"triaged\"" ] && grep -q "R-1: \"Actions run 41048026730 completed, conclusion failure\" holds: requeued" <<< "$out"'
 check "DS-349 AC8 the next worker is told the run's conclusion" \
   '[ "$(field R-1 cleared.what)" = "\"Actions run 41048026730 completed, conclusion failure\"" ] && [ "$(field R-1 prev_park.question)" = "\"waiting on e2e run 41048026730\"" ]'
+check "DS-1093 the requeue keeps the run the park cleared on, which the next harvest reads" '[ "$(field R-1 prev_park.clears_when.run)" = 41048026730 ]'
 check "DS-349 AC9 a run in progress: the park stays, and the report shows it waiting" \
   '[ "$(field R-2 state)" = "\"parked\"" ] && grep -q "R-2: waiting on \"Actions run 41048026731 completed\" (still in_progress): left parked" <<< "$out"'
 check "DS-349 a run that cannot be read leaves the park and is named" \
   '[ "$(field R-3 state)" = "\"parked\"" ] && grep -q "R-3: could not check \"Actions run 41048026732 completed\" (gh run view 41048026732: gh: HTTP 404: run 41048026732 not found): left parked" <<< "$out"'
 check "DS-269 the report groups them under clears-when" 'grep -q "^clears-when:$" <<< "$out"'
+r=$(node --input-type=module -e "
+import { settlesByScript } from '$B/batch-state.mjs';
+const q = JSON.parse((await import('node:fs')).readFileSync('$DESK_QUEUE', 'utf8'));
+console.log([settlesByScript(q.tickets['TA-1']), settlesByScript(q.tickets['TW-1']), settlesByScript(q.tickets['TW-2'])].join('|'));
+")
+check "DS-1093 AC1 a park after a time still ahead stays, and settles by script, so nothing reaches the person" \
+  '[ "$(field TA-1 state)" = "\"parked\"" ] && ! grep -q "TA-1: " <<< "$out" && [ "$r" = "true|true|true" ]'
+check "DS-1093 AC2 one whose time has passed is requeued" '[ "$(field TA-2 state)" = "\"triaged\"" ] && grep -qF "TA-2: \"2020-01-01T00:00:00.000Z passed\" holds: requeued" <<< "$out"'
+check "DS-1093 AC3 a park naming a usage reset is recorded after that time, and says so" \
+  '[ "$(field TW-1 park.clears_when)" = "{\"kind\":\"after\",\"at\":\"${RESET%Z}.000Z\"}" ] && [ "$(field TW-1 state)" = "\"parked\"" ] && grep -qF "TW-1: its park waits only on ${RESET%Z}.000Z passed: recorded as its clears-when" <<< "$out"'
+check "DS-1093 AC4 a park waiting for CI run N is recorded as run N completed, over a none line" \
+  '[ "$(field TW-2 park.clears_when)" = "{\"kind\":\"run-completed\",\"run\":41048026799}" ]'
+capped(){ node -e 'const [, at, b, a] = process.argv; const d = Date.parse(JSON.parse(at)) - 864e5; console.log(d >= Number(b) && d <= Number(a))' "$(field "$1" park.clears_when.at)" "$BEFORE" "$AFTER"; }
+check "DS-1093 AC5 a reset more than 24 hours off is recorded 24 hours from the pass" '[ "$(field TW-3 park.clears_when.kind)" = "\"after\"" ] && [ "$(capped TW-3)" = true ]'
+check "DS-1093 AC5 and so is a worker's own after line, which the report names" \
+  '[ "$(capped TW-4)" = true ] && grep -q "TW-4: clears-when \"after .*\" is more than a day away: recorded as .* passed" <<< "$out"'
+check "DS-1093 the run its last park cleared on, parked on again, stays the person's" '[ "$(field TW-5 park.clears_when)" = "{\"kind\":\"none\"}" ]'
+check "DS-1093 a reset whose park asks the person for a step stays theirs" '[ "$(field TW-6 park.clears_when)" = "{\"kind\":\"none\"}" ]'
 check "DS-496 AC2 the pass makes the push, requeues, and tells the next worker" \
   'on_origin P-1 && [ "$(field P-1 state)" = "\"triaged\"" ] && [ "$(field P-1 branch)" = "\"feat/P-1\"" ] && [ "$(field P-1 cleared.what)" = "\"git push origin feat/P-1 succeeds\"" ] && grep -q "P-1: \"git push origin feat/P-1 succeeds\" holds: requeued" <<< "$out"'
 check "DS-496 AC2 another 5xx: the park stays, its condition kept for the next pass" \
@@ -716,6 +753,31 @@ rows=$(CW="$B/clears-when.mjs" node -e '
     for (const [f, e] of ex) console.log("| `" + f + "` | `" + e + "` |");
   });')
 check "each form's example reads" '[ "$(head -1 <<< "$rows")" = "{\"bad\":[]}" ]'
+r=$(node --input-type=module -e "
+import { parseClearsWhen, checkCond, transientClear } from '$B/clears-when.mjs';
+const p = (s) => JSON.stringify(parseClearsWhen(s));
+const c = parseClearsWhen('after 2026-12-01T10:00:00Z').cond;
+const at = (iso) => JSON.stringify(checkCond(c, { now: () => Date.parse(iso) }));
+const now = Date.parse('2026-12-01T08:00:00Z');
+console.log([p('after 2026-12-01T11:00:00+01:00'), at('2026-12-01T09:59:59Z'), at('2026-12-01T10:00:00Z'),
+  p('after 2026-12-01 10:00').includes('\"ok\":false'), p('after 2026-13-01T10:00:00Z').includes('is not a real time'),
+  JSON.stringify(transientClear('Codex usage limit; it resets at 2026-12-01 10:00 UTC', now)),
+  JSON.stringify(transientClear('the rate limit resets at 2026-12-01T07:00:00Z', now)),
+  JSON.stringify(transientClear('waiting on the GitHub Actions run #41048026799', now)),
+  JSON.stringify(transientClear('it resets at 2026-12-01T10:00:00Z', now))].join('|'));
+console.log([transientClear('Waiting on CI run 991; then Ben needs to run npm install and push', now),
+  transientClear('Waiting for CI run 41048026799, awaiting approval', now),
+  transientClear('the usage limit resets at 2026-02-30T10:00:00Z', Date.parse('2026-02-01T00:00:00Z')),
+  p('after 2026-02-30T10:00:00Z').includes('is not a real time')].map((x) => JSON.stringify(x)).join('|'));
+")
+r2=$(tail -1 <<< "$r"); r=$(head -1 <<< "$r")
+check "DS-1093 a run wait with a later step for the person, or awaiting approval, is not a timer" '[ "$(cut -d"|" -f1,2 <<< "$r2")" = "null|null" ]'
+check "DS-1093 a date no calendar has is neither an after nor a reset" '[ "$(cut -d"|" -f3,4 <<< "$r2")" = "null|true" ]'
+check "DS-1093 after reads its zone, and holds from that instant" \
+  '[ "$(cut -d"|" -f1-3 <<< "$r")" = "{\"ok\":true,\"cond\":{\"kind\":\"after\",\"at\":\"2026-12-01T10:00:00.000Z\"}}|{\"holds\":false}|{\"holds\":true}" ]'
+check "DS-1093 an after with no zone, or not a real time, is refused" '[ "$(cut -d"|" -f4,5 <<< "$r")" = "true|true" ]'
+check "DS-1093 a reset as resetText prints it reads; one passed, or with no limit named, is not a timer; a run with its # is" \
+  '[ "$(cut -d"|" -f6- <<< "$r")" = "{\"kind\":\"after\",\"at\":\"2026-12-01T10:00:00.000Z\"}|null|{\"kind\":\"run-completed\",\"run\":41048026799}|null" ]'
 check "Ask or take carries each form beside its example" 'while IFS= read -r row; do grep -qxF "  $row" "$contract" || exit 1; done < <(tail -n +2 <<< "$rows")'
 check "and the worker contract's core sends the worker to that table, and to --check" 'grep -qF "table of forms" "$S/../skills/desk-autopilot/references/autopilot-worker-contract.md" && grep -qF "shows, and run \`clears-when.mjs --check\` on it first." "$S/../skills/desk-autopilot/references/autopilot-worker-contract.md"'
 

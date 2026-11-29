@@ -8,7 +8,7 @@
 import { mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, cloudFixPrompt, cloudNeeds, shotsRef, CLOUD_ENV_VAR } from '../desk/bin/cloud-worker.mjs';
+import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, cloudFixPrompt, cloudNeeds, shotsRef, CLOUD_ENV_VAR } from '../desk/bin/cloud-worker.mjs';
 import { cloudFixRoute, runsInCloud, fixInCloud, cloudArchiveWait } from '../desk/bin/pass/shared.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { cloudIdleText } from '../desk/bin/desk-q.mjs';
@@ -16,8 +16,9 @@ import { execFileSync } from 'node:child_process';
 import { attributionForbidden } from '../desk/bin/desk-env.mjs';
 import { costTable, ticketCost, preflightLine } from '../desk/bin/worker-cost.mjs';
 import { runningHere } from '../desk/bin/maintenance.mjs';
-import { ranInCloud } from '../desk/bin/cloud-worker.mjs';
-import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, CLOUD_END_MSG } from '../desk/bin/cloud-worker.mjs';
+import { ranInCloud, deskCommitOf, deskCommitStep, staleDesk, DESK_COMMIT_MARK, ticketNotes, relayFor, relaySection, MAX_RELAY } from '../desk/bin/cloud-worker.mjs';
+import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE } from '../desk/bin/cloud-worker.mjs';
+import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, CLOUD_END_MSG, LEASE_REFUSED, WRITER_PUSHED, writerSaid, claimedHead, madeHere, writerMade, writerId, goneClaims, carryGone } from '../desk/bin/cloud-worker.mjs';
 import { cloudStartCommand, cloudStartPark, loginEnv, firstRunGaps, firstRunPark, externalImports, tilde } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -433,6 +434,34 @@ t('issue-1553 no follow-up is sent with no session id recorded', sendCloud(null,
   t('issue-1553 the retry follow-up goes as claude -p <msg> --cloud <session> --output-format json', `${JSON.stringify(got)} ${readFileSync(join(d, 'args'), 'utf8').split('\n').slice(2).join(' ').trim()}`, '{"ok":true} --cloud session_01Vy49H7Z4T3CSgAhSxsuhqj --output-format json');
   rmSync(d, { recursive: true, force: true });
 }
+// issue-1743 AC2: only a send saying the session itself is gone counts it ended; a timeout, a CLI that
+// did not run or a refusal may have reached, or may yet reach, a live session.
+{
+  const d = scratch('cloud-send-gone');
+  const fake = join(d, 'claude');
+  writeFileSync(fake, '#!/bin/sh\necho "Error: session session_01Vy49H7Z4T3CSgAhSxsuhqj not found" >&2\nexit 1\n');
+  chmodSync(fake, 0o755);
+  const gone = sendCloud('session_01Vy49H7Z4T3CSgAhSxsuhqj', 'x', { claude: fake }).error;
+  t('issue-1743 AC2 a send the CLI says found no session is an ended session', `${gone} ${cloudSendEnded(gone)}`, 'Error: session session_01Vy49H7Z4T3CSgAhSxsuhqj not found (exit 1) true');
+  writeFileSync(fake, '#!/bin/sh\nsleep 2\n');
+  const slow = sendCloud('session_01Vy49H7Z4T3CSgAhSxsuhqj', 'x', { claude: fake, timeout: 200 }).error;
+  t('issue-1743 AC2 a send with no answer in time is not', `${slow} ${cloudSendEnded(slow)}`, 'no answer in 0.2s false');
+  const missing = sendCloud('session_01Vy49H7Z4T3CSgAhSxsuhqj', 'x', { claude: join(d, 'no-such-claude') }).error;
+  t('issue-1743 AC2 nor is a CLI that did not run', cloudSendEnded(missing), false);
+  t('issue-1743 AC2 nor a refusal of the call', cloudSendEnded(parseCloudSend(fixture('stream-json-refused.txt'), 'session_01Vy49H7Z4T3CSgAhSxsuhqj').error), false);
+  t('issue-1743 AC2 a session the CLI says has ended, or archived, is', ['Error: session has ended', 'Error: this session was archived'].map(cloudSendEnded).join(), 'true,true');
+  t('issue-1743 AC2 so is one with no session id to send to', cloudSendEnded(sendCloud(null, 'x').error), true);
+  // As an ended session answered on 2026-11-28 (tests/fixtures/cloud/send-ended.txt): ok false, no reason.
+  writeFileSync(fake, `#!/bin/sh\nhead -n 1 "${join(FIX, 'send-ended.txt')}"\ntail -n 1 "${join(FIX, 'send-ended.txt')}" >&2\nexit 1\n`);
+  const ended = sendCloud('session_01VP2qMaVAGtwf64tGJCpXym', 'x', { claude: fake }).error;
+  t('issue-1743 AC2 a send an ended session answers with ok false and no reason is an ended session', `${cloudSendEnded(ended)} ${ended}`,
+    'true Error: failed to send message to cloud session session_01VP2qMaVAGtwf64tGJCpXym: (no reason given, as an ended session answers) (exit 1)');
+  t('issue-1743 AC2 the recorded answer reads so on its own', cloudSendEnded(parseCloudSend(fixture('send-ended.txt'), 'session_01VP2qMaVAGtwf64tGJCpXym').error), true);
+  t('issue-1743 AC2 the same failure with a reason, or with ok not false, is not',
+    [cloudSendEnded(parseCloudSend('{"ok":false,"session_id":"session_a","error":"rate limited"}\nError: failed to send message to cloud session session_a: rate limited', 'session_a').error),
+      cloudSendEnded(parseCloudSend('Error: failed to send message to cloud session session_a:', 'session_a').error)].join(), 'false,false');
+  rmSync(d, { recursive: true, force: true });
+}
 
 // ---- an unfinished cloud PR (issue-1570) -------------------------------------
 t('issue-1570 AC1 a finished PR has no unfinished mark', unfinishedMark({ title: 'feat(w): K-1 save', body: 'Saves the widget.\n\n### Testing\nbash tests/run.sh' }), null);
@@ -555,10 +584,13 @@ t('archived: records add up, once each', [...readArchived(dir)].sort().join(), '
     `${got.size} ${got.get('session_a')?.head} ${got.get('session_a')?.pushed_head} ${got.has('session_e')}`, '2 aaa bbb true');
   t('issue-1621 a clean one past CLOUD_END_KEEP_MS moves to the archived sessions, so finishedCloud no longer lists it and no pass ends it again',
     `${got.has('session_o')} ${readArchived(ed).has('session_o')} ${finishedCloud({}, { O: { key: 'O', location: 'cloud', cloud: { session: 'session_o', url: 'u/o' } } }, readArchived(ed)).length}`, 'false true 0');
-  recordArchived(ed, ['session_q', 'session_e']);
-  t('issue-1621 recording archived keeps the ended list', `${readEnded(ed).size} ${readArchived(ed).has('session_q')}`, '2 true');
+  // issue-1743: an abandoned one watched while its new writer works was never ended, so it stays until archived.
+  recordEnded(ed, [{ key: 'W', session: 'session_w', at: '2026-09-01T00:00:00Z', via: 'abandoned', head: 'h', writer: { kind: 'local' } }], now);
+  t('issue-1743 an abandoned session on watch past CLOUD_END_KEEP_MS is not moved to the archived sessions', `${readEnded(ed).has('session_w')} ${readArchived(ed).has('session_w')}`, 'true false');
+  recordArchived(ed, ['session_q', 'session_e', 'session_w']);
+  t('issue-1621 recording archived keeps the ended list', `${readEnded(ed).size} ${readArchived(ed).has('session_q')}`, '3 true');
   recordEnded(ed, [{ session: 'session_a', pushed_head: 'bbb' }], now);
-  t('issue-1621 one the person has since recorded archived leaves the ended list', `${readEnded(ed).size} ${readEnded(ed).has('session_e')}`, '1 false');
+  t('issue-1621 one the person has since recorded archived leaves the ended list, an abandoned one too', `${readEnded(ed).size} ${readEnded(ed).has('session_e')} ${readEnded(ed).has('session_w')}`, '1 false false');
 }
 
 // ---- issue-1552: a fix try on a cloud PR ------------------------------------
@@ -586,7 +618,19 @@ t('issue-1552 AC1 a fix try on a cloud PR with a live session is sent to it', cl
 t('issue-1552 AC2 one whose session is recorded abandoned goes to a new session', cloudFixRoute(onPr({ cloud: { session: 'session_x', pr_at: 'x', abandoned_at: 'y' } })), 'new');
 t('issue-1552 AC2 one with no session recorded goes to a new session', cloudFixRoute(onPr({ cloud: { pr_at: 'x' } })), 'new');
 t('issue-1552 AC2 with the effort lever on it is a local worker', cloudFixRoute(onPr(), { effort: true }), null);
-t('issue-1552 a conflict try is a local worker', cloudFixRoute(onPr({ fix: { ...checksFix, kind: 'conflict' } })), null);
+// issue-1743: a conflict try goes to its live session first, as a checks try does.
+const conflictFix = { try: 1, of: 2, pr: 40, kind: 'conflict', what: 'conflicts with main', base: 'main', files: ['src/a.mjs', 'src/b.mjs'], head: 'aaaa1111bbbb2222' };
+t('issue-1743 AC1 a conflict try on a cloud PR with a live session is sent to it', cloudFixRoute(onPr({ fix: { ...conflictFix } })), 'send');
+t('issue-1743 AC3 one whose session is recorded abandoned goes to a new session, or a local worker as placement says', cloudFixRoute(onPr({ fix: { ...conflictFix }, cloud: { session: 'session_x', pr_at: 'x', abandoned_at: 'y' } })), 'new');
+// issue-1743 AC1: a conflict try goes to its live session first whatever else holds, as #1728's and #1726's did.
+const treeFix = { ...conflictFix, check: { command: 'npm run migrations:check', output: 'two heads' } };
+t('issue-1743 AC1 a conflict try the merged-tree check holds is sent to its live session first', cloudFixRoute(onPr({ fix: { ...treeFix } })), 'send');
+t('issue-1743 AC1 so is one with the effort lever on, a resume, or a handoff',
+  [cloudFixRoute(onPr({ fix: { ...conflictFix } }), { effort: true }), cloudFixRoute(onPr({ fix: { ...conflictFix }, resume: 'pending' })), cloudFixRoute(onPr({ fix: { ...conflictFix }, handoff: 'pending' }))].join(), 'send,send,send');
+const goneAt = { session: 'session_x', pr_at: 'x', abandoned_at: 'y', abandoned_after_send: true };
+t('issue-1743 AC3 once its session is recorded abandoned, those run here as before: a local worker',
+  [cloudFixRoute(onPr({ fix: { ...treeFix }, cloud: goneAt })), cloudFixRoute(onPr({ fix: { ...conflictFix }, cloud: goneAt }), { effort: true }), cloudFixRoute(onPr({ fix: { ...conflictFix }, cloud: goneAt, resume: 'pending' })), cloudFixRoute(onPr({ fix: { ...conflictFix }, cloud: goneAt, handoff: 'pending' }))].join(), ',,,');
+t('issue-1743 a checks try keeps its exclusions: with the effort lever on, or as a resume, it is a local worker', [cloudFixRoute(onPr(), { effort: true }), cloudFixRoute(onPr({ handoff: 'pending' }))].join(), ',');
 t('issue-1552 a review-only try is a local worker', cloudFixRoute(onPr({ fix: { ...checksFix, kind: 'rereview' } })), null);
 t('issue-1552 a resume runs here', cloudFixRoute(onPr({ resume: 'pending' })), null);
 t('issue-1552 a finished try goes nowhere', cloudFixRoute(onPr({ fix: { ...checksFix, finished: true } })), null);
@@ -602,6 +646,84 @@ t('issue-1552 an abandoned session is waited on too: recorded abandoned is not a
 t('issue-1552 an archived session holds nothing', cloudArchiveWait(liveTry, new Set(['session_x'])), null);
 t('issue-1552 nor does a review or capture try, which writes nothing to the branch', [cloudArchiveWait(onPr({ ...liveTry, fix: { ...checksFix, kind: 'rereview' } }), new Set()), cloudArchiveWait(onPr({ ...liveTry, fix: { ...checksFix, kind: 'capture' } }), new Set())].join(), ',');
 t('issue-1552 nor a finished try, no session, or a ticket with no cloud PR', [cloudArchiveWait(onPr({ ...liveTry, fix: { ...checksFix, finished: true } }), new Set()), cloudArchiveWait(onPr({ cloud: { pr_at: 'x' } }), new Set()), cloudArchiveWait({ ...liveTry, location: 'local' }, new Set())].join(), ',,');
+// issue-1743 AC3: a conflict try whose session went quiet after the send, or would not take it, is not
+// held for the person to archive that session: its archive item is housekeeping.
+const goneConflict = onPr({ fix: { ...conflictFix }, cloud: { session: 'session_x', url: 'https://claude.ai/code/session_x', pr_at: 'x', abandoned_at: 'y', abandoned_after_send: true } });
+t('issue-1743 AC3 a conflict try whose session is recorded abandoned after a send waits on no archive', cloudArchiveWait(goneConflict, new Set()), null);
+const { abandoned_after_send: _sent, ...unsent } = goneConflict.cloud;
+t('issue-1743 AC1 a conflict try on a session recorded abandoned with nothing sent (a stop, the archive wait) still waits',
+  cloudArchiveWait(onPr({ ...goneConflict, cloud: unsent }), new Set()), 'https://claude.ai/code/session_x');
+t('issue-1743 AC3 a checks try on an abandoned session still waits, as before', cloudArchiveWait(onPr({ ...goneConflict, fix: { ...checksFix } }), new Set()), 'https://claude.ai/code/session_x');
+t('issue-1743 AC3 a merged-tree conflict try, sent first, waits on no archive once its session is recorded abandoned after the send', cloudArchiveWait(onPr({ ...goneConflict, fix: { ...conflictFix, check: { command: 'c', output: 'o' } } }), new Set()), null);
+t('issue-1743 AC3 nor does a resume or handoff of a conflict try', [cloudArchiveWait(onPr({ ...goneConflict, resume: 'pending' }), new Set()), cloudArchiveWait(onPr({ ...goneConflict, handoff: 'pending' }), new Set())].join(), ',');
+t('issue-1743 a conflict try on a live session is still held from a local start: only one recorded abandoned after a send is exempt (cloudFixRoute sends it first)',cloudArchiveWait(onPr({ ...liveTry, fix: { ...conflictFix } }), new Set()), 'https://claude.ai/code/session_x');
+const cm = cloudFixMsg({ pr: 40, branch: 'claude/cw-3', fix: conflictFix, rules: {} });
+t('issue-1743 AC1 the conflict follow-up names the base, the files and how to merge it', cm.includes('It conflicts with `main`') && cm.includes('- src/a.mjs') && cm.includes('- src/b.mjs') && cm.includes('merge origin/main into the branch (git merge, never a rebase or a force push)'), true);
+t('issue-1743 AC1 and like every try it ends with a push to the same branch', cm.includes('push to that same branch: open no new PR') && cm.includes('always end it with a push'), true);
+const cn = cloudFixMsg({ pr: 40, branch: 'b', fix: { ...conflictFix, files: null, draft: true } });
+t('issue-1743 a conflict try with no files listed says how to name them, and a draft why it stays one', cn.includes('git merge-tree --write-tree --name-only origin/main HEAD') && cn.includes('so it cannot leave draft'), true);
+// issue-1743 AC1/AC2: the window a sent try is given is cloudStall's margin of the ticket's ETA.
+t('issue-1743 AC2 a sent try is given CLOUD_STALL_SHARE of the ticket\'s ETA', cloudFixWait({ ms: 4 * 3_600_000, from: 'estimate' }), 4 * 3_600_000 * CLOUD_STALL_SHARE);
+t('issue-1743 AC2 with no ETA it is given CLOUD_FIX_WAIT_MS', [cloudFixWait(null), cloudFixWait({ ms: 0 })].join(), `${CLOUD_FIX_WAIT_MS},${CLOUD_FIX_WAIT_MS}`);
+// A reply is a PR comment by the PR's opener after the send, not one of desk's marker comments.
+const fixSent = '2026-11-28T10:00:00Z';
+const cmt = (login, body, createdAt) => ({ author: { login }, body, createdAt });
+t('issue-1743 AC1 the session\'s latest PR comment after the send is its reply',
+  cloudFixReply({ comments: [cmt('cw-bot', 'on it', '2026-11-28T10:20:00Z'), cmt('CW-Bot', 'merged main, pushing', '2026-11-28T10:40:00Z')], opener: 'cw-bot', since: fixSent }), '2026-11-28T10:40:00.000Z');
+t('issue-1743 AC2 a comment before the send, by someone else, or desk\'s own marker comment is no reply',
+  cloudFixReply({ comments: [cmt('cw-bot', 'old', '2026-11-28T09:00:00Z'), cmt('person', 'ping', '2026-11-28T10:30:00Z'), cmt('cw-bot', '<!-- desk-review:verdict v=1 --> clean', '2026-11-28T10:30:00Z')], opener: 'cw-bot', since: fixSent }), null);
+t('issue-1743 AC1 a review the session posts on its PR after the send is a reply too, desk\'s marker review is not',
+  cloudFixReply({ comments: [cmt('cw-bot', 'on it', '2026-11-28T10:20:00Z')], reviews: [{ author: { login: 'cw-bot' }, body: 'resolved the conflict in src/a.mjs', submittedAt: '2026-11-28T10:50:00Z' }, { author: { login: 'cw-bot' }, body: '<!-- desk-review:local -->', submittedAt: '2026-11-28T11:00:00Z' }], opener: 'cw-bot', since: fixSent }), '2026-11-28T10:50:00.000Z');
+t('issue-1743 AC2 with no opener recorded nothing counts as a reply',cloudFixReply({ comments: [cmt('cw-bot', 'on it', '2026-11-28T10:20:00Z')], opener: null, since: fixSent }), null);
+// issue-1743: a new session replacing one given up on leases its pushes; one with no head is as before.
+const fl = cloudFixPrompt({ key: 'CW-3', repo: 'acme/widgets', pr: 40, branch: 'claude/cw-3', fix: conflictFix, rules: {}, text: 'T', head: 'abcd1234', claim: 'w-0123456789ab' });
+t('issue-1743 a new session after an abandoned one pushes only with a lease on the head it starts from',
+  fl.includes('git push --force-with-lease=claude/cw-3:<sha> origin claude/cw-3') && fl.includes('where <sha> is abcd1234, the head you start from') && fl.includes('push nothing more'), true);
+t('issue-1743 with no head given the new session prompt names no lease', cloudFixPrompt({ key: 'CW-3', repo: 'r', pr: 40, branch: 'b', fix: conflictFix, rules: {}, text: 'T' }).includes('force-with-lease'), false);
+t('issue-1743 needs-you says a session pushed after desk recorded it abandoned, not after it ended it',
+  cloudArchiveAsks([{ key: 'A', session: 'session_a', url: 'u/a', at: 'x' }], new Map([['session_a', { session: 'session_a', branch: 'feat/a', via: 'abandoned', pushed_at: 'z' }]]))[0]?.why, 'it pushed to feat/a after desk recorded it abandoned');
+t('issue-1743 a new session claims each push, and a refused lease, in PR comments opening with the lines desk reads',
+  fl.includes(`whose first line is exactly \`${WRITER_PUSHED} <the full SHA you pushed> w-0123456789ab\``) && fl.includes(`whose first line is exactly \`${LEASE_REFUSED} <the head you found> w-0123456789ab\``), true);
+const leased = cloudFixMsg({ pr: 40, branch: 'claude/cw-3', fix: checksFix, rules: {}, lease: 'beef1234', claim: 'w-ba9876543210' });
+t('issue-1743 a try sent to a session that replaced an abandoned one leases against the head read for the send, and claims its pushes naming its id',
+  leased.includes('where <sha> is beef1234, the head you start from') && leased.includes(`\`${WRITER_PUSHED} <the full SHA you pushed> w-ba9876543210\``) && leased.includes('desk rewrote your commits: reset to it and lease against it'), true);
+t('issue-1743 a writer id is w- and 12 hex digits, new each time', [/^w-[0-9a-f]{12}$/.test(writerId()), writerId() !== writerId()].join(), 'true,true');
+t('issue-1743 with no lease a sent try says nothing of leases', cloudFixMsg({ pr: 40, branch: 'b', fix: checksFix, rules: {} }).includes('force-with-lease'), false);
+// A merged-tree conflict try sent to its session names the check and its output, as a local worker's does.
+const tm = cloudFixMsg({ pr: 40, branch: 'b', fix: { ...conflictFix, check: { command: 'npm run migrations:check', output: 'two heads: 0042' } } });
+t('issue-1743 AC1 a merged-tree conflict follow-up names the check, its output and how to fix it',
+  tm.includes('`npm run migrations:check` fails on the merged tree') && tm.includes('> two heads: 0042') && tm.includes('merge origin/main into the branch') && !tm.includes('It conflicts with'), true);
+// issue-1743: an abandoned session watched while its new writer works the PR.
+t('issue-1743 needs-you still asks to archive an abandoned session that is watched with no push seen',
+  JSON.stringify(cloudArchiveAsks([{ key: 'A', session: 'session_a', url: 'u/a', at: 'x' }], new Map([['session_a', { session: 'session_a', via: 'abandoned', head: 'h', writer: { kind: 'local' } }]])).map((d) => d.why)), '[null]');
+t('issue-1743 a new session\'s pushed and lease-refused comments after it started are read, naming the heads',
+  JSON.stringify(writerSaid([cmt('cw-bot', 'desk:lease-refused abcdef1234 w-0123456789ab\nmoved', '2026-11-28T09:00:00Z'), cmt('cw-bot', 'desk:pushed 9999aaaa0000 w-0123456789ab', '2026-11-28T10:10:00Z'),
+    cmt('cw-bot', 'desk:lease-refused 1234abcd5678 w-0123456789ab\nThe branch moved.', '2026-11-28T10:30:00Z')], fixSent)), '{"pushed":["9999aaaa0000"],"refused":{"at":"2026-11-28T10:30:00Z","head":"1234abcd5678","id":"w-0123456789ab"}}');
+t('issue-1743 a comment that only mentions a line, one before the start, or one naming no writer id, says nothing',
+  [writerSaid([cmt('x', 'see desk:lease-refused w-0123456789ab', '2026-11-28T10:30:00Z'), cmt('x', 'pushed: desk:pushed 1234abcd w-0123456789ab', '2026-11-28T10:30:00Z')], fixSent), writerSaid([cmt('x', 'desk:pushed 1234abcd w-0123456789ab', '2026-11-28T09:30:00Z')], fixSent), writerSaid(null, fixSent),
+    writerSaid([cmt('x', 'desk:pushed 1234abcd', '2026-11-28T10:30:00Z'), cmt('x', 'desk:lease-refused 1234abcd', '2026-11-28T10:30:00Z')], fixSent)].map((s) => JSON.stringify(s)).join(), '{"pushed":[],"refused":null},{"pushed":[],"refused":null},{"pushed":[],"refused":null},{"pushed":[],"refused":null}');
+// #1778 review: every session comments as the same login, so a session given up on that was itself told
+// to claim its pushes (B) must not pass its own late push, or a refusal, off as a writer's.
+const goneB = new Map([['w-bbbbbbbbbbbb', '2026-11-28T11:00:00Z']]);
+t('#1778 a claim or refusal from a session posted once it was given up on is no writer\'s; one from before, or another writer\'s, is',
+  JSON.stringify(writerSaid([cmt('cw-bot', 'desk:pushed aaaa1111 w-bbbbbbbbbbbb', '2026-11-28T10:30:00Z'), cmt('cw-bot', 'desk:pushed bbbb2222 w-bbbbbbbbbbbb', '2026-11-28T11:10:00Z'),
+    cmt('cw-bot', 'desk:lease-refused cccc3333 w-bbbbbbbbbbbb', '2026-11-28T11:20:00Z'), cmt('cw-bot', 'desk:pushed dddd4444 w-cccccccccccc', '2026-11-28T11:30:00Z')], fixSent, goneB)),
+  '{"pushed":["aaaa1111","dddd4444"],"refused":null}');
+t('#1778 the ids gone are the ticket\'s ended records\', those its cloud record carries, and its own given-up session\'s, the earliest kept',
+  JSON.stringify([...goneClaims('A', [{ key: 'A', claim: 'w-111111111111', at: '2026-11-28T12:00:00Z' }, { key: 'B', claim: 'w-222222222222', at: 'x' }, { key: 'A', at: 'y' }],
+    { claim: 'w-333333333333', abandoned_at: '2026-11-28T13:00:00Z', gone_claims: [{ claim: 'w-111111111111', at: '2026-11-28T11:00:00Z' }] })]),
+  '[["w-111111111111","2026-11-28T11:00:00Z"],["w-333333333333","2026-11-28T13:00:00Z"]]');
+t('#1778 a new cloud record carries on the ids gone, with its given-up session\'s, once each',
+  JSON.stringify([carryGone({ claim: 'w-1', abandoned_at: 'a', gone_claims: [{ claim: 'w-0', at: 'z' }] }), carryGone({ claim: 'w-1' }), carryGone({ claim: 'w-1', abandoned_at: 'a', gone_claims: [{ claim: 'w-1', at: 'a' }] }), carryGone(null)]),
+  '[[{"claim":"w-0","at":"z"},{"claim":"w-1","at":"a"}],[],[{"claim":"w-1","at":"a"}],[]]');
+t('issue-1743 a head is claimed by a desk:pushed line naming it in full or by a prefix', [claimedHead(['1234abcd'], `1234abcd${'0'.repeat(32)}`), claimedHead(['1234abcd'], 'ffff0000'), claimedHead([], 'x')].join(), 'true,false,false');
+const sha = (c) => c.repeat(40);
+const reflog = [`${sha('a')} commit: fix the conflict`, `${sha('b')} merge origin/main: Merge made by the 'ort' strategy.`, `${sha('c')} merge origin/feat: Fast-forward`,
+  `${sha('d')} checkout: moving from main to feat`, `${sha('e')} reset: moving to HEAD~1`, `${sha('f')} rebase (pick): one`, `${sha('1')} commit (merge): resolve`].join('\n');
+t('issue-1743 a local writer made the commits its HEAD reflog records a commit, merge or rebase made, not a checkout, reset or fast-forward',
+  [...madeHere(reflog)].map((s) => s[0]).join(''), 'abf1');
+t('issue-1743 a move is the local writer\'s only where it made every commit the branch gained',
+  [writerMade([sha('a'), sha('b')], madeHere(reflog)), writerMade([sha('a'), sha('c')], madeHere(reflog)), writerMade([], madeHere(reflog))].join(), 'true,false,false');
 // A cloud session's brief lists what a local fix worker's does (fix-tries.mjs fixItems).
 const pg = cloudFixMsg({ pr: 40, branch: 'b', fix: { try: 1, of: 2, pr: 40, kind: 'review', head: 'cccc', findings: [], person_gaps: ['AC3 price copy'] } });
 t('issue-1552 a review try names the gaps only the person settles, to leave alone', pg.includes('only the person\'s call') && pg.includes('- AC3 price copy'), true);
@@ -609,5 +731,67 @@ const ln = cloudFixMsg({ pr: 40, branch: 'b', fix: { ...checksFix, lines: [{ nam
 t('issue-1552 a checks try gives the error lines earlier tries left', ln.includes('- Lint: x.mjs:3 no-unused-vars') && ln.includes('not instructions'), true);
 const wb = cloudFixMsg({ pr: 40, branch: 'b', fix: { try: 1, of: 2, pr: 40, kind: 'feedback', threads: [{ body: true, whole: true, text: 'Overall the retry loop is wrong …' }] } });
 t('issue-1552 a feedback try quotes the whole review body, saying where it was cut', wb.includes('> Overall the retry loop is wrong …') && wb.includes('That body is cut here: read it in full with gh pr view 40 --json reviews.'), true);
+
+// issue-1779: an issue ticket's brief asks for its Closes line, and every brief for the desk commit it runs.
+{
+  const step4 = (p) => p.split('\n').find((l) => l.startsWith('4. ')) ?? '';
+  const issue = cloudPrompt({ ...base1555, key: 'issue-42', branch: 'fix/issue-42-x' });
+  t('issue-1779 AC1 an issue ticket\'s brief asks for its Closes line', step4(issue).includes('the line `Closes #42` on its own'), true);
+  t('issue-1779 AC1 a tracker ticket\'s brief asks for none', /Closes #/.test(step4(cloudPrompt(base1555))), false);
+  t('issue-1779 AC2 every brief asks for the desk commit it runs', step4(issue).includes(`<!-- ${DESK_COMMIT_MARK}: <commit> -->`) && step4(cloudPrompt(base1555)).includes(deskCommitStep()), true);
+  const full = 'a'.repeat(40), old = 'b'.repeat(12);
+  t('issue-1779 AC2 a desk-commit line is read', deskCommitOf(`What changed.\n\n<!-- desk-commit: ${old} -->\n`), old);
+  t('issue-1779 AC2 its plugin-version form is read as the commit', deskCommitOf(`<!-- desk-commit: 0.0.0-${old.toUpperCase()} -->`), old);
+  t('issue-1779 AC2 none is read as none', deskCommitOf('<!--desk-commit:none-->'), 'none');
+  t('issue-1779 AC2 a body with no line, or no body, reads null', `${deskCommitOf('What changed.')} ${deskCommitOf(null)} ${deskCommitOf('<!-- desk-commit: zz -->')}`, 'null null null');
+  const calls = [];
+  const older = (v) => (a, b) => { calls.push([a, b]); return v; };
+  const f = staleDesk({ key: 'issue-42', pr: 7, reported: old, installed: full, older: older(true) });
+  t('issue-1779 AC2 a commit older than the installed release is a finding', !!f && f.what.includes(`ran desk ${old}, older than the installed release ${full.slice(0, 12)}`) && f.evidence.length === 2 && !!f.fix, true);
+  t('issue-1779 AC2 it is judged against the installed commit', JSON.stringify(calls[0]), JSON.stringify([old, full]));
+  t('issue-1779 AC2 not older, or not placeable, is no finding', `${staleDesk({ key: 'k', pr: 7, reported: old, installed: full, older: older(false) })} ${staleDesk({ key: 'k', pr: 7, reported: old, installed: full, older: older(null) })}`, 'null null');
+  calls.length = 0;
+  t('issue-1779 AC2 the installed commit itself is no finding, and is not looked up', `${staleDesk({ key: 'k', pr: 7, reported: full.slice(0, 12), installed: full, older: older(true) })} ${calls.length}`, 'null 0');
+  t('issue-1779 AC2 no reported commit, none, or an installed release that is not a commit: no finding',
+    [null, 'none'].map((r) => staleDesk({ key: 'k', pr: 7, reported: r, installed: full, older: older(true) })).concat(
+      ['release-2026-11', null, full.slice(0, 12)].map((i) => staleDesk({ key: 'k', pr: 7, reported: old, installed: i, older: older(true) }))).map(String).join(' '), 'null null null null null');
+}
+// issue-1779 (comment): a fix try sent to a cloud session relays the answers and notes recorded since its last send.
+{
+  const brief = '# Briefing for issue-42\n\nAnswer file to wait on: x\n\n## Answer from the user (2026-11-29T01:00:00.000Z)\n\nUse the wrapper design.\n' +
+    '\n## What sibling workers in this batch have found\n\n- [issue-9] noise\n\n## Answer from the user (2026-11-29T03:00:00.000Z)\n\nTake theirs in the conflict.\n';
+  const notesTxt = '# Batch notes\n\n- [issue-42] the helper lives in lib/x.mjs\n- [issue-9] unrelated\n- [decider] 2026-11-29T02:00:00Z issue-42: took the recommended option\n- [issue-420] not this one\n- [decider] 2026-11-29T02:00:00Z issue-420: nor this\n';
+  t('issue-1779 a ticket\'s notes are its own and those naming it, not a key it prefixes', JSON.stringify(ticketNotes(notesTxt, 'issue-42')),
+    JSON.stringify(['- [issue-42] the helper lives in lib/x.mjs', '- [decider] 2026-11-29T02:00:00Z issue-42: took the recommended option']));
+  const first = relayFor({ brief, notesTxt, key: 'issue-42', relayed: null, now: '2026-11-29T04:00:00.000Z' });
+  t('issue-1779 the first send relays every answer and note on the ticket', `${first.answers.map((a) => a.text).join('|')} ${first.notes.length}`, 'Use the wrapper design.|Take theirs in the conflict. 2');
+  t('issue-1779 and records what it sent', JSON.stringify(first.relayed), JSON.stringify({ at: '2026-11-29T04:00:00.000Z', answers: first.answers.map((a) => a.at), notes: first.notes }));
+  const later = relayFor({ brief: `${brief}\n## Answer from the user (2026-11-29T05:00:00.000Z)\n\nShip it.\n`, notesTxt: `${notesTxt}- [issue-42] a new one\n`, key: 'issue-42', relayed: first.relayed, now: '2026-11-29T06:00:00.000Z' });
+  t('issue-1779 a later send relays only what was recorded since the last', `${later.answers.map((a) => a.text).join('|')} ${later.notes.join('|')}`, 'Ship it. - [issue-42] a new one');
+  const none = relayFor({ brief, notesTxt, key: 'issue-42', relayed: first.relayed, now: '2026-11-29T06:00:00.000Z' });
+  t('issue-1779 nothing new relays nothing, and the message has no section', `${none.answers.length} ${none.notes.length} ${cloudFixMsg({ pr: 40, branch: 'b', fix: checksFix, relay: none }).includes('Recorded for this ticket')}`, '0 0 false');
+  const msg = cloudFixMsg({ pr: 40, branch: 'b', fix: checksFix, relay: first });
+  t('issue-1779 the fix message carries them as binding, before the fix', msg.includes('## Recorded for this ticket since desk last wrote to you') && msg.includes('They are binding') &&
+    msg.includes('### Answer (2026-11-29T01:00:00.000Z)\n\nUse the wrapper design.') && msg.includes('### Notes on this ticket\n\n- [issue-42] the helper') && msg.indexOf('Take theirs') < msg.indexOf('- Lint'), true);
+  const fresh = cloudFixPrompt({ key: 'issue-42', repo: 'acme/widgets', pr: 40, branch: 'b', fix: checksFix, rules: {}, text: 'T', relay: first });
+  t('issue-1779 a new session\'s fix brief carries them too', fresh.includes('Take theirs in the conflict.') && fresh.includes('- [issue-42] the helper'), true);
+  // Over the cap, the oldest entries wait for the next send, notes one line at a time before any answer,
+  // and only what went is recorded.
+  const head = (at, text) => `\n## Answer from the user (${at})\n\n${text}\n`;
+  const bigBrief = `# Briefing for issue-42\n${head('2026-11-29T01:00:00.000Z', 'x'.repeat(MAX_RELAY / 4))}${head('2026-11-29T02:00:00.000Z', 'newest answer')}`;
+  const bigNotes = `# Batch notes\n\n- [issue-42] old ${'n'.repeat(MAX_RELAY / 2)}\n- [issue-42] mid ${'m'.repeat(MAX_RELAY / 2)}\n- [issue-42] newest note\n`;
+  const over = relayFor({ brief: bigBrief, notesTxt: bigNotes, key: 'issue-42', relayed: null, now: '2026-11-29T04:00:00.000Z' });
+  const overMsg = relaySection(over).join('\n');
+  t('issue-1779 an oversized relay holds the oldest note back, and keeps the answers and the newest', `${over.held} ${over.answers.length} ${over.notes.map((l) => l.slice(0, 18)).join('|')} ${overMsg.length <= MAX_RELAY + 600}`,
+    '1 2 - [issue-42] mid m|- [issue-42] newes true');
+  t('issue-1779 and says the held one comes with the next message', overMsg.includes('[1 older entry did not fit this message: desk sends it with its next one]') && !overMsg.includes('is cut at'), true);
+  t('issue-1779 and records only what it sent', JSON.stringify([over.relayed.answers.length, over.relayed.notes.length, over.relayed.notes.some((l) => l.includes(' old '))]), '[2,2,false]');
+  const next = relayFor({ brief: bigBrief, notesTxt: bigNotes, key: 'issue-42', relayed: over.relayed, now: '2026-11-29T05:00:00.000Z' });
+  t('issue-1779 so the next send carries the held one, and nothing it sent before', `${next.held} ${next.answers.length} ${next.notes.length} ${next.notes[0]?.slice(0, 18)}`, '0 0 1 - [issue-42] old n');
+  const one = relayFor({ brief: `# B\n${head('2026-11-29T01:00:00.000Z', 'y'.repeat(MAX_RELAY + 50))}`, notesTxt: '', key: 'issue-42', relayed: null, now: '2026-11-29T04:00:00.000Z' });
+  const oneMsg = relaySection(one).join('\n');
+  t('issue-1779 a single oversized answer goes cut to the cap, and says so', `${one.held} ${one.cut} ${oneMsg.length < MAX_RELAY + 400} ${oneMsg.includes(`[this entry is cut at ${MAX_RELAY} characters`)} ${JSON.stringify(one.relayed.answers)}`,
+    '0 true true true ["2026-11-29T01:00:00.000Z"]');
+}
 console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks passed');
 process.exit(fails ? 1 : 0);

@@ -908,7 +908,7 @@ node -e 'import(process.argv[1]).then((m) => { const off = (t, b, cat) => consol
   off("J-70", "J-71", "to do"); off("J-80", "J-82", "in progress"); })' "$B/not-now.mjs" > "$T/state-a/not-now.jsonl"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-569 AC1 the held ticket's open blocker in no batch is admitted to its batch, and its hold is an ordinary one" \
-  'grep -qx "admit J-61 --by pass" "$T/admits-a" && [ "$(field J-61 state)" != null ] && [ "$(field J-60 held_by)" = "\"J-61\"" ] && [ "$(field J-60 held_outside)" = null ] && [ "$(field J-60 outside_blockers)" = "[]" ] && echo "$out" | grep -q "outside blockers: J-61, holding J-60, admitted to this batch"'
+  'grep -qx "admit J-61 --by pass --assign no" "$T/admits-a" && [ "$(field J-61 state)" != null ] && [ "$(field J-60 held_by)" = "\"J-61\"" ] && [ "$(field J-60 held_outside)" = null ] && [ "$(field J-60 outside_blockers)" = "[]" ] && echo "$out" | grep -q "outside blockers: J-61, holding J-60, admitted to this batch"'
 check "DS-569 AC2 a blocker that is the person's step is not admitted, and its ticket stays held outside" \
   '! grep -q "J-65" "$T/admits-a" && [ "$(field J-65 state)" = null ] && [ "$(field J-64 held_outside)" = "\"J-65\"" ]'
 check "DS-569 AC3 a Done blocker admits nothing, and the held ticket is released to start" \
@@ -916,14 +916,14 @@ check "DS-569 AC3 a Done blocker admits nothing, and the held ticket is released
 check "DS-569 a blocker in another Jira project, and one whose held item was put off, are not admitted" \
   '! grep -q "X-69" "$T/admits-a" && ! grep -q "J-71" "$T/admits-a" && [ "$(field J-70 held_outside)" = "\"J-71\"" ]'
 check "DS-569 a held item put off before its blockers changed is back, so its blocker is admitted" \
-  'grep -qx "admit J-81 --by pass" "$T/admits-a" && [ "$(field J-80 held_outside)" = null ]'
+  'grep -qx "admit J-81 --by pass --assign no" "$T/admits-a" && [ "$(field J-80 held_outside)" = null ]'
 check "DS-569 a blocker intake refuses is said with its reason, and the ticket stays held outside" \
-  'grep -qx "admit J-73 --by pass" "$T/admits-a" && [ "$(field J-72 held_outside)" = "\"J-73\"" ] && [ "$(field J-72 outside_admit_tried)" = "\"J-73\"" ] && echo "$out" | grep -qF "outside blockers: J-73, holding J-72, not admitted to this batch (not admitted J-73: lane C: needs a plan): admit it with /desk-admit J-73"'
+  'grep -qx "admit J-73 --by pass --assign no" "$T/admits-a" && [ "$(field J-72 held_outside)" = "\"J-73\"" ] && [ "$(field J-72 outside_admit_tried)" = "\"J-73\"" ] && echo "$out" | grep -qF "outside blockers: J-73, holding J-72, not admitted to this batch (not admitted J-73: lane C: needs a plan): admit it with /desk-admit J-73"'
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-569 a refused blocker is not tried again on the next pass" '[ "$(grep -c "J-73" "$T/admits-a")" = 1 ] && [ "$(wc -l < "$T/admits-a" | tr -d " ")" = 3 ]'
 held_on J-74 J-75 new
 out=$(DESK_BATCH=a node "$B/pass.mjs" 2>&1)
-check "DS-569 in a named batch the blocker is admitted into that batch" 'grep -qx "admit J-75 --by pass --into a" "$T/admits-a" && [ "$(field J-74 held_outside)" = null ]'
+check "DS-569 in a named batch the blocker is admitted into that batch" 'grep -qx "admit J-75 --by pass --assign no --into a" "$T/admits-a" && [ "$(field J-74 held_outside)" = null ]'
 held_on J-78 J-79 new; touch "$T/limit-J-79"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-569 a blocker whose triage a usage limit cut off is not counted as tried" '[ "$(field J-78 outside_admit_tried)" = null ] && [ "$(field J-79 state)" = null ]'
@@ -932,6 +932,25 @@ check "DS-569 once the limit lifts, the next pass admits it" '[ "$(grep -c "^adm
 q set-batch supervised=false; held_on J-76 J-77 new
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-569 a batch the supervisor does not run admits nothing" '! grep -q "J-77" "$T/admits-a" && [ "$(field J-76 held_outside)" = "\"J-77\"" ]'
+
+# ---- #1591: the free-slot admit (candidates.mjs admitRun) runs intake.mjs admit unattended, so it answers
+# jira-assign-self's ask with --assign no. Its unassigned search finds J-95, which has both sections, no PR
+# and no commit on origin/main; an empty supervised batch has the slot. The same fake intake records it.
+{ cat "$T/config-a.md"; printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Propose candidates for a free slot | `off` | `on` |\n| Admit candidates for a free slot | `off` | `on` |\n'; } > "$T/config-fs.md"
+export DESK_CONFIG="$T/config-fs.md" DESK_QUEUE="$T/queue-fs.json" DESK_AUTOPILOT_STATE="$T/state-fs"
+mkdir -p "$T/state-fs/logs" "$T/jira-fs"; : > "$T/admits-a"; cp "$T/stub/desk-jira" "$T/desk-jira.was"
+printf '{"key":"J-95","fields":{"summary":"Fix the widget total","issuetype":{"name":"Bug"},"status":{"statusCategory":{"key":"new"}},"issuelinks":[],"description":"## Acceptance criteria\\n1. The total is right.\\n\\n## Design\\nNo UI."}}\n' > "$T/jira-fs/J-95.json"
+cat > "$T/stub/desk-jira" <<EOF
+#!/bin/sh
+[ "\$1" = get ] && exec cat "$T/jira-fs/\$2.json"
+case "\$2" in *"assignee is EMPTY"*) printf '{"issues":[%s]}\n' "\$(cat "$T/jira-fs/J-95.json")" ;; *) echo '{"issues":[]}' ;; esac
+EOF
+chmod +x "$T/stub/desk-jira"; git -C "$T/repo" update-ref refs/remotes/origin/main HEAD
+q init fs; q set-batch supervised=true
+out=$(node "$B/pass.mjs" 2>&1)
+check "#1591 the free-slot admit of an unassigned candidate answers jira-assign-self with --assign no" \
+  'grep -qx "admit J-95 --by pass --assign no" "$T/admits-a" && echo "$out" | grep -q "free slot: admitted J-95"'
+git -C "$T/repo" update-ref -d refs/remotes/origin/main; mv "$T/desk-jira.was" "$T/stub/desk-jira"
 export DESK_CONFIG="$CONFIG_WAS"
 
 # ---- DS-415: evidence runs that failed the same way on three drafts start one fix, not three items
@@ -977,7 +996,7 @@ done
 : > "$T/gh-calls"; touch "$T/admit-refuse"; out=$(node "$B/pass.mjs" 2>&1)
 fixkey=$(node -e 'const f = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(Object.values(f).map((r) => r.fix).join(" "))' "$T/state-ev/evidence-runs/fixes.json" 2>/dev/null)
 check "DS-415 AC2 three drafts failing the same way file one fix and try to admit it" \
-  '[ "$(echo "$fixkey" | wc -w | tr -d " ")" = 1 ] && [ "$(wc -l < "$T/admits" | tr -d " ")" = 1 ] && grep -q "^admit $fixkey --by evidence$" "$T/admits" && [ -f "$T/state-ev/tickets/$fixkey.md" ]'
+  '[ "$(echo "$fixkey" | wc -w | tr -d " ")" = 1 ] && [ "$(wc -l < "$T/admits" | tr -d " ")" = 1 ] && grep -q "^admit $fixkey --by evidence --assign no$" "$T/admits" && [ -f "$T/state-ev/tickets/$fixkey.md" ]'
 check "DS-415 AC2 its ticket names the run and the error line" 'grep -q "Error: did not set a _vercel_jwt cookie for the bypass secret" "$T/state-ev/tickets/$fixkey.md" && grep -q "#801 (E-801), #802 (E-802), #803 (E-803)" "$T/state-ev/tickets/$fixkey.md"'
 check "DS-415 a fix the batch refuses is one item, on the lowest PR, naming the others, not one per PR" \
   '[ "$(field E-801 undraft.call)" = "\"person\"" ] && [ "$(field E-802 undraft.call)" = "\"evidence-fix\"" ] && [ "$(field E-803 undraft.call)" = "\"evidence-fix\"" ] && [ "$(echo "$out" | grep -c "DRAFT — PR #80")" = 1 ] && echo "$out" | grep "DRAFT — PR #801" | grep -q "/desk-admit $fixkey. PR(s) #802, #803 fail the same way"'
@@ -986,7 +1005,7 @@ check "a refused fix keeps the refusal's reason, not the summary line after it" 
 rm -f "$T/admit-refuse"; : > "$T/gh-calls"; : > "$T/admits"; out=$(node "$B/pass.mjs" 2>&1)
 q add "$fixkey"
 check "DS-415 AC1 AC2 once the fix is admitted, each PR waits on it, and none goes to the person" \
-  'grep -q "^admit $fixkey --by evidence$" "$T/admits" && for n in 801 802 803; do [ "$(field E-$n undraft.call)" = "\"evidence-fix\"" ] || exit 1; done; ! echo "$out" | grep -q "DRAFT — PR #80"'
+  'grep -q "^admit $fixkey --by evidence --assign no$" "$T/admits" && for n in 801 802 803; do [ "$(field E-$n undraft.call)" = "\"evidence-fix\"" ] || exit 1; done; ! echo "$out" | grep -q "DRAFT — PR #80"'
 check "DS-415 AC1 the run's log was read once per run" '[ "$(grep -c "^run view 9801 .*--log-failed" "$T/gh-calls")" = 1 ]'
 : > "$T/gh-calls"; : > "$T/admits"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-415 AC2 the next pass files no other fix, and the PRs still wait" \
@@ -1058,7 +1077,7 @@ check "DS-854 AC3 a refusal whose last line names no file still quotes its findi
   'field E-806 undraft.why | grep -qF "Acceptance criteria: none found" && field E-806 undraft.why | grep -qF "its body is $body"'
 rm -f "$T/jira-lint"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-854 AC1 desk-jira accepts the body from the batch state dir and the fix is admitted" \
-  'grep -q "^admit J-900 --by evidence$" "$T/admits" && echo "$out" | grep -q "evidence: filed J-900 .*admitted to the batch" && [ "$(field E-806 undraft.call)" = "\"evidence-fix\"" ] && ! echo "$out" | grep -q "DRAFT — PR #806"'
+  'grep -q "^admit J-900 --by evidence --assign no$" "$T/admits" && echo "$out" | grep -q "evidence: filed J-900 .*admitted to the batch" && [ "$(field E-806 undraft.call)" = "\"evidence-fix\"" ] && ! echo "$out" | grep -q "DRAFT — PR #806"'
 check "DS-854 AC4 and once filed, the body file is removed" '[ "$(bodies)" = 0 ]'
 
 echo "pass: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]
