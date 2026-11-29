@@ -762,6 +762,7 @@ import {
   undraftWrite,
 } from './pass/undraft.mjs';
 import {
+  baselineFormulaLine,
   modeLine as personModeLine,
   nextMode,
   othersHold,
@@ -4497,6 +4498,12 @@ const PERSON = (() => {
   const rows = personUseRows((k) => E.machineValue(k));
   for (const p of rows.problems) report.waits.push(`person in use: ${p} (machine profile)`);
   if (!rows.on) return { on: false, rows, prev, next: null };
+  // A baseline still the formula is said once a batch, when it is first seen.
+  const formula = baselineFormulaLine((k) => E.machineValue(k));
+  if (formula && !fresh.person_baseline_told) {
+    report.waits.push(formula);
+    if (!DRY) q('set-batch', `person_baseline_told=${PASS_AT}`);
+  }
   const idle = readIdle(process.env, { wsl: (() => { try { return E.isWSL(); } catch { return false; } })() });
   const procs = idle ? null : readProcs();
   const held = procs ? othersHold(procs, { marks: [SHOWN_BIN, BIN, WORKTREES].filter(Boolean), self: process.pid }) : null;

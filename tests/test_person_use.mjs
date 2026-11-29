@@ -4,10 +4,12 @@
 // person-use.mjs on fixture `ps` output and a fixed clock; the machine profile's row checks; the
 // placement rule by itself (desk-q's line and place are in test_desk_q_eta.mjs, the pass's in
 // test_pass_spawns.sh).
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { personUseRows, parsePs, othersHold, overThreshold, nextMode, readProcs, modeLine, parseIdle, idleSources, readIdle } from '../desk/bin/person-use.mjs';
-import { benchSettingError, benchWhy } from '../desk/bin/machine.mjs';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { personUseRows, parsePs, othersHold, overThreshold, nextMode, readProcs, modeLine, parseIdle, idleSources, readIdle, sampleBaseline, baselineOf, baselineFormulaLine } from '../desk/bin/person-use.mjs';
+import { benchSettingError, benchWhy, localDay, readProfile } from '../desk/bin/machine.mjs';
 import { placeAtStart, cloudAble, startsInCloud, fromCloudPr } from '../desk/bin/pass/shared.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -166,5 +168,69 @@ const PS = [
 }
 
 t('issue-1587 AC4 the mode line', modeLine(1), 'you\'re using this computer: local cap 1, cloud first');
+
+// DS-1062 measuring the baseline: readings on a fake clock, input seen part way, no idle time.
+{
+  // idleAt(ms since start) -> seconds since input; gbAt the memory other processes hold at that time.
+  const run = (idleAt, gbAt = () => 3, o = {}) => {
+    let at = 0; const said = [];
+    const r = sampleBaseline({ idle: () => idleAt(at), held: () => ({ gb: gbAt(at), cpu: 1 }), sleep: async (ms) => { at += ms; }, now: () => at, say: (l) => said.push(l), ...o });
+    return r.then((x) => ({ ...x, said, end: at }));
+  };
+  const still = await run((ms) => 30 + ms / 1000, (ms) => (ms < 150_000 ? 3 : 5));
+  t('DS-1062 AC1 with no input, 5 min of readings every 10 s', [still.ok, still.readings.length, still.restarts, still.end], [true, 31, 0, 300_000]);
+  t('DS-1062 AC1 the baseline is the median plus 10%, at least 0.5 GB and 0.25 cores', baselineOf(still.readings),
+    { gb: 5.5, cpu: 1.3, medianGb: 5, medianCpu: 1, marginGb: 0.5, marginCpu: 0.25, n: 31 });
+  t('DS-1062 AC1 a margin over the minimum is 10% of the median', (({ gb, cpu, marginGb }) => [gb, cpu, marginGb])(baselineOf([{ gb: 20, cpu: 4 }, { gb: 24, cpu: 4 }, { gb: 22, cpu: 6 }])), [24.2, 4.4, 2.2]);
+  t('DS-1062 the margin and sampling are flags', [(await run((ms) => ms / 1000, undefined, { minutes: 1, everyS: 20 })).readings.length, baselineOf([{ gb: 10, cpu: 1 }], { marginPct: 50 }).gb], [4, 15]);
+  const moved = await run((ms) => (ms < 60_000 ? 30 + ms / 1000 : (ms - 60_000) / 1000), (ms) => (ms < 60_000 ? 12 : 3));
+  t('DS-1062 AC2 input seen while sampling: it restarts, says so, and keeps only the readings after it',
+    [moved.ok, moved.restarts, moved.end, moved.readings.length, moved.readings.every((x) => x.gb === 3), moved.said[1]],
+    [true, 1, 360_000, 31, true, 'keyboard or mouse input seen: sampling restarts, 5 min from now']);
+  t('DS-1062 AC2 a reading a second late is not input', (await run((ms) => 30 + ms / 1000 - (ms % 20_000 ? 1 : 0))).restarts, 0);
+  const none = await run(() => null);
+  t('DS-1062 AC4 no idle time: it says it cannot tell, with no readings', [none.ok, /^cannot tell idle time/.test(none.why), none.readings], [false, true, undefined]);
+  t('DS-1062 AC4 idle time lost part way is no result either', (await run((ms) => (ms < 30_000 ? ms / 1000 : null))).ok, false);
+}
+
+// DS-1062 AC3 the pass's line while the baseline is still the formula.
+{
+  const get = (rows) => (k) => rows[k] ?? null;
+  t('DS-1062 AC3 person-use on and both baseline rows unset: the line names the command',
+    baselineFormulaLine(get({ 'person-use': 'on', 'memory-gb': '64', 'cpu-cores': '16' })),
+    'person in use: person-baseline-gb and person-baseline-cpu are unset, so the baseline (9.6 GB, 0.8 cores) is a formula from this computer\'s memory and cores, not measured: desk-env machine calibrate measures it');
+  t('DS-1062 AC3 one row unset names that one', /^person in use: person-baseline-cpu is unset/.test(baselineFormulaLine(get({ 'person-use': 'on', 'person-baseline-gb': '4' }))), true);
+  t('DS-1062 AC3 nothing once both are set, or with person-use off',
+    [baselineFormulaLine(get({ 'person-use': 'on', 'person-baseline-gb': '4', 'person-baseline-cpu': '1' })), baselineFormulaLine(get({}))], [null, null]);
+}
+
+// DS-1062 the command itself, on fixture readings: AC4 writes nothing, AC1 writes both rows, dated.
+{
+  const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'desk-env.mjs');
+  const config = join(S, 'config.md');
+  writeFileSync(config, '## 3b. Cost\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | `3000` | `3100` |\n');
+  const machine = join(S, 'machine-cal.md');
+  const start = '# Machine profile\n\n## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `person-use` | `on` | test |\n';
+  writeFileSync(machine, start);
+  const ps = join(S, 'ps-cal.txt');
+  // The IDE and browser (3 GB, 1 core) count; the desk worker does not.
+  writeFileSync(ps, PS.split('\n').slice(1, 4).join('\n'));
+  const idle = join(S, 'idle-cal.txt');
+  const cal = (...args) => {
+    try { return { code: 0, out: execFileSync('node', [BIN, 'machine', 'calibrate', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, DESK_AUTOPILOT_WORKER: '', DESK_CONFIG: config, DESK_MACHINE: machine, HOME: S, AUTOPILOT_PERSON_USE_PS: ps, AUTOPILOT_PERSON_IDLE: idle } }) }; }
+    catch (e) { return { code: e.status, out: `${e.stdout}${e.stderr}` }; }
+  };
+  writeFileSync(idle, 'none\n');
+  const blind = cal('--minutes', '0.001', '--every', '0.01');
+  t('DS-1062 AC4 no idle time: the command says so, exits 3 and writes nothing',
+    [blind.code, /nothing written: cannot tell idle time/.test(blind.out), readFileSync(machine, 'utf8') === start], [3, true, true]);
+  writeFileSync(idle, '600\n');
+  const ok = cal('--minutes', '0.001', '--every', '0.01');
+  const sizing = readProfile(machine).sizing;
+  t('DS-1062 AC1 the command writes both rows from the median plus the margin, with today\'s date',
+    [ok.code, sizing['person-baseline-gb']?.value, sizing['person-baseline-cpu']?.value, sizing['person-baseline-gb']?.why.startsWith(`calibrated ${localDay()}: median 3 GB of `), sizing['person-use']?.value],
+    [0, '3.5', '1.3', true, 'on']);
+  t('DS-1062 a bad flag is refused before sampling', cal('--margin', '100').code, 2);
+}
 
 process.exit(fails ? 1 : 0);
