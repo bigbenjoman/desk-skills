@@ -511,9 +511,12 @@ console.log(process.argv.slice(1).map((q) => personClears(c, q)).join('|'));
   "Waiting on the PR being approved" "Waits until Ben has approved it" "Waits until it has been signed off" \
   "Parked until it's approved." "Waiting until they've signed off" "Waiting until Ben signs it off" \
   "Waiting for Ben to sign the script off" "Waits until Ben has signed it off" \
-  "Waiting until the PR that's approved merges" "Waits until Ben's approved PR merges")
+  "Waiting until the PR that's approved merges" "Waits until Ben's approved PR merges" \
+  "Parked until approved PR #995 merges." "Retry once signed-off builds are published." \
+  "Waiting until that's approved." "Waits until approved by Ben")
 check "#1540 a park waiting on a sign-off or approval is the person's, whatever check it waits on" '[ "$(cut -d"|" -f1-5 <<< "$r")" = "true|true|true|true|true" ] && [ "$(cut -d"|" -f14-25 <<< "$r")" = "true|true|true|true|true|true|true|true|true|true|true|true" ]'
 check "#1540 a contraction onto a relative or a possessive is not a wait on an approval" '[ "$(cut -d"|" -f26,27 <<< "$r")" = "false|false" ]'
+check "#1540 a bare participle straight after until or once is a wait only where it ends its clause" '[ "$(cut -d"|" -f28- <<< "$r")" = "false|false|true|true" ]'
 check "#1540 a park that only mentions an approval, or says none is needed, still settles by script" '[ "$(cut -d"|" -f6-9 <<< "$r")" = "false|false|false|false" ]'
 check "#1540 approved or signed off as an adjective after a waits-on word does not make the park the person's" '[ "$(cut -d"|" -f10-13 <<< "$r")" = "false|false|false|false" ]'
 check "DS-807 the pass still checks the person's file, and leaves the park while it is not there" '[ "$(field FP-1 state)" = "\"parked\"" ]'
