@@ -3764,6 +3764,25 @@ const keysIn = (name) => N.collect({ word: name }).items.map((i) => i.t.key);
   t('DS-601 an answer with no text is refused', `${N.record({ word: 'moved', ticket: 'M-1', action: 'answer', text: ' ' }).ok} ${brief('M-1') === b1}`, 'false true');
 }
 
+// issue-1724: an answer or resume on a park a pass settles by its clears-when check is recorded and
+// requeued, never left parked behind a check only the answered worker can turn green.
+{
+  const cw = { kind: 'checks-pass', pr: 1144, checks: ['Backend tests'] };
+  const onCheck = (m) => ({ state: 'parked', lane: 'A', park: { question: 'Do you sign off call script v37?', since: minsAgo(m), clears_when: cw } });
+  put('cw', { port: 3724, beat: 1, supervised: true, tickets: { 'W-1': onCheck(60), 'W-2': onCheck(60), 'W-3': onCheck(60) } });
+  const st = (k) => queueOf('cw').tickets[k];
+  const before = answers().length;
+  const r1 = N.record({ word: 'cw', ticket: 'W-1', action: 'resume', text: 'signed off: approved_by Avi' });
+  t('issue-1724 AC1 a resume on a clears-when park goes through answer.mjs and requeues it',
+    `${r1.ok} ${st('W-1').state} ${st('W-1').park} ${answers().length - before} ${answers().at(-1)?.args?.[0]}`, 'true triaged null 1 W-1');
+  t('issue-1724 AC3 its line says it was requeued, not "no longer waiting on you"',
+    `${/answer recorded and requeued/.test(r1.line)} ${/no longer waiting on you/.test(r1.line)}`, 'true false');
+  const r2 = N.record({ word: 'cw', ticket: 'W-2', action: 'answer', text: 'yes, sign it off' });
+  t('issue-1724 AC1 an answer is recorded and requeued the same way', `${r2.ok} ${st('W-2').state}`, 'true triaged');
+  const r3 = N.record({ word: 'cw', ticket: 'W-3', action: 'answer', text: 'not now' });
+  t('issue-1724 a not-now is no answer: it stays parked on its check', `${r3.ok && /requeued/.test(r3.line)} ${st('W-3').state}`, 'false parked');
+}
+
 // DS-609: a file an answer names is copied into the ticket's fixtures before the requeue.
 {
   const { openSync, ftruncateSync, closeSync } = await import('node:fs');
