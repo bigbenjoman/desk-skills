@@ -6,7 +6,7 @@
 //   import { renderPage, pageAge } from './levers-page.mjs'
 import * as MS from './merge-stages.mjs';
 import { fmtHours } from './stuck-time.mjs';
-import { andList } from './desk-q.mjs';
+import { andList } from './desk-q-model.mjs';
 import { DECISION_RULE, KEPT_STATES as KEPT, REGISTRY, TESTING_STATES, fixTriesLimit, isValued } from './lever-registry.mjs';
 import { DAY_MS, addDays } from './day-keys.mjs';
 

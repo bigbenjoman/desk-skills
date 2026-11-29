@@ -49,7 +49,7 @@ import {
   baseFailingText,
   newHoldPrs,
   stalledPrs as stalledOf,
-} from './desk-q.mjs';
+} from './desk-q-model.mjs';
 import { unreadableFollowOn } from './harvest.mjs';
 import {
   SIGNIN_STALL,
