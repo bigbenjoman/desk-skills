@@ -325,6 +325,26 @@ t('an error fails every step of the run, naming why and where', j(failedRun({ ou
     ['P0-2 rg --files <credentials dir>', ['rg', '--files', CREDS]],
   ];
   for (const [name, argv] of ESCAPES2) t(`#1775 review round 2 ${name} is refused`, v(argv), 'refused');
+  // Review round 3: `..` after a directory symlink is applied to the link's target, as the kernel does,
+  // not removed as text: `lnk/..` is the parent of where lnk points.
+  mkdirSync(join(OUT, 'sub'), { recursive: true }); mkdirSync(join(CREDS, 'sub'), { recursive: true }); mkdirSync(join(ST, 'a', 'b'), { recursive: true });
+  writeFileSync(join(OUT, 'token'), 'SECRET\n'); writeFileSync(join(CREDS, 'token'), 'SECRET\n'); writeFileSync(join(R, 'x'), 'SECRET\n');
+  writeFileSync(join(ST, 'token'), 'in root\n'); writeFileSync(join(ST, 'x'), 'in root\n');
+  for (const [l, to] of [['dlnk', join(OUT, 'sub')], ['clnk', join(CREDS, 'sub')]]) { try { symlinkSync(to, join(ST, l)); } catch { /* there */ } }
+  try { symlinkSync('../..', join(ST, 'a', 'b', 'up')); } catch { /* there */ }
+  const ESCAPES3 = [
+    ['P0-1 <dir symlink to outside>/../token', ['cat', `${ST}/dlnk/../token`]],
+    ['P0-1 a relative <dir symlink>/../token', ['cat', 'dlnk/../token'], { cwd: ST }],
+    ['P0-1 <dir symlink into the credentials subtree>/../token', ['cat', `${ST}/clnk/../token`]],
+    ['P0-1 an upward symlink inside a root, a/b/up -> ../.., then ..', ['cat', `${ST}/a/b/up/../x`]],
+    ['P0-1 find from <dir symlink>/..', ['find', `${ST}/dlnk/..`, '-name', 'token']],
+    ['P0-1 find -newer <dir symlink>/../token', ['find', ST, '-newer', `${ST}/dlnk/../token`]],
+    ['P0-1 grep -e x <dir symlink>/../token', ['grep', '-e', 'x', `${ST}/dlnk/../token`]],
+  ];
+  for (const [name, argv, more] of ESCAPES3) t(`#1775 review round 3 ${name} is refused`, v(argv, more), 'refused');
+  t('#1775 review round 3 `..` with no symlink, and a symlink that stays in the roots, still resolve inside',
+    j([v(['cat', `${ST}/a/b/../../token`]), v(['cat', `${ST}/a/b/up/st/token`])]), '["run","run"]');
+  t('#1775 review round 3 a `..` after a name that does not exist is refused', v(['cat', `${ST}/nope/../token`]), 'refused');
   t('#1775 review round 2 a pattern in the first operand, with no -e, is still a pattern; with -e after it, it is a file in the roots',
     j([v(['grep', '/etc/passwd', `${ST}/passes.jsonl`]), v(['grep', `${ST}/passes.jsonl`, '-e', 'ok']), v(['rg', '--files', ST])]), '["run","run","run"]');
   const MORE = [['cat', '/etc/passwd'], ['cat', `${CREDS}/token`], ['find', ST, '-delete'], ['find', ST, '-exec', 'rm', '{}', '+'], ['find', '-L', ST], ['ls', '-L', ST],

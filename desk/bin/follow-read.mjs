@@ -7,8 +7,9 @@
 //   - every flag is one this file lists for that command, written whole (no abbreviated long option),
 //     so nothing writes, runs a program, follows a link, reads a list of paths or a filter from a file,
 //     reads the environment or never ends;
-//   - every operand that names a file, and the directory it runs in, resolves (symlinks and `..`
-//     included, with realpath) under one of the roots the checker was started with: the repo, the
+//   - every operand that names a file, and the directory it runs in, resolves under one of the roots
+//     the checker was started with, walked one component at a time as the kernel walks it (a symlink
+//     resolved where it is met, `..` applied after it, never to the text): the repo, the
 //     state directories, ~/.desk-autopilot/maintenance; never the repo's credentials directory;
 //   - no argument holds the value of one of the checker's environment variables (a token passed as a
 //     pattern would come back in an error message, and so in a PR comment).
@@ -75,17 +76,26 @@ const JQ_REFUSED = /\$ENV\b|\benv\b|\bimport\b|\binclude\b|\binput_filename\b|\$
 
 const refused = (why) => ({ ok: false, why });
 const under = (p, dir) => p === dir || p.startsWith(dir.endsWith(sep) ? dir : dir + sep);
-// `p` with its symlinks resolved as far as it exists: the real path of its deepest existing ancestor,
-// with the rest appended (a name that does not exist yet cannot point anywhere).
-function real(p) {
-  const rest = [];
-  for (let head = p; ;) {
-    try { return join(realpathSync(head), ...rest); } catch { /* not there: try its parent */ }
-    const up = dirname(head);
-    if (up === head) return p;
-    rest.unshift(head.slice(up.length).replace(/^[/\\]/, ''));
-    head = up;
+// Where the kernel would land for path `p` opened from directory `cwd`: each component taken in turn,
+// a symlink resolved where it is met and `..` applied to the real directory reached so far, never to
+// the text (`lnk/..` is the parent of lnk's target, not the directory holding lnk). Once a component
+// does not exist, the rest is appended as written: nothing can be opened through it, so it points
+// nowhere. -> the absolute path, or null when a `..` follows a component that does not exist (or
+// cannot be resolved), which only a race could make readable.
+function real(p, cwd = sep) {
+  const s = String(p);
+  let cur;
+  try { cur = realpathSync(s.startsWith(sep) ? sep : cwd); } catch { return null; }
+  const parts = s.split(sep).filter((x) => x !== '' && x !== '.');
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i] === '..') { cur = dirname(cur); continue; }
+    const next = join(cur, parts[i]);
+    try { cur = realpathSync(next); } catch {
+      const rest = parts.slice(i + 1);
+      return rest.includes('..') ? null : join(next, ...rest);
+    }
   }
+  return cur;
 }
 
 // The roots as the check uses them: each a real, existing directory that is neither / nor the home
@@ -101,13 +111,14 @@ export function readRoots(raw, home = homedir()) {
     roots.push(rr);
   }
   if (!roots.length) return { why: `${ROOTS_ENV} names no existing directory` };
-  return { roots, creds: d.creds ? real(resolve(String(d.creds))) : null };
+  return { roots, creds: d.creds ? real(resolve(String(d.creds))) ?? resolve(String(d.creds)) : null };
 }
 
 // Why `p`, an operand naming a file, is outside the roots, or null: one check, on its real path.
 function pathWhy(p, { roots, creds, cwd }) {
   if (p === '') return 'an empty path';
-  const r = real(resolve(cwd, p));
+  const r = real(p, cwd);
+  if (r === null) return `${p}: a .. after a name that does not exist`;
   if (creds && under(r, creds)) return `${p}: the repo's credentials directory`;
   if (!roots.some((d) => under(r, d))) return `${p}: resolves to ${r}, outside ${roots.join(', ')}`;
   return null;
