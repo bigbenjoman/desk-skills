@@ -5496,8 +5496,8 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
  *   group: string | null, pos: number | null, lane: string | null, stage: number | string | null, pr: number | null } }} TicketView
  */
 /**
- * @typedef {{ tool: string, label: string | null, name: string | null, off: boolean, plan: string | null, default: boolean, pinned: string[],
- *   workers: number | null, reading: UsageReading | null, read: InputAge, limit: { type: string, at: number | null } | null }} UsageLogin
+ * @typedef {{ tool: string, label: string | null, name: string | null, off: boolean, plan: string | null, default: boolean, fallback: boolean,
+ *   pinned: string[], workers: number | null, reading: UsageReading | null, read: InputAge, limit: { type: string, at: number | null } | null }} UsageLogin
  */
 /**
  * @typedef {JsonEnvelope<'usage', { usage: (InputAge & { login: string | null })[] }> & {
