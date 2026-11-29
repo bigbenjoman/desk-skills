@@ -266,14 +266,12 @@ t('DS-362 AC2 the oldest entry cut', cut.includes('- [X-1] note 1 '), false);
 t('DS-362 AC2 the full file named', cut.trimEnd().endsWith('every note is in batch-notes.md in the batch\'s state directory (desk-env paths prints it as DESK_STATE): grep it]'), true);
 t('DS-362 a header over the cap is cut within it', Buffer.byteLength(capNotes(`${'x'.repeat(5000)}\n- [X-1] y\n`, P, 1000)) <= 1000, true);
 t('DS-362 MAX_NOTES is the default cap', Buffer.byteLength(capNotes(notesOf(1000), P)) <= MAX_NOTES, true);
-// issue-1833: the block pass.mjs builds from test_pass_workers.sh DS-362's notes (a multi-byte header,
-// 600 entries) under a state directory in a TMPDIR of every length up to 260 characters, 200 included.
-const head = `${SIBLING_HEAD} in this batch have found\n\n`;
-const shNotes = `# Batch notes\n\n## MEMORY — mandatory\n\nHEADER-RULE cap the runner\n\n${Array.from({ length: 600 }, (_, i) => `- [X-${i + 1}] NOTE-${i + 1} a helper a sibling found, padded to a realistic length\n`).join('')}`;
-const blockAt = (n) => `${head}${capNotes(shNotes, `/${'d'.repeat(n)}/state-h/batch-notes.md`, MAX_NOTES - Buffer.byteLength(head))}`;
+// issue-1833: notes with a multi-byte header, cut under paths of every length up to 260 characters.
+const mbNotes = `# Batch notes\n\n## MEMORY — mandatory\n\n${Array.from({ length: 600 }, (_, i) => `- [X-${i + 1}] note ${i + 1} padded to a realistic length\n`).join('')}`;
+const cutAt = (n) => capNotes(mbNotes, `/${'d'.repeat(n)}/state/batch-notes.md`, 4000);
 const lens = Array.from({ length: 261 }, (_, n) => n);
-t('issue-1833 AC1 the cut block is the same whatever the path\'s length', lens.every((n) => blockAt(n) === blockAt(0)), true);
-t('issue-1833 AC2 DS-362\'s block is within the cap in bytes with a 200-character TMPDIR', Buffer.byteLength(blockAt(199)) <= MAX_NOTES && Buffer.byteLength(blockAt(200)) <= MAX_NOTES, true);
+t('issue-1833 AC1 the cut is the same whatever the path\'s length', lens.every((n) => cutAt(n) === cutAt(0)), true);
+t('issue-1833 the cut is within the cap in bytes, not characters', Buffer.byteLength(cutAt(0)) <= 4000 && Buffer.byteLength(cutAt(0)) > 3900, true);
 t('issue-1833 a cut never splits a character', capNotes(`${'é'.repeat(3000)}\n- [X-1] y\n`, P, 1001).includes('�'), false);
 
 // DS-422: §4 State checks.

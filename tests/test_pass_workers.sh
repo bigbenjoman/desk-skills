@@ -1285,6 +1285,10 @@ notes_block(){ brief "$1" | sed -n '/^## What sibling workers/,$p'; }
 check "DS-362 AC1 notes over the cap: the briefing's sibling-notes block is within it" '[ "$(notes_block R-2 | wc -c | tr -d " ")" -le 16000 ]'
 check "DS-362 AC2 the cut block keeps the header and the newest note, drops the oldest, and names the full file" 'b=$(notes_block R-2); grep -q "^## MEMORY" <<< "$b" && grep -q "HEADER-RULE" <<< "$b" && grep -q "NOTE-600 " <<< "$b" && ! grep -q "NOTE-1 " <<< "$b" && grep -qF "every note is in batch-notes.md in the batch" <<< "$b" && grep -qF "(desk-env paths prints it as DESK_STATE): grep it" <<< "$b"'
 check "DS-362 AC4 the cut keeps the binding answer" 'brief R-2 | grep -q "the badge is in scope"'
+# The same round again, with the state directory under a 200-character TMPDIR.
+L="$T/$(printf '%*s' $((199 - ${#T})) '' | tr ' ' d)"; mkdir -p "$L"; ln -s "$T/state-h" "$L/state-h"
+export DESK_AUTOPILOT_STATE="$L/state-h"; respawn R-2; export DESK_AUTOPILOT_STATE="$T/state-h"
+check "issue-1833 AC2 DS-362 AC1 and AC2 hold with the state directory under a 200-character TMPDIR" '[ "${#L}" -eq 200 ] && [ "$(notes_block R-2 | wc -c | tr -d " ")" -le 16000 ] && b=$(notes_block R-2) && grep -q "NOTE-600 " <<< "$b" && ! grep -q "NOTE-1 " <<< "$b" && grep -qF "(desk-env paths prints it as DESK_STATE): grep it" <<< "$b"'
 cp "$T/notes.keep" "$T/state-h/batch-notes.md"
 q set R-2 state=done
 respawn R-3
