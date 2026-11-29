@@ -745,9 +745,17 @@ for a in 'Given a ticket with a live park file whose question names a person ste
   acline "$a"
   check "GH-1835 AC1 lint: a person step only in the Given clause is not a person step ($a)" '[ $rc -eq 0 ]'
 done
+# A markdown item's When/Then lines are joined onto its Given line when it is converted; a wiki
+# body (a .txt, sent unchanged, as a fetched issue reads) keeps them as lines of their own.
 clean | awk '{ print } /^1\. AC1/ { print "2. AC2: Given a park whose question asks the operator to sign off the script"; print "   When desk-q renders"; print "   Then it shows under Needs you." }' > "$LD/acgiven.md"
 lint "$LD/acgiven.md" customfield_10208=M
-check "GH-1835 AC1 lint: a Given line with its When/Then on the lines under it is not a person step" '[ $rc -eq 0 ]' "$out"
+check "GH-1835 AC1 lint: a markdown Given line with its When/Then on the lines under it is not a person step" '[ $rc -eq 0 ]'
+"$J" md2wiki "$LD/clean.md" | awk '{ print } /^# AC1/ { print "# AC2: Given a park whose question asks the operator to sign off the script"; print "When desk-q renders"; print "Then it shows under Needs you." }' > "$LD/acgiven.txt"
+lint "$LD/acgiven.txt" customfield_10208=M
+check "GH-1835 AC1 lint: a wiki Given line with its When/Then on the lines under it is not a person step" '[ $rc -eq 0 ] && grep -qx "When desk-q renders" "$LD/acgiven.txt"'
+clean | awk '{ print } /^1\. AC1/ { print "2. AC2: Given the v37 call script"; print "   When it is drafted"; print "   Then the operator signs it off." }' > "$LD/acgiven.md"
+lint "$LD/acgiven.md" customfield_10208=M
+check "GH-1835 AC2 lint: a person step on a markdown Then line under its Given still blocks" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "^blocking: line [0-9]* is a criterion the worker cannot do in its branch, an operator or human step"'
 for a in 'Given the v37 call script, when it is drafted, then Avi signs off the script.' 'Avi signs off the script before it ships.' \
   'Given a script awaiting sign-off, when it is drafted, then the operator approves it by hand.' \
   'Given the drafted v37 script, the operator signs it off before release.' \

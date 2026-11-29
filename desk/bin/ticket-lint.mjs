@@ -143,8 +143,14 @@ const OPERATOR = /\boperator\b|\bby hand\b|\bmanually\b|\bsigns? off\b|\bsign-of
 // so only what follows it, the When/Then opening the next clause, is read for a person step.
 const GIVEN_LINE = /^\W*(?:\d+\W+)?(?:AC\d+\W*)?given\b/i;
 const GIVEN_CLAUSE = /^(\W*(?:\d+\W+)?(?:AC\d+\W*)?)given\b.*?[,;:.]\s*(?=(?:when|then)\b(?!-))/i;
+// A markdown item's When/Then lines reach the lint joined onto its Given line ("… the script When
+// desk-q renders Then …"), so a capitalised When or Then with no stop before it opens a clause too.
+const JOINED = /(?<![,;:.])\s+(?=(?:When|Then)\b(?!-))/g;
 // A line that is all Given, with its When/Then on the lines under it, holds no action of its own.
-const action = (s, next) => (GIVEN_LINE.test(s) && !GIVEN_CLAUSE.test(s) && MORE.test(next ?? '') ? '' : s.replace(GIVEN_CLAUSE, '$1'));
+const action = (raw, next) => {
+  const s = raw.replace(JOINED, ', ');
+  return GIVEN_LINE.test(s) && !GIVEN_CLAUSE.test(s) && MORE.test(next ?? '') ? '' : s.replace(GIVEN_CLAUSE, '$1');
+};
 // The Size fallback, a first line `Size: M`, for a project with no Size field.
 export const SIZE_LINE = /^\s*[*_]*size[*_]*\s*:\s*[*_]*\s*([a-z]+)/i;
 
