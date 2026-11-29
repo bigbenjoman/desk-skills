@@ -713,6 +713,7 @@ export const ROWS = Object.freeze([
   v('borrow-idle', '3b', 'Borrow idle workers', 'on-off', 'off', dflt('off')),
   v('park-after', '3b', 'Park an unanswered question after (minutes)', 'whole', '15'),
   v('resume-killed', '3b', 'Resume a killed worker (times)', 'whole', '2', dflt('2')),
+  v('outage-reruns-max', '3b', 'Outage re-runs per run', 'whole', '3', dflt('3')),
   v('disk-floor', '3b', 'Free disk floor (GB)', 'whole-or-none', '20', dflt('20')),
   v('promotion-slice', '3b', 'Promotion slice size (children)', 'promotion-slice', '8', dflt('8')),
   v('claim-release', '3b', 'Release idle claims after (hours)', 'number', '12', dflt('12')),

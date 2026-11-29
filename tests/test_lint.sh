@@ -91,7 +91,7 @@ else while IFS= read -r l; do bad "layer $l"; done <<< "$out"; fi
 # Imports (tests/import_order.mjs): in each of IMPORT_FILES, a named import of two or more names lists
 # one name per line with a trailing comma, the names and the statements in code-point order. Each check
 # fails on a made-up bad input and passes on a good one first, then the files are checked.
-IMPORT_FILES=(desk/bin/pass.mjs desk/bin/desk-q.mjs desk/bin/needs-you.mjs desk/bin/digest.mjs desk/bin/undraft.mjs)
+IMPORT_FILES=(desk/bin/pass.mjs desk/bin/desk-q.mjs desk/bin/desk-q-model.mjs desk/bin/needs-you.mjs desk/bin/digest.mjs desk/bin/undraft.mjs)
 IO="$S/import_order.mjs"
 printf '%s\n' "import { a, b } from './a.mjs';" > "$BT/names_line.mjs"
 printf '%s\n' "import {" "  b," "  a," "} from './a.mjs';" > "$BT/names_order.mjs"

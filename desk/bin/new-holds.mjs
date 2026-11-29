@@ -20,11 +20,11 @@
 //             asked again at the next head. Asks are the repo's (asks.mjs), so a named batch's state
 //             writes them in the standing batch's folder; failed(what, error) hears each that could not be
 //   nowNeedsText(t) -> "now needs your merge: <files>" while the ticket has new holds, else null
-//             (desk-q.mjs, which draws the row, re-exported here)
+//             (desk-q-model.mjs, which draws the row, re-exported here)
 
 import { repoStateOf } from './desk-env.mjs';
 import { addAsk, removeAsk } from './asks.mjs';
-import { andList, NOW_NEEDS, nowNeedsText } from './desk-q.mjs';
+import { andList, NOW_NEEDS, nowNeedsText } from './desk-q-model.mjs';
 
 export { NOW_NEEDS, nowNeedsText };
 
