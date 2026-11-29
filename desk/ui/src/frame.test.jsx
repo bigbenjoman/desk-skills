@@ -72,7 +72,8 @@ describe("Desk.app's shell features, from the window (DS-734)", () => {
     const s = stubServer();
     render(<App deps={{ get: s.get, Events: s.Events, store: undefined, routes: SOME, desk }} />);
     await screen.findByText(/^As of /);
-    expect(desk.badges).toEqual([25]);
+    // The badge is sent from an effect, which can run after the text shows.
+    await waitFor(() => expect(desk.badges).toEqual([25]));
     s.send('home', { ...fixture(), needs_you: { count: 24, put_off: 0, oldest_at: null } });
     s.send('home', { ...fixture(), needs_you: { count: 0, put_off: 0, oldest_at: null } });
     expect(desk.badges).toEqual([25, 24, 0]);
