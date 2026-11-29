@@ -9,7 +9,7 @@ import { mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync } from 'node:
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, cloudFixPrompt, cloudNeeds, shotsRef, CLOUD_ENV_VAR } from '../desk/bin/cloud-worker.mjs';
-import { cloudFixRoute, runsInCloud, fixInCloud, cloudArchiveWait } from '../desk/bin/pass/shared.mjs';
+import { cloudFixRoute, runsInCloud, fixInCloud, cloudArchiveWait, localConflictCloud, startsInCloud, fromCloudPr } from '../desk/bin/pass/shared.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { cloudIdleText } from '../desk/bin/desk-q.mjs';
 import { execFileSync } from 'node:child_process';
@@ -635,6 +635,34 @@ t('issue-1552 a review-only try is a local worker', cloudFixRoute(onPr({ fix: { 
 t('issue-1552 a resume runs here', cloudFixRoute(onPr({ resume: 'pending' })), null);
 t('issue-1552 a finished try goes nowhere', cloudFixRoute(onPr({ fix: { ...checksFix, finished: true } })), null);
 t('issue-1552 a local ticket is never routed to the cloud', cloudFixRoute(onPr({ location: 'local' })), null);
+// issue-1865: a conflict-only try on a PR built on this computer, its branch pushed, goes to a new cloud
+// session from that branch; with anything in its worktree origin lacks, or findings to fix, it stays here.
+const builtHere = (more = {}) => ({ key: 'A', cloud_ok: true, location: null, start_place: { where: 'local' }, result: { pr: 40 }, fix: { ...conflictFix },
+  pr_status: { state: 'OPEN', mergeable: 'CONFLICTING', reviewDecision: null, checks: [{ name: 'Lint', status: 'completed', conclusion: 'success' }] }, ...more });
+const none = () => 0, two = () => 2, unread = () => null;
+t('issue-1865 AC1 a conflict-only try on a pushed, locally built PR with nothing unpushed is cloud-eligible: a new session on its branch',
+  [cloudFixRoute(builtHere(), { unpushed: none }), startsInCloud(builtHere())].join(), 'new,false');
+t('issue-1865 AC1 only under the worker location: not without cloud_ok, nor pinned here, nor with the effort lever on',
+  [cloudFixRoute(builtHere({ cloud_ok: false }), { unpushed: none }), cloudFixRoute(builtHere({ location: 'local' }), { unpushed: none }), cloudFixRoute(builtHere(), { unpushed: none, effort: true })].join(), ',,');
+t('issue-1865 nor a ticket moved here from its cloud PR, which never goes back (issue-1689)', cloudFixRoute(builtHere({ cloud: { pr_at: 'x' } }), { unpushed: none }), null);
+t('issue-1865 AC3 a try with unpushed local commits or files, or a worktree git could not read, stays local',
+  [cloudFixRoute(builtHere(), { unpushed: two }), cloudFixRoute(builtHere(), { unpushed: unread }), cloudFixRoute(builtHere())].join(), ',,');
+t('issue-1865 AC3 a try with review findings to fix stays local, and so does a conflict beside a review asking for changes or a red check',
+  [cloudFixRoute(builtHere({ fix: { ...checksFix, kind: 'review' } }), { unpushed: none }), cloudFixRoute(builtHere({ pr_status: { reviewDecision: 'CHANGES_REQUESTED', checks: [] } }), { unpushed: none }),
+    cloudFixRoute(builtHere({ pr_status: { checks: [{ name: 'Lint', status: 'completed', conclusion: 'FAILURE' }] } }), { unpushed: none })].join(), ',,');
+t('issue-1865 AC3 so do one the merged-tree check holds, a resume and a handoff',
+  [cloudFixRoute(builtHere({ fix: { ...treeFix } }), { unpushed: none }), cloudFixRoute(builtHere({ resume: 'pending' }), { unpushed: none }), cloudFixRoute(builtHere({ handoff: 'pending' }), { unpushed: none })].join(), ',,');
+t('issue-1865 AC1 a check still running or skipped is no failing check', localConflictCloud(builtHere({ pr_status: { checks: [{ name: 'a', status: 'in_progress', conclusion: null }, { name: 'b', status: 'completed', conclusion: 'SKIPPED' }] } }), none), true);
+// Placed in the cloud, the ticket is that PR's cloud ticket (location=cloud, cloud.local_pr); once its
+// session pushed, a later local try works from the PR's branch at origin's tip (fromCloudPr:
+// setup-worktree.sh's DESK_BRANCH_FROM_ORIGIN fast-forwards the kept worktree, and fails on work origin lacks).
+const pushed = builtHere({ location: 'cloud', fix: { ...conflictFix, finished: '2026-11-29T12:00:00Z' }, cloud: { session: 'session_y', pr_at: '2026-11-29T10:00:00Z', local_pr: true } });
+t('issue-1865 AC2 once its cloud try pushed, it runs here and a later local try starts from the pushed branch', [runsInCloud(pushed), fromCloudPr(pushed)].join(), 'false,true');
+t('issue-1865 AC2 its later review, checks and feedback tries stay local, and wait for that session to be archived before writing to its branch',
+  [cloudFixRoute({ ...pushed, fix: { ...checksFix } }, { unpushed: none }), cloudFixRoute({ ...pushed, fix: { ...checksFix, kind: 'feedback' } }, { unpushed: none }),
+    cloudArchiveWait({ ...pushed, fix: { ...checksFix } }, new Set())].join(), ',,session_y');
+t('issue-1865 AC2 a later conflict-only try goes to its live session, unless the worktree holds work origin lacks',
+  [cloudFixRoute({ ...pushed, fix: { ...conflictFix } }, { unpushed: none }), cloudFixRoute({ ...pushed, fix: { ...conflictFix } }, { unpushed: two })].join(), 'send,');
 t('issue-1552 a cloud PR runs here once its session is over', runsInCloud(onPr()), false);
 t('issue-1552 and runs in the cloud while a fix try is out to a session', [runsInCloud(onPr({ cloud: { session: 's', pr_at: 'x', fix: { pr: 40 } } })), fixInCloud(onPr({ cloud: { session: 's', pr_at: 'x', fix: { pr: 40 } } }))].join(), 'true,true');
 const stopped = onPr({ cloud: { session: 's', pr_at: 'x', abandoned_at: 'y', fix: { pr: 40 } } });

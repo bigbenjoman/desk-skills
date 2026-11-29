@@ -4562,7 +4562,25 @@ const LOCAL_SPARE = fresh.local_free_at != null && !PERSON.on;
 // Where a fix try on a cloud PR goes (pass/shared.mjs cloudFixRoute): sent to its live session, which
 // takes no slot, a new cloud session where it is gone, or null for a local worker. The effort lever is
 // the ticket's pin's (leverFor).
-const cloudFixOf = (t) => cloudFixRoute(t, { effort: leverFor('effort', t) });
+// A conflict try on a PR built here goes to a new cloud session only with nothing in its worktree that
+// origin lacks (issue-1865: pass/shared.mjs localConflictCloud), read once a pass and only when asked.
+const cloudFixOf = (t) => cloudFixRoute(t, { effort: leverFor('effort', t), unpushed: () => worktreeUnpushed(t) });
+// The commits in ticket t's worktree not on any origin ref, with its uncommitted files, or null where git
+// could not say. No worktree holds none. Counted against every origin ref, as a park's note counts them:
+// a stale ref only counts more, which keeps the try local.
+const unpushedSeen = new Map();
+function worktreeUnpushed(t) {
+  if (unpushedSeen.has(t.key)) return unpushedSeen.get(t.key);
+  const wt = t.worktree && existsSync(t.worktree) ? t.worktree : join(WORKTREES, t.key);
+  let n = 0;
+  if (existsSync(wt)) {
+    const ahead = shOut('git', ['-C', wt, 'rev-list', '--count', 'HEAD', '--not', '--remotes=origin']);
+    const dirty = shOut('git', ['-C', wt, 'status', '--porcelain']);
+    n = ahead.ok && dirty.ok ? Number(ahead.out) + dirty.out.split('\n').filter(Boolean).length : null;
+  }
+  unpushedSeen.set(t.key, n);
+  return n;
+}
 // The tickets that may start in a cloud session (pass/shared.mjs startsInCloud, and a fix try whose
 // session is gone), and those that would take a local slot: the rest, and the cloud-able ones too where
 // LOCAL_SPARE lets them. A fix try sent to its session takes neither.
@@ -5781,6 +5799,7 @@ function spawnCloud(t, pick) {
   const claim = f && t.cloud?.abandoned_at ? writerId() : null;
   const gone = f ? carryGone(t.cloud) : [];
   const onPr = f ? { pr_at: t.cloud?.pr_at ?? PASS_AT, fix: cloudFixOut(f, started, head.head), relayed: relay.relayed, ...(t.cloud?.opener ? { opener: t.cloud.opener } : {}),
+    ...(t.cloud?.local_pr ? { local_pr: true } : {}),
     ...(claim ? { claim } : {}), ...(gone.length ? { gone_claims: gone } : {}) } : {};
   // Recorded running before the session starts, which cannot be taken back. A start that fails parks,
   // which moves it off running. `cloud` holds `started` from here, so a refused write of the session
@@ -6658,12 +6677,19 @@ const SPAWN_HANDLERS = {
   // the cloud, for a requeue), and start_place what desk-q shows, with why.
   place: (a, s) => {
     const cloudOk = startsInCloud(s.t);
+    // A conflict try on a PR built here, placed in the cloud (issue-1865): from here the ticket is that
+    // PR's cloud ticket (pr_at, so cloudPrHere and fromCloudPr: a start that stops before its session
+    // runs is never a fresh cloud start, and a later local try works from the pushed branch), kept as
+    // `cloud.local_pr` so its PR's later tries other than a conflict's stay local (pass/shared.mjs cloudFixRoute).
+    const localPr = a.where === 'cloud' && s.cloudFix === 'new' && !cloudPrHere(s.t);
+    if (localPr) s.t.cloud = { ...(s.t.cloud ?? {}), pr_at: s.t.cloud?.pr_at ?? PASS_AT, local_pr: true };
     // A pin to this computer (pinnedLocal) stays until the person clears it with location=auto.
     s.t.location = a.where === 'cloud' ? 'cloud' : (cloudPrHere(s.t) || pinnedLocal(s.t) ? s.t.location : null);
     if (cloudOk) s.t.cloud_ok = true;
-    const place = { where: a.where, why: a.why, at: PASS_AT };
+    const place = { where: a.where, why: localPr ? `${a.why}; a conflict-only try, from PR #${s.t.fix.pr}'s pushed branch` : a.why, at: PASS_AT };
     s.t.start_place = place;
-    if (!DRY) q('set', a.key, `location=${s.t.location ?? 'auto'}`, ...(cloudOk ? ['cloud_ok=true'] : []), `start_place=${JSON.stringify(place)}`);
+    if (!DRY) q('set', a.key, `location=${s.t.location ?? 'auto'}`, ...(cloudOk ? ['cloud_ok=true'] : []), `start_place=${JSON.stringify(place)}`,
+      ...(localPr ? [`cloud=${JSON.stringify(s.t.cloud)}`] : []));
   },
   setup: (a, s) => setUpWorktree(s.t),
   'remote-hung': (a) => { markRemoteHung(a.why); },

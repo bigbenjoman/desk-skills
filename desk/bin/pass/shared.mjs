@@ -278,13 +278,39 @@ export function cloudArchiveWait(t, archived) {
 // one the merged-tree check holds, a resume or handoff, or with the effort lever on. Otherwise it would
 // wait on the archive and its session be abandoned with nothing sent; sent, it is given up on only once
 // its window passes or the send fails (`abandoned_after_send`), and then runs here as before.
-export function cloudFixRoute(t, { effort = false } = {}) {
+// A ticket on a PR built on this computer (no cloud PR) whose unfinished fix try is a conflict try
+// goes 'new' too where localConflictCloud holds (issue-1865), `unpushed` its worktree's read. One that
+// conflict try put on the cloud (`cloud.local_pr`) sends only a conflict try there again, on the same
+// test: its review, checks and feedback tries stay a local worker's, as on any locally built PR.
+export function cloudFixRoute(t, { effort = false, unpushed = () => null } = {}) {
   const f = t?.fix;
-  if (!cloudPrHere(t) || !f || f.finished) return null;
+  if (!f || f.finished) return null;
+  if (!cloudPrHere(t)) return !effort && localConflictCloud(t, unpushed) ? 'new' : null;
+  if (t.cloud?.local_pr && !(conflictOnly(t) && unpushed() === 0)) return null;
   if (f.kind === 'conflict' && cloudSessionLive(t)) return 'send';
   if (!cloudTakes(f) || toResume(t) || toHandoff(t) || effort) return null;
   return cloudSessionLive(t) ? 'send' : 'new';
 }
+// A conflict-only fix try (issue-1865): a conflict try a cloud session takes (cloudTakes: not one the
+// §4 Merged-tree check holds), on a PR whose last read (pr_status) shows no change requested by a review
+// and no check failed. A conflict try is chosen whenever the PR conflicts, so a red check or a review
+// asking for changes beside it would go to a try of its own after this one: those PRs stay local.
+const CHECK_OK = new Set(['success', 'skipped', 'neutral']);
+export const conflictOnly = (t) => {
+  const f = t?.fix, s = t?.pr_status;
+  if (!f || f.finished || f.kind !== 'conflict' || !cloudTakes(f)) return false;
+  if (s?.reviewDecision === 'CHANGES_REQUESTED') return false;
+  return !(s?.checks ?? []).some((c) => c?.status === 'completed' && !CHECK_OK.has(String(c.conclusion ?? '').toLowerCase()));
+};
+// A conflict-only try on a PR built on this computer that may run in a new cloud session, from the PR's
+// pushed branch (issue-1865): the ticket may run in the cloud by its triage record (cloud_ok, written at
+// admission under §3b "Worker location" `cloud`), is not pinned here, has no cloud PR of its own and was
+// never moved here from one (cloud.pr_at: issue-1689, it never goes back), is no resume or handoff
+// (which run here), and its worktree holds nothing origin lacks: `unpushed()` -> the count of its
+// commits not on origin and files not committed, or null where that could not be read. Anything else in
+// that worktree would be forked, so the try stays local.
+export const localConflictCloud = (t, unpushed = () => null) => t?.cloud_ok === true && !pinnedLocal(t) && !cloudPrHere(t)
+  && t.cloud?.pr_at == null && t.fix?.pr != null && conflictOnly(t) && !toResume(t) && !toHandoff(t) && unpushed() === 0;
 // Pinned to this computer (queue.mjs set <KEY> location=local, or `local <KEY>`; the pass pins a cloud
 // ticket whose session went idle on a WIP PR, pass.mjs cloudUnfinished): placement at start never
 // sends it to the cloud. Its work goes on from its cloud PR's branch where it has one (fromCloudPr).
