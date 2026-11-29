@@ -81,18 +81,20 @@ export const DEFAULT_DISK_FLOOR_GB = 20;
 const FLOOR_ROW = E.CONFIG_ROWS['disk-floor'].row;
 
 export const CHECKS = Object.freeze([
-  { id: 'gh', name: 'GitHub CLI', cmd: ['gh', 'auth', 'status', '--active'], fix: 'gh auth login' },
+  { id: 'gh', name: 'GitHub CLI', cmd: ['gh', 'auth', 'status', '--active'], fix: 'gh auth login', run: 'gh auth login' },
   { id: 'jira', name: 'Jira', cmd: ['desk-jira', 'whoami'], fix: 'renew the Jira API token with /desk-setup' },
-  { id: 'claude', name: 'Claude', cmd: ['claude', 'auth', 'status'], fix: 'claude auth login' },
-  { id: 'codex', name: 'Codex', cmd: ['codex', 'login', 'status'], fix: 'codex login' },
-  { id: 'browser', name: 'browser profile', fix: `${SIGNIN_CMD}, in a terminal on this machine's screen` },
+  { id: 'claude', name: 'Claude', cmd: ['claude', 'auth', 'status'], fix: 'claude auth login', run: 'claude auth login' },
+  { id: 'codex', name: 'Codex', cmd: ['codex', 'login', 'status'], fix: 'codex login', run: 'codex login' },
+  { id: 'browser', name: 'browser profile', fix: `${SIGNIN_CMD}, in a terminal on this machine's screen`, run: SIGNIN_CMD },
   { id: 'disk', name: 'free disk' },
   { id: 'database', name: 'local database' },
 ]);
+// `run`: the one command that fixes a check's sign-in, which the Health screen offers to copy
+// (desk-ui-health.mjs). A check with none is fixed by what its `fix` says.
 const byId = Object.fromEntries(CHECKS.map((c) => [c.id, c]));
 const isRemote = (id) => Boolean(byId[id]?.cmd);
 // Failing, these hold no spawn.
-const HOLDS_NO_SPAWN = new Set(['browser']);
+export const HOLDS_NO_SPAWN = new Set(['browser']);
 
 // What a failed command's output says when the host could not be reached, as against a refused sign-in.
 // It is read over the whole output: a CLI often prints the connection error above a closing hint.
@@ -331,7 +333,7 @@ async function reviewerCheck(env, timeoutMs, retryMs) {
     fix: `set §4 Review account to ${gate.length === 1 ? gate[0] : `one of ${gate.join(', ')}`} with its gh config directory, or add ${login || 'that login'} to the gate's reviewer list and to §4 Gate reviewers` };
 }
 
-function readRecord(state) {
+export function readRecord(state) {
   try { return JSON.parse(readFileSync(healthFile(state), 'utf8')); } catch { return null; }
 }
 
@@ -357,7 +359,7 @@ async function engineName(timeoutMs) {
   return !ctx || ctx === 'default' ? 'Docker' : /^orbstack$/i.test(ctx) ? 'OrbStack' : ctx;
 }
 const notResponding = (r) => `Docker not responding: restart ${r.engine}`;
-const fixOf = (id, r) => {
+export const fixOf = (id, r) => {
   if (id === 'disk') return `free space on ${r.path ?? 'the worktrees disk'}`;
   if (id === 'database' && r.engine) return `${notResponding(r)} (docker ps timed out); the queued tickets spawn on the first pass it answers`;
   if (id === 'database') return `start Docker and the container ${perTicketDb().container}; the queued tickets spawn on the first pass it answers`;
@@ -381,13 +383,25 @@ export function markFailed(id, why, { state = E.stateDir(), slug = E.repoSlug(),
   const r = { ok: false, why };
   const failing = [...new Set([...(prev.failing ?? []), id])];
   const streak = { ...(prev.streak ?? {}), [id]: { kind: 'auth', n: (prev.streak?.[id]?.n ?? 0) + 1 } };
+  // The others failing already keep their count: this is no run of theirs.
+  const runs = { ...Object.fromEntries(Object.entries(prev.failing_runs ?? {}).filter(([f]) => failing.includes(f))), ...failingRuns(prev, [id], now) };
   mkdirSync(state, { recursive: true });
-  writeFileSync(healthFile(state), `${JSON.stringify({ ...prev, at: new Date(now).toISOString(), results: { ...(prev.results ?? {}), [id]: r }, failing, streak }, null, 2)}\n`);
+  writeFileSync(healthFile(state), `${JSON.stringify({ ...prev, at: new Date(now).toISOString(), results: { ...(prev.results ?? {}), [id]: r }, failing, streak, failing_runs: runs }, null, 2)}\n`);
   return {
     line: `health: ${failing.length} check(s) failing — ${failing.join(', ')} — holding new spawns (${id} failed during worktree setup)`,
     stall: stallOf(id, r),
     push: pushOf(slug, id, r),
   };
+}
+
+// How many runs in a row each failing check has failed, whatever its kind, and since when, by check id:
+// { <id>: { n, since } }, kept in health.json's `failing_runs` for the Health screen. Unlike the
+// streak, it counts the checks that hold no spawn (the browser) too.
+function failingRuns(prev, failing, now) {
+  return Object.fromEntries(failing.map((id) => {
+    const was = prev?.failing_runs?.[id];
+    return [id, { n: (was?.n ?? 0) + 1, since: was?.since ?? new Date(now).toISOString() }];
+  }));
 }
 
 // How many runs in a row each failure has lasted, by check id (and `network` for every remote check
@@ -495,7 +509,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const kept = others.length ? { logins: loginResults, login_streak: loginStreak } : {};
     const rev = reviewer ? { reviewer: { ...reviewer, told: reviewerTold }, ...(reviewerOut ? { reviewer_streak: reviewerStreak } : {}) } : {};
     const answered = Object.keys(calls).length ? { calls } : {};
-    writeFileSync(healthFile(state), `${JSON.stringify({ at, results, failing, streak, ...kept, ...rev, ...answered }, null, 2)}\n`);
+    writeFileSync(healthFile(state), `${JSON.stringify({ at, results, failing, streak, failing_runs: failingRuns(prev, failing, now), ...kept, ...rev, ...answered }, null, 2)}\n`);
   }
 
   const when = reused ? `checked ${Math.round(age / 60000)} min ago, reused` : 'checked now';

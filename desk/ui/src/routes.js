@@ -3,6 +3,8 @@
 // each screen's story adds its `id: Component` there. A screen is given { path, go, snapshot, get, routes }.
 import { Inbox } from './inbox.jsx';
 import { Settings } from './settings.jsx';
+import { Health } from './health.jsx';
+import { Decisions } from './decisions.jsx';
 import { TicketPage } from './ticket.jsx';
 
 export const SCREENS = [
@@ -24,7 +26,7 @@ export const PAGES = [
 
 // The ticket page is read when a screen draws, not as this module loads: it imports the frame, which
 // imports this.
-export const ROUTES = { inbox: Inbox, settings: Settings, get ticket() { return TicketPage; } };
+export const ROUTES = { inbox: Inbox, health: Health, decisions: Decisions, settings: Settings, get ticket() { return TicketPage; } };
 
 // The screen `path` opens, among those `routes` holds, or null.
 export const screenAt = (path, routes) =>

@@ -203,8 +203,12 @@ function RepoRow({ name, title, running, needs, under = null, open, on }) {
 const navOf = (snapshot, routes) => ({
   screens: SCREENS.filter((s) => routes[s.id] && s.id !== 'settings'),
   settings: routes.settings ? SCREENS.find((s) => s.id === 'settings') : null,
-  badge: { inbox: snapshot?.needs_you?.count, workers: snapshot?.machine?.running },
+  badge: { inbox: snapshot?.needs_you?.count, workers: snapshot?.machine?.running, health: snapshot?.health?.failing, decisions: snapshot?.decisions?.count },
 });
+// How the sidebar words a badge where the bare count would not say what it counts (screen-spec 2.3):
+// Health's failing checks as "✕ 1 failing", Decisions' as "12 new".
+const BADGE_TEXT = { health: (n) => `✕ ${n} failing`, decisions: (n) => `${n} new` };
+const BADGE_TONE = { inbox: 'text-needs', health: 'text-fail' };
 
 function Sidebar({ snapshot, path, routes, go, nav: { screens, settings, badge } }) {
   const repos = (snapshot?.repos ?? []).filter((r) => !r.error);
@@ -221,7 +225,7 @@ function Sidebar({ snapshot, path, routes, go, nav: { screens, settings, badge }
         {badge[s.id] > 0 && (
           <span className="ml-auto flex gap-1.5 text-xs font-medium tabular-nums">
             {s.id === 'inbox' && broken && <span className="font-semibold text-fail" title="Production is broken">!</span>}
-            <span className={s.id === 'inbox' ? 'text-needs' : 'text-muted-fg'} data-badge={s.id}>{badge[s.id]}</span>
+            <span className={BADGE_TONE[s.id] ?? 'text-muted-fg'} data-badge={s.id}>{BADGE_TEXT[s.id]?.(badge[s.id]) ?? badge[s.id]}</span>
           </span>
         )}
       </button>
@@ -256,7 +260,7 @@ function Rail({ path, go, nav: { screens, settings, badge } }) {
         {s.icon ? <Icon name={s.icon} /> : <span className="text-xs font-semibold">{s.label[0]}</span>}
         {badge[s.id] > 0 && (
           <span data-badge={s.id}
-            className={`absolute top-[3px] right-px h-4 min-w-4 rounded-lg px-1 text-center text-[10px] leading-4 font-semibold ${s.id === 'inbox' ? 'bg-needs-solid text-[#1c1917]' : 'bg-muted text-foreground ring-1 ring-inset ring-border'}`}>
+            className={`absolute top-[3px] right-px h-4 min-w-4 rounded-lg px-1 text-center text-[10px] leading-4 font-semibold ${s.id === 'inbox' ? 'bg-needs-solid text-[#1c1917]' : s.id === 'health' ? 'bg-fail-bg text-fail ring-1 ring-inset ring-fail-bd' : 'bg-muted text-foreground ring-1 ring-inset ring-border'}`}>
             {countText(badge[s.id])}
           </span>
         )}

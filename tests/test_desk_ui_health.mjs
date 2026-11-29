@@ -1,0 +1,153 @@
+// suite: desk-ui Health and Decisions reads (GET /api/health, GET /api/decisions, and their sidebar badges)
+// layer: L1
+// covers: desk/bin/desk-ui-health.mjs desk/bin/desk-ui.mjs desk/bin/desk-ui-events.mjs desk/bin/health.mjs desk/bin/installed.mjs
+// The server on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT and a free port, over fixture health
+// records, decision logs, an install record, release.json and a merge driver lock, with a source
+// checkout made here, so nothing reads your real state, git checkout or GitHub.
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import { scratch } from './scratch.mjs';
+import { call as callPort, freePort } from './local-http.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+
+const T = scratch('desk-ui-health-');
+const HOME = join(T, 'home');
+const SRC = join(T, 'desk-skills');
+Object.assign(process.env, { HOME, DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
+  DESK_MAINT_DIR: join(T, 'maintenance'), DESK_SOURCE_CHECKOUT: SRC });
+mkdirSync(HOME, { recursive: true });
+writeFileSync(process.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
+const TOKEN = ['tok', 'a7'.repeat(30)].join('');
+mkdirSync(process.env.DESK_CONFIG_ROOT, { recursive: true });
+writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'ui-token'), `${TOKEN}\n`, { mode: 0o600 });
+
+const local = (h, m, day = 28) => new Date(2026, 10, day, h, m);
+const iso = (h, m, day) => local(h, m, day).toISOString();
+const STATE = (slug) => join(HOME, '.desk-autopilot', slug);
+const repo = (slug, port) => {
+  const root = join(T, 'checkouts', slug);
+  mkdirSync(root, { recursive: true });
+  mkdirSync(join(process.env.DESK_CONFIG_ROOT, 'repos', slug), { recursive: true });
+  writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'),
+    `## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${root}\` |\n\n` +
+    `## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | \`3000\` | \`${port}\` |\n| Check-in times | \`08:00, 17:00\` | \`08:00, 17:00\` |\n`);
+  mkdirSync(join(process.env.DESK_HOME, 'repos', slug), { recursive: true });
+  writeFileSync(join(process.env.DESK_HOME, 'repos', slug, 'queue.json'), JSON.stringify({ version: 1, batch: 'w', concurrency: 2, tickets: {} }));
+  mkdirSync(STATE(slug), { recursive: true });
+};
+const WEB = 'acme__studia-web', SKILLS = 'acme__desk-skills';
+repo(WEB, 3700);
+repo(SKILLS, 3800);
+const health = (slug, rec) => writeFileSync(join(STATE(slug), 'health.json'), JSON.stringify(rec));
+const pass = { ok: true };
+const ALL = (more = {}) => ({ gh: pass, jira: pass, claude: pass, codex: pass, browser: pass, disk: { ok: true, gb: 212, floor: 20, path: '/' }, database: pass, ...more });
+
+// The source checkout: main's head on origin, with origin on GitHub.
+const git = (...a) => spawnSync('git', ['-C', SRC, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8' });
+mkdirSync(SRC, { recursive: true });
+git('init', '-q');
+git('commit', '-q', '--allow-empty', '-m', 'one');
+const HEAD = git('rev-parse', 'HEAD').stdout.trim();
+git('update-ref', 'refs/remotes/origin/main', HEAD);
+git('remote', 'add', 'origin', 'git@github.com:bigbenjoman/desk-skills.git');
+const INSTALLED = 'c47f43ab'.padEnd(40, '0');
+const install = (commit, at = iso(9, 58)) => { mkdirSync(process.env.DESK_HOME, { recursive: true }); writeFileSync(join(process.env.DESK_HOME, 'installed.json'), JSON.stringify({ commit, at })); };
+const release = (notified) => { mkdirSync(process.env.DESK_MAINT_DIR, { recursive: true }); writeFileSync(join(process.env.DESK_MAINT_DIR, 'release.json'), JSON.stringify({ notified })); };
+const driver = (slug, version) => {
+  const d = join(STATE(slug), 'merge-driver', 'repo.lock.d');
+  mkdirSync(d, { recursive: true });
+  writeFileSync(join(d, 'pid'), `${process.pid}\n`);
+  writeFileSync(join(d, 'version'), `${version}\n`);
+};
+
+let now = local(10, 8).getTime();
+const { makeServer } = await import('../desk/bin/desk-ui.mjs');
+const PORT = await freePort();
+const server = makeServer({ p: PORT, log: () => {}, events: { now: () => now } });
+await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
+const ORIGIN = `http://127.0.0.1:${PORT}`;
+const call = (method, path, opts) => callPort(PORT, method, path, opts);
+const ex = await call('POST', '/api/auth/exchange', { headers: { Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
+const signed = { Cookie: String(ex.headers['set-cookie']).split(';')[0], 'X-Desk-Load': JSON.parse(ex.text).loadToken };
+const read = async (path) => { const r = await call('GET', path, { headers: signed }); return r.status === 200 ? JSON.parse(r.text) : r.status; };
+const row = (h, id) => h.rows.find((r) => r.id === id);
+
+t('Health needs the window signed in', (await call('GET', '/api/health')).status, 401);
+
+// ---- AC2: every check passing
+install(HEAD);
+health(WEB, { at: iso(10, 7), results: ALL(), failing: [] });
+health(SKILLS, { at: iso(10, 2), results: ALL({ jira: undefined, database: undefined }), failing: [] });
+let h = await read('/api/health');
+t('AC2 every check and desk pass, 8 rows', [h.rows.map((r) => [r.id, r.state]), h.failing, h.total],
+  [[['gh', 'ok'], ['jira', 'ok'], ['claude', 'ok'], ['codex', 'ok'], ['browser', 'ok'], ['disk', 'ok'], ['database', 'ok'], ['desk', 'ok']], 0, 8]);
+t('AC2 checked at the newest record', h.at, iso(10, 7));
+t('AC2 a passing check names the repos it ran for', row(h, 'jira').text, 'studia-web');
+t('AC2 desk up to date', row(h, 'desk').text, `Desk ${HEAD.slice(0, 8)} · up to date with main · every merge driver runs the installed code`);
+
+// ---- AC1: the browser failing for 3 passes; and a check that holds every spawn
+health(SKILLS, { at: iso(10, 7), results: ALL({ browser: { ok: false, why: "Playwright can't start Chrome" }, gh: { ok: false, why: 'not logged in', kind: 'auth' } }),
+  failing: ['browser', 'gh'], failing_runs: { browser: { n: 3, since: iso(9, 58) }, gh: { n: 2, since: iso(10, 0) } } });
+h = await read('/api/health');
+const b = row(h, 'browser');
+t('AC1 the browser row: why, passes, since', [b.state, b.why, b.runs, b.since], ['failed', "Playwright can't start Chrome", 3, iso(9, 58)]);
+const { SIGNIN_CMD } = await import('../desk/bin/upload-queue.mjs');
+t('AC1 the browser holds what health.mjs says it holds, with its sign-in to copy', [b.holds, b.run], ['holds screenshot uploads, not spawns', SIGNIN_CMD]);
+t('AC1 gh holds every spawn in desk-skills, fixed by gh auth login', [row(h, 'gh').holds, row(h, 'gh').run, row(h, 'gh').runs], ['holds every spawn in desk-skills', 'gh auth login', 2]);
+t('AC1 the failing count', h.failing, 2);
+
+// ---- AC4: main's tests check failed on its head, which is not installed
+install(INSTALLED);
+release({ sha: HEAD, by: SKILLS, text: 'x' });
+h = await read('/api/health');
+t('AC4 the desk row says main failed and what you stay on', [row(h, 'desk').state, row(h, 'desk').text],
+  ['failed', `main's tests check failed on ${HEAD.slice(0, 8)}, so it wasn't installed. You stay on c47f43ab.`]);
+t('AC4 See the check links the commit\'s checks', row(h, 'desk').link, `https://github.com/bigbenjoman/desk-skills/commit/${HEAD}/checks`);
+
+// ---- AC3: studia-web's merge driver on old desk code
+release(null);
+driver(WEB, 'oldoldold');
+h = await read('/api/health');
+t('AC3 the desk row is moving, since the install', [row(h, 'desk').state, row(h, 'desk').text, row(h, 'desk').since],
+  ['moving', "studia-web's merge driver runs old desk code. It moves to the installed code when it next waits between loops.", iso(9, 58)]);
+driver(WEB, INSTALLED);
+h = await read('/api/health');
+t('AC3 once it runs the installed code, the row passes, naming main not installed', [row(h, 'desk').state, row(h, 'desk').text],
+  ['ok', `Desk c47f43ab · main at ${HEAD.slice(0, 8)} not installed yet · every merge driver runs the installed code`]);
+
+// ---- AC5, AC6: decisions since the 08:00 check-in
+const dec = (id, ticket, at, more = {}) => ({ id, at, repo: 'acme/x', ticket, question: `Q ${id}?`, options: ['a', 'b'], chose: 'a', category: 'engineering', pr: null, source: 'worker', ...more });
+let d = await read('/api/decisions');
+t('AC6 none since the 08:00 check-in', [d.since, d.checkin, d.items], [iso(8, 0), true, []]);
+const lines = (rows) => rows.map((r) => JSON.stringify(r)).join('\n');
+writeFileSync(join(STATE(SKILLS), 'decisions.jsonl'), `${lines([
+  dec('d1', 'DS-679', iso(9, 43)), dec('d0', 'DS-679', iso(7, 59)), dec('d2', 'DS-563', iso(9, 12)),
+  { kind: 'check', id: 'c1', ticket: 'DS-563', at: iso(9, 0), question: 'Q?', checked: 'x', showed: 'y' },
+  { override_of: 'd2', ticket: 'DS-563', chose: 'b', by: 'ben', at: iso(9, 30) },
+])}\n`);
+writeFileSync(join(STATE(WEB), 'decisions.jsonl'), `${lines([dec('w1', 'SV-1', iso(8, 31), { options: ['x', 'y', 'z'], chose: 'y' })])}\n`);
+d = await read('/api/decisions');
+t('AC5 the calls since 08:00, newest first, no check and none before', d.items.map((i) => [i.id, i.repo, i.ticket]),
+  [['d1', 'desk-skills', 'DS-679'], ['d2', 'desk-skills', 'DS-563'], ['w1', 'studia-web', 'SV-1']]);
+t('AC5 each keeps its question and options as logged', [d.items[2].question, d.items[2].options, d.items[2].chose], ['Q w1?', ['x', 'y', 'z'], 'y']);
+t('AC5 an override is applied', [d.items[1].chose, d.items[1].was, d.items[1].by], ['b', 'a', 'ben']);
+d = await read(`/api/decisions?since=${encodeURIComponent(iso(7, 0))}`);
+t('since= reads from that time, not the check-in', [d.checkin, d.items.map((i) => i.id)], [false, ['d1', 'd2', 'w1', 'd0']]);
+t('a since that is no ISO time is 400', await read('/api/decisions?since=yesterday'), 400);
+
+// ---- AC8, AC9: the badges ride the snapshot
+const snap = await read('/api/snapshot');
+t('the snapshot carries the badges', [snap.health, snap.decisions], [{ failing: 2, total: 8 }, { count: 3, since: iso(8, 0) }]);
+
+// health.mjs keeps failing_runs as runs go
+const { markFailed } = await import('../desk/bin/health.mjs');
+markFailed('disk', 'no room', { state: STATE(WEB), slug: WEB, now: local(10, 9).getTime() });
+markFailed('disk', 'no room', { state: STATE(WEB), slug: WEB, now: local(10, 10).getTime() });
+t('markFailed counts the runs and keeps since', JSON.parse(readFileSync(join(STATE(WEB), 'health.json'), 'utf8')).failing_runs, { disk: { n: 2, since: iso(10, 9) } });
+
+server.close();
+console.log(fails ? `${fails} failed` : 'all passed');
+process.exit(fails ? 1 : 0);
