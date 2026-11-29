@@ -850,7 +850,7 @@ export function Inbox({ get, snapshot, go }) {
 
   // One write through a route under the item's repo: `busy` shows while it runs, then its result, which
   // `after` reads first; `failed` is what nothing was, had the server not been reached. `body` may be a
-  // promise, awaited once `busy` shows.
+  // promise, awaited once `busy` shows; any other body is sent at once.
   const post = async (item, route, body, busy, failed, after = (res) => res) => {
     const slug = repoOf(snapshot, item.repo)?.slug;
     const next = nextOf(item.id);
@@ -858,7 +858,7 @@ export function Inbox({ get, snapshot, go }) {
     let res;
     try {
       const r = await get(`/api/repos/${encodeURIComponent(slug)}/${route}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(await body),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body instanceof Promise ? await body : body),
       });
       res = after(await resultOf(r));
     } catch { res = { phase: 'failed', out: '', message: `Desk couldn't reach its server, so nothing was ${failed}. Try again once it's back.` }; }
