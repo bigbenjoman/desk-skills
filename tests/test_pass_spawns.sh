@@ -174,15 +174,18 @@ chmod +x "$T/stub/claude" "$T/stub/gh"
 cloud_ticket(){ q add "$1"; q set "$1" state=triaged lane=A "branch=feat/$1" location=cloud
   printf '# %s\n\nSource: the user, in this conversation\n\nMake the widget save. AC1: it saves.\n' "$1" > "$T/state-cl/tickets/$1.md"; }
 q init cl; q set-batch concurrency=2
-# issue-1642: a login that has not trusted the checkout parks before any start, naming the folder-trust
-# dialog and the command to answer it from the checkout; once trusted, the start goes ahead.
+# issue-1642, issue-1780: while the cloud's login has not trusted the checkout, no cloud session starts
+# and the ticket is routed to this computer rather than parked, the pass naming the folder-trust dialog
+# and the command to answer it from the checkout; once trusted, the cloud start goes ahead.
 CL_MAIN=$(node --input-type=module -e "import { repoRoot } from '$B/desk-env.mjs'; console.log(repoRoot())")
 printf '{"projects":{"/elsewhere":{"hasTrustDialogAccepted":true}}}' > "$HOME/.claude.json"
 cloud_ticket CW-0
 out=$(node "$B/pass.mjs" 2>&1)
-check "issue-1642 AC2 an untrusted checkout parks before the start, naming the trust dialog and the checkout" '[ "$(field CW-0 state)" = "\"parked\"" ] && [ ! -e "$T/cloud-prompt" ] && field CW-0 park.question | grep -F "would wait on the folder-trust dialog" | grep -F "from the checkout: cd $CL_MAIN && claude, then choose" | grep -qF "Yes, I trust this folder"'
+check "issue-1780 AC2 an untrusted checkout starts no cloud session and parks nothing" '[ "$(field CW-0 state)" != "\"parked\"" ] && [ ! -e "$T/cloud-prompt" ]'
+check "issue-1780 AC2 the pass names the trust dialog and the command from the checkout" 'echo "$out" | grep -F "cloud sessions: none starts this pass, claude default has not answered the folder-trust dialog" | grep -F "cd $CL_MAIN && claude, then choose" | grep -qF "Yes, I trust this folder"'
+check "issue-1780 AC2 the ticket is placed on this computer instead" '[ "$(field CW-0 start_place.where)" = "\"local\"" ]'
 check "issue-1642 AC2 the check writes nothing to the login .claude.json" '[ "$(cat "$HOME/.claude.json")" = "{\"projects\":{\"/elsewhere\":{\"hasTrustDialogAccepted\":true}}}" ]'
-q set CW-0 state=done
+q set CW-0 state=done session_id=null
 node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ projects: { [process.argv[2]]: { hasTrustDialogAccepted: true } } }))' "$HOME/.claude.json" "$CL_MAIN"
 cloud_ticket CW-1
 out=$(node "$B/pass.mjs" 2>&1)

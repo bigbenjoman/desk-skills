@@ -49,7 +49,7 @@ import { passClaims } from './port-claims.mjs';
 import { handToWorker, pickPort, spawnedPid, workerLabel } from './port-lease.mjs';
 import { readRegistry, workerLoginDir, loginOf, loginKey } from './claude-logins.mjs';
 import { defaultFull, fallbackCall } from './fallback-login.mjs';
-import { checkLogin, cloudStartPark, firstRunGaps, firstRunPark, loginEnv, readSubscriptions, repoSubscription, signInCommand } from './logins.mjs';
+import { checkLogin, cloudStartPark, loginEnv, readSubscriptions, repoSubscription, signInCommand, untrustedRepos } from './logins.mjs';
 import { firstSpawnFromLogs, readHistory, recentHistory, buildHistory, ghMergedPrs, readEstimates, sizeOf, sizeIn, typicalSlotHours, MIN_HISTORY, describe as describeHistory } from './desk-q-eta.mjs';
 import { health, markFailed as markHealthFailed, refusedIn, MISMATCH_WORDS } from './health.mjs';
 import { readCloseouts } from './closeout.mjs';
@@ -521,9 +521,15 @@ function fallbackUsable() {
     : no ? `is signed in to ${no.live} instead of ${FALLBACK_LOGIN.account}`
       : sameAccount ? `is signed in to ${live}, the default's own account, so it shares the default's limits` : null;
 }
-// What fallbackCall decided, said and kept in the queue's login_fallback.
+// `login`'s first-run prompts still to answer for this checkout, from its .claude.json, as
+// { why, fix }, or null with none (or no login).
+const cloudUntrusted = (login) => (login ? untrustedRepos(login, [{ checkout: MAIN }])[0] : null) ?? null;
+// What fallbackCall decided, said and kept in the queue's login_fallback. A move to the fallback says
+// what that login has still to answer for this checkout.
 function recordFallback(call) {
   if (call.line) (call.held ? report.stalled : report.advanced).push(call.line);
+  const gap = call.line && call.on === 'fallback' ? cloudUntrusted(FALLBACK_LOGIN) : null;
+  if (gap) report.waits.push(`fallback login: ${gap.why}. Run this once in a terminal: ${gap.fix}`);
   if (!DRY && call.record !== undefined) q('set-batch', `login_fallback=${JSON.stringify(call.record)}`);
 }
 recordFallback(FALLBACK);
@@ -3577,7 +3583,13 @@ const cloudFixOf = (t) => cloudFixRoute(t, { effort: leverFor('effort', t) });
 // The tickets that may start in a cloud session (pass/shared.mjs startsInCloud, and a fix try whose
 // session is gone), and those that would take a local slot: the rest, and the cloud-able ones too where
 // LOCAL_SPARE lets them. A fix try sent to its session takes neither.
-const cloudStartable = (t) => startsInCloud(t) || cloudFixOf(t) === 'new';
+// While the login cloud sessions start on (repoLogin's, never the fallback) has a first-run prompt to
+// answer for this checkout, a start there would wait on it: none is cloud-able, so they run here.
+const CLOUD_UNTRUSTED = cloudUntrusted(INHERITS ? OWN_LOGIN : REPO_SUB.login);
+const cloudStartable = (t) => !CLOUD_UNTRUSTED && (startsInCloud(t) || cloudFixOf(t) === 'new');
+if (CLOUD_UNTRUSTED && spawnable.some((t) => startsInCloud(t) || cloudFixOf(t) === 'new')) {
+  report.waits.push(`cloud sessions: none starts this pass, ${CLOUD_UNTRUSTED.why}, so its cloud-eligible tickets run on this computer. Run this once in a terminal: ${CLOUD_UNTRUSTED.fix}`);
+}
 // The cloud sessions the person has said are archived (cloud-worker.mjs readArchived), read once: a fix
 // try that writes to a cloud PR's branch, other than one sent to its live session, waits for that PR's
 // session to be among them (pass/shared.mjs cloudArchiveWait), and takes no slot of either kind meanwhile.
@@ -4698,10 +4710,6 @@ function spawnCloud(t, pick) {
   if (DRY) { report.spawned.push(`${t.key} (dry run: no cloud session started)`); cloudSpawned += 1; return; }
   const { login, email } = pick;
   const who = email ? `${email} (login ${login.name})` : `login ${login.name}`;
-  // A first-run prompt the login has not answered for this checkout would hold the start until it times
-  // out: parked at once instead, naming it. Its .claude.json is read only.
-  const { gaps } = firstRunGaps(login, MAIN);
-  if (gaps.length) { park(firstRunPark(gaps, { who, login, checkout: MAIN })); return; }
   const tests = E.configValues('test-cmd') ?? [];
   const started = new Date().toISOString();
   // A fix try on its PR whose session is gone (cloudFixRoute 'new'): the new session works the PR's
@@ -5551,7 +5559,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     // stop: the base fix's preflight above was refused at the usage limit, or its worker is paused at it,
     // or a start in this loop met the limit.
     snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || usageStop, attempts, slots: memStop ? 0 : localSlots,
-      cloudAttempts, cloudSlots, cloudRunning: cloudRunning + cloudAttempts, cloudLimit: CLOUD.n, cloudHeld,
+      cloudAttempts, cloudSlots, cloudRunning: cloudRunning + cloudAttempts, cloudLimit: CLOUD.n, cloudHeld, cloudUntrusted: CLOUD_UNTRUSTED?.why ?? null,
       localSpare: LOCAL_SPARE, personUse: PERSON.on, reserve: localOnlyAhead(step.ahead),
       rerun: rerunAllowed.has(t.key), resume: toResume(t), handoff: toHandoff(t), cloudFix: cloudFixOf(t), archiveWait: archiveWaitOf(t),
       dbDown: !!dbDown, dbUp: !HEALTH.reused && HEALTH.results?.database?.ok === true, fetchLimit: SETUP_FETCH_S }),

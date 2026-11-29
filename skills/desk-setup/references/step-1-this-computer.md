@@ -155,4 +155,7 @@ writes, the `.claude.json` of each login that may start this repo's cloud sessio
 Subscription's login, and the default's fallback), and prints one line per login. Say each line that
 names a prompt word for word: the person runs its command once in a terminal, from the checkout. A
 background start waits on the folder-trust dialog, or on the external CLAUDE.md imports prompt, until
-it times out, and the pass parks a cloud ticket whose login has not answered them.
+it times out, so while the login has not answered them the pass runs the repo's cloud-eligible
+tickets on this computer, and `/desk-needs-you` lists the login with each repo still to trust.
+`desk-env subscription set` prints the same command when it moves a repo to a login that has not
+answered them, and `desk-env logins check` names, per login, the configured repos it has not trusted.

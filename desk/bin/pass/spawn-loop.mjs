@@ -23,6 +23,8 @@
 //   dbDown     a worktree setup earlier this pass found the local database down
 //   dbUp       the database health check answered on this pass
 //   fetchLimit the seconds a worktree setup's git fetch is given
+//   cloudUntrusted  why the login cloud sessions start on would wait on a first-run prompt for this
+//              checkout, or null: while set, a cloud-able ticket is placed as a local-only one
 //   cloudFix   where its unfinished fix try on a cloud PR goes (pass/shared.mjs cloudFixRoute): 'send'
 //              to its live session, 'new' for a new cloud session on the PR's branch, or null
 //   archiveWait the cloud session a local start must wait for the person to archive, or null
@@ -95,8 +97,10 @@ export function* decideSpawn(s) {
   // goes to the cloud while §3b "Cloud sessions at once" has room, and takes a local slot only as that
   // says; a local-only one, and a resume or handoff (which run here), takes a local slot. A fix try on
   // a cloud PR whose session is gone (cloudFix 'new') is placed as a cloud-able ticket is.
+  // With the cloud's login yet to trust the checkout (cloudUntrusted), a cloud-able one runs here.
+  const able = startsInCloud(t) || s.cloudFix === 'new';
   const place = placeAtStart({
-    able: startsInCloud(t) || s.cloudFix === 'new', cloudRoom: (s.cloudAttempts ?? 0) < (s.cloudSlots ?? 0), localRoom: s.attempts < s.slots,
+    able: able && !s.cloudUntrusted, untrusted: able ? s.cloudUntrusted ?? null : null, cloudRoom: (s.cloudAttempts ?? 0) < (s.cloudSlots ?? 0), localRoom: s.attempts < s.slots,
     localSpare: !!s.localSpare, reserve: s.reserve ?? 0, free: s.slots - s.attempts, personUse: !!s.personUse,
     ...(s.cloudLimit != null && !s.cloudHeld ? { cloudRunning: s.cloudRunning, cloudLimit: s.cloudLimit } : {}),
   });
