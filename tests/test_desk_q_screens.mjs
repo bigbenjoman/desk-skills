@@ -312,5 +312,52 @@ for (const w of WIDTHS) {
     [row.slice(0, needsEnd).endsWith('0 (+1 put off)'), doneAt < 0 || /\d$/.test(row.slice(0, doneEnd))], [true, true]);
 }
 
+// ---- home's header, its NEEDS YOU cells and its key line are one count, the live items,
+// with put-off ones shown only beside a cell. Each case is home drawn over its own repos alone.
+const A = await import(join(BIN, 'desk-q-audit.mjs'));
+mkdirSync(join(env.DESK_SKILLS_DIR, 'desk-needs-you'), { recursive: true });
+writeFileSync(join(env.DESK_SKILLS_DIR, 'desk-needs-you', 'SKILL.md'), '---\nname: desk-needs-you\n---\n');
+const parked = (question) => ({ state: 'parked', park: { question, since: iso(NOW - HOUR) } });
+const oneOff = repo('oneoff', { conc: '2 / 3', tickets: { 'N-1': parked('which colour?'), 'N-2': parked('which size?') } });
+NN.addPutOff(NN.putOffEntry({ question: 'which size?', ticket: 'N-2', inputs: {}, at: iso(NOW) }), oneOff);
+repo('pairone', { conc: '2 / 3', tickets: { 'P-1': parked('which logo?') } });
+repo('pairtwo', { conc: '2 / 3', tickets: { 'Q-1': parked('which icon?') } });
+const home1783 = (names) => {
+  const j = Q.homeJson(Q.loadRepos(NOW).filter((r) => names.includes(r.name)), { now: NOW, avail: 30 });
+  const parts = { head: j.lines.head, rows: j.lines.rows.map((r) => r.line), foot: j.lines.foot };
+  const hdr = parts.head.find((l) => l.includes('NEEDS YOU')) ?? '', end = hdr.indexOf('NEEDS YOU') + 'NEEDS YOU'.length;
+  const cell = (name) => parts.rows.find((l) => l.startsWith(`  ${name} `))?.slice(0, end).match(/(\d+(?: \(\+\d+ put off\))?)$/)?.[1] ?? null;
+  const key = parts.foot.map((l) => /asks you about (the 1 ticket|all \d+)\./.exec(l)?.[1]).find(Boolean) ?? null;
+  return { parts, cell, key, header: parts.head.find((l) => l.startsWith('◆ ')) ?? '', json: j.needs_you.count,
+    audit: A.auditViews({ homeNeeds: A.homeNeedsOf(parts) }).map((b) => b.text).join() };
+};
+const H1 = home1783(['oneoff']);
+t('issue-1783 AC3 one live and one put off: the cell shows 1, the put-off one beside it', H1.cell('oneoff'), '1 (+1 put off)');
+t('issue-1783 AC3 and the header and the key line count 1', [/^◆ 1 ticket needs you │ oneoff 1$/.test(H1.header.replace(/  oldest .*? │/, ' │')), H1.key], [true, 'the 1 ticket']);
+t('issue-1783 AC1 the JSON counts what the header does', H1.json, 1);
+t('issue-1783 AC2 the audit reads the three figures equal', JSON.stringify(A.homeNeedsOf(H1.parts)), '{"header":1,"cells":[{"name":"oneoff","n":1}],"key":1}');
+t('issue-1783 AC2 and finds no needs break', H1.audit, '');
+const H2 = home1783(['pairone', 'pairtwo']);
+t('issue-1783 AC3 two repos with one item each: the header counts 2', /^◆ 2 tickets need you\b/.test(H2.header), true);
+t('issue-1783 AC3 each cell 1, and the key line 2', [H2.cell('pairone'), H2.cell('pairtwo'), H2.key], ['1', '1', 'all 2']);
+t('issue-1783 AC2 and the audit finds no needs break', `${H2.json} ${H2.audit}`, '2 ');
+// A lease trial past its days, every kind in shadow (no lease-kinds row), asks one more question, in
+// the first row home shows: live, it counts there in every figure, the ships tabs' header too.
+mkdirSync(join(H, '.desk-autopilot', 'machine'), { recursive: true });
+writeFileSync(join(H, '.desk-autopilot', 'machine', 'leases.log.jsonl'), `${JSON.stringify({ at: iso(NOW - 8 * 24 * HOUR), event: 'grant', kind: 'port' })}\n`);
+const NY = await import(join(BIN, 'needs-you.mjs'));
+const T1 = home1783(['oneoff']);
+const tabNeeds = () => Q.timelineScreen(Q.loadRepos(NOW).filter((r) => r.name === 'oneoff'), null, { now: NOW }).split('\n').find((l) => l.startsWith('◆ ')) ?? '';
+t('issue-1783 AC1 a due lease trial counts once in its row: cell, header, key line, JSON and audit',
+  [T1.cell('oneoff'), /^◆ 2 tickets need you\b/.test(T1.header), T1.key, T1.json, T1.audit], ['2 (+1 put off)', true, 'all 2', 2, '']);
+t('issue-1783 AC1 and the ships tabs\' header counts it too', /^◆ 2 tickets need you\b.*│ oneoff 2$/.test(tabNeeds()), true);
+// Put off, needs-you lists it as put off, so home shows it only beside the cell.
+const trialItem = NY.collect({ now: NOW, reads: null }).items.find((i) => i.kind === 'lease-trial');
+NN.addPutOff(NN.putOffEntry({ ...trialItem.putOffKey, ticket: 'lease-trial', at: iso(NOW) }), trialItem.putOffDir);
+const T2 = home1783(['oneoff']);
+t('issue-1783 AC1 a put-off lease trial is shown beside the cell and never added in',
+  [T2.cell('oneoff'), /^◆ 1 ticket needs you\b/.test(T2.header), T2.key, T2.json, T2.audit], ['1 (+2 put off)', true, 'the 1 ticket', 1, '']);
+t('issue-1783 AC1 and the ships tabs\' header leaves it out', /^◆ 1 ticket needs you\b.*│ oneoff 1$/.test(tabNeeds()), true);
+
 console.log(fails ? `${fails} FAILED` : 'all desk-q screens checks passed');
 process.exit(fails ? 1 : 0);

@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
-import { auditViews, auditOutcome, headerCounts, sectionsOf, shownHold, liveWorkers, parseBreaks, logBreaks, INVARIANTS } from '../desk/bin/desk-q-audit.mjs';
+import { auditViews, auditOutcome, headerCounts, homeNeedsOf, sectionsOf, shownHold, liveWorkers, parseBreaks, logBreaks, INVARIANTS } from '../desk/bin/desk-q-audit.mjs';
 import { heldBy, effectiveCap, latestLine } from '../desk/bin/pass-metrics.mjs';
 import { readAsks } from '../desk/bin/asks.mjs';
 import { findingsPath, parseFinding } from '../desk/bin/desk-findings.mjs';
@@ -145,6 +145,7 @@ const base = () => ({
   countsLine: '● 1 running  ○ 1 ready │ ✓ 0 done, not shown',
   capLines: [{ view: 'queue', line: 'idle  last pass 1m ago  │  workers 1 of 2 · cap 3' }, { view: 'home', line: '  shop  1m ago  1 of 2 · cap 3' }],
   passCap: CAP, configCap: 3,
+  homeNeeds: { header: 1, cells: [{ name: 'shop', n: 1 }], key: 1 },
 });
 const names = (v) => [...new Set(auditViews(v).map((b) => b.invariant))].join(',');
 t('AC3 the clean pure fixture has no break', names(base()), '');
@@ -156,6 +157,7 @@ const broken = {
   finishing: (v) => { v.finishing = [{ key: 'SH-1', fix: { reason: 'red checks', queued_at: minsAgo(3) } }]; },
   conflict: (v) => { v.spent = [{ key: 'SH-3', pr: 33, group: 'merging', files: ['src/a.ts'], row: '  SH-3  ▸ merging  #33 · merge conflict with main' }]; },
   cap: (v) => { v.passCap = { config: 3, effective: 2, why: 'memory reservations' }; },
+  needs: (v) => { v.homeNeeds = { header: 1, cells: [{ name: 'shop', n: 2 }], key: 2 }; },
   width: (v) => { v.lines.push({ view: 'timeline', text: 'y'.repeat(176) }); },
 };
 t('AC3 a fixture breaks each invariant', Object.keys(broken).sort().join(), [...INVARIANTS].sort().join());
@@ -208,6 +210,22 @@ for (const [inv, breakIt] of Object.entries(broken)) {
   w.liveSids = null;
   w.workers = { local: 5, cloud: 0 };
   t('AC1 workers is skipped with the registry unread', auditViews(w).length, 0);
+}
+// needs: the header, the sum of the NEEDS YOU cells and the key line are one figure.
+{
+  const needs = (homeNeeds) => auditViews({ ...base(), homeNeeds }).map((b) => b.text).join();
+  t('issue-1783 AC2 three figures apart are one break naming each', needs({ header: 2, cells: [{ name: 'desk-skills', n: 2 }, { name: 'studia-web', n: 1 }], key: 3 }),
+    "home's needs-you counts disagree: the header counts 2, the NEEDS YOU cells add up to 3 (desk-skills 2, studia-web 1), the key line asks you about 3");
+  t('issue-1783 AC2 a key line alone apart breaks', needs({ header: 2, cells: [{ name: 'a', n: 1 }, { name: 'b', n: 1 }], key: 3 }),
+    "home's needs-you counts disagree: the header counts 2, the NEEDS YOU cells add up to 2 (a 1, b 1), the key line asks you about 3");
+  t('issue-1783 AC2 no key line shown checks the header against the cells', needs({ header: 0, cells: [{ name: 'a', n: 0 }], key: null }), '');
+  const line = (name, ready, needs, done) => `  ${name.padEnd(8)}${ready.padStart(7)}${needs.padStart(16)}${done.padStart(6)}`;
+  const head = ['◆ 2 tickets need you  oldest 3h │ shop 1 · web 1', '', line('REPO', 'READY', 'NEEDS YOU', 'DONE')];
+  const rows = [line('shop', '0', '1 (+1 put off)', '3'), line('web', '0', '1', '0'), '  gone    queue unreadable: bad 7'];
+  t('issue-1783 homeNeedsOf reads the header, each cell up to its heading and the key line',
+    JSON.stringify(homeNeedsOf({ head, rows, foot: ['  ◆ needs you  /desk-needs-you, in a Claude session, asks you about all 2.'] })),
+    '{"header":2,"cells":[{"name":"shop","n":1},{"name":"web","n":1}],"key":2}');
+  t('issue-1783 homeNeedsOf reads nothing needing you as 0, with no key line', JSON.stringify(homeNeedsOf({ head: ['◆ nothing needs you'], rows: [], foot: [] })), '{"header":0,"cells":[],"key":null}');
 }
 t('sectionsOf counts the rows under each heading', JSON.stringify(sectionsOf(['  Ready · 2', 'a', 'b', '  Put off · 1', 'c'])), '{"Ready":{"n":2,"rows":2},"Put off":{"n":1,"rows":1}}');
 t('shownHold reads a collision', shownHold('waits for X-1 (shared files)'), 'collision');
