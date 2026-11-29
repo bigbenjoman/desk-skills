@@ -235,9 +235,11 @@ export function deskReviewSettings(settingsText) {
 }
 // The reason a cloud PR's done line adds (selfReviewOff), where `line` (undraft.mjs doneVerdictLine)
 // says its head has no verdict and its repo does not enable the plugin, and `said` (the repos named so
-// far this pass, a Set it adds to) does not hold the repo yet; else ''.
+// far this pass, a Set it adds to) does not hold the repo yet; else ''. `enabled` is a boolean or a
+// function giving one, called only once the line has no verdict, so the settings are read only then.
 export function noVerdictReason({ line, enabled, repo, said }) {
-  if (enabled || !/has no review verdict/.test(String(line ?? '')) || said.has(repo)) return '';
+  if (!/has no review verdict/.test(String(line ?? '')) || said.has(repo)) return '';
+  if (typeof enabled === 'function' ? enabled() : enabled) return '';
   said.add(repo);
   return ` (${selfReviewOff(repo)}, so this PR needs a local review try)`;
 }

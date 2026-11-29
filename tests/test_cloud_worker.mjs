@@ -130,6 +130,10 @@ t('issue-1857 AC3 a cloud PR with no verdict names why, where its repo does not 
 t('issue-1857 AC3 the reason is the ticket\'s sentence', reason.includes(selfReviewOff('acme/web')) && selfReviewOff('acme/web') === 'cloud self-review is off: acme/web\'s .claude/settings.json doesn\'t enable desk@desk-skills', true);
 t('issue-1857 AC3 once per repo: a second PR in the same repo says nothing more', noVerdictReason({ line: noVerdict, enabled: false, repo: 'acme/web', said }), '');
 t('issue-1857 AC3 another repo gets its own once', noVerdictReason({ line: noVerdict, enabled: false, repo: 'acme/api', said }).includes('acme/api'), true);
+let calls = 0;
+const lazy = () => { calls += 1; return false; };
+noVerdictReason({ line: 'review read from the PR: round 1 at abc123456, P0=0', enabled: lazy, repo: 'x/l', said: new Set() });
+t('issue-1857 AC3 the settings are read only for a line with no verdict, and a function counts as the flag', [calls, noVerdictReason({ line: noVerdict, enabled: lazy, repo: 'x/l', said: new Set() }).includes('x/l'), calls].join(), '0,true,1');
 tj('issue-1857 AC3 nothing where the plugin is on, or the head has a verdict',
   [noVerdictReason({ line: noVerdict, enabled: true, repo: 'x/on', said: new Set() }), noVerdictReason({ line: 'review read from the PR: round 1 at abc123456, P0=0', enabled: false, repo: 'x/v', said: new Set() })], ['', '']);
 
