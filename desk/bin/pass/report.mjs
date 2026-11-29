@@ -16,8 +16,9 @@
 //                                          back as the inputs now: decidePutOffRefresh)
 //   { type: 'park-inputs', key, question, inputs }  a put-off park's refreshed inputs, written only
 //                                          while the ticket is still parked on `question`
-import { isHeld, batchIdle, waitingOnRead, settlesByScript } from '../batch-state.mjs';
-import { describeCond, restating } from '../clears-when.mjs';
+import { isHeld, batchIdle, waitingOnRead, settlesByScript, agedPark, ageingText } from '../batch-state.mjs';
+import { DEFAULT_CLEARS_WHEN_MAX_HOURS } from '../claims.mjs';
+import { restating } from '../clears-when.mjs';
 import { promotionHolds } from '../gate.mjs';
 import { lookup, inputsHash } from '../not-now.mjs';
 import { urgentParks } from '../digest.mjs';
@@ -230,29 +231,16 @@ export function decideGroups(s) {
 //   followPending            a follow-step checker running or still to start (pass/follow-steps.mjs)
 //   previewDbPending         a preview database still to delete (preview-db.mjs records)
 //   spawned                 how many tickets this pass spawned
-//   clearsWhenMaxMs          clearsWhenMaxMs of §3b's row (unset is its default)
+//   clearsWhenMaxMs          claims.mjs clearsWhenMaxMs, §3b's row (unset is its default)
 // -> { waiting, parked, idle, status, needsYou }
 // A park a pass settles by checking its recorded clears-when. One still to be restated is not: it stays
 // in `parked`, the only way the decider (decider.mjs deciderItems) is asked to restate it.
 const passChecks = (t) => settlesByScript(t) && !restating(t.park.clears_when);
-// Config §3b "Show a park a pass checks after (hours)", in milliseconds: a park a pass checks, on neither a
-// PR nor a CI run, that has waited longer than this is put to the person with an ageing marker. Unset, or
-// a value that does not read, is 24 hours; 0 shows them at once.
-export const CLEARS_WHEN_MAX_ROW = 'clears-when-max-hours';
-export const DEFAULT_CLEARS_WHEN_MAX_HOURS = 24;
-export const clearsWhenMaxMs = (raw) => {
-  const v = String(raw ?? '').trim();
-  return (/^\d+(\.\d+)?$/.test(v) ? Number(v) : DEFAULT_CLEARS_WHEN_MAX_HOURS) * 3600e3;
+// The ageing marker of a park that has waited past the snapshot's clearsWhenMaxMs (agedPark), or null.
+const ageingOf = (t, s) => {
+  const now = s.now ?? Date.now();
+  return agedPark(t, s.clearsWhenMaxMs ?? DEFAULT_CLEARS_WHEN_MAX_HOURS * 3600e3, now) ? ageingText(t, now) : null;
 };
-// What a PR or a CI run settles: those move on their own, so age alone does not make them the person's.
-const MOVES_ON_ITS_OWN = new Set(['pr-merged', 'pr-ready', 'pr-reviewed', 'checks-pass', 'run-completed']);
-// The ageing marker of a park a pass checks that has waited past the snapshot's clearsWhenMaxMs, or null.
-function ageingOf(t, s) {
-  if (!passChecks(t) || MOVES_ON_ITS_OWN.has(t.park.clears_when.kind)) return null;
-  const waited = (s.now ?? Date.now()) - Date.parse(t.park.since ?? '');
-  if (!(waited > (s.clearsWhenMaxMs ?? clearsWhenMaxMs(null)))) return null;
-  return `parked ${Math.floor(waited / 3600e3)} h, still waiting on ${describeCond(t.park.clears_when)}`;
-}
 // Each park the person could be shown: its own reason, not put off, and no live read the pass is running.
 const ownParks = (s) => Object.values(s.queue.tickets).filter((t) => t.state === 'parked' && !isHeld(t) && !s.putOff.has(t.key) && !waitingOnRead(t))
   .map((t) => {

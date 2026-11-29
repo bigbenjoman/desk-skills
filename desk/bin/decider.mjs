@@ -92,7 +92,7 @@ export function deciderItems(v, q = {}, state = null, { baseSha = null } = {}) {
   const parked = (Array.isArray(v?.parked) ? v.parked : []).map((p) => {
     const prev = tickets[p.key]?.prev_park ?? null;
     return {
-      id: `park-${h(`${p.key}\0${p.question ?? ''}`)}`, ticket: p.key, kind: 'parked', text: `${p.question ?? ''}${p.note ? ` (${p.note})` : ''}${p.ageing ? ` (${p.ageing})` : ''}`, lane: tickets[p.key]?.lane ?? null,
+      id: `park-${h(`${p.key}\0${p.question ?? ''}`)}`, ticket: p.key, kind: 'parked', text: `${p.question ?? ''}${p.note ? ` (${p.note})` : ''}${p.ageing ? ` (${p.ageing})` : ''}`, lane: tickets[p.key]?.lane ?? null, aged: !!p.ageing,
       since: tickets[p.key]?.park?.since ?? null, clears: condKey(tickets[p.key]?.park?.clears_when),
       round: (prev?.round ?? 0) + 1, prev, repeat: !!prev && samePark(prev.question, p.question, p.key),
       takenOnce: !!tickets[p.key]?.auto_answered && samePark(tickets[p.key].auto_answered.question, p.question, p.key),
@@ -150,6 +150,8 @@ export function presort(items, state = null) {
       hand.push({ item, why: JSON.parse(item.clears).kind === 'file-exists'
         ? `waits on a file only the person makes (${describeCond(JSON.parse(item.clears))}): a pass requeues it once the file is there`
         : 'waits on issue links only the person makes: a pass records it done again once each is on Jira' });
+    } else if (item.kind === 'parked' && item.clears && item.aged) {
+      hand.push({ item, why: `still waiting on ${describeCond(JSON.parse(item.clears))} past config §3b "Show a park a pass checks after (hours)": a pass still requeues it once that holds` });
     } else if (item.kind === 'parked' && item.clears) {
       waits.push(item);
     } else if (item.kind === 'parked' && personOnlyStep(item.text) && !(state && item.since && answered(state, { ticket: item.ticket, at: item.since }))) {
