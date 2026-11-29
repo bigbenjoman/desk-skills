@@ -773,8 +773,24 @@ const liveSessions = () => {
 // `sids` is a read the caller made (liveSessions), so a screen built from a load never reads it again.
 // The registry is read only for a ticket with a session to look up, so a build with none never runs claude.
 const workerGone = (t, sids = liveSessions) => t?.state === 'running' && workerLive(t, t.session_id ? sids() : null) === false;
-// liveSessions, read at most once by whatever keeps it: a loaded batch, read as it loads.
-const sessionsOnce = () => { let s; return () => (s === undefined ? (s = liveSessions()) : s); };
+// liveSessions, read at most once by whatever keeps it: a loaded batch, read as it loads. `read` is
+// what it read, as modelWire carries it: the ids as a list, null where the registry was unreadable,
+// undefined where nothing asked yet.
+const sessionsOnce = () => {
+  let s;
+  const once = () => (s === undefined ? (s = liveSessions()) : s);
+  once.read = () => (s === undefined ? undefined : s && [...s]);
+  return once;
+};
+// A loaded batch's read carried by modelWire, given back as sessionsOnce gives it, so a listing read
+// from desk-ui judges its workers by the server's one read. Unread there, it is read here, once.
+const sessionsFrom = (read) => {
+  if (read === undefined) return sessionsOnce();
+  const s = read && new Set(read);
+  const once = () => s;
+  once.read = () => read;
+  return once;
+};
 
 // Every set-up repo's standing batch, with its queue where it has one, each followed by the repo's
 // named batches. A queue that will not parse is reported on its batch rather than stopping the rest.
@@ -821,14 +837,18 @@ const rowKeys = (rows) => (rows ?? []).map(({ t, ...x }) => ({ ...x, key: t.key 
 export function modelWire(repos, at) {
   return { v: MODEL_VERSION, at, machine: repos[0]?.machine ?? null,
     // A spread, not the queue itself: JSON would ask the archive behind its tickets for a toJSON.
-    repos: repos.map(({ ctx, machine, rows, prs, q, ...r }) => ({ ...r, q: q && { ...q, tickets: { ...q.tickets } }, rows: rowKeys(rows), prs: rowKeys(prs) })) };
+    // `sids` is the batch's live session read (sessionsOnce), carried as the ids it read; left out unread.
+    repos: repos.map(({ ctx, machine, rows, prs, q, sids, ...r }) => {
+      const read = sids?.read?.();
+      return { ...r, ...(read === undefined ? {} : { sids: read }), q: q && { ...q, tickets: { ...q.tickets } }, rows: rowKeys(rows), prs: rowKeys(prs) };
+    }) };
 }
 // The listing a modelWire carries, or null for a version this code does not know or no repo.
 export function modelRepos(wire) {
   if (wire?.v !== MODEL_VERSION || !Array.isArray(wire.repos) || !wire.repos.length) return null;
   const machine = wire.machine ?? { running: 0, cap: machineCap(), others: [] };
   return wire.repos.map((w) => {
-    const r = { ...w, machine };
+    const r = { ...w, machine, sids: sessionsFrom(w.sids) };
     if (r.q) attachArchive(r.q, r.queuePath);
     const tie = (rows) => rows.map(({ key, ...x }) => ({ t: r.q.tickets[key], ...x }));
     r.ctx = r.q ? holdContext(r) : NOBODY;

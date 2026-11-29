@@ -80,4 +80,16 @@ t('AC2 importing the model and building home loads neither node:readline nor des
 t('importing desk-q.mjs does load both, so the hook would see them',
   terminal(run(DESK_Q, 'null').loaded).map((u) => u.replace(/^.*\//, '')).sort(), ['desk-q.mjs', 'node:readline']);
 
+// ---- The live session read crosses the wire, so a listing read from desk-ui never reads it again ----
+// The batch's read is stubbed (S-1 live); the listing goes through JSON as desk-ui serves it.
+const wired = run(MODEL, `(() => {
+  const rs = m.loadRepos(Date.now());
+  const once = () => new Set(['S-1']); once.read = () => ['S-1']; rs[0].sids = once;
+  const b = m.modelRepos(JSON.parse(JSON.stringify(m.modelWire(rs, 0))))[0];
+  const tk = (id) => ({ key: 'X', state: 'running', session_id: id });
+  return { read: [...b.sids()], live: b.ctx.gone(tk('S-1')), gone: b.ctx.gone(tk('S-2')) };
+})()`).out;
+t('the batch\'s live session read crosses modelWire, and its workers are judged by it', wired, { read: ['S-1'], live: false, gone: true });
+t('a batch whose sessions were never read carries none', run(MODEL, '"sids" in m.modelWire(m.loadRepos(Date.now()), 0).repos[0]').out, false);
+
 process.exit(fails ? 1 : 0);
