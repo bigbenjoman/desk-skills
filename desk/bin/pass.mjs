@@ -886,6 +886,7 @@ import {
 import {
   FALLBACK_SLOT_HOURS,
   deferringOrder,
+  holdsWriteGuard,
   inheritedRank,
   moveThresholdMin,
   movesPlaced,
@@ -6672,11 +6673,17 @@ const startsSoon = (k) => startsSoonOf(fresh.tickets[k], collidesWithRunning);
 // higher ticket has started or left the queue since.
 const holdsLive = (t) => Object.fromEntries(Object.entries(t.priority_holds ?? {})
   .filter(([h]) => fresh.tickets[h] && unstarted(fresh.tickets[h]) && !startedNow.has(h)));
+// Each value is worked out from the pass's snapshot, so it is written only while the ticket has not been
+// requeued since (holdsWriteGuard): checked when it is applied and again under the lock, so a requeue
+// landing either side of the set keeps its null.
 const setHolds = (t, rec) => {
   const next = Object.keys(rec).length ? rec : null;
   if (JSON.stringify(next) === JSON.stringify(t.priority_holds ?? null)) return;
   t.priority_holds = next;
-  if (!DRY) q('set', t.key, `priority_holds=${next ? JSON.stringify(next) : 'null'}`);
+  if (DRY) return;
+  const args = ['set', t.key, `priority_holds=${next ? JSON.stringify(next) : 'null'}`];
+  const w = QW.apply(args, { when: holdsWriteGuard(t) });
+  if (!w.ok) report.failed.push(refusedLine(args, 'not recorded', w.why));
 };
 for (const x of Object.values(fresh.tickets)) if (x.priority_holds) setHolds(x, holdsLive(x));
 // The tickets timedPriorityHold weighed this pass: every other one keeps only its released pairs (after

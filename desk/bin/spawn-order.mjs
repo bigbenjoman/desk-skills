@@ -328,6 +328,15 @@ export function timedPriorityHold(key, opts, { holds = {}, now, maxH = DEFAULT_P
 // held it, so one that comes back is timed from then, not from before the ticket was away.
 export const releasedHolds = (holds) => Object.fromEntries(Object.entries(holds ?? {}).filter(([, v]) => v?.released));
 
+// The condition a pass's priority_holds write is made on (queue-writer.mjs `when`): the value comes from
+// the pass's snapshot `t`, so it stands only while the ticket has not been requeued since, which clears
+// priority_holds and stamps requeued_at (queue.mjs requeue). It reads no hold, so a pass's later write to
+// the same ticket's holds leaves an earlier one's condition met.
+export const holdsWriteGuard = (t) => {
+  const read = t?.requeued_at ?? null;
+  return (x) => (x.requeued_at ?? null) === read;
+};
+
 // The pass's line for a hold timedPriorityHold released.
 export const priorityLapseLine = (key, lapse, maxH, row = 'Queue order: priority hold limit (hours)') =>
   `${key}: no longer waits for ${lapse.key}, a higher priority: held ${lapse.hours.toFixed(1)} h, past §3b "${row}" (${maxH} h)`;
