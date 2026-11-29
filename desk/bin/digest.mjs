@@ -23,8 +23,10 @@ import {
   recordAsks,
 } from './ask-ledger.mjs';
 import {
+  ageingText,
   heldBehindOf,
   isHeld,
+  leftToPass,
   localDay,
   openUnknowns,
   planFirst,
@@ -33,12 +35,13 @@ import {
   planFirstWaits,
   sessionClaim,
   settlesByScript,
-  ageingText,
-  leftToPass,
 } from './batch-state.mjs';
 import { namedBatches } from './batches.mjs';
 import { takeBorrowLock } from './borrow.mjs';
-import { clearsWhenMaxMs, planFirstWaitMs } from './claims.mjs';
+import {
+  clearsWhenMaxMs,
+  planFirstWaitMs,
+} from './claims.mjs';
 import { describeCond } from './clears-when.mjs';
 import {
   CHECKIN_TIME,
