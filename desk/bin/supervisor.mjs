@@ -112,7 +112,7 @@ import { lastBeat, writeBeat } from './borrow.mjs';
 import { recordAsks } from './ask-ledger.mjs';
 import { raised, duePushes, markPushed } from './question-arms.mjs';
 import { due as findingsDue } from './desk-findings.mjs';
-import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine } from './decider.mjs';
+import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, liveState, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine } from './decider.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_INTERVAL = 180;
@@ -1132,10 +1132,10 @@ function reapDecider(state, s, now = new Date()) {
   const o = outcome(rec, result, q, { state });
   // Handed on from the session's start, to the second answers are stamped at: an answer given while it
   // ran never reached it, so it still counts as one since the hand-over and reaches the next session.
-  handItems(state, o.handed, new Date(Math.floor((Date.parse(rec.started) || now.getTime()) / 1000) * 1000));
+  const repeated = handItems(state, o.handed, new Date(Math.floor((Date.parse(rec.started) || now.getTime()) / 1000) * 1000)).filter((x) => x.repeats);
   noteOutcome(state, o, now);
   s.decider = null;
-  s.settled = o.settled.map((x) => x.item.id);
+  s.settled = o.settled.map((x) => ({ id: x.item.id, was: liveState(x.item) }));
   // A queue that could not be read says nothing of which parks are gone.
   const gone = (i) => { const t = q.tickets?.[i.ticket]; return !!q.tickets && !(t?.state === 'parked' && t.park?.since === i.since); };
   const asked = [
@@ -1143,7 +1143,8 @@ function reapDecider(state, s, now = new Date()) {
     ...asksOf(o.settled.map((x) => x.item).filter(gone), q, [() => ({ step: 'answered', by: 'decider', at: now })]),
   ];
   // A session the usage limit refused saw nothing: its items wait for the next one.
-  return [reportLine(rec, o), ...(o.kept ? [] : restatedNone(rec.items)), ...asked];
+  const repeats = repeated.length ? [`decider: handed on again, more than 24 h after it left the digest: ${repeated.map((x) => `${x.item.ticket} (repeat ${x.repeats})`).join(', ')}`] : [];
+  return [reportLine(rec, o), ...repeats, ...(o.kept ? [] : restatedNone(rec.items)), ...asked];
 }
 
 // origin's head of the batch base, as the pass fetched it, when the pass lists a base sync line: or null.
@@ -1159,13 +1160,13 @@ function baseHead(q, v) {
 function decide(state, s, v, q, now = new Date()) {
   if (v.status === 'error') return [];
   const items = deciderItems(v, q, state, { baseSha: baseHead(q, v) });
-  pruneHanded(state, items);
+  const { back } = pruneHanded(state, items, now);
+  const lines = back.length ? [`decider: listed again within 24 h of leaving the digest, so not handed on again: ${back.map((e) => `${e.ticket} (repeat ${e.repeats})`).join(', ')}`] : [];
   // What the last session settled, checked against this pass only.
-  const settled = s.settled ?? [];
+  const settled = (s.settled ?? []).map((x) => (typeof x === 'string' ? { id: x } : x));
   s.settled = [];
-  if (!['show_person', 'idle'].includes(v.status)) return [];
+  if (!['show_person', 'idle'].includes(v.status)) return lines;
   const { hand, ask, waits, drop } = presort(items, state);
-  const lines = [];
   // A park now waiting on a recorded clears-when is no longer the digest's: a pass settles it.
   const handedNow = readHanded(state);
   const waiting = waits.filter((i) => handedNow[i.id]);
@@ -1179,17 +1180,21 @@ function decide(state, s, v, q, now = new Date()) {
     dropHanded(state, doneNow.map((i) => i.id));
     lines.push(`decider: taken off the digest, each ticket is done: ${doneNow.map((i) => i.ticket).join(', ')}`);
   }
-  // One the last session settled that a pass still lists was not settled: another session would only
-  // settle it again.
-  const again = ask.filter((i) => settled.includes(i.id));
+  // One the last session settled that a pass still lists, its ticket's state in the queue unchanged, was
+  // not settled: another session would only settle it again. One whose state changed was: it is left
+  // for the next pass, neither handed on nor given to a session.
+  const was = new Map(settled.map((x) => [x.id, x.was]));
+  const again = ask.filter((i) => was.has(i.id) && (was.get(i.id) == null || was.get(i.id) === liveState(i)));
+  const changed = ask.filter((i) => was.has(i.id) && !again.includes(i));
+  if (changed.length) lines.push(`decider: not handed on, the last session settled each and its ticket's state has changed since: ${changed.map((i) => i.ticket).join(', ')}`);
   const added = handItems(state, [...hand, ...again.map((item) => ({ item, why: 'the decider settled it, but the next pass still lists it' }))], now);
-  if (added.length) lines.push(`decider: handed to the digest without a session: ${added.map((x) => `${x.item.ticket} (${x.why})`).join(', ')}`);
+  if (added.length) lines.push(`decider: handed to the digest without a session: ${added.map((x) => `${x.item.ticket} (${x.why}${x.repeats ? `; repeat ${x.repeats}` : ''})`).join(', ')}`);
   lines.push(...asksOf(added.map((x) => x.item), q, [raised]));
-  const fresh = freshItems(state, ask.filter((i) => !again.includes(i)));
+  const fresh = freshItems(state, ask.filter((i) => !was.has(i.id)));
   // An unreadable clears-when no session will see now (handed on, or handed already and unanswered)
   // is none from here.
   const freshIds = new Set(fresh.map((i) => i.id));
-  lines.push(...restatedNone(items.filter((i) => !freshIds.has(i.id))));
+  lines.push(...restatedNone(items.filter((i) => !freshIds.has(i.id) && !changed.includes(i))));
   if (!fresh.length) return lines;
   if (s.decider) return [...lines, `decider: one is still running (pid ${s.decider.pid}, since ${s.decider.started}), so none starts for ${fresh.map((i) => i.ticket).join(', ')}`];
   // A session started at the limit fails at once; its items wait for the pass that finds it lifted.
