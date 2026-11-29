@@ -207,6 +207,15 @@ export const ENTRIES = Object.freeze({
     code: [code('desk/bin/queue-ledger.mjs'), code('desk/bin/queue-store.mjs')],
     preconditions: [],
   },
+  // A worker that only waits on its suite or the test lock is not flagged NOT PROGRESSING. Off, the pass
+  // reports where it would not have flagged one, and the lever is pinned on from those lines, never trialled.
+  'liveness-lock-aware': {
+    layer: 'low-risk', trialled: false,
+    mechanism: metric('NOT PROGRESSING flags per ticket', null),
+    trips: [POST_MERGE_REVERT, ownStepError('the pass')],
+    code: [code('desk/bin/pass/advance.mjs'), code('desk/bin/worker-cost.mjs')],
+    preconditions: [],
+  },
 });
 
 // The closed list of reason codes a lever log event may carry (lever-log.mjs refuses any other), each
