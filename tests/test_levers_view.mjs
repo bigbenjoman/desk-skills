@@ -579,6 +579,14 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     t('DS-1068 AC6 this week, which has no point, is not marked', w.some((x) => x.week === '2026-11-09'), false);
     t('DS-1068 AC6 the months too', S.trendsSlice(v).metrics.cost.markers.monthly.map((x) => `${x.month}:${x.count}:${x.kinds.join('+')}`).join(), '2026-10:2:transition+trip,2026-11:6:transition');
     t('DS-1068 AC2 the overview chart carries the same markers', j(S.overviewSlice(v).chart.markers), j(m.markers));
+    // DS-1069 AC3: the Overview draws the weeks beside the months, so the two share one budget of 5.
+    const busy = structuredClone(v);
+    busy.panels.changes.all = [...(v.panels.changes.all ?? []), ...[...m.weekly.map((p) => p.week), ...m.monthly.map((p) => `${p.month}-15`)]
+      .map((d, i) => ({ at: `${d}T12:00:00.000Z`, kind: 'transition', lever: 'codex', repo: 'desk-skills', from: 'off', to: 'trial', id: `x${i}` }))];
+    const both = (mk) => mk.weekly.length + mk.monthly.length;
+    const ov = S.overviewSlice(busy).chart.markers;
+    t('DS-1069 AC3 a busy 6 weeks · 12 months: Trends marks more than 5, the Overview 5 in all, the weeks first',
+      `${both(S.trendsSlice(busy).metrics.cost.markers) > 5} ${both(ov)} ${ov.weekly.length}`, 'true 5 5');
   }
   {
     // In the week of 2 Nov, which has a weekly point, so the weeks would mark them if they took them.
@@ -691,7 +699,8 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
 
 // DS-1070: time per ticket, the median hours from first start to merge, beside cost and tokens.
 {
-  const { renderPage } = await import('../desk/bin/levers-page.mjs');
+  const { renderPages } = await import('../desk/bin/levers-page.mjs');
+  const renderPage = (view) => renderPages(view)['index.html'];
   const at = (h) => iso(9 * DAY - h * HOUR);
   const rows = [
     // 4 hours from the first of two starts, and 6 hours.
@@ -725,7 +734,9 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   const slower = view(machine({ repos: autoRepos, files: { ...evidence(DS, rows), ...evals, [`${DS}/phase0-baseline-2026-11-13.txt`]: timed.replace('median 8.00', 'median 4.00') } }));
   const slowerPage = renderPage(slower);
   t('DS-1070 AC6 slower than before levers is named too', `${slower.line.time} ${slowerPage.includes('finish 25% slower than before levers')}`, 'slower true');
-  t('DS-1070 AC6 and slower is never followed by nothing has got worse', slowerPage.includes('nothing has got worse'), false);
+  const verdict = /<section class="verdict[^]*?<\/section>/.exec(slowerPage)?.[0] ?? '';
+  t('DS-1070 AC6 and slower is never followed by reassurance: the head ends there, and the verdict says nothing got worse nowhere',
+    `${/finish 25% slower than before levers\.<\/h2>/.test(verdict)} ${/nothing (else )?(got|has got) worse|nothing worse/.test(verdict)}`, 'true false');
   const same = view(machine({ repos: autoRepos, files: { ...evidence(DS, rows), ...evals, [`${DS}/phase0-baseline-2026-11-13.txt`]: timed.replace('median 8.00', 'median 5.02') } }));
   t('DS-1070 AC6 about the same is not named', `${same.line.time} ${/finish \d+%/.test(renderPage(same))}`, 'same false');
   const old = view(machine({ files: evidence(DS, rows) })).panels.trends.metrics.time.baseline;

@@ -444,6 +444,49 @@ const tripState = ({ evalAt = '2026-11-26T03:00:00.000Z', evalState = 'trial', r
   t('the head the page carries reads back', P.pageView(h).supervisors[0].repo, '</script><img onerror=x>');
 }
 
+// The arm tables a lever reports, on that lever's own page: questions by arm, handoffs by threshold and
+// models against the baseline; and the old single page's anchors for them land there (AC8).
+const secOf = (h, id) => h.split(`aria-labelledby="${id}"`)[1]?.split('</section>')[0] ?? '';
+const rowIn = (sec, a) => sec.split(`<th scope="row">${a}</th>`)[1]?.split('</tr>')[0] ?? '';
+const cellsN = (...xs) => xs.map((x) => `<td class="n">${x}</td>`).join('');
+const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2, files: { [`${DS}/lever-evals.jsonl`]: jsonl([...evals, row]) } }), now: NOW2, tz: 'UTC', generatedAt: NOW2 });
+{
+  const arm = (o) => ({ tickets: 30, asks: 31, steps: { raise: { tokens_per_ticket: 410, usd_per_ticket: 0.41, tickets: 30 }, present: { tokens_per_ticket: 0, usd_per_ticket: 0, tickets: 30 }, act: { tokens_per_ticket: 600, usd_per_ticket: 0.6, tickets: 28 } },
+    pushes_per_ticket: 0, digests_per_ticket: 1, defaulted_share: 0.25, median_latency_s: 5400, ...o });
+  const asked = withEval({ ...ev('question-handling', { state: 'trial', on: 30, off: 30 }), ask_report: { batched: arm({}), 'one-at-a-time': arm({ pushes_per_ticket: 1, digests_per_ticket: 0, defaulted_share: 0, median_latency_s: 600 }) } });
+  t('asks: the view carries each repo\'s latest per-arm ask report', j((asked.panels.asks?.repos ?? []).map((r) => [r.name, r.lever, Object.keys(r.arms)])), j([['desk-skills', 'question-handling', ['batched', 'one-at-a-time']]]));
+  const pages = P.renderPages(asked);
+  const sec = secOf(pages['lever-question-handling.html'], 'asks-h');
+  t('asks: the question-handling page has a row per arm, dollars and tokens per ticket by step', rowIn(sec, 'batched').includes(cellsN('$0.41 (410)', '$0.00 (0)', '$0.60 (600)')), true);
+  t('asks: pushes and digests per ticket, the share defaulted and the median to an answer', [rowIn(sec, 'batched').includes(cellsN('0', '1', '25%', '1.5h')), rowIn(sec, 'one-at-a-time').includes(cellsN('1', '0', '0%', '10m'))].join(' '), 'true true');
+  t('asks: no other lever page has the table', Object.entries(pages).filter(([f, h]) => f !== 'lever-question-handling.html' && h.includes('id="asks-h"')).length, 0);
+  t('AC8 an old #asks-h link lands on the lever page that holds it', run(pages['index.html'], { hash: '#asks-h' }).replaced, 'lever-question-handling.html#asks-h');
+  t('asks: with no ask report, no lever page has the table', Object.values(pSix).some((h) => h.includes('id="asks-h"')), false);
+  t('AC8 with no ask report, an old #asks-h link goes to the levers page', run(pSix['index.html'], { hash: '#asks-h' }).replaced, 'levers.html');
+}
+{
+  const report = { config: { tickets: 30, usd_per_ticket: 4, handoffs_per_ticket: 2 }, 20: { tickets: 30, usd_per_ticket: 3, handoffs_per_ticket: 3.5 },
+    30: { tickets: 30, usd_per_ticket: 3.6, handoffs_per_ticket: 2.5 }, 45: { tickets: 30, usd_per_ticket: 4.4, handoffs_per_ticket: 1 } };
+  const built = withEval({ ...ev('handoff-threshold', { state: 'trial', on: 30, off: 30 }), handoff_report: report });
+  const pages = P.renderPages(built);
+  const sec = secOf(pages['lever-handoff-threshold.html'], 'handoffs-h');
+  t('handoffs: the baseline first, then each value', [...sec.matchAll(/<th scope="row">([^<]+)<\/th>/g)].map((m) => m[1]).join(','), 'config (baseline),20%,30%,45%');
+  t('handoffs: tickets, dollars per ticket, against the baseline, and handoffs per ticket',
+    [rowIn(sec, 'config (baseline)').includes(cellsN('30', '$4.00', '—', '2')), rowIn(sec, '20%').includes(cellsN('30', '$3.00', '−25%', '3.5')), rowIn(sec, '45%').includes(cellsN('30', '$4.40', '+10%', '1'))].join(' '), 'true true true');
+  t('AC8 an old #handoffs-h link lands on the handoff-threshold page', run(pages['index.html'], { hash: '#handoffs-h' }).replaced, 'lever-handoff-threshold.html#handoffs-h');
+}
+{
+  const report = { config: { tickets: 40, usd_per_ticket: 10 }, sonnet: { tickets: 40, usd_per_ticket: 6, decision: 'hold', reason: 'blind audits are due and not yet recorded' },
+    haiku: { tickets: 40, usd_per_ticket: 12, decision: 'revert', reason: 'acceptance dropped past its margin' } };
+  const built = withEval({ ...ev('worker-model', { state: 'trial', on: 40, off: 40 }), value_report: report });
+  const pages = P.renderPages(built);
+  const sec = secOf(pages['lever-worker-model.html'], 'values-h');
+  t('values: the baseline first, then each model', [...sec.matchAll(/<th scope="row">([^<]+)<\/th>/g)].map((m) => m[1]).join(','), 'config (baseline),sonnet,haiku');
+  t('values: each model\'s tickets, dollars per ticket and the change against the baseline',
+    [rowIn(sec, 'config (baseline)').includes(cellsN('40', '$10.00', '—')), rowIn(sec, 'sonnet').includes(cellsN('40', '$6.00', '−40%')), rowIn(sec, 'haiku').includes(cellsN('40', '$12.00', '+20%'))].join(' '), 'true true true');
+  t('values: and its own decision, the reason beside it', [rowIn(sec, 'sonnet').includes('title="blind audits are due and not yet recorded">Still testing</span>'), rowIn(sec, 'haiku').includes('>Turn it off</span>'), rowIn(sec, 'config (baseline)').includes('</span>')].join(' '), 'true true false');
+}
+
 // DS-1038: a model lever's page lists each model the bench ran, its £ per accepted task, pass rate and
 // blind score, and an endpoint value with no passing row reads as waiting on the bench.
 {

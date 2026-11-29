@@ -20,7 +20,7 @@ import { writeTextAtomic } from './dir-lock.mjs';
 const SLICES_DIR = 'view';
 const MAX_MARKERS = 5;
 // The change kinds a chart marks as "a lever changed": a lever's state or share moving.
-const LEVER_KINDS = Object.freeze(['transition', 'trip', 'override', 'freeze', 'thaw', 'pair', 'ramp']);
+export const LEVER_KINDS = Object.freeze(['transition', 'trip', 'override', 'freeze', 'thaw', 'pair', 'ramp']);
 const LAST_CHANGES = 5;
 
 // `o` with a `reasons` entry, `why`, for each of `keys` that is null: a figure desk does not have.
@@ -94,6 +94,16 @@ const chartOf = (view, metric, logKinds = null) => ({ ...metric, ...chartMarkers
 // The Overview's chart marks lever changes and Claude Code updates only, so PRs and settings changes
 // (on the Changes page) never crowd them out of its MAX_MARKERS.
 const OVERVIEW_LOG_KINDS = Object.freeze(['claude']);
+// The Overview's chart draws the weeks beside the months, so the two share one MAX_MARKERS: the weeks'
+// newest first, then the months' newest in what is left.
+function overviewChart(view, metric) {
+  const c = chartOf(view, metric, OVERVIEW_LOG_KINDS);
+  const weekly = c.markers.weekly.slice(-MAX_MARKERS);
+  const keep = MAX_MARKERS - weekly.length;
+  const monthly = keep > 0 ? c.markers.monthly.slice(-keep) : [];
+  const cut = c.markers.weekly.length - weekly.length + c.markers.monthly.length - monthly.length;
+  return { ...c, markers: { ...c.markers, weekly, monthly }, markers_left_out: { ...c.markers_left_out, monthly: c.markers_left_out.monthly + cut } };
+}
 // A metric without its points, for a tile.
 const tileOf = ({ daily: _d, weekly: _w, monthly: _m, ...rest }) => rest;
 
@@ -190,7 +200,7 @@ export function overviewSlice(view) {
     status: view.panels.status, line: view.line, verdict: verdictOf(view), cost: view.panels.cost,
     trends: { ...panelHead(trends), first_recorded: trends.first_recorded ?? null },
     tiles: Object.fromEntries(Object.entries(metrics).map(([k, m]) => [k, tileOf(m)])),
-    chart: metrics.cost ? { metric: 'cost', ...chartOf(view, metrics.cost, OVERVIEW_LOG_KINDS) } : null,
+    chart: metrics.cost ? { metric: 'cost', ...overviewChart(view, metrics.cost) } : null,
     change_log: { ...panelHead(log), total: (log.entries ?? []).length, entries: [...(log.entries ?? [])].reverse().slice(0, LAST_CHANGES).map(changeEntry) },
     waiting: view.panels.waiting,
   };
@@ -219,7 +229,8 @@ export function leverSlice(view, lever) {
     not_enrolled: notEnrolled(view), cells,
     guardrails: (view.panels.guardrails.rows ?? []).filter((g) => g.lever === lever),
     changes: (view.panels.changes.all ?? []).filter(mine),
-    waiting: (view.panels.waiting.items ?? []).filter((i) => i.kind === 'lever' && i.lever === lever),
+    // A pair trial's item names no one lever, so each of its levers' pages carries it.
+    waiting: (view.panels.waiting.items ?? []).filter((i) => i.kind === 'lever' && (i.lever === lever || (i.lever == null && (i.levers ?? []).includes(lever)))),
   };
 }
 

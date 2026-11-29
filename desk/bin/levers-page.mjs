@@ -6,12 +6,12 @@
 // a small head (build time, time zone, supervisor heartbeats) as JSON, and a small script ages the page
 // when it is opened, switches the charts' range and keeps that choice for the next visit.
 //
-//   import { renderPages, renderPage, pageAge } from './levers-page.mjs'
+//   import { renderPages, pageAge } from './levers-page.mjs'
 import { andList } from './desk-q-model.mjs';
 import { DECISION_RULE, KEPT_STATES as KEPT, OFF_STATES, REGISTRY, TESTING_STATES, isValued } from './lever-registry.mjs';
 import { DAY_MS } from './day-keys.mjs';
 import { money } from './bench-report.mjs';
-import { leverSlice, leversSlice, overviewSlice, trendsSlice } from './levers-slices.mjs';
+import { LEVER_KINDS, leverSlice, leversSlice, overviewSlice, trendsSlice } from './levers-slices.mjs';
 import { changesSlices } from './changes-slices.mjs';
 
 // An age in seconds as words, for the view model and the page alike: "3 hours ago". `short` gives
@@ -142,7 +142,6 @@ function errorNote(e) {
 const notes = (...ps) => ps.flatMap((p) => p?.errors ?? []).map(errorNote).join('');
 
 // ---- the chart, as inline SVG -----------------------------------------------------------------------------
-const LEVER_KINDS = Object.freeze(['transition', 'trip', 'override', 'freeze', 'thaw', 'pair', 'ramp', 'needs_you']);
 const isLever = (i) => LEVER_KINDS.includes(i.kind);
 function nice(lo, hi, minStep) {
   const span = hi - lo;
@@ -164,18 +163,17 @@ function itemTitle(i) {
 }
 
 // Markers on a panel: `list` are the slice's markers for the range, `keys` the panel's point keys and
-// `key` the field a marker names its point by; `only` keeps the items a chart marks. Numbered from 1,
-// oldest first; a marker holding several changes reads "<n> +<rest>". -> [{ i, label, lever, m }]
-function placeMarkers(list, keys, key, only) {
+// `key` the field a marker names its point by. Numbered from 1, oldest first; a marker holding several
+// changes reads "<n> +<rest>". -> [{ i, label, lever, m }]
+function placeMarkers(list, keys, key) {
   const out = [];
   for (const mk of list ?? []) {
-    const items = only ? mk.items.filter(only) : mk.items;
+    const { items } = mk;
     if (!items.length) continue;
     const i = keys.indexOf(mk[key]);
     if (i < 0) continue;
-    const count = only ? items.length : mk.count;
     const n = out.length + 1;
-    out.push({ i, n, label: count > 1 ? `${n} +${count - 1}` : String(n), lever: items.some(isLever), items, at: mk.at, point: mk[key] });
+    out.push({ i, n, label: mk.count > 1 ? `${n} +${mk.count - 1}` : String(n), lever: items.some(isLever), items, at: mk.at, point: mk[key] });
   }
   return out;
 }
@@ -207,8 +205,8 @@ function panel(o, { pts, labels, x0, x1, y, every, sofar, marks }) {
 }
 
 // The chart of `metric` (a trends slice metric) in `range` ('days' or 'wbr'), `w` wide: one panel of
-// the 30 days, or the 6 weeks beside the 12 months. `only` keeps the marked items (all by default).
-function chartSvg(key, metric, range, { w = 968, h = 220, only = null, id = key } = {}) {
+// the 30 days, or the 6 weeks beside the 12 months.
+function chartSvg(key, metric, range, { w = 968, h = 220, id = key } = {}) {
   const m = MET[key];
   const top = 36;
   const bot = h - (range === 'wbr' ? 44 : 28);
@@ -230,12 +228,12 @@ function chartSvg(key, metric, range, { w = 968, h = 220, only = null, id = key 
   const panels = [];
   if (range === 'days') {
     panels.push({ x0, x1 });
-    panel(o, { pts: daily, labels: daily.map((p) => dayLabel(p.date)), x0, x1, y, every: 5, sofar: false, marks: placeMarkers(mk.daily, daily.map((p) => p.date), 'date', only) });
+    panel(o, { pts: daily, labels: daily.map((p) => dayLabel(p.date)), x0, x1, y, every: 5, sofar: false, marks: placeMarkers(mk.daily, daily.map((p) => p.date), 'date') });
   } else {
     const mid = x0 + (x1 - x0) * 0.44;
     panels.push({ x0, x1: mid - 8, cap: 'Last 6 weeks' }, { x0: mid + 8, x1, cap: `Last 12 months${monthly.length ? ` · ${monthName(monthly[0].month)} to ${monthName(monthly.at(-1).month)}` : ''}` });
-    panel(o, { pts: weekly, labels: weekly.map((p) => `W${isoWeek(p.week)}`), x0, x1: mid - 8, y, every: 1, sofar: false, marks: placeMarkers(mk.weekly, weekly.map((p) => p.week), 'week', only) });
-    panel(o, { pts: monthly, labels: monthly.map((p) => MONTHS[Number(p.month.slice(5, 7)) - 1][0]), x0: mid + 8, x1, y, every: 1, sofar: true, marks: placeMarkers(mk.monthly, monthly.map((p) => p.month), 'month', only) });
+    panel(o, { pts: weekly, labels: weekly.map((p) => `W${isoWeek(p.week)}`), x0, x1: mid - 8, y, every: 1, sofar: false, marks: placeMarkers(mk.weekly, weekly.map((p) => p.week), 'week') });
+    panel(o, { pts: monthly, labels: monthly.map((p) => MONTHS[Number(p.month.slice(5, 7)) - 1][0]), x0: mid + 8, x1, y, every: 1, sofar: true, marks: placeMarkers(mk.monthly, monthly.map((p) => p.month), 'month') });
   }
   const dp = decimals(r.st);
   const grid = [];
@@ -341,7 +339,11 @@ function verdictCard(s) {
   }
   // One line per lever waiting on Ben, with the command that decides it; "Nothing needs you" once.
   const asks = waiting.length
-    ? `<ul class="asks">${waiting.map((a) => `<li><span class="g s-needs">◆</span><span>${esc(askHead(a))} Run <code class="mono">${esc(a.command)}</code> to decide.${a.lever ? ` <a class="lnk" href="${leverFile(a.lever)}">See ${esc(a.lever)}</a>` : ''}</span></li>`).join('')}</ul>`
+    ? `<ul class="asks">${waiting.map((a) => {
+      const page = a.lever ?? a.levers?.[0];
+      const cmds = a.choices?.length ? a.choices.map((c) => `<code class="mono">${esc(c.command)}</code>`).join(' or ') : `<code class="mono">${esc(a.command)}</code>`;
+      return `<li><span class="g s-needs">◆</span><span>${esc(askHead(a))} Run ${cmds} to decide.${page ? ` <a class="lnk" href="${leverFile(page)}#${decideId({ lever: page, repo: a.repo })}">See ${esc(a.lever ?? andList(a.levers))}</a>` : ''}</span></li>`;
+    }).join('')}</ul>`
     : '<p class="note">Nothing needs you.</p>';
   const problemLink = v.problem?.kind === 'metric' ? `<a class="btn out sm" href="trends.html">See ${esc(MET[v.problem.metric]?.short ?? 'it')} by day</a>` : '';
   return `<section class="verdict" aria-labelledby="vh">${badges.length ? `<div class="top">${badges.join('')}</div>` : ''}<h2 id="vh">${esc(head)}</h2>${body ? `<p>${body}</p>` : ''}${asks}${problemLink ? `<div class="acts">${problemLink}</div>` : ''}</section>`;
@@ -409,11 +411,9 @@ function overviewBody(s, changes, view, nowMs) {
   const tiles = `<div class="tiles">${TILES.map((k) => tileHtml(k, s.tiles?.[k])).join('')}</div>`;
   let chart = '';
   if (s.chart) {
-    // The landing chart marks lever changes and Claude Code updates; PRs and settings are on Changes.
-    const only = (i) => isLever(i) || i.kind === 'claude';
     const by = s.chart.keyed_by === 'merged_at' ? 'by the day each ticket merged' : 'each day';
     const views = RANGES.map(([k]) => {
-      const c = chartSvg('cost', s.chart, k, { only, id: 'overview' });
+      const c = chartSvg('cost', s.chart, k, { id: 'overview' });
       return rangeView(k, `${c.svg}<div class="legend"><span><i class="sw"></i>Cost per ticket</span><span><i class="sw before"></i>Before levers</span><span><span class="mk lev">1</span>A lever changed</span><span><span class="mk">2</span>Claude Code updated</span>${k === 'wbr' ? '<span><i class="sw sofar"></i>So far</span>' : ''}<span><i class="sw nodata"></i>No data</span><span class="note end">${k === 'days' ? 'PRs and settings changes are on the Changes page, not here.' : 'Claude Code updates and PRs are marked in Last 30 days.'}</span></div>${markList(c.marks, k, tz)}`);
     }).join('');
     chart = `<section class="card chart" aria-labelledby="ch1"><div class="ch"><h3 id="ch1">Cost per ticket</h3><span class="sub">${esc(by)}</span><span class="end"></span>${rangeControl(false)}<a class="lnk" href="trends.html">All trends</a></div>${views}</section>`;
@@ -608,6 +608,11 @@ const ratioWords = (x) => {
   const p = Math.round((x - 1) * 100);
   return p === 0 ? 'same' : `${Math.abs(p)}% ${p > 0 ? 'more' : 'fewer'}`;
 };
+const pointWords = (d) => {
+  if (d == null) return DASH;
+  const p = Math.round(d * 100);
+  return p === 0 ? 'same' : `${Math.abs(p)} ${Math.abs(p) === 1 ? 'point' : 'points'} ${p > 0 ? 'more' : 'fewer'}`;
+};
 const CHECK = Object.freeze({
   ok: ['s-done', '✓', 'Within the limit'], breached: ['s-fail', '✕', 'Over the limit'], watching: ['s-needs', '◆', 'Close to the limit'],
   too_early: ['s-grey', '·', 'Too early'], no_data: ['s-grey', '·', 'No data yet'],
@@ -618,8 +623,11 @@ function checksTable(gs) {
   const many = new Set(gs.map((g) => g.repo)).size > 1;
   const rows = gs.map((g) => {
     const [cls, mk, words] = CHECK[g.status] ?? CHECK.no_data;
-    const limit = g.margin != null ? ratioWords(g.margin) : DASH;
-    return `<tr><td>${esc(checkName(g.name))}${many ? ` <span class="muted">· ${esc(g.repo)}</span>` : ''}</td><td class="n">${esc(ratioWords(g.est))}</td><td class="n">${esc(limit)}</td><td><span class="${cls}"><span class="g">${mk}</span> ${esc(words)}</span></td></tr>`;
+    // Acceptance is a difference in the share accepted (levers-evaluate.mjs GUARDS, kind 'diff'), so it
+    // reads in points; every other check is a ratio of on to off.
+    const f = /accept/i.test(String(g.name ?? '')) ? pointWords : ratioWords;
+    const limit = g.margin != null ? f(g.margin) : DASH;
+    return `<tr><td>${esc(checkName(g.name))}${many ? ` <span class="muted">· ${esc(g.repo)}</span>` : ''}</td><td class="n">${esc(f(g.est))}</td><td class="n">${esc(limit)}</td><td><span class="${cls}"><span class="g">${mk}</span> ${esc(words)}</span></td></tr>`;
   }).join('');
   return `<section aria-labelledby="ck"><div class="sec-h"><h2 id="ck">Checks that keep it honest</h2><span class="sub">desk turns a lever off if any of these gets worse than its limit</span></div>`
     + `<div class="tbox"><table class="dtable"><thead><tr><th scope="col">Check</th><th scope="col" class="n">With it on, against off</th><th scope="col" class="n">Limit</th><th scope="col">So far</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
@@ -654,22 +662,33 @@ function armTables(lever, view) {
     const steps = [...new Set(asks.flatMap((r) => Object.values(r.arms).flatMap((a) => Object.keys(a.steps ?? {}))))];
     out.push(dataTable('Questions to you, by arm', 'Per asking ticket: what each step of its questions cost, how often it interrupted you, how many applied by default, and how long an answer took.',
       [{ label: 'Arm' }, { label: 'Tickets', num: true }, ...steps.map((k) => ({ label: `${cap(k)} $ (tokens)`, num: true })), { label: 'Pushes', num: true }, { label: 'Digests', num: true }, { label: 'Defaulted', num: true }, { label: 'Median to answer', num: true }],
-      asks.map((r) => ({ head: head(r, 'arm'), rows: Object.entries(r.arms).map(([a, x]) => [esc(a), String(x.tickets), ...steps.map((k) => `${usd(x.steps?.[k]?.usd_per_ticket)} (${tokenCount(x.steps?.[k]?.tokens_per_ticket)})`), esc(String(x.pushes_per_ticket ?? DASH)), esc(String(x.digests_per_ticket ?? DASH)), share(x.defaulted_share), latency(x.median_latency_s)]) }))));
+      asks.map((r) => ({ head: head(r, 'arm'), rows: Object.entries(r.arms).map(([a, x]) => [esc(a), String(x.tickets), ...steps.map((k) => `${usd(x.steps?.[k]?.usd_per_ticket)} (${tokenCount(x.steps?.[k]?.tokens_per_ticket)})`), esc(String(x.pushes_per_ticket ?? DASH)), esc(String(x.digests_per_ticket ?? DASH)), share(x.defaulted_share), latency(x.median_latency_s)]) })), 'asks-h'));
   }
   const handoffs = mine('handoffs');
   if (handoffs.length) {
     out.push(dataTable('Handoffs, by threshold', 'Per ticket: what it cost and how many times its worker handed off to a fresh session, each threshold against the baseline.',
       [{ label: 'Threshold' }, { label: 'Tickets', num: true }, { label: '$ per ticket', num: true }, { label: 'vs baseline', num: true }, { label: 'Handoffs per ticket', num: true }],
-      handoffs.map((r) => ({ head: head(r, 'threshold'), rows: valueRows(r, (a) => `${a}%`, (a, x) => esc(String(x.handoffs_per_ticket ?? DASH))) }))));
+      handoffs.map((r) => ({ head: head(r, 'threshold'), rows: valueRows(r, (a) => `${a}%`, (a, x) => esc(String(x.handoffs_per_ticket ?? DASH))) })), 'handoffs-h'));
   }
   const values = mine('values');
   if (values.length) {
     out.push(dataTable('Models, each against the baseline', 'Per ticket: what it cost on each model, and desk’s decision on that model against the model the repo’s config names.',
       [{ label: 'Model' }, { label: 'Tickets', num: true }, { label: '$ per ticket', num: true }, { label: 'vs baseline', num: true }, { label: 'Decision' }],
-      values.map((r) => ({ head: head(r, 'model'), rows: valueRows(r, (a) => a, (a, x) => (a === r.baseline || !x.decision ? DASH : `<span title="${esc(x.reason ?? '')}">${esc(DECISION[x.decision] ?? x.decision)}</span>`)) }))));
+      values.map((r) => ({ head: head(r, 'model'), rows: valueRows(r, (a) => a, (a, x) => (a === r.baseline || !x.decision ? DASH : `<span title="${esc(x.reason ?? '')}">${esc(DECISION[x.decision] ?? x.decision)}</span>`)) })), 'values-h'));
   }
   const bench = REGISTRY[lever]?.model ? benchTable(lever, view.panels.bench) : '';
   return out.join('') + bench;
+}
+
+// Where the old single page's arm and bench tables now are, for its old anchors: the one lever page
+// that draws each, or the Levers page where several do or none.
+function movedAnchors(view) {
+  const levers = (view.panels.board?.levers ?? []).map((l) => l.lever);
+  const of = (p) => levers.filter((l) => (view.panels[p]?.repos ?? []).some((r) => r.lever === l));
+  const bench = view.panels.bench;
+  const holders = { 'asks-h': of('asks'), 'handoffs-h': of('handoffs'), 'values-h': of('values'),
+    'bench-h': levers.filter((l) => REGISTRY[l]?.model && (bench?.reports?.length || (bench?.waiting ?? []).some((w) => w.lever === l))) };
+  return Object.fromEntries(Object.entries(holders).map(([id, ls]) => [id, ls.length === 1 ? `${leverFile(ls[0])}#${id}` : 'levers.html']));
 }
 
 // A model lever's bench results (levers-view.mjs benchPanel): each model the newest bench reports ran,
@@ -773,10 +792,12 @@ function sideBox(e, side, page, nowMs) {
   const open = side === 'after' && x.final_on;
   const done = Math.max(0, Math.min(days, Math.floor((nowMs - Date.parse(e.at)) / DAY_MS)));
   const lbl = side === 'before' ? `Before · ${days} days up to ${what}` : open ? `After · ${done} of ${days} days so far` : `After · ${days} days`;
-  const value = x.median_usd != null ? `<span class="bv">${esc(usd(x.median_usd))}</span> a ticket · ${plural(x.accepted ?? 0, 'ticket')}` : `${DASH} ${esc(x.why?.median_usd ?? 'not recorded')}`;
+  // The median is over the merged tickets with a cost recorded (desk-changes.mjs), so that is its count.
+  const value = x.median_usd != null ? `<span class="bv">${esc(usd(x.median_usd))}</span> a ticket · ${plural(x.costed ?? x.accepted ?? 0, 'ticket')}` : `${DASH} ${esc(x.why?.median_usd ?? 'not recorded')}`;
   const b = e.before?.median_usd;
   const vs = side === 'after' && x.median_usd != null && b ? `<span class="note">${Math.abs(Math.round((x.median_usd / b - 1) * 100))}% ${x.median_usd <= b ? 'less' : 'more'}${open ? ' so far' : ''}</span>` : '';
-  const audit = x.p0 != null ? `<span class="note">${x.p0 ? `${plural(x.p0, 'serious review finding')}` : 'No serious review findings'} in ${x.audited ?? 0} checked</span>` : '';
+  // p0 is serious findings per audited PR (desk-changes.mjs), a rate, not a count.
+  const audit = x.p0 != null ? `<span class="note">${x.p0 ? `${Number(x.p0.toFixed(2))} serious review findings a PR` : 'No serious review findings'} in ${plural(x.audited ?? 0, 'checked PR')}</span>` : '';
   const fin = open ? `<span class="note">Fills in as tickets finish; final on ${esc(dayMonth(x.final_on, page.tz))}.</span>` : '';
   return `<div class="bx${open ? ' open' : ''}"><span class="note">${esc(lbl)}</span><span>${value}</span>${vs}${audit}${fin}</div>`;
 }
@@ -1053,9 +1074,9 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 .bx.open{border-style:dashed}
 .bv{font-size:16px;font-weight:600;font-variant-numeric:tabular-nums}
 .srows{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px}
-.more summary{display:block;padding:10px 16px 12px 194px;cursor:pointer;list-style:none}
-.more summary::-webkit-details-marker{display:none}
-.more[open] summary{display:none}
+.more>summary{display:block;padding:10px 16px 12px 194px;cursor:pointer;list-style:none}
+.more>summary::-webkit-details-marker{display:none}
+.more[open]>summary{display:none}
 .empty{padding:12px 16px}
 .pager{display:flex;align-items:center;gap:8px}
 @media (max-width:760px){
@@ -1066,7 +1087,7 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 .tgrid{grid-template-columns:1fr}
 .li{grid-template-columns:minmax(0,1fr) auto;row-gap:2px}.li .t{grid-column:1/-1;white-space:normal}
 .ce summary{grid-template-columns:44px minmax(0,1fr) auto 16px}.ce summary .kind,.ce summary .repo{display:none}
-.cd,.more summary{padding-left:16px}
+.cd,.more>summary{padding-left:16px}
 .bxs{grid-template-columns:1fr}
 .hrow{grid-template-columns:1fr;gap:2px}
 }`;
@@ -1086,7 +1107,7 @@ var failed = build ? JSON.parse(build.textContent) : null;
 var OLD = { 'lev-h': 'levers.html', 'tr-h': 'trends.html', 'ch-h': 'changes.html', 'asks-h': 'levers.html', 'handoffs-h': 'levers.html', 'values-h': 'levers.html', 'bench-h': 'levers.html' };
 if (head.page === 'overview' && window.location && window.location.hash) {
   var h = decodeURIComponent(window.location.hash.slice(1));
-  var to = OLD[h] || (/^change-/.test(h) ? 'changes.html' : null);
+  var to = (head.moved && head.moved[h]) || OLD[h] || (/^change-/.test(h) ? 'changes.html' : null);
   var m = /^decide-(.+)-([^-]+)$/.exec(h);
   if (!to && m && head.levers) { for (var i = 0; i < head.levers.length; i++) if (h.indexOf('decide-' + head.levers[i].replace(/[^A-Za-z0-9_-]/g, '-') + '-') === 0) to = 'lever-' + head.levers[i].replace(/[^A-Za-z0-9_-]/g, '-') + '.html#' + h; }
   if (to) { window.location.replace(to); return; }
@@ -1225,7 +1246,7 @@ export function renderPages(view, { now = Date.parse(view.generated_at) } = {}) 
   const tr = trendsSlice(view);
   const ch = changesSlices(view, { now: built });
   const out = {};
-  out['index.html'] = shell(view, { page: 'overview', tab: 'overview', title: 'Overview', body: overviewBody(ov, ch, view, built), now, extraHead: { line: { state: view.line?.state ?? null } } });
+  out['index.html'] = shell(view, { page: 'overview', tab: 'overview', title: 'Overview', body: overviewBody(ov, ch, view, built), now, extraHead: { line: { state: view.line?.state ?? null }, moved: movedAnchors(view) } });
   out['levers.html'] = shell(view, { page: 'levers', tab: 'levers', title: 'Levers', body: leversBody(lv, view), now });
   const waiting = leverItems(view.panels.waiting?.items);
   for (const l of view.panels.board?.levers ?? []) {
@@ -1237,9 +1258,6 @@ export function renderPages(view, { now = Date.parse(view.generated_at) } = {}) 
   for (const p of ch) out[changesFile(p.page)] = shell(view, { page: 'changes', tab: 'changes', title: p.page === 1 ? 'Changes' : `Changes, page ${p.page}`, body: changesBody(p, ch, built), now });
   return out;
 }
-
-// The Overview page alone.
-export const renderPage = (view, opts) => renderPages(view, opts)['index.html'];
 
 // Whether a file name is one of the Levers pages.
 export const isPageFile = (f) => /^(index|levers|trends|changes(-\d+)?|lever-[A-Za-z0-9_-]+)\.html$/.test(f);
