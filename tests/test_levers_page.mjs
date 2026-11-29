@@ -324,8 +324,11 @@ function run(html, { hash = '', now = Date.now(), store = {}, clipboard = true }
   // Every repo set to none: nothing is tested anywhere.
   const none = V.buildView({ ...machine({ repos: REPOS.map((r) => ({ ...r, levers: '`none`' })), now: NOW1 }), now: NOW1, tz: 'UTC', generatedAt: NOW1 });
   const e = mainOf(P.renderPages(none)['index.html']);
-  t('AC7 empty: says nothing is tested, naming the repos', /<h2 id="vh">[^<]*<\/h2>/.exec(e)?.[0] ?? e.slice(0, 400), '<h2 id="vh">desk isn’t testing anything in desk-skills, ai-agents and studia-web.</h2>');
-  t('AC7 empty: and why', e.includes('Levers are set to none for desk-skills, ai-agents and studia-web, so every ticket there runs the way it did before levers.'), true);
+  const names = none.repos.map((r) => r.name);
+  const listed = `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+  t('AC7 empty: three repos, in the view’s order', names.slice().sort().join(), 'ai-agents,desk-skills,studia-web');
+  t('AC7 empty: says nothing is tested, naming the repos', /<h2 id="vh">[^<]*<\/h2>/.exec(e)?.[0] ?? e.slice(0, 400), `<h2 id="vh">desk isn’t testing anything in ${listed}.</h2>`);
+  t('AC7 empty: and why', /<p>[^<]*<\/p>/.exec(e.split('</h2>')[1] ?? '')?.[0], `<p>Levers are set to none for ${listed}, so every ticket there runs the way it did before levers. Turn levers on and desk starts testing them on half of new tickets.</p>`);
   t('AC7 empty: no tiles or chart', /class="tiles"|class="card chart"/.test(e), false);
 }
 

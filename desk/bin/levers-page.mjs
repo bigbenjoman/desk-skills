@@ -792,11 +792,11 @@ function entryHtml(e, page, nowMs) {
   } else if (e.kind === 'lever') {
     detail = `${e.note ? `<p class="note">${esc(cap(e.note))}</p>` : ''}${(e.levers ?? []).length ? `<p>${e.levers.map((l) => `<a class="lnk" href="${leverFile(l)}">See ${esc(l)}</a>`).join(' · ')}</p>` : ''}`;
   } else if (ba) {
-    detail = `<div class="bxs">${sideBox(e, 'before', page, nowMs)}${sideBox(e, 'after', page, nowMs)}</div><p class="note">Before and after, not a test: other changes landed in the same days.</p>`;
+    detail = `<div class="bxs">${sideBox(e, 'before', page, nowMs)}${sideBox(e, 'after', page, nowMs)}</div>`;
   } else {
     detail = `<p class="note">${esc(cap(e.why?.figures ?? 'No before-and-after recorded'))}.</p>`;
   }
-  return `<details class="ce" id="change-${esc(e.id)}" data-kind="${esc(e.kind)}"${ba ? ' data-ba' : ''}><summary><span class="w num">${esc(clock(e.at, tz))}</span><span class="kind">${esc(KIND_LABEL[e.kind] ?? 'Change')}</span><span class="note repo">${esc(e.repo ?? '')}</span><span class="t">${esc(e.title)}</span><span class="r">${right}</span>${CHEVRON}</summary><div class="cd">${detail}</div></details>`;
+  return `<details class="ce" id="change-${esc(e.id)}" data-kind="${esc(e.kind)}"${ba ? ' data-ba' : ''}><summary><span class="w num">${esc(clock(e.at, tz))}</span><span class="kind">${esc(KIND_LABEL[e.kind] ?? 'Change')}</span><span class="note repo">${esc(e.repo ?? '')}</span><span class="t">${esc(e.title)}</span><span class="r">${right}</span></summary><div class="cd">${detail}</div></details>`;
 }
 
 const SHOWN_PER_DAY = 5;
@@ -805,7 +805,8 @@ function changesBody(page, pages, nowMs) {
   const chips = [['', 'All', page.counts.all], ['lever', 'Lever', page.counts.lever], ['pr', 'PR', page.counts.pr], ['settings', 'Settings', page.counts.settings], ['claude', 'Claude version', page.counts.claude]]
     .filter(([k, , n]) => k === '' || n).map(([k, l, n], i) => `<button type="button" data-pick-kind="${k}" aria-pressed="${i === 0}">${l}${k ? ` <span class="c">${n}</span>` : ''}</button>`).join('');
   const range = `${dayLabel(page.from_day)} to ${dayLabel(page.to_day)}`;
-  const head = `<div class="thead"><div class="seg" role="group" aria-label="Kind of change">${chips}</div><label class="chk"><input type="checkbox" data-only-ba> Only changes with a before-and-after</label><span class="note end">${plural(page.counts.all, 'change')} · ${esc(range)} · newest first</span></div>`;
+  const head = `<div class="thead"><div class="seg" role="group" aria-label="Kind of change">${chips}</div><label class="chk"><input type="checkbox" data-only-ba> Only changes with a before-and-after</label><span class="note end">${plural(page.counts.all, 'change')} · ${esc(range)} · newest first</span></div>`
+    + '<p class="note">A before-and-after is not a test: other changes landed in the same days.</p>';
   const days = page.days.map((d) => {
     const label = d.day === today && page.page === 1 ? `Today, ${dayLabel(d.day)}` : dayLong(d.day);
     const many = d.entries.length > SHOWN_PER_DAY;
@@ -1044,7 +1045,8 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 .ce summary .w{color:var(--muted-fg)}
 .ce summary .t{font-weight:500;min-width:0}
 .ce summary .r{display:flex;gap:10px;align-items:center;white-space:nowrap}
-.ce[open] summary .ic{transform:rotate(90deg)}
+.ce summary::after{content:"";width:6px;height:6px;margin-left:3px;border-right:1.75px solid var(--muted-fg);border-bottom:1.75px solid var(--muted-fg);transform:rotate(-45deg)}
+.ce[open] summary::after{transform:rotate(45deg)}
 .cd{padding:0 16px 14px 194px;display:flex;flex-direction:column;gap:8px;font-size:13px}
 .bxs{display:grid;grid-template-columns:repeat(2,minmax(0,300px));gap:12px}
 .bx{display:flex;flex-direction:column;gap:2px;padding:10px 12px;border:1px solid var(--border);border-radius:6px}
