@@ -158,6 +158,53 @@ const open = (S) => intervals(S).filter((e) => e.end == null).map((e) => `${e.ke
   t('a retried event keeps its id, so the fold takes it once', j([events.length, new Set(events.map((e) => e.id)).size, fold(L).seq >= 3]), j([3, 2, true]));
 }
 
+// ---- a finished ticket's intervals close at its finish, and it opens none ----------------------------------------
+{
+  const S = scratch('stuck-time-finished-');
+  // 09:00: A parked, B held on usage, C collided, D parked.
+  const all = [{ key: 'A', kind: 'question', since: D(24, 9) }, { key: 'D', kind: 'question', since: D(24, 9) }];
+  ST.stuckStep(S, { batch: null, parked: all, waits: [{ key: 'B', cause: 'usage' }, { key: 'C', cause: 'collision' }], now: D(24, 9) });
+  // 12:00: A merged at 10:30, B failed at 11:00 yet still named by a wait, C finished at an unreadable time, D's
+  // finish is stamped before its park began.
+  ST.stuckStep(S, { batch: null, parked: [{ key: 'A', kind: 'question', since: D(24, 9) }], waits: [{ key: 'B', cause: 'usage' }],
+    finished: [{ key: 'A', at: D(24, 10, 30) }, { key: 'B', at: D(24, 11) }, { key: 'C', at: 'soon' }, { key: 'D', at: D(24, 8) }], now: D(24, 12) });
+  const ends = Object.fromEntries(intervals(S).filter((e) => e.end != null).map((e) => [e.key, e.end]).sort(([a], [b]) => a.localeCompare(b)));
+  t('a finished ticket\'s interval closes at its finish, at the pass where that is unreadable, never before its start',
+    j(ends), j({ A: D(24, 10, 30), B: D(24, 11), C: D(24, 12), D: D(24, 9) }));
+  t('a finished ticket opens no interval, even one a park or wait still names', j(open(S)), j([]));
+  t('a finish after the pass closes at the pass', (() => {
+    const F = scratch('stuck-time-finished-late-');
+    ST.stuckStep(F, { batch: null, waits: [{ key: 'E', cause: 'lock' }], now: D(24, 9) });
+    ST.stuckStep(F, { batch: null, finished: [{ key: 'E', at: D(24, 20) }], now: D(24, 10) });
+    return intervals(F).find((e) => e.key === 'E' && e.end)?.end;
+  })(), D(24, 10));
+}
+
+// ---- the causes a park's kind does not name: merge-held, person-wait, put-off, unpromoted ------------------------
+{
+  const done = (x) => ({ key: 'M', state: 'done', result: { pr: 12 }, ...x });
+  t('a done ticket whose open PR a merge hold keeps is merge-held, by its person\'s steps or the driver\'s note', j([
+    ST.waitCause(done({ merge_after: 'DS-1' })), ST.waitCause(done({ merge_after: ['DS-1'] })), ST.waitCause(done({ merge_blocked: 'merge hold: infra — terraform/**' })),
+    ST.waitCause(done({ merge_after: 'DS-1', merged_at: D(24, 9) })), ST.waitCause(done({ merge_after: 'DS-1', result: {} })), ST.waitCause(done({ merge_blocked: 'review feedback: x' })),
+    ST.waitCause({ ...done({ merge_after: 'DS-1' }), state: 'running' }),
+  ]), j(['merge-held', 'merge-held', 'merge-held', null, null, null, null]));
+  const parked = (x) => ({ key: 'P', state: 'parked', park: { question: 'q' }, ...x });
+  t('a park on the person\'s step is person-wait, one put off is put-off, a hold behind an unpromoted blocker is unpromoted', j([
+    ST.waitCause(parked(), { kind: 'person-step', putOff: true }), ST.waitCause(parked(), { kind: 'question', putOff: true }),
+    ST.waitCause(parked({ unpromoted: { 'DS-2': { branch: 'epic/DS-9' } } }), { kind: 'hold' }), ST.waitCause(parked({ unpromoted: {} }), { kind: 'hold' }),
+    ST.waitCause(parked(), { kind: 'question' }),
+  ]), j(['person-wait', 'put-off', 'unpromoted', null, null]));
+  const S = scratch('stuck-time-causes-');
+  ST.stuckStep(S, { batch: null, parked: [{ key: 'P', kind: 'person-step', since: D(24, 8), cause: ST.waitCause(parked(), { kind: 'person-step' }) }, { key: 'Q', kind: 'question', since: D(24, 8), cause: null }],
+    waits: [{ key: 'M', cause: ST.MERGE_HELD }], now: D(24, 9) });
+  t('a park\'s cause, where set, stands in for its kind; with none, its kind names it', j(open(S)),
+    j([`M merge-held ${D(24, 9)}`, `P person-wait ${D(24, 8)}`, `Q park: question ${D(24, 8)}`]));
+  t('merge-held and put-off count as holds, person-wait and unpromoted as stalls',
+    j([ST.MERGE_HELD, ST.PUT_OFF, ST.PERSON_WAIT, ST.UNPROMOTED].map(ST.isHold)), j([true, true, false, false]));
+  t('each new cause has words a person knows it by', j([ST.MERGE_HELD, ST.PUT_OFF, ST.PERSON_WAIT, ST.UNPROMOTED].map(ST.causeName)),
+    j(['held for a merge', 'question put off', 'waiting on your step', 'blocker not yet on the default branch']));
+}
+
 // ---- spawn holds name their cause -----------------------------------------------------------------------------
 t('the spawn holds the pass counts name their cause', j([
   ST.spawnHoldCause({ why: 'usage', held: 'x' }), ST.spawnHoldCause({ why: 'memory', harm: 'VMMEM-HIGH' }), ST.spawnHoldCause({ why: 'memory' }), ST.spawnHoldCause({ why: 'lock' }),

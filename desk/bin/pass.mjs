@@ -9298,8 +9298,9 @@ if (!DRY) {
   collisionRec = { collision_streak: step.streak, collision_warned: step.warn && !wrote.ok ? false : step.warned };
   // The time stuck by cause (stuck-time.mjs stuckStep): each parked ticket's park, and each ticket a hold
   // kept waiting this pass (the spawn hold counted above on the eligible tickets left unspawned, a
-  // collision, the test lock queue, a red base, a gate reviewer read as down), into the repo's
-  // stuck-intervals.jsonl and, with the ledger lever on, the ledger.
+  // collision, the test lock queue, a red base, a gate reviewer read as down, a merge hold on a done
+  // ticket's open PR), into the repo's stuck-intervals.jsonl and, with the ledger lever on, the ledger.
+  // A ticket done (childDone) or failed closes its intervals at its merge, else its last update.
   const spawnCause = ST.spawnHoldCause({ why: holdWhy, held, harm: HARM[0]?.signal ?? null });
   let down = new Set();
   try { down = new Set((GR.readRecord(E.repoStateOf(STATE)).outages ?? []).filter((o) => o?.to == null).map((o) => o.login)); } catch { /* none read as down */ }
@@ -9309,6 +9310,7 @@ if (!DRY) {
     ...lockQueueHeld.map((key) => ({ key, cause: LOCK_HELD?.stall === false ? 'suite starts this pass' : 'test lock queue' })),
     ...stuckWaits,
     ...externalWaits.filter((w) => down.has(w.login)).map((w) => ({ key: w.key, cause: 'gate reviewer down' })),
+    ...Object.values(qEnd.tickets).filter((t) => ST.waitCause(t) === ST.MERGE_HELD).map((t) => ({ key: t.key, cause: ST.MERGE_HELD })),
   ];
   // desk-q audit: what desk-q shows for this batch, held against the queue, this line and the
   // registry. Each invariant it finds broken is a desk finding (desk-findings.mjs), once a day; an audit that
@@ -9326,9 +9328,11 @@ if (!DRY) {
       } catch (e) { lines.push(`desk-q audit: ${breaks.length} break(s) in ${id} not logged as a desk finding (${String(e?.message ?? e).split('\n')[0]})`); }
     }
   }
-  const parkedEnd = Object.values(qEnd.tickets).filter((t) => t.state === 'parked').map((t) => ({ key: t.key, kind: parkKind(t), class: t.park?.class ?? null, since: t.park?.since ?? null }));
+  const parkedEnd = Object.values(qEnd.tickets).filter((t) => t.state === 'parked').map((t) => ({ key: t.key, kind: parkKind(t), class: t.park?.class ?? null, since: t.park?.since ?? null,
+    cause: ST.waitCause(t, { kind: parkKind(t), putOff: putOff(t) }) }));
+  const finishedEnd = Object.values(qEnd.tickets).filter((t) => t.state === 'failed' || childDone(t)).map((t) => ({ key: t.key, at: t.merged_at ?? t.updated_at ?? PASS_AT }));
   lines.push(...ST.stuckStep(E.repoStateOf(STATE), {
-    batch, batchState: STATE, parked: parkedEnd, waits, now: PASS_AT,
+    batch, batchState: STATE, parked: parkedEnd, waits, finished: finishedEnd, now: PASS_AT,
     ledger: LEDGER_ON ? (e) => ledgerAppend(LEDGER_AT.repoDir, [{ id: `stuck:${e.key}:${e.cause}:${e.start}:${e.end == null ? 'open' : 'close'}`, type: 'stuck', batch: LEDGER_AT.batch, key: e.key, data: { cause: e.cause, start: e.start, end: e.end } }], { by: 'pass' }) : null,
   }));
 }
