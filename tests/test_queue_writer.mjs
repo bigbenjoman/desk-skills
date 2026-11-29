@@ -135,6 +135,36 @@ const other = (f, change) => { const q = read(f); change(q); q.version = version
   t('nor is it applied while the ticket it names is gone', w2.apply(['set', 'S', 'post_merge_read=7'], { when: ownerTook }).skipped, true);
 }
 
+// DS-1180: a pass's priority_holds write, worked out from its snapshot, never overwrites the null a
+// requeue left, whether the requeue lands before the set is applied or between it and the write.
+{
+  const { holdsWriteGuard } = await import('../desk/bin/spawn-order.mjs');
+  const held = { H: { since: '2026-11-29T10:00:00Z', released: true } };
+  const f = fixture({ version: 1, batch: 'b', tickets: { A: tk('A', { priority_holds: held }), B: tk('B', { priority_holds: held }), C: tk('C', { priority_holds: held, requeued_at: '2026-11-28T00:00:00Z' }) } });
+  const snap = read(f).tickets;
+  const w = queueWriter(f);
+  const requeue = (x) => { x.priority_holds = null; x.requeued_at = '2026-11-29T12:00:00Z'; };
+  const set = (k, v) => w.apply(['set', k, `priority_holds=${JSON.stringify(v)}`], { when: holdsWriteGuard(snap[k]) });
+  other(f, (q) => requeue(q.tickets.A));
+  t('a requeue before the holds write is applied leaves it unwritten', set('A', held).skipped, true);
+  set('B', held);
+  other(f, (q) => requeue(q.tickets.B));
+  // Two writes to one ticket's holds in a pass: the later one leaves the earlier one's condition met.
+  const last = { H: { since: '2026-11-29T11:00:00Z', released: true } };
+  set('C', { H: { since: '2026-11-29T11:00:00Z' } });
+  set('C', last);
+  const r = w.flush();
+  const q = read(f);
+  t('a requeue between the holds write and the flush keeps its null', `${q.tickets.A.priority_holds} ${q.tickets.B.priority_holds} ${r.skipped.join(',')}`, 'null null B');
+  t('a ticket not requeued takes the last holds written', JSON.stringify(q.tickets.C.priority_holds), JSON.stringify(last));
+  // Dropped and admitted again under its key (a new added_at, no requeued_at): the old record's holds stay off it.
+  const g = fixture({ version: 1, batch: 'b', tickets: { D: tk('D', { added_at: '2026-11-28T00:00:00Z' }) } });
+  const dsnap = read(g).tickets.D;
+  const w2 = queueWriter(g);
+  other(g, (x) => { x.tickets.D = tk('D', { added_at: '2026-11-29T12:00:00Z' }); });
+  t('a ticket admitted again under its key takes no holds worked out for the old one', w2.apply(['set', 'D', `priority_holds=${JSON.stringify(held)}`], { when: holdsWriteGuard(dsnap) }).skipped, true);
+}
+
 // AC5: the lock not taken within its wait: nothing written, every change named.
 {
   const f = fixture({ version: 3, batch: 'b', tickets: { A: tk('A'), B: tk('B') } });
