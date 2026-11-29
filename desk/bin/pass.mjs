@@ -777,6 +777,7 @@ import {
   workerLabel,
 } from './port-lease.mjs';
 import { postMergeWatch } from './post-merge.mjs';
+import { revertFirstMode, revertFirstStep, ghIo as revertIo } from './revert-first.mjs';
 import { prReads } from './pr-reads.mjs';
 import {
   DELETE_STEP_MS,
@@ -8539,6 +8540,14 @@ if (!DRY && readHistory(STATE) === null) {
 }
 // Merged PRs are watched for reverts and a red default branch, once a day (post-merge.mjs).
 if (!DRY) { const pm = postMergeWatch({ state: STATE, queue: queue(), repo: GH_REPO, branch: DEFAULT_BRANCH, cwd: MAIN }); if (pm) out.push(pm); }
+// A merge red on a lane that runs only after merge is re-run once and judged for a revert (revert-first.mjs).
+if (!DRY) {
+  try {
+    const mode = revertFirstMode(E.configValue('revert-first'));
+    out.push(...revertFirstStep({ state: STATE, queue: queue(), branch: DEFAULT_BRANCH, mode, perm: E.permission('ci-rerun'),
+      io: revertIo({ state: STATE, repo: GH_REPO, branch: DEFAULT_BRANCH, cwd: MAIN }) }));
+  } catch (e) { out.push(`revert-first: not run (${String(e?.message ?? e).split('\n')[0]})`); }
+}
 // A lever that did visible harm on one of this batch's tickets is reverted in this repo every pass.
 if (!DRY) {
   try {
