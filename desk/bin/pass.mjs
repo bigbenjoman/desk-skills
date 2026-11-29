@@ -5009,6 +5009,8 @@ function openPromotion(path, carry, title) {
   if (!made.ok || !url) { notOpened(`gh pr create failed: ${made.out.split('\n').filter(Boolean).pop() ?? 'no output'}`); return; }
   const n = Number(/\/pull\/(\d+)/.exec(url)[1]);
   record({ pr: n, url });
+  // The opening commit's unit was taken under the branch; the base's later pushes take it by the PR.
+  if (c.unit) keepSlot(c.unit, n);
   baseLines.push(`${label} #${n} opened as a draft, ${BASE} → ${SOURCE}${c.pushed ? ` (after an empty commit pushed to ${BASE}, which had none beyond ${SOURCE})` : ''}: ${url}`);
 }
 

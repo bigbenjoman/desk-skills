@@ -677,14 +677,16 @@ lease_take(){
   [ "$rc" -eq 0 ]
 }
 # A merge into a batch base is a push to it, so it starts the base's preview build: base_unit <n> <base>
-# takes the base's preview-build unit first (preview-slot.mjs, labelled <repo>@<base> as the base sync's
-# is) -> 0 to merge, with PSLOT the unit taken, 1 to wait for a later loop. A lease the broker cannot
-# give is logged and the merge goes ahead without one, as rerun.sh preview_unit does. unit_done <kept>
-# renews the unit for the build the merge started (kept=1), else gives it back: nothing merged, no build.
-PSLOT=""
+# takes the base's preview-build unit first (preview-slot.mjs, labelled as the base sync's is: by the
+# queue's promotion PR once one is open, else <repo>@<base>) -> 0 to merge, with PSLOT the unit taken, 1
+# to wait for a later loop. A lease the broker cannot give is logged and the merge goes ahead without
+# one, as rerun.sh preview_unit does. unit_done <kept> renews the unit for the build the merge started
+# (kept=1), else gives it back: nothing merged, no build.
+PSLOT="" PPR=""
 base_unit(){
   local rc
-  PSLOT=$(node "$DESK_RUN_BIN/preview-slot.mjs" take "$REPO" "$2" </dev/null 2>/dev/null); rc=$?
+  PPR=$(jq -r '.promotion.pr // empty' "$DESK_QUEUE" 2>/dev/null)
+  PSLOT=$(node "$DESK_RUN_BIN/preview-slot.mjs" take "$REPO" "$2" ${PPR:+"$PPR"} </dev/null 2>/dev/null); rc=$?
   case "$rc" in
     0) return 0 ;;
     3) log "#$1 the merge into $2 waits for the preview-build slot ($(printf '%s' "$PSLOT" | jq -r '.wait // "refused" | sub("^waits on the preview build for "; "")' 2>/dev/null)) — not merging it this loop"; PSLOT=""; return 1 ;;
@@ -693,7 +695,7 @@ base_unit(){
 }
 unit_done(){
   [ -n "$PSLOT" ] || return 0
-  if [ "$1" = 1 ]; then node "$DESK_RUN_BIN/preview-slot.mjs" keep "$PSLOT" "$REPO" </dev/null >/dev/null 2>&1
+  if [ "$1" = 1 ]; then node "$DESK_RUN_BIN/preview-slot.mjs" keep "$PSLOT" "$REPO" ${PPR:+"$PPR"} </dev/null >/dev/null 2>&1
   else node "$DESK_RUN_BIN/preview-slot.mjs" free "$PSLOT" </dev/null >/dev/null 2>&1; fi
   PSLOT=""
 }

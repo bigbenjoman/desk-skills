@@ -4,7 +4,8 @@
 // waiting for none: a pass never blocks on a build. -> { wait } naming why the push waits, else
 // { id, renewed, expires } of the lease taken (`renewed`: the PR's unit was already held, for a build
 // that may still run), or {} where there is nothing to take (a dry run, no §4 Vercel team, the lease
-// kind off, or a lease store it cannot read, where leases.mjs says to go on without it). A push that
+// kind off), or { failed: <leases.mjs exit> } where it could not ask (a lease store it cannot read,
+// where leases.mjs says to go on without it). A push that
 // fails starts no build, so freePreviewSlot gives back a unit it placed, unless another taker renewed
 // it since, and keeps one it only renewed.
 import { realpathSync } from 'node:fs';
@@ -25,13 +26,17 @@ export function takePreviewSlot(branch, { repo, openPr = () => null, dry = false
   const said = [];
   const code = leaseCli(args, { env: LEASE_ENV, out: (s) => said.push(s), err: (s) => said.push(s) });
   if (code === 3 || code === 75) return { wait: `waits on the preview build for ${args[2]}: ${String(said.at(-1) ?? 'refused').replace(/^refused: /, '').split('\n')[0]}` };
-  if (code !== 0) return {};
+  if (code !== 0) return { failed: code };
   const id = said.find((l) => /^L-\w+$/.test(l));
-  const listed = [];
-  if (id) leaseCli(['list', '--json'], { env: LEASE_ENV, out: (s) => listed.push(s), err: () => {} });
-  const expires = listed.flatMap((l) => l.split('\n')).map((l) => { try { return JSON.parse(l); } catch { return null; } }).find((l) => l?.id === id)?.expires;
+  const expires = id ? leases().find((l) => l.id === id)?.expires : undefined;
   return { id, renewed: said.some((l) => /^renewed /.test(l)), expires };
 }
+
+const leases = () => {
+  const listed = [];
+  leaseCli(['list', '--json'], { env: LEASE_ENV, out: (s) => listed.push(s), err: () => {} });
+  return listed.flatMap((l) => l.split('\n')).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+};
 
 export function freePreviewSlot(slot) {
   if (slot?.id && !slot.renewed) leaseQuiet(['release', slot.id, ...(slot.expires ? ['--if-expires', slot.expires] : [])]);
@@ -52,21 +57,28 @@ export const baseSyncSlot = (base, opts) => ({
   keep: (unit) => keepPreviewSlot(unit, opts),
 });
 
-// For a shell caller, merge-driver.sh before it merges a PR into a batch base: the base's unit,
-// labelled `<repo>@<branch>`, as the base sync's is before a promotion PR exists.
-//   take <repo> <branch>         prints the slot as JSON; exit 0 to go ahead, 3 to wait for a later loop
-//   free '<slot json>'           gives back a unit taken for a step that started no build
-//   keep '<slot json>' <repo>    renews one taken for a step that started a build, for that build
-export function previewSlotCli([cmd, a, b], out = console.log) {
+// For a shell caller, merge-driver.sh before it merges a PR into a batch base: the base's unit, labelled
+// as the base sync's is, `<repo>#<pr>` with the base's promotion PR open, else `<repo>@<branch>`. A
+// unit already held under that label (a build of the base in flight) is joined as it stands, not
+// renewed, so a merge that is refused leaves that build's expiry where it was; keep renews it.
+//   take <repo> <branch> [<pr>]       prints the slot as JSON; exit 0 to go ahead, 3 to wait for a later
+//                                     loop, or leases.mjs's exit where it could not ask
+//   free '<slot json>'                gives back a unit taken for a step that started no build
+//   keep '<slot json>' <repo> [<pr>]  renews one taken for a step that started a build, for that build
+function previewSlotCli([cmd, a, b, c], out = console.log) {
   const slot = (s) => { try { const v = JSON.parse(s); return v && typeof v === 'object' ? v : null; } catch { return null; } };
+  const pr = /^\d+$/.test(c ?? '') ? c : null;
   if (cmd === 'take' && a && b) {
-    const taken = takePreviewSlot(b, { repo: a });
+    const team = E.previewSlotArgs('', 0) && E.previewTeam();
+    const label = E.previewLabel(a, { pr, branch: b });
+    const held = team && leases().find((l) => l.kind === 'preview-build' && l.key === team && l.owner === null && l.label === label);
+    const taken = held ? { id: held.id, renewed: true, expires: held.expires } : takePreviewSlot(b, { repo: a, openPr: () => pr });
     out(JSON.stringify(taken));
-    return taken.wait ? 3 : 0;
+    return taken.wait ? 3 : taken.failed ?? 0;
   }
   if (cmd === 'free' && slot(a)) { freePreviewSlot(slot(a)); return 0; }
-  if (cmd === 'keep' && slot(a) && b) { keepPreviewSlot(slot(a), { repo: b }); return 0; }
-  console.error("usage: preview-slot.mjs take <repo> <branch> | free '<slot json>' | keep '<slot json>' <repo>");
+  if (cmd === 'keep' && slot(a) && b) { keepPreviewSlot(slot(a), { repo: b, pr }); return 0; }
+  console.error("usage: preview-slot.mjs take <repo> <branch> [<pr>] | free '<slot json>' | keep '<slot json>' <repo> [<pr>]");
   return 2;
 }
 

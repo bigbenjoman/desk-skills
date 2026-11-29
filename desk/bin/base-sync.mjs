@@ -378,8 +378,9 @@ function mergeAndPush({ path, base, branch, check, slot, held, merged, behind, f
 // GitHub opens no PR between two branches with nothing between them, so a promotion PR from a base
 // with no commits beyond <branch> needs one: an empty commit, pushed to the base. Refused, it is rolled
 // back like a refused sync. The push starts a preview build, so it holds `slot` as syncBase's do; a
-// slot another build holds makes nothing and pushes nothing, for a later pass to try again.
-//   -> { ok: true, ahead: <commits the base has beyond branch>, pushed }
+// slot another build holds makes nothing and pushes nothing, for a later pass to try again. `unit` is
+// the unit kept for the push's build, for the caller to put the new PR's number on.
+//   -> { ok: true, ahead: <commits the base has beyond branch>, pushed, unit? }
 //    | { ok: false, reason: 'permission' | 'slot' | 'push' | 'error', why }
 export function openingCommit({ path, base, branch, push = true, message, slot = NO_SLOT }) {
   const stuck = catchUp(path, base, branch);
@@ -397,7 +398,7 @@ export function openingCommit({ path, base, branch, push = true, message, slot =
   }
   // An empty commit: no pre-push hook has anything to check (see syncBase).
   const p = git(path, ['push', '-q', '--no-verify', 'origin', `HEAD:refs/heads/${base}`]);
-  if (p.ok) { slot.keep(unit); return { ok: true, ahead: 1, pushed: true }; }
+  if (p.ok) { slot.keep(unit); return { ok: true, ahead: 1, pushed: true, unit }; }
   slot.give(unit);
   git(path, ['reset', '-q', '--hard', before]);
   return { ok: false, reason: 'push', why: `the push of an empty commit to ${base} was refused: ${refusalLine(p.out)}` };

@@ -158,6 +158,18 @@ for mode in off shadow; do
 done
 pfresh on main; pheld; go
 check "DS-1088 a merge into the default branch takes no preview-build unit: its build is production" '[ "$(merged)" = 501 ] && [ "$(punits)" = "acme/site#7 1200" ] && ! echo "$out" | grep -q "preview-build"'
+# With the base's promotion PR open, its builds hold one unit labelled by that PR, as the base sync's
+# push does: a merge joins it rather than waiting on it.
+pfresh on; jq '.promotion = { pr: 300 }' "$DESK_QUEUE" > "$T/q.tmp" && mv "$T/q.tmp" "$DESK_QUEUE"
+node "$B/leases.mjs" acquire preview-build acme --ttl 600 --no-owner --label "acme/widgets#300" >/dev/null 2>&1; go
+check "DS-1088 with the promotion PR open, the merge takes the base sync's unit, labelled by that PR, and keeps it for the build" '[ "$(merged)" = 501 ] && [ "$(punits)" = "acme/widgets#300 1200" ] && ! echo "$out" | grep -q "waits for the preview-build slot"'
+# A merge that is refused started no build, so the unit of the base's build in flight keeps its expiry.
+pfresh on; jq '."501".refuse = true' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+node "$B/leases.mjs" acquire preview-build acme --ttl 600 --no-owner --label "acme/widgets@feat/x" >/dev/null 2>&1
+was=$(node "$B/leases.mjs" list --json 2>/dev/null | jq -r 'select(.kind == "preview-build") | .expires'); go
+check "DS-1088 a refused merge into the base leaves the unit of its build in flight as it was, not renewed" '[ -z "$(merged)" ] && echo "$out" | grep -q "#501 merge refused" && [ "$(punits)" = "acme/widgets@feat/x 600" ] && [ "$(node "$B/leases.mjs" list --json 2>/dev/null | jq -r "select(.kind == \"preview-build\") | .expires")" = "$was" ]'
+pfresh on; echo 'not json' > "$DESK_LEASE_DIR/leases.json"; go
+check "DS-1088 a lease store it cannot read is logged, and the merge goes ahead without a unit" '[ "$(merged)" = 501 ] && echo "$out" | grep -qF "#501 could not take a preview-build lease for feat/x (preview-slot.mjs exit 4) — merging without it"'
 export DESK_CONFIG="$T/config.md"
 
 finish lease
