@@ -157,6 +157,12 @@ const other = (f, change) => { const q = read(f); change(q); q.version = version
   const q = read(f);
   t('a requeue between the holds write and the flush keeps its null', `${q.tickets.A.priority_holds} ${q.tickets.B.priority_holds} ${r.skipped.join(',')}`, 'null null B');
   t('a ticket not requeued takes the last holds written', JSON.stringify(q.tickets.C.priority_holds), JSON.stringify(last));
+  // Dropped and admitted again under its key (a new added_at, no requeued_at): the old record's holds stay off it.
+  const g = fixture({ version: 1, batch: 'b', tickets: { D: tk('D', { added_at: '2026-11-28T00:00:00Z' }) } });
+  const dsnap = read(g).tickets.D;
+  const w2 = queueWriter(g);
+  other(g, (x) => { x.tickets.D = tk('D', { added_at: '2026-11-29T12:00:00Z' }); });
+  t('a ticket admitted again under its key takes no holds worked out for the old one', w2.apply(['set', 'D', `priority_holds=${JSON.stringify(held)}`], { when: holdsWriteGuard(dsnap) }).skipped, true);
 }
 
 // AC5: the lock not taken within its wait: nothing written, every change named.
