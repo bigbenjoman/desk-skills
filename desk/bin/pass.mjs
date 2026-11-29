@@ -49,7 +49,7 @@ import { passClaims } from './port-claims.mjs';
 import { handToWorker, pickPort, spawnedPid, workerLabel } from './port-lease.mjs';
 import { readRegistry, workerLoginDir, loginOf, loginKey } from './claude-logins.mjs';
 import { defaultFull, fallbackCall } from './fallback-login.mjs';
-import { checkLogin, cloudStartPark, firstRunFix, firstRunGaps, firstRunPark, loginEnv, readSubscriptions, repoSubscription, signInCommand } from './logins.mjs';
+import { checkLogin, cloudStartPark, loginEnv, readSubscriptions, repoSubscription, signInCommand, untrustedRepos } from './logins.mjs';
 import { firstSpawnFromLogs, readHistory, recentHistory, buildHistory, ghMergedPrs, readEstimates, sizeOf, sizeIn, typicalSlotHours, MIN_HISTORY, describe as describeHistory } from './desk-q-eta.mjs';
 import { health, markFailed as markHealthFailed, refusedIn, MISMATCH_WORDS } from './health.mjs';
 import { readCloseouts } from './closeout.mjs';
@@ -522,12 +522,7 @@ function fallbackUsable() {
 }
 // `login`'s first-run prompts still to answer for this checkout, from its .claude.json, as
 // { why, fix }, or null with none (or no login).
-function cloudUntrusted(login) {
-  const gaps = login ? firstRunGaps(login, MAIN).gaps : [];
-  if (!gaps.length) return null;
-  const { names, fix } = firstRunFix(gaps, login, MAIN);
-  return { why: `claude ${login.name} has not answered ${names} for ${MAIN}`, fix };
-}
+const cloudUntrusted = (login) => (login ? untrustedRepos(login, [{ checkout: MAIN }])[0] : null) ?? null;
 // What fallbackCall decided, said and kept in the queue's login_fallback. A move to the fallback says
 // what that login has still to answer for this checkout.
 function recordFallback(call) {
@@ -4660,10 +4655,6 @@ function spawnCloud(t, pick) {
   if (DRY) { report.spawned.push(`${t.key} (dry run: no cloud session started)`); cloudSpawned += 1; return; }
   const { login, email } = pick;
   const who = email ? `${email} (login ${login.name})` : `login ${login.name}`;
-  // A first-run prompt the login has not answered for this checkout would hold the start until it times
-  // out: parked at once instead, naming it. Its .claude.json is read only.
-  const { gaps } = firstRunGaps(login, MAIN);
-  if (gaps.length) { park(firstRunPark(gaps, { who, login, checkout: MAIN })); return; }
   const tests = E.configValues('test-cmd') ?? [];
   const started = new Date().toISOString();
   // A fix try on its PR whose session is gone (cloudFixRoute 'new'): the new session works the PR's

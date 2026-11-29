@@ -2552,26 +2552,26 @@ export async function setRepoSubscription(slug, value, root = deskConfigRoot()) 
 export const repoCheckouts = (root = deskConfigRoot()) => configuredRepos(root)
   .flatMap(({ slug }) => { const checkout = repoDirs(slug, root).root; return checkout ? [{ slug, checkout }] : []; });
 // The checkouts each Claude login has a first-run prompt still to answer for, among the repos whose
-// cloud sessions start on it: by its Subscription row or the default, and for a repo following the
-// default its fallback too. Only a repo whose §3b Worker location is `cloud`, with a checkout, starts any.
-// Read from each login's .claude.json, never by starting a session. `only` keeps one repo.
-//   -> [{ login, repos: [{ slug, checkout, gaps, names, fix }] }], one entry a login with any
+// cloud sessions start on it (by its Subscription row or the default; never the fallback, where no
+// cloud session starts). Only a repo whose §3b Worker location is `cloud`, with a checkout, starts any;
+// one whose row does not parse is left out. Read from each login's .claude.json, never by starting a
+// session. `only` keeps one repo.
+//   -> [{ login, repos: [{ slug, checkout, gaps, names, fix, why }] }], one entry a login with any
 export function untrustedByLogin(L, subs, { root = deskConfigRoot(), only = null } = {}) {
   const checkouts = new Map(repoCheckouts(root).map((r) => [r.slug, r]));
+  const cloud = (slug) => { try { return parseWorkerLocation(repoConfigValue(slug, 'worker-location', root) ?? 'local') === 'cloud'; } catch { return false; } };
   const on = new Map();
   for (const s of repoSubscriptions(L, subs, root)) {
     const at = checkouts.get(s.slug);
-    if (!at || (only && s.slug !== only) || String(repoConfigValue(s.slug, 'worker-location', root) ?? '').trim().toLowerCase() !== 'cloud') continue;
-    for (const login of [s.login, s.fallback].filter(Boolean)) {
-      if (!on.has(login.dir)) on.set(login.dir, { login, repos: [] });
-      on.get(login.dir).repos.push(at);
-    }
+    if (!at || !s.login || (only && s.slug !== only) || !cloud(s.slug)) continue;
+    if (!on.has(s.login.dir)) on.set(s.login.dir, { login: s.login, repos: [] });
+    on.get(s.login.dir).repos.push(at);
   }
   return [...on.values()].map(({ login, repos }) => ({ login, repos: L.untrustedRepos(login, repos) })).filter((x) => x.repos.length);
 }
-// What `subscription set` and `logins check` print for untrustedByLogin's entries `u`.
-export const untrustedLines = (u) => u.flatMap(({ login, repos }) => repos.map((r) =>
-  `${r.slug}: claude ${login.name} has not answered ${r.names} for ${r.checkout}, so until it does that repo's cloud-eligible tickets run on this computer and /desk-needs-you lists it. Run this once in a terminal: ${r.fix}`));
+// What `subscription set` prints for untrustedByLogin's entries `u`.
+const untrustedLines = (u) => u.flatMap(({ repos }) => repos.map((r) =>
+  `${r.slug}: ${r.why}, so until it does that repo's cloud-eligible tickets run on this computer and /desk-needs-you lists it. Run this once in a terminal: ${r.fix}`));
 
 // What `paths` and `identity` print, in that order. Most of it belongs to one repo; a child started
 // for another repo must not inherit that part, so PER_REPO_ENV names it (with DESK_BATCH, an input).

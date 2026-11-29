@@ -148,13 +148,15 @@ export function firstRunGaps(login, checkout) {
   return { gaps, file };
 }
 // The repos of `repos` ({ slug, checkout }) whose checkout `login` has a first-run prompt still to answer
-// for, each with the prompts' names and the one-time command that answers them (firstRunFix). One whose
-// .claude.json does not parse is left out, as firstRunGaps asks nothing of it.
-//   -> [{ slug, checkout, gaps, names, fix }]
+// for, each with the prompts' names, the one-time command that answers them (firstRunFix) and a `why`
+// line saying so. One whose .claude.json does not parse is left out, as firstRunGaps asks nothing of it.
+//   -> [{ slug, checkout, gaps, names, fix, why }]
 export function untrustedRepos(login, repos) {
   return repos.flatMap((r) => {
     const { gaps } = firstRunGaps(login, r.checkout);
-    return gaps.length ? [{ ...r, gaps, ...firstRunFix(gaps, login, r.checkout) }] : [];
+    if (!gaps.length) return [];
+    const { names, fix } = firstRunFix(gaps, login, r.checkout);
+    return [{ ...r, gaps, names, fix, why: `claude ${login.name} has not answered ${names} for ${r.checkout}` }];
   });
 }
 
