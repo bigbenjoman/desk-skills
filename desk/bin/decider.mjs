@@ -73,7 +73,7 @@ export function subjectOf(text, ticket = '', { oneKey = false } = {}) {
   const s = String(text ?? '');
   const pr = /\bPR #?(\d+)\b/.exec(s);
   if (pr) {
-    const named = [...new Set([...s.matchAll(/"([^"\n]+)"/g)].map((m) => m[1].trim().toLowerCase()))].sort();
+    const named = [...new Set([...s.matchAll(/"([^"\n]+)"/g)].map((m) => m[1].trim()))].sort();
     return [`PR ${pr[1]}`, ...named.map((n) => `"${n}"`)].join(' ');
   }
   const terms = [...parkTerms(s, ownTerm(ticket))].sort();
