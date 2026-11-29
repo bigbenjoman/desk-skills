@@ -74,11 +74,12 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { isEpic, blockersFact } from './desk-q-eta.mjs';
 import { machineCap, idlePass, lastBeat, liveBeat } from './borrow.mjs';
-import { addAsk, settleAdmitted } from './asks.mjs';
+import { addAsk, answeredAsks, readAsks, removeAsk, settleAdmitted } from './asks.mjs';
 import { usagePace } from './usage-pace.mjs';
 import { readUsage } from './usage-probe.mjs';
 import { loginOf } from './claude-logins.mjs';
-import { EXIT, designGap, designPark, needsPersonLane, unreadCanvases, readQueue as readQueueAt, keyPattern, labelPark, personStepPark, blockerHold, startWithout, sizePark, holdThrough, mergedCurrent } from './batch-state.mjs';
+import { EXIT, designGap, designPark, needsPersonLane, unreadCanvases, readQueue as readQueueAt, keyPattern, labelPark, personStepPark, blockerHold, startWithout, sizePark, holdThrough, mergedCurrent,
+  mostlyCovered, coveredWhy, coveredAskPrefix, COVERED_CHOICES } from './batch-state.mjs';
 import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting } from './run-by.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { FAILED, normaliseRollup, latestPerCheck, loginIn } from './gate.mjs';
@@ -150,11 +151,30 @@ const criteriaDrafted = (r) => {
   if (drafted?.length) return ` — triage drafted ${drafted.length} from its goal and proposal; write them as its Acceptance criteria, under "${DRAFTED_NOTE}", then admit it again: ${drafted.map((c, i) => `AC${i + 1}: ${c}`).join(' · ')}`;
   return noTestableOutcome(r) ? ' — its text states no testable outcome, so desk drafted none: the person writes them (asked on /desk-needs-you)' : '';
 };
+// The finding a ticket triage found at least half covered is refused on (mostlyCovered), or null: none
+// is, or the person answered its needs-you question with `build`.
+export function coveredRefusal(r, state = null) {
+  const over = mostlyCovered(r);
+  if (!over) return null;
+  const prefix = coveredAskPrefix(r.ticket);
+  return answeredAsks(state ?? E.stateDir()).some((a) => String(a.text ?? '').startsWith(prefix) && a.chose === 'build') ? null : over;
+}
+// The one needs-you question for a refused ticket that is already covered, replacing any it asked before
+// with another share: build it anyway, narrow it to the uncovered part, or drop it. -> { added }
+export function askCovered(state, key, over, now = Date.now()) {
+  const prefix = coveredAskPrefix(key);
+  const text = `${prefix} by ${over.path}: ${over.share}. Build it anyway (then /desk-admit ${key} again admits it), narrow it to the part not covered (then /desk-admit ${key} again), or drop it?`;
+  for (const a of readAsks(state)) if (a.text.startsWith(prefix) && a.text !== text) removeAsk(state, a.id);
+  return addAsk(state, text, now, { until: [key], settles: 'admit', choice: { options: COVERED_CHOICES } });
+}
+
 // A ticket labelled as the person's step (labelPark) has none: it is admitted parked on it, whatever its
 // lane, lint or questions, since no worker takes it.
 export function intakeReasons(r) {
   const out = [];
   if (labelPark(r, E.personStepLabels(), E.personInputLabels())) return out;
+  const covered = coveredRefusal(r);
+  if (covered) out.push(coveredWhy(covered));
   if (needsPersonLane(r)) out.push(`lane ${r.lane}: ${r.lane === 'D' ? `${designGap(r)}; ` : ''}${String(r.lane_reason ?? 'needs a person').slice(0, 160)}`);
   if (r.lint_error) out.push(`lint did not run (${r.lint_error})`);
   for (const f of lintBlocking(r)) out.push(`lint (blocking): ${f.message}${f.rule === 'design' ? rendersNothing(r) : f.rule === 'criteria' ? criteriaDrafted(r) : ''}`);
@@ -1004,6 +1024,11 @@ async function byHand(keys, { state, by, front, into, session, assign, now, onLi
     if (noTestableOutcome(rec)) {
       const { added } = addAsk(state, `write acceptance criteria for ${key}: its text states no testable outcome, so desk drafted none and /desk-admit admitted nothing`, now.getTime(), { until: [key], settles: 'admit' });
       say(`needs-you: ${added ? 'recorded' : 'already records'} writing acceptance criteria for ${key}`);
+    }
+    const covered = coveredRefusal(rec, state);
+    if (covered) {
+      const { added } = askCovered(state, key, covered, now.getTime());
+      say(`needs-you: ${added ? 'recorded' : 'already records'} whether to build, narrow or drop ${key}`);
     }
     recs[key] = rec;
     seen[key] = rec;

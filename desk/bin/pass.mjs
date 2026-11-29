@@ -79,6 +79,8 @@ import {
   batchSettled,
   blockerThrough,
   childDone,
+  coverageLine,
+  coverageOf,
   crashShowsPerson,
   dateHeld,
   describeCrash,
@@ -5012,7 +5014,8 @@ const baselineBrief = () => {
 };
 // What triage settled for the worker: the calls it took on their recommendation (logged as decisions
 // when the ticket was admitted, and overridden since where the person did so in the digest), and, where
-// it found every criterion already met, a verify-only task.
+// it found every criterion already met, a verify-only task, and the code it found already covering
+// part of the ticket.
 const triageBrief = (t) => {
   let r = null;
   try { r = JSON.parse(readFileSync(join(STATE, 'triage', `${t.key}.json`), 'utf8')); } catch { return ''; }
@@ -5021,6 +5024,7 @@ const triageBrief = (t) => {
     const o = overridden.find((x) => x.question === d.question && x.was === d.chose);
     return o ? { ...d, chose: o.chose, was: o.was } : d;
   });
+  const coverage = coverageOf(r);
   return [
     ...(taken.length ? [
       '## Calls triage took',
@@ -5036,6 +5040,15 @@ const triageBrief = (t) => {
       ...(Array.isArray(r.already_met) ? r.already_met : []).map((m) => `- ${m}`),
       '',
       'Prove each criterion with a test that exercises it. Change code only where a test shows a criterion is not met, and say in the PR which criteria were already met and where.',
+      '',
+    ] : []),
+    ...(coverage.length ? [
+      '## Existing coverage',
+      '',
+      'Triage found code on the base already exercising what this ticket asks for:',
+      ...coverage.map((c) => `- ${coverageLine(c)}`),
+      '',
+      'Extend what exists for the part not covered rather than adding a second harness beside it, and say in the PR which of these you extended.',
       '',
     ] : []),
   ].join('\n');

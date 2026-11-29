@@ -97,7 +97,11 @@ export const isDue = (a, now = Date.now()) => !!a.recommended && !a.never_defaul
 export const dueAsks = (stateDir, now = Date.now()) => readAsks(stateDir).filter((a) => isDue(a, now));
 // An answered ask, by id, or null.
 export function answerOf(stateDir, id) {
-  try { return (JSON.parse(readFileSync(asksPath(stateDir), 'utf8')).answered ?? []).filter((a) => a.id === id).at(-1) ?? null; } catch { return null; }
+  return answeredAsks(stateDir).filter((a) => a.id === id).at(-1) ?? null;
+}
+// Every answered ask kept, oldest first; [] when the file cannot be read.
+export function answeredAsks(stateDir) {
+  try { return JSON.parse(readFileSync(asksPath(stateDir), 'utf8')).answered ?? []; } catch { return []; }
 }
 
 // Removes ask `id`; whether it was there.

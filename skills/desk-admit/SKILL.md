@@ -233,6 +233,7 @@ below as `(Recommended)`, with its reason as the description:
 | `lane C` or `lane D` | Work it in its own session: `/desk-ticket <TICKET>` (a worker would only park on it) | Leave it out of the batch |
 | `open question(s): …` | Answer each one now; record the answers on the ticket (`desk-jira`). One a linked design frame answers was read above | Run step 1 again for it |
 | `lint (blocking): …` | Fix what no comment settled (above) as the finding says (`desk-jira`) | Run step 1 again for it |
+| `already covered by <path>: <share>` | Only the user can weigh the overlap, so recommend none: ask build anyway, narrow it to the part not covered, or drop it, and record the answer on its needs-you question (`build`, `narrow` or `drop`) | build: run step 1 again, which admits it; narrow: rewrite the ticket to the part not covered (`desk-jira`), then step 1 again; drop: admit nothing for it |
 | `design not snapshotted: <URL>…` | Snapshot it as step 0 says, or, where it will not read, import its HTML export (step 0) | Run step 1 again for it |
 | `size L` or `XL` | Split it into tickets of size M or less (`desk-jira`) | Admit the new tickets |
 | `blocked by <B>, which failed in the batch` | Requeue `<B>` (`queue.mjs requeue <B>`), or drop it if it will not be done | Run step 1 again for it |
