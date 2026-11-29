@@ -207,6 +207,15 @@ export const ENTRIES = Object.freeze({
     code: [code('desk/bin/queue-ledger.mjs'), code('desk/bin/queue-store.mjs')],
     preconditions: [],
   },
+  // A worker that only waits on its suite or the test lock is not flagged NOT PROGRESSING. Off, the pass
+  // reports where it would not have flagged one, and the lever is pinned on from those lines, never trialled.
+  'liveness-lock-aware': {
+    layer: 'low-risk', trialled: false,
+    mechanism: metric('NOT PROGRESSING flags per ticket', null),
+    trips: [POST_MERGE_REVERT, ownStepError('the pass')],
+    code: [code('desk/bin/pass/advance.mjs'), code('desk/bin/worker-cost.mjs')],
+    preconditions: [],
+  },
 });
 
 // The closed list of reason codes a lever log event may carry (lever-log.mjs refuses any other), each
@@ -271,6 +280,8 @@ export class LeverRegistryError extends Error {}
 // A valued lever's arm name: one word, as DESK_LEVER_VALUES carries it, and none of the names the
 // on/off arms and the holdback use.
 const VALUE = /^[a-z0-9][a-z0-9._-]*$/;
+// A worker model lever may also name an endpoint model, `<provider>/<model>` (bench-gate.mjs).
+const ENDPOINT_VALUE = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
 const RESERVED_ARMS = Object.freeze(['on', 'off', 'adopted', 'holdback']);
 // A valued lever's `values` and `baseline`, checked: {} for a lever with neither.
 function valuesOf(name, e) {
@@ -278,7 +289,8 @@ function valuesOf(name, e) {
   const bad = (why) => new LeverRegistryError(`lever-registry: lever "${name}" ${why}`);
   const v = e.values;
   if (!Array.isArray(v) || v.length < 2 || new Set(v).size !== v.length) throw bad('has "values" that are not two or more distinct arm names');
-  const wrong = v.find((x) => typeof x !== 'string' || !VALUE.test(x) || RESERVED_ARMS.includes(x));
+  const word = (x) => VALUE.test(x) || (e.model === 'worker' && ENDPOINT_VALUE.test(x));
+  const wrong = v.find((x) => typeof x !== 'string' || !word(x) || RESERVED_ARMS.includes(x));
   if (wrong !== undefined) throw bad(`has value "${wrong}"; want a lower-case word other than ${RESERVED_ARMS.join(', ')}`);
   if (!v.includes(e.baseline)) throw bad(`has baseline "${e.baseline}"; want one of its values (${v.join(', ')})`);
   if ('model' in e) {

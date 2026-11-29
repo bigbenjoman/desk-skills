@@ -62,19 +62,19 @@ function useAppBanners(c, get, reload) {
   return out;
 }
 
-function Body({ c, get, routes, reload }) {
+function Body({ c, get, routes, reload, desk }) {
   // Kept across a reload for a new app, so the window comes back on the same screen (§2.5).
   const [path, go] = useKept('path', '/');
   const banners = useAppBanners(c, get, reload);
-  // A desk:// link opens its screen (Desk.app's preload: the one that opened Desk, then each later one).
-  // It is asked for once: the preload has no way to stop listening.
+  // A desk:// link or a clicked notification opens its screen (Desk.app's preload: the one that opened
+  // Desk, then each later one). It is asked for once: the preload has no way to stop listening.
   const linked = useRef(false);
   const known = useRef(routes);
   known.current = routes;
   useEffect(() => {
     if (linked.current) return;
     linked.current = true;
-    window.desk?.onDeepLink?.((route) => go(linkTarget(route, known.current)));
+    desk?.onDeepLink?.((route) => go(linkTarget(route, known.current)));
   }, []);
   const card = systemView(c, get);
   // The window has no native title bar, so a card keeps the top 40 px to drag it by.
@@ -97,7 +97,8 @@ function Body({ c, get, routes, reload }) {
 // `routes` for the screens that exist (routes.js ROUTES), `desk` for Desk.app's bridge (window.desk)
 // and `reload` for reloading the window.
 export default function App({ deps = {} }) {
-  const prefs = usePrefs(deps.desk ?? globalThis.window?.desk);
+  const desk = deps.desk ?? globalThis.window?.desk;
+  const prefs = usePrefs(desk);
   useColorScheme(document.documentElement, prefs.prefs);
   const c = useConnection(deps);
   // One function for the window's life: a screen reads again when the `get` it holds changes.
@@ -106,7 +107,7 @@ export default function App({ deps = {} }) {
   return (
     <Prefs.Provider value={prefs}>
       <Writes.Provider value={blockedIn(c.view)}>
-        <Body c={c} get={get} routes={deps.routes ?? ROUTES} reload={deps.reload ?? reloadApp} />
+        <Body c={c} get={get} routes={deps.routes ?? ROUTES} reload={deps.reload ?? reloadApp} desk={desk} />
         <Toast text={c.toast} onDismiss={c.dismiss} />
       </Writes.Provider>
     </Prefs.Provider>

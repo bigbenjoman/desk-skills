@@ -966,8 +966,8 @@ async function resultOf(r) {
 }
 
 // `get` is the window's fetch, `snapshot` the live one: a change to its needs-you figures reads the list
-// again. `go` opens another screen.
-export function Inbox({ get, snapshot, go }) {
+// again. `go` opens another screen, and `path` is the route it was opened on.
+export function Inbox({ get, snapshot, go, path }) {
   const [data, setData] = useState(null);
   const [results, setResults] = useState({});
   const [toast, setToast] = useState(null);
@@ -1087,6 +1087,19 @@ export function Inbox({ get, snapshot, go }) {
     setSel(id);
     if (focus) requestAnimationFrame(() => rows.current.get(id)?.focus());
   };
+  // /inbox/<repo>/<KEY>/<kind>, a desk:// link or a clicked notification's route, opens that ticket's
+  // item once the list is read: a production break first, then one of that kind, then any of the
+  // ticket's. <repo> is the repo's slug or its name.
+  useEffect(() => {
+    const m = /^\/inbox\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(path ?? '');
+    if (!m || !data) return;
+    let repo, key;
+    try { repo = decodeURIComponent(m[1]); key = decodeURIComponent(m[2]); } catch { go?.('/inbox'); return; }
+    const hits = items.filter((i) => (i.ticket ?? i.key) === key && (i.repo === repo || repo.endsWith(`__${i.repo}`)));
+    const hit = hits.find((i) => i.production_broken) ?? hits.find((i) => i.kind === m[3]) ?? hits[0];
+    if (hit) { setRepoF(''); setKindF(''); select(hit.id, true); }
+    go?.('/inbox');
+  }, [path, data]);
   const step = (by) => {
     if (!visible.length) return;
     // From an item that just left the list, j goes to the one that was after it.

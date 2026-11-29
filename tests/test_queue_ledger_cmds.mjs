@@ -130,6 +130,8 @@ const run = (q0, args, { file, env = {} } = {}) => {
 {
   const wt = join(T, 'wt', 'HB-1');
   git('worktree', 'add', '-q', '-b', 'fix/HB-1', wt);
+  // Built, so it goes back at Stage 4b rather than from the start (DS-1198).
+  execFileSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'built']);
   const { r, evs } = run({ tickets: { 'HB-1': tk('HB-1', { lane: 'C', state: 'parked', park: { question: 'lane C: needs a person to pick the copy', since: 'x' }, branch: 'fix/HB-1', worktree: wt }) } }, ['handback', 'HB-1', 'picked the copy']);
   t('AC3 handback: requeued, triaged, then lane B and Stage 4b', `${r.status} ${typed(evs)} / ${by(evs)} ${evs.at(-1)?.data.fields?.lane} ${evs.at(-1)?.data.fields?.handoff_stage}`, '0 requeued HB-1, triaged HB-1 / queue.mjs handback B 4b');
 }

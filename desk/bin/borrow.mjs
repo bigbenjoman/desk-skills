@@ -305,6 +305,7 @@ export function repoBudget({ batch = null, running, wanted = 0, last = null, cap
 
 // What borrowing needs from each other queue: { slug, batch, live, running, ready, share, last }, or
 // { slug, batch, error }.
+/** @param {{ self?: string, now?: number, home?: string, stateRoot?: string, queues?: any[] }} [opts] */
 export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stateRoot = join(E.HOME, '.desk-autopilot'), queues = otherQueues({ self, home }) } = {}) {
   return queues.map(({ slug, batch = null, path, q, error }) => {
     if (error) return { slug, batch, error };

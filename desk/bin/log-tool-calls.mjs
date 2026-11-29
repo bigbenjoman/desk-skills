@@ -86,7 +86,9 @@ export function bashCalls(text) {
 // session: `desk-wait` (desk-wait.mjs, any path before it), `ps` or `tail` (a Bash call that
 // starts with one), or `TaskStop` (the tool, or the KillShell and KillBash it replaced). In order, once
 // per tool_use id, as [{ line, session, kind }]; a call refused still counts, since it cost a turn.
-const WAIT_CALL = /(?:^|[\s/;&|])desk-wait\.mjs(?:\s|$)/;
+// Whether shell command `cmd` runs the script named `script`, any path before it.
+export const runsScript = (cmd, script) =>
+  new RegExp(`(?:^|[\\s/;&|])${script.replace(/[.]/g, '\\.')}(?:\\s|$)`).test(String(cmd ?? ''));
 const LEADING = /^\s*(?:\S*\/)?(ps|tail)(?:\s|$)/;
 export function waitCalls(text) {
   const out = [];
@@ -95,7 +97,7 @@ export function waitCalls(text) {
     if (['TaskStop', 'KillShell', 'KillBash'].includes(tool)) kind = 'TaskStop';
     else if (tool === 'Bash') {
       const cmd = String(input?.command ?? '');
-      kind = WAIT_CALL.test(cmd) ? 'desk-wait' : LEADING.exec(cmd)?.[1] ?? null;
+      kind = runsScript(cmd, 'desk-wait.mjs') ? 'desk-wait' : LEADING.exec(cmd)?.[1] ?? null;
     }
     if (kind) out.push({ line, session, kind });
   }

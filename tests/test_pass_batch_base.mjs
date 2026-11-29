@@ -25,6 +25,7 @@ const snap = (queue = {}, fields = {}) => ({
 const READS = {
   behind: 3, worktree: { ok: true, path: WT, made: false }, sync: { ok: true, merged: 3 }, 'origin-sha': (a) => (a.branch === 'main' ? SRC : HEAD),
   'note-conflict': null, 'fix-log': { raw: Buffer.alloc(0), text: '', recent: false, bytes: 0 }, 'end-try': null, 'fix-login': { dir: '/login' }, lifted: false,
+  landed: false,
 };
 const WRITES = ['report', 'base-line', 'set-batch', 'kill', 'usage-hold', 'usage-stop', 'drop-ref', 'fetch', 'synced', 'baseline'];
 function drive(decide, s, answers = {}, reads = READS, writes = WRITES) {
@@ -43,6 +44,8 @@ const lines = (as, type = 'base-line') => as.filter((a) => a.type === type).map(
 const waiting = (as) => as.filter((a) => a.type === 'report' && a.list === 'waiting').map((a) => a.line);
 const state = (as) => as.find((a) => a.type === 'synced')?.state ?? 'no synced action';
 const batchWrites = (as) => as.filter((a) => a.type === 'set-batch').flatMap((a) => a.fields);
+const fixWrites = (as) => batchWrites(as).filter((w) => w.startsWith('base_fix='));
+const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsWith(`${field}=`)); return w === undefined ? undefined : JSON.parse(w.slice(field.length + 1)); };
 
 // AC1: in feature mode, a sync that could not run is named, and holds this pass's spawns.
 {
@@ -168,9 +171,9 @@ const batchWrites = (as) => as.filter((a) => a.type === 'set-batch').flatMap((a)
   const why = 'repo workers: 1 of the §3b cap of 1 running';
   const first = sync(snap({}, { fixRoom: false, noFixRoom: why }), { sync: conflict });
   const start1 = { try: 1, files: ['src/a.ts'], since: '2026-11-18T12:00:00.000Z', passes: 1, failed: 0, why };
-  t('DS-1034 AC3 a try with no room is kept as a start, with why', j(batchWrites(first)), j([`base_fix=${j({ tries: [], running: null, port: null, start: start1 })}`]));
+  t('DS-1034 AC3 a try with no room is kept as a start, with why', j(fixWrites(first)), j([`base_fix=${j({ tries: [], running: null, port: null, start: start1 })}`]));
   const again = sync(snap({ base_fix: { tries: [], running: null, port: null, start: { ...start1, since: 'earlier', passes: 2 } } }, { fixRoom: false, noFixRoom: why }), { sync: conflict });
-  t('DS-1034 AC3 each pass it waits adds one, keeping its first time', j(batchWrites(again)), j([`base_fix=${j({ tries: [], running: null, port: null, start: { ...start1, since: 'earlier', passes: 3 } })}`]));
+  t('DS-1034 AC3 each pass it waits adds one, keeping its first time', j(fixWrites(again)), j([`base_fix=${j({ tries: [], running: null, port: null, start: { ...start1, since: 'earlier', passes: 3 } })}`]));
   t('DS-1034 a dry run writes nothing', batchWrites(sync(snap({}, { fixRoom: false, dry: true }), { sync: conflict })).length, 0);
   const landed = sync(snap({ base_fix: { tries: [], running: null, port: null, start: start1 } }));
   t('DS-1034 a sync that lands drops the start', j(batchWrites(landed)), j(['base_fix=null']));
@@ -180,12 +183,60 @@ const batchWrites = (as) => as.filter((a) => a.type === 'set-batch').flatMap((a)
   const atHead = sync(snap({ gate, base_fix: { tries: [], running: null, port: null, start: start1 } }, { fixRoom: false, noFixRoom: why }), { sync: { ok: true, merged: 0 } });
   t('DS-1034 a gate conflict still at the base\'s head keeps its start counting', j(batchWrites(atHead)), j([`base_fix=${j({ tries: [], running: null, port: null, start: { ...start1, passes: 2 } })}`]));
   const checkStart = sync(snap({}, { fixRoom: false, noFixRoom: why }), { sync: { ok: false, reason: 'check', files: [], check: { command: 'make check', output: 'a' } } });
-  t('DS-1034 a merged-tree fix\'s start names its check', j(batchWrites(checkStart)), j([`base_fix=${j({ tries: [], running: null, port: null, start: { try: 1, files: [], check: 'make check', since: start1.since, passes: 1, failed: 0, why } })}`]));
+  t('DS-1034 a merged-tree fix\'s start names its check', j(fixWrites(checkStart)), j([`base_fix=${j({ tries: [], running: null, port: null, start: { try: 1, files: [], check: 'make check', since: start1.since, passes: 1, failed: 0, why } })}`]));
   const failedOut = { tries: [], running: null, port: null, start: { ...start1, passes: 3, failed: 3, why: 'failed its spawn: no seat' } };
   const person = sync(snap({ feature: true, base_fix: failedOut }), { sync: conflict });
   t('DS-1034 AC2 three failed starts are the person\'s, naming the files and why', waiting(person)[0],
     `base sync: merging main into feat/x conflicts, nothing pushed. Conflicting files: src/a.ts. Its fix worker could not be started in 3 tries; the last: failed its spawn: no seat: resolve it by hand in ${WT} and push — feature mode, so nothing spawns this pass`);
   t('DS-1034 and no worker is started for it', state(person).baseFix, null);
+}
+
+// DS-1186: a base sync that conflicts is shown from the first pass, a try whose push landed starts the
+// next conflict's tries afresh, and a conflict no try is left for is the person's needs-you item.
+{
+  const conflict = { ok: false, reason: 'conflict', files: ['src/a.ts'] };
+  const first = sync(snap(), { sync: conflict });
+  const rec = written(first, 'base_sync_failing');
+  t('DS-1186 AC1 a first conflict records the base as not syncing, with the try that is starting', j(rec && { ...rec, why: undefined }),
+    j({ since: '2026-11-18T12:00:00.000Z', base: 'feat/x', source: 'main', what: 'conflict fix', try: 1, of: 2, state: 'starting' }));
+  t('DS-1186 AC1 its why is the pass\'s own line', rec?.why, `merging main into feat/x conflicts, nothing pushed. Conflicting files: src/a.ts. Conflict fix try 1 of 2 starts this pass in ${WT}`);
+  t('DS-1186 AC1 a later pass that says the same writes nothing', written(sync(snap({ base_sync_failing: { ...rec, since: 'x' } }), { sync: conflict }), 'base_sync_failing'), undefined);
+  const running = { tries: [{ try: 1, head: HEAD, source: SRC, files: ['src/a.ts'] }], running: 'sid-fix', port: 3299, log_bytes: 0, idle_passes: 0 };
+  const held = sync(snap({ base_fix: running, base_sync_failing: { ...rec, since: 'x' } }, { registry: registryView({ live: [{ sessionId: 'sid-fix', pid: 4321 }] }) }));
+  t('DS-1186 AC1 while the try works it is shown as resolving, keeping when it began', j([written(held, 'base_sync_failing')?.state, written(held, 'base_sync_failing')?.since]), '["running","x"]');
+  t('DS-1186 AC1 a dry run writes no record', written(sync(snap({}, { dry: true }), { sync: conflict }), 'base_sync_failing'), undefined);
+  t('DS-1186 AC5 the base syncing drops it', j(batchWrites(sync(snap({ base_sync_failing: { ...rec, since: 'x' } })))), j(['base_sync_failing=null']));
+
+  // AC2: a try that pushed and whose source origin's base now holds is ended as landed.
+  const done = '{"type":"assistant","message":{"content":[{"type":"text","text":"AUTOPILOT_DONE: pr=none jira=none"}]}}\n';
+  const doneLog = { 'fix-log': { raw: Buffer.from(done), text: done, recent: false, bytes: done.length } };
+  const liveReg = { registry: registryView({ live: [] }) };
+  const endedLanded = { tries: [{ ...running.tries[0], outcome: 'finished: pr=none jira=none', landed: true }], running: null, port: null };
+  const landed = sync(snap({ base_fix: running }, liveReg), { ...doneLog, landed: (a) => a.sha === SRC, 'end-try': endedLanded, sync: conflict });
+  t('DS-1186 AC2 the landed read asks about the source the try merged', j(landed.find((a) => a.type === 'landed')), j({ type: 'landed', sha: SRC }));
+  t('DS-1186 AC2 a try whose push landed is ended as landed', j(landed.find((a) => a.type === 'end-try')?.extra), j({ landed: true }));
+  t('DS-1186 AC2 and said', lines(landed)[0].endsWith('; its push landed on feat/x, so the next conflict starts its tries afresh'), true);
+  t('DS-1186 AC2 when the default branch moved and it conflicts again, the count starts from zero', j(state(landed).baseFix?.fix && [state(landed).baseFix.fix.try, state(landed).baseFix.fix.of]), '[1,2]');
+  const notLanded = sync(snap({ base_fix: running }, liveReg), { ...doneLog, 'end-try': { ...endedLanded, tries: [{ ...endedLanded.tries[0], landed: undefined }] } });
+  t('DS-1186 AC2 negative: a try whose push did not land is not ended as landed', j(notLanded.find((a) => a.type === 'end-try')?.extra), j({}));
+  t('DS-1186 AC2 negative: a review try asks no landed read', types(sync(snap({ base_fix: { ...running, tries: [{ kind: 'review', try: 1, head: HEAD, pr: 300 }] } }, liveReg), { ...doneLog, 'end-try': endedLanded })).includes('landed'), false);
+
+  // AC4: tries spent and the default branch not moved: the person's item, naming the conflicting files.
+  const spent = { tries: [{ try: 1, head: 'b'.repeat(40), source: SRC, outcome: 'parked: x' }, { try: 2, head: HEAD, source: SRC, outcome: 'parked: neither side can be kept' }], running: null, port: null };
+  const stuckAs = sync(snap({ feature: true, base_fix: spent }, { frozen: 3 }), { sync: conflict });
+  const stuck = written(stuckAs, 'base_sync_stuck');
+  t('DS-1186 AC4 tries spent and main not moved: base_sync_stuck is set for the batch', j(stuck && [stuck.base, stuck.source, stuck.frozen, stuck.since]), j(['feat/x', 'main', 3, '2026-11-18T12:00:00.000Z']));
+  t('DS-1186 AC4 naming the conflicting files and the tries spent', stuck?.why, `merging main into feat/x conflicts, nothing pushed. Conflicting files: src/a.ts. Still in conflict after 2 fix tries; the last try parked: neither side can be kept: resolve it by hand in ${WT} and push`);
+  t('DS-1186 AC4 no try starts, and no worker-held record is left', j([state(stuckAs).baseFix, written(stuckAs, 'base_sync_failing')]), '[null,null]');
+  t('DS-1186 AC4 a later pass with the same conflict writes nothing', written(sync(snap({ feature: true, base_fix: spent, base_sync_stuck: { ...stuck, since: 'x' } }, { frozen: 3 }), { sync: conflict }), 'base_sync_stuck'), undefined);
+  t('DS-1186 AC4 so does one no worker may take', written(sync(snap({ feature: true }, { conflictPerm: 'ask' }), { sync: conflict }), 'base_sync_stuck')?.why.includes('pr-conflict-unreviewed is "ask"'), true);
+  const unheld = written(sync(snap({ base_fix: spent }), { sync: conflict }), 'base_sync_stuck');
+  t('DS-1186 AC4 a spent conflict that holds no spawn is still the person\'s, marked as holding none', j(unheld && [unheld.frozen, unheld.holds, unheld.why.includes('Conflicting files: src/a.ts')]), '[0,false,true]');
+  const startOut = { tries: [], running: null, port: null, start: { try: 1, files: ['src/a.ts'], since: 'x', passes: 3, failed: 3, why: 'spawn refused: no seat' } };
+  t('DS-1186 AC4 negative: a fix worker that could not be started leaves it to the base-fix-start item', written(sync(snap({ feature: true, base_fix: startOut }, { frozen: 3 }), { sync: conflict }), 'base_sync_stuck'), undefined);
+  const moved = sync(snap({ feature: true, base_fix: spent }, { frozen: 3 }), { sync: conflict, 'origin-sha': (a) => (a.branch === 'main' ? 'd'.repeat(40) : HEAD) });
+  t('DS-1186 AC3 once main moves to a new head, one more try starts', j([state(moved).baseFix?.fix.try, state(moved).baseFix?.fix.of, written(moved, 'base_sync_stuck')]), '[3,3,null]');
+  t('DS-1186 AC5 the base syncing drops the item', j(batchWrites(sync(snap({ feature: true, base_sync_stuck: { ...stuck, since: 'x' } })))), j(['base_sync_stuck=null']));
 }
 
 // A sync the preview-build slot holds back.
@@ -230,7 +281,7 @@ const batchWrites = (as) => as.filter((a) => a.type === 'set-batch').flatMap((a)
   t('a dry run stops no process', types(sync(snap({ base_fix: running }, { dry: true, registry: registryView({ live: [{ sessionId: 'sid-fix', pid: 4321 }] }) }),
     { 'fix-log': { raw: Buffer.from(done), text: done, recent: false, bytes: done.length }, 'end-try': ended })).includes('kill'), false);
   const live = sync(snap({ base_fix: running }, { registry: registryView({ live: [{ sessionId: 'sid-fix', pid: 4321 }] }) }));
-  t('DS-1057 AC3 one still at it, with a quiet log, waits and has its idle count kept', j(batchWrites(live)), j([`base_fix=${JSON.stringify({ ...running, log_bytes: 0, idle_passes: 1 })}`]));
+  t('DS-1057 AC3 one still at it, with a quiet log, waits and has its idle count kept', j(fixWrites(live)), j([`base_fix=${JSON.stringify({ ...running, log_bytes: 0, idle_passes: 1 })}`]));
   t('and the record kept for the rest of the pass', state(live).bf.idle_passes, 1);
   t('DS-1057 AC3 and the base waits on it, said to be merging', j([state(live).baseFixLive, types(live).includes('end-try'), lines(live).some((l) => l.includes('is merging main into feat/x'))]), '[true,false,true]');
   const woken = sync(snap({ base_fix: running }, { woken: true, registry: registryView({ live: [{ sessionId: 'sid-fix', pid: 4321 }] }) }));
