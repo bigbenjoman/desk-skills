@@ -174,8 +174,9 @@ printf '#!/bin/sh\necho %s\n' "'[{\"sessionId\": \"live-1\"}, {\"sessionId\": \"
 q add W-1; say "AUTOPILOT_STAGE: 3/9 implement" > "$T/state/logs/W-1.log"
 q set W-1 state=running branch=fix/W-1 session_id=hung-w1 idle_passes=5 "log_bytes=$(wc -c < "$T/state/logs/W-1.log" | tr -d ' ')"
 out=$(node "$B/pass.mjs" 2>&1)
+wgone=no; for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$WPID" 2>/dev/null || { wgone=yes; break; }; sleep 0.2; done
 check "DS-1099 AC3 a session the stall killer ends leaves a killed stop row, written by the reaper" \
-  '[ "$(field W-1 state)" = "\"parked\"" ] && jq -e ".session == \"hung-w1\" and .stop.class == \"killed\" and .stop.end_marker_inferred == true and .stop.reaped == true and .stop.left_running == false and .stop.host_action == \"park\"" "$T/state/workers/W-1.exit.json" >/dev/null && jq -se "map(.session) | index(\"hung-w1\") != null" "$T/state/workers/W-1.stops.jsonl" >/dev/null'
+  '[ "$wgone" = yes ] && [ "$(field W-1 state)" = "\"parked\"" ] && jq -e ".session == \"hung-w1\" and .stop.class == \"killed\" and .stop.end_marker_inferred == true and .stop.reaped == true and .stop.left_running == false and .stop.host_action == \"park\"" "$T/state/workers/W-1.exit.json" >/dev/null && jq -se "map(.session) | index(\"hung-w1\") != null" "$T/state/workers/W-1.stops.jsonl" >/dev/null'
 kill "$WPID" 2>/dev/null
 printf '#!/bin/sh\necho %s\n' "'[{\"sessionId\": \"live-1\"}, {\"sessionId\": \"hung-1\", \"pid\": $SPID}]'" > "$T/stub/claude"
 q set W-1 state=done

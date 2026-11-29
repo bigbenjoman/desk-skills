@@ -1,14 +1,16 @@
 // suite: worker stop rows (every ended worker session leaves a stop row in its exit file: one fixture per ending)
 // layer: L1
-// covers: desk/bin/worker-stop.mjs
+// covers: desk/bin/stop-row.mjs desk/bin/worker-stop.mjs
 // stopRowOf reads how a session ended from its markers, the actions the pass took and the ticket as
 // the queue then holds it; writeStopRow and recordExit write the row and the wrapper's exit record
-// into one exit file without either dropping the other. Scratch directory only.
-import { readFileSync, utimesSync, writeFileSync } from 'node:fs';
+// into one exit file without either dropping the other; recordSessionStop writes one for a stopper.
+// Scratch directory only.
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { recordExit, stopRowOf, stopsFile, writeStopRow, writtenSince } from '../desk/bin/worker-stop.mjs';
+import { recordExit, stopsFile, writeStopRow, writtenSince } from '../desk/bin/worker-stop.mjs';
+import { logMarkersOf, recordSessionStop, stopRowOf } from '../desk/bin/stop-row.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -30,6 +32,12 @@ t('AC1 parked on a condition a script reads: clears_when as the pass recorded it
 t('AC1 parked on a question: clears_when none, owned by the person',
   shape(row({ actions: act('worker-head', 'park'), markers: { park: 'which copy?' }, after: { state: 'parked', park: { clears_when: { kind: 'none' } } } })),
   j(['parked', false, 'AUTOPILOT_PARK', false, 'park', 'person', { kind: 'none' }]));
+t('AC1 parked on issue links to make: a links-made park is the person\'s, though a pass settles it once made',
+  shape(row({ actions: act('worker-head', 'park'), markers: { park: 'link DS-1 blocks DS-2' },
+    after: { state: 'parked', park: { question: 'link DS-1 blocks DS-2', clears_when: { kind: 'links-made', links: [{ key: 'DS-1', type: 'blocks', other: 'DS-2' }] } } } })),
+  j(['parked', false, 'AUTOPILOT_PARK', false, 'park', 'person', { kind: 'links-made', links: [{ key: 'DS-1', type: 'blocks', other: 'DS-2' }] }]));
+t('AC1 parked on a lane C condition: an interactive session\'s, so the person\'s',
+  row({ actions: act('park'), markers: { park: 'lane C: plan' }, after: { state: 'parked', lane: 'C', park: { question: 'lane C: plan', clears_when: { kind: 'pr-merged', pr: 7 } } } }).owner, 'person');
 t('AC1 failed: no marker and no PR, marked failed, owned by the person',
   shape(row({ actions: act('worker-head', 'fail'), markers: {}, after: { state: 'failed' } })),
   j(['failed', true, null, false, 'mark-failed', 'person', null]));
@@ -128,6 +136,31 @@ t('a briefing written after the spawn counts', writtenSince(brief, since), true)
 utimesSync(brief, 500, 500);
 t('one left by an earlier session does not', writtenSince(brief, since), false);
 t('a missing briefing does not', writtenSince(join(dir, 'none.json'), since), false);
+
+// logMarkersOf: a stopper reads a whole log as the pass's logMarkers does, through harvest's markers.
+const said = (text) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+const logOf = (...texts) => texts.map(said).join('\n');
+t('logMarkersOf reads a park the session printed', logMarkersOf(logOf('AUTOPILOT_PARK: which copy?'), {}).park, 'which copy?');
+t('logMarkersOf: a DONE after the park supersedes it', j(['park', 'done'].map((k) => logMarkersOf(logOf('AUTOPILOT_PARK: q', 'AUTOPILOT_DONE: pr=3 jira=Done'), {})[k] ?? null)), j([null, 'pr=3 jira=Done']));
+t('logMarkersOf: a reboot stop already resumed is spent', logMarkersOf(logOf('AUTOPILOT_REBOOT: update'), { reboot_stops: 1 }).reboot, undefined);
+t('logMarkersOf: an unreadable log reads no marker', j(logMarkersOf('', {})), j({ park: undefined, done: undefined, handoff: undefined, reboot: undefined, reboots: 0 }));
+
+// recordSessionStop: the row written into the ticket's exit file in the state folder's workers/.
+const state = scratch('worker-stop-state-');
+mkdirSync(join(state, 'workers'));
+mkdirSync(join(state, 'handoffs'));
+const exitOf = () => JSON.parse(readFileSync(join(state, 'workers', 'B.exit.json'), 'utf8'));
+const r1 = recordSessionStop(state, 'B', 'sB', { actions: [{ type: 'kill', key: 'B' }], markers: logMarkersOf(logOf('AUTOPILOT_PARK: q'), {}), after: { state: 'parked', park: { clears_when: { kind: 'none' } } } });
+t('recordSessionStop writes the row to the ticket\'s exit file and returns it', j(exitOf()), j({ session: 'sB', stop: r1 }));
+t('recordSessionStop: a killed parked session', shape(r1), j(['parked', false, 'AUTOPILOT_PARK', true, 'park', 'person', { kind: 'none' }]));
+t('recordSessionStop writes nothing while the ticket still runs', recordSessionStop(state, 'B', 'sC', { actions: [], markers: {}, after: { state: 'running' } }), null);
+t('and leaves the earlier row', exitOf().session, 'sB');
+writeFileSync(join(state, 'workers', 'B.settings.json'), '{}');
+utimesSync(join(state, 'workers', 'B.settings.json'), 1000, 1000);
+writeFileSync(join(state, 'handoffs', 'B.json'), '{}');
+utimesSync(join(state, 'handoffs', 'B.json'), 2000, 2000);
+t('recordSessionStop infers a handoff from a briefing written since the spawn',
+  recordSessionStop(state, 'B', 'sD', { actions: [], markers: {}, after: { state: 'failed' } }).class, 'handoff');
 
 console.log(fails ? `${fails} failed` : 'all passed');
 process.exit(fails ? 1 : 0);

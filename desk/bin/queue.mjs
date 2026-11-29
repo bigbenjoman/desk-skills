@@ -11,7 +11,7 @@ import { dirname, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isHeld, STOPPED_PREFIX, stoppedHold, bareHold, bareHoldText, heldBehindOf, holdsAmong, dateHeld, badLabelText, spinePark, planPark, childDone, leftPark, LEFT_PREFIX, waitingOnMerge, waitingOnPark, lanePark, designPark, sizePark, triagePark, labelPark, personStepPark, personInputPark, blockerHold, triageGate, needsSession, neverStep, EXIT, crashShowsPerson, readQueue, readTriage, openQuestion, prStatusOf, checksRerun, failedWhy, ownPr, shippedSet, keyPattern, doneOnPr, mergedCurrent } from './batch-state.mjs';
 import { saveAnswer, collectAnswers } from './briefing.mjs';
-import { handoffPath, handoffTarget, openPrOf, fetchPrHead, repointToPr, writeHandback } from './handoff.mjs';
+import { handoffTarget, openPrOf, fetchPrHead, repointToPr, writeHandback } from './handoff.mjs';
 import { notReached } from './park-words.mjs';
 import { prNames } from './recoveries.mjs';
 import { spineMerger } from './spine-check.mjs';
@@ -25,7 +25,8 @@ import { queueFile, stateDir, wakeMergeDriver, skillsDir, concurrencyLimits, SAF
   ghRepo, githubHandle, ticketKind, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf } from './desk-env.mjs';
 import { placement, featureRole, runsText, handOver } from './cloud-worker.mjs';
 import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './dir-lock.mjs';
-import { processRows, workerProcs, endProcs, targetPids, stopRowOf, writeStopRow, writtenSince } from './worker-stop.mjs';
+import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
+import { logMarkersOf, recordSessionStop } from './stop-row.mjs';
 import { writeQueueFile, versionOf, archivePath, isArchived, archivedOf, keepPrs, recordedPr } from './queue-store.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
 import { blockersOf } from './queue-states.mjs';
@@ -236,7 +237,7 @@ function exitedOnPark(t) {
   if (end?.[0] !== 'AUTOPILOT_PARK' || !end[1].trim() || markers.some(([k]) => k === 'AUTOPILOT_LINK')) return null;
   if (passRunning()) return null;
   const notes = markers.filter(([k, v]) => k === 'AUTOPILOT_NOTE' && v.trim()).map(([, v]) => noteLine(t.key, v));
-  return { question: end[1].trim(), since: statSync(log).mtime.toISOString(), stage: lastStage(round)?.stage ?? t.stage ?? null, markers, notes, log, logStamp: stamp };
+  return { question: end[1].trim(), since: statSync(log).mtime.toISOString(), stage: lastStage(round)?.stage ?? t.stage ?? null, markers, notes, log, logStamp: stamp, text };
 }
 
 const logStamp = (log) => { try { const s = statSync(log); return `${s.size}:${s.mtimeMs}`; } catch { return null; } };
@@ -379,9 +380,12 @@ function requeue(q, key, { handedBack = false } = {}) {
       throw new Error(`${key} is paused at a usage limit, but its worker is still live (a process runs its session ${t.session_id}, or none could be checked): stop it first (queue.mjs stop ${key}), or it gets a second one`);
     } else if (!p) throw new Error(`${key} is running: stop its worker first, or it gets a second one`);
   }
+  // The exited session's park, recorded here rather than by a pass: its stop row is written once saved.
+  let parkedStop = null;
   if (t.state === 'running' && p) {
     calls = workerCalls(p.markers, { ticket: key, run: t.session_id, repo: ghRepo(), pr: null });
     Object.assign(t, { state: 'parked', park: newPark(p.question, p.since), last_round: { stage: p.stage, question: p.question, at: p.since } });
+    parkedStop = { sid: t.session_id, after: { ...t } };
     harvested = `; its worker had exited on a park no pass had recorded yet, kept as prev_park: ${p.question}`
       + `${calls.unreadable.map((u) => `; unreadable ${u.what} (${u.why}), nothing logged: ${u.raw}`).join('')}`;
   }
@@ -471,6 +475,7 @@ function requeue(q, key, { handedBack = false } = {}) {
     if (found.unreadable.length) appendNotes(found.unreadable.map((u) => noteLine(key, unreadableNote(u))), stateDir());
   }
   save(q);
+  if (parkedStop) stopRow(t, parkedStop.sid, p.text, [], parkedStop.after, 'requeue');
   if (pausedWip?.error) process.exitCode = EXIT.SHOW_PERSON;
   const wip = !pausedWip ? '' : `; its worker, paused at a usage limit, was gone: its work so far is ${keptText(pausedWip)}, and a new worker starts on whichever login the next spawn picks`;
   return `${key} requeued: ${placed}${wip}${harvested}${repointed}${pending.length ? `; held behind ${pending.join(', ')} until they merge` : ''}${fromStage ? `; it starts again at Stage ${fromStage}, where its last session was handed off` : ''}${bumped}${moved.length ? `; moved aside: ${moved.join(', ')}` : ''}${undrafted}`;
@@ -608,9 +613,13 @@ function commitStopped(wt, key, branch, why = 'queue.mjs stop ended its worker')
 // What commitStopped's result `c` kept, for the line that reports it.
 const keptText = (c) => (c.sha ? `committed as ${c.sha.slice(0, 12)} on ${c.branch}` : c.nothing ? `nothing to commit (${c.nothing})` : `not committed: ${c.error}`);
 
-// The end markers a stopped session may have printed (stop refuses one that printed DONE), as
-// stopRowOf's markers name them.
-const STOP_END_MARKERS = { AUTOPILOT_PARK: 'park', AUTOPILOT_HANDOFF: 'handoff', AUTOPILOT_REBOOT: 'reboot' };
+// Session `sid`'s stop row for ticket `t` as `after` now holds it, its markers read from log text
+// `text` as the pass reads them; one that cannot be written is said, and changes nothing else.
+function stopRow(t, sid, text, actions, after, verb) {
+  try { recordSessionStop(stateDir(), t.key, sid, { actions, markers: logMarkersOf(text, t), after }); } catch (e) {
+    console.error(`queue.mjs ${verb} ${t.key}: its stop row was not written (${e.message})`);
+  }
+}
 
 function stop(key) {
   claimPassLock(key);
@@ -624,9 +633,11 @@ function stop(key) {
   const target = workerProcs(t.session_id, processRows());
   if (!target.groups.length && !target.pids.length) throw new Error(`${key} has no running worker: no process runs its session ${t.session_id}, so the next pass records how it ended. Nothing was changed`);
   const log = join(stateDir(), 'logs', `${key}.log`);
+  let text = '';
   let round = '';
   try {
-    const lines = readFileSync(log, 'utf8').split('\n');
+    text = readFileSync(log, 'utf8');
+    const lines = text.split('\n');
     round = lines.slice(lines.findLastIndex((l) => l.startsWith('{"type":"desk_spawn"')) + 1).join('\n');
   } catch { /* no log: the stage recorded on the ticket */ }
   if (workerMarkers(round).some(([k]) => k === 'AUTOPILOT_DONE')) throw new Error(`${key}'s worker has already printed AUTOPILOT_DONE, so the next pass records it done and stops its session: nothing was changed`);
@@ -656,13 +667,7 @@ function stop(key) {
     session_id: null, pid: null, resume: null, resume_why: null, usage_paused: null, idle_passes: 0, updated_at: at });
   save(q);
   // Its stop row, as the pass writes one for a session it kills.
-  const workers = join(stateDir(), 'workers');
-  const end = workerMarkers(round).filter(([k]) => STOP_END_MARKERS[k]).pop();
-  try {
-    writeStopRow(join(workers, `${key}.exit.json`), t.session_id, stopRowOf({ actions: [{ type: 'kill', key }],
-      markers: end ? { [STOP_END_MARKERS[end[0]]]: end[1] } : {}, after: now,
-      handoffWritten: writtenSince(handoffPath(stateDir(), key), join(workers, `${key}.settings.json`)) }));
-  } catch (e) { console.error(`queue.mjs stop ${key}: its stop row was not written (${e.message})`); }
+  stopRow(t, t.session_id, text, [{ type: 'kill', key }], now, 'stop');
   if (c.error) process.exitCode = EXIT.SHOW_PERSON;
   return `${key} stopped: its worker (pid ${ended.ended.join(', ')}) ended; ${kept}; ${key} is held, and starts again only once you let it (needs-you: start)`;
 }

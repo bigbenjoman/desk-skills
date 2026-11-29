@@ -1004,11 +1004,9 @@ import {
 import {
   endProcs,
   processRows,
-  stopRowOf,
   workerProcs,
-  writeStopRow,
-  writtenSince,
 } from './worker-stop.mjs';
+import { recordSessionStop } from './stop-row.mjs';
 import {
   execFileSync,
   spawn,
@@ -2611,22 +2609,20 @@ function advanceLog(t) {
   return { path, h, raw, text: raw.toString(), size, mtimeMs };
 }
 const UPLOAD_GRANT = { perm: uploadPerm, key: E.permissionKey('pr-images'), command: join(SHOWN_BIN, 'upload-images.mjs') };
-// The stop row of a session this pass ended or found ended (worker-stop.mjs stopRowOf), in its exit
-// file: the reaper's record of why it stopped. A ticket still running, or a cloud one, gets none; one
-// the pass moved on while its session lives with no pid to end gets one marked left_running.
+// The stop row of a session this pass ended or found ended (stop-row.mjs), in its exit file: the
+// reaper's record of why it stopped. A ticket still running, or a cloud one, gets none; one the pass
+// moved on while its session lives with no pid to end gets one marked left_running.
 function recordStopRow(t, log, actions) {
   if (DRY || !log || !t.session_id) return;
-  const workers = join(STATE, 'workers');
-  const row = stopRowOf({
-    actions,
-    markers: logMarkers(log.h, t),
-    after: queue().tickets[t.key],
-    handoffWritten: writtenSince(handoffPath(STATE, t.key), join(workers, `${t.key}.settings.json`)),
-    live: !!(REGISTRY.read && REGISTRY.liveSids.has(t.session_id)),
-  });
-  if (!row) return;
-  try { writeStopRow(join(workers, `${t.key}.exit.json`), t.session_id, row); } catch (e) {
-    report.recovered.push(`${t.key}: its stop row (${row.class}) was not written (${String(e?.message ?? e).split('\n')[0]})`);
+  try {
+    recordSessionStop(STATE, t.key, t.session_id, {
+      actions,
+      markers: logMarkers(log.h, t),
+      after: queue().tickets[t.key],
+      live: !!(REGISTRY.read && REGISTRY.liveSids.has(t.session_id)),
+    });
+  } catch (e) {
+    report.recovered.push(`${t.key}: its stop row was not written (${String(e?.message ?? e).split('\n')[0]})`);
   }
 }
 for (const t of rows.filter((r) => r.state === 'running')) {
@@ -3431,20 +3427,26 @@ const MAINT = await maintenance({
   // This pass's view, so a handoff harvested above and not yet written still holds the release.
   selfView: queue(),
   running: runningWorkers(queue()),
-  stop: (t) => stopForWindow(t, {
-    live: registryOk ? live : null,
-    kill: (pid) => sh('kill', [String(pid)], { tolerant: true }),
-    setQueue: (key, fields) => {
-      const before = report.failed.length;
-      q('set', key, ...fields);
-      return report.failed.length === before ? { ok: true } : { ok: false, why: report.failed.at(-1) };
-    },
-    setBaseFix: () => {
-      const before = report.failed.length;
-      q('set-batch', `base_fix=${JSON.stringify({ ...queue().base_fix, resume: 'maintenance' })}`);
-      return report.failed.length === before ? { ok: true } : { ok: false, why: report.failed.at(-1) };
-    },
-  }),
+  // A worker it ended leaves its stop row, as one the advance loop kills does: the resume deletes the
+  // exit file. One with no log yet printed no marker.
+  stop: (t) => {
+    const r = stopForWindow(t, {
+      live: registryOk ? live : null,
+      kill: (pid) => sh('kill', [String(pid)], { tolerant: true }),
+      setQueue: (key, fields) => {
+        const before = report.failed.length;
+        q('set', key, ...fields);
+        return report.failed.length === before ? { ok: true } : { ok: false, why: report.failed.at(-1) };
+      },
+      setBaseFix: () => {
+        const before = report.failed.length;
+        q('set-batch', `base_fix=${JSON.stringify({ ...queue().base_fix, resume: 'maintenance' })}`);
+        return report.failed.length === before ? { ok: true } : { ok: false, why: report.failed.at(-1) };
+      },
+    });
+    if (r.ok && r.pid) recordStopRow(t, advanceLog(t) ?? { h: '' }, [{ type: 'kill', key: t.key, pid: r.pid }]);
+    return r;
+  },
 });
 
 const triageRec = (key) => { try { return JSON.parse(readFileSync(join(STATE, 'triage', `${key}.json`), 'utf8')); } catch { return null; } };

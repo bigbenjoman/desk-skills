@@ -129,6 +129,8 @@ pj 2026-09-07T07:01:00Z
 check "AC2 the worker is stopped at the limit"              '! alive'
 check "AC2 its session is kept and it is queued to resume"  '[ "$(field M-0 session_id)" = live-1 ] && [ "$(field M-0 resume_why)" = "stopped for the maintenance window" ]'
 check "AC2 the report names it"                             'grep -q "^maintenance: drained for 30 min, the 30 min limit: stopped M-0 (pid [0-9]*), each with its session kept" <<< "$out"'
+check "the stopped worker leaves a killed stop row, its ticket queued to resume" \
+  'jq -e ".session == \"live-1\" and .stop.class == \"killed\" and .stop.end_marker_inferred == true and .stop.reaped == true and .stop.host_action == \"resume-maintenance\" and .stop.owner == \"desk\"" "$T/state/workers/M-0.exit.json" >/dev/null'
 check "AC3 desk-skills is pulled fast-forward"              '[ "$(srchead)" = "$new" ]'
 check "AC3 and installed"                                   '[ "$(calls install)" = 1 ]'
 check "AC3 the log records the old and new commit"          'mlog | grep -q "update: desk-skills ${old:0:12} -> ${new:0:12} (1 merge(s) to main), pulled fast-forward and installed"'
