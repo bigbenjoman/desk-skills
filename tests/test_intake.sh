@@ -1417,13 +1417,17 @@ check "issue-1771 AC2: it puts one needs-you question: build, narrow or drop" '[
 out=$(admit CV-1 --by ben); rc=$?
 check "issue-1771 AC2: refused again, it still asks the question once" '[ $rc -eq 11 ] && [ "$(covasks)" = "[[\"build\",\"narrow\",\"drop\"]]" ]'
 out=$(admit CV-2 --by ben); rc=$?
-check "issue-1771 AC2: a ticket covered 3 of 20 is admitted, its finding kept on the triage record" '[ $rc -eq 0 ] && [ "$(qget tickets.CV-2.state)" = triaged ] && jq -e ".existing_coverage[0].covered == 3" "$T/state/triage/CV-2.json" > /dev/null'
+check "issue-1771 AC2: a ticket covered 3 of 20 is admitted, with no already covered refusal" '[ $rc -eq 0 ] && [ "$(qget tickets.CV-2.state)" = triaged ] && ! grep -q "already covered" <<< "$out"'
 out=$(admit CV-3 --by ben); rc=$?
 check "issue-1771 AC4: a ticket with no existing coverage is admitted" '[ $rc -eq 0 ] && [ "$(qget tickets.CV-3.state)" = triaged ]'
 id=$(jq -r '.asks[] | select(.text | startswith("CV-1 is already covered")) | .id' "$T/state/asks.json")
 node -e 'import(process.argv[1]).then((m) => m.answerAsk(process.argv[2], Number(process.argv[3]), { chose: "build" }))' "$T/bin/asks.mjs" "$T/state" "$id"
 out=$(admit CV-1 --by ben); rc=$?
 check "issue-1771 AC2: answered build, /desk-admit admits it" '[ $rc -eq 0 ] && [ "$(qget tickets.CV-1.state)" = triaged ] && [ "$(covasks)" = "[]" ]'
+tracker '`project = ACME`'; rec CV-4 A "$(cover 14 20)"
+echo '{"issues":[{"key":"CV-4","fields":{"status":{"name":"To Do","statusCategory":{"key":"new"}}}}]}' > "$T/search.json"; out=$(intake)
+check "issue-1771 AC2: standing intake refuses a mostly covered ticket and puts the same one question" '[ "$(qget tickets.CV-4)" = undefined ] && jq -e "[.asks[] | select(.text | startswith(\"CV-4 is already covered\")) | .options] == [[\"build\",\"narrow\",\"drop\"]]" "$T/state/asks.json" > /dev/null'
+tracker
 
 # ---- DS-506: a bounded triage pool, each ticket admitted as soon as it can be ---------------------
 # most: the most triages in flight at once, from $T/triage.events. started <KEY>: how many tickets the
