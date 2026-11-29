@@ -1,24 +1,14 @@
 // The Health screen (screen-spec 9.7): every check the passes last ran, failing ones first with why,
 // how long, what each holds and its fix, then desk's own row. Read from GET /api/health, again on each
 // snapshot and whenever the stream's health badge carries a new `rev`, so it moves as the passes record.
-import { useEffect, useState } from 'react';
+import { useRead } from './read.js';
 import { Command, clock } from './system.jsx';
 
-// [body, error] of GET `url`, read again whenever `again` changes. `what` names it in the error.
-export function useRead(get, url, again, what) {
-  const [read, setRead] = useState(null);
-  useEffect(() => {
-    let live = true;
-    (async () => {
-      try {
-        const r = await get(url);
-        const body = await r.json();
-        if (live) setRead(r.ok ? { body } : { error: body?.error?.message ?? `desk can't read ${what}.` });
-      } catch { if (live) setRead((was) => (was?.body ? was : { error: `The server didn't answer, so ${what} can't be read.` })); }
-    })();
-    return () => { live = false; };
-  }, [get, url, again, what]);
-  return read;
+// What a failed `useRead` says, `what` naming the read. A server that didn't answer while the screen
+// already shows a read says nothing: the last good one stays until the next read lands.
+export function readError({ data, failed, status, error }, what) {
+  if (!failed || (status === null && data)) return null;
+  return error ?? (status === null ? `The server didn't answer, so ${what} can't be read.` : `desk can't read ${what}.`);
 }
 
 export function PageHead({ title, sub }) {
@@ -90,8 +80,9 @@ function PassingCheck({ row }) {
 }
 
 export function Health({ snapshot, get = (u, o) => fetch(u, o) }) {
-  const read = useRead(get, '/api/health', `${snapshot?.at} ${snapshot?.health?.rev}`, 'the health checks');
-  const h = read?.body;
+  const read = useRead(get, '/api/health', `${snapshot?.at} ${snapshot?.health?.rev}`);
+  const h = read.data;
+  const error = readError(read, 'the health checks');
   const failing = h?.rows.filter((r) => r.state === 'failed' && r.id !== 'desk') ?? [];
   const desk = h?.rows.find((r) => r.id === 'desk');
   const rest = h?.rows.filter((r) => r.id !== 'desk' && r.state !== 'failed') ?? [];
@@ -99,8 +90,8 @@ export function Health({ snapshot, get = (u, o) => fetch(u, o) }) {
     <main className="flex h-full min-h-0 flex-col" aria-label="Health">
       <PageHead title="Health" sub={h && healthLine(h)} />
       <div className="flex max-w-[1080px] flex-col gap-4 overflow-auto p-5">
-        {!read && <p className="m-0 text-sm text-muted-fg">Reading the health checks…</p>}
-        {read?.error && <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{read.error}</p>}
+        {!h && !read.failed && <p className="m-0 text-sm text-muted-fg">Reading the health checks…</p>}
+        {error && <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{error}</p>}
         {failing.length > 0 && <ul className="m-0 flex list-none flex-col gap-3 p-0" aria-label="Failing checks">{failing.map((r) => <FailingCheck key={r.id} row={r} />)}</ul>}
         {h && (
           <ul className="m-0 list-none divide-y divide-border overflow-hidden rounded-lg border border-border bg-card p-0" aria-label="Checks">

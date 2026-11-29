@@ -2,7 +2,8 @@
 // check-in, grouped by ticket, the ticket with the newest call first and the newest call first within
 // it. Each shows its question as it was asked, what was chosen and the other options. Read from
 // GET /api/decisions, again on each snapshot and whenever the stream's decisions badge carries a new `rev`.
-import { PageHead, useRead } from './health.jsx';
+import { PageHead, readError } from './health.jsx';
+import { useRead } from './read.js';
 import { clock } from './system.jsx';
 
 const sinceText = (d) => (d.checkin ? `the ${clock(d.since)} check-in` : clock(d.since));
@@ -42,15 +43,16 @@ function Decision({ d }) {
 }
 
 export function Decisions({ snapshot, get = (u, o) => fetch(u, o) }) {
-  const read = useRead(get, '/api/decisions', `${snapshot?.at} ${snapshot?.decisions?.rev}`, 'the decisions');
-  const d = read?.body;
+  const read = useRead(get, '/api/decisions', `${snapshot?.at} ${snapshot?.decisions?.rev}`);
+  const d = read.data;
+  const error = readError(read, 'the decisions');
   const groups = d ? byTicket(d.items) : [];
   return (
     <main className="flex h-full min-h-0 flex-col" aria-label="Decisions">
       <PageHead title="Decisions" sub={d && `${d.items.length} since ${sinceText(d)}`} />
       <div className="flex max-w-[980px] flex-col gap-3.5 overflow-auto p-5">
-        {!read && <p className="m-0 text-sm text-muted-fg">Reading the decisions…</p>}
-        {read?.error && <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{read.error}</p>}
+        {!d && !read.failed && <p className="m-0 text-sm text-muted-fg">Reading the decisions…</p>}
+        {error && <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{error}</p>}
         {d && !d.items.length && <p className="m-0 text-sm text-muted-fg" data-empty="">No decisions taken since {sinceText(d)}.</p>}
         {groups.map((g) => (
           <section key={`${g.repo} ${g.ticket}`} aria-label={`${g.ticket} in ${g.repo}`} data-group={g.ticket}>
