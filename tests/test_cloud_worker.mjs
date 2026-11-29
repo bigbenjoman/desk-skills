@@ -684,6 +684,10 @@ t('issue-1743 needs-you says a session pushed after desk recorded it abandoned, 
   cloudArchiveAsks([{ key: 'A', session: 'session_a', url: 'u/a', at: 'x' }], new Map([['session_a', { session: 'session_a', branch: 'feat/a', via: 'abandoned', pushed_at: 'z' }]]))[0]?.why, 'it pushed to feat/a after desk recorded it abandoned');
 t('issue-1743 a new session claims each push, and a refused lease, in PR comments opening with the lines desk reads',
   fl.includes(`whose first line is exactly \`${WRITER_PUSHED} <the full SHA you pushed>\``) && fl.includes(`whose first line is exactly \`${LEASE_REFUSED} <the head you found>\``), true);
+const leased = cloudFixMsg({ pr: 40, branch: 'claude/cw-3', fix: checksFix, rules: {}, lease: 'beef1234' });
+t('issue-1743 a try sent to a session that replaced an abandoned one leases against the head read for the send, and claims its pushes',
+  leased.includes('where <sha> is beef1234, the head you start from') && leased.includes(`\`${WRITER_PUSHED} <the full SHA you pushed>\``) && leased.includes('desk rewrote your commits: reset to it and lease against it'), true);
+t('issue-1743 with no lease a sent try says nothing of leases', cloudFixMsg({ pr: 40, branch: 'b', fix: checksFix, rules: {} }).includes('force-with-lease'), false);
 // A merged-tree conflict try sent to its session names the check and its output, as a local worker's does.
 const tm = cloudFixMsg({ pr: 40, branch: 'b', fix: { ...conflictFix, check: { command: 'npm run migrations:check', output: 'two heads: 0042' } } });
 t('issue-1743 AC1 a merged-tree conflict follow-up names the check, its output and how to fix it',

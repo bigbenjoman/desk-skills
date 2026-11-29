@@ -584,11 +584,25 @@ function fixAsks(fix) {
   return lines;
 }
 
-// The follow-up a fix try sends the ticket's own session: what to fix on PR #`pr`, on `branch`.
-export function cloudFixMsg({ pr, branch, fix, rules }) {
+// How a session pushes to `branch` while an earlier session given up on may still push there: each push
+// leased against `head` (the PR's head as desk read it before this try) until it has pushed, then its
+// own last push; each push claimed in a PR comment (writerSaid), since both push as the same login; a
+// refused lease said the same way. A move to a commit with its last push's tree is desk's own rewrite
+// of it (pass.mjs rewriteCloudCommits), which it leases against from then on.
+const leaseLines = (branch, head) => ['', `An earlier session on this PR was given up on and may still push to \`${branch}\`. So push only with \`git push --force-with-lease=${branch}:<sha> origin ${branch}\`, ` +
+  `where <sha> is ${head}, the head you start from, until you have pushed, and then the commit you last pushed. The lease only guards: each push is still a fast-forward of your own commits. ` +
+  `After each push that goes through, post a PR comment whose first line is exactly \`${WRITER_PUSHED} <the full SHA you pushed>\`, so desk can tell your pushes from the earlier session's. ` +
+  'If the branch moved to a commit whose tree is the same as your last push\'s, desk rewrote your commits: reset to it and lease against it from then on. ' +
+  `If a push is refused because the branch moved any other way, someone else pushed: push nothing more, and say so in a PR comment whose first line is exactly \`${LEASE_REFUSED} <the head you found>\`.`];
+
+// The follow-up a fix try sends the ticket's own session: what to fix on PR #`pr`, on `branch`. With
+// `lease` (the PR's head read just before the send), the session replaced one given up on, which may
+// still push: it is told again how to lease and claim its pushes (leaseLines), from that head.
+export function cloudFixMsg({ pr, branch, fix, rules, lease = null }) {
   return [
     `desk has a fix try for PR #${pr}, which you opened on \`${branch}\` (${fix?.try != null ? `try ${fix.try} of ${fix.of}` : 'one try'}).`,
     ...fixAsks(fix),
+    ...(lease ? leaseLines(branch, lease) : []),
     '',
     `Fix these on \`${branch}\` and push to that same branch: open no new PR, and leave the PR's draft state as it is. ` +
       'Run the tests for what you change before you push. Anything you cannot fix, say in a PR comment, with why.',
@@ -611,10 +625,7 @@ export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, env = 
     '',
     ...envCheck(env),
     cloudFixMsg({ pr, branch, fix, rules }),
-    ...(head ? ['', `An earlier session on this PR was given up on and may still push to \`${branch}\`. So push only with \`git push --force-with-lease=${branch}:<sha> origin ${branch}\`, ` +
-      `where <sha> is ${head}, the head you start from, until you have pushed, and then the commit you last pushed. The lease only guards: each push is still a fast-forward of your own commits. ` +
-      `After each push that goes through, post a PR comment whose first line is exactly \`${WRITER_PUSHED} <the full SHA you pushed>\`, so desk can tell your pushes from the earlier session's. ` +
-      `If a push is refused because the branch moved, someone else pushed: push nothing more, and say so in a PR comment whose first line is exactly \`${LEASE_REFUSED} <the head you found>\`.`] : []),
+    ...(head ? leaseLines(branch, head) : []),
     '',
     'Do not change the ticket in the tracker: you have no access to it, and the orchestrator updates it from your PR.',
     ...(env ? servicesSection({ branch, needs: needs ? { ...needs, browser: false } : null, setup }) : []),

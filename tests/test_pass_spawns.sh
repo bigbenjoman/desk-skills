@@ -513,14 +513,14 @@ check "issue-1743 a move the new cloud session claims is its own: not reported, 
 git -C "$T/cw32" commit -q --allow-empty -m late; git -C "$T/cw32" push -q origin feat/CW-32; CW32_H2=$(git -C "$T/cw32" rev-parse HEAD)
 git clone -q -b feat/CW-33 "$T/origin.git" "$T/cw33-old"; git -C "$T/cw33-old" commit -q --allow-empty -m late; git -C "$T/cw33-old" push -q origin feat/CW-33; CW33_H2=$(git -C "$T/cw33-old" rev-parse HEAD)
 out=$(node "$B/pass.mjs" 2>&1)
-check "issue-1743 a push the local writer did not make is reported as the abandoned session's and recorded for needs-you" 'echo "$out" | grep -qF "CW-33: cloud session https://claude.ai/code/session_cw33 pushed feat/CW-33 to ${CW33_H2:0:7} after desk recorded it abandoned" && jq -e --arg h "$CW33_H2" "(.ended | map(select(.key == \"CW-33\"))[0] | .pushed_head == \$h and .pushed_at != null)" "$T/state-cl/cloud-archived.json" >/dev/null'
-check "issue-1743 an unclaimed move after the cloud writer's last push is held for its grace" '! echo "$out" | grep -qF "CW-32: cloud session https://claude.ai/code/session_cw32 pushed" && jq -e --arg h "$CW32_H2" "(.ended | map(select(.key == \"CW-32\"))[0] | .unclaimed.head == \$h)" "$T/state-cl/cloud-archived.json" >/dev/null'
-# Still unclaimed past the grace: it is the abandoned session's push.
+check "issue-1743 a move no writer made or claimed is held for its grace, not reported at once" '! echo "$out" | grep -qE "CW-3[23]: cloud session https://claude.ai/code/session_cw3[23] pushed" && jq -e --arg a "$CW32_H2" --arg b "$CW33_H2" "(.ended | map(select(.key == \"CW-32\"))[0] | .unclaimed.head == \$a) and (.ended | map(select(.key == \"CW-33\"))[0] | .unclaimed.head == \$b)" "$T/state-cl/cloud-archived.json" >/dev/null'
+# Still unclaimed past the grace: each is the abandoned session's push.
 node -e 'const fs = require("fs"); const file = process.argv[1]; const f = JSON.parse(fs.readFileSync(file, "utf8"));
-  for (const e of f.ended) if (e.key === "CW-32") e.unclaimed.at = new Date(Date.now() - 3600e3).toISOString();
+  for (const e of f.ended) if (e.key === "CW-32" || e.key === "CW-33") e.unclaimed.at = new Date(Date.now() - 3600e3).toISOString();
   fs.writeFileSync(file, JSON.stringify(f))' "$T/state-cl/cloud-archived.json"
 out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1743 a move the new cloud session never claims is reported as the abandoned session's push and recorded for needs-you" 'echo "$out" | grep -qF "CW-32: cloud session https://claude.ai/code/session_cw32 pushed feat/CW-32 to ${CW32_H2:0:7} after desk recorded it abandoned at 2026-11-28T10:00:00Z, while its new writer worked the PR: needs-you asks you to archive it" && jq -e --arg h "$CW32_H2" "(.ended | map(select(.key == \"CW-32\"))[0] | .pushed_head == \$h and .pushed_at != null)" "$T/state-cl/cloud-archived.json" >/dev/null'
+check "issue-1743 a push the local writer did not make is reported as the abandoned session's and recorded for needs-you" 'echo "$out" | grep -qF "CW-33: cloud session https://claude.ai/code/session_cw33 pushed feat/CW-33 to ${CW33_H2:0:7} after desk recorded it abandoned" && jq -e --arg h "$CW33_H2" "(.ended | map(select(.key == \"CW-33\"))[0] | .pushed_head == \$h and .pushed_at != null)" "$T/state-cl/cloud-archived.json" >/dev/null'
 q set CW-34 merged_at=null; rm -rf "$T/cw32" "$T/cw33" "$T/cw33-old"; rm -f "$T/cloud-comments.json"
 # Both are taken off the finished list for what follows: recorded archived, as the person's done would.
 q set CW-30 merged_at=null; q set CW-31 merged_at=null; rm -f "$T/cloud-sent" "$T/cloud-sent-msg"; rm -rf "$T/cw30"

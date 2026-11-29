@@ -4689,42 +4689,50 @@ function lateCloudPush(t, head, { strip = true, writer = null } = {}) {
 }
 
 // Whether the move of watched abandoned session `e`'s branch to `head` (e.writer, lateCloudPush) is that
-// session's push rather than its new writer's: -> { pushed: true, head } where it is, { writer: true }
-// where the move is the writer's (the record then watches from `head`), { unclaimed } where a cloud
-// writer has not yet claimed it (recorded on `e`, so its grace runs from when it was first seen), or
-// { wait } where it cannot be told this pass. The pass's own rewrite of the branch (`t.pass_rewrite`,
-// rewriteCloudCommits) is the writer's.
-//   local writer   every commit the branch gained past e.head, not on the default branch, was made in
-//                  the writer's worktree (cloud-worker.mjs writerMade); one it did not make, or a head
-//                  it does not have, is the abandoned session's
-//   cloud writer   a `desk:pushed` PR comment of the new session's since it started names the head
-//                  (cloud-worker.mjs writerSaid). One saying its leased push was refused is the
-//                  abandoned session's push, and so is a head still unclaimed CLOUD_CLAIM_GRACE_MS
-//                  after it was first seen
+// session's push rather than a writer of ticket `t`'s since: -> { pushed: true, head } where it is,
+// { writer: true } where the move is a writer's (the record then watches from `head`), { unclaimed }
+// where no writer has claimed it yet (recorded on `e`, so its grace runs from when it was first seen),
+// or { wait } where it cannot be told this pass. Whoever wrote the PR since (the first new writer, a
+// later try's local worker or cloud session, the pass itself) is a writer, each told apart so:
+//   the pass       its own rewrite of the branch (`t.pass_rewrite`, rewriteCloudCommits)
+//   local worker   every commit the branch gained past e.head, not on the default branch, was made in
+//                  the worktree it worked in (cloud-worker.mjs writerMade): the first writer's, or the
+//                  ticket's own
+//   cloud session  a `desk:pushed` PR comment since the first writer started names the head
+//                  (cloud-worker.mjs writerSaid); every session on the PR after an abandoned one is
+//                  told to claim each push (cloudFixPrompt, and a sent try's lease, sendCloudFix)
+// A refused-lease comment that does not name the pass's rewrite, or a head no writer claims within
+// CLOUD_CLAIM_GRACE_MS of being first seen, is the abandoned session's push.
 function abandonedPushed(e, head, t) {
-  if (t?.pass_rewrite?.sha && t.pass_rewrite.sha === head) return { writer: true };
+  const rewrite = t?.pass_rewrite?.sha ?? null;
+  if (rewrite && rewrite === head) return { writer: true };
   const w = e.writer ?? {};
-  if (w.kind === 'local') {
-    if (!w.worktree || !existsSync(w.worktree)) return { wait: `its new writer's worktree ${w.worktree ?? '(not recorded)'} is gone, so its push cannot be told from the session's` };
-    const has = shOut('git', ['-C', w.worktree, 'cat-file', '-e', `${head}^{commit}`]);
-    if (!has.ok) return { pushed: true, head };
-    const gained = shOut('git', ['-C', w.worktree, 'rev-list', head, `^${e.head}`, `^refs/remotes/origin/${DEFAULT_BRANCH}`]);
-    const log = shOut('git', ['-C', w.worktree, 'reflog', '--format=%H %gs', 'HEAD']);
-    if (!gained.ok || !log.ok) return { wait: `its new writer's worktree could not be read (${lastLine((gained.ok ? log : gained).out)})` };
-    return writerMade(gained.out.split('\n').map((l) => l.trim()).filter(Boolean), madeHere(log.out)) ? { writer: true } : { pushed: true, head };
+  for (const wt of [...new Set([w.worktree, t?.worktree].filter(Boolean))]) {
+    if (!existsSync(wt) || !shOut('git', ['-C', wt, 'cat-file', '-e', `${head}^{commit}`]).ok) continue;
+    const gained = shOut('git', ['-C', wt, 'rev-list', head, `^${e.head}`, `^refs/remotes/origin/${DEFAULT_BRANCH}`]);
+    const log = shOut('git', ['-C', wt, 'reflog', '--format=%H %gs', 'HEAD']);
+    if (!gained.ok || !log.ok) return { wait: `the worktree ${wt} could not be read (${lastLine((gained.ok ? log : gained).out)})` };
+    if (writerMade(gained.out.split('\n').map((l) => l.trim()).filter(Boolean), madeHere(log.out))) return { writer: true };
   }
-  if (w.kind === 'cloud' && w.pr != null) {
-    const got = shOut('gh', ['pr', 'view', String(w.pr), '--repo', GH_REPO, '--json', 'comments'], { fresh: true });
+  const pr = w.pr ?? t?.result?.pr ?? t?.fix?.pr ?? null;
+  let said = { pushed: [], refused: null };
+  if (pr != null) {
+    const got = shOut('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'comments'], { fresh: true });
     let comments = null;
     try { comments = got.ok ? JSON.parse(got.out)?.comments ?? [] : null; } catch { comments = null; }
-    if (!comments) return { wait: `PR #${w.pr}'s comments could not be read (${got.ok ? 'no comments in its reply' : lastLine(got.out)})` };
-    const said = writerSaid(comments, w.started);
-    if (said.refused) return { pushed: true, head };
-    if (claimedHead(said.pushed, head)) return { writer: true };
-    const seen = e.unclaimed?.head === head ? Date.parse(e.unclaimed.at) || Date.now() : Date.now();
-    return Date.now() - seen > CLOUD_CLAIM_GRACE_MS ? { pushed: true, head } : { unclaimed: { head, at: new Date(seen).toISOString() } };
+    if (!comments) return { wait: `PR #${pr}'s comments could not be read (${got.ok ? 'no comments in its reply' : lastLine(got.out)})` };
+    said = writerSaid(comments, w.started);
   }
-  return { wait: 'its new writer was not recorded' };
+  if (said.refused && !(rewrite && said.refused.head && rewrite.startsWith(said.refused.head))) return { pushed: true, head };
+  if (claimedHead(said.pushed, head)) return { writer: true };
+  const seen = e.unclaimed?.head === head ? Date.parse(e.unclaimed.at) || Date.now() : Date.now();
+  return Date.now() - seen > CLOUD_CLAIM_GRACE_MS ? { pushed: true, head } : { unclaimed: { head, at: new Date(seen).toISOString() } };
+}
+
+// Whether ticket `t`'s PR branch has an abandoned session still on watch (lateCloudPush), so whoever
+// writes it now must lease and claim its pushes (cloud-worker.mjs cloudFixMsg `lease`).
+function guardedBranch(t) {
+  try { return [...readEnded(STATE).values()].some((e) => e.key === t.key && e.writer && !e.pushed_at && !e.error); } catch { return true; }
 }
 
 // PR #`pr`'s head now, read fresh before a fix try goes out to a cloud session: -> { head } or { why }.
@@ -4793,7 +4801,9 @@ function sendCloudFix(t) {
   const { scrubbed: _s, unfinished: _u, retried_at: _r, send_failed_at: _sf, send_error: _se, ...round } = c;
   if (!recordRunning(t.key, ['stage=cloud', `cloud=${JSON.stringify({ ...round, fix: cloudFixOut(f, at, head.head) })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'spawn_failed=null'],
     `its ${tryLabel(f)} was not sent to cloud session ${where}`)) return;
-  const sent = sendCloud(c.session, cloudFixMsg({ pr: f.pr, branch: t.branch, fix: f, rules: cloudRules() }), { env: cloudEnv(c) });
+  // Where an abandoned session on this PR is still watched (lateCloudPush), the session is told again to
+  // lease against the head read now and claim its pushes, so a later try's push is not taken for that one's.
+  const sent = sendCloud(c.session, cloudFixMsg({ pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(), lease: guardedBranch(t) ? head.head : null }), { env: cloudEnv(c) });
   if (sent.error) {
     // Back to queued as it was, its try unstarted.
     const back = ['state=triaged', `stage=${t.stage ?? 'null'}`, `result=${t.result ? JSON.stringify(t.result) : 'null'}`];
@@ -5910,11 +5920,15 @@ runSteps({
         .map(([sha, ref]) => [ref.slice('refs/heads/'.length), sha]));
       const at = new Date().toISOString();
       const records = [];
+      const unresolved = new Set();
       for (const e of watched) {
         const head = cloudPushedAfter(e, heads);
         if (!head) continue;
         if (e.writer) {
           const who = abandonedPushed(e, head, tickets[e.key]);
+          // Not told yet: its session is not ended below this pass, as the end's record would replace
+          // the watch and lose the move.
+          if ('wait' in who || who.unclaimed) unresolved.add(e.session);
           if ('wait' in who) {
             report.quiet.push(`${e.key}: cloud session ${e.url}, recorded abandoned, may have pushed ${e.branch} to ${head.slice(0, 7)}: ${who.wait}; read again next pass`);
             continue;
@@ -5935,6 +5949,7 @@ runSteps({
       const archive = toEnd.length && !DRY ? archiveListed(claudeHelp()) : false;
       for (const d of toEnd) {
         if (DRY) { report.advanced.push(`${d.key}: cloud session ${d.url} is finished (dry run: not ended)`); continue; }
+        if (unresolved.has(d.session)) { report.quiet.push(`${d.key}: cloud session ${d.url} is finished, and is ended once the move of ${d.branch} read above is told apart`); continue; }
         const got = endCloud(d.session, { archive, env: cloudEnv({ login: d.login }) });
         const head = d.branch ? heads.get(d.branch) ?? null : null;
         // Over a watch record (onWatch), the end replaces it: an ended session is watched from its end.

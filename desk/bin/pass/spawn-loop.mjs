@@ -99,10 +99,14 @@ export function* decideSpawn(s) {
   // Where it starts is decided now, not at admission (pass/shared.mjs placeAtStart): a cloud-able ticket
   // goes to the cloud while §3b "Cloud sessions at once" has room, and takes a local slot only as that
   // says; a local-only one, and a resume or handoff (which run here), takes a local slot. A fix try on
-  // a cloud PR whose session is gone (cloudFix 'new') is placed as a cloud-able ticket is.
+  // a cloud PR whose session is gone (cloudFix 'new') is placed as a cloud-able ticket is, except that a
+  // conflict try takes a free local slot whenever the cloud is full (issue-1743 AC3), not only one left
+  // spare all last pass beyond the local-only tickets' reserve: its PR cannot merge until it runs. While
+  // the person is using the computer it still waits for the cloud.
+  const conflictNew = s.cloudFix === 'new' && t.fix?.kind === 'conflict';
   const place = placeAtStart({
     able: startsInCloud(t) || s.cloudFix === 'new', cloudRoom: (s.cloudAttempts ?? 0) < (s.cloudSlots ?? 0), localRoom: s.attempts < s.slots,
-    localSpare: !!s.localSpare, reserve: s.reserve ?? 0, free: s.slots - s.attempts, personUse: !!s.personUse,
+    localSpare: !!s.localSpare || conflictNew, reserve: conflictNew ? 0 : s.reserve ?? 0, free: s.slots - s.attempts, personUse: !!s.personUse,
     ...(s.cloudLimit != null && !s.cloudHeld ? { cloudRunning: s.cloudRunning, cloudLimit: s.cloudLimit } : {}),
   });
   if (place.where == null) {
