@@ -23,8 +23,9 @@ const keys = [['PATRICK_AI_GATEWAY_API_KEY', 'x'], ['SLACK_BOT_TOKEN', 'x'], ['A
   ['DB_PASSWORD', 'x'], ['JWT_SECRET', 'x'], ['ANY', 'sk-abc'], ['ANY2', 'sk_live_1'], ['ANY3', 'xoxb-1'], ['AWS_ACCESS_KEY_ID', 'AKIAXYZ'], ['Q', '"sk-quoted"'],
   ['API-KEY', 'x'], ['STRIPE_WEBHOOK', 'whsec_1'], ['STRIPE_R', 'rk_live_1'], ['SLACK_WEBHOOK_URL', 'https://hooks.slack.com/services/T/B/x'],
   ['DISCORD_HOOK', 'https://discord.com/api/webhooks/1/x'], ['AWS_ACCESS_KEY_ID2', 'ASIAXYZ'], ['GH', 'ghp_1'], ['GOOGLE_API', 'AIzaX'],
-  ['SLACK_USER', 'xoxp-1'], ['DESK_STRIPE', 'sk_live_1']];
-const settings = [['DATABASE_URL', 'postgres://localhost/db'], ['LOG_LEVEL', 'debug'], ['PORT', '3000'], ['DESK_EXIT_KEY', 'DS-1'], ['KEYBOARD', 'us'], ['TOKENS_PER_MIN', '5']];
+  ['SLACK_USER', 'xoxp-1'], ['DESK_STRIPE', 'sk_live_1'], ['NEXT_PUBLIC_OOPS', 'sk_live_1']];
+const settings = [['DATABASE_URL', 'postgres://localhost/db'], ['LOG_LEVEL', 'debug'], ['PORT', '3000'], ['DESK_EXIT_KEY', 'DS-1'], ['KEYBOARD', 'us'], ['TOKENS_PER_MIN', '5'],
+  ['NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY', 'pk_test_1'], ['VITE_POSTHOG_KEY', 'phc_1'], ['NEXT_PUBLIC_MAPBOX_TOKEN', 'pk.x']];
 t('AC1 every key variable is a key, by name or value', keys.filter(([k, v]) => !isSecret(k, v)), []);
 t('AC4 no non-secret setting is a key, nor desk\'s own DESK_* variables', settings.filter(([k, v]) => isSecret(k, v)), []);
 
@@ -43,6 +44,9 @@ t('AC3 secretEnvNames reads an environment', secretEnvNames({ OPENAI_API_KEY: 'x
 const runtimeEnv = { OPENAI_API_KEY: 'x', CLAUDE_CODE_OAUTH_TOKEN: 'x', ANTHROPIC_API_KEY: 'x', GH_TOKEN: 'x', NPM_TOKEN: 'x', SLACK_BOT_TOKEN: 'x' };
 t('keepRuntime keeps the credentials the worker and an install run on', secretEnvNames(runtimeEnv, { keepRuntime: true }), ['OPENAI_API_KEY', 'SLACK_BOT_TOKEN']);
 t('without it every key goes', secretEnvNames(runtimeEnv).length, 6);
+const awsEnv = { AWS_SECRET_ACCESS_KEY: 'x', AWS_SESSION_TOKEN: 'x', OPENAI_API_KEY: 'x' };
+t('on Bedrock keepRuntime keeps the AWS credentials Claude Code signs in with',
+  [secretEnvNames({ ...awsEnv, CLAUDE_CODE_USE_BEDROCK: '1' }, { keepRuntime: true }), secretEnvNames(awsEnv, { keepRuntime: true }).length], [['OPENAI_API_KEY'], 3]);
 const crlf = stripEnvText('A=1\r\nOPENAI_API_KEY=sk-1\r\nB=2\r\n');
 t('AC1 a CRLF file has its key left out and keeps its line endings',
   [crlf.removed, crlf.text], [['OPENAI_API_KEY'], 'A=1\r\n# OPENAI_API_KEY left out by desk: workers hold no keys\r\nB=2\r\n']);
@@ -75,9 +79,20 @@ t('the copy keeps the source file\'s mode', (statSync(join(wt, '.env')).mode & 0
 // A copy made before keys were left out (a kept worktree, a batch base): --base takes them out in place.
 writeFileSync(join(wt, '.gitignore'), '.env\n.gitignore\n');
 writeFileSync(join(wt, '.env'), 'OLD_API_KEY=sk-old\nLOCAL=1\n');
-const rb = spawnSync('bash', [join(BIN, 'copy-env.sh'), '--base'], { cwd: wt, env: { ...base, DESK_CONFIG: cfg }, encoding: 'utf8' });
+writeFileSync(join(wt, 'apps/web/.env.local'), 'THEME=dark\nWEB_API_KEY=sk-w\n');
+const baseRun = () => spawnSync('bash', [join(BIN, 'copy-env.sh'), '--base'], { cwd: wt, env: { ...base, DESK_CONFIG: cfg }, encoding: 'utf8' });
+const rb = baseRun();
 t('AC1 --base takes the keys out of a copy already there and keeps its own settings',
   [rb.status, readFileSync(join(wt, '.env'), 'utf8')], [0, '# OLD_API_KEY left out by desk: workers hold no keys\nLOCAL=1\n']);
+t('AC1 an untracked copy git does not ignore is stripped too',
+  readFileSync(join(wt, 'apps/web/.env.local'), 'utf8'), 'THEME=dark\n# WEB_API_KEY left out by desk: workers hold no keys\n');
+if (process.getuid?.() !== 0) {
+  // A copy that can be neither read (stripped) nor removed may still hold a key: exit 3, which spawn-worker.sh refuses on.
+  writeFileSync(join(wt, '.env'), 'OLD_API_KEY=sk-old\n'); chmodSync(join(wt, '.env'), 0o000); chmodSync(wt, 0o555);
+  const r3 = baseRun();
+  chmodSync(wt, 0o755); chmodSync(join(wt, '.env'), 0o600);
+  t('a copy whose keys can be neither taken out nor removed is exit 3', [r3.status, /may still hold a key/.test(r3.stderr)], [3, true]);
+}
 
 // ---- with-lock.sh runs a worker's command with no key -----------------------------------------------
 const lockDir = join(T, 'locks'); mkdirSync(lockDir);

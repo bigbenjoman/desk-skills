@@ -6,9 +6,10 @@
 //   env-secrets.mjs names [--keep-runtime] print each variable in this environment that holds a key
 //
 // A variable holds a key when its name says so (*_KEY, *_TOKEN, *SECRET*, *PASSWORD*, `-` and `.`
-// read as `_`) or its value starts with a known key prefix (SECRET_VALUE). A DESK_* name is never a
-// key by name (DESK_EXIT_KEY is a ticket id), though its value still can be. Everything else in a file
-// is copied as it is, so a file of non-secret settings comes through whole.
+// read as `_`) or its value starts with a known key prefix (SECRET_VALUE). A DESK_* or public
+// client-side name (NOT_BY_NAME) is never a key by name (DESK_EXIT_KEY is a ticket id), though its
+// value still can be. Everything else in a file is copied as it is, so a file of non-secret settings
+// comes through whole.
 //
 // --keep-runtime leaves out the credentials the worker process itself and a dependency install run
 // on (RUNTIME): spawn-worker.sh and setup-worktree.sh clear the rest, and a worker's test run clears
@@ -21,11 +22,15 @@ const SECRET_VALUE = new RegExp(`^(${['sk-', 'sk_live_', 'sk_test_', 'rk_live_',
   'xoxe-', 'xapp-', 'AKIA', 'ASIA', 'AIza', 'ghp_', 'gho_', 'ghu_', 'ghs_', 'github_pat_', 'glpat-',
   'https://hooks.slack.com/', 'https://discord.com/api/webhooks/', 'https://discordapp.com/api/webhooks/']
   .map((p) => p.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('|')})`);
-const DESK_OWN = /^DESK_/;
+// Never a key by name: desk's own, and the client-side names a bundler ships to every browser
+// (a publishable key), whose value is public by design. Their value is still checked.
+const NOT_BY_NAME = /^(DESK_|NEXT_PUBLIC_|VITE_|PUBLIC_|EXPO_PUBLIC_|REACT_APP_|NUXT_PUBLIC_)/;
 const RUNTIME = /^(ANTHROPIC_|CLAUDE_)|^(GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|NPM_TOKEN|NODE_AUTH_TOKEN|NPM_AUTH_TOKEN|YARN_NPM_AUTH_TOKEN)$/;
+// Claude Code on Bedrock signs in with the AWS credentials in its environment.
+const BEDROCK_RUNTIME = /^(AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK)$/;
 
 export const isSecret = (name, value) =>
-  (!DESK_OWN.test(name) && SECRET_NAME.test(name.replace(/[-.]/g, '_')))
+  (!NOT_BY_NAME.test(name) && SECRET_NAME.test(name.replace(/[-.]/g, '_')))
   || SECRET_VALUE.test(String(value ?? '').trim().replace(/^["'`]/, ''));
 
 // The dotenv files a product's keys live in, as Read-rule globs: what a worker is refused to read
@@ -81,9 +86,11 @@ export function stripEnvText(text) {
 
 // The names in `env` whose variable holds a key, each a name a shell can unset; with keepRuntime, not
 // the credentials the worker process and an install run on (RUNTIME).
-export const secretEnvNames = (env = process.env, { keepRuntime = false } = {}) =>
-  Object.entries(env).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && isSecret(k, v) && !(keepRuntime && RUNTIME.test(k)))
-    .map(([k]) => k);
+export const secretEnvNames = (env = process.env, { keepRuntime = false } = {}) => {
+  const bedrock = !!env.CLAUDE_CODE_USE_BEDROCK && !/^(0|false)?$/i.test(env.CLAUDE_CODE_USE_BEDROCK);
+  const kept = (k) => keepRuntime && (RUNTIME.test(k) || (bedrock && BEDROCK_RUNTIME.test(k)));
+  return Object.entries(env).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && isSecret(k, v) && !kept(k)).map(([k]) => k);
+};
 
 function cli([cmd, ...args]) {
   if (cmd === 'strip' && args.length === 2) {

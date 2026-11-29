@@ -631,9 +631,6 @@ if [ -d "$WT" ] && [ ! -f "$MARKER" ]; then
   # ...but ALWAYS re-sync the harness rules and the agent links (a worktree created before either
   # existed has none), and re-apply the database rule, so the `database=` line below is true now.
   sync_local_settings; step_done settings
-  # A copy made before keys were left out still holds them: take them out, keeping its settings.
-  ( cd "$WT" && DESK_ENV_FROM="${FROZEN:+$MAIN}" bash "$DESK_ENV_DIR/copy-env.sh" --base ) || say "env files: copy-env.sh --base reported a problem (above)"
-  step_done env
   sync_agents lenient; step_done agents
   databases; step_done databases
   remigrate_if_needed; step_done migrate
