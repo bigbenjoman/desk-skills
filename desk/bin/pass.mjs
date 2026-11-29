@@ -3456,8 +3456,8 @@ const MAINT = await maintenance({
   // This pass's view, so a handoff harvested above and not yet written still holds the release.
   selfView: queue(),
   running: runningWorkers(queue()),
-  // A worker it ended leaves its stop row, as one the advance loop kills does: the resume deletes the
-  // exit file. One with no log yet printed no marker.
+  // A ticket's worker it stopped leaves its stop row, as one the advance loop kills does: the resume
+  // deletes the exit file. One with no log yet printed no marker.
   stop: (t) => {
     const r = stopForWindow(t, {
       live: registryOk ? live : null,
@@ -3473,7 +3473,9 @@ const MAINT = await maintenance({
         return report.failed.length === before ? { ok: true } : { ok: false, why: report.failed.at(-1) };
       },
     });
-    if (r.ok && r.pid) recordStopRow(t, advanceLog(t) ?? { h: '' }, [{ type: 'kill', key: t.key, pid: r.pid }]);
+    // One already gone, with no pid to end, died: it reads as killed. A base conflict fix is no ticket,
+    // so it has no queue row to record a stop against.
+    if (r.ok && !t.base_fix) recordStopRow(t, advanceLog(t) ?? { h: '' }, [r.pid ? { type: 'kill', key: t.key, pid: r.pid } : { type: 'stop', key: t.key, killed: true }]);
     return r;
   },
 });

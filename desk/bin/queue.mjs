@@ -419,6 +419,9 @@ function requeue(q, key, { handedBack = false } = {}) {
   let calls = null;
   let p = null;
   let pausedWip = null;
+  // The paused session this requeue sends away: its stop row is written once saved, from its log as it
+  // was before the round's files move aside.
+  let pausedStop = null;
   if (t.state === 'running') {
     // Read again under the lock: a resume of the same session since appends to the log, and a pass
     // started since would harvest it too.
@@ -431,6 +434,11 @@ function requeue(q, key, { handedBack = false } = {}) {
     if (!p && pausedGone(t)) {
       if (!holdPassLock(key)) throw new Error(`${key} is paused at a usage limit with no worker process, but a pass is running now and may resume it: requeue it again once the pass has finished`);
       pausedWip = keepPaused(t, key, 'its worker, paused at a usage limit, was gone and queue.mjs requeue sent it to a new one');
+      let text = '';
+      try { text = readFileSync(join(stateDir(), 'logs', `${key}.log`), 'utf8'); } catch { /* no log: no markers */ }
+      // Ended here by --end-paused, or gone on its own: a died session reads as killed.
+      const ended = endedLive?.key === key && endedLive.session === t.session_id;
+      pausedStop = { sid: t.session_id, text, actions: [ended ? { type: 'kill', key } : { type: 'requeue', key, killed: true }] };
     } else if (!p && pausedOnLimit(t)) {
       throw new Error(`${key} is paused at a usage limit, but its worker is still live (a process runs its session ${t.session_id}, or none could be checked): stop it first (queue.mjs stop ${key}), or it gets a second one`);
     } else if (!p) throw new Error(`${key} is running: stop its worker first, or it gets a second one`);
@@ -538,6 +546,7 @@ function requeue(q, key, { handedBack = false } = {}) {
   }
   save(q);
   if (parkedStop) stopRow(t, parkedStop.sid, p.text, [], parkedStop.after, 'requeue');
+  if (pausedStop) stopRow(t, pausedStop.sid, pausedStop.text, pausedStop.actions, t, 'requeue');
   if (pausedWip?.error) process.exitCode = EXIT.SHOW_PERSON;
   const wip = !pausedWip ? '' : `; its worker, ${resumeWaited ? 'waiting to resume after a usage limit' : 'paused at a usage limit, was gone'}: its work so far is ${keptText(pausedWip)}, and a new worker starts on whichever login the next spawn picks`;
   return `${key} requeued: ${placed}${wip}${harvested}${repointed}${pending.length ? `; held behind ${pending.join(', ')} until they merge` : ''}${fromStage ? `; it starts again at Stage ${fromStage}, where its last session was handed off` : ''}${bumped}${moved.length ? `; moved aside: ${moved.join(', ')}` : ''}${undrafted}`;

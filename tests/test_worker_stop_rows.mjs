@@ -76,6 +76,10 @@ t('AC3 hung after its DONE and killed: still done, and reaped',
   shape(row({ actions: act({ type: 'kill', pid: 9 }, 'worker-head', 'done'), markers: { done: 'pr=4' }, after: { state: 'done' } })),
   j(['done', false, 'AUTOPILOT_DONE', true, 'record-done', 'desk', null]));
 
+t('a maintenance stop of a session already gone, with no pid to end: killed, not reaped',
+  shape(row({ actions: act({ type: 'stop', killed: true }), markers: {}, after: { state: 'triaged', resume: 'maintenance' } })),
+  j(['killed', true, null, false, 'resume-maintenance', 'desk', null]));
+
 t('a session the pass ended, or saw end, is not left running',
   row({ actions: act({ type: 'kill', pid: 9 }, 'park'), markers: {}, after: { state: 'parked' }, live: true }).left_running, false);
 t('a live session the pass parked with no pid to end is marked left running',

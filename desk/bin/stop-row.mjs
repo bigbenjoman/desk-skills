@@ -1,11 +1,12 @@
-// The stop row every worker session that ends leaves in its exit file ($DESK_STATE/workers/<key>.exit.json,
+// The stop row every ticket's worker session that ends leaves in its exit file ($DESK_STATE/workers/<key>.exit.json,
 // beside the { session, code, at } spawn-worker.sh writes), so why sessions stop is read from data
 // rather than rebuilt from logs. Each stopper writes it once it has acted on the ended session, through
 // recordSessionStop: the pass for a dead session's exit handling, the kill it makes of a wedged or hung
 // one (pass/advance.mjs) and a maintenance window's stop; queue.mjs for the session stop ends and the
 // exited park requeue harvests. Each row is also appended to <key>.stops.jsonl beside it, since the next
 // session's spawn deletes the exit file. Kept apart from worker-stop.mjs, whose `exit` command the spawn's
-// wrapper runs, so that command loads none of the queue modules this one reads.
+// wrapper runs, so that command loads none of the queue modules this one reads. A base conflict fix's
+// session writes none: it is the queue's base_fix, not a ticket, so it has no ticket row to read.
 //
 //   class                done, parked, failed, handoff or killed. What the session's last end marker says
 //                        (logMarkers): done, parked, handoff (a stop for a planned reboot is one: its
