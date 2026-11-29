@@ -60,13 +60,16 @@ const ROOT = join(T, 'checkouts', 'acme__studia-web');
 const TREE = join(`${ROOT}-worktrees`, 'SV-3880');
 mkdirSync(ROOT, { recursive: true });
 mkdirSync(TREE, { recursive: true });
+// SV-3882's worktree is where the queue recorded it, not <worktrees>/SV-3882.
+const MOVED = join(`${ROOT}-worktrees`, 'sv-3882-moved');
+mkdirSync(MOVED, { recursive: true });
 mkdirSync(join(CFG, 'repos', 'acme__studia-web'), { recursive: true });
 writeFileSync(join(CFG, 'repos', 'acme__studia-web', 'config.md'), `## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${ROOT}\` |\n\n`
   + '## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | `3000` | `3700` |\n| Autopilot worker concurrency | `30 / 30` | `30 / 30` |\n'
   + '| Subscription | `default` | `ops@studia.example` |\n');
 mkdirSync(join(DH, 'repos', 'acme__studia-web'), { recursive: true });
 writeFileSync(join(DH, 'repos', 'acme__studia-web', 'queue.json'), JSON.stringify({ version: 1, batch: 'w', concurrency: 30,
-  tickets: { 'SV-3880': { key: 'SV-3880', state: 'queued' }, 'SV-3881': { key: 'SV-3881', state: 'running' } } }));
+  tickets: { 'SV-3880': { key: 'SV-3880', state: 'queued' }, 'SV-3881': { key: 'SV-3881', state: 'running' }, 'SV-3882': { key: 'SV-3882', state: 'parked', worktree: MOVED } } }));
 
 // ---- the stub claude and the stand-in node-pty
 mkdirSync(STUBS, { recursive: true });
@@ -226,6 +229,9 @@ t('AC3 nothing ran for any of them', [starts().length - before, existsSync(join(
 const resumed = await raw.open({ argv: ['claude', '--resume', opened.sessionId], cwd: TREE });
 t('a resume of a session the daemon opened runs', [resumed.ok, await until(() => starts().length === before + 1), starts().at(-1)?.argv], [true, true, ['--resume', opened.sessionId]]);
 await raw.kill(resumed.id);
+const movedOpen = await B.terminals.openSkill({ repo: 'acme__studia-web', skill: 'desk-ticket', ticket: 'SV-3882' });
+t('a ticket opens in the worktree the queue recorded for it', [movedOpen.ok, await until(() => starts().at(-1)?.cwd === realpathSync(MOVED)), starts().at(-1)?.repoDir], [true, true, MOVED]);
+if (movedOpen.ok) await raw.kill(movedOpen.id);
 
 // ---- the daemon gone: the server reports terminals unavailable and refuses to open one
 daemon.kill('SIGTERM');

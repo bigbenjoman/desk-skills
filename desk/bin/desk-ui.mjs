@@ -92,6 +92,7 @@ import { socketPath as ptydSocket } from './desk-ptyd.mjs';
 import { AGENTS, forwardOnMain, gitIn, oldCode, readInstalled, runningVersion } from './installed.mjs';
 import { loginEnv, readSubscriptions, repoSubscription, tilde } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
+import { claimWorktree } from './claims.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
 import { agentLoaded, launchctl, launchdDomain as domain, loadAgent, platform, unloadAgent } from './run-by.mjs';
 
@@ -635,7 +636,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
 
   // Opens `/<skill> [ticket]` in a terminal the pty daemon hosts, on the repo's subscription: in the
-  // ticket's worktree (<§2 Worktrees directory>/<ticket>) where it has one, else the repo's checkout;
+  // ticket's worktree (the one the queue recorded, else <§2 Worktrees directory>/<ticket>) where it has
+  // one, else the repo's checkout;
   // refused while a worker runs the ticket. The argv is built here; the daemon checks it again.
   // `o` is { repo: slug, skill, ticket?, login?, cols?, rows? }. -> the daemon's answer ({ ok, id,
   // sessionId, pid } plus cwd and subscription) or { ok: false, error: { code, message } }
@@ -654,8 +656,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     let cwd = root;
     if (ticket) {
       if (batches.some((b) => b.q?.tickets?.[ticket]?.state === 'running')) return no('running', `A worker is running ${ticket} in its worktree, so nothing opened: wait for it to finish.`);
-      const trees = E.repoDirs(slug).worktrees;
-      if (trees && existsSync(join(trees, ticket))) cwd = join(trees, ticket);
+      const rec = batches.map((b) => b.q?.tickets?.[ticket]).find(Boolean);
+      cwd = claimWorktree({ ...rec, key: ticket }, E.repoDirs(slug).worktrees) ?? root;
     }
     const chosen = chooseLogin(Q, all, slug, main.repo, other, 'terminal');
     if (chosen.refuse) return no(chosen.refuse[1], chosen.refuse[2]);
