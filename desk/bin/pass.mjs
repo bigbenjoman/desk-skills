@@ -3707,6 +3707,9 @@ if (process.env.AUTOPILOT_WORKER_CAP !== 'off' && MACHINE_CAP != null && !DRY) (
   const mem = readMeminfo() ?? { availGb: Math.round(availGB * 10) / 10, swapGb: null };
   const openPrs = [fresh, ...otherRepos.map((o) => o.q).filter(Boolean)]
     .reduce((n, qq) => n + Object.values(qq.tickets ?? {}).filter((t) => prStatusOf(t)?.state === 'OPEN').length, 0);
+  // The cap is the machine's, so busy counts every repo's local workers this pass can read (each queue's
+  // running local tickets and base conflict fix, as borrow.mjs counts them), not only this batch's.
+  const localElsewhere = otherRepos.filter((o) => o.q).reduce((n, o) => n + Object.values(o.q.tickets ?? {}).filter(runningHere).length + (o.q.base_fix?.running ? 1 : 0), 0);
   const reading = {
     busy: running.length + localElsewhere + SLOTS_SNAP.ownBaseFix + SLOTS_SNAP.auditWorkers,
     ready: spawnableLocal.length, availGb: mem.availGb, swapGb: mem.swapGb, lockShare: lockShareOf(LOCK_QUEUE),
