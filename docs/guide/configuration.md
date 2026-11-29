@@ -130,7 +130,9 @@ another. To add a login from the command line:
 2. `desk-env logins check` lists it with its account and plan once it is signed in.
 3. `desk-env logins default claude <name>` makes it the default for every repo here, or
    `desk-env subscription set <repo slug> <email>` pins one repo to it (that repo's config §3b
-   Subscription).
+   Subscription). For a repo whose workers run in the cloud, the switch prints the one-time command
+   a login that has not yet trusted the repo's checkout needs; until it is run, that repo's cloud
+   tickets run on this computer. `desk-env logins check` lists, per login, the repos it has not trusted.
 
 desk-q does the same in view 6: press `a` to add a login, then choose the default there.
 

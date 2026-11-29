@@ -147,6 +147,16 @@ export function firstRunGaps(login, checkout) {
   if (projects[root]?.[FIRST_RUN.imports.key] !== true && externalImports(login, root).length) gaps.push('imports');
   return { gaps, file };
 }
+// The repos of `repos` ({ slug, checkout }) whose checkout `login` has a first-run prompt still to answer
+// for, each with the prompts' names and the one-time command that answers them (firstRunFix). One whose
+// .claude.json does not parse is left out, as firstRunGaps asks nothing of it.
+//   -> [{ slug, checkout, gaps, names, fix }]
+export function untrustedRepos(login, repos) {
+  return repos.flatMap((r) => {
+    const { gaps } = firstRunGaps(login, r.checkout);
+    return gaps.length ? [{ ...r, gaps, ...firstRunFix(gaps, login, r.checkout) }] : [];
+  });
+}
 
 // `in rotation`, `In-Rotation` and `in  rotation` are one rule; anything else is null.
 const ruleWords = (v) => String(v ?? '').trim().toLowerCase().replace(/[\s-]+/g, ' ');
