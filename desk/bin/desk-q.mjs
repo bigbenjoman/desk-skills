@@ -181,6 +181,7 @@ import {
   portClashes,
   psRows,
   releaseCommand,
+  repoCheckouts,
   repoConfigValue,
   repoConfigValues,
   repoDirs,
@@ -300,6 +301,7 @@ import {
   repoSubscription,
   signInParts,
   toolDefault,
+  untrustedRepos,
 } from './logins.mjs';
 import {
   LEASE_KINDS,
@@ -2908,11 +2910,12 @@ export function loginsNow(repos, now) {
 // `fallbackAt` is switchShares' figures while Claude has a fallback login, and the fallback's own line
 // (in `others`) carries them, else the default's line does.
 function claudeSide(repos, now, subs) {
-  const { defaults: { claude: login }, fallback, bySlug } = loginUses(subs);
+  const uses = loginUses(subs);
+  const { defaults: { claude: login }, fallback, bySlug } = uses;
   if (!login) return null;
   const reading = readUsage({ dirs: stateDirs({ self: usageDir() }), login, now });
-  const on = (s) => s.source === 'default' || s.login?.dir === login.dir;
-  const follows = (slug) => !bySlug.has(slug) || on(bySlug.get(slug));
+  const on = (s) => onDefault(s, login);
+  const follows = followsDefault(uses);
   const ats = fallback ? switchShares(repos, follows) : [];
   // Every other Claude login with a reading of its own, whatever its rule: its own figures and resets.
   const others = usageByLogin({ now }).filter((x) => x.login.dir !== login.dir && x.reading.at != null)
@@ -3055,6 +3058,10 @@ function loginUses(subs = readSubscriptions(subscriptionsPath())) {
     pinned: subsOf.filter((s) => s.source === 'row' && s.login), following: subsOf.filter((s) => s.source === 'default').map((s) => s.slug),
     bySlug: new Map(subsOf.map((s) => [s.slug, s])) };
 }
+// Whether repo subscription `s` runs on Claude default `login`: a `default` row, or one naming its email.
+const onDefault = (s, login) => s.source === 'default' || (!!login && s.login?.dir === login.dir);
+// loginUses' `uses` -> (slug) => whether that repo's work runs on the Claude default, a repo with no row too.
+const followsDefault = ({ defaults: { claude }, bySlug }) => (slug) => !bySlug.has(slug) || onDefault(bySlug.get(slug), claude);
 // A batch here holding its work on login `l` at a usage limit (call-login.mjs holdOn, the hold the pass
 // and the decider wait on) as a limit `out`: { at, type }, `at` null with no reset time; null with none.
 // A hold naming no login is on the pass's own, which desk-q shares.
@@ -3089,8 +3096,13 @@ function usageTable(repos, now, checked = null) {
   // One login of a tool is its default, whatever the file says.
   for (const list of [claude, codex]) if (list.length === 1) list[0].use = { ...list[0].use, def: list[0].login, isDefault: true };
   for (const x of claude) x.limit = limitOf(x, now);
-  const fallbackAt = uses.fallback ? switchShares(repos, (slug) => !uses.bySlug.has(slug) || uses.following.includes(slug)) : [];
-  return { claude, codex, fallbackAt, following: uses.following.map((slug) => repoName(repos, slug)), repos: repoUses(repos, uses.bySlug) };
+  const follows = followsDefault(uses);
+  const fallbackAt = uses.fallback ? switchShares(repos, follows) : [];
+  // A switch at the share skips a fallback with a first-run prompt still to answer in a following repo's
+  // checkout, as the pass does (pass.mjs fallbackUsable).
+  let fallbackUntrusted = false;
+  if (fallbackAt[0] < 100) try { fallbackUntrusted = untrustedRepos(uses.fallback, repoCheckouts().filter((r) => follows(r.slug))).length > 0; } catch { /* unreadable: as trusted */ }
+  return { claude, codex, fallbackAt, fallbackUntrusted, following: uses.following.map((slug) => repoName(repos, slug)), repos: repoUses(repos, uses.bySlug) };
 }
 
 // A Claude subscription's limit while it holds: a batch's usage hold on it, else a window its newest
@@ -3268,7 +3280,7 @@ function usageHeadline(t, now) {
   const past = def && t.claude.some((x) => x.use?.isFallback) ? pastSwitch(t, def, now) : null;
   if (past) {
     const at = [[loginLabel(def.login), BOLD], [`, the default, is at ${past.pct}% of its ${limitWord(past.type)} limit, past the switch to the fallback at ${switchAt(t)}%. `, GREY]];
-    return segLine(fb ? [...at, ['New work of the repos following it starts on ', GREY], [loginLabel(fb.login), BOLD], [', the fallback, until it resets.', GREY]]
+    return segLine(fb && !t.fallbackUntrusted ? [...at, ['New work of the repos following it starts on ', GREY], [loginLabel(fb.login), BOLD], [', the fallback, until it resets.', GREY]]
       : [...at, ['New work stays on it, as the fallback has no room to take it.', GREY]]);
   }
   const wrong = t.claude.find((x) => x.check?.state === 'wrong account');
