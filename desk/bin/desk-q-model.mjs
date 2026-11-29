@@ -2872,31 +2872,24 @@ function claudeSide(repos, now, subs) {
   if (!login) return null;
   const reading = readUsage({ dirs: stateDirs({ self: usageDir() }), login, now });
   const on = (s) => s.source === 'default' || s.login?.dir === login.dir;
-  const limit = limitOf({ out: holdOut(repos, login, now), reading }, now);
   return { login, name: loginLabel(login), reading, n: claudeLogins().length, pinned: [...bySlug.values()].filter((s) => !on(s)).length, bySlug,
-    follows: (slug) => !bySlug.has(slug) || on(bySlug.get(slug)), limit, others: othersOn(repos, now, login, uses, limit) };
+    follows: (slug) => !bySlug.has(slug) || on(bySlug.get(slug)),
+    limit: limitOf({ out: holdOut(repos, login, now), reading }, now), others: othersOn(repos, now, login, uses) };
 }
+// The repo rows of loginUses' `uses` pinned to Claude login `l`.
+const pinnedTo = (uses, l) => uses.pinned.filter((s) => s.login.dir === l.dir);
 // The Claude logins other than the default `def` that new work runs on: each one a configured repo is
-// pinned to, and the fallback while it takes the new work of the repos following the default (a pass
-// here recorded the switch in its queue's login_fallback and that limit has not reset, or the default is
-// at its limit `limit` and the fallback is not). Each is a side { login, name, reading, pinned, fallback },
-// `pinned` how many repos are pinned to it; the most repos pinned first.
-function othersOn(repos, now, def, uses, limit) {
-  const dirs = stateDirs({ self: usageDir() });
-  const byDir = new Map();
-  const add = (l) => {
-    if (!byDir.has(l.dir)) byDir.set(l.dir, { login: l, name: loginLabel(l), reading: readUsage({ dirs, login: l, now }), pinned: 0, fallback: false });
-    return byDir.get(l.dir);
-  };
-  for (const s of uses.pinned) if (s.login.dir !== def.dir) add(s.login).pinned++;
+// pinned to, and the fallback while a pass here has switched new work to it (its queue's login_fallback
+// names it, the call fallback-login.mjs made, and the limit it was for has not reset). Each is a side
+// { login, name, reading, pinned, fallback }, `pinned` how many repos are pinned to it; the most first.
+function othersOn(repos, now, def, uses) {
   const fb = uses.fallback;
-  if (fb && fb.dir !== def.dir) {
-    const live = (rec) => rec?.login === fb.name && !(rec.resets_at != null && now >= rec.resets_at * 1000);
-    const switched = withOthers(repos).some((r) => (r.batches ?? [r]).some((b) => live(b.q?.login_fallback)));
-    const room = () => !limitOf({ out: holdOut(repos, fb, now), reading: readUsage({ dirs, login: fb, now }) }, now);
-    if (switched || (limit && room())) add(fb).fallback = true;
-  }
-  return [...byDir.values()].sort((a, b) => b.pinned - a.pinned || a.name.localeCompare(b.name));
+  const live = (rec) => rec?.login === fb.name && !(rec.resets_at != null && now >= rec.resets_at * 1000);
+  const switched = !!fb && fb.dir !== def.dir && withOthers(repos).some((r) => (r.batches ?? [r]).some((b) => live(b.q?.login_fallback)));
+  const logins = new Map([...uses.pinned.map((s) => s.login), ...(switched ? [fb] : [])].filter((l) => l.dir !== def.dir).map((l) => [l.dir, l]));
+  const dirs = stateDirs({ self: usageDir() });
+  return [...logins.values()].map((l) => ({ login: l, name: loginLabel(l), reading: readUsage({ dirs, login: l, now }), pinned: pinnedTo(uses, l).length, fallback: switched && l.dir === fb.dir }))
+    .sort((a, b) => b.pinned - a.pinned || a.name.localeCompare(b.name));
 }
 function codexSide(now, subs) {
   const login = toolDefault(subs, 'codex');
@@ -3049,7 +3042,7 @@ function usageTable(repos, now, checked = null) {
   let uses = { defaults: {}, fallback: null, pinned: [], following: [], bySlug: new Map() };
   try { uses = loginUses(); } catch { /* an unreadable file: every login unused */ }
   const useOf = (l) => ({ def: uses.defaults[l.tool] ?? null, isDefault: uses.defaults[l.tool]?.dir === l.dir, isFallback: l.tool === 'claude' && uses.fallback?.dir === l.dir,
-    pinned: l.tool === 'claude' ? uses.pinned.filter((s) => s.login.dir === l.dir).map((s) => repoName(repos, s.slug)) : [] });
+    pinned: l.tool === 'claude' ? pinnedTo(uses, l).map((s) => repoName(repos, s.slug)) : [] });
   // With accounts pinned every account has a row, its folder there or not: a pinned account whose folder
   // is gone shows as not signed in, with the command that signs it in (and makes the folder).
   const listed = claudeLogins();

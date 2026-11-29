@@ -214,19 +214,20 @@ const PINNED2 = [`Claude  ben.lavender@me.com  ${BARS}  │ default · 2 repos p
 t('issue-1842 AC2/AC4 two repos pinned to another login: two lines, at 175 columns', await at175(), PINNED2);
 t('issue-1842 AC3 two repos pinned: the same two lines in plain output on home', lines().join('\n'), PINNED2);
 t('issue-1842 AC3 and on the tab of a repo following the default', tabLines().join('\n'), PINNED2);
-// AC2: the fallback taking new work while the default is at its 5-hour limit.
+// AC2: the fallback taking new work: the default is at its 5-hour limit until 14:05 and a pass here
+// switched new work to the fallback (its queue's login_fallback, until that limit resets).
 subscriptions([CLAUDE[0], CLAUDE[1], ['claude', 'spare', '~/.claude-logins/spare', 'fallback']]);
-repos();
 claudeReading(null, [1, at(24, 14, 5)], [0.61, at(27, 6, 0)]);
+repos(null, null, { login: 'spare', type: 'five_hour', resets_at: at(24, 14, 5) });
 const FULL = `Claude  ben.lavender@me.com  5h ██████████ 100% 14:05 · 7d ██████···· 61% Tue 06:00  │ default`;
 const FALLBACK = [FULL, `        ${'ben@studia.io'.padEnd(W)}  ${SPARE_BARS}  │ fallback · new work runs here`].join('\n');
 t('issue-1842 AC2/AC4 the fallback in use: two lines, at 175 columns', await at175(), FALLBACK);
 t('issue-1842 AC3 the fallback in use: the same two lines in plain output, on home and on the repo tab',
   [lines(), tabLines()].map((x) => x.join('\n')).join('\n'), [FALLBACK, FALLBACK].join('\n'));
-// A fallback at its own limit takes no work, so it has no line.
-claudeReading('spare', [1, at(24, 15, 0)], [0.04, at(29, 22, 0)], 2);
-t('issue-1842 a fallback at its limit too has no line', lines().join('\n'), FULL);
-claudeReading('spare', [0.0, at(24, 15, 0)], [0.04, at(29, 22, 0)], 3);
+// The default at its limit alone is not the fallback in use: with no switch recorded (the pass found the
+// fallback not signed in, say) new work waits, so there is no fallback line.
+repos();
+t('issue-1842 AC1 the default at its limit with no switch recorded: one line', lines().join('\n'), FULL);
 // The default with room again: the fallback's line goes, unless a pass here recorded the switch and
 // that limit has not reset.
 claudeReading(null, [0.31, at(24, 14, 5)], [0.61, at(27, 6, 0)]);
