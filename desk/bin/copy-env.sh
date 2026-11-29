@@ -23,8 +23,8 @@
 #
 # --existing, for a worker's worktree on every start (spawn-worker.sh) and a kept one's setup
 # (setup-worktree.sh): only takes the key variables out of the untracked files already there, and
-# never creates one: a fresh copy is setup's, which applies the database rule to it. With §4 Env files
-# `none` or unset it still strips every untracked file whose name is an env file's (env-secrets.mjs
+# never creates one: a fresh copy is setup's, which applies the database rule to it. Whatever §4 Env
+# files says, it also strips every untracked file whose name is an env file's (env-secrets.mjs
 # ENV_FILE_NAMES), since a copy made under an earlier row may still be there.
 #
 # Exit 0 done, 1 a file missing or refused, 3 a file that may still hold a key: it could neither be
@@ -51,6 +51,21 @@ strip_here(){
   elif [ -n "$left" ]; then echo "[copy-env] $rel already there (took out, as keys: $(printf '%s' "$left" | tr '\n' ' '))"; fi
 }
 untracked(){ [ -f "$1" ] && ! git ls-files --error-unmatch -- "$1" >/dev/null 2>&1; }
+# Every untracked file named as an env file, outside node_modules, has its keys taken out: a copy made
+# under an earlier row may still be there. A listing that fails leaves any such file unchecked, so it
+# is exit 3, as a key left in place is.
+strip_named(){
+  local specs=() p found rel
+  while IFS= read -r p; do if [ -n "$p" ]; then specs+=("$p"); fi; done < <(node "$DESK_ENV_DIR/env-secrets.mjs" pathspecs </dev/null || true)
+  [ "${#specs[@]}" -gt 0 ] || { echo "[copy-env] FAIL: could not list the env file names, so an env file may still hold a key" >&2; exit 3; }
+  found="$(git ls-files -z -o -- "${specs[@]}" ':(exclude,glob)**/node_modules/**' | tr '\0' '\n')" \
+    || { echo "[copy-env] FAIL: could not list the untracked env files, so one may still hold a key" >&2; exit 3; }
+  while IFS= read -r rel; do
+    if [ -n "$rel" ] && untracked "$rel" && ! [ "$main_root/$rel" -ef "$rel" ]; then strip_here "$rel"; fi
+  done <<EOF_FOUND
+$found
+EOF_FOUND
+}
 
 files=""; rc=0
 files="$(node "$DESK_ENV_MJS" list env-files 2>/dev/null)" || rc=$?
@@ -61,18 +76,7 @@ if [ "$rc" -ne 0 ] || [ -n "$none" ]; then
     echo "[copy-env] FAIL: config §4 \"Env files\" is not set — run /desk-setup (write \`none\` if the repo needs none). Refusing to guess." >&2
     exit 1
   fi
-  # No row to read: every untracked file named as an env file is, outside node_modules. A listing
-  # that fails leaves any such file unchecked, so it is exit 3, as a key left in place is.
-  specs=()
-  while IFS= read -r p; do if [ -n "$p" ]; then specs+=("$p"); fi; done < <(node "$DESK_ENV_DIR/env-secrets.mjs" pathspecs </dev/null || true)
-  [ "${#specs[@]}" -gt 0 ] || { echo "[copy-env] FAIL: could not list the env file names, so an env file may still hold a key" >&2; exit 3; }
-  found="$(git ls-files -z -o -- "${specs[@]}" ':(exclude,glob)**/node_modules/**' | tr '\0' '\n')" \
-    || { echo "[copy-env] FAIL: could not list the untracked env files, so one may still hold a key" >&2; exit 3; }
-  while IFS= read -r rel; do
-    if [ -n "$rel" ] && untracked "$rel" && ! [ "$main_root/$rel" -ef "$rel" ]; then strip_here "$rel"; fi
-  done <<EOF_FOUND
-$found
-EOF_FOUND
+  strip_named
   exit "$missing"
 fi
 
@@ -110,4 +114,6 @@ done <<EOF_FILES
 $files
 EOF_FILES
 
+# A path the row no longer lists may still hold a copy made under an earlier one.
+if [ "$MODE" = existing ]; then strip_named; fi
 exit "$missing"

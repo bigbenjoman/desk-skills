@@ -74,6 +74,19 @@ t('AC1 a key assignment inside a closed multi-line value leaves the block out',
   [late.removed, late.text.includes('abc')], [['NOTE'], false]);
 t('AC4 a multi-line setting with an assignment of a setting inside comes through whole',
   stripEnvText('NOTE="a\nLOG_LEVEL=debug\n"\n').text, 'NOTE="a\nLOG_LEVEL=debug\n"\n');
+const commented = stripEnvText('# OPENAI_API_KEY=sk-1\n\n#export SLACK_BOT_TOKEN=x\n\n# old: sk_live_0123456789abcdef\n\n# Asia region, sk-learn\nA=1\n');
+t('AC1 a commented-out key, or a key on a comment, is left out; other comments stay',
+  [commented.removed, commented.text], [['OPENAI_API_KEY', 'SLACK_BOT_TOKEN'],
+    '# OPENAI_API_KEY left out by desk: workers hold no keys\n\n# SLACK_BOT_TOKEN left out by desk: workers hold no keys\n\n# a line left out by desk: workers hold no keys\n\n# Asia region, sk-learn\nA=1\n']);
+const commentedPem = stripEnvText('# K="-----BEGIN PRIVATE KEY-----\n# MIIabc\n# -----END PRIVATE KEY-----"\nA=1\n');
+t('AC1 a commented-out multi-line key goes whole', [commentedPem.removed, commentedPem.text], [['K'], '# K left out by desk: workers hold no keys\nA=1\n']);
+const pem = stripEnvText('GCP_KEY=-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\nAbCd==\n-----END PRIVATE KEY-----\n\nMODE=x\n');
+t('AC1 the body lines after a key left out go with it, up to the next variable',
+  [pem.removed, pem.text], [['GCP_KEY'], '# GCP_KEY left out by desk: workers hold no keys\n\nMODE=x\n']);
+const sa = stripEnvText('NOTE="x\n"type": "service_account",\n"private_key": "abc"\nMODE=x\n');
+t('AC1 a service account after an unclosed quote is left out', sa.text.includes('service_account') || sa.text.includes('private_key'), false);
+t('the runtime keeps only the Anthropic credentials Claude Code signs in with',
+  secretEnvNames({ ANTHROPIC_API_KEY: 'x', ANTHROPIC_ADMIN_API_KEY: 'x', CLAUDE_CODE_OAUTH_TOKEN: 'x' }, { keepWorker: true }), ['ANTHROPIC_ADMIN_API_KEY']);
 const crlf = stripEnvText('A=1\r\nOPENAI_API_KEY=sk-1\r\nB=2\r\n');
 t('AC1 a CRLF file has its key left out and keeps its line endings',
   [crlf.removed, crlf.text], [['OPENAI_API_KEY'], 'A=1\r\n# OPENAI_API_KEY left out by desk: workers hold no keys\r\nB=2\r\n']);
@@ -129,6 +142,12 @@ const re = existingRun(cfg);
 t('AC1 --existing takes the keys out of a copy already there',
   [re.status, readFileSync(join(wt, '.env'), 'utf8')], [0, '# OLD_API_KEY left out by desk: workers hold no keys\nLOCAL=1\n']);
 t('--existing never copies a missing env file in (setup applies the database rule to a fresh one)', existsSync(join(wt, 'apps/web/.env.local')), false);
+mkdirSync(join(wt, 'apps/old'), { recursive: true });
+writeFileSync(join(wt, 'apps/old/.env.local'), 'OLD_API_KEY=sk-old\nMODE=x\n');
+const rgone = existingRun(cfg);
+t('AC1 --existing strips a copy at a path the row no longer lists, beside the paths it does',
+  [rgone.status, readFileSync(join(wt, 'apps/old/.env.local'), 'utf8')], [0, '# OLD_API_KEY left out by desk: workers hold no keys\nMODE=x\n']);
+rmSync(join(wt, 'apps/old'), { recursive: true });
 const cfgOf = (row) => { const p = join(T, `config-${row ? 'none' : 'unset'}.md`); writeFileSync(p, readFileSync(cfg, 'utf8').replace(/\| Env files \|.*\n/, row ? `| Env files | ${row} |\n` : '')); return p; };
 for (const [label, config] of [['none', cfgOf('`none`')], ['unset', cfgOf('')]]) {
   mkdirSync(join(wt, 'apps/api'), { recursive: true });

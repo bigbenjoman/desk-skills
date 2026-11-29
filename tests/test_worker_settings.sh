@@ -319,7 +319,10 @@ check "triage's allow-list is unchanged: no echo or printf"   'no "echo x" "prin
 check "AC10 triage: the token is not readable either"      '[ $rc -eq 0 ] && no "cat $CREDS/atlassian-token" "cat \${HOME}/.config/desk/repos/acme__widgets/x" && [ "$(readable "$CREDS/atlassian-token")" = refused ]'
 check "DS-1179 AC2 triage: the main checkout's .env is not readable" '[ "$(readable "$T/repo/.env")" = refused ] && no "cat $T/repo/.env" "grep -c KEY= $T/repo/.env"'
 check "DS-1179 AC2 triage: no shell read that names no env file reaches one, and git reads tracked files only" \
-  'no "grep -rn KEY ." "rg KEY" "cat .e*" "head -5 .e?v" "tail .e*" "jq . .e*" "cut -c1- .e*" "diff .e* /dev/null" "git grep --untracked KEY" "git grep --u KEY" "git grep --no-exclude-standard --untracked KEY" && ok "git grep -n KEY" "git show HEAD:a.txt" "ls -la" "find . -name x"'
+  'no "grep -rn KEY ." "rg KEY" "cat .e*" "head -5 .e?v" "tail .e*" "jq . .e*" "cut -c1- .e*" "diff .e* /dev/null" "file -f .e*" "wc --files0-from .e*" "du --files0-from .e*" "ls .e*" \
+     "git grep --untracked KEY" "git grep --u KEY" "git grep --no-exclude-standard --untracked KEY" "git grep --no-i KEY -- .env" "git diff /dev/null .env" "git diff --stat /dev/null .e*" "git diff ~/x .env" \
+     "desk-jira md2wiki .env" "desk-jira lint .env" \
+   && ok "git grep -n KEY" "git show HEAD:a.txt" "git diff origin/main...HEAD -- a.txt" "git diff HEAD~1" "desk-jira get DS-1"'
 unreadable(){ local f; for f in "$@"; do [ "$(readable "$f")" = refused ] || { out="readable: $f"; return 1; }; done; }
 settings '`bash tests/run.sh`' '| Env files | `.env` `config/app.secrets` |'
 check "DS-1179 AC2 the .env files in the worktree and main checkout are refused to the Read tool (by this suite's matcher)" \

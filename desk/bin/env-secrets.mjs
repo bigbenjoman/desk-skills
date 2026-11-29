@@ -38,7 +38,8 @@ const NOT_BY_NAME = /^DESK_/;
 // project key, a Mapbox public token. Whatever its name, it is not a key; a client-side name alone
 // (NEXT_PUBLIC_*) is not enough, since a server key put under one is still a key.
 const PUBLIC_VALUE = /^(pk_live_|pk_test_|phc_|pk\.)/;
-const RUNTIME = /^(ANTHROPIC_|CLAUDE_)|^(GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|NPM_TOKEN|NODE_AUTH_TOKEN|NPM_AUTH_TOKEN|YARN_NPM_AUTH_TOKEN)$/;
+// Only the Anthropic credentials Claude Code signs in with: any other ANTHROPIC_* key (an admin key) goes.
+const RUNTIME = /^CLAUDE_|^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_FOUNDRY_API_KEY|GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|NPM_TOKEN|NODE_AUTH_TOKEN|NPM_AUTH_TOKEN|YARN_NPM_AUTH_TOKEN)$/;
 // Claude Code on Bedrock signs in with the AWS credentials in its environment. Each is a key by name
 // (AWS_BEARER_TOKEN_BEDROCK ends in neither _KEY nor _TOKEN), kept only for the worker process itself.
 const BEDROCK_RUNTIME = /^(AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK)$/;
@@ -55,6 +56,12 @@ export const isSecret = (name, value) => {
   // A public value is not a key under a _KEY or _TOKEN name (NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY).
   return !PUBLIC_VALUE.test(v) && (SECRET_NAME.test(n) || BEDROCK_RUNTIME.test(n.toUpperCase()));
 };
+
+// Whether free text (a comment, a line that is no assignment) holds a key: a private key or service
+// account anywhere, or a word of a key's length that starts with a known key prefix (so prose naming
+// Asia or sk-learn stays).
+const holdsKey = (text) => SECRET_ANYWHERE.test(text)
+  || text.split(/[\s=:,;"'`()<>[\]{}]+/).some((w) => w.length >= 16 && SECRET_VALUE.test(w));
 
 // The dotenv files a product's keys live in, as Read-rule globs: what a worker is refused to read
 // (worker-settings.mjs, desk-lines.mjs). `.env.example` and the like hold no values and stay readable.
@@ -90,11 +97,30 @@ export function stripEnvText(text) {
   const lines = text.split('\n');
   const out = [];
   const removed = [];
+  // 'var' or 'comment' after a variable or line left out: the lines that follow it can only be the rest
+  // of its value (an unquoted PEM body, a commented-out one), so they go too.
+  let body = false;
   for (let i = 0; i < lines.length; i++) {
     // A CRLF file's lines end in \r, which `.` does not match: read each line without it, keep it on output.
     const cr = lines[i].endsWith('\r') ? '\r' : '';
-    const m = ASSIGN.exec(cr ? lines[i].slice(0, -1) : lines[i]);
-    if (!m) { out.push(lines[i]); continue; }
+    const plain = cr ? lines[i].slice(0, -1) : lines[i];
+    const t = plain.trim();
+    // A base64 line ending in its `=` padding reads as an assignment, but in a key's body it is the key.
+    if (body && /^[A-Za-z0-9+/]+={1,2}$/.test(t)) continue;
+    const m = ASSIGN.exec(plain);
+    if (!m) {
+      const comment = t.startsWith('#');
+      // A variable's body is its stray lines, up to the next assignment; a commented-out key's is the
+      // comment lines after it, up to a blank line or an assignment.
+      if (!t) { if (body === 'comment') body = false; out.push(lines[i]); continue; }
+      if ((body === 'var' && !comment) || (body === 'comment' && comment)) continue;
+      // A commented-out assignment of a key, or a key anywhere on a comment or stray line, is left out too.
+      const c = comment ? ASSIGN.exec(t.replace(/^#+\s*/, '')) : null;
+      if (c && isSecret(c[1], c[2])) { removed.push(c[1]); out.push(`# ${c[1]} left out by desk: workers hold no keys${cr}`); body = 'comment'; }
+      else if (holdsKey(t)) { out.push(`# a line left out by desk: workers hold no keys${cr}`); body = comment ? 'comment' : 'var'; }
+      else out.push(lines[i]);
+      continue;
+    }
     const [, name, value] = m;
     const block = [lines[i]];
     const q = opens(value.trimStart());
@@ -113,7 +139,9 @@ export function stripEnvText(text) {
       return !!a && isSecret(a[1], a[2]);
     });
     // The whole value is checked, so a private key, service account or key prefix on a later line is seen.
-    if (inner || isSecret(name, [value, ...block.slice(1)].join('\n'))) {
+    const key = inner || isSecret(name, [value, ...block.slice(1)].join('\n'));
+    body = key ? 'var' : false;
+    if (key) {
       removed.push(name);
       out.push(`# ${name} left out by desk: workers hold no keys${cr}`);
     } else out.push(...block);
