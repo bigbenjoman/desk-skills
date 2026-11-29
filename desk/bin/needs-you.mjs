@@ -2205,8 +2205,10 @@ function itemOf(r, x, reads = null, finds = reads) {
   if (x.baseSync) {
     const b = r.q.base_sync_stuck;
     const n = b.frozen ?? 0;
-    const frozen = `${n === 1 ? '1 ticket ready to spawn is' : `${n} tickets ready to spawn are`} frozen until ${b.base} takes ${b.source ?? 'the default branch'}: ${b.why}`;
-    return { kind: 'base-sync', holdsAll: true,
+    // A conflict no fix try is left for that holds no spawn (pass/batch-base.mjs `holds` false) freezes nothing yet.
+    const frozen = b.holds === false ? `${b.base} does not take ${b.source ?? 'the default branch'}, and spawning carries on from it as it stands: ${b.why}`
+      : `${n === 1 ? '1 ticket ready to spawn is' : `${n} tickets ready to spawn are`} frozen until ${b.base} takes ${b.source ?? 'the default branch'}: ${b.why}`;
+    return { kind: 'base-sync', holdsAll: b.holds !== false,
       need: b.cmd ? `the base sync of ${b.base} could not push, so ${frozen}. Run it by hand to see the hook's full output and push it: ${b.cmd}`
         : `the base sync of ${b.base} failed, so ${frozen}. It clears once a pass syncs ${b.base}: fix what stopped it (a base missing on origin is restored or recreated there)`,
       actions: [['done', `once the base is ${b.cmd ? 'pushed' : 'fixed'}, the next pass finds it current, spawns again and drops this item`], ['not-now']] };

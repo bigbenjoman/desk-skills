@@ -59,13 +59,15 @@ export function baseFixCall(rec, c) {
   const last = done[done.length - 1] ?? null;
   if (rec?.running && c.alive) return { call: 'wait', try: last };
   const counted = liveTries(done);
-  // A try that recorded no source, or a source unread now, is taken as tried at this one.
-  const sourceTried = !c.source || counted.some((x) => !x.source || x.source === c.source);
+  // A try that recorded no source, or a source unread now, is taken as tried at this one. The default
+  // branch moving leaves one try past the cap, not one per move.
+  const sourceTried = !c.source || counted.length > FIX_TRIES_MAX || counted.some((x) => !x.source || x.source === c.source);
   if (triesSpent(counted, c.head) && sourceTried) {
     return { call: 'stuck', why: `still ${c.check ? 'failing the check' : 'in conflict'} after ${tries(counted.length)}${last?.outcome ? `; the last try ${last.outcome}` : ''}` };
   }
+  // needs-you lists this one as its own base-fix-start item (needs-you.mjs), so `start` marks it.
   if ((rec?.start?.failed ?? 0) >= START_TRIES_MAX) {
-    return { call: 'stuck', why: `its fix worker could not be started in ${rec.start.failed} tries; the last: ${rec.start.why}` };
+    return { call: 'stuck', start: true, why: `its fix worker could not be started in ${rec.start.failed} tries; the last: ${rec.start.why}` };
   }
   return { call: 'spawn', fix: { try: counted.length + 1, of: tryOf(counted.length + 1), head: c.head, source: c.source, files: c.files ?? null, ...(c.check ? { check: c.check } : {}) } };
 }

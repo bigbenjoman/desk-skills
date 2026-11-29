@@ -230,7 +230,10 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   t('DS-1186 AC4 no try starts, and no worker-held record is left', j([state(stuckAs).baseFix, written(stuckAs, 'base_sync_failing')]), '[null,null]');
   t('DS-1186 AC4 a later pass with the same conflict writes nothing', written(sync(snap({ feature: true, base_fix: spent, base_sync_stuck: { ...stuck, since: 'x' } }, { frozen: 3 }), { sync: conflict }), 'base_sync_stuck'), undefined);
   t('DS-1186 AC4 so does one no worker may take', written(sync(snap({ feature: true }, { conflictPerm: 'ask' }), { sync: conflict }), 'base_sync_stuck')?.why.includes('pr-conflict-unreviewed is "ask"'), true);
-  t('DS-1186 AC4 negative: a conflict that holds no spawn records nothing', written(sync(snap({ base_fix: spent }), { sync: conflict }), 'base_sync_stuck'), undefined);
+  const unheld = written(sync(snap({ base_fix: spent }), { sync: conflict }), 'base_sync_stuck');
+  t('DS-1186 AC4 a spent conflict that holds no spawn is still the person\'s, marked as holding none', j(unheld && [unheld.frozen, unheld.holds, unheld.why.includes('Conflicting files: src/a.ts')]), '[0,false,true]');
+  const startOut = { tries: [], running: null, port: null, start: { try: 1, files: ['src/a.ts'], since: 'x', passes: 3, failed: 3, why: 'spawn refused: no seat' } };
+  t('DS-1186 AC4 negative: a fix worker that could not be started leaves it to the base-fix-start item', written(sync(snap({ feature: true, base_fix: startOut }, { frozen: 3 }), { sync: conflict }), 'base_sync_stuck'), undefined);
   const moved = sync(snap({ feature: true, base_fix: spent }, { frozen: 3 }), { sync: conflict, 'origin-sha': (a) => (a.branch === 'main' ? 'd'.repeat(40) : HEAD) });
   t('DS-1186 AC3 once main moves to a new head, one more try starts', j([state(moved).baseFix?.fix.try, state(moved).baseFix?.fix.of, written(moved, 'base_sync_stuck')]), '[3,3,null]');
   t('DS-1186 AC5 the base syncing drops the item', j(batchWrites(sync(snap({ feature: true, base_sync_stuck: { ...stuck, since: 'x' } })))), j(['base_sync_stuck=null']));

@@ -243,7 +243,7 @@ export function* decideBaseSync(s) {
     const what = tryWhat({ check });
     const Try = `${what[0].toUpperCase()}${what.slice(1)}`;
     const fix = (n, state) => ({ what, try: n ?? null, of: tryOf(n), state });
-    if (c.call === 'person' || c.call === 'stuck') return { person: `${said}. ${c.why[0].toUpperCase()}${c.why.slice(1)}: resolve it by hand in ${wt.path} and push` };
+    if (c.call === 'person' || c.call === 'stuck') return { person: `${said}. ${c.why[0].toUpperCase()}${c.why.slice(1)}: resolve it by hand in ${wt.path} and push`, start: !!c.start };
     if (c.call === 'wait') return { line: `${said}. ${Try} try ${c.try?.try ?? '?'} of ${tryOf(c.try?.try)} is resolving it (session ${bf.running}); the base is synced once it pushes`, fix: fix(c.try?.try, 'running') };
     if (!s.fixRoom) {
       bf = notStarted(bf, c.fix, s.noFixRoom, { at: s.passAt });
@@ -325,7 +325,9 @@ export function* decideBaseSync(s) {
       const c = yield* conflicted(sync.files, sync.check ?? null);
       if (c.person) {
         yield* blocked(c.person);
-        stick(c.person);
+        // The person's whether or not it holds spawns, since no try will settle it (`holds` false when it
+        // holds none). A fix worker that could not be started is needs-you's base-fix-start item already.
+        if (!c.start) stuck = { base: BASE, source: SOURCE, behind: behindBy, frozen: baseHold ? s.frozen ?? 0 : 0, why: c.person, path: wt.path, ...(baseHold ? {} : { holds: false }) };
       }
       if (c.line) {
         yield* heldForFix(c.line);
@@ -375,7 +377,7 @@ export function* decideBaseSync(s) {
   }
   // Kept from the pass that first met it, so its age is the freeze's; cleared on any pass that does not.
   const was = q.base_sync_stuck ?? null;
-  const same = (a, b) => ['base', 'source', 'behind', 'frozen', 'why', 'cmd'].every((k) => a[k] === b[k]);
+  const same = (a, b) => ['base', 'source', 'behind', 'frozen', 'why', 'cmd', 'holds'].every((k) => a[k] === b[k]);
   if (!s.dry && stuck && !(was && same(was, stuck))) yield setBatch(`base_sync_stuck=${JSON.stringify({ since: was?.since ?? s.passAt, ...stuck })}`);
   else if (!s.dry && !stuck && was) yield setBatch('base_sync_stuck=null');
   const wasFailing = q.base_sync_failing ?? null;

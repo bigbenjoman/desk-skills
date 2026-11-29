@@ -48,6 +48,7 @@ t('DS-1186 AC3 tries spent and the default branch not moved: stuck', baseFixCall
 const oneMore = baseFixCall(spentM, c({ head: H2, source: M2 }));
 t('DS-1186 AC3 the default branch moved: one more try, said as try 3 of 3', `${oneMore.call} ${oneMore.fix?.try} ${oneMore.fix?.of} ${oneMore.fix?.source === M2}`, 'spawn 3 3 true');
 t('DS-1186 AC3 and once that one is spent at the new head, stuck again', baseFixCall({ tries: [...spentM.tries, { try: 3, head: H2, source: M2, outcome: 'parked: z' }], running: null }, c({ head: H2, source: M2 })).call, 'stuck');
+t('DS-1186 AC3 the default branch moving again after that try leaves none: one past the cap, not one per move', baseFixCall({ tries: [...spentM.tries, { try: 3, head: H2, source: M2, outcome: 'parked: z' }], running: null }, c({ head: H2, source: 'p'.repeat(40) })).call, 'stuck');
 t('DS-1186 AC3 a try with no source recorded is taken as tried at this one', baseFixCall(done1, c({ source: M2 })).call, 'stuck');
 
 // The outcome a finished worker left.
@@ -192,6 +193,7 @@ t('DS-786 the check task parks on a check no change on the base clears, and neve
   const stuck = baseFixCall(w3, c());
   t(`DS-1034 AC2 after ${START_TRIES_MAX} failed starts it is the person's, naming why`, `${stuck.call}: ${stuck.why}`,
     `stuck: its fix worker could not be started in ${START_TRIES_MAX} tries; the last: spawn refused: no seat`);
+  t('DS-1186 a stuck call from failed starts is marked, so the pass leaves it to the base-fix-start item', `${stuck.start} ${baseFixCall({ tries: [{ try: 1, head: H1 }, { try: 2, head: H2 }], running: null }, c({ head: H2 })).start}`, 'true undefined');
   t('DS-1034 a start kept beside earlier tries keeps them', notStarted({ tries: [{ try: 1, head: H2 }], running: null, port: null }, fix, 'x', { at: AT }).tries.length, 1);
 }
 

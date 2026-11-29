@@ -2258,6 +2258,9 @@ put('rho808', { port: 3832, beat: 1, supervised: true, batch: { base: 'feat/x', 
 const bs1186 = N.collect({ word: 'rho808' }).items;
 t('DS-1186 AC4 one base-sync item for the batch', bs1186.map((i) => `${i.t.key} ${i.kind}`).join(), 'base-sync base-sync');
 t('DS-1186 AC4 it names the conflicting files', bs1186[0]?.need.includes('Conflicting files: src/a.ts, src/b.ts'), true);
+put('rho808', { port: 3832, beat: 1, supervised: true, batch: { base: 'feat/x', base_sync_stuck: { since: minsAgo(5), base: 'feat/x', source: 'main', behind: 4, frozen: 0, holds: false, why: why1186, path: '/wt/base-feat-x' } }, tickets: { 'R-1': { state: 'triaged', lane: 'A' } } });
+const free1186 = N.collect({ word: 'rho808' }).items;
+t('DS-1186 AC4 one that holds no spawn is still one item, saying nothing is frozen', `${free1186.length} ${free1186[0]?.need.includes('spawning carries on from it as it stands')} ${free1186[0]?.need.includes('frozen until')}`, '1 true false');
 put('rho808', { port: 3832, beat: 1, supervised: true, batch: { base: 'feat/x' }, tickets: { 'R-1': { state: 'triaged', lane: 'A' } } });
 t('DS-1186 AC5 once the base syncs and a pass clears the record, the item is gone', N.collect({ word: 'rho808' }).items.length, 0);
 // ---- DS-1034: a base conflict fix whose worker could not be started in 3 tries is one item for the
