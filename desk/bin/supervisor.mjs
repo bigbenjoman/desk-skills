@@ -108,7 +108,7 @@ import { auditEnded } from './levers-audit.mjs';
 import { readInstalled, oldCode, lockVersion, AGENTS, plistPath, unitDir, unitPath, readUnit, restartDriver } from './installed.mjs';
 import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, launchctl, plist } from './run-by.mjs';
 import { notify as show } from './notify.mjs';
-import { flushUnread, held as heldBy, kindOf, readNotifyPrefs, routeOf, send } from './notify-sender.mjs';
+import { flushUnread, held as heldBy, holdKeys, kindOf, readNotifyPrefs, routeOf, send, shownOnly } from './notify-sender.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
 import { lastBeat, writeBeat } from './borrow.mjs';
 import { recordAsks } from './ask-ledger.mjs';
@@ -470,12 +470,8 @@ const firstTime = (what) => !ranOnce.has(what) && ranOnce.add(what);
 // Every batch's state folder this tick runs, and the push keys it has sent for any of them.
 let tickStates = [];
 const sentThisTick = new Set();
-// The push keys Settings · Notifications held back, kept in the batch's state as `held` (the last
-// HELD_KEEP): told, so never sent later, but not shown, so an ask among them is never recorded as
-// presented (markPushed), on this tick or a later one, and the digest still carries it.
-const HELD_KEEP = 500;
-const holdKeys = (s, keys) => { if (keys.length) s.held = [...new Set([...(s.held ?? []), ...keys])].slice(-HELD_KEEP); };
-const shownOnly = (s, asks) => asks.filter((p) => !(s.held ?? []).includes(p.key));
+// The push keys Settings · Notifications held back are kept in the batch's state as `held`
+// (notify-sender.mjs holdKeys, shownOnly).
 // Whether another batch has sent `key`: the repo's own pushes reach every batch, and go out once. Any
 // key sent this tick counts. From another batch's stored list only a key that names what it is about
 // counts, since it never comes back: the check-in digest (its slot) and main's failed release (its

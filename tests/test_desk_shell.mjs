@@ -420,7 +420,7 @@ writeFileSync(OUTBOX, line({ body: 'from before Desk started' }));
 const heartbeat = () => JSON.parse(readFileSync(join(ND, 'notifier.json'), 'utf8'));
 const ticks = [];
 const nf = fakeElectron();
-const nShell = createShell(nf.electron, opts({ notifierDir: ND, every: (fn, ms) => { ticks.push({ fn, ms }); }, now: () => NOW, pid: 4242 }));
+const nShell = createShell(nf.electron, opts({ notifierDir: ND, every: (fn, ms) => { ticks.push({ fn, ms }); }, now: () => NOW, pid: 4242, isAlive: (p) => p === 5150 }));
 const poll = () => ticks.filter((x) => x.ms === 2000).forEach((x) => x.fn());
 t('DS-736 Desk writes its heartbeat at once, past what the outbox held before it started',
   [heartbeat(), ticks.map((x) => x.ms).sort((a, b) => a - b), nf.notes.length], [{ pid: 4242, at: new Date(NOW).toISOString(), read: readFileSync(OUTBOX).length }, [2000, 30000], 0]);
@@ -457,6 +457,15 @@ t('DS-736 while the supervisor holds the outbox, Desk reads nothing', nf.notes.l
 rmSync(join(ND, 'outbox-taken.lock'), { recursive: true });
 poll();
 t('DS-736 once it lets go, an unread line shows however old it is', nf.notes.at(-1).body, 'old, and unread');
+mkdirSync(join(ND, 'outbox-taken.lock'));
+writeFileSync(join(ND, 'outbox-taken.lock', 'pid'), '5150\n');
+writeFileSync(OUTBOX, `${readFileSync(OUTBOX, 'utf8')}${line({ body: 'while a live supervisor takes it' })}`);
+poll();
+t('DS-736 a lock whose supervisor is running holds Desk back', nf.notes.at(-1).body, 'old, and unread');
+writeFileSync(join(ND, 'outbox-taken.lock', 'pid'), '5151\n');
+poll();
+t('DS-736 a lock a dead supervisor left does not stop Desk reading', nf.notes.at(-1).body, 'while a live supervisor takes it');
+rmSync(join(ND, 'outbox-taken.lock'), { recursive: true });
 nf.appEvents['will-quit']();
 t('DS-736 on quit the heartbeat says so, and the supervisor shows the next one', heartbeat().quit, true);
 

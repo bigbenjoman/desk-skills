@@ -92,7 +92,7 @@ const { flushUnread, TAKEN_FILE } = N;
 const fdir = mkdtempSync(join(tmpdir(), 'notify-flush-'));
 process.on('exit', () => rmSync(fdir, { recursive: true, force: true }));
 const fbeat = (b) => writeFileSync(join(fdir, 'notifier.json'), JSON.stringify({ pid: 4242, at: '2026-11-28T10:00:40Z', read: 0, ...b }));
-const flush = (over = {}) => flushUnread({ show, dir: fdir, now: NOW, isAlive: live, ...over });
+const flush = (over = {}) => flushUnread({ show, dir: fdir, now: () => NOW, isAlive: live, ...over });
 fbeat();
 send(NOTE, { show, prefs: PREFS, dir: fdir, now: NOW, isAlive: live });
 send({ ...NOTE, body: 'DS-2: health check failed', key: 'health:x' }, { show, prefs: PREFS, dir: fdir, now: NOW, isAlive: live });
@@ -117,6 +117,32 @@ shown = [];
 t('another supervisor taking the outbox leaves it to that one', [flush(), shown.length], [null, 0]);
 rmSync(join(fdir, 'outbox-taken.lock'), { recursive: true });
 t('once it is free, the line is shown', flush()?.count, 1);
+writeFileSync(join(fdir, 'notify-outbox.jsonl'), `${readFileSync(join(fdir, 'notify-outbox.jsonl'), 'utf8')}${JSON.stringify({ ...NOTE, body: 'DS-6' })}\n`);
+fbeat({ quit: true, read: 0 });
+let ticksRead = 0;
+// Desk comes back between the first look and the one under the lock: its heartbeat is after the first clock read.
+const backBetween = () => {
+  ticksRead += 1;
+  if (ticksRead === 1) fbeat({ at: new Date(NOW + 121_000).toISOString(), read: 0 });
+  return NOW + 120_000 + (ticksRead - 1) * 2000;
+};
+shown = [];
+t('a Desk that beats between the two checks is seen under the lock, by the clock read there', [flush({ now: backBetween }), shown.length, ticksRead], [null, 0, 2]);
+rmSync(join(fdir, 'notifier.json'));
+
+// ---- held keys --------------------------------------------------------------------------------------------
+const { holdKeys, shownOnly } = N;
+const many = Array.from({ length: 600 }, (_, i) => `needs:DS-${i}: q`);
+const st = { notified: ['needs:old: still open', ...many], held: ['needs:old: still open', 'needs:gone: answered'] };
+holdKeys(st, many);
+t('a held key still outstanding stays held however many newer ones are held', [st.held.includes('needs:old: still open'), st.held.length], [true, 601]);
+t('a held key no longer outstanding is dropped', st.held.includes('needs:gone: answered'), false);
+t('so the old ask is still not recorded as presented', shownOnly(st, [{ key: 'needs:old: still open' }, { key: 'needs:new: shown' }]).map((p) => p.key), ['needs:new: shown']);
+const fresh = { notified: [] };
+holdKeys(fresh, []);
+t('holding nothing on a state with none held leaves it without a held list', 'held' in fresh, false);
+holdKeys(fresh, ['digest:x']);
+t('a key held this tick is kept before it is recorded as told', fresh.held, ['digest:x']);
 t('routeOf opens the ticket a production key names', routeOf('studia__studia-web', { key: 'urgent:studia__studia-web:SV-4021' }), '/inbox/studia__studia-web/SV-4021');
 t('routeOf prefers a push\'s own ticket', routeOf('acme__widgets', { key: 'digest:x', ticket: 'DS-1' }), '/inbox/acme__widgets/DS-1');
 t('routeOf opens the Inbox for a push with no ticket', routeOf('acme__widgets', { key: 'digest:x' }), '/inbox');

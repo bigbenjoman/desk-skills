@@ -81,6 +81,16 @@ export function held(prefs, { kind, slug }, now = new Date()) {
   return null;
 }
 
+// The push keys Settings · Notifications held back, kept in a batch's supervisor state `s` as `held`:
+// told, so never sent later, but not shown, so an ask among them is never recorded as presented
+// (markPushed), on this tick or a later one, and the digest still carries it. A held key stays while it
+// is still outstanding (in `s.notified`), however many others are held, and goes once it is not.
+export function holdKeys(s, keys) {
+  const next = [...new Set([...(s.held ?? []).filter((k) => (s.notified ?? []).includes(k)), ...keys])];
+  if (next.length || s.held) s.held = next;
+}
+export const shownOnly = (s, asks) => asks.filter((p) => !(s.held ?? []).includes(p.key));
+
 // Whether Desk.app is the notifier now: its heartbeat is under NOTIFIER_STALE_MS old, it has not quit,
 // and the process that wrote it is still running.
 export function notifierFresh(dir = notifierDir(), now = Date.now(), isAlive = alive) {
@@ -117,16 +127,20 @@ export const TAKEN_FILE = 'outbox-taken.json';
 const offset = (file, field) => {
   try { const n = JSON.parse(readFileSync(file, 'utf8'))?.[field]; return Number.isSafeInteger(n) && n >= 0 ? n : 0; } catch { return 0; }
 };
-export function flushUnread({ show, dir = notifierDir(), now = Date.now(), isAlive = alive } = {}) {
-  if (notifierFresh(dir, now, isAlive)) return null;
+// `now` is a clock, read again under the lock, so a heartbeat Desk wrote after the first check is judged
+// against the time it is read, not the time before it.
+export function flushUnread({ show, dir = notifierDir(), now = Date.now, isAlive = alive } = {}) {
+  if (notifierFresh(dir, now(), isAlive)) return null;
   let buf;
   try { buf = readFileSync(join(dir, 'notify-outbox.jsonl')); } catch { return null; }
   const lock = join(dir, 'outbox-taken.lock');
   if (tryLock(lock) !== true) return null; // another repo's supervisor is taking it now
   try {
-    // Desk beats before it reads and reads only while this lock is free (desk/shell/app.mjs drain), so a
-    // Desk starting now is either seen here or waits for the lock: never both showing one line.
-    if (notifierFresh(dir, now, isAlive)) return null;
+    // Desk beats before it reads and reads only while this lock is held by no live process
+    // (desk/shell/app.mjs drain), so a Desk starting now is either seen here or waits for the lock:
+    // never both showing one line.
+    const at = now();
+    if (notifierFresh(dir, at, isAlive)) return null;
     buf = readFileSync(join(dir, 'notify-outbox.jsonl'));
     const within = (n) => (n <= buf.length ? n : 0); // a shorter outbox was started again
     const from = Math.max(within(offset(join(dir, 'notifier.json'), 'read')), within(offset(join(dir, TAKEN_FILE), 'end')));
@@ -137,7 +151,7 @@ export function flushUnread({ show, dir = notifierDir(), now = Date.now(), isAli
     });
     const n = entries.length ? show(entries[0].title, entries.map((e) => e.body).filter(Boolean).join(' · ')) : { via: null, error: null };
     if (n.via && n.error) return { count: entries.length, said: null, error: n.error };
-    writeTextAtomic(join(dir, TAKEN_FILE), `${JSON.stringify({ end: last + 1, at: new Date(now).toISOString() })}\n`);
+    writeTextAtomic(join(dir, TAKEN_FILE), `${JSON.stringify({ end: last + 1, at: new Date(at).toISOString() })}\n`);
     return entries.length ? { count: entries.length, said: n.via ? 'sent' : `none shown, no notifier here could show one (${n.error})`, error: null } : null;
   } finally { unlock(lock); }
 }

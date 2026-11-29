@@ -10,7 +10,7 @@
 // own preferences (prefs, setPref).
 import { request } from 'node:http';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, watchFile, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, statSync, watchFile, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -175,6 +175,18 @@ export function readOutbox(dir, from = 0) {
   return { entries, end: last + 1 };
 }
 const outboxSize = (dir) => { try { return statSync(join(dir, 'notify-outbox.jsonl')).size; } catch { return 0; } };
+const processAlive = (p) => { try { process.kill(p, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+// Whether a supervisor is taking the outbox now: outbox-taken.lock exists and the pid in it is running,
+// or it has no pid yet and was made under a minute ago (desk/bin/dir-lock.mjs's rule). A lock a dead
+// supervisor left is not held: the next supervisor to take it clears it, and Desk reads meanwhile.
+export function outboxTaken(dir, isAlive = processAlive, wallNow = Date.now()) {
+  const lock = join(dir, 'outbox-taken.lock');
+  let made;
+  try { made = statSync(lock).mtimeMs; } catch { return false; }
+  let pid = null;
+  try { pid = Number(readFileSync(join(lock, 'pid'), 'utf8').trim()) || null; } catch { /* not written yet */ }
+  return pid ? isAlive(pid) : wallNow - made < 60_000;
+}
 
 // Starts the desk-ui server's launchd job if it is not running; a running one is left alone.
 export const startJob = () => new Promise((resolve) => {
@@ -190,7 +202,7 @@ export function createShell(electron, {
   watch = (fn) => watchFile(tokenFile(paths), { interval: 2000 }, (cur, prev) => { if (cur.mtimeMs !== prev.mtimeMs) fn(); }),
   retryMs = RETRY_MS, setTimer = setTimeout, clearTimer = clearTimeout,
   prefsFile = () => join(electron.app.getPath('userData'), 'preferences.json'),
-  notifierDir = null, every = setInterval, now = Date.now, pid = process.pid,
+  notifierDir = null, every = setInterval, now = Date.now, pid = process.pid, isAlive = processAlive,
 } = {}) {
   const { BrowserWindow, session, ipcMain, app, Notification } = electron;
   const ses = session.fromPartition(PARTITION);
@@ -299,12 +311,12 @@ export function createShell(electron, {
     };
     // How far the supervisor showed what Desk had not, while its heartbeat was stale (desk/bin/notify-sender.mjs flushUnread).
     const taken = () => { try { const n = JSON.parse(readFileSync(join(notifierDir, 'outbox-taken.json'), 'utf8'))?.end; return Number.isSafeInteger(n) ? n : 0; } catch { return 0; } };
-    // A fresh heartbeat first, and nothing read while the supervisor holds outbox-taken.lock: so the
+    // A fresh heartbeat first, and nothing read while a live supervisor holds outbox-taken.lock: so the
     // supervisor either sees Desk is back or Desk waits for it, and one line is shown by one of them.
     // Every unread line shows, however old: one the supervisor has not taken is one nobody showed.
     const drain = () => {
       if (now() - beatAt >= BEAT_MS) beat();
-      if (existsSync(join(notifierDir, 'outbox-taken.lock'))) return;
+      if (outboxTaken(notifierDir, isAlive)) return;
       const t = taken();
       if (t > read && t <= outboxSize(notifierDir)) read = t;
       const { entries, end } = readOutbox(notifierDir, read);
