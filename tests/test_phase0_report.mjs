@@ -31,7 +31,8 @@ const env = (cfg) => ({ ...process.env, DESK_CONFIG: cfg, DESK_MACHINE: join(T, 
 const levers = (cfg, ...a) => execFileSync('node', [ENV_BIN, 'levers', ...a], { encoding: 'utf8', env: env(cfg), stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const noRow = config('');
 t('AC5: no levers row: every lever is off', LEVERS.map((l) => levers(noRow, l)).every((v) => v === 'off'), true);
-t('AC5: no levers row: a lever with more than two arms reads off, not its baseline', LEVERS.filter((l) => isValued(REGISTRY[l])).map((l) => levers(noRow, l)).join(' '), 'off off');
+const valued = LEVERS.filter((l) => isValued(REGISTRY[l]));
+t('AC5: no levers row: a lever with more than two arms reads off, not its baseline', `${valued.length} ${valued.map((l) => levers(noRow, l)).join(' ')}`, `4 ${valued.map(() => 'off').join(' ')}`);
 t('AC5: no levers row: nothing on', levers(noRow).split('\n')[0], 'on: none');
 t('AC5: the template TODO is off', levers(config('| Phase 0 levers | `none` | `TODO` (names) |'), 'codex'), 'off');
 t('AC5: none is off', levers(config('| Phase 0 levers | `none` | `none` |')).split('\n')[0], 'on: none');
@@ -108,12 +109,19 @@ t('AC8: an empty byte count is null', `${line.system_bytes} ${line.prompt_bytes}
 t('AC8: records are read back', spawnRecords(S).length, 2);
 t('the spawn line records the effort', JSON.parse(spawnLine({ ticket: 'Z-1', session: 's', effort: 'high', installed: null, levers: { on: [], unknown: [] } })).effort, 'high');
 t('the spawn line reads default with no effort passed', line.effort, 'default');
+const fell = JSON.parse(spawnLine({ ticket: 'Z-1', session: 's', model: 'default', modelFallback: 'sonnet', installed: null, levers: { on: ['worker-model'], unknown: [] } }));
+t('DS-1036 AC5 a start that fell back from its drawn model records the model it ran and the one it drew', `${fell.model} ${fell.model_fallback}`, 'default sonnet');
+t('DS-1036 a start that did not fall back carries no model_fallback', 'model_fallback' in line, false);
+const fellF = JSON.parse(spawnLine({ ticket: 'Z-1', session: 's', model: 'default', finderFallback: 'haiku', installed: null, levers: { on: ['finder-model'], unknown: [] } }));
+t('DS-1036 AC5 a start whose drawn finder model fell back records the finder model it drew', `${fellF.finder_fallback} ${'model_fallback' in fellF} ${'finder_fallback' in line}`, 'haiku false false');
 
 // ---- the claude version and lever-code fingerprints on the spawn line ------------------------
 const TREE = join(T, 'tree');
 const put = (p, body) => { mkdirSync(dirname(join(TREE, p)), { recursive: true }); writeFileSync(join(TREE, p), body); };
 const paths = [...new Set(Object.values(REGISTRY).flatMap((l) => l.code.map((c) => c.path)))];
-for (const p of paths) put(p, `${p} v1\n`);
+// A file a lever declares a part of carries that part's markers, as the real one does.
+const partsIn = (p) => [...new Set(Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.path === p && c.part).map((c) => c.part))];
+for (const p of paths) put(p, [`${p} v1`, ...partsIn(p).flatMap((part) => [`# lever-part: ${part} start`, `${part} v1`, `# lever-part: ${part} end`])].join('\n') + '\n');
 const inTree = (p) => join(TREE, p);
 const fpLine = (o = {}) => JSON.parse(spawnLine({ ticket: 'F-1', session: 's', installed: null, levers: { on: [], unknown: [] },
   claude: '2.1.0 (Claude Code)', fingerprints: leverFingerprints(REGISTRY, inTree), ...o }));
@@ -396,6 +404,11 @@ const cloudQ = join(PR_ROOT, 'cloud-queue.json');
 writeFileSync(cloudQ, JSON.stringify({ tickets: { 'C-1': { key: 'C-1', added_at: iso(DAY_MS), location: 'cloud', cloud: { url: 'https://claude.ai/code/s1', started_at: iso(DAY_MS) } } } }));
 const cloudRow = ticketRows({ queue: cloudQ, state: liveS, slug: 'o__r', since: SINCE }).rows[0];
 t('per-ticket AC4: a cloud worker\'s row is incomplete, not a complete zero', `${cloudRow.key} ${cloudRow.cost_complete} ${cloudRow.runs} ${cloudRow.cost}`, 'C-1 false 1 0');
+// issue-1689: moved local after its session went idle, then its pin cleared (location=auto, stored as none).
+const movedQ = join(PR_ROOT, 'moved-queue.json');
+writeFileSync(movedQ, JSON.stringify({ tickets: { 'C-2': { key: 'C-2', added_at: iso(DAY_MS), location: null, cloud: { url: 'https://claude.ai/code/s2', started_at: iso(DAY_MS), pr_at: iso(DAY_MS), moved_local_at: iso(DAY_MS) } } } }));
+const movedRow = ticketRows({ queue: movedQ, state: liveS, slug: 'o__r', since: SINCE }).rows[0];
+t('issue-1689 a ticket moved local keeps its cloud session\'s row once its pin is cleared', `${movedRow.key} ${movedRow.cost_complete} ${movedRow.runs}`, 'C-2 false 1');
 // A done, merged ticket moves to the queue's archive file (queue-store.mjs archiveDone): it still has a row.
 const archivedQ = join(PR_ROOT, 'archived-queue.json');
 writeFileSync(archivedQ, JSON.stringify({ tickets: { 'L-1': { key: 'L-1', added_at: iso(DAY_MS), state: 'parked' } } }));
@@ -517,6 +530,26 @@ t('AC8: the bytes handed over, counted in bytes', `${w1.system_bytes} ${w1.promp
 t('AC8: the record is read back by the report', spawnRecords(S3).length, 2);
 t('AC1: spawn-worker\'s line carries the claude version and a hash per declared lever',
   `${'claude_version' in w1} ${JSON.stringify(Object.keys(w1.lever_fp ?? {}))}`, `true ${JSON.stringify(Object.keys(REGISTRY))}`);
+
+// Time per accepted ticket reads the starts the per-ticket rows read: a record whose session left no
+// worker log here is not the ticket's first start.
+{
+  const S3 = join(T, 'state-time');
+  mkdirSync(join(S3, 'logs'), { recursive: true });
+  mkdirSync(join(S3, 'workers'), { recursive: true });
+  writeFileSync(join(S3, 'logs', 'C-1.log'), `${init('c1')}\n${result(1, 10, 10)}\n`);
+  const HOUR = DAY_MS / 24;
+  const startAt = (session, hoursAgo) => writeFileSync(join(S3, 'workers', 'C-1.runs.jsonl'),
+    `${spawnLine({ ticket: 'C-1', session, now: new Date(NOW - hoursAgo * HOUR), installed: null, levers: { on: [], unknown: [] }, claude: null, fingerprints: { fp: {}, missing: [] } })}\n`, { flag: 'a' });
+  startAt('ghost', 20);
+  startAt('c1', 10);
+  const q3 = join(S3, 'queue.json');
+  writeFileSync(q3, JSON.stringify({ tickets: { 'C-1': { key: 'C-1', state: 'done', added_at: iso(30 * HOUR), merged_at: iso(2 * HOUR) } } }));
+  const since = NOW - 7 * DAY_MS;
+  const rowHours = ticketRows({ queue: q3, state: S3, slug: 'o__r', since }).rows.map((r) => (Date.parse(r.merged_at) - Date.parse(r.start_records[0].at)) / HOUR);
+  t('time per ticket: the baseline reads the session-matched starts the rows read, as the rows do',
+    `${batchFigures({ queue: q3, state: S3, slug: 'o__r', since }).accHours.map((h) => h.toFixed(2))} ${rowHours.map((h) => h.toFixed(2))}`, '8.00 8.00');
+}
 
 if (fails) { console.log(`\n${fails} failure(s)`); process.exit(1); }
 console.log('\nall passed');

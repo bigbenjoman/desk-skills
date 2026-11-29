@@ -118,7 +118,9 @@ const lines = (s) => s.split('\n');
 // The lines under the red bands, which open home above what needs you.
 const unbanded = (s) => lines(s).filter((l) => !l.startsWith(' ✕ '));
 // The text of each amber note tagged `▲ <tag>` in the rendered lines, its tag stripped.
-const notesIn = (ls, tag) => ls.filter((l) => new RegExp(`^(note| {4}) {2}▲ ${tag} +`).test(l)).map((l) => l.replace(new RegExp(`^(note| {4}) {2}▲ ${tag} +`), ''));
+const notesIn = (ls, tag, mark = '▲') => ls.filter((l) => new RegExp(`^(note| {4}) {2}${mark} ${tag} +`).test(l)).map((l) => l.replace(new RegExp(`^(note| {4}) {2}${mark} ${tag} +`), ''));
+// A repo's grey notes: what clears by itself.
+const greyIn = (ls, tag) => notesIn(ls, tag, '·');
 const rowOf = (out, name) => lines(out).find((l) => l.startsWith(`  ${name} `));
 
 // ---- AC1: live batches first, then the quiet one that needs you, then the no-batch line
@@ -140,7 +142,7 @@ t('AC3 no-batch repos marked', /no batch/.test(rowOf(all.out, 'forewatt') ?? '')
 const head = unbanded(ov.out)[1];
 t('AC4 (DS-188 AC5, DS-215 AC12) header', /^● 2 workers running │ machine cap 10 · room for \d+ more │ \d+\.\d GiB free$/.test(head), true);
 // ---- AC5: overlapping worker port blocks named with the shared range
-t('AC5 port overlap note', lines(ov.out).some((l) => /^(note| {4}) {2}▲ ports +desk-skills \+ pranicuk share 3502–3503\./.test(l)), true);
+t('AC5 port overlap note', lines(ov.out).some((l) => /^(note| {4}) {2}▲ ports +desk-skills \+ pranicuk both use ports 3502–3503\./.test(l)), true);
 // ---- AC15: voicepa's counts, last pass and workers (and ALL DONE BY, with no history)
 const vp = (rowOf(ov.out, 'voicepa') ?? '').trim().split(/\s+/);
 t('AC15 (DS-279 AC14) voicepa row: a session 4m ago, run 2, ready 0, merging 0, wait 1, needs 0, done 3, workers 3', vp.slice(1, 20).join(' '), '● session · 4m ago 2 0 0 1 0 3 no history 2 of 3 · cap 5');
@@ -168,8 +170,8 @@ t('DS-527 AC2 a prefix that lands on another repo fails the comparison', unclock
 const tickets = lines(pre.out).filter((l) => /^\s+\*?\d+\s{2}/.test(l));
 t('AC8 unfinished tickets in spawn order with positions', tickets.map((l) => l.trim().split(/\s+/).slice(0, 2).join(' ')).join(), '1 VPL-1,2 VPL-2,3 VPL-3');
 t('AC8 state, detail and triage title', /running\s+stage 4\/9 as of \d\d:\d\d\s+—\s+—\s+Running-late sheet$/.test(tickets[0]), true);
-t('AC8 done count', /✓ 3 done, not shown/.test(pre.out), true);
-t('DS-194 AC5 (DS-215) with no PR merging, the counts line leaves the merging part out', lines(pre.out)[1], '◆ nothing needs you  ● 2 running  · 1 waiting │ ✓ 3 done, not shown');
+t('AC8 (issue-1747) done count, today\'s', /✓ 3 done today, not shown/.test(pre.out), true);
+t('DS-194 AC5 (DS-215) with no PR merging, the counts line leaves the merging part out', lines(pre.out)[1], '◆ nothing needs you  ● 2 running  · 1 waiting │ ✓ 3 done today, not shown');
 // ---- AC9: an ambiguous prefix refuses, naming both, with no table
 const amb = W.run('--plain', 'pr');
 t('AC9 ambiguous prefix exits non-zero', amb.code !== 0, true);
@@ -194,7 +196,7 @@ t('AC12 piped with no arguments prints the overview', bare.code === 0 && /^◆ .
   writeFileSync(join(st, 'stuck-links.json'), JSON.stringify({ 'park: hold': { ref: '#42', url: null } }));
   const stuckLines = lines(W.run('--plain', 'voicepa').out).filter((l) => l.startsWith('time parked by cause'));
   t('the repo screen names the week\'s hours parked, the tickets and the top causes with their tracking issues',
-    stuckLines.length === 1 && /^time parked by cause, week \d{4}-W\d\d: \d+\.\dh over 1 ticket; top: park: hold \d+\.\dh \(1 ticket, #42\)$/.test(stuckLines[0]), true);
+    stuckLines.length === 1 && /^time parked by cause, week \d{4}-W\d\d: \d+\.\dh over 1 ticket; top: parked: hold \d+\.\dh \(1 ticket, #42\)$/.test(stuckLines[0]), true);
   rmSync(join(st, 'stuck-intervals.jsonl'));
   rmSync(join(st, 'stuck-links.json'));
 }
@@ -1308,7 +1310,7 @@ NYs.ui.finish(0);
   t('issue-1687 AC1 NEEDS YOU counts only the parked ticket',
     `${at1687 > 0} ${(rowOf(ov1687.join('\n'), 'followq') ?? '').slice(at1687, at1687 + 'NEEDS YOU'.length).trim()}`, 'true 1');
   const q1687 = lines(F.run('--plain', 'followq').out);
-  t('issue-1687 AC1 the repo\'s counts line too', q1687[1], '◆ 1 ticket needs you · 2 checks after merge │ ✓ 2 done, not shown');
+  t('issue-1687 AC1 the repo\'s counts line too', q1687[1], '◆ 1 ticket needs you · 2 checks after merge │ ✓ 2 done today, not shown');
   t('issue-1687 AC1 the follow steps are listed under Checks after merge, after Needs you',
     `${q1687.findIndex((l) => /^ {2}Needs you · 1$/.test(l)) < q1687.findIndex((l) => /^ {2}Checks after merge · 2$/.test(l))} ${q1687.filter((l) => /▹ check/.test(l)).length}`, 'true 3');
 }
@@ -1358,15 +1360,17 @@ await Gm.click(5, readyHeading + 1);
 t('DS-187 a click on a group heading selects nothing and opens nothing', `${Gm.crumbs()} ${selKey()}`, 'desk-q › mixed M-5');
 Gm.ui.finish(0);
 
-// AC5: passes stopped for five hours; at 60 columns the resume instruction wraps rather than being cut.
+// AC5: passes stopped for five hours; at 60 columns the resume instruction stays whole on its own line.
 put(I.T, I.env, 'halted', { port: 4840, conc: '1 / 2', beat: 300, queue: { batch: 'halted', concurrency: 1, tickets: { 'HL-1': ready } } });
 const Hs = screen({ kind: 'repo', slug: 'acme__halted' }, 60);
 await sleep(20);
 const hsFrame = Hs.frame();
 // The lines under the dates badge, which the stopped passes' item (#911) brings in, cut at this width as any badge is.
 const hsHead = hsFrame.slice(2, hsFrame.findIndex((l) => /^ +# {2}TICKET/.test(l))).filter((l) => !l.startsWith('Tickets that need your answer'));
-t('DS-187 AC5 on a narrow terminal the stopped batch\'s resume instruction wraps, never cut with …',
-  `${hsHead.some((l) => l.endsWith('…'))} ${hsHead.every((l) => l.length <= 60)} ${hsHead.includes('To resume: run /desk-autopilot in halted.')}`, 'false true true');
+// No header line wraps (issue-1747 AC6): a long sentence is cut with …, but how to resume is a line
+// of its own, so it is never the one cut.
+t('DS-187 AC5 on a narrow terminal the stopped batch\'s resume instruction is whole, never cut with …',
+  `${hsHead.some((l) => l.startsWith('To resume') && l.endsWith('…'))} ${hsHead.every((l) => l.length <= 60)} ${hsHead.includes('To resume: run /desk-autopilot in halted.')}`, 'false true true');
 Hs.ui.finish(0);
 
 // ---- DS-194: a done ticket whose PR is still in CI shows as landing, from the pass's pr_status.
@@ -1377,9 +1381,9 @@ const prOpen = (checks) => ({ pr: 164, state: 'OPEN', url: 'https://github.com/a
 const heldBy = (by) => ({ state: 'parked', held_by: by, park: { question: `held by orchestrator: blocked by ${by}` } });
 // LD-1 landing; LD-2 held by it alone; LD-3 by it and the running LD-4; LD-0 merged, LD-9 done unread.
 // Its supervisor runs the passes and config §3 lets green PRs merge, so a landing PR merges by itself.
-function landRepo(checks, { beat = 1, ps = prOpen(checks) } = {}) {
+function landRepo(checks, { beat = 1, ps = prOpen(checks), ld1 = {} } = {}) {
   put(I.T, I.env, 'land', { port: 4900, conc: '2 / 3', beat, perms: { 'autopilot-merge': 'yes', 'pr-merge-green': 'yes' }, queue: { batch: 'land', concurrency: 2, supervised: true, tickets: {
-    'LD-1': { state: 'done', result: { pr: 164 }, pr_status: ps },
+    'LD-1': { state: 'done', result: { pr: 164 }, pr_status: ps, ...ld1 },
     'LD-2': heldBy('LD-1'), 'LD-3': heldBy('LD-1|LD-4'), 'LD-4': { state: 'running', stage: '3/9' },
     'LD-0': { state: 'done', result: { pr: 160 }, pr_status: { pr: 160, state: 'MERGED', url: null, checks: [], at: ago194(30) } },
     'LD-9': { state: 'done', result: { pr: 161 } },
@@ -1410,8 +1414,12 @@ t('DS-194 AC4 a running check reads its name and age', landRow(landQueue(landRep
 const red194 = await landingRaw([build, { name: 'e2e', status: 'completed', conclusion: 'failure', started: ago194(5), completed: ago194(2), runner: true }]);
 t('DS-194 AC4 (DS-279 AC9) a failed check leads the row, in red, with no pass count', `${coloured(red194.l).includes('38;5;210:1 check failed')} ${/passed/.test(red194.l.replace(ANSI, ''))}`, 'true false');
 t('DS-194 AC4 (DS-279 AC7) every check passed reads merges at the next pass, the count in green', `${coloured((await landingRaw([build])).l).includes('38;5;108:1 check passed')} ${landRow(landQueue(landRepo([build])), 'LD-1').includes('#164 · 1 check passed · merges at the next pass')}`, 'true true');
+const ordered1031 = landRow(landQueue(landRepo([build], { ld1: { merge_order: 'LD-4' } })), 'LD-1');
+landRepo([ubuntu, macos]);
+t('DS-1031 a green PR merge-ordered behind another ticket\'s PR reads held by the merge order, not merges at the next pass',
+  `${ordered1031.includes('#164 · merges after the PR of LD-4')} ${ordered1031.includes('merges at the next pass')}`, 'true false');
 // AC5: the header counts the merging PR, in cyan.
-t('DS-194 AC5 (DS-215, DS-279) the counts line counts the PRs merging and the merged tickets', lq[1], '◆ nothing needs you  ● 1 running  ▸ 1 merging  · 2 waiting │ ✓ 2 done, not shown');
+t('DS-194 AC5 (DS-215, DS-279) the counts line counts the PRs merging and the merged tickets', lq[1], '◆ nothing needs you  ● 1 running  ▸ 1 merging  · 2 waiting │ ✓ 2 done today, not shown');
 t('DS-194 AC5 the merging count is cyan', coloured(raw194.head).includes('38;5;73:▸ 1 merging'), true);
 // AC6: a held ticket names its merging blocker by its PR.
 t('DS-194 AC6 (DS-217 AC2) the only blocker left is merging: behind its PR and the check holding it, starting after it', /· waiting {4}behind #164: tests \(macos-latest\) queued +after #164 /.test(landRow(lq, 'LD-2')), true);
@@ -1451,7 +1459,7 @@ t('DS-194 AC8 passes stopped: as of the last read, what holds it', new RegExp(`�
 t('DS-194 AC8 and it is grey', coloured((await landingRaw([ubuntu, macos], 'LD-1', { beat: 300 })).l, true).some((c) => c.startsWith(`38;5;247:as of ${hhmm}: tests (macos-latest) queued`)), true);
 // AC9: once the pass records the PR merged, the ticket leaves Merging and counts as merged.
 const mergedQ = landQueue(landRepo([ubuntu], { ps: { ...prOpen([ubuntu]), state: 'MERGED' } }));
-t('DS-194 AC9 a merged PR leaves Merging and is counted merged', `${mergedQ.some((l) => /Merging|LD-1 |merging/.test(l))} ${mergedQ[1].endsWith(' │ ✓ 3 done, not shown')}`, 'false true');
+t('DS-194 AC9 a merged PR leaves Merging and is counted merged', `${mergedQ.some((l) => /Merging|LD-1 |merging/.test(l))} ${mergedQ[1].endsWith(' │ ✓ 3 done today, not shown')}`, 'false true');
 // AC10: desk-q reads only what the pass recorded: a gh on its PATH is never called.
 landRepo([ubuntu, macos]);
 mkdirSync(join(I.T, 'stub-gh'), { recursive: true });
@@ -1648,8 +1656,8 @@ const cell215 = (name) => coloured(ovRow(S215, name))[0] ?? '';
 t('DS-215 AC1 a handed-over batch with its agent loaded, on time: ● supervisor in green', `${cell215('sup')} ${/^ {2}sup +● supervisor · 2m ago {2}/.test(rowOf(ov215, 'sup') ?? '')}`, '38;5;108:● supervisor · 2m ago true');
 t('DS-215 AC2 a session-run batch set to session or unset: ● session in green, and no note names it',
   `${cell215('sess')} ${notes215.some((l) => /▲ sess\b/.test(l))}`, '38;5;108:● session · 1m ago false');
-t('DS-215 AC3 a session-run batch set to the supervisor: ▲ session in amber, and one amber note', `${cell215('over')} ${notes215.filter((l) => l.includes('▲ over')).join('|')}`,
-  `38;5;180:▲ session · 3m ago ${notes215.find((l) => l.includes('▲ over'))?.startsWith('note') ? 'note' : '    '}  ▲ over          set to the supervisor, but a session runs this batch. Its next batch hands over.`);
+t('DS-215 AC3 / DS-1049 AC1 a session-run batch set to the supervisor: ▲ session in amber, and one grey note saying nothing needs doing', `${cell215('over')} ${notes215.filter((l) => l.includes(' over ')).join('|')}`,
+  `38;5;180:▲ session · 3m ago ${notes215.find((l) => l.includes(' over '))?.startsWith('note') ? 'note' : '    '}  · over          set to the supervisor, but a session runs this batch. Nothing to do: its next batch hands over.`);
 const bandAt = lines(ov215).indexOf(' ✕ off: the supervisor is off, so no passes run. Run: desk-q off supervisor on');
 const needsAt = lines(ov215).findIndex((l) => l.startsWith('◆ '));
 t('DS-215 AC4 a handed-over batch whose agent is not loaded: ✕ supervisor off in red at once, and the red band above the header names the fix',
@@ -1657,7 +1665,8 @@ t('DS-215 AC4 a handed-over batch whose agent is not loaded: ✕ supervisor off 
 t('DS-215 AC15 home keeps the tab line under the breadcrumb, the Queue in reverse video, and the red band follows it after a blank line',
   `${S215.frame()[1].startsWith('1 Queue  2 Timeline  3 By day  4 Epics')} ${S215.tabOn()} ${S215.frame()[2] === '' && S215.frame()[3].startsWith(' ✕ ')}`, 'true 1 Queue true');
 // DS-215 AC16-19: home fits the terminal. mixed has one ready ticket with no free slot.
-const fit215 = (width) => lines(Q.overview(Q.loadRepos(NOW).filter((r) => ['hold', 'hue', 'mixed'].includes(r.name)), { now: NOW, avail: 30, width }));
+// The other fixture repos overfill the machine cap of 10: here the machine has room, so only mixed's own workers hold its ready ticket.
+const fit215 = (width) => lines(Q.overview(Q.loadRepos(NOW).filter((r) => ['hold', 'hue', 'mixed'].includes(r.name)).map((r) => Object.assign(r, { machine: { running: 0, cap: 10, others: [] } })), { now: NOW, avail: 30, width }));
 const cols215 = (ls) => ls.find((l) => l.startsWith('  REPO ')).trim().split(/ {2,}/).join('|');
 const wider = (ls, w) => ls.filter((l) => [...l].length > w).length;
 const f104 = fit215(104), f120 = fit215(120), f160 = fit215(160);
@@ -1706,8 +1715,8 @@ t('DS-215 AC19 "N more set up with no batch" is indented 2 with a blank line abo
 const halt215 = lines(Q.repoScreen(at215('halt'), { now: NOW }));
 t('DS-215 AC5 a loaded supervisor whose passes stopped: the header reads ■ stopped, then its last log line',
   `${/^■ stopped · 40m {2}last pass \d\d:\d\d │ /.test(halt215[2])} ${halt215.includes("Supervisor's last log line: last tick: skipped, a pass still holds the orchestrator lock")}`, 'true true');
-t('DS-215 AC6 a stopped session-run batch set to the supervisor: the resume hint says it hands over at Stage 4, on home and its own screen',
-  `${notes215.some((l) => l.endsWith('▲ gone          passes stopped. To resume: run /desk-autopilot in gone; it hands the batch to the supervisor at Stage 4.'))} ${lines(Q.repoScreen(at215('gone'), { now: NOW })).includes('To resume: run /desk-autopilot in gone; it hands the batch to the supervisor at Stage 4.')}`, 'true true');
+t('DS-215 AC6 a stopped session-run batch set to the supervisor: the resume hint says it hands over, at Stage 4 on its own screen',
+  `${notes215.some((l) => l.endsWith('▲ gone          passes stopped. To resume: run /desk-autopilot in gone; it hands the batch to the supervisor.'))} ${lines(Q.repoScreen(at215('gone'), { now: NOW })).includes('To resume: run /desk-autopilot in gone; it hands the batch to the supervisor at Stage 4.')}`, 'true true');
 const youOf = (s) => Number(/^◆ (\d+) tickets? needs? you/m.exec(s)?.[1] ?? 0);
 const withoutSkill = notes215.some((l) => l.includes('/desk-needs-you'));
 mkdirSync(join(I.env.DESK_SKILLS_DIR, 'desk-needs-you'), { recursive: true });
@@ -1732,7 +1741,7 @@ t('DS-215 AC9 neither macOS nor Linux: every repo reads session, with no supervi
 t('DS-215 AC9 and a repo screen offers no supervisor fix', /Supervisor's last log line|supervisor on/.test(halt215l), false);
 const plain215 = I.run('--plain').out;
 t('DS-215 AC10 --plain: the same words and glyphs, no colour, the band and notes as plain lines',
-  `${plain215.includes('\x1b')} ${lines(plain215).includes(' ✕ off: the supervisor is off, so no passes run. Run: desk-q off supervisor on')} ${lines(plain215).some((l) => /^(note| {4}) {2}▲ over {10}set to the supervisor/.test(l))} ${/ ✕ supervisor off · \d+m /.test(rowOf(plain215, 'off') ?? '')}`, 'false true true true');
+  `${plain215.includes('\x1b')} ${lines(plain215).includes(' ✕ off: the supervisor is off, so no passes run. Run: desk-q off supervisor on')} ${lines(plain215).some((l) => /^(note| {4}) {2}· over {10}set to the supervisor/.test(l))} ${/ ✕ supervisor off · \d+m /.test(rowOf(plain215, 'off') ?? '')}`, 'false true true true');
 t('DS-215 AC11 a repo screen\'s second header line: who runs it, the last pass, workers and cap, the batch',
   [lines(Q.repoScreen(at215('sup'), { now: NOW }))[2], lines(Q.repoScreen(at215('sess'), { now: NOW }))[2]].join(' | '),
   '● supervisor  last pass 2m ago │ workers 1 of 2 · cap 3 · machine 11 of 10 │ batch sup | ● session  last pass 1m ago │ workers 0 of 2 · cap 3 · machine 11 of 10 │ batch sess');
@@ -1824,11 +1833,11 @@ t('DS-215 AC4 a stopped handed-over batch with nothing for the user stays on hom
   `${/^ {2}idle +✕ supervisor off · 50m /.test(rowOf(ovStall, 'idle') ?? '')} ${lines(ovStall).includes(band('idle'))}`, 'true true');
 put215('ask', 5280, 50, 'supervisor', false, { 'AS-1': parked215 });
 t('DS-215 AC6 a stopped session-run batch set to the supervisor whose only ticket needs you still gets the hand-over hint on home',
-  /▲ ask +passes stopped\. To resume: run \/desk-autopilot in ask; it hands the batch to the supervisor at Stage 4\.$/m.test(Q.overview(Q.loadRepos(NOW).filter((r) => r.name === 'ask'), { now: NOW, avail: 30 })), true);
+  /▲ ask +passes stopped\. To resume: run \/desk-autopilot in ask; it hands the batch to the supervisor\.$/m.test(Q.overview(Q.loadRepos(NOW).filter((r) => r.name === 'ask'), { now: NOW, avail: 30 })), true);
 put215('closed', 5290, 50, 'supervisor', false, { 'CL-1': ready });
 const ovClosed = Q.overview(Q.loadRepos(NOW).filter((r) => r.name === 'closed'), { now: NOW, avail: 30 });
 t('DS-215 AC6 a stopped session-run batch set to the supervisor with only ready tickets stays on home, with the hand-over hint',
-  `${/^ {2}closed +■ stopped · 50m /.test(rowOf(ovClosed, 'closed') ?? '')} ${/▲ closed +passes stopped\. To resume: run \/desk-autopilot in closed; it hands the batch to the supervisor at Stage 4\.$/m.test(ovClosed)}`, 'true true');
+  `${/^ {2}closed +■ stopped · 50m /.test(rowOf(ovClosed, 'closed') ?? '')} ${/▲ closed +passes stopped\. To resume: run \/desk-autopilot in closed; it hands the batch to the supervisor\.$/m.test(ovClosed)}`, 'true true');
 t('DS-215 AC7 with one ticket that needs you, the note still gives the count',
   lines(ovStall).some((l) => / {2}◆ needs you +\/desk-needs-you, in a Claude session, asks you about the 1 ticket\.$/.test(l)), true);
 
@@ -2068,6 +2077,11 @@ drv991('idlb', 5470, { 'IB-1': { state: 'parked', park: { question: 'which copy?
 drv991('rdyf', 5480, { 'RF-1': pr991(61) }, { idle: null, driver: stop991(1, 'FAIL: gh is signed out') }, 'FAIL: gh is signed out\nmerge driver exited 1\n');
 drv991('rdys', 5490, { 'RS-1': pr991(62) }, { idle: null, driver: stop991(143, info991) }, `${info991}\nmerge driver exited 143\n`);
 drv991('rdyi', 5500, { 'RI-1': pr991(63) }, { idle: null, driver: stop991(null, info991) }, `${info991}\n`);
+// Its log last written 10 minutes ago: past the few minutes the supervisor has to start it again.
+utimesSync(join(I.env.HOME, '.desk-autopilot', 'acme__rdyi', 'merge-driver.log'), (NOW - 10 * 60e3) / 1000, (NOW - 10 * 60e3) / 1000);
+// The same, stopped a minute ago.
+drv991('rdyk', 5530, { 'RK-1': pr991(66) }, { idle: null, driver: stop991(null, info991) }, `${info991}\n`);
+utimesSync(join(I.env.HOME, '.desk-autopilot', 'acme__rdyk', 'merge-driver.log'), (NOW - 60e3) / 1000, (NOW - 60e3) / 1000);
 // The repo's one driver, started for another batch after this one went idle, keeps its record here.
 drv991('idlr', 5510, { 'IR-1': pr991(64) }, { idle: 'fp', idle_at: minsAgo(30), driver: stop991(1, 'FAIL: gh is signed out') }, 'FAIL: gh is signed out\nmerge driver exited 1\n');
 // A 28-character repo name, its driver stopped 143: its note's tag nearly fills a narrow terminal.
@@ -2098,7 +2112,7 @@ writeFileSync(join(I.T, 'bin', 'print-com.desk-skills.supervisor.acme__cant'), '
 put219('land', 5400, { pass: { at: minsAgo(1), by: 'supervisor', held: null, errors: 0, progress_at: minsAgo(300) }, tickets: {
   'LD-1': { state: 'done', result: { pr: 50 }, pr_status: { pr: 50, state: 'OPEN', checks: [] } }, 'LD-2': { state: 'done', result: { pr: 51 }, pr_status: { pr: 51, state: 'MERGED' } } } });
 put219('wait', 5410, { supervised: false, tickets: { 'WA-1': { state: 'parked', park: { question: 'which copy?', since: minsAgo(130) } }, 'WA-2': { state: 'parked', park: { question: 'which price?', since: minsAgo(20) } } } });
-const loaded219 = ['sup', 'halt', 'both', 'alone', 'drv', 'drv2', 'drv3', 'old', 'cant', 'land', 'reloaded', 'unreloaded', 'drvold', 'drvnew', 'idlb', 'rdyf', 'rdys', 'rdyi', 'idlr', long996];
+const loaded219 = ['sup', 'halt', 'both', 'alone', 'drv', 'drv2', 'drv3', 'old', 'cant', 'land', 'reloaded', 'unreloaded', 'drvold', 'drvnew', 'idlb', 'rdyf', 'rdys', 'rdyi', 'rdyk', 'idlr', long996];
 I.loaded(...loaded219);
 // What install.sh leaves: the installed commit, and each agent it reloaded loaded at that commit.
 writeFileSync(join(I.env.DESK_HOME, 'installed.json'), JSON.stringify({ commit: 'new1' }));
@@ -2112,9 +2126,9 @@ const notesOf = (name) => notesIn(lines(ov219), name);
 const cell219 = (name) => (rowOf(ov219, name) ?? '').slice(2).replace(/^\S+ +/, '').split(/ {2,}/)[0];
 const needs219 = lines(ov219).findIndex((l) => l.startsWith('◆ '));
 const bandAt219 = (text) => lines(ov219).indexOf(` ✕ ${text}`);
-t('DS-219 AC1 passes that held everything for an hour: ▲ no progress, and one note naming what held them',
+t('DS-219 AC1 passes that held everything for an hour: ▲ no progress, and one note pointing at the repo\'s screen for a pass that recorded no structured hold',
   `${cell219('np')} | ${notesOf('np').join(' / ')} | ${cell219('moved')} ${notesOf('moved').length}`,
-  `▲ no progress 3h 5m | nothing started or merged for 3h 5m. Last pass: ${held219}. | ● session · 1m ago 0`);
+  '▲ no progress 3h 5m | nothing started or merged for 3h 5m. See why: desk-q np | ● session · 1m ago 0');
 // Time the queue held nothing to work on is not counted as no progress.
 const merged1519 = { state: 'done', result: { pr: 70 }, pr_status: { pr: 70, state: 'MERGED' } };
 const pass1519 = { at: minsAgo(1), by: 'session', held: held219, errors: 0, progress_at: minsAgo(485) };
@@ -2131,26 +2145,36 @@ t('issue-1519 AC1/AC3 a ticket admitted a minute ago to a batch idle since a mer
 t('issue-1519 AC1 a ticket added 8h ago and parked until its requeue a minute ago: the clock starts at the requeue',
   `${cell1519('requeue1519')} ${notesIn(lines(ov1519), 'requeue1519').length}`, '● session · 1m ago 0');
 t('issue-1519 AC4 a ready ticket waiting 8h with no start or merge still reads no progress',
-  `${cell1519('stall1519')} | ${notesIn(lines(ov1519), 'stall1519').join(' / ')}`, `▲ no progress 8h 0m | nothing started or merged for 8h 0m. Last pass: ${held219}.`);
-t('DS-219 AC2 two errored passes in a row: the red band above the header names the repo and the error\'s first line; one does not',
-  `${bandAt219('err: the last 2 passes errored: no repo config found for acme/err')} ${needs219} ${/err1:/.test(ov219)}`, `0 ${needs219} false`);
+  `${cell1519('stall1519')} | ${notesIn(lines(ov1519), 'stall1519').join(' / ')}`, '▲ no progress 8h 0m | nothing started or merged for 8h 0m. See why: desk-q stall1519');
+t('DS-219 AC2 / DS-1049 AC2 two errored passes in a row: the red band above the header names the repo, the error\'s first line and the command to check it; one does not',
+  `${bandAt219('err: the last 2 passes errored: no repo config found for acme/err. Run /desk-autopilot in err to see it.')} ${needs219} ${/err1:/.test(ov219)}`, `0 ${needs219} false`);
 t('DS-219 AC3 a session running passes beside the loaded supervisor: ▲ supervisor + session, and one note with both fixes',
   `${cell219('both')} | ${notesOf('both').join(' / ')} | ${cell219('alone')} ${notesOf('alone').length}`,
   '▲ supervisor + session | a session is also running this supervised batch. Close the session, or run: desk-q both supervisor off | ● supervisor · 1m ago 0');
 t('DS-219 AC4 a merge driver that died, never started, or whose retry died too: one note with the reason from its log',
   `${notesOf('drv').join(' / ').replace(/\d\d:\d\d/, 'HH:MM')} | ${notesOf('drv2').join(' / ')} | ${notesOf('drv3').join(' / ')}`,
   'the merge driver stopped at HH:MM: gh is signed out. Run gh auth login. | the merge driver could not start: spawn EACCES. | the merge driver stopped: no PR for DL-1.');
+// A driver note with no fix of its own points at the log that says why.
+const after219 = (name) => { const ls = lines(ov219), at = ls.findIndex((l) => new RegExp(`^(note| {4}) {2}▲ ${name} +`).test(l)); return ls.slice(at + 1, at + 3).map((l) => l.trim()); };
+t('DS-1049 AC2 a merge driver that could not start, or stopped on a failure with no fix: its note ends with the command that shows its log',
+  `${after219('drv2').join(' / ')} | ${after219('drv3').join(' / ')}`,
+  'Its log says why: / tail -n 40 ~/.desk-autopilot/acme__drv2/supervisor.log | Its log says why: / tail -n 40 ~/.desk-autopilot/acme__drv3/merge-driver.log');
 // An overview of its own, so their parked tickets and open PRs stay out of AC7's needs-you count.
-const ov991 = Q.overview(Q.loadRepos(NOW).filter((r) => ['idlb', 'rdyf', 'rdys', 'rdyi', 'idlr'].includes(r.name)), { now: NOW, avail: 30 });
-const driverNotes991 = (name) => notesIn(lines(ov991), name).filter((n) => n.includes('merge driver')).map((n) => n.replace(/\d\d:\d\d/, 'HH:MM')).join(' / ');
+const ov991 = Q.overview(Q.loadRepos(NOW).filter((r) => ['idlb', 'rdyf', 'rdys', 'rdyi', 'rdyk', 'idlr'].includes(r.name)), { now: NOW, avail: 30 });
+const driverNotes991 = (name, ls = lines(ov991)) => [...notesIn(ls, name), ...greyIn(ls, name)].filter((n) => n.includes('merge driver')).map((n) => n.replace(/\d\d:\d\d/, 'HH:MM')).join(' / ');
 t('DS-991 AC1 a batch the supervisor recorded idle, its driver stopped 143 on an informational line: no merge driver note',
   `[${driverNotes991('idlb')}] ${ov991.includes('base state unknown')}`, '[] false');
 t('DS-991 AC2 a ready PR and a driver that exited on a failure line: the note says it stopped and gives the failure reason',
   driverNotes991('rdyf'), 'the merge driver stopped at HH:MM: gh is signed out. Run gh auth login.');
-t('DS-991 AC3 a ready PR and a driver stopped with exit 143 and not restarted: the note says it was stopped and is not running, quoting no log line',
-  driverNotes991('rdys'), 'the merge driver was stopped at HH:MM (exit 143) and is not running.');
-t('DS-991 a driver gone with no failure line and no exit code: the note says so, quoting no log line',
-  driverNotes991('rdyi'), 'the merge driver stopped at HH:MM (no exit code logged) and logged no failure.');
+t('DS-991 AC3 / DS-1049 AC1 a ready PR and a driver stopped with exit 143 and not restarted yet: one grey note that nothing needs doing, with no exit code or log line',
+  `${driverNotes991('rdys')} | ${notesIn(lines(ov991), 'rdys').length}`,
+  'the merge driver was stopped at HH:MM and has not started again yet. Nothing to do: the supervisor starts it again once a PR is ready to merge. | 0');
+t('DS-1049 AC3 a driver gone with no reason and not restarted 10 minutes on: amber, pointing at its log, with no exit code',
+  `${notesIn(lines(ov991), 'rdyi').map((n) => n.replace(/\d\d:\d\d/, 'HH:MM')).join(' / ')} | ${lines(ov991).some((l) => l.trim() === 'tail -n 40 ~/.desk-autopilot/acme__rdyi/merge-driver.log')}`,
+  'the merge driver stopped at HH:MM without saying why, and has not started again. | true');
+t('DS-1049 AC3 the same a minute after it stopped: grey, as the supervisor can still start it again',
+  `${greyIn(lines(ov991), 'rdyk').map((n) => n.replace(/\d\d:\d\d/, 'HH:MM')).join(' / ')} | ${notesIn(lines(ov991), 'rdyk').length}`,
+  'the merge driver stopped at HH:MM without saying why. Nothing to do: the supervisor starts it again once a PR is ready to merge. | 0');
 t('DS-991 an idle batch whose record holds the repo driver started since it went idle: its failure is still shown',
   driverNotes991('idlr'), 'the merge driver stopped at HH:MM: gh is signed out. Run gh auth login.');
 // Home's notes at each width: the block from the first "note" line to the blank line after it.
@@ -2163,8 +2187,8 @@ const notes996 = (width) => {
 const widths996 = Array.from({ length: 161 }, (_, i) => 200 - i);
 t('DS-996 AC1 a note under a 28-character repo name at 40 columns: every note line ends within 40 columns, and it names the driver',
   `${notes996(40).filter((l) => l.length > 40).length} ${notes996(40).join(' ').includes('merge driver')}`, '0 true');
-t('DS-996 AC2 the same note from 200 columns down to 40: no line runs past the width, and "exit 143" shows whole',
-  widths996.filter((w) => { const ns = notes996(w); return ns.some((l) => l.length > w) || !/\(exit 143\)/.test(ns.join(' ').replace(/ +/g, ' ')); }).join(' '), '');
+t('DS-996 AC2 the same note from 200 columns down to 40: no line runs past the width, and "Nothing to do:" shows whole',
+  widths996.filter((w) => { const ns = notes996(w); return ns.some((l) => l.length > w) || !/Nothing to do:/.test(ns.join(' ').replace(/ +/g, ' ')); }).join(' '), '');
 // old and unreloaded both run old code, so their notes fold into one.
 t('DS-219 AC5 a supervisor on old desk code: one note to run ./install.sh in desk-skills',
   `${notesOf('old').length} ${notesOf('desk code').join(' / ')}`, '0 the supervisors of old and unreloaded run old desk code. Run ./install.sh in desk-skills.');
@@ -2172,12 +2196,12 @@ t('DS-512 AC1 an agent reloaded at the installed commit, whose last pass recorde
   notesOf('reloaded').length, 0);
 t('DS-512 AC2 an agent install.sh did not reload, whose last record reads as current: the supervisor note names it',
   `${notesOf('unreloaded').length} ${/ and unreloaded run old desk code/.test(notesOf('desk code').join(' / '))}`, '0 true');
-t('DS-512 AC3 / DS-666 AC3 a driver whose lock names another version: the merge driver note says it moves by itself, with no install to run',
-  notesOf('drvold').join(' / '), 'the merge driver runs old desk code. It moves to the installed code when it next waits between loops.');
+t('DS-512 AC3 / DS-666 AC3 / DS-1049 AC1 a driver whose lock names another version: a grey note says it moves by itself, with nothing to do',
+  `${greyIn(lines(ov219), 'drvold').join(' / ')} | ${notesOf('drvold').length}`, 'the merge driver runs old desk code. Nothing to do: it moves to the installed code when it next waits between loops. | 0');
 t('DS-512 AC4 / DS-666 AC4 a driver whose lock names the installed version, whatever its last record says: no note',
   notesOf('drvnew').length, 0);
-t('DS-219 AC6 a loaded agent whose last run failed: the red band names the repo and the reason from its log',
-  `${bandAt219('cant: the supervisor cannot start (exit 1): supervisor: no repo config found for acme/cant') >= 0} ${bandAt219('cant: the supervisor cannot start (exit 1): supervisor: no repo config found for acme/cant') < needs219}`, 'true true');
+t('DS-219 AC6 / DS-1049 AC2 a loaded agent whose last run failed: the red band names the repo, the reason from its log and the command to check it, with no exit code',
+  `${bandAt219('cant: the supervisor cannot start, so no passes run: supervisor: no repo config found for acme/cant. Check it: desk-q cant supervisor') >= 0} ${bandAt219('cant: the supervisor cannot start, so no passes run: supervisor: no repo config found for acme/cant. Check it: desk-q cant supervisor') < needs219}`, 'true true');
 // land's open PR needs you too: nothing there may merge it.
 t('DS-219 AC7 the needs-you count is followed by how long the oldest has waited', /^◆ 3 tickets need you {2}oldest 2h 10m │ wait 2 · land 1$/.test(lines(ov219)[needs219]), true);
 t('DS-219 AC8 a supervised batch with every ticket done and a PR still open: live, not stopped, its rows read by their tickets',
@@ -2276,12 +2300,12 @@ t('DS-279 AC7 all 23 checks passed: merges at the next pass, or needs you to mer
   `${row279('V-701').includes('#701 · all 23 checks passed · merges at the next')} ${rail279('V-701')} | ${rail279('V-701', repos279.find((r) => r.name === 'boardask'))}`,
   'true Moves without you: PR #701, all 23 checks passed · merges at the next pass. | Needs you: PR #701, all 23 checks passed · merge it.');
 t('DS-279 AC8 the check holding it, how long, and how many are done', row279('V-693').includes('#693 · Backend tests running, 4m · 18 of 21 done'), true);
-t('DS-279 AC9 11 failed checks on try 1: a worker repairs it while running, the next free worker while queued',
-  `${rail279('V-705').includes('11 checks failed · a worker repairs it, try 1 of 2')} ${rail279('V-697').includes('#697 · 11 checks failed · next free worker repairs it, try 1 of 2')}`, 'true true');
+t('DS-279 AC9 11 failed checks on try 1: a worker repairs it while running, a worker at the next pass while queued with nothing holding it',
+  `${rail279('V-705').includes('11 checks failed · a worker repairs it, try 1 of 2')} ${rail279('V-697').includes('#697 · 11 checks failed · a worker at the next pass repairs it, try 1 of 2')}`, 'true true');
 t('DS-279 AC9 no row with a failed check leads with a pass count', q279.filter((l) => /failed/.test(l) && /passed|\d+ of \d+ done/.test(l)).join(' | '), '');
-t('DS-279 AC10 a DIRTY PR on its first try names the base branch', rail279('V-704'), 'Moves without you: #704 · merge conflict with main · next free worker repairs it, try 1 of 2.');
+t('DS-279 AC10 a DIRTY PR on its first try names the base branch', rail279('V-704'), 'Moves without you: #704 · merge conflict with main · a worker at the next pass repairs it, try 1 of 2.');
 t('issue-1530 AC2 a fix try\'s row still says its PR now needs the person\'s merge, after the try',
-  Q.needText(r279, { t: { key: 'V-697', ...board['V-697'], new_holds: ['infra/main.tf'] }, k: 'ready' }), '#697 · 11 checks failed · next free worker repairs it, try 1 of 2 · now needs your merge: infra/main.tf');
+  Q.needText(r279, { t: { key: 'V-697', ...board['V-697'], new_holds: ['infra/main.tf'] }, k: 'ready' }), '#697 · 11 checks failed · a worker at the next pass repairs it, try 1 of 2 · now needs your merge: infra/main.tf');
 // The machine cap is shared by every repo: a batch with free workers still waits while it is full.
 for (const r of repos279) r.machine = { running: 10, cap: 10 };
 t('desk-q machine cap: a queued fix try waits for a machine slot while every repo\'s workers fill the cap',
@@ -2300,7 +2324,7 @@ t('DS-279 AC14 home counts RUN, READY, MERGING, WAIT, NEEDS YOU and DONE, the me
   `${cols215(ov279)} | ${(rowOf(ov279.join('\n'), 'board') ?? '').trim().split(/\s+/).slice(6, 12).join(' ')} | ${q279[1].startsWith('◆ 6 tickets need you  ● 1 running  ○ 3 ready  ▸ 2 merging  · 1 waiting │ ✓ 1 done')} ${ov279.find((l) => l.startsWith('◆ '))?.startsWith('◆ 7 tickets need you')}`,
   'REPO|LAST PASS|RUN|READY|MERGING|WAIT|NEEDS YOU|DONE|ALL DONE BY|WORKERS | 1 3 2 1 6 1 | true true');
 t('DS-279 AC15 the key line names each state on screen, in order, with what moves it', q279.find((l) => l.startsWith('key ')),
-  'key   ● running: holds a worker │ ○ ready: next free worker takes it │ ▸ merging: merges by itself once green │ · waiting: moves by itself │ ◆ needs you: nothing moves until you act');
+  'key   ● running: holds a worker │ ○ ready: a pass starts it once a slot is free and nothing holds it │ ▸ merging: merges by itself once green │ · waiting: moves by itself │ ◆ needs you: nothing moves until you act');
 const drawn279 = [ov279.join('\n'), q279.join('\n'), Q.timelineScreen(repos279, 'acme__board', { now: NOW }), Q.daysScreen(repos279, 'acme__board', { now: NOW }),
   ...Object.keys(board).map((k) => Q.ticketScreen(r279, k, { now: NOW }))].join('\n');
 t('DS-279 AC16 no screen draws a retired word: fixing, stuck, blocked, landing, release, waiting on you, QUEUE DONE',
@@ -2318,8 +2342,8 @@ const fx = {
 };
 const grant = { 'autopilot-merge': 'yes', 'pr-merge-green': 'yes' };
 put(I.T, I.env, 'fixgo', { port: 5620, conc: '3 / 5', beat: 1, perms: { ...grant, 'ci-rerun': 'yes' }, queue: { batch: 'fixgo', concurrency: 3, supervised: true, base: 'develop', tickets: fx } });
-put(I.T, I.env, 'fixno', { port: 5630, conc: '3 / 5', beat: 1, queue: { batch: 'fixno', concurrency: 3, supervised: true, tickets: { 'F-1': fx['F-1'] } } });
-put(I.T, I.env, 'fixrr', { port: 5640, conc: '3 / 5', beat: 1, perms: grant, queue: { batch: 'fixrr', concurrency: 3, supervised: true, tickets: { 'F-1': fx['F-1'] } } });
+put(I.T, I.env, 'fixno', { port: 5630, conc: '3 / 5', beat: 1, queue: { batch: 'fixno', concurrency: 3, supervised: true, tickets: { 'F-1': fx['F-1'], 'F-2': fx['F-2'] } } });
+put(I.T, I.env, 'fixrr', { port: 5640, conc: '3 / 5', beat: 1, perms: grant, queue: { batch: 'fixrr', concurrency: 3, supervised: true, tickets: { 'F-1': fx['F-1'], 'F-2': fx['F-2'] } } });
 const reposFx = Q.loadRepos(NOW), rGo = reposFx.find((r) => r.name === 'fixgo'), rNo = reposFx.find((r) => r.name === 'fixno'), rRr = reposFx.find((r) => r.name === 'fixrr');
 const qGo = lines(Q.repoScreen(rGo, { now: NOW })), qNo = lines(Q.repoScreen(rNo, { now: NOW })), qRr = lines(Q.repoScreen(rRr, { now: NOW }));
 const fxRow = (ls, key) => ls.find((l) => new RegExp(`^ +(-|\\*?\\d+) {2}${key} `).test(l)) ?? '';
@@ -2336,9 +2360,14 @@ const cellOf = (ls, key, name, rowOf = fxRow) => {
 };
 t('DS-279 (DS-280 AC2) a red PR the merge driver reruns is merging, and names the check and the rerun next',
   `${/F-1 +▸ merging/.test(fxRow(qGo, 'F-1'))} ${rail279('F-1', rGo)}`, 'true Moves without you: PR #801, e2e failed · rerun 1 of 2 next.');
-t('DS-279 a red PR nothing reruns needs you: fix or re-run it, with no merge grant or with §3 ci-rerun not yes',
-  `${/F-1 +◆ needs you/.test(fxRow(qNo, 'F-1'))} ${rail279('F-1', rNo)} | ${/F-1 +◆ needs you/.test(fxRow(qRr, 'F-1'))} ${rail279('F-1', rRr)}`,
-  'true Needs you: PR #801, 1 check failed · fix or re-run it. | true Needs you: PR #801, 1 check failed · fix or re-run it.');
+// issue-1747 (19:52): with a fix try left, a red PR nothing reruns waits on the worker that try sends;
+// it needs you only once the tries are spent.
+t('issue-1747 a red PR nothing reruns, with a fix try left, waits on a worker, with no merge grant or with §3 ci-rerun not yes',
+  `${/F-1 +▸ merging/.test(fxRow(qNo, 'F-1'))} ${rail279('F-1', rNo)} | ${/F-1 +▸ merging/.test(fxRow(qRr, 'F-1'))} ${rail279('F-1', rRr)}`,
+  'true Moves without you: PR #801, 1 check failed · a worker repairs it next, try 1 of 2. | true Moves without you: PR #801, 1 check failed · a worker repairs it next, try 1 of 2.');
+t('DS-279 a red PR nothing reruns needs you once its fix tries are spent: fix or re-run it',
+  `${/F-2 +◆ needs you/.test(fxRow(qNo, 'F-2'))} ${rail279('F-2', rNo)} | ${/F-2 +◆ needs you/.test(fxRow(qRr, 'F-2'))} ${rail279('F-2', rRr)}`,
+  'true Needs you: PR #802, 1 check failed · fix or re-run it. | true Needs you: PR #802, 1 check failed · fix or re-run it.');
 t('DS-279 a red PR after both fix tries is re-run on its new head before the pass records it stuck, never try 3 of 2; a conflict needs you at once',
   `${rail279('F-2', rGo)} | ${rail279('F-3', rGo)}`, 'Moves without you: PR #802, Lint failed · rerun 1 of 2 next; no fix tries left. | Needs you: PR #803, still in conflict with develop after 2 fix tries.');
 t('DS-279 AC9 no row with a failed check leads with a pass count, on PRs red on the plain PR-status path',
@@ -2359,9 +2388,10 @@ t('DS-1015 AC3 batchMerging gives needs-you the green PR in the Merging row\'s w
 put(I.T, I.env, 'mergeby1015red', { port: 5652, conc: '3 / 5', beat: 1, runBy: 'session', perms: { ...grant, 'ci-rerun': 'yes' }, queue: { batch: 'mergeby1015red', concurrency: 3, tickets: {
   'M-3': prOn(832, [okCheck('build'), red]) } } });
 const rMbRed = Q.loadRepos(NOW).find((r) => r.name === 'mergeby1015red');
-t('DS-1015 a red PR in a granted session-run batch with no merge driver stays the person\'s: no driver reruns it', Q.prWhy(rMbRed, rMbRed.q.tickets['M-3'])?.code, 'red');
+t('issue-1747 (19:52) a red PR in a granted session-run batch with no merge driver and a fix try left is no need of yours: a worker repairs it next',
+  `${Q.prWhy(rMbRed, rMbRed.q.tickets['M-3'])?.code ?? null} ${Q.needsRows(rMbRed).length} | ${rail279('M-3', rMbRed)}`, 'null 0 | Moves without you: PR #832, 1 check failed · a worker repairs it next, try 1 of 2.');
 const advQ = { tickets: { 'A-1': { key: 'A-1', ...prOn(810, [okCheck('build'), { ...red, name: 'lint' }]) }, 'A-2': { key: 'A-2', ...heldBy('A-1') } } };
-const advCtx = (advisory, required = []) => ({ releases: true, merges: true, reruns: true, stage: () => null, base: 'main', required, advisory });
+const advCtx = (advisory, required = []) => ({ releases: true, merges: true, reruns: true, rerunsRun: true, stage: () => null, base: 'main', required, advisory });
 t('DS-279 a failed advisory check is no repair: the PR merges past it, as the fix tries read it',
   `${Q.holdOf(advQ, advQ.tickets['A-2'], advCtx(['lint'])).text} | ${Q.holdOf(advQ, advQ.tickets['A-2'], advCtx([])).text}`, 'behind #810: 1 check failed, advisory only | behind #810: lint failed');
 // A §4 Required check that never reported, or finished neutral, is not green: the merge driver never
@@ -2649,7 +2679,7 @@ t('DS-357 AC3 at 120 columns every column shows, and a note\'s text starts after
 t('DS-357 AC4 the needs-you line names the repo once, its batches added', ov357[0].endsWith('│ twob 2'), true);
 const p357 = lines(Q.run(['--plain', 'twob'], { now: NOW }));
 t('DS-357 AC2b the repo\'s header adds up its batches, with no batch named',
-  `${p357[1]} | ${p357[2].includes('workers 1 of 3 · cap 3')} ${p357.some((l) => /batch|feat/.test(l))}`, '◆ 2 tickets need you  ● 1 running  ○ 3 ready │ ✓ 0 done, not shown | true false');
+  `${p357[1]} | ${p357[2].includes('workers 1 of 3 · cap 3')} ${p357.some((l) => /batch|feat/.test(l))}`, '◆ 2 tickets need you  ● 1 running  ○ 3 ready │ ✓ 0 done today, not shown | true false');
 t('DS-357 AC2b one list grouped by state, every batch\'s tickets in it',
   p357.filter((l) => /^ {2}[A-Z][a-z]/.test(l)).map((l) => l.trim()).join(' | ') + ' | ' + ['TB-1', 'TB-2', 'TB-3', 'TB-7', 'TB-8', 'TB-9'].every((k) => p357.some((l) => l.includes(`  ${k} `))),
   'Running · 1 | Ready · 3 | Needs you · 2 | true');
@@ -2731,14 +2761,14 @@ const ov454 = Q.overview(Q.loadRepos(NOW).filter((r) => ['cap3', 'mixed', 'solo'
 const notes454 = (name) => notesIn(lines(ov454), name);
 const cap3notes = notes454('cap3');
 t('DS-454 AC1 three batches held by the repo\'s shared cap: one note, timed from the repo\'s latest progress',
-  `${cap3notes.length} ${cap3notes[0]?.startsWith("nothing started or merged for 3h 5m. Last pass: the repo's shared cap: repo workers: 0 of the §3b cap of 0 running — ")}`, '1 true');
+  `${cap3notes.length} ${cap3notes[0]?.startsWith('nothing started or merged for 3h 5m. ')}`, '1 true');
 t('DS-454 AC2 two batches held for different reasons: each reason once, each note naming its batch',
   notes454('mixed').join(' / '),
-  `the standing batch: nothing started or merged for 3h 5m. Last pass: ${cap454([null, 'KAN-9'], null)}. / batch KAN-9: nothing started or merged for 3h 20m. Last pass: ${mem454}.`);
-t('DS-454 AC3 a single held batch reads as before', notes454('solo').join(' / '), `nothing started or merged for 3h 5m. Last pass: ${mem454}.`);
+  'the default batch: nothing started or merged for 3h 5m. See why: desk-q mixed / batch KAN-9: nothing started or merged for 3h 20m. See why: desk-q mixed:KAN-9');
+t('DS-454 AC3 a single held batch reads as before', notes454('solo').join(' / '), 'nothing started or merged for 3h 5m. See why: desk-q solo');
 t('DS-454 AC4 two repos held for the same reason each keep their note',
   `${notes454('one').join(' / ')} | ${notes454('two').join(' / ')}`,
-  `nothing started or merged for 3h 5m. Last pass: ${mem454}. | nothing started or merged for 3h 5m. Last pass: ${mem454}.`);
+  'nothing started or merged for 3h 5m. See why: desk-q one | nothing started or merged for 3h 5m. See why: desk-q two');
 
 // ---- DS-1048: a hold on the machine's test lock is one note for every repo it holds.
 // Each repo's standing batch last passed a minute ago, held by `hold` (pass/report.mjs holdOf's shape)
@@ -2753,23 +2783,29 @@ put1048('tlb', 5860, lock1048(8, 3, ['TLB-1'], []));
 put1048('tlc', 5870, { cause: 'memory', scope: 'machine', numbers: { availGB: 3.1, minAvailGB: 4 }, holders: [], tickets: [], action: null });
 const repos1048 = () => Q.loadRepos(NOW).filter((r) => ['tla', 'tlb', 'tlc'].includes(r.repo));
 const ov1048 = Q.overview(repos1048(), { now: NOW, avail: 30 });
-const throttle1048 = lines(ov1048).filter((l) => /^(note| {4}) {2}⧗ tests queued +/.test(l)).map((l) => l.replace(/^(note| {4}) {2}⧗ tests queued +/, ''));
-t('DS-1048 AC1 two repos held by the test lock show one note naming both repos and their tickets, and no note of their own',
+// The test-lock note: its first line, then each line under it, trimmed.
+const throttleBlock = (ls) => { const at = ls.findIndex((l) => /^(note| {4}) {2}⧗ tests queued +/.test(l)); if (at < 0) return []; const out = [ls[at].replace(/^(note| {4}) {2}⧗ tests queued +/, '')];
+  for (const l of ls.slice(at + 1)) { if (!/^ {12,}\S/.test(l)) break; out.push(l.trim()); } return out; };
+const throttle1048 = throttleBlock(lines(ov1048));
+t('DS-1048 AC1 / DS-1049 AC1 two repos held by the test lock show one grey note naming their tickets and that nothing needs doing, and no note of their own',
   `${throttle1048.join(' / ')} | ${notesIn(lines(ov1048), 'tla').length} ${notesIn(lines(ov1048), 'tlb').length}`,
-  '8 runs waiting for 3 test slots, shared by all repos. Waiting for a slot: TLA-1 in tla and TLB-1 in tlb. Nothing started or merged for 3h 5m. | 0 0');
+  '8 runs waiting for 3 test slots, shared by all repos. / TLA-1 and TLB-1 start when a slot frees. / Nothing to do: workers start as tests finish. | 0 0');
 const wait1048 = (name, ov = ov1048) => { const head = lines(ov).find((l) => /^ {2}REPO /.test(l)); const at = head.indexOf('WAIT') + 4; return (rowOf(ov, name) ?? '').slice(at - 4, at); };
 t('DS-1048 AC2 each WAIT cell the note explains ends in its mark, and one it does not keeps its count in line',
   ['tla', 'tlb', 'tlc'].map((r) => wait1048(r)).join('|'), '  0⧗|  0⧗|  0 ');
 const cell1048 = (name) => (rowOf(ov1048, name) ?? '').slice(2).replace(/^\S+ +/, '').split(/ {2,}/)[0];
 t('DS-1048 AC4 a row only the test lock holds reads live, as its grey note does; a row memory holds still reads no progress',
-  `${cell1048('tla')} | ${cell1048('tlb')} | ${cell1048('tlc')} | ${notesIn(lines(ov1048), 'tlc').length}`, '● session · 1m ago | ● session · 1m ago | ▲ no progress 3h 5m | 1');
+  `${cell1048('tla')} | ${cell1048('tlb')} | ${cell1048('tlc')} | ${greyIn(lines(ov1048), 'tlc').length}`, '● session · 1m ago | ● session · 1m ago | ▲ no progress 3h 5m | 1');
+t('DS-1049 a batch held on low memory: a grey note saying how much is free, and that nothing needs doing',
+  greyIn(lines(ov1048), 'tlc').join(' / '),
+  'nothing started or merged for 3h 5m: the computer is low on memory (3.1 GB free, 4 GB needed to start a worker). Nothing to do: workers start once memory frees up.');
 // The same holds a pass later: other holders, another queue depth, the same cause and scope.
-put1048('tla', 5850, lock1048(11, 3, ['TLA-1', 'TLA-2'], [{ repo: 'tlb', where: '~/tlb', cmd: 'bash tests/run.sh x', heldS: 900, expectedS: 200 }]));
+put1048('tla', 5850, lock1048(11, 3, ['TLA-1', 'TLA-2'], [{ repo: 'tlb', where: '~/tlb', cmd: 'bash tests/run.sh x', heldS: 350, expectedS: 200 }]));
 put1048('tlc', 5870, { cause: 'memory', scope: 'machine', numbers: { availGB: 2.2, minAvailGB: 4 }, holders: [], tickets: [], action: null });
-const hidden1048 = new Map([['⧗ tests queued hold test-lock machine', NOW], ['▲ tlc hold memory machine', NOW]]);
+const hidden1048 = new Map([['⧗ tests queued hold test-lock machine', NOW], ['· tlc hold memory machine', NOW]]);
 const later1048 = Q.overview(repos1048(), { now: NOW, avail: 30, hidden: hidden1048 });
 t('DS-1048 AC3 hidden notes whose holders and counts moved on, but not their cause and scope, stay hidden',
-  `${/⧗ tests queued/.test(later1048)} ${notesIn(lines(later1048), 'tlc').length} ${lines(later1048).filter((l) => l.endsWith('2 warnings hidden · H shows them')).length}`, 'false 0 1');
+  `${/⧗ tests queued/.test(later1048)} ${greyIn(lines(later1048), 'tlc').length} ${lines(later1048).filter((l) => l.endsWith('2 warnings hidden until tomorrow · H to show')).length}`, 'false 0 1');
 t('DS-1048 AC2 with the test-lock note hidden, no WAIT cell carries its mark',
   ['tla', 'tlb', 'tlc'].map((r) => wait1048(r, later1048)).join('|'), '   0|   0|   0');
 // A pass the test and light locks both held names each queue by its own lock.
@@ -2791,17 +2827,146 @@ t('DS-1048 AC1 repos held on different locks each keep their lock\'s queue in th
 const memHold1048 = { cause: 'memory', scope: 'machine', numbers: { availGB: 3.1, minAvailGB: 4 }, holders: [], tickets: [], action: null };
 put454('tld', 5880, null, mem454, 185, memHold1048);
 put454('tld', 5880, 'B2', 'the batch base sync holds every spawn', 185, { cause: 'base', scope: 'batch', numbers: null, holders: [], tickets: [], action: null });
-const tld1048 = Q.overview(Q.loadRepos(NOW).filter((r) => r.repo === 'tld'), { now: NOW, avail: 30, hidden: new Map([['▲ tld hold memory machine', NOW]]) });
-t('DS-1048 AC3 a hidden hold note stays hidden when a sibling batch stalls for another reason',
-  notesIn(lines(tld1048), 'tld').join(' / '), 'batch B2: nothing started or merged for 3h 5m. Last pass: the batch base sync holds every spawn.');
+const tld1048 = Q.overview(Q.loadRepos(NOW).filter((r) => r.repo === 'tld'), { now: NOW, avail: 30, hidden: new Map([['· tld hold memory machine', NOW]]) });
+t('DS-1048 AC3 / DS-1049 AC2 a hidden hold note stays hidden when a sibling batch stalls for another reason; a base it cannot sync is amber with the command',
+  `${notesIn(lines(tld1048), 'tld').join(' / ')} | ${greyIn(lines(tld1048), 'tld').length}`,
+  "batch B2: nothing started or merged for 3h 5m: the batch's base cannot take the latest changes, so no new work starts from it. Run /desk-needs-you in a Claude session. | 0");
 // Two batches of one repo each held on its own base keep a note each, each naming its batch and lag.
 const baseHold1048 = { cause: 'base', scope: 'batch', numbers: null, holders: [], tickets: [], action: null };
 put454('tle', 5890, null, 'the batch base sync holds every spawn: main is 3 behind', 185, baseHold1048);
 put454('tle', 5890, 'B2', 'the batch base sync holds every spawn: feat-x is 5 behind', 185, baseHold1048);
 t('DS-1048 two batches held on different bases keep a note each',
   notesIn(lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.repo === 'tle'), { now: NOW, avail: 30 })), 'tle').join(' / '),
-  'the standing batch: nothing started or merged for 3h 5m. Last pass: the batch base sync holds every spawn: main is 3 behind. / batch B2: nothing started or merged for 3h 5m. Last pass: the batch base sync holds every spawn: feat-x is 5 behind.');
+  "the default batch: nothing started or merged for 3h 5m: the batch's base cannot take the latest changes, so no new work starts from it. Run /desk-needs-you in a Claude session. / batch B2: nothing started or merged for 3h 5m: the batch's base cannot take the latest changes, so no new work starts from it. Run /desk-needs-you in a Claude session.");
 t('DS-1048 AC3 a note from a pass that wrote no structured hold keeps the key its wording gives', Q.noteKey({ tag: '▲ x', text: [['nothing started for 2h.', null]] }), '▲ x nothing started for #.');
+
+// ---- DS-1049: every note says whether it is a problem and what to do.
+// The 2026-11-26 scenario: three repos' passes held by 8 runs waiting for 3 test slots.
+const run1049 = (where, heldS, expectedS, pid) => ({ pid, repo: 'acme/x', where, cmd: 'bash tests/run.sh --maxWorkers=4', heldS, expectedS });
+const q1049 = (holders) => ({ lock: 'test', waiting: 8, slots: 3, factor: 2, holders });
+const lockQ1049 = (tickets, holders) => ({ ...lock1048(8, 3, tickets, holders), numbers: { waiting: 8, slots: 3, factor: 2, room: 0, stall: true, running: 2, concurrency: 3, queues: [q1049(holders)] } });
+const calm1049 = [run1049('~/studia/desk-skills-worktrees/AA-267', 400, 600, 4101), run1049('~/studia-web-worktrees/base-feat-DS-691-desk-app', 700, 600, 4102)];
+put1048('sva', 5900, lockQ1049(['SV-4139'], calm1049));
+put1048('svb', 5910, lockQ1049(['SV-3643'], calm1049));
+put1048('svc', 5920, lockQ1049([], calm1049));
+const ov1049 = (names, opts = {}) => Q.overview(Q.loadRepos(NOW).filter((r) => names.includes(r.repo)), { now: NOW, avail: 30, ...opts });
+const snap1049 = lines(ov1049(['sva', 'svb', 'svc']));
+t('DS-1049 snapshot: the 2026-11-26 scenario is one grey test-lock note of three lines, and no repo note',
+  `${throttleBlock(snap1049).join(' / ')} | ${['sva', 'svb', 'svc'].map((n) => notesIn(snap1049, n).length + greyIn(snap1049, n).length).join('')}`,
+  '8 runs waiting for 3 test slots, shared by all repos. / SV-4139 and SV-3643 start when a slot frees. / Nothing to do: workers start as tests finish. | 000');
+// One holder past twice its usual time (2500s against 600s), one not (700s against 600s).
+put1048('svb', 5910, lockQ1049(['SV-3643'], [run1049('~/studia/desk-skills-worktrees/DS-777', 2500, 600, 4242), run1049('~/studia/desk-skills', 700, 600, 4243)]));
+const over1049 = throttleBlock(lines(ov1049(['sva', 'svb'])));
+t('DS-1049 AC4 a holder well past its usual time adds one amber line naming its run, its time against its usual one and how to stop it',
+  `${over1049.length} ${over1049.at(-1)}`, "4 DS-777's test run has had a slot for 41m; it usually takes 10m. If it is stuck, stop its worker: node ~/.claude/desk/bin/queue.mjs stop DS-777, in x.");
+// A run past its usual time in a folder that is no ticket's is named by that folder, and stopped where it started.
+put1048('svb', 5910, lockQ1049(['SV-3643'], [run1049('~/studia/desk-skills', 2500, 600, 4244)]));
+t('DS-1049 AC4 a run past its usual time outside a ticket\'s worktree names its folder and how to stop it, with no pid',
+  throttleBlock(lines(ov1049(['sva', 'svb']))).at(-1), 'The test run in desk-skills has had a slot for 41m; it usually takes 10m. If it is stuck, stop it in the terminal that started it.');
+t('DS-1049 AC4 a note with a run past its usual time is a new warning, so one hidden before it shows again',
+  /⧗ tests queued/.test(ov1049(['sva', 'svb'], { hidden: new Map([['⧗ tests queued hold test-lock machine', NOW]]) })), true);
+// A note Ben can act on: a batch's worker count at 0, a usage hold; one that clears itself: the machine full.
+const hold1049 = (cause, scope, more = {}) => ({ cause, scope, numbers: null, holders: [], tickets: [], action: null, ...more });
+put1048('acta', 5930, hold1049('concurrency', 'batch', { numbers: { concurrency: 0 }, action: { text: 'raise it', cmd: `node ${I.env.HOME}/.claude/desk/bin/queue.mjs set-batch concurrency=1` } }));
+put1048('actb', 5940, hold1049('machine', 'machine', { detail: 'machine: 9 of 9 workers running — room 0' }));
+put1048('actc', 5950, hold1049('budget', 'batch', { action: { text: 'lift it', cmd: `node ${I.env.HOME}/.claude/desk/bin/queue.mjs set-batch budget_usd=none` } }));
+put(I.T, I.env, 'actd', { port: 5960, conc: '2 / 3', beat: 1, queue: { batch: 'actd', concurrency: 2, usage_hold: { type: 'five_hour', resets_at: Math.floor(NOW / 1000) + 3600, paused: [] },
+  pass: { at: minsAgo(1), by: 'session', held: 'usage', hold: hold1049('usage', 'machine'), errors: 0, progress_at: minsAgo(185) }, tickets: { 'ACTD-1': { state: 'triaged', open_questions: 0 } } } });
+const act1049 = lines(ov1049(['acta', 'actb', 'actc', 'actd']));
+t('DS-1049 AC2 a batch whose worker count is 0: amber, ending with the desk-q command that raises it',
+  notesIn(act1049, 'acta').join(' / '), "nothing started or merged for 3h 5m: the batch's worker count is 0. Run: desk-q acta workers 1");
+t('DS-1049 AC2 a batch that spent its budget: amber, ending with where to raise it, never the pass\'s own command, which acts on the shell\'s batch',
+  notesIn(act1049, 'actc').join(' / '), "nothing started or merged for 3h 5m: the batch has spent its budget. Run /desk-autopilot in actc to raise the default batch's budget.");
+// A named batch at 0 workers beside its repo's default batch: the command names the batch it raises.
+put454('actn', 5970, null, mem454, 185, memHold1048);
+put454('actn', 5970, 'B3', 'concurrency 0', 185, hold1049('concurrency', 'batch', { numbers: { concurrency: 0 } }));
+t('DS-1049 AC2 a named batch whose worker count is 0: the desk-q command names that batch, not the default one',
+  notesIn(lines(ov1049(['actn'])), 'actn').join(' / '), "batch B3: nothing started or merged for 3h 5m: the batch's worker count is 0. Run: desk-q actn:B3 workers 1");
+// Two named batches of one repo both at 0 workers share one note, whose fix raises each of them.
+put454('actm', 5990, null, mem454, 185, memHold1048);
+for (const b of ['B4', 'B5']) put454('actm', 5990, b, 'concurrency 0', 185, hold1049('concurrency', 'batch', { numbers: { concurrency: 0 } }));
+t('DS-1049 AC2 two batches of one repo at 0 workers: one note naming both, its fix raising each',
+  notesIn(lines(ov1049(['actm'])), 'actm').join(' / '),
+  'batch B4 and batch B5: nothing started or merged for 3h 5m: the worker count of batch B4 and batch B5 is 0. Run: desk-q actm:B4 workers 1, then desk-q actm:B5 workers 1');
+// A config row set to ask: amber, naming the repo to approve its passes in, never the pass's command.
+put1048('actf', 5980, hold1049('config', 'repo', { detail: 'config §3 autopilot-merge is "ask"', action: { text: 'confirm', cmd: 'AUTOPILOT_USER_APPROVED=1 node /b/pass.mjs' } }));
+t('DS-1049 AC2 a config row set to ask: amber, ending with where to approve the passes',
+  notesIn(lines(ov1049(['actf'])), 'actf').join(' / '), 'nothing started or merged for 3h 5m: a config row asks for your approval before passes run. Run /desk-autopilot in actf to approve them.');
+t('DS-1049 AC2 a usage hold: amber, ending with the key that switches subscription',
+  /Press 6 to switch subscription and lift it sooner\.$/.test(notesIn(act1049, 'actd').join(' / ')), true);
+t('DS-1049 every worker this computer allows running: grey, nothing to do, and none of the budget\'s own words',
+  `${greyIn(act1049, 'actb').join(' / ')} | ${notesIn(act1049, 'actb').length}`,
+  'nothing started or merged for 3h 5m: every worker this computer allows is running. Nothing to do: new workers start as running ones finish. | 0');
+// AC5: no note on any of these screens has a formula, a worktree path, a test command, a PID word, an
+// exit code or an internal word.
+const banned1049 = /\b(hold|share|room|gate|suite-bound)\b|standing batch|Stage 4|exit \d|\(exit|worktrees\/|--maxWorkers|tests\/run\.sh|\bpid\b|kill \d|\b(4242|4243|4244|4101|4102)\b|budget_usd|AUTOPILOT_USER_APPROVED|ceil\(| = \d|of the §3b cap|this pass/i;
+const noteBlock = (ls) => { const at = ls.findIndex((l) => l.startsWith('note ')); return at < 0 ? [] : ls.slice(at, ls.indexOf('', at) < 0 ? ls.length : ls.indexOf('', at)); };
+const bands = (ls) => ls.filter((l) => /^ [✕·] /.test(l));
+// The screen with a ticket's run past its usual time, whose holder's pid is 4242.
+put1048('svb', 5910, lockQ1049(['SV-3643'], [run1049('~/studia/desk-skills-worktrees/DS-777', 2500, 600, 4242)]));
+const screens1049 = [snap1049, lines(ov1049(['sva', 'svb'])), act1049, lines(ov1048), lines(ov219), lines(ov991), lines(ov454)];
+t('DS-1049 AC5 no note or band names a formula, a worktree path, a full test command, a PID, an exit code or an internal word',
+  screens1049.flatMap((ls) => [...noteBlock(ls), ...bands(ls)]).filter((l) => banned1049.test(l)).join(' // '), '');
+
+// ---- DS-1050: d shows a note's raw detail, one item a line, and no note line loses a character at the right edge.
+// The test-lock scenario again, its queue as suite-wait.mjs lockQueue reads it.
+const q1050 = (holders) => ({ ...q1049(holders), at: 6, deep: true, active: 2, share: 3, own: 0, runsByRepo: [['sva', 2], ['svb', 1]] });
+for (const [name, port, tk] of [['sva', 5900, 'SV-4139'], ['svb', 5910, 'SV-3643']]) {
+  put1048(name, port, { ...lockQ1049([tk], calm1049), numbers: { waiting: 8, slots: 3, factor: 2, room: 0, stall: true, running: 2, concurrency: 3, queues: [q1050(calm1049)] } });
+}
+const W1050 = 100;
+const shut1050 = lines(ov1049(['sva', 'svb'], { width: W1050, details: false }));
+const open1050 = lines(ov1049(['sva', 'svb'], { width: W1050, details: true }));
+// The test-lock note's lines: its first, then each indented under it.
+const block1050 = (ls) => { const at = ls.findIndex((l) => /⧗ tests queued/.test(l)); if (at < 0) return []; let end = at + 1; while (end < ls.length && /^ {12,}\S/.test(ls[end])) end++; return ls.slice(at, end); };
+const last1050 = block1050(shut1050).at(-1) ?? '';
+t('DS-1050 a note with detail ends with "d details" at the right edge, on its last line',
+  `${last1050.length} ${/Nothing to do: workers start as tests finish\. {2,}d details$/.test(last1050)}`, `${W1050} true`);
+t('DS-1050 off the terminal, as desk-q prints it, no note names the d key', lines(ov1049(['sva', 'svb'])).some((l) => /d details/.test(l)), false);
+// Wide enough that no item wraps.
+const items1050 = block1050(lines(ov1049(['sva', 'svb'], { width: 200, details: true }))).slice(block1050(lines(ov1049(['sva', 'svb'], { width: 200, details: false }))).length).map((l) => l.trim());
+t('DS-1050 d adds only the detail, under the note as it was', block1050(open1050).slice(0, block1050(shut1050).length).join('\n'), block1050(shut1050).join('\n'));
+t('DS-1050 AC1 d lists the hold\'s raw detail under its note, one item a line, each holder on its own line',
+  items1050.join('\n'), [
+    'sva: test lock queue: 8 run(s) waiting on its 3 slot(s), at or over the hold at 3 x 2 = 6',
+    'sva: runs by repo: sva 2, svb 1',
+    "sva: this repo's share ceil(6 / 2) = 3, 0 its own",
+    'sva: held into Stage 4: SV-4139',
+    'sva: this pass had room for 0',
+    'svb: test lock queue: 8 run(s) waiting on its 3 slot(s), at or over the hold at 3 x 2 = 6',
+    'svb: runs by repo: sva 2, svb 1',
+    "svb: this repo's share ceil(6 / 2) = 3, 0 its own",
+    'svb: held into Stage 4: SV-3643',
+    'svb: this pass had room for 0',
+    'x: ~/studia/desk-skills-worktrees/AA-267: bash tests/run.sh --maxWorkers=4, held 6m, usually 10m',
+    'x: ~/studia-web-worktrees/base-feat-DS-691-desk-app: bash tests/run.sh --maxWorkers=4, held 11m, usually 10m',
+  ].join('\n'));
+// Narrow, each item wraps between words under its first line, and no line runs past the width.
+const narrow1050 = block1050(lines(ov1049(['sva', 'svb'], { width: 80, details: true })));
+const det1050 = narrow1050.slice(block1050(lines(ov1049(['sva', 'svb'], { width: 80, details: false }))).length);
+const at1050 = Math.min(...det1050.map((l) => l.search(/\S/)));
+// Each item's lines joined again: a line indented past an item's first line goes on with it.
+const rejoined1050 = det1050.reduce((a, l) => (l.search(/\S/) > at1050 ? [...a.slice(0, -1), `${a.at(-1)} ${l.trim()}`] : [...a, l.trim()]), []);
+t('DS-1050 AC1 narrow, an item wraps between words under its first line, no word broken and no line past the width',
+  `${narrow1050.every((l) => l.length <= 80)} ${det1050.length > rejoined1050.length} ${rejoined1050.join('\n') === items1050.join('\n')}`, 'true true true');
+// Narrower than the longest item word under the tag column: the notes drop to their own lines so it stays whole.
+const tight1050 = lines(ov1049(['sva', 'svb'], { width: 60, details: true }));
+const toks1050 = new Set(tight1050.flatMap((l) => l.trim().split(/\s+/)));
+t('DS-1050 AC1 at width 60 every word of every item is whole, the longest path included',
+  items1050.flatMap((s) => s.split(' ')).filter((x) => !toks1050.has(x)).join(' '), '');
+t('DS-1050 the hold note\'s hide key is its cause and scope, whatever its detail', Q.noteKey({ tag: '▲ x', hide: 'hold memory machine', text: [['a', null]], detail: ['b'] }), '▲ x hold memory machine');
+// AC2: wrapping at width N clips nothing: every line fits N and every character is kept, a word longer than N included.
+const long1050 = [['a note naming ', null], ['/a/very/long/path/that/is/wider/than/the/line ', 2], ['and a little more waiting', null]];
+const wrapped1050 = Q.wrapSegs(long1050, 20);
+t('DS-1050 AC2 wrapping at width 20 keeps every character, each line within 20',
+  `${wrapped1050.every((l) => l.reduce((a, [s]) => a + s.trimEnd().length, 0) <= 20)} ${wrapped1050.flat().map(([s]) => s).join('').replace(/\s+/g, '')}`,
+  `true ${long1050.map(([s]) => s).join('').replace(/\s+/g, '')}`);
+// AC4: the hidden count's line, one warning and two.
+const warn1050 = (x) => ({ tag: '▲ x', text: [[x, null]] });
+const count1050 = (ns) => Q.withoutHidden(ns, new Set(ns.map(Q.noteKey)))[0].text[0][0];
+t('DS-1050 AC4 the hidden count reads "<n> warnings hidden until tomorrow · H to show", one warning in the singular',
+  `${count1050([warn1050('a'), warn1050('b')])} / ${count1050([warn1050('a')])}`, '2 warnings hidden until tomorrow · H to show / 1 warning hidden until tomorrow · H to show');
+t('DS-1050 AC2 a line exactly the width is kept whole', Q.wrapSegs([['waiting for three test slots', null]], 28).length, 1);
 
 // ---- DS-490: a draft waiting on a check pending past the limit says how long, not "checks running".
 const pending490 = (h) => ({ name: 'Cookie Notice (local build)', status: 'in_progress', conclusion: null, started: new Date(NOW - h * 36e5).toISOString(), runner: true });
@@ -3111,7 +3276,9 @@ function disagrees701({ json, plain }) {
     const rest = row.slice(row.indexOf(r.last_pass) + r.last_pass.length).replace(/⧗/g, ' ').trim().replace(/\s+/g, ' ');
     const want = [r.running, r.ready, r.merging, r.waiting, `${r.needs_you}${r.put_off ? ` (+${r.put_off} put off)` : ''}`, r.done].join(' ');
     if (!row.includes(r.last_pass) || !rest.startsWith(`${want} `)) bad.push(`${r.name} row "${rest}" vs ${want}`);
-    if (!row.includes(`${r.workers.running} of ${r.workers.allowed} · cap ${r.workers.cap}`)) bad.push(`${r.name} workers`);
+    // The cap a pass ran under, where lower than config's, and why (issue-1747 capNow).
+    const cap = r.workers.cap_now < r.workers.cap ? `${r.workers.cap_now} (set ${r.workers.cap}; ${r.workers.cap_why})` : `${r.workers.cap}`;
+    if (!row.includes(`${r.workers.running} of ${r.workers.allowed} · cap ${cap}`)) bad.push(`${r.name} workers`);
   }
   const n = json.needs_you.count;
   if (!L.some((l) => l.startsWith(n ? `◆ ${n} ticket${n === 1 ? ' needs' : 's need'} you` : '◆ nothing needs you'))) bad.push(`needs you ${n}`);
@@ -3297,7 +3464,7 @@ try {
   const aged935 = () => { const at = new Date(Date.now() - (56 * 60 + 30) * 1000); for (const n of ['up1', 'up2', 'up3']) utimesSync(join(state935(n), 'merge-driver.lock.d'), at, at); };
   const counts935 = (name) => { aged935(); return lines(W935.run('--plain', name).out)[1]; };
   t('DS-935 AC1 a live merge driver with no worker: the Queue counts line names it, its age and the last line it logged',
-    counts935('up1').endsWith('│ ✓ 0 done, not shown │ ▸ merge driver up 56m · last: 16:53:25Z no ready batch PRs'), true);
+    counts935('up1').endsWith('│ ✓ 0 done today, not shown │ ▸ merge driver up 56m · last: 16:53:25Z no ready batch PRs'), true);
   t('DS-935 AC1 a driver that has logged nothing yet says so, and a long last line is cut to 100 characters',
     `${counts935('up2').endsWith('▸ merge driver up 56m · last: nothing logged yet')} ${counts935('up3').endsWith(`last: 16:53:08Z ${'x'.repeat(89)}…`)}`, 'true true');
   t('DS-935 AC2 home\'s second line counts the live merge drivers beside the workers running',
@@ -3315,11 +3482,15 @@ try {
   // standing one, the code its agent loaded, and the code each batch's live driver runs (a batch left
   // out has no driver; `stopped` is one that failed). install.sh installed new1.
   const make944 = (repos) => {
-    const W = world({ ...none944, ...Object.fromEntries(Object.entries(repos).map(([n, r]) => [n, sup944(n, r.port)])) });
+    const W = world({ ...none944, ...Object.fromEntries(Object.entries(repos).map(([n, r]) => [n, { ...sup944(n, r.port), beat: null }])) });
+    const beatAt = clockAgo(1);
     writeFileSync(join(W.env.DESK_HOME, 'installed.json'), JSON.stringify({ commit: 'new1' }));
     mkdirSync(join(W.env.HOME, 'Library', 'LaunchAgents'), { recursive: true });
     for (const [name, r] of Object.entries(repos)) {
       const slug = `acme__${name}`;
+      const beat = join(W.env.HOME, '.desk-autopilot', slug, 'orchestrators');
+      mkdirSync(beat, { recursive: true });
+      writeFileSync(join(beat, 'q.json'), JSON.stringify({ queue: join(W.env.DESK_HOME, 'repos', slug, 'queue.json'), batch: name, pid: 1, at: beatAt }));
       writeFileSync(join(W.env.HOME, 'Library', 'LaunchAgents', `com.desk-skills.supervisor.${slug}.plist`),
         `<plist><dict><key>EnvironmentVariables</key><dict><key>DESK_AGENT_VERSION</key><string>${r.agent}</string></dict></dict></plist>\n`);
       for (const b of r.batches ?? []) {
@@ -3328,12 +3499,12 @@ try {
         mkdirSync(dirname(q), { recursive: true });
         mkdirSync(s, { recursive: true });
         writeFileSync(q, JSON.stringify({ version: 1, batch: b, concurrency: 2, supervised: true, tickets: { [`${b}-1`]: { key: `${b}-1`, ...run215 } } }));
-        writeFileSync(join(s, 'q.json'), JSON.stringify({ queue: q, batch: b, pid: 1, at: minsAgo(1) }));
+        writeFileSync(join(s, 'q.json'), JSON.stringify({ queue: q, batch: b, pid: 1, at: beatAt }));
       }
       for (const [b, v] of Object.entries(r.driver ?? {})) {
         const state = join(W.env.HOME, '.desk-autopilot', slug, ...(b === 'standing' ? [] : ['batches', b]));
         if (v === 'stopped') {
-          writeFileSync(join(state, 'supervisor.json'), JSON.stringify({ driver: { pid: null, started: minsAgo(20), from: 0, failures: 1, notified: false, code: 1, reason: 'FAIL: no ready batch PRs' } }));
+          writeFileSync(join(state, 'supervisor.json'), JSON.stringify({ driver: { pid: null, started: clockAgo(20), from: 0, failures: 1, notified: false, code: 1, reason: 'FAIL: no ready batch PRs' } }));
           writeFileSync(join(state, 'merge-driver.log'), 'FAIL: no ready batch PRs\nmerge driver exited 1\n');
           continue;
         }
@@ -3350,14 +3521,14 @@ try {
   t('DS-944 AC1 a repo with four supervised batches on old desk code: one supervisor note',
     stw.filter((n) => n.startsWith('the supervisor runs old desk code')).join(' / '), 'the supervisor runs old desk code. Run ./install.sh in desk-skills.');
   t('DS-944 AC2 the same repo\'s merge drivers on old desk code: one merge driver note',
-    stw.filter((n) => n.startsWith('the merge driver runs old desk code')).length, 1);
+    greyIn(four, 'stw').filter((n) => n.startsWith('the merge driver runs old desk code')).length, 1);
   t('DS-944 AC4 a batch whose merge driver stopped keeps its own note beside the old code ones',
-    `${stw.filter((n) => /^the merge driver stopped at \d\d:\d\d: no ready batch PRs\.$/.test(n)).length} ${stw.length}`, '1 3');
+    `${stw.filter((n) => /^the merge driver stopped at \d\d:\d\d: no ready batch PRs\.$/.test(n)).length} ${stw.length + greyIn(four, 'stw').length}`, '1 3');
   const three = make944({ sa: { port: 5910, agent: 'old1', driver: { standing: 'old1' } }, sb: { port: 5920, batches: ['b1'], agent: 'old1', driver: { standing: 'old1', b1: 'old1' } },
     sc: { port: 5930, agent: 'old1' } });
   t('DS-944 AC3 three repos whose supervisors run old desk code: one note names them all and says to run ./install.sh once',
-    `${notesIn(three, 'desk code').join(' / ')} | ${three.filter((l) => /^(note| {4}) {2}▲ s[abc] /.test(l)).length}`,
-    'the supervisors of sa, sb and sc run old desk code. Run ./install.sh in desk-skills. / the merge drivers of sa and sb run old desk code. Each moves to the installed code when it next waits between loops. | 0');
+    `${notesIn(three, 'desk code').join(' / ')} / ${greyIn(three, 'desk code').join(' / ')} | ${three.filter((l) => /^(note| {4}) {2}[▲·] s[abc] /.test(l)).length}`,
+    'the supervisors of sa, sb and sc run old desk code. Run ./install.sh in desk-skills. / the merge drivers of sa and sb run old desk code. Nothing to do: each moves to the installed code when it next waits between loops. | 0');
   const fresh = make944({ up: { port: 5940, batches: ['b1', 'b2'], agent: 'new1', driver: { standing: 'new1', b1: 'new1' } } });
   t('DS-944 AC5 no repo on old desk code: no old code note', fresh.some((l) => l.includes('old desk code')), false);
 }
@@ -3509,7 +3680,7 @@ try {
   t('DS-959 AC5 one grey note per kind on trial with a clash today: the count, the latest clash, that it went through and when the trial ends',
     leaseNote(clashNotes).join('\n'),
     [`2 clashes today: DS-806 was given port 3204 while DS-796 held it, at ${hhmm(2)}. / Leases are on trial, so it went through. The trial ends ${ends}.`,
-      `1 clash today: a test run in DS-1's worktree was given a heavy slot while a test run in DS-2's worktree held it, at ${hhmm(3)}. / Leases are on trial, so it went through. The trial ends ${ends}.`].join('\n'));
+      `1 clash today: DS-1's test run was given a heavy slot while DS-2's test run held it, at ${hhmm(3)}. / Leases are on trial, so it went through. The trial ends ${ends}.`].join('\n'));
   const portOn = join(L.T, 'machine-port-on.md');
   writeFileSync(portOn, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| lease-kinds | `port=on` | x |\n');
   t('DS-959 AC6 a kind that is on shows no note for its clashes or refusals, while a kind on trial still does',
@@ -3662,16 +3833,45 @@ try {
 // ---- DS-1034 AC3: a base conflict fix that has not started for 3 passes in a row is a note on its
 // batch, saying why; under 3, or with a fix worker running, there is none.
 {
-  const why = 'repo workers: 1 of the §3b cap of 1 running';
-  const fixOf = (passes, running = null) => ({ tries: [], running, port: null, start: { try: 1, files: ['a.txt'], since: minsAgo(15), passes, failed: 0, why } });
+  const since = minsAgo(15), at = new Date(since).toTimeString().slice(0, 5);
+  const fixOf = (passes, running = null, { why = 'repo workers: 1 of the §3b cap of 1 running', failed = 0 } = {}) =>
+    ({ tries: [], running, port: null, start: { try: 1, files: ['a.txt'], since, passes, failed, why } });
   const tickets = { 'BF-1': { state: 'triaged', open_questions: 0 } };
   put(I.T, I.env, 'bfix3', { port: 5934, conc: '2 / 3', beat: 1, queue: { batch: 'bfix3', base: 'feat/x', concurrency: 2, base_fix: fixOf(3), tickets } });
   put(I.T, I.env, 'bfix2', { port: 5935, conc: '2 / 3', beat: 1, queue: { batch: 'bfix2', base: 'feat/x', concurrency: 2, base_fix: fixOf(2), tickets } });
   put(I.T, I.env, 'bfixr', { port: 5936, conc: '2 / 3', beat: 1, queue: { batch: 'bfixr', base: 'feat/x', concurrency: 2, base_fix: fixOf(5, 'sid-1'), tickets } });
-  const ov1034 = Q.overview(Q.loadRepos(NOW).filter((r) => ['bfix3', 'bfix2', 'bfixr'].includes(r.repo)), { now: NOW, avail: 30 });
-  t('DS-1034 AC3 three passes waiting: the batch shows its conflict fix has not started, and why', notesIn(lines(ov1034), 'bfix3').join(' / '),
-    `feat/x's conflict fix has not started for 3 passes: ${why}.`);
-  t('DS-1034 AC3 two passes, or a fix worker running: no note', `${notesIn(lines(ov1034), 'bfix2').length} ${notesIn(lines(ov1034), 'bfixr').length}`, '0 0');
+  put(I.T, I.env, 'bfixf', { port: 5937, conc: '2 / 3', beat: 1, queue: { batch: 'bfixf', base: 'feat/x', concurrency: 2, base_fix: fixOf(3, null, { why: 'failed its preflight: preflight failed, not spawned', failed: 3 }), tickets } });
+  put(I.T, I.env, 'bfixg', { port: 5940, conc: '2 / 3', beat: 1, queue: { batch: 'bfixg', base: 'feat/x', concurrency: 2, base_fix: fixOf(3, null, { why: 'failed its preflight: preflight failed, not spawned', failed: 1 }), tickets } });
+  put(I.T, I.env, 'bfixl', { port: 5938, conc: '2 / 3', beat: 1, queue: { batch: 'bfixl', base: 'feat/x', concurrency: 2, base_fix: fixOf(3, null, { why: 'no Claude login this repo may start a worker on' }), tickets } });
+  put(I.T, I.env, 'bfixm', { port: 5939, conc: '2 / 3', beat: 1, queue: { batch: 'bfixm', base: 'feat/x', concurrency: 2, base_fix: fixOf(3, null, { why: 'memory: BASE-FIX not started, its 6G share no longer fits under the 40G ceiling: 3G free' }), tickets } });
+  put(I.T, I.env, 'bfixh', { port: 5941, conc: '2 / 3', beat: 1, queue: { batch: 'bfixh', base: 'feat/x', concurrency: 2, base_fix: fixOf(3, null, { why: 'memory harm: VMMEM-HIGH within the last 10m (vmmem 60G)' }), tickets } });
+  const usageHold = { cause: 'usage', scope: 'batch', numbers: null, holders: [], tickets: [], action: null };
+  put(I.T, I.env, 'bfixu', { port: 5942, conc: '2 / 3', beat: 1, queue: { batch: 'bfixu', base: 'feat/x', concurrency: 2, base_fix: fixOf(3, null, { why: 'usage: the 5-hour window is at its limit' }), tickets,
+    pass: { at: minsAgo(1), by: 'session', held: 'held: usage', hold: usageHold, errors: 0, progress_at: minsAgo(185) } } });
+  // No ticket ready to start: the pass records no structured hold, and the fix's reason is the batch's.
+  const busy = { 'BF-1': { state: 'running', open_questions: 0 } };
+  put(I.T, I.env, 'bfixb', { port: 5943, conc: '2 / 3', beat: 1, queue: { batch: 'bfixb', base: 'feat/x', concurrency: 2, base_fix: fixOf(3, null, { why: 'the batch budget holds every spawn' }), tickets: busy,
+    pass: { at: minsAgo(1), by: 'session', held: null, hold: null, errors: 0, progress_at: minsAgo(185) } } });
+  const bfix = ['bfix3', 'bfix2', 'bfixr', 'bfixf', 'bfixg', 'bfixl', 'bfixm', 'bfixh', 'bfixu', 'bfixb'];
+  const ov1034 = lines(Q.overview(Q.loadRepos(NOW).filter((r) => bfix.includes(r.repo)), { now: NOW, avail: 30 }));
+  t('DS-1034 AC3 DS-1049 AC1 three passes waiting for a worker: a grey note says the conflict fix waits, why, and that nothing is to do', greyIn(ov1034, 'bfix3').join(' / '),
+    `feat/x's conflict fix has waited to start since ${at}: every worker it may use is busy. Nothing to do: it starts once one is free.`);
+  t('DS-1034 AC3 two passes, or a fix worker running: no note', `${notesIn(ov1034, 'bfix2').length + greyIn(ov1034, 'bfix2').length} ${notesIn(ov1034, 'bfixr').length + greyIn(ov1034, 'bfixr').length}`, '0 0');
+  t('DS-1049 AC1 a base fix whose worker failed to start fewer times than the pass allows is grey: the next pass tries again',
+    `${notesIn(ov1034, 'bfixg').length} ${greyIn(ov1034, 'bfixg').join(' / ')}`,
+    `0 feat/x's conflict fix has waited to start since ${at}: its worker has failed to start. Nothing to do: the next pass tries again.`);
+  t('DS-1049 AC2 a base fix whose worker failed to start as many times as the pass allows, or that no login may start, is amber and ends with its fix',
+    `${notesIn(ov1034, 'bfixf').join(' / ')} // ${notesIn(ov1034, 'bfixl').join(' / ')}`,
+    `feat/x's conflict fix has waited to start since ${at}: its worker failed to start. Run /desk-needs-you in a Claude session. // feat/x's conflict fix has waited to start since ${at}: no signed-in Claude login may start it. Press 6 to switch subscription.`);
+  t('DS-1049 AC1 a base fix waiting on low memory or memory harm is grey', `${greyIn(ov1034, 'bfixm').join(' / ')} // ${greyIn(ov1034, 'bfixh').join(' / ')}`,
+    `feat/x's conflict fix has waited to start since ${at}: the computer is low on memory. Nothing to do: it starts once memory frees up. // feat/x's conflict fix has waited to start since ${at}: the computer is low on memory. Nothing to do: it starts once memory frees up.`);
+  t('DS-1049 AC2 a base fix held by the batch\'s usage hold is amber with the hold\'s key, never grey',
+    `${notesIn(ov1034, 'bfixu').filter((l) => l.includes('conflict fix')).join(' / ')} // ${greyIn(ov1034, 'bfixu').filter((l) => l.includes('conflict fix')).length}`,
+    `feat/x's conflict fix has waited to start since ${at}: a usage limit is reached. Press 6 to switch subscription. // 0`);
+  t('DS-1049 AC2 a base fix a spent budget keeps waiting, with no ticket ready to start, is amber with where to raise the budget, never grey',
+    `${notesIn(ov1034, 'bfixb').filter((l) => l.includes('conflict fix')).join(' / ')} // ${greyIn(ov1034, 'bfixb').filter((l) => l.includes('conflict fix')).length}`,
+    `feat/x's conflict fix has waited to start since ${at}: the batch has spent its budget. Run /desk-autopilot in bfixb to raise the default batch's budget. // 0`);
+  t('DS-1049 AC5 no base-fix note shows the pass\'s own reason', noteBlock(ov1034).filter((l) => banned1049.test(l) || /preflight|ceiling|§3b/.test(l)).join(' // '), '');
 }
 
 console.log(fails ? `${fails} FAILED` : 'all desk-q checks passed');

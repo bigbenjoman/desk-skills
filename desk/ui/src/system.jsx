@@ -15,11 +15,18 @@ const shellPath = (p) => {
 };
 // A snapshot's time as the window shows it, 10:06.
 export const clock =(at) => new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+// A time with its day, 3 Nov 10:06; today's as `today` then the clock, `today 10:06` by default.
+export const dayClock = (at, today = 'today ') => {
+  const d = new Date(at);
+  return new Date().toDateString() === d.toDateString() ? `${today}${clock(at)}`
+    : `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${clock(at)}`;
+};
 
 const BUTTON = {
   primary: 'border-primary bg-primary text-primary-fg',
   outline: 'border-border bg-background text-foreground',
   secondary: 'border-border bg-secondary text-secondary-fg',
+  destructive: 'border-destructive bg-destructive text-destructive-fg',
 };
 export function Button({ variant = 'secondary', className = '', ...props }) {
   return (

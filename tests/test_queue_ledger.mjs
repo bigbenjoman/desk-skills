@@ -179,6 +179,13 @@ const q = (f, cfg, ...args) => spawnSync(process.execPath, [join(B, 'queue.mjs')
   t('AC3 move: placed', `${shape(e)} / ${by(e)} / ${e[0]?.data.fields.placed}`, 'legacy_set T-2 / queue.mjs move / true');
   e = run('hold', 'T-1', 'T-2');
   t('AC3 hold: parked, then held behind its blocker', `${shape(e)} / ${by(e)} / ${e[1]?.data.by} / ${'held_by' in (e[2]?.data.fields ?? {})}`, 'parked T-1, held T-1, legacy_set T-1 / queue.mjs hold / T-2 / false');
+  const loop = q(f, ON, 'hold', 'T-2', 'T-1');
+  t('DS-1031 hold refuses one already waiting behind it, and writes nothing', `${loop.status !== 0} ${/T-2 cannot be held behind T-1, which waits behind it/.test(loop.stderr)} ${read(f).tickets['T-2'].held_by ?? null}`, 'true true null');
+  run('set', 'T-2', 'merge_order=T-3');
+  run('add', 'T-3');
+  const merges = q(f, ON, 'hold', 'T-3', 'T-2');
+  t('DS-1031 hold refuses one merge-ordered behind it too', `${merges.status !== 0} ${/T-3 cannot be held behind T-2/.test(merges.stderr)}`, 'true true');
+  run('set', 'T-2', 'merge_order=null');
   e = run('drop', 'T-2');
   t('AC3 drop: moved out of the batch', `${shape(e)} / ${by(e)} / ${e[0]?.data.from}>${e[0]?.data.to}`, 'moved T-2 / queue.mjs drop / standing>null');
   // AC2: a command the pass runs as queue.mjs (its spawn's state=running write) names the pass.

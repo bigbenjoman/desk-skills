@@ -4,16 +4,11 @@
 // & costs; nothing here runs a desk command.
 import { useEffect, useRef, useState } from 'react';
 import { DENSITIES, SWITCH, THEMES, usePrefsContext } from './color-scheme.js';
-import { Button, clock } from './system.jsx';
+import { Button, clock, dayClock as day } from './system.jsx';
 import { plural, short } from './words.js';
 
 const SAVED_MS = 2000;
 const cap = (s) => `${s[0].toUpperCase()}${s.slice(1)}`;
-const day = (at) => {
-  const d = new Date(at);
-  return new Date().toDateString() === d.toDateString() ? `today ${clock(at)}`
-    : `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${clock(at)}`;
-};
 
 // One read of a settings route: { data, failed }, read again when `url` changes.
 function useRead(get, url) {

@@ -2,8 +2,8 @@
 // FIX_TRIES_MAX times: one still red after the driver's two reruns, one in conflict with its base, or
 // one held for review feedback (feedbackFix); a ready PR whose review at its head is not clean goes to
 // a review fix, as a draft's does. So does a draft whose posted review at its head found a P0 or a P1, or under §3 autopilot-judgement
-// yes a requirement gap (reviewFix), FIX_TRIES_MAX review fix tries of its own within FIX_TRIES_TOTAL
-// tries in all (a try that cleared what it quoted not counted, up to REVIEW_TRIES_CEILING), and one
+// yes a requirement gap (reviewFix), FIX_TRIES_MAX review fix tries per finding, up to
+// REVIEW_TRIES_CEILING in all, and one
 // whose review gaps the person
 // ruled on through desk-needs-you (gapsFix), or that the person sent back with an instruction
 // (instructionFix), outside them. A draft whose required check is red
@@ -278,41 +278,42 @@ const nextTry = (done, pr, head, fix) => ({ call: 'requeue', fix: { try: triesMa
 // No try is left at this head: FIX_TRIES_MAX made, or a fix try made at it whose worker finished
 // without moving it. Base conflict fix tries (base-fix.mjs) count the same way.
 export const triesSpent = (done, head) => spent(done, fixedAt(done, head));
-// A review fix has FIX_TRIES_MAX of its own, counted over review fix tries only, so the conflict,
-// red-check and other tries before it leave it its own, within FIX_TRIES_TOTAL tries of every kind
-// that count but conflict. Every other kind stops at FIX_TRIES_MAX tries in all, so a review fix always
-// has one; a conflict has its own FIX_TRIES_MAX on top (conflictTriesMade), so its tries are not counted.
-// A review fix try that recorded what it quoted (`findings`, `gaps`) and whose findings all cleared,
-// none of them still in the review at the head, counts against neither: it moved the PR forward. Only
-// REVIEW_TRIES_CEILING bounds those, so a loop where every fix makes a new finding still ends.
-const FIX_TRIES_TOTAL = FIX_TRIES_MAX + 1;
+// A review fix counts its tries per finding: each finding or gap a review lists gets FIX_TRIES_MAX
+// review fix tries of its own (itemTries), so tries of any other kind, and review tries that quoted
+// other findings, leave a new finding all of them. A review fix try that recorded nothing it quoted
+// counts against every finding, FIX_TRIES_MAX in all. REVIEW_TRIES_CEILING bounds the review fix tries
+// of every finding together, so a loop where every fix makes a new finding still ends.
 export const REVIEW_TRIES_CEILING = 4;
 const isReviewTry = (x) => !x.extra && !x.withdrawn && x.kind === 'review';
 const quoted = (x) => Boolean(x.findings?.length || x.gaps?.length || x.taken?.length);
 const reviewTriesMade = (done) => (done ?? []).filter(isReviewTry).length;
-// The review fix tries left: below the ceiling, and, over the tries not known to have cleared what
-// they quoted, its own and no more than the overall cap leaves.
+// The review fix tries left: below the ceiling, and FIX_TRIES_MAX over the tries that quoted nothing.
 function reviewTriesLeft(done) {
-  const counted = (done ?? []).filter((x) => !(isReviewTry(x) && quoted(x)));
-  return Math.min(REVIEW_TRIES_CEILING - reviewTriesMade(done), FIX_TRIES_MAX - reviewTriesMade(counted),
-    FIX_TRIES_TOTAL - triesMade(counted.filter((x) => x.kind !== 'conflict')));
+  return Math.min(REVIEW_TRIES_CEILING - reviewTriesMade(done), FIX_TRIES_MAX - reviewTriesMade((done ?? []).filter((x) => !quoted(x))));
 }
 // A finding or gap as compared across heads: its first file:line, the path whole, so one holding
-// `[id]` or `(shop)` is not another file's, and its text with the markup, `F1 ·` label, severity,
-// that file:line, the seat in brackets after it and spacing taken out, so a finding that moved lines
-// still matches.
+// `[id]` or `(shop)` is not another file's, and its claim, the text with the markup, `F1 ·` label,
+// severity, that file:line, the seat in brackets after it and spacing taken out.
 const AT = /[\w./\-[\]()]+:\d+/;
 const firstAt = (text) => AT.exec(text)?.[0].replace(/^\((?![^)]*\))/, '') ?? null;
 const plain = (text) => String(text).replace(/[`*]/g, '').replace(AT, '').replace(/^[\s>-]*(F\d+\s*·\s*)?(P[0-3]\b[:\s·—-]*)?(\([^)]*\)\s*)?/, '').replace(/\s+/g, ' ').trim().toLowerCase();
-// The findings and gaps at the head that an earlier review fix try quoted, so survived the try aimed
-// at them: the same file:line as the last try that quoted any (an older try's lines have since moved),
-// or the same text as any try's.
-function survivors(done, findings, gaps) {
-  const before = (done ?? []).filter(isReviewTry);
-  const atBefore = new Set((before.filter(quoted).at(-1)?.findings ?? []).map((f) => firstAt(f.text)).filter(Boolean));
-  const textBefore = new Set(before.flatMap((x) => [...(x.findings ?? []).map((f) => f.text), ...(x.gaps ?? []), ...(x.taken ?? []).map((g) => g.gap)].map(plain).filter(Boolean)));
-  return [...findings.filter((f) => atBefore.has(firstAt(f.text)) || textBefore.has(plain(f.text))).map((f) => `${f.sev}: ${f.text}`),
-    ...gaps.filter((g) => textBefore.has(plain(g)))];
+// The same finding ({ text, claim }): the same file:line and the same claim, so one at a new line is a
+// new finding. The claim is the text's, else the `claim` reviewFindings read after it; one with
+// neither, as a try recorded before claims were kept, matches on its file:line.
+const sameItem = (a, b) => {
+  const at = firstAt(a.text), pa = plain(a.text) || plain(a.claim ?? ''), pb = plain(b.text) || plain(b.claim ?? '');
+  return at === firstAt(b.text) && (pa === pb ? Boolean(at || pa) : Boolean(at) && (!pa || !pb));
+};
+const quotedItems = (x) => [...(x.findings ?? []), ...(x.gaps ?? []).map((text) => ({ text })), ...(x.taken ?? []).map((g) => ({ text: g.gap }))];
+// Each open finding and gap (`items`: { item, text, claim }, item as a stuck reason names it) with the review
+// fix tries that quoted it (`tries`) and whether its tries are spent: FIX_TRIES_MAX made, one made at
+// this head (whose review is still that try's), or one the person sent back.
+function itemTries(done, items, head) {
+  const before = (done ?? []).filter(isReviewTry).filter(quoted);
+  return items.map((x) => {
+    const on = before.filter((y) => quotedItems(y).some((q) => sameItem(q, x)));
+    return { ...x, tries: on.length, spent: on.length >= FIX_TRIES_MAX || on.some((y) => y.head === head || y.person) };
+  });
 }
 // The tries that count, by kind in the order first made, as `1 conflict, 1 rereview, 1 review`.
 function triesByKind(done) {
@@ -340,7 +341,8 @@ export const conflictTriesMade = (done, now) => {
   return all.filter((x, i) => !repairWorked(x, all[i + 1] ?? now)).length;
 };
 const repairsCapped = (done) => conflictTries(done).length >= CONFLICT_REPAIRS_MAX;
-const conflictSpent = (done, head, now) => repairsCapped(done) || conflictTriesMade(done, now) >= FIX_TRIES_MAX || conflictTries(done).some((x) => x.head === head);
+// Exported for desk-q audit, which picks spent PRs by the pass's own test.
+export const conflictSpent = (done, head, now) => repairsCapped(done) || conflictTriesMade(done, now) >= FIX_TRIES_MAX || conflictTries(done).some((x) => x.head === head);
 const nextConflictTry = (done, pr, head, fix, now) => ({ call: 'requeue', fix: { try: conflictTriesMade(done, now) + 1, of: FIX_TRIES_MAX, pr, head, ...fix } });
 // A try a worker finished, not one the pass ended before any worker ran it (pass.mjs fixTryStale,
 // `no_worker`): only a worker's try has a summary of its own or pushed past its head.
@@ -371,6 +373,28 @@ export const resumesAtSeven = (t) => !(t?.fix && !t.fix.finished) && t?.state ==
 const CONFLICT_NOTE = /\bconflict(?:s|ing|ed)?\b|\brebas(?:e|ing)\b|\bmerge\s+(?:in\s+)?(?:origin\/)?(?:main|master|the base|base)\b/i;
 export const notesConflict = (notes) => (notes ?? []).some((n) => CONFLICT_NOTE.test(String(n).replace(/\bno (?:merge )?conflicts?\b/gi, '')));
 export const prInConflict = (s) => s?.mergeable === 'CONFLICTING' || s?.mergeState === 'DIRTY';
+// GitHub can go on calling a PR MERGEABLE for a while after its base moves, though git cannot merge the
+// two (issue-1743: #1732 read BLOCKED/MERGEABLE while `git merge-tree` against the new main conflicted),
+// so no conflict try went to it. s: the PR's status as the pass reads it; was: the status kept last pass,
+// or null; read(baseSha, headSha) -> the files merge-tree conflicts on ([] for none), or null when git
+// could not say. Where GitHub says MERGEABLE, merge-tree confirms it against the base's head once for
+// each head and base pair: a move of either is a new pair, so a read of UNKNOWN between the base's move
+// and GitHub's MERGEABLE still leaves that pair unchecked. Its answer is kept on the status as
+// `tree_merge` ({ head, base_head, files }), and read again only while it is null. A conflict it finds
+// reads as DIRTY (mergeable CONFLICTING, mergeState DIRTY), with what GitHub said kept as `github_merge`,
+// so prInConflict sends the PR to its conflict try. -> s, or s so marked.
+export function confirmMergeable(s, was, read) {
+  if (s?.state !== 'OPEN' || s.mergeable !== 'MERGEABLE' || !s.head || !s.base_head) return s;
+  const kept = was?.tree_merge;
+  const same = kept?.head === s.head && kept?.base_head === s.base_head;
+  const files = same && Array.isArray(kept.files) ? kept.files : read(s.base_head, s.head);
+  const tree_merge = { head: s.head, base_head: s.base_head, files: Array.isArray(files) ? files : null };
+  if (!tree_merge.files?.length) return { ...s, tree_merge };
+  return { ...s, tree_merge, mergeable: 'CONFLICTING', mergeState: 'DIRTY', github_merge: { mergeable: s.mergeable, mergeState: s.mergeState } };
+}
+// Whether PR status s, as confirmMergeable kept it, found head `head` in conflict with the base head
+// it was read at: a draft's call reads GitHub afresh (pass/undraft.mjs), and takes this over its answer.
+export const treeConflicting = (s, head) => !!head && s?.tree_merge?.head === head && s.tree_merge.base_head === s.base_head && s.tree_merge.files?.length > 0;
 // The park a Stage 7 session's DONE becomes when its PR is in conflict (pass/advance.mjs): the pass
 // sends a ticket parked so to the conflict fix try as it would a resume (pass.mjs).
 export const STAGE7_CONFLICT = 'CONFLICT at Stage 7 —';
@@ -398,7 +422,8 @@ const treeTry = (base, held, at) => ({ ...conflictTry(base, null, false, at), wh
 // checks, parsed: never sent to a fix worker nor waited on for reruns), operator, builds and
 // premerge (§4 Checks workers can't fix, Check builds and Pre-merge steps, parsed), steps(check) ->
 // the step names its run failed at, reruns(name) -> reruns tried at s.head, cooledDown (the last rerun
-// has had its gap to report), waived(names) -> the driver merges past these as known flaky checks,
+// has had its gap to report), rerunsRun (false: no merge driver the grant covers runs, nor a supervisor
+// to start one, or §3 ci-rerun is not yes, so nothing reruns a red check and no try waits for reruns), waived(names) -> the driver merges past these as known flaky checks,
 // conflictFiles() -> [file] | null, baseRead (failure-class.mjs baseSplit's reads, which the pass
 // gives wherever it knows the head), refreshBase (§3 pr-update-branch is yes: a PR red only where its
 // base was red, the base green since, gets its branch updated, staleBase), build(failing, gate) -> undraft.mjs buildCall's answer for the red §4 Check builds
@@ -471,7 +496,9 @@ export function fixCall(t, s, ctx) {
     mine = mine.filter((f) => !held.includes(f));
     notMine = [...notMine, ...outageNotMine(held)];
     split = { ...split, mine, notMine };
-    if (!ctx.cooledDown || mine.some((f) => (ctx.reruns?.(f.name) ?? 0) < RERUNS_MAX)) {
+    // Only the merge driver reruns a red check, and only where §3 ci-rerun lets it: with nothing to rerun
+    // it (ctx.rerunsRun false), the try goes now rather than wait on reruns that never come (issue-1747).
+    if (ctx.rerunsRun !== false && (!ctx.cooledDown || mine.some((f) => (ctx.reruns?.(f.name) ?? 0) < RERUNS_MAX))) {
       if (!noTryLeft) return null;
       waiting = true;
     }
@@ -786,31 +813,59 @@ export function reviewCounts(v) {
 // opening with an em dash, or a bullet indented deeper than the finding's own line, continues the
 // finding above it, and a line saying `None` (`None.`, `P1: None`) is no finding. A heading citing a
 // file:line, deeper than its severity's own heading, is itself a finding, and the lines under it are its
-// explanation, whatever they cite.
+// explanation, whatever they cite. A finding whose own line holds no claim, only its label and
+// file:line, takes the next line of prose as its `claim`.
 export function reviewFindings(body, sevs = ['P0', 'P1']) {
   const found = [];
   // open: the indent of the finding a deeper bullet continues, null when none is open.
   // depth: the `#` count of the severity heading the run sits under, null when no such heading opened it.
   // explaining: the lines are the explanation under a finding that is a heading.
-  let sev = null, open = null, depth = null, explaining = false;
+  // bare: the finding still waiting for its claim.
+  let sev = null, open = null, depth = null, explaining = false, bare = null;
+  const add = (text) => { const f = { sev, text }; found.push(f); bare = plain(text) ? null : f; };
   for (const line of String(body ?? '').split(/\r?\n/)) {
     const text = line.trim();
     const own = /^[#>*_\s-]*(?:F\d+\s*·\s*)?(P[0-3])\b/.exec(line);
     const hashes = /^(#{1,6})\s/.exec(text)?.[1].length ?? 0;
     const headed = !own && depth != null && hashes > depth && /[\w./-]+:\d+/.test(text);
+    if (bare && text) { if (!own && !headed && !isHeading(text)) bare.claim = text; bare = null; }
     if (own) { sev = own[1]; open = null; explaining = false; depth = /^#*\s*[*_]*P[0-3]\s*(?:\(\d+\))?[*_:\s]*$/.test(text) ? hashes : null; }
     else if (headed) { open = null; explaining = false; }
     else if (isHeading(text)) { sev = null; open = null; depth = null; explaining = false; }
     if (!sevs.includes(sev) || explaining) continue;
-    if (headed) { found.push({ sev, text: text.replace(/^#+\s+/, '') }); explaining = true; continue; }
+    if (headed) { add(text.replace(/^#+\s+/, '')); explaining = true; continue; }
     if (text.startsWith('—') && found.length) { found[found.length - 1].text += ` ${text}`; continue; }
     const indent = /^\s*/.exec(line)[0].length;
     if (open != null && indent > open && /^[-*]\s/.test(text)) { found[found.length - 1].text += ` ${text}`; continue; }
     if (/^[#>*_\s-]*(?:F\d+\s*·\s*)?(?:P[0-3]\b[^A-Za-z]*)?none\b(?=[\s*_]*(?:[.:;,)—-]|$))/i.test(text)) continue;
-    if (/[\w./-]+:\d+/.test(text)) { found.push({ sev, text }); open = indent; }
+    if (/[\w./-]+:\d+/.test(text)) { add(text); open = indent; }
   }
   return found;
 }
+
+// The open findings of these severities a PullBot review body lists, as { sev, text }: its unchecked
+// checklist items (`- [ ] **P2** …`), each with the lines indented under it. A checked item, and a
+// quoted finding followed by its `Refuted by …` line, is no open finding, so a PullBot body listing no
+// open item lists no finding ([]). null for a body with no `pullbot:verdict` marker, which reviewFindings
+// reads as any other body.
+export function pullbotFindings(body, sevs = ['P0', 'P1']) {
+  const text = String(body ?? '');
+  if (markerOf(text.trim())?.kind !== 'pullbot') return null;
+  const found = [];
+  let open = null;
+  for (const line of text.split(/\r?\n/)) {
+    const item = /^(\s*)[-*]\s+\[ \]\s+[*_]*(P[0-3])\b/.exec(line);
+    const indent = /^\s*/.exec(line)[0].length;
+    if (item) {
+      open = sevs.includes(item[2]) ? indent : null;
+      if (open != null) found.push({ sev: item[2], text: line.trim().replace(/^[-*]\s+\[ \]\s+/, '') });
+    } else if (open != null && line.trim() && indent > open) found[found.length - 1].text += ` ${line.trim()}`;
+    else if (line.trim()) open = null;
+  }
+  return found;
+}
+// A review body's findings: a PullBot body's open checklist items, else what reviewFindings reads.
+export const openFindings = (body, sevs) => pullbotFindings(body, sevs) ?? reviewFindings(body, sevs);
 
 // The P0 and P1 findings among a review's inline comments ({ path, line, body }), as { sev, text, at }
 // with the text opening `at`, its `path:line`, as a body finding does. A comment's severity opens its
@@ -878,23 +933,53 @@ function takenGaps(person, judgement, alone, workerMay) {
 // A gap the review did not tag whose recommendation needs a denied route is the person's all the same:
 // tagged as their call wherever it is quoted, so a stuck reason gives it up to needs-you (personGapsIn).
 const personLabel = (workerMay) => (g) => (!personsCall(g) && deniedRoute(g, workerMay) ? `PERSON'S CALL · ${g}` : g);
+// A requirement gap whose only missing piece is a measurement no worker can run: tagged the person's
+// call, naming the command after `MEASURE:` in backticks (desk-review phase-5-requirements.md). -> the
+// command, or null.
+export const measureOf = (gap) => (personsCall(gap) ? /\bMEASURE:\s*`([^`\r\n]+)`/.exec(String(gap ?? ''))?.[1] ?? null : null);
+// A measurement gap on a criterion the ticket's Decisions already settle (`settled`, the labels
+// decisions-change.mjs settledCriteria reads, or a function returning them): it was asked and answered,
+// so it is never put to the person again. A worker posts the verdict again, citing the entry, and its
+// gap goes to that worker untagged, so if it outlasts the try it is not read back as the person's.
+// The criterion a measurement gap names before its command, as the ticket numbers it (AC3, DoD2), or null.
+const measuredCriterion = (gap) => {
+  const m = /\b(AC|DoD)\s?(\d+)\b/i.exec(String(gap ?? '').split(/\bMEASURE:/)[0]);
+  return m ? `${/^dod$/i.test(m[1]) ? 'DoD' : 'AC'}${m[2]}` : null;
+};
+const answeredMeasure = (gap, settled) => {
+  if (!measureOf(gap) || settled == null) return false;
+  const c = measuredCriterion(gap);
+  const have = typeof settled === 'function' ? settled() : settled;
+  return c != null && Array.isArray(have) && have.map((x) => String(x).toUpperCase()).includes(c.toUpperCase());
+};
+const ANSWERED_NOTE = ' [answered: the ticket\'s Decisions settle it, so post the verdict again with it under settled, citing the entry]';
+const untagged = (g) => g.replace(/PERSON['’]S CALL\s*·?\s*/, '');
+// How a draft's review gap reads to the person (needs-you.mjs): a measurement asks for its command's
+// number as the stuck reason does (personGapText), and one the ticket's Decisions already settle is
+// untagged and marked answered, so it is never asked again. Any other gap as the review wrote it.
+export const ANSWERED_ITEM = ' [answered: the ticket\'s Decisions settle it, so it is not asked again: send the PR back to a worker, which posts the verdict again citing the entry]';
+export const personGapLines = (gaps, { settled, workerMay } = {}) => (gaps ?? []).map((g) => (answeredMeasure(g, settled) ? `${untagged(g)}${ANSWERED_ITEM}` : measureOf(g) ? personGapText(g, workerMay) : g));
 // A tagged gap as the person's item names: with a recommendation no worker may carry out, the action
-// and the row, so the person, or a session §3 grants it, does it without asking anyone else.
+// and the row, so the person, or a session §3 grants it, does it without asking anyone else; a
+// measurement, the command and the one reply that settles it.
 const personGapText = (gap, workerMay) => {
+  const cmd = measureOf(gap);
+  const c = measuredCriterion(gap);
+  if (cmd) return `${gap} [no worker can run this measurement: run \`${cmd}\` and reply with the number${c ? `, naming ${c} ("${c}: <number>")` : ''}; answer.mjs writes it into the ticket's Decisions, which settles it, so it is not asked again]`;
   const r = deniedRoute(gap, workerMay);
   return r ? `${gap} [no fix try: its recommendation, "${recommendedOf(gap)}", needs config §3 ${r.row}, which workers are not granted: ${r.action} on the PR's branch yourself, or from a session allowed to, or take the other option]` : gap;
 };
 
 const gapCount = (n) => `${n} ${n === 1 ? 'gap' : 'gaps'}`;
 // What a review stuck reason puts before the findings and gaps that outlasted the try that quoted them.
-const SURVIVED = 'still open after the fix try that quoted it: ';
+const survivedLead = (n) => `still open after ${n === 1 ? 'the fix try' : `${n} fix tries`} that quoted it: `;
+const SURVIVED = /^still open after (?:the fix try|\d+ fix tries) that quoted it: /;
+const STUCK_FINDINGS = new RegExp(`^review not clean\\b.*? — (?:${SURVIVED.source.slice(1)})?(.+)$`);
 
 // A draft PR whose posted review at its head is not clean goes back to a fix worker when the review
-// found a P0 or a P1: one try per head, FIX_TRIES_MAX review fix tries per PR, and none once the PR
-// has made FIX_TRIES_TOTAL tries of every kind, counting no try that cleared what it quoted
-// (reviewTriesLeft), and never more than REVIEW_TRIES_CEILING. A finding or gap an earlier try quoted
-// that is still at the head survived its fix, and goes to the person, named. Stuck, its reason names
-// the tries made by kind. Where
+// found a P0 or a P1: FIX_TRIES_MAX review fix tries per finding (itemTries), and never more than
+// REVIEW_TRIES_CEILING per PR (reviewTriesLeft). A finding or gap still at the head whose tries are
+// spent goes to the person, named. Stuck, its reason names the tries made by kind. Where
 // config §3 autopilot-judgement is yes (opts.judgement), so do its requirement gaps: closing one is a
 // call the worker may make and record, or park when it needs a product or another person's ruling.
 // A gap the review tags as the person's call earns no try: alone it is the person's at once (null), and
@@ -920,7 +1005,7 @@ export function reviewFix(t, review, opts = {}) {
   const gapsOpen = opts.judgement === 'yes' ? Number(review.verdict?.gaps) || 0 : 0;
   const allGaps = gapsOpen ? reviewGaps(review.body) : [];
   // The person's: a gap tagged their call, or one whose recommendation needs a route §3 denies workers.
-  const persons = (g) => personsCall(g) || deniedRoute(g, opts.workerMay) != null;
+  const persons = (g) => (personsCall(g) || deniedRoute(g, opts.workerMay) != null) && !answeredMeasure(g, opts.settled);
   const label = personLabel(opts.workerMay);
   const tagged = allGaps.filter(persons).map(label);
   // As personGapsCall reads a review with nothing open but the person's gaps.
@@ -935,31 +1020,35 @@ export function reviewFix(t, review, opts = {}) {
   const byKind = triesByKind(done);
   const after = `review not clean after ${tries(triesMade(done))}${byKind ? ` (${byKind})` : ''}: ${what}`;
   const pulled = withdrawnAt(done, review.head);
-  if (room <= 0 || fixedAt(done, review.head) || pulled) {
+  // A review fix try at this head that quoted nothing leaves no finding at it a try of its own.
+  const blind = done.some((x) => isReviewTry(x) && !quoted(x) && x.head === review.head);
+  if (room <= 0 || blind || pulled) {
     // The review at this head is the last try's own, so its findings and gaps say what is still open.
     // Only the body's: its inline comments are not read once no try is left.
-    const left = [...(counts ? reviewFindings(review.body, sevs).map((x) => `${x.sev}: ${x.text}`) : []), ...allGaps.filter((g) => !persons(g)), ...tagged];
+    const left = [...(counts ? openFindings(review.body, sevs).map((x) => `${x.sev}: ${x.text}`) : []), ...allGaps.filter((g) => !persons(g)), ...tagged];
     // A review try withdrawn at this head (queue.mjs withdraw) was settled outside a worker, so no try
     // is drafted at it again: a push, a clean review of it, or the person's fix (desk-needs-you) moves it.
     const lead = pulled ? `review not clean at this head, whose review fix try was withdrawn (${pulled.withdrawn_why ?? 'settled outside a worker'}), so no try is drafted at it again: push to the branch, post a clean review of the head once it is settled, or send it back with desk-needs-you fix: ${what}`
-      : made >= REVIEW_TRIES_CEILING && !fixedAt(done, review.head)
+      : made >= REVIEW_TRIES_CEILING && !blind
         ? after.replace(/: /, ', the most review fix tries a PR may make: ') : after;
     return { call: 'stuck', why: `${lead}${left.length ? ` — ${left.join('; ')}` : ''}` };
   }
-  const listed = counts ? reviewFindings(review.body, sevs) : [];
+  const listed = counts ? openFindings(review.body, sevs) : [];
   // A P2 is never posted inline.
   const comments = !counts || p2s ? null : typeof review.comments === 'function' ? review.comments() : review.comments;
   const inline = inlineFindings(comments).filter((x) => !listed.some((b) => owns(b.text, x.at)));
   const findings = [...listed, ...inline.map(({ sev, text }) => ({ sev, text }))];
-  const gaps = codeGaps ? allGaps.filter((g) => !persons(g)) : [];
+  const gaps = codeGaps ? allGaps.filter((g) => !persons(g)).map((g) => (answeredMeasure(g, opts.settled) ? `${untagged(g)}${ANSWERED_NOTE}` : g)) : [];
   if (counts ? !findings.length : !gaps.length && !taken.length) return null;
-  // Before survivors: a gap repeating an earlier one's words at new sites reads to survivors as the same gap.
+  // Before itemTries, which reads new sites of an earlier gap's criterion as new gaps.
   const wide = !findings.length && !taken.length ? widening(done, gaps, opts) : null;
   if (wide) return { call: 'stuck', why: `${PERSON_GAPS}${[scopeQuestion(wide, typeof opts.title === 'function' ? opts.title() : opts.title), ...personGaps].join('; ')}` };
-  const survived = survivors(done, findings, [...gaps, ...taken.map((x) => x.gap)]);
-  if (survived.length) return { call: 'stuck', why: `${after} — ${SURVIVED}${[...survived, ...personGaps].join('; ')}` };
+  const items = itemTries(done, [...findings.map((f) => ({ item: `${f.sev}: ${f.text}`, text: f.text, claim: f.claim })), ...[...gaps, ...taken.map((x) => x.gap)].map((g) => ({ item: g, text: g }))], review.head);
+  const spentItems = items.filter((x) => x.spent);
+  if (spentItems.length) return { call: 'stuck', why: `${after} — ${survivedLead(Math.max(...spentItems.map((x) => x.tries)))}${[...spentItems.map((x) => x.item), ...personGaps].join('; ')}` };
   const verdict = Object.entries(review.verdict).map(([k, x]) => `${k}=${x}`).join(' ');
-  return { call: 'requeue', fix: { try: made + 1, of: made + room, pr: review.pr, head: review.head, kind: 'review', what: `review not clean: ${what}`, verdict, findings, ...(gaps.length ? { gaps } : {}), ...(taken.length ? { taken } : {}), ...(personGaps.length ? { person_gaps: personGaps } : {}) } };
+  const itemTriesMade = items.map((x) => ({ item: x.item, try: x.tries + 1 }));
+  return { call: 'requeue', fix: { try: made + 1, of: made + room, pr: review.pr, head: review.head, kind: 'review', what: `review not clean: ${what}`, verdict, findings, ...(gaps.length ? { gaps } : {}), ...(taken.length ? { taken } : {}), ...(personGaps.length ? { person_gaps: personGaps } : {}), item_tries: itemTriesMade } };
 }
 
 // The criterion a gap names (`AC<n>`), or null, and every file:line it names.
@@ -1001,13 +1090,13 @@ export function personGapsIn(why) {
   if (s.startsWith(PERSON_GAPS)) return s.slice(PERSON_GAPS.length).split(/; (?=PERSON['’]S CALL)/);
   const i = /^review not clean\b/.test(s) ? s.indexOf(' — ') : -1;
   const rest = s.slice(i + 3);
-  return i < 0 ? [] : (rest.startsWith(SURVIVED) ? rest.slice(SURVIVED.length) : rest).split(/; (?=P[0-2]: |PERSON['’]S CALL)/).filter((x) => /^PERSON['’]S CALL/.test(x));
+  return i < 0 ? [] : rest.replace(SURVIVED, '').split(/; (?=P[0-2]: |PERSON['’]S CALL)/).filter((x) => /^PERSON['’]S CALL/.test(x));
 }
 export function personGapsCall(review, opts = {}) {
   const v = review.verdict, open = Number(v?.gaps) || 0;
   // A deferred P2 earns no try either (reviewFix), so it does not keep the gaps from the person.
   if (opts.judgement !== 'yes' || !open || reviewCounts(v) || (Number(v?.p2) > 0 && !(Number(v?.deferred) > 0))) return null;
-  const person = reviewGaps(review.body).filter((g) => personsCall(g) || deniedRoute(g, opts.workerMay) != null).map(personLabel(opts.workerMay));
+  const person = reviewGaps(review.body).filter((g) => (personsCall(g) || deniedRoute(g, opts.workerMay) != null) && !answeredMeasure(g, opts.settled)).map(personLabel(opts.workerMay));
   return person.length && open <= person.length ? { call: 'stuck', why: `${PERSON_GAPS}${person.map((g) => personGapText(g, opts.workerMay)).join('; ')}` } : null;
 }
 
@@ -1094,7 +1183,7 @@ export const unrunFields = (t, f) => ['fix.no_worker=true',
 // The findings a review stuck reason quotes (reviewFix's `stuck` why, `P0: <text>; P2: <text>`), as
 // { sev, text }; [] for a reason that is not a review's, or quotes none.
 export function stuckFindings(why) {
-  const m = /^review not clean\b.*? — (?:still open after the fix try that quoted it: )?(.+)$/.exec(String(why ?? ''));
+  const m = STUCK_FINDINGS.exec(String(why ?? ''));
   return (m?.[1].split(/; (?=P[0-2]: |PERSON['’]S CALL)/) ?? []).map((x) => /^(P[0-2]): (.+)$/.exec(x)).filter(Boolean).map(([, sev, text]) => ({ sev, text }));
 }
 // A review stuck reason's findings as the review fix the person sends back for one more try
@@ -1122,7 +1211,9 @@ export function feedbackFix(t, { pr, head, decision, threads, external = null })
   // findings, with the file:line each names, so no one looks for a thread the PR does not have.
   const threadsN = left.filter((x) => x.id).length;
   const bodies = left.filter((x) => !x.id);
-  const at = [...new Set(bodies.flatMap((x) => String(x.text).match(new RegExp(AT.source, 'g')) ?? []))];
+  // A finding item names its own file:line first (any later one is evidence it cites); the body's own
+  // text, every one it names, unless it is a PullBot body's, which is context only (bodyItems).
+  const at = [...new Set(bodies.flatMap((x) => (x.open_only ? [] : (String(x.text).match(new RegExp(AT.source, 'g')) ?? []).slice(0, x.whole ? undefined : 1))))];
   const body = bodies.length ? `${external?.login ? `${external.login}'s` : 'the'} review body${at.length ? ` (findings at ${at.slice(0, 3).join(', ')}${at.length > 3 ? ` and ${at.length - 3} more` : ''})` : ''}` : '';
   const what = [threadsN ? threadCount(threadsN) : '', body, changes ? 'changes requested' : ''].filter(Boolean).join(', ');
   const done = t.fix_tries ?? [];
@@ -1135,7 +1226,7 @@ export function feedbackFix(t, { pr, head, decision, threads, external = null })
     const named = left.map((x) => (x.whole ? `${external?.login ? `${external.login}'s` : 'the'} review body` : x.text)).join('; ');
     return { call: 'stuck', why: `review feedback still open after ${tries(triesMade(done))}: ${what}${named ? ` — ${named}` : ''}` };
   }
-  return nextTry(done, pr, head, { kind: 'feedback', what: `review feedback: ${what}`, decision: decision ?? null, threads: left.map(({ id, text, last, body, whole }) => ({ id, text, ...(body ? { body: true } : {}), ...(whole ? { whole: true } : {}), ...(last?.at ? { last_at: last.at } : {}) })), ...(external ? { external } : {}) });
+  return nextTry(done, pr, head, { kind: 'feedback', what: `review feedback: ${what}`, decision: decision ?? null, threads: left.map(({ id, text, last, body, whole, open_only }) => ({ id, text, ...(body ? { body: true } : {}), ...(whole ? { whole: true } : {}), ...(open_only ? { open_only: true } : {}), ...(last?.at ? { last_at: last.at } : {}) })), ...(external ? { external } : {}) });
 }
 // The threads a finished feedback try quoted that the pass replies on and resolves: its worker
 // finished, did not park, and pushed past the try's head. [] otherwise.
@@ -1181,6 +1272,31 @@ export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, tar
   const moved = !here && last && last !== head && baseMerge?.(last);
   return { call: 'requeue', fix: { try: here + 1, of: REVIEW_TRIES_PER_HEAD, pr, head, kind: 'rereview',
     what: `review its head${moved ? `, moved by a merge from ${base ?? 'its base'}` : ''}: ${why}`, ...(targeted ? { targeted } : {}) } };
+}
+
+// A Stage 7 or Stage 4b session that hands off partway through on context, leaving the branch where
+// the last handoff left it and no review verdict posted at its head, moved its PR no further. After
+// EMPTY_SEVEN_MAX of them in a row the pass stops resuming that stage in a session: the PR's head goes to
+// a review try, and a fresh session follows that try (`then`): from Stage 5 after Stage 4b, carrying on
+// from the try's verdict, and after Stage 7 from Stage 8 for a tracker ticket's tracker step.
+export const EMPTY_SEVEN_MAX = 2;
+// The stages whose empty handoffs end in a review try (emptySevenTry), and the stage that follows it.
+export const EMPTY_STAGES = Object.freeze({ '4b': '5', 7: '8' });
+// t: the queue ticket. empties: its empty handoffs in a row at `stage`, this one included. s: its open PR
+// as read now ({ pr, state, head }), or null. head: its worktree's HEAD, which must be the PR's head, or
+// the try would review a head without the session's commits. A PR head behind it parks too: the try is
+// recorded at the worktree's head, so fixTryStale would end it unspawned as a moved head before
+// busyWorktree could push the commits. tracker: the ticket is a tracker key. stage: '7' or '4b'.
+// -> null where the stage resumes as before; { call: 'park', why } where there is no PR head for a try
+// to read, so the stage stops resuming all the same; else reviewTry's answer, its try marked as replacing
+// the stage (`replaces`) and carrying `then` where a fresh session follows it.
+export function emptySevenTry(t, { empties, s, head, tracker, stage = '7' }) {
+  if (empties < EMPTY_SEVEN_MAX) return null;
+  if (s?.state !== 'OPEN' || !s.head) return { call: 'park', why: 'it has no open PR, so its commits were never pushed for review' };
+  if (s.head !== head) return { call: 'park', why: `PR #${s.pr}'s head ${s.head.slice(0, 9)} is not its branch's head ${String(head).slice(0, 9)}, so the branch's commits were not all pushed for review` };
+  const c = reviewTry(t, { pr: s.pr, head, why: `its last ${empties} Stage ${stage} sessions handed off partway through on context with no new commit and no review verdict posted at its head` });
+  const then = stage === '7' && !tracker ? null : EMPTY_STAGES[stage];
+  return c?.call === 'requeue' ? { ...c, fix: { ...c.fix, replaces: stage, ...(then ? { then } : {}) } } : c;
 }
 
 // A ready PR whose §4 State check of kind `verdict` is red, with no review at its head that reads as
@@ -1241,12 +1357,17 @@ export function bodyFeedback(body, clean = null) {
 // weigh each against the body.
 const BODY_SEVS = ['P0', 'P1', 'P2'];
 const BODY_TEXT_MAX = 20000;
+// A PullBot body (pullbotFindings) goes as its open checklist items alone, its text in full beside them
+// as context only (`open_only`): the brief says only the listed items are worked, and the requeue line
+// names none of the locations that text cites (it quotes the findings PullBot refuted).
 function bodyItems(text, login) {
-  const found = reviewFindings(text, BODY_SEVS);
+  const pullbot = pullbotFindings(text, BODY_SEVS);
+  const found = pullbot ?? reviewFindings(text, BODY_SEVS);
   const item = (said, o = {}) => ({ id: null, body: true, ...o, text: `${login}'s review body: ${said}` });
   const flat = text.replace(/\s+/g, ' ').trim();
-  const whole = item(flat.length > BODY_TEXT_MAX ? `${flat.slice(0, BODY_TEXT_MAX)} …` : flat, { whole: true });
-  return [...found.map((x) => { const line = x.text.replace(/^[-*]\s+/, ''); return item(line.startsWith(x.sev) ? line : `${x.sev}: ${line}`); }), whole];
+  const whole = item(flat.length > BODY_TEXT_MAX ? `${flat.slice(0, BODY_TEXT_MAX)} …` : flat, { whole: true, ...(pullbot ? { open_only: true } : {}) });
+  const items = found.map((x) => { const line = x.text.replace(/^[-*]\s+/, ''); return item(line.startsWith(x.sev) ? line : `${x.sev}: ${line}`); });
+  return [...items, whole];
 }
 
 // A ready PR red on a §4 State check of kind external, which reads an outside reviewer's review: that
@@ -1684,11 +1805,24 @@ export function fixBrief(t, review = null) {
         for (const x of listed) lines.push(`- ${x.text}`);
         lines.push('');
       }
+      // A PullBot body's text is context only: its open checklist items, listed above, are what is worked.
+      // One listing none is feedback for its gaps or deferred items (bodyFeedback), which are worked instead.
+      const openOnly = whole.some((x) => x.open_only);
+      const noneListed = openOnly && !listed.length;
+      const bodyName = f.external ? `${f.external.login}'s review body` : 'The review body';
       if (whole.length) {
-        lines.push(`${f.external ? `${f.external.login}'s review body` : 'The review body'} itself, for any finding it states with no file:line and what it says of each:`, '', ...whole.map((x) => `> ${x.text}`), '');
+        lines.push(noneListed
+          ? `${bodyName} itself: it lists no open finding, so work the gaps and deferred items it raises, not a finding it quotes as refuted or checks off as done:`
+          : openOnly
+            ? `${bodyName} itself, as context only: work only the open findings listed above, not a finding it quotes as refuted or checks off as done:`
+            : `${bodyName} itself, for any finding it states with no file:line and what it says of each:`, '', ...whole.map((x) => `> ${x.text}`), '');
         if (cut) lines.push(`That body is cut here: read it in full with gh pr view ${f.pr} --json reviews.`, '');
       }
-      lines.push('Fix each finding the review body still holds open, as you would a thread. One the body itself marks refuted, or not a finding, needs no fix: say so in your comment. Having no thread, a body finding is answered in your gh pr comment, naming its file:line (or quoting it, where it names none), not on a thread.', '');
+      lines.push(noneListed
+        ? 'Work each gap and deferred item the body raises, as you would a thread; leave the findings it refutes or checks off as they are. Having no thread, each is answered in your gh pr comment, quoting it, not on a thread.'
+        : openOnly
+          ? 'Fix each open finding listed above, as you would a thread; leave the ones the body refutes or checks off as they are. Having no thread, a body finding is answered in your gh pr comment, naming its file:line, not on a thread.'
+          : 'Fix each finding the review body still holds open, as you would a thread. One the body itself marks refuted, or not a finding, needs no fix: say so in your comment. Having no thread, a body finding is answered in your gh pr comment, naming its file:line (or quoting it, where it names none), not on a thread.', '');
     }
     lines.push('Read each thread in full (gh pr view --json reviews,comments, or desk-gh read for the thread), and validate it with desk-review-response before changing any code: fix what is right, and for what is not, say why.',
       'Answer every thread with gh pr comment, naming it by its file:line and quoting its first line, saying what you changed in which commit or why the code stands. Do not resolve threads yourself: once you have pushed past this head and finished, the pass replies on each thread quoted here and resolves it.',
@@ -1741,7 +1875,10 @@ export function fixBrief(t, review = null) {
     if (f.draft) lines.push('', 'Read each failing run\'s log with gh run view <run id> --log-failed (the id is the number in its URL).');
   }
   if (f.kind === 'review') {
-    lines.push('', `${f.person ? "desk's own fix tries were spent, and the person sent this one more." : `This is try ${f.try} of ${f.of}.`} A finding${f.gaps?.length || f.taken?.length ? ' or gap' : ''} quoted here that the review of your new head still lists goes to the person.`, '');
+    const og = f.gaps?.length || f.taken?.length ? ' or gap' : '';
+    const last = (f.item_tries ?? []).filter((x) => x.try >= FIX_TRIES_MAX).map((x) => firstAt(x.item) ?? x.item);
+    lines.push('', f.person || !f.item_tries ? `${f.person ? "desk's own fix tries were spent, and the person sent this one more." : `This is try ${f.try} of ${f.of}.`} A finding${og} quoted here that the review of your new head still lists goes to the person.`
+      : `This is try ${f.try} of ${f.of}. Each finding${og} gets ${FIX_TRIES_MAX} fix tries: ${last.length ? `this is the last for ${last.join(', ')}, so one of those the review of your new head still lists goes to the person` : 'one quoted here that the review of your new head still lists gets one more'}.`, '');
     return lines.join('\n');
   }
   const left = f.kind === 'feedback' ? 'holding unresolved review feedback' : f.kind === 'conflict' && f.check ? 'failing the merged-tree check'

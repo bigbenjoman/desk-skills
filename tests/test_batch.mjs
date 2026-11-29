@@ -537,6 +537,19 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     'T-14': { key: 'T-14', ...held('S-5') },
     'T-15': { key: 'T-15', state: 'triaged', merge_after: 'S-6' },
     'T-16': { key: 'T-16', state: 'triaged', merge_after: 'S-6' },
+    'P-1': { key: 'P-1', state: 'triaged' },
+    'O-1': { key: 'O-1', state: 'triaged', merge_order: 'P-1' },
+    'O-2': { key: 'O-2', state: 'triaged', merge_order: 'P-1|B-2' },
+    'P-2': { key: 'P-2', state: 'triaged' },
+    'O-3': { key: 'O-3', state: 'triaged', merge_order: 'P-2' },
+    'P-3': { key: 'P-3', state: 'triaged' },
+    'O-4': { key: 'O-4', state: 'triaged', merge_order: 'P-3|B-2' },
+    'P-4': { key: 'P-4', state: 'triaged' },
+    'O-5': { key: 'O-5', ...held('P-4'), merge_order: 'P-4' },
+    'P-5': { key: 'P-5', state: 'done', result: { pr: 15 }, merged_at: MERGED_AT },
+    'O-6': { key: 'O-6', state: 'triaged', merge_order: 'P-5' },
+    'P-6': { key: 'P-6', state: 'done', result: { pr: 16 }, merged_at: MERGED_AT },
+    'O-7': { key: 'O-7', state: 'triaged', merge_order: 'P-6' },
   } });
   const yState = (...p) => join(namedS('Y-1'), ...p);
   mkdirSync(yState('triage'), { recursive: true });
@@ -545,10 +558,17 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     'T-12': { blockers: [{ key: 'S-4', category: 'done' }] }, 'T-13': { blockers: [{ key: 'S-4', category: 'indeterminate' }] },
     'T-14': { blockers: [{ key: 'S-5', category: 'indeterminate' }] },
     'T-15': { blockers: [{ key: 'S-6', category: 'done' }], blocker_needs: { 'S-6': { needs: 'merge', why: 'the rollout flag must land first' } } },
-    'T-16': { blockers: [{ key: 'S-6', category: 'done' }], blocker_needs: { 'S-6': { needs: 'none', why: 'independent' } } } };
-  for (const k of ['T-1', 'T-2', 'T-3', 'T-4', 'T-5', 'T-6', 'T-7', 'T-8', 'T-9', 'T-10', 'T-11', 'T-12', 'T-13', 'T-14', 'T-15', 'T-16']) {
+    'T-16': { blockers: [{ key: 'S-6', category: 'done' }], blocker_needs: { 'S-6': { needs: 'none', why: 'independent' } } },
+    'O-1': { blockers: [{ key: 'P-1', category: 'indeterminate' }], blocker_needs: { 'P-1': { needs: 'merge', why: 'both add a line to one list' } } },
+    'O-4': { blockers: [{ key: 'P-3', category: 'indeterminate' }], blocker_needs: { 'P-3': { needs: 'merge', why: 'both add a line to one list' } } },
+    'O-5': { blockers: [{ key: 'P-4', category: 'indeterminate' }], blocker_needs: { 'P-4': { needs: 'build', why: 'it reads the new table' } } },
+    'O-6': { blockers: [{ key: 'P-5', category: 'indeterminate' }], blocker_needs: { 'P-5': { needs: 'merge', why: 'both add a line to one list' } } },
+    'O-7': { blockers: [{ key: 'P-6', category: 'done' }], blocker_needs: { 'P-6': { needs: 'merge', why: 'both add a line to one list' } } } };
+  for (const k of ['T-1', 'T-2', 'T-3', 'T-4', 'T-5', 'T-6', 'T-7', 'T-8', 'T-9', 'T-10', 'T-11', 'T-12', 'T-13', 'T-14', 'T-15', 'T-16', 'P-1', 'O-1', 'O-2', 'P-2', 'P-3', 'O-4', 'P-4', 'O-5', 'P-5', 'O-6', 'P-6', 'O-7']) {
     writeFileSync(yState('triage', `${k}.json`), JSON.stringify({ ticket: k, type: 'Bug', lane: 'A', lane_reason: 'r', summary: 's', branch: `fix/${k}`, files_in_scope: [`f/${k}`], unknowns: [], blockers: [], ...recs[k] }));
   }
+  // A record caught mid-rewrite: the move must refuse before writing either queue.
+  writeFileSync(yState('triage', 'O-3.json'), '{"ticket": "O-3", "blockers": [');
   const answer = (text) => `\n## Answer from the user (2026-11-14T10:00:00Z)\n\n${text}\n`;
   mkdirSync(yState('briefings'), { recursive: true });
   mkdirSync(yState('answers'), { recursive: true });
@@ -573,6 +593,32 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   r = moveTo('T-2');
   const t2 = sq()['T-2'] ?? {};
   t('DS-665 AC4 a ticket with no holds and no briefing arrives as before', `${r.code} ${t2.state} ${t2.held_by} ${'held_outside' in t2} ${existsSync(join(standingS, 'briefings', 'T-2.md'))}`, '0 triaged null false false');
+
+  r = moveTo('P-1');
+  const yq = readQ('Y-1').tickets;
+  t('DS-1031 a ticket merge-ordered behind its Jira blocker that moves still merges only once that blocker is Done and landed',
+    `${r.code} ${yq['O-1'].merge_order} ${yq['O-1'].merge_after} ${r.out.includes('O-1 still merges only once P-1 is Done and landed')}`, '0 null P-1 true');
+  t('DS-1031 one merge-ordered behind it for a shared file alone keeps only its other merge order',
+    `${yq['O-2'].merge_order} ${yq['O-2'].merge_after ?? null}`, 'B-2 null');
+  r = moveTo('O-4');
+  const o4 = sq()['O-4'] ?? {};
+  t('DS-1031 a ticket merge-ordered behind a Jira blocker it leaves behind still merges only once that blocker is Done and landed',
+    `${r.code} ${o4.merge_after} ${o4.merge_order ?? null} ${'O-4' in readQ('Y-1').tickets}`, '0 P-3 null false');
+  r = moveTo('O-5');
+  const o5 = sq()['O-5'] ?? {};
+  t('DS-1031 one held behind that blocker to start as well arrives held behind it, not only merge-ordered',
+    `${r.code} ${o5.state} ${o5.held_by} ${o5.held_outside} ${o5.merge_after ?? null}`, '0 parked P-4 P-4 null');
+  r = moveTo('O-6');
+  const o6 = sq()['O-6'] ?? {};
+  t('DS-1031 a blocker merged here, not yet on that batch\'s base, still gates the merge there',
+    `${r.code} ${o6.merge_after}`, '0 P-5');
+  r = moveTo('O-7');
+  t('DS-1031 and so does one Done in Jira, which that batch\'s pass lifts once it has landed there',
+    `${r.code} ${sq()['O-7']?.merge_after}`, '0 P-6');
+  const beforeP2 = `${readFileSync(standingQ, 'utf8')}\n${readFileSync(namedQ('Y-1'), 'utf8')}`;
+  r = moveTo('P-2');
+  t('DS-1031 a move whose merge-ordered ticket has a triage record that cannot be read refuses, and neither queue changes',
+    `${r.code !== 0} ${`${readFileSync(standingQ, 'utf8')}\n${readFileSync(namedQ('Y-1'), 'utf8')}` === beforeP2}`, 'true true');
 
   r = moveTo('T-3');
   const t3 = sq()['T-3'] ?? {};
@@ -740,6 +786,49 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   t('DS-847 AC5 and the plan says the order named is kept', kept.msg.includes(`\nSPAWN ORDER — ${KEEP_ORDER_RULE}\n  1. SO-1`), true);
   t('#1623 --keep-order places each seeded ticket, so the pass\'s re-sort keeps the order named', kept.placed, 'SO-1 SO-2 SO-3 SO-4 SO-5 SO-6');
   t('#1623 a plain seed places none', hub.placed, '');
+}
+
+// #1591: seeding makes each unassigned ticket the person's before it is placed, under §3
+// jira-assign-self: yes assigns (desk-jira assign, read back), ask is asked once and refuses the seed
+// until answered, no seeds it unassigned. A ticket someone else has is never in the queue, nor assigned.
+{
+  const OT = join(T, 'own-ticket');
+  const FK = join(OT, 'fakes');
+  mkdirSync(join(OT, 'triage'), { recursive: true });
+  mkdirSync(FK, { recursive: true });
+  // desk-jira: get prints $OT/<KEY>.jira; assign logs to $OT/calls and sets it there, unless $OT/<KEY>.drop exists.
+  writeFileSync(join(FK, 'desk-jira'), `#!/bin/sh\necho "$*" >> "${OT}/calls"\ncase "$1" in\n  get) cat "${OT}/$2.jira" ;;\n  assign) [ -f "${OT}/$2.drop" ] || printf '{"fields":{"assignee":{"accountId":"%s","displayName":"Me"}}}' "$3" > "${OT}/$2.jira" ;;\nesac\n`, { mode: 0o755 });
+  const cfg = (perm) => { const f = join(OT, `config-${perm}.md`); writeFileSync(f, `${readFileSync(base.DESK_CONFIG, 'utf8')}\n## 1. Who you are\n\n| Field | Value |\n|---|---|\n| Jira account id | \`acc-me\` |\n\n## 3. Permissions\n\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| \`jira-assign-self\` | Assign your ticket to yourself | \`yes\` | \`${perm}\` |\n\n## 4. Tracker\n\n| Field | Value |\n|---|---|\n| Tracker | \`jira\` |\n| Ticket key pattern | \`OT-[0-9]+\` |\n| Local database | \`none\` |\n`); return f; };
+  // rec(key, the assignee triage read, by display name) and Jira's assignee now.
+  const rec = (k, who = null) => {
+    writeFileSync(join(OT, 'triage', `${k}.json`), JSON.stringify({ ticket: k, type: 'Task', lane: 'A', lane_reason: 'r', summary: 's', size: 'S', branch: `feat/${k}`, files_in_scope: [`src/${k}.ts`], unknowns: [], blockers: [], ...(who ? { assignee: who } : {}) }));
+    writeFileSync(join(OT, `${k}.jira`), JSON.stringify({ fields: { assignee: who ? { accountId: who === 'Me' ? 'acc-me' : 'acc-sam', displayName: who } : null } }));
+  };
+  const seed = (perm, keys, flags = []) => {
+    writeFileSync(join(OT, 'calls'), '');
+    const env = { DESK_CONFIG: cfg(perm), DESK_QUEUE: join(OT, `queue-${Math.random().toString(36).slice(2)}.json`), DESK_AUTOPILOT_STATE: OT, AUTOPILOT_WRITE_QUEUE: '1', PATH: `${FK}:${process.env.PATH}` };
+    writeFileSync(env.DESK_QUEUE, JSON.stringify({ version: 1, batch: 'ot', tickets: {} }));
+    const x = cli('plan-batch.mjs', ['--json', ...flags, ...keys], env);
+    let o = { message: x.out };
+    try { o = JSON.parse(x.out); } catch { /* the raw output, to show what failed */ }
+    return { code: x.code, seeded: Object.keys(JSON.parse(readFileSync(env.DESK_QUEUE, 'utf8')).tickets ?? {}).sort().join(' '), msg: String(o.message), calls: readFileSync(join(OT, 'calls'), 'utf8').split('\n').filter((l) => l.startsWith('assign')) };
+  };
+  rec('OT-1'); rec('OT-2', 'Me'); rec('OT-3', 'Sam');
+  const tj = (name, got, want) => t(name, JSON.stringify(got), JSON.stringify(want));
+  let s = seed('yes', ['OT-1', 'OT-2', 'OT-3']);
+  tj('#1591 AC1 at yes a plan-batch seed assigns the unassigned ticket to the person before it is placed, and no other', [s.code, s.calls, s.seeded], [0, ['assign OT-1 acc-me'], 'OT-1 OT-2']);
+  tj('#1591 AC1 the plan says so, and the assignee read back', [s.msg.includes('ASSIGN — seeding assigns OT-1 to you'), s.msg.includes('assigned OT-1 to you (Me), read back')], [true, true]);
+  rec('OT-1');
+  s = seed('ask', ['OT-1', 'OT-2']);
+  tj('#1591 AC2 at ask the seed is refused with the one question, and nothing is assigned or seeded', [s.code, s.calls, s.seeded, s.msg.includes('the queue is not seeded: OT-1 is unassigned and config §3 jira-assign-self is "ask": ask the person once whether to take it, then seed again with --assign yes')], [11, [], '', true]);
+  s = seed('ask', ['OT-1', 'OT-2'], ['--assign', 'yes']);
+  tj('#1591 AC2 the person\'s yes seeds it assigned', [s.code, s.calls, s.seeded], [0, ['assign OT-1 acc-me'], 'OT-1 OT-2']);
+  rec('OT-1');
+  s = seed('no', ['OT-1']);
+  tj('#1591 AC2 at no it is seeded unassigned, saying its tracker steps run under jira-others', [s.code, s.calls, s.seeded, s.msg.includes('OT-1 is unassigned and config §3 jira-assign-self is not "yes": seeded unassigned, so its tracker steps run under §3 jira-others')], [0, [], 'OT-1', true]);
+  writeFileSync(join(OT, 'OT-1.drop'), '');
+  s = seed('yes', ['OT-1', 'OT-2']);
+  tj('#1591 AC1 an assignment that does not read back refuses the seed, naming why', [s.code, s.seeded, s.msg.includes('OT-1: desk-jira assign ran, but it reads back as unassigned: the assignment did not stick')], [11, '', true]);
 }
 
 // The standing batch is never archived, even with a promotion that would archive a named one.

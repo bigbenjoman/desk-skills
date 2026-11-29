@@ -2,21 +2,16 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Prefs, useColorScheme, usePrefs } from './color-scheme.js';
 import { Frame, WINDOW_DRAG } from './frame.jsx';
 import { keep, kept, saveKept, useKept } from './kept.js';
-import { ROUTES, screenAt } from './routes.js';
+import { linkTarget, ROUTES, screenAt } from './routes.js';
 import { blockedIn, useConnection, Writes } from './connection.jsx';
 import { clock, FirstRun, NotInstalled, SignedOut, Toast, Unreachable } from './system.jsx';
 import { OFFLINE_SINCE } from './tray.jsx';
 
 // Desk.app's shell features, from the window: the Dock badge follows the needs-you count on every change
-// (the shell shows it only while Show dock badge is on); the popover's rows and buttons open a screen here
-// (onDeepLink); and the time the Mac went offline is kept for the popover's "As of".
-function useShell(desk, count, go) {
+// (the shell shows it only while Show dock badge is on); and the time the Mac went offline is kept for
+// the popover's "As of". The popover's rows and buttons open a screen as a desk:// link does (Body).
+function useShell(desk, count) {
   useEffect(() => { if (Number.isSafeInteger(count)) desk?.badge?.(count); }, [desk, count]);
-  const to = useRef(go);
-  to.current = go;
-  useEffect(() => {
-    desk?.onDeepLink?.((route) => { if (typeof route === 'string' && route.startsWith('/')) to.current(route); });
-  }, [desk]);
   useEffect(() => {
     const down = () => keep('localStorage', OFFLINE_SINCE, String(Date.now()));
     const up = () => keep('localStorage', OFFLINE_SINCE, null);
@@ -86,8 +81,18 @@ function useAppBanners(c, get, reload) {
 function Body({ c, get, routes, reload, desk }) {
   // Kept across a reload for a new app, so the window comes back on the same screen (§2.5).
   const [path, go] = useKept('path', '/');
-  useShell(desk, c.snapshot?.needs_you?.count, go);
+  useShell(desk, c.snapshot?.needs_you?.count);
   const banners = useAppBanners(c, get, reload);
+  // A desk:// link, or the popover's row or button, opens its screen (Desk.app's preload: the one that
+  // opened Desk, then each later one). It is asked for once: the preload has no way to stop listening.
+  const linked = useRef(false);
+  const known = useRef(routes);
+  known.current = routes;
+  useEffect(() => {
+    if (linked.current) return;
+    linked.current = true;
+    desk?.onDeepLink?.((route) => go(linkTarget(route, known.current)));
+  }, []);
   const card = systemView(c, get);
   // The window has no native title bar, so a card keeps the top 40 px to drag it by.
   if (card) return <>{card}<div aria-hidden="true" data-drag="" style={WINDOW_DRAG} className="fixed inset-x-0 top-0 h-10" /></>;

@@ -15,12 +15,14 @@ import { readFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse } from './batch-state.mjs';
+import { coveredPark } from './covered.mjs';
 import { stateDir, runBin, queueFile, jiraName, githubHandle, configValue, configValues, isNone, batchBase, permission, ticketKind, SAFE_ID, workerLocation, workerBudget, levers, ghRepo,
   cloudEnvironment, repoPlacement, admitInRepo, personStepLabels, personInputLabels } from './desk-env.mjs';
 import { decisionEntry, appendDecisions } from './decisions.mjs';
 import { placement, featureRole, runsText } from './cloud-worker.mjs';
 import { SIZES, queueEpic } from './desk-q-eta.mjs';
 import { belongsElsewhere } from './batches.mjs';
+import { ownRow, ownPerm, rowUnset, ownTicket, ownPlan, unownedLine, askLine } from './own-ticket.mjs';
 import { perTicketDb } from './health.mjs';
 import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
 import { leverOnFor } from './lever-pin.mjs';
@@ -41,8 +43,13 @@ const refuse = (message) => process.exit(verdict('error', message));
 crashShowsPerson((e) => verdict('error', describeCrash(e)));
 const STATE = stateDir();
 const QUEUE = join(runBin(), 'queue.mjs');
-const tickets = process.argv.slice(2).filter((a) => a !== '--json' && a !== '--keep-order');
-if (!tickets.length) refuse('usage: plan-batch.mjs [--json] [--keep-order] <TICKET> [<TICKET> ...]');
+// --assign yes|no: the person's answer, at §3 jira-assign-self (a GitHub issue: gh-issue-edit) `ask`, to
+// whether seeding assigns them the plan's unassigned tickets.
+const ASSIGN_AT = process.argv.indexOf('--assign');
+const ASSIGN = ASSIGN_AT >= 0 ? process.argv[ASSIGN_AT + 1] : null;
+if (ASSIGN_AT >= 0 && !['yes', 'no'].includes(ASSIGN)) refuse('plan-batch: --assign wants yes or no');
+const tickets = process.argv.slice(2).filter((a, i, all) => a !== '--json' && a !== '--keep-order' && a !== '--assign' && all[i - 1] !== '--assign');
+if (!tickets.length) refuse('usage: plan-batch.mjs [--json] [--keep-order] [--assign yes|no] <TICKET> [<TICKET> ...]');
 
 const records = [];
 for (const t of tickets) {
@@ -79,6 +86,11 @@ const handedOff = (k) => !!elsewhere({ ticket: k }) && !elsewhere({ ticket: k })
 const handed = ours.filter((r) => handedOff(r.ticket));
 const unplaced = ours.filter((r) => elsewhere(r)?.unknown);
 const here = ours.filter((r) => !elsewhere(r));
+// The tickets built here that no one has: seeding makes each the person's before it is placed,
+// at §3 jira-assign-self `yes` (a GitHub issue: gh-issue-edit), on the person's one answer at `ask`;
+// at `no` each is seeded unassigned. ownTicket reads the assignee again, and never moves one someone has.
+const unownedHere = here.filter((r) => !r.assignee && r.type !== 'Epic' && ownRow(r.ticket)).map((r) => ({ key: r.ticket, row: ownRow(r.ticket), perm: ownPerm(ownRow(r.ticket)) }));
+const own = ownPlan(unownedHere, ASSIGN);
 const awayWhy = (r) => (elsewhere(r).unknown
   ? `its Jira Repository, ${elsewhere(r).repository}, is ${elsewhere(r).slugs.length ? `the name of ${elsewhere(r).slugs.length} repos configured on this computer (${elsewhere(r).slugs.join(', ')})` : 'no repo configured on this computer'}`
   : `its Jira Repository is ${elsewhere(r).repository}, so it runs in ${elsewhere(r).ghRepo}`);
@@ -110,6 +122,10 @@ const sized = here.filter(sizeParked);
 // written beside the design park and a requeue holds it behind what has not merged (queue.mjs requeue).
 const designParked = (r) => laneOk(r) && !sizeParked(r) && designPark(r) !== null;
 const undesigned = here.filter(designParked);
+// A ticket triage found mostly covered by code the repo already has (covered.mjs) parks on the person's
+// call, build, narrow or drop, as intake refuses it; it is planned like a design park.
+const coveredParked = (r) => laneOk(r) && !sizeParked(r) && !designParked(r) && coveredPark(r, STATE) !== null;
+const covered = here.filter(coveredParked);
 let admitted = here.filter((r) => laneOk(r) && !sizeParked(r));
 // Every ticket this batch will build, now or once a person has settled its park: its Blocks links are
 // read, and it holds what it blocks. The person's own steps are not built, so they hold nothing.
@@ -120,11 +136,12 @@ const ownPark = (r) => (laneUnchecked(r) ? `lane ${r.lane}, UNCHECKED — the ch
   : needsPersonLane(r) ? `lane ${r.lane} — ${r.lane === 'D' ? `${designGap(r)}, so ` : ''}run manually`
   : sizeParked(r) ? sizePark(r.size)
   : designParked(r) ? designPark(r)
+  : coveredParked(r) ? coveredPark(r, STATE)
   : null);
 
-// Collision detection. Two tickets that touch the same file cannot run concurrently:
-// they would conflict on the file, and worse, each is blind to a helper the other just
-// added — a duplicate by this repo's own rules. A file §4 Append-only paths covers is only added to,
+// Collision detection. Two tickets that touch the same file conflict on it, and each is blind to a
+// helper the other just added, so their merges are ordered (the merge chain, below), and at §3b
+// "Overlap holds" `start` the later one does not start until the earlier one's PR merges. A file §4 Append-only paths covers is only added to,
 // so sharing it is no collision; a row that is not a list of globs reads as none and is said below.
 const appendOnly = appendOnlyFrom(() => configValues('append-only-paths'));
 const collisions = [];
@@ -177,12 +194,24 @@ const admittedKeys = new Set(admitted.map((r) => r.ticket));
 const added = {};      // ticket -> questions plan-batch adds
 const notes = {};      // ticket -> plan lines
 const preds = {};      // ticket -> in-batch blockers it is held behind
+const mergeOrder = {}; // ticket -> in-batch tickets whose PRs it merges after, starting meanwhile (merge_order)
 const holdWhy = {};    // ticket -> blocker -> what makes it one (a Jira link, or the feature plan)
+const because = (t, p, why) => { const w = (holdWhy[t] ??= {}); w[p] = w[p] ? `${w[p]}; ${why}` : why; };
+// A start hold carries the merge order with it, so it replaces a merge-order hold on the same pair.
 const holdBehind = (t, p, why) => {
   if (t === p) return;
-  const w = (holdWhy[t] ??= {});
-  if (!w[p]) (preds[t] ??= []).push(p);
-  w[p] = w[p] ? `${w[p]}; ${why}` : why;
+  if (!preds[t]?.includes(p)) (preds[t] ??= []).push(p);
+  if (mergeOrder[t]?.includes(p)) mergeOrder[t] = mergeOrder[t].filter((x) => x !== p);
+  because(t, p, why);
+};
+// Config §3b "Overlap holds": at `merge` (the default) a shared file, or an in-batch Jira blocker
+// triage judged needs only to merge, orders the merges (merge_order, held by the merge driver and
+// lifted by the pass once the named ticket's PR merges) rather than holding the start.
+const OVERLAP_START = (() => { try { return String(configValue('overlap-holds') ?? '').trim().replace(/^`|`$/g, '').toLowerCase() === 'start'; } catch { return false; } })();
+const mergeBehind = (t, p, why) => {
+  if (t === p) return;
+  if (!preds[t]?.includes(p) && !mergeOrder[t]?.includes(p)) (mergeOrder[t] ??= []).push(p);
+  because(t, p, why);
 };
 const ask = (t, q) => (added[t] ??= []).push(q);
 const note = (t, n) => (notes[t] ??= []).push(n);
@@ -220,7 +249,9 @@ for (const r of planned) {
       const own = r.blockers.find((x) => x?.key === k);
       const call = own ? blockerHold(own, r, STEP_LABELS, INPUT_LABELS) : null;
       const buildCall = call?.by === 'triage' && call.needs === 'build';
-      if (br && plannedKeys.has(k)) holdBehind(t, k, 'Jira link');
+      // One triage judged it needs only to merge orders the merges, as one in no batch does below.
+      if (br && plannedKeys.has(k) && !OVERLAP_START && call?.by === 'triage' && call.needs === 'merge') mergeBehind(t, k, `Jira link; triage: ${call.why}`);
+      else if (br && plannedKeys.has(k)) holdBehind(t, k, 'Jira link');
       else if (direct?.category === 'done') note(t, `blocker ${k} is done (${awayWhy(br)})`);
       else if (direct) {
         (outsideHolds[t] ??= []).push(k);
@@ -319,12 +350,14 @@ if (feature?.on && feature.plan) {
 // A cycle can never release, so everything on one is parked for the user to fix the links. Every
 // strongly connected group of two or more (Tarjan) is a cycle; a plain depth-first search misses a
 // ticket that reaches the cycle only through a node it has already finished.
+// A merge-order hold counts: one each way, or one against a start hold, waits forever as well.
+const after = (t) => [...(preds[t] ?? []), ...(mergeOrder[t] ?? [])];
 const onCycle = new Map();
 {
   let n = 0; const idx = {}; const low = {}; const on = new Set(); const stack = [];
   const strong = (t) => {
     idx[t] = low[t] = n++; stack.push(t); on.add(t);
-    for (const p of preds[t] ?? []) {
+    for (const p of after(t)) {
       if (idx[p] === undefined) { strong(p); low[t] = Math.min(low[t], low[p]); }
       else if (on.has(p)) low[t] = Math.min(low[t], idx[p]);
     }
@@ -353,12 +386,14 @@ for (const label of spineCycles) {
   if (!tableCycles.has(label)) featureQs.push(`the spine ${feature.spine} is on a dependency cycle (${label}) through its Jira links to a child: drop the link, or choose another spine`);
 }
 const cycleFix = (label) => (tableCycles.has(label) ? 'fix the owner table in feature.json, or the Jira links' : 'fix the Jira links');
-for (const [t] of onCycle) delete preds[t];
-for (const [t, ps] of Object.entries(preds)) {
-  const bad = ps.filter((p) => onCycle.has(p));
-  for (const p of bad) ask(t, `${t} is blocked by ${p}, which is on a dependency cycle: ${cycleFix(onCycle.get(p))} first`);
-  preds[t] = ps.filter((p) => !onCycle.has(p));
-  if (!preds[t].length) delete preds[t];
+for (const [t] of onCycle) { delete preds[t]; delete mergeOrder[t]; }
+for (const holds of [preds, mergeOrder]) {
+  for (const [t, ps] of Object.entries(holds)) {
+    const bad = ps.filter((p) => onCycle.has(p));
+    for (const p of bad) ask(t, `${t} is blocked by ${p}, which is on a dependency cycle: ${cycleFix(onCycle.get(p))} first`);
+    holds[t] = ps.filter((p) => !onCycle.has(p));
+    if (!holds[t].length) delete holds[t];
+  }
 }
 admitted = admitted.filter((r) => !onCycle.has(r.ticket));
 
@@ -368,11 +403,12 @@ admitted = admitted.filter((r) => !onCycle.has(r.ticket));
 // feature plan) that already orders a pair wins, and the plan names where it contradicts the kinds,
 // except the spine hold, which every child has by design.
 // A pair one of which already waits on the other is held in that order, and any other pair in the
-// order the kinds give, so the chain cannot close a cycle.
+// order the kinds give, so the chain cannot close a cycle. At §3b "Overlap holds" `merge` the chain
+// orders only the merges (merge_order): both start, and the later one's PR waits for the earlier one's.
 const waitsOn = (t, p) => {
   const seen = new Set(); const stack = [t];
   while (stack.length) {
-    for (const x of preds[stack.pop()] ?? []) {
+    for (const x of after(stack.pop())) {
       if (x === p) return true;
       if (!seen.has(x)) { seen.add(x); stack.push(x); }
     }
@@ -384,7 +420,7 @@ const contradicts = (first, then, how) => {
   if (radius(then) < radius(first)) contradictions.push(`${then.ticket} (${kindLabel(then)}) merges after ${first.ticket} (${kindLabel(first)}): ${how}`);
 };
 for (const r of admitted) {
-  for (const p of preds[r.ticket] ?? []) {
+  for (const p of after(r.ticket)) {
     const why = holdWhy[r.ticket][p];
     if (why === 'feature spine') continue;  // every child waits on the spine by design
     contradicts(byKey[p], r, /Jira link/.test(why) ? `${r.ticket} is blocked by ${p} through a Jira link, and the link wins`
@@ -392,6 +428,7 @@ for (const r of admitted) {
   }
 }
 const liveKeys = new Set(admitted.map((r) => r.ticket));
+const overlapBehind = OVERLAP_START ? holdBehind : mergeBehind;
 // Each ticket is held behind every earlier one it shares a file with, not only the one just before it,
 // even where another hold already implies the order. The holds a person changes are one ticket's own:
 // with C sharing a file with A and B and held behind B alone, dropping B (queue.mjs drop) or freeing
@@ -403,9 +440,9 @@ for (const c of collisions) {
   const files = `shares ${c.shared.join(', ')}`;
   if (waitsOn(c.a, c.b) || waitsOn(c.b, c.a)) {
     const [first, then] = waitsOn(c.a, c.b) ? [b, a] : [a, b];
-    if (!preds[then.ticket]?.includes(first.ticket)) {
+    if (!after(then.ticket).includes(first.ticket)) {
       contradicts(first, then, `they share files, and its dependencies already put ${first.ticket} first, which wins`);
-      holdBehind(then.ticket, first.ticket, `${files}; its other holds already put ${first.ticket} first`);
+      overlapBehind(then.ticket, first.ticket, `${files}; its other holds already put ${first.ticket} first`);
     }
     continue;
   }
@@ -413,8 +450,9 @@ for (const c of collisions) {
   const why = radius(first) !== radius(then) ? `${kindOf(first)} before ${kindLabel(then)}`
     : sizeRank(first) !== sizeRank(then) ? `both ${kindLabel(first)}, ${first.ticket} is smaller`
       : `both ${kindLabel(first)}, ${first.ticket} named first`;
-  holdBehind(then.ticket, first.ticket, `${files}; ${why}`);
+  overlapBehind(then.ticket, first.ticket, `${files}; ${why}`);
 }
+const mergesAfter = (t) => (mergeOrder[t] ?? []).map((p) => `${p} (${holdWhy[t][p]})`).join(', ');
 const holdsOf = (t) => [...(preds[t] ?? []), ...(outsideHolds[t] ?? [])];
 const held = (t) => holdsOf(t).length > 0;
 const heldBy = (t) => holdsOf(t).map((p) => `${p} (${holdWhy[t][p]})`).join(', ');
@@ -440,7 +478,7 @@ const gates = (() => {
 // Spawn order is SPAWN_ORDER_RULE (KEEP_ORDER_RULE with --keep-order); topo puts blockers first. The
 // merge order puts the larger blast radius first; the holds keep the two consistent where it matters.
 const order = topo(KEEP_ORDER ? ours : ours.slice().sort(bySpawnOrder(gates, plannedFiles, named)));
-const merging = topo(admitted.slice().sort((a, b) => radius(a) - radius(b) || named(a) - named(b)));
+const merging = blockersFirst(admitted.slice().sort((a, b) => radius(a) - radius(b) || named(a) - named(b)), (r) => after(r.ticket), (r) => r.ticket);
 
 // What a ticket that needs a database will actually get.
 const noDb = perTicketDb().none;
@@ -498,7 +536,8 @@ for (const r of order) {
   if (elsewhere(r) && !elsewhere(r).unknown) say(`  ~ ${awayWhy(r)}: admitted there, not here, when the queue is seeded`);
   if (location === 'cloud' && admitted.includes(r)) say(`  ${runsText(placed[r.ticket])}`);
   if (r.needs_db) say(`  ! needs a database — ${location === 'cloud' && placed[r.ticket].where === 'cloud' ? `its session starts cloud environment ${cloudEnv.name}'s PostgreSQL` : DB_NOTE}`);
-  if (co.length) say(`  ! collides with ${co.join(', ')} — must run sequentially`);
+  if (co.length) say(`  ! collides with ${co.join(', ')} — ${OVERLAP_START ? 'must run sequentially' : 'runs beside them, and they merge one at a time'}`);
+  if (mergeOrder[r.ticket]?.length) say(`  ~ starts now; merges only after ${mergesAfter(r.ticket)}`);
   for (const pa of r.prior_art ?? []) say(`  ! prior art: ${pa}`);
   // A step only the person can take is its own blocker ticket, not the ticket's lane.
   for (const s of Array.isArray(r.ben_steps) ? r.ben_steps : []) say(`  ! your step: ${s.step} — proposed blocker: ${s.blocker}`);
@@ -549,6 +588,10 @@ if (stepped.length) {
 if (undesigned.length) {
   say(`\n${'='.repeat(60)}\nPARKED ON DESIGN (${undesigned.length}) — snapshot each artifact before any worker starts:`);
   for (const r of undesigned) say(`  ${r.ticket}: ${designPark(r)}`);
+}
+if (covered.length) {
+  say(`\n${'='.repeat(60)}\nPARKED AS ALREADY COVERED (${covered.length}) — the repo already has code doing half or more of it:`);
+  for (const r of covered) say(`  ${r.ticket}: ${coveredPark(r, STATE)}`);
 }
 if (parked.length) {
   say(`\n${'='.repeat(60)}\nPARKED AT TRIAGE (${parked.length}) — lane C, and lane D without a saved canvas, need a person, not run unattended:`);
@@ -601,7 +644,8 @@ if (merging.length) {
   say(`\nMERGE ORDER — largest blast radius first (${KIND_ORDER.join(', ')}):`);
   merging.forEach((r, i) => {
     say(`  ${i + 1}. ${r.ticket}  ${kindLabel(r)}: ${KINDS[kindOf(r) ?? 'surface']}${r.change_kind_reason ? ` (${r.change_kind_reason})` : ''}`);
-    if (held(r.ticket)) say(`       after ${heldBy(r.ticket)}`);
+    const behind = [held(r.ticket) && heldBy(r.ticket), mergesAfter(r.ticket)].filter(Boolean).join(', ');
+    if (behind) say(`       after ${behind}`);
   });
 }
 if (contradictions.length) {
@@ -616,6 +660,10 @@ if (Object.keys(preds).length) {
     say(`--deps "${depsArg}"`);
     say('Pass it to merge-driver.sh as it stands: it already carries the merge chain (one entry per successor, predecessors unioned).');
   }
+}
+if (Object.keys(mergeOrder).length) {
+  say('\nMERGE-ORDER HOLDS — from shared files and Jira links triage judged need only to merge (config §3b "Overlap holds"): each starts now, and the merge driver merges it only once every PR named has merged:');
+  for (const [t] of Object.entries(mergeOrder)) say(`  ${t} merges after ${mergesAfter(t)}`);
 }
 const unkinded = here.filter((r) => laneOk(r) && !kindOf(r)).map((r) => r.ticket);
 if (unkinded.length) say(`\n! no change kind on ${unkinded.length} ticket(s): ${unkinded.join(', ')} — ordered as surface work; re-run triage.sh to record one`);
@@ -634,6 +682,20 @@ const featureUnsettled = feature?.on && (!feature.filed || featureQs.length)
       : `${featureQs.length} question(s) on the owner table: settle them in feature.json`)
   : null;
 const handFailed = [];  // needs_person entries for tickets the other repo did not admit
+const askRows = unownedHere.filter((u) => own.ask.includes(u.key)).map((u) => u.row);
+if (own.assign.size) say(`\nASSIGN — seeding assigns ${[...own.assign].join(', ')} to you, as no one has ${own.assign.size === 1 ? 'it' : 'them'}`);
+if (own.ask.length) say(`\nASSIGN — ${askLine(own.ask, askRows, 'seed with')}`);
+for (const u of own.unowned.filter((x) => !rowUnset(x.row))) say(`\n${unownedLine(u).replace('admitted unassigned', 'seeded unassigned')}`);
+if (process.env.AUTOPILOT_WRITE_QUEUE && !featureUnsettled) {
+  if (own.ask.length) refuse(`the queue is not seeded: ${askLine(own.ask, askRows, 'seed again with')}`);
+  const notOwned = [];
+  for (const key of own.assign) {
+    const o = ownTicket(key);
+    if (o.why) notOwned.push(`${key}: ${o.why}`);
+    else say(o.line);
+  }
+  if (notOwned.length) refuse(`the queue is not seeded: ${notOwned.length === 1 ? 'an unassigned ticket was' : 'unassigned tickets were'} not assigned to you (${notOwned.join('; ')}): re-run plan-batch to seed`);
+}
 if (process.env.AUTOPILOT_WRITE_QUEUE && featureUnsettled) refuse(`feature mode is on for ${batchEpic}, so the queue is not seeded: ${featureUnsettled}, then re-run plan-batch`);
 if (process.env.AUTOPILOT_WRITE_QUEUE) {
   // pass.mjs reads this decision rather than re-deriving it from feature.json, which can name the
@@ -656,7 +718,7 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
       continue;
     }
     execFileSync('node', [QUEUE, 'add', t, r.type ?? 'Bug', r.lane], { stdio: 'ignore' });
-    const runnable = admitted.includes(r) && !held(t) && !designParked(r);
+    const runnable = admitted.includes(r) && !held(t) && !designParked(r) && !coveredParked(r);
     const sets = [
       `lane=${r.lane}`, `branch=${r.branch}`,
       `state=${runnable ? 'triaged' : 'parked'}`,
@@ -667,14 +729,17 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
       `held_by=${held(t) ? holdsOf(t).join('|') : 'null'}`,
       `held_outside=${outsideHolds[t]?.length ? outsideHolds[t].join('|') : 'null'}`,
       `merge_after=${mergeAfter[t]?.length ? mergeAfter[t].join('|') : 'null'}`,
-      // Whether it can run in a cloud session; where it does is decided when it starts (pass/shared.mjs placeAtStart).
-      'location=null',
+      `merge_order=${mergeOrder[t]?.length ? mergeOrder[t].join('|') : 'null'}`,
+      // Whether it can run in a cloud session; where it does is decided when it starts (pass/shared.mjs
+      // placeAtStart). A pin to this computer (location=local) is the person's, kept until location=auto.
+      ...(queued[t]?.location === 'local' ? [] : ['location=auto']),
       `cloud_ok=${placed[t].where === 'cloud' ? 'true' : 'null'}`,
     ];
     execFileSync('node', [QUEUE, 'set', t, ...sets], { stdio: 'ignore' });
     const park = stepPark(r) ?? lanePark(r)
       ?? (sizeParked(r) ? sizePark(r.size)
       : designParked(r) ? designPark(r)
+      : coveredParked(r) ? coveredPark(r, STATE)
       : onCycle.has(t) ? `dependency cycle: ${onCycle.get(t)} — ${cycleFix(onCycle.get(t))}`
       : held(t) ? `held by orchestrator: blocked by ${heldBy(t)} — starts once ${heldUntil(t)}`
       : null);
@@ -716,8 +781,9 @@ const needsPerson = [
   ...parked.filter((r) => r.lane_challenge?.verdict !== 'CONFIRM').map((r) => (laneUnchecked(r)
     ? { ticket: r.ticket, why: 'challenge_inconclusive', detail: `lane ${r.lane} is unchecked, reads failed: ${failedReads(r)}` }
     : { ticket: r.ticket, why: 'challenge_not_run', detail: `lane ${r.lane} is unreviewed: ${r.lane_challenge?.reason ?? 'no challenge recorded'}` })),
-  ...[...stepped, ...parked, ...sized, ...undesigned, ...cycled].map((r) => ({ ticket: r.ticket, why: 'parked', detail: ticketVerdict(r) })),
+  ...[...stepped, ...parked, ...sized, ...undesigned, ...covered, ...cycled].map((r) => ({ ticket: r.ticket, why: 'parked', detail: ticketVerdict(r) })),
   ...handFailed,
+  ...own.ask.map((key) => ({ ticket: key, why: 'question', detail: askLine(own.ask, askRows, 'seed with') })),
   ...(feature?.on && !feature.filed ? [{ ticket: batchEpic, why: 'feature_plan',
     detail: feature.plan ? 'approve the drafted spine and owner table, then file the spine under the epic and plan it with the rest' : `draft the spine and the owner table into ${featurePath}, then re-run plan-batch` }] : []),
 ];

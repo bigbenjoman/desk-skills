@@ -105,6 +105,29 @@ t('DS-920 a covers: glob claims the suites it matches', [[...(rmap.claims.get('t
 t('DS-920 a changed suite runs the suite that covers it', [rscope(M('tests/test_drive.sh')), rscope(M('tests/test_pass.mjs'))], ['test_drive.sh test_lint.sh test_replay.sh', 'test_lint.sh test_pass.mjs']);
 t('DS-920 a covered suite does not pass on what it names', rscope(M('desk/bin/drive.sh')), 'test_drive.sh test_lint.sh');
 
+// issue-1760: a covers-file: line reads its file's paths and globs, one per line, and they claim scripts
+// too, as naming them would; a covers: line's glob still claims no script.
+{
+const cf = { ...tree,
+  'tests/x.covers': '# modules the suite reads\ndesk/bin/lo*.mjs\ndesk/bin/lone.mjs\n\nskills/desk-b/**\n',
+  'tests/test_listed.mjs': "// suite: listed\n// layer: L1\n// covers-file: tests/x.covers\nrun()",
+  'tests/test_globbed.mjs': "// suite: globbed\n// covers: desk/bin/l*.mjs\nrun()",
+};
+const fmap = buildMap(Object.keys(cf), (p) => cf[p]);
+const fclaims = (p) => [...(fmap.claims.get(p) ?? [])].filter((s) => s !== 'test_lint.sh').sort();
+t('issue-1760 suiteHeader reads a covers-file: line\'s paths and globs, comments and blank lines left out',
+  suiteHeader(cf['tests/test_listed.mjs'], (p) => cf[p]), { label: 'listed', layer: 'L1', covers: ['desk/bin/lo*.mjs', 'desk/bin/lone.mjs', 'skills/desk-b/**'], coversFiles: ['tests/x.covers'], listed: ['desk/bin/lo*.mjs', 'desk/bin/lone.mjs', 'skills/desk-b/**'], importsOnly: false });
+t('issue-1760 without a reader the covers file is named, not read', suiteHeader(cf['tests/test_listed.mjs']).covers, []);
+t('issue-1760 a covers file path claims a script no suite names', fclaims('desk/bin/lone.mjs'), ['test_listed.mjs']);
+t('issue-1760 a covers file glob claims the scripts and documents it matches',
+  [fclaims('skills/desk-b/bin/helper.mjs'), fclaims('skills/desk-b/SKILL.md'), fclaims('skills/desk-a/SKILL.md').includes('test_listed.mjs')], [['test_listed.mjs'], ['test_docs.mjs', 'test_listed.mjs'], false]);
+t('issue-1760 a covers file path claims a script as naming it does: changing it runs that suite, not everything', [decide(M('desk/bin/lone.mjs'), fmap).scope, decide(M('desk/bin/lone.mjs'), fmap).suites.includes('test_listed.mjs')], ['some', true]);
+t('issue-1760 a script a covers file glob and another suite claim runs both', [decide(M('desk/bin/lock.mjs'), fmap).scope, ['test_listed.mjs', 'test_pass.mjs'].map((x) => decide(M('desk/bin/lock.mjs'), fmap).suites.includes(x))], ['some', [true, true]]);
+t('issue-1760 a script only a covers file glob claims is unclaimed: changing it runs everything', decide(M('skills/desk-b/bin/helper.mjs'), fmap).reason, 'no suite claims skills/desk-b/bin/helper.mjs bar a covers file glob');
+t('issue-1760 a covers: line glob still claims no script', fclaims('desk/bin/lock.mjs').includes('test_globbed.mjs'), false);
+t('issue-1760 the covers file is claimed by the suite naming it, so changing it runs that suite', decide(M('tests/x.covers'), fmap).suites.includes('test_listed.mjs'), true);
+}
+
 // DS-986: with l3Direct (tests/related.sh), an L3 suite runs only for a change it claims directly; one it
 // reaches only through imports is left for CI. test_e2e.sh names pass.mjs, which imports queue.mjs, which
 // imports lock.mjs; test_e2e_lock.sh names lock.mjs. test_pass.mjs (L1) and test_drive.sh (L2) reach all three.
@@ -272,6 +295,18 @@ t('a suite with claims: imports claims nothing it only names, only what it impor
 const walks = /\b(readdirSync|readdir|walk|markdownFiles)\s*\(\s*(\[?\s*join\(\s*(root|R|ROOT|SRC)\b|refs\b|skill\b)|git ls-files/;
 const uncovered = real.suites.filter((s) => !ALWAYS.includes(s.file) && !s.importsOnly && !s.covers.length && walks.test(readFileSync(join(R, 'tests', s.file), 'utf8'))).map((s) => s.file);
 t('every suite that walks the repo tree has a covers: line', uncovered, []);
+// issue-1760: each covers file a suite names is tracked, sorted, holds no duplicate, and is merged by union.
+{
+  const named = real.suites.flatMap((s) => s.coversFiles);
+  const tracked = new Set(execFileSync('git', ['-C', R, 'ls-files'], { encoding: 'utf8' }).trim().split('\n'));
+  t('issue-1760 every covers file a suite names is tracked', named.filter((p) => !tracked.has(p)), []);
+  t('issue-1760 test_prose_code.mjs and test_levers_evaluate.mjs read theirs', ['test_prose_code.mjs', 'test_levers_evaluate.mjs'].map((f) => real.suites.find((s) => s.file === f).coversFiles), [['tests/prose_code.covers'], ['tests/levers_evaluate.covers']]);
+  const ordered = (p) => { const l = readFileSync(join(R, p), 'utf8').split('\n').filter(Boolean); return JSON.stringify(l) === JSON.stringify([...new Set(l)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))); };
+  t('issue-1760 each covers file is one path or glob per line, sorted, no duplicates', named.filter((p) => !ordered(p)), []);
+  t('issue-1760 .gitattributes merges each covers file by union', named.map((p) => execFileSync('git', ['-C', R, 'check-attr', 'merge', '--', p], { encoding: 'utf8' }).trim().split(': ').at(-1)), named.map(() => 'union'));
+  t('issue-1760 no suite has a covers: line of more than ten paths', real.suites.filter((s) => readFileSync(join(R, 'tests', s.file), 'utf8').split('\n').slice(0, 30).some((l) => /^(#|\/\/) covers: /.test(l) && l.replace(/^(#|\/\/) covers: /, '').trim().split(/\s+/).length > 10)).map((s) => s.file), []);
+  t('issue-1760 a new desk/bin module runs the prose check without an edit to its covers file', real.suites.find((s) => s.file === 'test_prose_code.mjs').covers.map(globRe).some((r) => r.test('desk/bin/brand-new-module.mjs')), true);
+}
 // Each suite's test layer: L1 in process, L2 one process boundary, L3 end to end.
 t('DS-985 AC1 every suite in the repo declares exactly one layer, L1, L2 or L3', real.suites.filter((s) => !LAYERS.includes(s.layer)).map((s) => s.file), []);
 t('DS-985 AC1 a second layer line, an unknown layer or none is no layer', ['// suite: x\n// layer: L1\n// layer: L2\n', '# suite: x\n# layer: L4\n', '# suite: x\n', '# suite: x\n# layer: L2\n'].map((h) => suiteHeader(h).layer), [null, null, null, 'L2']);
@@ -309,7 +344,8 @@ for (const f of ['desk-config.md', 'install.sh', 'tests/compare_pass.sh', 'tests
   t(`DS-818 ${f} runs the suites that claim it`, [d.scope, d.suites], ['some', real.suites.map((s) => s.file).filter((s) => ALWAYS.includes(s) || real.claims.get(f)?.has(s) || (f.startsWith('tests/') && s === 'test_scope_sections.mjs'))]);
 }
 // DS-884 AC5: a change only to a module the prose check imports, directly or through another, runs it.
-const proseCovers = real.suites.find((s) => s.file === 'test_prose_code.mjs').covers.filter((p) => /\.mjs$/.test(p) && !p.includes('*'));
+const proseGlobs = real.suites.find((s) => s.file === 'test_prose_code.mjs').covers.map(globRe);
+const proseCovers = execFileSync('git', ['-C', R, 'ls-files', '*.mjs'], { encoding: 'utf8' }).trim().split('\n').filter((p) => proseGlobs.some((r) => r.test(p)));
 t('DS-884 AC5 each module on the prose check\'s covers lines runs the prose check',
   proseCovers.filter((p) => !decide(M(p), real).suites.includes('test_prose_code.mjs')), []);
 t('DS-884 AC5 machine.mjs, which the prose facts registry reaches only through desk-env.mjs, runs the prose check without running everything',
@@ -339,12 +375,16 @@ const meminfoOld = envReal.replace("    const m = M.parseMeminfo(readFileSync('/
 const mem = byName(N('desk/bin/desk-env.mjs', meminfoOld, envReal));
 t('DS-999 AC1 an edit to linuxMeminfo\'s body runs the suites reaching it, not every suite', [shown(mem), changedNames(meminfoOld, envReal)], [['some', true], { names: ['linuxMeminfo'] }]);
 t('DS-999 AC1 they include a suite running the `desk-env mem` command it serves', mem.suites.includes('test_test_scope.mjs'), true);
-const dirsAt = envReal.indexOf('// A configured repo\'s directories from its own config');
-const dirsEnd = envReal.indexOf('\n}\n', dirsAt) + 3;
-const placementOld = (envReal.slice(0, dirsAt) + envReal.slice(dirsEnd)).replace('root: repoDirs(hits[0].slug, root).root, otherName };', "root: dir && !isNone(dir) ? expandHome(dir) : null, otherName };")
+// repoCheckouts, added since, also calls repoDirs; it is left out of both sides so the undone module
+// does not name repoDirs before declaring it.
+const checkoutsAt = envReal.indexOf('export const repoCheckouts');
+const envPlacement = checkoutsAt < 0 ? envReal : envReal.slice(0, checkoutsAt) + envReal.slice(envReal.indexOf('\n', envReal.indexOf('.flatMap(', checkoutsAt)) + 1);
+const dirsAt = envPlacement.indexOf('// A configured repo\'s directories from its own config');
+const dirsEnd = envPlacement.indexOf('\n}\n', dirsAt) + 3;
+const placementOld = (envPlacement.slice(0, dirsAt) + envPlacement.slice(dirsEnd)).replace('root: repoDirs(hits[0].slug, root).root, otherName };', "root: dir && !isNone(dir) ? expandHome(dir) : null, otherName };")
   .replace('  return { repository, slug: hits[0].slug', "  const dir = String(repoConfigValue(hits[0].slug, 'repo-root', root) ?? '').trim();\n  return { repository, slug: hits[0].slug");
-t('DS-999 AC1 an edited function and a new one beside it narrow on both', changedNames(placementOld, envReal), { names: ['repoPlacement', 'repoDirs'] });
-t('DS-999 AC1 and run the suites reaching them', shown(byName(N('desk/bin/desk-env.mjs', placementOld, envReal))), ['some', true]);
+t('DS-999 AC1 an edited function and a new one beside it narrow on both', changedNames(placementOld, envPlacement), { names: ['repoPlacement', 'repoDirs'] });
+t('DS-999 AC1 and run the suites reaching them', shown(byName(N('desk/bin/desk-env.mjs', placementOld, envPlacement))), ['some', true]);
 const machineOld = envReal.replace('  const v = M.profileValue(machineProfile(), key);', '  const p = machineProfile();\n  const v = p?.sizing[key]?.value ?? p?.hardware[key]?.value;');
 t('DS-999 AC1 machineValue\'s edit is full: PATHS, built on load, names repoRoot, which reaches it', shown(byName(N('desk/bin/desk-env.mjs', machineOld, envReal))),
   ['full', 'desk/bin/desk-env.mjs is shared by every suite, and the change is not narrowed by name: desk/bin/desk-env.mjs runs one at load: const PATHS = { (repoRoot)']);
@@ -385,7 +425,7 @@ t('DS-999 a new helper that runs code on load, or an edit that does not stand al
 ], ['a top-level statement that runs code when the module loads changed: const b = read();', 'a top-level statement that runs code when the module loads changed: export function f() {} main();', 'f does not stand alone', 'g moved',
   'the new b is a let, or a name already in use']);
 // DS-1003: a constant set by Object.freeze of a literal only holds data, so an edit to it narrows by name.
-const leversOld = schema.replace("'review-reuse', 'wrappers']);", "'review-reuse']);");
+const leversOld = schema.replace("'worker-model', 'wrappers']);", "'worker-model']);");
 const levers = byName(N('desk/bin/config-schema.mjs', leversOld, schema));
 // AC1: adding a lever reads as an edit to LEVERS by name, not as load-time code,
 // but TYPES, built on load, reaches LEVERS (through leverRow), so the real edit stays full and the reason says why.
@@ -752,6 +792,31 @@ try {
   t('run.sh with an unknown suite fails and runs nothing', [bad.status, /no such suite/.test(bad.stdout), /^== /m.test(bad.stdout)], [2, true, false]);
   t('run.sh with something not a suite fails', run('stub_jira.py').status, 2);
 } finally { rmSync(T, { recursive: true, force: true }); }
+
+// issue-1760: two branches each adding a line at the same place in a covers file merge with no conflict
+// under this repo's .gitattributes, and conflict without it.
+{
+  const G = scratch('desk-covers-merge-');
+  const g = (dir, ...a) => spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'init.defaultBranch=main', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' });
+  const merge = (attrs) => {
+    const d = join(G, attrs ? 'with' : 'without');
+    mkdirSync(join(d, 'tests'), { recursive: true });
+    g(d, 'init', '-q');
+    if (attrs) writeFileSync(join(d, '.gitattributes'), readFileSync(join(R, '.gitattributes'), 'utf8'));
+    writeFileSync(join(d, 'tests/prose_code.covers'), 'desk/bin/a.mjs\ndesk/bin/z.mjs\n');
+    g(d, 'add', '-A'); g(d, 'commit', '-qm', 'base');
+    g(d, 'checkout', '-qb', 'one');
+    writeFileSync(join(d, 'tests/prose_code.covers'), 'desk/bin/a.mjs\ndesk/bin/m.mjs\ndesk/bin/z.mjs\n');
+    g(d, 'commit', '-qam', 'one');
+    g(d, 'checkout', '-q', 'main'); g(d, 'checkout', '-qb', 'two');
+    writeFileSync(join(d, 'tests/prose_code.covers'), 'desk/bin/a.mjs\ndesk/bin/n.mjs\ndesk/bin/z.mjs\n');
+    g(d, 'commit', '-qam', 'two');
+    const r = g(d, 'merge', '--no-edit', 'one');
+    return [r.status, readFileSync(join(d, 'tests/prose_code.covers'), 'utf8').split('\n').filter((l) => /^desk/.test(l)).sort()];
+  };
+  t('issue-1760 a scripted merge of two branches each adding a covers line has no conflict, and keeps both', merge(true), [0, ['desk/bin/a.mjs', 'desk/bin/m.mjs', 'desk/bin/n.mjs', 'desk/bin/z.mjs']]);
+  t('issue-1760 the same merge without .gitattributes conflicts', merge(false)[0], 1);
+}
 
 console.log(fails ? `${fails} FAILED` : 'all ok');
 process.exit(fails ? 1 : 0);

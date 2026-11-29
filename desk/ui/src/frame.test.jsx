@@ -98,6 +98,23 @@ describe("Desk.app's shell features, from the window (DS-734)", () => {
   });
 });
 
+describe('DS-735 a desk:// link opens its screen', () => {
+  it('opens the ticket page a link names, and the Inbox for a screen Desk does not have yet', async () => {
+    const links = [];
+    window.desk = { onDeepLink: vi.fn((fn) => links.push(fn)) };
+    await open({ routes: { inbox: page('Inbox'), ticket: ({ path }) => <p>Ticket {path}</p> } });
+    expect(window.desk.onDeepLink).toHaveBeenCalledTimes(1);
+    act(() => links[0]('/t/desk-skills/DS-676'));
+    expect(screen.getByText('Ticket /t/desk-skills/DS-676')).toBeTruthy();
+    expect(document.querySelector('[data-page-title]').textContent).toBe('DS-676');
+    act(() => links[0]('/inbox'));
+    expect(screen.getByText('Inbox page')).toBeTruthy();
+    act(() => links[0]('/t/desk-skills/DS-677'));
+    act(() => links[0]('/usage'));
+    expect(screen.getByText('Inbox page')).toBeTruthy();
+  });
+});
+
 describe('the title bar, sidebar and status bar', () => {
   it('AC1 the needs-you pill and the Inbox badge follow the count, live, with no reload', async () => {
     const s = await open();

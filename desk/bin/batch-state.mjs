@@ -8,6 +8,7 @@ import { attachArchive, mergedPrs } from './queue-store.mjs';
 import { PARK_KINDS, blockersOf } from './queue-states.mjs';
 import { postMergeUnmade } from './harvest.mjs';
 import { isRealDay, localDay } from './machine.mjs';
+import { ticketIssue } from './closing-keywords.mjs';
 
 // pass.mjs, plan-batch.mjs, queue.mjs and answer.mjs exit only with these, so the orchestrator branches
 // on a number rather than on wording: go on; nothing to do yet, keep looping; show the person (an
@@ -23,8 +24,8 @@ export const describeCrash = (e) => (e instanceof Refusal ? e.message : e?.stack
 // other id bounded so the slug after it (`fix/BUG-119-login`) matches and a longer id (`BUG-119-5`,
 // `BUG-1190`) does not. merge-driver.sh and intake.mjs landedOn both match PRs with it.
 export function keyPattern(k) {
-  const n = /^issue-([0-9]+)$/.exec(k)?.[1];
-  if (n) return `(^|[^A-Za-z0-9-])issue-${n}([^0-9]|$)|#${n}([^0-9]|$)`;
+  const n = ticketIssue(k);
+  if (n != null) return `(^|[^A-Za-z0-9-])issue-${n}([^0-9]|$)|#${n}([^0-9]|$)`;
   return `(^|[^A-Za-z0-9-])${k.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}($|[^A-Za-z0-9-]|-[^0-9])`;
 }
 
@@ -214,6 +215,12 @@ export function parkApproval(stateDir, key, question) {
       ? `its park file is on another question ("${fileQ}") than the one parked on, so its approve is an earlier round's`
       : 'its park file carries no approve object ({"kind", "target", "body"}) holding the exact text to approve' };
 }
+// The write parked ticket `t` waits for the person to approve, as the Inbox and the ticket page show it:
+// { kind, target, body }, the body verbatim; null where it waits on none.
+export function approveOf(t) {
+  const a = t?.state === 'parked' ? t.park?.approve : null;
+  return a?.body ? { kind: String(a.kind ?? ''), target: String(a.target ?? ''), body: String(a.body) } : null;
+}
 
 // The fields a worker's park file declares: its question, and the write it awaits approval of.
 const PARK_FILE_FIELDS = Object.freeze({ question: null, approve: Object.freeze([...APPROVE_FIELDS]) });
@@ -295,12 +302,15 @@ export const promotionState = (u) => (u.state === 'draft' ? 'a draft' : u.state)
 // An unpromoted record's promotion PR: "no promotion PR", or "promotion PR #N, a draft" / ", open" / ", red".
 export const promotionWords = (u) => (u.pr == null ? 'no promotion PR' : `promotion PR #${u.pr}, ${promotionState(u)}`);
 
-// The keys of `q`'s held tickets that wait behind `key`: held by it, or by a ticket held behind it.
-export function heldBehindOf(q, key) {
-  const held = Object.values(q?.tickets ?? {}).filter((o) => o.key !== key && holdsKept(o));
+// The keys of `q`'s held tickets that wait behind `key`: held by it, or by a ticket held behind it. With
+// `merges`, a ticket merge-ordered behind one of those (merge_order), started or not, waits too: a hold
+// that puts `key` behind it would wait on a merge that waits on `key`, so the cycle checks pass it.
+export function heldBehindOf(q, key, { merges = false } = {}) {
+  const waits = (o) => [...(holdsKept(o) ? blockersOf(o) : []), ...(merges ? String(o.merge_order ?? '').split('|').filter(Boolean) : [])];
+  const held = Object.values(q?.tickets ?? {}).filter((o) => o.key !== key && waits(o).length);
   const behind = new Set();
   for (let edge = new Set([key]); edge.size;) {
-    const next = held.filter((o) => !behind.has(o.key) && blockersOf(o).some((k) => edge.has(k))).map((o) => o.key);
+    const next = held.filter((o) => !behind.has(o.key) && waits(o).some((k) => edge.has(k))).map((o) => o.key);
     next.forEach((k) => behind.add(k));
     edge = new Set(next);
   }
@@ -403,6 +413,38 @@ export function designParkUrls(question) {
 // Lane C always needs a person before code; lane D only while its design is not saved where a worker
 // can read it.
 export const needsPersonLane = (r) => r?.lane === 'C' || (r?.lane === 'D' && designGap(r) !== null);
+
+// What a triage record found already exercising the ticket's targets (`existing_coverage`, each
+// { path, target, covered, total }): only findings whose counts are whole with 0 < covered <= total,
+// each with its `ratio` and its `share`, "<covered> of <total> <target>".
+export const COVERED_SHARE = 0.5;
+export function coverageOf(r) {
+  const t = (s) => (typeof s === 'string' ? s.trim() : '');
+  return (Array.isArray(r?.existing_coverage) ? r.existing_coverage : [])
+    .filter((c) => c && t(c.path) && t(c.target) && Number.isInteger(c.covered) && Number.isInteger(c.total) && c.covered > 0 && c.covered <= c.total)
+    .map((c) => ({ path: t(c.path), target: t(c.target), covered: c.covered, total: c.total, ratio: c.covered / c.total, share: `${c.covered} of ${c.total} ${t(c.target)}` }));
+}
+export const coverageLine = (c) => `${c.path}: ${c.share}`;
+// The worker briefing's lines for what triage found already covering part of the ticket (pass.mjs
+// triageBrief), or none with no finding.
+export function coverageBrief(r) {
+  const coverage = coverageOf(r);
+  return coverage.length ? [
+    '## Existing coverage',
+    '',
+    'Triage found code on the base already exercising what this ticket asks for:',
+    ...coverage.map((c) => `- ${coverageLine(c)}`),
+    '',
+    'Extend what exists for the part not covered rather than adding a second harness beside it, and say in the PR which of these you extended.',
+    '',
+  ] : [];
+}
+// The finding covering the largest share of the ticket, where that share is at least COVERED_SHARE, or null.
+export const mostlyCovered = (r) => coverageOf(r).filter((c) => c.ratio >= COVERED_SHARE).sort((a, b) => b.ratio - a.ratio)[0] ?? null;
+// What admit refuses a mostly covered ticket with, and the start of the one needs-you question it asks.
+export const coveredWhy = (c) => `already covered by ${c.path}: ${c.share}`;
+export const coveredAskPrefix = (key) => `${key} is already covered`;
+export const COVERED_CHOICES = ['build', 'narrow', 'drop'];
 
 // ---- one-off grants: a step the person approved in an answer to a park, carried to the next worker's
 // settings for that one step and nothing wider. A park names the step its worker was refused:

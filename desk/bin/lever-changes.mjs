@@ -108,6 +108,9 @@ export function changeLine(e, { decision = null, overridden = false, cmd = 'dige
     const ev = evidenceText(e);
     line = e.to === 'adopted'
       ? `adopted ${levers} together in ${name}, now its default${ev ? `: ${ev}` : ''}`
+      : e.to === 'trial' ? `started the trial of ${levers} together again in ${name}, by ${e.actor}${e.decision_id ? ` (decision \`${e.decision_id}\`)` : ''}`
+      // Ben's call to leave an ended trial ended (levers decide <repo> <pair> off) changes nothing.
+      : e.to === 'reverted' && e.from === 'reverted' ? `left the trial of ${levers} together ended in ${name}, by ${e.actor}${e.decision_id ? ` (decision \`${e.decision_id}\`)` : ''}`
       : `${e.to === 'reverted' ? 'ended' : `moved to ${e.to}`} the trial of ${levers} together in ${name}, each kept alone (${reasonWording(e.reason_code) ?? e.reason_code})${ev ? `: ${ev}` : ''}`;
   } else return null;
   if (decision && !overridden) {

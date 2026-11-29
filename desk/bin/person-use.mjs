@@ -1,7 +1,9 @@
-// The person is using this computer: while processes that are not desk's hold more memory or CPU than
-// the machine profile says this computer holds with nobody at it, the pass drops the local cap to a
-// floor (for local-only tickets) and sends cloud-able tickets only to the cloud. Running workers are
-// never stopped. The cap comes back once the person's use has stayed under the threshold for a set time.
+// The person is using this computer: while the keyboard or mouse has had input within person-idle-min
+// minutes, the pass drops the local cap to a floor (for local-only tickets) and sends cloud-able tickets
+// only to the cloud. Running workers are never stopped. Input idle for longer turns the mode off at
+// once. Only where no idle time can be read does the fallback decide: processes that are not desk's
+// holding more memory or CPU than the machine profile says this computer holds with nobody at it, the
+// cap coming back once that has stayed under the threshold for a set time.
 //
 // What counts as desk's: a worker's process tree (spawn-worker.sh runs each session under a shell named
 // `desk-worker`), with its dev servers and test runs; any process whose command names desk's own bin
@@ -10,13 +12,15 @@
 // holds with nobody at it.
 //
 // The rows (machine profile Sizing, set with `desk-env machine set`; machine.mjs checks each):
-//   person-use           on | off                          on when unset
-//   person-baseline-gb   GB others hold at rest            15% of memory-gb (2 where unknown)
+//   person-use           on | off                          off when unset: a machine opts in
+//   person-idle-min      minutes since input that is use   5
+//   person-baseline-gb   GB others hold at rest           15% of memory-gb (2 where unknown)
 //   person-baseline-cpu  cores others keep busy at rest    5% of cpu-cores, at least 0.5
 //   person-use-gb        GB over the baseline that is use  10% of memory-gb, at least 2
 //   person-use-cpu       cores over the baseline that is use  25% of cpu-cores, at least 1
 //   person-use-floor     the local cap while in use        1
 //   person-use-calm-min  minutes under it before the cap returns  10
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { parsePs as parsePsRows, psRows } from './ps-rows.mjs';
 
@@ -24,13 +28,19 @@ const num = (v) => (v == null || String(v).trim() === '' ? NaN : Number(String(v
 const round1 = (n) => Math.round(n * 10) / 10;
 
 // The rows through `get(key)` (a profile value or null), each with its default where unset:
-// -> { on, baselineGb, baselineCpu, overGb, overCpu, floor, calmMin, problems }. A row set but
-// unreadable reads as its default and is a problem naming it.
+// -> { on, idleMin, baselineGb, baselineCpu, overGb, overCpu, floor, calmMin, problems }. A row set but
+// unreadable reads as its default and is a problem naming it. The mode is on only where `person-use`
+// is exactly `on`; while it is off the other rows still read as values, but only that row's problem
+// is reported, since nothing acts on the rest.
 export function personUseRows(get) {
-  const problems = [];
+  const raw = get('person-use');
+  const mode = raw == null ? 'off' : String(raw).trim();
+  const modeProblems = ['on', 'off', ''].includes(mode) ? [] : [`\`person-use\` is "${mode}": want on or off; read as off`];
+  const problems = [...modeProblems];
   const memGb = num(get('memory-gb'));
   const cores = num(get('cpu-cores'));
   const defaults = {
+    'person-idle-min': 5,
     'person-baseline-gb': Number.isFinite(memGb) ? round1(memGb * 0.15) : 2,
     'person-baseline-cpu': Number.isFinite(cores) ? Math.max(0.5, round1(cores * 0.05)) : 0.5,
     'person-use-gb': Number.isFinite(memGb) ? Math.max(2, round1(memGb * 0.1)) : 2,
@@ -38,7 +48,7 @@ export function personUseRows(get) {
     'person-use-floor': 1,
     'person-use-calm-min': 10,
   };
-  const ok = { 'person-use-floor': (n) => Number.isInteger(n) && n >= 0, 'person-use-gb': (n) => n > 0, 'person-use-cpu': (n) => n > 0 };
+  const ok = { 'person-idle-min': (n) => n > 0, 'person-use-floor': (n) => Number.isInteger(n) && n >= 0, 'person-use-gb': (n) => n > 0, 'person-use-cpu': (n) => n > 0 };
   const v = {};
   for (const [k, d] of Object.entries(defaults)) {
     const raw = get(k);
@@ -47,11 +57,10 @@ export function personUseRows(get) {
     if (Number.isFinite(n) && n >= 0 && (ok[k] ?? (() => true))(n)) v[k] = n;
     else { v[k] = d; problems.push(`\`${k}\` is "${raw}": read as ${d}`); }
   }
-  const mode = get('person-use') == null ? 'on' : String(get('person-use')).trim();
-  if (!['on', 'off'].includes(mode)) problems.push(`\`person-use\` is "${mode}": want on or off; read as on`);
+  const on = mode === 'on';
   return {
-    on: mode !== 'off', baselineGb: v['person-baseline-gb'], baselineCpu: v['person-baseline-cpu'], overGb: v['person-use-gb'],
-    overCpu: v['person-use-cpu'], floor: v['person-use-floor'], calmMin: v['person-use-calm-min'], problems,
+    on, idleMin: v['person-idle-min'], baselineGb: v['person-baseline-gb'], baselineCpu: v['person-baseline-cpu'], overGb: v['person-use-gb'],
+    overCpu: v['person-use-cpu'], floor: v['person-use-floor'], calmMin: v['person-use-calm-min'], problems: on ? problems : modeProblems,
   };
 }
 
@@ -100,6 +109,78 @@ export function readProcs(env = process.env) {
   } catch { return null; }
 }
 
+// ---- input idle time ----------------------------------------------------------------------------
+// Seconds since the last keyboard or mouse input, from each OS's own reading:
+//   ioreg       macOS `ioreg -c IOHIDSystem`: "HIDIdleTime" = <ns>, the least where several show
+//   windows     GetLastInputInfo through PowerShell (WINDOWS_IDLE below): <ms>
+//   xprintidle  Linux under X: <ms>
+//   logind      Linux `loginctl show-user`: IdleHint=no is input now; yes with IdleSinceHint=<µs since
+//               the epoch> is idle since then
+// -> seconds, or null where the text holds no reading. `now` (ms) is for logind's timestamp.
+export function parseIdle(kind, text, now = Date.now()) {
+  const s = String(text ?? '');
+  if (kind === 'ioreg') {
+    const ns = [...s.matchAll(/"HIDIdleTime"\s*=\s*(\d+)/g)].map((m) => Number(m[1]));
+    return ns.length ? Math.min(...ns) / 1e9 : null;
+  }
+  if (kind === 'windows' || kind === 'xprintidle') return /^\s*\d+\s*$/.test(s) ? Number(s.trim()) / 1000 : null;
+  if (kind === 'logind') {
+    const prop = (k) => new RegExp(`^${k}=(.*)$`, 'm').exec(s)?.[1].trim();
+    const hint = prop('IdleHint');
+    if (hint === 'no') return 0;
+    const since = Number(prop('IdleSinceHint'));
+    return hint === 'yes' && since > 0 ? Math.max(0, (now - since / 1000) / 1000) : null;
+  }
+  return null;
+}
+
+// GetLastInputInfo's age in ms, or nothing where Windows will not say. Sent as -EncodedCommand, so
+// its quotes reach PowerShell intact, through WSL's interop too.
+const WINDOWS_IDLE = 'Add-Type -TypeDefinition \'using System; using System.Runtime.InteropServices; public static class DeskIdle { '
+  + '[StructLayout(LayoutKind.Sequential)] struct L { public uint cbSize; public uint dwTime; } '
+  + '[DllImport("user32.dll")] static extern bool GetLastInputInfo(ref L l); '
+  + 'public static string Ms() { L l = new L(); l.cbSize = (uint)Marshal.SizeOf(l); '
+  + 'return GetLastInputInfo(ref l) ? unchecked((uint)Environment.TickCount - l.dwTime).ToString() : ""; } }\'; [DeskIdle]::Ms()';
+const powershell = (bin) => [bin, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(WINDOWS_IDLE, 'utf16le').toString('base64')], 'windows'];
+
+// The readings to try on this OS, in order: [command, args, kind]. Under WSL the keyboard is
+// Windows', so Windows is asked.
+export function idleSources({ platform = process.platform, wsl = false, uid = process.getuid?.() } = {}) {
+  if (platform === 'darwin') return [['ioreg', ['-c', 'IOHIDSystem'], 'ioreg']];
+  if (platform === 'win32') return [powershell('powershell')];
+  if (platform !== 'linux') return [];
+  if (wsl) return [powershell('powershell.exe')];
+  return [['xprintidle', [], 'xprintidle'], ['loginctl', ['show-user', String(uid), '-p', 'IdleHint', '-p', 'IdleSinceHint'], 'logind']];
+}
+
+const runTool = (cmd, args) => {
+  // ioreg prints the registry's whole tree around the match.
+  const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 10_000, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+  return r.error || r.status !== 0 ? null : r.stdout;
+};
+
+// This computer's input idle time, from the first source that gives a reading, or from the file
+// AUTOPILOT_PERSON_IDLE names (a fixture: seconds, or anything else for no reading).
+// -> { s, kind }, or null where none can be read. `run` gives (command, args) -> stdout or null; `wsl`
+// is desk-env's isWSL answer.
+export function readIdle(env = process.env, { platform = process.platform, run = runTool, now = Date.now(), wsl = false } = {}) {
+  if (env.AUTOPILOT_PERSON_IDLE) {
+    let text = '';
+    try { text = readFileSync(env.AUTOPILOT_PERSON_IDLE, 'utf8').trim(); } catch { /* no reading */ }
+    return /^\d+(\.\d+)?$/.test(text) ? { s: Number(text), kind: 'fixture' } : null;
+  }
+  for (const [cmd, args, kind] of idleSources({ platform, wsl })) {
+    let out = null;
+    try { out = run(cmd, args); } catch { out = null; }
+    const s = out == null ? null : parseIdle(kind, out, now);
+    if (s != null) return { s, kind };
+  }
+  return null;
+}
+
+// "40 s" under a minute, whole minutes after.
+const ago = (s) => (s < 60 ? `${Math.round(s)} s` : `${Math.floor(s / 60)} min`);
+
 // Whether a reading is over the threshold: -> { over, why }.
 export function overThreshold(held, rows) {
   const gbOver = held.gb - rows.baselineGb;
@@ -110,21 +191,30 @@ export function overThreshold(held, rows) {
   return { over: why.length > 0, why: why.join('; ') };
 }
 
+// What the fallback's reasons start with, so the line says memory and CPU decided.
+const FALLBACK = 'no input idle time on this computer, so memory and CPU decide';
+
 // The mode after this reading. `prev` is the batch's stored person_use ({ on, since, calm_since } or
-// null), `held` the reading (null where none could be taken: the mode stays as it was), `now` an ISO
-// string. On at once while over; off only once under since calm_since for calmMin minutes.
+// null), `now` an ISO string. `idleS` is the input idle time in seconds: where it is read, it alone
+// decides, on while under person-idle-min and off at once past it. Where it is null, `held` decides
+// (null where it could not be taken either: the mode stays as it was): on at once while over the
+// threshold, off only once under it since calm_since for calmMin minutes.
 // -> { on, since, calm_since, gb, cpu, why }
-export function nextMode(prev, held, rows, now) {
+export function nextMode(prev, held, rows, now, idleS = null) {
   const was = prev?.on === true;
-  if (!rows.on) return { on: false, since: null, calm_since: null, gb: held?.gb ?? null, cpu: held?.cpu ?? null, why: 'person-use is off' };
-  if (!held) return { ...(prev ?? { on: false, since: null, calm_since: null }), why: 'no reading of this computer\'s processes' };
+  const base = { gb: held?.gb ?? null, cpu: held?.cpu ?? null };
+  if (!rows.on) return { on: false, since: null, calm_since: null, ...base, why: 'person-use is off' };
+  if (idleS != null) {
+    if (idleS < rows.idleMin * 60) return { on: true, since: was ? prev.since : now, calm_since: null, ...base, why: `keyboard or mouse input ${ago(idleS)} ago, within person-idle-min ${rows.idleMin}` };
+    return { on: false, since: null, calm_since: null, ...base, why: `no keyboard or mouse input for ${ago(idleS)}, past person-idle-min ${rows.idleMin}` };
+  }
+  if (!held) return { ...(prev ?? { on: false, since: null, calm_since: null }), why: `${FALLBACK}, and this computer's processes could not be read` };
   const { over, why } = overThreshold(held, rows);
-  const base = { gb: held.gb, cpu: held.cpu };
-  if (over) return { on: true, since: was ? prev.since : now, calm_since: null, ...base, why };
-  if (!was) return { on: false, since: null, calm_since: null, ...base, why: 'under the threshold' };
+  if (over) return { on: true, since: was ? prev.since : now, calm_since: null, ...base, why: `${FALLBACK}: ${why}` };
+  if (!was) return { on: false, since: null, calm_since: null, ...base, why: `${FALLBACK}: under the threshold` };
   const calm = prev.calm_since ?? now;
-  if (Date.parse(now) - Date.parse(calm) >= rows.calmMin * 60_000) return { on: false, since: null, calm_since: null, ...base, why: `under the threshold for ${rows.calmMin} min` };
-  return { on: true, since: prev.since, calm_since: calm, ...base, why: `under the threshold since ${calm}; the cap returns after ${rows.calmMin} min of that` };
+  if (Date.parse(now) - Date.parse(calm) >= rows.calmMin * 60_000) return { on: false, since: null, calm_since: null, ...base, why: `${FALLBACK}: under the threshold for ${rows.calmMin} min` };
+  return { on: true, since: prev.since, calm_since: calm, ...base, why: `${FALLBACK}: under the threshold since ${calm}; the cap returns after ${rows.calmMin} min of that` };
 }
 
 // The line desk-q and the pass show while the mode is on.

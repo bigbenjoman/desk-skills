@@ -33,12 +33,14 @@ import { isSha } from './ticket-ledger.mjs';
 import { newPark, parkArgs, FINISHED, unfinished, toFront, layOrder, applySet, applySetBatch, LOCK_WAIT_MS } from './queue-writer.mjs';
 import { followOnPending, postMergeUnmade, workerMarkers, lastStage, logStage, settleSteps, unreadableFollowOn } from './harvest.mjs';
 import { workerCalls, appendDecisions, noteLine, appendNotes } from './decisions.mjs';
+import { workerFindings, addFindings, unreadableNote } from './desk-findings.mjs';
 import { SESSION_ID, transcriptOf, claimQuestion } from './claims.mjs';
 import { projectsDirs, readRegistry } from './claude-logins.mjs';
 import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBatches, ownRows } from './batches.mjs';
 import { assignPin } from './levers-auto.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { QUEUE_COMMANDS, unknownQueueCommand } from './queue-commands.mjs';
+import { coveredPark } from './covered.mjs';
 
 crashShowsPerson((e) => console.error(`queue: ${e?.message ?? e}`));
 
@@ -65,7 +67,7 @@ const hereRepo = () => { try { return ghRepo(); } catch { return null; } };
 
 // A command about one ticket already in a batch acts on the batch holding it (useTicketBatch). add and
 // admit put a ticket in this batch, so they are not looked up.
-const TICKET_CMDS = ['hold', 'set', 'park', 'clears-when', 'requeue', 'handback', 'step-done', 'follow-ran', 'approve', 'reject', 'front', 'move', 'merged', 'drop', 'drop-worktree', 'get', 'transfer', 'stop', 'finish', 'withdraw'];
+const TICKET_CMDS = ['hold', 'set', 'local', 'park', 'clears-when', 'requeue', 'handback', 'step-done', 'follow-ran', 'approve', 'reject', 'front', 'move', 'merged', 'drop', 'drop-worktree', 'get', 'transfer', 'stop', 'finish', 'withdraw'];
 {
   const [, , c, ...a] = process.argv;
   const at = a.indexOf('--claimed-by');
@@ -203,7 +205,7 @@ function pausedGone(t) {
 }
 
 // A ticket still recorded running whose worker has exited on a park, before a pass harvested it:
-// { question, since, stage, markers, notes } from its log, or null. Its worker is gone when a recorded
+// { question, since, stage, markers, notes } from its log (its DESK_FINDING lines among the markers), or null. Its worker is gone when a recorded
 // pid is dead and the agent registry, read across every login, lacks its session; a registry that
 // cannot be read, or a ticket with neither, is never taken as gone. Its park is the last ending marker
 // the worker said after the log's last `desk_spawn` line, so a park an earlier session answered is not
@@ -383,7 +385,9 @@ function requeue(q, key, { handedBack = false } = {}) {
   }
   // A cloud ticket stopped by queue.mjs stop has no worker or worktree here: a requeue is the person
   // letting it start again with a new session, as needs-you's start does (stopCloud).
-  const cloudStopped = t.location === 'cloud' && t.cloud?.abandoned_at && stoppedHold(t);
+  // Pinned local after the stop (location=local, issue-1689), it starts again in a local worker, and
+  // unpinned (location=auto) placement at start decides: only stopCloud writes cloud.abandoned_at.
+  const cloudStopped = t.cloud?.abandoned_at && stoppedHold(t);
   if (bareHold(t)) throw new Error(`${key} is ${bareHoldText(key)}, rather than requeue it`);
   if (isHeld(t) && !cloudStopped) throw new Error(`${key} is held behind ${blockersOf(t).join(', ') || '?'}: release it rather than requeue it`);
   refuseLeft(t, key, 'requeued');
@@ -428,9 +432,10 @@ function requeue(q, key, { handedBack = false } = {}) {
   // The park this requeue clears, and which park in a row it was, so the decider can tell when the
   // next worker parks the same way again (decider.mjs deciderItems). A requeue that clears no park (a
   // fix try, a failed worker) ends the run: the next park is not asking again. So does one that clears
-  // a stall: the pass parked it, the worker asked nothing.
+  // a stall: the pass parked it, the worker asked nothing. Its clears-when too, so a worker parking on the
+  // same run again is not given that finished run as a timer (pass.mjs clearsWhenOf).
   const prevPark = t.state === 'parked' && t.park?.question && !wedged
-    ?{ question: String(t.park.question), since: t.park.since ?? null, requeued_at: new Date().toISOString(), round: (t.prev_park?.round ?? 0) + 1 }
+    ?{ question: String(t.park.question), since: t.park.since ?? null, requeued_at: new Date().toISOString(), round: (t.prev_park?.round ?? 0) + 1, clears_when: t.park.clears_when ?? null }
     : null;
   // A ticket admitted parked on its design kept its blockers in held_by (admit): it goes back behind the
   // ones not yet merged, never straight to a worker. A released hold clears held_by, so nothing else
@@ -457,6 +462,12 @@ function requeue(q, key, { handedBack = false } = {}) {
   const placed = toFront(q, key);
   if (calls?.entries.length) appendDecisions(calls.entries, stateDir());
   if (p?.notes.length) appendNotes(p.notes, stateDir());
+  if (p) {
+    const found = workerFindings(p.markers.filter(([k]) => k === 'DESK_FINDING').map(([, v]) => v), { ticket: key });
+    addFindings(found.entries, stateDir());
+    // A finding that did not read goes to the batch notes, so it is seen rather than dropped.
+    if (found.unreadable.length) appendNotes(found.unreadable.map((u) => noteLine(key, unreadableNote(u))), stateDir());
+  }
   save(q);
   if (pausedWip?.error) process.exitCode = EXIT.SHOW_PERSON;
   const wip = !pausedWip ? '' : `; its worker, paused at a usage limit, was gone: its work so far is ${keptText(pausedWip)}, and a new worker starts on whichever login the next spawn picks`;
@@ -675,7 +686,9 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
   const size = String(r.size ?? '').toUpperCase();
   // A ticket labelled as the person's step is theirs whatever its lane or size: no worker takes it.
   const stepPark = labelPark(r, personStepLabels(), personInputLabels());
-  const park = stepPark ?? lanePark(r) ?? designPark(r) ?? sizePark(size);
+  // One triage found mostly covered by code the repo already has waits on the person's call, as intake
+  // refuses it (covered.mjs).
+  const park = stepPark ?? lanePark(r) ?? designPark(r) ?? sizePark(size) ?? coveredPark(r, state);
   const unknowns = (r.unknowns ?? []).length + (r.facts_error ? 1 : 0);
   // The collision check plan-batch makes, against every ticket still to finish, recorded both ways for
   // the plan and desk-q. It holds nothing: pass.mjs works out the per-file budget at spawn time from
@@ -742,7 +755,7 @@ function missingHolds(q, holdsFor) {
     if (!triagePark(t) || personStepPark(t) || blockersOf(t).length) continue;
     if (!existsSync(join(stateDir(), 'triage', `${t.key}.json`))) continue;
     const h = holdsFor(readTriage(stateDir(), t.key), q.tickets, baseOf(q));
-    const { holds, cycles, outside } = holdsAmong(t.key, [...h.held, ...h.outside], q.tickets, heldBehindOf(view, t.key));
+    const { holds, cycles, outside } = holdsAmong(t.key, [...h.held, ...h.outside], q.tickets, heldBehindOf(view, t.key, { merges: true }));
     if (holds.length) view.tickets[t.key].held_by = holds.join('|');
     if (holds.length || cycles.length || h.failed.length) found.push({ key: t.key, holds, outside, cycles, failed: h.failed, park: t.park.question });
   }
@@ -868,6 +881,15 @@ function transfer(q, key, to) {
   const there = (Array.isArray(r.blockers) ? r.blockers : []).filter((b) => b.category !== 'done' && tq.tickets[b.key]).map((b) => b.key);
   const holds = there.filter((k) => !stepThere(k));
   const mergeAfter = [...new Set([...String(t.merge_after ?? '').split('|').filter((p) => p && (!tq.tickets[p] || stepThere(p) || (gate(p) && !holds.includes(p)))), ...there.filter(stepThere)])];
+  // Its own merge order (merge_order) does not go: that batch's base shares none of this one's files. An
+  // entry on a Jira blocker it leaves behind, one triage judged it needs only to merge after (plan-batch's
+  // mergeBehind), still holds its merge until that lands: Done in Jira and on the base (merge_after), as at
+  // start, where the same blocker sits in held_by and goes with it. One merged here, or Done in Jira, may
+  // not be on that base yet, so it still goes: that batch's pass lifts it once it is. One it is also held
+  // behind to start (held_by) is left to the walk below, which keeps that start hold.
+  for (const p of String(t.merge_order ?? '').split('|')) {
+    if (p && p !== key && !tq.tickets[p] && own(p) && !blockersOf(t).includes(p) && !mergeAfter.includes(p)) mergeAfter.push(p);
+  }
   // Its holds go with it. One on a ticket in that batch is held behind there until it merges. A blocker
   // parked there as the person's step is a merge_after step already (above), or holds nothing once Done;
   // a hold on such a step that is no blocker stays a hold, since pass.mjs lifts an unlinked merge_after
@@ -892,6 +914,22 @@ function transfer(q, key, to) {
   }
   if (theirs.length) throw new Error(`${key} is held behind ${theirs.join(', ')}, which ${theirs.length === 1 ? 'is not a blocker' : 'are not blockers'} of it in Jira, so ${batchWord(dest)} could not keep the hold: release it first. Nothing was moved`);
   const said = admitInto(tq, key, r, { state: dest.state, by: t.admitted_by ?? null, holds, outside, mergeAfter, holdSpine: true, pin: t.levers ?? null });
+  // A ticket here merge-ordered behind it (merge_order) no longer orders its merge on a shared file, which
+  // this batch's base no longer shares. One whose Jira blocker it is still merges only once that lands:
+  // Done in Jira and on the base (merge_after), as a blocker in no batch holds it at plan-batch. Worked out
+  // in memory before anything is written, so a triage record that cannot be read refuses the move whole.
+  const ordered = [];
+  for (const o of Object.values(q.tickets)) {
+    const left = String(o.collides_with ?? '').split('|').filter((k) => k && k !== key);
+    if (o.collides_with) o.collides_with = left.join('|') || null;
+    const order = String(o.merge_order ?? '').split('|').filter(Boolean);
+    if (o.key === key || !order.includes(key)) continue;
+    o.merge_order = order.filter((k) => k !== key).join('|') || null;
+    const rec = existsSync(join(stateDir(), 'triage', `${o.key}.json`)) ? readTriage(stateDir(), o.key) : null;
+    if (!(Array.isArray(rec?.blockers) ? rec.blockers : []).some((b) => b?.key === key && b.category !== 'done')) continue;
+    o.merge_after = [...new Set([...String(o.merge_after ?? '').split('|').filter(Boolean), key])].join('|');
+    ordered.push(o.key);
+  }
   const removed = dropStaleWorktree(key, baseOf(q));
   // Its triage record goes with it: admit and every pass read a ticket's record from their own batch.
   mkdirSync(join(dest.state, 'triage'), { recursive: true });
@@ -903,17 +941,13 @@ function transfer(q, key, to) {
   // which batchHolding refuses naming both.
   writeQueue(dest.queue, tq);
   delete q.tickets[key];
-  for (const o of Object.values(q.tickets)) {
-    const left = String(o.collides_with ?? '').split('|').filter((k) => k && k !== key);
-    if (o.collides_with) o.collides_with = left.join('|') || null;
-  }
   save(q);
-  return `${key} moved from ${batchWord(from)} to ${batchWord(dest)}: ${said}${stays.length ? ` (its hold on ${stays.join(', ')}, for this batch's files, spine or epic, stays here)` : ''}; its next worker starts on ${dest.base}${removed ? `. Its worktree ${removed}, cut from ${baseOf(q)} with no work of its own, was removed` : ''}`;
+  return `${key} moved from ${batchWord(from)} to ${batchWord(dest)}: ${said}${stays.length ? ` (its hold on ${stays.join(', ')}, for this batch's files, spine or epic, stays here)` : ''}${ordered.length ? `; ${ordered.join(', ')} still ${ordered.length === 1 ? 'merges' : 'merge'} only once ${key} is Done and landed` : ''}; its next worker starts on ${dest.base}${removed ? `. Its worktree ${removed}, cut from ${baseOf(q)} with no work of its own, was removed` : ''}`;
 }
 
 const [, , cmd, ...args] = process.argv;
 
-const WRITES = ['init', 'add', 'adopt', 'admit', 'hold', 'set', 'set-batch', 'park', 'clears-when', 'requeue', 'handback', 'step-done', 'follow-ran', 'approve', 'reject', 'front', 'move', 'order', 'drop', 'merged', 'transfer', 'finish', 'withdraw'];
+const WRITES = ['init', 'add', 'adopt', 'admit', 'hold', 'set', 'local', 'set-batch', 'park', 'clears-when', 'requeue', 'handback', 'step-done', 'follow-ran', 'approve', 'reject', 'front', 'move', 'order', 'drop', 'merged', 'transfer', 'finish', 'withdraw'];
 
 try {
 if (!Object.hasOwn(QUEUE_COMMANDS, cmd ?? '')) throw new Error(unknownQueueCommand(cmd));
@@ -1097,6 +1131,11 @@ switch (cmd) {
     const t = ticket(q, key);
     // An archived blocker is found as done, and the merge driver releases a hold on it as on any merged one.
     for (const p of preds) { found(q, p); if (p === key) throw new Error(`${key} cannot be held behind itself`); }
+    // One already waiting behind it, to start (held_by) or to merge (merge_order), would wait for it while it
+    // waits for that one: neither would ever merge.
+    const behind = heldBehindOf(q, key, { merges: true });
+    const loops = preds.filter((p) => behind.has(p));
+    if (loops.length) throw new Error(`${key} cannot be held behind ${loops.join(', ')}, which ${loops.length === 1 ? 'waits' : 'wait'} behind it to start or to merge: release ${loops.length === 1 ? 'it' : 'them'} from ${key} first (held_by, merge_order)`);
     // A triage park (lane, size, design, the person's step) keeps its park, its holds in held_by beside
     // it, so no release can send it to a worker. Any other park of its own would lose its question.
     const keeps = !isHeld(t) && triagePark(t);
@@ -1233,6 +1272,17 @@ switch (cmd) {
     // A release still goes ahead past blockers that have not merged; it names them.
     const open = confirmed ? [] : held.filter((p) => !blockersOf(t).includes(p));
     if (open.length) console.error(`warning: ${key} is no longer held behind ${open.join(', ')}, which ${open.length === 1 ? 'has' : 'have'} not merged yet`);
+    break;
+  }
+
+  // `local <KEY>`: `set <KEY> location=local`, which pins it to this computer until `location=auto`
+  // (queue-writer.mjs LOCATIONS).
+  case 'local': {
+    const [key] = args;
+    if (!key) throw new Error('usage: queue.mjs local <TICKET>');
+    applySet(ticket(q, key), ['location=local']);
+    save(q);
+    console.log(`${key}: location=local (pinned to this computer; queue.mjs set ${key} location=auto clears it)`);
     break;
   }
 

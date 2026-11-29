@@ -2,7 +2,7 @@
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideReopen, decideRenames, decideUndraft, decideRelease, undraftWrite } from '../desk/bin/pass/undraft.mjs';
-import { conflictFilesIn, fixTryQuote } from '../desk/bin/pass/shared.mjs';
+import { conflictFilesIn, fixTryQuote, cloudHead } from '../desk/bin/pass/shared.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 import { flakyWaiver, notesIn, parseFlaky, normaliseRollup } from '../desk/bin/gate.mjs';
 let fails = 0;
@@ -41,7 +41,7 @@ const undraftSnap = (drafts, fields = {}) => ({
 // The runner with stub handlers: each read answers from `answers` (a value, or a function of the action).
 const READS = { 'pr-close': { ok: true, out: '' }, 'pr-reopen': { ok: true, out: '' }, fetch: true, 'child-renames': [], events: { hold: null }, 'pr-view': null, 'pr-files': [], 'conflict-files': null, 'base-at': null, ready: { ok: true, out: '' }, comment: { ok: true, out: '' }, 'update-branch': { ok: true, out: '' } };
 const RECS = ['cancel', 'build', 'rebuilt', 'evidence'];
-const WRITES = ['set', 'report', 'out', 'set-batch', 'apply-fix', 'take', 'gate-hold', 'upload', 'rerun-draft', 'carried', 'record-carry', 'note', 'undraft-error', 'evidence-failures'];
+const WRITES = ['set', 'report', 'out', 'set-batch', 'apply-fix', 'take', 'gate-hold', 'upload', 'rerun-draft', 'carried', 'record-carry', 'verdict-read', 'note', 'undraft-error', 'evidence-failures'];
 function drive(decide, s, answers = {}) {
   const handlers = Object.fromEntries([...Object.keys(READS), ...RECS, ...WRITES].map((type) => [type, (a) => {
     if (Object.hasOwn(answers, type)) return typeof answers[type] === 'function' ? answers[type](a) : answers[type];
@@ -66,6 +66,41 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   t('and its record reads ready', JSON.parse(sets(actions).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}').call, 'ready');
 }
 
+// issue-1556: a cloud ticket's draft PR with the verdict its session posted at its current head goes
+// straight on, with no review try, and the ledger records the verdict as the cloud's; one at an older
+// head gets a review try, as today.
+{
+  const OLD = 'b'.repeat(40);
+  const cloudT = (head = HEAD, fields = {}) => ticket('A', { location: 'cloud', cloud: { started: AT, pr_at: AT, head }, ...fields });
+  const at = (sha) => review(marker(ALL_ZERO).replace(`sha=${HEAD}`, `sha=${sha}`));
+  const { actions } = drive(decideUndraft, undraftSnap([{ t: cloudT(), s: status() }]), { 'pr-view': view([at(HEAD)]) });
+  t('issue-1556 AC1 a cloud PR with its verdict at the head is undrafted, with no review try', j(acts(actions)), '["ready","comment"]');
+  t('issue-1557 AC1 the cloud verdict read carries its reviews and base, for its shadow review', j(actions.filter((a) => a.type === 'verdict-read').map((a) => [a.reviews.length, a.base, a.handle])), j([[1, 'main', 'ben']]));
+  t('issue-1556 AC3 and its verdict is recorded as the cloud\'s', j(actions.filter((a) => a.type === 'verdict-read').map((a) => [a.key, a.pr, a.head === HEAD, a.location])), j([['A', 701, true, 'cloud']]));
+  t('issue-1556 the undraft line says the cloud session\'s verdict let it on', lines(actions).some((l) => l.includes('on the verdict its cloud session posted')), true);
+  const old = drive(decideUndraft, undraftSnap([{ t: cloudT(OLD), s: status() }]), { 'pr-view': view([at(OLD)]) }).actions;
+  const fix = old.find((a) => a.type === 'apply-fix')?.fix;
+  t('issue-1556 AC2 a cloud PR whose verdict is at an older head gets a review try', `${fix?.call}:${fix?.fix?.kind}:${acts(old).includes('ready')}`, 'requeue:rereview:false');
+  t('issue-1556 AC2 and no verdict is recorded', types(old).includes('verdict-read'), false);
+  const local = drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status() }]), { 'pr-view': view([at(HEAD)]) }).actions;
+  t('issue-1556 AC3 a local ticket\'s verdict is recorded as local', j(local.filter((a) => a.type === 'verdict-read').map((a) => a.location)), '["local"]');
+  t('issue-1556 a dry run records nothing', types(drive(decideUndraft, undraftSnap([{ t: cloudT(), s: status() }], { dry: true }), { 'pr-view': view([at(HEAD)]) }).actions).includes('verdict-read'), false);
+  // The login that opened the cloud ticket's PR counts there, and the carry it makes is recorded with it.
+  const byBot = (sha) => ({ ...at(sha), author: { login: 'cloudbot' } });
+  const opened = (pr) => cloudT(HEAD, { cloud: { started: AT, pr_at: AT, head: HEAD, pr, opener: 'cloudbot' } });
+  t('issue-1556 AC1 the cloud PR opener\'s verdict at the head undrafts it, with no review try', j(acts(drive(decideUndraft, undraftSnap([{ t: opened(701), s: status() }]), { 'pr-view': view([byBot(HEAD)]) }).actions)), '["ready","comment"]');
+  t('issue-1556 AC1 the same login\'s verdict on another PR gets a review try', drive(decideUndraft, undraftSnap([{ t: opened(702), s: status() }]), { 'pr-view': view([byBot(HEAD)]) }).actions.find((a) => a.type === 'apply-fix')?.fix?.fix?.kind, 'rereview');
+  const carrySnap = (tk) => undraftSnap([{ t: tk, s: status() }], { reads: { ...undraftSnap([]).reads, baseMoves: () => ({ carry: (sha) => sha === OLD, scope: () => null, baseMerge: () => true, behind: () => null }) } });
+  const carriedCloud = drive(decideUndraft, carrySnap(cloudT(OLD)), { 'pr-view': view([at(OLD)]) }).actions;
+  t('issue-1556 AC3 a cloud verdict carried to the head is recorded, where it was reviewed', j(carriedCloud.filter((a) => a.type === 'verdict-read').map((a) => [a.head === HEAD, a.location])), j([[true, 'cloud']]));
+  t('issue-1556 AC3 a local verdict carried to the head is recorded as local', j(drive(decideUndraft, carrySnap(ticket('A')), { 'pr-view': view([at(OLD)]) }).actions.filter((a) => a.type === 'verdict-read').map((a) => a.location)), '["local"]');
+  t('issue-1556 cloudHead: the head a cloud ticket\'s session left', cloudHead(cloudT()), HEAD);
+  t('issue-1556 cloudHead: none for a local ticket, or one with no head kept', j([cloudHead(ticket('A', { cloud: { head: HEAD } })), cloudHead(ticket('A', { location: 'cloud', cloud: { started: AT } }))]), '[null,null]');
+  t('issue-1556 cloudHead: none once a local review try has reviewed that head', j([cloudHead(cloudT(HEAD, { fix_tries: [{ try: 1, head: HEAD, kind: 'rereview' }] })), cloudHead(cloudT(HEAD, { fix: { try: 1, head: HEAD, kind: 'rereview' } }))]), '[null,null]');
+  t('issue-1556 cloudHead: none once a gaps try, which may post the verdict again, started there', cloudHead(cloudT(HEAD, { fix: { try: 1, head: HEAD, kind: 'gaps' } })), null);
+  t('issue-1556 cloudHead: a try at another head leaves it', cloudHead(cloudT(HEAD, { fix_tries: [{ try: 1, head: OLD, kind: 'rereview' }] })), HEAD);
+}
+
 // A draft's review round whose gaps only widen a broad AC an earlier try worked, past triage's files: the
 // pass reads the PR's files and triage's scope, and puts the scope question rather than a fix try.
 {
@@ -81,7 +116,8 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   const past = run(['src/card.tsx']);
   t('a widening round past triage\'s files is the person\'s scope question, not a fix try', j([past?.call, /^review gaps only you can settle: PERSON'S CALL: AC2 reads wider than the title \("Show the avatar on the people list"\)/.test(past?.why ?? '')]), j(['stuck', true]));
   t('the out-of-scope files are read for that PR at its head and ticket', asked[0], '701@true@A');
-  t('a change inside triage\'s files is not asked the scope question', run([])?.why?.startsWith('review gaps only you can settle'), false);
+  const inside = run([]);
+  t('a change inside triage\'s files is not asked the scope question: the gap at its new file:line gets its try', j([inside?.call, (inside?.why ?? '').startsWith('review gaps only you can settle')]), j(['requeue', false]));
 }
 
 // #831: the draft path reads §4 Known flaky checks as the merge driver does, from the error_notes the pass
@@ -239,6 +275,9 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
 t('conflictFilesIn reads merge-tree past its tree line', j(conflictFilesIn('tree\na.js\nb.js\n')), '["a.js","b.js"]');
 t('conflictFilesIn: none named, or unread, is null', j([conflictFilesIn('tree\n'), conflictFilesIn(null)]), '[null,null]');
 t('fixTryQuote keeps a protected try\'s files', j(fixTryQuote({ kind: 'protected', paths: ['x'] })), '{"paths":["x"]}');
+t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and each one\'s try',
+  j(fixTryQuote({ kind: 'review', findings: [{ sev: 'P1', text: 'src/a.ts:3 x', claim: 'y' }], item_tries: [{ item: 'P1: src/a.ts:3 x', try: 2 }], person: true, what: 'w' })),
+  '{"findings":[{"sev":"P1","text":"src/a.ts:3 x","claim":"y"}],"item_tries":[{"item":"P1: src/a.ts:3 x","try":2}],"person":true}');
 
 // AC7: each decision, run with a snapshot, starts no process, calls no git, gh or Jira, and writes nothing.
 {
@@ -290,6 +329,19 @@ t('fixTryQuote keeps a protected try\'s files', j(fixTryQuote({ kind: 'protected
   const run = (fields) => acts(drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status({ checks: normaliseRollup(redRollup) }) }], fields), { 'pr-view': view([review(marker(ALL_ZERO))], { statusCheckRollup: redRollup }) }).actions);
   t('a draft red on a check goes to a fix worker', run({}).includes('apply-fix'), true);
   t('one the outage step re-ran as its hold cleared waits for that run', run({ outageRerun: [701] }).includes('apply-fix'), false);
+}
+
+// issue-1743 (issue comment of 2026-11-29): a draft GitHub calls MERGEABLE whose head merge-tree found in
+// conflict with the base (this pass's status read, fix-tries.mjs confirmMergeable) reads as in conflict,
+// as a ready PR's does: it is not undrafted on its clean verdict.
+{
+  const tree = { head: HEAD, base_head: BASE_HEAD, files: ['desk/bin/desk-q.mjs'] };
+  const run = (s) => drive(decideUndraft, undraftSnap([{ t: ticket('A'), s }]), { 'pr-view': view([review(marker(ALL_ZERO))]) }).actions;
+  const clean = run(status());
+  const held = run(status({ mergeable: 'CONFLICTING', mergeState: 'DIRTY', tree_merge: tree }));
+  t('issue-1743 a clean draft with no merge-tree conflict is undrafted', acts(clean).includes('ready'), true);
+  t('issue-1743 one merge-tree found in conflict is not, though GitHub says MERGEABLE', acts(held).includes('ready'), false);
+  t('issue-1743 a kept conflict at another base head does not hold it', acts(run(status({ tree_merge: { ...tree, base_head: 'e'.repeat(40) } }))).includes('ready'), true);
 }
 
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }
