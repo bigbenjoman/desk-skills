@@ -9,6 +9,7 @@ import { fmtHours } from './stuck-time.mjs';
 import { andList } from './desk-q.mjs';
 import { DECISION_RULE, KEPT_STATES as KEPT, REGISTRY, TESTING_STATES, fixTriesLimit, isValued } from './lever-registry.mjs';
 import { DAY_MS, addDays } from './day-keys.mjs';
+import { money } from './bench-report.mjs';
 
 // An age in seconds as words, for the view model and the page alike: "3 hours ago". `short` gives
 // minutes as "min", as the page's header does. Runs in the browser too, so it uses nothing from outside
@@ -587,6 +588,29 @@ function valuesByArm(v) {
     cols: [{ label: 'Model' }, { label: 'Tickets', num: true }, { label: '$ per ticket', num: true }, { label: 'vs baseline', num: true }, { label: 'Decision' }],
     groups: repos.map((r) => valueGroup(r, 'model', (a) => a, (a, x) => (a === r.baseline || !x.decision ? DASH
       : `<span title="${esc(x.reason ?? '')}">${esc(DECISION[x.decision] ?? x.decision)}</span>`))),
+  });
+}
+
+// The bench's newest reports (levers-view.mjs benchPanel): each model's £ per accepted task, pass rate
+// and blind score, an endpoint model with whether it passed the gate, and under them each model lever's
+// endpoint value no ticket draws now, with why. Nothing until a report is written or a value waits.
+const gbpCell = (a) => (a.gbp_per_task != null ? money(a.gbp_per_task)
+  :`<span class="muted" title="${esc(a.per_task ?? '')}">${DASH}</span>`);
+function benchByModel(v) {
+  const p = v.panels.bench;
+  if (!p || (!p.reports?.length && !p.waiting?.length)) return '';
+  const gate = (a) => (!a.gate ? DASH : a.gate.passed ? 'Passed: can be drawn' : `<span title="${esc(a.gate.why)}">Not passed</span>`);
+  const rows = (r) => r.arms.map((a) => [esc(a.arm === r.baseline ? `${a.model ?? a.arm} (baseline)` : a.model ?? a.arm), gbpCell(a),
+    a.pass_rate == null ? DASH : `${share(a.pass_rate)} (${a.accepted} of ${a.accepted + a.rejected})`,
+    a.score == null ? DASH : `${a.score.toFixed(2)} (${a.score_n} scored)`, gate(a)]);
+  const groups = p.reports.map((r) => ({ head: `Bench report ${String(r.at).slice(0, 10)} · ${r.report ?? DASH}`, rows: rows(r),
+    note: r.baseline ? null : `No baseline arm: ${r.baseline_why ?? 'none recorded'}, so no endpoint model in it can pass.` }));
+  if (p.waiting?.length) groups.push({ head: 'Not drawn on live tickets', rows: p.waiting.map((w) => [esc(w.value), DASH, DASH, DASH, esc(`${w.lever}: ${w.why}`)]) });
+  return dataSection({
+    id: 'bench-h', title: 'Bench results, by model',
+    intro: 'Each model the bench ran: £ per accepted task, the share of tasks accepted and the blind score. A model on another provider’s endpoint reaches live tickets only once its £ per accepted task is no more than the baseline arm’s and its pass rate no lower.',
+    cols: [{ label: 'Model' }, { label: '£ per accepted task', num: true }, { label: 'Pass rate', num: true }, { label: 'Blind score', num: true }, { label: 'Bench gate' }],
+    groups,
   });
 }
 
@@ -1303,6 +1327,7 @@ ${leverTable(view, today)}
 ${asksByArm(view)}
 ${handoffsByArm(view)}
 ${valuesByArm(view)}
+${benchByModel(view)}
 ${changes(view)}
 ${mergeAndParking(view)}
 ${howDesk()}

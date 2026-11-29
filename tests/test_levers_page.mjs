@@ -505,6 +505,29 @@ const labels = (chart) => [...chart.matchAll(/<span(?: class="gap-note")? style=
   t('DS-1036 with no model report, the page has no such section', section(hSix, 'values-h'), '');
 }
 
+// DS-1038: the bench panel lists each model's £ per accepted task, pass rate and blind score from the
+// bench results file, and an endpoint model with no passing row reads as waiting on the bench.
+{
+  const go = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'opencode-go-responses.json'), 'utf8'));
+  const EP = `opencode-go/${go.good.model}`;
+  const file = join(process.env.HOME, 'usage', 'bench-results.jsonl');
+  const arm = (a, model, x) => ({ arm: a, model, vendor: model.includes('/') ? 'opencode-go' : 'claude', accepted: 3, rejected: 1, failed: 0, pass_rate: 0.75, gbp_per_task: 2, per_task: '£2.00', score: 4.25, score_n: 4, ...x });
+  w(file, jsonl([{ at: '2026-11-20T10:00:00Z', report: '/bench/one/report.md', plans: '/bench/one/plans.json', baseline: 'opus',
+    arms: [arm('opus', 'opus', {}), arm('go-kimi', EP, { accepted: 2, rejected: 2, pass_rate: 0.5, gbp_per_task: null, per_task: 'not measured: no accepted run recorded its use in weekly points', score: null, score_n: 0 })] }]));
+  const reg = { 'worker-model': { model: 'worker', values: ['config', 'sonnet', EP], baseline: 'config' } };
+  const panel = V.benchPanel(file, Date.parse('2026-11-21T00:00:00Z'), reg);
+  t('DS-1038 AC5 the view carries each report\'s arms with their figures', j(panel.reports.map((r) => r.arms.map((a) => [a.model, a.gbp_per_task, a.pass_rate, a.score]))), j([[['opus', 2, 0.75, 4.25], [EP, null, 0.5, null]]]));
+  t('DS-1038 AC1 an endpoint value with no passing row waits on the bench, naming why', j(panel.waiting.map((x) => [x.lever, x.value, x.kind, /^waiting on the bench: its £ per accepted task reads not measured/.test(x.why)])), j([['worker-model', EP, 'bench', true]]));
+  const sec = section(P.renderPage({ ...six, panels: { ...six.panels, bench: panel } }), 'bench-h');
+  const rowOf = (a) => sec.split(`<th scope="row" class="td">${a}</th>`)[1]?.split('</tr>')[0] ?? '';
+  t('DS-1038 AC5 the page lists each model, the baseline arm named', [...sec.matchAll(/<th scope="row" class="td">([^<]+)<\/th>/g)].map((m) => m[1]).join(','), `opus (baseline),${EP},${EP}`);
+  t('DS-1038 AC5 each model\'s £ per accepted task, pass rate and blind score', [rowOf('opus (baseline)').includes('<td class="td n">£2.00</td><td class="td n">75% (3 of 4)</td><td class="td n">4.25 (4 scored)</td>'),
+    rowOf(EP).includes('<td class="td n"><span class="muted" title="not measured: no accepted run recorded its use in weekly points">—</span></td><td class="td n">50% (2 of 4)</td><td class="td n">—</td>')].join(' '), 'true true');
+  t('DS-1038 AC1 the page says the endpoint model is not drawn while it waits on the bench', /Not drawn on live tickets.*worker-model: waiting on the bench: its £ per accepted task reads not measured/s.test(sec), true);
+  t('DS-1038 AC5 the panel is a card table in the page\'s house style', sec.startsWith('aria-labelledby="bench-h" class="card levers"') && sec.includes('<table class="levtable data">'), true);
+  t('DS-1038 with no bench report and nothing waiting, the page has no bench section', section(P.renderPage({ ...six, panels: { ...six.panels, bench: { reports: [], waiting: [] } } }), 'bench-h'), '');
+}
+
 // The merge-time, learned-bar, time-parked and asks sections, in the house style of the lever table:
 // one card table per section, each repo a group header row, numbers right-aligned, and every class the
 // page puts on a section or table part has a CSS rule.
