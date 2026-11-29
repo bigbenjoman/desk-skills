@@ -832,15 +832,17 @@ console.log(['The GitHub API rate limit is used up. Should we switch accounts?',
   'gh: API rate limit exceeded for user ID 1. Retry now or wait for the reset?',
   'Codex usage limit; it resets at 2026-12-01 10:00 UTC. Should we switch to the same-vendor refuter?',
   'Waiting on CI run 991. Shall I rerun it if it fails?',
-  'The GitHub API rate limit is used up and resets at 2026-12-01 10:00 UTC. Please advise whether to switch accounts or wait for the reset.'].map((q) => JSON.stringify(transientClear(q, now, at))).join('|') + '|' + reads);
+  'The GitHub API rate limit is used up and resets at 2026-12-01 10:00 UTC. Please advise whether to switch accounts or wait for the reset.',
+  'The GitHub API rate limit is used up and resets at 2026-12-01 10:00 UTC. My question is: \"Retry now or wait for the reset?\"'].map((q) => JSON.stringify(transientClear(q, now, at))).join('|') + '|' + reads);
 console.log([transientClear('Waiting on CI run 991 for the smoke test \"Does the page load?\" to finish.', now, at),
-  transientClear('Waiting on CI run 991 to confirm the fix, which takes 20 minutes', now, at)].map((x) => JSON.stringify(x)).join('|'));
+  transientClear('Waiting on CI run 991 to confirm the fix, which takes 20 minutes', now, at),
+  transientClear('Waiting on CI run 991 to tell me whether the fix works.', now, at)].map((x) => JSON.stringify(x)).join('|'));
 ")
 r2=$(tail -1 <<< "$r"); r=$(head -1 <<< "$r")
-check "DS-1094 a limit hit or a run wait that also asks the person to choose is theirs, not a timer, and reads no reset" \
-  '[ "$r" = "null|null|null|null|null|null|0" ]'
-check "DS-1094 a ? inside a quoted test name, or a which that asks nothing, leaves a run wait a run wait" \
-  '[ "$r2" = "{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}" ]'
+check "DS-1094 a limit hit or a run wait that also asks the person to choose, a quoted question too, is theirs, not a timer, and reads no reset" \
+  '[ "$r" = "null|null|null|null|null|null|null|0" ]'
+check "DS-1094 a ? inside a quoted test name, or a which or whether that asks nothing, leaves a run wait a run wait" \
+  '[ "$r2" = "{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}" ]'
 check "Ask or take carries each form beside its example" 'while IFS= read -r row; do grep -qxF "  $row" "$contract" || exit 1; done < <(tail -n +2 <<< "$rows")'
 check "and the worker contract's core sends the worker to that table, and to --check" 'grep -qF "table of forms" "$S/../skills/desk-autopilot/references/autopilot-worker-contract.md" && grep -qF "shows, and run \`clears-when.mjs --check\` on it first." "$S/../skills/desk-autopilot/references/autopilot-worker-contract.md"'
 
