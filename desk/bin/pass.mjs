@@ -9279,7 +9279,8 @@ if (!DRY) {
     running: runningEnd.length, concurrency, eligible: eligible.length,
     held: heldCounts({ collision: heldBack.length, unspawned, why: holdWhy }),
     // Per ticket, and the cap the pass ran under, which desk-q audit checks the screens against.
-    held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held }),
+    held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held,
+      archive: eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged' && archiveWaitOf(r)).map((r) => r.key) }),
     cap: effectiveCap({ config: E.concurrencyLimits().cap, machineCap: MACHINE_CAP, memRoom: memBudget(MEM_POOL).room, running: running.length }),
     spawned: report.spawned.length, duration_ms: Date.now() - Date.parse(PASS_AT),
     queue_write_failures: report.failed.filter((x) => x.includes('queue write refused')).length,

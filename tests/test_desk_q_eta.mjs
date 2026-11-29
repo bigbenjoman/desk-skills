@@ -884,6 +884,17 @@ const outageWaits = undrafted.map((e, i) => (i < 8 ? { ...e, ready: e.merged - 3
 t('#1487 AC1: a wait recorded inside a reviewer outage is not drawn as an outside review',
   E.forecast({ rows: two, workers: 1, history: hist10, now: FIXED, stages: outageWaits }).T['K-2'].start - FIXED, 10 * HOUR);
 
+// ---- issue-1785 AC2/AC4: a ready ticket with a free slot and no hold starts at the next pass
+{
+  const busy = [{ key: 'K-0', k: 'running', size: 'M', stage: '1/9', held: [], collides: [] }, { ...two[1], now: true }];
+  const nextPass = FIXED + 0.5 * HOUR;
+  const held = E.forecast({ rows: busy, workers: 1, history: hist10, now: FIXED, start: nextPass }).T['K-2'].start;
+  t('issue-1785 AC2: a ready ticket behind a full slot waits for it', held > nextPass, true);
+  const free = E.forecast({ rows: [busy[0], { ...busy[1], free: true }], workers: 1, history: hist10, now: FIXED, start: nextPass }).T['K-2'];
+  t('issue-1785 AC2: with a free slot and no hold it starts at the next pass', free.start, nextPass);
+  t('issue-1785 AC2: and ships after it', free.likely > nextPass, true);
+}
+
 // ---- AC5: recent merges count most
 t('#1487 AC5: a merge a week old weighs half as much', [E.weightOf(FIXED - 7 * 86_400_000, FIXED), E.weightOf(iso(FIXED), FIXED), E.weightOf(undefined, FIXED)], [0.5, 1, 1]);
 const paced = E.forecast({ rows: two.slice(0, 1), workers: 1, history: [...histOf(6, 'M', 2), ...histOf(6, 'M', 10, 20 * 24)], now: FIXED });

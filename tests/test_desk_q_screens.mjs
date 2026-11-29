@@ -190,6 +190,15 @@ t('AC7 the Usage tab splits WORKERS into local and cloud, on the login and on th
 const home = Q.overview(Q.loadRepos(NOW), { now: NOW, avail: 30 }).split('\n');
 // S-7 and, since issue-1743 lifted its archive wait, S-5's conflict try: both held by the one slot alone.
 t('AC3 home names the two ready tickets with no free slot in screens', (home.find((l) => l.startsWith('  screens ')) ?? '').split(' · ').at(-1), '2 ready with no free slot');
+// issue-1785 AC1: the ones a free slot starts at the next pass are named so, in a note of their own.
+t('issue-1785 AC1 home names the ready tickets a free slot starts at the next pass', home.some((l) => /screens +\d+ ready with a free slot: (it starts|they start) at the next pass/.test(l)), true);
+// issue-1785 AC2/AC4: and the forecast's STARTS for those tickets is that next pass, read from the loaded batch.
+{
+  const sr = Q.loadRepos(NOW).find((r) => r.name === 'screens');
+  const F = Q.forecastOf(sr, { now: NOW });
+  const starts = sr.rows.filter((x) => x.k === 'ready').map((x) => F.T[x.t.key]?.start);
+  t('issue-1785 AC2 a free-slot ready ticket in a loaded batch starts at the next pass', starts.includes(sr.next), true);
+}
 
 // ---- issue-1747 comments: borrowed workers in words, today's done count, and a PR only a person merges.
 // borrow: 5 running against its own 2 (cap 7); done today, one archived and one live, and one done
