@@ -73,10 +73,12 @@ repo('screens', {
     'S-2': { state: 'running', stage: '3/9', location: 'cloud', cloud: { session: 'session_2', url: 'https://claude.ai/code/session_2', started: iso(NOW - HOUR) } },
     'S-3': { state: 'running', stage: 'task', result: { pr: 903 }, fix: conflict(903) },
     'S-4': { state: 'triaged', result: { pr: 904 }, fix: conflict(904) },
-    'S-5': { state: 'triaged', location: 'cloud', result: { pr: 905 }, cloud: { session: 'session_5', url: 'https://claude.ai/code/session_5', pr_at: iso(NOW - 3 * HOUR) }, fix: conflict(905) },
     'S-6': { state: 'triaged', requeued_at: iso(NOW - 20 * MIN) },
     'S-7': { state: 'triaged' },
     'S-8': { state: 'triaged', cloud_ok: true },
+    // Behind the plain ready tickets: since issue-1743 a conflict try on a cloud PR whose session is gone
+    // no longer waits for the session's archive, so it would take S-6's free slot.
+    'S-5': { state: 'triaged', location: 'cloud', result: { pr: 905 }, cloud: { session: 'session_5', url: 'https://claude.ai/code/session_5', pr_at: iso(NOW - 3 * HOUR) }, fix: conflict(905) },
     'S-9': { state: 'parked', park: { question: 'which copy?', since: iso(NOW - HOUR) } },
     'S-10': { state: 'done', lane: 'A', result: { pr: 910 }, merged_at: iso(NOW - 5 * MIN), pr_status: { pr: 910, state: 'MERGED', merged_at: iso(NOW - 5 * MIN) }, follow_on: [{ step: 'check the invoice totals', row: null }] },
   },
@@ -166,7 +168,7 @@ for (const w of WIDTHS) {
   if (w < 175) continue;
   // ---- AC3: a ready row says what holds it; only a slot hold says it waits for a worker
   t(`AC3 at ${w}: a fix try held on a running ticket's file names the ticket`, /○ ready\s+#904 · merge conflict with main · waits for S-1/.test(rowOf(q, 'S-4')), true);
-  t(`AC3 at ${w}: a fix try on a cloud PR waits for you, not a worker`, /○ ready\s+#905 · merge conflict with main · waits for you/.test(rowOf(q, 'S-5')), true);
+  t(`AC3 at ${w}: a conflict try on a cloud PR whose session is gone waits for no archive (issue-1743)`, /○ ready\s+#905 · merge conflict with main · (?!waits for you)/.test(rowOf(q, 'S-5')), true);
   t(`AC3 at ${w}: a ready ticket nothing holds starts at the next pass`, /○ ready\s+starts at the next pass/.test(rowOf(q, 'S-6')), true);
   t(`AC3 at ${w}: one behind it for the one free slot waits for a worker`, /○ ready\s+waits for a worker \(1 of 2 busy, 1 ahead\)/.test(rowOf(q, 'S-7')), true);
   t(`AC3 at ${w}: a cloud-able one with a cloud session free starts at the next pass`, /○ ready\s+starts at the next pass/.test(rowOf(q, 'S-8')), true);
@@ -177,8 +179,8 @@ for (const w of WIDTHS) {
 const shown = Q.loadRepos(NOW).filter((r) => r.name === 'screens');
 // A ticket page's lead, its rail lines joined.
 const lead = (key) => Q.ticketScreen(shown[0], key, { now: NOW, width: 200 }).replace(/\n▌ /g, ' ');
-t('AC3 the ticket page gives the whole hold: the file and its places, the session to archive',
-  [lead('S-4').includes('waits for S-1 (collides on desk/bin/x.mjs, 1 of 1 place taken)'), lead('S-5').includes('waits for you to archive cloud session https://claude.ai/code/session_5')], [true, true]);
+t('AC3 the ticket page gives the whole hold: the file and its places; a gone cloud session\'s conflict try asks no archive (issue-1743)',
+  [lead('S-4').includes('waits for S-1 (collides on desk/bin/x.mjs, 1 of 1 place taken)'), lead('S-5').includes('archive cloud session')], [true, false]);
 t('AC7 the workers on a login split into the local one and the cloud session', Q.runningOn(shown, { configDir: null }, { split: true }), { local: 1, cloud: 1 });
 // The default login runs held's worker and screens' local one and cloud session; screens' row has its own two.
 t('AC7 the Usage tab splits WORKERS into local and cloud, on the login and on the repo',
@@ -186,7 +188,8 @@ t('AC7 the Usage tab splits WORKERS into local and cloud, on the login and on th
 
 // ---- AC3: home counts as having no free slot only the ready tickets a slot alone holds
 const home = Q.overview(Q.loadRepos(NOW), { now: NOW, avail: 30 }).split('\n');
-t('AC3 home names one ready ticket with no free slot in screens', (home.find((l) => l.startsWith('  screens ')) ?? '').endsWith('· 1 ready with no free slot'), true);
+// S-7 and, since issue-1743 lifted its archive wait, S-5's conflict try: both held by the one slot alone.
+t('AC3 home names the two ready tickets with no free slot in screens', (home.find((l) => l.startsWith('  screens ')) ?? '').split(' · ').at(-1), '2 ready with no free slot');
 // issue-1785 AC1: the ones a free slot starts at the next pass are named so, in a note of their own.
 t('issue-1785 AC1 home names the ready tickets a free slot starts at the next pass', home.some((l) => /screens +\d+ ready with a free slot: (it starts|they start) at the next pass/.test(l)), true);
 // issue-1785 AC2/AC4: and the forecast's STARTS for those tickets is that next pass, read from the loaded batch.
