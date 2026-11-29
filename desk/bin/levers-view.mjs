@@ -807,7 +807,7 @@ function armPanel(repos, latest, key) {
 // each model lever's endpoint value no ticket draws now, with why:
 // { reports: [{ at, report, baseline, baseline_why, arms: [{ arm, model, per_task, gbp_per_task, pass_rate,
 //   score, score_n, accepted, rejected, gate: { passed, why } | null }] }], waiting: [{ lever, value, kind, why }] }
-export const BENCH_REPORTS = 5;
+const BENCH_REPORTS = 5;
 export function benchPanel(file, now = Date.now(), registry = REGISTRY) {
   const rows = readResults(file);
   const gate = endpointGate({ rows, now });

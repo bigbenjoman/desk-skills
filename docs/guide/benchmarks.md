@@ -188,13 +188,14 @@ node ~/.claude/desk/bin/bench-report.mjs --tasks <tasks.json> [--out <dir>] [--b
 ```
 
 Each report written also appends one line to `bench-results.jsonl` in the desk usage dir, beside
-`bench-quota.jsonl`. The line names the report and its plan table, and holds each arm's tasks
+`bench-quota.jsonl`. The line names the report and its plan table, and holds each arm's tasks run,
 accepted and rejected, pass rate, £ per accepted task and blind score. Its baseline arm is the
-report's one arm on Claude. With none, or more than one, the line says so. A model lever's value that
-names an endpoint model (`<provider>/<model>`, such as `opencode-go/kimi-k3.1-pro`) is drawn on live
-tickets only once its newest line passes. A line passes when the model's £ per accepted task is no
-more than the baseline arm's and its pass rate is no lower. A figure missing on either side is not
-a pass. Until then no ticket draws the value, and the levers page lists it as waiting on the bench.
+report's one arm on Claude. With none, or more than one, the line says so. A worker model lever's
+value that names an endpoint model (`<provider>/<model>`, such as `opencode-go/kimi-k3.1-pro`) is
+drawn on live tickets only once its newest line passes. No such value is registered yet: one is added
+once a worker can run through the endpoint. A line passes when the model ran the same tasks as the
+baseline arm, its £ per accepted task is no more than the baseline arm's and its pass rate is no
+lower. A figure missing on either side is not a pass. Until then no ticket draws the value, and the levers page lists it as waiting on the bench.
 Once it has passed, it is drawn only while its allowance guard has room: on OpenCode Go, the guard
 is the bench's own allowance ledger against the plan table's monthly limit, under the same cap and
 reserve. A ticket that would draw it while that window is spent runs on the baseline instead, and

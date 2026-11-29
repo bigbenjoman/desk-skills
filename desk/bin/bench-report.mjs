@@ -224,7 +224,7 @@ export function planFor(plans, f) {
   return hit((s) => s?.arm === f.arm) ?? (f.model ? hit((s) => s?.model && lower(s.model) === lower(f.model)) : null);
 }
 
-const money = (n) => `£${n < 0.1 ? n.toPrecision(2) : n.toFixed(2)}`;
+export const money = (n) => `£${n < 0.1 ? n.toPrecision(2) : n.toFixed(2)}`;
 const tasksN = (n) => (n >= 100 ? num(n) : (Math.round(n * 10) / 10).toFixed(1));
 
 // One arm's value figures. -> { perTask, perWindow, gbpPerTask, plan, gbp, rate, stale, why }
@@ -452,14 +452,14 @@ export function renderReport({ out, run, joined, baseline, plans = { ok: false, 
 export const resultsPath = (dir = usageDir()) => join(dir, 'bench-results.jsonl');
 
 // One report's results line: where the report and its plan table are, its baseline arm (its one arm
-// on Claude, or null with why), and each arm's figures, a missing one null.
+// on Claude, or null with why), and each arm's figures and the tasks it ran, a missing one null.
 export function resultsLine({ report, plans, figures, at = new Date().toISOString() }) {
   const claude = figures.filter((f) => f.vendor === 'claude');
   const baseline = claude.length === 1 ? claude[0].arm : null;
   const baselineWhy = baseline ? null : claude.length ? `it has ${claude.length} arms on Claude (${claude.map((f) => f.arm).join(', ')}), so no one baseline arm` : 'it has no arm on Claude';
   const arms = figures.map((f) => {
     const scored = f.accepted + f.rejected;
-    return { arm: f.arm, model: f.model, vendor: f.vendor, accepted: f.accepted, rejected: f.rejected, failed: f.failed,
+    return { arm: f.arm, model: f.model, vendor: f.vendor, ran: f.ran ?? null, accepted: f.accepted, rejected: f.rejected, failed: f.failed,
       pass_rate: scored ? f.accepted / scored : null, gbp_per_task: f.value?.gbpPerTask ?? null, per_task: f.value?.perTask ?? null,
       score: f.score?.mean ?? null, score_n: f.score?.n ?? 0 };
   });

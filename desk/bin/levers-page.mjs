@@ -9,6 +9,7 @@ import { fmtHours } from './stuck-time.mjs';
 import { andList } from './desk-q.mjs';
 import { DECISION_RULE, KEPT_STATES as KEPT, REGISTRY, TESTING_STATES, fixTriesLimit, isValued } from './lever-registry.mjs';
 import { DAY_MS, addDays } from './day-keys.mjs';
+import { money } from './bench-report.mjs';
 
 // An age in seconds as words, for the view model and the page alike: "3 hours ago". `short` gives
 // minutes as "min", as the page's header does. Runs in the browser too, so it uses nothing from outside
@@ -593,8 +594,8 @@ function valuesByArm(v) {
 // The bench's newest reports (levers-view.mjs benchPanel): each model's £ per accepted task, pass rate
 // and blind score, an endpoint model with whether it passed the gate, and under them each model lever's
 // endpoint value no ticket draws now, with why. Nothing until a report is written or a value waits.
-const gbpCell = (a) => (a.gbp_per_task != null ? `£${a.gbp_per_task < 0.1 ? a.gbp_per_task.toPrecision(2) : a.gbp_per_task.toFixed(2)}`
-  : `<span class="muted" title="${esc(a.per_task ?? '')}">${DASH}</span>`);
+const gbpCell = (a) => (a.gbp_per_task != null ? money(a.gbp_per_task)
+  :`<span class="muted" title="${esc(a.per_task ?? '')}">${DASH}</span>`);
 function benchByModel(v) {
   const p = v.panels.bench;
   if (!p || (!p.reports?.length && !p.waiting?.length)) return '';

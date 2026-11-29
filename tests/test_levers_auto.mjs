@@ -578,7 +578,8 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const { benchStanding, endpointGate, isEndpointModel } = await import('../desk/bin/bench-gate.mjs');
   const EP = 'opencode-go/kimi-k3.1-pro';
   const wm = REGISTRY['worker-model'];
-  const withValues = (values) => ({ ...REGISTRY, 'worker-model': { ...wm, values } });
+  // Loaded as the registry loads, so the endpoint value passes its value check.
+  const withValues = (values) => loadRegistry({ ...ENTRIES, 'worker-model': { ...ENTRIES['worker-model'], values } });
   const reg = withValues([...wm.values, EP]);
   const only = withValues([wm.baseline, EP]);
   const LOCAL = { 'worker-location': 'local' };
@@ -587,7 +588,7 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const admit = (slug, n, r, gate, seed = 46) => { const random = seededRandom(seed); return Array.from({ length: n }, (_, i) => assignPin(`${slug}-${i + 1}`, { slug, size: 'S', random, now: NOW, inFlight: IDLE, merged: [], values: LOCAL, registry: r, gate })); };
   // A results line as bench-report.mjs writes it: the baseline arm on Claude and the endpoint arm.
   const line = (ep, base = { pass_rate: 0.5, gbp_per_task: 2 }, extra = {}) => ({ at: daysAgo(1), report: '/bench/report.md', plans: PLANS, baseline: 'opus',
-    arms: [{ arm: 'opus', model: 'opus', ...base }, { arm: 'go-kimi', model: EP, ...ep }], ...extra });
+    arms: [{ arm: 'opus', model: 'opus', ran: ['t1', 't2'], ...base }, { arm: 'go-kimi', model: EP, ran: ['t2', 't1'], ...ep }], ...extra });
   // The plan table gives the model a $12 monthly limit; the fixture's recorded allowance is one
   // response's spend, and one such run in the last 5 hours puts the window past a 10-point cap.
   const PLANS = join(T, 'plans.json');
@@ -609,6 +610,7 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('DS-1038 a price not measured: not passed, naming the report\'s figure', benchStanding(EP, [line({ pass_rate: 0.6, gbp_per_task: null, per_task: 'not measured: no accepted run' })]).why, 'its £ per accepted task reads not measured: no accepted run');
   t('DS-1038 a report with no baseline arm: not passed, and why', benchStanding(EP, [line({ pass_rate: 0.6, gbp_per_task: 1 }, undefined, { baseline: null, baseline_why: 'it has no arm on Claude' })]).why, 'its bench report /bench/report.md has no baseline arm: it has no arm on Claude');
   t('DS-1038 no worse on £ and pass rate: passed', benchStanding(EP, passing).passed, true);
+  t('DS-1038 not the same tasks as the baseline arm: not passed', benchStanding(EP, [line({ pass_rate: 1, gbp_per_task: 1, ran: ['t1'] })]).why, 'it and the baseline arm opus did not run the same tasks in /bench/report.md');
   t('DS-1038 the newest report that ran it stands: a later fail undoes an earlier pass', benchStanding(EP, [...passing, { ...line({ pass_rate: 0.1, gbp_per_task: 1 }), at: daysAgo(0) }]).passed, false);
 
   // AC1: no passing row, so no ticket draws it; sonnet is still drawn, and with no other value every
@@ -636,6 +638,24 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const fell = read('ds1038-spent', { kinds: ['assign'] }).events.filter((e) => e.fallbacks);
   t('DS-1038 AC4 a ticket that would draw it draws the baseline', fell.length > 0 && fell.every((e) => e.arms['worker-model'] === 'config' && e.values['worker-model'] === 'config' && !e.set.includes('worker-model')), true);
   t('DS-1038 AC4 its assign record names the model and why', [fell[0]?.fallbacks['worker-model'].value, /worker-model runs on config instead of opencode-go\/kimi-k3\.1-pro: the bench has used 12\.5% of OpenCode Go model opencode-go\/kimi-k3\.1-pro's 5-hour allowance/.test(fell[0]?.reason ?? '')], [EP, true]);
+
+  // A bench arm spelled in capitals spends the ledger under its own spelling, and the gate reads that.
+  const CAPS = 'OpenCode-Go/Kimi-K3.1-Pro';
+  const SPENT_CAPS = join(T, 'ledger-spent-caps.jsonl');
+  writeFileSync(SPENT_CAPS, `${JSON.stringify({ id: 'r1', account: `opencode-go:${CAPS}`, model: CAPS, allowance, at: NOW.toISOString(), ended: NOW.toISOString() })}\n`);
+  const capsRow = [line({ pass_rate: 0.6, gbp_per_task: 1.5, model: CAPS })];
+  t('DS-1038 AC4 a bench arm spelled in capitals: its spent window still refuses the lever value', endpointGate({ rows: capsRow, ledger: SPENT_CAPS, settings, now: NOW.getTime() })(EP)?.kind, 'allowance');
+
+  // Kept on it beside another kept lever, with the window spent: the pair trial's on arm would carry it,
+  // so every ticket is on the pair's off arm and none runs on it.
+  for (const l of QUALITY) if (!['codex', 'worker-model'].includes(l)) byHand('ds1038-pair', l, 'off', daysAgo(2));
+  byHand('ds1038-pair', 'codex', 'adopted', daysAgo(60));
+  append('ds1038-pair', { kind: 'override', lever: 'worker-model', to: 'settled', value: EP, actor: 'ben', reason_code: 'ben_override', reason: 'kept by hand', at: daysAgo(40) }, { registry: reg });
+  const pairRuns = admit('ds1038-pair', 200, reg, gateOf(passing, SPENT));
+  const pairArm = (p) => Object.entries(p.arms).find(([k]) => k.includes('+'))?.[1];
+  t('DS-1038 AC4 a pair trial with a kept lever the gate refuses: every ticket on its off arm', pairRuns.every((r) => pairArm(r.pin) === 'off'), true);
+  t('DS-1038 AC4 and no ticket runs on the endpoint model, each saying why', [pairRuns.some((r) => r.pin.values?.['worker-model'] === EP || r.pin.set.includes('worker-model')),
+    read('ds1038-pair', { kinds: ['assign'] }).events.every((e) => e.fallbacks?.['worker-model']?.value === EP)], [false, true]);
 
   // Set by hand to it before it passed: the baseline, with why.
   wmOnly('ds1038-hand', reg);

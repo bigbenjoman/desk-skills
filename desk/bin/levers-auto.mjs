@@ -359,8 +359,16 @@ function qualityDraw({ slug, events, byLever, states, frozen, values, random, no
       }
     }
   }
+  // A kept lever whose value the gate refuses now runs on its baseline, so it is not carried.
+  const keptRefused = (n) => {
+    const v = byLever[n].value;
+    const refused = isValued(registry[n]) && v ? gate(v) : null;
+    if (refused) out.fallbacks[n] = { value: v, why: refused.why };
+    return !!refused;
+  };
   let refusedPick = false;
-  // A lever with more than two arms is drawn one of its other values on, and its baseline off.
+  // A lever with more than two arms is drawn one of its other values on, and its baseline off. A pair
+  // trial drawn on carries both its kept levers, so one the gate refuses puts the ticket on its off arm.
   for (const t of trials) {
     if (picked && picked !== t) continue;
     const l = registry[t.key];
@@ -370,18 +378,15 @@ function qualityDraw({ slug, events, byLever, states, frozen, values, random, no
       out.fallbacks[t.key] = { value: arm, why: refused.why };
       arm = l.baseline;
       refusedPick = true;
+    } else if (picked === t && isPairKey(t.key) && t.levers.filter(keptRefused).length) {
+      arm = 'off';
+      refusedPick = true;
     }
     out.arms[t.key] = arm;
     out.trialIds[t.key] = t.id;
   }
   if (picked && !refusedPick) { out.set.push(...picked.levers); return out; }
-  // A kept lever whose value the gate refuses now runs on its baseline, so it is not carried.
-  const kept = q.kept.filter((n) => {
-    const v = byLever[n].value;
-    const refused = isValued(registry[n]) && v ? gate(v) : null;
-    if (refused) out.fallbacks[n] = { value: v, why: refused.why };
-    return !refused;
-  });
+  const kept = q.kept.filter((n) => !keptRefused(n));
   // Not drawn on for a trial: the kept set, exclusive unless its pair is proven.
   if (pair && KEPT_STATES.includes(pair.state) && pair.levers.every((n) => kept.includes(n))) { out.set.push(...pair.levers); return out; }
   const pick = (names) => (names.length === 1 ? names[0] : names[Math.min(names.length - 1, Math.floor(random() * names.length))]);

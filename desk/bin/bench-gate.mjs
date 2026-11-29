@@ -4,7 +4,7 @@
 //
 // Its input is bench-results.jsonl in the desk usage dir, one line per report bench-report.mjs wrote
 // (resultsLine). A model's bench row is its arm in the newest line that ran it. The row passes when
-// that report's baseline arm (its one arm on Claude) ran too, and the model's £ per accepted task is no
+// that report's baseline arm (its one arm on Claude) ran the same tasks, and the model's £ per accepted task is no
 // more than the baseline arm's while its pass rate (accepted of accepted and rejected) is no lower.
 // Any figure missing on either side is not a pass, and the row says which.
 //
@@ -14,11 +14,10 @@
 // is never drawn.
 import { readFileSync } from 'node:fs';
 import { GO, accountFor, armVendor, goGate, goLimit, goUse, ledgerPath, metered, quotaSettings, readLedger } from './bench-quota.mjs';
-import { loadPlans, resultsPath } from './bench-report.mjs';
+import { loadPlans, money as gbp, resultsPath } from './bench-report.mjs';
 
 const lower = (s) => String(s ?? '').toLowerCase();
 const pct = (x) => `${Math.round(x * 100)}%`;
-const gbp = (x) => `£${x < 0.1 ? x.toPrecision(2) : x.toFixed(2)}`;
 
 // Whether a lever value names an endpoint model.
 export const isEndpointModel = (v) => typeof v === 'string' && v.indexOf('/') > 0 && !metered(armVendor({ model: v }));
@@ -48,6 +47,8 @@ export function benchStanding(model, rows) {
   if (base.pass_rate == null) return out(`no run of the baseline arm ${base.arm} was scored in ${line.report}`);
   if (arm.gbp_per_task == null) return out(`its £ per accepted task reads ${arm.per_task ?? 'not recorded'}`);
   if (base.gbp_per_task == null) return out(`the baseline arm ${base.arm}'s £ per accepted task reads ${base.per_task ?? 'not recorded'}`);
+  const tasks = (a) => (Array.isArray(a.ran) ? [...a.ran].sort().join('\n') : null);
+  if (tasks(arm) == null || tasks(arm) !== tasks(base)) return out(`it and the baseline arm ${base.arm} did not run the same tasks in ${line.report}`);
   if (arm.gbp_per_task > base.gbp_per_task) return out(`its £ per accepted task, ${gbp(arm.gbp_per_task)}, is more than the baseline arm ${base.arm}'s ${gbp(base.gbp_per_task)}`);
   if (arm.pass_rate < base.pass_rate) return out(`its pass rate, ${pct(arm.pass_rate)}, is below the baseline arm ${base.arm}'s ${pct(base.pass_rate)}`);
   return out(null);
@@ -59,7 +60,8 @@ export function allowanceWhy(model, standing, { ledger = ledgerPath(), settings 
   if (vendor !== GO) return `${vendor} has no allowance guard desk can read`;
   let s = settings;
   try { s ??= quotaSettings(); } catch (e) { return e.message; }
-  const arm = { name: standing.arm.arm, model };
+  // The bench's own spelling of the model, so the ledger is read under the key the bench wrote.
+  const arm = { name: standing.arm.arm, model: standing.arm.model ?? model };
   const l = goLimit(plansOf(standing.report.plans), arm);
   const account = accountFor(GO, env, arm);
   if (l.why) return `the allowance of ${account.name} cannot be read: ${l.why}`;
