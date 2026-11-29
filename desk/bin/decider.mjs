@@ -64,14 +64,18 @@ export function waitKey(line) {
   return `${m[1]}\0${m[2]}\0${pr ? pr[1] : ''}`;
 }
 
-// What a line or park with no class waits on, so rewording it keeps its id: the PR it names, else its
+// What a line or park with no class waits on, so rewording it keeps its id: the PR it names, with any
+// name it quotes (a required check's, so each red check on one PR stays its own item), else its
 // specific terms (parkTerms) where it has two or more, else null, when only its whole text tells it
 // apart. With `oneKey`, a wait line whose one term is another ticket's key waits on that ticket.
 const TICKET_TERM = /^[a-z][a-z0-9]*-\d+$/;
 export function subjectOf(text, ticket = '', { oneKey = false } = {}) {
   const s = String(text ?? '');
   const pr = /\bPR #?(\d+)\b/.exec(s);
-  if (pr) return `PR ${pr[1]}`;
+  if (pr) {
+    const named = [...new Set([...s.matchAll(/"([^"\n]+)"/g)].map((m) => m[1].trim().toLowerCase()))].sort();
+    return [`PR ${pr[1]}`, ...named.map((n) => `"${n}"`)].join(' ');
+  }
   const terms = [...parkTerms(s, ownTerm(ticket))].sort();
   if (terms.length >= 2) return terms.join(' ');
   return oneKey && terms.length === 1 && TICKET_TERM.test(terms[0]) ? terms[0] : null;

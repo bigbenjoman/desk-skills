@@ -680,6 +680,11 @@ writeFileSync(S + '/handed.json', JSON.stringify({ 'wait-old': { id: 'wait-old',
 const r4 = pruneHanded(S, [d], at(41));
 const rekeyed = handItems(S, presort([d]).hand, at(41));
 out.push(Object.keys(r4.kept).join() === d.id, readHanded(S)[d.id]?.at === at(40).toISOString(), rekeyed.length, !readGone(S)['wait-old']);
+// A failed base gate's lines on one promotion PR (base-gate.mjs, pass/base-gate.mjs): each red check and
+// the summary stay their own item, and a check line reworded keeps its id.
+const G = deciderItems({ waiting: ['BASE GATE: promotion PR #1700\'s required check "tests (1/6)" failed', 'BASE GATE: promotion PR #1700\'s required check "lint" failed',
+  'BASE GATE: failed on 2026-11-29T08:00:00Z, so promotion PR #1700 stays draft. Fix it on main: the gate runs again once main moves, or now with queue.mjs set-batch gate=null'] }, q).map((i) => i.id);
+out.push(new Set(G).size === 3, G[0] === item('BASE GATE: promotion PR #1700\'s required check "tests (1/6)" failed out of draft').id);
 console.log(out.join(' '));
 EOF
 out=$(L1="$L1" L1B="$L1B" L2="$L2" L2B="$L2B" P1="$P1" P2="$P2" P3="$P3" node "$T/ds1096.mjs" 2>&1)
@@ -691,6 +696,7 @@ check "DS-1096: answered since it was handed on, its tombstone holds nothing bac
 check "DS-1096: a tombstone is dropped after seven days" '[ "$(cut -d" " -f24-25 <<< "$out")" = "true true" ]'
 check "DS-1096 AC1: a wait naming one blocker keeps its id reworded; another blocker gets another; two held specs in one file stay two items" '[ "$(cut -d" " -f26-28 <<< "$out")" = "true true true" ]'
 check "DS-1096: an entry recorded under its old whole-text id takes the new id, keeps its time and is not handed on again" '[ "$(cut -d" " -f29-32 <<< "$out")" = "true true 0 true" ]'
+check "DS-1096: a failed base gate's red checks and its summary on one promotion PR stay apart; a check line reworded keeps its id" '[ "$(cut -d" " -f33-34 <<< "$out")" = "true true" ]'
 mark; rm -f "$T/state/handed.json" "$T/state/handed-gone.json"
 queue '{"DS-1091":{"key":"DS-1091","state":"running","lane":"A"}}'
 verdict "$(waits "[\"$(sed 's/"/\\"/g' <<< "$L1")\"]")"; out=$(tick)
