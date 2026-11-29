@@ -734,7 +734,8 @@ const who = () => {
 
 // Records an answer through the named repo's answer.mjs, as an answer given there would be. The page
 // lists a ticket once, its triage unknowns joined into one item, so the answer settles all of them.
-export function answer({ slug, ticket, text, dir = digestDir(), list = repos(), bin = E.runBin(), now = new Date() }) {
+// `decision` marks it as the person's ruling (answer.mjs --decision) where it answers no open question.
+export function answer({ slug, ticket, text, decision = false, dir = digestDir(), list = repos(), bin = E.runBin(), now = new Date() }) {
   const r = batchFor(list, slug, ticket);
   if (!r) return { ok: false, why: `no repo ${slug} in the digest (it has no queue and no decision log)` };
   const question = openQuestions(r).find((q) => q.ticket === ticket);
@@ -743,7 +744,7 @@ export function answer({ slug, ticket, text, dir = digestDir(), list = repos(), 
   const config = join(E.deskConfigRoot(), 'repos', slug, 'config.md');
   let out;
   try {
-    out = execFileSync('node', [join(bin, 'answer.mjs'), ticket, '--all', text], {
+    out = execFileSync('node', [join(bin, 'answer.mjs'), ticket, '--all', ...(decision ? ['--decision'] : []), text], {
       encoding: 'utf8', env: { ...process.env, DESK_AUTOPILOT_STATE: r.state, DESK_QUEUE: r.queue, [ASK_LEDGER_ENV]: ledgerOnIn(slug) ? 'on' : 'off', ...(existsSync(config) ? { DESK_CONFIG: config } : {}) }, stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (e) { return { ok: false, why: `answer.mjs refused: ${`${e.stdout ?? ''}${e.stderr ?? ''}`.trim()}` }; }
