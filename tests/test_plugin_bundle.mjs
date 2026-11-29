@@ -100,6 +100,22 @@ let kept = '';
 try { build(foreign); } catch (e) { kept = e.message; }
 t('a non-empty directory that holds no build is refused and left alone', [kept.includes('holds no earlier build'), existsSync(join(foreign, 'keep.txt'))], [true, true]);
 
+// issue-1838: --help and -h print the header's usage lines; any other leading-dash word but --list
+// exits 2 with the usage. Run in an empty directory, none of them may write anything there.
+const cli = join(root, 'desk/bin/plugin-build.mjs');
+for (const flag of ['--help', '-h']) {
+  const cwd = scratch('plugin-help-');
+  const r = spawnSync(process.execPath, [cli, flag], { cwd, encoding: 'utf8' });
+  t(`issue-1838 ${flag} prints the usage, exits 0 and writes nothing`,
+    [r.status, r.stdout.includes('plugin-build.mjs <out>'), r.stdout.includes('plugin-build.mjs --list'), readdirSync(cwd)], [0, true, true, []]);
+}
+for (const flag of ['--out', '-x', '--', '-']) {
+  const cwd = scratch('plugin-flag-');
+  const r = spawnSync(process.execPath, [cli, flag], { cwd, encoding: 'utf8' });
+  t(`issue-1838 ${flag} exits 2 with the usage and writes nothing`,
+    [r.status, r.stderr.includes('plugin-build.mjs <out>'), readdirSync(cwd)], [2, true, []]);
+}
+
 // AC2, the parts a test can run: under an empty HOME with no desk config, the plugin's desk-env reads
 // DESK_CONFIG_FILE (stage 2), and its verdict.mjs prints a desk-format verdict.
 const s = scratch('plugin-run-');
