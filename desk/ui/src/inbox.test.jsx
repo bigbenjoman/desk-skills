@@ -1046,6 +1046,8 @@ describe('a grant for a whole batch', () => {
   const grants = { 'studia-web': { merge: 'ask' } };
   const openGrant = async (more = {}) => {
     const s = await open({ list: listOf(GREENS, { grants, ...more }) });
+    // Nine greens share one cause, so they fold into one group row: open it to reach SV-3950's own row.
+    fireEvent.click(screen.getByRole('button', { name: 'Expand the group' }));
     fireEvent.click(row('SV-3950'));
     fireEvent.click(radio(/^grant merging for this batch/));
     const b = button(/^Grant merging for this batch…/);
@@ -1085,6 +1087,7 @@ describe('a grant for a whole batch', () => {
 
   it('a green PR in a batch whose merge no grant would allow offers no grant', async () => {
     await open({ list: listOf(GREENS, { grants: { 'studia-web': { merge: 'off' } } }) });
+    fireEvent.click(screen.getByRole('button', { name: 'Expand the group' }));
     fireEvent.click(row('SV-3950'));
     expect(within(detail()).queryByRole('radio', { name: /^grant merging/ })).toBeNull();
   });
