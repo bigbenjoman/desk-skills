@@ -4654,14 +4654,15 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const lifted = { on: true, since: minsAgo(150), calm_since: null, gb: 14, cpu: 2, floor: 1, lifted: true, max_h: 2, why: 'keyboard or mouse input 40 s ago, within person-idle-min 5' };
   put('pu1063', { port: 5930, beat: 1, supervised: true, batch: { person_use: lifted }, tickets: { 'P-1': { state: 'triaged', lane: 'A' } } });
   put('pu1063b', { port: 5931, beat: 1, supervised: true, batch: { person_use: { ...lifted, since: minsAgo(30), lifted: undefined, max_h: undefined } }, tickets: { 'P-1': { state: 'triaged', lane: 'A' } } });
-  const holds = (w, now = NOW) => N.collect({ word: w, now }).items.filter((i) => i.kind === 'person-use-hold' && (w || i.r.slug === 'acme__pu1063'));
+  const holds = (w, now = NOW) => N.collect({ word: w, now }).items.filter((i) => i.kind === 'person-use-hold');
   // This process read the machine profile once, before this block, so the row is set on that read.
   const { machineProfile } = await import('../desk/bin/desk-env.mjs');
   const sizing = machineProfile().sizing;
   sizing['person-use'] = { value: 'on', why: 'x' };
   const h = holds('pu1063');
-  t('DS-1063 AC2 one item names the repo, the hours held and the reason', h.length === 1 && h[0].need.includes('held acme/pu1063\'s local cap at 1 for 2.5 h, past person-use-max-h 2')
-    && h[0].need.includes('keyboard or mouse input 40 s ago'), true);
+  const shown = loadRepos().find((r) => r.slug === 'acme__pu1063').repo;
+  t('DS-1063 AC2 one item names the repo, the hours held and the reason', `${h.length} ${h[0]?.need.split(', so desk')[0]} ${h[0]?.need.includes('keyboard or mouse input 40 s ago')}`,
+    `1 "you're using this computer" held ${shown}'s local cap at 1 for 2.5 h, past person-use-max-h 2 true`);
   t('DS-1063 AC2 it offers the baseline rows and person-use=off', ['desk-env machine set person-baseline-gb=<GB> person-baseline-cpu=<cores>', 'desk-env machine set person-use=off'].every((c) => h[0]?.need.includes(c)), true);
   t('DS-1063 AC4 a mode on for less than person-use-max-h raises no item', holds('pu1063b').length, 0);
   const counted = () => N.leftText({ repos: loadRepos() }).match(/^desk-q counts (\d+) /)?.[1];
@@ -4678,8 +4679,8 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1063 with person-use off on this machine, a stale lifted record raises nothing', holds('pu1063').length, 0);
   sizing['person-use'] = { value: 'on', why: 'x' };
   N.record({ word: 'pu1063', ticket: 'person-use-hold', action: 'not-now' });
-  t('DS-1063 not-now holds while the hours tick on, in the repo\'s list and the whole list, and left counts it put off',
-    `${holds('pu1063', NOW + 30 * 60000).length} ${holds(null, NOW + 30 * 60000).length} ${Number(counted()) === Number(one) - 1}`, '0 0 true');
+  t('DS-1063 not-now holds while the hours tick on, in the repo\'s list and its named batch\'s, and left counts it put off',
+    `${holds('pu1063', NOW + 30 * 60000).length} ${holds('pu1063:PU-2', NOW + 30 * 60000).length} ${Number(counted()) === Number(one) - 1}`, '0 0 true');
   delete sizing['person-use'];
 }
 
