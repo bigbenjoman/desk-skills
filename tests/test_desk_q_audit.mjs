@@ -1,0 +1,250 @@
+// suite: desk-q audit, each invariant broken by a fixture is named, a clean fixture passes, and a pass logs a break once a day
+// layer: L2
+// desk-q audit against fixture repo configs, queues, passes.jsonl and a fake `claude agents`
+// registry under a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT; then the pure checks
+// (desk-q-audit.mjs auditViews) fed a fixture per invariant, pass-metrics.mjs's held_by and cap, and
+// logBreaks's once-a-day desk-bug ask. Nothing touches your real ~/.claude, ~/.config/desk or state.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { scratch } from './scratch.mjs';
+import { auditViews, auditOutcome, headerCounts, sectionsOf, shownHold, liveWorkers, parseBreaks, logBreaks, INVARIANTS } from '../desk/bin/desk-q-audit.mjs';
+import { heldBy, effectiveCap, latestLine } from '../desk/bin/pass-metrics.mjs';
+import { readAsks } from '../desk/bin/asks.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'desk-q.mjs');
+const minsAgo = (m) => new Date(Date.now() - m * 60000).toISOString();
+
+// ---- the fixture world: one repo, `acme__shop`, its queue, its last pass's line and the registry ----
+function world({ tickets, line = null, agents = [] }) {
+  const T = scratch('desk-q-audit-');
+  const env = { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
+    DESK_PLATFORM: 'linux', DESK_SKILLS_DIR: join(T, 'skills'), PATH: `${join(T, 'bin')}:${process.env.PATH}` };
+  mkdirSync(join(T, 'bin'), { recursive: true });
+  // The default login's folder, so the registry reads it, and a fake `claude agents --json` printing
+  // bin/agents.json, failing where there is none.
+  mkdirSync(join(env.HOME, '.claude'), { recursive: true });
+  writeFileSync(join(T, 'bin', 'claude'), '#!/bin/sh\nd=${0%/*}\n[ -f "$d/agents.json" ] || exit 1\nwhile IFS= read -r x || [ -n "$x" ]; do printf \'%s\\n\' "$x"; done < "$d/agents.json"\n', { mode: 0o755 });
+  if (agents) writeFileSync(join(T, 'bin', 'agents.json'), JSON.stringify(agents));
+  writeFileSync(env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
+  const slug = 'acme__shop';
+  mkdirSync(join(env.DESK_CONFIG_ROOT, 'repos', slug), { recursive: true });
+  writeFileSync(join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'),
+    '## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | `3000` | `3700` |\n| Autopilot worker concurrency | `2 / 3` | `2 / 3` |\n');
+  const q = join(env.DESK_HOME, 'repos', slug, 'queue.json');
+  mkdirSync(dirname(q), { recursive: true });
+  writeFileSync(q, JSON.stringify({ version: 1, batch: 'shop', concurrency: 2, tickets: Object.fromEntries(Object.entries(tickets).map(([k, v]) => [k, { key: k, ...v }])) }));
+  const state = join(env.HOME, '.desk-autopilot', slug);
+  mkdirSync(join(state, 'orchestrators'), { recursive: true });
+  writeFileSync(join(state, 'orchestrators', 'q.json'), JSON.stringify({ queue: q, batch: 'shop', pid: 1, at: minsAgo(1) }));
+  if (line) writeFileSync(join(state, 'passes.jsonl'), `${JSON.stringify({ at: minsAgo(1), repo: slug, batch: null, ...line })}\n`);
+  const run = (...args) => { const r = spawnSync('node', [BIN, ...args], { encoding: 'utf8', env, cwd: T }); return { code: r.status, out: r.stdout, err: r.stderr }; };
+  return { T, env, run, state };
+}
+
+const RUNNING = { state: 'running', stage: '4/9', session_id: 'sid-1' };
+const READY = { state: 'triaged', open_questions: 0 };
+const LIVE = [{ sessionId: 'sid-1', pid: 4242 }];
+const CAP = { config: 3, effective: 3, why: null };
+
+// ---- AC3: a clean fixture passes
+{
+  const W = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+  const r = W.run('audit', 'shop');
+  t('AC3 a clean fixture exits 0', r.code, 0);
+  t('AC3 a clean fixture says so', r.out.trim(), 'desk-q audit: shop clean');
+  t('AC1 the help names desk-q audit', /desk-q audit \[<repo>\]/.test(W.run('--help').out), true);
+  // With no repo it audits every place with a batch.
+  t('AC1 desk-q audit with no repo audits every batch', W.run('audit').out.trim(), 'desk-q audit: shop clean');
+}
+
+// ---- AC1/AC3: workers running against the live worker sessions
+{
+  const W = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY }, line: { held_by: {}, cap: CAP }, agents: [] });
+  const r = W.run('audit', 'shop');
+  t('AC1 a running ticket with no live session breaks workers, exit 1', r.code, 1);
+  t('AC3 the break names the workers invariant', r.out.trim(), 'workers: 1 local worker shown running, but 0 live worker sessions in the registry');
+  // An unread registry skips the check and says so, never reading as nothing running.
+  const U = world({ tickets: { 'SH-1': RUNNING }, line: { held_by: {}, cap: CAP }, agents: null });
+  const u = U.run('audit', 'shop');
+  t('AC1 an unread registry skips workers, exit 0', u.code, 0);
+  t('AC1 and says workers were not checked', /clean \(workers not checked: /.test(u.out), true);
+  // With another break, the skip is still said, on a line no pass reads as a break.
+  const B = world({ tickets: { 'SH-1': RUNNING }, line: { held_by: {}, cap: { config: 3, effective: 1, why: 'machine cap' } }, agents: null });
+  const b = B.run('audit', 'shop');
+  t('AC1 an unread registry beside a break still says workers were not checked', /\ndesk-q audit: workers not checked: /.test(b.out), true);
+  t('AC2 and a pass reads only the breaks from it', parseBreaks(b.out).map((x) => x.invariant).join(), 'cap,cap');
+}
+
+// ---- AC1/AC3: a ready row's hold against the last pass's held reason
+{
+  const W = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY }, line: { held_by: { 'SH-2': 'memory' }, cap: CAP }, agents: LIVE });
+  const r = W.run('audit', 'shop');
+  t('AC3 a ready row shown with no hold the pass held on memory names ready-hold', r.out.trim(), 'ready-hold: SH-2 shows no hold, but the last pass held it on memory');
+  t('AC1 it exits 1', r.code, 1);
+  const S = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY }, line: { held_by: { 'SH-2': 'slots' }, cap: CAP }, agents: LIVE });
+  t('AC1 a slot hold matches a row shown with no hold (a slot frees between them)', S.run('audit', 'shop').code, 0);
+  const C = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY }, line: { held_by: { 'SH-2': 'collision' }, cap: CAP }, agents: LIVE });
+  t('AC3 a collision the screen does not show names ready-hold', C.run('audit', 'shop').out.trim(), 'ready-hold: SH-2 shows no hold, but the last pass held it on collision');
+  const O = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY }, line: { cap: CAP }, agents: LIVE });
+  t('AC1 a pass line from before held_by skips ready-hold', O.run('audit', 'shop').code, 0);
+}
+
+// ---- issue comment: a DIRTY PR with no conflict tries left shows as needs you, naming its file
+{
+  const dirty = (more = {}) => ({ state: 'done', result: { pr: 55 }, pr_status: { pr: 55, state: 'OPEN', url: null, isDraft: false, mergeable: 'CONFLICTING', mergeState: 'DIRTY', checks: [], at: minsAgo(1) },
+    fix_tries: [{ try: 1, kind: 'conflict', head: 'h1', files: ['src/cart.ts'] }, { try: 2, kind: 'conflict', head: 'h2', files: ['src/cart.ts'] }], ...more });
+  const W = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty() }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+  const r = W.run('audit', 'shop');
+  t('AC1 a spent conflict whose row names no file breaks conflict, exit 1', `${r.code} ${r.out.trim()}`,
+    "1 conflict: SH-5's PR #55 is in conflict with no conflict tries left, but neither its row nor its screen names its conflicting files (src/cart.ts)");
+  const S = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty({ stuck: { why: 'still in conflict with main after 2 fix tries: src/cart.ts' } }) }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+  // The Queue's need column cuts the reason short, so the ticket's own screen names the file.
+  const s = S.run('audit', 'shop');
+  t('AC1 one shown stuck naming its file on its screen passes', `${s.code} ${s.out.trim()}`, '0 desk-q audit: shop clean');
+  // Spent by the pass's own test (fix-tries.mjs conflictSpent), not by try count alone: a try already
+  // made at the PR's head, or the repair cap reached by tries that each worked.
+  const atHead = { fix_tries: [{ try: 1, kind: 'conflict', head: 'h1', files: ['src/cart.ts'] }] };
+  const H = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty({ ...atHead, pr_status: { ...dirty().pr_status, head: 'h1' } }) }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+  t('AC1 one conflict try made at the PR\'s head counts as spent', ((x) => `${x.code} ${x.out.trim()}`)(H.run('audit', 'shop')), "1 conflict: SH-5's PR #55 is in conflict with no conflict tries left, but shows merging");
+  const N = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty({ ...atHead, pr_status: { ...dirty().pr_status, head: 'h2' } }) }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+  t('AC1 one conflict try made at an older head leaves a try', N.run('audit', 'shop').code, 0);
+  const worked = ['a', 'b', 'c', 'd', 'e'].map((x, i) => ({ try: i + 1, kind: 'conflict', head: `h${x}`, base_sha: `b${x}`, merge_base: `m${x}`, files: ['src/cart.ts'] }));
+  const R = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty({ fix_tries: worked, pr_status: { ...dirty().pr_status, head: 'hf' } }) }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+  t('AC1 the repair cap reached counts as spent', ((x) => `${x.code} ${x.out.trim()}`)(R.run('audit', 'shop')), "1 conflict: SH-5's PR #55 is in conflict with no conflict tries left, but shows merging");
+}
+
+// ---- AC1: the cap shown, on the Queue's head and home's row, is the cap the last pass ran under
+{
+  // desk-q shows config's cap (showing the effective one is #1747's), so a lowered cap breaks on both.
+  const W = world({ tickets: { 'SH-1': RUNNING }, line: { held_by: {}, cap: { config: 3, effective: 1, why: 'machine cap' } }, agents: LIVE });
+  const r = W.run('audit', 'shop');
+  t('AC1 a pass under a lowered cap the screens do not show breaks cap, exit 1', r.code, 1);
+  t('AC3 on the Queue and on home', r.out.trim(), 'cap: queue shows cap 3, but the last pass ran under 1\ncap: home shows cap 3, but the last pass ran under 1');
+  // A pass line from before a config change says nothing of the cap now.
+  const S = world({ tickets: { 'SH-1': RUNNING }, line: { held_by: {}, cap: { config: 2, effective: 1, why: 'machine cap' } }, agents: LIVE });
+  t('AC1 a pass line under another config leaves the cap to config', S.run('audit', 'shop').code, 0);
+}
+
+// ---- AC3: one fixture per invariant, fed to the pure checks
+const base = () => ({
+  repo: 'shop', width: 175, renders: [], lines: [{ view: 'queue', text: 'x'.repeat(175) }],
+  queueRows: ['  Running · 1', '  1  SH-1  ● running', '  Ready · 1', '  2  SH-2  ○ ready'],
+  repoJson: { repo: { running: 1, ready: 1, merging: 0, waiting: 0, needs_you: 0, after_merge: 0 } },
+  workers: { local: 1, cloud: 0 }, liveSids: new Set(['sid-1']),
+  batches: [{ tickets: [{ key: 'SH-1', ...RUNNING }, { key: 'SH-2', ...READY }], base_fix: null }],
+  ready: [{ key: 'SH-2', wait: null, heldBy: {} }], finishing: [], spent: [],
+  countsLine: '● 1 running  ○ 1 ready │ ✓ 0 done, not shown',
+  capLines: [{ view: 'queue', line: 'idle  last pass 1m ago  │  workers 1 of 2 · cap 3' }, { view: 'home', line: '  shop  1m ago  1 of 2 · cap 3' }],
+  passCap: CAP, configCap: 3,
+});
+const names = (v) => [...new Set(auditViews(v).map((b) => b.invariant))].join(',');
+t('AC3 the clean pure fixture has no break', names(base()), '');
+const broken = {
+  render: (v) => { v.renders = [{ view: 'costs JSON', error: 'boom' }]; },
+  counts: (v) => { v.queueRows = ['  Running · 2', '  1  SH-1  ● running', '  Ready · 1', '  2  SH-2  ○ ready']; },
+  workers: (v) => { v.workers = { local: 2, cloud: 0 }; },
+  'ready-hold': (v) => { v.ready = [{ key: 'SH-2', wait: 'waits for SH-1 (collides on src/a.ts, 1 of 1 place taken)', heldBy: { 'SH-2': 'slots' } }]; },
+  finishing: (v) => { v.finishing = [{ key: 'SH-1', fix: { reason: 'red checks', queued_at: minsAgo(3) } }]; },
+  conflict: (v) => { v.spent = [{ key: 'SH-3', pr: 33, group: 'merging', files: ['src/a.ts'], row: '  SH-3  ▸ merging  #33 · merge conflict with main' }]; },
+  cap: (v) => { v.passCap = { config: 3, effective: 2, why: 'memory reservations' }; },
+  width: (v) => { v.lines.push({ view: 'timeline', text: 'y'.repeat(176) }); },
+};
+t('AC3 a fixture breaks each invariant', Object.keys(broken).sort().join(), [...INVARIANTS].sort().join());
+for (const [inv, breakIt] of Object.entries(broken)) {
+  const v = base();
+  breakIt(v);
+  t(`AC3 a fixture breaking ${inv} is named ${inv}, and only that`, names(v), inv);
+}
+{
+  const v = base();
+  v.repoJson.repo.ready = 2;
+  t('AC1 a header count unlike its section\'s rows breaks counts', auditViews(v)[0]?.text, 'the header counts 2 ready but Ready shows 1 row');
+  const h = base();
+  h.countsLine = '● 2 running  ○ 1 ready │ ✓ 0 done, not shown';
+  t('AC1 the header line\'s count unlike its section\'s rows breaks counts', auditViews(h)[0]?.text, 'the header line shows 2 running but Running shows 1 row');
+  h.countsLine = '● 1 running  ○ 1 ready │ ✓ 3 done, not shown │ ▸ merge driver up 2m · last: 5 waiting';
+  t('AC1 the header line is read only up to its first bar', auditViews(h).length, 0);
+  t('headerCounts adds local and cloud running', headerCounts('◆ 1 ticket needs you  ● 1 local · ☁ 2 cloud  ▸ 1 merging').Running, 3);
+  const c = base();
+  c.passCap = { config: 3, effective: 2, why: 'machine cap' };
+  c.capLines = [{ view: 'queue', line: 'workers 1 of 2 · cap 2' }];
+  t('AC1 a lowered cap shown without why breaks cap', auditViews(c)[0]?.text, "queue shows cap 2 without why it differs from config's 3");
+  c.capLines = [{ view: 'queue', line: 'workers 1 of 2 · cap 2 (machine cap; config 3)' }, { view: 'home', line: '  shop  1/2 cap 3' }];
+  t('AC1 a lowered cap shown with why passes, home\'s row is checked too', auditViews(c).map((b) => b.text).join(), 'home shows cap 3, but the last pass ran under 2');
+  const s = base();
+  s.passCap = { config: 2, effective: 1, why: 'machine cap' };
+  t('AC1 a pass cap under another config is not wanted', auditViews(s).length, 0);
+  const n = base();
+  n.capLines = [{ view: 'home', line: '  shop  1m ago' }];
+  t('AC1 a cap left off a line breaks cap', auditViews(n)[0]?.text, "the cap is not on home's line:   shop  1m ago");
+  // ready-hold: a named hold must match on both sides, and another spawn hold is not no hold.
+  const hold = (wait, last) => auditViews({ ...base(), ready: [{ key: 'SH-2', wait, heldBy: { 'SH-2': last } }] }).length;
+  t('ready-hold: memory shown, usage held, breaks', hold('waits for memory (3.1 GiB free)', 'usage'), 1);
+  t('ready-hold: memory shown, memory held, passes', hold('waits for memory (3.1 GiB free)', 'memory'), 0);
+  t('ready-hold: the test lock shown, lock held, passes', hold('waits for the test lock', 'lock'), 0);
+  t('ready-hold: another hold held, none shown, breaks', hold(null, 'other'), 1);
+  t('ready-hold: none held, another hold shown, breaks', hold('workers set to 0', 'none'), 1);
+  t('ready-hold: slots held, workers set to 0 shown, passes', hold('workers set to 0', 'slots'), 0);
+  const f = base();
+  f.finishing = [{ key: 'SH-1', fix: { started: minsAgo(1) } }];
+  t('AC1 a finishing row whose try has started passes', auditViews(f).length, 0);
+  // conflict (issue comment): a PR in conflict with no conflict tries left shows as needs you, naming a file.
+  const spent = (group, files, row) => auditViews({ ...base(), spent: [{ key: 'SH-3', pr: 33, group, files, row }] }).map((b) => b.text).join();
+  t('conflict: needs you naming its file passes', spent('needs', ['src/a.ts'], '  SH-3  ◆ needs you  #33 · still in conflict with main after 2 fix tries: src/a.ts'), '');
+  t('conflict: shown merging breaks', spent('merging', ['src/a.ts'], '  #33 · merge conflict'), "SH-3's PR #33 is in conflict with no conflict tries left, but shows merging");
+  t('conflict: needs you without its file breaks', spent('needs', ['src/a.ts'], '  #33 · still in conflict with main after 2 fix tries'),
+    "SH-3's PR #33 is in conflict with no conflict tries left, but neither its row nor its screen names its conflicting files (src/a.ts)");
+  t('conflict: no file recorded breaks', spent('needs', [], '  #33 · still in conflict'), "SH-3's PR #33 is in conflict with no conflict tries left, and no conflict try recorded its files to name");
+  const w = base();
+  w.liveSids = null;
+  w.workers = { local: 5, cloud: 0 };
+  t('AC1 workers is skipped with the registry unread', auditViews(w).length, 0);
+}
+t('sectionsOf counts the rows under each heading', JSON.stringify(sectionsOf(['  Ready · 2', 'a', 'b', '  Put off · 1', 'c'])), '{"Ready":{"n":2,"rows":2},"Put off":{"n":1,"rows":1}}');
+t('shownHold reads a collision', shownHold('waits for X-1 (shared files)'), 'collision');
+t('shownHold reads a full batch as slots', shownHold('waits for a worker (2 of 2 busy)'), 'slots');
+t('shownHold reads workers set to 0 as other', shownHold('workers set to 0'), 'other');
+t('liveWorkers counts a live base conflict fix and a cloud session in use',
+  JSON.stringify(liveWorkers([{ tickets: [{ state: 'running', location: 'cloud', cloud: { session: 's' } }], base_fix: { running: 'bf' } }], new Set(['bf']))), '{"local":1,"cloud":1}');
+// A pass's run of the audit: an exit 1 naming no break is a run that failed (a module that did not load).
+t('auditOutcome: exit 0 is clean', JSON.stringify(auditOutcome({ status: 0, stdout: 'desk-q audit: shop clean' }, 60000)), '{"breaks":[]}');
+t('auditOutcome: exit 1 with breaks', JSON.stringify(auditOutcome({ status: 1, stdout: 'cap: x\n' }, 60000)), '{"breaks":[{"invariant":"cap","text":"x"}]}');
+t('auditOutcome: exit 1 naming no break did not run', auditOutcome({ status: 1, stdout: '', stderr: 'SyntaxError: x\n' }, 60000).why, 'exited 1: SyntaxError: x');
+t('auditOutcome: a timeout did not run', auditOutcome({ status: null, signal: 'SIGTERM' }, 60000).why, 'no answer within 60s');
+t('auditOutcome: exit 2 did not run', auditOutcome({ status: 2, stderr: 'usage' }, 60000).why, 'exited 2: usage');
+t('parseBreaks reads only known invariants', JSON.stringify(parseBreaks('cap: x\nnoise: y\ndesk-q audit: shop clean')), '[{"invariant":"cap","text":"x"}]');
+
+// ---- pass-metrics: held_by and the effective cap the pass records
+t('heldBy: a collision keeps its reason, the rest take the spawn hold',
+  JSON.stringify(heldBy({ collisions: ['A'], unspawned: ['A', 'B'], why: 'memory' })), '{"A":"collision","B":"memory"}');
+t('heldBy: another spawn hold is other', JSON.stringify(heldBy({ unspawned: ['B'], held: true })), '{"B":"other"}');
+t('heldBy: no hold is full slots', JSON.stringify(heldBy({ unspawned: ['B'] })), '{"B":"slots"}');
+t('effectiveCap: config when nothing lowers it', JSON.stringify(effectiveCap({ config: 3 })), '{"config":3,"effective":3,"why":null}');
+t('effectiveCap: the machine cap lowers it', JSON.stringify(effectiveCap({ config: 3, machineCap: 2 })), '{"config":3,"effective":2,"why":"machine cap"}');
+t('effectiveCap: memory reservations lower it', JSON.stringify(effectiveCap({ config: 3, machineCap: 5, memRoom: 0, running: 1 })), '{"config":3,"effective":1,"why":"memory reservations"}');
+{
+  const S = scratch('desk-q-audit-lines-');
+  writeFileSync(join(S, 'passes.jsonl'), '{"at":"a","cap":{"effective":2}}\n{"at":"b","cap":{"eff');
+  t('latestLine falls back past a torn last line', latestLine(S)?.at, 'a');
+}
+
+// ---- AC2: a pass logs each break as a desk-bug ask, at most once per invariant per day
+{
+  const S = scratch('desk-q-audit-log-');
+  const breaks = [{ invariant: 'cap', text: 'the cap shows 3, but the last pass ran under 2' }, { invariant: 'width', text: 'a' }, { invariant: 'width', text: 'b' }];
+  t('AC2 the first pass of the day logs each invariant', logBreaks(S, breaks, { repo: 'acme__shop', day: '2026-11-28' }).join(), 'cap,width');
+  t('AC2 a second pass that day logs none', logBreaks(S, breaks, { repo: 'acme__shop', day: '2026-11-28' }).join(), '');
+  t('AC2 the next day logs again', logBreaks(S, breaks.slice(0, 1), { repo: 'acme__shop', day: '2026-11-29' }).join(), 'cap');
+  const asks = readAsks(S);
+  // The same break the next day is the ask still open, not a second one.
+  t('AC2 each is a needs-you ask of kind desk-bug', asks.map((a) => a.kind).join(), 'desk-bug,desk-bug');
+  t('AC2 naming the invariant', asks.map((a) => a.invariant).join(), 'cap,width');
+  t('AC2 the text names the invariant and its break', asks[1].text.startsWith("desk bug: desk-q audit found acme__shop's width invariant broken: a (and 1 more)."), true);
+}
+
+console.log(fails ? `\n${fails} failed` : '\nall passed');
+process.exit(fails ? 1 : 0);

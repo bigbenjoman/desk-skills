@@ -245,6 +245,8 @@ const REWRITTEN = [
   ['DS-889', 'it posts at a head nothing has reviewed.', 1], // the verdict rule shortened; desk-review phase-7-post.md holds it whole
   // shortened to fit the Stage 3 file's cap: a hung call now ends at its timeout, and desk-review's Phase 4 holds UNREFUTED
   ['DS-857', 'heartbeating into your log so the orchestrator cannot see the stall', 1],
+  // its last sentence repeated the paragraph's first; cut to fit the DESK_FINDING pointer in the core's cap
+  ['issue-1592', 'so echoing one from Bash records', 1],
 
 ];
 checkRewritten({ t, label: 'AC4', rewritten: REWRITTEN, items: paras });

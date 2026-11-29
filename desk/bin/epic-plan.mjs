@@ -376,6 +376,13 @@ function planOf(children, env) {
 // (an owner table it cannot use).
 const wantsSpine = (v, epic) => (v.needs_person ?? []).some((n) => n.ticket === epic && n.why === 'feature_plan');
 const epicQuestions = (v, epic) => (v.needs_person ?? []).filter((n) => n.ticket === epic && n.why === 'question').map((n) => n.detail);
+// The children plan-batch asks to assign to the person (§3 jira-assign-self, or gh-issue-edit, at `ask`):
+// the person's start is that answer (startPlan seeds with --assign yes), so the plan says so
+// once, in a line for the plan file, or ''.
+export function assignNote(v, epic) {
+  const keys = [...new Set((v.needs_person ?? []).filter((n) => n.ticket !== epic && n.why === 'question' && String(n.detail).includes('--assign yes')).map((n) => n.ticket))];
+  return keys.length ? `\nStarting it assigns ${keys.join(', ')} to you, as no one has ${keys.length === 1 ? 'it' : 'them'}: your start is the answer to the assign question above.\n` : '';
+}
 
 // queue.mjs in the batch `env` names: -> (args) => null, or why it refused.
 const queueIn = (env) => (args) => { const r = node('queue.mjs', args, env); return r.status === 0 ? null : lastLine(r); };
@@ -474,7 +481,7 @@ export async function startEpic(key, rec, { by = 'hand', claude = 'claude', say 
 
   const planPath = planFile(state);
   mkdirSync(state, { recursive: true });
-  writeFileSync(planPath, `# The plan for ${key}\n\n${[].concat(v.message ?? []).join('\n')}\n${ask ? `\nBefore it can start, ${ask}.\n` : ''}`);
+  writeFileSync(planPath, `# The plan for ${key}\n\n${[].concat(v.message ?? []).join('\n')}\n${assignNote(v, key)}${ask ? `\nBefore it can start, ${ask}.\n` : ''}`);
   const q = queueIn(env);
   // A child parked for its own reason (a lane C or D park, a size) keeps that park, its hold beside it.
   const admit = (c) => q(['admit', c, '--by', by, '--hold', key]);
@@ -628,7 +635,9 @@ function startPlan({ epic, state, env, children }) {
   }
   const late = unsettled(v);
   if (late) return late;
-  const seed = node('plan-batch.mjs', ['--json', ...(spine ? [spine] : []), ...children], { ...env, AUTOPILOT_WRITE_QUEUE: '1' });
+  // The person's start answers plan-batch's one assign question as well: the plan they approved
+  // said starting assigns its unassigned children to them (assignNote). At §3 `no` it assigns nothing.
+  const seed = node('plan-batch.mjs', ['--json', '--assign', 'yes', ...(spine ? [spine] : []), ...children], { ...env, AUTOPILOT_WRITE_QUEUE: '1' });
   let sv = null;
   try { sv = JSON.parse(seed.stdout); } catch { /* reported below */ }
   if (!sv || sv.status === 'error') return { why: `plan-batch did not seed it (${sv?.message ?? lastLine(seed)})` };
@@ -675,7 +684,7 @@ function editPlan({ epic, state, env, children, edit, claude }) {
   const q = queueIn(env);
   const dropped = e.drop.reduce((w, c) => w ?? q(['drop', c]), null);
   if (dropped) return { why: `your edit could not be applied: its queue could not be written (${dropped})` };
-  writeFileSync(planFile(state), `# The plan for ${epic}\n\n${[].concat(v.message ?? []).join('\n')}\n\nEdited on your answer: ${edit}\n`);
+  writeFileSync(planFile(state), `# The plan for ${epic}\n\n${[].concat(v.message ?? []).join('\n')}\n${assignNote(v, epic)}\nEdited on your answer: ${edit}\n`);
   const s = startPlan({ epic, state, env, children: kept });
   const did = `your edit to ${epic}'s plan was applied${e.drop.length ? `, and ${e.drop.join(', ')} left the batch` : ''}`;
   return s.why ? { why: `${did}, but ${s.why}` } : { lines: [did, ...s.lines] };

@@ -55,7 +55,8 @@
 //     park a pass settles waits on an Actions run or a PR's checks. Each idle tick refreshes the
 //     batch's heartbeat (so desk-q and needs-you read it as run, not stopped), and still runs the
 //     check-in (killed past 5 minutes, DESK_CHECKIN_TIMEOUT_MS) and moves the weekly maintenance
-//     window and the auto-release on (maintenance.mjs step), pushing what the step pushes.
+//     window and the auto-release on (maintenance.mjs step), pushing what the step pushes, and runs the
+//     batch's findings filing (desk-findings.mjs step) once it is due.
 // Each tick also keeps `code` in supervisor.json: the installed version (installed.mjs), and whether
 // this agent and the running merge driver started at an older one (`old_code`). It records what that
 // tick saw; desk-q judges old code for itself, from the loaded agent's plist and the driver's lock.
@@ -110,6 +111,7 @@ import { limitName, resetText } from './usage-limit.mjs';
 import { lastBeat, writeBeat } from './borrow.mjs';
 import { recordAsks } from './ask-ledger.mjs';
 import { raised, duePushes, markPushed } from './question-arms.mjs';
+import { due as findingsDue } from './desk-findings.mjs';
 import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine } from './decider.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -832,7 +834,11 @@ function idleBeat(state, q) {
 const CHECKIN_TIMEOUT_MS = Number(process.env.DESK_CHECKIN_TIMEOUT_MS) || 5 * 60 * 1000;
 function idleCheckin(state, s, log, stamp, { maintenance = true } = {}) {
   // Both are the repo's, not a batch's: a tick with several idle batches runs each once.
-  if (maintenance && firstTime('maintenance')) idleMaintenance(state, s, log, stamp);
+  // Maintenance moves the weekly window and the auto-release on; its log says the rest.
+  if (maintenance && firstTime('maintenance')) idleStep(state, s, log, stamp, { script: 'maintenance.mjs', what: 'maintenance' });
+  // The findings log is the batch's, so each idle batch's step runs (desk-findings.mjs, at most once a
+  // day under config §3 desk-file-findings).
+  if (maintenance && findingsDue(state)) idleStep(state, s, log, stamp, { script: 'desk-findings.mjs', what: 'findings', env: { ...process.env, DESK_AUTOPILOT_STATE: state } });
   if (!firstTime('checkin')) return;
   const r = spawnSync(process.execPath, [join(HERE, 'digest.mjs'), 'checkin'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: CHECKIN_TIMEOUT_MS, killSignal: 'SIGKILL' });
   if (r.error?.code === 'ETIMEDOUT') {
@@ -856,17 +862,17 @@ function pushOnce(state, s, log, stamp, what, p) {
   if (!err) { s.notified.push(p.key); sentThisTick.add(p.key); writeState(state, s); }
 }
 
-// An idle batch runs no pass, so the weekly maintenance window and the auto-release are moved on here;
-// their log says the rest. What the step pushes goes out once per key, as a pass's push would.
-function idleMaintenance(state, s, log, stamp) {
-  const r = spawnSync(process.execPath, [join(HERE, 'maintenance.mjs'), 'step'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: PASS_TIMEOUT_MS });
+// An idle batch runs no pass, so a pass's scheduled steps run from here: `script step`, whose JSON
+// {lines, push} is logged as `idle <what>`, and each push sent once per key, as a pass's would.
+function idleStep(state, s, log, stamp, { script, what, env = process.env }) {
+  const r = spawnSync(process.execPath, [join(HERE, script), 'step'], { cwd: process.cwd(), env, encoding: 'utf8', timeout: PASS_TIMEOUT_MS });
   let m;
   try { m = JSON.parse(String(r.stdout ?? '').trim()); } catch {
-    log([`== ${stamp()} idle maintenance: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ')})`]);
+    log([`== ${stamp()} idle ${what}: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ')})`]);
     return;
   }
-  if (m.lines?.length) log([`== ${stamp()} idle maintenance:`, ...m.lines]);
-  for (const p of Array.isArray(m.push) ? m.push : []) pushOnce(state, s, log, stamp, 'idle maintenance', p);
+  if (m.lines?.length) log([`== ${stamp()} idle ${what}:`, ...m.lines]);
+  for (const p of Array.isArray(m.push) ? m.push : []) pushOnce(state, s, log, stamp, `idle ${what}`, p);
 }
 
 function runPass(state, q, s, log, stamp, intake = []) {

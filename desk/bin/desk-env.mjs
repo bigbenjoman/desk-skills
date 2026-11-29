@@ -705,7 +705,7 @@ export function admitInRepo(p, key, { by }) {
   const env = otherRepoEnv();
   for (const k of [...PER_REPO_ENV, 'DESK_AUTOPILOT_STATE', 'AUTOPILOT_WRITE_QUEUE']) delete env[k];
   Object.assign(env, { DESK_REPO_DIR: p.root, DESK_REPO_ROOT: p.root, DESK_ADMIT_FROM: from });
-  const x = spawnSync(process.execPath, [intake, 'admit', key, '--by', by, '--json'], { cwd: p.root, env, encoding: 'utf8', maxBuffer: 64 << 20 });
+  const x = spawnSync(process.execPath, [intake, 'admit', key, '--by', by, '--json', '--assign', 'no'], { cwd: p.root, env, encoding: 'utf8', maxBuffer: 64 << 20 });
   let out = null;
   try { out = JSON.parse(String(x.stdout ?? '').trim().split('\n').pop()); } catch { /* no report: the exit and stderr say why */ }
   const mine = (out?.lines ?? []).filter((l) => l.includes(key));
@@ -733,6 +733,12 @@ function writeWithBackup(path, text, { dated = false } = {}) {
 export function configValue(id) {
   const parsed = parseConfig();
   return id === 'suite-weight' ? suiteWeightFrom(parsed).value : configValueIn(parsed, id);
+}
+
+// §1 Jira account id, or null where it is unset, `none` or a TODO.
+export function personOf(raw = configValue('jira-account-id')) {
+  const v = String(raw ?? '').trim().replace(/^`|`$/g, '');
+  return v && !isNone(v) && !/^todo\b/i.test(v) ? v : null;
 }
 
 // The main checkout a config's repo settings live in: its §2 Primary repo root, else (with `cwd`,
