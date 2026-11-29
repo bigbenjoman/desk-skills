@@ -46,6 +46,10 @@ jobs:
       - name: The prose baseline does not grow
         if: github.event_name == 'pull_request'
         run: node tests/prose_baseline_guard.mjs --base HEAD^1
+      # The scripts in tests/fixtures/script_line_counts.json stay within their counts, which only go down.
+      - name: The script line counts do not rise
+        if: github.event_name == 'pull_request'
+        run: node tests/script_line_counts.mjs --base HEAD^1
       - name: Choose the suites
         id: scope
         env:
