@@ -146,11 +146,15 @@ const CI_RUN = /\b(?:wait(?:s|ing)?\s+(?:on|for)|until)\s+(?:the\s+)?(?:(?:CI|Gi
 // approved", "waiting on PR #9, which is approved", "waiting on the approved PR to merge", "no approval
 // needed"): the words between stop at a comma, and approved or signed off counts only as what is waited
 // for ("until it is approved", "until Ben has signed off", "once signed off", "waiting for PR #9 to be
-// approved", "needs to be approved"), never as an adjective.
+// approved", "needs to be approved", "until it's approved", "until Ben signs it off"), never as an adjective.
 const WORDS_TO = String.raw`(?:(?!(?:no|not|without)\b)[^\s.,;:!?]+\s+){0,4}?`;
-const SIGN_OFF = String.raw`(?:approv(?:al|e|es)|sign(?:s|ing)?[- ]?off|sign-?off)\b`;
-const SIGNED_OFF = String.raw`(?:approved|signed[- ]?off)\b`;
-const BE = String.raw`(?:(?:is|are|was|were|be|been|gets?|got)\s+|(?:has|have|had)\s+(?:been\s+)?)`;
+// Between sign and off: a hyphen, a space, or a short object ("sign it off", "signed the script off").
+const SEP = String.raw`(?:[- ]|\s+(?:[^\s.,;:!?]+\s+){1,2}?)`;
+const SIGN_OFF = String.raw`(?:approv(?:al|e|es)|sign(?:s|ing)?${SEP}?off|sign-?off)\b`;
+const SIGNED_OFF = String.raw`(?:approved|signed${SEP}?off)\b`;
+// A be or have: its own word, or contracted onto a pronoun ("it's", "they've"), never onto a noun,
+// where 's is as often a possessive ("until Ben's approved PR merges").
+const BE = String.raw`(?:(?:is|are|was|were|be|been|gets?|got)\s+|(?:has|have|had)\s+(?:been\s+)?|(?:it|he|she|they|we|you|i)['’](?:s|re|ve|d)\s+(?:been\s+)?)`;
 const TO_BE = String.raw`(?:to\s+(?:be|get)\s+|being\s+)`;
 // The subject before that be: no relative clause ("until the PR that was approved merges").
 const SUBJECT = String.raw`(?:(?!(?:no|not|without|that|which|who)\b)[^\s.,;:!?]+\s+){0,4}?`;
