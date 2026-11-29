@@ -397,7 +397,8 @@ node --input-type=module -e "import { deciderItems, presort, handItems } from '$
 check "DS-1092 AC3: (setup) X's line was handed on while it ran" 'handed | grep -q "^X|"'
 out=$(tick)
 check "DS-1092 AC3: once X is done its line is dropped: no session, not handed on, off the digest" '[ "$(calls)" = 0 ] && [ -z "$(handed | grep "^X|")" ] && grep -q "^decider: taken off the digest, each ticket is done: X$" "$LOG"'
-check "DS-1092 AC3: presort drops a done ticket's line" '[ "$(node --input-type=module -e "import { deciderItems, presort } from '"'"'$B/decider.mjs'"'"'; const r = presort(deciderItems({ waiting: [process.argv[1]] }, { tickets: { X: { key: '"'"'X'"'"', state: '"'"'done'"'"' } } })); console.log(r.drop.length, r.hand.length, r.ask.length);" "$XL")" = "1 0 0" ]'
+out=$(node --input-type=module -e "import { deciderItems, presort } from '$B/decider.mjs'; const r = presort(deciderItems({ waiting: [process.argv[1]] }, { tickets: { X: { key: 'X', state: 'done' } } })); console.log(r.drop.length, r.hand.length, r.ask.length);" "$XL")
+check "DS-1092 AC3: presort drops a done ticket's line" '[ "$out" = "1 0 0" ]'
 
 # ---- DS-334: a park asking again what its last requeue cleared is handed on -------------------------
 # Two of DS-313's real parks, a requeue apart: the same conflict, worded afresh.
