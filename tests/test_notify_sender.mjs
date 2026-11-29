@@ -145,8 +145,6 @@ holdKeys(fresh, ['digest:x']);
 t('a key held this tick is kept before it is recorded as told', fresh.held, ['digest:x']);
 t('routeOf opens the ticket a production key names', routeOf('studia__studia-web', { key: 'urgent:studia__studia-web:SV-4021' }), '/inbox/studia__studia-web/SV-4021/parked');
 t('routeOf prefers a push\'s own ticket', routeOf('acme__widgets', { key: 'digest:x', ticket: 'DS-1' }), '/inbox/acme__widgets/DS-1/parked');
-t('routeOf names the push\'s own kind where it is shaped as one', [routeOf('acme__widgets', { key: 'q', ticket: 'DS-1', kind: 'triage' }), routeOf('acme__widgets', { key: 'q', ticket: 'DS-1', kind: 'handed on' })],
-  ['/inbox/acme__widgets/DS-1/triage', '/inbox/acme__widgets/DS-1/parked']);
 t('routeOf opens the Inbox for a push with no ticket', routeOf('acme__widgets', { key: 'digest:x' }), '/inbox');
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

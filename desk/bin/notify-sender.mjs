@@ -101,13 +101,12 @@ export function notifierFresh(dir = notifierDir(), now = Date.now(), isAlive = a
 }
 
 // Where Desk opens when the notification is clicked: the Inbox on the push's ticket where it names one,
-// as /inbox/<repo>/<key>/<kind> (desktop-architecture.md §5 `notify`). The kind is the push's own where
-// it is an Inbox kind's shape, else `parked`, as every ticket a push names is parked or waiting; the
-// Inbox opens another item of that ticket when none is of that kind.
+// as /inbox/<repo>/<key>/<kind> (desktop-architecture.md's `notify` event). The kind is `parked`, as
+// every ticket a push names is parked or waiting; the Inbox opens another item of that ticket when none
+// is of that kind.
 export function routeOf(slug, push) {
   const ticket = push?.ticket ?? (/^urgent:[^:]+:(.+)$/.exec(String(push?.key ?? ''))?.[1]);
-  const kind = /^[a-z][a-z0-9-]{0,39}$/.test(push?.kind ?? '') ? push.kind : 'parked';
-  return ticket && slug ? `/inbox/${encodeURIComponent(slug)}/${encodeURIComponent(ticket)}/${kind}` : '/inbox';
+  return ticket && slug ? `/inbox/${encodeURIComponent(slug)}/${encodeURIComponent(ticket)}/parked` : '/inbox';
 }
 
 // One notification, by whichever sender is on now. `show` is notify.mjs's notify.
