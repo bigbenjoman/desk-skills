@@ -24,6 +24,7 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { parsePs as parsePsRows, psRows } from './ps-rows.mjs';
+import { quantile } from './quantile.mjs';
 
 const num = (v) => (v == null || String(v).trim() === '' ? NaN : Number(String(v).trim()));
 const round1 = (n) => Math.round(n * 10) / 10;
@@ -227,11 +228,7 @@ export const modeLine = (floor) => `you're using this computer: local cap ${floo
 // plus a margin of `marginPct` of it, at least `minGb` GB and `minCpu` cores.
 export const CALIBRATE = Object.freeze({ minutes: 5, everyS: 10, marginPct: 10, minGb: 0.5, minCpu: 0.25 });
 
-const median = (xs) => {
-  const s = [...xs].sort((a, b) => a - b);
-  const m = s.length >> 1;
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
-};
+const median = (xs) => quantile(xs, 0.5);
 
 // Readings [{ gb, cpu }] -> { gb, cpu, medianGb, medianCpu, marginGb, marginCpu, n }, or null for none.
 export function baselineOf(readings, { marginPct = CALIBRATE.marginPct, minGb = CALIBRATE.minGb, minCpu = CALIBRATE.minCpu } = {}) {
