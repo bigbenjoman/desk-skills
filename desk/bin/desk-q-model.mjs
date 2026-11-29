@@ -2867,13 +2867,36 @@ export function loginsNow(repos, now) {
 }
 // A row naming the default's own email runs on the default, so it is not pinned elsewhere.
 function claudeSide(repos, now, subs) {
-  const { defaults: { claude: login }, bySlug } = loginUses(subs);
+  const uses = loginUses(subs);
+  const { defaults: { claude: login }, bySlug } = uses;
   if (!login) return null;
   const reading = readUsage({ dirs: stateDirs({ self: usageDir() }), login, now });
   const on = (s) => s.source === 'default' || s.login?.dir === login.dir;
+  const limit = limitOf({ out: holdOut(repos, login, now), reading }, now);
   return { login, name: loginLabel(login), reading, n: claudeLogins().length, pinned: [...bySlug.values()].filter((s) => !on(s)).length, bySlug,
-    follows: (slug) => !bySlug.has(slug) || on(bySlug.get(slug)),
-    limit: limitOf({ out: holdOut(repos, login, now), reading }, now) };
+    follows: (slug) => !bySlug.has(slug) || on(bySlug.get(slug)), limit, others: othersOn(repos, now, login, uses, limit) };
+}
+// The Claude logins other than the default `def` that new work runs on: each one a configured repo is
+// pinned to, and the fallback while it takes the new work of the repos following the default (a pass
+// here recorded the switch in its queue's login_fallback and that limit has not reset, or the default is
+// at its limit `limit` and the fallback is not). Each is a side { login, name, reading, pinned, fallback },
+// `pinned` how many repos are pinned to it; the most repos pinned first.
+function othersOn(repos, now, def, uses, limit) {
+  const dirs = stateDirs({ self: usageDir() });
+  const byDir = new Map();
+  const add = (l) => {
+    if (!byDir.has(l.dir)) byDir.set(l.dir, { login: l, name: loginLabel(l), reading: readUsage({ dirs, login: l, now }), pinned: 0, fallback: false });
+    return byDir.get(l.dir);
+  };
+  for (const s of uses.pinned) if (s.login.dir !== def.dir) add(s.login).pinned++;
+  const fb = uses.fallback;
+  if (fb && fb.dir !== def.dir) {
+    const live = (rec) => rec?.login === fb.name && !(rec.resets_at != null && now >= rec.resets_at * 1000);
+    const switched = withOthers(repos).some((r) => (r.batches ?? [r]).some((b) => live(b.q?.login_fallback)));
+    const room = () => !limitOf({ out: holdOut(repos, fb, now), reading: readUsage({ dirs, login: fb, now }) }, now);
+    if (switched || (limit && room())) add(fb).fallback = true;
+  }
+  return [...byDir.values()].sort((a, b) => b.pinned - a.pinned || a.name.localeCompare(b.name));
 }
 function codexSide(now, subs) {
   const login = toolDefault(subs, 'codex');
@@ -2925,20 +2948,28 @@ export function usageLine({ reading, running, held, heldBy }, { now, solid = fal
 // many repos are pinned elsewhere. The Codex line has no "as of" or pace note: its reading changes only
 // when Codex is used, which logs anew. The names take the longest one's width, so the two lines' bars
 // line up. Weekly pace is judged on desk-q's own login (usageOf), which need not be the one named, so a
-// hold is the note alone. Only the Claude default has a line: the Usage tab (view 6) lists every login.
-function loginLine(tool, s, { now, solid = false, nameW = 0 }, { held = false, heldBy = [], running = null } = {}) {
+// hold is the note alone. Of the other Claude logins, only one new work runs on (claudeSide's `others`: a
+// repo pinned to it, or the fallback taking the default's new work) has a line, under the default's,
+// saying why it is shown; the Usage tab (view 6) lists every login.
+const repoCount = (n) => `${n} repo${n === 1 ? '' : 's'} pinned`;
+function loginLine(tool, s, { now, solid = false, nameW = 0 }, { held = false, heldBy = [], running = null } = {}, why = null) {
   const r = s.reading;
   const segs = [[pad(tool, 8), GREY], [`${s.name.padEnd(nameW)}  `, null]];
   if (r?.at == null) segs.push(['no reading yet', GREY]);
   else segs.push(...barSegs(r, false, now, solid));
-  segs.push([`  │ default${s.pinned ? ` · ${s.pinned} repo${s.pinned === 1 ? '' : 's'} pinned` : ''}`, GREY]);
+  segs.push([`  │ ${why ?? `default${s.pinned ? ` · ${repoCount(s.pinned)}` : ''}`}`, GREY]);
   segs.push(...tailSegs(r, { running, held, heldBy }, now));
   return segLine(segs.filter(([x]) => x));
 }
+// Why another Claude login has a line: the fallback, that new work runs on it, and how many repos are pinned to it.
+const otherWhy = (s) => [...(s.fallback ? ['fallback'] : []), 'new work runs here', ...(s.pinned ? [repoCount(s.pinned)] : [])].join(' · ');
 export function usageLines(u, opts) {
   const l = u.logins;
-  const o = { ...opts, nameW: Math.max(0, ...[l?.claude, l?.codex].map((s) => s?.name.length ?? 0)) };
-  return [l?.claude ? loginLine('Claude', l.claude, o, u) : usageLine(u, opts), ...(l?.codex ? [loginLine('Codex', l.codex, o)] : [])];
+  const others = l?.claude?.others ?? [];
+  const o = { ...opts, nameW: Math.max(0, ...[l?.claude, l?.codex, ...others].map((s) => s?.name.length ?? 0)) };
+  return [l?.claude ? loginLine('Claude', l.claude, o, u) : usageLine(u, opts),
+    ...others.map((s) => loginLine('', s, o, { running: u.running }, otherWhy(s))),
+    ...(l?.codex ? [loginLine('Codex', l.codex, o)] : [])];
 }
 
 // The Claude default at its limit `l` ({ type, at }, from limitOf): which limit, until when, and that its
