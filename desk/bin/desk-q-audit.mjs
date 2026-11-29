@@ -48,9 +48,10 @@ export function sectionsOf(rows) {
 }
 
 // The hold a ready row's wait words (desk-q startWait) name, as pass-metrics.mjs heldBy's reasons:
-// collision, memory, lock, usage, slots or other, `none` for a row with no hold.
+// collision, memory, lock, usage, slots, archive or other, `none` for a row with no hold.
 export function shownHold(wait) {
   if (wait == null) return 'none';
+  if (/^waits for you to archive cloud session /.test(wait)) return 'archive';
   if (/\(collides on |\(shared files\)/.test(wait)) return 'collision';
   if (/\bmemory\b/.test(wait)) return 'memory';
   if (/\btest (lock|suite)\b/.test(wait)) return 'lock';
@@ -95,7 +96,7 @@ export function liveWorkers(batches, liveSids) {
   return { local, cloud };
 }
 
-const NAMED_HOLDS = ['memory', 'lock', 'usage'];
+const NAMED_HOLDS = ['memory', 'lock', 'usage', 'archive'];
 
 const checks = {
   render: (v) => (v.renders ?? []).map((r) => `${r.view} does not render: ${r.error}`),

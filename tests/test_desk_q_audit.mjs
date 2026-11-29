@@ -218,6 +218,11 @@ for (const [inv, breakIt] of Object.entries(broken)) {
   t('ready-hold: another hold held, none shown, breaks', hold(null, 'other'), 1);
   t('ready-hold: none held, another hold shown, breaks', hold('workers set to 0', 'none'), 1);
   t('ready-hold: slots held, workers set to 0 shown, passes', hold('workers set to 0', 'slots'), 0);
+  // issue-1785: a fix try held on its cloud PR's session archive is that hold on both sides.
+  const arch = 'waits for you to archive cloud session https://claude.ai/code/session_01X (needs-you)';
+  t('issue-1785 ready-hold: archive shown, archive held, passes', hold(arch, 'archive'), 0);
+  t('issue-1785 ready-hold: archive shown, slots held, breaks', hold(arch, 'slots'), 1);
+  t('issue-1785 ready-hold: archive held, none shown, breaks', hold(null, 'archive'), 1);
   const f = base();
   f.finishing = [{ key: 'SH-1', fix: { started: minsAgo(1) } }];
   t('AC1 a finishing row whose try has started passes', auditViews(f).length, 0);
@@ -252,6 +257,9 @@ t('heldBy: a collision keeps its reason, the rest take the spawn hold',
   JSON.stringify(heldBy({ collisions: ['A'], unspawned: ['A', 'B'], why: 'memory' })), '{"A":"collision","B":"memory"}');
 t('heldBy: another spawn hold is other', JSON.stringify(heldBy({ unspawned: ['B'], held: true })), '{"B":"other"}');
 t('heldBy: no hold is full slots', JSON.stringify(heldBy({ unspawned: ['B'] })), '{"B":"slots"}');
+t('issue-1785 heldBy: a fix try waiting on its cloud session archive is archive, over slots',
+  JSON.stringify(heldBy({ unspawned: ['A', 'B'], archive: ['A'] })), '{"A":"archive","B":"slots"}');
+t('issue-1785 shownHold reads the archive wait', shownHold('waits for you to archive cloud session session_01X (needs-you)'), 'archive');
 t('effectiveCap: config when nothing lowers it', JSON.stringify(effectiveCap({ config: 3 })), '{"config":3,"effective":3,"why":null}');
 t('effectiveCap: the machine cap lowers it', JSON.stringify(effectiveCap({ config: 3, machineCap: 2 })), '{"config":3,"effective":2,"why":"machine cap"}');
 t('effectiveCap: memory reservations lower it', JSON.stringify(effectiveCap({ config: 3, machineCap: 5, memRoom: 0, running: 1 })), '{"config":3,"effective":1,"why":"memory reservations"}');
