@@ -255,7 +255,7 @@ export function timedOut(view, notes = () => null) {
 // The failed jobs of a run its runner lost or killed (gate.mjs runnerFault), as [{ job, why }], where every
 // other failed job is accounted for: one of `explained` (its timeouts), or a red check's own job (`gates`)
 // that started once every other job of the run had ended (skipped ones aside), as a summary gate failing
-// only because the jobs it needs did starts. [] otherwise. notes(jobId): the job's annotations as GitHub gives them.
+// only because the jobs it needs did. [] otherwise. notes(jobId): the job's annotations as GitHub gives them.
 export function runnerLost(view, notes = () => null, gates = [], explained = []) {
   const jobs = Array.isArray(view?.jobs) ? view.jobs : [];
   const lost = [], rest = [];
