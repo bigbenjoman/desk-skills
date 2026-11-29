@@ -1305,14 +1305,19 @@ switch (cmd) {
     break;
   }
 
-  // `local <KEY>`: `set <KEY> location=local`, which pins it to this computer until `location=auto`
-  // (queue-writer.mjs LOCATIONS).
+  // `local <KEY> [--reason <why>]`: `set <KEY> location=local [pinned=<why>]`, which pins it to this
+  // computer until `location=auto` (queue-writer.mjs LOCATIONS). `--reason login-trust:<login>` says
+  // the pin stands only while that login has not trusted the checkout: the pass clears it once it has
+  // (pass.mjs trustPins, issue-1840). A pin with no reason, or any other, is the person's to clear.
   case 'local': {
-    const [key] = args;
-    if (!key) throw new Error('usage: queue.mjs local <TICKET>');
-    applySet(ticket(q, key), ['location=local']);
+    const ri = args.indexOf('--reason');
+    const reason = ri >= 0 ? args[ri + 1] : null;
+    if (ri >= 0 && !reason) throw new Error('usage: queue.mjs local <TICKET> [--reason <why>]');
+    const [key] = ri >= 0 ? args.filter((_, i) => i !== ri && i !== ri + 1) : args;
+    if (!key) throw new Error('usage: queue.mjs local <TICKET> [--reason <why>]');
+    applySet(ticket(q, key), ['location=local', ...(reason ? [`pinned=${reason}`] : [])]);
     save(q);
-    console.log(`${key}: location=local (pinned to this computer; queue.mjs set ${key} location=auto clears it)`);
+    console.log(`${key}: location=local${reason ? ` pinned=${reason}` : ''} (pinned to this computer; queue.mjs set ${key} location=auto clears it)`);
     break;
   }
 

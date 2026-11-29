@@ -3799,6 +3799,33 @@ runSteps({
   });
 }
 
+// ---- trust pins (issue-1840) ---------------------------------------------
+// A pin to this computer made because the login cloud sessions start on had not trusted this checkout
+// carries `pinned: login-trust:<login>` (queue.mjs local <KEY> --reason login-trust:<login>). Once that
+// login trusts it (logins.mjs untrustedRepos, the check `desk-env logins check` runs), every such pin
+// on a ticket that has not started is cleared (location=auto), and the pass says so in one line. A pin
+// with no reason or another one is left, and so is a ticket that has started: running, finished, or
+// one with a session, a cloud record or a start placement (a requeued ticket keeps its place).
+{
+  const cloudLogin = INHERITS ? OWN_LOGIN : REPO_SUB.login;
+  const reason = cloudLogin ? `login-trust:${cloudLogin.name}` : null;
+  const unstarted = (t) => ['queued', 'triaged', 'parked'].includes(t.state) && !t.session_id && !t.cloud && !t.start_place;
+  const trustPin = (t) => t.pinned === reason && t.location === 'local' && unstarted(t);
+  const pins = reason ? Object.values(queue().tickets).filter(trustPin) : [];
+  if (pins.length && !cloudUntrusted(cloudLogin)) {
+    const keys = pins.map((t) => t.key);
+    // Only while it is still that pin on an unstarted ticket, now and under the lock at the write.
+    if (!DRY) {
+      for (const k of keys) {
+        const args = ['set', k, 'location=auto', 'pinned=null'];
+        const w = QW.apply(args, { when: trustPin });
+        if (!w.ok) report.failed.push(refusedLine(args, 'not recorded', w.why));
+      }
+    }
+    report.advanced.push(`cloud trust: claude ${cloudLogin.name} now trusts this checkout, so ${DRY ? 'would clear' : 'cleared'} the local pin${keys.length === 1 ? '' : 's'} it made on ${keys.join(', ')}; placement at start decides where ${keys.length === 1 ? 'it runs' : 'they run'}`);
+  }
+}
+
 // ---- spawn ---------------------------------------------------------------
 const fresh = queue();
 const all = Object.values(fresh.tickets);
