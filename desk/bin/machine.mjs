@@ -115,6 +115,27 @@ const onOffRule = (key, why) => ({ text: true, problem: (v) => (ON_OFF.includes(
 // budget of test-lock-slots x test-cap (leases.mjs's job pool). Off unless the row is exactly `on`.
 export const JOB_TOKENS_KEY = 'job-tokens';
 export const jobTokensOn = (v) => String(v ?? '').trim() === 'on';
+// The lock-priority lever: a base sync's or red-main repair's run (lock-priority.mjs) takes the head of
+// the lock queue and is never skipped after a long wait. `log` only records the would-reorder lines,
+// `on` acts. Anything else, and an unset row, reads as off.
+export const LOCK_PRIORITY_KEY = 'lock-priority-repair';
+const LOCK_PRIORITY_MODES = Object.freeze(['off', 'log', 'on']);
+export const lockPriorityMode = (v) => { const s = String(v ?? '').trim(); return LOCK_PRIORITY_MODES.includes(s) ? s : 'off'; };
+// Cloud cap: adjust from data (cloud-cap.mjs reads them). Here, as this file imports nothing: some
+// suites run it on its own.
+export const CLOUD_ADJUST_KEY = 'cloud-cap-adjust';
+export const CLOUD_WINDOW_KEY = 'cloud-cap-window-min';
+export const CLOUD_ADJUST_FORM = /^on\s+(\d+)\s*-\s*(\d+)$/;
+// What is wrong with a cloud-cap-adjust value, or null: `off`, or `on <floor>-<ceiling>` with the floor
+// at most the ceiling.
+export function cloudAdjustProblem(raw) {
+  const v = String(raw ?? '').trim();
+  if (v === 'off') return null;
+  const m = CLOUD_ADJUST_FORM.exec(v);
+  if (!m) return `\`${CLOUD_ADJUST_KEY}\` is "${v}": want off, or on <floor>-<ceiling> (e.g. on 2-8)`;
+  if (Number(m[1]) > Number(m[2])) return `\`${CLOUD_ADJUST_KEY}\` is "${v}": want the floor (${m[1]}) at most the ceiling (${m[2]})`;
+  return null;
+}
 // The bench's quota settings: Sizing rows no proposal makes, set by `desk-env machine set` from the
 // user's answers and read by bench-quota.mjs.
 export const BENCH_CAP_KEY = 'bench-cap-points';
@@ -135,6 +156,14 @@ const BENCH_RULES = Object.freeze({
     'on gives a small light run (tests/related.sh) one light slot of its own, outside light-lock-max; off when unset'),
   [JOB_TOKENS_KEY]: onOffRule(JOB_TOKENS_KEY,
     'on makes each suite tests/run.sh starts hold one of test-lock-slots x test-cap job tokens across the machine; off when unset'),
+  [LOCK_PRIORITY_KEY]: { text: true, problem: (v) => (LOCK_PRIORITY_MODES.includes(v) ? null : `\`${LOCK_PRIORITY_KEY}\` is "${v}": want off, log or on`),
+    why: 'log records where a base sync or red-main repair waiting for a lock slot would go to the head of the queue; on moves it there (with lease-kinds slot=on) and never skips its wait; off when unset' },
+  // The WSL page-cache reclaim (vmmem-reclaim.mjs): off unless `on`, its gap and interval 3 GB and 5
+  // minutes when unset.
+  'vmmem-reclaim': onOffRule('vmmem-reclaim',
+    'on drops the Linux page cache and compacts memory on WSL when vmmem is vmmem-reclaim-gap-gb over RSS, and before VMMEM-HIGH holds spawns; off when unset'),
+  'vmmem-reclaim-gap-gb': { ok: (n) => n > 0, want: 'a number of GB over 0', why: 'GB vmmem must be over Linux RSS before the WSL reclaim runs; 3 when unset' },
+  'vmmem-reclaim-interval-min': { ok: (n) => n > 0, want: 'a number of minutes over 0', why: 'minutes the WSL reclaim waits after a run before it runs again; 5 when unset' },
   // The person-in-use rows (person-use.mjs): each unset reads as its default, worked out from the
   // profile's memory-gb and cpu-cores.
   'person-use': onOffRule('person-use',
@@ -146,9 +175,26 @@ const BENCH_RULES = Object.freeze({
   'person-use-cpu': { ok: (n) => n > 0, want: 'a number of CPU cores over 0', why: 'CPU cores over person-baseline-cpu that read as the person using this computer' },
   'person-use-floor': { ok: (n) => Number.isInteger(n) && n >= 0, want: 'a whole number of local workers', why: 'the local cap while the person uses this computer, for local-only tickets' },
   'person-use-calm-min': { ok: (n) => n >= 0, want: 'a number of minutes', why: 'minutes the person\'s use must stay under the threshold before the local cap comes back' },
+  // The worker-cap rows (worker-cap.mjs): each unset reads as its default, worked out from the profile.
+  'worker-cap-adjust': onOffRule('worker-cap-adjust',
+    'on raises or lowers the cap in autopilot-concurrency by one from measured memory, swap, lock waits, usage and open PRs, between worker-cap-floor and worker-cap-ceiling; off when unset'),
+  'worker-cap-floor': { ok: (n) => Number.isInteger(n) && n >= 1, want: 'a whole number of workers, 1 or more', why: 'the lowest local worker cap worker-cap-adjust lowers to' },
+  'worker-cap-ceiling': { ok: (n) => Number.isInteger(n) && n >= 1, want: 'a whole number of workers, 1 or more', why: 'the highest local worker cap worker-cap-adjust raises to' },
+  'worker-cap-raise-min': { ok: (n) => n >= 0, want: 'a number of minutes', why: 'minutes at the cap with room to spare before worker-cap-adjust raises it' },
+  'worker-cap-raise-gb': { ok: (n) => n > 0, want: 'a number of GB over 0', why: 'GB available (MemAvailable) that must hold for the whole time before a raise' },
+  'worker-cap-lower-gb': { ok: (n) => n >= 0, want: 'a number of GB', why: 'GB available (MemAvailable) under which readings count toward a lower' },
+  'worker-cap-lower-readings': { ok: (n) => Number.isInteger(n) && n >= 1, want: 'a whole number of readings, 1 or more', why: 'readings in a row under worker-cap-lower-gb before the cap is lowered' },
+  'worker-cap-swap-gb': { ok: (n) => n >= 0, want: 'a number of GB', why: 'GB of swap in use over which the cap is lowered' },
+  'worker-cap-lock-share': { ok: (n) => n > 0 && n <= 1, want: 'a share over 0, at most 1', why: 'lock waits as a share of the hold point that a raise must stay under' },
+  'worker-cap-open-prs': { ok: (n) => Number.isInteger(n) && n >= 0, want: 'a whole number of PRs', why: 'open PRs a raise must stay at or under; 2 x the cap when unset' },
+  // Cloud cap: adjust from data (cloud-cap.mjs).
+  [CLOUD_ADJUST_KEY]: { text: true, problem: (v) => cloudAdjustProblem(v),
+    why: 'Cloud cap: adjust from data: on <floor>-<ceiling> raises or lowers the cloud cap by one from measured cloud signals; off when unset' },
+  [CLOUD_WINDOW_KEY]: { ok: (n) => n > 0, want: 'a number of minutes over 0',
+    why: 'minutes every cloud signal must stay good before the cloud cap rises, and between changes; 60 when unset' },
 });
 // The lever rows profileProblems checks, each with what reads as off when its row is wrong.
-const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off']]);
+const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], ['vmmem-reclaim', 'the WSL reclaim stays off']]);
 
 // ---- lease kinds ------------------------------------------------------------------------------
 // The lease broker's kinds (leases.mjs takes its list from here, as this file cannot import it) and

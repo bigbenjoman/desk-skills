@@ -88,6 +88,34 @@ else bad "DS-985 AC2 layer: a suite with no layer line is not refused by name (r
 if out=$(node "$S/scope_sections.mjs" --layers 2>&1); then ok "layer: every suite declares one"
 else while IFS= read -r l; do bad "layer $l"; done <<< "$out"; fi
 
+# Imports (tests/import_order.mjs): in each of IMPORT_FILES, a named import of two or more names lists
+# one name per line with a trailing comma, the names and the statements in code-point order. Each check
+# fails on a made-up bad input and passes on a good one first, then the files are checked.
+IMPORT_FILES=(desk/bin/pass.mjs desk/bin/desk-q.mjs desk/bin/needs-you.mjs desk/bin/digest.mjs desk/bin/undraft.mjs)
+IO="$S/import_order.mjs"
+printf '%s\n' "import { a, b } from './a.mjs';" > "$BT/names_line.mjs"
+printf '%s\n' "import {" "  b," "  a," "} from './a.mjs';" > "$BT/names_order.mjs"
+printf '%s\n' "import {" "  a," "  b" "} from './a.mjs';" > "$BT/names_comma.mjs"
+printf '%s\n' "import { x } from './b.mjs';" "import { y } from './a.mjs';" > "$BT/paths_order.mjs"
+printf '%s\n' "import {" "  B as z," "  a," "} from '../a.mjs';" "import { y } from './a.mjs';" "import { readFileSync } from 'node:fs';" > "$BT/good.mjs"
+printf '%s\n' "import { x } from './b.mjs';" "import './z.mjs';" "import { y } from './a.mjs';" > "$BT/side_effect.mjs"
+out=$(node "$IO" "$BT/names_line.mjs" 2>&1); rc=$?
+[ "$rc" -eq 1 ] && grep -qF "$BT/names_line.mjs:1: 2 names not one per line" <<< "$out" && ok "imports: two names on one line fail, naming the file and line" || bad "imports: two names on one line are not refused by file and line (rc $rc): $out"
+out=$(node "$IO" "$BT/names_order.mjs" 2>&1); rc=$?
+[ "$rc" -eq 1 ] && grep -qF "$BT/names_order.mjs:3: names out of order in the import from './a.mjs': a goes before b" <<< "$out" && ok "imports: names out of order fail" || bad "imports: names out of order are not refused (rc $rc): $out"
+out=$(node "$IO" "$BT/names_comma.mjs" 2>&1); rc=$?
+[ "$rc" -eq 1 ] && grep -qF "$BT/names_comma.mjs:3: no trailing comma" <<< "$out" && ok "imports: a last name with no trailing comma fails" || bad "imports: a last name with no trailing comma is not refused (rc $rc): $out"
+out=$(node "$IO" "$BT/paths_order.mjs" 2>&1); rc=$?
+[ "$rc" -eq 1 ] && grep -qF "$BT/paths_order.mjs:2: import from './a.mjs' comes after './b.mjs'" <<< "$out" && ok "imports: statements out of module-path order fail, naming the file and both paths" || bad "imports: statements out of module-path order are not refused (rc $rc): $out"
+out=$(node "$IO" "$BT/good.mjs" "$BT/side_effect.mjs" 2>&1) && [ -z "$out" ] && ok "imports: names one per line and statements in order pass, and nothing is ordered across a side-effect import" || bad "imports: a well-ordered file is refused: $out"
+printf '%s\n' "// head" "import { y, B as z } from './a.mjs';" "// for x" "import { x } from './a.mjs'" "" "import { a, b } from '../a.mjs';" "const k = 1;" > "$BT/fix.mjs"
+printf '%s\n' "// head" "import {" "  a," "  b," "} from '../a.mjs';" "import {" "  B as z," "  y," "} from './a.mjs';" "// for x" "import { x } from './a.mjs'" "const k = 1;" > "$BT/fixed.mjs"
+if node "$IO" --fix "$BT/fix.mjs" && diff "$BT/fixed.mjs" "$BT/fix.mjs" >/dev/null && node "$IO" "$BT/fix.mjs" >/dev/null; then ok "imports: --fix writes the shape the check holds a file to"
+else bad "imports: --fix does not write the checked shape: $(diff "$BT/fixed.mjs" "$BT/fix.mjs")"; fi
+for f in "${IMPORT_FILES[@]}"; do
+  if out=$(node "$IO" "$f" 2>&1); then ok "imports $f"; else while IFS= read -r l; do bad "imports $l"; done <<< "$out"; fi
+done
+
 if command -v shellcheck >/dev/null 2>&1; then
   for f in "${shells[@]}"; do
     if out=$(shellcheck -S warning -f gcc "$f" 2>&1); then ok "shellcheck $f"

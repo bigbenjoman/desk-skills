@@ -1,0 +1,265 @@
+// desk-q audit's checks: what desk-q shows for one repo, held against the queue, the last pass's
+// line in passes.jsonl and the session registry. desk-q.mjs auditInput renders every view and gathers
+// what each check reads; the checks here are pure, so a test feeds them a fixture of its own.
+//
+//   counts      each header count (the Queue's counts line as shown, and the repo JSON's running,
+//               ready, merging, waiting, needs_you, after_merge) equals the rows the Queue shows under
+//               that section, and each section's heading count equals its rows
+//   workers     the workers shown running (local and cloud) equal the live worker sessions (the
+//               registry's sessions of running tickets and the base conflict fix) plus the cloud
+//               sessions in use; skipped when the registry cannot be read
+//   ready-hold  every ready row's hold matches the hold the last pass recorded for that ticket
+//               (passes.jsonl `held_by`); skipped for a line from before the field
+//   finishing   no row reads finishing whose ticket has a fix try queued and not started
+//   conflict    a PR in conflict with both conflict tries made and none in flight shows as needs you
+//               (or stuck), its Queue row or its own screen naming a file its last conflict try recorded
+//   cap         the cap shown, on the Queue's header and on home's row, equals the cap the last pass
+//               ran under (its `cap.effective`, where it ran under the config read now, else config's),
+//               and says why where that differs from config
+//   needs       home's needs-you count is one figure: the header's "◆ N tickets need you", the sum of the
+//               table's NEEDS YOU cells (put-off counts beside them left out) and the key line's
+//               "asks you about N" agree; the key line is skipped where home does not show it
+//   width       no line of any view is wider than the terminal the audit renders at
+//   render      every view renders, as text and as JSON
+//
+// auditViews(input) -> [{ invariant, text }], one per break, [] when clean. logBreaks, below, is what
+// a pass does with them, and the one write here.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { addFindings, findingEntry, parseFinding } from './desk-findings.mjs';
+import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
+import { runsInCloud } from './pass/shared.mjs';
+
+export const INVARIANTS = ['render', 'counts', 'workers', 'ready-hold', 'finishing', 'conflict', 'cap', 'needs', 'width'];
+
+// The Queue's sections, as repoParts heads them, and the repo JSON field that counts each.
+export const SECTIONS = [['running', 'Running'], ['ready', 'Ready'], ['merging', 'Merging'], ['waiting', 'Waiting'],
+  ['needs_you', 'Needs you'], ['after_merge', 'Checks after merge'], [null, 'Put off']];
+const HEADING = new RegExp(`^  (${SECTIONS.map(([, n]) => n).join('|')}) · (\\d+)$`);
+
+// The Queue's rows (plain text, in order) as { name: { n, rows } }: each heading's count and the rows
+// under it, up to the next heading.
+export function sectionsOf(rows) {
+  const out = {};
+  let cur = null;
+  for (const text of rows) {
+    const m = HEADING.exec(text);
+    if (m) { cur = out[m[1]] = { n: Number(m[2]), rows: 0 }; continue; }
+    if (cur) cur.rows += 1;
+  }
+  return out;
+}
+
+// The hold a ready row's wait words (desk-q startWait) name, as pass-metrics.mjs heldBy's reasons:
+// collision, memory, lock, usage, slots, archive or other, `none` for a row with no hold.
+export function shownHold(wait) {
+  if (wait == null) return 'none';
+  if (/^waits for you to archive cloud session /.test(wait)) return 'archive';
+  if (/\(collides on |\(shared files\)/.test(wait)) return 'collision';
+  if (/\bmemory\b/.test(wait)) return 'memory';
+  if (/\btest (lock|suite)\b/.test(wait)) return 'lock';
+  if (/\busage\b/.test(wait)) return 'usage';
+  if (/^waits for (a worker|a machine slot|a cloud session) /.test(wait)) return 'slots';
+  return 'other';
+}
+
+// The header's count of each Queue section, from the counts line as shown (desk-q countsLine), read up
+// to its first bar, past which come the done count and the merge drivers' log lines: a state it leaves
+// out counts 0. { 'Running': n, … }, keyed by SECTIONS' headings.
+const HEADER_COUNTS = [
+  ['Running', (t) => { const m = /(\d+) local · ☁ (\d+) cloud/.exec(t); return m ? Number(m[1]) + Number(m[2]) : num(/● (\d+) running/, t); }],
+  ['Ready', (t) => num(/○ (\d+) ready/, t)],
+  ['Merging', (t) => num(/▸ (\d+) merging/, t)],
+  ['Waiting', (t) => num(/(\d+) waiting\b/, t)],
+  ['Needs you', (t) => num(/◆ (\d+) tickets? needs? you/, t)],
+  ['Checks after merge', (t) => num(/(\d+) checks? after merge/, t)],
+];
+const num = (re, t) => Number(re.exec(t)?.[1] ?? 0);
+export function headerCounts(text) {
+  const t = String(text).split(' │ ')[0];
+  return Object.fromEntries(HEADER_COUNTS.map(([name, f]) => [name, f(t)]));
+}
+
+// A running cloud ticket's session is in use until it is recorded abandoned: the pass watches one whose
+// session id it could not record for its PR as well (pass.mjs startCloud).
+const cloudInUse =(t) => !t?.cloud?.abandoned_at;
+
+// Whether running ticket `t` holds a worker, the one test desk-q's screens and this audit share: a
+// cloud session in use, or a local session the registry (`liveSids`, its live session ids) lists. A
+// local ticket with no session recorded cannot be checked against the registry, so both sides count it
+// as holding one. With the registry unread (`liveSids` null), a local ticket's answer is null: not known.
+export const workerLive = (t, liveSids) => (runsInCloud(t) ? cloudInUse(t)
+  : !t?.session_id || (liveSids ? liveSids.has(t.session_id) : null));
+// Whether queue `q`'s base conflict fix holds a worker: it is running and the registry lists its
+// session; null where one runs and the registry is unread.
+export const baseFixLive = (q, liveSids) => (!q?.base_fix?.running ? false : liveSids ? liveSids.has(q.base_fix.running) : null);
+
+// Home's three needs-you figures, from its plain lines (head, rows and foot, as desk-q overviewParts
+// draws them): `header` the first line's count, `cells` each repo row's NEEDS YOU count, read up to the
+// column's right-aligned heading with any "(+N put off)" left out, and `key` the key line's count, null
+// where home shows no key line. -> { header, cells: [{ name, n }], key }, or null with no header line.
+export function homeNeedsOf({ head, rows, foot }) {
+  const top = head.find((l) => /^◆ (\d+ tickets? needs? you|nothing needs you)/.test(l));
+  if (top == null) return null;
+  const header = num(/^◆ (\d+) tickets? needs? you/, top);
+  const cols = head.find((l) => l.includes(' NEEDS YOU'));
+  const end = cols == null ? -1 : cols.indexOf(' NEEDS YOU') + ' NEEDS YOU'.length;
+  const cells = end < 0 ? [] : rows.flatMap((l) => {
+    const m = /^ {2}(\S+) /.exec(l), c = !l.includes('queue unreadable:') && /(\d+)(?: \(\+\d+ put off\))?$/.exec(l.slice(0, end));
+    return m && c ? [{ name: m[1], n: Number(c[1]) }] : [];
+  });
+  const k = /asks you about (?:the (1) ticket|all (\d+))/.exec(foot.join(' '));
+  return { header, cells, key: k ? Number(k[1] ?? k[2]) : null };
+}
+
+// The live sessions of a place's batches: each running ticket that holds a worker (workerLive) and
+// each batch's base conflict fix that does (baseFixLive).
+export function liveWorkers(batches, liveSids) {
+  let local = 0, cloud = 0;
+  for (const b of batches) {
+    for (const t of b.tickets ?? []) {
+      if (t?.state !== 'running' || !workerLive(t, liveSids)) continue;
+      if (runsInCloud(t)) cloud += 1; else local += 1;
+    }
+    if (baseFixLive(b, liveSids)) local += 1;
+  }
+  return { local, cloud };
+}
+
+const NAMED_HOLDS = ['memory', 'lock', 'usage', 'archive'];
+
+const checks = {
+  render: (v) => (v.renders ?? []).map((r) => `${r.view} does not render: ${r.error}`),
+
+  counts(v) {
+    if (!v.queueRows) return [];
+    const s = sectionsOf(v.queueRows);
+    const out = [];
+    for (const [name, sec] of Object.entries(s)) if (sec.n !== sec.rows) out.push(`${name} is headed ${sec.n} but shows ${sec.rows} row${sec.rows === 1 ? '' : 's'}`);
+    if (v.countsLine != null) {
+      for (const [name, n] of Object.entries(headerCounts(v.countsLine))) {
+        const rows = s[name]?.rows ?? 0;
+        if (n !== rows) out.push(`the header line shows ${n} ${name.toLowerCase()} but ${name} shows ${rows} row${rows === 1 ? '' : 's'}`);
+      }
+    }
+    const repo = v.repoJson?.repo;
+    if (repo && !repo.error) {
+      for (const [field, name] of SECTIONS) {
+        if (!field || typeof repo[field] !== 'number') continue;
+        const rows = s[name]?.rows ?? 0;
+        if (repo[field] !== rows) out.push(`the header counts ${repo[field]} ${field.replace('_', ' ')} but ${name} shows ${rows} row${rows === 1 ? '' : 's'}`);
+      }
+    }
+    return out;
+  },
+
+  workers(v) {
+    if (!v.workers || !v.liveSids) return [];
+    const live = liveWorkers(v.batches ?? [], v.liveSids);
+    const { local, cloud } = v.workers;
+    const out = [];
+    if (local !== live.local) out.push(`${local} local worker${local === 1 ? '' : 's'} shown running, but ${live.local} live worker session${live.local === 1 ? '' : 's'} in the registry`);
+    if (cloud !== live.cloud) out.push(`${cloud} cloud worker${cloud === 1 ? '' : 's'} shown running, but ${live.cloud} cloud session${live.cloud === 1 ? '' : 's'} in use`);
+    return out;
+  },
+
+  'ready-hold': (v) => (v.ready ?? []).flatMap((x) => {
+    if (!x.heldBy) return [];
+    const shown = shownHold(x.wait), last = x.heldBy[x.key] ?? 'none';
+    // The pass and the screen count slots apart (the pass its batch's own, the screen the machine's too,
+    // and a slot frees between them), so slots and no hold match either way, and the pass's slots match
+    // a screen's other slot words ("workers set to 0"). Anything else must name the same hold: a
+    // collision, memory, lock or usage on one side only breaks, so does another spawn hold the pass kept
+    // that the screen shows as no hold, and a hold the screen names that the pass held nothing on.
+    const named = (h) => h === 'collision' || NAMED_HOLDS.includes(h);
+    const breaks = ((named(last) || named(shown)) && last !== shown) || (last === 'other' && shown === 'none') || (last === 'none' && shown === 'other');
+    return breaks ? [`${x.key} shows ${x.wait == null ? 'no hold' : `"${x.wait}"`}, but the last pass held it on ${last}`] : [];
+  }),
+
+  finishing: (v) => (v.finishing ?? []).filter((x) => x.fix && !x.fix.finished && !x.fix.started)
+    .map((x) => `${x.key} shows finishing while its fix try is queued`),
+
+  conflict: (v) => (v.spent ?? []).flatMap((x) => {
+    const what = `${x.key}'s PR #${x.pr} is in conflict with no conflict tries left`;
+    if (x.group !== 'needs') return [`${what}, but shows ${x.group}`];
+    if (!x.files.length) return [`${what}, and no conflict try recorded its files to name`];
+    return x.files.some((f) => x.row?.includes(f)) ? [] : [`${what}, but neither its row nor its screen names its conflicting files (${x.files.join(', ')})`];
+  }),
+
+  // A pass line from before a config change ran under another config, so it says nothing of the cap now.
+  cap(v) {
+    const p = v.passCap;
+    const want = Number.isInteger(p?.effective) && p.config === v.configCap ? p.effective : v.configCap;
+    return (v.capLines ?? []).flatMap(({ view, line }) => {
+      const m = /\bcap (\d+)( \(([^)]*)\))?/.exec(line);
+      if (!m) return [`the cap is not on ${view}'s line: ${line}`];
+      const shown = Number(m[1]);
+      if (shown !== want) return [`${view} shows cap ${shown}, but the last pass ran under ${want}`];
+      if (want !== v.configCap && !m[3]) return [`${view} shows cap ${shown} without why it differs from config's ${v.configCap}`];
+      return [];
+    });
+  },
+
+  needs(v) {
+    const h = v.homeNeeds;
+    if (!h) return [];
+    const sum = h.cells.reduce((a, c) => a + c.n, 0);
+    if (sum === h.header && (h.key == null || h.key === h.header)) return [];
+    const cells = h.cells.length ? ` (${h.cells.map((c) => `${c.name} ${c.n}`).join(', ')})` : '';
+    return [`home's needs-you counts disagree: the header counts ${h.header}, the NEEDS YOU cells add up to ${sum}${cells}${h.key == null ? '' : `, the key line asks you about ${h.key}`}`];
+  },
+
+  width: (v) => (v.lines ?? []).filter((l) => l.text.length > v.width)
+    .map((l) => `${l.view} has a line ${l.text.length} wide at ${v.width} columns: ${l.text.slice(0, 60)}…`),
+};
+
+export function auditViews(v) {
+  return INVARIANTS.flatMap((invariant) => checks[invariant](v).map((text) => ({ invariant, text })));
+}
+
+// ---- each pass's audit (pass.mjs) --------------------------------------------------------------
+// desk-q audit's output as breaks, [{ invariant, text }]: each "<invariant>: <text>" line it printed.
+export function parseBreaks(out) {
+  return String(out ?? '').split('\n').flatMap((l) => {
+    const m = /^([a-z-]+): (.+)$/.exec(l);
+    return m && INVARIANTS.includes(m[1]) ? [{ invariant: m[1], text: m[2] }] : [];
+  });
+}
+
+// What a pass's run of desk-q audit came to, from spawnSync's result `a`: { breaks } where it ran
+// (none when clean), else { why } it did not. Node exits 1 on its own when a module fails to load, so
+// an exit 1 that names no break did not run either.
+export function auditOutcome(a, timeoutMs) {
+  const breaks = a.status === 1 ? parseBreaks(a.stdout) : [];
+  if (a.error) return { why: a.error.message };
+  if (a.signal) return { why: `no answer within ${timeoutMs / 1000}s` };
+  if ((a.status !== 0 && a.status !== 1) || (a.status === 1 && !breaks.length)) return { why: `exited ${a.status}: ${String(a.stderr ?? '').trim().split('\n').pop()}` };
+  return { breaks };
+}
+
+// Logs each invariant `breaks` names as a desk finding in the findings log of the batch's state folder
+// `findingsDir` (desk-findings.mjs, which files it against desk-skills), at most once per invariant
+// per local day `day` (YYYY-MM-DD), kept in the repo's standing state folder `repoState` as
+// audit-logged.json. The standing batch's pass and a named batch's share that file and run apart, so
+// it is read, decided and written under its lock.
+//   -> the invariants logged now
+const loggedPath = (repoState) => join(repoState, 'audit-logged.json');
+export function logBreaks(repoState, breaks, { repo, day, findingsDir, now = Date.now() }) {
+  return withDirLock(`${loggedPath(repoState)}.lock`, () => {
+    let logged = {};
+    try { logged = JSON.parse(readFileSync(loggedPath(repoState), 'utf8')) ?? {}; } catch { /* none logged yet */ }
+    const by = new Map();
+    for (const b of breaks) by.set(b.invariant, [...(by.get(b.invariant) ?? []), b.text]);
+    const fresh = [...by.keys()].filter((inv) => logged[inv] !== day);
+    const at = new Date(now).toISOString();
+    // parseFinding holds each to the log's limits, as it does a worker's DESK_FINDING.
+    addFindings(fresh.map((inv) => findingEntry({ source: 'desk-q-audit', at, finding: parseFinding(JSON.stringify({
+      what: `desk-q audit found ${repo}'s ${inv} invariant broken${by.get(inv).length > 1 ? ` ${by.get(inv).length} times` : ''}`,
+      evidence: by.get(inv),
+      fix: `Make desk-q's views keep the ${inv} invariant (desk-q-audit.mjs names what it checks); desk-q audit ${repo} lists every break.`,
+    })).finding })), findingsDir);
+    for (const inv of fresh) logged[inv] = day;
+    if (fresh.length) writeJsonAtomic(loggedPath(repoState), logged);
+    return fresh;
+  });
+}

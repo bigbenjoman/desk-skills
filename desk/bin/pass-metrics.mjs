@@ -7,6 +7,15 @@
 // streak and whether it was warned live on the queue's `pass` record (collision_streak,
 // collision_warned), and a pass where the condition does not hold resets both.
 //
+// A line also carries `held_by` and `cap`, which desk-q audit checks the screens against:
+//   held_by  { KEY: reason } for each ticket the pass held: `collision` for one behind a running
+//            ticket's files, else the hold that kept an eligible ticket unspawned (memory, lock, usage),
+//            `other` for any other spawn hold, `slots` where the worker slots were full, `archive` for
+//            a fix try waiting for the person to archive its cloud PR's session
+//   cap      { config, effective, why }: the repo's worker cap from config §3b, and the cap this pass ran
+//            under, lowered only by the machine's worker cap or its memory reservations (`why`, null
+//            when effective equals config); other repos' workers filling the machine lower no cap
+//
 // A line also carries `setup`: one entry per worktree setup-worktree.sh finished this pass, with the
 // seconds each step took. `node pass-metrics.mjs setup-medians [<state dir> ...]` reports each repo's
 // median per step over its new worktrees: every repo under ~/.desk-autopilot when none is named, each
@@ -16,6 +25,7 @@ import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { namedBatches } from './batches.mjs';
+import { tailText } from './harvest.mjs';
 import { quantile } from './quantile.mjs';
 
 export const STREAK_PASSES = 10;
@@ -32,6 +42,42 @@ export function heldCounts({ collision = 0, unspawned = 0, why = null }) {
   held.collision = collision;
   if (why && why !== 'collision' && HOLD_REASONS.includes(why)) held[why] += unspawned;
   return held;
+}
+
+// Each held ticket's reason, { KEY: reason }: `collisions` the keys held on a file's budget, `unspawned`
+// the eligible keys left unspawned, under `why` (memory, lock or usage), else `other` where another
+// spawn hold (`held`) kept them, else `slots`. A key held on a collision keeps that reason, and one in
+// `archive`, a fix try waiting for the person to archive its cloud PR's session (pass/shared.mjs
+// cloudArchiveWait), is `archive` whatever else held it, as desk-q names that wait first.
+export function heldBy({ collisions = [], unspawned = [], why = null, held = false, archive = [] }) {
+  const rest = why && why !== 'collision' && HOLD_REASONS.includes(why) ? why : held ? 'other' : 'slots';
+  return { ...Object.fromEntries(unspawned.map((k) => [k, rest])), ...Object.fromEntries(collisions.map((k) => [k, 'collision'])),
+    ...Object.fromEntries(archive.map((k) => [k, 'archive'])) };
+}
+
+// The worker cap this pass ran under: config §3b's `config`, lowered by the machine's worker cap
+// (`machineCap`, null without a machine profile) and by its memory reservations, which leave room for
+// `memRoom` more workers beside the `running` ones (Infinity where they limit nothing).
+//   -> { config, effective, why }, `why` 'machine cap' or 'memory reservations', null when not lowered
+export function effectiveCap({ config, machineCap = null, memRoom = Infinity, running = 0 }) {
+  let effective = config, why = null;
+  if (Number.isFinite(machineCap) && machineCap < effective) { effective = machineCap; why = 'machine cap'; }
+  const byMem = Number(running) + Number(memRoom);
+  if (Number.isFinite(byMem) && byMem < effective) { effective = Math.max(0, byMem); why = 'memory reservations'; }
+  return { config, effective, why };
+}
+
+// The batch's last whole metrics line, or null: a pass writing the last line now leaves it torn, so
+// the one before stands in.
+const TAIL_BYTES = 256 * 1024;
+export function latestLine(state) {
+  let raw;
+  try { raw = tailText(metricsPath(state), TAIL_BYTES); } catch { return null; }
+  const lines = raw.split('\n').filter((l) => l.trim());
+  for (const l of lines.slice(-2).reverse()) {
+    try { const e = JSON.parse(l); if (e && typeof e === 'object') return e; } catch { /* a torn line */ }
+  }
+  return null;
 }
 
 // Does this line meet the warning's condition?

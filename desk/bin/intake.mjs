@@ -9,7 +9,7 @@
 //                                            no search and no interval, then a supervisor tick at once once
 //                                            it is admitted (pushTicket: exit 0, 10 or 11)
 //   node intake.mjs forget <TICKET>          take a ticket out of the register: the next intake triages it again
-//   node intake.mjs admit <TICKET>... [--by <who>] [--into <batch>] [--session] [--front] [--json]
+//   node intake.mjs admit <TICKET>... [--by <who>] [--into <batch>] [--session] [--front] [--assign yes|no] [--json]
 //                                            /desk-admit: the same checks on tickets the person names, now
 //                                            (--into: into live named batch <batch>, as pass.mjs admits a
 //                                            held ticket's blockers into its own batch; --session: the
@@ -75,10 +75,12 @@ import * as E from './desk-env.mjs';
 import { isEpic, blockersFact } from './desk-q-eta.mjs';
 import { machineCap, idlePass, lastBeat, liveBeat } from './borrow.mjs';
 import { addAsk, settleAdmitted } from './asks.mjs';
+import { askCovered, coveredRefusal as coveredOn } from './covered.mjs';
 import { usagePace } from './usage-pace.mjs';
 import { readUsage } from './usage-probe.mjs';
 import { loginOf } from './claude-logins.mjs';
-import { EXIT, designGap, designPark, needsPersonLane, unreadCanvases, readQueue as readQueueAt, keyPattern, labelPark, personStepPark, blockerHold, startWithout, sizePark, holdThrough, mergedCurrent } from './batch-state.mjs';
+import { EXIT, designGap, designPark, needsPersonLane, unreadCanvases, readQueue as readQueueAt, keyPattern, labelPark, personStepPark, blockerHold, startWithout, sizePark, holdThrough, mergedCurrent,
+  coveredWhy } from './batch-state.mjs';
 import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting } from './run-by.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { FAILED, normaliseRollup, latestPerCheck, loginIn } from './gate.mjs';
@@ -86,6 +88,7 @@ import { belongsElsewhere, liveBatch, finished, prOpen, listBatches, slotFor, pr
 import { startEpic, clearAbandoned, elapsed, triageDone, triageRun } from './epic-plan.mjs';
 import { triageCalls, decisionEntry, appendDecisions } from './decisions.mjs';
 import { tryLockFile, unlockFile } from './dir-lock.mjs';
+import { ownRow, ownPerm, rowUnset, readAssignee, ownTicket, ownPlan, unownedLine, askLine } from './own-ticket.mjs';
 import { DRAFTED_NOTE, changesClause, draftedCriteria, fillTicket, noTestableOutcome, numberedCriteria } from './ticket-fill.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -149,11 +152,17 @@ const criteriaDrafted = (r) => {
   if (drafted?.length) return ` — triage drafted ${drafted.length} from its goal and proposal; write them as its Acceptance criteria, under "${DRAFTED_NOTE}", then admit it again: ${drafted.map((c, i) => `AC${i + 1}: ${c}`).join(' · ')}`;
   return noTestableOutcome(r) ? ' — its text states no testable outcome, so desk drafted none: the person writes them (asked on /desk-needs-you)' : '';
 };
+// A mostly covered ticket's refusal and its question are covered.mjs's, shared with queue.mjs admit and
+// plan-batch.mjs's seeding.
+const coveredRefusal = (r, state = null) => coveredOn(r, state ?? E.stateDir());
+
 // A ticket labelled as the person's step (labelPark) has none: it is admitted parked on it, whatever its
 // lane, lint or questions, since no worker takes it.
 export function intakeReasons(r) {
   const out = [];
   if (labelPark(r, E.personStepLabels(), E.personInputLabels())) return out;
+  const covered = coveredRefusal(r);
+  if (covered) out.push(coveredWhy(covered));
   if (needsPersonLane(r)) out.push(`lane ${r.lane}: ${r.lane === 'D' ? `${designGap(r)}; ` : ''}${String(r.lane_reason ?? 'needs a person').slice(0, 160)}`);
   if (r.lint_error) out.push(`lint did not run (${r.lint_error})`);
   for (const f of lintBlocking(r)) out.push(`lint (blocking): ${f.message}${f.rule === 'design' ? rendersNothing(r) : f.rule === 'criteria' ? criteriaDrafted(r) : ''}`);
@@ -451,6 +460,11 @@ function reasonsAgainst(rec, holds) {
   const reasons = intakeReasons(rec);
   for (const b of holds.failed) reasons.push(`blocked by ${b}, which failed in the batch: requeue or drop it, or settle the link`);
   reasons.push(...holds.ask);
+  // A ticket refused as already covered puts its one question wherever it is refused (standing intake and
+  // a feature batch's join as well as by hand), so the refusal is never left with nothing to answer. Only
+  // where coverage is one of its reasons: the person's own step (labelPark) is never refused on it.
+  const covered = coveredRefusal(rec);
+  if (covered && reasons.includes(coveredWhy(covered))) askCovered(E.stateDir(), rec.ticket, covered);
   return reasons;
 }
 
@@ -818,9 +832,12 @@ async function settle(key, rec, { state, reg, now, by, started, lines, admitted,
 // its record would place it, and the standing batch's state does not matter.
 // With `session`, the caller is the session that runs the batch (one not handed to the supervisor):
 // the tickets join it, and that session's next pass picks them up.
-export async function admitByHand(keys, { state = E.stateDir(), by = 'hand', front = false, into = null, session = false, now = new Date(), onLine = () => {} } = {}) {
+// An unassigned ticket is made the person's before it is placed (own-ticket.mjs), under §3
+// jira-assign-self (a GitHub issue: gh-issue-edit): at `ask` the call asks once for all of them before
+// any triage, and `assign` ('yes' or 'no') is the person's answer.
+export async function admitByHand(keys, { state = E.stateDir(), by = 'hand', front = false, into = null, session = false, assign = null, now = new Date(), onLine = () => {} } = {}) {
   mkdirSync(state, { recursive: true });
-  return withLock(state, () => byHand([...new Set(keys)], { state, by, front, into, session, now, onLine }));
+  return withLock(state, () => byHand([...new Set(keys)], { state, by, front, into, session, assign, now, onLine }));
 }
 
 // Admit a ticket into the live named batch `epic` (its epic's feature batch, or the batch whose base has
@@ -860,7 +877,7 @@ async function joinFeature(key, epic, { by, say = () => {} }) {
 // in flight finish, and the rest are named to admit again.
 // Every line is said as it happens, so whichever finishes first says so first, even while an epic's
 // children or a ticket joining a batch are being triaged: nothing here waits on a triage synchronously.
-async function byHand(keys, { state, by, front, into, session, now, onLine }) {
+async function byHand(keys, { state, by, front, into, session, assign, now, onLine }) {
   const began = Date.now();
   const lines = [];
   const say = (line) => { lines.push(line); onLine(line); };
@@ -876,7 +893,9 @@ async function byHand(keys, { state, by, front, into, session, now, onLine }) {
   const refuse = (key, text) => { refused.push(key); say(`not admitted ${key}: ${text}`); };
   // The refused tickets a usage limit stopped, refused or put off: each is admitted again once it lifts.
   const limited = new Set();
-  const done = (extra = {}) => ({ ran: true, lines, admitted, refused, limited: [...limited], plan, epics, ...extra });
+  // The tickets ownTicket assigned to the person in this call, for a caller that says so (candidates.mjs admitRun).
+  const assigned = [];
+  const done = (extra = {}) => ({ ran: true, lines, admitted, refused, limited: [...limited], plan, epics, assigned, ...extra });
   // Starting a standing batch has no plan approval, so it needs what standing intake needs.
   const mayStart = E.permission('autopilot-workers') === 'yes';
   // Where §3b Batches run by is `session`, no supervisor runs a standing batch (placeOne `bySession`).
@@ -919,6 +938,18 @@ async function byHand(keys, { state, by, front, into, session, now, onLine }) {
     if (theirs?.done) { say(`${key} is ${theirs.done}: nothing triaged or admitted`); continue; }
     links[key] = { blockers: jira.blockers, epic: jira.epic };
   }
+  // Who owns each ticket to admit (an epic's children are its own): an unassigned one, or one whose
+  // assignee cannot be read, is the person's to take, asked once at `ask` before anything is triaged.
+  const unowned = Object.keys(links).filter((key) => !links[key].epic && ownRow(key)).flatMap((key) => {
+    const a = readAssignee(key);
+    return a.kind && (a.why || !a.assignee) ? [{ key, row: ownRow(key), perm: ownPerm(ownRow(key)) }] : [];
+  });
+  const own = ownPlan(unowned, assign);
+  if (own.ask.length) {
+    say(`admits nothing: ${askLine(own.ask, unowned.filter((u) => own.ask.includes(u.key)).map((u) => u.row), `run admit again for ${keys.join(' ')} with`)}`);
+    return done({ refused: keys, assign: own.ask });
+  }
+  for (const u of own.unowned.filter((x) => !rowUnset(x.row))) say(unownedLine(u));
   // Whether `key` needs no triage, being in another batch: asked when its turn comes, since an epic
   // started in this call may have just taken it into its feature batch.
   const inBatch = (key, held, batch) => held && placedThere(key, held, q) && `${key} is already in batch ${batch} (${held.ticket})`;
@@ -987,6 +1018,11 @@ async function byHand(keys, { state, by, front, into, session, now, onLine }) {
       const { added } = addAsk(state, `write acceptance criteria for ${key}: its text states no testable outcome, so desk drafted none and /desk-admit admitted nothing`, now.getTime(), { until: [key], settles: 'admit' });
       say(`needs-you: ${added ? 'recorded' : 'already records'} writing acceptance criteria for ${key}`);
     }
+    const covered = coveredRefusal(rec, state);
+    if (covered) {
+      const { added } = askCovered(state, key, covered, now.getTime());
+      say(`needs-you: ${added ? 'recorded' : 'already records'} whether to build, narrow or drop ${key}`);
+    }
     recs[key] = rec;
     seen[key] = rec;
   };
@@ -995,6 +1031,12 @@ async function byHand(keys, { state, by, front, into, session, now, onLine }) {
   const next = new Set();
   const place = async (key) => {
     let rec = recs[key];
+    if (own.assign.has(key)) {
+      const o = ownTicket(key);
+      if (o.why) return refuse(key, `it is unassigned, and was not assigned to you: ${o.why}: run /desk-admit ${key} again`);
+      if (o.assigned) assigned.push(key);
+      say(o.line);
+    }
     let r = into ? { elsewhere: { route: into, why: `${key} was named for batch ${into}` } } : placeOne(key, rec, { started, by, now, mayStart, session, bySession });
     if (r.started) { started = r.started; say(`started standing batch ${started}, handed to the supervisor`); }
     // An epic started while this ticket was in triage took it into its feature batch.
@@ -1262,15 +1304,18 @@ if (isMain) {
     const r = await runIntake({ force: rest.includes('--force') });
     if (json) console.log(JSON.stringify(r));
     else console.log(r.lines.length ? r.lines.join('\n') : r.ran ? 'intake: nothing new' : 'intake: not run (no §3b Intake query, or not due)');
-  } else if (cmd === 'admit' && rest.filter((a) => !a.startsWith('--')).length > ['--by', '--into'].filter((f) => rest.includes(f)).length) {
+  } else if (cmd === 'admit' && rest.filter((a) => !a.startsWith('--')).length > ['--by', '--into', '--assign'].filter((f) => rest.includes(f)).length) {
     const byAt = rest.indexOf('--by');
     const intoAt = rest.indexOf('--into');
     const by = byAt >= 0 ? rest[byAt + 1] : 'hand';
     const into = intoAt >= 0 ? rest[intoAt + 1] : null;
     if (!E.SAFE_ID.test(by ?? '')) { console.error('intake: --by wants a name with no spaces'); process.exit(EXIT.SHOW_PERSON); }
     if (intoAt >= 0 && !E.SAFE_ID.test(into ?? '')) { console.error('intake: --into wants a batch name'); process.exit(EXIT.SHOW_PERSON); }
-    const keys = rest.filter((a, i) => !a.startsWith('--') && !(byAt >= 0 && i === byAt + 1) && !(intoAt >= 0 && i === intoAt + 1));
-    const r = await admitByHand(keys, { by, front: rest.includes('--front'), into, session: rest.includes('--session'), onLine: json ? undefined : (line) => console.log(line) });
+    const assignAt = rest.indexOf('--assign');
+    const assign = assignAt >= 0 ? rest[assignAt + 1] : null;
+    if (assignAt >= 0 && !['yes', 'no'].includes(assign)) { console.error('intake: --assign wants yes or no'); process.exit(EXIT.SHOW_PERSON); }
+    const keys = rest.filter((a, i) => !a.startsWith('--') && ![byAt, intoAt, assignAt].some((at) => at >= 0 && i === at + 1));
+    const r = await admitByHand(keys, { by, front: rest.includes('--front'), into, session: rest.includes('--session'), assign, onLine: json ? undefined : (line) => console.log(line) });
     if (json) console.log(JSON.stringify(r));
     else if (r.ran === false) console.log(r.lines.join('\n'));
     if (r.ran === false || r.refused.length) process.exitCode = EXIT.SHOW_PERSON;
@@ -1281,7 +1326,7 @@ if (isMain) {
   } else if (cmd === 'forget' && rest[0] && E.SAFE_ID.test(rest[0])) {
     console.log(forget(rest[0]) ? `intake: ${rest[0]} forgotten: the next intake triages it again if the query still finds it` : `intake: ${rest[0]} is not in the register`);
   } else {
-    console.error('usage: intake.mjs run [--json] [--force] | intake.mjs push <TICKET> [--json] | intake.mjs forget <TICKET> | intake.mjs admit <TICKET>... [--by <who>] [--into <batch>] [--session] [--front] [--json]');
+    console.error('usage: intake.mjs run [--json] [--force] | intake.mjs push <TICKET> [--json] | intake.mjs forget <TICKET> | intake.mjs admit <TICKET>... [--by <who>] [--into <batch>] [--session] [--front] [--assign yes|no] [--json]');
     process.exit(EXIT.SHOW_PERSON);
   }
 }

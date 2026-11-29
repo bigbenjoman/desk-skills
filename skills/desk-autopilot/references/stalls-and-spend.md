@@ -135,7 +135,9 @@ ticket records where it started and why (`start_place`), which desk-q's ticket s
 minutes, 5 unset), the local cap drops to `person-use-floor` (1 unset), for local-only tickets, and
 cloud-able tickets go only to the cloud. The floor is each batch's: only that batch's own local
 workers count against it, so another repo's or batch's running workers never hold it. No running
-worker is stopped. Input idle for longer turns the
+worker is stopped. The floor holds no resume, handoff or base sync fix try: each still waits on
+every other hold (the machine and repo caps, memory, the test lock), and counts against the floor
+once it runs. Input idle for longer turns the
 mode off at once, whatever memory and CPU read. The idle time comes from `ioreg` on macOS,
 GetLastInputInfo through PowerShell on Windows and WSL, and `xprintidle` or logind on Linux. Only where
 none of those gives a reading does the fallback decide, and the line says so: processes that are not
@@ -178,6 +180,24 @@ in a terminal, since a first start on a login asks a question nothing answers in
 Cloud starts have their own limit, §3b "Cloud sessions at once" (unset is 4): a cloud session takes
 no local slot and is not counted in the repo or machine cap or the memory pool, so it starts beside the
 local workers; pacing, the usage limit and maintenance still hold it.
+**Cloud cap: adjust from data** (the machine profile's `cloud-cap-adjust`, off unless set to
+`on <floor>-<ceiling>`, e.g. `desk-env machine set cloud-cap-adjust="on 2-8"`): the cap starts from
+"Cloud sessions at once" and the pass raises it by one once all of these have held for
+`cloud-cap-window-min` minutes (60 unset): the cap is full with cloud-able tickets waiting (a batch with
+none waiting keeps the window where another batch's pass saw demand inside it), 7-day usage is at or
+under an even pace to its reset, open cloud PRs (a PR closed unmerged is not open) are no more than the
+cap or as many merged as opened in the window, no cloud session is erroring (a failed start, one
+abandoned in the window) or stalling (sent the retry follow-up with no PR), and cloud PRs' review
+findings are no worse than local ones: where the shadow trial of cloud verdicts has logged reviews,
+desk's local review of a cloud PR's head finds no more P0+P1 a PR than the cloud review did; with none,
+cloud tickets' latest review P0+P1 against local tickets' (3 finished tickets a side); with neither,
+findings counts as holding and the line says "findings had no data". It lowers it by one when usage passes its pacing headroom, PRs
+pile up, a session errors or stalls, or cloud findings read worse, at most once a window, and never goes
+under the floor or over the ceiling. No usage reading holds a raise back and lowers nothing. The cap is
+the repo's, as the count it limits is: every batch's pass reads and moves the one record in the repo's
+state folder (`cloud-cap.json`) under its own lock, and the signals read every batch's tickets, archived ones included.
+Each change is a report line ("cloud cap 4 → 5: …") and a line in the repo's `cloud-cap.jsonl`, and
+desk-q shows "cloud cap 5 (adjusts from data, 2-8) · last 4 → 5 at 13:00".
 Once its PR is read the session is over: any later work on that PR (a review try, a fix try of any
 kind, a rework) goes to a local worker on the PR's branch at origin's tip, which pushes there.
 The report's cost table shows a cloud worker's session URL and its wall time from session start to
@@ -206,12 +226,23 @@ ticket) the pass ends it: it sends the closing follow-up (`claude -p "The ticket
 make no more commits or pushes" --cloud <id>`), or runs `claude archive <id>` where `claude --help`
 lists one, and records it as ended in the repo's `cloud-archived.json` with its branch's head on
 origin then. desk-q's Costs view lists the sessions ended in the last week, each `ended`, `end
-failed` or `pushed after`. A pass that sees the branch move past that head within the week records
-the push. The batch's desk-needs-you item lists only the sessions the person must archive by hand:
+failed`, `pushed after` or `abandoned`. A pass that sees the branch move past that head within the week records
+the push. A session recorded abandoned while a fix try's new writer works its PR is watched the
+same way from the head that writer started at, and a move that is not the writer's is recorded as
+its push: one no writer of the PR since has made or claimed within 30 minutes (a local worker's
+worktree made its commits, or a cloud session's PR comment opening `desk:pushed <sha> <id>` names it,
+or it is the pass's own rewrite), or one a cloud session says refused its lease
+(`desk:lease-refused <head> <id>`). `<id>` is the `w-` id desk gave that session when it told it to
+claim its pushes: a line naming no id, or one posted by a session desk had already given up on or
+ended, is no writer's. A merged ticket's session on that watch with no push is ended as any. The batch's desk-needs-you item lists only the sessions the person must archive by hand:
 one whose end failed (it is not retried), one that pushed after it, and one recorded abandoned
 (`queue.mjs stop`, a fix try's restart), which the pass leaves alone because a new session may be
 working the same branch. A done one not yet ended waits for the next pass, which says why it could
-not end it. Its done records them so none is asked about twice. A clean end is kept 30 days, then
+not end it. Its done records them so none is asked about twice. The item is regrouped every pass,
+so its not-now marks each session it names rather than the item, and `needs-you.mjs record <repo>
+cloud-archive:<id> drop <session>` (its id, URL or name) takes one session that still answers off it
+while the rest stay; both marks are kept per session in `cloud-archived.json` (`kept`) and hold until
+that session is listed for a new reason, such as a push after it. A clean end is kept 30 days, then
 recorded as archived, so no pass ends that session again.
 
 **A ticket admitted mid-batch is placed the same way.** `queue.mjs admit`, which every mid-batch
@@ -261,7 +292,9 @@ stage>`. The next pass starts a fresh session at that same stage (`handed off pa
 5 on context (31% used; handoff-threshold 30)`). When two sessions in a row hand off partway through
 the stage they started at with no new commit, the pass raises the ticket's threshold once, to the
 one they ran on plus 25 points (at most 80), and says so on that line. The third such handoff in a
-row at one stage parks the ticket instead, naming the stage. `desk-env drift` names a §2 row that a
+row at one stage parks the ticket instead, naming the stage. A session that added a commit of its own
+since the last handoff starts that count again; a base fast-forward or merge is not its own. The sixth
+mid-stage handoff in a row at one stage parks it whatever its sessions committed. `desk-env drift` names a §2 row that a
 fresh worker's measured start-up use already reaches (`STARTUP`).
 
 **A requeue after a park at Stage 3 or later resumes that round.** When a worker parks, the pass
@@ -287,3 +320,13 @@ with the entries instead. An unfinished fix try keeps its own task, and a PR gh 
 the report and resumes as before. For a GitHub issue (`issue-<n>`), the spawn first refreshes the
 ticket file from the issue when its updated time is after the last read, and a criterion or comment
 change with the PR open is written in as such an entry (`refreshed from issue #<n>` on the spawn line).
+
+## A defect in desk itself
+
+**A defect in desk itself goes to the findings log, not only the report**: a pass that stalled or
+misplaced a ticket, a check that misread, a gap in a script. Record each with
+`node ~/.claude/desk/bin/desk-findings.mjs add [--ticket <TICKET>] '{"what": "…", "evidence": ["…"], "fix": "…"}'`;
+workers print the same object as `DESK_FINDING:` (`worker-findings.md`). Under config §3
+`desk-file-findings` a daily step files them as issues in desk's public home repo, posting only a
+scrubbed rewrite in desk's own terms and the evidence that names desk's own files
+(`desk-findings.mjs file --dry-run` shows what it would post), and desk-q shows its last run.

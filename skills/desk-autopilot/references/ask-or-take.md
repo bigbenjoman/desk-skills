@@ -78,7 +78,8 @@ user. One whose inputs changed is asked, with a line saying what changed since i
   relative to the worktree or `$DESK_STATE/<path>`, `ticket <KEY> in <repo> batch` for the ticket
   queued in a running batch of that repo on this computer, `check "<name>" on pr <n> passes` for
   that check green on the PR's head (several quoted names joined by `and`), `commit <sha> on
-  <branch>` for origin's branch holding it, or `none`), or
+  <branch>` for origin's branch holding it, `after <ISO time>` for that time to pass, with its zone
+  (`Z` or an offset), or `none`), or
   `queue.mjs clears-when <TICKET> "<condition>"` from you or the decider, is stored as the park's
   `clears_when` (`clears-when.mjs`). It names the one fact the park waits on, never a guess, and is
   left out (or `none`) when only a person can settle it. A `file <path> exists` is read against the
@@ -108,7 +109,14 @@ user. One whose inputs changed is asked, with a line saying what changed since i
   | `check "<name>" on pr <n> passes` | `check "e2e" on pr 812 passes` |
   | `commit <sha> on <branch>` | `commit 4f2a9c1 on main` |
   | `gh pr view <n> [--repo <owner/name>] reports MERGED` | `gh pr view 812 --repo acme/web reports MERGED` |
+  | `after <ISO time>` | `after 2026-12-01T10:00:00Z` |
   | `none` | `none` |
+
+  **A wait for a usage reset or a CI run is a timer, never a question for the person**: write
+  `after <the reset time>` or `run <id> completed`. A park that names a usage or rate limit's reset
+  time still ahead, or a CI run it waits on, and gives no condition a pass reads, is recorded with that
+  timer when the pass harvests it, unless its question asks the person for a step, or the run is the one
+  its last park already cleared on. An after time more than 24 hours off is recorded 24 hours from then.
 
   **A worker runs
   `node ~/.claude/desk/bin/clears-when.mjs --check "<condition>"` on its line before it ends**:
@@ -257,6 +265,10 @@ running passes for every other ticket, and put the question where an answer come
   lists it, and the next check-in digest carries it; a park is never pushed on its own (*Notify*).
   The answer (`answer.mjs`, or desk-needs-you, which messages you in a session-run batch) is only
   recorded: requeue the ticket yourself once it is in (Stage 5).
+- **A park you will answer yourself** (you dispatched the run it waits on, say): claim it,
+  `needs-you.mjs claim <repo> <TICKET> --by <your session id>`, so desk-q shows it under Waiting as
+  being handled by you and leaves it out of the person's count. The claim ends once the ticket parks
+  again, or your session is idle past §3b Release idle claims after (hours).
 - **A batch-wide call no ticket waits on**: put it in your report and the status table, with each
   option and your recommendation, and run the loop without it. It is the user's to answer when they
   are back in the conversation. Never `needs-you.mjs ask`: that records a step for the person to

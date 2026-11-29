@@ -75,6 +75,7 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   const at = (sha) => review(marker(ALL_ZERO).replace(`sha=${HEAD}`, `sha=${sha}`));
   const { actions } = drive(decideUndraft, undraftSnap([{ t: cloudT(), s: status() }]), { 'pr-view': view([at(HEAD)]) });
   t('issue-1556 AC1 a cloud PR with its verdict at the head is undrafted, with no review try', j(acts(actions)), '["ready","comment"]');
+  t('issue-1557 AC1 the cloud verdict read carries its reviews and base, for its shadow review', j(actions.filter((a) => a.type === 'verdict-read').map((a) => [a.reviews.length, a.base, a.handle])), j([[1, 'main', 'ben']]));
   t('issue-1556 AC3 and its verdict is recorded as the cloud\'s', j(actions.filter((a) => a.type === 'verdict-read').map((a) => [a.key, a.pr, a.head === HEAD, a.location])), j([['A', 701, true, 'cloud']]));
   t('issue-1556 the undraft line says the cloud session\'s verdict let it on', lines(actions).some((l) => l.includes('on the verdict its cloud session posted')), true);
   const old = drive(decideUndraft, undraftSnap([{ t: cloudT(OLD), s: status() }]), { 'pr-view': view([at(OLD)]) }).actions;
@@ -115,7 +116,8 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   const past = run(['src/card.tsx']);
   t('a widening round past triage\'s files is the person\'s scope question, not a fix try', j([past?.call, /^review gaps only you can settle: PERSON'S CALL: AC2 reads wider than the title \("Show the avatar on the people list"\)/.test(past?.why ?? '')]), j(['stuck', true]));
   t('the out-of-scope files are read for that PR at its head and ticket', asked[0], '701@true@A');
-  t('a change inside triage\'s files is not asked the scope question', run([])?.why?.startsWith('review gaps only you can settle'), false);
+  const inside = run([]);
+  t('a change inside triage\'s files is not asked the scope question: the gap at its new file:line gets its try', j([inside?.call, (inside?.why ?? '').startsWith('review gaps only you can settle')]), j(['requeue', false]));
 }
 
 // #831: the draft path reads §4 Known flaky checks as the merge driver does, from the error_notes the pass
@@ -273,6 +275,9 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
 t('conflictFilesIn reads merge-tree past its tree line', j(conflictFilesIn('tree\na.js\nb.js\n')), '["a.js","b.js"]');
 t('conflictFilesIn: none named, or unread, is null', j([conflictFilesIn('tree\n'), conflictFilesIn(null)]), '[null,null]');
 t('fixTryQuote keeps a protected try\'s files', j(fixTryQuote({ kind: 'protected', paths: ['x'] })), '{"paths":["x"]}');
+t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and each one\'s try',
+  j(fixTryQuote({ kind: 'review', findings: [{ sev: 'P1', text: 'src/a.ts:3 x', claim: 'y' }], item_tries: [{ item: 'P1: src/a.ts:3 x', try: 2 }], person: true, what: 'w' })),
+  '{"findings":[{"sev":"P1","text":"src/a.ts:3 x","claim":"y"}],"item_tries":[{"item":"P1: src/a.ts:3 x","try":2}],"person":true}');
 
 // AC7: each decision, run with a snapshot, starts no process, calls no git, gh or Jira, and writes nothing.
 {
@@ -324,6 +329,19 @@ t('fixTryQuote keeps a protected try\'s files', j(fixTryQuote({ kind: 'protected
   const run = (fields) => acts(drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status({ checks: normaliseRollup(redRollup) }) }], fields), { 'pr-view': view([review(marker(ALL_ZERO))], { statusCheckRollup: redRollup }) }).actions);
   t('a draft red on a check goes to a fix worker', run({}).includes('apply-fix'), true);
   t('one the outage step re-ran as its hold cleared waits for that run', run({ outageRerun: [701] }).includes('apply-fix'), false);
+}
+
+// issue-1743 (issue comment of 2026-11-29): a draft GitHub calls MERGEABLE whose head merge-tree found in
+// conflict with the base (this pass's status read, fix-tries.mjs confirmMergeable) reads as in conflict,
+// as a ready PR's does: it is not undrafted on its clean verdict.
+{
+  const tree = { head: HEAD, base_head: BASE_HEAD, files: ['desk/bin/desk-q.mjs'] };
+  const run = (s) => drive(decideUndraft, undraftSnap([{ t: ticket('A'), s }]), { 'pr-view': view([review(marker(ALL_ZERO))]) }).actions;
+  const clean = run(status());
+  const held = run(status({ mergeable: 'CONFLICTING', mergeState: 'DIRTY', tree_merge: tree }));
+  t('issue-1743 a clean draft with no merge-tree conflict is undrafted', acts(clean).includes('ready'), true);
+  t('issue-1743 one merge-tree found in conflict is not, though GitHub says MERGEABLE', acts(held).includes('ready'), false);
+  t('issue-1743 a kept conflict at another base head does not hold it', acts(run(status({ tree_merge: { ...tree, base_head: 'e'.repeat(40) } }))).includes('ready'), true);
 }
 
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }

@@ -17,7 +17,8 @@
 //   alive      the gate recorded as running still has its process
 //   baseFix    a base conflict fix worker holds the base worktree, running or about to start
 //   conflict   what became of a conflict the gate met ({ line, worker, said }), or null
-//   settled    every ticket has settled (batch-state.mjs batchSettled)
+//   slotWait   why this pass's base sync waits for the preview-build slot, or null
+//   settled   every ticket has settled (batch-state.mjs batchSettled)
 //   driverLive a merge driver is running
 //   slice      config §3b's promotion slice size
 //   base, source, repo   the batch base, the branch it promotes to, and the GitHub repo
@@ -37,6 +38,24 @@
 //   start-gate             -> the pid of the base gate started in the background
 //   pending {pending}      the last action: whether the gate keeps the batch from being idle
 import { BASE_RED_MS, baseRedWait } from './deadlines.mjs';
+import { evaluateGate } from '../gate.mjs';
+import { reviewGates } from '../fix-tries.mjs';
+
+// The promotion PR's red checks, by name: those evaluateGate fails under gate lists `lists`
+// (gateListsOf), less the names in `aside` and, given `only`, among those names alone. Both readers of
+// the promotion PR's checks count through it, each setting aside what it cannot act on:
+// - base-gate.mjs finish(), before it marks the PR ready, keeps only §4 Required checks and, while the
+//   PR is a draft, sets aside its review gates (fix-tries.mjs reviewGates: the verdict job and every §4
+//   State check). They read a review the PR gets only once out of draft, which is that gate's to give
+//   it; out of draft they count as any other.
+// - pass.mjs's check tries set aside the §4 State checks, which no change on the base clears.
+export function redChecks(checks, { lists = {}, only = null, aside = new Set() } = {}) {
+  const keep = only == null ? null : new Set(only);
+  return [...new Set(evaluateGate(checks ?? [], lists).failing.map((f) => f.name))].filter((n) => !aside.has(n) && (keep == null || keep.has(n)));
+}
+// The red checks base-gate.mjs finish() counts as failures on the promotion PR (redChecks, above).
+export const baseGateRed = (checks, { required = [], stateChecks = [], draft = false } = {}) =>
+  redChecks(checks, { lists: { required }, only: required, aside: draft ? reviewGates(stateChecks) : new Set() });
 
 export function* decideBaseGate(s) {
   const pending = yield* gate(s);
@@ -130,6 +149,12 @@ function* gate(s) {
   // same way, so it waits for the approval rather than failing into the waiting list each pass.
   if (qx.base_push_ask && qx.approved?.base_push !== true) {
     yield out(`BASE GATE: waits on the base sync, asked once for the batch in /desk-needs-you (its base-push item)`);
+    return true;
+  }
+  // This pass's base sync waits for the preview-build slot, which the gate's own sync, and its push,
+  // would wait for too: a later pass starts it.
+  if (s.slotWait && (!g || (moved && (g.state === 'failed' || due)))) {
+    yield out(`BASE GATE: waits on the base sync, which waits for the preview-build slot (${s.slotWait}); a later pass starts it`);
     return true;
   }
   if (!g || (moved && (g.state === 'failed' || due))) {
