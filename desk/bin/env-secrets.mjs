@@ -50,7 +50,8 @@ export const isSecret = (name, value) => {
   const raw = String(value ?? '');
   const v = bare(raw);
   // Each line of a multi-line value is checked for a key prefix, not only its first.
-  if (raw.split('\n').some((l) => SECRET_VALUE.test(bare(l))) || SECRET_ANYWHERE.test(raw)) return true;
+  // Any word of it too, so a labelled webhook URL (`Slack:https://hooks.slack.com/…`) is seen (holdsKey).
+  if (raw.split('\n').some((l) => SECRET_VALUE.test(bare(l))) || holdsKey(raw)) return true;
   if (NOT_BY_NAME.test(name)) return false;
   const n = name.replace(/[-.]/g, '_');
   if (STRONG_NAME.test(n)) return true;
@@ -60,10 +61,11 @@ export const isSecret = (name, value) => {
 
 // Whether free text (a comment, a line that is no assignment) holds a key: a private key or service
 // account anywhere, or a word of a key's length that starts with a known key prefix (so prose naming
-// Asia or sk-learn stays). A word is tried whole, so a webhook URL keeps its scheme, and after each
-// `=` or `:` in it.
+// Asia or sk-learn stays). A word is tried whole, so a webhook URL keeps its scheme, and from just after
+// each `=` or `:` in it to its end, so a labelled one (`Slack:https://hooks.slack.com/…`) is seen too.
+const tails = (w) => [w, ...[...w].flatMap((c, k) => (c === '=' || c === ':' ? [w.slice(k + 1)] : []))];
 const holdsKey = (text) => SECRET_ANYWHERE.test(text)
-  || text.split(/[\s,;"'`()<>[\]{}]+/).flatMap((w) => [w, ...w.split(/[=:]/)]).some((w) => w.length >= 16 && SECRET_VALUE.test(w));
+  || text.split(/[\s,;"'`()<>[\]{}]+/).flatMap(tails).some((w) => w.length >= 16 && SECRET_VALUE.test(w));
 // A private key whose BEGIN line is here and whose END line is not.
 const PEM_END = /-----END [A-Z ]*PRIVATE KEY-----/;
 const pemOpen = (text) => /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(text) && !PEM_END.test(text);
@@ -119,7 +121,8 @@ export function stripEnvText(text) {
       // A variable's body is its stray lines, up to the next assignment; a commented-out key's is every
       // line after it, up to a blank line or an assignment.
       if (!t) { if (body === 'comment') body = false; out.push(lines[i]); continue; }
-      if ((body === 'var' && !comment) || body === 'comment') continue;
+      // A dropped body line that opens a private key runs it to its END line.
+      if ((body === 'var' && !comment) || body === 'comment') { if (pemOpen(t)) body = 'pem'; continue; }
       // A commented-out assignment of a key, or a key anywhere on a comment or stray line, is left out too.
       const c = comment ? ASSIGN.exec(t.replace(/^#+\s*/, '')) : null;
       if (c && isSecret(c[1], c[2])) { removed.push(c[1]); out.push(`# ${c[1]} left out by desk: workers hold no keys${cr}`); body = pemOpen(t) ? 'pem' : 'comment'; }
@@ -128,6 +131,9 @@ export function stripEnvText(text) {
       continue;
     }
     const [, name, value] = m;
+    // In a key's body, a base64 line with `==` padding (`AbCd==`) reads as an assignment whose value is
+    // only `=`: it is the key's body, not a setting, so it goes too and the body goes on.
+    if (body && /^==?$/.test(value.trim())) continue;
     const block = [lines[i]];
     const q = opens(value.trimStart());
     if (q) {
@@ -179,7 +185,9 @@ function cli([cmd, ...args]) {
     }
     const { text, removed } = stripEnvText(readFileSync(src, 'utf8'));
     const mode = statSync(src).mode & 0o777;
-    if (lstatSync(dest, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(dest);
+    // A link, symbolic or hard, is replaced, not written through: a hard link shares the original's contents.
+    const was = lstatSync(dest, { throwIfNoEntry: false });
+    if (was && (was.isSymbolicLink() || was.nlink > 1)) unlinkSync(dest);
     writeFileSync(dest, text, { mode });
     for (const n of removed) console.log(n);
     return 0;

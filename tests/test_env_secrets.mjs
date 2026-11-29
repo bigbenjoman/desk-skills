@@ -5,7 +5,7 @@
 // DS-1179: copy-env.sh copies each §4 Env files entry without its key variables and keeps every other
 // setting; with-lock.sh runs a worker's command with no key variable in its environment; desk-env lines
 // refuses a worker an env file. Scratch HOME, repo, worktree and lock directory only.
-import { mkdirSync, readFileSync, writeFileSync, statSync, lstatSync, symlinkSync, chmodSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, statSync, lstatSync, symlinkSync, linkSync, chmodSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -90,6 +90,15 @@ const empties = stripEnvText('OPENAI_API_KEY=sk-1\nCI=\nDEBUG=\n');
 t('AC4 empty settings after a key left out come through', empties.text, '# OPENAI_API_KEY left out by desk: workers hold no keys\nCI=\nDEBUG=\n');
 t('AC1 a webhook URL on a comment is left out',
   stripEnvText('# https://hooks.slack.com/services/T000/B000/XXXX\nA=1\n').text, '# a line left out by desk: workers hold no keys\nA=1\n');
+t('AC1 a webhook URL attached to a label is left out, in a comment or a setting\'s value',
+  stripEnvText('# Slack:https://hooks.slack.com/services/T000/B000/XXXX\nHOOK=Slack:https://hooks.slack.com/services/T0/B0/X\nA=1\n').text,
+  '# a line left out by desk: workers hold no keys\n# HOOK left out by desk: workers hold no keys\nA=1\n');
+const pemAlone = stripEnvText('GCP_KEY=\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\nAbCd==\n-----END PRIVATE KEY-----\nMODE=x\n');
+t('AC1 a private key whose BEGIN line stands alone in a key\'s body goes to its END line, padded base64 lines too',
+  [pemAlone.removed, pemAlone.text], [['GCP_KEY'], '# GCP_KEY left out by desk: workers hold no keys\nMODE=x\n']);
+const padded = stripEnvText('GCP_KEY=\nMIIEvQIBADAN\nAbCd==\nMODE=x\n');
+t('AC1 a padded base64 line in a key\'s body goes with it, and the next setting comes through',
+  padded.text, '# GCP_KEY left out by desk: workers hold no keys\nMODE=x\n');
 const sa = stripEnvText("NOTE='x\n\"type\": \"service_account\",\n\"private_key\": \"abc\"\nMODE=x\n");
 t('AC1 a service account after an unclosed quote is left out', sa.text.includes('service_account') || sa.text.includes('private_key'), false);
 t('the runtime keeps only the Anthropic credentials Claude Code signs in with',
@@ -162,6 +171,21 @@ t('a link to a primary checkout file is replaced by a stripped copy, and the ori
   [rlink.status, readFileSync(join(repo, 'primary.secrets'), 'utf8'), lstatSync(join(wt, '.env.staging')).isSymbolicLink(), readFileSync(join(wt, '.env.staging'), 'utf8')],
   [0, 'OLD_API_KEY=sk-old\nMODE=x\n', false, '# OLD_API_KEY left out by desk: workers hold no keys\nMODE=x\n']);
 rmSync(join(wt, '.env.staging')); rmSync(join(repo, 'primary.secrets'));
+const wtEnv = readFileSync(join(wt, '.env'), 'utf8'); rmSync(join(wt, '.env'));
+const primaryEnv = readFileSync(join(repo, '.env'), 'utf8');
+symlinkSync(join(repo, '.env'), join(wt, '.env'));
+const rsame = existingRun(cfg);
+t('AC1 a link to the primary checkout\'s file of the same name is replaced by a stripped copy, and the original keeps its keys',
+  [rsame.status, readFileSync(join(repo, '.env'), 'utf8') === primaryEnv, lstatSync(join(wt, '.env')).isSymbolicLink(), readFileSync(join(wt, '.env'), 'utf8').includes('sk-abc')],
+  [0, true, false, false]);
+rmSync(join(wt, '.env')); linkSync(join(repo, '.env'), join(wt, '.env'));
+const rhard = existingRun(cfg);
+t('AC1 a hard link to the primary checkout\'s file is replaced by a stripped copy, never written through',
+  [rhard.status, readFileSync(join(repo, '.env'), 'utf8') === primaryEnv, readFileSync(join(wt, '.env'), 'utf8').includes('sk-abc')], [0, true, false]);
+const rprimary = spawnSync('bash', [join(BIN, 'copy-env.sh'), '--existing'], { cwd: repo, env: { ...base, DESK_CONFIG: cfg }, encoding: 'utf8' });
+t('run from the primary checkout, its own env file is left as it is',
+  [rprimary.status, readFileSync(join(repo, '.env'), 'utf8') === primaryEnv], [0, true]);
+writeFileSync(join(wt, '.env'), wtEnv);
 mkdirSync(join(T, 'outside'), { recursive: true });
 writeFileSync(join(T, 'outside/.env'), 'OLD_API_KEY=sk-old\n');
 symlinkSync(join(T, 'outside'), join(wt, 'linked'));

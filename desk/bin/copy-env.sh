@@ -39,6 +39,12 @@ case "${1:-}" in --base) MODE=base ;; --existing) MODE=existing ;; esac
 # Absolute path to the primary repo's shared .git, then its parent = repo root.
 main_git_dir="$(git rev-parse --path-format=absolute --git-common-dir)"
 main_root="${DESK_ENV_FROM:-$(dirname "$main_git_dir")}"
+# Run from the primary checkout itself, its files are the person's own and are never touched. Anywhere
+# else, a file that is the primary's (a link to it) is still stripped: strip replaces the link with a
+# stripped copy and leaves the original as it is.
+here_root="$(cd "$(git rev-parse --show-toplevel)" && pwd -P)"
+from_root="$(cd "$main_root" 2>/dev/null && pwd -P)" || from_root="$main_root"
+own(){ [ "$here_root" = "$from_root" ] && [ "$main_root/$1" -ef "$1" ]; }
 
 missing=0
 # A file whose keys could not be taken out is removed; one that cannot be removed either is exit 3, now.
@@ -66,7 +72,7 @@ strip_named(){
   found="$(git ls-files -z -o -- "${specs[@]}" ':(exclude,glob)**/node_modules/**' | tr '\0' '\n')" \
     || { echo "[copy-env] FAIL: could not list the untracked env files, so one may still hold a key" >&2; exit 3; }
   while IFS= read -r rel; do
-    if [ -n "$rel" ] && untracked "$rel" && ! [ "$main_root/$rel" -ef "$rel" ]; then strip_here "$rel"; fi
+    if [ -n "$rel" ] && untracked "$rel" && ! own "$rel"; then strip_here "$rel"; fi
   done <<EOF_FOUND
 $found
 EOF_FOUND
@@ -91,7 +97,7 @@ while IFS= read -r rel; do
     //*|*/../*) echo "[copy-env] refusing '$rel': env files must be repo-relative, without .." >&2; missing=1; continue ;;
   esac
   src="$main_root/$rel"
-  if [ -n "$MODE" ] && untracked "$rel" && ! [ "$src" -ef "$rel" ]; then strip_here "$rel"; continue; fi
+  if [ -n "$MODE" ] && untracked "$rel" && ! own "$rel"; then strip_here "$rel"; continue; fi
   if [ -n "$MODE" ] && [ -e "$rel" ]; then continue; fi
   # --existing never creates a file: a missing one is setup's to copy, with the database rule.
   [ "$MODE" != existing ] || continue
@@ -99,7 +105,7 @@ while IFS= read -r rel; do
     echo "[copy-env] not copying '$rel': git does not ignore it" >&2; missing=1; continue
   fi
   if [ -f "$src" ]; then
-    if [ "$src" -ef "$rel" ]; then
+    if own "$rel"; then
       echo "[copy-env] $rel already in place (running from the primary checkout)"
       continue
     fi
