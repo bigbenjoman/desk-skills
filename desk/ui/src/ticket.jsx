@@ -18,10 +18,10 @@ const STATE = {
   merging: ['▸', 'merging', 'merge'], checks: ['▸', 'on checks', 'merge'], waiting: ['·', 'waiting', 'wait'], needs: ['◆', 'needs you', 'needs'], stuck: ['◆', 'needs you', 'needs'],
   failed: ['✕', 'failed', 'fail'], done: ['✓', 'done', 'done'],
 };
-const stateOf = (t) => STATE[t.state] ?? STATE[t.group] ?? ['·', t.state ?? 'unknown', 'wait'];
+export const stateOf = (t) => STATE[t.state] ?? STATE[t.group] ?? ['·', t.state ?? 'unknown', 'wait'];
 const RULE = { run: 'border-l-run bg-run-bg', ready: 'border-l-ready bg-ready-bg', merge: 'border-l-merge bg-merge-bg', wait: 'border-l-border bg-subtle',
   needs: 'border-l-needs bg-needs-bg', fail: 'border-l-fail bg-fail-bg', done: 'border-l-done bg-done-bg' };
-const TEXT = { run: 'text-run', ready: 'text-ready', merge: 'text-merge', wait: 'text-wait', needs: 'text-needs', fail: 'text-fail', done: 'text-done' };
+export const TEXT = { run: 'text-run', ready: 'text-ready', merge: 'text-merge', wait: 'text-wait', needs: 'text-needs', fail: 'text-fail', done: 'text-done' };
 
 const capital = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 const sentence = (s) => (/[.!?]$/.test(s) ? s : `${s}.`);

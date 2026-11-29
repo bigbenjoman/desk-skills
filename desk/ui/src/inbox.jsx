@@ -4,7 +4,7 @@
 // Terminal); e puts the item off at once, with ⌘Z to take it back for 10 s. Items needs-you gives one
 // cause are answered as a group, one record per checked member in turn; drop takes an inline confirm.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { COMPACT_BELOW, ExternalLink, TicketLink, useWidth, waited } from './frame.jsx';
+import { COMPACT_BELOW, ExternalLink, Kbd, TicketLink, useWidth, waited } from './frame.jsx';
 import { Button, clock, Command, useCopy, WriteButton } from './system.jsx';
 import { useKept } from './kept.js';
 
@@ -157,9 +157,6 @@ function Kind({ kind }) {
     <span title={KIND_TIPS[kind] ?? undefined}
       className="inline-flex h-[18px] shrink-0 items-center rounded px-[5px] font-mono text-[11px] leading-none font-medium text-muted-fg bg-muted">{kind}</span>
   );
-}
-function Kbd({ children }) {
-  return <kbd className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded border border-border bg-subtle px-1 font-mono text-[11px] font-medium text-muted-fg">{children}</kbd>;
 }
 function Ring() {
   return <span aria-hidden="true" className="inline-block size-3 animate-spin rounded-full border-2 border-border border-t-muted-fg" />;
