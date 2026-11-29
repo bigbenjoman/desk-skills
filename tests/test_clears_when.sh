@@ -379,7 +379,7 @@ check "DS-807 AC3 a file a job, a run or the worker makes is not the person's" \
 check "DS-807 AC4 a question naming two places for the file is refused, naming both" \
   '[[ "$(cut -d"|" -f8 <<< "$r")" == "the question names \"/a/compare-pass.txt\", \"/b/compare-pass.txt\" and the clears-when \"fixtures/DS-776/compare-pass.txt\": it names more than one place"* ]]'
 check "DS-807 AC1 a question asking the person by name is theirs" '[ "$(cut -d"|" -f9 <<< "$r")" = "state fixtures/DS-776/compare-pass.txt true" ]'
-# The SV-2295 shape: a park waiting on its answer file, whose question asks for no step.
+# A park waiting on its answer file, whose question asks for no step.
 r=$(node --input-type=module -e "
 import { personClears, withQuestion } from '$B/clears-when.mjs';
 const w = (cond, q) => { const r = withQuestion(cond, q, { state: '/h/.desk-autopilot/acme__w', home: '/h' }); return r.ok ? [r.cond.root, r.cond.path, !!r.cond.person].join(' ') : r.why; };
