@@ -2169,7 +2169,7 @@ export const daysScreen = (repos, slug, opts) => joined(daysParts(repos, slug, o
 
 // The Epics view: each open epic, soonest first, with a bar of its children done, queued and not
 // queued yet, its SHIPS and the child that sets it. Enter opens the epic.
-const EP_BAR = 16;
+const EP_BAR = 16, EP_TITLE = 36, EP_TITLE_MIN = 12;
 // When a batch last read epic `key`'s children: the newest of its triage records for them.
 function epicReadAt(r, F, key) {
   let at = -Infinity;
@@ -2236,7 +2236,11 @@ function epicsParts(repos, slug, { now = Date.now(), checkin = false, width = nu
   const list = epicRows(s, now, checkin);
   const head = [...s.head, ''];
   const ew = keyW(list.map(({ e }) => e.key));
-  if (list.length) head.push(bold(`  ${all ? pad('REPO', REPO_W) : ''}${pad('EPIC', ew)}${pad('TITLE', 36)}${pad('CHILDREN', EP_BAR + 7)}  SHIPS`));
+  // TITLE gives way, down to EP_TITLE_MIN, only where the columns around it leave SHIPS no room at all.
+  const fixedW = 2 + (all ? REPO_W : 0) + ew + EP_BAR + 7 + 2;
+  const tw = width == null ? EP_TITLE : Math.max(EP_TITLE_MIN, Math.min(EP_TITLE, width - fixedW - 1));
+  const heading = `  ${all ? pad('REPO', REPO_W) : ''}${pad('EPIC', ew)}${pad('TITLE', tw)}${pad('CHILDREN', EP_BAR + 7)}  SHIPS`;
+  if (list.length) head.push(bold(width == null ? heading : cut(heading, width)));
   // The children bar is solid on screen, not-yet-queued children grey; with no colour, □ tells them apart.
   const notYet = solidBars(width) ? '■' : '□';
   const rows = list.map(({ r, F, e, d, name = r.repo ?? r.name, opens = r.id }) => {
@@ -2244,9 +2248,14 @@ function epicsParts(repos, slug, { now = Date.now(), checkin = false, width = nu
     const queued = e.queued ? Math.min(EP_BAR - done, Math.max(1, Math.round((e.queued / e.total) * EP_BAR))) : 0;
     const date = d ? [[pad(shipWhen(d.likely, now), 14), null], [epicNote(e, d), provisional(e) ? STATE_SGR.waiting : DIM]] : [[epicWhy(r, F, e, checkin), whyColour(F)]];
     const n = `${e.done}/${e.total}`;
-    return segRow(`${r.id}${e.key}`, [[`  ${all ? repoCell(name) : ''}${pad(e.key, ew)}${pad(cut(e.summary, 34), 36)}`, null],
+    const lead = [[`  ${all ? repoCell(name) : ''}${pad(e.key, ew)}${pad(cut(e.summary, tw - 2), tw)}`, null],
       ['■'.repeat(done), STATE_SGR.running], ['■'.repeat(queued), STATE_SGR.waiting], [notYet.repeat(EP_BAR - done - queued), DIM],
-      [` ${' '.repeat(Math.max(0, 6 - n.length))}`, null], [String(e.done), BOLD], [`/${e.total}`, DIM], ['  ', null], ...date], { kind: 'epic', slug: opens, epic: e.key });
+      [` ${' '.repeat(Math.max(0, 6 - n.length))}`, null], [String(e.done), BOLD], [`/${e.total}`, DIM], ['  ', null]];
+    // The bar and its count keep their width: only SHIPS, or the reason there is no date, is cut at the edge,
+    // unless the terminal is too narrow for the bar itself.
+    const used = lead.reduce((a, [s]) => a + s.length, 0);
+    const segs = width == null ? [...lead, ...date] : used < width ? [...lead, ...fitSegs(date, width - used, 0)] : fitSegs([...lead, ...date], width, 0);
+    return segRow(`${r.id}${e.key}`, segs, { kind: 'epic', slug: opens, epic: e.key });
   });
   const foot = [...(s.notes.length ? ['', ...s.notes] : []), ...(s.stopped.length ? ['', ...s.stopped] : [])];
   // A record from before epics were recorded is not "no epic": until a pass reads it, say so instead.
@@ -5486,7 +5495,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
  */
 /**
  * @typedef {{ key: string, group: string | null, state: string | null, pos: number | null, placed: boolean,
- *   lane: string | null, pr: number | null, line: string }} RepoTicket
+ *   lane: string | null, pr: number | null, pr_url: string | null, line: string }} RepoTicket
  */
 /**
  * @typedef {JsonEnvelope<'repo', { queues: QueueAge[], usage: InputAge }> & {
@@ -5644,7 +5653,8 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false } = {}) {
   for (const row of parts.rows) {
     if (row.open?.kind !== 'ticket') { group = groupKey.get(String(row.segs?.[0]?.[0] ?? '').trim()) ?? group; continue; }
     const x = all.find((y) => y.t.key === row.id);
-    tickets.push({ key: row.id, group, state: x?.k ?? null, pos: x?.pos ?? null, placed: !!x?.t.placed, lane: x?.t.lane ?? null, pr: x?.t.result?.pr ?? null, line: row.line });
+    const pr = x ? prLinkOf(r, x.t) : null;
+    tickets.push({ key: row.id, group, state: x?.k ?? null, pos: x?.pos ?? null, placed: !!x?.t.placed, lane: x?.t.lane ?? null, pr: pr?.number ?? null, pr_url: pr?.url ?? null, line: row.line });
   }
   const repo = r.error || !r.q ? { id: r.id, slug: r.slug, name: r.name, error: r.error ?? null } : repoFigures(r, needsCount(r), now, checkin);
   return envelope('repo', now, { queues: queueAges([r], now), usage: inputAge(usage.reading?.at, now) }, { repo, tickets, usage: usageJson(usage, now) }, parts);
@@ -5654,7 +5664,7 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false } = {}) {
 export function ticketJson(r, key, { now = Date.now() } = {}) {
   const x = [...(r.rows ?? []), ...(r.prs ?? [])].find((y) => y.t.key === key);
   const t = x?.t ?? r.q?.tickets?.[key] ?? null;
-  const ticket = { key, repo: r.name, state: x?.k ?? t?.state ?? null, group: x ? groupOf(x.k) : null, pos: x?.pos ?? null, lane: t?.lane ?? null, stage: t?.stage ?? null, pr: t?.result?.pr ?? null };
+  const ticket = { key, repo: r.name, state: x?.k ?? t?.state ?? null, group: x ? groupOf(x.k) : null, pos: x?.pos ?? null, lane: t?.lane ?? null, stage: t?.stage ?? null, pr: t ? prNumberOf(t) : null };
   return envelope('ticket', now, { queues: queueAges([r], now) }, { ticket }, ticketParts(r, key, { now }));
 }
 
@@ -5667,6 +5677,17 @@ function spawnOf(file) {
 const prRepoOf = (r, ps) => String(ps?.url ?? '').match(/github\.com\/([^/]+\/[^/]+)\/pull\//)?.[1] ?? ghRepoOf(r);
 // Batch `r`'s repo on GitHub, where its own issues are: its §0 GitHub repo, else its slug's.
 export const ghRepoOf = (r) => ghRepoOfSlug(r.slug);
+// Ticket `t`'s PR number, or null. A ticket on a fix try is running again on the PR it opened, which the
+// last pass recorded only while it was done.
+const prNumberOf = (t) => t.result?.pr ?? t.fix?.pr ?? null;
+// Ticket `t`'s PR as the desk app links it, { number, url, ps: its pr_status (prStatusOf) or null }, or null
+// with none.
+function prLinkOf(r, t) {
+  const number = prNumberOf(t);
+  if (number == null) return null;
+  const ps = prStatusOf(t);
+  return { number, ps, url: ps ? prUrl(r, t) : `https://github.com/${prRepoOf(r, ps)}/pull/${number}` };
+}
 
 // The PR & CI tab's verdict on ticket `key`'s PR as GitHub has it now, `ps` shaped as the pass records
 // pr_status (pass.mjs readPrStatus), read as prNeed reads the last pass's copy: { tone, text }.
@@ -5680,7 +5701,7 @@ export function prVerdictJson(r, key, ps, { now = Date.now() } = {}) {
   const f = fixOn(t0);
   if (red.length && f && t0.state === 'running') return { tone: 'warn', text: `Blocked: ${andList(red)} ${red.length === 1 ? 'is' : 'are'} red. Fix try ${f.try} of ${f.of} is running.` };
   // prNeed reads the status the last pass recorded on a done ticket, so it is handed this read as that.
-  const pr = t0.result?.pr ?? t0.fix?.pr ?? null;
+  const pr = prNumberOf(t0);
   const need = prNeed(r.q, { ...t0, state: 'done', result: { ...t0.result, pr }, pr_status: { ...ps, pr } }, ctx, now);
   if (!need.green) {
     const tone = need.k === 'needs' ? 'person' : need.segs.some(([, c]) => c === FAIL || c === WARN) ? 'warn' : 'info';
@@ -5723,9 +5744,9 @@ export function ticketPageJson(r, key, { now = Date.now(), checkin = false } = {
   const k = x?.k ?? shownState(r.q, t, r.ctx);
   const tr = triageOf(r, key) ?? {};
   const h = holdShown(r.q, t, r.ctx);
-  // A ticket on a fix try is running again on the PR it opened, which the last pass recorded only while it was done.
-  const prN = t.result?.pr ?? t.fix?.pr ?? null;
-  const ps = prN != null ? prStatusOf(t) : null;
+  const link = prLinkOf(r, t);
+  const prN = link?.number ?? null;
+  const ps = link?.ps ?? null;
   const stageOf = (row) => (row?.st?.label ? { label: row.st.label, at: isoOrNull(row.st.at) } : null);
   const rowOf = (b) => r.rows.find((y) => y.t.key === b) ?? r.prs.find((y) => y.t.key === b) ?? null;
   const behind = unmergedBlockers(r.q, t).map((b) => ({ key: b, state: r.q.tickets[b] ? shownState(r.q, r.q.tickets[b], r.ctx) : null, stage: stageOf(rowOf(b))?.label ?? r.q.tickets[b]?.stage ?? null }));
@@ -5748,7 +5769,7 @@ export function ticketPageJson(r, key, { now = Date.now(), checkin = false } = {
     stuck: stuck ? { why: stuck.why } : null,
     failed_why: k === 'failed' ? failedWhy(t) : null,
     merged_at: isoOrNull(mergedAtOf(t, prN, ps)), merged_by: t.merge?.by ?? null,
-    pr: prN != null ? { number: prN, url: ps ? prUrl(r, t) : `https://github.com/${gh}/pull/${prN}`, state: ps?.state ?? null, draft: ps?.isDraft === true,
+    pr: link ? { number: prN, url: link.url, state: ps?.state ?? null, draft: ps?.isDraft === true,
       head: ps?.head ?? null, at: isoOrNull(ps?.at), need: ps && prRow(t) ? segText(prNeed(r.q, t, r.ctx, now).segs) : null, hold: parseHoldNote(t.merge_blocked)?.why ?? null } : null,
     passes: { live: !!r.live, last: isoOrNull(r.last), next: isoOrNull(r.next), merges: !!r.ctx?.merges, workers: r.workers ?? null },
     schedule: x && !x.pr ? timingFields(r, forecastOf(r, { now, checkin }), x, h, now).map(field) : [],
