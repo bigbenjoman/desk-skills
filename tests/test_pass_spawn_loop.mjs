@@ -210,6 +210,12 @@ const { threw, calls } = withNoIo(() => {
     t('issue-1552 AC2 a fix try whose session is gone starts a new cloud session, on a cloud slot', j([anew.verdict.how, types(anew.actions).includes('take-cloud-slot'), types(anew.actions).includes('setup')]), j(['cloud', true, false]));
     t('issue-1552 AC2 with the cloud full it waits for a cloud session, as a cloud-able ticket does', j(step(snap(onPr, { cloudFix: 'new', cloudSlots: 0 })).verdict), j({ type: 'skip', key: 'A', full: true, cloud: true }));
     t('issue-1552 AC2 and with a local slot spare all last pass it takes that, as placement says', step(snap(onPr, { cloudFix: 'new', cloudSlots: 0, localSpare: true })).verdict.how, 'local');
+    // issue-1743 AC3: a conflict try whose session is gone runs locally where the cloud cap is full.
+    const onConflict = { ...onPr, fix: { kind: 'conflict', try: 1, of: 2, pr: 31 } };
+    t('issue-1743 AC3 with the cloud full a conflict try takes a free local slot, spare last pass or not, past the local-only reserve',
+      step(snap(onConflict, { cloudFix: 'new', cloudSlots: 0, localSpare: false, reserve: 5 })).verdict.how, 'local');
+    t('issue-1743 AC3 with no local slot free, or the person using the computer, it waits for the cloud',
+      j([step(snap(onConflict, { cloudFix: 'new', cloudSlots: 0, attempts: 2, slots: 2 })).verdict.full, step(snap(onConflict, { cloudFix: 'new', cloudSlots: 0, personUse: true })).verdict.cloud]), j([true, true]));
     // Comment AC: a try that writes to the branch, other than a send, waits for the old session to be archived.
     for (const [what, more] of [['a local one', { cloudFix: null }], ['a new cloud session', { cloudFix: 'new' }]]) {
       const held = step(snap(onPr, { ...more, archiveWait: 'https://claude.ai/code/session_x' }), { 'cloud-archive-wait': 'its session is recorded abandoned' });

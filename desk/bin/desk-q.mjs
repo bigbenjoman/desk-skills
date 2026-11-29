@@ -2094,13 +2094,14 @@ function cloudCostLines(repos, width) {
 }
 // The cloud sessions the pass ended (cloud-worker.mjs readEnded) within CLOUD_END_WATCH_MS, once per
 // repo, newest first: `ended`, `end failed`, or `pushed after` where its branch moved since, which two
-// needs-you asks the person to archive.
-const CLOUD_END_STATES = ['ended', 'end failed', 'pushed after'];
+// needs-you asks the person to archive, or `abandoned` for one given up on and watched while a new
+// writer works its PR (pass.mjs lateCloudPush), which needs-you also asks about.
+const CLOUD_END_STATES = ['ended', 'end failed', 'pushed after', 'abandoned'];
 const cloudEnded = (repos, now = Date.now()) => {
   const seen = new Set();
   return (repos ?? []).filter((r) => !r.error && r.stateDir && !seen.has(r.slug) && seen.add(r.slug))
     .flatMap((r) => [...readEnded(r.stateDir).values()].filter((e) => now - (Date.parse(e.at) || 0) <= CLOUD_END_WATCH_MS)
-      .map((e) => ({ repo: r.repo ?? r.name, key: e.key, url: e.url ?? null, at: e.at, via: e.via ?? null, state: e.error ? 'end failed' : e.pushed_at ? 'pushed after' : 'ended' })))
+      .map((e) => ({ repo: r.repo ?? r.name, key: e.key, url: e.url ?? null, at: e.at, via: e.via ?? null, state: e.error ? 'end failed' : e.pushed_at ? 'pushed after' : e.via === 'abandoned' ? 'abandoned' : 'ended' })))
     .sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
 };
 function cloudEndedLines(repos, width, now = Date.now()) {
