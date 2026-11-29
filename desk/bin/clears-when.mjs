@@ -143,10 +143,16 @@ const RESET_AT = new RegExp(`\\b(?:resets?|lifts?)\\b[^.;\\n]{0,40}?(?:(${ISO_TI
 const CI_RUN = /\b(?:wait(?:s|ing)?\s+(?:on|for)|until)\s+(?:the\s+)?(?:(?:CI|GitHub Actions|Actions|workflow|e2e|evidence)\s+)?run\s+#?(\d+)\b/i;
 // A question that waits on someone's approval or sign-off ("until he approves", "waiting on Ben's
 // sign-off", "awaiting approval", "until it is approved"), not one that only mentions it ("PR #9 is
-// approved", "waiting on PR #9, which is approved", "no approval needed"): the words between stop at a comma.
+// approved", "waiting on PR #9, which is approved", "waiting on the approved PR to merge", "no approval
+// needed"): the words between stop at a comma, and approved or signed off counts only as what is waited
+// for ("until it is approved", "once signed off", "needs to be approved"), never as an adjective.
 const WORDS_TO = String.raw`(?:(?!(?:no|not|without)\b)[^\s.,;:!?]+\s+){0,4}?`;
-const SIGN_OFF = String.raw`(?:approv(?:al|e|es|ed)|sign(?:s|ed|ing)?[- ]?off|sign-?off)\b`;
-const WAITS_ON_SIGN_OFF = new RegExp(String.raw`\b(?:(?:until|till|once)\s+${WORDS_TO}(?:gives?\s+${WORDS_TO})?${SIGN_OFF}|(?:wait(?:s|ing)?\s+(?:on|for)|awaiting|needs?|requires?)\s+${WORDS_TO}${SIGN_OFF})`, 'i');
+const SIGN_OFF = String.raw`(?:approv(?:al|e|es)|sign(?:s|ing)?[- ]?off|sign-?off)\b`;
+const SIGNED_OFF = String.raw`(?:approved|signed[- ]?off)\b`;
+const BE = String.raw`(?:is|are|was|were|be|been|gets?|got)\s+`;
+// The subject before that be: no relative clause ("until the PR that was approved merges").
+const SUBJECT = String.raw`(?:(?!(?:no|not|without|that|which|who)\b)[^\s.,;:!?]+\s+){0,4}?`;
+const WAITS_ON_SIGN_OFF = new RegExp(String.raw`\b(?:(?:until|till|once)\s+(?:${WORDS_TO}(?:gives?\s+${WORDS_TO})?${SIGN_OFF}|(?:${SUBJECT}${BE})?${SIGNED_OFF})|(?:wait(?:s|ing)?\s+(?:on|for)|awaiting|needs?|requires?)\s+${WORDS_TO}${SIGN_OFF}|(?:wait(?:s|ing)?|needs?|requires?)\s+to\s+${BE}?${SIGNED_OFF})`, 'i');
 const waitsOnSignOff = (q) => WAITS_ON_SIGN_OFF.test(String(q ?? ''));
 export function transientClear(question, now) {
   const q = String(question ?? '');

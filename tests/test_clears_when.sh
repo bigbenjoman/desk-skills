@@ -503,9 +503,13 @@ console.log(process.argv.slice(1).map((q) => personClears(c, q)).join('|'));
   "Awaiting approval of the script" "The check stays red until the PR is approved" "This needs to be approved by Ben" \
   "Waits until the script is signed off" \
   "PR #995 is approved; waiting for it to merge" "No approval needed: waiting on the check to pass" \
-  "Waits on a run, then needs no sign-off" "Waiting on PR #995, which is approved")
-check "#1540 a park waiting on a sign-off or approval is the person's, whatever check it waits on" '[ "$(cut -d"|" -f1-5 <<< "$r")" = "true|true|true|true|true" ]'
-check "#1540 a park that only mentions an approval, or says none is needed, still settles by script" '[ "$(cut -d"|" -f6- <<< "$r")" = "false|false|false|false" ]'
+  "Waits on a run, then needs no sign-off" "Waiting on PR #995, which is approved" \
+  "Waiting on the approved PR #995 to merge" "Waiting for the signed-off PR to merge" \
+  "Waits until the approved PR merges" "Waits until the PR that was approved merges" \
+  "Once approved, it merges" "Waiting to be signed off")
+check "#1540 a park waiting on a sign-off or approval is the person's, whatever check it waits on" '[ "$(cut -d"|" -f1-5 <<< "$r")" = "true|true|true|true|true" ] && [ "$(cut -d"|" -f14,15 <<< "$r")" = "true|true" ]'
+check "#1540 a park that only mentions an approval, or says none is needed, still settles by script" '[ "$(cut -d"|" -f6-9 <<< "$r")" = "false|false|false|false" ]'
+check "#1540 approved or signed off as an adjective after a waits-on word does not make the park the person's" '[ "$(cut -d"|" -f10-13 <<< "$r")" = "false|false|false|false" ]'
 check "DS-807 the pass still checks the person's file, and leaves the park while it is not there" '[ "$(field FP-1 state)" = "\"parked\"" ]'
 check "DS-269 AC2 a condition printed before the last park is not that park's" '[ "$(field C-3 park.clears_when)" = "{\"kind\":\"none\"}" ]'
 check "DS-269 a condition that does not hold yet says nothing and leaves the park" '! grep -q "C-1: \"" <<< "$out" && ! grep -q "E-4: \"\|E-4: could not" <<< "$out" && [ "$(field E-4 state)" = "\"parked\"" ]'
