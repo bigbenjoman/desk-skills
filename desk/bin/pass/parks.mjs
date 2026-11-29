@@ -78,7 +78,7 @@ export function decideLapsedRestates(s) {
 //
 // The snapshot: tickets, onBase, dry, putOff (the keys whose park the person put off with not-now), passAt
 // (when the pass started, ISO), answered (the keys whose briefing holds an answer saved since their park,
-// briefing.mjs answeredSince).
+// other than a not-now).
 export function* decideClears(s) {
   for (const t of Object.values(s.tickets)) {
     if (clearable(t) && (t.park.clears_when.kind === BASE_CONTAINS) === s.onBase) yield* settleClear(t, s);

@@ -3781,6 +3781,8 @@ const keysIn = (name) => N.collect({ word: name }).items.map((i) => i.t.key);
   t('issue-1724 AC1 an answer is recorded and requeued the same way', `${r2.ok} ${st('W-2').state}`, 'true triaged');
   const r3 = N.record({ word: 'cw', ticket: 'W-3', action: 'answer', text: 'not now' });
   t('issue-1724 a not-now is no answer: it stays parked on its check', `${r3.ok && /requeued/.test(r3.line)} ${st('W-3').state}`, 'false parked');
+  t('issue-1724 AC3 its line says it stays parked on its check, not "no longer waiting on you"',
+    `${/stays parked on .*Backend tests/.test(r3.line)} ${/no longer waiting on you/.test(r3.line)}`, 'true false');
 }
 
 // DS-609: a file an answer names is copied into the ticket's fixtures before the requeue.

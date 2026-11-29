@@ -158,7 +158,6 @@ import {
   MAX_BRIEF,
   MAX_NOTES,
   SIBLING_HEAD,
-  answeredSince,
   capBriefing,
   capNotes,
   collectAnswers,
@@ -292,6 +291,7 @@ import {
 } from './conflict-record.mjs';
 import {
   answered,
+  answers,
   samePark,
 } from './decider.mjs';
 import {
@@ -595,6 +595,7 @@ import {
   writeHoldAsks,
 } from './new-holds.mjs';
 import {
+  NOT_NOW,
   clearPutOff,
   lookup,
   parseInputs,
@@ -3099,11 +3100,12 @@ const CLEARS_HANDLERS = {
   requeue: (a) => qRun(['requeue', a.key]),
   'lift-put-off': (a) => clearPutOff(a.question, STATE),
 };
-// A park whose briefing holds an answer saved since it parked (needs-you record, answer.mjs): read only
-// for a park a pass would check, so the briefings of every other ticket are never opened.
+// A park whose briefing holds an answer saved since it parked (needs-you record, answer.mjs), other
+// than a "not now", which puts it off rather than answering it. Read only for a park a pass would
+// check, so the briefings of every other ticket are never opened.
 const answeredPark = (t) => {
   if (t.state !== 'parked' || !t.park?.since || !recorded(t.park.clears_when)) return false;
-  try { return answeredSince(readFileSync(join(STATE, 'briefings', `${t.key}.md`), 'utf8'), t.park.since); } catch { return false; }
+  try { return answers(STATE, { ticket: t.key, at: t.park.since }).some((a) => !NOT_NOW.test(a.text)); } catch { return false; }
 };
 const runClears = (onBase) => runSteps({
   name: onBase ? 'parks waiting on the base' : 'parks whose condition cleared',

@@ -2,7 +2,6 @@
 // needs-you.mjs and their tests. Pure, apart from saveAnswer.
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { NOT_NOW } from './not-now.mjs';
 
 export const ANSWER_HEAD = '## Answer from the user';
 
@@ -16,16 +15,6 @@ export function saveAnswer(stateDir, ticket, text, stamp) {
   else writeFileSync(brief, `# Briefing for ${ticket}\n${entry}`);
 }
 export const SIBLING_HEAD = '## What sibling workers';
-
-// Whether briefing text `txt` holds an answer saved (saveAnswer) at or after `since` (an ISO time, a
-// park's since), other than a "not now", which puts the park off rather than answering it.
-export function answeredSince(txt, since) {
-  const at = Date.parse(since);
-  if (!txt || !Number.isFinite(at)) return false;
-  const head = new RegExp(`^${ANSWER_HEAD} \\(([^)\\n]+)\\)\\n\\n([^\\n]*)`, 'gm');
-  for (const m of txt.matchAll(head)) if (Date.parse(m[1]) >= at && !NOT_NOW.test(m[2])) return true;
-  return false;
-}
 
 // Hard cap regardless of cause: the briefing rides in the worker's first message, one argv string
 // that must stay well under MAX_ARG_STRLEN (128KB). Truncating costs a worker some context; exceeding the cap costs it its
