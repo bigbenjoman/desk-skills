@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './icons.jsx';
 import { Kbd } from './frame.jsx';
-import { SCREENS, ticketPath } from './routes.js';
+import { shownScreens, ticketAt, ticketPath } from './routes.js';
 import { stateOf, TEXT } from './ticket.jsx';
 
 export const PLACEHOLDER = 'Type a ticket, PR, repo or command';
@@ -26,7 +26,7 @@ export function indexOf(snapshot, routes) {
         const page = ticketPath(r.name, row.key);
         tickets.push({ id: `t ${r.slug} ${row.key}`, kind: 'ticket', repo: r, key: row.key, row, open: page, url: r.jira_browse ? `${r.jira_browse}${row.key}` : null });
         if (row.pr != null) {
-          prs.push({ id: `p ${r.slug} ${row.pr}`, kind: 'pr', repo: r, key: row.key, pr: row.pr, open: `${page}/pr`, url: `https://github.com/${r.slug.replace('__', '/')}/pull/${row.pr}` });
+          prs.push({ id: `p ${r.slug} ${row.pr}`, kind: 'pr', repo: r, key: row.key, pr: row.pr, open: `${page}/pr`, url: row.pr_url ?? null });
         }
       }
     }
@@ -36,7 +36,7 @@ export function indexOf(snapshot, routes) {
 }
 
 // A Go to command for each sidebar screen that is routed, with its shortcut.
-export const commandsFor = (routes) => SCREENS.filter((s) => routes[s.id] && s.id !== 'settings')
+export const commandsFor = (routes) => shownScreens(routes)
   .map((s) => ({ id: `c ${s.id}`, kind: 'command', text: `Go to ${s.label}`, hint: `⌘${s.key}`, open: s.path, url: null }));
 
 // How well `q` matches one of `fields`: 0 exactly, 1 at the start, 2 anywhere, 3 not at all.
@@ -70,15 +70,14 @@ export function resultsFor(query, { index, commands, recent }) {
 const readRecent = () => {
   try { const v = JSON.parse(globalThis.localStorage?.getItem(RECENT) ?? '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
 };
-const decode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 
 // The last RECENT_MAX ticket pages opened, newest first, as { repo, key }, kept across reloads.
 export function useRecent(path) {
   const [list, setList] = useState(readRecent);
   useEffect(() => {
-    const [, t, repo, key] = path.split('/');
-    if (t !== 't' || !repo || !key) return;
-    const x = { repo: decode(repo), key: decode(key) };
+    const at = ticketAt(path);
+    if (!at) return;
+    const x = { repo: at.repo, key: at.key };
     setList((was) => (was[0]?.repo === x.repo && was[0]?.key === x.key ? was
       : [x, ...was.filter((y) => y.repo !== x.repo || y.key !== x.key)].slice(0, RECENT_MAX)));
   }, [path]);
@@ -130,18 +129,22 @@ function RowBody({ row }) {
 
 function Panel({ snapshot, routes, go, recent, close }) {
   const [query, setQuery] = useState('');
-  const [at, setAt] = useState(0);
+  // The row picked, by id, so a live update that moves rows keeps it; the first row while it is not listed.
+  const [picked, setPicked] = useState(null);
   const index = useMemo(() => indexOf(snapshot, routes), [snapshot, routes]);
   const commands = useMemo(() => commandsFor(routes), [routes]);
   const recentRows = useMemo(() => recent.map((x) => index.tickets.find((t) => t.repo.name === x.repo && t.key === x.key)).filter(Boolean), [recent, index]);
   const groups = useMemo(() => resultsFor(query, { index, commands, recent: recentRows }), [query, index, commands, recentRows]);
   const flat = groups.flatMap((g) => g.rows);
   const starts = groups.reduce((acc, g, i) => [...acc, i ? acc[i - 1] + groups[i - 1].rows.length : 0], []);
+  const at = Math.max(0, flat.findIndex((r) => r.id === picked));
+  const setAt = (n) => setPicked(flat[n]?.id ?? null);
   const list = useRef(null);
+  const field = useRef(null);
 
-  // Focus goes back to what had it once the palette closes.
-  useEffect(() => { const was = document.activeElement; return () => was?.focus?.(); }, []);
-  useEffect(() => { setAt(0); }, [query]);
+  // Focus goes back to what had it once the palette closes. The input takes focus only after that is
+  // read: autoFocus would take it first.
+  useEffect(() => { const was = document.activeElement; field.current?.focus(); return () => was?.focus?.(); }, []);
   useEffect(() => { list.current?.querySelector?.('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' }); }, [at]);
 
   const run = (row, outside) => {
@@ -154,8 +157,8 @@ function Panel({ snapshot, routes, go, recent, close }) {
   const onKey = (e) => {
     const n = flat.length;
     if (e.key === 'Escape') { e.preventDefault(); close(); }
-    else if (e.key === 'ArrowDown') { e.preventDefault(); if (n) setAt((i) => (i + 1) % n); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); if (n) setAt((i) => (i - 1 + n) % n); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); if (n) setAt((at + 1) % n); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); if (n) setAt((at - 1 + n) % n); }
     else if (e.key === 'Enter') { e.preventDefault(); if (flat[at]) run(flat[at], e.metaKey); }
     else if (e.key === 'Tab') {
       e.preventDefault();
@@ -172,9 +175,9 @@ function Panel({ snapshot, routes, go, recent, close }) {
         className="absolute top-30 left-1/2 flex h-120 w-160 max-w-[calc(100vw-32px)] -translate-x-1/2 flex-col overflow-hidden rounded-[10px] border border-border bg-popover text-foreground shadow-lg">
         <div className="flex h-12 shrink-0 items-center gap-2.5 border-b border-border px-3.5 text-sm">
           <span className="text-muted-fg"><Icon name="search" /></span>
-          <input autoFocus role="combobox" aria-expanded={flat.length > 0} aria-controls="palette-list" aria-autocomplete="list" aria-label={PLACEHOLDER}
+          <input ref={field} role="combobox" aria-expanded={flat.length > 0} aria-controls="palette-list" aria-autocomplete="list" aria-label={PLACEHOLDER}
             aria-activedescendant={flat.length ? `palette-${at}` : undefined} placeholder={PLACEHOLDER} value={query}
-            onChange={(e) => setQuery(e.target.value)} onKeyDown={onKey} spellCheck={false}
+            onChange={(e) => { setQuery(e.target.value); setPicked(null); }} onKeyDown={onKey} spellCheck={false}
             className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-fg focus-visible:outline-none" />
           <Kbd>esc</Kbd>
         </div>

@@ -5096,7 +5096,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
  */
 /**
  * @typedef {{ key: string, group: string | null, state: string | null, pos: number | null, placed: boolean,
- *   lane: string | null, pr: number | null, line: string }} RepoTicket
+ *   lane: string | null, pr: number | null, pr_url: string | null, line: string }} RepoTicket
  */
 /**
  * @typedef {JsonEnvelope<'repo', { queues: QueueAge[], usage: InputAge }> & {
@@ -5239,7 +5239,8 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false } = {}) {
   for (const row of parts.rows) {
     if (row.open?.kind !== 'ticket') { group = groupKey.get(String(row.segs?.[0]?.[0] ?? '').trim()) ?? group; continue; }
     const x = all.find((y) => y.t.key === row.id);
-    tickets.push({ key: row.id, group, state: x?.k ?? null, pos: x?.pos ?? null, placed: !!x?.t.placed, lane: x?.t.lane ?? null, pr: x?.t.result?.pr ?? null, line: row.line });
+    const pr = x ? prLinkOf(r, x.t) : null;
+    tickets.push({ key: row.id, group, state: x?.k ?? null, pos: x?.pos ?? null, placed: !!x?.t.placed, lane: x?.t.lane ?? null, pr: pr?.number ?? null, pr_url: pr?.url ?? null, line: row.line });
   }
   const repo = r.error || !r.q ? { id: r.id, slug: r.slug, name: r.name, error: r.error ?? null } : repoFigures(r, needsCount(r), now, checkin);
   return envelope('repo', now, { queues: queueAges([r], now), usage: inputAge(usage.reading?.at, now) }, { repo, tickets, usage: usageJson(usage) }, parts);
@@ -5262,6 +5263,15 @@ function spawnOf(file) {
 const prRepoOf = (r, ps) => String(ps?.url ?? '').match(/github\.com\/([^/]+\/[^/]+)\/pull\//)?.[1]
   ?? (() => { try { const v = repoConfigValue(r.slug, 'gh-repo'); return v && !isNone(v) ? v : null; } catch { return null; } })()
   ?? r.slug.replace('__', '/');
+// Ticket `t`'s PR as the desk app links it, { number, url, ps: its pr_status (prStatusOf) or null }, or null
+// with none. A ticket on a fix try is running again on the PR it opened, which the last pass recorded only
+// while it was done.
+function prLinkOf(r, t) {
+  const number = t.result?.pr ?? t.fix?.pr ?? null;
+  if (number == null) return null;
+  const ps = prStatusOf(t);
+  return { number, ps, url: ps ? prUrl(r, t) : `https://github.com/${prRepoOf(r, ps)}/pull/${number}` };
+}
 
 // The PR & CI tab's verdict on ticket `key`'s PR as GitHub has it now, `ps` shaped as the pass records
 // pr_status (pass.mjs readPrStatus), read as prNeed reads the last pass's copy: { tone, text }.
@@ -5318,9 +5328,9 @@ export function ticketPageJson(r, key, { now = Date.now(), checkin = false } = {
   const k = x?.k ?? shownState(r.q, t, r.ctx);
   const tr = triageOf(r, key) ?? {};
   const h = holdShown(r.q, t, r.ctx);
-  // A ticket on a fix try is running again on the PR it opened, which the last pass recorded only while it was done.
-  const prN = t.result?.pr ?? t.fix?.pr ?? null;
-  const ps = prN != null ? prStatusOf(t) : null;
+  const link = prLinkOf(r, t);
+  const prN = link?.number ?? null;
+  const ps = link?.ps ?? null;
   const stageOf = (row) => (row?.st?.label ? { label: row.st.label, at: isoOrNull(row.st.at) } : null);
   const rowOf = (b) => r.rows.find((y) => y.t.key === b) ?? r.prs.find((y) => y.t.key === b) ?? null;
   const behind = unmergedBlockers(r.q, t).map((b) => ({ key: b, state: r.q.tickets[b] ? shownState(r.q, r.q.tickets[b], r.ctx) : null, stage: stageOf(rowOf(b))?.label ?? r.q.tickets[b]?.stage ?? null }));
@@ -5342,7 +5352,7 @@ export function ticketPageJson(r, key, { now = Date.now(), checkin = false } = {
     stuck: stuck ? { why: stuck.why } : null,
     failed_why: k === 'failed' ? failedWhy(t) : null,
     merged_at: isoOrNull(mergedAtOf(t, prN, ps)), merged_by: t.merge?.by ?? null,
-    pr: prN != null ? { number: prN, url: ps ? prUrl(r, t) : `https://github.com/${gh}/pull/${prN}`, state: ps?.state ?? null, draft: ps?.isDraft === true,
+    pr: link ? { number: prN, url: link.url, state: ps?.state ?? null, draft: ps?.isDraft === true,
       head: ps?.head ?? null, at: isoOrNull(ps?.at), need: ps && prRow(t) ? segText(prNeed(r.q, t, r.ctx, now).segs) : null, hold: parseHoldNote(t.merge_blocked)?.why ?? null } : null,
     passes: { live: !!r.live, last: isoOrNull(r.last), next: isoOrNull(r.next), merges: !!r.ctx?.merges, workers: r.workers ?? null },
     schedule: x && !x.pr ? timingFields(r, forecastOf(r, { now, checkin }), x, h, now).map(field) : [],

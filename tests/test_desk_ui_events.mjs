@@ -54,7 +54,8 @@ const WID = {
   4: { key: 'WID-4', state: 'queued' },
 };
 writeQueue('acme__widgets', [WID[1], WID[2], WID[4]]);
-writeQueue('acme__gadgets', [{ key: 'GAD-1', state: 'queued' }, { key: 'GAD-2', state: 'running', stage: '4/9' }]);
+// GAD-2 is on a fix try: its worker started on the PR it opened, so `result` is cleared and `fix` names the PR.
+writeQueue('acme__gadgets', [{ key: 'GAD-1', state: 'queued' }, { key: 'GAD-2', state: 'running', stage: '4/9', result: null, fix: { pr: 41, try: 1, of: 2 } }]);
 writeFileSync(join(env.DESK_HOME, 'installed.json'), JSON.stringify({ commit: 'c0ffee1234567890', dirty: false, at: new Date().toISOString() }));
 
 // The server, with the test's clock: `skew` moves it forward without anyone waiting.
@@ -137,6 +138,8 @@ t('the snapshot carries each repo\'s ticket rows by key', Object.fromEntries(Obj
 t('the snapshot names its revision as its event id', first?.id, first?.data?.rev);
 t('the snapshot carries the usage and Levers figures the home event keeps current, and not the inputs\' ages', ['usage', 'levers', 'inputs'].map((k) => k in (first?.data ?? {})), [true, true, false]);
 t('a ticket row carries its stage', first?.data?.tickets?.acme__gadgets?.find((x) => x.key === 'GAD-2')?.stage, '4/9');
+t('a ticket on a fix try carries the PR it runs on, and where that PR is', ['pr', 'pr_url'].map((k) => first?.data?.tickets?.acme__gadgets?.find((x) => x.key === 'GAD-2')?.[k]),
+  [41, 'https://github.com/acme/gadgets/pull/41']);
 t('the snapshot\'s counts are desk-q\'s', counts(view(w.events)), deskQ());
 await settled(); // anything desk-q's own read wrote has settled
 

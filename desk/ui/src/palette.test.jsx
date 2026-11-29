@@ -8,7 +8,8 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), { status
 const JIRA = 'https://jira.example.net/browse/';
 const repo = (name, slug, more = {}) => ({ id: slug, slug, name, error: null, running: 0, needs_you: 0, waiting: 0,
   batches: [], production_broken: [], jira_browse: null, ...more });
-const row = (key, group, pr = null) => ({ key, group, state: group, pos: null, placed: true, lane: 'A', pr, stage: null });
+const row = (key, group, pr = null, gh = 'bigbenjoman/desk-skills') => ({ key, group, state: group, pos: null, placed: true, lane: 'A', pr,
+  pr_url: pr == null ? null : `https://github.com/${gh}/pull/${pr}`, stage: null });
 
 // The local index: two repos' ticket rows as the snapshot carries them. DS-5630 and PR #31130 sit
 // ahead of DS-563 and #3113, so an exact key has to rank first rather than come first by order.
@@ -23,7 +24,7 @@ const fixture = () => ({
   no_batch: [],
   tickets: {
     'bigbenjoman__desk-skills': [row('DS-5630', 'running', 31130), row('DS-563', 'merging', 3113), row('DS-585', 'needs'), row('DS-600', 'needs')],
-    'acme__studia-web': [row('SV-3844', 'needs'), row('SV-3952', 'needs', 3114), row('SV-4000', 'ready')],
+    'acme__studia-web': [row('SV-3844', 'needs'), row('SV-3952', 'needs', 3114, 'acme/studia-web'), row('SV-4000', 'ready')],
   },
 });
 
@@ -155,6 +156,28 @@ describe('the command palette', () => {
     expect(document.activeElement).toBe(input());
     cmdK();
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('gives focus back to what had it when Esc closes it', async () => {
+    await open();
+    const search = screen.getByRole('button', { name: 'Search tickets, PRs, commands' });
+    search.focus();
+    fireEvent.click(search);
+    expect(document.activeElement).toBe(input());
+    press('Escape');
+    expect(document.activeElement).toBe(search);
+  });
+
+  it('keeps the row picked when the change stream moves the rows above it', async () => {
+    const s = await open();
+    cmdK();
+    type('sv-');
+    press('ArrowDown');
+    expect(current().textContent).toContain('SV-3952');
+    s.send('tickets', { slug: 'acme__studia-web', remove: ['SV-3844'] });
+    expect(current().textContent).toContain('SV-3952');
+    press('Enter');
+    expect(shown()).toBe('Ticket page /t/studia-web/SV-3952');
   });
 
   it('lists no tickets or PRs until the ticket page is routed, and no repos until Repos is', async () => {

@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Icon } from './icons.jsx';
 import { TicketLink } from './frame.jsx';
-import { ticketPath } from './routes.js';
+import { ticketAt, ticketPath } from './routes.js';
 import { clock } from './system.jsx';
 
 export const NO_FILES = 'No files listed. The worker decides scope.';
@@ -296,7 +296,7 @@ export function PrTab({ t, get, base }) {
 
 // /t/<repo>/<KEY>[/pr]: <repo> is the snapshot's repos[].name.
 export function TicketPage({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
-  const [, , name = '', key = '', tab = 'overview'] = path.split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
+  const { repo: name = '', key = '', tab = 'overview' } = ticketAt(path) ?? {};
   const repo = (snapshot?.repos ?? []).find((r) => r.name === name);
   const api = repo ? `/api/repos/${encodeURIComponent(repo.slug)}/tickets/${encodeURIComponent(key)}` : null;
   const [t, setT] = useState(null);

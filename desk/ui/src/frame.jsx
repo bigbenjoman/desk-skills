@@ -2,7 +2,7 @@
 // or the 56 px rail in Compact), the banner slot and the 28 px status bar, all read from the live snapshot.
 import { useEffect, useState } from 'react';
 import { Icon } from './icons.jsx';
-import { SCREENS, ticketPath } from './routes.js';
+import { SCREENS, shownScreens, ticketPath } from './routes.js';
 import { plural } from './words.js';
 
 export const SERVER = '127.0.0.1:4823';
@@ -220,7 +220,7 @@ function RepoRow({ name, title, running, needs, under = null, open, on }) {
 // What the sidebar and the rail both draw: the shipped screens in order, Settings apart (or null
 // until it ships), and each screen's badge count.
 const navOf = (snapshot, routes) => ({
-  screens: SCREENS.filter((s) => routes[s.id] && s.id !== 'settings'),
+  screens: shownScreens(routes),
   settings: routes.settings ? SCREENS.find((s) => s.id === 'settings') : null,
   badge: { inbox: snapshot?.needs_you?.count, workers: snapshot?.machine?.running },
 });
