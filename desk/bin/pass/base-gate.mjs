@@ -38,6 +38,24 @@
 //   start-gate             -> the pid of the base gate started in the background
 //   pending {pending}      the last action: whether the gate keeps the batch from being idle
 import { BASE_RED_MS, baseRedWait } from './deadlines.mjs';
+import { evaluateGate } from '../gate.mjs';
+import { reviewGates } from '../fix-tries.mjs';
+
+// The promotion PR's red checks, by name: those evaluateGate fails under gate lists `lists`
+// (gateListsOf), less the names in `aside` and, given `only`, among those names alone. Both readers of
+// the promotion PR's checks count through it, each setting aside what it cannot act on:
+// - base-gate.mjs finish(), before it marks the PR ready, keeps only §4 Required checks and, while the
+//   PR is a draft, sets aside its review gates (fix-tries.mjs reviewGates: the verdict job and every §4
+//   State check). They read a review the PR gets only once out of draft, which is that gate's to give
+//   it; out of draft they count as any other.
+// - pass.mjs's check tries set aside the §4 State checks, which no change on the base clears.
+export function redChecks(checks, { lists = {}, only = null, aside = new Set() } = {}) {
+  const keep = only == null ? null : new Set(only);
+  return [...new Set(evaluateGate(checks ?? [], lists).failing.map((f) => f.name))].filter((n) => !aside.has(n) && (keep == null || keep.has(n)));
+}
+// The red checks base-gate.mjs finish() counts as failures on the promotion PR (redChecks, above).
+export const baseGateRed = (checks, { required = [], stateChecks = [], draft = false } = {}) =>
+  redChecks(checks, { lists: { required }, only: required, aside: draft ? reviewGates(stateChecks) : new Set() });
 
 export function* decideBaseGate(s) {
   const pending = yield* gate(s);

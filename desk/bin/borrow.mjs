@@ -193,7 +193,7 @@ export function otherQueues({ self, home = E.deskHome() } = {}) {
 
 // The workers a queue has running here: its running tickets but those in a cloud session, which hold
 // nothing on this computer, and its base conflict fix while one runs.
-const runningIn = (q) => Object.values(q.tickets ?? {}).filter(runningHere).length + (q.base_fix?.running ? 1 : 0);
+export const runningIn = (q) => Object.values(q.tickets ?? {}).filter(runningHere).length + (q.base_fix?.running ? 1 : 0);
 
 // The machine-wide worker budget, borrowing on or off: the machine profile's cap is a hard limit on
 // the workers running in every repo together, so a pass starts at most the cap less every queue's

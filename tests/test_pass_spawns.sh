@@ -914,6 +914,20 @@ pu_off off PF
 check "DS-1058 AC4 with person-use=off, the mode is off and nothing about it is shown" \
   '[ $(( $(spawns_of PF-1) + $(spawns_of PF-2) + $(spawns_of PF-3) )) -gt 1 ] && ! echo "$out" | grep -qiE "using this computer|person in use" && [ "$(bfield person_use)" = null ]'
 for k in PF-1 PF-2 PF-3; do q set "$k" state=done session_id=null; done
+# issue-1593: with worker-cap-adjust on, swap use over worker-cap-swap-gb lowers the machine profile's
+# cap by one, logged with its figures; running workers are left running. Off, the profile is untouched.
+mkdir -p "$T/wc"
+wc_machine(){ printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `autopilot-concurrency` | `2 / 4` | test |\n| `worker-cap-adjust` | `%s` | test |\n| `worker-cap-floor` | `2` | test |\n| `worker-cap-swap-gb` | `1` | test |\n' "$1" > "$T/wc/machine.md"; }
+printf 'MemTotal: 16777216 kB\nMemFree: 524288 kB\nMemAvailable: 8388608 kB\nSwapTotal: 8388608 kB\nSwapFree: 2097152 kB\n' > "$T/wc/meminfo"
+q add WC-1; q set WC-1 state=triaged lane=A branch=fix/WC-1
+wc_pass(){ out=$(AUTOPILOT_WORKER_CAP=on AUTOPILOT_WORKER_CAP_MEMINFO="$T/wc/meminfo" DESK_MACHINE="$T/wc/machine.md" node "$B/pass.mjs" 2>&1); }
+wc_machine off; wc_pass
+check "issue-1593 AC1 with worker-cap-adjust off, the cap is not touched and nothing is logged" \
+  'grep -qF "| \`autopilot-concurrency\` | \`2 / 4\` |" "$T/wc/machine.md" && [ ! -e "$T/wc/worker-cap.log" ] && ! echo "$out" | grep -qF "worker cap:"'
+wc_machine on; wc_pass
+check "issue-1593 AC3 with it on and 6 GB of swap in use over 1 GB, the cap is lowered by one, logged with its figures and said" \
+  'grep -qF "| \`autopilot-concurrency\` | \`2 / 3\` | override: worker-cap-adjust lowered it 4 → 3" "$T/wc/machine.md" && [ "$(jq -r "[.from, .to] | join(\" \")" "$T/wc/worker-cap.log")" = "4 3" ] && echo "$out" | grep -qF "worker cap: lowered 4 → 3, 6 GB of swap in use, over 1 GB (" && [ "$(jq -r .last.to "$T/wc/worker-cap.json")" = 3 ]'
+q set WC-1 state=done session_id=null
 # Where input idle time reads, it alone decides: the IDE over the memory threshold does not count.
 pu_machine 10; q set-batch person_use=null
 for k in PI-1 PI-2 PI-3; do q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k"; done

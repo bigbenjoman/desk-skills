@@ -2,7 +2,7 @@
 // layer: L2
 // covers: desk/bin/candidates.mjs
 // listCandidates with stubbed Jira, GitHub and git reads; slotLines' keeping between passes; admitRun's
-// one admission a run with stubbed admit and assign, and desk-q's line for it; the command with no Jira
+// one admission a run with a stubbed admit, and desk-q's line for it; the command with no Jira
 // tracker. Scratch directories only.
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
@@ -331,14 +331,13 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
     'blocker ACME-9 is not on main');
   t('#1710 AC1 one whose feature branch already merged into the base passes', admitRefusal(cand('ACME-7'), 'main', checks({}, { 'ACME-7': { branch: 'feat/x', state: 'merged' } })), null);
 
-  // admitRun: the listing's offered entries, admit and assign stubbed.
+  // admitRun: the listing's offered entries, the admit stubbed: it assigns an unassigned one at assign-self yes, as intake.mjs does.
   const now = Date.parse('2026-11-28T12:00:00Z');
   const runWith = (S, offered, { admitted = () => true, own = false, assignSelf = 'yes', at = now, dry = false, landed = {}, away = {}, on = true } = {}) => {
-    const calls = { admit: [], assign: [], list: 0 };
+    const calls = { admit: [], list: 0 };
     const lines = admitRun({ state: S, base: 'main', now: at, dry, assignSelf, on, checks: checks(landed, away),
       list: () => { calls.list++; return { result: { ok: true, offered: offered.map((c) => ({ ...c, own: own || c.own })) } }; },
-      admit: (k) => { calls.admit.push(k); return admitted(k) ? { admitted: true } : { admitted: false, why: `not admitted ${k}: open questions` }; },
-      assign: (k) => { calls.assign.push(k); return { ok: true }; } });
+      admit: (k) => { calls.admit.push(k); return admitted(k) ? { admitted: true, assigned: assignSelf === 'yes' && !own } : { admitted: false, why: `not admitted ${k}: open questions` }; } });
     return { lines, calls, kept: (() => { try { return JSON.parse(readFileSync(join(S, 'candidate-admit.json'), 'utf8')); } catch { return null; } })() };
   };
   {
@@ -346,7 +345,7 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
     const r = runWith(S, [cand('ACME-20', { flags: ['no Acceptance criteria'] }),
       cand('ACME-21', { blockers: [{ key: 'ACME-9', category: 'done' }] }), cand('ACME-22'), cand('ACME-23')],
     { landed: { 'ACME-9': false }, away: { 'ACME-9': { branch: 'feat/ACME-100-epic', state: 'none' } } });
-    t('#1710 AC2 one clean candidate is admitted, the first in order, and assigned', [r.calls.admit, r.calls.assign], [['ACME-22'], ['ACME-22']]);
+    t('#1710 AC2 one clean candidate is admitted, the first in order, and assigned by the admit', [r.calls.admit, r.kept.admitted], [['ACME-22'], { key: 'ACME-22', note: 'assigned to you' }]);
     t('#1710 AC3 the pass says what it admitted and refused, with why', r.lines, [
       'free slot: admitted ACME-22 (assigned to you)',
       'free slot: refused ACME-20 (no Acceptance criteria), ACME-21 (blocker ACME-9 is merged into feat/ACME-100-epic, not main)',
@@ -371,9 +370,11 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
   {
     const S = scratch('candidates-admit-assign-');
     t('#1710 AC2 with jira-assign-self not yes it is admitted unassigned, saying so', runWith(S, [cand('ACME-40')], { assignSelf: 'no' }).lines, ['free slot: admitted ACME-40 (not assigned: config §3 jira-assign-self is no)']);
+    const Sa = scratch('candidates-admit-ask-');
+    t('#1591 at jira-assign-self ask the unattended admit admits it unassigned, saying so', runWith(Sa, [cand('ACME-44')], { assignSelf: 'ask' }).lines, ['free slot: admitted ACME-44 (not assigned: config §3 jira-assign-self is ask)']);
     const S2 = scratch('candidates-admit-own-');
     const own = runWith(S2, [cand('ACME-41')], { own: true });
-    t('#1710 AC2 the person\'s own is admitted with no assignment', [own.calls.assign, own.lines], [[], ['free slot: admitted ACME-41']]);
+    t('#1710 AC2 the person\'s own is admitted with no assignment', own.lines, ['free slot: admitted ACME-41']);
     const S3 = scratch('candidates-admit-dry-');
     const dry = runWith(S3, [cand('ACME-42')], { dry: true });
     t('#1710 a dry run admits nothing and keeps nothing', [dry.calls.admit, dry.lines, dry.kept], [[], ['free slot: would admit ACME-42'], null]);
@@ -381,7 +382,7 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
   {
     const S = scratch('candidates-admit-off-');
     const off = runWith(S, [cand('ACME-50')], { on: false });
-    t('#1710 AC4 with the row off nothing is listed, admitted or kept', [off.lines, off.calls, off.kept], [[], { admit: [], assign: [], list: 0 }, null]);
+    t('#1710 AC4 with the row off nothing is listed, admitted or kept', [off.lines, off.calls, off.kept], [[], { admit: [], list: 0 }, null]);
   }
 }
 

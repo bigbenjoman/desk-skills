@@ -564,7 +564,13 @@ function fixAsks(fix) {
     lines.push(f.external ? `${f.external.login}'s review of its head is not clean, and its "${f.external.check}" check stays red until it is.` : 'Its review feedback is still open.');
     list('Its unresolved review threads:', it.threads.map((x) => x.text));
     list('Findings in the review body:', it.listed.map((x) => x.text));
-    if (it.whole.length) lines.push('', 'The review body itself, for any finding it states with no file:line:', '', ...it.whole.map((x) => `> ${x.text}`));
+    // A PullBot body's text is context only (fix-tries.mjs bodyItems): its listed open findings are worked,
+    // or, where it lists none, the gaps and deferred items it raises.
+    const openOnly = it.whole.some((x) => x.open_only);
+    const lead = openOnly && !it.listed.length ? 'The review body itself: it lists no open finding, so work the gaps and deferred items it raises, not a finding it quotes as refuted or checks off as done:'
+      : openOnly ? 'The review body itself, as context only: work only the open findings listed above, not one it quotes as refuted or checks off as done:'
+        : 'The review body itself, for any finding it states with no file:line:';
+    if (it.whole.length) lines.push('', lead, '', ...it.whole.map((x) => `> ${x.text}`));
     if (it.cut) lines.push('', `That body is cut here: read it in full with gh pr view ${f.pr} --json reviews.`);
     lines.push('', 'Fix what is right, and answer each thread with a PR comment naming it, saying what you changed or why the code stands. Do not resolve threads yourself.');
   } else if (f.kind === 'conflict' && f.check) {

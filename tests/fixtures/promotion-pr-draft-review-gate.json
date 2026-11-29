@@ -1,0 +1,12 @@
+{
+  "source": "modelled on studia-web promotion PR #3326's check list as the ticket describes it (a draft, every child green, red only on its review gate); the repo is not readable from desk-skills",
+  "isDraft": true,
+  "statusCheckRollup": [
+    { "__typename": "CheckRun", "name": "Lint, Type Check & Build", "workflowName": "CI", "status": "COMPLETED", "conclusion": "SUCCESS", "startedAt": "2026-11-22T08:01:00Z", "detailsUrl": "https://github.com/o/r/actions/runs/9001/job/1" },
+    { "__typename": "CheckRun", "name": "Unit tests", "workflowName": "CI", "status": "COMPLETED", "conclusion": "SUCCESS", "startedAt": "2026-11-22T08:01:00Z", "detailsUrl": "https://github.com/o/r/actions/runs/9001/job/2" },
+    { "__typename": "CheckRun", "name": "Verify script sign-off", "workflowName": "CI", "status": "COMPLETED", "conclusion": "SUCCESS", "startedAt": "2026-11-22T08:01:00Z", "detailsUrl": "https://github.com/o/r/actions/runs/9001/job/3" },
+    { "__typename": "CheckRun", "name": "E2E", "workflowName": "E2E", "status": "COMPLETED", "conclusion": "SKIPPED", "startedAt": "2026-11-22T08:01:00Z", "detailsUrl": "https://github.com/o/r/actions/runs/9002/job/4" },
+    { "__typename": "CheckRun", "name": "🔐 Review gate", "workflowName": "Desk gate", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-11-22T08:01:00Z", "detailsUrl": "https://github.com/o/r/actions/runs/9003/job/5" },
+    { "__typename": "CheckRun", "name": "🏁 CI gate", "workflowName": "Desk gate", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-11-22T08:03:00Z", "detailsUrl": "https://github.com/o/r/actions/runs/9003/job/6" }
+  ]
+}
