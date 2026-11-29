@@ -175,6 +175,7 @@ const BENCH_RULES = Object.freeze({
   'person-use-cpu': { ok: (n) => n > 0, want: 'a number of CPU cores over 0', why: 'CPU cores over person-baseline-cpu that read as the person using this computer' },
   'person-use-floor': { ok: (n) => Number.isInteger(n) && n >= 0, want: 'a whole number of local workers', why: 'the local cap while the person uses this computer, for local-only tickets' },
   'person-use-calm-min': { ok: (n) => n >= 0, want: 'a number of minutes', why: 'minutes the person\'s use must stay under the threshold before the local cap comes back' },
+  'person-use-max-h': { ok: (n) => n > 0, want: 'a number of hours over 0', why: 'hours the mode may hold the local cap at the floor before the cap comes back anyway and /desk-needs-you names the hold; 2 when unset' },
   // The worker-cap rows (worker-cap.mjs): each unset reads as its default, worked out from the profile.
   'worker-cap-adjust': onOffRule('worker-cap-adjust',
     'on raises or lowers the cap in autopilot-concurrency by one from measured memory, swap, lock waits, usage and open PRs, between worker-cap-floor and worker-cap-ceiling; off when unset'),

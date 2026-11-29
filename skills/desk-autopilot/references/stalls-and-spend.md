@@ -245,6 +245,13 @@ while the rest stay; both marks are kept per session in `cloud-archived.json` (`
 that session is listed for a new reason, such as a push after it. A clean end is kept 30 days, then
 recorded as archived, so no pass ends that session again.
 
+**The person-use mode lets go after `person-use-max-h` hours** (2 unset). Once "you're using this
+computer" has been on for longer than that, the local cap comes back anyway, so a repo is never held
+back unseen: the mode stays on, counting from when it went on, and `/desk-needs-you` lists one item
+for the repo naming the hours held, the reason, and the ways out (raise `person-baseline-gb` and
+`person-baseline-cpu` where memory and CPU decide, or `desk-env machine set person-use=off`). The
+floor returns once the mode has gone off and on again.
+
 **A ticket admitted mid-batch is placed the same way.** `queue.mjs admit`, which every mid-batch
 route admits through (intake, `/desk-admit`, an approved epic plan's children, a ticket handed over
 from another repo), applies the same rules to its triage record and the batch's feature

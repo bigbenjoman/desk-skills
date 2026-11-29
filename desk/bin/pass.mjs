@@ -4490,7 +4490,8 @@ const auditDue = !DRY && REPO_SLUG != null && !lowMemory && !MAINT.hold && !PACE
 // profile's person-use row is `on` (unset is off: a machine opts in), and never with
 // AUTOPILOT_PERSON_USE=off (every test suite but the one that tests it). Off, the batch keeps no
 // person_use record and the pass says nothing of it. A reading that cannot be taken keeps the mode the
-// last pass left.
+// last pass left. Held past person-use-max-h, the mode is recorded as on and lifted: the cap returns, and
+// needs-you names the hold, until the mode goes off.
 const PERSON = (() => {
   const prev = fresh.person_use ?? null;
   if (process.env.AUTOPILOT_PERSON_USE === 'off' || E.machineProfile() == null) return { on: false, rows: null, prev, next: null };
@@ -4501,18 +4502,20 @@ const PERSON = (() => {
   const procs = idle ? null : readProcs();
   const held = procs ? othersHold(procs, { marks: [SHOWN_BIN, BIN, WORKTREES].filter(Boolean), self: process.pid }) : null;
   const next = nextMode(prev, held, rows, PASS_AT, idle?.s ?? null);
-  return { on: next.on, rows, prev, next };
+  return { on: next.on && !next.lifted, rows, prev, next };
 })();
 {
-  const { on, since, calm_since, gb, cpu } = PERSON.next ?? { on: false, since: null, calm_since: null, gb: null, cpu: null };
-  // desk-q says the mode from this record, the floor with it.
-  const stored = PERSON.next ? { on, since, calm_since, gb, cpu, floor: PERSON.rows.floor } : null;
+  const { on, since, calm_since, gb, cpu, lifted, why } = PERSON.next ?? { on: false, since: null, calm_since: null, gb: null, cpu: null, lifted: false };
+  // desk-q says the mode from this record, the floor with it; needs-you the hold, from a lifted one.
+  const stored = PERSON.next ? { on, since, calm_since, gb, cpu, floor: PERSON.rows.floor, ...(lifted ? { lifted, why, max_h: PERSON.rows.maxH } : {}) } : null;
   const was = PERSON.prev;
-  // Written when the mode, or when it went calm, changes: not every pass's reading.
-  const changed = (was?.on ?? false) !== on || (was?.calm_since ?? null) !== (stored?.calm_since ?? null) || (was != null && stored == null);
+  // Written when the mode, when it went calm, or its lift changes: not every pass's reading.
+  const changed = (was?.on ?? false) !== on || (was?.calm_since ?? null) !== (stored?.calm_since ?? null) || (was != null && stored == null)
+    || (was?.lifted ?? false) !== (lifted ?? false);
   if (!DRY && changed) q('set-batch', `person_use=${stored ? JSON.stringify(stored) : 'null'}`);
   // While on, the mode's line is said with the workers holding the floor (PERSON_ROOM, below).
   if (!on && was?.on && PERSON.next) report.recovered.push(`person in use: off, ${PERSON.next.why}; the local cap is back`);
+  else if (lifted && !was?.lifted) report.recovered.push(`person in use: on since ${since}, past person-use-max-h ${PERSON.rows.maxH}, so the local cap is back; /desk-needs-you says why`);
 }
 // A cloud-able ticket takes a local slot only once a local slot stayed free for the whole last pass
 // (local_free_at, written at the end of the spawn loop) and the person is not using the computer.

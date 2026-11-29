@@ -982,6 +982,18 @@ echo 30 > "$T/idle-pu.txt"; pu_pass
 check "DS-1059 AC2 input 30 s ago: the mode is on and its line names input as the reason" \
   'echo "$out" | grep -qF "you'"'"'re using this computer: local cap 2, cloud first — keyboard or mouse input 30 s ago, within person-idle-min 5" && [ "$(bfield person_use.on)" = true ]'
 for k in PI-1 PI-2 PI-3; do q set "$k" state=done session_id=null; done
+# DS-1063: on for longer than person-use-max-h (2 unset), the mode stays on from its since but is
+# lifted: the local cap returns, and the record says so for needs-you.
+for k in PM-1 PM-2 PM-3; do q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k"; done
+pm_since=$(node -e 'console.log(new Date(Date.now() - 3 * 3600000).toISOString())')
+q set-batch "person_use={\"on\":true,\"since\":\"$pm_since\",\"calm_since\":null,\"gb\":4,\"cpu\":0.1,\"floor\":2}"
+echo 30 > "$T/idle-pu.txt"; pu_pass
+check "DS-1063 AC1 on for 3 h, past person-use-max-h 2: all three start, over the floor of 2, and the pass says the cap is back" \
+  '[ $(( $(spawns_of PM-1) + $(spawns_of PM-2) + $(spawns_of PM-3) )) = 3 ] && echo "$out" | grep -qF "past person-use-max-h 2, so the local cap is back" && ! echo "$out" | grep -qF "local cap 2, cloud first"'
+check "DS-1063 AC1 the record stays on from the same since, lifted, with the reason and max" \
+  '[ "$(bfield person_use.on)" = true ] && [ "$(bfield person_use.since)" = "\"$pm_since\"" ] && [ "$(bfield person_use.lifted)" = true ] && [ "$(bfield person_use.max_h)" = 2 ]'
+for k in PM-1 PM-2 PM-3; do q set "$k" state=done session_id=null; done
+q set-batch person_use=null
 # DS-1061: the floor holds no near-done work. With it full (a floor of 0), a resume and a handoff
 # still start, and a new ticket still waits for it. A worker cap of 8 leaves the batch's 3 as the only
 # other limit, so the floor alone can hold the third start. Input 30 s ago keeps the mode on.

@@ -4649,6 +4649,25 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('a repo whose ledger lever is off gets no ask from it', `${u.ok} ${existsSync(ledgerPaths(repoDir('unasked')).events)} ${!!ask?.answered}`, 'true false true');
 }
 
+// ---- DS-1063: the person-use mode held past person-use-max-h is one item for the repo
+{
+  const profile = readFileSync(env.DESK_MACHINE, 'utf8');
+  const lifted = { on: true, since: minsAgo(150), calm_since: null, gb: 14, cpu: 2, floor: 1, lifted: true, max_h: 2, why: 'keyboard or mouse input 40 s ago, within person-idle-min 5' };
+  put('pu1063', { port: 5930, beat: 1, supervised: true, batch: { person_use: lifted }, tickets: { 'P-1': { state: 'triaged', lane: 'A' } } });
+  put('pu1063b', { port: 5931, beat: 1, supervised: true, batch: { person_use: { ...lifted, since: minsAgo(30), lifted: undefined, max_h: undefined } }, tickets: { 'P-1': { state: 'triaged', lane: 'A' } } });
+  const holds = (w) => N.collect({ word: w }).items.filter((i) => i.kind === 'person-use-hold');
+  writeFileSync(env.DESK_MACHINE, `${profile}| person-use | \`on\` | x |\n`);
+  const h = holds('pu1063');
+  t('DS-1063 AC2 one item names the repo, the hours held and the reason', h.length === 1 && h[0].need.includes('held acme/pu1063\'s local cap at 1 for 2.5 h, past person-use-max-h 2')
+    && h[0].need.includes('keyboard or mouse input 40 s ago'), true);
+  t('DS-1063 AC2 it offers the baseline rows and person-use=off', ['desk-env machine set person-baseline-gb=<GB> person-baseline-cpu=<cores>', 'desk-env machine set person-use=off'].every((c) => h[0]?.need.includes(c)), true);
+  t('DS-1063 AC4 a mode on for less than person-use-max-h raises no item', holds('pu1063b').length, 0);
+  const done = N.record({ word: 'pu1063', ticket: 'person-use-hold', action: 'done' });
+  t('DS-1063 done records nothing and says what clears it', `${done.ok} ${/once it is off; done records nothing/.test(done.line)} ${holds('pu1063').length}`, 'true true 1');
+  writeFileSync(env.DESK_MACHINE, profile);
+  t('DS-1063 with person-use off on this machine, a stale lifted record raises nothing', holds('pu1063').length, 0);
+}
+
 // ---- DS-929 AC1: every in-process collect and refresh above ran on injected repos and reads, and started
 // no gh, git, desk-jira or launchctl process.
 t('DS-929 AC1 no collect or refresh on the stubs started a gh, git, desk-jira or launchctl process', startedOnStubs.join(' | '), '');
