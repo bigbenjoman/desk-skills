@@ -905,4 +905,74 @@ else process.exit(1);
   });
 }
 
+// DS-1184: a feature base is read by §4 Base checks, which base-tests.yml's push run reports, and one with
+// no run of them on its head 30 minutes on reads no_ci rather than unknown.
+{
+  const { checksFor, tipSeen, noCi, liveNoCi, NO_CI_MS, TIP_FILE, NO_CI_FILE } = await import('../desk/bin/base-red.mjs');
+  const BASE = 'base tests / tests';
+  test('DS-1184 a feature base is read by §4 Base checks; the default branch, or a row with none, by §4 Required checks', () => {
+    assert.deepEqual(checksFor('feat/x', { home: 'main', required: ['tests'], base: [BASE] }), { checks: [BASE], feature: true });
+    assert.deepEqual(checksFor('main', { home: 'main', required: ['tests'], base: [BASE] }), { checks: ['tests'], feature: false });
+    assert.deepEqual(checksFor('feat/x', { home: 'main', required: ['tests'], base: [] }), { checks: ['tests'], feature: false });
+  });
+  test('DS-1184 a tip keeps the time it was first read until it moves', () => {
+    const was = { branch: 'feat/x', sha: sha('a'), at: 'T0' };
+    assert.equal(tipSeen(was, 'feat/x', sha('a'), 'T1'), was);
+    assert.deepEqual(tipSeen(was, 'feat/x', sha('b'), 'T1'), { branch: 'feat/x', sha: sha('b'), at: 'T1' });
+    assert.deepEqual(tipSeen(was, 'feat/y', sha('a'), 'T1'), { branch: 'feat/y', sha: sha('a'), at: 'T1' });
+  });
+  test('DS-1184 AC5 noCi: no run on the tip 30 minutes on is no_ci, from unknown or green below the tip; red, a run on the tip, or a newer tip are not', () => {
+    const now = Date.parse('2026-11-29T10:00:00Z'), seen = (mins) => ({ branch: 'feat/x', sha: sha('a'), at: new Date(now - mins * 60e3).toISOString() });
+    const unknown = { state: 'unknown', why: 'w' };
+    assert.deepEqual(noCi(unknown, { checks: [BASE], tipRuns: [], seen: seen(31), now }),
+      { state: 'no_ci', sha: sha('a'), since: seen(31).at, checks: [BASE], why: `no run of "${BASE}" on the tip ${sha('a').slice(0, 12)} since it was first read at ${seen(31).at}` });
+    assert.equal(noCi({ state: 'green', tip_pending: true }, { checks: [BASE], tipRuns: [run('tests', 'success')], seen: seen(31), now }).state, 'no_ci');
+    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [], seen: seen(29), now }), unknown);
+    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [{ name: BASE, status: 'queued' }], seen: seen(31), now }), unknown);
+    const red = { state: 'red', sha: sha('a'), checks: [] };
+    assert.equal(noCi(red, { checks: [BASE], tipRuns: [], seen: seen(31), now }), red);
+    assert.equal(noCi({ state: 'green' }, { checks: [BASE], tipRuns: [], seen: seen(31), now }).state, 'green');
+    assert.equal(NO_CI_MS, 30 * 60e3);
+  });
+  test('DS-1184 AC3 AC4 AC5 the driver\'s check on a feature base: red and green by its base check, no_ci 30 minutes on with none, cleared by a run', () => {
+    const dir = scratch('base-red-feature-'), bin = join(dir, 'bin'), state = join(dir, 'state'), runsFile = join(dir, 'runs.json'), tipFile = join(dir, 'tip');
+    mkdirSync(bin); mkdirSync(state);
+    writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node
+const fs = require('fs'), a = process.argv.slice(2), tip = fs.readFileSync('${tipFile}', 'utf8');
+const ok = (body) => process.stdout.write('HTTP/2.0 200 OK\\r\\n\\r\\n' + JSON.stringify(body));
+if (a[0] === 'api' && a[1] === 'repos/acme/widgets/commits/feat%2Fx') ok({ sha: tip, parents: [] });
+else if (a[0] === 'api' && a[1].startsWith('repos/acme/widgets/commits/' + tip + '/check-runs')) ok({ check_runs: JSON.parse(fs.readFileSync('${runsFile}', 'utf8')).map((r) => ({ ...r, details_url: r.url })) });
+else if (a[0] === 'api' && a[1] === 'repos/acme/widgets/actions/runs?head_sha=' + tip + '&branch=feat%2Fx&event=push&per_page=100') ok({ total_count: 1, workflow_runs: [{ id: 7 }] });
+else process.exit(1);
+`, { mode: 0o755 });
+    const cfg = join(dir, 'config.md');
+    writeFileSync(cfg, `## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | \`acme/widgets\` |\n| Default branch | \`main\` |\n\n## 4. Checks\n| Field | Value |\n|---|---|\n| Required checks | \`tests\` |\n| Base checks | \`${BASE}\` |\n`);
+    const check = (tip, runs) => {
+      writeFileSync(tipFile, tip); writeFileSync(runsFile, JSON.stringify(runs));
+      const r = spawnSync('node', [join(import.meta.dirname, '..', 'desk', 'bin', 'base-red.mjs'), 'check', '--branch', 'feat/x', '--repo', 'acme/widgets', '--state', state],
+        { cwd: dir, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DESK_CONFIG: cfg, DESK_REPO_OVERRIDE: 'acme/widgets', DESK_DEFAULT_BRANCH: 'feat/x' }, encoding: 'utf8' });
+      return JSON.parse(r.stdout.trim());
+    };
+    const job = (name, conclusion) => [{ name, status: 'completed', conclusion, url: 'https://github.com/acme/widgets/actions/runs/7/job/1' }];
+    // AC3: the base suite failed at the head.
+    const red = check(sha('a'), job(BASE, 'failure'));
+    assert.deepEqual([red.state, red.checks.map((c) => c.name)], ['red', [BASE]]);
+    // AC4: it passed at the head.
+    assert.equal(check(sha('b'), job(BASE, 'success')).state, 'green');
+    assert.equal(existsSync(join(state, 'base-red.json')), false);
+    // A `tests` run on the head is not the base's check, so the head still has no CI.
+    assert.equal(check(sha('c'), job('tests', 'success')).state, 'unknown');
+    assert.equal(JSON.parse(readFileSync(join(state, TIP_FILE), 'utf8')).sha, sha('c'));
+    assert.equal(existsSync(join(state, NO_CI_FILE)), false);
+    // AC5: 30 minutes after the head was first read, still no run: no_ci, kept for needs-you.
+    const since = new Date(Date.now() - NO_CI_MS - 60e3).toISOString();
+    writeFileSync(join(state, TIP_FILE), JSON.stringify({ branch: 'feat/x', sha: sha('c'), at: since }));
+    assert.equal(check(sha('c'), []).state, 'no_ci');
+    assert.deepEqual(Object.entries(liveNoCi(state, { branch: 'feat/x' })).filter(([k]) => k !== 'at'), [['branch', 'feat/x'], ['sha', sha('c')], ['since', since], ['checks', [BASE]]]);
+    // A run on the head ends it.
+    assert.equal(check(sha('c'), job(BASE, 'success')).state, 'green');
+    assert.equal(liveNoCi(state), null);
+  });
+}
+
 console.log(`base-red: ${pass} passed, 0 failed`);

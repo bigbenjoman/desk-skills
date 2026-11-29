@@ -1,0 +1,8 @@
+{
+  "mode": "warn",
+  "counts": {
+    "desk/bin/desk-q.mjs": 6646,
+    "desk/bin/needs-you.mjs": 3432,
+    "desk/bin/pass.mjs": 9357
+  }
+}

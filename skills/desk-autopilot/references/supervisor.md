@@ -42,9 +42,15 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
   `/desk-needs-you` asks it once as the batch's `base-push` item, and its `approve` sets
   `approved.base_push`;
 - where a base sync fails (its push refused, the base not fetched or not recreated) while that holds
-  every spawn, the pass records `base_sync_stuck` on the queue: `/desk-needs-you` lists it first as
-  the batch's `base-sync` item, naming the frozen tickets, the failure and, for a refused push, the
-  command that pushes the base, and the next pass that finds the base current clears it;
+  every spawn, or meets a conflict no fix try is left for whether or not it holds any (then marked
+  `holds: false`), the pass records `base_sync_stuck` on the queue:
+  `/desk-needs-you` lists it first as the batch's `base-sync` item, naming the frozen tickets, the
+  failure (a conflict's files among it) and, for a refused push, the command that pushes the base, and
+  the next pass that finds the base current clears it;
+- where a base conflict goes to a fix try, the pass records `base_sync_failing` on the queue from the
+  first pass that meets it: desk-q and the check-in digest show the base as not syncing, with the try
+  that has it. A try whose push lands on the base starts the next conflict's tries afresh, and tries
+  spent on one head of the default branch leave one more once it moves;
 - appends the report to `<state>/supervisor.log`;
 - sends one desktop notification, titled with the repo, for the pass's `push` entries the last
   notification did not carry (the check-in digest, a production-broken park), or for a pass that
