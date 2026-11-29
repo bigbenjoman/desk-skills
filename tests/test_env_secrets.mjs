@@ -26,7 +26,9 @@ const keys = [['PATRICK_AI_GATEWAY_API_KEY', 'x'], ['SLACK_BOT_TOKEN', 'x'], ['A
   ['SLACK_USER', 'xoxp-1'], ['DESK_STRIPE', 'sk_live_1'], ['NEXT_PUBLIC_OOPS', 'sk_live_1'],
   ['AWS_BEARER_TOKEN_BEDROCK', 'abc'], ['AWS_ACCESS_KEY_ID', 'xyz'], ['NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY', 'eyJhbGci'], ['VITE_ADMIN_TOKEN', 'abc'],
   ['SMTP_PASS', 'hunter2'], ['DB_PWD', 'x'], ['SENDGRID_APIKEY', 'x'], ['GCP_CREDENTIALS', 'x'], ['SIGNING_PASSPHRASE', 'x'],
-  ['GOOGLE_SA', '{"type": "service_account", "project_id": "p"}'], ['CERT', '"-----BEGIN RSA PRIVATE KEY-----\\nMII"']];
+  ['GOOGLE_SA', '{"type": "service_account", "project_id": "p"}'], ['CERT', '"-----BEGIN RSA PRIVATE KEY-----\\nMII"'],
+  ['GOOGLE_SA2', '"{\\"type\\": \\"service_account\\", \\"project_id\\": \\"p\\"}"'],
+  ['SMTP_PASS', 'pk.hunter2'], ['DB_PASSWORD', 'pk_live_1'], ['DESK_PEM', '-----BEGIN PRIVATE KEY-----']];
 const settings = [['DATABASE_URL', 'postgres://localhost/db'], ['LOG_LEVEL', 'debug'], ['PORT', '3000'], ['DESK_EXIT_KEY', 'DS-1'], ['KEYBOARD', 'us'], ['TOKENS_PER_MIN', '5'],
   ['NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY', 'pk_test_1'], ['VITE_POSTHOG_KEY', 'phc_1'], ['STRIPE_PUBLISHABLE_KEY', '"pk_live_1"'],
   ['NEXT_PUBLIC_MAPBOX_TOKEN', 'pk.x'], ['PASSENGER_COUNT', '4'], ['NODE_ENV', 'test'], ['PWD', '/tmp']];
@@ -44,6 +46,12 @@ t('AC4 the settings and comments come through as they are, in order',
   s.text.split('\n').filter((l) => !l.includes('left out by desk')), ['# AI Gateway', 'LOG_LEVEL=debug', 'DATABASE_URL=postgres://localhost/app', '', 'PORT=3000', '']);
 t('a comment names each variable left out', s.text.split('\n').filter((l) => l.includes('left out by desk')).length, 4);
 t('AC4 a file of settings alone is copied byte for byte', stripEnvText('A=1\nB="two words"\n# c\n').text, 'A=1\nB="two words"\n# c\n');
+const multi = stripEnvText([
+  'TLS_CERT="', '-----BEGIN PRIVATE KEY-----', 'MII', '-----END PRIVATE KEY-----', '"',
+  "GCP_JSON='{", '"type": "service_account",', '"project_id": "p"', "}'", 'NOTE="line one', 'line two"', ''].join('\n'));
+t('AC1 a private key or service account on a later line of a multi-line value is a key, under any name',
+  [multi.removed, ['MII', 'service_account', 'project_id'].filter((v) => multi.text.includes(v))], [['TLS_CERT', 'GCP_JSON'], []]);
+t('AC4 a multi-line setting comes through whole', multi.text.endsWith('NOTE="line one\nline two"\n'), true);
 t('AC3 secretEnvNames reads an environment', secretEnvNames({ OPENAI_API_KEY: 'x', HOME: '/h', DESK_EXIT_KEY: 'DS-1', X: 'sk-1', 'BAD-NAME_KEY': 'x' }), ['OPENAI_API_KEY', 'X']);
 const runtimeEnv = { OPENAI_API_KEY: 'x', CLAUDE_CODE_OAUTH_TOKEN: 'x', ANTHROPIC_API_KEY: 'x', GH_TOKEN: 'x', NPM_TOKEN: 'x', SLACK_BOT_TOKEN: 'x' };
 t('keepRuntime keeps the credentials the worker and an install run on', secretEnvNames(runtimeEnv, { keepRuntime: true }), ['OPENAI_API_KEY', 'SLACK_BOT_TOKEN']);

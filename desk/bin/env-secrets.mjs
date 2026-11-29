@@ -9,10 +9,11 @@
 //
 // A variable holds a key when its name says so (*_KEY, *_TOKEN, *_PASS, *_PWD, *_CREDENTIALS, *SECRET*,
 // *PASSWORD*, *APIKEY*, the Bedrock AWS credentials, `-` and `.` read as `_`), its value starts with a
-// known key prefix (SECRET_VALUE) or holds a private key or service account (SECRET_ANYWHERE). A
-// DESK_* name (NOT_BY_NAME) is never a key by name (DESK_EXIT_KEY is a ticket id), though its value
-// still can be. A value public by design (PUBLIC_VALUE: a publishable key) is never a key. Everything
-// else in a file is copied as it is, so a file of non-secret settings comes through whole.
+// known key prefix (SECRET_VALUE) or holds a private key or service account on any of its lines
+// (SECRET_ANYWHERE). A DESK_* name (NOT_BY_NAME) is never a key by name (DESK_EXIT_KEY is a ticket id),
+// though its value still can be. A value public by design (PUBLIC_VALUE: a publishable key) is not a
+// key under a _KEY or _TOKEN name, but is under a password, secret or credential name (STRONG_NAME).
+// Everything else in a file is copied as it is, so a file of non-secret settings comes through whole.
 //
 // --keep-runtime leaves out the credentials a dependency install runs on (RUNTIME): setup-worktree.sh
 // and with-lock.sh's install clear the rest. --keep-worker also leaves out, on Bedrock, the AWS
@@ -21,9 +22,12 @@
 import { readFileSync, writeFileSync, statSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-const SECRET_NAME = /(_KEY|_TOKEN|_PASS|_PASSWD|_PWD|_CREDENTIALS?)$|(^|_)SECRET|PASSWORD|PASSPHRASE|APIKEY/i;
-// A key whatever its name or where in the value: a PEM private key, a cloud service-account file.
-const SECRET_ANYWHERE = /-----BEGIN [A-Z ]*PRIVATE KEY-----|"type"\s*:\s*"service_account"/;
+// A name that is a key whatever its value, even one shaped like a public value (PUBLIC_VALUE).
+const STRONG_NAME = /(_PASS|_PASSWD|_PWD|_CREDENTIALS?)$|(^|_)SECRET|PASSWORD|PASSPHRASE/i;
+const SECRET_NAME = /(_KEY|_TOKEN)$|APIKEY/i;
+// A key whatever its name or where in the value, its quotes escaped or not: a PEM private key, a cloud
+// service-account file.
+const SECRET_ANYWHERE = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\\?"type\\?"\s*:\s*\\?"service_account/;
 const SECRET_VALUE = new RegExp(`^(${['sk-', 'sk_live_', 'sk_test_', 'rk_live_', 'rk_test_', 'whsec_', 'xoxb-', 'xoxp-', 'xoxa-',
   'xoxe-', 'xapp-', 'AKIA', 'ASIA', 'AIza', 'ghp_', 'gho_', 'ghu_', 'ghs_', 'github_pat_', 'glpat-',
   'https://hooks.slack.com/', 'https://discord.com/api/webhooks/', 'https://discordapp.com/api/webhooks/']
@@ -41,11 +45,14 @@ const BEDROCK_RUNTIME = /^(AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_T
 
 const bare = (value) => String(value ?? '').trim().replace(/^["'`]/, '');
 export const isSecret = (name, value) => {
-  const v = bare(value);
-  if (PUBLIC_VALUE.test(v)) return false;
+  const raw = String(value ?? '');
+  const v = bare(raw);
+  if (SECRET_VALUE.test(v) || SECRET_ANYWHERE.test(raw)) return true;
+  if (NOT_BY_NAME.test(name)) return false;
   const n = name.replace(/[-.]/g, '_');
-  return (!NOT_BY_NAME.test(name) && (SECRET_NAME.test(n) || BEDROCK_RUNTIME.test(n.toUpperCase())))
-    || SECRET_VALUE.test(v) || SECRET_ANYWHERE.test(String(value ?? ''));
+  if (STRONG_NAME.test(n)) return true;
+  // A public value is not a key under a _KEY or _TOKEN name (NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY).
+  return !PUBLIC_VALUE.test(v) && (SECRET_NAME.test(n) || BEDROCK_RUNTIME.test(n.toUpperCase()));
 };
 
 // The dotenv files a product's keys live in, as Read-rule globs: what a worker is refused to read
@@ -91,7 +98,8 @@ export function stripEnvText(text) {
     const block = [lines[i]];
     const q = opens(value.trimStart());
     if (q) while (i + 1 < lines.length) { block.push(lines[++i]); if (closes(lines[i], q)) break; }
-    if (isSecret(name, value)) {
+    // The whole value is checked, so a private key or service account on a later line is seen.
+    if (isSecret(name, [value, ...block.slice(1)].join('\n'))) {
       removed.push(name);
       out.push(`# ${name} left out by desk: workers hold no keys${cr}`);
     } else out.push(...block);
