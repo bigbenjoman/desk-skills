@@ -83,6 +83,7 @@ import {
   crashShowsPerson,
   dateHeld,
   describeCrash,
+  deskStepPark,
   doneOnPr,
   epicBatch,
   epicDue,
@@ -106,6 +107,7 @@ import {
   parkApproval,
   parkFileFault,
   parkKind,
+  parkKindOf,
   passLeaseGrant,
   personStep,
   personStepPark,
@@ -918,6 +920,13 @@ import {
   specsRun,
   spineMerger,
 } from './spine-check.mjs';
+import {
+  deskSteps,
+  relabelCall,
+  relabelUndone,
+  stepLabel,
+  undoOf,
+} from './step-label.mjs';
 import * as ST from './stuck-time.mjs';
 import {
   dirUsers,
@@ -1672,6 +1681,19 @@ function clearsWhenOf(t, log, question) {
   if (p.ok) return p.cond;
   report.clears.push(`${t.key}: unreadable clears-when (${p.why}), kept for the decider to restate: queue.mjs clears-when ${t.key} "<a form>", or none`);
   return { kind: UNREADABLE, text: String(raw).trim(), why: p.why, at: PASS_AT };
+}
+
+// A worker's park that names a step desk runs itself, by config row (step-label.mjs): its new label,
+// with the one it would have had, after logging the relabel as a decision the digest lists with undo.
+// Null where it names none, or where the person undid a relabel of this step before.
+function stepLabelOf(t, question) {
+  const label = stepLabel(question, deskSteps(E.configValues));
+  if (!label || relabelUndone(t, question)) return null;
+  const was = parkKindOf(question);
+  const entry = decisionEntry({ decision: relabelCall(label, was), ticket: t.key, run: t.session_id ?? null, repo: GH_REPO, pr: null, source: 'pass' });
+  if (!DRY) appendDecisions([entry], STATE);
+  report.advanced.push(`${t.key}: its park names \`${label.cmd}\` (config §4 ${label.row}): relabelled ${label.kind} from ${was}, desk's own step, so it is off your list. The digest lists it; reply undo there to put it back`);
+  return { ...label, was, id: entry.id };
 }
 
 // The call a worker's park recommends, from the `AUTOPILOT_PARK_RECOMMENDS:` after its last park
@@ -2557,7 +2579,7 @@ const ADVANCE_HANDLERS = {
     if (target && (target.groups.length || target.pids.length)) endProcs(target, { graceMs: 5000 });
     else if (a.pid) sh('kill', [String(a.pid)], { tolerant: true });
   },
-  park: (a) => { q('park', a.key, a.question); },
+  park: (a) => { q('park', a.key, ...kindArgs(a), a.question); },
   'build-park': (a, s) => buildParkOf(s.t, a.question),
   'merge-park': (a, s) => {
     const m = mergeParkOf(s.t, parseClearsWhen(afterLastPark(s.log.path, 'AUTOPILOT_PARK_CLEARS_WHEN'), { here: GH_REPO }).cond);
@@ -2581,6 +2603,7 @@ const ADVANCE_HANDLERS = {
   'park-links': (a, s) => parkLinks(s.t, a.needs, a.pr),
   'live-read': (a, s) => liveReadOf(s.t, a.question),
   'clears-when': (a, s) => clearsWhenOf(s.t, s.log.path, a.question),
+  'step-label': (a, s) => stepLabelOf(s.t, a.question),
   register: (a, s) => againstRegister(s.t, a.question, s.log.path, a.cond),
   recommends: (a, s) => recommendsOf(s.t, a.question, s.log.path),
   approval: (a) => parkApproval(STATE, a.key, a.question),
@@ -3354,6 +3377,21 @@ for (const t of DRY ? [] : Object.values(queue().tickets)) {
   if (recorded(t.park?.clears_when) || t.park?.recovery) continue;
   if (finishPush(t)) continue;
   takeRecommended(t);
+}
+// A relabelled step the person replied undo to in the digest (step-label.mjs undoOf): its own label is
+// back, and that step is never relabelled again.
+{
+  const overrides = DRY ? [] : readDecisions(STATE).overrides;
+  for (const t of overrides.length ? Object.values(queue().tickets) : []) {
+    const u = undoOf(t, overrides);
+    if (!u) continue;
+    q('set', t.key, `park.kind=${u.was}`, 'park.relabel=null', `relabel_undone=${JSON.stringify(u.undone)}`);
+    report.advanced.push(`${t.key}: you replied undo to its relabel, so its park is yours again (${u.was}), and that step is not relabelled again`);
+  }
+  // Each step still relabelled is desk's own, listed apart from the person's (pass/report.mjs verdictOf).
+  for (const t of Object.values(queue().tickets).filter(deskStepPark)) {
+    report.waits.push(`${t.key}: desk's own ${t.park.kind} step${t.park.relabel?.cmd ? `, \`${t.park.relabel.cmd}\`` : ''}, relabelled from ${t.park.relabel?.was ?? 'the person\'s'}; reply undo to its line in the check-in digest to make it the person's again`);
+  }
 }
 // What a parked ticket's worktree holds that origin does not, kept on its park for needs-you's note:
 // listing what needs the person runs no git. Counted against every origin ref, so a branch never

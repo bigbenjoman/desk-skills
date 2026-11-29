@@ -16,7 +16,7 @@
 //                                          back as the inputs now: decidePutOffRefresh)
 //   { type: 'park-inputs', key, question, inputs }  a put-off park's refreshed inputs, written only
 //                                          while the ticket is still parked on `question`
-import { isHeld, batchIdle, waitingOnRead, settlesByScript } from '../batch-state.mjs';
+import { isHeld, batchIdle, waitingOnRead, settlesByScript, deskStepPark } from '../batch-state.mjs';
 import { restating } from '../clears-when.mjs';
 import { promotionHolds } from '../gate.mjs';
 import { lookup, inputsHash } from '../not-now.mjs';
@@ -246,7 +246,8 @@ export function verdictOf(s) {
   ];
   // A park with a note is still the person's: the PR it waits on conflicts with its base or was closed
   // unmerged, so it cannot merge on its own and the condition a pass checks would never hold.
-  const parked = ownParks(s).filter(({ t, p }) => p.note || !passChecks(t)).map(({ p }) => p);
+  // A step relabelled desk's own (step-label.mjs) is not: the pass lists it under its waits instead.
+  const parked = ownParks(s).filter(({ t, p }) => !deskStepPark(t) && (p.note || !passChecks(t))).map(({ p }) => p);
   const idle = batchIdle(s.queue, (n) => s.prStates[n] ?? null) && !s.gatePending && !s.epicPending && !s.promotionPending && !s.followPending && !s.previewDbPending;
   const status = idle ? 'idle' : (waiting.length || parked.length) ? 'show_person' : s.spawned ? 'go_on' : 'nothing_yet';
   const needsYou = [...parked.map((p) => p.key), ...waiting.map((x) => x.split(':')[0])];

@@ -16,6 +16,7 @@ import {
   checksRerun,
   dateHeld,
   describeCrash,
+  deskStepPark,
   failedWhy,
   handoffWaitText,
   holdsKept,
@@ -485,8 +486,10 @@ const answeredPark = (t, ctx) => t?.state === 'parked' && !!t.park?.answered && 
 const readPark = (t, ctx) => waitingOnRead(t) && ctx?.live === true;
 // A park a pass settles once its clears-when holds (a PR merging, a ticket done): it waits on that,
 // not on the person. A live read is readPark's.
-const clearsPark = (t) => settlesByScript(t) && !waitingOnRead(t);
-const clearsText = (t) => (restating(t.park.clears_when)
+const clearsPark = (t) => (settlesByScript(t) || deskStepPark(t)) && !waitingOnRead(t);
+const clearsText = (t) => (deskStepPark(t) && !settlesByScript(t)
+  ? `desk's own ${t.park.kind} step${t.park.relabel?.cmd ? `, \`${t.park.relabel.cmd}\`` : ''}, relabelled from ${t.park.relabel?.was ?? 'yours'}: reply undo to its line in the check-in digest to make it yours again`
+  : restating(t.park.clears_when)
   ? `waiting on the decider to restate its clears-when "${t.park.clears_when.text}": it reaches you if the decider records none, or after an hour with no restate`
   : `waiting on ${describeCond(t.park.clears_when)}: a pass requeues it then`);
 const answeredText = (q) => `answered: waiting for ${q?.batch ? `session ${q.batch}` : 'the batch session'} to requeue it`;
