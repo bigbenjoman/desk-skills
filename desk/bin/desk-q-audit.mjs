@@ -16,6 +16,9 @@
 //   cap         the cap shown, on the Queue's header and on home's row, equals the cap the last pass
 //               ran under (its `cap.effective`, where it ran under the config read now, else config's),
 //               and says why where that differs from config
+//   needs       home's needs-you count is one figure: the header's "◆ N tickets need you", the sum of the
+//               table's NEEDS YOU cells (put-off counts beside them left out) and the key line's
+//               "asks you about N" agree; the key line is skipped where home does not show it
 //   width       no line of any view is wider than the terminal the audit renders at
 //   render      every view renders, as text and as JSON
 //
@@ -27,7 +30,7 @@ import { addFindings, findingEntry, parseFinding } from './desk-findings.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { runsInCloud } from './pass/shared.mjs';
 
-export const INVARIANTS = ['render', 'counts', 'workers', 'ready-hold', 'finishing', 'conflict', 'cap', 'width'];
+export const INVARIANTS = ['render', 'counts', 'workers', 'ready-hold', 'finishing', 'conflict', 'cap', 'needs', 'width'];
 
 // The Queue's sections, as repoParts heads them, and the repo JSON field that counts each.
 export const SECTIONS = [['running', 'Running'], ['ready', 'Ready'], ['merging', 'Merging'], ['waiting', 'Waiting'],
@@ -90,6 +93,24 @@ export const workerLive = (t, liveSids) => (runsInCloud(t) ? cloudInUse(t)
 // Whether queue `q`'s base conflict fix holds a worker: it is running and the registry lists its
 // session; null where one runs and the registry is unread.
 export const baseFixLive = (q, liveSids) => (!q?.base_fix?.running ? false : liveSids ? liveSids.has(q.base_fix.running) : null);
+
+// Home's three needs-you figures, from its plain lines (head, rows and foot, as desk-q overviewParts
+// draws them): `header` the first line's count, `cells` each repo row's NEEDS YOU count, read up to the
+// column's right-aligned heading with any "(+N put off)" left out, and `key` the key line's count, null
+// where home shows no key line. -> { header, cells: [{ name, n }], key }, or null with no header line.
+export function homeNeedsOf({ head, rows, foot }) {
+  const top = head.find((l) => /^◆ (\d+ tickets? needs? you|nothing needs you)/.test(l));
+  if (top == null) return null;
+  const header = num(/^◆ (\d+) tickets? needs? you/, top);
+  const cols = head.find((l) => l.includes(' NEEDS YOU'));
+  const end = cols == null ? -1 : cols.indexOf(' NEEDS YOU') + ' NEEDS YOU'.length;
+  const cells = end < 0 ? [] : rows.flatMap((l) => {
+    const m = /^ {2}(\S+) /.exec(l), c = !l.includes('queue unreadable:') && /(\d+)(?: \(\+\d+ put off\))?$/.exec(l.slice(0, end));
+    return m && c ? [{ name: m[1], n: Number(c[1]) }] : [];
+  });
+  const k = /asks you about (?:the (1) ticket|all (\d+))/.exec(foot.join(' '));
+  return { header, cells, key: k ? Number(k[1] ?? k[2]) : null };
+}
 
 // The live sessions of a place's batches: each running ticket that holds a worker (workerLive) and
 // each batch's base conflict fix that does (baseFixLive).
@@ -177,6 +198,15 @@ const checks = {
       if (want !== v.configCap && !m[3]) return [`${view} shows cap ${shown} without why it differs from config's ${v.configCap}`];
       return [];
     });
+  },
+
+  needs(v) {
+    const h = v.homeNeeds;
+    if (!h) return [];
+    const sum = h.cells.reduce((a, c) => a + c.n, 0);
+    if (sum === h.header && (h.key == null || h.key === h.header)) return [];
+    const cells = h.cells.length ? ` (${h.cells.map((c) => `${c.name} ${c.n}`).join(', ')})` : '';
+    return [`home's needs-you counts disagree: the header counts ${h.header}, the NEEDS YOU cells add up to ${sum}${cells}${h.key == null ? '' : `, the key line asks you about ${h.key}`}`];
   },
 
   width: (v) => (v.lines ?? []).filter((l) => l.text.length > v.width)

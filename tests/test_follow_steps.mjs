@@ -1,11 +1,13 @@
 // suite: follow steps (which follow steps a checker runs, the pass phase that starts and reads it, and what it found)
 // layer: L1
-// covers: desk/bin/follow-steps.mjs desk/bin/pass/follow-steps.mjs
+// covers: desk/bin/follow-steps.mjs desk/bin/pass/follow-steps.mjs desk/bin/follow-tools.mjs desk/bin/follow-read.mjs
 // Pure functions, plus scratch output files under a throwaway directory.
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { followKind, followDelayMs, followDueAt, followDueSince, owedSteps, checkOf, readFollow, failedRun, followComment, followSettings, followPrompt, followFilesUnknown, settled, FOLLOW_RESULT_MARK, FOLLOW_TIMEOUT_MS, FOLLOW_RETRY_MS, FOLLOW_WAIT_MS, FOLLOW_BROKEN_RETRY_MS } from '../desk/bin/follow-steps.mjs';
 import { decideFollowSteps, followAwaits } from '../desk/bin/pass/follow-steps.mjs';
+import { followGrants } from '../desk/bin/follow-tools.mjs';
+import { readVerdict, readRoots } from '../desk/bin/follow-read.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -254,14 +256,14 @@ t('an error fails every step of the run, naming why and where', j(failedRun({ ou
 }
 {
   const s = followSettings({ bin: '/b', dirs: ['/state', '/home'] });
-  t('the checker reads only: gh run, pr view and checks, issue list and view, desk-gh reads, and the files under its directories',
+  t('the checker reads only: gh run, pr view and checks, issue list and view, desk-gh reads, desk\'s read wrapper, and the files under its directories',
     j(s.permissions.allow), j(['Bash(gh run list:*)', 'Bash(gh run view:*)', 'Bash(gh pr view:*)', 'Bash(gh pr checks:*)', 'Bash(gh issue list:*)', 'Bash(gh issue view:*)', 'Bash(node /b/desk-gh.mjs read:*)',
       'Bash(node /b/phase0-report.mjs)', 'Bash(node /b/phase0-report.mjs --*)', 'Bash(node /b/cache-report.mjs:*)',
-      'Bash(node /b/desk-q.mjs --json:*)', 'Read(//state/**)', 'Read(//home/**)']));
-  t('#1599 AC1 the checker reads files only under its directories (Read, which Glob and Grep follow), with desk-q\'s JSON views, never a write',
+      'Bash(node /b/desk-q.mjs --json:*)', 'Bash(node /b/follow-read.mjs:*)', 'Read(//state/**)', 'Read(//home/**)']));
+  t('#1599 AC1 the checker reads files only under its directories (Read), with desk-q\'s JSON views, never a write',
     ['Read(//state/**)', 'Bash(node /b/desk-q.mjs --json:*)'].every((r) => s.permissions.allow.includes(r))
       && !s.permissions.allow.some((r) => /^Bash\((?:rm|mv|cp|tee|sed|node \/b\/desk-q\.mjs\)|node \/b\/desk-q\.mjs:)/.test(r)), true);
-  t('#1599 P0 no tool is allowed bare and no shell command reads a path or the environment (cat, grep, jq -n env)',
+  t('#1599 P0 no tool is allowed bare and no Bash rule allows a command that reads a path or the environment (cat, grep, jq -n env): the search hook does',
     s.permissions.allow.some((r) => /^(?:Read|Glob|Grep)$|^Bash\((?:ls|cat|head|tail|wc|grep|rg|find|jq|env|printenv)[: ]/.test(r)), false);
   t('#1599 P0 the repo\'s credentials directory is denied by name',
     followSettings({ bin: '/b', dirs: ['/state'], creds: '/home/u/.config/desk/repos/acme' }).permissions.deny.includes('Read(//home/u/.config/desk/repos/acme/**)'), true);
@@ -270,8 +272,101 @@ t('an error fails every step of the run, naming why and where', j(failedRun({ ou
   t('#1318 the prompt says a passing job is not evidence its step ran, and asks for the broken step and its issue',
     /A job that passes is not evidence that the step inside it ran/.test(p) && /"result": "pass", "fail", "pending", "broken" or "unchecked"/.test(p) && /gh issue list --state open --search/.test(p), true);
   t('#1599 AC3 the prompt says a step whose evidence could not be read is unchecked, with what was tried, never failed',
-    /it is `unchecked`, never failed: say in `tried`/.test(p) && /"pending", "broken" or "unchecked"/.test(p) && /Read, Grep and Glob, for desk's state and logs under \/state \(no shell command reads a file\)/.test(p), true);
+    /it is `unchecked`, never failed: say in `tried` each command you ran, in full/.test(p) && /"pending", "broken" or "unchecked"/.test(p) && /- Read, for desk's state and logs under \/state\n/.test(p), true);
   t('the prompt numbers each step and asks for the result line', /\n0\. the CI run on main is green\n[\s\S]*FOLLOW_RESULT: \{"steps"/.test(p), true);
+}
+
+// ---- #1775 the checker's tools: Read, and desk's read wrapper (follow-read.mjs) under its roots --------
+{
+  const R = realpathSync(T);
+  const ST = join(R, 'st'); const REPO = join(R, 'repo'); const CREDS = join(R, 'st', 'creds'); const OUT = join(R, 'outside');
+  for (const d of [ST, REPO, CREDS, OUT]) mkdirSync(d, { recursive: true });
+  writeFileSync(join(ST, 'passes.jsonl'), '{"ticket":"DS-1","ok":true}\n');
+  writeFileSync(join(OUT, 'secret'), 'SECRET\n');
+  writeFileSync(join(ST, 'list0'), `${join(OUT, 'secret')}\0`);
+  writeFileSync(join(ST, 'envfilter.jq'), 'env');
+  try { symlinkSync(join(OUT, 'secret'), join(ST, 'lnk')); } catch { /* there from an earlier run */ }
+  const ctx = { roots: [REPO, ST], creds: CREDS, cwd: REPO, env: { PATH: '/usr/bin', GH_TOKEN: 'ghp_abcdefghijklmnop' } };
+  const v = (argv, more = {}) => { const x = readVerdict(argv, { ...ctx, ...more }); return x.ok ? 'run' : 'refused'; };
+  const ALLOWED = [['rg', '-n', '"ok":true', `${ST}/passes.jsonl`], ['grep', '-c', 'ok', `${ST}/passes.jsonl`], ['grep', '-rn', '--include', '*.jsonl', 'DS-1', ST],
+    ['find', ST, '-name', '*.jsonl', '-type', 'f'], ['ls', '-la', ST], ['cat', `${ST}/passes.jsonl`], ['head', '-n', '5', `${ST}/passes.jsonl`], ['tail', '-n20', `${ST}/passes.jsonl`],
+    ['wc', '-l', `${ST}/passes.jsonl`], ['jq', '-c', '.ticket', `${ST}/passes.jsonl`], ['jq', '--arg', 'k', 'DS-1', 'select(.ticket == $k)', `${ST}/passes.jsonl`],
+    ['rg', '-e', '-dash-pattern', ST], ['grep', 'follow_on', 'passes.jsonl'].map((x, i) => (i === 2 ? `${ST}/${x}` : x))];
+  for (const a of ALLOWED) t(`#1775 AC1 follow-read runs a read under the checker's roots: ${a.join(' ').replaceAll(R, '<T>')}`, v(a), 'run');
+  t('#1775 AC1 rg always runs with --no-config', j(readVerdict(['rg', 'x', ST], ctx).args.slice(0, 1)), '["--no-config"]');
+  // The seven read-escapes review round 1 found in the PreToolUse hook, as argv once the shell has
+  // expanded the command: each is refused by the wrapper's flag list or its one realpath check.
+  const ESCAPES = [
+    ['P0-1 a quoted backslash-newline joins `..` into a path', ['cat', '../outside/secret'], { cwd: ST }],
+    ['P0-2 a glob the shell expands to an in-root symlink pointing outside', ['cat', `${ST}/lnk`]],
+    ['P0-2 a glob the shell expands to a file named like a flag (--pre=sh)', ['rg', 'x', '--pre=sh', ST]],
+    ['P0-3 an abbreviated long option: grep --deref (--dereference-recursive)', ['grep', '-r', '--deref', 'x', '.']],
+    ['P0-3 an abbreviated long option: tail --fol (--follow)', ['tail', '--fol', `${ST}/passes.jsonl`]],
+    ['P0-4 jq -f reads its filter from a file', ['jq', '-n', '-f', `${ST}/envfilter.jq`]],
+    ['P0-4 jq --from-file', ['jq', '-n', '--from-file', `${ST}/envfilter.jq`]],
+    ['P0-5 find -files0-from reads paths from a file', ['find', '-files0-from', `${ST}/list0`]],
+    ['P0-5 wc --files0-from reads paths from a file', ['wc', `--files0-from=${ST}/list0`]],
+    ['P0-6 a glued file flag value: grep --file=lnk', ['grep', `--file=${ST}/lnk`, ST]],
+    ['P0-6 a glued file flag value: grep -flnk', ['grep', `-f${ST}/lnk`, ST]],
+    ['P0-6 a glued file flag value: rg --ignore-file=lnk', ['rg', `--ignore-file=${ST}/lnk`, 'x', ST]],
+    ['P0-7 an rg config passed as a flag', ['rg', '--pre', 'sh', 'x', ST]],
+  ];
+  for (const [name, argv, more] of ESCAPES) t(`#1775 review round 1 ${name} is refused`, v(argv, more), 'refused');
+  // Review round 2: the first grep or rg operand is a file once -e, --regexp or rg's --files appears
+  // anywhere on the line, not only before it.
+  const ESCAPES2 = [
+    ['P0-1 grep <file outside> -e .', ['grep', join(OUT, 'secret'), '-e', '.']],
+    ['P0-1 grep <file outside> --regexp=.', ['grep', join(OUT, 'secret'), '--regexp=.']],
+    ['P0-1 grep -n <file outside> -ie .', ['grep', '-n', join(OUT, 'secret'), '-ie', '.']],
+    ['P0-1 rg <file outside> --regexp=.', ['rg', join(OUT, 'secret'), '--regexp=.']],
+    ['P0-1 rg <credentials file> -e .', ['rg', `${CREDS}/token`, '-e', '.']],
+    ['P0-2 rg --files <dir outside>', ['rg', '--files', OUT]],
+    ['P0-2 rg <dir outside> --files --hidden', ['rg', OUT, '--files', '--hidden']],
+    ['P0-2 rg --files <credentials dir>', ['rg', '--files', CREDS]],
+  ];
+  for (const [name, argv] of ESCAPES2) t(`#1775 review round 2 ${name} is refused`, v(argv), 'refused');
+  // Review round 3: `..` after a directory symlink is applied to the link's target, as the kernel does,
+  // not removed as text: `lnk/..` is the parent of where lnk points.
+  mkdirSync(join(OUT, 'sub'), { recursive: true }); mkdirSync(join(CREDS, 'sub'), { recursive: true }); mkdirSync(join(ST, 'a', 'b'), { recursive: true });
+  writeFileSync(join(OUT, 'token'), 'SECRET\n'); writeFileSync(join(CREDS, 'token'), 'SECRET\n'); writeFileSync(join(R, 'x'), 'SECRET\n');
+  writeFileSync(join(ST, 'token'), 'in root\n'); writeFileSync(join(ST, 'x'), 'in root\n');
+  for (const [l, to] of [['dlnk', join(OUT, 'sub')], ['clnk', join(CREDS, 'sub')]]) { try { symlinkSync(to, join(ST, l)); } catch { /* there */ } }
+  try { symlinkSync('../..', join(ST, 'a', 'b', 'up')); } catch { /* there */ }
+  const ESCAPES3 = [
+    ['P0-1 <dir symlink to outside>/../token', ['cat', `${ST}/dlnk/../token`]],
+    ['P0-1 a relative <dir symlink>/../token', ['cat', 'dlnk/../token'], { cwd: ST }],
+    ['P0-1 <dir symlink into the credentials subtree>/../token', ['cat', `${ST}/clnk/../token`]],
+    ['P0-1 an upward symlink inside a root, a/b/up -> ../.., then ..', ['cat', `${ST}/a/b/up/../x`]],
+    ['P0-1 find from <dir symlink>/..', ['find', `${ST}/dlnk/..`, '-name', 'token']],
+    ['P0-1 find -newer <dir symlink>/../token', ['find', ST, '-newer', `${ST}/dlnk/../token`]],
+    ['P0-1 grep -e x <dir symlink>/../token', ['grep', '-e', 'x', `${ST}/dlnk/../token`]],
+  ];
+  for (const [name, argv, more] of ESCAPES3) t(`#1775 review round 3 ${name} is refused`, v(argv, more), 'refused');
+  t('#1775 review round 3 `..` with no symlink, and a symlink that stays in the roots, still resolve inside',
+    j([v(['cat', `${ST}/a/b/../../token`]), v(['cat', `${ST}/a/b/up/st/token`])]), '["run","run"]');
+  t('#1775 review round 3 a `..` after a name that does not exist is refused', v(['cat', `${ST}/nope/../token`]), 'refused');
+  t('#1775 review round 2 a pattern in the first operand, with no -e, is still a pattern; with -e after it, it is a file in the roots',
+    j([v(['grep', '/etc/passwd', `${ST}/passes.jsonl`]), v(['grep', `${ST}/passes.jsonl`, '-e', 'ok']), v(['rg', '--files', ST])]), '["run","run","run"]');
+  const MORE = [['cat', '/etc/passwd'], ['cat', `${CREDS}/token`], ['find', ST, '-delete'], ['find', ST, '-exec', 'rm', '{}', '+'], ['find', '-L', ST], ['ls', '-L', ST],
+    ['grep', '-R', 'x', ST], ['tail', '-f', `${ST}/passes.jsonl`], ['jq', '-n', 'env'], ['jq', '$ENV', `${ST}/passes.jsonl`], ['jq', '-L', OUT, 'import "x" as x; .', `${ST}/passes.jsonl`],
+    ['rg', '-L', 'x', ST], ['rg', '--follow', 'x', ST], ['rg', '-z', 'x', ST], ['ls', 'ghp_abcdefghijklmnop'], ['tee', `${ST}/x`], ['sh', '-c', 'cat /etc/passwd'], ['head', '-n', 'x', `${ST}/passes.jsonl`]];
+  for (const a of MORE) t(`#1775 AC1 follow-read refuses a write, a command run, a link followed, the environment or a path outside: ${a.join(' ').replaceAll(R, '<T>')}`, v(a), 'refused');
+  t('#1775 AC1 the directory it runs in must be under the roots too', j([v(['cat', 'passes.jsonl'], { cwd: ST }), v(['cat', 'passes.jsonl'], { cwd: OUT })]), '["run","refused"]');
+  t('#1775 AC1 roots of / or the home directory are refused', j([readRoots(j({ roots: ['/'] })).why != null, readRoots(j({ roots: [R] }), R).why != null, readRoots(j({ roots: [ST] })).roots?.[0] === ST]), '[true,true,true]');
+  const s = followSettings({ bin: '/b', dirs: [ST], creds: CREDS, repo: REPO });
+  t('#1775 AC1 the checker\'s one Bash rule that reads files is follow-read.mjs, and no hook', s.permissions.allow.filter((r) => /follow-read|cat|grep|rg|find|jq/.test(r)).join() === 'Bash(node /b/follow-read.mjs:*)' && s.hooks === undefined, true);
+  t('#1775 AC1 the prompt offers Read and follow-read.mjs with its commands, under the repo and its directories, and no Glob or Grep tool',
+    (() => { const p = followPrompt({ slug: 's', repo: 'a/b', t: { key: 'DS-1', result: { pr: 7 } }, steps: [CI], bin: '/b', dirs: ['/state'], cwd: '/repo' });
+      return /- Read, for desk's state and logs under \/state\n- To search or read files, `node \/b\/follow-read\.mjs <cmd> <args>` in Bash[^\n]*`rg`, `grep`, `find`, `ls`, `cat`, `head`, `tail`, `wc`, `jq`, on paths under \/repo, \/state[^\n]*Glob and Grep are not granted\./.test(p); })(), true);
+
+  // AC2: a name the running claude lacks is not granted; its Bash equivalent stands in, as a finding.
+  t('#1775 AC2 every tool the running claude has is granted', j(followGrants(['Bash', 'Read', 'Edit'])), j({ grant: ['Read', 'Bash'], missing: [] }));
+  t('#1775 AC2 a tool it lacks is replaced by its Bash equivalent, not dropped', j(followGrants(['Bash'])), j({ grant: ['Bash'], missing: [{ tool: 'Read', instead: "follow-read.mjs's cat, head and tail" }] }));
+  t('#1775 AC2 a tool list it could not give confirms nothing', j(followGrants(null).grant), '[]');
+  t('#1775 AC2 without Read, the settings carry no Read rule and the prompt does not offer it, while follow-read stays',
+    !followSettings({ bin: '/b', dirs: [ST], grant: ['Bash'] }).permissions.allow.some((r) => r.startsWith('Read('))
+      && !/- Read, for/.test(followPrompt({ slug: 's', repo: 'a/b', t: { key: 'DS-1', result: { pr: 7 } }, steps: [CI], bin: '/b', dirs: ['/state'], grant: ['Bash'] }))
+      && followSettings({ bin: '/b', dirs: [ST], grant: ['Bash'] }).permissions.allow.includes('Bash(node /b/follow-read.mjs:*)'), true);
 }
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');

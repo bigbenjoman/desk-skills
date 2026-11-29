@@ -1739,6 +1739,14 @@ function leaseTrialItems(repos, named, now) {
     note: `Clashes caught: ${counts}. ${kept ? 'If you turn them on, any kind goes back' : 'Any kind goes back'} to trial with one command: desk-env machine set lease-kinds=${back}`,
     actions, since: a.trial.ends } }];
 }
+// The trial's item as this list counts it: the repo it is listed under, `shown` 1 while it is listed
+// and `putOff` 1 while it is put off, both 0 once dropped. -> { slug, shown, putOff }, or null with no item.
+export function leaseTrialCount(repos, now = Date.now()) {
+  const [s] = leaseTrialItems(repos, null, now);
+  if (!s) return null;
+  const st = lookupItem(readRegister(s.dir), putOffKey(s.r, s.t, s.item)).status;
+  return { slug: s.r.slug, shown: st === 'put_off' || st === 'dismissed' ? 0 : 1, putOff: st === 'put_off' ? 1 : 0 };
+}
 // Records an answer to the trial's item: lease-kinds set in the machine profile, then the trial restarted.
 function leaseTrialAnswer(verb, now, say) {
   const a = leaseTrialAsk(now);

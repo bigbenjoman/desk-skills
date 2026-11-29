@@ -80,7 +80,7 @@ import { readHistory, recentHistory, sizeIn, forecast, epicsOf, wquantile, when,
 import { WINDOW_LABELS, fullWindow, pacingSetting, usagePace, stateDirs, windowUse } from './usage-pace.mjs';
 import { readUsage, readLoginUsage, usageByLogin, probeDue, probe, usageDir, PROBE_EVERY_MS } from './usage-probe.mjs';
 import { claudeLogins, inUse, loginKey, loginOf, probeLogins, readRegistry, workerLoginDir, workLoginDirs } from './claude-logins.mjs';
-import { auditViews, baseFixLive, workerLive } from './desk-q-audit.mjs';
+import { auditViews, baseFixLive, homeNeedsOf, workerLive } from './desk-q-audit.mjs';
 import { holdOn } from './call-login.mjs';
 import { codexReading } from './codex-login.mjs';
 import { codexLogins } from './codex-usage.mjs';
@@ -90,7 +90,7 @@ import { limitName, limitWord } from './usage-limit.mjs';
 import { startRefresh, readCache, chargesByName, forCosts, unreadSources, allUnread, isFull, fullMonth, prevMonth, actionsCharged, awsByName, vercelLabel, readUseFile, useIsThisMonth } from './cost-cache.mjs';
 import { readCosts, billingUrl, SUPPLIERS } from './costs.mjs';
 import { CLOUD_COST_UNKNOWN, CLOUD_COST_WHY, ranInCloud, readArchived, readEnded, CLOUD_END_WATCH_MS } from './cloud-worker.mjs';
-import { itemKey, leaseTrialAsk, leaseTrialHome, needsCount, followCheckText, parkClaim } from './needs-you.mjs';
+import { itemKey, leaseTrialCount, needsCount, followCheckText, parkClaim } from './needs-you.mjs';
 import { readAsks } from './asks.mjs';
 import { latest as latestMerge, readLog as readMergeLog, shortSha } from './merge-log.mjs';
 import { agentVersion, lockVersion, oldCode, readInstalled } from './installed.mjs';
@@ -1597,7 +1597,7 @@ function etaScope(repos, slug, { now, checkin, epic = null, width = null, pinUsa
 // A ships view's header: the Queue's, one repo's state counts and who runs it, or every repo's
 // needs-you and machine lines.
 function tabHead(repos, r, now, solid, pinUsage) {
-  if (!r) return overviewHead(repos, shownRepos(repos, false), { now, solid, pinUsage });
+  if (!r) return overviewHead(repos, shownRepos(repos, false), { now, solid, pinUsage, count: homeNeeds(repos, now) });
   return r.q ? [countsLine(r, now), passHead(r, now)[0], ...(pinUsage ? [] : usageLines(usageOf(repos, now, [r]), { now, solid }))] : [];
 }
 
@@ -3438,6 +3438,21 @@ function handOverNote(r) {
 }
 
 const needsYouSkill = () => existsSync(join(skillsDir(), 'desk-needs-you', 'SKILL.md'));
+// Home's NEEDS YOU count for a repo row: needsCount's, plus the lease trial's question, which is the
+// machine's and counted once, in the row /desk-needs-you lists it under, live or put off as it lists
+// it. Each row is counted once per call of this, so the header, the table, the key line and the JSON
+// drawn from one call agree. -> (r) -> needsCount's figures
+function homeNeeds(repos, now) {
+  const trial = leaseTrialCount(repos, now);
+  const seen = new Map();
+  return (r) => {
+    if (!seen.has(r.slug)) {
+      const c = needsCount(r);
+      seen.set(r.slug, r.slug === trial?.slug ? { ...c, shown: c.shown + trial.shown, putOff: c.putOff + trial.putOff } : c);
+    }
+    return seen.get(r.slug);
+  };
+}
 
 // Every repo's header: a band for each batch no pass can run, what needs the user in each repo, the
 // machine, then usage.
@@ -3513,16 +3528,13 @@ function fitRuns(segs, width) {
   return cutRuns(fields, width);
 }
 
-function overviewParts(repos, { all = false, now = Date.now(), avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), interactive = false, checkin = false, width = null, badge = '', pinUsage = false, costs, cache, hidden = null, details = null } = {}) {
+function overviewParts(repos, { all = false, now = Date.now(), avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), interactive = false, checkin = false, width = null, badge = '', pinUsage = false, costs, cache, hidden = null, details = null, count: needOf = homeNeeds(repos, now) } = {}) {
   // One row per repo, adding up its batches on screen.
   const shown = shownRepos(repos, all), list = byRepo(shown);
   const cost = homeCost({ costs, cache });
   const none = repos.filter((r) => !repos.some((x) => x.slug === r.slug && hasBatch(x)));
   // REPO fits the names with a row; with a width, only those on screen.
   const w = Math.max(14, ...(width == null ? repos : [...list, ...(all ? none : [])]).map((r) => r.repo.length + 2));
-  // The lease trial's day-7 question is the machine's, counted once, in the row /desk-needs-you lists it under.
-  const trialHome = leaseTrialAsk(now) ? leaseTrialHome(repos) : null;
-  const needOf = (r) => { const c = needsCount(r); return r.slug === trialHome ? { ...c, shown: c.shown + 1 } : c; };
   const needs = new Map(list.filter((r) => !r.error).map((r) => [r, needOf(r)]));
   const claude = loginsNow(repos, now)?.claude;
   const runsOn = runsOnOf(claude);
@@ -5092,12 +5104,13 @@ const usageJson = (u) => ({ reading: u.reading, running: u.running, held: u.held
 export function homeJson(repos, { all = false, now = Date.now(), avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), checkin = false } = {}) {
   const shown = shownRepos(repos, all), list = byRepo(shown);
   const ok = list.filter((r) => !r.error);
-  const needs = new Map(ok.map((r) => [r, needsCount(r)]));
+  const count = homeNeeds(repos, now);
+  const needs = new Map(ok.map((r) => [r, count(r)]));
   const running = machineRunning(repos);
   const levers = pageState({ now });
   const usage = usageOf(repos, now, list);
   const none = repos.filter((r) => !repos.some((x) => x.slug === r.slug && hasBatch(x)));
-  const parts = overviewParts(repos, { all, now, avail, cap, gate, perWorker, checkin });
+  const parts = overviewParts(repos, { all, now, avail, cap, gate, perWorker, checkin, count });
   return envelope('home', now, { queues: queueAges(list, now), usage: inputAge(usage.reading?.at, now), levers: inputAge(levers.builtAt, now), memory: inputAge(now, now) }, {
     needs_you: { count: ok.reduce((a, r) => a + needs.get(r).shown, 0), put_off: ok.reduce((a, r) => a + needs.get(r).putOff, 0), after_merge: ok.reduce((a, r) => a + checksOf(needs.get(r)), 0), oldest_at: isoOf(oldestNeed(ok, needs)) },
     machine: (() => {
@@ -5189,7 +5202,7 @@ function jsonCommand(repos, argv, now, costWith = startRefresh) {
 // breadcrumb, tab line, parked note and pinned usage lines, are checked for width too. `liveSids` is
 // the registry's session ids, null when it cannot be read.
 export const AUDIT_WIDTH = 175;
-export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH, liveSids = null } = {}) {
+export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH, liveSids = null, homeChecks = true } = {}) {
   const renders = [], lines = [];
   const fail = (view, e) => { renders.push({ view, error: String(e?.message ?? e).split('\n')[0] }); return null; };
   const add = (view, ls) => { for (const l of ls) if (l != null) lines.push({ view, text: textOf(l) }); };
@@ -5259,6 +5272,8 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
       ...(homeRow ? [{ view: 'home', line: textOf(homeRow) }] : []),
     ] : [],
     passCap: place.passLine?.cap ?? null, configCap: place.cap,
+    // Home is every repo's, so one audit of several places checks it once.
+    homeNeeds: home && homeChecks ? homeNeedsOf({ head: home.head.map(textOf), rows: home.rows.map(textOf), foot: home.foot.map(textOf) }) : null,
   };
 }
 
@@ -5273,8 +5288,8 @@ function auditCommand(argv, now) {
   const reg = registryRead();
   const liveSids = liveSessions();
   const out = [];
-  for (const place of places) {
-    const breaks = auditViews(auditInput(repos, place, { now, liveSids }));
+  for (const [i, place] of places.entries()) {
+    const breaks = auditViews(auditInput(repos, place, { now, liveSids, homeChecks: i === 0 }));
     out.push(...breaks.map((b) => `${b.invariant}: ${places.length > 1 ? `${place.word}: ` : ''}${b.text}`));
   }
   const why = liveSids ? null : `workers not checked: ${reg.why ?? 'the session registry did not read'}`;
