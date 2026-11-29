@@ -3,7 +3,9 @@
 # layer: L2
 # queue.mjs requeue on a done ticket with its own PR open refuses, naming the fix-try and review-try
 # commands for that PR, and changes nothing; with --fresh it requeues as before and says the ticket
-# restarts from Stage 0. A fix try queued on the ticket (needs-you's fix or resume set `fix`, then
+# restarts from Stage 0. The refusal names needs-you's fix for a PR stuck on its review's findings, and
+# otherwise says the pass sends its conflict or check fix try. A ticket merged once and reworked onto a new
+# open PR is refused too. A fix try queued on the ticket (needs-you's fix or resume set `fix`, then
 # requeue), a merged or closed PR, and a done ticket with no PR are requeued as before.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
@@ -37,9 +39,32 @@ done_on D-1 1732 'pr_status={"pr":1732,"state":"OPEN","head":"00b4cb6"}'
 before=$(sum); q requeue D-1
 check "AC1: a done ticket with its PR open is refused"                    '[ $rc -ne 0 ] && [[ "$out" == *"D-1 is done on PR #1732, which is still open"* ]] && [[ "$out" == *"nothing was requeued"* ]]'
 check "AC1: and nothing is changed"                                       '[ "$(sum)" = "$before" ] && [ "$(f D-1 state)" = "\"done\"" ]'
-check "AC1: it names the fix-try command for that PR"                     '[[ "$out" == *"fix try on PR #1732"*"needs-you.mjs record <repo> D-1 resume"* ]]'
-check "AC1: it names the review-try command"                              '[[ "$out" == *"review try"*"needs-you.mjs record <repo> D-1 fix"* ]]'
+check "AC1: a PR not stuck on its review: the pass sends its fix try"     '[[ "$out" == *"the next pass sends it its conflict or check fix try itself while it has tries left"* ]] && [[ "$out" != *"needs-you.mjs record"* ]]'
 check "AC1: it names --fresh for a restart"                               '[[ "$out" == *"queue.mjs requeue D-1 --fresh"* ]]'
+
+# A PR stuck on its review's findings at its head: the review try is needs-you's fix.
+WHY='review not clean after 2 fix tries (2 review): 1 P0 — P0: src/a.mjs:4 the guard is inverted'
+done_on D-7 1733 'pr_status={"pr":1733,"state":"OPEN","head":"abc123"}'
+q set D-7 "stuck={\"why\":\"$WHY\",\"pr\":1733,\"head\":\"abc123\"}"
+before=$(sum); q requeue D-7
+check "AC1: a PR stuck on its review's findings names the review-try command" '[ $rc -ne 0 ] && [[ "$out" == *"PR #1733 is stuck on its review'"'"'s findings"*"needs-you.mjs record <repo> D-7 fix"* ]] && [ "$(sum)" = "$before" ]'
+check "AC1: and names --fresh"                                            '[[ "$out" == *"queue.mjs requeue D-7 --fresh"* ]]'
+# Recorded at another head, the stuck reason no longer holds: the pass's own try.
+q set D-7 'pr_status={"pr":1733,"state":"OPEN","head":"def456"}'
+q requeue D-7
+check "a review stuck record at an older head is the pass's fix try"      '[ $rc -ne 0 ] && [[ "$out" == *"the next pass sends it its conflict or check fix try"* ]]'
+# A checks stuck record (one with checks) is not the review's.
+done_on D-8 1734 'pr_status={"pr":1734,"state":"OPEN","head":"abc"}' 'stuck={"why":"checks failed","pr":1734,"head":"abc","checks":[{"name":"ci"}]}'
+q requeue D-8
+check "a PR stuck on checks is the pass's fix try"                        '[ $rc -ne 0 ] && [[ "$out" == *"the next pass sends it its conflict or check fix try"* ]]'
+
+# Merged once and reworked: merged_at stays set, the merged PR is kept as merged_pr, its new PR is open.
+done_on D-9 1950 'pr_status={"pr":1950,"state":"OPEN"}' merged_at=2026-11-20T01:00:00Z 'merged_pr=[1700]'
+before=$(sum); q requeue D-9
+check "a ticket merged once, done on a new open PR, is refused"           '[ $rc -ne 0 ] && [[ "$out" == *"D-9 is done on PR #1950, which is still open"* ]] && [ "$(sum)" = "$before" ]'
+done_on D-10 1960 merged_at=2026-11-20T01:00:00Z 'merged_pr=[1960]'
+q requeue D-10
+check "a ticket whose PR is the one it kept as merged is requeued"        '[ $rc -eq 0 ] && [ "$(f D-10 state)" = "\"triaged\"" ]'
 
 # A PR the pass has not read yet counts as open.
 done_on D-2 1800

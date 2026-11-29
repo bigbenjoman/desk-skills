@@ -26,7 +26,8 @@ import { queueFile, stateDir, wakeMergeDriver, skillsDir, concurrencyLimits, SAF
 import { placement, featureRole, runsText, handOver } from './cloud-worker.mjs';
 import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './dir-lock.mjs';
 import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
-import { writeQueueFile, versionOf, archivePath, isArchived, archivedOf, keepPrs, recordedPr } from './queue-store.mjs';
+import { writeQueueFile, versionOf, archivePath, isArchived, archivedOf, keepPrs, recordedPr, mergedPrs } from './queue-store.mjs';
+import { stuckFindings } from './fix-tries.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { LEDGER_BY_ENV, queueDifference, ledgerOn, ledgerTarget } from './queue-ledger.mjs';
@@ -66,6 +67,11 @@ function setBase(q, v) {
 // runs as clears-when.mjs --check). Reads no queue. Exit 0 naming what it reads as, or 1 listing the forms.
 if (process.argv[2] === 'clears-when' && process.argv[3] === '--check') await runCheck(process.argv.slice(4));
 const hereRepo = () => { try { return ghRepo(); } catch { return null; } };
+
+// requeue's --fresh, taken out of argv first, before the batch routing below and the reads before the lock,
+// so they see the ticket wherever --fresh was put.
+const freshAt = process.argv[2] === 'requeue' ? process.argv.indexOf('--fresh', 3) : -1;
+const requeueFresh = freshAt >= 0 && process.argv.splice(freshAt, 1).length === 1;
 
 // A command about one ticket already in a batch acts on the batch holding it (useTicketBatch). add and
 // admit put a ticket in this batch, so they are not looked up.
@@ -410,17 +416,38 @@ const unmergedBlockers = (q, t, keys) => {
   return keys.filter((p) => (q.tickets[p] ? !mergedCurrent(q.tickets, p) : outside.includes(p)));
 };
 
-// A done ticket's own PR that is still open, as the pass last read it (pr_status.state is GitHub's OPEN,
-// CLOSED or MERGED; a PR never read counts as open): its number, else null. A ticket with a fix try queued
-// and not finished (needs-you's fix or resume, a pass's recovery: they set `fix`, then requeue) is that
-// try being sent, not a restart, so it is null too. So is an adopted PR, which no worker takes at all:
-// requeue's own refusal says what settles it.
+// A done ticket's PR that is still open, as the pass last read it (pr_status.state is GitHub's OPEN,
+// CLOSED or MERGED; a PR never read counts as open): its number, else null. Its PR is result.pr, else
+// draft_pr, even after an earlier PR of its merged (merged_at stays set through a rework, so ownPr would
+// drop the new one): only a PR the ticket kept as merged (merged_pr), or result.pr where merged_at has
+// no merged_pr beside it (the PR that merged), is not open. A ticket with a fix try queued and not
+// finished (needs-you's fix or resume, a pass's recovery: they set `fix`, then requeue) is that try being
+// sent, not a restart, so it is null too. So is an adopted PR, which no worker takes at all: requeue's
+// own refusal says what settles it.
 function doneOnOpenPr(t) {
   if (t.state !== 'done' || t.adopted || (t.fix && !t.fix.finished)) return null;
-  const pr = ownPr(t);
+  const pr = [t.result?.pr, t.draft_pr].find((n) => n != null);
   if (pr == null) return null;
-  const st = Number(t.pr_status?.pr) === Number(pr) ? t.pr_status.state : null;
-  return st === 'MERGED' || st === 'CLOSED' ? null : Number(pr);
+  const n = Number(pr);
+  const kept = mergedPrs(t).map((x) => x.pr);
+  if (kept.includes(n) || (t.merged_at && !kept.length && Number(t.result?.pr) === n)) return null;
+  const st = Number(t.pr_status?.pr) === n ? t.pr_status.state : null;
+  return st === 'MERGED' || st === 'CLOSED' ? null : n;
+}
+
+// What to run instead of restarting a done ticket on open PR #pr (doneOnOpenPr). A PR the pass recorded
+// stuck on its review's findings, at the head it is at now (desk-q-model.mjs stuckOf), takes needs-you's
+// `fix`: one more review try. Any other open PR is the pass's: it sends a conflict or check fix try itself
+// while the PR has tries left, and needs-you lists it once it needs the person.
+function openPrRefusal(t, key, pr) {
+  const s = t.stuck;
+  const head = Number(t.pr_status?.pr) === pr ? t.pr_status.head : null;
+  const onReview = s && !Array.isArray(s.checks) && !(s.head && head && s.head !== head) && stuckFindings(s.why).length > 0;
+  const instead = onReview
+    ? `PR #${pr} is stuck on its review's findings: for one more review try at them, run needs-you.mjs record <repo> ${key} fix`
+    : `Nothing needs requeueing for PR #${pr}: the next pass sends it its conflict or check fix try itself while it has tries left, and needs-you lists it once it needs you`;
+  return `${key} is done on PR #${pr}, which is still open: a requeue would restart it from Stage 0 with a new worker, so nothing was requeued. `
+    + `${instead}. Only to start it over from Stage 0: queue.mjs requeue ${key} --fresh`;
 }
 
 function requeue(q, key, { handedBack = false, fresh = false } = {}) {
@@ -428,12 +455,7 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   // A done ticket on an open PR requeued restarts from Stage 0 with a new worker, paying for the whole
   // ticket again (issue-1832): what it wants is a fix or review try on that PR. Only --fresh restarts it.
   const openPr = doneOnOpenPr(t);
-  if (openPr != null && !fresh) {
-    throw new Error(`${key} is done on PR #${openPr}, which is still open: a requeue would restart it from Stage 0 with a new worker, so nothing was requeued. `
-      + `For a fix try on PR #${openPr}, send its worker what to fix: needs-you.mjs record <repo> ${key} resume "<what to fix>". `
-      + `For one more review try at its review's findings: needs-you.mjs record <repo> ${key} fix. `
-      + `Only to start it over from Stage 0: queue.mjs requeue ${key} --fresh`);
-  }
+  if (openPr != null && !fresh) throw new Error(openPrRefusal(t, key, openPr));
   // Recorded parked as a pass's harvest records it, with the round a fresh spawn may resume and the
   // calls and notes the worker logged, before the requeue moves its log aside.
   let harvested = '';
@@ -1056,9 +1078,6 @@ function transfer(q, key, to) {
 }
 
 const [, , cmd, ...args] = process.argv;
-// requeue's --fresh, taken out of args first so the reads before the lock see the ticket as args[0].
-const freshAt = cmd === 'requeue' ? args.indexOf('--fresh') : -1;
-const requeueFresh = freshAt >= 0 && args.splice(freshAt, 1).length === 1;
 
 const WRITES = ['init', 'add', 'adopt', 'admit', 'hold', 'set', 'local', 'set-batch', 'park', 'clears-when', 'requeue', 'handback', 'step-done', 'follow-ran', 'approve', 'reject', 'front', 'move', 'order', 'drop', 'merged', 'transfer', 'finish', 'withdraw'];
 

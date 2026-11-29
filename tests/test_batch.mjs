@@ -835,5 +835,13 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
 writeFileSync(standingQ, JSON.stringify({ version: 1, batch: 's1', promotion: { pr: 9 }, tickets: {} }));
 t('the standing batch is never archived', res(run(`console.log(JSON.stringify(A.archiveCheck(B.listBatches()[0], { state: () => 'MERGED', mergedAt: () => '${MERGED_AT}' })))`)).archived === false && existsSync(standingQ), true);
 
+// issue-1832: requeue on a done ticket with its PR open, in a named batch the command does not name. The
+// ticket is routed to the batch holding it whether --fresh comes before or after it.
+writeQ('RQ-1', { epic: 'RQ-1', base: 'feat/rq-1', tickets: { 'RQ-5': { key: 'RQ-5', state: 'done', lane: 'A', result: { pr: 77 }, pr_status: { pr: 77, state: 'OPEN' } } } });
+r = cli('queue.mjs', ['requeue', 'RQ-5']);
+t('issue-1832 a bare requeue finds the ticket in its named batch and refuses it', r.code !== 0 && r.out.includes('RQ-5 is done on PR #77, which is still open') && readQ('RQ-1').tickets['RQ-5'].state === 'done', true);
+r = cli('queue.mjs', ['requeue', '--fresh', 'RQ-5']);
+t('issue-1832 requeue --fresh <TICKET> finds the ticket in its named batch and restarts it', r.code === 0 && r.out.includes('from Stage 0') && readQ('RQ-1').tickets['RQ-5'].state === 'triaged' ? true : r.out, true);
+
 if (fails) { console.log(`\n${fails} failure(s)`); process.exit(1); }
 console.log('\nall passed');
