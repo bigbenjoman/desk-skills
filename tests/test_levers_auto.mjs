@@ -580,7 +580,7 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const wm = REGISTRY['worker-model'];
   // Loaded as the registry loads, so the endpoint value passes its value check.
   const withValues = (values) => loadRegistry({ ...ENTRIES, 'worker-model': { ...ENTRIES['worker-model'], values } });
-  const reg = withValues([...wm.values, EP]);
+  const reg = withValues([...new Set([...wm.values, EP])]);
   const only = withValues([wm.baseline, EP]);
   const LOCAL = { 'worker-location': 'local' };
   const IDLE = Array.from({ length: 10 }, () => ({ set: [], arms: {} }));
@@ -612,6 +612,10 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('DS-1038 no worse on £ and pass rate: passed', benchStanding(EP, passing).passed, true);
   t('DS-1038 not the same tasks as the baseline arm: not passed', benchStanding(EP, [line({ pass_rate: 1, gbp_per_task: 1, ran: ['t1'] })]).why, 'it and the baseline arm opus did not run the same tasks in /bench/report.md');
   t('DS-1038 the newest report that ran it stands: a later fail undoes an earlier pass', benchStanding(EP, [...passing, { ...line({ pass_rate: 0.1, gbp_per_task: 1 }), at: daysAgo(0) }]).passed, false);
+  // Both arms accepted 1 and rejected 1; the endpoint arm's third run timed out, so it passed 1 of 3.
+  const counted = (failed) => ({ accepted: 1, rejected: 1, failed, pass_rate: 0.5 });
+  t('DS-1200 a failed run counts against the pass rate, so a timeout cannot match the baseline\'s',
+    benchStanding(EP, [line({ ...counted(1), gbp_per_task: 1 }, { ...counted(0), gbp_per_task: 2 })]).why, 'its pass rate, 33%, is below the baseline arm opus\'s 50%');
 
   // AC1: no passing row, so no ticket draws it; sonnet is still drawn, and with no other value every
   // ticket is on the baseline.

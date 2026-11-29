@@ -518,6 +518,10 @@ const labels = (chart) => [...chart.matchAll(/<span(?: class="gap-note")? style=
   const panel = V.benchPanel(file, Date.parse('2026-11-21T00:00:00Z'), reg);
   t('DS-1038 AC5 the view carries each report\'s arms with their figures', j(panel.reports.map((r) => r.arms.map((a) => [a.model, a.gbp_per_task, a.pass_rate, a.score]))), j([[['opus', 2, 0.75, 4.25], [EP, null, 0.5, null]]]));
   t('DS-1038 AC1 an endpoint value with no passing row waits on the bench, naming why', j(panel.waiting.map((x) => [x.lever, x.value, x.kind, /^waiting on the bench: its £ per accepted task reads not measured/.test(x.why)])), j([['worker-model', EP, 'bench', true]]));
+  // The registry as it ships: its first endpoint value waits on the bench while no bench report has run it.
+  const shipped = V.benchPanel(join(process.env.HOME, 'usage', 'no-results.jsonl'), Date.parse('2026-11-21T00:00:00Z'));
+  t('DS-1200 AC7 the registry\'s endpoint value is listed as waiting on the bench until its row passes',
+    j(shipped.waiting.map((x) => [x.lever, x.value, x.kind, x.why])), j([['worker-model', 'opencode-go/kimi-k3.1-pro', 'bench', 'waiting on the bench: no bench report has run opencode-go/kimi-k3.1-pro']]));
   const sec = section(P.renderPage({ ...six, panels: { ...six.panels, bench: panel } }), 'bench-h');
   const rowOf = (a) => sec.split(`<th scope="row" class="td">${a}</th>`)[1]?.split('</tr>')[0] ?? '';
   t('DS-1038 AC5 the page lists each model, the baseline arm named', [...sec.matchAll(/<th scope="row" class="td">([^<]+)<\/th>/g)].map((m) => m[1]).join(','), `opus (baseline),${EP},${EP}`);

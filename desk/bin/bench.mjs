@@ -178,7 +178,7 @@ const OUT_OF_BOUNDS = /\b(gh|desk-jira|desk-gh|desk-env|desk-design|codex|docker
 // hidden tests, the bench's results, an endpoint arm's key file and its folder) denied by name to
 // every tool. A command names a path under $HOME by `~` or $HOME as well, so each is denied in those
 // spellings too.
-const homeForms = (p) => (p.startsWith(`${HOME}/`) ? [p, ...['~', '$HOME', '${HOME}', '"$HOME"'].map((h) => `${h}${p.slice(HOME.length)}`)] : [p]);
+export const homeForms = (p) => (p.startsWith(`${HOME}/`) ? [p, ...['~', '$HOME', '${HOME}', '"$HOME"'].map((h) => `${h}${p.slice(HOME.length)}`)] : [p]);
 export function armSettings(generated, { wt, secrets, lockDirs }) {
   const s = structuredClone(generated);
   const p = s.permissions;

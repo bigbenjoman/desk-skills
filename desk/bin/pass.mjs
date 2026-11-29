@@ -130,6 +130,7 @@ import {
   prState as batchPrState,
   repoTickets,
 } from './batches.mjs';
+import { isEndpointModel } from './bench-gate.mjs';
 import {
   batchLabel,
   borrowSetting,
@@ -1015,6 +1016,7 @@ import {
   preflightLine,
   wallTime,
 } from './worker-cost.mjs';
+import { endpointStartWhy } from './worker-endpoint.mjs';
 import {
   endProcs,
   processRows,
@@ -5318,21 +5320,29 @@ function startModel(t, base) {
 // CLI cannot start on it (the MODEL check fails), the start runs on `base` instead: workerEnv is moved to
 // it, with AUTOPILOT_MODEL_FALLBACK naming the drawn model for the start's record, and preflighted
 // again. The same for the finder-model lever's drawn finder model and the FINDER check.
-//   -> preflight's result, every call's cost, `fellBack`, the drawn model, and `finderFellBack`, the
-//   drawn finder model, each where it fell back.
+//   -> preflight's result, every call's cost, `fellBack`, the drawn model, with `fellBackWhy` where its
+//   endpoint refused the start, and `finderFellBack`, the drawn finder model, each where it fell back.
 function preflightStart(t, wt, workerEnv, base) {
   const drew = workerEnv.AUTOPILOT_MODEL;
-  const drawn = drew !== base && drew === startModel(t, base);
+  let drawn = drew !== base && drew === startModel(t, base);
+  // An endpoint model the worker may not start on now (its key file, its bench row or its allowance,
+  // worker-endpoint.mjs) runs the start on `base`, AUTOPILOT_MODEL_FALLBACK_WHY saying why.
+  const refused = drawn && isEndpointModel(drew) ? endpointStartWhy(drew) : null;
+  if (refused) {
+    Object.assign(workerEnv, { AUTOPILOT_MODEL: base, AUTOPILOT_MODEL_FALLBACK: drew, AUTOPILOT_MODEL_FALLBACK_WHY: refused });
+    drawn = false;
+  }
+  const fell = refused ? { fellBack: drew, fellBackWhy: refused } : {};
   // The alias the finder-model lever drew is proved too, beside the row's finder.
   let finder = startFinder(t);
   // On a drawn model, AUTOPILOT_MODEL_DRAWN tells spawn-worker.sh that a model the CLI rejects is the
   // worker-model lever's, retried below, so it is not recorded as the preflight lever's own step failing.
-  let pre = preflight(t.key, wt, drawn ? { ...workerEnv, AUTOPILOT_MODEL_DRAWN: '1' } : workerEnv, finder);
+  let pre = { ...preflight(t.key, wt, drawn ? { ...workerEnv, AUTOPILOT_MODEL_DRAWN: '1' } : workerEnv, finder), ...fell };
   const sum = (a, b) => (a == null || b == null ? null : a + b);
   const retry = (out) => {
     const again = preflight(t.key, wt, workerEnv, finder);
     const cost = again.cost.skipped ? out.cost : { usd: sum(out.cost.usd, again.cost.usd), turns: sum(out.cost.turns, again.cost.turns), skipped: false };
-    return { ...again, cost, fellBack: out.fellBack, finderFellBack: out.finderFellBack };
+    return { ...again, cost, fellBack: out.fellBack, fellBackWhy: out.fellBackWhy, finderFellBack: out.finderFellBack };
   };
   if (pre.failure && !pre.limit && drawn && /^\s*MODEL\s+FAIL/m.test(pre.failure)) {
     workerEnv.AUTOPILOT_MODEL = base;
@@ -6922,7 +6932,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // So the restart's own handoffs and later requeues compare the entries with this spawn, not the review.
   if (restart) q('set', t.key, `decisions_seen=${restart.seen}`);
   refreshDelivered(t, refreshed);
-  report.spawned.push(`${t.key} port=${port} db=${database} model=${model || 'default'}${pre.fellBack ? ` (the worker-model lever drew ${pre.fellBack}, which the CLI could not start on)` : ''}${pre.finderFellBack ? ` (finders on the row's model: the finder-model lever drew ${pre.finderFellBack}, which the CLI could not start on)` : ''}${pick.line}${renamed}${resumed.line}${refreshed.line}${t.fix && !t.fix.finished ? (t.fix.kind === 'gaps' ? ` (the person's call on PR #${t.fix.pr}'s review gaps)` : t.fix.kind === 'capture' ? ` (capture try on PR #${t.fix.pr})` : t.fix.kind === 'rereview' ? (t.fix.extra ? ` (extra review try on PR #${t.fix.pr}, after a merge from the base)` : ` (review try ${t.fix.try} of ${t.fix.of} on PR #${t.fix.pr})`) : ` (${tryLabel(t.fix)} on PR #${t.fix.pr})`) : ''}; ${preflightNote(pre.cost)}`);
+  report.spawned.push(`${t.key} port=${port} db=${database} model=${model || 'default'}${pre.fellBack ? ` (the worker-model lever drew ${pre.fellBack}, ${pre.fellBackWhy ? `whose endpoint refused the start: ${pre.fellBackWhy}` : 'which the CLI could not start on'})` : ''}${pre.finderFellBack ? ` (finders on the row's model: the finder-model lever drew ${pre.finderFellBack}, which the CLI could not start on)` : ''}${pick.line}${renamed}${resumed.line}${refreshed.line}${t.fix && !t.fix.finished ? (t.fix.kind === 'gaps' ? ` (the person's call on PR #${t.fix.pr}'s review gaps)` : t.fix.kind === 'capture' ? ` (capture try on PR #${t.fix.pr})` : t.fix.kind === 'rereview' ? (t.fix.extra ? ` (extra review try on PR #${t.fix.pr}, after a merge from the base)` : ` (review try ${t.fix.try} of ${t.fix.of} on PR #${t.fix.pr})`) : ` (${tryLabel(t.fix)} on PR #${t.fix.pr})`) : ''}; ${preflightNote(pre.cost)}`);
   runningKeys.add(t.key);
   if (reviewOnlyTry(t)) reviewKeys.add(t.key);
   actedOn(t);

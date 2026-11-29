@@ -1,0 +1,146 @@
+// suite: worker endpoint (a live worker on an endpoint model, through the key proxy and the allowance ledger)
+// layer: L2
+// covers: desk/bin/worker-endpoint.mjs desk/bin/endpoint-runs.mjs
+// A stub upstream answers as OpenCode Go does, and a stub claude makes one Messages call through the
+// proxy, reporting what it saw. runWorker runs it as spawn-worker.sh does, on scratch providers,
+// results, plans and ledger files.
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { join, dirname } from 'node:path';
+import { scratch } from './scratch.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+const dir = realpathSync(scratch('worker-endpoint-test-'));
+for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_|ANTHROPIC_|CLAUDE_)/.test(k)) delete process.env[k];
+Object.assign(process.env, { HOME: join(dir, 'home'), DESK_HOME: join(dir, 'deskhome'), DESK_USAGE_DIR: join(dir, 'usage') });
+mkdirSync(process.env.HOME, { recursive: true });
+const { addDenies, endpointStartWhy, keyDenies, ledgerLine, runWorker } = await import('../desk/bin/worker-endpoint.mjs');
+const { liveEndpointDirs, runsDir } = await import('../desk/bin/endpoint-runs.mjs');
+const { readLedger } = await import('../desk/bin/bench-quota.mjs');
+const fx = JSON.parse(readFileSync(new URL('./fixtures/opencode-go-responses.json', import.meta.url), 'utf8'));
+const EP = 'opencode-go/kimi-k3.1-pro';
+
+// The stub upstream: the good fixture (an allowance of 0.3) for every Messages request.
+const upstreamScript = join(dir, 'upstream.mjs');
+writeFileSync(upstreamScript, `import http from 'node:http';
+import fs from 'node:fs';
+const [portFile, log, body] = process.argv.slice(2);
+http.createServer((req, res) => {
+  req.resume();
+  req.on('end', () => {
+    fs.appendFileSync(log, JSON.stringify({ url: req.url, auth: req.headers.authorization || null }) + '\\n');
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(fs.readFileSync(body, 'utf8'));
+  });
+}).listen(0, '127.0.0.1', function () { fs.writeFileSync(portFile, String(this.address().port)); });
+`);
+const goodFile = join(dir, 'good.json');
+writeFileSync(goodFile, JSON.stringify(fx.good));
+const portFile = join(dir, 'port');
+const upstreamLog = join(dir, 'upstream.jsonl');
+const upstream = spawn(process.execPath, [upstreamScript, portFile, upstreamLog, goodFile], { stdio: 'ignore' });
+for (let i = 0; i < 200 && !existsSync(portFile); i++) await new Promise((r) => setTimeout(r, 25));
+const port = readFileSync(portFile, 'utf8').trim();
+
+// The stub claude: one Messages call through the proxy, then what it saw into its log.
+const claude = join(dir, 'claude.mjs');
+writeFileSync(claude, `import fs from 'node:fs';
+const e = process.env;
+const r = await fetch(e.ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: { authorization: 'Bearer ' + e.ANTHROPIC_AUTH_TOKEN, 'content-type': 'application/json' }, body: '{}' });
+await r.text();
+const hold = Number(process.argv[3] || 0);
+if (hold) await new Promise((res) => setTimeout(res, hold));
+fs.appendFileSync(process.argv[2], JSON.stringify({ status: r.status, base: e.ANTHROPIC_BASE_URL, token: e.ANTHROPIC_AUTH_TOKEN || null, apiKey: e.ANTHROPIC_API_KEY || null,
+  oauth: e.CLAUDE_CODE_OAUTH_TOKEN || null, config: e.CLAUDE_CONFIG_DIR || null, model: e.ANTHROPIC_DEFAULT_OPUS_MODEL || null, env: JSON.stringify(e) }) + '\\n');
+`);
+const claudeLog = join(dir, 'claude.jsonl');
+const seen = () => readFileSync(claudeLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).at(-1);
+
+const KEY = ['sk', 'test', 'worker', Math.random().toString(36).slice(2)].join('-');
+const keyFile = join(dir, 'keys', 'go.key');
+mkdirSync(dirname(keyFile));
+writeFileSync(keyFile, `${KEY}\n`);
+chmodSync(keyFile, 0o600);
+const providers = join(dir, 'providers.json');
+writeFileSync(providers, JSON.stringify({ providers: { 'opencode-go': { base_url: `http://127.0.0.1:${port}/inference/go/anthropic`, key_file: 'keys/go.key' } } }));
+const plans = join(dir, 'plans.json');
+writeFileSync(plans, JSON.stringify({ plans: [{ provider: 'OpenCode', plan: 'Go', price: 10, currency: 'USD', read: '2026-11-20', url: 'https://opencode.ai/docs/console/go',
+  windows: [{ name: 'monthly', hours: 720, size: 60, unit: 'usd' }], serves: [{ model: EP }] }] }));
+// A bench row the model passed.
+const results = join(dir, 'results.jsonl');
+const arm = (a, model, x) => ({ arm: a, model, ran: ['t1', 't2'], accepted: 2, rejected: 0, failed: 0, gbp_per_task: 1, ...x });
+writeFileSync(results, `${JSON.stringify({ at: new Date().toISOString(), report: '/bench/report.md', plans, baseline: 'opus', arms: [arm('opus', 'opus', { gbp_per_task: 2 }), arm('go-kimi', EP)] })}\n`);
+const ledger = join(dir, 'ledger.jsonl');
+const runs = join(dir, 'runs');
+const settings = { cap: 50, reserve: 10 };
+const opts = { providers, results, ledger, runs };
+const start = (o = {}) => runWorker({ ticket: 'DS-9', session: 's1', model: EP, configDir: join(dir, 'endpoint', 'DS-9', 's1'), command: process.execPath, args: [claude, claudeLog], every: 50, ...opts,
+  env: { ...process.env, ANTHROPIC_API_KEY: 'a-claude-key', CLAUDE_CODE_OAUTH_TOKEN: 'a-claude-token', CLAUDE_CONFIG_DIR: join(dir, 'a-login') }, ...o });
+
+// AC3: the key file missing or open to others refuses the start, naming why.
+t('DS-1200 AC3 a worker may start with the key file in place, the row passed and room left', endpointStartWhy(EP, { providers, results, ledger, settings }), null);
+chmodSync(keyFile, 0o644);
+t('DS-1200 AC3 a key file open to others refuses the start, naming the fix', endpointStartWhy(EP, { providers, results, ledger, settings }), `the key file ${keyFile} is open to group or others (mode 644): chmod 600 ${keyFile}`);
+chmodSync(keyFile, 0o600);
+rmSync(keyFile);
+t('DS-1200 AC3 a missing key file refuses the start', /^the key file .* does not exist: write the provider's key into it, then chmod 600/.test(endpointStartWhy(EP, { providers, results, ledger, settings })), true);
+writeFileSync(keyFile, `${KEY}\n`);
+chmodSync(keyFile, 0o600);
+t('DS-1200 a model no bench report ran refuses the start, waiting on the bench', endpointStartWhy('opencode-go/other', { providers, results, ledger, settings }), 'waiting on the bench: no bench report has run opencode-go/other');
+t('DS-1200 a model that is not an endpoint model is refused', endpointStartWhy('sonnet', { providers, results, ledger, settings }), 'sonnet is not an endpoint model');
+
+// AC1, AC2, AC4, AC5: a start runs through the proxy on the endpoint, on a fresh config folder, its
+// spend in the ledger, with neither the key nor a Claude credential in claude's environment.
+let probe = null;
+const pending = start({ args: [claude, claudeLog, '400'] });
+for (let i = 0; i < 100 && !probe?.length; i++) { await new Promise((r) => setTimeout(r, 20)); probe = liveEndpointDirs(runs); }
+const code = await pending;
+const s = seen();
+t('DS-1200 AC1 the start runs and ends with claude\'s code', code, 0);
+t('DS-1200 AC1 claude calls the local proxy, which sends the call on to the endpoint with the key', [s.status, /^http:\/\/127\.0\.0\.1:\d+$/.test(s.base), readFileSync(upstreamLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).at(-1)],
+  [200, true, { url: '/inference/go/anthropic/v1/messages', auth: `Bearer ${KEY}` }]);
+t('DS-1200 AC1 on the model after the slash', s.model, 'kimi-k3.1-pro');
+t('DS-1200 AC2 its config folder is its own, not the login\'s', s.config, join(dir, 'endpoint', 'DS-9', 's1'));
+t('DS-1200 AC2 no Claude credential reaches it', [s.apiKey, s.oauth], [null, null]);
+t('DS-1200 AC5 claude holds only the run\'s token, never the key', [s.env.includes(KEY), /^desk-endpoint-/.test(s.token)], [false, true]);
+t('DS-1200 the folder is listed as a live endpoint run while claude runs, and not after', [probe, liveEndpointDirs(runs), readdirSync(runs)], [[join(dir, 'endpoint', 'DS-9', 's1')], [], []]);
+const mine = readLedger(ledger).filter((e) => e.ticket === 'DS-9');
+t('DS-1200 AC4 the start\'s spend is in the bench-quota ledger under the model\'s account, ended', mine.map((e) => [e.account, e.worker, e.session, e.allowance, e.responses, e.limit, !!e.ended]),
+  [[`opencode-go:${EP}`, true, 's1', 0.3, 1, 60, true]]);
+t('DS-1200 AC4 the allowance guard counts it', endpointStartWhy(EP, { providers, results, ledger, settings: { cap: 0.4, reserve: 10 } }),
+  `the bench has used 2.5% of OpenCode Go model ${EP}'s 5-hour allowance ($0.30 of $12.00), at its 0.4-point cap; the bench's own use only: Go publishes no meter`);
+t('DS-1200 AC4 the key is written nowhere in the ledger', readFileSync(ledger, 'utf8').includes(KEY), false);
+
+// AC2: a first start on a folder that holds anything is refused before claude runs.
+const before = readFileSync(claudeLog, 'utf8');
+const used = join(dir, 'endpoint', 'DS-9', 's2');
+mkdirSync(used, { recursive: true });
+writeFileSync(join(used, 'settings.json'), '{}');
+t('DS-1200 AC2 a first start on a folder that is not empty is refused', [await start({ session: 's2', configDir: used }), readFileSync(claudeLog, 'utf8') === before], [1, true]);
+
+// AC6: a resume runs in the folder its first start made, holding that session, through the proxy.
+t('DS-1200 AC6 a resume runs through the proxy in its session\'s folder, which holds the session', [await start({ resume: true }), seen().config, seen().status, existsSync(join(dir, 'endpoint', 'DS-9', 's1'))],
+  [0, join(dir, 'endpoint', 'DS-9', 's1'), 200, true]);
+t('DS-1200 AC6 a resume is a ledger line of its own', readLedger(ledger).filter((e) => e.ticket === 'DS-9').length, 2);
+t('DS-1200 AC6 a resume whose folder is gone is refused', await start({ resume: true, session: 's9', configDir: join(dir, 'endpoint', 'DS-9', 's9') }), 1);
+
+// A response with no allowance makes the line unknown, which holds the model's draws.
+t('ledger line: no response yet counts nothing', ledgerLine({ id: 'x' }, []), { id: 'x', allowance: 0, responses: 0 });
+t('ledger line: a response with no allowance is unknown, with why', ledgerLine({ id: 'x' }, [0.1, null], 0).why, 'response 2 of 2 carries no opencode.allowance');
+
+// AC5: the key file and its folder are denied to every tool in the worker's settings.
+const settingsFile = join(dir, 'worker.settings.json');
+writeFileSync(settingsFile, JSON.stringify({ permissions: { allow: ['Read'], deny: ['Bash(git stash:*)'] } }));
+addDenies(settingsFile, keyFile);
+addDenies(settingsFile, keyFile);
+const deny = JSON.parse(readFileSync(settingsFile, 'utf8')).permissions.deny;
+t('DS-1200 AC5 the settings deny the key file and its folder to Read and Bash, once each', [deny[0], ...[`Read(/${keyFile})`, `Read(/${dirname(keyFile)}/**)`, `Bash(*${keyFile}*)`].map((r) => deny.filter((d) => d === r).length)], ['Bash(git stash:*)', 1, 1, 1]);
+const homeKey = join(process.env.HOME, '.config', 'desk', 'go.key');
+t('DS-1200 AC5 a key under $HOME is denied in its ~ and $HOME spellings too, never $HOME itself', [keyDenies(homeKey).includes('Bash(*~/.config/desk/go.key*)'), keyDenies(homeKey).includes('Bash(*$HOME/.config/desk*)'),
+  keyDenies(join(process.env.HOME, 'go.key')).some((r) => r === `Read(/${process.env.HOME}/**)`)], [true, true, false]);
+
+upstream.kill();
+rmSync(dir, { recursive: true, force: true });
+if (fails) { console.log(`${fails} failed`); process.exit(1); }
+console.log('all passed');

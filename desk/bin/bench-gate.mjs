@@ -5,7 +5,8 @@
 // Its input is bench-results.jsonl in the desk usage dir, one line per report bench-report.mjs wrote
 // (resultsLine). A model's bench row is its arm in the newest line that ran it. The row passes when
 // that report's baseline arm (its one arm on Claude) ran the same tasks, and the model's £ per accepted task is no
-// more than the baseline arm's while its pass rate (accepted of accepted and rejected) is no lower.
+// more than the baseline arm's while its pass rate (accepted of every run accepted, rejected or failed)
+// is no lower: a run that failed, a timeout included, counts against it.
 // Any figure missing on either side is not a pass, and the row says which.
 //
 // A model that has passed is still drawn only while its allowance has room: on OpenCode Go, the
@@ -34,6 +35,15 @@ export function readResults(path = resultsPath()) {
   return rows.sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0));
 }
 
+// An arm's pass rate: accepted of accepted, rejected and failed. A line without the counts keeps the
+// pass_rate it was written with.
+export function passRate(a) {
+  const n = [a.accepted, a.rejected, a.failed];
+  if (!n.every(Number.isFinite)) return a.pass_rate ?? null;
+  const of = n[0] + n[1] + n[2];
+  return of ? a.accepted / of : null;
+}
+
 // The model's bench row and whether it passes.
 //   -> { passed, why, report: <results line> | null, arm: <its arm> | null, base: <baseline arm> | null }
 export function benchStanding(model, rows) {
@@ -43,14 +53,16 @@ export function benchStanding(model, rows) {
   const base = line.baseline ? line.arms.find((a) => a.arm === line.baseline) ?? null : null;
   const out = (why) => ({ passed: !why, why, report: line, arm, base });
   if (!base) return out(`its bench report ${line.report} has no baseline arm${line.baseline_why ? `: ${line.baseline_why}` : ''}`);
-  if (arm.pass_rate == null) return out(`no run of it was scored in ${line.report}`);
-  if (base.pass_rate == null) return out(`no run of the baseline arm ${base.arm} was scored in ${line.report}`);
+  const armRate = passRate(arm);
+  const baseRate = passRate(base);
+  if (armRate == null) return out(`no run of it was scored in ${line.report}`);
+  if (baseRate == null) return out(`no run of the baseline arm ${base.arm} was scored in ${line.report}`);
   if (arm.gbp_per_task == null) return out(`its £ per accepted task reads ${arm.per_task ?? 'not recorded'}`);
   if (base.gbp_per_task == null) return out(`the baseline arm ${base.arm}'s £ per accepted task reads ${base.per_task ?? 'not recorded'}`);
   const tasks = (a) => (Array.isArray(a.ran) ? [...a.ran].sort().join('\n') : null);
   if (tasks(arm) == null || tasks(arm) !== tasks(base)) return out(`it and the baseline arm ${base.arm} did not run the same tasks in ${line.report}`);
   if (arm.gbp_per_task > base.gbp_per_task) return out(`its £ per accepted task, ${gbp(arm.gbp_per_task)}, is more than the baseline arm ${base.arm}'s ${gbp(base.gbp_per_task)}`);
-  if (arm.pass_rate < base.pass_rate) return out(`its pass rate, ${pct(arm.pass_rate)}, is below the baseline arm ${base.arm}'s ${pct(base.pass_rate)}`);
+  if (armRate < baseRate) return out(`its pass rate, ${pct(armRate)}, is below the baseline arm ${base.arm}'s ${pct(baseRate)}`);
   return out(null);
 }
 

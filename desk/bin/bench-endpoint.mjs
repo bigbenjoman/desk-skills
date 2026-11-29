@@ -75,8 +75,9 @@ export function endpointEnv(env, ep, configDir, session = randomUUID()) {
     ...(Object.keys(headers).length ? { ANTHROPIC_CUSTOM_HEADERS: Object.entries(headers).map(([k, v]) => `${k}: ${v}`).join('\n') } : {}) };
 }
 
-// Why an environment could still reach a Claude login, or null.
-export function loginReach(env) {
+// Why an environment could still reach a Claude login, or null. `resumed`: its config folder holds the
+// session being resumed, which ran under this same check, so it must exist rather than be empty.
+export function loginReach(env, { resumed = false } = {}) {
   const base = baseUrlProblem(env.ANTHROPIC_BASE_URL);
   if (base) return base;
   for (const [k, what] of [['CLAUDE_CODE_OAUTH_TOKEN', 'a Claude OAuth token'], ['ANTHROPIC_API_KEY', 'an Anthropic API key'],
@@ -87,6 +88,7 @@ export function loginReach(env) {
   if (!dir) return 'CLAUDE_CONFIG_DIR is not set, so claude would read the default Claude login';
   let entries;
   try { entries = readdirSync(dir); } catch { return `CLAUDE_CONFIG_DIR ${dir} cannot be read`; }
+  if (resumed) return entries.includes('.credentials.json') ? `CLAUDE_CONFIG_DIR ${dir} holds a Claude login (.credentials.json)` : null;
   if (entries.length) return `CLAUDE_CONFIG_DIR ${dir} is not a fresh empty folder, so it could hold a Claude login`;
   return null;
 }
@@ -100,8 +102,8 @@ export function loadProviders(path) {
   return t.providers;
 }
 
-// One provider entry, checked.  -> { endpoint } | { why }
-function endpointOf(entry, provider, model, path) {
+// One provider entry, checked, its key file included.  -> { endpoint } | { why }
+export function endpointOf(entry, provider, model, path) {
   const where = `the providers file's ${provider} entry`;
   const base = baseUrlProblem(entry?.base_url);
   if (base) return { why: `${where}: ${base}` };
