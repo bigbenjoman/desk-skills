@@ -29,10 +29,12 @@
 //   worker-cap-swap-gb         swap used over which it lowers     10% of memory-gb, at least 1
 //   worker-cap-lock-share      lock waits / hold point under      0.5
 //   worker-cap-open-prs        open PRs at or under               2 x the cap
-import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { writeTextAtomic } from './dir-lock.mjs';
 import { parseMeminfo, RULES } from './machine.mjs';
 import { personUseRows } from './person-use.mjs';
+import { paceAt } from './usage-pace.mjs';
 
 const GiB = 1024 ** 3;
 const num = (v) => (v == null || String(v).trim() === '' ? NaN : Number(String(v).trim()));
@@ -104,8 +106,7 @@ export function lockShareOf(gate) {
 // or null with no reading for the current window. `seven` is a reading's seven_day.
 export function usageOf(seven, now) {
   if (!seven || !(seven.resetsAt * 1000 > now)) return null;
-  const pace = Math.min(100, Math.max(0, ((7 * 86_400_000 - (seven.resetsAt * 1000 - now)) / (7 * 86_400_000)) * 100));
-  return { used: round1(seven.utilization * 100), pace: round1(pace) };
+  return { used: round1(seven.utilization * 100), pace: round1(paceAt(seven.resetsAt, now)) };
 }
 
 // What keeps this reading from counting toward a raise, one line each ([] when nothing does).
@@ -137,17 +138,23 @@ export function figures(r, cap) {
 }
 
 // The state after this reading, and the change it makes. `prev` is the stored state
-// ({ at_cap_since, seen_at, low, last } or null), `r` the reading (raiseBlockers, plus swapGb), `cap`
-// the cap now, `now` an ISO string.
+// ({ at_cap_since, seen_at, low, swap_gb, def, last } or null), `r` the reading (raiseBlockers, plus
+// swapGb), `cap` the cap now, `def` the autopilot-concurrency default now, `now` an ISO string.
+// The state keeps the default from before its first change (`def`) while the cap is still the one it
+// last set, so a lower under the default and the raises after it give the default back (capValue).
 // -> { state, change: null | { at, from, to, why, figures }, why }
-export function nextCap(prev, r, rows, cap, now) {
+export function nextCap(prev, r, rows, cap, now, def = cap) {
   const t = Date.parse(now);
   const gap = prev?.seen_at && t - Date.parse(prev.seen_at) > GAP_MS;
   const last = prev?.last ?? null;
-  const state = (o) => ({ at_cap_since: null, low: 0, ...o, seen_at: now, last: o.last ?? last });
+  const keptDef = prev?.def != null && last?.to === cap ? prev.def : def;
+  const state = (o) => ({ at_cap_since: null, low: 0, ...o, swap_gb: r.swapGb ?? null, def: keptDef, seen_at: now, last: o.last ?? last });
   const change = (to, why) => ({ at: now, from: cap, to, why, figures: figures(r, cap) });
-  // Lowering first: memory running short outranks every reason to raise.
-  const swapOver = r.swapGb != null && r.swapGb > rows.swapGb;
+  // Lowering first: memory running short outranks every reason to raise. Swap lowers as it passes the
+  // limit or keeps growing over it: swap left in use after the pressure has gone, which lowering stops
+  // no worker to free, lowers it once, not on every pass down to the floor.
+  const swapOver = r.swapGb != null && r.swapGb > rows.swapGb
+    && !(prev?.swap_gb != null && prev.swap_gb > rows.swapGb && r.swapGb <= prev.swap_gb);
   const low = r.availGb == null ? (prev?.low ?? 0) : r.availGb < rows.lowerGb ? (prev?.low ?? 0) + 1 : 0;
   if (swapOver || low >= rows.lowerReadings) {
     const why = swapOver ? `${r.swapGb} GB of swap in use, over ${rows.swapGb} GB` : `${low} readings in a row under ${rows.lowerGb} GB available`;
@@ -165,7 +172,7 @@ export function nextCap(prev, r, rows, cap, now) {
   return { state: state({ low, last: c }), change: c, why: c.why };
 }
 
-// The autopilot-concurrency value for a new cap: the default kept, at most the cap.
+// The autopilot-concurrency value for a new cap: the default kept (nextCap's state.def), at most the cap.
 export const capValue = (def, to) => `${Math.min(def, to)} / ${to}`;
 // The line the pass and desk-q show for a change.
 export const changeLine = (c) => `worker cap: ${c.to > c.from ? 'raised' : 'lowered'} ${c.from} → ${c.to}, ${c.why} (${c.figures})`;
@@ -176,9 +183,5 @@ export const logPath = (profilePath) => join(dirname(profilePath), 'worker-cap.l
 export function readState(profilePath) {
   try { return JSON.parse(readFileSync(statePath(profilePath), 'utf8')); } catch { return null; }
 }
-export function writeState(profilePath, state) {
-  const p = statePath(profilePath);
-  writeFileSync(`${p}.tmp`, `${JSON.stringify(state)}\n`);
-  renameSync(`${p}.tmp`, p);
-}
+export const writeState = (profilePath, state) => writeTextAtomic(statePath(profilePath), `${JSON.stringify(state)}\n`);
 export const logChange = (profilePath, c, extra = {}) => appendFileSync(logPath(profilePath), `${JSON.stringify({ ...c, ...extra })}\n`);

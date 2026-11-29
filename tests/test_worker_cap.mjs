@@ -104,6 +104,16 @@ const roomy = { busy: 4, ready: 3, availGb: 8, swapGb: 0, lockShare: 0.1, usage:
   t('issue-1593 AC3 a reading over the margin between them starts the count again', [broken.change, broken.state.low], [null, 1]);
   const swap = nextCap(null, { ...roomy, swapGb: 3.5 }, rows, 5, at(0));
   t('issue-1593 AC3 swap use over its size: lowered at once', [swap.change.to, swap.change.why], [4, '3.5 GB of swap in use, over 3.2 GB']);
+  const left = nextCap(swap.state, { ...roomy, swapGb: 3.5 }, rows, 4, at(5));
+  t('issue-1593 AC3 swap left in use and not growing: not lowered again', [left.change, left.state.swap_gb], [null, 3.5]);
+  const grew = nextCap(left.state, { ...roomy, swapGb: 4 }, rows, 4, at(10));
+  t('issue-1593 AC3 swap still growing over its size: lowered again', grew.change?.to, 3);
+  // A lower under the profile's default keeps the default from before it, so the raises after it give it back.
+  const low1 = workerCapRows(get({ 'worker-cap-adjust': 'on', 'worker-cap-floor': '1', 'worker-cap-ceiling': '4', 'worker-cap-raise-min': '0' }), { cap: 2, def: 2 });
+  const down = nextCap(null, { ...roomy, swapGb: 9 }, low1, 2, at(0), 2);
+  const up = nextCap(down.state, { ...roomy, busy: 1 }, low1, 1, at(5), 1);
+  t('issue-1593 AC3 a lower under the default and a raise after it: the default comes back',
+    [capValue(down.state.def, down.change.to), capValue(up.state.def, up.change?.to)], ['1 / 1', '2 / 2']);
   const prior = nextCap({ at_cap_since: at(0), seen_at: at(100), low: 1, last: null }, short, rows, 4, at(110));
   t('issue-1593 AC3 a lower restarts the raise clock', [prior.change.to, prior.state.at_cap_since], [3, null]);
 }
