@@ -487,6 +487,33 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
   t('values: and its own decision, the reason beside it', [rowIn(sec, 'sonnet').includes('title="blind audits are due and not yet recorded">Still testing</span>'), rowIn(sec, 'haiku').includes('>Turn it off</span>'), rowIn(sec, 'config (baseline)').includes('</span>')].join(' '), 'true true false');
 }
 
+// DS-1084: a pair trial's item names no one lever, so each of its levers' pages draws its two choices,
+// and the Overview's line gives both commands and links the first lever's panel.
+{
+  const KEY = 'codex+review-reuse';
+  const paired = structuredClone(six);
+  paired.panels.waiting.items = [{ kind: 'lever', repo: 'desk-skills', lever: null, pair: KEY, levers: ['codex', 'review-reuse'], text: 'The trial of codex with review-reuse together was ended. Leave the pair ended, or test it again?',
+    command: 'needs-you list desk-skills', choices: ['off', 'trial'].map((choice) => ({ choice, command: `levers decide desk-skills ${KEY} ${choice}` })) }];
+  const pages = P.renderPages(paired);
+  const cardsOn = (f, lever) => {
+    const p = pages[f].split(`<section class="decide" id="decide-${lever}-desk-skills"`)[1]?.split('</section>')[0] ?? '';
+    return [...p.matchAll(/<div class="choice" data-choice="([^"]+)"><div class="stack4"><span class="choice-h">([^<]+)<\/span><span class="choice-d">([^<]+)<\/span>.*?<code class="mono cmd">([^<]+)<\/code>/g)].map((m) => `${m[1]}|${m[2]}|${m[3]}|${m[4]}`);
+  };
+  const want = j([`off|Leave it ended|Codex and review-reuse stay on, each alone, in desk-skills.|levers decide desk-skills ${KEY} off`,
+    `trial|Test it again|Starts a new trial of codex and review-reuse together in desk-skills.|levers decide desk-skills ${KEY} trial`]);
+  t('DS-1084 the codex page shows the pair\'s two choices, each with its command', j(cardsOn('lever-codex.html', 'codex')), want);
+  t('DS-1084 the review-reuse page shows them too', j(cardsOn('lever-review-reuse.html', 'review-reuse')), want);
+  const ask = mainOf(pages['index.html']).split('<ul class="asks">')[1]?.split('</ul>')[0] ?? '';
+  t('DS-1084 AC5 the Overview line gives both commands', [ask.includes(`<code class="mono">levers decide desk-skills ${KEY} off</code> or <code class="mono">levers decide desk-skills ${KEY} trial</code>`), ask.includes('needs-you list')].join(' '), 'true false');
+  t('DS-1084 AC5 and links the codex page\'s decision', ask.includes('href="lever-codex.html#decide-codex-desk-skills"'), true);
+}
+
+// Show more hides only its own summary once open, never a nested fold's.
+{
+  const css = pSix['index.html'].split('<style>')[1]?.split('</style>')[0] ?? '';
+  t('an open Show more hides only its own summary', [css.includes('.more[open]>summary{display:none}'), /\.more\[open\]\s+summary/.test(css)].join(' '), 'true false');
+}
+
 // DS-1038: a model lever's page lists each model the bench ran, its £ per accepted task, pass rate and
 // blind score, and an endpoint value with no passing row reads as waiting on the bench.
 {
