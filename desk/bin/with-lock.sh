@@ -146,7 +146,13 @@ case "$name" in
   install)  lock="$dir/desk-install.lock" ;;
   *) echo "with-lock.sh: unknown lock '$name'" >&2; exit 2 ;;
 esac
-[ -n "$lock" ] || exec "$@"
+# A command equal to an item of config §4 "Local gate attestation" (none in most repos) runs under
+# local-gate.mjs, which records it passed on the worktree's tree when it exits 0 with the tree
+# unchanged, so the push can attest it. Matched on the words as given, before any bound is added; a run
+# that gives up on the lock below exits before it starts, so it is never recorded.
+gate=""
+case "$name" in test|tsc|light|nolock) gate="$(node "$here/local-gate.mjs" match -- "$@" 2>/dev/null </dev/null)" || gate="" ;; esac
+[ -n "$lock" ] || { [ -n "$gate" ] && exec node "$here/local-gate.mjs" run --key "$gate" -- "$@"; exec "$@"; }
 # A Jest or `turbo run` the command starts gets the test cap or turbo-concurrency added
 # (locked-run.mjs bound), unless it sets its own. A node that fails leaves the command as given.
 case "$name" in test|tsc|light)
@@ -154,6 +160,7 @@ case "$name" in test|tsc|light)
   while IFS= read -r -d '' x; do bounded+=("$x"); nb=$((nb + 1)); done < <(node "$here/locked-run.mjs" bound "$name" -- "$@" </dev/null)
   [ "$nb" -gt 0 ] && set -- "${bounded[@]}" ;;
 esac
+[ -z "$gate" ] || set -- node "$here/local-gate.mjs" run --key "$gate" -- "$@"
 # On WSL a test or tsc run is measured: its command runs as locked-run.mjs's child, which logs the
 # guest's memory peak once it exits (DESK_RUN_PEAK=on or off overrides the kernel check).
 measure=()
