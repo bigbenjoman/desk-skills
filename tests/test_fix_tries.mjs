@@ -1,7 +1,7 @@
 // suite: fix tries (a red or conflicted ready PR goes back to a worker, twice)
 // layer: L1
 import { readFileSync } from 'node:fs';
-import { deniedRoute, triesMade, fixCall, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix, reviewGaps, reviewTry, verdictTry, draftChecksFix, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, resumeConflict, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict } from '../desk/bin/fix-tries.mjs';
+import { deniedRoute, triesMade, fixCall, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix, reviewGaps, reviewTry, verdictTry, draftChecksFix, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, resumeConflict, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting } from '../desk/bin/fix-tries.mjs';
 import { externalPassed } from '../desk/bin/gate.mjs';
 import { askCategoryIn } from '../desk/bin/decisions.mjs';
 import { undraftCall, undraftComment, movedByBase, buildCall } from '../desk/bin/undraft.mjs';
@@ -1576,7 +1576,7 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
 
 // issue-1743 (issue comment of 2026-11-29): GitHub read #1732 BLOCKED/MERGEABLE right after #1736 moved
 // main, while `git merge-tree` against the new main conflicted in desk-q.mjs and machine.mjs. merge-tree
-// confirms a MERGEABLE read after a base move, and a conflict it finds reads as DIRTY.
+// confirms a MERGEABLE read once per head and base pair, and a conflict it finds reads as DIRTY.
 {
   const files = ['desk/bin/desk-q.mjs', 'desk/bin/machine.mjs'];
   const was = { ...pr([], { pr: 1732, mergeable: 'MERGEABLE', mergeState: 'BLOCKED', isDraft: false }), base_head: 'b'.repeat(40) };
@@ -1591,13 +1591,19 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('issue-1743 so #1732\'s case gets a conflict fix try', JSON.stringify([c?.call, c?.fix?.kind, c?.fix?.files]), JSON.stringify(['requeue', 'conflict', files]));
   const again = confirmMergeable(now, s, () => { reads.push('again'); return []; });
   t('issue-1743 the next pass at the same head and base keeps the answer without running merge-tree again', JSON.stringify([reads.length, again.mergeState]), JSON.stringify([1, 'DIRTY']));
-  t('issue-1743 a base that has not moved is taken as GitHub says, unchecked', confirmMergeable(was, was, () => { throw new Error('read'); }), was);
-  t('issue-1743 so is a first read, with nothing kept', confirmMergeable(now, null, () => { throw new Error('read'); }), now);
+  // The first pass after the move read UNKNOWN while GitHub worked it out: kept with the new base and no
+  // answer. The next one's MERGEABLE at that same base is still checked.
+  const unknown = confirmMergeable({ ...now, mergeable: 'UNKNOWN', mergeState: 'UNKNOWN' }, was, () => { throw new Error('read'); });
+  t('issue-1743 an UNKNOWN read after the base move is left as GitHub says, unchecked', JSON.stringify([unknown.mergeState, unknown.tree_merge ?? null]), JSON.stringify(['UNKNOWN', null]));
+  t('issue-1743 and a MERGEABLE read at that base the pass after is still checked, and reads DIRTY', confirmMergeable(now, unknown, () => files).mergeState, 'DIRTY');
+  t('issue-1743 so is a first read, with nothing kept', confirmMergeable(now, null, () => files).mergeState, 'DIRTY');
+  t('issue-1743 treeConflicting: a draft\'s fresh read at the kept head takes the kept conflict', JSON.stringify([treeConflicting(s, HEAD), treeConflicting(s, 'd'.repeat(40)), treeConflicting({ ...s, base_head: 'e'.repeat(40) }, HEAD), treeConflicting(confirmMergeable(now, was, () => []), HEAD), treeConflicting(null, HEAD)]),
+    JSON.stringify([true, false, false, false, false]));
   t('issue-1743 a clean merge-tree keeps GitHub\'s answer, and records the check', JSON.stringify(((x) => [x.mergeState, x.tree_merge.files])(confirmMergeable(now, was, () => []))), JSON.stringify(['BLOCKED', []]));
   const unread = confirmMergeable(now, was, () => null);
   t('issue-1743 merge-tree that cannot say leaves GitHub\'s answer', JSON.stringify([unread.mergeState, unread.tree_merge.files]), JSON.stringify(['BLOCKED', null]));
   t('issue-1743 and is asked again next pass', confirmMergeable(now, unread, () => files).mergeState, 'DIRTY');
-  t('issue-1743 a new head on the same base is taken as GitHub says', confirmMergeable({ ...now, head: 'd'.repeat(40) }, s, () => files).mergeState, 'BLOCKED');
+  t('issue-1743 a new head on the same base is a new pair, checked afresh', JSON.stringify(((x) => [x.mergeState, x.tree_merge.head])(confirmMergeable({ ...now, head: 'd'.repeat(40) }, s, () => []))), JSON.stringify(['BLOCKED', 'd'.repeat(40)]));
   t('issue-1743 a PR GitHub already calls CONFLICTING is not checked', confirmMergeable({ ...now, mergeable: 'CONFLICTING', mergeState: 'DIRTY' }, was, () => { throw new Error('read'); }).mergeState, 'DIRTY');
 }
 

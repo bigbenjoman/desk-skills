@@ -327,4 +327,17 @@ t('fixTryQuote keeps a protected try\'s files', j(fixTryQuote({ kind: 'protected
   t('one the outage step re-ran as its hold cleared waits for that run', run({ outageRerun: [701] }).includes('apply-fix'), false);
 }
 
+// issue-1743 (issue comment of 2026-11-29): a draft GitHub calls MERGEABLE whose head merge-tree found in
+// conflict with the base (this pass's status read, fix-tries.mjs confirmMergeable) reads as in conflict,
+// as a ready PR's does: it is not undrafted on its clean verdict.
+{
+  const tree = { head: HEAD, base_head: BASE_HEAD, files: ['desk/bin/desk-q.mjs'] };
+  const run = (s) => drive(decideUndraft, undraftSnap([{ t: ticket('A'), s }]), { 'pr-view': view([review(marker(ALL_ZERO))]) }).actions;
+  const clean = run(status());
+  const held = run(status({ mergeable: 'CONFLICTING', mergeState: 'DIRTY', tree_merge: tree }));
+  t('issue-1743 a clean draft with no merge-tree conflict is undrafted', acts(clean).includes('ready'), true);
+  t('issue-1743 one merge-tree found in conflict is not, though GitHub says MERGEABLE', acts(held).includes('ready'), false);
+  t('issue-1743 a kept conflict at another base head does not hold it', acts(run(status({ tree_merge: { ...tree, base_head: 'e'.repeat(40) } }))).includes('ready'), true);
+}
+
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }

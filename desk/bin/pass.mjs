@@ -1670,7 +1670,7 @@ const ADVANCE_HANDLERS = {
     try { return prOwner(a.pr); } catch { return null; }
   },
   'pr-verdict': (a, s) => prVerdict(a.pr, verdictTicket(a, s)),
-  'pr-conflict': (a) => { const v = readPrStatus(a.pr); return v?.state === 'OPEN' && prInConflict(v) ? { base: v.base ?? DEFAULT_BRANCH } : null; },
+  'pr-conflict': (a, s) => { const v = confirmedStatus(readPrStatus(a.pr), s.t?.pr_status); return v?.state === 'OPEN' && prInConflict(v) ? { base: v.base ?? DEFAULT_BRANCH } : null; },
   done: (a, s) => recordDone(s.t, { log: s.log.path, h: s.log.h, pr: a.pr, summary: a.summary, line: a.line, sets: a.sets }),
   'then-stage': (a, s) => thenStage(s.t, { log: s.log.path, h: s.log.h, pr: a.pr, stage: a.stage, line: a.line }),
   'settle-links': (a, s) => settleLinks(s.t, s.log.path),
@@ -6619,7 +6619,7 @@ runSteps({
     'read-pr': (a) => {
       const s = prStatusReads[a.pr] ?? readPrStatus(a.pr);
       if (s) prStatusReads[a.pr] = s;
-      return s && withErrors(withUntriggered(withHistory(confirmMergeable(s, a.was, (base, head) => treeConflicts(s, base, head)), a.was)), a.was);
+      return s && withErrors(withUntriggered(withHistory(confirmedStatus(s, a.was), a.was)), a.was);
     },
     'pr-status': (a) => q('set', a.key, `pr_status=${JSON.stringify(a.status)}`),
     'free-previews': (a) => releasePreviews(PREVIEW_TEAM, a.done.map((d) => ({ ...d, label: E.previewLabel(GH_REPO, { pr: d.pr }) })), { env: LEASE_ENV }),
@@ -7271,6 +7271,11 @@ function treeConflicts(s, base, head) {
   try { execFileSync('git', ['-C', MAIN, 'merge-tree', '--write-tree', '--name-only', '--no-messages', base, head], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); return []; }
   catch (e) { return e.status === 1 ? conflictFilesIn(String(e.stdout ?? '')) : null; }
 }
+// PR status s (readPrStatus) with a MERGEABLE answer confirmed by merge-tree (fix-tries.mjs
+// confirmMergeable); was: the status kept for it, whose answer at the same head and base is reused.
+function confirmedStatus(s, was) {
+  return s && confirmMergeable(s, was ?? null, (base, head) => treeConflicts(s, base, head));
+}
 // Whether anyone but the user's own handle, and not a bot, has reviewed or commented on PR n: the line
 // between §3 pr-conflict-unreviewed and pr-conflict-reviewed, read as a draft's is (undraft.mjs). Unread,
 // it counts as reviewed.
@@ -7883,7 +7888,7 @@ const parkNotes = new Map();
 {
   const states = new Map();
   const conflictOf = (n) => {
-    if (!states.has(n)) states.set(n, readPrStatus(n));
+    if (!states.has(n)) states.set(n, confirmedStatus(readPrStatus(n), null));
     const s = states.get(n);
     if (s?.state === 'CLOSED') return `PR #${n} was closed without merging`;
     return s?.state === 'OPEN' && s.mergeState === 'DIRTY' ? `PR #${n} conflicts with ${s.base ?? REPO_DEFAULT}` : null;
