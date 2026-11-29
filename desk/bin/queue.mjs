@@ -354,9 +354,10 @@ const unmergedBlockers = (q, t, keys) => {
 // A done ticket's own PR that is still open, as the pass last read it (pr_status.state is GitHub's OPEN,
 // CLOSED or MERGED; a PR never read counts as open): its number, else null. A ticket with a fix try queued
 // and not finished (needs-you's fix or resume, a pass's recovery: they set `fix`, then requeue) is that
-// try being sent, not a restart, so it is null too.
+// try being sent, not a restart, so it is null too. So is an adopted PR, which no worker takes at all:
+// requeue's own refusal says what settles it.
 function doneOnOpenPr(t) {
-  if (t.state !== 'done' || (t.fix && !t.fix.finished)) return null;
+  if (t.state !== 'done' || t.adopted || (t.fix && !t.fix.finished)) return null;
   const pr = ownPr(t);
   if (pr == null) return null;
   const st = Number(t.pr_status?.pr) === Number(pr) ? t.pr_status.state : null;

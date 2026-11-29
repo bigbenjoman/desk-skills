@@ -129,7 +129,7 @@ check "DS-157 AC3 the Stage 7 session runs on the text model, and the batch repo
 check "DS-696 AC1 every preflight proved the text model from the CLI's list, spending no model turn on it" '[ "$(grep -c "^claude model-list$" "$T/calls.log")" = 4 ] && ! grep -q "^claude model-check model=haiku$" "$T/calls.log"'
 finish T-80
 pass
-check "DS-155 the handoff session's DONE finishes the ticket, and a later rework requeue starts from Stage 0" '[ "$(state T-80)" = done ] && [ "$(field T-80 result.pr)" = 180 ] && [ "$(field T-80 handoff_stage)" = null ] && node "$B/queue.mjs" requeue T-80 >/dev/null 2>&1 && [ "$(field T-80 handoff)" = null ]'
+check "DS-155 the handoff session's DONE finishes the ticket, and a later rework requeue starts from Stage 0" '[ "$(state T-80)" = done ] && [ "$(field T-80 result.pr)" = 180 ] && [ "$(field T-80 handoff_stage)" = null ] && node "$B/queue.mjs" requeue T-80 --fresh >/dev/null 2>&1 && [ "$(field T-80 handoff)" = null ]'
 q drop T-80
 config
 
