@@ -9,10 +9,6 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-// The pass's report lists. `waiting` is WAITING ON YOU, the person's; `waits` is what waits on a slot or
-// the next pass, nobody's.
-export const reportLists = () => ({ advanced: [], parked: [], done: [], failed: [], spawned: [], waiting: [], waits: [], quiet: [], stalled: [], personStalls: [], outOfScope: [], paused: [], unrecognised: [], putOff: [], clears: [], inputs: [], recovered: [] });
-
 // The report line of a queue write that was refused.
 export function refusedLine(args, refused, why) {
   const change = args.slice(args[0] === 'set-batch' ? 1 : 2).join(' ');
@@ -29,7 +25,9 @@ export const queueCommand = (bin, env = process.env) => (args) => spawnSync('nod
 // flush. `Q` is the queue as the phases begin and `fresh` as the spawn phase begins: each is read the
 // first time it is asked for.
 export function passCtx({ env = process.env, state, writer, run, flushLines }) {
-  const report = reportLists();
+  // The pass's report lists. `waiting` is WAITING ON YOU, the person's; `waits` is what waits on a slot or
+  // the next pass, nobody's.
+  const report = { advanced: [], parked: [], done: [], failed: [], spawned: [], waiting: [], waits: [], quiet: [], stalled: [], personStalls: [], outOfScope: [], paused: [], unrecognised: [], putOff: [], clears: [], inputs: [], recovered: [] };
   const notes = [];
   const queue = () => writer().view();
   // Writes every change applied since the last write, in one locked write. A change another writer

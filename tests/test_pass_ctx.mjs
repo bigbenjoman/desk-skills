@@ -4,7 +4,6 @@ import {
   passCtx,
   queueCommand,
   refusedLine,
-  reportLists,
 } from '../desk/bin/pass/ctx.mjs';
 import { queueWriter } from '../desk/bin/queue-writer.mjs';
 import {
@@ -39,7 +38,8 @@ const j = (x) => JSON.stringify(x);
   t('AC1 while the phases\' snapshot keeps the queue they began with', ctx.Q.tickets['ABC-1'].state, 'queued');
   t('AC1 the triage record reader reads the state directory', j(ctx.triageRec('ABC-1')), j({ lane: 'A', renders: false }));
   t('AC1 and reads a ticket with no record as null', ctx.triageRec('ABC-2'), null);
-  t('AC1 the report sinks are the pass\'s report lists, empty', j(ctx.report), j(reportLists()));
+  t('AC1 the report sinks are the pass\'s report lists', Object.keys(ctx.report).join(' '), 'advanced parked done failed spawned waiting waits quiet stalled personStalls outOfScope paused unrecognised putOff clears inputs recovered');
+  t('AC1 each empty', Object.values(ctx.report).every((l) => Array.isArray(l) && l.length === 0), true);
   t('AC1 and its batch notes, empty', j(ctx.notes), '[]');
 }
 
