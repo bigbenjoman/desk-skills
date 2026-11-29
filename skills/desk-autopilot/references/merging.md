@@ -139,12 +139,16 @@ and its briefing says the other is not the worker's to fix. A check red on two o
 (draft or ready) whose runs have completed, all with the same error line once ids and numbers are
 taken out, and a line that names no file, reads as its deploy or preview platform failing, not their
 code (a platform's own status with no Actions run counts by its description), unless another open PR
-passes it. The pass holds it
+passes it. A PR into a branch other than §0 Default branch (a feature base, a feature batch's own
+included), or into the batch's base while it is recorded red, is left out of that count: it waits on
+its base's repair, not on a platform. The pass holds it
 batch-wide, kept in the batch's state folder from pass to pass and recorded once on the batch's
 queue as `platform_outage`: one `OUTAGE` line under `WAITING ON YOU` names the check and
 the error line, and each PR red only on it is held with no fix try or stuck answer. The pass re-runs
 it on one PR whose run has completed, the driver's 12-minute rerun gap after the hold begins, doubling
-after each re-run that stays red up to 30 minutes. Still held 2 hours after it began, it is
+after each re-run that stays red up to 30 minutes. Once one run has been re-run §3b "Outage re-runs per run"
+times at its PR's head (unset: 3; a re-run GitHub refused does not count) and stayed red, it re-runs the check no more until that head moves,
+and its `OUTAGE` line names the check and the run for you. Still held 2 hours after it began, it is
 escalated to you once, with a `PLATFORM OUTAGE` line saying how long it has lasted. Once any open PR
 passes it, the hold and the record clear and the other PRs' runs are re-run. A re-run it cannot make yet (the PR's run still going, or the
 preview build taken) is kept as owed, made by a later pass even after the PR that passed has merged,
@@ -454,7 +458,10 @@ forever) and **no preview build starts without its team's preview-build lease** 
   preview), and before updating a BEHIND PR's branch, labelled `<repo>#<n>`; while every unit is held
   it reruns or updates nothing and logs that the PR waits on the preview build, then tries again next
   loop. The pass does the same before each push it makes to a worker's branch, and leaves the push for
-  a later pass while every unit is held. A unit has no owner: the build outlives what
+  a later pass while every unit is held. So does a batch base sync's push of the base, the merge
+  push and the push recreating a base missing on origin, labelled `<repo>#<n>` for the base's open promotion PR or `<repo>@<base>`
+  without one: the pass's sync
+  leaves it for a later pass, and the base gate's sync waits for the unit. A unit has no owner: the build outlives what
   started it, so the unit lives until it is released or its 1200 seconds pass (`desk-env lease list`).
   Serialise any retrigger you start by hand the same way. Where this applies, it, not review or CI,
   caps how fast a batch can merge, and it is what a red preview-deploy check almost always means.

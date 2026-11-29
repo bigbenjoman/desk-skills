@@ -1,9 +1,10 @@
 // suite: lever registry (each lever's layer, metrics, trips, code and preconditions in one place)
 // layer: L1
-import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, LeverRegistryError, loadRegistry, lever, trialable, preconditions, REASON_CODES, isValued } from '../desk/bin/lever-registry.mjs';
+import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, LeverRegistryError, loadRegistry, lever, trialable, preconditions, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints } from '../desk/bin/lever-registry.mjs';
 import { LEVERS, MODEL_BASELINE, parseLevers, parseWorkerModels } from '../desk/bin/desk-env.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -13,13 +14,13 @@ const without = (name, drop) => ({ ...ENTRIES, [name]: drop({ ...ENTRIES[name], 
 
 // AC1: all seven, in their layers, and the same names desk-env levers parses.
 const byLayer = (layer) => Object.values(REGISTRY).filter((l) => l.layer === layer).map((l) => l.name).sort().join(' ');
-t('AC1 low-risk layer', byLayer('low-risk'), 'failure-class handoff-threshold ledger ledger-record memory preflight question-handling wrappers');
+t('AC1 low-risk layer', byLayer('low-risk'), 'failure-class handoff-threshold ledger ledger-record liveness-lock-aware memory preflight question-handling wrappers');
 t('AC1 quality-risk layer', byLayer('quality-risk'), 'codex effort finder-model review-reuse worker-model');
 const dropCodex = Object.fromEntries(Object.entries(ENTRIES).filter(([n]) => n !== 'codex'));
 t('AC1 a lever desk-env knows with no entry fails loading, by name', loadError(dropCodex), 'lever-registry: no entry for "codex", which desk-env knows as a lever');
 t('AC1 an entry desk-env does not know fails loading, by name', loadError({ ...ENTRIES, turbo: ENTRIES.memory }), 'lever-registry: entry "turbo" is not a lever desk-env knows (add it to LEVERS in desk-env.mjs)');
 t('AC1 the quality-risk layer is trialled (DS-646)', Object.values(REGISTRY).filter((l) => l.layer === 'quality-risk').every((l) => l.trialled === true), true);
-t('AC1 the low-risk layer is trialled, but the ledger levers', Object.values(REGISTRY).filter((l) => l.layer === 'low-risk' && !['ledger', 'ledger-record'].includes(l.name)).every((l) => l.trialled === true), true);
+t('AC1 the low-risk layer is trialled, but the ledger levers', Object.values(REGISTRY).filter((l) => l.layer === 'low-risk' && !['ledger', 'ledger-record', 'liveness-lock-aware'].includes(l.name)).every((l) => l.trialled === true), true);
 t('AC1 the ledger is declared but not trialled (DS-893)', REGISTRY.ledger.trialled, false);
 t('the ledger-record lever is declared but not trialled', REGISTRY['ledger-record'].trialled, false);
 const ht = REGISTRY['handoff-threshold'];
@@ -124,6 +125,11 @@ t('a baseline that is not one of the values fails loading', loadError(valued(['a
 t('a single value fails loading', loadError(valued(['a'], 'a')), 'lever-registry: lever "memory" has "values" that are not two or more distinct arm names');
 t('a value named like an on/off arm fails loading', loadError(valued(['on', 'b'], 'b')), 'lever-registry: lever "memory" has value "on"; want a lower-case word other than on, off, adopted, holdback');
 t('a value DESK_LEVER_VALUES could not carry fails loading', /has value "a b"/.test(loadError(valued(['a b', 'c'], 'c'))), true);
+const wmWith = (values) => ({ ...ENTRIES, 'worker-model': { ...ENTRIES['worker-model'], values } });
+t('DS-1038 a worker model lever may name an endpoint model, <provider>/<model>', loadRegistry(wmWith(['config', 'sonnet', 'opencode-go/kimi-k3.1-pro']))['worker-model'].values.at(-1), 'opencode-go/kimi-k3.1-pro');
+t('DS-1038 an endpoint model in capitals fails loading', /has value "OpenCode-Go\/kimi"/.test(loadError(wmWith(['config', 'OpenCode-Go/kimi']))), true);
+t('DS-1038 a lever that is not a worker model lever may not name one', /has value "opencode-go\/kimi"/.test(loadError(valued(['a', 'opencode-go/kimi'], 'a'))), true);
+t('DS-1038 no endpoint model is registered until a worker can run on one', Object.values(REGISTRY).some((l) => l.values?.some((v) => v.includes('/'))), false);
 
 // Question handling: three arms, batched the baseline, on trial.
 const qh = lever('question-handling');
@@ -140,6 +146,30 @@ const ownGuard = (g) => ({ ...ENTRIES, memory: { ...ENTRIES.memory, guardrails: 
 t('a guardrail of a lever\'s own may not reuse a shared key', loadError(ownGuard({ acceptance: { metric: 'x', margin: { max_rate_ratio: 1.1 } } })), 'lever-registry: lever "memory" has guardrail "acceptance", which is a shared one');
 t('a guardrail of a lever\'s own needs a margin', loadError(ownGuard({ pings: { metric: 'pings per ticket' } })), 'lever-registry: lever "memory" has guardrail "pings" with no metric or rate-ratio margin');
 t('rows that name nothing fail loading', loadError({ ...ENTRIES, memory: { ...ENTRIES.memory, rows: '' } }), 'lever-registry: lever "memory" is missing "rows"');
+
+// A part's fingerprint covers only the lines its markers hold.
+const files = (o) => (p) => (Object.hasOwn(o, p) ? Buffer.from(o[p]) : null);
+const PART = [{ path: 'a.sh', part: 'p' }];
+const marked = (inside, outside = 'echo before') => `${outside}\n# lever-part: p start\n${inside}\n# lever-part: p end\necho after\n`;
+const fpOf = (o, code = PART) => codeFingerprint(code, files(o));
+t('DS-1065 AC1 only the part is hashed: an edit outside it leaves the fingerprint', fpOf({ 'a.sh': marked('run it') }).fp, fpOf({ 'a.sh': marked('run it', 'echo something else') }).fp);
+t('DS-1065 AC1 an edit inside the part changes it', fpOf({ 'a.sh': marked('run it') }).fp === fpOf({ 'a.sh': marked('run it twice') }).fp, false);
+t('DS-1065 AC1 the part is the lines between its markers', partOf(marked('one\ntwo'), 'p'), 'one\ntwo');
+t('DS-1065 a part marked in two places is both blocks, in order', partOf('# lever-part: p start\na\n# lever-part: p end\nx\n// lever-part: p start\nb\n// lever-part: p end\n', 'p'), 'a\nb');
+t('DS-1065 another part\'s markers are not its text', partOf('# lever-part: p start\na\n# lever-part: q start\nb\n# lever-part: q end\n# lever-part: p end\n', 'p'), 'a\nb');
+t('DS-1065 an end with no start, or a start never ended, is no part', [partOf('a\n# lever-part: p end\n', 'p'), partOf('# lever-part: p start\na\n', 'p'), partOf('# lever-part: p start\n# lever-part: p start\na\n# lever-part: p end\n', 'p')].join(' '), '  ');
+const unmarked = fpOf({ 'a.sh': 'echo before\nrun it\n' });
+t('DS-1065 AC2 a part whose markers are missing makes the lever null, never a whole-file hash', `${unmarked.fp} ${unmarked.missing.join(' ')}`, 'null a.sh');
+const mixed = fpOf({ 'a.sh': 'no markers\n', 'b.mjs': 'whole\n' }, [...PART, { path: 'b.mjs' }]);
+t('DS-1065 AC2 even beside a whole file that reads', `${mixed.fp} ${mixed.missing.join(' ')}`, 'null a.sh');
+const asBefore = createHash('sha256').update(`b.mjs\0${6}\0`).update('whole\n').digest('hex').slice(0, 16);
+t('DS-1065 a whole file hashes as it always has, so a lever with no part keeps its fingerprint', fpOf({ 'b.mjs': 'whole\n' }, [{ path: 'b.mjs' }]).fp, asBefore);
+t('DS-1065 AC3 every declared part has its markers in its file', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.part && partOf(readFileSync(join(ROOT, c.path), 'utf8'), c.part) == null).map((c) => `${c.path} (${c.part})`).join(', '), '');
+t('DS-1065 AC3 the parts declared: the preflight block, effort, model finder, startModel, wrappers and review reuse', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.part).map((c) => `${c.path}:${c.part}`).sort().join(' '),
+  ['desk/bin/spawn-worker.sh:preflight block', 'desk/bin/worker-settings.mjs:wrappers', 'desk/bin/undraft.mjs:review reuse', 'desk/bin/review-threads.mjs:review reuse', 'desk/bin/desk-env.mjs:effort', 'desk/bin/desk-env.mjs:model finder', 'desk/bin/pass.mjs:startModel'].sort().join(' '));
+const inTree = (p) => join(ROOT, p);
+t('DS-1065 AC3 every lever has a fingerprint of the code in this tree', Object.entries(leverFingerprints(REGISTRY, inTree).fp).filter(([, v]) => !v).map(([k]) => k).join(' '), '');
+// The recount's map from git history starts git, so it is tested in the L2 test_lever_fp_history.mjs.
 
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }
 console.log('all checks passed');

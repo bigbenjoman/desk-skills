@@ -6,7 +6,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { analyse, bound, unbounded } from '../desk/bin/run-bounds.mjs';
-import { usedGiB } from '../desk/bin/locked-run.mjs';
+import { workspacePackages } from '../desk/bin/test-scope.mjs';
+import { jestWorkers, usedGiB } from '../desk/bin/locked-run.mjs';
 import { readLog } from '../desk/bin/leases.mjs';
 import { heaviestRuns } from '../desk/bin/desk-q.mjs';
 import { propose, sizingSettingError } from '../desk/bin/machine.mjs';
@@ -49,6 +50,77 @@ t('#1526 no limit for the tool adds nothing', bound(['turbo', 'run', 'test'], { 
 t('#1526 analyse names the script a run goes through', analyse(['bun', 'run', 'test'], { scripts })?.via, 'test');
 t('#1526 AC4 unbounded proposes the default bounds with no limits', unbounded('turbo run lint', { root: null }), { tool: 'turbo', why: 'starts turbo run with no --concurrency', bounded: 'turbo run lint --concurrency=1' });
 
+// #1753: Jest a package script or turbo task starts gets the cap, or JEST_WORKER_CAP where it cannot.
+const mono = { test: 'turbo run test --filter=!@x/*', npmt: 'turbo run test', unit: 'node scripts/test.js', lint: 'eslint .', capped: 'turbo run test --concurrency=2' };
+const pkg = (name, scripts) => ({ name, scripts });
+const jestPkgs = [pkg('@s/web', { test: 'jest --passWithNoTests', build: 'tsc' }), pkg('@s/api', { test: 'jest' }), pkg('@s/lint', { lint: 'eslint .' })];
+const portal = [...jestPkgs, pkg('@x/portal', { test: 'vitest run' })];
+const bj = (ws, workspaces = jestPkgs, sc = mono) => { const r = bound(ws, L, { scripts: sc, workspaces }); return [r.words.join(' '), r.env]; };
+t('#1753 AC1 bun run test over turbo over jest gets turbo\'s concurrency and -- --maxWorkers', bj(['bun', 'run', 'test']), ['bun run test --concurrency=1 -- --maxWorkers=4', null]);
+t('#1753 AC1 so does the command that ran unbounded, its concurrency given already', bj(['bun', 'run', 'test', '--concurrency=1']), ['bun run test --concurrency=1 -- --maxWorkers=4', null]);
+t('#1753 AC1 a turbo run of its own gets it after its --, adding one where it has none', [bj(['turbo', 'run', 'test']), bj(['turbo', 'run', 'test', '-F', 'web', '--', '--ci'])],
+  [['turbo run test --concurrency=1 -- --maxWorkers=4', null], ['turbo run test -F web --concurrency=1 -- --ci --maxWorkers=4', null]]);
+t('#1753 AC1 npm keeps its own -- and then passes turbo\'s', bj(['npm', 'run', 'npmt']), ['npm run npmt -- --concurrency=1 -- --maxWorkers=4', null]);
+t('#1753 AC1 a direct jest gets the flag and no environment', bj(['jest', 'src']), ['jest src --maxWorkers=4', null]);
+t('#1753 AC2 a task some package runs with another tool sets JEST_WORKER_CAP instead', bj(['turbo', 'run', 'test'], portal), ['turbo run test --concurrency=1', { JEST_WORKER_CAP: 4 }]);
+t('#1753 AC1 a package the turbo run\'s --filter leaves out does not stop the flag', [bj(['bun', 'run', 'test'], portal), bj(['turbo', 'run', 'test', '--filter', '@s/*'], portal), bj(['turbo', 'run', 'test', '-F=@s/web', '-F', '@s/api'], portal)],
+  [['bun run test --concurrency=1 -- --maxWorkers=4', null], ['turbo run test --filter @s/* --concurrency=1 -- --maxWorkers=4', null], ['turbo run test -F=@s/web -F @s/api --concurrency=1 -- --maxWorkers=4', null]]);
+t('#1753 AC2 a filter it cannot read, or one naming no package, narrows nothing', [bj(['turbo', 'run', 'test', '--filter=./apps/*'], portal), bj(['turbo', 'run', 'test', '--filter=@s/web...'], portal), bj(['turbo', 'run', 'test', '--filter=web'], portal)],
+  [['turbo run test --filter=./apps/* --concurrency=1', { JEST_WORKER_CAP: 4 }], ['turbo run test --filter=@s/web... --concurrency=1', { JEST_WORKER_CAP: 4 }], ['turbo run test --filter=web --concurrency=1', { JEST_WORKER_CAP: 4 }]]);
+t('#1753 AC2 yarn sets JEST_WORKER_CAP, as yarn 1 and later yarns treat a -- in a script\'s arguments differently', bj(['yarn', 'run', 'test']), ['yarn run test --concurrency=1', { JEST_WORKER_CAP: 4 }]);
+t('#1753 AC2 so does a turbo -- that would be the first word bun passes the script', bj(['bun', 'run', 'capped']), ['bun run capped', { JEST_WORKER_CAP: 4 }]);
+t('#1753 AC2 and a script whose command this does not follow', bj(['bun', 'run', 'unit']), ['bun run unit', { JEST_WORKER_CAP: 4 }]);
+t('#1753 AC2 and a script holding jest it cannot append to', bj(['bun', 'run', 'both'], jestPkgs, scripts), ['bun run both', { JEST_WORKER_CAP: 4 }]);
+t('#1753 AC2 a script, task or tool that starts no Jest sets nothing', [bj(['bun', 'run', 'lint']), bj(['turbo', 'run', 'lint']), bj(['pytest', '-x']), bj(['bun', 'test'])],
+  [['bun run lint', null], ['turbo run lint --concurrency=1', null], ['pytest -x', null], ['bun test', null]]);
+t('#1753 tasks that cap Jest themselves, or a cap after turbo\'s --, add nothing', [bj(['turbo', 'run', 'test'], [pkg('a', { test: 'jest -w 2' })]), bj(['turbo', 'run', 'test', '--', '--maxWorkers=2'])],
+  [['turbo run test --concurrency=1', null], ['turbo run test --concurrency=1 -- --maxWorkers=2', null]]);
+t('#1753 no test cap sets nothing', bound(['bun', 'run', 'unit'], { jest: null, turbo: 1 }, { scripts: mono }).env, null);
+
+// workspacePackages gives each package's scripts, following pnpm-workspace.yaml and skipping a `!` one.
+const WS = scratch('locked-run-ws-');
+for (const [d, s] of [['apps/web', { test: 'jest' }], ['apps/old', { test: 'mocha' }], ['packages/ui', { test: 'jest -w 1' }]]) {
+  mkdirSync(join(WS, d), { recursive: true });
+  writeFileSync(join(WS, d, 'package.json'), JSON.stringify({ scripts: s }));
+}
+writeFileSync(join(WS, 'pnpm-workspace.yaml'), 'packages:\n  - "apps/*"\n  - packages/**\n  - "!apps/old"\nonlyBuiltDependencies:\n  - esbuild\n');
+t('#1753 workspacePackages gives the scripts of each package pnpm-workspace.yaml names', workspacePackages(WS).map((p) => p.scripts.test).sort(), ['jest', 'jest -w 1']);
+// A wildcard mid-path, or in part of a segment, is expanded too: a package it names that runs another
+// tool keeps -- --maxWorkers off the turbo run.
+const MID = scratch('locked-run-mid-');
+for (const [d, s] of [['apps/web', { test: 'jest' }], ['services/a/pay-svc', { test: 'mocha' }], ['libs/x/core', { test: 'jest' }], ['tools/{odd}', { test: 'ava' }]]) {
+  mkdirSync(join(MID, d), { recursive: true });
+  writeFileSync(join(MID, d, 'package.json'), JSON.stringify({ name: d, scripts: s }));
+}
+writeFileSync(join(MID, 'package.json'), JSON.stringify({ workspaces: ['apps/*', 'services/*/*-svc', 'libs/**/core', 'tools/{a,b}'] }));
+t('#1753 workspacePackages expands mid-path, part-segment, ** and {a,b} globs', workspacePackages(MID).map((p) => p.dir), ['apps/web', 'libs/x/core', 'services/a/pay-svc']);
+const bm = bound(['turbo', 'run', 'test'], L, { cwd: MID });
+t('#1753 AC2 a non-Jest task under a mid-path glob sets JEST_WORKER_CAP, not -- --maxWorkers', [bm.words.join(' '), bm.env], ['turbo run test --concurrency=1', { JEST_WORKER_CAP: 4 }]);
+// A negated class excludes what it names, `[!x]` and `[^x]` alike; a ']' first in a class is one of its characters.
+const NEG = scratch('locked-run-neg-');
+for (const [d, s] of [['apps/web', { test: 'jest' }], ['apps/old', { test: 'mocha' }], ['libs/]x', { test: 'jest' }]]) {
+  mkdirSync(join(NEG, d), { recursive: true });
+  writeFileSync(join(NEG, d, 'package.json'), JSON.stringify({ name: d, scripts: s }));
+}
+writeFileSync(join(NEG, 'package.json'), JSON.stringify({ workspaces: ['apps/[!o]*', 'libs/[]]x'] }));
+const negPkgs = workspacePackages(NEG);
+writeFileSync(join(NEG, 'package.json'), JSON.stringify({ workspaces: ['apps/[^o]*'] }));
+t('#1753 workspacePackages reads [!x] and [^x] as negated classes', [negPkgs.map((p) => p.dir), negPkgs.partial, workspacePackages(NEG).map((p) => p.dir)], [['apps/web', 'libs/]x'], undefined, ['apps/web']]);
+const bn = bound(['turbo', 'run', 'test'], L, { cwd: NEG });
+t('#1753 AC1 so a negated class leaving only Jest tasks gets -- --maxWorkers', [bn.words.join(' '), bn.env], ['turbo run test --concurrency=1 -- --maxWorkers=4', null]);
+// An extglob is not read: the list is marked partial and the run falls back to JEST_WORKER_CAP.
+writeFileSync(join(NEG, 'package.json'), JSON.stringify({ workspaces: ['apps/web', 'apps/!(web)'] }));
+const ext = workspacePackages(NEG);
+const be = bound(['turbo', 'run', 'test'], L, { cwd: NEG });
+t('#1753 AC2 an extglob marks the list partial, and turbo sets JEST_WORKER_CAP, not -- --maxWorkers', [ext.map((p) => p.dir), ext.partial, be.words.join(' '), be.env],
+  [['apps/web'], true, 'turbo run test --concurrency=1', { JEST_WORKER_CAP: 4 }]);
+
+// AC3: the Jest workers under a run, from its process tree.
+const procs = [{ pid: 10, ppid: 1, cmd: 'node with-lock' }, { pid: 11, ppid: 10, cmd: 'bun run test' }, { pid: 12, ppid: 11, cmd: 'node jest' },
+  { pid: 13, ppid: 12, cmd: 'node /r/node_modules/.pnpm/jest-worker@29/node_modules/jest-worker/build/workers/processChild.js' },
+  { pid: 14, ppid: 12, cmd: 'node /r/node_modules/jest-worker/build/workers/processChild.js' }, { pid: 15, ppid: 1, cmd: 'node /o/node_modules/jest-worker/build/workers/processChild.js' }];
+t('#1753 AC3 jestWorkers counts jest-worker children under the run, not another run\'s', [jestWorkers(procs, 11), jestWorkers(procs, 99)], [2, 0]);
+
 // ---- the machine profile row -------------------------------------------------------------------
 const hw = { 'cpu-cores': '16', 'performance-cores': '16', 'efficiency-cores': '0', 'memory-gb': '32', wsl: 'yes' };
 t('#1526 AC2 the proposal sets turbo-concurrency to 1', propose(hw).find((r) => r.key === 'turbo-concurrency')?.value, '1');
@@ -82,6 +154,26 @@ r = wl(['tsc', '--', 'turbo', 'run', 'typecheck', '--concurrency=3']);
 t('#1526 AC2 a typecheck that sets its own concurrency runs as given', r.stdout.trim(), 'turbo run typecheck --concurrency=3');
 r = wl(['browser', '--', 'turbo', 'run', 'test']);
 t('#1526 a browser run is never bounded', r.stdout.trim(), 'turbo run test');
+
+// #1753 a turbo monorepo whose test tasks are jest, and a script with-lock.sh cannot follow.
+const repo = join(S, 'mono'), bin2 = join(S, 'bin2');
+for (const d of [join(repo, 'apps', 'web'), join(repo, 'apps', 'api'), bin2]) mkdirSync(d, { recursive: true });
+writeFileSync(join(repo, 'package.json'), JSON.stringify({ workspaces: ['apps/*'], scripts: { test: 'turbo run test', unit: 'node scripts/test.js' } }));
+writeFileSync(join(repo, 'apps', 'web', 'package.json'), JSON.stringify({ scripts: { test: 'jest --passWithNoTests' } }));
+writeFileSync(join(repo, 'apps', 'api', 'package.json'), JSON.stringify({ scripts: { test: 'jest' } }));
+writeFileSync(join(bin2, 'bun'), '#!/bin/sh\necho "bun $* cap=${JEST_WORKER_CAP:-unset}"\n');
+chmodSync(join(bin2, 'bun'), 0o755);
+const wm = (args, extra = {}) => spawnSync('bash', [script, ...args], { cwd: repo, env: env({ PATH: `${bin2}:${process.env.PATH}`, ...extra }), encoding: 'utf8' });
+r = wm(['test', '--', 'bun', 'run', 'test']);
+t('#1753 AC4 bun run test over turbo over jest starts with turbo\'s concurrency and Jest\'s cap after --', [r.status, r.stdout.trim()], [0, 'bun run test --concurrency=1 -- --maxWorkers=4 cap=unset']);
+t('#1753 AC1 and with-lock.sh says it added both', [/added --concurrency=1 to bound turbo run/.test(r.stderr), r.stderr.includes('with-lock.sh: added -- --maxWorkers=4 to bound Jest under turbo run, the test cap')], [true, true]);
+r = wm(['test', '--', 'bun', 'run', 'unit']);
+t('#1753 AC4 a script it cannot follow runs as given with JEST_WORKER_CAP set', [r.status, r.stdout.trim()], [0, 'bun run unit cap=4']);
+t('#1753 AC2 and with-lock.sh says so', r.stderr.includes('with-lock.sh: set JEST_WORKER_CAP=4, the test cap, as the unit script may start Jest'), true);
+r = wm(['test', '--', 'bun', 'run', 'unit'], { JEST_WORKER_CAP: '2' });
+t('#1753 AC2 a JEST_WORKER_CAP already set is kept', r.stdout.trim(), 'bun run unit cap=2');
+r = wm(['tsc', '--', 'bun', 'run', 'unit']);
+t('#1753 AC2 only a test run is given JEST_WORKER_CAP', r.stdout.trim(), 'bun run unit cap=unset');
 
 // AC3: the install lock is one slot, whatever the test lock's slots.
 const go = join(S, 'go'), started = join(S, 'started');
@@ -124,6 +216,12 @@ const note = heaviestRuns([
 ], now);
 t('#1526 AC5 desk-q names the three heaviest locked runs of the last day', note?.replace(/ at \d\d:\d\d/g, ''), 'Heaviest locked runs today: SV-2 typecheck 14.4 GB, SV-1 test run 9.5 GB, SV-3 lint run 3.1 GB.');
 t('#1526 AC5 and nothing with no runs', heaviestRuns([], now), null);
+const overCap = heaviestRuns([
+  { at: at(5), ticket: 'SV-6', step: 'test', peak_rss_gb: 19.8, jest_workers: 8, jest_cap: 4 }, { at: at(2), ticket: 'SV-7', step: 'test', peak_rss_gb: 6, jest_workers: 4, jest_cap: 4 },
+  { at: at(1), ticket: 'SV-8', step: 'test', peak_rss_gb: 5, jest_workers: 3, jest_cap: null },
+], now);
+t('#1753 AC3 desk-q\'s memory note names a test run whose Jest workers went over the cap', overCap?.replace(/ at \d\d:\d\d/g, ''),
+  'Heaviest locked runs today: SV-6 test run 19.8 GB, SV-7 test run 6 GB, SV-8 test run 5 GB. SV-6\'s test run ran 8 Jest workers against a cap of 4.');
 
 console.log(fails ? `locked-run: ${fails} failed` : 'locked-run: all passed');
 process.exitCode = fails ? 1 : 0;

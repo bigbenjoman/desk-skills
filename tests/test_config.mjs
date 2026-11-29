@@ -813,6 +813,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'preview-db|4|Preview database', // DS-550
     'plan-first-wait|3b|Plan-first wait before needs-you (hours)', // issue-1384
     'slot-candidates|3b|Propose candidates for a free slot', // #1394
+    'admit-candidates|3b|Admit candidates for a free slot', // #1710
     'checkout-worklogs|3b|Check-out work logs', // #1646
     'light-lock-slots|3b|Light lock slots',
     'test-signin-permissions|4|Test sign-in permissions', // DS-1026
@@ -824,8 +825,10 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'cloud-env|3b|Cloud environment',
     'stale-check-paths|4|Stale-check paths', // DS-1055
     'overlap-holds|3b|Overlap holds', // DS-1031
+    'outage-reruns-max|3b|Outage re-runs per run', // DS-1183
+    'base-checks|4|Base checks', // DS-1184
   ];
-  const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps']; // DS-550, #1383, #1434
+  const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings']; // DS-550, #1383, #1434, #1709, #1592
   const sorted = (a) => [...a].sort().join('\n');
   const rowsNow = Object.entries(CONFIG_ROWS).map(([id, r]) => [id, r.section, r.row, ...(r.table ? ['table'] : [])].join('|'));
   t('DS-867 AC4 CONFIG_ROWS holds exactly the ids, sections and rows it held, and the ones added since', sorted(rowsNow), sorted([...BEFORE_ROWS, ...ADDED_ROWS]));

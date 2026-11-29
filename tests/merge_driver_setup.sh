@@ -96,10 +96,13 @@ if (a[0] === 'pr' && a[1] === 'list') {
   const m = p.premergedBy ?? p.mergedBy;
   out({ state: 'premergedBy' in p ? 'MERGED' : String(p.state ?? '').toUpperCase(), headRefOid: p.premergedHead ?? p.sha ?? null,
     mergedBy: m === null ? null : { login: m ?? 'tester' } });
+} else if (a[0] === 'pr' && a[1] === 'view' && at('--json') === 'state,closingIssuesReferences') {
+  // issue-close.mjs's read: a PR's state, and the issues its "closes" names (its body's closing keywords).
+  out({ state: String(prs[a[2]]?.state ?? '').toUpperCase(), closingIssuesReferences: (prs[a[2]]?.closes ?? []).map((number) => ({ number })) });
 } else if (a[0] === 'pr' && a[1] === 'view') {
   const p = prs[a[2]];
   out({ number: Number(a[2]), title: p.title ?? 't', headRefOid: p.sha, headRefName: p.head, baseRefName: p.base, isDraft: p.draft,
-    state: p.state.toUpperCase(), mergeable: p.mergeState === 'DIRTY' ? 'CONFLICTING' : 'MERGEABLE', mergeStateStatus: p.mergeState ?? 'CLEAN', reviewDecision: (p.feedback ?? '').split(' ')[0], autoMergeRequest: null,
+    state: p.state.toUpperCase(), mergeable: p.mergeState === 'DIRTY' ? 'CONFLICTING' : 'MERGEABLE', mergeStateStatus: p.mergeState ?? 'CLEAN', reviewDecision: (p.feedback ?? '').split(' ')[0], autoMergeRequest: p.autoMerge ? { enabledAt: '2026-01-01T00:00:00Z' } : null,
     statusCheckRollup: p.checks.map(([name, conclusion, run, job, startedAt]) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion, workflowName: 'ci', startedAt,
       detailsUrl: run ? 'https://github.com/acme/widgets/actions/runs/' + run + '/job/' + (job ?? run) : undefined })) });
 } else if (a[0] === 'api' && fs.existsSync('$T/api-out.json') && JSON.parse(fs.readFileSync('$T/api-out.json', 'utf8'))[a[1]] !== undefined) {
@@ -158,6 +161,12 @@ if (a[0] === 'pr' && a[1] === 'list') {
   const http = (body) => process.stdout.write('HTTP/2.0 200 OK\r\n\r\n' + JSON.stringify(body));
   if (m[2]) http({ check_runs: (c.runs ?? []).map(([name, status, conclusion, url]) => ({ name, status, conclusion, details_url: url ?? null })) });
   else http({ sha, parents: c.parent ? [{ sha: c.parent }] : [] });
+} else if (a[0] === 'api' && /^repos\/acme\/widgets\/actions\/runs\?head_sha=[0-9a-f]{40}&.*event=push/.test(a[1] ?? '')) {
+  // A commit's push runs to the base (base-red.mjs): every Actions run its check runs in base.json name.
+  const b = fs.existsSync('$T/base.json') ? JSON.parse(fs.readFileSync('$T/base.json', 'utf8')) : { commits: {} };
+  const c = b.commits[/head_sha=([0-9a-f]{40})/.exec(a[1])[1]] ?? {};
+  const ids = [...new Set((c.runs ?? []).map((r) => /\/actions\/runs\/(\d+)/.exec(r[3] ?? '')?.[1]).filter(Boolean))];
+  process.stdout.write('HTTP/2.0 200 OK\r\n\r\n' + JSON.stringify({ total_count: ids.length, workflow_runs: ids.map((id) => ({ id: Number(id) })) }));
 } else if (a[0] === 'api' && a.join(' ').includes('/contents/')) {
   // A file at a ref, from contents/<path>; one with no file there is GitHub's 404.
   const f = '$T/contents/' + decodeURIComponent(/contents\/([^?]+)/.exec(a.join(' '))[1]);
@@ -165,6 +174,8 @@ if (a[0] === 'pr' && a[1] === 'list') {
   process.stdout.write(fs.readFileSync(f, 'utf8'));
 } else if (a[0] === 'api') {
   const n = /pulls\/(\d+)\/files/.exec(a.join(' '))?.[1];
+  // "files": "unreadable": a file list GitHub never returns.
+  if (n && prs[n]?.files === 'unreadable') { console.error('gh: Server Error (HTTP 502)'); process.exit(1); }
   out(((n && prs[n]?.files) || ['src/a.txt']).join('\n'));
 } else if (a[0] === 'pr' && (a[1] === 'comment' || a[1] === 'update-branch')) {
   // recorded in gh.log above

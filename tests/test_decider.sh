@@ -352,13 +352,13 @@ out=$(node "$B/answer.mjs" --taken J5 '{"question":"Merge as foundation, or spli
 check "DS-565: answer.mjs --taken refuses a park a session has claimed before it writes anything" '[ "$code" = 11 ] && grep -q "claimed by session s1" <<< "$out" && [ ! -e "$T/state/briefings/J5.md" ] && [ "$(takenof J5)" = none ] && [ "$(stateof J5)" = parked ]'
 check "DS-565: the decider prompt hands on a claimed park" 'grep -q "one a session has claimed" "$P"'
 
-# ---- DS-331: a done ticket's line is handed on without a session, and a reworded line keeps its id ---
+# ---- DS-331: a line handed on without a session, reworded, keeps its id ------------------------------
 mark; rm -f "$T/state/handed.json"; echo "hand" > "$T/claude.mode"
 waits(){ printf '{"status":"show_person","code":11,"message":"x","waiting":%s,"parked":[],"notify":true,"push":[]}' "$1"; }
-queue '{"V":{"key":"V","state":"done","lane":"A","result":{"pr":7}}}'
+queue '{"V":{"key":"V","state":"running","lane":"A"}}'
 verdict "$(waits '["V: DRAFT — PR #7 stays draft: check ci has not reported. Look at it"]')"
 out=$(tick)
-check "DS-331 AC1: a done ticket's DRAFT line is handed on without a session" '[ "$(calls)" = 0 ] && handed | grep -q "^V|V is done, and the decider can only requeue"'
+check "DS-1092 AC1: a running worker's line starts no session, and the tick log says it is a running worker" '[ "$(calls)" = 0 ] && handed | grep -q "^V|V'"'"'s worker is running" && grep -q "^decider: handed to the digest without a session: V (V'"'"'s worker is running" "$LOG"'
 entry(){ node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(Object.values(r).filter((h) => h.ticket === process.argv[2]).map((h) => `${h.id}|${h.at}`).join(" "))' "$T/state/handed.json" "$1"; }
 v1=$(entry V); sleep 1
 verdict "$(waits '["V: DRAFT — PR #7 stays draft: check ci is failure. Look at it"]')"
@@ -380,6 +380,25 @@ out=$(tick); settle; out=$(tick)
 verdict "$(waits '["W: DRAFT — PR #9 stays draft: check ci is in_progress. Look at it"]')"
 out=$(tick)
 check "DS-331 AC2: a line handed on by a session, reworded, starts no second session and shows its latest text" '[ "$(calls)" = 1 ] && [ "$(handed | grep -c "^W|")" = 1 ] && questions | grep -q "^W|.*check ci is in_progress"'
+
+# ---- DS-1092: a running worker's line never reaches a session, and a done ticket's is dropped --------
+mark; rm -f "$T/state/handed.json"; echo "hand" > "$T/claude.mode"
+queue '{"R":{"key":"R","state":"running","lane":"A"},"P":{"key":"P","state":"parked","lane":"A","park":{"question":"p needs a fixture"}}}'
+verdict '{"status":"show_person","code":11,"message":"x","waiting":["R: worker running past its deadline with no progress for 46 min"],"parked":[{"key":"P","question":"p needs a fixture"}],"notify":true,"push":[]}'
+out=$(tick); settle
+RP=$(grep -l "p needs a fixture" "$T"/claude.args.* | head -1)
+check "DS-1092 AC2: with one running worker and one park, the session lists the park only" '[ "$(calls)" = 1 ] && [ -n "$RP" ] && grep -q "· P · parked · lane A: p needs a fixture$" "$RP" && ! grep -q "· R · " "$RP" && handed | grep -q "^R|R'"'"'s worker is running"'
+out=$(tick)
+mark; rm -f "$T/state/handed.json"
+queue '{"X":{"key":"X","state":"done","lane":"A","result":{"pr":8}}}'
+XL='X: DRAFT — PR #8 stays draft: check ci has not reported. Look at it'
+verdict "$(waits "[\"$XL\"]")"
+node --input-type=module -e "import { deciderItems, presort, handItems } from '$B/decider.mjs'; const items = deciderItems({ waiting: [process.argv[1]] }, { tickets: { X: { key: 'X', state: 'running' } } }); handItems('$T/state', presort(items).hand);" "$XL"
+check "DS-1092 AC3: (setup) X's line was handed on while it ran" 'handed | grep -q "^X|"'
+out=$(tick)
+check "DS-1092 AC3: once X is done its line is dropped: no session, not handed on, off the digest" '[ "$(calls)" = 0 ] && [ -z "$(handed | grep "^X|")" ] && grep -q "^decider: taken off the digest, each ticket is done: X$" "$LOG"'
+out=$(node --input-type=module -e "import { deciderItems, presort } from '$B/decider.mjs'; const r = presort(deciderItems({ waiting: [process.argv[1]] }, { tickets: { X: { key: 'X', state: 'done' } } })); console.log(r.drop.length, r.hand.length, r.ask.length);" "$XL")
+check "DS-1092 AC3: presort drops a done ticket's line" '[ "$out" = "1 0 0" ]'
 
 # ---- DS-334: a park asking again what its last requeue cleared is handed on -------------------------
 # Two of DS-313's real parks, a requeue apart: the same conflict, worded afresh.

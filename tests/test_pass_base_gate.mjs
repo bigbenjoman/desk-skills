@@ -1,7 +1,9 @@
 // suite: pass phase: the base gate (the decision, run through the generator runner)
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
-import { decideBaseGate, decideBaseRed, sliceLabel } from '../desk/bin/pass/base-gate.mjs';
+import { readFileSync } from 'node:fs';
+import { decideBaseGate, decideBaseRed, sliceLabel, baseGateRed, redChecks } from '../desk/bin/pass/base-gate.mjs';
+import { normaliseRollup, parseStateChecks } from '../desk/bin/gate.mjs';
 import { batchLine } from '../desk/bin/base-red.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
@@ -98,6 +100,11 @@ const fiveMerged = byKey(...['T-1', 'T-2', 'T-3', 'T-4', 'T-5'].map((k) => merge
   t('an unapproved base sync holds the gate before it starts', j([types(ask).includes('start-gate'), lines(ask), pending(ask)]),
     j([false, ['BASE GATE: waits on the base sync, asked once for the batch in /desk-needs-you (its base-push item)'], true]));
   t('an approved one does not', types(drive(snap({ tickets: fiveMerged, base_push_ask: true, approved: { base_push: true } }))).includes('start-gate'), true);
+  const slot = drive(snap({ tickets: fiveMerged }, { slotWait: 'the push to feat/x waits on the preview build for acme: held' }));
+  t('a base sync waiting for the preview-build slot holds a due gate before it starts', j([types(slot).includes('start-gate'), lines(slot), pending(slot)]),
+    j([false, ['BASE GATE: waits on the base sync, which waits for the preview-build slot (the push to feat/x waits on the preview build for acme: held); a later pass starts it'], true]));
+  const live = { state: 'running', pid: 77, started: '2026-11-18T11:00:00.000Z', sha: HEAD, slice: { n: 1, keys: ['T-1'], of: 6, last: false } };
+  t('and leaves a running gate as it is', lines(drive(snap({ gate: live }, { alive: true, slotWait: 'held' })))[0].startsWith('BASE GATE: running on feat/x'), true);
   const dry = drive(snap({ tickets: fiveMerged }, { dry: true }));
   t('a dry run says it would start, writes nothing, and holds nothing', j([lines(dry), batchWrites(dry), pending(dry)]), j([['BASE GATE (dry run): would start on feat/x'], [], false]));
   const refused = drive(snap({ tickets: fiveMerged }), { flush: { ok: false, conflicts: [] } });
@@ -231,6 +238,29 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
   t('a dry run says the notice and records nothing', j([notices(decide({ dry: true })).length, batchWrites(decide({ dry: true }))]), j([1, []]));
   const r = withNoIo(() => decide());
   t('the decision starts no process and writes no file', j([r.threw, r.calls]), '[null,[]]');
+}
+
+// The promotion PR's own required checks, as base-gate.mjs finish() counts them before it marks the PR
+// ready: a draft red only on its review gate is not held in draft by it.
+{
+  const fx = JSON.parse(readFileSync(new URL('./fixtures/promotion-pr-draft-review-gate.json', import.meta.url), 'utf8'));
+  const checks = normaliseRollup(fx.statusCheckRollup);
+  const required = ['Lint, Type Check & Build', 'Unit tests', 'Verify script sign-off', 'E2E', '🔐 Review gate', '🏁 CI gate'];
+  const { checks: stateChecks } = parseStateChecks(['🔐 Review gate: approval', '🏁 CI gate']);
+  const red = (cs, draft) => baseGateRed(cs, { required, stateChecks, draft });
+  t('AC1 a draft promotion PR red only on its review gates has no red required check, so it leaves draft', j(red(checks, fx.isDraft)), '[]');
+  const lintRed = checks.map((c) => (c.name === 'Unit tests' ? { ...c, conclusion: 'failure' } : c));
+  t('AC2 a draft with another required check red keeps it, and stays draft', j(red(lintRed, true)), j(['Unit tests']));
+  t('AC3 out of draft, a red review gate counts as any red required check', j(red(checks, false)), j(['🔐 Review gate', '🏁 CI gate']));
+  const verdictRed = (draft) => baseGateRed([{ name: 'desk-review verdict', status: 'completed', conclusion: 'failure' }], { required: ['desk-review verdict'], stateChecks, draft });
+  t('the desk-review verdict job is a review gate too: set aside in draft', j(verdictRed(true)), '[]');
+  t('the desk-review verdict job counts out of draft', j(verdictRed(false)), j(['desk-review verdict']));
+  t('a red check §4 Required checks does not name is not the gate\'s to count', j(baseGateRed([{ name: 'preview', status: 'completed', conclusion: 'failure' }], { required: ['Unit tests'], stateChecks, draft: true })), '[]');
+  t('a pending or skipped required check is not red', j(baseGateRed([{ name: 'Unit tests', status: 'in_progress', conclusion: null }, { name: 'E2E', status: 'completed', conclusion: 'skipped' }], { required: ['Unit tests', 'E2E'], stateChecks, draft: true })), '[]');
+  // pass.mjs's check tries read the same PR through redChecks: every red check, its State checks aside.
+  const preview = [...lintRed, { name: 'preview', status: 'completed', conclusion: 'failure' }];
+  t('redChecks without `only` counts a red check §4 Required checks does not name, less those set aside', j(redChecks(preview, { lists: { required }, aside: new Set(stateChecks.map((x) => x.name)) })), j(['Unit tests', 'preview']));
+  t('redChecks with `only` keeps those names alone', j(redChecks(preview, { lists: { required }, only: ['preview'] })), j(['preview']));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

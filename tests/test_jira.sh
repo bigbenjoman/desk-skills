@@ -41,7 +41,7 @@ cat > "$T/fixture.json" <<EOF
   "KAN-6": {"summary": "bare"},
   "KAN-7": {"summary": "links down"},
   "KAN-20": {"summary": "a story", "issuetype": {"name": "Story"}, "customfield_10208": {"value": "M"}},
-  "KAN-30": {}, "KAN-31": {}, "KAN-32": {}, "KAN-33": {}, "KAN-34": {},
+  "KAN-30": {}, "KAN-31": {}, "KAN-32": {}, "KAN-33": {}, "KAN-34": {}, "KAN-35": {},
   "KAN-40": {"summary": "a parent", "customfield_10211": {"self": "https://x/option/5", "value": "alpha", "id": "5"}},
   "KAN-41": {"summary": "a parent with no repository"},
   "KAN-42": {"summary": "a parent with an empty repository", "customfield_10211": {"value": ""}}},
@@ -52,7 +52,8 @@ cat > "$T/fixture.json" <<EOF
  "remotelinks": {"KAN-5": [{"id": 1, "relationship": "mentioned in",
    "object": {"url": "https://github.com/acme/alpha/pull/7", "title": "PR 7"}}]},
  "remotelink_fail": ["KAN-7"],
- "create_drop": {"dropped": ["customfield_10207"], "dropped-labels": ["labels"]}}
+ "create_drop": {"dropped": ["customfield_10207"], "dropped-labels": ["labels"]},
+ "assign_drop": ["KAN-35"]}
 EOF
 # shellcheck source=stub_jira.sh
 . "$S/stub_jira.sh"
@@ -978,6 +979,18 @@ check "and so is one whose parent row sends it as an option with an empty value"
 # AC7: the skill tells Claude to file an epic's children with create-batch, and shows no helper.
 EPIC=$(awk '/^\*\*Writing an epic\*\*/{p=1} p&&/^## /{exit} p' "$SRC/skills/desk-jira/SKILL.md")
 check "create-batch AC7: Writing an epic files the children with create-batch, no shell helper" '[ -n "$EPIC" ] && printf "%s" "$EPIC" | grep -q "desk-jira create-batch" && ! printf "%s" "$EPIC" | grep -qE "mk\(\)|\(\) *\{"'
+
+# #1591: assign sets the assignee and reads it back; anyone but you is routing and needs --route; an
+# assignment that does not stick fails.
+out=$(cd "$A" && "$J" assign KAN-30 abc 2>&1); rc=$?
+check "#1591 assign sets your accountId and prints it read back" '[ $rc -eq 0 ] && grep -qx "assigned KAN-30 - read back:" <<< "$out" && grep -qx "  assignee: Me accountId=abc" <<< "$out" && grep -q "/rest/api/2/issue/KAN-30/assignee\", \"method\": \"PUT\"" "$LOG" && grep "KAN-30/assignee" "$LOG" | grep -q "accountId[^a-z]*abc"'
+out=$(cd "$A" && "$J" assign KAN-31 me 2>&1); rc=$?
+check "#1591 assign me resolves to your accountId" '[ $rc -eq 0 ] && grep -qx "  assignee: Me accountId=abc" <<< "$out"'
+n=$(grep -c "/assignee" "$LOG")
+out=$(cd "$A" && "$J" assign KAN-32 someone-else 2>&1); rc=$?
+check "#1591 assign to anyone else is refused without --route, and sends nothing" '[ $rc -ne 0 ] && grep -q "is not you, which routes the ticket to someone else: add --route" <<< "$out" && [ "$(grep -c "/assignee" "$LOG")" = "$n" ]'
+out=$(cd "$A" && "$J" assign KAN-35 abc 2>&1); rc=$?
+check "#1591 an assignment that does not stick fails, naming the read-back" '[ $rc -ne 0 ] && grep -q "the assignee of KAN-35 reads back as no one, not abc: the assignment did not stick" <<< "$out"'
 
 rm -f "${TMPDIR:-/tmp}/desk-jira-test-body.md" "${TMPDIR:-/tmp}/desk-jira-test-link"
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"

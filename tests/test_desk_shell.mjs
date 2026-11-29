@@ -4,7 +4,7 @@
 // desk/shell/app.mjs driven with a stubbed Electron (BrowserWindow, session, ipcMain, app) against the
 // real desk-ui server on a throwaway HOME and a test-only port. Nothing touches your real ~/.claude,
 // ~/.config/desk, state, or a server on 4823.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { request } from 'node:http';
@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
 import { call as callPort, freePort } from './local-http.mjs';
 import { homedir } from 'node:os';
-import { createShell, deskPaths, exchange, externalUrl, jiraSites, parseCookie, run, tokenFile, PARTITION } from '../desk/shell/app.mjs';
+import { createShell, deepLinkRoute, deskPaths, exchange, externalUrl, jiraSites, parseCookie, run, tokenFile, PARTITION } from '../desk/shell/app.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -56,7 +56,7 @@ const call = (path, headers = {}) => callPort(PORT, 'GET', path, { headers }).ca
 
 // ---- a stubbed Electron ------------------------------------------------------------------------
 function fakeElectron({ lock = true } = {}) {
-  const ipc = {}, appEvents = {}, windows = [], cookies = [], opened = [], notes = [], badges = [];
+  const ipc = {}, appEvents = {}, windows = [], cookies = [], opened = [], notes = [], badges = [], natives = [];
   let completed = null, sending = null, ready = null, quit = 0, permRequest = null, permCheck = null;
   class BrowserWindow {
     constructor(opts) {
@@ -79,7 +79,8 @@ function fakeElectron({ lock = true } = {}) {
   };
   class Notification {
     static isSupported() { return true; }
-    constructor(o) { this.o = o; }
+    constructor(o) { this.o = o; this.events = {}; natives.push(this); }
+    on(ev, fn) { this.events[ev] = fn; }
     show() { notes.push(this.o); }
   }
   const electron = {
@@ -89,13 +90,15 @@ function fakeElectron({ lock = true } = {}) {
     ipcMain: { handle: (name, fn) => { ipc[name] = fn; } },
     app: {
       requestSingleInstanceLock: () => lock,
+      isPackaged: true, schemes: [],
+      setAsDefaultProtocolClient(s) { this.schemes.push(s); return true; },
       quit: () => { quit += 1; },
       on: (ev, fn) => { appEvents[ev] = fn; },
       whenReady: () => new Promise((r) => { ready = r; }),
       dock: { setBadge: (s) => { badges.push(s); } },
     },
   };
-  return { electron, ipc, appEvents, windows, cookies, ses, opened, notes, badges, completed: () => completed, sending: () => sending,
+  return { electron, ipc, appEvents, windows, cookies, ses, opened, notes, badges, natives, completed: () => completed, sending: () => sending,
     permRequest: () => permRequest, permCheck: () => permCheck, ready: () => ready?.(), quits: () => quit };
 }
 // What the preload's call looks like to the main process: from this window, on this frame's URL.
@@ -346,10 +349,13 @@ exposed.desk.prefs(); exposed.desk.setPref('theme', 'dark');
 t('each call goes to its own channel, passing only plain values', invoked,
   [['desk:badge', 3], ['desk:notify', { title: 'T', body: 'B' }], ['desk:open-external', 'https://github.com/x'], ['desk:start-server'], ['desk:prefs-get'], ['desk:prefs-set', { theme: 'dark' }]]);
 const routes = [];
+invoked.length = 0;
 exposed.desk.onDeepLink((...a) => routes.push(a));
+await settle();
 listeners['desk:deep-link']({ sender: 'the IPC event' }, '/inbox/x');
 t('a deep link reaches the page as its route alone, never the IPC event', routes, [['/inbox/x']]);
-t('the main process answers only those channels', Object.keys(f.ipc).sort(), ['desk:badge', 'desk:notify', 'desk:open-external', 'desk:prefs-get', 'desk:prefs-set', 'desk:start-server']);
+t('listening for deep links asks for the one waiting', invoked, [['desk:deep-link']]);
+t('the main process answers only those channels', Object.keys(f.ipc).sort(), ['desk:badge', 'desk:deep-link', 'desk:notify', 'desk:open-external', 'desk:prefs-get', 'desk:prefs-set', 'desk:start-server']);
 t('no webview tag', prefs.webviewTag, false);
 
 // AC2: the page cannot leave the server or open a window.
@@ -396,6 +402,68 @@ t('no desk-env to read: no Jira site', await jiraSites({ configRoot: cfgRoot, de
 t('externalUrl matches a Jira site by its whole host', [await externalUrl('https://acme.atlassian.net/x', async () => ['acme.atlassian.net']), await externalUrl('https://acme.atlassian.net.evil.example/x', async () => ['acme.atlassian.net'])],
   ['https://acme.atlassian.net/x', null]);
 
+// ---- DS-736: Desk as the notifier ----------------------------------------------------------------
+// The heartbeat, the outbox the supervisor writes, a native notification, and its click opening the
+// window on the item once the server's page has loaded.
+const ND = join(T, 'notifier');
+mkdirSync(ND, { recursive: true });
+const NOW = Date.parse('2026-11-28T10:00:00Z');
+const OUTBOX = join(ND, 'notify-outbox.jsonl');
+const line = (o) => `${JSON.stringify({ key: 'urgent:studia__studia-web:SV-4021', title: 'desk: studia__studia-web', body: 'SV-4021: PRODUCTION BROKEN', route: '/inbox/studia__studia-web/SV-4021/parked', at: new Date(NOW).toISOString(), ...o })}\n`;
+writeFileSync(OUTBOX, line({ body: 'from before Desk started' }));
+const heartbeat = () => JSON.parse(readFileSync(join(ND, 'notifier.json'), 'utf8'));
+const ticks = [];
+const nf = fakeElectron();
+const nShell = createShell(nf.electron, opts({ notifierDir: ND, every: (fn, ms) => { ticks.push({ fn, ms }); }, now: () => NOW, pid: 4242, isAlive: (p) => p === 5150 }));
+const poll = () => ticks.filter((x) => x.ms === 2000).forEach((x) => x.fn());
+t('DS-736 Desk writes its heartbeat at once, past what the outbox held before it started',
+  [heartbeat(), ticks.map((x) => x.ms).sort((a, b) => a - b), nf.notes.length], [{ pid: 4242, at: new Date(NOW).toISOString(), read: readFileSync(OUTBOX).length }, [2000, 30000], 0]);
+const nWin = nShell.open();
+await settle();
+writeFileSync(OUTBOX, `${readFileSync(OUTBOX, 'utf8')}${line()}{"half":`);
+poll();
+t('DS-736 AC1: a line the supervisor added shows as one native notification; a half-written line does not yet',
+  nf.notes, [{ title: 'desk: studia__studia-web', body: 'SV-4021: PRODUCTION BROKEN' }]);
+t('DS-736 the heartbeat records how far it has shown, the half line not yet', heartbeat().read, readFileSync(OUTBOX).length - '{"half":'.length);
+poll();
+t('DS-736 the next poll shows nothing again', nf.notes.length, 1);
+nWin.minimized = true;
+const nFocusedBefore = nWin.focused;
+nf.natives[0].events.click();
+t('DS-736 AC2: clicking it brings the window to the front, and waits for the page before opening the item',
+  [nWin.minimized, nWin.focused - nFocusedBefore, nWin.sent.filter(([ch]) => ch === 'desk:deep-link')], [false, 1, []]);
+t('DS-736 AC2: once the page asks for deep links, it opens on SV-4021\'s Inbox item', await nf.ipc['desk:deep-link'](from(nWin)), '/inbox/studia__studia-web/SV-4021/parked');
+// The half line ends as a record with no title, which shows nothing.
+writeFileSync(OUTBOX, `${readFileSync(OUTBOX, 'utf8')}"x"}\n${line({ route: 'https://evil.example/' })}`);
+poll();
+t('DS-736 the finished half line shows nothing, the line after it shows', nf.notes.length, 2);
+nf.natives.at(-1).events.click();
+t('DS-736 a route that is not one of the app\'s opens the Inbox instead, straight away on a loaded page', nWin.sent.at(-1), ['desk:deep-link', '/inbox']);
+nf.natives.at(-2).events.click();
+t('DS-736 a route the desk:// table takes is sent as it is', nWin.sent.at(-1), ['desk:deep-link', '/inbox/studia__studia-web/SV-4021/parked']);
+writeFileSync(OUTBOX, `${readFileSync(OUTBOX, 'utf8')}${line({ body: 'the supervisor showed this while Desk was away' })}`);
+writeFileSync(join(ND, 'outbox-taken.json'), JSON.stringify({ end: readFileSync(OUTBOX).length }));
+poll();
+t('DS-736 Desk starts past what the supervisor showed while its heartbeat was stale', nf.notes.length, 2);
+mkdirSync(join(ND, 'outbox-taken.lock'));
+writeFileSync(OUTBOX, `${readFileSync(OUTBOX, 'utf8')}${line({ body: 'old, and unread', at: new Date(NOW - 60 * 60 * 1000).toISOString() })}`);
+poll();
+t('DS-736 while the supervisor holds the outbox, Desk reads nothing', nf.notes.length, 2);
+rmSync(join(ND, 'outbox-taken.lock'), { recursive: true });
+poll();
+t('DS-736 once it lets go, an unread line shows however old it is', nf.notes.at(-1).body, 'old, and unread');
+mkdirSync(join(ND, 'outbox-taken.lock'));
+writeFileSync(join(ND, 'outbox-taken.lock', 'pid'), '5150\n');
+writeFileSync(OUTBOX, `${readFileSync(OUTBOX, 'utf8')}${line({ body: 'while a live supervisor takes it' })}`);
+poll();
+t('DS-736 a lock whose supervisor is running holds Desk back', nf.notes.at(-1).body, 'old, and unread');
+writeFileSync(join(ND, 'outbox-taken.lock', 'pid'), '5151\n');
+poll();
+t('DS-736 a lock a dead supervisor left does not stop Desk reading', nf.notes.at(-1).body, 'while a live supervisor takes it');
+rmSync(join(ND, 'outbox-taken.lock'), { recursive: true });
+nf.appEvents['will-quit']();
+t('DS-736 on quit the heartbeat says so, and the supervisor shows the next one', heartbeat().quit, true);
+
 // ---- AC4: one copy only ------------------------------------------------------------------------
 const second = fakeElectron({ lock: false });
 t('a second launch quits and opens no window', [run(second.electron, opts()), second.quits(), second.windows.length], [null, 1, 0]);
@@ -408,11 +476,109 @@ first.appEvents['second-instance']();
 first.appEvents.activate();
 t('opening it again brings the one window to the front', [first.windows.length, first.windows[0].minimized, first.windows[0].focused, running.shell.view], [1, false, 2, 'app']);
 
+// ---- DS-735: a desk:// link opens Desk on that ticket or the Inbox --------------------------------
+t('DS-735 a link is desk:// followed by one of the app\'s routes', [
+  'desk://t/desk-skills/DS-676', 'desk://t/desk-skills/DS-676/pr', 'desk://t/desk-skills/BUG-119-5', 'desk://t/desk-skills/issue-81/', 'desk://inbox',
+  'desk://inbox/desk-skills/DS-676/pr', 'desk://repos/desk-skills/queue', 'desk://usage', 'desk://t/desk-skills/DS-676?from=slack#x',
+  'desk://t/desk-skills/audit.DS-676', 'desk://t/widgets/cleanup', 'desk://t/desk-skills/base-red-release-1.2',
+  'desk://settings', 'desk://settings/install', 'desk://settings/repos/bigbenjoman__desk-skills'].map(deepLinkRoute),
+['/t/desk-skills/DS-676', '/t/desk-skills/DS-676/pr', '/t/desk-skills/BUG-119-5', '/t/desk-skills/issue-81', '/inbox',
+  '/inbox/desk-skills/DS-676/pr', '/repos/desk-skills/queue', '/usage', '/t/desk-skills/DS-676',
+  '/t/desk-skills/audit.DS-676', '/t/widgets/cleanup', '/t/desk-skills/base-red-release-1.2',
+  '/settings', '/settings/install', '/settings/repos/bigbenjoman__desk-skills']);
+t('DS-735 AC4 a path that is not a route, or a key not shaped like a ticket key, opens the Inbox', [
+  'desk://nowhere', 'desk://', 'desk://t/desk-skills', 'desk://t/desk-skills/-DS-676', 'desk://t/desk-skills/../../etc', 'desk://t/desk-skills/DS%2D676',
+  'desk://t/desk-skills/DS-676/bogus', 'desk://t/desk-skills/DS-676/pr/x', 'desk://constructor', 'desk://__proto__', 'desk://usage/x', 'https://desk/t/a/DS-1', 42, null,
+  'desk://settings/unknown', 'desk://settings/repos', 'desk://settings/app/x'].map(deepLinkRoute),
+Array(17).fill('/inbox'));
+
+// AC1: Desk not running. macOS starts it and sends the link as open-url before the app is ready; the
+// route waits until the server's page asks for it.
+const cold2 = fakeElectron();
+const coldRun = run(cold2.electron, opts(), ['/Applications/Desk.app/Contents/MacOS/Desk']);
+cold2.appEvents['open-url']({ preventDefault: () => {} }, 'desk://t/desk-skills/DS-676');
+cold2.ready();
+await settle();
+const cw = cold2.windows[0];
+t('DS-735 AC1 a link that starts Desk opens one window, signed in, and claims the desk scheme',
+  [cold2.windows.length, coldRun.shell.view, cw.loads, cold2.electron.app.schemes], [1, 'app', [`${ORIGIN}/`], ['desk']]);
+t('DS-735 AC1 only the server\'s page can take the waiting route', await cold2.ipc['desk:deep-link'](from(cw, 'file:///x/status.html')), null);
+t('DS-735 AC1 the server\'s page takes the route, once', [await cold2.ipc['desk:deep-link'](from(cw)), await cold2.ipc['desk:deep-link'](from(cw))], ['/t/desk-skills/DS-676', null]);
+
+// AC2: Desk running. The same link reaches it as open-url: no second window, the one window comes to
+// the front and is sent the route.
+cw.minimized = true;
+const focusedBefore = cw.focused;
+cold2.appEvents['open-url']({ preventDefault: () => {} }, 'desk://t/desk-skills/DS-676');
+t('DS-735 AC2 a link to a running Desk brings its one window to the front on the ticket',
+  [cold2.windows.length, cw.minimized, cw.focused - focusedBefore, cw.sent.at(-1)], [1, false, 1, ['desk:deep-link', '/t/desk-skills/DS-676']]);
+// Off macOS a link comes as the second launch's arguments.
+cold2.appEvents['second-instance']({}, ['/usr/bin/desk', 'desk://t/desk-skills/DS-677'], '/');
+t('DS-735 AC2 a link in a second launch\'s arguments goes to the running window', [cold2.windows.length, cw.sent.at(-1)], [1, ['desk:deep-link', '/t/desk-skills/DS-677']]);
+
+// AC3 and AC4: the Inbox.
+cold2.appEvents['open-url']({ preventDefault: () => {} }, 'desk://inbox');
+t('DS-735 AC3 desk://inbox brings Desk to the front on the Inbox', cw.sent.at(-1), ['desk:deep-link', '/inbox']);
+const sentBefore = cw.sent.length;
+cold2.appEvents['open-url']({ preventDefault: () => {} }, 'desk://t/desk-skills/rm -rf');
+t('DS-735 AC4 a link with no ticket key opens the Inbox and nothing else', [cw.sent.length - sentBefore, cw.sent.at(-1), cold2.windows.length], [1, ['desk:deep-link', '/inbox'], 1]);
+
+// A link that arrives while the window is still signing in again (a 401's connect) waits for the new
+// page to ask, rather than going to the page that is about to be replaced.
+let release = null, signIns = 0;
+const held = async (o, tok) => { signIns += 1; if (signIns > 1) await new Promise((r) => { release = r; }); return signIn(o, tok); };
+const re = fakeElectron();
+const reRun = run(re.electron, opts({ signIn: held }), []);
+re.ready();
+await settle();
+const rw = re.windows[0];
+await re.ipc['desk:deep-link'](from(rw));
+const reSign = reRun.shell.connect();
+const sentMid = rw.sent.length;
+re.appEvents['open-url']({ preventDefault: () => {} }, 'desk://t/desk-skills/DS-678');
+t('DS-735 a link while the window signs in again is not sent to the page that is going', [release !== null, rw.sent.length - sentMid], [true, 0]);
+release();
+await reSign;
+t('DS-735 the signed-in page takes it', [rw.loads, await re.ipc['desk:deep-link'](from(rw))], [[`${ORIGIN}/`, `${ORIGIN}/`], '/t/desk-skills/DS-678']);
+// A reload (the App updated banner's Reload) replaces the page: a link that arrives before the new
+// page asks waits for it. A same-document navigation, a subframe's, or one to another site (which
+// will-navigate then blocks, so the page stays) leaves the page listening.
+const reSent = rw.sent.length;
+rw.events['did-start-navigation']({ url: `${ORIGIN}/`, isMainFrame: true, isSameDocument: true });
+rw.events['did-start-navigation']({ url: `${ORIGIN}/x`, isMainFrame: false, isSameDocument: false });
+rw.events['did-start-navigation']({ url: 'https://github.com/x', isMainFrame: true, isSameDocument: false });
+rw.events['will-navigate']({ url: 'https://github.com/x', preventDefault: () => {} }, 'https://github.com/x');
+re.appEvents['open-url']({ preventDefault: () => {} }, 'desk://inbox');
+t('DS-735 a same-document, subframe or blocked navigation keeps the page listening', [rw.sent.length - reSent, rw.sent.at(-1)], [1, ['desk:deep-link', '/inbox']]);
+rw.events['did-start-navigation']({ url: `${ORIGIN}/`, isMainFrame: true, isSameDocument: false });
+re.appEvents['open-url']({ preventDefault: () => {} }, 'desk://t/desk-skills/DS-680');
+t('DS-735 a link during a reload is not sent to the page that is going', rw.sent.length - reSent, 1);
+t('DS-735 the reloaded page takes it', await re.ipc['desk:deep-link'](from(rw)), '/t/desk-skills/DS-680');
+// A closed window: the link opens a new one on the route.
+cw.events.closed();
+cold2.appEvents['open-url']({ preventDefault: () => {} }, 'desk://inbox');
+await settle();
+t('DS-735 a link with the window closed opens a new one, which takes the route', [cold2.windows.length, await cold2.ipc['desk:deep-link'](from(cold2.windows[1]))], [2, '/inbox']);
+
+// Off macOS a link that starts Desk is in its own arguments. Run from source, Desk claims no scheme.
+const argvRun = fakeElectron();
+argvRun.electron.app.isPackaged = false;
+run(argvRun.electron, opts(), ['electron', '.', 'desk://t/desk-skills/DS-679']);
+argvRun.ready();
+await settle();
+t('DS-735 a link in the first launch\'s arguments opens its route; run from source, no scheme is claimed',
+  [await argvRun.ipc['desk:deep-link'](from(argvRun.windows[0])), argvRun.electron.app.schemes], ['/t/desk-skills/DS-679', []]);
+// A second launch with no link only brings the window forward.
+const plainBefore = argvRun.windows[0].sent.length;
+argvRun.appEvents['second-instance']({}, ['electron', '.'], '/');
+t('DS-735 a second launch with no link sends no route', [argvRun.windows.length, argvRun.windows[0].sent.length - plainBefore], [1, 0]);
+
 // ---- the package Desk.app is built from ----------------------------------------------------------
 const pkg = JSON.parse(readFileSync(join(SHELL, 'package.json'), 'utf8'));
 t('the bundle identifier and name are fixed', [pkg.build.appId, pkg.build.productName, pkg.main], ['com.desk-skills.desk', 'Desk', 'main.mjs']);
 t('every file the app loads is packaged', ['main.mjs', 'app.mjs', 'preload.cjs', 'status.html', 'status.js'].every((x) => pkg.build.files.includes(x)), true);
 t('the Electron major is pinned', /^\^\d+\.\d+\.\d+$/.test(pkg.devDependencies.electron), true);
+t('DS-735 AC5 the package declares the desk scheme, which electron-builder writes into Info.plist', pkg.build.protocols?.flatMap((p) => p.schemes), ['desk']);
 
 await stopServer();
 console.log(fails ? `\n${fails} failed` : '\nall passed');

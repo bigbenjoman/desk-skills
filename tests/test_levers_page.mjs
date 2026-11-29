@@ -176,8 +176,9 @@ for (const [name, h, v] of [['today', hToday, today], ['six weeks', hSix, six]])
 function openAt(html, openedAt) {
   const script = html.split('<script>').pop().split('</script>')[0];
   const json = html.split('<script type="application/json" id="levers-view">')[1].split('</script>')[0];
+  const build = html.split('<script type="application/json" id="levers-build">')[1].split('</script>')[0];
   const since = /id="age-banner" data-since="([^"]*)"/.exec(html)[1];
-  const el = { 'levers-view': { textContent: json }, 'age-banner': { innerHTML: '', getAttribute: () => since }, 'age-words': { textContent: '' } };
+  const el = { 'levers-view': { textContent: json }, 'levers-build': { textContent: build }, 'age-banner': { innerHTML: '', getAttribute: () => since }, 'age-words': { textContent: '' } };
   const body = { attrs: {}, setAttribute(k, val) { this.attrs[k] = val; } };
   class FixedDate extends Date { static now() { return openedAt; } }
   const document = { getElementById: (id) => el[id], body, querySelectorAll: () => [] };
@@ -199,6 +200,38 @@ function openAt(html, openedAt) {
   t('opened 30 hours after: the age words', old.words, '30 hours ago');
 }
 
+// A page whose later builds failed: the banner names the failure, never that the supervisor may have
+// stopped, while the failure is under an hour old; a page with no failure recorded, or whose failure is
+// older than that, keeps the age banner.
+{
+  const at = '2026-11-13T05:55:00.000Z';
+  const ms = Date.parse(at);
+  const opened = ms + 95 * MIN; // 07:30, the page 95 minutes old and the failure 33
+  const built = P.renderPage({ ...today, generated_at: at });
+  const timedOut = P.withFailure(built, P.failureNote({ at: '2026-11-13T06:57:00.000Z', reason: 'timeout', limit_ms: 120_000, where: 'the build ran out of time after 2 minutes' }, 'UTC'), { now: opened });
+  const late = openAt(timedOut, opened);
+  t('DS-1067 AC4 opened 95 minutes after the build and 33 after it timed out: the banner names the failure',
+    late.banner.includes('Levers couldn’t update at 06:57') && late.banner.includes('The build ran out of time after 2 minutes. You’re seeing the build from Fri 13 Nov, 05:55.'), true);
+  t('DS-1067 AC4 and not that the supervisor may have stopped', late.banner.includes('supervisor'), false);
+  const drawn = /<div id="age-banner"[^]*?<main/.exec(timedOut)[0];
+  t('DS-1067 AC4 the banner drawn into the file says the same', drawn.includes('Levers couldn’t update at 06:57') && !drawn.includes('supervisor'), true);
+  t('DS-1067 AC4 the rest of the page is the last good build', timedOut.replace(/<div id="age-banner"[^]*?<main/, '').replace(/id="levers-build">[^<]*/, ''), built.replace(/<div id="age-banner"[^]*?<main/, '').replace(/id="levers-build">[^<]*/, ''));
+  const broken = P.withFailure(built, P.failureNote({ at: '2026-11-13T06:57:00.000Z', reason: 'error', error: { file: '/x/lever-evals.jsonl', line: 3 }, where: 'studia-web lever-evals.jsonl line 3' }, 'UTC'), { now: opened });
+  t('DS-1067 AC4 a build that could not read an input names it', openAt(broken, opened).banner.includes('It couldn’t read studia-web lever-evals.jsonl line 3.'), true);
+  t('DS-1067 AC4 a failure is named before the page is an hour old too', openAt(timedOut, ms + 5 * MIN).banner.includes('Levers couldn’t update at 06:57'), true);
+  t('DS-1067 a later mark with no failure clears it', P.withFailure(timedOut, null, { now: ms }), built);
+  const stale = openAt(built, ms + 3 * HOUR);
+  t('DS-1067 AC5 with no failure recorded, a page 3 hours old still says the supervisor may have stopped', stale.banner.includes('The supervisor may have stopped'), true);
+  const stopped = openAt(timedOut, ms + 3 * HOUR);
+  t('DS-1067 AC5 a failure 2 hours old with nothing tried since: the banner says the supervisor may have stopped', stopped.banner.includes('The supervisor may have stopped') && !stopped.banner.includes('couldn’t update'), true);
+  const drawnLater = /<div id="age-banner"[^]*?<main/.exec(P.withFailure(built, P.failureNote({ at: '2026-11-13T06:57:00.000Z', reason: 'timeout', where: 'the build ran out of time after 2 minutes' }, 'UTC'), { now: ms + 30 * HOUR }))[0];
+  t('DS-1067 AC5 and the banner drawn into the file says the page is out of date', drawnLater.includes('these numbers are out of date'), true);
+  // A page rendered before pages carried a failure: marking it renders it again from its own view.
+  const before = built.replace(/<script type="application\/json" id="levers-build">null<\/script>\n/, '');
+  const marked = P.withFailure(before, P.failureNote({ at: '2026-11-13T06:57:00.000Z', reason: 'timeout', where: 'the build ran out of time after 2 minutes' }, 'UTC'), { now: opened });
+  t('DS-1067 AC4 a page from before this change, once marked, names the failure when opened', !before.includes('id="levers-build"') && openAt(marked, opened).banner.includes('Levers couldn’t update at 06:57'), true);
+}
+
 const section = (h, id) => { const i = h.indexOf(`aria-labelledby="${id}"`); return i < 0 ? '' : h.slice(i, h.indexOf('</section>', i)); };
 const tilesOf = (h) => [...h.split('aria-label="Headline numbers"')[1].split('</section>')[0].matchAll(/<h3 class="muted">([^<]*)<\/h3><span class="num tile-v">([^<]*)<\/span>/g)].map((m) => `${m[1]}=${m[2]}`);
 
@@ -213,7 +246,7 @@ const tilesOf = (h) => [...h.split('aria-label="Headline numbers"')[1].split('</
   t('AC4 no chart yet', tr.includes('<svg'), false);
   const lev = section(hToday, 'lev-h');
   t('AC4 the lever table has What happens next', lev.includes('>What happens next</th>'), true);
-  t('AC4 one row per lever', count(lev, /<tr data-lever=/g), 13);
+  t('AC4 one row per lever', count(lev, /<tr data-lever=/g), 14);
   // Each row reads across repos (data-all) and, for the repo filter, in each repo it has a cell in.
   t('AC4 the ledger, never trialled, says it is on only where named (DS-893)', /<tr data-lever="ledger"[^>]*>.*?<div data-all>Not trialled: on only where a repo’s levers row names it\./.test(lev), true);
   t('question handling is on trial: it waits for a repo set to auto, like the others', /<tr data-lever="question-handling"[^>]*>.*?<div data-all>Testing starts (once|when) a repo is set to auto\./.test(lev), true);
@@ -232,9 +265,9 @@ const tilesOf = (h) => [...h.split('aria-label="Headline numbers"')[1].split('</
   t('AC5 the needs-you tile', tilesOf(hSix)[3], 'Needs you=1');
   t('AC5 four WBR cards', count(hSix, /<article class="card wbr"/g), 4);
   const lev = section(hSix, 'lev-h');
-  t('AC5 Is each lever working?, one row per lever', count(lev, /<tr data-lever=/g), 13);
+  t('AC5 Is each lever working?, one row per lever', count(lev, /<tr data-lever=/g), 14);
   t('AC5 with results and progress', lev.includes('>Result so far</th>') && lev.includes('>Progress to a decision</th>'), true);
-  t('AC5 kept first, codex needing you after the tests', [...lev.matchAll(/<tr data-lever="([^"]+)"/g)].map((m) => m[1]).join(), 'preflight,wrappers,memory,failure-class,review-reuse,codex,effort,finder-model,worker-model,question-handling,handoff-threshold,ledger,ledger-record');
+  t('AC5 kept first, codex needing you after the tests', [...lev.matchAll(/<tr data-lever="([^"]+)"/g)].map((m) => m[1]).join(), 'preflight,wrappers,memory,failure-class,review-reuse,codex,effort,finder-model,worker-model,question-handling,handoff-threshold,ledger,ledger-record,liveness-lock-aware');
   const ch = section(hSix, 'ch-h');
   t('AC5 Every change', ch.includes('>Every change</h2>'), true);
   t('AC5 its line', ch.includes('<p class="muted small sub">Newest first. Lever changes come from tests. Other changes can’t be tested, so each shows the tickets before and after it. Numbers match the lines on the charts.</p>'), true);
@@ -256,6 +289,9 @@ const tilesOf = (h) => [...h.split('aria-label="Headline numbers"')[1].split('</
   const f = tileOf(P.renderPage(over), 'Fix tries per ticket');
   t('tiles: fix tries over the 0.16 limit turn amber', f.includes('<span class="tile-s" style="color:#B45309"><span class="dot" style="background:#D97706"></span>Over the 0.16 limit</span>'), true);
   t('tiles: fix tries under it do not', tileOf(hSix, 'Fix tries per ticket').includes('Over the'), false);
+  const saved = structuredClone(over);
+  delete saved.panels.trends.metrics.fixes.limit;
+  t('tiles: a view saved before it carried its limit still turns amber', tileOf(P.renderPage(saved), 'Fix tries per ticket').includes('Over the 0.16 limit'), true);
 }
 
 const cards = hSix.split('<article class="card wbr"').slice(1).map((c) => c.split('</article>')[0]);
@@ -469,6 +505,29 @@ const labels = (chart) => [...chart.matchAll(/<span(?: class="gap-note")? style=
   t('DS-1036 with no model report, the page has no such section', section(hSix, 'values-h'), '');
 }
 
+// DS-1038: the bench panel lists each model's £ per accepted task, pass rate and blind score from the
+// bench results file, and an endpoint model with no passing row reads as waiting on the bench.
+{
+  const go = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'opencode-go-responses.json'), 'utf8'));
+  const EP = `opencode-go/${go.good.model}`;
+  const file = join(process.env.HOME, 'usage', 'bench-results.jsonl');
+  const arm = (a, model, x) => ({ arm: a, model, vendor: model.includes('/') ? 'opencode-go' : 'claude', accepted: 3, rejected: 1, failed: 0, pass_rate: 0.75, gbp_per_task: 2, per_task: '£2.00', score: 4.25, score_n: 4, ...x });
+  w(file, jsonl([{ at: '2026-11-20T10:00:00Z', report: '/bench/one/report.md', plans: '/bench/one/plans.json', baseline: 'opus',
+    arms: [arm('opus', 'opus', {}), arm('go-kimi', EP, { accepted: 2, rejected: 2, pass_rate: 0.5, gbp_per_task: null, per_task: 'not measured: no accepted run recorded its use in weekly points', score: null, score_n: 0 })] }]));
+  const reg = { 'worker-model': { model: 'worker', values: ['config', 'sonnet', EP], baseline: 'config' } };
+  const panel = V.benchPanel(file, Date.parse('2026-11-21T00:00:00Z'), reg);
+  t('DS-1038 AC5 the view carries each report\'s arms with their figures', j(panel.reports.map((r) => r.arms.map((a) => [a.model, a.gbp_per_task, a.pass_rate, a.score]))), j([[['opus', 2, 0.75, 4.25], [EP, null, 0.5, null]]]));
+  t('DS-1038 AC1 an endpoint value with no passing row waits on the bench, naming why', j(panel.waiting.map((x) => [x.lever, x.value, x.kind, /^waiting on the bench: its £ per accepted task reads not measured/.test(x.why)])), j([['worker-model', EP, 'bench', true]]));
+  const sec = section(P.renderPage({ ...six, panels: { ...six.panels, bench: panel } }), 'bench-h');
+  const rowOf = (a) => sec.split(`<th scope="row" class="td">${a}</th>`)[1]?.split('</tr>')[0] ?? '';
+  t('DS-1038 AC5 the page lists each model, the baseline arm named', [...sec.matchAll(/<th scope="row" class="td">([^<]+)<\/th>/g)].map((m) => m[1]).join(','), `opus (baseline),${EP},${EP}`);
+  t('DS-1038 AC5 each model\'s £ per accepted task, pass rate and blind score', [rowOf('opus (baseline)').includes('<td class="td n">£2.00</td><td class="td n">75% (3 of 4)</td><td class="td n">4.25 (4 scored)</td>'),
+    rowOf(EP).includes('<td class="td n"><span class="muted" title="not measured: no accepted run recorded its use in weekly points">—</span></td><td class="td n">50% (2 of 4)</td><td class="td n">—</td>')].join(' '), 'true true');
+  t('DS-1038 AC1 the page says the endpoint model is not drawn while it waits on the bench', /Not drawn on live tickets.*worker-model: waiting on the bench: its £ per accepted task reads not measured/s.test(sec), true);
+  t('DS-1038 AC5 the panel is a card table in the page\'s house style', sec.startsWith('aria-labelledby="bench-h" class="card levers"') && sec.includes('<table class="levtable data">'), true);
+  t('DS-1038 with no bench report and nothing waiting, the page has no bench section', section(P.renderPage({ ...six, panels: { ...six.panels, bench: { reports: [], waiting: [] } } }), 'bench-h'), '');
+}
+
 // The merge-time, learned-bar, time-parked and asks sections, in the house style of the lever table:
 // one card table per section, each repo a group header row, numbers right-aligned, and every class the
 // page puts on a section or table part has a CSS rule.
@@ -640,7 +699,7 @@ const rowOf = (h, lever) => section(h, 'lev-h').split(`<tr data-lever="${lever}"
   for (const i of bare.panels.waiting.items) delete i.choices;
   t('DS-1042 with no panel to link (a view saved before choices), the summary button links the levers table', P.renderPage(bare).includes(`<a class="cta" href="#lev-h">Decide on ${TL}</a>`), true);
   t('DS-1042 no fixed paused text', hTrip.includes('Paused until you decide'), false);
-  t('DS-1042 the lever rows are still one per lever', count(section(hTrip, 'lev-h'), /<tr data-lever=/g), 13);
+  t('DS-1042 the lever rows are still one per lever', count(section(hTrip, 'lev-h'), /<tr data-lever=/g), 14);
   // A pair trial's item has no lever row for a panel, so Needs you draws its two choices itself.
   const paired = structuredClone(tripped);
   const KEY = 'codex+review-reuse';

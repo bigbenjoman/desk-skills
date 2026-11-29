@@ -165,6 +165,7 @@ export function parseBudget(raw, label) {
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]*$/;
 export const ALIAS = /^[a-z]+$/;
 export const EXTRA_MODELS = ['finder', 'text'];
+/** @returns {{ off?: boolean, standard?: string, high?: string, finder?: string, text?: string }} */
 export function parseWorkerModels(raw) {
   const words = String(raw ?? '').trim().split(/\s+/);
   const off = /^default$/i.test(words[0]);
@@ -223,7 +224,7 @@ export function parseCloudEnv(raw) {
 // the caller to name, and is never on.
 //   leverRow -> { on: [lever], unknown: [name], auto, invalid: message | null }
 //   parseLevers -> { on, unknown }
-export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'memory', 'preflight', 'question-handling', 'review-reuse', 'worker-model', 'wrappers']);
+export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'preflight', 'question-handling', 'review-reuse', 'worker-model', 'wrappers']);
 // A model lever's baseline arm (lever-registry.mjs `model`): the model §3b Worker models names for the
 // start, so a ticket on it runs as it would with no trial. Every other value is a model name.
 export const MODEL_BASELINE = 'config';
@@ -675,10 +676,10 @@ export const ROWS = Object.freeze([
   p('pr-auto-merge', forces(settledBy('repo-merge-settings', { clause: AUTO_MERGE_OFF }, 'no', 'gh pr merge --auto cannot arm where the repo has auto-merge off'))),
   p('pr-merge-green'), p('merge-feedback-first'), p('pr-update-branch'),
   p('pr-conflict-unreviewed'), p('pr-conflict-reviewed'), p('ci-rerun'), p('codex-review'), p('ci-protection'),
-  p('gh-close-linked-issue'), p('gh-issue-create'), p('gh-issue-comment'), p('gh-issue-edit'),
+  p('gh-close-linked-issue'), p('gh-issue-close'), p('gh-issue-create'), p('gh-issue-comment'), p('gh-issue-edit'),
   // §3 Autopilot
   p('autopilot-workers'), p('autopilot-worker-mode', { type: 'text', example: 'dontAsk' }), p('autopilot-merge'), p('merge-hold-routine'),
-  p('batch-base-push'), p('autopilot-judgement'), p('accept-review-gaps'), p('autopilot-reclaim'), p('machine-reboot'),
+  p('batch-base-push'), p('autopilot-judgement'), p('accept-review-gaps'), p('autopilot-reclaim'), p('machine-reboot'), p('desk-file-findings'),
   p('worker-dependency-install'), p('worker-screenshots'), p('worker-local-services', noServices), p('worker-web-read'),
   p('worker-workflow-dispatch'), p('worker-preview-db'),
   // §3 Local and shared state
@@ -713,6 +714,7 @@ export const ROWS = Object.freeze([
   v('borrow-idle', '3b', 'Borrow idle workers', 'on-off', 'off', dflt('off')),
   v('park-after', '3b', 'Park an unanswered question after (minutes)', 'whole', '15'),
   v('resume-killed', '3b', 'Resume a killed worker (times)', 'whole', '2', dflt('2')),
+  v('outage-reruns-max', '3b', 'Outage re-runs per run', 'whole', '3', dflt('3')),
   v('disk-floor', '3b', 'Free disk floor (GB)', 'whole-or-none', '20', dflt('20')),
   v('promotion-slice', '3b', 'Promotion slice size (children)', 'promotion-slice', '8', dflt('8')),
   v('claim-release', '3b', 'Release idle claims after (hours)', 'number', '12', dflt('12')),
@@ -730,6 +732,7 @@ export const ROWS = Object.freeze([
   v('intake-query', '3b', 'Intake query', 'text', 'project = ABC AND labels = autopilot AND statusCategory = "To Do"', dflt('none')),
   v('triage-concurrency', '3b', 'Triage concurrency', 'whole', '1', dflt('1')),
   v('slot-candidates', '3b', 'Propose candidates for a free slot', 'on-off', 'off', dflt('off')),
+  v('admit-candidates', '3b', 'Admit candidates for a free slot', 'on-off', 'off', dflt('off')),
   v('queue-priority', '3b', 'Queue order: priority', 'queue-priority', 'soft', dflt('soft')),
   l('checkout-worklogs', '3b', 'Check-out work logs', 'text', ['~/notes/worklog.md', '~/notes/daily/*.md'], dflt(['none'])),
   v('placed-order', '3b', 'Queue order: placed tickets', 'placed-order', 'keep', dflt('keep')),
@@ -760,6 +763,7 @@ export const ROWS = Object.freeze([
   v('branch-protection', '4', 'Branch protection', 'text', '1 approval; CHANGES_REQUESTED blocks; up to date required'),
   l('required-checks', '4', 'Required checks', 'text', ['Lint', 'Unit tests']),
   l('advisory-checks', '4', 'Advisory checks', 'text', ['Lighthouse']),
+  l('base-checks', '4', 'Base checks', 'text', ['base tests / tests'], dflt(['none'])),
   l('flaky-checks', '4', 'Known flaky checks', 'flaky-check', ['Run e2e tests: e2e/** playwright.config.ts']),
   l('state-checks', '4', 'State checks', 'state-check', ['🔐 Review gate: approval', '🏁 CI gate']),
   l('operator-checks', '4', "Checks workers can't fix", 'operator-check', ['Flows image missing: build it: ensure-flows-image.sh']),

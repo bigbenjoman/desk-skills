@@ -193,4 +193,13 @@ plan KAN-61 KAN-62 KAN-63
 check "DS-1031 AC5: Overlap holds start holds the starts as before, with no merge-order hold" \
   '[ "$(qg KAN-63 .held_by)" = "KAN-61|KAN-62" ] && [ "$(jq -r "[.tickets[].merge_order] | unique | join(\",\")" "$DESK_QUEUE")" = "" ] && ! printf "%s" "$out" | grep -q "MERGE-ORDER" && printf "%s\n" "$out" | grep -q "must run sequentially"'
 
+# ---- issue-1771 AC2: seeding parks a ticket triage found mostly covered, as /desk-admit refuses it ------
+# cov <KEY> <covered> <total>: the record gains one existing_coverage finding on apps/vera/e2e.
+cov(){ jq -c --argjson c "$2" --argjson t "$3" '.existing_coverage = [{path: "apps/vera/e2e", target: "routes already scanned by its journeys", covered: $c, total: $t}]' "$T/state/triage/$1.json" > "$T/cov.json" && mv "$T/cov.json" "$T/state/triage/$1.json"; }
+rec KAN-171 surface src/c171; cov KAN-171 14 20; rec KAN-172 surface src/c172; cov KAN-172 3 20
+plan KAN-171 KAN-172
+check "issue-1771 AC2: plan-batch seeds a ticket covered 14 of 20 parked, naming the path and the share" \
+  '[ "$(qg KAN-171 .state)" = parked ] && [[ "$(qg KAN-171 .park.question)" == "already covered by apps/vera/e2e: 14 of 20 routes already scanned by its journeys. Build it anyway"* ]] && printf "%s\n" "$out" | grep -q "^PARKED AS ALREADY COVERED (1)"'
+check "issue-1771 AC2: and one covered 3 of 20 runnable" '[ "$(qg KAN-172 .state)" = triaged ] && [ "$(qg KAN-172 .park)" = null ]'
+
 echo "blast radius: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

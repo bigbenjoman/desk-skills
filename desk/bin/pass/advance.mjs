@@ -22,11 +22,13 @@
 //   bootMs         when this computer last started, in ms
 //   budget         the per-worker budget (desk-env.mjs workerBudget): {usd}, {off}, or null unread
 //   read           { branch, checkout }: the live reads' branch and their clean checkout
+//   lockAware      whether the liveness-lock-aware lever is on for the ticket
 //
 // Actions, beside the shared `set` and `report` ({ type, key, ... }; "->" is what the handler returns):
 //   cloud {key}                    advance a cloud session (no log here)
 //   open-pr {key, branch}          -> the number of the open PR on branch, or '' (gh pr list)
 //   note {line}                    a batch-notes line
+//   finding {key, raw, source?}    a desk defect for the findings log: a DESK_FINDING payload (desk-findings.mjs)
 //   hold {key, limit, was}         the worker is paused at `limit`, its usage_paused `was`
 //   suite-wait {key, worktree}     -> the suite the worktree runs or waits for, or null
 //   progress {key}                 -> {head (the worktree's HEAD), pushed (origin's branch, or null)}, or null unread
@@ -63,7 +65,8 @@ import { LIVE_READ, needsSession, unnamedForcePush, approvalText } from '../batc
 import { endedNormally, followOnIn, unreadableFollowOn, workerEnd, budgetStop, hostFault, errorSubtype } from '../harvest.mjs';
 import { noteLine } from '../decisions.mjs';
 import { usageLimit, resetText, limitName } from '../usage-limit.mjs';
-import { wroteSince, heartbeatOnly } from '../worker-cost.mjs';
+import { wroteSince, heartbeatOnly, waitOnly } from '../worker-cost.mjs';
+import { progressMs, suiteHoldMs } from './deadlines.mjs';
 import { crashOf } from '../undraft.mjs';
 import { ticketShotDir } from '../evidence.mjs';
 import { SUITE_WAIT_TEXT } from '../suite-wait.mjs';
@@ -144,6 +147,7 @@ export function* decideAdvance(s) {
 
   const { park, done, handoff, reboot, reboots } = logMarkers(h, t);
   for (const m of h.matchAll(/AUTOPILOT_NOTE:\s*(.+)/g)) yield { type: 'note', line: noteLine(t.key, m[1]) };
+  for (const m of h.matchAll(/DESK_FINDING:\s*(.+)/g)) yield { type: 'finding', key: t.key, raw: m[1].trim() };
 
   // A worker at a usage limit (usage-limit.mjs decides; nothing here reads the event). Only a worker
   // that has neither parked nor finished, and has not answered since the limit, is acted on.
@@ -151,6 +155,11 @@ export function* decideAdvance(s) {
   const limit = !park && !done && !handoff && !reboot && usage.last?.kind === 'limit' && !usage.last.resumed ? usage.last : null;
   if (usage.unrecognised.length > (t.usage_unrecognised ?? 0)) {
     yield* setAndSay(t.key, [`usage_unrecognised=${usage.unrecognised.length}`], 'unrecognised', `${t.key}: ${usage.unrecognised.at(-1)}`);
+    yield { type: 'finding', key: t.key, source: 'pass', raw: JSON.stringify({
+      what: `usage-limit.mjs did not recognise a usage event in a worker's log: ${usage.unrecognised.at(-1)}`,
+      evidence: [`ticket ${t.key}`, log.path ?? `logs/${t.key}.log`],
+      fix: 'teach usage-limit.mjs this event, so the pass pauses the worker for its limit rather than falling back to the stall check',
+    }) };
   }
   for (const l of usage.limits.filter((x) => x.resumed)) {
     yield { type: 'note', line: `- [${t.key}] resumed after ${limitName(l.type)}${l.resetsAt != null ? ` (reset at ${resetText(l.resetsAt)})` : ''}` };
@@ -173,15 +182,36 @@ export function* decideAdvance(s) {
   let wedged = false;
   // A suite wait that ended this pass under its ceiling, in ms: the progress clock was paused for it.
   let suitePaused = 0;
-  const hung = heartbeatOnly(log.raw, t.log_bytes ?? 0);
+  const from = t.log_bytes ?? 0;
+  const hung = heartbeatOnly(log.raw, from);
+  const wrote = wroteSince(log.raw, from);
   // Only a live session: one that has exited is the exit handling's below, as it is with no ceiling.
-  if (hung && hung.secs * 1000 > TOOL_CALL_CEILING_MS && !done && !handoff && !reboot && live) {
+  const hungOver = !!hung && hung.secs * 1000 > TOOL_CALL_CEILING_MS && !done && !handoff && !reboot && live;
+  // A live worker whose only new output is waiting (heartbeats, desk-wait and with-lock.sh calls) while
+  // its worktree runs a suite or waits on the test lock is waiting, not stalled. With the
+  // liveness-lock-aware lever on, it holds a suite wait from the first pass that finds it so, as a quiet
+  // one does, its quiet count left as it was: the progress clock is paused up to suiteHoldMs and runs
+  // again past it (deadlines.mjs), and the wait's end, quiet or not, moves progress_at on by it. Off, it
+  // is read as output as before, and the report says where the lever would have kept it from being
+  // flagged NOT PROGRESSING.
+  const pauseCap = s.lockAware ? suiteHoldMs(t.stage) : SUITE_WAIT_CEILING_MS;
+  const sinceProgress = s.now - Date.parse(t.progress_at);
+  const lockWait = !hungOver && wrote && live && !done && !handoff && !reboot && waitOnly(log.raw, from)
+    ? yield { type: 'suite-wait', key: t.key, worktree: t.worktree } : null;
+  const lockHeld = lockWait === 'suite' || lockWait === 'lock';
+  if (hungOver) {
     yield set(t.key, `log_bytes=${log.size}`, ...(t.suite_wait_since != null ? ['suite_wait_since=null'] : []));
     yield { type: 'kill', key: t.key, sid: t.session_id, pid: pidOf() };
     wedged = true;
     yield* wedgedPark(t, `one ${hung.tool} call${hung.id ? ` (${hung.id})` : ''} running for ${Math.floor(hung.secs / 60)} minutes, past the ${TOOL_CALL_CEILING_MS / 60000}-minute ceiling, with only its tool_progress heartbeat in the log`);
-  } else if (wroteSince(log.raw, t.log_bytes ?? 0)) {
-    if (t.suite_wait_since != null) suitePaused = Math.min(Math.max(0, s.now - t.suite_wait_since), SUITE_WAIT_CEILING_MS);
+  } else if (lockHeld && s.lockAware) {
+    yield set(t.key, `log_bytes=${log.size}`, ...(t.suite_wait_since == null ? [`suite_wait_since=${s.now}`] : []));
+  } else if (wrote) {
+    // Only where the lever, on, would still hold it: up to its hold past the deadline.
+    if (lockHeld && sinceProgress >= progressMs(t.stage) && sinceProgress < progressMs(t.stage) + suiteHoldMs(t.stage)) {
+      yield say(t.key, 'waits', `${t.key}: liveness-lock-aware (shadow) would not flag it NOT PROGRESSING: its only output since the last pass is waiting, ${SUITE_WAIT_TEXT[lockWait]}`);
+    }
+    if (t.suite_wait_since != null) suitePaused = Math.min(Math.max(0, s.now - t.suite_wait_since), pauseCap);
     yield set(t.key, `log_bytes=${log.size}`, 'idle_passes=0', ...(t.suite_wait_since != null ? ['suite_wait_since=null'] : []));
   } else if (pausedOnLimit) {
     // Waiting for the reset is not a stall.
@@ -195,6 +225,7 @@ export function* decideAdvance(s) {
     const waitOn = stall ? yield { type: 'suite-wait', key: t.key, worktree: t.worktree } : null;
     const since = waitOn ? (t.suite_wait_since ?? s.now) : null;
     const overCeiling = since != null && s.now - since > SUITE_WAIT_CEILING_MS;
+    if (s.lockAware && since == null && t.suite_wait_since != null) suitePaused = Math.min(Math.max(0, s.now - t.suite_wait_since), pauseCap);
     yield set(t.key, `idle_passes=${idle}`, ...(since !== (t.suite_wait_since ?? null) ? [`suite_wait_since=${since}`] : []));
     if (waitOn && !overCeiling) {
       yield say(t.key, 'quiet', `${t.key}: quiet for ${idle} passes, ${SUITE_WAIT_TEXT[waitOn]}`);
@@ -410,7 +441,7 @@ export function* decideAdvance(s) {
     // The review the line states is the verdict on the PR at its head, whatever the marker says; the
     // worker's own words follow it.
     const review = pr ? yield { type: 'pr-verdict', key: t.key, pr } : null;
-    // A review try sent in place of a Stage 7 session (fix-tries.mjs emptySevenTry) is followed by the
+    // A review try sent in place of a Stage 7 or 4b session (fix-tries.mjs emptySevenTry) is followed by the
     // stage its try names, in a fresh session, rather than recorded done.
     if (pr && t.fix && !t.fix.finished && t.fix.then) {
       yield { type: 'then-stage', key: t.key, pr, stage: String(t.fix.then), line: `${review ? `${review}; its worker said: ` : ''}${done.trim()}${stopped}` };

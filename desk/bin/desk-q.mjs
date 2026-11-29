@@ -24,6 +24,10 @@
 //   desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]
 //                                        the view as JSON: its figures, each input's age, and its plain
 //                                        lines; home carries the Levers line's figures from view.json
+//   desk-q audit [<repo>]                renders every view, as JSON and as text at 175 columns, and
+//                                        checks what they show against the queue, passes.jsonl and the
+//                                        session registry (desk-q-audit.mjs): one line per break, exit 1
+//                                        on any; each pass runs it for its repo
 //
 // A repo is named by its short name or any unique prefix of it, which is its standing batch; a named
 // batch (an epic's) has a row of its own and is named `<repo>:<name>`. In a terminal, without --plain,
@@ -40,31 +44,140 @@
 //
 // This file is the full-screen view and the command line. Everything else, the views, their JSON and the
 // one-shot commands, is desk-q-model.mjs, which loads no terminal code; this file re-exports it.
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { describeCrash } from './batch-state.mjs';
+import {
+  newBuild,
+  oneBuild,
+} from './build-memo.mjs';
+import { claudeLogins } from './claude-logins.mjs';
+import { codexLogins } from './codex-usage.mjs';
+import { startRefresh } from './cost-cache.mjs';
+import { readCosts } from './costs.mjs';
+import {
+  availableGiB,
+  costsPath,
+  subscriptionsPath,
+} from './desk-env.mjs';
+import {
+  BAND,
+  BOLD,
+  DIM,
+  DROP_IN,
+  DROP_W,
+  FAINT,
+  GREY,
+  LABEL,
+  OPT_BOLD,
+  OPT_GOOD,
+  OPT_GREY,
+  OPT_ON,
+  REREAD_MS,
+  R_RUNS,
+  SELECT_BG,
+  STATE_SGR,
+  SUPPLIER_BILL,
+  SUPPLIER_LABEL,
+  UNDERLINE,
+  U_NAME,
+  Usage,
+  VIEWS,
+  YOU_BOLD,
+  ZOOMS,
+  accountOf,
+  addingName,
+  andList,
+  apply,
+  auditCommand,
+  checkFlags,
+  checkKey,
+  costCheck,
+  costNameOf,
+  costsParts,
+  countOf,
+  cut,
+  daysParts,
+  dim,
+  epicIn,
+  epicShort,
+  epicsParts,
+  forecastOf,
+  forgetLogins,
+  hhmm,
+  isCommand,
+  isWrite,
+  jiraBrowseOf,
+  leversDue,
+  loadOrRefuse,
+  logPath,
+  loginLabel,
+  noSupervisor,
+  openLeversPage,
+  overviewParts,
+  parkedBadge,
+  pickKeys,
+  prToOpen,
+  printable,
+  probesDue,
+  readHidden,
+  repoParts,
+  repoPlace,
+  resolveRepo,
+  run,
+  runningOn,
+  sameAccountAs,
+  scopeWord,
+  segLine,
+  shownRepos,
+  shownState,
+  stateStamp,
+  supervisorState,
+  supplierPageParts,
+  supplierParts,
+  systemOpener,
+  target,
+  ticketParts,
+  timelineParts,
+  unusable,
+  usageLines,
+  usageOf,
+  usageParts,
+  wrap,
+  writeHidden,
+} from './desk-q-model.mjs';
+import { serverModel } from './desk-q-server.mjs';
+import { schedulerFresh } from './desk-ui-probes.mjs';
+import { pageState } from './levers-refresh.mjs';
+import {
+  defaultLogin,
+  dropNewFolder,
+  login as makeLogin,
+  makeLabelledFolder,
+  multiAccount,
+  needsPinMigration,
+  nextLoginFolder,
+  readSubscriptions,
+  signInParts,
+} from './logins.mjs';
+import {
+  PROBE_EVERY_MS,
+  probe,
+} from './usage-probe.mjs';
+import {
+  execFileSync,
+  spawn,
+} from 'node:child_process';
+import {
+  existsSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
 import { emitKeypressEvents } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { availableGiB,costsPath, subscriptionsPath } from './desk-env.mjs';
-import { describeCrash } from './batch-state.mjs';
-import { backend } from './run-by.mjs';
-import { probe, PROBE_EVERY_MS } from './usage-probe.mjs';
-import { claudeLogins } from './claude-logins.mjs';
-import { codexLogins } from './codex-usage.mjs';
-import { defaultLogin, dropNewFolder, login as makeLogin, makeLabelledFolder, multiAccount, needsPinMigration, nextLoginFolder, readSubscriptions, signInParts } from './logins.mjs';
-import { startRefresh } from './cost-cache.mjs';
-import { readCosts } from './costs.mjs';
-import { pageState } from './levers-refresh.mjs';
-import { newBuild, oneBuild } from './build-memo.mjs';
-import { serverModel } from './desk-q-server.mjs';
-import { schedulerFresh } from './desk-ui-probes.mjs';
-import { LABEL, cut, wrap, stateStamp, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, YOU_BOLD, BAND, UNDERLINE, segLine, dim,
-  timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, supplierPageParts, parkedBadge,
-  openLeversPage, leversDue, U_NAME, accountOf, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_RUNS, addingName,
-  usageParts, usageLines, usageOf, forgetLogins, overviewParts, hhmm, repoParts, logPath, ticketParts, prToOpen, shownState, shownRepos, repoPlace,
-  forecastOf, runningOn, andList, probesDue, ZOOMS, Usage, resolveRepo, isWrite, isCommand, target, apply, supervisorState, noSupervisor, readHidden, writeHidden,
-  checkFlags, loadOrRefuse, scopeWord, run, SELECT_BG, OPT_ON, OPT_BOLD, OPT_GREY, OPT_GOOD, printable, systemOpener, REREAD_MS, costCheck, jiraBrowseOf } from './desk-q-model.mjs';
 
 export * from './desk-q-model.mjs';
 
@@ -84,10 +197,6 @@ export const LEAVE_SCREEN = `${ESC}?1006l${ESC}?1000l${ESC}?25h${ESC}?1049l`;
 const MOUSE = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/g;
 const PARTIAL_MS = 30;
 const REVERSE = '7';
-// The views every place but a ticket has, in the order Tab and the number keys take them. An epic
-// has every one but Epics, Costs and Usage, and a name whose repo isn't set up here has only Costs.
-// Usage is this computer's, the same on every place that has it.
-export const VIEWS = [['queue', 'Queue'], ['timeline', 'Timeline'], ['days', 'By day'], ['epics', 'Epics'], ['costs', 'Costs'], ['usage', 'Usage']];
 const VIEW_KEYS = '←→ or 1–6 view';
 export const REORDER_HERE = 'Reorder on the Queue view (press 1). The dates follow.';
 // An epic's Queue hides the tickets a move steps past, so the order is set on the repo's.
@@ -278,10 +387,11 @@ export function interactive({
   // `layout`: where the last draw put the breadcrumb, the tabs and the rows, for a click to find them.
   // `ask`: a change waiting on y or n, shown in place of the keys; nothing else acts until it is answered.
   // `unfold`: what a, y and f show in full on a ticket's page; folded again whenever the place changes.
+  // `details`: Home's notes show their raw detail under them (d).
   // `screen`, `crumbs`: what the last build made, which a frame writes without reading anything.
   // `reading`, `held`: an input read is being handled, and the frame it will write when it ends.
   let view = null, tab = 'queue', sel = 0, selId = null, scroll = null, msg = '', cmd = null, ask = null, screen = null, crumbs = [], done = false, timer = null, probeTimer = null, checkin = false, zoom = 'auto', layout = null;
-  let unfold = new Set(), reading = false, held = null;
+  let unfold = new Set(), reading = false, held = null, details = false;
   // Usage's account check: `checked` the last one's logins by checkKey, at `checkedAt`; `checking` while
   // one runs. `saving` while a rule change or removal runs, `saveGen` counting the saves begun, and
   // `recheck` once a check that overlapped a save was dropped; `undo`, what u puts back.
@@ -374,8 +484,8 @@ export function interactive({
     }
     if (view.kind === 'overview') {
       // Home's parked note goes in its notes, not on the tab line, where a 100-column terminal cuts it.
-      return { badge: '', ...overviewParts(repos, { all: view.all, now, avail, interactive: true, checkin, width: w, badge: badge(repos), pinUsage: true, hidden: readHidden(now) }), ...claude(shownRepos(repos, view.all)),
-        keys: `↑↓ select · enter open · ${VIEW_KEYS} · a ${view.all ? 'hide repos with no batch' : 'all repos'} · c parked dates · s supervisor · v levers · h hide warnings · H show hidden warnings · ${cmdKeys}` };
+      return { badge: '', ...overviewParts(repos, { all: view.all, now, avail, interactive: true, checkin, width: w, badge: badge(repos), pinUsage: true, hidden: readHidden(now), details }), ...claude(shownRepos(repos, view.all)),
+        keys: `↑↓ select · enter open · ${VIEW_KEYS} · a ${view.all ? 'hide repos with no batch' : 'all repos'} · c parked dates · s supervisor · v levers · h hide warnings for a day · H show all warnings · d details · ${cmdKeys}` };
     }
     if (view.kind === 'repo') {
       const rp = repoPlace(repos, view.slug);
@@ -983,6 +1093,11 @@ export function interactive({
         catch (e) { msg = `Could not save the hidden warnings: ${describeCrash(e)}`; }
       }
     }
+    else if (str === 'd' && view.kind === 'overview' && tab === 'queue') {
+      // d shows each note's raw detail under it, and d again hides it.
+      if (!details && !screen?.detailed) msg = 'No note on Home has details to show.';
+      else { details = !details; msg = ''; }
+    }
     else if (str === 'z' && hasTabs() && tab === 'timeline') { zoom = ZOOMS[(ZOOMS.indexOf(zoom) + 1) % ZOOMS.length]; msg = ''; }
     else if (str === 'c' && view.kind !== 'log') {
       checkin = !checkin;
@@ -1076,6 +1191,12 @@ if (isMain && process.argv[2] === 'rollback') {
     (r.code === 2 ? console.error : console.log)(r.text);
     process.exit(r.code);
   }).catch((e) => { console.error(`desk-q rollback: ${e.message}`); process.exit(1); });
+} else if (isMain && process.argv[2] === 'audit') {
+  try {
+    const r = oneBuild(() => auditCommand(process.argv.slice(2), Date.now()));
+    console.log(r.text);
+    process.exitCode = r.code;
+  } catch (e) { console.error(e instanceof Usage ? e.message : `desk-q audit: ${describeCrash(e)}`); process.exitCode = 2; }
 } else if (isMain) {
   const argv = process.argv.slice(2);
   // Every repo is read from desk-ui's server while it answers (desk-q-server.mjs); with one repo named,

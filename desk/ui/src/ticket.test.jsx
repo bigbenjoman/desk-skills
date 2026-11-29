@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { json } from './test-server.js';
 import { NO_FILES, NO_PR, TicketPage, stateLine } from './ticket.jsx';
@@ -21,10 +21,11 @@ const DS676 = {
     model: 'opus', effort: 'high', session_id: '9f2c1e7a-44b0-4c1d-9a1e-0c5b7d2e1f00', log: '~/.desk-autopilot/bigbenjoman__desk-skills/logs/DS-676.log' },
 };
 
-function open(ticket, { path = `/t/desk-skills/${ticket.key}`, pr = null } = {}) {
+function open(ticket, { path = `/t/desk-skills/${ticket.key}`, pr = null, jira = null } = {}) {
   const get = vi.fn(async (url) => {
     if (url === `/api/repos/${SNAP.repos[0].slug}/tickets/${ticket.key}`) return json(ticket);
     if (url.endsWith('/pr') && pr) return json(pr);
+    if (url.endsWith('/jira') && jira) return json(jira);
     return json({ error: { code: 'not_found', message: 'No such route.' } }, 404);
   });
   const go = vi.fn();
@@ -115,5 +116,79 @@ describe('the PR & CI tab', () => {
     get.mockImplementation(async (url) => (url.endsWith('/jobs/9/log') ? json({ job: '9', lines: ['line 1', 'line 2'], as_of: at(10, 7) }) : json(pr)));
     fireEvent.click(screen.getByRole('button', { name: 'install' }));
     expect((await screen.findByText(/the last 2 lines/)).textContent).toBe('As of 10:07 · the last 2 lines');
+  });
+});
+
+describe('the Jira tab', () => {
+  // SV-3844 as the server's Jira read gives it (desk-ui-jira.mjs), its HTML already sanitised.
+  const SV = { ...DS676, key: 'SV-3844', title: 'Basket total rounds each line, not the order' };
+  const comments = Array.from({ length: 5 }, (_, i) => ({ author: `Reviewer ${9 - i}`, at: at(9, 50 - i), html: `<p>comment ${9 - i}</p>` }));
+  const READ = { state: 'ok', as_of: at(10, 7), issue: { key: 'SV-3844', type: 'Bug', status: 'In Progress', priority: 'High', assignee: 'Ben Lavender',
+    summary: 'Basket total rounds each line, not the order', updated: at(9, 12), url: 'https://jira.example.net/browse/SV-3844', comments, comments_total: 8,
+    description_html: '<p>Totals are off by a penny. See <a href="https://jira.example.net/browse/SV-3801" rel="noreferrer">SV-3801</a>.</p>' } };
+  const path = '/t/desk-skills/SV-3844/jira';
+  // The tab itself: the page's header above it carries the title and an Open in Jira of its own.
+  const tab = () => document.querySelector('[data-jira-state]');
+
+  it('AC1: shows the type, status, priority, assignee, summary, description, the last 5 comments, Open in Jira and As of', async () => {
+    window.desk = { openExternal: vi.fn() };
+    const { get } = open(SV, { path, jira: READ });
+    expect((await screen.findByText('In Progress')).dataset.jiraStatus).toBe('');
+    expect(get).toHaveBeenCalledWith(`/api/repos/${SNAP.repos[0].slug}/tickets/SV-3844/jira`);
+    expect(screen.getByText('· Bug ·')).toBeTruthy();
+    expect(screen.getByText('· Priority High · Assignee Ben Lavender')).toBeTruthy();
+    expect(within(tab()).getByRole('heading', { name: READ.issue.summary })).toBeTruthy();
+    expect(document.querySelector('[data-jira-description]').textContent).toBe('Totals are off by a penny. See SV-3801.');
+    expect([...document.querySelectorAll('[data-jira-comment]')].map((c) => c.textContent.split(' ')[1])).toEqual(['9', '8', '7', '6', '5']);
+    expect(screen.getByText('The last 5 of 8 comments. Open in Jira for the rest.')).toBeTruthy();
+    expect(screen.getByText(/^As of 10:07/)).toBeTruthy();
+    fireEvent.click(within(tab()).getByRole('button', { name: 'Open in Jira' }));
+    expect(window.desk.openExternal).toHaveBeenCalledWith(READ.issue.url);
+    fireEvent.click(screen.getByText('SV-3801'));
+    expect(window.desk.openExternal).toHaveBeenLastCalledWith('https://jira.example.net/browse/SV-3801');
+  });
+
+  it('AC3: a parked JIRA COMMENT gate block reads 1 Jira write waits for your approval, with the block verbatim', async () => {
+    const approve = { kind: 'jira-comment', target: 'SV-3844', body: 'Shipped in #2699: the basket total now rounds once, at the end.\n\n  Indented, kept.' };
+    open({ ...SV, state: 'parked', approve }, { path, jira: READ });
+    expect((await screen.findByText('1 Jira write waits for your approval')).tagName).toBe('B');
+    const gate = document.querySelector('[data-jira-writes] [data-gate]');
+    expect(within(gate).getByText('Jira comment on SV-3844')).toBeTruthy();
+    expect(gate.querySelector('pre').textContent).toBe(approve.body);
+    expect(within(gate).getByText('This is the exact text that will be posted.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Approve in Inbox' })).toBeNull();
+  });
+
+  it('a failed read can be tried again from the tab', async () => {
+    let n = 0;
+    const down = { state: 'error', text: "Jira isn't answering, so SV-3844 can't be read. Try Refresh in a minute." };
+    const { get } = open(SV, { path, jira: READ });
+    get.mockImplementation(async (url) => (url.endsWith('/jira') ? json(n++ ? READ : down) : json(SV)));
+    expect((await screen.findByRole('alert')).textContent).toBe(down.text);
+    fireEvent.click(within(tab()).getByRole('button', { name: 'Refresh' }));
+    expect((await screen.findByText('In Progress')).dataset.jiraStatus).toBe('');
+  });
+
+  it('a parked write that is not a Jira one is not shown here', async () => {
+    open({ ...SV, state: 'parked', approve: { kind: 'pr-body', target: '#2699', body: 'x' } }, { path, jira: READ });
+    await screen.findByText('In Progress');
+    expect(document.querySelector('[data-jira-writes]')).toBe(null);
+  });
+
+  it('AC4: a repo with no Jira site says so, with the GitHub issue link', async () => {
+    window.desk = { openExternal: vi.fn() };
+    const none = { state: 'none', text: 'studia-zendesk has no Jira site set, so tickets link to GitHub issues.', issue: { number: 212, url: 'https://github.com/acme/studia-zendesk/issues/212' } };
+    open({ ...SV, key: 'issue-212', jira_browse: null }, { path: '/t/desk-skills/issue-212/jira', jira: none });
+    expect((await screen.findByText(none.text, { exact: false })).textContent).toBe(`${none.text} Open issue #212 `);
+    fireEvent.click(screen.getByRole('button', { name: 'Open issue #212' }));
+    expect(window.desk.openExternal).toHaveBeenCalledWith(none.issue.url);
+    expect(within(tab()).queryByRole('button', { name: 'Open in Jira' })).toBe(null);
+  });
+
+  it('AC5: a refused token says to run /desk-setup', async () => {
+    const auth = { state: 'auth', text: "Jira didn't accept studia-web's token. Run /desk-setup to add a new one." };
+    open(SV, { path, jira: auth });
+    expect((await screen.findByRole('alert')).textContent).toBe(auth.text);
+    expect(within(tab()).getByRole('button', { name: 'Open in Jira' })).toBeTruthy();
   });
 });

@@ -12,6 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { isHeld, STOPPED_PREFIX, stoppedHold, bareHold, bareHoldText, heldBehindOf, holdsAmong, dateHeld, badLabelText, spinePark, planPark, childDone, leftPark, LEFT_PREFIX, waitingOnMerge, waitingOnPark, lanePark, designPark, sizePark, triagePark, labelPark, personStepPark, personInputPark, blockerHold, triageGate, needsSession, neverStep, EXIT, crashShowsPerson, readQueue, readTriage, openQuestion, prStatusOf, checksRerun, failedWhy, ownPr, shippedSet, keyPattern, doneOnPr, mergedCurrent } from './batch-state.mjs';
 import { saveAnswer, collectAnswers } from './briefing.mjs';
 import { handoffTarget, openPrOf, fetchPrHead, repointToPr, writeHandback } from './handoff.mjs';
+import { notReached } from './park-words.mjs';
 import { prNames } from './recoveries.mjs';
 import { spineMerger } from './spine-check.mjs';
 import { isSpineOf, ownsSpecsOf } from './pass/shared.mjs';
@@ -21,24 +22,27 @@ import { LIVE_MS, beatFile, parseNext } from './borrow.mjs';
 import { markRearmed } from './loop-tick.mjs';
 import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
 import { queueFile, stateDir, wakeMergeDriver, skillsDir, concurrencyLimits, SAFE_ID, BRANCH_NAME, PRODUCTION_BRANCH, configValue, configValues, repoRoot, rotateRound, sessionDefaultMode, DONTASK_WARNING,
-  ghRepo, githubHandle, ticketKind, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, cloudEnvironment, isBaseRedKey, recordStop } from './desk-env.mjs';
+  ghRepo, githubHandle, ticketKind, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf } from './desk-env.mjs';
 import { placement, featureRole, runsText, handOver } from './cloud-worker.mjs';
 import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './dir-lock.mjs';
 import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
 import { writeQueueFile, versionOf, archivePath, isArchived, archivedOf, keepPrs, recordedPr } from './queue-store.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
 import { blockersOf } from './queue-states.mjs';
-import { LEDGER_BY_ENV, queueDifference } from './queue-ledger.mjs';
-import { isSha } from './ticket-ledger.mjs';
+import { LEDGER_BY_ENV, queueDifference, ledgerOn, ledgerTarget } from './queue-ledger.mjs';
+import { isSha, append as ledgerAppend } from './ticket-ledger.mjs';
+import { closeTicket, stuckEvent } from './stuck-time.mjs';
 import { newPark, parkArgs, FINISHED, unfinished, toFront, layOrder, applySet, applySetBatch, LOCK_WAIT_MS } from './queue-writer.mjs';
 import { followOnPending, postMergeUnmade, workerMarkers, lastStage, logStage, settleSteps, unreadableFollowOn } from './harvest.mjs';
 import { workerCalls, appendDecisions, noteLine, appendNotes } from './decisions.mjs';
+import { workerFindings, addFindings, unreadableNote } from './desk-findings.mjs';
 import { SESSION_ID, transcriptOf, claimQuestion } from './claims.mjs';
 import { projectsDirs, readRegistry } from './claude-logins.mjs';
 import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBatches, ownRows } from './batches.mjs';
 import { assignPin } from './levers-auto.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { QUEUE_COMMANDS, unknownQueueCommand } from './queue-commands.mjs';
+import { coveredPark } from './covered.mjs';
 
 crashShowsPerson((e) => console.error(`queue: ${e?.message ?? e}`));
 
@@ -203,7 +207,7 @@ function pausedGone(t) {
 }
 
 // A ticket still recorded running whose worker has exited on a park, before a pass harvested it:
-// { question, since, stage, markers, notes } from its log, or null. Its worker is gone when a recorded
+// { question, since, stage, markers, notes } from its log (its DESK_FINDING lines among the markers), or null. Its worker is gone when a recorded
 // pid is dead and the agent registry, read across every login, lacks its session; a registry that
 // cannot be read, or a ticket with neither, is never taken as gone. Its park is the last ending marker
 // the worker said after the log's last `desk_spawn` line, so a park an earlier session answered is not
@@ -430,9 +434,10 @@ function requeue(q, key, { handedBack = false } = {}) {
   // The park this requeue clears, and which park in a row it was, so the decider can tell when the
   // next worker parks the same way again (decider.mjs deciderItems). A requeue that clears no park (a
   // fix try, a failed worker) ends the run: the next park is not asking again. So does one that clears
-  // a stall: the pass parked it, the worker asked nothing.
+  // a stall: the pass parked it, the worker asked nothing. Its clears-when too, so a worker parking on the
+  // same run again is not given that finished run as a timer (pass.mjs clearsWhenOf).
   const prevPark = t.state === 'parked' && t.park?.question && !wedged
-    ?{ question: String(t.park.question), since: t.park.since ?? null, requeued_at: new Date().toISOString(), round: (t.prev_park?.round ?? 0) + 1 }
+    ?{ question: String(t.park.question), since: t.park.since ?? null, requeued_at: new Date().toISOString(), round: (t.prev_park?.round ?? 0) + 1, clears_when: t.park.clears_when ?? null }
     : null;
   // A ticket admitted parked on its design kept its blockers in held_by (admit): it goes back behind the
   // ones not yet merged, never straight to a worker. A released hold clears held_by, so nothing else
@@ -459,6 +464,12 @@ function requeue(q, key, { handedBack = false } = {}) {
   const placed = toFront(q, key);
   if (calls?.entries.length) appendDecisions(calls.entries, stateDir());
   if (p?.notes.length) appendNotes(p.notes, stateDir());
+  if (p) {
+    const found = workerFindings(p.markers.filter(([k]) => k === 'DESK_FINDING').map(([, v]) => v), { ticket: key });
+    addFindings(found.entries, stateDir());
+    // A finding that did not read goes to the batch notes, so it is seen rather than dropped.
+    if (found.unreadable.length) appendNotes(found.unreadable.map((u) => noteLine(key, unreadableNote(u))), stateDir());
+  }
   save(q);
   if (pausedWip?.error) process.exitCode = EXIT.SHOW_PERSON;
   const wip = !pausedWip ? '' : `; its worker, paused at a usage limit, was gone: its work so far is ${keptText(pausedWip)}, and a new worker starts on whichever login the next spawn picks`;
@@ -467,8 +478,9 @@ function requeue(q, key, { handedBack = false } = {}) {
 
 // A lane C or D park whose step the person has done (desk-needs-you's resume on a session item), handed
 // back to a worker: it starts at Stage 4b in its worktree, on its branch, with what the person did in
-// its handoff briefing and, as a binding answer, in its briefing. Only the lane guards of requeue are
-// skipped: the person's step was the one a worker could not take.
+// its handoff briefing and, as a binding answer, in its briefing. One parked before anything was built
+// (unbuiltWhy) is requeued from the start instead, the answer in its briefing. Only the lane guards of
+// requeue are skipped: the person's step was the one a worker could not take.
 function handback(q, key, note) {
   const t = ticket(q, key);
   if (t.state !== 'parked' || isHeld(t) || spinePark(t) || planPark(t)) throw new Error(`${key} is not parked on a step of its own (state ${t.state}), so there is nothing to hand back`);
@@ -500,13 +512,17 @@ function handback(q, key, note) {
     t.branch = moved.branch;
     missing = handoffTarget({ worktree: t.worktree, branch: t.branch });
   }
-  if (missing) throw new Error(`${key}: ${missing}, so no worker can start it at Stage 4b. Finish it in an interactive session: /desk-ticket ${key}`);
+  // A park asked before anything was built (a plan-first question at Stage 2) has nothing to self-review:
+  // it starts again from the beginning, the person's answer in its briefing. Either worker needs the
+  // queued worktree on its branch: worker setup refuses a kept worktree on any other.
+  const unbuilt = unbuiltWhy(t, missing ? null : commitsPastBase(t.worktree, t.branch, baseOf(q)));
+  if (missing) throw new Error(`${key}: ${missing}, so no worker can start it${unbuilt ? '' : ' at Stage 4b'}. Finish it in an interactive session: /desk-ticket ${key}`);
   const at = new Date().toISOString();
   const was = { handoff_stage: t.handoff_stage, lane: t.lane };
   // A lane C ticket goes on as lane B, or every later requeue (a fix, an answered park) would refuse
   // it on its lane and its parks would read as session items again. A lane D one leaves its design
   // park behind with the requeue, so it needs no change.
-  Object.assign(t, { handoff_stage: '4b', ...(t.lane === 'C' ? { lane: 'B' } : {}) });
+  Object.assign(t, { handoff_stage: unbuilt ? null : '4b', ...(t.lane === 'C' ? { lane: 'B' } : {}) });
   let msg;
   try { msg = requeue(q, key, { handedBack: true }); } catch (e) {
     Object.assign(t, was);
@@ -514,10 +530,33 @@ function handback(q, key, note) {
     if (repointed) { save(q); e.message += `. Not requeued, but${repointed.slice(1)}, and the queue records it`; }
     throw e;
   }
+  const laneMoved = was.lane === 'C' ? '; lane C → B, since its session step is done' : '';
+  if (unbuilt) {
+    saveAnswer(stateDir(), key, `The person answered the question this ticket parked on for an interactive session, before anything was built: ${note}`, at);
+    return `${key} requeued from the start, not at Stage 4b (self-review), since nothing was built yet (${unbuilt}): its next worker begins at Stage 0 with the answer in its briefing${laneMoved}${repointed}; ${msg}`;
+  }
   // After the requeue, so a refused one leaves an earlier handoff briefing as it was.
   const path = writeHandback(stateDir(), { key, lane: was.lane, note, at });
   saveAnswer(stateDir(), key, `The person did the step this ticket parked for an interactive session on, and handed it back: ${note}`, at);
-  return `${key} handed back to a worker that starts at Stage 4b (self-review), with the note in ${path} and its briefing${was.lane === 'C' ? '; lane C → B, since its session step is done' : ''}${repointed}; ${msg.replace(/; it starts again at Stage 4b, where its last session was handed off/, '')}`;
+  return `${key} handed back to a worker that starts at Stage 4b (self-review), with the note in ${path} and its briefing${laneMoved}${repointed}; ${msg.replace(/; it starts again at Stage 4b, where its last session was handed off/, '')}`;
+}
+
+// Why a parked ticket was built nothing yet, or null: its park lists the build among the steps not
+// reached, or its branch holds no commits past the base (`past`, commitsPastBase's, null where unread).
+function unbuiltWhy(t, past) {
+  const built = /\bimplement\w*|^(?:the )?build\b|\bstage 3\b/i;
+  if (notReached(t.park?.question).some((s) => built.test(s))) return 'its park lists implement among the steps not reached';
+  return past?.ahead === 0 ? `its branch ${t.branch} has no commits past ${past.ref}` : null;
+}
+
+// How many commits `branch` holds past the batch's base `base`, as { ahead, ref }, read in `worktree`
+// against origin's copy of the base where it has one, else the local one; null where neither, or the
+// branch, can be read.
+function commitsPastBase(worktree, branch, base) {
+  const git = (...a) => { try { return execFileSync('git', ['-C', worktree, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; } };
+  const found = [[`origin/${base}`, `refs/remotes/origin/${base}`], [base, `refs/heads/${base}`]].find(([, r]) => git('rev-parse', '--verify', '-q', r) != null);
+  const n = found ? git('rev-list', '--count', `refs/heads/${branch}`, '--not', found[1]) : null;
+  return n == null || !/^\d+$/.test(n) ? null : { ahead: Number(n), ref: found[0] };
 }
 
 // queue.mjs stop: one running ticket's worker ended, what its worktree holds committed on its branch,
@@ -677,7 +716,9 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
   const size = String(r.size ?? '').toUpperCase();
   // A ticket labelled as the person's step is theirs whatever its lane or size: no worker takes it.
   const stepPark = labelPark(r, personStepLabels(), personInputLabels());
-  const park = stepPark ?? lanePark(r) ?? designPark(r) ?? sizePark(size);
+  // One triage found mostly covered by code the repo already has waits on the person's call, as intake
+  // refuses it (covered.mjs).
+  const park = stepPark ?? lanePark(r) ?? designPark(r) ?? sizePark(size) ?? coveredPark(r, state);
   const unknowns = (r.unknowns ?? []).length + (r.facts_error ? 1 : 0);
   // The collision check plan-batch makes, against every ticket still to finish, recorded both ways for
   // the plan and desk-q. It holds nothing: pass.mjs works out the per-file budget at spawn time from
@@ -1598,6 +1639,10 @@ switch (cmd) {
       outside.push(o.key);
     }
     save(q);
+    // Its stuck time ends at the drop: it has left the queue, so no pass names it again.
+    const at = ledgerTarget(QUEUE);
+    for (const l of closeTicket(repoStateOf(stateDir()), { batchState: stateDir(), key,
+      ledger: ledgerOn() ? (e) => ledgerAppend(at.repoDir, [stuckEvent(e, at.batch)], { by: 'queue' }) : null })) console.error(l);
     console.log(`dropped ${key} from the batch${outside.length ? `; ${outside.join(', ')} ${outside.length === 1 ? 'is' : 'are'} held behind it outside the batch until it is Done in Jira` : ''}${removed ? `; its worktree ${removed}, holding nothing origin lacks, was removed` : running && t.worktree ? `; its worker was running, so its worktree ${t.worktree} was left` : ''}`);
     break;
   }

@@ -31,13 +31,14 @@
 //                 Log growth is not progress: a hung call's heartbeat grows the log. Progress closes the
 //                 wait, and the next pass with none opens a new one from it. While the advance step holds a suite wait (suite_wait_since) the wait
 //                 is that step's: under SUITE_WAIT_CEILING_MS its clock is paused (the advance step moves
-//                 progress_at on by the wait once it ends), and past it the ceiling's own report is made.
+//                 progress_at on by the wait once it ends), and past it the ceiling's own report is made, or,
+//                 for a wait still held past suiteHoldMs, the clock runs again with the hold added to its deadline.
 //
 // The snapshot: { tickets (the queue's, as the pass read them for this step), at (the pass's time, ISO),
 // dry, slotHeld ({ <key>: [the tickets holding the slots] } for each pending handoff the spawn loop
 // left for want of a slot), collisionHeld ({ <key>: [{ file, with }] } for each pending handoff a
 // running ticket's files hold back) }. The actions are the shared `set` and `report` (pass/shared.mjs).
-import { set, say } from './shared.mjs';
+import { set, say, SUITE_WAIT_CEILING_MS } from './shared.mjs';
 import { toHandoff } from './eligibility.mjs';
 import { prStatusOf, slotWaitWords, collisionWaitWords } from '../batch-state.mjs';
 import { UNKNOWN_LIMIT_MS, unknownSpell, freshMergeRef } from '../undraft.mjs';
@@ -53,7 +54,10 @@ export const WAITS = Object.freeze({
 });
 // Stage 5 alone has the longer progress deadline: one build turn there can run long with no commit.
 export const EVIDENCE_PROGRESS_MS = 90 * MIN;
-const progressMs = (stage) => (parseInt(stage, 10) === 5 ? EVIDENCE_PROGRESS_MS : WAITS.progress.ms);
+export const progressMs = (stage) => (parseInt(stage, 10) === 5 ? EVIDENCE_PROGRESS_MS : WAITS.progress.ms);
+// How long a held suite wait pauses the progress clock: the suite-wait ceiling, or the stage's progress
+// deadline where that is longer, so a worker that only waits is never flagged within its deadline.
+export const suiteHoldMs = (stage) => Math.max(SUITE_WAIT_CEILING_MS, progressMs(stage));
 
 const MERGE_REF = /^merge ref: (.+)$/;
 
@@ -83,8 +87,13 @@ export function waitsOf(t, at, heldBy = null, collision = null) {
     // the wait follows progress_at until it is escalated. A usage hold opens none: the clock starts again
     // when it lifts.
     const stage = String(t.stage ?? '?');
+    // A suite wait held past its hold no longer owns the wait: the clock runs again, the hold paused.
     const read = t.progress_sha && typeof t.progress_sha === 'object' ? t.progress_sha : {};
-    now.progress = { id: { stage, head: read.head ?? null, pushed: read.pushed ?? null }, since: t.progress_at, follows: true, ms: progressMs(stage), owner: t.suite_wait_since != null, said: null };
+    const held = t.suite_wait_since != null;
+    const hold = suiteHoldMs(stage);
+    const pastHold = held && Date.parse(at) - t.suite_wait_since > hold;
+    now.progress = { id: { stage, head: read.head ?? null, pushed: read.pushed ?? null }, since: t.progress_at, follows: true,
+      ms: progressMs(stage) + (pastHold ? hold : 0), owner: held && !pastHold, said: null };
   }
   return now;
 }
@@ -170,12 +179,15 @@ export const baseRedWait = (rec, at) => batchWait(rec, at, (w, mins, limit) =>
 // in between. -> { rec, line }, as baseRedWait: escalated to the person once past its deadline, its line
 // said while it lasts, led by the base and its class so the decider keys it as one item. `runnable`:
 // an Actions run reports a held check, so the pass re-runs it; otherwise nothing desk re-runs turns it green.
+// `spent`: its runs have been re-run §3b "Outage re-runs per run" times at their head, so the pass stopped.
 export const OUTAGE_MS = 120 * MIN;
-export const outageWait = (rec, at, base, { runnable = true } = {}) => batchWait(rec, at, (w, mins, limit) =>
+export const outageWait = (rec, at, base, { runnable = true, spent = false } = {}) => batchWait(rec, at, (w, mins, limit) =>
   `${base}: PLATFORM OUTAGE — ${w.check} has been red on every open PR with a run of it for ${mins} minutes, since ${w.since}, ` +
   `past its ${limit}-minute deadline: no fix try is spent on it${runnable
     ? ' and the pass keeps re-running it, so check the deploy platform\'s status, and once it is back redeploy or re-run it on one PR'
-    : ', and no Actions run reports it, so nothing desk re-runs turns it green: check the deploy platform\'s status, and once it is back redeploy there or push to the PRs'}`);
+    : spent
+      ? ', and its run has been re-run as often as config §3b "Outage re-runs per run" allows and stayed red, so the pass re-runs it no more: check the deploy platform\'s status, and once it is back re-run it or push to the PRs'
+      : ', and no Actions run reports it, so nothing desk re-runs turns it green: check the deploy platform\'s status, and once it is back redeploy there or push to the PRs'}`);
 
 export function decideDeadlines(snap) {
   const actions = [];

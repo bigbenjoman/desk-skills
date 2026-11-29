@@ -1,10 +1,12 @@
 // Time stuck by cause: each park, hold and stall a ticket sits in, as an interval with its cause, and the
 // hours per cause per repo per ISO week (UTC, Monday to Monday). A pass hands stuckStep the causes it
-// sees each ticket in (a parked ticket's park kind and failure class; a spawn the pass held, for the
+// sees each ticket in (a parked ticket's park kind and failure class, or the person's step, a put-off
+// question or an unpromoted blocker; a merge hold on a done ticket's PR; a spawn the pass held, for the
 // tickets it kept waiting: usage, memory harm by signal, low memory, the lock, the test lock queue, a
 // collision with a running ticket's files, a red base, a gate reviewer down) and the step diffs them
 // against the batch's open intervals: a new cause opens one (from the park's `since`, else the pass's
-// time), a cause gone closes it at the pass's time. Each opening and closing is one line of the repo's
+// time), a cause gone closes it at the pass's time, and a ticket finished closes its own at its finish
+// (a dropped one at its drop, closeTicket). Each opening and closing is one line of the repo's
 // <state>/stuck-intervals.jsonl, appended (the latest line per interval wins, a cut line is skipped),
 // and one `stuck` event in the ticket ledger where the ledger lever is on, written first:
 //   { key, batch, created, cause, start, end (null while open), recorded }
@@ -25,6 +27,8 @@ import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import { keys, prClosed } from './queue-store.mjs';
+import { unpromotedHolds } from './batch-state.mjs';
 
 const fileOf = (state) => join(state, 'stuck-intervals.jsonl');
 const linksFile = (state) => join(state, 'stuck-links.json');
@@ -43,6 +47,42 @@ const TOP = 3;
 
 // A parked ticket's cause: its park kind (queue-states.mjs PARK_KINDS), and its failure class where set.
 const parkCause = (kind, cls) => `park: ${kind ?? 'question'}${cls ? ` (${cls})` : ''}`;
+
+// The causes a park's kind and class do not name: a done ticket whose open PR a merge hold keeps, a
+// ticket waiting on the person's own step, a park whose question the person put off, and a hold
+// behind a blocker merged only into a branch that is not yet on the default branch.
+export const MERGE_HELD = 'merge-held', PERSON_WAIT = 'person-wait', PUT_OFF = 'put-off', UNPROMOTED = 'unpromoted';
+// The causes a parked ticket's park stands under: its kind's and class's, or one of the four above.
+const parkish = (cause) => String(cause).startsWith('park: ') || [MERGE_HELD, PERSON_WAIT, PUT_OFF, UNPROMOTED].includes(cause);
+
+// When queue ticket `t` finished, as an ISO time (`now` where it records none), or null while it has
+// not: failed, or done with no PR of its own, or done on a PR that merged or closed unmerged. Its latest
+// merge (`merge`) must be of its PR: merged_at keeps the first merge, so a ticket sent back for more
+// work and done on a new PR has not finished until that one merges.
+export function finishedAt(t, now) {
+  if (t?.state === 'failed') return t.updated_at ?? now;
+  if (t?.state !== 'done') return null;
+  const pr = t.result?.pr;
+  if (pr == null) return t.merged_at ?? t.updated_at ?? now;
+  if (prClosed(t)) return t.updated_at ?? now;
+  if (!t.merged_at || (t.merge?.pr != null && Number(t.merge.pr) !== Number(pr))) return null;
+  return t.merge?.at ?? t.merged_at;
+}
+
+// Which of those queue ticket `t` waits under at `now`, null for none: `kind` is its park kind
+// (batch-state.mjs parkKind), `putOff` whether the person put its question off (not-now.mjs), and
+// `personHold` whether a blocker it is held behind is the person's own step. A merge hold on a done
+// ticket's PR, open and unmerged, is the person's steps it merges after (merge_after), the batch's merge
+// order (merge_order), or the merge driver's `merge hold:` note.
+export function waitCause(t, { kind = null, putOff = false, personHold = false, now = new Date().toISOString() } = {}) {
+  if (t?.state === 'parked') {
+    if (kind === 'person-step' || personHold) return PERSON_WAIT;
+    if (putOff) return PUT_OFF;
+    return unpromotedHolds(t, ms(now)).length ? UNPROMOTED : null;
+  }
+  if (t?.state !== 'done' || t.result?.pr == null || finishedAt(t, now) != null) return null;
+  return keys(t.merge_after).length || keys(t.merge_order).length || String(t.merge_blocked ?? '').startsWith('merge hold:') ? MERGE_HELD : null;
+}
 
 // The cause of the spawn hold a pass's metrics count (`why`: usage, memory or lock) or, with none of
 // those, of the hold that kept every spawn (`held`, pass/eligibility.mjs's words); `harm` is the
@@ -119,35 +159,71 @@ function record(state, entry) {
   appendFileSync(f, `${lead}${JSON.stringify(entry)}\n`);
 }
 
+// Writes one opening or closing: its ledger event first, where `ledger` is set, then its line, each
+// failure said in `lines`.
+const writer = (state, ledger, lines) => (entry) => {
+  const what = `${entry.key}'s ${entry.cause} interval`;
+  if (ledger) {
+    try { ledger(entry); } catch (e) { lines.push(`stuck time: ${what} could not be added to the ticket ledger (${String(e?.message ?? e).split('\n')[0]}); the next pass tries again`); return; }
+  }
+  try { record(state, entry); } catch (e) { lines.push(`stuck time: ${what} could not be recorded (${String(e?.message ?? e).split('\n')[0]})`); }
+};
+
+// The ticket ledger's `stuck` event for interval `e`, in ledger batch `batch`, under an id the interval fixes.
+export const stuckEvent = (e, batch) => ({ id: `stuck:${e.key}:${e.cause}:${e.start}:${e.end == null ? 'open' : 'close'}`, type: 'stuck', batch, key: e.key,
+  data: { cause: e.cause, start: e.start, end: e.end } });
+
+// Closes ticket `key`'s open intervals in the batch whose state folder is `batchState` at `at`, never
+// before one's start: a dropped ticket leaves the queue, so no pass names it again. `ledger` as
+// stuckStep's. -> the lines saying what could not be written.
+export function closeTicket(state, { batchState, key, at = new Date().toISOString(), ledger = null }) {
+  const id = batchIdentity(batchState);
+  if (!id) return [];
+  const lines = [];
+  const write = writer(state, ledger, lines);
+  for (const e of readIntervals(state)) {
+    if (e.end != null || e.key !== key || batchOf(e.batch, e.created) !== batchOf(id.name, id.created)) continue;
+    write({ ...e, end: ms(at) < ms(e.start) ? e.start : at, recorded: at });
+  }
+  return lines;
+}
+
 // One pass's step for batch `batch` (null for the standing one), whose state folder is `batchState`
-// (its first pass notes there when it began). `parked`: [{ key, kind, class, since }]
-// for each parked ticket; `waits`: [{ key, cause }] for each ticket a hold or stall kept waiting this
-// pass. `ledger(entry)`, where the ledger lever is on, appends its event under an id fixed by the
-// interval and throws on a failed write: the change is then not recorded, so the next pass makes it
-// again. -> the pass's report lines (only what could not be written).
-export function stuckStep(state, { batch = null, batchState = null, parked = [], waits = [], ledger = null, now = new Date().toISOString() }) {
+// (its first pass notes there when it began). `parked`: [{ key, kind, class, since, cause? }]
+// for each parked ticket, `cause` (waitCause) standing in for its kind and class where set; `waits`:
+// [{ key, cause }] for each ticket a hold or stall kept waiting this pass; `finished`: [{ key, at }] for
+// each ticket done or failed (finishedAt), whose open intervals close at `at` (held between their start
+// and the pass) and which opens none (a dropped ticket's close at its drop, closeTicket). A park whose
+// cause changes opens the new one at the pass. `ledger(entry)`, where the ledger lever is on, appends its event
+// under an id fixed by the interval and throws on a failed write: the change is then not recorded, so
+// the next pass makes it again. -> the pass's report lines (only what could not be written).
+export function stuckStep(state, { batch = null, batchState = null, parked = [], waits = [], finished = [], ledger = null, now = new Date().toISOString() }) {
   let created = batchIdentity(batchState)?.created ?? null;
   if (batchState && !created) {
     try { writeJsonAtomic(batchFile(batchState), { name: batch, created: now }); created = now; } catch { /* written by the next pass */ }
   }
+  const ended = new Map((finished ?? []).filter((f) => f?.key).map((f) => [f.key, f.at]));
+  const open = readIntervals(state).filter((e) => e.end == null && batchOf(e.batch, e.created) === batchOf(batch, created));
+  // A park whose cause changes while it stays parked (a question put off, a hold whose blocker turns out
+  // unpromoted) opens its new cause at the pass: the old one already holds the time up to it.
+  const parkOpen = new Map(open.filter((e) => parkish(e.cause)).map((e) => [e.key, e.cause]));
   const want = new Map();
   for (const p of parked) {
-    if (!p?.key) continue;
-    const since = Number.isFinite(ms(p.since)) && ms(p.since) <= ms(now) ? p.since : now;
-    want.set(pair(p.key, parkCause(p.kind, p.class)), { key: p.key, cause: parkCause(p.kind, p.class), start: since });
+    if (!p?.key || ended.has(p.key)) continue;
+    const cause = p.cause ?? parkCause(p.kind, p.class);
+    const since = Number.isFinite(ms(p.since)) && ms(p.since) <= ms(now) && !(parkOpen.has(p.key) && parkOpen.get(p.key) !== cause) ? p.since : now;
+    want.set(pair(p.key, cause), { key: p.key, cause, start: since });
   }
-  for (const w of waits) if (w?.key && w.cause && !want.has(pair(w.key, w.cause))) want.set(pair(w.key, w.cause), { key: w.key, cause: w.cause, start: now });
-  const open = readIntervals(state).filter((e) => e.end == null && batchOf(e.batch, e.created) === batchOf(batch, created));
-  const lines = [];
-  const write = (entry) => {
-    const what = `${entry.key}'s ${entry.cause} interval`;
-    if (ledger) {
-      try { ledger(entry); } catch (e) { lines.push(`stuck time: ${what} could not be added to the ticket ledger (${String(e?.message ?? e).split('\n')[0]}); the next pass tries again`); return; }
-    }
-    try { record(state, entry); } catch (e) { lines.push(`stuck time: ${what} could not be recorded (${String(e?.message ?? e).split('\n')[0]})`); }
+  for (const w of waits) if (w?.key && w.cause && !ended.has(w.key) && !want.has(pair(w.key, w.cause))) want.set(pair(w.key, w.cause), { key: w.key, cause: w.cause, start: now });
+  const endOf = (e) => {
+    const at = ended.get(e.key);
+    if (!Number.isFinite(ms(at)) || ms(at) >= ms(now)) return now;
+    return ms(at) < ms(e.start) ? e.start : at;
   };
+  const lines = [];
+  const write = writer(state, ledger, lines);
   for (const e of open) {
-    if (!want.has(pair(e.key, e.cause))) write({ key: e.key, batch, created, cause: e.cause, start: e.start, end: now, recorded: now });
+    if (!want.has(pair(e.key, e.cause))) write({ key: e.key, batch, created, cause: e.cause, start: e.start, end: endOf(e), recorded: now });
   }
   const opened = new Set(open.map((e) => pair(e.key, e.cause)));
   for (const [k, w] of want) if (!opened.has(k)) write({ ...w, batch, created, end: null, recorded: now });
@@ -201,8 +277,10 @@ const weekName = (start) => {
   return `${y}-W${String(Math.floor((thu - Date.UTC(y, 0, 1)) / WEEK_MS) + 1).padStart(2, '0')}`;
 };
 
-// A deliberate hold (`park: hold`, with or without its class) rather than a stall someone can act on.
-export const isHold = (cause) => cause === parkCause('hold') || String(cause).startsWith(`${parkCause('hold')} (`);
+// A deliberate hold (`park: hold`, with or without its class, a merge hold, a question put off) rather
+// than a stall someone can act on.
+export const isHold = (cause) => cause === parkCause('hold') || String(cause).startsWith(`${parkCause('hold')} (`)
+  || cause === MERGE_HELD || cause === PUT_OFF;
 
 // Repo state `state`'s time stuck in the ISO week `weeksAgo` before the one holding `now`: each cause with
 // its hours, tickets and tracking issue, most hours first, and the same split into the stalls and the
@@ -239,10 +317,20 @@ export function weekSummary(state, { now = Date.now(), weeksAgo = 0, live = null
 export const fmtHours = (h) => `${h < 10 ? h.toFixed(1) : Math.round(h)}h`;
 const many = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
+// A recorded cause in the words a person reading the line knows it by; any other is shown as recorded.
+const CAUSE_NAMES = {
+  'suite starts this pass': 'waiting for the test suite', 'test lock queue': 'queued for the test lock', collision: 'waiting on shared files',
+  'base red': 'base branch red', 'gate reviewer down': 'outside reviewer down', usage: 'usage limit', lock: "waiting for the repo's shared-cap lock",
+  'memory: low available': 'low memory', maintenance: 'maintenance window', budget: 'batch budget', 'health check': 'health check failing', config: 'a config row',
+  [MERGE_HELD]: 'held for a merge', [PERSON_WAIT]: 'waiting on your step', [PUT_OFF]: 'question put off', [UNPROMOTED]: 'blocker not yet on the default branch',
+};
+export const causeName = (cause) => CAUSE_NAMES[cause]
+  ?? String(cause).replace(/^memory harm: (.*)$/, 'memory harm ($1)').replace(/^park: ([^(]*?)( \((.*)\))?$/, (_, kind, __, cls) => `parked: ${kind}${cls ? `, ${cls}` : ''}`);
+
 // The summary as one line, or null with no ticket stuck that week.
 export function stuckLine(s) {
   if (!s?.tickets) return null;
-  const top = s.causes.slice(0, TOP).map((c) => `${c.cause} ${fmtHours(c.hours)} (${many(c.tickets, 'ticket')}${c.link ? `, ${c.link.ref}` : ''})`);
+  const top = s.causes.slice(0, TOP).map((c) => `${causeName(c.cause)} ${fmtHours(c.hours)} (${many(c.tickets, 'ticket')}${c.link ? `, ${c.link.ref}` : ''})`);
   return `time parked by cause, week ${s.week}: ${fmtHours(s.hours)} over ${many(s.tickets, 'ticket')}; top: ${top.join(' · ')}`;
 }
 

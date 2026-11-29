@@ -1,0 +1,3 @@
+# A suite's covers list (a `covers-file:` line, tests/scope_sections.mjs): one path or glob per line, so
+# two branches that each add a line merge without a conflict.
+tests/*.covers merge=union

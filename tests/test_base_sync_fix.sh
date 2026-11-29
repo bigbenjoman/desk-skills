@@ -196,6 +196,17 @@ check "DS-1034 AC1 a sync conflict with nothing to spawn and a live sibling batc
   'grep -q "^base-feat-x .*conflict fix try 1 of 2 on feat/x" "$T/spawns" && [[ "$out" != *"starts once a worker may"* ]]'
 rm -f "$SIB"
 
+# DS-1061: with person-use on and its floor full (a floor of 0), the sync's conflict fix still starts.
+# Feature mode holds every new ticket here anyway, so the floor holding one is test_pass_spawns.sh's.
+printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `person-use` | `on` | test |\n| `person-baseline-gb` | `1` | test |\n| `person-use-gb` | `2` | test |\n| `person-baseline-cpu` | `1` | test |\n| `person-use-cpu` | `8` | test |\n| `person-use-floor` | `0` | test |\n' > "$T/machine-pu.md"
+printf '  100     1 4194304 10.0 /Applications/IDE.app/ide\n' > "$T/ps-pu.out"
+# Input 30 s ago turns the mode on, so this computer's own idle time never decides it.
+echo 30 > "$T/idle-pu.txt"
+: > "$T/spawns"; fresh bperson; feature; fixrow yes; conflict; age_probes
+out=$(AUTOPILOT_PERSON_USE=on AUTOPILOT_PERSON_USE_PS="$T/ps-pu.out" AUTOPILOT_PERSON_IDLE="$T/idle-pu.txt" DESK_MACHINE="$T/machine-pu.md" node "$B/pass.mjs" 2>&1); rc=$?
+check "DS-1061 AC3 with person-use on and its floor full, the base sync's conflict fix try 1 starts that pass" \
+  'grep -q "^base-feat-x .*conflict fix try 1 of 2 on feat/x" "$T/spawns" && [[ "$out" == *"local cap 0"* ]] && [[ "$out" != *"starts once a worker may"* ]]'
+
 # DS-1034 AC2: a spawn of the fix worker that is refused spends no try, and the next pass tries again;
 # after 3 refused starts the conflict is the person's, naming the file and why.
 cat > "$T/desk/bin/spawn-worker.sh" <<EOF

@@ -41,6 +41,7 @@ config(){ mkdir -p "$T/cfg/repos/acme__widgets"; cat > "$T/cfg/repos/acme__widge
 | \`jira-create\` | Create a ticket | \`ask\` | \`yes\` |
 | \`jira-edit\` | Edit a ticket | \`ask\` | \`${JIRA_EDIT:-yes}\` |
 ${GH_ISSUE_EDIT:+| \`gh-issue-edit\` | Edit an issue body | \`ask\` | \`$GH_ISSUE_EDIT\` |
+}${ASSIGN_SELF:+| \`jira-assign-self\` | Assign your ticket to yourself | \`yes\` | \`$ASSIGN_SELF\` |
 }${JUDGEMENT:+| \`autopilot-judgement\` | Take calls outside the ask categories | \`yes\` | \`$JUDGEMENT\` |}
 
 ## 3b. Cost and autonomy
@@ -69,6 +70,7 @@ echo "\$*" >> "$T/jira.calls"
 [ "\$1" = get ] && [ -f "$T/get/\$2.fails" ] && { echo "desk-jira: HTTP 404 from Jira" >&2; exit 1; }
 [ "\$1" = link ] && [ -f "$T/link.fails" ] && { echo "desk-jira: HTTP 400 from Jira" >&2; exit 1; }
 [ "\$1" = link ] && { echo "linked: \$2 blocks \$4 (read back)"; exit 0; }
+[ "\$1" = assign ] && { [ -f "$T/get/\$2.json" ] && jq -c --arg a "\$3" '.fields.assignee = {accountId: \$a, displayName: "Ben"}' "$T/get/\$2.json" > "$T/get/\$2.tmp" && mv "$T/get/\$2.tmp" "$T/get/\$2.json"; echo "assigned \$2 - read back:"; exit 0; }
 [ "\$1" = fields ] && { [ -f "$T/fields.fails" ] && { echo "desk-jira: HTTP 503 from Jira" >&2; exit 1; }; printf 'customfield_10208\tT-shirt\toption\ncustomfield_10207\tLaunch Priority\toption\ncustomfield_10513\tTeam / Squad (owner)\toption\ncustomfield_10300\tSize\toption\ncustomfield_10301\t2nd Approver\tstring\n'; exit 0; }
 [ "\$1" = meta ] && { printf '== %s\n  customfield_10207 (Launch Priority) allows: P0, P1, P2\n  customfield_10513 (Team / Squad (owner)) allows: Core, Growth, None\n' "\$2"; exit 0; }
 [ -f "$T/search.fails" ] && { echo "desk-jira: HTTP 503 from Jira" >&2; exit 1; }
@@ -140,6 +142,8 @@ case "\$*" in
   "pr list "*"--head "*) [ -f "$T/promos.fails" ] && exit 1
     node -e 'const a = process.argv, h = a[a.indexOf("--head") + 1], b = a[a.indexOf("--base") + 1], s = a[a.indexOf("--state") + 1]; let v = []; try { v = JSON.parse(require("fs").readFileSync("$T/promos.json", "utf8")); } catch {} console.log(JSON.stringify(v.filter((p) => p.headRefName === h && p.baseRefName === b && (!p.state || p.state === s))))' -- "\$@" ;;
   "pr list "*) cat "$T/prs.json" 2>/dev/null || echo "[]" ;;
+  "issue view "*"--json assignees"*) cat "$T/issues/\$3.assignees" 2>/dev/null || echo '{"assignees":[{"login":"someone"}]}' ;;
+  "issue edit "*"--add-assignee @me"*) echo "\$*" >> "$T/assign.calls"; echo '{"assignees":[{"login":"me"}]}' > "$T/issues/\$3.assignees" ;;
   "issue view "*) cat "$T/issues/\$3.md" ;;
   "issue edit "*) echo "\$*" >> "$T/issue-edit.calls"; cat "\$7" > "$T/issues/\$3.md" ;;
   "api repos/"*"/contents/.github/workflows?ref="*) [ -d "$T/wf" ] && echo .github/workflows/ci.yml || exit 1 ;;
@@ -869,7 +873,11 @@ check "#1312 and not one merged and not gone round again, as before" '[ -z "$mer
 unpromoted(){ (cd "$T/repo" && node -e 'import(process.argv[2]).then((m) => console.log(JSON.stringify(m.unpromotedBase(process.argv[1], "main"))))' "$1" "$T/bin/intake.mjs"); }
 check "DS-811 a blocker merged into a branch with no promotion PR names the branch and none" '[ "$(unpromoted L-3)" = "{\"branch\":\"epic/L3\",\"pr\":null,\"state\":\"none\"}" ]'
 printf '%s\n' '[{"number":96,"headRefName":"epic/L3","baseRefName":"main","isDraft":false,"statusCheckRollup":[{"name":"lint","status":"COMPLETED","conclusion":"SUCCESS"},{"name":"test","status":"COMPLETED","conclusion":"FAILURE"}]}]' > "$T/promos.json"
-check "DS-811 a promotion PR with a failed check is red" '[ "$(unpromoted L-3)" = "{\"branch\":\"epic/L3\",\"pr\":96,\"state\":\"red\"}" ]'
+check "DS-811 a promotion PR with a failed check is red, naming it" '[ "$(unpromoted L-3)" = "{\"branch\":\"epic/L3\",\"pr\":96,\"state\":\"red\",\"failing\":[\"test\"]}" ]'
+printf '%s\n' '[{"number":96,"headRefName":"epic/L3","baseRefName":"main","isDraft":true,"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY","statusCheckRollup":[]}]' > "$T/promos.json"
+check "DS-1102 AC1 a promotion PR in conflict with its base is conflicting, draft or not" '[ "$(unpromoted L-3)" = "{\"branch\":\"epic/L3\",\"pr\":96,\"state\":\"conflicting\"}" ]'
+printf '%s\n' '[{"number":96,"headRefName":"epic/L3","baseRefName":"main","isDraft":true,"mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","statusCheckRollup":[{"name":"test","status":"COMPLETED","conclusion":"FAILURE"}]}]' > "$T/promos.json"
+check "DS-1102 AC2 a draft promotion PR with a failed check is red, not draft" '[ "$(unpromoted L-3)" = "{\"branch\":\"epic/L3\",\"pr\":96,\"state\":\"red\",\"failing\":[\"test\"]}" ]'
 printf '%s\n' '[{"number":96,"headRefName":"epic/L3","baseRefName":"main","isDraft":false,"statusCheckRollup":[{"name":"test","workflowName":"ci","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-18T10:00:00Z","detailsUrl":"https://github.com/a/b/actions/runs/1/job/1"},{"name":"test","workflowName":"ci","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-18T11:00:00Z","detailsUrl":"https://github.com/a/b/actions/runs/2/job/2"}]}]' > "$T/promos.json"
 check "DS-811 a check that failed and then passed on a later run is not red" '[ "$(unpromoted L-3)" = "{\"branch\":\"epic/L3\",\"pr\":96,\"state\":\"open\"}" ]'
 printf '%s\n' '[{"number":97,"headRefName":"epic/L3","baseRefName":"main","isDraft":true,"statusCheckRollup":[]}]' > "$T/promos.json"
@@ -919,7 +927,11 @@ cat > "$T/bin/plan-batch.mjs" <<EOF
 import { existsSync, readFileSync, appendFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 const s = process.env.DESK_AUTOPILOT_STATE, epic = process.env.DESK_BATCH, seed = Boolean(process.env.AUTOPILOT_WRITE_QUEUE);
-const keys = process.argv.slice(2).filter((a) => a !== '--json');
+const keys = process.argv.slice(2).filter((a, i, all) => a !== '--json' && a !== '--assign' && all[i - 1] !== '--assign');
+// While \$T/assign.ask exists, §3 jira-assign-self is ask (#1591): every key is unassigned, so the plan
+// asks once per key, and a seed without --assign yes is refused and seeds nothing.
+const askAssign = existsSync('$T/assign.ask'), answered = process.argv.includes('--assign');
+if (askAssign && seed && !answered) { console.log(JSON.stringify({ status: 'error', code: 11, message: 'the queue is not seeded: ' + keys.join(' ') + ' are unassigned: seed again with --assign yes' })); process.exit(11); }
 appendFileSync('$T/plan.calls', epic + ' ' + process.argv.slice(2).join(' ') + (seed ? ' (seed)' : '') + '\n');
 const plan = existsSync(s + '/feature.json') ? JSON.parse(readFileSync(s + '/feature.json', 'utf8')) : null;
 const owner = plan?.owners?.AC1;
@@ -929,6 +941,7 @@ const message = ['FEATURE MODE — on', plan ? '  AC1 owner ' + plan.owners.AC1 
 // queue and asks the person, as plan-batch's hand-over does.
 const refused = keys.filter((k) => existsSync('$T/refused.' + k));
 const needs = [...(plan?.spine && keys.includes(plan.spine) ? [] : [{ ticket: epic, why: 'feature_plan', detail: 'the plan' }]), ...qs.map((q) => ({ ticket: epic, why: 'question', detail: q })),
+  ...(askAssign && !seed ? keys.map((k) => ({ ticket: k, why: 'question', detail: keys.join(' ') + ' are unassigned: seed with --assign yes' })) : []),
   ...(seed ? refused.map((k) => ({ ticket: k, why: 'question', detail: k + ' was not admitted in acme/web (the queue is locked): admit it there with node intake.mjs admit ' + k })) : [])];
 if (seed) {
   const q = (...a) => execFileSync(process.execPath, ['$T/bin/queue.mjs', ...a], { stdio: 'ignore' });
@@ -1097,7 +1110,7 @@ editor '{"plan": {"draft": "Spine: one strict expected-fail spec for AC1\nIt lan
 answer E-12 "make E-14 own AC1, not E-13"; out=$(btick)
 check "DS-354 AC2: the edit is applied to the plan" '[ "$(node -e "const f=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\")); console.log(f.owners.AC1, f.spine)" "$ES/E-12/feature.json")" = "E-14 E-11" ] && grep -q "^Edited on your answer: make E-14 own AC1, not E-13$" "$ES/E-12/plan.md"'
 check "DS-354 AC2: the spine is filed under the epic from the edited draft" 'grep -q "^create Story Spine: one strict expected-fail spec for AC1 $ES/E-12/spine.md parent=E-12$" "$T/jira.calls" && grep -q "^It lands the AC1 spec.$" "$ES/E-12/spine.md" && [ -f "$ES/E-12/triage/E-11.json" ]'
-check "DS-354 AC2: the batch starts, seeded spine first, with no second needs-you round" 'grep -q "^E-12 --json E-11 E-13 E-14 (seed)$" "$T/plan.calls" && [ "$(eget E-12 tickets.E-12)" = undefined ] && [ "$(eget E-12 tickets.E-11.state)" = triaged ] && [ "$(eget E-12 tickets.E-11.park)" = null ] && [ "$(eget E-12 tickets.E-14.held_by)" = E-11 ]'
+check "DS-354 AC2: the batch starts, seeded spine first, with no second needs-you round" 'grep -q "^E-12 --json --assign yes E-11 E-13 E-14 (seed)$" "$T/plan.calls" && [ "$(eget E-12 tickets.E-12)" = undefined ] && [ "$(eget E-12 tickets.E-11.state)" = triaged ] && [ "$(eget E-12 tickets.E-11.park)" = null ] && [ "$(eget E-12 tickets.E-14.held_by)" = E-11 ]'
 check "DS-354 AC2: the batch's log says what was done" 'grep -q "^your edit to E-12.s plan was applied$" "$ES/E-12/supervisor.log" && grep -q "^E-12.s feature batch started on feat/E-12-edited, with its spine E-11 first: 2 children seeded by plan-batch$" "$ES/E-12/supervisor.log"'
 
 # AC1: approved as it stands. The edited batch above is cleared away, so a second epic can start.
@@ -1108,8 +1121,21 @@ cat > "$T/claude.out" <<'EOF'
 EOF
 out=$(admit E-15 --by ben); n=$(count "$T/claude.calls")
 answer E-15 start; out=$(btick)
-check "DS-354 AC1: an approved plan starts the feature batch on its feature branch" '[ "$(eget E-15 base)" = feat/E-15-approved ] && [ "$(eget E-15 tickets.E-15)" = undefined ] && [ "$(eget E-15 tickets.E-11.state)" = triaged ] && [ "$(eget E-15 tickets.E-16.held_by)" = E-11 ] && grep -q "^E-15 --json E-11 E-16 (seed)$" "$T/plan.calls"'
+check "DS-354 AC1: an approved plan starts the feature batch on its feature branch" '[ "$(eget E-15 base)" = feat/E-15-approved ] && [ "$(eget E-15 tickets.E-15)" = undefined ] && [ "$(eget E-15 tickets.E-11.state)" = triaged ] && [ "$(eget E-15 tickets.E-16.held_by)" = E-11 ] && grep -q "^E-15 --json --assign yes E-11 E-16 (seed)$" "$T/plan.calls"'
 check "DS-354 AC1: no editor runs on a plain start" '[ "$(count "$T/claude.calls")" = "$n" ] && grep -q "^E-15.s feature batch started on feat/E-15-approved, with its spine E-11 first: 1 child seeded by plan-batch$" "$ES/E-15/supervisor.log"'
+
+# #1591: at jira-assign-self ask, the plan says starting assigns the unassigned children, and the
+# person's start seeds with --assign yes, so the batch starts rather than being refused again.
+rm -rf "$EB/E-15" "$ES/E-15"; touch "$T/assign.ask"
+rec E-96 A '"summary":"an unassigned child"'; printf 'E-96\n' > "$T/children/E-95"; rec E-95 A '"type":"Epic","branch":"feat/E-95-assign"'
+cat > "$T/claude.out" <<'EOF'
+{"type":"result","total_cost_usd":0.12,"result":"Drafted.\nPLAN_RESULT: {\"draft\": \"Spine: the AC1 spec\", \"owners\": {\"AC1\": \"E-96\"}}"}
+EOF
+out=$(admit E-95 --by ben)
+check "#1591 at ask, the plan the person reads says starting assigns the unassigned children to them" 'grep -q "^Starting it assigns E-96 to you, as no one has it: your start is the answer to the assign question above.$" "$ES/E-95/plan.md"'
+answer E-95 start; out=$(btick)
+check "#1591 at ask, the person's start seeds the feature batch with --assign yes, and it starts" '[ "$(tail -1 "$T/plan.calls")" = "E-95 --json --assign yes E-11 E-96 (seed)" ] && [ "$(eget E-95 tickets.E-95)" = undefined ] && [ "$(eget E-95 tickets.E-96.held_by)" = E-11 ] && grep -q "^E-95.s feature batch started on feat/E-95-assign" "$ES/E-95/supervisor.log"'
+rm -rf "$EB/E-95" "$ES/E-95"; rm -f "$T/assign.ask"
 
 # DS-591: a child the seed takes out because its own repo refused it still reaches the person: the epic
 # stays, parked on the refusal, where needs-you and the digest read it, and the rest of the batch starts.
@@ -1384,6 +1410,29 @@ rec VO-1 A '"verify_only":true,"already_met":["AC1: src/a.js:12 retries","AC2: s
 out=$(admit VO-1 --by ben); rc=$?
 check "DS-394 AC4: a ticket whose every criterion is already met is admitted as verify-only" '[ $rc -eq 0 ] && [ "$(qget tickets.VO-1.state)" = triaged ] && grep -q "^admitted VO-1 by ben into batch b1 (lane A, size S, verify-only)$" <<< "$out"'
 
+# ---- issue-1771: a ticket an existing harness already mostly covers is refused, with one question --------
+# cover <covered> <total>: one existing_coverage finding on apps/vera/e2e's journeys.
+cover(){ printf '"existing_coverage":[{"path":"apps/vera/e2e","target":"routes already scanned by its journeys","covered":%s,"total":%s}]' "$1" "$2"; }
+covasks(){ jq -c '[.asks[] | select(.text | startswith("CV-1 is already covered")) | .options]' "$T/state/asks.json" 2>/dev/null; }
+rec CV-1 A "$(cover 14 20)"; rec CV-2 A "$(cover 3 20)"; rec CV-3 A
+out=$(admit CV-1 --by ben); rc=$?
+check "issue-1771 AC2: a ticket covered 14 of 20 is refused, naming the path and the share" '[ $rc -eq 11 ] && [ "$(qget tickets.CV-1)" = undefined ] && grep -q "^not admitted CV-1: already covered by apps/vera/e2e: 14 of 20 routes already scanned by its journeys" <<< "$out"'
+check "issue-1771 AC2: it puts one needs-you question: build, narrow or drop" '[ "$(covasks)" = "[[\"build\",\"narrow\",\"drop\"]]" ]'
+out=$(admit CV-1 --by ben); rc=$?
+check "issue-1771 AC2: refused again, it still asks the question once" '[ $rc -eq 11 ] && [ "$(covasks)" = "[[\"build\",\"narrow\",\"drop\"]]" ]'
+out=$(admit CV-2 --by ben); rc=$?
+check "issue-1771 AC2: a ticket covered 3 of 20 is admitted, with no already covered refusal" '[ $rc -eq 0 ] && [ "$(qget tickets.CV-2.state)" = triaged ] && ! grep -q "already covered" <<< "$out"'
+out=$(admit CV-3 --by ben); rc=$?
+check "issue-1771 AC4: a ticket with no existing coverage is admitted" '[ $rc -eq 0 ] && [ "$(qget tickets.CV-3.state)" = triaged ]'
+id=$(jq -r '.asks[] | select(.text | startswith("CV-1 is already covered")) | .id' "$T/state/asks.json")
+node -e 'import(process.argv[1]).then((m) => m.answerAsk(process.argv[2], Number(process.argv[3]), { chose: "build" }))' "$T/bin/asks.mjs" "$T/state" "$id"
+out=$(admit CV-1 --by ben); rc=$?
+check "issue-1771 AC2: answered build, /desk-admit admits it" '[ $rc -eq 0 ] && [ "$(qget tickets.CV-1.state)" = triaged ] && [ "$(covasks)" = "[]" ]'
+tracker '`project = ACME`'; rec CV-4 A "$(cover 14 20)"
+echo '{"issues":[{"key":"CV-4","fields":{"status":{"name":"To Do","statusCategory":{"key":"new"}}}}]}' > "$T/search.json"; out=$(intake)
+check "issue-1771 AC2: standing intake refuses a mostly covered ticket and puts the same one question" '[ "$(qget tickets.CV-4)" = undefined ] && jq -e "[.asks[] | select(.text | startswith(\"CV-4 is already covered\")) | .options] == [[\"build\",\"narrow\",\"drop\"]]" "$T/state/asks.json" > /dev/null'
+tracker
+
 # ---- DS-506: a bounded triage pool, each ticket admitted as soon as it can be ---------------------
 # most: the most triages in flight at once, from $T/triage.events. started <KEY>: how many tickets the
 # queue held as admitted when that ticket's triage started.
@@ -1626,6 +1675,64 @@ check "push AC9: a push and an intake reaching one ticket triage and admit it on
 SUP="$S/../skills/desk-autopilot/references/supervisor.md"
 check "push AC10: the autopilot skill names push as the contract: the command, its exits and what a producer does first" \
   'grep -q "^#### Raising a ticket from an event: push$" "$SUP" && grep -q "intake.mjs push <KEY>" "$SUP" && grep -q "^| 10 | " "$SUP" && grep -q "^| 11 | " "$SUP" && grep -q "lint-clean" "$SUP" && grep -q "Raising a ticket from an event: push" "$S/../skills/desk-autopilot/SKILL.md"'
+
+# ---- #1591: taking an unassigned ticket assigns it to the person, before it is placed -------------
+# own_cfg <jira-assign-self>: Jira keys, the person's §1 Jira account id acc-ben. owned <KEY> <id>: Jira
+# has it assigned to <id>; status leaves it unassigned.
+own_cfg(){ ASSIGN_SELF="$1" tracker; printf '\n## 1. Who you are in this repo\n| Field | Value |\n|---|---|\n| Jira account id | `acc-ben` |\n' >> "$T/cfg/repos/acme__widgets/config.md"; }
+owned(){ mkdir -p "$T/get"; printf '{"key":"%s","fields":{"status":{"name":"To Do","statusCategory":{"key":"new"}},"assignee":{"accountId":"%s","displayName":"%s"}}}\n' "$1" "$2" "$2" > "$T/get/$1.json"; }
+assigns(){ grep -c "^assign " "$T/jira.calls" 2>/dev/null || true; }
+own_cfg yes; running_batch; status OW-1 "To Do" new; rec OW-1 A; : > "$T/jira.calls"
+out=$(admit OW-1 --by ben); rc=$?
+check "#1591 AC1 at jira-assign-self yes, admit assigns an unassigned ticket to the person's account id with desk-jira assign" '[ $rc -eq 0 ] && grep -qx "assign OW-1 acc-ben" "$T/jira.calls" && [ "$(qget tickets.OW-1.state)" = triaged ]'
+check "#1591 AC1 the assignee is read back, and the ticket is assigned before it is placed" '[ "$(sed -n "/^assign OW-1/,\$p" "$T/jira.calls" | grep -c "^get OW-1 --json")" -ge 1 ] && [ "$(grep -E "^(assigned|admitted) OW-1" <<< "$out" | cut -d" " -f1 | tr "\n" " ")" = "assigned admitted " ] && grep -qx "assigned OW-1 to you (Ben), read back" <<< "$out"'
+owned OW-7 acc-ben; rec OW-7 A; : > "$T/jira.calls"
+out=$(admit OW-7 --by ben); rc=$?
+check "#1591 AC5 a ticket already assigned to the person is admitted with no assign" '[ $rc -eq 0 ] && [ "$(assigns)" = 0 ] && ! grep -q "OW-7 is unassigned" <<< "$out" && [ "$(qget tickets.OW-7.state)" = triaged ]'
+own_cfg ask; status OW-2 "To Do" new; status OW-3 "To Do" new; owned OW-4 acc-sam; rec OW-2 A; rec OW-3 A; rec OW-4 A
+n=$(count "$T/triage.calls"); : > "$T/jira.calls"
+out=$(admit OW-2 OW-3 OW-4 --by ben); rc=$?
+check "#1591 AC2 at ask, admit asks once for all the unassigned tickets in the call, and triages and admits nothing" '[ $rc -eq 11 ] && [ "$(grep -c "unassigned" <<< "$out")" = 1 ] && grep -qx "admits nothing: OW-2 OW-3 are unassigned and config §3 jira-assign-self is \"ask\": ask the person once whether to take them, then run admit again for OW-2 OW-3 OW-4 with --assign yes (assign them) or --assign no (admit them unassigned)" <<< "$out" && [ "$(count "$T/triage.calls")" = "$n" ] && [ "$(assigns)" = 0 ] && [ "$(qget tickets.OW-2)" = undefined ]'
+out=$(admit OW-2 OW-3 OW-4 --by ben --assign yes); rc=$?
+check "#1591 AC2 the person's yes assigns each unassigned one and admits them" '[ $rc -eq 0 ] && grep -qx "assign OW-2 acc-ben" "$T/jira.calls" && grep -qx "assign OW-3 acc-ben" "$T/jira.calls" && [ "$(qget tickets.OW-2.state)" = triaged ] && [ "$(qget tickets.OW-3.state)" = triaged ]'
+check "#1591 AC3 a ticket assigned to someone else is never reassigned" '! grep -q "^assign OW-4" "$T/jira.calls" && [ "$(qget tickets.OW-4.state)" = triaged ]'
+status OW-6 "To Do" new; rec OW-6 A; : > "$T/jira.calls"
+out=$(admit OW-6 --by ben --assign no); rc=$?
+check "#1591 AC2 the person's no admits it unassigned, its tracker steps under jira-others" '[ $rc -eq 0 ] && [ "$(assigns)" = 0 ] && grep -qx "OW-6 is unassigned and config §3 jira-assign-self is not \"yes\": admitted unassigned, so its tracker steps run under §3 jira-others" <<< "$out" && [ "$(qget tickets.OW-6.state)" = triaged ]'
+own_cfg no; status OW-5 "To Do" new; rec OW-5 A; : > "$T/jira.calls"
+out=$(admit OW-5 --by ben --assign yes); rc=$?
+check "#1591 AC2 at no, admit admits it without assigning, whatever the answer, and says its tracker steps run under jira-others" '[ $rc -eq 0 ] && [ "$(assigns)" = 0 ] && grep -qx "OW-5 is unassigned and config §3 jira-assign-self is not \"yes\": admitted unassigned, so its tracker steps run under §3 jira-others" <<< "$out" && [ "$(qget tickets.OW-5.state)" = triaged ]'
+# The pass admits unattended with --assign no (nobody answers ask): at ask it is admitted unassigned, and at
+# yes it is still assigned, the --json result naming it under assigned.
+own_cfg ask; status OW-11 "To Do" new; rec OW-11 A; : > "$T/jira.calls"
+out=$(admit OW-11 --by pass --json --assign no); rc=$?
+check "#1591 at ask an unattended admit (--assign no) admits it unassigned, and reports nothing assigned" '[ $rc -eq 0 ] && [ "$(assigns)" = 0 ] && [ "$(qget tickets.OW-11.state)" = triaged ] && [ "$(tail -1 <<< "$out" | jq -c "[.admitted, .assigned]")" = "[[\"OW-11\"],[]]" ]'
+own_cfg yes; status OW-12 "To Do" new; rec OW-12 A; : > "$T/jira.calls"
+out=$(admit OW-12 --by pass --json --assign no); rc=$?
+check "#1591 at yes an unattended admit still assigns it, and its --json result says so" '[ $rc -eq 0 ] && grep -qx "assign OW-12 acc-ben" "$T/jira.calls" && [ "$(tail -1 <<< "$out" | jq -c ".assigned")" = "[\"OW-12\"]" ]'
+# The pass's evidence fix (admitFix) is admitted unattended the same way: a Jira fix desk-jira create left
+# unassigned at ask is admitted, not refused waiting on an answer nobody gives.
+own_cfg ask; status OW-13 "To Do" new; rec OW-13 A; : > "$T/jira.calls"
+out=$(admit OW-13 --by evidence --assign no); rc=$?
+check "#1591 at ask the pass's evidence-fix admit (--by evidence --assign no) admits the fix unassigned" '[ $rc -eq 0 ] && [ "$(assigns)" = 0 ] && [ "$(qget tickets.OW-13.state)" = triaged ] && ! grep -q "^admits nothing" <<< "$out"'
+# A supervisor tick's intake run (the Intake query) puts no assign question either: at ask an unassigned
+# ticket its search finds is admitted unassigned.
+cp "$T/search.json" "$T/search.was" 2>/dev/null; ASSIGN_SELF=ask tracker '`project = ACME AND labels = autopilot`'
+printf '\n## 1. Who you are in this repo\n| Field | Value |\n|---|---|\n| Jira account id | `acc-ben` |\n' >> "$T/cfg/repos/acme__widgets/config.md"
+running_batch; status OW-14 "To Do" new; rec OW-14 A; search OW-14; : > "$T/jira.calls"
+out=$(intake)
+check "#1591 at ask a supervisor tick's intake run admits an unassigned ticket unassigned, asking nothing" '[ "$(assigns)" = 0 ] && [ "$(qget tickets.OW-14.state)" = triaged ] && [ "$(qget tickets.OW-14.admitted_by)" = intake ] && ! grep -q "admits nothing" <<< "$out"'
+if [ -f "$T/search.was" ]; then mv "$T/search.was" "$T/search.json"; else rm -f "$T/search.json"; fi
+out=$(admit OW-9 --assign maybe 2>&1); rc=$?
+check "#1591 --assign takes only yes or no" '[ $rc -eq 11 ] && grep -qx "intake: --assign wants yes or no" <<< "$out"'
+# A GitHub issue: gh issue edit --add-assignee @me, under §3 gh-issue-edit.
+issues_cfg yes; printf '{"version":1,"batch":"s1","supervised":false,"tickets":{"P":{"key":"P","state":"running"}}}\n' > "$DESK_QUEUE"
+rm -f "$T/assign.calls"; issue_body 81; echo '{"assignees":[]}' > "$T/issues/81.assignees"; rec issue-81 A '"renders":false'
+out=$(DESK_GITHUB_HANDLE=me admit issue-81 --session); rc=$?
+check "#1591 AC4 at gh-issue-edit yes, an unassigned GitHub issue is assigned with gh issue edit --add-assignee @me, read back, and admitted" '[ $rc -ne 11 ] && [ "$(cat "$T/assign.calls")" = "issue edit 81 --repo acme/widgets --add-assignee @me" ] && grep -qx "assigned issue-81 to you (me), read back" <<< "$out" && grep -q "^admitted issue-81 by hand" <<< "$out"'
+issues_cfg no; rm -f "$T/assign.calls"; issue_body 82; echo '{"assignees":[]}' > "$T/issues/82.assignees"; rec issue-82 A '"renders":false'
+out=$(DESK_GITHUB_HANDLE=me admit issue-82 --session); rc=$?
+check "#1591 AC4 at gh-issue-edit no, it is admitted unassigned and gh is not asked to assign it" '[ ! -f "$T/assign.calls" ] && grep -qx "issue-82 is unassigned and config §3 gh-issue-edit is not \"yes\": admitted unassigned, so its tracker steps run under §3 jira-others" <<< "$out" && grep -q "^admitted issue-82 by hand" <<< "$out"'
 
 out=$(cat "$T/gate.timeouts" 2>/dev/null)
 check "no triage gate timed out: each case ran in the order its gates set" '[ -z "$out" ]'
