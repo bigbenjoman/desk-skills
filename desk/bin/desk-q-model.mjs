@@ -2189,9 +2189,11 @@ function epicsParts(repos, slug, { now = Date.now(), checkin = false, width = nu
     const lead = [[`  ${all ? repoCell(name) : ''}${pad(e.key, ew)}${pad(cut(e.summary, tw - 2), tw)}`, null],
       ['■'.repeat(done), STATE_SGR.running], ['■'.repeat(queued), STATE_SGR.waiting], [notYet.repeat(EP_BAR - done - queued), DIM],
       [` ${' '.repeat(Math.max(0, 6 - n.length))}`, null], [String(e.done), BOLD], [`/${e.total}`, DIM], ['  ', null]];
-    // The bar and its count keep their width: only SHIPS, or the reason there is no date, is cut at the edge.
-    const room = width == null ? null : Math.max(1, width - lead.reduce((a, [s]) => a + s.length, 0));
-    return segRow(`${r.id}${e.key}`, [...lead, ...(room == null ? date : fitSegs(date, room, 0))], { kind: 'epic', slug: opens, epic: e.key });
+    // The bar and its count keep their width: only SHIPS, or the reason there is no date, is cut at the edge,
+    // unless the terminal is too narrow for the bar itself.
+    const used = lead.reduce((a, [s]) => a + s.length, 0);
+    const segs = width == null ? [...lead, ...date] : used < width ? [...lead, ...fitSegs(date, width - used, 0)] : fitSegs([...lead, ...date], width, 0);
+    return segRow(`${r.id}${e.key}`, segs, { kind: 'epic', slug: opens, epic: e.key });
   });
   const foot = [...(s.notes.length ? ['', ...s.notes] : []), ...(s.stopped.length ? ['', ...s.stopped] : [])];
   // A record from before epics were recorded is not "no epic": until a pass reads it, say so instead.
