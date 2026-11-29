@@ -678,15 +678,15 @@ lease_take(){
 }
 # A merge into a batch base is a push to it, so it starts the base's preview build: base_unit <n> <base>
 # takes the base's preview-build unit first (preview-slot.mjs, labelled as the base sync's is: by the PR
-# GitHub has open from the base, as pass.mjs openPr reads it, else <repo>@<base>) -> 0 to merge, with
-# PSLOT the unit taken, 1 to wait for a later loop. A lease the broker cannot give is logged and the
-# merge goes ahead without one, as rerun.sh preview_unit does. unit_done <kept> renews the unit for the
-# build the merge started (kept=1), else gives it back: nothing merged, no build.
-PSLOT="" PPR=""
+# GitHub has open from the base, which preview-slot.mjs looks up only where a unit is taken, else
+# <repo>@<base>) -> 0 to merge, with PSLOT the unit taken, 1 to wait for a later loop. A lease the
+# broker cannot give is logged and the merge goes ahead without one, as rerun.sh preview_unit does.
+# unit_done <kept> renews the unit for the build the merge started (kept=1), else gives it back:
+# nothing merged, no build.
+PSLOT=""
 base_unit(){
   local rc
-  PPR=$(gh pr list --repo "$REPO" --head "$2" --state open --json number -q '.[0].number' </dev/null 2>/dev/null)
-  PSLOT=$(node "$DESK_RUN_BIN/preview-slot.mjs" take "$REPO" "$2" ${PPR:+"$PPR"} </dev/null 2>/dev/null); rc=$?
+  PSLOT=$(node "$DESK_RUN_BIN/preview-slot.mjs" take "$REPO" "$2" </dev/null 2>/dev/null); rc=$?
   case "$rc" in
     0) return 0 ;;
     3) log "#$1 the merge into $2 waits for the preview-build slot ($(printf '%s' "$PSLOT" | jq -r '.wait // "refused" | sub("^waits on the preview build for "; "")' 2>/dev/null)) — not merging it this loop"; PSLOT=""; return 1 ;;
@@ -695,7 +695,7 @@ base_unit(){
 }
 unit_done(){
   [ -n "$PSLOT" ] || return 0
-  if [ "$1" = 1 ]; then node "$DESK_RUN_BIN/preview-slot.mjs" keep "$PSLOT" "$REPO" ${PPR:+"$PPR"} </dev/null >/dev/null 2>&1
+  if [ "$1" = 1 ]; then node "$DESK_RUN_BIN/preview-slot.mjs" keep "$PSLOT" "$REPO" </dev/null >/dev/null 2>&1
   else node "$DESK_RUN_BIN/preview-slot.mjs" free "$PSLOT" </dev/null >/dev/null 2>&1; fi
   PSLOT=""
 }

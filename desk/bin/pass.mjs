@@ -793,6 +793,7 @@ import {
   baseSyncSlot,
   freePreviewSlot,
   keepPreviewSlot,
+  openPrLookup,
   takePreviewSlot,
 } from './preview-slot.mjs';
 import {
@@ -1188,10 +1189,7 @@ const sh = (cmd, args, { fresh, ...opts } = {}) => {
 // The preview-build slot a push of ticket `t`'s `branch` takes first, labelled with the branch's open PR
 // as GitHub reads it (preview-slot.mjs). freeSlot gives back a unit a failed push took; keepSlot renews
 // one a push that went through took, for its build, with `pr` once the pass has opened the PR.
-const openPr = (branch) => {
-  const open = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', branch, '--state', 'open', '--json', 'number', '-q', '.[0].number']);
-  return open.ok ? open.out : null;
-};
+const openPr = openPrLookup(GH_REPO, (cmd, args) => { const r = shOut(cmd, args); return r.ok ? r.out : null; });
 const slotOpts = () => ({ repo: GH_REPO, openPr, dry: DRY });
 function previewSlot(t, branch) { return takePreviewSlot(branch, slotOpts()); }
 function freeSlot(slot) { freePreviewSlot(slot); }

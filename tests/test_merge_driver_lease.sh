@@ -153,9 +153,13 @@ MERGED_AT=$(jq -r 'select(.event == "merged" and .pr == "501") | .at' "$DESK_MER
 check "DS-1088 AC2 with the slot free it merges, and the lease log shows the base's preview-build grant before the merge" '[ "$(merged)" = 501 ] && [ -n "$(pgrant)" ] && [ -n "$MERGED_AT" ] && [[ "$(pgrant)" < "$MERGED_AT" || "$(pgrant)" == "$MERGED_AT" ]]'
 check "DS-1088 AC2 the unit is kept for the base's build, lapsing at its TTL" '[ "$(punits)" = "acme/widgets@feat/x 1200" ]'
 for mode in off shadow; do
-  pfresh "$mode"; pheld; go
+  pfresh "$mode"; pheld; : > "$T/gh.log"; go
   check "DS-1088 AC4 preview-build $mode: a PR into the batch base merges as before, the slot held or not" '[ "$(merged)" = 501 ] && ! echo "$out" | grep -q "waits for the preview-build slot"'
+  if [ "$mode" = off ]; then check "DS-1088 AC4 preview-build off: no unit is taken, so the base's open PR is not looked up" '! grep -q "^pr list .*--head" "$T/gh.log"'; fi
 done
+pfresh on; export DESK_CONFIG="$T/config.md"; : > "$T/gh.log"; go
+check "DS-1088 with no §4 Vercel team, a merge into the batch base makes no preview-build GitHub read" '[ "$(merged)" = 501 ] && ! grep -q "^pr list .*--head" "$T/gh.log"'
+export DESK_CONFIG="$T/config-vercel.md"
 pfresh on main; pheld; go
 check "DS-1088 a merge into the default branch takes no preview-build unit: its build is production" '[ "$(merged)" = 501 ] && [ "$(punits)" = "acme/site#7 1200" ] && ! echo "$out" | grep -q "preview-build"'
 # With the base's promotion PR open on GitHub, its builds hold one unit labelled by that PR, as the base
