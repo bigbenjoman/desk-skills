@@ -137,15 +137,18 @@ export const capAfter = (c, now) => (c?.kind === 'after' && Date.parse(c.at) - n
 // run waited on is that run completed. A reset reads as ISO with its zone, or as usage-limit.mjs
 // resetText prints it ("2026-12-01 10:00 UTC"). null for any other park, or one that asks the person
 // for a step: asksStep, a later step named for someone (then Ben needs to run …, then run …), or an
-// approval (the person's to give, whatever finishes first).
+// approval (the person's to give, whatever finishes first). A GitHub rate limit named with no reset
+// takes the one `ghReset` reads (health.mjs ghLimitResetNow: gh api rate_limit, an ISO time or null).
 const LIMIT_WORDS = /\b(?:usage|rate)[- ]limits?\b|\bquota\b|\bout of (?:usage|credits)\b/i;
+const GH_RATE = /\b(?:gh|GitHub)\b[^.;\n]{0,60}?\brate[- ]limit|\brate[- ]limit\b[^.;\n]{0,60}?\b(?:gh|GitHub)\b|\bAPI rate limit exceeded\b/i;
 const RESET_AT = new RegExp(`\\b(?:resets?|lifts?)\\b[^.;\\n]{0,40}?(?:(${ISO_TIME})|(\\d{4}-\\d\\d-\\d\\d)[ T](\\d\\d:\\d\\d(?::\\d\\d)?)\\s*UTC\\b)`, 'i');
 const CI_RUN = /\b(?:wait(?:s|ing)?\s+(?:on|for)|until)\s+(?:the\s+)?(?:(?:CI|GitHub Actions|Actions|workflow|e2e|evidence)\s+)?run\s+#?(\d+)\b/i;
-export function transientClear(question, now) {
+export function transientClear(question, now, { ghReset } = {}) {
   const q = String(question ?? '');
   if (asksStep(q) || /\bapprov(?:e|al|ed)\b/i.test(q) || new RegExp(`\\b(?:needs? to|has to|must|then)\\s+${ASK_VERB}`, 'i').test(q)) return null;
   const reset = LIMIT_WORDS.test(q) ? RESET_AT.exec(q) : null;
-  const at = reset ? realTime(reset[1] ?? `${reset[2]}T${reset[3]}Z`) : NaN;
+  let at = reset ? realTime(reset[1] ?? `${reset[2]}T${reset[3]}Z`) : NaN;
+  if (!reset && ghReset && GH_RATE.test(q)) at = Date.parse(ghReset() ?? '');
   if (at > now) return capAfter({ kind: 'after', at: new Date(at).toISOString() }, now);
   const run = CI_RUN.exec(q);
   return run ? { kind: 'run-completed', run: Number(run[1]) } : null;
