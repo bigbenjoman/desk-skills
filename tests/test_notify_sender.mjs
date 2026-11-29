@@ -83,8 +83,8 @@ t('production in a muted repo still shows', held(MUTED, { kind: 'production', sl
 t('the check-in digest counts every repo, so the muted repo that built it does not hold it', held(MUTED, { kind: 'digest', slug: 'studia__studia-zendesk' }, at(12)), null);
 
 // ---- kinds and routes -----------------------------------------------------------------------------------
-t('kindOf reads each push key', ['urgent:a__b:X1', 'promotion:a__b:3f9c2a1:urgent', 'promotion:a__b:3f9c2a1', 'digest:2026-11-28T17:00', 'health:gh', 'the pass refused or failed: REFUSED: x', 'merge-driver', 'needs:DS-1: which copy?', 'release-failed-abc'].map(kindOf),
-  ['production', 'production', null, 'digest', 'health', 'refused', 'driver', 'needs', null]);
+t('kindOf reads each push key', ['urgent:a__b:X1', 'promotion:a__b:3f9c2a1:urgent', 'promotion:a__b:3f9c2a1', 'digest:2026-11-28T17:00', 'health:gh', 'the pass refused or failed: REFUSED: x', 'config-invalid:§4 Required checks', 'merge-driver', 'needs:DS-1: which copy?', 'release-failed-abc'].map(kindOf),
+  ['production', 'production', null, 'digest', 'health', 'refused', 'refused', 'driver', 'needs', null]);
 t('the ask to promote a production-broken fix shows in quiet hours and a mute', held({ ...MUTED, quiet: { from: '19:00', to: '08:00' } }, { kind: kindOf('promotion:studia__studia-zendesk:3f9c2a1:urgent'), slug: 'studia__studia-zendesk' }, at(21)), null);
 
 // ---- what Desk never showed ------------------------------------------------------------------------------
@@ -143,8 +143,10 @@ holdKeys(fresh, []);
 t('holding nothing on a state with none held leaves it without a held list', 'held' in fresh, false);
 holdKeys(fresh, ['digest:x']);
 t('a key held this tick is kept before it is recorded as told', fresh.held, ['digest:x']);
-t('routeOf opens the ticket a production key names', routeOf('studia__studia-web', { key: 'urgent:studia__studia-web:SV-4021' }), '/inbox/studia__studia-web/SV-4021');
-t('routeOf prefers a push\'s own ticket', routeOf('acme__widgets', { key: 'digest:x', ticket: 'DS-1' }), '/inbox/acme__widgets/DS-1');
+t('routeOf opens the ticket a production key names', routeOf('studia__studia-web', { key: 'urgent:studia__studia-web:SV-4021' }), '/inbox/studia__studia-web/SV-4021/parked');
+t('routeOf prefers a push\'s own ticket', routeOf('acme__widgets', { key: 'digest:x', ticket: 'DS-1' }), '/inbox/acme__widgets/DS-1/parked');
+t('routeOf names the push\'s own kind where it is shaped as one', [routeOf('acme__widgets', { key: 'q', ticket: 'DS-1', kind: 'triage' }), routeOf('acme__widgets', { key: 'q', ticket: 'DS-1', kind: 'handed on' })],
+  ['/inbox/acme__widgets/DS-1/triage', '/inbox/acme__widgets/DS-1/parked']);
 t('routeOf opens the Inbox for a push with no ticket', routeOf('acme__widgets', { key: 'digest:x' }), '/inbox');
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

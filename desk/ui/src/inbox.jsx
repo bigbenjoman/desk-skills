@@ -977,15 +977,16 @@ export function Inbox({ get, snapshot, go, path }) {
     setSel(id);
     if (focus) requestAnimationFrame(() => rows.current.get(id)?.focus());
   };
-  // /inbox/<repo>/<KEY>, a clicked notification's route, opens that ticket's item once the list is read;
-  // <repo> is the repo's slug or its name.
+  // /inbox/<repo>/<KEY>/<kind>, a desk:// link or a clicked notification's route, opens that ticket's
+  // item once the list is read: a production break first, then one of that kind, then any of the
+  // ticket's. <repo> is the repo's slug or its name.
   useEffect(() => {
-    const m = /^\/inbox\/([^/]+)\/([^/]+)$/.exec(path ?? '');
+    const m = /^\/inbox\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(path ?? '');
     if (!m || !data) return;
     let repo, key;
     try { repo = decodeURIComponent(m[1]); key = decodeURIComponent(m[2]); } catch { go?.('/inbox'); return; }
     const hits = items.filter((i) => (i.ticket ?? i.key) === key && (i.repo === repo || repo.endsWith(`__${i.repo}`)));
-    const hit = hits.find((i) => i.production_broken) ?? hits[0];
+    const hit = hits.find((i) => i.production_broken) ?? hits.find((i) => i.kind === m[3]) ?? hits[0];
     if (hit) { setRepoF(''); setKindF(''); select(hit.id, true); }
     go?.('/inbox');
   }, [path, data]);

@@ -409,7 +409,7 @@ const ND = join(T, 'notifier');
 mkdirSync(ND, { recursive: true });
 const NOW = Date.parse('2026-11-28T10:00:00Z');
 const OUTBOX = join(ND, 'notify-outbox.jsonl');
-const line = (o) => `${JSON.stringify({ key: 'urgent:studia__studia-web:SV-4021', title: 'desk: studia__studia-web', body: 'SV-4021: PRODUCTION BROKEN', route: '/inbox/studia__studia-web/SV-4021', at: new Date(NOW).toISOString(), ...o })}\n`;
+const line = (o) => `${JSON.stringify({ key: 'urgent:studia__studia-web:SV-4021', title: 'desk: studia__studia-web', body: 'SV-4021: PRODUCTION BROKEN', route: '/inbox/studia__studia-web/SV-4021/parked', at: new Date(NOW).toISOString(), ...o })}\n`;
 writeFileSync(OUTBOX, line({ body: 'from before Desk started' }));
 const heartbeat = () => JSON.parse(readFileSync(join(ND, 'notifier.json'), 'utf8'));
 const ticks = [];
@@ -432,13 +432,15 @@ const nFocusedBefore = nWin.focused;
 nf.natives[0].events.click();
 t('DS-736 AC2: clicking it brings the window to the front, and waits for the page before opening the item',
   [nWin.minimized, nWin.focused - nFocusedBefore, nWin.sent.filter(([ch]) => ch === 'desk:deep-link')], [false, 1, []]);
-t('DS-736 AC2: once the page asks for deep links, it opens on SV-4021\'s Inbox item', await nf.ipc['desk:deep-link'](from(nWin)), '/inbox/studia__studia-web/SV-4021');
+t('DS-736 AC2: once the page asks for deep links, it opens on SV-4021\'s Inbox item', await nf.ipc['desk:deep-link'](from(nWin)), '/inbox/studia__studia-web/SV-4021/parked');
 // The half line ends as a record with no title, which shows nothing.
 writeFileSync(OUTBOX, `${readFileSync(OUTBOX, 'utf8')}"x"}\n${line({ route: 'https://evil.example/' })}`);
 poll();
 t('DS-736 the finished half line shows nothing, the line after it shows', nf.notes.length, 2);
 nf.natives.at(-1).events.click();
 t('DS-736 a route that is not one of the app\'s opens the Inbox instead, straight away on a loaded page', nWin.sent.at(-1), ['desk:deep-link', '/inbox']);
+nf.natives.at(-2).events.click();
+t('DS-736 a route the desk:// table takes is sent as it is', nWin.sent.at(-1), ['desk:deep-link', '/inbox/studia__studia-web/SV-4021/parked']);
 writeFileSync(OUTBOX, `${readFileSync(OUTBOX, 'utf8')}${line({ body: 'the supervisor showed this while Desk was away' })}`);
 writeFileSync(join(ND, 'outbox-taken.json'), JSON.stringify({ end: readFileSync(OUTBOX).length }));
 poll();

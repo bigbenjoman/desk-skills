@@ -103,7 +103,7 @@ describe('the Inbox list', () => {
     const s = server(listOf(ITEMS));
     const go = vi.fn();
     window.innerWidth = 1440;
-    render(<Inbox get={s.get} snapshot={snapshot()} go={go} path="/inbox/studia__studia-web/SV-4007" />);
+    render(<Inbox get={s.get} snapshot={snapshot()} go={go} path="/inbox/studia__studia-web/SV-4007/parked" />);
     expect(await screen.findByRole('article', { name: 'SV-4007 detail' })).toBeTruthy();
     expect(row('SV-4007').getAttribute('aria-selected')).toBe('true');
     expect(go).toHaveBeenCalledWith('/inbox');
@@ -113,7 +113,7 @@ describe('the Inbox list', () => {
     const s = server(listOf(ITEMS));
     const go = vi.fn();
     window.innerWidth = 1440;
-    render(<Inbox get={s.get} snapshot={snapshot()} go={go} path="/inbox/studia__studia-web/SV-9999" />);
+    render(<Inbox get={s.get} snapshot={snapshot()} go={go} path="/inbox/studia__studia-web/SV-9999/parked" />);
     await waitFor(() => expect(go).toHaveBeenCalledWith('/inbox'));
     expect(screen.getByText(/Choose an item to read its question/)).toBeTruthy();
     expect(screen.queryByRole('article')).toBeNull();

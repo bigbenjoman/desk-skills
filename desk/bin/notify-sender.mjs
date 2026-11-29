@@ -30,9 +30,9 @@ export function appPrefsFile(plat = platform()) {
     : join(process.env.XDG_CONFIG_HOME || join(home(), '.config'), 'Desk', 'preferences.json');
 }
 
-// The kind a push key is, for the Tell me when list; null for one the list does not name (a refused
-// config row, main's failed release, an ask the question-handling lever pushes), which only quiet hours
-// and a mute hold back. Production is a production-broken park (digest.mjs urgentParks) and the ask to
+// The kind a push key is, for the Tell me when list; null for one the list does not name (main's failed
+// release, an ask the question-handling lever pushes), which only quiet hours and a mute hold back. A
+// refused config row (supervisor.mjs CONFIG_KEY) runs no pass until it is fixed, so it is a pass refused. Production is a production-broken park (digest.mjs urgentParks) and the ask to
 // promote its merged fix (promotion.mjs, `promotion:<slug>:<sha>:urgent`).
 export function kindOf(key) {
   const k = String(key ?? '');
@@ -40,7 +40,7 @@ export function kindOf(key) {
   if (k.startsWith('needs:')) return 'needs';
   if (k.startsWith('digest:')) return 'digest';
   if (k.startsWith('health:')) return 'health';
-  if (k.startsWith('the pass refused or failed')) return 'refused';
+  if (k.startsWith('the pass refused or failed') || k.startsWith('config-invalid:')) return 'refused';
   if (k === 'merge-driver') return 'driver';
   return null;
 }
@@ -100,10 +100,14 @@ export function notifierFresh(dir = notifierDir(), now = Date.now(), isAlive = a
   return !b?.quit && Number.isSafeInteger(b?.pid) && b.pid > 0 && now - at >= 0 && now - at < NOTIFIER_STALE_MS && isAlive(b.pid);
 }
 
-// Where Desk opens when the notification is clicked: the Inbox on the push's ticket where it names one.
+// Where Desk opens when the notification is clicked: the Inbox on the push's ticket where it names one,
+// as /inbox/<repo>/<key>/<kind> (desktop-architecture.md §5 `notify`). The kind is the push's own where
+// it is an Inbox kind's shape, else `parked`, as every ticket a push names is parked or waiting; the
+// Inbox opens another item of that ticket when none is of that kind.
 export function routeOf(slug, push) {
   const ticket = push?.ticket ?? (/^urgent:[^:]+:(.+)$/.exec(String(push?.key ?? ''))?.[1]);
-  return ticket && slug ? `/inbox/${encodeURIComponent(slug)}/${encodeURIComponent(ticket)}` : '/inbox';
+  const kind = /^[a-z][a-z0-9-]{0,39}$/.test(push?.kind ?? '') ? push.kind : 'parked';
+  return ticket && slug ? `/inbox/${encodeURIComponent(slug)}/${encodeURIComponent(ticket)}/${kind}` : '/inbox';
 }
 
 // One notification, by whichever sender is on now. `show` is notify.mjs's notify.

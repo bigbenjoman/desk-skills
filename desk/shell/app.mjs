@@ -163,7 +163,6 @@ export function writePrefs(file, change) {
 // in outbox-taken.json how far it took the outbox, which Desk starts from when it is back.
 export const BEAT_MS = 30 * 1000;
 export const OUTBOX_POLL_MS = 2000;
-export const ROUTE = /^\/[A-Za-z0-9/_.%:-]{0,300}$/;
 // The whole lines of the outbox from byte `from` on -> { entries, end }; a shorter file starts again at 0.
 export function readOutbox(dir, from = 0) {
   let buf;
@@ -323,9 +322,9 @@ export function createShell(electron, {
     view = state; listening = false;
     if (win) quiet(win.loadFile(page, { query: { state, ...extra } }));
   }
-  // A clicked notification opens its route as a desk:// link does (navigate): the window to the front,
-  // then the route once the server's page asks for it. One that is not an app route opens the Inbox.
-  const goTo = (to) => navigate(ROUTE.test(to ?? '') ? to : INBOX);
+  // A clicked notification opens its route as the desk:// link to it does: checked by the same table,
+  // so one that is not an app route opens the Inbox.
+  const goTo = (to) => navigate(deepLinkRoute(`${SCHEME}://${String(to ?? '').replace(/^\/+/, '')}`));
   const kept = new Set(); // a notification is held until clicked or closed, or its click is lost
   function showNative(e) {
     const title = text(e?.title, 120);

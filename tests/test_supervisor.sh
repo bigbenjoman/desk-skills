@@ -379,7 +379,7 @@ beat(){ printf '{"pid":%s,"at":"%s","read":%s%s}\n' "$$" "${1:-$(date -u +%Y-%m-
 urgent(){ verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[{\"key\":\"urgent:acme__widgets:$1\",\"text\":\"$1: PRODUCTION BROKEN: checkout 500s\"}]}"; }
 notified=$(count "$T/notify.calls")
 beat; urgent SV-4021; out=$(tick)
-check "DS-736 AC1: with Desk running, a production break goes to Desk's outbox and no osascript banner shows" '[ "$(count "$T/notify.calls")" = "$notified" ] && [ "$(count "$OUTBOX")" = 1 ] && jq -e ".key == \"urgent:acme__widgets:SV-4021\" and .route == \"/inbox/acme__widgets/SV-4021\" and .title == \"desk: acme__widgets\" and (.body | contains(\"PRODUCTION BROKEN\"))" "$OUTBOX" >/dev/null && grep -q "^notification: sent to Desk for urgent:acme__widgets:SV-4021$" "$LOG"'
+check "DS-736 AC1: with Desk running, a production break goes to Desk's outbox and no osascript banner shows" '[ "$(count "$T/notify.calls")" = "$notified" ] && [ "$(count "$OUTBOX")" = 1 ] && jq -e ".key == \"urgent:acme__widgets:SV-4021\" and .route == \"/inbox/acme__widgets/SV-4021/parked\" and .title == \"desk: acme__widgets\" and (.body | contains(\"PRODUCTION BROKEN\"))" "$OUTBOX" >/dev/null && grep -q "^notification: sent to Desk for urgent:acme__widgets:SV-4021$" "$LOG"'
 beat; out=$(tick)
 check "DS-736 AC4: the next tick sends it by neither sender" '[ "$(count "$T/notify.calls")" = "$notified" ] && [ "$(count "$OUTBOX")" = 1 ]'
 beat 2026-01-01T10:00:00Z; urgent SV-4022; out=$(tick)
@@ -409,7 +409,7 @@ beat; n0=$(count "$OUTBOX"); verdict "$park"; out=$(tick)
 check "DS-736 with Something new needs me off, a new park sends nothing" '[ "$(count "$OUTBOX")" = "$n0" ]'
 printf '{"notifications":{"off":[],"quiet":null,"muted":[],"sender":"desk"}}\n' > "$PREFS"
 beat; out=$(tick)
-check "DS-736 with it on, the park is told once, opening its item" '[ "$(count "$OUTBOX")" = $((n0 + 1)) ] && tail -1 "$OUTBOX" | jq -e ".key == \"needs:DS-9: which copy?\" and .route == \"/inbox/acme__widgets/DS-9\"" >/dev/null'
+check "DS-736 with it on, the park is told once, opening its item" '[ "$(count "$OUTBOX")" = $((n0 + 1)) ] && tail -1 "$OUTBOX" | jq -e ".key == \"needs:DS-9: which copy?\" and .route == \"/inbox/acme__widgets/DS-9/parked\"" >/dev/null'
 beat; out=$(tick)
 check "DS-736 and not again while it stands" '[ "$(count "$OUTBOX")" = $((n0 + 1)) ]'
 rm -rf "$NDIR" "$HOME/Library/Application Support/Desk"

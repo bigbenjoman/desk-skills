@@ -65,20 +65,16 @@ function useAppBanners(c, get, reload) {
 function Body({ c, get, routes, reload, desk }) {
   // Kept across a reload for a new app, so the window comes back on the same screen (§2.5).
   const [path, go] = useKept('path', '/');
-  // A clicked notification opens its route (Desk.app's main process sends it).
-  const goRef = useRef(go);
-  goRef.current = go;
-  useEffect(() => { desk?.onDeepLink?.((route) => goRef.current(route)); }, [desk]);
   const banners = useAppBanners(c, get, reload);
-  // A desk:// link opens its screen (Desk.app's preload: the one that opened Desk, then each later one).
-  // It is asked for once: the preload has no way to stop listening.
+  // A desk:// link or a clicked notification opens its screen (Desk.app's preload: the one that opened
+  // Desk, then each later one). It is asked for once: the preload has no way to stop listening.
   const linked = useRef(false);
   const known = useRef(routes);
   known.current = routes;
   useEffect(() => {
     if (linked.current) return;
     linked.current = true;
-    window.desk?.onDeepLink?.((route) => go(linkTarget(route, known.current)));
+    desk?.onDeepLink?.((route) => go(linkTarget(route, known.current)));
   }, []);
   const card = systemView(c, get);
   // The window has no native title bar, so a card keeps the top 40 px to drag it by.
