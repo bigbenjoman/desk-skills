@@ -11,7 +11,7 @@ import { dirname, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isHeld, STOPPED_PREFIX, stoppedHold, bareHold, bareHoldText, heldBehindOf, holdsAmong, dateHeld, badLabelText, spinePark, planPark, childDone, leftPark, LEFT_PREFIX, waitingOnMerge, waitingOnPark, lanePark, designPark, sizePark, triagePark, labelPark, personStepPark, personInputPark, blockerHold, triageGate, needsSession, neverStep, EXIT, crashShowsPerson, readQueue, readTriage, openQuestion, prStatusOf, checksRerun, failedWhy, ownPr, shippedSet, keyPattern, doneOnPr, mergedCurrent } from './batch-state.mjs';
 import { saveAnswer, collectAnswers } from './briefing.mjs';
-import { handoffTarget, openPrOf, fetchPrHead, repointToPr, writeHandback } from './handoff.mjs';
+import { handoffTarget, openPrOf, fetchPrHead, repointToPr, writeHandback, workerHeadRecord } from './handoff.mjs';
 import { notReached } from './park-words.mjs';
 import { prNames } from './recoveries.mjs';
 import { spineMerger } from './spine-check.mjs';
@@ -221,12 +221,8 @@ const waitingUsageResume = (t) => t.state === 'triaged' && t.resume === 'usage' 
 function keepPaused(t, key, why) {
   const wt = t.worktree ?? join(worktreesDir(), key);
   if (!(t.fix && !t.fix.finished)) return commitStopped(wt, key, t.branch, why);
-  if (endedLive?.key === key && endedLive.session === t.session_id) {
-    try {
-      const sha = execFileSync('git', ['-C', wt, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-      if (/^[0-9a-f]{40}$/.test(sha) && sha !== t.worker_head?.sha) t.worker_head = { sha, at: new Date().toISOString() };
-    } catch { /* no worktree to read: the pass's own record stands */ }
-  }
+  const head = endedLive?.key === key && endedLive.session === t.session_id ? workerHeadRecord(wt, t.worker_head) : null;
+  if (head) t.worker_head = head;
   return { nothing: 'left uncommitted for its fix try, which spawns over them' };
 }
 // Ends worker processes `target` of ticket `key` for `cmd` (stop, requeue): the stop recorded first, so

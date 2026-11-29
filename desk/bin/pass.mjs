@@ -462,6 +462,7 @@ import {
   roundStage,
   sessionThreshold,
   workerResumePath,
+  workerHeadRecord,
 } from './handoff.mjs';
 import {
   FOLLOW_ON_MAX,
@@ -2659,7 +2660,7 @@ runSteps({
     const preLogin = stored?.preflight ? (stored.login_dir === undefined ? OWN_LOGIN : loginOf(stored.login_dir)) : null;
     const waiting = Object.values(tickets).filter((t) => t.state === 'triaged' && t.resume === 'usage' && t.session_id && !runsInCloud(t))
       .map((t) => ({ key: t.key, login: loginOf(loginDirOf(t)) }));
-    return { tickets, holds: [...usageHolds], waiting, stayLogin: ON_FALLBACK ? null : FALLBACK_LOGIN, stored, preLogin, repoLogin: REPO_LOGIN, fallback: ON_FALLBACK ? FALLBACK_LOGIN.name : null, now: Date.now() };
+    return { tickets, holds: [...usageHolds], waiting, moves: !FALLBACK_LOGIN, stored, preLogin, repoLogin: REPO_LOGIN, fallback: ON_FALLBACK ? FALLBACK_LOGIN.name : null, now: Date.now() };
   },
   decide: decideUsageLimit,
   handlers: {
@@ -6397,8 +6398,8 @@ function recordWorkerHead(t) {
   if (DRY || runsInCloud(t)) return;
   const wt = t.worktree || join(WORKTREES, t.key);
   if (!existsSync(wt)) return;
-  const head = shOut('git', ['-C', wt, 'rev-parse', 'HEAD']);
-  if (head.ok && /^[0-9a-f]{40}$/.test(head.out) && head.out !== t.worker_head?.sha) q('set', t.key, `worker_head=${JSON.stringify({ sha: head.out, at: PASS_AT })}`);
+  const head = workerHeadRecord(wt, t.worker_head, PASS_AT);
+  if (head) q('set', t.key, `worker_head=${JSON.stringify(head)}`);
   // The review rounds it ran outlive its session, for a later worker's accepted re-verdict.
   keepReviewResults(wt, STATE, t.key);
 }

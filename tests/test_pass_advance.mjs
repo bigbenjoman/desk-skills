@@ -648,14 +648,12 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('one about to resume on a non-default login moves too; one about to resume on the default resumes there', j(waited), '["W"]');
   const bothFull = us({ tickets: { ...tickets, C: { key: 'C', state: 'running' } }, holds: [holds[0], { ...holds[0], key: 'C', login: other }], waiting: [] }, { 'move-login': () => 'moved' });
   t('while a limit on the login new sessions start on holds the batch, nothing moves onto it', j([types(bothFull).includes('move-login'), lines(bothFull, 'paused').length, bothFull.at(-1)?.type]), j([false, 2, 'usage-hold']));
-  const stay = us({ tickets, holds: [{ ...holds[0], login: other }], stayLogin: other }, { 'move-login': () => 'moved' });
-  t('a worker on the fallback, while new work is not on it, never moves: the pass may yet move new work there', j([types(stay).includes('move-login'), lines(stay, 'paused').length]), '[false,1]');
   t('with no login known for new sessions nothing moves', types(us({ tickets, holds: [{ ...holds[0], login: other }], repoLogin: null })).includes('move-login'), false);
-  // While new work starts on the fallback, the fallback is where a paused worker moves: one paused on
-  // the fallback itself stays paused there, and one on the full default moves onto the fallback.
-  const fb = (login) => us({ tickets, holds: [{ ...holds[0], login }], repoLogin: other, fallback: 'work' }, { 'move-login': () => 'placed' });
-  t('a worker paused on the fallback new work starts on stays paused there', j([types(fb(other)).includes('move-login'), lines(fb(other), 'paused').length]), '[false,1]');
-  t('one paused on the default while new work is on the fallback moves to the fallback', j(lines(fb(repo), 'advanced')), j(['A: paused on the 5-hour usage limit on login own: moved to a fresh session on the fallback login work, where new work starts while the default is full (placed)']));
+  // A repo with a fallback login moves nothing: the login new sessions start on may change mid-pass.
+  const fb = us({ tickets, holds: [{ ...holds[0], login: other }], moves: false }, { 'move-login': () => 'placed' });
+  t('a repo with a fallback login moves nothing: the worker waits on its own login', j([types(fb).includes('move-login'), lines(fb, 'paused').length]), '[false,1]');
+  const fixTry = us({ tickets: { A: { key: 'A', state: 'running', fix: { try: 1, of: 2 } } }, holds: [{ ...holds[0], login: other }] }, { 'move-login': () => 'placed' });
+  t('an unfinished fix try never moves: it waits on its own login', j([types(fixTry).includes('move-login'), lines(fixTry, 'paused').length]), '[false,1]');
   t('a ticket left waiting to move logins resumes its own session there, and the field goes from every ticket',
     j(moved.filter((a) => a.type === 'set')), j([{ type: 'set', key: 'M', fields: ['login_move=null', 'resume=usage', 'resume_why=was waiting to move off login work, which desk no longer does'] }, { type: 'set', key: 'N', fields: ['login_move=null'] }]));
 }
