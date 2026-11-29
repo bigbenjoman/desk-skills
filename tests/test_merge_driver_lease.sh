@@ -46,10 +46,18 @@ go(){
   done
 }
 events(){ [ -f "$LLOG" ] && jq -r 'select(.kind == "merge") | .event' "$LLOG" | paste -sd' ' -; }
-# hold <seconds>: a session holds the merge lease on acme/widgets@main for as long as its process lives.
+# hold: a session holds the merge lease on acme/widgets@main until the suite kills its process (HPID),
+# never by the clock: a lifetime or TTL in seconds lapses before a slow runner's driver reaches it.
 hold(){
-  node -e "setTimeout(() => {}, $1 * 1000)" & HPID=$!
-  node "$B/leases.mjs" acquire merge acme/widgets@main --ttl 60 --label "session hold-test" --pid "$HPID" >/dev/null
+  node -e "setTimeout(() => {}, 3600 * 1000)" & HPID=$!
+  node "$B/leases.mjs" acquire merge acme/widgets@main --ttl 3600 --label "session hold-test" --pid "$HPID" >/dev/null
+}
+# holder: the holder's lease as the store has it, whether its process lives, and what the lease log says of it.
+holder(){
+  printf 'store: %s; pid %s %s; log: %s' \
+    "$(jq -c '[.leases[] | select(.label == "session hold-test") | {key, owner, expires}]' "$DESK_LEASE_DIR/leases.json" 2>/dev/null || echo unreadable)" \
+    "$HPID" "$(kill -0 "$HPID" 2>/dev/null && echo alive || echo exited)" \
+    "$(jq -r 'select(.label == "session hold-test") | [.event, .why // empty] | join(" ")' "$LLOG" 2>/dev/null | paste -sd',' -)"
 }
 
 # ---- AC6: the kind off takes no lease and reads no ledger -------------------------------------------
@@ -83,13 +91,21 @@ check "AC4 in shadow it merges as before, and the lease log records a would-refu
 
 # ---- AC1: a session holds the lease -------------------------------------------------------------------
 one(){ out=$(DESK_LEVERS=ledger MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-1 T-2" 2>&1); }
-fresh on; one; hold 8
-out=$(DESK_LEVERS=ledger MERGE_DRIVER_LEASE_WAIT_SECS=30 MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-1 T-2" 2>&1)
+fresh on; one; hold
+# The driver runs in the background; the holder lets go only once the driver says it is waiting (or the
+# driver has exited, or two minutes pass), so how long either takes to start cannot decide the check.
+DOUT="$T/ac1.out"
+DESK_LEVERS=ledger MERGE_DRIVER_LEASE_WAIT_SECS=300 MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-1 T-2" > "$DOUT" 2>&1 & DPID=$!
+for _ in $(seq 600); do grep -q "waiting for the merge lease" "$DOUT" && break; kill -0 "$DPID" 2>/dev/null || break; command -p sleep 0.2; done
+HELD="$(holder)"
+kill "$HPID" 2>/dev/null; wait "$HPID" 2>/dev/null
+wait "$DPID"; out=$(cat "$DOUT")
+f=$FAIL
 check "AC1 with a session holding the lease, the driver waits, says who holds it, then merges" '[ "$(merged)" = 501 ] && echo "$out" | grep -q "#501 waiting for the merge lease on acme/widgets@main: merges into acme/widgets@main is held by session hold-test (pid $HPID"'
-wait "$HPID" 2>/dev/null
+[ "$FAIL" = "$f" ] || echo "     the holder's lease when the driver waited or finished: $HELD"
 
 # ---- AC9: another base takes another lease ------------------------------------------------------------
-fresh on; hold 10
+fresh on; hold
 sed_cfg="$T/config-next.md"; while IFS= read -r l; do case "$l" in '| Default branch |'*) echo '| Default branch | `next` |' ;; *) echo "$l" ;; esac; done < "$T/config.md" > "$sed_cfg"
 jq '."501".base = "next"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 out=$(DESK_CONFIG="$sed_cfg" MERGE_DRIVER_LEASE_WAIT_SECS=0 bash -c 'for i in 1 2; do DESK_LEVERS=ledger MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$1" --tickets "T-1 T-2" 2>&1; done' _ "$B/merge-driver.sh")
