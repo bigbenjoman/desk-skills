@@ -152,16 +152,18 @@ const CI_RUN = /\b(?:wait(?:s|ing)?\s+(?:on|for)|until)\s+(?:the\s+)?(?:(?:CI|Gi
 // asked to run `a command` to tell me) asks, since a misread here should fall to the person: a run-like
 // word with an "of" anywhere before it in its clause is not the subject, so "the owner of the release
 // workflow to tell me" asks. A full stop does not end that clause, since an abbreviation ("the owner of
-// the U.S. release workflow") carries one; only ; ! ? or a line break does. The same clause bounds
-// "let me know" and its whether, which or if, at any distance, so no name or aside between them,
-// however long, hides the ask. Read twice, with code
+// the U.S. release workflow") carries one; only ; ! ? or a line break does. "let me know" and its
+// whether, which or if ask at any distance within one sentence, so no name or aside between them,
+// however long, hides the ask; a full stop ends that sentence unless it follows a single letter
+// (U.S.) or a non-space follows it (v1.2), so "GitHub will let me know when it finishes. If all
+// checks pass" is still a run wait. Read twice, with code
 // spans and quoted names (a test, check or job named in double or single quotes, straight or curly)
 // once blanked and once with only their "?" taken out; either reading asking makes it the person's.
 // So a "?" in a test's name is not one, a long name between "let me know" and "whether" does not hide
 // the ask, and the name's words still count: a quoted "Should we rerun?" after "step" asks, and a
 // quoted question anywhere else keeps its "?". An apostrophe inside a single-quoted name ('Doesn't
 // load?') stays in it.
-const ASKS_CHOICE = /\?(?=[\s"'`)\]”’*]|$)|\b(?:should|shall) (?:we|I)\b|\bdo you (?:want|prefer)\b|\bwould you (?:like|rather|prefer)\b|\bplease advise\b|(?<!(?<!\bof\b[^;!?\n]*)\b(?:run|CI|it|results?|jobs?|workflows?|checks?|logs?|builds?|tests?|suites?|#?\d+)\s+(?:to|will|would|should|can|could|may|might|must)\s+(?:\w+ly\s+)?)\b(?:advise|let me know|tell me)\b[^;!?\n]*?\b(?:whether|which|if)\b/i;
+const ASKS_CHOICE = /\?(?=[\s"'`)\]”’*]|$)|\b(?:should|shall) (?:we|I)\b|\bdo you (?:want|prefer)\b|\bwould you (?:like|rather|prefer)\b|\bplease advise\b|(?<!(?<!\bof\b[^;!?\n]*)\b(?:run|CI|it|results?|jobs?|workflows?|checks?|logs?|builds?|tests?|suites?|#?\d+)\s+(?:to|will|would|should|can|could|may|might|must)\s+(?:\w+ly\s+)?)\b(?:advise|let me know|tell me)\b(?:[^.;!?\n]|\.(?=\S)|(?<=\b[a-z])\.(?!\S))*?\b(?:whether|which|if)\b/i;
 const QUOTED_SPAN = /`[^`\n]*`|(?<=\b(?:tests?|specs?|checks?|jobs?|steps?|workflows?|named|titled|called)\s+)(?:"[^"\n]*"|“[^”\n]*”|'(?:[^'\n]|'(?=\w))*'(?!\w)|‘(?:[^’\n]|’(?=\w))*’(?!\w))/gi;
 export function transientClear(question, now, { ghReset } = {}) {
   const q = String(question ?? '');

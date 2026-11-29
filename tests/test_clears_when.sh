@@ -863,13 +863,14 @@ console.log([transientClear('Waiting on CI run 991 for the smoke test \"Does the
   transientClear('Waiting on CI run 991 to confirm the fix, which takes 20 minutes', now, at),
   transientClear('Waiting on CI run 991 to tell me whether the fix works.', now, at),
   transientClear('Waiting on CI run 991. Its results will automatically tell me whether the fix works.', now, at),
-  transientClear('Waiting on CI run 991. Its results will tell me, once the mobile smoke test and the U.S. release checks finish, whether the fix works.', now, at)].map((x) => JSON.stringify(x)).join('|'));
+  transientClear('Waiting on CI run 991. Its results will tell me, once the mobile smoke test and the U.S. release checks finish, whether the fix works.', now, at),
+  transientClear('Waiting on CI run 991. GitHub will let me know when it finishes. If all checks pass, I can continue.', now, at)].map((x) => JSON.stringify(x)).join('|'));
 ")
 r2=$(tail -1 <<< "$r"); r=$(head -1 <<< "$r")
 check "DS-1094 a limit hit or a run wait that also asks the person to choose, a quoted question too, is theirs, not a timer, and reads no reset; so is a tell me whether whose subject is not plainly a run" \
   '[ "$r" = "null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|0" ]'
 check "DS-1094 a ? inside a quoted test name, or a which or whether that asks nothing, leaves a run wait a run wait" \
-  '[ "$r2" = "{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}" ]'
+  '[ "$r2" = "{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}" ]'
 check "Ask or take carries each form beside its example" 'while IFS= read -r row; do grep -qxF "  $row" "$contract" || exit 1; done < <(tail -n +2 <<< "$rows")'
 check "and the worker contract's core sends the worker to that table, and to --check" 'grep -qF "table of forms" "$S/../skills/desk-autopilot/references/autopilot-worker-contract.md" && grep -qF "shows, and run \`clears-when.mjs --check\` on it first." "$S/../skills/desk-autopilot/references/autopilot-worker-contract.md"'
 
