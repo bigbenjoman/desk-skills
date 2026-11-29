@@ -43,8 +43,8 @@ function update(stateDir, change) {
 // `choice` ({ options, recommended, apply_by, never_default }) makes it a choice between `options` (each
 // one word), its `recommended` one applied by itself at `apply_by` unless `never_default` says why it
 // never is (ask-defaults.mjs; a pass answers it once due, dueAsks); asked again with one, that choice replaces the one kept.
-// `kind` ('desk-bug', a break desk-q audit found) with `invariant` (the one it broke) is kept on a new
-// ask, and needs-you lists it with both.
+// `kind` ('desk-bug', a break desk-q audit found, as it logged them before it logged desk findings) with
+// `invariant` (the one it broke) is kept on a new ask, and needs-you lists it with both.
 export function addAsk(stateDir, text, now = Date.now(), { until = [], settles = null, rows = null, login = null, choice = null, kind = null, invariant = null } = {}) {
   const keys = [...new Set(until)];
   const pick = choice?.options?.length >= 2 ? Object.fromEntries(Object.entries({ options: [...choice.options], recommended: choice.recommended ?? null,

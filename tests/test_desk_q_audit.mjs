@@ -3,8 +3,8 @@
 // desk-q audit against fixture repo configs, queues, passes.jsonl and a fake `claude agents`
 // registry under a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT; then the pure checks
 // (desk-q-audit.mjs auditViews) fed a fixture per invariant, pass-metrics.mjs's held_by and cap, and
-// logBreaks's once-a-day desk-bug ask. Nothing touches your real ~/.claude, ~/.config/desk or state.
-import { mkdirSync, writeFileSync } from 'node:fs';
+// logBreaks's once-a-day desk finding. Nothing touches your real ~/.claude, ~/.config/desk or state.
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +12,7 @@ import { scratch } from './scratch.mjs';
 import { auditViews, auditOutcome, headerCounts, sectionsOf, shownHold, liveWorkers, parseBreaks, logBreaks, INVARIANTS } from '../desk/bin/desk-q-audit.mjs';
 import { heldBy, effectiveCap, latestLine } from '../desk/bin/pass-metrics.mjs';
 import { readAsks } from '../desk/bin/asks.mjs';
+import { findingsPath, parseFinding } from '../desk/bin/desk-findings.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -232,18 +233,20 @@ t('effectiveCap: memory reservations lower it', JSON.stringify(effectiveCap({ co
   t('latestLine falls back past a torn last line', latestLine(S)?.at, 'a');
 }
 
-// ---- AC2: a pass logs each break as a desk-bug ask, at most once per invariant per day
+// ---- AC2 (issue-1747): a pass logs each break as a desk finding, never a needs-you ask, at most
+// once per invariant per day
 {
-  const S = scratch('desk-q-audit-log-');
+  const S = scratch('desk-q-audit-log-'), F = join(S, 'batch');
   const breaks = [{ invariant: 'cap', text: 'the cap shows 3, but the last pass ran under 2' }, { invariant: 'width', text: 'a' }, { invariant: 'width', text: 'b' }];
-  t('AC2 the first pass of the day logs each invariant', logBreaks(S, breaks, { repo: 'acme__shop', day: '2026-11-28' }).join(), 'cap,width');
-  t('AC2 a second pass that day logs none', logBreaks(S, breaks, { repo: 'acme__shop', day: '2026-11-28' }).join(), '');
-  t('AC2 the next day logs again', logBreaks(S, breaks.slice(0, 1), { repo: 'acme__shop', day: '2026-11-29' }).join(), 'cap');
-  const asks = readAsks(S);
-  // The same break the next day is the ask still open, not a second one.
-  t('AC2 each is a needs-you ask of kind desk-bug', asks.map((a) => a.kind).join(), 'desk-bug,desk-bug');
-  t('AC2 naming the invariant', asks.map((a) => a.invariant).join(), 'cap,width');
-  t('AC2 the text names the invariant and its break', asks[1].text.startsWith("desk bug: desk-q audit found acme__shop's width invariant broken: a (and 1 more)."), true);
+  t('AC2 the first pass of the day logs each invariant', logBreaks(S, breaks, { repo: 'acme__shop', day: '2026-11-28', findingsDir: F }).join(), 'cap,width');
+  t('AC2 a second pass that day logs none', logBreaks(S, breaks, { repo: 'acme__shop', day: '2026-11-28', findingsDir: F }).join(), '');
+  t('AC2 the next day logs again', logBreaks(S, breaks.slice(0, 1), { repo: 'acme__shop', day: '2026-11-29', findingsDir: F }).join(), 'cap');
+  const found = readFileSync(findingsPath(F), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  // The same break the next day is the finding already logged (its id is its content), not a second one.
+  t('AC2 each is one desk finding from desk-q audit', found.map((f) => f.source).join(), 'desk-q-audit,desk-q-audit');
+  t('AC2 naming the invariant, each break its evidence', JSON.stringify([found[1].what, found[1].evidence]), JSON.stringify(["desk-q audit found acme__shop's width invariant broken 2 times", ['a', 'b']]));
+  t('AC2 every finding reads as a DESK_FINDING would, a fix included', found.every((f) => parseFinding(JSON.stringify(f)).ok), true);
+  t('AC2 and nothing goes to needs-you', readAsks(S).length + readAsks(F).length, 0);
 }
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');
