@@ -250,6 +250,16 @@ q add U-6; q set U-6 state=triaged lane=A branch=fix/U-6 "worktree=$T/wt/U-6" se
 git -C "$T/repo" worktree add -q -b fix/U-6 "$T/wt/U-6"; echo "y" > "$T/wt/U-6/y.txt"
 q requeue U-6
 check "a ticket waiting to resume after a usage limit is requeued with its work committed" '[ $rc -eq 0 ] && [ "$(f U-6 resume)" = null ] && [ "$(f U-6 session_id)" = null ] && [ -z "$(git -C "$T/wt/U-6" status --porcelain)" ] && [[ "$out" == *"waiting to resume after a usage limit: its work so far is committed as"* ]]'
+# An unfinished fix try's paused worker leaves its changes uncommitted, at the head that worker left,
+# so the try spawns over them rather than being held on a commit no worker of it made.
+running U-7; q set U-7 "$PAUSED" 'fix={"try":1,"of":2,"kind":"review","pr":88}'; echo "z" > "$T/wt/U-7/z.txt"; heads0=$(heads U-7)
+q requeue U-7
+check "a paused fix try's worktree is left uncommitted for the try" '[ $rc -eq 0 ] && [ "$(f U-7 state)" = "\"triaged\"" ] && [ "$(heads U-7)" = "$heads0" ] && [ -n "$(git -C "$T/wt/U-7" status --porcelain)" ] && [[ "$out" == *"left uncommitted for its fix try"* ]]'
+# A local worker on a cloud-origin PR (location=cloud, its PR from the cloud, no cloud fix out) is a
+# local session: its paused worktree is committed like any other.
+running U-8; q set U-8 "$PAUSED" location=cloud 'cloud={"session":"session_08","pr_at":"2026-11-27T00:00:00Z"}' result.pr=90; echo "c" > "$T/wt/U-8/c.txt"
+q requeue U-8
+check "a paused local worker on a cloud-origin PR is requeued with its work committed" '[ $rc -eq 0 ] && [ "$(f U-8 state)" = "\"triaged\"" ] && [ -z "$(git -C "$T/wt/U-8" status --porcelain)" ]'
 # Running and not paused: refused, its worker live or not (the pass records how a gone one ended).
 running U-3; worker U-3
 before=$(sum); q requeue U-3

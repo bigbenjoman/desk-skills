@@ -936,7 +936,7 @@ paused_on(){ killed "$1" "$2"; git init -q -b "fix/$1" "$T/wt/$1"; git -C "$T/wt
 paused_on M-1 sess-m1 b "$HOME/.claude-logins/b"; q set M-1 handoff_stage=5
 out=$(DESK_SUBSCRIPTIONS="$T/subs-move.md" node "$B/pass.mjs" 2>&1)
 check "a paused worker on a non-default login is moved to the default: its WIP committed and a fresh session from its handoff stage" \
-  'echo "$out" | grep -q "M-1: paused on the weekly usage limit until .* on login b, not this repo.s subscription own: moved to a fresh session there" && [ "$(field M-1 session_id)" != "\"sess-m1\"" ] && [ "$(field M-1 usage_paused)" = null ] && [ -z "$(git -C "$T/wt/M-1" status --porcelain)" ] && git -C "$T/wt/M-1" log -1 --format=%s | grep -q "^wip(M-1)" && [ "$(field M-1 handoff)" = "\"pending\"" ] && ! echo "$out" | grep -q "^paused on the usage limit: M-1"'
+  'echo "$out" | grep -q "M-1: paused on the weekly usage limit until .* on login b: moved to a fresh session on this repo.s subscription own" && [ "$(field M-1 session_id)" != "\"sess-m1\"" ] && [ "$(field M-1 usage_paused)" = null ] && [ -z "$(git -C "$T/wt/M-1" status --porcelain)" ] && git -C "$T/wt/M-1" log -1 --format=%s | grep -q "^wip(M-1)" && [ "$(field M-1 handoff)" = "\"pending\"" ] && ! echo "$out" | grep -q "^paused on the usage limit: M-1"'
 q set M-1 state=done
 paused_on M-2 sess-m2 own "$HOME/.claude"
 out=$(DESK_SUBSCRIPTIONS="$T/subs-move.md" node "$B/pass.mjs" 2>&1)

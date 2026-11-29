@@ -570,20 +570,20 @@ function* linksOnDone(t, pr) {
 // A paused worker holds the batch while it is still running once every ticket has had its turn. A
 // preflight the limit refused holds it through the queue's usage_hold, kept across passes until the
 // limit lifts. A hold whose limit has lifted holds nothing, and spawns and resumes go ahead as normal.
-// A started worker paused at a limit, or waiting to resume after one, on a login that is not the repo's
-// subscription (its default) moves onto the default: its worktree is committed and a fresh session
-// starts from its handoff stage, as queue.mjs requeue sends a paused worker whose process is gone
-// (requeue --end-paused ends a live one first). One on the default waits for the default's limit, and
-// the batch with it.
+// A started worker paused at a limit, or waiting to resume after one, on a login other than the one new
+// sessions start on (repoLogin: the repo's subscription, its default, or the fallback while new work is
+// on it) moves onto that login: its worktree is committed and a fresh session starts from its handoff
+// stage, as queue.mjs requeue sends a paused worker whose process is gone (requeue --end-paused ends a
+// live one first). One already on that login waits for its limit, and the batch with it, as before.
 //
 // The snapshot:
 //   tickets    the queue's tickets, by key
 //   holds      the workers the advance step found paused: { key, limit, was, login }
 //   waiting    the tickets that exited at a limit and wait to resume their own session: { key, login }
-//   defaultLogin  the repo's subscription (DEFAULT_LOGIN), or null: a worker on another login moves to it
 //   stored     the queue's usage_hold, or null
 //   preLogin   the login a stored preflight hold ran on
-//   repoLogin  the login new sessions start on: only a limit there holds the batch
+//   repoLogin  the login new sessions start on: only a limit there holds the batch, and a paused
+//              worker on another login moves to it
 //   fallback   that login's name while it is the fallback (fallback-login.mjs), else null
 //   now        the time, in ms
 //
@@ -602,14 +602,15 @@ export function* decideUsageLimit(s) {
     yield set(t.key, 'login_move=null', ...(waiting ? ['resume=usage', `resume_why=was waiting to move off login ${from}, which desk no longer does`] : []));
     if (waiting) yield say(t.key, 'advanced', `${t.key}: no longer moved off login ${from}: it resumes its own session there`);
   }
-  const off = (login) => !!s.defaultLogin && !!login && !sameLogin(s.defaultLogin, login);
-  // -> true when the ticket went to a fresh session on the default; a requeue refused leaves it as it was.
+  const off = (login) => !!s.repoLogin && !!login && !sameLogin(s.repoLogin, login);
+  const onto = s.fallback ? `the fallback login ${s.fallback}, where new work starts while the default is full` : `this repo's subscription ${s.repoLogin?.name ?? s.repoLogin?.dir}`;
+  // -> true when the ticket went to a fresh session there; a requeue refused leaves it as it was.
   function* move(key, from, was, paused = null) {
     // Recorded paused first, as queue.mjs requeue reads it to take the worker as paused at a limit.
     if (paused) yield paused;
     const out = yield { type: 'move-login', key, from };
     if (out == null) return false;
-    yield say(key, 'advanced', `${key}: ${was} on login ${from.name ?? from.dir}, not this repo's subscription ${s.defaultLogin.name ?? s.defaultLogin.dir}: moved to a fresh session there (${out})`);
+    yield say(key, 'advanced', `${key}: ${was} on login ${from.name ?? from.dir}: moved to a fresh session on ${onto} (${out})`);
     return true;
   }
   const holds = [];

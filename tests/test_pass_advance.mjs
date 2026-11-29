@@ -634,19 +634,24 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   // A started worker at a limit on a login that is not the repo's subscription moves onto the default:
   // queue.mjs requeue (move-login) commits it and queues a fresh session; one on the default stays paused.
   const asked = [];
-  const onOther = us({ tickets, holds: [{ ...holds[0], login: other }], defaultLogin: repo }, { 'move-login': (a) => { asked.push([a.key, a.from.name]); return 'placed at the front'; } });
+  const onOther = us({ tickets, holds: [{ ...holds[0], login: other }] }, { 'move-login': (a) => { asked.push([a.key, a.from.name]); return 'placed at the front'; } });
   t('a paused worker on a non-default login is moved to the default', j(asked), j([['A', 'work']]));
   t('with one line in the report, and no paused line or hold for it', j([lines(onOther, 'advanced'), lines(onOther, 'paused'), onOther.find((a) => a.type === 'keep-holds')?.keys, types(onOther).includes('usage-hold')]),
-    j([['A: paused on the 5-hour usage limit on login work, not this repo\'s subscription own: moved to a fresh session there (placed at the front)'], [], [], false]));
-  const refused = us({ tickets, holds: [{ ...holds[0], login: other }], defaultLogin: repo });
+    j([['A: paused on the 5-hour usage limit on login work: moved to a fresh session on this repo\'s subscription own (placed at the front)'], [], [], false]));
+  const refused = us({ tickets, holds: [{ ...holds[0], login: other }] });
   t('a move queue.mjs refuses leaves it paused there, as before', j([lines(refused, 'paused').length, refused.find((a) => a.type === 'keep-holds')?.keys]), j([1, ['A']]));
-  const onDefault = us({ tickets, holds, defaultLogin: repo }, { 'move-login': () => 'moved' });
+  const onDefault = us({ tickets, holds }, { 'move-login': () => 'moved' });
   t('a paused worker already on the default stays paused at the default\'s limit, holding the batch', j([types(onDefault).includes('move-login'), lines(onDefault, 'paused').length, onDefault.at(-1)?.type]), j([false, 1, 'usage-hold']));
   const waitTickets = { W: { key: 'W', state: 'triaged', resume: 'usage', session_id: 's' }, V: { key: 'V', state: 'triaged', resume: 'usage', session_id: 's' } };
   const waited = [];
-  us({ tickets: waitTickets, waiting: [{ key: 'W', login: other }, { key: 'V', login: repo }], defaultLogin: repo }, { 'move-login': (a) => { waited.push(a.key); return 'x'; } });
+  us({ tickets: waitTickets, waiting: [{ key: 'W', login: other }, { key: 'V', login: repo }] }, { 'move-login': (a) => { waited.push(a.key); return 'x'; } });
   t('one about to resume on a non-default login moves too; one about to resume on the default resumes there', j(waited), '["W"]');
-  t('with no default login known nothing moves', types(us({ tickets, holds: [{ ...holds[0], login: other }] })).includes('move-login'), false);
+  t('with no login known for new sessions nothing moves', types(us({ tickets, holds: [{ ...holds[0], login: other }], repoLogin: null })).includes('move-login'), false);
+  // While new work starts on the fallback, the fallback is where a paused worker moves: one paused on
+  // the fallback itself stays paused there, and one on the full default moves onto the fallback.
+  const fb = (login) => us({ tickets, holds: [{ ...holds[0], login }], repoLogin: other, fallback: 'work' }, { 'move-login': () => 'placed' });
+  t('a worker paused on the fallback new work starts on stays paused there', j([types(fb(other)).includes('move-login'), lines(fb(other), 'paused').length]), '[false,1]');
+  t('one paused on the default while new work is on the fallback moves to the fallback', j(lines(fb(repo), 'advanced')), j(['A: paused on the 5-hour usage limit on login own: moved to a fresh session on the fallback login work, where new work starts while the default is full (placed)']));
   t('a ticket left waiting to move logins resumes its own session there, and the field goes from every ticket',
     j(moved.filter((a) => a.type === 'set')), j([{ type: 'set', key: 'M', fields: ['login_move=null', 'resume=usage', 'resume_why=was waiting to move off login work, which desk no longer does'] }, { type: 'set', key: 'N', fields: ['login_move=null'] }]));
 }
