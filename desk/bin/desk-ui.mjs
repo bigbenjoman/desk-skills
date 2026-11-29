@@ -32,9 +32,10 @@
 //   POST /api/repos/<slug>/tickets/<KEY>/record {action, text?, batch?, confirm?}   needs-you.mjs record <batch> <KEY> <action> [text]
 //                                 a base-push item's approve grants the whole batch, so it needs confirm,
 //                                 the repo's name as typed; anything else is 400 and runs nothing
-//   POST /api/repos/<slug>/tickets/<KEY>/answer {text, approve?, shown?}  answer.mjs <KEY> [--approve] <text>
-//                                 an approval sends shown, the exact text it approves; one the park no longer
-//                                 holds is 409 and runs nothing
+//   POST /api/repos/<slug>/tickets/<KEY>/answer {text, approve?, digest?}  answer.mjs <KEY> [--approve] <text>
+//                                 an approval sends digest, the SHA-256 (hex) of the exact text it approves, so
+//                                 a text of any length fits the body cap; one the park no longer holds is 409
+//                                 and runs nothing
 //   POST /api/repos/<slug>/batch/approve {grant, confirm, batch}  queue.mjs set-batch approved.<grant>=true on that
 //                                 batch's queue (batch as needs-you names it); grant is merge, confirm the
 //                                 repo's name as typed: any other is 400 and runs nothing. A merge grant the
@@ -448,7 +449,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return { args: ['record', item.batch, key, action, ...free], shown: ['record', item.batch, key, action, ...free.map(() => '<redacted>')], at };
   }
   // The batch holding the ticket is batches.mjs's batchHolding, which prefers a live copy to an archived one.
-  async function planAnswer(Q, batches, slug, repo, key, { text, approve, shown: seen }) {
+  async function planAnswer(Q, batches, slug, repo, key, { text, approve, digest: seen }) {
     const B = await import('./batches.mjs');
     let held;
     try { held = B.batchHolding(key, slug); } catch (e) { return { refuse: [409, 'ticket', e.message] }; }
@@ -459,7 +460,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (!(t.state === 'parked' || (t.open_questions ?? 0) > 0)) return { refuse: [400, 'answer', `${repo} ${key} has no question to answer.`] };
     if (approve && !(t.state === 'parked' && t.park?.approve)) return { refuse: [400, 'approve', `${repo} ${key} has no write awaiting approval.`] };
     // An approval is of the text the window showed: a park re-written since is read again, not approved.
-    if (approve && String(t.park.approve.body ?? '') !== seen) return { refuse: [409, 'approve', `${repo} ${key}'s text awaiting approval changed since it was shown. Read the new text, then approve it.`] };
+    if (approve && createHash('sha256').update(String(t.park.approve.body ?? '')).digest('hex') !== seen) return { refuse: [409, 'approve', `${repo} ${key}'s text awaiting approval changed since it was shown. Read the new text, then approve it.`] };
     let at;
     try { at = Q.checkoutOf(r, 'answer it'); } catch (e) { return { refuse: [409, 'checkout', e.message] }; }
     const flag = approve ? ['--approve'] : [];
@@ -505,8 +506,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (typeof text !== 'string' || !text.trim()) return refuse(res, 400, 'text', 'An answer needs its text.');
       if (ANSWER_FLAGS.has(text)) return refuse(res, 400, 'text', 'That text reads as one of answer.mjs\'s flags.');
       if (body.approve !== undefined && typeof body.approve !== 'boolean') return refuse(res, 400, 'approve', 'approve is true or false.');
-      if (body.approve && typeof body.shown !== 'string') return refuse(res, 400, 'shown', 'An approval sends the exact text it approves as shown.');
-      if (!body.approve && body.shown !== undefined) return refuse(res, 400, 'shown', 'Only an approval takes shown, the text it approves.');
+      if (body.approve && !(typeof body.digest === 'string' && /^[0-9a-f]{64}$/.test(body.digest))) return refuse(res, 400, 'digest', 'An approval sends digest, the SHA-256 (hex) of the exact text it approves.');
+      if (!body.approve && body.digest !== undefined) return refuse(res, 400, 'digest', 'Only an approval takes digest, the hash of the text it approves.');
     }
     return runPlanned(res, path, slug, kind, WRITES[kind], ({ Q, batches, repo }) => (kind === 'record' ? planRecord(repo, key, body)
       : kind === 'undo-not-now' ? planUndo(batches, repo, key) : planAnswer(Q, batches, slug, repo, key, body)));

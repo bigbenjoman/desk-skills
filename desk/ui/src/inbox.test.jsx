@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Inbox, KIND_TIPS, recordCommand, Tabs } from './inbox.jsx';
@@ -731,7 +732,9 @@ describe('approving a parked write', () => {
     let exit;
     s.write = new Promise((r) => { exit = r; });
     fireEvent.click(button(/^Approve this Jira comment/));
-    expect(s.posts).toEqual([{ url: '/api/repos/acme__studia-web/tickets/SV-3844/answer', body: { text: 'Approved. Post it exactly as shown.', approve: true, shown: GATE_TEXT } }]);
+    // The approval names the text by its SHA-256, so a write of any length fits the route's body cap.
+    const digest = createHash('sha256').update(GATE_TEXT).digest('hex');
+    await waitFor(() => expect(s.posts).toEqual([{ url: '/api/repos/acme__studia-web/tickets/SV-3844/answer', body: { text: 'Approved. Post it exactly as shown.', approve: true, digest } }]));
     expect(detail().querySelector('[data-runs]').textContent).toBe("Runs: node ~/.claude/desk/bin/answer.mjs SV-3844 --approve 'Approved. Post it exactly as shown.'");
     expect(button(/Approving…/).disabled).toBe(true);
     expect([button('Copy the exact text').disabled, button('Answer instead…').disabled]).toEqual([true, true]);

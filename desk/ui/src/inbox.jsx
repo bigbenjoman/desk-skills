@@ -61,6 +61,10 @@ const recordsHere = (action) => !['override', 'move', 'drop'].includes(action.sp
 // A parked write's approval: answer.mjs --approve, with an answer that adds nothing to the text approved.
 const ANSWER_MJS = ['node', '~/.claude/desk/bin/answer.mjs'];
 const APPROVED = 'Approved. Post it exactly as shown.';
+// The SHA-256 (hex) of the text approved, which the answer route checks against the park's own. The
+// window is only ever served from 127.0.0.1, a secure context, so crypto.subtle is there.
+const sha256 = async (text) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))]
+  .map((b) => b.toString(16).padStart(2, '0')).join('');
 const writeWords = (approve) => WRITE_WORDS[approve.kind] ?? approve.kind.replace(/-/g, ' ');
 const approveCommand = (item) => [...ANSWER_MJS, ...[item.key, '--approve', APPROVED].map(shellArg)].join(' ');
 // A batch grant's command, run on the item's batch queue.
@@ -845,7 +849,8 @@ export function Inbox({ get, snapshot, go }) {
   };
 
   // One write through a route under the item's repo: `busy` shows while it runs, then its result, which
-  // `after` reads first; `failed` is what nothing was, had the server not been reached.
+  // `after` reads first; `failed` is what nothing was, had the server not been reached. `body` may be a
+  // promise, awaited once `busy` shows.
   const post = async (item, route, body, busy, failed, after = (res) => res) => {
     const slug = repoOf(snapshot, item.repo)?.slug;
     const next = nextOf(item.id);
@@ -853,7 +858,7 @@ export function Inbox({ get, snapshot, go }) {
     let res;
     try {
       const r = await get(`/api/repos/${encodeURIComponent(slug)}/${route}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(await body),
       });
       res = after(await resultOf(r));
     } catch { res = { phase: 'failed', out: '', message: `Desk couldn't reach its server, so nothing was ${failed}. Try again once it's back.` }; }
@@ -874,9 +879,11 @@ export function Inbox({ get, snapshot, go }) {
         return res;
       });
   };
-  // A park's write, approved as written: answer.mjs --approve through the answer route, with the text
-  // shown, which the server refuses once the park holds another.
-  const approve = (item) => post(item, ticketRoute(item, 'answer'), { text: APPROVED, approve: true, shown: item.approve.body },
+  // A park's write, approved as written: answer.mjs --approve through the answer route, with the hash of
+  // the text shown, which the server refuses once the park holds another. The hash, not the text, so a
+  // write of any length fits the route's body cap.
+  const approve = (item) => post(item, ticketRoute(item, 'answer'),
+    sha256(String(item.approve.body ?? '')).then((digest) => ({ text: APPROVED, approve: true, digest })),
     { action: 'approve', approving: true, posts: true }, 'approved');
   // A grant for the item's whole batch, once its repo's name was typed. The item stays listed: its PR
   // leaves once desk has merged it.
