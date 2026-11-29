@@ -428,10 +428,10 @@ t('DS-736 the heartbeat records how far it has shown, the half line not yet', he
 poll();
 t('DS-736 the next poll shows nothing again', nf.notes.length, 1);
 nWin.minimized = true;
-const focusedBefore = nWin.focused;
+const nFocusedBefore = nWin.focused;
 nf.natives[0].events.click();
 t('DS-736 AC2: clicking it brings the window to the front, and waits for the page before opening the item',
-  [nWin.minimized, nWin.focused - focusedBefore, nWin.sent.filter(([ch]) => ch === 'desk:deep-link')], [false, 1, []]);
+  [nWin.minimized, nWin.focused - nFocusedBefore, nWin.sent.filter(([ch]) => ch === 'desk:deep-link')], [false, 1, []]);
 t('DS-736 AC2: once the page asks for deep links, it opens on SV-4021\'s Inbox item', await nf.ipc['desk:deep-link'](from(nWin)), '/inbox/studia__studia-web/SV-4021');
 // The half line ends as a record with no title, which shows nothing.
 writeFileSync(OUTBOX, `${readFileSync(OUTBOX, 'utf8')}"x"}\n${line({ route: 'https://evil.example/' })}`);
