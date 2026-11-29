@@ -92,6 +92,14 @@ class H(BaseHTTPRequestHandler):
             if not authed or m.group(1) in FIX.get("remotelink_fail", []):
                 return self._send(500, {"errorMessages": ["remote links unavailable"]})
             return self._send(200, FIX.get("remotelinks", {}).get(m.group(1), []))
+        m = re.match(r"/rest/api/[23]/issue/([A-Z][A-Z0-9]*-[0-9]+)/assignee$", path)
+        if m and self.command == "PUT":
+            # Kept so a read-back sees it, unless the key is in "assign_drop" (an assignment that does
+            # not stick); only the stub's own account resolves to a display name.
+            if m.group(1) not in FIX.get("assign_drop", []):
+                a = json.loads(data or "{}").get("accountId")
+                FIX["issues"].setdefault(m.group(1), {})["assignee"] = {"accountId": a, "displayName": "Me" if a == "abc" else a} if a else None
+            return self._send(204, {})
         m = re.match(r"/rest/api/[23]/issue/([A-Z][A-Z0-9]*-[0-9]+)$", path)
         if m and self.command == "GET":
             if not authed:

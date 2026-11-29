@@ -165,6 +165,7 @@ export function parseBudget(raw, label) {
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]*$/;
 export const ALIAS = /^[a-z]+$/;
 export const EXTRA_MODELS = ['finder', 'text'];
+/** @returns {{ off?: boolean, standard?: string, high?: string, finder?: string, text?: string }} */
 export function parseWorkerModels(raw) {
   const words = String(raw ?? '').trim().split(/\s+/);
   const off = /^default$/i.test(words[0]);
@@ -675,10 +676,10 @@ export const ROWS = Object.freeze([
   p('pr-auto-merge', forces(settledBy('repo-merge-settings', { clause: AUTO_MERGE_OFF }, 'no', 'gh pr merge --auto cannot arm where the repo has auto-merge off'))),
   p('pr-merge-green'), p('merge-feedback-first'), p('pr-update-branch'),
   p('pr-conflict-unreviewed'), p('pr-conflict-reviewed'), p('ci-rerun'), p('codex-review'), p('ci-protection'),
-  p('gh-close-linked-issue'), p('gh-issue-create'), p('gh-issue-comment'), p('gh-issue-edit'),
+  p('gh-close-linked-issue'), p('gh-issue-close'), p('gh-issue-create'), p('gh-issue-comment'), p('gh-issue-edit'),
   // §3 Autopilot
   p('autopilot-workers'), p('autopilot-worker-mode', { type: 'text', example: 'dontAsk' }), p('autopilot-merge'), p('merge-hold-routine'),
-  p('batch-base-push'), p('autopilot-judgement'), p('accept-review-gaps'), p('autopilot-reclaim'), p('machine-reboot'),
+  p('batch-base-push'), p('autopilot-judgement'), p('accept-review-gaps'), p('autopilot-reclaim'), p('machine-reboot'), p('desk-file-findings'),
   p('worker-dependency-install'), p('worker-screenshots'), p('worker-local-services', noServices), p('worker-web-read'),
   p('worker-workflow-dispatch'), p('worker-preview-db'),
   // §3 Local and shared state

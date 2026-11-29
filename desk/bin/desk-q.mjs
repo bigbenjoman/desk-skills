@@ -24,6 +24,10 @@
 //   desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]
 //                                        the view as JSON: its figures, each input's age, and its plain
 //                                        lines; home carries the Levers line's figures from view.json
+//   desk-q audit [<repo>]                renders every view, as JSON and as text at 175 columns, and
+//                                        checks what they show against the queue, passes.jsonl and the
+//                                        session registry (desk-q-audit.mjs): one line per break, exit 1
+//                                        on any; each pass runs it for its repo
 //
 // A repo is named by its short name or any unique prefix of it, which is its standing batch; a named
 // batch (an epic's) has a row of its own and is named `<repo>:<name>`. In a terminal, without --plain,
@@ -63,7 +67,7 @@ import { LABEL, cut, wrap, stateStamp, countOf, epicShort, epicIn, GREY, DIM, BO
   openLeversPage, leversDue, U_NAME, accountOf, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_RUNS, addingName,
   usageParts, usageLines, usageOf, forgetLogins, overviewParts, hhmm, repoParts, logPath, ticketParts, prToOpen, shownState, shownRepos, repoPlace,
   forecastOf, runningOn, andList, probesDue, ZOOMS, Usage, resolveRepo, isWrite, isCommand, target, apply, supervisorState, noSupervisor, readHidden, writeHidden,
-  checkFlags, loadOrRefuse, scopeWord, run, SELECT_BG, OPT_ON, OPT_BOLD, OPT_GREY, OPT_GOOD, printable, systemOpener, REREAD_MS, costCheck, jiraBrowseOf } from './desk-q-model.mjs';
+  checkFlags, loadOrRefuse, scopeWord, run, SELECT_BG, OPT_ON, OPT_BOLD, OPT_GREY, OPT_GOOD, printable, systemOpener, REREAD_MS, costCheck, jiraBrowseOf, VIEWS, auditCommand } from './desk-q-model.mjs';
 
 export * from './desk-q-model.mjs';
 
@@ -83,10 +87,6 @@ export const LEAVE_SCREEN = `${ESC}?1006l${ESC}?1000l${ESC}?25h${ESC}?1049l`;
 const MOUSE = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/g;
 const PARTIAL_MS = 30;
 const REVERSE = '7';
-// The views every place but a ticket has, in the order Tab and the number keys take them. An epic
-// has every one but Epics, Costs and Usage, and a name whose repo isn't set up here has only Costs.
-// Usage is this computer's, the same on every place that has it.
-export const VIEWS = [['queue', 'Queue'], ['timeline', 'Timeline'], ['days', 'By day'], ['epics', 'Epics'], ['costs', 'Costs'], ['usage', 'Usage']];
 const VIEW_KEYS = '←→ or 1–6 view';
 export const REORDER_HERE = 'Reorder on the Queue view (press 1). The dates follow.';
 // An epic's Queue hides the tickets a move steps past, so the order is set on the repo's.
@@ -1078,6 +1078,12 @@ if (isMain && process.argv[2] === 'rollback') {
     (r.code === 2 ? console.error : console.log)(r.text);
     process.exit(r.code);
   }).catch((e) => { console.error(`desk-q rollback: ${e.message}`); process.exit(1); });
+} else if (isMain && process.argv[2] === 'audit') {
+  try {
+    const r = oneBuild(() => auditCommand(process.argv.slice(2), Date.now()));
+    console.log(r.text);
+    process.exitCode = r.code;
+  } catch (e) { console.error(e instanceof Usage ? e.message : `desk-q audit: ${describeCrash(e)}`); process.exitCode = 2; }
 } else if (isMain) {
   const argv = process.argv.slice(2);
   // Every repo is read from desk-ui's server while it answers (desk-q-server.mjs); with one repo named,

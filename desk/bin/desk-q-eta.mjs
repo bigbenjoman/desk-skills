@@ -170,7 +170,9 @@ export const ESTIMATE_MODEL = 2;
 
 export const estimatesPath = (state) => join(state, ESTIMATES_FILE);
 
-// Each key's saved estimate, with its merged_at once it has one: a Map, empty with no file.
+// Each key's saved estimate, with its merged_at once it has one: a Map, empty with no file. Its first
+// line is the estimate the hit rate scores; `steps` holds each step's first ships time, by the step's
+// start (the ticket's requeued_at, '' before any requeue), which overdue is judged by.
 export function readEstimates(state) {
   const path = estimatesPath(state);
   const est = new Map(), merges = new Map();
@@ -181,7 +183,8 @@ export function readEstimates(state) {
     if (!d?.key) continue;
     if (d.could_run_to != null) {
       if (!est.has(d.key)) est.set(d.key, { key: d.key, at: d.at, starts: d.starts, ships: d.ships, could_run_to: d.could_run_to,
-        ...(d.model != null ? { model: d.model } : {}), ...(d.shift_h != null ? { shift_h: d.shift_h } : {}), ...(d.stretch != null ? { stretch: d.stretch } : {}) });
+        ...(d.model != null ? { model: d.model } : {}), ...(d.shift_h != null ? { shift_h: d.shift_h } : {}), ...(d.stretch != null ? { stretch: d.stretch } : {}), steps: {} });
+      est.get(d.key).steps[d.step ?? ''] ??= d.ships;
     }
     else if (d.merged_at != null && !merges.has(d.key)) merges.set(d.key, d.merged_at);
   }
@@ -189,13 +192,14 @@ export function readEstimates(state) {
   return est;
 }
 
-// A line for every ticket the forecast `T` dates that has no saved estimate yet. -> the lines added
-export function saveEstimates(state, T, now) {
+// A line for every ticket the forecast `T` dates that has no saved estimate for its step yet: `steps`
+// gives each key's step (its requeued_at), none before a requeue. -> the lines added
+export function saveEstimates(state, T, now, steps = {}) {
   const have = readEstimates(state);
   const iso = (t) => new Date(t).toISOString();
-  const lines = Object.entries(T ?? {}).filter(([k, e]) => e && !have.has(k))
+  const lines = Object.entries(T ?? {}).filter(([k, e]) => e && have.get(k)?.steps?.[steps[k] ?? ''] == null)
     .map(([key, e]) => ({ key, at: iso(now), starts: iso(e.start), ships: iso(e.likely), could_run_to: iso(e.late), model: ESTIMATE_MODEL,
-      ...(e.stretch != null ? { shift_h: Math.round((e.shift / HOUR) * 100) / 100, stretch: e.stretch } : {}) }));
+      ...(e.stretch != null ? { shift_h: Math.round((e.shift / HOUR) * 100) / 100, stretch: e.stretch } : {}), ...(steps[key] ? { step: steps[key] } : {}) }));
   append(estimatesPath(state), lines);
   return lines;
 }
@@ -217,14 +221,16 @@ const tenth = (h) => Math.round(h * 10) / 10;
 
 // How many of the last HIT_LAST merged estimates merged before their could-run-to time, and how far
 // their ships time was from the merge, in hours (merge minus ships, so late is positive):
-// {n, hits, pct, signed, abs}, with pct, signed and abs null under MIN_HITS.
+// {n, hits, pct, signed, abs, p80}, `abs` the median miss either way and `p80` the miss 80% of them
+// stayed within, each null under MIN_HITS.
 export function hitRate(est) {
   const merged = scored(est).slice(-HIT_LAST);
   const hits = merged.filter((e) => Date.parse(e.merged_at) < Date.parse(e.could_run_to)).length;
   const errs = merged.map((e) => (Date.parse(e.merged_at) - Date.parse(e.ships)) / HOUR);
   const few = merged.length < MIN_HITS;
   return { n: merged.length, hits, pct: few ? null : Math.round((hits / merged.length) * 100),
-    signed: few ? null : tenth(interpolated(errs, 0.5)), abs: few ? null : tenth(interpolated(errs.map(Math.abs), 0.5)) };
+    signed: few ? null : tenth(interpolated(errs, 0.5)), abs: few ? null : tenth(interpolated(errs.map(Math.abs), 0.5)),
+    p80: few ? null : tenth(interpolated(errs.map(Math.abs), 0.8)) };
 }
 
 // The forecast corrects itself from the last CALIBRATE_LAST merged estimates: ships moves by their
@@ -511,13 +517,16 @@ export function epicsOf(tickets, triage, { jira = true } = {}) {
 }
 
 // `rows` are the queue's unfinished tickets in spawn order, each {key, k, size, stage, held, collides,
-// epic} with `k` desk-q's shown state. `epics` is {KEY: {missing}}: children not queued yet join the end
-// of the queue, each with a duration drawn from the whole history, shared across the workers.
-// `stages`: splitHistory's. `outageFrom`: when the outside reviewer's open outage began (ms), or null;
-// no outside review starts until it has lasted as long again. `calib`: calibration's, or null.
+// epic, cloud, now} with `k` desk-q's shown state, `cloud` that it runs or starts in a cloud session, and
+// `now` that the next pass may start it (ready, or a handoff waiting for a slot). `epics` is {KEY:
+// {missing}}: children not queued yet join the end of the queue, each with a duration drawn from the
+// whole history, shared across the workers. `stages`: splitHistory's. `outageFrom`: when the outside
+// reviewer's open outage began (ms), or null; no outside review starts until it has lasted as long
+// again. `calib`: calibration's, or null. `start`: the next pass (ms), where nothing starts before it.
+// `cloudSlots`: the cloud sessions this batch may hold, which cloud rows take in place of a worker.
 // Returns {none, count} with too little history; otherwise {T: {key: {start, likely, late} | null},
 // E: {epic: {start, likely, late, setBy} | null}, clears, undated, count, P: {size: poolFor}, ext, calib}.
-export function forecast({ rows, workers, history, now, checkin = false, epics = {}, stages = [], outageFrom = null, calib = null }) {
+export function forecast({ rows, workers, history, now, checkin = false, epics = {}, stages = [], outageFrom = null, calib = null, start = now, cloudSlots = 0 }) {
   const count = history.length;
   if (count < MIN_HISTORY) return { none: true, count };
   const { slot, ext, all } = splitHistory(history, stages, now);
@@ -527,7 +536,14 @@ export function forecast({ rows, workers, history, now, checkin = false, epics =
   // A collision recorded on either ticket keeps both apart.
   const coll = Object.fromEntries(rows.map((x) => [x.key, new Set()]));
   for (const x of rows) for (const c of x.collides ?? []) if (inQ.has(c) && c !== x.key) { coll[x.key].add(c); coll[c].add(x.key); }
-  const avail = (x) => (x.k === 'needs' ? (checkin ? nextCheckin(now) : null) : ['stuck', 'failed'].includes(x.k) ? null : now);
+  // Every start happens at a pass, so nothing starts before the next one.
+  const first = Math.max(now, start ?? now);
+  const checkinAt = checkin ? nextCheckin(now) : null;
+  const avail = (x) => (x.k === 'needs' ? (checkinAt == null ? null : Math.max(first, checkinAt)) : ['stuck', 'failed'].includes(x.k) ? null : first);
+  // A cloud row takes a cloud session, and a worker only with none for it (a cloud-able ticket goes
+  // local when the cloud is full, pass/shared.mjs placeAtStart), so with no workers it still starts in one.
+  const cloudN = Math.max(0, cloudSlots ?? 0);
+  const poolOf = (x) => (x.cloud && cloudN > 0 ? 'cloud' : 'local');
   const rand = rng(42);
   const draws = Object.fromEntries(Object.entries(P).map(([s, p]) => [s, sampler(p.v, rand)]));
   const draw = (x) => draws[x.size]() * HOUR;
@@ -544,10 +560,12 @@ export function forecast({ rows, workers, history, now, checkin = false, epics =
   const epicEnds = Object.fromEntries(Object.keys(epics).map((ep) => [ep, []]));
   for (let run = 0; run < RUNS; run++) {
     // f: each ticket's merge; u: when its worker is done (its undraft), which ends a collision.
-    const f = {}, u = {}, s = {}, slots = Array(Math.max(1, workers)).fill(now);
-    const least = () => slots.indexOf(Math.min(...slots));
+    const f = {}, u = {}, s = {};
+    // A worker slot each for the batch's workers, and a cloud session each for its cloud rows.
+    const pools = { local: Array(Math.max(1, workers)).fill(now), cloud: Array(cloudN).fill(now) };
+    const least = (slots) => slots.indexOf(Math.min(...slots));
     for (const x of rows.filter((y) => y.k === 'running')) {
-      const i = least();
+      const slots = pools[poolOf(x)], i = least(slots);
       s[x.key] = now;
       u[x.key] = now + draw(x) * (1 - stageDone(x.stage));
       f[x.key] = merged(u[x.key], extDraw() * HOUR);
@@ -559,26 +577,41 @@ export function forecast({ rows, workers, history, now, checkin = false, epics =
       u[x.key] = now + draw(x) * (1 - stageDone(x.stage));
       f[x.key] = merged(u[x.key], extDraw() * HOUR);
     }
-    let pending = workers > 0 ? rows.filter((x) => !['running', 'finishing'].includes(x.k)) : [];
-    while (pending.length) {
-      const i = least(), free = slots[i];
-      let best = null, bestT = Infinity;
-      for (const x of pending) {
-        const a = avail(x);
-        if (a == null) continue;
-        let t = Math.max(a, free), ok = true;
-        for (const b of x.held ?? []) {
-          if (!inQ.has(b)) continue;
-          if (f[b] == null) { ok = false; break; }
-          t = Math.max(t, f[b]);
+    // With no workers only a cloud row with a cloud session to take starts; the rest are left undated.
+    let pending = rows.filter((x) => !['running', 'finishing'].includes(x.k) && (workers > 0 || poolOf(x) === 'cloud'));
+    // The earliest slot of the pool a pending row needs that has a row it can start, `best`, at `bestT`.
+    const pick = () => {
+      const kinds = [...new Set(pending.map(poolOf))].sort((a, b) => Math.min(...pools[a]) - Math.min(...pools[b]));
+      for (const kind of kinds) {
+        const slots = pools[kind], i = least(slots), free = slots[i];
+        // At the first pass, the tickets it may start go before any later in the queue that wait on something.
+        const mine = pending.filter((x) => poolOf(x) === kind);
+        const order = free <= first ? [...mine.filter((x) => x.now), ...mine.filter((x) => !x.now)] : mine;
+        let best = null, bestT = Infinity;
+        for (const x of order) {
+          const a = avail(x);
+          if (a == null) continue;
+          let t = Math.max(a, free), ok = true;
+          for (const b of x.held ?? []) {
+            if (!inQ.has(b)) continue;
+            if (f[b] == null) { ok = false; break; }
+            t = Math.max(t, f[b]);
+          }
+          if (!ok) continue;
+          for (const c of coll[x.key]) if (u[c] != null && s[c] <= t && u[c] > t) t = u[c];
+          // Queue order wins among the tickets that can start as soon as the slot is free.
+          if (t <= free) { best = x; bestT = t; break; }
+          if (t < bestT) { best = x; bestT = t; }
         }
-        if (!ok) continue;
-        for (const c of coll[x.key]) if (u[c] != null && s[c] <= t && u[c] > t) t = u[c];
-        // Queue order wins among the tickets that can start as soon as the slot is free.
-        if (t <= free) { best = x; bestT = t; break; }
-        if (t < bestT) { best = x; bestT = t; }
+        if (best) return { best, bestT, slots, i };
       }
-      if (!best) break;
+      return null;
+    };
+    while (pending.length) {
+      const got = pick();
+      if (!got) break;
+      const { best, slots, i } = got;
+      let { bestT } = got;
       const held = draw(best), e = extDraw() * HOUR;
       // Never alongside a ticket it collides with, whichever of the two was placed first.
       for (let moved = true; moved;) {

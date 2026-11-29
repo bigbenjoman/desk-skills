@@ -176,6 +176,7 @@ Skip the whole round (write `no`) when §4 Tracker is `none`.
 | `codex-review` | Send diffs to OpenAI Codex for cross-vendor refutation | `yes` | `TODO` |
 | `ci-protection` | Change branch protection, rulesets or the default workflow token (`/desk-ci protection restore`, `pin`, `token`), after showing the exact change | `ask` | `TODO` |
 | `gh-close-linked-issue` | Close a GitHub issue in this repo that your tickets' web links name, with a comment naming them and their PRs, once every ticket linking it is done | `yes` | `TODO` |
+| `gh-issue-close` | Close the GitHub issue a ticket works from (§4 Tracker `none`) once its PR has merged and its `Closes #<n>` did not close it (a merge into another base, a squash that dropped the keyword), with a "Merged in #<pr>" comment | `yes` | `TODO` |
 | `gh-issue-create` | Open a GitHub issue in this repo (a follow-up, or a ticket where §4 Tracker is `none`), its exact text printed as it goes | `ask` | `TODO` |
 | `gh-issue-comment` | Comment on a GitHub issue in this repo, its exact text printed as it goes (never on the issue a ticket in progress works from: its PR closes that one) | `ask` | `TODO` |
 | `gh-issue-edit` | Edit a GitHub issue's body in this repo, its exact text printed as it goes: `/desk-admit` writing the sections triage drafted (acceptance criteria, `No UI.`, Out of scope, Verification) into an issue it would otherwise refuse | `ask` | `TODO` |
@@ -200,6 +201,7 @@ protection is `none`, nothing on GitHub stops a red merge, so `pr-merge-green` a
 | `accept-review-gaps` | Accept a desk-review requirement gap whose recommendation is to accept it, by posting the acceptance on the PR as your §1 GitHub handle: it names each gap's criterion and cites only evidence already on the PR, and the ticket requeues by itself. Otherwise you are given the ready comment to post | `ask` | `TODO` |
 | `autopilot-reclaim` | Under memory pressure, kill an orphaned dev server or stale typecheck (never a worker mid-commit, never another session's) | `yes` | `TODO` |
 | `machine-reboot` | Restart this computer at the end of the §3b Maintenance window, once it has drained, updated desk-skills and the reboot check found no blocker | `ask` | `TODO` |
+| `desk-file-findings` | Once a day, file the defects in desk that workers, passes and batch sessions logged as issues in desk's home repo, grouped by cause, commenting on an issue that already covers one instead of filing it again | `ask` | `TODO` |
 | `worker-dependency-install` | Let a worker add a dependency or sync the lockfile with §4 Package manager (`pnpm add <pkg>`, `uv add <pkg>`, `uv sync`); never global, never another directory | `ask` | `TODO` |
 | `worker-screenshots` | Let a worker run a Storybook, Playwright, Node or Python script from its worktree that captures a screenshot or generates an image, under the browser lock | `ask` | `TODO` |
 | `worker-local-services` | Let a worker start a §4 Local services entry in the main checkout's compose project (`docker compose -f <main checkout>/compose.yaml up -d --no-recreate --no-deps <service>`); stopping, removing or recreating one stays refused | `ask` | `TODO` |
@@ -232,6 +234,17 @@ matching auto-mode entry at `yes`.
 `machine-reboot` is `yes`, `ask` or `no`, and unset reads as `ask`: at `ask` the maintenance window
 puts "ready to reboot" in the next check-in rather than restarting, and at `no` it does neither. With
 FileVault on, `yes` does as `ask` does: a restarted Mac waits at the unlock screen until you log in.
+`desk-file-findings` is read by `desk-findings.mjs`, which the pass and the supervisor's idle tick
+run. Workers print `DESK_FINDING:` lines and a batch session runs `desk-findings.mjs add`, into the
+batch's `findings.jsonl`. At `yes`, at most once a day, one headless call on §3b Worker models' text
+model groups the new findings by cause and judges each group against the matching issues in desk's
+home repo (the origin of the checkout desk installs from): a match gets a comment, anything else a new
+issue in desk-skills' format. Each is filed as your `gh` login, and desk-q shows the last run. The home
+repo is public, so only the model's rewrite is posted, scrubbed of this repo's name, its ticket keys,
+secrets, emails, absolute paths and outside links, with only the evidence that names desk's own files;
+a worker's own words never are (a group repeating eight in a row is dropped). At `ask` the pass files
+nothing, and needs-you gives you `desk-findings.mjs file --dry-run` to see what would be posted and
+`desk-findings.mjs file --approved` to post exactly that, with no new model call. Unset or `no` files nothing; findings are still logged.
 `worker-dependency-install`, `worker-screenshots`, `worker-local-services`, `worker-web-read`,
 `worker-workflow-dispatch` and `worker-preview-db` are read by `worker-settings.mjs` when a worker spawns: anything short of
 `yes`, unset included, is refused to the worker, which parks naming the row. At `worker-web-read`
@@ -419,7 +432,7 @@ such thing.
 | Typecheck | `TODO` |
 | Lint | `TODO` |
 | Baseline checks | `TODO` (`on` or `off`; unset reads as `off`. On, an autopilot batch with a base records the base's Typecheck and Lint errors in the base worktree before a pass spawns, and again whenever the base has moved, and its workers check with `desk-env baseline typecheck` and `desk-env baseline lint`, which fail only on errors their branch adds, in any file, counted per file, rule and message. It reads tsc, ESLint's default format and mypy; other output runs the full check, and so does output with a task runner's prefix (turbo, `pnpm -r`), so give such a repo one item per package. CI and the pre-push hook still run the full checks, so a base with existing errors stays red there. `off`, or a batch with no base, runs the full Typecheck and Lint checks) |
-| Unit tests | `TODO` (one span per suite, e.g. `` `pnpm turbo run test` `apps/api: uv run pytest` ``; note how to run one file) |
+| Unit tests | `TODO` (one span per suite, e.g. `` `pnpm turbo run test` `apps/api: uv run pytest` ``; note how to run one file. `with-lock.sh test` gives a Jest the item starts the test cap as `--maxWorkers`, through a package script or turbo too; where it cannot follow the script to Jest it sets `JEST_WORKER_CAP` instead, so have the repo's Jest config read it: `maxWorkers: process.env.JEST_WORKER_CAP ?? '50%'`) |
 | Related tests | `TODO` (what an autopilot worker runs instead of a full suite: one span per suite in the Unit tests form, each taking the changed files as arguments and running the tests that import them, e.g. `` `pnpm vitest related --run --passWithNoTests` `pnpm jest --findRelatedTests --passWithNoTests` `` (`--passWithNoTests`, so a change no test imports passes); a Vitest or Jest item gets the changed files under its directory appended, any other item, e.g. `` `apps/api: uv run pytest --testmon` ``, picks its own affected set and runs as written; `desk-env test-scope` decides: each changed file goes to the items in the directory that holds it most closely, and that directory's Unit tests run in full when it has fewer Related tests items than Unit tests items, so a suite with no related form is never skipped, and a lockfile, root or test config, shared workspace package, deletion or rename runs every suite in full; or `none`, so workers always run the full suites) |
 | Suite weight | `heavy` (`heavy`, or `light` where every Unit tests, Related tests and Integration tests item uses little memory, such as shell tests or a headless browser rather than a large Jest or Vitest run or a database-backed integration suite, since all three move: `with-lock.sh test` then takes a box-wide light lock of its own, as many runs at once as §3b "Light lock slots" allows (where unset, the machine profile's `light-lock-slots`, else one), instead of the test lock the heavy suites and typechecks share, so a long light suite neither holds nor waits behind another repo's batch. Typechecks keep the test lock. Unset reads as `heavy`. The repo's committed `.claude/settings.json` can carry it as `env.DESK_SUITE_WEIGHT`, which wins over this row on every machine, and `desk-env drift` flags a row that disagrees) |
 | E2E tests | `TODO` (or `none`) |

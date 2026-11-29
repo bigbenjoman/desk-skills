@@ -407,11 +407,15 @@ export function lsRemoteTip(branch, run = (args) => execGit('git', args, { encod
 // The gh-side projections condGet sends, each a subset of the REST body in its own shape.
 export const COMMIT_JQ = '{sha, parents: ((.parents // [])[:1] | map({sha}))}';
 export const RUNS_JQ = '{check_runs: (.check_runs | if type == "array" then map({name, status, conclusion, details_url, html_url}) else null end)}';
+export const PUSH_RUNS_JQ = '{total_count, workflow_runs: (.workflow_runs | if type == "array" then map({id}) else null end)}';
 // The REST reads for baseState. With `cache` (the one cachedRead keeps), every read goes conditionally
 // (condGet): the tip read by branch name and the check runs of a commit that not every required check
 // has run on, which a check that never runs on a push leaves the tip in on every loop; and, once
 // cachedRead's own entries expire, the walk below the tip, which then costs only 304s.
-export function ghRead(repo, { cache = null, run = ghRun, viaGit = originIs(repo) } = {}) {
+// A commit's check runs are only its push runs' (to `branch`, where given): the check-runs read names
+// no event, so a pull_request run on a commit the base shares (a promotion PR's head) is dropped by its
+// Actions run id. A check run naming no Actions run is kept, as no event can be read for it.
+export function ghRead(repo, { cache = null, run = ghRun, viaGit = originIs(repo), branch = null } = {}) {
   const commit = (ref) => condGet(`repos/${repo}/commits/${encodeURIComponent(ref)}`,
     (c) => (SHA.test(c?.sha ?? '') ? { sha: c.sha, parent: c.parents?.[0]?.sha ?? null } : null),
     cache, run, COMMIT_JQ);
@@ -439,9 +443,18 @@ export function ghRead(repo, { cache = null, run = ghRun, viaGit = originIs(repo
       return v;
     },
     files: (url) => { const log = jobLog(url); return log == null ? null : failingFiles(log); },
-    runs: (sha) => condGet(`repos/${repo}/commits/${sha}/check-runs?filter=latest&per_page=100`,
-      (j) => (Array.isArray(j?.check_runs) ? j.check_runs.map((r) => ({ name: r?.name, status: r?.status, conclusion: r?.conclusion, url: r?.details_url ?? r?.html_url ?? null })) : null),
-      cache, run, RUNS_JQ),
+    runs: (sha) => {
+      const checks = condGet(`repos/${repo}/commits/${sha}/check-runs?filter=latest&per_page=100`,
+        (j) => (Array.isArray(j?.check_runs) ? j.check_runs.map((r) => ({ name: r?.name, status: r?.status, conclusion: r?.conclusion, url: r?.details_url ?? r?.html_url ?? null })) : null),
+        cache, run, RUNS_JQ);
+      if (!checks?.some((r) => runIdFrom(r.url))) return checks;
+      // Read after the check runs, so every run a check run names already exists. More than a page is unread.
+      const push = condGet(`repos/${repo}/actions/runs?head_sha=${sha}${branch ? `&branch=${encodeURIComponent(branch)}` : ''}&event=push&per_page=100`,
+        (j) => (Array.isArray(j?.workflow_runs) && !(Number(j.total_count) > j.workflow_runs.length) ? j.workflow_runs.map((r) => String(r?.id)) : null),
+        cache, run, PUSH_RUNS_JQ);
+      if (!push) return null;
+      return checks.filter((r) => { const id = runIdFrom(r.url); return !id || push.includes(id); });
+    },
   };
 }
 
@@ -463,7 +476,7 @@ if (isMain) {
   // by living in the repo's own state directory, which the driver passes.
   const cache = openCache(flag('--cache') || null);
   // The tip's SHA is kept with a green read, so a repair closed on that read is not closed again on it.
-  const base = cachedRead(ghRead(repo, { cache }), cache, required);
+  const base = cachedRead(ghRead(repo, { cache, branch }), cache, required);
   let tipSha = null;
   const read = { ...base, tip: (b) => { const t = base.tip(b); tipSha = t?.sha ?? null; return t; } };
   const s = required.length ? baseState({ required, branch, read, was: readBaseRed(state) }) : { state: 'none' };

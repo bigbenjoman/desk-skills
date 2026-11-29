@@ -239,10 +239,19 @@ export function weekSummary(state, { now = Date.now(), weeksAgo = 0, live = null
 export const fmtHours = (h) => `${h < 10 ? h.toFixed(1) : Math.round(h)}h`;
 const many = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
+// A recorded cause in the words a person reading the line knows it by; any other is shown as recorded.
+const CAUSE_NAMES = {
+  'suite starts this pass': 'waiting for the test suite', 'test lock queue': 'queued for the test lock', collision: 'waiting on shared files',
+  'base red': 'base branch red', 'gate reviewer down': 'outside reviewer down', usage: 'usage limit', lock: "waiting for the repo's shared-cap lock",
+  'memory: low available': 'low memory', maintenance: 'maintenance window', budget: 'batch budget', 'health check': 'health check failing', config: 'a config row',
+};
+export const causeName = (cause) => CAUSE_NAMES[cause]
+  ?? String(cause).replace(/^memory harm: (.*)$/, 'memory harm ($1)').replace(/^park: ([^(]*?)( \((.*)\))?$/, (_, kind, __, cls) => `parked: ${kind}${cls ? `, ${cls}` : ''}`);
+
 // The summary as one line, or null with no ticket stuck that week.
 export function stuckLine(s) {
   if (!s?.tickets) return null;
-  const top = s.causes.slice(0, TOP).map((c) => `${c.cause} ${fmtHours(c.hours)} (${many(c.tickets, 'ticket')}${c.link ? `, ${c.link.ref}` : ''})`);
+  const top = s.causes.slice(0, TOP).map((c) => `${causeName(c.cause)} ${fmtHours(c.hours)} (${many(c.tickets, 'ticket')}${c.link ? `, ${c.link.ref}` : ''})`);
   return `time parked by cause, week ${s.week}: ${fmtHours(s.hours)} over ${many(s.tickets, 'ticket')}; top: ${top.join(' · ')}`;
 }
 

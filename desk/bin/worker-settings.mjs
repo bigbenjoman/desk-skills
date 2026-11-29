@@ -424,6 +424,8 @@ if (mode === 'triage') {
     ...BIN_FORMS.flatMap((b) => [`Bash(${b}/harvest.mjs --check-done:*)`, `Bash(node ${b}/harvest.mjs --check-done:*)`]),
     // desk-pr's closing-keyword check on a PR body file: reads it and writes nothing.
     ...BIN_FORMS.flatMap((b) => [`Bash(${b}/closing-keywords.mjs:*)`, `Bash(node ${b}/closing-keywords.mjs:*)`]),
+    // desk-review's learned bar (phase 3): review-misses.mjs only prints its path and lines, whatever the arguments.
+    ...BIN_FORMS.flatMap((b) => [`Bash(${b}/review-misses.mjs:*)`, `Bash(node ${b}/review-misses.mjs:*)`]),
     // `render` and `compare` open Chromium on the saved boards (and a built Storybook), so only
     // under the browser lock.
     ...BIN_FORMS.flatMap((b) => BIN_FORMS.flatMap((d) => [' render', ' compare'].map((s) => `Bash(${b}/with-lock.sh browser node ${d}/desk-design.mjs${s}:*)`))),
@@ -488,6 +490,9 @@ if (mode === 'triage') {
   // covers, which the worker runs under the test lock like any suite line. workspace-test re-reads the
   // workspaces when it runs, so one rule covers a workspace the worker adds after spawn.
   allow.push(...lockForms('test', '.', 'desk-env workspace-test').map((c) => rule(c, '')));
+  // The test lock's probe (`with-lock.sh test true`: wait for a slot, run nothing), exactly, in every
+  // spelling: a wildcard command after `with-lock.sh test` would run any program past the denies.
+  allow.push(...lockForms('test', '.', 'true').map((c) => `Bash(${c})`));
   // A lint binary runs at the root and in each directory a §4 item names, so a worker lints one file
   // from its workspace package. A form a configured item holding `..` extends is left to that item's
   // own rule: its `..` deny would refuse the item, and its prefix allow without the deny takes any `..`.
@@ -589,8 +594,8 @@ if (mode === 'triage') {
   // the exact payload. Enforcement is the rule, not the wording. A row the config lacks reads as
   // `no` but is named `unset`: it was never asked, and /desk-update asks it.
   const setting = (id) => (E.permissionMissing(id) ? 'unset' : E.permission(id));
-  // A blind audit (levers-audit.mjs) reviews a merged PR and posts nothing: no tracker or PR write is
-  // granted to it, whatever §3 says.
+  // A blind audit (levers-audit.mjs) reviews a merged PR and posts nothing, as a shadow review
+  // (shadow-review.mjs) does a cloud PR: no tracker or PR write is granted to either, whatever §3 says.
   const AUDIT = E.ticketKind(T).kind === 'audit';
   const AUDIT_NEVER = new Set(['pr-open', 'pr-edit', 'pr-self-review-comment', 'pr-reply', 'pr-update-branch', 'ci-rerun', 'jira-comment', 'jira-transition', 'jira-create', 'jira-edit']);
   const grant = (id, rules, denyRules = rules) => {
