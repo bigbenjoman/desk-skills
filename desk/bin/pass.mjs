@@ -4816,12 +4816,14 @@ const ownAudits = (() => { try { return (auditsIn(REPO_SLUG, STATE) ?? []).filte
   + (() => { try { return REPO_SLUG == null ? 0 : shadowsRunning(REPO_SLUG, STATE); } catch { return 0; } })();
 const PERSON_USED = running.length + SLOTS_SNAP.ownBaseFix + ownAudits;
 const PERSON_ROOM = PERSON.on ? Math.max(0, PERSON.rows.floor - PERSON_USED) : Infinity;
-if (PERSON.on) report.waits.push(`${personModeLine(PERSON.rows.floor)} — ${PERSON.next.why}; this batch's ${PERSON_USED} local worker(s) hold it`);
+// "cloud first" only while cloud-able tickets wait to start.
+const PERSON_LINE = PERSON.on ? personModeLine(PERSON.rows.floor, { cloud: spawnableCloud.length > 0 }) : null;
+if (PERSON.on) report.waits.push(`${PERSON_LINE} — ${PERSON.next.why}; this batch's ${PERSON_USED} local worker(s) hold it`);
 const baseFixRoom = baseWorkerMay && MACHINE.room > 0 && BASE_REPO.room > 0 && !repoUnlocked;
 // A base worker that is not the sync's fix try (an epic review or promotion check try) is held to the
 // floor too, against the starts this pass has made by the time it asks; null from the reason: it may.
 const baseTryRoom = () => baseFixRoom && attempts < PERSON_ROOM;
-const noBaseTryRoom = () => (!baseFixRoom ? noBaseFixRoom() : attempts < PERSON_ROOM ? null : personModeLine(PERSON.rows.floor));
+const noBaseTryRoom = () => (!baseFixRoom ? noBaseFixRoom() : attempts < PERSON_ROOM ? null : PERSON_LINE);
 // Why no base worker may start this pass, the first of the holds baseFixRoom tests.
 const noBaseFixRoom = () => baseWorkerHeld ?? (harmWhy ? harmWhy
   : lowMemory ? `memory: ${availGB.toFixed(1)}G available, under the ${MIN_AVAIL_GB}G spawn gate`
@@ -6746,7 +6748,8 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const t = step.item;
   const pHold = priorityHeldBy(t, step.ahead);
   if (pHold?.defer && step.defer()) continue;
-  if (pHold) { report.waiting.push(priorityHoldLine(t.key, pHold, PRIORITY.mode, PRIORITY_ROW)); continue; }
+  // A priority hold lifts once the higher ticket starts or merges: a wait, never the person's.
+  if (pHold) { report.waits.push(priorityHoldLine(t.key, pHold, PRIORITY.mode, PRIORITY_ROW)); continue; }
   const [verdict] = runSteps({
     name: 'spawn loop',
     // stop: the base fix's preflight above was refused at the usage limit, or its worker is paused at it,
@@ -9311,6 +9314,7 @@ runPhase({
 const HOLD = holdOf({
   spawned: report.spawned.length, eligible: eligible.length, held, baseHold, baseLag, lowMemory, harmWhy, availGB, minAvailGB: MIN_AVAIL_GB,
   lockHold: LOCK_HELD?.hold ?? null, machine: MACHINE, repoUnlocked, repoLine, repo: REPO, concurrency,
+  person: PERSON.on ? { floor: PERSON.rows.floor, used: PERSON_USED, since: PERSON.next.since } : null,
   heldBack: heldBack.map((r) => r.key),
   bins: { queue: join(SHOWN_BIN, 'queue.mjs'), pass: join(SHOWN_BIN, 'pass.mjs') },
 });

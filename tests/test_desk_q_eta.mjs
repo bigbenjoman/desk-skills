@@ -469,6 +469,17 @@ repo('inuse', 4680, { tickets: { 'P-1': { state: 'running', stage: '3/9', start_
 const inUse = Q.repoScreen(repoAt('inuse'), { now: FIXED, width: 200 });
 t('issue-1587 AC4 desk-q says the person is using this computer: local cap 1, cloud first', inUse.split('\n').some((l) => l.startsWith('you\'re using this computer: local cap 1, cloud first · since 09:05')), true);
 t('issue-1587 AC4 and says nothing of it with the mode off', cloudy.includes('using this computer'), false);
+// DS-1064 AC3 / AC4: "cloud first" only while a cloud-able ticket waits to start.
+repo('inuselocal', 4685, { tickets: { 'P-3': { state: 'triaged' } }, sizes: { 'P-3': 'M' }, history: range(12, (i) => ['M', 2 + (i % 5)]), pass: FIXED - 2 * MIN });
+{
+  const qp = join(zenv.DESK_HOME, 'repos', 'acme__inuselocal', 'queue.json');
+  const qj = JSON.parse(readFileSync(qp, 'utf8'));
+  writeFileSync(qp, JSON.stringify({ ...qj, person_use: { on: true, since: '2026-11-27T09:05:00.000Z', calm_since: null, gb: 14, cpu: 2, floor: 1 } }));
+}
+const modeOf = (s) => s.split('\n').find((l) => l.startsWith('you\'re using this computer')) ?? '';
+t('DS-1064 AC3 with no cloud-able ticket waiting, the mode line does not say cloud first',
+  modeOf(Q.repoScreen(repoAt('inuselocal'), { now: FIXED, width: 200 })), 'you\'re using this computer: local cap 1 · since 09:05');
+t('DS-1064 AC4 with a cloud-able ticket waiting, it does', modeOf(inUse), 'you\'re using this computer: local cap 1, cloud first · since 09:05');
 {
   // A batch still holding an "on" record from before its machine's row went off (its pass has not
   // run since) shows nothing on a machine with no person-use row, or with it off.

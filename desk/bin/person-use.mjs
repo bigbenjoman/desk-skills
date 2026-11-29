@@ -217,5 +217,8 @@ export function nextMode(prev, held, rows, now, idleS = null) {
   return { on: true, since: prev.since, calm_since: calm, ...base, why: `${FALLBACK}: under the threshold since ${calm}; the cap returns after ${rows.calmMin} min of that` };
 }
 
-// The line desk-q and the pass show while the mode is on.
-export const modeLine = (floor) => `you're using this computer: local cap ${floor}, cloud first`;
+// The line desk-q and the pass show while the mode is on: "cloud first" only where `cloud` says
+// cloud-able tickets are waiting, as with none the mode sends nothing to the cloud.
+export const modeLine = (floor, { cloud = false } = {}) => `you're using this computer: local cap ${floor}${cloud ? ', cloud first' : ''}`;
+// What the person runs to turn the mode off on this computer.
+export const PERSON_OFF = 'desk-env machine set person-use=off';

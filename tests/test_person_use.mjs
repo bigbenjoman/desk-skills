@@ -1,14 +1,15 @@
 // suite: person in use (the rows and their defaults, input idle time per OS, what processes other than desk's hold, the mode switching on and off, placement at start)
 // layer: L1
-// covers: desk/bin/person-use.mjs desk/bin/machine.mjs desk/bin/pass/shared.mjs
+// covers: desk/bin/person-use.mjs desk/bin/machine.mjs desk/bin/pass/shared.mjs desk/bin/pass/report.mjs
 // person-use.mjs on fixture `ps` output and a fixed clock; the machine profile's row checks; the
-// placement rule by itself (desk-q's line and place are in test_desk_q_eta.mjs, the pass's in
-// test_pass_spawns.sh).
+// placement rule by itself, and the pass's hold it records (desk-q's line and place are in
+// test_desk_q_eta.mjs, the pass's in test_pass_spawns.sh).
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { personUseRows, parsePs, othersHold, overThreshold, nextMode, readProcs, modeLine, parseIdle, idleSources, readIdle } from '../desk/bin/person-use.mjs';
 import { benchSettingError, benchWhy } from '../desk/bin/machine.mjs';
 import { placeAtStart, cloudAble, startsInCloud, fromCloudPr } from '../desk/bin/pass/shared.mjs';
+import { holdOf, heldText } from '../desk/bin/pass/report.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -165,6 +166,18 @@ const PS = [
   t('issue-1587 AC1 local-only: a local slot or a wait for one', [placeAtStart({ able: false, cloudRoom: true, localRoom: true }).where, placeAtStart({ able: false, cloudRoom: true, localRoom: false }).full], ['local', 'local']);
 }
 
-t('issue-1587 AC4 the mode line', modeLine(1), 'you\'re using this computer: local cap 1, cloud first');
+t('issue-1587 AC4 / DS-1064 AC4 the mode line, with cloud-able tickets waiting', modeLine(1, { cloud: true }), 'you\'re using this computer: local cap 1, cloud first');
+t('DS-1064 AC3 with none waiting, it does not say cloud first', modeLine(1), 'you\'re using this computer: local cap 1');
+{
+  // The pass's hold once the batch's own local workers fill the floor, below its worker count.
+  const s = (person, more = {}) => ({ spawned: 0, eligible: 1, machine: { room: 1 }, repo: { room: 1 }, concurrency: 3, person, ...more });
+  const held = holdOf(s({ floor: 1, used: 1, since: '2026-11-28T08:00:00.000Z' }));
+  t('DS-1064 AC1 the pass records the person using this computer as the hold, since when, and the command that lifts it',
+    [held?.cause, held?.scope, held?.numbers, held?.action?.cmd, heldText(held)],
+    ['person', 'batch', { floor: 1, used: 1, since: '2026-11-28T08:00:00.000Z' }, 'desk-env machine set person-use=off',
+      'you\'re using this computer: its local cap of 1 is held by this batch\'s 1 local worker(s)']);
+  t('DS-1064 not with room under the floor, nor with the floor at or over the worker count, nor with the mode off',
+    [holdOf(s({ floor: 2, used: 1 })), holdOf(s({ floor: 3, used: 3 })), holdOf(s(null))], [null, null, null]);
+}
 
 process.exit(fails ? 1 : 0);

@@ -20,6 +20,7 @@ import { isHeld, batchIdle, waitingOnRead, settlesByScript } from '../batch-stat
 import { restating } from '../clears-when.mjs';
 import { promotionHolds } from '../gate.mjs';
 import { lookup, inputsHash } from '../not-now.mjs';
+import { PERSON_OFF } from '../person-use.mjs';
 import { urgentParks } from '../digest.mjs';
 import { batchScopeTotals } from '../scope-report.mjs';
 import { queueLine } from '../suite-wait.mjs';
@@ -407,8 +408,8 @@ function eligibilityAction(text, bins) {
 
 // The hold that kept anything from spawning while something could have, as the pass record's `hold`,
 // or null: the first that applied this pass. Its fields:
-//   cause    test-lock, machine, repo-cap, base, memory, harm, collision, concurrency, or for an
-//            eligibility hold maintenance, usage, budget, health or config
+//   cause    test-lock, person, machine, repo-cap, base, memory, harm, collision, concurrency, or for
+//            an eligibility hold maintenance, usage, budget, health or config
 //   scope    machine, repo or batch: what the cause holds
 //   numbers  the figures it was read from, or null
 //   holders  the test lock's holders (test-lock only, else [])
@@ -418,7 +419,9 @@ function eligibilityAction(text, bins) {
 //            eligibility hold's words), where heldText says it as it is
 // `s.heldBack` (keys) are the tickets a collision held; a collision is the hold only when no ticket was
 // eligible. The report says it in its own line (decideReportLines), and its `held` stays null as it
-// always was. `s.bins` { queue, pass } name the scripts an action runs.
+// always was. `s.bins` { queue, pass } name the scripts an action runs. `s.person` is the person using
+// this computer (pass.mjs PERSON), { floor, used, since }, or null while the mode is off: it holds the
+// batch once its own local workers fill the floor, where the floor is under the batch's worker count.
 export function holdOf(s) {
   if (s.spawned) return null;
   if (!s.eligible) {
@@ -434,6 +437,11 @@ export function holdOf(s) {
   if (s.harmWhy) return h('harm', 'machine', { detail: s.harmWhy });
   if (s.lowMemory) return h('memory', 'machine', { numbers: { availGB: s.availGB, minAvailGB: s.minAvailGB } });
   if (s.lockHold) return s.lockHold;
+  const p = s.person;
+  if (p && p.used >= p.floor && p.floor < s.concurrency) {
+    return h('person', 'batch', { numbers: { floor: p.floor, used: p.used, since: p.since ?? null },
+      action: { text: 'turn person-use off on this computer', cmd: PERSON_OFF } });
+  }
   if (s.machine.room <= 0) return h('machine', 'machine', { numbers: { room: s.machine.room }, detail: s.machine.line });
   if (s.repoUnlocked) return h('repo-cap', 'repo', { numbers: { unlocked: true }, detail: s.repoLine });
   if (s.repo.room <= 0) return h('repo-cap', 'repo', { numbers: { room: s.repo.room }, detail: s.repo.line });
@@ -459,6 +467,7 @@ export function heldText(hold) {
     case 'machine': return `the machine budget: ${hold.detail}`;
     case 'repo-cap': return `the repo's shared cap: ${hold.detail}`;
     case 'concurrency': return `the batch's worker count is ${hold.numbers.concurrency}`;
+    case 'person': return `you're using this computer: its local cap of ${hold.numbers.floor} is held by this batch's ${hold.numbers.used} local worker(s)`;
     default: return hold.detail;
   }
 }

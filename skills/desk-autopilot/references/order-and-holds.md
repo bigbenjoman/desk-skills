@@ -60,7 +60,8 @@ starts first only into a slot that would otherwise sit idle, or past a higher on
 collision, a blocker, the test lock) that it shares no file with; at `off` priority is not read. A
 ticket that blocks a higher one is never held by it, nor is a ticket placed at the front that goes first
 for a file ahead of a handoff by a higher one waiting behind that handoff. A ticket priority holds is in the report's
-waiting list, naming the higher one. Placed tickets stay put while config §3b "Queue order:
+"waiting, nothing for you to do" list, naming the higher one, never under WAITING ON YOU: it starts
+once the higher one does. Placed tickets stay put while config §3b "Queue order:
 placed tickets" is `keep`. At `move-and-say` the pass also moves a placed ticket, one at a time in
 queue order and only among the places of its own kind (cloud-able or local-only), when that brings the projected finish of the whole queue forward by more than §3b
 "Queue order: move threshold" (minutes). The projection fills the batch's local slots and cloud sessions apart, in queue order,
