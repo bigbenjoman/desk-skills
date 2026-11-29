@@ -456,8 +456,9 @@ export function* decideAdvance(s) {
   } else if (limit && !wedged && t.session_id && t.resume_limits !== usage.limits.length) {
     // Exited at a usage limit, PR open or not: a headless worker ends its session there rather than
     // waiting for the reset, often mid-edit. It stays running, reported paused, until the limit lifts,
-    // then is resumed in its own session on its own login, never failed, taken as done or started on
-    // another login. Once per limit: a resume that
+    // then is resumed in its own session on its own login, never failed or taken as done; on a login
+    // that is not the repo's subscription it moves to a fresh session on it (decideUsageLimit). Once per
+    // limit: a resume that
     // ends before the model answers, with no new rejection, leaves the same count of limits in the log,
     // and is then handled as any other exit below rather than resumed on every pass.
     if (yield { type: 'lifted', key: t.key, limit }) {
@@ -569,12 +570,17 @@ function* linksOnDone(t, pr) {
 // A paused worker holds the batch while it is still running once every ticket has had its turn. A
 // preflight the limit refused holds it through the queue's usage_hold, kept across passes until the
 // limit lifts. A hold whose limit has lifted holds nothing, and spawns and resumes go ahead as normal.
-// Nothing moves to another subscription: a worker waits for its own login's limit, and the batch for
-// the repo's.
+// A started worker paused at a limit, or waiting to resume after one, on a login that is not the repo's
+// subscription (its default) moves onto the default: its worktree is committed and a fresh session
+// starts from its handoff stage, as queue.mjs requeue sends a paused worker whose process is gone
+// (requeue --end-paused ends a live one first). One on the default waits for the default's limit, and
+// the batch with it.
 //
 // The snapshot:
 //   tickets    the queue's tickets, by key
 //   holds      the workers the advance step found paused: { key, limit, was, login }
+//   waiting    the tickets that exited at a limit and wait to resume their own session: { key, login }
+//   defaultLogin  the repo's subscription (DEFAULT_LOGIN), or null: a worker on another login moves to it
 //   stored     the queue's usage_hold, or null
 //   preLogin   the login a stored preflight hold ran on
 //   repoLogin  the login new sessions start on: only a limit there holds the batch
@@ -582,6 +588,7 @@ function* linksOnDone(t, pr) {
 //   now        the time, in ms
 //
 // Actions, beside `set` and `report`:
+//   move-login {key, from}     -> requeue's line when the worker went to a fresh session, else null
 //   keep-holds {keys}          the paused workers' holds still running, which hold the pass's spawns
 //   lifted {limit, login}      -> whether the limit on that login has lifted
 //   usage-hold {hold}          the batch's hold: { type, resetsAt, preflight, login }
@@ -595,19 +602,36 @@ export function* decideUsageLimit(s) {
     yield set(t.key, 'login_move=null', ...(waiting ? ['resume=usage', `resume_why=was waiting to move off login ${from}, which desk no longer does`] : []));
     if (waiting) yield say(t.key, 'advanced', `${t.key}: no longer moved off login ${from}: it resumes its own session there`);
   }
+  const off = (login) => !!s.defaultLogin && !!login && !sameLogin(s.defaultLogin, login);
+  // -> true when the ticket went to a fresh session on the default; a requeue refused leaves it as it was.
+  function* move(key, from, was, paused = null) {
+    // Recorded paused first, as queue.mjs requeue reads it to take the worker as paused at a limit.
+    if (paused) yield paused;
+    const out = yield { type: 'move-login', key, from };
+    if (out == null) return false;
+    yield say(key, 'advanced', `${key}: ${was} on login ${from.name ?? from.dir}, not this repo's subscription ${s.defaultLogin.name ?? s.defaultLogin.dir}: moved to a fresh session there (${out})`);
+    return true;
+  }
   const holds = [];
   for (const h of s.holds) {
     if (s.tickets[h.key]?.state !== 'running') {
       if (s.tickets[h.key]?.usage_paused) yield set(h.key, 'usage_paused=null');
       continue;
     }
-    holds.push(h);
+    const mark = h.was?.type !== h.limit.type || h.was?.resets_at !== h.limit.resetsAt
+      ? set(h.key, `usage_paused=${JSON.stringify({ type: h.limit.type, resets_at: h.limit.resetsAt })}`) : null;
+    if (off(h.login) && (yield* move(h.key, h.login, `paused on ${limitName(h.limit.type)}${untilText(h.limit)}`, mark))) continue;
+    // Marked already when the move was tried; desk-q reads the mark to show the ticket paused.
+    holds.push(off(h.login) && mark ? { ...h, marked: true } : h);
+  }
+  for (const w of s.waiting ?? []) {
+    if (s.tickets[w.key]?.state === 'triaged' && off(w.login)) yield* move(w.key, w.login, 'waiting to resume its session after a usage limit');
   }
   yield { type: 'keep-holds', keys: holds.map((h) => h.key) };
   for (const h of holds) {
     yield say(h.key, 'paused', `${h.key} on ${limitName(h.limit.type)}${untilText(h.limit)}, then it resumes, or sooner once a probe call succeeds`);
     // desk-q reads this to show the ticket paused rather than at its stage.
-    if (h.was?.type !== h.limit.type || h.was?.resets_at !== h.limit.resetsAt) {
+    if (!h.marked && (h.was?.type !== h.limit.type || h.was?.resets_at !== h.limit.resetsAt)) {
       yield set(h.key, `usage_paused=${JSON.stringify({ type: h.limit.type, resets_at: h.limit.resetsAt })}`);
     }
   }

@@ -924,6 +924,26 @@ check "its resumed session starts its progress clock again: no earlier progress 
 check "DS-344 AC3 and the held ticket spawns as normal, with no requeue" '[ "$(field W-2 state)" = "\"running\"" ] && [ "$(bfield usage_hold)" = null ]'
 q set W-1 state=done; q set W-2 state=done
 
+# A started worker paused at a limit on a login that is not the repo's subscription moves onto the
+# default (its WIP committed, a fresh session from its handoff stage), as queue.mjs requeue moves one;
+# one paused on the default itself stays paused at the default's limit. The repo's subscription is
+# `own` (~/.claude), with login b beside it.
+mkdir -p "$HOME/.claude" "$HOME/.claude-logins/b"
+# shellcheck disable=SC2088
+printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `own` | `~/.claude` | `default` |\n| `claude` | `b` | `~/.claude-logins/b` | `unused` |\n' > "$T/subs-move.md"
+probe_says limited "$wreset" seven_day
+paused_on(){ killed "$1" "$2"; git init -q -b "fix/$1" "$T/wt/$1"; git -C "$T/wt/$1" config user.name t; git -C "$T/wt/$1" config user.email t@example.com; git -C "$T/wt/$1" commit -q --allow-empty -m start; q set "$1" "login={\"name\":\"$3\",\"config_dir\":\"$4\"}"; usage_exit "$1" "$wreset" seven_day; echo wip > "$T/wt/$1/wip.txt"; }
+paused_on M-1 sess-m1 b "$HOME/.claude-logins/b"; q set M-1 handoff_stage=5
+out=$(DESK_SUBSCRIPTIONS="$T/subs-move.md" node "$B/pass.mjs" 2>&1)
+check "a paused worker on a non-default login is moved to the default: its WIP committed and a fresh session from its handoff stage" \
+  'echo "$out" | grep -q "M-1: paused on the weekly usage limit until .* on login b, not this repo.s subscription own: moved to a fresh session there" && [ "$(field M-1 session_id)" != "\"sess-m1\"" ] && [ "$(field M-1 usage_paused)" = null ] && [ -z "$(git -C "$T/wt/M-1" status --porcelain)" ] && git -C "$T/wt/M-1" log -1 --format=%s | grep -q "^wip(M-1)" && [ "$(field M-1 handoff)" = "\"pending\"" ] && ! echo "$out" | grep -q "^paused on the usage limit: M-1"'
+q set M-1 state=done
+paused_on M-2 sess-m2 own "$HOME/.claude"
+out=$(DESK_SUBSCRIPTIONS="$T/subs-move.md" node "$B/pass.mjs" 2>&1)
+check "a paused worker already on the default stays paused at the default's limit" \
+  '[ "$(field M-2 state)" = "\"running\"" ] && [ "$(field M-2 session_id)" = "\"sess-m2\"" ] && [ "$(field M-2 usage_paused.type)" = "\"seven_day\"" ] && echo "$out" | grep -q "^paused on the usage limit: M-2 on the weekly usage limit" && ! echo "$out" | grep -q "M-2: .*moved to a fresh session" && [ -n "$(git -C "$T/wt/M-2" status --porcelain)" ]'
+q set M-2 state=done
+
 # AC2: P-1's preflight is refused at the limit. It is not failed, P-2 is not preflighted, and the
 # batch holds until a probe succeeds; then both spawn. AC4: P-3's preflight fails for another reason.
 probe_says limited "$wreset" seven_day; : > "$T/preflights"

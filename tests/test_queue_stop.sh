@@ -237,6 +237,19 @@ echo "x" > "$T/wt/U-2/x.txt"
 before=$(sum); heads0=$(heads U-2); q requeue U-2
 check "DS-1056 AC2: a usage-paused ticket whose worker still runs is refused"         '[ $rc -ne 0 ] && [[ "$out" == *"U-2 is paused at a usage limit, but its worker is still live"* ]] && [ "$(sum)" = "$before" ] && [ "$(heads U-2)" = "$heads0" ] && kill -0 "$WPID"'
 kill -9 -- "-$WPID" 2>/dev/null; wait "$WPID" 2>/dev/null
+# --end-paused (the pass's move off a login that is not the repo's subscription): a paused worker whose
+# process still runs has it ended as stop ends one, then is requeued with its worktree committed.
+running U-5; q set U-5 "$PAUSED"; worker U-5
+echo "x" > "$T/wt/U-5/x.txt"
+q requeue U-5 --end-paused; wait "$WPID" 2>/dev/null
+check "--end-paused ends a paused worker's live process, then requeues it with its work committed" '[ $rc -eq 0 ] && gone "$WPID" && gone "$WCHILD" && [ "$(f U-5 state)" = "\"triaged\"" ] && [ "$(f U-5 session_id)" = null ] && [ -z "$(git -C "$T/wt/U-5" status --porcelain)" ] && git -C "$T/wt/U-5" show --stat HEAD | grep -q x.txt'
+check "and records the stop for the memory watch"                                       'grep -q "\"U-5\"" "$T/state/worker-stops.json"'
+# A worker that exited at a limit and waits to resume its own session (resume=usage) is sent to a
+# fresh one the same way, its worktree committed first.
+q add U-6; q set U-6 state=triaged lane=A branch=fix/U-6 "worktree=$T/wt/U-6" session_id=s-u6 resume=usage 'resume_why=exited at a limit'
+git -C "$T/repo" worktree add -q -b fix/U-6 "$T/wt/U-6"; echo "y" > "$T/wt/U-6/y.txt"
+q requeue U-6
+check "a ticket waiting to resume after a usage limit is requeued with its work committed" '[ $rc -eq 0 ] && [ "$(f U-6 resume)" = null ] && [ "$(f U-6 session_id)" = null ] && [ -z "$(git -C "$T/wt/U-6" status --porcelain)" ] && [[ "$out" == *"waiting to resume after a usage limit: its work so far is committed as"* ]]'
 # Running and not paused: refused, its worker live or not (the pass records how a gone one ended).
 running U-3; worker U-3
 before=$(sum); q requeue U-3
