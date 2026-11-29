@@ -22,6 +22,7 @@ import { FAILED } from './gate.mjs';
 import { FIRST_RUN } from './logins.mjs';
 import { fixItems } from './fix-tries.mjs';
 import { ticketIssue } from './closing-keywords.mjs';
+import { answerEntriesSince } from './handoff.mjs';
 
 export const CLOUD_NO_EFFORT = 'the effort lever is on, and a cloud session cannot be given an effort';
 
@@ -575,10 +576,63 @@ function fixAsks(fix) {
   return lines;
 }
 
-// The follow-up a fix try sends the ticket's own session: what to fix on PR #`pr`, on `branch`.
-export function cloudFixMsg({ pr, branch, fix, rules }) {
+// ---- answers and notes a fix try relays ------------------------------------------------------------
+// A cloud session reads no briefing, so the answers answer.mjs records (briefing.mjs saveAnswer) and the
+// batch notes naming its ticket reach it only in the message a fix try sends (issue-1779). Each send
+// relays what was recorded since the last one, kept in the ticket's `cloud.relayed` ({ at, notes }).
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// The batch-notes entries (`- [<who>] …`, decisions.mjs noteLine) about ticket `key`: its own, or another's
+// naming it as `<key>:` (the decider's, a merge's), in order.
+export function ticketNotes(notesTxt, key) {
+  const k = escapeRe(String(key));
+  const own = new RegExp(`^- \\[${k}\\]`);
+  const names = new RegExp(`^- \\[[^\\]]*\\].*(?:^|[\\s(])${k}:`);
+  return String(notesTxt ?? '').split('\n').filter((l) => own.test(l) || names.test(l));
+}
+
+// The largest relay a send carries: the message rides as one argv string (sendCloud).
+export const MAX_RELAY = 20000;
+
+// What a send to ticket `key`'s cloud session relays, from its briefing text and the batch notes, given
+// `relayed`, what earlier sends carried (null before any): every answer (handoff.mjs answerEntriesSince)
+// stamped after `relayed.at`, all of them before any send, and every note on the ticket not sent before.
+// `now` is the send. -> { answers, notes, relayed }, `relayed` to record with it.
+export function relayFor({ brief, notesTxt, key, relayed = null, now }) {
+  const since = Date.parse(relayed?.at ?? '');
+  const answers = answerEntriesSince(String(brief ?? ''), new Date(0).toISOString())
+    .filter((a) => !Number.isFinite(since) || Date.parse(a.at) > since);
+  const sent = new Set(Array.isArray(relayed?.notes) ? relayed.notes : []);
+  const all = ticketNotes(notesTxt, key);
+  const notes = all.filter((l) => !sent.has(l));
+  // Every note on the ticket now has been sent once this send goes; one gone from the file (a reset) is dropped.
+  return { answers, notes, relayed: { at: now, notes: all } };
+}
+
+// The section a fix try's message carries for relayFor's `answers` and `notes`; none where both are empty.
+// Over MAX_RELAY, the oldest go first, and a line says so.
+export function relaySection({ answers = [], notes = [] } = {}) {
+  if (!answers.length && !notes.length) return [];
+  const blocks = [
+    ...answers.map((a) => `### Answer${a.at ? ` (${a.at})` : ''}\n\n${a.text}`),
+    ...(notes.length ? [`### Notes on this ticket\n\n${notes.join('\n')}`] : []),
+  ];
+  const lead = ['', '## Recorded for this ticket since desk last wrote to you', '',
+    'The person and the orchestrator recorded these since desk last sent you anything. They are binding: build what they rule, and do not ask about them again.'];
+  let kept = blocks;
+  let cut = false;
+  while (kept.length > 1 && kept.join('\n\n').length > MAX_RELAY) { kept = kept.slice(1); cut = true; }
+  const whole = kept.join('\n\n');
+  const body = whole.slice(0, MAX_RELAY);
+  return [...lead, '', body, ...(cut || body.length < whole.length ? ['', '[cut to fit this message, oldest first]'] : [])];
+}
+
+// The follow-up a fix try sends the ticket's own session: what to fix on PR #`pr`, on `branch`, and what
+// was recorded for its ticket since desk last wrote to it (`relay`, relayFor's).
+export function cloudFixMsg({ pr, branch, fix, rules, relay = null }) {
   return [
     `desk has a fix try for PR #${pr}, which you opened on \`${branch}\` (${fix?.try != null ? `try ${fix.try} of ${fix.of}` : 'one try'}).`,
+    ...relaySection(relay ?? {}),
     ...fixAsks(fix),
     '',
     `Fix these on \`${branch}\` and push to that same branch: open no new PR, and leave the PR's draft state as it is. ` +
@@ -593,13 +647,14 @@ export function cloudFixMsg({ pr, branch, fix, rules }) {
 // ticket's text for what the PR is for. `env`, `needs` and `setup` are cloudPrompt's: with config §3b
 // "Cloud environment" set, it first checks it runs there, and is told how to start the database and
 // services its ticket needs. Its PR has its screenshots already, so it is given no screenshot ref.
-export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, env = null, needs = null, setup = null }) {
+// `relay` is relayFor's for a session that has heard nothing yet: every answer and note on the ticket.
+export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, env = null, needs = null, setup = null, relay = null }) {
   return [
     `Work a fix try on PR #${pr} of ticket ${key} in ${repo}, unattended: nobody reads this session, so take every call yourself and say what you chose in a PR comment. ` +
       `The PR is open on \`${branch}\`: check that branch out from origin and work on it.`,
     '',
     ...envCheck(env),
-    cloudFixMsg({ pr, branch, fix, rules }),
+    cloudFixMsg({ pr, branch, fix, rules, relay }),
     '',
     'Do not change the ticket in the tracker: you have no access to it, and the orchestrator updates it from your PR.',
     ...(env ? servicesSection({ branch, needs: needs ? { ...needs, browser: false } : null, setup }) : []),

@@ -37,7 +37,7 @@ import { heldCounts, heldBy, effectiveCap, collisionStep, warningText, appendMet
 import { auditOutcome, logBreaks } from './desk-q-audit.mjs';
 import { batchCost, batchTickets, costTable, preflightLine, wallTime } from './worker-cost.mjs';
 import { processRows, workerProcs, endProcs } from './worker-stop.mjs';
-import { cloudPrompt, deskReviewEnabled, cloudNeeds, cloudSetupRows, shotsRef, startCloud, findCloudPr, cloudWall, cloudName, cloudStall, cloudEta, sendCloud, cloudFixMsg, cloudFixPrompt, CLOUD_FIX_WAIT_MS, handOver, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, CLOUD_COST_UNKNOWN, readArchived, readPending, attributionFound, authorMismatches, stripAttribution, rewriteCommits, deskCommitOf, staleDesk } from './cloud-worker.mjs';
+import { cloudPrompt, deskReviewEnabled, cloudNeeds, cloudSetupRows, shotsRef, startCloud, findCloudPr, cloudWall, cloudName, cloudStall, cloudEta, sendCloud, cloudFixMsg, cloudFixPrompt, CLOUD_FIX_WAIT_MS, handOver, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, CLOUD_COST_UNKNOWN, readArchived, readPending, attributionFound, authorMismatches, stripAttribution, rewriteCommits, deskCommitOf, staleDesk, relayFor } from './cloud-worker.mjs';
 import { finishedCloud, readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, CLOUD_END_WATCH_MS } from './cloud-worker.mjs';
 import { ensureBaseWorktree, syncBase, openingCommit, mergedTreeCheck, dropUnpushed, keepUnpushed, startFromKept } from './base-sync.mjs';
 import * as BL from './baseline.mjs';
@@ -4712,7 +4712,9 @@ function spawnCloud(t, pick) {
     report.waiting.push(`${t.key}: its ${tryLabel(f)} on PR #${f.pr} was not started in a new cloud session, since the PR's head could not be read (${head.why}), and its push is told from it. It stays queued; the next pass tries again`);
     return;
   }
-  const onPr = f ? { pr_at: t.cloud?.pr_at ?? PASS_AT, fix: cloudFixOut(f, started, head.head) } : {};
+  // A new session has heard nothing, so its brief relays every answer and note on the ticket.
+  const relay = f ? cloudRelay(t, null, started) : null;
+  const onPr = f ? { pr_at: t.cloud?.pr_at ?? PASS_AT, fix: cloudFixOut(f, started, head.head), relayed: relay.relayed } : {};
   // Recorded running before the session starts, which cannot be taken back. A start that fails parks,
   // which moves it off running. `cloud` holds `started` from here, so a refused write of the session
   // below still leaves a running ticket the pass watches for its PR (advanceCloud) rather than skips.
@@ -4727,7 +4729,7 @@ function spawnCloud(t, pick) {
   const env = 'AUTOPILOT_LOGIN_DIR' in pick.vars ? loginEnv(login) : process.env;
   const shots = shotsRef(t.branch, started);
   const setup = cloudEnvRow ? cloudSetupRows() : null;
-  const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(), text, env: cloudEnvRow, needs, setup })
+  const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(), text, env: cloudEnvRow, needs, setup, relay })
     : cloudPrompt({ key: t.key, repo: GH_REPO, base: DEFAULT_BRANCH, branch: t.branch, text, tests: E.isNone(tests) ? [] : tests, rules: cloudRules(), review: cloudReview(),
       env: cloudEnvRow, needs, setup, shots });
   const s = startCloud(prompt, { name, env, cwd: MAIN });
@@ -4744,7 +4746,7 @@ function spawnCloud(t, pick) {
     ...(cloudEnvRow ? { env: cloudEnvRow.name } : {}), ...(!f && cloudEnvRow && needs?.browser ? { shots } : {}) })}`, ...fixStarted(t));
   if (!t.spawned_at) q('set', t.key, `spawned_at=${started}`);
   refreshDelivered(t, refreshed);
-  report.spawned.push(`${t.key} in a cloud session on ${who}: ${s.url}${f ? ` (${tryLabel(f)} on PR #${f.pr}, its own session gone)` : ''}${refreshed.line}`);
+  report.spawned.push(`${t.key} in a cloud session on ${who}: ${s.url}${f ? ` (${tryLabel(f)} on PR #${f.pr}, its own session gone${relayLabel(relay)})` : ''}${refreshed.line}`);
   cloudSpawned += 1;
   runningKeys.add(t.key);
   cloudKeys.add(t.key);
@@ -4758,6 +4760,19 @@ function spawnCloud(t, pick) {
 function cloudFixOut(f, at, head) {
   return { try: f.try ?? null, of: f.of ?? null, kind: f.kind, pr: f.pr, head, sent_at: at };
 }
+
+// What a fix try sent to ticket `t`'s cloud session at `at` relays (cloud-worker.mjs relayFor): the answers in
+// its briefing and the batch notes on it, since `relayed`, what earlier sends carried (null: everything).
+// A file that cannot be read relays nothing from it.
+function cloudRelay(t, relayed, at) {
+  const read = (p) => { try { return existsSync(p) ? readFileSync(p, 'utf8') : ''; } catch { return ''; } };
+  return relayFor({ brief: read(join(STATE, 'briefings', `${t.key}.md`)), notesTxt: read(join(STATE, 'batch-notes.md')), key: t.key, relayed, now: at });
+}
+// ", with N answers and M notes recorded since", for the report, or ''.
+const relayLabel = (r) => {
+  const parts = [r?.answers?.length && `${r.answers.length} answer(s)`, r?.notes?.length && `${r.notes.length} note(s)`].filter(Boolean);
+  return parts.length ? `, with ${parts.join(' and ')} recorded for it` : '';
+};
 
 // PR #`pr`'s head now, read fresh before a fix try goes out to a cloud session: -> { head } or { why }.
 // Neither the try's own head (drafted when its findings were read) nor a later read can stand in for it:
@@ -4817,9 +4832,12 @@ function sendCloudFix(t) {
   }
   const at = new Date().toISOString();
   const { scrubbed: _s, unfinished: _u, retried_at: _r, ...round } = c;
-  if (!recordRunning(t.key, ['stage=cloud', `cloud=${JSON.stringify({ ...round, fix: cloudFixOut(f, at, head.head) })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'spawn_failed=null'],
+  // What was recorded for the ticket since the last send (issue-1779). Recorded with the try; a send that
+  // fails puts `cloud` back as it was (abandonCloud), so what it carried goes again on the next.
+  const relay = cloudRelay(t, c.relayed ?? null, at);
+  if (!recordRunning(t.key, ['stage=cloud', `cloud=${JSON.stringify({ ...round, fix: cloudFixOut(f, at, head.head), relayed: relay.relayed })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'spawn_failed=null'],
     `its ${tryLabel(f)} was not sent to cloud session ${where}`)) return;
-  const sent = sendCloud(c.session, cloudFixMsg({ pr: f.pr, branch: t.branch, fix: f, rules: cloudRules() }), { env: cloudEnv(c) });
+  const sent = sendCloud(c.session, cloudFixMsg({ pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(), relay }), { env: cloudEnv(c) });
   if (sent.error) {
     // Back to queued as it was, its try unstarted, and the session no longer counted live.
     const done = abandonCloud(t, sent.error, ['state=triaged', `stage=${t.stage ?? 'null'}`, `result=${t.result ? JSON.stringify(t.result) : 'null'}`]);
@@ -4827,7 +4845,7 @@ function sendCloudFix(t) {
     return;
   }
   if (fixStarted(t).length) q('set', t.key, ...fixStarted(t));
-  report.spawned.push(`${t.key}: ${tryLabel(f)} on PR #${f.pr} sent to its cloud session ${where}`);
+  report.spawned.push(`${t.key}: ${tryLabel(f)} on PR #${f.pr} sent to its cloud session ${where}${relayLabel(relay)}`);
   runningKeys.add(t.key);
   cloudKeys.add(t.key);
   actedOn(t);

@@ -16,7 +16,7 @@ import { execFileSync } from 'node:child_process';
 import { attributionForbidden } from '../desk/bin/desk-env.mjs';
 import { costTable, ticketCost, preflightLine } from '../desk/bin/worker-cost.mjs';
 import { runningHere } from '../desk/bin/maintenance.mjs';
-import { ranInCloud, deskCommitOf, deskCommitStep, staleDesk, DESK_COMMIT_MARK } from '../desk/bin/cloud-worker.mjs';
+import { ranInCloud, deskCommitOf, deskCommitStep, staleDesk, DESK_COMMIT_MARK, ticketNotes, relayFor, relaySection, MAX_RELAY } from '../desk/bin/cloud-worker.mjs';
 import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, CLOUD_END_MSG } from '../desk/bin/cloud-worker.mjs';
 import { cloudStartCommand, cloudStartPark, loginEnv, firstRunGaps, firstRunPark, externalImports, tilde } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
@@ -633,6 +633,30 @@ t('issue-1552 a feedback try quotes the whole review body, saying where it was c
   t('issue-1779 AC2 no reported commit, none, or an installed release that is not a commit: no finding',
     [null, 'none'].map((r) => staleDesk({ key: 'k', pr: 7, reported: r, installed: full, older: older(true) })).concat(
       ['release-2026-11', null, full.slice(0, 12)].map((i) => staleDesk({ key: 'k', pr: 7, reported: old, installed: i, older: older(true) }))).map(String).join(' '), 'null null null null null');
+}
+// issue-1779 (comment): a fix try sent to a cloud session relays the answers and notes recorded since its last send.
+{
+  const brief = '# Briefing for issue-42\n\nAnswer file to wait on: x\n\n## Answer from the user (2026-11-29T01:00:00.000Z)\n\nUse the wrapper design.\n' +
+    '\n## What sibling workers in this batch have found\n\n- [issue-9] noise\n\n## Answer from the user (2026-11-29T03:00:00.000Z)\n\nTake theirs in the conflict.\n';
+  const notesTxt = '# Batch notes\n\n- [issue-42] the helper lives in lib/x.mjs\n- [issue-9] unrelated\n- [decider] 2026-11-29T02:00:00Z issue-42: took the recommended option\n- [issue-420] not this one\n- [decider] 2026-11-29T02:00:00Z issue-420: nor this\n';
+  t('issue-1779 a ticket\'s notes are its own and those naming it, not a key it prefixes', JSON.stringify(ticketNotes(notesTxt, 'issue-42')),
+    JSON.stringify(['- [issue-42] the helper lives in lib/x.mjs', '- [decider] 2026-11-29T02:00:00Z issue-42: took the recommended option']));
+  const first = relayFor({ brief, notesTxt, key: 'issue-42', relayed: null, now: '2026-11-29T04:00:00.000Z' });
+  t('issue-1779 the first send relays every answer and note on the ticket', `${first.answers.map((a) => a.text).join('|')} ${first.notes.length}`, 'Use the wrapper design.|Take theirs in the conflict. 2');
+  t('issue-1779 and records what it sent', JSON.stringify(first.relayed), JSON.stringify({ at: '2026-11-29T04:00:00.000Z', notes: first.notes }));
+  const later = relayFor({ brief: `${brief}\n## Answer from the user (2026-11-29T05:00:00.000Z)\n\nShip it.\n`, notesTxt: `${notesTxt}- [issue-42] a new one\n`, key: 'issue-42', relayed: first.relayed, now: '2026-11-29T06:00:00.000Z' });
+  t('issue-1779 a later send relays only what was recorded since the last', `${later.answers.map((a) => a.text).join('|')} ${later.notes.join('|')}`, 'Ship it. - [issue-42] a new one');
+  const none = relayFor({ brief, notesTxt, key: 'issue-42', relayed: first.relayed, now: '2026-11-29T06:00:00.000Z' });
+  t('issue-1779 nothing new relays nothing, and the message has no section', `${none.answers.length} ${none.notes.length} ${cloudFixMsg({ pr: 40, branch: 'b', fix: checksFix, relay: none }).includes('Recorded for this ticket')}`, '0 0 false');
+  const msg = cloudFixMsg({ pr: 40, branch: 'b', fix: checksFix, relay: first });
+  t('issue-1779 the fix message carries them as binding, before the fix', msg.includes('## Recorded for this ticket since desk last wrote to you') && msg.includes('They are binding') &&
+    msg.includes('### Answer (2026-11-29T01:00:00.000Z)\n\nUse the wrapper design.') && msg.includes('### Notes on this ticket\n\n- [issue-42] the helper') && msg.indexOf('Take theirs') < msg.indexOf('- Lint'), true);
+  const fresh = cloudFixPrompt({ key: 'issue-42', repo: 'acme/widgets', pr: 40, branch: 'b', fix: checksFix, rules: {}, text: 'T', relay: first });
+  t('issue-1779 a new session\'s fix brief carries them too', fresh.includes('Take theirs in the conflict.') && fresh.includes('- [issue-42] the helper'), true);
+  const big = relaySection({ answers: [{ at: 'a1', text: 'x'.repeat(MAX_RELAY) }, { at: 'a2', text: 'newest' }], notes: [] }).join('\n');
+  t('issue-1779 an oversized relay drops the oldest first, and says so', big.includes('newest') && !big.includes('xxxx') && big.includes('[cut to fit this message'), true);
+  const one = relaySection({ answers: [{ at: 'a1', text: 'y'.repeat(MAX_RELAY + 50) }] }).join('\n');
+  t('issue-1779 a single oversized answer is cut to the cap, and says so', one.length < MAX_RELAY + 400 && one.includes('[cut to fit this message'), true);
 }
 console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks passed');
 process.exit(fails ? 1 : 0);

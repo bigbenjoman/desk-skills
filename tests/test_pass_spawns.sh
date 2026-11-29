@@ -240,8 +240,14 @@ check "issue-1552 AC3 with the PR's head unreadable the try is not sent, and the
 # A push lands after the try's last read and before the send: the send is told from the head read just
 # before it, "y", so that push is not taken for the session's.
 echo '{"headRefOid":"y"}' > "$T/cloud-head.json"
+# issue-1779 (comment): an answer recorded for the ticket (answer.mjs, in its briefing) and a batch note on
+# it reach the session in the fix try's message.
+mkdir -p "$T/state-cl/briefings"
+printf '# Briefing for CW-3\n\n## Answer from the user (2026-11-29T01:00:00.000Z)\n\nKeep the wrapper design.\n' >> "$T/state-cl/briefings/CW-3.md"
+printf -- '- [CW-3] the helper lives in lib/save.mjs\n' >> "$T/state-cl/batch-notes.md"
 out=$(node "$B/pass.mjs" 2>&1)
 rm -f "$T/cloud-head.json"
+check "issue-1779 a fix try sent to a cloud session relays the answers and notes recorded for its ticket" 'grep -qF "## Recorded for this ticket since desk last wrote to you" "$T/cloud-sent-msg" && grep -qF "Keep the wrapper design." "$T/cloud-sent-msg" && grep -qF -- "- [CW-3] the helper lives in lib/save.mjs" "$T/cloud-sent-msg" && [ "$(field CW-3 cloud.relayed.at)" != null ] && echo "$out" | grep -F "CW-3: fix try 1 of 2 on PR #40 sent to its cloud session" | grep -qF "with 1 answer(s) and 1 note(s) recorded for it"'
 check "issue-1552 AC1 a cloud ticket back for a fix try on its PR has the try sent to its session" '[ "$(cut -d"|" -f1 "$T/cloud-sent")" = "session_01Vy49H7Z4T3CSgAhSxsuhqj" ] && grep -qF "desk has a fix try for PR #40" "$T/cloud-sent-msg" && grep -qF "Lint" "$T/cloud-sent-msg"'
 check "issue-1552 AC1 the send is recorded: running at stage cloud, the try out to the session at the head read as it was sent, not the drafted one" '[ "$(field CW-3 state)" = "\"running\"" ] && [ "$(field CW-3 stage)" = "\"cloud\"" ] && [ "$(field CW-3 cloud.fix.try)" = 1 ] && [ "$(field CW-3 cloud.fix.head)" = "\"y\"" ] && echo "$out" | grep -qF "CW-3: fix try 1 of 2 on PR #40 sent to its cloud session"'
 check "issue-1552 AC1 no local worker and no new cloud session start for it" '[ ! -e "$T/cloud-prompt" ] && [ ! -e "$T/wt/CW-3" ] && ! echo "$out" | grep -q "CW-3 port="'
@@ -272,6 +278,7 @@ check "issue-1552 comment AC a later waiting pass lists it once, not again" 'jq 
 echo '{"sessions":["session_01Vy49H7Z4T3CSgAhSxsuhqj"]}' > "$T/state-cl/cloud-archived.json"
 out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1552 AC2 once archived, the next pass starts the try in a new cloud session on the PR's branch" '[ "$(field CW-3 state)" = "\"running\"" ] && grep -qF "Work a fix try on PR #40 of ticket CW-3" "$T/cloud-prompt" && grep -qF "feat/CW-3" "$T/cloud-prompt" && [ "$(field CW-3 cloud.fix.pr)" = 40 ] && [ "$(field CW-3 cloud.pr_at)" = "\"2026-11-20T10:00:00Z\"" ] && [ "$(field CW-3 cloud.abandoned_at)" = null ] && [ ! -e "$T/cloud-sent" ]'
+check "issue-1779 a new session for the try is given every answer and note on the ticket" 'grep -qF "Keep the wrapper design." "$T/cloud-prompt" && grep -qF -- "- [CW-3] the helper lives in lib/save.mjs" "$T/cloud-prompt" && [ "$(field CW-3 cloud.relayed.at)" != null ]'
 q set CW-3 state=done; rm -f "$T/cloud-prompt"
 # DS-450: a ticket placed in the cloud before the effort lever went on. Nothing gives a cloud session
 # an effort, so it parks rather than run at the session default, and a malformed row names its value.
