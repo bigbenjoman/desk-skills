@@ -312,7 +312,7 @@ for (const w of WIDTHS) {
     [row.slice(0, needsEnd).endsWith('0 (+1 put off)'), doneAt < 0 || /\d$/.test(row.slice(0, doneEnd))], [true, true]);
 }
 
-// ---- issue-1783: home's header, its NEEDS YOU cells and its key line are one count, the live items,
+// ---- home's header, its NEEDS YOU cells and its key line are one count, the live items,
 // with put-off ones shown only beside a cell. Each case is home drawn over its own repos alone.
 const A = await import(join(BIN, 'desk-q-audit.mjs'));
 mkdirSync(join(env.DESK_SKILLS_DIR, 'desk-needs-you'), { recursive: true });
@@ -341,6 +341,23 @@ const H2 = home1783(['pairone', 'pairtwo']);
 t('issue-1783 AC3 two repos with one item each: the header counts 2', /^◆ 2 tickets need you\b/.test(H2.header), true);
 t('issue-1783 AC3 each cell 1, and the key line 2', [H2.cell('pairone'), H2.cell('pairtwo'), H2.key], ['1', '1', 'all 2']);
 t('issue-1783 AC2 and the audit finds no needs break', `${H2.json} ${H2.audit}`, '2 ');
+// A lease trial past its days, every kind in shadow (no lease-kinds row), asks one more question, in
+// the first row home shows: live, it counts there in every figure, the ships tabs' header too.
+mkdirSync(join(H, '.desk-autopilot', 'machine'), { recursive: true });
+writeFileSync(join(H, '.desk-autopilot', 'machine', 'leases.log.jsonl'), `${JSON.stringify({ at: iso(NOW - 8 * 24 * HOUR), event: 'grant', kind: 'port' })}\n`);
+const NY = await import(join(BIN, 'needs-you.mjs'));
+const T1 = home1783(['oneoff']);
+const tabNeeds = () => Q.timelineScreen(Q.loadRepos(NOW).filter((r) => r.name === 'oneoff'), null, { now: NOW }).split('\n').find((l) => l.startsWith('◆ ')) ?? '';
+t('issue-1783 AC1 a due lease trial counts once in its row: cell, header, key line, JSON and audit',
+  [T1.cell('oneoff'), /^◆ 2 tickets need you\b/.test(T1.header), T1.key, T1.json, T1.audit], ['2 (+1 put off)', true, 'all 2', 2, '']);
+t('issue-1783 AC1 and the ships tabs\' header counts it too', /^◆ 2 tickets need you\b.*│ oneoff 2$/.test(tabNeeds()), true);
+// Put off, needs-you lists it as put off, so home shows it only beside the cell.
+const trialItem = NY.collect({ now: NOW, reads: null }).items.find((i) => i.kind === 'lease-trial');
+NN.addPutOff(NN.putOffEntry({ ...trialItem.putOffKey, ticket: 'lease-trial', at: iso(NOW) }), trialItem.putOffDir);
+const T2 = home1783(['oneoff']);
+t('issue-1783 AC1 a put-off lease trial is shown beside the cell and never added in',
+  [T2.cell('oneoff'), /^◆ 1 ticket needs you\b/.test(T2.header), T2.key, T2.json, T2.audit], ['1 (+2 put off)', true, 'the 1 ticket', 1, '']);
+t('issue-1783 AC1 and the ships tabs\' header leaves it out', /^◆ 1 ticket needs you\b.*│ oneoff 1$/.test(tabNeeds()), true);
 
 console.log(fails ? `${fails} FAILED` : 'all desk-q screens checks passed');
 process.exit(fails ? 1 : 0);

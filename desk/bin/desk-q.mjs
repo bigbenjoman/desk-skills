@@ -89,7 +89,7 @@ import { limitName, limitWord } from './usage-limit.mjs';
 import { startRefresh, readCache, chargesByName, forCosts, unreadSources, allUnread, isFull, fullMonth, prevMonth, actionsCharged, awsByName, vercelLabel, readUseFile, useIsThisMonth } from './cost-cache.mjs';
 import { readCosts, billingUrl, SUPPLIERS } from './costs.mjs';
 import { CLOUD_COST_UNKNOWN, CLOUD_COST_WHY, ranInCloud, readArchived, readEnded, CLOUD_END_WATCH_MS } from './cloud-worker.mjs';
-import { itemKey, leaseTrialAsk, leaseTrialHome, needsCount, followCheckText, parkClaim } from './needs-you.mjs';
+import { itemKey, leaseTrialCount, needsCount, followCheckText, parkClaim } from './needs-you.mjs';
 import { readAsks } from './asks.mjs';
 import { latest as latestMerge, readLog as readMergeLog, shortSha } from './merge-log.mjs';
 import { agentVersion, lockVersion, oldCode, readInstalled } from './installed.mjs';
@@ -3396,14 +3396,17 @@ function handOverNote(r) {
 
 const needsYouSkill = () => existsSync(join(skillsDir(), 'desk-needs-you', 'SKILL.md'));
 // Home's NEEDS YOU count for a repo row: needsCount's, plus the lease trial's question, which is the
-// machine's and counted once, in the row /desk-needs-you lists it under. Each row is counted once per
-// call of this, so the header, the table, the key line and the JSON drawn from one call agree.
-// -> (r) -> needsCount's figures
+// machine's and counted once, in the row /desk-needs-you lists it under, live or put off as it lists
+// it. Each row is counted once per call of this, so the header, the table, the key line and the JSON
+// drawn from one call agree. -> (r) -> needsCount's figures
 function homeNeeds(repos, now) {
-  const trialHome = leaseTrialAsk(now) ? leaseTrialHome(repos) : null;
+  const trial = leaseTrialCount(repos, now);
   const seen = new Map();
   return (r) => {
-    if (!seen.has(r.slug)) { const c = needsCount(r); seen.set(r.slug, r.slug === trialHome ? { ...c, shown: c.shown + 1 } : c); }
+    if (!seen.has(r.slug)) {
+      const c = needsCount(r);
+      seen.set(r.slug, r.slug === trial?.slug ? { ...c, shown: c.shown + trial.shown, putOff: c.putOff + trial.putOff } : c);
+    }
     return seen.get(r.slug);
   };
 }

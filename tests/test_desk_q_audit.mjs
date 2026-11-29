@@ -211,7 +211,7 @@ for (const [inv, breakIt] of Object.entries(broken)) {
   w.workers = { local: 5, cloud: 0 };
   t('AC1 workers is skipped with the registry unread', auditViews(w).length, 0);
 }
-// needs (issue-1783): the header, the sum of the NEEDS YOU cells and the key line are one figure.
+// needs: the header, the sum of the NEEDS YOU cells and the key line are one figure.
 {
   const needs = (homeNeeds) => auditViews({ ...base(), homeNeeds }).map((b) => b.text).join();
   t('issue-1783 AC2 three figures apart are one break naming each', needs({ header: 2, cells: [{ name: 'desk-skills', n: 2 }, { name: 'studia-web', n: 1 }], key: 3 }),
