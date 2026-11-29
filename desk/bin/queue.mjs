@@ -351,8 +351,29 @@ const unmergedBlockers = (q, t, keys) => {
   return keys.filter((p) => (q.tickets[p] ? !mergedCurrent(q.tickets, p) : outside.includes(p)));
 };
 
-function requeue(q, key, { handedBack = false } = {}) {
+// A done ticket's own PR that is still open, as the pass last read it (pr_status.state is GitHub's OPEN,
+// CLOSED or MERGED; a PR never read counts as open): its number, else null. A ticket with a fix try queued
+// and not finished (needs-you's fix or resume, a pass's recovery: they set `fix`, then requeue) is that
+// try being sent, not a restart, so it is null too.
+function doneOnOpenPr(t) {
+  if (t.state !== 'done' || (t.fix && !t.fix.finished)) return null;
+  const pr = ownPr(t);
+  if (pr == null) return null;
+  const st = Number(t.pr_status?.pr) === Number(pr) ? t.pr_status.state : null;
+  return st === 'MERGED' || st === 'CLOSED' ? null : Number(pr);
+}
+
+function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   const t = ticket(q, key);
+  // A done ticket on an open PR requeued restarts from Stage 0 with a new worker, paying for the whole
+  // ticket again (issue-1832): what it wants is a fix or review try on that PR. Only --fresh restarts it.
+  const openPr = doneOnOpenPr(t);
+  if (openPr != null && !fresh) {
+    throw new Error(`${key} is done on PR #${openPr}, which is still open: a requeue would restart it from Stage 0 with a new worker, so nothing was requeued. `
+      + `For a fix try on PR #${openPr}, send its worker what to fix: needs-you.mjs record <repo> ${key} resume "<what to fix>". `
+      + `For one more review try at its review's findings: needs-you.mjs record <repo> ${key} fix. `
+      + `Only to start it over from Stage 0: queue.mjs requeue ${key} --fresh`);
+  }
   // Recorded parked as a pass's harvest records it, with the round a fresh spawn may resume and the
   // calls and notes the worker logged, before the requeue moves its log aside.
   let harvested = '';
@@ -473,7 +494,8 @@ function requeue(q, key, { handedBack = false } = {}) {
   save(q);
   if (pausedWip?.error) process.exitCode = EXIT.SHOW_PERSON;
   const wip = !pausedWip ? '' : `; its worker, paused at a usage limit, was gone: its work so far is ${keptText(pausedWip)}, and a new worker starts on whichever login the next spawn picks`;
-  return `${key} requeued: ${placed}${wip}${harvested}${repointed}${pending.length ? `; held behind ${pending.join(', ')} until they merge` : ''}${fromStage ? `; it starts again at Stage ${fromStage}, where its last session was handed off` : ''}${bumped}${moved.length ? `; moved aside: ${moved.join(', ')}` : ''}${undrafted}`;
+  const restart = openPr != null ? `; it was done on open PR #${openPr}, and --fresh restarts it${fromStage ? '' : ' from Stage 0'} with a new worker` : '';
+  return `${key} requeued: ${placed}${wip}${harvested}${repointed}${pending.length ? `; held behind ${pending.join(', ')} until they merge` : ''}${fromStage ? `; it starts again at Stage ${fromStage}, where its last session was handed off` : ''}${restart}${bumped}${moved.length ? `; moved aside: ${moved.join(', ')}` : ''}${undrafted}`;
 }
 
 // A lane C or D park whose step the person has done (desk-needs-you's resume on a session item), handed
@@ -976,6 +998,9 @@ function transfer(q, key, to) {
 }
 
 const [, , cmd, ...args] = process.argv;
+// requeue's --fresh, taken out of args first so the reads before the lock see the ticket as args[0].
+const freshAt = cmd === 'requeue' ? args.indexOf('--fresh') : -1;
+const requeueFresh = freshAt >= 0 && args.splice(freshAt, 1).length === 1;
 
 const WRITES = ['init', 'add', 'adopt', 'admit', 'hold', 'set', 'local', 'set-batch', 'park', 'clears-when', 'requeue', 'handback', 'step-done', 'follow-ran', 'approve', 'reject', 'front', 'move', 'order', 'drop', 'merged', 'transfer', 'finish', 'withdraw'];
 
@@ -1364,8 +1389,8 @@ switch (cmd) {
 
   case 'requeue': {
     const [key] = args;
-    if (!key) throw new Error('usage: queue.mjs requeue <TICKET>');
-    console.log(requeue(q, key));
+    if (!key || key.startsWith('--')) throw new Error('usage: queue.mjs requeue <TICKET> [--fresh]');
+    console.log(requeue(q, key, { fresh: requeueFresh }));
     break;
   }
 
