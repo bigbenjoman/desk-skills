@@ -806,7 +806,8 @@ const liveSessions = () => {
 // Whether running ticket `t`'s worker has gone before a pass records it, by the audit's own test
 // (desk-q-audit.mjs workerLive). With the registry unread, a local ticket is never gone.
 // `sids` is a read the caller made (liveSessions), so a screen built from a load never reads it again.
-const workerGone =(t, sids = liveSessions) => t?.state === 'running' && workerLive(t, sids()) === false;
+// The registry is read only for a ticket with a session to look up, so a build with none never runs claude.
+const workerGone = (t, sids = liveSessions) => t?.state === 'running' && workerLive(t, t.session_id ? sids() : null) === false;
 // liveSessions, read at most once by whatever keeps it: a loaded batch, read as it loads.
 const sessionsOnce = () => { let s; return () => (s === undefined ? (s = liveSessions()) : s); };
 
@@ -1073,7 +1074,7 @@ const count = (r, k) => [...r.rows, ...(r.prs ?? [])].filter((x) => groupOf(x.k)
 // A batch's base conflict fix holds a worker while it runs: the pass counts it against both caps. One
 // whose session the registry, read, does not list has gone, as workerGone judges a ticket's; a batch
 // records which as it loads (`baseFixLive`).
-const baseFixRunning = (q, sids = liveSessions) => baseFixLive(q, sids()) !== false;
+const baseFixRunning = (q, sids = liveSessions) => baseFixLive(q, q?.base_fix?.running ? sids() : null) !== false;
 const baseFixes = (r) => (r.batches ? r.batches.reduce((a, b) => a + baseFixes(b), 0) : (r.baseFixLive ?? Boolean(r.q?.base_fix?.running)) ? 1 : 0);
 // A repo's or batch's running tickets in a cloud session: each holds no worker slot here, only one of
 // §3b "Cloud sessions at once".
