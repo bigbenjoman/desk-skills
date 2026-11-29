@@ -372,6 +372,28 @@ export const resumesAtSeven = (t) => !(t?.fix && !t.fix.finished) && t?.state ==
 const CONFLICT_NOTE = /\bconflict(?:s|ing|ed)?\b|\brebas(?:e|ing)\b|\bmerge\s+(?:in\s+)?(?:origin\/)?(?:main|master|the base|base)\b/i;
 export const notesConflict = (notes) => (notes ?? []).some((n) => CONFLICT_NOTE.test(String(n).replace(/\bno (?:merge )?conflicts?\b/gi, '')));
 export const prInConflict = (s) => s?.mergeable === 'CONFLICTING' || s?.mergeState === 'DIRTY';
+// GitHub can go on calling a PR MERGEABLE for a while after its base moves, though git cannot merge the
+// two (issue-1743: #1732 read BLOCKED/MERGEABLE while `git merge-tree` against the new main conflicted),
+// so no conflict try went to it. s: the PR's status as the pass reads it; was: the status kept last pass,
+// or null; read(baseSha, headSha) -> the files merge-tree conflicts on ([] for none), or null when git
+// could not say. Where GitHub says MERGEABLE, merge-tree confirms it against the base's head once for
+// each head and base pair: a move of either is a new pair, so a read of UNKNOWN between the base's move
+// and GitHub's MERGEABLE still leaves that pair unchecked. Its answer is kept on the status as
+// `tree_merge` ({ head, base_head, files }), and read again only while it is null. A conflict it finds
+// reads as DIRTY (mergeable CONFLICTING, mergeState DIRTY), with what GitHub said kept as `github_merge`,
+// so prInConflict sends the PR to its conflict try. -> s, or s so marked.
+export function confirmMergeable(s, was, read) {
+  if (s?.state !== 'OPEN' || s.mergeable !== 'MERGEABLE' || !s.head || !s.base_head) return s;
+  const kept = was?.tree_merge;
+  const same = kept?.head === s.head && kept?.base_head === s.base_head;
+  const files = same && Array.isArray(kept.files) ? kept.files : read(s.base_head, s.head);
+  const tree_merge = { head: s.head, base_head: s.base_head, files: Array.isArray(files) ? files : null };
+  if (!tree_merge.files?.length) return { ...s, tree_merge };
+  return { ...s, tree_merge, mergeable: 'CONFLICTING', mergeState: 'DIRTY', github_merge: { mergeable: s.mergeable, mergeState: s.mergeState } };
+}
+// Whether PR status s, as confirmMergeable kept it, found head `head` in conflict with the base head
+// it was read at: a draft's call reads GitHub afresh (pass/undraft.mjs), and takes this over its answer.
+export const treeConflicting = (s, head) => !!head && s?.tree_merge?.head === head && s.tree_merge.base_head === s.base_head && s.tree_merge.files?.length > 0;
 // The park a Stage 7 session's DONE becomes when its PR is in conflict (pass/advance.mjs): the pass
 // sends a ticket parked so to the conflict fix try as it would a resume (pass.mjs).
 export const STAGE7_CONFLICT = 'CONFLICT at Stage 7 —';

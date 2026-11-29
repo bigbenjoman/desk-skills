@@ -4402,6 +4402,48 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('the standing batch lists a session an archived batch handed it', c[0]?.need, '1 cloud session has finished in cloud1311 and is still open: archive it in claude.ai/code: cloud1311-ticket-E-1 https://claude.ai/code/session_e');
   N.record({ word: 'cloud1311', ticket: c[0].t.key, action: 'done' });
   t('and its done takes it off the handed list', `${items().length} ${JSON.parse(readFileSync(join(state, 'cloud-archived.json'), 'utf8')).pending.length}`, '0 0');
+
+  // issue-1743 (comment): not-now and drop mark sessions, not the regrouped item.
+  const handed = (id, at) => ({ key: `E-${id}`, session: `session_e${id}`, name: `cloud1311-ticket-E-${id}`, url: `https://claude.ai/code/session_e${id}?from=cli`, at: minsAgo(at) });
+  const hand = (...rows) => putArchived((f) => ({ ...f, pending: [...(f.pending ?? []), ...rows] }));
+  const named = () => (items()[0]?.sessions ?? []).join();
+  const readKeptOf = () => new Map((JSON.parse(readFileSync(archivedFile, 'utf8')).kept ?? []).map((k) => [k.session, k]));
+  hand(handed(2, 9), handed(3, 8));
+  const off1743 = N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'not-now' });
+  t('issue-1743 not-now on an archive item puts it off and marks each session it named', `${off1743.ok} ${items().length} ${[...readKeptOf().values()].map((k) => `${k.session}:${k.mark}`).join()}`, 'true 0 session_e2:not-now,session_e3:not-now');
+  hand(handed(4, 7));
+  t('issue-1743 a session joining regroups the item without bringing back the sessions put off', named(), 'session_e4');
+  hand(handed(5, 6));
+  const shown1743 = items()[0].t.key;
+  hand(handed(6, 5));
+  t('issue-1743 the item lists the three unmarked sessions under a new key', `${named()} ${items()[0].t.key === shown1743}`, 'session_e4,session_e5,session_e6 false');
+  t('issue-1743 it offers drop beside done and not-now', items()[0].actions.map((a) => a[0]).join(), 'done,not-now,drop');
+  const none1743 = N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'drop', text: 'session_zz' });
+  t('issue-1743 a drop naming no session the item lists is refused, and records nothing', `${none1743.ok} ${none1743.line.includes('"session_zz" is none of them')} ${named()}`, 'false true session_e4,session_e5,session_e6');
+  // Dropped by its URL on the key shown before E-6 joined: a drop names one session, so the stale key still finds it.
+  const drop1743 = here('record', 'cloud1311', shown1743, 'drop', 'https://claude.ai/code/session_e5?from=cli');
+  t('issue-1743 drop <session> on a key since regrouped takes that one session off, and the rest stay', `${drop1743.code} ${drop1743.out.trim()} | ${named()}`,
+    `0 cloud1311 ${shown1743}: dropped cloud1311-ticket-E-5 (session_e5) as still live: it is not listed again unless it is listed for a new reason. 2 sessions stay on the item, under a new key. | session_e4,session_e6`);
+  t('issue-1743 the drop is kept as a live mark on its session', readKeptOf().get('session_e5')?.mark, 'live');
+  N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'drop', text: 'cloud1311-ticket-E-6' });
+  t('issue-1743 drop also takes the session by its name', named(), 'session_e4');
+  // E-2, put off as abandoned, pushes after it was recorded abandoned: a new reason lists it again.
+  putArchived((f) => ({ ...f, ended: [...(f.ended ?? []), { key: 'E-2', session: 'session_e2', url: 'https://claude.ai/code/session_e2?from=cli', branch: 'feat/e-2', head: 'f'.repeat(40), at: minsAgo(9), via: 'abandoned', pushed_at: minsAgo(1) }] }));
+  t('issue-1743 a marked session listed for a new reason comes back', named(), 'session_e2,session_e4');
+  N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'done' });
+  t('issue-1743 done records them archived and clears their marks', `${items().length} ${readKeptOf().has('session_e2')} ${readKeptOf().has('session_e3')}`, '0 false true');
+  // Two sessions of one ticket share its key and name: a drop by either names both, so it is refused
+  // naming each by id and URL, and a drop by id still takes the one it names.
+  const twin = (s, at) => ({ key: 'E-7', session: `session_e7${s}`, name: 'cloud1311-ticket-E-7', url: `https://claude.ai/code/session_e7${s}?from=cli`, at: minsAgo(at) });
+  hand(twin('a', 4), twin('b', 3));
+  const both1743 = N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'drop', text: 'E-7' });
+  t('issue-1743 a drop by a ticket key two listed sessions share is refused, naming each id and URL, and records nothing',
+    `${both1743.ok} ${both1743.line.includes('"E-7" names 2 sessions it lists (session_e7a https://claude.ai/code/session_e7a?from=cli; session_e7b https://claude.ai/code/session_e7b?from=cli)')} ${readKeptOf().has('session_e7a')} ${named()}`,
+    'false true false session_e7a,session_e7b');
+  t('issue-1743 so is a drop by the name they share', N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'drop', text: 'cloud1311-ticket-E-7' }).ok, false);
+  N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'drop', text: 'session_e7b' });
+  t('issue-1743 a drop by one of their session ids takes that one alone', `${named()} ${readKeptOf().get('session_e7b')?.mark}`, 'session_e7a live');
+  N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'done' });
 }
 
 // ---- DS-896: a ticket's blockers, read by desk-q, needs-you and queue.mjs watch from one helper, in the

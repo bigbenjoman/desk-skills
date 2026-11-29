@@ -211,10 +211,13 @@ import { describeCond } from './clears-when.mjs';
 import {
   cloudArchiveAsks,
   finishedCloud,
+  keptOff,
   readArchived,
   readEnded,
+  readKept,
   readPending,
   recordArchived,
+  recordKept,
 } from './cloud-worker.mjs';
 import { settledCriteria } from './decisions-change.mjs';
 import {
@@ -2125,22 +2128,38 @@ function ticketlessItems(batches) {
 // (`cloud-archive:<batch>:<id>` for a named batch), carries a hash of the sessions it names, so a done
 // answers only the list that was shown: once another session joins it, the old key is no longer listed
 // and its done is refused. Done records every session it named as archived (cloud-worker.mjs recordArchived).
+// Not-now and drop mark sessions, not the item (cloud-worker.mjs recordKept), since the key changes as
+// sessions join or leave: not-now marks each session it named, and `drop <session>` marks one that
+// still answers, taking it off while the rest stay. A marked session is left out of the item while it
+// is listed for the same reason (keptOff).
 const CLOUD_ARCHIVE = 'cloud-archive';
 function cloudItems(batches) {
   return batches.filter((b) => !b.error && b.q).flatMap((r) => {
     let archive = {};
     try { archive = readArchive(r.queuePath).tickets; } catch { /* an unreadable archive lists none of its tickets */ }
-    const done = cloudArchiveAsks(finishedCloud(r.q.tickets, archive, readArchived(r.stateDir), r.batch == null ? readPending(r.stateDir) : []), readEnded(r.stateDir));
+    const kept = readKept(r.stateDir);
+    const done = cloudArchiveAsks(finishedCloud(r.q.tickets, archive, readArchived(r.stateDir), r.batch == null ? readPending(r.stateDir) : []), readEnded(r.stateDir))
+      .filter((d) => !keptOff(kept, d));
     if (!done.length) return [];
     const sessions = done.map((d) => d.session);
     const id = createHash('sha256').update(sessions.join('\n')).digest('hex').slice(0, 8);
     const list = done.map((d) => `${d.name ?? d.key} ${d.url}${d.why ? ` (${d.why})` : ''}`).join('; ');
-    return [{ r, dir: r.stateDir, t: { key: `${CLOUD_ARCHIVE}:${r.batch == null ? '' : `${r.batch}:`}${id}` }, item: { kind: CLOUD_ARCHIVE, repoLevel: true, sessions,
+    return [{ r, dir: r.stateDir, t: { key: `${CLOUD_ARCHIVE}:${r.batch == null ? '' : `${r.batch}:`}${id}` }, item: { kind: CLOUD_ARCHIVE, repoLevel: true, sessions, asks: done,
       need: `${done.length === 1 ? '1 cloud session has' : `${done.length} cloud sessions have`} finished in ${r.name ?? r.slug} and ${done.length === 1 ? 'is' : 'are'} still open: archive ${done.length === 1 ? 'it' : 'these'} in claude.ai/code: ${list}`,
-      actions: [['done', 'once you have archived them, done records them so they are not listed again'], ['not-now']],
+      actions: [['done', 'once you have archived them, done records them so they are not listed again'], ['not-now', 'not-now keeps each session it names off this list, however it is regrouped, until one is listed for a new reason'],
+        ['drop', 'drop <session> (its id, URL or name) takes one session that still answers off this item and keeps it off, however it is regrouped, until it is listed for a new reason; the rest stay']],
       since: timeOf(done[done.length - 1].at) } }];
   });
 }
+// Every ask in cloud-archive item `i` that `which` names: by its session id or URL (one session), else
+// by its name or ticket key, which two sessions of one ticket can share. [] where none does.
+const cloudAsksOf = (i, which) => {
+  const w = String(which ?? '').trim();
+  if (!w) return [];
+  const asks = i.asks ?? [];
+  const exact = asks.filter((d) => d.session === w || d.url === w || String(d.url ?? '').split(/[?#]/)[0].endsWith(`/${w}`));
+  return exact.length ? exact : asks.filter((d) => (d.name != null && d.name === w) || d.key === w);
+};
 
 // ---- a session-run batch whose passes stopped (desk-q sessionStalled): one item a batch -------------
 // A batch an interactive session runs (§3b Batches run by `session`) has no supervisor to start its
@@ -3155,6 +3174,12 @@ function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = R
     }
   }
   const [verb] = action.split(/\s+/);
+  // A drop names one session, so it still finds that session's archive item once the key has moved
+  // (another session joined or left the list since it was shown): the batch's item as it stands now.
+  if (!i && verb === 'drop' && ticket.startsWith(`${CLOUD_ARCHIVE}:`)) {
+    const scope = ticket.slice(0, ticket.lastIndexOf(':') + 1);
+    i = c.items.find((y) => y.kind === CLOUD_ARCHIVE && y.t.key.slice(0, y.t.key.lastIndexOf(':') + 1) === scope && cloudAsksOf(y, text).length) ?? null;
+  }
   const dropped = !i && verb === 'drop' ? dropPutOff(c, ticket, now) : null;
   if (dropped) return dropped;
   // Done on a put-off item is answered as the listed item's done is, and then it leaves Put off: a
@@ -3173,6 +3198,19 @@ function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = R
 function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   const say = (ok, line, message = null) => ({ ok, line: `${i.r.repo} ${ticket}: ${line}`, message });
   if (!i.actions.some(([a]) => a === verb)) return say(false, `${verb} is not an action for a ${i.kind} item (${i.actions.map(([a]) => a).join(', ')}).`);
+  if (i.kind === CLOUD_ARCHIVE && verb === 'drop') {
+    const named = cloudAsksOf(i, text);
+    if (named.length > 1) return say(false, `"${one(text)}" names ${named.length} sessions it lists (${named.map((x) => `${x.session} ${x.url}`).join('; ')}); drop one by its id or URL, so nothing was recorded.`);
+    const [d] = named;
+    if (!d) return say(false, `drop names one session it lists, by its id, URL or name (${(i.asks ?? []).map((x) => x.session).join(', ')}); ${String(text ?? '').trim() ? `"${one(text)}" is none of them` : 'none was named'}, so nothing was recorded.`);
+    try { recordKept(i.r.stateDir, [{ session: d.session, mark: 'live', why: d.why }], now); } catch (e) { return say(false, `recording it was refused (${one(e.message)}), so it stays on your list.`); }
+    const left = i.asks.length - 1;
+    return say(true, `dropped ${d.name ?? d.key} (${d.session}) as still live: it is not listed again unless it is listed for a new reason. ${left ? `${left === 1 ? '1 session stays' : `${left} sessions stay`} on the item, under a new key.` : 'No session is left, so the item goes.'}`);
+  }
+  // Not-now on an archive item marks each session it names, so a regrouped item does not bring them back.
+  if (verb === 'not-now' && i.kind === CLOUD_ARCHIVE) {
+    try { recordKept(i.r.stateDir, (i.asks ?? []).map((d) => ({ session: d.session, mark: 'not-now', why: d.why })), now); } catch (e) { return say(false, `recording it was refused (${one(e.message)}), so it stays on your list.`); }
+  }
   if (verb === 'not-now') {
     addPutOff(putOffEntry({ ...i.putOffKey, ticket, at: new Date(now).toISOString(), ...(i.kind === 'step' ? { actions: verbsOf(i) } : {}) }), i.putOffDir ?? i.r.stateDir);
     return say(true, `put off (${notNowPath(i.putOffDir ?? i.r.stateDir)}).${i.planFirst ? stillWords(i.behind ?? 0) : ''}`);
