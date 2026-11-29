@@ -719,6 +719,7 @@ export const ROWS = Object.freeze([
   v('plan-first-wait', '3b', 'Plan-first wait before needs-you (hours)', 'number', '4', dflt('4')),
   v('usage-pacing', '3b', 'Usage pacing headroom (points)', 'number-or-off', '5', dflt('5')),
   v('subscription', '3b', 'Subscription', 'text', 'default', dflt('default')),
+  v('fallback-at', '3b', 'Switch to the fallback login at %', 'whole', '95', dflt('100', { machine: 'fallback-login-pct' })),
   v('maintenance-window', '3b', 'Maintenance window', 'text', 'Mon 06:30 UTC', dflt('none')),
   v('maintenance-drain', '3b', 'Maintenance drain limit (minutes)', 'whole', '60', dflt('60')),
   v('stage-reports', '3b', 'Report every stage transition on long runs', 'yes-no', 'yes', unread),

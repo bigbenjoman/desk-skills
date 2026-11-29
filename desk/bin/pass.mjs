@@ -383,6 +383,7 @@ import {
 import {
   defaultFull,
   fallbackCall,
+  fallbackPast,
 } from './fallback-login.mjs';
 import {
   latestPrFindings,
@@ -1380,6 +1381,9 @@ const loginReading = (login, recent) => newestReading({ files: [loginProbeLog(us
 // while the default is full (fallback-login.mjs), and on the default once it has room. The switch is
 // kept in the queue's login_fallback, with the limit it was for, so it holds until that limit lifts.
 const FALLBACK_LOGIN = !INHERITS && DEFAULT_LOGIN ? REPO_SUB.fallback ?? null : null;
+// The share of a window at which the switch happens (config §3b "Switch to the fallback login at %").
+const SWITCH_AT = FALLBACK_LOGIN ? E.fallbackAt() : { pct: 100, bad: null };
+if (SWITCH_AT.bad) report.waits.push(`fallback login: ${SWITCH_AT.bad}`);
 let FALLBACK_CHECK = null;
 const FALLBACK = (() => {
   const record = queue().login_fallback ?? null;
@@ -1394,11 +1398,12 @@ const FALLBACK = (() => {
   let reading = loginReading(DEFAULT_LOGIN);
   // While new work runs on the fallback no worker starts on the default, so only a probe reads it again.
   if (record && !hold && probeDue({ running: 0, reading, now: Date.now() }) && probeOnce(DEFAULT_LOGIN).ok) reading = loginReading(DEFAULT_LOGIN);
-  const full = defaultFull({ hold, reading, pace: usagePace({ usage: reading.seven_day }) });
+  const full = defaultFull({ hold, reading, pace: usagePace({ usage: reading.seven_day }), at: SWITCH_AT.pct });
   return fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable: full.full ? fallbackUsable() : null, record });
 })();
 // Why the fallback login cannot take new work, or null (fallbackCall's `usable`). A fallback signed in to
-// the default's own account shares its limits, so it has no room to give.
+// the default's own account shares its limits, so it has no room to give, and one at or past the switch
+// share itself would only be switched away from.
 function fallbackUsable() {
   FALLBACK_CHECK = checkLogin(FALLBACK_LOGIN);
   const no = loginUnusable(FALLBACK_LOGIN, FALLBACK_CHECK);
@@ -1406,7 +1411,8 @@ function fallbackUsable() {
   const sameAccount = !no && live && live === (DEFAULT_LOGIN.account ?? liveEmail(checkLogin(DEFAULT_LOGIN)));
   return no?.kind === 'signed out' ? `is signed out (sign it in, in another terminal: ${signInCommand(FALLBACK_LOGIN)})`
     : no ? `is signed in to ${no.live} instead of ${FALLBACK_LOGIN.account}`
-      : sameAccount ? `is signed in to ${live}, the default's own account, so it shares the default's limits` : null;
+      : sameAccount ? `is signed in to ${live}, the default's own account, so it shares the default's limits`
+        : fallbackPast({ reading: loginReading(FALLBACK_LOGIN), at: SWITCH_AT.pct });
 }
 // `login`'s first-run prompts still to answer for this checkout, from its .claude.json, as
 // { why, fix }, or null with none (or no login).
