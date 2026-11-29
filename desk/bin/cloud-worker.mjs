@@ -13,6 +13,7 @@
 // on, and local settings do not reach the session. So with the effort lever on, which promises each
 // session an effort config names, no ticket runs in the cloud (CLOUD_NO_EFFORT).
 import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
@@ -586,23 +587,28 @@ function fixAsks(fix) {
 
 // How a session pushes to `branch` while an earlier session given up on may still push there: each push
 // leased against `head` (the PR's head as desk read it before this try) until it has pushed, then its
-// own last push; each push claimed in a PR comment (writerSaid), since both push as the same login; a
-// refused lease said the same way. A move to a commit with its last push's tree is desk's own rewrite
-// of it (pass.mjs rewriteCloudCommits), which it leases against from then on.
-const leaseLines = (branch, head) => ['', `An earlier session on this PR was given up on and may still push to \`${branch}\`. So push only with \`git push --force-with-lease=${branch}:<sha> origin ${branch}\`, ` +
+// own last push; each push claimed in a PR comment (writerSaid) naming `claim`, the id desk gave this
+// session (writerId), since every session pushes as the same login; a refused lease said the same way.
+// A move to a commit with its last push's tree is desk's own rewrite of it (pass.mjs
+// rewriteCloudCommits), which it leases against from then on.
+const leaseLines = (branch, head, claim) => ['', `An earlier session on this PR was given up on and may still push to \`${branch}\`. So push only with \`git push --force-with-lease=${branch}:<sha> origin ${branch}\`, ` +
   `where <sha> is ${head}, the head you start from, until you have pushed, and then the commit you last pushed. The lease only guards: each push is still a fast-forward of your own commits. ` +
-  `After each push that goes through, post a PR comment whose first line is exactly \`${WRITER_PUSHED} <the full SHA you pushed>\`, so desk can tell your pushes from the earlier session's. ` +
+  `After each push that goes through, post a PR comment whose first line is exactly \`${WRITER_PUSHED} <the full SHA you pushed> ${claim}\`, so desk can tell your pushes from the earlier session's: ${claim} is your id, so always end the line with it. ` +
   'If the branch moved to a commit whose tree is the same as your last push\'s, desk rewrote your commits: reset to it and lease against it from then on. ' +
-  `If a push is refused because the branch moved any other way, someone else pushed: push nothing more, and say so in a PR comment whose first line is exactly \`${LEASE_REFUSED} <the head you found>\`.`];
+  `If a push is refused because the branch moved any other way, someone else pushed: push nothing more, and say so in a PR comment whose first line is exactly \`${LEASE_REFUSED} <the head you found> ${claim}\`.`];
+
+// A new id for a session told to claim its pushes (leaseLines): `w-` and 12 hex digits.
+export const writerId = () => `w-${randomBytes(6).toString('hex')}`;
 
 // The follow-up a fix try sends the ticket's own session: what to fix on PR #`pr`, on `branch`. With
 // `lease` (the PR's head read just before the send), the session replaced one given up on, which may
-// still push: it is told again how to lease and claim its pushes (leaseLines), from that head.
-export function cloudFixMsg({ pr, branch, fix, rules, lease = null }) {
+// still push: it is told again how to lease and claim its pushes (leaseLines), from that head, naming
+// `claim`, its id (writerId).
+export function cloudFixMsg({ pr, branch, fix, rules, lease = null, claim = null }) {
   return [
     `desk has a fix try for PR #${pr}, which you opened on \`${branch}\` (${fix?.try != null ? `try ${fix.try} of ${fix.of}` : 'one try'}).`,
     ...fixAsks(fix),
-    ...(lease ? leaseLines(branch, lease) : []),
+    ...(lease && claim ? leaseLines(branch, lease, claim) : []),
     '',
     `Fix these on \`${branch}\` and push to that same branch: open no new PR, and leave the PR's draft state as it is. ` +
       'Run the tests for what you change before you push. Anything you cannot fix, say in a PR comment, with why.',
@@ -617,15 +623,16 @@ export function cloudFixMsg({ pr, branch, fix, rules, lease = null }) {
 // "Cloud environment" set, it first checks it runs there, and is told how to start the database and
 // services its ticket needs. Its PR has its screenshots already, so it is given no screenshot ref.
 // `head` is the PR's head as the try started (pass.mjs cloudFixHead): every push leases against it, or
-// against its own last push, so a late push from the session it replaces is never overwritten.
-export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, env = null, needs = null, setup = null, head = null }) {
+// against its own last push, so a late push from the session it replaces is never overwritten, and
+// each is claimed naming `claim`, the id desk gave it (writerId).
+export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, env = null, needs = null, setup = null, head = null, claim = null }) {
   return [
     `Work a fix try on PR #${pr} of ticket ${key} in ${repo}, unattended: nobody reads this session, so take every call yourself and say what you chose in a PR comment. ` +
       `The PR is open on \`${branch}\`: check that branch out from origin and work on it.`,
     '',
     ...envCheck(env),
     cloudFixMsg({ pr, branch, fix, rules }),
-    ...(head ? leaseLines(branch, head) : []),
+    ...(head && claim ? leaseLines(branch, head, claim) : []),
     '',
     'Do not change the ticket in the tracker: you have no access to it, and the orchestrator updates it from your PR.',
     ...(env ? servicesSection({ branch, needs: needs ? { ...needs, browser: false } : null, setup }) : []),
@@ -788,30 +795,56 @@ export function cloudPushedAfter(rec, heads) {
 // worktree, started } or { kind: 'cloud', session, pr, started }. Its branch moving past `head` is the
 // new writer's push, or the abandoned session's, told apart as below.
 //
-// Both sessions push as the same login, so a new session says which pushes are its own, in PR comments
-// whose first line is one of these (cloudFixPrompt): `desk:pushed <sha>` after each push that went
-// through, and `desk:lease-refused <head>` when a leased push was refused because the branch moved.
+// Every session pushes as the same login, so a new session says which pushes are its own, in PR comments
+// whose first line is one of these (cloudFixPrompt), each ending with the id desk gave it (writerId):
+// `desk:pushed <sha> <id>` after each push that went through, and `desk:lease-refused <head> <id>` when
+// a leased push was refused because the branch moved.
 export const WRITER_PUSHED = 'desk:pushed';
 export const LEASE_REFUSED = 'desk:lease-refused';
 // How long a moved head may stay unclaimed by a `desk:pushed` comment before it is taken as the
 // abandoned session's push: the new session comments right after its push, well inside this.
 export const CLOUD_CLAIM_GRACE_MS = 30 * 60_000;
-// What a new session said in PR comments (gh's { body, createdAt }) posted at or after `since`:
-// -> { pushed: [SHA or prefix, …], refused: { at, head } or null }, `head` the SHA it found, or null.
-export function writerSaid(comments, since) {
+// What the new sessions said in PR comments (gh's { body, createdAt }) posted at or after `since`:
+// -> { pushed: [SHA or prefix, …], refused: { at, head, id } or null }, `head` the SHA it found, or null.
+// A line counts only where it names its writer's id; `gone` (Map of id -> when desk gave that session
+// up, or ended it) drops a line from a session posted once it was gone, which is no writer's then.
+export function writerSaid(comments, since, gone = new Map()) {
   const from = Date.parse(since ?? '') || 0;
-  const line = (mark) => new RegExp(`^\\s*${mark}(?:\\s+([0-9a-f]{7,40}))?(?:\\s|$)`);
+  const line = (mark) => new RegExp(`^\\s*${mark}(?:\\s+([0-9a-f]{7,40}))?\\s+(w-[0-9a-f]{12})(?:\\s|$)`);
+  const live = (id, at) => { const g = Date.parse(gone?.get?.(id) ?? ''); return !Number.isFinite(g) || at < g; };
   const said = { pushed: [], refused: null };
   for (const c of Array.isArray(comments) ? comments : []) {
     const at = Date.parse(c?.createdAt ?? '');
     if (!Number.isFinite(at) || at < from) continue;
     const body = String(c?.body ?? '');
     const p = body.match(line(WRITER_PUSHED));
-    if (p?.[1]) said.pushed.push(p[1]);
+    if (p?.[1] && live(p[2], at)) said.pushed.push(p[1]);
     const r = body.match(line(LEASE_REFUSED));
-    if (r && !said.refused) said.refused = { at: c.createdAt, head: r[1] ?? null };
+    if (r && !said.refused && live(r[2], at)) said.refused = { at: c.createdAt, head: r[1] ?? null, id: r[2] };
   }
   return said;
+}
+// The ids (writerId) of ticket `key`'s sessions desk gave up on or ended, each with when: from its
+// ended records (readEnded's values, each with `claim` and `at`) and the ticket's `cloud` (its session
+// given up on, `claim` and `abandoned_at`, and `gone_claims`, those of the sessions before it).
+// -> Map of id -> ISO time, the earliest where one is named twice
+export function goneClaims(key, ended, cloud) {
+  const gone = new Map();
+  const add = (id, at) => {
+    if (!id || !at) return;
+    const was = gone.get(id);
+    if (!was || Date.parse(at) < Date.parse(was)) gone.set(id, at);
+  };
+  for (const e of ended ?? []) if (e?.key === key) add(e.claim, e.at);
+  for (const g of cloud?.gone_claims ?? []) add(g?.claim, g?.at);
+  if (cloud?.abandoned_at) add(cloud.claim, cloud.abandoned_at);
+  return gone;
+}
+// The ids of sessions given up on that a new cloud record for ticket's `cloud` carries on (goneClaims):
+// those it carried, and its own session's where it was given up on. -> [{ claim, at }]
+export function carryGone(cloud) {
+  const was = (cloud?.gone_claims ?? []).filter((g) => g?.claim && g?.at);
+  return cloud?.abandoned_at && cloud?.claim && !was.some((g) => g.claim === cloud.claim) ? [...was, { claim: cloud.claim, at: cloud.abandoned_at }] : was;
 }
 // Whether SHA `head` is one a `desk:pushed` line names (writerSaid's `pushed`, full or a prefix).
 export const claimedHead = (pushed, head) => !!head && (pushed ?? []).some((s) => head.startsWith(s));

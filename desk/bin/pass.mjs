@@ -37,7 +37,7 @@ import { heldCounts, collisionStep, warningText, appendMetrics, metricsPath, par
 import { batchCost, batchTickets, costTable, preflightLine, wallTime } from './worker-cost.mjs';
 import { processRows, workerProcs, endProcs } from './worker-stop.mjs';
 import { cloudPrompt, deskReviewEnabled, cloudNeeds, cloudSetupRows, shotsRef, startCloud, findCloudPr, cloudWall, cloudName, cloudStall, cloudEta, sendCloud, cloudFixMsg, cloudFixPrompt, cloudFixWait, cloudFixReply, cloudSendEnded, handOver, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, CLOUD_COST_UNKNOWN, readArchived, readPending, attributionFound, authorMismatches, stripAttribution, rewriteCommits } from './cloud-worker.mjs';
-import { finishedCloud, readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, CLOUD_END_WATCH_MS, writerSaid, claimedHead, madeHere, writerMade, CLOUD_CLAIM_GRACE_MS } from './cloud-worker.mjs';
+import { finishedCloud, readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, CLOUD_END_WATCH_MS, writerSaid, claimedHead, madeHere, writerMade, CLOUD_CLAIM_GRACE_MS, writerId, goneClaims, carryGone } from './cloud-worker.mjs';
 import { ensureBaseWorktree, syncBase, openingCommit, mergedTreeCheck, dropUnpushed, keepUnpushed, startFromKept } from './base-sync.mjs';
 import * as BL from './baseline.mjs';
 import * as UQ from './upload-queue.mjs';
@@ -4601,7 +4601,13 @@ function spawnCloud(t, pick) {
   }
   // A new session on the PR writes as the login that opened it, so its PR comments count as replies to
   // its try (cloudFixReply) as the session it replaces did.
-  const onPr = f ? { pr_at: t.cloud?.pr_at ?? PASS_AT, fix: cloudFixOut(f, started, head.head), ...(t.cloud?.opener ? { opener: t.cloud.opener } : {}) } : {};
+  // A session it replaces may still push: the new one leases its pushes against the head it starts from,
+  // and claims each naming `claim`, its own id, while the ids of the sessions given up on before it are
+  // carried on (`gone_claims`), so a claim one of those posts later is no writer's (abandonedPushed).
+  const claim = f && t.cloud?.abandoned_at ? writerId() : null;
+  const gone = f ? carryGone(t.cloud) : [];
+  const onPr = f ? { pr_at: t.cloud?.pr_at ?? PASS_AT, fix: cloudFixOut(f, started, head.head), ...(t.cloud?.opener ? { opener: t.cloud.opener } : {}),
+    ...(claim ? { claim } : {}), ...(gone.length ? { gone_claims: gone } : {}) } : {};
   // Recorded running before the session starts, which cannot be taken back. A start that fails parks,
   // which moves it off running. `cloud` holds `started` from here, so a refused write of the session
   // below still leaves a running ticket the pass watches for its PR (advanceCloud) rather than skips.
@@ -4616,8 +4622,7 @@ function spawnCloud(t, pick) {
   const env = 'AUTOPILOT_LOGIN_DIR' in pick.vars ? loginEnv(login) : process.env;
   const shots = shotsRef(t.branch, started);
   const setup = cloudEnvRow ? cloudSetupRows() : null;
-  // A session it replaces may still push: the new one leases its pushes against the head it starts from.
-  const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(), text, env: cloudEnvRow, needs, setup, head: t.cloud?.abandoned_at ? head.head : null })
+  const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(), text, env: cloudEnvRow, needs, setup, head: claim ? head.head : null, claim })
     : cloudPrompt({ key: t.key, repo: GH_REPO, base: DEFAULT_BRANCH, branch: t.branch, text, tests: E.isNone(tests) ? [] : tests, rules: cloudRules(), review: cloudReview(),
       env: cloudEnvRow, needs, setup, shots });
   const s = startCloud(prompt, { name, env, cwd: MAIN });
@@ -4629,7 +4634,7 @@ function spawnCloud(t, pick) {
   // Only once the new writer runs, so a start that failed or was refused keeps the head the session it
   // replaces was given up at for the next try. `t.cloud` is still that session's here, and the write
   // below records the new one without it.
-  if (f) lateCloudPush(t, head.head, { strip: false, writer: { kind: 'cloud', session: s.session, pr: f.pr, started } });
+  if (f) lateCloudPush(t, head.head, { strip: false, writer: { kind: 'cloud', session: s.session, pr: f.pr, started, ...(claim ? { claim } : {}) } });
   // config_dir is kept so the retry follow-up (advanceCloud) reaches the session on the same login.
   // `shots` is the ref a first session's prompt told it to push its screenshots to, which advanceCloud
   // fetches (a fix try's prompt names none), and `env` the environment it was told to check it runs in,
@@ -4671,7 +4676,8 @@ function lateCloudPush(t, head, { strip = true, writer = null } = {}) {
   if (!DRY && strip) { q('set', t.key, `cloud=${JSON.stringify(rest)}`); t.cloud = rest; }
   if (!c.abandoned_at || !c.session) return;
   const where = c.url ?? c.session;
-  const row = { key: t.key, session: c.session, name: c.name ?? null, url: c.url, branch: t.branch ?? null, at: c.abandoned_at, via: 'abandoned' };
+  // `claim`, its id where it was told to claim its pushes: one it posts from `at` on is no writer's.
+  const row = { key: t.key, session: c.session, name: c.name ?? null, url: c.url, branch: t.branch ?? null, at: c.abandoned_at, via: 'abandoned', ...(c.claim ? { claim: c.claim } : {}) };
   if (head === was) {
     if (DRY || !c.url || !writer || !t.branch) return;
     try { recordEnded(STATE, [{ ...row, head, writer }]); } catch (e) {
@@ -4702,8 +4708,11 @@ function lateCloudPush(t, head, { strip = true, writer = null } = {}) {
 //                  (cloud-worker.mjs writerSaid); every session on the PR after an abandoned one is
 //                  told to claim each push (cloudFixPrompt, and a sent try's lease, sendCloudFix)
 // A refused-lease comment that does not name the pass's rewrite, or a head no writer claims within
-// CLOUD_CLAIM_GRACE_MS of being first seen, is the abandoned session's push.
-function abandonedPushed(e, head, t) {
+// CLOUD_CLAIM_GRACE_MS of being first seen, is the abandoned session's push. Every session pushes and
+// comments as the same login, so each claim names its writer's id (writerId), and one posted by a
+// session once desk gave it up or ended it (goneClaims, from `ended`, readEnded's, and the ticket's
+// cloud record) is read as no writer's: this one's own, or a later writer's since given up on.
+function abandonedPushed(e, head, t, ended = new Map()) {
   const rewrite = t?.pass_rewrite?.sha ?? null;
   if (rewrite && rewrite === head) return { writer: true };
   const w = e.writer ?? {};
@@ -4721,7 +4730,7 @@ function abandonedPushed(e, head, t) {
     let comments = null;
     try { comments = got.ok ? JSON.parse(got.out)?.comments ?? [] : null; } catch { comments = null; }
     if (!comments) return { wait: `PR #${pr}'s comments could not be read (${got.ok ? 'no comments in its reply' : lastLine(got.out)})` };
-    said = writerSaid(comments, w.started);
+    said = writerSaid(comments, w.started, goneClaims(e.key, [...ended.values(), e], t?.cloud));
   }
   if (said.refused && !(rewrite && said.refused.head && rewrite.startsWith(said.refused.head))) return { pushed: true, head };
   if (claimedHead(said.pushed, head)) return { writer: true };
@@ -4798,12 +4807,16 @@ function sendCloudFix(t) {
     return;
   }
   const at = new Date().toISOString();
+  // Where an abandoned session on this PR is still watched (lateCloudPush), the session claims its pushes
+  // naming its own id (writerId), kept on its record from the first send that names one, so its claims
+  // are told from a session given up on (abandonedPushed), and are no writer's once it is given up on too.
+  const claim = guardedBranch(t) ? (c.claim ??= writerId()) : null;
   const { scrubbed: _s, unfinished: _u, retried_at: _r, send_failed_at: _sf, send_error: _se, ...round } = c;
   if (!recordRunning(t.key, ['stage=cloud', `cloud=${JSON.stringify({ ...round, fix: cloudFixOut(f, at, head.head) })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'spawn_failed=null'],
     `its ${tryLabel(f)} was not sent to cloud session ${where}`)) return;
-  // Where an abandoned session on this PR is still watched (lateCloudPush), the session is told again to
-  // lease against the head read now and claim its pushes, so a later try's push is not taken for that one's.
-  const sent = sendCloud(c.session, cloudFixMsg({ pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(), lease: guardedBranch(t) ? head.head : null }), { env: cloudEnv(c) });
+  // There, the session is told again to lease against the head read now and claim its pushes, so a later
+  // try's push is not taken for that one's.
+  const sent = sendCloud(c.session, cloudFixMsg({ pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(), lease: claim ? head.head : null, claim }), { env: cloudEnv(c) });
   if (sent.error) {
     // Back to queued as it was, its try unstarted.
     const back = ['state=triaged', `stage=${t.stage ?? 'null'}`, `result=${t.result ? JSON.stringify(t.result) : 'null'}`];
@@ -5925,7 +5938,7 @@ runSteps({
         const head = cloudPushedAfter(e, heads);
         if (!head) continue;
         if (e.writer) {
-          const who = abandonedPushed(e, head, tickets[e.key]);
+          const who = abandonedPushed(e, head, tickets[e.key], ended);
           // Not told yet: its session is not ended below this pass, as the end's record would replace
           // the watch and lose the move.
           if ('wait' in who || who.unclaimed) unresolved.add(e.session);
@@ -5953,7 +5966,10 @@ runSteps({
         const got = endCloud(d.session, { archive, env: cloudEnv({ login: d.login }) });
         const head = d.branch ? heads.get(d.branch) ?? null : null;
         // Over a watch record (onWatch), the end replaces it: an ended session is watched from its end.
-        records.push({ key: d.key, session: d.session, name: d.name ?? null, url: d.url, branch: d.branch ?? null, head, at, via: got.via, writer: null, unclaimed: null, ...(got.error ? { error: got.error } : {}) });
+        // Its id (writerId) is kept: a claim it posts once ended is no writer's (abandonedPushed).
+        const live = tickets[d.key]?.cloud;
+        const claim = ended.get(d.session)?.claim ?? (live?.session === d.session ? live.claim : null) ?? null;
+        records.push({ key: d.key, session: d.session, name: d.name ?? null, url: d.url, branch: d.branch ?? null, head, at, via: got.via, writer: null, unclaimed: null, ...(claim ? { claim } : {}), ...(got.error ? { error: got.error } : {}) });
         const how = got.via === 'archive' ? 'archived with claude archive' : 'sent the closing follow-up';
         if (got.error) report.stalled.push(`${d.key}: cloud session ${d.url} could not be ended (${got.via === 'archive' ? 'claude archive' : 'the closing follow-up'}: ${got.error}): needs-you asks you to archive it`);
         else report.advanced.push(`${d.key}: cloud session ${d.url} ended, ${how}${d.branch ? `; a push to ${d.branch} after it goes on needs-you` : ''}`);
