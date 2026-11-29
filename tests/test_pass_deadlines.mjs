@@ -28,18 +28,22 @@ const writes = (p) => p.actions.filter((x) => x.type === 'set').length;
 
 // One pass of the sweep over `tickets` at `mins`, its writes laid back onto the tickets as the queue
 // would keep them. `slotHeld` is pass.mjs's: the handoffs full slots held, with their holders.
-// -> { actions, lines (the waiting lines), waits (the lines that are nobody's), failed }
-function pass(tickets, mins, { dry = false, slotHeld = {}, collisionHeld = {} } = {}) {
-  const report = { failed: [], waiting: [], waits: [] };
+// `handoffRequeue` and `handoffHolds` are pass.mjs's too; a requeue is stubbed: recorded in `requeued`, its
+// line said under recovered, as pass.mjs's handler does once queue.mjs requeue succeeds.
+// -> { actions, lines (the waiting lines), waits (the lines that are nobody's), recovered, requeued, failed }
+function pass(tickets, mins, { dry = false, slotHeld = {}, collisionHeld = {}, handoffRequeue, handoffHolds } = {}) {
+  const report = { failed: [], waiting: [], waits: [], recovered: [] };
+  const requeued = [];
   const byKey = Object.fromEntries(tickets.map((x) => [x.key, x]));
   const actions = runPhase({
-    name: 'deadlines', snapshot: () => ({ tickets: byKey, at: at(mins), dry, slotHeld, collisionHeld }), decide: decideDeadlines, report,
+    name: 'deadlines', snapshot: () => ({ tickets: byKey, at: at(mins), dry, slotHeld, collisionHeld, handoffRequeue, handoffHolds }), decide: decideDeadlines, report,
     handlers: {
       set: (a) => { for (const f of a.fields) { const i = f.indexOf('='); byKey[a.key][f.slice(0, i)] = JSON.parse(f.slice(i + 1)); } },
       report: (a) => report[a.list].push(a.line),
+      requeue: (a) => { requeued.push(a.key); report.recovered.push(a.line); },
     },
   });
-  return { actions, lines: report.waiting, waits: report.waits, failed: report.failed };
+  return { actions, lines: report.waiting, waits: report.waits, recovered: report.recovered, requeued, failed: report.failed };
 }
 
 t('the deadlines: a mergeability answer has the undraft limit before its repair and again after, to the person; a handoff 15 minutes, to a requeue; progress 45 minutes, to the person', j(WAITS),
@@ -158,6 +162,68 @@ t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
   Object.assign(h, { state: 'running', handoff: null });
   const started = pass([h], 31);
   t('AC5 once its session starts, the wait ends and its line goes', j([h.waits, started.lines.length]), j([null, 0]));
+}
+
+// DS-1185: with config §3b "Requeue an unstarted handoff" on, a handoff past its deadline that nothing
+// holds is requeued once from its handoff stage, and a second miss is one item for the person.
+{
+  const on = { handoffRequeue: true };
+  const REQUEUED = (key, mins) => `${key}: handoff not started — its Stage 4b session had not started ${mins} minutes after its handoff, since ${at(0)}, past its 15-minute deadline, with no slot, memory, usage, lock or collision hold open: requeued from Stage 4b, once`;
+  const h = handedOff('H');
+  pass([h], 0, on);
+  t('DS-1185 within its deadline nothing is requeued', pass([h], 14, on).requeued.length, 0);
+  const due = pass([h], 16, on);
+  t('DS-1185 AC1 past its deadline with no hold open, it is requeued', j(due.requeued), j(['H']));
+  t('DS-1185 AC1 the digest has one line naming it, and nothing goes to the person', j([due.recovered, due.lines]), j([[REQUEUED('H', 16)], []]));
+  t('DS-1185 AC1 the wait records the requeue, unescalated, with a fresh deadline from it', j(h.waits),
+    j({ handoff: { since: at(0), deadline: at(31), escalate_to: 'requeue', stage: '4b', requeued: at(16) } }));
+  t('DS-1185 AC1 the requeue comes before the wait is written', j(due.actions.map((a) => a.type)), j(['requeue', 'set']));
+  const quiet = pass([h], 25, on);
+  t('DS-1185 within the new deadline, nothing more is done or said', j([quiet.requeued, quiet.recovered, quiet.lines, writes(quiet)]), j([[], [], [], 0]));
+  const again = pass([h], 32, on);
+  t('DS-1185 AC3 missing its deadline again, it is not requeued again', again.requeued.length, 0);
+  t('DS-1185 AC3 and one item is raised', j(ids(again.lines).length), '1');
+  t('DS-1185 AC3 naming the requeue that did not start it', again.lines[0],
+    `H: HANDOFF NOT STARTED — its Stage 4b session has not started 32 minutes after its handoff, since ${at(0)}, though desk requeued it at ${at(16)} with nothing holding it, and it is past its deadline again: it is not requeued twice. Read why its session does not start (its log and stop record), then requeue it yourself: queue.mjs requeue H`);
+  const later = pass([h], 50, on);
+  t('DS-1185 AC3 a later pass still requeues nothing, and the line stays the same one item', j([later.requeued.length, writes(later), ids(later.lines)]), j([0, 0, ids(again.lines)]));
+
+  // AC2: a hold open past the deadline makes no requeue, and no line, until it lifts.
+  const m = handedOff('M');
+  pass([m], 0, on);
+  const memory = pass([m], 20, { ...on, handoffHolds: { M: 'available memory holds new workers' } });
+  t('DS-1185 AC2 past its deadline while a hold is open, it is not requeued', j([memory.requeued, memory.recovered, memory.lines]), j([[], [], []]));
+  t('DS-1185 AC2 nor escalated: the wait stands as it was', j(m.waits), j({ handoff: { since: at(0), deadline: at(15), escalate_to: 'requeue', stage: '4b' } }));
+  const slot = pass([m], 22, { ...on, slotHeld: { M: ['A-1'] } });
+  t('DS-1185 AC2 full slots hold it as before: waiting for a slot, no requeue', j([slot.requeued, slot.waits.length]), j([[], 1]));
+  const clash = pass([m], 24, { ...on, collisionHeld: { M: [{ file: 'a.mjs', with: ['X-1'] }] } });
+  t('DS-1185 AC2 so does a collision', j([clash.requeued, clash.waits.length]), j([[], 1]));
+  pass([m], 26, on);
+  const lifted = pass([m], 42, on);
+  t('DS-1185 AC2 once nothing holds it, its fresh deadline passed, it is requeued', j(lifted.requeued), j(['M']));
+  pass([m], 50, { ...on, slotHeld: { M: ['A-1'] } });
+  pass([m], 52, on);
+  t('DS-1185 a requeued handoff later held by full slots keeps its one requeue', pass([m], 70, on).requeued.length, 0);
+
+  // AC4: a requeued handoff that starts closes the wait, and nothing is said.
+  const s = handedOff('S');
+  pass([s], 0, on);
+  pass([s], 16, on);
+  Object.assign(s, { state: 'running', handoff: null });
+  const started = pass([s], 20, on);
+  t('DS-1185 AC4 once its session starts, the wait closes and no line is printed', j([s.waits, started.lines, started.recovered, started.requeued]), j([null, [], [], []]));
+
+  // A dry run requeues nothing and records nothing, and says what it would have done.
+  const d = handedOff('D', { waits: { handoff: { since: at(0), deadline: at(15), escalate_to: 'requeue', stage: '4b' } } });
+  const dry = pass([d], 16, { ...on, dry: true });
+  t('DS-1185 a dry run makes no requeue and writes nothing', j([dry.requeued, dry.actions.filter((a) => a.type !== 'report').length]), j([[], 0]));
+  t('DS-1185 and says it would have', dry.recovered[0]?.endsWith('requeued from Stage 4b, once (dry run: not requeued)'), true);
+
+  // Rollout: the row off restores the advisory line (the AC5 block above runs with it off).
+  const off = handedOff('O');
+  pass([off], 0, { handoffRequeue: false });
+  const advised = pass([off], 16, { handoffRequeue: false });
+  t('DS-1185 with the row off nothing is requeued, and the advisory line is said', j([advised.requeued, advised.lines[0]?.endsWith('requeue it: queue.mjs requeue O')]), j([[], true]));
 }
 
 // A handoff full slots hold waits for a slot, naming the holders, with no deadline until one frees.

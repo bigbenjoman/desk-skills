@@ -712,6 +712,7 @@ export const ROWS = Object.freeze([
   v('cloud-env', '3b', 'Cloud environment', 'cloud-env', 'widgets: db browser services:redis', dflt('none')),
   v('batches-run-by', '3b', 'Batches run by', 'batches-run-by', 'supervisor', dflt('session')),
   v('borrow-idle', '3b', 'Borrow idle workers', 'on-off', 'off', dflt('off')),
+  v('handoff-requeue', '3b', 'Requeue an unstarted handoff', 'on-off', 'on', dflt('on')),
   v('park-after', '3b', 'Park an unanswered question after (minutes)', 'whole', '15'),
   v('resume-killed', '3b', 'Resume a killed worker (times)', 'whole', '2', dflt('2')),
   v('outage-reruns-max', '3b', 'Outage re-runs per run', 'whole', '3', dflt('3')),
