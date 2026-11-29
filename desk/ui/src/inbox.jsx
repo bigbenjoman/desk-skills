@@ -858,7 +858,8 @@ async function resultOf(r) {
 }
 
 // `get` is the window's fetch, `snapshot` the live one: a change to its needs-you figures reads the list
-// again. `go` opens another screen; `path` /inbox/<item id> (Desk.app's popover) opens that item.
+// again. `go` opens another screen, and `path` is the route it was opened on: /inbox/<item id>
+// (Desk.app's popover) opens that item.
 export function Inbox({ get, snapshot, go, path = '/inbox' }) {
   const [data, setData] = useState(null);
   const [results, setResults] = useState({});
@@ -979,15 +980,28 @@ export function Inbox({ get, snapshot, go, path = '/inbox' }) {
     setSel(id);
     if (focus) requestAnimationFrame(() => rows.current.get(id)?.focus());
   };
-  // A route naming an item opens it, then the route goes back to the Inbox's own.
+  // /inbox/<item id>, the popover's row, opens that item, then the route goes back to the Inbox's own.
   useEffect(() => {
     const m = /^\/inbox\/([^/]+)$/.exec(path ?? '');
     if (!m) return;
     let id = null;
     try { id = decodeURIComponent(m[1]); } catch { id = null; }
-    go('/inbox');
+    go?.('/inbox');
     if (id) select(id, true);
   }, [path]);
+  // /inbox/<repo>/<KEY>/<kind>, a desk:// link or a clicked notification's route, opens that ticket's
+  // item once the list is read: a production break first, then one of that kind, then any of the
+  // ticket's. <repo> is the repo's slug or its name.
+  useEffect(() => {
+    const m = /^\/inbox\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(path ?? '');
+    if (!m || !data) return;
+    let repo, key;
+    try { repo = decodeURIComponent(m[1]); key = decodeURIComponent(m[2]); } catch { go?.('/inbox'); return; }
+    const hits = items.filter((i) => (i.ticket ?? i.key) === key && (i.repo === repo || repo.endsWith(`__${i.repo}`)));
+    const hit = hits.find((i) => i.production_broken) ?? hits.find((i) => i.kind === m[3]) ?? hits[0];
+    if (hit) { setRepoF(''); setKindF(''); select(hit.id, true); }
+    go?.('/inbox');
+  }, [path, data]);
   const step = (by) => {
     if (!visible.length) return;
     // From an item that just left the list, j goes to the one that was after it.

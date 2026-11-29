@@ -83,8 +83,9 @@ function Body({ c, get, routes, reload, desk }) {
   const [path, go] = useKept('path', '/');
   useShell(desk, c.snapshot?.needs_you?.count);
   const banners = useAppBanners(c, get, reload);
-  // A desk:// link, or the popover's row or button, opens its screen (Desk.app's preload: the one that
-  // opened Desk, then each later one). It is asked for once: the preload has no way to stop listening.
+  // A desk:// link, a clicked notification, or the popover's row or button opens its screen (Desk.app's
+  // preload: the one that opened Desk, then each later one). It is asked for once: the preload has no
+  // way to stop listening.
   const linked = useRef(false);
   const known = useRef(routes);
   known.current = routes;

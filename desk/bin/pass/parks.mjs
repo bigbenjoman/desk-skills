@@ -215,8 +215,9 @@ function* settleClear(t, s) {
 //
 // The snapshot of both: tickets, triage (each ticket's triage record by key, null where unread),
 // stepLabels, inputLabels (config §4 Person-step and Person-input labels), dry.
+// outsideStepOf is also stuck-time's person-wait read (pass.mjs), with a snapshot of tickets and the labels.
 const openOutside = (s, rec, p) => (s.tickets[p] ? null : (Array.isArray(rec?.blockers) ? rec.blockers : []).find((b) => b?.key === p && b.category !== 'done') ?? null);
-const stepOf = (s, rec, p) => { const b = openOutside(s, rec, p); return b ? personStep(b, rec, s.stepLabels, s.inputLabels) : null; };
+export const outsideStepOf = (s, rec, p) => { const b = openOutside(s, rec, p); return b ? personStep(b, rec, s.stepLabels, s.inputLabels) : null; };
 export function decidePersonSteps(s) {
   const out = [];
   for (const t of Object.values(s.tickets).filter((x) => isHeld(x) && x.held_outside)) {
@@ -224,7 +225,7 @@ export function decidePersonSteps(s) {
     // Only keys still in held_by: a person's release (held_by=null) leaves held_outside behind, and a
     // stale key there is no hold to lift (a date hold set since would be released on it).
     const holding = blockersOf(t);
-    const steps = keysOf(t.held_outside).filter((p) => holding.includes(p) && stepOf(s, rec, p) === 'merge');
+    const steps = keysOf(t.held_outside).filter((p) => holding.includes(p) && outsideStepOf(s, rec, p) === 'merge');
     if (!steps.length) continue;
     const what = steps.map((p) => `RECLASSIFIED ${t.key}: ${p} is a person step: build now, merge after`);
     if (s.dry) { out.push(...what.map((l) => dateLine(`${l} (dry run)`))); continue; }
@@ -243,7 +244,7 @@ export function decidePersonInputs(s) {
   const out = [];
   for (const t of Object.values(s.tickets).filter((x) => keysOf(x.merge_after).length && !x.worktree && (x.state === 'triaged' || isHeld(x)))) {
     const rec = s.triage[t.key] ?? null;
-    const inputs = keysOf(t.merge_after).filter((p) => stepOf(s, rec, p) === 'build');
+    const inputs = keysOf(t.merge_after).filter((p) => outsideStepOf(s, rec, p) === 'build');
     if (!inputs.length) continue;
     const line = `person-step hold: ${t.key}: ${inputs.join(', ')} now labelled as your input (config §4 Person-input labels), so the build waits for ${inputs.length === 1 ? 'it' : 'them'}: HELD again`;
     if (s.dry) { out.push(dateLine(`${line} (dry run)`)); continue; }

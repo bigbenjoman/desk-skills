@@ -657,6 +657,7 @@ import {
   decideOutsideHolds,
   decidePersonInputs,
   decidePersonSteps,
+  outsideStepOf,
 } from './pass/parks.mjs';
 import {
   decidePrStatus,
@@ -2615,7 +2616,7 @@ for (const t of rows.filter((r) => r.state === 'running')) {
       const log = advanceLog(t);
       return { t, log, registry: REGISTRY, now: Date.now(), woken: WOKEN, stateDir: STATE, resume: RESUME, bootMs, budget: WORKER_BUDGET,
         upload: { allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, ...UPLOAD_GRANT },
-        read: { branch: READ_BRANCH, checkout: READ_CHECKOUT }, logins: conflictHandle };
+        read: { branch: READ_BRANCH, checkout: READ_CHECKOUT }, logins: conflictHandle, lockAware: leverFor('liveness-lock-aware', t) };
     },
     decide: decideAdvance,
     handlers: ADVANCE_HANDLERS,
@@ -4828,6 +4829,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
         return { raw, text: raw.toString(), recent, bytes };
       },
       kill: (a) => { sh('kill', [String(a.pid)], { tolerant: true }); },
+      landed: (a) => sh('git', ['-C', MAIN, 'rev-list', '--count', `origin/${BASE}..${a.sha}`], quiet) === '0',
       'end-try': (a) => { endTry(a.outcome, a.path, a.extra); return bf; },
       'fix-login': (a) => loginOf(loginDirOf({ key: BASE_FIX_KEY, login: a.login })),
       lifted: (a) => lifted(a.limit, a.login),
@@ -7885,7 +7887,8 @@ function outageRerunRun(a) {
 }
 runSteps({
   name: 'outage',
-  snapshot: () => ({ prs: [...drafts, ...undrafted], gate: gateLists(), stateChecks: stateRow.checks, was: readOutageHold(), now: Date.now(), unread: prUnread, dry: DRY, rowErrors: fixRowErrors, recorded: queue().platform_outage ?? null, base: DEFAULT_BRANCH,
+  snapshot: () => ({ prs: [...drafts, ...undrafted], gate: gateLists(), stateChecks: stateRow.checks, was: readOutageHold(), now: Date.now(), unread: prUnread, dry: DRY, rowErrors: fixRowErrors, recorded: queue().platform_outage ?? null, base: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT,
+    baseRed: !!BASE_RED || (!!queue().base_red && (queue().base_red.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH), rerunsMax: configOr('outage-reruns-max'),
     staleOf: (t, p, names) => { const r = baseReads(p?.head); return r.refreshBase ? staleChecks(t, p.head, names, r.baseRead) : []; } }),
   decide: decideOutage,
   handlers: {
@@ -9320,8 +9323,9 @@ if (!DRY) {
   collisionRec = { collision_streak: step.streak, collision_warned: step.warn && !wrote.ok ? false : step.warned };
   // The time stuck by cause (stuck-time.mjs stuckStep): each parked ticket's park, and each ticket a hold
   // kept waiting this pass (the spawn hold counted above on the eligible tickets left unspawned, a
-  // collision, the test lock queue, a red base, a gate reviewer read as down), into the repo's
-  // stuck-intervals.jsonl and, with the ledger lever on, the ledger.
+  // collision, the test lock queue, a red base, a gate reviewer read as down, a merge hold on a done
+  // ticket's open PR), into the repo's stuck-intervals.jsonl and, with the ledger lever on, the ledger.
+  // A ticket finished (stuck-time.mjs finishedAt) closes its intervals at its finish.
   const spawnCause = ST.spawnHoldCause({ why: holdWhy, held, harm: HARM[0]?.signal ?? null });
   let down = new Set();
   try { down = new Set((GR.readRecord(E.repoStateOf(STATE)).outages ?? []).filter((o) => o?.to == null).map((o) => o.login)); } catch { /* none read as down */ }
@@ -9331,6 +9335,7 @@ if (!DRY) {
     ...lockQueueHeld.map((key) => ({ key, cause: LOCK_HELD?.stall === false ? 'suite starts this pass' : 'test lock queue' })),
     ...stuckWaits,
     ...externalWaits.filter((w) => down.has(w.login)).map((w) => ({ key: w.key, cause: 'gate reviewer down' })),
+    ...Object.values(qEnd.tickets).filter((t) => ST.waitCause(t, { now: PASS_AT }) === ST.MERGE_HELD).map((t) => ({ key: t.key, cause: ST.MERGE_HELD })),
   ];
   // desk-q audit: what desk-q shows for this batch, held against the queue, this line and the
   // registry. Each invariant it finds broken is a desk finding (desk-findings.mjs), once a day; an audit that
@@ -9348,10 +9353,17 @@ if (!DRY) {
       } catch (e) { lines.push(`desk-q audit: ${breaks.length} break(s) in ${id} not logged as a desk finding (${String(e?.message ?? e).split('\n')[0]})`); }
     }
   }
-  const parkedEnd = Object.values(qEnd.tickets).filter((t) => t.state === 'parked').map((t) => ({ key: t.key, kind: parkKind(t), class: t.park?.class ?? null, since: t.park?.since ?? null }));
+  // Held behind the person's own step: a blocker in the batch parked as one, or one in no batch that
+  // reads as one (outsideStepOf, as the person-step holds above read it).
+  const stepSnap = { tickets: qEnd.tickets, ...personLabels() };
+  const personHold = (t) => holdsKept(t) && blockersOf(t).some((b) => (qEnd.tickets[b]
+    ? personStepPark(qEnd.tickets[b]) : outsideStepOf(stepSnap, triageRec(t.key), b) != null));
+  const parkedEnd = Object.values(qEnd.tickets).filter((t) => t.state === 'parked').map((t) => ({ key: t.key, kind: parkKind(t), class: t.park?.class ?? null, since: t.park?.since ?? null,
+    cause: ST.waitCause(t, { kind: parkKind(t), putOff: putOff(t), personHold: personHold(t), now: PASS_AT }) }));
+  const finishedEnd = Object.values(qEnd.tickets).map((t) => ({ key: t.key, at: ST.finishedAt(t, PASS_AT) })).filter((f) => f.at != null);
   lines.push(...ST.stuckStep(E.repoStateOf(STATE), {
-    batch, batchState: STATE, parked: parkedEnd, waits, now: PASS_AT,
-    ledger: LEDGER_ON ? (e) => ledgerAppend(LEDGER_AT.repoDir, [{ id: `stuck:${e.key}:${e.cause}:${e.start}:${e.end == null ? 'open' : 'close'}`, type: 'stuck', batch: LEDGER_AT.batch, key: e.key, data: { cause: e.cause, start: e.start, end: e.end } }], { by: 'pass' }) : null,
+    batch, batchState: STATE, parked: parkedEnd, waits, finished: finishedEnd, now: PASS_AT,
+    ledger: LEDGER_ON ? (e) => ledgerAppend(LEDGER_AT.repoDir, [ST.stuckEvent(e, LEDGER_AT.batch)], { by: 'pass' }) : null,
   }));
 }
 const late = [...ledgerLate, ...recordPass((prev) => {

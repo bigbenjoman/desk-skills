@@ -111,6 +111,26 @@ describe('the Inbox list', () => {
     expect(await screen.findByRole('article', { name: 'SV-4021 detail' })).toBeTruthy();
   });
 
+  it('DS-736 AC2 a clicked notification\'s route opens on that ticket\'s item, then the path goes back to /inbox', async () => {
+    const s = server(listOf(ITEMS));
+    const go = vi.fn();
+    window.innerWidth = 1440;
+    render(<Inbox get={s.get} snapshot={snapshot()} go={go} path="/inbox/studia__studia-web/SV-4007/parked" />);
+    expect(await screen.findByRole('article', { name: 'SV-4007 detail' })).toBeTruthy();
+    expect(row('SV-4007').getAttribute('aria-selected')).toBe('true');
+    expect(go).toHaveBeenCalledWith('/inbox');
+  });
+
+  it('DS-736 a route naming a ticket not in the list opens the Inbox as it is', async () => {
+    const s = server(listOf(ITEMS));
+    const go = vi.fn();
+    window.innerWidth = 1440;
+    render(<Inbox get={s.get} snapshot={snapshot()} go={go} path="/inbox/studia__studia-web/SV-9999/parked" />);
+    await waitFor(() => expect(go).toHaveBeenCalledWith('/inbox'));
+    expect(screen.getByText(/Choose an item to read its question/)).toBeTruthy();
+    expect(screen.queryByRole('article')).toBeNull();
+  });
+
   it('AC9 with nothing to answer it says so, with the running workers, the next pass and the next check-in', async () => {
     await open({ list: listOf([], { next_pass_at: new Date(2026, 10, 26, 10, 11).toISOString(), next_checkin_at: new Date(2026, 10, 26, 17, 0).toISOString() }) });
     expect(screen.getByRole('heading', { name: 'Nothing needs you' })).toBeTruthy();
@@ -939,7 +959,7 @@ describe('items that answer differently', () => {
       held: ['start', 'not-now'], stopped: ['requeue', 'drop'], pr: ['done', 'not-now'], worktree: ['start', 'drop'], usage: ['done', 'not-now'], 'base-push': ['approve', 'not-now'],
       config: ['done', 'not-now'], templates: ['done', 'not-now'], unset: ['done', 'not-now'], reviewer: ['done', 'not-now'], step: ['done', 'not-now'], lever: ['keep', 'drop'],
       // The kinds needs-you emits beyond the tips, each with its constructor's actions (a session ask's are its own choices).
-      artifacts: ['done', 'not-now'], 'plan-first': ['open', 'not-now'], follow: ['done', 'not-now'], 'base-red': ['done', 'not-now'], duplicate: ['drop', 'not-now'],
+      artifacts: ['done', 'not-now'], 'plan-first': ['open', 'not-now'], follow: ['done', 'not-now'], 'base-red': ['done', 'not-now'], 'base-no-ci': ['done', 'not-now'], duplicate: ['drop', 'not-now'],
       'browser-signin': ['done', 'not-now'], 'upload-page': ['done', 'not-now'], 'lease-trial': ['done', 'not-now'], ask: ['Plan2', 'A', 'done', 'not-now'],
       proposal: ['promote', 'reject', 'not-now'], 'ci-red': ['done', 'not-now'], ticketless: ['done', 'not-now'], 'cloud-archive': ['done', 'not-now'], stalled: ['done', 'not-now'],
       'subscription-off': ['done', 'not-now'], 'base-sync': ['done', 'not-now'], 'base-fix-start': ['done', 'not-now'], 'login-trust': ['done', 'not-now'] };

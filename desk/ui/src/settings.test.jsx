@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { Prefs, usePrefs } from './color-scheme.js';
@@ -158,6 +158,82 @@ describe('App preferences', () => {
   });
 });
 
+describe('Notifications (DS-736)', () => {
+  // A bridge that saves what it is sent and answers with the file as saved.
+  const saving = (stored = {}) => ({ prefs: vi.fn(async () => stored), setPref: vi.fn(async (k, v) => ({ ...stored, [k]: v })) });
+  const open = async (bridge) => { render(<Harness path="/settings/notifications" get={serve(TABLE)} bridge={bridge} />); await act(async () => {}); };
+  const row = (label) => screen.getByRole('switch', { name: label });
+
+  it('AC6 unchecking A pass is refused saves it turned off, beside the defaults', async () => {
+    const bridge = saving();
+    await open(bridge);
+    expect(row('A pass is refused').getAttribute('aria-checked')).toBe('true');
+    await act(async () => { fireEvent.click(row('A pass is refused')); });
+    expect(bridge.setPref).toHaveBeenCalledWith('notifications', { off: ['needs', 'refused'], quiet: null, muted: [], sender: 'desk' });
+    expect(row('A pass is refused').getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('AC7 Production breaks stays checked when clicked, with its caption', async () => {
+    const bridge = saving({ notifications: { off: ['production'] } });
+    await open(bridge);
+    const prod = row('Production breaks');
+    expect(prod.getAttribute('aria-checked')).toBe('true');
+    await act(async () => { fireEvent.click(prod); });
+    expect(prod.getAttribute('aria-checked')).toBe('true');
+    expect(prod.getAttribute('aria-disabled')).toBe('true');
+    expect(bridge.setPref).not.toHaveBeenCalled();
+    expect(within(prod.closest('[data-kind]')).getByText("Always on: this is the one that can't wait.")).toBeTruthy();
+  });
+
+  it('AC8 AC9 quiet hours turn on at 19:00 to 08:00, and say production still notifies', async () => {
+    const bridge = saving();
+    await open(bridge);
+    expect(screen.getByText('Production breaks still notify during quiet hours.')).toBeTruthy();
+    expect(screen.queryByRole('combobox', { name: 'Quiet from' })).toBeNull();
+    await act(async () => { fireEvent.click(row('Quiet hours')); });
+    expect(bridge.setPref).toHaveBeenLastCalledWith('notifications', expect.objectContaining({ quiet: { from: '19:00', to: '08:00' } }));
+    await act(async () => { fireEvent.change(screen.getByRole('combobox', { name: 'Quiet from' }), { target: { value: '20:00' } }); });
+    expect(bridge.setPref).toHaveBeenLastCalledWith('notifications', expect.objectContaining({ quiet: { from: '20:00', to: '08:00' } }));
+  });
+
+  it('AC10 muting a repo saves its slug, and says production still notifies', async () => {
+    const bridge = saving();
+    await open(bridge);
+    const zendesk = await screen.findByRole('switch', { name: 'Mute studia-zendesk' });
+    expect(zendesk.getAttribute('aria-checked')).toBe('false');
+    await act(async () => { fireEvent.click(zendesk); });
+    expect(bridge.setPref).toHaveBeenLastCalledWith('notifications', expect.objectContaining({ muted: ['studia__studia-zendesk'] }));
+    expect(zendesk.getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText('A muted repo sends no notifications, except when production breaks.')).toBeTruthy();
+  });
+
+  it('AC5 Always the supervisor is picked from the Who sends cards; Desk is the recommended default', async () => {
+    const bridge = saving();
+    await open(bridge);
+    expect(screen.getByRole('radio', { name: /Desk app when it's open/ }).getAttribute('aria-checked')).toBe('true');
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'Always the supervisor' })); });
+    expect(bridge.setPref).toHaveBeenLastCalledWith('notifications', expect.objectContaining({ sender: 'supervisor' }));
+    expect(screen.getByRole('radio', { name: 'Always the supervisor' }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('AC11 a saved change shows Saved beside it for 2 s, and a refused save shows none', async () => {
+    vi.useFakeTimers();
+    const bridge = saving();
+    await open(bridge);
+    await act(async () => { fireEvent.click(row('A health check fails')); });
+    const saved = within(row('A health check fails').closest('[data-kind]')).getByText('Saved');
+    expect(saved).toBeTruthy();
+    expect(screen.getAllByText('Saved')).toHaveLength(1);
+    await act(async () => { vi.advanceTimersByTime(1999); });
+    expect(screen.queryByText('Saved')).toBeTruthy();
+    await act(async () => { vi.advanceTimersByTime(1); });
+    expect(screen.queryByText('Saved')).toBeNull();
+    bridge.setPref.mockImplementation(async () => null);
+    await act(async () => { fireEvent.click(row('A health check fails')); });
+    expect(screen.queryByText('Saved')).toBeNull();
+  });
+});
+
 describe('the route', () => {
   it('AC16 ⌘, opens Settings from any screen, and the sidebar footer lists it', async () => {
     const get = serve({ ...TABLE, '/api/setup': { installed: true, repos: 1 }, '/api/snapshot': { at: new Date().toISOString(), rev: 1 }, '/api/inbox': { items: [] } });
@@ -171,9 +247,20 @@ describe('the route', () => {
     expect(document.querySelector('[data-page-title]').textContent).toBe('Settings');
   });
 
+  it('DS-736 AC2 a deep link from Desk.app (a clicked notification) opens its route', async () => {
+    let link = null;
+    const bridge = { prefs: vi.fn(async () => ({})), setPref: vi.fn(async () => null), onDeepLink: vi.fn((fn) => { link = fn; }) };
+    const get = serve({ ...TABLE, '/api/setup': { installed: true, repos: 1 }, '/api/snapshot': { at: new Date().toISOString(), rev: 1 } });
+    vi.stubGlobal('caches', undefined);
+    render(<App deps={{ get, Events: null, desk: bridge, routes: { settings: Settings } }} />);
+    await waitFor(() => expect(link).toBeTypeOf('function'));
+    act(() => { link('/settings/notifications'); });
+    expect(await screen.findByRole('switch', { name: 'Production breaks' })).toBeTruthy();
+  });
+
   it('reads its section from the path', () => {
-    expect(['/settings', '/settings/app', '/settings/subscriptions', '/settings/install', '/settings/repos/a__b', '/settings/nope'].map((p) => sectionOf(p)))
-      .toEqual([{ id: 'app' }, { id: 'app' }, { id: 'subscriptions' }, { id: 'install' }, { id: 'repo', slug: 'a__b' }, { id: 'app' }]);
+    expect(['/settings', '/settings/app', '/settings/notifications', '/settings/subscriptions', '/settings/install', '/settings/repos/a__b', '/settings/nope'].map((p) => sectionOf(p)))
+      .toEqual([{ id: 'app' }, { id: 'app' }, { id: 'notifications' }, { id: 'subscriptions' }, { id: 'install' }, { id: 'repo', slug: 'a__b' }, { id: 'app' }]);
   });
 });
 
@@ -335,5 +422,19 @@ describe('a desk release', () => {
     await act(async () => {});
     s.fire('server', { app: META.app, installed: '3e91b0d2aa', released: { from: META.installed, commits: 2 } });
     expect(screen.getByText('Desk updated to 3e91b0d2 (2 commits). Supervisors move to it by themselves.').parentElement.textContent).toContain('✓');
+  });
+});
+
+describe('Settings · Notifications as the supervisor reads it', () => {
+  it('the window keeps exactly what the supervisor reads back', async () => {
+    const { validNotify, NOTIFY_KINDS, DEFAULT_NOTIFY } = await import('./color-scheme.js');
+    const { normalizeNotify, KINDS, DEFAULT_NOTIFY: SUPERVISOR_DEFAULT } = await import('../../bin/notify-sender.mjs');
+    expect(NOTIFY_KINDS).toEqual(KINDS);
+    expect(DEFAULT_NOTIFY).toEqual(SUPERVISOR_DEFAULT);
+    const samples = [null, 'on', [1], {}, { off: ['digest', 'production', 'nope', 3, 'digest'] }, { off: 'digest' },
+      { quiet: { from: '19:00', to: '08:00' } }, { quiet: { from: '08:00', to: '08:00' } }, { quiet: { from: '25:00', to: '08:00' } },
+      { muted: ['a__b', '../etc', 'repo', 7, 'a__b'] }, { muted: Array.from({ length: 250 }, (_, i) => `o__r${i}`) },
+      { sender: 'supervisor' }, { sender: 'x' }];
+    for (const s of samples) expect(validNotify(s)).toEqual(normalizeNotify(s));
   });
 });

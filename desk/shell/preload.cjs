@@ -16,7 +16,7 @@ contextBridge.exposeInMainWorld('desk', {
     Promise.resolve(ipcRenderer.invoke('desk:deep-link')).then((route) => { if (typeof route === 'string') fn(route); }, () => {});
   },
   startServer: () => ipcRenderer.invoke('desk:start-server'),
-  // Settings · App's theme and density, kept in the app's own preferences file.
+  // Settings · App's theme and density, and Settings · Notifications, kept in the app's own preferences file.
   prefs: () => ipcRenderer.invoke('desk:prefs-get'),
   setPref: (key, value) => ipcRenderer.invoke('desk:prefs-set', { [key]: value }),
   // The menu-bar popover's: Desk's window to the front (on an Inbox route), Start it, and Esc.
