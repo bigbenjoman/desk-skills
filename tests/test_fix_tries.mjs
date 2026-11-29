@@ -540,6 +540,15 @@ t('#1680 AC3 so does no open PR', [null, { ...open7, state: 'CLOSED' }].map((s) 
 t('#1680 AC3 one empty handoff with no PR resumes Stage 7 as before', emptySevenTry(tk(), { empties: 1, s: null, head: HEAD, tracker: true }), null);
 t('#1680 AC3 two review tries spent at that head are stuck, for the person', emptySevenTry(tk({ fix_tries: rvTwice }), { empties: 2, s: open7, head: HEAD, tracker: true })?.call, 'stuck');
 
+// ---- #1762 AC3: after 2 empty Stage 4b handoffs the PR's head goes to a review try, then Stage 5 ----
+t('#1762 AC3 one empty Stage 4b handoff resumes Stage 4b as before', emptySevenTry(tk(), { empties: 1, s: open7, head: HEAD, tracker: true, stage: '4b' }), null);
+const e4 = emptySevenTry(tk(), { empties: 2, s: open7, head: HEAD, tracker: false, stage: '4b' });
+t('#1762 AC3 the second sends the PR head to a review try, not a Stage 4b session', `${e4?.call} ${e4?.fix.kind} ${e4?.fix.pr} ${e4?.fix.head === HEAD} ${e4?.fix.try}/${e4?.fix.of}`, 'requeue rereview 702 true 1/2');
+t('#1762 AC3 its try says why', e4?.fix.what, 'review its head: its last 2 Stage 4b sessions handed off partway through on context with no new commit and no review verdict posted at its head');
+t('#1762 AC3 and a Stage 5 session follows it, tracker or none, its try replacing Stage 4b',
+  [false, true].map((tracker) => { const f = emptySevenTry(tk(), { empties: 2, s: open7, head: HEAD, tracker, stage: '4b' }).fix; return `${f.then} ${f.replaces}`; }).join(' | '), '5 4b | 5 4b');
+t('#1762 AC3 with no open PR two empty Stage 4b handoffs park', emptySevenTry(tk(), { empties: 2, s: null, head: HEAD, tracker: true, stage: '4b' })?.call, 'park');
+
 // ---- DS-377: a head a merge from the base moved gets a review try of its own, outside the fix tries
 const unread = 'its latest review is for ccccccccc, not the head aaaaaaaaa';
 const merged = reviewTry(tk({ fix_tries: tried }), { pr: 871, head: HEAD, why: unread, base: 'feat/epics', baseMerge: () => true });

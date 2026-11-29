@@ -15,7 +15,7 @@ import { holdThrough, batchSettled, batchConcurrency, waitingOnMerge, waitingOnP
 import { checkSpine, spineMerger, checkChild, ownedIds, ownedSpecs, specFilesAt, specsRun, runSpecs, batchSpecPaths, idScope, EXPECTED_FAIL, CHILD_SPECS_PREFIX } from './spine-check.mjs';
 import { ANSWER_HEAD, SIBLING_HEAD, collectAnswers, capBriefing, capNotes, MAX_BRIEF, MAX_NOTES, BRIEF_CUT } from './briefing.mjs';
 import { HANDOFF_STAGES, handoffStage, handoffPath, readHandoff, replaceUnreadable, handoffTarget, branchCommits, renderHandoff,
-  roundStage, resumeCheck, workerResumePath, answersSince, renderLastRound, renderNoResume, STAGELESS_RAISE, raisedThreshold, sessionThreshold } from './handoff.mjs';
+  roundStage, resumeCheck, workerResumePath, answersSince, renderLastRound, renderNoResume, STAGELESS_RAISE, raisedThreshold, sessionThreshold, openPrOf } from './handoff.mjs';
 import { lastReviewAt, decisionsSince, newDecisions, decisionsBrief, settledCriteria } from './decisions-change.mjs';
 import { issueChanged, refreshTicket, refreshBrief } from './ticket-refresh.mjs';
 import { workerMarkers, saidDone, readLog, prBodyIn, FOLLOW_ON_MAX, followOnPending, sameStep, settleSteps, keepReviewResults } from './harvest.mjs';
@@ -65,7 +65,7 @@ import { parseLiveReads, liveReadPark, readRecord, readsRunning, startRead, prep
 import { parseEvidenceRow, evidenceRunArgs, evidenceRecord, recordDispatch, missingShots, ticketShots, ticketShotDir, dragCells, dragFiles, errorLinesIn, pathsIn, readFixes, writeFixes, fixTicket } from './evidence.mjs';
 import { childRenames } from './migration-renames.mjs';
 import { parseRecipe, readRecords as readPreviewRecords, evidenceHold, uploadHold, teardownCalls, teardown as previewTeardown, runCommand, DELETE_STEP_MS } from './preview-db.mjs';
-import { fixBrief, fixTask, fixStartStage, parseOperatorChecks, failedSteps, redraftable, unrunFields, feedbackReply, stuckLessHeld, staleChecks, acceptedFix, awaitsAcceptance, grantedPost, RERUN_COOLDOWN_S, resumesAtSeven, prInConflict, stageSevenConflictPark, emptySevenTry, EMPTY_SEVEN_MAX } from './fix-tries.mjs';
+import { fixBrief, fixTask, fixStartStage, parseOperatorChecks, failedSteps, redraftable, unrunFields, feedbackReply, stuckLessHeld, staleChecks, acceptedFix, awaitsAcceptance, grantedPost, RERUN_COOLDOWN_S, resumesAtSeven, prInConflict, stageSevenConflictPark, emptySevenTry, EMPTY_SEVEN_MAX, EMPTY_STAGES } from './fix-tries.mjs';
 import { gapParts } from './accept-gaps.mjs';
 import { fixClass, WAITING_CLASSES, keptHold } from './failure-class.mjs';
 import { makeBaseReads, memo } from './base-reads.mjs';
@@ -814,11 +814,11 @@ function recordDone(t, { log, h, pr, summary, line, sets = [] }) {
   if (isSpine(t)) parkSpine(t, pr);
   else if (ownsSpecs(t)) checkOwned(t, pr);
 }
-// A review try sent in place of a Stage 7 session (fix-tries.mjs emptySevenTry) whose worker finished on
-// PR #pr: the try is over and the PR kept as the ticket's, and `stage` is queued for a fresh session,
-// from a briefing rebuilt out of the Stage 7 one the try's spawn moved aside, with no Stage 7 leftovers in
-// it, and the try's round moved aside. With no readable briefing to rebuild from, it is recorded done
-// instead, saying so.
+// A review try sent in place of a Stage 7 or 4b session (fix-tries.mjs emptySevenTry) whose worker
+// finished on PR #pr: the try is over and the PR kept as the ticket's, and `stage` is queued for a fresh
+// session, from a briefing rebuilt out of the one the try's spawn moved aside, with no leftovers of the
+// stage it replaced in it but the try's verdict among its findings, and the try's round moved aside.
+// With no readable briefing to rebuild from, it is recorded done instead, saying so.
 function thenStage(t, { log, h, pr, stage, line }) {
   const path = handoffPath(STATE, t.key);
   if (!existsSync(path) && existsSync(`${path}.old`)) renameSync(`${path}.old`, path);
@@ -826,7 +826,9 @@ function thenStage(t, { log, h, pr, stage, line }) {
   const missing = was.ok ? handoffTarget({ worktree: t.worktree, branch: t.branch }) : was.why;
   if (missing) return recordDone(t, { log, h, pr, summary: line, line: `${line}; no Stage ${stage} session followed its review try: ${missing}` });
   const { criteria, lane, verification, review, evidence } = was.data;
-  writeFileSync(path, `${JSON.stringify({ ticket: t.key, stage, criteria, lane, verification, review, evidence }, null, 2)}\n`);
+  // The next session carries on from the try's verdict: after Stage 4b, its findings are self-review's.
+  const verdict = `review try on PR #${pr}, in place of Stage ${t.fix?.replaces ?? '7'}: ${line}${stage === '5' ? '. Carry on from this verdict: fix what it found as a Stage 4b round says, then go on to Stage 5' : ''}`;
+  writeFileSync(path, `${JSON.stringify({ ticket: t.key, stage, criteria, lane, verification, review: [...review, verdict], evidence }, null, 2)}\n`);
   logDecisions(t, log, pr);
   const cost = /notional=\$([\d.]+)/.exec(h)?.[1];
   q('set', t.key, `fix.finished=${PASS_AT}`, `fix.ended=its worker finished; Stage ${stage} follows`, `result.pr=${pr}`, 'state=triaged', 'handoff=pending', `handoff_stage=${stage}`,
@@ -834,7 +836,7 @@ function thenStage(t, { log, h, pr, stage, line }) {
   // The try's AUTOPILOT_DONE would keep the Stage `stage` session from spawning: its round moves aside,
   // as a requeue does.
   E.rotateRound(t.key);
-  report.advanced.push(`${t.key}: ${line}: its review try on PR #${pr} is finished, and a fresh session from Stage ${stage} is queued for the tracker step`);
+  report.advanced.push(`${t.key}: ${line}: its review try on PR #${pr} is finished, and a fresh session from Stage ${stage} is queued ${stage === '8' ? 'for the tracker step' : 'to carry on from its verdict'}`);
   return undefined;
 }
 // Mid-stage handoffs in a row at one stage before the ticket parks (handedOff).
@@ -846,6 +848,15 @@ const MID_STAGE_CEILING = 6;
 // The ticket's raised handoff threshold (handedOff's handoff_pct) for a worker's env, on every session
 // it runs after the raise: one spawned from its handoff and one resumed after it was stopped.
 const handoffPctEnv = (t) => (t.handoff_pct != null ? { DESK_HANDOFF_PCT: String(t.handoff_pct) } : {});
+
+// The PR a Stage 7 or 4b handoff works on: the one the ticket recorded, else the one open PR whose head
+// is its branch, since a PR the session opened itself is not recorded on the ticket yet. Null with none.
+function handoffPr(t) {
+  const own = ownPr(t);
+  if (own != null) return own;
+  const open = openPrOf({ key: t.key, repo: GH_REPO, worktree: t.worktree });
+  return open?.head === t.branch ? open.number : null;
+}
 
 function handedOff(t, said, { log, h, imgs, stopped }) {
   logDecisions(t, log, null);
@@ -872,17 +883,17 @@ function handedOff(t, said, { log, h, imgs, stopped }) {
   // branch already had are not its own.
   if (repeats && head && t.handoff_head && head !== t.handoff_head
     && Number(sh('git', ['-C', t.worktree, 'rev-list', '--count', '--no-merges', '--cherry-pick', '--right-only', `${t.handoff_head}...${head}`, `^origin/${DEFAULT_BRANCH}`], { tolerant: true })) > 0) repeats = 0;
-  // At Stage 7 a session that posted a review verdict at the head moved the PR on, commit or none.
-  const seven = stageless && stage === '7' ? prAtHandoff(ownPr(queue().tickets[t.key] ?? t)) : null;
+  // At Stage 7 or 4b a session that posted a review verdict at the head moved the PR on, commit or none.
+  const seven = stageless && EMPTY_STAGES[stage] ? prAtHandoff(handoffPr(queue().tickets[t.key] ?? t)) : null;
   const posted = Boolean(seven?.verdict && head.startsWith(seven.verdict.sha));
   const stuck = stageless && !posted ? (Number(t.handoff_stuck) || 0) + 1 : 0;
-  // Stage 7 stops resuming in a session after EMPTY_SEVEN_MAX empty handoffs: its PR's head goes to a
-  // review try, then a tracker ticket to a Stage 8 session (fix-tries.mjs emptySevenTry, thenStage).
-  // A PR that could not be read is not one with no PR: Stage 7 resumes this pass, and the next empty
-  // handoff reads it again.
-  const instead = stage === '7' && mid && !seven?.unread ? emptySevenTry(t, { empties: stuck, s: seven, head, tracker: E.ticketKind(t.key).kind === 'tracker' }) : null;
-  if (seven?.unread && stuck >= EMPTY_SEVEN_MAX) report.waiting.push(`${t.key}: handed off partway through Stage 7 ${stuck} times in a row with no new commit and no review verdict posted, but PR #${seven.pr} could not be read (${seven.unread}), so Stage 7 resumes in a session this pass and the next empty handoff reads it again`);
-  const empty = `handed off partway through Stage 7 ${stuck} times in a row with no new commit and no review verdict posted`;
+  // Stage 7 or 4b stops resuming in a session after EMPTY_SEVEN_MAX empty handoffs: its PR's head goes
+  // to a review try, then Stage 4b to a Stage 5 session and a tracker ticket's Stage 7 to a Stage 8 one
+  // (fix-tries.mjs emptySevenTry, thenStage). A PR that could not be read is not one with no PR: the
+  // stage resumes this pass, and the next empty handoff reads it again.
+  const instead = EMPTY_STAGES[stage] && mid && !seven?.unread ? emptySevenTry(t, { empties: stuck, s: seven, head, tracker: E.ticketKind(t.key).kind === 'tracker', stage }) : null;
+  if (seven?.unread && stuck >= EMPTY_SEVEN_MAX) report.waiting.push(`${t.key}: handed off partway through Stage ${stage} ${stuck} times in a row with no new commit and no review verdict posted, but PR #${seven.pr} could not be read (${seven.unread}), so Stage ${stage} resumes in a session this pass and the next empty handoff reads it again`);
+  const empty = `handed off partway through Stage ${stage} ${stuck} times in a row with no new commit and no review verdict posted`;
   if (instead?.call === 'park') return parkIt(`${empty}, and ${instead.why}: there is no PR head for a review try to read. ${FROM_ZERO(t)}`);
   if (instead?.call === 'stuck') return parkIt(`${empty}, and PR #${seven.pr} has ${instead.why}. ${FROM_ZERO(t)}`);
   if (instead) {
@@ -890,7 +901,7 @@ function handedOff(t, said, { log, h, imgs, stopped }) {
     const spent = /notional=\$([\d.]+)/.exec(h)?.[1];
     const cost = spent || t.handoff_cost != null ? (Number(spent || 0) + (Number(t.handoff_cost) || 0)).toFixed(2) : null;
     const fields = { state: 'triaged', handoff: null, handoff_stage: null, handoff_mid: null, handoff_repeats: null, handoff_mid_runs: null, handoff_stuck: null, handoff_head: null, handoff_cost: cost, ...(imgs ? { images_dir: imgs } : {}) };
-    if (applyFix(t, seven.pr, head, instead, { requeue: false, fields, instead: `resuming Stage 7 after ${stuck} empty handoffs` }) === 'requeued') return undefined;
+    if (applyFix(t, seven.pr, head, instead, { requeue: false, fields, instead: `resuming Stage ${stage} after ${stuck} empty handoffs` }) === 'requeued') return undefined;
   }
   const ran = stuck >= STAGELESS_RAISE && t.handoff_pct == null ? sessionThreshold(E.deskHome(), t.session_id) ?? (Number(mid.threshold) || null) : null;
   const raise = ran && raisedThreshold(ran) > ran ? raisedThreshold(ran) : null;
@@ -4732,7 +4743,7 @@ async function spawnHandoff(t, pick) {
   const stage = restart?.stage ?? handedTo;
   const { data } = readHandoff(STATE, t.key);
   const commits = branchCommits(t.worktree, `origin/${DEFAULT_BRANCH}`);
-  const briefPath = writeBrief(t, t.worktree, `${restart?.brief ?? refreshed.brief}${renderHandoff({ key: t.key, stage: handedTo, data, branch: t.branch, worktree: t.worktree, base: `origin/${DEFAULT_BRANCH}`, commits, pr: ownPr(t) })}`);
+  const briefPath = writeBrief(t, t.worktree, `${restart?.brief ?? refreshed.brief}${renderHandoff({ key: t.key, stage: handedTo, data, branch: t.branch, worktree: t.worktree, base: `origin/${DEFAULT_BRANCH}`, commits, pr: EMPTY_STAGES[handedTo] ? handoffPr(t) : ownPr(t) })}`);
   // The ticket's tier as the fresh spawn reads it, so a tier a requeue raised reaches this session too.
   // A Stage 7 session runs on §3b Worker models' text model where one is set, which the worker-model
   // lever leaves alone; the tier is kept, so a requeue raises the same tier it would have.

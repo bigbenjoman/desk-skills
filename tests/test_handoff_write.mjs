@@ -91,6 +91,32 @@ t('#1680 AC2 and carries the verdict draft', sb.includes('### Verdict draft\n\nr
 t('#1680 AC2 a briefing with no seats has neither section', ['### Review seats already run', '### Verdict draft'].some((s) => seven.includes(s)), false);
 t('#1680 AC2 a write with no seats records neither field', ['seats', 'verdict'].some((k) => k in parsed), false);
 
+// #1762 AC1: a Stage 4b session with committed work pushes and opens its draft PR before any review seat.
+const fourB = (o = {}) => renderHandoff({ key: 'W-1', stage: '4b', data: readHandoff(state, 'W-1').data, branch: 'b', worktree: '/w', base: 'origin/main', commits: ['abc1234 feat: W-1'], ...o });
+t('#1762 AC1 a Stage 4b briefing with commits and no PR says to push and open the draft PR before any review seat',
+  fourB().includes('### Before any review round') && /push it \(push-retry\.mjs[^)]*\) and open the draft PR \(desk-pr\) before you run any review seat/.test(fourB()), true);
+t('#1762 AC1 and that push wins over the review-before-push rules, which bind the pushes after it',
+  fourB().includes('This push comes first even where the Stage 4 file\'s `verdict.mjs --check`'), true);
+t('#1762 AC1 and that comes before the ticket and its findings', fourB().indexOf('### Before any review round') < fourB().indexOf('### Self-review findings so far'), true);
+t('#1762 AC1 one with its PR open says to push each commit to it before a seat',
+  /Your PR #56 is open on this branch\. Push every commit not on it yet .* before you run any review seat/.test(fourB({ pr: 56 })), true);
+t('#1762 AC1 a Stage 4b briefing with no commits and no PR has nothing to push', fourB({ commits: [] }).includes('### Before any review round'), false);
+const lr4b = (commits) => renderLastRound({ key: 'W-1', round: { stage: '4b', question: 'q' }, answers: [], branch: 'b', worktree: '/w', base: 'origin/main', commits, resumePath: '/r' });
+t('#1762 AC1 a Stage 4b round with commits resumed after a park says it too, and one with none does not',
+  `${lr4b(['abc1234 feat: W-1']).includes('before you run any review seat')} ${lr4b([]).includes('### Before any review round')}`, 'true false');
+
+// #1762 AC2: a handoff partway through a Stage 4b review round carries its seats and verdict draft, and
+// the next Stage 4b session re-runs only the seats that did not finish.
+const s4 = write('S-4', '--stage', '4b', '--criterion', 'AC1: saves', '--lane', 'A', '--left', 'finish self-review round 1', '--context', '80',
+  '--seat', 'correctness (lena-code-reviewer): ran, clean, read abc1234', '--seat', 'tests (tara-test-reviewer): died, context');
+const s4d = readHandoff(state, 'S-4');
+t('#1762 AC2 a Stage 4b write takes --seat', `${s4.status} ${s4d.data?.seats?.length}`, '0 2');
+const s4b = renderHandoff({ key: 'S-4', stage: '4b', data: s4d.data, branch: 'b', worktree: '/w', base: 'origin/main', commits: ['abc1234 feat: S-4'] });
+t('#1762 AC2 the next Stage 4b briefing lists the finished and unfinished seats, and says to re-run only those that did not finish',
+  s4b.startsWith('## Handoff: this session starts at Stage 4b') && s4b.includes('- correctness (lena-code-reviewer): ran, clean, read abc1234') && s4b.includes('- tests (tara-test-reviewer): died, context')
+  && /Re-run only the seats not listed here as ran at the branch's head.*do not start the round over/.test(s4b), true);
+t('#1762 AC2 and its push comes before the seats', s4b.indexOf('### Before any review round') < s4b.indexOf('### Review seats already run'), true);
+
 // The readers: a raw TAB or newline inside a string is escaped and parsed; outside a string it is kept.
 t('a raw tab in a string is escaped', escapeRawControls('{"a":\t"x\ty"}'), '{"a":\t"x\\u0009y"}');
 t('an escaped quote does not end the string', parseJsonLenient('{"a":"say \\"hi\\"\tnow"}').a, 'say "hi"\tnow');

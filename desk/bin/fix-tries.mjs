@@ -1240,25 +1240,29 @@ export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, tar
     what: `review its head${moved ? `, moved by a merge from ${base ?? 'its base'}` : ''}: ${why}`, ...(targeted ? { targeted } : {}) } };
 }
 
-// A Stage 7 session that hands off partway through on context, leaving the branch where the last
-// handoff left it and no review verdict posted at its head, moved its PR no further. After
-// EMPTY_SEVEN_MAX of them in a row the pass stops resuming Stage 7 in a session: the PR's head goes to a
-// review try, and for a tracker ticket a Stage 8 session follows that try for the tracker step (`then`).
+// A Stage 7 or Stage 4b session that hands off partway through on context, leaving the branch where
+// the last handoff left it and no review verdict posted at its head, moved its PR no further. After
+// EMPTY_SEVEN_MAX of them in a row the pass stops resuming that stage in a session: the PR's head goes to
+// a review try, and a fresh session follows that try (`then`): from Stage 5 after Stage 4b, carrying on
+// from the try's verdict, and after Stage 7 from Stage 8 for a tracker ticket's tracker step.
 export const EMPTY_SEVEN_MAX = 2;
-// t: the queue ticket. empties: its empty Stage 7 handoffs in a row, this one included. s: its open PR
+// The stages whose empty handoffs end in a review try (emptySevenTry), and the stage that follows it.
+export const EMPTY_STAGES = Object.freeze({ '4b': '5', 7: '8' });
+// t: the queue ticket. empties: its empty handoffs in a row at `stage`, this one included. s: its open PR
 // as read now ({ pr, state, head }), or null. head: its worktree's HEAD, which must be the PR's head, or
 // the try would review a head without the session's commits. A PR head behind it parks too: the try is
 // recorded at the worktree's head, so fixTryStale would end it unspawned as a moved head before
-// busyWorktree could push the commits. tracker: the ticket is a tracker key.
-// -> null where Stage 7 resumes as before; { call: 'park', why } where there is no PR head for a try to
-// read, so Stage 7 stops resuming all the same; else reviewTry's answer, its try marked as replacing
-// Stage 7 (`replaces`) and carrying `then: '8'` where a Stage 8 session follows it.
-export function emptySevenTry(t, { empties, s, head, tracker }) {
+// busyWorktree could push the commits. tracker: the ticket is a tracker key. stage: '7' or '4b'.
+// -> null where the stage resumes as before; { call: 'park', why } where there is no PR head for a try
+// to read, so the stage stops resuming all the same; else reviewTry's answer, its try marked as replacing
+// the stage (`replaces`) and carrying `then` where a fresh session follows it.
+export function emptySevenTry(t, { empties, s, head, tracker, stage = '7' }) {
   if (empties < EMPTY_SEVEN_MAX) return null;
   if (s?.state !== 'OPEN' || !s.head) return { call: 'park', why: 'it has no open PR, so its commits were never pushed for review' };
   if (s.head !== head) return { call: 'park', why: `PR #${s.pr}'s head ${s.head.slice(0, 9)} is not its branch's head ${String(head).slice(0, 9)}, so the branch's commits were not all pushed for review` };
-  const c = reviewTry(t, { pr: s.pr, head, why: `its last ${empties} Stage 7 sessions handed off partway through on context with no new commit and no review verdict posted at its head` });
-  return c?.call === 'requeue' ? { ...c, fix: { ...c.fix, replaces: '7', ...(tracker ? { then: '8' } : {}) } } : c;
+  const c = reviewTry(t, { pr: s.pr, head, why: `its last ${empties} Stage ${stage} sessions handed off partway through on context with no new commit and no review verdict posted at its head` });
+  const then = stage === '7' && !tracker ? null : EMPTY_STAGES[stage];
+  return c?.call === 'requeue' ? { ...c, fix: { ...c.fix, replaces: stage, ...(then ? { then } : {}) } } : c;
 }
 
 // A ready PR whose §4 State check of kind `verdict` is red, with no review at its head that reads as
