@@ -3277,6 +3277,8 @@ function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
     else if (h) out.push(h.grey ? greyNote(r.repo, `${what}: ${h.what} ${h.then}`) : note(`${what}: ${h.what} `, h.then));
     else if (/^memory( harm)?:/.test(why)) out.push(greyNote(r.repo, `${what}: the computer is low on memory. Nothing to do: it starts once memory frees up.`));
     else if ((bs.failed ?? 0) > 0) out.push(greyNote(r.repo, `${what}: its worker has failed to start. Nothing to do: the next pass tries again.`));
+    // The repo's §3b cap, shared by its batches (borrow.mjs repoBudget): say so, not that "every worker" is busy.
+    else if (/^repo workers:/.test(why)) out.push(greyNote(r.repo, `${what}: this repo's worker cap was full or kept for its other batches at the last pass. Nothing to do: it starts once a slot is free.`));
     else out.push(greyNote(r.repo, `${what}: every worker it may use is busy. Nothing to do: it starts once one is free.`));
     // Its detail is the pass's own words for why it waited.
     out.at(-1).detail = clauses(why).map(tildeOf);

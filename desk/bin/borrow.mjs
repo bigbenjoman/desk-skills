@@ -250,6 +250,11 @@ export function machineSpawnedLine(line, { all, spawned }) {
 // A ticket another batch could start now on a local slot: triaged, with no question open, not held, and
 // not one that starts in a cloud session, which takes none of these slots.
 const isReady = (t) => t?.state === 'triaged' && (t.open_questions ?? 0) === 0 && !isHeld(t) && !startsInCloud(t);
+// A base conflict or failing-check fix that waits to start (base-fix.mjs notStarted records `start`) with
+// no fix worker running: ready work for the batch like a ticket, and the one its other tickets wait behind.
+// Without it a batch whose every ticket waits on its base counts 0 ready, keeps no slot, and its fix loses
+// each pass to the batches that do (voicepa VPL-489, 28 Nov: three passes, 15:43 to 16:49).
+export const baseFixWaiting = (q) => Boolean(q?.base_fix?.start) && !q.base_fix.running;
 
 export const batchLabel = (b) => (b == null ? 'the standing batch' : `batch ${b}`);
 
@@ -314,7 +319,7 @@ export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stat
       batch,
       live: queueLive({ slug, batch, path }, { now, stateRoot }),
       running: runningIn(q),
-      ready: tickets.filter(isReady).length,
+      ready: tickets.filter(isReady).length + (baseFixWaiting(q) ? 1 : 0),
       share: batchConcurrency(q, E.concurrencyLimits(E.repoConfigValue(slug, 'concurrency'))).n,
       last: q.last_start ?? null,
     };
