@@ -65,8 +65,10 @@
 //        repo a slug, mode chat, login another subscription's email for this conversation only, taken
 //        only while the repo's own is at its limit (409 otherwise). Any other field (a prompt, flags, a
 //        command) is 400 and starts nothing. 429 when the repo's subscription is at its usage limit and
-//        no login is named, or at the broker's own limits.
-//   GET /api/sessions                      { items }: every conversation, open and ended
+//        no login is named, or at the broker's own limits. One about a ticket runs in its worktree, where
+//        the pass then spawns no worker, unless a worker or another process works there: then in a fresh
+//        clone of it, removed once the conversation ends. With no worktree, in the repo's checkout.
+//   GET /api/sessions                     { items }: every conversation, open and ended
 //   POST /api/sessions/<id>/messages {text}  the person's next message; resumes one a restart ended
 //   DELETE /api/sessions/<id>               ends it; its transcript is kept
 import { createServer } from 'node:http';
@@ -79,7 +81,8 @@ import { fileURLToPath } from 'node:url';
 import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { makeFeed } from './desk-ui-events.mjs';
-import { ID as SESSION_ID, makeBroker, seedPrompt, shownArgs } from './desk-ui-sessions.mjs';
+import { ID as SESSION_ID, makeBroker, registryPath, seedPrompt, shownArgs } from './desk-ui-sessions.mjs';
+import { dirUsers, processCwds, usersText } from './suite-wait.mjs';
 import { makePrReader } from './desk-ui-ticket.mjs';
 import * as S from './desk-ui-settings.mjs';
 import { AGENTS, forwardOnMain, gitIn, oldCode, readInstalled, runningVersion } from './installed.mjs';
@@ -266,8 +269,36 @@ const PURPOSES = new Set(['park', 'ticket', 'blank']);
 const EMAIL = /^[^\s@`]{1,128}@[^\s@`]{1,128}\.[^\s@`]{1,63}$/;
 const MAX_MESSAGE = 16000;
 const MAX_MESSAGE_BODY = 6 * MAX_MESSAGE + 1024;
-const sessionsFile = () => join(logDir(), 'sessions.json');
+const sessionsFile = () => registryPath(E.HOME);
+const copiesDir = () => join(logDir(), 'copies');
 const possessive = (name) => (name.endsWith('s') ? `${name}'` : `${name}'s`);
+
+// Who works in `ticket`'s worktree `wt` now, other than this server, as text, or null: its queue
+// worker while it runs on this computer, or any process whose working directory it is.
+function worktreeUser(wt, ticket, batches) {
+  if (batches.some((b) => { const t = b.q?.tickets?.[ticket]; return t?.state === 'running' && t.location !== 'cloud'; })) return `${ticket}'s worker is running in its worktree`;
+  const users = dirUsers(wt, [process.pid], processCwds({ fresh: true })) ?? [];
+  return users.length ? `its worktree is the working directory of ${usersText(users)}` : null;
+}
+
+// Where a conversation about `ticket` runs: its worktree, which the conversation then holds against the
+// pass, when one exists and nobody works in it; a fresh clone of it when somebody does; with no ticket
+// or no worktree, the repo's checkout. -> { cwd, copy? } | { error }
+async function conversationFolder({ slug, ticket, batches, checkout, inFolder }) {
+  const dir = ticket ? E.repoDirs(slug).worktrees : null;
+  const wt = dir ? join(dir, ticket) : null;
+  if (!wt || !existsSync(wt)) return { cwd: checkout };
+  if (!inFolder(wt) && !worktreeUser(wt, ticket, batches)) return { cwd: wt };
+  const copy = join(copiesDir(), `${ticket}-${randomBytes(6).toString('hex')}`);
+  const argv = ['git', 'clone', '--quiet', '--shared', wt, copy];
+  mkdirSync(copiesDir(), { recursive: true, mode: 0o700 });
+  const exit = await new Promise((resolve) => {
+    execFile(argv[0], argv.slice(1), { shell: false, timeout: READ_TIMEOUT_MS }, (err) => resolve(err ? (Number.isInteger(err.code) ? err.code : null) : 0));
+  });
+  audit('/api/sessions', argv, exit, { repo: slug, ticket });
+  if (exit !== 0) { rmSync(copy, { recursive: true, force: true }); return { error: `Could not copy ${ticket}'s worktree for this conversation (git clone exited ${exit ?? 'without a code'}), so nothing started.` }; }
+  return { cwd: copy, copy };
+}
 
 // The quotes a conversation is seeded with: for a ticket desk parked, its park question as written.
 // -> [{ source, text }]
@@ -324,8 +355,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   const seed = chat.seed ?? parkSeed;
   // A conversation's child runs in its repo's checkout on its subscription's login folder, with no
   // API key, so it is billed to that subscription.
+  // One that ran in its ticket's worktree starts again there only while nobody else works in it.
   const broker = makeBroker({ file: sessionsFile(), now: chat.now, checkMs: chat.checkMs,
-    envOf: (e) => ({ ...loginEnv({ tool: 'claude', configDir: e.configDir }, E.otherRepoEnv()), DESK_REPO_DIR: e.cwd, DESK_REPO_ROOT: e.cwd }) });
+    envOf: (e) => ({ ...loginEnv({ tool: 'claude', configDir: e.configDir }, E.otherRepoEnv()), DESK_REPO_DIR: e.cwd, DESK_REPO_ROOT: e.cwd }),
+    busy: async (e) => {
+      const dir = e.ticket && !e.copy ? E.repoDirs(e.slug).worktrees : null;
+      if (!dir || e.cwd !== join(dir, e.ticket)) return null;
+      try { return worktreeUser(e.cwd, e.ticket, (await loadAll()).all.filter((r) => r.slug === e.slug)); } catch { return null; }
+    } });
 
   const send = (res, status, body, type = 'application/json; charset=utf-8', extra = {}) => {
     const text = Buffer.isBuffer(body) ? body : type.startsWith('application/json') ? JSON.stringify(body) : String(body);
@@ -644,9 +681,16 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
 
     let quotes;
     try { quotes = await seed({ slug, repo: name, ticket, purpose, batches }); } catch (e) { console.error(`desk-ui: sessions: seed: ${e.message}`); quotes = []; }
-    const started = await broker.start({ purpose, slug, repo: name, ticket, subscription: email, configDir: login.configDir ?? null, cwd: at.cwd,
+    const no = broker.room();
+    if (no) return refuse(res, ...no);
+    const folder = await conversationFolder({ slug, ticket, batches, checkout: at.cwd, inFolder: broker.inFolder });
+    if (folder.error) return refuse(res, 500, 'folder', folder.error);
+    const started = await broker.start({ purpose, slug, repo: name, ticket, subscription: email, configDir: login.configDir ?? null, cwd: folder.cwd, copy: folder.copy,
       seed: seedPrompt({ repo: name, ticket, purpose }, Array.isArray(quotes) ? quotes : []) });
-    if (started.refuse) return refuse(res, ...started.refuse);
+    if (started.refuse) {
+      if (folder.copy) rmSync(folder.copy, { recursive: true, force: true });
+      return refuse(res, ...started.refuse);
+    }
     const e = started.entry;
     audit('/api/sessions', ['claude', ...shownArgs(e)], started.error ? null : 'started',
       { purpose, repo: slug, ticket: ticket ?? null, subscription: email, id: e.id });

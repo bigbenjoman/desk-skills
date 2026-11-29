@@ -77,11 +77,12 @@ import { readThreads, THREADS_QUERY, readVerdict, localReviewSet } from './revie
 import { baseFixTicket, baseFixBrief, baseFixTask, epicReviewCall, epicReviewTicket, epicReviewBrief, epicReviewTask, promotionChecksCall, promotionChecksTicket, promotionChecksBrief, promotionChecksTask, mergeTry, cleanedTry, notStarted, FIX_TRIES_MAX, START_TRIES_MAX } from './base-fix.mjs';
 import { liveBaseRed, readBaseRed, readGreenRec, baseRedPath, batchLine, repairTicket, repairTriage, baseRerun, TIMEOUT_AGAIN_MS } from './base-red.mjs';
 import { decideSupersededRepairs, greenRead } from './pass/repair-superseded.mjs';
-import { processCwds, processList, lockHolders, suiteWait, dirUsers, usersText, lockWaiters, lockRunsByRepo, lockQueue, lockGate, lockHolderRuns, lockHolderStamps, processAges, holdersText, runRepo } from './suite-wait.mjs';
+import { processCwds, processList, lockHolders, suiteWait, dirUsers, usersText, insideOf, lockWaiters, lockRunsByRepo, lockQueue, lockGate, lockHolderRuns, lockHolderStamps, processAges, holdersText, runRepo } from './suite-wait.mjs';
+import { heldFolders, registryPath } from './desk-ui-sessions.mjs';
 import { expectedOf, holdStep } from './lock-holds.mjs';
 import { reclaimOrphans } from './lock-orphans.mjs';
 import { usagePace, newestReading, paceAt } from './usage-pace.mjs';
-import { groupsNow, keysOf, andList } from './desk-q-model.mjs';
+import { groupsNow, keysOf, andList, CONVERSATION_HOLD } from './desk-q-model.mjs';
 import { blockersOf, FINISHED } from './queue-states.mjs';
 import { INTAKE_EVERY_MS, MAX_TRIAGE, landedOn, unpromotedBase, isProgress, holdsFor } from './intake.mjs';
 import { slotCandidatesOn, slotLines, priorityOf, admitRun } from './candidates.mjs';
@@ -5183,6 +5184,9 @@ function busyWorktree(t, { push = false } = {}) {
   const resumed = toResume(t) || toHandoff(t);
   const wt = resumed ? t.worktree : join(WORKTREES, t.key);
   if (!wt || !existsSync(wt)) return null;
+  const inWt = insideOf(wt);
+  const talk = heldFolders(registryPath(E.HOME)).find((c) => inWt(c.cwd));
+  if (talk) return `${CONVERSATION_HOLD} ${wt} (pid ${talk.pid})`;
   const users = dirUsers(wt, [process.pid, process.ppid]) ?? [];
   if (users.length) return `its worktree ${wt} is the working directory of ${usersText(users)}, which the pass did not start`;
   if (!(t.fix && !t.fix.finished) || resumed) return null;

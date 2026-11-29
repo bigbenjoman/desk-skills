@@ -4,7 +4,8 @@
 // desk-ui's server, made in this process on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT, with
 // three Claude logins signed in to their accounts and a stub `claude` first on PATH that records its
 // argv, its login folder and every stream-json line it reads, and answers each message with a result.
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -92,7 +93,7 @@ const inputs = (pid) => lines('input.jsonl').filter((l) => l.pid === pid).map((l
 
 // ---- the server, in this process, with a clock the test moves and a fixed seed of Jira and GitHub text
 const UI = await import(pathToFileURL(join(BIN, 'desk-ui.mjs')).href);
-const { userMessage } = await import(pathToFileURL(join(BIN, 'desk-ui-sessions.mjs')).href);
+const { heldFolders, userMessage } = await import(pathToFileURL(join(BIN, 'desk-ui-sessions.mjs')).href);
 const { machineBudget, otherQueues } = await import(pathToFileURL(join(BIN, 'borrow.mjs')).href);
 let NOW = Date.now();
 const JIRA = 'SV-3844: the hero image picker shows the wrong colour.';
@@ -341,6 +342,49 @@ if (fbSwap.status === 201) await call('DELETE', `/api/sessions/${fbSwap.json.id}
 writeFileSync(vpQueue, vpBefore);
 await until(() => starts().length - nfb === 4);
 t('the refused one started nothing: the other four each started one', [fbOther.status, fbPace.status, fbPast.status, fbSwap.status, starts().length - nfb], [201, 201, 201, 201, 4]);
+
+// ---- a conversation about a ticket runs in its worktree and holds it while its child lives; with a
+// worker running there it runs in a fresh copy instead and holds nothing (DS-744)
+NOW += 11 * 60 * 1000;
+for (const i of await list()) if (i.state !== 'ended') await call('DELETE', `/api/sessions/${i.id}`, { headers: auth });
+const REG = join(H, '.desk-autopilot', 'ui', 'sessions.json');
+const WT = join(T, 'checkouts', 'acme__studia-web-worktrees', 'SV-3844');
+const git = (...a) => execFileSync('git', a, { cwd: WT, stdio: 'ignore', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+mkdirSync(WT, { recursive: true });
+git('init', '-q', '-b', 'feat/SV-3844');
+writeFileSync(join(WT, 'a.txt'), 'a\n');
+git('add', 'a.txt');
+git('commit', '-q', '-m', 'a');
+const SW = join(DH, 'repos', 'acme__studia-web', 'queue.json');
+const swBefore = readFileSync(SW, 'utf8');
+const swState = (state) => writeFileSync(SW, JSON.stringify({ ...JSON.parse(swBefore), tickets: { 'SV-3844': { key: 'SV-3844', state, ...(state === 'parked' ? { park: { question: 'Which colour?' } } : {}) } } }));
+const real = (p) => { try { return realpathSync(p); } catch { return p; } };
+const held = () => heldFolders(REG).map((c) => real(c.cwd));
+const nW = starts().length;
+const w1 = await start({ purpose: 'park', repo: 'acme__studia-web', ticket: 'SV-3844' });
+await until(() => starts().length === nW + 1);
+const sw1 = starts()[nW];
+t('DS-744 with no worker in it, a conversation on SV-3844 runs in SV-3844\'s worktree', [w1.status, real(sw1?.cwd)], [201, real(WT)]);
+await until(() => heldFolders(REG).length === 1);
+t('DS-744 AC1 its registry entry names the worktree and its live child, which is the claim the pass reads', [held(), heldFolders(REG)[0]?.pid], [[real(WT)], sw1?.pid]);
+process.kill(sw1.pid, 'SIGTERM');
+await until(() => heldFolders(REG).length === 0);
+t('DS-744 AC3 once its child is gone, the claim is gone', held(), []);
+swState('running');
+t('DS-744 a conversation whose child is gone does not start again in a worktree a worker now runs in',
+  [(await message(w1.json.id, 'still there?')).json?.error?.code, starts().length], ['folder', nW + 1]);
+await call('DELETE', `/api/sessions/${w1.json.id}`, { headers: auth });
+const w4 = await start({ purpose: 'ticket', repo: 'acme__studia-web', ticket: 'SV-3844' });
+await until(() => starts().length === nW + 2);
+const sw4 = starts()[nW + 1];
+const copyDir = sw4?.cwd ?? '';
+t('DS-744 AC4 with a worker running in the worktree, it runs in a fresh copy of the repo instead', [w4.status, real(copyDir) !== real(WT), existsSync(join(copyDir, 'a.txt')), real(copyDir).startsWith(real(join(H, '.desk-autopilot', 'ui', 'copies')))], [201, true, true, true]);
+await until(() => heldFolders(REG).length === 1);
+t('DS-744 AC4 and takes no claim on the worktree', held().includes(real(WT)), false);
+await call('DELETE', `/api/sessions/${w4.json.id}`, { headers: auth });
+await until(() => !existsSync(copyDir));
+t('DS-744 the copy is removed once its conversation ends', existsSync(copyDir), false);
+writeFileSync(SW, swBefore);
 
 const reg = JSON.parse(readFileSync(join(H, '.desk-autopilot', 'ui', 'sessions.json'), 'utf8'));
 t('the registry is readable only by this user', (await import('node:fs')).statSync(join(H, '.desk-autopilot', 'ui', 'sessions.json')).mode & 0o777, 0o600);

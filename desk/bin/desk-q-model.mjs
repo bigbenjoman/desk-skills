@@ -191,8 +191,13 @@ const answeredText = (q) => `answered: waiting for ${q?.batch ? `session ${q.bat
 // A triaged ticket the last pass would not spawn because its worktree is in use (pass.mjs busyWorktree,
 // recorded as `worktree_busy`): uncommitted changes, unpushed commits or another process working in it.
 // No pass clears that, so it needs the person until a pass finds the worktree clean and drops the record.
+// One a Desk conversation holds (desk-ui-sessions.mjs heldFolders) starts its why with CONVERSATION_HOLD,
+// and is released when that conversation ends.
+export const CONVERSATION_HOLD = 'a conversation in Desk holds its worktree';
 export const worktreeBusy = (t) => (t?.state === 'triaged' && t.worktree_busy?.why ? t.worktree_busy : null);
-export const worktreeBusyText = (w) => `worktree in use: ${w.why} · commit, push or discard it`;
+export const worktreeBusyText = (w) => (String(w.why).startsWith(CONVERSATION_HOLD)
+  ? `${w.why} · its worker starts once that conversation ends`
+  : `worktree in use: ${w.why} · commit, push or discard it`);
 // The park a requeue cleared on a ticket its worktree then held back, before any worker started on it
 // (queue.mjs keeps it as `prev_park`; a spawn sets `session_id`): why its last worker stopped.
 export const busyPark = (t) => (worktreeBusy(t) && t.session_id == null && t.prev_park?.question ? t.prev_park : null);
@@ -4472,6 +4477,7 @@ function moveOf(r, row, k, t, h, now) {
       lead: `If it can start without them, say so, in ${r.name}:`, cmds: [answerCmd(t.key)] };
   }
   const wb = worktreeBusy(t);
+  if (wb && String(wb.why).startsWith(CONVERSATION_HOLD)) return { text: `${busyPark(t) ? `Its last worker parked: ${busyPark(t).question}. ` : ''}${capital(wb.why)}, so no worker starts on it. End that conversation, and the next pass starts it.` };
   if (wb) return { text: `Needs you. ${busyPark(t) ? `Its last worker parked: ${busyPark(t).question}. ` : ''}No worker starts on it: ${wb.why}. Commit, push or discard that (or end the session working in it), and the next pass that finds it clean starts it.` };
   const sh = k === 'needs' && stalledHandoff(t, r.ctx);
   if (sh && !sh.requeue) return { text: `Needs you. ${capital(sh.text)}.` };

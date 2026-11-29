@@ -9,10 +9,12 @@
 // Conversations are counted here and nowhere else: never in a queue, so never in machineBudget.
 // At most MAX_LIVE are open at once and MAX_STARTS start in any STARTS_WINDOW_MS; an open one with no
 // turn running and no message for IDLE_MS is ended, its child stopped and its transcript kept.
+// Each entry's `pid` is its child's while one runs: an open conversation with a live child holds its
+// `cwd` (heldFolders), and the pass spawns no worker into a ticket's worktree one holds.
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 const MAX_LIVE = 4;
 const MAX_STARTS = 10;
@@ -25,6 +27,18 @@ const MAX_LINE = 1 << 20;
 // Ended conversations kept in the registry, newest first, beyond those the start limit still counts.
 const KEEP_ENDED = 50;
 export const ID = /^[a-f0-9]{32}$/;
+
+// The registry under `home`.
+export const registryPath = (home) => join(home, '.desk-autopilot', 'ui', 'sessions.json');
+const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+// The folders conversations hold: each not ended whose child is still alive. -> [{ id, ticket, cwd, pid }]
+export function heldFolders(file, alive = pidAlive) {
+  let items;
+  try { items = JSON.parse(readFileSync(file, 'utf8'))?.items; } catch { return []; }
+  return (Array.isArray(items) ? items : [])
+    .filter((e) => e && e.state !== 'ended' && Number.isInteger(e.pid) && e.pid > 0 && typeof e.cwd === 'string' && alive(e.pid))
+    .map((e) => ({ id: e.id, ticket: e.ticket ?? null, cwd: e.cwd, pid: e.pid }));
+}
 
 // The command a conversation runs, all of it built here. Permissions stay Claude Code's own for the
 // login and checkout: the default mode, no prompt tool, so a command outside the allow-list is refused.
@@ -56,8 +70,9 @@ export function seedPrompt({ repo, ticket, purpose }, quotes = []) {
   return [head, ...blocks].join('\n\n');
 }
 
-// `file` the registry; `claude` the binary run; `envOf(entry)` the child's environment; `now` the clock.
-export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log = (l) => console.error(l), checkMs = CHECK_MS } = {}) {
+// `file` the registry; `claude` the binary run; `envOf(entry)` the child's environment; `now` the clock;
+// `busy(entry)` why its child may not start again in its folder now, or null.
+export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log = (l) => console.error(l), checkMs = CHECK_MS, busy = () => null } = {}) {
   const live = new Map(); // conversation id -> its child process
   let items = load();
 
@@ -99,13 +114,15 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     child.on('exit', (code, signal) => {
       if (live.get(e.id) !== child) return;
       live.delete(e.id);
+      e.pid = null;
+      if (e.state === 'ended') dropCopy(e);
       if (e.state === 'running' || e.state === 'starting') e.state = 'interrupted';
       if (code) log(`desk-ui: conversation ${e.id} exited ${code}${err.trim() ? `: ${err.trim().split('\n').pop().slice(0, 300)}` : ''}`);
       else if (signal && e.state !== 'ended') log(`desk-ui: conversation ${e.id} ended by ${signal}`);
       save();
     });
     return new Promise((resolve) => {
-      child.once('spawn', () => resolve(null));
+      child.once('spawn', () => { e.pid = child.pid; save(); resolve(null); });
       child.once('error', (x) => { if (live.get(e.id) === child) live.delete(e.id); resolve(x); });
     });
   }
@@ -117,6 +134,11 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     e.lastActiveAt = now();
     if (e.state === 'running') e.state = 'waiting';
     save();
+  }
+  // The copy of the repo an ended conversation ran in, which only it used.
+  function dropCopy(e) {
+    if (!e.copy) return;
+    try { rmSync(e.copy, { recursive: true, force: true }); e.copy = null; } catch (err) { log(`desk-ui: sessions: ${err.message}`); }
   }
   function stopChild(id) {
     const child = live.get(id);
@@ -135,7 +157,8 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     return null;
   }
 
-  // `c` is { purpose, slug, repo, ticket, subscription, configDir, cwd, seed }.
+  // `c` is { purpose, slug, repo, ticket, subscription, configDir, cwd, seed, copy? }: `copy` set where
+  // cwd is a copy of the repo made for this conversation, removed once it ends.
   //   -> { refuse: [status, code, message] } | { entry, error }   error: the spawn's, when the child did not start
   async function start(c) {
     const no = room();
@@ -143,7 +166,7 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     const t = now();
     const e = { id: randomBytes(16).toString('hex'), sessionId: randomUUID(), purpose: c.purpose, slug: c.slug, repo: c.repo,
       ticket: c.ticket ?? null, subscription: c.subscription ?? null, configDir: c.configDir ?? null, cwd: c.cwd, seed: c.seed,
-      state: 'starting', turns: 0, startedAt: t, lastActiveAt: t };
+      copy: c.copy ?? null, state: 'starting', turns: 0, startedAt: t, lastActiveAt: t };
     items.push(e);
     prune();
     save();
@@ -157,8 +180,15 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
   async function send(id, text) {
     const e = find(id);
     if (!e) return [404, { error: { code: 'not_found', message: 'No such conversation.' } }];
-    if (e.state === 'ended') return [409, { error: { code: 'ended', message: 'That conversation has ended.' } }];
-    if (e.state === 'running' || e.state === 'starting') return [409, { error: { code: 'busy', message: 'A turn is still running: wait for it to finish.' } }];
+    const no = () => {
+      if (e.state === 'ended') return [409, { error: { code: 'ended', message: 'That conversation has ended.' } }];
+      if (e.state === 'running' || e.state === 'starting') return [409, { error: { code: 'busy', message: 'A turn is still running: wait for it to finish.' } }];
+      return null;
+    };
+    if (no()) return no();
+    const held = live.has(id) ? null : await busy(e);
+    if (no()) return no();
+    if (held) return [409, { error: { code: 'folder', message: `${held}, so this conversation cannot start again there. Start a new one.` } }];
     e.state = 'running';
     e.lastActiveAt = now();
     save();
@@ -174,7 +204,9 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
   function end(id) {
     const e = find(id);
     if (!e) return false;
-    if (e.state !== 'ended') { e.state = 'ended'; e.endedAt = now(); save(); }
+    if (e.state !== 'ended') { e.state = 'ended'; e.endedAt = now(); }
+    if (!live.has(id)) dropCopy(e);
+    save();
     stopChild(id);
     return true;
   }
@@ -212,5 +244,8 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     save();
   }
 
-  return { start, send, end, check, list, stop, find };
+  // Whether another open conversation's child runs, or is starting, in `dir`.
+  const inFolder = (dir) => open().some((e) => e.cwd === dir && (live.has(e.id) || e.state === 'starting'));
+
+  return { start, send, end, check, list, stop, find, room, inFolder };
 }
