@@ -18,7 +18,7 @@ const { defaultFull, fallbackCall, fallbackPast } = await import('../desk/bin/fa
 const { fullWindow } = await import('../desk/bin/usage-pace.mjs');
 const { fallbackAt } = await import('../desk/bin/desk-env.mjs');
 const { checkLines } = await import('../desk/bin/logins.mjs');
-const { usageLines } = await import('../desk/bin/desk-q.mjs');
+const { usageLines, followsDefault } = await import('../desk/bin/desk-q.mjs');
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -69,6 +69,9 @@ fc = fallbackCall({ def: DEF, fallback: FBL, full, usable, now: NOW });
 t('AC4 a fallback past the share: new work stays on the default, held, nothing recorded', `${fc.on} ${fc.held} ${fc.record}`, 'default true undefined');
 t('AC4 the held line says the default still has room',
   fc.line, 'login: default login default is at 95% of the weekly usage limit, past the switch to the fallback at 95% until 2026-11-30 05:50 UTC, and fallback login gmail is itself at 96% of the weekly usage limit, past the switch at 95% until 2026-11-30 05:50 UTC, so new workers stay on the default, which has room still');
+fc = fallbackCall({ def: DEF, fallback: FBL, full, usable: 'has not answered the trust prompt for this checkout (run this once in a terminal: claude)', now: NOW });
+t('AC4 an untrusted fallback at the share: new work stays on the default, held, with room still',
+  `${fc.on} ${fc.held} ${/fallback login gmail has not answered the trust prompt .*, so new workers stay on the default, which has room still$/.test(fc.line)}`, 'default true true');
 fc = fallbackCall({ def: DEF, fallback: FBL, full: defaultFull({ reading: reading(0.4, 1), now: NOW }), usable: 'is signed out', now: NOW });
 t('AC4 a default at its limit with an unusable fallback: the line as before', /is signed out, so new workers wait for the default as before$/.test(fc.line), true);
 
@@ -90,6 +93,12 @@ t('AC5 desk-q usage line: the share beside the default when the fallback has no 
   plain(usageLines(side([95]), { now: NOW }))[0].includes('│ default · fallback at 95%'), true);
 const fbLine = plain(usageLines(side([], [{ name: 'b@x', reading: { ...reading(0.1, 0.2), at: NOW }, running: 0, fallbackAt: [95] }]), { now: NOW }));
 t('AC5 desk-q usage line: the share on the fallback\'s own line', `${fbLine[0].includes('fallback at')} ${fbLine[1].includes('│ fallback at 95%')}`, 'false true');
+
+// ---- AC4: which repos follow the default, so switch at the share (desk-q followsDefault)
+const follows = followsDefault({ defaults: { claude: { dir: '/x/a' } }, bySlug: new Map([
+  ['o__row-default', { source: 'default' }], ['o__names-default', { source: 'row', login: { dir: '/x/a' } }], ['o__pinned', { source: 'row', login: { dir: '/x/b' } }]]) });
+t('AC4 desk-q: a default row, a row naming the default\'s email and no row follow the default; a pinned one does not',
+  ['o__row-default', 'o__names-default', 'o__no-row', 'o__pinned'].map(follows).join(' '), 'true true true false');
 
 console.log(fails ? `${fails} FAILED` : 'all fallback login checks passed');
 process.exit(fails ? 1 : 0);

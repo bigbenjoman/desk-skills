@@ -3061,7 +3061,7 @@ function loginUses(subs = readSubscriptions(subscriptionsPath())) {
 // Whether repo subscription `s` runs on Claude default `login`: a `default` row, or one naming its email.
 const onDefault = (s, login) => s.source === 'default' || (!!login && s.login?.dir === login.dir);
 // loginUses' `uses` -> (slug) => whether that repo's work runs on the Claude default, a repo with no row too.
-const followsDefault = ({ defaults: { claude }, bySlug }) => (slug) => !bySlug.has(slug) || onDefault(bySlug.get(slug), claude);
+export const followsDefault = ({ defaults: { claude }, bySlug }) => (slug) => !bySlug.has(slug) || onDefault(bySlug.get(slug), claude);
 // A batch here holding its work on login `l` at a usage limit (call-login.mjs holdOn, the hold the pass
 // and the decider wait on) as a limit `out`: { at, type }, `at` null with no reset time; null with none.
 // A hold naming no login is on the pass's own, which desk-q shares.

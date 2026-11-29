@@ -30,7 +30,7 @@ const shareText = (w, at, past = 'the switch to the fallback') => (atLimit(w, at
 
 // Why the fallback login has no room at the switch share `at`, from its newest reading, or null: a
 // fallback at or past the share the default switches at would only switch back. At 100 this is never
-// asked, which is the switch as it was before the row.
+// asked.
 export function fallbackPast({ reading = null, at = 100, now = Date.now() } = {}) {
   if (at >= 100) return null;
   const w = fullWindow(reading, now, at);
