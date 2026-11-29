@@ -1,8 +1,9 @@
 name: macOS
 
 # The full suite on macOS under the system /bin/bash (3.2.57), the bash every Mac running desk has, on
-# every push to main. Pull requests run Linux only (tests.yml), so this catches what only macOS or bash
-# 3.2 shows: a BSD tool's flags, a bash 4 feature at run time. Every job here, like tests.yml, runs
+# every push to main. Pull requests run every suite they reach on Linux (tests.yml) and, once ready,
+# only the related ones on macOS (macos-pr.yml), so this catches what only macOS or bash 3.2 shows in
+# the rest: a BSD tool's flags, a bash 4 feature at run time. Every job here, like tests.yml, runs
 # Node 24, the version desk runs on. It is not a required check: no job is
 # named `tests`, so nothing here writes a check the merge gate counts. The schedule is the quiet-day
 # fallback, running the suite only when no push or dispatch run on main passed in the last 24 h
@@ -69,27 +70,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - uses: actions/setup-python@v5
-        with:
-          python-version: 3.x
-      - name: Warm up Python
-        # The first launch of a freshly installed Python on macOS is scanned and can take seconds;
-        # do it here so a stub's start-up wait measures the stub, not the scan.
-        run: python3 -c 'import http.server, json, urllib.parse; print("python ok")'
-      - name: Ensure jq
-        run: |
-          command -v jq >/dev/null || brew install jq
-          jq --version
-      # Run the system /bin/bash (3.2.57), not a Homebrew bash 5 the runner may put first on PATH.
-      # Scripts with `#!/usr/bin/env bash` follow PATH, so /bin/bash goes first there too.
-      - name: Use the system bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/sysbash"
-          ln -sf /bin/bash "$RUNNER_TEMP/sysbash/bash"
-          echo "$RUNNER_TEMP/sysbash" >> "$GITHUB_PATH"
+      # Node 24, Python, jq, and the system /bin/bash first on PATH.
+      - uses: ./.github/actions/macos-setup
       - name: Run tests
         env:
           SHARD: ${{ matrix.shard }}
