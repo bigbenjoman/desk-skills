@@ -187,6 +187,20 @@ node ~/.claude/desk/bin/phase0-report.mjs --days 7 > <out>/phase0-baseline.txt
 node ~/.claude/desk/bin/bench-report.mjs --tasks <tasks.json> [--out <dir>] [--blind <dir>] [--baseline <file>] [--plans <file>]
 ```
 
+Each report written also appends one line to `bench-results.jsonl` in the desk usage dir, beside
+`bench-quota.jsonl`. The line names the report and its plan table, and holds each arm's tasks
+accepted and rejected, pass rate, £ per accepted task and blind score. Its baseline arm is the
+report's one arm on Claude. With none, or more than one, the line says so. A model lever's value that
+names an endpoint model (`<provider>/<model>`, such as `opencode-go/kimi-k3.1-pro`) is drawn on live
+tickets only once its newest line passes. A line passes when the model's £ per accepted task is no
+more than the baseline arm's and its pass rate is no lower. A figure missing on either side is not
+a pass. Until then no ticket draws the value, and the levers page lists it as waiting on the bench.
+Once it has passed, it is drawn only while its allowance guard has room: on OpenCode Go, the guard
+is the bench's own allowance ledger against the plan table's monthly limit, under the same cap and
+reserve. A ticket that would draw it while that window is spent runs on the baseline instead, and
+its assign record says why. The levers page's bench panel shows the newest reports, each model with
+its £ per accepted task, pass rate and blind score.
+
 **`bench-replay.mjs`** asks whether the spawn preflight and the decider need Opus. It samples
 calls Opus answered in the last `--days` from every batch of this repo (or each `--state`): a
 preflight's record under `<state>/preflight/`, which `spawn-worker.sh` writes on every spawn, and a

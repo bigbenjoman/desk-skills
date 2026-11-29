@@ -4,7 +4,8 @@
 //
 // <out> is bench.mjs's output folder (bench-out beside the task set by default). Its run.json says
 // which runs each arm made, and each run's result.json holds its status, tokens and quota points. The
-// report goes to <out>/report.md. <blind> (default <out>/blind) is bench-blind.mjs's folder: its
+// report goes to <out>/report.md, and each arm's figures to one line of the machine's
+// bench-results.jsonl in the desk usage dir (resultsLine), which the levers gate reads. <blind> (default <out>/blind) is bench-blind.mjs's folder: its
 // joined.json holds the blind scores, and until it exists every score reads "not scored".
 // <baseline> (default <out>/phase0-baseline.txt) is phase0-report.mjs's output saved to a file: its
 // total section gives the baseline column, which reads "no baseline" when there is none. <plans>
@@ -21,7 +22,7 @@
 // accepted and rejected runs passed (the task set's added_checks, bench-checks.mjs). A run whose
 // result.json predates that figure is counted from its test-output.log. A failed run's figure is not
 // measured, and a task frozen before bench-build recorded added checks reads not available.
-import { readFileSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { quantile } from './desk-ci.mjs';
@@ -29,6 +30,7 @@ import { GO, OWN_USE, armVendor } from './bench-quota.mjs';
 import { tallyChecks, UNFINISHED } from './bench-checks.mjs';
 import { MODEL_PRICES, modelFamily } from './worker-cost.mjs';
 import { usdAt } from './cache-report.mjs';
+import { usageDir } from './usage-pace.mjs';
 
 const USAGE = 'usage: bench-report.mjs --tasks <file.json> [--out <dir>] [--blind <dir>] [--baseline <file>] [--plans <file>]';
 export const NOT_SCORED = 'not scored';
@@ -225,9 +227,10 @@ export function planFor(plans, f) {
 const money = (n) => `£${n < 0.1 ? n.toPrecision(2) : n.toFixed(2)}`;
 const tasksN = (n) => (n >= 100 ? num(n) : (Math.round(n * 10) / 10).toFixed(1));
 
-// One arm's value figures. -> { perTask, perWindow, plan, gbp, rate, stale, why }
+// One arm's value figures. -> { perTask, perWindow, gbpPerTask, plan, gbp, rate, stale, why }
 //   perTask: £ per accepted task: the monthly price in £ over the accepted tasks one month of the
 //     plan's windows allows at the arm's median use per accepted task, the tightest window binding.
+//     gbpPerTask is the same figure as a number, null wherever perTask is not one.
 //   perWindow: the 5-hour window's size over that median use, in the window's unit.
 export function armValue(f, plans, now = Date.now()) {
   const not = (why) => ({ perTask: `${NOT_PRICED}: ${why}`, perWindow: `${NOT_PRICED}: ${why}`, why });
@@ -254,13 +257,15 @@ export function armValue(f, plans, now = Date.now()) {
     : !(five.use > 0) ? `not measured: ${notMeasured(five)}`
     : `${tasksN(five.size / five.use)} (${five.size} ${five.unit} ÷ ${pts(five.use)} per accepted task)${stale}`;
   let perTask;
+  let gbpPerTask = null;
   if (gbp == null) perTask = `${NOT_PRICED}: no ${cur} rate in the plan table`;
   else if (!measured.length) perTask = `not measured: ${[...new Set(windows.map(notMeasured))].join('; ')}`;
   else {
     const bound = measured.map((w) => ({ w, tasks: (MONTH_HOURS / w.hours) * (w.size / w.use) })).sort((a, b) => a.tasks - b.tasks)[0];
-    perTask = `${money(gbp / bound.tasks)} (${money(gbp)} a month ÷ ${tasksN(bound.tasks)} task(s), bound by the ${label(bound.w)} window${unmeasured.length ? `; ${unmeasured.join('; ')}` : ''})${stale}`;
+    gbpPerTask = gbp / bound.tasks;
+    perTask = `${money(gbpPerTask)} (${money(gbp)} a month ÷ ${tasksN(bound.tasks)} task(s), bound by the ${label(bound.w)} window${unmeasured.length ? `; ${unmeasured.join('; ')}` : ''})${stale}`;
   }
-  return { ...base, perTask, perWindow };
+  return { ...base, perTask, perWindow, gbpPerTask };
 }
 
 // The plan table's lines under the arms: each plan priced, with its conversion, and each arm unpriced.
@@ -442,13 +447,36 @@ export function renderReport({ out, run, joined, baseline, plans = { ok: false, 
   return { text: `${text.join('\n')}\n`, compared: same, figures };
 }
 
-// Reads the run, the scores and the baseline, and writes <out>/report.md. -> { path, text, compared }
-export function writeReport(o) {
+// The bench results file: one line per report written, machine-wide, which the levers gate reads
+// (bench-gate.mjs) to tell whether an endpoint model has passed the bench.
+export const resultsPath = (dir = usageDir()) => join(dir, 'bench-results.jsonl');
+
+// One report's results line: where the report and its plan table are, its baseline arm (its one arm
+// on Claude, or null with why), and each arm's figures, a missing one null.
+export function resultsLine({ report, plans, figures, at = new Date().toISOString() }) {
+  const claude = figures.filter((f) => f.vendor === 'claude');
+  const baseline = claude.length === 1 ? claude[0].arm : null;
+  const baselineWhy = baseline ? null : claude.length ? `it has ${claude.length} arms on Claude (${claude.map((f) => f.arm).join(', ')}), so no one baseline arm` : 'it has no arm on Claude';
+  const arms = figures.map((f) => {
+    const scored = f.accepted + f.rejected;
+    return { arm: f.arm, model: f.model, vendor: f.vendor, accepted: f.accepted, rejected: f.rejected, failed: f.failed,
+      pass_rate: scored ? f.accepted / scored : null, gbp_per_task: f.value?.gbpPerTask ?? null, per_task: f.value?.perTask ?? null,
+      score: f.score?.mean ?? null, score_n: f.score?.n ?? 0 };
+  });
+  return { at, report, plans, baseline, ...(baselineWhy ? { baseline_why: baselineWhy } : {}), arms };
+}
+
+// Reads the run, the scores and the baseline, writes <out>/report.md and appends its results line
+// (`results`, default resultsPath()). -> { path, text, compared }
+export function writeReport(o, { results = resultsPath() } = {}) {
   const run = loadRun(o.out, loadAddedChecks(o.tasks));
   const joined = readJoined(o.blind);
-  const r = renderReport({ out: o.out, run, joined, baseline: loadBaseline(o.baseline), plans: loadPlans(o.plans) });
+  const plans = loadPlans(o.plans);
+  const r = renderReport({ out: o.out, run, joined, baseline: loadBaseline(o.baseline), plans });
   const path = join(o.out, 'report.md');
   writeFileSync(path, r.text);
+  mkdirSync(dirname(results), { recursive: true });
+  appendFileSync(results, `${JSON.stringify(resultsLine({ report: path, plans: plans.path, figures: r.figures }))}\n`);
   return { path, ...r };
 }
 
