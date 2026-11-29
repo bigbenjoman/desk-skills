@@ -95,8 +95,10 @@ describe('the command palette', () => {
   it('AC3 an empty query shows Recent, Needs you and Commands, with a Go to only for each routed screen', async () => {
     await open();
     cmdK();
-    // No ticket opened yet: nothing is recent.
-    expect(groups()).toEqual(['Needs you', 'Commands']);
+    // No ticket opened yet: Recent still shows, saying so.
+    expect(groups()).toEqual(['Recent', 'Needs you', 'Commands']);
+    expect(within(screen.getAllByRole('group')[0]).queryAllByRole('option')).toHaveLength(0);
+    expect(screen.getAllByRole('group')[0].textContent).toBe('RecentNo ticket pages opened yet.');
     type('sv-4000');
     press('Enter');
     cmdK();

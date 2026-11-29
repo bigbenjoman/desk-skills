@@ -18,7 +18,7 @@ const GROUP_MAX = 8;
 
 // Every ticket, PR and repo in the snapshot as a row the palette lists:
 // { id, kind, repo, key?, row?, pr?, open: its path in Desk, url: where ⌘Enter opens it, or null }.
-export function indexOf(snapshot, routes) {
+function indexOf(snapshot, routes) {
   const repos = (snapshot?.repos ?? []).filter((r) => !r.error);
   const tickets = [], prs = [];
   if (routes.ticket) {
@@ -37,7 +37,7 @@ export function indexOf(snapshot, routes) {
 }
 
 // A Go to command for each sidebar screen that is routed, with its shortcut.
-export const commandsFor = (routes) => shownScreens(routes)
+const commandsFor = (routes) => shownScreens(routes)
   .map((s) => ({ id: `c ${s.id}`, kind: 'command', text: `Go to ${s.label}`, hint: `⌘${s.key}`, open: s.path, url: null }));
 
 // How well `q` matches one of `fields`: 0 exactly, 1 at the start, 2 anywhere, 3 not at all.
@@ -46,15 +46,16 @@ function ranked(rows, fields, q) {
   return rows.map((row) => [row, rank(fields(row), q)]).filter(([, n]) => n < 3).sort((a, b) => a[1] - b[1]).slice(0, GROUP_MAX).map(([row]) => row);
 }
 
-// The groups the palette lists for `query`, each { label, rows }, leaving out those with no rows. An empty
-// query lists Recent, Needs you and Commands; `>` keeps to commands.
-export function resultsFor(query, { index, commands, recent }) {
+// The groups the palette lists for `query`, each { label, rows, empty? }. An empty query always lists
+// Recent, Needs you and Commands, each with its `empty` line when it has no rows; a query leaves out the
+// groups with no rows, and `>` keeps to commands.
+function resultsFor(query, { index, commands, recent }) {
   const q = query.trim().toLowerCase();
   const some = (groups) => groups.filter((g) => g.rows.length);
   if (!q) {
-    return some([{ label: 'Recent', rows: recent },
-      { label: 'Needs you', rows: index.tickets.filter((t) => t.row.group === 'needs').slice(0, NEEDS_MAX) },
-      { label: 'Commands', rows: commands }]);
+    return [{ label: 'Recent', rows: recent, empty: 'No ticket pages opened yet.' },
+      { label: 'Needs you', rows: index.tickets.filter((t) => t.row.group === 'needs').slice(0, NEEDS_MAX), empty: 'Nothing needs you.' },
+      { label: 'Commands', rows: commands, empty: 'No screens to go to yet.' }];
   }
   if (q.startsWith('>')) {
     const c = q.slice(1).trim();
@@ -139,6 +140,8 @@ function Panel({ snapshot, routes, go, recent, close }) {
   const groups = useMemo(() => resultsFor(query, { index, commands, recent: recentRows }), [query, index, commands, recentRows]);
   const flat = groups.flatMap((g) => g.rows);
   const starts = groups.reduce((acc, g, i) => [...acc, i ? acc[i - 1] + groups[i - 1].rows.length : 0], []);
+  // Where Tab can land: the first row of each group that has one.
+  const stops = starts.filter((s, i) => groups[i].rows.length);
   const sels = groups.flatMap((g) => g.rows.map((r) => `${g.label} ${r.id}`));
   const at = Math.max(0, sels.indexOf(picked));
   const setAt = (n) => setPicked(sels[n] ?? null);
@@ -166,8 +169,8 @@ function Panel({ snapshot, routes, go, recent, close }) {
     else if (e.key === 'Tab') {
       e.preventDefault();
       if (!n) return;
-      const g = starts.findLastIndex((s) => s <= at);
-      setAt(starts[(g + (e.shiftKey ? -1 : 1) + starts.length) % starts.length]);
+      const g = stops.findLastIndex((s) => s <= at);
+      setAt(stops[(g + (e.shiftKey ? -1 : 1) + stops.length) % stops.length]);
     }
   };
 
@@ -189,6 +192,7 @@ function Panel({ snapshot, routes, go, recent, close }) {
             {groups.map((g, gi) => (
               <div key={g.label} role="group" aria-labelledby={`palette-g${gi}`} className={`p-1.5 ${gi ? 'pt-0' : ''}`}>
                 <div id={`palette-g${gi}`} role="presentation" className="px-2 pt-2 pb-1 text-xs font-medium text-muted-fg">{g.label}</div>
+                {!g.rows.length && <div role="presentation" className="px-2 pb-1.5 text-[13px] text-muted-fg">{g.empty}</div>}
                 {g.rows.map((row, i) => {
                   const n = starts[gi] + i;
                   return (
