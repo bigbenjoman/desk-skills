@@ -422,9 +422,12 @@ export function createShell(electron, {
   }
   // The server's tray page, signed in. Signed out, the server answers its pages with a plain-text 401,
   // so the popover shows the shell's own card, with Open Desk, and reads the server once the window signs in.
+  // Opened before the window has signed in (its sign-in still running), it waits too: the sign-in's end
+  // reads it again, onto the tray page or the not-signed-in card, rather than leaving it on that 401.
   function popLoad(p) {
-    if (view === 'signed-out') { popWaiting = true; quiet(p.loadFile(page, { query: { state: 'tray-signed-out' } })); }
-    else quiet(p.loadURL(`${origin}${TRAY_PAGE}`));
+    if (view === 'signed-out') { popWaiting = true; quiet(p.loadFile(page, { query: { state: 'tray-signed-out' } })); return; }
+    if (view !== 'app') popWaiting = true;
+    quiet(p.loadURL(`${origin}${TRAY_PAGE}`));
   }
   async function watchServer() {
     timer = null;

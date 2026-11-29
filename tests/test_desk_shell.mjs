@@ -528,6 +528,27 @@ t('its Open Desk brings Desk\'s window to the front, with no route', opened, [nu
 shellToken = TOKEN;
 await g.ipc['desk:tray-start'](from(pop, 'file:///x/status.html'));
 t('signed in again once the token is right', gShell.view, 'app');
+// Opened while the window's first sign-in is still running, and that sign-in refused: the popover moves
+// onto its not-signed-in card, not left on the server's plain-text 401.
+const early = fakeElectron();
+const earlyShell = createShell(early.electron, opts());
+shellToken = WRONG;
+earlyShell.open();
+early.trays[0].events.click();
+const earlyPop = earlyShell.popover;
+const earlyFirst = earlyPop?.loads.at(-1);
+await settle();
+t('a popover opened before the sign-in ends follows it onto the not-signed-in card when it is refused',
+  [earlyFirst, earlyShell.view, earlyPop?.visible, earlyPop?.loads.at(-1)], [`${ORIGIN}/?view=tray`, 'signed-out', true, 'card:tray-signed-out']);
+shellToken = TOKEN;
+const early2 = fakeElectron();
+const early2Shell = createShell(early2.electron, opts());
+early2Shell.open();
+early2.trays[0].events.click();
+const early2Loads = early2Shell.popover.loads.length;
+await settle();
+t('and onto the tray page, read again signed in, when it succeeds',
+  [early2Shell.view, early2Shell.popover.loads.length - early2Loads, early2Shell.popover.loads.at(-1)], ['app', 1, `${ORIGIN}/?view=tray`]);
 
 // AC10, AC11: the badge follows the count the page sends while Show dock badge is on.
 g.badges.length = 0;
