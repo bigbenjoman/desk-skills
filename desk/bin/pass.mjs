@@ -5204,10 +5204,14 @@ function recordUnlessTalk(key, wt, record) {
       if (!talk) return record();
     } finally { dropLock(dir); }
   }
+  holdForTalk(key, talk);
+  return 'held';
+}
+// `key` waits for the next pass: a Desk conversation holds, or may hold, its worktree (`talk`, the why).
+function holdForTalk(key, talk) {
   busyNow.add(key);
   if (!DRY) q('set', key, `worktree_busy=${JSON.stringify({ why: talk, at: PASS_AT })}`);
   report.waits.push(`${key}: WORKTREE IN USE — ${talk}, so no worker was spawned. The next pass looks again`);
-  return 'held';
 }
 function busyWorktree(t, { push = false } = {}) {
   if (runsInCloud(t)) return null;
@@ -5486,7 +5490,8 @@ let dbDown = null;
 const setupTimes = [];
 const SETUP_FETCH_S = String(Math.max(1, Math.ceil(REMOTE_GIT_MS / 1000)));
 // A local spawn's worktree, set up by setup-worktree.sh for decideSpawn's `setup` action: { wt, kept,
-// renamed, hung } where origin was found hung before it ran, else { wt, kept, renamed, ok, exitOk, out,
+// renamed, hung } where origin was found hung before it ran, { wt, kept, renamed, held } where a Desk
+// conversation holds, or may hold, the worktree (held the why), else { wt, kept, renamed, ok, exitOk, out,
 // retried }. `ok` is the verdict, never the directory's existence: setup-worktree.sh removes a
 // worktree it could not finish, and a half-built one must not get a worker.
 function setUpWorktree(t) {
@@ -5515,11 +5520,21 @@ function setUpWorktree(t) {
   const runSetup = () => shOut('bash', [join(BIN, 'setup-worktree.sh'), '--for-worker', t.key, t.branch], { cwd: MAIN, env: { ...process.env, DESK_GIT_FETCH_TIMEOUT_S: SETUP_FETCH_S, ...fromOrigin } });
   if (remoteHung()) return { wt, kept, renamed, hung: remoteHung() };
   const setUp = (r) => r.ok && [...r.out.matchAll(/\[setup-worktree\] worktree=(.+)/g)].pop()?.[1]?.trim() === wt && existsSync(wt);
-  // A worktree setup makes, it removes again when it fails, so the worktree's claim lock is held
-  // while it is built: a Desk conversation started meanwhile works in a copy (desk-ui worktreeClaim).
-  const claim = kept ? null : claimLock(E.HOME, wt);
-  let claimed = false;
-  if (claim) { try { takeLock(claim); claimed = true; } catch { /* no worktree yet for Desk to claim */ } }
+  // A worktree setup makes, or finishes after a killed run (its incomplete marker), it removes again when
+  // it fails, so the worktree's claim lock is held while it is built: a Desk conversation started
+  // meanwhile works in a copy (desk-ui worktreeClaim). A conversation already in a half-built one holds
+  // it, and nothing is set up until it ends.
+  const claim = reused ? null : claimLock(E.HOME, wt);
+  if (claim) {
+    let talk = null;
+    try { takeLock(claim); } catch (e) { talk = `${CONVERSATION_HOLD} ${wt}, or may: its claim lock is held (${e.message})`; }
+    if (!talk && kept) talk = conversationHold(wt);
+    if (talk) {
+      dropLock(claim);
+      holdForTalk(t.key, talk);
+      return { wt, kept, renamed, held: talk };
+    }
+  }
   let setupRun, retried = '';
   try {
     setupRun = runSetup();
@@ -5532,7 +5547,7 @@ function setUpWorktree(t) {
       retried = `first try: ${first}; re-fetched ${staleRef[2]}${refetch.ok ? '' : ` (that fetch failed: ${lastLine(refetch.out)})`} and retried once: `;
       if (setUp(setupRun)) report.recovered.push(`${t.key}: worktree setup could not lock the stale ref ${staleRef[1]}; re-fetched ${staleRef[2]} and the retry set it up`);
     }
-  } finally { if (claimed) dropLock(claim); }
+  } finally { if (claim) dropLock(claim); }
   const ok = setUp(setupRun);
   const steps = ok ? parseSetupSteps(setupRun.out) : null;
   if (steps) setupTimes.push({ key: t.key, kept: reused, steps });

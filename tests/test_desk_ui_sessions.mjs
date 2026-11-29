@@ -5,7 +5,7 @@
 // three Claude logins signed in to their accounts and a stub `claude` first on PATH that records its
 // argv, its login folder and every stream-json line it reads, and answers each message with a result.
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -356,7 +356,9 @@ git('init', '-q', '-b', 'feat/SV-3844');
 writeFileSync(join(WT, 'a.txt'), 'a\n');
 git('add', 'a.txt');
 git('commit', '-q', '-m', 'a');
-const SW = join(DH, 'repos', 'acme__studia-web', 'queue.json');
+const ORIGIN = 'https://github.com/acme/studia-web.git';
+git('remote', 'add', 'origin', ORIGIN);
+const SW =join(DH, 'repos', 'acme__studia-web', 'queue.json');
 const swBefore = readFileSync(SW, 'utf8');
 const swState = (state) => writeFileSync(SW, JSON.stringify({ ...JSON.parse(swBefore), tickets: { 'SV-3844': { key: 'SV-3844', state, ...(state === 'parked' ? { park: { question: 'Which colour?' } } : {}) } } }));
 const real = (p) => { try { return realpathSync(p); } catch { return p; } };
@@ -380,6 +382,8 @@ await until(() => starts().length === nW + 2);
 const sw4 = starts()[nW + 1];
 const copyDir = sw4?.cwd ?? '';
 t('DS-744 AC4 with a worker running in the worktree, it runs in a fresh copy of the repo instead', [w4.status, real(copyDir) !== real(WT), existsSync(join(copyDir, 'a.txt')), real(copyDir).startsWith(real(join(H, '.desk-autopilot', 'ui', 'copies')))], [201, true, true, true]);
+const copyOrigin = (() => { try { return execFileSync('git', ['-C', copyDir, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }).trim(); } catch { return null; } })();
+t('DS-744 the copy\'s origin is the worktree\'s, so desk commands in it find the same repo', copyOrigin, ORIGIN);
 await until(() => heldFolders(REG).length === 1);
 t('DS-744 AC4 and takes no claim on the worktree', held().includes(real(WT)), false);
 await call('DELETE', `/api/sessions/${w4.json.id}`, { headers: auth });
@@ -390,6 +394,14 @@ writeFileSync(SW, swBefore);
 // starting meanwhile goes to a copy, and once the lock is free it goes to the worktree again.
 const CL = claimLock(H, WT);
 t('DS-744 the claim lock is one path for the worktree however it is named', claimLock(H, real(WT)), CL);
+// The pass takes it before setup makes the worktree, desk-ui once it exists: through a symlinked
+// parent, both are the same lock.
+const LINKED = join(T, 'linked-worktrees');
+mkdirSync(join(T, 'real-worktrees'), { recursive: true });
+symlinkSync(join(T, 'real-worktrees'), LINKED);
+const before = claimLock(H, join(LINKED, 'SV-1'));
+mkdirSync(join(T, 'real-worktrees', 'SV-1'));
+t('DS-744 a worktree not yet made under a symlinked folder has the claim lock it has once made', [before, claimLock(H, join(LINKED, 'SV-1'))], [claimLock(H, join(real(join(T, 'real-worktrees')), 'SV-1')), before]);
 t('DS-744 the test holds the claim lock, as the pass would', tryLock(CL), true);
 const w5 = await start({ purpose: 'ticket', repo: 'acme__studia-web', ticket: 'SV-3844' });
 await until(() => starts().length === nW + 3);

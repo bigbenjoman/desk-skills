@@ -312,13 +312,27 @@ async function conversationFolder({ slug, ticket, batchesNow, checkout, inFolder
     if (claim.release) return { cwd: wt, release: claim.release };
   }
   const copy = join(copiesDir(), `${ticket}-${randomBytes(6).toString('hex')}`);
-  const argv = ['git', 'clone', '--quiet', '--shared', wt, copy];
   mkdirSync(copiesDir(), { recursive: true, mode: 0o700 });
-  const exit = await new Promise((resolve) => {
-    execFile(argv[0], argv.slice(1), { shell: false, timeout: READ_TIMEOUT_MS }, (err) => resolve(err ? (Number.isInteger(err.code) ? err.code : null) : 0));
+  const git = (argv) => new Promise((resolve) => {
+    execFile(argv[0], argv.slice(1), { shell: false, timeout: READ_TIMEOUT_MS }, (err, stdout) => resolve({ exit: err ? (Number.isInteger(err.code) ? err.code : null) : 0, out: String(stdout ?? '').trim() }));
   });
-  audit('/api/sessions', argv, exit, { repo: slug, ticket });
-  if (exit !== 0) { rmSync(copy, { recursive: true, force: true }); return { error: `Could not copy ${ticket}'s worktree for this conversation (git clone exited ${exit ?? 'without a code'}), so nothing started.` }; }
+  const failed = (what, exit) => {
+    rmSync(copy, { recursive: true, force: true });
+    return { error: `Could not copy ${ticket}'s worktree for this conversation (${what} exited ${exit ?? 'without a code'}), so nothing started.` };
+  };
+  const clone = ['git', 'clone', '--quiet', '--shared', wt, copy];
+  const cloned = await git(clone);
+  audit('/api/sessions', clone, cloned.exit, { repo: slug, ticket });
+  if (cloned.exit !== 0) return failed('git clone', cloned.exit);
+  // A clone's origin is the folder it was cloned from, which names no repo, so desk commands in the copy
+  // would find no config: it takes the worktree's own origin, as desk-env currentRepo reads it.
+  const url = (await git(['git', '-C', wt, 'remote', 'get-url', 'origin'])).out;
+  if (url) {
+    const setUrl = ['git', '-C', copy, 'remote', 'set-url', 'origin', url];
+    const set = await git(setUrl);
+    audit('/api/sessions', setUrl, set.exit, { repo: slug, ticket });
+    if (set.exit !== 0) return failed('git remote set-url', set.exit);
+  }
   return { cwd: copy, copy };
 }
 

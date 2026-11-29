@@ -15,7 +15,7 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { alive } from './dir-lock.mjs';
 
 const MAX_LIVE = 4;
@@ -46,9 +46,20 @@ export function heldFolders(file) {
 // The lock a worktree's claim is taken under, by desk-ui as it puts a conversation there and by the pass
 // as it records a worker running there, so one of the two always sees the other's.
 export function claimLock(home, dir) {
-  let real = dir;
-  try { real = realpathSync(dir); } catch { /* gone: its path as given */ }
-  return join(home, '.desk-autopilot', 'ui', 'claims', `${createHash('sha256').update(real).digest('hex').slice(0, 24)}.lock`);
+  return join(home, '.desk-autopilot', 'ui', 'claims', `${createHash('sha256').update(realPathOf(dir)).digest('hex').slice(0, 24)}.lock`);
+}
+// `dir` with every symlink resolved, the same before it exists as after: the real path of its nearest
+// existing parent, with the parts not yet made added as given.
+export function realPathOf(dir) {
+  const rest = [];
+  let at = resolve(dir);
+  for (;;) {
+    try { return join(realpathSync(at), ...rest); } catch { /* not there yet: try its parent */ }
+    const up = dirname(at);
+    if (up === at) return join(at, ...rest);
+    rest.unshift(basename(at));
+    at = up;
+  }
 }
 
 // The command a conversation runs, all of it built here. Permissions stay Claude Code's own for the
