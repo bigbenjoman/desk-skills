@@ -26,7 +26,8 @@
 //     becomes AUTOPILOT_USER_APPROVED=1, `approved.base_push` AUTOPILOT_BASE_PUSH_APPROVED=1, and either
 //     one inherited from the environment is dropped, so the supervisor never grants what it was not given;
 //   - appends the report to <state>/supervisor.log;
-//   - sends one desktop notification (notify.mjs) for the pass's `push` entries the last notification did not carry
+//   - sends one desktop notification (notify-sender.mjs: Desk.app's while it runs, else notify.mjs's, and
+//     none for what Settings · Notifications holds back) for the pass's `push` entries the last notification did not carry
 //     (the check-in digest, a production-broken park, a failing health check), or for a pass that
 //     refused or failed, and for each ask handed on whose question-handling arm pushes it
 //     (question-arms.mjs), an idle tick included;
@@ -107,6 +108,7 @@ import { auditEnded } from './levers-audit.mjs';
 import { readInstalled, oldCode, lockVersion, AGENTS, plistPath, unitDir, unitPath, readUnit, restartDriver } from './installed.mjs';
 import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, launchctl, plist, unloadAgent } from './run-by.mjs';
 import { notify as show } from './notify.mjs';
+import { flushUnread, held as heldBy, holdKeys, kindOf, readNotifyPrefs, routeOf, send, shownOnly } from './notify-sender.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
 import { lastBeat, writeBeat } from './borrow.mjs';
 import { recordAsks } from './ask-ledger.mjs';
@@ -387,15 +389,43 @@ function toPush(v) {
   }
   return (Array.isArray(v.push) ? v.push : []).filter((p) => p?.key && p.text);
 }
+// Settings · Notifications' "Something new needs me" (off by default, and then not built at all): each park and wait the verdict
+// hands the person, keyed by its question, so it is told once while it stands and again only when it
+// asks something new. -> { pushes, covered }: one another push this pass already names (an urgent park,
+// an ask) is not pushed, and its key is `covered`, recorded as told with the rest so a later pass does
+// not push it either.
+function needsPushes(v, others) {
+  const named = new Set(others.map((p) => p.ticket ?? /^urgent:[^:]+:(.+)$/.exec(p.key)?.[1]).filter(Boolean));
+  const items = [
+    ...(Array.isArray(v.parked) ? v.parked : []).filter((p) => p?.key).map((p) => ({ ticket: p.key, text: `${p.key}: ${p.question || 'parked'}` })),
+    ...(Array.isArray(v.waiting) ? v.waiting : []).filter((w) => typeof w === 'string' && w).map((w) => ({ ticket: w.split(':')[0], text: w })),
+  ].map((i) => ({ key: `needs:${i.text.slice(0, 160)}`, text: i.text.slice(0, 300), ticket: i.ticket }));
+  return { pushes: items.filter((i) => !named.has(i.ticket)), covered: items.filter((i) => named.has(i.ticket)).map((i) => i.key) };
+}
 
 // One notification: -> { err, said }. `err` is why it failed, so the next tick tries again; `said` is
 // what the log says went out. A computer with no notifier that works shows none and the log is the
 // record, so that counts as told: retrying could never succeed, and a batch is recorded idle only once
-// it is told.
-function notify(title, body) {
-  const n = show(title, body);
+// it is told. Desk.app shows it instead while it is the notifier (notify-sender.mjs), and `route` is
+// where its click opens.
+function notify(title, body, { key = null, route = '/inbox', prefs } = {}) {
+  const n = send({ title, body, key, route }, { show, ...(prefs ? { prefs } : {}) });
+  if (n.via === 'desk') return { err: null, said: 'sent to Desk' };
   if (!n.via) return { err: null, said: `none shown, no notifier here could show one (${n.error})` };
   return { err: n.error, said: 'sent' };
+}
+// Settings · Notifications: of `pushes`, those to show now and those it holds back ({ p, why }). A push
+// held back counts as told, so it is not sent once quiet hours end or the kind is turned back on.
+function sortPushes(pushes) {
+  const prefs = readNotifyPrefs();
+  const slug = E.repoSlug();
+  const shown = [], held = [];
+  for (const p of pushes) {
+    const why = heldBy(prefs, { kind: kindOf(p.key), slug });
+    if (why) held.push({ p, why }); else shown.push(p);
+  }
+  const note = held.length ? `not shown for ${held.map((h) => `${h.p.key} (${h.why})`).join(', ')}` : null;
+  return { shown, held, note, prefs, route: routeOf(slug, shown.find((p) => kindOf(p.key) === 'production') ?? shown[0]) };
 }
 // A notification's title names the repo, and the batch where it is a named one.
 const title = () => `desk: ${E.repoSlug()}${E.batchName() ? ` ${E.batchName()}` : ''}`;
@@ -434,6 +464,8 @@ const firstTime = (what) => !ranOnce.has(what) && ranOnce.add(what);
 // Every batch's state folder this tick runs, and the push keys it has sent for any of them.
 let tickStates = [];
 const sentThisTick = new Set();
+// The push keys Settings · Notifications held back are kept in the batch's state as `held`
+// (notify-sender.mjs holdKeys, shownOnly).
 // Whether another batch has sent `key`: the repo's own pushes reach every batch, and go out once. Any
 // key sent this tick counts. From another batch's stored list only a key that names what it is about
 // counts, since it never comes back: the check-in digest (its slot) and main's failed release (its
@@ -544,6 +576,12 @@ function intervalRound(named) {
   // leaves them in the state folder it ran in, which a tick pinned to a batch shares with it.
   const intake = [...takePushed(E.stateDir()), ...runIntake()];
   templateCheck(batches[0].state);
+  try {
+    const f = flushUnread({ show });
+    if (f) logTo(batches[0].state)([`== ${stamp()} notification: ${f.error ? `failed (${f.error}) for ${f.count} Desk had not shown before it went; the next tick tries again` : `${f.said} for ${f.count} Desk had not shown before it went`}`]);
+  } catch (e) {
+    try { logTo(batches[0].state)([`== ${stamp()} notification: could not read Desk's outbox, and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
+  }
   batches.forEach((b, i) => {
     if (!named) enterBatch(b.name);
     try {
@@ -766,10 +804,16 @@ function configRefused(state, s, log, intake) {
 function pushFresh(state, s, pushes, named, again) {
   const fresh = pushes.filter((p) => !s.notified.includes(p.key) && !sentElsewhere(state, p.key));
   if (!fresh.length) return { sent: true, line: pushes.length ? `notification: not sent, the last one already named ${named(pushes)}` : null };
-  const { err, said } = notify(title(), fresh.map((p) => p.text).join(' · '));
-  if (err) return { sent: false, line: `notification: failed (${err}) for ${named(fresh)}; the next ${again} tries again` };
+  const { shown, held, note, prefs, route } = sortPushes(fresh);
+  holdKeys(s, held.map((h) => h.p.key));
+  if (!shown.length) {
+    fresh.forEach((p) => sentThisTick.add(p.key));
+    return { sent: true, line: `notification: ${note}` };
+  }
+  const { err, said } = notify(title(), shown.map((p) => p.text).join(' · '), { key: shown[0].key, route, prefs });
+  if (err) return { sent: false, line: `notification: failed (${err}) for ${named(shown)}; the next ${again} tries again` };
   fresh.forEach((p) => sentThisTick.add(p.key));
-  return { sent: true, line: `notification: ${said} for ${named(fresh)}` };
+  return { sent: true, line: `notification: ${said} for ${named(shown)}${note ? `; ${note}` : ''}` };
 }
 
 // Takes <state>/supervisor.lock for this process: -> null, or the pid of the live run that holds it
@@ -835,7 +879,13 @@ function idleCheckin(state, s, log, stamp, { maintenance = true } = {}) {
 function pushOnce(state, s, log, stamp, what, p) {
   if (!p?.key || !p.text || s.notified.includes(p.key)) return;
   if (sentElsewhere(state, p.key)) { s.notified.push(p.key); writeState(state, s); return; }
-  const { err, said } = notify(title(), p.text);
+  const { shown, note, prefs, route } = sortPushes([p]);
+  if (!shown.length) {
+    log([`== ${stamp()} ${what}: notification ${note}`]);
+    s.notified.push(p.key); sentThisTick.add(p.key); holdKeys(s, [p.key]); writeState(state, s);
+    return;
+  }
+  const { err, said } = notify(title(), p.text, { key: p.key, route, prefs });
   log([`== ${stamp()} ${what}: ${err ? `notification failed (${err}) for ${p.key}; the next tick tries again` : `notification ${said} for ${p.key}`}`]);
   if (!err) { s.notified.push(p.key); sentThisTick.add(p.key); writeState(state, s); }
 }
@@ -905,11 +955,13 @@ function runPass(state, q, s, log, stamp, intake = []) {
   // A pass that crashed or hung gave no verdict, and needs the person as much as one that said so. An
   // ask handed on that its question-handling arm pushes goes out with it.
   const asks = duePushes(state, qAfter, { queue: qf, slug });
-  const pushes = [...toPush(v), ...asks];
-  const items = pushes.map((p) => p.key);
+  const told = [...toPush(v), ...asks];
+  const needs = v.status === 'error' || readNotifyPrefs().off.includes('needs') ? { pushes: [], covered: [] } : needsPushes(v, told);
+  const pushes = [...told, ...needs.pushes];
+  const items = [...pushes.map((p) => p.key), ...needs.covered];
   const { sent, line } = pushFresh(state, s, pushes, (ps) => ps.map((p) => p.key).join(', '), 'pass');
   if (line) out.push(line);
-  if (sent) out.push(...markPushed(state, asks, { queue: qf }));
+  if (sent) out.push(...markPushed(state, shownOnly(s, asks), { queue: qf }));
   // A failed notification records nothing new, so the next pass sends it again. A pass that refused
   // or failed checked nothing, so it keeps the keys already sent rather than dropping them.
   if (v.status === 'error') s.notified = sent ? [...new Set([...s.notified, ...items])] : s.notified;
@@ -1026,9 +1078,11 @@ function watchDriver(state, s, holder) {
   }
   // Retried each tick until it is out, so a notification that failed is not lost.
   if (d.failures >= DRIVER_NOTIFY_AFTER && !d.notified) {
-    const { err, said } = notify(title(), `The merge driver failed ${d.failures} starts in a row: ${d.reason}`);
+    const { shown, note, prefs } = sortPushes([{ key: 'merge-driver' }]);
+    const { err, said } = shown.length ? notify(title(), `The merge driver failed ${d.failures} starts in a row: ${d.reason}`, { key: 'merge-driver', prefs }) : { err: null, said: null };
     d.notified = !err;
-    lines.push(err ? `notification: failed (${err}) for the merge driver; the next tick tries again` : `notification: ${said} for the merge driver (${d.failures} failed starts in a row)`);
+    lines.push(err ? `notification: failed (${err}) for the merge driver; the next tick tries again`
+      : said ? `notification: ${said} for the merge driver (${d.failures} failed starts in a row)` : `notification: ${note.replace('merge-driver', 'the merge driver')}`);
   }
   return lines;
 }
@@ -1086,7 +1140,7 @@ function idleAskPushes(state, s, log, q) {
   try {
     const due = duePushes(state, q, { queue: E.queueFile(), slug: E.repoSlug() });
     for (const p of due) pushOnce(state, s, log, stamp, 'ask', p);
-    const lines = markPushed(state, due.filter((p) => s.notified.includes(p.key)), { queue: E.queueFile() });
+    const lines = markPushed(state, shownOnly(s, due.filter((p) => s.notified.includes(p.key))), { queue: E.queueFile() });
     if (lines.length) log([`== ${stamp()} ${lines.join('\n')}`]);
   } finally { dropLock(state); }
 }

@@ -43,6 +43,7 @@
 //                               copied in: { ok, path, made, env: { copied, missing }, why }
 //   fix-log                     -> the running fix try's log: { raw, text, recent, bytes }
 //   kill {pid}                  stop the fix try's worker
+//   landed {sha}                -> whether origin's base holds commit sha (a try's push landed)
 //   end-try {outcome, path, extra}  -> base_fix once its last try ends with `outcome`
 //   fix-login {login}           -> the login the fix try's session lives in
 //   lifted {limit, login}       -> whether the limit on that login has lifted
@@ -61,7 +62,7 @@
 import { workerMarkers, endedNormally } from '../harvest.mjs';
 import { usageLimit, limitName } from '../usage-limit.mjs';
 import { wroteSince } from '../worker-cost.mjs';
-import { baseFixCall, baseFixOutcome, lockWaitPark, mergeTry, countedTry, notStarted, FIX_TRIES_MAX } from '../base-fix.mjs';
+import { baseFixCall, baseFixOutcome, lockWaitPark, mergeTry, countedTry, notStarted, tryOf } from '../base-fix.mjs';
 import { tries } from '../fix-tries.mjs';
 import { behindPrs } from '../desk-q-model.mjs';
 import { summary } from '../baseline.mjs';
@@ -187,9 +188,14 @@ export function* decideBaseSync(s) {
       const pid = (reg.read ? reg.sessions : []).find((a) => a.sessionId === bf.running)?.pid;
       if (pid && !s.dry) yield { type: 'kill', pid };
       const lockWait = said && lockWaitPark(markers);
-      bf = yield { type: 'end-try', outcome, path: wt.ok ? wt.path : null, extra: lockWait ? { lock_wait: true } : movedOff ? { usage_moved: true } : {} };
+      // A merge try whose push put the default branch it merged on origin's base settled that conflict,
+      // so the next one starts its tries afresh (base-fix.mjs liveTries).
+      const trying = bf.tries?.[bf.tries.length - 1];
+      const landed = mergeTry(trying) && trying?.source ? (yield { type: 'landed', sha: trying.source }) === true : false;
+      const extra = { ...(lockWait ? { lock_wait: true } : movedOff ? { usage_moved: true } : {}), ...(landed ? { landed: true } : {}) };
+      bf = yield { type: 'end-try', outcome, path: wt.ok ? wt.path : null, extra };
       const ended = bf.tries[bf.tries.length - 1];
-      yield baseLine(`base ${tryWhat(ended)}: try ${tryNo(bf)} of ${FIX_TRIES_MAX} on ${BASE} ${outcome}${pid ? ` (session still live, stopped pid ${pid})` : ''}${keptNote(ended)}${lockWait ? '; it waited only on the busy test lock, so it spends no try' : movedOff ? '; it spends no try' : ''}`);
+      yield baseLine(`base ${tryWhat(ended)}: try ${tryNo(bf)} of ${tryOf(tryNo(bf))} on ${BASE} ${outcome}${pid ? ` (session still live, stopped pid ${pid})` : ''}${keptNote(ended)}${lockWait ? '; it waited only on the busy test lock, so it spends no try' : movedOff ? '; it spends no try' : ''}${landed ? `; its push landed on ${BASE}, so the next conflict starts its tries afresh` : ''}`);
     } else {
       baseFixLive = true;
       if (idle !== (bf.idle_passes ?? 0) || bytes !== (bf.log_bytes ?? 0)) {
@@ -224,8 +230,9 @@ export function* decideBaseSync(s) {
     }
   }
   const originSha = (branch) => ({ type: 'origin-sha', branch });
-  // A conflict, met by the sync or by the base gate. A fix worker takes it where §3 lets one: -> { line }
-  // for the report. What no worker may take, or what its tries left, is the person's: -> { person }.
+  // A conflict, met by the sync or by the base gate. A fix worker takes it where §3 lets one: -> { line,
+  // fix } for the report, `fix` the try that has it ({ what, try, of, state }). What no worker may take,
+  // or what its tries left, is the person's: -> { person }.
   function* conflicted(files, check = null) {
     const head = yield originSha(BASE);
     const source = yield originSha(SOURCE);
@@ -235,15 +242,16 @@ export function* decideBaseSync(s) {
       : `merging ${SOURCE} into ${BASE} conflicts, nothing pushed. Conflicting files: ${files?.length ? files.join(', ') : 'not listed'}`;
     const what = tryWhat({ check });
     const Try = `${what[0].toUpperCase()}${what.slice(1)}`;
-    if (c.call === 'person' || c.call === 'stuck') return { person: `${said}. ${c.why[0].toUpperCase()}${c.why.slice(1)}: resolve it by hand in ${wt.path} and push` };
-    if (c.call === 'wait') return { line: `${said}. ${Try} try ${c.try?.try ?? '?'} of ${FIX_TRIES_MAX} is resolving it (session ${bf.running}); the base is synced once it pushes` };
+    const fix = (n, state) => ({ what, try: n ?? null, of: tryOf(n), state });
+    if (c.call === 'person' || c.call === 'stuck') return { person: `${said}. ${c.why[0].toUpperCase()}${c.why.slice(1)}: resolve it by hand in ${wt.path} and push`, start: !!c.start };
+    if (c.call === 'wait') return { line: `${said}. ${Try} try ${c.try?.try ?? '?'} of ${tryOf(c.try?.try)} is resolving it (session ${bf.running}); the base is synced once it pushes`, fix: fix(c.try?.try, 'running') };
     if (!s.fixRoom) {
       bf = notStarted(bf, c.fix, s.noFixRoom, { at: s.passAt });
       if (!s.dry) yield setBatch(`base_fix=${JSON.stringify(bf)}`);
-      return { line: `${said}. ${Try} try ${c.fix.try} of ${c.fix.of} starts once a worker may (none may this pass: ${s.noFixRoom})` };
+      return { line: `${said}. ${Try} try ${c.fix.try} of ${c.fix.of} starts once a worker may (none may this pass: ${s.noFixRoom})`, fix: fix(c.fix.try, 'waiting') };
     }
     baseFix = { wt: wt.path, fix: c.fix };
-    return { line: `${said}. ${Try} try ${c.fix.try} of ${c.fix.of} starts this pass in ${wt.path}` };
+    return { line: `${said}. ${Try} try ${c.fix.try} of ${c.fix.of} starts this pass in ${wt.path}`, fix: fix(c.fix.try, 'starting') };
   }
   // A slice gate runs in the base worktree while children still spawn: nothing else touches it until
   // the gate is done, and spawns carry on from origin's base as it stands.
@@ -256,6 +264,10 @@ export function* decideBaseSync(s) {
   const stick = (why, cmd = null) => {
     if (baseHold) stuck = { base: BASE, source: SOURCE, behind: behindBy, frozen: s.frozen ?? 0, why, path: wt.path, ...(cmd ? { cmd } : {}) };
   };
+  // A sync a fix try holds, before anything is the person's: desk-q and the check-in digest show it from
+  // the pass that first met the conflict. `fix` is the try: { what, try, of, state }.
+  let failing = null;
+  const fail = (why, fix) => { failing = { base: BASE, source: SOURCE, why, ...fix }; };
   if (!wt.ok) {
     if (wantSync) {
       yield* blocked(wt.why);
@@ -268,10 +280,11 @@ export function* decideBaseSync(s) {
     // The worktree is the fix worker's until it ends.
     metConflict = true;
     const last = bf.tries[bf.tries.length - 1];
-    const line = fixAtLimit ? `${tryWhat(last)} try ${tryNo(bf)} of ${FIX_TRIES_MAX} in ${wt.path} exited at ${limitName(fixAtLimit.limit.type)}${untilText(fixAtLimit.limit)} on ${loginText(fixAtLimit.login)} (session ${bf.running})${fixAtLimit.alone ? ', and no other login takes new work' : ''}: it resumes its own session there once the limit lifts`
+    const line = fixAtLimit ? `${tryWhat(last)} try ${tryNo(bf)} of ${tryOf(tryNo(bf))} in ${wt.path} exited at ${limitName(fixAtLimit.limit.type)}${untilText(fixAtLimit.limit)} on ${loginText(fixAtLimit.login)} (session ${bf.running})${fixAtLimit.alone ? ', and no other login takes new work' : ''}: it resumes its own session there once the limit lifts`
       : !mergeTry(last) ? `${tryWhat(last)} try ${last.try} is working in ${wt.path} (session ${bf.running}); the base is synced once it ends`
-      : `${tryWhat(last)} try ${tryNo(bf)} of ${FIX_TRIES_MAX} is merging ${SOURCE} into ${BASE} in ${wt.path} (session ${bf.running}); the base is synced once it pushes`;
+      : `${tryWhat(last)} try ${tryNo(bf)} of ${tryOf(tryNo(bf))} is merging ${SOURCE} into ${BASE} in ${wt.path} (session ${bf.running}); the base is synced once it pushes`;
     yield* heldForFix(line);
+    if (mergeTry(last)) fail(line, { what: tryWhat(last), try: tryNo(bf), of: tryOf(tryNo(bf)), state: 'running' });
     gateConflict = { worker: true, line };
   } else if (wantSync) {
     const sync = yield { type: 'sync', path: wt.path };
@@ -310,8 +323,16 @@ export function* decideBaseSync(s) {
         if (noted) yield baseLine(noted);
       }
       const c = yield* conflicted(sync.files, sync.check ?? null);
-      if (c.person) yield* blocked(c.person);
-      if (c.line) yield* heldForFix(c.line);
+      if (c.person) {
+        yield* blocked(c.person);
+        // The person's whether or not it holds spawns, since no try will settle it (`holds` false when it
+        // holds none). A fix worker that could not be started is needs-you's base-fix-start item already.
+        if (!c.start) stuck = { base: BASE, source: SOURCE, behind: behindBy, frozen: baseHold ? s.frozen ?? 0 : 0, why: c.person, path: wt.path, ...(baseHold ? {} : { holds: false }) };
+      }
+      if (c.line) {
+        yield* heldForFix(c.line);
+        fail(c.line, c.fix);
+      }
       gateConflict = { worker: !!c.line, line: c.line ?? c.person, said: !c.line };
     } else if (sync.reason === 'slot') {
       // Another push's preview build holds the slot: a later pass syncs, and it is nobody's to clear.
@@ -356,16 +377,20 @@ export function* decideBaseSync(s) {
   }
   // Kept from the pass that first met it, so its age is the freeze's; cleared on any pass that does not.
   const was = q.base_sync_stuck ?? null;
-  const same = (a, b) => ['base', 'source', 'behind', 'frozen', 'why', 'cmd'].every((k) => a[k] === b[k]);
+  const same = (a, b) => ['base', 'source', 'behind', 'frozen', 'why', 'cmd', 'holds'].every((k) => a[k] === b[k]);
   if (!s.dry && stuck && !(was && same(was, stuck))) yield setBatch(`base_sync_stuck=${JSON.stringify({ since: was?.since ?? s.passAt, ...stuck })}`);
   else if (!s.dry && !stuck && was) yield setBatch('base_sync_stuck=null');
+  const wasFailing = q.base_sync_failing ?? null;
+  const sameFailing = (a, b) => ['base', 'source', 'why', 'what', 'try', 'of', 'state'].every((k) => a[k] === b[k]);
+  if (!s.dry && failing && !(wasFailing && sameFailing(wasFailing, failing))) yield setBatch(`base_sync_failing=${JSON.stringify({ since: wasFailing?.since ?? s.passAt, ...failing })}`);
+  else if (!s.dry && !failing && wasFailing) yield setBatch('base_sync_failing=null');
   // The base gate met a conflict at the head origin's base is still at: the same fix worker takes it,
   // and the gate runs again once the base moves.
   const g = q.gate;
   if (wt.ok && !metConflict && !gateBusy && g?.state === 'failed' && Array.isArray(g.conflict)) {
     yield { type: 'fetch' };
     if (baseFixLive) {
-      gateConflict = { worker: true, line: `conflict fix try ${tryNo(bf)} of ${FIX_TRIES_MAX} is resolving it (session ${bf.running})` };
+      gateConflict = { worker: true, line: `conflict fix try ${tryNo(bf)} of ${tryOf(tryNo(bf))} is resolving it (session ${bf.running})` };
     } else if (g.sha && g.sha === (yield originSha(BASE))) {
       const c = yield* conflicted(g.conflict, g.tree_check ?? null);
       gateConflict = c.line ? { worker: true, line: c.line } : { worker: false, line: c.person };

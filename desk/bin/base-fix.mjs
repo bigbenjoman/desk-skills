@@ -4,8 +4,8 @@
 // FIX_TRIES_MAX tries, one per head of the base, as a PR in conflict does (fix-tries.mjs).
 //
 // pass.mjs keeps the tries on the queue as `base_fix`:
-//   { tries: [{ try, head, source, files, at, session, outcome, lock_wait?, usage_moved?, kept?, from?, kept_stale? }], running: <session id> | null }
-// `kept` is the merge a try committed and did not push ({ ref, sha }), `from` the kept merge a try
+//   { tries: [{ try, head, source, files, at, session, outcome, landed?, lock_wait?, usage_moved?, kept?, from?, kept_stale? }], running: <session id> | null }
+// `landed` is a try whose push put its `source` on origin's base, `kept` the merge a try committed and did not push ({ ref, sha }), `from` the kept merge a try
 // started from, `kept_stale` why the kept merge could not be, and `lock_wait` a try that parked only
 // on the busy test lock, which counts against no try, as `usage_moved` does: one ended at a usage limit
 // on a login new work had moved off.
@@ -36,11 +36,18 @@ const fileList = (files) => (files?.length ? files.join(', ') : 'not listed');
 // Whether merge try `x` counts against FIX_TRIES_MAX: not one that parked only on the busy test lock, nor
 // one ended at a usage limit on a login new work had moved off (pass/batch-base.mjs decideBaseSync).
 export const countedTry = (x) => !x.lock_wait && !x.usage_moved;
+// The merge tries that count against the cap now: those since the last try whose push landed on the
+// base (`landed`), since a conflict met after that is a new one, and not those countedTry leaves out.
+export const liveTries = (done) => done.slice(done.findLastIndex((x) => x.landed) + 1).filter(countedTry);
+// The `of` a try's number is said against: FIX_TRIES_MAX, or the try itself where the default branch
+// moving gave it one past the cap.
+export const tryOf = (n) => Math.max(FIX_TRIES_MAX, Number(n) || 0);
 
 // rec: the queue's base_fix, or null. c: { head (origin's base), source (origin's default branch),
 // files, perm (§3 pr-conflict-unreviewed), alive (the running try's worker is live), push (E.basePushGrant())
-// }. A try already made at this head is one whose worker finished without moving the base. A worker that
-// may not push the base could only park, so without that grant no try starts.
+// }. A try already made at this head is one whose worker finished without moving the base. Tries spent
+// on one head of the default branch leave one more once it moves, since its new commits can settle
+// the conflict. A worker that may not push the base could only park, so without that grant no try starts.
 export function baseFixCall(rec, c) {
   if (c.perm !== 'yes') return { call: 'person', why: `config §3 pr-conflict-unreviewed is "${c.perm}", so no worker resolves it` };
   if (c.push && !c.push.ok) {
@@ -51,14 +58,18 @@ export function baseFixCall(rec, c) {
   const done = (rec?.tries ?? []).filter(mergeTry);
   const last = done[done.length - 1] ?? null;
   if (rec?.running && c.alive) return { call: 'wait', try: last };
-  const counted = done.filter(countedTry);
-  if (triesSpent(counted, c.head)) {
+  const counted = liveTries(done);
+  // A try that recorded no source, or a source unread now, is taken as tried at this one. The default
+  // branch moving leaves one try past the cap, not one per move.
+  const sourceTried = !c.source || counted.length > FIX_TRIES_MAX || counted.some((x) => !x.source || x.source === c.source);
+  if (triesSpent(counted, c.head) && sourceTried) {
     return { call: 'stuck', why: `still ${c.check ? 'failing the check' : 'in conflict'} after ${tries(counted.length)}${last?.outcome ? `; the last try ${last.outcome}` : ''}` };
   }
+  // needs-you lists this one as its own base-fix-start item (needs-you.mjs), so `start` marks it.
   if ((rec?.start?.failed ?? 0) >= START_TRIES_MAX) {
-    return { call: 'stuck', why: `its fix worker could not be started in ${rec.start.failed} tries; the last: ${rec.start.why}` };
+    return { call: 'stuck', start: true, why: `its fix worker could not be started in ${rec.start.failed} tries; the last: ${rec.start.why}` };
   }
-  return { call: 'spawn', fix: { try: counted.length + 1, of: FIX_TRIES_MAX, head: c.head, source: c.source, files: c.files ?? null, ...(c.check ? { check: c.check } : {}) } };
+  return { call: 'spawn', fix: { try: counted.length + 1, of: tryOf(counted.length + 1), head: c.head, source: c.source, files: c.files ?? null, ...(c.check ? { check: c.check } : {}) } };
 }
 
 // How many times a due merge try's spawn may fail or be refused before the conflict is the person's.

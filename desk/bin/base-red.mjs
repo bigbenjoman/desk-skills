@@ -5,11 +5,13 @@
 // starts the repair ticket where config allows (pass.mjs).
 //
 //   base-red.mjs check --branch <name> [--repo <owner/name>] [--state <dir>] [--by <merger>] [--cache <file>] [--keys <k1,k2,…>]
-//       one JSON line, { state: red | green | unknown | unread | none, checks?, why?, line? }, exit 0. It
+//       one JSON line, { state: red | green | unknown | no_ci | unread | none, checks?, why?, line? }, exit 0. It
 //       keeps <state>/base-red.json while the base is red, removes it once it is green, unknown (no
 //       check read red, so the driver merges as before) or nothing is required, and leaves it as it
 //       was only when the base could not be read. So a red spell ends with the driver's hold, and the
-//       next red is a spell of its own with its own since. With
+//       next red is a spell of its own with its own since. A feature base (checksFor) is read by §4
+//       Base checks where that row names any, and reads no_ci where its tip has had no run of them for
+//       NO_CI_MS (noCi), kept in <state>/base-no-ci.json for needs-you's one item until a read is not. With
 //       --cache, the commits and the completed check runs it read are kept in <file> for the next loop
 //       (cachedRead, read-cache.mjs), and the reads that cannot be kept go with the ETag of their last
 //       answer, so one that has not changed is a 304 the rate limit does not count (condGet). With --keys (the ticket keys of the PRs the driver may merge), a red
@@ -88,12 +90,12 @@ export function readBaseRed(state) {
 export const STALE_MS = 30 * 60 * 1000;
 // The record while it is current: written within STALE_MS of `now`, and for `branch` where one is given
 // (the base this batch merges into now). Else null, as for no record.
-export function liveBaseRed(state, { branch = null, now = Date.now() } = {}) {
-  const r = readBaseRed(state);
+const live = (r, { branch = null, now = Date.now() } = {}) => {
   if (!r || (branch != null && r.branch !== branch)) return null;
   const at = Date.parse(r.at);
   return Number.isFinite(at) && now - at <= STALE_MS ? r : null;
-}
+};
+export const liveBaseRed = (state, o) => live(readBaseRed(state), o);
 
 // Where a required check stands on `branch`: each one's newest completed run, read commit by commit down
 // the branch's first-parent line from its tip, at most WALK commits. `read` gives
@@ -302,6 +304,38 @@ export function baseRerun(r, { reran = [], view, status, perm, notes = () => nul
   return { rerun: fresh, timeouts: [...new Set(outs)].map((job) => ({ job, at })), why: `its failed run${plural(fresh)} ${fresh.join(', ')} failed at ${named}, the runner's and not the code's, so ${fresh.length === 1 ? 'it is' : 'they are'} re-run once before any repair is admitted` };
 }
 
+// The checks `branch` is read by: on a feature base (any branch but `home`, §0 Default branch), §4 Base
+// checks where that row names any, as tests.yml's push runs on the default branch alone and a promotion
+// PR's runs are not the base's (ghRead); else §4 Required checks.
+export function checksFor(branch, { home, required = [], base = [] }) {
+  const feature = home != null && branch !== home && base.length > 0;
+  return { checks: feature ? base : required, feature };
+}
+// When the driver first read `sha` as `branch`'s tip: `was` (the kept { branch, sha, at }) while the tip
+// is the same, else now.
+export const tipSeen = (was, branch, sha, at) => (was?.branch === branch && was.sha === sha && typeof was.at === 'string' ? was : { branch, sha, at });
+// How long a feature base's tip may have no run of a check it is read by before it has no CI.
+export const NO_CI_MS = 30 * 60 * 1000;
+export const TIP_FILE = 'base-tip.json';
+export const NO_CI_FILE = 'base-no-ci.json';
+// A feature base whose tip has no run, of any status, of any of `checks` NO_CI_MS after it was first read
+// (`seen`, tipSeen) has no CI on its head: what would read unknown, or green from below the tip, reads
+// { state: 'no_ci', sha, since, checks } instead, which the driver merges on as on unknown. Red stays red.
+export function noCi(s, { checks, tipRuns, seen, now = Date.now() }) {
+  if (!(s.state === 'unknown' || (s.state === 'green' && s.tip_pending)) || !Array.isArray(tipRuns) || !seen) return s;
+  if (tipRuns.some((r) => checks.includes(r?.name))) return s;
+  const at = Date.parse(seen.at);
+  if (!Number.isFinite(at) || now - at < NO_CI_MS) return s;
+  return { state: 'no_ci', sha: seen.sha, since: seen.at, checks,
+    why: `no run of ${checks.map((c) => `"${c}"`).join(', ')} on the tip ${short(seen.sha)} since it was first read at ${seen.at}` };
+}
+// The no-CI record while it is current (live); else null.
+export function liveNoCi(state, o) {
+  let r;
+  try { r = JSON.parse(readFileSync(join(state, NO_CI_FILE), 'utf8')); } catch { return null; }
+  return r && typeof r.branch === 'string' ? live(r, o) : null;
+}
+
 // The record to keep for state `s` read now, carrying `since` from the one before while it is red.
 export function nextRecord(was, s, { branch, merges, at }) {
   if (s.state !== 'red') return null;
@@ -471,16 +505,29 @@ if (isMain) {
   const branch = flag('--branch');
   const repo = flag('--repo') ?? E.ghRepo();
   const state = flag('--state') ?? E.stateDir();
-  const required = [].concat(E.configValues('required-checks') ?? []).filter((c) => c && !E.isNone(c));
+  const names = (id) => [].concat(E.configValues(id) ?? []).filter((c) => c && !E.isNone(c));
+  const { checks: required, feature } = checksFor(branch, { home: E.configValue('default-branch'), required: names('required-checks'), base: names('base-checks') });
   // A cache shared across repos would answer one repo's SHA from another's, so its keys are repo-scoped
   // by living in the repo's own state directory, which the driver passes.
   const cache = openCache(flag('--cache') || null);
   // The tip's SHA is kept with a green read, so a repair closed on that read is not closed again on it.
   const base = cachedRead(ghRead(repo, { cache, branch }), cache, required);
-  let tipSha = null;
-  const read = { ...base, tip: (b) => { const t = base.tip(b); tipSha = t?.sha ?? null; return t; } };
-  const s = required.length ? baseState({ required, branch, read, was: readBaseRed(state) }) : { state: 'none' };
+  let tipSha = null, tipRuns = null;
+  const read = { ...base,
+    tip: (b) => { const t = base.tip(b); tipSha = t?.sha ?? null; return t; },
+    runs: (sha) => { const r = base.runs(sha); if (sha === tipSha) tipRuns = r; return r; } };
+  let s = required.length ? baseState({ required, branch, read, was: readBaseRed(state) }) : { state: 'none' };
   cache.save();
+  if (feature && tipSha && s.state !== 'unread') {
+    let was = null;
+    try { was = JSON.parse(readFileSync(join(state, TIP_FILE), 'utf8')); } catch { /* none kept yet */ }
+    const seen = tipSeen(was, branch, tipSha, new Date().toISOString());
+    if (seen !== was) { mkdirSync(state, { recursive: true }); writeFileSync(join(state, TIP_FILE), `${JSON.stringify(seen)}\n`); }
+    s = noCi(s, { checks: required, tipRuns, seen });
+  }
+  const noCiPath = join(state, NO_CI_FILE);
+  if (s.state === 'no_ci') { mkdirSync(state, { recursive: true }); writeFileSync(noCiPath, `${JSON.stringify({ branch, sha: s.sha, since: s.since, checks: s.checks, at: new Date().toISOString() })}\n`); }
+  else if (s.state !== 'unread' && existsSync(noCiPath)) rmSync(noCiPath, { force: true });
   const path = baseRedPath(state);
   if (s.state === 'red') {
     const merges = lastMerges(readLog(), repo, flag('--by'), MERGES_SHOWN, readGreen(state, branch));
