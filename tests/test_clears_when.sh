@@ -508,6 +508,7 @@ check "DS-349 AC8 a finished run: requeued with no person, and the report names 
   '[ "$(field R-1 state)" = "\"triaged\"" ] && grep -q "R-1: \"Actions run 41048026730 completed, conclusion failure\" holds: requeued" <<< "$out"'
 check "DS-349 AC8 the next worker is told the run's conclusion" \
   '[ "$(field R-1 cleared.what)" = "\"Actions run 41048026730 completed, conclusion failure\"" ] && [ "$(field R-1 prev_park.question)" = "\"waiting on e2e run 41048026730\"" ]'
+check "DS-1093 the requeue keeps the run the park cleared on, which the next harvest reads" '[ "$(field R-1 prev_park.clears_when.run)" = 41048026730 ]'
 check "DS-349 AC9 a run in progress: the park stays, and the report shows it waiting" \
   '[ "$(field R-2 state)" = "\"parked\"" ] && grep -q "R-2: waiting on \"Actions run 41048026731 completed\" (still in_progress): left parked" <<< "$out"'
 check "DS-349 a run that cannot be read leaves the park and is named" \
@@ -764,7 +765,14 @@ console.log([p('after 2026-12-01T11:00:00+01:00'), at('2026-12-01T09:59:59Z'), a
   JSON.stringify(transientClear('the rate limit resets at 2026-12-01T07:00:00Z', now)),
   JSON.stringify(transientClear('waiting on the GitHub Actions run #41048026799', now)),
   JSON.stringify(transientClear('it resets at 2026-12-01T10:00:00Z', now))].join('|'));
+console.log([transientClear('Waiting on CI run 991; then Ben needs to run npm install and push', now),
+  transientClear('Waiting for CI run 41048026799, awaiting approval', now),
+  transientClear('the usage limit resets at 2026-02-30T10:00:00Z', Date.parse('2026-02-01T00:00:00Z')),
+  p('after 2026-02-30T10:00:00Z').includes('is not a real time')].map((x) => JSON.stringify(x)).join('|'));
 ")
+r2=$(tail -1 <<< "$r"); r=$(head -1 <<< "$r")
+check "DS-1093 a run wait with a later step for the person, or awaiting approval, is not a timer" '[ "$(cut -d"|" -f1,2 <<< "$r2")" = "null|null" ]'
+check "DS-1093 a date no calendar has is neither an after nor a reset" '[ "$(cut -d"|" -f3,4 <<< "$r2")" = "null|true" ]'
 check "DS-1093 after reads its zone, and holds from that instant" \
   '[ "$(cut -d"|" -f1-3 <<< "$r")" = "{\"ok\":true,\"cond\":{\"kind\":\"after\",\"at\":\"2026-12-01T10:00:00.000Z\"}}|{\"holds\":false}|{\"holds\":true}" ]'
 check "DS-1093 an after with no zone, or not a real time, is refused" '[ "$(cut -d"|" -f4,5 <<< "$r")" = "true|true" ]'

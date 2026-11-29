@@ -65,8 +65,14 @@ import { fileURLToPath } from 'node:url';
 const QUOTED = '(?:"[^"]+"|\'[^\']+\'|`[^`]+`)';
 // A time with its zone, so every pass reads the same instant.
 const ISO_TIME = '\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d(?::\\d\\d(?:\\.\\d+)?)?(?:Z|[+-]\\d\\d:\\d\\d)';
+// ms, or NaN for a date no calendar has: Date.parse rolls 2026-02-30 over into March.
+function realTime(iso) {
+  const [y, mo, d] = iso.slice(0, 10).split('-').map(Number);
+  const day = new Date(Date.UTC(y, mo - 1, d));
+  return day.getUTCMonth() === mo - 1 && day.getUTCDate() === d ? Date.parse(iso.toUpperCase()) : NaN;
+}
 function afterCond(raw) {
-  const ms = Date.parse(raw.toUpperCase());
+  const ms = realTime(raw);
   return Number.isNaN(ms) ? { why: `"${raw}" is not a real time` } : { kind: 'after', at: new Date(ms).toISOString() };
 }
 const FORMS = [
@@ -125,7 +131,7 @@ export const recorded = (c) => !!c?.kind && c.kind !== 'none' && c.kind !== UNRE
 
 // The furthest off an after condition harvest records: a later time is recorded this far from `now`
 // (ms), so a reset misread as days away is tried again within a day rather than left unseen.
-export const AFTER_CAP_MS = 24 * 60 * 60 * 1000;
+const AFTER_CAP_MS = 24 * 60 * 60 * 1000;
 export const capAfter = (c, now) => (c?.kind === 'after' && Date.parse(c.at) - now > AFTER_CAP_MS
   ? { ...c, at: new Date(now + AFTER_CAP_MS).toISOString() } : c);
 
@@ -133,15 +139,16 @@ export const capAfter = (c, now) => (c?.kind === 'after' && Date.parse(c.at) - n
 // recorded no condition: a usage or rate limit's reset time, still ahead, is after that time, and a CI
 // run waited on is that run completed. A reset reads as ISO with its zone, or as usage-limit.mjs
 // resetText prints it ("2026-12-01 10:00 UTC"). null for any other park, or one that asks the person
-// for a step (asksStep).
+// for a step: asksStep, a later step named for someone (then Ben needs to run …, then run …), or an
+// approval (the person's to give, whatever finishes first).
 const LIMIT_WORDS = /\b(?:usage|rate)[- ]limits?\b|\bquota\b|\bout of (?:usage|credits)\b/i;
 const RESET_AT = new RegExp(`\\b(?:resets?|lifts?)\\b[^.;\\n]{0,40}?(?:(${ISO_TIME})|(\\d{4}-\\d\\d-\\d\\d)[ T](\\d\\d:\\d\\d(?::\\d\\d)?)\\s*UTC\\b)`, 'i');
 const CI_RUN = /\b(?:wait(?:s|ing)?\s+(?:on|for)|until)\s+(?:the\s+)?(?:(?:CI|GitHub Actions|Actions|workflow|e2e|evidence)\s+)?run\s+#?(\d+)\b/i;
 export function transientClear(question, now) {
   const q = String(question ?? '');
-  if (asksStep(q)) return null;
+  if (asksStep(q) || /\bapprov(?:e|al|ed)\b/i.test(q) || new RegExp(`\\b(?:needs? to|has to|must|then)\\s+${ASK_VERB}`, 'i').test(q)) return null;
   const reset = LIMIT_WORDS.test(q) ? RESET_AT.exec(q) : null;
-  const at = reset ? Date.parse(reset[1] ? reset[1].toUpperCase() : `${reset[2]}T${reset[3]}Z`) : NaN;
+  const at = reset ? realTime(reset[1] ?? `${reset[2]}T${reset[3]}Z`) : NaN;
   if (at > now) return capAfter({ kind: 'after', at: new Date(at).toISOString() }, now);
   const run = CI_RUN.exec(q);
   return run ? { kind: 'run-completed', run: Number(run[1]) } : null;
