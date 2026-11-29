@@ -259,6 +259,17 @@ Things that are not in that file and matter here:
   you can name file by file, which is lane A. Before writing lane C or D on a size signal, state
   what is genuinely missing *given what already exists*. If \`prior_art\` is non-empty and the lane
   is still C or D, \`lane_reason\` must say why the prior art does not shrink it.
+- **Check for existing coverage: code on $BASE that already does what the ticket asks**, in another
+  directory or suite as well as in \`files_in_scope\`. From the ticket's outcome and its Build on
+  section (or, with neither, its acceptance criteria), list the concrete targets it names: routes,
+  pages, commands, endpoints, file globs. Search this repo's own files for code already exercising
+  them: tests, e2e suites, journey or harness definitions, CI workflows (\`git grep -n <target> $BASE\`,
+  \`git ls-tree -r --name-only $BASE\` for the suites there are). For each place that does, add an
+  \`existing_coverage\` entry: its repo-relative \`path\` (the file or directory on $BASE), \`target\`
+  (the plural noun the counts count, and what that place does with them, e.g. "routes already scanned
+  by its journeys"), \`covered\` (how many of the ticket's targets it exercises) and \`total\` (how many
+  targets the ticket names). Count, do not estimate: the script works out the share, and a ticket
+  half covered or more is refused for the person to decide on. A place covering none is no entry.
 - **"Already fixed" is not a lane, and not a question.** For each acceptance criterion the code on
   $BASE seems to satisfy, add an \`already_met\` entry naming the criterion and the file:line that
   satisfies it, and keep the lane you would otherwise pick. When every criterion is met, set
@@ -296,6 +307,7 @@ Write ONLY this JSON to $OUT — no prose, no code fence:
   "verify_only": <true only when every acceptance criterion is in already_met>,
   "drafted_criteria": <null when the ticket has an Acceptance criteria section; otherwise ["Given <state>, when <action>, then <testable result>", one per outcome its goal and proposal state], or [] when its text states no testable outcome>,
   "prior_art": ["<branch or PR that already touches these files, and in one clause what it does — opposite intent, same intent, or partial. Empty if none found.>"],
+  "existing_coverage": [{"path": "<file or directory on $BASE>", "target": "<the plural noun counted, and what it does with them>", "covered": <how many of the ticket's targets it exercises>, "total": <how many targets the ticket names>}],
   "blocker_needs": {"<KEY of an open blocker>": {"needs": "build|merge|none", "why": "<one line>"}},
   "ben_steps": [{"step": "<a step only the user can take, from the routing file's list>", "blocker": "<the proposed blocker ticket's summary: what the user does, and what it unblocks>"}],
   "renders": <true if the change alters what a user sees, so Stage 5 evidence is required>,
@@ -305,7 +317,7 @@ Write ONLY this JSON to $OUT — no prose, no code fence:
 }
 
 files_in_scope drives collision detection across the batch, so be concrete and do not pad it.
-unknowns, already_met and needs_services are [] when there are none.
+unknowns, already_met, existing_coverage and needs_services are [] when there are none.
 drafted_criteria is written into the ticket as desk's draft, so draft each from the ticket's own words:
 a value, name or number its text does not hold is never guessed, and an outcome it leaves open is not one.
 ben_steps is [] when the ticket needs no step only the user can take.
@@ -403,14 +415,21 @@ if (n !== undefined && !(n && typeof n === 'object' && !Array.isArray(n) && Obje
 CALLS_END
 # Only the questions the user must answer stay in `unknowns`, as strings every reader of the record
 # takes them as; each call taken on its recommendation goes to `decided`, logged when the ticket is
-# admitted. `verify_only` holds only with criteria named in `already_met`.
-node --input-type=module - "$OUT" "$DESK_RUN_BIN" <<'CALLS_END' || { echo "FAIL: $TICKET triage record's questions could not be split" >&2; exit 1; }
+# admitted. `verify_only` holds only with criteria named in `already_met`. `existing_coverage` keeps
+# only findings with whole counts (batch-state.mjs coverageOf) whose path is on the base, each with its share.
+node --input-type=module - "$OUT" "$DESK_RUN_BIN" "$BASE" <<'CALLS_END' || { echo "FAIL: $TICKET triage record's questions could not be split" >&2; exit 1; }
 import { readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-const [out, bin] = process.argv.slice(2);
+const [out, bin, base] = process.argv.slice(2);
 const { triageCalls } = await import(pathToFileURL(join(bin, 'decisions.mjs')).href);
+const { coverageOf, coverageLine } = await import(pathToFileURL(join(bin, 'batch-state.mjs')).href);
 const d = JSON.parse(readFileSync(out, 'utf8'));
+const onBase = (p) => spawnSync('git', ['cat-file', '-e', `${base}:${p.replace(/^\.\/+|\/+$/g, '')}`], { stdio: 'ignore' }).status === 0;
+const coverage = coverageOf(d).filter((c) => onBase(c.path));
+d.existing_coverage = coverage.map(({ path, target, covered, total, share }) => ({ path, target, covered, total, share }));
+for (const c of coverage) console.log(`[triage] ${d.ticket}  existing coverage: ${coverageLine(c)}`);
 const { ask, taken } = triageCalls(d);
 d.unknowns = ask;
 d.decided = taken;

@@ -16,37 +16,113 @@
 //
 // The page and its state live in ~/.desk-autopilot/digest/ (DESK_DIGEST_DIR overrides). Exits 0 once
 // recorded, 11 (show the person) on anything it refuses: EXIT in batch-state.mjs.
-import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
+import {
+  ASK_LEDGER_ENV,
+  askId,
+  ledgerOnIn,
+  recordAsks,
+} from './ask-ledger.mjs';
+import {
+  heldBehindOf,
+  isHeld,
+  localDay,
+  openUnknowns,
+  planFirst,
+  planFirstDue,
+  planFirstPutOff,
+  planFirstWaits,
+  sessionClaim,
+  settlesByScript,
+} from './batch-state.mjs';
+import { namedBatches } from './batches.mjs';
+import { takeBorrowLock } from './borrow.mjs';
+import { planFirstWaitMs } from './claims.mjs';
+import { describeCond } from './clears-when.mjs';
+import {
+  CHECKIN_TIME,
+  checkinTimesOf,
+} from './config-schema.mjs';
+import { readHanded } from './decider.mjs';
+import * as E from './desk-env.mjs';
+import {
+  STALL_FOR,
+  newHoldPrs,
+  stalledPrs as stalledOf,
+} from './desk-q-model.mjs';
+import { unreadableFollowOn } from './harvest.mjs';
+import {
+  SIGNIN_STALL,
+  browserSignins,
+} from './health.mjs';
+import { handedByIntake } from './intake.mjs';
+import {
+  jiraSearch,
+  keySearch,
+} from './jira-search.mjs';
+import {
+  changeLine,
+  isDecided,
+  overrideEvent,
+  recordLeverDecision,
+} from './lever-changes.mjs';
+import {
+  appendChecked as appendCheckedLeverLog,
+  isStateChange,
+  read as readLeverLog,
+  stampAfter,
+} from './lever-log.mjs';
+import {
+  pageState as leversPageState,
+  refresh as refreshLevers,
+} from './levers-refresh.mjs';
+import { leversDir } from './levers-view.mjs';
+import { digestNotes } from './maintenance.mjs';
+import {
+  followCheckText,
+  followChecks,
+  parkClaim,
+} from './needs-you.mjs';
+import {
+  NOT_NOW,
+  clearPutOff,
+  lookup,
+  readRegister,
+} from './not-now.mjs';
+import {
+  readQueueMoves,
+  readWarnings,
+} from './pass-metrics.mjs';
+import {
+  PRODUCTION_BROKEN,
+  approve,
+  promotionFor,
+  promotionInputs,
+  promotionQuestion,
+  promotionSlot,
+  recordOffered,
+} from './promotion.mjs';
+import {
+  pushedAsks,
+  raisedOf,
+} from './question-arms.mjs';
+import {
+  attachArchive,
+  everyTicket,
+} from './queue-store.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import { userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as E from './desk-env.mjs';
-import { CHECKIN_TIME, checkinTimesOf } from './config-schema.mjs';
-import { jiraSearch, keySearch } from './jira-search.mjs';
-import { describeCond } from './clears-when.mjs';
-import { isHeld, heldBehindOf, settlesByScript, localDay, openUnknowns, planFirst, sessionClaim, planFirstDue, planFirstWaits, planFirstPutOff } from './batch-state.mjs';
-import { planFirstWaitMs } from './claims.mjs';
-import { stalledPrs as stalledOf, STALL_FOR, newHoldPrs } from './desk-q-model.mjs';
-import { followChecks, followCheckText, parkClaim } from './needs-you.mjs';
-import { namedBatches } from './batches.mjs';
-import { takeBorrowLock } from './borrow.mjs';
-import { readRegister, lookup, clearPutOff, NOT_NOW } from './not-now.mjs';
-import { digestNotes } from './maintenance.mjs';
-import { readHanded } from './decider.mjs';
-import { readWarnings, readQueueMoves } from './pass-metrics.mjs';
-import { unreadableFollowOn } from './harvest.mjs';
-import { attachArchive, everyTicket } from './queue-store.mjs';
-import { browserSignins, SIGNIN_STALL } from './health.mjs';
-import { handedByIntake } from './intake.mjs';
-import { PRODUCTION_BROKEN, promotionSlot, promotionFor, promotionInputs, promotionQuestion, recordOffered, approve } from './promotion.mjs';
-import { read as readLeverLog, appendChecked as appendCheckedLeverLog, isStateChange, stampAfter } from './lever-log.mjs';
-import { changeLine, overrideEvent, isDecided, recordLeverDecision } from './lever-changes.mjs';
-import { leversDir } from './levers-view.mjs';
-import { pageState as leversPageState, refresh as refreshLevers } from './levers-refresh.mjs';
-import { recordAsks, ledgerOnIn, askId, ASK_LEDGER_ENV } from './ask-ledger.mjs';
-import { pushedAsks, raisedOf } from './question-arms.mjs';
 
 export const DEFAULT_TIMES = ['08:00', '17:00'];
 export { PRODUCTION_BROKEN };
@@ -665,7 +741,8 @@ const who = () => {
 
 // Records an answer through the named repo's answer.mjs, as an answer given there would be. The page
 // lists a ticket once, its triage unknowns joined into one item, so the answer settles all of them.
-export function answer({ slug, ticket, text, dir = digestDir(), list = repos(), bin = E.runBin(), now = new Date() }) {
+// `decision` marks it as the person's ruling (answer.mjs --decision) where it answers no open question.
+export function answer({ slug, ticket, text, decision = false, dir = digestDir(), list = repos(), bin = E.runBin(), now = new Date() }) {
   const r = batchFor(list, slug, ticket);
   if (!r) return { ok: false, why: `no repo ${slug} in the digest (it has no queue and no decision log)` };
   const question = openQuestions(r).find((q) => q.ticket === ticket);
@@ -674,7 +751,7 @@ export function answer({ slug, ticket, text, dir = digestDir(), list = repos(), 
   const config = join(E.deskConfigRoot(), 'repos', slug, 'config.md');
   let out;
   try {
-    out = execFileSync('node', [join(bin, 'answer.mjs'), ticket, '--all', text], {
+    out = execFileSync('node', [join(bin, 'answer.mjs'), ticket, '--all', ...(decision ? ['--decision'] : []), text], {
       encoding: 'utf8', env: { ...process.env, DESK_AUTOPILOT_STATE: r.state, DESK_QUEUE: r.queue, [ASK_LEDGER_ENV]: ledgerOnIn(slug) ? 'on' : 'off', ...(existsSync(config) ? { DESK_CONFIG: config } : {}) }, stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (e) { return { ok: false, why: `answer.mjs refused: ${`${e.stdout ?? ''}${e.stderr ?? ''}`.trim()}` }; }

@@ -193,6 +193,16 @@ fieldtree git2 'why: "fetching the head failed: fatal: git upload-pack: not our 
 cmp "$T/git1" "$T/git2"
 check "DS-819 AC3 git's two wordings of one refused fetch are not reported" "$same0"
 
+# DS-1072 AC6 a stack frame in the tree's pass.mjs at another line, as a head that only moved lines prints
+# it, is the same frame; an error whose text differs at the same frame is still listed.
+fieldtree frame1 'why: `boom at ${import.meta.url}:4909:40`' 'Error: boom\n    at main (${import.meta.url}:4909:40)\n    at run (${import.meta.url.slice(7)}:242:24)'
+fieldtree frame2 'why: `boom at ${import.meta.url}:5710:40`' 'Error: boom\n    at main (${import.meta.url}:5710:40)\n    at run (${import.meta.url.slice(7)}:1043:24)'
+cmp "$T/frame1" "$T/frame2"
+check "DS-1072 AC6 a stack frame whose line number alone differs between the trees is not reported" "$same0"
+fieldtree frame3 'why: `bang at ${import.meta.url}:5710:40`' 'Error: bang\n    at main (${import.meta.url}:5710:40)\n    at run (${import.meta.url.slice(7)}:1043:24)'
+cmp "$T/frame1" "$T/frame3"
+check "DS-1072 AC6 an error whose text differs at a stack frame is still listed" '[ $rc = 1 ] && echo "$out" | grep -qxF "  output base: Error: boom" && echo "$out" | grep -qxF "  output head: Error: bang" && echo "$out" | grep -qF "queue A-1 why: base \"boom at file://<TREE>/desk/bin/pass.mjs:<LINE>\""'
+
 # A queue stamp an hour apart on the two trees, as one written late under load is; and one set on the head only.
 fieldtree stamp1 'updated_at: new Date(now).toISOString(), spawned_at: now, last_start: new Date(now).toISOString(), cloud: { started: new Date(now).toISOString() }' 'A-1 running'
 fieldtree stamp2 'updated_at: new Date(now + 3600e3).toISOString(), spawned_at: now + 3600e3, last_start: new Date(now + 3600e3).toISOString(), cloud: { started: new Date(now + 3600e3).toISOString() }' 'A-1 running'

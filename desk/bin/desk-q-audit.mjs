@@ -28,7 +28,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { addFindings, findingEntry, parseFinding } from './desk-findings.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
-import { cloudSessionLive, runsInCloud } from './pass/shared.mjs';
+import { runsInCloud } from './pass/shared.mjs';
 
 export const INVARIANTS = ['render', 'counts', 'workers', 'ready-hold', 'finishing', 'conflict', 'cap', 'needs', 'width'];
 
@@ -51,9 +51,10 @@ export function sectionsOf(rows) {
 }
 
 // The hold a ready row's wait words (desk-q startWait) name, as pass-metrics.mjs heldBy's reasons:
-// collision, memory, lock, usage, slots or other, `none` for a row with no hold.
+// collision, memory, lock, usage, slots, archive or other, `none` for a row with no hold.
 export function shownHold(wait) {
   if (wait == null) return 'none';
+  if (/^waits for you to archive cloud session /.test(wait)) return 'archive';
   if (/\(collides on |\(shared files\)/.test(wait)) return 'collision';
   if (/\bmemory\b/.test(wait)) return 'memory';
   if (/\btest (lock|suite)\b/.test(wait)) return 'lock';
@@ -79,6 +80,20 @@ export function headerCounts(text) {
   return Object.fromEntries(HEADER_COUNTS.map(([name, f]) => [name, f(t)]));
 }
 
+// A running cloud ticket's session is in use until it is recorded abandoned: the pass watches one whose
+// session id it could not record for its PR as well (pass.mjs startCloud).
+const cloudInUse =(t) => !t?.cloud?.abandoned_at;
+
+// Whether running ticket `t` holds a worker, the one test desk-q's screens and this audit share: a
+// cloud session in use, or a local session the registry (`liveSids`, its live session ids) lists. A
+// local ticket with no session recorded cannot be checked against the registry, so both sides count it
+// as holding one. With the registry unread (`liveSids` null), a local ticket's answer is null: not known.
+export const workerLive = (t, liveSids) => (runsInCloud(t) ? cloudInUse(t)
+  : !t?.session_id || (liveSids ? liveSids.has(t.session_id) : null));
+// Whether queue `q`'s base conflict fix holds a worker: it is running and the registry lists its
+// session; null where one runs and the registry is unread.
+export const baseFixLive = (q, liveSids) => (!q?.base_fix?.running ? false : liveSids ? liveSids.has(q.base_fix.running) : null);
+
 // Home's three needs-you figures, from its plain lines (head, rows and foot, as desk-q overviewParts
 // draws them): `header` the first line's count, `cells` each repo row's NEEDS YOU count, read up to the
 // column's right-aligned heading with any "(+N put off)" left out, and `key` the key line's count, null
@@ -97,22 +112,21 @@ export function homeNeedsOf({ head, rows, foot }) {
   return { header, cells, key: k ? Number(k[1] ?? k[2]) : null };
 }
 
-// The live sessions of a place's batches: each running ticket on this computer whose session the
-// registry holds, each batch's running base conflict fix it holds, and each running ticket in a cloud
-// session that is in use (pass/shared.mjs runsInCloud, cloudSessionLive).
+// The live sessions of a place's batches: each running ticket that holds a worker (workerLive) and
+// each batch's base conflict fix that does (baseFixLive).
 export function liveWorkers(batches, liveSids) {
   let local = 0, cloud = 0;
   for (const b of batches) {
     for (const t of b.tickets ?? []) {
-      if (t?.state !== 'running') continue;
-      if (runsInCloud(t)) { if (cloudSessionLive(t)) cloud += 1; } else if (t.session_id && liveSids.has(t.session_id)) local += 1;
+      if (t?.state !== 'running' || !workerLive(t, liveSids)) continue;
+      if (runsInCloud(t)) cloud += 1; else local += 1;
     }
-    if (b.base_fix?.running && liveSids.has(b.base_fix.running)) local += 1;
+    if (baseFixLive(b, liveSids)) local += 1;
   }
   return { local, cloud };
 }
 
-const NAMED_HOLDS = ['memory', 'lock', 'usage'];
+const NAMED_HOLDS = ['memory', 'lock', 'usage', 'archive'];
 
 const checks = {
   render: (v) => (v.renders ?? []).map((r) => `${r.view} does not render: ${r.error}`),

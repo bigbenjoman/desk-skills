@@ -151,7 +151,7 @@ export function conflictFilesIn(o) {
 // so a later review can tell a finding it cleared from one that survived it; a protected-files try the
 // files it judged, so none is sent to a worker twice; a renames try its renames; a conflict try the base
 // it was read against.
-export const fixTryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(f.gaps?.length ? { gaps: f.gaps } : {}) }
+export const fixTryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(f.gaps?.length ? { gaps: f.gaps } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
   : f.kind === 'protected' ? { paths: f.paths } : f.kind === 'renames' ? { renames: f.renames }
     : f.kind === 'conflict' && f.base_sha ? { base_sha: f.base_sha, merge_base: f.merge_base } : {});
 
@@ -212,7 +212,7 @@ export const liveReadsUnparsed = (readRow) => (readRow.errors.length
 export const reviewOnlyTry = (t) => Boolean(t?.fix && !t.fix.finished && t.fix.kind === 'rereview');
 // A cloud ticket runs in the cloud until its PR is read (advanceCloud records result.pr and
 // cloud.pr_at), and its branch is then on origin. A fix try of a kind the session can work from what
-// the PR shows (CLOUD_FIX_KINDS) goes back to that session (cloudFixRoute), or to a new cloud session
+// the PR shows (cloudTakes) goes back to that session (cloudFixRoute), or to a new cloud session
 // on the PR's branch where it is gone, and runs in the cloud while it is out (`cloud.fix`, fixInCloud).
 // Any other work after the PR, another kind of fix try or a rework, is a local worker's on that branch
 // at origin's tip (setup-worktree.sh with DESK_BRANCH_FROM_ORIGIN), which pushes there. cloud.pr_at
@@ -240,9 +240,13 @@ export const verdictHandle = (t, pr, handle) => {
   return [...(Array.isArray(handle) ? handle : String(handle).split(',').map((l) => l.trim()).filter(Boolean)), opener];
 };
 // The fix tries a cloud session takes on its own PR: review findings and gaps, red checks and a
-// reviewer's threads, each of which the PR shows it. A conflict, a sync, a person's call and the
-// review and capture tries need this computer.
+// reviewer's threads, each of which the PR shows it; and a conflict with the base (cloudTakes). A sync,
+// a person's call, a merged-tree check and the review and capture tries need this computer.
 export const CLOUD_FIX_KINDS = ['review', 'checks', 'feedback'];
+// A conflict try goes to the session too: merging the base into the PR's branch needs only
+// that branch. One the §4 Merged-tree check holds (`check`) runs that check's command, which only this
+// computer has, and stays a local worker's.
+export const cloudTakes = (f) => CLOUD_FIX_KINDS.includes(f?.kind) || (f?.kind === 'conflict' && !f.check);
 // A fix try out to a cloud session: `cloud.fix`, on a session not recorded abandoned. A stopped session
 // (queue.mjs stopCloud) keeps its `cloud.fix`, which a requeue keeps too, and a local worker started on
 // the try after it must not count as running in the cloud.
@@ -253,21 +257,32 @@ export const cloudSessionLive = (t) => Boolean(t?.cloud?.session) && !t.cloud.ab
 // The session a local start of ticket `t` must wait on, or null: an unfinished fix try that writes to its
 // cloud PR's branch (any but a review or capture try), while that PR's session is not among `archived`
 // (cloud-worker.mjs readArchived). Recorded abandoned is not enough: nothing here can end a cloud
-// session, so until the person archives it, it may still push to the branch. -> its URL or id
+// session, so until the person archives it, it may still push to the branch. The one exception is a
+// conflict try (any: cloudFixRoute sends each to a live session first) on a session recorded abandoned after a fix try was sent to
+// it (`abandoned_after_send`: no push and no reply in its window, cloud-worker.mjs cloudFixWait, or a
+// send that failed): it starts elsewhere at once, and the archive item on needs-you is housekeeping. Its
+// new writer guards against a late push from it instead (pass.mjs lateCloudPush, and a new session's
+// leased pushes, cloud-worker.mjs cloudFixPrompt). A session recorded abandoned any other way (a stop,
+// or the archive wait's own abandoning) was sent nothing, so it is still waited on. -> its URL or id
 export function cloudArchiveWait(t, archived) {
   const f = t?.fix, s = t?.cloud?.session;
   if (!cloudPrHere(t) || !f || f.finished || ['rereview', 'capture'].includes(f.kind) || !s || archived.has(s)) return null;
+  if (f.kind === 'conflict' && t.cloud.abandoned_at && t.cloud.abandoned_after_send) return null;
   return t.cloud.url ?? s;
 }
 // Where a cloud ticket's unfinished fix try on its PR goes, decided as its turn in the spawn loop comes:
 // 'send' to its live session (cloud-worker.mjs sendCloud), 'new' for a new cloud session on the PR's
 // branch where it has none, or null for a local worker: not a cloud PR's, a kind no session takes, a
 // resume or handoff (which run here), or with the effort lever on (`effort`), which no cloud session
-// can be given.
+// can be given. A conflict try on a live session is sent to it whatever else holds (issue-1743 AC1):
+// one the merged-tree check holds, a resume or handoff, or with the effort lever on. Otherwise it would
+// wait on the archive and its session be abandoned with nothing sent; sent, it is given up on only once
+// its window passes or the send fails (`abandoned_after_send`), and then runs here as before.
 export function cloudFixRoute(t, { effort = false } = {}) {
   const f = t?.fix;
-  if (!cloudPrHere(t) || !f || f.finished || !CLOUD_FIX_KINDS.includes(f.kind)) return null;
-  if (toResume(t) || toHandoff(t) || effort) return null;
+  if (!cloudPrHere(t) || !f || f.finished) return null;
+  if (f.kind === 'conflict' && cloudSessionLive(t)) return 'send';
+  if (!cloudTakes(f) || toResume(t) || toHandoff(t) || effort) return null;
   return cloudSessionLive(t) ? 'send' : 'new';
 }
 // Pinned to this computer (queue.mjs set <KEY> location=local, or `local <KEY>`; the pass pins a cloud

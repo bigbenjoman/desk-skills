@@ -6,10 +6,11 @@
 //
 // What a pass lists becomes items, each with an id that stays the same while the item does:
 //   - an epic's feature-plan park, a lane C park, a lane D one parked at triage on its design, and anything naming a config §3 row
-//     that is not `yes`, is handed straight on, as is a waiting line for a done ticket, which no
-//     decider tool acts on, and a park asking again what the park its last requeue cleared asked,
+//     that is not `yes`, is handed straight on, as is a waiting line for a ticket whose worker is running,
+//     which no decider tool acts on, and a park asking again what the park its last requeue cleared asked,
 //     with no answer since (queue.mjs requeue keeps that park as `prev_park`), and a park on a step only a
 //     person or another account takes (batch-state.mjs personOnlyStep), with no answer since it parked;
+//   - a waiting line for a done ticket is dropped: nothing is left for the decider or the digest to do;
 //   - a park with a recorded clears-when waits on it, neither handed on nor given to a session;
 //   - a park whose clears-when no form read goes to a session to restate as a form, or as none; once a
 //     session has seen it, or none will, the supervisor records it none (restateKeys);
@@ -117,8 +118,9 @@ export function openQuestionsOf(state, key, t = {}) {
   return [...new Set(all)];
 }
 
-// Items the rules hand on without a session: {hand: [{item, why}], ask: [item], waits: [item]}. A §3
-// row is read as the pass's line gives it. A park that asks again what the park its last requeue
+// Items the rules hand on without a session: {hand: [{item, why}], ask: [item], waits: [item], drop: [item]}.
+// A §3 row is read as the pass's line gives it. A waiting line for a done ticket that names no such row
+// is dropped, and one for a ticket whose worker is running is handed on: no decider tool acts on either. A park that asks again what the park its last requeue
 // cleared asked, with no answer since that one, is handed on: another worker would park the same way.
 // So is a park on a step only a person or another account takes, with no answer since it parked.
 // With no `state` to read answers from, none is counted. A park with a recorded clears-when waits on
@@ -128,6 +130,7 @@ export function presort(items, state = null) {
   const hand = [];
   const ask = [];
   const waits = [];
+  const drop = [];
   const short = (s) => (s.length > 160 ? `${s.slice(0, 159)}…` : s);
   for (const item of items) {
     const row = /config §3 `?([\w-]+)`? is "([^"]*)"/.exec(item.text);
@@ -159,10 +162,12 @@ export function presort(items, state = null) {
     } else if (row && row[2] !== 'yes') {
       hand.push({ item, why: `needs config §3 ${row[1]}, which is "${row[2]}"` });
     } else if (item.kind === 'waiting' && item.state === 'done') {
-      hand.push({ item, why: `${item.ticket} is done, and the decider can only requeue or record clears-when for a parked ticket` });
+      drop.push(item);
+    } else if (item.kind === 'waiting' && item.state === 'running') {
+      hand.push({ item, why: `${item.ticket}'s worker is running, and the decider can only requeue or record clears-when for a parked ticket: stopping the worker or letting it run is the person's call` });
     } else ask.push(item);
   }
-  return { hand, ask, waits };
+  return { hand, ask, waits, drop };
 }
 
 // A recorded clears-when as one comparable string, or null for none or one still to be restated.

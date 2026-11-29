@@ -87,7 +87,12 @@ export function* decideSpawn(s) {
   // taking no slot, until the person has archived that PR's session, which is recorded abandoned and put
   // on needs-you's archive list first: until then the old session may still push there, and two writers
   // race each other's pushes, or its late push is read as the new session's. A try its PR no longer needs
-  // (merged, closed, or moved past its head) is ended first, as at any spawn, and abandons nothing.
+  // (merged, closed, or moved past its head) is ended first, as at any spawn, and abandons nothing. A
+  // conflict try whose session was recorded abandoned after a fix try was sent there has no wait
+  // (pass/shared.mjs cloudArchiveWait): a push from the old session before its new writer starts is
+  // reported as a push after an end is (pass.mjs lateCloudPush), and one after is watched for and
+  // reported too (pass.mjs abandonedPushed), never overwritten (a new session leases its pushes; a
+  // local worker never forces one).
   if (s.archiveWait) {
     if (yield { type: 'fix-try-stale', key }) return yield skip;
     const done = yield { type: 'cloud-archive-wait', key };
@@ -97,12 +102,16 @@ export function* decideSpawn(s) {
   // Where it starts is decided now, not at admission (pass/shared.mjs placeAtStart): a cloud-able ticket
   // goes to the cloud while §3b "Cloud sessions at once" has room, and takes a local slot only as that
   // says; a local-only one, and a resume or handoff (which run here), takes a local slot. A fix try on
-  // a cloud PR whose session is gone (cloudFix 'new') is placed as a cloud-able ticket is.
+  // a cloud PR whose session is gone (cloudFix 'new') is placed as a cloud-able ticket is, except that a
+  // conflict try takes a free local slot whenever the cloud is full (issue-1743 AC3), not only one left
+  // spare all last pass beyond the local-only tickets' reserve: its PR cannot merge until it runs. While
+  // the person is using the computer it still waits for the cloud.
   // With the cloud's login yet to trust the checkout (cloudUntrusted), a cloud-able one runs here.
+  const conflictNew = s.cloudFix === 'new' && t.fix?.kind === 'conflict';
   const able = startsInCloud(t) || s.cloudFix === 'new';
   const place = placeAtStart({
     able: able && !s.cloudUntrusted, untrusted: able ? s.cloudUntrusted ?? null : null, cloudRoom: (s.cloudAttempts ?? 0) < (s.cloudSlots ?? 0), localRoom: s.attempts < s.slots,
-    localSpare: !!s.localSpare, reserve: s.reserve ?? 0, free: s.slots - s.attempts, personUse: !!s.personUse,
+    localSpare: !!s.localSpare || conflictNew, reserve: conflictNew ? 0 : s.reserve ?? 0, free: s.slots - s.attempts, personUse: !!s.personUse,
     ...(s.cloudLimit != null && !s.cloudHeld ? { cloudRunning: s.cloudRunning, cloudLimit: s.cloudLimit, cloudAdjusted: !!s.cloudAdjusted } : {}),
   });
   if (place.where == null) {
