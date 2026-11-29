@@ -106,8 +106,8 @@ const SERVER = /\bHTTP(?:\/[\d.]+)?:? 5\d\d\b|\b5\d\d (?:Bad Gateway|Service Una
 const failureKind = (out) => (SERVER.test(out ?? '') ? 'server' : NETWORK.test(out ?? '') ? 'network' : 'auth');
 // A server error is tried again after 5, 15 and 45 minutes, then three times longer each time up to a
 // day, and told as one item for the repo once the third retry has failed too. It holds no spawn.
-export const SERVER_BACKOFF_MS = Object.freeze([5, 15, 45].map((m) => m * 60 * 1000));
-export const SERVER_BACKOFF_CAP_MS = 24 * 60 * 60 * 1000;
+const SERVER_BACKOFF_MS = Object.freeze([5, 15, 45].map((m) => m * 60 * 1000));
+const SERVER_BACKOFF_CAP_MS = 24 * 60 * 60 * 1000;
 // How long after its `n`th failing try in a row a server error is tried again.
 export const serverDelay = (n) => Math.min(SERVER_BACKOFF_MS[n - 1] ?? SERVER_BACKOFF_MS.at(-1) * 3 ** (n - SERVER_BACKOFF_MS.length), SERVER_BACKOFF_CAP_MS);
 const serverTold = (b) => (b?.n ?? 0) > SERVER_BACKOFF_MS.length;
@@ -134,9 +134,11 @@ async function ghLimitReset(timeoutMs, cmdEnv) {
   const r = await runCommand(RATE_LIMIT_CMD, timeoutMs, cmdEnv, true);
   return r.ok ? resetIso(r.out) : null;
 }
-// The same read, made at once, for a caller that cannot wait on a promise (pass.mjs harvest).
-export function ghLimitResetNow({ timeoutMs = CHECK_TIMEOUT_MS, env = process.env } = {}) {
-  const r = spawnSync(RATE_LIMIT_CMD[0], RATE_LIMIT_CMD.slice(1), { encoding: 'utf8', timeout: timeoutMs, env });
+// The same read, made at once, for a caller that cannot wait on a promise (pass.mjs harvest). A worker's
+// gh command may have used up GraphQL's limit (gh pr …) rather than core's, so this waits for the later.
+const PARK_RATE_LIMIT_CMD = ['gh', 'api', 'rate_limit', '--jq', '[.resources.core.reset, .resources.graphql.reset] | max'];
+export function ghLimitResetNow() {
+  const r = spawnSync(PARK_RATE_LIMIT_CMD[0], PARK_RATE_LIMIT_CMD.slice(1), { encoding: 'utf8', timeout: CHECK_TIMEOUT_MS });
   return r.status === 0 ? resetIso(r.stdout) : null;
 }
 
@@ -520,12 +522,12 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   const recovered = reused ? [] : [...(prev?.failing ?? []).filter((id) => byId[id] && !failing.includes(id)),
     ...(prev?.reviewer && !prev.reviewer.ok && !reviewerOut ? ['reviewer'] : [])];
   // Another login failing holds no spawn: a pass starts no worker on it. It is told with its
-  // sign-in command once signed out or refused by the API, and a connection failure once it has lasted
-  // two runs. A refused one is also kept out of new work (refusedIn: pass.mjs repoLogin, the decider).
+  // sign-in command once signed out or refused by the API, and a connection failure or server error
+  // once it has lasted two runs, with no sign-in command. A refused one is also kept out of new work (refusedIn: pass.mjs repoLogin, the decider).
   const loginsOut = others.filter((l) => !loginResults[loginKey(l)]?.ok);
   const loginStreak = reused ? prev.login_streak ?? {}
     : nextStreak({ streak: prev?.login_streak ?? {} }, loginsOut.map((l) => ({ key: loginKey(l), kind: loginResults[loginKey(l)].kind ?? 'auth' })));
-  const loginTold = loginsOut.filter((l) => loginResults[loginKey(l)].kind !== 'network' || loginStreak[loginKey(l)]?.n >= 2);
+  const loginTold = loginsOut.filter((l) => !['network', 'server'].includes(loginResults[loginKey(l)].kind) || loginStreak[loginKey(l)]?.n >= 2);
   if (!reused) {
     mkdirSync(state, { recursive: true });
     const kept = others.length ? { logins: loginResults, login_streak: loginStreak } : {};
@@ -579,8 +581,10 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   }
   for (const l of loginTold) {
     const r = loginResults[loginKey(l)];
-    const out = r.kind === 'network' ? `could not reach Claude (${r.why})` : r.refused ? `is refused by the Claude API (${r.why})` : `is signed out (${r.why})`;
+    const out = r.kind === 'network' ? `could not reach Claude (${r.why})` : r.kind === 'server' ? `got a server error from Claude, not a sign-in (${r.why})`
+      : r.refused ? `is refused by the Claude API (${r.why})` : `is signed out (${r.why})`;
     const fix = r.kind === 'network' ? "check this machine's connection to Claude"
+      : r.kind === 'server' ? 'none needed: a later pass checks it again'
       : `sign it in, in another terminal: ${signInCommand(l)}${r.refused ? `; ${REFUSED_ELSE}` : ''}`;
     stalls.push(`health: Claude login ${l.name} (${l.folder}) ${out} — ${fix}; ${r.refused ? 'no new worker or decider starts on it' : 'spawns are not held for it'}`);
     push.push({ key: `health:${slug}:claude:${loginKey(l)}`, text: `desk ${slug}: Claude login ${l.name} ${out}. Fix: ${fix}` });

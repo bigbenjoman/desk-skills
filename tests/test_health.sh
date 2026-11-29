@@ -112,6 +112,8 @@ case "\$1" in
 esac
 # Another Claude login's folder holding signed-out is signed out, whatever the default's mode.
 [ -n "\${CLAUDE_CONFIG_DIR:-}" ] && [ -f "\$CLAUDE_CONFIG_DIR/signed-out" ] && { echo "Not logged in" >&2; exit 1; }
+# Holding server-error, Claude answers its sign-in check with a 504.
+[ -n "\${CLAUDE_CONFIG_DIR:-}" ] && [ -f "\$CLAUDE_CONFIG_DIR/server-error" ] && { echo "API Error: 504 Gateway Timeout" >&2; exit 1; }
 case "\$(cat "$T/mode.$c" 2>/dev/null || echo ok)" in
   out) echo "You are not logged in to $c" >&2; exit 1 ;;
   # The last line gh auth status printed on 2026-11-22 with the token's API limit used up, as health.json kept it.
@@ -457,6 +459,15 @@ check "DS-463 AC7 and pushed under its own key"             '[[ "$(pushes)" =~ h
 rm -f "$HOME/.claude-logins/b/signed-out"; rm -f "$T/state/health.json"
 pj
 check "DS-463 AC7 signed back in, nothing is said of it"    '! grep -q "Claude login b" <<< "$out" && [ -z "$(pushes)" ]'
+# ---- DS-1094: login b answering a server error is no sign-out, and waits a second run ----------
+: > "$HOME/.claude-logins/b/server-error"; rm -f "$T/state/health.json"
+pj
+check "DS-1094 a login's 504 is not told on its first run"   '! grep -qE "^ *health: Claude login b" <<< "$out" && [ -z "$(pushes)" ]'
+pj
+check "DS-1094 on the second it is told as a server error, with no sign-in command" \
+  'grep -qF "health: Claude login b (~/.claude-logins/b) got a server error from Claude, not a sign-in (" <<< "$out" && grep -qF "none needed: a later pass checks it again" <<< "$out" && ! grep -q "sign it in" <<< "$out" && ! grep -q "signed out" <<< "$out" && [[ "$(pushes)" =~ health:.+:claude:b ]]'
+rm -f "$HOME/.claude-logins/b/server-error" "$T/state/health.json"
+pj
 
 # ---- DS-602: a listed login whose folder does not exist ----------------------------------------
 # Login c is unused, at a folder never made. Another slot is the same health checks run with its
