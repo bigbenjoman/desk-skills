@@ -4364,7 +4364,8 @@ function needSegs(r, x, now = Date.now()) {
   if (h) return h.text.split(/(#\d+)/).filter(Boolean).map((s) => [s, /^#\d+$/.test(s) ? PR_SGR : null]);
   const wb = worktreeBusy(t);
   if (wb) return [[`${busyPark(t) ? `${busyPark(t).question} · ` : ''}${worktreeBusyText(wb)}`, null]];
-  const f = fixOn(t);
+  // A parked fix try waits on its park, which the lines below name, not on a worker.
+  const f = t.state === 'parked' ? null : fixOn(t);
   if (f && groupOf(k) !== 'needs') return [...fixSegs(f, k === 'running', ['running', 'finishing'].includes(k) ? null : startWait(r, t), { done: k === 'finishing', next: r.live ? 'at the next pass' : 'once passes resume' }), ...heldSegs(t)];
   if (k === 'running') return [[runningStage(r, x), null]];
   if (k === 'finishing') return [[FINISHING_TEXT, null]];
@@ -4766,8 +4767,8 @@ function moveOf(r, row, k, t, h, now) {
   const sh = k === 'needs' && stalledHandoff(t, r.ctx);
   if (sh && !sh.requeue) return { text: `Needs you. ${capital(sh.text)}.` };
   if (sh) return { text: `Needs you. ${capital(sh.text)}.`, lead: `Requeue it, in ${r.name}, and it starts again at Stage ${t.handoff_stage ?? '?'}:`, cmds: [`node ~/.claude/desk/bin/queue.mjs requeue ${t.key}`] };
-  // A fix worker that parked or gave up leaves its try open: the ticket needs the user, as its row says.
-  if (f && groupOf(k) !== 'needs') {
+  // A fix worker that parked or gave up leaves its try open: the park, below, says what it waits on.
+  if (f && groupOf(k) !== 'needs' && t.state !== 'parked') {
     if (!r.live) return { text: `Will not move until passes resume: ${segText(fixSegs(f, false, null, { next: 'once passes resume' }))}.`, lead: `${capital(resumeOf(r))}.` };
     return { text: `Moves without you: ${segText(fixSegs(f, false, startWait(r, t)))}.` };
   }

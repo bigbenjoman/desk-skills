@@ -3516,6 +3516,30 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('#925 desk-q shows it waiting, and counts only the one the person settles', `${r925.rows.find((x) => x.t.key === 'R-1').k} ${N.needsCount(r925).shown}`, 'waiting 1');
 }
 
+// #1540: a fix try's worker parked on a person's sign-off, waiting on that check passing on its red PR.
+// Only the person turns that check green, so the park is theirs; one waiting on a merge alone still waits,
+// and its row names the park, not the fix try's repair.
+{
+  const checks = ['Verify script sign-off', 'unit', 'lint'];
+  const fixPark = (question, cw) => ({ ...parked('A', 30, question), branch: 'fix/F-1', result: { pr: 1098 },
+    fix: { try: 1, of: 2, pr: 1098, head: 'a'.repeat(40), checks, started: minsAgo(90) }, park: { question, since: minsAgo(30), clears_when: cw } });
+  const signOff = "Waiting on Ben's v37 call-script sign-off: the Verify script sign-off check stays red until he approves the script";
+  put('i1540', { port: 4697, beat: 1, supervised: true, tickets: {
+    'F-1': fixPark(signOff, { kind: 'checks-pass', pr: 1098, checks: ['Verify script sign-off'] }),
+    'F-2': fixPark('Should F-2 wait for PR #995 to merge first?', { kind: 'pr-merged', pr: 995 }),
+  } });
+  const r1540 = () => loadRepos().find((r) => r.name === 'i1540');
+  const groupOf1540 = (key) => { let g = null; for (const l of strip(repoScreen(r1540(), { width: 200 })).split('\n')) { const h = l.match(/^ {2}(Needs you|Put off|Waiting|Ready|Running|Merging) · \d+$/); if (h) g = h[1]; else if (new RegExp(`^ +\\S+ {2}${key} `).test(l)) return g; } return null; };
+  t('#1540 AC1 needs-you lists the fix try parked on a sign-off, and not the one waiting on a merge', N.collect({ word: 'i1540' }).items.map((i) => i.t.key).join(), 'F-1');
+  const row = strip(repoScreen(r1540(), { width: 200 })).split('\n').find((l) => / F-1 /.test(l)) ?? '';
+  t('#1540 AC2 desk-q shows it under Needs you with its question, not as a worker repair',
+    `${r1540().rows.find((x) => x.t.key === 'F-1').k} ${groupOf1540('F-1')} ${row.includes("Waiting on Ben's v37")} ${/repairs it/.test(row)}`, 'needs Needs you true false');
+  const waitRow = strip(repoScreen(r1540(), { width: 200 })).split('\n').find((l) => / F-2 /.test(l)) ?? '';
+  t('#1540 a parked fix try waiting on a merge names that wait, not a worker repairing it', `${groupOf1540('F-2')} ${waitRow.includes('waiting on PR #995 merged')} ${/repairs it/.test(waitRow)}`, 'Waiting true false');
+  const rec = N.record({ word: 'i1540', ticket: 'F-1', action: 'resume', text: 'signed off, carry on' });
+  t('#1540 AC3 a resume on it answers the park, not "no longer waiting on you"', `${rec.ok} ${/no longer waiting on you/.test(rec.line)} ${queueOf('i1540').tickets['F-1'].state}`, 'true false triaged');
+}
+
 // A ticket held behind `by`, and the keys needs-you lists for batch `name`, for the blocks below.
 const behind = (k, by) => ({ state: 'parked', lane: 'A', held_by: by, park: { question: `held by orchestrator: blocked by ${by} — starts once their PRs merge (${k})` } });
 const keysIn = (name) => N.collect({ word: name }).items.map((i) => i.t.key);

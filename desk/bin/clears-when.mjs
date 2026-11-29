@@ -141,9 +141,11 @@ export const capAfter = (c, now) => (c?.kind === 'after' && Date.parse(c.at) - n
 const LIMIT_WORDS = /\b(?:usage|rate)[- ]limits?\b|\bquota\b|\bout of (?:usage|credits)\b/i;
 const RESET_AT = new RegExp(`\\b(?:resets?|lifts?)\\b[^.;\\n]{0,40}?(?:(${ISO_TIME})|(\\d{4}-\\d\\d-\\d\\d)[ T](\\d\\d:\\d\\d(?::\\d\\d)?)\\s*UTC\\b)`, 'i');
 const CI_RUN = /\b(?:wait(?:s|ing)?\s+(?:on|for)|until)\s+(?:the\s+)?(?:(?:CI|GitHub Actions|Actions|workflow|e2e|evidence)\s+)?run\s+#?(\d+)\b/i;
+// A question naming an approval or a sign-off: a person's to give, whatever a script reads meanwhile.
+export const asksApproval = (q) => /\bapprov(?:e|es|ed|al|ing)\b|\bsign(?:s|ed|ing)?[- ]?off\b/i.test(String(q ?? ''));
 export function transientClear(question, now) {
   const q = String(question ?? '');
-  if (asksStep(q) || /\bapprov(?:e|al|ed)\b/i.test(q) || new RegExp(`\\b(?:needs? to|has to|must|then)\\s+${ASK_VERB}`, 'i').test(q)) return null;
+  if (asksStep(q) || asksApproval(q) ||new RegExp(`\\b(?:needs? to|has to|must|then)\\s+${ASK_VERB}`, 'i').test(q)) return null;
   const reset = LIMIT_WORDS.test(q) ? RESET_AT.exec(q) : null;
   const at = reset ? realTime(reset[1] ?? `${reset[2]}T${reset[3]}Z`) : NaN;
   if (at > now) return capAfter({ kind: 'after', at: new Date(at).toISOString() }, now);
@@ -243,9 +245,12 @@ export function queuedIn(ticket, repo, queues, live) {
 // also the person's where `question`, the park's, asks them for a step in any sentence (asksStep): no pass
 // or worker makes a file for a parked ticket, so a host-side step the person is asked for (`npm install`
 // writing a lockfile) is what makes it. Read here rather than only as recorded, so a park stored before
-// the question was read this way is put to the person too.
+// the question was read this way is put to the person too. Any condition is the person's where the
+// question names an approval or sign-off (asksApproval): a check that passes only once they sign off,
+// or a PR that merges only then, waits on them, though a pass still reads it.
 export const personClears = (c, question) => c?.kind === 'links-made'
-  || (c?.kind === 'file-exists' && (c.person === true || asksStep(question)));
+  || (c?.kind === 'file-exists' && (c.person === true || asksStep(question)))
+  || (!!c?.kind && c.kind !== 'none' && asksApproval(question));
 
 // The words of a park's question: one in quotes or backticks runs to the closing one, spaces and all;
 // any other runs to the first unescaped space (`Screen\ Recording.mov`, as a dragged-in path is written).
