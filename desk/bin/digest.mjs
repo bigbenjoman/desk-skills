@@ -23,7 +23,6 @@ import {
   recordAsks,
 } from './ask-ledger.mjs';
 import {
-  deskStepPark,
   heldBehindOf,
   isHeld,
   localDay,
@@ -332,8 +331,7 @@ export function openQuestions(r, answered = {}, register = readRegister(r.state)
   }
   for (const t of Object.values(q?.tickets ?? {})) {
     if (t.state === 'parked' && !isHeld(t)) {
-      // A step relabelled desk's own is listed once, as its relabel decision with undo (step-label.mjs).
-      if (settlesByScript(t) || deskStepPark(t)) continue;
+      if (settlesByScript(t)) continue;
       // A park a live session claimed is that session's to settle, in any lane.
       if (planFirst(t) || sessionClaim(t)) continue;
       // So is one a batch session claimed to answer (needs-you.mjs claim), until it parks again.

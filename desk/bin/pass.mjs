@@ -83,7 +83,6 @@ import {
   crashShowsPerson,
   dateHeld,
   describeCrash,
-  deskStepPark,
   doneOnPr,
   epicBatch,
   epicDue,
@@ -926,6 +925,7 @@ import {
   relabelUndone,
   stepLabel,
   undoOf,
+  undoSets,
 } from './step-label.mjs';
 import * as ST from './stuck-time.mjs';
 import {
@@ -1684,15 +1684,18 @@ function clearsWhenOf(t, log, question) {
 }
 
 // A worker's park that names a step desk runs itself, by config row (step-label.mjs): its new label,
-// with the one it would have had, after logging the relabel as a decision the digest lists with undo.
-// Null where it names none, or where the person undid a relabel of this step before.
+// with the one it had, after logging the relabel as a decision the digest lists with undo. Null for a
+// hold, a park that names none, or one whose relabel the person undid before. The decision has no
+// run, so an undo holds for that step whichever session parks on it next.
 function stepLabelOf(t, question) {
-  const label = stepLabel(question, deskSteps(E.configValues));
-  if (!label || relabelUndone(t, question)) return null;
   const was = parkKindOf(question);
-  const entry = decisionEntry({ decision: relabelCall(label, was), ticket: t.key, run: t.session_id ?? null, repo: GH_REPO, pr: null, source: 'pass' });
+  if (!['question', 'person-step'].includes(was)) return null;
+  const label = stepLabel(question, deskSteps(E.configValues, E.permission('merge-hold-routine')));
+  if (!label) return null;
+  const entry = decisionEntry({ decision: relabelCall(label, was, question), ticket: t.key, run: null, repo: GH_REPO, pr: null, source: 'pass' });
+  if (relabelUndone(entry.id, readDecisions(STATE).overrides)) return null;
   if (!DRY) appendDecisions([entry], STATE);
-  report.advanced.push(`${t.key}: its park names \`${label.cmd}\` (config §4 ${label.row}): relabelled ${label.kind} from ${was}, desk's own step, so it is off your list. The digest lists it; reply undo there to put it back`);
+  report.advanced.push(`${t.key}: its park names \`${label.cmd}\` (config §4 ${label.row}): relabelled ${label.kind} from ${was}, desk's own step. The digest lists it; reply undo there to put it back`);
   return { ...label, was, id: entry.id };
 }
 
@@ -3379,18 +3382,14 @@ for (const t of DRY ? [] : Object.values(queue().tickets)) {
   takeRecommended(t);
 }
 // A relabelled step the person replied undo to in the digest (step-label.mjs undoOf): its own label is
-// back, and that step is never relabelled again.
+// back, and the undo itself keeps that step from being relabelled again (stepLabelOf).
 {
   const overrides = DRY ? [] : readDecisions(STATE).overrides;
   for (const t of overrides.length ? Object.values(queue().tickets) : []) {
-    const u = undoOf(t, overrides);
-    if (!u) continue;
-    q('set', t.key, `park.kind=${u.was}`, 'park.relabel=null', `relabel_undone=${JSON.stringify(u.undone)}`);
-    report.advanced.push(`${t.key}: you replied undo to its relabel, so its park is yours again (${u.was}), and that step is not relabelled again`);
-  }
-  // Each step still relabelled is desk's own, listed apart from the person's (pass/report.mjs verdictOf).
-  for (const t of Object.values(queue().tickets).filter(deskStepPark)) {
-    report.waits.push(`${t.key}: desk's own ${t.park.kind} step${t.park.relabel?.cmd ? `, \`${t.park.relabel.cmd}\`` : ''}, relabelled from ${t.park.relabel?.was ?? 'the person\'s'}; reply undo to its line in the check-in digest to make it the person's again`);
+    const was = undoOf(t, overrides);
+    if (!was) continue;
+    q('set', t.key, ...undoSets(was));
+    report.advanced.push(`${t.key}: you replied undo to its relabel, so its park is yours again (${was}), and that step is not relabelled again`);
   }
 }
 // What a parked ticket's worktree holds that origin does not, kept on its park for needs-you's note:

@@ -636,9 +636,6 @@ export const settlesByScript = (t) => {
   const c = t?.park?.clears_when;
   return t?.state === 'parked' && !isHeld(t) && !t.park?.claim?.session && !!c?.kind && c.kind !== 'none' && !personClears(c, t.park.question) && !needsSession(t);
 };
-// A worker's park the harvest relabelled as a step desk runs itself (step-label.mjs: host or follow),
-// until the person undoes it in the digest. The digest and needs-you leave it out, as settlesByScript's.
-export const deskStepPark = (t) => t?.state === 'parked' && !t.park?.claim?.session && ['host', 'follow'].includes(t.park?.kind);
 
 // A park a pass settles that waits on an Actions run or a PR's checks: those finish within minutes, so
 // an idle batch holding one is rechecked every RUN_RECHECK_MS (supervisor.mjs), not IDLE_RECHECK_MS.

@@ -360,7 +360,7 @@ export function* decideAdvance(s) {
     const linkNeeds = yield { type: 'settle-links', key: t.key };
     const asked = `${merging?.call === 'ask' ? `${merging.question}. The park: ${question}` : question}${linkNeeds.length ? `. ${linksLine(linkNeeds)}` : ''}`;
     // A park naming a command desk runs itself is relabelled host or follow (step-label.mjs), keeping the
-    // label it had beside it (park.relabel), so it does not sit on the person's list. A merge question is theirs.
+    // label it had beside it (park.relabel), which an undo in the digest puts back. A merge question is theirs.
     const label = wedged || merging?.call === 'ask' ? null : yield { type: 'step-label', key: t.key, question };
     yield { type: 'park', key: t.key, question: asked, ...(label ? { kind: label.kind } : {}) };
     if (label) yield set(t.key, `park.relabel=${JSON.stringify({ id: label.id, was: label.was, cmd: label.cmd, row: label.row, step: question })}`);
