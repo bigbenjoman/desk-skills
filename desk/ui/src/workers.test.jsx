@@ -35,10 +35,14 @@ function server(read = { workers: SEVEN, ready: [], next_pass_at: null }, more =
     close() { this.closed = true; }
   };
   s.send = (event, data) => act(() => { for (const es of s.streams) if (!es.closed) es.on[event]?.({ data: JSON.stringify(data) }); });
+  // Many frames in one act, as a burst the stream reads at once: each is still applied in turn, in one render.
+  s.sendAll = (event, list) => act(() => { for (const data of list) for (const es of s.streams) if (!es.closed) es.on[event]?.({ data: JSON.stringify(data) }); });
   return s;
 }
 const ID = `${SLUG}/DS-676`;
 const tool = (id, name, summary, ago = 60e3) => ({ kind: 'tool', id, name, summary, at: iso(ago) });
+// A line of the worker's text: a kept event with no button, so a window of 2000 stays quick to query in jsdom.
+const said = (text, ago = 60e3) => ({ kind: 'text', text, at: iso(ago) });
 
 function grid(read) {
   const s = server(read);
@@ -194,7 +198,7 @@ describe('a worker\'s live view', () => {
   it('AC8: the new count keeps growing once the window keeps only its last 2000 events', async () => {
     const s = focused();
     await screen.findByText('Reading its log…');
-    backfill(s, Array.from({ length: 2000 }, (_, i) => tool(`b${i}`, 'Grep', `q${i}`)));
+    backfill(s, Array.from({ length: 2000 }, (_, i) => said(`q${i}`)));
     fireEvent.click(screen.getByRole('button', { name: /Follow/ }));
     for (let i = 1; i <= 12; i += 1) s.send('worker', { key: ID, ...tool(`n${i}`, 'Grep', `p${i}`, 1000) });
     expect(screen.getByRole('button', { name: /Jump to latest/ }).textContent).toBe('Jump to latest ↓ (12 new)');
@@ -243,7 +247,7 @@ describe('a worker\'s live view', () => {
     await screen.findByText('Reading its log…');
     backfill(s, [tool('t0', 'Read', '/w/round-one.mjs')]);
     s.send('worker', { key: ID, kind: 'rotated', round: 2, at: at(11, 20) });
-    for (let i = 0; i < 2001; i += 1) s.send('worker', { key: ID, ...tool(`n${i}`, 'Grep', `p${i}`, 1000) });
+    s.sendAll('worker', Array.from({ length: 2001 }, (_, i) => ({ key: ID, ...said(`p${i}`, 1000) })));
     const divider = [...document.querySelectorAll('[data-marker]')].find((d) => d.textContent.startsWith('Round 2'));
     expect(divider.textContent).toBe('Round 2 · fix try 1 started 11:20 · Show round 1');
     fireEvent.click(within(divider).getByRole('button', { name: 'Show round 1' }));
