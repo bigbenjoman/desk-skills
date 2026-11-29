@@ -9,12 +9,14 @@
 // Conversations are counted here and nowhere else: never in a queue, so never in machineBudget.
 // At most MAX_LIVE are open at once and MAX_STARTS start in any STARTS_WINDOW_MS; an open one with no
 // turn running and no message for IDLE_MS is ended, its child stopped and its transcript kept.
-// Each entry's `pid` is its child's while one runs: an open conversation with a live child holds its
-// `cwd` (heldFolders), and the pass spawns no worker into a ticket's worktree one holds.
+// Each entry's `pid` is its child's while one runs, and `server` the pid of the server that started it:
+// an open conversation with a live child, or one starting a child under a live server, holds its `cwd`
+// (heldFolders), and the pass spawns no worker into a ticket's worktree one holds.
 import { spawn } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { alive } from './dir-lock.mjs';
 
 const MAX_LIVE = 4;
 const MAX_STARTS = 10;
@@ -30,14 +32,23 @@ export const ID = /^[a-f0-9]{32}$/;
 
 // The registry under `home`.
 export const registryPath = (home) => join(home, '.desk-autopilot', 'ui', 'sessions.json');
-const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-// The folders conversations hold: each not ended whose child is still alive. -> [{ id, ticket, cwd, pid }]
-export function heldFolders(file, alive = pidAlive) {
+const pidLive = (pid) => Number.isInteger(pid) && pid > 0 && alive(pid);
+// The folders conversations hold: each not ended whose child is still alive, or whose child its live
+// server is starting (no pid yet). -> [{ id, ticket, cwd, pid }], pid the child's or else the server's
+export function heldFolders(file) {
   let items;
   try { items = JSON.parse(readFileSync(file, 'utf8'))?.items; } catch { return []; }
+  const starting = (e) => e.pid == null && (e.state === 'starting' || e.state === 'running') && pidLive(e.server);
   return (Array.isArray(items) ? items : [])
-    .filter((e) => e && e.state !== 'ended' && Number.isInteger(e.pid) && e.pid > 0 && typeof e.cwd === 'string' && alive(e.pid))
-    .map((e) => ({ id: e.id, ticket: e.ticket ?? null, cwd: e.cwd, pid: e.pid }));
+    .filter((e) => e && e.state !== 'ended' && typeof e.cwd === 'string' && (pidLive(e.pid) || starting(e)))
+    .map((e) => ({ id: e.id, ticket: e.ticket ?? null, cwd: e.cwd, pid: pidLive(e.pid) ? e.pid : e.server }));
+}
+// The lock a worktree's claim is taken under, by desk-ui as it puts a conversation there and by the pass
+// as it records a worker running there, so one of the two always sees the other's.
+export function claimLock(home, dir) {
+  let real = dir;
+  try { real = realpathSync(dir); } catch { /* gone: its path as given */ }
+  return join(home, '.desk-autopilot', 'ui', 'claims', `${createHash('sha256').update(real).digest('hex').slice(0, 24)}.lock`);
 }
 
 // The command a conversation runs, all of it built here. Permissions stay Claude Code's own for the
@@ -71,7 +82,8 @@ export function seedPrompt({ repo, ticket, purpose }, quotes = []) {
 }
 
 // `file` the registry; `claude` the binary run; `envOf(entry)` the child's environment; `now` the clock;
-// `busy(entry)` why its child may not start again in its folder now, or null.
+// `busy(entry, claim)` why its child may not start again in its folder now, or null; it may call
+// `claim()` itself, under a lock of its own, to mark it running before it answers.
 export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log = (l) => console.error(l), checkMs = CHECK_MS, busy = () => null } = {}) {
   const live = new Map(); // conversation id -> its child process
   let items = load();
@@ -79,8 +91,12 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
   function load() {
     let list = [];
     try { const j = JSON.parse(readFileSync(file, 'utf8')); list = Array.isArray(j?.items) ? j.items.filter((e) => e && ID.test(e.id)) : []; } catch { /* none yet */ }
-    // No child outlives the server that started it, so a turn it was running is lost.
-    for (const e of list) if (e.state === 'running' || e.state === 'starting') e.state = 'interrupted';
+    // No child outlives the server that started it, so a turn it was running is lost, and its pid,
+    // which another process may have since, holds nothing.
+    for (const e of list) {
+      if (e.state === 'running' || e.state === 'starting') e.state = 'interrupted';
+      e.pid = null;
+    }
     return list;
   }
   function save() {
@@ -166,7 +182,7 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     const t = now();
     const e = { id: randomBytes(16).toString('hex'), sessionId: randomUUID(), purpose: c.purpose, slug: c.slug, repo: c.repo,
       ticket: c.ticket ?? null, subscription: c.subscription ?? null, configDir: c.configDir ?? null, cwd: c.cwd, seed: c.seed,
-      copy: c.copy ?? null, state: 'starting', turns: 0, startedAt: t, lastActiveAt: t };
+      copy: c.copy ?? null, state: 'starting', server: process.pid, turns: 0, startedAt: t, lastActiveAt: t };
     items.push(e);
     prune();
     save();
@@ -186,12 +202,20 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
       return null;
     };
     if (no()) return no();
-    const held = live.has(id) ? null : await busy(e);
-    if (no()) return no();
-    if (held) return [409, { error: { code: 'folder', message: `${held}, so this conversation cannot start again there. Start a new one.` } }];
-    e.state = 'running';
-    e.lastActiveAt = now();
-    save();
+    // Running, saved, holds its folder against the pass (heldFolders) until its child starts. `busy`
+    // may claim it so under its own lock; null from it, and it is claimed here.
+    let claimed = false;
+    const claim = () => {
+      if (claimed || no()) return;
+      e.state = 'running';
+      e.server = process.pid;
+      e.lastActiveAt = now();
+      save();
+      claimed = true;
+    };
+    const held = live.has(id) ? null : await busy(e, claim);
+    if (!held) claim();
+    if (!claimed) return no() ?? [409, { error: { code: 'folder', message: `${held}, so this conversation cannot start again there. Start a new one.` } }];
     if (!live.has(id)) {
       const error = await attach(e);
       if (error) { e.state = 'interrupted'; save(); log(`desk-ui: conversation ${id}: ${error.message}`); return [500, { error: { code: 'start', message: 'Claude did not start. See the server log.' } }]; }

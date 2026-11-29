@@ -81,7 +81,9 @@ import { fileURLToPath } from 'node:url';
 import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { makeFeed } from './desk-ui-events.mjs';
-import { ID as SESSION_ID, makeBroker, registryPath, seedPrompt, shownArgs } from './desk-ui-sessions.mjs';
+import { ID as SESSION_ID, claimLock, makeBroker, registryPath, seedPrompt, shownArgs } from './desk-ui-sessions.mjs';
+import { tryLock, unlock } from './dir-lock.mjs';
+import { runningHere } from './pass/shared.mjs';
 import { dirUsers, processCwds, usersText } from './suite-wait.mjs';
 import { makePrReader } from './desk-ui-ticket.mjs';
 import * as S from './desk-ui-settings.mjs';
@@ -276,19 +278,37 @@ const possessive = (name) => (name.endsWith('s') ? `${name}'` : `${name}'s`);
 // Who works in `ticket`'s worktree `wt` now, other than this server, as text, or null: its queue
 // worker while it runs on this computer, or any process whose working directory it is.
 function worktreeUser(wt, ticket, batches) {
-  if (batches.some((b) => { const t = b.q?.tickets?.[ticket]; return t?.state === 'running' && t.location !== 'cloud'; })) return `${ticket}'s worker is running in its worktree`;
+  if (batches.some((b) => runningHere(b.q?.tickets?.[ticket]))) return `${ticket}'s worker is running in its worktree`;
   const users = dirUsers(wt, [process.pid], processCwds({ fresh: true })) ?? [];
   return users.length ? `its worktree is the working directory of ${usersText(users)}` : null;
 }
 
+// Whether a conversation may put its child in `ticket`'s worktree `wt` now, read from the queue as it is
+// (`batchesNow()`) under the worktree's claim lock, which the pass takes to record a worker running
+// there (claimLock). -> { why } when it may not; else { release }, the lock held until `release()`, called
+// once the conversation's entry is saved, which then holds the worktree against the pass.
+async function worktreeClaim(wt, ticket, batchesNow) {
+  const lock = claimLock(E.HOME, wt);
+  let got;
+  try { got = tryLock(lock); } catch (e) { return { why: `its worktree's claim lock could not be taken (${e.message})` }; }
+  if (got !== true) return { why: `the pass is starting ${ticket}'s worker in its worktree` };
+  let why;
+  try { why = worktreeUser(wt, ticket, await batchesNow()); } catch (e) { why = `desk's queue could not be read (${e.message})`; }
+  if (why) { unlock(lock); return { why }; }
+  return { release: () => unlock(lock) };
+}
+
 // Where a conversation about `ticket` runs: its worktree, which the conversation then holds against the
 // pass, when one exists and nobody works in it; a fresh clone of it when somebody does; with no ticket
-// or no worktree, the repo's checkout. -> { cwd, copy? } | { error }
-async function conversationFolder({ slug, ticket, batches, checkout, inFolder }) {
+// or no worktree, the repo's checkout. -> { cwd, copy?, release? } | { error }, `release` as worktreeClaim's
+async function conversationFolder({ slug, ticket, batchesNow, checkout, inFolder }) {
   const dir = ticket ? E.repoDirs(slug).worktrees : null;
   const wt = dir ? join(dir, ticket) : null;
   if (!wt || !existsSync(wt)) return { cwd: checkout };
-  if (!inFolder(wt) && !worktreeUser(wt, ticket, batches)) return { cwd: wt };
+  if (!inFolder(wt)) {
+    const claim = await worktreeClaim(wt, ticket, batchesNow);
+    if (claim.release) return { cwd: wt, release: claim.release };
+  }
   const copy = join(copiesDir(), `${ticket}-${randomBytes(6).toString('hex')}`);
   const argv = ['git', 'clone', '--quiet', '--shared', wt, copy];
   mkdirSync(copiesDir(), { recursive: true, mode: 0o700 });
@@ -358,10 +378,13 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // One that ran in its ticket's worktree starts again there only while nobody else works in it.
   const broker = makeBroker({ file: sessionsFile(), now: chat.now, checkMs: chat.checkMs,
     envOf: (e) => ({ ...loginEnv({ tool: 'claude', configDir: e.configDir }, E.otherRepoEnv()), DESK_REPO_DIR: e.cwd, DESK_REPO_ROOT: e.cwd }),
-    busy: async (e) => {
+    busy: async (e, claim) => {
       const dir = e.ticket && !e.copy ? E.repoDirs(e.slug).worktrees : null;
       if (!dir || e.cwd !== join(dir, e.ticket)) return null;
-      try { return worktreeUser(e.cwd, e.ticket, (await loadAll()).all.filter((r) => r.slug === e.slug)); } catch { return null; }
+      const held = await worktreeClaim(e.cwd, e.ticket, async () => (await loadAll()).all.filter((r) => r.slug === e.slug));
+      if (held.why) return held.why;
+      try { claim(); } finally { held.release(); }
+      return null;
     } });
 
   const send = (res, status, body, type = 'application/json; charset=utf-8', extra = {}) => {
@@ -683,10 +706,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     try { quotes = await seed({ slug, repo: name, ticket, purpose, batches }); } catch (e) { console.error(`desk-ui: sessions: seed: ${e.message}`); quotes = []; }
     const no = broker.room();
     if (no) return refuse(res, ...no);
-    const folder = await conversationFolder({ slug, ticket, batches, checkout: at.cwd, inFolder: broker.inFolder });
+    const folder = await conversationFolder({ slug, ticket, checkout: at.cwd, inFolder: broker.inFolder,
+      batchesNow: async () => (await loadAll()).all.filter((r) => r.slug === slug) });
     if (folder.error) return refuse(res, 500, 'folder', folder.error);
-    const started = await broker.start({ purpose, slug, repo: name, ticket, subscription: email, configDir: login.configDir ?? null, cwd: folder.cwd, copy: folder.copy,
-      seed: seedPrompt({ repo: name, ticket, purpose }, Array.isArray(quotes) ? quotes : []) });
+    let started;
+    try {
+      started = await broker.start({ purpose, slug, repo: name, ticket, subscription: email, configDir: login.configDir ?? null, cwd: folder.cwd, copy: folder.copy,
+        seed: seedPrompt({ repo: name, ticket, purpose }, Array.isArray(quotes) ? quotes : []) });
+    } finally { folder.release?.(); }
     if (started.refuse) {
       if (folder.copy) rmSync(folder.copy, { recursive: true, force: true });
       return refuse(res, ...started.refuse);
