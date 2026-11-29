@@ -14,6 +14,7 @@
     "appId": "com.desk-skills.desk",
     "productName": "Desk",
     "directories": { "output": "dist" },
+    "protocols": [{ "name": "Desk link", "schemes": ["desk"] }],
     "files": ["main.mjs", "app.mjs", "preload.cjs", "status.html", "status.js", "desk-paths.json"],
     "mac": {
       "target": "dir",

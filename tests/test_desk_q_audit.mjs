@@ -20,7 +20,7 @@ const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', '
 const minsAgo = (m) => new Date(Date.now() - m * 60000).toISOString();
 
 // ---- the fixture world: one repo, `acme__shop`, its queue, its last pass's line and the registry ----
-function world({ tickets, line = null, agents = [] }) {
+function world({ tickets, line = null, agents = [], next = null, machine = '5 / 10', rows = '', other = null }) {
   const T = scratch('desk-q-audit-');
   const env = { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
     DESK_PLATFORM: 'linux', DESK_SKILLS_DIR: join(T, 'skills'), PATH: `${join(T, 'bin')}:${process.env.PATH}` };
@@ -30,17 +30,29 @@ function world({ tickets, line = null, agents = [] }) {
   mkdirSync(join(env.HOME, '.claude'), { recursive: true });
   writeFileSync(join(T, 'bin', 'claude'), '#!/bin/sh\nd=${0%/*}\n[ -f "$d/agents.json" ] || exit 1\nwhile IFS= read -r x || [ -n "$x" ]; do printf \'%s\\n\' "$x"; done < "$d/agents.json"\n', { mode: 0o755 });
   if (agents) writeFileSync(join(T, 'bin', 'agents.json'), JSON.stringify(agents));
-  writeFileSync(env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
+  writeFileSync(env.DESK_MACHINE, `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | \`${machine}\` | x |\n`);
   const slug = 'acme__shop';
   mkdirSync(join(env.DESK_CONFIG_ROOT, 'repos', slug), { recursive: true });
   writeFileSync(join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'),
-    '## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | `3000` | `3700` |\n| Autopilot worker concurrency | `2 / 3` | `2 / 3` |\n');
+    `## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | \`3000\` | \`3700\` |\n| Autopilot worker concurrency | \`2 / 3\` | \`2 / 3\` |\n${rows}`);
+  // Another repo's live batch, `acme__other`, with `other` its tickets: its first claim on the machine's free slots.
+  if (other) {
+    mkdirSync(join(env.DESK_CONFIG_ROOT, 'repos', 'acme__other'), { recursive: true });
+    writeFileSync(join(env.DESK_CONFIG_ROOT, 'repos', 'acme__other', 'config.md'),
+      '## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | `3000` | `3800` |\n| Autopilot worker concurrency | `1 / 1` | `1 / 1` |\n');
+    const oq = join(env.DESK_HOME, 'repos', 'acme__other', 'queue.json');
+    mkdirSync(dirname(oq), { recursive: true });
+    writeFileSync(oq, JSON.stringify({ version: 1, batch: 'other', concurrency: 1, tickets: Object.fromEntries(Object.entries(other).map(([k, v]) => [k, { key: k, ...v }])) }));
+    const os = join(env.HOME, '.desk-autopilot', 'acme__other', 'orchestrators');
+    mkdirSync(os, { recursive: true });
+    writeFileSync(join(os, 'q.json'), JSON.stringify({ queue: oq, batch: 'other', pid: 1, at: minsAgo(1) }));
+  }
   const q = join(env.DESK_HOME, 'repos', slug, 'queue.json');
   mkdirSync(dirname(q), { recursive: true });
   writeFileSync(q, JSON.stringify({ version: 1, batch: 'shop', concurrency: 2, tickets: Object.fromEntries(Object.entries(tickets).map(([k, v]) => [k, { key: k, ...v }])) }));
   const state = join(env.HOME, '.desk-autopilot', slug);
   mkdirSync(join(state, 'orchestrators'), { recursive: true });
-  writeFileSync(join(state, 'orchestrators', 'q.json'), JSON.stringify({ queue: q, batch: 'shop', pid: 1, at: minsAgo(1) }));
+  writeFileSync(join(state, 'orchestrators', 'q.json'), JSON.stringify({ queue: q, batch: 'shop', pid: 1, at: minsAgo(1), ...(next ? { next } : {}) }));
   if (line) writeFileSync(join(state, 'passes.jsonl'), `${JSON.stringify({ at: minsAgo(1), repo: slug, batch: null, ...line })}\n`);
   const run = (...args) => { const r = spawnSync('node', [BIN, ...args], { encoding: 'utf8', env, cwd: T }); return { code: r.status, out: r.stdout, err: r.stderr }; };
   return { T, env, run, state };
@@ -64,10 +76,19 @@ const CAP = { config: 3, effective: 3, why: null };
 
 // ---- AC1/AC3: workers running against the live worker sessions
 {
+  // issue-1785: a registry with 0 live sessions and 1 stale running row shows 0 running, so the
+  // invariant holds; the pure fixtures below still break it.
   const W = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY }, line: { held_by: {}, cap: CAP }, agents: [] });
   const r = W.run('audit', 'shop');
-  t('AC1 a running ticket with no live session breaks workers, exit 1', r.code, 1);
-  t('AC3 the break names the workers invariant', r.out.trim(), 'workers: 1 local worker shown running, but 0 live worker sessions in the registry');
+  t('issue-1785 AC3 a stale running row with no live session audits clean', `${r.code} ${r.out.trim()}`, '0 desk-q audit: shop clean');
+  const j = JSON.parse(W.run('--json', 'repo', 'shop').out);
+  t('issue-1785 AC4 and the repo shows 0 running', j.repo?.running, 0);
+  t('issue-1785 AC4 its row reads finishing', /SH-1\s+◑ finishing/.test(W.run('shop', '--plain').out), true);
+  // A cloud row whose session was abandoned counts no cloud worker either; one whose session id was
+  // not recorded is still watched for its PR, so it counts on both sides.
+  const C = world({ tickets: { 'SH-1': { state: 'running', stage: 'cloud', location: 'cloud', cloud: { session: 's1', abandoned_at: minsAgo(2) } },
+    'SH-3': { state: 'running', stage: 'cloud', location: 'cloud', cloud: { started: minsAgo(5) } } }, line: { held_by: {}, cap: CAP }, agents: [] });
+  t('issue-1785 AC3 an abandoned cloud session and an unrecorded one audit clean', `${C.run('audit', 'shop').code} ${JSON.parse(C.run('--json', 'repo', 'shop').out).repo?.running}`, '0 1');
   // An unread registry skips the check and says so, never reading as nothing running.
   const U = world({ tickets: { 'SH-1': RUNNING }, line: { held_by: {}, cap: CAP }, agents: null });
   const u = U.run('audit', 'shop');
@@ -81,6 +102,37 @@ const CAP = { config: 3, effective: 3, why: null };
   const b = B.run('audit', 'shop');
   t('AC1 an unread registry beside a break still says workers were not checked', /\ndesk-q audit: workers not checked: /.test(b.out), true);
   t('AC2 and a pass reads only the breaks from it', parseBreaks(b.out).map((x) => x.invariant).join(), 'conflict');
+}
+
+// ---- issue-1785 AC1/AC4: a free slot with no hold says no "no free slot", and names the next pass
+{
+  const next = new Date(Date.now() + 7 * 60000);
+  const hhmm = `${String(next.getHours()).padStart(2, '0')}:${String(next.getMinutes()).padStart(2, '0')}`;
+  const W = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY }, line: { held_by: {}, cap: CAP }, agents: LIVE, next: next.toISOString() });
+  const home = W.run('--plain').out;
+  t('issue-1785 AC4 a free slot with no hold has no "no free slot" note', /no free slot/.test(home), false);
+  t('issue-1785 AC1 home names the next pass instead', home.includes(`1 ready with a free slot: it starts at the next pass at ${hhmm}.`), true);
+  t('issue-1785 AC1 the ready row starts at the next pass', /SH-2\s+○ ready\s+starts at the next pass/.test(W.run('shop', '--plain').out), true);
+  // Both slots taken: the note is the slot's.
+  const F = world({ tickets: { 'SH-1': RUNNING, 'SH-3': { ...RUNNING, session_id: 'sid-3' }, 'SH-2': READY }, line: { held_by: {}, cap: CAP },
+    agents: [...LIVE, { sessionId: 'sid-3', pid: 4243 }], next: next.toISOString() });
+  t('issue-1785 AC1 with every slot taken the note says no free slot', /1 ready with no free slot/.test(F.run('--plain').out), true);
+  // With borrowing on and the machine's one free slot unclaimed, the ready ticket borrows it at the next
+  // pass; once another live batch has a ready ticket for it, that batch's first claim leaves none to borrow
+  // (borrow.mjs borrowPlan), so the note says no free slot again.
+  const full = { tickets: { 'SH-1': RUNNING, 'SH-3': { ...RUNNING, session_id: 'sid-3' }, 'SH-2': READY }, line: { held_by: {}, cap: CAP },
+    agents: [...LIVE, { sessionId: 'sid-3', pid: 4243 }], next: next.toISOString(), machine: '3 / 3', rows: '| Borrow idle workers | `off` | `on` |\n' };
+  const B = world(full).run('--plain').out;
+  t('issue-1785 AC1 a slot borrowing frees starts at the next pass', `${/no free slot/.test(B)} ${B.includes('1 ready with a free slot: it starts at the next pass at')}`, 'false true');
+  const K = world({ ...full, other: { 'O-1': READY } }).run('--plain').out;
+  t('issue-1785 AC1 another live batch\'s first claim leaves no slot to borrow', /1 ready with no free slot/.test(K), true);
+}
+
+// ---- issue-1785 AC3: a running local row with no session recorded holds a worker on both sides
+t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no session', JSON.stringify(liveWorkers([{ tickets: [{ state: 'running', stage: '4/9' }] }], new Set(['sid-1']))), '{"local":1,"cloud":0}');
+{
+  const W = world({ tickets: { 'SH-1': { state: 'running', stage: '4/9' }, 'SH-2': READY }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+  t('issue-1785 AC3 and desk-q shows it running, so the audit is clean', `${/SH-1\s+● running/.test(W.run('shop', '--plain').out)} ${W.run('audit', 'shop').code}`, 'true 0');
 }
 
 // ---- AC1/AC3: a ready row's hold against the last pass's held reason
@@ -196,6 +248,11 @@ for (const [inv, breakIt] of Object.entries(broken)) {
   t('ready-hold: another hold held, none shown, breaks', hold(null, 'other'), 1);
   t('ready-hold: none held, another hold shown, breaks', hold('workers set to 0', 'none'), 1);
   t('ready-hold: slots held, workers set to 0 shown, passes', hold('workers set to 0', 'slots'), 0);
+  // issue-1785: a fix try held on its cloud PR's session archive is that hold on both sides.
+  const arch = 'waits for you to archive cloud session https://claude.ai/code/session_01X (needs-you)';
+  t('issue-1785 ready-hold: archive shown, archive held, passes', hold(arch, 'archive'), 0);
+  t('issue-1785 ready-hold: archive shown, slots held, breaks', hold(arch, 'slots'), 1);
+  t('issue-1785 ready-hold: archive held, none shown, breaks', hold(null, 'archive'), 1);
   const f = base();
   f.finishing = [{ key: 'SH-1', fix: { started: minsAgo(1) } }];
   t('AC1 a finishing row whose try has started passes', auditViews(f).length, 0);
@@ -246,6 +303,9 @@ t('heldBy: a collision keeps its reason, the rest take the spawn hold',
   JSON.stringify(heldBy({ collisions: ['A'], unspawned: ['A', 'B'], why: 'memory' })), '{"A":"collision","B":"memory"}');
 t('heldBy: another spawn hold is other', JSON.stringify(heldBy({ unspawned: ['B'], held: true })), '{"B":"other"}');
 t('heldBy: no hold is full slots', JSON.stringify(heldBy({ unspawned: ['B'] })), '{"B":"slots"}');
+t('issue-1785 heldBy: a fix try waiting on its cloud session archive is archive, over slots',
+  JSON.stringify(heldBy({ unspawned: ['A', 'B'], archive: ['A'] })), '{"A":"archive","B":"slots"}');
+t('issue-1785 shownHold reads the archive wait', shownHold('waits for you to archive cloud session session_01X (needs-you)'), 'archive');
 t('effectiveCap: config when nothing lowers it', JSON.stringify(effectiveCap({ config: 3 })), '{"config":3,"effective":3,"why":null}');
 t('effectiveCap: the machine cap lowers it', JSON.stringify(effectiveCap({ config: 3, machineCap: 2 })), '{"config":3,"effective":2,"why":"machine cap"}');
 t('effectiveCap: memory reservations lower it', JSON.stringify(effectiveCap({ config: 3, machineCap: 5, memRoom: 0, running: 1 })), '{"config":3,"effective":1,"why":"memory reservations"}');

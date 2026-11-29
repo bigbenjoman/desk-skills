@@ -106,7 +106,7 @@ import { followDueSince } from './follow-steps.mjs';
 import { outAt } from './needs-you.mjs';
 import { auditEnded } from './levers-audit.mjs';
 import { readInstalled, oldCode, lockVersion, AGENTS, plistPath, unitDir, unitPath, readUnit, restartDriver } from './installed.mjs';
-import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, launchctl, plist } from './run-by.mjs';
+import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, launchctl, plist, unloadAgent } from './run-by.mjs';
 import { notify as show } from './notify.mjs';
 import { flushUnread, held as heldBy, holdKeys, kindOf, readNotifyPrefs, routeOf, send, shownOnly } from './notify-sender.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
@@ -284,15 +284,9 @@ function uninstall() {
       : `supervisor: ${label(slug)} was not installed`);
     return;
   }
-  const file = plistPath(slug);
-  const was = loaded(slug);
-  if (was) {
-    const r = launchctl('bootout', `${domain()}/${label(slug)}`);
-    if (r.status !== 0) die(`launchctl bootout ${domain()}/${label(slug)} failed: ${(r.stderr || r.stdout || '').trim()}`);
-  }
-  const had = existsSync(file);
-  rmSync(file, { force: true });
-  console.log(was || had
+  const u = unloadAgent(label(slug), plistPath(slug));
+  if (!u.ok) die(u.error);
+  console.log(u.removed
     ? `supervisor: removed ${label(slug)}: no further passes run for this repo. A merge driver it started keeps running until it is stopped`
     : `supervisor: ${label(slug)} was not installed`);
 }
@@ -1202,7 +1196,7 @@ function decide(state, s, v, q, now = new Date()) {
   const settled = s.settled ?? [];
   s.settled = [];
   if (!['show_person', 'idle'].includes(v.status)) return [];
-  const { hand, ask, waits } = presort(items, state);
+  const { hand, ask, waits, drop } = presort(items, state);
   const lines = [];
   // A park now waiting on a recorded clears-when is no longer the digest's: a pass settles it.
   const handedNow = readHanded(state);
@@ -1210,6 +1204,12 @@ function decide(state, s, v, q, now = new Date()) {
   if (waiting.length) {
     dropHanded(state, waiting.map((i) => i.id));
     lines.push(`decider: taken off the digest, each waits on its recorded clears-when: ${waiting.map((i) => i.ticket).join(', ')}`);
+  }
+  // Nor is a done ticket's line, which nothing is left to act on.
+  const doneNow = drop.filter((i) => handedNow[i.id]);
+  if (doneNow.length) {
+    dropHanded(state, doneNow.map((i) => i.id));
+    lines.push(`decider: taken off the digest, each ticket is done: ${doneNow.map((i) => i.ticket).join(', ')}`);
   }
   // One the last session settled that a pass still lists was not settled: another session would only
   // settle it again.

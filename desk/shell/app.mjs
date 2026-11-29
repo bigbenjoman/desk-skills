@@ -8,6 +8,8 @@
 // The window is sandboxed with no Node, never leaves the server, opens no other window, and the page
 // can ask only for the preload's badge, notify, openExternal, onDeepLink, startServer and the app's
 // own preferences (prefs, setPref).
+// A desk:// link opens the window on its route, whether Desk was running or not: the route waits here
+// until the server's page asks for it, so a link that arrives while the window starts or signs in is kept.
 import { request } from 'node:http';
 import { execFile } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, statSync, watchFile, writeFileSync } from 'node:fs';
@@ -194,6 +196,41 @@ export const startJob = () => new Promise((resolve) => {
 });
 const text = (s, max) => (typeof s === 'string' && s.trim() ? s.trim().slice(0, max) : null);
 
+// ---- desk:// links ------------------------------------------------------------------------------
+// A link is desk:// followed by one of the app's routes (desktop-architecture.md §10). Anything else,
+// or a ticket key that is not shaped like one, opens the Inbox and nothing else.
+const SCHEME = 'desk';
+const LINK = new RegExp(`^${SCHEME}://([^?#]*)`, 'i');
+const INBOX = '/inbox';
+// A repo, or a ticket key as the server's ticket page reads one: any id a queue admits (a tracker key,
+// a work id, audit.DS-676, a slug), with no `..`.
+const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+const id = (s) => ID.test(s) && !s.includes('..');
+const KIND = /^[a-z][a-z0-9-]{0,39}$/;
+const kind = (s) => KIND.test(s);
+const oneOf = (...xs) => (s) => xs.includes(s);
+// Each screen's segments after its name, as [test per segment] alternatives; [] is the screen alone.
+const ROUTE_TABLE = {
+  inbox: [[], [id, id, kind]],
+  repos: [[], [id], [id, oneOf('queue', 'timeline', 'decisions', 'settings')]],
+  t: [[id, id], [id, id, oneOf('overview', 'live', 'pr', 'jira', 'cost', 'history')]],
+  workers: [[], [id, id]],
+  usage: [[]], levers: [[]], health: [[]], decisions: [[]],
+  conversations: [[], [id]],
+  // Settings' sections (desk/ui/src/settings.jsx sectionOf).
+  settings: [[], [oneOf('app', 'subscriptions', 'install')], [oneOf('repos'), id]],
+};
+// desk://<route> -> the route it opens.
+export function deepLinkRoute(url) {
+  const m = LINK.exec(typeof url === 'string' ? url : '');
+  const [name, ...rest] = (m?.[1] ?? '').replace(/\/+$/, '').split('/');
+  const shapes = Object.hasOwn(ROUTE_TABLE, name) ? ROUTE_TABLE[name] : [];
+  const fits = shapes.some((s) => s.length === rest.length && s.every((ok, i) => ok(rest[i])));
+  return fits ? `/${[name, ...rest].join('/')}` : INBOX;
+}
+// The desk:// link among a launch's arguments, or null: how a link reaches Desk off macOS.
+const linkIn = (argv) => [].concat(argv ?? []).find((a) => typeof a === 'string' && LINK.test(a)) ?? null;
+
 const quiet = (p) => { Promise.resolve(p).catch(() => {}); }; // a load another one replaced; did-fail-load reports real failures
 
 export function createShell(electron, {
@@ -207,12 +244,12 @@ export function createShell(electron, {
   const { BrowserWindow, session, ipcMain, app, Notification } = electron;
   const ses = session.fromPartition(PARTITION);
   let win = null, view = null, load = null, timer = null, attempt = 0;
-  let pageReady = false;   // the server's page has finished loading in the window
-  let pending = null;      // the route a clicked notification opens once the page is ready
   let refusedToken = null; // the token the server refused at sign-in: not tried again until it changes
   let cardBoot = null;     // the run of the server the not-signed-in card is for: a new run gets one more try
   let signedBoot = null;   // the run of the server the window signed in to
   let fresh = false;       // signed in, and nothing from the server has succeeded since
+  let route = null;        // the route a desk:// link opens, until the server's page takes it
+  let listening = false;   // the page now in the window has asked for deep links
 
   const fromServer = (url) => { try { return new URL(url).origin === origin; } catch { return false; } };
   const ours = (e) => !!win && e?.sender === win.webContents;
@@ -240,6 +277,19 @@ export function createShell(electron, {
     if (!fromPage(e)) return false;
     try { return writePrefs(prefsFile(), change) ?? false; } catch { return false; }
   });
+  // The server's page asks for deep links once it can open a route: it takes the one waiting, if any,
+  // and later links are sent to it.
+  ipcMain.handle('desk:deep-link', (e) => {
+    if (!fromPage(e) || view !== 'app') return null;
+    listening = true;
+    const r = route; route = null;
+    return r;
+  });
+  function deliver() {
+    if (!route || !listening || view !== 'app' || !win) return;
+    win.webContents.send('desk:deep-link', route);
+    route = null;
+  }
   // The unreachable card's Try now: start the server's job if it is down, and connect at once.
   ipcMain.handle('desk:start-server', async (e) => {
     if (!ours(e) || view !== 'unreachable') return false;
@@ -270,21 +320,12 @@ export function createShell(electron, {
   ses.setPermissionCheckHandler((_wc, perm) => allowed(perm));
 
   function show(state, extra = {}) {
-    view = state;
-    pageReady = false;
+    view = state; listening = false;
     if (win) quiet(win.loadFile(page, { query: { state, ...extra } }));
   }
-  // A clicked notification: the window to the front, then on its route once the app's page is showing.
-  function deliver() {
-    if (!pending || !win || view !== 'app' || !pageReady) return;
-    win.webContents.send('desk:deep-link', pending);
-    pending = null;
-  }
-  function goTo(route) {
-    pending = ROUTE.test(route ?? '') ? route : '/inbox';
-    open();
-    deliver();
-  }
+  // A clicked notification opens its route as a desk:// link does (navigate): the window to the front,
+  // then the route once the server's page asks for it. One that is not an app route opens the Inbox.
+  const goTo = (to) => navigate(ROUTE.test(to ?? '') ? to : INBOX);
   const kept = new Set(); // a notification is held until clicked or closed, or its click is lost
   function showNative(e) {
     const title = text(e?.title, 120);
@@ -358,8 +399,9 @@ export function createShell(electron, {
   }
 
   let busy = null;
+  // Every connect ends in a new page or a card, so a link from now on waits for that page to ask.
   function connect() {
-    clearTimer(timer); timer = null;
+    clearTimer(timer); timer = null; listening = false;
     busy ??= (async () => {
       const t = token();
       if (!t || t === refusedToken) {
@@ -376,7 +418,7 @@ export function createShell(electron, {
       if (r.cookie.maxAge) cookie.expirationDate = Date.now() / 1000 + r.cookie.maxAge;
       await ses.cookies.set(cookie);
       if (!win) return;
-      load = r.loadToken; signedBoot = r.boot ?? ''; attempt = 0; fresh = true; view = 'app'; pageReady = false;
+      load = r.loadToken; signedBoot = r.boot ?? ''; attempt = 0; fresh = true; view = 'app';
       quiet(win.loadURL(`${origin}/`));
     })().catch(() => { if (win) unreachable(); }).finally(() => { busy = null; });
     return busy;
@@ -406,24 +448,44 @@ export function createShell(electron, {
     win.webContents.on('will-navigate', stay);
     win.webContents.on('will-redirect', stay);
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    // A new document from the server (a reload included) has not asked for links yet: one arriving now
+    // waits for it. A navigation elsewhere is cancelled by `stay` below, so the page stays and listens.
+    win.webContents.on('did-start-navigation', (d, url, inPlace, isMain) => {
+      if ((d?.isMainFrame ?? isMain) && !(d?.isSameDocument ?? inPlace) && fromServer(d?.url ?? url)) listening = false;
+    });
     // -3 is a load that another navigation replaced, not a failure.
     win.webContents.on('did-fail-load', (_e, code, _desc, url, isMain) => { if (isMain && code !== -3 && fromServer(url)) unreachable(); });
-    win.webContents.on('did-finish-load', () => { if (view === 'app') { pageReady = true; deliver(); } });
-    win.on('closed', () => { win = null; view = null; pageReady = false; clearTimer(timer); timer = null; });
+    win.on('closed', () => { win = null; view = null; listening = false; clearTimer(timer); timer = null; });
     connect();
     return win;
   }
-  return { open, connect, goTo, get view() { return view; } };
+  // A desk:// link: the window comes to the front, and opens the route once the server's page is up.
+  function navigate(to) {
+    route = to;
+    open();
+    deliver();
+    return win;
+  }
+  return { open, connect, navigate, get view() { return view; } };
 }
 
-// One copy only: a second launch hands over to the first, whose window comes to the front.
-export function run(electron, opts) {
+// One copy only: a second launch hands over to the first, whose window comes to the front. A desk://
+// link reaches the running copy as open-url on macOS (from before the app is ready when it starts
+// Desk), or as the second launch's arguments elsewhere.
+export function run(electron, opts, argv = process.argv) {
   const { app } = electron;
   if (!app.requestSingleInstanceLock()) { app.quit(); return null; }
-  let shell = null;
+  let shell = null, pending = linkIn(argv) ? deepLinkRoute(linkIn(argv)) : null;
   const open = () => shell?.open();
-  app.on('second-instance', open);
+  const link = (url) => { const to = deepLinkRoute(url); if (shell) shell.navigate(to); else pending = to; };
+  app.on('open-url', (e, url) => { e?.preventDefault?.(); link(url); });
+  app.on('second-instance', (_e, args) => { const url = linkIn(args); if (url) link(url); else open(); });
   app.on('activate', open);
-  app.whenReady().then(() => { shell = createShell(electron, opts); shell.open(); });
+  app.whenReady().then(() => {
+    if (app.isPackaged) app.setAsDefaultProtocolClient(SCHEME);
+    shell = createShell(electron, opts);
+    if (pending) shell.navigate(pending); else shell.open();
+    pending = null;
+  });
   return { get shell() { return shell; } };
 }

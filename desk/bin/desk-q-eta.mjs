@@ -517,8 +517,9 @@ export function epicsOf(tickets, triage, { jira = true } = {}) {
 }
 
 // `rows` are the queue's unfinished tickets in spawn order, each {key, k, size, stage, held, collides,
-// epic, cloud, now} with `k` desk-q's shown state, `cloud` that it runs or starts in a cloud session, and
-// `now` that the next pass may start it (ready, or a handoff waiting for a slot). `epics` is {KEY:
+// epic, cloud, now, free} with `k` desk-q's shown state, `cloud` that it runs or starts in a cloud session,
+// `now` that the next pass may start it (ready, or a handoff waiting for a slot), and `free` that it
+// starts at the next pass: a slot is free for it and nothing holds it. `epics` is {KEY:
 // {missing}}: children not queued yet join the end of the queue, each with a duration drawn from the
 // whole history, shared across the workers. `stages`: splitHistory's. `outageFrom`: when the outside
 // reviewer's open outage began (ms), or null; no outside review starts until it has lasted as long
@@ -577,8 +578,16 @@ export function forecast({ rows, workers, history, now, checkin = false, epics =
       u[x.key] = now + draw(x) * (1 - stageDone(x.stage));
       f[x.key] = merged(u[x.key], extDraw() * HOUR);
     }
+    // A `free` row starts at the next pass: in a slot free by then, else in one of its own (borrowed).
+    for (const x of rows.filter((y) => y.free && !['running', 'finishing'].includes(y.k))) {
+      const slots = pools[poolOf(x)], i = least(slots);
+      s[x.key] = first;
+      u[x.key] = first + draw(x);
+      f[x.key] = merged(u[x.key], extDraw() * HOUR);
+      if (slots.length && slots[i] <= first) slots[i] = u[x.key]; else slots.push(u[x.key]);
+    }
     // With no workers only a cloud row with a cloud session to take starts; the rest are left undated.
-    let pending = rows.filter((x) => !['running', 'finishing'].includes(x.k) && (workers > 0 || poolOf(x) === 'cloud'));
+    let pending = rows.filter((x) => !x.free && !['running', 'finishing'].includes(x.k) && (workers > 0 || poolOf(x) === 'cloud'));
     // The earliest slot of the pool a pending row needs that has a row it can start, `best`, at `bestT`.
     const pick = () => {
       const kinds = [...new Set(pending.map(poolOf))].sort((a, b) => Math.min(...pools[a]) - Math.min(...pools[b]));

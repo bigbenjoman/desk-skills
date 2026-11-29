@@ -15,6 +15,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse } from './batch-state.mjs';
+import { coveredPark } from './covered.mjs';
 import { stateDir, runBin, queueFile, jiraName, githubHandle, configValue, configValues, isNone, batchBase, permission, ticketKind, SAFE_ID, workerLocation, workerBudget, levers, ghRepo,
   cloudEnvironment, repoPlacement, admitInRepo, personStepLabels, personInputLabels } from './desk-env.mjs';
 import { decisionEntry, appendDecisions } from './decisions.mjs';
@@ -121,6 +122,10 @@ const sized = here.filter(sizeParked);
 // written beside the design park and a requeue holds it behind what has not merged (queue.mjs requeue).
 const designParked = (r) => laneOk(r) && !sizeParked(r) && designPark(r) !== null;
 const undesigned = here.filter(designParked);
+// A ticket triage found mostly covered by code the repo already has (covered.mjs) parks on the person's
+// call, build, narrow or drop, as intake refuses it; it is planned like a design park.
+const coveredParked = (r) => laneOk(r) && !sizeParked(r) && !designParked(r) && coveredPark(r, STATE) !== null;
+const covered = here.filter(coveredParked);
 let admitted = here.filter((r) => laneOk(r) && !sizeParked(r));
 // Every ticket this batch will build, now or once a person has settled its park: its Blocks links are
 // read, and it holds what it blocks. The person's own steps are not built, so they hold nothing.
@@ -131,6 +136,7 @@ const ownPark = (r) => (laneUnchecked(r) ? `lane ${r.lane}, UNCHECKED — the ch
   : needsPersonLane(r) ? `lane ${r.lane} — ${r.lane === 'D' ? `${designGap(r)}, so ` : ''}run manually`
   : sizeParked(r) ? sizePark(r.size)
   : designParked(r) ? designPark(r)
+  : coveredParked(r) ? coveredPark(r, STATE)
   : null);
 
 // Collision detection. Two tickets that touch the same file conflict on it, and each is blind to a
@@ -583,6 +589,10 @@ if (undesigned.length) {
   say(`\n${'='.repeat(60)}\nPARKED ON DESIGN (${undesigned.length}) — snapshot each artifact before any worker starts:`);
   for (const r of undesigned) say(`  ${r.ticket}: ${designPark(r)}`);
 }
+if (covered.length) {
+  say(`\n${'='.repeat(60)}\nPARKED AS ALREADY COVERED (${covered.length}) — the repo already has code doing half or more of it:`);
+  for (const r of covered) say(`  ${r.ticket}: ${coveredPark(r, STATE)}`);
+}
 if (parked.length) {
   say(`\n${'='.repeat(60)}\nPARKED AT TRIAGE (${parked.length}) — lane C, and lane D without a saved canvas, need a person, not run unattended:`);
   for (const r of parked) {
@@ -708,7 +718,7 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
       continue;
     }
     execFileSync('node', [QUEUE, 'add', t, r.type ?? 'Bug', r.lane], { stdio: 'ignore' });
-    const runnable = admitted.includes(r) && !held(t) && !designParked(r);
+    const runnable = admitted.includes(r) && !held(t) && !designParked(r) && !coveredParked(r);
     const sets = [
       `lane=${r.lane}`, `branch=${r.branch}`,
       `state=${runnable ? 'triaged' : 'parked'}`,
@@ -729,6 +739,7 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
     const park = stepPark(r) ?? lanePark(r)
       ?? (sizeParked(r) ? sizePark(r.size)
       : designParked(r) ? designPark(r)
+      : coveredParked(r) ? coveredPark(r, STATE)
       : onCycle.has(t) ? `dependency cycle: ${onCycle.get(t)} — ${cycleFix(onCycle.get(t))}`
       : held(t) ? `held by orchestrator: blocked by ${heldBy(t)} — starts once ${heldUntil(t)}`
       : null);
@@ -770,7 +781,7 @@ const needsPerson = [
   ...parked.filter((r) => r.lane_challenge?.verdict !== 'CONFIRM').map((r) => (laneUnchecked(r)
     ? { ticket: r.ticket, why: 'challenge_inconclusive', detail: `lane ${r.lane} is unchecked, reads failed: ${failedReads(r)}` }
     : { ticket: r.ticket, why: 'challenge_not_run', detail: `lane ${r.lane} is unreviewed: ${r.lane_challenge?.reason ?? 'no challenge recorded'}` })),
-  ...[...stepped, ...parked, ...sized, ...undesigned, ...cycled].map((r) => ({ ticket: r.ticket, why: 'parked', detail: ticketVerdict(r) })),
+  ...[...stepped, ...parked, ...sized, ...undesigned, ...covered, ...cycled].map((r) => ({ ticket: r.ticket, why: 'parked', detail: ticketVerdict(r) })),
   ...handFailed,
   ...own.ask.map((key) => ({ ticket: key, why: 'question', detail: askLine(own.ask, askRows, 'seed with') })),
   ...(feature?.on && !feature.filed ? [{ ticket: batchEpic, why: 'feature_plan',

@@ -10,7 +10,8 @@
 // A line also carries `held_by` and `cap`, which desk-q audit checks the screens against:
 //   held_by  { KEY: reason } for each ticket the pass held: `collision` for one behind a running
 //            ticket's files, else the hold that kept an eligible ticket unspawned (memory, lock, usage),
-//            `other` for any other spawn hold, `slots` where the worker slots were full
+//            `other` for any other spawn hold, `slots` where the worker slots were full, `archive` for
+//            a fix try waiting for the person to archive its cloud PR's session
 //   cap      { config, effective, why }: the repo's worker cap from config §3b, and the cap this pass ran
 //            under, lowered only by the machine's worker cap or its memory reservations (`why`, null
 //            when effective equals config); other repos' workers filling the machine lower no cap
@@ -45,10 +46,13 @@ export function heldCounts({ collision = 0, unspawned = 0, why = null }) {
 
 // Each held ticket's reason, { KEY: reason }: `collisions` the keys held on a file's budget, `unspawned`
 // the eligible keys left unspawned, under `why` (memory, lock or usage), else `other` where another
-// spawn hold (`held`) kept them, else `slots`. A key held on a collision keeps that reason.
-export function heldBy({ collisions = [], unspawned = [], why = null, held = false }) {
+// spawn hold (`held`) kept them, else `slots`. A key held on a collision keeps that reason, and one in
+// `archive`, a fix try waiting for the person to archive its cloud PR's session (pass/shared.mjs
+// cloudArchiveWait), is `archive` whatever else held it, as desk-q names that wait first.
+export function heldBy({ collisions = [], unspawned = [], why = null, held = false, archive = [] }) {
   const rest = why && why !== 'collision' && HOLD_REASONS.includes(why) ? why : held ? 'other' : 'slots';
-  return { ...Object.fromEntries(unspawned.map((k) => [k, rest])), ...Object.fromEntries(collisions.map((k) => [k, 'collision'])) };
+  return { ...Object.fromEntries(unspawned.map((k) => [k, rest])), ...Object.fromEntries(collisions.map((k) => [k, 'collision'])),
+    ...Object.fromEntries(archive.map((k) => [k, 'archive'])) };
 }
 
 // The worker cap this pass ran under: config §3b's `config`, lowered by the machine's worker cap

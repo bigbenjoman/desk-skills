@@ -6,7 +6,7 @@ a "below" here that this file does not hold points there.
 
 | # | Stage | What happens |
 |---|---|---|
-| 0 | Triage | Read the ticket fully: description, comments, linked issues, the design link if one is set, and, for context only, its parent epic or story (this ticket's own criteria are its scope). Note the issue type. Rename the session (below). Assign to the user if unassigned (Jira only). Pick a **provisional** lane and state it with its cost, **plus which skills own which stage** (below). Write the resume file. **Do not transition the ticket yet.** |
+| 0 | Triage | Read the ticket fully: description, comments, linked issues, the design link if one is set, and, for context only, its parent epic or story (this ticket's own criteria are its scope). Note the issue type. Rename the session (below). Assign to the user if unassigned (Jira only). Check for **existing coverage** (below). Pick a **provisional** lane and state it with its cost, **plus which skills own which stage** (below). Write the resume file. **Do not transition the ticket yet.** |
 
 **Where the ticket links a claude.ai artifact** (a Claude Design one in its Design section, or a spec
 or notes page anywhere else), read
@@ -54,6 +54,25 @@ silently skipped:
   label, assign or close a GitHub issue, so never do any of those; the PR body references the issue
   in the form §5 PR body uses, and adds a closing keyword only if that convention does.
 - **"The ticket is done"** means the PR merged (and, for an issue, that it is closed).
+
+### Existing coverage
+
+**Before picking the lane, check whether the repo already has code doing what the ticket asks**, in
+another directory or suite as well as in the files it names: a file overlap check misses a second
+harness built beside the first. From the ticket's outcome and its Build on section (or, with neither,
+its acceptance criteria), list the concrete targets it names: routes, pages, commands, endpoints, file
+globs. Search the repo's own files on `origin/<default>` for code already exercising them: tests, e2e
+suites, journey or harness definitions, CI workflows (`git grep -n <target> origin/<default>`). Count,
+per place found, how many of the targets it covers, and state each as
+`<path>: <covered> of <total> <what it does with them>` (e.g. `apps/e2e/journeys: 14 of 20 routes
+already scanned by its journeys`).
+
+- **Half or more covered by one place:** stop before Stage 1 and ask the user, with the list: build it
+  anyway, narrow the ticket to the part not covered, or drop it. That is theirs to decide, not a call
+  to take, and narrowing rewrites the ticket, which needs their agreement.
+- **Less than half:** carry on, with the list in the plan. The build extends what exists for the part
+  not covered rather than adding a second harness beside it, and the PR says which it extended.
+- **None:** say so in one line and carry on.
 
 ### Claim plan-first work parked in a batch
 

@@ -4,145 +4,1033 @@
 // This is deliberately a script rather than model instructions: the orchestrator's
 // context must stay flat whether the batch has 2 tickets or 20, so the per-ticket
 // detail lives here and only a summary reaches the conversation.
-import { readFileSync, writeFileSync, existsSync, appendFileSync, unlinkSync, statSync, mkdirSync, openSync, closeSync, renameSync, readdirSync } from 'node:fs';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { dirname, join, resolve } from 'node:path';
-import { createHash } from 'node:crypto';
-import { uptime } from 'node:os';
-import * as E from './desk-env.mjs';
-import { tryLockFile, filePid, writeJsonAtomic, writeTextAtomic, withDirLock } from './dir-lock.mjs';
-import { holdThrough, batchSettled, batchConcurrency, waitingOnMerge, waitingOnPark, isHeld, heldBehindOf, holdsAmong, triagePark, holdsKept, HELD_PREFIX, stoppedHold, bareHold, bareHoldText, dateHeld, badLabelText, localDay, spinePark, planPark, leftPark, SPINE_APPROVAL_PREFIX, SPINE_SPECS_PREFIX, EXIT, crashShowsPerson, describeCrash, readQueue, Refusal, openQuestion, parkApproval, parkFileFault, needsSession, planFirst, keyPattern, parkKind, epicBatch, epicDue, childDone, waitingOnRead, LIVE_READ, prParkWaits, passLeaseGrant, withLeaseInput, leaseRefusedBrief, failedWhy, shippedSet, mergedTailPr, mergedTailSteps, gitHold, gitHeld, personStep, personStepPark, IDLE_RECHECK_MS, blockerThrough, doneOnPr, readTriage, ownPr, prStatusOf } from './batch-state.mjs';
-import { checkSpine, spineMerger, checkChild, ownedIds, ownedSpecs, specFilesAt, specsRun, runSpecs, batchSpecPaths, idScope, EXPECTED_FAIL, CHILD_SPECS_PREFIX } from './spine-check.mjs';
-import { ANSWER_HEAD, SIBLING_HEAD, collectAnswers, capBriefing, capNotes, MAX_BRIEF, MAX_NOTES, BRIEF_CUT } from './briefing.mjs';
-import { HANDOFF_STAGES, handoffStage, handoffPath, readHandoff, replaceUnreadable, handoffTarget, branchCommits, renderHandoff,
-  roundStage, resumeCheck, workerResumePath, answersSince, renderLastRound, renderNoResume, STAGELESS_RAISE, raisedThreshold, sessionThreshold, openPrOf } from './handoff.mjs';
-import { lastReviewAt, decisionsSince, newDecisions, decisionsBrief, settledCriteria } from './decisions-change.mjs';
-import { issueChanged, refreshTicket, refreshBrief } from './ticket-refresh.mjs';
-import { workerMarkers, saidDone, readLog, prBodyIn, FOLLOW_ON_MAX, followOnPending, sameStep, settleSteps, keepReviewResults } from './harvest.mjs';
-import { linkRequests, linkCall, linkCommand, linkMade, linkThere, KEY as LINK_KEY } from './link-requests.mjs';
-import { RECOMMENDS_MARK, parkRecommends, takeable, recommendedAnswer, pushPark, prTitleIn, mergedNaming } from './recoveries.mjs';
-import { samePark, answered } from './decider.mjs';
-import { parseDecision, decisionEntry, appendDecisions, workerCalls, appendNotes, noteLine, triageCalls, ticketCalls } from './decisions.mjs';
-import { recordFindings, recordCarry, latestPrFindings } from './findings.mjs';
-import { readRegister, lookup, parseInputs, refreshInputs, clearPutOff } from './not-now.mjs';
-import { pruneReadRepos, refreshReadRepos } from './read-repos.mjs';
-import { REMOTE_GIT_MS, execGit, remoteHung, markRemoteHung } from './remote-git.mjs';
-import { prReads } from './pr-reads.mjs';
-import { openCache } from './read-cache.mjs';
-import { checkinTimes, checkinRow, checkin, readDecisions, repos as digestRepos, digestDir } from './digest.mjs';
-import { urgentPromotion, promotionRef } from './promotion.mjs';
-import { incidentalGlobs, outOfScope, triagedScope, changedFiles, appendOnlyFrom, isTestFile } from './scope-report.mjs';
-import { conflictsPath, readConflicts, recordConflicts, conflictTimes, loweredBy, recentCount } from './conflict-record.mjs';
-import { heldCounts, heldBy, effectiveCap, collisionStep, warningText, appendMetrics, metricsPath, parseSetupSteps } from './pass-metrics.mjs';
-import { auditOutcome, logBreaks } from './desk-q-audit.mjs';
-import { batchCost, batchTickets, costTable, preflightLine, wallTime } from './worker-cost.mjs';
-import { processRows, workerProcs, endProcs } from './worker-stop.mjs';
-import { cloudPrompt, deskReviewEnabled, cloudNeeds, cloudSetupRows, shotsRef, startCloud, findCloudPr, cloudWall, cloudName, cloudStall, cloudEta, sendCloud, cloudFixMsg, cloudFixPrompt, CLOUD_FIX_WAIT_MS, handOver, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, CLOUD_COST_UNKNOWN, readArchived, readPending, attributionFound, authorMismatches, stripAttribution, rewriteCommits, deskCommitOf, staleDesk, relayFor, ranInCloud } from './cloud-worker.mjs';
-import { finishedCloud, readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, CLOUD_END_WATCH_MS } from './cloud-worker.mjs';
-import { cloudCapRows, cloudSignals, nextCap as nextCloudCap, changeLine as cloudCapChangeLine, readCap as readCloudCap, moveCap as moveCloudCap, dropCap as dropCloudCap, changesPath as cloudCapChanges, repoTickets as cloudCapTickets, currentCap as currentCloudCap, lowestNext } from './cloud-cap.mjs';
-import { ensureBaseWorktree, syncBase, openingCommit, mergedTreeCheck, dropUnpushed, keepUnpushed, startFromKept } from './base-sync.mjs';
-import * as BL from './baseline.mjs';
-import * as UQ from './upload-queue.mjs';
-import { renderLedger, syncLedger } from './ledger.mjs';
-import { limitName } from './usage-limit.mjs';
-import { probeShared, probeDue, noReadingProbeDue, loginProbeLog, usageDir } from './usage-probe.mjs';
-import { passClaims } from './port-claims.mjs';
-import { handToWorker, pickPort, spawnedPid, workerLabel } from './port-lease.mjs';
-import { readRegistry, workerLoginDir, loginOf, loginKey } from './claude-logins.mjs';
-import { defaultFull, fallbackCall } from './fallback-login.mjs';
-import { checkLogin, cloudStartPark, loginEnv, readSubscriptions, repoSubscription, signInCommand, untrustedRepos } from './logins.mjs';
-import { firstSpawnFromLogs, readHistory, recentHistory, buildHistory, ghMergedPrs, readEstimates, sizeOf, sizeIn, typicalSlotHours, MIN_HISTORY, describe as describeHistory } from './desk-q-eta.mjs';
-import { health, markFailed as markHealthFailed, refusedIn, MISMATCH_WORDS } from './health.mjs';
-import { readCloseouts } from './closeout.mjs';
-import { parseClearsWhen, checkCond, condPath, queuedIn, recorded, RESTATE_MS, UNREADABLE, ownDraftWhy, withQuestion, describeCond, commitOnBranch } from './clears-when.mjs';
-import { transientPush, unreachedPush } from './push-retry.mjs';
-import { strayClosings, withCloses, ticketIssue, closesIssue } from './closing-keywords.mjs';
-import { claimHours, claimLive, transcriptOf, claimWorktree, uncommitted, claimQuestion } from './claims.mjs';
-import { maintenance, stopForWindow, runningWorkers, drainLimit, DRAIN_ROW, maintDir } from './maintenance.mjs';
-import { workerFindings, addFindings, unreadableNote, findingEntry, runStep as findingsStep } from './desk-findings.mjs';
-import { normaliseRollup, latestPerCheck, ghTime, statusChecks, evaluateGate, parseFlaky, flakyWaiver, notesIn, parseStateChecks, stateFailing, PR_FILES_JQ, prFilesAt, untriggeredChecks, staleTriggers, readWorkflows, failureLines, failureNotes, jobAnnotations, runnerFault, FAILED, globToRegExp, loginIn, isBot } from './gate.mjs';
-import { buildCall, buildPark, mergePark, reviewCarries, reviewScope, movedByBase, humanReviewed, personHold, REDRAFT_JQ, UPLOAD_TRIES, crashOf, latestReview, postMergeSteps, parseVerdict, doneVerdictLine } from './undraft.mjs';
-import { buildRecord, startBuild, markReran, anyRunning, prepareTree, pruneTrees } from './check-build.mjs';
-import { parseLiveReads, liveReadPark, readRecord, readsRunning, startRead, prepareCheckout, saveFixture, copyFixtures, MAX_BYTES, estimateOf, capRefusal, spentOn, logSpend, spendFile, pounds } from './live-read.mjs';
-import { parseEvidenceRow, evidenceRunArgs, evidenceRecord, recordDispatch, missingShots, ticketShots, ticketShotDir, dragCells, dragFiles, errorLinesIn, pathsIn, readFixes, writeFixes, fixTicket } from './evidence.mjs';
-import { childRenames } from './migration-renames.mjs';
-import { parseRecipe, readRecords as readPreviewRecords, evidenceHold, uploadHold, teardownCalls, teardown as previewTeardown, runCommand, DELETE_STEP_MS } from './preview-db.mjs';
-import { fixBrief, fixTask, fixStartStage, parseOperatorChecks, failedSteps, redraftable, unrunFields, feedbackReply, stuckLessHeld, staleChecks, acceptedFix, awaitsAcceptance, grantedPost, RERUN_COOLDOWN_S, resumesAtSeven, prInConflict, stageSevenConflictPark, emptySevenTry, EMPTY_SEVEN_MAX, EMPTY_STAGES } from './fix-tries.mjs';
 import { gapParts } from './accept-gaps.mjs';
-import { fixClass, WAITING_CLASSES, keptHold } from './failure-class.mjs';
-import { makeBaseReads, memo } from './base-reads.mjs';
-import { leverOnFor, leverValueFor } from './lever-pin.mjs';
-import { ALIAS } from './config-schema.mjs';
-import { readThreads, THREADS_QUERY, readVerdict, localReviewSet } from './review-threads.mjs';
-import { baseFixTicket, baseFixBrief, baseFixTask, epicReviewCall, epicReviewTicket, epicReviewBrief, epicReviewTask, promotionChecksCall, promotionChecksTicket, promotionChecksBrief, promotionChecksTask, mergeTry, cleanedTry, notStarted, FIX_TRIES_MAX, START_TRIES_MAX } from './base-fix.mjs';
-import { liveBaseRed, readBaseRed, readGreenRec, baseRedPath, batchLine, repairTicket, repairTriage, baseRerun, TIMEOUT_AGAIN_MS } from './base-red.mjs';
-import { decideSupersededRepairs, greenRead } from './pass/repair-superseded.mjs';
-import { processCwds, processList, lockHolders, suiteWait, dirUsers, usersText, lockWaiters, lockRunsByRepo, lockQueue, lockGate, lockHolderRuns, lockHolderStamps, processAges, holdersText, runRepo } from './suite-wait.mjs';
-import { expectedOf, holdStep } from './lock-holds.mjs';
-import { reclaimOrphans } from './lock-orphans.mjs';
-import { usagePace, newestReading, paceAt } from './usage-pace.mjs';
-import { groupsNow, keysOf, andList } from './desk-q-model.mjs';
-import { blockersOf, FINISHED } from './queue-states.mjs';
-import { INTAKE_EVERY_MS, MAX_TRIAGE, landedOn, unpromotedBase, isProgress, holdsFor } from './intake.mjs';
-import { slotCandidatesOn, slotLines, priorityOf, admitRun } from './candidates.mjs';
-import { heldPutOff, outAt, followGateHeld } from './needs-you.mjs';
-import { batchLabel, borrowSetting, borrowedLine, machineSpawnedLine, otherBatches, otherQueues, machineCap, machineCeiling, repoCap, repoWeightRaw, repoWeights, workerWeight, takeBorrowLock, writeBeat, parseNext, queueLive, lastBeat, loopCarried, loopTick, runningIn } from './borrow.mjs';
-import { listBatches, prState as batchPrState, repoTickets } from './batches.mjs';
-import { postMergeWatch } from './post-merge.mjs';
-import { evaluateDue } from './levers-evaluate.mjs';
-import { runTrips, recordWait } from './levers-trips.mjs';
-import { queueWriter, layOrder, LOCK_WAIT_MS } from './queue-writer.mjs';
-import { resortQueue, resortLine, plannedFiles, placedMoves, projectedFinish, placedMoveText, placedMoveRecord, placedLanded, movesPlaced, moveThresholdMin, FALLBACK_SLOT_HOURS,
-  priorityMode, priorityRank, priorityHold, priorityHoldLine, inheritedRank, deferringOrder, unstarted, reach } from './spawn-order.mjs';
-import { runAudits, endedFromExit, auditsRunning, auditsIn, auditWanted, reviewModel } from './levers-audit.mjs';
-import { enroll as shadowEnroll, wanted as shadowWanted, shadowFile, runShadows, shadowsRunning, trialFromLedger as shadowTrial, readTrial as readShadowTrial } from './shadow-review.mjs';
-import { LANDED_FORMAT, landedOf, mergeMethodOf } from './merge-landed.mjs';
-import { MISSED_PREFIX, LEDGER_BY_ENV, ledgerOn, queueDifference, ledgerTarget, recordMode, restoreQueue, REBUILT_MARK } from './queue-ledger.mjs';
-import { fold as ledgerFold, append as ledgerAppend, verdictHeld } from './ticket-ledger.mjs';
-import { recordAsks, measure as measureAsks, ASK_BY_ENV } from './ask-ledger.mjs';
-import { defaultsAtCheckin, defaultAnswer, defaultCall, digestPresented, raisedOf } from './question-arms.mjs';
-import * as MS from './merge-stages.mjs';
-import * as RM from './review-misses.mjs';
-import * as ST from './stuck-time.mjs';
-import { readLogLines } from './merge-log.mjs';
-import { runPhase, runSteps } from './pass/run-phase.mjs';
-import { crashedUploadBodies, decideCrashedUploads } from './pass/crashed-uploads.mjs';
-import { decideAdvance, decideUsageLimit } from './pass/advance.mjs';
-import { decidePrStatus, followState, onThisPr, tookPostMerge, repoOfPr } from './pass/pr-status.mjs';
-import { PACE_HELD, toResume, toHandoff, decideEligibility, decideSlots, ticketSlotsOf } from './pass/eligibility.mjs';
-import { decideEvidenceFailures } from './pass/evidence-failures.mjs';
-import { decideLapsedRestates, decideClears, decidePersonSteps, decidePersonInputs, decideDateHolds, decideOutsideBlockers, decideOutsideHolds, decideMergeHolds, decideMergeOrder } from './pass/parks.mjs';
-import { driftCandidates, decideDrift, decideReportOpening, blockedOf, decidePutOffRefresh, decideReportLines, decideGroups, verdictOf, decideVerdict, decideVerdictLines, holdOf, heldText, lockHeldLine, crashVerdict, ledgerLine, recordLine, rebuiltLine, mergeGaps, mergeGapLine } from './pass/report.mjs';
-import { decideBaseSync, decideBaseline } from './pass/batch-base.mjs';
-import { registryView, phaseSnapshot, LIMIT_GRACE_MS, sameLogin, subscriptionOffWrite,
-  isSpineOf, ownsSpecsOf, SPEC_RUN_MS, acceptanceSpecsOf, LINKS_HEAD, linksLine, LINKS_MADE, LINK_STEP, gateListsOf, reviewerGated,
-  HANDOFF_ORDER, FROM_ZERO, resumeSetting, resumeRefusal as resumeRefusalOf, bootTime, rebootReady as rebootReadyOf, liveReadsUnparsed,
-  tryWhat, tryNo, mergeOid, conflictFilesIn, fixTryQuote, runsInCloud, runningHere, startsInCloud, priorityPool, cloudPrHere, pinnedLocal, fromCloudPr, cloudFixRoute, cloudSessionLive, cloudArchiveWait, cloudHead, verdictHandle, reviewOnlyTry, placedFront, BUDGET_RESUME_USD, failedField, notOwnPr } from './pass/shared.mjs';
-import { decidePromotion, decideEpicReads, decideEpicPr, decideLedger, epicState, epicPending as epicPendingOf } from './pass/promotion-pr.mjs';
-import { decideTicketless } from './pass/ticketless-prs.mjs';
-import { decideDeadlines } from './pass/deadlines.mjs';
-import { decideSpawn, whyOf } from './pass/spawn-loop.mjs';
-import { decideFixTries, decideOutage, decideResumeConflicts, tryLabel } from './pass/fix-tries.mjs';
-import { decideReopen, decideRenames, decideUndraft, decideRelease, undraftWrite } from './pass/undraft.mjs';
-import { decideBaseGate, decideBaseRed, redChecks } from './pass/base-gate.mjs';
-import { decideFollowSteps, followAwaits } from './pass/follow-steps.mjs';
-import { decideTrackerSteps } from './pass/tracker-steps.mjs';
-import { startFollow, readFollow, failedRun, followComment, FOLLOW_TIMEOUT_MS } from './follow-steps.mjs';
-import { claudeAncestor, kindMode, ledgerStarts, releasePreviews, slotPools } from './leases.mjs';
-import { LEASE_ENV, baseSyncSlot, freePreviewSlot, keepPreviewSlot, takePreviewSlot } from './preview-slot.mjs';
 import { liveWaiters } from './admit-ledger.mjs';
-import { handToWorker as handMemToWorker, memBudget, memPool, reserveForWorker } from './mem-lease.mjs';
-import { pruneAsks, settleDrift, readAsks, dueAsks, answerAsk, unlogged, markLogged, addAsk } from './asks.mjs';
-import { readInstalled } from './installed.mjs';
-import { newHolds, writeHoldAsks } from './new-holds.mjs';
+import {
+  ASK_BY_ENV,
+  measure as measureAsks,
+  recordAsks,
+} from './ask-ledger.mjs';
+import {
+  addAsk,
+  answerAsk,
+  dueAsks,
+  markLogged,
+  pruneAsks,
+  readAsks,
+  settleDrift,
+  unlogged,
+} from './asks.mjs';
+import {
+  FIX_TRIES_MAX,
+  START_TRIES_MAX,
+  baseFixBrief,
+  baseFixTask,
+  baseFixTicket,
+  cleanedTry,
+  epicReviewBrief,
+  epicReviewCall,
+  epicReviewTask,
+  epicReviewTicket,
+  mergeTry,
+  notStarted,
+  promotionChecksBrief,
+  promotionChecksCall,
+  promotionChecksTask,
+  promotionChecksTicket,
+} from './base-fix.mjs';
+import {
+  makeBaseReads,
+  memo,
+} from './base-reads.mjs';
+import {
+  TIMEOUT_AGAIN_MS,
+  baseRedPath,
+  baseRerun,
+  batchLine,
+  liveBaseRed,
+  readBaseRed,
+  readGreenRec,
+  repairTicket,
+  repairTriage,
+} from './base-red.mjs';
+import {
+  dropUnpushed,
+  ensureBaseWorktree,
+  keepUnpushed,
+  mergedTreeCheck,
+  openingCommit,
+  startFromKept,
+  syncBase,
+} from './base-sync.mjs';
+import * as BL from './baseline.mjs';
+import {
+  EXIT,
+  HELD_PREFIX,
+  IDLE_RECHECK_MS,
+  LIVE_READ,
+  Refusal,
+  SPINE_APPROVAL_PREFIX,
+  SPINE_SPECS_PREFIX,
+  badLabelText,
+  bareHold,
+  bareHoldText,
+  batchConcurrency,
+  batchSettled,
+  blockerThrough,
+  childDone,
+  coverageBrief,
+  crashShowsPerson,
+  dateHeld,
+  describeCrash,
+  doneOnPr,
+  epicBatch,
+  epicDue,
+  failedWhy,
+  gitHeld,
+  gitHold,
+  heldBehindOf,
+  holdThrough,
+  holdsAmong,
+  holdsKept,
+  isHeld,
+  keyPattern,
+  leaseRefusedBrief,
+  leftPark,
+  localDay,
+  mergedTailPr,
+  mergedTailSteps,
+  needsSession,
+  openQuestion,
+  ownPr,
+  parkApproval,
+  parkFileFault,
+  parkKind,
+  passLeaseGrant,
+  personStep,
+  personStepPark,
+  planFirst,
+  planPark,
+  prParkWaits,
+  prStatusOf,
+  readQueue,
+  readTriage,
+  shippedSet,
+  spinePark,
+  stoppedHold,
+  triagePark,
+  waitingOnMerge,
+  waitingOnPark,
+  waitingOnRead,
+  withLeaseInput,
+} from './batch-state.mjs';
+import {
+  listBatches,
+  prState as batchPrState,
+  repoTickets,
+} from './batches.mjs';
+import {
+  batchLabel,
+  borrowSetting,
+  borrowedLine,
+  lastBeat,
+  loopCarried,
+  loopTick,
+  machineCap,
+  machineCeiling,
+  machineSpawnedLine,
+  otherBatches,
+  otherQueues,
+  parseNext,
+  queueLive,
+  repoCap,
+  repoWeightRaw,
+  repoWeights,
+  runningIn,
+  takeBorrowLock,
+  workerWeight,
+  writeBeat,
+} from './borrow.mjs';
+import {
+  ANSWER_HEAD,
+  BRIEF_CUT,
+  MAX_BRIEF,
+  MAX_NOTES,
+  SIBLING_HEAD,
+  capBriefing,
+  capNotes,
+  collectAnswers,
+} from './briefing.mjs';
+import {
+  admitRun,
+  priorityOf,
+  slotCandidatesOn,
+  slotLines,
+} from './candidates.mjs';
+import {
+  anyRunning,
+  buildRecord,
+  markReran,
+  prepareTree,
+  pruneTrees,
+  startBuild,
+} from './check-build.mjs';
+import {
+  claimHours,
+  claimLive,
+  claimQuestion,
+  claimWorktree,
+  transcriptOf,
+  uncommitted,
+} from './claims.mjs';
+import {
+  loginKey,
+  loginOf,
+  readRegistry,
+  workerLoginDir,
+} from './claude-logins.mjs';
+import {
+  RESTATE_MS,
+  UNREADABLE,
+  capAfter,
+  checkCond,
+  commitOnBranch,
+  condPath,
+  describeCond,
+  ownDraftWhy,
+  parseClearsWhen,
+  queuedIn,
+  recorded,
+  transientClear,
+  withQuestion,
+} from './clears-when.mjs';
+import { readCloseouts } from './closeout.mjs';
+import {
+  closesIssue,
+  strayClosings,
+  ticketIssue,
+  withCloses,
+} from './closing-keywords.mjs';
+import {
+  changeLine as cloudCapChangeLine,
+  changesPath as cloudCapChanges,
+  cloudCapRows,
+  cloudSignals,
+  currentCap as currentCloudCap,
+  dropCap as dropCloudCap,
+  lowestNext,
+  moveCap as moveCloudCap,
+  nextCap as nextCloudCap,
+  readCap as readCloudCap,
+  repoTickets as cloudCapTickets,
+} from './cloud-cap.mjs';
+import {
+  CLOUD_COST_UNKNOWN,
+  CLOUD_IDLE_FOLLOWUPS,
+  CLOUD_NO_EFFORT,
+  CLOUD_RETRY_MSG,
+  attributionFound,
+  authorMismatches,
+  cloudEta,
+  cloudFixMsg,
+  cloudFixPrompt,
+  cloudFixReply,
+  cloudFixWait,
+  cloudFollowUpMsg,
+  cloudIdle,
+  cloudName,
+  cloudNeeds,
+  cloudPrompt,
+  cloudSendEnded,
+  cloudSetupRows,
+  cloudStall,
+  cloudWall,
+  deskCommitOf,
+  deskReviewEnabled,
+  findCloudPr,
+  handOver,
+  ranInCloud,
+  readArchived,
+  readPending,
+  relayFor,
+  rewriteCommits,
+  sendCloud,
+  shotsRef,
+  staleDesk,
+  startCloud,
+  stripAttribution,
+  unfinishedMark,
+} from './cloud-worker.mjs';
+import {
+  CLOUD_CLAIM_GRACE_MS,
+  CLOUD_END_WATCH_MS,
+  archiveListed,
+  carryGone,
+  claimedHead,
+  claudeHelp,
+  cloudPushedAfter,
+  endCloud,
+  finishedCloud,
+  goneClaims,
+  madeHere,
+  readEnded,
+  recordEnded,
+  writerId,
+  writerMade,
+  writerSaid,
+} from './cloud-worker.mjs';
+import { ALIAS } from './config-schema.mjs';
+import {
+  conflictTimes,
+  conflictsPath,
+  loweredBy,
+  readConflicts,
+  recentCount,
+  recordConflicts,
+} from './conflict-record.mjs';
+import {
+  answered,
+  samePark,
+} from './decider.mjs';
+import {
+  decisionsBrief,
+  decisionsSince,
+  lastReviewAt,
+  newDecisions,
+  settledCriteria,
+} from './decisions-change.mjs';
+import {
+  appendDecisions,
+  appendNotes,
+  decisionEntry,
+  noteLine,
+  parseDecision,
+  ticketCalls,
+  triageCalls,
+  workerCalls,
+} from './decisions.mjs';
+import * as E from './desk-env.mjs';
+import {
+  addFindings,
+  findingEntry,
+  runStep as findingsStep,
+  unreadableNote,
+  workerFindings,
+} from './desk-findings.mjs';
+import {
+  auditOutcome,
+  logBreaks,
+} from './desk-q-audit.mjs';
+import {
+  MIN_HISTORY,
+  buildHistory,
+  describe as describeHistory,
+  firstSpawnFromLogs,
+  ghMergedPrs,
+  readEstimates,
+  readHistory,
+  recentHistory,
+  sizeIn,
+  sizeOf,
+  typicalSlotHours,
+} from './desk-q-eta.mjs';
+import {
+  andList,
+  groupsNow,
+  keysOf,
+} from './desk-q-model.mjs';
+import {
+  checkin,
+  checkinRow,
+  checkinTimes,
+  digestDir,
+  readDecisions,
+  repos as digestRepos,
+} from './digest.mjs';
+import {
+  filePid,
+  tryLockFile,
+  withDirLock,
+  writeJsonAtomic,
+  writeTextAtomic,
+} from './dir-lock.mjs';
+import {
+  considered,
+  devDirsIn,
+  takeRows,
+} from './drift-asks.mjs';
+import {
+  dragCells,
+  dragFiles,
+  errorLinesIn,
+  evidenceRecord,
+  evidenceRunArgs,
+  fixTicket,
+  missingShots,
+  parseEvidenceRow,
+  pathsIn,
+  readFixes,
+  recordDispatch,
+  ticketShotDir,
+  ticketShots,
+  writeFixes,
+} from './evidence.mjs';
+import {
+  WAITING_CLASSES,
+  fixClass,
+  keptHold,
+} from './failure-class.mjs';
+import {
+  defaultFull,
+  fallbackCall,
+} from './fallback-login.mjs';
+import {
+  latestPrFindings,
+  recordCarry,
+  recordFindings,
+} from './findings.mjs';
+import {
+  EMPTY_SEVEN_MAX,
+  EMPTY_STAGES,
+  RERUN_COOLDOWN_S,
+  acceptedFix,
+  awaitsAcceptance,
+  confirmMergeable,
+  emptySevenTry,
+  failedSteps,
+  feedbackReply,
+  fixBrief,
+  fixStartStage,
+  fixTask,
+  grantedPost,
+  parseOperatorChecks,
+  prInConflict,
+  redraftable,
+  resumesAtSeven,
+  stageSevenConflictPark,
+  staleChecks,
+  stuckLessHeld,
+  unrunFields,
+} from './fix-tries.mjs';
+import {
+  FOLLOW_TIMEOUT_MS,
+  failedRun,
+  followComment,
+  readFollow,
+  startFollow,
+} from './follow-steps.mjs';
 import * as GR from './gate-reviewer.mjs';
-import { tmpfsStep, settledLines as tmpfsSettled } from './tmp-sweep.mjs';
+import {
+  FAILED,
+  PR_FILES_JQ,
+  evaluateGate,
+  failureLines,
+  failureNotes,
+  flakyWaiver,
+  ghTime,
+  globToRegExp,
+  isBot,
+  jobAnnotations,
+  latestPerCheck,
+  loginIn,
+  normaliseRollup,
+  notesIn,
+  parseFlaky,
+  parseStateChecks,
+  prFilesAt,
+  readWorkflows,
+  runnerFault,
+  staleTriggers,
+  stateFailing,
+  statusChecks,
+  untriggeredChecks,
+} from './gate.mjs';
+import {
+  HANDOFF_STAGES,
+  STAGELESS_RAISE,
+  answersSince,
+  branchCommits,
+  handoffPath,
+  handoffStage,
+  handoffTarget,
+  openPrOf,
+  raisedThreshold,
+  readHandoff,
+  renderHandoff,
+  renderLastRound,
+  renderNoResume,
+  replaceUnreadable,
+  resumeCheck,
+  roundStage,
+  sessionThreshold,
+  workerResumePath,
+} from './handoff.mjs';
+import {
+  FOLLOW_ON_MAX,
+  followOnPending,
+  keepReviewResults,
+  prBodyIn,
+  readLog,
+  saidDone,
+  sameStep,
+  settleSteps,
+  workerMarkers,
+} from './harvest.mjs';
+import {
+  MISMATCH_WORDS,
+  health,
+  markFailed as markHealthFailed,
+  refusedIn,
+} from './health.mjs';
+import { readInstalled } from './installed.mjs';
+import {
+  INTAKE_EVERY_MS,
+  MAX_TRIAGE,
+  holdsFor,
+  isProgress,
+  landedOn,
+  unpromotedBase,
+} from './intake.mjs';
+import {
+  claudeAncestor,
+  kindMode,
+  ledgerStarts,
+  releasePreviews,
+  slotPools,
+} from './leases.mjs';
+import {
+  renderLedger,
+  syncLedger,
+} from './ledger.mjs';
+import {
+  leverOnFor,
+  leverValueFor,
+} from './lever-pin.mjs';
+import {
+  auditWanted,
+  auditsIn,
+  auditsRunning,
+  endedFromExit,
+  reviewModel,
+  runAudits,
+} from './levers-audit.mjs';
+import { evaluateDue } from './levers-evaluate.mjs';
+import {
+  recordWait,
+  runTrips,
+} from './levers-trips.mjs';
+import {
+  KEY as LINK_KEY,
+  linkCall,
+  linkCommand,
+  linkMade,
+  linkRequests,
+  linkThere,
+} from './link-requests.mjs';
+import {
+  MAX_BYTES,
+  capRefusal,
+  copyFixtures,
+  estimateOf,
+  liveReadPark,
+  logSpend,
+  parseLiveReads,
+  pounds,
+  prepareCheckout,
+  readRecord,
+  readsRunning,
+  saveFixture,
+  spendFile,
+  spentOn,
+  startRead,
+} from './live-read.mjs';
+import {
+  expectedOf,
+  holdStep,
+} from './lock-holds.mjs';
+import { reclaimOrphans } from './lock-orphans.mjs';
+import {
+  checkLogin,
+  cloudStartPark,
+  loginEnv,
+  readSubscriptions,
+  repoSubscription,
+  signInCommand,
+  untrustedRepos,
+} from './logins.mjs';
+import {
+  overrideWhy,
+  setSizingRows,
+} from './machine.mjs';
+import {
+  DRAIN_ROW,
+  drainLimit,
+  maintDir,
+  maintenance,
+  runningWorkers,
+  stopForWindow,
+} from './maintenance.mjs';
+import {
+  handToWorker as handMemToWorker,
+  memBudget,
+  memPool,
+  reserveForWorker,
+} from './mem-lease.mjs';
+import {
+  LANDED_FORMAT,
+  landedOf,
+  mergeMethodOf,
+} from './merge-landed.mjs';
+import { readLogLines } from './merge-log.mjs';
+import * as MS from './merge-stages.mjs';
+import { childRenames } from './migration-renames.mjs';
+import {
+  followGateHeld,
+  heldPutOff,
+  outAt,
+} from './needs-you.mjs';
+import {
+  newHolds,
+  writeHoldAsks,
+} from './new-holds.mjs';
+import {
+  clearPutOff,
+  lookup,
+  parseInputs,
+  readRegister,
+  refreshInputs,
+} from './not-now.mjs';
+import {
+  appendMetrics,
+  collisionStep,
+  effectiveCap,
+  heldBy,
+  heldCounts,
+  metricsPath,
+  parseSetupSteps,
+  warningText,
+} from './pass-metrics.mjs';
+import {
+  decideAdvance,
+  decideUsageLimit,
+} from './pass/advance.mjs';
+import {
+  decideBaseGate,
+  decideBaseRed,
+  redChecks,
+} from './pass/base-gate.mjs';
+import {
+  decideBaseSync,
+  decideBaseline,
+} from './pass/batch-base.mjs';
+import {
+  crashedUploadBodies,
+  decideCrashedUploads,
+} from './pass/crashed-uploads.mjs';
+import { decideDeadlines } from './pass/deadlines.mjs';
+import {
+  PACE_HELD,
+  decideEligibility,
+  decideSlots,
+  ticketSlotsOf,
+  toHandoff,
+  toResume,
+} from './pass/eligibility.mjs';
+import { decideEvidenceFailures } from './pass/evidence-failures.mjs';
+import {
+  decideFixTries,
+  decideOutage,
+  decideResumeConflicts,
+  tryLabel,
+} from './pass/fix-tries.mjs';
+import {
+  decideFollowSteps,
+  followAwaits,
+} from './pass/follow-steps.mjs';
+import {
+  decideClears,
+  decideDateHolds,
+  decideLapsedRestates,
+  decideMergeHolds,
+  decideMergeOrder,
+  decideOutsideBlockers,
+  decideOutsideHolds,
+  decidePersonInputs,
+  decidePersonSteps,
+} from './pass/parks.mjs';
+import {
+  decidePrStatus,
+  followState,
+  onThisPr,
+  repoOfPr,
+  tookPostMerge,
+} from './pass/pr-status.mjs';
+import {
+  decideEpicPr,
+  decideEpicReads,
+  decideLedger,
+  decidePromotion,
+  epicPending as epicPendingOf,
+  epicState,
+} from './pass/promotion-pr.mjs';
+import {
+  decideSupersededRepairs,
+  greenRead,
+} from './pass/repair-superseded.mjs';
+import {
+  blockedOf,
+  crashVerdict,
+  decideDrift,
+  decideGroups,
+  decidePutOffRefresh,
+  decideReportLines,
+  decideReportOpening,
+  decideVerdict,
+  decideVerdictLines,
+  driftCandidates,
+  heldText,
+  holdOf,
+  ledgerLine,
+  lockHeldLine,
+  mergeGapLine,
+  mergeGaps,
+  rebuiltLine,
+  recordLine,
+  verdictOf,
+} from './pass/report.mjs';
+import {
+  runPhase,
+  runSteps,
+} from './pass/run-phase.mjs';
+import {
+  BUDGET_RESUME_USD,
+  FROM_ZERO,
+  HANDOFF_ORDER,
+  LIMIT_GRACE_MS,
+  LINKS_HEAD,
+  LINKS_MADE,
+  LINK_STEP,
+  SPEC_RUN_MS,
+  acceptanceSpecsOf,
+  bootTime,
+  cloudArchiveWait,
+  cloudFixRoute,
+  cloudHead,
+  cloudPrHere,
+  cloudSessionLive,
+  conflictFilesIn,
+  failedField,
+  fixTryQuote,
+  fromCloudPr,
+  gateListsOf,
+  isSpineOf,
+  linksLine,
+  liveReadsUnparsed,
+  mergeOid,
+  notOwnPr,
+  ownsSpecsOf,
+  phaseSnapshot,
+  pinnedLocal,
+  placedFront,
+  priorityPool,
+  rebootReady as rebootReadyOf,
+  registryView,
+  resumeRefusal as resumeRefusalOf,
+  resumeSetting,
+  reviewOnlyTry,
+  reviewerGated,
+  runningHere,
+  runsInCloud,
+  sameLogin,
+  startsInCloud,
+  subscriptionOffWrite,
+  tryNo,
+  tryWhat,
+  verdictHandle,
+} from './pass/shared.mjs';
+import {
+  decideSpawn,
+  whyOf,
+} from './pass/spawn-loop.mjs';
+import { decideTicketless } from './pass/ticketless-prs.mjs';
+import { decideTrackerSteps } from './pass/tracker-steps.mjs';
+import {
+  decideRelease,
+  decideRenames,
+  decideReopen,
+  decideUndraft,
+  undraftWrite,
+} from './pass/undraft.mjs';
+import {
+  modeLine as personModeLine,
+  nextMode,
+  othersHold,
+  personUseRows,
+  readIdle,
+  readProcs,
+} from './person-use.mjs';
+import { passClaims } from './port-claims.mjs';
+import {
+  handToWorker,
+  pickPort,
+  spawnedPid,
+  workerLabel,
+} from './port-lease.mjs';
+import { postMergeWatch } from './post-merge.mjs';
+import { prReads } from './pr-reads.mjs';
+import {
+  DELETE_STEP_MS,
+  evidenceHold,
+  parseRecipe,
+  readRecords as readPreviewRecords,
+  runCommand,
+  teardown as previewTeardown,
+  teardownCalls,
+  uploadHold,
+} from './preview-db.mjs';
+import {
+  LEASE_ENV,
+  baseSyncSlot,
+  freePreviewSlot,
+  keepPreviewSlot,
+  takePreviewSlot,
+} from './preview-slot.mjs';
+import {
+  promotionRef,
+  urgentPromotion,
+} from './promotion.mjs';
+import {
+  transientPush,
+  unreachedPush,
+} from './push-retry.mjs';
+import {
+  defaultAnswer,
+  defaultCall,
+  defaultsAtCheckin,
+  digestPresented,
+  raisedOf,
+} from './question-arms.mjs';
+import {
+  LEDGER_BY_ENV,
+  MISSED_PREFIX,
+  REBUILT_MARK,
+  ledgerOn,
+  ledgerTarget,
+  queueDifference,
+  recordMode,
+  restoreQueue,
+} from './queue-ledger.mjs';
+import {
+  FINISHED,
+  blockersOf,
+} from './queue-states.mjs';
+import {
+  archivedOf,
+  isArchived,
+  keepPrs,
+  mergedPrs,
+  owesReopen,
+  prClosed,
+  readArchive,
+  recordedPr,
+} from './queue-store.mjs';
+import {
+  LOCK_WAIT_MS,
+  layOrder,
+  queueWriter,
+} from './queue-writer.mjs';
+import { openCache } from './read-cache.mjs';
+import {
+  pruneReadRepos,
+  refreshReadRepos,
+} from './read-repos.mjs';
+import {
+  RECOMMENDS_MARK,
+  mergedNaming,
+  parkRecommends,
+  prTitleIn,
+  pushPark,
+  recommendedAnswer,
+  takeable,
+} from './recoveries.mjs';
+import {
+  REMOTE_GIT_MS,
+  execGit,
+  markRemoteHung,
+  remoteHung,
+} from './remote-git.mjs';
+import * as RM from './review-misses.mjs';
+import {
+  THREADS_QUERY,
+  localReviewSet,
+  readThreads,
+  readVerdict,
+} from './review-threads.mjs';
+import {
+  appendOnlyFrom,
+  changedFiles,
+  incidentalGlobs,
+  isTestFile,
+  outOfScope,
+  triagedScope,
+} from './scope-report.mjs';
+import {
+  enroll as shadowEnroll,
+  readTrial as readShadowTrial,
+  runShadows,
+  shadowFile,
+  shadowsRunning,
+  trialFromLedger as shadowTrial,
+  wanted as shadowWanted,
+} from './shadow-review.mjs';
+import {
+  FALLBACK_SLOT_HOURS,
+  deferringOrder,
+  inheritedRank,
+  moveThresholdMin,
+  movesPlaced,
+  placedLanded,
+  placedMoveRecord,
+  placedMoveText,
+  placedMoves,
+  plannedFiles,
+  priorityHold,
+  priorityHoldLine,
+  priorityMode,
+  priorityRank,
+  projectedFinish,
+  reach,
+  resortLine,
+  resortQueue,
+  unstarted,
+} from './spawn-order.mjs';
+import {
+  CHILD_SPECS_PREFIX,
+  EXPECTED_FAIL,
+  batchSpecPaths,
+  checkChild,
+  checkSpine,
+  idScope,
+  ownedIds,
+  ownedSpecs,
+  runSpecs,
+  specFilesAt,
+  specsRun,
+  spineMerger,
+} from './spine-check.mjs';
+import * as ST from './stuck-time.mjs';
+import {
+  dirUsers,
+  holdersText,
+  lockGate,
+  lockHolderRuns,
+  lockHolderStamps,
+  lockHolders,
+  lockQueue,
+  lockRunsByRepo,
+  lockWaiters,
+  processAges,
+  processCwds,
+  processList,
+  runRepo,
+  suiteWait,
+  usersText,
+} from './suite-wait.mjs';
+import {
+  append as ledgerAppend,
+  fold as ledgerFold,
+  verdictHeld,
+} from './ticket-ledger.mjs';
+import {
+  issueChanged,
+  refreshBrief,
+  refreshTicket,
+} from './ticket-refresh.mjs';
+import {
+  settledLines as tmpfsSettled,
+  tmpfsStep,
+} from './tmp-sweep.mjs';
+import {
+  REDRAFT_JQ,
+  UPLOAD_TRIES,
+  buildCall,
+  buildPark,
+  crashOf,
+  doneVerdictLine,
+  humanReviewed,
+  latestReview,
+  mergePark,
+  movedByBase,
+  parseVerdict,
+  personHold,
+  postMergeSteps,
+  reviewCarries,
+  reviewScope,
+} from './undraft.mjs';
+import * as UQ from './upload-queue.mjs';
+import { limitName } from './usage-limit.mjs';
+import {
+  newestReading,
+  paceAt,
+  usagePace,
+} from './usage-pace.mjs';
+import {
+  loginProbeLog,
+  noReadingProbeDue,
+  probeDue,
+  probeShared,
+  usageDir,
+} from './usage-probe.mjs';
 import { reclaimBeforeHold } from './vmmem-reclaim.mjs';
-import { considered, takeRows, devDirsIn } from './drift-asks.mjs';
-import { personUseRows, readIdle, readProcs, othersHold, nextMode, modeLine as personModeLine } from './person-use.mjs';
-import { workerCapRows, readMeminfo, lockShareOf, usageOf, nextCap, capValue, changeLine, readState as readCapState, writeState as writeCapState, logChange as logCapChange } from './worker-cap.mjs';
-import { setSizingRows, overrideWhy } from './machine.mjs';
-import { readArchive, archivedOf, isArchived, keepPrs, mergedPrs, prClosed, owesReopen, recordedPr } from './queue-store.mjs';
+import {
+  capValue,
+  changeLine,
+  lockShareOf,
+  logChange as logCapChange,
+  nextCap,
+  readMeminfo,
+  readState as readCapState,
+  usageOf,
+  workerCapRows,
+  writeState as writeCapState,
+} from './worker-cap.mjs';
+import {
+  batchCost,
+  batchTickets,
+  costTable,
+  preflightLine,
+  wallTime,
+} from './worker-cost.mjs';
+import {
+  endProcs,
+  processRows,
+  workerProcs,
+} from './worker-stop.mjs';
+import {
+  execFileSync,
+  spawn,
+  spawnSync,
+} from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { uptime } from 'node:os';
+import {
+  dirname,
+  join,
+  resolve,
+} from 'node:path';
 
 // The verdict is the exit code (EXIT): 0 something spawned, 10 nothing can spawn yet and nothing needs
 // the person, 11 the person is needed (a parked or failed ticket, anything under WAITING ON YOU, a
@@ -752,7 +1640,10 @@ function againstRegister(t, question, log, cond) {
 // is asked. One no restate reaches in RESTATE_MS is recorded none (below), and so is one only the
 // ticket's own draft leaving draft or merging makes hold (ownDraftWhy), which the park itself prevents.
 // A file is read against the park's question (withQuestion): one whose path the question contradicts
-// is kept as unreadable too, naming why.
+// is kept as unreadable too, naming why. An after time further off than AFTER_CAP_MS is recorded that far
+// from now (capAfter). With none given, or one no form reads, a park that only waits out a usage reset
+// or a CI run (transientClear) is recorded as that timer, so a pass settles it rather than the person or
+// the decider. Not a run the last park already cleared on: its worker parked on it again, so it is theirs.
 function clearsWhenOf(t, log, question) {
   const raw = afterLastPark(log, 'AUTOPILOT_PARK_CLEARS_WHEN');
   const parsed = parseClearsWhen(raw, { here: GH_REPO });
@@ -764,6 +1655,18 @@ function clearsWhenOf(t, log, question) {
   const p = parsed.ok ? withQuestion(parsed.cond, question, { state: STATE }) : parsed;
   if (p.ok && (p.cond.path !== parsed.cond.path || p.cond.root !== parsed.cond.root)) {
     report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" recorded as ${describeCond(p.cond)}, where its question says`);
+  }
+  const now = Date.parse(PASS_AT);
+  if (p.ok && recorded(p.cond)) {
+    const capped = capAfter(p.cond, now);
+    if (capped !== p.cond) report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" is more than a day away: recorded as ${describeCond(capped)}`);
+    return capped;
+  }
+  const timer = transientClear(question, now);
+  const prev = t.prev_park?.clears_when;
+  if (timer && !(timer.kind === 'run-completed' && prev?.kind === timer.kind && prev.run === timer.run)) {
+    report.clears.push(`${t.key}: its park waits only on ${describeCond(timer)}: recorded as its clears-when, so a pass settles it`);
+    return timer;
   }
   if (p.ok) return p.cond;
   report.clears.push(`${t.key}: unreadable clears-when (${p.why}), kept for the decider to restate: queue.mjs clears-when ${t.key} "<a form>", or none`);
@@ -1215,13 +2118,15 @@ const cloudEnv = (c) => (c.login && 'config_dir' in c.login ? loginEnv({ tool: '
 
 // The PR of the fix try out to cloud session `c` (`c.fix`), once its head has moved past the one the try
 // was made for: a row as findCloudPr gives one, which advanceCloud reads on as any cloud PR. Null, said
-// in the report, while it has not: the session is waited on, until CLOUD_FIX_WAIT_MS from the send with no
-// push counts it gone, and the try goes back to the queue for a new session (cloudFixRoute 'new'). A PR
-// merged or closed meanwhile ends the ticket on it, done, its try finished by its PR's status read.
+// in the report, while it has not: the session is waited on, until its window (cloud-worker.mjs
+// cloudFixWait: CLOUD_STALL_SHARE of the ticket's ETA) passes from the send with no push and no reply,
+// a reply on the PR (cloudFixReply) renewing the window from it, which counts it gone, and the try goes back to the queue for a new
+// session (cloudFixRoute 'new'). A PR merged or closed meanwhile ends the ticket on it, done, its try
+// finished by its PR's status read.
 function cloudFixPr(t, c, where) {
   const f = c.fix;
   const label = tryLabel(f);
-  const got = shOut('gh', ['pr', 'view', String(f.pr), '--repo', GH_REPO, '--json', 'number,state,headRefOid,headRefName,title,url,createdAt'], { fresh: true });
+  const got = shOut('gh', ['pr', 'view', String(f.pr), '--repo', GH_REPO, '--json', 'number,state,headRefOid,headRefName,title,url,createdAt,comments,reviews'], { fresh: true });
   let v = null;
   try { v = got.ok ? JSON.parse(got.out) : null; } catch { v = null; }
   if (!v?.state || !v.headRefOid) {
@@ -1236,17 +2141,22 @@ function cloudFixPr(t, c, where) {
     return null;
   }
   if (v.headRefOid !== f.head) return { number: v.number ?? f.pr, title: v.title, url: v.url, headRefName: v.headRefName, createdAt: v.createdAt };
-  const waited = Date.now() - Date.parse(f.sent_at);
-  if (!(waited > CLOUD_FIX_WAIT_MS)) {
-    report.quiet.push(`${t.key}: its ${label} is out to cloud session ${where}, no push to PR #${f.pr} yet (${wallTime(Math.max(0, waited) || 0)} since it was sent)`);
+  const given = cloudFixWait(cloudEtaOf(t));
+  const reply = cloudFixReply({ comments: v.comments, reviews: v.reviews, opener: c.opener, since: f.sent_at });
+  const replied = reply ? `, its last reply at ${reply}` : '';
+  const waited = Date.now() - Date.parse(reply ?? f.sent_at);
+  if (!(waited > given)) {
+    report.quiet.push(`${t.key}: its ${label} is out to cloud session ${where}, no push to PR #${f.pr} yet (${wallTime(Math.max(0, Date.now() - Date.parse(f.sent_at)) || 0)} since it was sent${replied})`);
     return null;
   }
-  if (DRY) { report.stalled.push(`${t.key}: its ${label} out to cloud session ${where} has no push to PR #${f.pr} in ${wallTime(waited)} (dry run: nothing recorded)`); return null; }
+  const quiet = reply ? `no push to PR #${f.pr} and no reply in ${wallTime(waited)} since its last reply` : `no push to PR #${f.pr} and no reply in ${wallTime(waited)}`;
+  if (DRY) { report.stalled.push(`${t.key}: its ${label} out to cloud session ${where} has ${quiet} (dry run: nothing recorded)`); return null; }
   // Counted gone: queued again with the try kept, so the next pass routes it to a new cloud session, or
-  // a local worker as placement says.
-  const done = abandonCloud(t, null, ['state=triaged', `result.pr=${f.pr}`]);
+  // a local worker as placement says. The head it was abandoned at is kept, so a push from it after this
+  // is seen when the next writer starts (lateCloudPush).
+  const done = abandonCloud(t, null, ['state=triaged', `result.pr=${f.pr}`], f.head);
   const outside = c.env ? ` (if it ends "wrong cloud environment", it started outside cloud environment ${c.env}: set the claude.ai/code environment selector to Auto)` : '';
-  report.stalled.push(`${t.key}: its ${label} out to cloud session ${where} has no push to PR #${f.pr} in ${wallTime(waited)}${outside}, past the ${wallTime(CLOUD_FIX_WAIT_MS)} a sent fix is given, so ${done}. The next pass starts the try in a new cloud session, or a local worker where placement says local`);
+  report.stalled.push(`${t.key}: its ${label} out to cloud session ${where} has ${quiet}${outside}, past the ${wallTime(given)} a sent fix is given, so ${done}. The next pass starts the try in a new cloud session, or a local worker where placement says local`);
   return null;
 }
 
@@ -1663,7 +2573,7 @@ const ADVANCE_HANDLERS = {
     try { return prOwner(a.pr); } catch { return null; }
   },
   'pr-verdict': (a, s) => prVerdict(a.pr, verdictTicket(a, s)),
-  'pr-conflict': (a) => { const v = readPrStatus(a.pr); return v?.state === 'OPEN' && prInConflict(v) ? { base: v.base ?? DEFAULT_BRANCH } : null; },
+  'pr-conflict': (a, s) => { const v = confirmedStatus(readPrStatus(a.pr), s.t?.pr_status); return v?.state === 'OPEN' && prInConflict(v) ? { base: v.base ?? DEFAULT_BRANCH } : null; },
   done: (a, s) => recordDone(s.t, { log: s.log.path, h: s.log.h, pr: a.pr, summary: a.summary, line: a.line, sets: a.sets }),
   'then-stage': (a, s) => thenStage(s.t, { log: s.log.path, h: s.log.h, pr: a.pr, stage: a.stage, line: a.line }),
   'settle-links': (a, s) => settleLinks(s.t, s.log.path),
@@ -1705,7 +2615,7 @@ for (const t of rows.filter((r) => r.state === 'running')) {
       const log = advanceLog(t);
       return { t, log, registry: REGISTRY, now: Date.now(), woken: WOKEN, stateDir: STATE, resume: RESUME, bootMs, budget: WORKER_BUDGET,
         upload: { allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, ...UPLOAD_GRANT },
-        read: { branch: READ_BRANCH, checkout: READ_CHECKOUT }, logins: conflictHandle };
+        read: { branch: READ_BRANCH, checkout: READ_CHECKOUT }, logins: conflictHandle, lockAware: leverFor('liveness-lock-aware', t) };
     },
     decide: decideAdvance,
     handlers: ADVANCE_HANDLERS,
@@ -2860,7 +3770,9 @@ runSteps({
     const parked = stageSevenConflictPark(t);
     if (!parked && (isHeld(t) || !resumesAtSeven(t))) continue;
     const n = ownPr(t);
-    const s = n == null ? null : readPrStatus(n);
+    // Confirmed as the Stage 7 DONE's conflict read is ('pr-conflict'), or the two disagree and a parked
+    // ticket is requeued to a Stage 7 that parks it again.
+    const s = n == null ? null : confirmedStatus(readPrStatus(n), t.pr_status);
     if (!s) continue;
     const since = t.last_round?.at ?? t.prev_park?.since ?? null;
     const briefPath = join(STATE, 'briefings', `${t.key}.md`);
@@ -3826,14 +4738,20 @@ let gateConflict = null;
 // this batch's own local workers only (its running local tickets and base conflict fix, and the blind
 // audits and shadow reviews its own passes spawned, which run in its state folder), so one repo's or
 // batch's workers never stall another's: a running worker over it is left running, and no new one starts,
-// a ticket's (localSlots), a base worker's (baseFixRoom, the epic review's start), a blind audit's or a
-// shadow review's alike. Each start this pass adds to `attempts`, which each of those compares with it.
+// a new ticket's (localSlots), an epic review or promotion check try's, a blind audit's or a shadow
+// review's alike. Each start this pass adds to `attempts`, which each of those compares with it.
+// The floor holds no near-done work and no batch unblocker: a resume, a handoff and the base sync's fix
+// try skip it, held by every other gate as before, and take a slot the floor counts once they run.
 const ownAudits = (() => { try { return (auditsIn(REPO_SLUG, STATE) ?? []).filter((i) => i.state === 'running').length; } catch { return 0; } })()
   + (() => { try { return REPO_SLUG == null ? 0 : shadowsRunning(REPO_SLUG, STATE); } catch { return 0; } })();
 const PERSON_USED = running.length + SLOTS_SNAP.ownBaseFix + ownAudits;
 const PERSON_ROOM = PERSON.on ? Math.max(0, PERSON.rows.floor - PERSON_USED) : Infinity;
 if (PERSON.on) report.waits.push(`${personModeLine(PERSON.rows.floor)} — ${PERSON.next.why}; this batch's ${PERSON_USED} local worker(s) hold it`);
-const baseFixRoom = baseWorkerMay && MACHINE.room > 0 && BASE_REPO.room > 0 && !repoUnlocked && PERSON_ROOM > 0;
+const baseFixRoom = baseWorkerMay && MACHINE.room > 0 && BASE_REPO.room > 0 && !repoUnlocked;
+// A base worker that is not the sync's fix try (an epic review or promotion check try) is held to the
+// floor too, against the starts this pass has made by the time it asks; null from the reason: it may.
+const baseTryRoom = () => baseFixRoom && attempts < PERSON_ROOM;
+const noBaseTryRoom = () => (!baseFixRoom ? noBaseFixRoom() : attempts < PERSON_ROOM ? null : personModeLine(PERSON.rows.floor));
 // Why no base worker may start this pass, the first of the holds baseFixRoom tests.
 const noBaseFixRoom = () => baseWorkerHeld ?? (harmWhy ? harmWhy
   : lowMemory ? `memory: ${availGB.toFixed(1)}G available, under the ${MIN_AVAIL_GB}G spawn gate`
@@ -3841,7 +4759,6 @@ const noBaseFixRoom = () => baseWorkerHeld ?? (harmWhy ? harmWhy
   : running.length >= concurrency ? `the batch's ${running.length} running worker(s) fill its number of ${concurrency}`
   : MACHINE.room <= 0 ? MACHINE.line
   : repoUnlocked ? repoLine
-  : PERSON_ROOM <= 0 ? personModeLine(PERSON.rows.floor)
   : BASE_REPO.line);
 // Worker cap: adjust from data (worker-cap.mjs). With the machine profile's worker-cap-adjust row on,
 // this pass takes a reading of the computer and may raise or lower the cap in the profile's
@@ -4115,7 +5032,8 @@ const baselineBrief = () => {
 };
 // What triage settled for the worker: the calls it took on their recommendation (logged as decisions
 // when the ticket was admitted, and overridden since where the person did so in the digest), and, where
-// it found every criterion already met, a verify-only task.
+// it found every criterion already met, a verify-only task, and the code it found already covering
+// part of the ticket.
 const triageBrief = (t) => {
   let r = null;
   try { r = JSON.parse(readFileSync(join(STATE, 'triage', `${t.key}.json`), 'utf8')); } catch { return ''; }
@@ -4141,6 +5059,7 @@ const triageBrief = (t) => {
       'Prove each criterion with a test that exercises it. Change code only where a test shows a criterion is not met, and say in the PR which criteria were already met and where.',
       '',
     ] : []),
+    ...coverageBrief(r),
   ].join('\n');
 };
 
@@ -4150,8 +5069,9 @@ const triageBrief = (t) => {
 // of 1 it holds the batch's one worker, from the pass that starts it, and no ticket borrows a way round
 // that.
 const { workers: ticketWorkers, plan: ticketPlan, slots: ticketSlots } = ticketSlotsOf(SLOTS_SNAP, slots, { baseFixLive, baseFixOn: baseFix != null });
-// The person-use floor (PERSON_ROOM, above) caps the ticket slots too.
+// The person-use floor (PERSON_ROOM, above) caps the ticket slots too, but not a resume's or a handoff's.
 const localSlots = Math.min(ticketSlots, PERSON_ROOM);
+const slotsFor = (t) => (toResume(t) || toHandoff(t) ? ticketSlots : localSlots);
 let attempts = 0;
 // Ports held by running workers in every other batch's queue, this repo's other batches included. Two
 // batches' worker blocks can meet, and a worker's port is unbound until it starts a server, so probing
@@ -4782,7 +5702,15 @@ function spawnCloud(t, pick) {
   }
   // A new session has heard nothing, so its brief relays every answer and note on the ticket.
   const relay = f ? cloudRelay(t, null, started) : null;
-  const onPr = f ? { pr_at: t.cloud?.pr_at ?? PASS_AT, fix: cloudFixOut(f, started, head.head), relayed: relay.relayed } : {};
+  // A new session on the PR writes as the login that opened it, so its PR comments count as replies to
+  // its try (cloudFixReply) as the session it replaces did.
+  // A session it replaces may still push: the new one leases its pushes against the head it starts from,
+  // and claims each naming `claim`, its own id, while the ids of the sessions given up on before it are
+  // carried on (`gone_claims`), so a claim one of those posts later is no writer's (abandonedPushed).
+  const claim = f && t.cloud?.abandoned_at ? writerId() : null;
+  const gone = f ? carryGone(t.cloud) : [];
+  const onPr = f ? { pr_at: t.cloud?.pr_at ?? PASS_AT, fix: cloudFixOut(f, started, head.head), relayed: relay.relayed, ...(t.cloud?.opener ? { opener: t.cloud.opener } : {}),
+    ...(claim ? { claim } : {}), ...(gone.length ? { gone_claims: gone } : {}) } : {};
   // Recorded running before the session starts, which cannot be taken back. A start that fails parks,
   // which moves it off running. `cloud` holds `started` from here, so a refused write of the session
   // below still leaves a running ticket the pass watches for its PR (advanceCloud) rather than skips.
@@ -4797,7 +5725,7 @@ function spawnCloud(t, pick) {
   const env = 'AUTOPILOT_LOGIN_DIR' in pick.vars ? loginEnv(login) : process.env;
   const shots = shotsRef(t.branch, started);
   const setup = cloudEnvRow ? cloudSetupRows() : null;
-  const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(), text, env: cloudEnvRow, needs, setup, relay })
+  const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(), text, env: cloudEnvRow, needs, setup, relay, head: claim ? head.head : null, claim })
     : cloudPrompt({ key: t.key, repo: GH_REPO, base: DEFAULT_BRANCH, branch: t.branch, text, tests: E.isNone(tests) ? [] : tests, rules: cloudRules(), review: cloudReview(),
       env: cloudEnvRow, needs, setup, shots });
   const s = startCloud(prompt, { name, env, cwd: MAIN });
@@ -4806,6 +5734,10 @@ function spawnCloud(t, pick) {
     park(cloudStartPark(s, { who, login, checkout: MAIN }));
     return;
   }
+  // Only once the new writer runs, so a start that failed or was refused keeps the head the session it
+  // replaces was given up at for the next try. `t.cloud` is still that session's here, and the write
+  // below records the new one without it.
+  if (f) lateCloudPush(t, head.head, { strip: false, writer: { kind: 'cloud', session: s.session, pr: f.pr, started, ...(claim ? { claim } : {}) } });
   // config_dir is kept so the retry follow-up (advanceCloud) reaches the session on the same login.
   // `shots` is the ref a first session's prompt told it to push its screenshots to, which advanceCloud
   // fetches (a fix try's prompt names none), and `env` the environment it was told to check it runs in,
@@ -4827,6 +5759,92 @@ function spawnCloud(t, pick) {
 // it counts as the session's.
 function cloudFixOut(f, at, head) {
   return { try: f.try ?? null, of: f.of ?? null, kind: f.kind, pr: f.pr, head, sent_at: at };
+}
+
+// A fix try's new writer starting on the PR of ticket `t`, whose head is `head` now, while `t.cloud` is
+// still the session it replaces: where that session was given up on at another head (abandoned_head,
+// abandonCloud), it pushed after it was recorded abandoned. Reported as a push after a session was ended
+// is (the finished-sessions step below), and recorded on its ended record, so needs-you asks the person
+// to archive it with that reason (cloud-worker.mjs cloudArchiveAsks). Read only after the new writer
+// has started: the head it was given up at is then dropped (`strip`, or by the caller's own write of the
+// new session). With no push from it yet, its ended record is written to watch it from the head the new
+// writer starts from, naming that writer (`writer`, cloud-worker.mjs madeHere / leaseRefused): the
+// finished-sessions step below reads every later move of the branch, and reports one that is not the
+// new writer's as this one's (abandonedPushed). A new session leases its pushes against that head, and a
+// local worker's unforced push is refused, so that push is never overwritten.
+function lateCloudPush(t, head, { strip = true, writer = null } = {}) {
+  const c = t.cloud ?? {};
+  if (!c.abandoned_head || !head) return;
+  const { abandoned_head: was, ...rest } = c;
+  if (!DRY && strip) { q('set', t.key, `cloud=${JSON.stringify(rest)}`); t.cloud = rest; }
+  if (!c.abandoned_at || !c.session) return;
+  const where = c.url ?? c.session;
+  // `claim`, its id where it was told to claim its pushes: one it posts from `at` on is no writer's.
+  const row = { key: t.key, session: c.session, name: c.name ?? null, url: c.url, branch: t.branch ?? null, at: c.abandoned_at, via: 'abandoned', ...(c.claim ? { claim: c.claim } : {}) };
+  if (head === was) {
+    if (DRY || !c.url || !writer || !t.branch) return;
+    try { recordEnded(STATE, [{ ...row, head, writer }]); } catch (e) {
+      report.waiting.push(`${t.key}: cloud session ${where}, recorded abandoned, could not be put on watch for a push while its new writer works (${lastLine(String(e?.message ?? e))})`);
+    }
+    return;
+  }
+  report.stalled.push(`${t.key}: cloud session ${where} pushed ${t.branch ?? 'its branch'} to ${head.slice(0, 7)} after desk recorded it abandoned at ${c.abandoned_at}; ` +
+    `the new writer starts from that head${DRY ? ' (dry run: nothing recorded)' : ', and needs-you asks you to archive the session'}`);
+  if (DRY || !c.url) return;
+  const at = new Date().toISOString();
+  try {
+    recordEnded(STATE, [{ ...row, head: was, pushed_at: at, pushed_head: head }]);
+  } catch (e) { report.waiting.push(`${t.key}: the push from cloud session ${where} after it was recorded abandoned could not be recorded (${lastLine(String(e?.message ?? e))})`); }
+}
+
+// Whether the move of watched abandoned session `e`'s branch to `head` (e.writer, lateCloudPush) is that
+// session's push rather than a writer of ticket `t`'s since: -> { pushed: true, head } where it is,
+// { writer: true } where the move is a writer's (the record then watches from `head`), { unclaimed }
+// where no writer has claimed it yet (recorded on `e`, so its grace runs from when it was first seen),
+// or { wait } where it cannot be told this pass. Whoever wrote the PR since (the first new writer, a
+// later try's local worker or cloud session, the pass itself) is a writer, each told apart so:
+//   the pass       its own rewrite of the branch (`t.pass_rewrite`, rewriteCloudCommits)
+//   local worker   every commit the branch gained past e.head, not on the default branch, was made in
+//                  the worktree it worked in (cloud-worker.mjs writerMade): the first writer's, or the
+//                  ticket's own
+//   cloud session  a `desk:pushed` PR comment since the first writer started names the head
+//                  (cloud-worker.mjs writerSaid); every session on the PR after an abandoned one is
+//                  told to claim each push (cloudFixPrompt, and a sent try's lease, sendCloudFix)
+// A refused-lease comment that does not name the pass's rewrite, or a head no writer claims within
+// CLOUD_CLAIM_GRACE_MS of being first seen, is the abandoned session's push. Every session pushes and
+// comments as the same login, so each claim names its writer's id (writerId), and one posted by a
+// session once desk gave it up or ended it (goneClaims, from `ended`, readEnded's, and the ticket's
+// cloud record) is read as no writer's: this one's own, or a later writer's since given up on.
+function abandonedPushed(e, head, t, ended = new Map()) {
+  const rewrite = t?.pass_rewrite?.sha ?? null;
+  if (rewrite && rewrite === head) return { writer: true };
+  const w = e.writer ?? {};
+  for (const wt of [...new Set([w.worktree, t?.worktree].filter(Boolean))]) {
+    if (!existsSync(wt) || !shOut('git', ['-C', wt, 'cat-file', '-e', `${head}^{commit}`]).ok) continue;
+    const gained = shOut('git', ['-C', wt, 'rev-list', head, `^${e.head}`, `^refs/remotes/origin/${DEFAULT_BRANCH}`]);
+    const log = shOut('git', ['-C', wt, 'reflog', '--format=%H %gs', 'HEAD']);
+    if (!gained.ok || !log.ok) return { wait: `the worktree ${wt} could not be read (${lastLine((gained.ok ? log : gained).out)})` };
+    if (writerMade(gained.out.split('\n').map((l) => l.trim()).filter(Boolean), madeHere(log.out))) return { writer: true };
+  }
+  const pr = w.pr ?? t?.result?.pr ?? t?.fix?.pr ?? null;
+  let said = { pushed: [], refused: null };
+  if (pr != null) {
+    const got = shOut('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'comments'], { fresh: true });
+    let comments = null;
+    try { comments = got.ok ? JSON.parse(got.out)?.comments ?? [] : null; } catch { comments = null; }
+    if (!comments) return { wait: `PR #${pr}'s comments could not be read (${got.ok ? 'no comments in its reply' : lastLine(got.out)})` };
+    said = writerSaid(comments, w.started, goneClaims(e.key, [...ended.values(), e], t?.cloud));
+  }
+  if (said.refused && !(rewrite && said.refused.head && rewrite.startsWith(said.refused.head))) return { pushed: true, head };
+  if (claimedHead(said.pushed, head)) return { writer: true };
+  const seen = e.unclaimed?.head === head ? Date.parse(e.unclaimed.at) || Date.now() : Date.now();
+  return Date.now() - seen > CLOUD_CLAIM_GRACE_MS ? { pushed: true, head } : { unclaimed: { head, at: new Date(seen).toISOString() } };
+}
+
+// Whether ticket `t`'s PR branch has an abandoned session still on watch (lateCloudPush), so whoever
+// writes it now must lease and claim its pushes (cloud-worker.mjs cloudFixMsg `lease`).
+function guardedBranch(t) {
+  try { return [...readEnded(STATE).values()].some((e) => e.key === t.key && e.writer && !e.pushed_at && !e.error); } catch { return true; }
 }
 
 // What a fix try sent to ticket `t`'s cloud session at `at` relays (cloud-worker.mjs relayFor): the answers in
@@ -4855,12 +5873,16 @@ function cloudFixHead(pr) {
 // Records ticket `t`'s cloud session abandoned (`cloud.abandoned_at`, and `why` as `send_error` where a
 // send failed), with no fix try out to it, and hands it to the repo's finished-session list, where
 // needs-you asks the person to archive it: nothing here can end a cloud session (queue.mjs stopCloud).
-// `sets` go in the same write. -> what was done, for the report
-function abandonCloud(t, why, sets = []) {
+// `sets` go in the same write. `head`, given where the session was sent a fix try first (its window
+// passed, or the send failed), is its PR's head as it was given up on (`abandoned_head`), which a new
+// writer's start reads it against (lateCloudPush), and marks it `abandoned_after_send`, which lets a
+// conflict try start elsewhere without the archive (pass/shared.mjs cloudArchiveWait).
+//   -> what was done, for the report
+function abandonCloud(t, why, sets = [], head = null) {
   const c = t.cloud ?? {};
   const at = new Date().toISOString();
   const { fix: _f, ...rest } = c;
-  const cloud = { ...rest, abandoned_at: at, ...(why ? { send_error: why } : {}) };
+  const cloud = { ...rest, abandoned_at: at, ...(why ? { send_error: why } : {}), ...(head ? { abandoned_head: head, abandoned_after_send: true } : {}) };
   q('set', t.key, `cloud=${JSON.stringify(cloud)}`, ...sets);
   t.cloud = cloud;
   return listForArchive(t, at);
@@ -4884,8 +5906,10 @@ function listForArchive(t, at = new Date().toISOString()) {
 
 // A fix try on a cloud PR sent to the ticket's own session (cloudFixRoute 'send'): the try is recorded
 // running in the cloud, out to that session (`cloud.fix`), and advanceCloud reads its PR for the push.
-// A send that fails records the session abandoned, and the ticket stays queued, so the next pass routes
-// the try to a new cloud session, or to a local worker as placement says.
+// A send that says the session has ended (cloud-worker.mjs cloudSendEnded), or that keeps failing past a
+// sent try's window, records the session abandoned, and the ticket stays queued, so the next pass routes
+// the try to a new cloud session, or to a local worker as placement says. Any other failed send leaves
+// the try queued for the next pass to send again.
 function sendCloudFix(t) {
   const c = t.cloud ?? {};
   const f = t.fix;
@@ -4899,20 +5923,46 @@ function sendCloudFix(t) {
     return;
   }
   const at = new Date().toISOString();
-  const { scrubbed: _s, unfinished: _u, retried_at: _r, ...round } = c;
+  // Where an abandoned session on this PR is still watched (lateCloudPush), the session claims its pushes
+  // naming its own id (writerId), kept on its record from the first send that names one, so its claims
+  // are told from a session given up on (abandonedPushed), and are no writer's once it is given up on too.
+  const claim = guardedBranch(t) ? (c.claim ??= writerId()) : null;
+  const { scrubbed: _s, unfinished: _u, retried_at: _r, send_failed_at: _sf, send_error: _se, ...round } = c;
   // What was recorded for the ticket and not yet sent goes with the try, and is recorded with it; a send that
-  // fails puts `cloud` back as it was (abandonCloud), so what it carried goes again on the next.
+  // fails puts `cloud` back as it was, so what it carried goes again on the next.
   const relay = cloudRelay(t, c.relayed ?? null, at);
   if (!recordRunning(t.key, ['stage=cloud', `cloud=${JSON.stringify({ ...round, fix: cloudFixOut(f, at, head.head), relayed: relay.relayed })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'spawn_failed=null'],
     `its ${tryLabel(f)} was not sent to cloud session ${where}`)) return;
-  const sent = sendCloud(c.session, cloudFixMsg({ pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(), relay }), { env: cloudEnv(c) });
+  // There, the session is told again to lease against the head read now and claim its pushes, so a later
+  // try's push is not taken for that one's.
+  const sent = sendCloud(c.session, cloudFixMsg({ pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(), relay, lease: claim ? head.head : null, claim }), { env: cloudEnv(c) });
   if (sent.error) {
-    // Back to queued as it was, its try unstarted, and the session no longer counted live.
-    const done = abandonCloud(t, sent.error, ['state=triaged', `stage=${t.stage ?? 'null'}`, `result=${t.result ? JSON.stringify(t.result) : 'null'}`]);
-    report.waiting.push(`${t.key}: its ${tryLabel(f)} on PR #${f.pr} could not be sent to its cloud session (${sent.error}): ${done}. The next pass starts the try in a new cloud session, or a local worker where placement says local`);
+    // Back to queued as it was, its try unstarted.
+    const back = ['state=triaged', `stage=${t.stage ?? 'null'}`, `result=${t.result ? JSON.stringify(t.result) : 'null'}`];
+    // Only a send that says the session is gone, or one failing past the window a sent try is given
+    // (cloudFixWait) from the first failure, counts the session abandoned. Any other failure (no answer
+    // in time, a CLI that did not run) may have reached a live session, which would then race a new
+    // writer: the try stays queued, unsent, and the next pass sends it again.
+    const first = c.send_failed_at ?? at;
+    const given = cloudFixWait(cloudEtaOf(t));
+    const failing = Date.now() - Date.parse(first);
+    if (!cloudSendEnded(sent.error) && !(failing > given)) {
+      q('set', t.key, ...back, `cloud=${JSON.stringify({ ...c, send_failed_at: first, send_error: sent.error })}`);
+      t.cloud = { ...c, send_failed_at: first, send_error: sent.error };
+      report.waiting.push(`${t.key}: its ${tryLabel(f)} on PR #${f.pr} could not be sent to its cloud session ${where} (${sent.error}), which does not say the session has ended. It stays queued and is sent again next pass; ` +
+        `sends failing for ${wallTime(given)} from the first (${first}) count the session gone`);
+      return;
+    }
+    const why = cloudSendEnded(sent.error) ? sent.error : `${sent.error}; sends have failed for ${wallTime(failing)}, past the ${wallTime(given)} a sent fix is given`;
+    const done = abandonCloud(t, why, back, head.head);
+    report.waiting.push(`${t.key}: its ${tryLabel(f)} on PR #${f.pr} could not be sent to its cloud session (${why}): ${done}. The next pass starts the try in a new cloud session, or a local worker where placement says local`);
     return;
   }
   if (fixStarted(t).length) q('set', t.key, ...fixStarted(t));
+  // A conflict try is sent to its live session even as a resume or handoff (cloudFixRoute): the session
+  // is its writer now, so the local round it would have resumed is not started after it.
+  const local = [...(toResume(t) ? ['resume=null'] : []), ...(toHandoff(t) ? ['handoff=null'] : [])];
+  if (local.length) q('set', t.key, ...local);
   report.spawned.push(`${t.key}: ${tryLabel(f)} on PR #${f.pr} sent to its cloud session ${where}${relayLabel(relay)}`);
   runningKeys.add(t.key);
   cloudKeys.add(t.key);
@@ -5456,6 +6506,9 @@ const SETUP_FETCH_S = String(Math.max(1, Math.ceil(REMOTE_GIT_MS / 1000)));
 // renamed, hung } where origin was found hung before it ran, else { wt, kept, renamed, ok, exitOk, out,
 // retried }. `ok` is the verdict, never the directory's existence: setup-worktree.sh removes a
 // worktree it could not finish, and a half-built one must not get a worker.
+// The tip of a cloud PR's branch each local fix try's worktree was set up from, by ticket key, where the
+// session it replaces was given up at a head (setUpWorktree): read by the spawn once its worker runs.
+const lateTips = new Map();
 function setUpWorktree(t) {
   const wt = join(WORKTREES, t.key);
   // Read before setup-worktree.sh, which makes a worktree that is not there: a round left in one the
@@ -5494,6 +6547,15 @@ function setUpWorktree(t) {
     if (setUp(setupRun)) report.recovered.push(`${t.key}: worktree setup could not lock the stale ref ${staleRef[1]}; re-fetched ${staleRef[2]} and the retry set it up`);
   }
   const ok = setUp(setupRun);
+  // A fix try's local worker replacing a cloud session given up on starts from origin's tip of the PR's
+  // branch, read against the head that session was given up at (lateCloudPush), once spawn-worker.sh has
+  // started it: a spawn refused or never reached keeps that head for the next try. Its own pushes are
+  // never forced, so a later push from that session makes them fail rather than be overwritten.
+  lateTips.delete(t.key);
+  if (ok && fromCloudPr(t) && t.fix && !t.fix.finished && t.cloud?.abandoned_head) {
+    const tip = shOut('git', ['-C', wt, 'rev-parse', '--verify', '--quiet', `refs/remotes/origin/${t.branch}`]);
+    if (tip.ok) lateTips.set(t.key, tip.out.trim());
+  }
   const steps = ok ? parseSetupSteps(setupRun.out) : null;
   if (steps) setupTimes.push({ key: t.key, kept: reused, steps });
   return { wt, kept, renamed, ok, exitOk: setupRun.ok, out: setupRun.out, retried };
@@ -5618,7 +6680,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     name: 'spawn loop',
     // stop: the base fix's preflight above was refused at the usage limit, or its worker is paused at it,
     // or a start in this loop met the limit.
-    snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || usageStop, attempts, slots: memStop ? 0 : localSlots,
+    snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || usageStop, attempts, slots: memStop ? 0 : slotsFor(t),
       cloudAttempts, cloudSlots, cloudRunning: cloudRunning + cloudAttempts, cloudLimit: cloudCapN, cloudAdjusted: !!CLOUD_CAP, cloudHeld, cloudUntrusted: CLOUD_UNTRUSTED?.why ?? null,
       localSpare: LOCAL_SPARE, personUse: PERSON.on, reserve: localOnlyAhead(step.ahead),
       rerun: rerunAllowed.has(t.key), resume: toResume(t), handoff: toHandoff(t), cloudFix: cloudFixOf(t), archiveWait: archiveWaitOf(t),
@@ -5777,6 +6839,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     continue;
   }
   leaseToWorker(t.key, port, spawned.out);
+  if (lateTips.has(t.key)) lateCloudPush(t, lateTips.get(t.key), { writer: { kind: 'local', worktree: wt, started: now } });
   // Its place at start, only now that its worker runs: every refusal above leaves it as cloud-able as it was.
   if (verdict.place) SPAWN_HANDLERS.place({ key: t.key, ...verdict.place }, { t });
   // The first spawn is kept across requeues: the eta history measures spawn to merge from it.
@@ -5831,7 +6894,7 @@ if (!DRY && (fresh.local_free_at != null) !== localFree) q('set-batch', `local_f
 // An epic review or promotion check try starts in decideEpicPr or promotionChecksStep, after which the lock
 // is released once the slot it counted is taken.
 // So does a due blind audit, which starts after the levers trips, until runAudits has started it.
-const baseKeepsLock = (epicReviewDue || promotionChecksDue) && baseFixRoom && !baseFix;
+const baseKeepsLock = (epicReviewDue || promotionChecksDue) && baseTryRoom() && !baseFix;
 if (!baseKeepsLock && !auditDue) borrowLock?.release();
 // The batch's hold on the usage limit, for desk-q, needs-you and the next pass: one record, kept from
 // the first pass that held until the one that finds it lifted. Saved again after the epic PR's review
@@ -5965,9 +7028,21 @@ runSteps({
     rows = finishedCloud(queue().tickets, readArchive(QUEUE_FILE).tickets, readArchived(STATE), E.batchName() == null ? readPending(STATE) : []);
     ended = readEnded(STATE);
   } catch (e) { report.waiting.push(`cloud sessions: the finished ones could not be read (${lastLine(String(e?.message ?? e))})`); }
-  const toEnd = rows.filter((d) => d.done && !ended.has(d.session));
-  const watched = rows.map((d) => ended.get(d.session))
-    .filter((e) => e?.branch && !e.error && !e.pushed_at && Date.now() - (Date.parse(e.at) || 0) <= CLOUD_END_WATCH_MS);
+  // A done one still on watch as abandoned, with no push seen (`writer`, lateCloudPush: a local writer
+  // keeps the ticket's session), was never ended, so it is ended as any done one is, and its end's
+  // record replaces the watch.
+  const onWatch = (e) => !!e?.writer && !e.pushed_at && !e.error;
+  const toEnd = rows.filter((d) => d.done && (!ended.has(d.session) || onWatch(ended.get(d.session))));
+  // An ended session is watched from its end. One recorded abandoned while a fix try's new writer works
+  // its PR (`writer`, lateCloudPush) is watched from that writer's start, by the batch whose ticket it is
+  // (the file is the repo's), whether or not it is listed in `rows`: every move is read, and one that is
+  // not the writer's is reported (abandonedPushed).
+  const tickets = queue().tickets ?? {};
+  const mine = new Set(Object.keys(tickets));
+  const watchFrom = (e) => Date.parse(e.writer?.started ?? e.at) || 0;
+  const watched = [...new Map([...rows.map((d) => ended.get(d.session)), ...[...ended.values()].filter((e) => e.writer && mine.has(e.key))]
+    .filter(Boolean).map((e) => [e.session, e])).values()]
+    .filter((e) => e?.branch && !e.error && !e.pushed_at && Date.now() - watchFrom(e) <= CLOUD_END_WATCH_MS);
   if (toEnd.length || watched.length) {
     const ls = shOut('git', ['-C', MAIN, 'ls-remote', '--heads', 'origin'], { fresh: true });
     if (!ls.ok) {
@@ -5977,18 +7052,43 @@ runSteps({
         .map(([sha, ref]) => [ref.slice('refs/heads/'.length), sha]));
       const at = new Date().toISOString();
       const records = [];
+      const unresolved = new Set();
       for (const e of watched) {
         const head = cloudPushedAfter(e, heads);
         if (!head) continue;
+        if (e.writer) {
+          const who = abandonedPushed(e, head, tickets[e.key], ended);
+          // Not told yet: its session is not ended below this pass, as the end's record would replace
+          // the watch and lose the move.
+          if ('wait' in who || who.unclaimed) unresolved.add(e.session);
+          if ('wait' in who) {
+            report.quiet.push(`${e.key}: cloud session ${e.url}, recorded abandoned, may have pushed ${e.branch} to ${head.slice(0, 7)}: ${who.wait}; read again next pass`);
+            continue;
+          }
+          if (who.unclaimed) {
+            report.quiet.push(`${e.key}: ${e.branch} moved to ${head.slice(0, 7)}, which its new cloud session has not yet said it pushed; unclaimed past ${wallTime(CLOUD_CLAIM_GRACE_MS)} from ${who.unclaimed.at}, it is taken as abandoned session ${e.url}'s push`);
+            if (!DRY && e.unclaimed?.head !== head) records.push({ ...e, unclaimed: who.unclaimed });
+            continue;
+          }
+          if (who.writer) { if (!DRY) records.push({ ...e, head, unclaimed: null }); continue; }
+          records.push({ ...e, pushed_at: at, pushed_head: who.head });
+          report.stalled.push(`${e.key}: cloud session ${e.url} pushed ${e.branch} to ${String(who.head).slice(0, 7)} after desk recorded it abandoned at ${e.at}, while its new writer worked the PR${DRY ? ' (dry run: nothing recorded)' : ': needs-you asks you to archive it'}`);
+          continue;
+        }
         records.push({ ...e, pushed_at: at, pushed_head: head });
         report.stalled.push(`${e.key}: cloud session ${e.url} pushed ${e.branch} to ${head.slice(0, 7)} after desk ended it at ${e.at}${DRY ? ' (dry run: nothing recorded)' : ': needs-you asks you to archive it'}`);
       }
       const archive = toEnd.length && !DRY ? archiveListed(claudeHelp()) : false;
       for (const d of toEnd) {
         if (DRY) { report.advanced.push(`${d.key}: cloud session ${d.url} is finished (dry run: not ended)`); continue; }
+        if (unresolved.has(d.session)) { report.quiet.push(`${d.key}: cloud session ${d.url} is finished, and is ended once the move of ${d.branch} read above is told apart`); continue; }
         const got = endCloud(d.session, { archive, env: cloudEnv({ login: d.login }) });
         const head = d.branch ? heads.get(d.branch) ?? null : null;
-        records.push({ key: d.key, session: d.session, name: d.name ?? null, url: d.url, branch: d.branch ?? null, head, at, via: got.via, ...(got.error ? { error: got.error } : {}) });
+        // Over a watch record (onWatch), the end replaces it: an ended session is watched from its end.
+        // Its id (writerId) is kept: a claim it posts once ended is no writer's (abandonedPushed).
+        const live = tickets[d.key]?.cloud;
+        const claim = ended.get(d.session)?.claim ?? (live?.session === d.session ? live.claim : null) ?? null;
+        records.push({ key: d.key, session: d.session, name: d.name ?? null, url: d.url, branch: d.branch ?? null, head, at, via: got.via, writer: null, unclaimed: null, ...(claim ? { claim } : {}), ...(got.error ? { error: got.error } : {}) });
         const how = got.via === 'archive' ? 'archived with claude archive' : 'sent the closing follow-up';
         if (got.error) report.stalled.push(`${d.key}: cloud session ${d.url} could not be ended (${got.via === 'archive' ? 'claude archive' : 'the closing follow-up'}: ${got.error}): needs-you asks you to archive it`);
         else report.advanced.push(`${d.key}: cloud session ${d.url} ended, ${how}${d.branch ? `; a push to ${d.branch} after it goes on needs-you` : ''}`);
@@ -6431,7 +7531,7 @@ runSteps({
     'read-pr': (a) => {
       const s = prStatusReads[a.pr] ?? readPrStatus(a.pr);
       if (s) prStatusReads[a.pr] = s;
-      return s && withErrors(withUntriggered(withHistory(s, a.was)), a.was);
+      return s && withErrors(withUntriggered(withHistory(confirmedStatus(s, a.was), a.was)), a.was);
     },
     'pr-status': (a) => q('set', a.key, `pr_status=${JSON.stringify(a.status)}`),
     'free-previews': (a) => releasePreviews(PREVIEW_TEAM, a.done.map((d) => ({ ...d, label: E.previewLabel(GH_REPO, { pr: d.pr }) })), { env: LEASE_ENV }),
@@ -7075,6 +8175,20 @@ function conflictFiles(branch) {
   catch (e) { o = e.status === 1 ? String(e.stdout ?? '') : null; }
   return conflictFilesIn(o);
 }
+// The files PR status s's head `head` conflicts on merged into its base's head `base` (fix-tries.mjs
+// confirmMergeable), [] where git merges them cleanly, null when it cannot say (a fetch or an object
+// missing).
+function treeConflicts(s, base, head) {
+  if (!s.base || !s.branch) return null;
+  if (!shOut('git', ['-C', MAIN, 'fetch', '-q', 'origin', s.base, s.branch]).ok) return null;
+  try { execFileSync('git', ['-C', MAIN, 'merge-tree', '--write-tree', '--name-only', '--no-messages', base, head], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); return []; }
+  catch (e) { return e.status === 1 ? conflictFilesIn(String(e.stdout ?? '')) : null; }
+}
+// PR status s (readPrStatus) with a MERGEABLE answer confirmed by merge-tree (fix-tries.mjs
+// confirmMergeable); was: the status kept for it, whose answer at the same head and base is reused.
+function confirmedStatus(s, was) {
+  return s && confirmMergeable(s, was ?? null, (base, head) => treeConflicts(s, base, head));
+}
 // Whether anyone but the user's own handle, and not a bot, has reviewed or commented on PR n: the line
 // between §3 pr-conflict-unreviewed and pr-conflict-reviewed, read as a draft's is (undraft.mjs). Unread,
 // it counts as reviewed.
@@ -7687,7 +8801,7 @@ const parkNotes = new Map();
 {
   const states = new Map();
   const conflictOf = (n) => {
-    if (!states.has(n)) states.set(n, readPrStatus(n));
+    if (!states.has(n)) states.set(n, confirmedStatus(readPrStatus(n), null));
     const s = states.get(n);
     if (s?.state === 'CLOSED') return `PR #${n} was closed without merging`;
     return s?.state === 'OPEN' && s.mergeState === 'DIRTY' ? `PR #${n} conflicts with ${s.base ?? REPO_DEFAULT}` : null;
@@ -7799,7 +8913,7 @@ async function promotionChecksStep(qx) {
       : `${said}; its check try waits on the base ${tryWhat(last)} worker on ${BASE}`);
   } else if (gateAlive(queue().gate)) out.push(`${said}; check try ${c.fix.try} of ${c.fix.of} waits on the base gate running in the base worktree`);
   else if (!baseWt) out.push(`${said}; check try ${c.fix.try} of ${c.fix.of} waits on the base worktree`);
-  else if (baseFix || !baseFixRoom || !roomLeft) out.push(`${said}; check try ${c.fix.try} of ${c.fix.of} starts once a worker may (none may this pass: ${baseFix ? `the ${tryWhat(baseFix.fix)} on ${BASE} starts first` : !baseFixRoom ? noBaseFixRoom() : 'the ticket workers started this pass took its free slots'})`);
+  else if (baseFix || !baseTryRoom() || !roomLeft) out.push(`${said}; check try ${c.fix.try} of ${c.fix.of} starts once a worker may (none may this pass: ${baseFix ? `the ${tryWhat(baseFix.fix)} on ${BASE} starts first` : noBaseTryRoom() ?? 'the ticket workers started this pass took its free slots'})`);
   // Its slot was claimed, under the lock, only where the pass began with it due.
   else if (!promotionChecksDue) out.push(`${said}; check try ${c.fix.try} of ${c.fix.of} starts on the next pass`);
   else {
@@ -7838,8 +8952,7 @@ const epicNow = (() => {
   return {
     epicOn, due, promotion: qx.promotion ?? null, tickets: qx.tickets, epicPr,
     // The person-use floor is re-read here: the tickets and audits this pass started may have taken it.
-    bf, baseFixLive, baseFix: baseFix != null, baseFixRoom: baseFixRoom && attempts < PERSON_ROOM,
-    noRoom: !baseFixRoom ? noBaseFixRoom() : attempts < PERSON_ROOM ? null : personModeLine(PERSON.rows.floor), baseWt,
+    bf, baseFixLive, baseFix: baseFix != null, baseFixRoom: baseTryRoom(), noRoom: noBaseTryRoom(), baseWt,
     readyPerm: E.permission('pr-ready'), readyKey: E.permissionKey('pr-ready'), base: BASE, source: SOURCE, repo: GH_REPO, dry: DRY,
   };
 })();
@@ -8184,7 +9297,8 @@ if (!DRY) {
     running: runningEnd.length, concurrency, eligible: eligible.length,
     held: heldCounts({ collision: heldBack.length, unspawned, why: holdWhy }),
     // Per ticket, and the cap the pass ran under, which desk-q audit checks the screens against.
-    held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held }),
+    held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held,
+      archive: eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged' && archiveWaitOf(r)).map((r) => r.key) }),
     cap: effectiveCap({ config: E.concurrencyLimits().cap, machineCap: MACHINE_CAP, memRoom: memBudget(MEM_POOL).room, running: running.length }),
     spawned: report.spawned.length, duration_ms: Date.now() - Date.parse(PASS_AT),
     queue_write_failures: report.failed.filter((x) => x.includes('queue write refused')).length,
