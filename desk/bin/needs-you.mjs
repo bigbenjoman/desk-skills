@@ -2835,7 +2835,7 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
   // A file the answer names is copied where the ticket's next worker reads it, before any requeue.
   if (['answer', 'resume'].includes(verb)) copiedNote = namedFixturesText(r, ticket, text);
   if (verb === 'move' && !text.trim()) return say(false, 'move needs the batch to move it to.');
-  const ans = () => answer({ slug: r.slug, ticket, text, list: digestList(r), now: new Date(now) });
+  const ans = (decision = false) => answer({ slug: r.slug, ticket, text, decision, list: digestList(r), now: new Date(now) });
   const putOff = () => addPutOff(putOffEntry({ ...putOffKey(r, x.t, item), ticket, at: new Date(now).toISOString(), actions: verbsOf(item) }), r.stateDir);
   // A fix for the ticket's next worker, then the requeue that spawns it: written first so the spawn
   // reads it, and taken back if the requeue is refused. null once both are made, else what refused.
@@ -2851,12 +2851,13 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
   };
   // The person's call on a PR's review gaps: posted on the PR, kept in the briefing and as the fix
   // its next worker starts on, then requeued. Requeued whoever runs the batch: the next pass closes a
-  // fix on a ticket still done, so one left for a session to requeue would be lost.
+  // fix on a ticket still done, so one left for a session to requeue would be lost. It is their ruling
+  // on the gaps, so a criterion it names goes into the ticket file's Decisions (answer.mjs --decision).
   const gapsAnswer = () => {
     const pr = x.t.result.pr;
     try { execFileSync('gh', ['pr', 'comment', String(pr), '--repo', ghRepoOf(r), '--body', prComment(text)], { stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (e) { return say(false, `not posted on PR #${pr} (${one(e.stderr || e.message)}), so nothing was recorded.`); }
-    const a = ans();
+    const a = ans(true);
     if (!a.ok) return say(false, `posted on PR #${pr}, but not recorded: ${a.why}`);
     const no = sendFix(gapsFix({ pr, head: x.t.pr_status?.head, ready: x.t.pr_status?.isDraft === false, answer: text }));
     if (no) return say(false, `posted on PR #${pr} and in its briefing, but ${no}`);
