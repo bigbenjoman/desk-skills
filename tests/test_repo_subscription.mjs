@@ -167,6 +167,43 @@ const ct3 = run(['subscription', 'cloud-trust'], { DESK_CONFIG: here, DESK_REPO_
 t('issue-1642 AC3 a repo on the default is checked under the default and its fallback', ct3.out.split('\n').map((l) => l.split(':')[0]).join(','), 'default,login-3');
 t('issue-1642 AC3 the fallback not yet trusted is named with its command', ct3.out.split('\n')[1].endsWith(`cd ${CK} && CLAUDE_CONFIG_DIR=~/.claude-logins/login-3 claude, then choose "Yes, I trust this folder", and exit`) && ct3.code === 1, true);
 
+// ---- issue-1780: a switch checks the new login's first-run answers for the repo's checkout
+// A repo config with §2 Primary repo root `checkout`, §3b Subscription `value` and Worker location `where`.
+const withRoot = (slug, checkout, value = 'default', where = 'cloud') => {
+  const p = config(slug, value);
+  writeFileSync(p, readFileSync(p, 'utf8').replace('## 3b.', `## 2. Paths on your machine\n\n| Field | Value | Notes |\n|---|---|---|\n| Primary repo root | \`${checkout}\` | x |\n\n## 3b.`)
+    .replace('| Check-in times', `| Worker location | \`local\` | \`${where}\` |\n| Check-in times`));
+  return p;
+};
+const CK_T = join(T, 'code', 'trusted'), CK_U = join(T, 'code', 'untrusted');
+for (const d of [CK_T, CK_U]) mkdirSync(d, { recursive: true });
+trustOf(join(H, '.claude-logins', 'login-4'), { [CK]: { hasTrustDialogAccepted: true }, [CK_T]: { hasTrustDialogAccepted: true } });
+withRoot('bigbenjoman__trusted', CK_T);
+withRoot('bigbenjoman__untrusted', CK_U);
+const sw1 = run(['subscription', 'set', 'bigbenjoman__trusted', 'ben@studia.io']);
+t('issue-1780 AC1 a switch to a login that trusts the checkout prints only the switch', `${sw1.code} ${sw1.out}`, '0 bigbenjoman__trusted: Subscription ben@studia.io (was default)');
+const sw2 = run(['subscription', 'set', 'bigbenjoman__untrusted', 'ben@voicepa.ai']);
+const CK_L = join(T, 'code', 'local-only');
+mkdirSync(CK_L, { recursive: true });
+withRoot('bigbenjoman__local-only', CK_L, 'default', 'local');
+t('issue-1780 a repo whose workers run on this computer has nothing to trust for the cloud', run(['subscription', 'set', 'bigbenjoman__local-only', 'ben@voicepa.ai']).out, 'bigbenjoman__local-only: Subscription ben@voicepa.ai (was default)');
+t('issue-1780 AC2 a switch to one that does not still applies', `${sw2.code} ${row('bigbenjoman__untrusted')?.includes('`ben@voicepa.ai`')}`, '0 true');
+t('issue-1780 AC2 and prints the one-time command from the checkout', sw2.out.split('\n')[1],
+  `bigbenjoman__untrusted: claude login-3 has not answered the folder-trust dialog ("Is this a project you created or one you trust?") for ${CK_U}, so until it does that repo's cloud-eligible tickets run on this computer and /desk-needs-you lists it. Run this once in a terminal: cd ${CK_U} && CLAUDE_CONFIG_DIR=~/.claude-logins/login-3 claude, then choose "Yes, I trust this folder", and exit`);
+// The needs-you items, one a login, read in a child with this scratch HOME and config.
+const NY = join(ROOT, 'desk', 'bin', 'needs-you.mjs');
+const trustItemsNow = () => {
+  const js = `const m = await import(${JSON.stringify(NY)}); const b = (slug) => ({ slug, stateDir: ${JSON.stringify(T)}, q: { tickets: {} } });`
+    + ` console.log(JSON.stringify(m.trustItems([b('bigbenjoman__trusted'), b('bigbenjoman__untrusted')]).map((s) => [s.t.key, s.r.slug, s.item.need])));`;
+  const r = spawnSync('node', ['--input-type=module', '-e', js], { cwd: T, encoding: 'utf8', env: BASE });
+  return r.status === 0 ? JSON.parse(r.stdout) : `exit ${r.status}: ${r.stderr}`;
+};
+const items = trustItemsNow();
+t('issue-1780 AC2 one needs-you item, for the login that has not trusted a repo, in that repo\'s batch', JSON.stringify(items.map(([k, s]) => `${k}@${s}`)), JSON.stringify(['login-trust:login-3@bigbenjoman__untrusted']));
+t('issue-1780 AC2 it names the repo and its command', items[0][2].startsWith('claude login-3 has not trusted bigbenjoman__untrusted, so a cloud start there would wait') && items[0][2].endsWith(`bigbenjoman__untrusted: cd ${CK_U} && CLAUDE_CONFIG_DIR=~/.claude-logins/login-3 claude, then choose "Yes, I trust this folder", and exit`), true);
+trustOf(join(H, '.claude-logins', 'login-3'), { [CK_U]: { hasTrustDialogAccepted: true } });
+t('issue-1780 AC2 once trusted the item goes', JSON.stringify(trustItemsNow()), '[]');
+
 // ---- the template
 const TEMPLATE = readFileSync(join(ROOT, 'desk-config.md'), 'utf8');
 const s3b = (TEMPLATE.split(/^## 3b\. /m)[1] ?? '').split(/^## /m)[0];

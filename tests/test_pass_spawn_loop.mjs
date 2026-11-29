@@ -291,6 +291,14 @@ const { threw, calls } = withNoIo(() => {
     t('issue-1587 AC3 a local-only ticket still takes the floor\'s slot', step(snap(ticket('L'), { ...personSnap, slots: 1 })).verdict.how, 'local');
     t('issue-1587 AC3 a cloud-able ticket still goes to a free cloud session', step(snap(able('C'), { personUse: true })).verdict.how, 'cloud');
     t('issue-1587 a ticket admitted before cloud_ok (location=cloud) is still cloud-able', step(snap(ticket('O', { location: 'cloud' }), { cloudSlots: 0, cloudRunning: 4, localSpare: true })).verdict.how, 'local');
+    // issue-1780: the cloud's login has not trusted the checkout, so a cloud-able ticket runs here, not parked.
+    const WHY = 'claude gmail has not answered the folder-trust dialog for /code/widgets';
+    const untrusted = step(snap(able('C'), { cloudUntrusted: WHY }));
+    t('issue-1780 AC2 a cloud-able ticket takes a local slot while the cloud login has not trusted the checkout, the cloud free',
+      j([untrusted.verdict.how, places(untrusted.actions), types(untrusted.actions).includes('take-cloud-slot')]), j(['local', ['C:local'], false]));
+    t('issue-1780 AC2 and its place says why', whyOf(untrusted.actions), `${WHY}, so it runs on this computer`);
+    t('issue-1780 AC2 with no local slot it waits for one, never parked', j(step(snap(able('C'), { cloudUntrusted: WHY, attempts: 2 })).verdict), j({ type: 'skip', key: 'C', full: true }));
+    t('issue-1780 AC2 a local-only ticket keeps its own why', whyOf(step(snap(ticket('L'), { cloudUntrusted: WHY })).actions), 'it must run on this computer');
     const lockFull = step(snap(able('C')), { 'lock-queue': true });
     t('issue-1587 a ticket placed in the cloud is never held by this computer\'s test-lock queue',
       j([lockFull.verdict.how, types(lockFull.actions).includes('lock-queue')]), j(['cloud', false]));

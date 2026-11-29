@@ -140,6 +140,18 @@ t('AC8 the next check shows it', c.out.split('\n').some((l) => /^claude\s+login-
 t('AC6 the CLI check prints no token', c.out.includes(TOKEN), false);
 c = await cli('check', '--json');
 t('check --json: the usable logins', JSON.parse(c.out).usable.join(), 'claude:default,claude:login-2,claude:login-9,codex:default');
+// issue-1780 AC3: per Claude login, the configured repos whose checkout it has not trusted.
+const CKA = join(T, 'code', 'alpha');
+mkdirSync(CKA, { recursive: true });
+mkdirSync(join(T, 'config', 'repos', 'o__alpha'), { recursive: true });
+writeFileSync(join(T, 'config', 'repos', 'o__alpha', 'config.md'), ['# desk config', '', '## 2. Paths on your machine', '', '| Field | Value | Notes |', '|---|---|---|', `| Primary repo root | \`${CKA}\` | x |`, ''].join('\n'));
+const l2Json = join(H, '.claude-logins', 'login-2', '.claude.json');
+writeFileSync(l2Json, JSON.stringify({ ...JSON.parse(readFileSync(l2Json, 'utf8')), projects: { [CKA]: { hasTrustDialogAccepted: true } } }));
+c = await cli('check', '--json');
+t('issue-1780 AC3 check --json: each Claude login\'s untrusted repos', JSON.stringify(JSON.parse(c.out).untrusted), JSON.stringify({ default: ['o__alpha'], 'login-2': [], 'login-3': ['o__alpha'], 'login-4': ['o__alpha'], 'login-9': ['o__alpha'] }));
+c = await cli('check');
+t('issue-1780 AC3 check names a login that trusts every repo', c.out.split('\n').includes('claude login-2 trusts every configured repo'), true);
+t('issue-1780 AC3 and one that does not, with the command for each', c.out.includes(`claude login-9 has not trusted o__alpha; run once in a terminal:\n  o__alpha: cd ${CKA} && CLAUDE_CONFIG_DIR=~/.claude-logins/login-9 claude, then choose "Yes, I trust this folder", and exit`), true);
 // DS-532 AC8: a Codex auth.json with an id_token, an access token and a refresh token; the check's JSON
 // carries the id_token's email and plan, and neither other token's text.
 const ACCESS = ['access', 'fixture0token0never0shown'].join('-'), REFRESH = ['refresh', 'fixture0token0never0shown'].join('-');

@@ -375,12 +375,16 @@ const meminfoOld = envReal.replace("    const m = M.parseMeminfo(readFileSync('/
 const mem = byName(N('desk/bin/desk-env.mjs', meminfoOld, envReal));
 t('DS-999 AC1 an edit to linuxMeminfo\'s body runs the suites reaching it, not every suite', [shown(mem), changedNames(meminfoOld, envReal)], [['some', true], { names: ['linuxMeminfo'] }]);
 t('DS-999 AC1 they include a suite running the `desk-env mem` command it serves', mem.suites.includes('test_test_scope.mjs'), true);
-const dirsAt = envReal.indexOf('// A configured repo\'s directories from its own config');
-const dirsEnd = envReal.indexOf('\n}\n', dirsAt) + 3;
-const placementOld = (envReal.slice(0, dirsAt) + envReal.slice(dirsEnd)).replace('root: repoDirs(hits[0].slug, root).root, otherName };', "root: dir && !isNone(dir) ? expandHome(dir) : null, otherName };")
+// repoCheckouts, added since, also calls repoDirs; it is left out of both sides so the undone module
+// does not name repoDirs before declaring it.
+const checkoutsAt = envReal.indexOf('export const repoCheckouts');
+const envPlacement = checkoutsAt < 0 ? envReal : envReal.slice(0, checkoutsAt) + envReal.slice(envReal.indexOf('\n', envReal.indexOf('.flatMap(', checkoutsAt)) + 1);
+const dirsAt = envPlacement.indexOf('// A configured repo\'s directories from its own config');
+const dirsEnd = envPlacement.indexOf('\n}\n', dirsAt) + 3;
+const placementOld = (envPlacement.slice(0, dirsAt) + envPlacement.slice(dirsEnd)).replace('root: repoDirs(hits[0].slug, root).root, otherName };', "root: dir && !isNone(dir) ? expandHome(dir) : null, otherName };")
   .replace('  return { repository, slug: hits[0].slug', "  const dir = String(repoConfigValue(hits[0].slug, 'repo-root', root) ?? '').trim();\n  return { repository, slug: hits[0].slug");
-t('DS-999 AC1 an edited function and a new one beside it narrow on both', changedNames(placementOld, envReal), { names: ['repoPlacement', 'repoDirs'] });
-t('DS-999 AC1 and run the suites reaching them', shown(byName(N('desk/bin/desk-env.mjs', placementOld, envReal))), ['some', true]);
+t('DS-999 AC1 an edited function and a new one beside it narrow on both', changedNames(placementOld, envPlacement), { names: ['repoPlacement', 'repoDirs'] });
+t('DS-999 AC1 and run the suites reaching them', shown(byName(N('desk/bin/desk-env.mjs', placementOld, envPlacement))), ['some', true]);
 const machineOld = envReal.replace('  const v = M.profileValue(machineProfile(), key);', '  const p = machineProfile();\n  const v = p?.sizing[key]?.value ?? p?.hardware[key]?.value;');
 t('DS-999 AC1 machineValue\'s edit is full: PATHS, built on load, names repoRoot, which reaches it', shown(byName(N('desk/bin/desk-env.mjs', machineOld, envReal))),
   ['full', 'desk/bin/desk-env.mjs is shared by every suite, and the change is not narrowed by name: desk/bin/desk-env.mjs runs one at load: const PATHS = { (repoRoot)']);
