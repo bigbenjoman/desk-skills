@@ -1,19 +1,23 @@
 #!/usr/bin/env node
-// Keeps the Levers page current: builds the view model and renders the page under one machine-wide
+// Keeps the Levers page current: builds the view model, its Changes slices (view/changes-<n>.json) and
+// renders the page under one machine-wide
 // lock, and skips both while no input has changed and the last attempt is under REBUILD_MS old. A
 // build that throws, or whose desk-q line reads broken, leaves the last good view.json and index.html
-// in place and records the error in build.json under `failed`.
+// in place, records the error in build.json under `failed`, and marks the page with it.
 //
-//   node levers-refresh.mjs        one refresh; prints its result as one JSON line, and exits 0
+//   node levers-refresh.mjs                         one refresh; prints its result as one JSON line, and exits 0
+//   node levers-refresh.mjs --stopped timeout <ms> [<started>]  records a build the supervisor stopped at
+//                                                   its <ms> limit, started at ISO time <started>
+//   node levers-refresh.mjs --stopped error <why> [<started>]   records a build that died with no result
 //
-//   import { refresh, pageState, whereOf } from './levers-refresh.mjs'
+//   import { refresh, recordStopped, pageState, whereOf } from './levers-refresh.mjs'
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, statSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync, mkdirSync, utimesSync } from 'node:fs';
 import { basename, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deskConfigRoot } from './desk-env.mjs';
-import { autopilotRoot, buildLock, buildRecord, buildView, inputFiles, leversDir } from './levers-view.mjs';
-import { renderPage } from './levers-page.mjs';
+import { autopilotRoot, buildLock, buildRecord, buildView, inputFiles, leversDir, writeChangesSlices } from './levers-view.mjs';
+import { ageWords, failureNote, pageView, renderPage, withFailure } from './levers-page.mjs';
 import { writeSlices } from './levers-slices.mjs';
 import { lock, unlock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
 
@@ -58,6 +62,51 @@ export function pageState({ dir = leversDir(), now = Date.now() } = {}) {
   return { file: f.page, page, view, failed: readJson(f.build)?.failed ?? null, builtAt, old: age > REBUILD_MS, stale: age > STALE_MS };
 }
 
+// Records a failed build under the lock already held: build.json keeps the last good build's record
+// and adds `failed_at`, `last_good_at` (the kept page's build time, null with no page or one drawn
+// from a broken view) and `failed` ({ at, reason, limit_ms?, error, where }, `reason` 'timeout' or
+// 'error'), and the last good page, kept, gets a banner naming the failure. The page keeps its file time, which pageState
+// reads as no later than its build. -> the `where` desk-q and the supervisor's log name it by.
+function recordFailed(f, { attempted, fp, reason, limitMs = null, error, where }) {
+  const prev = readJson(f.build);
+  const { failed: _, failed_at: __, last_good_at: ___, ...kept } = prev ?? {};
+  const at = new Date().toISOString();
+  const failed = { at, reason, ...(limitMs ? { limit_ms: limitMs } : {}), error, where };
+  let shown = null;
+  try {
+    if (existsSync(f.page)) {
+      const html = readFileSync(f.page, 'utf8');
+      const { mtime } = statSync(f.page);
+      const drawn = pageView(html);
+      shown = drawn && drawn.line?.state !== 'broken' ? drawn.generated_at ?? null : null;
+      writeTextAtomic(f.page, withFailure(html, failureNote(failed, readJson(f.view)?.tz ?? 'UTC')));
+      utimesSync(f.page, mtime, mtime);
+    }
+  } catch { /* build.json still names it */ }
+  writeJsonAtomic(f.build, { ...kept, attempted_at: attempted, fingerprint: fp, failed_at: at, last_good_at: shown, failed });
+  return where;
+}
+
+// A build that never recorded its own end: the supervisor stopped it at its time limit (`reason`
+// 'timeout', `limitMs` that limit), or it died with `message`; `startedAt` is when it was started. Takes
+// the build lock, which a stopped build leaves behind with its dead pid, so the lock is cleared here.
+// Another refresh may have taken that lock and built since, and then there is nothing to record.
+// -> { ran: true, ok: false, where }, or { ran: false, why: 'superseded' }
+export function recordStopped({ root = autopilotRoot(), configRoot = deskConfigRoot(), dir = leversDir(root), reason, limitMs = null, message = null, startedAt = null, waitMs = LOCK_WAIT_MS } = {}) {
+  const f = filesIn(dir);
+  mkdirSync(dir, { recursive: true });
+  lock(f.lock, { waitMs });
+  try {
+    const started = Date.parse(startedAt);
+    // A refresh records when it was attempted, a `levers-view build` only when it was built.
+    const rec = readJson(f.build);
+    if ([rec?.attempted_at, rec?.generated_at].some((t) => Date.parse(t) >= started)) return { ran: false, why: 'superseded' };
+    const where = reason === 'timeout' ? `the build ran out of time after ${ageWords(limitMs / 1000).replace(/ ago$/, '')}` : message || 'the build stopped with no result';
+    const attempted = new Date(Number.isNaN(started) ? Date.now() - (limitMs ?? 0) : started).toISOString();
+    return { ran: true, ok: false, where: recordFailed(f, { attempted, fp: fingerprint({ root, configRoot }), reason, limitMs, error: { file: null, line: null, message: where }, where }) };
+  } finally { unlock(f.lock); }
+}
+
 // One refresh. -> { ran: false, why: 'up_to_date' | 'busy' } or { ran: true, ok, line?, where? }.
 // Never throws for a failed build: that is recorded, and the caller goes on.
 export function refresh({ root = autopilotRoot(), configRoot = deskConfigRoot(), dir = leversDir(root), waitMs = LOCK_WAIT_MS } = {}) {
@@ -75,13 +124,10 @@ export function refresh({ root = autopilotRoot(), configRoot = deskConfigRoot(),
     if (!due(fp)) return { ran: false, why: 'up_to_date' };
     const t0 = Date.now();
     const attempted = new Date(t0).toISOString();
-    const prev = readJson(f.build);
     let view = null;
     const fail = (error) => {
       const where = whereOf(error, view?.repos, root);
-      const { failed: _, ...kept } = prev ?? {};
-      writeJsonAtomic(f.build, { ...kept, attempted_at: attempted, fingerprint: fp, failed: { at: attempted, error, where } });
-      return { ran: true, ok: false, where };
+      return { ran: true, ok: false, where: recordFailed(f, { attempted, fp, reason: 'error', error, where }) };
     };
     try {
       view = buildView({ root, configRoot });
@@ -90,6 +136,7 @@ export function refresh({ root = autopilotRoot(), configRoot = deskConfigRoot(),
       const html = renderPage(view);
       writeJsonAtomic(f.view, view);
       writeSlices(dir, view);
+      writeChangesSlices(view, dir, Date.now());
       writeTextAtomic(f.page, html);
       writeJsonAtomic(f.build, { ...buildRecord(view, Date.now() - t0), attempted_at: attempted, fingerprint: fp });
       return { ran: true, ok: true, line: view.line.state };
@@ -101,7 +148,12 @@ const isMain = () => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 };
 if (isMain()) {
+  const [flag, reason, arg, startedAt = null] = process.argv.slice(2);
   let r;
-  try { r = refresh(); } catch (e) { r = { ran: true, ok: false, where: e.message }; }
+  try {
+    r = flag === '--stopped'
+      ? recordStopped(reason === 'timeout' ? { reason, limitMs: Number(arg) || null, startedAt } : { reason: 'error', message: arg ?? null, startedAt })
+      : refresh();
+  } catch (e) { r = { ran: true, ok: false, where: e.message }; }
   console.log(JSON.stringify(r));
 }

@@ -80,6 +80,7 @@ export const GRANT_WORDS = {
   'pr-conflict-reviewed': 'resolve conflicts on reviewed PRs',
   'ci-protection': 'change CI protection',
   'gh-close-linked-issue': 'close linked GitHub issues',
+  'gh-issue-close': 'close GitHub issues their merged PRs did not close',
   'gh-issue-create': 'create GitHub issues',
   'gh-issue-comment': 'comment on GitHub issues',
   'gh-issue-edit': 'edit GitHub issue bodies',
@@ -133,6 +134,7 @@ export const GRANT_WORDS = {
   'batch-base-push': 'push the batch base',
   'autopilot-judgement': 'make product, design and wording calls',
   'accept-review-gaps': 'accept review gaps for you',
+  'desk-file-findings': "file desk's own defects as issues",
 };
 
 // Edges a grant id or a desk word must not touch, so one inside a path, a branch or a package name

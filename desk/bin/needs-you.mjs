@@ -84,7 +84,10 @@
 //                                                     after merge) on: desk-q shows it as checking (<session>)
 //                                                     and leaves it out of the person's count until it is
 //                                                     done, or the session is idle past §3b Release idle
-//                                                     claims after (hours) (the not-now register keeps it)
+//                                                     claims after (hours) (the not-now register keeps it).
+//                                                     A parked ticket's key takes its question on: desk-q
+//                                                     shows it under Waiting as being handled by <session>
+//                                                     until it is answered or parks again
 //
 // Two items are the repo's rather than a ticket's, and are named in place of one: `unset:<key>`, every
 // ticket parked naming a §3 row the repo's config does not set (done requeues them once it is set), and
@@ -240,6 +243,8 @@ import {
   repoPortClaims,
   repoVerdictLogins,
   slugOf,
+  subscriptionsPath,
+  untrustedByLogin,
 } from './desk-env.mjs';
 import { dayAndTime } from './desk-q-eta.mjs';
 import {
@@ -272,6 +277,7 @@ import {
   resumeOf,
   sessionStalled,
   shownRepos,
+  shownState,
   stuckOf,
   throughOnRecord,
   timeOf,
@@ -354,6 +360,11 @@ import {
   NAMED_MAX_BYTES,
   saveNamedFixtures,
 } from './live-read.mjs';
+import {
+  readSubscriptions,
+  repoSubscription,
+  untrustedRepos,
+} from './logins.mjs';
 import {
   lostAt,
   readRearm,
@@ -1489,6 +1500,13 @@ export function liveClaim(r, key, register = readRegister(r.stateDir), now = Dat
   const c = claimOf(register, key);
   return c && claimLive(transcriptOf(c.session), c.at, claimHoursOf(r.slug).hours, now) ? c : null;
 }
+// A session's live claim on parked ticket `t` (claim <KEY> --by <session>), made since it last parked:
+// desk-q's Waiting row "being handled by <session>". A park after the claim needs the person again.
+export function parkClaim(r, t, register = readRegister(r.stateDir), now = Date.now()) {
+  if (t?.state !== 'parked' || !t.key) return null;
+  const c = liveClaim(r, t.key, register, now);
+  return c && !(Date.parse(c.at) < Date.parse(t.park?.since ?? '')) ? c : null;
+}
 // A follow item's need from its first "Check: " on (followItem's wording), whitespace folded: what
 // desk-q's and the digest's Checks after merge show. Any other item's need is kept whole.
 export function followCheckText(item) {
@@ -1864,6 +1882,28 @@ function signinItems(batches, only = null) {
   });
 }
 
+// ---- a Claude login yet to trust repos' checkouts (desk-env untrustedByLogin): one item a login -------
+// A cloud start on a login that has not answered a checkout's first-run prompts waits on them, so the
+// pass runs those repos' cloud-eligible tickets on this computer instead. One item for the login names
+// every repo it has still to trust, with the command for each. It is listed in a batch of its first
+// repo, else the first; done records nothing: the first read that finds them all answered drops it.
+const TRUST = 'login-trust';
+export function trustItems(batches, only = null) {
+  const live = batches.filter((x) => !x.error && x.q);
+  if (!live.length) return [];
+  let untrusted;
+  try { untrusted = untrustedByLogin({ repoSubscription, untrustedRepos }, readSubscriptions(subscriptionsPath())); } catch { return []; }
+  return untrusted.flatMap(({ login, repos }) => {
+    const mine = (b) => repos.some((x) => x.slug === b.slug);
+    if (only && !only.some(mine)) return [];
+    const r = live.find(mine) ?? live[0];
+    return [{ r, dir: r.stateDir, t: { key: `${TRUST}:${login.name}` }, item: { kind: TRUST, repoLevel: true,
+      need: `claude ${login.name} has not trusted ${andList(repos.map((x) => x.slug))}, so a cloud start there would wait on a first-run prompt; until then their cloud-eligible tickets run on this computer. Run this once in a terminal for each: ${repos.map((x) => `${x.slug}: ${x.fix}`).join('; ')}`,
+      actions: [['done', 'once each is answered, the next read finds the checkouts trusted and drops this item'], ['not-now']],
+      since: null } }];
+  });
+}
+
 // ---- the machine's upload queue paused on GitHub's PR page (upload-queue.mjs page): one item --------
 // While the uploader finds no comment composer, no repo's screenshot upload runs, so it is one desk
 // fault for the machine, not a drag-it-in item per PR. It is listed in a batch of the repo whose upload
@@ -1955,6 +1995,14 @@ function leaseTrialItems(repos, named, now) {
     note: `Clashes caught: ${counts}. ${kept ? 'If you turn them on, any kind goes back' : 'Any kind goes back'} to trial with one command: desk-env machine set lease-kinds=${back}`,
     actions, since: a.trial.ends } }];
 }
+// The trial's item as this list counts it: the repo it is listed under, `shown` 1 while it is listed
+// and `putOff` 1 while it is put off, both 0 once dropped. -> { slug, shown, putOff }, or null with no item.
+export function leaseTrialCount(repos, now = Date.now()) {
+  const [s] = leaseTrialItems(repos, null, now);
+  if (!s) return null;
+  const st = lookupItem(readRegister(s.dir), putOffKey(s.r, s.t, s.item)).status;
+  return { slug: s.r.slug, shown: st === 'put_off' || st === 'dismissed' ? 0 : 1, putOff: st === 'put_off' ? 1 : 0 };
+}
 // Records an answer to the trial's item: lease-kinds set in the machine profile, then the trial restarted.
 function leaseTrialAnswer(verb, now, say) {
   const a = leaseTrialAsk(now);
@@ -1973,7 +2021,10 @@ function leaseTrialAnswer(verb, now, say) {
 // ---- what a session handed the person (asks.mjs): one item an ask, on the repo's standing batch ----
 const ASK = 'ask:';
 const askItems = (batches) => batches.filter((b) => b.batch == null && !b.error).flatMap((r) => (r.asks ?? []).map((a) => ({ r, dir: r.stateDir, t: { key: `${ASK}${a.id}` },
-  item: { kind: 'ask', repoLevel: true, id: a.id, ...(a.settles ? { settles: a.settles } : {}), ...askShape(a), since: timeOf(a.at) } })));
+  // A desk bug desk-q audit found (pass.mjs) stays an ask, so done and not-now act on it, and carries
+  // its kind and the invariant it broke.
+  item: { kind: 'ask', repoLevel: true, id: a.id, ...(a.settles ? { settles: a.settles } : {}), ...(a.kind ? { ask_kind: a.kind } : {}),
+    ...(a.invariant ? { invariant: a.invariant } : {}), ...askShape(a), since: timeOf(a.at) } })));
 // An ask's need and actions: a plain ask is done once done; a choice offers each option, the recommended
 // one first, saying when it applies by itself (ask-defaults.mjs deadlineText).
 function askShape(a, now = new Date()) {
@@ -2476,7 +2527,7 @@ export function needsCount(r) {
   for (const f of (r.batches ?? [r]).filter((x) => x.q).flatMap((b) => [...linkItems(b), ...unpromotedItems(b), ...promotionItems(b), ...baseRedItems(b), ...duplicateItems(b)])) place(f, f.r.stateDir);
   for (const s of reviewerItems((r.batches ?? [r]).filter((x) => x.q))) place(s, s.dir);
   const own = (r.batches ?? [r]).filter((x) => x.q);
-  for (const s of [...signinItems(own, own), ...pageItems(own, { home: true })]) place(s, s.dir);
+  for (const s of [...signinItems(own, own), ...trustItems(own, own), ...pageItems(own, { home: true })]) place(s, s.dir);
   for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...ticketlessItems(own), ...cloudItems(own), ...proposalItems(own)]) place(s, s.dir);
   return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, follows, checking };
 }
@@ -2567,6 +2618,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   }
   for (const s of stalledItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of signinItems(inScope, word ? inScope : null)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of trustItems(inScope, word ? inScope : null)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of pageItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of leaseTrialItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of askItems(scope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
@@ -2723,7 +2775,7 @@ const ASK_ANSWERS = ['answer', 'resume', 'approve', 'reject', 'done', 'requeue']
 
 // Records one answer: { ok, line, message } where `message` is what a live session must be sent.
 export function record({ word, ticket, action, text = '', now = Date.now(), repos = loadRepos(now, word), reads = READS }) {
-  if (ticket.startsWith(UNSET) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(BASE_RED) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === PAGE || ticket === LEASE_TRIAL || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(PROPOSAL)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
+  if (ticket.startsWith(UNSET) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(BASE_RED) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === PAGE || ticket === LEASE_TRIAL || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(PROPOSAL)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
   // A ticket is in one batch at most, so the batch named that holds it is the one its answer goes to.
   const { named, scope } = batchesNamed(repos, word);
   const r = scope.find((b) => b.q?.tickets?.[ticket]) ?? named;
@@ -3159,6 +3211,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   }
   if (i.kind === 'ticketless') return say(true, `noted: the next pass that finds PR #${i.pr} merged or closed drops this item; done records nothing.`);
   if (i.kind === SIGNIN) return say(true, 'noted: the next pass checks the login again; once it passes this item goes and the upload queue resumes.');
+  if (i.kind === TRUST) return say(true, 'noted: the next read checks the login\'s answers again; once every checkout is trusted this item goes and cloud starts resume; done records nothing.');
   if (i.kind === LEASE_TRIAL) return leaseTrialAnswer(verb, now, say);
   if (i.kind === PAGE) return say(true, 'noted: once desk is installed again, the next upload checks the page; once it finds the composer this item goes and the upload queue resumes.');
   if (i.kind === 'step') return say(true, `noted: the next pass that reads ${i.step} from Jira lifts the hold on what waits for it once it is Done${i.r.ctx?.merges ? ', and desk then merges them' : ''}.`);
@@ -3221,21 +3274,33 @@ export function ask({ word, text, until = [], options = [], recommend = null, ap
 // A session takes a follow item on (claim <item> --by <session>): desk-q shows it as checking (<session>)
 // and leaves it out of the person's count until done, or until the session is idle past §3b "Release
 // idle claims after (hours)" (liveClaim). `item` is its key (follow:<KEY>…) or the ticket it is about,
-// where that names one item.   -> { ok, line }
+// where that names one item. A parked ticket's key claims its question: desk-q shows it under Waiting
+// as being handled by <session> (parkClaim).   -> { ok, line }
 export function claim({ word = null, item, session, now = Date.now(), repos = loadRepos(now, word) }) {
   if (!SESSION_ID.test(String(session ?? ''))) return { ok: false, line: `--by wants a session id (letters, digits, - and _), not "${session ?? ''}"` };
   const c = collect({ word, now, repos, reads: null, ciRed: null });
   const follows = [...c.items, ...c.checking].filter((y) => y.kind === 'follow');
   const exact = follows.filter((y) => y.t.key === item || y.t.key === `${FOLLOW}${item}`);
-  const hits = exact.length ? exact : follows.filter((y) => y.ticket === item);
+  // A parked ticket's item, listed as needing the person or already handled by a session.
+  const parked = c.scope.filter((x) => !x.error && x.q).flatMap((r) => [...r.rows, ...(r.prs ?? [])]
+    .filter((x) => x.t.key === item && x.t.state === 'parked' && (needsRows(r).includes(x) || parkClaim(x.b ?? r, x.t, readRegister((x.b ?? r).stateDir), now)))
+    .map((x) => ({ r: x.b ?? r, q: r.q, ctx: r.ctx, t: x.t, ticket: x.t.key, parked: true })));
+  const hits = exact.length ? exact : parked.length ? parked : follows.filter((y) => y.ticket === item);
   const where = c.named ? ` in ${c.named.name}` : '';
-  if (!hits.length) return { ok: false, line: `no check after merge${where} is listed as ${item}, so nothing was claimed: claim takes a follow item's key (needs-you.mjs list shows them).` };
-  if (hits.length > 1) return { ok: false, line: `${item} names ${hits.length} checks after merge${where} (${hits.map((y) => `${y.t.key}${c.named ? '' : ` in ${y.r.name}`}`).join(', ')}): claim one by its key.` };
+  if (!hits.length) return { ok: false, line: `no check after merge or parked ticket${where} is listed as ${item}, so nothing was claimed: claim takes a follow item's key or a parked ticket's (needs-you.mjs list shows them).` };
+  if (hits.length > 1) return { ok: false, line: `${item} names ${hits.length} items${where} (${hits.map((y) => `${y.t.key}${c.named ? '' : ` in ${y.r.name}`}`).join(', ')}): claim one by its key${c.named ? '' : ' and repo'}.` };
   const [i] = hits;
+  // A park the orchestrator holds, or that waits on the person's approval, is settled only by its
+  // release or approval (as queue.mjs park --claimed-by refuses); one that needs the person for a reason
+  // a claim does not settle (a stalled handoff, a busy worktree) would stay in Needs you.
+  if (i.parked && (isHeld(i.t) || spinePark(i.t) || shownState(i.q, i.t, { ...i.ctx, handledBy: () => session }) !== 'waiting')) {
+    return { ok: false, line: `${i.r.repo} ${i.t.key} needs you for a reason a claim does not settle (${isHeld(i.t) || spinePark(i.t) ? 'only its release or approval settles it' : 'it would stay in Needs you'}), so nothing was claimed.` };
+  }
   if (!transcriptOf(session)) return { ok: false, line: `no transcript for session ${session} on this computer, so nothing was claimed: --by wants the id of a session here.` };
   addClaim({ item: i.t.key, session, ticket: i.ticket, at: new Date(now).toISOString() }, i.r.stateDir);
   const { hours } = claimHoursOf(i.r.slug);
   const until = hours > 0 ? `, or session ${session} has been idle past §3b Release idle claims after (${hours} hours)` : '';
+  if (i.parked) return { ok: true, line: `${i.r.repo} ${i.t.key}: claimed by session ${session}. desk-q shows it under Waiting as being handled by ${session} and leaves it out of your count until it is answered${until}.` };
   return { ok: true, line: `${i.r.repo} ${i.t.key}: claimed by session ${session}. desk-q shows it as checking (${session}) and leaves it out of your count until it is done${until}.` };
 }
 

@@ -80,6 +80,7 @@ import { digestNotes } from './maintenance.mjs';
 import {
   followCheckText,
   followChecks,
+  parkClaim,
 } from './needs-you.mjs';
 import {
   NOT_NOW,
@@ -322,6 +323,8 @@ export function openQuestions(r, answered = {}, register = readRegister(r.state)
       if (settlesByScript(t)) continue;
       // A park a live session claimed is that session's to settle, in any lane.
       if (planFirst(t) || sessionClaim(t)) continue;
+      // So is one a batch session claimed to answer (needs-you.mjs claim), until it parks again.
+      if (parkClaim({ slug: r.slug, stateDir: r.state }, t, register)) continue;
       const l = parkPutOff(register, t);
       if (l.status === 'put_off') continue;
       const text = `${String(t.park?.question ?? 'parked, with no question recorded')}${l.status === 'changed' ? ` (${l.line})` : ''}`;

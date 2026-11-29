@@ -188,6 +188,14 @@ const batchWrites = (as) => as.filter((a) => a.type === 'set-batch').flatMap((a)
   t('DS-1034 and no worker is started for it', state(person).baseFix, null);
 }
 
+// A sync the preview-build slot holds back.
+{
+  const why = 'the push to feat/x waits on the preview build for acme: held';
+  const held = sync(snap(), { sync: { ok: false, reason: 'slot', merged: 3, why } });
+  t('a sync waiting for the preview-build slot hands why to the base gate', state(held).baseSlotWait, why);
+  t('and one that synced hands it nothing', state(sync(snap(), { sync: { ok: true, merged: 3, pushed: true } })).baseSlotWait, null);
+}
+
 // The base push grant.
 {
   const ask = { perm: 'ask', key: 'batch-base-push', ok: false };

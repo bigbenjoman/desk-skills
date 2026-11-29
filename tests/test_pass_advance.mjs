@@ -46,7 +46,7 @@ const READS = {
   'refuse-lease': false, lifted: false, 'exit-code': null, uncommitted: null, approval: { approve: null, missing: null }, 'pr-owner': null,
   'pr-verdict': null, 'park-file': null, progress: PROGRESS, 'pr-conflict': null,
 };
-const WRITES = ['set', 'report', 'cloud', 'note', 'hold', 'kill', 'park', 'upload', 'worker-head', 'done', 'park-links', 'keep-links', 'decisions', 'handoff', 'fail', 'keep-holds', 'usage-hold'];
+const WRITES = ['set', 'report', 'cloud', 'note', 'finding', 'hold', 'kill', 'park', 'upload', 'worker-head', 'done', 'park-links', 'keep-links', 'decisions', 'handoff', 'fail', 'keep-holds', 'usage-hold'];
 function drive(decide, s, answers = {}) {
   const handlers = Object.fromEntries([...Object.keys(READS), ...WRITES].map((type) => [type, (a) => {
     const v = Object.hasOwn(answers, type) ? answers[type] : READS[type];
@@ -579,6 +579,21 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   let fixAsked = 0;
   const fixDone = run({ stage: '7/9', fix: { kind: 'conflict', started: 'x' } }, { 'pr-conflict': () => { fixAsked += 1; return { base: 'main' }; } });
   t('issue-1669 a fix try\'s own DONE is the fix tries\' to judge', j([types(fixDone).includes('done'), fixAsked]), '[true,0]');
+}
+
+// issue-1592 AC1: a DESK_FINDING line in a worker's harvested output is handed to the findings log, and
+// the pass raises one of its own for a usage event it does not recognise.
+{
+  const F = '{"what": "w", "evidence": ["desk/bin/pass.mjs:1"], "fix": "f"}';
+  const as = advance(snap(ticket('A', { stage: '3/9', log_bytes: 0 }), logOf('A', `DESK_FINDING: ${F}`, [said(`DESK_FINDING: ${F}`)]), { sessions: [{ sessionId: 'sid-A', pid: 7 }] }));
+  t('issue-1592 AC1 a DESK_FINDING line is a finding action with its key and payload', j(as.filter((a) => a.type === 'finding')), j([{ type: 'finding', key: 'A', raw: F }]));
+  const odd = { type: 'rate_limit_event', rate_limit_info: { status: 'surprising' } };
+  const us = advance(snap(ticket('B', { stage: '3/9', log_bytes: 0 }), logOf('B', '', [said('working'), odd]), { sessions: [{ sessionId: 'sid-B', pid: 7 }] }));
+  const pf = us.filter((a) => a.type === 'finding');
+  t('issue-1592 AC1 an unrecognised usage event is the pass\'s own finding', j(pf.map((a) => [a.key, a.source])), j([['B', 'pass']]));
+  t('issue-1592 AC1 and its payload reads as a finding', JSON.parse(pf[0].raw).evidence.includes('/state/logs/B.log'), true);
+  const again = advance(snap(ticket('B', { stage: '3/9', log_bytes: 0, usage_unrecognised: 1 }), logOf('B', '', [said('working'), odd]), { sessions: [{ sessionId: 'sid-B', pid: 7 }] }));
+  t('issue-1592 AC1 one already counted is not raised again', again.some((a) => a.type === 'finding'), false);
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

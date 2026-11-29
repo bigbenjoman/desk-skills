@@ -355,7 +355,7 @@ export function renderLastRound({ key, round, answers, branch, worktree, base, c
     `The last round of ${key} reached Stage ${round.stage} and parked. This session starts at Stage ${round.stage} rather than Stage 0: ` +
       `do not redo the stages before it. Check git status and git log in your worktree, and read your resume file ${resumePath} where there is one.`,
     '',
-    ...(roundStage(round.stage) === '7' ? pushFirst(null) : []),
+    ...(roundStage(round.stage) === '7' ? pushFirst(null) : roundStage(round.stage) === '4b' && commits?.length ? pushFirst(null, '4b') : []),
     '### Park question',
     '',
     round.question || 'not recorded',
@@ -386,15 +386,20 @@ export function renderNoResume({ round, why, path }) {
   ].join('\n');
 }
 
-// What a Stage 7 session does before any review round: its work goes onto origin and into a draft PR
-// first, so a handoff partway through the round loses nothing. `pr` is the ticket's open PR, or null.
-export function pushFirst(pr) {
+// What a Stage 7 or Stage 4b session does before any review round: its work goes onto origin and into a
+// draft PR first, so a handoff partway through the round loses nothing, and the pass has a pushed head
+// to send to a review try if the stage keeps handing off (pass.mjs handedOff). `pr` is the ticket's open
+// PR, or null.
+export function pushFirst(pr, stage = '7') {
+  const self = stage === '4b';
   return [
     '### Before any review round',
     '',
     pr != null
-      ? `Your PR #${pr} is open on this branch. Push every commit not on it yet (push-retry.mjs, after the Stage 5 file's §4 base check) before you start a review round, so a handoff partway through the round loses no work.`
-      : 'Where the branch has commits and no PR yet, push it (push-retry.mjs, after the Stage 5 file\'s §4 base check) and open the draft PR (desk-pr) before you run any review round, then post the review on it once the round is done: a handoff partway through the round then loses no work, and the next session finds the PR.',
+      ? `Your PR #${pr} is open on this branch. Push every commit not on it yet (push-retry.mjs, after the Stage 5 file's §4 base check) before you ${self ? 'run any review seat' : 'start a review round'}, so a handoff partway through the round loses no work.`
+      : self
+        ? 'The branch has commits and no PR yet: push it (push-retry.mjs, after the Stage 5 file\'s §4 base check) and open the draft PR (desk-pr) before you run any review seat, then carry on with self-review. The PR stays in draft, and its body is finished at Stage 7: a handoff partway through self-review then loses no work, and the next session finds the PR.'
+        : 'Where the branch has commits and no PR yet, push it (push-retry.mjs, after the Stage 5 file\'s §4 base check) and open the draft PR (desk-pr) before you run any review round, then post the review on it once the round is done: a handoff partway through the round then loses no work, and the next session finds the PR.',
     '',
     'This push comes first even where the Stage 4 file\'s `verdict.mjs --check` or the Stage 5 file\'s §4 asks for a review before a push: they bind every push after it, and the PR stays in draft until the round\'s review is posted.',
     '',
@@ -403,7 +408,8 @@ export function pushFirst(pr) {
 
 // The briefing: the ticket key, its acceptance criteria, the branch and its commits, the lane, the
 // verification results, the self-review findings so far, the review seats and verdict draft of a round
-// in progress, and the evidence paths, and nothing else. A Stage 7 briefing opens with pushFirst(pr).
+// in progress, and the evidence paths, and nothing else. A Stage 7 briefing opens with pushFirst(pr), and
+// so does a Stage 4b one with committed work.
 export function renderHandoff({ key, stage, data, branch, worktree, base, commits, pr = null }) {
   const items = (xs, none) => (xs.length ? xs.map((x) => `- ${x}`) : [`- ${none}`]);
   return [
@@ -420,7 +426,7 @@ export function renderHandoff({ key, stage, data, branch, worktree, base, commit
         : [`An earlier session of this ticket finished Stages 0 to ${HANDOFF_STAGES[stage]} and ended so that this one starts fresh. This is everything it handed on.`]),
     '',
     ...(data.midStage ? [`### Left of Stage ${stage}`, '', ...items(data.midStage.left, 'not recorded'), ''] : []),
-    ...(stage === '7' ? pushFirst(pr) : []),
+    ...(stage === '7' || (stage === '4b' && (commits.length || pr != null)) ? pushFirst(pr, stage) : []),
     '### Ticket',
     '',
     key,

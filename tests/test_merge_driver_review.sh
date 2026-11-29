@@ -175,6 +175,10 @@ check "DS-508 AC2: one with no clean review at its head is held for one" '[ -z "
 vp 301 "$SHA301" "$CLEAN"
 ep_q carried false; q set T-31 'promotion_hold=deploys the stack — infra/**'; rvloop; rvloop
 check "DS-508 AC3: §4 Merge holds its children carried into the base leave the epic PR to a person" '[ -z "$(merged)" ] && echo "$out" | grep -q "epic PR #301 HELD: its children carried §4 Merge holds into feat/E"'
+ep_q open false; q add T-32 Story B; q set T-32 branch=fix/T-32 state=running; q add T-33 Story C; q set T-33 branch=fix/T-33 state=done result.pr=330; rvloop; rvloop
+check "DS-1103 AC4: a child not yet closed out holds the epic PR's merge, named" '[ -z "$(merged)" ] && echo "$out" | grep -q "epic PR #301 HELD: child(ren) T-32, T-33 not yet closed out (merged into feat/E, or dropped from the batch)"'
+ep_q reworked false; q set T-31 result.pr=311 merged_pr=310; rvloop; rvloop
+check "DS-1103 AC4: a child requeued since its first merge, done again on a PR still open, holds it too" '[ -z "$(merged)" ] && echo "$out" | grep -q "epic PR #301 HELD: child(ren) T-31 not yet closed out"'
 sed 's/| Merge holds | `none` |/| Merge holds | `infra\/**: deploys the stack` |/' "$T/config-rv.md" > "$T/config-rv-hold.md"
 ep_q hold false; jq '."301".files = ["infra/x.tf"]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 RV_CONFIG="$T/config-rv-hold.md"; rvloop; rvloop
@@ -195,6 +199,34 @@ check "#991 an external gate that passed at the head merges it with no desk verd
 rv_prs ext2 "211|fix/T-211|$SHA211|fix: T-211 reviewed outside|"
 RV_CONFIG="$T/config-rv-ext.md"; rvloop; rvloop; RV_CONFIG=""
 check "#991 with that check not at the head, the desk verdict is still wanted" '[ -z "$(merged)" ] && echo "$out" | grep -q "#211 green at d21111111, HELD with no clean review at its head"'
+
+# issue-1557 AC3: a PR in the shadow trial of cloud verdicts is held from the moment its local review is
+# queued until it is logged, and one with a missed P1 until a later head's is clean: an external gate
+# that passed at the head does not lift it, nor does a clean desk verdict.
+SHADOW_JSON="$(node "$B/shadow-review.mjs" file)"; mkdir -p "$(dirname "$SHADOW_JSON")"
+shadow_item(){ jq -n --arg s "$SHA211" --arg st "$1" --argjson hold "$2" --argjson first "$3" '{ v: 1, items: { "T-211#211": ({ ticket: "T-211", pr: 211, head: $s, state: $st, round: 1 } + (if $hold then { hold: $hold } else {} end) + (if $first then { first: $first } else {} end)) } }' > "$SHADOW_JSON"; }
+shadow_item queued null null
+rv_prs shq "211|fix/T-211|$SHA211|fix: T-211 reviewed outside|"
+jq '.["211"].checks = [["test", "SUCCESS"], ["🔐 Review gate", "SUCCESS"]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+RV_CONFIG="$T/config-rv-ext.md"; rvloop; rvloop; RV_CONFIG=""
+check "issue-1557 AC3 a queued shadow review holds a green PR, before the external gate's pass is read" '[ -z "$(merged)" ] && echo "$out" | grep -qF "#211 green at d21111111, HELD by the shadow trial of cloud verdicts: its shadow review (T-211: desk'"'"'s local review beside its cloud verdict at d21111111111) is not logged yet" && ! echo "$out" | grep -q "outside reviewer"'
+shadow_item logged '{"active":true,"posted":true,"head":"'"$SHA211"'","findings":[{"sev":"P1","at":"src/a.ts:3"}]}' '{"head":"'"$SHA211"'"}'
+vp 211 "$SHA211" "$CLEAN"
+rv_prs shh "211|fix/T-211|$SHA211|fix: T-211 reviewed outside|"
+jq '.["211"].checks = [["test", "SUCCESS"], ["🔐 Review gate", "SUCCESS"]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+RV_CONFIG="$T/config-rv-ext.md"; rvloop; rvloop; RV_CONFIG=""
+check "issue-1557 AC3 a logged missed P1 keeps it held, a clean verdict and the external gate notwithstanding" '[ -z "$(merged)" ] && echo "$out" | grep -qF "HELD by the shadow trial of cloud verdicts: desk'"'"'s local review at d21111111111 found a P0/P1 the cloud review missed (src/a.ts:3 P1)"'
+printf '{ not json' > "$SHADOW_JSON"
+rv_prs shbad "211|fix/T-211|$SHA211|fix: T-211 reviewed outside|"
+jq '.["211"].checks = [["test", "SUCCESS"], ["🔐 Review gate", "SUCCESS"]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+RV_CONFIG="$T/config-rv-ext.md"; rvloop; rvloop; RV_CONFIG=""
+check "issue-1557 a shadow file that cannot be read holds the merge this loop" '[ -z "$(merged)" ] && echo "$out" | grep -q "#211 could not read the shadow trial'"'"'s holds"'
+shadow_item logged '{"active":false,"lifted":{"head":"'"$SHA211"'"}}' '{"head":"'"$SHA211"'"}'
+rv_prs shok "211|fix/T-211|$SHA211|fix: T-211 reviewed outside|"
+jq '.["211"].checks = [["test", "SUCCESS"], ["🔐 Review gate", "SUCCESS"]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+RV_CONFIG="$T/config-rv-ext.md"; rvloop; rvloop; RV_CONFIG=""
+check "issue-1557 once the hold is lifted it merges" '[ "$(merged)" = 211 ]'
+rm -f "$SHADOW_JSON"
 
 # #752: a ready PR GitHub has no mergeability answer for is aged per head; past the limit the queue asks
 # the person for a new commit, and any answer clears that.

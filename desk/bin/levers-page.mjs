@@ -32,8 +32,14 @@ export function pageAge(generatedAt, now) {
   return { state: s > 26 * 3600 ? 'old' : s > 3600 ? 'stale' : 'fresh', s, words: ageWords(s, true) };
 }
 
-// The banner for an age, empty while the page is fresh. Runs in the browser too.
-export function bannerHtml(age, since) {
+// The banner for an age, empty while the page is fresh. `failed`, when the builds since this one have
+// failed, is { at, ts, why } as failureNote words it, and its banner comes first while that failure is
+// under an hour old at `now`: a running supervisor tries again every few minutes, so an older one means
+// nothing has tried since, and the age banner says the supervisor may have stopped. Runs in the browser too.
+export function bannerHtml(age, since, failed, now) {
+  if (failed && now - Date.parse(failed.ts) <= 3600 * 1000) {
+    return `<div role="status" class="banner banner-stale"><span class="banner-title"><span class="dot" style="background:#D97706"></span>Levers couldn’t update at ${esc(failed.at)}</span><span class="banner-body">${esc(failed.why)} You’re seeing the build from ${since}. Press <span class="key">v</span> in desk-q to try again.</span></div>`;
+  }
   if (age.state === 'stale') {
     return `<div role="status" class="banner banner-stale"><span class="banner-title"><span class="dot" style="background:#D97706"></span>Updated ${age.words}</span><span class="banner-body">The supervisor may have stopped, so these numbers may be behind. Press <span class="key">v</span> in desk-q to rebuild the page.</span></div>`;
   }
@@ -82,7 +88,13 @@ const pctCell = (v) => (v == null ? DASH : `${v > 0 ? '+' : v < 0 ? MINUS : ''}$
 const basename = (p) => String(p ?? '').split('/').pop();
 const count = (n) => Number(n).toLocaleString('en-GB');
 
-const fmt = (tz, opts) => new Intl.DateTimeFormat('en-GB', { timeZone: tz, ...opts });
+// One formatter per zone and set of options, since making one costs far more than formatting with it.
+const formats = new Map();
+const fmt = (tz, opts) => {
+  const key = `${tz}|${JSON.stringify(opts)}`;
+  if (!formats.has(key)) formats.set(key, new Intl.DateTimeFormat('en-GB', { timeZone: tz, ...opts }));
+  return formats.get(key);
+};
 const clock = (iso, tz) => fmt(tz, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(iso));
 const dayMonth = (iso, tz) => fmt(tz, { day: 'numeric', month: 'short' }).format(new Date(iso));
 const when = (iso, tz) => `${dayMonth(iso, tz)}, ${clock(iso, tz)}`;
@@ -824,7 +836,7 @@ function leverTable(v, today) {
 
 // ---- the change list ---------------------------------------------------------------------------------------------
 const you = (e) => e.actor && !['controller', 'supervisor', 'desk'].includes(e.actor);
-function changeWhat(e) {
+export function changeWhat(e) {
   // A change the view merged from one per lever names every lever it was recorded for.
   const many = (e.levers?.length ?? 0) > 1;
   const lever = many ? andList(e.levers) : e.lever ?? 'a lever';
@@ -893,8 +905,11 @@ function logHead(e) {
     const label = cap(String(e.row ?? 'A config').replace(/^§\S+\s*/, ''));
     return { title: `${label} row${e.repo ? ` in ${e.repo}` : ''}: ${rowItems(e.from)} to ${rowItems(e.to)}`, meta: `Config ${e.row ?? ''}${where}` };
   }
-  return { title: e.from ? `Claude Code ${e.from} to ${e.to}` : `Claude Code ${e.to}`, meta: `First worker start on the new version${where}` };
+  return { title: claudeTitle(e), meta: `First worker start on the new version${where}` };
 }
+// A Claude Code version change in words, each version without the " (Claude Code)" `claude --version` adds.
+const bare = (v) => String(v).replace(/\s*\(Claude Code\)$/, '');
+export const claudeTitle = (e) => (e.from ? `Claude Code ${bare(e.from)} to ${bare(e.to)}` : `Claude Code ${bare(e.to)}`);
 
 // "Too early" with the count while either side has fewer than MIN_SIDE tickets; null once both have.
 function tooEarly(e) {
@@ -1143,13 +1158,16 @@ button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid #11
 const SCRIPT = `(function () {
 var ageWords = ${ageWords.toString()};
 var pageAge = ${pageAge.toString()};
+var esc = ${esc.toString()};
 var bannerHtml = ${bannerHtml.toString()};
 var data = JSON.parse(document.getElementById('levers-view').textContent);
+var build = document.getElementById('levers-build');
+var failed = build ? JSON.parse(build.textContent) : null;
 var banner = document.getElementById('age-banner');
 function tick() {
   var a = pageAge(data.generated_at, Date.now());
   document.getElementById('age-words').textContent = a.words;
-  banner.innerHTML = bannerHtml(a, banner.getAttribute('data-since'));
+  banner.innerHTML = bannerHtml(a, banner.getAttribute('data-since'), failed, Date.now());
   document.body.setAttribute('data-age', a.state);
 }
 tick();
@@ -1289,8 +1307,40 @@ ${howDesk()}
 </main>
 </div></div></div>
 <script type="application/json" id="levers-view">${inlineJson(view)}</script>
+<script type="application/json" id="levers-build">null</script>
 <script>${SCRIPT}</script>
 </body>
 </html>
 `;
+}
+
+// A failed build as the page's banner words it: { at, ts, why }, `at` its time in `tz` and `ts` as ISO.
+// `failed` is build.json's: { at, reason, limit_ms, error, where }, `reason` 'timeout' or 'error'; a
+// timeout's `where` is already its sentence ("the build ran out of time after 2 minutes").
+export function failureNote(failed, tz = 'UTC') {
+  const at = Number.isNaN(Date.parse(failed.at)) ? 'an unknown time' : clock(failed.at, tz);
+  const why = failed.reason === 'timeout' ? `${String(failed.where ?? 'the build ran out of time').replace(/^./, (c) => c.toUpperCase())}.`
+    : failed.error?.file ? `It couldn’t read ${failed.where}.` : `The build stopped with an error: ${failed.where}.`;
+  return { at, ts: failed.at, why };
+}
+
+// The view a page rendered by renderPage carries, or null where it has none that parses.
+export function pageView(html) {
+  try { return JSON.parse(/<script type="application\/json" id="levers-view">([^]*?)<\/script>/.exec(html)[1]); } catch { return null; }
+}
+
+// A page rendered by renderPage, marked with the builds that failed since it: its banner names the
+// failure (`note`, as failureNote words it, or null to clear it), drawn as of `now`, and the rest is
+// untouched. A page rendered before pages carried a failure is rendered again from its own view first,
+// so its script draws the failure too.
+export function withFailure(html, note, { now = Date.now() } = {}) {
+  const view = pageView(html);
+  if (view && !html.includes('<script type="application/json" id="levers-build">')) {
+    try { html = renderPage(view); } catch { /* the banner alone */ }
+  }
+  const since = /<div id="age-banner" data-since="([^"]*)">/.exec(html)?.[1] ?? '';
+  const age = view ? pageAge(view.generated_at, now) : { state: 'fresh' };
+  return html
+    .replace(/<script type="application\/json" id="levers-build">[^<]*<\/script>/, () => `<script type="application/json" id="levers-build">${note ? inlineJson(note) : 'null'}</script>`)
+    .replace(/(<div id="age-banner" data-since="[^"]*">)(?:<div role="[^"]*" class="banner[^"]*">[^]*?<\/span><\/div>)?(<\/div>)/, (_, open, close) => `${open}${bannerHtml(age, since, note, now)}${close}`);
 }

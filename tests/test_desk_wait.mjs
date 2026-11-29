@@ -1,6 +1,6 @@
 // suite: desk-wait (a worker waits on its own suite or the test lock in one blocking call)
 // layer: L2
-// covers: desk/bin/desk-wait.mjs desk/bin/log-tool-calls.mjs
+// covers: desk/bin/desk-wait.mjs desk/bin/log-tool-calls.mjs desk/bin/lock-priority.mjs
 // Real with-lock.sh runs against a scratch lock dir with one slot and the slot lease off, their output
 // written to a file the way the Bash tool writes a background task's. Scratch directories only.
 import { closeSync, existsSync, openSync, writeFileSync } from 'node:fs';
@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { parseArgs, standing, recordLine, MAX_DEFAULT } from '../desk/bin/desk-wait.mjs';
 import { waitCalls } from '../desk/bin/log-tool-calls.mjs';
+import { callerClass, priorityMode, waitsForever } from '../desk/bin/lock-priority.mjs';
 import { psRows } from '../desk/bin/desk-env.mjs';
 import { waitingDir } from '../desk/bin/slot-lease.mjs';
 import { scratch } from './scratch.mjs';
@@ -84,11 +85,17 @@ const log = [
 t('AC4 each wait call is classed by kind, in order, with its session', waitCalls(log).map((c) => `${c.session}:${c.kind}`),
   ['s1:ps', 's1:tail', 's1:TaskStop', 's1:desk-wait', 's1:desk-wait']);
 
+// ---- the caller's class ----------------------------------------------------------------
+t('DS-1090 a base sync and a red-main repair are repairs, a ticket and no key are standing',
+  ['base-main', 'base-red-main-20261128010101', 'DS-1', undefined].map((k) => callerClass({ DESK_EXIT_KEY: k })), ['repair', 'repair', 'standing', 'standing']);
+t('DS-1090 the lever reads off, log or on, and a wrong value as off', ['on', 'log', 'off', 'maybe', null].map((v) => priorityMode(() => v)), ['on', 'log', 'off', 'off', 'off']);
+t('DS-1090 only a repair with the lever on waits forever', [['base-main', 'on'], ['base-main', 'log'], ['DS-1', 'on']].map(([k, v]) => waitsForever(() => v, { DESK_EXIT_KEY: k })), [true, false, false]);
+
 // ---- real runs ----------------------------------------------------------------------------------
 let n = 0;
 const fresh = (p) => { const d = join(S, `${p}${n++}`); spawnSync('mkdir', ['-p', d]); return d; };
 const profile = join(S, 'machine.md');
-writeFileSync(profile, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `lease-kinds` | `slot=off` | test |\n| `test-lock-slots` | `1` | test |\n');
+writeFileSync(profile, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `lease-kinds` | `slot=off` | test |\n| `test-lock-slots` | `1` | test |\n| `lock-priority-repair` | `on` | test |\n');
 const locks = fresh('k');
 const env = { ...process.env, HOME: S, DESK_LOCK_DIR: locks, DESK_LEASE_DIR: fresh('l'), DESK_MACHINE: profile, DESK_CONFIG: join(S, 'no-config.md'), DESK_WAIT_POLL_MS: '200' };
 delete env.DESK_TEST_LOCK_SLOTS;
@@ -152,6 +159,20 @@ try {
     const code = await Promise.race([q.done, sleep(5000).then(() => 'still running')]);
     t('AC2 the queued run has ended, and its command never ran', [code !== 'still running', existsSync(join(S, 'queued-ran'))], [true, false]);
     t('AC2 the run holding the lock is left alone', alive(r.c.pid), true);
+    // A base sync's or red-main repair's run (its ticket key, which the worker's
+    // commands inherit) keeps waiting past the threshold with the lever on; a standing run is stopped, as above.
+    for (const [key, stopped] of [['base-main', false], ['base-red-main-20261128010101', false], ['DS-1', true]]) {
+      const q2 = background(lockRun(['sh', '-c', `: > '${join(S, 'queued-ran')}'`])); held.push(q2);
+      const marker2 = join(waitingDir('test', locks), String(q2.c.pid));
+      for (let i = 0; i < 150 && !existsSync(marker2); i++) await sleep(100);
+      const w4 = wait(q2.out, ['--max', '4'], { DESK_WAIT_SKIP_AFTER: '1', DESK_EXIT_KEY: key });
+      t(`DS-1090 ${key}: past the threshold the queued run is ${stopped ? 'stopped' : 'left waiting, with no skipped-tests line'}`,
+        [/^waiting \(/.test(w4.out), w4.out.includes('not run locally'), w4.out.includes('stopped the queued run')], [true, stopped, stopped]);
+      // The stop is a signal: give the run time to exit, as the check above does, before reading it.
+      const code2 = await Promise.race([q2.done, sleep(stopped ? 5000 : 300).then(() => 'still running')]);
+      t(`DS-1090 ${key}: and the queued run is ${stopped ? 'ended' : 'still queued'}`, code2 === 'still running', !stopped);
+      q2.c.kill('SIGTERM'); await q2.done;
+    }
     r.c.kill('SIGTERM'); await r.done;
   }
   // A pid is waited on until it exits.
