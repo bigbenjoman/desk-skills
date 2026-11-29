@@ -88,6 +88,31 @@ export function heartbeatOnly(log, from) {
   return longest;
 }
 
+// Whether everything a worker wrote past byte `from` of its log is waiting: the harness's tool_progress
+// heartbeat, a Bash call to desk-wait.mjs or with-lock.sh (thinking beside it, never text), or one such
+// call's result. False where it wrote nothing, or anything else, a partial line included. A call made
+// before `from` that returns after it is one of its own, so the calls are read from the whole log.
+const WAIT_COMMAND = /(?:^|[\s/;&|])(?:desk-wait\.mjs|with-lock\.sh)(?:\s|$)/;
+const waitCall = (c) => c?.type === 'tool_use' && c.name === 'Bash' && WAIT_COMMAND.test(String(c.input?.command ?? ''));
+export function waitOnly(log, from) {
+  const lines = writtenSince(log, from);
+  if (!lines.length) return false;
+  const waits = new Set();
+  for (const l of Buffer.from(log).toString().split('\n')) {
+    if (!l.includes('"tool_use"') || !(l.includes('desk-wait') || l.includes('with-lock'))) continue;
+    try { for (const c of JSON.parse(l)?.message?.content ?? []) if (waitCall(c)) waits.add(c.id); } catch { /* not a call */ }
+  }
+  return lines.every((l) => {
+    let e;
+    try { e = JSON.parse(l); } catch { return false; }
+    const content = Array.isArray(e?.message?.content) ? e.message.content : [];
+    if (e?.type === 'tool_progress') return true;
+    if (e?.type === 'assistant') return content.some(waitCall) && content.every((c) => waitCall(c) || ['thinking', 'redacted_thinking'].includes(c?.type));
+    if (e?.type === 'user') return content.length > 0 && content.every((c) => c?.type === 'tool_result' && waits.has(c.tool_use_id));
+    return false;
+  });
+}
+
 // The starts in one log: a fresh session's, and each resume of it.
 function spawnStarts(logText) {
   const starts = [];

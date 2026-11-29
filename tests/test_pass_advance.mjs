@@ -12,6 +12,8 @@ import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
 import { saveAnswer } from '../desk/bin/briefing.mjs';
 import { answers } from '../desk/bin/decider.mjs';
+import { waitOnly } from '../desk/bin/worker-cost.mjs';
+import { nextWaits } from '../desk/bin/pass/deadlines.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -270,6 +272,70 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   const exited = advance({ ...beating('H-5', [beat(1830)]), registry: registryView({ live: [] }) });
   t('DS-857 a hung call whose session has exited is not parked as wedged',
     j([lines(exited, 'stalled').length, exited.filter((a) => a.type === 'park' && /^wedged/.test(a.question)).length]), '[0,0]');
+}
+
+// DS-1091: a live worker whose only new output is waiting (heartbeats, desk-wait and with-lock.sh calls)
+// while its worktree runs a suite or waits on the test lock is not flagged NOT PROGRESSING.
+{
+  const beat = (secs) => ({ type: 'tool_progress', tool_use_id: `toolu_w-heartbeat-${secs / 30}`, tool_name: 'Bash', parent_tool_use_id: 'toolu_w', elapsed_time_seconds: secs, heartbeat: true });
+  const call = (id, command) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } });
+  const result = (id) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'still running' }] } });
+  const WAIT = '~/.claude/desk/bin/desk-wait.mjs /tmp/tasks/b1.output --max 540';
+  // A worker at `stage` whose last pass saw its log up to `before`, its progress `mins` minutes old.
+  const waiting = (key, after, { stage = '4/9', mins = 46, lockAware = true, before = [said(`AUTOPILOT_STAGE: ${stage}`)], fields = {} } = {}) => {
+    const log = logOf(key, `AUTOPILOT_STAGE: ${stage}`, [...before, ...after]);
+    const seen = Buffer.byteLength(`${before.map((e) => JSON.stringify(e)).join('\n')}\n`);
+    const tk = ticket(key, { stage, log_bytes: seen, idle_passes: 0, progress_at: new Date(NOW - mins * 60000).toISOString(), ...fields });
+    return { ...snap(tk, log, { sessions: [{ sessionId: `sid-${key}`, pid: 93 }] }), lockAware };
+  };
+  // The progress wait the deadlines step keeps after this pass's sets, as the next sweep reads it.
+  const flagged = (s, as) => {
+    const after = Object.fromEntries(sets(as).map((f) => f.split(/=(.*)/s).slice(0, 2)).map(([k, v]) => [k, /^\d+$/.test(v) ? Number(v) : v === 'null' ? null : v]));
+    return nextWaits({ ...s.t, ...after }, new Date(NOW).toISOString()).lines.some((l) => /NOT PROGRESSING/.test(l));
+  };
+
+  t('DS-1091 waitOnly: heartbeats alone are waiting', waitOnly(Buffer.from(`${j(beat(30))}\n${j(beat(60))}\n`), 0), true);
+  t('DS-1091 waitOnly: a desk-wait call and its result are waiting', waitOnly(Buffer.from(`${j(call('w1', WAIT))}\n${j(result('w1'))}\n`), 0), true);
+  t('DS-1091 waitOnly: a with-lock.sh call is waiting', waitOnly(Buffer.from(`${j(call('w2', '~/.claude/desk/bin/with-lock.sh test --cwd . -- bash tests/run.sh'))}\n`), 0), true);
+  const early = `${j(call('w3', WAIT))}\n`;
+  t('DS-1091 waitOnly: the result of a wait call made before `from` is waiting', waitOnly(Buffer.from(`${early}${j(result('w3'))}\n`), Buffer.byteLength(early)), true);
+  t('DS-1091 waitOnly: any other call is not', waitOnly(Buffer.from(`${j(call('x1', 'git status'))}\n`), 0), false);
+  t('DS-1091 waitOnly: the result of another call is not', waitOnly(Buffer.from(`${j(result('x2'))}\n`), 0), false);
+  t('DS-1091 waitOnly: text is not', waitOnly(Buffer.from(`${j(beat(30))}\n${j(said('waiting on the lock'))}\n`), 0), false);
+  t('DS-1091 waitOnly: nothing written is not', waitOnly(Buffer.from(`${j(beat(30))}\n`), Buffer.byteLength(`${j(beat(30))}\n`)), false);
+
+  const s1 = waiting('L-1', [beat(30), beat(60), call('w1', WAIT), result('w1'), beat(30)]);
+  const on = advance(s1, { 'suite-wait': 'suite' });
+  t('DS-1091 AC1 a worker only waiting, with its suite alive, holds a suite wait and keeps its quiet count',
+    j(sets(on).filter((f) => LIVENESS.test(f))), j([`log_bytes=${s1.log.size}`, `suite_wait_since=${NOW}`]));
+  t('DS-1091 AC1 and is not flagged NOT PROGRESSING past 45 minutes', flagged(s1, on), false);
+  t('DS-1091 AC1 a wait on the test lock holds it too', flagged(s1, advance(s1, { 'suite-wait': 'lock' })), false);
+  t('DS-1091 AC1 the suite-wait read is asked of its worktree', j(on.find((a) => a.type === 'suite-wait')), j({ type: 'suite-wait', key: 'L-1', worktree: undefined }));
+  const held = waiting('L-1b', [beat(30)], { fields: { suite_wait_since: NOW - 5 * 60000 } });
+  t('DS-1091 AC1 each held pass moves its progress time on by the time held', j(sets(advance(held, { 'suite-wait': 'suite' })).filter((f) => /^(progress_at|suite_wait_since)=/.test(f))),
+    j([`suite_wait_since=${NOW}`, `progress_at=${new Date(NOW - 41 * 60000).toISOString()}`]));
+
+  const s2 = waiting('L-2', [beat(30), beat(60)]);
+  const none = advance(s2, { 'suite-wait': null });
+  t('DS-1091 AC2 with no lock or test child, it is read as output as today', j(sets(none).filter((f) => LIVENESS.test(f))), j([`log_bytes=${s2.log.size}`, 'idle_passes=0']));
+  t('DS-1091 AC2 and is flagged NOT PROGRESSING', flagged(s2, none), true);
+  t('DS-1091 AC2 ps unread holds nothing', flagged(s2, advance(s2, { 'suite-wait': 'unknown' })), true);
+
+  const s3 = waiting('L-3', [beat(30), call('x1', 'git diff'), said('editing')]);
+  const real = advance(s3, { 'suite-wait': () => { throw new Error('read for real output'); } });
+  t('DS-1091 AC3 real output reads no suite wait and is as today', j([sets(real).filter((f) => LIVENESS.test(f)), flagged(s3, real)]), j([[`log_bytes=${s3.log.size}`, 'idle_passes=0'], true]));
+
+  const s4 = waiting('L-4', [beat(30), beat(60)], { stage: '5/9', mins: 91 });
+  t('DS-1091 AC4 a Stage 5 worker only waiting for 90 minutes, with a test child alive, is not flagged', flagged(s4, advance(s4, { 'suite-wait': 'suite' })), false);
+  t('DS-1091 AC4 with none it is flagged as today', flagged(s4, advance(s4, { 'suite-wait': null })), true);
+
+  const s5 = waiting('L-5', [beat(30), beat(60)], { lockAware: false });
+  const shadow = advance(s5, { 'suite-wait': 'suite' });
+  t('DS-1091 AC5 with the lever off it is flagged as today', j([sets(shadow).filter((f) => LIVENESS.test(f)), flagged(s5, shadow)]), j([[`log_bytes=${s5.log.size}`, 'idle_passes=0'], true]));
+  t('DS-1091 AC5 and the pass log records a would-not-flag line', j(lines(shadow, 'waits')),
+    j(['L-5: liveness-lock-aware (shadow) would not flag it NOT PROGRESSING: its only output since the last pass is waiting, running its suite']));
+  t('DS-1091 AC5 none before its deadline, when nothing would be flagged', lines(advance(waiting('L-6', [beat(30)], { lockAware: false, mins: 20 }), { 'suite-wait': 'suite' }), 'waits').length, 0);
+  t('DS-1091 a hung call past its ceiling is still stopped first', types(advance(waiting('L-7', [beat(1830)]), { 'suite-wait': 'suite' })).includes('kill'), true);
 }
 
 // DS-857 AC4: ending a session's processes takes its own groups (its hung codex's too) and no other session's.
