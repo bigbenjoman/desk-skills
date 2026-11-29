@@ -37,7 +37,7 @@ import { heldCounts, heldBy, effectiveCap, collisionStep, warningText, appendMet
 import { auditOutcome, logBreaks } from './desk-q-audit.mjs';
 import { batchCost, batchTickets, costTable, preflightLine, wallTime } from './worker-cost.mjs';
 import { processRows, workerProcs, endProcs } from './worker-stop.mjs';
-import { cloudPrompt, deskReviewEnabled, cloudNeeds, cloudSetupRows, shotsRef, startCloud, findCloudPr, cloudWall, cloudName, cloudStall, cloudEta, sendCloud, cloudFixMsg, cloudFixPrompt, CLOUD_FIX_WAIT_MS, handOver, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, CLOUD_COST_UNKNOWN, readArchived, readPending, attributionFound, authorMismatches, stripAttribution, rewriteCommits } from './cloud-worker.mjs';
+import { cloudPrompt, deskReviewEnabled, cloudNeeds, cloudSetupRows, shotsRef, startCloud, findCloudPr, cloudWall, cloudName, cloudStall, cloudEta, sendCloud, cloudFixMsg, cloudFixPrompt, CLOUD_FIX_WAIT_MS, handOver, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, CLOUD_COST_UNKNOWN, readArchived, readPending, attributionFound, authorMismatches, stripAttribution, rewriteCommits, deskCommitOf, staleDesk } from './cloud-worker.mjs';
 import { finishedCloud, readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, CLOUD_END_WATCH_MS } from './cloud-worker.mjs';
 import { ensureBaseWorktree, syncBase, openingCommit, mergedTreeCheck, dropUnpushed, keepUnpushed, startFromKept } from './base-sync.mjs';
 import * as BL from './baseline.mjs';
@@ -55,10 +55,10 @@ import { health, markFailed as markHealthFailed, refusedIn, MISMATCH_WORDS } fro
 import { readCloseouts } from './closeout.mjs';
 import { parseClearsWhen, checkCond, condPath, queuedIn, recorded, RESTATE_MS, UNREADABLE, ownDraftWhy, withQuestion, describeCond, commitOnBranch } from './clears-when.mjs';
 import { transientPush, unreachedPush } from './push-retry.mjs';
-import { strayClosings, withCloses } from './closing-keywords.mjs';
+import { strayClosings, withCloses, ticketIssue, closesIssue } from './closing-keywords.mjs';
 import { claimHours, claimLive, transcriptOf, claimWorktree, uncommitted, claimQuestion } from './claims.mjs';
 import { maintenance, stopForWindow, runningWorkers, drainLimit, DRAIN_ROW, maintDir } from './maintenance.mjs';
-import { workerFindings, addFindings, unreadableNote, runStep as findingsStep } from './desk-findings.mjs';
+import { workerFindings, addFindings, unreadableNote, findingEntry, runStep as findingsStep } from './desk-findings.mjs';
 import { normaliseRollup, latestPerCheck, evaluateGate, parseFlaky, flakyWaiver, notesIn, parseStateChecks, stateFailing, PR_FILES_JQ, prFilesAt, untriggeredChecks, staleTriggers, readWorkflows, failureLines, failureNotes, jobAnnotations, runnerFault, FAILED, globToRegExp, loginIn, isBot } from './gate.mjs';
 import { buildCall, buildPark, mergePark, reviewCarries, reviewScope, movedByBase, humanReviewed, personHold, REDRAFT_JQ, UPLOAD_TRIES, crashOf, latestReview, postMergeSteps, parseVerdict, doneVerdictLine } from './undraft.mjs';
 import { buildRecord, startBuild, markReran, anyRunning, prepareTree, pruneTrees } from './check-build.mjs';
@@ -131,7 +131,8 @@ import { claudeAncestor, kindMode, ledgerStarts, releasePreviews, slotPools } fr
 import { LEASE_ENV, baseSyncSlot, freePreviewSlot, keepPreviewSlot, takePreviewSlot } from './preview-slot.mjs';
 import { liveWaiters } from './admit-ledger.mjs';
 import { handToWorker as handMemToWorker, memBudget, memPool, reserveForWorker } from './mem-lease.mjs';
-import { pruneAsks, settleDrift, readAsks, dueAsks, answerAsk, unlogged, markLogged } from './asks.mjs';
+import { pruneAsks, settleDrift, readAsks, dueAsks, answerAsk, unlogged, markLogged, addAsk } from './asks.mjs';
+import { readInstalled } from './installed.mjs';
 import { newHolds, writeHoldAsks } from './new-holds.mjs';
 import * as GR from './gate-reviewer.mjs';
 import { tmpfsStep, settledLines as tmpfsSettled } from './tmp-sweep.mjs';
@@ -815,6 +816,7 @@ function recordDone(t, { log, h, pr, summary, line, sets = [] }) {
   logDecisions(t, log, pr);
   q('set', t.key, 'state=done', 'handoff_stage=null', `result.summary=${summary.slice(0, 200)}`, ...(pr ? [`result.pr=${pr}`] : []), ...sets);
   report.done.push(`${t.key}: ${line}`);
+  closesOnPr(t, pr);
   recordScope(t);
   if (isSpine(t)) parkSpine(t, pr);
   else if (ownsSpecs(t)) checkOwned(t, pr);
@@ -1174,6 +1176,7 @@ function advanceCloud(t) {
     q('set', t.key, 'state=done', 'handoff_stage=null', `branch=${pr.headRefName}`, `cloud=${JSON.stringify(cloud)}`,
       `result.pr=${pr.number}`, `result.summary=cloud session pushed its ${label} to PR #${pr.number}`);
     report.done.push(`${t.key}: ${prVerdict(pr.number, { ...t, location: 'cloud', cloud })}; cloud session ${where} pushed its ${label} to PR #${pr.number} (${CLOUD_COST_UNKNOWN})`);
+    closesOnPr(t, pr.number, view.body);
     return;
   }
   // Its screenshots are brought here before it is done: a done ticket is not read here again.
@@ -1195,6 +1198,8 @@ function advanceCloud(t) {
   q('set', t.key, 'state=done', 'handoff_stage=null', `branch=${pr.headRefName}`, `cloud=${JSON.stringify(cloud)}`,
     `result.pr=${pr.number}`, `result.summary=cloud session opened PR #${pr.number} in ${wall}`, 'tracker_steps=due', ...(ask ? ['images_reported=true'] : []));
   report.done.push(`${t.key}: ${prVerdict(pr.number, { ...t, location: 'cloud', cloud })}; PR #${pr.number} from cloud session ${where} in ${wall} (${CLOUD_COST_UNKNOWN}: no tokens or cost are reported for a cloud session; its tracker steps are made by the pass)`);
+  closesOnPr(t, pr.number, view.body);
+  cloudDesk(t, pr.number, view.body);
 }
 
 // The environment a follow-up to cloud session `c` is sent from: the login it started on (spawnCloud),
@@ -1272,6 +1277,56 @@ function deleteOnOrigin(branch, sha) {
   if (del !== 'yes') return `${branch} on origin is left, since config §3 branch-delete is "${del}"`;
   const d = shOut('git', ['-C', MAIN, 'push', `--force-with-lease=refs/heads/${branch}:${sha}`, 'origin', '--delete', branch]);
   return d.ok ? null : `deleting ${branch} on origin failed (${lastLine(d.out)})`;
+}
+
+// A GitHub-issue ticket's PR closes its issue at merge (§4 Tracker none), whoever wrote its body: a
+// cloud session's may not carry `Closes #<n>` (issue-1779). Where PR `pr`'s body (`body` as already read,
+// or read here) lacks it, the line is added under config §3 pr-edit, from the body read again just before
+// the edit (gh pr edit has no compare-and-swap); otherwise, or where the edit fails, it goes on needs-you.
+// A body that cannot be read is said quietly, and nothing is asked.
+function closesOnPr(t, pr, body) {
+  const n = E.ticketKind(t.key).kind === 'issue' ? ticketIssue(t.key) : null;
+  if (n == null || pr == null || (body != null && closesIssue(body, n))) return;
+  const ask = (why) => {
+    const text = `add "Closes #${n}" on a line of its own to PR #${pr}'s body (${t.key}), so GitHub closes #${n} at merge: ${why}`;
+    if (DRY) { report.waiting.push(`${t.key}: ${text} (dry run: not put on needs-you)`); return; }
+    try { addAsk(E.repoStateOf(STATE), text); report.waiting.push(`${t.key}: ${text}; on needs-you`); }
+    catch (e) { report.waiting.push(`${t.key}: ${text}; it could not be put on needs-you (${lastLine(e.message)})`); }
+  };
+  const got = shOut('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'body'], { fresh: true });
+  let live = null;
+  try { live = got.ok ? JSON.parse(got.out) : null; } catch { live = null; }
+  if (typeof live?.body !== 'string') {
+    report.quiet.push(`${t.key}: whether PR #${pr}'s body closes #${n} could not be read (${got.ok ? 'no body in its reply' : lastLine(got.out)})`);
+    return;
+  }
+  if (closesIssue(live.body, n)) return;
+  const perm = E.permission('pr-edit');
+  if (perm !== 'yes') { ask(`config §3 ${E.permissionKey('pr-edit')} is "${perm}"`); return; }
+  if (DRY) { report.advanced.push(`${t.key}: PR #${pr}'s body has no "Closes #${n}" line (dry run: not added)`); return; }
+  const file = join(STATE, 'pr-bodies', `${t.key}-closes.md`);
+  try { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, `${withCloses(live.body, t.key)}\n`); }
+  catch (e) { ask(`the pass could not write the body to ${file} (${lastLine(e.message)})`); return; }
+  const r = shOut('gh', ['pr', 'edit', String(pr), '--repo', GH_REPO, '--body-file', file]);
+  if (!r.ok) { ask(`the pass's gh pr edit ${pr} --body-file ${file} was refused (${lastLine(r.out)})`); return; }
+  report.advanced.push(`${t.key}: PR #${pr}'s body had no "Closes #${n}" line: the pass added it, so GitHub closes #${n} at merge`);
+}
+
+// The desk a cloud session ran, as its PR body names it (cloud-worker.mjs deskCommitOf): a desk finding
+// where it is older than the installed release, judged against the checkout that release was installed
+// from (installed.json `from`).
+function cloudDesk(t, pr, body) {
+  const reported = deskCommitOf(body);
+  const installed = readInstalled();
+  const older = (a, b) => {
+    if (!installed?.from) return null;
+    const r = spawnSync('git', ['-C', installed.from, 'merge-base', '--is-ancestor', a, b], { stdio: 'ignore' });
+    return r.status === 0 ? true : r.status === 1 ? false : null;
+  };
+  const finding = staleDesk({ key: t.key, pr, reported, installed: installed?.commit, older });
+  if (!finding) return;
+  deskFindings.push(findingEntry({ finding, source: 'pass', ticket: t.key }));
+  report.advanced.push(`${t.key}: ${finding.what}: logged as a desk finding`);
 }
 
 // Cloud PR `pr` (its `view`) its session marked unfinished (`mark`): the ticket stays running at stage

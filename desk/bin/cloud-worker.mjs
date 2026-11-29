@@ -21,6 +21,7 @@ import { parseCommandItem, parseServicePort } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
 import { FIRST_RUN } from './logins.mjs';
 import { fixItems } from './fix-tries.mjs';
+import { ticketIssue } from './closing-keywords.mjs';
 
 export const CLOUD_NO_EFFORT = 'the effort lever is on, and a cloud session cannot be given an effort';
 
@@ -176,6 +177,34 @@ function rulesSection(rules) {
 export const CLOUD_REVIEW_PLUGIN = 'desk@desk-skills';
 export const CLOUD_REVIEW_ROUNDS = 3;
 
+// The desk a cloud session runs is the CLOUD_REVIEW_PLUGIN its environment installed, not this computer's,
+// so it may be older (issue-1779). Its PR body names that plugin's commit on a hidden line of its own
+// (deskCommitStep), which the pass reads (deskCommitOf) and compares with the installed release (staleDesk).
+// The plugin's version is `0.0.0-<12-character commit>` (plugin-build.mjs); `none` with no desk plugin.
+export const DESK_COMMIT_MARK = 'desk-commit';
+export const deskCommitStep = () => `Before you open it, read which desk you run: the \`version\` in the \`.claude-plugin/plugin.json\` of the \`${CLOUD_REVIEW_PLUGIN}\` plugin ` +
+  `(\`find ~/.claude/plugins -path '*desk*/.claude-plugin/plugin.json' -exec grep -H '"version"' {} +\`), which reads \`0.0.0-<commit>\`. ` +
+  `Put \`<!-- ${DESK_COMMIT_MARK}: <commit> -->\` on a line of its own in the PR body, or \`<!-- ${DESK_COMMIT_MARK}: none -->\` where no desk plugin is installed.`;
+// The commit a PR body's desk-commit line names (lowercase hex), 'none', or null where it has no such line.
+export function deskCommitOf(body) {
+  const m = new RegExp(`<!--\\s*${DESK_COMMIT_MARK}:\\s*(?:0\\.0\\.0-)?([0-9a-f]{7,40}|none)\\s*-->`, 'i').exec(String(body ?? ''));
+  return m ? m[1].toLowerCase() : null;
+}
+// A desk finding (desk-findings.mjs { what, evidence, fix }) where the desk commit a cloud session reported
+// (`reported`, deskCommitOf) is older than `installed` (the installed release's full commit), else null.
+// `older(reported, installed)` is true only where the first is an ancestor of the second: a commit that
+// cannot be placed (one newer than the checkout has fetched) is not called older. Nothing is judged
+// without a reported commit or a full installed one (a rollback's `release-<name>`, an unversioned install).
+export function staleDesk({ key, pr, reported, installed, older }) {
+  if (!reported || reported === 'none' || !/^[0-9a-f]{40}$/.test(String(installed ?? ''))) return null;
+  if (installed.startsWith(reported) || older(reported, installed) !== true) return null;
+  return {
+    what: `the cloud session for ${key} ran desk ${reported}, older than the installed release ${installed.slice(0, 12)}, so rules released since did not reach it`,
+    evidence: [`PR #${pr}'s body: <!-- ${DESK_COMMIT_MARK}: ${reported} -->`, `installed.json commit ${installed}, which has ${reported} as an ancestor`],
+    fix: `rebuild the ${CLOUD_REVIEW_PLUGIN} plugin the cloud environment installs from the installed release (plugin-build.mjs), or point the environment's setup at it`,
+  };
+}
+
 // Whether a cloud session has desk-review: the repo's committed `.claude/settings.json` (its text, as
 // the session clones it) enables CLOUD_REVIEW_PLUGIN in `enabledPlugins`. Only `true` enables it:
 // `false`, a missing entry, any other value, or a file that is missing or not JSON is no.
@@ -276,7 +305,8 @@ export function cloudPrompt({ key, repo, base, branch, text, tests, rules, revie
     // A change that branches on a value it never read the source of is the P0 a local review then finds.
     '2. Before you push: where your change branches on a value an API or server state sets (a status, flag, enum or role read from a response or a stored record), read where that value is set, the endpoint, handler or service that assigns it, and check your branch against every value it can set, not only the one the ticket names. If that source is not in this repository, say so in the PR body as a premise: which value, and why it could not be read.',
     `3. Commit on a branch named exactly \`${branch}\`, cut from \`${base}\`, and push it to origin.`,
-    `4. Open a draft pull request from \`${branch}\` into \`${base}\` with ${key} in its title, and in its body what changed and how you tested it.`,
+    `4. Open a draft pull request from \`${branch}\` into \`${base}\` with ${key} in its title, and in its body what changed and how you tested it` +
+      `${ticketIssue(key) != null ? `, and the line \`Closes #${ticketIssue(key)}\` on its own, so the issue closes at merge` : ''}. ${deskCommitStep()}`,
     '5. If you cannot finish, push what you have and open the draft PR anyway, with WIP in its title and what is left in its body. When you do finish, take both out: the PR counts as finished only once neither is there.',
     `6. Do not change the ticket in the tracker: you have no access to it, and the orchestrator updates it from your PR.`,
     ...reviewSteps(review),

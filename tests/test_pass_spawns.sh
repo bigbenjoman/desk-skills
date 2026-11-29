@@ -164,6 +164,8 @@ case "\$*" in "pr view "*body,commits,comments*) if [ -e "$T/cloud-view.json" ];
 case "\$*" in "pr view "*"--json number,state,headRefOid"*) [ -e "$T/cloud-fixpr.json" ] && cat "$T/cloud-fixpr.json" ;; esac
 # Its head read just before a fix try goes out to a cloud session: "x", unless a test writes its own.
 case "\$*" in "pr view "*"--json headRefOid") if [ -e "$T/cloud-head.json" ]; then cat "$T/cloud-head.json"; else echo '{"headRefOid":"x"}'; fi ;; esac
+# issue-1779: its body alone, read just before a Closes line is added to it: none, unless a test writes one.
+case "\$*" in "pr view "*"--json body") [ -e "$T/cloud-body.json" ] && cat "$T/cloud-body.json" ;; esac
 # Its body and comments read again just before they are edited: as first read, unless a test changes them.
 case "\$*" in "pr view "*"--json body,comments") if [ -e "$T/cloud-live.json" ]; then cat "$T/cloud-live.json"; elif [ -e "$T/cloud-view.json" ]; then cat "$T/cloud-view.json"; fi ;; esac
 exit 0
@@ -389,6 +391,37 @@ node -e 'const s = Date.parse(JSON.parse(process.argv[1])); console.log(JSON.str
 printf '%s\n' '{"baseRefName":"main","headRefName":"pat/cw-11","author":{"login":"pat"},"body":"Done.\n\n🤖 Generated with [Claude Code](https://claude.ai/code)","commits":[],"comments":[]}' > "$T/cloud-view.json"
 out=$(DESK_CONFIG="$T/config-ai.md" node "$B/pass.mjs" 2>&1)
 check "issue-1569 a teammate's PR keeps the ticket on its own branch where config §3 grants neither row too" '[ "$(field CW-11 state)" = "\"parked\"" ] && [ "$(field CW-11 branch)" = "\"feat/CW-11\"" ] && field CW-11 park.question | grep -q "The pass will not rewrite or edit it: it is on pat/cw-11" && ! field CW-11 park.question | grep -q "may not remove it"'
+# issue-1779: with §4 Tracker none, a GitHub-issue ticket's cloud PR closes its issue at merge: the session
+# is asked for the line, and the pass adds it where the body lacks it, under config §3 pr-edit, else on
+# needs-you. The session also names the desk commit it ran, and one older than the installed release is
+# logged as a desk finding.
+node -e 'const fs = require("fs"); const [i, o] = process.argv.slice(1); fs.writeFileSync(o, fs.readFileSync(i, "utf8").replace(/^(\| `pr-images` .*)$/m, "$1\n| `pr-edit` | Edit PRs | `ask` | `yes` |"))' "$T/config.md" "$T/config-ck.md"
+cp "$T/config.md" "$T/config-ck-ask.md"
+for c in "$T/config-ck.md" "$T/config-ck-ask.md"; do printf '\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Tracker | `none` |\n' >> "$c"; done
+# cloud_issue <n> <pr number> <config> <body>: a cloud ticket issue-<n> started, its PR opened with that body, and a pass reading it.
+cloud_issue(){ rm -f "$T/cloud-prompt" "$T/cloud-live.json"; cloud_ticket "issue-$1"
+  DESK_CONFIG="$3" node "$B/pass.mjs" > /dev/null 2>&1
+  node -e 'const [n, pr, st] = process.argv.slice(1); console.log(JSON.stringify([{ number: +pr, title: `fix(w): issue-${n} save`, url: "u", headRefName: `feat/issue-${n}`, createdAt: new Date(Date.parse(JSON.parse(st)) + 600e3).toISOString() }]))' "$1" "$2" "$(field "issue-$1" cloud.started)" > "$T/cloud-prs.json"
+  jq -cn --arg b "$4" '{ body: $b, commits: [], comments: [] }' > "$T/cloud-view.json"; jq -cn --arg b "$4" '{ body: $b }' > "$T/cloud-body.json"
+  : > "$T/gh-calls"; out=$(DESK_CONFIG="$3" node "$B/pass.mjs" 2>&1); }
+cloud_issue 901 91 "$T/config-ck.md" "$(printf 'Done.\n\n<!-- desk-commit: none -->')"
+check "issue-1779 AC1 an issue ticket's cloud brief asks for its Closes line" 'grep -qF "the line \`Closes #901\` on its own" "$T/cloud-prompt"'
+check "issue-1779 AC1 AC3 a cloud PR body without Closes #901 has it added, read just before the edit" '[ "$(field issue-901 state)" = "\"done\"" ] && grep -qx "pr view 91 --repo acme/widgets --json body" "$T/gh-calls" && grep -qx "pr edit 91 --repo acme/widgets --body-file $T/state-cl/pr-bodies/issue-901-closes.md" "$T/gh-calls" && [ "$(cat "$T/state-cl/pr-bodies/issue-901-closes.md")" = "$(printf "Done.\n\n<!-- desk-commit: none -->\n\nCloses #901")" ]'
+check "issue-1779 AC1 and the pass says so" 'echo "$out" | grep -qF "issue-901: PR #91'"'"'s body had no \"Closes #901\" line: the pass added it, so GitHub closes #901 at merge"'
+check "issue-1779 AC2 a session that ran no desk plugin is no finding" '! grep -q "issue-901" "$T/state-cl/findings.jsonl" 2>/dev/null'
+cloud_issue 902 92 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #902')"
+check "issue-1779 AC3 a cloud PR body with Closes #902 is left alone" '[ "$(field issue-902 state)" = "\"done\"" ] && ! grep -q "pr edit 92 " "$T/gh-calls" && ! grep -q "pr view 92 --repo acme/widgets --json body$" "$T/gh-calls" && [ ! -e "$T/state-cl/pr-bodies/issue-902-closes.md" ]'
+cloud_issue 903 93 "$T/config-ck-ask.md" 'Done.'
+check "issue-1779 AC1 with pr-edit not yes, it is not edited but put on needs-you" '[ "$(field issue-903 state)" = "\"done\"" ] && ! grep -q "pr edit 93 " "$T/gh-calls" && echo "$out" | grep -F "issue-903: add \"Closes #903\" on a line of its own to PR #93'"'"'s body (issue-903)" | grep -qF "config §3 pr-edit is" && jq -e "[.asks[] | select(.text | contains(\"Closes #903\"))] | length == 1" "$T/state-cl/asks.json" >/dev/null'
+# The desk a session ran, older than the installed release: the release's checkout is a repo of two commits.
+git init -q "$T/deskrel"; git -C "$T/deskrel" commit -q --allow-empty -m one; git -C "$T/deskrel" commit -q --allow-empty -m two
+REL_OLD=$(git -C "$T/deskrel" rev-parse --short=12 HEAD~1); REL_NEW=$(git -C "$T/deskrel" rev-parse HEAD)
+jq -cn --arg c "$REL_NEW" --arg f "$T/deskrel" '{ commit: $c, dirty: false, at: "2026-11-28T10:00:00Z", from: $f }' > "$DESK_HOME/installed.json"
+cloud_issue 904 94 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #904\n\n<!-- desk-commit: 0.0.0-%s -->' "$REL_OLD")"
+check "issue-1779 AC2 AC3 a cloud session on an older desk commit is logged as a desk finding from the pass" 'jq -e --arg o "$REL_OLD" "select(.ticket == \"issue-904\" and .source == \"pass\" and (.what | contains(\"ran desk \" + \$o + \", older than the installed release\")))" "$T/state-cl/findings.jsonl" >/dev/null && echo "$out" | grep -qF "issue-904: the cloud session for issue-904 ran desk $REL_OLD"'
+cloud_issue 905 95 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #905\n\n<!-- desk-commit: %s -->' "${REL_NEW:0:12}")"
+check "issue-1779 AC2 one on the installed release is no finding" '[ "$(field issue-905 state)" = "\"done\"" ] && ! grep -q "issue-905" "$T/state-cl/findings.jsonl"'
+rm -f "$DESK_HOME/installed.json" "$T/cloud-body.json" "$T/cloud-view.json"
 # issue-1621: once a cloud ticket's PR merges, the pass ends its session with the closing follow-up and
 # records it ended with its branch's head on origin; a push past that head is recorded, and a failed
 # end is recorded with why and not retried.

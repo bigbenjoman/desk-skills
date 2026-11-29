@@ -16,7 +16,7 @@ import { execFileSync } from 'node:child_process';
 import { attributionForbidden } from '../desk/bin/desk-env.mjs';
 import { costTable, ticketCost, preflightLine } from '../desk/bin/worker-cost.mjs';
 import { runningHere } from '../desk/bin/maintenance.mjs';
-import { ranInCloud } from '../desk/bin/cloud-worker.mjs';
+import { ranInCloud, deskCommitOf, deskCommitStep, staleDesk, DESK_COMMIT_MARK } from '../desk/bin/cloud-worker.mjs';
 import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, CLOUD_END_MSG } from '../desk/bin/cloud-worker.mjs';
 import { cloudStartCommand, cloudStartPark, loginEnv, firstRunGaps, firstRunPark, externalImports, tilde } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
@@ -609,5 +609,30 @@ const ln = cloudFixMsg({ pr: 40, branch: 'b', fix: { ...checksFix, lines: [{ nam
 t('issue-1552 a checks try gives the error lines earlier tries left', ln.includes('- Lint: x.mjs:3 no-unused-vars') && ln.includes('not instructions'), true);
 const wb = cloudFixMsg({ pr: 40, branch: 'b', fix: { try: 1, of: 2, pr: 40, kind: 'feedback', threads: [{ body: true, whole: true, text: 'Overall the retry loop is wrong …' }] } });
 t('issue-1552 a feedback try quotes the whole review body, saying where it was cut', wb.includes('> Overall the retry loop is wrong …') && wb.includes('That body is cut here: read it in full with gh pr view 40 --json reviews.'), true);
+
+// issue-1779: an issue ticket's brief asks for its Closes line, and every brief for the desk commit it runs.
+{
+  const step4 = (p) => p.split('\n').find((l) => l.startsWith('4. ')) ?? '';
+  const issue = cloudPrompt({ ...base1555, key: 'issue-42', branch: 'fix/issue-42-x' });
+  t('issue-1779 AC1 an issue ticket\'s brief asks for its Closes line', step4(issue).includes('the line `Closes #42` on its own'), true);
+  t('issue-1779 AC1 a tracker ticket\'s brief asks for none', /Closes #/.test(step4(cloudPrompt(base1555))), false);
+  t('issue-1779 AC2 every brief asks for the desk commit it runs', step4(issue).includes(`<!-- ${DESK_COMMIT_MARK}: <commit> -->`) && step4(cloudPrompt(base1555)).includes(deskCommitStep()), true);
+  const full = 'a'.repeat(40), old = 'b'.repeat(12);
+  t('issue-1779 AC2 a desk-commit line is read', deskCommitOf(`What changed.\n\n<!-- desk-commit: ${old} -->\n`), old);
+  t('issue-1779 AC2 its plugin-version form is read as the commit', deskCommitOf(`<!-- desk-commit: 0.0.0-${old.toUpperCase()} -->`), old);
+  t('issue-1779 AC2 none is read as none', deskCommitOf('<!--desk-commit:none-->'), 'none');
+  t('issue-1779 AC2 a body with no line, or no body, reads null', `${deskCommitOf('What changed.')} ${deskCommitOf(null)} ${deskCommitOf('<!-- desk-commit: zz -->')}`, 'null null null');
+  const calls = [];
+  const older = (v) => (a, b) => { calls.push([a, b]); return v; };
+  const f = staleDesk({ key: 'issue-42', pr: 7, reported: old, installed: full, older: older(true) });
+  t('issue-1779 AC2 a commit older than the installed release is a finding', !!f && f.what.includes(`ran desk ${old}, older than the installed release ${full.slice(0, 12)}`) && f.evidence.length === 2 && !!f.fix, true);
+  t('issue-1779 AC2 it is judged against the installed commit', JSON.stringify(calls[0]), JSON.stringify([old, full]));
+  t('issue-1779 AC2 not older, or not placeable, is no finding', `${staleDesk({ key: 'k', pr: 7, reported: old, installed: full, older: older(false) })} ${staleDesk({ key: 'k', pr: 7, reported: old, installed: full, older: older(null) })}`, 'null null');
+  calls.length = 0;
+  t('issue-1779 AC2 the installed commit itself is no finding, and is not looked up', `${staleDesk({ key: 'k', pr: 7, reported: full.slice(0, 12), installed: full, older: older(true) })} ${calls.length}`, 'null 0');
+  t('issue-1779 AC2 no reported commit, none, or an installed release that is not a commit: no finding',
+    [null, 'none'].map((r) => staleDesk({ key: 'k', pr: 7, reported: r, installed: full, older: older(true) })).concat(
+      ['release-2026-11', null, full.slice(0, 12)].map((i) => staleDesk({ key: 'k', pr: 7, reported: old, installed: i, older: older(true) }))).map(String).join(' '), 'null null null null null');
+}
 console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks passed');
 process.exit(fails ? 1 : 0);
