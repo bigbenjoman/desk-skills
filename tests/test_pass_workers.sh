@@ -1112,6 +1112,89 @@ git -C "$T/wt/H-13" -c user.name=t -c user.email=t@example.com commit -q --allow
 midhand H-13 4
 check "#1539 AC4 a session that moved a stage, then one that added a commit, raise nothing" '[ "$(field H-13 handoff_stuck)" = 0 ] && [ "$(field H-13 handoff_pct)" = null ] && ! grep -q "^H-13 " "$T/pcts" 2>/dev/null && ! echo "$out" | grep -q "threshold is raised"'
 q set H-13 state=done
+# A mid-stage handoff whose session added a commit of its own starts the streak again; one whose only
+# change to the branch is a base fast-forward still counts as a repeat.
+handing H-14; midhand H-14 3; midhand H-14 3
+git -C "$T/wt/H-14" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m wip
+midhand H-14 3
+check "DS-1087 AC1 a third Stage 3 handoff after a commit of its own spawns a fresh Stage 3 session rather than parking" '[ "$(field H-14 state)" = "\"running\"" ] && [ "$(field H-14 handoff_repeats)" = 0 ] && [ "$(spawned_for H-14 | wc -l | tr -d " ")" = 3 ] && [ "$(spawned_for H-14 | tail -1 | grep -o "stage=[^ ]*")" = stage=3 ]'
+q set H-14 state=done
+handing H-15; midhand H-15 3; midhand H-15 3
+base=$(git -C "$T/repo" -c user.name=t -c user.email=t@example.com commit-tree -p main -m "base moved" "main^{tree}")
+git -C "$T/repo" update-ref refs/heads/main "$base"; git -C "$T/repo" update-ref refs/remotes/origin/main "$base"
+git -C "$T/wt/H-15" merge -q --ff-only main
+midhand H-15 3
+check "DS-1087 AC3 a third Stage 3 handoff whose only change is a base fast-forward parks as a repeat" '[ "$(field H-15 state)" = "\"parked\"" ] && field H-15 park.question | grep -qF "handed off partway through Stage 3 3 times in a row on context" && [ "$(spawned_for H-15 | wc -l | tr -d " ")" = 2 ]'
+q set H-15 state=done
+# Sessions that each commit their work in progress and hand off are bounded too: the sixth mid-stage
+# handoff in a row at one stage parks, commits or none.
+handing H-16; midhand H-16 3
+for n in 2 3 4 5; do git -C "$T/wt/H-16" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "wip $n"; midhand H-16 3; done
+check "DS-1087 a fifth Stage 3 handoff in a row, each after a commit of its own, still spawns" '[ "$(field H-16 state)" = "\"running\"" ] && [ "$(field H-16 handoff_repeats)" = 0 ] && [ "$(field H-16 handoff_mid_runs)" = 5 ] && [ "$(spawned_for H-16 | wc -l | tr -d " ")" = 5 ]'
+git -C "$T/wt/H-16" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "wip 6"; midhand H-16 3
+check "DS-1087 the sixth in a row parks though its session committed, spawning nothing" '[ "$(field H-16 state)" = "\"parked\"" ] && field H-16 park.question | grep -qF "handed off partway through Stage 3 6 times in a row on context" && field H-16 park.question | grep -qF "its sessions add commits but do not finish Stage 3" && [ "$(spawned_for H-16 | wc -l | tr -d " ")" = 5 ] && [ "$(field H-16 handoff_mid_runs)" = null ]'
+q set H-16 state=done
+
+# #1680: a Stage 7 session is told to push and open its draft PR before any review round; after two
+# Stage 7 handoffs with no new commit and no review verdict posted, the PR's head goes to a review try
+# rather than a third Stage 7 session, and once that try finishes a Stage 8 session follows it.
+handing H-20; hfile H-20 7 "typecheck: pass"; hlog H-20 "$(printf 'AUTOPILOT_STAGE: 6/9 hygiene\nAUTOPILOT_HANDOFF: 7')"
+out=$(node "$B/pass.mjs" 2>&1)
+check "#1680 AC1 the Stage 7 briefing says to push and open the draft PR before any review round" 'brief H-20 | grep -qF "### Before any review round" && brief H-20 | grep -qF "open the draft PR (desk-pr) before you run any review round"'
+h20=$(git -C "$T/wt/H-20" rev-parse HEAD)
+printf '#!/bin/sh\ncase "$*" in *"pr view 77 "*) echo "{\\"state\\":\\"OPEN\\",\\"headRefOid\\":\\"%s\\",\\"headRefName\\":\\"fix/H-20\\",\\"reviews\\":[]}" ;; esac\nexit 0\n' "$h20" > "$T/stub/gh"
+q set H-20 draft_pr=77
+midhand H-20 7
+check "#1680 AC3 the first empty Stage 7 handoff resumes Stage 7, its briefing naming the open PR" '[ "$(field H-20 handoff_stuck)" = 1 ] && [ "$(spawned_for H-20 | tail -1 | grep -o "stage=[^ ]*")" = stage=7 ] && brief H-20 | grep -qF "Your PR #77 is open on this branch"'
+c20=$(field H-20 handoff_cost | tr -d '"')
+midhand H-20 7
+check "#1680 AC3 the review try keeps the ticket's cost so far, the handing-off session's included, through its spawn" 'awk -v a="$c20" -v b="$(field H-20 handoff_cost | tr -d "\"")" "BEGIN { exit !(a > 0 && b - a > 0.49 && b - a < 0.51) }"'
+c20=$(field H-20 handoff_cost | tr -d '"')
+check "#1680 AC3 the second sends PR #77's head to a review try, not a third Stage 7 session" 'echo "$out" | grep -qF "H-20 sent for PR #77 — review its head: its last 2 Stage 7 sessions handed off partway through on context" && [ "$(field H-20 fix.kind)" = "\"rereview\"" ] && [ "$(field H-20 handoff)" = null ] && [ "$(spawned_for H-20 | wc -l | tr -d " ")" = 3 ] && [ "$(spawned_for H-20 | tail -1 | grep -o "stage=[^ ]*")" = stage= ]'
+q set H-20 fix.then=8
+hlog H-20 "AUTOPILOT_DONE: pr=77 jira=none"
+out=$(node "$B/pass.mjs" 2>&1)
+printf '#!/bin/sh\nexit 0\n' > "$T/stub/gh"
+check "#1680 AC3 once the review try finishes, a Stage 8 session follows it rather than the ticket being done" 'echo "$out" | grep -qF "its review try on PR #77 is finished, and a fresh session from Stage 8 is queued for the tracker step" && [ "$(spawned_for H-20 | tail -1 | grep -o "stage=[^ ]*")" = stage=8 ] && [ "$(field H-20 fix.finished)" != null ] && [ "$(field H-20 result.pr)" = 77 ]'
+check "#1680 AC3 its briefing starts it at Stage 8, with nothing left over from Stage 7" 'brief H-20 | grep -qF "## Handoff: this session starts at Stage 8" && ! brief H-20 | grep -qF "Left of Stage" && ! brief H-20 | grep -qF "### Before any review round"'
+check "#1680 AC3 and the try's cost adds to the ticket's, not in place of it" 'awk -v a="$c20" -v b="$(field H-20 handoff_cost | tr -d "\"")" "BEGIN { exit !(b - a > 0.49 && b - a < 0.51) }"'
+q set H-20 state=done
+# With no PR to review, two empty Stage 7 handoffs stop Stage 7 all the same: a park, not a third session.
+handing H-21; hfile H-21 7 "typecheck: pass"; hlog H-21 "$(printf 'AUTOPILOT_STAGE: 6/9 hygiene\nAUTOPILOT_HANDOFF: 7')"
+out=$(node "$B/pass.mjs" 2>&1)
+midhand H-21 7; midhand H-21 7
+check "#1680 AC3 two empty Stage 7 handoffs with no PR park, naming why, and spawn no third session" '[ "$(field H-21 state)" = "\"parked\"" ] && field H-21 park.question | grep -qF "handed off partway through Stage 7 2 times in a row with no new commit and no review verdict posted, and it has no open PR" && [ "$(spawned_for H-21 | wc -l | tr -d " ")" = 2 ]'
+q set H-21 state=done
+# A PR that could not be read is not one with no PR: Stage 7 resumes, rather than parking as if none.
+handing H-22; hfile H-22 7 "typecheck: pass"; hlog H-22 "$(printf 'AUTOPILOT_STAGE: 6/9 hygiene\nAUTOPILOT_HANDOFF: 7')"
+out=$(node "$B/pass.mjs" 2>&1)
+printf '#!/bin/sh\ncase "$*" in *"pr view 78 "*) echo "HTTP 502: Bad Gateway" >&2; exit 1 ;; esac\nexit 0\n' > "$T/stub/gh"
+q set H-22 draft_pr=78
+midhand H-22 7; midhand H-22 7
+printf '#!/bin/sh\nexit 0\n' > "$T/stub/gh"
+check "#1680 AC3 two empty Stage 7 handoffs whose PR could not be read resume Stage 7, saying so, and do not park as if it had none" '[ "$(field H-22 state)" != "\"parked\"" ] && echo "$out" | grep -qF "but PR #78 could not be read" && [ "$(spawned_for H-22 | wc -l | tr -d " ")" = 3 ] && [ "$(spawned_for H-22 | tail -1 | grep -o "stage=[^ ]*")" = stage=7 ]'
+q set H-22 state=done
+# #1762: a Stage 4b session with committed work is told to push and open its draft PR before any review
+# seat; after two Stage 4b handoffs with no new commit, the PR it opened (found on its branch, not yet
+# recorded on the ticket) goes to a review try, and once that try finishes a Stage 5 session carries on
+# from its verdict.
+handing H-23; git -C "$T/wt/H-23" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "feat: H-23"
+hfile H-23 4b "typecheck: pass"; hlog H-23 "$(printf 'AUTOPILOT_STAGE: 4/9 verify\nAUTOPILOT_HANDOFF: 4b')"
+out=$(node "$B/pass.mjs" 2>&1)
+check "#1762 AC1 the Stage 4b briefing of a branch with commits says to push and open the draft PR before any review seat" 'brief H-23 | grep -qF "### Before any review round" && brief H-23 | grep -qF "open the draft PR (desk-pr) before you run any review seat" && [ "$(spawned_for H-23 | tail -1 | grep -o "stage=[^ ]*")" = stage=4b ]'
+check "#1762 AC1 and that comes before the findings so far" 'b=$(brief H-23); [ "$(grep -n "### Before any review round" <<< "$b" | cut -d: -f1)" -lt "$(grep -n "### Self-review findings so far" <<< "$b" | cut -d: -f1)" ]'
+h23=$(git -C "$T/wt/H-23" rev-parse HEAD)
+printf '#!/bin/sh\ncase "$*" in *"pr list"*) echo "[{\\"number\\":79,\\"headRefName\\":\\"fix/H-23\\",\\"title\\":\\"fix: H-23 the widget\\",\\"isCrossRepository\\":false}]" ;; *"pr view 79 "*) echo "{\\"number\\":79,\\"state\\":\\"OPEN\\",\\"headRefOid\\":\\"%s\\",\\"headRefName\\":\\"fix/H-23\\",\\"isCrossRepository\\":false,\\"reviews\\":[]}" ;; esac\nexit 0\n' "$h23" > "$T/stub/gh"
+midhand H-23 4b
+check "#1762 AC3 the first empty Stage 4b handoff resumes Stage 4b, its briefing naming the PR to push to" '[ "$(field H-23 handoff_stuck)" = 1 ] && [ "$(spawned_for H-23 | tail -1 | grep -o "stage=[^ ]*")" = stage=4b ] && brief H-23 | grep -qF "Your PR #79 is open on this branch" && ! brief H-23 | grep -qF "no PR yet"'
+midhand H-23 4b
+check "#1762 AC3 the second sends the head of the PR on its branch to a review try, not a third Stage 4b session" 'echo "$out" | grep -qF "H-23 sent for PR #79 — review its head: its last 2 Stage 4b sessions handed off partway through on context" && [ "$(field H-23 fix.kind)" = "\"rereview\"" ] && [ "$(field H-23 fix.then)" = "\"5\"" ] && [ "$(field H-23 fix.replaces)" = "\"4b\"" ] && [ "$(field H-23 handoff)" = null ] && [ "$(spawned_for H-23 | wc -l | tr -d " ")" = 3 ] && [ "$(spawned_for H-23 | tail -1 | grep -o "stage=[^ ]*")" = stage= ]'
+hlog H-23 "AUTOPILOT_DONE: pr=79 jira=none"
+out=$(node "$B/pass.mjs" 2>&1)
+printf '#!/bin/sh\nexit 0\n' > "$T/stub/gh"
+check "#1762 AC3 once the review try finishes, a Stage 5 session carries on from its verdict rather than the ticket being done" 'echo "$out" | grep -qF "its review try on PR #79 is finished, and a fresh session from Stage 5 is queued to carry on from its verdict" && [ "$(spawned_for H-23 | tail -1 | grep -o "stage=[^ ]*")" = stage=5 ] && [ "$(field H-23 state)" != "\"done\"" ] && [ "$(field H-23 result.pr)" = 79 ]'
+check "#1762 AC3 its briefing starts it at Stage 5 with the try's verdict among the findings, and nothing left over from Stage 4b" 'b=$(brief H-23); grep -qF "## Handoff: this session starts at Stage 5" <<< "$b" && grep -qF "review try on PR #79, in place of Stage 4b: " <<< "$b" && grep -qF "Carry on from this verdict" <<< "$b" && ! grep -qF "Left of Stage" <<< "$b" && ! grep -qF "### Before any review round" <<< "$b"'
+q set H-23 state=done
 
 # DS-593: a hand-written briefing with a raw TAB in a string, and one that is not JSON at all.
 handing H-8; printf '{"ticket":"H-8","criteria":["AC1: the widget saves"],"lane":"A","verification":["typecheck:\tpass"]}' > "$T/state-h/handoffs/H-8.json"

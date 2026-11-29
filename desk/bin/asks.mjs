@@ -43,7 +43,9 @@ function update(stateDir, change) {
 // `choice` ({ options, recommended, apply_by, never_default }) makes it a choice between `options` (each
 // one word), its `recommended` one applied by itself at `apply_by` unless `never_default` says why it
 // never is (ask-defaults.mjs; a pass answers it once due, dueAsks); asked again with one, that choice replaces the one kept.
-export function addAsk(stateDir, text, now = Date.now(), { until = [], settles = null, rows = null, login = null, choice = null } = {}) {
+// `kind` ('desk-bug', a break desk-q audit found, as it logged them before it logged desk findings) with
+// `invariant` (the one it broke) is kept on a new ask, and needs-you lists it with both.
+export function addAsk(stateDir, text, now = Date.now(), { until = [], settles = null, rows = null, login = null, choice = null, kind = null, invariant = null } = {}) {
   const keys = [...new Set(until)];
   const pick = choice?.options?.length >= 2 ? Object.fromEntries(Object.entries({ options: [...choice.options], recommended: choice.recommended ?? null,
     apply_by: choice.apply_by ?? null, never_default: choice.never_default ?? null }).filter(([, v]) => v != null)) : null;
@@ -61,7 +63,8 @@ export function addAsk(stateDir, text, now = Date.now(), { until = [], settles =
     if (kept) { kept.text = text; return { id: kept.id, added: false, until: [], ask: { ...kept } }; }
     const id = f.next ?? Math.max(0, ...f.asks.map((a) => a.id)) + 1;
     const drift = settles === 'drift' && rows?.length ? { settles, rows: [...rows] } : settles === 'reviewer' && login ? { settles, login } : settles === 'tmpfs' ? { settles } : null;
-    const a = { id, text, at: new Date(now).toISOString(), ...(keys.length ? { until: keys, ...(settles ? { settles } : {}) } : drift ?? {}), ...(pick ?? {}) };
+    const a = { id, text, at: new Date(now).toISOString(), ...(keys.length ? { until: keys, ...(settles ? { settles } : {}) } : drift ?? {}), ...(pick ?? {}),
+      ...(kind ? { kind } : {}), ...(kind && invariant ? { invariant } : {}) };
     f.asks.push(a);
     f.next = id + 1;
     return { id, added: true, until: keys, ask: { ...a } };

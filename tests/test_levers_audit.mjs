@@ -196,16 +196,19 @@ t('AC8 no audit wrote to the tracker', existsSync(join(T, 'jira-calls')), false)
 t('AC8 the task forbids every tracker write', /no Jira ticket, comment or transition/.test(h5.spawns[0].task) && /jira=none/.test(h5.spawns[0].task), true);
 
 // ---- DS-1000 AC6, AC8: the finder-model lever is audited and tripped as the other quality-risk levers are ----
+// Its arms are its models: drawn on, sonnet or haiku; off, config.
 {
   const SM = 'acme__finder';
   const tidM = trialId(SM, 'finder-model', leverStatesIn([])['finder-model']);
-  const fm = tickets(tidM, 5, 5, 'F').map((x) => ({ ...x, levers: { ...x.levers, set: x.levers.set.length ? ['finder-model'] : [], arms: { 'finder-model': x.levers.arms.codex }, trial_ids: { 'finder-model': tidM } } }));
+  const model = (x, i) => (x.levers.arms.codex === 'on' ? (i % 2 ? 'haiku' : 'sonnet') : 'config');
+  const fm = tickets(tidM, 5, 5, 'F').map((x, i) => ({ ...x, levers: { ...x.levers, set: x.levers.set.length ? ['finder-model'] : [], arms: { 'finder-model': model(x, i) }, trial_ids: { 'finder-model': tidM }, values: { 'finder-model': model(x, i) } } }));
   const hm = harness(SM, fm);
   await hm.pass(NOW);
   const fmDefect = 'desk/bin/y.mjs:3: the guard reads the wrong field';
   await hm.finish('F-on5', NOW + 10 * MIN, workerLog({ head: sha(105), p0: 1, p1: 1, usd: 2, defects: [fmDefect] }));
   const r = auditRows(SM)[0];
   t('DS-1000 AC6 the audit row carries lever finder-model, its arm and the usual fields', [r.lever, r.arm, r.usd, r.duration_s, r.p0, r.p1, r.p2, r.fixed, r.carried], ['finder-model', 'on', 2, 600, 1, 1, 0, 0, false]);
+  t('DS-1036 and the model the audited ticket drew', ['sonnet', 'haiku'].includes(r.arms?.['finder-model']), true);
   const tr = read(SM).events.filter((e) => e.kind === 'trip');
   t('DS-1000 AC8 a P0 on an on-arm PR reverts finder-model, reason audit_p0', [leverStatesIn(read(SM).events)['finder-model'].state, tr.map((e) => [e.lever, e.to, e.trip, e.reason_code])], ['reverted', [['finder-model', 'reverted', 'audit-p0', 'audit_p0']]]);
 }
@@ -250,6 +253,7 @@ const kind = (id) => {
   return r.status === 0 ? r.stdout.trim() : `exit ${r.status}`;
 };
 t('AC3 audit.<key> is kind audit; an audit of an audit, or of no ticket, is refused', [kind('audit.DS-645'), kind('audit.audit.DS-645'), kind('audit.nope')], ['audit', 'exit 2', 'exit 2']);
+t('issue-1557 shadow.<key>, a cloud PR\'s shadow review, is the same review-only kind; a shadow of an audit or of a shadow is refused', [kind('shadow.DS-645'), kind('shadow.audit.DS-645'), kind('audit.shadow.DS-645'), kind('shadow.nope')], ['audit', 'exit 2', 'exit 2', 'exit 2']);
 // spawn-worker.sh exports what lever-pin.mjs env prints as DESK_LEVERS, before anything reads a lever.
 const pinEnv = (id) => {
   const r = spawnSync('node', [join(import.meta.dirname, '..', 'desk', 'bin', 'lever-pin.mjs'), 'env', id], { env: { ...process.env, DESK_CONFIG: CFG, DESK_REPO_OVERRIDE: 'acme/widgets', DESK_QUEUE: join(T, 'no-queue.json') }, encoding: 'utf8' });

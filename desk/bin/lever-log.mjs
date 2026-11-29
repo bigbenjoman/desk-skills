@@ -15,14 +15,14 @@ import { withDirLock } from './dir-lock.mjs';
 import { REGISTRY, REASON_CODES } from './lever-registry.mjs';
 
 export const VERSION = 1;
-export const KINDS = Object.freeze(['assign', 'transition', 'trip', 'ramp', 'override', 'freeze', 'thaw', 'row_change', 'fp_reset', 'evidence_incomplete', 'audit', 'audit_deferred', 'needs_you', 'pair']);
+export const KINDS = Object.freeze(['assign', 'transition', 'trip', 'ramp', 'override', 'freeze', 'thaw', 'row_change', 'fp_reset', 'evidence_incomplete', 'audit', 'audit_deferred', 'needs_you', 'pair', 'recount']);
 // The kinds that change one lever's state, and whether `e` is such a change (of `lever`, when given).
 export const STATE_KINDS = Object.freeze(['transition', 'override', 'trip']);
 export const isStateChange = (e, lever) => STATE_KINDS.includes(e?.kind) && e.to != null && (lever === undefined || e.lever === lever);
 // Kinds that may name no lever: those acting on every lever in the repo or on the machine, a ticket's
-// assignment across every lever, an item about the whole repo, and a pair trial's state change (its
-// `levers` names the two).
-const NO_LEVER = Object.freeze(['freeze', 'thaw', 'row_change', 'assign', 'needs_you', 'pair']);
+// assignment across every lever, an item about the whole repo, a pair trial's state change (its
+// `levers` names the two), and a recount of every lever's evidence.
+const NO_LEVER = Object.freeze(['freeze', 'thaw', 'row_change', 'assign', 'needs_you', 'pair', 'recount']);
 // Kinds that act on the machine rather than one repo: their `repo` is `*` in whichever log holds them.
 const MACHINE_WIDE = Object.freeze(['freeze', 'thaw']);
 // A transition by hand is Ben's own call, with no evaluation or evidence file behind it.
@@ -142,10 +142,14 @@ export function appendChecked(slug, build, { registry = REGISTRY } = {}) {
 }
 
 // What spends a needs-you event `item`: a later change to its lever, or to any lever for an item that
-// names none. The levers view lists an item until one follows it; levers undo relists the ones a
-// decision it reverses spent.
+// names none. An item about a pair trial (its `pair`) is spent only by a later `pair` event of that pair,
+// Ben's answer: while a lever change has moved the pair off it, it is hidden instead (levers-auto.mjs
+// pairAsked), so an undo that puts the pair back asks again. The levers view lists an item until one
+// follows it; levers undo relists the ones a decision it reverses spent.
 const SPENDS = Object.freeze(['transition', 'override', 'thaw', 'trip']);
-export const spendsNeedsYou = (item, later) => SPENDS.includes(later.kind) && (item.lever == null || later.lever === item.lever);
+export const spendsNeedsYou = (item, later) => (item.pair != null
+  ? later.kind === 'pair' && later.pair === item.pair
+  : SPENDS.includes(later.kind) && (item.lever == null || later.lever === item.lever));
 
 // The log's events, oldest first, narrowed to `kinds` and to those at or after `since` when given. A
 // line that does not parse as an event is skipped and named in `bad` by its 1-based line number.

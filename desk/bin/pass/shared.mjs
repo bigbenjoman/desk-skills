@@ -218,6 +218,27 @@ export const reviewOnlyTry = (t) => Boolean(t?.fix && !t.fix.finished && t.fix.k
 // at origin's tip (setup-worktree.sh with DESK_BRANCH_FROM_ORIGIN), which pushes there. cloud.pr_at
 // outlives the local spawn, which clears result; a new cloud start resets it.
 export const cloudPrHere = (t) => t?.location === 'cloud' && (t.result?.pr != null || t.cloud?.pr_at != null);
+// The head a cloud ticket's session left on its PR (advanceCloud records cloud.head), where its own
+// desk-review posted the verdict; null for a local ticket, for one recorded before the head was kept, and
+// once a local try of any kind has started at that head: a review try reviews it, and a gaps or
+// instruction try may post the verdict again there, so a verdict at it may then be the local worker's.
+// (A try that fixes something pushes a new head, which this one never is.)
+export const cloudHead = (t) => {
+  const head = t?.location === 'cloud' ? t.cloud?.head : null;
+  if (typeof head !== 'string' || !head) return null;
+  const tries = [...(t.fix_tries ?? []), ...(t.fix ? [t.fix] : [])];
+  return tries.some((f) => f?.head === head) ? null : head;
+};
+// The logins whose desk-format verdict counts on PR `pr`: `handle` (verdictLogins), plus, on a cloud
+// ticket's own PR, the login that opened it (cloud.opener, kept with cloud.pr when the pass adopts the
+// PR), as its session posted its review under that login. Any other PR, and a ticket with no handle,
+// reads `handle` alone.
+export const verdictHandle = (t, pr, handle) => {
+  const c = t?.location === 'cloud' ? t.cloud : null;
+  const opener = typeof c?.opener === 'string' ? c.opener.trim() : '';
+  if (!handle || !opener || c.pr == null || pr == null || Number(c.pr) !== Number(pr) || loginIn(opener, handle)) return handle;
+  return [...(Array.isArray(handle) ? handle : String(handle).split(',').map((l) => l.trim()).filter(Boolean)), opener];
+};
 // The fix tries a cloud session takes on its own PR: review findings and gaps, red checks and a
 // reviewer's threads, each of which the PR shows it. A conflict, a sync, a person's call and the
 // review and capture tries need this computer.
@@ -249,6 +270,14 @@ export function cloudFixRoute(t, { effort = false } = {}) {
   if (toResume(t) || toHandoff(t) || effort) return null;
   return cloudSessionLive(t) ? 'send' : 'new';
 }
+// Pinned to this computer (queue.mjs set <KEY> location=local, or `local <KEY>`; the pass pins a cloud
+// ticket whose session went idle on a WIP PR, pass.mjs cloudUnfinished): placement at start never
+// sends it to the cloud. Its work goes on from its cloud PR's branch where it has one (fromCloudPr).
+export const pinnedLocal = (t) => t?.location === 'local';
+// A local worker's branch is checked out from origin, never cut afresh from the base: a cloud ticket's
+// PR is read (cloudPrHere), or its cloud session opened one (cloud.pr_at) before it was moved local,
+// whether or not the pin has been cleared since (location=auto).
+export const fromCloudPr = (t) => cloudPrHere(t) || t?.cloud?.pr_at != null;
 // A worker running on this computer. A cloud session (cloud-worker.mjs) runs away from it, so it holds
 // no local slot and the maintenance window neither waits for one nor stops it, in any repo, a fix try
 // sent to one included; a review try on a cloud ticket's PR runs here.
@@ -256,12 +285,19 @@ export const runningHere = (t) => t?.state === 'running' && !runsInCloud(t);
 // A killed worker waiting to resume, and a session handed off to its next stage (both run here).
 export const toResume = (r) => ['pending', 'usage', 'maintenance', 'reboot', 'budget'].includes(r.resume);
 export const toHandoff = (r) => r.handoff === 'pending';
+// The tickets a `|`-separated queue field names.
+export const keysOf = (s) => String(s ?? '').split('|').filter(Boolean);
+// A ticket placed at the front of the queue that is a new start, as far as its own record says: the pass's
+// atFront adds what only the pass knows (not running, its worker not finished), and desk-q reads the rest.
+export const placedFront = (t) => !!t?.placed && t.state === 'triaged' && !toHandoff(t) && !toResume(t) && !reviewOnlyTry(t)
+  && (t.open_questions ?? 0) === 0 && keysOf(t.cycle_link).length === 0;
 // A ticket that can run in a cloud session: its triage record needs nothing this computer has (admission
 // writes cloud_ok; a ticket admitted before that carries location=cloud), no PR of its is read yet, and
 // it has not started on this computer (its work is then in a local worktree, and stays there). Where it
-// runs is decided when it starts (placeAtStart), not at admission.
+// runs is decided when it starts (placeAtStart), not at admission. One pinned to this computer
+// (pinnedLocal) is not, whatever triage's `runs:` said, until `location=auto` clears the pin.
 export const cloudAble = (t) => (t?.cloud_ok === true || t?.location === 'cloud') && !cloudPrHere(t)
-  && t.result?.pr == null && t.start_place?.where !== 'local';
+  && !pinnedLocal(t) && t.cloud?.pr_at == null && t.result?.pr == null && t.start_place?.where !== 'local';
 // A ticket the spawn loop may start in a cloud session, taking one of §3b "Cloud sessions at once" and
 // no local slot: a resume or handoff of one runs here.
 export const startsInCloud = (t) => cloudAble(t) && !toResume(t) && !toHandoff(t);
@@ -269,19 +305,21 @@ export const startsInCloud = (t) => cloudAble(t) && !toResume(t) && !toHandoff(t
 // Where a ticket starts, decided as its turn in the spawn loop comes: -> { where, why }, where 'cloud',
 // 'local' or null (it waits; `full` then says which kind it waits for).
 //   able        it may start in the cloud (startsInCloud)
-//   cloudRoom   a cloud session is free this pass; cloudRunning / cloudLimit the count it says
+//   cloudRoom   a cloud session is free this pass; cloudRunning / cloudLimit the count it says, of the
+//               cloud cap adjusted from data where cloudAdjusted, else of §3b "Cloud sessions at once"
 //   localRoom   a local slot is free this pass
 //   localSpare  a local slot stayed free for the whole of the last pass (the batch's local_free_at)
 //   reserve     local-only tickets still to come in this pass's order: the local slots they would take
 //   free        local slots still free this pass (slots - attempts)
 //   personUse   the person is using this computer (person-use.mjs)
+//   untrusted   why a ticket that could start in the cloud may not this pass (`able` is then false), or null
 // Cloud first: a cloud-able ticket goes to the cloud while its cap has room. Local slots go first to
 // local-only tickets: a cloud-able one takes one only with the cloud full, a local slot free for the
 // whole last pass, one free now beyond those the local-only tickets still to come want, and the person
 // not using the computer.
-export function placeAtStart({ able, cloudRoom, localRoom, localSpare = false, reserve = 0, free = 0, personUse = false, cloudRunning = null, cloudLimit = null }) {
-  if (!able) return localRoom ? { where: 'local', why: 'it must run on this computer' } : { where: null, why: 'waits for a local slot', full: 'local' };
-  const count = cloudLimit != null ? ` (${cloudRunning} of ${cloudLimit} running, §3b "Cloud sessions at once")` : '';
+export function placeAtStart({ able, untrusted = null, cloudRoom, localRoom, localSpare = false, reserve = 0, free = 0, personUse = false, cloudRunning = null, cloudLimit = null, cloudAdjusted = false }) {
+  if (!able) return localRoom ? { where: 'local', why: untrusted ? `${untrusted}, so it runs on this computer` : 'it must run on this computer' } : { where: null, why: 'waits for a local slot', full: 'local' };
+  const count = cloudLimit != null ? ` (${cloudRunning} of ${cloudLimit} running, ${cloudAdjusted ? 'the cloud cap, adjusted from data' : '§3b "Cloud sessions at once"'})` : '';
   if (cloudRoom) return { where: 'cloud', why: `cloud first: a cloud session is free${count}` };
   if (personUse) return { where: null, why: `you're using this computer, so it goes only to the cloud, which is full${count}`, full: 'cloud' };
   if (localRoom && localSpare && free > reserve) return { where: 'local', why: `the cloud is full${count}, and a local slot stayed free all last pass` };

@@ -6,6 +6,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { followOnIn, followOnPending, unreadableFollowOn } from '../desk/bin/harvest.mjs';
 import { undraftWrite } from '../desk/bin/pass/undraft.mjs';
+import { verdictHandle } from '../desk/bin/pass/shared.mjs';
 import { undraftCall, buildPark, mergePark, undraftComment, leftOver, verdictCarries, restsOnCarries, reviewCarries, targetedReview, reviewScope, restsOn, restsOnAlways, personHold, cellPlan, humanReviewed, DESK_REVIEW_CLEAN, VERDICT_CHECK, doneVerdictLine } from '../desk/bin/undraft.mjs';
 import { untriggeredChecks, runnerFault, DEFAULT_STATE_CHECKS } from '../desk/bin/gate.mjs';
 import { render } from '../skills/desk-review/bin/verdict.mjs';
@@ -493,6 +494,14 @@ for (const rerun of ['ask', 'no']) t(`DS-402 AC3 ci-rerun ${rerun}, so the pass 
   t('issue-1549 AC4 and an object', check('AUTOPILOT_DONE: pr=1 follow_on={} said=x').startsWith('1 not a JSON array: follow_on=['), true);
   t('issue-1549 AC4 the array passes', check('AUTOPILOT_DONE: pr=1 jira=none follow_on=[{"step": "run x", "row": null}] said=y'), '0 reads as 1 follow-on step(s)');
   t('issue-1549 AC4 no follow_on= passes', check('AUTOPILOT_DONE: pr=1 jira=none'), '0 no follow_on=');
+  // #1599 AC2 AC4: a step a follow-step checker runs that names a desk file desk never writes is refused.
+  const checkStep = (s, row = null) => check(`AUTOPILOT_DONE: pr=1 follow_on=${JSON.stringify([{ step: s, row }])}`);
+  t('#1599 AC2 AC4 the self-check refuses a step naming a missing file, naming it',
+    /^1 follow_on= step "read base-red\.jsonl for main read red twice" names base-red\.jsonl, which no desk file is and desk does not write[\s\S]*Reword it/.test(checkStep('read base-red.jsonl for main read red twice')), true);
+  t('#1599 AC2 it refuses a state .json desk never writes, naming it', /^1 follow_on= step .* names \$DESK_STATE\/red-reads\.json, which/.test(checkStep('read $DESK_STATE/red-reads.json for main read red twice')), true);
+  t('#1599 AC2 and passes one naming a log desk writes', checkStep("read maintenance.log for main's tests check read red twice"), '0 reads as 1 follow-on step(s)');
+  t('#1599 AC2 the same runnable step is refused with no row and accepted with one: a step with a row is the person\'s, not checked for files',
+    [checkStep('read base-red.jsonl for main read red twice')[0], checkStep('read base-red.jsonl for main read red twice', 'staging-read')].join(' | '), '1 | 0 reads as 1 follow-on step(s)');
   t('issue-1549 AC4 follow_on=none is rejected, saying to leave it out',
     check('AUTOPILOT_DONE: pr=1 jira=none follow_on=none').startsWith('1 follow_on= "none" names no step, read as none; with no steps leave follow_on= out'), true);
   t('DS-785 AC1 a step whose "after" is production keeps that gate',
@@ -1143,6 +1152,12 @@ t('DS-576 and another login still is', humanReviewed({ reviews: [review('looks o
     'review read from the PR: the head aaaaaaaaa has no review verdict (the latest, round 1, is at bbbbbbbbb)');
   t('issue-1477 AC2 a PR with no verdict says the head has none', at([review(CLEAN_TEXT)]), 'review read from the PR: the head aaaaaaaaa has no review verdict');
   t('issue-1477 AC2 another account\'s verdict at the head is not the person\'s', at([review(marker(ALL_ZERO), HEAD, 'mallory')]), 'review read from the PR: the head aaaaaaaaa has no review verdict');
+  // issue-1556: the done line reads by the logins the pass's own reads count (verdictHandle).
+  const cloudT = { location: 'cloud', cloud: { pr: 7, opener: 'cloudbot' } };
+  const byOpener = (pr) => doneVerdictLine({ headRefOid: HEAD, reviews: [review(marker(ALL_ZERO), HEAD, 'cloudbot')] }, verdictHandle(cloudT, pr, 'ben'));
+  t('issue-1556 a cloud ticket\'s PR opener\'s verdict reads at the head on its done line', byOpener('7'),
+    'review read from the PR: round 1 at aaaaaaaaa, p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0');
+  t('issue-1556 the opener\'s verdict on another PR is not read', byOpener('8'), 'review read from the PR: the head aaaaaaaaa has no review verdict');
 }
 
 process.exit(fails ? 1 : 0);

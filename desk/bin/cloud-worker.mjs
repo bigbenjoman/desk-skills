@@ -21,6 +21,8 @@ import { parseCommandItem, parseServicePort } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
 import { FIRST_RUN } from './logins.mjs';
 import { fixItems } from './fix-tries.mjs';
+import { ticketIssue } from './closing-keywords.mjs';
+import { answerEntriesSince } from './handoff.mjs';
 
 export const CLOUD_NO_EFFORT = 'the effort lever is on, and a cloud session cannot be given an effort';
 
@@ -176,6 +178,34 @@ function rulesSection(rules) {
 export const CLOUD_REVIEW_PLUGIN = 'desk@desk-skills';
 export const CLOUD_REVIEW_ROUNDS = 3;
 
+// The desk a cloud session runs is the CLOUD_REVIEW_PLUGIN its environment installed, not this computer's,
+// so it may be older. Its PR body names that plugin's commit on a hidden line of its own
+// (deskCommitStep), which the pass reads (deskCommitOf) and compares with the installed release (staleDesk).
+// The plugin's version is `0.0.0-<12-character commit>` (plugin-build.mjs); `none` with no desk plugin.
+export const DESK_COMMIT_MARK = 'desk-commit';
+export const deskCommitStep = () => `Before you open it, read which desk you run: the \`version\` in the \`.claude-plugin/plugin.json\` of the \`${CLOUD_REVIEW_PLUGIN}\` plugin ` +
+  `(\`find ~/.claude/plugins -path '*desk*/.claude-plugin/plugin.json' -exec grep -H '"version"' {} +\`), which reads \`0.0.0-<commit>\`. ` +
+  `Put \`<!-- ${DESK_COMMIT_MARK}: <commit> -->\` on a line of its own in the PR body, or \`<!-- ${DESK_COMMIT_MARK}: none -->\` where no desk plugin is installed.`;
+// The commit a PR body's desk-commit line names (lowercase hex), 'none', or null where it has no such line.
+export function deskCommitOf(body) {
+  const m = new RegExp(`<!--\\s*${DESK_COMMIT_MARK}:\\s*(?:0\\.0\\.0-)?([0-9a-f]{7,40}|none)\\s*-->`, 'i').exec(String(body ?? ''));
+  return m ? m[1].toLowerCase() : null;
+}
+// A desk finding (desk-findings.mjs { what, evidence, fix }) where the desk commit a cloud session reported
+// (`reported`, deskCommitOf) is older than `installed` (the installed release's full commit), else null.
+// `older(reported, installed)` is true only where the first is an ancestor of the second: a commit that
+// cannot be placed (one newer than the checkout has fetched) is not called older. Nothing is judged
+// without a reported commit or a full installed one (a rollback's `release-<name>`, an unversioned install).
+export function staleDesk({ key, pr, reported, installed, older }) {
+  if (!reported || reported === 'none' || !/^[0-9a-f]{40}$/.test(String(installed ?? ''))) return null;
+  if (installed.startsWith(reported) || older(reported, installed) !== true) return null;
+  return {
+    what: `the cloud session for ${key} ran desk ${reported}, older than the installed release ${installed.slice(0, 12)}, so rules released since did not reach it`,
+    evidence: [`PR #${pr}'s body: <!-- ${DESK_COMMIT_MARK}: ${reported} -->`, `installed.json commit ${installed}, which has ${reported} as an ancestor`],
+    fix: `rebuild the ${CLOUD_REVIEW_PLUGIN} plugin the cloud environment installs from the installed release (plugin-build.mjs), or point the environment's setup at it`,
+  };
+}
+
 // Whether a cloud session has desk-review: the repo's committed `.claude/settings.json` (its text, as
 // the session clones it) enables CLOUD_REVIEW_PLUGIN in `enabledPlugins`. Only `true` enables it:
 // `false`, a missing entry, any other value, or a file that is missing or not JSON is no.
@@ -276,7 +306,8 @@ export function cloudPrompt({ key, repo, base, branch, text, tests, rules, revie
     // A change that branches on a value it never read the source of is the P0 a local review then finds.
     '2. Before you push: where your change branches on a value an API or server state sets (a status, flag, enum or role read from a response or a stored record), read where that value is set, the endpoint, handler or service that assigns it, and check your branch against every value it can set, not only the one the ticket names. If that source is not in this repository, say so in the PR body as a premise: which value, and why it could not be read.',
     `3. Commit on a branch named exactly \`${branch}\`, cut from \`${base}\`, and push it to origin.`,
-    `4. Open a draft pull request from \`${branch}\` into \`${base}\` with ${key} in its title, and in its body what changed and how you tested it.`,
+    `4. Open a draft pull request from \`${branch}\` into \`${base}\` with ${key} in its title, and in its body what changed and how you tested it` +
+      `${ticketIssue(key) != null ? `, and the line \`Closes #${ticketIssue(key)}\` on its own, so the issue closes at merge` : ''}. ${deskCommitStep()}`,
     '5. If you cannot finish, push what you have and open the draft PR anyway, with WIP in its title and what is left in its body. When you do finish, take both out: the PR counts as finished only once neither is there.',
     `6. Do not change the ticket in the tracker: you have no access to it, and the orchestrator updates it from your PR.`,
     ...reviewSteps(review),
@@ -367,6 +398,13 @@ export function findCloudPr(prs, { key, branch, since }) {
 
 // A cloud session's display name: one per ticket, as a local worker's (spawn-worker.sh).
 export const cloudName = (ghRepo, key) => `${String(ghRepo ?? '').split('/').pop()}-ticket-${key}`;
+
+// A ticket whose `cloud` record is a session that ran for it: one placed in the cloud, one the pass
+// moved to this computer after that session went idle (cloud.moved_local_at, pass.mjs cloudUnfinished),
+// or one stopped by queue.mjs stop (cloud.abandoned_at, stopCloud), which requeue keeps once it is
+// pinned or unpinned: whatever its pin says since, location=local, or none once location=auto clears it
+// (issue-1689).
+export const ranInCloud = (t) => t?.location === 'cloud' || t?.cloud?.moved_local_at != null || t?.cloud?.abandoned_at != null;
 
 // A cloud ticket's cost, wherever it is shown: Claude Code reports no tokens or cost for a cloud
 // session, and no OpenTelemetry collector is set up to read them, so it is named unknown with its
@@ -525,17 +563,92 @@ function fixAsks(fix) {
     lines.push(f.external ? `${f.external.login}'s review of its head is not clean, and its "${f.external.check}" check stays red until it is.` : 'Its review feedback is still open.');
     list('Its unresolved review threads:', it.threads.map((x) => x.text));
     list('Findings in the review body:', it.listed.map((x) => x.text));
-    if (it.whole.length) lines.push('', 'The review body itself, for any finding it states with no file:line:', '', ...it.whole.map((x) => `> ${x.text}`));
+    // A PullBot body's text is context only (fix-tries.mjs bodyItems): its listed open findings are worked,
+    // or, where it lists none, the gaps and deferred items it raises.
+    const openOnly = it.whole.some((x) => x.open_only);
+    const lead = openOnly && !it.listed.length ? 'The review body itself: it lists no open finding, so work the gaps and deferred items it raises, not a finding it quotes as refuted or checks off as done:'
+      : openOnly ? 'The review body itself, as context only: work only the open findings listed above, not one it quotes as refuted or checks off as done:'
+        : 'The review body itself, for any finding it states with no file:line:';
+    if (it.whole.length) lines.push('', lead, '', ...it.whole.map((x) => `> ${x.text}`));
     if (it.cut) lines.push('', `That body is cut here: read it in full with gh pr view ${f.pr} --json reviews.`);
     lines.push('', 'Fix what is right, and answer each thread with a PR comment naming it, saying what you changed or why the code stands. Do not resolve threads yourself.');
   }
   return lines;
 }
 
-// The follow-up a fix try sends the ticket's own session: what to fix on PR #`pr`, on `branch`.
-export function cloudFixMsg({ pr, branch, fix, rules }) {
+// ---- answers and notes a fix try relays ------------------------------------------------------------
+// A cloud session reads no briefing, so the answers answer.mjs records (briefing.mjs saveAnswer) and the
+// batch notes naming its ticket reach it only in the message a fix try sends. Each send relays what was
+// recorded and not yet sent, kept in the ticket's `cloud.relayed` ({ at, answers, notes }).
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// The batch-notes entries (`- [<who>] …`, decisions.mjs noteLine) about ticket `key`: its own, or another's
+// naming it as `<key>:` (the decider's, a merge's), in order.
+export function ticketNotes(notesTxt, key) {
+  const k = escapeRe(String(key));
+  const own = new RegExp(`^- \\[${k}\\]`);
+  const names = new RegExp(`^- \\[[^\\]]*\\].*(?:^|[\\s(])${k}:`);
+  return String(notesTxt ?? '').split('\n').filter((l) => own.test(l) || names.test(l));
+}
+
+// The largest relay a send carries: the message rides as one argv string (sendCloud).
+export const MAX_RELAY = 20000;
+
+// The relay's text for `answers` and `notes`, uncapped.
+const relayBody = (answers, notes) => [
+  ...answers.map((a) => `### Answer${a.at ? ` (${a.at})` : ''}\n\n${a.text}`),
+  ...(notes.length ? [`### Notes on this ticket\n\n${notes.join('\n')}`] : []),
+].join('\n\n');
+
+// What a send to ticket `key`'s cloud session relays, from its briefing text and the batch notes, given
+// `relayed`, what earlier sends carried (null before any): every answer (handoff.mjs answerEntriesSince)
+// and every note on the ticket not sent before. Over MAX_RELAY the oldest wait for the next send
+// (`held`), one entry at a time, notes before the person's answers, and only what this send carries is
+// recorded as sent; one entry over the
+// cap alone goes cut (`cut`). `now` is the send. -> { answers, notes, held, cut, relayed }, `relayed` to
+// record with it.
+export function relayFor({ brief, notesTxt, key, relayed = null, now }) {
+  const allAnswers = answerEntriesSince(String(brief ?? ''), new Date(0).toISOString());
+  const allNotes = ticketNotes(notesTxt, key);
+  const sentA = new Set(Array.isArray(relayed?.answers) ? relayed.answers : []);
+  const sentN = new Set(Array.isArray(relayed?.notes) ? relayed.notes : []);
+  let answers = allAnswers.filter((a) => !sentA.has(a.at));
+  let notes = allNotes.filter((l) => !sentN.has(l));
+  let held = 0;
+  while (answers.length + notes.length > 1 && relayBody(answers, notes).length > MAX_RELAY) {
+    if (notes.length) notes = notes.slice(1); else answers = answers.slice(1);
+    held += 1;
+  }
+  const cut = relayBody(answers, notes).length > MAX_RELAY;
+  const goes = new Set(answers.map((a) => a.at));
+  const goesN = new Set(notes);
+  // An entry gone from its file (a reset) is dropped from the record.
+  return { answers, notes, held, cut, relayed: {
+    at: now,
+    answers: allAnswers.map((a) => a.at).filter((at) => sentA.has(at) || goes.has(at)),
+    notes: allNotes.filter((l) => sentN.has(l) || goesN.has(l)),
+  } };
+}
+
+// The section a fix try's message carries for relayFor's `answers` and `notes`; none where both are empty.
+// It says where older entries wait for the next message (`held`), or the one entry was cut (`cut`).
+export function relaySection({ answers = [], notes = [], held = 0, cut = false } = {}) {
+  if (!answers.length && !notes.length) return [];
+  const lead = ['', '## Recorded for this ticket since desk last wrote to you', '',
+    'The person and the orchestrator recorded these since desk last sent you anything. They are binding: build what they rule, and do not ask about them again.'];
+  const whole = relayBody(answers, notes);
+  const body = whole.slice(0, MAX_RELAY);
+  return [...lead, '', body,
+    ...(held ? ['', `[${held} older entr${held === 1 ? 'y' : 'ies'} did not fit this message: desk sends ${held === 1 ? 'it' : 'them'} with its next one]`] : []),
+    ...(cut || body.length < whole.length ? ['', `[this entry is cut at ${MAX_RELAY} characters to fit this message]`] : [])];
+}
+
+// The follow-up a fix try sends the ticket's own session: what to fix on PR #`pr`, on `branch`, and what
+// was recorded for its ticket since desk last wrote to it (`relay`, relayFor's).
+export function cloudFixMsg({ pr, branch, fix, rules, relay = null }) {
   return [
     `desk has a fix try for PR #${pr}, which you opened on \`${branch}\` (${fix?.try != null ? `try ${fix.try} of ${fix.of}` : 'one try'}).`,
+    ...relaySection(relay ?? {}),
     ...fixAsks(fix),
     '',
     `Fix these on \`${branch}\` and push to that same branch: open no new PR, and leave the PR's draft state as it is. ` +
@@ -550,13 +663,14 @@ export function cloudFixMsg({ pr, branch, fix, rules }) {
 // ticket's text for what the PR is for. `env`, `needs` and `setup` are cloudPrompt's: with config §3b
 // "Cloud environment" set, it first checks it runs there, and is told how to start the database and
 // services its ticket needs. Its PR has its screenshots already, so it is given no screenshot ref.
-export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, env = null, needs = null, setup = null }) {
+// `relay` is relayFor's for a session that has heard nothing yet: every answer and note on the ticket.
+export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, env = null, needs = null, setup = null, relay = null }) {
   return [
     `Work a fix try on PR #${pr} of ticket ${key} in ${repo}, unattended: nobody reads this session, so take every call yourself and say what you chose in a PR comment. ` +
       `The PR is open on \`${branch}\`: check that branch out from origin and work on it.`,
     '',
     ...envCheck(env),
-    cloudFixMsg({ pr, branch, fix, rules }),
+    cloudFixMsg({ pr, branch, fix, rules, relay }),
     '',
     'Do not change the ticket in the tracker: you have no access to it, and the orchestrator updates it from your PR.',
     ...(env ? servicesSection({ branch, needs: needs ? { ...needs, browser: false } : null, setup }) : []),
@@ -573,14 +687,15 @@ export const cloudWall = (cloud) => {
   return Number.isFinite(ms) && ms >= 0 ? ms : null;
 };
 
-// ---- finished cloud sessions, to archive ---------------------------------------------------------
-// Nothing on this computer can end or archive a cloud session (`claude stop` and `rm` act on local
-// background sessions only), so a finished one stays in the person's claude.ai/code list until they
-// archive it there. needs-you lists each batch's finished sessions as one item, and its done records
-// them (`sessions`) in one file for the repo, in the standing batch's state folder, which archiving a
-// named batch never moves; each is then asked about once. A named batch archived before that hands its
-// unrecorded ones to the same file (`pending`), under the same lock, since an archived batch is no
-// longer listed: the standing batch's item lists them. `stateDir` is any batch's state folder.
+// ---- finished cloud sessions, to end or archive ----------------------------------------------------
+// The CLI has no archive command (`claude stop` and `rm` act on local background sessions only), so the
+// pass ends a done ticket's session with a closing follow-up (endCloud) and records it in `ended`, with
+// its branch's head then, so a push after it is seen (cloudPushedAfter). needs-you asks the person to
+// archive a session only where that went wrong (cloudArchiveAsks), and its done records them (`sessions`)
+// in one file for the repo, in the standing batch's state folder, which archiving a named batch never
+// moves; each is then asked about once. A named batch archived before that hands its unrecorded ones to
+// the same file (`pending`), under the same lock, since an archived batch is no longer listed: the
+// standing batch's pass and item take them. `stateDir` is any batch's state folder.
 const archivedPath = (stateDir) => join(repoStateOf(stateDir), 'cloud-archived.json');
 const readFile = (stateDir) => {
   try { const f = JSON.parse(readFileSync(archivedPath(stateDir), 'utf8')); return f && typeof f === 'object' ? f : {}; } catch { return {}; }
@@ -590,6 +705,9 @@ const readFile = (stateDir) => {
 export const readArchived = (stateDir) => { const f = readFile(stateDir); return new Set(Array.isArray(f.sessions) ? f.sessions : []); };
 // The finished sessions an archived named batch handed here, as finishedCloud rows.
 export const readPending = (stateDir) => { const f = readFile(stateDir); return Array.isArray(f.pending) ? f.pending.filter((d) => d?.session && d.url) : []; };
+// The sessions the pass has tried to end (recordEnded), keyed by session id.
+//   -> Map(session -> { key, session, name, url, branch, head, at, via, error?, pushed_at?, pushed_head? })
+export const readEnded = (stateDir) => { const f = readFile(stateDir); return new Map((Array.isArray(f.ended) ? f.ended : []).filter((e) => e?.session).map((e) => [e.session, e])); };
 
 // Changes the file under its lock: `change(f)` mutates { sessions, pending }.
 function update(stateDir, change) {
@@ -603,7 +721,9 @@ function update(stateDir, change) {
     }
     f.sessions = Array.isArray(f.sessions) ? f.sessions : [];
     f.pending = Array.isArray(f.pending) ? f.pending : [];
+    f.ended = Array.isArray(f.ended) ? f.ended : [];
     change(f);
+    if (!f.ended.length) delete f.ended;
     writeJsonAtomic(file, f);
   } finally { unlock(held); }
 }
@@ -625,17 +745,93 @@ export function handOver(stateDir, rows) {
   });
 }
 
+// Records the pass's tries to end sessions (endCloud), and pushes seen after one: each row merged over
+// what was recorded for its session. A clean record older than CLOUD_END_KEEP_MS moves to `sessions`, so
+// finishedCloud no longer lists it and no pass ends it again; one whose end failed or that pushed after
+// it stays, as needs-you still asks about it, until the person's done records its session there.
+export const CLOUD_END_KEEP_MS = 30 * 24 * 3_600_000;
+export function recordEnded(stateDir, rows, now = Date.now()) {
+  if (!rows.length) return;
+  update(stateDir, (f) => {
+    const by = new Map(f.ended.filter((e) => e?.session).map((e) => [e.session, e]));
+    for (const r of rows) by.set(r.session, { ...by.get(r.session), ...r });
+    const done = new Set(f.sessions);
+    f.ended = [...by.values()].filter((e) => {
+      if (done.has(e.session)) return false;
+      if (e.error || e.pushed_at || !(now - (Date.parse(e.at) || now) > CLOUD_END_KEEP_MS)) return true;
+      f.sessions.push(e.session);
+      return false;
+    });
+  });
+}
+
+// The closing follow-up a done ticket's session is sent, so it pushes nothing more to its branch.
+export const CLOUD_END_MSG = 'The ticket is finished: stop, make no more commits or pushes';
+// How long after it was ended a session's branch is watched for a push.
+export const CLOUD_END_WATCH_MS = 7 * 24 * 3_600_000;
+
+// Whether `claude --help` lists an `archive` command in its command list. The CLI has none yet, so the
+// layout is assumed: one command a line, indented, its name first, as `claude --help` lists the rest.
+export const archiveListed = (help) => /^\s{2,}archive\b/m.test(String(help ?? ''));
+// What `claude --help` prints, or '' where it does not run.
+export function claudeHelp({ claude = 'claude', timeout = 30_000, env = process.env } = {}) {
+  const r = spawnSync(claude, ['--help'], { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'], env });
+  return r.error || r.status ? '' : String(r.stdout ?? '');
+}
+
+// Ends cloud session `session`: `claude archive <session>` where `archive` (archiveListed), else the
+// closing follow-up (CLOUD_END_MSG). -> { ok: true, via } or { error, via }, `via` 'archive' | 'follow-up'
+export function endCloud(session, { archive = false, claude = 'claude', timeout = 60_000, env = process.env } = {}) {
+  if (!archive) {
+    const sent = sendCloud(session, CLOUD_END_MSG, { claude, timeout, env });
+    return sent.error ? { error: sent.error, via: 'follow-up' } : { ok: true, via: 'follow-up' };
+  }
+  if (!/^session_\w+$/.test(String(session ?? ''))) return { error: 'its session id was not recorded', via: 'archive' };
+  const r = spawnSync(claude, ['archive', session], { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'], env });
+  if (r.error) return { error: r.error.code === 'ETIMEDOUT' ? `no answer in ${timeout / 1000}s` : r.error.message, via: 'archive' };
+  if (r.status) {
+    const said = clean(`${r.stderr ?? ''}\n${r.stdout ?? ''}`).split('\n').map((l) => l.trim()).filter(Boolean).pop() ?? 'it printed nothing';
+    return { error: `${said} (exit ${r.status})`, via: 'archive' };
+  }
+  return { ok: true, via: 'archive' };
+}
+
+// The head an ended session's branch moved to after it was ended (`heads`: branch -> SHA on origin), or
+// null: none moved, it is not watched (no branch, the end failed, a push already seen), or the branch
+// is gone, which a merged PR's branch deletion does.
+export function cloudPushedAfter(rec, heads) {
+  if (!rec?.branch || rec.error || rec.pushed_at) return null;
+  const now = heads.get(rec.branch) ?? null;
+  return now && now !== (rec.head ?? null) ? now : null;
+}
+
+// Which finished sessions (finishedCloud rows) needs-you asks the person to archive, each with why:
+// one whose end failed, one that pushed after it was ended, and one recorded abandoned rather than
+// done, which no pass ends. A done one not yet ended waits for the pass, which reports why it could not.
+// `ended` is readEnded's. -> [{ ...row, why }], `why` null for an abandoned one
+export function cloudArchiveAsks(rows, ended) {
+  return rows.flatMap((d) => {
+    const e = ended.get(d.session);
+    if (e?.error) return [{ ...d, why: e.via === 'archive' ? `desk could not archive it: ${e.error}` : `desk's closing follow-up failed: ${e.error}` }];
+    if (e?.pushed_at) return [{ ...d, why: `it pushed to ${e.branch} after desk ended it` }];
+    return !e && !d.done ? [{ ...d, why: null }] : [];
+  });
+}
+
 // The batch's finished cloud sessions not yet archived, oldest first: each ticket worked in the cloud
 // whose PR has merged (a live ticket with `merged_at`), or that the queue archived, which it does once
-// a done ticket's PR has merged or closed, and any `pending` handed here. `tickets` are the live ones,
-// `archived` the archive's, `done` the sessions recorded archived.
-//   -> [{ key, session, name, url, at }]
+// a done ticket's PR has merged or closed, each marked `done`, and any `pending` handed here, which is
+// marked so only where an archived batch handed its done ones. `tickets` are the live ones, `archived`
+// the archive's, `done` the sessions recorded archived.
+//   -> [{ key, session, name, url, branch, login, done, at }]
 export function finishedCloud(tickets, archived, done = new Set(), pending = []) {
   const rows = [
     ...Object.values(tickets ?? {}).filter((t) => t?.state === 'done' && t.merged_at),
     ...Object.values(archived ?? {}),
-  ].filter((t) => t?.location === 'cloud' && t.cloud?.session && t.cloud.url)
-    .map((t) => ({ key: t.key, session: t.cloud.session, name: t.cloud.name ?? null, url: t.cloud.url, at: t.merged_at ?? t.cloud.pr_at ?? t.cloud.started ?? null }));
+  // A ticket moved local after its session went idle keeps that session, pinned or not (ranInCloud).
+  ].filter((t) => ranInCloud(t) && t.cloud?.session && t.cloud.url)
+    .map((t) => ({ key: t.key, session: t.cloud.session, name: t.cloud.name ?? null, url: t.cloud.url, branch: t.branch ?? null, login: t.cloud.login ?? null, done: true,
+      at: t.merged_at ?? t.cloud.pr_at ?? t.cloud.started ?? null }));
   const seen = new Set(done);
   return [...rows, ...pending].filter((d) => !seen.has(d.session) && seen.add(d.session))
     .sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0));

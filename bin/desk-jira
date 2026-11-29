@@ -1116,6 +1116,9 @@ desk-jira <command> [args]
                                   with --route or a reporter needs --route on the command too
   edit <KEY> <field=value ...> [--approved <text>]
                                   prints each field read back from Jira after the write
+  assign <KEY> <accountId|me> [--route]
+                                  sets the assignee and reads it back, failing when it did not stick;
+                                  anyone but you needs --route (§3 jira-route)
   labels <KEY> add|remove <label ...>
   link <KEY> <type> <OTHER>       any link type the site has, by name (Blocks, Relates, Duplicate,
                                   Cloners) or wording from KEY's side (blocked-by, blocks, relates-to,
@@ -1670,6 +1673,29 @@ case "$cmd" in
       [[ "$got" == "$want" ]] || die "desk-jira: the parent of $key reads back as ${got:--}, not ${want:-none}: the parent did not stick"
     fi
     if [[ -n "$APPROVED" ]]; then record_approval "$key" "$f" "$APPROVED"; fi
+    ;;
+
+  assign)
+    # Taking a ticket makes it yours (intake.mjs admit, plan-batch seeding: own-ticket.mjs). Anyone else
+    # is routing (§3 jira-route), and needs --route spelt out, as create does.
+    [[ $# -ge 2 ]] || die 'usage: desk-jira assign <KEY> <accountId|me> [--route]'
+    key="$1"; who="$2"; shift 2
+    [[ "$key" =~ ^[A-Z][A-Z0-9]*-[0-9]+$ ]] || die "desk-jira: not an issue key: $key"
+    route=0
+    for a in "$@"; do [[ "$a" == --route ]] && route=1 || die "desk-jira: assign takes only --route, got: $a"; done
+    ensure_auth
+    me=$(my_account_id)
+    [[ -n "$me" && "$me" != null ]] || die "desk-jira: could not read your accountId to set the assignee"
+    [[ "$who" == me ]] && who="$me"
+    [[ "$who" =~ ^[A-Za-z0-9][A-Za-z0-9:-]*$ ]] || die "desk-jira: $who is not an accountId: assign <KEY> me, or <KEY> <accountId>"
+    [[ "$who" == "$me" || $route == 1 ]] || die "desk-jira: assignee $who is not you, which routes the ticket to someone else: add --route if that is meant (§3 jira-route)"
+    json PUT "api/2/issue/$key/assignee" -d "$(jq -n --arg a "$who" '{accountId:$a}')" >/dev/null
+    # A 204 is not proof it landed, so read it back.
+    back=$(api GET "api/2/issue/$key?fields=assignee")
+    got=$(printf '%s' "$back" | jq -r '.fields.assignee.accountId // empty')
+    echo "assigned $key - read back:"
+    echo "  assignee: $(printf '%s' "$back" | jq -r '.fields.assignee.displayName // "(empty)"') accountId=${got:--}"
+    [[ "$got" == "$who" ]] || die "desk-jira: the assignee of $key reads back as ${got:-no one}, not $who: the assignment did not stick"
     ;;
 
   labels)

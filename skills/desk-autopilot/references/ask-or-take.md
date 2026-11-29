@@ -257,6 +257,10 @@ running passes for every other ticket, and put the question where an answer come
   lists it, and the next check-in digest carries it; a park is never pushed on its own (*Notify*).
   The answer (`answer.mjs`, or desk-needs-you, which messages you in a session-run batch) is only
   recorded: requeue the ticket yourself once it is in (Stage 5).
+- **A park you will answer yourself** (you dispatched the run it waits on, say): claim it,
+  `needs-you.mjs claim <repo> <TICKET> --by <your session id>`, so desk-q shows it under Waiting as
+  being handled by you and leaves it out of the person's count. The claim ends once the ticket parks
+  again, or your session is idle past §3b Release idle claims after (hours).
 - **A batch-wide call no ticket waits on**: put it in your report and the status table, with each
   option and your recommendation, and run the loop without it. It is the user's to answer when they
   are back in the conversation. Never `needs-you.mjs ask`: that records a step for the person to

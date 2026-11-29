@@ -109,6 +109,21 @@ profile, the lock held past two minutes), the batch starts up to its own number 
 off, and the line says why. Borrowed workers are not a reason to lower the count: the ladder leaves
 the batch's own number as it is.
 
+**The machine profile's cap can follow measured data: the profile's `worker-cap-adjust` row**, `off`
+unless it is `on` (`desk-env machine set worker-cap-adjust=on`). At `on`, each pass reads the guest's
+available memory (Linux `MemAvailable`; on WSL never the Windows host's free memory) and swap, and
+raises the `autopilot-concurrency` cap by one once every repo's local workers have filled it for
+`worker-cap-raise-min` minutes (120) while a ready local ticket waits, available memory stayed at or
+over `worker-cap-raise-gb` (3), lock waits stayed under `worker-cap-lock-share` (0.5) of the hold
+point, 7-day usage stayed at or under the even pace, and open PRs stayed at or under
+`worker-cap-open-prs` (2 x the cap). It lowers the cap by one after `worker-cap-lower-readings` (2)
+readings in a row under `worker-cap-lower-gb` (2), or at once as swap use passes `worker-cap-swap-gb`
+(10% of memory) or keeps growing over it; swap left in use and not growing lowers it no further. It never goes under `worker-cap-floor` (the profile's default) or over
+`worker-cap-ceiling` (memory less `person-baseline-gb`, over 3 GB a worker), and never raises while the
+person uses the computer. Running workers are never stopped. Each change is rewritten into the
+profile's row as an override, appended to `worker-cap.log` beside the profile, said in the report and
+shown in desk-q (worker-cap.mjs).
+
 **The machine budget weighs workers by their repo's memory, not only counts them.** Where the
 machine profile sets `memory-ceiling-gb` beside its `autopilot-concurrency` cap, each running worker
 in every queue counts its repo's config §3b "Worker memory weight (GB)" (`desk-env get
@@ -179,7 +194,12 @@ harm-tmpfs`, `desk-env get harm-vmmem`); unset, they are the figures below:
   one needs-you ask names what is left. Workers keep these caches out of `/tmp` to begin with: their
   Node compile cache, Jest cache and test runs' temporary folders sit in `DESK_CACHE_DIR`, on disk.
 - `VMMEM-HIGH` (WSL): the VM holds 90% or more of its `.wslconfig` grant, past which it can only
-  swap. Hold new spawns until it falls.
+  swap. Hold new spawns until it falls. Much of that is often Linux page cache: with the machine
+  profile's `vmmem-reclaim` row `on`, the watch drops the caches whenever vmmem is 3 GiB or more
+  over RSS (`vmmem-reclaim-gap-gb`), at most every 5 minutes (`vmmem-reclaim-interval-min`), saying
+  `VMMEM-RECLAIM` with vmmem before and after; and before this signal holds spawns the pass runs one
+  reclaim and reads vmmem again, holding only while the VM is still over the line. `desk-env mem
+  status` shows the reclaim's state and its last run.
 - `OOM-UNKNOWN`, once: `dmesg` cannot be read here (`kernel.dmesg_restrict`), so OOM kills go
   unwatched. Say so in the batch notes; the watch keeps reading the rest.
 

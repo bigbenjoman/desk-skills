@@ -27,6 +27,7 @@
 //   cloud {key}                    advance a cloud session (no log here)
 //   open-pr {key, branch}          -> the number of the open PR on branch, or '' (gh pr list)
 //   note {line}                    a batch-notes line
+//   finding {key, raw, source?}    a desk defect for the findings log: a DESK_FINDING payload (desk-findings.mjs)
 //   hold {key, limit, was}         the worker is paused at `limit`, its usage_paused `was`
 //   suite-wait {key, worktree}     -> the suite the worktree runs or waits for, or null
 //   progress {key}                 -> {head (the worktree's HEAD), pushed (origin's branch, or null)}, or null unread
@@ -41,6 +42,7 @@
 //   worker-head {key}              record the head the exited worker left
 //   pr-conflict {key, pr}         -> { base } where PR #pr is open and in conflict with that base, else null (unread too)
 //   done {key, pr, summary, line, sets}   record the ticket done
+//   then-stage {key, pr, stage, line}     finish its fix try on PR #pr and queue `stage` for a fresh session
 //   settle-links {key}             -> the issue links the worker asked for that were not made
 //   park-links {key, needs, pr}    park a done ticket on the links not made
 //   live-read {key, question}      -> {reads, head} where the park asks only for §4 Live reads, or null
@@ -143,6 +145,7 @@ export function* decideAdvance(s) {
 
   const { park, done, handoff, reboot, reboots } = logMarkers(h, t);
   for (const m of h.matchAll(/AUTOPILOT_NOTE:\s*(.+)/g)) yield { type: 'note', line: noteLine(t.key, m[1]) };
+  for (const m of h.matchAll(/DESK_FINDING:\s*(.+)/g)) yield { type: 'finding', key: t.key, raw: m[1].trim() };
 
   // A worker at a usage limit (usage-limit.mjs decides; nothing here reads the event). Only a worker
   // that has neither parked nor finished, and has not answered since the limit, is acted on.
@@ -150,6 +153,11 @@ export function* decideAdvance(s) {
   const limit = !park && !done && !handoff && !reboot && usage.last?.kind === 'limit' && !usage.last.resumed ? usage.last : null;
   if (usage.unrecognised.length > (t.usage_unrecognised ?? 0)) {
     yield* setAndSay(t.key, [`usage_unrecognised=${usage.unrecognised.length}`], 'unrecognised', `${t.key}: ${usage.unrecognised.at(-1)}`);
+    yield { type: 'finding', key: t.key, source: 'pass', raw: JSON.stringify({
+      what: `usage-limit.mjs did not recognise a usage event in a worker's log: ${usage.unrecognised.at(-1)}`,
+      evidence: [`ticket ${t.key}`, log.path ?? `logs/${t.key}.log`],
+      fix: 'teach usage-limit.mjs this event, so the pass pauses the worker for its limit rather than falling back to the stall check',
+    }) };
   }
   for (const l of usage.limits.filter((x) => x.resumed)) {
     yield { type: 'note', line: `- [${t.key}] resumed after ${limitName(l.type)}${l.resetsAt != null ? ` (reset at ${resetText(l.resetsAt)})` : ''}` };
@@ -409,6 +417,12 @@ export function* decideAdvance(s) {
     // The review the line states is the verdict on the PR at its head, whatever the marker says; the
     // worker's own words follow it.
     const review = pr ? yield { type: 'pr-verdict', key: t.key, pr } : null;
+    // A review try sent in place of a Stage 7 or 4b session (fix-tries.mjs emptySevenTry) is followed by the
+    // stage its try names, in a fresh session, rather than recorded done.
+    if (pr && t.fix && !t.fix.finished && t.fix.then) {
+      yield { type: 'then-stage', key: t.key, pr, stage: String(t.fix.then), line: `${review ? `${review}; its worker said: ` : ''}${done.trim()}${stopped}` };
+      return;
+    }
     yield { type: 'done', key: t.key, pr, summary: done.trim(), line: `${review ? `${review}; its worker said: ` : ''}${done.trim()}${stopped}`, sets: [
       ...(said ? [`result.done=${JSON.stringify({ said: said.slice(0, 2000) })}`] : []),
       ...(follow.steps.length ? [`follow_on=${JSON.stringify([...linkSteps(t.follow_on), ...follow.steps])}`] : []),

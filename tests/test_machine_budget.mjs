@@ -120,7 +120,7 @@ other(W, 'acme__one', { running: 5 });
 other(W, 'acme__two', { running: 3 });
 r = pass(W, 'acme__three', { conc: '3 / 4', ready: 3 });
 t('AC3 it starts 2 of its 3 ready', r.started, 2);
-t('AC3 its report says it starts at most 2', line(r.out, 'machine budget:'), 'machine budget: 8 of the machine\'s 10 worker(s) running across every repo, 24G of the 32G memory ceiling by worker weight (this repo\'s 3G each, the flat share): starting at most 2');
+t('AC3 its report says it starts at most 2', line(r.out, 'machine budget:'), 'machine budget: 8 of the machine\'s 10 worker(s) running across every repo, 24G of the 32G memory ceiling by worker weight (this repo\'s 3G each, the flat share): starting at most 2; 10 running after this pass started 2 workers');
 
 // AC4: another repo's queue cannot be parsed: it counts at its own cap of 4, and the report names it.
 W = world({ cap: 10 });
@@ -130,7 +130,7 @@ r = pass(W, 'acme__two', { conc: '3 / 4', ready: 3 });
 t('AC4 the unreadable repo counts at its cap, so 2 start rather than 3', r.started, 2);
 const ac4 = line(r.out, 'machine budget:') ?? '';
 t('AC4 the report names the unreadable queue', ac4.startsWith('machine budget: 8 of the machine\'s 10 worker(s) running across every repo, 24G of the 32G memory ceiling by worker weight (this repo\'s 3G each, the flat share); acme/broken\'s queue cannot be read (')
-  && ac4.includes(queuePath(W, 'acme__broken')) && ac4.endsWith('so it counts at its cap of 4 workers: starting at most 2'), true);
+  && ac4.includes(queuePath(W, 'acme__broken')) && ac4.endsWith('so it counts at its cap of 4 workers: starting at most 2; 10 running after this pass started 2 workers'), true);
 
 // AC5: no machine profile: each repo uses its own rows, and the report says there is no budget.
 W = world({ profile: false });
@@ -154,7 +154,7 @@ other(W, 'acme__light', { running: 1, weight: 2 });
 r = pass(W, 'acme__lite', { conc: '3 / 4', ready: 3, weight: 2 });
 t('issue-1523 AC2 a light repo starts one worker into the 3 GB the weights leave', r.started, 1);
 t('issue-1523 AC1 the report sums the weights against the ceiling', line(r.out, 'machine budget:'),
-  'machine budget: 3 of the machine\'s 4 worker(s) running across every repo, 12G of the 15G memory ceiling by worker weight (this repo\'s 2G each): starting at most 1');
+  'machine budget: 3 of the machine\'s 4 worker(s) running across every repo, 12G of the 15G memory ceiling by worker weight (this repo\'s 2G each): starting at most 1; 4 running after this pass started 1 worker');
 // AC2: three heavy running fill the 15 GB, so a light worker does not start though the cap has a slot.
 W = world({ cap: 4, ceiling: 15 });
 other(W, 'acme__heavy', { running: 3, weight: 5 });
@@ -168,7 +168,7 @@ other(W, 'acme__one', { running: 2 });
 r = pass(W, 'acme__two', { conc: '2 / 3', ready: 3 });
 t('issue-1523 AC3 unweighted repos start as the worker count allows', r.started, 1);
 t('issue-1523 AC3 they weigh the flat share', line(r.out, 'machine budget:'),
-  'machine budget: 2 of the machine\'s 3 worker(s) running across every repo, 10G of the 15G memory ceiling by worker weight (this repo\'s 5G each, the flat share): starting at most 1');
+  'machine budget: 2 of the machine\'s 3 worker(s) running across every repo, 10G of the 15G memory ceiling by worker weight (this repo\'s 5G each, the flat share): starting at most 1; 3 running after this pass started 1 worker');
 // AC4: light weights leave memory room, but the worker cap still holds as a backstop.
 W = world({ cap: 2, ceiling: 32 });
 other(W, 'acme__one', { running: 2, weight: 2 });

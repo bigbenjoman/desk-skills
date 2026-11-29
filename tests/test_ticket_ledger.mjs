@@ -33,6 +33,9 @@ const VALID = {
   automerge_disarmed: { by: 'merge-driver', pr: 12, line: 1 },
   merged: { by: 'merge-driver', pr: 12, head_sha: SHA, base: 'main' },
   merge_stages: { pr: 12, stages: { undraft: 4, merge: 2 } },
+  verdict_read: { pr: 12, head_sha: SHA, location: 'cloud' },
+  shadow_review: { pr: 12, head_sha: SHA, cloud: { p0: 0, p1: 0, p2: 0, findings: [] }, local: { p0: 0, p1: 1, p2: 0, findings: [{ sev: 'P1', text: 'src/a.ts:3 x', at: 'src/a.ts:3' }] }, missed: [{ sev: 'P1', text: 'src/a.ts:3 x', at: 'src/a.ts:3' }], round: 1 },
+  shadow_hold: { pr: 12, head_sha: SHA, outcome: 'lifted' },
   stuck: { cause: 'usage', start: '2026-11-20T10:00:00Z', end: null },
   ask_raised: { ask: 'DS-1:2026-11-20T10:00:00Z', since: '2026-11-20T10:00:00Z', kind: 'question', blocking: null, arm: null },
   ask_presented: { ask: 'DS-1:2026-11-20T10:00:00Z', via: 'digest', ref: null, notification: null, share: 0.25 },
@@ -397,6 +400,49 @@ const env = (seq, e, atTime = `2026-11-20T10:00:${String(seq).padStart(2, '0')}Z
   t('and writes nothing', lines(dir), before);
   t('the default wait is 2 s', L.LOCK_WAIT_MS, 2000);
   t('the default snapshot threshold is 1,000 events', L.SNAPSHOT_EVERY, 1000);
+}
+
+// issue-1556 AC3: each verdict the pass reads is recorded once per PR and head, with where it was reviewed.
+{
+  const dir = repo();
+  const once = { by: 'pass', skip: L.verdictHeld };
+  const read = (head_sha, location) => ({ ...ev('verdict_read', { pr: 12, head_sha, location }), id: `verdict_read:DS-1:12:${head_sha}` });
+  L.append(dir, [ev('admitted')], { by: 'pass' });
+  L.append(dir, [read(SHA, 'cloud')], once);
+  L.append(dir, [read(SHA, 'cloud')], once);
+  L.append(dir, [read('fed4321cba', 'local')], once);
+  const got = L.fold(dir).tickets['DS-1'];
+  t('issue-1556 AC3 the ledger shows each verdict\'s reviewer location, once per head', j(got.verdicts.map((v) => [v.head_sha, v.location])), j([[SHA, 'cloud'], ['fed4321cba', 'local']]));
+  t('issue-1556 AC3 a verdict read again on a later pass writes no second line', lines(dir).split('\n').filter((l) => l.includes('verdict_read')).length, 2);
+  t('issue-1556 AC3 a verdict is history: it leaves the ticket\'s state and batch', `${got.state} ${got.batch}`, 'queued B1');
+  t('issue-1556 AC3 a location other than cloud or local is refused', L.invalid(ev('verdict_read', { pr: 12, head_sha: SHA, location: 'moon' })), 'verdict_read: field "location" is not a valid location');
+  // A verdict read before its batch's first seed would name the batch, which recordWrite then never seeds.
+  const unseeded = { ...ev('verdict_read', { pr: 12, head_sha: SHA, location: 'cloud' }, 'DS-2', 'B2'), id: `verdict_read:DS-2:12:${SHA}` };
+  L.append(dir, [unseeded], once);
+  const st = L.fold(dir);
+  t('issue-1556 a verdict is never the first event to name a batch', `${Object.hasOwn(st.batches, 'B2')} ${st.tickets['DS-2']?.verdicts?.length ?? 0}`, 'false 0');
+  L.append(dir, [ev('admitted', undefined, 'DS-2', 'B2')], { by: 'pass' });
+  L.append(dir, [unseeded], once);
+  t('issue-1556 once the batch is named, the verdict is recorded', L.fold(dir).tickets['DS-2']?.verdicts?.map((v) => v.location).join(), 'cloud');
+}
+
+// issue-1557 AC1: a shadow review is logged beside its cloud verdict, once per PR and head, as history.
+{
+  const dir = repo();
+  L.append(dir, [ev('admitted')], { by: 'pass' });
+  const sr = { ...ev('shadow_review'), id: `shadow_review:DS-1:12:${SHA}` };
+  L.append(dir, [sr], { by: 'pass' });
+  L.append(dir, [{ ...sr, id: 'again' }], { by: 'pass' });
+  const got = L.fold(dir).tickets['DS-1'];
+  t('issue-1557 AC1 the ledger holds both reviews\' findings side by side', j(got.shadow_reviews.map((x) => [x.cloud.findings.length, x.local.findings[0].at, x.missed.length])), j([[0, 'src/a.ts:3', 1]]));
+  t('issue-1557 AC1 a shadow review is history: it leaves the ticket\'s state and batch', `${got.state} ${got.batch}`, 'queued B1');
+  t('issue-1557 a shadow review with no local body is valid', L.invalid(ev('shadow_review', { ...VALID.shadow_review, local: null, missed: [] })), null);
+  t('issue-1557 a later round, with no cloud side, is valid', L.invalid(ev('shadow_review', { ...VALID.shadow_review, cloud: null, round: 2 })), null);
+  const hold = (outcome) => ({ ...ev('shadow_hold', { pr: 12, head_sha: SHA, outcome }), id: `shadow_hold:DS-1:12:${SHA}:${outcome}` });
+  L.append(dir, [hold('missed')], { by: 'pass' });
+  L.append(dir, [{ ...hold('missed'), id: 'again-hold' }], { by: 'pass' });
+  const after = L.fold(dir).tickets['DS-1'];
+  t('issue-1557 a hold\'s outcome is logged once per PR, head and outcome, as history', j([after.shadow_holds.map((x) => x.outcome), after.state]), j([['missed'], 'queued']));
 }
 
 console.log(fails ? `${fails} failed` : 'all checks passed');

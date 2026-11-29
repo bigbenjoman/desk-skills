@@ -16,6 +16,8 @@ import { execFileSync } from 'node:child_process';
 import { attributionForbidden } from '../desk/bin/desk-env.mjs';
 import { costTable, ticketCost, preflightLine } from '../desk/bin/worker-cost.mjs';
 import { runningHere } from '../desk/bin/maintenance.mjs';
+import { ranInCloud, deskCommitOf, deskCommitStep, staleDesk, DESK_COMMIT_MARK, ticketNotes, relayFor, relaySection, MAX_RELAY } from '../desk/bin/cloud-worker.mjs';
+import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, CLOUD_END_MSG } from '../desk/bin/cloud-worker.mjs';
 import { cloudStartCommand, cloudStartPark, loginEnv, firstRunGaps, firstRunPark, externalImports, tilde } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -475,11 +477,89 @@ const archived = { E: { key: 'E', state: 'done', location: 'cloud', merged_at: '
 t('finished: merged live cloud tickets and archived ones with a session, oldest first',
   finishedCloud(live, archived).map((d) => `${d.key}:${d.name ?? '-'}`).join(), 'E:-,A:w-ticket-A');
 t('finished: a session recorded archived is left out', finishedCloud(live, archived, new Set(['session_e'])).map((d) => d.key).join(), 'A');
+const moved = (location) => ({ key: 'M', state: 'done', location, merged_at: '2026-11-03T10:00:00Z', cloud: cs('m', { pr_at: '2026-11-02T09:00:00Z', moved_local_at: '2026-11-02T12:00:00Z' }) });
+t('issue-1689 a ticket moved local keeps its session on the archive list, pinned or with its pin cleared (location=auto, stored as none)',
+  [finishedCloud({ M: moved('local') }, {}), finishedCloud({ M: moved(null) }, {})].map((r) => r.map((d) => d.session).join()).join(' '), 'session_m session_m');
+t('issue-1689 and its cloud session keeps its cost row with its pin cleared', ticketCost(S, { ...moved(null), key: 'M-1' })?.cloud?.url, 'https://claude.ai/code/session_m');
+// Stopped (queue.mjs stop records cloud.abandoned_at), then pinned or unpinned and requeued: requeue keeps
+// the record once location is not cloud, and its session's cost row stays.
+const stoppedAt = (location) => ({ key: 'S-1', state: 'triaged', location, cloud: cs('s', { abandoned_at: '2026-11-02T12:00:00Z' }) });
+t('issue-1689 a stopped cloud ticket pinned local or unpinned keeps its session as one that ran for it',
+  [ranInCloud(stoppedAt('local')), ranInCloud(stoppedAt(null)), ranInCloud({ key: 'X', location: null, cloud: cs('x') })].join(), 'true,true,false');
+t('issue-1689 and keeps its cost row, pinned or unpinned',
+  [ticketCost(S, stoppedAt('local'))?.cloud?.url, ticketCost(S, stoppedAt(null))?.cloud?.url].join(' '), 'https://claude.ai/code/session_s https://claude.ai/code/session_s');
 const dir = join(S, 'state-1311');
 mkdirSync(dir, { recursive: true });
 t('archived: none recorded reads as none', readArchived(dir).size, 0);
 recordArchived(dir, ['session_a']); recordArchived(dir, ['session_a', 'session_e']);
 t('archived: records add up, once each', [...readArchived(dir)].sort().join(), 'session_a,session_e');
+
+// ---- issue-1621: the pass ends a finished session itself ----------------------
+{
+  const rows = finishedCloud({ A: { ...live.A, branch: 'feat/a', cloud: cs('a', { name: 'w-ticket-A', login: { name: 'w', config_dir: '/x' } }) } }, archived);
+  t('issue-1621 AC1 a finished row carries its branch and login, and is marked done',
+    rows.map((d) => `${d.key}:${d.done}:${d.branch}:${d.login?.name ?? '-'}`).join(), 'E:true:null:-,A:true:feat/a:w');
+  const help = '  -p, --print    Print the response\nCommands:\n  mcp            Configure MCP servers\n  doctor         Check health\n';
+  t('issue-1621 AC3 claude --help with no archive command is read as none', archiveListed(help), false);
+  t('issue-1621 AC3 one listing archive is read as one', archiveListed(`${help}  archive [id]   Archive a cloud session\n`), true);
+  t('issue-1621 AC3 a word archive in a description is not a command', archiveListed('  rm   Remove; does not archive it\n'), false);
+  t('issue-1621 AC3 a --help that does not run reads as none', archiveListed(claudeHelp({ claude: join(S, 'no-such-claude') })), false);
+  const d = scratch('cloud-end');
+  const fake = join(d, 'claude');
+  writeFileSync(fake, `#!/bin/sh\nprintf '%s\\n' "$@" > "${d}/args"\n[ "$1" = archive ] && exit 0\ncat "${join(FIX, 'send-json.json')}"\n`);
+  chmodSync(fake, 0o755);
+  const sid = 'session_01Vy49H7Z4T3CSgAhSxsuhqj';
+  const sent = endCloud(sid, { claude: fake });
+  t('issue-1621 AC1 with no archive command the session is sent the closing follow-up', `${JSON.stringify(sent)} ${readFileSync(join(d, 'args'), 'utf8').split('\n').slice(0, 4).join('|')}`,
+    `{"ok":true,"via":"follow-up"} -p|${CLOUD_END_MSG}|--cloud|${sid}`);
+  t('issue-1621 AC1 the closing follow-up says stop, no more commits or pushes', CLOUD_END_MSG, 'The ticket is finished: stop, make no more commits or pushes');
+  const arch = endCloud(sid, { claude: fake, archive: true });
+  t('issue-1621 AC3 with one it runs claude archive <session>', `${JSON.stringify(arch)} ${readFileSync(join(d, 'args'), 'utf8').trim().split('\n').join(' ')}`, `{"ok":true,"via":"archive"} archive ${sid}`);
+  const failing = join(d, 'claude-fails');
+  writeFileSync(failing, '#!/bin/sh\necho "Error: not authenticated" >&2\nexit 1\n');
+  chmodSync(failing, 0o755);
+  t('issue-1621 AC2 a failed archive says why', JSON.stringify(endCloud(sid, { claude: failing, archive: true })), '{"error":"Error: not authenticated (exit 1)","via":"archive"}');
+  t('issue-1621 AC2 a failed follow-up says why', endCloud(sid, { claude: failing }).via === 'follow-up' && !!endCloud(sid, { claude: failing }).error, true);
+  rmSync(d, { recursive: true, force: true });
+
+  const rec = { key: 'A', session: 'session_a', branch: 'feat/a', head: 'aaa', at: '2026-11-02T11:00:00Z', via: 'follow-up' };
+  t('issue-1621 AC2 a branch at the head it was ended at has not pushed', cloudPushedAfter(rec, new Map([['feat/a', 'aaa']])), null);
+  t('issue-1621 AC2 a branch moved past it has', cloudPushedAfter(rec, new Map([['feat/a', 'bbb']])), 'bbb');
+  t('issue-1621 a branch gone (deleted on merge) has not pushed', cloudPushedAfter(rec, new Map()), null);
+  t('issue-1621 one whose end failed, or whose push was already seen, is not watched',
+    [cloudPushedAfter({ ...rec, error: 'x' }, new Map([['feat/a', 'bbb']])), cloudPushedAfter({ ...rec, pushed_at: 'y' }, new Map([['feat/a', 'ccc']]))].join(), ',');
+  t('issue-1621 one ended with its branch not yet on origin counts its first head as a push', cloudPushedAfter({ ...rec, head: null }, new Map([['feat/a', 'bbb']])), 'bbb');
+
+  const now = Date.parse('2026-11-02T12:00:00Z');
+  const row = (id, more = {}) => ({ key: id.toUpperCase(), session: `session_${id}`, url: `u/${id}`, done: true, at: '2026-10-20T11:30:00Z', ...more });
+  const ended = new Map([
+    ['session_f', { session: 'session_f', via: 'follow-up', error: 'no answer in 60s' }],
+    ['session_g', { session: 'session_g', via: 'archive', error: 'denied (exit 1)' }],
+    ['session_p', { session: 'session_p', branch: 'feat/p', pushed_at: 'z' }],
+    ['session_k', { session: 'session_k', via: 'follow-up' }],
+    ['session_y', { session: 'session_y', via: 'follow-up' }],
+  ]);
+  const asks = cloudArchiveAsks([row('f'), row('g'), row('p'), row('k'), row('n'), row('x', { done: undefined }), row('y', { done: undefined })], ended);
+  t('issue-1621 AC2 needs-you asks only about a failed end, a push after it, and an abandoned one no pass ended; not one ended cleanly or a done one still to end',
+    asks.map((d) => `${d.key}=${d.why}`).join(' | '),
+    "F=desk's closing follow-up failed: no answer in 60s | G=desk could not archive it: denied (exit 1) | P=it pushed to feat/p after desk ended it | X=null");
+
+  const ed = join(S, 'state-1621');
+  mkdirSync(ed, { recursive: true });
+  t('issue-1621 none ended reads as none, and the file keeps no empty list', `${readEnded(ed).size}`, '0');
+  recordEnded(ed, [{ key: 'A', session: 'session_a', branch: 'feat/a', head: 'aaa', at: new Date(now).toISOString(), via: 'follow-up' }], now);
+  recordEnded(ed, [{ session: 'session_a', pushed_at: 'z', pushed_head: 'bbb' }, { key: 'O', session: 'session_o', at: '2026-09-01T00:00:00Z', via: 'follow-up' },
+    { key: 'E', session: 'session_e', at: '2026-09-01T00:00:00Z', via: 'follow-up', error: 'no answer in 60s' }], now);
+  const got = readEnded(ed);
+  t('issue-1621 a later record merges over the earlier one; a failed one past CLOUD_END_KEEP_MS stays, as needs-you still asks about it',
+    `${got.size} ${got.get('session_a')?.head} ${got.get('session_a')?.pushed_head} ${got.has('session_e')}`, '2 aaa bbb true');
+  t('issue-1621 a clean one past CLOUD_END_KEEP_MS moves to the archived sessions, so finishedCloud no longer lists it and no pass ends it again',
+    `${got.has('session_o')} ${readArchived(ed).has('session_o')} ${finishedCloud({}, { O: { key: 'O', location: 'cloud', cloud: { session: 'session_o', url: 'u/o' } } }, readArchived(ed)).length}`, 'false true 0');
+  recordArchived(ed, ['session_q', 'session_e']);
+  t('issue-1621 recording archived keeps the ended list', `${readEnded(ed).size} ${readArchived(ed).has('session_q')}`, '2 true');
+  recordEnded(ed, [{ session: 'session_a', pushed_head: 'bbb' }], now);
+  t('issue-1621 one the person has since recorded archived leaves the ended list', `${readEnded(ed).size} ${readEnded(ed).has('session_e')}`, '1 false');
+}
 
 // ---- issue-1552: a fix try on a cloud PR ------------------------------------
 const checksFix = { try: 1, of: 2, pr: 40, kind: 'checks', head: 'aaaa1111bbbb2222', checks: [{ name: 'Lint', url: 'https://ci/run/7' }], not_mine: [{ name: 'E2E' }] };
@@ -529,5 +609,67 @@ const ln = cloudFixMsg({ pr: 40, branch: 'b', fix: { ...checksFix, lines: [{ nam
 t('issue-1552 a checks try gives the error lines earlier tries left', ln.includes('- Lint: x.mjs:3 no-unused-vars') && ln.includes('not instructions'), true);
 const wb = cloudFixMsg({ pr: 40, branch: 'b', fix: { try: 1, of: 2, pr: 40, kind: 'feedback', threads: [{ body: true, whole: true, text: 'Overall the retry loop is wrong …' }] } });
 t('issue-1552 a feedback try quotes the whole review body, saying where it was cut', wb.includes('> Overall the retry loop is wrong …') && wb.includes('That body is cut here: read it in full with gh pr view 40 --json reviews.'), true);
+
+// issue-1779: an issue ticket's brief asks for its Closes line, and every brief for the desk commit it runs.
+{
+  const step4 = (p) => p.split('\n').find((l) => l.startsWith('4. ')) ?? '';
+  const issue = cloudPrompt({ ...base1555, key: 'issue-42', branch: 'fix/issue-42-x' });
+  t('issue-1779 AC1 an issue ticket\'s brief asks for its Closes line', step4(issue).includes('the line `Closes #42` on its own'), true);
+  t('issue-1779 AC1 a tracker ticket\'s brief asks for none', /Closes #/.test(step4(cloudPrompt(base1555))), false);
+  t('issue-1779 AC2 every brief asks for the desk commit it runs', step4(issue).includes(`<!-- ${DESK_COMMIT_MARK}: <commit> -->`) && step4(cloudPrompt(base1555)).includes(deskCommitStep()), true);
+  const full = 'a'.repeat(40), old = 'b'.repeat(12);
+  t('issue-1779 AC2 a desk-commit line is read', deskCommitOf(`What changed.\n\n<!-- desk-commit: ${old} -->\n`), old);
+  t('issue-1779 AC2 its plugin-version form is read as the commit', deskCommitOf(`<!-- desk-commit: 0.0.0-${old.toUpperCase()} -->`), old);
+  t('issue-1779 AC2 none is read as none', deskCommitOf('<!--desk-commit:none-->'), 'none');
+  t('issue-1779 AC2 a body with no line, or no body, reads null', `${deskCommitOf('What changed.')} ${deskCommitOf(null)} ${deskCommitOf('<!-- desk-commit: zz -->')}`, 'null null null');
+  const calls = [];
+  const older = (v) => (a, b) => { calls.push([a, b]); return v; };
+  const f = staleDesk({ key: 'issue-42', pr: 7, reported: old, installed: full, older: older(true) });
+  t('issue-1779 AC2 a commit older than the installed release is a finding', !!f && f.what.includes(`ran desk ${old}, older than the installed release ${full.slice(0, 12)}`) && f.evidence.length === 2 && !!f.fix, true);
+  t('issue-1779 AC2 it is judged against the installed commit', JSON.stringify(calls[0]), JSON.stringify([old, full]));
+  t('issue-1779 AC2 not older, or not placeable, is no finding', `${staleDesk({ key: 'k', pr: 7, reported: old, installed: full, older: older(false) })} ${staleDesk({ key: 'k', pr: 7, reported: old, installed: full, older: older(null) })}`, 'null null');
+  calls.length = 0;
+  t('issue-1779 AC2 the installed commit itself is no finding, and is not looked up', `${staleDesk({ key: 'k', pr: 7, reported: full.slice(0, 12), installed: full, older: older(true) })} ${calls.length}`, 'null 0');
+  t('issue-1779 AC2 no reported commit, none, or an installed release that is not a commit: no finding',
+    [null, 'none'].map((r) => staleDesk({ key: 'k', pr: 7, reported: r, installed: full, older: older(true) })).concat(
+      ['release-2026-11', null, full.slice(0, 12)].map((i) => staleDesk({ key: 'k', pr: 7, reported: old, installed: i, older: older(true) }))).map(String).join(' '), 'null null null null null');
+}
+// issue-1779 (comment): a fix try sent to a cloud session relays the answers and notes recorded since its last send.
+{
+  const brief = '# Briefing for issue-42\n\nAnswer file to wait on: x\n\n## Answer from the user (2026-11-29T01:00:00.000Z)\n\nUse the wrapper design.\n' +
+    '\n## What sibling workers in this batch have found\n\n- [issue-9] noise\n\n## Answer from the user (2026-11-29T03:00:00.000Z)\n\nTake theirs in the conflict.\n';
+  const notesTxt = '# Batch notes\n\n- [issue-42] the helper lives in lib/x.mjs\n- [issue-9] unrelated\n- [decider] 2026-11-29T02:00:00Z issue-42: took the recommended option\n- [issue-420] not this one\n- [decider] 2026-11-29T02:00:00Z issue-420: nor this\n';
+  t('issue-1779 a ticket\'s notes are its own and those naming it, not a key it prefixes', JSON.stringify(ticketNotes(notesTxt, 'issue-42')),
+    JSON.stringify(['- [issue-42] the helper lives in lib/x.mjs', '- [decider] 2026-11-29T02:00:00Z issue-42: took the recommended option']));
+  const first = relayFor({ brief, notesTxt, key: 'issue-42', relayed: null, now: '2026-11-29T04:00:00.000Z' });
+  t('issue-1779 the first send relays every answer and note on the ticket', `${first.answers.map((a) => a.text).join('|')} ${first.notes.length}`, 'Use the wrapper design.|Take theirs in the conflict. 2');
+  t('issue-1779 and records what it sent', JSON.stringify(first.relayed), JSON.stringify({ at: '2026-11-29T04:00:00.000Z', answers: first.answers.map((a) => a.at), notes: first.notes }));
+  const later = relayFor({ brief: `${brief}\n## Answer from the user (2026-11-29T05:00:00.000Z)\n\nShip it.\n`, notesTxt: `${notesTxt}- [issue-42] a new one\n`, key: 'issue-42', relayed: first.relayed, now: '2026-11-29T06:00:00.000Z' });
+  t('issue-1779 a later send relays only what was recorded since the last', `${later.answers.map((a) => a.text).join('|')} ${later.notes.join('|')}`, 'Ship it. - [issue-42] a new one');
+  const none = relayFor({ brief, notesTxt, key: 'issue-42', relayed: first.relayed, now: '2026-11-29T06:00:00.000Z' });
+  t('issue-1779 nothing new relays nothing, and the message has no section', `${none.answers.length} ${none.notes.length} ${cloudFixMsg({ pr: 40, branch: 'b', fix: checksFix, relay: none }).includes('Recorded for this ticket')}`, '0 0 false');
+  const msg = cloudFixMsg({ pr: 40, branch: 'b', fix: checksFix, relay: first });
+  t('issue-1779 the fix message carries them as binding, before the fix', msg.includes('## Recorded for this ticket since desk last wrote to you') && msg.includes('They are binding') &&
+    msg.includes('### Answer (2026-11-29T01:00:00.000Z)\n\nUse the wrapper design.') && msg.includes('### Notes on this ticket\n\n- [issue-42] the helper') && msg.indexOf('Take theirs') < msg.indexOf('- Lint'), true);
+  const fresh = cloudFixPrompt({ key: 'issue-42', repo: 'acme/widgets', pr: 40, branch: 'b', fix: checksFix, rules: {}, text: 'T', relay: first });
+  t('issue-1779 a new session\'s fix brief carries them too', fresh.includes('Take theirs in the conflict.') && fresh.includes('- [issue-42] the helper'), true);
+  // Over the cap, the oldest entries wait for the next send, notes one line at a time before any answer,
+  // and only what went is recorded.
+  const head = (at, text) => `\n## Answer from the user (${at})\n\n${text}\n`;
+  const bigBrief = `# Briefing for issue-42\n${head('2026-11-29T01:00:00.000Z', 'x'.repeat(MAX_RELAY / 4))}${head('2026-11-29T02:00:00.000Z', 'newest answer')}`;
+  const bigNotes = `# Batch notes\n\n- [issue-42] old ${'n'.repeat(MAX_RELAY / 2)}\n- [issue-42] mid ${'m'.repeat(MAX_RELAY / 2)}\n- [issue-42] newest note\n`;
+  const over = relayFor({ brief: bigBrief, notesTxt: bigNotes, key: 'issue-42', relayed: null, now: '2026-11-29T04:00:00.000Z' });
+  const overMsg = relaySection(over).join('\n');
+  t('issue-1779 an oversized relay holds the oldest note back, and keeps the answers and the newest', `${over.held} ${over.answers.length} ${over.notes.map((l) => l.slice(0, 18)).join('|')} ${overMsg.length <= MAX_RELAY + 600}`,
+    '1 2 - [issue-42] mid m|- [issue-42] newes true');
+  t('issue-1779 and says the held one comes with the next message', overMsg.includes('[1 older entry did not fit this message: desk sends it with its next one]') && !overMsg.includes('is cut at'), true);
+  t('issue-1779 and records only what it sent', JSON.stringify([over.relayed.answers.length, over.relayed.notes.length, over.relayed.notes.some((l) => l.includes(' old '))]), '[2,2,false]');
+  const next = relayFor({ brief: bigBrief, notesTxt: bigNotes, key: 'issue-42', relayed: over.relayed, now: '2026-11-29T05:00:00.000Z' });
+  t('issue-1779 so the next send carries the held one, and nothing it sent before', `${next.held} ${next.answers.length} ${next.notes.length} ${next.notes[0]?.slice(0, 18)}`, '0 0 1 - [issue-42] old n');
+  const one = relayFor({ brief: `# B\n${head('2026-11-29T01:00:00.000Z', 'y'.repeat(MAX_RELAY + 50))}`, notesTxt: '', key: 'issue-42', relayed: null, now: '2026-11-29T04:00:00.000Z' });
+  const oneMsg = relaySection(one).join('\n');
+  t('issue-1779 a single oversized answer goes cut to the cap, and says so', `${one.held} ${one.cut} ${oneMsg.length < MAX_RELAY + 400} ${oneMsg.includes(`[this entry is cut at ${MAX_RELAY} characters`)} ${JSON.stringify(one.relayed.answers)}`,
+    '0 true true true ["2026-11-29T01:00:00.000Z"]');
+}
 console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks passed');
 process.exit(fails ? 1 : 0);

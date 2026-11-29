@@ -71,7 +71,7 @@ repo('acme__b', { conc: '5 / 6', share: 5 });
 t('the machine cap comes from the machine profile', B.machineCap(), 10);
 let p = plan('acme__a', { share: 2, running: 2, wanted: 1 });
 t('AC1 A may start its ready ticket', p.slots, 1);
-t('AC1 the report says 1 worker is borrowed', /^borrowing: 1 worker borrowed this pass, 1 above the batch's own number of 2/.test(B.borrowedLine(p, { share: 2, running: 2, spawned: 1 })), true);
+t('AC1 the report says 1 worker is borrowed', /^borrowing: 1 worker borrowed this pass, so the batch runs 3: its own 2 \+ 1 borrowed/.test(B.borrowedLine(p, { share: 2, running: 2, spawned: 1 })), true);
 
 // AC2: a machine cap of 6; A at 2 with 3 running (1 borrowed) and 1 ready; B live at 3, nothing
 // running and 3 ready.
@@ -363,7 +363,7 @@ let W = passWorld(10);
 repo('acme__idle', { conc: '5 / 6', share: 5 });
 let out = await passRepo(W, 'acme__widgets', { floor: 45100 })();
 t('pass AC1: with borrowing on it starts 2 above its own number of 2, to its cap of 4', runningIn('acme__widgets'), 4);
-t('pass AC1: the report says 2 workers are borrowed', /^borrowing: 2 workers borrowed this pass, 2 above the batch's own number of 2 \(machine 10: 2 running, 0 claimed by other batches\)$/m.test(out), true);
+t('pass AC1 (issue-1747): the report says 2 workers are borrowed, the batch\'s total in words, and the machine counted after its spawns', /^borrowing: 2 workers borrowed this pass, so the batch runs 4: its own 2 \+ 2 borrowed \(machine 10: 4 running, 0 claimed by other batches\)$/m.test(out), true);
 
 // AC8 through a pass: the same, with no Borrow idle workers row.
 W = passWorld(10);
@@ -456,15 +456,29 @@ t('DS-308 pass AC6: and prints no repo workers line', /repo workers/.test(out), 
 
 // #1544 AC4: borrowed slots left unused because the lock gate held tickets: the borrowing line names it.
 {
-  const p = { slots: 4, own: 2, borrow: 2, line: null, count: 'machine 3 of 10' };
+  const p = { slots: 4, own: 2, borrow: 2, line: null, count: 'machine 10: 3 running, 0 claimed by other batches', machine: 10, runningAll: 3, claimed: 0 };
   t('#1544 AC4 none started: the borrowing line names the lock gate and how many it held',
-    B.borrowedLine(p, { share: 2, running: 2, spawned: 0, lockHeld: 17 }), 'borrowing: 2 may be borrowed, none started: the lock gate held 17 (machine 3 of 10)');
-  t('#1544 AC4 some borrowed: the line says how many were left unused and names the lock gate',
-    B.borrowedLine(p, { share: 2, running: 0, spawned: 3, lockHeld: 4 }), 'borrowing: 1 worker borrowed this pass, 1 above the batch\'s own number of 2, 1 left unused: the lock gate held 4 (machine 3 of 10)');
+    B.borrowedLine(p, { share: 2, running: 2, spawned: 0, lockHeld: 17 }), 'borrowing: 2 may be borrowed, none started: the lock gate held 17 (machine 10: 3 running, 0 claimed by other batches)');
+  t('#1544 AC4 some borrowed: the line says how many were left unused and names the lock gate, counting the machine after its spawns',
+    B.borrowedLine(p, { share: 2, running: 0, spawned: 3, lockHeld: 4 }), 'borrowing: 1 worker borrowed this pass, so the batch runs 3: its own 2 + 1 borrowed, 1 left unused: the lock gate held 4 (machine 10: 6 running, 0 claimed by other batches)');
   t('#1544 AC4 every borrowed slot used: the line does not name the gate',
     /lock gate/.test(B.borrowedLine(p, { share: 2, running: 0, spawned: 4, lockHeld: 4 })), false);
   t('#1544 AC4 nothing held by the gate: the line reads as before',
-    B.borrowedLine(p, { share: 2, running: 2, spawned: 0, lockHeld: 0 }), 'borrowing: 2 may be borrowed, none started (machine 3 of 10)');
+    B.borrowedLine(p, { share: 2, running: 2, spawned: 0, lockHeld: 0 }), 'borrowing: 2 may be borrowed, none started (machine 10: 3 running, 0 claimed by other batches)');
+}
+
+// issue-1747 comment 18:44: every line the pass prints after its spawns counts the machine after them.
+{
+  const p = B.borrowPlan({ on: true, share: 3, cap: 5, running: 0, wanted: 3, others: [], machine: 2 });
+  t('issue-1747 18:44 a plan line with its own wording counts the machine after the pass\'s spawns',
+    B.borrowedLine(p, { share: 3, running: 0, spawned: 2 }), 'borrowing: starting 2 of the 3 the batch\'s own number of 3 leaves room for: the machine is full (machine 2: 2 running, 0 claimed by other batches), and the rest start as running workers finish');
+  t('issue-1747 18:44 with nothing spawned the plan line reads as counted',
+    B.borrowedLine(p, { share: 3, running: 0, spawned: 0 }), p.line);
+  t('issue-1747 18:44 the machine budget line adds the running count after the spawns',
+    B.machineSpawnedLine('machine budget: 8 of the machine\'s 10 worker(s) running across every repo: starting at most 2', { all: 8, spawned: 2 }),
+    'machine budget: 8 of the machine\'s 10 worker(s) running across every repo: starting at most 2; 10 running after this pass started 2 workers');
+  t('issue-1747 18:44 the machine budget line is unchanged with nothing spawned', B.machineSpawnedLine('machine budget: x', { all: 8, spawned: 0 }), 'machine budget: x');
+  t('issue-1747 18:44 the machine budget line is unchanged with no machine total', B.machineSpawnedLine('machine budget: none', { all: null, spawned: 2 }), 'machine budget: none');
 }
 
 console.log(fails ? `${fails} FAILED` : 'all borrow checks passed');

@@ -287,7 +287,10 @@ resolving each thread an earlier desk-review by that handle opened, once the lat
 verdict reads as §4 Clean review verdict at the head; anyone else's thread stays), skips
 a PR under a §4 Merge holds glob (logging `HELD` and the reason), disarming any auto-merge armed on
 either, merges with §4 Merge method and `--match-head-commit <sha>` when the head is green, updates
-a `BEHIND` PR with `gh pr update-branch` where §3 `pr-update-branch` is `yes`, skips a `DIRTY` PR,
+a `BEHIND` PR with `gh pr update-branch` where §3 `pr-update-branch` is `yes`, updates a green PR the
+same way where the base changed a §4 Stale-check paths glob since its merge base (GitHub reports no
+`BEHIND` where the base need not be up to date; the person updates it where §3 does not grant it, and
+it merges once green at the new head), skips a `DIRTY` PR,
 holds a green one that fails §4 Merged-tree check once merged into the base's head (run last before
 the merge, in a throwaway checkout; recorded on the ticket as `tree_check`, which the pass sends to a
 conflict fix worker under the same §3 conflict rows as a `DIRTY` PR, not to the person; an epic PR's
@@ -451,7 +454,10 @@ forever) and **no preview build starts without its team's preview-build lease** 
   preview), and before updating a BEHIND PR's branch, labelled `<repo>#<n>`; while every unit is held
   it reruns or updates nothing and logs that the PR waits on the preview build, then tries again next
   loop. The pass does the same before each push it makes to a worker's branch, and leaves the push for
-  a later pass while every unit is held. A unit has no owner: the build outlives what
+  a later pass while every unit is held. So does a batch base sync's push of the base, the merge
+  push and the push recreating a base missing on origin, labelled `<repo>#<n>` for the base's open promotion PR or `<repo>@<base>`
+  without one: the pass's sync
+  leaves it for a later pass, and the base gate's sync waits for the unit. A unit has no owner: the build outlives what
   started it, so the unit lives until it is released or its 1200 seconds pass (`desk-env lease list`).
   Serialise any retrigger you start by hand the same way. Where this applies, it, not review or CI,
   caps how fast a batch can merge, and it is what a red preview-deploy check almost always means.
