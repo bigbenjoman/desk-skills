@@ -1,0 +1,76 @@
+// The state a pass sets up once and every handler reads, as one object: the state directory, the
+// dry-run flag, the queue writers, the two queue snapshots, the triage record reader and the report
+// sinks. pass.mjs builds it once; a handler moved out of pass.mjs takes it as its first parameter.
+import {
+  LEDGER_BY_ENV,
+  MISSED_PREFIX,
+} from '../queue-ledger.mjs';
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+// The pass's report lists. `waiting` is WAITING ON YOU, the person's; `waits` is what waits on a slot or
+// the next pass, nobody's.
+export const reportLists = () => ({ advanced: [], parked: [], done: [], failed: [], spawned: [], waiting: [], waits: [], quiet: [], stalled: [], personStalls: [], outOfScope: [], paused: [], unrecognised: [], putOff: [], clears: [], inputs: [], recovered: [] });
+
+// The report line of a queue write that was refused.
+export function refusedLine(args, refused, why) {
+  const change = args.slice(args[0] === 'set-batch' ? 1 : 2).join(' ');
+  return `${args[0] === 'set-batch' ? 'batch' : args[1]}: queue write refused, ${refused} — ${args[0]} ${change.length > 200 ? `${change.slice(0, 200)}…` : change} — ${String(why).split('\n').pop()}`;
+}
+
+// One queue.mjs command from release `bin` as its own process, the ticket ledger naming the pass as its
+// writer: -> spawnSync's result.
+export const queueCommand = (bin, env = process.env) => (args) => spawnSync('node', [join(bin, 'queue.mjs'), ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, [LEDGER_BY_ENV]: 'pass' } });
+
+// The context. `writer()` is the pass's queue writer (queue-writer.mjs: apply, view, flush), read at
+// each write, as the pass opens it only once record mode has restored the queue. `run(args)` runs a
+// queue command the writer does not apply (queueCommand). `flushLines(r)` is the report lines of one
+// flush. `Q` is the queue as the phases begin and `fresh` as the spawn phase begins: each is read the
+// first time it is asked for.
+export function passCtx({ env = process.env, state, writer, run, flushLines }) {
+  const report = reportLists();
+  const notes = [];
+  const queue = () => writer().view();
+  // Writes every change applied since the last write, in one locked write. A change another writer
+  // made to the same field since is kept, and the report names the ticket and field; when the lock is
+  // not taken in time, nothing is written and the report names each change.
+  const flushQueue = () => {
+    const r = writer().flush();
+    report.failed.push(...flushLines(r));
+    return r;
+  };
+  // A command the writer does not apply in memory runs as queue.mjs, after the changes before it are
+  // written, so it reads them. A missed ledger append the command reports goes in the report, as a
+  // flush's does.
+  const qRun = (args) => {
+    flushQueue();
+    const r = run(args);
+    if (r.status !== 0) return { ok: false, code: r.status ?? null, out: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim() || String(r.error?.message ?? 'queue.mjs did not run') };
+    report.failed.push(...String(r.stderr ?? '').split('\n').filter((l) => l.startsWith(MISSED_PREFIX)));
+    return { ok: true, out: r.stdout.trim() };
+  };
+  // One queue command, in the pass's write where the writer applies it, else as queue.mjs, without
+  // reporting a refusal: -> { ok, out }, out being the refusal when not ok.
+  const qTry = (args) => {
+    const a = writer().apply(args);
+    return a.direct ? qRun(args) : a.ok ? a : { ok: false, out: a.why };
+  };
+  // A queue write that is refused (the queue locked past its wait, a bad value) goes in the report as
+  // a failure naming the ticket and the change: the pass carries on as if it had been made, so silence
+  // would hide a ticket whose recorded state is now wrong. Returns '' when refused.
+  const qWrite = (args, refused = 'not recorded') => {
+    const r = qTry(args);
+    if (r.ok) return r.out;
+    report.failed.push(refusedLine(args, refused, r.out));
+    return '';
+  };
+  const q = (...args) => qWrite(args);
+  const triageRec = (key) => { try { return JSON.parse(readFileSync(join(state, 'triage', `${key}.json`), 'utf8')); } catch { return null; } };
+  let Q, fresh;
+  return {
+    state, dry: !!env.AUTOPILOT_DRY_RUN, report, notes, queue, flushQueue, qRun, qTry, qWrite, q, triageRec,
+    get Q() { return (Q ??= queue()); },
+    get fresh() { return (fresh ??= queue()); },
+  };
+}
