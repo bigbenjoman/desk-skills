@@ -420,9 +420,9 @@ function eligibilityAction(text, bins) {
 // `s.heldBack` (keys) are the tickets a collision held; a collision is the hold only when no ticket was
 // eligible. The report says it in its own line (decideReportLines), and its `held` stays null as it
 // always was. `s.bins` { queue, pass } name the scripts an action runs. `s.person` is the person using
-// this computer (pass.mjs PERSON), { floor, used, since }, or null while the mode is off: it holds the
-// batch once its own local workers fill the floor while the batch's worker count has room above them,
-// and the machine and repo caps have room too.
+// this computer (pass.mjs PERSON), { floor, used, since, slots }, or null while the mode is off: it
+// holds the batch once its own local workers fill the floor while the batch still had ticket slots
+// (`slots`, pass.mjs ticketSlots) for the floor to take, and the machine and repo caps have room too.
 export function holdOf(s) {
   if (s.spawned) return null;
   if (!s.eligible) {
@@ -441,9 +441,10 @@ export function holdOf(s) {
   if (s.machine.room <= 0) return h('machine', 'machine', { numbers: { room: s.machine.room }, detail: s.machine.line });
   if (s.repoUnlocked) return h('repo-cap', 'repo', { numbers: { unlocked: true }, detail: s.repoLine });
   if (s.repo.room <= 0) return h('repo-cap', 'repo', { numbers: { room: s.repo.room }, detail: s.repo.line });
-  // Only where the floor is what binds: the batch's own workers fill it, with room left under its count.
+  // Only where the floor is what binds: the batch's own workers fill it, and the slots the pass gave new
+  // tickets before the floor (`slots`, borrowed ones included) are not all gone.
   const p = s.person;
-  if (p && p.used >= p.floor && p.used < s.concurrency) {
+  if (p && p.used >= p.floor && p.slots > 0) {
     return h('person', 'batch', { numbers: { floor: p.floor, used: p.used, since: p.since ?? null },
       action: { text: 'turn person-use off on this computer', cmd: PERSON_OFF } });
   }
