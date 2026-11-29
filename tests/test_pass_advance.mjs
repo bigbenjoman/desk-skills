@@ -274,7 +274,7 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
     j([lines(exited, 'stalled').length, exited.filter((a) => a.type === 'park' && /^wedged/.test(a.question)).length]), '[0,0]');
 }
 
-// DS-1091: a live worker whose only new output is waiting (heartbeats, desk-wait and with-lock.sh calls)
+// A live worker whose only new output is waiting (heartbeats, desk-wait and with-lock.sh calls)
 // while its worktree runs a suite or waits on the test lock is not flagged NOT PROGRESSING.
 {
   const beat = (secs) => ({ type: 'tool_progress', tool_use_id: `toolu_w-heartbeat-${secs / 30}`, tool_name: 'Bash', parent_tool_use_id: 'toolu_w', elapsed_time_seconds: secs, heartbeat: true });
@@ -303,6 +303,19 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   t('DS-1091 waitOnly: the result of another call is not', waitOnly(Buffer.from(`${j(result('x2'))}\n`), 0), false);
   t('DS-1091 waitOnly: text is not', waitOnly(Buffer.from(`${j(beat(30))}\n${j(said('waiting on the lock'))}\n`), 0), false);
   t('DS-1091 waitOnly: nothing written is not', waitOnly(Buffer.from(`${j(beat(30))}\n`), Buffer.byteLength(`${j(beat(30))}\n`)), false);
+  // The lines a real worker log holds between two desk-wait calls: the harness's task and thinking-token
+  // bookkeeping, and a turn of only thinking before the next call.
+  const sys = (subtype, extra = {}) => ({ type: 'system', subtype, ...extra });
+  const thought = { type: 'assistant', message: { content: [{ type: 'thinking', thinking: '', signature: 'x' }] } };
+  const boundary = [beat(510), beat(540), sys('task_notification', { tool_use_id: 'w4', status: 'completed' }), result('w4'),
+    sys('thinking_tokens'), sys('thinking_tokens'), thought, call('w5', WAIT), sys('task_started', { tool_use_id: 'w5' }), beat(30),
+    sys('task_updated', { task_id: 'b1', patch: { status: 'killed' } }), sys('background_tasks_changed', { tasks: [] })];
+  const callW4 = `${j(call('w4', WAIT))}\n`;
+  t('DS-1091 waitOnly: a boundary between two desk-wait calls, with the harness bookkeeping, is waiting',
+    waitOnly(Buffer.from(`${callW4}${boundary.map(j).join('\n')}\n`), Buffer.byteLength(callW4)), true);
+  t('DS-1091 waitOnly: a turn of only thinking is waiting', waitOnly(Buffer.from(`${j(thought)}\n`), 0), true);
+  t('DS-1091 waitOnly: another system line is not', waitOnly(Buffer.from(`${j(sys('vcs_state_changed', { kind: 'rebase' }))}\n`), 0), false);
+  t('DS-1091 waitOnly: a turn of thinking and another call is not', waitOnly(Buffer.from(`${j({ type: 'assistant', message: { content: [thought.message.content[0], call('x3', 'git push origin b').message.content[0]] } })}\n`), 0), false);
 
   const s1 = waiting('L-1', [beat(30), beat(60), call('w1', WAIT), result('w1'), beat(30)]);
   const on = advance(s1, { 'suite-wait': 'suite' });
@@ -312,8 +325,18 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   t('DS-1091 AC1 a wait on the test lock holds it too', flagged(s1, advance(s1, { 'suite-wait': 'lock' })), false);
   t('DS-1091 AC1 the suite-wait read is asked of its worktree', j(on.find((a) => a.type === 'suite-wait')), j({ type: 'suite-wait', key: 'L-1', worktree: undefined }));
   const held = waiting('L-1b', [beat(30)], { fields: { suite_wait_since: NOW - 5 * 60000 } });
-  t('DS-1091 AC1 each held pass moves its progress time on by the time held', j(sets(advance(held, { 'suite-wait': 'suite' })).filter((f) => /^(progress_at|suite_wait_since)=/.test(f))),
-    j([`suite_wait_since=${NOW}`, `progress_at=${new Date(NOW - 41 * 60000).toISOString()}`]));
+  const heldOn = advance(held, { 'suite-wait': 'suite' });
+  t('DS-1091 AC1 a held wait keeps the pass that first found it, so its ceiling counts from then',
+    j(sets(heldOn).filter((f) => /^(progress_at|suite_wait_since|idle_passes)=/.test(f))), j([]));
+  t('DS-1091 AC1 and is not flagged while under its ceiling', flagged(held, heldOn), false);
+  // Past the ceiling the clock runs again, with the ceiling added: its progress 46 minutes old, a wait
+  // held 31 minutes is past 45 + 30 only once its progress is over 75 minutes old.
+  const pastCeiling = (mins) => { const p = waiting(`L-1c-${mins}`, [beat(30)], { mins, fields: { suite_wait_since: NOW - 31 * 60000 } }); return flagged(p, advance(p, { 'suite-wait': 'suite' })); };
+  t('DS-1091 a wait held past its ceiling is flagged once its progress is past the deadline and the ceiling', j([pastCeiling(74), pastCeiling(76)]), j([false, true]));
+  const ended = waiting('L-1d', [beat(30), call('x4', 'git status')], { mins: 60, fields: { suite_wait_since: NOW - 20 * 60000 } });
+  t('DS-1091 a held wait that ends moves the progress time on by the wait, as a quiet one does',
+    j(sets(advance(ended, { 'suite-wait': () => { throw new Error('read for real output'); } })).filter((f) => /^(progress_at|suite_wait_since)=/.test(f))),
+    j(['suite_wait_since=null', `progress_at=${new Date(NOW - 40 * 60000).toISOString()}`]));
 
   const s2 = waiting('L-2', [beat(30), beat(60)]);
   const none = advance(s2, { 'suite-wait': null });

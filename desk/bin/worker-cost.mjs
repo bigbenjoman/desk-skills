@@ -12,6 +12,7 @@ import * as E from './desk-env.mjs';
 import { NO_EFFORT } from './desk-env.mjs';
 import { archivedOf } from './queue-store.mjs';
 import { readQueue } from './batch-state.mjs';
+import { runsScript, resultsIn } from './log-tool-calls.mjs';
 
 export const START_UP = 'start-up';
 
@@ -89,11 +90,14 @@ export function heartbeatOnly(log, from) {
 }
 
 // Whether everything a worker wrote past byte `from` of its log is waiting: the harness's tool_progress
-// heartbeat, a Bash call to desk-wait.mjs or with-lock.sh (thinking beside it, never text), or one such
-// call's result. False where it wrote nothing, or anything else, a partial line included. A call made
-// before `from` that returns after it is one of its own, so the calls are read from the whole log.
-const WAIT_COMMAND = /(?:^|[\s/;&|])(?:desk-wait\.mjs|with-lock\.sh)(?:\s|$)/;
-const waitCall = (c) => c?.type === 'tool_use' && c.name === 'Bash' && WAIT_COMMAND.test(String(c.input?.command ?? ''));
+// heartbeat and its task and thinking-token bookkeeping, a turn of only thinking, a Bash call to
+// desk-wait.mjs or with-lock.sh (thinking beside it, never text), or one such call's result. False where
+// it wrote nothing, or anything else, a partial line included. A call made before `from` that returns
+// after it is one of its own, so the calls are read from the whole log.
+const HARNESS_SUBTYPES = new Set(['thinking_tokens', 'task_started', 'task_updated', 'task_notification', 'background_tasks_changed']);
+const THINKING = new Set(['thinking', 'redacted_thinking']);
+const waitCall = (c) => c?.type === 'tool_use' && c.name === 'Bash'
+  && (runsScript(c.input?.command, 'desk-wait.mjs') || runsScript(c.input?.command, 'with-lock.sh'));
 export function waitOnly(log, from) {
   const lines = writtenSince(log, from);
   if (!lines.length) return false;
@@ -107,8 +111,12 @@ export function waitOnly(log, from) {
     try { e = JSON.parse(l); } catch { return false; }
     const content = Array.isArray(e?.message?.content) ? e.message.content : [];
     if (e?.type === 'tool_progress') return true;
-    if (e?.type === 'assistant') return content.some(waitCall) && content.every((c) => waitCall(c) || ['thinking', 'redacted_thinking'].includes(c?.type));
-    if (e?.type === 'user') return content.length > 0 && content.every((c) => c?.type === 'tool_result' && waits.has(c.tool_use_id));
+    if (e?.type === 'system') return HARNESS_SUBTYPES.has(e.subtype);
+    if (e?.type === 'assistant') return content.length > 0 && content.every((c) => waitCall(c) || THINKING.has(c?.type));
+    if (e?.type === 'user') {
+      const results = resultsIn(e);
+      return results.length > 0 && results.length === content.length && results.every((r) => waits.has(r.id));
+    }
     return false;
   });
 }

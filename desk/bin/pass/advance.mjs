@@ -189,8 +189,9 @@ export function* decideAdvance(s) {
   const hungOver = !!hung && hung.secs * 1000 > TOOL_CALL_CEILING_MS && !done && !handoff && !reboot && live;
   // A live worker whose only new output is waiting (heartbeats, desk-wait and with-lock.sh calls) while
   // its worktree runs a suite or waits on the test lock is waiting, not stalled. With the
-  // liveness-lock-aware lever on, its progress clock is paused for it, pass by pass, as for a quiet suite
-  // wait, and its quiet count left as it was. Off, it is read as output as before, and the report says
+  // liveness-lock-aware lever on, it holds a suite wait from the first pass that finds it so, as a quiet
+  // one does, its quiet count left as it was: the progress clock is paused up to SUITE_WAIT_CEILING_MS
+  // and runs again past it (deadlines.mjs). Off, it is read as output as before, and the report says
   // where the lever would have kept it from being flagged NOT PROGRESSING.
   const lockWait = !hungOver && wrote && live && !done && !handoff && !reboot && waitOnly(log.raw, from)
     ? yield { type: 'suite-wait', key: t.key, worktree: t.worktree } : null;
@@ -201,8 +202,7 @@ export function* decideAdvance(s) {
     wedged = true;
     yield* wedgedPark(t, `one ${hung.tool} call${hung.id ? ` (${hung.id})` : ''} running for ${Math.floor(hung.secs / 60)} minutes, past the ${TOOL_CALL_CEILING_MS / 60000}-minute ceiling, with only its tool_progress heartbeat in the log`);
   } else if (lockHeld && s.lockAware) {
-    if (t.suite_wait_since != null) suitePaused = Math.min(Math.max(0, s.now - t.suite_wait_since), SUITE_WAIT_CEILING_MS);
-    yield set(t.key, `log_bytes=${log.size}`, `suite_wait_since=${s.now}`);
+    yield set(t.key, `log_bytes=${log.size}`, ...(t.suite_wait_since == null ? [`suite_wait_since=${s.now}`] : []));
   } else if (wrote) {
     if (lockHeld && s.now - Date.parse(t.progress_at) >= progressMs(t.stage)) {
       yield say(t.key, 'waits', `${t.key}: liveness-lock-aware (shadow) would not flag it NOT PROGRESSING: its only output since the last pass is waiting, ${SUITE_WAIT_TEXT[lockWait]}`);
