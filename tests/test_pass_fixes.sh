@@ -113,12 +113,18 @@ check "issue-1747 no merge driver: a red PR with no rerun and no tries gets fix 
 check "issue-1747 no merge driver: one rerun so far does not hold the try either" \
   '[ "$(field ND-2 state)" = "\"triaged\"" ] && [ "$(field ND-2 fix.try)" = 1 ] && echo "$out" | grep -q "fix try 1 of 2: ND-2 requeued for PR #721"'
 # The driver holds its lock under the merge grant, but §3 ci-rerun is not yes, so it reruns nothing.
-sed -e 's/^| `ci-rerun` | Re-run CI | `yes` | `yes` |$/| `ci-rerun` | Re-run CI | `no` | `no` |/' "$T/config-fd.md" > "$T/config-fdn.md"export DESK_CONFIG="$T/config-fdn.md"
+sed -e 's/^| `ci-rerun` | Re-run CI | `yes` | `yes` |$/| `ci-rerun` | Re-run CI | `no` | `no` |/' "$T/config-fd.md" > "$T/config-fdn.md"
 mkdir -p "$T/state-nd/merge-driver.lock.d"; echo $$ > "$T/state-nd/merge-driver.lock.d/pid"
+# First the control: the same driver with ci-rerun yes leaves a red PR with no rerun yet to it.
+export DESK_CONFIG="$T/config-fd.md"
+q add ND-4; q set ND-4 state=done lane=A branch=fix/ND-4 result.pr=723; fx 723 "$H1" MERGEABLE tests:SUCCESS Lint:FAILURE:923
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1747 control: a driver holding its lock with ci-rerun yes is left the rerun" '[ "$(field ND-4 state)" = "\"done\"" ] && [ "$(field ND-4 fix)" = null ]'
+export DESK_CONFIG="$T/config-fdn.md"
 q set ND-3 result.pr=722; fx 722 "$H1" MERGEABLE tests:SUCCESS Lint:FAILURE:922
 out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1747 a driver holding its lock without ci-rerun reruns nothing: the try goes at once" \
-  '[ "$(field ND-3 state)" = "\"triaged\"" ] && [ "$(field ND-3 fix.try)" = 1 ] && echo "$out" | grep -q "fix try 1 of 2: ND-3 requeued for PR #722"'
+  'grep -q "^| \`ci-rerun\` | Re-run CI | \`no\` | \`no\` |$" "$DESK_CONFIG" && grep -q "^| \`autopilot-merge\` | Merge driver | \`yes\`" "$DESK_CONFIG" && [ "$(field ND-3 state)" = "\"triaged\"" ] && [ "$(field ND-3 fix.try)" = 1 ] && echo "$out" | grep -q "fix try 1 of 2: ND-3 requeued for PR #722"'
 rm -rf "$T/state-nd/merge-driver.lock.d"
 IFS='|' read -r DESK_CONFIG DESK_QUEUE DESK_AUTOPILOT_STATE <<< "$wasnd"; export DESK_CONFIG DESK_QUEUE DESK_AUTOPILOT_STATE
 
