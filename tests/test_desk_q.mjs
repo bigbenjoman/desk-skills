@@ -2890,8 +2890,12 @@ t('DS-1049 every worker this computer allows running: grey, nothing to do, and n
   'nothing started or merged for 3h 5m: every worker this computer allows is running. Nothing to do: new workers start as running ones finish. | 0');
 // DS-1064: a batch the person using this computer holds names that as its cause, since when, and the
 // command that lifts it, in its note and its LAST PASS cell.
-put1048('pua', 6010, hold1049('person', 'batch', { numbers: { floor: 1, used: 1, since: minsAgo(190) }, action: { text: 'turn person-use off on this computer', cmd: 'desk-env machine set person-use=off' } }));
+// Every overview after it reads this fixture too, so each test that wants it puts it and removes it.
+const put1064 = () => put1048('pua', 6010, hold1049('person', 'batch', { numbers: { floor: 1, used: 1, since: minsAgo(190) }, action: { text: 'turn person-use off on this computer', cmd: 'desk-env machine set person-use=off' } }));
+const rm1064 = () => { for (const d of [join(I.env.DESK_CONFIG_ROOT, 'repos'), join(I.env.DESK_HOME, 'repos'), join(I.env.HOME, '.desk-autopilot')]) rmSync(join(d, 'acme__pua'), { recursive: true, force: true }); };
+put1064();
 const pu1064 = Q.overview(Q.loadRepos(NOW).filter((r) => r.repo === 'pua'), { now: NOW, avail: 30 });
+rm1064();
 t('DS-1064 AC1 a batch held by person-use: a grey note naming it, since when, and the command that lifts it; LAST PASS says person-use',
   `${greyIn(lines(pu1064), 'pua').join(' / ')} | ${notesIn(lines(pu1064), 'pua').length} | ${(rowOf(pu1064, 'pua') ?? '').slice(2).replace(/^\S+ +/, '').split(/ {2,}/)[0]}`,
   `nothing started or merged for 3h 5m: you're using this computer since ${new Date(NOW - 190 * 60000).toTimeString().slice(0, 5)} (3h 10m), so its local cap is 1 and this batch's local workers fill it. Workers start once you step away. To start them now, run: desk-env machine set person-use=off | 0 | ▲ person-use 3h 5m`);
@@ -3184,9 +3188,11 @@ t('DS-654 AC9 a page built 3 hours ago, the headline in the warning colour', `${
 t('DS-654 AC11 every state\'s link ends its underline', L654.raw.endsWith('\x1b[4mRebuild and open ↗\x1b[24m'), true);
 // DS-1064 AC2: beside a repo person-use holds, whose passes run, a stale page names no supervisor.
 {
+  put1064();
   const levers = (names) => lines(Q.overview(Q.loadRepos(NOW).filter((r) => names.includes(r.repo)), { now: NOW, avail: 30 })).find((l) => /Levers page built/.test(l))?.trim();
   t('DS-1064 AC2 with a repo held by person-use, a stale Levers page does not say the supervisor may be stopped; without one it still does',
-    [levers(['pua']), levers(['acta'])], ['● Levers page built 3h ago │ Rebuild and open ↗', '● Levers page built 3h ago │ the supervisor may be stopped │ Rebuild and open ↗']);
+    [levers(['pua']), levers(['acta'])].join(' / '), '● Levers page built 3h ago │ Rebuild and open ↗ / ● Levers page built 3h ago │ the supervisor may be stopped │ Rebuild and open ↗');
+  rm1064();
 }
 L654 = await leversLine654({ line: WORKING654, age: 180, failed: FAILED654 });
 t('DS-654 AC10 a last build that failed, the headline in red', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;210m● Levers couldn\'t update\x1b[39m')}`,
