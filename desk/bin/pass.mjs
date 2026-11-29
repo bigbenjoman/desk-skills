@@ -461,8 +461,8 @@ import {
   resumeCheck,
   roundStage,
   sessionThreshold,
-  workerResumePath,
   workerHeadRecord,
+  workerResumePath,
 } from './handoff.mjs';
 import {
   FOLLOW_ON_MAX,
