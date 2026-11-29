@@ -100,6 +100,7 @@ const nonFastForward = (out) => /non-fast-forward|fetch first|\[rejected\]/i.tes
 //   -> { ok: true, merged: <commits that came in>, pushed, retried }
 //    | { ok: false, reason: 'conflict', files, merged } | { ok: false, reason: 'push', why }
 //    | { ok: false, reason: 'permission', merged } | { ok: false, reason: 'error', why }
+//    | { ok: false, reason: 'slot', why, merged }
 // Bring the base worktree to origin's base, with origin's <branch> fetched beside it: a reason it could
 // not, or null. Anything of its own the worktree holds is not this script's to push. `fetched`: the
 // caller has just fetched both.
@@ -253,8 +254,16 @@ export function startFromKept({ path, base, branch, kept }) {
   return ff.ok ? null : `the base worktree could not move to it: ${firstLine(ff.out)}`;
 }
 
+// A push to the base starts a preview build, so each one holds the preview-build slot. `slot.take()`
+// -> { wait } naming why the push waits for a later pass, else the unit taken ({} with nothing to take);
+// `slot.give(unit)` after a refused push, `slot.keep(unit)` after one that went through (pass.mjs
+// previewSlot, freeSlot and keepSlot). The default takes nothing.
+const NO_SLOT = { take: () => ({}), give: () => {}, keep: () => {} };
+
 // `check` is a mergedTreeCheck function, run on each clean merge before its push; one it fails is
 // undone and comes back as { ok: false, reason: 'check', files: [], check: { command, output }, merged }.
+// A push the slot holds back is undone too: { ok: false, reason: 'slot', why, merged }, or beside
+// `recreate` for a recreation.
 //
 // A base missing on origin whose last known head is already in <branch> (merged, then deleted) is
 // pushed back at origin's <branch> head before the sync, and every result after says so in
@@ -263,10 +272,10 @@ export function startFromKept({ path, base, branch, kept }) {
 // { ok: true, merged: 0, pushed: false, dry: true, recreate: { last, at } }. One whose last known
 // head is not in <branch> is never recreated: { ok: false, reason: 'missing', why, last }. A refused
 // recreation is { ok: false, reason: 'push', why, recreate: { last, at } }.
-export function syncBase({ path, base, branch, push = true, dry = false, check = null }) {
+export function syncBase({ path, base, branch, push = true, dry = false, check = null, slot = NO_SLOT }) {
   const fail = (why) => ({ ok: false, reason: 'error', why });
   const f = fetchBoth(path, base, branch);
-  if (f.ok) return syncPresent({ path, base, branch, push, dry, check, fetched: true });
+  if (f.ok) return syncPresent({ path, base, branch, push, dry, check, slot, fetched: true });
   const gone = goneFromOrigin(path, base, branch);
   if (!gone) return fail(fetchFailed(base, branch, f));
   if (gone.error) return fail(gone.error);
@@ -276,14 +285,20 @@ export function syncBase({ path, base, branch, push = true, dry = false, check =
   }
   if (dry) return { ok: true, merged: 0, pushed: false, retried: false, dry: true, recreate: { last, at } };
   if (!push) return { ok: false, reason: 'permission', merged: 0, recreate: { last, at } };
+  const unit = slot.take();
+  if (unit.wait) return { ok: false, reason: 'slot', recreate: { last, at }, why: `${base} is missing on origin, and recreating it at ${branch}'s head ${at.slice(0, 12)} ${unit.wait}` };
   // <at> is origin's <branch> as it stands, which its own CI checked: no pre-push hook to run (see below).
   const p = git(path, ['push', '-q', '--no-verify', 'origin', `${at}:refs/heads/${base}`]);
-  if (!p.ok) return { ok: false, reason: 'push', recreate: { last, at }, why: `${base} is missing on origin, and recreating it at ${branch}'s head ${at.slice(0, 12)} was refused: ${refusalLine(p.out)}` };
-  const r = syncPresent({ path, base, branch, push, dry, check });
+  if (!p.ok) {
+    slot.give(unit);
+    return { ok: false, reason: 'push', recreate: { last, at }, why: `${base} is missing on origin, and recreating it at ${branch}'s head ${at.slice(0, 12)} was refused: ${refusalLine(p.out)}` };
+  }
+  slot.keep(unit);
+  const r = syncPresent({ path, base, branch, push, dry, check, slot });
   return { ...r, recreated: { last, at } };
 }
 
-function syncPresent({ path, base, branch, push, dry, check, fetched = false }) {
+function syncPresent({ path, base, branch, push, dry, check, slot = NO_SLOT, fetched = false }) {
   const fail = (why) => ({ ok: false, reason: 'error', why });
   const behind = () => Number(git(path, ['rev-list', '--count', `HEAD..origin/${branch}`]).out) || 0;
 
@@ -303,6 +318,13 @@ function syncPresent({ path, base, branch, push, dry, check, fetched = false }) 
     return dry ? { ok: true, merged, pushed: false, retried: false, dry: true } : { ok: false, reason: 'permission', merged };
   }
 
+  // One unit covers the push and its retry; given back unless a push went through.
+  const held = { unit: null, pushed: false };
+  try { return mergeAndPush({ path, base, branch, check, slot, held, merged, behind, fail }); }
+  finally { if (held.unit) (held.pushed ? slot.keep : slot.give)(held.unit); }
+}
+
+function mergeAndPush({ path, base, branch, check, slot, held, merged, behind, fail }) {
   for (let attempt = 0; ; attempt += 1) {
     const before = git(path, ['rev-parse', 'HEAD']).out;
     const m = git(path, ['merge', '-q', '--no-ff', '--no-edit', '-m', `Merge ${branch} into ${base}`, `origin/${branch}`]);
@@ -319,6 +341,14 @@ function syncPresent({ path, base, branch, push, dry, check, fetched = false }) 
       git(path, ['clean', '-fdq']);
       if (failed) return { ok: false, reason: 'check', files: [], check: failed, merged };
     }
+    if (!held.unit) {
+      const unit = slot.take();
+      if (unit.wait) {
+        git(path, ['reset', '-q', '--hard', before]);
+        return { ok: false, reason: 'slot', merged, why: `the push to ${base} ${unit.wait}` };
+      }
+      held.unit = unit;
+    }
     // A merged tree that is origin/<branch>'s own adds nothing the default branch's CI has not
     // checked, so it pushes with --no-verify: the base worktree has no installed dependencies, and a
     // hook that runs the repo's checks could only fail there, on the worktree, not the code. Where
@@ -329,6 +359,7 @@ function syncPresent({ path, base, branch, push, dry, check, fetched = false }) 
     let p = pushTo(own);
     const hookSkipped = own && !p.ok ? hookEnvFailure(p.out) : null;
     if (hookSkipped) p = pushTo(false);
+    held.pushed = p.ok;
     if (p.ok) return { ok: true, merged, pushed: true, retried: attempt > 0, ...(hookSkipped ? { hookSkipped } : {}) };
     // Never leave a merge origin does not have: the next sync starts from origin's base again.
     git(path, ['reset', '-q', '--hard', before]);

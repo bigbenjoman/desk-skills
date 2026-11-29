@@ -350,6 +350,22 @@ const repoOrNull = () => { try { return E.ghRepo(); } catch { return null; } };
 const pinOf = (l) => (l && typeof l === 'object' && !Array.isArray(l)
   ? { set: l.set ?? null, arms: l.arms ?? null, trial_ids: l.trial_ids ?? null, fp: l.fp ?? null } : null);
 
+// An admitted ticket's facts from its joining the queue on. A cloud worker leaves no log here, so its run
+// is read from the queue entry; a ticket moved local after its session went idle keeps that session's
+// row, pinned or not (ranInCloud).
+function admittedFacts(state, t, records) {
+  const x = ticketFacts(state, t, t.added_at, records);
+  x.c ??= ranInCloud(t) && t.cloud ? ticketCost(state, t) : null;
+  return x;
+}
+const costComplete = (x) => !x.c || (!x.c.cloud && !x.c.unknown);
+
+// One admitted queue ticket's spend as its per-ticket row records it: { cost, cost_complete }.
+export function ticketSpend(state, t) {
+  const x = admittedFacts(state, t, []);
+  return { cost: x.cost, cost_complete: costComplete(x) };
+}
+
 // One row per ticket in a batch whose `added_at` falls in [since, until) (epoch ms), with every run
 // it made since, runs after `until` included: a row is the ticket's whole outcome. `cost` is what its
 // runs recorded plus its preflights, never an estimate: `cost_complete` is false when a run left no
@@ -374,10 +390,7 @@ export function ticketRows({ queue, state, slug, batch = null, since, until = In
       continue;
     }
     if (!(at < until)) continue;
-    const x = ticketFacts(state, t, t.added_at, records);
-    // A cloud worker leaves no log here, so its run is read from the queue entry.
-    // A ticket moved local after its session went idle keeps that session's row, pinned or not (ranInCloud).
-    x.c ??= ranInCloud(t) && t.cloud ? ticketCost(state, t) : null;
+    const x = admittedFacts(state, t, records);
     const size = sizeOf(state, t.key);
     const rework = ticketRework(x.logs, t, x.cost);
     const reds = ciRuns && t.branch ? ciRuns.filter((r) => r.branch === t.branch) : [];
@@ -386,7 +399,7 @@ export function ticketRows({ queue, state, slug, batch = null, since, until = In
       slug, batch, key: t.key, type: t.type ?? null, lane: t.lane ?? null, size: size === 'unknown' ? null : size,
       admitted_at: t.added_at, merged_at: t.merged_at ?? null, state: t.state ?? null,
       reworked: liveReworked(q, t),
-      cost: x.cost, cost_complete: !x.c || (!x.c.cloud && !x.c.unknown), input: x.input, output: x.output,
+      cost: x.cost, cost_complete: costComplete(x), input: x.input, output: x.output,
       preflight_cost: x.c?.preflight.cost ?? 0, runs: x.c?.runs ?? 0, unknown_runs: x.c?.unknown ?? 0,
       starts: starts.length, fix_tries: triesMade(t.fix_tries), parks: x.parks, parks_by_class: x.parkClasses,
       // The handoffs that started a fresh session, as the pass counted them (pass.mjs handedOff).

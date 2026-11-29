@@ -42,9 +42,55 @@ export function parseNameStatus(text) {
   return out;
 }
 
+// A glob with its `{a,b}` groups expanded. -> [globs]
+function braces(g) {
+  const m = /\{([^{}]*)\}/.exec(g);
+  if (!m) return [g];
+  return m[1].split(',').flatMap((alt) => braces(g.slice(0, m.index) + alt + g.slice(m.index + m[0].length)));
+}
+// An extglob (`@(a|b)`, `!(x)`, `+(x)`, `*(x)`, `?(x)`), which segment() does not read.
+const EXTGLOB = /[@!+*?]\(/;
+// One path segment of a glob as a RegExp: `*` any run, `?` one character, `[...]` a class, `[!...]`
+// and `[^...]` a negated one, and an unclosed `[` itself. Null for a form it cannot read: an extglob,
+// or a class the RegExp refuses (`[z-a]`).
+const segment = (s) => {
+  if (EXTGLOB.test(s)) return null;
+  let re = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '*') { re += '[^/]*'; continue; }
+    if (c === '?') { re += '[^/]'; continue; }
+    if (c === '[') {
+      const neg = s[i + 1] === '!' || s[i + 1] === '^';
+      const from = i + 1 + (neg ? 1 : 0);
+      const end = s.indexOf(']', from + 1); // a `]` first in the class is one of its characters
+      if (end > 0) {
+        re += `[${neg ? '^' : ''}${s.slice(from, end).replace(/[\\\]^[]/g, '\\$&')}]`;
+        i = end;
+        continue;
+      }
+    }
+    re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  try { return new RegExp(`^${re}$`); } catch { return null; }
+};
+// The directories a glob's segments match, `**` standing for zero or more directories in any segment
+// and `subdirs(dir)` listing a directory's own. A segment segment() cannot read calls `unread()` and
+// matches nothing. -> [dirs]
+function globDirs(segs, subdirs, unread, at = '') {
+  if (!segs.length) return at ? [at] : [];
+  const [s, ...rest] = segs;
+  if (s === '**') return [...globDirs(rest, subdirs, unread, at), ...subdirs(at || '.').flatMap((d) => globDirs(segs, subdirs, unread, d))];
+  if (!/[*?[]/.test(s) && !EXTGLOB.test(s)) return globDirs(rest, subdirs, unread, at ? posix.join(at, s) : s);
+  const re = segment(s);
+  if (!re) { unread(); return []; }
+  return subdirs(at || '.').filter((d) => re.test(posix.basename(d))).flatMap((d) => globDirs(rest, subdirs, unread, d));
+}
+
 // The workspace globs of a JS monorepo (pnpm-workspace.yaml's `packages:`, else package.json's
 // `workspaces`), each expanded to the directories under the root that hold a package.json.
-// -> [{ dir, name, deps: [names], test: its package.json test script | null }]
+// -> [{ dir, name, deps: [names], test: its package.json test script | null, scripts: { name: command } }],
+// with `partial: true` on the list where a glob held a form it cannot read (an extglob).
 export function workspacePackages(root) {
   const read = (p) => { try { return readFileSync(join(root, p), 'utf8'); } catch { return null; } };
   let globs = [];
@@ -62,16 +108,12 @@ export function workspacePackages(root) {
   const subdirs = (p) => { try { return readdirSync(join(root, p)).filter((d) => d !== 'node_modules' && !d.startsWith('.') && isDir(posix.join(p, d))).map((d) => posix.join(p, d)); } catch { return []; } };
   const dirs = new Set();
   const excluded = new Set();
+  let partial = false;
   for (const raw of globs) {
     const neg = raw.startsWith('!');
-    const g = raw.replace(/^!/, '').replace(/^\.\//, '').replace(/\/+$/, '');
-    let found = [];
-    if (g.endsWith('/**')) {
-      const walk = (p) => { for (const d of subdirs(p)) { found.push(d); walk(d); } };
-      walk(g.slice(0, -3));
-    } else if (g.endsWith('/*')) found = subdirs(g.slice(0, -2));
-    else if (!g.includes('*')) found = [g];
-    for (const d of found) (neg ? excluded : dirs).add(d);
+    for (const g of braces(raw.replace(/^!/, '').replace(/^\.\//, '').replace(/\/+$/, ''))) {
+      for (const d of globDirs(g.split('/').filter(Boolean), subdirs, () => { partial = true; })) (neg ? excluded : dirs).add(d);
+    }
   }
   const out = [];
   for (const dir of [...dirs].filter((d) => !excluded.has(d)).sort()) {
@@ -81,9 +123,12 @@ export function workspacePackages(root) {
       const p = JSON.parse(text);
       const deps = Object.keys({ ...p.dependencies, ...p.devDependencies, ...p.peerDependencies, ...p.optionalDependencies });
       const test = typeof p.scripts?.test === 'string' && p.scripts.test.trim() ? p.scripts.test.trim() : null;
-      out.push({ dir, name: p.name ?? null, deps, test });
+      const scripts = Object.fromEntries(Object.entries(p.scripts ?? {}).filter(([, v]) => typeof v === 'string'));
+      out.push({ dir, name: p.name ?? null, deps, test, scripts });
     } catch { /* an unreadable manifest is no package */ }
   }
+  // A glob it could not read may name packages the list lacks, or exclude ones it holds.
+  if (partial) out.partial = true;
   return out;
 }
 
