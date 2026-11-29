@@ -3,7 +3,7 @@
 // covers: desk/bin/spawn-order.mjs desk/bin/queue-writer.mjs desk/bin/config-schema.mjs desk/bin/pass/shared.mjs
 import { resortQueue, resortLine, chainName, placedMoves, projectedFinish, placedMoveText, placedMoveRecord, placedLanded, movesPlaced, moveThresholdMin, FALLBACK_SLOT_HOURS,
   priorityMode, priorityRank, priorityHold, priorityHoldLine, inheritedRank, deferringOrder,
-  timedPriorityHold, priorityHoldMaxH, priorityLapseLine } from '../desk/bin/spawn-order.mjs';
+  timedPriorityHold, priorityHoldMaxH, priorityLapseLine, releasedHolds } from '../desk/bin/spawn-order.mjs';
 import { ROWS } from '../desk/bin/config-schema.mjs';
 import { readFileSync } from 'node:fs';
 import { layOrder, laidOrder, applySet } from '../desk/bin/queue-writer.mjs';
@@ -266,6 +266,9 @@ t('#1623 a chain is named for the file, or its folder for a SKILL.md', `${chainN
   const ended = timedPriorityHold('L', opts(tickets.blocked), { holds: { H: { since: ago(3) } }, now: NOW, maxH: 2 });
   t('DS-1180 AC4 a hold that ends drops its clock, so one that comes back is timed from its own start',
     `${ended.hold} ${JSON.stringify(ended.holds)} ${ended.lapsed.length} ${timed(ended.holds).holds.H?.since === NOW}`, 'null {} 0 true');
+  const away = releasedHolds({ H: { since: ago(3) }, H2: { since: ago(9), released: ago(5) } });
+  t('DS-1180 AC4 AC6 a pass that did not weigh L keeps only its released pairs, so time away never counts toward the limit',
+    `${JSON.stringify(away)} ${timed(away).hold?.key} ${timed(away).holds.H?.since === NOW} ${JSON.stringify(releasedHolds(undefined))}`, `{"H2":{"since":"${ago(9)}","released":"${ago(5)}"}} H true {}`);
   t('DS-1180 a limit of 0 never lapses', timed({ H: { since: ago(300) } }, {}, 0).hold?.key, 'H');
   t('DS-1180 a hold for a slot is not timed or recorded', JSON.stringify(timed({}, { pending: new Set(['H']) }).holds), '{}');
   t('DS-1180 AC7 an unset or TODO row is 2 hours; 0 never lapses; a bad one (none included, as the schema reads it) is said and read as 2',

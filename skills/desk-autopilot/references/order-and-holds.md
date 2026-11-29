@@ -59,8 +59,9 @@ to start; at `soft` (unset or invalid reads as `soft`) higher priorities sort fi
 starts first only into a slot that would otherwise sit idle, past a higher one held anyway (the test
 lock, a busy worktree) that it shares no file with, or past one that cannot start soon (an unmerged
 blocker, a park, an open question, a collision with a running ticket); a hold for a shared file is
-recorded on the held ticket (`priority_holds`) and lapses after §3b "Queue order: priority hold limit
-(hours)" (unset 2, `0` never), said once naming the higher ticket and the hours held, and that one holds
+recorded on the held ticket (`priority_holds`) and lapses once it has held without a break for §3b
+"Queue order: priority hold limit (hours)" (unset 2, `0` never; a hold that ends, or a pass that leaves
+the held ticket out of the spawn loop, restarts the clock), said once naming the higher ticket and the hours held, and that one holds
 it no more until it starts or the held ticket is requeued; at `off` priority is not read. A
 ticket that blocks a higher one is never held by it, nor is a ticket placed at the front that goes first
 for a file ahead of a handoff by a higher one waiting behind that handoff. A ticket priority holds is in the report's

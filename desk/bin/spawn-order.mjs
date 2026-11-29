@@ -323,6 +323,11 @@ export function timedPriorityHold(key, opts, { holds = {}, now, maxH = DEFAULT_P
   }
 }
 
+// A held ticket's record after a pass that did not weigh it against its higher tickets (outside the spawn
+// loop, parked, no slot for it): only its released pairs. A hold's clock runs only across passes that
+// held it, so one that comes back is timed from then, not from before the ticket was away.
+export const releasedHolds = (holds) => Object.fromEntries(Object.entries(holds ?? {}).filter(([, v]) => v?.released));
+
 // The pass's line for a hold timedPriorityHold released.
 export const priorityLapseLine = (key, lapse, maxH, row = 'Queue order: priority hold limit (hours)') =>
   `${key}: no longer waits for ${lapse.key}, a higher priority: held ${lapse.hours.toFixed(1)} h, past §3b "${row}" (${maxH} h)`;

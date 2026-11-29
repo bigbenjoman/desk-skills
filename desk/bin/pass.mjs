@@ -901,6 +901,7 @@ import {
   priorityRank,
   projectedFinish,
   reach,
+  releasedHolds,
   resortLine,
   resortQueue,
   timedPriorityHold,
@@ -6678,6 +6679,9 @@ const setHolds = (t, rec) => {
   if (!DRY) q('set', t.key, `priority_holds=${next ? JSON.stringify(next) : 'null'}`);
 };
 for (const x of Object.values(fresh.tickets)) if (x.priority_holds) setHolds(x, holdsLive(x));
+// The tickets timedPriorityHold weighed this pass: every other one keeps only its released pairs (after
+// the loop), so time spent out of the loop never counts toward a hold's limit.
+const weighed = new Set();
 const priorityHeldBy = (t, ahead) => {
   if (PRIORITY.mode === 'off' || !unstarted(t) || toResume(t) || toHandoff(t)) return null;
   const mine = firstFor[t.key];
@@ -6689,6 +6693,7 @@ const priorityHeldBy = (t, ahead) => {
   if (!pool) return null;
   const { hold, holds, lapsed } = timedPriorityHold(t.key, { mode: PRIORITY.mode, rank: heldRankOf, waiting, pending: pool.pending, free: pool.free, files: budgetFiles,
     blocks: (a, b) => reach(a, blockerSucc[a] ?? [], blockerSucc).has(b), soon: startsSoon }, { holds: holdsLive(t), now: PASS_AT, maxH: PRIORITY_MAX.hours });
+  weighed.add(t.key);
   setHolds(t, holds);
   for (const l of lapsed) report.waits.push(priorityLapseLine(t.key, l, PRIORITY_MAX.hours, PRIORITY_MAX_ROW));
   return hold;
@@ -6876,6 +6881,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (reviewOnlyTry(t)) reviewKeys.add(t.key);
   actedOn(t);
 }
+for (const x of Object.values(fresh.tickets)) if (x.priority_holds && !weighed.has(x.key)) setHolds(x, releasedHolds(x.priority_holds));
 // The pending handoffs the loop left for want of a slot, by key, each with what holds the slots: the
 // batch's own workers, and where they leave some of its number free, the cap that bound the pass's
 // slots (the machine's workers or memory reservations, or the repo's), which other repos' or batches'
