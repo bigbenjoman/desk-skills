@@ -113,8 +113,7 @@ check "issue-1747 no merge driver: a red PR with no rerun and no tries gets fix 
 check "issue-1747 no merge driver: one rerun so far does not hold the try either" \
   '[ "$(field ND-2 state)" = "\"triaged\"" ] && [ "$(field ND-2 fix.try)" = 1 ] && echo "$out" | grep -q "fix try 1 of 2: ND-2 requeued for PR #721"'
 # The driver holds its lock under the merge grant, but §3 ci-rerun is not yes, so it reruns nothing.
-sed -e 's/^| `autopilot-workers` .*$/&\n| `ci-rerun` | Re-run CI | `no` | `no` |\n| `autopilot-merge` | Merge driver | `yes` | `yes` |\n| `pr-merge-green` | Merge green PRs | `yes` | `yes` |/' "$T/config-f.md" > "$T/config-fdn.md"
-export DESK_CONFIG="$T/config-fdn.md"
+sed -e 's/^| `ci-rerun` | Re-run CI | `yes` | `yes` |$/| `ci-rerun` | Re-run CI | `no` | `no` |/' "$T/config-fd.md" > "$T/config-fdn.md"export DESK_CONFIG="$T/config-fdn.md"
 mkdir -p "$T/state-nd/merge-driver.lock.d"; echo $$ > "$T/state-nd/merge-driver.lock.d/pid"
 q set ND-3 result.pr=722; fx 722 "$H1" MERGEABLE tests:SUCCESS Lint:FAILURE:922
 out=$(node "$B/pass.mjs" 2>&1)
