@@ -48,7 +48,7 @@ import { emitKeypressEvents } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { repoStateOf, repoDirs, otherRepoEnv, batchPaths, deskConfigRoot, repoPortClaims, portClashes, repoConfigValue, repoConfigValues, isNone, repoPermission, mergeGrant, mergeDriverHolder, releaseCommand, concurrencyLimits, machineWhy, availableGiB, spawnGate, skillsDir, costsPath, baseFixKey, subscriptionsPath, repoSubscriptions, personStepLabels, personInputLabels, psRows, machineValue, shortName, shownNames, slugOf, cloudSessions, parseLevers } from './desk-env.mjs';
-import { pinnedSet } from './lever-pin.mjs';
+import { leverOnFor } from './lever-pin.mjs';
 import { runsInCloud, startsInCloud, toHandoff, placedFront, keysOf, cloudAble, cloudArchiveWait, cloudFixRoute } from './pass/shared.mjs';
 import { modeLine as personModeLine, personUseRows } from './person-use.mjs';
 import { isHeld, stoppedHold, bareHold, bareHoldText, dateHeld, badLabelText, spinePark, readJsonOrRefuse, describeCrash, batchConcurrency, needsSession, prStatusOf, checksRerun, waitingOnRead, failedWhy, settlesByScript, personStep, triagePark, holdsKept, blockerThrough, unpromotedHolds, promotionWords, openUnknowns, planFirst, planFirstClaim, planFirstDue, sessionClaim, slotHeldBy, handoffWaitText } from './batch-state.mjs';
@@ -3868,11 +3868,12 @@ function startHold(r, t) {
 // fix try the pass sends to its live session (cloudFixRoute 'send') waits on no archive. The effort
 // lever is read as the pass's leverFor reads it: the ticket's pin, else its repo's row; an unreadable
 // pin or row reads as off. An unreadable archive list reads as none archived.
-const effortOn = (r, t) => {
-  try { return (pinnedSet(t) ?? parseLevers(repoConfigValues(r.slug, 'levers')).on).includes('effort'); } catch { return false; }
-};
 function archiveSession(r, t) {
-  if (cloudFixRoute(t, { effort: effortOn(r, t) }) === 'send') return null;
+  let row = { on: [] };
+  try { row = parseLevers(repoConfigValues(r.slug, 'levers')); } catch { /* an unreadable row reads as off */ }
+  let effort = false;
+  try { effort = leverOnFor('effort', t, row); } catch { /* an unreadable pin reads as off */ }
+  if (cloudFixRoute(t, { effort }) === 'send') return null;
   let archived = new Set();
   try { archived = r.stateDir ? readArchived(r.stateDir) : archived; } catch { /* none read as archived */ }
   return cloudArchiveWait(t, archived);
@@ -4654,7 +4655,12 @@ function ticketParts(r, key, { width = null, jiraUrl = null, now = Date.now(), c
   if (tr.lane_reason) out.push(bold(`Why lane ${lane}`), ...folded('y', wrap(tr.lane_reason, ww), wrap(tr.lane_reason, ww - 28), (n) => `${n} more line${n === 1 ? '' : 's'}`), '');
   const files = (tr.files_in_scope ?? []).map((f) => `  ${f}`);
   if (files.length) out.push(segLine([['Files in scope', BOLD], [` · ${files.length}`, DIM]]), ...folded('f', files, files, (n) => `${n} more`), '');
-  if (t.collides_with) out.push(segLine([['Never runs with ', BOLD], [String(t.collides_with).split('|').join(', '), DIM]]));
+  // The tickets it never runs with, wrapped to the screen, each further line indented past the label.
+  if (t.collides_with) {
+    const label = 'Never runs with ';
+    wrap(String(t.collides_with).split('|').join(', '), ww - label.length)
+      .forEach((l, i) => out.push(segLine([[i ? pad('', label.length) : label, i ? null : BOLD], [l, DIM]])));
+  }
   if (t.result?.pr != null) {
     // A log that cannot be read says so on this line, never takes the ticket page down with it.
     let merge;

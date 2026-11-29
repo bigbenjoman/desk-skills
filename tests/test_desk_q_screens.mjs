@@ -247,6 +247,20 @@ t('AC3 AC8 its ticket page names the cloud cap that holds it',
 const cfHome = Q.overview(Q.loadRepos(NOW), { now: NOW, avail: 30 }).split('\n').find((l) => l.startsWith('  cloudfull ')) ?? '';
 t('AC3 AC8 home does not count the cloud-held ticket as ready with no free slot', [cfHome !== '', /ready with no free slot/.test(cfHome)], [true, false]);
 
+// ---- AC6: the ticket view fits the screen too: a long "Never runs with" list (issue-1711's ran to 194
+// columns, issue-1593's to 206) wraps to the width, every ticket it names still on the page.
+const MANY = range(30, (i) => `issue-${1700 + i}`);
+repo('collide', { conc: '2 / 3', tickets: { 'N-1': { state: 'triaged', collides_with: MANY.join('|') } } });
+const nShown = Q.loadRepos(NOW).filter((r) => r.name === 'collide');
+for (const w of WIDTHS) {
+  const page = plain(Q.ticketScreen(nShown[0], 'N-1', { now: NOW, width: w })).split('\n');
+  const never = page.slice(page.findIndex((l) => l.startsWith('Never runs with ')));
+  const end = never.findIndex((l, i) => i > 0 && !l.startsWith(' '.repeat(16)));
+  const listed = (end < 0 ? never : never.slice(0, end)).join(' ');
+  t(`AC6 ticket view at ${w}: no line runs past the edge, the "Never runs with" list wrapped and whole`,
+    [page.filter((l) => l.length > w), never.length > 1 && never[1].startsWith(' '.repeat(16)), MANY.every((k) => listed.includes(k))], [[], true, true]);
+}
+
 // ---- AC6: a stopped batch's sentences (the lost loop, naming a long session, and how to resume) are
 // cut with … rather than wrapped; the comment 18:00 case of an overdue pass names the session.
 const stoppedState = repo('stopped', { conc: '2 / 3', tickets: { 'P-1': { state: 'triaged' } } });

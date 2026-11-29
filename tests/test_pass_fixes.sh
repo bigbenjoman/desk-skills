@@ -98,6 +98,31 @@ check "DS-278 AC5 the ticket records it stuck, and it is put to the person" \
 # The driver stops here: from now on nothing merges or reruns in batch f.
 rm -rf "$T/state-f/merge-driver.lock.d"; export DESK_CONFIG="$T/config-f.md"
 
+# ---- issue-1747: with no merge driver to rerun its checks, a red PR with a try left gets it at once.
+# Its own queue, so F-5's single rerun above stays the driver's for DS-280 below.
+wasnd="$DESK_CONFIG|$DESK_QUEUE|$DESK_AUTOPILOT_STATE"
+export DESK_QUEUE="$T/queue-nd.json" DESK_AUTOPILOT_STATE="$T/state-nd"
+mkdir -p "$T/state-nd/logs" "$T/state-nd/merge-driver"
+q init nd; q set-batch concurrency=5
+for k in 1 2 3; do q add "ND-$k"; q set "ND-$k" state=done lane=A "branch=fix/ND-$k"; done
+q set ND-1 result.pr=720; fx 720 "$H1" MERGEABLE tests:SUCCESS Lint:FAILURE:920
+q set ND-2 result.pr=721; fx 721 "$H1" MERGEABLE tests:SUCCESS Lint:FAILURE:921; printf 'Lint\n' > "$T/state-nd/merge-driver/reruns-721-$H1"
+: > "$T/spawns"; out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1747 no merge driver: a red PR with no rerun and no tries gets fix try 1 at once" \
+  '[ "$(field ND-1 state)" = "\"triaged\"" ] && [ "$(field ND-1 fix.try)" = 1 ] && echo "$out" | grep -q "fix try 1 of 2: ND-1 requeued for PR #720"'
+check "issue-1747 no merge driver: one rerun so far does not hold the try either" \
+  '[ "$(field ND-2 state)" = "\"triaged\"" ] && [ "$(field ND-2 fix.try)" = 1 ] && echo "$out" | grep -q "fix try 1 of 2: ND-2 requeued for PR #721"'
+# The driver holds its lock under the merge grant, but §3 ci-rerun is not yes, so it reruns nothing.
+sed -e 's/^| `autopilot-workers` .*$/&\n| `ci-rerun` | Re-run CI | `no` | `no` |\n| `autopilot-merge` | Merge driver | `yes` | `yes` |\n| `pr-merge-green` | Merge green PRs | `yes` | `yes` |/' "$T/config-f.md" > "$T/config-fdn.md"
+export DESK_CONFIG="$T/config-fdn.md"
+mkdir -p "$T/state-nd/merge-driver.lock.d"; echo $$ > "$T/state-nd/merge-driver.lock.d/pid"
+q set ND-3 result.pr=722; fx 722 "$H1" MERGEABLE tests:SUCCESS Lint:FAILURE:922
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1747 a driver holding its lock without ci-rerun reruns nothing: the try goes at once" \
+  '[ "$(field ND-3 state)" = "\"triaged\"" ] && [ "$(field ND-3 fix.try)" = 1 ] && echo "$out" | grep -q "fix try 1 of 2: ND-3 requeued for PR #722"'
+rm -rf "$T/state-nd/merge-driver.lock.d"
+IFS='|' read -r DESK_CONFIG DESK_QUEUE DESK_AUTOPILOT_STATE <<< "$wasnd"; export DESK_CONFIG DESK_QUEUE DESK_AUTOPILOT_STATE
+
 # ---- A Review gate failure a change on the branch may clear goes to a worker before the person. The
 # fake gh also answers a job's annotations from $T/fx/notes-<job>.json; the lines are the recorded
 # studia-web gate's, and desk's own review-gate.mjs's for the verdict.
