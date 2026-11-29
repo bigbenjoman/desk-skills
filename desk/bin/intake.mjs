@@ -473,9 +473,10 @@ function reasonsAgainst(rec, holds) {
   for (const b of holds.failed) reasons.push(`blocked by ${b}, which failed in the batch: requeue or drop it, or settle the link`);
   reasons.push(...holds.ask);
   // A ticket refused as already covered puts its one question wherever it is refused (standing intake and
-  // a feature batch's join as well as by hand), so the refusal is never left with nothing to answer.
-  const covered = reasons.length ? coveredRefusal(rec) : null;
-  if (covered) askCovered(E.stateDir(), rec.ticket, covered);
+  // a feature batch's join as well as by hand), so the refusal is never left with nothing to answer. Only
+  // where coverage is one of its reasons: the person's own step (labelPark) is never refused on it.
+  const covered = coveredRefusal(rec);
+  if (covered && reasons.includes(coveredWhy(covered))) askCovered(E.stateDir(), rec.ticket, covered);
   return reasons;
 }
 
