@@ -3,8 +3,9 @@
 import { useEffect, useState } from 'react';
 import { Icon } from './icons.jsx';
 import { SCREENS, ticketPath } from './routes.js';
-import { andList, dayTime, defaultSub, paceOf, step, useNow, usageBadge, windowWord } from './usage-figures.js';
-import { plural } from './words.js';
+import { dayTime } from './system.jsx';
+import { defaultSub, paceOf, step, useNow, usageBadge, windowWord } from './usage-figures.js';
+import { andList, plural } from './words.js';
 
 export const SERVER = '127.0.0.1:4823';
 // Below this width the window is Compact: Standard's sidebar, list and detail pane need 1192 px.

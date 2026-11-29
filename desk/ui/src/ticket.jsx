@@ -7,6 +7,7 @@ import { Icon } from './icons.jsx';
 import { TicketLink } from './frame.jsx';
 import { ticketPath } from './routes.js';
 import { clock, dayClock } from './system.jsx';
+import { andList } from './words.js';
 import { GateBlock, isJiraWrite } from './gate.jsx';
 
 export const NO_FILES = 'No files listed. The worker decides scope.';
@@ -27,7 +28,6 @@ const TEXT = { run: 'text-run', ready: 'text-ready', merge: 'text-merge', wait: 
 
 const capital = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 const sentence = (s) => (/[.!?]$/.test(s) ? s : `${s}.`);
-const listed = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
 // "4/9 verify" as the page says it: "4/9 Verify".
 const stageName = (label) => String(label).replace(/^(\S+)\s+(\S)/, (_, n, c) => `${n} ${c.toUpperCase()}`);
 const stageText = (s) => (s ? `stage ${stageName(s.label)}${s.at ? ` since ${clock(s.at)}` : ''}` : 'stage not reported yet');
@@ -50,7 +50,7 @@ export function stateLine(t) {
       : { tone, lead: 'Starts when a worker is free.', rest: t.wait ? sentence(capital(t.wait)) : '' };
     case 'waiting': {
       const b = t.behind ?? [];
-      const rest = b.length ? `behind ${listed(b.map((x) => `${x.key}${x.state ? ` (${[x.state, x.stage && `stage ${x.stage}`].filter(Boolean).join(', ')})` : ''}`))}.`
+      const rest = b.length ? `behind ${andList(b.map((x) => `${x.key}${x.state ? ` (${[x.state, x.stage && `stage ${x.stage}`].filter(Boolean).join(', ')})` : ''}`))}.`
         : t.hold?.text ? sentence(t.hold.text) : 'it waits for the next pass.';
       return { tone, lead: 'Moves by itself:', rest };
     }

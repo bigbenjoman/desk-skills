@@ -15,19 +15,10 @@ export function useNow(ms = 30_000) {
   return now;
 }
 
-// "Tue 08:00": a reset or a projection, its weekday and its time.
-export function dayTime(ms) {
-  const d = new Date(ms);
-  return `${d.toLocaleDateString('en-GB', { weekday: 'short' })} ${clock(ms)}`;
-}
-
 // A limit's window as the screen names it, "7-day"; null for a limit no window is named for (a hold
 // whose type is `unknown`), which the copy then calls the usage limit.
 const WINDOW_WORD = { five_hour: '5-hour', seven_day: '7-day' };
 export const windowWord = (type) => WINDOW_WORD[type] ?? null;
-
-// "a", "a and b", "a, b and c".
-export const andList = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
 
 // The Claude subscription repos run on when nothing pins them, or null.
 export const defaultSub = (subs) => subs?.claude?.find((s) => s.state === 'default') ?? null;

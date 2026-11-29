@@ -5,7 +5,7 @@
 // cause are answered as a group, one record per checked member in turn; drop takes an inline confirm.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { COMPACT_BELOW, ExternalLink, TicketLink, useWidth, waited } from './frame.jsx';
-import { Button, clock, Command, useCopy, WriteButton } from './system.jsx';
+import { Button, clock, Command, dayTime, useCopy, WriteButton } from './system.jsx';
 import { GateBlock } from './gate.jsx';
 import { useKept } from './kept.js';
 
@@ -50,7 +50,6 @@ export function recordCommand(item, action, text = '') {
 }
 
 // A time as a weekday and a clock, Tue 08:00.
-const dayTime = (at) => `${new Date(at).toLocaleDateString('en-GB', { weekday: 'short' })} ${clock(at)}`;
 
 // Actions the record route does not take here: override and move name an argument of their own, and a
 // base push's approve gets a confirm of its own first. They stay copy-only. A drop records here, after

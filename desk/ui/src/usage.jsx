@@ -5,7 +5,9 @@
 // loop keeps fresh; drawn again every 30 s so the stamp and the pace move with the clock.
 import { useEffect } from 'react';
 import { Icon } from './icons.jsx';
-import { andList, dayTime, defaultSub, level, paceOf, probeStamp, useNow, weekLimit, windowWord } from './usage-figures.js';
+import { dayTime } from './system.jsx';
+import { defaultSub, level, paceOf, probeStamp, useNow, weekLimit, windowWord } from './usage-figures.js';
+import { andList } from './words.js';
 
 const FILL = { done: 'bg-done', needs: 'bg-needs-solid', fail: 'bg-fail' };
 const TEXT = { done: 'text-done', needs: 'text-needs', fail: 'text-fail' };

@@ -21,6 +21,8 @@ export const dayClock = (at, today = 'today ') => {
   return new Date().toDateString() === d.toDateString() ? `${today}${clock(at)}`
     : `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${clock(at)}`;
 };
+// A time with its weekday, Tue 08:00: a reset or a projection.
+export const dayTime = (at) => `${new Date(at).toLocaleDateString('en-GB', { weekday: 'short' })} ${clock(at)}`;
 
 const BUTTON = {
   primary: 'border-primary bg-primary text-primary-fg',
