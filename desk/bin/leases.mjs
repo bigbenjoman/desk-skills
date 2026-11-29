@@ -10,7 +10,9 @@
 //                               to wait. A lock run's queued, grant, refuse and gave-up lines carry its
 //                               wait (waitFields), whatever the slot kind's mode. With a kind on, a
 //                               queued run's place: rejoin (a run taking back the place it gave up)
-//                               and drop (a place whose owner exited, or whose rejoin time passed). A
+//                               and drop (a place whose owner exited, or whose rejoin time passed), and
+//                               would-reorder (lock-priority-repair in log: a repair's want, which `on`
+//                               puts ahead of the standing ones, is logged once, the order unchanged). A
 //                               lock run's grant line names the release that took it (`release`)
 //
 // <dir> is DESK_LEASE_DIR, else ~/.desk-autopilot/machine. A lease's owner is a pid and that process's
@@ -371,6 +373,8 @@ function sweepWants(store, log, starts, t) {
   });
   if (!store.wants.length) delete store.wants;
 }
+// The fields a repair's want carries (lock-priority.mjs): its class, and the lever's mode where it queued.
+const repairOf = (q) => (q.priority === 'repair' && q.reorder && q.reorder !== 'off' ? { priority: 'repair', reorder: q.reorder } : {});
 // The want of a request owned by `owner`: its own live one, else a given-up place from the same
 // worktree and command, taken back with its arrival, else a new one at the back.
 function joinQueue(store, log, req, p, owner, t) {
@@ -382,10 +386,11 @@ function joinQueue(store, log, req, p, owner, t) {
   if (back) {
     log({ event: 'rejoin', ...wantBrief(back), was: back.owner, left: back.left, owner });
     delete back.left;
-    return Object.assign(back, { owner, units: req.units, label: req.label, express: !!q.express });
+    delete back.priority; delete back.reorder; delete back.reorderLogged;
+    return Object.assign(back, { owner, units: req.units, label: req.label, express: !!q.express, ...repairOf(q) });
   }
   const w = { want: `W-${randomBytes(5).toString('hex')}`, kind: req.kind, pool: p.pool, key: p.key, units: req.units, owner, label: req.label,
-    worktree: q.worktree, cmd: q.cmd, arrived: new Date(t).toISOString(), express: !!q.express };
+    worktree: q.worktree, cmd: q.cmd, arrived: new Date(t).toISOString(), express: !!q.express, ...repairOf(q) };
   wants.push(w);
   return w;
 }
@@ -486,7 +491,15 @@ export function tryAcquire(req, { env, dir = leaseDir(), caps = capacities(env),
     if (!(req.queue && owner && mode === 'on')) return place(store, log, req, p, owner, t, { mode, final: req.final, waited: req.waited, note, outside: off });
     sweepWants(store, log, starts, t);
     const w = joinQueue(store, log, req, p, owner, t);
-    const live = store.wants.filter((x) => x.pool === p.pool && x.left == null).sort(byArrival);
+    const inOrder = store.wants.filter((x) => x.pool === p.pool && x.left == null).sort(byArrival);
+    // A repair's want (lock-priority.mjs) goes ahead of the standing ones, behind older repairs. With the
+    // lever on the queue is that order; in log, it stays the arrival order and the would-be place is logged once.
+    const byPriority = [...inOrder.filter((x) => x.priority === 'repair'), ...inOrder.filter((x) => x.priority !== 'repair')];
+    const live = inOrder.some((x) => x.priority === 'repair' && x.reorder === 'on') ? byPriority : inOrder;
+    if (w.priority === 'repair' && w.reorder === 'log' && !w.reorderLogged && byPriority.indexOf(w) < inOrder.indexOf(w)) {
+      w.reorderLogged = true;
+      log({ event: 'would-reorder', ...wantBrief(w), position: inOrder.indexOf(w) + 1, would_position: byPriority.indexOf(w) + 1, waiting: inOrder.length });
+    }
     const i = live.indexOf(w);
     const ahead = live.slice(0, i).reduce((n, x) => n + x.units, 0);
     const { held } = heldIn(store, p, off);

@@ -7,7 +7,8 @@
 import * as MS from './merge-stages.mjs';
 import { fmtHours } from './stuck-time.mjs';
 import { andList } from './desk-q-model.mjs';
-import { DECISION_RULE, GUARDRAILS, KEPT_STATES as KEPT, REGISTRY, isValued } from './lever-registry.mjs';
+import { DECISION_RULE, KEPT_STATES as KEPT, REGISTRY, TESTING_STATES, fixTriesLimit, isValued } from './lever-registry.mjs';
+import { DAY_MS, addDays } from './day-keys.mjs';
 
 // An age in seconds as words, for the view model and the page alike: "3 hours ago". `short` gives
 // minutes as "min", as the page's header does. Runs in the browser too, so it uses nothing from outside
@@ -31,8 +32,14 @@ export function pageAge(generatedAt, now) {
   return { state: s > 26 * 3600 ? 'old' : s > 3600 ? 'stale' : 'fresh', s, words: ageWords(s, true) };
 }
 
-// The banner for an age, empty while the page is fresh. Runs in the browser too.
-export function bannerHtml(age, since) {
+// The banner for an age, empty while the page is fresh. `failed`, when the builds since this one have
+// failed, is { at, ts, why } as failureNote words it, and its banner comes first while that failure is
+// under an hour old at `now`: a running supervisor tries again every few minutes, so an older one means
+// nothing has tried since, and the age banner says the supervisor may have stopped. Runs in the browser too.
+export function bannerHtml(age, since, failed, now) {
+  if (failed && now - Date.parse(failed.ts) <= 3600 * 1000) {
+    return `<div role="status" class="banner banner-stale"><span class="banner-title"><span class="dot" style="background:#D97706"></span>Levers couldn’t update at ${esc(failed.at)}</span><span class="banner-body">${esc(failed.why)} You’re seeing the build from ${since}. Press <span class="key">v</span> in desk-q to try again.</span></div>`;
+  }
   if (age.state === 'stale') {
     return `<div role="status" class="banner banner-stale"><span class="banner-title"><span class="dot" style="background:#D97706"></span>Updated ${age.words}</span><span class="banner-body">The supervisor may have stopped, so these numbers may be behind. Press <span class="key">v</span> in desk-q to rebuild the page.</span></div>`;
   }
@@ -81,13 +88,19 @@ const pctCell = (v) => (v == null ? DASH : `${v > 0 ? '+' : v < 0 ? MINUS : ''}$
 const basename = (p) => String(p ?? '').split('/').pop();
 const count = (n) => Number(n).toLocaleString('en-GB');
 
-const fmt = (tz, opts) => new Intl.DateTimeFormat('en-GB', { timeZone: tz, ...opts });
+// One formatter per zone and set of options, since making one costs far more than formatting with it.
+const formats = new Map();
+const fmt = (tz, opts) => {
+  const key = `${tz}|${JSON.stringify(opts)}`;
+  if (!formats.has(key)) formats.set(key, new Intl.DateTimeFormat('en-GB', { timeZone: tz, ...opts }));
+  return formats.get(key);
+};
 const clock = (iso, tz) => fmt(tz, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(iso));
 const dayMonth = (iso, tz) => fmt(tz, { day: 'numeric', month: 'short' }).format(new Date(iso));
 const when = (iso, tz) => `${dayMonth(iso, tz)}, ${clock(iso, tz)}`;
 const since = (iso, tz) => `${fmt(tz, { weekday: 'short' }).format(new Date(iso))} ${when(iso, tz)}`;
 // A calendar day key (YYYY-MM-DD) as "6 Nov".
-const dayLabel = (k) => dayMonth(`${k}T12:00:00Z`, 'UTC');
+export const dayLabel = (k) => dayMonth(`${k}T12:00:00Z`, 'UTC');
 const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 const isoWeek = (k) => {
   const d = new Date(`${k}T00:00:00Z`);
@@ -97,8 +110,10 @@ const isoWeek = (k) => {
 };
 
 // ---- the four trend metrics, as the page titles and formats them ------------------------------------------
-const fixLimit = (base) => (base == null ? null : Math.round(base * GUARDRAILS['fix-tries-parks'].margin.max_rate_ratio * 100) / 100);
-// `sub` words a card's one-line description from its baseline and whether the view keyed its days by
+// The fix tries limit, as the view sets it; a view saved before it carried one gets the same figure
+// from its baseline.
+const limitOf = (metric) => (metric.limit === undefined ? fixTriesLimit(metric.baseline?.value) : metric.limit?.value ?? null);
+// `sub` words a card's one-line description from its metric and whether the view keyed its days by
 // the day each ticket merged.
 const perTicket = (merged) => (merged ? 'per merged ticket, by the day it merged' : 'per accepted ticket');
 const METRICS = Object.freeze({
@@ -107,8 +122,8 @@ const METRICS = Object.freeze({
   prompts: { title: 'Permission Prompts per Start', tile: 'Prompts per start', sub: (_, merged) => `Times a worker was blocked asking to run a command${merged ? ', per start, by the day its ticket merged' : ''}`, scale: 1, v: (x) => x.toFixed(1), pre: '', post: '' },
   fixes: {
     title: 'Fix Tries per Ticket', tile: 'Fix tries per ticket', scale: 1, v: (x) => x.toFixed(2), pre: '', post: '', minStep: 0.01,
-    sub: (base, merged) => {
-      const limit = fixLimit(base) == null ? null : `Must stay under ${fixLimit(base).toFixed(2)} for a lever to be kept`;
+    sub: (metric, merged) => {
+      const limit = limitOf(metric) == null ? null : `Must stay under ${limitOf(metric).toFixed(2)} for a lever to be kept`;
       if (!merged) return limit ?? 'Fix tries per accepted ticket';
       return limit ? `${cap(perTicket(true))}. ${limit}` : `Fix tries ${perTicket(true)}`;
     },
@@ -123,7 +138,7 @@ function rag(key, metric, over = 'last_week') {
   const vs = metric.callouts[`${over}_vs_before_pct`];
   const better = vs != null && vs <= -1;
   if (key === 'fixes') {
-    const limit = fixLimit(metric.baseline.value);
+    const limit = limitOf(metric);
     const last = metric.callouts[over];
     if (limit == null || last == null) return { c: C.grey, label: 'Grey: no comparison yet', words: 'No comparison yet' };
     if (last > limit) return { c: C.amber, label: `Amber: over the ${limit.toFixed(2)} limit`, words: `Over the ${limit.toFixed(2)} limit`, ink: C.amberInk };
@@ -208,13 +223,12 @@ function panel(o, { labels, vals, ends, base, m, x0, x1, side, every, first }) {
 }
 
 // The last day of a week starting on `k`, and of the month `m` (YYYY-MM), as day keys.
-const weekEnd = (k) => new Date(Date.parse(`${k}T00:00:00Z`) + 6 * 86_400_000).toISOString().slice(0, 10);
+const weekEnd = (k) => addDays(k, 6);
 const monthEnd = (m) => new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)), 0)).toISOString().slice(0, 10);
 
 // Where each change log entry lands on a panel: `keys` are the panel's day keys (a day's, or a week's
 // first day with `span` 7), x0..x1 its plot. A change before the first is left off; one after the last
 // sits on the right edge. -> [{ e, x }]
-const DAY_MS = 86_400_000;
 function markXs(entries, keys, span, x0, x1) {
   if (!keys.length) return [];
   const dx = (x1 - x0) / keys.length;
@@ -293,7 +307,7 @@ function wbrCard(key, metric, shown, marks) {
   });
   return `<article class="card wbr" data-metric="${key}">
 <div class="wbr-head"><div></div><h3>${esc(m.title)}</h3><div class="wbr-rag"><span class="rag" role="img" aria-label="${esc(r.label)}" title="${esc(r.label)}" style="background:${r.c}"></span></div></div>
-<p class="muted wbr-sub">${esc(m.sub(metric.baseline.value, metric.keyed_by === 'merged_at'))}</p>
+<p class="muted wbr-sub">${esc(m.sub(metric, metric.keyed_by === 'merged_at'))}</p>
 ${chart(key, metric, 'wbr', shown, marks)}
 ${chart(key, metric, 'days', shown, marks)}
 <div class="callouts">${cells.map((k) => `<div class="callout"><span class="callout-l">${esc(k.l)}</span><span class="callout-v mono" style="color:${k.c}">${esc(k.v)}</span></div>`).join('')}</div>
@@ -626,7 +640,7 @@ function leverRows(v, repo = null) {
     const evalCells = l.cells.filter((c) => c.sample);
     const status = needs.some((n) => n.lever === l.lever) ? 'needs'
       : evalCells.some((c) => KEPT.includes(c.state)) ? 'kept'
-        : evalCells.some((c) => c.state === 'trial') ? 'testing'
+        : evalCells.some((c) => TESTING_STATES.includes(c.state)) ? 'testing'
           : l.cells.some((c) => c.state === 'pinned') ? 'pinned'
             : l.cells.length && l.cells.every((c) => c.state === 'error') ? 'error' : 'off';
     const main = [...evalCells].sort((a, b) => (KEPT.includes(b.state) - KEPT.includes(a.state)) || ((b.sample.n ?? -1) - (a.sample.n ?? -1)))[0] ?? null;
@@ -647,7 +661,7 @@ const repoWord = (c, tz) => {
   if (c.state === 'error') return { t: `${c.repo}: ${DASH}, couldn’t read`, c: C.grey };
   if (c.turned_off_at) return { t: `${c.repo}: turned off by desk, ${dayMonth(c.turned_off_at, tz)}`, c: C.grey };
   if (KEPT.includes(c.state)) return { t: `${c.repo}: kept`, c: C.green };
-  if (c.state === 'trial') return { t: `${c.repo}: testing`, c: C.blue };
+  if (TESTING_STATES.includes(c.state)) return { t: `${c.repo}: testing`, c: C.blue };
   if (c.state === 'pinned') return { t: `${c.repo}: on by hand`, c: C.green };
   if (c.state === 'not_enrolled') return { t: `${c.repo}: not enrolled`, c: C.grey };
   // The short status in the cell, the precondition's rationale on hover.
@@ -822,7 +836,7 @@ function leverTable(v, today) {
 
 // ---- the change list ---------------------------------------------------------------------------------------------
 const you = (e) => e.actor && !['controller', 'supervisor', 'desk'].includes(e.actor);
-function changeWhat(e) {
+export function changeWhat(e) {
   // A change the view merged from one per lever names every lever it was recorded for.
   const many = (e.levers?.length ?? 0) > 1;
   const lever = many ? andList(e.levers) : e.lever ?? 'a lever';
@@ -891,8 +905,11 @@ function logHead(e) {
     const label = cap(String(e.row ?? 'A config').replace(/^§\S+\s*/, ''));
     return { title: `${label} row${e.repo ? ` in ${e.repo}` : ''}: ${rowItems(e.from)} to ${rowItems(e.to)}`, meta: `Config ${e.row ?? ''}${where}` };
   }
-  return { title: e.from ? `Claude Code ${e.from} to ${e.to}` : `Claude Code ${e.to}`, meta: `First worker start on the new version${where}` };
+  return { title: claudeTitle(e), meta: `First worker start on the new version${where}` };
 }
+// A Claude Code version change in words, each version without the " (Claude Code)" `claude --version` adds.
+const bare = (v) => String(v).replace(/\s*\(Claude Code\)$/, '');
+export const claudeTitle = (e) => (e.from ? `Claude Code ${bare(e.from)} to ${bare(e.to)}` : `Claude Code ${bare(e.to)}`);
 
 // "Too early" with the count while either side has fewer than MIN_SIDE tickets; null once both have.
 function tooEarly(e) {
@@ -1141,13 +1158,16 @@ button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid #11
 const SCRIPT = `(function () {
 var ageWords = ${ageWords.toString()};
 var pageAge = ${pageAge.toString()};
+var esc = ${esc.toString()};
 var bannerHtml = ${bannerHtml.toString()};
 var data = JSON.parse(document.getElementById('levers-view').textContent);
+var build = document.getElementById('levers-build');
+var failed = build ? JSON.parse(build.textContent) : null;
 var banner = document.getElementById('age-banner');
 function tick() {
   var a = pageAge(data.generated_at, Date.now());
   document.getElementById('age-words').textContent = a.words;
-  banner.innerHTML = bannerHtml(a, banner.getAttribute('data-since'));
+  banner.innerHTML = bannerHtml(a, banner.getAttribute('data-since'), failed, Date.now());
   document.body.setAttribute('data-age', a.state);
 }
 tick();
@@ -1287,8 +1307,40 @@ ${howDesk()}
 </main>
 </div></div></div>
 <script type="application/json" id="levers-view">${inlineJson(view)}</script>
+<script type="application/json" id="levers-build">null</script>
 <script>${SCRIPT}</script>
 </body>
 </html>
 `;
+}
+
+// A failed build as the page's banner words it: { at, ts, why }, `at` its time in `tz` and `ts` as ISO.
+// `failed` is build.json's: { at, reason, limit_ms, error, where }, `reason` 'timeout' or 'error'; a
+// timeout's `where` is already its sentence ("the build ran out of time after 2 minutes").
+export function failureNote(failed, tz = 'UTC') {
+  const at = Number.isNaN(Date.parse(failed.at)) ? 'an unknown time' : clock(failed.at, tz);
+  const why = failed.reason === 'timeout' ? `${String(failed.where ?? 'the build ran out of time').replace(/^./, (c) => c.toUpperCase())}.`
+    : failed.error?.file ? `It couldn’t read ${failed.where}.` : `The build stopped with an error: ${failed.where}.`;
+  return { at, ts: failed.at, why };
+}
+
+// The view a page rendered by renderPage carries, or null where it has none that parses.
+export function pageView(html) {
+  try { return JSON.parse(/<script type="application\/json" id="levers-view">([^]*?)<\/script>/.exec(html)[1]); } catch { return null; }
+}
+
+// A page rendered by renderPage, marked with the builds that failed since it: its banner names the
+// failure (`note`, as failureNote words it, or null to clear it), drawn as of `now`, and the rest is
+// untouched. A page rendered before pages carried a failure is rendered again from its own view first,
+// so its script draws the failure too.
+export function withFailure(html, note, { now = Date.now() } = {}) {
+  const view = pageView(html);
+  if (view && !html.includes('<script type="application/json" id="levers-build">')) {
+    try { html = renderPage(view); } catch { /* the banner alone */ }
+  }
+  const since = /<div id="age-banner" data-since="([^"]*)">/.exec(html)?.[1] ?? '';
+  const age = view ? pageAge(view.generated_at, now) : { state: 'fresh' };
+  return html
+    .replace(/<script type="application\/json" id="levers-build">[^<]*<\/script>/, () => `<script type="application/json" id="levers-build">${note ? inlineJson(note) : 'null'}</script>`)
+    .replace(/(<div id="age-banner" data-since="[^"]*">)(?:<div role="[^"]*" class="banner[^"]*">[^]*?<\/span><\/div>)?(<\/div>)/, (_, open, close) => `${open}${bannerHtml(age, since, note, now)}${close}`);
 }

@@ -17,6 +17,9 @@ export AUTOPILOT_LOCK_QUEUE=off
 # So does its person-in-use reading (person-use.mjs), which reads this machine's real processes: the
 # suites that test it set a fixture with AUTOPILOT_PERSON_USE_PS and turn it back on.
 export AUTOPILOT_PERSON_USE=off
+# And its worker-cap reading (worker-cap.mjs), which reads this machine's real memory and rewrites the
+# machine profile: test_worker_cap.mjs tests it on fixtures.
+export AUTOPILOT_WORKER_CAP=off
 # Every bash suite runs under the bash running the caller, so `/bin/bash tests/run.sh` tests 3.2.
 # shellcheck disable=SC2034  # read by the caller
 SH="${BASH:-bash}"

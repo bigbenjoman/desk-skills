@@ -347,9 +347,9 @@ const saved = (name, hits) => writeFileSync(join(stateOf(name), 'eta.jsonl'), hi
 // ---- AC3: 31 of the last 40 merged before their could-run-to time; 5 older misses do not count
 repo('hits', 3700, { tickets: { 'X-1': { state: 'triaged' } }, sizes: { 'X-1': 'M' }, history: range(12, (i) => ['M', 2 + (i % 5)]) });
 saved('hits', [...range(5, () => false), ...range(40, (i) => i % 40 >= 9)]);
-const RATE = '78% shipped before their could-run-to time (last 40 tickets) · median error +1.0 h late, 1.0 h either way';
+const RATE = '78% shipped before their could-run-to time (last 40 tickets) · median error +1.0 h late · 80% within 1.0 h';
 t('DS-162 AC3 (DS-218 AC8): the Timeline\'s forecast line, under the Queue\'s header, gives the hit rate',
-  Q.timelineScreen(Q.loadRepos(FIXED), 'acme__hits', { now: FIXED }).split('\n')[3].endsWith(` │ hit rate  ${RATE}`), true);
+  Q.timelineScreen(Q.loadRepos(FIXED), 'acme__hits', { now: FIXED }).split('\n')[4], `hit rate  ${RATE}`);
 t('DS-162 AC3: and so does --plain', Q.run(['ships', 'hits', '--plain'], { now: FIXED }).split('\n').slice(0, 3).includes(RATE), true);
 
 // ---- AC4: no pass for 15 minutes stops the dates
@@ -397,7 +397,9 @@ t('DS-185 AC3: no STARTS or SHIPS cell reads paused, and running rows start "run
 const CARRY_ON = ['Running workers carry on, but nothing new starts and stages are not updated.', 'To resume: run /desk-autopilot in gone.'];
 t('DS-185 AC3 (DS-188 AC6, DS-215 AC5): the header says passes stopped, when, what carries on, and how to resume',
   [/^■ stopped · 22m {2}last pass 18:29 │ workers 2 of 2 · cap \d+ · machine \d+ of 100 │ batch gone$/.test(gone.split('\n')[2]), gone.split('\n').slice(3, 5)], [true, CARRY_ON]);
-t('DS-185 AC3: an overdue next pass is named', /^■ stopped · 40m {2}last pass 18:11, next was due 18:36 │ /.test(overdue.split('\n')[2]), true);
+t('DS-185 AC3: an overdue next pass is named', /^■ loop stopped · 40m {2}last pass 18:11, next was due 18:36 │ /.test(overdue.split('\n')[2]), true);
+// issue-1747: a session's batch whose next pass is overdue says its loop stopped, as a problem, before how to resume.
+t('issue-1747 an overdue next pass says the loop stopped and the session to restart', overdue.split('\n')[3], 'The next pass was due at 18:36 and has not run: the loop stopped.');
 t('DS-185 AC4: a running row\'s stage is as of the last pass', /\sB-2\s+● running\s+stage 0\/9 as of 18:29\s/.test(bRow(waiting, 'B-2')), true);
 t('DS-185 AC5: a ready row with every worker busy says it waits for one', /\sB-3\s+○ ready\s+waits for a worker \(2 of 2 busy\)\s/.test(bRow(waiting, 'B-3')), true);
 // issue-1543 AC5: a ready row the last pass held behind running tickets on a shared file's budget names
@@ -417,7 +419,9 @@ t('issue-1543 AC5: a ready row the last pass held on shared files names its hold
 t('issue-1543 AC5: a collision the last pass did not hold on still waits for a worker', /\sB-4\s+○ ready\s+waits for a worker \(2 of 2 busy\)\s/.test(bRow(shared, 'B-4')) || bRow(shared, 'B-4'), true);
 t('issue-1543 AC5: a holder no longer running holds nothing', /\sB-5\s+○ ready\s+waits for a worker \(2 of 2 busy\)\s/.test(bRow(shared, 'B-5')) || bRow(shared, 'B-5'), true);
 t('issue-1543 AC5: a handoff of this batch waiting for its next session is named as a holder', /\sB-7\s+○ ready\s+waits for B-8 \(shared files\)\s/.test(bRow(shared, 'B-7')) || bRow(shared, 'B-7'), true);
-repo('sharedRoomy', 4650, { ...between, workers: 3, tickets: { ...between.tickets, 'B-4': { state: 'triaged', collides_with: 'B-2' } }, pass: FIXED - 2 * MIN });
+// No ready ticket ahead of B-4 takes the one free slot.
+const { 'B-3': _b3, ...noB3 } = between.tickets;
+repo('sharedRoomy', 4650, { ...between, workers: 3, tickets: { ...noB3, 'B-4': { state: 'triaged', collides_with: 'B-2' } }, pass: FIXED - 2 * MIN });
 t('issue-1543 AC5: with a free slot and no pass hold, a colliding ready row starts at the next pass', /\sB-4\s+○ ready\s+starts at the next pass\s/.test(bRow(Q.repoScreen(repoAt('sharedRoomy'), { now: FIXED, width: 200 }), 'B-4')), true);
 repo('roomy', 4630, { ...between, workers: 3, pass: FIXED - 2 * MIN });
 t('DS-185 AC5: with a free slot, a ready row starts at the next pass', /\sB-3\s+○ ready\s+starts at the next pass\s/.test(bRow(Q.repoScreen(repoAt('roomy'), { now: FIXED, width: 200 }), 'B-3')), true);
@@ -490,8 +494,8 @@ t('DS-185 AC7: a stopped batch\'s running row still reads running in ships', /^ 
 // ---- AC5: under 10 merged estimates, no percentage
 repo('few', 3900, { tickets: { 'F-1': { state: 'triaged' } }, sizes: { 'F-1': 'M' }, history: range(12, (i) => ['M', 2 + (i % 5)]) });
 saved('few', range(9, () => true));
-const fewHead = Q.timelineScreen(Q.loadRepos(FIXED), 'acme__few', { now: FIXED }).split('\n').slice(0, 4);
-t('DS-162 AC5: 9 merged estimates give no percentage, and say a rate needs 10', [fewHead.some((l) => l.includes('%')), fewHead[3].endsWith(' │ hit rate  none yet: 9 of the 10 saved estimates it needs')],
+const fewHead = Q.timelineScreen(Q.loadRepos(FIXED), 'acme__few', { now: FIXED }).split('\n').slice(0, 5);
+t('DS-162 AC5: 9 merged estimates give no percentage, and say a rate needs 10', [fewHead.some((l) => l.includes('%')), fewHead[4] === 'hit rate  none yet: 9 of the 10 saved estimates it needs'],
   [false, true]);
 
 // ==== DS-165: each epic dated as the moment its last child merges, inside the same runs.
@@ -604,8 +608,9 @@ const idleViews = { Timeline: Q.timelineScreen(Q.loadRepos(FIXED), 'acme__idle',
 t('DS-184 AC1-AC4: Timeline, By day, Epics and ships say nothing is left for autopilot, and not that dates are paused',
   Object.fromEntries(Object.entries(idleViews).map(([k, s]) => [k, [s.split(/\r?\n/).includes(k === 'ships' ? IDLE : IDLE_NOTE), /paused|passes stopped/i.test(s)]])),
   { Timeline: [true, false], 'By day': [true, false], Epics: [true, false], ships: [true, false] });
+// issue-1747: its parked tickets are work left, so it waits on you rather than reading nothing left.
 t('DS-184 AC5: the overview\'s ALL DONE BY for it does not read paused',
-  (Q.overview(Q.loadRepos(FIXED), { now: FIXED, avail: 30, all: true }).split('\n').find((l) => /^ {2}idle /.test(l)) ?? '').match(/\s(paused|nothing left)\s/)?.[1], 'nothing left');
+  (Q.overview(Q.loadRepos(FIXED), { now: FIXED, avail: 30, all: true }).split('\n').find((l) => /^ {2}idle /.test(l)) ?? '').match(/\s(paused|nothing left|waits on you)\s/)?.[1], 'waits on you');
 repo('idle1', 4710, { tickets: { 'J-1': { state: 'failed', park: { question: 'tests red' } } }, sizes: { 'J-1': 'M' }, history: hist12, pass: FIXED - 30 * MIN });
 t('DS-184 AC1: one ticket, none needing a session, reads in the singular with no session count',
   Q.timelineScreen(Q.loadRepos(FIXED), 'acme__idle1', { now: FIXED }).split('\n').includes('note  idle1        nothing left for autopilot, as 1 ticket needs you.'), true);
@@ -968,6 +973,34 @@ t('issue-1621 AC2 Costs lists each session the pass ended this week, newest firs
     endedCosts.indexOf(endedRow('CL-7')) < endedCosts.indexOf(endedRow('CL-5')), endedRow('CL-4')], [true, true, true, true, true, '']);
 const endedJson = JSON.parse(JSON.stringify(Q.costsJson(Q.loadRepos(FIXED), {}, { now: FIXED, costs: { exists: false, entries: [] }, cache: {} })));
 t('issue-1621 AC2 desk-q --json costs carries them too', (endedJson.data?.cloudEnded ?? endedJson.cloudEnded ?? []).map((x) => `${x.key}:${x.state}`).join(), 'CL-7:end failed,CL-6:pushed after,CL-5:ended');
+
+// ---- issue-1747 AC4: a ready ticket starts at the next pass while a slot is free for it, local or cloud
+const ahead1747 = [{ key: 'W-1', k: 'waiting', size: 'M', held: [], collides: [] }, { key: 'R-1', k: 'ready', size: 'M', held: [], collides: [], now: true }];
+const f1747 = E.forecast({ rows: ahead1747, workers: 1, history: hist10, now: FIXED, start: FIXED + 10 * MIN });
+t('issue-1747 AC4 a ready ticket takes the slot free at the next pass, before a waiting one ahead of it in the queue',
+  [f1747.T['R-1'].start, f1747.T['W-1'].start > f1747.T['R-1'].start], [FIXED + 10 * MIN, true]);
+const c1747 = E.forecast({ rows: [{ key: 'L-1', k: 'running', size: 'M', stage: '3/9', held: [], collides: [] }, { key: 'C-9', k: 'ready', size: 'M', held: [], collides: [], cloud: true, now: true },
+  { key: 'L-2', k: 'ready', size: 'M', held: [], collides: [], now: true }], workers: 1, history: hist10, now: FIXED, start: FIXED + 5 * MIN, cloudSlots: 1 });
+t('issue-1747 AC4 a cloud ticket starts at the next pass in a free cloud session while the one worker is busy; a local one waits for the worker',
+  [c1747.T['C-9'].start, c1747.T['L-2'].start > FIXED + 5 * MIN], [FIXED + 5 * MIN, true]);
+// issue-1747 AC4: a cloud session needs no worker, so with workers at 0 a cloud ticket is still dated
+// at the next pass; a local one, or a cloud one with no session for it, is not.
+const z1747 = E.forecast({ rows: [{ key: 'C-9', k: 'ready', size: 'M', held: [], collides: [], cloud: true, now: true },
+  { key: 'L-2', k: 'ready', size: 'M', held: [], collides: [], now: true }], workers: 0, history: hist10, now: FIXED, start: FIXED + 5 * MIN, cloudSlots: 1 });
+t('issue-1747 AC4 with 0 workers a cloud ticket starts at the next pass in a free cloud session; a local one has no date',
+  [z1747.T['C-9']?.start, z1747.T['L-2'] ?? null], [FIXED + 5 * MIN, null]);
+const zc1747 = E.forecast({ rows: [{ key: 'C-9', k: 'ready', size: 'M', held: [], collides: [], cloud: true, now: true }], workers: 0, history: hist10, now: FIXED, start: FIXED + 5 * MIN, cloudSlots: 0 });
+t('issue-1747 AC4 with 0 workers and no cloud session free, a cloud ticket has no date', zc1747.T['C-9'] ?? null, null);
+// issue-1747 AC4: the hit rate's two error figures are the median signed miss and the miss 80% stayed within.
+t('issue-1747 AC4 the hit rate gives the p80 miss apart from the median', [errs.signed, errs.p80], [4, 8.2]);
+// issue-1747 AC5: a requeued ticket's step has a first estimate of its own, and overdue is judged by it.
+repo('stepped', 4890, { tickets: { 'P-1': { state: 'triaged', requeued_at: iso(FIXED - 30 * MIN) } }, sizes: { 'P-1': 'M' }, history: hist12 });
+writeFileSync(join(stateOf('stepped'), 'eta.jsonl'), `${JSON.stringify({ key: 'P-1', at: iso(FIXED - 9 * HOUR), starts: iso(FIXED - 9 * HOUR), ships: iso(FIXED - 2 * HOUR), could_run_to: iso(FIXED - HOUR) })}\n`);
+const stepRow = () => Q.run(['ships', 'stepped', '--plain'], { now: FIXED }).split('\n').find((l) => l.startsWith('  P-1 ')) ?? '';
+t('issue-1747 AC5 a ticket requeued since its first estimate passed is not overdue: its step has none yet', /▲|overdue/.test(stepRow()), false);
+const stepLines = readFileSync(join(stateOf('stepped'), 'eta.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+t('issue-1747 AC5 the step\'s first estimate is saved with its step, and the hit rate still scores the first',
+  [stepLines.length, stepLines[1]?.step, readEstimates(stateOf('stepped')).get('P-1').ships], [2, iso(FIXED - 30 * MIN), iso(FIXED - 2 * HOUR)]);
 
 function recentHistoryOf(name) { return readFileSync(join(stateOf(name), 'eta-history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)); }
 

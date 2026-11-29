@@ -1,0 +1,51 @@
+// The preview-build slot a pass, or a process it starts, takes before a push of `branch` (desk-env
+// previewSlotArgs), labelled with the branch's open PR as `openPr(branch)` reads it, or the branch
+// before one exists (desk-env previewLabel), as push-retry.mjs and rerun.sh label it, by default
+// waiting for none: a pass never blocks on a build. -> { wait } naming why the push waits, else
+// { id, renewed, expires } of the lease taken (`renewed`: the PR's unit was already held, for a build
+// that may still run), or {} where there is nothing to take (a dry run, no §4 Vercel team, the lease
+// kind off, or a lease store it cannot read, where leases.mjs says to go on without it). A push that
+// fails starts no build, so freePreviewSlot gives back a unit it placed, unless another taker renewed
+// it since, and keeps one it only renewed.
+import * as E from './desk-env.mjs';
+import { leaseCli } from './leases.mjs';
+
+// What leases.mjs reads of the machine's config, for every lease call desk makes.
+export const LEASE_ENV = { machineValue: E.machineValue, testLockSlots: E.testLockSlots, lightLockSlots: E.lightLockSlots, psRows: E.psRows };
+const leaseQuiet = (args) => leaseCli(args, { env: LEASE_ENV, out: () => {}, err: () => {} });
+
+// `wait`: the seconds to wait for a build in flight, for a caller in the background that may (the
+// base gate); 0 otherwise.
+export function takePreviewSlot(branch, { repo, openPr = () => null, dry = false, wait = 0 }) {
+  if (dry || !E.previewSlotArgs('', 0)) return {};
+  const pr = openPr(branch);
+  const args = E.previewSlotArgs(E.previewLabel(repo, { pr: /^\d+$/.test(String(pr ?? '')) ? String(pr) : null, branch }), wait);
+  const said = [];
+  const code = leaseCli(args, { env: LEASE_ENV, out: (s) => said.push(s), err: (s) => said.push(s) });
+  if (code === 3 || code === 75) return { wait: `waits on the preview build for ${args[2]}: ${String(said.at(-1) ?? 'refused').replace(/^refused: /, '').split('\n')[0]}` };
+  if (code !== 0) return {};
+  const id = said.find((l) => /^L-\w+$/.test(l));
+  const listed = [];
+  if (id) leaseCli(['list', '--json'], { env: LEASE_ENV, out: (s) => listed.push(s), err: () => {} });
+  const expires = listed.flatMap((l) => l.split('\n')).map((l) => { try { return JSON.parse(l); } catch { return null; } }).find((l) => l?.id === id)?.expires;
+  return { id, renewed: said.some((l) => /^renewed /.test(l)), expires };
+}
+
+export function freePreviewSlot(slot) {
+  if (slot?.id && !slot.renewed) leaseQuiet(['release', slot.id, ...(slot.expires ? ['--if-expires', slot.expires] : [])]);
+}
+
+// A push that went through renews its slot from now, for its build: the push itself may have taken
+// minutes. `pr`, once the pass has opened the PR, puts its number on a unit taken for the branch.
+export function keepPreviewSlot(slot, { repo, pr = null }) {
+  const team = slot?.id && E.previewTeam();
+  if (team) leaseQuiet(['renew', slot.id, 'preview-build', team, '--ttl', String(E.PREVIEW_TTL_S), '--no-owner', ...(pr != null ? ['--label', E.previewLabel(repo, { pr })] : [])]);
+}
+
+// The `slot` a base sync of `base` takes (base-sync.mjs syncBase): one unit for the push and the
+// build it starts.
+export const baseSyncSlot = (base, opts) => ({
+  take: () => takePreviewSlot(base, opts),
+  give: freePreviewSlot,
+  keep: (unit) => keepPreviewSlot(unit, opts),
+});
