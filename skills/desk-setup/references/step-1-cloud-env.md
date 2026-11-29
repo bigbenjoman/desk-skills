@@ -25,6 +25,20 @@ held (`local` for a new config), and you say so.
      desk repos: where it already holds another repo's block, add this one after it, guards and all;
      replace only the block between this repo's own guard lines on a re-run. Each other repo's block
      is in its own `<config folder>/cloud-setup.sh`.
+   The script ends with the `desk plugin desk@desk-skills` block, the same for every repo: it clones
+   bigbenjoman/desk-skills (public) and builds the desk plugin at `/opt/desk-skills-marketplace`, the
+   path a cloud session can fetch it from. An environment that serves several desk repos holds that
+   block once.
+1b. **Cloud self-review.** Run `$CE review`. It reads the default branch's committed
+   `.claude/settings.json`. `ON`: cloud sessions review their own PRs; go on. `OFF`: say its line and
+   its `NEED` line as they read (cloud PRs in this repo will each need a local review try), then one
+   `AskUserQuestion`: "Open a PR to <repo> that enables desk@desk-skills?", options *Open the PR
+   (Recommended)* and *Leave it off*, the `SETTINGS` file (the `extraKnownMarketplaces` source at
+   `/opt/desk-skills-marketplace` and the `enabledPlugins` entry, the rest of the file kept) as the
+   first option's description. On yes, run `$CE review --pr`: it commits the file on
+   `desk/enable-cloud-self-review`, cut from origin's default branch in a worktree of its own, pushes
+   that branch and opens a draft PR, and prints `PR <url>`. Never commit it on, or push, the default
+   branch. Self-review starts once that PR merges.
 2. **Network and variables.** Run `$CE hosts`. Name each `HOST` line's host and the variables that
    point at it: on Limited network access, the person adds those hosts (the Clerk API host among
    them) or the dev server and tests cannot reach them. Then name every `VARS` name as one the

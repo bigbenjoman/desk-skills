@@ -8,7 +8,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, versionOf, REGISTRY_MIRROR, SMOKE_FILE, SHARED_VARS_NOTE, cloudEnvVars } from '../desk/bin/cloud-env.mjs';
+import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, versionOf, REGISTRY_MIRROR, SMOKE_FILE, SHARED_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD } from '../desk/bin/cloud-env.mjs';
 import { CLOUD_ENV_VAR } from '../desk/bin/cloud-worker.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { scratch } from './scratch.mjs';
@@ -95,6 +95,24 @@ t('AC1 a failing step is named and the script goes on', [r.status, r.stderr.incl
 r = spawnSync('bash', ['-c', stub('true;')], { encoding: 'utf8' });
 t('AC1 a block with no checkout of its repo skips, says so, and exits 0',
   [r.status, r.stdout.trim(), r.stderr], [0, 'desk setup: no checkout of nobody-owns/this-repo-xyz in this container, skipped', '']);
+
+// ---- cloud self-review (issue-1857) ------------------------------------------------------------------
+const off = reviewCheck('acme/web', null);
+t('issue-1857 AC1 a repo with no settings file: off, says cloud PRs need a local review try, and offers the file',
+  [off.on, off.lines[0], off.lines[1], off.lines[2].startsWith('SETTINGS ')],
+  [false, "OFF cloud self-review is off: acme/web's .claude/settings.json doesn't enable desk@desk-skills (it has no .claude/settings.json)", 'NEED until it does, every cloud PR in it needs a local review try', true]);
+const offered = JSON.parse(JSON.parse(off.lines[2].slice('SETTINGS '.length)));
+t('issue-1857 AC1 AC2 the offer is the extraKnownMarketplaces source at the container path and the enabledPlugins entry', offered,
+  { extraKnownMarketplaces: { 'desk-skills': { source: { source: 'directory', path: '/opt/desk-skills-marketplace' } } }, enabledPlugins: { 'desk@desk-skills': true } });
+t('issue-1857 AC1 a file that has it off is off, with no "no file" note', reviewCheck('acme/web', '{"enabledPlugins":{}}').lines[0].endsWith('enable desk@desk-skills'), true);
+t('issue-1857 AC1 a file that enables it: on, no offer', [reviewCheck('acme/web', JSON.stringify(offered)).on, reviewCheck('acme/web', JSON.stringify(offered)).lines.length], [true, 1]);
+const rb = reviewBlock();
+r = spawnSync('bash', ['-n', '-c', rb], { encoding: 'utf8' });
+t('issue-1857 AC2 the setup script builds the plugin at that path, from the public repo, as valid bash',
+  [r.status, rb.includes("plugin-build.mjs\" '/opt/desk-skills-marketplace'"), rb.includes('https://github.com/bigbenjoman/desk-skills.git'), rb.startsWith(guardOpen(REVIEW_GUARD))], [0, true, true, true]);
+t('issue-1857 AC2 the block is added only when asked, after the repo\'s', [setupScript(bare, 'acme/bare').includes(rb), setupScript(bare, 'acme/bare', { review: true }).endsWith(`${guardClose('acme/bare')}\n${rb}\n`)], [false, true]);
+r = spawnSync('bash', ['-c', rb.replace(/git clone [^|]*\|\|/, 'false ||')], { encoding: 'utf8' });
+t('issue-1857 AC2 a clone that fails is said and the script goes on', [r.status, r.stderr.includes('FAILED: could not clone')], [0, true]);
 
 // ---- hosts and variable names ----------------------------------------------------------------------
 const pk = `pk_test_${Buffer.from('noted-ox-12.clerk.accounts.dev$').toString('base64')}`;
