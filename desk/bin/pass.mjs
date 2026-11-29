@@ -5845,15 +5845,17 @@ runSteps({
 });
 
 // One ticket through intake.mjs admit (/desk-admit's checks) with its --json result read: whether it
-// was admitted to any batch, whether a usage limit cut its triage off (`limited`), and `why`, intake's
-// last line naming it (else its last line, else the exit code).
+// was admitted to any batch, whether a usage limit cut its triage off (`limited`), whether the admit
+// assigned it to the person (`assigned`), and `why`, intake's last line naming it (else its last line,
+// else the exit code). No one is here to answer §3 jira-assign-self `ask`, so the admit is told no
+// (--assign no): an unassigned ticket is admitted unassigned there, and assigned only at `yes`.
 const intakeAdmit = (key, extra = []) => {
   flushQueue();
-  const r = shOut('node', [join(BIN, 'intake.mjs'), 'admit', key, '--by', 'pass', '--json', ...extra]);
+  const r = shOut('node', [join(BIN, 'intake.mjs'), 'admit', key, '--by', 'pass', '--json', '--assign', 'no', ...extra]);
   let res = null;
   try { res = JSON.parse(r.out.split('\n').filter((line) => line.startsWith('{')).pop() ?? ''); } catch { /* said below as its output */ }
   const said = (Array.isArray(res?.lines) ? res.lines : r.out.split('\n')).filter((line) => line && !isProgress(line));
-  return { admitted: !!res?.admitted?.includes(key), limited: !!res?.limited?.includes(key),
+  return { admitted: !!res?.admitted?.includes(key), limited: !!res?.limited?.includes(key), assigned: !!res?.assigned?.includes(key),
     why: said.filter((line) => line.includes(key)).pop() ?? said.pop() ?? `exit ${r.code}` };
 };
 
@@ -5908,23 +5910,16 @@ const intakeAdmit = (key, extra = []) => {
 // person's own unstarted assigned tickets as ready to admit, and with config §3b "Propose candidates
 // for a free slot" on, the unassigned ones too (candidates.mjs slotLines). With §3b "Admit candidates for
 // a free slot" on as well, it admits the first that passes the checks, one a run, through intake.mjs
-// admit, and assigns an unassigned one under §3 jira-assign-self (candidates.mjs admitRun).
+// admit, which assigns an unassigned one to the person under §3 jira-assign-self (candidates.mjs admitRun).
 // The intake admit's own refusal, as its line naming the ticket.
 const admitCandidate = (key) => {
-  const { admitted, limited, why } = intakeAdmit(key);
-  return admitted ? { admitted: true } : { admitted: false, retry: limited, why };
-};
-// desk-jira edit reads each field back, and one that reads back blank says the write did not stick.
-const assignCandidate = (key) => {
-  const r = shOut('desk-jira', ['edit', key, 'assignee=me']);
-  const said = r.out.split('\n').filter(Boolean);
-  return r.ok && !said.some((line) => /did not stick/.test(line)) ? { ok: true }
-    : { ok: false, why: said.find((line) => /did not stick/.test(line))?.trim() ?? said.pop() ?? `desk-jira exited ${r.code}` };
+  const { admitted, limited, assigned, why } = intakeAdmit(key);
+  return admitted ? { admitted: true, assigned } : { admitted: false, retry: limited, why };
 };
 if (onJira && !E.batchName() && queue().supervised === true && running.length < concurrency && !spawnable.length
   && !lowMemory && !MAINT.hold) {
   epicLines.push(...slotLines({ state: STATE, dry: DRY, ownOnly: !slotCandidatesOn() }));
-  epicLines.push(...admitRun({ state: STATE, base: DEFAULT_BRANCH, dry: DRY, admit: admitCandidate, assign: assignCandidate,
+  epicLines.push(...admitRun({ state: STATE, base: DEFAULT_BRANCH, dry: DRY, admit: admitCandidate,
     assignSelf: E.permission('jira-assign-self'),
     checks: { landed: (k, b) => landedOn(k, b, REPO_DEFAULT), elsewhere: (k, b) => unpromotedBase(k, b) } }));
 }
@@ -6804,9 +6799,11 @@ function fileEvidenceFix(g) {
   const a = admitFix(fix);
   return a.ok ? { fix } : { fix, why: a.why };
 }
+// Admitted unattended, as intakeAdmit is: --assign no answers §3 jira-assign-self `ask` (at `yes`
+// desk-jira create has already assigned the fix).
 function admitFix(key) {
   flushQueue();
-  const r = shOut('node', [join(BIN, 'intake.mjs'), 'admit', key, '--by', 'evidence']);
+  const r = shOut('node', [join(BIN, 'intake.mjs'), 'admit', key, '--by', 'evidence', '--assign', 'no']);
   return r.ok ? { ok: true } : { ok: false, why: r.out.split('\n').filter((line) => !isProgress(line)).pop() };
 }
 // Why PR n's build cannot start yet, or null: the checkout it runs from is moved only while nothing
