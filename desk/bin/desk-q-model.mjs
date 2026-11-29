@@ -6,67 +6,378 @@
 // whose only writes are queue.mjs moves and worker counts, a repo's supervisor, and the first ship
 // estimate a live batch's forecast adds to <state>/eta.jsonl. It loads no terminal code, so a server can
 // import it alone; desk-q.mjs, the full-screen view and the desk-q command, re-exports all of it.
-import * as MS from './merge-stages.mjs';
-import * as ST from './stuck-time.mjs';
-import { ADMIT_FILE, admitText } from './candidates.mjs';
-import { closeSync, existsSync, openSync, readFileSync, readdirSync, readSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { repoStateOf, repoDirs, otherRepoEnv, batchPaths, deskConfigRoot, repoPortClaims, portClashes, repoConfigValue, repoConfigValues, isNone, repoPermission, mergeGrant, mergeDriverHolder, releaseCommand, concurrencyLimits, machineWhy, availableGiB, spawnGate, skillsDir, costsPath, baseFixKey, subscriptionsPath, repoSubscriptions, personStepLabels, personInputLabels, psRows, machineValue, machineProfilePath, shortName, shownNames, slugOf, quietStateName, cloudSessions, parseLevers, ghRepoOfSlug } from './desk-env.mjs';
-import { leverOnFor } from './lever-pin.mjs';
-import { runsInCloud, startsInCloud, toHandoff, placedFront, keysOf, cloudAble, cloudArchiveWait, cloudFixRoute } from './pass/shared.mjs';
-import { modeLine as personModeLine, personUseRows } from './person-use.mjs';
-import { readState as readCapState, changeLine as capChangeLine } from './worker-cap.mjs';
-import { cloudCapRows, capLine as cloudCapLine, readCap as readCloudCap } from './cloud-cap.mjs';
-import { isHeld, stoppedHold, bareHold, bareHoldText, dateHeld, badLabelText, spinePark, readJsonOrRefuse, describeCrash, batchConcurrency, needsSession, prStatusOf, checksRerun, waitingOnRead, failedWhy, settlesByScript, personStep, triagePark, holdsKept, blockerThrough, unpromotedHolds, promotionWords, openUnknowns, planFirst, planFirstClaim, planFirstDue, sessionClaim, slotHeldBy, handoffWaitText, approveOf } from './batch-state.mjs';
-import { DEFAULT_PLAN_FIRST_HOURS, PLAN_FIRST_ROW, planFirstWaitMs } from './claims.mjs';
-import { attachArchive, everyTicket, mergedPrs, owesReopen } from './queue-store.mjs';
-import { PRODUCTION_BROKEN } from './promotion.mjs';
-import { blockersOf } from './queue-states.mjs';
-import { resortable, unstarted, gainText } from './spawn-order.mjs';
-import { describeCond, restating } from './clears-when.mjs';
-import { LEASE_KINDS, RULES } from './machine.mjs';
-import { LeaseStoreError, RESET_COMMAND, SLOTS, forceReleaseCommand, kindMode, overdue, peek, readLog, trialOf } from './leases.mjs';
-import { LIVE_MS, borrowPlan, borrowSetting, flatShare, idlePass, lastBeat, liveBeat, loopFrom, machineCap, machineCeiling, memoryRoom, otherBatches, repoWeightRaw, repoWeights, stoppedAt, weighedGB } from './borrow.mjs';
-import { logStage, saidDone, tailText, STAGE_TAIL } from './harvest.mjs';
-import { spawnStarts } from './worker-cost.mjs';
-// The stage reader desk-q's table shares with queue.mjs get, kept on desk-q's exports for its callers.
-export { logStage, STAGE_TAIL };
+import { readAsks } from './asks.mjs';
+import { START_TRIES_MAX } from './base-fix.mjs';
+import {
+  approveOf,
+  badLabelText,
+  bareHold,
+  bareHoldText,
+  batchConcurrency,
+  blockerThrough,
+  checksRerun,
+  dateHeld,
+  describeCrash,
+  failedWhy,
+  handoffWaitText,
+  holdsKept,
+  isHeld,
+  needsSession,
+  openUnknowns,
+  personStep,
+  planFirst,
+  planFirstClaim,
+  planFirstDue,
+  prStatusOf,
+  promotionWords,
+  readJsonOrRefuse,
+  sessionClaim,
+  settlesByScript,
+  slotHeldBy,
+  spinePark,
+  stoppedHold,
+  triagePark,
+  unpromotedHolds,
+  waitingOnRead,
+} from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
-import { latestLine } from './pass-metrics.mjs';
-import { backend, canSupervise, runBySetting, supervisorAgent, supervisorRun, supervisorState as readSupervisorState, turnOn } from './run-by.mjs';
-import { FAILED, evaluateGate, requiredPasses, skippedOnly, SKIPPED_ON_DRAFT, PENDING_LIMIT_MS, since, holdNeedsPerson, parseStateChecks } from './gate.mjs';
-import { readRecord as gateReviewerRecord, waitingOnDown } from './gate-reviewer.mjs';
-import { FIX_TRIES_MAX, RERUNS_MAX, RERUN_COOLDOWN_S, conflictSpent, conflictTriesMade, personCall, stuckWhy, triesMade, prInConflict } from './fix-tries.mjs';
-import { readHistory, recentHistory, sizeIn, forecast, epicsOf, wquantile, when, dayAndTime, nextCheckin, dayAt, calendarDays, HOUR, DAY, RUNS, MIN_HISTORY, WINDOW_DAYS,
-  readEstimates, saveEstimates, hitRate, calibration, MIN_HITS } from './desk-q-eta.mjs';
-import { WINDOW_LABELS, fullWindow, pacingSetting, usagePace, stateDirs, windowUse } from './usage-pace.mjs';
-import { readUsage, readLoginUsage, probeDue, probe, usageDir, PROBE_EVERY_MS } from './usage-probe.mjs';
-import { claudeLogins, inUse, loginKey, loginOf, probeLogins, readRegistry, workerLoginDir, workLoginDirs } from './claude-logins.mjs';
-import { auditViews, baseFixLive, homeNeedsOf, workerLive } from './desk-q-audit.mjs';
+import {
+  LIVE_MS,
+  borrowPlan,
+  borrowSetting,
+  flatShare,
+  idlePass,
+  lastBeat,
+  liveBeat,
+  loopFrom,
+  machineCap,
+  machineCeiling,
+  memoryRoom,
+  otherBatches,
+  repoWeightRaw,
+  repoWeights,
+  stoppedAt,
+  weighedGB,
+} from './borrow.mjs';
+import {
+  newBuild,
+  oneBuild,
+  remember,
+} from './build-memo.mjs';
 import { holdOn } from './call-login.mjs';
+import {
+  ADMIT_FILE,
+  admitText,
+} from './candidates.mjs';
+import {
+  DEFAULT_PLAN_FIRST_HOURS,
+  PLAN_FIRST_ROW,
+  planFirstWaitMs,
+} from './claims.mjs';
+import {
+  claudeLogins,
+  inUse,
+  loginKey,
+  loginOf,
+  probeLogins,
+  readRegistry,
+  workLoginDirs,
+  workerLoginDir,
+} from './claude-logins.mjs';
+import {
+  describeCond,
+  restating,
+} from './clears-when.mjs';
+import {
+  capLine as cloudCapLine,
+  cloudCapRows,
+  readCap as readCloudCap,
+} from './cloud-cap.mjs';
+import {
+  CLOUD_COST_UNKNOWN,
+  CLOUD_COST_WHY,
+  CLOUD_END_WATCH_MS,
+  ranInCloud,
+  readArchived,
+  readEnded,
+} from './cloud-worker.mjs';
 import { codexReading } from './codex-login.mjs';
 import { codexLogins } from './codex-usage.mjs';
-import { claudeAccount, claudeJsonPath, codexAccount, codexAuthPath, defaultLogin, defaultOf, fallbackOf, loginLabelOf, migrateLogins,
-  multiAccount, readSubscriptions, repoSubscription, signInParts, toolDefault } from './logins.mjs';
-import { limitName, limitWord } from './usage-limit.mjs';
-import { startRefresh, readCache, chargesByName, forCosts, unreadSources, allUnread, isFull, fullMonth, prevMonth, actionsCharged, awsByName, vercelLabel, readUseFile, useIsThisMonth } from './cost-cache.mjs';
-import { readCosts, billingUrl, SUPPLIERS } from './costs.mjs';
-import { CLOUD_COST_UNKNOWN, CLOUD_COST_WHY, ranInCloud, readArchived, readEnded, CLOUD_END_WATCH_MS } from './cloud-worker.mjs';
-import { itemKey, leaseTrialCount, needsCount, followCheckText, parkClaim } from './needs-you.mjs';
-import { readAsks } from './asks.mjs';
-import { latest as latestMerge, readLog as readMergeLog, shortSha } from './merge-log.mjs';
-import { agentVersion, lockVersion, oldCode, readInstalled } from './installed.mjs';
-import { START_TRIES_MAX } from './base-fix.mjs';
-import { heldHoldOf, heldText } from './pass/report.mjs';
-import { holderText, queueLine } from './suite-wait.mjs';
-import { pageState, refresh as refreshLevers, whereOf } from './levers-refresh.mjs';
-import { PAGE_RESUMES, uploadPause, uploadQueueFile } from './upload-queue.mjs';
-import { newBuild, oneBuild, remember } from './build-memo.mjs';
-import { writeJsonAtomic } from './dir-lock.mjs';
+import {
+  actionsCharged,
+  allUnread,
+  awsByName,
+  chargesByName,
+  forCosts,
+  fullMonth,
+  isFull,
+  prevMonth,
+  readCache,
+  readUseFile,
+  startRefresh,
+  unreadSources,
+  useIsThisMonth,
+  vercelLabel,
+} from './cost-cache.mjs';
+import {
+  SUPPLIERS,
+  billingUrl,
+  readCosts,
+} from './costs.mjs';
+import {
+  availableGiB,
+  baseFixKey,
+  batchPaths,
+  cloudSessions,
+  concurrencyLimits,
+  costsPath,
+  deskConfigRoot,
+  ghRepoOfSlug,
+  isNone,
+  machineProfilePath,
+  machineValue,
+  machineWhy,
+  mergeDriverHolder,
+  mergeGrant,
+  otherRepoEnv,
+  parseLevers,
+  personInputLabels,
+  personStepLabels,
+  portClashes,
+  psRows,
+  quietStateName,
+  releaseCommand,
+  repoConfigValue,
+  repoConfigValues,
+  repoDirs,
+  repoPermission,
+  repoPortClaims,
+  repoStateOf,
+  repoSubscriptions,
+  shortName,
+  shownNames,
+  skillsDir,
+  slugOf,
+  spawnGate,
+  subscriptionsPath,
+} from './desk-env.mjs';
 import { statusLines as findingsStatus } from './desk-findings.mjs';
+import {
+  auditViews,
+  baseFixLive,
+  homeNeedsOf,
+  workerLive,
+} from './desk-q-audit.mjs';
+import {
+  DAY,
+  HOUR,
+  MIN_HISTORY,
+  MIN_HITS,
+  RUNS,
+  WINDOW_DAYS,
+  calendarDays,
+  calibration,
+  dayAndTime,
+  dayAt,
+  epicsOf,
+  forecast,
+  hitRate,
+  nextCheckin,
+  readEstimates,
+  readHistory,
+  recentHistory,
+  saveEstimates,
+  sizeIn,
+  when,
+  wquantile,
+} from './desk-q-eta.mjs';
+import { writeJsonAtomic } from './dir-lock.mjs';
+import {
+  FIX_TRIES_MAX,
+  RERUNS_MAX,
+  RERUN_COOLDOWN_S,
+  conflictSpent,
+  conflictTriesMade,
+  personCall,
+  prInConflict,
+  stuckWhy,
+  triesMade,
+} from './fix-tries.mjs';
+import {
+  readRecord as gateReviewerRecord,
+  waitingOnDown,
+} from './gate-reviewer.mjs';
+import {
+  FAILED,
+  PENDING_LIMIT_MS,
+  SKIPPED_ON_DRAFT,
+  evaluateGate,
+  holdNeedsPerson,
+  parseStateChecks,
+  requiredPasses,
+  since,
+  skippedOnly,
+} from './gate.mjs';
+import {
+  STAGE_TAIL,
+  logStage,
+  saidDone,
+  tailText,
+} from './harvest.mjs';
+import {
+  agentVersion,
+  lockVersion,
+  oldCode,
+  readInstalled,
+} from './installed.mjs';
+import {
+  LeaseStoreError,
+  RESET_COMMAND,
+  SLOTS,
+  forceReleaseCommand,
+  kindMode,
+  overdue,
+  peek,
+  readLog,
+  trialOf,
+} from './leases.mjs';
+import { leverOnFor } from './lever-pin.mjs';
+import {
+  pageState,
+  refresh as refreshLevers,
+  whereOf,
+} from './levers-refresh.mjs';
+import {
+  claudeAccount,
+  claudeJsonPath,
+  codexAccount,
+  codexAuthPath,
+  defaultLogin,
+  defaultOf,
+  fallbackOf,
+  loginLabelOf,
+  migrateLogins,
+  multiAccount,
+  readSubscriptions,
+  repoSubscription,
+  signInParts,
+  toolDefault,
+} from './logins.mjs';
+import {
+  LEASE_KINDS,
+  RULES,
+} from './machine.mjs';
+import {
+  latest as latestMerge,
+  readLog as readMergeLog,
+  shortSha,
+} from './merge-log.mjs';
+import * as MS from './merge-stages.mjs';
+import {
+  followCheckText,
+  itemKey,
+  leaseTrialCount,
+  needsCount,
+  parkClaim,
+} from './needs-you.mjs';
+import { latestLine } from './pass-metrics.mjs';
+import {
+  heldHoldOf,
+  heldText,
+} from './pass/report.mjs';
+import {
+  cloudAble,
+  cloudArchiveWait,
+  cloudFixRoute,
+  keysOf,
+  placedFront,
+  runsInCloud,
+  startsInCloud,
+  toHandoff,
+} from './pass/shared.mjs';
+import {
+  modeLine as personModeLine,
+  personUseRows,
+} from './person-use.mjs';
+import { PRODUCTION_BROKEN } from './promotion.mjs';
+import { blockersOf } from './queue-states.mjs';
+import {
+  attachArchive,
+  everyTicket,
+  mergedPrs,
+  owesReopen,
+} from './queue-store.mjs';
+import {
+  backend,
+  canSupervise,
+  runBySetting,
+  supervisorAgent,
+  supervisorRun,
+  supervisorState as readSupervisorState,
+  turnOn,
+} from './run-by.mjs';
+import {
+  gainText,
+  resortable,
+  unstarted,
+} from './spawn-order.mjs';
+import * as ST from './stuck-time.mjs';
+import {
+  holderText,
+  queueLine,
+} from './suite-wait.mjs';
+import {
+  PAGE_RESUMES,
+  uploadPause,
+  uploadQueueFile,
+} from './upload-queue.mjs';
+import {
+  limitName,
+  limitWord,
+} from './usage-limit.mjs';
+import {
+  WINDOW_LABELS,
+  fullWindow,
+  pacingSetting,
+  stateDirs,
+  usagePace,
+  windowUse,
+} from './usage-pace.mjs';
+import {
+  PROBE_EVERY_MS,
+  probe,
+  probeDue,
+  readLoginUsage,
+  readUsage,
+  usageDir,
+} from './usage-probe.mjs';
+import {
+  changeLine as capChangeLine,
+  readState as readCapState,
+} from './worker-cap.mjs';
+import { spawnStarts } from './worker-cost.mjs';
+import {
+  execFileSync,
+  spawn,
+} from 'node:child_process';
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  statSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import {
+  basename,
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
+// The stage reader desk-q's table shares with queue.mjs get, kept on desk-q's exports for its callers.
+export { logStage, STAGE_TAIL };
 
 export { LIVE_MS };
 // Each state reads as a glyph and a word, so it holds without colour. The screen draws five, named
@@ -5173,7 +5484,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
  */
 /**
  * @typedef {{ key: string, group: string | null, state: string | null, pos: number | null, placed: boolean,
- *   lane: string | null, pr: number | null, line: string }} RepoTicket
+ *   lane: string | null, pr: number | null, pr_url: string | null, line: string }} RepoTicket
  */
 /**
  * @typedef {JsonEnvelope<'repo', { queues: QueueAge[], usage: InputAge }> & {
@@ -5316,7 +5627,8 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false } = {}) {
   for (const row of parts.rows) {
     if (row.open?.kind !== 'ticket') { group = groupKey.get(String(row.segs?.[0]?.[0] ?? '').trim()) ?? group; continue; }
     const x = all.find((y) => y.t.key === row.id);
-    tickets.push({ key: row.id, group, state: x?.k ?? null, pos: x?.pos ?? null, placed: !!x?.t.placed, lane: x?.t.lane ?? null, pr: x?.t.result?.pr ?? null, line: row.line });
+    const pr = x ? prLinkOf(r, x.t) : null;
+    tickets.push({ key: row.id, group, state: x?.k ?? null, pos: x?.pos ?? null, placed: !!x?.t.placed, lane: x?.t.lane ?? null, pr: pr?.number ?? null, pr_url: pr?.url ?? null, line: row.line });
   }
   const repo = r.error || !r.q ? { id: r.id, slug: r.slug, name: r.name, error: r.error ?? null } : repoFigures(r, needsCount(r), now, checkin);
   return envelope('repo', now, { queues: queueAges([r], now), usage: inputAge(usage.reading?.at, now) }, { repo, tickets, usage: usageJson(usage) }, parts);
@@ -5326,7 +5638,7 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false } = {}) {
 export function ticketJson(r, key, { now = Date.now() } = {}) {
   const x = [...(r.rows ?? []), ...(r.prs ?? [])].find((y) => y.t.key === key);
   const t = x?.t ?? r.q?.tickets?.[key] ?? null;
-  const ticket = { key, repo: r.name, state: x?.k ?? t?.state ?? null, group: x ? groupOf(x.k) : null, pos: x?.pos ?? null, lane: t?.lane ?? null, stage: t?.stage ?? null, pr: t?.result?.pr ?? null };
+  const ticket = { key, repo: r.name, state: x?.k ?? t?.state ?? null, group: x ? groupOf(x.k) : null, pos: x?.pos ?? null, lane: t?.lane ?? null, stage: t?.stage ?? null, pr: t ? prNumberOf(t) : null };
   return envelope('ticket', now, { queues: queueAges([r], now) }, { ticket }, ticketParts(r, key, { now }));
 }
 
@@ -5339,6 +5651,17 @@ function spawnOf(file) {
 const prRepoOf = (r, ps) => String(ps?.url ?? '').match(/github\.com\/([^/]+\/[^/]+)\/pull\//)?.[1] ?? ghRepoOf(r);
 // Batch `r`'s repo on GitHub, where its own issues are: its §0 GitHub repo, else its slug's.
 export const ghRepoOf = (r) => ghRepoOfSlug(r.slug);
+// Ticket `t`'s PR number, or null. A ticket on a fix try is running again on the PR it opened, which the
+// last pass recorded only while it was done.
+const prNumberOf = (t) => t.result?.pr ?? t.fix?.pr ?? null;
+// Ticket `t`'s PR as the desk app links it, { number, url, ps: its pr_status (prStatusOf) or null }, or null
+// with none.
+function prLinkOf(r, t) {
+  const number = prNumberOf(t);
+  if (number == null) return null;
+  const ps = prStatusOf(t);
+  return { number, ps, url: ps ? prUrl(r, t) : `https://github.com/${prRepoOf(r, ps)}/pull/${number}` };
+}
 
 // The PR & CI tab's verdict on ticket `key`'s PR as GitHub has it now, `ps` shaped as the pass records
 // pr_status (pass.mjs readPrStatus), read as prNeed reads the last pass's copy: { tone, text }.
@@ -5352,7 +5675,7 @@ export function prVerdictJson(r, key, ps, { now = Date.now() } = {}) {
   const f = fixOn(t0);
   if (red.length && f && t0.state === 'running') return { tone: 'warn', text: `Blocked: ${andList(red)} ${red.length === 1 ? 'is' : 'are'} red. Fix try ${f.try} of ${f.of} is running.` };
   // prNeed reads the status the last pass recorded on a done ticket, so it is handed this read as that.
-  const pr = t0.result?.pr ?? t0.fix?.pr ?? null;
+  const pr = prNumberOf(t0);
   const need = prNeed(r.q, { ...t0, state: 'done', result: { ...t0.result, pr }, pr_status: { ...ps, pr } }, ctx, now);
   if (!need.green) {
     const tone = need.k === 'needs' ? 'person' : need.segs.some(([, c]) => c === FAIL || c === WARN) ? 'warn' : 'info';
@@ -5395,9 +5718,9 @@ export function ticketPageJson(r, key, { now = Date.now(), checkin = false } = {
   const k = x?.k ?? shownState(r.q, t, r.ctx);
   const tr = triageOf(r, key) ?? {};
   const h = holdShown(r.q, t, r.ctx);
-  // A ticket on a fix try is running again on the PR it opened, which the last pass recorded only while it was done.
-  const prN = t.result?.pr ?? t.fix?.pr ?? null;
-  const ps = prN != null ? prStatusOf(t) : null;
+  const link = prLinkOf(r, t);
+  const prN = link?.number ?? null;
+  const ps = link?.ps ?? null;
   const stageOf = (row) => (row?.st?.label ? { label: row.st.label, at: isoOrNull(row.st.at) } : null);
   const rowOf = (b) => r.rows.find((y) => y.t.key === b) ?? r.prs.find((y) => y.t.key === b) ?? null;
   const behind = unmergedBlockers(r.q, t).map((b) => ({ key: b, state: r.q.tickets[b] ? shownState(r.q, r.q.tickets[b], r.ctx) : null, stage: stageOf(rowOf(b))?.label ?? r.q.tickets[b]?.stage ?? null }));
@@ -5420,7 +5743,7 @@ export function ticketPageJson(r, key, { now = Date.now(), checkin = false } = {
     stuck: stuck ? { why: stuck.why } : null,
     failed_why: k === 'failed' ? failedWhy(t) : null,
     merged_at: isoOrNull(mergedAtOf(t, prN, ps)), merged_by: t.merge?.by ?? null,
-    pr: prN != null ? { number: prN, url: ps ? prUrl(r, t) : `https://github.com/${gh}/pull/${prN}`, state: ps?.state ?? null, draft: ps?.isDraft === true,
+    pr: link ? { number: prN, url: link.url, state: ps?.state ?? null, draft: ps?.isDraft === true,
       head: ps?.head ?? null, at: isoOrNull(ps?.at), need: ps && prRow(t) ? segText(prNeed(r.q, t, r.ctx, now).segs) : null, hold: parseHoldNote(t.merge_blocked)?.why ?? null } : null,
     passes: { live: !!r.live, last: isoOrNull(r.last), next: isoOrNull(r.next), merges: !!r.ctx?.merges, workers: r.workers ?? null },
     schedule: x && !x.pr ? timingFields(r, forecastOf(r, { now, checkin }), x, h, now).map(field) : [],
