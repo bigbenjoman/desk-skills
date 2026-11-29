@@ -1164,7 +1164,7 @@ function decide(state, s, v, q, now = new Date()) {
   const settled = s.settled ?? [];
   s.settled = [];
   if (!['show_person', 'idle'].includes(v.status)) return [];
-  const { hand, ask, waits } = presort(items, state);
+  const { hand, ask, waits, drop } = presort(items, state);
   const lines = [];
   // A park now waiting on a recorded clears-when is no longer the digest's: a pass settles it.
   const handedNow = readHanded(state);
@@ -1172,6 +1172,12 @@ function decide(state, s, v, q, now = new Date()) {
   if (waiting.length) {
     dropHanded(state, waiting.map((i) => i.id));
     lines.push(`decider: taken off the digest, each waits on its recorded clears-when: ${waiting.map((i) => i.ticket).join(', ')}`);
+  }
+  // Nor is a done ticket's line, which nothing is left to act on.
+  const doneNow = drop.filter((i) => handedNow[i.id]);
+  if (doneNow.length) {
+    dropHanded(state, doneNow.map((i) => i.id));
+    lines.push(`decider: taken off the digest, each ticket is done: ${doneNow.map((i) => i.ticket).join(', ')}`);
   }
   // One the last session settled that a pass still lists was not settled: another session would only
   // settle it again.
