@@ -652,6 +652,7 @@ import {
   decideOutsideHolds,
   decidePersonInputs,
   decidePersonSteps,
+  outsideStepOf,
 } from './pass/parks.mjs';
 import {
   decidePrStatus,
@@ -9329,14 +9330,10 @@ if (!DRY) {
     }
   }
   // Held behind the person's own step: a blocker in the batch parked as one, or one in no batch that
-  // reads as one (personStep, as the person-step holds above read it).
-  const labels = personLabels();
-  const personHold = (t) => holdsKept(t) && blockersOf(t).some((b) => {
-    if (qEnd.tickets[b]) return personStepPark(qEnd.tickets[b]);
-    const rec = triageRec(t.key);
-    const ref = (Array.isArray(rec?.blockers) ? rec.blockers : []).find((x) => x?.key === b && x.category !== 'done');
-    return !!ref && personStep(ref, rec, labels.stepLabels, labels.inputLabels) != null;
-  });
+  // reads as one (outsideStepOf, as the person-step holds above read it).
+  const stepSnap = { tickets: qEnd.tickets, ...personLabels() };
+  const personHold = (t) => holdsKept(t) && blockersOf(t).some((b) => (qEnd.tickets[b]
+    ? personStepPark(qEnd.tickets[b]) : outsideStepOf(stepSnap, triageRec(t.key), b) != null));
   const parkedEnd = Object.values(qEnd.tickets).filter((t) => t.state === 'parked').map((t) => ({ key: t.key, kind: parkKind(t), class: t.park?.class ?? null, since: t.park?.since ?? null,
     cause: ST.waitCause(t, { kind: parkKind(t), putOff: putOff(t), personHold: personHold(t), now: PASS_AT }) }));
   const finishedEnd = Object.values(qEnd.tickets).map((t) => ({ key: t.key, at: ST.finishedAt(t, PASS_AT) })).filter((f) => f.at != null);
