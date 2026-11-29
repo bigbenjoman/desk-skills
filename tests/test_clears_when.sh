@@ -851,7 +851,9 @@ console.log(['The GitHub API rate limit is used up. Should we switch accounts?',
   'The GitHub API rate limit is used up. I need the owner of run 991 to tell me which account to use.',
   'The GitHub API rate limit is used up. I need the maintainer of the nightly build to tell me which account to use.',
   \"Waiting on CI run 991. Open question for the next step 'Should we rerun using the other account?'\",
-  'Waiting on CI run 991. I need the owner of the U.S. release workflow to tell me which account to use.'].map((q) => JSON.stringify(transientClear(q, now, at))).join('|') + '|' + reads);
+  'Waiting on CI run 991. I need the owner of the U.S. release workflow to tell me which account to use.',
+  'The GitHub API rate limit is used up; let me know after you run \`gh auth switch --user other\` whether to retry.',
+  'Waiting on CI run 991. Let me know after the smoke test ‘Does the homepage load quickly on mobile?’ whether I should rerun.'].map((q) => JSON.stringify(transientClear(q, now, at))).join('|') + '|' + reads);
 console.log([transientClear('Waiting on CI run 991 for the smoke test \"Does the page load?\" to finish.', now, at),
   transientClear(\"Waiting on CI run 991 for the smoke test 'Does the page load?' to finish.\", now, at),
   transientClear(\"Waiting on CI run 991 for the smoke test 'Doesn't the page load?' to finish.\", now, at),
@@ -862,7 +864,7 @@ console.log([transientClear('Waiting on CI run 991 for the smoke test \"Does the
 ")
 r2=$(tail -1 <<< "$r"); r=$(head -1 <<< "$r")
 check "DS-1094 a limit hit or a run wait that also asks the person to choose, a quoted question too, is theirs, not a timer, and reads no reset; so is a tell me whether whose subject is not plainly a run" \
-  '[ "$r" = "null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|0" ]'
+  '[ "$r" = "null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|0" ]'
 check "DS-1094 a ? inside a quoted test name, or a which or whether that asks nothing, leaves a run wait a run wait" \
   '[ "$r2" = "{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}" ]'
 check "Ask or take carries each form beside its example" 'while IFS= read -r row; do grep -qxF "  $row" "$contract" || exit 1; done < <(tail -n +2 <<< "$rows")'
