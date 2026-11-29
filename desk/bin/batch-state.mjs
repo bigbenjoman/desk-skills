@@ -291,9 +291,12 @@ export const UNPROMOTED_AFTER_MS = 24 * 3600_000;
 export const unpromotedHolds = (t, now = Date.now()) => (holdsKept(t) ? Object.entries(t.unpromoted ?? {}) : [])
   .filter(([b, u]) => u?.branch && blockersOf(t).includes(b) && String(t.held_outside ?? '').split('|').includes(b)
     && now - Date.parse(u.since) >= UNPROMOTED_AFTER_MS);
-// An unpromoted record's promotion PR state as words: "a draft", "open" or "red".
-export const promotionState = (u) => (u.state === 'draft' ? 'a draft' : u.state);
-// An unpromoted record's promotion PR: "no promotion PR", or "promotion PR #N, a draft" / ", open" / ", red".
+// An unpromoted record's promotion PR state as words: "a draft", "open", "red with <checks> failing" or
+// "in conflict with its base", naming the checks it fails (`failing`) where it fails any.
+const failingWords = (u) => (u.failing?.length ? ` with ${u.failing.join(', ')} failing` : '');
+export const promotionState = (u) => (u.state === 'draft' ? 'a draft' : u.state === 'conflicting' ? `in conflict with its base${failingWords(u)}`
+  : u.state === 'red' ? `red${failingWords(u)}` : u.state);
+// An unpromoted record's promotion PR: "no promotion PR", or "promotion PR #N, a draft" / ", open" / ", red" / ", in conflict…".
 export const promotionWords = (u) => (u.pr == null ? 'no promotion PR' : `promotion PR #${u.pr}, ${promotionState(u)}`);
 
 // The keys of `q`'s held tickets that wait behind `key`: held by it, or by a ticket held behind it. With

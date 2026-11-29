@@ -36,6 +36,21 @@ t('a try that moved the base, still in conflict: try 2', `${next.call} ${next.fi
 const done2 = { tries: [{ try: 1, head: H1 }, { try: 2, head: H2, outcome: 'ended with no marker' }], running: null };
 t('AC4 after two tries: stuck', baseFixCall(done2, c({ head: '3'.repeat(40) })).why, 'still in conflict after 2 fix tries; the last try ended with no marker');
 
+// DS-1186 AC2: a try whose push landed on the base starts the next conflict's tries afresh.
+const M2 = 'n'.repeat(40);
+const pushed = { tries: [{ try: 1, head: H1, source: M, outcome: 'parked: x' }, { try: 2, head: H2, source: M, outcome: 'finished: pr=none jira=none', landed: true }], running: null };
+const afresh = baseFixCall(pushed, c({ head: '3'.repeat(40), source: M2 }));
+t('DS-1186 AC2 after a try whose push landed, the next conflict is try 1 of 2', `${afresh.call} ${afresh.fix?.try} ${afresh.fix?.of}`, 'spawn 1 2');
+t('DS-1186 AC2 negative: the same two tries with no push landed are spent', baseFixCall({ tries: pushed.tries.map(({ landed, ...x }) => x), running: null }, c({ head: '3'.repeat(40) })).call, 'stuck');
+// DS-1186 AC3: tries spent on one head of the default branch leave one more once it moves.
+const spentM = { tries: [{ try: 1, head: H1, source: M, outcome: 'parked: x' }, { try: 2, head: H2, source: M, outcome: 'parked: y' }], running: null };
+t('DS-1186 AC3 tries spent and the default branch not moved: stuck', baseFixCall(spentM, c({ head: H2 })).call, 'stuck');
+const oneMore = baseFixCall(spentM, c({ head: H2, source: M2 }));
+t('DS-1186 AC3 the default branch moved: one more try, said as try 3 of 3', `${oneMore.call} ${oneMore.fix?.try} ${oneMore.fix?.of} ${oneMore.fix?.source === M2}`, 'spawn 3 3 true');
+t('DS-1186 AC3 and once that one is spent at the new head, stuck again', baseFixCall({ tries: [...spentM.tries, { try: 3, head: H2, source: M2, outcome: 'parked: z' }], running: null }, c({ head: H2, source: M2 })).call, 'stuck');
+t('DS-1186 AC3 the default branch moving again after that try leaves none: one past the cap, not one per move', baseFixCall({ tries: [...spentM.tries, { try: 3, head: H2, source: M2, outcome: 'parked: z' }], running: null }, c({ head: H2, source: 'p'.repeat(40) })).call, 'stuck');
+t('DS-1186 AC3 a try with no source recorded is taken as tried at this one', baseFixCall(done1, c({ source: M2 })).call, 'stuck');
+
 // The outcome a finished worker left.
 t('outcome: the last park', baseFixOutcome([['AUTOPILOT_STAGE', '4/9'], ['AUTOPILOT_PARK', 'which side? ']]), 'parked: which side?');
 t('outcome: a done', baseFixOutcome([['AUTOPILOT_DONE', 'pr=none jira=none']]), 'finished: pr=none jira=none');
@@ -178,6 +193,7 @@ t('DS-786 the check task parks on a check no change on the base clears, and neve
   const stuck = baseFixCall(w3, c());
   t(`DS-1034 AC2 after ${START_TRIES_MAX} failed starts it is the person's, naming why`, `${stuck.call}: ${stuck.why}`,
     `stuck: its fix worker could not be started in ${START_TRIES_MAX} tries; the last: spawn refused: no seat`);
+  t('DS-1186 a stuck call from failed starts is marked, so the pass leaves it to the base-fix-start item', `${stuck.start} ${baseFixCall({ tries: [{ try: 1, head: H1 }, { try: 2, head: H2 }], running: null }, c({ head: H2 })).start}`, 'true undefined');
   t('DS-1034 a start kept beside earlier tries keeps them', notStarted({ tries: [{ try: 1, head: H2 }], running: null, port: null }, fix, 'x', { at: AT }).tries.length, 1);
 }
 

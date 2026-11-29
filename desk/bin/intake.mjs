@@ -83,7 +83,7 @@ import { EXIT, designGap, designPark, needsPersonLane, unreadCanvases, readQueue
   coveredWhy } from './batch-state.mjs';
 import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting } from './run-by.mjs';
 import { blockersOf } from './queue-states.mjs';
-import { FAILED, normaliseRollup, latestPerCheck, loginIn } from './gate.mjs';
+import { loginIn, promotionStatus } from './gate.mjs';
 import { belongsElsewhere, liveBatch, finished, prOpen, listBatches, slotFor, promotedEpicBatch, batchEnv } from './batches.mjs';
 import { startEpic, clearAbandoned, elapsed, triageDone, triageRun } from './epic-plan.mjs';
 import { triageCalls, decisionEntry, appendDecisions } from './decisions.mjs';
@@ -250,8 +250,8 @@ export function landedOn(key, base, via = base) {
 
 // Where ticket `key`'s code waits when landedOn finds it merged only into another branch: { branch, pr,
 // state }, `branch` the latest branch other than `base` a PR naming it merged into, and the open PR from
-// that branch into `base` as `pr` (its number, null for none) and `state`: none, draft, red (the latest
-// run of a check failed, as gate.mjs reads a rollup) or open; one from that branch merged into `base`
+// that branch into `base` as `pr` (its number, null for none) and `state`: none, or as gate.mjs
+// promotionStatus reads it, conflicting, red (with the failed checks as `failing`), draft or open; one from that branch merged into `base`
 // after it is `merged`, its code on `base` already, whatever is open after it. null when no PR naming it merged
 // elsewhere, or GitHub cannot be read.
 export function unpromotedBase(key, base) {
@@ -267,12 +267,11 @@ export function unpromotedBase(key, base) {
   const done = promotionsAfter(repo, away.baseRefName, base, away.mergedAt);
   if (!done) return null;
   if (done[0]) return { branch: away.baseRefName, pr: done[0].number, state: 'merged' };
-  const open = ghPrList(repo, ['--state', 'open', '--head', away.baseRefName, '--base', base, '--json', 'number,isDraft,statusCheckRollup']);
+  const open = ghPrList(repo, ['--state', 'open', '--head', away.baseRefName, '--base', base, '--json', 'number,isDraft,mergeable,mergeStateStatus,statusCheckRollup']);
   if (!open) return null;
   const p = open[0];
   if (!p) return { branch: away.baseRefName, pr: null, state: 'none' };
-  const red = latestPerCheck(normaliseRollup(p.statusCheckRollup)).some((c) => FAILED.has(c.conclusion));
-  return { branch: away.baseRefName, pr: p.number, state: p.isDraft ? 'draft' : red ? 'red' : 'open' };
+  return { branch: away.baseRefName, pr: p.number, ...promotionStatus(p) };
 }
 
 // How a triaged ticket's blockers hold it in a batch holding `tickets`, on `base`: `held`, those in
