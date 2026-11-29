@@ -288,20 +288,20 @@ export function priorityHold(key, { mode, rank, waiting, pending = new Set(), fr
 }
 
 // Config §3b "Queue order: priority hold limit (hours)": how long a soft priority hold for a shared file may hold a
-// ticket. A number of hours; `0` or `none` never lapses; unset (missing, blank, TODO) is 2, and anything
-// else is said and read as 2. -> { hours, bad: null | message }
-export const DEFAULT_PRIORITY_HOLD_H = 2;
+// ticket. A number of hours, as the row's schema type `number` reads it; `0` never lapses; unset (missing,
+// blank, TODO) is 2, and anything else is said and read as 2. -> { hours, bad: null | message }
+const DEFAULT_PRIORITY_HOLD_H = 2;
 export function priorityHoldMaxH(raw, row = 'Queue order: priority hold limit (hours)') {
-  const v = String(raw ?? '').trim().replace(/^`|`$/g, '').toLowerCase();
-  if (v === '' || /^todo\b/.test(v)) return { hours: DEFAULT_PRIORITY_HOLD_H, bad: null };
-  if (v === 'none') return { hours: 0, bad: null };
+  const v = String(raw ?? '').trim().replace(/^`|`$/g, '');
+  if (v === '' || /^todo\b/i.test(v)) return { hours: DEFAULT_PRIORITY_HOLD_H, bad: null };
   if (/^\d+(\.\d+)?$/.test(v)) return { hours: Number(v), bad: null };
   return { hours: DEFAULT_PRIORITY_HOLD_H, bad: `config §3b "${row}" is "${raw}" — want a number of hours, or 0 to never lapse; read as ${DEFAULT_PRIORITY_HOLD_H}` };
 }
 
 // priorityHold with a time bound, at soft. `holds` is the held ticket's record (`priority_holds`,
 // { [higher key]: { since, released? } }): a shared-file hold starts its entry at `now`, and one older
-// than `maxH` hours (0: never) is released, so that higher ticket holds it no more while the entry stays.
+// than `maxH` hours (0: never) is released, so that higher ticket holds it no more while the entry stays;
+// an unreleased entry whose hold has ended is dropped.
 // The caller drops an entry once its higher ticket has started, and a requeue drops them all.
 // -> { hold: priorityHold's, holds: the record as it should now be, lapsed: [{ key, hours }] released now }
 export function timedPriorityHold(key, opts, { holds = {}, now, maxH = DEFAULT_PRIORITY_HOLD_H }) {
@@ -310,7 +310,10 @@ export function timedPriorityHold(key, opts, { holds = {}, now, maxH = DEFAULT_P
   const released = (h) => !!rec[h]?.released;
   for (;;) {
     const hold = priorityHold(key, { ...opts, released });
-    if (!hold || hold.defer || opts.mode !== 'soft') return { hold, holds: rec, lapsed };
+    if (hold?.defer || opts.mode !== 'soft') return { hold, holds: rec, lapsed };
+    // A hold that has ended drops its clock, so one that comes back is timed from its own start.
+    for (const h of Object.keys(rec)) if (!rec[h].released && h !== hold?.key) delete rec[h];
+    if (!hold) return { hold, holds: rec, lapsed };
     const since = rec[hold.key]?.since;
     if (!since) { rec[hold.key] = { since: now }; return { hold, holds: rec, lapsed }; }
     const hours = (Date.parse(now) - Date.parse(since)) / 3_600_000;

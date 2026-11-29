@@ -263,11 +263,14 @@ t('#1623 a chain is named for the file, or its folder for a SKILL.md', `${chainN
   t('DS-1180 AC6 a later pass reading the released pair does not hold L by H again, nor says it again', `${again.hold} ${again.lapsed.length}`, 'null 0');
   const two = timedPriorityHold('L', { ...opts(tickets.ready), waiting: ['H', 'H2', 'L'] }, { holds: { H: { since: ago(3) } }, now: NOW, maxH: 2 });
   t('DS-1180 AC6 a release is for that pair: another higher ticket still holds L, its own clock started', `${two.hold?.key} ${two.holds.H2?.since === NOW} ${two.lapsed.map((l) => l.key)}`, 'H2 true H');
+  const ended = timedPriorityHold('L', opts(tickets.blocked), { holds: { H: { since: ago(3) } }, now: NOW, maxH: 2 });
+  t('DS-1180 AC4 a hold that ends drops its clock, so one that comes back is timed from its own start',
+    `${ended.hold} ${JSON.stringify(ended.holds)} ${ended.lapsed.length} ${timed(ended.holds).holds.H?.since === NOW}`, 'null {} 0 true');
   t('DS-1180 a limit of 0 never lapses', timed({ H: { since: ago(300) } }, {}, 0).hold?.key, 'H');
   t('DS-1180 a hold for a slot is not timed or recorded', JSON.stringify(timed({}, { pending: new Set(['H']) }).holds), '{}');
-  t('DS-1180 AC7 an unset or TODO row is 2 hours; 0 and none never lapse; a bad one is said and read as 2',
-    [undefined, '', 'TODO', '`3`', '0', 'none', '1.5'].map((v) => priorityHoldMaxH(v).hours).join(' ') + ` | ${priorityHoldMaxH('soon').hours} ${priorityHoldMaxH('soon').bad}`,
-    '2 2 2 3 0 0 1.5 | 2 config §3b "Queue order: priority hold limit (hours)" is "soon" — want a number of hours, or 0 to never lapse; read as 2');
+  t('DS-1180 AC7 an unset or TODO row is 2 hours; 0 never lapses; a bad one (none included, as the schema reads it) is said and read as 2',
+    [undefined, '', 'TODO', '`3`', '0', '1.5'].map((v) => priorityHoldMaxH(v).hours).join(' ') + ` | ${['soon', 'none'].map((v) => `${priorityHoldMaxH(v).hours} ${priorityHoldMaxH(v).bad}`).join(' | ')}`,
+    '2 2 2 3 0 1.5 | 2 config §3b "Queue order: priority hold limit (hours)" is "soon" — want a number of hours, or 0 to never lapse; read as 2 | 2 config §3b "Queue order: priority hold limit (hours)" is "none" — want a number of hours, or 0 to never lapse; read as 2');
   const row = ROWS.find((e) => e.id === 'priority-hold-max-h');
   t('DS-1180 AC7 the schema has the §3b row, default 2', `${row?.section} ${row?.label} ${row?.default}`, '3b Queue order: priority hold limit (hours) 2');
   const tmpl = readFileSync(new URL('../desk-config.md', import.meta.url), 'utf8').split('\n').find((l) => l.startsWith('| Queue order: priority hold limit (hours) |'));
@@ -275,7 +278,7 @@ t('#1623 a chain is named for the file, or its folder for a SKILL.md', `${chainN
   const strict = timedPriorityHold('L', opts(tickets.blocked, { mode: 'strict' }), { holds: { H: { since: ago(9), released: ago(5) } }, now: NOW, maxH: 2 });
   t('DS-1180 AC8 strict holds as today: behind a blocked H, past the limit, released or not, and records nothing',
     `${strict.hold?.key} ${JSON.stringify(strict.holds)} ${strict.lapsed.length}`, `H {"H":{"since":"${ago(9)}","released":"${ago(5)}"}} 0`);
-  // The 29 Nov shape: R running, P0 H blocked by R, 13 ready P1s each sharing a file with H.
+  // R running, P0 H blocked by R, 13 ready P1s each sharing a file with H.
   const q = { R: tk('R', { state: 'running', spawned_at: ago(5) }), H: tickets.blocked };
   const lows = Array.from({ length: 13 }, (_, i) => `P${i}`);
   const shape = Object.fromEntries([['H', ['a', 'b', 'c']], ...lows.map((k, i) => [k, [['a', 'b', 'c'][i % 3], `own${i}`]])]);
