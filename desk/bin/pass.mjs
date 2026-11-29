@@ -10,8 +10,8 @@ import { dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { uptime } from 'node:os';
 import * as E from './desk-env.mjs';
-import { tryLockFile, filePid, writeJsonAtomic, withDirLock } from './dir-lock.mjs';
-import { holdThrough, batchSettled, batchConcurrency, waitingOnMerge, waitingOnPark, isHeld, heldBehindOf, holdsAmong, triagePark, holdsKept, HELD_PREFIX, stoppedHold, bareHold, bareHoldText, dateHeld, badLabelText, localDay, spinePark, planPark, leftPark, SPINE_APPROVAL_PREFIX, SPINE_SPECS_PREFIX, EXIT, crashShowsPerson, describeCrash, readQueue, Refusal, openQuestion, parkApproval, parkFileFault, needsSession, planFirst, keyPattern, parkKind, epicBatch, epicDue, childDone, waitingOnRead, LIVE_READ, prParkWaits, passLeaseGrant, withLeaseInput, leaseRefusedBrief, failedWhy, shippedSet, mergedTailPr, mergedTailSteps, gitHold, gitHeld, personStep, personStepPark, IDLE_RECHECK_MS, blockerThrough, doneOnPr, readTriage, ownPr } from './batch-state.mjs';
+import { tryLockFile, filePid, writeJsonAtomic, writeTextAtomic, withDirLock } from './dir-lock.mjs';
+import { holdThrough, batchSettled, batchConcurrency, waitingOnMerge, waitingOnPark, isHeld, heldBehindOf, holdsAmong, triagePark, holdsKept, HELD_PREFIX, stoppedHold, bareHold, bareHoldText, dateHeld, badLabelText, localDay, spinePark, planPark, leftPark, SPINE_APPROVAL_PREFIX, SPINE_SPECS_PREFIX, EXIT, crashShowsPerson, describeCrash, readQueue, Refusal, openQuestion, parkApproval, parkFileFault, needsSession, planFirst, keyPattern, parkKind, epicBatch, epicDue, childDone, waitingOnRead, LIVE_READ, prParkWaits, passLeaseGrant, withLeaseInput, leaseRefusedBrief, failedWhy, shippedSet, mergedTailPr, mergedTailSteps, gitHold, gitHeld, personStep, personStepPark, IDLE_RECHECK_MS, blockerThrough, doneOnPr, readTriage, ownPr, prStatusOf } from './batch-state.mjs';
 import { checkSpine, spineMerger, checkChild, ownedIds, ownedSpecs, specFilesAt, specsRun, runSpecs, batchSpecPaths, idScope, EXPECTED_FAIL, CHILD_SPECS_PREFIX } from './spine-check.mjs';
 import { ANSWER_HEAD, SIBLING_HEAD, collectAnswers, capBriefing, capNotes, MAX_BRIEF, MAX_NOTES, BRIEF_CUT } from './briefing.mjs';
 import { HANDOFF_STAGES, handoffStage, handoffPath, readHandoff, replaceUnreadable, handoffTarget, branchCommits, renderHandoff,
@@ -39,7 +39,7 @@ import { batchCost, batchTickets, costTable, preflightLine, wallTime } from './w
 import { processRows, workerProcs, endProcs } from './worker-stop.mjs';
 import { cloudPrompt, deskReviewEnabled, cloudNeeds, cloudSetupRows, shotsRef, startCloud, findCloudPr, cloudWall, cloudName, cloudStall, cloudEta, sendCloud, cloudFixMsg, cloudFixPrompt, CLOUD_FIX_WAIT_MS, handOver, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, CLOUD_COST_UNKNOWN, readArchived, readPending, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ranInCloud } from './cloud-worker.mjs';
 import { finishedCloud, readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, CLOUD_END_WATCH_MS } from './cloud-worker.mjs';
-import { cloudCapRows, cloudSignals, nextCap, changeLine as cloudCapChangeLine, readCap as readCloudCap, moveCap as moveCloudCap, dropCap as dropCloudCap, changesPath as cloudCapChanges, repoTickets as cloudCapTickets, currentCap as currentCloudCap, lowestNext } from './cloud-cap.mjs';
+import { cloudCapRows, cloudSignals, nextCap as nextCloudCap, changeLine as cloudCapChangeLine, readCap as readCloudCap, moveCap as moveCloudCap, dropCap as dropCloudCap, changesPath as cloudCapChanges, repoTickets as cloudCapTickets, currentCap as currentCloudCap, lowestNext } from './cloud-cap.mjs';
 import { ensureBaseWorktree, syncBase, openingCommit, mergedTreeCheck, dropUnpushed, keepUnpushed, startFromKept } from './base-sync.mjs';
 import * as BL from './baseline.mjs';
 import * as UQ from './upload-queue.mjs';
@@ -86,7 +86,7 @@ import { blockersOf, FINISHED } from './queue-states.mjs';
 import { INTAKE_EVERY_MS, MAX_TRIAGE, landedOn, unpromotedBase, isProgress, holdsFor } from './intake.mjs';
 import { slotCandidatesOn, slotLines, priorityOf, admitRun } from './candidates.mjs';
 import { heldPutOff, outAt, followGateHeld } from './needs-you.mjs';
-import { batchLabel, borrowSetting, borrowedLine, otherBatches, otherQueues, machineCap, machineCeiling, repoCap, repoWeightRaw, repoWeights, workerWeight, takeBorrowLock, writeBeat, parseNext, queueLive, lastBeat, loopCarried, loopTick } from './borrow.mjs';
+import { batchLabel, borrowSetting, borrowedLine, otherBatches, otherQueues, machineCap, machineCeiling, repoCap, repoWeightRaw, repoWeights, workerWeight, takeBorrowLock, writeBeat, parseNext, queueLive, lastBeat, loopCarried, loopTick, runningIn } from './borrow.mjs';
 import { listBatches, prState as batchPrState, repoTickets } from './batches.mjs';
 import { postMergeWatch } from './post-merge.mjs';
 import { evaluateDue } from './levers-evaluate.mjs';
@@ -139,6 +139,8 @@ import { tmpfsStep, settledLines as tmpfsSettled } from './tmp-sweep.mjs';
 import { reclaimBeforeHold } from './vmmem-reclaim.mjs';
 import { considered, takeRows, devDirsIn } from './drift-asks.mjs';
 import { personUseRows, readIdle, readProcs, othersHold, nextMode, modeLine as personModeLine } from './person-use.mjs';
+import { workerCapRows, readMeminfo, lockShareOf, usageOf, nextCap, capValue, changeLine, readState as readCapState, writeState as writeCapState, logChange as logCapChange } from './worker-cap.mjs';
+import { setSizingRows, overrideWhy } from './machine.mjs';
 import { readArchive, archivedOf, isArchived, keepPrs, mergedPrs, prClosed, owesReopen, recordedPr } from './queue-store.mjs';
 
 // The verdict is the exit code (EXIT): 0 something spawned, 10 nothing can spawn yet and nothing needs
@@ -3614,7 +3616,7 @@ const CLOUD_CAP = (() => {
       cap: currentCloudCap(prev, base, rows), running: cloudRunning, waiting: spawnableCloud.length, usage: u, pace: u ? paceAt(u.resetsAt, Date.now()) : null, hold: PACE.hold && !PACE.bad,
       tickets: [...stateOf.keys()], cloud: ranInCloud, findings: (t) => (t?.key ? latestPrFindings(stateOf.get(t) ?? STATE, t.key) : null), shadow, now: Date.parse(PASS_AT), windowMin: rows.windowMin,
     });
-    return nextCap(prev, base, signals, rows, PASS_AT);
+    return nextCloudCap(prev, base, signals, rows, PASS_AT);
   };
   let next;
   if (DRY) next = move(readCloudCap(repoState));
@@ -3774,6 +3776,42 @@ const noBaseFixRoom = () => baseWorkerHeld ?? (harmWhy ? harmWhy
   : repoUnlocked ? repoLine
   : PERSON_ROOM <= 0 ? personModeLine(PERSON.rows.floor)
   : BASE_REPO.line);
+// Worker cap: adjust from data (worker-cap.mjs). With the machine profile's worker-cap-adjust row on,
+// this pass takes a reading of the computer and may raise or lower the cap in the profile's
+// autopilot-concurrency by one; the new cap binds from the next pass, as this one has counted its slots.
+// Running workers are never stopped. Off (unset), nothing is read or written. AUTOPILOT_WORKER_CAP=off
+// skips it, as every test suite but the one that tests it sets.
+if (process.env.AUTOPILOT_WORKER_CAP !== 'off' && MACHINE_CAP != null && !DRY) (() => {
+  const lim = E.concurrencyLimits(E.machineValue('autopilot-concurrency'));
+  const rows = workerCapRows((k) => E.machineValue(k), { cap: lim.cap, def: lim.def });
+  for (const p of rows.problems) report.waits.push(`worker cap: ${p} (machine profile)`);
+  if (!rows.on) return;
+  const profilePath = E.machineProfilePath();
+  const mem = readMeminfo() ?? { availGb: Math.round(availGB * 10) / 10, swapGb: null };
+  const openPrs = [fresh, ...otherRepos.map((o) => o.q).filter(Boolean)]
+    .reduce((n, qq) => n + Object.values(qq.tickets ?? {}).filter((t) => prStatusOf(t)?.state === 'OPEN').length, 0);
+  // The cap is the machine's, so busy counts every repo's local workers this pass can read, not only
+  // this batch's.
+  const localElsewhere = otherRepos.filter((o) => o.q).reduce((n, o) => n + runningIn(o.q), 0);
+  const reading = {
+    busy: running.length + localElsewhere + SLOTS_SNAP.ownBaseFix + SLOTS_SNAP.auditWorkers,
+    ready: spawnableLocal.length, availGb: mem.availGb, swapGb: mem.swapGb, lockShare: lockShareOf(LOCK_QUEUE),
+    usage: usageOf(READING.seven_day, Date.parse(PASS_AT)), openPrs, personUse: PERSON.on,
+  };
+  const prev = readCapState(profilePath);
+  const { state, change } = nextCap(prev, reading, rows, lim.cap, PASS_AT, lim.def);
+  try {
+    // Another pass that changed the cap since this one read the state wins: its change stands.
+    if (change && JSON.stringify(readCapState(profilePath)?.last ?? null) !== JSON.stringify(prev?.last ?? null)) return;
+    if (change) {
+      const why = overrideWhy(`worker-cap-adjust ${change.to > change.from ? 'raised' : 'lowered'} it ${change.from} → ${change.to} at ${PASS_AT.slice(0, 16)}Z: ${change.why}`);
+      writeTextAtomic(profilePath, setSizingRows(readFileSync(profilePath, 'utf8'), [{ key: 'autopilot-concurrency', value: capValue(state.def, change.to), why }]));
+      logCapChange(profilePath, change, { repo: REPO_SLUG ?? null });
+      report.recovered.push(changeLine(change));
+    }
+    writeCapState(profilePath, state);
+  } catch (e) { report.recovered.push(`worker cap: not adjusted this pass (${String(e?.message ?? e).split('\n')[0]})`); }
+})();
 if (BASE && SOURCE && BASE !== SOURCE) {
   const quiet = { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] };
   const fetchBase = (opts) => sh('git', ['-C', MAIN, 'fetch', '-q', 'origin', `refs/heads/${BASE}:refs/remotes/origin/${BASE}`, `refs/heads/${SOURCE}:refs/remotes/origin/${SOURCE}`], opts);
@@ -5905,15 +5943,17 @@ runSteps({
 });
 
 // One ticket through intake.mjs admit (/desk-admit's checks) with its --json result read: whether it
-// was admitted to any batch, whether a usage limit cut its triage off (`limited`), and `why`, intake's
-// last line naming it (else its last line, else the exit code).
+// was admitted to any batch, whether a usage limit cut its triage off (`limited`), whether the admit
+// assigned it to the person (`assigned`), and `why`, intake's last line naming it (else its last line,
+// else the exit code). No one is here to answer §3 jira-assign-self `ask`, so the admit is told no
+// (--assign no): an unassigned ticket is admitted unassigned there, and assigned only at `yes`.
 const intakeAdmit = (key, extra = []) => {
   flushQueue();
-  const r = shOut('node', [join(BIN, 'intake.mjs'), 'admit', key, '--by', 'pass', '--json', ...extra]);
+  const r = shOut('node', [join(BIN, 'intake.mjs'), 'admit', key, '--by', 'pass', '--json', '--assign', 'no', ...extra]);
   let res = null;
   try { res = JSON.parse(r.out.split('\n').filter((line) => line.startsWith('{')).pop() ?? ''); } catch { /* said below as its output */ }
   const said = (Array.isArray(res?.lines) ? res.lines : r.out.split('\n')).filter((line) => line && !isProgress(line));
-  return { admitted: !!res?.admitted?.includes(key), limited: !!res?.limited?.includes(key),
+  return { admitted: !!res?.admitted?.includes(key), limited: !!res?.limited?.includes(key), assigned: !!res?.assigned?.includes(key),
     why: said.filter((line) => line.includes(key)).pop() ?? said.pop() ?? `exit ${r.code}` };
 };
 
@@ -5968,23 +6008,16 @@ const intakeAdmit = (key, extra = []) => {
 // person's own unstarted assigned tickets as ready to admit, and with config §3b "Propose candidates
 // for a free slot" on, the unassigned ones too (candidates.mjs slotLines). With §3b "Admit candidates for
 // a free slot" on as well, it admits the first that passes the checks, one a run, through intake.mjs
-// admit, and assigns an unassigned one under §3 jira-assign-self (candidates.mjs admitRun).
+// admit, which assigns an unassigned one to the person under §3 jira-assign-self (candidates.mjs admitRun).
 // The intake admit's own refusal, as its line naming the ticket.
 const admitCandidate = (key) => {
-  const { admitted, limited, why } = intakeAdmit(key);
-  return admitted ? { admitted: true } : { admitted: false, retry: limited, why };
-};
-// desk-jira edit reads each field back, and one that reads back blank says the write did not stick.
-const assignCandidate = (key) => {
-  const r = shOut('desk-jira', ['edit', key, 'assignee=me']);
-  const said = r.out.split('\n').filter(Boolean);
-  return r.ok && !said.some((line) => /did not stick/.test(line)) ? { ok: true }
-    : { ok: false, why: said.find((line) => /did not stick/.test(line))?.trim() ?? said.pop() ?? `desk-jira exited ${r.code}` };
+  const { admitted, limited, assigned, why } = intakeAdmit(key);
+  return admitted ? { admitted: true, assigned } : { admitted: false, retry: limited, why };
 };
 if (onJira && !E.batchName() && queue().supervised === true && running.length < concurrency && !spawnable.length
   && !lowMemory && !MAINT.hold) {
   epicLines.push(...slotLines({ state: STATE, dry: DRY, ownOnly: !slotCandidatesOn() }));
-  epicLines.push(...admitRun({ state: STATE, base: DEFAULT_BRANCH, dry: DRY, admit: admitCandidate, assign: assignCandidate,
+  epicLines.push(...admitRun({ state: STATE, base: DEFAULT_BRANCH, dry: DRY, admit: admitCandidate,
     assignSelf: E.permission('jira-assign-self'),
     checks: { landed: (k, b) => landedOn(k, b, REPO_DEFAULT), elsewhere: (k, b) => unpromotedBase(k, b) } }));
 }
@@ -6864,9 +6897,11 @@ function fileEvidenceFix(g) {
   const a = admitFix(fix);
   return a.ok ? { fix } : { fix, why: a.why };
 }
+// Admitted unattended, as intakeAdmit is: --assign no answers §3 jira-assign-self `ask` (at `yes`
+// desk-jira create has already assigned the fix).
 function admitFix(key) {
   flushQueue();
-  const r = shOut('node', [join(BIN, 'intake.mjs'), 'admit', key, '--by', 'evidence']);
+  const r = shOut('node', [join(BIN, 'intake.mjs'), 'admit', key, '--by', 'evidence', '--assign', 'no']);
   return r.ok ? { ok: true } : { ok: false, why: r.out.split('\n').filter((line) => !isProgress(line)).pop() };
 }
 // Why PR n's build cannot start yet, or null: the checkout it runs from is moved only while nothing
