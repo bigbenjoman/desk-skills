@@ -118,8 +118,10 @@ export function deciderItems(v, q = {}, state = null, { baseSha = null } = {}) {
   const parked = (Array.isArray(v?.parked) ? v.parked : []).map((p) => {
     const prev = tickets[p.key]?.prev_park ?? null;
     const subject = subjectOf(p.question, p.key);
+    const plain = `${p.question ?? ''}${p.note ? ` (${p.note})` : ''}`;
     return {
-      id: `park-${h(subject == null ? `${p.key}\0${p.question ?? ''}` : `${p.key}\0\0${subject}`)}`, ticket: p.key, kind: 'parked', text: `${p.question ?? ''}${p.note ? ` (${p.note})` : ''}${p.ageing ? ` (${p.ageing})` : ''}`, lane: tickets[p.key]?.lane ?? null, aged: !!p.ageing,
+      id: `park-${h(subject == null ? `${p.key}\0${p.question ?? ''}` : `${p.key}\0\0${subject}`)}`, ticket: p.key, kind: 'parked', text: `${plain}${p.ageing ? ` (${p.ageing})` : ''}`, lane: tickets[p.key]?.lane ?? null, aged: !!p.ageing,
+      ...(p.ageing ? { plain } : {}),
       since: tickets[p.key]?.park?.since ?? null, clears: condKey(tickets[p.key]?.park?.clears_when),
       round: (prev?.round ?? 0) + 1, prev, repeat: !!prev && samePark(prev.question, p.question, p.key),
       takenOnce: !!tickets[p.key]?.auto_answered && samePark(tickets[p.key].auto_answered.question, p.question, p.key),
@@ -286,11 +288,12 @@ export function pruneHanded(state, items, now = new Date()) {
   const back = [];
   let tombs = false;
   // An entry recorded under the id an earlier key gave the same item (its ticket, kind and text) takes
-  // the item's id, so a register written before the key changed is not handed on afresh.
+  // the item's id, so a register written before the key changed is not handed on afresh. An aged park's
+  // text carries its ageing marker, which that entry predates, so its `plain` text matches too.
   let rekeyed = false;
   for (const [id, i] of live) {
     if (r[id] || gone[id]) continue;
-    const old = Object.entries(r).find(([k, e]) => !live.has(k) && e.ticket === i.ticket && e.kind === i.kind && e.text === i.text);
+    const old = Object.entries(r).find(([k, e]) => !live.has(k) && e.ticket === i.ticket && e.kind === i.kind && (e.text === i.text || (i.plain != null && e.text === i.plain)));
     if (!old) continue;
     r[id] = { ...old[1], id };
     delete r[old[0]];
