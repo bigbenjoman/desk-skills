@@ -777,7 +777,6 @@ import {
   workerLabel,
 } from './port-lease.mjs';
 import { postMergeWatch } from './post-merge.mjs';
-import { revertFirstMode, revertFirstStep, ghIo as revertIo } from './revert-first.mjs';
 import { prReads } from './pr-reads.mjs';
 import {
   DELETE_STEP_MS,
@@ -860,6 +859,11 @@ import {
   markRemoteHung,
   remoteHung,
 } from './remote-git.mjs';
+import {
+  ghIo as revertIo,
+  revertFirstMode,
+  revertFirstStep,
+} from './revert-first.mjs';
 import * as RM from './review-misses.mjs';
 import {
   THREADS_QUERY,
