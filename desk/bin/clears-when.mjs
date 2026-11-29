@@ -145,7 +145,7 @@ const CI_RUN = /\b(?:wait(?:s|ing)?\s+(?:on|for)|until)\s+(?:the\s+)?(?:(?:CI|Gi
 export const asksApproval = (q) => /\bapprov(?:e|es|ed|al|ing)\b|\bsign(?:s|ed|ing)?[- ]?off\b/i.test(String(q ?? ''));
 export function transientClear(question, now) {
   const q = String(question ?? '');
-  if (asksStep(q) || asksApproval(q) ||new RegExp(`\\b(?:needs? to|has to|must|then)\\s+${ASK_VERB}`, 'i').test(q)) return null;
+  if (asksStep(q) || asksApproval(q) || new RegExp(`\\b(?:needs? to|has to|must|then)\\s+${ASK_VERB}`, 'i').test(q)) return null;
   const reset = LIMIT_WORDS.test(q) ? RESET_AT.exec(q) : null;
   const at = reset ? realTime(reset[1] ?? `${reset[2]}T${reset[3]}Z`) : NaN;
   if (at > now) return capAfter({ kind: 'after', at: new Date(at).toISOString() }, now);
