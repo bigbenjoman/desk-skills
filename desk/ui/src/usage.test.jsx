@@ -18,9 +18,9 @@ const sub = (name, email, more = {}) => ({ name, email, label: email, plan: 'Max
 const repo = (name, email, more = {}) => ({ slug: `studia__${name}`, name, email, source: 'row', known: true, on: null, workers: 0, ready: 0, ...more });
 
 // ben@studia.example the default at 88%; studia-web and ai-agents pinned to ops@studia.example (work-2).
-// With `fallback`, spare@studia.example (work-4) is Claude's fallback, which new work of the repos
-// following the default starts on while the default is at its limit.
-function subscriptions({ d7 = 88, limited = false, at = NOW - MIN, fallback = false } = {}) {
+// With `fallback`, spare@studia.example (work-4) is Claude's fallback; with `moved` too (by default, while
+// `limited`), the last pass of each repo following the default started its new local work there.
+function subscriptions({ d7 = 88, limited = false, at = NOW - MIN, fallback = false, moved = fallback && limited } = {}) {
   const def = sub('default', 'ben@studia.example', { plan: 'Max 20x', folder: '~/.claude', badge: 'Default', is_default: true, reading: reading(d7, at),
     limit: limited ? { type: 'seven_day', at: RESET } : null });
   return {
@@ -29,15 +29,15 @@ function subscriptions({ d7 = 88, limited = false, at = NOW - MIN, fallback = fa
       ...(fallback ? [sub('work-4', 'spare@studia.example', { badge: 'Fallback', is_fallback: true, reading: reading(20) })] : [])],
     codex: [sub('default', 'ben@studia.example', { plan: 'Pro', folder: '~/.codex', badge: 'Default', is_default: true, reading: { five_hour: { pct: 9, resets_at: H5 }, seven_day: { pct: 46, resets_at: RESET }, at: NOW - MIN, none: [] } })],
     default_email: 'ben@studia.example',
-    fallback: fallback ? { name: 'work-4', email: 'spare@studia.example', active: limited } : null,
+    fallback: fallback ? { name: 'work-4', email: 'spare@studia.example', active: moved } : null,
     repos: [
       repo('ai-agents', 'ops@studia.example', { on: 'work-2', workers: 3 }),
-      repo('desk-skills', 'ben@studia.example', { source: 'default', on: 'default', ready: 12, workers: limited ? 0 : 4 }),
+      repo('desk-skills', 'ben@studia.example', { source: 'default', on: 'default', ready: 12, workers: limited ? 0 : 4, on_fallback: moved }),
       repo('studia-reports', 'old@studia.example', { source: 'unknown email', known: false }),
       repo('studia-web', 'ops@studia.example', { on: 'work-2' }),
-      repo('studia-zendesk', 'ben@studia.example', { source: 'default', on: 'default' }),
+      repo('studia-zendesk', 'ben@studia.example', { source: 'default', on: 'default', on_fallback: moved }),
     ],
-    waiting: limited && !fallback ? [{ email: 'ben@studia.example', name: 'default', type: 'seven_day', at: RESET, repos: [{ name: 'desk-skills', ready: 12 }, { name: 'studia-zendesk', ready: 0 }] }] : [],
+    waiting: limited && !moved ? [{ email: 'ben@studia.example', name: 'default', type: 'seven_day', at: RESET, repos: [{ name: 'desk-skills', ready: 12 }, { name: 'studia-zendesk', ready: 0 }] }] : [],
     probe_every_ms: 5 * MIN,
   };
 }
@@ -188,29 +188,44 @@ describe('Usage & costs', () => {
     expect(document.querySelector('[data-stamp]').textContent).toBe('Checked 19:59 · next 20:04');
   });
 
-  it('with the default at its limit, repos following it run on the fallback, and nothing says desk never switches', () => {
+  it('with new local work moved to the fallback, repos following the default run on it, and nothing says desk never switches', () => {
     draw(subscriptions({ d7: 100, limited: true, fallback: true }));
     const fbCard = screen.getByRole('article', { name: 'spare@studia.example' });
     expect(within(fbCard).getByText('Fallback')).toBeTruthy();
-    expect(within(fbCard).getByText("The default is at its limit, so new work of repos that aren't pinned starts here until it has room.")).toBeTruthy();
+    expect(within(fbCard).getByText("The default is full, so new local work of repos that aren't pinned starts here until it has room.")).toBeTruthy();
     const defCard = screen.getAllByRole('article', { name: 'ben@studia.example' })[0];
-    expect(within(defCard).getByText("At its limit: new work of repos that aren't pinned starts on spare@studia.example, the fallback, until it has room.")).toBeTruthy();
+    expect(within(defCard).getByText("Full: new local work of repos that aren't pinned starts on spare@studia.example, the fallback, until it has room.")).toBeTruthy();
     const row = document.querySelector('[data-repo="desk-skills"]');
-    expect(row.children[1].textContent).toBe('Fallback (spare@studia.example) · default at its limit');
+    expect(row.children[1].textContent).toBe('Fallback (spare@studia.example) for new local work');
     expect(row.children[2].textContent).toBe('20%');
     expect(document.querySelector('[data-wait="desk-skills"]')).toBe(null);
-    expect(document.querySelector('[data-limit]').textContent).toBe('Limit reached. Until Tue 08:00, new work of repos that follow the default starts on spare@studia.example, the fallback.');
+    expect(document.querySelector('[data-limit]').textContent).toBe('Limit reached. Until Tue 08:00, new local work of repos that follow the default starts on spare@studia.example, the fallback.');
     expect(document.body.textContent).not.toMatch(/never switches/);
     expect(document.querySelector('[data-hero]').textContent).toContain('spare@studia.example · Fallback · 7d 20%');
+  });
+
+  it('a fallback the pass did not move work to (held: signed out, say) leaves the repos waiting for the default', () => {
+    draw(subscriptions({ d7: 100, limited: true, fallback: true, moved: false }));
+    expect(document.querySelector('[data-repo="desk-skills"]').children[1].textContent).toBe('Default (ben@studia.example)');
+    expect(document.querySelector('[data-wait="desk-skills"]').textContent).toBe("desk-skills waits for ben@studia.example's 7-day reset · 12 ready · starts Tue 08:00");
+    expect(document.querySelector('[data-limit]').textContent).toBe("Limit reached. Repos on ben@studia.example wait until Tue 08:00. desk doesn't move them.");
+  });
+
+  it('new local work moved to the fallback with no limit to show (pacing) says so under the hero', () => {
+    draw(subscriptions({ fallback: true, moved: true }));
+    expect(document.querySelector('[data-limit]')).toBe(null);
+    expect(document.querySelector('[data-fallback]').textContent)
+      .toBe('The default is full, so new local work of repos that follow it starts on spare@studia.example, the fallback, until the default has room.');
   });
 
   it('a fallback not in use says when work would start on it, and the repos stay on the default', () => {
     draw(subscriptions({ fallback: true }));
     const fbCard = screen.getByRole('article', { name: 'spare@studia.example' });
-    expect(within(fbCard).getByText("New work of repos that aren't pinned starts here while the default is at its limit.")).toBeTruthy();
+    expect(within(fbCard).getByText("New local work of repos that aren't pinned starts here while the default is full.")).toBeTruthy();
     expect(document.querySelector('[data-repo="desk-skills"]').children[1].textContent).toBe('Default (ben@studia.example)');
+    expect(document.querySelector('[data-fallback]')).toBe(null);
     expect(screen.getByRole('heading', { name: 'Subscriptions' }).nextElementSibling.textContent)
-      .toBe("Each repo runs on this computer's default, or on the one it's pinned to. While the default is at its limit, new work of the repos that follow it starts on spare@studia.example, the fallback.");
+      .toBe("Each repo runs on this computer's default, or on the one it's pinned to. While the default is full, new local work of the repos that follow it starts on spare@studia.example, the fallback.");
   });
 
   it('subscriptions the server could not read say so, and draw no figures', () => {

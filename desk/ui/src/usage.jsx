@@ -98,11 +98,16 @@ function Hero({ subs, now }) {
           <Bar label={`7-day window ${pct}%`} pct={pct} tone={l.tone} full={!!limit} projection={projected} className="h-3" />
           {limit && (
             <p className="text-[13.5px]" data-limit="">
-              {fb ? `Limit reached. Until ${limit.at != null ? dayTime(limit.at) : 'its limit lifts'}, new work of repos that follow the default starts on ${fb.email ?? fb.label}, the fallback.`
+              {fb ? `Limit reached. Until ${limit.at != null ? dayTime(limit.at) : 'its limit lifts'}, new local work of repos that follow the default starts on ${fb.email ?? fb.label}, the fallback.`
                 : `Limit reached. Repos on ${email} wait until ${limit.at != null ? dayTime(limit.at) : 'its limit lifts'}. desk doesn't move them.`}
             </p>
           )}
         </>
+      )}
+      {fb && !limit && (
+        <p className="text-[13.5px]" data-fallback="">
+          {`The default is full, so new local work of repos that follow it starts on ${fb.email ?? fb.label}, the fallback, until the default has room.`}
+        </p>
       )}
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border pt-3 text-[13px] whitespace-nowrap">
         <Secondary label="5h window" w={def.reading?.five_hour} tight={def.limit?.type === 'five_hour'} now={now} />
@@ -145,11 +150,11 @@ function cardNote(s, codex, subs) {
   if (codex) return s.is_default && !s.off ? "Every Codex review in every repo runs on this computer's default Codex subscription." : 'Codex reviews run on the default, not here.';
   if (s.off) return "Off: desk won't pick it for new work.";
   const fb = activeFallback(subs);
-  if (s.is_default && fb) return `At its limit: new work of repos that aren't pinned starts on ${fb.email ?? fb.label}, the fallback, until it has room.`;
+  if (s.is_default && fb) return `Full: new local work of repos that aren't pinned starts on ${fb.email ?? fb.label}, the fallback, until it has room.`;
   if (s.is_fallback) {
     const pins = s.pinned.length ? ` Pinned by ${andList(s.pinned)}.` : '';
-    return `${fb === s ? "The default is at its limit, so new work of repos that aren't pinned starts here until it has room."
-      : "New work of repos that aren't pinned starts here while the default is at its limit."}${pins}`;
+    return `${fb === s ? "The default is full, so new local work of repos that aren't pinned starts here until it has room."
+      : "New local work of repos that aren't pinned starts here while the default is full."}${pins}`;
   }
   if (s.pinned.length) return `Pinned by ${andList(s.pinned)}`;
   return s.is_default ? "Repos that aren't pinned run here." : 'No repo runs on it.';
@@ -179,10 +184,11 @@ function SubCard({ s, codex = false, subs, now }) {
 
 // A repo's "Runs on" cell: the default, the account it is pinned to, or an account no subscription here
 // has; a dash when its Subscription row could not be read, so nothing is known about it. A repo following
-// the default while its new work starts on the fallback (`fb`) runs on the fallback.
+// the default whose last pass started new local work on the fallback (`on_fallback`; its cloud sessions
+// stay on the default) runs that work on the fallback, `fb`.
 function RunsOn({ r, fb }) {
   if (r.unread) return <span className="text-muted-fg" data-unread="">—</span>;
-  if (r.source === 'default' && r.known && fb) return <span>{`Fallback (${fb.email ?? fb.label}) · default at its limit`}</span>;
+  if (r.on_fallback && fb) return <span>{`Fallback (${fb.email ?? fb.label}) for new local work`}</span>;
   if (r.source === 'default') return <span className={r.known ? '' : 'text-fail'}>{`Default (${r.email ?? 'not set'})`}</span>;
   if (!r.known) return <span className="inline-flex items-center gap-1.5 text-fail"><Icon name="pin" size={13} />{r.email}</span>;
   return <span className="inline-flex items-center gap-1.5"><Icon name="pin" size={13} />{r.email}</span>;
@@ -196,7 +202,7 @@ function ReposTable({ subs, now }) {
   const waitOf = new Map((subs.waiting ?? []).flatMap((w) => w.repos.map((r) => [r.name, w])));
   const rows = [];
   for (const r of subs.repos ?? []) {
-    const s = r.source === 'default' ? fb ?? def : r.on ? byName.get(r.on) : null;
+    const s = r.on_fallback && fb ? fb : r.source === 'default' ? def : r.on ? byName.get(r.on) : null;
     const w = waitOf.get(r.name) ?? null;
     const week = s?.reading?.seven_day ?? null;
     const pct = w?.type === 'seven_day' || weekLimit(s) ? 100 : week?.pct ?? null;
@@ -293,7 +299,7 @@ export function Usage({ snapshot, path = '/usage' }) {
           <section aria-labelledby="subscriptions" className="flex flex-col gap-3">
             <SectionHead id="subscriptions" title="Subscriptions">
               {subs.fallback
-                ? `Each repo runs on this computer's default, or on the one it's pinned to. While the default is at its limit, new work of the repos that follow it starts on ${subs.fallback.email}, the fallback.`
+                ? `Each repo runs on this computer's default, or on the one it's pinned to. While the default is full, new local work of the repos that follow it starts on ${subs.fallback.email}, the fallback.`
                 : "Each repo runs on this computer's default, or on the one it's pinned to. desk never switches subscriptions on its own."}
             </SectionHead>
             <span className="text-xs font-medium text-muted-fg">{`Claude · ${subs.claude.length}`}</span>
