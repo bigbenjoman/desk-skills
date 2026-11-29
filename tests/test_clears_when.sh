@@ -822,6 +822,19 @@ console.log(['gh pr create failed because the GitHub API rate limit is used up',
 ")
 check "DS-1094 AC1 gh's own wordings of a limit hit, primary, GraphQL and secondary, each read gh's reset" \
   '[ "$r" = "2026-12-01T09:00:00.000Z|2026-12-01T09:00:00.000Z|2026-12-01T09:00:00.000Z" ]'
+r=$(node --input-type=module -e "
+import { transientClear } from '$B/clears-when.mjs';
+const now = Date.parse('2026-12-01T08:00:00Z');
+let reads = 0;
+const at = { ghReset: () => { reads++; return '2026-12-01T09:00:00.000Z'; } };
+console.log(['The GitHub API rate limit is used up. Should we switch accounts?',
+  'gh pr create hit the GraphQL rate limit; do you want me to retry on the other login',
+  'gh: API rate limit exceeded for user ID 1. Retry now or wait for the reset?',
+  'Codex usage limit; it resets at 2026-12-01 10:00 UTC. Should we switch to the same-vendor refuter?',
+  'Waiting on CI run 991. Shall I rerun it if it fails?'].map((q) => JSON.stringify(transientClear(q, now, at))).join('|') + '|' + reads);
+")
+check "DS-1094 a limit hit or a run wait that also asks the person to choose is theirs, not a timer, and reads no reset" \
+  '[ "$r" = "null|null|null|null|null|0" ]'
 check "Ask or take carries each form beside its example" 'while IFS= read -r row; do grep -qxF "  $row" "$contract" || exit 1; done < <(tail -n +2 <<< "$rows")'
 check "and the worker contract's core sends the worker to that table, and to --check" 'grep -qF "table of forms" "$S/../skills/desk-autopilot/references/autopilot-worker-contract.md" && grep -qF "shows, and run \`clears-when.mjs --check\` on it first." "$S/../skills/desk-autopilot/references/autopilot-worker-contract.md"'
 
