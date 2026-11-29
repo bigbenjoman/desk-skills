@@ -962,7 +962,7 @@ async function resultOf(r) {
   const exit = body?.exit;
   const phase = exit === 0 ? 'done' : exit === 10 ? 'nothing' : exit === 11 ? 'refused' : 'failed';
   const message = body?.error?.message ?? ([body?.stdout, body?.stderr].filter(Boolean).join('\n').trim() || `Desk's server answered ${r.status}. See the server log.`);
-  return { phase, out: typeof body?.stdout === 'string' ? body.stdout.replace(/\n$/, '') : '', message };
+  return { phase, out: typeof body?.stdout === 'string' ? body.stdout.replace(/\n$/, '') : '', message, code: body?.error?.code ?? null };
 }
 
 // `get` is the window's fetch, `snapshot` the live one: a change to its needs-you figures reads the list
@@ -1148,10 +1148,14 @@ export function Inbox({ get, snapshot, go, path }) {
   };
   // A park's write, approved as written: answer.mjs --approve through the answer route, with the hash of
   // the text shown, which the server refuses once the park holds another. The hash, not the text, so a
-  // write of any length fits the route's body cap.
+  // write of any length fits the route's body cap. Refused for that, the list is read again, so the
+  // detail shows the park's new text before anyone approves it.
   const approve = (item) => post(item, ticketRoute(item, 'answer'),
     sha256(String(item.approve.body ?? '')).then((digest) => ({ text: APPROVED, approve: true, digest })),
-    { action: 'approve', approving: true, posts: true }, 'approved');
+    { action: 'approve', approving: true, posts: true }, 'approved', (res) => {
+      if (res.code === 'approve') load(false);
+      return res;
+    });
   // A grant for the item's whole batch, once its repo's name was typed. The item stays listed: its PR
   // leaves once desk has merged it.
   const grant = (item, what, confirm) => post(item, 'batch/approve', { grant: what, confirm, batch: item.batch },

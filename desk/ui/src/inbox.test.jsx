@@ -1058,6 +1058,19 @@ describe('approving a parked write', () => {
     fireEvent.click(within(alert).getByRole('button', { name: 'Choose another answer' }));
     await waitFor(() => expect(document.activeElement).toBe(radio(/resume/)));
   });
+
+  it('a text the park no longer holds is refused, and the list is read again so the new text shows', async () => {
+    const s = await openGate();
+    const rewritten = `${GATE_TEXT}\nOne more line the worker added.`;
+    s.list = listOf([{ ...SV3844_GATE, approve: { ...SV3844_GATE.approve, body: rewritten } }]);
+    s.answer = { error: { code: 'approve', message: "studia-web SV-3844's text awaiting approval changed since it was shown. Read the new text, then approve it." } };
+    s.status = 409;
+    const reads = s.calls.length;
+    fireEvent.click(button(/^Approve this Jira comment/));
+    await waitFor(() => expect(s.calls.length).toBe(reads + 1));
+    expect(s.calls.at(-1)).toBe('/api/inbox?settle=0');
+    await waitFor(() => expect(detail().querySelector('[data-gate] pre').textContent).toBe(rewritten));
+  });
 });
 
 describe('a grant for a whole batch', () => {
