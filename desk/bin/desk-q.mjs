@@ -24,6 +24,10 @@
 //   desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]
 //                                        the view as JSON: its figures, each input's age, and its plain
 //                                        lines; home carries the Levers line's figures from view.json
+//   desk-q audit [<repo>]                renders every view, as JSON and as text at 175 columns, and
+//                                        checks what they show against the queue, passes.jsonl and the
+//                                        session registry (desk-q-audit.mjs): one line per break, exit 1
+//                                        on any; each pass runs it for its repo
 //
 // A repo is named by its short name or any unique prefix of it, which is its standing batch; a named
 // batch (an epic's) has a row of its own and is named `<repo>:<name>`. In a terminal, without --plain,
@@ -63,16 +67,17 @@ import { logStage, saidDone, tailText, STAGE_TAIL } from './harvest.mjs';
 // The stage reader desk-q's table shares with queue.mjs get, kept on desk-q's exports for its callers.
 export { logStage, STAGE_TAIL };
 import { listBatches } from './batches.mjs';
-import { metricsPath } from './pass-metrics.mjs';
+import { latestLine } from './pass-metrics.mjs';
 import { backend, canSupervise, runBySetting, supervisorAgent, supervisorRun, supervisorState as readSupervisorState, turnOn } from './run-by.mjs';
 import { FAILED, evaluateGate, skippedOnly, SKIPPED_ON_DRAFT, PENDING_LIMIT_MS, since, holdNeedsPerson, parseStateChecks } from './gate.mjs';
 import { readRecord as gateReviewerRecord, waitingOnDown } from './gate-reviewer.mjs';
-import { FIX_TRIES_MAX, RERUNS_MAX, RERUN_COOLDOWN_S, conflictTriesMade, personCall, stuckWhy, triesMade, prInConflict } from './fix-tries.mjs';
+import { FIX_TRIES_MAX, RERUNS_MAX, RERUN_COOLDOWN_S, conflictSpent, conflictTriesMade, personCall, stuckWhy, triesMade, prInConflict } from './fix-tries.mjs';
 import { readHistory, recentHistory, sizeIn, forecast, epicsOf, wquantile, when, dayAndTime, nextCheckin, dayAt, calendarDays, HOUR, DAY, RUNS, MIN_HISTORY, WINDOW_DAYS,
   readEstimates, saveEstimates, hitRate, calibration, MIN_HITS } from './desk-q-eta.mjs';
 import { WINDOW_LABELS, fullWindow, pacingSetting, usagePace, stateDirs, windowUse } from './usage-pace.mjs';
 import { readUsage, readLoginUsage, usageByLogin, probeDue, probe, usageDir, PROBE_EVERY_MS } from './usage-probe.mjs';
-import { claudeLogins, inUse, loginKey, loginOf, probeLogins, workerLoginDir, workLoginDirs } from './claude-logins.mjs';
+import { claudeLogins, inUse, loginKey, loginOf, probeLogins, readRegistry, workerLoginDir, workLoginDirs } from './claude-logins.mjs';
+import { auditViews } from './desk-q-audit.mjs';
 import { holdOn } from './call-login.mjs';
 import { codexReading } from './codex-login.mjs';
 import { codexLogins } from './codex-usage.mjs';
@@ -882,7 +887,9 @@ function loadBatch(c, repoName, batch, limits, now) {
   r.done = rows.length - r.rows.length - r.prs.length;
   r.workers = r.q ? batchConcurrency(r.q, limits).n : null;
   r.triaging = triagingKeys(stateDir, r.q, now);
-  r.passHolds = passHolds(stateDir);
+  // The last pass's line (pass-metrics.mjs): its collisions, per-ticket holds and the cap it ran under.
+  r.passLine = latestLine(stateDir);
+  r.passHolds = passHolds(r.passLine);
   r.run = r.q ? whoRuns(r) : null;
   r.stall = r.q ? stallOf(r, now) : null;
   return r;
@@ -891,23 +898,14 @@ function loadBatch(c, repoName, batch, limits, now) {
 // The tickets the last pass held back on a shared file's budget, { key: { with, holds } }, running or
 // handed off, from the collisions its line in passes.jsonl records (pass.mjs budgetHolds): a collision
 // recorded on a ticket holds nothing until those tickets fill a file's places. None with no line to read.
-const PASS_TAIL = 64 * 1024;
-function passHolds(stateDir) {
-  let lines;
-  try { lines = tailText(metricsPath(stateDir), PASS_TAIL).split('\n').filter((l) => l.trim()); } catch { return {}; }
-  // The last line is whole unless a pass is writing it now, so a torn one falls back to the one before.
-  for (const l of lines.slice(-2).reverse()) {
-    try {
-      const rec = JSON.parse(l);
-      return Object.fromEntries((rec.collisions ?? []).filter((c) => c?.key && Array.isArray(c.with)).map((c) => [c.key, {
-        with: c.with,
-        // Each file at its budget with its places and the tickets filling them, where the pass recorded
-        // them; a line from before that records none, and desk-q then names no file.
-        holds: (Array.isArray(c.holds) ? c.holds : []).filter((h) => typeof h?.file === 'string' && Number.isInteger(h.k) && Array.isArray(h.with)),
-      }]));
-    } catch { /* a torn line */ }
-  }
-  return {};
+// `rec` is the last whole line (pass-metrics.mjs latestLine), null with none.
+function passHolds(rec) {
+  return Object.fromEntries((rec?.collisions ?? []).filter((c) => c?.key && Array.isArray(c.with)).map((c) => [c.key, {
+    with: c.with,
+    // Each file at its budget with its places and the tickets filling them, where the pass recorded
+    // them; a line from before that records none, and desk-q then names no file.
+    holds: (Array.isArray(c.holds) ? c.holds : []).filter((h) => typeof h?.file === 'string' && Number.isInteger(h.k) && Array.isArray(h.with)),
+  }]));
 }
 
 // Whether the batch is not yet finished: a ticket not done, or a PR not merged.
@@ -4776,7 +4774,8 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
   if (argv.includes('--help')) return 'usage: desk-q [--plain] [--all] | desk-q [--plain] <repo> [show <KEY>] | desk-q ships|days [<repo>] | desk-q costs [<repo>]\n'
     + '       desk-q <repo> up|down|top|bottom <KEY> | desk-q <repo> move <KEY> <n> | desk-q <repo> workers <n>\n'
     + '       desk-q <repo> supervisor [on|off] | desk-q levers [--plain] | desk-q rollback <commit> | desk-q rollback --unpin\n'
-    + '       desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]';
+    + '       desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]\n'
+    + '       desk-q audit [<repo>]';
   checkFlags(argv);
   const word = scopeWord(argv);
   const repos = loadOrRefuse(now, word);
@@ -4932,6 +4931,106 @@ function jsonCommand(repos, argv, now, costWith = startRefresh) {
     out = costsJson(repos, v, { now });
   }
   return JSON.stringify(out, null, 2);
+}
+
+// ---- desk-q audit ------------------------------------------------------------------------------
+// What desk-q-audit.mjs's checks read for one place (a repo, or one of its batches): every view it
+// has rendered at `width` as plain lines, each view's JSON (a throw is a render break), and the figures
+// the screens draw from. Each view renders as the interactive screen builds it (its usage lines pinned
+// below, home's head as a terminal draws it), and the lines the screen adds around a view, its
+// breadcrumb, tab line, parked note and pinned usage lines, are checked for width too. `liveSids` is
+// the registry's session ids, null when it cannot be read.
+export const AUDIT_WIDTH = 175;
+export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH, liveSids = null } = {}) {
+  const renders = [], lines = [];
+  const fail = (view, e) => { renders.push({ view, error: String(e?.message ?? e).split('\n')[0] }); return null; };
+  const add = (view, ls) => { for (const l of ls) if (l != null) lines.push({ view, text: textOf(l) }); };
+  const text = (view, fn) => {
+    try {
+      const p = fn();
+      add(view, [...p.head, ...p.rows, ...p.foot]);
+      return p;
+    } catch (e) { return fail(view, e); }
+  };
+  const json = (view, fn) => { try { return JSON.parse(JSON.stringify(fn())); } catch (e) { return fail(`${view} JSON`, e); } };
+  // The screen's own lines: the breadcrumb, the tab line with the parked note where it fits beside the
+  // tabs (else on a line of its own), and the usage lines pinned above the keys.
+  const tabs = VIEWS.map(([, label], i) => `${i + 1} ${label}`).join('  ');
+  const chrome = (view, crumb, shown, fn) => {
+    try {
+      const note = shown.some((r) => !r.error && (needsCount(r)?.shown ?? 0) > 0) ? parkedBadge(false) : '';
+      const own = note && tabs.length + 4 + note.length > width;
+      add(view, [`${crumb} · ${clock(now)}`, own || !note ? tabs : `${tabs}    ${note}`, own ? note : null, ...fn()]);
+    } catch (e) { fail(`${view} screen`, e); }
+  };
+  const homeShown = shownRepos(repos, false);
+  const home = text('home', () => overviewParts(repos, { now, width, interactive: true, pinUsage: true }));
+  chrome('home', 'desk-q', homeShown, () => usageLines(usageOf(repos, now, homeShown), { now }));
+  const queue = text('queue', () => repoParts(place, { now, width, pinUsage: true }));
+  const own = place.q && !place.error ? [place] : [];
+  chrome('queue', `desk-q › ${place.name}`, [place], () => (own.length ? usageLines(usageOf(repos, now, own), { now }) : []));
+  for (const [view, parts] of [['timeline', timelineParts], ['days', daysParts], ['epics', epicsParts]]) text(view, () => parts(repos, place.id, { now, width, pinUsage: true }));
+  text('costs', () => costsParts(repos, { now, width, pinUsage: true }));
+  text('usage', () => usageParts(repos, { now, width }));
+  json('home', () => homeJson(repos, { now }));
+  const repoJ = json('repo', () => repoJson(repos, place, { now }));
+  json('usage', () => usageViewJson(repos, { now }));
+  json('costs', () => costsJson(repos, {}, { now }));
+  const batches = place.batches ?? [place];
+  const of = (x) => x.b ?? place;
+  const all = [...(place.rows ?? []), ...(place.prs ?? [])];
+  // Each queued ticket's own screen, as text and as JSON, from its batch.
+  for (const x of all) {
+    text(`ticket ${x.t.key}`, () => ticketParts(of(x), x.t.key, { now, width }));
+    json(`ticket ${x.t.key}`, () => ticketJson(of(x), x.t.key, { now }));
+  }
+  // The counts line is the Queue's first head line, wrapped at its bars; home's row of this place
+  // carries its cap as the Queue's head does.
+  const queueHead = queue ? queue.head.map(textOf) : [];
+  const homeRow = home?.rows.find((x) => x.id === place.id);
+  return {
+    repo: place.word, width, renders, lines, liveSids,
+    queueRows: queue ? queue.rows.map(textOf) : null,
+    repoJson: repoJ,
+    workers: place.q ? { local: workersRunning(place), cloud: cloudRunning(place) } : null,
+    batches: batches.filter((b) => b.q).map((b) => ({ tickets: Object.values(b.q.tickets ?? {}), base_fix: b.q.base_fix ?? null })),
+    ready: all.filter((x) => groupOf(x.k) === 'ready').map((x) => ({ key: x.t.key, wait: startWait(of(x), x.t), heldBy: of(x).passLine?.held_by ?? null })),
+    finishing: all.filter((x) => x.k === 'finishing').map((x) => ({ key: x.t.key, fix: x.t.fix ?? null })),
+    // Each PR in conflict with no conflict try left and none in flight, by the pass's own test
+    // (fix-tries.mjs conflictSpent: both tries made, the repair cap reached, or a try already made at
+    // its head): its group, the files its last conflict try named, and what shows it, its Queue row
+    // (whose need column is cut short) and its own screen.
+    spent: all.filter((x) => x.t.result?.pr && prInConflict(prStatusOf(x.t)) && conflictSpent(x.t.fix_tries, prStatusOf(x.t)?.head ?? null) && !(x.t.fix && !x.t.fix.finished))
+      .map((x) => ({ key: x.t.key, pr: x.t.result.pr, group: groupOf(x.k),
+        files: (x.t.fix_tries ?? []).filter((f) => f?.kind === 'conflict' && f.files?.length).at(-1)?.files ?? [],
+        row: [...(queue ? queue.rows.map(textOf).filter((l) => l.includes(`#${x.t.result.pr} `)) : []),
+          ...lines.filter((l) => l.view === `ticket ${x.t.key}`).map((l) => l.text)].join('\n') })),
+    countsLine: place.q ? (queueHead[0] ?? null) : null,
+    capLines: place.q ? [
+      { view: 'queue', line: queueHead.find((l) => l.includes(' · cap ')) ?? queueHead.join(' / ') },
+      ...(homeRow ? [{ view: 'home', line: textOf(homeRow) }] : []),
+    ] : [],
+    passCap: place.passLine?.cap ?? null, configCap: place.cap,
+  };
+}
+
+// `desk-q audit [<repo>]`: each break on its own line, "<invariant>: <text>", and exit 1 on any; one
+// clean line and exit 0 with none. With no repo, every place with a batch. An unread registry is said
+// either way, on a line of its own after the breaks, which names no invariant (parseBreaks skips it).
+function auditCommand(argv, now) {
+  const word = argv.filter((a) => !a.startsWith('--'))[1] ?? null;
+  const repos = loadOrRefuse(now, word);
+  const places = word ? [repoPlace(repos, resolveRepo(repos, word).id)] : byRepo(repos.filter(hasBatch));
+  const reg = readRegistry();
+  const liveSids = Array.isArray(reg.live) ? new Set(reg.live.map((a) => a.sessionId)) : null;
+  const out = [];
+  for (const place of places) {
+    const breaks = auditViews(auditInput(repos, place, { now, liveSids }));
+    out.push(...breaks.map((b) => `${b.invariant}: ${places.length > 1 ? `${place.word}: ` : ''}${b.text}`));
+  }
+  const why = liveSids ? null : `workers not checked: ${reg.why ?? 'the session registry did not read'}`;
+  if (out.length) return { code: 1, text: [...out, ...(why ? [`desk-q audit: ${why}`] : [])].join('\n') };
+  return { code: 0, text: `desk-q audit: ${places.map((p) => p.word).join(', ') || 'no batch'} clean${why ? ` (${why})` : ''}` };
 }
 
 // ---- the interactive screen --------------------------------------------------------------------
@@ -5941,6 +6040,12 @@ if (isMain && process.argv[2] === 'rollback') {
     (r.code === 2 ? console.error : console.log)(r.text);
     process.exit(r.code);
   }).catch((e) => { console.error(`desk-q rollback: ${e.message}`); process.exit(1); });
+} else if (isMain && process.argv[2] === 'audit') {
+  try {
+    const r = oneBuild(() => auditCommand(process.argv.slice(2), Date.now()));
+    console.log(r.text);
+    process.exitCode = r.code;
+  } catch (e) { console.error(e instanceof Usage ? e.message : `desk-q audit: ${describeCrash(e)}`); process.exitCode = 2; }
 } else if (isMain) {
   const argv = process.argv.slice(2);
   try {
