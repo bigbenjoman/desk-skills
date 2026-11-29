@@ -13,19 +13,23 @@ const H5 = new Date(2026, 10, 29, 23, 10).getTime();
 const MIN = 60000;
 
 const reading = (d7, at = NOW - MIN, h5 = 32) => ({ five_hour: { pct: h5, resets_at: H5 }, seven_day: { pct: d7, resets_at: RESET }, at, none: [] });
-const sub = (name, email, more = {}) => ({ name, email, label: email, plan: 'Max 5x', folder: `~/.claude-logins/${name}`, state: 'unused', pinned: [],
-  workers: 0, reading: reading(12), limit: null, ...more });
+const sub = (name, email, more = {}) => ({ name, email, label: email, plan: 'Max 5x', folder: `~/.claude-logins/${name}`, badge: 'Unused',
+  is_default: false, is_fallback: false, off: false, pinned: [], workers: 0, reading: reading(12), limit: null, ...more });
 const repo = (name, email, more = {}) => ({ slug: `studia__${name}`, name, email, source: 'row', known: true, on: null, workers: 0, ready: 0, ...more });
 
 // ben@studia.example the default at 88%; studia-web and ai-agents pinned to ops@studia.example (work-2).
-function subscriptions({ d7 = 88, limited = false, at = NOW - MIN } = {}) {
-  const def = sub('default', 'ben@studia.example', { plan: 'Max 20x', folder: '~/.claude', state: 'default', reading: reading(d7, at),
+// With `fallback`, spare@studia.example (work-4) is Claude's fallback, which new work of the repos
+// following the default starts on while the default is at its limit.
+function subscriptions({ d7 = 88, limited = false, at = NOW - MIN, fallback = false } = {}) {
+  const def = sub('default', 'ben@studia.example', { plan: 'Max 20x', folder: '~/.claude', badge: 'Default', is_default: true, reading: reading(d7, at),
     limit: limited ? { type: 'seven_day', at: RESET } : null });
   return {
-    claude: [def, sub('work-2', 'ops@studia.example', { state: 'pinned', pinned: ['studia-web', 'ai-agents'], on: 'work-2' }),
-      sub('work-3', 'ben@personal.example', { plan: 'Pro', state: 'off', reading: null })],
-    codex: [sub('default', 'ben@studia.example', { plan: 'Pro', folder: '~/.codex', state: 'default', reading: { five_hour: { pct: 9, resets_at: H5 }, seven_day: { pct: 46, resets_at: RESET }, at: NOW - MIN, none: [] } })],
+    claude: [def, sub('work-2', 'ops@studia.example', { badge: 'Pinned · 2 repos', pinned: ['studia-web', 'ai-agents'], on: 'work-2' }),
+      sub('work-3', 'ben@personal.example', { plan: 'Pro', badge: 'Off', off: true, reading: null }),
+      ...(fallback ? [sub('work-4', 'spare@studia.example', { badge: 'Fallback', is_fallback: true, reading: reading(20) })] : [])],
+    codex: [sub('default', 'ben@studia.example', { plan: 'Pro', folder: '~/.codex', badge: 'Default', is_default: true, reading: { five_hour: { pct: 9, resets_at: H5 }, seven_day: { pct: 46, resets_at: RESET }, at: NOW - MIN, none: [] } })],
     default_email: 'ben@studia.example',
+    fallback: fallback ? { name: 'work-4', email: 'spare@studia.example', active: limited } : null,
     repos: [
       repo('ai-agents', 'ops@studia.example', { on: 'work-2', workers: 3 }),
       repo('desk-skills', 'ben@studia.example', { source: 'default', on: 'default', ready: 12, workers: limited ? 0 : 4 }),
@@ -33,7 +37,7 @@ function subscriptions({ d7 = 88, limited = false, at = NOW - MIN } = {}) {
       repo('studia-web', 'ops@studia.example', { on: 'work-2' }),
       repo('studia-zendesk', 'ben@studia.example', { source: 'default', on: 'default' }),
     ],
-    waiting: limited ? [{ email: 'ben@studia.example', name: 'default', type: 'seven_day', at: RESET, repos: [{ name: 'desk-skills', ready: 12 }, { name: 'studia-zendesk', ready: 0 }] }] : [],
+    waiting: limited && !fallback ? [{ email: 'ben@studia.example', name: 'default', type: 'seven_day', at: RESET, repos: [{ name: 'desk-skills', ready: 12 }, { name: 'studia-zendesk', ready: 0 }] }] : [],
     probe_every_ms: 5 * MIN,
   };
 }
@@ -167,21 +171,46 @@ describe('Usage & costs', () => {
     expect(level(99, true).word).toBe('Limit reached');
   });
 
-  it('an off default is labelled Off, and the repos on the default cannot start work', () => {
+  it('an off default keeps its Default badge, says it is off, and the repos on the default cannot start work', () => {
     const subs = subscriptions();
-    subs.claude[0] = { ...subs.claude[0], state: 'off', is_default: true };
+    subs.claude[0] = { ...subs.claude[0], off: true };
     subs.repos = subs.repos.map((r) => (r.source === 'default' ? { ...r, known: false } : r));
     draw(subs);
     // The Claude card: the Codex default is signed in to the same account, and its grid comes after.
     const card = screen.getAllByRole('article', { name: 'ben@studia.example' })[0];
     expect(card.getAttribute('data-sub')).toBe('default');
-    expect(within(card).getByText('Off')).toBeTruthy();
-    expect(within(card).queryByText('Default')).toBe(null);
+    expect(within(card).getByText('Default')).toBeTruthy();
+    expect(within(card).getByText("Off: desk won't pick it for new work.")).toBeTruthy();
     expect(document.querySelector('[data-hero]').textContent)
       .toBe("This computer's default Claude subscription, ben@studia.example, is off, so repos that aren't pinned can't start work.");
     expect(document.querySelector('[data-unknown="desk-skills"]').textContent)
       .toBe("✕ This computer's default Claude subscription is off, so desk-skills can't start work. Turn it back on, or pick another subscription for it.");
     expect(document.querySelector('[data-stamp]').textContent).toBe('Checked 19:59 · next 20:04');
+  });
+
+  it('with the default at its limit, repos following it run on the fallback, and nothing says desk never switches', () => {
+    draw(subscriptions({ d7: 100, limited: true, fallback: true }));
+    const fbCard = screen.getByRole('article', { name: 'spare@studia.example' });
+    expect(within(fbCard).getByText('Fallback')).toBeTruthy();
+    expect(within(fbCard).getByText("The default is at its limit, so new work of repos that aren't pinned starts here until it has room.")).toBeTruthy();
+    const defCard = screen.getAllByRole('article', { name: 'ben@studia.example' })[0];
+    expect(within(defCard).getByText("At its limit: new work of repos that aren't pinned starts on spare@studia.example, the fallback, until it has room.")).toBeTruthy();
+    const row = document.querySelector('[data-repo="desk-skills"]');
+    expect(row.children[1].textContent).toBe('Fallback (spare@studia.example) · default at its limit');
+    expect(row.children[2].textContent).toBe('20%');
+    expect(document.querySelector('[data-wait="desk-skills"]')).toBe(null);
+    expect(document.querySelector('[data-limit]').textContent).toBe('Limit reached. Until Tue 08:00, new work of repos that follow the default starts on spare@studia.example, the fallback.');
+    expect(document.body.textContent).not.toMatch(/never switches/);
+    expect(document.querySelector('[data-hero]').textContent).toContain('spare@studia.example · Fallback · 7d 20%');
+  });
+
+  it('a fallback not in use says when work would start on it, and the repos stay on the default', () => {
+    draw(subscriptions({ fallback: true }));
+    const fbCard = screen.getByRole('article', { name: 'spare@studia.example' });
+    expect(within(fbCard).getByText("New work of repos that aren't pinned starts here while the default is at its limit.")).toBeTruthy();
+    expect(document.querySelector('[data-repo="desk-skills"]').children[1].textContent).toBe('Default (ben@studia.example)');
+    expect(screen.getByRole('heading', { name: 'Subscriptions' }).nextElementSibling.textContent)
+      .toBe("Each repo runs on this computer's default, or on the one it's pinned to. While the default is at its limit, new work of the repos that follow it starts on spare@studia.example, the fallback.");
   });
 
   it('subscriptions the server could not read say so, and draw no figures', () => {

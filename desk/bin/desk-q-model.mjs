@@ -191,6 +191,7 @@ import {
   when,
   wquantile,
 } from './desk-q-eta.mjs';
+import { badgeOf } from './desk-ui-settings.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import {
   FIX_TRIES_MAX,
@@ -5747,7 +5748,7 @@ export function ticketPageJson(r, key, { now = Date.now(), checkin = false } = {
 export function usageViewJson(repos, { now = Date.now() } = {}) {
   const u = usageTable(repos, now);
   const login = (x) => ({ tool: x.tool, label: loginLabel(x.login), name: x.login?.name ?? null, off: x.login?.rule === 'off',
-    plan: x.plan ?? null, default: !!x.use?.isDefault, pinned: x.use?.pinned ?? [],
+    plan: x.plan ?? null, default: !!x.use?.isDefault, fallback: !!x.use?.isFallback, pinned: x.use?.pinned ?? [],
     workers: x.workers == null ? null : x.workers.local + x.workers.cloud, reading: x.reading ?? null, read: inputAge(x.reading?.at, now), limit: x.limit ?? null });
   return envelope('usage', now, { usage: [...u.claude, ...u.codex].map((x) => ({ login: loginLabel(x.login), ...inputAge(x.reading?.at, now) })) },
     { logins: [...u.claude, ...u.codex].map(login), following: u.following }, usageParts(repos, { now }));
@@ -5758,13 +5759,12 @@ export function usageViewJson(repos, { now = Date.now() } = {}) {
 // account it runs on and whether a subscription here is signed in to it (`off`: the login set off that
 // is, where only one set off is); each subscription at its limit with the repos waiting for it. Every
 // time is epoch ms. A window is { pct, resets_at } (pct 0 once it has reset), null with no reading of it.
-// Nothing here names a standby, a rotation or the most room: desk never switches.
+// Nothing here names a standby, a rotation or the most room: the only switch desk makes is new work of
+// the repos following the default starting on Claude's fallback while the default is at its limit.
 const secMs = (s) => (s == null ? null : s * 1000);
 const limitJson = (l) => (l ? { type: l.type ?? null, at: secMs(l.at) } : null);
 const windowJson = (w, now) => (w ? ((u) => ({ pct: u.pct, resets_at: w.resetsAt * 1000 }))(windowUse(w, now)) : null);
 const readingJson = (r, now) => (r?.at == null ? null : { five_hour: windowJson(r.five_hour, now), seven_day: windowJson(r.seven_day, now), at: r.at, none: r.none ?? [] });
-// An off default is off: no repo runs on it, so it is never labelled the default.
-const subState = (x) => (x.login.rule === 'off' ? 'off' : x.use?.isDefault ? 'default' : x.use?.pinned?.length ? 'pinned' : 'unused');
 // One repo of usageTable's `repos` as the screen reads it. `known`: it has a login to start work on (a
 // repo on the default while the default is off has none, logins.mjs repoSubscription). `unread`: its
 // Subscription row could not be read (`sub` null: the rows failed), so nothing is known about where it
@@ -5774,13 +5774,19 @@ export const repoSubJson = (r) => ({ slug: r.slug, name: r.name, email: subLabel
 export function subscriptionsJson(repos, { now = Date.now() } = {}) {
   const u = usageTable(repos, now);
   const email = (x) => accountOf(x.login).email ?? x.login.account ?? null;
-  const sub = (x) => ({ name: x.login.name, email: email(x), label: loginLabel(x.login), plan: x.plan ?? null, folder: x.login.folder ?? null, state: subState(x), is_default: !!x.use?.isDefault,
-    pinned: x.use?.pinned ?? [], workers: x.workers ?? null, reading: readingJson(x.reading, now), limit: limitJson(x.limit ?? (x.tool === 'codex' ? x.out : null)) });
+  const use = (x) => ({ default: !!x.use?.isDefault, off: x.login.rule === 'off', fallback: !!x.use?.isFallback, pinned: x.use?.pinned ?? [] });
+  const sub = (x) => ({ name: x.login.name, email: email(x), label: loginLabel(x.login), plan: x.plan ?? null, folder: x.login.folder ?? null, badge: badgeOf(use(x)),
+    is_default: use(x).default, is_fallback: use(x).fallback, off: use(x).off, pinned: use(x).pinned, workers: x.workers ?? null, reading: readingJson(x.reading, now),
+    limit: limitJson(x.limit ?? (x.tool === 'codex' ? x.out : null)) });
   const def = u.claude.find((x) => x.use?.isDefault && x.login.rule !== 'off') ?? null;
+  const fb = u.claude.find((x) => x.use?.isFallback) ?? null;
   return {
     claude: u.claude.map(sub),
     codex: u.codex.map(sub),
     default_email: def ? email(def) ?? loginLabel(def.login) : null,
+    // Claude's fallback, and whether new work of the repos following the default starts on it now: the
+    // default at its limit and the fallback with room (fallbackFree, the rule waitingFor reads).
+    fallback: fb ? { name: fb.login.name, email: email(fb) ?? loginLabel(fb.login), active: !!(def?.limit && fallbackFree(u) === fb) } : null,
     repos: u.repos.map(repoSubJson),
     waiting: waitingFor(u, u.repos).map((w) => ({ email: email(w.x) ?? loginLabel(w.x.login), name: w.x.login.name, type: w.limit.type, at: secMs(w.limit.at),
       repos: w.repos.map((r) => ({ name: r.name, ready: r.ready })) })),

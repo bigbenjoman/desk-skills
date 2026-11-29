@@ -20,8 +20,10 @@ export function useNow(ms = 30_000) {
 const WINDOW_WORD = { five_hour: '5-hour', seven_day: '7-day' };
 export const windowWord = (type) => WINDOW_WORD[type] ?? null;
 
-// The Claude subscription repos run on when nothing pins them, or null.
-export const defaultSub = (subs) => subs?.claude?.find((s) => s.state === 'default') ?? null;
+// The Claude subscription repos run on when nothing pins them, or null (an off default is none).
+export const defaultSub = (subs) => subs?.claude?.find((s) => s.is_default && !s.off) ?? null;
+// Claude's fallback while new work of the repos following the default starts on it, or null.
+export const activeFallback = (subs) => (subs?.fallback?.active ? subs.claude?.find((s) => s.name === subs.fallback.name) ?? null : null);
 
 // A 7-day window's projection at its use so far, linear from the window's start:
 //   -> { at, hours } when it fills before it resets (`hours` before the reset), else null.
@@ -59,7 +61,8 @@ export function probeStamp(subs, now) {
 // The sidebar's Usage & costs figure: the fullest window of any Claude subscription a repo runs on and
 // of the Codex default every review runs on, amber from 85%. -> { pct, hot } | null
 export function usageBadge(subs) {
-  const inUse = [...(subs?.claude ?? []).filter((s) => s.state === 'default' || s.state === 'pinned'), ...(subs?.codex ?? []).filter((s) => s.state === 'default')];
+  const fb = activeFallback(subs);
+  const inUse = [...(subs?.claude ?? []).filter((s) => !s.off && (s.is_default || s.pinned?.length || s === fb)), ...(subs?.codex ?? []).filter((s) => s.is_default && !s.off)];
   const pcts = inUse.flatMap((s) => [s.reading?.seven_day?.pct, s.reading?.five_hour?.pct]).filter((p) => Number.isFinite(p));
   if (!pcts.length) return null;
   const pct = Math.max(...pcts);

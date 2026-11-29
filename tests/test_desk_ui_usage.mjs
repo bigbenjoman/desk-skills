@@ -79,10 +79,14 @@ let s = Q.subscriptionsJson(repos, { now: FIXED });
 const byEmail = (list, e) => list.find((x) => x.email === e);
 t('AC1 the default is ben@studia.example, its 7-day window at 88% with its reset', [s.default_email, byEmail(s.claude, 'ben@studia.example').reading.seven_day],
   ['ben@studia.example', { pct: 88, resets_at: at(31, 8, 0) * 1000 }]);
-t('the default card carries its name, plan, folder and state', (({ name, plan, folder, state }) => ({ name, plan, folder, state }))(byEmail(s.claude, 'ben@studia.example')),
-  { name: 'personal', plan: 'Max 20x', folder: '~/.claude-logins/personal', state: 'default' });
-t('AC2 ops@studia.example is pinned by studia-web and ai-agents', [byEmail(s.claude, 'ops@studia.example').state, byEmail(s.claude, 'ops@studia.example').pinned],
-  ['pinned', ['ai-agents', 'studia-web']]);
+t('the default card carries its name, plan, folder and badge', (({ name, plan, folder, badge, is_default, off }) => ({ name, plan, folder, badge, is_default, off }))(byEmail(s.claude, 'ben@studia.example')),
+  { name: 'personal', plan: 'Max 20x', folder: '~/.claude-logins/personal', badge: 'Default', is_default: true, off: false });
+t('AC2 ops@studia.example is pinned by studia-web and ai-agents', [byEmail(s.claude, 'ops@studia.example').badge, byEmail(s.claude, 'ops@studia.example').pinned],
+  ['Pinned · 2 repos', ['ai-agents', 'studia-web']]);
+const S = await import(join(BIN, 'desk-ui-settings.mjs'));
+t('each badge is badgeOf\'s, the rule Settings draws with', s.claude.map((x) => x.badge),
+  s.claude.map((x) => S.badgeOf({ default: x.is_default, off: x.off, fallback: x.is_fallback, pinned: x.pinned })));
+t('with no fallback login there is none', s.fallback, null);
 t('AC2 each repo names the account it runs on', s.repos.map((r) => [r.name, r.email, r.source, r.known]), [
   ['ai-agents', 'ops@studia.example', 'row', true], ['desk-skills', 'ben@studia.example', 'default', true],
   ['studia-reports', 'old@studia.example', 'unknown email', false], ['studia-web', 'ops@studia.example', 'row', true]]);
@@ -91,7 +95,7 @@ t('a repo with a Subscription row is not unread', s.repos.map((r) => r.unread), 
 t('a repo whose Subscription row cannot be read is unread, naming no account',
   (({ email, source, known, unread, off }) => ({ email, source, known, unread, off }))(Q.repoSubJson({ slug: 'studia__x', name: 'x', sub: null, workers: 0, ready: 0 })),
   { email: null, source: null, known: false, unread: true, off: null });
-t('a subscription set off reads off', byEmail(s.claude, 'ben@personal.example').state, 'off');
+t('a subscription set off reads off', [byEmail(s.claude, 'ben@personal.example').badge, byEmail(s.claude, 'ben@personal.example').off], ['Off', true]);
 t('nothing waits while no subscription is at its limit', s.waiting, []);
 t('the probe interval goes with the figures', s.probe_every_ms, 5 * MIN);
 t('AC4 no standby, rotation or most-room field or word', /standby|rotation|most room/i.test(JSON.stringify(s)), false);
@@ -102,16 +106,29 @@ s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
 t('AC6 the default at its limit carries the limit and its reset', byEmail(s.claude, 'ben@studia.example').limit, { type: 'seven_day', at: at(31, 8, 0) * 1000 });
 t('AC3 desk-skills waits for ben@studia.example with its ready tickets, until the reset',
   s.waiting, [{ email: 'ben@studia.example', name: 'personal', type: 'seven_day', at: at(31, 8, 0) * 1000, repos: [{ name: 'desk-skills', ready: 3 }] }]);
-claudeReading('personal', [0.32, at(26, 13, 10)], [0.88, at(1 + 30, 8, 0)]);
 
-// ---- every Claude login set off: the default is off, so it is never labelled the default, and the
-// repos on it cannot start work
+// ---- the same limit with spare as Claude's fallback: desk-skills, following the default, starts its new
+// work on spare, so it waits for nothing
+subscriptions([['claude', 'personal', '~/.claude-logins/personal', 'ben@studia.example', 'default'],
+  ['claude', 'work', '~/.claude-logins/work', 'ops@studia.example', 'unused'],
+  ['claude', 'spare', '~/.claude-logins/spare', 'ben@personal.example', 'fallback']]);
+s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
+t('the fallback is named, and new work is on it while the default is at its limit', s.fallback, { name: 'spare', email: 'ben@personal.example', active: true });
+t('the fallback badge reads Fallback', [byEmail(s.claude, 'ben@personal.example').badge, byEmail(s.claude, 'ben@personal.example').is_fallback], ['Fallback', true]);
+t('no repo following the default waits while the fallback has room', s.waiting, []);
+claudeReading('personal', [0.32, at(26, 13, 10)], [0.88, at(1 + 30, 8, 0)]);
+s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
+t('with the default under its limit, the fallback is not in use', s.fallback, { name: 'spare', email: 'ben@personal.example', active: false });
+const settingsRows = S.subscriptionsView(Q.usageViewJson(Q.loadRepos(FIXED), { now: FIXED }).logins).rows;
+t('Settings badges the fallback the same way', settingsRows.find((r) => r.email === 'ben@personal.example')?.badge, 'Fallback');
+
+// ---- every Claude login set off: the default is off, and the repos on it cannot start work
 subscriptions([['claude', 'personal', '~/.claude-logins/personal', 'ben@studia.example', 'off'],
   ['claude', 'work', '~/.claude-logins/work', 'ops@studia.example', 'off'],
   ['claude', 'spare', '~/.claude-logins/spare', 'ben@personal.example', 'off']]);
 s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
-t('an off default reads off, and is still marked as the default', (({ state, is_default }) => ({ state, is_default }))(byEmail(s.claude, 'ben@studia.example')),
-  { state: 'off', is_default: true });
+t('an off default reads off, and keeps the Default badge (screen-spec §9.5: Default, else Off)', (({ badge, off, is_default }) => ({ badge, off, is_default }))(byEmail(s.claude, 'ben@studia.example')),
+  { badge: 'Default', off: true, is_default: true });
 t('no default email while the default is off', s.default_email, null);
 t('a repo on an off default is not known to start work', s.repos.find((r) => r.name === 'desk-skills')?.known, false);
 subscriptions([['claude', 'personal', '~/.claude-logins/personal', 'ben@studia.example', 'default'],
