@@ -215,8 +215,9 @@ const shopTry = (n) => ({ try: n, head: `${n}`.repeat(40), kind: 'review', findi
 t('DS-414 and one at the same route and line did, stuck once its two tries are spent', `${reviewFix(tk({ fix_tries: [shopTry(1)] }), route('app/[id]/(shop)/page.tsx:12'))?.call} ${reviewFix(tk({ fix_tries: [shopTry(1), shopTry(2)] }), route('app/[id]/(shop)/page.tsx:12'))?.call}`, 'requeue stuck');
 t('DS-414 a file:line an older try quoted, whose next review cleared it, is not a survivor at a later head', reviewFix(tk({ fix_tries: [{ ...ds367[0], findings: [{ sev: 'P1', text: 'desk/bin/undraft.mjs:248 reads the review of an older head' }] }, ds367[1]] }), round3)?.call, 'requeue');
 t('DS-414 two findings sharing only their seat\'s attribution are not the same text', reviewFix(tk({ fix_tries: [ds367[1], { try: 2, head: 'c'.repeat(40), kind: 'review', findings: [{ sev: 'P0', text: '**F1 · P0 · `src/a.ts:3`** (codex; CONFIRMED by ada-devils-advocate)' }] }] }), round3)?.call, 'requeue');
-// round 3's P0 is a heading naming only its file:line, so it matches a try's finding at that file:line.
-const kept = { ...ds367[1], findings: [{ sev: 'P0', text: 'desk/bin/undraft.mjs:248 tail regex is not anchored' }] };
+// round 3's P0 names only its file:line on its own line: its claim is the paragraph after it.
+t('issue-1758 AC1 a finding naming only its file:line takes its claim from the paragraph after it', reviewFindings(body367)[0]?.claim, '`buildPark`\'s test for the steps a park did not reach has no anchor. Two examples:');
+const kept = { ...ds367[1], findings: reviewFindings(body367) };
 const b2 = reviewFix(tk({ fix_tries: [ds367[0], kept] }), round3);
 t('issue-1758 AC2 a P0 one try quoted that the review still lists gets its second try, its last', `${b2?.call} ${b2?.fix?.try}/${b2?.fix?.of} ${JSON.stringify(b2?.fix?.item_tries?.map((x) => x.try))}`, `requeue 3/${REVIEW_TRIES_CEILING} [2]`);
 t('issue-1758 AC2 its brief names the finding on its last try', fixBrief(tk({ fix: b2.fix })).includes('Each finding gets 2 fix tries: this is the last for desk/bin/undraft.mjs:248, so one of those the review of your new head still lists goes to the person.'), true);
@@ -225,7 +226,10 @@ const b2b = reviewFix(tk({ fix_tries: [ds367[0], kept, kept2] }), round3);
 t('issue-1758 AC2 AC4 two tries on the same finding that stays open: stuck, naming it', `${b2b?.call} | ${b2b?.why}`,
   `stuck | review not clean after 3 fix tries (3 review): 1 P0 — still open after 2 fix tries that quoted it: P0: ${p0_367}`);
 t('issue-1758 AC2 the person\'s fix reads the finding back from that reason', JSON.stringify(personReviewFix(tk({ fix_tries: [ds367[0], kept, kept2] }), { pr: 367, head: AT367, why: b2b?.why })?.findings), JSON.stringify([{ sev: 'P0', text: p0_367 }]));
-const said3 = { ...round3, body: reviewBody('p0=1 p1=0 p2=0', ['- **P0** `desk/bin/undraft.mjs:248` unanchored tail regex matches a longer check name']) };
+const otherClaim = { ...round3, body: body367.replace('`buildPark`\'s test for the steps a park did not reach has no anchor.', 'the merge driver reads the review of an older head.') };
+t('issue-1758 AC1 a new claim at that file:line, posted the same way, is a new finding: not stuck after two tries on the old one', reviewFix(tk({ fix_tries: [ds367[0], kept, kept2] }), otherClaim)?.call, 'requeue');
+t('issue-1758 AC1 a try recorded before claims were kept still matches on the file:line', reviewFix(tk({ fix_tries: [ds367[0], ...[kept, kept2].map((x) => ({ ...x, findings: [{ sev: 'P0', text: p0_367 }] }))] }), round3)?.call, 'stuck');
+const said3 = { ...round3, body:reviewBody('p0=1 p1=0 p2=0', ['- **P0** `desk/bin/undraft.mjs:248` unanchored tail regex matches a longer check name']) };
 const sameWords = (n) => ({ try: n, head: `${n}`.repeat(40), kind: 'review', findings: [{ sev: 'P0', text: 'desk/bin/undraft.mjs:240 unanchored tail regex matches a longer check name' }] });
 t('issue-1758 AC1 one with an earlier try\'s words at a new line is a new finding: not stuck after two tries at the old line', reviewFix(tk({ fix_tries: [sameWords(1), sameWords(2)] }), said3)?.call, 'requeue');
 t('issue-1758 AC1 nor is a new claim at an old finding\'s file:line', reviewFix(tk({ fix_tries: [shopTry(1), shopTry(2)] }), { ...route('app/[id]/(shop)/page.tsx:12'), body: reviewBody('p0=0 p1=1 p2=0', ['- **P1** `app/[id]/(shop)/page.tsx:12` the coupon is applied twice']) })?.call, 'requeue');

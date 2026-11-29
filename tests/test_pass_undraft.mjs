@@ -275,6 +275,9 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
 t('conflictFilesIn reads merge-tree past its tree line', j(conflictFilesIn('tree\na.js\nb.js\n')), '["a.js","b.js"]');
 t('conflictFilesIn: none named, or unread, is null', j([conflictFilesIn('tree\n'), conflictFilesIn(null)]), '[null,null]');
 t('fixTryQuote keeps a protected try\'s files', j(fixTryQuote({ kind: 'protected', paths: ['x'] })), '{"paths":["x"]}');
+t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and each one\'s try',
+  j(fixTryQuote({ kind: 'review', findings: [{ sev: 'P1', text: 'src/a.ts:3 x', claim: 'y' }], item_tries: [{ item: 'P1: src/a.ts:3 x', try: 2 }], person: true, what: 'w' })),
+  '{"findings":[{"sev":"P1","text":"src/a.ts:3 x","claim":"y"}],"item_tries":[{"item":"P1: src/a.ts:3 x","try":2}],"person":true}');
 
 // AC7: each decision, run with a snapshot, starts no process, calls no git, gh or Jira, and writes nothing.
 {

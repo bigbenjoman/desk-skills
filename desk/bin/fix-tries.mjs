@@ -297,20 +297,21 @@ function reviewTriesLeft(done) {
 const AT = /[\w./\-[\]()]+:\d+/;
 const firstAt = (text) => AT.exec(text)?.[0].replace(/^\((?![^)]*\))/, '') ?? null;
 const plain = (text) => String(text).replace(/[`*]/g, '').replace(AT, '').replace(/^[\s>-]*(F\d+\s*·\s*)?(P[0-3]\b[:\s·—-]*)?(\([^)]*\)\s*)?/, '').replace(/\s+/g, ' ').trim().toLowerCase();
-// The same finding: the same file:line and the same claim, so one at a new line is a new finding. A
-// heading naming only its file:line, its claim in the paragraph after it, matches on that file:line.
+// The same finding ({ text, claim }): the same file:line and the same claim, so one at a new line is a
+// new finding. The claim is the text's, else the `claim` reviewFindings read after it; one with
+// neither, as a try recorded before claims were kept, matches on its file:line.
 const sameItem = (a, b) => {
-  const at = firstAt(a), pa = plain(a), pb = plain(b);
-  return at === firstAt(b) && (pa === pb ? Boolean(at || pa) : Boolean(at) && (!pa || !pb));
+  const at = firstAt(a.text), pa = plain(a.text) || plain(a.claim ?? ''), pb = plain(b.text) || plain(b.claim ?? '');
+  return at === firstAt(b.text) && (pa === pb ? Boolean(at || pa) : Boolean(at) && (!pa || !pb));
 };
-const quotedTexts = (x) => [...(x.findings ?? []).map((f) => f.text), ...(x.gaps ?? []), ...(x.taken ?? []).map((g) => g.gap)];
-// Each open finding and gap (`items`: { item, text }, item as a stuck reason names it) with the review
+const quotedItems = (x) => [...(x.findings ?? []), ...(x.gaps ?? []).map((text) => ({ text })), ...(x.taken ?? []).map((g) => ({ text: g.gap }))];
+// Each open finding and gap (`items`: { item, text, claim }, item as a stuck reason names it) with the review
 // fix tries that quoted it (`tries`) and whether its tries are spent: FIX_TRIES_MAX made, one made at
 // this head (whose review is still that try's), or one the person sent back.
 function itemTries(done, items, head) {
   const before = (done ?? []).filter(isReviewTry).filter(quoted);
   return items.map((x) => {
-    const on = before.filter((y) => quotedTexts(y).some((q) => sameItem(q, x.text)));
+    const on = before.filter((y) => quotedItems(y).some((q) => sameItem(q, x)));
     return { ...x, tries: on.length, spent: on.length >= FIX_TRIES_MAX || on.some((y) => y.head === head || y.person) };
   });
 }
@@ -812,28 +813,32 @@ export function reviewCounts(v) {
 // opening with an em dash, or a bullet indented deeper than the finding's own line, continues the
 // finding above it, and a line saying `None` (`None.`, `P1: None`) is no finding. A heading citing a
 // file:line, deeper than its severity's own heading, is itself a finding, and the lines under it are its
-// explanation, whatever they cite.
+// explanation, whatever they cite. A finding whose own line holds no claim, only its label and
+// file:line, takes the next line of prose as its `claim`.
 export function reviewFindings(body, sevs = ['P0', 'P1']) {
   const found = [];
   // open: the indent of the finding a deeper bullet continues, null when none is open.
   // depth: the `#` count of the severity heading the run sits under, null when no such heading opened it.
   // explaining: the lines are the explanation under a finding that is a heading.
-  let sev = null, open = null, depth = null, explaining = false;
+  // bare: the finding still waiting for its claim.
+  let sev = null, open = null, depth = null, explaining = false, bare = null;
+  const add = (text) => { const f = { sev, text }; found.push(f); bare = plain(text) ? null : f; };
   for (const line of String(body ?? '').split(/\r?\n/)) {
     const text = line.trim();
     const own = /^[#>*_\s-]*(?:F\d+\s*·\s*)?(P[0-3])\b/.exec(line);
     const hashes = /^(#{1,6})\s/.exec(text)?.[1].length ?? 0;
     const headed = !own && depth != null && hashes > depth && /[\w./-]+:\d+/.test(text);
+    if (bare && text) { if (!own && !headed && !isHeading(text)) bare.claim = text; bare = null; }
     if (own) { sev = own[1]; open = null; explaining = false; depth = /^#*\s*[*_]*P[0-3]\s*(?:\(\d+\))?[*_:\s]*$/.test(text) ? hashes : null; }
     else if (headed) { open = null; explaining = false; }
     else if (isHeading(text)) { sev = null; open = null; depth = null; explaining = false; }
     if (!sevs.includes(sev) || explaining) continue;
-    if (headed) { found.push({ sev, text: text.replace(/^#+\s+/, '') }); explaining = true; continue; }
+    if (headed) { add(text.replace(/^#+\s+/, '')); explaining = true; continue; }
     if (text.startsWith('—') && found.length) { found[found.length - 1].text += ` ${text}`; continue; }
     const indent = /^\s*/.exec(line)[0].length;
     if (open != null && indent > open && /^[-*]\s/.test(text)) { found[found.length - 1].text += ` ${text}`; continue; }
     if (/^[#>*_\s-]*(?:F\d+\s*·\s*)?(?:P[0-3]\b[^A-Za-z]*)?none\b(?=[\s*_]*(?:[.:;,)—-]|$))/i.test(text)) continue;
-    if (/[\w./-]+:\d+/.test(text)) { found.push({ sev, text }); open = indent; }
+    if (/[\w./-]+:\d+/.test(text)) { add(text); open = indent; }
   }
   return found;
 }
@@ -969,6 +974,7 @@ const gapCount = (n) => `${n} ${n === 1 ? 'gap' : 'gaps'}`;
 // What a review stuck reason puts before the findings and gaps that outlasted the try that quoted them.
 const survivedLead = (n) => `still open after ${n === 1 ? 'the fix try' : `${n} fix tries`} that quoted it: `;
 const SURVIVED = /^still open after (?:the fix try|\d+ fix tries) that quoted it: /;
+const STUCK_FINDINGS = new RegExp(`^review not clean\\b.*? — (?:${SURVIVED.source.slice(1)})?(.+)$`);
 
 // A draft PR whose posted review at its head is not clean goes back to a fix worker when the review
 // found a P0 or a P1: FIX_TRIES_MAX review fix tries per finding (itemTries), and never more than
@@ -1034,10 +1040,10 @@ export function reviewFix(t, review, opts = {}) {
   const findings = [...listed, ...inline.map(({ sev, text }) => ({ sev, text }))];
   const gaps = codeGaps ? allGaps.filter((g) => !persons(g)).map((g) => (answeredMeasure(g, opts.settled) ? `${untagged(g)}${ANSWERED_NOTE}` : g)) : [];
   if (counts ? !findings.length : !gaps.length && !taken.length) return null;
-  // Before survivors: a gap repeating an earlier one's words at new sites reads to survivors as the same gap.
+  // Before itemTries, which reads new sites of an earlier gap's criterion as new gaps.
   const wide = !findings.length && !taken.length ? widening(done, gaps, opts) : null;
   if (wide) return { call: 'stuck', why: `${PERSON_GAPS}${[scopeQuestion(wide, typeof opts.title === 'function' ? opts.title() : opts.title), ...personGaps].join('; ')}` };
-  const items = itemTries(done, [...findings.map((f) => ({ item: `${f.sev}: ${f.text}`, text: f.text })), ...[...gaps, ...taken.map((x) => x.gap)].map((g) => ({ item: g, text: g }))], review.head);
+  const items = itemTries(done, [...findings.map((f) => ({ item: `${f.sev}: ${f.text}`, text: f.text, claim: f.claim })), ...[...gaps, ...taken.map((x) => x.gap)].map((g) => ({ item: g, text: g }))], review.head);
   const spentItems = items.filter((x) => x.spent);
   if (spentItems.length) return { call: 'stuck', why: `${after} — ${survivedLead(Math.max(...spentItems.map((x) => x.tries)))}${[...spentItems.map((x) => x.item), ...personGaps].join('; ')}` };
   const verdict = Object.entries(review.verdict).map(([k, x]) => `${k}=${x}`).join(' ');
@@ -1177,7 +1183,7 @@ export const unrunFields = (t, f) => ['fix.no_worker=true',
 // The findings a review stuck reason quotes (reviewFix's `stuck` why, `P0: <text>; P2: <text>`), as
 // { sev, text }; [] for a reason that is not a review's, or quotes none.
 export function stuckFindings(why) {
-  const m = /^review not clean\b.*? — (?:still open after (?:the fix try|\d+ fix tries) that quoted it: )?(.+)$/.exec(String(why ?? ''));
+  const m = STUCK_FINDINGS.exec(String(why ?? ''));
   return (m?.[1].split(/; (?=P[0-2]: |PERSON['’]S CALL)/) ?? []).map((x) => /^(P[0-2]): (.+)$/.exec(x)).filter(Boolean).map(([, sev, text]) => ({ sev, text }));
 }
 // A review stuck reason's findings as the review fix the person sends back for one more try
