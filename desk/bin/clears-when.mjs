@@ -141,7 +141,7 @@ export const capAfter = (c, now) => (c?.kind === 'after' && Date.parse(c.at) - n
 // no reset named, takes the one `ghReset` reads (health.mjs ghLimitResetNow: gh api rate_limit, an ISO
 // time or null). Only a limit hit: a question that merely names GitHub's rate limit is the person's.
 const LIMIT_WORDS = /\b(?:usage|rate)[- ]limits?\b|\bquota\b|\bout of (?:usage|credits)\b/i;
-const GH_RATE = /\bAPI rate limit exceeded\b|\bexceeded a (?:secondary )?rate limit\b|\b(?:gh|GitHub)\b[^.;\n?]{0,60}?(?:\brate[- ]limited\b|\brate[- ]limits? (?:exceeded|hit|used up)\b|\b(?:hit|exceeded|used up) (?:the |its |a |our )?(?:API |GraphQL |secondary )?rate[- ]limits?\b)/i;
+const GH_RATE = /\bAPI rate limit (?:already )?exceeded for (?:user|installation)\b|\b(?:gh|GitHub|GraphQL)\b[^.;\n?]{0,60}?(?:\brate[- ]limited\b|\brate[- ]limits? (?:(?:is|was|has been|got) )?(?:already )?(?:exceeded|hit|used up)\b|\b(?:hit|exceeded|used up) (?:the |its |a |our )?(?:API |GraphQL |secondary )?rate[- ]limits?\b)/i;
 const RESET_AT = new RegExp(`\\b(?:resets?|lifts?)\\b[^.;\\n]{0,40}?(?:(${ISO_TIME})|(\\d{4}-\\d\\d-\\d\\d)[ T](\\d\\d:\\d\\d(?::\\d\\d)?)\\s*UTC\\b)`, 'i');
 const CI_RUN = /\b(?:wait(?:s|ing)?\s+(?:on|for)|until)\s+(?:the\s+)?(?:(?:CI|GitHub Actions|Actions|workflow|e2e|evidence)\s+)?run\s+#?(\d+)\b/i;
 export function transientClear(question, now, { ghReset } = {}) {

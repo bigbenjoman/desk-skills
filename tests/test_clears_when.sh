@@ -807,10 +807,21 @@ console.log([transientClear('gh: API rate limit exceeded for user ID 1', now, { 
   transientClear('the GitHub rate limit resets at 2026-12-01T10:00:00Z', now, { ghReset: ghReset('2026-12-01T09:00:00.000Z') }),
   transientClear('Claude rate limit hit', now, { ghReset: ghReset('2026-12-01T09:00:00.000Z') }),
   transientClear('Should our GitHub rate limit be 100 or 200 requests per minute?', now, { ghReset: ghReset('2026-12-01T09:00:00.000Z') }),
-  transientClear('gh pr create hit the GraphQL rate limit', now, { ghReset: ghReset('2026-12-01T09:30:00.000Z') })].map((x) => JSON.stringify(x)).join('|') + '|' + reads);
+  transientClear('gh pr create hit the GraphQL rate limit', now, { ghReset: ghReset('2026-12-01T09:30:00.000Z') }),
+  transientClear('Jira rejected the comment because it exceeded a rate limit. Should we skip the Jira comment and open the PR?', now, { ghReset: ghReset('2026-12-01T09:00:00.000Z') })].map((x) => JSON.stringify(x)).join('|') + '|' + reads);
 ")
 check "DS-1094 AC1 a gh rate limit hit with no reset reads gh's; one passed or unread is no timer; a named reset, another rate limit or a question about one does not read it" \
-  '[ "$r" = "{\"kind\":\"after\",\"at\":\"2026-12-01T09:00:00.000Z\"}|null|null|{\"kind\":\"after\",\"at\":\"2026-12-01T10:00:00.000Z\"}|null|null|{\"kind\":\"after\",\"at\":\"2026-12-01T09:30:00.000Z\"}|4" ]'
+  '[ "$r" = "{\"kind\":\"after\",\"at\":\"2026-12-01T09:00:00.000Z\"}|null|null|{\"kind\":\"after\",\"at\":\"2026-12-01T10:00:00.000Z\"}|null|null|{\"kind\":\"after\",\"at\":\"2026-12-01T09:30:00.000Z\"}|null|4" ]'
+r=$(node --input-type=module -e "
+import { transientClear } from '$B/clears-when.mjs';
+const now = Date.parse('2026-12-01T08:00:00Z');
+const at = { ghReset: () => '2026-12-01T09:00:00.000Z' };
+console.log(['gh pr create failed because the GitHub API rate limit is used up',
+  'gh pr view failed: GraphQL: API rate limit already exceeded for user ID 111733264.',
+  'gh pr create failed: You have exceeded a secondary rate limit'].map((q) => transientClear(q, now, at)?.at ?? null).join('|'));
+")
+check "DS-1094 AC1 gh's own wordings of a limit hit, primary, GraphQL and secondary, each read gh's reset" \
+  '[ "$r" = "2026-12-01T09:00:00.000Z|2026-12-01T09:00:00.000Z|2026-12-01T09:00:00.000Z" ]'
 check "Ask or take carries each form beside its example" 'while IFS= read -r row; do grep -qxF "  $row" "$contract" || exit 1; done < <(tail -n +2 <<< "$rows")'
 check "and the worker contract's core sends the worker to that table, and to --check" 'grep -qF "table of forms" "$S/../skills/desk-autopilot/references/autopilot-worker-contract.md" && grep -qF "shows, and run \`clears-when.mjs --check\` on it first." "$S/../skills/desk-autopilot/references/autopilot-worker-contract.md"'
 
