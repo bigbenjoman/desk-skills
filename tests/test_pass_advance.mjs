@@ -46,7 +46,7 @@ const READS = {
   'open-pr': '', 'suite-wait': null, 'build-park': null, 'merge-park': null, shots: [], 'same-pairs': [], cells: null, 'open-question': null,
   'settle-links': [], 'live-read': null, 'clears-when': { kind: 'none' }, register: { inputs: {}, status: 'new' }, recommends: null,
   'refuse-lease': false, lifted: false, 'exit-code': null, uncommitted: null, approval: { approve: null, missing: null }, 'pr-owner': null,
-  'pr-verdict': null, 'park-file': null, progress: PROGRESS, 'pr-conflict': null,
+  'pr-verdict': null, 'park-file': null, progress: PROGRESS, 'pr-conflict': null, 'move-login': null,
 };
 const WRITES = ['set', 'report', 'cloud', 'note', 'finding', 'hold', 'kill', 'park', 'upload', 'worker-head', 'done', 'park-links', 'keep-links', 'decisions', 'handoff', 'fail', 'keep-holds', 'usage-hold'];
 function drive(decide, s, answers = {}) {
@@ -621,7 +621,7 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const tickets = { A: { key: 'A', state: 'running' }, B: { key: 'B', state: 'done', usage_paused: { type: 'five_hour' } } };
   const holds = [{ key: 'A', limit, was: null, login: repo }, { key: 'B', limit, was: null, login: repo }];
   const held = us({ tickets, holds });
-  t('a held worker no longer running drops its hold and its paused mark', j(held.slice(0, 2)), j([{ type: 'set', key: 'B', fields: ['usage_paused=null'] }, { type: 'keep-holds', keys: ['A'] }]));
+  t('a held worker no longer running drops its hold and its paused mark', j(held.filter((a) => ['set', 'keep-holds'].includes(a.type)).slice(0, 2)), j([{ type: 'set', key: 'B', fields: ['usage_paused=null'] }, { type: 'keep-holds', keys: ['A'] }]));
   t('one still running is reported paused, and holds the batch while its limit stands',
     j([lines(held, 'paused'), held.at(-1)]), j([['A on the 5-hour usage limit, then it resumes, or sooner once a probe call succeeds'], { type: 'usage-hold', hold: { type: 'five_hour', resetsAt: null, preflight: null, login: repo } }]));
   t('once it lifts it holds nothing', types(us({ tickets, holds }, { lifted: true })).includes('usage-hold'), false);
@@ -631,6 +631,29 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('and once a probe succeeds, spawns go ahead', j(lines(us({ stored, preLogin: repo }, { lifted: true }))), j(['the weekly usage limit lifted (a probe call succeeded): spawns and resumes go ahead']));
   t('one on another login no longer holds the batch', j(lines(us({ stored, preLogin: other }))), j(['the weekly usage limit on login work no longer holds the batch, as this repo\'s subscription is another: spawns go ahead']));
   const moved = us({ tickets: { M: { key: 'M', state: 'triaged', session_id: 's', login_move: { from: 'work' } }, N: { key: 'N', state: 'parked', login_move: {} } } });
+  // A started worker at a limit on a login that is not the repo's subscription moves onto the default:
+  // queue.mjs requeue (move-login) commits it and queues a fresh session; one on the default stays paused.
+  const asked = [];
+  const onOther = us({ tickets, holds: [{ ...holds[0], login: other }] }, { 'move-login': (a) => { asked.push([a.key, a.from.name]); return 'placed at the front'; } });
+  t('a paused worker on a non-default login is moved to the default', j(asked), j([['A', 'work']]));
+  t('with one line in the report, and no paused line or hold for it', j([lines(onOther, 'advanced'), lines(onOther, 'paused'), onOther.find((a) => a.type === 'keep-holds')?.keys, types(onOther).includes('usage-hold')]),
+    j([['A: paused on the 5-hour usage limit on login work: moved to a fresh session on this repo\'s subscription own (placed at the front)'], [], [], false]));
+  const refused = us({ tickets, holds: [{ ...holds[0], login: other }] });
+  t('a move queue.mjs refuses leaves it paused there, as before', j([lines(refused, 'paused').length, refused.find((a) => a.type === 'keep-holds')?.keys]), j([1, ['A']]));
+  const onDefault = us({ tickets, holds }, { 'move-login': () => 'moved' });
+  t('a paused worker already on the default stays paused at the default\'s limit, holding the batch', j([types(onDefault).includes('move-login'), lines(onDefault, 'paused').length, onDefault.at(-1)?.type]), j([false, 1, 'usage-hold']));
+  const waitTickets = { W: { key: 'W', state: 'triaged', resume: 'usage', session_id: 's' }, V: { key: 'V', state: 'triaged', resume: 'usage', session_id: 's' } };
+  const waited = [];
+  us({ tickets: waitTickets, waiting: [{ key: 'W', login: other }, { key: 'V', login: repo }] }, { 'move-login': (a) => { waited.push(a.key); return 'x'; } });
+  t('one about to resume on a non-default login moves too; one about to resume on the default resumes there', j(waited), '["W"]');
+  const bothFull = us({ tickets: { ...tickets, C: { key: 'C', state: 'running' } }, holds: [holds[0], { ...holds[0], key: 'C', login: other }], waiting: [] }, { 'move-login': () => 'moved' });
+  t('while a limit on the login new sessions start on holds the batch, nothing moves onto it', j([types(bothFull).includes('move-login'), lines(bothFull, 'paused').length, bothFull.at(-1)?.type]), j([false, 2, 'usage-hold']));
+  t('with no login known for new sessions nothing moves', types(us({ tickets, holds: [{ ...holds[0], login: other }], repoLogin: null })).includes('move-login'), false);
+  // A repo with a fallback login moves nothing: the login new sessions start on may change mid-pass.
+  const fb = us({ tickets, holds: [{ ...holds[0], login: other }], moves: false }, { 'move-login': () => 'placed' });
+  t('a repo with a fallback login moves nothing: the worker waits on its own login', j([types(fb).includes('move-login'), lines(fb, 'paused').length]), '[false,1]');
+  const fixTry = us({ tickets: { A: { key: 'A', state: 'running', fix: { try: 1, of: 2 } } }, holds: [{ ...holds[0], login: other }] }, { 'move-login': () => 'placed' });
+  t('an unfinished fix try never moves: it waits on its own login', j([types(fixTry).includes('move-login'), lines(fixTry, 'paused').length]), '[false,1]');
   t('a ticket left waiting to move logins resumes its own session there, and the field goes from every ticket',
     j(moved.filter((a) => a.type === 'set')), j([{ type: 'set', key: 'M', fields: ['login_move=null', 'resume=usage', 'resume_why=was waiting to move off login work, which desk no longer does'] }, { type: 'set', key: 'N', fields: ['login_move=null'] }]));
 }

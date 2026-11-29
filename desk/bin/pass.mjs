@@ -463,6 +463,7 @@ import {
   resumeCheck,
   roundStage,
   sessionThreshold,
+  workerHeadRecord,
   workerResumePath,
 } from './handoff.mjs';
 import {
@@ -1351,8 +1352,9 @@ const loginDirOf = (t) => (t.login ? t.login.config_dir : workerLoginDir(STATE, 
 // A new session starts on the repo's subscription: DESK_SUBSCRIPTION, else config §3b Subscription,
 // else this computer's Claude default (logins.mjs repoSubscription), read once a pass, so a default
 // changed since reaches the next new session. A resumed one stays on the login it started on, because
-// its session lives in that login's folder. With no subscriptions file and the repo following the
-// default, a worker inherits the pass's login and nothing is checked.
+// its session lives in that login's folder; one paused at a limit on a login other than the one new
+// sessions start on is moved to a fresh session instead (pass/advance.mjs decideUsageLimit). With no subscriptions file and
+// the repo following the default, a worker inherits the pass's login and nothing is checked.
 const SUBS = readSubscriptions(E.subscriptionsPath());
 const REPO_SUB = E.thisRepoSubscription({ repoSubscription }, SUBS);
 const INHERITS = !SUBS.exists && REPO_SUB.source === 'default';
@@ -2648,6 +2650,9 @@ runPhase({
 // workers it found paused hold the batch while they are still running, and so does a preflight the
 // limit refused (the queue's usage_hold), until the limit lifts.
 let USAGE_HOLD = null;
+// Why the login new sessions start on can take no fresh session (loginUnusable), else false: read once,
+// the first time a paused worker would move onto it.
+let repoUnusable = null;
 // Set when a limit met this pass holds the rest of it: a refused preflight, or a base worker paused.
 let usageStop = false;
 runSteps({
@@ -2655,11 +2660,35 @@ runSteps({
   snapshot: () => {
     const { tickets, usage_hold: stored = null } = queue();
     const preLogin = stored?.preflight ? (stored.login_dir === undefined ? OWN_LOGIN : loginOf(stored.login_dir)) : null;
-    return { tickets, holds: [...usageHolds], stored, preLogin, repoLogin: REPO_LOGIN, fallback: ON_FALLBACK ? FALLBACK_LOGIN.name : null, now: Date.now() };
+    const waiting = Object.values(tickets).filter((t) => t.state === 'triaged' && t.resume === 'usage' && t.session_id && !runsInCloud(t))
+      .map((t) => ({ key: t.key, login: loginOf(loginDirOf(t)) }));
+    return { tickets, holds: [...usageHolds], waiting, moves: !FALLBACK_LOGIN, stored, preLogin, repoLogin: REPO_LOGIN, fallback: ON_FALLBACK ? FALLBACK_LOGIN.name : null, now: Date.now() };
   },
   decide: decideUsageLimit,
   handlers: {
     ...PHASE_HANDLERS,
+    // queue.mjs requeue's own path for a paused worker: its process ended if it still runs, its worktree
+    // committed, and the ticket queued for a fresh session from its handoff stage.
+    'move-login': (a) => {
+      if (DRY) { report.advanced.push(`${a.key}: would move off login ${a.from.name ?? a.from.dir} to a fresh session (dry run)`); return null; }
+      // A login new sessions cannot start on (signed out, or signed in to another account than the one
+      // it is pinned to, as repoLogin() refuses it) takes no fresh session: the worker keeps its own, to
+      // resume once its limit lifts.
+      repoUnusable ??= (INHERITS ? null : loginUnusable(REPO_LOGIN, checkLogin(REPO_LOGIN))) ?? false;
+      if (repoUnusable) {
+        const why = repoUnusable.kind === 'signed out' ? `is signed out. Sign it in, in another terminal: ${signInCommand(REPO_LOGIN)}` : `is signed in to ${repoUnusable.live} instead of ${REPO_LOGIN.account}`;
+        report.waits.push(`${a.key}: not moved off login ${a.from.name ?? a.from.dir}, as login ${REPO_LOGIN.name}, where new sessions start, ${why}; it waits on its own login`);
+        return null;
+      }
+      const r = qRun(['requeue', a.key, '--end-paused']);
+      // A requeue whose worktree could not be committed is still made, and exits for the person.
+      const head = `${a.key} requeued: `;
+      const line = r.out.split('\n').find((l) => l.startsWith(head));
+      if (line && !r.ok) report.failed.push(`${a.key}: moved off login ${a.from.name ?? a.from.dir} to a fresh session, but its worktree's work was not committed: look at it before its next worker starts (${line.slice(head.length)})`);
+      if (line) return line.slice(head.length);
+      report.failed.push(`${a.key}: not moved off login ${a.from.name ?? a.from.dir}, where it waits at a usage limit: queue.mjs requeue refused (${r.out.split('\n').pop()})`);
+      return null;
+    },
     'keep-holds': (a) => { const keep = new Set(a.keys); usageHolds.splice(0, usageHolds.length, ...usageHolds.filter((h) => keep.has(h.key))); },
     lifted: (a) => lifted(a.limit, a.login),
     'usage-hold': (a) => { USAGE_HOLD = a.hold; },
@@ -6371,8 +6400,8 @@ function recordWorkerHead(t) {
   if (DRY || runsInCloud(t)) return;
   const wt = t.worktree || join(WORKTREES, t.key);
   if (!existsSync(wt)) return;
-  const head = shOut('git', ['-C', wt, 'rev-parse', 'HEAD']);
-  if (head.ok && /^[0-9a-f]{40}$/.test(head.out) && head.out !== t.worker_head?.sha) q('set', t.key, `worker_head=${JSON.stringify({ sha: head.out, at: PASS_AT })}`);
+  const head = workerHeadRecord(wt, t.worker_head, PASS_AT);
+  if (head) q('set', t.key, `worker_head=${JSON.stringify(head)}`);
   // The review rounds it ran outlive its session, for a later worker's accepted re-verdict.
   keepReviewResults(wt, STATE, t.key);
 }
