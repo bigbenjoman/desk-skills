@@ -421,7 +421,8 @@ function eligibilityAction(text, bins) {
 // eligible. The report says it in its own line (decideReportLines), and its `held` stays null as it
 // always was. `s.bins` { queue, pass } name the scripts an action runs. `s.person` is the person using
 // this computer (pass.mjs PERSON), { floor, used, since }, or null while the mode is off: it holds the
-// batch once its own local workers fill the floor, where the floor is under the batch's worker count.
+// batch once its own local workers fill the floor while the batch's worker count has room above them,
+// and the machine and repo caps have room too.
 export function holdOf(s) {
   if (s.spawned) return null;
   if (!s.eligible) {
@@ -437,14 +438,15 @@ export function holdOf(s) {
   if (s.harmWhy) return h('harm', 'machine', { detail: s.harmWhy });
   if (s.lowMemory) return h('memory', 'machine', { numbers: { availGB: s.availGB, minAvailGB: s.minAvailGB } });
   if (s.lockHold) return s.lockHold;
-  const p = s.person;
-  if (p && p.used >= p.floor && p.floor < s.concurrency) {
-    return h('person', 'batch', { numbers: { floor: p.floor, used: p.used, since: p.since ?? null },
-      action: { text: 'turn person-use off on this computer', cmd: PERSON_OFF } });
-  }
   if (s.machine.room <= 0) return h('machine', 'machine', { numbers: { room: s.machine.room }, detail: s.machine.line });
   if (s.repoUnlocked) return h('repo-cap', 'repo', { numbers: { unlocked: true }, detail: s.repoLine });
   if (s.repo.room <= 0) return h('repo-cap', 'repo', { numbers: { room: s.repo.room }, detail: s.repo.line });
+  // Only where the floor is what binds: the batch's own workers fill it, with room left under its count.
+  const p = s.person;
+  if (p && p.used >= p.floor && p.used < s.concurrency) {
+    return h('person', 'batch', { numbers: { floor: p.floor, used: p.used, since: p.since ?? null },
+      action: { text: 'turn person-use off on this computer', cmd: PERSON_OFF } });
+  }
   if (s.concurrency <= 0) {
     return h('concurrency', 'batch', { numbers: { concurrency: s.concurrency }, action: { text: 'set the batch\'s worker count above 0', cmd: `node ${s.bins?.queue ?? 'queue.mjs'} set-batch concurrency=1 concurrency_by=user` } });
   }

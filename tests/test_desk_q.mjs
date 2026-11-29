@@ -3192,6 +3192,9 @@ t('DS-654 AC11 every state\'s link ends its underline', L654.raw.endsWith('\x1b[
   const levers = (names) => lines(Q.overview(Q.loadRepos(NOW).filter((r) => names.includes(r.repo)), { now: NOW, avail: 30 })).find((l) => /Levers page built/.test(l))?.trim();
   t('DS-1064 AC2 with a repo held by person-use, a stale Levers page does not say the supervisor may be stopped; without one it still does',
     [levers(['pua']), levers(['acta'])].join(' / '), '● Levers page built 3h ago │ Rebuild and open ↗ / ● Levers page built 3h ago │ the supervisor may be stopped │ Rebuild and open ↗');
+  const leversJ = (names) => Q.homeJson(Q.loadRepos(NOW).filter((r) => names.includes(r.repo)), { now: NOW, avail: 30 }).levers.text;
+  t('DS-1064 AC2 home --json\'s levers.text says the same as the line home shows',
+    [leversJ(['pua']), leversJ(['acta'])].join(' / '), '● Levers page built 3h ago │ Rebuild and open / ● Levers page built 3h ago │ the supervisor may be stopped │ Rebuild and open');
   rm1064();
 }
 L654 = await leversLine654({ line: WORKING654, age: 180, failed: FAILED654 });

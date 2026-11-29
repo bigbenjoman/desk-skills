@@ -178,6 +178,10 @@ t('DS-1064 AC3 with none waiting, it does not say cloud first', modeLine(1), 'yo
       'you\'re using this computer: its local cap of 1 is held by this batch\'s 1 local worker(s)']);
   t('DS-1064 not with room under the floor, nor with the floor at or over the worker count, nor with the mode off',
     [holdOf(s({ floor: 2, used: 1 })), holdOf(s({ floor: 3, used: 3 })), holdOf(s(null))], [null, null, null]);
+  // Turning the mode off would start nothing here, so the hold that binds is said instead.
+  t('DS-1064 not with the batch\'s own workers at its count, and not over a full machine or repo cap',
+    [holdOf(s({ floor: 1, used: 3 })), holdOf(s({ floor: 1, used: 1 }, { machine: { room: 0, line: 'm' } }))?.cause,
+      holdOf(s({ floor: 1, used: 1 }, { repo: { room: 0, line: 'r' } }))?.cause].map(String), ['null', 'machine', 'repo-cap']);
 }
 
 process.exit(fails ? 1 : 0);
