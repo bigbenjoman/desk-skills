@@ -239,6 +239,35 @@ echo "x" > "$T/wt/U-2/x.txt"
 before=$(sum); heads0=$(heads U-2); q requeue U-2
 check "DS-1056 AC2: a usage-paused ticket whose worker still runs is refused"         '[ $rc -ne 0 ] && [[ "$out" == *"U-2 is paused at a usage limit, but its worker is still live"* ]] && [ "$(sum)" = "$before" ] && [ "$(heads U-2)" = "$heads0" ] && kill -0 "$WPID"'
 kill -9 -- "-$WPID" 2>/dev/null; wait "$WPID" 2>/dev/null
+# --end-paused (the pass's move off a login that is not the repo's subscription): a paused worker whose
+# process still runs has it ended as stop ends one, then is requeued with its worktree committed.
+running U-5; q set U-5 "$PAUSED"; worker U-5
+echo "x" > "$T/wt/U-5/x.txt"
+q requeue U-5 --end-paused; wait "$WPID" 2>/dev/null
+check "--end-paused ends a paused worker's live process, then requeues it with its work committed" '[ $rc -eq 0 ] && gone "$WPID" && gone "$WCHILD" && [ "$(f U-5 state)" = "\"triaged\"" ] && [ "$(f U-5 session_id)" = null ] && [ -z "$(git -C "$T/wt/U-5" status --porcelain)" ] && git -C "$T/wt/U-5" show --stat HEAD | grep -q x.txt'
+check "and records the stop for the memory watch"                                       'grep -q "\"U-5\"" "$T/state/worker-stops.json"'
+# A worker that exited at a limit and waits to resume its own session (resume=usage) is sent to a
+# fresh one the same way, its worktree committed first.
+q add U-6; q set U-6 state=triaged lane=A branch=fix/U-6 "worktree=$T/wt/U-6" session_id=s-u6 resume=usage 'resume_why=exited at a limit'
+git -C "$T/repo" worktree add -q -b fix/U-6 "$T/wt/U-6"; echo "y" > "$T/wt/U-6/y.txt"
+q requeue U-6
+check "a ticket waiting to resume after a usage limit is requeued with its work committed" '[ $rc -eq 0 ] && [ "$(f U-6 resume)" = null ] && [ "$(f U-6 session_id)" = null ] && [ -z "$(git -C "$T/wt/U-6" status --porcelain)" ] && [[ "$out" == *"waiting to resume after a usage limit: its work so far is committed as"* ]]'
+# An unfinished fix try's paused worker leaves its changes uncommitted, at the head that worker left,
+# so the try spawns over them rather than being held on a commit no worker of it made.
+running U-7; q set U-7 "$PAUSED" 'fix={"try":1,"of":2,"kind":"review","pr":88}'; echo "z" > "$T/wt/U-7/z.txt"; heads0=$(heads U-7)
+q requeue U-7
+check "a paused fix try's worktree is left uncommitted for the try" '[ $rc -eq 0 ] && [ "$(f U-7 state)" = "\"triaged\"" ] && [ "$(heads U-7)" = "$heads0" ] && [ -n "$(git -C "$T/wt/U-7" status --porcelain)" ] && [[ "$out" == *"left uncommitted for its fix try"* ]] && [[ "$(f U-7 worker_head)" =~ ^(null|undefined)$ ]]'
+# One ended live by --end-paused may have committed since the pass last recorded its head: that head is
+# recorded as its worker's, so the try is not held on the commit. One already gone (U-7) keeps the pass's record.
+running U-9; q set U-9 "$PAUSED" 'fix={"try":1,"of":2,"kind":"review","pr":88}'; worker U-9
+echo "w" > "$T/wt/U-9/w.txt"; git -C "$T/wt/U-9" add w.txt; git -C "$T/wt/U-9" commit -q -m "its own commit"
+q requeue U-9 --end-paused; wait "$WPID" 2>/dev/null
+check "a live paused fix try ended by --end-paused has its head recorded as its worker's" '[ $rc -eq 0 ] && gone "$WPID" && [ "$(f U-9 worker_head.sha)" = "\"$(git -C "$T/wt/U-9" rev-parse HEAD)\"" ]'
+# A local worker on a cloud-origin PR (location=cloud, its PR from the cloud, no cloud fix out) is a
+# local session: its paused worktree is committed like any other.
+running U-8; q set U-8 "$PAUSED" location=cloud 'cloud={"session":"session_08","pr_at":"2026-11-27T00:00:00Z"}' result.pr=90; echo "c" > "$T/wt/U-8/c.txt"
+q requeue U-8
+check "a paused local worker on a cloud-origin PR is requeued with its work committed" '[ $rc -eq 0 ] && [ "$(f U-8 state)" = "\"triaged\"" ] && [ -z "$(git -C "$T/wt/U-8" status --porcelain)" ]'
 # Running and not paused: refused, its worker live or not (the pass records how a gone one ended).
 running U-3; worker U-3
 before=$(sum); q requeue U-3

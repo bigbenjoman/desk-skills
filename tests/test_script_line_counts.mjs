@@ -1,7 +1,7 @@
 // suite: script line counts, the scripts most tickets edit stay within a recorded count that only goes down
 // layer: L2
 // covers: tests/fixtures/script_line_counts.json .github/workflows/tests.yml
-// desk/bin/pass.mjs, desk/bin/desk-q.mjs and desk/bin/needs-you.mjs against tests/fixtures/
+// desk/bin/pass.mjs, desk/bin/desk-q.mjs, desk/bin/desk-q-model.mjs and desk/bin/needs-you.mjs against tests/fixtures/
 // script_line_counts.json: longer than its count warns (fails in mode `fail`), more than SLACK lines
 // under fails. Then each check on made-up input, to prove it can fail, then the --base form CI runs in
 // a scratch repo, then the CI step that runs it on every pull request.
@@ -19,7 +19,7 @@ const R = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 // ---- the real scripts against the committed counts --------------------------------------------------
 const { mode, counts } = parseCounts(readFileSync(join(R, COUNTS_PATH), 'utf8'));
-t('the recorded scripts are the three', Object.keys(counts).sort(), ['desk/bin/desk-q.mjs', 'desk/bin/needs-you.mjs', 'desk/bin/pass.mjs']);
+t('the recorded scripts are the four', Object.keys(counts).sort(), ['desk/bin/desk-q-model.mjs', 'desk/bin/desk-q.mjs', 'desk/bin/needs-you.mjs', 'desk/bin/pass.mjs']);
 t('the mode is warn or fail', modeProblems(mode), []);
 const lines = Object.fromEntries(Object.keys(counts).map((p) => [p, existsSync(join(R, p)) ? lineCount(readFileSync(join(R, p), 'utf8')) : undefined]));
 const real = sort(mode, { soft: lengthProblems(counts, lines).over, hard: lengthProblems(counts, lines).under });

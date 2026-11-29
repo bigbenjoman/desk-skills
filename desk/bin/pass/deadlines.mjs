@@ -179,12 +179,15 @@ export const baseRedWait = (rec, at) => batchWait(rec, at, (w, mins, limit) =>
 // in between. -> { rec, line }, as baseRedWait: escalated to the person once past its deadline, its line
 // said while it lasts, led by the base and its class so the decider keys it as one item. `runnable`:
 // an Actions run reports a held check, so the pass re-runs it; otherwise nothing desk re-runs turns it green.
+// `spent`: its runs have been re-run §3b "Outage re-runs per run" times at their head, so the pass stopped.
 export const OUTAGE_MS = 120 * MIN;
-export const outageWait = (rec, at, base, { runnable = true } = {}) => batchWait(rec, at, (w, mins, limit) =>
+export const outageWait = (rec, at, base, { runnable = true, spent = false } = {}) => batchWait(rec, at, (w, mins, limit) =>
   `${base}: PLATFORM OUTAGE — ${w.check} has been red on every open PR with a run of it for ${mins} minutes, since ${w.since}, ` +
   `past its ${limit}-minute deadline: no fix try is spent on it${runnable
     ? ' and the pass keeps re-running it, so check the deploy platform\'s status, and once it is back redeploy or re-run it on one PR'
-    : ', and no Actions run reports it, so nothing desk re-runs turns it green: check the deploy platform\'s status, and once it is back redeploy there or push to the PRs'}`);
+    : spent
+      ? ', and its run has been re-run as often as config §3b "Outage re-runs per run" allows and stayed red, so the pass re-runs it no more: check the deploy platform\'s status, and once it is back re-run it or push to the PRs'
+      : ', and no Actions run reports it, so nothing desk re-runs turns it green: check the deploy platform\'s status, and once it is back redeploy there or push to the PRs'}`);
 
 export function decideDeadlines(snap) {
   const actions = [];

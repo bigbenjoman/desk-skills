@@ -531,6 +531,10 @@ export const OUTAGE_PRS = 2;
 const OUTAGE_GAP_S = RERUN_COOLDOWN_S;
 export const OUTAGE_GAP_MAX_S = Math.max(OUTAGE_GAP_S, IDLE_RECHECK_MS / 1000);
 export const outageGap = (reruns) => Math.min(OUTAGE_GAP_S * 2 ** reruns, OUTAGE_GAP_MAX_S);
+// The most times the hold re-runs one run of the check at one head: config §3b "Outage re-runs per run"
+// (outage-reruns-max), a whole number; unset, or not one, is OUTAGE_RERUNS_MAX.
+export const OUTAGE_RERUNS_MAX = 3;
+export const outageRerunsMax = (raw) => (/^\d+$/.test(String(raw ?? '').trim()) ? Number(String(raw).trim()) : OUTAGE_RERUNS_MAX);
 // `src/app.ts:12`, or a compiler's `src/app.ts(12,5)`.
 const FILE_AT = /[\w.-]+\.[A-Za-z]\w*(:\d+|\(\d+,\d+\))/;
 // A red check's platform line as it reads: its first error line (or, for a platform's own status, its
@@ -613,8 +617,11 @@ function owedState(s, name, run) {
 // text, prs (every open PR it has held), since, reruns: [{ pr, head, run, at, ok }], owed } }, or, once
 // cleared with re-runs still owed, { cleared: true, text, owed }; owed: [{ pr, head, run }], the re-runs
 // a clearing owes PRs whose run was still going or which waited on the preview build; now: ms.
+// rerunsMax: config §3b "Outage re-runs per run" as read (outageRerunsMax): once one run has been re-run
+// that many times at its head, the hold re-runs the check no more until that PR's head moves.
 // -> keep: the hold to keep (before this pass's reruns), held: Map name -> { line, text, prs, runnable,
-//    due (ms) } for the checks held this pass, the PRs being those red with its line now; rerun: [{ name,
+//    due (ms), spent } for the checks held this pass, the PRs being those red with its line now, `spent`
+//    the runs ([{ pr, head, run }]) re-run rerunsMax times at their head, else null; rerun: [{ name,
 //    key, branch, pr, head, run }], the one PR per check whose rerun is due, its run completed; cleared: [{ name,
 //    text, by, rerun, later, push }], a check a PR it held now passes, so its platform is back: `rerun` the
 //    other PRs red with its line whose runs desk re-runs, `later` those whose run is still going (owed
@@ -627,7 +634,8 @@ function owedState(s, name, run) {
 // ticket left the queue), so nothing is kept for it. It is dropped once made, once
 // the check passes, at a new head, or once a newer run replaces its run. A PR owed one is not counted
 // toward an outage: its red run is the cleared outage's, already queued for its re-run.
-export function outagePlan({ prs, lists, was, now, unread: failed = null }) {
+export function outagePlan({ prs, lists, was, now, unread: failed = null, rerunsMax = null }) {
+  const max = outageRerunsMax(rerunsMax);
   const byPr = new Map((prs ?? []).map((e) => [e.s.pr, e]));
   // A PR the pass tried to read and could not: its last red run (the hold's `seen`) stays on the hold,
   // and is owed its re-run if the hold clears meanwhile.
@@ -704,10 +712,14 @@ export function outagePlan({ prs, lists, was, now, unread: failed = null }) {
     keep[name] = { line, text, prs: [...new Set([...(w?.prs ?? []).filter((n) => open.has(n) || unread(n)), ...red.map((r) => r.pr)])].sort((a, b) => a - b), since, reruns: tried, ...(seen.length ? { seen } : {}), ...(owed.length ? { owed } : {}) };
     const due = Date.parse(last?.at ?? since) + outageGap(tried.length) * 1000;
     const runnable = red.filter((r) => r.run != null);
-    held.set(name, { line, text, prs: red.map((r) => r.pr).sort((a, b) => a - b), runnable: runnable.length > 0, due });
+    // Only a re-run GitHub took counts: a refused one (§3 ci-rerun off, gh failing) ran no CI.
+    const rerunsOf = (r) => tried.filter((x) => x.ok && x.pr === r.pr && x.head === r.head && String(x.run) === String(r.run)).length;
+    const capped = runnable.filter((r) => rerunsOf(r) >= max);
+    const spent = capped.length ? capped.map((r) => ({ pr: r.pr, head: r.head, run: String(r.run) })).sort((a, b) => a.pr - b.pr) : null;
+    held.set(name, { line, text, prs: red.map((r) => r.pr).sort((a, b) => a - b), runnable: runnable.length > 0, due, spent });
     // A PR an earlier clearing still owes a re-run gets that one, not the hold's.
     const ows = new Set([...owed, ...owe.filter((o) => o.name === name)].map((o) => o.pr));
-    const pick = !running && now >= due ? runnable.filter((r) => !r.running && !ows.has(r.pr)).sort((a, b) => a.pr - b.pr)[0] : null;
+    const pick = !spent && !running && now >= due ? runnable.filter((r) => !r.running && !ows.has(r.pr)).sort((a, b) => a.pr - b.pr)[0] : null;
     if (pick) rerun.push({ name, key: pick.key, branch: pick.branch, pr: pick.pr, head: pick.head, run: pick.run });
   }
   return { keep, held, rerun, cleared, lifted, owe, owing };

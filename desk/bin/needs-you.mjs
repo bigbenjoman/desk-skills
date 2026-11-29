@@ -293,7 +293,7 @@ import {
   usageHoldOf,
   worktreeBusy,
   worktreeBusyText,
-} from './desk-q.mjs';
+} from './desk-q-model.mjs';
 import {
   DEFAULT_TIMES,
   PRODUCTION_BROKEN,
