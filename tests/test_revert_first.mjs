@@ -3,7 +3,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { revertFirstMode, revertFirstStep, judge, revertVerdict, runnerOnly, readState, readShadowLog, ghIo } from '../desk/bin/revert-first.mjs';
+import { revertFirstMode, revertFirstStep, revertFirstDue, judge, revertVerdict, runnerOnly, readState, landings, ghIo } from '../desk/bin/revert-first.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -161,7 +161,56 @@ t('AC4 clean and untouched is a revert', revertVerdict({ later: [], clean: true 
   t('a merge older than the window is not read', [revertFirstStep({ state, queue: old, branch: 'main', mode: 'shadow', perm: 'yes', io, now: NOW }), io.reads], [[], 0]);
 }
 t('judge waits on unread runs', judge(null, { runs: () => null }, { perm: 'yes' }).wait != null, true);
-t('readShadowLog reads nothing as empty', readShadowLog(scratch('revert-first-')), []);
+t('judge waits while GitHub lists no push run yet, never green', judge(null, { runs: () => [] }, { perm: 'yes' }), { wait: 'no push run on it yet' });
+
+// A lane red at the parent does not hide one this merge turned red.
+{
+  const state = scratch('revert-first-');
+  const io = stubIo({ runs: () => [run(20, 2, 'failure'), run(30, 3, 'failure', 1, 'deploy')], parentRuns: [run(91, 2, 'failure'), run(92, 3, 'success')] });
+  passes(state, io);
+  t('a newly red lane beside one red at the parent is re-run', io.reran, ['30']);
+}
+// One re-run refused and one started: judged on the one started.
+{
+  const state = scratch('revert-first-');
+  let attempt = 1;
+  const io = stubIo({ runs: () => [run(20, 2, 'failure', attempt), run(30, 3, 'failure', attempt, 'deploy')], parentRuns: [run(91, 2, 'success'), run(92, 3, 'success')], rerun: (id) => (id === '20' ? 'HTTP 403' : true) });
+  const first = passes(state, io);
+  t('a partly refused re-run keeps the started one', [readState(state).merges[M].reran, readState(state).merges[M].settled ?? null], [[{ id: '30', attempt: 1 }], null]);
+  t('and says it is judged on the rest', /refused some \(run 20: HTTP 403\), so it is judged on the rest/.test(first[0]), true);
+  attempt = 2;
+  passes(state, io);
+  t('and settles on it', io.logged.map((l) => [l.verdict, l.would, l.lanes.map((x) => x.id)]), [['red', 'revert', ['30']]]);
+}
+// Still waiting when the window ends: logged and settled, not dropped.
+{
+  const state = scratch('revert-first-');
+  const io = stubIo({ runs: () => [run(20, 2, 'failure'), run(40, 4, null, 1, 'deploy')] });
+  passes(state, io);
+  const late = { tickets: { 'DS-1': { ...queue.tickets['DS-1'], merged_at: new Date(NOW - 30 * H).toISOString() } } };
+  const lines = revertFirstStep({ state, queue: late, branch: 'main', mode: 'shadow', perm: 'yes', io, now: NOW });
+  t('a merge still waiting when the window ends is said', lines.length === 1 && /not judged, still waiting when its 24 hours ended: its push runs are still going/.test(lines[0]), true);
+  t('and logged as unsettled', io.logged.map((l) => l.verdict), ['unsettled']);
+  t('and kept settled', io.saved.merges[M].settled.verdict, 'unsettled');
+}
+{
+  const state = scratch('revert-first-');
+  const io = stubIo({ runs: () => [] });
+  passes(state, io);
+  t('a merge being judged makes a pass due', revertFirstDue({ state, now: NOW }), true);
+  const late = { tickets: { 'DS-1': { ...queue.tickets['DS-1'], merged_at: new Date(NOW - 30 * H).toISOString() } } };
+  t('one that never had a push run settles unlogged at the window', [revertFirstStep({ state, queue: late, branch: 'main', mode: 'shadow', perm: 'yes', io, now: NOW }), io.logged], [[], []]);
+  writeFileSync(join(state, 'revert-first.json'), JSON.stringify(io.saved));
+  t('and no pass is due for it', revertFirstDue({ state, now: NOW }), false);
+}
+// A batch child merged into its feature branch is judged on the promotion that landed it on main.
+{
+  const C = 'c'.repeat(40);
+  const child = (pr) => ({ merged_at: new Date(NOW - 5 * H).toISOString(), pr_status: { pr, merge_commit: 'd'.repeat(40), base: 'feat/x' } });
+  const q = { tickets: { 'DS-2': child(21), 'DS-3': child(22) }, promotion: { pr: 30, merged_at: new Date(NOW - 2 * H).toISOString(), merge_commit: C } };
+  t('promoted children land once, on the promotion', landings(q, 'main'), [{ sha: C, pr: 30, merged_at: q.promotion.merged_at, ticket: 'DS-2, DS-3' }]);
+  t('a merge into the default branch lands on its own commit', landings(queue, 'main').map((l) => [l.sha, l.pr]), [[M, 12]]);
+}
 
 // ghIo.revertable on a real history: the revert's cleanliness and a later commit on its files.
 {
@@ -182,6 +231,21 @@ t('readShadowLog reads nothing as empty', readShadowLog(scratch('revert-first-')
   put('a.txt', 'three\n', 'later on a.txt');
   const io3 = ghIo({ state: dir, repo: 'o/r', branch: 'main', cwd: work, gh: () => { throw new Error('no gh'); } });
   t('ghIo: a later commit on its file is named, and the revert conflicts', io3.revertable(merge), { later: ['a.txt'], clean: false });
+  // A later merge on the branch that changes one of its files is named by its first-parent diff.
+  const src2 = join(dir, 'src2'), work2 = join(dir, 'work2');
+  execFileSync('git', ['init', '-q', '-b', 'main', src2]);
+  const put2 = (f, s, msg) => { writeFileSync(join(src2, f), s); git(src2, 'add', f); git(src2, 'commit', '-q', '-m', msg); return git(src2, 'rev-parse', 'HEAD'); };
+  put2('a.txt', '1\n2\n3\n4\n5\n6\n', 'base');
+  const m2 = put2('a.txt', 'one\n2\n3\n4\n5\n6\n', 'Merge pull request #13 from o/y');
+  git(src2, 'checkout', '-q', '-b', 'side');
+  put2('a.txt', 'one\n2\n3\n4\n5\nsix\n', 'side edit');
+  git(src2, 'checkout', '-q', 'main');
+  git(src2, 'merge', '-q', '--no-ff', '-m', 'Merge pull request #14 from o/side', 'side');
+  execFileSync('git', ['clone', '-q', src2, work2]);
+  const io4 = ghIo({ state: dir, repo: 'o/r', branch: 'main', cwd: work2, gh: () => { throw new Error('no gh'); } });
+  t('ghIo: a later merge on its file is named', io4.revertable(m2).later, ['a.txt']);
+  const io5 = ghIo({ state: dir, repo: 'o/r', branch: 'main', cwd: join(dir, 'nowhere'), gh: () => { throw new Error('no gh'); } });
+  t('ghIo: a fetch that fails reads as unread, never a clean revert', io5.revertable(m2), { later: null, clean: null });
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
