@@ -144,12 +144,14 @@ const LIMIT_WORDS = /\b(?:usage|rate)[- ]limits?\b|\bquota\b|\bout of (?:usage|c
 const GH_RATE = /\bAPI rate limit (?:already )?exceeded for (?:user|installation)\b|\b(?:gh|GitHub|GraphQL)\b[^.;\n?]{0,60}?(?:\brate[- ]limited\b|\brate[- ]limits? (?:(?:is|was|has been|got) )?(?:already )?(?:exceeded|hit|used up)\b|\b(?:hit|exceeded|used up) (?:the |its |a |our )?(?:API |GraphQL |secondary )?rate[- ]limits?\b)/i;
 const RESET_AT = new RegExp(`\\b(?:resets?|lifts?)\\b[^.;\\n]{0,40}?(?:(${ISO_TIME})|(\\d{4}-\\d\\d-\\d\\d)[ T](\\d\\d:\\d\\d(?::\\d\\d)?)\\s*UTC\\b)`, 'i');
 const CI_RUN = /\b(?:wait(?:s|ing)?\s+(?:on|for)|until)\s+(?:the\s+)?(?:(?:CI|GitHub Actions|Actions|workflow|e2e|evidence)\s+)?run\s+#?(\d+)\b/i;
-// A question that asks the person to choose (a sentence ending "?", should we, do you want): theirs,
-// whatever limit or run it also names, so it reaches needs-you rather than waiting out a reset.
-const ASKS_CHOICE = /\?(?=[\s"'`)\]]|$)|\b(?:should|shall) (?:we|I)\b|\bdo you (?:want|prefer)\b|\bwould you (?:like|rather|prefer)\b/i;
+// A question that asks the person to choose (a sentence ending "?", should we, do you want, please
+// advise whether): theirs, whatever limit or run it also names, so it reaches needs-you rather than
+// waiting out a reset. Read with quoted and code spans blanked, so a "?" in a quoted test name is not one.
+const ASKS_CHOICE = /\?(?=[\s"'`)\]]|$)|\b(?:should|shall) (?:we|I)\b|\bdo you (?:want|prefer)\b|\bwould you (?:like|rather|prefer)\b|\b(?:advise|let me know|tell me)\b[^.;\n]{0,30}?\b(?:whether|which)\b/i;
+const QUOTED_SPAN = /"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g;
 export function transientClear(question, now, { ghReset } = {}) {
   const q = String(question ?? '');
-  if (asksStep(q) || ASKS_CHOICE.test(q) || /\bapprov(?:e|al|ed)\b/i.test(q) || new RegExp(`\\b(?:needs? to|has to|must|then)\\s+${ASK_VERB}`, 'i').test(q)) return null;
+  if (asksStep(q) || ASKS_CHOICE.test(q.replace(QUOTED_SPAN, '""')) || /\bapprov(?:e|al|ed)\b/i.test(q) || new RegExp(`\\b(?:needs? to|has to|must|then)\\s+${ASK_VERB}`, 'i').test(q)) return null;
   const reset = LIMIT_WORDS.test(q) ? RESET_AT.exec(q) : null;
   let at = reset ? realTime(reset[1] ?? `${reset[2]}T${reset[3]}Z`) : NaN;
   if (!reset && ghReset && GH_RATE.test(q)) at = Date.parse(ghReset() ?? '');
