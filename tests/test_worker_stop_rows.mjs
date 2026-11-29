@@ -1,5 +1,5 @@
 // suite: worker stop rows (every ended worker session leaves a stop row in its exit file: one fixture per ending)
-// layer: L1
+// layer: L2
 // covers: desk/bin/stop-row.mjs desk/bin/worker-stop.mjs
 // stopRowOf reads how a session ended from its markers, the actions the pass took and the ticket as
 // the queue then holds it; writeStopRow and recordExit write the row and the wrapper's exit record

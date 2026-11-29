@@ -933,6 +933,7 @@ import {
   undoOf,
   undoSets,
 } from './step-label.mjs';
+import { recordSessionStop } from './stop-row.mjs';
 import * as ST from './stuck-time.mjs';
 import {
   dirUsers,
@@ -1021,7 +1022,6 @@ import {
   processRows,
   workerProcs,
 } from './worker-stop.mjs';
-import { recordSessionStop } from './stop-row.mjs';
 import {
   execFileSync,
   spawn,
