@@ -44,11 +44,11 @@ t('a command passed in another directory earns nothing', attestedSuites(gateItem
 
 // ---- a full run, and the partial runs that are never recorded ---------------------------------------
 const m = (words, dir = '.', prefix = '') => matchRun({ items, dir, words: words.split(' '), prefix });
-t('the exact command is a full run', m('pnpm --filter web test'), '.\tpnpm --filter web test');
-t('the worker test cap after it is still a full run', m('pnpm --filter web test --maxWorkers=4'), '.\tpnpm --filter web test');
-t('the cap after -- is still a full run', m('pnpm --filter web test -- --maxWorkers=2'), '.\tpnpm --filter web test');
-t('the command prefix in front is still a full run', m('mise exec -- pnpm exec turbo type-check', '.', 'mise exec --'), '.\tpnpm exec turbo type-check');
-t('bash -c around it (the pre-push hook) is still a full run', matchRun({ items, dir: '.', words: ['bash', '-c', 'pnpm --filter database generate'] }), '.\tpnpm --filter database generate');
+t('the exact command is a full run', m('pnpm --filter web test'), '.: pnpm --filter web test');
+t('the worker test cap after it is still a full run', m('pnpm --filter web test --maxWorkers=4'), '.: pnpm --filter web test');
+t('the cap after -- is still a full run', m('pnpm --filter web test -- --maxWorkers=2'), '.: pnpm --filter web test');
+t('the command prefix in front is still a full run', m('mise exec -- pnpm exec turbo type-check', '.', 'mise exec --'), '.: pnpm exec turbo type-check');
+t('bash -c around it (the pre-push hook) is still a full run', matchRun({ items, dir: '.', words: ['bash', '-c', 'pnpm --filter database generate'] }), '.: pnpm --filter database generate');
 t('a partial run: path arguments are not a full run', m('pnpm --filter web test src/a.test.ts'), null);
 t('a partial run: the cap and a path are not a full run', m('pnpm --filter web test --maxWorkers=4 src/a.test.ts'), null);
 t('a partial run: vitest related is not a full run', m('pnpm exec vitest related --run --passWithNoTests src/a.ts', 'apps/web'), null);
@@ -102,9 +102,9 @@ const tree = () => git(R, 'rev-parse', 'HEAD^{tree}').stdout.trim();
 
 let r = lock(GATED, ['test', '--', 'sh', 'web.sh', '--maxWorkers=2']);
 t('a full run under with-lock.sh runs and passes', [r.status, r.stdout.trim()], [0, 'web']);
-t('a full run is recorded against the tree', ledger().map((e) => [e.tree === tree(), e.key]), [[true, '.\tsh web.sh']]);
+t('a full run is recorded against the tree', ledger().map((e) => [e.tree === tree(), e.key]), [[true, '.: sh web.sh']]);
 r = lock(GATED, ['tsc', '--cwd', 'sub', '--', 'sh', 'tc.sh']);
-t('a run with --cwd is recorded under its directory', [r.status, ledger().at(-1)?.key], [0, 'sub\tsh tc.sh']);
+t('a run with --cwd is recorded under its directory', [r.status, ledger().at(-1)?.key], [0, 'sub: sh tc.sh']);
 const n0 = ledger().length;
 r = lock(GATED, ['test', '--', 'sh', 'web.sh', 'a/path']);
 t('a partial run under with-lock.sh is not recorded', [r.status, ledger().length], [0, n0]);
@@ -143,8 +143,8 @@ for (const [label, config] of [['no row', cfg(null)], ['none', cfg('`none`')]]) 
 git(R, 'checkout', '-q', '-b', 'feat');
 writeFileSync(join(R, 'f.txt'), 'f\n'); git(R, 'add', 'f.txt'); git(R, 'commit', '-q', '-m', 'f');
 const head = git(R, 'rev-parse', 'HEAD').stdout.trim();
-record(ledgerPath(R), { tree: tree(), key: '.\tsh web.sh', at: 'now' });
-record(ledgerPath(R), { tree: tree(), key: 'sub\tsh tc.sh', at: 'now' });
+record(ledgerPath(R), { tree: tree(), key: '.: sh web.sh', at: 'now' });
+record(ledgerPath(R), { tree: tree(), key: 'sub: sh tc.sh', at: 'now' });
 const ghCalls = [];
 const gh = (a) => { ghCalls.push(a); return a[0] === 'pr' ? { status: 0, stdout: 'main\n', stderr: '' } : { status: 0, stdout: '', stderr: '' }; };
 const said = [];

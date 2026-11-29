@@ -58,7 +58,8 @@ export function gateItems(row) {
   const parsed = items.map(parseGateItem);
   return parsed.every(Boolean) ? parsed : [];
 }
-export const itemKey = ({ dir, cmd }) => `${dir}\t${cmd}`;
+// An item as the ledger and with-lock.sh's argv carry it: its directory and command, in the row's own form.
+export const itemKey = ({ dir, cmd }) => `${dir}: ${cmd}`;
 
 // ---- matching a run --------------------------------------------------------------------------
 // The words a run's command line comes to once the wrapping desk allows is taken off: `bash -c '<one
