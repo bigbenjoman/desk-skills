@@ -1308,7 +1308,7 @@ switch (cmd) {
   // `local <KEY> [--reason <why>]`: `set <KEY> location=local [pinned=<why>]`, which pins it to this
   // computer until `location=auto` (queue-writer.mjs LOCATIONS). `--reason login-trust:<login>` says
   // the pin stands only while that login has not trusted the checkout: the pass clears it once it has
-  // (pass.mjs trustPins, issue-1840). A pin with no reason, or any other, is the person's to clear.
+  // (pass/shared.mjs trustPinned). A pin with no reason, or any other, is the person's to clear.
   case 'local': {
     const ri = args.indexOf('--reason');
     const reason = ri >= 0 ? args[ri + 1] : null;

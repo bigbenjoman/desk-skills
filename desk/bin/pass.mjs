@@ -3802,7 +3802,7 @@ runSteps({
   });
 }
 
-// ---- trust pins (issue-1840) ---------------------------------------------
+// ---- trust pins ----------------------------------------------------------
 // A pin to this computer made because the login cloud sessions start on had not trusted this checkout
 // carries `pinned: login-trust:<login>` (queue.mjs local <KEY> --reason login-trust:<login>). Once that
 // login trusts it (logins.mjs untrustedRepos, the check `desk-env logins check` runs), every such pin
@@ -3810,10 +3810,9 @@ runSteps({
 // with no reason or another one is left, and so is a ticket that has started: running, finished, or
 // one with a session, a cloud record or a start placement (a requeued ticket keeps its place).
 {
-  const cloudLogin = INHERITS ? OWN_LOGIN : REPO_SUB.login;
-  const reason = trustPinReason(cloudLogin);
+  const reason = trustPinReason(DEFAULT_LOGIN);
   const pins = reason ? Object.values(queue().tickets).filter((t) => trustPinned(t, reason)) : [];
-  if (pins.length && !cloudUntrusted(cloudLogin)) {
+  if (pins.length && !cloudUntrusted(DEFAULT_LOGIN)) {
     // Each clear holds only while the ticket is still that pin, unstarted (pass/shared.mjs
     // trustPinClearHolds), now and under the lock; it is written at once, so the line names only the
     // pins the write cleared, and says which were left because another writer changed them first.
@@ -3836,7 +3835,7 @@ runSteps({
       ...(cleared.length ? [`${DRY ? 'would clear' : 'cleared'} the local pin${s(cleared.length)} it made on ${cleared.join(', ')}; placement at start decides where ${cleared.length === 1 ? 'it runs' : 'they run'}`] : []),
       ...(left.length ? [`left the pin${s(left.length)} on ${left.join(', ')}, changed by another writer since this pass read ${left.length === 1 ? 'it' : 'them'}`] : []),
     ];
-    if (parts.length) report.advanced.push(`cloud trust: claude ${cloudLogin.name} now trusts this checkout, so ${parts.join('; ')}`);
+    if (parts.length) report.advanced.push(`cloud trust: claude ${DEFAULT_LOGIN.name} now trusts this checkout, so ${parts.join('; ')}`);
   }
 }
 

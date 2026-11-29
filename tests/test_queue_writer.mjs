@@ -280,7 +280,7 @@ const other = (f, change) => { const q = read(f); change(q); q.version = version
   t('AC9 queue.mjs writes it as version 1', read(g).version, 1);
 }
 
-// issue-1840: the pass's clear of a login-trust pin (pass/shared.mjs trustPinClearHolds), with another
+// The pass's clear of a login-trust pin (pass/shared.mjs trustPinClearHolds), with another
 // writer's change between the pass's read and its write. Only an untouched trust pin is cleared, and
 // the flush names the ones it left.
 {

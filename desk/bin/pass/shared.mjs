@@ -313,7 +313,7 @@ export const placedFront = (t) => !!t?.placed && t.state === 'triaged' && !toHan
 // (pinnedLocal) is not, whatever triage's `runs:` said, until `location=auto` clears the pin.
 export const cloudAble = (t) => (t?.cloud_ok === true || t?.location === 'cloud') && !cloudPrHere(t)
   && !pinnedLocal(t) && t.cloud?.pr_at == null && t.result?.pr == null && t.start_place?.where !== 'local';
-// ---- trust pins (issue-1840) ----
+// ---- trust pins ----
 // The reason a pin to this computer carries when it was made only because `login` (the one cloud
 // sessions start on) had not trusted this checkout: queue.mjs local <KEY> --reason login-trust:<name>.
 export const trustPinReason = (login) => (login?.name ? `login-trust:${login.name}` : null);

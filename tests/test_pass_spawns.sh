@@ -190,7 +190,7 @@ check "issue-1780 AC2 the pass names the trust dialog and the command from the c
 check "issue-1780 AC2 the ticket is placed on this computer instead" '[ "$(field CW-0 start_place.where)" = "\"local\"" ]'
 check "issue-1642 AC2 the check writes nothing to the login .claude.json" '[ "$(cat "$HOME/.claude.json")" = "{\"projects\":{\"/elsewhere\":{\"hasTrustDialogAccepted\":true}}}" ]'
 q set CW-0 state=done session_id=null
-# issue-1840: a pin made for the trust gap says so (pinned=login-trust:<login>) and is cleared once the
+# A pin made for the trust gap says so (pinned=login-trust:<login>) and is cleared once the
 # login trusts the checkout, on a ticket that has not started; a pin with no reason, another reason, or
 # on a started ticket is left. Its own queue, so the cloud start it lets go ahead holds no slot below.
 export DESK_QUEUE="$T/queue-tp.json"
