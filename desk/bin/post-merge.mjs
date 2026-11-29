@@ -27,7 +27,7 @@ export const RED_HOURS = 24;
 export const SCAN_EVERY_MS = 86_400_000;
 const DAY_MS = 86_400_000;
 const RUN_PAGE = 100;
-const FAILED = new Set(['failure', 'timed_out', 'startup_failure']);
+export const FAILED = new Set(['failure', 'timed_out', 'startup_failure']);
 
 export const postMergePath = (state) => join(state, FILE);
 
@@ -236,7 +236,7 @@ export function ghRuns(repo, branch, sha, gh = ghRead) {
   const page = JSON.parse(gh(['api', `repos/${repo}/actions/runs?head_sha=${sha}&branch=${encodeURIComponent(branch)}&event=push&per_page=${RUN_PAGE}`]));
   const list = page.workflow_runs ?? [];
   if (Number(page.total_count) > list.length) throw new Error(`${page.total_count} runs on ${sha.slice(0, 12)}, more than one page read`);
-  return list.map((r) => ({ id: r.id, name: r.name, url: r.html_url, conclusion: r.conclusion, created_at: r.created_at, event: r.event, workflow_id: r.workflow_id }));
+  return list.map((r) => ({ id: r.id, name: r.name, url: r.html_url, status: r.status, conclusion: r.conclusion, attempt: r.run_attempt, created_at: r.created_at, event: r.event, workflow_id: r.workflow_id }));
 }
 
 // Workflow `id`'s newest completed push run on the default branch, or null when it has none.
