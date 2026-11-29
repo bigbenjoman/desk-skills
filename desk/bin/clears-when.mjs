@@ -147,9 +147,10 @@ const CI_RUN = /\b(?:wait(?:s|ing)?\s+(?:on|for)|until)\s+(?:the\s+)?(?:(?:CI|Gi
 // A question that asks the person to choose (a sentence ending "?", should we, do you want, please
 // advise whether): theirs, whatever limit or run it also names, so it reaches needs-you rather than
 // waiting out a reset. "tell me whether" asks unless a run is its subject ("a run to tell me whether",
-// "it will tell me which"). Read with code spans and quoted names (a test, check or job named in
-// quotes) blanked, so a "?" in a test's name is not one, while a quoted question still is.
-const ASKS_CHOICE = /\?(?=[\s"'`)\]]|$)|\b(?:should|shall) (?:we|I)\b|\bdo you (?:want|prefer)\b|\bwould you (?:like|rather|prefer)\b|(?<!\b(?:to|will|would|shall|should|can|could|may|might|must)\s+)\b(?:advise|let me know|tell me)\b[^.;\n]{0,30}?\b(?:whether|which)\b/i;
+// "it will automatically tell me which"), and "I need you to tell me whether" asks. Read with code
+// spans and quoted names (a test, check or job named in quotes) blanked, so a "?" in a test's name is
+// not one, while a quoted question still is.
+const ASKS_CHOICE = /\?(?=[\s"'`)\]]|$)|\b(?:should|shall) (?:we|I)\b|\bdo you (?:want|prefer)\b|\bwould you (?:like|rather|prefer)\b|(?<!(?<!\byou\s)\b(?:to|will|would|shall|should|can|could|may|might|must)\s+(?:\w+ly\s+)?)\b(?:advise|let me know|tell me)\b[^.;\n]{0,30}?\b(?:whether|which)\b/i;
 const QUOTED_SPAN = /`[^`\n]*`|(?<=\b(?:tests?|specs?|checks?|jobs?|steps?|workflows?|named|titled|called)\s+)(?:"[^"\n]*"|“[^”\n]*”)/gi;
 export function transientClear(question, now, { ghReset } = {}) {
   const q = String(question ?? '');
