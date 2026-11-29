@@ -29,8 +29,11 @@ cat > "$T/desk/bin/spawn-worker.sh" <<EOF
 if [ "\$3" = preflight ]; then echo "[preflight] pass"; else echo "\$1 \${AUTOPILOT_TASK:-}" >> "$T/spawns"; echo "[spawn] ticket=\$1"; fi
 EOF
 config_f
-export DESK_CONFIG="$T/config-f.md" DESK_QUEUE="$T/queue-f.json" DESK_AUTOPILOT_STATE="$T/state-f"
-mkdir -p "$T/state-f/logs" "$T/state-f/merge-driver" "$T/fx"
+# The rerun records below are the merge driver's, so a driver runs here: the grant covers it, §3 ci-rerun
+# lets it rerun, and it holds its lock (this shell's pid). Without one, a try goes at once (issue-1747).
+sed -e 's/^| `autopilot-workers` .*$/&\n| `ci-rerun` | Re-run CI | `yes` | `yes` |\n| `autopilot-merge` | Merge driver | `yes` | `yes` |\n| `pr-merge-green` | Merge green PRs | `yes` | `yes` |/' "$T/config-f.md" > "$T/config-fd.md"
+export DESK_CONFIG="$T/config-fd.md" DESK_QUEUE="$T/queue-f.json" DESK_AUTOPILOT_STATE="$T/state-f"
+mkdir -p "$T/state-f/logs" "$T/state-f/merge-driver" "$T/state-f/merge-driver.lock.d" "$T/fx"; echo $$ > "$T/state-f/merge-driver.lock.d/pid"
 reran(){ printf '%s\n' "${@:3}" "${@:3}" > "$T/state-f/merge-driver/reruns-$1-$2"; }   # reran <n> <head> <check>...: two reruns each
 q init f; q set-batch concurrency=5
 for k in 1 2 3 4 5 6 7; do q add "F-$k"; q set "F-$k" state=done lane=A "branch=fix/F-$k"; done
@@ -92,6 +95,45 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "DS-278 AC5 after 2 fix tries it is not requeued again" '[ "$(field F-1 state)" = "\"done\"" ] && [ "$(field F-1 fix_tries | jq length)" = 2 ]'
 check "DS-278 AC5 the ticket records it stuck, and it is put to the person" \
   '[ "$(field F-1 stuck.why)" = "\"still red after 2 fix tries: Lint\"" ] && echo "$out" | grep -q "F-1: STUCK — PR #697: still red after 2 fix tries: Lint"'
+# The driver stops here: from now on nothing merges or reruns in batch f.
+rm -rf "$T/state-f/merge-driver.lock.d"; export DESK_CONFIG="$T/config-f.md"
+
+# ---- issue-1747: with no merge driver to rerun its checks, a red PR with a try left gets it at once.
+# Its own queue, so F-5's single rerun above stays the driver's for DS-280 below.
+wasnd="$DESK_CONFIG|$DESK_QUEUE|$DESK_AUTOPILOT_STATE"
+export DESK_QUEUE="$T/queue-nd.json" DESK_AUTOPILOT_STATE="$T/state-nd"
+mkdir -p "$T/state-nd/logs" "$T/state-nd/merge-driver"
+q init nd; q set-batch concurrency=5
+for k in 1 2 3; do q add "ND-$k"; q set "ND-$k" state=done lane=A "branch=fix/ND-$k"; done
+q set ND-1 result.pr=720; fx 720 "$H1" MERGEABLE tests:SUCCESS Lint:FAILURE:920
+q set ND-2 result.pr=721; fx 721 "$H1" MERGEABLE tests:SUCCESS Lint:FAILURE:921; printf 'Lint\n' > "$T/state-nd/merge-driver/reruns-721-$H1"
+: > "$T/spawns"; out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1747 no merge driver: a red PR with no rerun and no tries gets fix try 1 at once" \
+  '[ "$(field ND-1 state)" = "\"triaged\"" ] && [ "$(field ND-1 fix.try)" = 1 ] && echo "$out" | grep -q "fix try 1 of 2: ND-1 requeued for PR #720"'
+check "issue-1747 no merge driver: one rerun so far does not hold the try either" \
+  '[ "$(field ND-2 state)" = "\"triaged\"" ] && [ "$(field ND-2 fix.try)" = 1 ] && echo "$out" | grep -q "fix try 1 of 2: ND-2 requeued for PR #721"'
+# The merge grant and §3 ci-rerun yes, but no driver holds its lock and nothing is supervised: nothing
+# reruns, so the try goes at once.
+export DESK_CONFIG="$T/config-fd.md"
+q add ND-5; q set ND-5 state=done lane=A branch=fix/ND-5 result.pr=724; fx 724 "$H1" MERGEABLE tests:SUCCESS Lint:FAILURE:924
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1747 granted and ci-rerun yes with no driver running: the try goes at once" \
+  '[ ! -e "$T/state-nd/merge-driver.lock.d" ] && [ "$(jq -r ".supervised // false" "$DESK_QUEUE")" = false ] && [ "$(field ND-5 state)" = "\"triaged\"" ] && [ "$(field ND-5 fix.try)" = 1 ] && echo "$out" | grep -q "fix try 1 of 2: ND-5 requeued for PR #724"'
+# The driver holds its lock under the merge grant, but §3 ci-rerun is not yes, so it reruns nothing.
+sed -e 's/^| `ci-rerun` | Re-run CI | `yes` | `yes` |$/| `ci-rerun` | Re-run CI | `no` | `no` |/' "$T/config-fd.md" > "$T/config-fdn.md"
+mkdir -p "$T/state-nd/merge-driver.lock.d"; echo $$ > "$T/state-nd/merge-driver.lock.d/pid"
+# First the control: the same driver with ci-rerun yes leaves a red PR with no rerun yet to it.
+export DESK_CONFIG="$T/config-fd.md"
+q add ND-4; q set ND-4 state=done lane=A branch=fix/ND-4 result.pr=723; fx 723 "$H1" MERGEABLE tests:SUCCESS Lint:FAILURE:923
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1747 control: a driver holding its lock with ci-rerun yes is left the rerun" '[ "$(field ND-4 state)" = "\"done\"" ] && [ "$(field ND-4 fix)" = null ]'
+export DESK_CONFIG="$T/config-fdn.md"
+q set ND-3 result.pr=722; fx 722 "$H1" MERGEABLE tests:SUCCESS Lint:FAILURE:922
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1747 a driver holding its lock without ci-rerun reruns nothing: the try goes at once" \
+  'grep -q "^| \`ci-rerun\` | Re-run CI | \`no\` | \`no\` |$" "$DESK_CONFIG" && grep -q "^| \`autopilot-merge\` | Merge driver | \`yes\`" "$DESK_CONFIG" && [ "$(field ND-3 state)" = "\"triaged\"" ] && [ "$(field ND-3 fix.try)" = 1 ] && echo "$out" | grep -q "fix try 1 of 2: ND-3 requeued for PR #722"'
+rm -rf "$T/state-nd/merge-driver.lock.d"
+IFS='|' read -r DESK_CONFIG DESK_QUEUE DESK_AUTOPILOT_STATE <<< "$wasnd"; export DESK_CONFIG DESK_QUEUE DESK_AUTOPILOT_STATE
 
 # ---- A Review gate failure a change on the branch may clear goes to a worker before the person. The
 # fake gh also answers a job's annotations from $T/fx/notes-<job>.json; the lines are the recorded
@@ -142,7 +184,10 @@ check "DS-500 AC1 its worker's task and briefing name the file and the criteria 
 IFS='|' read -r DESK_CONFIG DESK_QUEUE DESK_AUTOPILOT_STATE <<< "$was500"; export DESK_CONFIG DESK_QUEUE DESK_AUTOPILOT_STATE
 
 # ---- DS-280: the pass records the driver's reruns and its last, when the PR last changed, and when each
-# row entered its group. F-5's PR is red on Lint after one rerun; nothing merges here, so it needs you.
+# row entered its group. F-5's PR is red on Lint after one rerun with its fix tries spent; nothing merges
+# or reruns here, so it needs you (with a try left, the try would go at once: issue-1747).
+q set F-5 "fix_tries=[{\"try\":1,\"head\":\"$H2\",\"kind\":\"red\"},{\"try\":2,\"head\":\"$H3\",\"kind\":\"red\"}]"
+out=$(node "$B/pass.mjs" 2>&1)
 printf '1761650000\n' > "$T/state-f/merge-driver/cooldown-699"
 F5_CHANGED=$(field F-5 pr_status.changed_at); F5_GROUP=$(field F-5 group)
 out=$(node "$B/pass.mjs" 2>&1)

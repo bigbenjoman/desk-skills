@@ -23,7 +23,7 @@
 // a pass does with them, and the one write here.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { addAsk } from './asks.mjs';
+import { addFindings, findingEntry, parseFinding } from './desk-findings.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { cloudSessionLive, runsInCloud } from './pass/shared.mjs';
 
@@ -193,26 +193,28 @@ export function auditOutcome(a, timeoutMs) {
   return { breaks };
 }
 
-// Logs each invariant `breaks` names as a needs-you ask of kind desk-bug in the repo's standing state
-// folder `repoState`, at most once per invariant per local day `day` (YYYY-MM-DD), kept in
-// <repoState>/audit-logged.json. Until the findings log (#1592) lands, that ask is the desk finding.
-// The standing batch's pass and a named batch's share the file and run apart, so it is read, decided
-// and written under its lock.
+// Logs each invariant `breaks` names as a desk finding in the findings log of the batch's state folder
+// `findingsDir` (desk-findings.mjs, which files it against desk-skills), at most once per invariant
+// per local day `day` (YYYY-MM-DD), kept in the repo's standing state folder `repoState` as
+// audit-logged.json. The standing batch's pass and a named batch's share that file and run apart, so
+// it is read, decided and written under its lock.
 //   -> the invariants logged now
 const loggedPath = (repoState) => join(repoState, 'audit-logged.json');
-export function logBreaks(repoState, breaks, { repo, day, now = Date.now() }) {
+export function logBreaks(repoState, breaks, { repo, day, findingsDir, now = Date.now() }) {
   return withDirLock(`${loggedPath(repoState)}.lock`, () => {
     let logged = {};
     try { logged = JSON.parse(readFileSync(loggedPath(repoState), 'utf8')) ?? {}; } catch { /* none logged yet */ }
     const by = new Map();
     for (const b of breaks) by.set(b.invariant, [...(by.get(b.invariant) ?? []), b.text]);
     const fresh = [...by.keys()].filter((inv) => logged[inv] !== day);
-    for (const inv of fresh) {
-      const texts = by.get(inv);
-      addAsk(repoState, `desk bug: desk-q audit found ${repo}'s ${inv} invariant broken: ${texts[0]}${texts.length > 1 ? ` (and ${texts.length - 1} more)` : ''}. `
-        + `Run desk-q audit ${repo} for every break, and raise it against desk-skills.`, now, { kind: 'desk-bug', invariant: inv });
-      logged[inv] = day;
-    }
+    const at = new Date(now).toISOString();
+    // parseFinding holds each to the log's limits, as it does a worker's DESK_FINDING.
+    addFindings(fresh.map((inv) => findingEntry({ source: 'desk-q-audit', at, finding: parseFinding(JSON.stringify({
+      what: `desk-q audit found ${repo}'s ${inv} invariant broken${by.get(inv).length > 1 ? ` ${by.get(inv).length} times` : ''}`,
+      evidence: by.get(inv),
+      fix: `Make desk-q's views keep the ${inv} invariant (desk-q-audit.mjs names what it checks); desk-q audit ${repo} lists every break.`,
+    })).finding })), findingsDir);
+    for (const inv of fresh) logged[inv] = day;
     if (fresh.length) writeJsonAtomic(loggedPath(repoState), logged);
     return fresh;
   });

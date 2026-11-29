@@ -235,7 +235,16 @@ export function machineBudget({ running, wanted = 0, machine = machineCap(), que
   const full = byMemory < byCount ? `the memory ceiling has no room for another ${weight.gb}G worker` : 'the machine is at its cap';
   const tail = room === 0 && wanted > 0 ? `: ${full}, so nothing starts this pass`
     : room < wanted ? `: starting at most ${room}` : '';
-  return { room, line: head + tail };
+  return { room, line: head + tail, all };
+}
+
+// The machine budget line once the pass has spawned: it was counted before the spawns, so it adds the
+// running count after them, the same count the borrowing line (borrowedLine) and desk-q show (#1747 18:44).
+//   all       machineBudget's count of running workers before the spawns, or null with no machine total
+//   spawned   this pass's new local workers
+export function machineSpawnedLine(line, { all, spawned }) {
+  if (all == null || !(spawned > 0)) return line;
+  return `${line}; ${all + spawned} running after this pass started ${workers(spawned)}`;
 }
 
 // A ticket another batch could start now on a local slot: triaged, with no question open, not held, and
@@ -327,6 +336,9 @@ const workers = (n) => `${n} worker${n === 1 ? '' : 's'}`;
 //   memory    { avail, start }: nothing starts, borrowed or not, below the spawn gate
 //   held      any other reason nothing starts this pass, or null
 //   lock      null when the lock was taken, else why it was not
+// The machine's count, as every borrowing line words it.
+const machineCount = (machine, running, claimed) => `machine ${machine}: ${running} running, ${claimed} claimed by other batches`;
+
 // -> { slots, own, borrow, line, count }   line is null when there is nothing to say
 export function borrowPlan({ on, share, cap, running, wanted, others = [], machine, memory = null, held = null, lock = null }) {
   const base = Math.max(0, share - running);
@@ -348,12 +360,12 @@ export function borrowPlan({ on, share, cap, running, wanted, others = [], machi
   const claims = others.filter((o) => o.live).map((o) => ({ ...o, claim: Math.min(Math.max(0, o.share - o.running), o.ready) })).filter((o) => o.claim > 0);
   const claimed = claims.reduce((n, o) => n + o.claim, 0);
   const room = Math.max(0, machine - runningAll);
-  const count = `machine ${machine}: ${runningAll} running, ${claimed} claimed by other batches`;
+  const count = machineCount(machine, runningAll, claimed);
   // Its own number first, as far as the machine has room; then borrowing, after the others' claims.
   const want = Math.min(base, wanted);
   const own = Math.min(want, room);
   const borrow = own < base ? 0 : Math.max(0, Math.min(cap - Math.max(running, share), room - claimed - own, wanted - own));
-  const plan = (line) => ({ slots: own + borrow, own, borrow, line, count });
+  const plan = (line) => ({ slots: own + borrow, own, borrow, line, count, machine, runningAll, claimed });
   if (own < want) {
     return plan(`borrowing: starting ${own} of the ${want} the batch's own number of ${share} leaves room for: the machine is full (${count}), and the rest start as running workers finish`);
   }
@@ -372,13 +384,17 @@ export function borrowPlan({ on, share, cap, running, wanted, others = [], machi
 // The report line once the pass has spawned: how many of its new workers were borrowed. `lockHeld` is
 // how many tickets the pass's lock-queue gate held: with borrowed slots left unused, the line names it.
 export function borrowedLine(plan, { share, running, spawned, lockHeld = 0 }) {
-  if (plan.line != null || !plan.borrow) return plan.line;
+  // The machine's running count after this pass's spawns, as desk-q then shows it: the plan's was
+  // counted before them, so a plan line naming it takes the count after them too.
+  const count = plan.count != null ? machineCount(plan.machine, plan.runningAll + spawned, plan.claimed) : null;
+  if (plan.line != null) return count != null && spawned > 0 ? plan.line.replace(plan.count, count) : plan.line;
+  if (!plan.borrow) return plan.line;
   const borrowed = Math.max(0, spawned - plan.own);
   const total = Math.max(0, running + spawned - share);
   const gate = lockHeld > 0 ? `: the lock gate held ${lockHeld}` : '';
-  if (!borrowed) return `borrowing: ${plan.borrow} may be borrowed, none started${gate} (${plan.count})`;
+  if (!borrowed) return `borrowing: ${plan.borrow} may be borrowed, none started${gate} (${count})`;
   const unused = borrowed < plan.borrow && gate ? `, ${plan.borrow - borrowed} left unused${gate}` : '';
-  return `borrowing: ${workers(borrowed)} borrowed this pass, ${total} above the batch's own number of ${share}${unused} (${plan.count})`;
+  return `borrowing: ${workers(borrowed)} borrowed this pass, so the batch runs ${running + spawned}: its own ${share} + ${total} borrowed${unused} (${count})`;
 }
 
 // One lock shared by every repo, around counting the free slots and starting workers into them: a

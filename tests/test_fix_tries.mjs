@@ -40,6 +40,11 @@ t('AC2 a brief is only for an open try', fixBrief(tk({ fix: { ...c2.fix, finishe
 t('AC2 the task names the PR and the try', fixTask(tk({ fix: c2.fix })).includes('fix try 1 of 2 on PR #697'), true);
 t('AC2 not before the second rerun', fixCall(tk(), both, ctx({ reruns: () => 1 })), null);
 t('AC2 not before the last rerun has had its gap', fixCall(tk(), both, ctx({ cooledDown: false })), null);
+// issue-1747 (19:52): with no merge driver to run, or §3 ci-rerun not yes, nothing reruns a red check, so the try goes now
+// rather than wait on reruns that never come (desk-q reads it "a worker repairs it next").
+t('issue-1747 nothing reruns: requeued before any rerun', fixCall(tk(), both, ctx({ rerunsRun: false, reruns: () => 0, cooledDown: false }))?.call, 'requeue');
+t('issue-1747 nothing reruns: still not while a check still runs', fixCall(tk(), pr([...both.checks, { name: 'e2e', status: 'in_progress', conclusion: null }]), ctx({ rerunsRun: false, reruns: () => 0 })), null);
+t('issue-1747 a driver that reruns: still waits for its reruns', fixCall(tk(), both, ctx({ rerunsRun: true, reruns: () => 0 })), null);
 t('AC2 not while a check still runs', fixCall(tk(), pr([...both.checks, { name: 'e2e', status: 'in_progress', conclusion: null }]), ctx()), null);
 t('AC2 not when the driver waives it as a known flaky check', fixCall(tk(), both, ctx({ waived: () => true })), null);
 t('AC2 a green PR is nothing to fix', fixCall(tk(), pr([ok('tests')]), ctx()), null);
