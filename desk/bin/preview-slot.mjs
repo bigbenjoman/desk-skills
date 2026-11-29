@@ -7,6 +7,8 @@
 // kind off, or a lease store it cannot read, where leases.mjs says to go on without it). A push that
 // fails starts no build, so freePreviewSlot gives back a unit it placed, unless another taker renewed
 // it since, and keeps one it only renewed.
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { leaseCli } from './leases.mjs';
 
@@ -49,3 +51,27 @@ export const baseSyncSlot = (base, opts) => ({
   give: freePreviewSlot,
   keep: (unit) => keepPreviewSlot(unit, opts),
 });
+
+// For a shell caller, merge-driver.sh before it merges a PR into a batch base: the base's unit,
+// labelled `<repo>@<branch>`, as the base sync's is before a promotion PR exists.
+//   take <repo> <branch>         prints the slot as JSON; exit 0 to go ahead, 3 to wait for a later loop
+//   free '<slot json>'           gives back a unit taken for a step that started no build
+//   keep '<slot json>' <repo>    renews one taken for a step that started a build, for that build
+export function previewSlotCli([cmd, a, b], out = console.log) {
+  const slot = (s) => { try { const v = JSON.parse(s); return v && typeof v === 'object' ? v : null; } catch { return null; } };
+  if (cmd === 'take' && a && b) {
+    const taken = takePreviewSlot(b, { repo: a });
+    out(JSON.stringify(taken));
+    return taken.wait ? 3 : 0;
+  }
+  if (cmd === 'free' && slot(a)) { freePreviewSlot(slot(a)); return 0; }
+  if (cmd === 'keep' && slot(a) && b) { keepPreviewSlot(slot(a), { repo: b }); return 0; }
+  console.error("usage: preview-slot.mjs take <repo> <branch> | free '<slot json>' | keep '<slot json>' <repo>");
+  return 2;
+}
+
+const isMain = (() => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
+  catch { return false; }
+})();
+if (isMain) process.exit(previewSlotCli(process.argv.slice(2)));

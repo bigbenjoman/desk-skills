@@ -4982,7 +4982,13 @@ function openPromotion(path, carry, title) {
   }
   const openPerm = E.permission('pr-open');
   if (openPerm !== 'yes') { notOpened(`config §3 ${E.permissionKey('pr-open')} is "${openPerm}"`); return; }
-  const c = openingCommit({ path, base: BASE, branch: SOURCE, push: mayPushBase, message: `${epic ?? 'feature'}: open the promotion PR for ${BASE}` });
+  const c = openingCommit({ path, base: BASE, branch: SOURCE, push: mayPushBase, message: `${epic ?? 'feature'}: open the promotion PR for ${BASE}`,
+    slot: baseSyncSlot(BASE, slotOpts()) });
+  // Another build holds the preview-build slot: nothing was pushed or recorded, so a later pass opens it.
+  if (!c.ok && c.reason === 'slot') {
+    baseLines.push(`${label}: not opened this pass — ${c.why}; nothing pushed, and a later pass opens it`);
+    return;
+  }
   if (!c.ok) {
     notOpened(c.reason === 'permission'
       ? `${BASE} has no commits beyond ${SOURCE}, and the empty commit a PR needs is a push config §3 ${BASE_PUSH_KEY} ("${basePushPerm}") does not grant${basePushPerm === 'ask' ? ' without AUTOPILOT_BASE_PUSH_APPROVED=1' : ''}`

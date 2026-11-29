@@ -335,4 +335,31 @@ check "DS-786 a base worktree holding work of its own gets no check try, and the
 rm -f "$C/wt/base-feat-x/stray.txt"; pass
 check "DS-786 AC4 negative: out of draft, the same red gets its check try" 'grep -q "^base-feat-x .*It is promotion PR #300" "$T/spawns"'
 
+# DS-1088: the empty commit that opens a feature batch's promotion PR is a push to the base, so it holds
+# the preview-build slot. openbatch <case> <preview mode>: a feature batch whose base is level with main,
+# so opening its promotion PR needs that commit, with §4 Vercel naming team acme. pheld: another PR's
+# build holds acme's one unit.
+openbatch(){
+  fresh "$1"; epicrows; current; feature; rm -f "$T/ep"/*; : > "$T/spawns"; : > "$T/ghlog"; rm -f "$T/agents.json"
+  echo '| Vercel | `acme` |' >> "$C/config.md"
+  printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `lease-kinds` | `preview-build=%s` | test |\n' "$2" > "$C/machine.md"
+  export DESK_MACHINE="$C/machine.md" DESK_LEASE_DIR="$C/leases"
+}
+pheld(){ node "$B/desk-env.mjs" lease acquire preview-build acme --ttl 600 --no-owner --label "another PR's push" >/dev/null 2>&1; }
+opened(){ grep -q "^pr create --repo acme/widgets --draft --base main --head feat/x" "$T/ghlog" && [ "$(jq -r .promotion.pr "$DESK_QUEUE")" = 300 ] && [[ "$out" == *"promotion PR #300 opened as a draft, feat/x → main (after an empty commit pushed to feat/x"* ]]; }
+openbatch open1088 on; pheld; tip=$(origin_tip); pass
+check "DS-1088 AC3 with the slot taken, the empty commit that opens the promotion PR is not pushed, and no PR is opened" \
+  '[ "$(origin_tip)" = "$tip" ] && [ "$(git -C "$C/wt/base-feat-x" rev-parse HEAD)" = "$tip" ] && ! grep -q "^pr create" "$T/ghlog"'
+check "DS-1088 AC3 the promotion PR is not recorded as not opened, and the pass says a later one opens it" \
+  '[ "$(jq -r .promotion "$DESK_QUEUE")" = null ] && [[ "$out" == *"promotion PR: not opened this pass — the push of an empty commit to feat/x waits on the preview build for acme: "*"another PR'"'"'s push"*"; nothing pushed, and a later pass opens it"* ]] && [[ "$out" != *"promotion PR: not opened —"* ]]'
+rm -rf "$C/leases"; pass
+check "DS-1088 AC3 once the slot is free, a later pass pushes the commit and opens the promotion PR" 'opened && [ "$(origin_tip)" != "$tip" ]'
+check "DS-1088 AC3 the lease log shows the opening commit's preview-build grant for the base" \
+  'cat "$C/leases/"*.jsonl | jq -e "select(.event == \"grant\" and .kind == \"preview-build\" and .label == \"acme/widgets@feat/x\")" >/dev/null'
+for mode in off shadow; do
+  openbatch "open1088$mode" "$mode"; pheld; pass
+  check "DS-1088 AC4 preview-build $mode: the promotion PR opens as before, the slot taken or not" 'opened && [[ "$out" != *"not opened this pass"* ]]'
+done
+unset DESK_MACHINE DESK_LEASE_DIR
+
 finish epic

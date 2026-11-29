@@ -377,21 +377,28 @@ function mergeAndPush({ path, base, branch, check, slot, held, merged, behind, f
 
 // GitHub opens no PR between two branches with nothing between them, so a promotion PR from a base
 // with no commits beyond <branch> needs one: an empty commit, pushed to the base. Refused, it is rolled
-// back like a refused sync.
+// back like a refused sync. The push starts a preview build, so it holds `slot` as syncBase's do; a
+// slot another build holds makes nothing and pushes nothing, for a later pass to try again.
 //   -> { ok: true, ahead: <commits the base has beyond branch>, pushed }
-//    | { ok: false, reason: 'permission' | 'push' | 'error', why }
-export function openingCommit({ path, base, branch, push = true, message }) {
+//    | { ok: false, reason: 'permission' | 'slot' | 'push' | 'error', why }
+export function openingCommit({ path, base, branch, push = true, message, slot = NO_SLOT }) {
   const stuck = catchUp(path, base, branch);
   if (stuck) return { ok: false, reason: 'error', why: stuck };
   const ahead = Number(git(path, ['rev-list', '--count', `origin/${branch}..HEAD`]).out) || 0;
   if (ahead) return { ok: true, ahead, pushed: false };
   if (!push) return { ok: false, reason: 'permission', why: `${base} has no commits beyond ${branch}, and pushing the empty commit a PR needs is not granted` };
+  const unit = slot.take();
+  if (unit.wait) return { ok: false, reason: 'slot', why: `the push of an empty commit to ${base} ${unit.wait}` };
   const before = git(path, ['rev-parse', 'HEAD']).out;
   const c = git(path, ['commit', '-q', '--allow-empty', '-m', message]);
-  if (!c.ok) return { ok: false, reason: 'error', why: `could not make the empty commit in ${path}: ${firstLine(c.out)}` };
+  if (!c.ok) {
+    slot.give(unit);
+    return { ok: false, reason: 'error', why: `could not make the empty commit in ${path}: ${firstLine(c.out)}` };
+  }
   // An empty commit: no pre-push hook has anything to check (see syncBase).
   const p = git(path, ['push', '-q', '--no-verify', 'origin', `HEAD:refs/heads/${base}`]);
-  if (p.ok) return { ok: true, ahead: 1, pushed: true };
+  if (p.ok) { slot.keep(unit); return { ok: true, ahead: 1, pushed: true }; }
+  slot.give(unit);
   git(path, ['reset', '-q', '--hard', before]);
   return { ok: false, reason: 'push', why: `the push of an empty commit to ${base} was refused: ${refusalLine(p.out)}` };
 }
