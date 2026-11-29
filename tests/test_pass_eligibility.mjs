@@ -2,7 +2,10 @@
 // layer: L1
 import { runPhase, runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { PACE_HELD, decideEligibility, decideSlots, ticketSlotsOf, toResume, toHandoff } from '../desk/bin/pass/eligibility.mjs';
-import { usageHeldText } from '../desk/bin/pass/shared.mjs';
+import {
+  frontWaitsAfter,
+  usageHeldText,
+} from '../desk/bin/pass/shared.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -289,6 +292,60 @@ function slots(s) {
   t('AC7 they started no process and wrote nothing', j(run.calls), '[]');
   t('AC7 every action they returned had a handler', j(run.out.e.failed), '[]');
   t('AC7 their actions are reads, lines and the decision', j([...new Set(run.out.e.actions.map((a) => a.type))]), j(['stall', 'report', 'collides', 'finished', 'reboot-wait', 'eligibility']));
+}
+
+// ---- issue-1854: a fronted start held for slots is not starved by resumes ----
+// One pass of a full batch: the eligibility order, and the ticket that takes the one slot that frees
+// (the first of spawnable, as the spawn loop gives it); every other candidate is held for a slot, and
+// each ticket's front_waits is written as the pass writes it (frontWaitsAfter).
+function passWithOneSlot(tickets) {
+  const e = eligibility(snap(tickets));
+  const [got, ...heldForSlot] = keys(e.spawnable);
+  for (const r of Object.values(tickets)) {
+    const { sets } = frontWaitsAfter(r, { started: r.key === got, slotHeld: heldForSlot.includes(r.key) });
+    for (const kv of sets) { const [k, v] = kv.split('='); r[k] = v === 'null' ? null : Number(v); }
+  }
+  // The next pass's resume or handoff is a new one: the one that started is running now.
+  if (got) tickets[got].state = 'running';
+  return { got, e };
+}
+{
+  // AC1/AC3: F fronted at 17:40 while R1..R3 hand off in turn, each taking the slot that frees.
+  const tickets = byKey(triaged('F', { fronted: true }), triaged('R1', { handoff: 'pending' }), triaged('R2', { resume: 'pending' }), triaged('R3', { handoff: 'pending' }));
+  const p1 = passWithOneSlot(tickets);
+  t('1854 pass 1: the handoff resume takes the freed slot', p1.got, 'R1');
+  t('1854 pass 1: the fronted ticket has waited 1 pass', tickets.F.front_waits, 1);
+  const p2 = passWithOneSlot(tickets);
+  t('1854 pass 2: the resume still goes first', p2.got, 'R2');
+  t('1854 pass 2: the fronted ticket has waited 2 passes', tickets.F.front_waits, 2);
+  const p3 = passWithOneSlot(tickets);
+  t('1854 pass 3: the fronted ticket takes the next free local slot over the pending handoff', p3.got, 'F');
+  t('1854 pass 3: the handoff waits behind it, still pending (its worktree kept)', j([keys(p3.e.spawnable), tickets.R3.handoff]), j([['F', 'R3'], 'pending']));
+  t('1854 AC2 the report names the fronted ticket, its waits and who waits behind it',
+    p3.e.lines.find((l) => l.startsWith('F: ')),
+    'F: at the front of the spawn order and held for a free local slot 2 passes in a row (from 2 it goes first), so it takes the next free local slot ahead of the pending resume or handoff of R3, which wait a pass with their worktrees kept');
+  t('1854 once it starts its mark and count are cleared', j([tickets.F.fronted, tickets.F.front_waits]), j([null, null]));
+}
+{
+  // AC3: a resume keeps priority over a ticket that is not fronted, however long that one has waited.
+  const tickets = byKey(triaged('N', { front_waits: 5 }), triaged('R', { resume: 'pending' }), triaged('H', { handoff: 'pending' }));
+  t('1854 a resume and a handoff keep priority over a ticket that is not fronted', keys(eligibility(snap(tickets)).spawnable).join(), 'R,H,N');
+  const once = byKey(triaged('F', { fronted: true, front_waits: 1 }), triaged('R', { resume: 'pending' }));
+  t('1854 a fronted ticket held only once still waits behind the resume', keys(eligibility(snap(once)).spawnable).join(), 'R,F');
+  const placed = byKey(triaged('P', { placed: true, front_waits: 2 }), triaged('R', { resume: 'usage' }));
+  t('1854 a ticket a person placed at the front counts as fronted', keys(eligibility(snap(placed)).spawnable).join(), 'P,R');
+  const asked = byKey(triaged('F', { fronted: true, front_waits: 2, open_questions: 1 }), triaged('R', { resume: 'pending' }));
+  t('1854 one with a question open is not a candidate at all', keys(eligibility(snap(asked)).spawnable).join(), 'R');
+}
+{
+  // The count is of passes in a row: a pass that reached it and did not hold it for a slot starts it
+  // again, one that held every spawn leaves it, and a park keeps the mark but starts the count again.
+  const f = (more) => triaged('F', { fronted: true, front_waits: 1, ...more });
+  t('1854 not held for a slot: the count starts again', j(frontWaitsAfter(f(), {}).sets), j(['front_waits=null']));
+  t('1854 a pass that held every spawn leaves the count', j(frontWaitsAfter(f(), { everyHeld: true }).sets), '[]');
+  t('1854 parked, the mark stays and the count starts again', j(frontWaitsAfter(f({ state: 'parked' }), { slotHeld: true }).sets), j(['front_waits=null']));
+  t('1854 a ticket never fronted writes nothing', j(frontWaitsAfter(triaged('X'), { slotHeld: true })), j({ sets: [], waits: null }));
+  t('1854 a running one is cleared', j(frontWaitsAfter(f({ state: 'running' }), {}).sets), j(['fronted=null', 'front_waits=null']));
 }
 
 console.log(fails ? `${fails} FAILED` : 'all checks passed');

@@ -705,6 +705,7 @@ import {
 import {
   BUDGET_RESUME_USD,
   FROM_ZERO,
+  FRONT_WAITS_FIRST,
   HANDOFF_ORDER,
   LIMIT_GRACE_MS,
   LINKS_HEAD,
@@ -722,6 +723,7 @@ import {
   failedField,
   fixTryQuote,
   fromCloudPr,
+  frontWaitsAfter,
   gateListsOf,
   isSpineOf,
   linksLine,
@@ -6902,6 +6904,20 @@ const slotsAllStarted = localNow.length - loopFrom.running >= attempts - loopFro
 const slotsHeld = slotStopAt != null && slotsAllStarted && (capHolder != null || localNow.length + (baseFixLive ? 1 : 0) >= concurrency);
 const SLOT_HELD = !slotsHeld || spawnHeld || lowMemory || MAINT.hold || repoUnlocked ? {}
   : Object.fromEntries(spawnable.slice(slotStopAt).filter(toHandoff).map((t) => [t.key, slotHolders]));
+// A fronted start (queue.mjs front, or a person's placing) held for a free local slot counts the passes
+// in a row it was (`front_waits`); from FRONT_WAITS_FIRST it goes ahead of pending resumes and handoffs
+// (pass/eligibility.mjs, issue-1854), and the report names it with its count.
+const everyHeld = !!(spawnHeld || lowMemory || MAINT.hold || repoUnlocked);
+const frontSlotHeld = new Set(slotsHeld && !everyHeld ? spawnable.slice(slotStopAt).map((t) => t.key) : []);
+if (!DRY) {
+  for (const t of Object.values(fresh.tickets)) {
+    const { sets, waits } = frontWaitsAfter(t, { started: startedNow.has(t.key), slotHeld: frontSlotHeld.has(t.key), everyHeld });
+    if (sets.length) q('set', t.key, ...sets);
+    if (waits == null) continue;
+    const first = `it takes the next free local slot ahead of any pending resume or handoff`;
+    report.waits.push(`${t.key}: at the front of the spawn order, held for a free local slot ${waits} pass${waits === 1 ? '' : 'es'} in a row (${andList(slotHolders)} hold the slots); ${waits >= FRONT_WAITS_FIRST ? first : `from ${FRONT_WAITS_FIRST} in a row ${first}`}`);
+  }
+}
 const LOCK_HELD = lockHeldLine({ gate: LOCK_QUEUE, held: lockQueueHeld, running: localNow.length, concurrency });
 if (LOCK_HELD) report[LOCK_HELD.stall ? 'stalled' : 'waits'].push(LOCK_HELD.line);
 // A worktree held at an earlier pass and not this one: dropped once it is clean, or the ticket has

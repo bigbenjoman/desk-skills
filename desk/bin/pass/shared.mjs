@@ -5,6 +5,7 @@ import { isNone, CONFIG_ROWS } from '../desk-env.mjs';
 import { resetText, limitName } from '../usage-limit.mjs';
 import { HANDOFF_STAGES } from '../handoff.mjs';
 import { FOLLOW_ON_MAX } from '../harvest.mjs';
+import { FINISHED } from '../queue-states.mjs';
 import { ownedIds } from '../spine-check.mjs';
 import { evaluateGate, stateFailing, loginIn } from '../gate.mjs';
 import { LIVE_READ_FORMS } from '../config-schema.mjs';
@@ -306,6 +307,31 @@ export const keysOf = (s) => String(s ?? '').split('|').filter(Boolean);
 // atFront adds what only the pass knows (not running, its worker not finished), and desk-q reads the rest.
 export const placedFront = (t) => !!t?.placed && t.state === 'triaged' && !toHandoff(t) && !toResume(t) && !reviewOnlyTry(t)
   && (t.open_questions ?? 0) === 0 && keysOf(t.cycle_link).length === 0;
+// A new start moved to the front of the spawn order (queue.mjs front or requeue marks it `fronted`, until
+// it starts) or placed there by a person, with nothing of its own record holding it (issue-1854).
+export const frontedStart = (t) => (!!t?.fronted || !!t?.placed) && placedFront({ ...t, placed: true });
+// A fronted start held for a free local slot at this many passes in a row (its `front_waits`) goes ahead
+// of every pending resume and handoff from the next pass, which wait a pass with their worktrees kept.
+export const FRONT_WAITS_FIRST = 2;
+export const frontFirst = (t) => frontedStart(t) && (Number(t.front_waits) || 0) >= FRONT_WAITS_FIRST;
+// What a pass writes of a fronted start's waits, once its spawn loop is done: `started` it started this
+// pass, `slotHeld` it was held for a free local slot, `everyHeld` a hold on every spawn held the pass.
+// A start or a ticket no longer waiting to start clears the mark and the count; a slot hold adds one; a
+// pass that held every spawn leaves it; any other starts the count again. -> { sets, waits } where
+// `waits` is the new count of a slot hold, else null.
+export function frontWaitsAfter(t, { started = false, slotHeld = false, everyHeld = false } = {}) {
+  if (!t?.fronted && t?.front_waits == null) return { sets: [], waits: null };
+  if (started || !frontedStart(t)) {
+    // Parked or not yet triaged it keeps its mark, and its count starts again once it may start.
+    const gone = started || t.state === 'running' || FINISHED.includes(t.state);
+    return { sets: gone ? ['fronted=null', 'front_waits=null'] : t.front_waits != null ? ['front_waits=null'] : [], waits: null };
+  }
+  if (slotHeld) {
+    const waits = (Number(t.front_waits) || 0) + 1;
+    return { sets: [`front_waits=${waits}`], waits };
+  }
+  return { sets: !everyHeld && t.front_waits != null ? ['front_waits=null'] : [], waits: null };
+}
 // A ticket that can run in a cloud session: its triage record needs nothing this computer has (admission
 // writes cloud_ok; a ticket admitted before that carries location=cloud), no PR of its is read yet, and
 // it has not started on this computer (its work is then in a local worktree, and stays there). Where it
