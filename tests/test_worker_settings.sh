@@ -318,6 +318,8 @@ triage
 check "triage's allow-list is unchanged: no echo or printf"   'no "echo x" "printf %s x"'
 check "AC10 triage: the token is not readable either"      '[ $rc -eq 0 ] && no "cat $CREDS/atlassian-token" "cat \${HOME}/.config/desk/repos/acme__widgets/x" && [ "$(readable "$CREDS/atlassian-token")" = refused ]'
 check "DS-1179 AC2 triage: the main checkout's .env is not readable" '[ "$(readable "$T/repo/.env")" = refused ] && no "cat $T/repo/.env" "grep -c KEY= $T/repo/.env"'
+check "DS-1179 AC2 triage: no shell read that names no env file reaches one, and git reads tracked files only" \
+  'no "grep -rn KEY ." "rg KEY" "cat .e*" "head -5 .e?v" "tail .e*" "jq . .e*" "cut -c1- .e*" "diff .e* /dev/null" "git grep --untracked KEY" "git grep --u KEY" "git grep --no-exclude-standard --untracked KEY" && ok "git grep -n KEY" "git show HEAD:a.txt" "ls -la" "find . -name x"'
 unreadable(){ local f; for f in "$@"; do [ "$(readable "$f")" = refused ] || { out="readable: $f"; return 1; }; done; }
 settings '`bash tests/run.sh`' '| Env files | `.env` `config/app.secrets` |'
 check "DS-1179 AC2 the .env files in the worktree and main checkout are refused to the Read tool (by this suite's matcher)" \

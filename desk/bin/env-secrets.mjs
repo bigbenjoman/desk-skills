@@ -47,7 +47,8 @@ const bare = (value) => String(value ?? '').trim().replace(/^["'`]/, '');
 export const isSecret = (name, value) => {
   const raw = String(value ?? '');
   const v = bare(raw);
-  if (SECRET_VALUE.test(v) || SECRET_ANYWHERE.test(raw)) return true;
+  // Each line of a multi-line value is checked for a key prefix, not only its first.
+  if (raw.split('\n').some((l) => SECRET_VALUE.test(bare(l))) || SECRET_ANYWHERE.test(raw)) return true;
   if (NOT_BY_NAME.test(name)) return false;
   const n = name.replace(/[-.]/g, '_');
   if (STRONG_NAME.test(n)) return true;
@@ -97,9 +98,22 @@ export function stripEnvText(text) {
     const [, name, value] = m;
     const block = [lines[i]];
     const q = opens(value.trimStart());
-    if (q) while (i + 1 < lines.length) { block.push(lines[++i]); if (closes(lines[i], q)) break; }
-    // The whole value is checked, so a private key or service account on a later line is seen.
-    if (isSecret(name, [value, ...block.slice(1)].join('\n'))) {
+    if (q) {
+      let j = i;
+      let closed = false;
+      while (j + 1 < lines.length) { block.push(lines[++j]); if (closes(lines[j], q)) { closed = true; break; } }
+      // A quote never closed is not a multi-line value: dotenv reads that line alone, so each later
+      // line is judged as its own variable rather than swallowed into this one.
+      if (closed) i = j; else block.length = 1;
+    }
+    // A later line of the block that reads as an assignment of a key is judged by its own name too: a
+    // reader that splits the value differently would take it as that variable.
+    const inner = block.slice(1).some((l) => {
+      const a = ASSIGN.exec(l.replace(/\r$/, ''));
+      return !!a && isSecret(a[1], a[2]);
+    });
+    // The whole value is checked, so a private key, service account or key prefix on a later line is seen.
+    if (inner || isSecret(name, [value, ...block.slice(1)].join('\n'))) {
       removed.push(name);
       out.push(`# ${name} left out by desk: workers hold no keys${cr}`);
     } else out.push(...block);

@@ -63,6 +63,17 @@ t('on Bedrock keepWorker keeps the AWS credentials the worker process signs in w
 t('an install (keepRuntime) never keeps the AWS credentials, Bedrock or not',
   secretEnvNames(bedrockEnv, { keepRuntime: true }), ['AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'OPENAI_API_KEY', 'AWS_BEARER_TOKEN_BEDROCK']);
 t('keepWorker keeps the runtime credentials too', secretEnvNames(runtimeEnv, { keepWorker: true }), ['OPENAI_API_KEY', 'SLACK_BOT_TOKEN']);
+const open = stripEnvText('SITE_NAME="My site\nOPENAI_API_KEY=sk-1\nLOG_LEVEL=debug\n');
+t('AC1 a quote never closed swallows no later line: each is judged on its own',
+  [open.removed, open.text], [['OPENAI_API_KEY'], 'SITE_NAME="My site\n# OPENAI_API_KEY left out by desk: workers hold no keys\nLOG_LEVEL=debug\n']);
+const cont = stripEnvText('X="\nsk_live_1\n"\nY=1\n');
+t('AC1 a key prefix on a later line of a multi-line value is a key, under any name',
+  [cont.removed, cont.text.includes('sk_live_1')], [['X'], false]);
+const late = stripEnvText('NOTE="a\nOPENAI_API_KEY=abc\nB="\n');
+t('AC1 a key assignment inside a closed multi-line value leaves the block out',
+  [late.removed, late.text.includes('abc')], [['NOTE'], false]);
+t('AC4 a multi-line setting with an assignment of a setting inside comes through whole',
+  stripEnvText('NOTE="a\nLOG_LEVEL=debug\n"\n').text, 'NOTE="a\nLOG_LEVEL=debug\n"\n');
 const crlf = stripEnvText('A=1\r\nOPENAI_API_KEY=sk-1\r\nB=2\r\n');
 t('AC1 a CRLF file has its key left out and keeps its line endings',
   [crlf.removed, crlf.text], [['OPENAI_API_KEY'], 'A=1\r\n# OPENAI_API_KEY left out by desk: workers hold no keys\r\nB=2\r\n']);

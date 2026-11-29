@@ -234,6 +234,8 @@ const granted = [];
 // absent: sed and awk (both can execute: GNU sed `e`, awk `system()`), cp and mv (they write anywhere,
 // past the Write rules), sort and uniq (`--compress-program`, output files), xargs, tee.
 const READS = ['rg', 'grep', 'find', 'ls', 'cat', 'head', 'tail', 'wc', 'diff', 'jq', 'pwd', 'basename', 'dirname', 'realpath', 'stat', 'du', 'file', 'tr', 'cut'];
+// The read commands that print a file's contents, which a triage pass is not given (below).
+const CONTENT_READS = new Set(['rg', 'grep', 'cat', 'head', 'tail', 'diff', 'jq', 'tr', 'cut']);
 // A worker's (not triage's): echo, printf and true write only to stdout; a redirect after one is a
 // file write, which the harness polices.
 const STDOUT = ['echo', 'printf', 'true'];
@@ -309,16 +311,23 @@ const JIRA_NEVER = [' link', ' unlink'];
 
 if (mode === 'triage') {
   // Read-only by construction: no Edit, Write only to this ticket's triage records.
+  // A triage pass runs in the main checkout, beside the real env files, where a recursive search
+  // (`grep -rn KEY .`) or a glob (`cat .e*`) names no env file for a deny rule to match, and the
+  // working-directory check allows it. So it gets no shell command that prints a file's contents:
+  // it reads with the Read, Grep and Glob tools, which the env-file Read rules cover, and with git,
+  // which reads only tracked files (`--no-index`, `--untracked` and `--no-exclude-standard` denied).
   allow.push(
     ...bash('git', ...GIT_READ), ...GIT_READ_EXACT.flatMap((t) => exact('git', t)),
-    ...READS.flatMap((b) => bash(b)),
+    ...READS.filter((b) => !CONTENT_READS.has(b)).flatMap((b) => bash(b)),
     ...bash('desk-jira', ...JIRA_READ),
     ...bash('gh', ' pr list', ' pr view', ' issue view'),
     `Edit(${abs(STATE)}/triage/${T}.json)`, `Edit(${abs(STATE)}/triage/${T}.challenge.json)`,
   );
   deny.push(
     ...READ_DENY, ...CREDS_DENY, ...envDeny([MAIN_ROOT].filter(Boolean)),
-    ...bash('git', ...GIT_DENY, ...GIT_LOCAL, ' rebase', ' push', ' worktree'),
+    ...[...CONTENT_READS].flatMap((b) => bash(b)),
+    // git takes any unique prefix of a long option: `--u` is `--untracked`, `--no-e` `--no-exclude-standard`.
+    ...bash('git', ...GIT_DENY, ...GIT_LOCAL, ' rebase', ' push', ' worktree', ' grep *--u*', ' grep *--no-e*'),
     ...bash('gh', ...GH_DENY, ' pr create', ' pr edit', ' pr comment', ' pr review', ' issue comment', ' run rerun'),
     ...bash('desk-jira', ' edit', ' comment', ' create', ' attach', ' labels', ...JIRA_NEVER), ...JIRA_TRANSITION_DENY,
     ...[...new Set([PM, ...FORBIDDEN])].filter(Boolean).flatMap((b) => bash(b)),
