@@ -174,7 +174,7 @@ export function createShell(electron, {
   const ses = session.fromPartition(PARTITION);
   let win = null, view = null, load = null, timer = null, attempt = 0;
   let pop = null;          // the menu-bar popover's window, once opened
-  let popWaiting = false;  // the popover could not read the server: it reads again once the window signs in
+  let popWaiting = false;  // the popover is on a card, not the server's page: it reads again once the server answers
   let count = null;        // the needs-you count the page last sent, for the Dock badge
   let quitting = false;    // closing the window hides it, until the app quits
   let refusedToken = null; // the token the server refused at sign-in: not tried again until it changes
@@ -270,10 +270,16 @@ export function createShell(electron, {
     timer = setTimer(watchServer, retryMs);
     popReads();
   }
-  // A popover waiting on the server reads again once the server answers, signed in or not: refused, its
-  // page says Desk isn't signed in, rather than the server-down card staying up with Start it spent.
+  // A popover waiting on the server reads again once the server answers, signed in or not, rather than
+  // the server-down card staying up with Start it spent.
   function popReads() {
-    if (popWaiting && pop?.isVisible()) { popWaiting = false; quiet(pop.loadURL(`${origin}${TRAY_PAGE}`)); }
+    if (popWaiting && pop?.isVisible()) { popWaiting = false; popLoad(pop); }
+  }
+  // The server's tray page, signed in. Signed out, the server answers its pages with a plain-text 401,
+  // so the popover shows the shell's own card, with Open Desk, and reads the server once the window signs in.
+  function popLoad(p) {
+    if (view === 'signed-out') { popWaiting = true; quiet(p.loadFile(page, { query: { state: 'tray-signed-out' } })); }
+    else quiet(p.loadURL(`${origin}${TRAY_PAGE}`));
   }
   async function watchServer() {
     timer = null;
@@ -377,7 +383,7 @@ export function createShell(electron, {
   // Each time it opens it reads afresh: the page asks the server for the snapshot and the list.
   function showPopover() {
     const p = popover();
-    quiet(p.loadURL(`${origin}${TRAY_PAGE}`));
+    popLoad(p);
     place(p, tray?.getBounds?.());
     p.show();
     p.focus();

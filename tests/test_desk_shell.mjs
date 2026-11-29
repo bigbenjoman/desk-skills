@@ -505,7 +505,17 @@ t('AC5 once the retry signs in, the popover reads the server again', [gShell.vie
 pop.events['did-fail-load']({}, -102, 'ERR_CONNECTION_REFUSED', `${ORIGIN}/?view=tray`, true);
 shellToken = WRONG;
 await g.ipc['desk:tray-start'](from(pop, 'file:///x/status.html'));
-t('AC5 a refused sign-in after Start it still reloads the popover, off the server-down card', [gShell.view, pop.loads.at(-1)], ['signed-out', `${ORIGIN}/?view=tray`]);
+t('AC5 a refused sign-in after Start it moves the popover off the server-down card, onto its not-signed-in card',
+  [gShell.view, pop.loads.at(-1), pop.query?.state], ['signed-out', 'card:tray-signed-out', 'tray-signed-out']);
+pop.visible = false;
+g.shortcuts['Control+Alt+D']();
+t('signed out, opening the popover shows that card, never the server\'s 401', [pop.visible, pop.loads.at(-1)], [true, 'card:tray-signed-out']);
+const outPop = card({ state: 'tray-signed-out' });
+t('the popover\'s not-signed-in card reads Desk isn\'t signed in. with Open Desk, and nothing else',
+  [outPop['tray-signed-out']?.includes("Desk isn't signed in."), outPop['open-desk'], 'tray-down' in outPop, 'signed-out' in outPop], [true, 'Open Desk', false, false]);
+const opened = [];
+cardPage({ state: 'tray-signed-out' }, { trayOpen: (r) => { opened.push(r ?? null); } })['open-desk'].on.click();
+t('its Open Desk brings Desk\'s window to the front, with no route', opened, [null]);
 shellToken = TOKEN;
 await g.ipc['desk:tray-start'](from(pop, 'file:///x/status.html'));
 t('signed in again once the token is right', gShell.view, 'app');

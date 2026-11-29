@@ -1,8 +1,11 @@
 // The card Desk.app shows before the desk-ui server's page can: ?state=unreachable|signed-out, and in
-// the menu-bar popover tray-down.
+// the menu-bar popover tray-down|tray-signed-out.
 const q = new URLSearchParams(location.search);
-const state = ['signed-out', 'tray-down'].includes(q.get('state')) ? q.get('state') : 'unreachable';
+const state = ['signed-out', 'tray-down', 'tray-signed-out'].includes(q.get('state')) ? q.get('state') : 'unreachable';
 document.getElementById(state).hidden = false;
+
+// Open Desk: the window, whose own card says how to sign in again.
+if (state === 'tray-signed-out') document.getElementById('open-desk').addEventListener('click', () => { window.desk?.trayOpen(); });
 
 if (state === 'tray-down') {
   const start = document.getElementById('start');

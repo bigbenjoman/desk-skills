@@ -36,9 +36,9 @@ button:focus-visible{outline:2px solid var(--muted-fg);outline-offset:2px}
 .status span{flex:1;font-variant-numeric:tabular-nums}
 .icon{width:20px;height:20px;color:var(--fail);flex:none}
 [hidden]{display:none!important}
-/* The menu-bar popover's card (320 x 360), shown when the server is down and no copy of the app is kept. */
-body:has(#tray-down:not([hidden])){padding:0;align-items:stretch;justify-content:stretch}
-body:has(#tray-down:not([hidden])) .drag{display:none}
+/* The menu-bar popover's cards (320 x 360): the server is down and no copy of the app is kept, or it is not signed in. */
+body:has(.tray:not([hidden])){padding:0;align-items:stretch;justify-content:stretch}
+body:has(.tray:not([hidden])) .drag{display:none}
 .tray{flex:1;display:flex;flex-direction:column;gap:8px;padding:14px 16px}
 .tray-head{font-size:15px}
 .grow{flex:1}
@@ -68,6 +68,12 @@ button.primary{background:var(--foreground);color:var(--background);border-color
   <p class="muted">Workers and the supervisor keep running.</p>
   <span class="grow"></span>
   <div class="row"><button type="button" class="primary" id="start">Start it</button></div>
+</main>
+<main class="tray" id="tray-signed-out" hidden>
+  <h2 class="tray-head">Desk isn't signed in.</h2>
+  <p class="muted">Open Desk to see how to sign it in again.</p>
+  <span class="grow"></span>
+  <div class="row"><button type="button" class="primary" id="open-desk">Open Desk</button></div>
 </main>
 <main class="card" id="signed-out" hidden>
   <h2>This window isn't signed in to Desk</h2>
