@@ -280,6 +280,8 @@ export class LeverRegistryError extends Error {}
 // A valued lever's arm name: one word, as DESK_LEVER_VALUES carries it, and none of the names the
 // on/off arms and the holdback use.
 const VALUE = /^[a-z0-9][a-z0-9._-]*$/;
+// A worker model lever may also name an endpoint model, `<provider>/<model>` (bench-gate.mjs).
+const ENDPOINT_VALUE = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
 const RESERVED_ARMS = Object.freeze(['on', 'off', 'adopted', 'holdback']);
 // A valued lever's `values` and `baseline`, checked: {} for a lever with neither.
 function valuesOf(name, e) {
@@ -287,7 +289,8 @@ function valuesOf(name, e) {
   const bad = (why) => new LeverRegistryError(`lever-registry: lever "${name}" ${why}`);
   const v = e.values;
   if (!Array.isArray(v) || v.length < 2 || new Set(v).size !== v.length) throw bad('has "values" that are not two or more distinct arm names');
-  const wrong = v.find((x) => typeof x !== 'string' || !VALUE.test(x) || RESERVED_ARMS.includes(x));
+  const word = (x) => VALUE.test(x) || (e.model === 'worker' && ENDPOINT_VALUE.test(x));
+  const wrong = v.find((x) => typeof x !== 'string' || !word(x) || RESERVED_ARMS.includes(x));
   if (wrong !== undefined) throw bad(`has value "${wrong}"; want a lower-case word other than ${RESERVED_ARMS.join(', ')}`);
   if (!v.includes(e.baseline)) throw bad(`has baseline "${e.baseline}"; want one of its values (${v.join(', ')})`);
   if ('model' in e) {

@@ -3070,6 +3070,41 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('DS-811 AC4 and its item leaves the list', items().some((i) => i.t.key === 'unpromoted:DS-708:DS-695'), false);
 }
 
+// DS-1102: a promotion PR that conflicts with its base or fails a check does not answer the promote
+// question, whether the pass recorded it so or promote found it so; one that is clean and green does.
+{
+  const BASE = 'feat/DS-631-levers-auto-trial-adopt';
+  const heldOn = (b, more = {}) => ({ state: 'parked', lane: 'A', held_by: b, held_outside: b, park: { question: `held by orchestrator: blocked by ${b} — starts once ${b} is Done and on the base`, since: minsAgo(3000) },
+    unpromoted: { [b]: { branch: BASE, pr: null, state: 'none', since: minsAgo(48 * 60), ...more } } });
+  put('ds1102', { port: 5102, beat: 1, supervised: true, pattern: 'DS-[0-9]+', tickets: {
+    'DS-901': heldOn('DS-801', { pr: 1697, state: 'conflicting', promote: 1697 }),
+    'DS-902': heldOn('DS-802', { pr: 1697, state: 'red', failing: ['tests'], promote: 1697 }),
+    'DS-903': heldOn('DS-803'), 'DS-904': heldOn('DS-804'), 'DS-905': heldOn('DS-805'),
+  } });
+  const items = () => N.collect({ word: 'ds1102' }).items;
+  const need = (k) => items().find((i) => i.t.key === k)?.need ?? '';
+  t('DS-1102 AC1 a promotion PR recorded in conflict stays listed, naming the conflict',
+    /Promotion PR #1697, feat\/DS-631-levers-auto-trial-adopt into main, is in conflict with its base, and DS-901 waits until it merges\./.test(need('unpromoted:DS-901:DS-801')), true);
+  t('DS-1102 AC2 a promotion PR recorded red stays listed, naming the failed check',
+    /Promotion PR #1697, feat\/DS-631-levers-auto-trial-adopt into main, is red with tests failing, and DS-902 waits until it merges\./.test(need('unpromoted:DS-902:DS-802')), true);
+  const promoteOn = (ticket, pr) => {
+    writeFileSync(join(GH_PRS, 'list-open.json'), JSON.stringify([{ number: 1697, isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', statusCheckRollup: [], ...pr }]));
+    try { return N.record({ word: 'ds1102', ticket, action: 'promote' }); } finally { rmSync(join(GH_PRS, 'list-open.json')); }
+  };
+  const rec = (k, b) => queueOf('ds1102').tickets[k].unpromoted[b];
+  const c = promoteOn('unpromoted:DS-903:DS-803', { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' });
+  t('DS-1102 AC1 promote naming an open PR that conflicts records it so, and says the item stays',
+    `${c.ok} ${rec('DS-903', 'DS-803').state} ${/is already open, and in conflict with its base; DS-903 stays held behind DS-803 until it merges, and this item stays until it merges cleanly into main\./.test(c.line)}`, 'true conflicting true');
+  t('DS-1102 AC1 and its item stays listed, naming the conflict', /is in conflict with its base, and DS-903 waits/.test(need('unpromoted:DS-903:DS-803')), true);
+  const red = promoteOn('unpromoted:DS-904:DS-804', { isDraft: true, statusCheckRollup: [{ name: 'tests', status: 'COMPLETED', conclusion: 'FAILURE' }, { name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS' }] });
+  t('DS-1102 AC2 promote naming a draft that fails a check records it red with that check, not as a draft',
+    `${red.ok} ${rec('DS-904', 'DS-804').state} ${JSON.stringify(rec('DS-904', 'DS-804').failing)} ${/and red with tests failing; .* this item stays until it is green\./.test(red.line)}`, 'true red ["tests"] true');
+  t('DS-1102 AC2 and its item stays listed, naming the failed check', /is red with tests failing, and DS-904 waits/.test(need('unpromoted:DS-904:DS-804')), true);
+  const ok = promoteOn('unpromoted:DS-905:DS-805', { statusCheckRollup: [{ name: 'tests', status: 'COMPLETED', conclusion: 'SUCCESS' }] });
+  t('DS-1102 AC3 promote naming a clean, green PR records it open and answered, as before',
+    `${ok.ok} ${rec('DS-905', 'DS-805').state} ${rec('DS-905', 'DS-805').failing ?? null} ${items().some((i) => i.t.key === 'unpromoted:DS-905:DS-805')}`, 'true open null false');
+}
+
 // A hold on a ticket dropped from the batch (dropped_link), a blocker in this batch closed as
 // Won't Do with its PR unmerged (wont_do_link) and two tickets linked as blocking each other (cycle_link)
 // are each one triage item, and the ticket held behind the dropped one is not listed again.
@@ -4284,6 +4319,26 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   put('green756', { port: 4757, beat: 1, tickets: { 'G-1': { state: 'done', result: { pr: 40 } }, 'G-2': { state: 'done', result: { pr: 41 }, merged_at: '2026-11-20T18:00:00.000Z', base_red: hold(['tests'], minsAgo(5)) },
     'G-3': ticket(42, hold(['tests'], minsAgo(5)), { pr_status: st(42, []) }) } });
   t('#756 no PR held now, no item: a merged one, or one green at the head its hold read', N.collect({ word: 'green756' }).items.filter((i) => i.kind === 'base-red').length, 0);
+}
+
+// ---- DS-1184 AC5: a feature base with no CI on its head is one item, while the driver's record is current
+{
+  const noCi = (word, port, rec) => {
+    put(word, { port, beat: 1, batch: { base: 'feat/x' }, tickets: { 'N-1': { state: 'running', lane: 'A', stage: '3/9' } } });
+    if (rec) writeFileSync(join(env.HOME, '.desk-autopilot', `acme__${word}`, 'base-no-ci.json'), JSON.stringify(rec));
+    return N.collect({ word }).items.filter((i) => i.kind === 'base-no-ci');
+  };
+  const since = minsAgo(45);
+  const rec = { branch: 'feat/x', sha: 'c'.repeat(40), since, checks: ['base tests / tests'], at: minsAgo(1) };
+  const s = noCi('noci1184', 4184, rec);
+  t('DS-1184 AC5 one item for the feature base', s.map((i) => i.t.key).join(), 'base-no-ci:feat/x');
+  t('DS-1184 AC5 its need names the head, the base check and since when', s[0]?.need,
+    `feat/x has no CI on its head cccccccccccc: no run of "base tests / tests" since ${dayAndTime(since)}, so the merge driver cannot tell whether it is red. Check the workflow that runs on pushes to feat/x (§4 Base checks names its check), then say done`);
+  t('DS-1184 AC5 it is aged from when the head was first read', s[0]?.since, Date.parse(since));
+  t('DS-1184 a stale record, one for another base, or none, is no item',
+    [noCi('noci1184b', 4185, { ...rec, at: minsAgo(40) }), noCi('noci1184c', 4186, { ...rec, branch: 'feat/y' }), noCi('noci1184d', 4187, null)].map((x) => x.length).join(), '0,0,0');
+  const done = N.record({ word: 'noci1184', ticket: 'base-no-ci:feat/x', action: 'done' });
+  t('DS-1184 done records nothing and says what clears it', `${done.ok} ${done.line.includes('this item goes once its head has a run')} ${noCi('noci1184', 4184, rec).length}`, 'true true 1');
 }
 
 // ---- DS-959 AC9: the end of the lease trial is one machine item, whose answer sets lease-kinds

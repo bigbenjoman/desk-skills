@@ -8,6 +8,7 @@ import { readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { classify, lint, parseCiConfig } from '../desk/bin/desk-ci.mjs';
+import { parseWorkflow, mapping, checkNameOf, unquote } from '../desk/bin/workflow-yaml.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -214,9 +215,22 @@ t('a Dependabot branch to self-hosted fails; != and fromJSON forms pass', linted
 // This repo's own workflows: hosted labels only, so nothing to lint.
 const ownWf = (f) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../.github/workflows', f), 'utf8');
 const own = ownWf('tests.yml');
-t('own workflow classifies', placed(own), 'plan=self-hosted@26 bash32=self-hosted@78 shard=self-hosted@97 tests=self-hosted@170 record=self-hosted@213');
+t('own workflow classifies', placed(own), 'plan=self-hosted@29 bash32=self-hosted@81 shard=self-hosted@100 tests=self-hosted@173 record=self-hosted@216');
 t('own workflow lints clean', linted(own), '');
-t('own nightly and red-main workflows lint clean', linted(ownWf('nightly-macos.yml')) + linted(ownWf('ci-main-red.yml')), '');
+t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-macos.yml')) + linted(ownWf('ci-main-red.yml')) + linted(ownWf('base-tests.yml')), '');
+t('DS-1188 own macOS PR workflow lints clean', linted(ownWf('macos-pr.yml')), '');
+
+// The feature-base run: a push to feat/** calls tests.yml, so each of its checks reports as
+// `<caller job> / <called job>` and none is the required `tests`.
+{
+  const base = parseWorkflow(ownWf('base-tests.yml')), called = parseWorkflow(own);
+  const push = mapping(base.on.block).push;
+  t('AC1 the base workflow runs on each push to feat/** and on no other event', `${Object.keys(mapping(base.on.block)).join()} ${push && mapping(push.block).branches?.value}`, "push ['feat/**']");
+  t('AC1 its one job calls tests.yml', base.jobs.map((j) => `${j.id}=${unquote(j.keys.uses?.value ?? '')}`).join(' '), 'base=./.github/workflows/tests.yml');
+  t('AC1 tests.yml accepts the call', 'workflow_call' in mapping(called.on.block), true);
+  const checks = base.jobs.flatMap((j) => called.jobs.map((c) => `${checkNameOf(j)} / ${checkNameOf(c)}`));
+  t('AC2 none of its checks is the required tests, and its suite reports as base tests / tests', `${checks.includes('tests')} ${checks.includes('base tests / tests')}`, 'false true');
+}
 
 // A repo's declared AWS runner labels (.github/desk-ci.yml) are its cloud runners: a job that can
 // land only on one of them, or on a GitHub-hosted label, may receive a secret.

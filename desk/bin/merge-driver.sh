@@ -133,7 +133,10 @@
 #                                            run merges as before, logging that its state is unknown.
 #                                            A §4 Required check with no run at all on those commits
 #                                            (one that runs only on PRs, such as a review gate) is
-#                                            left out, so the base reads by the checks that run there
+#                                            left out, so the base reads by the checks that run there.
+#                                            A feature base is read by §4 Base checks where that
+#                                            row names any; one with no run of them on its tip 30
+#                                            minutes on merges as before, logging that it has no CI
 # The one red that merges is a written waiver: every failing check is named in §4 Known flaky checks,
 # none is a §4 Required check (merging past one is a bypass, and §3 merge-bypass is never), the PR's
 # files touch none of the paths the row gives for it, each is still red after two reruns the driver
@@ -1603,6 +1606,7 @@ while true; do
         fixkey=$(printf '%s' "$base_state" | jq -r '(.repairs // [.repair_key]) | join(" ")') ;;
       green|none) ;;
       unknown) log "base state unknown on $BASE_BRANCH ($(printf '%s' "$base_state" | jq -r '.why // "unread"' 2>/dev/null)) — merging as before" ;;
+      no_ci) log "base has no CI on $BASE_BRANCH ($(printf '%s' "$base_state" | jq -r '.why // "no run on its tip"' 2>/dev/null)) — merging as before; needs-you lists it" ;;
       *)
         unread=$(printf '%s' "$base_state" | jq -r '.why // empty' 2>/dev/null)
         log "base unreadable on $BASE_BRANCH (${unread:-base-red.mjs gave no state}) — holding merges until it can be read"

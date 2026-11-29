@@ -14,7 +14,8 @@
 // under ~/.desk-autopilot/<slug>/ its levers.jsonl, lever-evals.jsonl, audit.jsonl, levers-evidence/
 // (the per-ticket outcome rows each evaluation used), the newest phase0-baseline-*.txt, and in the
 // repo's state folder and each named batch's its supervisor.json, health.json and post-merge.jsonl;
-// plus the machine-wide ~/.desk-autopilot/levers/pooled-evals.jsonl, and each repo's change log
+// plus the machine-wide ~/.desk-autopilot/levers/pooled-evals.jsonl, the bench's results file
+// (bench-results.jsonl in the desk usage dir, bench-report.mjs), and each repo's change log
 // (desk-changes.mjs: git on its primary checkout, its config backups). A line that does not parse makes
 // the panels that read its file `error`, naming the file and line, and the rest build. The one file it
 // writes as it builds is its own cache of each merged ticket's spend, levers/change-spend.json
@@ -33,7 +34,8 @@ import { changeLog, costRecorded } from './desk-changes.mjs';
 import { changesSlices } from './changes-slices.mjs';
 import { DAY_MS, addDays, addMonths, keyMs, monthOf, weekStart } from './day-keys.mjs';
 import { REGISTRY, DECISION_RULE, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, PAIR_CHOICES, TESTING_STATES, decideChoices, fixTriesLimit, isValued, preconditions, reasonWording, repoValuesOf, unassignableText } from './lever-registry.mjs';
-import { parseBaseline } from './bench-report.mjs';
+import { parseBaseline, resultsPath } from './bench-report.mjs';
+import { benchStanding, endpointGate, isEndpointModel, readResults } from './bench-gate.mjs';
 import { ageWords, dayLabel, renderPage } from './levers-page.mjs';
 import { reworkSummary } from './rework.mjs';
 import { withDirLock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
@@ -199,7 +201,7 @@ export function readBaseline(file) {
 
 // The files the view reads: the machine's, then each repo's, by what each holds. readRepo and buildView
 // read these and inputFiles fingerprints them, so an input is named in one place.
-const machineFiles = (root) => ({ pooled: join(leversDir(root), 'pooled-evals.jsonl'), freeze: join(root, 'levers.freeze') });
+const machineFiles = (root) => ({ pooled: join(leversDir(root), 'pooled-evals.jsonl'), freeze: join(root, 'levers.freeze'), bench: resultsPath() });
 function repoFiles(r, root) {
   const state = join(root, r.slug);
   const dirs = stateDirs(state);
@@ -771,7 +773,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   return {
     v: VERSION, generated_at: new Date(generatedAt).toISOString(), tz,
     repos: repoView, baseline,
-    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report') },
+    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report'), bench: benchPanel(machine.bench, now) },
     line,
   };
 }
@@ -798,6 +800,29 @@ function armPanel(repos, latest, key) {
     repos: repos.flatMap((r) => [...latest.entries()].filter(([k, e]) => k.startsWith(`${r.slug}|`) && e[key] && Object.keys(e[key]).length)
       .map(([, e]) => ({ name: r.name, lever: e.lever, at: e.at, state: e.state ?? null, baseline: REGISTRY[e.lever]?.baseline ?? null, arms: e[key] }))),
   };
+}
+
+// The bench panel: the newest BENCH_REPORTS bench reports' arms, each model's £ per accepted task, pass
+// rate and blind score, an endpoint model's beside whether it passed the gate (bench-gate.mjs); and
+// each model lever's endpoint value no ticket draws now, with why:
+// { reports: [{ at, report, baseline, baseline_why, arms: [{ arm, model, per_task, gbp_per_task, pass_rate,
+//   score, score_n, accepted, rejected, gate: { passed, why } | null }] }], waiting: [{ lever, value, kind, why }] }
+const BENCH_REPORTS = 5;
+export function benchPanel(file, now = Date.now(), registry = REGISTRY) {
+  const rows = readResults(file);
+  const gate = endpointGate({ rows, now });
+  const reports = rows.slice(-BENCH_REPORTS).reverse().map((r) => ({
+    at: r.at ?? null, report: r.report ?? null, baseline: r.baseline ?? null, baseline_why: r.baseline_why ?? null,
+    arms: r.arms.map((a) => {
+      const st = isEndpointModel(a.model) ? benchStanding(a.model, rows) : null;
+      return { arm: a.arm, model: a.model ?? null, per_task: a.per_task ?? null, gbp_per_task: a.gbp_per_task ?? null, pass_rate: a.pass_rate ?? null,
+        score: a.score ?? null, score_n: a.score_n ?? 0, accepted: a.accepted ?? null, rejected: a.rejected ?? null,
+        gate: st && st.report === r ? { passed: st.passed, why: st.why } : null };
+    }),
+  }));
+  const waiting = Object.entries(registry).filter(([, l]) => l.model && isValued(l)).flatMap(([lever, l]) => l.values
+    .filter(isEndpointModel).map((value) => ({ lever, value, ...gate(value) })).filter((w) => w.why));
+  return { reports, waiting };
 }
 
 // How many days back from `now` the change log reads so the charts' first day, 30 calendar days before

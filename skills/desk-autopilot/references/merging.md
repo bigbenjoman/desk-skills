@@ -40,6 +40,10 @@ merge is pinned to that commit, `gh pr merge <n> --<§4 Merge method> --match-he
 push after the checks cannot be merged unchecked. With §4 Branch protection `none`, GitHub will
 accept a merge with red checks, so the rule is enforced only by you and the driver.
 
+**The merge driver also waits for every §4 Merge extra checks entry** to complete with success on
+that same head: not reported, running or skipped holds the merge; failed is red, and never waived as
+flaky.
+
 **Every merge is claimed and recorded** in the machine-wide merge log, so the merge driver and
 another session never race one PR and who merged it is on record. Before merging or arming:
 `node ~/.claude/desk/bin/merge-log.mjs claim <n> <head> --by "session <your session name>"`. When
@@ -139,12 +143,16 @@ and its briefing says the other is not the worker's to fix. A check red on two o
 (draft or ready) whose runs have completed, all with the same error line once ids and numbers are
 taken out, and a line that names no file, reads as its deploy or preview platform failing, not their
 code (a platform's own status with no Actions run counts by its description), unless another open PR
-passes it. The pass holds it
+passes it. A PR into a branch other than §0 Default branch (a feature base, a feature batch's own
+included), or into the batch's base while it is recorded red, is left out of that count: it waits on
+its base's repair, not on a platform. The pass holds it
 batch-wide, kept in the batch's state folder from pass to pass and recorded once on the batch's
 queue as `platform_outage`: one `OUTAGE` line under `WAITING ON YOU` names the check and
 the error line, and each PR red only on it is held with no fix try or stuck answer. The pass re-runs
 it on one PR whose run has completed, the driver's 12-minute rerun gap after the hold begins, doubling
-after each re-run that stays red up to 30 minutes. Still held 2 hours after it began, it is
+after each re-run that stays red up to 30 minutes. Once one run has been re-run §3b "Outage re-runs per run"
+times at its PR's head (unset: 3; a re-run GitHub refused does not count) and stayed red, it re-runs the check no more until that head moves,
+and its `OUTAGE` line names the check and the run for you. Still held 2 hours after it began, it is
 escalated to you once, with a `PLATFORM OUTAGE` line saying how long it has lasted. Once any open PR
 passes it, the hold and the record clear and the other PRs' runs are re-run. A re-run it cannot make yet (the PR's run still going, or the
 preview build taken) is kept as owed, made by a later pass even after the PR that passed has merged,
@@ -362,8 +370,13 @@ forever) and **no preview build starts without its team's preview-build lease** 
   an open PR with no mergeability answer is escalated when the undraft step or the merge driver makes it
   the person's (a draft's `DRAFT` line, or a ready PR's `merge ref:` note, said under WAITING ON YOU as
   `NO MERGE ANSWER`), or with neither acting on it, twice that limit after the pass first saw it; a handoff
-  whose next session has not started 15 minutes after it is under WAITING ON YOU as `HANDOFF NOT STARTED`,
-  with the requeue to run. While no slot is free to it (the batch's own all held and none to borrow, or
+  whose next session has not started 15 minutes after it, with no memory, usage, lock, base or maintenance
+  hold open, is requeued once from its handoff stage (config §3b "Requeue an unstarted handoff", on unless
+  set `off`), said in the report as `handoff not started … requeued` and listed in the check-in digest
+  under `Checked instead of asking`, and its next 15 minutes run from the requeue. A requeue the queue
+  refuses is tried again next pass. Missing that deadline too, it is under WAITING ON YOU as `HANDOFF NOT STARTED`, not requeued
+  again; with the row `off`, the first miss is, with the requeue to run. A hold open past the deadline
+  makes no requeue and no line until it lifts. While no slot is free to it (the batch's own all held and none to borrow, or
   the machine's or the repo's worker cap, or the machine's memory reservations, full), a pending handoff is instead listed under `waiting,
   nothing for you to do` as `waiting for a slot (held by <keys>)`, naming the cap where it is the limit,
   as desk-q shows it, and its 15 minutes start at the first pass that finds a slot free. One a running
