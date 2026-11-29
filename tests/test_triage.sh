@@ -497,6 +497,14 @@ check "issue-1771 AC4 chain: one it covers a few of is admitted, with the list i
   '[ "$(cvq cv-few .state)" = triaged ] && cvbrief cv-few | grep -qxF "## Existing coverage" && cvbrief cv-few | grep -qxF -- "- e2e/journeys: 3 of 20 routes already scanned by its journeys"'
 check "issue-1771 AC4 chain: one it covers none of is admitted, with no list" \
   '[ "$(cvq cv-none .state)" = triaged ] && [ -z "$(cvbrief cv-none)" ]'
+# Answered build in the repo's asks, the ticket joins a named batch, whose own state folder holds no asks:
+# admit there reads the repo's answer and does not park it again.
+mkdir -p "$T/state/batches/fb/triage"; cp "$T/state/triage/cv-most.json" "$T/state/batches/fb/triage/"
+node -e 'import(process.argv[1]).then((m) => { const { id } = m.addAsk(process.argv[2], "cv-most is already covered by e2e/journeys: 14 of 20", Date.now(), { until: ["cv-most"], choice: { options: ["build", "narrow", "drop"] } }); m.answerAsk(process.argv[2], id, { chose: "build" }); })' "$B/asks.mjs" "$T/state"
+out=$(DESK_AUTOPILOT_STATE="$T/state/batches/fb" DESK_STATE="$T/state/batches/fb" DESK_QUEUE="$T/fbq.json" sh -c 'node "$1/queue.mjs" init fb > /dev/null && node "$1/queue.mjs" admit cv-most --by ben' _ "$B" 2>&1)
+check "issue-1771 AC2: a covered ticket the person answered build on is admitted into a named batch, not parked again" \
+  '[ "$(jq -r ".tickets[\"cv-most\"].state" "$T/fbq.json")" = triaged ]'
+rm -rf "$T/state/batches" "$T/fbq.json" "$T/state/asks.json"
 rm -f "$DESK_QUEUE" "$T/state/triage/cv-"* "$T/state/tickets/cv-"*
 git -C "$T/repo" update-ref -d refs/remotes/origin/main
 mkdir -p "$T/state/briefings"

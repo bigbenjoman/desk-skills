@@ -5,19 +5,22 @@
 // covered ticket through to a worker.
 import { addAsk, answeredAsks, readAsks, removeAsk } from './asks.mjs';
 import { COVERED_CHOICES, coveredAskPrefix, coveredWhy, mostlyCovered } from './batch-state.mjs';
+import { repoStateOf } from './desk-env.mjs';
 
 // The finding a ticket is refused on, or null: none covers half its targets, or the person answered its
-// needs-you question with `build`. `state` is the state directory the asks are kept in.
+// needs-you question with `build`. `state` is any state folder of the repo, a named batch's included:
+// the asks are the repo's one file in its standing folder (asks.mjs), wherever the ticket is admitted.
 export function coveredRefusal(r, state) {
   const over = mostlyCovered(r);
   if (!over) return null;
   const prefix = coveredAskPrefix(r.ticket);
-  return answeredAsks(state).some((a) => String(a.text ?? '').startsWith(prefix) && a.chose === 'build') ? null : over;
+  return answeredAsks(repoStateOf(state)).some((a) => String(a.text ?? '').startsWith(prefix) && a.chose === 'build') ? null : over;
 }
 
 // The one needs-you question for a refused ticket that is already covered, replacing any it asked before
 // with another share: build it anyway, narrow it to the uncovered part, or drop it. -> { added }
-export function askCovered(state, key, over, now = Date.now()) {
+export function askCovered(at, key, over, now = Date.now()) {
+  const state = repoStateOf(at);
   const prefix = coveredAskPrefix(key);
   const text = `${prefix} by ${over.path}: ${over.share}. Build it anyway (then /desk-admit ${key} again admits it), narrow it to the part not covered (then /desk-admit ${key} again), or drop it?`;
   for (const a of readAsks(state)) if (a.text.startsWith(prefix) && a.text !== text) removeAsk(state, a.id);
