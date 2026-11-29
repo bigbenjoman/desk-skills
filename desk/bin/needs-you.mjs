@@ -110,6 +110,8 @@
 // which holds no work; promote ["<value>"] or reject writes the answer to the ticket (desk-jira) and keeps it.
 // `base-red:<branch>` is a batch's: its base red on checks that hold its PRs' fix tries, naming the
 // PRs held and the last merges desk made (done records nothing; each hold clears once its check passes there).
+// `base-no-ci:<branch>` is a batch's: its feature base has had no run of a §4 Base check on its head for 30
+// minutes (done records nothing; the driver's next read of a head with a run clears it).
 // `base-sync` is a batch's: its base sync failed (could not push, fetch or recreate the base) while that
 // holds every spawn, so every ticket ready to spawn is frozen; listed first, naming the failure and, for a
 // refused push, the command that pushes it (done records nothing; the next pass clears it once the base is current).
@@ -150,6 +152,7 @@ import { START_TRIES_MAX } from './base-fix.mjs';
 import {
   MERGES_SHOWN,
   liveBaseRed,
+  liveNoCi,
 } from './base-red.mjs';
 import {
   EXIT,
@@ -1630,6 +1633,22 @@ function baseRedItems(r) {
       since: timeOf(held.map((x) => x.t.base_red.since).filter(Boolean).sort()[0]) } }];
 }
 
+// ---- a feature base with no CI on its head (base-red.mjs noCi, kept in base-no-ci.json) ------------
+// The merge driver reads a feature base by §4 Base checks; one whose tip has had no run of them for 30
+// minutes is one item for the batch, in place of a base state that reads unknown for ever. done records
+// nothing: the driver's next read of a tip with a run clears the record, and the item goes with it.
+const BASE_NO_CI = 'base-no-ci:';
+function baseNoCiItems(r) {
+  const rec = r.stateDir && r.q?.base ? liveNoCi(r.stateDir, { branch: r.q.base }) : null;
+  if (!rec) return [];
+  const checks = Array.isArray(rec.checks) ? rec.checks : [];
+  return [{ r, t: { key: `${BASE_NO_CI}${rec.branch}` }, behind: 0,
+    item: { kind: 'base-no-ci', repoLevel: true, checks,
+      need: `${rec.branch} has no CI on its head ${String(rec.sha ?? '?').slice(0, 12)}: no run of ${andList(checks.map((c) => `"${c}"`))} since ${dayAndTime(rec.since)}, so the merge driver cannot tell whether it is red. Check the workflow that runs on pushes to ${rec.branch} (§4 Base checks names its check), then say done`,
+      actions: [['done', 'the next read of the base clears this once its head has a run'], ['not-now']],
+      since: timeOf(rec.since) } }];
+}
+
 // ---- one ticket queued in two repos (batches.mjs queuedCopies) -----------------------------------
 // A ticket is queued in one repo at most, so a copy here beside one in another configured repo's batch
 // is one item on this copy, keyed by its ticket. The copy held behind blockers its own batch lacks and
@@ -2543,7 +2562,7 @@ export function needsCount(r) {
     putOff += off.length;
     offItems.push(...off);
   }
-  for (const f of (r.batches ?? [r]).filter((x) => x.q).flatMap((b) => [...linkItems(b), ...unpromotedItems(b), ...promotionItems(b), ...baseRedItems(b), ...duplicateItems(b)])) place(f, f.r.stateDir);
+  for (const f of (r.batches ?? [r]).filter((x) => x.q).flatMap((b) => [...linkItems(b), ...unpromotedItems(b), ...promotionItems(b), ...baseRedItems(b), ...baseNoCiItems(b), ...duplicateItems(b)])) place(f, f.r.stateDir);
   for (const s of reviewerItems((r.batches ?? [r]).filter((x) => x.q))) place(s, s.dir);
   const own = (r.batches ?? [r]).filter((x) => x.q);
   for (const s of [...signinItems(own, own), ...trustItems(own, own), ...pageItems(own, { home: true })]) place(s, s.dir);
@@ -2630,6 +2649,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const f of inScope.flatMap(noPrItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, f.said);
   for (const f of inScope.flatMap(planFirstItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, true, true);
   for (const f of inScope.flatMap(baseRedItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
+  for (const f of inScope.flatMap(baseNoCiItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
   // Its need names the follow items waiting on it, so it ranks by them without saying the count.
   for (const f of inScope.flatMap(promotionItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
   for (const slug of new Set(inScope.map((x) => x.slug))) {
@@ -3243,6 +3263,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   }
   if (i.kind === STALLED) return say(true, 'noted: this item goes once a pass runs again; done records nothing.');
   if (i.kind === 'base-red') return say(true, 'noted: the next pass reads the base again; each hold clears once its check passes there, and this item goes with the last; done records nothing.');
+  if (i.kind === 'base-no-ci') return say(true, 'noted: the merge driver reads the base again each loop, and this item goes once its head has a run; done records nothing.');
   if (i.kind === 'ci-red') return say(true, 'noted: this item goes once the alarm closes the issue, when every CI lane on main is green and fresh; done records nothing.');
   if (i.kind === CLOUD_ARCHIVE) {
     try { recordArchived(i.r.stateDir, i.sessions); } catch (e) { return say(false, `recording it was refused (${one(e.message)}), so it stays on your list.`); }

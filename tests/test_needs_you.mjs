@@ -4258,6 +4258,26 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('#756 no PR held now, no item: a merged one, or one green at the head its hold read', N.collect({ word: 'green756' }).items.filter((i) => i.kind === 'base-red').length, 0);
 }
 
+// ---- DS-1184 AC5: a feature base with no CI on its head is one item, while the driver's record is current
+{
+  const noCi = (word, port, rec) => {
+    put(word, { port, beat: 1, batch: { base: 'feat/x' }, tickets: { 'N-1': { state: 'running', lane: 'A', stage: '3/9' } } });
+    if (rec) writeFileSync(join(env.HOME, '.desk-autopilot', `acme__${word}`, 'base-no-ci.json'), JSON.stringify(rec));
+    return N.collect({ word }).items.filter((i) => i.kind === 'base-no-ci');
+  };
+  const since = minsAgo(45);
+  const rec = { branch: 'feat/x', sha: 'c'.repeat(40), since, checks: ['base tests / tests'], at: minsAgo(1) };
+  const s = noCi('noci1184', 4184, rec);
+  t('DS-1184 AC5 one item for the feature base', s.map((i) => i.t.key).join(), 'base-no-ci:feat/x');
+  t('DS-1184 AC5 its need names the head, the base check and since when', s[0]?.need,
+    `feat/x has no CI on its head cccccccccccc: no run of "base tests / tests" since ${dayAndTime(since)}, so the merge driver cannot tell whether it is red. Check the workflow that runs on pushes to feat/x (§4 Base checks names its check), then say done`);
+  t('DS-1184 AC5 it is aged from when the head was first read', s[0]?.since, Date.parse(since));
+  t('DS-1184 a stale record, one for another base, or none, is no item',
+    [noCi('noci1184b', 4185, { ...rec, at: minsAgo(40) }), noCi('noci1184c', 4186, { ...rec, branch: 'feat/y' }), noCi('noci1184d', 4187, null)].map((x) => x.length).join(), '0,0,0');
+  const done = N.record({ word: 'noci1184', ticket: 'base-no-ci:feat/x', action: 'done' });
+  t('DS-1184 done records nothing and says what clears it', `${done.ok} ${noCi('noci1184', 4184, rec).length}`, 'true 1');
+}
+
 // ---- DS-959 AC9: the end of the lease trial is one machine item, whose answer sets lease-kinds
 {
   const DAY = 86_400_000;
