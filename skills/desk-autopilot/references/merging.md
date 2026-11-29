@@ -366,10 +366,11 @@ forever) and **no preview build starts without its team's preview-build lease** 
   an open PR with no mergeability answer is escalated when the undraft step or the merge driver makes it
   the person's (a draft's `DRAFT` line, or a ready PR's `merge ref:` note, said under WAITING ON YOU as
   `NO MERGE ANSWER`), or with neither acting on it, twice that limit after the pass first saw it; a handoff
-  whose next session has not started 15 minutes after it, with no memory, usage, lock or maintenance hold
-  open, is requeued once from its handoff stage (config §3b "Requeue an unstarted handoff", on unless set
-  `off`), said in the report as `handoff not started … requeued`, and its next 15 minutes run from the
-  requeue. Missing that deadline too, it is under WAITING ON YOU as `HANDOFF NOT STARTED`, not requeued
+  whose next session has not started 15 minutes after it, with no memory, usage, lock, base or maintenance
+  hold open, is requeued once from its handoff stage (config §3b "Requeue an unstarted handoff", on unless
+  set `off`), said in the report as `handoff not started … requeued` and listed in the check-in digest
+  under `Checked instead of asking`, and its next 15 minutes run from the requeue. A requeue the queue
+  refuses is tried again next pass. Missing that deadline too, it is under WAITING ON YOU as `HANDOFF NOT STARTED`, not requeued
   again; with the row `off`, the first miss is, with the requeue to run. A hold open past the deadline
   makes no requeue and no line until it lifts. While no slot is free to it (the batch's own all held and none to borrow, or
   the machine's or the repo's worker cap, or the machine's memory reservations, full), a pending handoff is instead listed under `waiting,

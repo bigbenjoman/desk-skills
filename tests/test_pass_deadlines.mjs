@@ -29,18 +29,23 @@ const writes = (p) => p.actions.filter((x) => x.type === 'set').length;
 // One pass of the sweep over `tickets` at `mins`, its writes laid back onto the tickets as the queue
 // would keep them. `slotHeld` is pass.mjs's: the handoffs full slots held, with their holders.
 // `handoffRequeue` and `handoffHolds` are pass.mjs's too; a requeue is stubbed: recorded in `requeued`, its
-// line said under recovered, as pass.mjs's handler does once queue.mjs requeue succeeds.
+// line said under recovered and its wait written, as pass.mjs's handler does once queue.mjs requeue
+// succeeds. `refuse` stubs a refused requeue instead: nothing said under recovered, nothing written.
 // -> { actions, lines (the waiting lines), waits (the lines that are nobody's), recovered, requeued, failed }
-function pass(tickets, mins, { dry = false, slotHeld = {}, collisionHeld = {}, handoffRequeue, handoffHolds } = {}) {
+function pass(tickets, mins, { dry = false, slotHeld = {}, collisionHeld = {}, handoffRequeue, handoffHolds, refuse = false } = {}) {
   const report = { failed: [], waiting: [], waits: [], recovered: [] };
   const requeued = [];
   const byKey = Object.fromEntries(tickets.map((x) => [x.key, x]));
+  const write = (a) => { for (const f of a.fields) { const i = f.indexOf('='); byKey[a.key][f.slice(0, i)] = JSON.parse(f.slice(i + 1)); } };
   const actions = runPhase({
     name: 'deadlines', snapshot: () => ({ tickets: byKey, at: at(mins), dry, slotHeld, collisionHeld, handoffRequeue, handoffHolds }), decide: decideDeadlines, report,
     handlers: {
-      set: (a) => { for (const f of a.fields) { const i = f.indexOf('='); byKey[a.key][f.slice(0, i)] = JSON.parse(f.slice(i + 1)); } },
+      set: write,
       report: (a) => report[a.list].push(a.line),
-      requeue: (a) => { requeued.push(a.key); report.recovered.push(a.line); },
+      requeue: (a) => {
+        if (refuse) { report.waiting.push(`${a.key}: requeue refused`); return; }
+        requeued.push(a.key); report.recovered.push(a.line); if (a.then) write(a.then);
+      },
     },
   });
   return { actions, lines: report.waiting, waits: report.waits, recovered: report.recovered, requeued, failed: report.failed };
@@ -177,7 +182,7 @@ t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
   t('DS-1185 AC1 the digest has one line naming it, and nothing goes to the person', j([due.recovered, due.lines]), j([[REQUEUED('H', 16)], []]));
   t('DS-1185 AC1 the wait records the requeue, unescalated, with a fresh deadline from it', j(h.waits),
     j({ handoff: { since: at(0), deadline: at(31), escalate_to: 'requeue', stage: '4b', requeued: at(16) } }));
-  t('DS-1185 AC1 the requeue comes before the wait is written', j(due.actions.map((a) => a.type)), j(['requeue', 'set']));
+  t('DS-1185 AC1 the wait is written by the requeue, once it is made', j(due.actions.map((a) => [a.type, a.then?.type ?? null])), j([['requeue', 'set']]));
   const quiet = pass([h], 25, on);
   t('DS-1185 within the new deadline, nothing more is done or said', j([quiet.requeued, quiet.recovered, quiet.lines, writes(quiet)]), j([[], [], [], 0]));
   const again = pass([h], 32, on);
@@ -218,6 +223,14 @@ t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
   const dry = pass([d], 16, { ...on, dry: true });
   t('DS-1185 a dry run makes no requeue and writes nothing', j([dry.requeued, dry.actions.filter((a) => a.type !== 'report').length]), j([[], 0]));
   t('DS-1185 and says it would have', dry.recovered[0]?.endsWith('requeued from Stage 4b, once (dry run: not requeued)'), true);
+
+  // A refused requeue writes nothing, so the next pass tries it again rather than counting it as made.
+  const r = handedOff('R');
+  pass([r], 0, on);
+  const refused = pass([r], 16, { ...on, refuse: true });
+  t('DS-1185 a refused requeue leaves the wait as it was', j([refused.recovered, r.waits]),
+    j([[], { handoff: { since: at(0), deadline: at(15), escalate_to: 'requeue', stage: '4b' } }]));
+  t('DS-1185 and the next pass makes it', j(pass([r], 17, on).requeued), j(['R']));
 
   // Rollout: the row off restores the advisory line (the AC5 block above runs with it off).
   const off = handedOff('O');

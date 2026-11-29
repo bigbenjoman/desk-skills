@@ -9130,12 +9130,14 @@ runPhase({
 // files hold back waits on that collision, by name, with no deadline while it lasts. With config §3b
 // "Requeue an unstarted handoff" on (unset is on), one past its deadline that nothing holds is requeued
 // once: what holds it this pass is any hold on every spawn (eligibility's `held`: maintenance, a usage
-// limit or pacing, memory harm, the budget), a usage limit met mid-pass, low memory or its own memory
-// share refused, the repo's shared cap unlocked, or the test-lock queue holding it for the next pass.
+// limit or pacing, memory harm, the budget), the batch base holding every spawn, a usage limit met
+// mid-pass, low memory or its own memory share refused, the repo's shared cap unlocked, or the test-lock
+// queue holding it for the next pass.
 const HANDOFF_REQUEUE = (() => { try { return String(E.configValue('handoff-requeue') ?? 'on').trim().replace(/^`|`$/g, '').toLowerCase() !== 'off'; } catch { return true; } })();
 // Pacing holds no fix try, which stays spawnable under it.
 const handoffHoldOf = (key) => (held === PACE_HELD && spawnable.some((r) => r.key === key) ? null : held)
-  ?? (USAGE_HOLD || usageStop ? 'a usage limit holds every spawn and resume'
+  ?? (baseHold ? 'the batch base holds every spawn this pass'
+    : USAGE_HOLD || usageStop ? 'a usage limit holds every spawn and resume'
     : lowMemory || memStop ? 'available memory holds new workers'
     : handoffMemHeld.get(key) ?? (repoUnlocked ? repoLine : lockQueueHeld.includes(key) ? 'the test-lock queue holds it for the next pass' : null));
 runPhase({
@@ -9152,8 +9154,14 @@ runPhase({
     ...PHASE_HANDLERS,
     requeue: (a) => {
       const rq = qRun(['requeue', a.key]);
-      if (rq.ok) report.recovered.push(a.line);
-      else report.waiting.push(`${a.key}: HANDOFF NOT STARTED — past its deadline with nothing holding it, but its one requeue was refused (${lastLine(rq.out)}): requeue it yourself once that is settled: queue.mjs requeue ${a.key}`);
+      if (rq.ok) {
+        report.recovered.push(a.line);
+        if (a.then) PHASE_HANDLERS.set(a.then);
+        // Its one line for the check-in digest, under Checked instead of asking.
+        const check = { kind: 'check', question: `Requeue ${a.key}, its handoff not started by its deadline?`, checked: 'the slot, memory, usage, lock and collision holds this pass', showed: a.line };
+        appendDecisions([decisionEntry({ decision: check, ticket: a.key, run: `handoff-requeue:${PASS_AT}`, repo: GH_REPO, pr: null, source: 'pass' })], STATE);
+      }
+      else report.waiting.push(`${a.key}: HANDOFF NOT STARTED — past its deadline with nothing holding it, but its requeue was refused (${lastLine(rq.out)}), so the next pass tries it again; or requeue it yourself once that is settled: queue.mjs requeue ${a.key}`);
     },
   },
   report,

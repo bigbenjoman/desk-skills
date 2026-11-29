@@ -223,10 +223,13 @@ export function decideDeadlines(snap) {
       { requeue: snap.handoffRequeue === true, hold: snap.handoffHolds?.[t.key] ?? null });
     for (const line of lines) actions.push(say(t.key, 'waiting', line));
     for (const line of held) actions.push(say(t.key, 'waits', line));
-    // The requeue, its line said by its handler once it is made: a dry run makes none, and says so.
-    for (const line of requeues) actions.push(snap.dry ? say(t.key, 'recovered', `${line} (dry run: not requeued)`) : { type: 'requeue', key: t.key, line });
     const open = Object.keys(waits).length ? waits : null;
-    if (!snap.dry && JSON.stringify(open) !== JSON.stringify(t.waits ?? null)) actions.push(set(t.key, `waits=${JSON.stringify(open)}`));
+    const write = !snap.dry && JSON.stringify(open) !== JSON.stringify(t.waits ?? null) ? set(t.key, `waits=${JSON.stringify(open)}`) : null;
+    // The requeue, its line said and its wait written (`then`) by its handler only once it is made, so a
+    // refused one leaves the wait as it was, to be tried again next pass. A dry run makes none, and says so.
+    if (requeues.length && !snap.dry) { actions.push({ type: 'requeue', key: t.key, line: requeues.join('\n'), then: write }); continue; }
+    for (const line of requeues) actions.push(say(t.key, 'recovered', `${line} (dry run: not requeued)`));
+    if (write) actions.push(write);
   }
   return actions;
 }
