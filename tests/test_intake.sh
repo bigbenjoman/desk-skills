@@ -873,7 +873,11 @@ check "#1312 and not one merged and not gone round again, as before" '[ -z "$mer
 unpromoted(){ (cd "$T/repo" && node -e 'import(process.argv[2]).then((m) => console.log(JSON.stringify(m.unpromotedBase(process.argv[1], "main"))))' "$1" "$T/bin/intake.mjs"); }
 check "DS-811 a blocker merged into a branch with no promotion PR names the branch and none" '[ "$(unpromoted L-3)" = "{\"branch\":\"epic/L3\",\"pr\":null,\"state\":\"none\"}" ]'
 printf '%s\n' '[{"number":96,"headRefName":"epic/L3","baseRefName":"main","isDraft":false,"statusCheckRollup":[{"name":"lint","status":"COMPLETED","conclusion":"SUCCESS"},{"name":"test","status":"COMPLETED","conclusion":"FAILURE"}]}]' > "$T/promos.json"
-check "DS-811 a promotion PR with a failed check is red" '[ "$(unpromoted L-3)" = "{\"branch\":\"epic/L3\",\"pr\":96,\"state\":\"red\"}" ]'
+check "DS-811 a promotion PR with a failed check is red, naming it" '[ "$(unpromoted L-3)" = "{\"branch\":\"epic/L3\",\"pr\":96,\"state\":\"red\",\"failing\":[\"test\"]}" ]'
+printf '%s\n' '[{"number":96,"headRefName":"epic/L3","baseRefName":"main","isDraft":true,"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY","statusCheckRollup":[]}]' > "$T/promos.json"
+check "DS-1102 AC1 a promotion PR in conflict with its base is conflicting, draft or not" '[ "$(unpromoted L-3)" = "{\"branch\":\"epic/L3\",\"pr\":96,\"state\":\"conflicting\"}" ]'
+printf '%s\n' '[{"number":96,"headRefName":"epic/L3","baseRefName":"main","isDraft":true,"mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","statusCheckRollup":[{"name":"test","status":"COMPLETED","conclusion":"FAILURE"}]}]' > "$T/promos.json"
+check "DS-1102 AC2 a draft promotion PR with a failed check is red, not draft" '[ "$(unpromoted L-3)" = "{\"branch\":\"epic/L3\",\"pr\":96,\"state\":\"red\",\"failing\":[\"test\"]}" ]'
 printf '%s\n' '[{"number":96,"headRefName":"epic/L3","baseRefName":"main","isDraft":false,"statusCheckRollup":[{"name":"test","workflowName":"ci","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-18T10:00:00Z","detailsUrl":"https://github.com/a/b/actions/runs/1/job/1"},{"name":"test","workflowName":"ci","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-18T11:00:00Z","detailsUrl":"https://github.com/a/b/actions/runs/2/job/2"}]}]' > "$T/promos.json"
 check "DS-811 a check that failed and then passed on a later run is not red" '[ "$(unpromoted L-3)" = "{\"branch\":\"epic/L3\",\"pr\":96,\"state\":\"open\"}" ]'
 printf '%s\n' '[{"number":97,"headRefName":"epic/L3","baseRefName":"main","isDraft":true,"statusCheckRollup":[]}]' > "$T/promos.json"
@@ -1405,6 +1409,29 @@ check "DS-394 AC3: so does a call with no recommendation, and a refused ticket l
 rec VO-1 A '"verify_only":true,"already_met":["AC1: src/a.js:12 retries","AC2: src/b.js:4 logs"]'
 out=$(admit VO-1 --by ben); rc=$?
 check "DS-394 AC4: a ticket whose every criterion is already met is admitted as verify-only" '[ $rc -eq 0 ] && [ "$(qget tickets.VO-1.state)" = triaged ] && grep -q "^admitted VO-1 by ben into batch b1 (lane A, size S, verify-only)$" <<< "$out"'
+
+# ---- issue-1771: a ticket an existing harness already mostly covers is refused, with one question --------
+# cover <covered> <total>: one existing_coverage finding on apps/vera/e2e's journeys.
+cover(){ printf '"existing_coverage":[{"path":"apps/vera/e2e","target":"routes already scanned by its journeys","covered":%s,"total":%s}]' "$1" "$2"; }
+covasks(){ jq -c '[.asks[] | select(.text | startswith("CV-1 is already covered")) | .options]' "$T/state/asks.json" 2>/dev/null; }
+rec CV-1 A "$(cover 14 20)"; rec CV-2 A "$(cover 3 20)"; rec CV-3 A
+out=$(admit CV-1 --by ben); rc=$?
+check "issue-1771 AC2: a ticket covered 14 of 20 is refused, naming the path and the share" '[ $rc -eq 11 ] && [ "$(qget tickets.CV-1)" = undefined ] && grep -q "^not admitted CV-1: already covered by apps/vera/e2e: 14 of 20 routes already scanned by its journeys" <<< "$out"'
+check "issue-1771 AC2: it puts one needs-you question: build, narrow or drop" '[ "$(covasks)" = "[[\"build\",\"narrow\",\"drop\"]]" ]'
+out=$(admit CV-1 --by ben); rc=$?
+check "issue-1771 AC2: refused again, it still asks the question once" '[ $rc -eq 11 ] && [ "$(covasks)" = "[[\"build\",\"narrow\",\"drop\"]]" ]'
+out=$(admit CV-2 --by ben); rc=$?
+check "issue-1771 AC2: a ticket covered 3 of 20 is admitted, with no already covered refusal" '[ $rc -eq 0 ] && [ "$(qget tickets.CV-2.state)" = triaged ] && ! grep -q "already covered" <<< "$out"'
+out=$(admit CV-3 --by ben); rc=$?
+check "issue-1771 AC4: a ticket with no existing coverage is admitted" '[ $rc -eq 0 ] && [ "$(qget tickets.CV-3.state)" = triaged ]'
+id=$(jq -r '.asks[] | select(.text | startswith("CV-1 is already covered")) | .id' "$T/state/asks.json")
+node -e 'import(process.argv[1]).then((m) => m.answerAsk(process.argv[2], Number(process.argv[3]), { chose: "build" }))' "$T/bin/asks.mjs" "$T/state" "$id"
+out=$(admit CV-1 --by ben); rc=$?
+check "issue-1771 AC2: answered build, /desk-admit admits it" '[ $rc -eq 0 ] && [ "$(qget tickets.CV-1.state)" = triaged ] && [ "$(covasks)" = "[]" ]'
+tracker '`project = ACME`'; rec CV-4 A "$(cover 14 20)"
+echo '{"issues":[{"key":"CV-4","fields":{"status":{"name":"To Do","statusCategory":{"key":"new"}}}}]}' > "$T/search.json"; out=$(intake)
+check "issue-1771 AC2: standing intake refuses a mostly covered ticket and puts the same one question" '[ "$(qget tickets.CV-4)" = undefined ] && jq -e "[.asks[] | select(.text | startswith(\"CV-4 is already covered\")) | .options] == [[\"build\",\"narrow\",\"drop\"]]" "$T/state/asks.json" > /dev/null'
+tracker
 
 # ---- DS-506: a bounded triage pool, each ticket admitted as soon as it can be ---------------------
 # most: the most triages in flight at once, from $T/triage.events. started <KEY>: how many tickets the

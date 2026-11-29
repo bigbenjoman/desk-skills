@@ -79,6 +79,7 @@ import {
   batchSettled,
   blockerThrough,
   childDone,
+  coverageBrief,
   crashShowsPerson,
   dateHeld,
   describeCrash,
@@ -191,6 +192,7 @@ import {
 import {
   RESTATE_MS,
   UNREADABLE,
+  capAfter,
   checkCond,
   commitOnBranch,
   condPath,
@@ -199,6 +201,7 @@ import {
   parseClearsWhen,
   queuedIn,
   recorded,
+  transientClear,
   withQuestion,
 } from './clears-when.mjs';
 import { readCloseouts } from './closeout.mjs';
@@ -1636,7 +1639,10 @@ function againstRegister(t, question, log, cond) {
 // is asked. One no restate reaches in RESTATE_MS is recorded none (below), and so is one only the
 // ticket's own draft leaving draft or merging makes hold (ownDraftWhy), which the park itself prevents.
 // A file is read against the park's question (withQuestion): one whose path the question contradicts
-// is kept as unreadable too, naming why.
+// is kept as unreadable too, naming why. An after time further off than AFTER_CAP_MS is recorded that far
+// from now (capAfter). With none given, or one no form reads, a park that only waits out a usage reset
+// or a CI run (transientClear) is recorded as that timer, so a pass settles it rather than the person or
+// the decider. Not a run the last park already cleared on: its worker parked on it again, so it is theirs.
 function clearsWhenOf(t, log, question) {
   const raw = afterLastPark(log, 'AUTOPILOT_PARK_CLEARS_WHEN');
   const parsed = parseClearsWhen(raw, { here: GH_REPO });
@@ -1648,6 +1654,18 @@ function clearsWhenOf(t, log, question) {
   const p = parsed.ok ? withQuestion(parsed.cond, question, { state: STATE }) : parsed;
   if (p.ok && (p.cond.path !== parsed.cond.path || p.cond.root !== parsed.cond.root)) {
     report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" recorded as ${describeCond(p.cond)}, where its question says`);
+  }
+  const now = Date.parse(PASS_AT);
+  if (p.ok && recorded(p.cond)) {
+    const capped = capAfter(p.cond, now);
+    if (capped !== p.cond) report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" is more than a day away: recorded as ${describeCond(capped)}`);
+    return capped;
+  }
+  const timer = transientClear(question, now);
+  const prev = t.prev_park?.clears_when;
+  if (timer && !(timer.kind === 'run-completed' && prev?.kind === timer.kind && prev.run === timer.run)) {
+    report.clears.push(`${t.key}: its park waits only on ${describeCond(timer)}: recorded as its clears-when, so a pass settles it`);
+    return timer;
   }
   if (p.ok) return p.cond;
   report.clears.push(`${t.key}: unreadable clears-when (${p.why}), kept for the decider to restate: queue.mjs clears-when ${t.key} "<a form>", or none`);
@@ -2596,7 +2614,7 @@ for (const t of rows.filter((r) => r.state === 'running')) {
       const log = advanceLog(t);
       return { t, log, registry: REGISTRY, now: Date.now(), woken: WOKEN, stateDir: STATE, resume: RESUME, bootMs, budget: WORKER_BUDGET,
         upload: { allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, ...UPLOAD_GRANT },
-        read: { branch: READ_BRANCH, checkout: READ_CHECKOUT }, logins: conflictHandle };
+        read: { branch: READ_BRANCH, checkout: READ_CHECKOUT }, logins: conflictHandle, lockAware: leverFor('liveness-lock-aware', t) };
     },
     decide: decideAdvance,
     handlers: ADVANCE_HANDLERS,
@@ -4809,6 +4827,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
         return { raw, text: raw.toString(), recent, bytes };
       },
       kill: (a) => { sh('kill', [String(a.pid)], { tolerant: true }); },
+      landed: (a) => sh('git', ['-C', MAIN, 'rev-list', '--count', `origin/${BASE}..${a.sha}`], quiet) === '0',
       'end-try': (a) => { endTry(a.outcome, a.path, a.extra); return bf; },
       'fix-login': (a) => loginOf(loginDirOf({ key: BASE_FIX_KEY, login: a.login })),
       lifted: (a) => lifted(a.limit, a.login),
@@ -5013,7 +5032,8 @@ const baselineBrief = () => {
 };
 // What triage settled for the worker: the calls it took on their recommendation (logged as decisions
 // when the ticket was admitted, and overridden since where the person did so in the digest), and, where
-// it found every criterion already met, a verify-only task.
+// it found every criterion already met, a verify-only task, and the code it found already covering
+// part of the ticket.
 const triageBrief = (t) => {
   let r = null;
   try { r = JSON.parse(readFileSync(join(STATE, 'triage', `${t.key}.json`), 'utf8')); } catch { return ''; }
@@ -5039,6 +5059,7 @@ const triageBrief = (t) => {
       'Prove each criterion with a test that exercises it. Change code only where a test shows a criterion is not met, and say in the PR which criteria were already met and where.',
       '',
     ] : []),
+    ...coverageBrief(r),
   ].join('\n');
 };
 
@@ -9277,7 +9298,8 @@ if (!DRY) {
     running: runningEnd.length, concurrency, eligible: eligible.length,
     held: heldCounts({ collision: heldBack.length, unspawned, why: holdWhy }),
     // Per ticket, and the cap the pass ran under, which desk-q audit checks the screens against.
-    held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held }),
+    held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held,
+      archive: eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged' && archiveWaitOf(r)).map((r) => r.key) }),
     cap: effectiveCap({ config: E.concurrencyLimits().cap, machineCap: MACHINE_CAP, memRoom: memBudget(MEM_POOL).room, running: running.length }),
     spawned: report.spawned.length, duration_ms: Date.now() - Date.parse(PASS_AT),
     queue_write_failures: report.failed.filter((x) => x.includes('queue write refused')).length,

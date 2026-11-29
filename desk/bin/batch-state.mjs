@@ -291,9 +291,12 @@ export const UNPROMOTED_AFTER_MS = 24 * 3600_000;
 export const unpromotedHolds = (t, now = Date.now()) => (holdsKept(t) ? Object.entries(t.unpromoted ?? {}) : [])
   .filter(([b, u]) => u?.branch && blockersOf(t).includes(b) && String(t.held_outside ?? '').split('|').includes(b)
     && now - Date.parse(u.since) >= UNPROMOTED_AFTER_MS);
-// An unpromoted record's promotion PR state as words: "a draft", "open" or "red".
-export const promotionState = (u) => (u.state === 'draft' ? 'a draft' : u.state);
-// An unpromoted record's promotion PR: "no promotion PR", or "promotion PR #N, a draft" / ", open" / ", red".
+// An unpromoted record's promotion PR state as words: "a draft", "open", "red with <checks> failing" or
+// "in conflict with its base", naming the checks it fails (`failing`) where it fails any.
+const failingWords = (u) => (u.failing?.length ? ` with ${u.failing.join(', ')} failing` : '');
+export const promotionState = (u) => (u.state === 'draft' ? 'a draft' : u.state === 'conflicting' ? `in conflict with its base${failingWords(u)}`
+  : u.state === 'red' ? `red${failingWords(u)}` : u.state);
+// An unpromoted record's promotion PR: "no promotion PR", or "promotion PR #N, a draft" / ", open" / ", red" / ", in conflict…".
 export const promotionWords = (u) => (u.pr == null ? 'no promotion PR' : `promotion PR #${u.pr}, ${promotionState(u)}`);
 
 // The keys of `q`'s held tickets that wait behind `key`: held by it, or by a ticket held behind it. With
@@ -406,6 +409,38 @@ export function designParkUrls(question) {
 // Lane C always needs a person before code; lane D only while its design is not saved where a worker
 // can read it.
 export const needsPersonLane = (r) => r?.lane === 'C' || (r?.lane === 'D' && designGap(r) !== null);
+
+// What a triage record found already exercising the ticket's targets (`existing_coverage`, each
+// { path, target, covered, total }): only findings whose counts are whole with 0 < covered <= total,
+// each with its `ratio` and its `share`, "<covered> of <total> <target>".
+export const COVERED_SHARE = 0.5;
+export function coverageOf(r) {
+  const t = (s) => (typeof s === 'string' ? s.trim() : '');
+  return (Array.isArray(r?.existing_coverage) ? r.existing_coverage : [])
+    .filter((c) => c && t(c.path) && t(c.target) && Number.isInteger(c.covered) && Number.isInteger(c.total) && c.covered > 0 && c.covered <= c.total)
+    .map((c) => ({ path: t(c.path), target: t(c.target), covered: c.covered, total: c.total, ratio: c.covered / c.total, share: `${c.covered} of ${c.total} ${t(c.target)}` }));
+}
+export const coverageLine = (c) => `${c.path}: ${c.share}`;
+// The worker briefing's lines for what triage found already covering part of the ticket (pass.mjs
+// triageBrief), or none with no finding.
+export function coverageBrief(r) {
+  const coverage = coverageOf(r);
+  return coverage.length ? [
+    '## Existing coverage',
+    '',
+    'Triage found code on the base already exercising what this ticket asks for:',
+    ...coverage.map((c) => `- ${coverageLine(c)}`),
+    '',
+    'Extend what exists for the part not covered rather than adding a second harness beside it, and say in the PR which of these you extended.',
+    '',
+  ] : [];
+}
+// The finding covering the largest share of the ticket, where that share is at least COVERED_SHARE, or null.
+export const mostlyCovered = (r) => coverageOf(r).filter((c) => c.ratio >= COVERED_SHARE).sort((a, b) => b.ratio - a.ratio)[0] ?? null;
+// What admit refuses a mostly covered ticket with, and the start of the one needs-you question it asks.
+export const coveredWhy = (c) => `already covered by ${c.path}: ${c.share}`;
+export const coveredAskPrefix = (key) => `${key} is already covered`;
+export const COVERED_CHOICES = ['build', 'narrow', 'drop'];
 
 // ---- one-off grants: a step the person approved in an answer to a park, carried to the next worker's
 // settings for that one step and nothing wider. A park names the step its worker was refused:

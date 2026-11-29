@@ -16,7 +16,8 @@
 //       resume "<answer>"   answer it (digest.mjs answer), then requeue it, or mark it answered and
 //                           name the session to ask. On a lane C or D session item whose step the
 //                           person has done, "<what was done>": handed back to a worker that starts at
-//                           self-review, with it in its briefing (queue.mjs handback). On a PR open on
+//                           self-review, with it in its briefing (queue.mjs handback), or, parked before
+//                           anything was built, requeued to start from the beginning. On a PR open on
 //                           GitHub, "<instruction>": kept for its next worker and requeued for a worker
 //                           on the PR, whoever runs the batch; a merged or closed PR is refused, saying so.
 //                           On a park whose step only a person or another account takes, its PR is read
@@ -342,6 +343,7 @@ import {
   holdNeedsPerson,
   latestPerCheck,
   normaliseRollup,
+  promotionStatus,
 } from './gate.mjs';
 import {
   followOnPending,
@@ -451,11 +453,12 @@ const SESSION_WHY = "it needs a plan or design agreed with you first, which a wo
 // Why a session park is one: a step no worker is ever allowed, or its lane.
 const sessionWhy = (q) => { const s = neverStep(q); return s ? `a worker can't ${s === '.claude/ write' ? 'write under .claude/' : `run ${s} commands`}, so it needs you` : SESSION_WHY; };
 // Once the person has done a lane C or D park's step, resume hands it back to a worker that starts at
-// self-review (queue.mjs handback). Offered only where that worker has somewhere to start, the
-// worktree and branch the queue records, and never on a step no worker is allowed: a worker parked
-// mid-build there, and self-review would skip the rest of its build.
+// self-review (queue.mjs handback), or, parked before anything was built, to one that starts from the
+// beginning. Offered only where that worker has somewhere to start, the worktree and branch the queue
+// records, and never on a step no worker is allowed: a worker parked mid-build there, and self-review
+// would skip the rest of its build.
 const handBack = (r, t) => (t.worktree && t.branch && !neverStep(parkText(r, t))
-  ? [['resume', null, 'once its step is done, resume "<what you did>" hands it back to a worker that starts at self-review']] : []);
+  ? [['resume', null, 'once its step is done, resume "<what you did>" hands it back to a worker that starts at self-review, or from the beginning if nothing was built yet']] : []);
 // Every parked or session item can be dropped out of its batch (queue.mjs drop, which removes its clean
 // worktree). Where its park says it has no worker work, drop comes first as the recommendation and the
 // item's own first action keeps its reason as a note; otherwise drop is offered just before not-now.
@@ -1776,8 +1779,9 @@ function linkItem(r, t, b, kind = 'wontDo') {
 // into another branch that no PR has promoted, waits for ever unless that branch is promoted. Each such
 // hold is one item, `unpromoted:<KEY>:<BLOCKER>`, naming the branch and its promotion PR's state: promote
 // opens that PR (or names the open one) and leaves the ticket held until it merges; start lifts the
-// hold on that blocker alone. Once promote has named a PR, the item is listed again only if that PR goes
-// red or is no longer open.
+// hold on that blocker alone. Once promote has named a PR, the item is listed again only if that PR
+// conflicts with its base, goes red or is no longer open: only a draft or open one (gate.mjs
+// promotionStatus) answers it.
 const UNPROMOTED = 'unpromoted:';
 const promoteAnswered = (u) => u.promote != null && u.promote === u.pr && ['open', 'draft'].includes(u.state);
 function unpromotedItems(r) {
@@ -1804,9 +1808,9 @@ function promoteBase(i, say) {
   const u = i.unpromoted, def = defaultOf(i.r), repo = ghRepoOf(i.r);
   const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   let open;
-  try { open = JSON.parse(gh(['pr', 'list', '--repo', repo, '--state', 'open', '--head', u.branch, '--base', def, '--json', 'number,isDraft']) || '[]'); }
+  try { open = JSON.parse(gh(['pr', 'list', '--repo', repo, '--state', 'open', '--head', u.branch, '--base', def, '--json', 'number,isDraft,mergeable,mergeStateStatus,statusCheckRollup']) || '[]'); }
   catch (e) { return say(false, `could not read ${u.branch}'s promotion PR from GitHub (${one(e.stderr || e.message)}), so nothing was opened.`); }
-  let n = Array.isArray(open) ? open[0]?.number : null, state = open?.[0]?.isDraft ? 'draft' : 'open', how;
+  let n = Array.isArray(open) ? open[0]?.number : null, { state, failing } = promotionStatus(open?.[0]), how;
   if (n == null) {
     const key = /[A-Z][A-Z0-9]+-\d+/.exec(u.branch)?.[0] ?? null;
     const body = `Promotes ${u.branch} into ${def}: ${i.waitsOn} merged into ${u.branch}, and ${i.ticket} is held until its code reaches ${def}.`;
@@ -1816,11 +1820,13 @@ function promoteBase(i, say) {
     n = Number(/\/pull\/(\d+)/.exec(out)?.[1]);
     if (!n) return say(false, `gh pr create printed no PR link (${one(out) || 'no output'}), so nothing was recorded.`);
     how = `opened promotion PR #${n} (${u.branch} into ${def}), ready for review`;
-  } else how = `promotion PR #${n} (${u.branch} into ${def}) is already open${state === 'draft' ? ', as a draft' : ''}`;
+  } else how = `promotion PR #${n} (${u.branch} into ${def}) is already open${state === 'draft' ? ', as a draft' : ['conflicting', 'red'].includes(state) ? `, and ${promotionState({ state, failing })}` : ''}`;
   const at = `unpromoted.${i.waitsOn}`;
-  const m = queueCmd(i.r, ['set', i.ticket, `${at}.pr=${n}`, `${at}.state=${state}`, `${at}.promote=${n}`]);
+  const m = queueCmd(i.r, ['set', i.ticket, `${at}.pr=${n}`, `${at}.state=${state}`, `${at}.failing=${failing ? JSON.stringify(failing) : 'null'}`, `${at}.promote=${n}`]);
   if (!m.ok) return say(false, `${how}, but recording it was refused: ${m.out}`);
-  return say(true, `${how}; ${i.ticket} stays held behind ${i.waitsOn} until it merges, and this item comes back if it goes red or closes.`);
+  // A PR that cannot merge as it stands does not answer the promote: the item stays until it can.
+  const stays = ['conflicting', 'red'].includes(state) ? `this item stays until it ${state === 'red' ? 'is green' : `merges cleanly into ${def}`}` : 'this item comes back if it conflicts, goes red or closes';
+  return say(true, `${how}; ${i.ticket} stays held behind ${i.waitsOn} until it merges, and ${stays}.`);
 }
 // Start: the ticket's hold on that blocker lifted, as a link item frees one (freeCommand), and its record
 // of the blocker dropped; queued at the front where nothing else holds it.
@@ -2205,8 +2211,10 @@ function itemOf(r, x, reads = null, finds = reads) {
   if (x.baseSync) {
     const b = r.q.base_sync_stuck;
     const n = b.frozen ?? 0;
-    const frozen = `${n === 1 ? '1 ticket ready to spawn is' : `${n} tickets ready to spawn are`} frozen until ${b.base} takes ${b.source ?? 'the default branch'}: ${b.why}`;
-    return { kind: 'base-sync', holdsAll: true,
+    // A conflict no fix try is left for that holds no spawn (pass/batch-base.mjs `holds` false) freezes nothing yet.
+    const frozen = b.holds === false ? `${b.base} does not take ${b.source ?? 'the default branch'}, and spawning carries on from it as it stands: ${b.why}`
+      : `${n === 1 ? '1 ticket ready to spawn is' : `${n} tickets ready to spawn are`} frozen until ${b.base} takes ${b.source ?? 'the default branch'}: ${b.why}`;
+    return { kind: 'base-sync', holdsAll: b.holds !== false,
       need: b.cmd ? `the base sync of ${b.base} could not push, so ${frozen}. Run it by hand to see the hook's full output and push it: ${b.cmd}`
         : `the base sync of ${b.base} failed, so ${frozen}. It clears once a pass syncs ${b.base}: fix what stopped it (a base missing on origin is restored or recreated there)`,
       actions: [['done', `once the base is ${b.cmd ? 'pushed' : 'fixed'}, the next pass finds it current, spawns again and drops this item`], ['not-now']] };
@@ -2835,7 +2843,7 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
   // A file the answer names is copied where the ticket's next worker reads it, before any requeue.
   if (['answer', 'resume'].includes(verb)) copiedNote = namedFixturesText(r, ticket, text);
   if (verb === 'move' && !text.trim()) return say(false, 'move needs the batch to move it to.');
-  const ans = () => answer({ slug: r.slug, ticket, text, list: digestList(r), now: new Date(now) });
+  const ans = (decision = false) => answer({ slug: r.slug, ticket, text, decision, list: digestList(r), now: new Date(now) });
   const putOff = () => addPutOff(putOffEntry({ ...putOffKey(r, x.t, item), ticket, at: new Date(now).toISOString(), actions: verbsOf(item) }), r.stateDir);
   // A fix for the ticket's next worker, then the requeue that spawns it: written first so the spawn
   // reads it, and taken back if the requeue is refused. null once both are made, else what refused.
@@ -2851,12 +2859,13 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
   };
   // The person's call on a PR's review gaps: posted on the PR, kept in the briefing and as the fix
   // its next worker starts on, then requeued. Requeued whoever runs the batch: the next pass closes a
-  // fix on a ticket still done, so one left for a session to requeue would be lost.
+  // fix on a ticket still done, so one left for a session to requeue would be lost. It is their ruling
+  // on the gaps, so a criterion it names goes into the ticket file's Decisions (answer.mjs --decision).
   const gapsAnswer = () => {
     const pr = x.t.result.pr;
     try { execFileSync('gh', ['pr', 'comment', String(pr), '--repo', ghRepoOf(r), '--body', prComment(text)], { stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (e) { return say(false, `not posted on PR #${pr} (${one(e.stderr || e.message)}), so nothing was recorded.`); }
-    const a = ans();
+    const a = ans(true);
     if (!a.ok) return say(false, `posted on PR #${pr}, but not recorded: ${a.why}`);
     const no = sendFix(gapsFix({ pr, head: x.t.pr_status?.head, ready: x.t.pr_status?.isDraft === false, answer: text }));
     if (no) return say(false, `posted on PR #${pr} and in its briefing, but ${no}`);
@@ -2968,10 +2977,14 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
     }
     case 'resume': {
       // A session item's step done by the person: handed back to a worker at self-review whoever runs
-      // the batch, as a fix is, since nothing about it is a session's to decide.
+      // the batch, as a fix is, since nothing about it is a session's to decide. One parked before
+      // anything was built starts over instead (queue.mjs handback).
       if (item.kind === 'session') {
         const h = queueCmd(r, ['handback', ticket, text]);
-        return h.ok ? say(true, 'handed back to a worker that starts at self-review, with your note in its briefing; the next pass can spawn it.') : say(false, `not handed back: ${h.out}`);
+        if (!h.ok) return say(false, `not handed back: ${h.out}`);
+        return say(true, / requeued from the start\b/.test(h.out)
+          ? 'nothing was built yet, so it was sent back to a worker that starts from the beginning, with your answer in its briefing; the next pass can spawn it.'
+          : 'handed back to a worker that starts at self-review, with your note in its briefing; the next pass can spawn it.');
       }
       if (item.kind === 'pr') return prResume();
       // A step only the person or another account takes shows on its PR once taken: read GitHub first,

@@ -997,12 +997,13 @@ q init h
 printf '# Batch notes\n\nSIBLING-NOTE about a helper\n' > "$T/state-h/batch-notes.md"
 handing H-1; hfile H-1 4b "typecheck: pass"; echo "use the blue widget" > "$T/state-h/answers/H-1.txt"
 mkdir -p "$T/state-h/triage"
-printf '%s\n' '{"ticket":"H-1","lane":"A","unknowns":[],"decided":[{"question":"which retry backoff?","options":["fixed","exponential"],"chose":"exponential","category":"engineering"},{"question":"name the flag?","options":["on","enabled"],"chose":"enabled","category":"wording"}],"verify_only":true,"already_met":["AC1: src/a.js:12"]}' > "$T/state-h/triage/H-1.json"
+printf '%s\n' '{"ticket":"H-1","lane":"A","unknowns":[],"decided":[{"question":"which retry backoff?","options":["fixed","exponential"],"chose":"exponential","category":"engineering"},{"question":"name the flag?","options":["on","enabled"],"chose":"enabled","category":"wording"}],"verify_only":true,"already_met":["AC1: src/a.js:12"],"existing_coverage":[{"path":"apps/vera/e2e","target":"routes already scanned by its journeys","covered":3,"total":20}]}' > "$T/state-h/triage/H-1.json"
 printf '%s\n' '{"id":"f1","ticket":"H-1","question":"name the flag?","options":["on","enabled"],"chose":"enabled","category":"wording"}' \
   '{"id":"o1","override_of":"f1","ticket":"H-1","question":"name the flag?","was":"enabled","chose":"on","by":"ben"}' >> "$T/state-h/decisions.jsonl"
 hlog H-1 "$(printf 'AUTOPILOT_STAGE: 4/9 verify\nAUTOPILOT_HANDOFF: 4b')"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-394 AC2/AC4 the briefing carries the calls triage took and the verify-only task" 'brief H-1 | grep -qxF -- "- which retry backoff?: \"exponential\" (engineering; the other options: fixed)" && brief H-1 | grep -qF "## Verify-only" && brief H-1 | grep -qxF -- "- AC1: src/a.js:12" && brief H-1 | grep -qF "Prove each criterion with a test"'
+check "issue-1771 AC2 the briefing lists the existing coverage triage found, to extend rather than duplicate" 'brief H-1 | grep -qxF "## Existing coverage" && brief H-1 | grep -qxF -- "- apps/vera/e2e: 3 of 20 routes already scanned by its journeys" && brief H-1 | grep -qF "rather than adding a second harness"'
 check "DS-394 AC2 a call the person overrode since admission is briefed with their choice" 'brief H-1 | grep -qxF -- "- name the flag?: \"on\" (the person overrode triage'"'"'s \"enabled\") (wording; the other options: enabled)"'
 check "DS-155 AC1 a session that prints AUTOPILOT_HANDOFF: 4b is not done, parked or failed, and the report says it handed off" 'echo "$out" | grep -q "H-1 handed off at the end of Stage 4: queued for a fresh session from Stage 4b"'
 check "DS-155 AC2 the pass spawns a new session for the ticket, on its branch, starting at Stage 4b" 'spawned_for H-1 | grep -q "^H-1 [0-9a-f-]* stage=4b branch=fix/H-1 brief=$T/state-h/briefings/H-1.md$" && [ "$(field H-1 state)" = "\"running\"" ] && [ "$(field H-1 stage)" = "\"4b\"" ] && echo "$out" | grep -q "spawned: H-1 fresh session from Stage 4b (handed off)"'
@@ -1038,12 +1039,13 @@ check "DS-155 AC7 the ticket's cost adds the sessions that handed off to the one
 
 # DS-349 AC8: a park waiting on an Actions run is requeued once the run finishes, and the session that
 # follows is told the run's conclusion.
-handing H-7; hfile H-7 7 "typecheck: pass"; q set H-7 handoff_stage=7; q park H-7 "waiting on e2e run 4104"; q clears-when H-7 "run 4104 completed"
+handing H-7; hfile H-7 7 "typecheck: pass"; printf '%s\n' '{"ticket":"H-7","lane":"A","unknowns":[],"existing_coverage":[]}' > "$T/state-h/triage/H-7.json";q set H-7 handoff_stage=7; q park H-7 "waiting on e2e run 4104"; q clears-when H-7 "run 4104 completed"
 printf '#!/bin/sh\ncase "$1 $2" in "run view") echo "{\\"status\\":\\"completed\\",\\"conclusion\\":\\"success\\"}" ;; esac\nexit 0\n' > "$T/stub/gh"
 out=$(node "$B/pass.mjs" 2>&1)
 printf '#!/bin/sh\nexit 0\n' > "$T/stub/gh"
 check "DS-349 AC8 the finished run requeues it with no person, and its next session spawns" 'echo "$out" | grep -q "H-7: \"Actions run 4104 completed, conclusion success\" holds: requeued" && [ "$(field H-7 state)" = "\"running\"" ]'
 check "DS-349 AC8 its briefing names the park and the run's conclusion" 'brief H-7 | grep -qF "## What cleared your last park" && brief H-7 | grep -qF "The last round parked on: waiting on e2e run 4104" && brief H-7 | grep -qF "A pass found it settled: Actions run 4104 completed, conclusion success."'
+check "issue-1771 AC2/AC4 a triage record with no existing coverage briefs no such section" '! brief H-7 | grep -qF "## Existing coverage"'
 check "DS-349 the note is cleared once a session has it" '[ "$(field H-7 cleared)" = null ]'
 q set H-7 state=done
 
