@@ -75,6 +75,7 @@ const WHAT = Object.freeze({
   'question-handling': 'Decides whether a parked ticket’s question is pushed to you at once or waits for the digest',
   'handoff-threshold': 'Sets how full a worker’s context gets before it hands off to a fresh session',
   ledger: 'Records every queue change in a ticket log beside queue.json',
+  'liveness-lock-aware': 'Stops flagging a worker as not progressing while it only waits on its tests',
 });
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -725,6 +726,7 @@ const OFF = Object.freeze({
   'worker-model': 'Workers stay on their usual model',
   ledger: 'Queue changes are not logged beside queue.json',
   'ledger-record': 'queue.json is not restored from the ticket log',
+  'liveness-lock-aware': 'A worker waiting on its suite or the test lock is still flagged as not progressing',
 });
 const idPart = (s) => String(s ?? '').replace(/[^A-Za-z0-9_-]/g, '-');
 const decideId = (a) => `decide-${idPart(a.lever)}-${idPart(a.repo)}`;

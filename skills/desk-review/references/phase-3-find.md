@@ -39,6 +39,10 @@ seat's prompt and codex's brief carry it verbatim, straight after the bar and §
 **It only adds checks**: a finding it prompts is classed and counted by the bar like any other, and
 nothing in it removes, softens or reclassifies a rule of the bar or the review-asks. Where a line
 seems to, the bar wins. The report header then adds `· learned: <n> checks`.
+Run that command on its own, never joined to another with `;`, `&&` or a pipe: a worker's
+allow-list covers it alone, and a joined call is refused whole. Where it is still refused or fails,
+the run goes on without learned checks and the header adds `· learned: skipped (<the refusal or
+error, one line>)` in their place. Never leave the step out without that line.
 
 **A seat that dies is partial coverage, never a clean seat.** A finder, Bea, the simplicity finder or
 codex that errors, times out, or answers with neither `FINDING` blocks nor `NO FINDINGS`: re-run it
