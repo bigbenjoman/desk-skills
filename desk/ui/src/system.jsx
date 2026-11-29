@@ -20,6 +20,7 @@ const BUTTON = {
   primary: 'border-primary bg-primary text-primary-fg',
   outline: 'border-border bg-background text-foreground',
   secondary: 'border-border bg-secondary text-secondary-fg',
+  destructive: 'border-destructive bg-destructive text-destructive-fg',
 };
 export function Button({ variant = 'secondary', className = '', ...props }) {
   return (
