@@ -111,6 +111,12 @@ export const stillMissing = (recorded, m) => !m?.head || !recorded.some((l) => l
   && m.head.startsWith(String(l.head)) && (!m.reviewer || l.reviewer === m.reviewer));
 const noteKey = (n) => JSON.stringify([n.run ?? null, n.findings_missing ?? n.findings_unreadable]);
 
+// Ticket `key`'s latest PR review line (reviewer pr, not one recordCarry wrote), or null: the findings
+// the cloud cap compares between cloud and local tickets (cloud-cap.mjs).
+export function latestPrFindings(state, key) {
+  return readJsonl(findingsPath(state, key)).filter((l) => l?.reviewer === 'pr' && !l.from).pop() ?? null;
+}
+
 // Records what one worker log shows: its rounds' lines in the findings file and its missing or
 // unreadable ones in the run record, each once however often the log is read. Never throws: a
 // record that cannot be written never stops a pass. Returns {added, missing, unreadable}.

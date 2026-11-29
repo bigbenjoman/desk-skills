@@ -3,7 +3,9 @@
 // figure the Levers page, the desk-q Levers line and the digest show, with the age of each input and
 // the honesty rules already applied, so no renderer words a result on its own.
 //
-//   node levers-view.mjs build      writes view.json and build.json, and prints where; a build
+//   node levers-view.mjs build      writes view.json, one slice per page under view/ (levers-slices.mjs),
+//                                   build.json and the Changes page's slices (view/changes-<n>.json),
+//                                   and prints where; a build
 //                                   another process is running is waited for first
 //                                   (`levers-view build` on PATH runs the same)
 //   node levers-view.mjs render     writes the Levers page, index.html, from view.json beside it
@@ -14,20 +16,25 @@
 // repo's state folder and each named batch's its supervisor.json, health.json and post-merge.jsonl;
 // plus the machine-wide ~/.desk-autopilot/levers/pooled-evals.jsonl, and each repo's change log
 // (desk-changes.mjs: git on its primary checkout, its config backups). A line that does not parse makes
-// the panels that read its file `error`, naming the file and line, and the rest build.
+// the panels that read its file `error`, naming the file and line, and the rest build. The one file it
+// writes as it builds is its own cache of each merged ticket's spend, levers/change-spend.json
+// (spendMemo), so a build re-reads only the worker logs that changed.
 //
 // The honesty rules: no verdict below the minimum sample in the smaller arm; every effect carries its
 // 90% interval and n; a point estimate is hidden below 10 per arm; a guardrail may read breached early
 // but never ok early; cost is worded against its non-inferiority margin, and a saving is stated only
 // for an adopted lever whose whole interval is under 1.00; unknown is null, never 0.
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HOME, BATCHES_DIR, configuredRepos, deskConfigRoot, isNone, leverRow, localDay, repoConfigValue, repoConfigValues, repoDirs, rowStates, shownNames } from './desk-env.mjs';
-import { changeLog } from './desk-changes.mjs';
-import { REGISTRY, DECISION_RULE, KEPT_STATES as KEPT, PAIR_CHOICES, decideChoices, isValued, preconditions, reasonWording, repoValuesOf, unassignableText } from './lever-registry.mjs';
+import { changeLog, costRecorded } from './desk-changes.mjs';
+import { changesSlices } from './changes-slices.mjs';
+import { DAY_MS, addDays, addMonths, keyMs, monthOf, weekStart } from './day-keys.mjs';
+import { REGISTRY, DECISION_RULE, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, PAIR_CHOICES, TESTING_STATES, decideChoices, fixTriesLimit, isValued, preconditions, reasonWording, repoValuesOf, unassignableText } from './lever-registry.mjs';
 import { parseBaseline } from './bench-report.mjs';
-import { ageWords, renderPage } from './levers-page.mjs';
+import { ageWords, dayLabel, renderPage } from './levers-page.mjs';
 import { reworkSummary } from './rework.mjs';
 import { withDirLock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
 import { isStateChange, spendsNeedsYou } from './lever-log.mjs';
@@ -35,9 +42,13 @@ import { pairAsked, pairTrial } from './levers-auto.mjs';
 import * as MS from './merge-stages.mjs';
 import * as RM from './review-misses.mjs';
 import * as ST from './stuck-time.mjs';
-import { listBatches } from './batches.mjs';
+import { allBatches, listBatches } from './batches.mjs';
+import { readQueue } from './batch-state.mjs';
+import { everyTicket } from './queue-store.mjs';
+import { workerLogs } from './worker-cost.mjs';
 import { excludedWhy, priorRevertsOf, revertTarget } from './levers-evaluate.mjs';
-import { ticketHours, timeMissing } from './phase0-report.mjs';
+import { inputsOf, leverTally, writeSlices } from './levers-slices.mjs';
+import { ticketHours, ticketSpend, timeMissing } from './phase0-report.mjs';
 import { quantile } from './quantile.mjs';
 
 export const VERSION = 1;
@@ -49,10 +60,8 @@ export const POINT_MIN_N = 10;
 // How far, in percent, time per ticket must move from before levers for the verdict to name it.
 const TIME_NAMED_PCT = 1;
 const WEEK_DAYS = 7;
-const DAY_MS = 86_400_000;
 // Events the change list shows: every automatic or manual change, not the per-ticket assignments.
 const CHANGE_KINDS = Object.freeze(['transition', 'trip', 'ramp', 'override', 'freeze', 'thaw', 'row_change', 'fp_reset', 'evidence_incomplete', 'pair']);
-const TESTING = Object.freeze(['trial']);
 
 export const autopilotRoot = () => join(HOME, '.desk-autopilot');
 export const leversDir = (root = autopilotRoot()) => join(root, 'levers');
@@ -241,30 +250,29 @@ export function inputFiles({ root = autopilotRoot(), configRoot = deskConfigRoot
 
 // ---- dates, in the person's own time zone ---------------------------------------------------------------
 const dayKey = localDay;
-const keyMs = (k) => Date.UTC(Number(k.slice(0, 4)), Number(k.slice(5, 7)) - 1, Number(k.slice(8, 10)));
-const addDays = (k, n) => new Date(keyMs(k) + n * DAY_MS).toISOString().slice(0, 10);
-const weekStart = (k) => addDays(k, -((new Date(keyMs(k)).getUTCDay() + 6) % 7));
-const monthOf = (k) => k.slice(0, 7);
-const addMonths = (m, n) => { const d = new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)) - 1 + n, 1)); return d.toISOString().slice(0, 7); };
 
 // ---- the per-ticket rows -----------------------------------------------------------------------------------
 // Each evidence file is one lever's evaluation: its copy of a ticket carries that lever's own fields, the
 // arm it drew (`on`, `arm`) and why that lever left it out (`excluded`, fp_reset when the lever's code
 // changed). The fleet-wide figures want the ticket itself, so each ticket is one row: the copy from the
-// newest evaluation (files read oldest first, by when each was written and then by name), with those
+// newest evaluation (files ordered by when each was written and then by name), with those
 // per-lever fields dropped and `excluded` only for a reason that holds for every lever (excludedWhy with
 // no lever: a pin mismatch, an incomplete cost). `day` is the day it was admitted, `merged_day` the day it
 // merged, in `tz`.
 const LEVER_FIELDS = ['on', 'arm', 'excluded'];
 function ticketRows(repos, tz) {
   const files = repos.flatMap((r) => r.evidence.map((f) => ({ ...f, repo: r }))).sort((a, b) => (a.at ?? '').localeCompare(b.at ?? '') || (a.file ?? '').localeCompare(b.file ?? ''));
+  // Newest copy first, so each ticket's row is made once, from the copy that wins.
   const byTicket = new Map();
-  for (const f of files) for (const row of f.rows) {
+  for (const f of files.reverse()) for (let i = f.rows.length - 1; i >= 0; i--) {
+    const row = f.rows[i];
     if (!row.key || !row.admitted_at || Number.isNaN(Date.parse(row.admitted_at))) continue;
-    const ticket = Object.fromEntries(Object.entries(row).filter(([k]) => !LEVER_FIELDS.includes(k)));
+    const k = `${row.slug ?? f.repo.slug}|${row.batch ?? ''}|${row.key}`;
+    if (byTicket.has(k)) continue;
+    const ticket = Object.fromEntries(Object.entries(row).filter(([key]) => !LEVER_FIELDS.includes(key)));
     const why = excludedWhy(ticket, null, null);
     const merged = row.merged_at && !Number.isNaN(Date.parse(row.merged_at)) ? dayKey(Date.parse(row.merged_at), tz) : null;
-    byTicket.set(`${row.slug ?? f.repo.slug}|${row.batch ?? ''}|${row.key}`, {
+    byTicket.set(k, {
       ...ticket, slug: row.slug ?? f.repo.slug, repo: f.repo.name, day: dayKey(Date.parse(row.admitted_at), tz), merged_day: merged, ...(why ? { excluded: why } : {}),
     });
   }
@@ -275,7 +283,7 @@ function ticketRows(repos, tz) {
 // A ticket counts unless a ticket-wide reason leaves it out; that reason includes an incomplete cost, so
 // every metric reads the same tickets.
 const counted = (r) => !r.excluded;
-const costed = (r) => counted(r) && Number.isFinite(r.cost);
+const costed = (r) => counted(r) && costRecorded(r.cost);
 // The per accepted ticket metrics read merged tickets only, the population their baseline counts;
 // an admitted ticket still in flight or never run would pull the mean down and read as a saving. Each
 // is keyed by the day its ticket merged: keyed by admission, a day's point would hold only the tickets
@@ -302,46 +310,84 @@ export const METRICS = Object.freeze({
     of: (rs) => { const n = sumOver(rs, 'starts'); return n ? sumOver(rs, 'denials') / n : null; },
     base: (b) => (b?.denials != null && b?.starts ? b.denials / b.starts : null), basis: 'per start',
   },
-  fixes: { title: 'Fix tries per ticket', unit: 'fix tries', keyed_by: 'merged_at', over: (rows) => rows.filter(accepted).filter(counted).filter((r) => Number.isFinite(r.fix_tries)), of: (rs) => mean(rs.map((r) => r.fix_tries)), base: (b) => b?.fix_tries ?? null, basis: 'per accepted ticket' },
+  fixes: { title: 'Fix tries per ticket', unit: 'fix tries', keyed_by: 'merged_at', limited: true, over: (rows) => rows.filter(accepted).filter(counted).filter((r) => Number.isFinite(r.fix_tries)), of: (rs) => mean(rs.map((r) => r.fix_tries)), base: (b) => b?.fix_tries ?? null, basis: 'per accepted ticket' },
 });
 const pct = (a, b) => (a == null || b == null || b === 0 ? null : round(((a - b) / b) * 100, 1));
 const val = (v) => round(v, 4);
 
+// Why a figure is null, in words: before desk's first recorded day, a period with no tickets, one
+// whose merged tickets none recorded what the metric reads, or one whose merged tickets were all left
+// out (an incomplete cost, say).
+const noData = (first) => (first == null ? 'no data yet' : `no data before ${dayLabel(first)}`);
+const NO_TICKETS = 'no tickets merged';
+const NOT_RECORDED = 'tickets merged, none with this figure recorded';
+const ALL_EXCLUDED = 'tickets merged, every one left out of the figures';
+const NO_BASELINE = 'no baseline recorded';
+const NO_ADMITTED = 'no tickets admitted';
+const NO_ADMITTED_COST = 'tickets admitted, none with their cost recorded';
+const ADMITTED_EXCLUDED = 'tickets admitted, every one with a cost left out of the figures';
+// Why a percentage change of `a` (a point) against `b` (a point, or the baseline) is null.
+const pctWhy = (a, b) => (a.value == null ? a.reason : b.value == null ? b.reason : b.exact === 0 ? 'nothing to compare with: the earlier figure is 0' : null);
+// A metric's limit: the fix tries guardrail's rate ratio over the baseline. The page and the overview
+// verdict both judge against this one figure.
+const FIX_LIMIT = GUARDRAILS['fix-tries-parks'];
+function limitOf(metric, base) {
+  if (!metric.limited) return null;
+  const ratio = FIX_LIMIT.margin.max_rate_ratio;
+  return base == null ? { value: null, reason: NO_BASELINE, ratio } : { value: fixTriesLimit(base), ratio, basis: `${ratio} × before levers` };
+}
+
 // One metric's 30 daily points ending yesterday, 6 weekly points ending last week, 12 monthly points
-// ending this month, its baseline and its nine callouts. A point with no tickets, or before the first
-// recorded day, is null. A metric with `missing` carries the tickets it left out, by reason; one with
+// ending this month, its baseline, its limit (fix tries only) and its nine callouts. A point with no
+// tickets, or before the first recorded day, is null with a `reason`; `reasons` says the same for
+// each null callout. A metric with `missing` carries the tickets it left out, by reason; one with
 // `base_why` says why its baseline is null.
 function trend(metric, rows, base, today, first, baseWhy = null) {
   const mine = metric.over(rows);
+  const merged = rows.filter(accepted);
   const at = (pred) => mine.filter((r) => pred(r.merged_day));
-  const point = (pred, before) => (first == null || before < first ? null : val(metric.of(at(pred))));
+  const point = (pred, before) => {
+    if (first == null || before < first) return { value: null, reason: noData(first) };
+    const exact = metric.of(at(pred));
+    const v = val(exact);
+    if (v != null) return { value: v, exact };
+    const there = merged.filter((r) => pred(r.merged_day));
+    return { value: null, reason: !there.length ? NO_TICKETS : there.some(counted) ? NOT_RECORDED : ALL_EXCLUDED };
+  };
   const yesterday = addDays(today, -1);
-  const daily = Array.from({ length: 30 }, (_, i) => addDays(yesterday, i - 29)).map((d) => ({ date: d, value: point((x) => x === d, d) }));
+  const daily = Array.from({ length: 30 }, (_, i) => addDays(yesterday, i - 29)).map((d) => ({ date: d, ...point((x) => x === d, d) }));
   const thisWeek = weekStart(today);
-  const weekly = Array.from({ length: 6 }, (_, i) => addDays(thisWeek, (i - 6) * WEEK_DAYS)).map((w) => ({ week: w, value: point((x) => x >= w && x < addDays(w, WEEK_DAYS), addDays(w, WEEK_DAYS - 1)) }));
+  const weekly = Array.from({ length: 6 }, (_, i) => addDays(thisWeek, (i - 6) * WEEK_DAYS)).map((w) => ({ week: w, ...point((x) => x >= w && x < addDays(w, WEEK_DAYS), addDays(w, WEEK_DAYS - 1)) }));
   const month = monthOf(today);
-  const monthly = Array.from({ length: 12 }, (_, i) => addMonths(month, i - 11)).map((m) => ({ month: m, value: point((x) => monthOf(x) === m && x < today, `${m}-31`) }));
-  const day = daily.at(-1).value;
-  const lastWeek = weekly.at(-1).value;
-  const mtd = monthly.at(-1).value;
-  const toDate = first == null ? null : val(metric.of(at((x) => x < today)));
+  const monthly = Array.from({ length: 12 }, (_, i) => addMonths(month, i - 11)).map((m) => ({ month: m, ...point((x) => monthOf(x) === m && x < today, `${m}-31`) }));
+  const toDate = first == null ? { value: null, reason: noData(first) } : point((x) => x < today, today);
+  // Every percentage compares the `exact` figures, never the four-place ones shown: a small figure
+  // (denials per start) rounded first would read a change as none, or no change as one.
+  const baseline = base == null ? { value: null, reason: baseWhy ?? NO_BASELINE } : { value: val(base), exact: base };
   const lastWeekStart = addDays(thisWeek, -WEEK_DAYS);
   const counts = {
     yesterday: at((x) => x === yesterday).length, last_week: at((x) => x >= lastWeekStart && x < thisWeek).length,
     mtd: at((x) => monthOf(x) === month && x < today).length, to_date: at((x) => x < today).length,
   };
+  const pts = {
+    yesterday: daily.at(-1), dod_pct: [daily.at(-1), daily.at(-2)],
+    last_week: weekly.at(-1), wow_pct: [weekly.at(-1), weekly.at(-2)], last_week_vs_before_pct: [weekly.at(-1), baseline],
+    mtd: monthly.at(-1), mom_pct: [monthly.at(-1), monthly.at(-2)],
+    to_date: toDate, to_date_vs_before_pct: [toDate, baseline],
+  };
+  const callouts = Object.fromEntries(Object.entries(pts).map(([k, p]) => [k, Array.isArray(p) ? pct(p[0].exact, p[1].exact) : p.value]));
+  const shown = ({ exact: _exact, ...p }) => p;
+  const reasons = Object.fromEntries(Object.entries(pts).filter(([k]) => callouts[k] == null).map(([k, p]) => [k, Array.isArray(p) ? pctWhy(...p) : p.reason]));
   const left = metric.missing ? metric.missing(rows) : null;
   const excluded = left ? { total: left.length, by_reason: Object.fromEntries([...new Set(left)].sort().map((k) => [k, left.filter((x) => x === k).length])) } : null;
   return {
     title: metric.title, unit: metric.unit, first_recorded: first, keyed_by: metric.keyed_by, counts, ...(excluded ? { excluded } : {}),
-    baseline: { value: base == null ? null : val(base), basis: metric.basis, ...(metric.base_why ? { why: base == null ? baseWhy : null } : {}) },
-    daily, weekly, monthly,
-    callouts: {
-      yesterday: day, dod_pct: pct(day, daily.at(-2).value),
-      last_week: lastWeek, wow_pct: pct(lastWeek, weekly.at(-2).value), last_week_vs_before_pct: pct(lastWeek, base),
-      mtd, mom_pct: pct(mtd, monthly.at(-2).value),
-      to_date: toDate, to_date_vs_before_pct: pct(toDate, base),
+    baseline: {
+      value: baseline.value, basis: metric.basis, ...(baseline.reason ? { reason: baseline.reason } : {}),
+      ...(metric.base_why ? { why: base == null ? baseWhy : null } : {}),
     },
+    limit: limitOf(metric, baseline.value),
+    daily: daily.map(shown), weekly: weekly.map(shown), monthly: monthly.map(shown), callouts, reasons,
   };
 }
 
@@ -391,6 +437,18 @@ export function missingView(paths) {
 // changing), for one repo on one day, as one event naming each lever. A merged event cites no one
 // lever's evaluation, and its `missing` is every copy's. Decisions are never merged.
 const PER_LEVER = Object.freeze(['evidence_incomplete', 'fp_reset']);
+// A machine-wide change (a freeze, a thaw) is written to every repo's log, each copy with its own id
+// and `repo: '*'`: it is one change, so one copy is kept.
+function onceMachineWide(events) {
+  const seen = new Set();
+  return events.filter((e) => {
+    if (e.repo !== '*') return true;
+    const k = `${e.kind}|${e.at}|${e.reason_code}|${e.reason}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
 function mergePerLever(events, tz) {
   const out = [];
   const byKey = new Map();
@@ -419,7 +477,6 @@ function mergePerLever(events, tz) {
 
 // A trip's own-step error as levers-trips.mjs writes it: "<step> exited <n>", then anything after a colon.
 const STEP_ERROR = /^(.+?) exited (\d+)(?::|$)/;
-const LEVER_OFF = Object.freeze(['reverted', 'frozen']);
 
 // What the person decides on lever needs-you item `e`, given the repo's log events `before` it and `all`
 // of them: the lever's state change that raised it where that turned the lever off (with the step and
@@ -435,7 +492,7 @@ function decisionView({ e, before, all, repo, base }) {
   const reg = REGISTRY[e.lever];
   if (!reg) return {};
   const last = before.filter((x) => isStateChange(x, e.lever)).at(-1);
-  const off = LEVER_OFF.includes(last?.to) ? last : null;
+  const off = OFF_STATES.includes(last?.to) ? last : null;
   const step = off?.kind === 'trip' ? STEP_ERROR.exec(String(off.error ?? '')) : null;
   const file = e.evidence_file ?? off?.evidence_file ?? null;
   const reverts = priorRevertsOf(all, e.lever);
@@ -627,9 +684,11 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
       eval_id: e.eval_id ?? null, evidence_file: e.evidence_file ?? null, decision_id: e.decision_id ?? null, desk_commit_range: e.desk_commit_range ?? null,
       evidence: ev ? evalEvidence(ev, DECISION_RULE.min_per_arm[REGISTRY[ev.lever]?.layer] ?? null) : null,
       ...(Array.isArray(e.missing) ? { missing: missingView(e.missing) } : {}),
+      // A pair trial's change names both its levers, so each lever's own history shows it.
+      ...(e.pair && Array.isArray(e.levers) ? { levers: [...e.levers].sort() } : {}),
     };
   }));
-  const changesAll = mergePerLever(changesRaw, tz).sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || (a.repo < b.repo ? -1 : 1));
+  const changesAll = mergePerLever(onceMachineWide(changesRaw), tz).sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || (a.repo < b.repo ? -1 : 1));
   const week = changesAll.filter((e) => Date.parse(e.at) >= weekAgo);
   const changes = panel(week.length ? 'ok' : 'empty', { events: week, all: changesAll }, errs(repos.map((r) => r.log)));
 
@@ -659,17 +718,25 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
 
   // P3 cost per admitted ticket.
   const window = (from, to) => rows.filter((r) => Date.parse(r.admitted_at) >= from && Date.parse(r.admitted_at) < to);
-  const usdPer = (rs) => round(usdMean(rs), 2);
+  // A period's tickets admitted and their mean cost, or null with the reason: none admitted, none with
+  // a cost, or every one with a cost left out (a pin mismatch, say).
+  const perAdmitted = (rs) => {
+    const usd = round(usdMean(rs), 2);
+    const why = !rs.length ? NO_ADMITTED : rs.some((r) => costRecorded(r.cost)) ? ADMITTED_EXCLUDED : NO_ADMITTED_COST;
+    return { admitted: rs.length, usd_per_admitted: usd, ...(usd == null ? { reasons: { usd_per_admitted: why } } : {}) };
+  };
   const thisWeek = window(weekAgo, now);
   const perRepo = repos.map((r) => {
     const mine = thisWeek.filter((x) => x.slug === r.slug);
-    return { repo: r.name, admitted: mine.length, merged: mine.filter((x) => x.merged_at).length, usd_per_admitted: usdPer(mine), cost_incomplete: mine.filter((x) => x.excluded === 'cost_incomplete').length };
+    const { admitted, ...usd } = perAdmitted(mine);
+    return { repo: r.name, admitted, merged: mine.filter((x) => x.merged_at).length, ...usd, cost_incomplete: mine.filter((x) => x.excluded === 'cost_incomplete').length };
   });
   const savings = cells.flatMap((l) => l.cells.filter((c) => c.cost?.saving_usd).map((c) => ({ lever: l.lever, repo: c.repo, ...c.cost.saving_usd })));
   const cost = panel(thisWeek.length ? 'ok' : 'empty', {
-    this_week: { admitted: thisWeek.length, usd_per_admitted: usdPer(thisWeek) },
-    weeks_before: [1, 2, 3, 4].map((k) => { const rs = window(weekAgo - k * WEEK_DAYS * DAY_MS, weekAgo - (k - 1) * WEEK_DAYS * DAY_MS); return { admitted: rs.length, usd_per_admitted: usdPer(rs) }; }),
+    this_week: perAdmitted(thisWeek),
+    weeks_before: [1, 2, 3, 4].map((k) => perAdmitted(window(weekAgo - k * WEEK_DAYS * DAY_MS, weekAgo - (k - 1) * WEEK_DAYS * DAY_MS))),
     baseline: baseline ? { usd: baseline.cost, input_tokens: baseline.input_tokens, output_tokens: baseline.output_tokens, tickets: baseline.tickets_costed, window: baseline.window, label: baseline.label, file: baseline.file } : null,
+    ...(baseline ? {} : { reasons: { baseline: NO_BASELINE } }),
     per_repo: perRepo, savings,
   }, [...rowErrors, ...errs(repos.map((r) => r.evals), baseRead)]);
 
@@ -678,10 +745,11 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   const trends = panel(rows.length ? 'ok' : 'empty', { first_recorded: first, metrics }, [...rowErrors, ...errs(baseRead)]);
 
   // The desk-q line.
-  const evalCells = cells.flatMap((l) => l.cells.filter((c) => c.sample).map((c) => ({ lever: l.lever, ...c })));
-  const testing = new Set(evalCells.filter((c) => TESTING.includes(c.state)).map((c) => c.lever));
-  const kept = new Set(evalCells.filter((c) => KEPT.includes(c.state)).map((c) => c.lever));
-  const early = evalCells.filter((c) => TESTING.includes(c.state) && c.sample.n != null).sort((a, b) => a.sample.n / a.sample.min - b.sample.n / b.sample.min)[0] ?? null;
+  const tally = leverTally(repoView, cells);
+  const evalCells = tally.cells;
+  const testing = new Set(tally.testing);
+  const kept = new Set(tally.kept);
+  const early = tally.ranked.at(-1) ?? null;
   const lineErrors = errs(repos.map((r) => r.evals), repos.map((r) => r.log), repos.map((r) => r.configRead), baseRead, rowErrors.map((error) => ({ error })));
   const common = { on_auto: status.on_auto, repos: repos.length, pinned: pinnedList };
   const vsBefore = metrics.cost.callouts.last_week_vs_before_pct;
@@ -693,14 +761,17 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   if (lineErrors.length) line = { state: 'broken', error: lineErrors[0], ...common };
   else if (!testing.size && !kept.size) line = { state: 'today', ...common, needs_you: leverItems.length };
   else if (leverItems.length) line = { state: 'needs_you', ...common, ...figures };
-  else if (!kept.size && evalCells.every((c) => !TESTING.includes(c.state) || c.sample.n == null || c.sample.n < c.sample.min)) {
+  else if (!kept.size && evalCells.every((c) => !TESTING_STATES.includes(c.state) || c.sample.n == null || c.sample.n < c.sample.min)) {
     line = { state: 'early', ...common, testing: testing.size, smaller_arm: early ? { n: early.sample.n, min: early.sample.min } : null };
   } else line = { state: 'working', ...common, ...figures };
 
+  const memo = changeLogs ? null : spendMemo(join(leversDir(root), SPEND_FILE));
+  const changeLogView = changeLogPanel(repos, changeLogs ?? ((r) => readChangeLog(r, configRoot, now, tz, memo)), tz);
+  memo?.save();
   return {
     v: VERSION, generated_at: new Date(generatedAt).toISOString(), tz,
     repos: repoView, baseline,
-    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogPanel(repos, changeLogs ?? ((r) => readChangeLog(r, configRoot, now)), tz), overhead, data_quality: dataQuality, trends, merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report') },
+    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report') },
     line,
   };
 }
@@ -729,16 +800,73 @@ function armPanel(repos, latest, key) {
   };
 }
 
+// How many days back from `now` the change log reads so the charts' first day, 30 calendar days before
+// `today`, is read whole: from that day's UTC midnight less 14 hours, the earliest any zone's midnight
+// for that date falls, so neither the zone's offset nor a clock change between then and now cuts it.
+const EARLIEST_MIDNIGHT_MS = 14 * 3_600_000;
+export const changeLogDays = (now, today) => (now - (keyMs(addDays(today, -30)) - EARLIEST_MIDNIGHT_MS)) / DAY_MS;
+
 // One repo's change log (desk-changes.mjs) over the 30 days the trend charts show, read from its §2
-// Primary repo root against its own default branch, ticket key pattern and config. A repo with no root
-// configured has none to read; one whose read fails is an error naming the root. -> { log, error }
-function readChangeLog(r, configRoot, now) {
+// Primary repo root against its own default branch, ticket key pattern and config, `changeLogDays` back,
+// its tickets' spend through `memo` (spendMemo). A repo with no root configured has none to read; one
+// whose read fails is an error naming the root. -> { log, error }
+function readChangeLog(r, configRoot, now, tz, memo) {
   const { root } = repoDirs(r.slug, configRoot);
   if (!root) return { log: null, error: null };
   const value = (id) => { const v = repoConfigValue(r.slug, id, configRoot); return v && !isNone(v) ? v : null; };
   try {
-    return { log: changeLog({ slug: r.slug, now, root, ref: `origin/${value('default-branch') ?? 'main'}`, pattern: value('ticket-pattern'), configPath: r.config }), error: null };
+    const batches = allBatches(r.slug);
+    return { log: changeLog({ slug: r.slug, now, days: changeLogDays(now, dayKey(now, tz)), root, ref: `origin/${value('default-branch') ?? 'main'}`, pattern: value('ticket-pattern'), configPath: r.config, batches, tickets: mergedSpend(r.slug, batches, now, memo) }), error: null };
   } catch (e) { return { log: null, error: { file: root, line: null, message: e.message } }; }
+}
+
+// Each merged ticket of `batches` admitted before `now`, as the change log figures a change by:
+// { key, merged_at, cost, cost_complete }, its spend phase0-report's (ticketSpend). Reading a ticket's
+// spend parses all its worker logs, so it is kept in `memo` under the ticket's queue entry and the
+// names, sizes and times of its logs, and read again only when one of those changes.
+export function mergedSpend(slug, batches, now, memo) {
+  const out = [];
+  for (const b of batches) {
+    let q;
+    try { q = readQueue(b.queue); } catch { continue; }
+    for (const t of Object.values(everyTicket(q))) {
+      const at = Date.parse(t.added_at);
+      if (!t.merged_at || !(at >= 0 && at < now)) continue;
+      const logs = workerLogs(b.state, t.key, t.added_at).map((f) => { try { const s = statSync(f); return `${f}\t${s.size}\t${s.mtimeMs}`; } catch { return `${f}\t-`; } });
+      const sig = createHash('sha256').update(JSON.stringify(t)).update(logs.sort().join('\n')).digest('hex').slice(0, 16);
+      const k = `${slug}|${b.name ?? ''}|${t.key}`;
+      out.push({ key: t.key, merged_at: t.merged_at, ...(memo.get(k, sig) ?? memo.put(k, sig, ticketSpend(b.state, t))) });
+    }
+  }
+  return out;
+}
+
+// The spend mergedSpend read on earlier builds, kept in `file` as { v, tickets: { <slug|batch|key>:
+// { sig, cost, cost_complete } } }. A build that runs out of time still keeps what it read, saved every
+// few seconds while reading, so the next build carries on from it; `save` at the end keeps only the
+// tickets this build asked for.
+const SPEND_SAVE_MS = 5000;
+const SPEND_FILE = 'change-spend.json';
+export function spendMemo(file) {
+  let was = {};
+  try { was = JSON.parse(readFileSync(file, 'utf8')).tickets ?? {}; } catch { /* none yet */ }
+  const now = {};
+  let saved = Date.now();
+  const write = (tickets) => { try { writeJsonAtomic(file, { v: 1, tickets }); } catch { /* read again next build */ } saved = Date.now(); };
+  return {
+    get(k, sig) {
+      const m = was[k];
+      if (m?.sig !== sig) return null;
+      now[k] = m;
+      return { cost: m.cost, cost_complete: m.cost_complete };
+    },
+    put(k, sig, spend) {
+      now[k] = { sig, ...spend };
+      if (Date.now() - saved > SPEND_SAVE_MS) write({ ...was, ...now });
+      return spend;
+    },
+    save: () => write(now),
+  };
 }
 
 // Every repo's change log entries as one list, oldest first, each numbered from 1 in that order (the
@@ -747,6 +875,7 @@ function readChangeLog(r, configRoot, now) {
 function changeLogPanel(repos, read, tz) {
   const errors = [];
   const entries = [];
+  const clock = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   for (const r of repos) {
     const { log, error } = read(r) ?? {};
     if (error) errors.push(error);
@@ -754,7 +883,7 @@ function changeLogPanel(repos, read, tz) {
       const ms = Date.parse(e.at);
       if (Number.isNaN(ms)) continue;
       const day = dayKey(ms, tz);
-      const [h, m] = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(ms)).split(':').map(Number);
+      const [h, m] = clock.format(new Date(ms)).split(':').map(Number);
       entries.push({ ...e, repo: r.name, window_days: log.window_days ?? null, day, day_frac: round((h * 60 + m) / 1440, 4) });
     }
   }
@@ -784,14 +913,7 @@ export function buildRecord(view, ms) {
     if (had) had.panels.push(name); else errors.push({ ...e, panels: [name] });
   }
   if (view.line.state === 'broken' && !errors.some((x) => x.file === view.line.error.file && x.line === view.line.error.line)) errors.push({ ...view.line.error, panels: ['line'] });
-  return {
-    v: VERSION, generated_at: view.generated_at, duration_ms: ms,
-    inputs: {
-      supervisor: view.repos.map((r) => ({ repo: r.name, ...r.supervisor })), health: view.panels.status.health,
-      evaluation: view.panels.board.age, pooled: view.panels.board.pooled_age, post_merge: view.panels.guardrails.post_merge,
-    },
-    errors,
-  };
+  return { v: VERSION, generated_at: view.generated_at, duration_ms: ms, inputs: inputsOf(view), errors };
 }
 
 // The machine-wide lock every build of the view in `out` takes (levers-refresh.mjs's too), so two
@@ -799,8 +921,24 @@ export function buildRecord(view, ms) {
 export const buildLock = (out = leversDir()) => join(out, 'build.lock');
 const BUILD_WAIT_MS = 60_000;
 
-// Builds the view and writes view.json and build.json into `out`, under the build lock: a build
-// already running is waited for, up to `waitMs`, then this one runs. -> { view, record, files }
+// The Changes page's slices (changes-slices.mjs) as view/changes-<n>.json under `out`, compact, and any
+// higher-numbered page an earlier build left removed. Both writers of view.json call it, the build below
+// and levers-refresh.mjs. -> the files written, page 1 first
+export function writeChangesSlices(view, out, now) {
+  const dir = join(out, 'view');
+  mkdirSync(dir, { recursive: true });
+  const pages = changesSlices(view, { now });
+  const files = pages.map((p) => { const f = join(dir, `changes-${p.page}.json`); writeTextAtomic(f, `${JSON.stringify(p)}\n`); return f; });
+  for (const f of listDir(dir)) {
+    const n = /^changes-(\d+)\.json$/.exec(f)?.[1];
+    if (n && Number(n) > pages.length) rmSync(join(dir, f), { force: true });
+  }
+  return files;
+}
+
+// Builds the view and writes view.json, its per-page slices (levers-slices.mjs), build.json and the
+// Changes slices into `out`, under the build lock: a build already running is waited for, up to
+// `waitMs`, then this one runs. -> { view, record, files }
 export function build({ out = leversDir(), waitMs = BUILD_WAIT_MS, ...opts } = {}) {
   mkdirSync(out, { recursive: true });
   const held = buildLock(out);
@@ -810,7 +948,9 @@ export function build({ out = leversDir(), waitMs = BUILD_WAIT_MS, ...opts } = {
     const record = buildRecord(view, Date.now() - t0);
     const files = { view: join(out, 'view.json'), build: join(out, 'build.json') };
     writeJsonAtomic(files.view, view);
+    files.slices = writeSlices(out, view).files;
     writeJsonAtomic(files.build, record);
+    files.changes = writeChangesSlices(view, out, opts.now ?? Date.now());
     return { view, record, files };
   }, { waitMs, timeout: (pid) => new Error(`another Levers build (pid ${pid ?? '?'}) held ${held} past the ${waitMs / 1000}s wait: nothing was written`) });
 }

@@ -184,8 +184,10 @@ the end of the batch:
   §4 Typecheck, Lint and Unit tests (Jest and
   Vitest capped at §3b's test cap), each under its lock. Its result is the queue's `gate`, and its
   output is `<state>/logs/base-gate.log`.
-- **Passed** (every spec and check passed, and no spec under the acceptance directory is still
-  marked expected-fail or skipped): the promotion PR is marked ready (§3 `pr-ready`; otherwise
+- **Passed** (every spec and check passed, no spec under the acceptance directory is still
+  marked expected-fail or skipped, and none of the promotion PR's own §4 Required checks is red, its
+  review gates, the §4 State checks and desk-review verdict, set aside while it is a draft, since
+  they pass only once it leaves draft): the promotion PR is marked ready (§3 `pr-ready`; otherwise
   `WAITING ON YOU` says to undraft it) and the report gives its link. Merging it is the person's.
   Only the last slice's pass offers the `close-out:` line. Once a child no gate has covered merges
   into the base, the pass puts the PR back in draft (`gh pr ready --undo`), whoever undrafted it,
