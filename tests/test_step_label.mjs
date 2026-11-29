@@ -32,7 +32,7 @@ const label = (q) => stepLabel(q, steps)?.kind ?? null;
 
 t('every §4 command row, Check builds and Live reads entry is a host command, by its command text',
   steps.host.map((s) => `${s.row}: ${s.cmd}`),
-  ['Lint: pnpm lint', 'Unit tests: bash tests/run.sh', 'Typecheck: uv run mypy .', 'Check builds: ./scripts/ensure-flows-image.sh', 'Live reads: ./scripts/fetch-gateway-models.sh staging']);
+  ['Typecheck: uv run mypy .', 'Lint: pnpm lint', 'Unit tests: bash tests/run.sh', 'Check builds: ./scripts/ensure-flows-image.sh', 'Live reads: ./scripts/fetch-gateway-models.sh staging']);
 t('a Merge holds item with a routine is a follow step; one with none is not',
   steps.follow.map((s) => s.cmd), ['./scripts/build-lambda-images-local.sh']);
 t('AC2 no routine is a follow step where §3 merge-hold-routine is not yes: the merge driver runs none',
