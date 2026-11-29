@@ -146,7 +146,7 @@ import { START_TRIES_MAX } from './base-fix.mjs';
 import { describeCond } from './clears-when.mjs';
 import { readRecord as templatesRecord, check as templatesCheck } from './repo-templates.mjs';
 import { landedPr } from './post-merge.mjs';
-import { promotionPr, readQueue, isHeld, heldBehindOf, spinePark, planPark, openQuestion, sessionPark, neverStep, noWorkerWork, personOnlyStep, moveTarget, targetsText, moveOffer, prStatusOf, shippedSet, ownPr, mergedTailPr, mergedTailSteps, gitHold, gitHeld, triageGate, triagePark as parkedAtTriage, holdsKept, epicBatch, promotedAt, unpromotedHolds, promotionState, designParkUrls, EXIT, planFirst, planFirstWaits, planFirstPutOff } from './batch-state.mjs';
+import { promotionPr, readQueue, isHeld, heldBehindOf, spinePark, planPark, openQuestion, sessionPark, neverStep, noWorkerWork, personOnlyStep, moveTarget, targetsText, moveOffer, prStatusOf, shippedSet, ownPr, mergedTailPr, mergedTailSteps, gitHold, gitHeld, triageGate, triagePark as parkedAtTriage, holdsKept, epicBatch, promotedAt, unpromotedHolds, promotionState, designParkUrls, EXIT, planFirst, planFirstWaits, planFirstPutOff, approveOf } from './batch-state.mjs';
 import { snapshotOf, savedAt, canonicalUrl } from './desk-design.mjs';
 import { promotionTitle } from './pass/promotion-pr.mjs';
 import { blockersOf } from './queue-states.mjs';
@@ -154,7 +154,7 @@ import { dayAndTime } from './desk-q-eta.mjs';
 import { browserSignins, reviewerRecord } from './health.mjs';
 import { PAGE_RESUMES, readUploadQueue, SIGNIN_CMD, uploadPause, waitingPrs } from './upload-queue.mjs';
 import { sessionFile } from './find-playwright.mjs';
-import { gateHeldAt, loadRepos, shownRepos, holdOf, holdShown, heldDraft, heldAsks, resolveRepo, resumeOf, needsSession, queueRun, checkoutOf, timeOf, needsRows, needText, prWhy, andList, capital, keysOf, triageOf, usageHoldOf, stuckOf, behindPrs, worktreeBusy,worktreeBusyText, busyPark, outsideOf, JIRA_CATEGORY, personStepOf, inputAge, mtimeOf, sessionStalled, unmergedBlockers, throughOnRecord, BATCH_MERGES, HOLD_CAVEAT, batchMerging, shownState } from './desk-q-model.mjs';
+import { gateHeldAt, loadRepos, shownRepos, holdOf, holdShown, heldDraft, heldAsks, resolveRepo, resumeOf, needsSession, queueRun, checkoutOf, timeOf, needsRows, needText, prWhy, andList, capital, keysOf, triageOf, usageHoldOf, stuckOf, behindPrs, worktreeBusy,worktreeBusyText, busyPark, outsideOf, JIRA_CATEGORY, personStepOf, inputAge, mtimeOf, sessionStalled, unmergedBlockers, throughOnRecord, BATCH_MERGES, HOLD_CAVEAT, batchMerging, shownState, ghRepoOf } from './desk-q-model.mjs';
 import { answer, override, readDecisions, openQuestions, PRODUCTION_BROKEN, repoCheckinTimes } from './digest.mjs';
 import { addPutOff, putOffEntry, notNowPath, readRegister, lookup, changedLine, changes, inputsHash, questionKey, addClaim, claimOf, clearClaim } from './not-now.mjs';
 import { claimHoursOf, claimLive, transcriptOf, SESSION_ID } from './claims.mjs';
@@ -279,7 +279,6 @@ const prShows = (v) => (v.state === 'CLOSED' ? 'closed without merging' : `unmer
 // ---- Work finished outside desk. The pass looks for it only on tickets it could spawn, so a parked
 // ticket whose PR merged, or a worktree pushed since the pass held it, stays listed until list reads
 // it again here. A read that fails is null, and the item stays as it was.
-const ghRepoOf = (r) => repoConfigValue(r.slug, 'gh-repo') ?? r.slug.replace('__', '/');
 // Batch `r`'s repo's default branch (§0), never a named batch's base.
 const defaultOf = (r) => repoConfigValue(r.slug, 'default-branch') ?? 'main';
 const quiet = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
@@ -2067,7 +2066,7 @@ function itemOf(r, x, reads = null, finds = reads) {
     // What its worktree holds that origin does not, as the last pass read it.
     // A gated write's exact text (park.approve) is printed whole under the question by listText; the
     // note points the session there, since it asks from this one line.
-    const approval = t.park?.approve?.body ? 'Its exact text awaiting approval follows this line: show it verbatim before you ask.' : '';
+    const approval = approveOf(t) ?'Its exact text awaiting approval follows this line: show it verbatim before you ask.' : '';
     // park.stale explains a condition the pass recorded none; once a new one is recorded it no longer applies.
     const stale = t.park?.stale && t.park.clears_when?.kind === 'none' ? `${capital(t.park.stale)}.` : '';
     const note = [stale, t.park?.unpushed ? `${capital(t.park.unpushed)}.` : '', approval].filter(Boolean).join(' ') || undefined;
@@ -2428,8 +2427,8 @@ export function listText(c, now = Date.now()) {
     const need = `${i.need}${i.note ? ` ${i.note}` : ''}`;
     lines.push(`${i.r.word} ${i.t.key} ${i.kind}${waited} | ${need} | ${i.actions.map(actionText).join(' | ')}`);
     // A write its park waits for the person to approve: the exact text, verbatim, under the question.
-    const a = i.t.state === 'parked' ? i.t.park?.approve : null;
-    if (a?.body) lines.push(...approvalLines(i.t.key, a));
+    const a = approveOf(i.t);
+    if (a) lines.push(...approvalLines(i.t.key, a));
   }
   const n = new Set(repos.map((r) => r.slug)).size;
   lines.push(`${c.items.length} item${c.items.length === 1 ? '' : 's'} in ${n} repo${n === 1 ? '' : 's'}.${putOffLine(c)}${movingLine(c)}`);
@@ -2471,7 +2470,6 @@ const needsText = (i, action) => {
 };
 function itemJson(i, now) {
   const ticket = i.ticket ?? (i.repoLevel || i.t.key.includes(':') ? null : i.t.key);
-  const a = i.t.state === 'parked' ? i.t.park?.approve : null;
   // A ticketless PR's item carries its PR as `pr`, and a promotion PR's as `promotion`: their tickets
   // are a key alone, with no result for ownPr to read.
   const pr = Number(i.pr ?? i.promotion ?? ownPr(i.t));
@@ -2479,7 +2477,7 @@ function itemJson(i, now) {
     ...(({ as_of, age_s }) => ({ since: as_of, waited_s: age_s }))(inputAge(i.since, now)),
     question: i.need, note: i.note || null, behind: i.behind ?? 0, production_broken: !!i.broken, repo_level: !!i.repoLevel,
     pr: Number.isInteger(pr) && pr > 0 ? pr : null,
-    approve: a?.body ? { kind: String(a.kind ?? ''), target: String(a.target ?? ''), body: String(a.body) } : null,
+    approve: approveOf(i.t),
     // A usage hold's reset, as an ISO time (the queue keeps it in seconds), or null where the pass did not learn it.
     ...(i.kind === 'usage' ? { resets_at: Number.isFinite(Number(i.r.q?.usage_hold?.resets_at)) && i.r.q?.usage_hold?.resets_at != null ? new Date(Number(i.r.q.usage_hold.resets_at) * 1000).toISOString() : null } : {}),
     actions: i.actions.map(([action, why, note]) => ({ action, recommended: why != null, why: why ?? null, note: note ?? null, needs_text: needsText(i, action) })) };

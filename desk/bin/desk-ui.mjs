@@ -43,6 +43,8 @@
 // of <slug> holding the ticket. GET …/<KEY>/pr is its PR as GitHub has it now (desk-ui-ticket.mjs), read
 // with this computer's gh and cached for 60 s, or the last pass's copy when gh does not answer, its verdict
 // desk-q-model.mjs prVerdictJson's; GET …/<KEY>/pr/jobs/<id>/log is the last 40 lines of one of its checks' job logs.
+// GET …/<KEY>/jira is the ticket as Jira has it now (desk-ui-jira.mjs), read with desk-jira in the repo's
+// checkout and cached for 30 s, its HTML sanitised here; or why it can't be (no Jira site, a refused token).
 //
 // The Inbox: GET /api/inbox is needs-you.mjs list --json --no-settle, which writes nothing, with
 // `settled_at` (the last settling list's time), `github` (what the last check of GitHub found:
@@ -85,8 +87,10 @@ import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { makeFeed } from './desk-ui-events.mjs';
 import { ID as SESSION_ID, makeBroker, seedPrompt, shownArgs } from './desk-ui-sessions.mjs';
-import { makePrReader } from './desk-ui-ticket.mjs';
+import { execOut, makePrReader } from './desk-ui-ticket.mjs';
+import { makeJiraReader } from './desk-ui-jira.mjs';
 import * as S from './desk-ui-settings.mjs';
+import { priorityOf } from './candidates.mjs';
 import { makeTerminals } from './desk-ui-terminals.mjs';
 import { socketPath as ptydSocket } from './desk-ptyd.mjs';
 import { AGENTS, forwardOnMain, gitIn, oldCode, readInstalled, runningVersion } from './installed.mjs';
@@ -167,13 +171,7 @@ const binDir = () => (testHome() && process.env.DESK_UI_TEST_BIN) || HERE;
 const auditFile = () => join(logDir(), 'audit.jsonl');
 
 // A desk command at `file`, through no shell: { exit, stdout, stderr }, exit null when it did not exit with a code.
-function run(file, args, { cwd, env }, timeout = WRITE_TIMEOUT_MS) {
-  return new Promise((resolve) => {
-    execFile(process.execPath, [file, ...args],
-      { cwd, env, shell: false, timeout, maxBuffer: 1 << 20, encoding: 'utf8' },
-      (err, stdout, stderr) => resolve({ exit: err ? (Number.isInteger(err.code) ? err.code : null) : 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') }));
-  });
-}
+const run = (file, args, { cwd, env }, timeout = WRITE_TIMEOUT_MS) => execOut(process.execPath, [file, ...args], { cwd, env, timeout, maxBuffer: 1 << 20 });
 
 function audit(route, argv, exit, more = {}) {
   try {
@@ -318,9 +316,10 @@ const openFile = (file) => new Promise((resolve) => {
 // (readUpdates), `open(file)` for the install log (openFile), `appEveryMs` for the app build's watch and
 // `running()` for the desk commit this server runs (runningVersion).
 // `chat` passes the conversations' options: `seed(about)` -> the quotes (parkSeed), `now`, `checkMs`.
-// `pr` passes options to the ticket page's PR reader (makePrReader): the tests' gh stub and clock.
+// `pr` passes options to the ticket page's PR reader (makePrReader): the tests' gh stub and clock; `jira`
+// the same to its Jira reader (makeJiraReader): a desk-jira stub and clock.
 // `ptyd` names the pty daemon's socket (desk-ptyd.mjs socketPath).
-export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, github = probeGitHub, chat = {}, pr = {}, settings = {}, ptyd = ptydSocket() } = {}) {
+export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, github = probeGitHub, chat = {}, pr = {}, jira = {}, settings = {}, ptyd = ptydSocket() } = {}) {
   const origin = `http://${HOST}:${p}`;
   const hosts = new Set([`${HOST}:${p}`, `localhost:${p}`]);
   const sessions = new Map(); // session id -> { load, expires }
@@ -331,6 +330,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   const feed = makeFeed(events);
   const clock = events.now ?? Date.now; // the feed's, which dates each model it reads
   const prs = makePrReader(pr);
+  const jiras = makeJiraReader(jira);
   const seed = chat.seed ?? parkSeed;
   // A conversation's child runs in its repo's checkout on its subscription's login folder, with no
   // API key, so it is billed to that subscription.
@@ -436,7 +436,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const t = r.q.tickets[key];
     // What answer.mjs answers: a parked ticket's question or a triage question still open.
     if (!(t.state === 'parked' || (t.open_questions ?? 0) > 0)) return { refuse: [400, 'answer', `${repo} ${key} has no question to answer.`] };
-    if (approve && !(t.state === 'parked' && t.park?.approve)) return { refuse: [400, 'approve', `${repo} ${key} has no write awaiting approval.`] };
+    const { approveOf } = await import('./batch-state.mjs');
+    if (approve && !approveOf(t)) return { refuse: [400, 'approve', `${repo} ${key} has no write awaiting approval.`] };
     let at;
     try { at = Q.checkoutOf(r, 'answer it'); } catch (e) { return { refuse: [409, 'checkout', e.message] }; }
     const flag = approve ? ['--approve'] : [];
@@ -511,13 +512,13 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return { required: list('required-checks'), advisory: list('advisory-checks'), flaky: G.parseFlaky(list('flaky-checks')).flaky.map((f) => f.name) };
   }
 
-  // The ticket page's reads: the ticket, its PR, or one of its PR's job logs (`sub`, `job`).
+  // The ticket page's reads: the ticket, its PR, one of its PR's job logs, or its Jira ticket (`sub`, `job`).
   async function ticketRead(res, slugPart, keyPart, sub, job) {
     let slug, key;
     try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); } catch { return refuse(res, 400, 'ticket', 'That is not a ticket key.'); }
     // Any id a queue admits (desk-env.mjs SAFE_ID), a lowercase base-red- one included.
     if (!E.SAFE_ID.test(key) || key.includes('..')) return refuse(res, 400, 'ticket', 'That is not a ticket key.');
-    let t, recorded, verdict;
+    let t, recorded, verdict, repo;
     try {
       const { Q, all } = await loadAll();
       const batches = all.filter((r) => r.slug === slug);
@@ -533,9 +534,12 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       // A ticket on a fix try keeps the copy the pass recorded while it was done.
       recorded = t.pr && q.pr_status?.pr === t.pr.number ? (prStatusOf(q) ?? q.pr_status) : null;
       verdict = (ps) => Q.prVerdictJson(r, key, ps, { now: Date.now() });
+      const tracker = String(E.repoConfigValue(slug, 'tracker') ?? '').trim().split(/\s/)[0].toLowerCase();
+      repo = { name: t.repo, tracker, gh: Q.ghRepoOf(r), priority: priorityOf(E.repoConfigValues(slug, 'jira-priority')).field, at: () => Q.checkoutOf(r, `read ${key} from Jira`) };
     } catch (e) { console.error(`desk-ui: ticket: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     if (!sub) return send(res, 200, t);
-    const out = job === undefined ? await prs.pr(t, await checkKinds(slug), recorded, verdict) : await prs.log(t, job, recorded);
+    const out = sub === 'jira' ? await jiras.read(t, repo)
+      : job === undefined ? await prs.pr(t, await checkKinds(slug), recorded, verdict) : await prs.log(t, job, recorded);
     return send(res, out.status, out.body);
   }
 
@@ -844,7 +848,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (c) return sessionRoute(req, res, method, c[1], c[2], query);
       if (path === '/api/settings' || path.startsWith('/api/settings/')) return settingsRoute(req, res, path, method, query);
       if (!reading) return refuse(res, 405, 'method', 'Not allowed.');
-      const tk = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)(?:\/(pr)(?:\/jobs\/(\d{1,20})\/log)?)?$/);
+      const tk = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)(?:\/(pr)(?:\/jobs\/(\d{1,20})\/log)?|\/(jira))?$/);
+      if (tk?.[5]) return ticketRead(res, tk[1], tk[2], 'jira');
       if (tk) return ticketRead(res, tk[1], tk[2], tk[3], tk[4]);
       if (path === '/api/setup') {
         try { return send(res, 200, setup()); } catch (e) { console.error(`desk-ui: setup: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }

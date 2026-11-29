@@ -619,7 +619,13 @@ export function configuredRepos(root = deskConfigRoot()) {
   try { slugs = readdirSync(join(root, 'repos')).sort(); } catch { return []; }
   return slugs.map((slug) => ({ slug, config: join(root, 'repos', slug, 'config.md') }))
     .filter((r) => existsSync(r.config))
-    .map((r) => ({ ...r, ghRepo: repoConfigValue(r.slug, 'gh-repo', root) ?? r.slug.replace('__', '/') }));
+    .map((r) => ({ ...r, ghRepo: ghRepoOfSlug(r.slug, root) }));
+}
+// Repo `slug`'s GitHub repo: its §0 GitHub repo, else its slug's (a `none` or unreadable row reads as unset).
+export function ghRepoOfSlug(slug, root = deskConfigRoot()) {
+  let v = null;
+  try { v = repoConfigValue(slug, 'gh-repo', root); } catch { /* unreadable: the slug's */ }
+  return v && !isNone(v) ? v : slug.replace('__', '/');
 }
 
 // Where a ticket's Jira Repository field (ticket-facts.mjs `repository`) sends it, matched against each
@@ -1620,6 +1626,8 @@ export function fileBudget(row = fileBudgetSpans()) { return fileBudgetOf(row); 
 //   slug      lower-case kebab with §4 Tracker none           -> text from $DESK_STATE/tickets/<id>.md
 // -> { ok: true, kind } | { ok: false, error }
 export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+// A whole Jira issue key, as Jira writes one.
+export const JIRA_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
 // `--batch <name>` (or `--batch=<name>`) on any desk command names its batch as DESK_BATCH does, for a
 // caller whose exports do not outlive one shell call. It leaves argv before the command reads its own
 // arguments (up to a bare `--`, past which arguments belong to another command), and is set in the
