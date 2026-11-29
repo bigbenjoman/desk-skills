@@ -139,6 +139,10 @@ const valueSource = (inner) => SOURCE.test(inner) && !ACTOR.test(inner);
 // held to a few that keep it a denial, and the span never crosses another "decide".
 const SETTLED = /\b(?:nothing|(?:neither|not|never|no)\b(?:(?!\bdecide\b)[^.;:!?])*?\banything)(?:\s+(?:is|was|are|left|else|more|open|remaining|here|for|anyone|anybody|someone|somebody|us|you|them))*\s+to decide\b/gi;
 const OPERATOR = /\boperator\b|\bby hand\b|\bmanually\b|\bsigns? off\b|\bsign-off\b/i;
+// A criterion's Given clause sets up its fixture ("given a park whose question asks for a sign-off"),
+// so only what follows it, the When/Then, is read for a person step. A line that is all Given goes whole.
+const GIVEN_CLAUSE = /^(\W*(?:\d+\W+)?(?:AC\d+\W*)?)given\b.*?(?=\b(?:when|then)\b|$)/i;
+const action = (s) => s.replace(GIVEN_CLAUSE, '$1');
 // The Size fallback, a first line `Size: M`, for a project with no Size field.
 export const SIZE_LINE = /^\s*[*_]*size[*_]*\s*:\s*[*_]*\s*([a-z]+)/i;
 
@@ -216,7 +220,7 @@ export function lintTicket(t, { root, dir, ref } = {}) {
     const why = (nearKey && nearKey.test(p)) || (/\b(?:in|on|to) Jira\b/i.test(p) && JIRA_VERB.test(p))
       ? 'a Jira write (the filer makes links and field changes when filing)'
       : runsOnProduction(p) ? 'a live production run'
-        : OPERATOR.test(asides(unquoted(p), valueSource)) ? 'an operator or human step (it belongs under Verification, with who does it)' : null;
+        : OPERATOR.test(asides(action(unquoted(p)), valueSource)) ? 'an operator or human step (it belongs under Verification, with who does it)' : null;
     if (why) add('blocking', 'criterion', `line ${l.n} is a criterion the worker cannot do in its branch, ${why}: "${quote(l.text)}"`);
   }
 
