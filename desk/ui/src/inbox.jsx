@@ -642,12 +642,13 @@ function groupQuestion(cause, members) {
   const words = CAUSE_WORDS[kind]?.(rest.join(':'));
   return words || oldestOf(members).question;
 }
-// The answers a group offers: those every member offers and records here, in the first member's order.
-// Drop is never one: it is one ticket's, behind its own confirm.
+// The answers a group offers: those every member's own detail offers and records here, in the first
+// member's order, so a usage hold's done (which it never shows) is not one. Drop is never one: it is one
+// ticket's, behind its own confirm.
 function groupOptions(members) {
-  const every = (f) => members.every(f);
+  const offers = members.map((m) => new Set(optionsOf(m, null, null).filter((o) => o.run === 'record').map((o) => o.action)));
   return members[0].actions
-    .filter((a) => a.action.split(' ')[0] !== 'drop' && every((m) => m.actions.some((x) => x.action === a.action) && recordsHere(m, a.action)))
+    .filter((a) => a.action.split(' ')[0] !== 'drop' && members.every((m, i) => offers[i].has(a.action) && recordsHere(m, a.action)))
     .map((a) => {
       const all = members.map((m) => m.actions.find((x) => x.action === a.action));
       const same = (k) => (all.every((x) => x[k] === a[k]) ? a[k] : null);

@@ -717,6 +717,14 @@ describe('a group with one cause', () => {
     expect(d.getAllByRole('radio').map((r) => r.value)).toEqual(['done']);
   });
 
+  it('a group of usage holds offers no done, which its members\' own details never show', async () => {
+    const hold = (k, n) => item(k, 'desk-skills', 0.7 + n, { id: `desk-skills:${k}:usage`, kind: 'usage', ticket: null, cause: 'acme__desk-skills:usage',
+      question: `${k} held on the weekly usage limit`, actions: [{ action: 'done', recommended: true, why: 'it lifts by itself', note: null, needs_text: false }, notNow] });
+    const s = server(listOf([hold('usage-a', 0), hold('usage-b', 1), ...ITEMS.slice(0, 2)]));
+    const d = await openGroup(s, 2);
+    expect(d.getAllByRole('radio').map((r) => r.value)).toEqual(['not-now']);
+  });
+
   it('a group apply waits a second after opening before ⏎ records', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
