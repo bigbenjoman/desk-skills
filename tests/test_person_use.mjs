@@ -6,7 +6,7 @@
 // test_desk_q_eta.mjs, the pass's in test_pass_spawns.sh).
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { personUseRows, parsePs, othersHold, overThreshold, nextMode, readProcs, modeLine, parseIdle, idleSources, readIdle } from '../desk/bin/person-use.mjs';
+import { personUseRows, parsePs, othersHold, overThreshold, nextMode, readProcs, modeLine, parseIdle, idleSources, readIdle, sampleBaseline, baselineOf, baselineFormulaLine } from '../desk/bin/person-use.mjs';
 import { benchSettingError, benchWhy } from '../desk/bin/machine.mjs';
 import { placeAtStart, cloudAble, startsInCloud, fromCloudPr } from '../desk/bin/pass/shared.mjs';
 import { heldText, holdOf } from '../desk/bin/pass/report.mjs';
@@ -186,5 +186,42 @@ t('DS-1064 AC3 with none waiting, it does not say cloud first', modeLine(1), 'yo
   t('DS-1064 a worker count of 2 with a ticket and an audit running and a slot left: still the person hold',
     holdOf(s({ floor: 1, used: 2, slots: 1 }, { concurrency: 2 }))?.cause, 'person');
 }
+
+// DS-1062 measuring the baseline: readings on a fake clock, input seen part way, no idle time.
+{
+  // idleAt(ms since start) -> seconds since input; gbAt the memory other processes hold at that time.
+  const run = (idleAt, gbAt = () => 3, o = {}) => {
+    let at = 0; const said = [];
+    const r = sampleBaseline({ idle: () => idleAt(at), held: () => ({ gb: gbAt(at), cpu: 1 }), sleep: async (ms) => { at += ms; }, now: () => at, say: (l) => said.push(l), ...o });
+    return r.then((x) => ({ ...x, said, end: at }));
+  };
+  const still = await run((ms) => 30 + ms / 1000, (ms) => (ms < 150_000 ? 3 : 5));
+  t('DS-1062 AC1 with no input, 5 min of readings every 10 s', [still.ok, still.readings.length, still.restarts, still.end], [true, 31, 0, 300_000]);
+  t('DS-1062 AC1 the baseline is the median plus 10%, at least 0.5 GB and 0.25 cores', baselineOf(still.readings),
+    { gb: 5.5, cpu: 1.3, medianGb: 5, medianCpu: 1, marginGb: 0.5, marginCpu: 0.25, n: 31 });
+  t('DS-1062 AC1 a margin over the minimum is 10% of the median', (({ gb, cpu, marginGb }) => [gb, cpu, marginGb])(baselineOf([{ gb: 20, cpu: 4 }, { gb: 24, cpu: 4 }, { gb: 22, cpu: 6 }])), [24.2, 4.4, 2.2]);
+  t('DS-1062 the margin and sampling are flags', [(await run((ms) => ms / 1000, undefined, { minutes: 1, everyS: 20 })).readings.length, baselineOf([{ gb: 10, cpu: 1 }], { marginPct: 50 }).gb], [4, 15]);
+  const moved = await run((ms) => (ms < 60_000 ? 30 + ms / 1000 : (ms - 60_000) / 1000), (ms) => (ms < 60_000 ? 12 : 3));
+  t('DS-1062 AC2 input seen while sampling: it restarts, says so, and keeps only the readings after it',
+    [moved.ok, moved.restarts, moved.end, moved.readings.length, moved.readings.every((x) => x.gb === 3), moved.said[1]],
+    [true, 1, 360_000, 31, true, 'keyboard or mouse input seen: sampling restarts, 5 min from now']);
+  t('DS-1062 AC2 a reading a second late is not input', (await run((ms) => 30 + ms / 1000 - (ms % 20_000 ? 1 : 0))).restarts, 0);
+  const none = await run(() => null);
+  t('DS-1062 AC4 no idle time: it says it cannot tell, with no readings', [none.ok, /^cannot tell idle time/.test(none.why), none.readings], [false, true, undefined]);
+  t('DS-1062 AC4 idle time lost part way is no result either', (await run((ms) => (ms < 30_000 ? ms / 1000 : null))).ok, false);
+}
+
+// DS-1062 AC3 the pass's line while the baseline is still the formula.
+{
+  const get = (rows) => (k) => rows[k] ?? null;
+  t('DS-1062 AC3 person-use on and both baseline rows unset: the line names the command',
+    baselineFormulaLine(get({ 'person-use': 'on', 'memory-gb': '64', 'cpu-cores': '16' })),
+    'person in use: person-baseline-gb and person-baseline-cpu are unset, so the baseline (9.6 GB, 0.8 cores) is a formula from this computer\'s memory and cores, not measured: desk-env machine calibrate measures it');
+  t('DS-1062 AC3 one row unset names that one', /^person in use: person-baseline-cpu is unset/.test(baselineFormulaLine(get({ 'person-use': 'on', 'person-baseline-gb': '4' }))), true);
+  t('DS-1062 AC3 nothing once both are set, or with person-use off',
+    [baselineFormulaLine(get({ 'person-use': 'on', 'person-baseline-gb': '4', 'person-baseline-cpu': '1' })), baselineFormulaLine(get({}))], [null, null]);
+}
+
+// The desk-env machine calibrate command itself starts a process, so it is in test_machine.mjs (L2).
 
 process.exit(fails ? 1 : 0);

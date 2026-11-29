@@ -16,6 +16,7 @@
 //   person-idle-min      minutes since input that is use   5
 //   person-baseline-gb   GB others hold at rest           15% of memory-gb (2 where unknown)
 //   person-baseline-cpu  cores others keep busy at rest    5% of cpu-cores, at least 0.5
+//                        (`desk-env machine calibrate` measures both baseline rows instead)
 //   person-use-gb        GB over the baseline that is use  10% of memory-gb, at least 2
 //   person-use-cpu       cores over the baseline that is use  25% of cpu-cores, at least 1
 //   person-use-floor     the local cap while in use        1
@@ -23,6 +24,7 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { parsePs as parsePsRows, psRows } from './ps-rows.mjs';
+import { quantile } from './quantile.mjs';
 
 const num = (v) => (v == null || String(v).trim() === '' ? NaN : Number(String(v).trim()));
 const round1 = (n) => Math.round(n * 10) / 10;
@@ -222,3 +224,66 @@ export function nextMode(prev, held, rows, now, idleS = null) {
 export const modeLine = (floor, { cloud = false } = {}) => `you're using this computer: local cap ${floor}${cloud ? ', cloud first' : ''}`;
 // What the person runs to turn the mode off on this computer.
 export const PERSON_OFF = 'desk-env machine set person-use=off';
+
+// ---- measuring the baseline -------------------------------------------------------------------
+// `desk-env machine calibrate`: what processes other than desk's hold, read every `everyS` seconds for
+// `minutes` with no keyboard or mouse input, and the baseline rows set to the median of the readings
+// plus a margin of `marginPct` of it, at least `minGb` GB and `minCpu` cores.
+export const CALIBRATE = Object.freeze({ minutes: 5, everyS: 10, marginPct: 10, minGb: 0.5, minCpu: 0.25 });
+
+const median = (xs) => quantile(xs, 0.5);
+
+// Readings [{ gb, cpu }] -> { gb, cpu, medianGb, medianCpu, marginGb, marginCpu, n }, or null for none.
+export function baselineOf(readings, { marginPct = CALIBRATE.marginPct, minGb = CALIBRATE.minGb, minCpu = CALIBRATE.minCpu } = {}) {
+  if (!readings.length) return null;
+  const medianGb = round1(median(readings.map((r) => r.gb)));
+  const medianCpu = round1(median(readings.map((r) => r.cpu)));
+  const marginGb = round1(Math.max(minGb, medianGb * marginPct / 100));
+  const marginCpu = Math.round(Math.max(minCpu, medianCpu * marginPct / 100) * 100) / 100;
+  return { gb: round1(medianGb + marginGb), cpu: round1(medianCpu + marginCpu), medianGb, medianCpu, marginGb, marginCpu, n: readings.length };
+}
+
+// Input seen this much after the last one known counts as new input, not a reading's own jitter.
+const INPUT_SLACK_MS = 2000;
+
+// Samples until `minutes` pass with no input, starting again, and saying so, whenever input is seen.
+// `idle()` gives seconds since input or null, `held()` { gb, cpu } or null where processes could not be
+// read, `sleep(ms)` waits, `now()` is ms and `say(line)` prints.
+// -> { ok: true, readings, restarts } | { ok: false, why }
+export async function sampleBaseline({ idle, held, sleep, now = Date.now, say = () => {}, minutes = CALIBRATE.minutes, everyS = CALIBRATE.everyS }) {
+  const first = idle();
+  if (first == null) return { ok: false, why: 'cannot tell idle time on this computer (no keyboard or mouse reading), so it cannot tell a reading with nobody at it' };
+  let lastInput = now() - first * 1000;
+  let start = now();
+  let readings = [];
+  let restarts = 0;
+  say(`sampling for ${minutes} min, one reading every ${everyS} s: leave the keyboard and mouse alone until it ends`);
+  for (;;) {
+    const r = held();
+    if (r) readings.push({ gb: r.gb, cpu: r.cpu });
+    if (now() - start >= minutes * 60_000) break;
+    await sleep(everyS * 1000);
+    const s = idle();
+    if (s == null) return { ok: false, why: 'idle time stopped reading part way, so it cannot tell whether the readings had nobody at the computer' };
+    const input = now() - s * 1000;
+    if (input > lastInput + INPUT_SLACK_MS) {
+      lastInput = input;
+      readings = [];
+      start = now();
+      restarts += 1;
+      say(`keyboard or mouse input seen: sampling restarts, ${minutes} min from now`);
+    }
+  }
+  if (!readings.length) return { ok: false, why: 'this computer\'s processes could not be read' };
+  return { ok: true, readings, restarts };
+}
+
+// The pass's line where person-use is on and a baseline row is unset, so the baseline is the formula
+// personUseRows defaults to; null otherwise. `get` as personUseRows takes it.
+export function baselineFormulaLine(get) {
+  const rows = personUseRows(get);
+  if (!rows.on) return null;
+  const unset = ['person-baseline-gb', 'person-baseline-cpu'].filter((k) => get(k) == null || String(get(k)).trim() === '');
+  if (!unset.length) return null;
+  return `person in use: ${unset.join(' and ')} ${unset.length === 1 ? 'is' : 'are'} unset, so the baseline (${rows.baselineGb} GB, ${rows.baselineCpu} cores) is a formula from this computer's memory and cores, not measured: desk-env machine calibrate measures it`;
+}

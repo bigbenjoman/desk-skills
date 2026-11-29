@@ -2108,7 +2108,7 @@ export const daysScreen = (repos, slug, opts) => joined(daysParts(repos, slug, o
 
 // The Epics view: each open epic, soonest first, with a bar of its children done, queued and not
 // queued yet, its SHIPS and the child that sets it. Enter opens the epic.
-const EP_BAR = 16;
+const EP_BAR = 16, EP_TITLE = 36, EP_TITLE_MIN = 12;
 // When a batch last read epic `key`'s children: the newest of its triage records for them.
 function epicReadAt(r, F, key) {
   let at = -Infinity;
@@ -2175,7 +2175,11 @@ function epicsParts(repos, slug, { now = Date.now(), checkin = false, width = nu
   const list = epicRows(s, now, checkin);
   const head = [...s.head, ''];
   const ew = keyW(list.map(({ e }) => e.key));
-  if (list.length) head.push(bold(`  ${all ? pad('REPO', REPO_W) : ''}${pad('EPIC', ew)}${pad('TITLE', 36)}${pad('CHILDREN', EP_BAR + 7)}  SHIPS`));
+  // TITLE gives way, down to EP_TITLE_MIN, only where the columns around it leave SHIPS no room at all.
+  const fixedW = 2 + (all ? REPO_W : 0) + ew + EP_BAR + 7 + 2;
+  const tw = width == null ? EP_TITLE : Math.max(EP_TITLE_MIN, Math.min(EP_TITLE, width - fixedW - 1));
+  const heading = `  ${all ? pad('REPO', REPO_W) : ''}${pad('EPIC', ew)}${pad('TITLE', tw)}${pad('CHILDREN', EP_BAR + 7)}  SHIPS`;
+  if (list.length) head.push(bold(width == null ? heading : cut(heading, width)));
   // The children bar is solid on screen, not-yet-queued children grey; with no colour, □ tells them apart.
   const notYet = solidBars(width) ? '■' : '□';
   const rows = list.map(({ r, F, e, d, name = r.repo ?? r.name, opens = r.id }) => {
@@ -2183,9 +2187,14 @@ function epicsParts(repos, slug, { now = Date.now(), checkin = false, width = nu
     const queued = e.queued ? Math.min(EP_BAR - done, Math.max(1, Math.round((e.queued / e.total) * EP_BAR))) : 0;
     const date = d ? [[pad(shipWhen(d.likely, now), 14), null], [epicNote(e, d), provisional(e) ? STATE_SGR.waiting : DIM]] : [[epicWhy(r, F, e, checkin), whyColour(F)]];
     const n = `${e.done}/${e.total}`;
-    return segRow(`${r.id}${e.key}`, [[`  ${all ? repoCell(name) : ''}${pad(e.key, ew)}${pad(cut(e.summary, 34), 36)}`, null],
+    const lead = [[`  ${all ? repoCell(name) : ''}${pad(e.key, ew)}${pad(cut(e.summary, tw - 2), tw)}`, null],
       ['■'.repeat(done), STATE_SGR.running], ['■'.repeat(queued), STATE_SGR.waiting], [notYet.repeat(EP_BAR - done - queued), DIM],
-      [` ${' '.repeat(Math.max(0, 6 - n.length))}`, null], [String(e.done), BOLD], [`/${e.total}`, DIM], ['  ', null], ...date], { kind: 'epic', slug: opens, epic: e.key });
+      [` ${' '.repeat(Math.max(0, 6 - n.length))}`, null], [String(e.done), BOLD], [`/${e.total}`, DIM], ['  ', null]];
+    // The bar and its count keep their width: only SHIPS, or the reason there is no date, is cut at the edge,
+    // unless the terminal is too narrow for the bar itself.
+    const used = lead.reduce((a, [s]) => a + s.length, 0);
+    const segs = width == null ? [...lead, ...date] : used < width ? [...lead, ...fitSegs(date, width - used, 0)] : fitSegs([...lead, ...date], width, 0);
+    return segRow(`${r.id}${e.key}`, segs, { kind: 'epic', slug: opens, epic: e.key });
   });
   const foot = [...(s.notes.length ? ['', ...s.notes] : []), ...(s.stopped.length ? ['', ...s.stopped] : [])];
   // A record from before epics were recorded is not "no epic": until a pass reads it, say so instead.
