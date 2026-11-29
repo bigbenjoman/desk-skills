@@ -33,6 +33,7 @@ import { isSha } from './ticket-ledger.mjs';
 import { newPark, parkArgs, FINISHED, unfinished, toFront, layOrder, applySet, applySetBatch, LOCK_WAIT_MS } from './queue-writer.mjs';
 import { followOnPending, postMergeUnmade, workerMarkers, lastStage, logStage, settleSteps, unreadableFollowOn } from './harvest.mjs';
 import { workerCalls, appendDecisions, noteLine, appendNotes } from './decisions.mjs';
+import { workerFindings, addFindings, unreadableNote } from './desk-findings.mjs';
 import { SESSION_ID, transcriptOf, claimQuestion } from './claims.mjs';
 import { projectsDirs, readRegistry } from './claude-logins.mjs';
 import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBatches, ownRows } from './batches.mjs';
@@ -203,7 +204,7 @@ function pausedGone(t) {
 }
 
 // A ticket still recorded running whose worker has exited on a park, before a pass harvested it:
-// { question, since, stage, markers, notes } from its log, or null. Its worker is gone when a recorded
+// { question, since, stage, markers, notes } from its log (its DESK_FINDING lines among the markers), or null. Its worker is gone when a recorded
 // pid is dead and the agent registry, read across every login, lacks its session; a registry that
 // cannot be read, or a ticket with neither, is never taken as gone. Its park is the last ending marker
 // the worker said after the log's last `desk_spawn` line, so a park an earlier session answered is not
@@ -459,6 +460,12 @@ function requeue(q, key, { handedBack = false } = {}) {
   const placed = toFront(q, key);
   if (calls?.entries.length) appendDecisions(calls.entries, stateDir());
   if (p?.notes.length) appendNotes(p.notes, stateDir());
+  if (p) {
+    const found = workerFindings(p.markers.filter(([k]) => k === 'DESK_FINDING').map(([, v]) => v), { ticket: key });
+    addFindings(found.entries, stateDir());
+    // A finding that did not read goes to the batch notes, so it is seen rather than dropped.
+    if (found.unreadable.length) appendNotes(found.unreadable.map((u) => noteLine(key, unreadableNote(u))), stateDir());
+  }
   save(q);
   if (pausedWip?.error) process.exitCode = EXIT.SHOW_PERSON;
   const wip = !pausedWip ? '' : `; its worker, paused at a usage limit, was gone: its work so far is ${keptText(pausedWip)}, and a new worker starts on whichever login the next spawn picks`;

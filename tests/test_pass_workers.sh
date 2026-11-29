@@ -1174,6 +1174,27 @@ midhand H-22 7; midhand H-22 7
 printf '#!/bin/sh\nexit 0\n' > "$T/stub/gh"
 check "#1680 AC3 two empty Stage 7 handoffs whose PR could not be read resume Stage 7, saying so, and do not park as if it had none" '[ "$(field H-22 state)" != "\"parked\"" ] && echo "$out" | grep -qF "but PR #78 could not be read" && [ "$(spawned_for H-22 | wc -l | tr -d " ")" = 3 ] && [ "$(spawned_for H-22 | tail -1 | grep -o "stage=[^ ]*")" = stage=7 ]'
 q set H-22 state=done
+# #1762: a Stage 4b session with committed work is told to push and open its draft PR before any review
+# seat; after two Stage 4b handoffs with no new commit, the PR it opened (found on its branch, not yet
+# recorded on the ticket) goes to a review try, and once that try finishes a Stage 5 session carries on
+# from its verdict.
+handing H-23; git -C "$T/wt/H-23" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "feat: H-23"
+hfile H-23 4b "typecheck: pass"; hlog H-23 "$(printf 'AUTOPILOT_STAGE: 4/9 verify\nAUTOPILOT_HANDOFF: 4b')"
+out=$(node "$B/pass.mjs" 2>&1)
+check "#1762 AC1 the Stage 4b briefing of a branch with commits says to push and open the draft PR before any review seat" 'brief H-23 | grep -qF "### Before any review round" && brief H-23 | grep -qF "open the draft PR (desk-pr) before you run any review seat" && [ "$(spawned_for H-23 | tail -1 | grep -o "stage=[^ ]*")" = stage=4b ]'
+check "#1762 AC1 and that comes before the findings so far" 'b=$(brief H-23); [ "$(grep -n "### Before any review round" <<< "$b" | cut -d: -f1)" -lt "$(grep -n "### Self-review findings so far" <<< "$b" | cut -d: -f1)" ]'
+h23=$(git -C "$T/wt/H-23" rev-parse HEAD)
+printf '#!/bin/sh\ncase "$*" in *"pr list"*) echo "[{\\"number\\":79,\\"headRefName\\":\\"fix/H-23\\",\\"title\\":\\"fix: H-23 the widget\\",\\"isCrossRepository\\":false}]" ;; *"pr view 79 "*) echo "{\\"number\\":79,\\"state\\":\\"OPEN\\",\\"headRefOid\\":\\"%s\\",\\"headRefName\\":\\"fix/H-23\\",\\"isCrossRepository\\":false,\\"reviews\\":[]}" ;; esac\nexit 0\n' "$h23" > "$T/stub/gh"
+midhand H-23 4b
+check "#1762 AC3 the first empty Stage 4b handoff resumes Stage 4b, its briefing naming the PR to push to" '[ "$(field H-23 handoff_stuck)" = 1 ] && [ "$(spawned_for H-23 | tail -1 | grep -o "stage=[^ ]*")" = stage=4b ] && brief H-23 | grep -qF "Your PR #79 is open on this branch" && ! brief H-23 | grep -qF "no PR yet"'
+midhand H-23 4b
+check "#1762 AC3 the second sends the head of the PR on its branch to a review try, not a third Stage 4b session" 'echo "$out" | grep -qF "H-23 sent for PR #79 — review its head: its last 2 Stage 4b sessions handed off partway through on context" && [ "$(field H-23 fix.kind)" = "\"rereview\"" ] && [ "$(field H-23 fix.then)" = "\"5\"" ] && [ "$(field H-23 fix.replaces)" = "\"4b\"" ] && [ "$(field H-23 handoff)" = null ] && [ "$(spawned_for H-23 | wc -l | tr -d " ")" = 3 ] && [ "$(spawned_for H-23 | tail -1 | grep -o "stage=[^ ]*")" = stage= ]'
+hlog H-23 "AUTOPILOT_DONE: pr=79 jira=none"
+out=$(node "$B/pass.mjs" 2>&1)
+printf '#!/bin/sh\nexit 0\n' > "$T/stub/gh"
+check "#1762 AC3 once the review try finishes, a Stage 5 session carries on from its verdict rather than the ticket being done" 'echo "$out" | grep -qF "its review try on PR #79 is finished, and a fresh session from Stage 5 is queued to carry on from its verdict" && [ "$(spawned_for H-23 | tail -1 | grep -o "stage=[^ ]*")" = stage=5 ] && [ "$(field H-23 state)" != "\"done\"" ] && [ "$(field H-23 result.pr)" = 79 ]'
+check "#1762 AC3 its briefing starts it at Stage 5 with the try's verdict among the findings, and nothing left over from Stage 4b" 'b=$(brief H-23); grep -qF "## Handoff: this session starts at Stage 5" <<< "$b" && grep -qF "review try on PR #79, in place of Stage 4b: " <<< "$b" && grep -qF "Carry on from this verdict" <<< "$b" && ! grep -qF "Left of Stage" <<< "$b" && ! grep -qF "### Before any review round" <<< "$b"'
+q set H-23 state=done
 
 # DS-593: a hand-written briefing with a raw TAB in a string, and one that is not JSON at all.
 handing H-8; printf '{"ticket":"H-8","criteria":["AC1: the widget saves"],"lane":"A","verification":["typecheck:\tpass"]}' > "$T/state-h/handoffs/H-8.json"
