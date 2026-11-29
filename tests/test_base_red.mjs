@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { scratch } from './scratch.mjs';
 
 process.env.DESK_AUTOPILOT_STATE ??= scratch('base-red-');
-const { baseState, lastMerges, liveBaseRed, nextRecord, holdLine, batchLine, repairTicket, repairTriage, baseRerun, setupFailed, timedOut, TIMEOUT_AGAIN_MS, SETUP_STEP, WALK, STALE_MS, GREEN_FILE, readGreen } = await import('../desk/bin/base-red.mjs');
+const { baseState, lastMerges, liveBaseRed, nextRecord, holdLine, batchLine, repairTicket, repairTriage, baseRerun, setupFailed, timedOut, runnerLost, TIMEOUT_AGAIN_MS, SETUP_STEP, WALK, STALE_MS, GREEN_FILE, readGreen } = await import('../desk/bin/base-red.mjs');
 const E = await import('../desk/bin/desk-env.mjs');
 
 let pass = 0;
@@ -469,6 +469,40 @@ test('a red base over two runs, one re-run already, re-runs only the other', () 
     assert.deepEqual(baseRerun(rr(URL78), { reran: [], view: () => job(), flaky: ['Lint'], status: never, perm: 'yes' }).rerun, ['78']);
     const two = { branch: 'main', checks: [{ name: 'Lint', sha: sha('a'), url: URL78 }, { name: 'Build', sha: sha('a'), url: URL78 }] };
     assert.deepEqual(baseRerun(two, { reran: [], view: () => job(), flaky: ['Lint'], status: never, perm: 'yes' }), { admit: true });
+  });
+}
+
+// A shard whose runner was lost mid-job, with the summary gate the base is read by failing after it.
+{
+  const fail = (message) => ({ annotation_level: 'failure', message });
+  const shard = (name, id) => ({ name, databaseId: id, conclusion: 'failure', startedAt: '2026-11-27T16:00:00Z', completedAt: '2026-11-27T16:20:00Z',
+    steps: [{ name: 'Run tests', status: 'completed', conclusion: 'failure' }] });
+  const gate = { name: 'Lint', databaseId: 9, conclusion: 'failure', startedAt: '2026-11-27T16:20:05Z', completedAt: '2026-11-27T16:20:30Z',
+    steps: [{ name: 'Check required jobs', status: 'completed', conclusion: 'failure' }] };
+  const run = { jobs: [{ name: 'Frontend tests 1/4', databaseId: 1, conclusion: 'success' }, shard('Frontend tests 2/4', 2), shard('Frontend tests 3/4', 3), gate] };
+  const LOST = 'The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection.';
+  const notes = (shards) => (id) => (id === 9 ? [fail('Process completed with exit code 1.'), fail('Required jobs did not pass (frontend-tests=failure)')] : shards[id] ?? []);
+  const lost = notes({ 2: [fail(LOST)], 3: [fail(LOST)] });
+  test('a lost runner on a shard, with the summary gate failing after it, is re-run once and names the runner fault', () => {
+    const d = baseRerun(rr(URL78), { reran: [], view: () => run, notes: lost, status: never, perm: 'yes' });
+    assert.deepEqual(d.rerun, ['78']);
+    assert.match(d.why, /failed at a runner fault \("Frontend tests 2\/4": the runner lost communication with GitHub mid-job, "Frontend tests 3\/4": /);
+  });
+  test('a real test failure in another shard beside the lost runner admits the repair', () => {
+    const real = notes({ 2: [fail(LOST)], 3: [fail('Process completed with exit code 1.'), fail('expect(received).toBe(expected)')] });
+    assert.deepEqual(baseRerun(rr(URL78), { reran: [], view: () => run, notes: real, status: never, perm: 'yes' }), { admit: true });
+  });
+  test('a lost runner re-run once already that fails again admits the repair', () => {
+    const again = baseRerun(rr(URL78), { reran: ['78'], view: () => run, notes: lost, status: () => ({ status: 'completed', conclusion: 'failure' }), perm: 'yes' });
+    assert.equal(again.admit, true);
+    assert.match(again.why, /re-run once already, run 78 failed again/);
+  });
+  test('a failed job is set aside as the gate only when it is a red check that started after the lost jobs ended', () => {
+    assert.equal(runnerLost(run, lost, ['Lint']).length, 2);
+    assert.deepEqual(runnerLost(run, lost, ['Build']), []);
+    assert.deepEqual(runnerLost({ jobs: [...run.jobs.slice(0, 3), { ...gate, startedAt: '2026-11-27T16:00:00Z' }] }, lost, ['Lint']), []);
+    // annotations that cannot be read are no runner fault
+    assert.deepEqual(runnerLost(run, () => undefined, ['Lint']), []);
   });
 }
 
