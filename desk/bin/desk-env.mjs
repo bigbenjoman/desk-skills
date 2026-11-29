@@ -170,7 +170,9 @@
 //                                             keeping the previous file as .bak
 //   node desk-env.mjs logins check [--json]   as list, with each login's sign-in, account and plan, the signed-in
 //                                             folders under ~/.claude-logins and ~/.codex-logins it does not list,
-//                                             and the usable ones (logins.mjs)
+//                                             and the usable ones (logins.mjs); then, per Claude login not off,
+//                                             the configured repos' checkouts it has not trusted, each with
+//                                             its one-time command (`untrusted` in --json)
 //   node desk-env.mjs logins set <claude|codex> <name> <unused|fallback|off>
 //                                             set one login unused or off, or Claude's one fallback (new work
 //                                             of the repos following the default starts there while the
@@ -196,7 +198,9 @@
 //                                             every repo's resolved subscription (row, default or unknown
 //                                             email), ignoring DESK_SUBSCRIPTION
 //   node desk-env.mjs subscription set <slug> <default|email>
-//                                             write that repo's Subscription row, naming the previous value
+//                                             write that repo's Subscription row, naming the previous value,
+//                                             then each first-run prompt its login has not answered for the
+//                                             repo's checkout, with the command that answers it
 import { readFileSync, readdirSync, existsSync, realpathSync, writeFileSync, mkdirSync, copyFileSync, renameSync, statSync, utimesSync, unlinkSync, statfsSync, openSync, readSync, closeSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { gzipSync } from 'node:zlib';
@@ -2543,6 +2547,32 @@ export async function setRepoSubscription(slug, value, root = deskConfigRoot()) 
   return { slug, was, now };
 }
 
+// Every configured repo's checkout, its §2 Primary repo root, where its config names one.
+//   -> [{ slug, checkout }]
+export const repoCheckouts = (root = deskConfigRoot()) => configuredRepos(root)
+  .flatMap(({ slug }) => { const checkout = repoDirs(slug, root).root; return checkout ? [{ slug, checkout }] : []; });
+// The checkouts each Claude login has a first-run prompt still to answer for, among the repos whose
+// cloud sessions start on it (by its Subscription row or the default; never the fallback, where no
+// cloud session starts). Only a repo whose §3b Worker location is `cloud`, with a checkout, starts any;
+// one whose row does not parse is left out. Read from each login's .claude.json, never by starting a
+// session. `only` keeps one repo.
+//   -> [{ login, repos: [{ slug, checkout, gaps, names, fix, why }] }], one entry a login with any
+export function untrustedByLogin(L, subs, { root = deskConfigRoot(), only = null } = {}) {
+  const checkouts = new Map(repoCheckouts(root).map((r) => [r.slug, r]));
+  const cloud = (slug) => { try { return parseWorkerLocation(repoConfigValue(slug, 'worker-location', root) ?? 'local') === 'cloud'; } catch { return false; } };
+  const on = new Map();
+  for (const s of repoSubscriptions(L, subs, root)) {
+    const at = checkouts.get(s.slug);
+    if (!at || !s.login || (only && s.slug !== only) || !cloud(s.slug)) continue;
+    if (!on.has(s.login.dir)) on.set(s.login.dir, { login: s.login, repos: [] });
+    on.get(s.login.dir).repos.push(at);
+  }
+  return [...on.values()].map(({ login, repos }) => ({ login, repos: L.untrustedRepos(login, repos) })).filter((x) => x.repos.length);
+}
+// What `subscription set` prints for untrustedByLogin's entries `u`.
+const untrustedLines = (u) => u.flatMap(({ repos }) => repos.map((r) =>
+  `${r.slug}: ${r.why}, so until it does that repo's cloud-eligible tickets run on this computer and /desk-needs-you lists it. Run this once in a terminal: ${r.fix}`));
+
 // What `paths` and `identity` print, in that order. Most of it belongs to one repo; a child started
 // for another repo must not inherit that part, so PER_REPO_ENV names it (with DESK_BATCH, an input).
 const PATHS = {
@@ -3477,8 +3507,23 @@ if (isMain) {
         }
         if (sub === 'check') {
           const r = L.checkLogins(subs);
-          if (json) console.log(JSON.stringify({ file: path, exists: r.exists, errors: r.errors, logins: r.logins.map(L.loginJson), usable: r.usable.map((l) => `${l.tool}:${l.name}`) }, null, 2));
-          else for (const l of L.checkLines(r, path)) console.log(l);
+          // Each Claude login desk may start work on, and the configured repos' checkouts it has a
+          // first-run prompt still to answer for.
+          const checkouts = repoCheckouts();
+          const trust = r.logins.filter((l) => l.tool === 'claude' && l.rule !== 'off').map((l) => ({ login: l, repos: L.untrustedRepos(l, checkouts) }));
+          if (json) {
+            console.log(JSON.stringify({ file: path, exists: r.exists, errors: r.errors, logins: r.logins.map(L.loginJson), usable: r.usable.map((l) => `${l.tool}:${l.name}`),
+              untrusted: Object.fromEntries(trust.map((x) => [x.login.name, x.repos.map((u) => u.slug)])) }, null, 2));
+            break;
+          }
+          for (const l of L.checkLines(r, path)) console.log(l);
+          if (checkouts.length) {
+            console.log('');
+            for (const { login, repos: u } of trust) {
+              console.log(u.length ? `claude ${login.name} has not trusted ${u.map((x) => x.slug).join(', ')}; run once in a terminal:` : `claude ${login.name} trusts every configured repo`);
+              for (const x of u) console.log(`  ${x.slug}: ${x.fix}`);
+            }
+          }
           break;
         }
         // The repos whose Subscription row runs on login `l`: it is neither removed nor turned off.
@@ -3547,6 +3592,8 @@ if (isMain) {
         if (sub === 'set' && rest.length === 2) {
           const r = await setRepoSubscription(rest[0], rest[1]);
           console.log(`${r.slug}: Subscription ${r.now} (was ${r.was})`);
+          // The switch stands; what its login has still to answer for the repo's checkout is said.
+          for (const l of untrustedLines(untrustedByLogin(L, L.readSubscriptions(subscriptionsPath()), { only: r.slug }))) console.log(l);
           break;
         }
         if (sub === undefined || (sub === '--json' && !rest.length)) {

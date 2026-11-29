@@ -37,7 +37,7 @@ import { heldCounts, heldBy, effectiveCap, collisionStep, warningText, appendMet
 import { auditOutcome, logBreaks } from './desk-q-audit.mjs';
 import { batchCost, batchTickets, costTable, preflightLine, wallTime } from './worker-cost.mjs';
 import { processRows, workerProcs, endProcs } from './worker-stop.mjs';
-import { cloudPrompt, deskReviewEnabled, cloudNeeds, cloudSetupRows, shotsRef, startCloud, findCloudPr, cloudWall, cloudName, cloudStall, cloudEta, sendCloud, cloudFixMsg, cloudFixPrompt, CLOUD_FIX_WAIT_MS, handOver, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, CLOUD_COST_UNKNOWN, readArchived, readPending, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ranInCloud } from './cloud-worker.mjs';
+import { cloudPrompt, deskReviewEnabled, cloudNeeds, cloudSetupRows, shotsRef, startCloud, findCloudPr, cloudWall, cloudName, cloudStall, cloudEta, sendCloud, cloudFixMsg, cloudFixPrompt, CLOUD_FIX_WAIT_MS, handOver, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, CLOUD_COST_UNKNOWN, readArchived, readPending, attributionFound, authorMismatches, stripAttribution, rewriteCommits, deskCommitOf, staleDesk, relayFor, ranInCloud } from './cloud-worker.mjs';
 import { finishedCloud, readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, CLOUD_END_WATCH_MS } from './cloud-worker.mjs';
 import { cloudCapRows, cloudSignals, nextCap as nextCloudCap, changeLine as cloudCapChangeLine, readCap as readCloudCap, moveCap as moveCloudCap, dropCap as dropCloudCap, changesPath as cloudCapChanges, repoTickets as cloudCapTickets, currentCap as currentCloudCap, lowestNext } from './cloud-cap.mjs';
 import { ensureBaseWorktree, syncBase, openingCommit, mergedTreeCheck, dropUnpushed, keepUnpushed, startFromKept } from './base-sync.mjs';
@@ -50,16 +50,16 @@ import { passClaims } from './port-claims.mjs';
 import { handToWorker, pickPort, spawnedPid, workerLabel } from './port-lease.mjs';
 import { readRegistry, workerLoginDir, loginOf, loginKey } from './claude-logins.mjs';
 import { defaultFull, fallbackCall } from './fallback-login.mjs';
-import { checkLogin, cloudStartPark, firstRunGaps, firstRunPark, loginEnv, readSubscriptions, repoSubscription, signInCommand } from './logins.mjs';
+import { checkLogin, cloudStartPark, loginEnv, readSubscriptions, repoSubscription, signInCommand, untrustedRepos } from './logins.mjs';
 import { firstSpawnFromLogs, readHistory, recentHistory, buildHistory, ghMergedPrs, readEstimates, sizeOf, sizeIn, typicalSlotHours, MIN_HISTORY, describe as describeHistory } from './desk-q-eta.mjs';
 import { health, markFailed as markHealthFailed, refusedIn, MISMATCH_WORDS } from './health.mjs';
 import { readCloseouts } from './closeout.mjs';
 import { parseClearsWhen, checkCond, condPath, queuedIn, recorded, RESTATE_MS, UNREADABLE, ownDraftWhy, withQuestion, describeCond, commitOnBranch } from './clears-when.mjs';
 import { transientPush, unreachedPush } from './push-retry.mjs';
-import { strayClosings, withCloses } from './closing-keywords.mjs';
+import { strayClosings, withCloses, ticketIssue, closesIssue } from './closing-keywords.mjs';
 import { claimHours, claimLive, transcriptOf, claimWorktree, uncommitted, claimQuestion } from './claims.mjs';
 import { maintenance, stopForWindow, runningWorkers, drainLimit, DRAIN_ROW, maintDir } from './maintenance.mjs';
-import { workerFindings, addFindings, unreadableNote, runStep as findingsStep } from './desk-findings.mjs';
+import { workerFindings, addFindings, unreadableNote, findingEntry, runStep as findingsStep } from './desk-findings.mjs';
 import { normaliseRollup, latestPerCheck, evaluateGate, parseFlaky, flakyWaiver, notesIn, parseStateChecks, stateFailing, PR_FILES_JQ, prFilesAt, untriggeredChecks, staleTriggers, readWorkflows, failureLines, failureNotes, jobAnnotations, runnerFault, FAILED, globToRegExp, loginIn, isBot } from './gate.mjs';
 import { buildCall, buildPark, mergePark, reviewCarries, reviewScope, movedByBase, humanReviewed, personHold, REDRAFT_JQ, UPLOAD_TRIES, crashOf, latestReview, postMergeSteps, parseVerdict, doneVerdictLine } from './undraft.mjs';
 import { buildRecord, startBuild, markReran, anyRunning, prepareTree, pruneTrees } from './check-build.mjs';
@@ -86,7 +86,7 @@ import { blockersOf, FINISHED } from './queue-states.mjs';
 import { INTAKE_EVERY_MS, MAX_TRIAGE, landedOn, unpromotedBase, isProgress, holdsFor } from './intake.mjs';
 import { slotCandidatesOn, slotLines, priorityOf, admitRun } from './candidates.mjs';
 import { heldPutOff, outAt, followGateHeld } from './needs-you.mjs';
-import { batchLabel, borrowSetting, borrowedLine, otherBatches, otherQueues, machineCap, machineCeiling, repoCap, repoWeightRaw, repoWeights, workerWeight, takeBorrowLock, writeBeat, parseNext, queueLive, lastBeat, loopCarried, loopTick, runningIn } from './borrow.mjs';
+import { batchLabel, borrowSetting, borrowedLine, machineSpawnedLine, otherBatches, otherQueues, machineCap, machineCeiling, repoCap, repoWeightRaw, repoWeights, workerWeight, takeBorrowLock, writeBeat, parseNext, queueLive, lastBeat, loopCarried, loopTick, runningIn } from './borrow.mjs';
 import { listBatches, prState as batchPrState, repoTickets } from './batches.mjs';
 import { postMergeWatch } from './post-merge.mjs';
 import { evaluateDue } from './levers-evaluate.mjs';
@@ -132,7 +132,8 @@ import { claudeAncestor, kindMode, ledgerStarts, releasePreviews, slotPools } fr
 import { LEASE_ENV, baseSyncSlot, freePreviewSlot, keepPreviewSlot, takePreviewSlot } from './preview-slot.mjs';
 import { liveWaiters } from './admit-ledger.mjs';
 import { handToWorker as handMemToWorker, memBudget, memPool, reserveForWorker } from './mem-lease.mjs';
-import { pruneAsks, settleDrift, readAsks, dueAsks, answerAsk, unlogged, markLogged } from './asks.mjs';
+import { pruneAsks, settleDrift, readAsks, dueAsks, answerAsk, unlogged, markLogged, addAsk } from './asks.mjs';
+import { readInstalled } from './installed.mjs';
 import { newHolds, writeHoldAsks } from './new-holds.mjs';
 import * as GR from './gate-reviewer.mjs';
 import { tmpfsStep, settledLines as tmpfsSettled } from './tmp-sweep.mjs';
@@ -521,9 +522,15 @@ function fallbackUsable() {
     : no ? `is signed in to ${no.live} instead of ${FALLBACK_LOGIN.account}`
       : sameAccount ? `is signed in to ${live}, the default's own account, so it shares the default's limits` : null;
 }
-// What fallbackCall decided, said and kept in the queue's login_fallback.
+// `login`'s first-run prompts still to answer for this checkout, from its .claude.json, as
+// { why, fix }, or null with none (or no login).
+const cloudUntrusted = (login) => (login ? untrustedRepos(login, [{ checkout: MAIN }])[0] : null) ?? null;
+// What fallbackCall decided, said and kept in the queue's login_fallback. A move to the fallback says
+// what that login has still to answer for this checkout.
 function recordFallback(call) {
   if (call.line) (call.held ? report.stalled : report.advanced).push(call.line);
+  const gap = call.line && call.on === 'fallback' ? cloudUntrusted(FALLBACK_LOGIN) : null;
+  if (gap) report.waits.push(`fallback login: ${gap.why}. Run this once in a terminal: ${gap.fix}`);
   if (!DRY && call.record !== undefined) q('set-batch', `login_fallback=${JSON.stringify(call.record)}`);
 }
 recordFallback(FALLBACK);
@@ -816,6 +823,7 @@ function recordDone(t, { log, h, pr, summary, line, sets = [] }) {
   logDecisions(t, log, pr);
   q('set', t.key, 'state=done', 'handoff_stage=null', `result.summary=${summary.slice(0, 200)}`, ...(pr ? [`result.pr=${pr}`] : []), ...sets);
   report.done.push(`${t.key}: ${line}`);
+  closesOnPr(t, pr);
   recordScope(t);
   if (isSpine(t)) parkSpine(t, pr);
   else if (ownsSpecs(t)) checkOwned(t, pr);
@@ -1175,6 +1183,7 @@ function advanceCloud(t) {
     q('set', t.key, 'state=done', 'handoff_stage=null', `branch=${pr.headRefName}`, `cloud=${JSON.stringify(cloud)}`,
       `result.pr=${pr.number}`, `result.summary=cloud session pushed its ${label} to PR #${pr.number}`);
     report.done.push(`${t.key}: ${prVerdict(pr.number, { ...t, location: 'cloud', cloud })}; cloud session ${where} pushed its ${label} to PR #${pr.number} (${CLOUD_COST_UNKNOWN})`);
+    closesOnPr(t, pr.number, view.body);
     return;
   }
   // Its screenshots are brought here before it is done: a done ticket is not read here again.
@@ -1196,6 +1205,8 @@ function advanceCloud(t) {
   q('set', t.key, 'state=done', 'handoff_stage=null', `branch=${pr.headRefName}`, `cloud=${JSON.stringify(cloud)}`,
     `result.pr=${pr.number}`, `result.summary=cloud session opened PR #${pr.number} in ${wall}`, 'tracker_steps=due', ...(ask ? ['images_reported=true'] : []));
   report.done.push(`${t.key}: ${prVerdict(pr.number, { ...t, location: 'cloud', cloud })}; PR #${pr.number} from cloud session ${where} in ${wall} (${CLOUD_COST_UNKNOWN}: no tokens or cost are reported for a cloud session; its tracker steps are made by the pass)`);
+  closesOnPr(t, pr.number, view.body);
+  cloudDesk(t, pr.number, view.body);
 }
 
 // The environment a follow-up to cloud session `c` is sent from: the login it started on (spawnCloud),
@@ -1273,6 +1284,56 @@ function deleteOnOrigin(branch, sha) {
   if (del !== 'yes') return `${branch} on origin is left, since config §3 branch-delete is "${del}"`;
   const d = shOut('git', ['-C', MAIN, 'push', `--force-with-lease=refs/heads/${branch}:${sha}`, 'origin', '--delete', branch]);
   return d.ok ? null : `deleting ${branch} on origin failed (${lastLine(d.out)})`;
+}
+
+// A GitHub-issue ticket's PR closes its issue at merge (§4 Tracker none), whoever wrote its body: a
+// cloud session's may not carry `Closes #<n>`. Where PR `pr`'s body (`body` as already read,
+// or read here) lacks it, the line is added under config §3 pr-edit, from the body read again just before
+// the edit (gh pr edit has no compare-and-swap); otherwise, or where the edit fails, it goes on needs-you.
+// A body that cannot be read is said quietly, and nothing is asked.
+function closesOnPr(t, pr, body) {
+  const n = E.ticketKind(t.key).kind === 'issue' ? ticketIssue(t.key) : null;
+  if (n == null || pr == null || (body != null && closesIssue(body, n))) return;
+  const ask = (why) => {
+    const text = `add "Closes #${n}" on a line of its own to PR #${pr}'s body (${t.key}), so GitHub closes #${n} at merge: ${why}`;
+    if (DRY) { report.waiting.push(`${t.key}: ${text} (dry run: not put on needs-you)`); return; }
+    try { addAsk(E.repoStateOf(STATE), text); report.waiting.push(`${t.key}: ${text}; on needs-you`); }
+    catch (e) { report.waiting.push(`${t.key}: ${text}; it could not be put on needs-you (${lastLine(e.message)})`); }
+  };
+  const got = shOut('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'body'], { fresh: true });
+  let live = null;
+  try { live = got.ok ? JSON.parse(got.out) : null; } catch { live = null; }
+  if (typeof live?.body !== 'string') {
+    report.quiet.push(`${t.key}: whether PR #${pr}'s body closes #${n} could not be read (${got.ok ? 'no body in its reply' : lastLine(got.out)})`);
+    return;
+  }
+  if (closesIssue(live.body, n)) return;
+  const perm = E.permission('pr-edit');
+  if (perm !== 'yes') { ask(`config §3 ${E.permissionKey('pr-edit')} is "${perm}"`); return; }
+  if (DRY) { report.advanced.push(`${t.key}: PR #${pr}'s body has no "Closes #${n}" line (dry run: not added)`); return; }
+  const file = join(STATE, 'pr-bodies', `${t.key}-closes.md`);
+  try { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, `${withCloses(live.body, t.key)}\n`); }
+  catch (e) { ask(`the pass could not write the body to ${file} (${lastLine(e.message)})`); return; }
+  const r = shOut('gh', ['pr', 'edit', String(pr), '--repo', GH_REPO, '--body-file', file]);
+  if (!r.ok) { ask(`the pass's gh pr edit ${pr} --body-file ${file} was refused (${lastLine(r.out)})`); return; }
+  report.advanced.push(`${t.key}: PR #${pr}'s body had no "Closes #${n}" line: the pass added it, so GitHub closes #${n} at merge`);
+}
+
+// The desk a cloud session ran, as its PR body names it (cloud-worker.mjs deskCommitOf): a desk finding
+// where it is older than the installed release, judged against the checkout that release was installed
+// from (installed.json `from`).
+function cloudDesk(t, pr, body) {
+  const reported = deskCommitOf(body);
+  const installed = readInstalled();
+  const older = (a, b) => {
+    if (!installed?.from) return null;
+    const r = spawnSync('git', ['-C', installed.from, 'merge-base', '--is-ancestor', a, b], { stdio: 'ignore' });
+    return r.status === 0 ? true : r.status === 1 ? false : null;
+  };
+  const finding = staleDesk({ key: t.key, pr, reported, installed: installed?.commit, older });
+  if (!finding) return;
+  deskFindings.push(findingEntry({ finding, source: 'pass', ticket: t.key }));
+  report.advanced.push(`${t.key}: ${finding.what}: logged as a desk finding`);
 }
 
 // Cloud PR `pr` (its `view`) its session marked unfinished (`mark`): the ticket stays running at stage
@@ -3523,7 +3584,13 @@ const cloudFixOf = (t) => cloudFixRoute(t, { effort: leverFor('effort', t) });
 // The tickets that may start in a cloud session (pass/shared.mjs startsInCloud, and a fix try whose
 // session is gone), and those that would take a local slot: the rest, and the cloud-able ones too where
 // LOCAL_SPARE lets them. A fix try sent to its session takes neither.
-const cloudStartable = (t) => startsInCloud(t) || cloudFixOf(t) === 'new';
+// While the login cloud sessions start on (repoLogin's, never the fallback) has a first-run prompt to
+// answer for this checkout, a start there would wait on it: none is cloud-able, so they run here.
+const CLOUD_UNTRUSTED = cloudUntrusted(INHERITS ? OWN_LOGIN : REPO_SUB.login);
+const cloudStartable = (t) => !CLOUD_UNTRUSTED && (startsInCloud(t) || cloudFixOf(t) === 'new');
+if (CLOUD_UNTRUSTED && spawnable.some((t) => startsInCloud(t) || cloudFixOf(t) === 'new')) {
+  report.waits.push(`cloud sessions: none starts this pass, ${CLOUD_UNTRUSTED.why}, so its cloud-eligible tickets run on this computer. Run this once in a terminal: ${CLOUD_UNTRUSTED.fix}`);
+}
 // The cloud sessions the person has said are archived (cloud-worker.mjs readArchived), read once: a fix
 // try that writes to a cloud PR's branch, other than one sent to its live session, waits for that PR's
 // session to be among them (pass/shared.mjs cloudArchiveWait), and takes no slot of either kind meanwhile.
@@ -3667,7 +3734,7 @@ const SLOTS_SNAP = {
 };
 let SLOTS = null;
 runPhase({ name: 'slots', snapshot: () => SLOTS_SNAP, decide: decideSlots, handlers: { slots: (a) => { SLOTS = a; } }, report });
-const { machine: MACHINE, repo: REPO, baseRepo: BASE_REPO, repoUnlocked, slots, machineLine, repoLine, memLine } = SLOTS;
+const { machine: MACHINE, repo: REPO, baseRepo: BASE_REPO, repoUnlocked, slots, machineLine, machineAll, repoLine, memLine } = SLOTS;
 const CEILING = E.memoryCeiling();
 let cloudAttempts = 0;
 // The cloud sessions this pass started: in report.spawned, but holding none of the local room counted above.
@@ -4703,10 +4770,6 @@ function spawnCloud(t, pick) {
   if (DRY) { report.spawned.push(`${t.key} (dry run: no cloud session started)`); cloudSpawned += 1; return; }
   const { login, email } = pick;
   const who = email ? `${email} (login ${login.name})` : `login ${login.name}`;
-  // A first-run prompt the login has not answered for this checkout would hold the start until it times
-  // out: parked at once instead, naming it. Its .claude.json is read only.
-  const { gaps } = firstRunGaps(login, MAIN);
-  if (gaps.length) { park(firstRunPark(gaps, { who, login, checkout: MAIN })); return; }
   const tests = E.configValues('test-cmd') ?? [];
   const started = new Date().toISOString();
   // A fix try on its PR whose session is gone (cloudFixRoute 'new'): the new session works the PR's
@@ -4717,7 +4780,9 @@ function spawnCloud(t, pick) {
     report.waiting.push(`${t.key}: its ${tryLabel(f)} on PR #${f.pr} was not started in a new cloud session, since the PR's head could not be read (${head.why}), and its push is told from it. It stays queued; the next pass tries again`);
     return;
   }
-  const onPr = f ? { pr_at: t.cloud?.pr_at ?? PASS_AT, fix: cloudFixOut(f, started, head.head) } : {};
+  // A new session has heard nothing, so its brief relays every answer and note on the ticket.
+  const relay = f ? cloudRelay(t, null, started) : null;
+  const onPr = f ? { pr_at: t.cloud?.pr_at ?? PASS_AT, fix: cloudFixOut(f, started, head.head), relayed: relay.relayed } : {};
   // Recorded running before the session starts, which cannot be taken back. A start that fails parks,
   // which moves it off running. `cloud` holds `started` from here, so a refused write of the session
   // below still leaves a running ticket the pass watches for its PR (advanceCloud) rather than skips.
@@ -4732,7 +4797,7 @@ function spawnCloud(t, pick) {
   const env = 'AUTOPILOT_LOGIN_DIR' in pick.vars ? loginEnv(login) : process.env;
   const shots = shotsRef(t.branch, started);
   const setup = cloudEnvRow ? cloudSetupRows() : null;
-  const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(), text, env: cloudEnvRow, needs, setup })
+  const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(), text, env: cloudEnvRow, needs, setup, relay })
     : cloudPrompt({ key: t.key, repo: GH_REPO, base: DEFAULT_BRANCH, branch: t.branch, text, tests: E.isNone(tests) ? [] : tests, rules: cloudRules(), review: cloudReview(),
       env: cloudEnvRow, needs, setup, shots });
   const s = startCloud(prompt, { name, env, cwd: MAIN });
@@ -4749,7 +4814,7 @@ function spawnCloud(t, pick) {
     ...(cloudEnvRow ? { env: cloudEnvRow.name } : {}), ...(!f && cloudEnvRow && needs?.browser ? { shots } : {}) })}`, ...fixStarted(t));
   if (!t.spawned_at) q('set', t.key, `spawned_at=${started}`);
   refreshDelivered(t, refreshed);
-  report.spawned.push(`${t.key} in a cloud session on ${who}: ${s.url}${f ? ` (${tryLabel(f)} on PR #${f.pr}, its own session gone)` : ''}${refreshed.line}`);
+  report.spawned.push(`${t.key} in a cloud session on ${who}: ${s.url}${f ? ` (${tryLabel(f)} on PR #${f.pr}, its own session gone${relayLabel(relay)})` : ''}${refreshed.line}`);
   cloudSpawned += 1;
   runningKeys.add(t.key);
   cloudKeys.add(t.key);
@@ -4763,6 +4828,19 @@ function spawnCloud(t, pick) {
 function cloudFixOut(f, at, head) {
   return { try: f.try ?? null, of: f.of ?? null, kind: f.kind, pr: f.pr, head, sent_at: at };
 }
+
+// What a fix try sent to ticket `t`'s cloud session at `at` relays (cloud-worker.mjs relayFor): the answers in
+// its briefing and the batch notes on it, since `relayed`, what earlier sends carried (null: everything).
+// A file that cannot be read relays nothing from it.
+function cloudRelay(t, relayed, at) {
+  const read = (p) => { try { return existsSync(p) ? readFileSync(p, 'utf8') : ''; } catch { return ''; } };
+  return relayFor({ brief: read(join(STATE, 'briefings', `${t.key}.md`)), notesTxt: read(join(STATE, 'batch-notes.md')), key: t.key, relayed, now: at });
+}
+// ", with N answers and M notes recorded since", for the report, or ''.
+const relayLabel = (r) => {
+  const parts = [r?.answers?.length && `${r.answers.length} answer(s)`, r?.notes?.length && `${r.notes.length} note(s)`].filter(Boolean);
+  return parts.length ? `, with ${parts.join(' and ')} recorded for it` : '';
+};
 
 // PR #`pr`'s head now, read fresh before a fix try goes out to a cloud session: -> { head } or { why }.
 // Neither the try's own head (drafted when its findings were read) nor a later read can stand in for it:
@@ -4822,9 +4900,12 @@ function sendCloudFix(t) {
   }
   const at = new Date().toISOString();
   const { scrubbed: _s, unfinished: _u, retried_at: _r, ...round } = c;
-  if (!recordRunning(t.key, ['stage=cloud', `cloud=${JSON.stringify({ ...round, fix: cloudFixOut(f, at, head.head) })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'spawn_failed=null'],
+  // What was recorded for the ticket and not yet sent goes with the try, and is recorded with it; a send that
+  // fails puts `cloud` back as it was (abandonCloud), so what it carried goes again on the next.
+  const relay = cloudRelay(t, c.relayed ?? null, at);
+  if (!recordRunning(t.key, ['stage=cloud', `cloud=${JSON.stringify({ ...round, fix: cloudFixOut(f, at, head.head), relayed: relay.relayed })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'spawn_failed=null'],
     `its ${tryLabel(f)} was not sent to cloud session ${where}`)) return;
-  const sent = sendCloud(c.session, cloudFixMsg({ pr: f.pr, branch: t.branch, fix: f, rules: cloudRules() }), { env: cloudEnv(c) });
+  const sent = sendCloud(c.session, cloudFixMsg({ pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(), relay }), { env: cloudEnv(c) });
   if (sent.error) {
     // Back to queued as it was, its try unstarted, and the session no longer counted live.
     const done = abandonCloud(t, sent.error, ['state=triaged', `stage=${t.stage ?? 'null'}`, `result=${t.result ? JSON.stringify(t.result) : 'null'}`]);
@@ -4832,7 +4913,7 @@ function sendCloudFix(t) {
     return;
   }
   if (fixStarted(t).length) q('set', t.key, ...fixStarted(t));
-  report.spawned.push(`${t.key}: ${tryLabel(f)} on PR #${f.pr} sent to its cloud session ${where}`);
+  report.spawned.push(`${t.key}: ${tryLabel(f)} on PR #${f.pr} sent to its cloud session ${where}${relayLabel(relay)}`);
   runningKeys.add(t.key);
   cloudKeys.add(t.key);
   actedOn(t);
@@ -5538,7 +5619,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     // stop: the base fix's preflight above was refused at the usage limit, or its worker is paused at it,
     // or a start in this loop met the limit.
     snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || usageStop, attempts, slots: memStop ? 0 : localSlots,
-      cloudAttempts, cloudSlots, cloudRunning: cloudRunning + cloudAttempts, cloudLimit: cloudCapN, cloudAdjusted: !!CLOUD_CAP, cloudHeld,
+      cloudAttempts, cloudSlots, cloudRunning: cloudRunning + cloudAttempts, cloudLimit: cloudCapN, cloudAdjusted: !!CLOUD_CAP, cloudHeld, cloudUntrusted: CLOUD_UNTRUSTED?.why ?? null,
       localSpare: LOCAL_SPARE, personUse: PERSON.on, reserve: localOnlyAhead(step.ahead),
       rerun: rerunAllowed.has(t.key), resume: toResume(t), handoff: toHandoff(t), cloudFix: cloudFixOf(t), archiveWait: archiveWaitOf(t),
       dbDown: !!dbDown, dbUp: !HEALTH.reused && HEALTH.results?.database?.ok === true, fetchLimit: SETUP_FETCH_S }),
@@ -7030,6 +7111,10 @@ function fixReads(t, s, dirty, dirtyFiles) {
     repo: GH_REPO, base: DEFAULT_BRANCH, ...gateLists(), ...clearsRows, stateChecks: stateRow.checks,
     build: (failing, gate) => buildCall({ pending: gate?.pending ?? [], running: gate?.running, failing }, { builds: buildRow.checks, rerun: E.permission('ci-rerun'), built: (head) => buildRecord(BUILD_DIR, n, head), behind }, n, s.head, t),
     ...driverReruns(n, s.head),
+    // Only a merge driver the grant covers reruns a red check, running or started by the supervisor,
+    // where §3 ci-rerun lets it (desk-q.mjs holdContext rerunsRun): without one a try waits on no rerun.
+    rerunsRun: !!E.mergeGrant(queue()).by && (E.mergeDriverHolder(STATE) != null || queue().supervised === true || PASS_BY === 'supervisor')
+      && E.permission('ci-rerun') === 'yes',
     rerunPerm: E.permission('ci-rerun'),
     waived: (names) => waivedAt(n, s.head, s.checks, names),
     conflictFiles: () => (dirty ? dirtyFiles : conflictFiles(t.branch)),
@@ -8016,7 +8101,7 @@ let tableAt = -1;
 runPhase({
   name: 'verdict lines',
   snapshot: () => {
-    const footer = [HEALTH.line, ...(paceBlindLine ? [paceBlindLine] : []), PACE.line, `memory: vmmem=${E.usedGiB().toFixed(1)}G avail=${availGB.toFixed(1)}G`, CEILING.line, CONC.line, machineLine];
+    const footer = [HEALTH.line, ...(paceBlindLine ? [paceBlindLine] : []), PACE.line, `memory: vmmem=${E.usedGiB().toFixed(1)}G avail=${availGB.toFixed(1)}G`, CEILING.line, CONC.line, machineSpawnedLine(machineLine, { all: machineAll, spawned: localSpawned() })];
     if (memLine) footer.push(memLine);
     if (repoLine) footer.push(repoLine);
     if (BORROW.bad) footer.push(`borrowing: ${BORROW.bad}`);
@@ -8134,7 +8219,7 @@ if (!DRY) {
     ...externalWaits.filter((w) => down.has(w.login)).map((w) => ({ key: w.key, cause: 'gate reviewer down' })),
   ];
   // desk-q audit: what desk-q shows for this batch, held against the queue, this line and the
-  // registry. Each invariant it finds broken is a desk-bug ask in needs-you, once a day; an audit that
+  // registry. Each invariant it finds broken is a desk finding (desk-findings.mjs), once a day; an audit that
   // cannot run (desk-q-audit.mjs auditOutcome) is said and the pass goes on.
   {
     const id = batch ? `${SLUG}:${batch}` : SLUG;
@@ -8144,9 +8229,9 @@ if (!DRY) {
       lines.push(`desk-q audit: did not run for ${id} (${why})`);
     } else if (breaks.length) {
       try {
-        const fresh = logBreaks(E.repoStateOf(STATE), breaks, { repo: id, day: localDay() });
-        lines.push(`desk-q audit: ${breaks.length} break${breaks.length === 1 ? '' : 's'} in ${id}${fresh.length ? `, ${fresh.join(', ')} logged to needs-you as a desk bug` : ', each logged to needs-you already today'}`);
-      } catch (e) { lines.push(`desk-q audit: ${breaks.length} break(s) in ${id} not logged to needs-you (${String(e?.message ?? e).split('\n')[0]})`); }
+        const fresh = logBreaks(E.repoStateOf(STATE), breaks, { repo: id, day: localDay(), findingsDir: STATE });
+        lines.push(`desk-q audit: ${breaks.length} break${breaks.length === 1 ? '' : 's'} in ${id}${fresh.length ? `, ${fresh.join(', ')} logged as a desk finding` : ', each logged as a desk finding already today'}`);
+      } catch (e) { lines.push(`desk-q audit: ${breaks.length} break(s) in ${id} not logged as a desk finding (${String(e?.message ?? e).split('\n')[0]})`); }
     }
   }
   const parkedEnd = Object.values(qEnd.tickets).filter((t) => t.state === 'parked').map((t) => ({ key: t.key, kind: parkKind(t), class: t.park?.class ?? null, since: t.park?.since ?? null }));

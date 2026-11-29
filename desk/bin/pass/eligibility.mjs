@@ -193,7 +193,7 @@ export function decideSlots(s) {
   const slots = s.maintHold || repoUnlocked ? 0 : Math.min(plan.slots, machine.room, repo.room);
   const machineLine = workers.line + (s.machineCap != null && s.lockWhy ? ` (counted without the lock: ${s.lockWhy})` : '');
   const repoLine = repoUnlocked ? `repo workers: nothing starts this pass: the repo's batches share its §3b cap, and ${s.lockWhy}` : repo.line;
-  return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots, machineLine, repoLine, memLine: mem.line }];
+  return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line }];
 }
 
 // The slots a ticket worker may take: a base conflict fix worker still at it holds one of the batch's
