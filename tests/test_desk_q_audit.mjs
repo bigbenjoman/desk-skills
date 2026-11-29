@@ -176,6 +176,20 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   const R = world({ tickets: { ...tickets, 'SH-8': resumed(8) }, line: { held_by: {}, cap: CAP, running: 8 }, agents, machine: '8 / 8' });
   logs(R, { ...fresh, 'SH-8': 150_000 });
   t('issue-1855 AC3 a row that went finishing as the pass ran audits clean', ((r) => `${/SH-8\s+◑ finishing/.test(R.run('shop', '--plain').out)} ${r.code} ${r.out.trim()}`)(R.run('audit', 'shop')), 'true 0 desk-q audit: shop clean');
+  // A worker whose log ended (its session's last `result`) 5 seconds ago holds no worker, fresh or not:
+  // the pass harvests it rather than leaving it running, so the screen and the workers check both
+  // leave it out, and the pass that counted it before it ended is matched by the raced row.
+  const E = world({ tickets: { ...tickets, 'SH-8': resumed(8) }, line: { held_by: {}, cap: CAP, running: 8 }, agents, machine: '8 / 8' });
+  logs(E, fresh);
+  mkdirSync(join(E.state, 'logs'), { recursive: true });
+  writeFileSync(join(E.state, 'logs', 'SH-8.log'), `${JSON.stringify({ type: 'desk_spawn', session: 'sid-8', stage: '7', at: minsAgo(3) })}\n${JSON.stringify({ type: 'result', subtype: 'success', result: 'AUTOPILOT_DONE: pr=88 jira=none' })}\n`);
+  t('issue-1855 a fresh log that ended reads finishing, and the audit is clean', ((r) => `${/SH-8\s+◑ finishing/.test(E.run('shop', '--plain').out)} ${r.code} ${r.out.trim()}`)(E.run('audit', 'shop')), 'true 0 desk-q audit: shop clean');
+  // The pass stamps each ticket's group from groupsNow, which reads the registry itself: a running
+  // ticket with a session is grouped, never thrown on.
+  const g = spawnSync('node', ['--input-type=module', '-e',
+    `import { groupsNow } from ${JSON.stringify(join(dirname(BIN), 'desk-q-model.mjs'))}; const q = JSON.parse((await import('node:fs')).readFileSync(process.argv[1], 'utf8')); console.log(JSON.stringify(groupsNow({ slug: 'acme__shop', stateDir: process.argv[2], queuePath: process.argv[1], q })));`,
+    join(W.env.DESK_HOME, 'repos', 'acme__shop', 'queue.json'), W.state], { encoding: 'utf8', env: W.env, cwd: W.T });
+  t('issue-1855 groupsNow groups running tickets with a session as running', `${g.status} ${((o) => o && Object.values(o).every((v) => v === 'running') && Object.keys(o).length)(JSON.parse(g.stdout || 'null'))}`, '0 7');
 }
 
 // ---- AC1/AC3: a ready row's hold against the last pass's held reason

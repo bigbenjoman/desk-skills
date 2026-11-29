@@ -215,6 +215,7 @@ import {
 } from './gate.mjs';
 import {
   STAGE_TAIL,
+  endedNormally,
   logStage,
   saidDone,
   tailText,
@@ -1074,15 +1075,23 @@ const liveSessions = () => {
 };
 // When ticket `key`'s worker log in `stateDir` was last written, in ms, or null with no log.
 const logWrittenAt = (stateDir, key) => { try { return statSync(join(stateDir, 'logs', `${key}.log`)).mtimeMs; } catch { return null; } };
-// Whether it was written in the last FRESH_LOG_MS: the pass leaves such a worker running whatever the
-// registry lists (pass/advance.mjs). Read against the clock, as the registry is read live.
-const logFresh = (stateDir, key, now = Date.now()) => { const at = logWrittenAt(stateDir, key); return at != null && now - at < FRESH_LOG_MS; };
+// Whether it was written in the last FRESH_LOG_MS and has not ended: the pass leaves such a worker
+// running whatever the registry lists, and harvests one whose log ended (pass/advance.mjs, its
+// `killed` test). Read against the clock, as the registry is read live; the text only when fresh.
+const logFresh = (stateDir, key, now = Date.now()) => {
+  const at = logWrittenAt(stateDir, key);
+  if (at == null || now - at >= FRESH_LOG_MS) return false;
+  try { return !endedNormally(readFileSync(join(stateDir, 'logs', `${key}.log`), 'utf8')); } catch { return false; }
+};
 // Whether running ticket `t`'s worker has gone before a pass records it, by the audit's own test
 // (desk-q-audit.mjs workerLive). With the registry unread, a local ticket is never gone, nor is one
-// whose log in `stateDir` is still being written.
-// `sids` is a read the caller made (liveSessions), so a screen built from a load never reads it again.
+// whose log in `stateDir` is still being written (logFresh), which is read only once the registry
+// says it has gone.
+// `sids` is a read the caller made (liveSessions), so a screen built from a load never reads it again;
+// a caller with none (groupsNow, stalledPrs) reads the registry here.
 // The registry is read only for a ticket with a session to look up, so a build with none never runs claude.
-const workerGone = (t, sids, stateDir) => t?.state === 'running' && workerLive(t, t.session_id ? sids() : null, t.session_id && !runsInCloud(t) && logFresh(stateDir, t.key)) === false;
+const workerGone = (t, sids = liveSessions, stateDir = null) => t?.state === 'running'
+  && workerLive(t, t.session_id ? sids() : null) === false && (runsInCloud(t) || !stateDir || !logFresh(stateDir, t.key));
 // liveSessions, read at most once by whatever keeps it: a loaded batch, read as it loads.
 const sessionsOnce = () => { let s; return () => (s === undefined ? (s = liveSessions()) : s); };
 
