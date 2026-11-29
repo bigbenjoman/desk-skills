@@ -79,17 +79,19 @@ t('AC1 and its reading is gmail\'s alone', `${P.readUsage({ login: 'gmail', now:
 t('AC1 its start stamp is gmail\'s', `${existsSync(join(D, 'probe.gmail.at'))} ${existsSync(join(D, 'probe.at'))}`, 'true false');
 writeFileSync(P.loginProbeLog(D, 'gmail'), reading(0.12, gFive, 0.36, gSeven));
 
-// ---- AC2: desk-q shows one usage line per Claude login with a reading, each its own figures and reset
+// ---- AC2: desk-q's usage lines (home's footer) show the Claude default alone; the Usage tab lists every login
 const text = (line) => line.segs.map((s) => s[0]).join('');
 const lines = Q.usageLines(Q.usageOf([], now), { now }).map(text);
 const day = (s) => new Date(s * 1000).toLocaleDateString('en-GB', { weekday: 'short' });
-t('AC2 two Claude lines: studia, the default, then gmail; ~/.claude has no reading and no line', lines.length, 2);
+t('AC2 one Claude line, the default studia\'s, though gmail has a reading too', lines.length, 1);
 t('AC2 studia\'s line has its own figures', /studia {2}5h .* 5% .*7d .* 18% /.test(lines[0]) && lines[0].includes('│ default'), true);
 t('AC2 and its own 7-day reset', lines[0].includes(day(sSeven)), true);
-t('AC2 gmail\'s line has its own figures, not studia\'s', /gmail {3}5h .* 12% .*7d .* 36% /.test(lines[1]) && !lines[1].includes('18%'), true);
-t('AC2 and its own 7-day reset, not studia\'s', lines[1].includes(day(gSeven)) && !lines[1].includes(day(sSeven)), true);
-t('AC2 gmail\'s line is not marked the default', lines[1].includes('default'), false);
-t('AC2 the names line up', lines[0].indexOf('5h'), lines[1].indexOf('5h'));
+t('AC2 no line names gmail or shows its figures', lines.some((l) => l.includes('gmail') || l.includes('36%')), false);
+const home = Q.overview([], { now, avail: 30 }).split('\n');
+t('AC2 home\'s footer has one Claude usage line', home.filter((l) => /^Claude /.test(l)).length, 1);
+t('AC2 and home names no other login', home.some((l) => l.includes('gmail')), false);
+const tab = Q.usageViewJson([], { now }).logins.map((x) => x.label);
+t('AC2 the Usage tab still lists every Claude login', ['studia', 'gmail'].every((n) => tab.includes(n)), true);
 
 console.log(fails ? `${fails} failed` : 'all passed');
 process.exit(fails ? 1 : 0);
