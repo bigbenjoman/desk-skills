@@ -1,14 +1,14 @@
 // suite: worker stop rows (every ended worker session leaves a stop row in its exit file: one fixture per ending)
 // layer: L1
 // covers: desk/bin/worker-stop.mjs
-// DS-1099: stopRowOf reads how a session ended from its markers, the actions the pass took and the
-// ticket as the queue then holds it; recordStop and recordExit write the row and the wrapper's exit
-// record into one exit file without either dropping the other. Scratch directory only.
+// stopRowOf reads how a session ended from its markers, the actions the pass took and the ticket as
+// the queue then holds it; writeStopRow and recordExit write the row and the wrapper's exit record
+// into one exit file without either dropping the other. Scratch directory only.
 import { readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { STOP_CLASSES, recordExit, recordStop, stopRowOf, writtenSince } from '../desk/bin/worker-stop.mjs';
+import { recordExit, stopRowOf, stopsFile, writeStopRow, writtenSince } from '../desk/bin/worker-stop.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -68,6 +68,11 @@ t('AC3 hung after its DONE and killed: still done, and reaped',
   shape(row({ actions: act({ type: 'kill', pid: 9 }, 'worker-head', 'done'), markers: { done: 'pr=4' }, after: { state: 'done' } })),
   j(['done', false, 'AUTOPILOT_DONE', true, 'record-done', 'desk', null]));
 
+t('a session the pass ended, or saw end, is not left running',
+  row({ actions: act({ type: 'kill', pid: 9 }, 'park'), markers: {}, after: { state: 'parked' }, live: true }).left_running, false);
+t('a live session the pass parked with no pid to end is marked left running',
+  row({ actions: act('set', 'park'), markers: {}, after: { state: 'parked' }, live: true }).left_running, true);
+t('a dead session is not left running', row({ actions: act('fail'), markers: {}, after: { state: 'failed' } }).left_running, false);
 t('a session still running gets no row', row({ actions: act('set'), markers: {}, after: { state: 'running' } }), null);
 t('a ticket missing from the queue gets no row', row({ actions: [], markers: {}, after: undefined }), null);
 t('every class a row can take is a stop class', [
@@ -76,7 +81,7 @@ t('every class a row can take is a stop class', [
   row({ actions: [], markers: {}, after: { state: 'failed' } }),
   row({ actions: [], markers: { handoff: '7' }, after: { state: 'triaged', handoff: 'pending' } }),
   row({ actions: act('kill'), markers: {}, after: { state: 'parked' } }),
-].map((r) => r.class).join(' '), STOP_CLASSES.join(' '));
+].map((r) => r.class).join(' '), 'done parked failed handoff killed');
 t('the row is dated', row({ actions: [], markers: {}, after: { state: 'failed' } }).at, AT);
 
 // ---- the exit file -----------------------------------------------------------
@@ -85,24 +90,29 @@ const file = join(dir, 'A.exit.json');
 const read = () => JSON.parse(readFileSync(file, 'utf8'));
 const KILLED = { class: 'killed', reaped: true };
 
-recordStop(file, 's1', KILLED);
-t('recordStop with no exit file yet writes the session and its row', j(read()), j({ session: 's1', stop: KILLED }));
+writeStopRow(file, 's1', KILLED);
+t('writeStopRow with no exit file yet writes the session and its row', j(read()), j({ session: 's1', stop: KILLED }));
+const history = () => readFileSync(stopsFile(file), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+t('the stop history sits beside the exit file', stopsFile(file), join(dir, 'A.stops.jsonl'));
+t('writeStopRow appends the row to the stop history too', j(history()), j([{ session: 's1', ...KILLED }]));
 recordExit(file, 's1', 143, AT);
 t('the wrapper\'s exit record keeps the stop row the reaper wrote first', j(read()), j({ session: 's1', code: 143, at: AT, stop: KILLED }));
 recordExit(file, 's2', 0, AT);
 t('a later session\'s exit record drops the earlier session\'s row', j(read()), j({ session: 's2', code: 0, at: AT }));
 t('with no row, the record is the one line the wrapper\'s printf writes', readFileSync(file, 'utf8'), `{"session":"s2","code":0,"at":"${AT}"}\n`);
-recordStop(file, 's2', { class: 'done' });
-t('recordStop keeps the wrapper\'s code and time for the same session', j(read()), j({ session: 's2', code: 0, at: AT, stop: { class: 'done' } }));
-recordStop(file, 's3', { class: 'failed' });
-t('recordStop for another session replaces the earlier record', j(read()), j({ session: 's3', stop: { class: 'failed' } }));
+writeStopRow(file, 's2', { class: 'done' });
+t('writeStopRow keeps the wrapper\'s code and time for the same session', j(read()), j({ session: 's2', code: 0, at: AT, stop: { class: 'done' } }));
+writeStopRow(file, 's3', { class: 'failed' });
+t('writeStopRow for another session replaces the earlier record', j(read()), j({ session: 's3', stop: { class: 'failed' } }));
 writeFileSync(file, 'not json');
-recordStop(file, 's4', { class: 'done' });
+writeStopRow(file, 's4', { class: 'done' });
 t('an unreadable exit file is replaced', j(read()), j({ session: 's4', stop: { class: 'done' } }));
+t('the history keeps every session\'s row, which the next spawn\'s fresh exit file does not',
+  history().map((r) => `${r.session}:${r.class}`).join(' '), 's1:killed s2:done s3:failed s4:done');
 
 // The command spawn-worker.sh's wrapper runs.
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'worker-stop.mjs');
-recordStop(file, 's5', KILLED);
+writeStopRow(file, 's5', KILLED);
 execFileSync('node', [BIN, 'exit', file, 's5', '1', AT]);
 t('worker-stop.mjs exit merges the code into the session\'s record', j(read()), j({ session: 's5', code: 1, at: AT, stop: KILLED }));
 let rc = 0;

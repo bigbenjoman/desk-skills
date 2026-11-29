@@ -61,6 +61,8 @@ check "AC1: the ticket is held, behind no blocker, not failed"            '[ "$(
 check "DS-895 AC2: the hold records its park kind, stopped"                '[ "$(f S-1 park.kind)" = "\"stopped\"" ]'
 check "AC1: its session is cleared and its stage kept for the next worker" '[ "$(f S-1 session_id)" = null ] && [ "$(f S-1 last_round.stage)" = "\"6/9\"" ]'
 check "AC8: the output names the ticket, the commit and the hold"         '[[ "$out" == *"S-1 stopped"* ]] && [[ "$out" == *"committed as ${sha:0:12} on fix/S-1"* ]] && [[ "$out" == *"S-1 is held"* ]]'
+check "DS-1099 the stopped session leaves a killed stop row, in its exit file and its history" \
+  'jq -e ".session == \"s-S-1\" and .stop.class == \"killed\" and .stop.reaped == true and .stop.host_action == \"park\" and .stop.owner == \"person\"" "$T/state/workers/S-1.exit.json" >/dev/null && jq -se "length == 1 and .[0].session == \"s-S-1\"" "$T/state/workers/S-1.stops.jsonl" >/dev/null'
 
 # AC4: a clean worktree makes no commit; desk's own .claude files are not work.
 running S-2; worker S-2

@@ -1004,9 +1004,9 @@ import {
 import {
   endProcs,
   processRows,
-  recordStop,
   stopRowOf,
   workerProcs,
+  writeStopRow,
   writtenSince,
 } from './worker-stop.mjs';
 import {
@@ -2612,7 +2612,8 @@ function advanceLog(t) {
 }
 const UPLOAD_GRANT = { perm: uploadPerm, key: E.permissionKey('pr-images'), command: join(SHOWN_BIN, 'upload-images.mjs') };
 // The stop row of a session this pass ended or found ended (worker-stop.mjs stopRowOf), in its exit
-// file: the reaper's record of why it stopped. A session still running, or a cloud one, gets none.
+// file: the reaper's record of why it stopped. A ticket still running, or a cloud one, gets none; one
+// the pass moved on while its session lives with no pid to end gets one marked left_running.
 function recordStopRow(t, log, actions) {
   if (DRY || !log || !t.session_id) return;
   const workers = join(STATE, 'workers');
@@ -2621,9 +2622,10 @@ function recordStopRow(t, log, actions) {
     markers: logMarkers(log.h, t),
     after: queue().tickets[t.key],
     handoffWritten: writtenSince(handoffPath(STATE, t.key), join(workers, `${t.key}.settings.json`)),
+    live: !!(REGISTRY.read && REGISTRY.liveSids.has(t.session_id)),
   });
   if (!row) return;
-  try { recordStop(join(workers, `${t.key}.exit.json`), t.session_id, row); } catch (e) {
+  try { writeStopRow(join(workers, `${t.key}.exit.json`), t.session_id, row); } catch (e) {
     report.recovered.push(`${t.key}: its stop row (${row.class}) was not written (${String(e?.message ?? e).split('\n')[0]})`);
   }
 }

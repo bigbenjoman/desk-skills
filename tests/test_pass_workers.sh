@@ -167,7 +167,7 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "the stall killer does not park a ticket whose log has DONE" '[ "$(field T-11 state)" = "\"done\"" ] && [ "$(field T-11 result.pr)" = 11 ] && ! echo "$out" | grep -q "T-11: no output"'
 check "the stall killer still parks a quiet ticket with no DONE" '[ "$(field T-12 state)" = "\"parked\"" ] && field T-12 park | grep -q wedged'
 check "DS-1099 AC1 each ended session's exit file holds its stop row: T-11 done, T-12 failed with no marker, parked" \
-  'jq -e ".stop.class == \"done\" and .stop.host_action == \"record-done\"" "$T/state/workers/T-11.exit.json" >/dev/null && jq -e ".session == \"live-1\" and .stop.class == \"failed\" and .stop.end_marker_inferred == true and .stop.reaped == false and .stop.host_action == \"park\" and .stop.owner == \"person\"" "$T/state/workers/T-12.exit.json" >/dev/null'
+  'jq -e ".stop.class == \"done\" and .stop.host_action == \"record-done\"" "$T/state/workers/T-11.exit.json" >/dev/null && jq -e ".session == \"live-1\" and .stop.class == \"failed\" and .stop.end_marker_inferred == true and .stop.reaped == false and .stop.left_running == true and .stop.host_action == \"park\" and .stop.owner == \"person\"" "$T/state/workers/T-12.exit.json" >/dev/null'
 # W-1: quiet with no marker, as T-12, but its session has a pid: the stall killer ends it.
 WPID=$( (sleep 300 >/dev/null 2>&1 & echo $!) )
 printf '#!/bin/sh\necho %s\n' "'[{\"sessionId\": \"live-1\"}, {\"sessionId\": \"hung-w1\", \"pid\": $WPID}]'" > "$T/stub/claude"
@@ -175,7 +175,7 @@ q add W-1; say "AUTOPILOT_STAGE: 3/9 implement" > "$T/state/logs/W-1.log"
 q set W-1 state=running branch=fix/W-1 session_id=hung-w1 idle_passes=5 "log_bytes=$(wc -c < "$T/state/logs/W-1.log" | tr -d ' ')"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1099 AC3 a session the stall killer ends leaves a killed stop row, written by the reaper" \
-  '[ "$(field W-1 state)" = "\"parked\"" ] && jq -e ".session == \"hung-w1\" and .stop.class == \"killed\" and .stop.end_marker_inferred == true and .stop.reaped == true and .stop.host_action == \"park\"" "$T/state/workers/W-1.exit.json" >/dev/null'
+  '[ "$(field W-1 state)" = "\"parked\"" ] && jq -e ".session == \"hung-w1\" and .stop.class == \"killed\" and .stop.end_marker_inferred == true and .stop.reaped == true and .stop.left_running == false and .stop.host_action == \"park\"" "$T/state/workers/W-1.exit.json" >/dev/null && jq -se "map(.session) | index(\"hung-w1\") != null" "$T/state/workers/W-1.stops.jsonl" >/dev/null'
 kill "$WPID" 2>/dev/null
 printf '#!/bin/sh\necho %s\n' "'[{\"sessionId\": \"live-1\"}, {\"sessionId\": \"hung-1\", \"pid\": $SPID}]'" > "$T/stub/claude"
 q set W-1 state=done
