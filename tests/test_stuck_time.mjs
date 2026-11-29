@@ -183,17 +183,46 @@ const open = (S) => intervals(S).filter((e) => e.end == null).map((e) => `${e.ke
 // ---- the causes a park's kind does not name: merge-held, person-wait, put-off, unpromoted ------------------------
 {
   const done = (x) => ({ key: 'M', state: 'done', result: { pr: 12 }, ...x });
-  t('a done ticket whose open PR a merge hold keeps is merge-held, by its person\'s steps or the driver\'s note', j([
-    ST.waitCause(done({ merge_after: 'DS-1' })), ST.waitCause(done({ merge_after: ['DS-1'] })), ST.waitCause(done({ merge_blocked: 'merge hold: infra — terraform/**' })),
+  t('a done ticket whose open PR a merge hold keeps is merge-held, by its person\'s steps, the merge order or the driver\'s note', j([
+    ST.waitCause(done({ merge_after: 'DS-1' })), ST.waitCause(done({ merge_order: 'DS-3' })), ST.waitCause(done({ merge_blocked: 'merge hold: infra — terraform/**' })),
+    ST.waitCause(done({ merge_after: 'DS-1', merged_at: D(22, 9), merge: { pr: 11, at: D(22, 9) } })),
     ST.waitCause(done({ merge_after: 'DS-1', merged_at: D(24, 9) })), ST.waitCause(done({ merge_after: 'DS-1', result: {} })), ST.waitCause(done({ merge_blocked: 'review feedback: x' })),
-    ST.waitCause({ ...done({ merge_after: 'DS-1' }), state: 'running' }),
-  ]), j(['merge-held', 'merge-held', 'merge-held', null, null, null, null]));
+    ST.waitCause(done({ merge_after: 'DS-1', pr_status: { pr: 12, state: 'CLOSED' } })), ST.waitCause({ ...done({ merge_after: 'DS-1' }), state: 'running' }),
+  ]), j(['merge-held', 'merge-held', 'merge-held', 'merge-held', null, null, null, null, null]));
+  t('a ticket finishes when it fails, or is done with no PR, or its own PR merged or closed; an earlier round\'s merge does not finish it', j([
+    ST.finishedAt({ state: 'failed', updated_at: D(24, 11) }, D(24, 12)), ST.finishedAt({ state: 'failed' }, D(24, 12)),
+    ST.finishedAt(done({ result: {}, updated_at: D(24, 10) }), D(24, 12)), ST.finishedAt(done({ merged_at: D(24, 9) }), D(24, 12)),
+    ST.finishedAt(done({ merged_at: D(22, 9), merge: { pr: 12, at: D(24, 9, 30) } }), D(24, 12)),
+    ST.finishedAt(done({ merged_at: D(22, 9), merge: { pr: 11, at: D(22, 9) } }), D(24, 12)),
+    ST.finishedAt(done({ pr_status: { pr: 12, state: 'CLOSED' }, updated_at: D(24, 10) }), D(24, 12)),
+    ST.finishedAt(done({}), D(24, 12)), ST.finishedAt({ state: 'parked' }, D(24, 12)),
+  ]), j([D(24, 11), D(24, 12), D(24, 10), D(24, 9), D(24, 9, 30), null, D(24, 10), null, null]));
   const parked = (x) => ({ key: 'P', state: 'parked', park: { question: 'q' }, ...x });
-  t('a park on the person\'s step is person-wait, one put off is put-off, a hold behind an unpromoted blocker is unpromoted', j([
-    ST.waitCause(parked(), { kind: 'person-step', putOff: true }), ST.waitCause(parked(), { kind: 'question', putOff: true }),
-    ST.waitCause(parked({ unpromoted: { 'DS-2': { branch: 'epic/DS-9' } } }), { kind: 'hold' }), ST.waitCause(parked({ unpromoted: {} }), { kind: 'hold' }),
+  const behind = (since) => parked({ park: { question: 'held by orchestrator: blocked by DS-2' }, held_by: 'DS-2', held_outside: 'DS-2', unpromoted: { 'DS-2': { branch: 'epic/DS-9', since } } });
+  t('a park on the person\'s step, or held behind one, is person-wait, one put off is put-off, a hold behind an unpromoted blocker is unpromoted', j([
+    ST.waitCause(parked(), { kind: 'person-step', putOff: true }), ST.waitCause(behind(D(22, 9)), { kind: 'hold', personHold: true }),
+    ST.waitCause(parked(), { kind: 'question', putOff: true }),
+    ST.waitCause(behind(D(22, 9)), { kind: 'hold', now: D(24, 9) }), ST.waitCause(behind(D(24, 8)), { kind: 'hold', now: D(24, 9) }),
+    ST.waitCause({ ...behind(D(22, 9)), held_by: null }, { kind: 'hold', now: D(24, 9) }), ST.waitCause(parked({ unpromoted: {} }), { kind: 'hold' }),
     ST.waitCause(parked(), { kind: 'question' }),
-  ]), j(['person-wait', 'put-off', 'unpromoted', null, null]));
+  ]), j(['person-wait', 'person-wait', 'put-off', 'unpromoted', null, null, null, null]));
+  {
+    const S = scratch('stuck-time-recaused-');
+    ST.stuckStep(S, { batch: null, parked: [{ key: 'Q', kind: 'question', since: D(24, 8) }], now: D(24, 9) });
+    ST.stuckStep(S, { batch: null, parked: [{ key: 'Q', kind: 'question', since: D(24, 8), cause: ST.PUT_OFF }], now: D(24, 12) });
+    t('a park whose cause changes while parked opens the new cause at the pass, so no hour counts twice', j(intervals(S).map((e) => `${e.cause} ${e.start} ${e.end}`).sort()),
+      j([`park: question ${D(24, 8)} ${D(24, 12)}`, `put-off ${D(24, 12)} null`]));
+    t('and the week counts the park\'s hours once', ST.weekSummary(S, { now: Date.parse(D(24, 14)) }).hours, 6);
+  }
+  {
+    const S = scratch('stuck-time-dropped-'), B = join(S, 'batch');
+    mkdirSync(B, { recursive: true });
+    ST.stuckStep(S, { batch: null, batchState: B, parked: [{ key: 'X', kind: 'question', since: D(24, 8) }], waits: [{ key: 'Y', cause: 'usage' }], now: D(24, 9) });
+    const said = ST.closeTicket(S, { batchState: B, key: 'X', at: D(24, 10) });
+    t('a dropped ticket\'s intervals close at its drop, and no other ticket\'s', j([said, open(S), intervals(S).find((e) => e.key === 'X')?.end]),
+      j([[], [`Y usage ${D(24, 9)}`], D(24, 10)]));
+    t('a drop in a batch no pass has begun closes nothing', j(ST.closeTicket(S, { batchState: join(S, 'none'), key: 'Y', at: D(24, 10) })), j([]));
+  }
   const S = scratch('stuck-time-causes-');
   ST.stuckStep(S, { batch: null, parked: [{ key: 'P', kind: 'person-step', since: D(24, 8), cause: ST.waitCause(parked(), { kind: 'person-step' }) }, { key: 'Q', kind: 'question', since: D(24, 8), cause: null }],
     waits: [{ key: 'M', cause: ST.MERGE_HELD }], now: D(24, 9) });
