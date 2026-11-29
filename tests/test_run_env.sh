@@ -53,8 +53,7 @@ check "run.sh with the probe suite passes" '[ $rc -eq 0 ]'
 out=$(cat "$PROBE_OUT")
 check "the suite sees CI's two DESK_REQUIRE_* switches and nothing else" '[ "$out" = "$CI_ENV" ]'
 
-# A suite sees no AUTOPILOT_TASK, nor any AUTOPILOT_* the caller set: only the three suite_env.sh
-# turns off.
+# A suite sees none of the caller's AUTOPILOT_*, only suite_env.sh's three switches, off.
 AP_ENV="AUTOPILOT_LOCK_QUEUE=off
 AUTOPILOT_PERSON_USE=off
 AUTOPILOT_WORKER_CAP=off"
