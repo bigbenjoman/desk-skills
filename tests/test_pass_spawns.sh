@@ -415,7 +415,6 @@ cloud_issue 901 91 "$T/config-ck.md" "$(printf 'Done.\n\n<!-- desk-commit: none 
 check "issue-1779 AC1 an issue ticket's cloud brief asks for its Closes line" 'grep -qF "the line \`Closes #901\` on its own" "$T/cloud-prompt"'
 check "issue-1779 AC1 AC3 a cloud PR body without Closes #901 has it added, read just before the edit" '[ "$(field issue-901 state)" = "\"done\"" ] && grep -qx "pr view 91 --repo acme/widgets --json body" "$T/gh-calls" && grep -qx "pr edit 91 --repo acme/widgets --body-file $T/state-cl/pr-bodies/issue-901-closes.md" "$T/gh-calls" && [ "$(cat "$T/state-cl/pr-bodies/issue-901-closes.md")" = "$(printf "Done.\n\n<!-- desk-commit: none -->\n\nCloses #901")" ]'
 check "issue-1779 AC1 and the pass says so" 'echo "$out" | grep -qF "issue-901: PR #91'"'"'s body had no \"Closes #901\" line: the pass added it, so GitHub closes #901 at merge"'
-check "issue-1779 AC2 a session that ran no desk plugin is no finding" '! grep -q "issue-901" "$T/state-cl/findings.jsonl" 2>/dev/null'
 cloud_issue 902 92 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #902')"
 check "issue-1779 AC3 a cloud PR body with Closes #902 is left alone" '[ "$(field issue-902 state)" = "\"done\"" ] && ! grep -q "pr edit 92 " "$T/gh-calls" && ! grep -q "pr view 92 --repo acme/widgets --json body$" "$T/gh-calls" && [ ! -e "$T/state-cl/pr-bodies/issue-902-closes.md" ]'
 cloud_issue 903 93 "$T/config-ck-ask.md" 'Done.'
@@ -428,6 +427,8 @@ cloud_issue 904 94 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #904\n\n<!-- des
 check "issue-1779 AC2 AC3 a cloud session on an older desk commit is logged as a desk finding from the pass" 'jq -e --arg o "$REL_OLD" "select(.ticket == \"issue-904\" and .source == \"pass\" and (.what | contains(\"ran desk \" + \$o + \", older than the installed release\")))" "$T/state-cl/findings.jsonl" >/dev/null && echo "$out" | grep -qF "issue-904: the cloud session for issue-904 ran desk $REL_OLD"'
 cloud_issue 905 95 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #905\n\n<!-- desk-commit: %s -->' "${REL_NEW:0:12}")"
 check "issue-1779 AC2 one on the installed release is no finding" '[ "$(field issue-905 state)" = "\"done\"" ] && ! grep -q "issue-905" "$T/state-cl/findings.jsonl"'
+cloud_issue 906 96 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #906\n\n<!-- desk-commit: none -->')"
+check "issue-1779 AC2 a session that ran no desk plugin is no finding, with a release installed" '[ "$(field issue-906 state)" = "\"done\"" ] && [ -s "$T/state-cl/findings.jsonl" ] && ! grep -q "issue-906" "$T/state-cl/findings.jsonl"'
 rm -f "$DESK_HOME/installed.json" "$T/cloud-body.json" "$T/cloud-view.json"
 # issue-1621: once a cloud ticket's PR merges, the pass ends its session with the closing follow-up and
 # records it ended with its branch's head on origin; a push past that head is recorded, and a failed

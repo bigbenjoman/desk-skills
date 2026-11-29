@@ -1280,7 +1280,7 @@ function deleteOnOrigin(branch, sha) {
 }
 
 // A GitHub-issue ticket's PR closes its issue at merge (§4 Tracker none), whoever wrote its body: a
-// cloud session's may not carry `Closes #<n>` (issue-1779). Where PR `pr`'s body (`body` as already read,
+// cloud session's may not carry `Closes #<n>`. Where PR `pr`'s body (`body` as already read,
 // or read here) lacks it, the line is added under config §3 pr-edit, from the body read again just before
 // the edit (gh pr edit has no compare-and-swap); otherwise, or where the edit fails, it goes on needs-you.
 // A body that cannot be read is said quietly, and nothing is asked.
@@ -4832,7 +4832,7 @@ function sendCloudFix(t) {
   }
   const at = new Date().toISOString();
   const { scrubbed: _s, unfinished: _u, retried_at: _r, ...round } = c;
-  // What was recorded for the ticket since the last send (issue-1779). Recorded with the try; a send that
+  // What was recorded for the ticket and not yet sent goes with the try, and is recorded with it; a send that
   // fails puts `cloud` back as it was (abandonCloud), so what it carried goes again on the next.
   const relay = cloudRelay(t, c.relayed ?? null, at);
   if (!recordRunning(t.key, ['stage=cloud', `cloud=${JSON.stringify({ ...round, fix: cloudFixOut(f, at, head.head), relayed: relay.relayed })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'spawn_failed=null'],

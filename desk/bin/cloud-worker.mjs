@@ -179,7 +179,7 @@ export const CLOUD_REVIEW_PLUGIN = 'desk@desk-skills';
 export const CLOUD_REVIEW_ROUNDS = 3;
 
 // The desk a cloud session runs is the CLOUD_REVIEW_PLUGIN its environment installed, not this computer's,
-// so it may be older (issue-1779). Its PR body names that plugin's commit on a hidden line of its own
+// so it may be older. Its PR body names that plugin's commit on a hidden line of its own
 // (deskCommitStep), which the pass reads (deskCommitOf) and compares with the installed release (staleDesk).
 // The plugin's version is `0.0.0-<12-character commit>` (plugin-build.mjs); `none` with no desk plugin.
 export const DESK_COMMIT_MARK = 'desk-commit';
@@ -578,8 +578,8 @@ function fixAsks(fix) {
 
 // ---- answers and notes a fix try relays ------------------------------------------------------------
 // A cloud session reads no briefing, so the answers answer.mjs records (briefing.mjs saveAnswer) and the
-// batch notes naming its ticket reach it only in the message a fix try sends (issue-1779). Each send
-// relays what was recorded since the last one, kept in the ticket's `cloud.relayed` ({ at, notes }).
+// batch notes naming its ticket reach it only in the message a fix try sends. Each send relays what was
+// recorded and not yet sent, kept in the ticket's `cloud.relayed` ({ at, answers, notes }).
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // The batch-notes entries (`- [<who>] …`, decisions.mjs noteLine) about ticket `key`: its own, or another's
@@ -594,37 +594,53 @@ export function ticketNotes(notesTxt, key) {
 // The largest relay a send carries: the message rides as one argv string (sendCloud).
 export const MAX_RELAY = 20000;
 
+// The relay's text for `answers` and `notes`, uncapped.
+const relayBody = (answers, notes) => [
+  ...answers.map((a) => `### Answer${a.at ? ` (${a.at})` : ''}\n\n${a.text}`),
+  ...(notes.length ? [`### Notes on this ticket\n\n${notes.join('\n')}`] : []),
+].join('\n\n');
+
 // What a send to ticket `key`'s cloud session relays, from its briefing text and the batch notes, given
 // `relayed`, what earlier sends carried (null before any): every answer (handoff.mjs answerEntriesSince)
-// stamped after `relayed.at`, all of them before any send, and every note on the ticket not sent before.
-// `now` is the send. -> { answers, notes, relayed }, `relayed` to record with it.
+// and every note on the ticket not sent before. Over MAX_RELAY the oldest wait for the next send
+// (`held`), one entry at a time, notes before the person's answers, and only what this send carries is
+// recorded as sent; one entry over the
+// cap alone goes cut (`cut`). `now` is the send. -> { answers, notes, held, cut, relayed }, `relayed` to
+// record with it.
 export function relayFor({ brief, notesTxt, key, relayed = null, now }) {
-  const since = Date.parse(relayed?.at ?? '');
-  const answers = answerEntriesSince(String(brief ?? ''), new Date(0).toISOString())
-    .filter((a) => !Number.isFinite(since) || Date.parse(a.at) > since);
-  const sent = new Set(Array.isArray(relayed?.notes) ? relayed.notes : []);
-  const all = ticketNotes(notesTxt, key);
-  const notes = all.filter((l) => !sent.has(l));
-  // Every note on the ticket now has been sent once this send goes; one gone from the file (a reset) is dropped.
-  return { answers, notes, relayed: { at: now, notes: all } };
+  const allAnswers = answerEntriesSince(String(brief ?? ''), new Date(0).toISOString());
+  const allNotes = ticketNotes(notesTxt, key);
+  const sentA = new Set(Array.isArray(relayed?.answers) ? relayed.answers : []);
+  const sentN = new Set(Array.isArray(relayed?.notes) ? relayed.notes : []);
+  let answers = allAnswers.filter((a) => !sentA.has(a.at));
+  let notes = allNotes.filter((l) => !sentN.has(l));
+  let held = 0;
+  while (answers.length + notes.length > 1 && relayBody(answers, notes).length > MAX_RELAY) {
+    if (notes.length) notes = notes.slice(1); else answers = answers.slice(1);
+    held += 1;
+  }
+  const cut = relayBody(answers, notes).length > MAX_RELAY;
+  const goes = new Set(answers.map((a) => a.at));
+  const goesN = new Set(notes);
+  // An entry gone from its file (a reset) is dropped from the record.
+  return { answers, notes, held, cut, relayed: {
+    at: now,
+    answers: allAnswers.map((a) => a.at).filter((at) => sentA.has(at) || goes.has(at)),
+    notes: allNotes.filter((l) => sentN.has(l) || goesN.has(l)),
+  } };
 }
 
 // The section a fix try's message carries for relayFor's `answers` and `notes`; none where both are empty.
-// Over MAX_RELAY, the oldest go first, and a line says so.
-export function relaySection({ answers = [], notes = [] } = {}) {
+// It says where older entries wait for the next message (`held`), or the one entry was cut (`cut`).
+export function relaySection({ answers = [], notes = [], held = 0, cut = false } = {}) {
   if (!answers.length && !notes.length) return [];
-  const blocks = [
-    ...answers.map((a) => `### Answer${a.at ? ` (${a.at})` : ''}\n\n${a.text}`),
-    ...(notes.length ? [`### Notes on this ticket\n\n${notes.join('\n')}`] : []),
-  ];
   const lead = ['', '## Recorded for this ticket since desk last wrote to you', '',
     'The person and the orchestrator recorded these since desk last sent you anything. They are binding: build what they rule, and do not ask about them again.'];
-  let kept = blocks;
-  let cut = false;
-  while (kept.length > 1 && kept.join('\n\n').length > MAX_RELAY) { kept = kept.slice(1); cut = true; }
-  const whole = kept.join('\n\n');
+  const whole = relayBody(answers, notes);
   const body = whole.slice(0, MAX_RELAY);
-  return [...lead, '', body, ...(cut || body.length < whole.length ? ['', '[cut to fit this message, oldest first]'] : [])];
+  return [...lead, '', body,
+    ...(held ? ['', `[${held} older entr${held === 1 ? 'y' : 'ies'} did not fit this message: desk sends ${held === 1 ? 'it' : 'them'} with its next one]`] : []),
+    ...(cut || body.length < whole.length ? ['', `[this entry is cut at ${MAX_RELAY} characters to fit this message]`] : [])];
 }
 
 // The follow-up a fix try sends the ticket's own session: what to fix on PR #`pr`, on `branch`, and what

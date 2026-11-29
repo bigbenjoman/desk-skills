@@ -643,7 +643,7 @@ t('issue-1552 a feedback try quotes the whole review body, saying where it was c
     JSON.stringify(['- [issue-42] the helper lives in lib/x.mjs', '- [decider] 2026-11-29T02:00:00Z issue-42: took the recommended option']));
   const first = relayFor({ brief, notesTxt, key: 'issue-42', relayed: null, now: '2026-11-29T04:00:00.000Z' });
   t('issue-1779 the first send relays every answer and note on the ticket', `${first.answers.map((a) => a.text).join('|')} ${first.notes.length}`, 'Use the wrapper design.|Take theirs in the conflict. 2');
-  t('issue-1779 and records what it sent', JSON.stringify(first.relayed), JSON.stringify({ at: '2026-11-29T04:00:00.000Z', notes: first.notes }));
+  t('issue-1779 and records what it sent', JSON.stringify(first.relayed), JSON.stringify({ at: '2026-11-29T04:00:00.000Z', answers: first.answers.map((a) => a.at), notes: first.notes }));
   const later = relayFor({ brief: `${brief}\n## Answer from the user (2026-11-29T05:00:00.000Z)\n\nShip it.\n`, notesTxt: `${notesTxt}- [issue-42] a new one\n`, key: 'issue-42', relayed: first.relayed, now: '2026-11-29T06:00:00.000Z' });
   t('issue-1779 a later send relays only what was recorded since the last', `${later.answers.map((a) => a.text).join('|')} ${later.notes.join('|')}`, 'Ship it. - [issue-42] a new one');
   const none = relayFor({ brief, notesTxt, key: 'issue-42', relayed: first.relayed, now: '2026-11-29T06:00:00.000Z' });
@@ -653,10 +653,23 @@ t('issue-1552 a feedback try quotes the whole review body, saying where it was c
     msg.includes('### Answer (2026-11-29T01:00:00.000Z)\n\nUse the wrapper design.') && msg.includes('### Notes on this ticket\n\n- [issue-42] the helper') && msg.indexOf('Take theirs') < msg.indexOf('- Lint'), true);
   const fresh = cloudFixPrompt({ key: 'issue-42', repo: 'acme/widgets', pr: 40, branch: 'b', fix: checksFix, rules: {}, text: 'T', relay: first });
   t('issue-1779 a new session\'s fix brief carries them too', fresh.includes('Take theirs in the conflict.') && fresh.includes('- [issue-42] the helper'), true);
-  const big = relaySection({ answers: [{ at: 'a1', text: 'x'.repeat(MAX_RELAY) }, { at: 'a2', text: 'newest' }], notes: [] }).join('\n');
-  t('issue-1779 an oversized relay drops the oldest first, and says so', big.includes('newest') && !big.includes('xxxx') && big.includes('[cut to fit this message'), true);
-  const one = relaySection({ answers: [{ at: 'a1', text: 'y'.repeat(MAX_RELAY + 50) }] }).join('\n');
-  t('issue-1779 a single oversized answer is cut to the cap, and says so', one.length < MAX_RELAY + 400 && one.includes('[cut to fit this message'), true);
+  // Over the cap, the oldest entries wait for the next send, notes one line at a time before any answer,
+  // and only what went is recorded.
+  const head = (at, text) => `\n## Answer from the user (${at})\n\n${text}\n`;
+  const bigBrief = `# Briefing for issue-42\n${head('2026-11-29T01:00:00.000Z', 'x'.repeat(MAX_RELAY / 4))}${head('2026-11-29T02:00:00.000Z', 'newest answer')}`;
+  const bigNotes = `# Batch notes\n\n- [issue-42] old ${'n'.repeat(MAX_RELAY / 2)}\n- [issue-42] mid ${'m'.repeat(MAX_RELAY / 2)}\n- [issue-42] newest note\n`;
+  const over = relayFor({ brief: bigBrief, notesTxt: bigNotes, key: 'issue-42', relayed: null, now: '2026-11-29T04:00:00.000Z' });
+  const overMsg = relaySection(over).join('\n');
+  t('issue-1779 an oversized relay holds the oldest note back, and keeps the answers and the newest', `${over.held} ${over.answers.length} ${over.notes.map((l) => l.slice(0, 18)).join('|')} ${overMsg.length <= MAX_RELAY + 600}`,
+    '1 2 - [issue-42] mid m|- [issue-42] newes true');
+  t('issue-1779 and says the held one comes with the next message', overMsg.includes('[1 older entry did not fit this message: desk sends it with its next one]') && !overMsg.includes('is cut at'), true);
+  t('issue-1779 and records only what it sent', JSON.stringify([over.relayed.answers.length, over.relayed.notes.length, over.relayed.notes.some((l) => l.includes(' old '))]), '[2,2,false]');
+  const next = relayFor({ brief: bigBrief, notesTxt: bigNotes, key: 'issue-42', relayed: over.relayed, now: '2026-11-29T05:00:00.000Z' });
+  t('issue-1779 so the next send carries the held one, and nothing it sent before', `${next.held} ${next.answers.length} ${next.notes.length} ${next.notes[0]?.slice(0, 18)}`, '0 0 1 - [issue-42] old n');
+  const one = relayFor({ brief: `# B\n${head('2026-11-29T01:00:00.000Z', 'y'.repeat(MAX_RELAY + 50))}`, notesTxt: '', key: 'issue-42', relayed: null, now: '2026-11-29T04:00:00.000Z' });
+  const oneMsg = relaySection(one).join('\n');
+  t('issue-1779 a single oversized answer goes cut to the cap, and says so', `${one.held} ${one.cut} ${oneMsg.length < MAX_RELAY + 400} ${oneMsg.includes(`[this entry is cut at ${MAX_RELAY} characters`)} ${JSON.stringify(one.relayed.answers)}`,
+    '0 true true true ["2026-11-29T01:00:00.000Z"]');
 }
 console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks passed');
 process.exit(fails ? 1 : 0);
