@@ -490,20 +490,38 @@ node -e 'const fs = require("fs"); const [file, h32, h33, wt, at] = process.argv
     { key: "CW-32", session: "session_cw32", url: "https://claude.ai/code/session_cw32", branch: "feat/CW-32", head: h32, at: "2026-11-28T10:00:00Z", via: "abandoned", writer: { kind: "cloud", session: "session_new32", pr: 72, started: at } },
     { key: "CW-33", session: "session_cw33", url: "https://claude.ai/code/session_cw33", branch: "feat/CW-33", head: h33, at: "2026-11-28T10:00:00Z", via: "abandoned", writer: { kind: "local", worktree: wt, started: at } }];
   fs.writeFileSync(file, JSON.stringify(f))' "$T/state-cl/cloud-archived.json" "$CW32_H0" "$CW33_H0" "$T/cw33" "$W_START"
-# Each branch moves: CW-32's by a push the pass cannot yet tell, CW-33's by its local writer's own commit.
-git -C "$T/cw32" commit -q --allow-empty -m late; git -C "$T/cw32" push -q origin feat/CW-32; CW32_H1=$(git -C "$T/cw32" rev-parse HEAD)
+# CW-34's local writer took over with no late push, and its PR has merged: its session, still the
+# ticket's, is ended as any done one is, and the end replaces the watch.
+q add CW-34; q set CW-34 state=done location=cloud branch=feat/CW-34 result.pr=74 "merged_at=$CW_MERGED" \
+  'cloud={"session":"session_cw34","url":"https://claude.ai/code/session_cw34","started":"2026-11-20T09:00:00Z","abandoned_at":"2026-11-28T10:00:00Z"}'
+node -e 'const fs = require("fs"); const [file, at] = process.argv.slice(1); const f = JSON.parse(fs.readFileSync(file, "utf8"));
+  f.ended = [...(f.ended ?? []), { key: "CW-34", session: "session_cw34", url: "https://claude.ai/code/session_cw34", branch: "feat/CW-34", head: "h34", at: "2026-11-28T10:00:00Z", via: "abandoned", writer: { kind: "local", worktree: "/nonexistent", started: at } }];
+  fs.writeFileSync(file, JSON.stringify(f))' "$T/state-cl/cloud-archived.json" "$W_START"
+# Each branch moves: CW-32's by a push its new cloud session has not yet claimed, CW-33's by its local writer's own commit.
+git -C "$T/cw32" commit -q --allow-empty -m mine; git -C "$T/cw32" push -q origin feat/CW-32; CW32_H1=$(git -C "$T/cw32" rev-parse HEAD)
 git -C "$T/cw33" commit -q --allow-empty -m mine; git -C "$T/cw33" push -q origin feat/CW-33; CW33_H1=$(git -C "$T/cw33" rev-parse HEAD)
-rm -f "$T/cloud-comments.json"
+rm -f "$T/cloud-comments.json" "$T/cloud-sent"
 out=$(node "$B/pass.mjs" 2>&1)
-check "issue-1743 a new cloud session's move, with no lease refusal said, is not reported as the abandoned session's" '! echo "$out" | grep -qF "CW-32: cloud session https://claude.ai/code/session_cw32 pushed" && jq -e "(.ended | map(select(.key == \"CW-32\"))[0] | has(\"pushed_at\") | not)" "$T/state-cl/cloud-archived.json" >/dev/null && grep -qx "pr view 72 --repo acme/widgets --json comments" "$T/gh-calls"'
+check "issue-1743 a move the new cloud session has not yet claimed is held as unclaimed, not reported" '! echo "$out" | grep -qF "CW-32: cloud session https://claude.ai/code/session_cw32 pushed" && jq -e --arg h "$CW32_H1" "(.ended | map(select(.key == \"CW-32\"))[0] | (has(\"pushed_at\") | not) and .unclaimed.head == \$h and .head != \$h)" "$T/state-cl/cloud-archived.json" >/dev/null && grep -qx "pr view 72 --repo acme/widgets --json comments" "$T/gh-calls"'
 check "issue-1743 a local writer's own push is not reported, and the watch moves to it" '! echo "$out" | grep -qF "CW-33: cloud session https://claude.ai/code/session_cw33 pushed" && jq -e --arg h "$CW33_H1" "(.ended | map(select(.key == \"CW-33\"))[0] | (has(\"pushed_at\") | not) and .head == \$h)" "$T/state-cl/cloud-archived.json" >/dev/null'
-# The new cloud session says its lease was refused; CW-33's abandoned session pushes from a clone of its own.
-node -e 'console.log(JSON.stringify({ comments: [{ author: { login: "cw-bot" }, body: "Working on it", createdAt: "2026-11-01T00:00:00Z" }, { author: { login: "cw-bot" }, body: process.argv[1] + "\nThe branch moved under my push.", createdAt: new Date().toISOString() }] }))' "desk:lease-refused ${CW32_H1:0:12}" > "$T/cloud-comments.json"
+check "issue-1743 a merged ticket's session on watch with no push is ended, and its end replaces the watch" 'grep -q "^session_cw34|" "$T/cloud-sent" && jq -e "(.ended | map(select(.key == \"CW-34\"))[0] | .via == \"follow-up\" and .writer == null)" "$T/state-cl/cloud-archived.json" >/dev/null'
+# The new cloud session claims its push: the watch moves to it.
+node -e 'console.log(JSON.stringify({ comments: [{ author: { login: "cw-bot" }, body: "desk:pushed " + process.argv[1], createdAt: new Date().toISOString() }] }))' "$CW32_H1" > "$T/cloud-comments.json"
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1743 a move the new cloud session claims is its own: not reported, and the watch moves to it" '! echo "$out" | grep -qF "CW-32: cloud session https://claude.ai/code/session_cw32 pushed" && jq -e --arg h "$CW32_H1" "(.ended | map(select(.key == \"CW-32\"))[0] | (has(\"pushed_at\") | not) and .head == \$h and .unclaimed == null)" "$T/state-cl/cloud-archived.json" >/dev/null'
+# Each abandoned session then pushes on top of its writer's last push, which no refused lease marks.
+git -C "$T/cw32" commit -q --allow-empty -m late; git -C "$T/cw32" push -q origin feat/CW-32; CW32_H2=$(git -C "$T/cw32" rev-parse HEAD)
 git clone -q -b feat/CW-33 "$T/origin.git" "$T/cw33-old"; git -C "$T/cw33-old" commit -q --allow-empty -m late; git -C "$T/cw33-old" push -q origin feat/CW-33; CW33_H2=$(git -C "$T/cw33-old" rev-parse HEAD)
 out=$(node "$B/pass.mjs" 2>&1)
-check "issue-1743 a push after the new cloud session started, which its refused lease names, is reported as the abandoned session's and recorded for needs-you" 'echo "$out" | grep -qF "CW-32: cloud session https://claude.ai/code/session_cw32 pushed feat/CW-32 to ${CW32_H1:0:7} after desk recorded it abandoned at 2026-11-28T10:00:00Z, while its new writer worked the PR: needs-you asks you to archive it" && jq -e --arg h "$CW32_H1" "(.ended | map(select(.key == \"CW-32\"))[0] | .pushed_head == \$h and .pushed_at != null)" "$T/state-cl/cloud-archived.json" >/dev/null'
 check "issue-1743 a push the local writer did not make is reported as the abandoned session's and recorded for needs-you" 'echo "$out" | grep -qF "CW-33: cloud session https://claude.ai/code/session_cw33 pushed feat/CW-33 to ${CW33_H2:0:7} after desk recorded it abandoned" && jq -e --arg h "$CW33_H2" "(.ended | map(select(.key == \"CW-33\"))[0] | .pushed_head == \$h and .pushed_at != null)" "$T/state-cl/cloud-archived.json" >/dev/null'
-q set CW-32 state=done; rm -rf "$T/cw32" "$T/cw33" "$T/cw33-old"; rm -f "$T/cloud-comments.json"
+check "issue-1743 an unclaimed move after the cloud writer's last push is held for its grace" '! echo "$out" | grep -qF "CW-32: cloud session https://claude.ai/code/session_cw32 pushed" && jq -e --arg h "$CW32_H2" "(.ended | map(select(.key == \"CW-32\"))[0] | .unclaimed.head == \$h)" "$T/state-cl/cloud-archived.json" >/dev/null'
+# Still unclaimed past the grace: it is the abandoned session's push.
+node -e 'const fs = require("fs"); const file = process.argv[1]; const f = JSON.parse(fs.readFileSync(file, "utf8"));
+  for (const e of f.ended) if (e.key === "CW-32") e.unclaimed.at = new Date(Date.now() - 3600e3).toISOString();
+  fs.writeFileSync(file, JSON.stringify(f))' "$T/state-cl/cloud-archived.json"
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1743 a move the new cloud session never claims is reported as the abandoned session's push and recorded for needs-you" 'echo "$out" | grep -qF "CW-32: cloud session https://claude.ai/code/session_cw32 pushed feat/CW-32 to ${CW32_H2:0:7} after desk recorded it abandoned at 2026-11-28T10:00:00Z, while its new writer worked the PR: needs-you asks you to archive it" && jq -e --arg h "$CW32_H2" "(.ended | map(select(.key == \"CW-32\"))[0] | .pushed_head == \$h and .pushed_at != null)" "$T/state-cl/cloud-archived.json" >/dev/null'
+q set CW-34 merged_at=null; rm -rf "$T/cw32" "$T/cw33" "$T/cw33-old"; rm -f "$T/cloud-comments.json"
 # Both are taken off the finished list for what follows: recorded archived, as the person's done would.
 q set CW-30 merged_at=null; q set CW-31 merged_at=null; rm -f "$T/cloud-sent" "$T/cloud-sent-msg"; rm -rf "$T/cw30"
 echo "$CW_ARCH" | jq -c '.sessions = ((.sessions // []) + ["session_01Vy49H7Z4T3CSgAhSxsuhqj", "session_cw31"] | unique)' > "$T/state-cl/cloud-archived.json"

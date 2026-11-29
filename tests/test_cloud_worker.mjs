@@ -18,7 +18,7 @@ import { costTable, ticketCost, preflightLine } from '../desk/bin/worker-cost.mj
 import { runningHere } from '../desk/bin/maintenance.mjs';
 import { ranInCloud } from '../desk/bin/cloud-worker.mjs';
 import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE } from '../desk/bin/cloud-worker.mjs';
-import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, CLOUD_END_MSG, LEASE_REFUSED, leaseRefused, madeHere, writerMade } from '../desk/bin/cloud-worker.mjs';
+import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, CLOUD_END_MSG, LEASE_REFUSED, WRITER_PUSHED, writerSaid, claimedHead, madeHere, writerMade } from '../desk/bin/cloud-worker.mjs';
 import { cloudStartCommand, cloudStartPark, loginEnv, firstRunGaps, firstRunPark, externalImports, tilde } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -682,7 +682,8 @@ t('issue-1743 a new session after an abandoned one pushes only with a lease on t
 t('issue-1743 with no head given the new session prompt names no lease', cloudFixPrompt({ key: 'CW-3', repo: 'r', pr: 40, branch: 'b', fix: conflictFix, rules: {}, text: 'T' }).includes('force-with-lease'), false);
 t('issue-1743 needs-you says a session pushed after desk recorded it abandoned, not after it ended it',
   cloudArchiveAsks([{ key: 'A', session: 'session_a', url: 'u/a', at: 'x' }], new Map([['session_a', { session: 'session_a', branch: 'feat/a', via: 'abandoned', pushed_at: 'z' }]]))[0]?.why, 'it pushed to feat/a after desk recorded it abandoned');
-t('issue-1743 a new session whose lease is refused opens its PR comment with the line desk reads', fl.includes(`whose first line is exactly \`${LEASE_REFUSED} <the head you found>\``), true);
+t('issue-1743 a new session claims each push, and a refused lease, in PR comments opening with the lines desk reads',
+  fl.includes(`whose first line is exactly \`${WRITER_PUSHED} <the full SHA you pushed>\``) && fl.includes(`whose first line is exactly \`${LEASE_REFUSED} <the head you found>\``), true);
 // A merged-tree conflict try sent to its session names the check and its output, as a local worker's does.
 const tm = cloudFixMsg({ pr: 40, branch: 'b', fix: { ...conflictFix, check: { command: 'npm run migrations:check', output: 'two heads: 0042' } } });
 t('issue-1743 AC1 a merged-tree conflict follow-up names the check, its output and how to fix it',
@@ -690,9 +691,12 @@ t('issue-1743 AC1 a merged-tree conflict follow-up names the check, its output a
 // issue-1743: an abandoned session watched while its new writer works the PR.
 t('issue-1743 needs-you still asks to archive an abandoned session that is watched with no push seen',
   JSON.stringify(cloudArchiveAsks([{ key: 'A', session: 'session_a', url: 'u/a', at: 'x' }], new Map([['session_a', { session: 'session_a', via: 'abandoned', head: 'h', writer: { kind: 'local' } }]])).map((d) => d.why)), '[null]');
-t('issue-1743 a new session\'s lease-refused comment after it started is read, naming the head it found',
-  JSON.stringify(leaseRefused([cmt('cw-bot', 'desk:lease-refused abcdef1234\nmoved', '2026-11-28T09:00:00Z'), cmt('cw-bot', 'desk:lease-refused 1234abcd5678\nThe branch moved.', '2026-11-28T10:30:00Z')], fixSent)), '{"at":"2026-11-28T10:30:00Z","head":"1234abcd5678"}');
-t('issue-1743 a comment that only mentions the line, or one before the start, is not', [leaseRefused([cmt('x', 'see desk:lease-refused', '2026-11-28T10:30:00Z')], fixSent), leaseRefused([cmt('x', 'desk:lease-refused', '2026-11-28T09:30:00Z')], fixSent), leaseRefused(null, fixSent)].join(), ',,');
+t('issue-1743 a new session\'s pushed and lease-refused comments after it started are read, naming the heads',
+  JSON.stringify(writerSaid([cmt('cw-bot', 'desk:lease-refused abcdef1234\nmoved', '2026-11-28T09:00:00Z'), cmt('cw-bot', 'desk:pushed 9999aaaa0000', '2026-11-28T10:10:00Z'),
+    cmt('cw-bot', 'desk:lease-refused 1234abcd5678\nThe branch moved.', '2026-11-28T10:30:00Z')], fixSent)), '{"pushed":["9999aaaa0000"],"refused":{"at":"2026-11-28T10:30:00Z","head":"1234abcd5678"}}');
+t('issue-1743 a comment that only mentions a line, or one before the start, says nothing',
+  [writerSaid([cmt('x', 'see desk:lease-refused', '2026-11-28T10:30:00Z'), cmt('x', 'pushed: desk:pushed 1234abcd', '2026-11-28T10:30:00Z')], fixSent), writerSaid([cmt('x', 'desk:pushed 1234abcd', '2026-11-28T09:30:00Z')], fixSent), writerSaid(null, fixSent)].map((s) => JSON.stringify(s)).join(), '{"pushed":[],"refused":null},{"pushed":[],"refused":null},{"pushed":[],"refused":null}');
+t('issue-1743 a head is claimed by a desk:pushed line naming it in full or by a prefix', [claimedHead(['1234abcd'], `1234abcd${'0'.repeat(32)}`), claimedHead(['1234abcd'], 'ffff0000'), claimedHead([], 'x')].join(), 'true,false,false');
 const sha = (c) => c.repeat(40);
 const reflog = [`${sha('a')} commit: fix the conflict`, `${sha('b')} merge origin/main: Merge made by the 'ort' strategy.`, `${sha('c')} merge origin/feat: Fast-forward`,
   `${sha('d')} checkout: moving from main to feat`, `${sha('e')} reset: moving to HEAD~1`, `${sha('f')} rebase (pick): one`, `${sha('1')} commit (merge): resolve`].join('\n');

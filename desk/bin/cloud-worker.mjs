@@ -613,6 +613,7 @@ export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, env = 
     cloudFixMsg({ pr, branch, fix, rules }),
     ...(head ? ['', `An earlier session on this PR was given up on and may still push to \`${branch}\`. So push only with \`git push --force-with-lease=${branch}:<sha> origin ${branch}\`, ` +
       `where <sha> is ${head}, the head you start from, until you have pushed, and then the commit you last pushed. The lease only guards: each push is still a fast-forward of your own commits. ` +
+      `After each push that goes through, post a PR comment whose first line is exactly \`${WRITER_PUSHED} <the full SHA you pushed>\`, so desk can tell your pushes from the earlier session's. ` +
       `If a push is refused because the branch moved, someone else pushed: push nothing more, and say so in a PR comment whose first line is exactly \`${LEASE_REFUSED} <the head you found>\`.`] : []),
     '',
     'Do not change the ticket in the tracker: you have no access to it, and the orchestrator updates it from your PR.',
@@ -776,25 +777,33 @@ export function cloudPushedAfter(rec, heads) {
 // worktree, started } or { kind: 'cloud', session, pr, started }. Its branch moving past `head` is the
 // new writer's push, or the abandoned session's, told apart as below.
 //
-// The first line a new session's PR comment opens with when a leased push is refused because the branch
-// moved (cloudFixPrompt): the one sign that a push it did not make landed after it started, since both
-// sessions push as the same login.
+// Both sessions push as the same login, so a new session says which pushes are its own, in PR comments
+// whose first line is one of these (cloudFixPrompt): `desk:pushed <sha>` after each push that went
+// through, and `desk:lease-refused <head>` when a leased push was refused because the branch moved.
+export const WRITER_PUSHED = 'desk:pushed';
 export const LEASE_REFUSED = 'desk:lease-refused';
-// How long after a new cloud session starts its PR comments are read for that line: the refusal comes
-// from its own run, which does not last a day. After it, a moved head is taken as that session's.
-export const CLOUD_LEASE_WATCH_MS = 24 * 3_600_000;
-// The PR comment (gh's { body, createdAt }) a new session posted after `since` saying its lease was
-// refused, as { at, head } (`head` the SHA it found, or null), or null.
-export function leaseRefused(comments, since) {
+// How long a moved head may stay unclaimed by a `desk:pushed` comment before it is taken as the
+// abandoned session's push: the new session comments right after its push, well inside this.
+export const CLOUD_CLAIM_GRACE_MS = 30 * 60_000;
+// What a new session said in PR comments (gh's { body, createdAt }) posted at or after `since`:
+// -> { pushed: [SHA or prefix, …], refused: { at, head } or null }, `head` the SHA it found, or null.
+export function writerSaid(comments, since) {
   const from = Date.parse(since ?? '') || 0;
-  const re = new RegExp(`^\\s*${LEASE_REFUSED}(?:\\s+([0-9a-f]{7,40}))?`);
+  const line = (mark) => new RegExp(`^\\s*${mark}(?:\\s+([0-9a-f]{7,40}))?(?:\\s|$)`);
+  const said = { pushed: [], refused: null };
   for (const c of Array.isArray(comments) ? comments : []) {
     const at = Date.parse(c?.createdAt ?? '');
-    const m = String(c?.body ?? '').match(re);
-    if (m && Number.isFinite(at) && at >= from) return { at: c.createdAt, head: m[1] ?? null };
+    if (!Number.isFinite(at) || at < from) continue;
+    const body = String(c?.body ?? '');
+    const p = body.match(line(WRITER_PUSHED));
+    if (p?.[1]) said.pushed.push(p[1]);
+    const r = body.match(line(LEASE_REFUSED));
+    if (r && !said.refused) said.refused = { at: c.createdAt, head: r[1] ?? null };
   }
-  return null;
+  return said;
 }
+// Whether SHA `head` is one a `desk:pushed` line names (writerSaid's `pushed`, full or a prefix).
+export const claimedHead = (pushed, head) => !!head && (pushed ?? []).some((s) => head.startsWith(s));
 // The commits a local worker made in its worktree, from that worktree's HEAD reflog (`git reflog
 // --format='%H %gs' HEAD`, one entry a line): an entry a commit, merge, rebase, cherry-pick or revert
 // made, never a checkout, reset, pull or fast-forward, which only moved to a commit made elsewhere.

@@ -209,8 +209,9 @@ origin then. desk-q's Costs view lists the sessions ended in the last week, each
 failed`, `pushed after` or `abandoned`. A pass that sees the branch move past that head within the week records
 the push. A session recorded abandoned while a fix try's new writer works its PR is watched the
 same way from the head that writer started at, and a move that is not the writer's is recorded as
-its push: one a local writer's worktree did not make, or one a new cloud session's PR comment
-opening `desk:lease-refused <head>` names. The batch's desk-needs-you item lists only the sessions the person must archive by hand:
+its push: one a local writer's worktree did not make, or one a new cloud session has not claimed
+within 30 minutes with a PR comment opening `desk:pushed <sha>` (or one it says refused its lease,
+`desk:lease-refused <head>`). A merged ticket's session on that watch with no push is ended as any. The batch's desk-needs-you item lists only the sessions the person must archive by hand:
 one whose end failed (it is not retried), one that pushed after it, and one recorded abandoned
 (`queue.mjs stop`, a fix try's restart), which the pass leaves alone because a new session may be
 working the same branch. A done one not yet ended waits for the next pass, which says why it could
