@@ -79,6 +79,7 @@ import {
   batchSettled,
   blockerThrough,
   childDone,
+  coverageBrief,
   crashShowsPerson,
   dateHeld,
   describeCrash,
@@ -5012,7 +5013,8 @@ const baselineBrief = () => {
 };
 // What triage settled for the worker: the calls it took on their recommendation (logged as decisions
 // when the ticket was admitted, and overridden since where the person did so in the digest), and, where
-// it found every criterion already met, a verify-only task.
+// it found every criterion already met, a verify-only task, and the code it found already covering
+// part of the ticket.
 const triageBrief = (t) => {
   let r = null;
   try { r = JSON.parse(readFileSync(join(STATE, 'triage', `${t.key}.json`), 'utf8')); } catch { return ''; }
@@ -5038,6 +5040,7 @@ const triageBrief = (t) => {
       'Prove each criterion with a test that exercises it. Change code only where a test shows a criterion is not met, and say in the PR which criteria were already met and where.',
       '',
     ] : []),
+    ...coverageBrief(r),
   ].join('\n');
 };
 
