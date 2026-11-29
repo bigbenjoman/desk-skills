@@ -1361,6 +1361,17 @@ export function runBin() {
   const here = dirname(fileURLToPath(import.meta.url));
   return releaseDirOf(here) ? here : binDir();
 }
+// The bin a long-lived process (a supervisor tick) starts a new merge driver from: the installed
+// release's (<DESK_HOME>/current, by its real path), so a tick loaded from an older release starts
+// drivers on the code now installed. A script outside a release folder, or a `current` with no such
+// script, keeps its own bin.
+export function installedBin(here, script = 'merge-driver.sh', home = deskHome()) {
+  if (!releaseDirOf(here, home)) return here;
+  try {
+    const bin = realpathSync(join(home, 'current', 'bin'));
+    return existsSync(join(bin, script)) ? bin : here;
+  } catch { return here; }
+}
 // The release folder a real bin path belongs to (<DESK_HOME>/releases/<name>/bin), or null outside one.
 export function releaseDirOf(bin, home = deskHome()) {
   let releases;
