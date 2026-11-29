@@ -7,8 +7,9 @@
 //                                          print each variable in this environment that holds a key
 //   env-secrets.mjs pathspecs              print a git pathspec for each env file name, at any depth
 //
-// A variable holds a key when its name says so (*_KEY, *_TOKEN, *SECRET*, *PASSWORD*, the Bedrock AWS
-// credentials, `-` and `.` read as `_`) or its value starts with a known key prefix (SECRET_VALUE). A
+// A variable holds a key when its name says so (*_KEY, *_TOKEN, *_PASS, *_PWD, *_CREDENTIALS, *SECRET*,
+// *PASSWORD*, *APIKEY*, the Bedrock AWS credentials, `-` and `.` read as `_`), its value starts with a
+// known key prefix (SECRET_VALUE) or holds a private key or service account (SECRET_ANYWHERE). A
 // DESK_* name (NOT_BY_NAME) is never a key by name (DESK_EXIT_KEY is a ticket id), though its value
 // still can be. A value public by design (PUBLIC_VALUE: a publishable key) is never a key. Everything
 // else in a file is copied as it is, so a file of non-secret settings comes through whole.
@@ -20,7 +21,9 @@
 import { readFileSync, writeFileSync, statSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-const SECRET_NAME = /(_KEY|_TOKEN)$|(^|_)SECRET|PASSWORD/i;
+const SECRET_NAME = /(_KEY|_TOKEN|_PASS|_PASSWD|_PWD|_CREDENTIALS?)$|(^|_)SECRET|PASSWORD|PASSPHRASE|APIKEY/i;
+// A key whatever its name or where in the value: a PEM private key, a cloud service-account file.
+const SECRET_ANYWHERE = /-----BEGIN [A-Z ]*PRIVATE KEY-----|"type"\s*:\s*"service_account"/;
 const SECRET_VALUE = new RegExp(`^(${['sk-', 'sk_live_', 'sk_test_', 'rk_live_', 'rk_test_', 'whsec_', 'xoxb-', 'xoxp-', 'xoxa-',
   'xoxe-', 'xapp-', 'AKIA', 'ASIA', 'AIza', 'ghp_', 'gho_', 'ghu_', 'ghs_', 'github_pat_', 'glpat-',
   'https://hooks.slack.com/', 'https://discord.com/api/webhooks/', 'https://discordapp.com/api/webhooks/']
@@ -28,9 +31,9 @@ const SECRET_VALUE = new RegExp(`^(${['sk-', 'sk_live_', 'sk_test_', 'rk_live_',
 // Never a key by name: desk's own (DESK_EXIT_KEY is a ticket id). Its value is still checked.
 const NOT_BY_NAME = /^DESK_/;
 // A value public by design, which a bundler ships to every browser: a publishable key, a PostHog
-// project key. Whatever its name, it is not a key; a client-side name alone (NEXT_PUBLIC_*) is not
-// enough, since a server key put under one is still a key.
-const PUBLIC_VALUE = /^(pk_live_|pk_test_|phc_)/;
+// project key, a Mapbox public token. Whatever its name, it is not a key; a client-side name alone
+// (NEXT_PUBLIC_*) is not enough, since a server key put under one is still a key.
+const PUBLIC_VALUE = /^(pk_live_|pk_test_|phc_|pk\.)/;
 const RUNTIME = /^(ANTHROPIC_|CLAUDE_)|^(GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|NPM_TOKEN|NODE_AUTH_TOKEN|NPM_AUTH_TOKEN|YARN_NPM_AUTH_TOKEN)$/;
 // Claude Code on Bedrock signs in with the AWS credentials in its environment. Each is a key by name
 // (AWS_BEARER_TOKEN_BEDROCK ends in neither _KEY nor _TOKEN), kept only for the worker process itself.
@@ -41,7 +44,8 @@ export const isSecret = (name, value) => {
   const v = bare(value);
   if (PUBLIC_VALUE.test(v)) return false;
   const n = name.replace(/[-.]/g, '_');
-  return (!NOT_BY_NAME.test(name) && (SECRET_NAME.test(n) || BEDROCK_RUNTIME.test(n.toUpperCase()))) || SECRET_VALUE.test(v);
+  return (!NOT_BY_NAME.test(name) && (SECRET_NAME.test(n) || BEDROCK_RUNTIME.test(n.toUpperCase())))
+    || SECRET_VALUE.test(v) || SECRET_ANYWHERE.test(String(value ?? ''));
 };
 
 // The dotenv files a product's keys live in, as Read-rule globs: what a worker is refused to read

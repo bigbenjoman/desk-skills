@@ -24,9 +24,12 @@ const keys = [['PATRICK_AI_GATEWAY_API_KEY', 'x'], ['SLACK_BOT_TOKEN', 'x'], ['A
   ['API-KEY', 'x'], ['STRIPE_WEBHOOK', 'whsec_1'], ['STRIPE_R', 'rk_live_1'], ['SLACK_WEBHOOK_URL', 'https://hooks.slack.com/services/T/B/x'],
   ['DISCORD_HOOK', 'https://discord.com/api/webhooks/1/x'], ['AWS_ACCESS_KEY_ID2', 'ASIAXYZ'], ['GH', 'ghp_1'], ['GOOGLE_API', 'AIzaX'],
   ['SLACK_USER', 'xoxp-1'], ['DESK_STRIPE', 'sk_live_1'], ['NEXT_PUBLIC_OOPS', 'sk_live_1'],
-  ['AWS_BEARER_TOKEN_BEDROCK', 'abc'], ['AWS_ACCESS_KEY_ID', 'xyz'], ['NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY', 'eyJhbGci'], ['VITE_ADMIN_TOKEN', 'abc']];
+  ['AWS_BEARER_TOKEN_BEDROCK', 'abc'], ['AWS_ACCESS_KEY_ID', 'xyz'], ['NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY', 'eyJhbGci'], ['VITE_ADMIN_TOKEN', 'abc'],
+  ['SMTP_PASS', 'hunter2'], ['DB_PWD', 'x'], ['SENDGRID_APIKEY', 'x'], ['GCP_CREDENTIALS', 'x'], ['SIGNING_PASSPHRASE', 'x'],
+  ['GOOGLE_SA', '{"type": "service_account", "project_id": "p"}'], ['CERT', '"-----BEGIN RSA PRIVATE KEY-----\\nMII"']];
 const settings = [['DATABASE_URL', 'postgres://localhost/db'], ['LOG_LEVEL', 'debug'], ['PORT', '3000'], ['DESK_EXIT_KEY', 'DS-1'], ['KEYBOARD', 'us'], ['TOKENS_PER_MIN', '5'],
-  ['NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY', 'pk_test_1'], ['VITE_POSTHOG_KEY', 'phc_1'], ['STRIPE_PUBLISHABLE_KEY', '"pk_live_1"']];
+  ['NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY', 'pk_test_1'], ['VITE_POSTHOG_KEY', 'phc_1'], ['STRIPE_PUBLISHABLE_KEY', '"pk_live_1"'],
+  ['NEXT_PUBLIC_MAPBOX_TOKEN', 'pk.x'], ['PASSENGER_COUNT', '4'], ['NODE_ENV', 'test'], ['PWD', '/tmp']];
 t('AC1 every key variable is a key, by name or value', keys.filter(([k, v]) => !isSecret(k, v)), []);
 t('AC4 no non-secret setting is a key, nor desk\'s own DESK_* variables', settings.filter(([k, v]) => isSecret(k, v)), []);
 
