@@ -254,20 +254,20 @@ export function timedOut(view, notes = () => null) {
 }
 // The failed jobs of a run its runner lost or killed (gate.mjs runnerFault), as [{ job, why }], where every
 // other failed job is accounted for: one of `explained` (its timeouts), or a red check's own job (`gates`)
-// that started once the lost ones had ended, a summary gate failing only because the jobs it needs did.
-// [] otherwise. notes(jobId): the job's annotations as GitHub gives them.
+// that started once every other job of the run had ended (skipped ones aside), as a summary gate failing
+// only because the jobs it needs did starts. [] otherwise. notes(jobId): the job's annotations as GitHub gives them.
 export function runnerLost(view, notes = () => null, gates = [], explained = []) {
-  const failed = (Array.isArray(view?.jobs) ? view.jobs : []).filter((j) => String(j?.conclusion ?? '').toLowerCase() === 'failure');
+  const jobs = Array.isArray(view?.jobs) ? view.jobs : [];
   const lost = [], rest = [];
-  for (const j of failed) {
+  for (const j of jobs.filter((x) => String(x?.conclusion ?? '').toLowerCase() === 'failure')) {
     const why = j?.databaseId ? runnerFault(notes(j.databaseId), j) : null;
-    if (why) lost.push({ job: j.name, why, ended: Date.parse(j.completedAt) });
+    if (why) lost.push({ job: j.name, why });
     else if (!explained.includes(j?.name)) rest.push(j);
   }
-  if (!lost.length) return [];
-  const ended = Math.max(...lost.map((x) => x.ended));
-  const downstream = (j) => gates.includes(j?.name) && Number.isFinite(ended) && Date.parse(j?.startedAt) >= ended;
-  return rest.every(downstream) ? lost.map(({ job, why }) => ({ job, why })) : [];
+  if (!lost.length || !rest.every((j) => gates.includes(j?.name))) return [];
+  const others = jobs.filter((j) => !rest.includes(j) && String(j?.conclusion ?? '').toLowerCase() !== 'skipped');
+  const ended = Math.max(...others.map((j) => Date.parse(j?.completedAt)));
+  return Number.isFinite(ended) && rest.every((j) => Date.parse(j?.startedAt) >= ended) ? lost : [];
 }
 // The runs a red base's checks failed in, re-run once before its repair is admitted where the runner
 // failed them and not the code, as a PR's red check classed runner or resource is (fix-tries.mjs): a

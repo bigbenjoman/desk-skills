@@ -479,7 +479,8 @@ test('a red base over two runs, one re-run already, re-runs only the other', () 
     steps: [{ name: 'Run tests', status: 'completed', conclusion: 'failure' }] });
   const gate = { name: 'Lint', databaseId: 9, conclusion: 'failure', startedAt: '2026-11-27T16:20:05Z', completedAt: '2026-11-27T16:20:30Z',
     steps: [{ name: 'Check required jobs', status: 'completed', conclusion: 'failure' }] };
-  const run = { jobs: [{ name: 'Frontend tests 1/4', databaseId: 1, conclusion: 'success' }, shard('Frontend tests 2/4', 2), shard('Frontend tests 3/4', 3), gate] };
+  const run = { jobs: [{ name: 'Frontend tests 1/4', databaseId: 1, conclusion: 'success', startedAt: '2026-11-27T16:00:00Z', completedAt: '2026-11-27T16:18:00Z' },
+    shard('Frontend tests 2/4', 2), shard('Frontend tests 3/4', 3), gate] };
   const LOST = 'The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection.';
   const notes = (shards) => (id) => (id === 9 ? [fail('Process completed with exit code 1.'), fail('Required jobs did not pass (frontend-tests=failure)')] : shards[id] ?? []);
   const lost = notes({ 2: [fail(LOST)], 3: [fail(LOST)] });
@@ -503,6 +504,11 @@ test('a red base over two runs, one re-run already, re-runs only the other', () 
     assert.deepEqual(runnerLost({ jobs: [...run.jobs.slice(0, 3), { ...gate, startedAt: '2026-11-27T16:00:00Z' }] }, lost, ['Lint']), []);
     // annotations that cannot be read are no runner fault
     assert.deepEqual(runnerLost(run, () => undefined, ['Lint']), []);
+  });
+  test('a red check that is a real shard, starting after the lost one ended while another still ran, is no gate', () => {
+    const late = { ...shard('Frontend tests 4/4', 4), startedAt: '2026-11-27T16:21:00Z', completedAt: '2026-11-27T16:29:00Z' };
+    const slow = { name: 'Frontend tests 1/4', databaseId: 1, conclusion: 'success', startedAt: '2026-11-27T16:00:00Z', completedAt: '2026-11-27T16:30:00Z' };
+    assert.deepEqual(runnerLost({ jobs: [slow, shard('Frontend tests 2/4', 2), late] }, notes({ 2: [fail(LOST)], 4: [fail('Process completed with exit code 1.')] }), ['Frontend tests 4/4']), []);
   });
 }
 
