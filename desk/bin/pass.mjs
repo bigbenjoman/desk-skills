@@ -611,6 +611,7 @@ import {
 import {
   decideAdvance,
   decideUsageLimit,
+  logMarkers,
 } from './pass/advance.mjs';
 import {
   decideBaseGate,
@@ -1003,7 +1004,10 @@ import {
 import {
   endProcs,
   processRows,
+  recordStop,
+  stopRowOf,
   workerProcs,
+  writtenSince,
 } from './worker-stop.mjs';
 import {
   execFileSync,
@@ -2607,11 +2611,28 @@ function advanceLog(t) {
   return { path, h, raw, text: raw.toString(), size, mtimeMs };
 }
 const UPLOAD_GRANT = { perm: uploadPerm, key: E.permissionKey('pr-images'), command: join(SHOWN_BIN, 'upload-images.mjs') };
+// The stop row of a session this pass ended or found ended (worker-stop.mjs stopRowOf), in its exit
+// file: the reaper's record of why it stopped. A session still running, or a cloud one, gets none.
+function recordStopRow(t, log, actions) {
+  if (DRY || !log || !t.session_id) return;
+  const workers = join(STATE, 'workers');
+  const row = stopRowOf({
+    actions,
+    markers: logMarkers(log.h, t),
+    after: queue().tickets[t.key],
+    handoffWritten: writtenSince(handoffPath(STATE, t.key), join(workers, `${t.key}.settings.json`)),
+  });
+  if (!row) return;
+  try { recordStop(join(workers, `${t.key}.exit.json`), t.session_id, row); } catch (e) {
+    report.recovered.push(`${t.key}: its stop row (${row.class}) was not written (${String(e?.message ?? e).split('\n')[0]})`);
+  }
+}
 for (const t of rows.filter((r) => r.state === 'running')) {
-  runSteps({
+  let log = null;
+  const actions = runSteps({
     name: 'advance',
     snapshot: () => {
-      const log = advanceLog(t);
+      log = advanceLog(t);
       return { t, log, registry: REGISTRY, now: Date.now(), woken: WOKEN, stateDir: STATE, resume: RESUME, bootMs, budget: WORKER_BUDGET,
         upload: { allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, ...UPLOAD_GRANT },
         read: { branch: READ_BRANCH, checkout: READ_CHECKOUT }, logins: conflictHandle, lockAware: leverFor('liveness-lock-aware', t) };
@@ -2620,6 +2641,7 @@ for (const t of rows.filter((r) => r.state === 'running')) {
     handlers: ADVANCE_HANDLERS,
     report,
   });
+  recordStopRow(t, log, actions);
 }
 
 // ---- crashed uploads -----------------------------------------------------
