@@ -6,9 +6,14 @@
 # the exception: DESK_REQUIRE_SHELLCHECK is CI's switch that makes test_lint.sh fail without shellcheck,
 # DESK_REQUIRE_PLAYWRIGHT CI's switch that makes test_stitch.mjs and test_design.mjs fail without desk's
 # Playwright, and DESK_COMPOSER_SMOKE opts test_pr_composer.mjs in to its live smoke test.
+# An autopilot worker's AUTOPILOT_* variables (AUTOPILOT_TASK, ...) go too, all of them: the three this
+# file turns off are set again below.
 keep_env=" DESK_REQUIRE_SHELLCHECK DESK_REQUIRE_PLAYWRIGHT DESK_COMPOSER_SMOKE "
 for v in $(compgen -e); do
-  case "$v" in DESK_*) case "$keep_env" in *" $v "*) ;; *) unset "$v" ;; esac ;; esac
+  case "$v" in
+    DESK_*) case "$keep_env" in *" $v "*) ;; *) unset "$v" ;; esac ;;
+    AUTOPILOT_*) unset "$v" ;;
+  esac
 done
 unset DATABASE_URL DIRECT_DATABASE_URL
 # The pass's test lock gate reads this machine's real lock queue, which a suite run from a worker is

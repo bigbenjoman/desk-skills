@@ -4,7 +4,8 @@
 # A desk worker runs tests/run.sh with its own DESK_* variables exported, which some suites read.
 # run.sh clears every DESK_* variable but DESK_REQUIRE_SHELLCHECK and DESK_REQUIRE_PLAYWRIGHT (CI's)
 # and DESK_COMPOSER_SMOKE (an opt-in), and DATABASE_URL and
-# DIRECT_DATABASE_URL, before any suite runs; tests/related.sh runs through run.sh, so its suites get
+# DIRECT_DATABASE_URL, and every AUTOPILOT_* variable (AUTOPILOT_TASK, ...) but the three it turns off,
+# before any suite runs; tests/related.sh runs through run.sh, so its suites get
 # the same. Each suite's TMPDIR is a symlink to the real temporary directory, as on a Mac, even where
 # the caller's is not. A copy of both runners in a scratch repo runs a probe suite that records its
 # environment.
@@ -25,6 +26,7 @@ printf 'print("ok stub hook")\n' > "$R/hooks/deny-ai-attribution.py"
 cat > "$R/tests/test_probe.sh" <<'EOF'
 #!/usr/bin/env bash
 env | grep -E '^(DESK_|DATABASE_URL=|DIRECT_DATABASE_URL=)' | sort > "$PROBE_OUT"
+env | grep -E '^AUTOPILOT_' | sort > "$PROBE_AP"
 t=${TMPDIR%/}; d=$(mktemp -d)
 { [ -L "$t" ] && echo link; echo "real $(cd "$t" && pwd -P)"
   [ "$d" = "$(cd "$d" && pwd -P)" ] || echo "mktemp path is not its resolved form"; } > "$PROBE_TMP"
@@ -32,12 +34,14 @@ rmdir "$d"
 echo "ok probe"
 EOF
 git init -q -b main "$R"; git -C "$R" add -A; git -C "$R" commit -q -m init
-export PROBE_OUT="$T/probe.env" PROBE_TMP="$T/probe.tmp"
+export PROBE_OUT="$T/probe.env" PROBE_TMP="$T/probe.tmp" PROBE_AP="$T/probe.ap"
 # A temporary directory with no symlink in its path, as Linux's /tmp is.
 LIN="$(cd "$T" && pwd -P)/lintmp"; mkdir -p "$LIN"
 
 export DESK_GH_REPO=bigbenjoman/desk-skills DESK_BATCH=DS-528 DESK_SLUG=x__y DESK_REQUIRE_SHELLCHECK=1 \
   DESK_REQUIRE_PLAYWRIGHT=1 DATABASE_URL=postgresql://u@localhost/db DIRECT_DATABASE_URL=postgresql://u@localhost/db
+# An autopilot worker's own variables, as a worker running the suites has them.
+export AUTOPILOT_TASK="Follow the autopilot worker contract" AUTOPILOT_LOCK_QUEUE=on AUTOPILOT_WORKER_CAP=on
 
 # AC2: a suite sees no DESK_* it did not set, but CI's DESK_REQUIRE_SHELLCHECK and
 # DESK_REQUIRE_PLAYWRIGHT, and no database URL.
@@ -48,6 +52,14 @@ out=$(bash "$R/tests/run.sh" test_probe.sh 2>&1); rc=$?
 check "run.sh with the probe suite passes" '[ $rc -eq 0 ]'
 out=$(cat "$PROBE_OUT")
 check "the suite sees CI's two DESK_REQUIRE_* switches and nothing else" '[ "$out" = "$CI_ENV" ]'
+
+# A suite sees no AUTOPILOT_TASK, nor any AUTOPILOT_* the caller set: only the three suite_env.sh
+# turns off.
+AP_ENV="AUTOPILOT_LOCK_QUEUE=off
+AUTOPILOT_PERSON_USE=off
+AUTOPILOT_WORKER_CAP=off"
+out=$(cat "$PROBE_AP")
+check "the suite sees no AUTOPILOT_TASK, only suite_env.sh's three AUTOPILOT_* switches, off" '[ "$out" = "$AP_ENV" ]'
 
 # AC3: tests/related.sh runs its suites through run.sh, so they see no DESK_GH_REPO. The scratch repo
 # has no origin, so related.sh runs every suite there, which is the probe.
