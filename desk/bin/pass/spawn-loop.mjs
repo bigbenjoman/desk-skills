@@ -17,6 +17,7 @@
 //   cloudAttempts  the cloud sessions taken so far this pass, and `cloudSlots` how many it has: a ticket
 //              that starts in a cloud session takes one of these and no local slot (§3b "Cloud sessions
 //              at once"); `cloudRunning` the cloud sessions running with those taken, of `cloudLimit`;
+//              `cloudAdjusted` that limit is the cloud cap adjusted from data (cloud-cap.mjs), not the §3b row;
 //              `cloudHeld` a hold on every spawn (or the row unreadable) set cloudSlots to 0, not the limit
 //   rerun      t is named in AUTOPILOT_RERUN, so a PR shipped elsewhere does not count
 //   resume     t is a killed worker waiting to resume, and `handoff` a session handed off to its next stage
@@ -102,7 +103,7 @@ export function* decideSpawn(s) {
   const place = placeAtStart({
     able: able && !s.cloudUntrusted, untrusted: able ? s.cloudUntrusted ?? null : null, cloudRoom: (s.cloudAttempts ?? 0) < (s.cloudSlots ?? 0), localRoom: s.attempts < s.slots,
     localSpare: !!s.localSpare, reserve: s.reserve ?? 0, free: s.slots - s.attempts, personUse: !!s.personUse,
-    ...(s.cloudLimit != null && !s.cloudHeld ? { cloudRunning: s.cloudRunning, cloudLimit: s.cloudLimit } : {}),
+    ...(s.cloudLimit != null && !s.cloudHeld ? { cloudRunning: s.cloudRunning, cloudLimit: s.cloudLimit, cloudAdjusted: !!s.cloudAdjusted } : {}),
   });
   if (place.where == null) {
     // Held by a hold on every spawn, the pass says that hold; only the limit itself is said here.

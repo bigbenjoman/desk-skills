@@ -56,6 +56,7 @@ import { leverOnFor } from './lever-pin.mjs';
 import { runsInCloud, startsInCloud, toHandoff, placedFront, keysOf, cloudAble, cloudArchiveWait, cloudFixRoute } from './pass/shared.mjs';
 import { modeLine as personModeLine, personUseRows } from './person-use.mjs';
 import { readState as readCapState, changeLine as capChangeLine } from './worker-cap.mjs';
+import { cloudCapRows, capLine as cloudCapLine, readCap as readCloudCap } from './cloud-cap.mjs';
 import { isHeld, stoppedHold, bareHold, bareHoldText, dateHeld, badLabelText, spinePark, readJsonOrRefuse, describeCrash, batchConcurrency, needsSession, prStatusOf, checksRerun, waitingOnRead, failedWhy, settlesByScript, personStep, triagePark, holdsKept, blockerThrough, unpromotedHolds, promotionWords, openUnknowns, planFirst, planFirstClaim, planFirstDue, sessionClaim, slotHeldBy, handoffWaitText } from './batch-state.mjs';
 import { DEFAULT_PLAN_FIRST_HOURS, PLAN_FIRST_ROW, planFirstWaitMs } from './claims.mjs';
 import { attachArchive, everyTicket, owesReopen } from './queue-store.mjs';
@@ -1053,7 +1054,13 @@ const baseFixes = (r) => (r.batches ? r.batches.reduce((a, b) => a + baseFixes(b
 // A repo's or batch's running tickets in a cloud session: each holds no worker slot here, only one of
 // §3b "Cloud sessions at once".
 // §3b "Cloud sessions at once" as { n, bad }: its default where the repo has no config to read.
-const cloudLimit = (r) => { try { return cloudSessions(repoConfigValue(r.slug, 'cloud-sessions')); } catch { return cloudSessions(null); } };
+// §3b "Cloud sessions at once", or the cap the last pass moved it to where it adjusts from data
+// (cloudCapOf, cloud-cap.mjs): the start wait and the forecast both count against it.
+const cloudLimit = (r) => {
+  let l;
+  try { l = cloudSessions(repoConfigValue(r.slug, 'cloud-sessions')); } catch { l = cloudSessions(null); }
+  return l.bad ? l : { ...l, n: cloudCapOf(r)?.n ?? l.n };
+};
 const cloudRunning = (r) => (r.rows ? [...r.rows, ...(r.prs ?? [])].filter((x) => groupOf(x.k) === 'running' && runsInCloud(x.t)).length : 0);
 // The workers a repo or batch has running on this computer: its running tickets but those in a cloud
 // session, and its base conflict fix.
@@ -4269,6 +4276,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     countsLine(r, now),
     ...personHead(r),
     ...capHead(),
+    ...cloudCapHead(r),
     ...passHead(r, now),
     ...stagesHead(r),
     ...stuckHead(r, now),
@@ -4365,6 +4373,16 @@ const capHead = () => {
   const c = readCapState(machineProfilePath())?.last;
   return c ? [`${capChangeLine(c)} · ${String(c.at).slice(0, 16).replace('T', ' ')}`] : [];
 };
+// Cloud cap: adjust from data (cloud-cap.mjs): the repo's one cap, as the last pass of any of its
+// batches recorded it in the repo's state folder, and its last change. Only where this machine's
+// profile has cloud-cap-adjust on.
+const cloudCapOf = (r) => {
+  const rows = cloudCapRows((k) => machineValue(k));
+  if (!rows.on || !r.stateDir) return null;
+  const c = readCloudCap(repoStateOf(r.stateDir));
+  return c ? { rec: c, rows, n: c.n } : null;
+};
+const cloudCapHead = (r) => { const c = cloudCapOf(r); return c ? [cloudCapLine(c.rec, c.rows)] : []; };
 
 export const repoScreen = (r, opts) => joined(repoParts(r, { ...opts, title: true }));
 

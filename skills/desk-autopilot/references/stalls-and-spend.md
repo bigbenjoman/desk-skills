@@ -178,6 +178,24 @@ in a terminal, since a first start on a login asks a question nothing answers in
 Cloud starts have their own limit, §3b "Cloud sessions at once" (unset is 4): a cloud session takes
 no local slot and is not counted in the repo or machine cap or the memory pool, so it starts beside the
 local workers; pacing, the usage limit and maintenance still hold it.
+**Cloud cap: adjust from data** (the machine profile's `cloud-cap-adjust`, off unless set to
+`on <floor>-<ceiling>`, e.g. `desk-env machine set cloud-cap-adjust="on 2-8"`): the cap starts from
+"Cloud sessions at once" and the pass raises it by one once all of these have held for
+`cloud-cap-window-min` minutes (60 unset): the cap is full with cloud-able tickets waiting (a batch with
+none waiting keeps the window where another batch's pass saw demand inside it), 7-day usage is at or
+under an even pace to its reset, open cloud PRs (a PR closed unmerged is not open) are no more than the
+cap or as many merged as opened in the window, no cloud session is erroring (a failed start, one
+abandoned in the window) or stalling (sent the retry follow-up with no PR), and cloud PRs' review
+findings are no worse than local ones: where the shadow trial of cloud verdicts has logged reviews,
+desk's local review of a cloud PR's head finds no more P0+P1 a PR than the cloud review did; with none,
+cloud tickets' latest review P0+P1 against local tickets' (3 finished tickets a side); with neither,
+findings counts as holding and the line says "findings had no data". It lowers it by one when usage passes its pacing headroom, PRs
+pile up, a session errors or stalls, or cloud findings read worse, at most once a window, and never goes
+under the floor or over the ceiling. No usage reading holds a raise back and lowers nothing. The cap is
+the repo's, as the count it limits is: every batch's pass reads and moves the one record in the repo's
+state folder (`cloud-cap.json`) under its own lock, and the signals read every batch's tickets, archived ones included.
+Each change is a report line ("cloud cap 4 → 5: …") and a line in the repo's `cloud-cap.jsonl`, and
+desk-q shows "cloud cap 5 (adjusts from data, 2-8) · last 4 → 5 at 13:00".
 Once its PR is read the session is over: any later work on that PR (a review try, a fix try of any
 kind, a rework) goes to a local worker on the PR's branch at origin's tip, which pushes there.
 The report's cost table shows a cloud worker's session URL and its wall time from session start to
