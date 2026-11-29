@@ -2568,7 +2568,7 @@ const onJira = /^jira\b/i.test(String(E.configValue('tracker') ?? '').trim());
 const ADVANCE_HANDLERS = {
   ...PHASE_HANDLERS,
   cloud: (a, s) => advanceCloud(s.t),
-  'open-pr': (a) => sh('gh', ['pr', 'list', '--repo', GH_REPO, '--head', a.branch, '--state', 'open', '--json', 'number', '-q', '.[0].number'], { tolerant: true }),
+  'open-pr': (a) => openPr(a.branch) ?? '',
   note: (a) => { notes.push(a.line); },
   finding: (a) => {
     const { entries, unreadable } = workerFindings([a.raw], { ticket: a.key, source: a.source ?? 'worker' });

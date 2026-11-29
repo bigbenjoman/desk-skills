@@ -23,8 +23,8 @@ const leaseQuiet = (args) => leaseCli(args, { env: LEASE_ENV, out: () => {}, err
 const previewOn = () => !!E.previewSlotArgs('', 0) && kindMode('preview-build', LEASE_ENV).mode !== 'off';
 
 // The PR GitHub has open from `branch`, as its number, or null: the one lookup every preview-build
-// label comes from (the pass, the base gate and merge-driver.sh through the CLI below), so a branch's
-// builds share one unit. `run(cmd, args)` -> what the command printed, or null where it failed; the
+// label comes from (the pass, the base gate, push-retry.mjs and merge-driver.sh through the CLI
+// below), so a branch's builds share one unit. The pass reads a worker's draft PR with it too. `run(cmd, args)` -> what the command printed, or null where it failed; the
 // pass passes its own, which records the read.
 const ghRun = (cmd, args) => { try { return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
 export function branchOpenPr(repo, branch, run = ghRun) {
