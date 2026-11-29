@@ -177,6 +177,7 @@ const PS = [
   const past = nextMode(on, null, rows(), at(2.1), 30);
   t('DS-1063 AC1 on for longer than person-use-max-h: still on from the same since, and lifted', [past.on, past.since, past.lifted], [true, at(0), true]);
   t('DS-1063 AC1 the fallback reading over the threshold lifts the same way', nextMode({ on: true, since: at(0), calm_since: null }, { gb: 99, cpu: 0 }, rows({ 'person-baseline-gb': '1', 'person-use-gb': '2' }), at(3)).lifted, true);
+  t('DS-1063 a lift lasts the episode: raising person-use-max-h after it keeps the cap back', nextMode(past, null, rows({ 'person-use-max-h': '4' }), at(2.2), 30).lifted, true);
   const away = nextMode(past, null, rows(), at(2.2), 600);
   t('DS-1063 once the mode goes off, the lift goes with it, and the next on starts the count again', [away.on, away.lifted, nextMode(away, null, rows(), at(2.3), 10).lifted], [false, false, false]);
 }

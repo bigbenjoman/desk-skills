@@ -205,7 +205,9 @@ const FALLBACK = 'no input idle time on this computer, so memory and CPU decide'
 // -> { on, since, calm_since, gb, cpu, why, lifted }
 export function nextMode(prev, held, rows, now, idleS = null) {
   const m = readMode(prev, held, rows, now, idleS);
-  return { ...m, lifted: m.on === true && m.since != null && Date.parse(now) - Date.parse(m.since) > rows.maxH * 3_600_000 };
+  // A lift lasts the episode: raising person-use-max-h after it does not bring the floor back.
+  const kept = prev?.lifted === true && m.on === true && m.since === prev.since;
+  return { ...m, lifted: kept || (m.on === true && m.since != null && Date.parse(now) - Date.parse(m.since) > rows.maxH * 3_600_000) };
 }
 
 function readMode(prev, held, rows, now, idleS) {

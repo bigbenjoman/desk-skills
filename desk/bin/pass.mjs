@@ -4507,8 +4507,10 @@ const PERSON = (() => {
 {
   const { on, since, calm_since, gb, cpu, lifted, why } = PERSON.next ?? { on: false, since: null, calm_since: null, gb: null, cpu: null, lifted: false };
   // desk-q says the mode from this record, the floor with it; needs-you the hold, from a lifted one.
-  const stored = PERSON.next ? { on, since, calm_since, gb, cpu, floor: PERSON.rows.floor, ...(lifted ? { lifted, why, max_h: PERSON.rows.maxH } : {}) } : null;
   const was = PERSON.prev;
+  // A lift kept for the episode keeps the max it passed.
+  const maxH = was?.lifted && was.since === since ? (was.max_h ?? PERSON.rows?.maxH) : PERSON.rows?.maxH;
+  const stored = PERSON.next ? { on, since, calm_since, gb, cpu, floor: PERSON.rows.floor, ...(lifted ? { lifted, why, max_h: maxH } : {}) } : null;
   // Written when the mode, when it went calm, or its lift changes: not every pass's reading.
   const changed = (was?.on ?? false) !== on || (was?.calm_since ?? null) !== (stored?.calm_since ?? null) || (was != null && stored == null)
     || (was?.lifted ?? false) !== (lifted ?? false);

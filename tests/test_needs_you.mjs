@@ -4662,8 +4662,15 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     && h[0].need.includes('keyboard or mouse input 40 s ago'), true);
   t('DS-1063 AC2 it offers the baseline rows and person-use=off', ['desk-env machine set person-baseline-gb=<GB> person-baseline-cpu=<cores>', 'desk-env machine set person-use=off'].every((c) => h[0]?.need.includes(c)), true);
   t('DS-1063 AC4 a mode on for less than person-use-max-h raises no item', holds('pu1063b').length, 0);
+  const rs = loadRepos();
+  const b = rs.find((r) => r.slug === 'acme__pu1063');
+  const counted = (repos) => N.leftText({ repos }).match(/^desk-q counts (\d+) /)?.[1];
+  t('DS-1063 two lifted batches of one repo count its hold once in left, as the list shows it once',
+    `${N.needsCount(b).items.some((s) => s.item.kind === 'person-use-hold')} ${counted([...rs, { ...b, batch: 'pu1063-second' }]) === counted(rs)}`, 'true true');
   const done = N.record({ word: 'pu1063', ticket: 'person-use-hold', action: 'done' });
   t('DS-1063 done records nothing and says what clears it', `${done.ok} ${/once it is off; done records nothing/.test(done.line)} ${holds('pu1063').length}`, 'true true 1');
+  N.record({ word: 'pu1063', ticket: 'person-use-hold', action: 'not-now' });
+  t('DS-1063 not-now holds while the hours tick on', N.collect({ word: 'pu1063', now: NOW + 30 * 60000 }).items.filter((i) => i.kind === 'person-use-hold').length, 0);
   writeFileSync(env.DESK_MACHINE, profile);
   t('DS-1063 with person-use off on this machine, a stale lifted record raises nothing', holds('pu1063').length, 0);
 }
