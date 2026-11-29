@@ -248,10 +248,11 @@ function run(html, { hash = '', now = Date.now(), store = {}, clipboard = true }
 
 // With nothing to name, the verdict never says no ticket merged while the cost tile shows merges.
 {
-  const headOf = (line, toDate) => {
+  const headOf = (line, toDate, why = 'no tickets merged') => {
     const v = structuredClone(six);
     v.line = { ...v.line, ...line };
     v.panels.trends.metrics.cost.callouts.to_date = toDate;
+    v.panels.trends.metrics.cost.reasons = { ...v.panels.trends.metrics.cost.reasons, to_date: toDate == null ? why : undefined };
     for (const k of Object.keys(v.panels.trends.metrics)) if (k !== 'cost') v.panels.trends.metrics[k].limit = null;
     const h = mainOf(P.renderPages(v)['index.html']);
     return h.split('<h2 id="vh">')[1]?.split('</h2>')[0] ?? '';
@@ -260,6 +261,8 @@ function run(html, { hash = '', now = Date.now(), store = {}, clipboard = true }
   t('verdict: an early trial with merges is too early to tell', headOf(early, 10), 'Too early to tell.');
   t('verdict: costs within 1% of before levers say so', headOf({ state: 'working', cheaper_pct: 0.4, faster_pct: 0.5, time: 'same' }, 10), 'Tickets cost about what they did before levers.');
   t('verdict: no merge yet says so', headOf(early, null), 'No ticket has merged since desk started recording, so there is nothing to compare yet.');
+  t('verdict: merges with no cost recorded never say no ticket merged', headOf(early, null, 'tickets merged, none with this figure recorded'), 'Tickets have merged, but none has its cost recorded, so there is nothing to compare yet.');
+  t('verdict: merges all left out never say no ticket merged', headOf(early, null, 'tickets merged, every one left out of the figures'), 'Tickets have merged, but every one was left out of the cost figures, so there is nothing to compare yet.');
 }
 
 // AC5: a lever waiting on Ben is one line on the Overview with the command that decides it; Nothing

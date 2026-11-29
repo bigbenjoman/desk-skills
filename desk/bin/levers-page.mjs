@@ -323,10 +323,14 @@ function verdictCard(s) {
     if ((l.time === 'faster' || l.time === 'slower') && l.faster_pct != null) parts.push(`finish ${Math.round(Math.abs(l.faster_pct))}% ${l.time}`);
     const good = parts.length ? `Tickets ${parts.join(' and ')} than before levers` : null;
     const bad = v.problem ? problemWords(v.problem) : null;
-    // With nothing to name, the headline says why: no merge yet, a trial too early to tell, or costs
-    // within 1% of before levers. Merges are read from the cost tile, never from the missing figures.
-    const merged = s.tiles?.cost?.callouts?.to_date != null;
+    // With nothing to name, the headline says why: no merge yet, merges with no cost to read, a trial
+    // too early to tell, or costs within 1% of before levers. Merges are read from the cost tile, never
+    // from the missing figures: a null cost whose reason says tickets merged is still a merge.
+    const cost = s.tiles?.cost;
+    const costWhy = String(cost?.reasons?.to_date ?? '');
+    const merged = cost?.callouts?.to_date != null || /^tickets merged/.test(costWhy);
     const none = !merged ? 'No ticket has merged since desk started recording, so there is nothing to compare yet.'
+      : cost?.callouts?.to_date == null ? `Tickets have merged, but ${/every one left out/.test(costWhy) ? 'every one was left out of the cost figures' : 'none has its cost recorded'}, so there is nothing to compare yet.`
       : l.state !== 'early' && l.cheaper_pct != null ? 'Tickets cost about what they did before levers.' : 'Too early to tell.';
     head = good && bad ? `${good}, but ${bad}.` : good ? `${good}.` : bad ? `${cap(bad)}.` : none;
     const lead = v.lead;
