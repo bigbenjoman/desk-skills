@@ -116,7 +116,8 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   const past = run(['src/card.tsx']);
   t('a widening round past triage\'s files is the person\'s scope question, not a fix try', j([past?.call, /^review gaps only you can settle: PERSON'S CALL: AC2 reads wider than the title \("Show the avatar on the people list"\)/.test(past?.why ?? '')]), j(['stuck', true]));
   t('the out-of-scope files are read for that PR at its head and ticket', asked[0], '701@true@A');
-  t('a change inside triage\'s files is not asked the scope question', run([])?.why?.startsWith('review gaps only you can settle'), false);
+  const inside = run([]);
+  t('a change inside triage\'s files is not asked the scope question: the gap at its new file:line gets its try', j([inside?.call, (inside?.why ?? '').startsWith('review gaps only you can settle')]), j(['requeue', false]));
 }
 
 // #831: the draft path reads §4 Known flaky checks as the merge driver does, from the error_notes the pass
