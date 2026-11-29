@@ -3425,8 +3425,8 @@ function homeLayout(list, w, width, now, checkin, needs, runsW = null) {
   const ok = list.filter((r) => !r.error);
   const needsW = Math.max(11, ...ok.map((r) => needsCell(needs.get(r)).length + 2));
   const numCols = NUM_COLS.map((c) => (c[1] === 'needs' ? [c[0], c[1], needsW] : c));
-  const workers = (r, slot, compact) => (compact ? `  ${r.workers == null ? '—' : workersText(r, true)} cap ${r.cap}`
-    : `  ${r.workers == null ? '—' : workersText(r)} · cap ${r.cap}${slot && unslotted(r) > 0 ? ` · ${unslotted(r)} ready with no free slot` : ''}${slot && triagingText(r) ? ` · ${triagingText(r)}` : ''}`);
+  const workers = (r, slot, compact) => (compact ? `  ${r.workers == null ? '—' : workersText(r, true)} ${capText(r, true)}`
+    : `  ${r.workers == null ? '—' : workersText(r)} · ${capText(r)}${slot && unslotted(r) > 0 ? ` · ${unslotted(r)} ready with no free slot` : ''}${slot && triagingText(r) ? ` · ${triagingText(r)}` : ''}`);
   const lastFit = Math.max(24, ...ok.map((r) => lastPass(r, now)[0].length + 2)), qdFit = Math.max(12, ...ok.map((r) => queueDone(r, now, checkin).length));
   const wide = { lastW: LAST_W, qdW: QD_W, drop: [], runsW }, fit = { lastW: lastFit, qdW: qdFit, slot: false, runsW };
   const steps = [{ ...wide, slot: true }, { ...wide, slot: false }, { ...fit, drop: [] }, { ...fit, drop: ['DONE'] }, { ...fit, drop: ['DONE', 'MERGING'] },
@@ -3720,18 +3720,22 @@ const CAP_HOLDS = new Set(['harm', 'memory', 'machine', 'repo-cap']);
 const harmWords = (detail) => /\(([A-Z-]+): (.*)\)$/.exec(String(detail ?? ''))?.[2] ?? String(detail ?? '').replace(/^memory harm: /, '');
 // The pass's own wording (heldText) for each but a harm signal, whose detail the pass logs raw.
 const capWhy = (h) => (h.cause === 'harm' ? `memory: ${harmWords(h.detail)}` : heldText(h));
+// The cap the last pass recorded it ran under (pass-metrics.mjs effectiveCap: the machine's cap or its
+// memory reservations) counts too, where that pass ran under this config's cap. The lowest wins.
 export function capNow(r) {
   if (r.cap == null || !r.live) return null;
+  const lows = [];
   const h = r.stall?.hold;
-  if (h && CAP_HOLDS.has(h.cause)) {
-    const n = Math.min(r.cap, workersRunning(r));
-    if (n < r.cap) return { n, why: capWhy(h) };
-  }
+  if (h && CAP_HOLDS.has(h.cause)) lows.push({ n: Math.min(r.cap, workersRunning(r)), why: capWhy(h) });
+  const pc = r.passLine?.cap;
+  if (Number.isInteger(pc?.effective) && pc.config === r.cap) lows.push({ n: pc.effective, why: pc.why ?? 'the last pass' });
   const p = personMode(r);
-  const floor = p?.floor ?? 1;
-  if (p && floor < r.cap) return { n: floor, why: "you're using this computer" };
-  return null;
+  if (p) lows.push({ n: p.floor ?? 1, why: "you're using this computer" });
+  const low = lows.filter((c) => c.n < r.cap).sort((a, b) => a.n - b.n)[0];
+  return low ?? null;
 }
+// "cap 7", or "cap 2 (set 7; memory reservations)" while capNow lowers it; `short` leaves out the reason.
+const capText = (r, short = false) => { const c = capNow(r); return c ? `cap ${c.n} (set ${r.cap}${short ? '' : `; ${c.why}`})` : `cap ${r.cap}`; };
 // The person is using this computer (person-use.mjs), as the last pass of any of the repo's batches
 // recorded it, or null. Only where this machine's profile has `person-use` on: a batch whose pass has
 // not run since the row went off still holds its old record.
@@ -5000,7 +5004,7 @@ function repoFigures(r, needs, now, checkin) {
   return { ...id, error: null, live: !!r.live, last_pass_at: isoOf(r.last), last_pass: lastPass(r, now)[0],
     running: count(r, 'running'), ready: count(r, 'ready'), merging: count(r, 'merging'), waiting: count(r, 'waiting'),
     needs_you: needs.shown, put_off: needs.putOff, after_merge: checksOf(needs), done: r.done,
-    workers: { running: workersRunning(r), allowed: r.workers, cap: r.cap, ready_no_slot: Math.max(0, unslotted(r)) },
+    workers: { running: workersRunning(r), allowed: r.workers, cap: r.cap, cap_now: capNow(r)?.n ?? r.cap, cap_why: capNow(r)?.why ?? null, ready_no_slot: Math.max(0, unslotted(r)) },
     all_done_by: queueDone(r, now, checkin), wait_cause: waitCause(r) ?? null };
 }
 

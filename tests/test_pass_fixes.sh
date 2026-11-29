@@ -112,6 +112,13 @@ check "issue-1747 no merge driver: a red PR with no rerun and no tries gets fix 
   '[ "$(field ND-1 state)" = "\"triaged\"" ] && [ "$(field ND-1 fix.try)" = 1 ] && echo "$out" | grep -q "fix try 1 of 2: ND-1 requeued for PR #720"'
 check "issue-1747 no merge driver: one rerun so far does not hold the try either" \
   '[ "$(field ND-2 state)" = "\"triaged\"" ] && [ "$(field ND-2 fix.try)" = 1 ] && echo "$out" | grep -q "fix try 1 of 2: ND-2 requeued for PR #721"'
+# The merge grant and §3 ci-rerun yes, but no driver holds its lock and nothing is supervised: nothing
+# reruns, so the try goes at once.
+export DESK_CONFIG="$T/config-fd.md"
+q add ND-5; q set ND-5 state=done lane=A branch=fix/ND-5 result.pr=724; fx 724 "$H1" MERGEABLE tests:SUCCESS Lint:FAILURE:924
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1747 granted and ci-rerun yes with no driver running: the try goes at once" \
+  '[ ! -e "$T/state-nd/merge-driver.lock.d" ] && [ "$(jq -r ".supervised // false" "$DESK_QUEUE")" = false ] && [ "$(field ND-5 state)" = "\"triaged\"" ] && [ "$(field ND-5 fix.try)" = 1 ] && echo "$out" | grep -q "fix try 1 of 2: ND-5 requeued for PR #724"'
 # The driver holds its lock under the merge grant, but §3 ci-rerun is not yes, so it reruns nothing.
 sed -e 's/^| `ci-rerun` | Re-run CI | `yes` | `yes` |$/| `ci-rerun` | Re-run CI | `no` | `no` |/' "$T/config-fd.md" > "$T/config-fdn.md"
 mkdir -p "$T/state-nd/merge-driver.lock.d"; echo $$ > "$T/state-nd/merge-driver.lock.d/pid"

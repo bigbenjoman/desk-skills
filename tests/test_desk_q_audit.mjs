@@ -74,10 +74,13 @@ const CAP = { config: 3, effective: 3, why: null };
   t('AC1 an unread registry skips workers, exit 0', u.code, 0);
   t('AC1 and says workers were not checked', /clean \(workers not checked: /.test(u.out), true);
   // With another break, the skip is still said, on a line no pass reads as a break.
-  const B = world({ tickets: { 'SH-1': RUNNING }, line: { held_by: {}, cap: { config: 3, effective: 1, why: 'machine cap' } }, agents: null });
+  // The break: a PR in conflict with both its tries spent, whose row names no file (the conflict check).
+  const spent = { state: 'done', result: { pr: 55 }, pr_status: { pr: 55, state: 'OPEN', url: null, isDraft: false, mergeable: 'CONFLICTING', mergeState: 'DIRTY', checks: [], at: minsAgo(1) },
+    fix_tries: [{ try: 1, kind: 'conflict', head: 'h1', files: ['src/cart.ts'] }, { try: 2, kind: 'conflict', head: 'h2', files: ['src/cart.ts'] }] };
+  const B = world({ tickets: { 'SH-1': RUNNING, 'SH-5': spent }, line: { held_by: {}, cap: CAP }, agents: null });
   const b = B.run('audit', 'shop');
   t('AC1 an unread registry beside a break still says workers were not checked', /\ndesk-q audit: workers not checked: /.test(b.out), true);
-  t('AC2 and a pass reads only the breaks from it', parseBreaks(b.out).map((x) => x.invariant).join(), 'cap,cap');
+  t('AC2 and a pass reads only the breaks from it', parseBreaks(b.out).map((x) => x.invariant).join(), 'conflict');
 }
 
 // ---- AC1/AC3: a ready row's hold against the last pass's held reason
@@ -120,11 +123,12 @@ const CAP = { config: 3, effective: 3, why: null };
 
 // ---- AC1: the cap shown, on the Queue's head and home's row, is the cap the last pass ran under
 {
-  // desk-q shows config's cap (showing the effective one is #1747's), so a lowered cap breaks on both.
+  // desk-q shows the cap the last pass ran under, and why (issue-1747 capNow), on the Queue and home.
   const W = world({ tickets: { 'SH-1': RUNNING }, line: { held_by: {}, cap: { config: 3, effective: 1, why: 'machine cap' } }, agents: LIVE });
   const r = W.run('audit', 'shop');
-  t('AC1 a pass under a lowered cap the screens do not show breaks cap, exit 1', r.code, 1);
-  t('AC3 on the Queue and on home', r.out.trim(), 'cap: queue shows cap 3, but the last pass ran under 1\ncap: home shows cap 3, but the last pass ran under 1');
+  t('AC1 (issue-1747) a pass under a lowered cap the screens show, with why, audits clean', `${r.code} ${r.out.trim()}`, '0 desk-q audit: shop clean');
+  const home = W.run('--plain');
+  t('AC3 (issue-1747) home shows the lowered cap and why', /cap 1 \(set 3; machine cap\)/.test(home.out), true);
   // A pass line from before a config change says nothing of the cap now.
   const S = world({ tickets: { 'SH-1': RUNNING }, line: { held_by: {}, cap: { config: 2, effective: 1, why: 'machine cap' } }, agents: LIVE });
   t('AC1 a pass line under another config leaves the cap to config', S.run('audit', 'shop').code, 0);
