@@ -20,7 +20,7 @@ const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', '
 const minsAgo = (m) => new Date(Date.now() - m * 60000).toISOString();
 
 // ---- the fixture world: one repo, `acme__shop`, its queue, its last pass's line and the registry ----
-function world({ tickets, line = null, agents = [], next = null }) {
+function world({ tickets, line = null, agents = [], next = null, machine = '5 / 10', rows = '', other = null }) {
   const T = scratch('desk-q-audit-');
   const env = { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
     DESK_PLATFORM: 'linux', DESK_SKILLS_DIR: join(T, 'skills'), PATH: `${join(T, 'bin')}:${process.env.PATH}` };
@@ -30,11 +30,23 @@ function world({ tickets, line = null, agents = [], next = null }) {
   mkdirSync(join(env.HOME, '.claude'), { recursive: true });
   writeFileSync(join(T, 'bin', 'claude'), '#!/bin/sh\nd=${0%/*}\n[ -f "$d/agents.json" ] || exit 1\nwhile IFS= read -r x || [ -n "$x" ]; do printf \'%s\\n\' "$x"; done < "$d/agents.json"\n', { mode: 0o755 });
   if (agents) writeFileSync(join(T, 'bin', 'agents.json'), JSON.stringify(agents));
-  writeFileSync(env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
+  writeFileSync(env.DESK_MACHINE, `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | \`${machine}\` | x |\n`);
   const slug = 'acme__shop';
   mkdirSync(join(env.DESK_CONFIG_ROOT, 'repos', slug), { recursive: true });
   writeFileSync(join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'),
-    '## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | `3000` | `3700` |\n| Autopilot worker concurrency | `2 / 3` | `2 / 3` |\n');
+    `## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | \`3000\` | \`3700\` |\n| Autopilot worker concurrency | \`2 / 3\` | \`2 / 3\` |\n${rows}`);
+  // Another repo's live batch, `acme__other`, with `other` its tickets: its first claim on the machine's free slots.
+  if (other) {
+    mkdirSync(join(env.DESK_CONFIG_ROOT, 'repos', 'acme__other'), { recursive: true });
+    writeFileSync(join(env.DESK_CONFIG_ROOT, 'repos', 'acme__other', 'config.md'),
+      '## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | `3000` | `3800` |\n| Autopilot worker concurrency | `1 / 1` | `1 / 1` |\n');
+    const oq = join(env.DESK_HOME, 'repos', 'acme__other', 'queue.json');
+    mkdirSync(dirname(oq), { recursive: true });
+    writeFileSync(oq, JSON.stringify({ version: 1, batch: 'other', concurrency: 1, tickets: Object.fromEntries(Object.entries(other).map(([k, v]) => [k, { key: k, ...v }])) }));
+    const os = join(env.HOME, '.desk-autopilot', 'acme__other', 'orchestrators');
+    mkdirSync(os, { recursive: true });
+    writeFileSync(join(os, 'q.json'), JSON.stringify({ queue: oq, batch: 'other', pid: 1, at: minsAgo(1) }));
+  }
   const q = join(env.DESK_HOME, 'repos', slug, 'queue.json');
   mkdirSync(dirname(q), { recursive: true });
   writeFileSync(q, JSON.stringify({ version: 1, batch: 'shop', concurrency: 2, tickets: Object.fromEntries(Object.entries(tickets).map(([k, v]) => [k, { key: k, ...v }])) }));
@@ -105,6 +117,22 @@ const CAP = { config: 3, effective: 3, why: null };
   const F = world({ tickets: { 'SH-1': RUNNING, 'SH-3': { ...RUNNING, session_id: 'sid-3' }, 'SH-2': READY }, line: { held_by: {}, cap: CAP },
     agents: [...LIVE, { sessionId: 'sid-3', pid: 4243 }], next: next.toISOString() });
   t('issue-1785 AC1 with every slot taken the note says no free slot', /1 ready with no free slot/.test(F.run('--plain').out), true);
+  // With borrowing on and the machine's one free slot unclaimed, the ready ticket borrows it at the next
+  // pass; once another live batch has a ready ticket for it, that batch's first claim leaves none to borrow
+  // (borrow.mjs borrowPlan), so the note says no free slot again.
+  const full = { tickets: { 'SH-1': RUNNING, 'SH-3': { ...RUNNING, session_id: 'sid-3' }, 'SH-2': READY }, line: { held_by: {}, cap: CAP },
+    agents: [...LIVE, { sessionId: 'sid-3', pid: 4243 }], next: next.toISOString(), machine: '3 / 3', rows: '| Borrow idle workers | `off` | `on` |\n' };
+  const B = world(full).run('--plain').out;
+  t('issue-1785 AC1 a slot borrowing frees starts at the next pass', `${/no free slot/.test(B)} ${B.includes('1 ready with a free slot: it starts at the next pass at')}`, 'false true');
+  const K = world({ ...full, other: { 'O-1': READY } }).run('--plain').out;
+  t('issue-1785 AC1 another live batch\'s first claim leaves no slot to borrow', /1 ready with no free slot/.test(K), true);
+}
+
+// ---- issue-1785 AC3: a running local row with no session recorded holds a worker on both sides
+t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no session', JSON.stringify(liveWorkers([{ tickets: [{ state: 'running', stage: '4/9' }] }], new Set(['sid-1']))), '{"local":1,"cloud":0}');
+{
+  const W = world({ tickets: { 'SH-1': { state: 'running', stage: '4/9' }, 'SH-2': READY }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+  t('issue-1785 AC3 and desk-q shows it running, so the audit is clean', `${/SH-1\s+● running/.test(W.run('shop', '--plain').out)} ${W.run('audit', 'shop').code}`, 'true 0');
 }
 
 // ---- AC1/AC3: a ready row's hold against the last pass's held reason

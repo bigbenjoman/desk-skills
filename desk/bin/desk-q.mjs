@@ -65,7 +65,7 @@ import { resortable, unstarted, gainText } from './spawn-order.mjs';
 import { describeCond, restating } from './clears-when.mjs';
 import { LEASE_KINDS, RULES } from './machine.mjs';
 import { LeaseStoreError, RESET_COMMAND, SLOTS, forceReleaseCommand, kindMode, overdue, peek, readLog, trialOf } from './leases.mjs';
-import { LIVE_MS, borrowSetting, flatShare, idlePass, lastBeat, liveBeat, loopFrom, machineCap, machineCeiling, memoryRoom, repoWeightRaw, repoWeights, stoppedAt, weighedGB } from './borrow.mjs';
+import { LIVE_MS, borrowPlan, borrowSetting, flatShare, idlePass, lastBeat, liveBeat, loopFrom, machineCap, machineCeiling, memoryRoom, otherBatches, repoWeightRaw, repoWeights, stoppedAt, weighedGB } from './borrow.mjs';
 import { logStage, saidDone, tailText, STAGE_TAIL } from './harvest.mjs';
 // The stage reader desk-q's table shares with queue.mjs get, kept on desk-q's exports for its callers.
 export { logStage, STAGE_TAIL };
@@ -80,7 +80,7 @@ import { readHistory, recentHistory, sizeIn, forecast, epicsOf, wquantile, when,
 import { WINDOW_LABELS, fullWindow, pacingSetting, usagePace, stateDirs, windowUse } from './usage-pace.mjs';
 import { readUsage, readLoginUsage, usageByLogin, probeDue, probe, usageDir, PROBE_EVERY_MS } from './usage-probe.mjs';
 import { claudeLogins, inUse, loginKey, loginOf, probeLogins, readRegistry, workerLoginDir, workLoginDirs } from './claude-logins.mjs';
-import { auditViews, cloudInUse } from './desk-q-audit.mjs';
+import { auditViews, baseFixLive, workerLive } from './desk-q-audit.mjs';
 import { holdOn } from './call-login.mjs';
 import { codexReading } from './codex-login.mjs';
 import { codexLogins } from './codex-usage.mjs';
@@ -804,11 +804,9 @@ const liveSessions = () => {
   return sidSets.get(g);
 };
 // Whether running ticket `t`'s worker has gone before a pass records it, by the audit's own test
-// (desk-q-audit.mjs liveWorkers): a cloud session recorded abandoned, or a local session the registry,
-// read, does not list. A local ticket with no session recorded, or an unread registry, is never gone.
+// (desk-q-audit.mjs workerLive). With the registry unread, a local ticket is never gone.
 // `sids` is a read the caller made (liveSessions), so a screen built from a load never reads it again.
-export const workerGone = (t, sids = liveSessions) => t?.state === 'running'
-  && (runsInCloud(t) ? !cloudInUse(t) : Boolean(t.session_id) && sids()?.has(t.session_id) === false);
+const workerGone =(t, sids = liveSessions) => t?.state === 'running' && workerLive(t, sids()) === false;
 // liveSessions, read at most once by whatever keeps it: a loaded batch, read as it loads.
 const sessionsOnce = () => { let s; return () => (s === undefined ? (s = liveSessions()) : s); };
 
@@ -1075,7 +1073,7 @@ const count = (r, k) => [...r.rows, ...(r.prs ?? [])].filter((x) => groupOf(x.k)
 // A batch's base conflict fix holds a worker while it runs: the pass counts it against both caps. One
 // whose session the registry, read, does not list has gone, as workerGone judges a ticket's; a batch
 // records which as it loads (`baseFixLive`).
-const baseFixRunning = (q, sids = liveSessions) => Boolean(q?.base_fix?.running) && sids()?.has(q.base_fix.running) !== false;
+const baseFixRunning = (q, sids = liveSessions) => baseFixLive(q, sids()) !== false;
 const baseFixes = (r) => (r.batches ? r.batches.reduce((a, b) => a + baseFixes(b), 0) : (r.baseFixLive ?? Boolean(r.q?.base_fix?.running)) ? 1 : 0);
 // A repo's or batch's running tickets in a cloud session: each holds no worker slot here, only one of
 // §3b "Cloud sessions at once".
@@ -2444,10 +2442,12 @@ const unslotted = (r) => (r.batches ? r.batches.reduce((a, b) => a + unslotted(b
 // Ready tickets nothing holds, with a slot free, while passes run: they start at the next pass.
 const nextPassReady = (r) => (r.batches ? r.batches.reduce((a, b) => a + nextPassReady(b), 0)
   : r.live ? r.rows.filter((x) => x.k === 'ready' && !startHold(r, x.t)).length : 0);
-// "next pass at 04:55", the soonest of its batches', or "next pass" with none recorded.
+// When those tickets start, from the batches holding them only: "next pass at 04:55", "next pass of
+// each batch, from 04:55" where those batches' passes differ, or "next pass" with none recorded.
 const nextPassAt = (r) => {
-  const at = (r.batches ?? [r]).filter((b) => b.live && b.next != null).map((b) => b.next);
-  return at.length ? `next pass at ${clock(Math.min(...at))}` : 'next pass';
+  const at = [...new Set((r.batches ?? [r]).filter((b) => nextPassReady(b) > 0 && b.next != null).map((b) => b.next))];
+  if (!at.length) return 'next pass';
+  return at.length === 1 ? `next pass at ${clock(at[0])}` : `next pass of each batch, from ${clock(Math.min(...at))}`;
 };
 
 // Each screen is built as head lines, selectable rows and foot lines. The plain output joins them;
@@ -3932,10 +3932,19 @@ function archiveSession(r, t) {
   return cloudArchiveWait(t, archived);
 }
 // The worker slots a batch's ready tickets start in: its own number, or with §3b "Borrow idle workers"
-// on, up to its §3b cap (borrow.mjs borrowPlan; the machine's free slots are startHold's next check),
-// and never above the cap the last pass ran under (capNow).
+// on, as many more as the pass's own plan would borrow (borrow.mjs borrowPlan, after the other live
+// batches' first claims on the machine's free slots), and never above the cap the last pass ran under
+// (capNow). The other batches are read once a build, as the pass reads them (otherBatches).
 const borrows = (r) => { try { return borrowSetting(repoConfigValue(r.slug, 'borrow-idle')).on; } catch { return false; } };
-const slotsOf = (r) => Math.min(borrows(r) && r.cap != null ? Math.max(r.workers, r.cap) : r.workers, capNow(r)?.n ?? Infinity);
+const othersOf = (r) => remember(['desk-q borrow others', r.slug, r.batch ?? null], () => {
+  try { return otherBatches({ self: r.queuePath ?? batchPaths(r.slug, r.batch ?? null).queue }); } catch (e) { return [{ slug: r.slug, error: e.message }]; }
+});
+const slotsOf = (r) => {
+  if (!borrows(r) || r.cap == null) return Math.min(r.workers, capNow(r)?.n ?? Infinity);
+  const busy = workersRunning(r);
+  const plan = borrowPlan({ on: true, share: r.workers, cap: r.cap, running: busy, wanted: Infinity, others: othersOf(r), machine: machineCap() });
+  return Math.min(Math.max(r.workers, busy + plan.slots), capNow(r)?.n ?? Infinity);
+};
 const localAhead = (r, t) => {
   const rows = r.rows ?? [], at = rows.findIndex((x) => x.t === t || x.t.key === t.key);
   return rows.slice(0, Math.max(0, at)).filter((x) => x.k === 'ready' && !startsInCloud(x.t) && !heldWords(r, x.t.key) && !archiveSession(r, x.t)).length;
