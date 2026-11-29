@@ -3,17 +3,20 @@
 // never be given. Only fixed privileged handlers hold keys; a worker's worktree and test runs hold none.
 //
 //   env-secrets.mjs strip <src> <dest>     copy a dotenv file without its key lines; prints each name left out
-//   env-secrets.mjs names [--keep-runtime] print each variable in this environment that holds a key
+//   env-secrets.mjs names [--keep-runtime|--keep-worker]
+//                                          print each variable in this environment that holds a key
+//   env-secrets.mjs pathspecs              print a git pathspec for each env file name, at any depth
 //
-// A variable holds a key when its name says so (*_KEY, *_TOKEN, *SECRET*, *PASSWORD*, `-` and `.`
-// read as `_`) or its value starts with a known key prefix (SECRET_VALUE). A DESK_* or public
-// client-side name (NOT_BY_NAME) is never a key by name (DESK_EXIT_KEY is a ticket id), though its
-// value still can be. Everything else in a file is copied as it is, so a file of non-secret settings
-// comes through whole.
+// A variable holds a key when its name says so (*_KEY, *_TOKEN, *SECRET*, *PASSWORD*, the Bedrock AWS
+// credentials, `-` and `.` read as `_`) or its value starts with a known key prefix (SECRET_VALUE). A
+// DESK_* name (NOT_BY_NAME) is never a key by name (DESK_EXIT_KEY is a ticket id), though its value
+// still can be. A value public by design (PUBLIC_VALUE: a publishable key) is never a key. Everything
+// else in a file is copied as it is, so a file of non-secret settings comes through whole.
 //
-// --keep-runtime leaves out the credentials the worker process itself and a dependency install run
-// on (RUNTIME): spawn-worker.sh and setup-worktree.sh clear the rest, and a worker's test run clears
-// those too (with-lock.sh).
+// --keep-runtime leaves out the credentials a dependency install runs on (RUNTIME): setup-worktree.sh
+// and with-lock.sh's install clear the rest. --keep-worker also leaves out, on Bedrock, the AWS
+// credentials the worker process signs in with: spawn-worker.sh clears the rest, and a worker's test
+// run or install clears those too (with-lock.sh).
 import { readFileSync, writeFileSync, statSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -22,16 +25,24 @@ const SECRET_VALUE = new RegExp(`^(${['sk-', 'sk_live_', 'sk_test_', 'rk_live_',
   'xoxe-', 'xapp-', 'AKIA', 'ASIA', 'AIza', 'ghp_', 'gho_', 'ghu_', 'ghs_', 'github_pat_', 'glpat-',
   'https://hooks.slack.com/', 'https://discord.com/api/webhooks/', 'https://discordapp.com/api/webhooks/']
   .map((p) => p.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('|')})`);
-// Never a key by name: desk's own, and the client-side names a bundler ships to every browser
-// (a publishable key), whose value is public by design. Their value is still checked.
-const NOT_BY_NAME = /^(DESK_|NEXT_PUBLIC_|VITE_|PUBLIC_|EXPO_PUBLIC_|REACT_APP_|NUXT_PUBLIC_)/;
+// Never a key by name: desk's own (DESK_EXIT_KEY is a ticket id). Its value is still checked.
+const NOT_BY_NAME = /^DESK_/;
+// A value public by design, which a bundler ships to every browser: a publishable key, a PostHog
+// project key. Whatever its name, it is not a key; a client-side name alone (NEXT_PUBLIC_*) is not
+// enough, since a server key put under one is still a key.
+const PUBLIC_VALUE = /^(pk_live_|pk_test_|phc_)/;
 const RUNTIME = /^(ANTHROPIC_|CLAUDE_)|^(GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|NPM_TOKEN|NODE_AUTH_TOKEN|NPM_AUTH_TOKEN|YARN_NPM_AUTH_TOKEN)$/;
-// Claude Code on Bedrock signs in with the AWS credentials in its environment.
+// Claude Code on Bedrock signs in with the AWS credentials in its environment. Each is a key by name
+// (AWS_BEARER_TOKEN_BEDROCK ends in neither _KEY nor _TOKEN), kept only for the worker process itself.
 const BEDROCK_RUNTIME = /^(AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK)$/;
 
-export const isSecret = (name, value) =>
-  (!NOT_BY_NAME.test(name) && SECRET_NAME.test(name.replace(/[-.]/g, '_')))
-  || SECRET_VALUE.test(String(value ?? '').trim().replace(/^["'`]/, ''));
+const bare = (value) => String(value ?? '').trim().replace(/^["'`]/, '');
+export const isSecret = (name, value) => {
+  const v = bare(value);
+  if (PUBLIC_VALUE.test(v)) return false;
+  const n = name.replace(/[-.]/g, '_');
+  return (!NOT_BY_NAME.test(name) && (SECRET_NAME.test(n) || BEDROCK_RUNTIME.test(n.toUpperCase()))) || SECRET_VALUE.test(v);
+};
 
 // The dotenv files a product's keys live in, as Read-rule globs: what a worker is refused to read
 // (worker-settings.mjs, desk-lines.mjs). `.env.example` and the like hold no values and stay readable.
@@ -85,10 +96,12 @@ export function stripEnvText(text) {
 }
 
 // The names in `env` whose variable holds a key, each a name a shell can unset; with keepRuntime, not
-// the credentials the worker process and an install run on (RUNTIME).
-export const secretEnvNames = (env = process.env, { keepRuntime = false } = {}) => {
+// the credentials an install runs on (RUNTIME); with keepWorker, not those nor, on Bedrock, the AWS
+// credentials the worker process signs in with (BEDROCK_RUNTIME). An install never keeps the AWS
+// ones, since they may be any account's.
+export const secretEnvNames = (env = process.env, { keepRuntime = false, keepWorker = false } = {}) => {
   const bedrock = !!env.CLAUDE_CODE_USE_BEDROCK && !/^(0|false)?$/i.test(env.CLAUDE_CODE_USE_BEDROCK);
-  const kept = (k) => keepRuntime && (RUNTIME.test(k) || (bedrock && BEDROCK_RUNTIME.test(k)));
+  const kept = (k) => ((keepRuntime || keepWorker) && RUNTIME.test(k)) || (keepWorker && bedrock && BEDROCK_RUNTIME.test(k));
   return Object.entries(env).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && isSecret(k, v) && !kept(k)).map(([k]) => k);
 };
 
@@ -100,11 +113,17 @@ function cli([cmd, ...args]) {
     for (const n of removed) console.log(n);
     return 0;
   }
-  if (cmd === 'names' && (!args.length || (args.length === 1 && args[0] === '--keep-runtime'))) {
-    for (const n of secretEnvNames(process.env, { keepRuntime: !!args.length })) console.log(n);
+  if (cmd === 'names' && (!args.length || (args.length === 1 && ['--keep-runtime', '--keep-worker'].includes(args[0])))) {
+    const opts = { keepRuntime: args[0] === '--keep-runtime', keepWorker: args[0] === '--keep-worker' };
+    for (const n of secretEnvNames(process.env, opts)) console.log(n);
     return 0;
   }
-  console.error('usage: env-secrets.mjs strip <src> <dest> | env-secrets.mjs names [--keep-runtime]');
+  if (cmd === 'pathspecs' && !args.length) {
+    // git pathspecs for every env file name at any depth, for copy-env.sh --existing with no §4 Env files row.
+    for (const n of ENV_FILE_NAMES) console.log(`:(glob,icase)**/${n}`);
+    return 0;
+  }
+  console.error('usage: env-secrets.mjs strip <src> <dest> | env-secrets.mjs names [--keep-runtime|--keep-worker] | env-secrets.mjs pathspecs');
   return 2;
 }
 

@@ -173,14 +173,17 @@ while IFS="$(printf '\t')" read -r _ v; do
   case "$v" in ''|none|*[!A-Za-z0-9_]*) ;; *) unset "$v" ;; esac
 done < <(node "$DESK_ENV_MJS" cmds db-url-var 2>/dev/null </dev/null || true)
 # Nor does a key: the worker starts with no key variable but the credentials it and an install run on
-# (env-secrets.mjs names --keep-runtime), so neither echo, ps nor a bare test run can show one.
-KEYS="$(node "$BIN/env-secrets.mjs" names --keep-runtime </dev/null)" || { echo "FAIL: could not list the key variables to clear — refusing to spawn $TICKET" >&2; exit 1; }
+# (env-secrets.mjs names --keep-worker), so neither echo, ps nor a bare test run can show one.
+KEYS="$(node "$BIN/env-secrets.mjs" names --keep-worker </dev/null)" || { echo "FAIL: could not list the key variables to clear — refusing to spawn $TICKET" >&2; exit 1; }
 while IFS= read -r v; do [ -n "$v" ] && unset "$v"; done <<< "$KEYS"
 # A worktree copied before keys were left out still holds them in its env files, and a resumed or
-# handed-off worker never runs setup: every start takes them out (copy-env.sh --base). Its exit 3, a
-# key it could neither take out nor remove, refuses the spawn; any other failure is setup's to report.
-ENV_RC=0; ENV_OUT="$(cd "$WT" && bash "$BIN/copy-env.sh" --base 2>&1)" || ENV_RC=$?
-[ "$ENV_RC" -ne 3 ] || { printf '%s\n' "$ENV_OUT" >&2; echo "FAIL: an env file in $WT may still hold a key — refusing to spawn $TICKET" >&2; exit 1; }
+# handed-off worker never runs setup: every start takes them out of the files already there
+# (copy-env.sh --existing), and never copies a missing one in, which would skip setup's database
+# rule. Its output shows on any failure; its exit 3, a key it could neither take out nor remove,
+# refuses the spawn.
+ENV_RC=0; ENV_OUT="$(cd "$WT" && bash "$BIN/copy-env.sh" --existing 2>&1)" || ENV_RC=$?
+[ "$ENV_RC" -eq 0 ] || printf '%s\n' "$ENV_OUT" >&2
+[ "$ENV_RC" -ne 3 ] || { echo "FAIL: an env file in $WT may still hold a key — refusing to spawn $TICKET" >&2; exit 1; }
 # With no tracker (config §4 Tracker `none`) there is no Jira step to prove reachable.
 TRACKER="$(desk_cfg tracker 2>/dev/null || echo unset)"
 CONFIG_NOTE=""

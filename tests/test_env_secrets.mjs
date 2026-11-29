@@ -5,7 +5,7 @@
 // DS-1179: copy-env.sh copies each §4 Env files entry without its key variables and keeps every other
 // setting; with-lock.sh runs a worker's command with no key variable in its environment; desk-env lines
 // refuses a worker an env file. Scratch HOME, repo, worktree and lock directory only.
-import { mkdirSync, readFileSync, writeFileSync, statSync, chmodSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, statSync, chmodSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -23,9 +23,10 @@ const keys = [['PATRICK_AI_GATEWAY_API_KEY', 'x'], ['SLACK_BOT_TOKEN', 'x'], ['A
   ['DB_PASSWORD', 'x'], ['JWT_SECRET', 'x'], ['ANY', 'sk-abc'], ['ANY2', 'sk_live_1'], ['ANY3', 'xoxb-1'], ['AWS_ACCESS_KEY_ID', 'AKIAXYZ'], ['Q', '"sk-quoted"'],
   ['API-KEY', 'x'], ['STRIPE_WEBHOOK', 'whsec_1'], ['STRIPE_R', 'rk_live_1'], ['SLACK_WEBHOOK_URL', 'https://hooks.slack.com/services/T/B/x'],
   ['DISCORD_HOOK', 'https://discord.com/api/webhooks/1/x'], ['AWS_ACCESS_KEY_ID2', 'ASIAXYZ'], ['GH', 'ghp_1'], ['GOOGLE_API', 'AIzaX'],
-  ['SLACK_USER', 'xoxp-1'], ['DESK_STRIPE', 'sk_live_1'], ['NEXT_PUBLIC_OOPS', 'sk_live_1']];
+  ['SLACK_USER', 'xoxp-1'], ['DESK_STRIPE', 'sk_live_1'], ['NEXT_PUBLIC_OOPS', 'sk_live_1'],
+  ['AWS_BEARER_TOKEN_BEDROCK', 'abc'], ['AWS_ACCESS_KEY_ID', 'xyz'], ['NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY', 'eyJhbGci'], ['VITE_ADMIN_TOKEN', 'abc']];
 const settings = [['DATABASE_URL', 'postgres://localhost/db'], ['LOG_LEVEL', 'debug'], ['PORT', '3000'], ['DESK_EXIT_KEY', 'DS-1'], ['KEYBOARD', 'us'], ['TOKENS_PER_MIN', '5'],
-  ['NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY', 'pk_test_1'], ['VITE_POSTHOG_KEY', 'phc_1'], ['NEXT_PUBLIC_MAPBOX_TOKEN', 'pk.x']];
+  ['NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY', 'pk_test_1'], ['VITE_POSTHOG_KEY', 'phc_1'], ['STRIPE_PUBLISHABLE_KEY', '"pk_live_1"']];
 t('AC1 every key variable is a key, by name or value', keys.filter(([k, v]) => !isSecret(k, v)), []);
 t('AC4 no non-secret setting is a key, nor desk\'s own DESK_* variables', settings.filter(([k, v]) => isSecret(k, v)), []);
 
@@ -45,8 +46,12 @@ const runtimeEnv = { OPENAI_API_KEY: 'x', CLAUDE_CODE_OAUTH_TOKEN: 'x', ANTHROPI
 t('keepRuntime keeps the credentials the worker and an install run on', secretEnvNames(runtimeEnv, { keepRuntime: true }), ['OPENAI_API_KEY', 'SLACK_BOT_TOKEN']);
 t('without it every key goes', secretEnvNames(runtimeEnv).length, 6);
 const awsEnv = { AWS_SECRET_ACCESS_KEY: 'x', AWS_SESSION_TOKEN: 'x', OPENAI_API_KEY: 'x' };
-t('on Bedrock keepRuntime keeps the AWS credentials Claude Code signs in with',
-  [secretEnvNames({ ...awsEnv, CLAUDE_CODE_USE_BEDROCK: '1' }, { keepRuntime: true }), secretEnvNames(awsEnv, { keepRuntime: true }).length], [['OPENAI_API_KEY'], 3]);
+const bedrockEnv = { ...awsEnv, AWS_BEARER_TOKEN_BEDROCK: 'x', CLAUDE_CODE_USE_BEDROCK: '1' };
+t('on Bedrock keepWorker keeps the AWS credentials the worker process signs in with, and only on Bedrock',
+  [secretEnvNames(bedrockEnv, { keepWorker: true }), secretEnvNames(awsEnv, { keepWorker: true }).length], [['OPENAI_API_KEY'], 3]);
+t('an install (keepRuntime) never keeps the AWS credentials, Bedrock or not',
+  secretEnvNames(bedrockEnv, { keepRuntime: true }), ['AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'OPENAI_API_KEY', 'AWS_BEARER_TOKEN_BEDROCK']);
+t('keepWorker keeps the runtime credentials too', secretEnvNames(runtimeEnv, { keepWorker: true }), ['OPENAI_API_KEY', 'SLACK_BOT_TOKEN']);
 const crlf = stripEnvText('A=1\r\nOPENAI_API_KEY=sk-1\r\nB=2\r\n');
 t('AC1 a CRLF file has its key left out and keeps its line endings',
   [crlf.removed, crlf.text], [['OPENAI_API_KEY'], 'A=1\r\n# OPENAI_API_KEY left out by desk: workers hold no keys\r\nB=2\r\n']);
@@ -92,6 +97,34 @@ if (process.getuid?.() !== 0) {
   const r3 = baseRun();
   chmodSync(wt, 0o755); chmodSync(join(wt, '.env'), 0o600);
   t('a copy whose keys can be neither taken out nor removed is exit 3', [r3.status, /may still hold a key/.test(r3.stderr)], [3, true]);
+}
+
+// --existing (every worker start, a kept worktree's setup): strips what is there, never creates a file.
+const existingRun = (config) => spawnSync('bash', [join(BIN, 'copy-env.sh'), '--existing'], { cwd: wt, env: { ...base, DESK_CONFIG: config }, encoding: 'utf8' });
+writeFileSync(join(wt, '.env'), 'OLD_API_KEY=sk-old\nLOCAL=1\n');
+rmSync(join(wt, 'apps/web/.env.local'));
+const re = existingRun(cfg);
+t('AC1 --existing takes the keys out of a copy already there',
+  [re.status, readFileSync(join(wt, '.env'), 'utf8')], [0, '# OLD_API_KEY left out by desk: workers hold no keys\nLOCAL=1\n']);
+t('--existing never copies a missing env file in (setup applies the database rule to a fresh one)', existsSync(join(wt, 'apps/web/.env.local')), false);
+const cfgOf = (row) => { const p = join(T, `config-${row ? 'none' : 'unset'}.md`); writeFileSync(p, readFileSync(cfg, 'utf8').replace(/\| Env files \|.*\n/, row ? `| Env files | ${row} |\n` : '')); return p; };
+for (const [label, config] of [['none', cfgOf('`none`')], ['unset', cfgOf('')]]) {
+  mkdirSync(join(wt, 'apps/api'), { recursive: true });
+  writeFileSync(join(wt, 'apps/api/.env.production'), 'API_TOKEN=abc\nMODE=prod\n');
+  writeFileSync(join(wt, '.env'), 'OLD_API_KEY=sk-old\n');
+  writeFileSync(join(wt, 'notes.env.ts'), 'API_TOKEN=abc\n');
+  const rn = existingRun(config);
+  t(`AC1 with §4 Env files ${label}, --existing still strips every untracked env file`,
+    [rn.status, readFileSync(join(wt, 'apps/api/.env.production'), 'utf8'), readFileSync(join(wt, '.env'), 'utf8')],
+    [0, '# API_TOKEN left out by desk: workers hold no keys\nMODE=prod\n', '# OLD_API_KEY left out by desk: workers hold no keys\n']);
+  t(`with §4 Env files ${label}, a file not named as an env file is left alone`, readFileSync(join(wt, 'notes.env.ts'), 'utf8'), 'API_TOKEN=abc\n');
+}
+rmSync(join(wt, 'notes.env.ts'));
+if (process.getuid?.() !== 0) {
+  writeFileSync(join(wt, '.env'), 'OLD_API_KEY=sk-old\n'); chmodSync(join(wt, '.env'), 0o000); chmodSync(wt, 0o555);
+  const r3e = existingRun(cfg);
+  chmodSync(wt, 0o755); chmodSync(join(wt, '.env'), 0o600);
+  t('--existing: a copy whose keys can be neither taken out nor removed is exit 3, at once', [r3e.status, /may still hold a key/.test(r3e.stderr)], [3, true]);
 }
 
 // ---- with-lock.sh runs a worker's command with no key -----------------------------------------------
