@@ -78,21 +78,27 @@ for (let i = 0; i < 50 && !(existsSync(f) && statSync(f).size); i++) spawnSync('
 const a = existsSync(f) ? readFileSync(f, 'utf8').split('\0').slice(0, -1) : [];
 const val = (flag) => (a.includes(flag) ? a[a.indexOf(flag) + 1] : undefined);
 t('the worker is launched with --settings and --agents', [r.status, !!val('--settings'), !!val('--agents')], [0, true, true]);
+t('AC4 and with --setting-sources "", so the agents reach it only through --agents', val('--setting-sources'), '');
 const json = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return {}; } };
 
 // ---- AC1/AC2: the learned-checks step either runs or is skipped with a stated reason
 const perms = json(val('--settings')).permissions ?? {};
 const glob = (s) => new RegExp(`^${s.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`);
-const matches = (rule, cmd) => {
+// A `prefix:*` rule is read both as a bare and a word-bounded prefix, as test_worker_settings.sh does.
+const matches = (rule, cmd, bounded) => {
   const m = /^Bash\((.*)\)$/.exec(rule);
   if (!m) return false;
-  return m[1].endsWith(':*') ? cmd === m[1].slice(0, -2) || cmd.startsWith(`${m[1].slice(0, -2)} `) : glob(m[1]).test(cmd);
+  if (!m[1].endsWith(':*') || m[1].slice(0, -2).includes('*')) return glob(m[1]).test(cmd);
+  const pre = m[1].slice(0, -2);
+  return bounded ? cmd === pre || cmd.startsWith(`${pre} `) : cmd.startsWith(pre);
 };
+const either = (rules, cmd) => (rules ?? []).filter((x) => matches(x, cmd, false) || matches(x, cmd, true));
 const named = /`node <desk bin>\/review-misses\.mjs`/.test(review);
 t('AC2 desk-review Phase 3 names the command it runs', named, true);
 const cmd = `node ${join(root, 'desk', 'bin')}/review-misses.mjs`;
-t('AC1 the spawned worker\'s settings allow that command', (perms.allow ?? []).some((x) => matches(x, cmd)), true);
-t('AC1 and deny no form of it', (perms.deny ?? []).filter((x) => matches(x, cmd)), []);
+t('AC1 the spawned worker\'s settings allow that command, either way a prefix rule is read',
+  [false, true].map((b) => (perms.allow ?? []).some((x) => matches(x, cmd, b))), [true, true]);
+t('AC1 and deny no form of it', either(perms.deny, cmd), []);
 const ran = spawnSync(process.execPath, [join(root, 'desk', 'bin', 'review-misses.mjs')], { env: env(), encoding: 'utf8' });
 t('AC1 the command runs and prints the learned bar\'s path', [ran.status, ran.stdout.split('\n')[0]], [0, join(T, 'state', 'review-bar.learned.md')]);
 t('AC2 desk-review runs it alone, never joined to another command', /Run that command on its own, never joined to another/.test(flat(review)), true);
