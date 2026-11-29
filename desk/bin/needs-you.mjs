@@ -2218,9 +2218,10 @@ const stalledItems = (batches, now = Date.now()) => batches
 // ---- the person-use mode held past person-use-max-h (person-use.mjs): one item a repo -------------
 // The pass lifts a mode that has held the local cap at the floor for longer than person-use-max-h, so
 // the repo is not stalled unseen; this item says so, the hours from the mode's `since`, and the two
-// ways out. It is listed in the repo's first batch with a lifted record, only while this machine's
+// ways out. It is listed from the repo's lifted record that went on first, only while this machine's
 // profile has person-use on; done records nothing: the pass drops the record once the mode goes off.
-// not-now holds for the episode (its `since`), not the hours, which change every few minutes.
+// not-now holds for the episode (its `since`), not the hours, which change every few minutes, and is
+// kept in the standing batch's state folder, so every scope and every batch's count read one register.
 const PERSON_HOLD = 'person-use-hold';
 function personHoldItems(batches, now = Date.now()) {
   let on;
@@ -2228,10 +2229,11 @@ function personHoldItems(batches, now = Date.now()) {
   if (!on) return [];
   const live = batches.filter((b) => !b.error && b.q?.person_use?.on && b.q.person_use.lifted);
   return [...new Set(live.map((b) => b.slug))].map((slug) => {
-    const r = live.find((b) => b.slug === slug);
+    const r = live.filter((b) => b.slug === slug)
+      .sort((a, c) => Date.parse(a.q.person_use.since) - Date.parse(c.q.person_use.since) || String(a.batch ?? '').localeCompare(String(c.batch ?? '')))[0];
     const p = r.q.person_use;
     const h = Math.round(((now - Date.parse(p.since)) / 3_600_000) * 10) / 10;
-    return { r, dir: r.stateDir, t: { key: PERSON_HOLD }, item: { kind: PERSON_HOLD, repoLevel: true,
+    return { r, dir: standingDir(r), t: { key: PERSON_HOLD }, item: { kind: PERSON_HOLD, repoLevel: true,
       need: `"you're using this computer" held ${r.repo ?? slug}'s local cap at ${p.floor ?? 1} for ${h} h, past person-use-max-h ${p.max_h ?? 2}, so desk has put the cap back: ${one(p.why ?? 'the mode stayed on')}. Where memory and CPU decide and this computer is this busy with nobody at it, raise its baseline (desk-env machine set person-baseline-gb=<GB> person-baseline-cpu=<cores>), or turn the mode off (desk-env machine set person-use=off)`,
       putOffNeed: `"you're using this computer" on since ${p.since}, past person-use-max-h`,
       note: 'The floor comes back once the mode has gone off and on again.',
@@ -3336,11 +3338,17 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
 export function leftText({ word = null, now = Date.now(), repos = loadRepos(now, word) } = {}) {
   const c = scopeOf(repos, word);
   const where = c.named ? ` in ${c.named.name}` : '';
-  const counts = c.scope.filter((x) => !x.error && (x.q || x.asks?.length)).map(needsCount);
-  // Each batch counts its repo's person-use hold, which collect lists once a repo.
-  const holds = counts.flatMap((y) => y.items.filter((s) => s.item.kind === PERSON_HOLD).map((s) => s.r.slug));
-  const n = counts.reduce((a, y) => a + y.shown, 0) - (holds.length - new Set(holds).size);
-  const lines = [`desk-q counts ${n} item${n === 1 ? '' : 's'} needing you${where}.${putOffLine({ putOff: counts.reduce((a, y) => a + y.putOff, 0) })}`];
+  const counted = c.scope.filter((x) => !x.error && (x.q || x.asks?.length));
+  const counts = counted.map(needsCount);
+  // Each batch counts its repo's person-use hold; collect lists it once a repo, so it is counted so.
+  const hold = (l) => l.filter((s) => s.item.kind === PERSON_HOLD).length;
+  let n = counts.reduce((a, y) => a + y.shown - hold(y.items), 0);
+  let putOff = counts.reduce((a, y) => a + y.putOff - hold(y.offItems), 0);
+  for (const s of personHoldItems(counted.flatMap((x) => (x.batches ?? [x]).filter((b) => b.q)), now)) {
+    const st = lookupItem(readRegister(s.dir), putOffKey(s.r, s.t, s.item)).status;
+    if (st === 'put_off') putOff++; else if (st !== 'dismissed') n++;
+  }
+  const lines = [`desk-q counts ${n} item${n === 1 ? '' : 's'} needing you${where}.${putOffLine({ putOff })}`];
   for (const r of (c.named ? c.scope : repos).filter((x) => !x.error && x.q && !x.live && (x.rows.length || x.prs.length))) {
     lines.push(`Passes are stopped in ${r.name}, so nothing acts on its answers yet. To resume: ${resumeOf(r)}.`);
   }

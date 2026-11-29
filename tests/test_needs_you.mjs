@@ -4654,7 +4654,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const lifted = { on: true, since: minsAgo(150), calm_since: null, gb: 14, cpu: 2, floor: 1, lifted: true, max_h: 2, why: 'keyboard or mouse input 40 s ago, within person-idle-min 5' };
   put('pu1063', { port: 5930, beat: 1, supervised: true, batch: { person_use: lifted }, tickets: { 'P-1': { state: 'triaged', lane: 'A' } } });
   put('pu1063b', { port: 5931, beat: 1, supervised: true, batch: { person_use: { ...lifted, since: minsAgo(30), lifted: undefined, max_h: undefined } }, tickets: { 'P-1': { state: 'triaged', lane: 'A' } } });
-  const holds = (w) => N.collect({ word: w }).items.filter((i) => i.kind === 'person-use-hold');
+  const holds = (w, now = NOW) => N.collect({ word: w, now }).items.filter((i) => i.kind === 'person-use-hold' && (w || i.r.slug === 'acme__pu1063'));
   // This process read the machine profile once, before this block, so the row is set on that read.
   const { machineProfile } = await import('../desk/bin/desk-env.mjs');
   const sizing = machineProfile().sizing;
@@ -4674,10 +4674,13 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     `${N.needsCount(loadRepos().find((r) => r.slug === 'acme__pu1063' && !r.batch)).items.some((s) => s.item.kind === 'person-use-hold')} ${holds('pu1063').length} ${counted() === one}`, 'true 1 true');
   const done = N.record({ word: 'pu1063', ticket: 'person-use-hold', action: 'done' });
   t('DS-1063 done records nothing and says what clears it', `${done.ok} ${/once it is off; done records nothing/.test(done.line)} ${holds('pu1063').length}`, 'true true 1');
-  N.record({ word: 'pu1063', ticket: 'person-use-hold', action: 'not-now' });
-  t('DS-1063 not-now holds while the hours tick on', N.collect({ word: 'pu1063', now: NOW + 30 * 60000 }).items.filter((i) => i.kind === 'person-use-hold').length, 0);
   delete sizing['person-use'];
   t('DS-1063 with person-use off on this machine, a stale lifted record raises nothing', holds('pu1063').length, 0);
+  sizing['person-use'] = { value: 'on', why: 'x' };
+  N.record({ word: 'pu1063', ticket: 'person-use-hold', action: 'not-now' });
+  t('DS-1063 not-now holds while the hours tick on, in the repo\'s list and the whole list, and left counts it put off',
+    `${holds('pu1063', NOW + 30 * 60000).length} ${holds(null, NOW + 30 * 60000).length} ${Number(counted()) === Number(one) - 1}`, '0 0 true');
+  delete sizing['person-use'];
 }
 
 // ---- DS-929 AC1: every in-process collect and refresh above ran on injected repos and reads, and started
