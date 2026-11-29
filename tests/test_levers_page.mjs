@@ -246,14 +246,31 @@ function run(html, { hash = '', now = Date.now(), store = {}, clipboard = true }
   t('AC4 its tile shows it over', /<a class="card tile bad" href="trends.html"><span class="lb">Fix tries per ticket<\/span><span class="v s-fail">0.30<\/span><span class="st s-fail"><span class="g">✕<\/span>Over the 0.16 limit/.test(h), true);
 }
 
+// With nothing to name, the verdict never says no ticket merged while the cost tile shows merges.
+{
+  const headOf = (line, toDate) => {
+    const v = structuredClone(six);
+    v.line = { ...v.line, ...line };
+    v.panels.trends.metrics.cost.callouts.to_date = toDate;
+    for (const k of Object.keys(v.panels.trends.metrics)) if (k !== 'cost') v.panels.trends.metrics[k].limit = null;
+    const h = mainOf(P.renderPages(v)['index.html']);
+    return h.split('<h2 id="vh">')[1]?.split('</h2>')[0] ?? '';
+  };
+  const early = { state: 'early', cheaper_pct: undefined, faster_pct: undefined, time: undefined };
+  t('verdict: an early trial with merges is too early to tell', headOf(early, 10), 'Too early to tell.');
+  t('verdict: costs within 1% of before levers say so', headOf({ state: 'working', cheaper_pct: 0.4, faster_pct: 0.5, time: 'same' }, 10), 'Tickets cost about what they did before levers.');
+  t('verdict: no merge yet says so', headOf(early, null), 'No ticket has merged since desk started recording, so there is nothing to compare yet.');
+}
+
 // AC5: a lever waiting on Ben is one line on the Overview with the command that decides it; Nothing
 // needs you at most once on any page.
 {
   const v = mainOf(pSix['index.html']).split('<section class="verdict"')[1].split('</section>')[0];
   const asks = [...v.matchAll(/<li>(.*?)<\/li>/g)].map((m) => m[1].replace(/<[^>]+>/g, ''));
   const item = six.panels.waiting.items.find((i) => i.lever === 'codex');
-  t('AC5 one line for codex, with its command', j(asks), j([`◆codex in desk-skills needs your decision. Run ${item.command} to decide. See codex`]));
-  t('AC5 linking its lever page', v.includes('<a class="lnk" href="lever-codex.html">See codex</a>'), true);
+  t('AC5 one line for codex, with the commands that decide it', j(asks), j([`◆codex in desk-skills needs your decision. Run ${item.choices.map((c) => c.command).join(' or ')} to decide. See codex`]));
+  t('AC5 the commands are its choices, never the needs-you listing', [item.choices.length, v.includes(item.command)].join(' '), '2 false');
+  t('AC5 linking its lever page\'s decision', v.includes('<a class="lnk" href="lever-codex.html#decide-codex-desk-skills">See codex</a>'), true);
   t('AC5 and a badge saying how many', v.includes('<span class="badge b-needs"><span class="g">◆</span>1 needs you</span>'), true);
   for (const [name, ps] of [['six weeks', pSix], ['change log', pLog], ['today', pToday]]) {
     const many = Object.entries(ps).filter(([, h]) => count(h, /Nothing needs you/g) > 1).map(([f]) => f);
