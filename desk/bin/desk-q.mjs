@@ -2444,13 +2444,11 @@ const unslotted = (r) => (r.batches ? r.batches.reduce((a, b) => a + unslotted(b
 // Ready tickets nothing holds, with a slot free, while passes run: they start at the next pass.
 const nextPassReady = (r) => (r.batches ? r.batches.reduce((a, b) => a + nextPassReady(b), 0)
   : r.live ? r.rows.filter((x) => x.k === 'ready' && !startHold(r, x.t)).length : 0);
-// "next pass 04:55", the soonest of its batches', or "next pass" with none recorded.
+// "next pass at 04:55", the soonest of its batches', or "next pass" with none recorded.
 const nextPassAt = (r) => {
   const at = (r.batches ?? [r]).filter((b) => b.live && b.next != null).map((b) => b.next);
-  return at.length ? `next pass ${clock(Math.min(...at))}` : 'next pass';
+  return at.length ? `next pass at ${clock(Math.min(...at))}` : 'next pass';
 };
-// Home's words for both: "1 ready with no free slot", "2 ready, next pass 04:55", or '' with neither.
-const readyWords = (r) => [unslotted(r) > 0 ? `${unslotted(r)} ready with no free slot` : '', nextPassReady(r) > 0 ? `${nextPassReady(r)} ready, ${nextPassAt(r)}` : ''].filter(Boolean).join(' · ');
 
 // Each screen is built as head lines, selectable rows and foot lines. The plain output joins them;
 // the interactive screen draws the rows with a selection and opens a row's `open` view on Enter.
@@ -3471,7 +3469,7 @@ function homeLayout(list, w, width, now, checkin, needs, runsW = null) {
   const needsW = Math.max(11, ...ok.map((r) => needsCell(needs.get(r)).length + 2));
   const numCols = NUM_COLS.map((c) => (c[1] === 'needs' ? [c[0], c[1], needsW] : c));
   const workers = (r, slot, compact) => (compact ? `  ${r.workers == null ? '—' : workersText(r, true)} ${capText(r, true)}`
-    : `  ${r.workers == null ? '—' : workersText(r)} · ${capText(r)}${slot && readyWords(r) ? ` · ${readyWords(r)}` : ''}${slot && triagingText(r) ? ` · ${triagingText(r)}` : ''}`);
+    : `  ${r.workers == null ? '—' : workersText(r)} · ${capText(r)}${slot && unslotted(r) > 0 ? ` · ${unslotted(r)} ready with no free slot` : ''}${slot && triagingText(r) ? ` · ${triagingText(r)}` : ''}`);
   const lastFit = Math.max(24, ...ok.map((r) => lastPass(r, now)[0].length + 2)), qdFit = Math.max(12, ...ok.map((r) => queueDone(r, now, checkin).length));
   const wide = { lastW: LAST_W, qdW: QD_W, drop: [], runsW }, fit = { lastW: lastFit, qdW: qdFit, slot: false, runsW };
   const steps = [{ ...wide, slot: true }, { ...wide, slot: false }, { ...fit, drop: [] }, { ...fit, drop: ['DONE'] }, { ...fit, drop: ['DONE', 'MERGING'] },
@@ -3596,7 +3594,8 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   }
   if (!lay.slot) for (const r of ok.filter((x) => triagingText(x))) notes.push({ tag: `  ${r.name}`, sgr: GREY, text: [[`${capital(triagingText(r))}: the batch admits ${r.triaging.length === 1 ? 'it' : 'them'} once triage finishes.`, null]] });
   if (!lay.slot) for (const r of ok.filter((x) => unslotted(x) > 0)) notes.push({ tag: `  ${r.name}`, sgr: GREY, text: [[`${unslotted(r)} ready with no free slot: ${unslotted(r) === 1 ? 'it starts' : 'they start'} as its running workers finish.`, null]] });
-  if (!lay.slot) for (const r of ok.filter((x) => nextPassReady(x) > 0)) notes.push({ tag: `  ${r.name}`, sgr: GREY, text: [[`${nextPassReady(r)} ready with a free slot: ${nextPassReady(r) === 1 ? 'it starts' : 'they start'} at the ${nextPassAt(r)}.`, null]] });
+  // The ready tickets a free slot starts name that wait, whatever the table's width.
+  for (const r of ok.filter((x) => nextPassReady(x) > 0)) notes.push({ tag: `  ${r.name}`, sgr: GREY, text: [[`${nextPassReady(r)} ready with a free slot: ${nextPassReady(r) === 1 ? 'it starts' : 'they start'} at the ${nextPassAt(r)}.`, null]] });
   notes.push(...leases.trial);
   const you = [...needs.values()].reduce((a, y) => a + y.shown, 0);
   if (you && needsYouSkill()) notes.push({ tag: '◆ needs you', sgr: YOU, text: [['/desk-needs-you', BOLD], [`, in a Claude session, asks you about ${you === 1 ? 'the 1 ticket' : `all ${you}`}.`, null]] });

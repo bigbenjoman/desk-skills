@@ -187,6 +187,8 @@ t('AC7 the Usage tab splits WORKERS into local and cloud, on the login and on th
 // ---- AC3: home counts as having no free slot only the ready tickets a slot alone holds
 const home = Q.overview(Q.loadRepos(NOW), { now: NOW, avail: 30 }).split('\n');
 t('AC3 home names one ready ticket with no free slot in screens', (home.find((l) => l.startsWith('  screens ')) ?? '').endsWith('· 1 ready with no free slot'), true);
+// issue-1785 AC1: the ones a free slot starts at the next pass are named so, in a note of their own.
+t('issue-1785 AC1 home names the ready tickets a free slot starts at the next pass', home.some((l) => /screens +\d+ ready with a free slot: (it starts|they start) at the next pass/.test(l)), true);
 
 // ---- issue-1747 comments: borrowed workers in words, today's done count, and a PR only a person merges.
 // borrow: 5 running against its own 2 (cap 7); done today, one archived and one live, and one done

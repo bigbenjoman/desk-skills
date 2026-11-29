@@ -99,7 +99,7 @@ const CAP = { config: 3, effective: 3, why: null };
   const W = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY }, line: { held_by: {}, cap: CAP }, agents: LIVE, next: next.toISOString() });
   const home = W.run('--plain').out;
   t('issue-1785 AC4 a free slot with no hold has no "no free slot" note', /no free slot/.test(home), false);
-  t('issue-1785 AC1 home names the next pass instead', home.includes(`1 ready, next pass ${hhmm}`), true);
+  t('issue-1785 AC1 home names the next pass instead', home.includes(`1 ready with a free slot: it starts at the next pass at ${hhmm}.`), true);
   t('issue-1785 AC1 the ready row starts at the next pass', /SH-2\s+○ ready\s+starts at the next pass/.test(W.run('shop', '--plain').out), true);
   // Both slots taken: the note is the slot's.
   const F = world({ tickets: { 'SH-1': RUNNING, 'SH-3': { ...RUNNING, session_id: 'sid-3' }, 'SH-2': READY }, line: { held_by: {}, cap: CAP },
