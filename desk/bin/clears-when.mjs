@@ -142,7 +142,7 @@ const LIMIT_WORDS = /\b(?:usage|rate)[- ]limits?\b|\bquota\b|\bout of (?:usage|c
 const RESET_AT = new RegExp(`\\b(?:resets?|lifts?)\\b[^.;\\n]{0,40}?(?:(${ISO_TIME})|(\\d{4}-\\d\\d-\\d\\d)[ T](\\d\\d:\\d\\d(?::\\d\\d)?)\\s*UTC\\b)`, 'i');
 const CI_RUN = /\b(?:wait(?:s|ing)?\s+(?:on|for)|until)\s+(?:the\s+)?(?:(?:CI|GitHub Actions|Actions|workflow|e2e|evidence)\s+)?run\s+#?(\d+)\b/i;
 // A question that waits on someone's approval or sign-off ("until he approves", "waiting on Ben's
-// sign-off", "awaiting approval", "until it is approved"), not one that only mentions it ("PR #9 is
+// sign-off", "awaiting approval", "waiting on Ben approving it", "until it is approved"), not one that only mentions it ("PR #9 is
 // approved", "waiting on PR #9, which is approved", "waiting on the approved PR to merge", "no approval
 // needed"): the words between stop at a comma, and approved or signed off counts only as what is waited
 // for ("until it is approved", "until Ben has signed off", "once signed off", "waiting for PR #9 to be
@@ -151,7 +151,7 @@ const WORDS_TO = String.raw`(?:(?!(?:no|not|without)\b)[^\s.,;:!?]+\s+){0,4}?`;
 // Between sign and off: a hyphen, a space, or a short object ("sign it off", "signed the script off"),
 // never another phrase ("sign up and kick off").
 const SEP = String.raw`(?:[- ]|\s+(?:(?!(?:up|in|out|and|or|then|to)\b)[^\s.,;:!?]+\s+){1,4}?)`;
-const SIGN_OFF = String.raw`(?:approv(?:al|e|es)|sign(?:s|ing)?${SEP}?off|sign-?off)\b`;
+const SIGN_OFF = String.raw`(?:approv(?:al|e|es|ing)|sign(?:s|ing)?${SEP}?off|sign-?off)\b`;
 // The participle, after another it is joined to ("reviewed and approved").
 const SIGNED_OFF = String.raw`(?:[^\s.,;:!?]+\s+(?:and|&)\s+)?(?:approved|signed${SEP}?off)\b`;
 // A be or have: its own word, or contracted onto a pronoun ("it's", "they've"), never onto a noun,
