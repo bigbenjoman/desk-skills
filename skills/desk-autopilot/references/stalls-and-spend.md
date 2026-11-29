@@ -210,9 +210,11 @@ failed`, `pushed after` or `abandoned`. A pass that sees the branch move past th
 the push. A session recorded abandoned while a fix try's new writer works its PR is watched the
 same way from the head that writer started at, and a move that is not the writer's is recorded as
 its push: one no writer of the PR since has made or claimed within 30 minutes (a local worker's
-worktree made its commits, or a cloud session's PR comment opening `desk:pushed <sha>` names it,
+worktree made its commits, or a cloud session's PR comment opening `desk:pushed <sha> <id>` names it,
 or it is the pass's own rewrite), or one a cloud session says refused its lease
-(`desk:lease-refused <head>`). A merged ticket's session on that watch with no push is ended as any. The batch's desk-needs-you item lists only the sessions the person must archive by hand:
+(`desk:lease-refused <head> <id>`). `<id>` is the `w-` id desk gave that session when it told it to
+claim its pushes: a line naming no id, or one posted by a session desk had already given up on or
+ended, is no writer's. A merged ticket's session on that watch with no push is ended as any. The batch's desk-needs-you item lists only the sessions the person must archive by hand:
 one whose end failed (it is not retried), one that pushed after it, and one recorded abandoned
 (`queue.mjs stop`, a fix try's restart), which the pass leaves alone because a new session may be
 working the same branch. A done one not yet ended waits for the next pass, which says why it could
