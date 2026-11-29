@@ -147,11 +147,12 @@ const CI_RUN = /\b(?:wait(?:s|ing)?\s+(?:on|for)|until)\s+(?:the\s+)?(?:(?:CI|Gi
 // A question that asks the person to choose (a sentence ending "?", should we, do you want, please
 // advise whether): theirs, whatever limit or run it also names, so it reaches needs-you rather than
 // waiting out a reset. "tell me whether" asks unless a run is its subject ("run 991 to tell me
-// whether", "its results will automatically tell me which", "the job "smoke" will tell me"); any other
-// subject (you, Ben, the repo owner, the owner of the workflow, someone asked to run `a command` to
-// tell me) asks. Read with code spans and quoted names (a test, check or job named in quotes) blanked,
-// so a "?" in a test's name is not one, while a quoted question still is.
-const ASKS_CHOICE = /\?(?=[\s"'`)\]]|$)|\b(?:should|shall) (?:we|I)\b|\bdo you (?:want|prefer)\b|\bwould you (?:like|rather|prefer)\b|(?<!(?<!\bof\s+(?:the\s+)?)(?:\b(?:run|CI|it|results?|jobs?|workflows?|checks?|logs?|builds?|tests?|suites?|#?\d+)\s+(?:to|will|would|should|can|could|may|might|must)|\b(?:jobs?|checks?|tests?|workflows?|steps?|specs?)\s+""\s+(?:will|would|should|can|could|may|might|must))\s+(?:\w+ly\s+)?)\b(?:advise|let me know|tell me)\b[^.;\n]{0,30}?\b(?:whether|which)\b/i;
+// whether", "its results will automatically tell me which"); any other subject (you, Ben, the repo
+// owner, the owner of the run, a job named in quotes, someone asked to run `a command` to tell me)
+// asks, since a misread here should fall to the person. Read with code spans and quoted names (a test,
+// check or job named in quotes) blanked, so a "?" in a test's name is not one, while a quoted question
+// still is.
+const ASKS_CHOICE = /\?(?=[\s"'`)\]]|$)|\b(?:should|shall) (?:we|I)\b|\bdo you (?:want|prefer)\b|\bwould you (?:like|rather|prefer)\b|(?<!(?<!\bof\s+(?:the\s+)?)\b(?:run|CI|it|results?|jobs?|workflows?|checks?|logs?|builds?|tests?|suites?|#?\d+)\s+(?:to|will|would|should|can|could|may|might|must)\s+(?:\w+ly\s+)?)\b(?:advise|let me know|tell me)\b[^.;\n]{0,30}?\b(?:whether|which)\b/i;
 const QUOTED_SPAN = /`[^`\n]*`|(?<=\b(?:tests?|specs?|checks?|jobs?|steps?|workflows?|named|titled|called)\s+)(?:"[^"\n]*"|“[^”\n]*”)/gi;
 export function transientClear(question, now, { ghReset } = {}) {
   const q = String(question ?? '');
