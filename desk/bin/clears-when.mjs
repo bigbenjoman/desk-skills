@@ -148,10 +148,12 @@ const CI_RUN = /\b(?:wait(?:s|ing)?\s+(?:on|for)|until)\s+(?:the\s+)?(?:(?:CI|Gi
 // for ("until it is approved", "until Ben has signed off", "once signed off", "waiting for PR #9 to be
 // approved", "needs to be approved", "until it's approved", "until Ben signs it off"), never as an adjective.
 const WORDS_TO = String.raw`(?:(?!(?:no|not|without)\b)[^\s.,;:!?]+\s+){0,4}?`;
-// Between sign and off: a hyphen, a space, or a short object ("sign it off", "signed the script off").
-const SEP = String.raw`(?:[- ]|\s+(?:[^\s.,;:!?]+\s+){1,2}?)`;
+// Between sign and off: a hyphen, a space, or a short object ("sign it off", "signed the script off"),
+// never another phrase ("sign up and kick off").
+const SEP = String.raw`(?:[- ]|\s+(?:(?!(?:up|in|out|and|or|then|to)\b)[^\s.,;:!?]+\s+){1,4}?)`;
 const SIGN_OFF = String.raw`(?:approv(?:al|e|es)|sign(?:s|ing)?${SEP}?off|sign-?off)\b`;
-const SIGNED_OFF = String.raw`(?:approved|signed${SEP}?off)\b`;
+// The participle, after another it is joined to ("reviewed and approved").
+const SIGNED_OFF = String.raw`(?:[^\s.,;:!?]+\s+(?:and|&)\s+)?(?:approved|signed${SEP}?off)\b`;
 // A be or have: its own word, or contracted onto a pronoun ("it's", "they've"), never onto a noun,
 // where 's is as often a possessive ("until Ben's approved PR merges").
 const BE = String.raw`(?:(?:is|are|was|were|be|been|gets?|got)\s+|(?:has|have|had)\s+(?:been\s+)?|(?:it|he|she|they|we|you|i)['’](?:s|re|ve|d)\s+(?:been\s+)?)`;
