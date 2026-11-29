@@ -761,6 +761,7 @@ export const ROWS = Object.freeze([
   v('branch-protection', '4', 'Branch protection', 'text', '1 approval; CHANGES_REQUESTED blocks; up to date required'),
   l('required-checks', '4', 'Required checks', 'text', ['Lint', 'Unit tests']),
   l('advisory-checks', '4', 'Advisory checks', 'text', ['Lighthouse']),
+  l('base-checks', '4', 'Base checks', 'text', ['base tests / tests'], dflt(['none'])),
   l('flaky-checks', '4', 'Known flaky checks', 'flaky-check', ['Run e2e tests: e2e/** playwright.config.ts']),
   l('state-checks', '4', 'State checks', 'state-check', ['🔐 Review gate: approval', '🏁 CI gate']),
   l('operator-checks', '4', "Checks workers can't fix", 'operator-check', ['Flows image missing: build it: ensure-flows-image.sh']),
