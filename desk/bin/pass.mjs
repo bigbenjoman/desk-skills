@@ -2867,7 +2867,9 @@ runSteps({
     const parked = stageSevenConflictPark(t);
     if (!parked && (isHeld(t) || !resumesAtSeven(t))) continue;
     const n = ownPr(t);
-    const s = n == null ? null : readPrStatus(n);
+    // Confirmed as the Stage 7 DONE's conflict read is ('pr-conflict'), or the two disagree and a parked
+    // ticket is requeued to a Stage 7 that parks it again.
+    const s = n == null ? null : confirmedStatus(readPrStatus(n), t.pr_status);
     if (!s) continue;
     const since = t.last_round?.at ?? t.prev_park?.since ?? null;
     const briefPath = join(STATE, 'briefings', `${t.key}.md`);
