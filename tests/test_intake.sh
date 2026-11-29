@@ -1406,6 +1406,25 @@ rec VO-1 A '"verify_only":true,"already_met":["AC1: src/a.js:12 retries","AC2: s
 out=$(admit VO-1 --by ben); rc=$?
 check "DS-394 AC4: a ticket whose every criterion is already met is admitted as verify-only" '[ $rc -eq 0 ] && [ "$(qget tickets.VO-1.state)" = triaged ] && grep -q "^admitted VO-1 by ben into batch b1 (lane A, size S, verify-only)$" <<< "$out"'
 
+# ---- issue-1771: a ticket an existing harness already mostly covers is refused, with one question --------
+# cover <covered> <total>: one existing_coverage finding on apps/vera/e2e's journeys.
+cover(){ printf '"existing_coverage":[{"path":"apps/vera/e2e","target":"routes already scanned by its journeys","covered":%s,"total":%s}]' "$1" "$2"; }
+covasks(){ jq -c '[.asks[] | select(.text | startswith("CV-1 is already covered")) | .options]' "$T/state/asks.json" 2>/dev/null; }
+rec CV-1 A "$(cover 14 20)"; rec CV-2 A "$(cover 3 20)"; rec CV-3 A
+out=$(admit CV-1 --by ben); rc=$?
+check "issue-1771 AC2: a ticket covered 14 of 20 is refused, naming the path and the share" '[ $rc -eq 11 ] && [ "$(qget tickets.CV-1)" = undefined ] && grep -q "^not admitted CV-1: already covered by apps/vera/e2e: 14 of 20 routes already scanned by its journeys" <<< "$out"'
+check "issue-1771 AC2: it puts one needs-you question: build, narrow or drop" '[ "$(covasks)" = "[[\"build\",\"narrow\",\"drop\"]]" ]'
+out=$(admit CV-1 --by ben); rc=$?
+check "issue-1771 AC2: refused again, it still asks the question once" '[ $rc -eq 11 ] && [ "$(covasks)" = "[[\"build\",\"narrow\",\"drop\"]]" ]'
+out=$(admit CV-2 --by ben); rc=$?
+check "issue-1771 AC2: a ticket covered 3 of 20 is admitted, its finding kept on the triage record" '[ $rc -eq 0 ] && [ "$(qget tickets.CV-2.state)" = triaged ] && jq -e ".existing_coverage[0].covered == 3" "$T/state/triage/CV-2.json" > /dev/null'
+out=$(admit CV-3 --by ben); rc=$?
+check "issue-1771 AC4: a ticket with no existing coverage is admitted" '[ $rc -eq 0 ] && [ "$(qget tickets.CV-3.state)" = triaged ]'
+id=$(jq -r '.asks[] | select(.text | startswith("CV-1 is already covered")) | .id' "$T/state/asks.json")
+node -e 'import(process.argv[1]).then((m) => m.answerAsk(process.argv[2], Number(process.argv[3]), { chose: "build" }))' "$T/bin/asks.mjs" "$T/state" "$id"
+out=$(admit CV-1 --by ben); rc=$?
+check "issue-1771 AC2: answered build, /desk-admit admits it" '[ $rc -eq 0 ] && [ "$(qget tickets.CV-1.state)" = triaged ] && [ "$(covasks)" = "[]" ]'
+
 # ---- DS-506: a bounded triage pool, each ticket admitted as soon as it can be ---------------------
 # most: the most triages in flight at once, from $T/triage.events. started <KEY>: how many tickets the
 # queue held as admitted when that ticket's triage started.
