@@ -4,6 +4,9 @@
 //
 //   node desk/bin/plugin-build.mjs <out>      write the marketplace to <out>, replacing an earlier build
 //   node desk/bin/plugin-build.mjs --list     print the bundle manifest, write nothing
+//   node desk/bin/plugin-build.mjs --help     print these usage lines, write nothing (also -h)
+//
+// Any other argument starting with - is refused with the usage, exit 2, before anything is written.
 //
 // <out> is a marketplace, `desk-skills`, holding one plugin, `desk`:
 //   .claude-plugin/marketplace.json
@@ -130,10 +133,17 @@ export function build(out, root = ROOT) {
 const isMain = () => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 };
+// The usage lines of the header above, so --help and a refusal print what the header documents.
+const usage = () => readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n')
+  .filter((l) => l.startsWith('//   node desk/bin/plugin-build.mjs ')).map((l) => l.slice(5)).join('\n');
 if (isMain()) {
   const [arg] = process.argv.slice(2);
   try {
-    if (!arg) { console.error('usage: plugin-build.mjs <out> | --list'); process.exit(2); }
+    if (arg === '--help' || arg === '-h') { console.log(usage()); process.exit(0); }
+    if (!arg || (arg.startsWith('-') && arg !== '--list')) {
+      if (arg) console.error(`plugin-build: unknown option ${arg}`);
+      console.error(usage()); process.exit(2);
+    }
     if (arg === '--list') { console.log(JSON.stringify(bundle().manifest, null, 2)); process.exit(0); }
     const out = resolve(arg);
     const { manifest, files } = build(out);
