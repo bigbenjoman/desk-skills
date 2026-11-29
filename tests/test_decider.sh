@@ -252,7 +252,7 @@ out=$(tick); settle; out=$(tick)
 check "DS-1096 AC3: one the last session settled whose ticket's state has changed is not handed on, and starts no session" '[ "$(calls)" = 1 ] && [ -z "$(handed | grep "^Y|")" ] && grep -q "^decider: not handed on, the last session settled each and its ticket.s state has changed since: Y$" "$LOG"'
 
 # ---- a session with no result line hands its items on -----------------------------------------------
-mark
+mark; rm -f "$T/state/handed.json" "$T/state/handed-gone.json"
 queue '{"H":{"key":"H","state":"parked","lane":"A","park":{"question":"h?"}}}'
 verdict "$(parked H "h?")"; echo "none" > "$T/claude.mode"
 out=$(tick); settle; out=$(tick)
