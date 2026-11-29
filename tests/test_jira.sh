@@ -750,18 +750,28 @@ done
 clean | awk '{ print } /^1\. AC1/ { print "2. AC2: Given a park whose question asks the operator to sign off the script"; print "   When desk-q renders"; print "   Then it shows under Needs you." }' > "$LD/acgiven.md"
 lint "$LD/acgiven.md" customfield_10208=M
 check "GH-1835 AC1 lint: a markdown Given line with its When/Then on the lines under it is not a person step" '[ $rc -eq 0 ]'
-"$J" md2wiki "$LD/clean.md" | awk '{ print } /^# AC1/ { print "# AC2: Given a park whose question asks the operator to sign off the script"; print "When desk-q renders"; print "Then it shows under Needs you." }' > "$LD/acgiven.txt"
-lint "$LD/acgiven.txt" customfield_10208=M
+# wikiac <line>...: the clean draft as a wiki body with these criterion lines under its AC1, linted.
+wikiac(){ printf '%s\n' "$@" > "$LD/acw.lines"; "$J" md2wiki "$LD/clean.md" | awk -v f="$LD/acw.lines" '{ print } /^# AC1/ { while ((getline l < f) > 0) print l }' > "$LD/acgiven.txt"; lint "$LD/acgiven.txt" customfield_10208=M; }
+wikiac '# AC2: Given a park whose question asks the operator to sign off the script' 'When desk-q renders' 'Then it shows under Needs you.'
 check "GH-1835 AC1 lint: a wiki Given line with its When/Then on the lines under it is not a person step" '[ $rc -eq 0 ] && grep -qx "When desk-q renders" "$LD/acgiven.txt"'
+wikiac '# AC2: Given a park whose question names a script sign-off' 'And the operator has not signed it off by hand' 'When desk-q renders' 'Then it shows under Needs you.'
+check "GH-1835 AC1 lint: an And line continuing a wiki Given is not a person step" '[ $rc -eq 0 ] && grep -qx "And the operator has not signed it off by hand" "$LD/acgiven.txt"'
+humanstep='[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "^blocking: line [0-9]* is a criterion the worker cannot do in its branch, an operator or human step"'
+wikiac '# AC2: Given a park' 'When desk-q renders' 'Then it shows under Needs you' 'And the operator signs it off by hand.'
+check "GH-1835 AC2 lint: an And line after a wiki Then still blocks" "$humanstep"
+wikiac '# AC2: Given a draft when Avi signs off the script' 'Then the ticket is filed.'
+check "GH-1835 AC2 lint: a person step after a bare when on a wiki Given line still blocks" "$humanstep"
 clean | awk '{ print } /^1\. AC1/ { print "2. AC2: Given the v37 call script"; print "   When it is drafted"; print "   Then the operator signs it off." }' > "$LD/acgiven.md"
 lint "$LD/acgiven.md" customfield_10208=M
-check "GH-1835 AC2 lint: a person step on a markdown Then line under its Given still blocks" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "^blocking: line [0-9]* is a criterion the worker cannot do in its branch, an operator or human step"'
+check "GH-1835 AC2 lint: a person step on a markdown Then line under its Given still blocks" "$humanstep"
 for a in 'Given the v37 call script, when it is drafted, then Avi signs off the script.' 'Avi signs off the script before it ships.' \
   'Given a script awaiting sign-off, when it is drafted, then the operator approves it by hand.' \
   'Given the drafted v37 script, the operator signs it off before release.' \
-  'Given a new fee, the operator enters it by hand.'; do
+  'Given a new fee, the operator enters it by hand.' \
+  'Given a draft when Avi signs off the script, then it is filed.' \
+  'Given a draft, the operator signs it off by hand, then it is filed.'; do
   acline "$a"
-  check "GH-1835 AC2 lint: a person step in the When/Then or an imperative still blocks ($a)" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "^blocking: line [0-9]* is a criterion the worker cannot do in its branch, an operator or human step"'
+  check "GH-1835 AC2 lint: a person step in the When/Then or an imperative still blocks ($a)" "$humanstep"
 done
 # Advisory findings do not fail the lint.
 clean | grep -v -e '^## Out of scope' -e '^\* None' -e '^## Verification' -e '^\* Unit' > "$LD/adv0.md"

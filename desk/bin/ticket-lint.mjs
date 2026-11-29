@@ -140,16 +140,19 @@ const valueSource = (inner) => SOURCE.test(inner) && !ACTOR.test(inner);
 const SETTLED = /\b(?:nothing|(?:neither|not|never|no)\b(?:(?!\bdecide\b)[^.;:!?])*?\banything)(?:\s+(?:is|was|are|left|else|more|open|remaining|here|for|anyone|anybody|someone|somebody|us|you|them))*\s+to decide\b/gi;
 const OPERATOR = /\boperator\b|\bby hand\b|\bmanually\b|\bsigns? off\b|\bsign-off\b/i;
 // A criterion's Given clause sets up its fixture ("given a park whose question asks for a sign-off"),
-// so only what follows it, the When/Then opening the next clause, is read for a person step.
+// so only what follows it is read for a person step. The clause, and each And/But line continuing it,
+// ends at its first stop or its first when/then ("then-current" is not one): whatever comes after,
+// a When/Then or an imperative, is the action.
 const GIVEN_LINE = /^\W*(?:\d+\W+)?(?:AC\d+\W*)?given\b/i;
-const GIVEN_CLAUSE = /^(\W*(?:\d+\W+)?(?:AC\d+\W*)?)given\b.*?[,;:.]\s*(?=(?:when|then)\b(?!-))/i;
-// A markdown item's When/Then lines reach the lint joined onto its Given line ("… the script When
-// desk-q renders Then …"), so a capitalised When or Then with no stop before it opens a clause too.
-const JOINED = /(?<![,;:.])\s+(?=(?:When|Then)\b(?!-))/g;
-// A line that is all Given, with its When/Then on the lines under it, holds no action of its own.
-const action = (raw, next) => {
-  const s = raw.replace(JOINED, ', ');
-  return GIVEN_LINE.test(s) && !GIVEN_CLAUSE.test(s) && MORE.test(next ?? '') ? '' : s.replace(GIVEN_CLAUSE, '$1');
+const SETUP_LINE = /^\W*(?:and|but)\b/i;
+const OPENER = /\b(?:when|then)\b(?!-)/i;
+const SETUP_CLAUSE = /^(\W*(?:\d+\W+)?(?:AC\d+\W*)?)(?:given|and|but)\b.*?(?=[,;:.]|\b(?:when|then)\b(?!-))/i;
+// A setup line with no stop or when/then is all setup when its criterion's lines follow it, and is
+// read whole when it stands alone.
+const action = (s, next, setup) => {
+  if (!setup) return s;
+  if (SETUP_CLAUSE.test(s)) return s.replace(SETUP_CLAUSE, '$1');
+  return MORE.test(next ?? '') ? '' : s;
 };
 // The Size fallback, a first line `Size: M`, for a project with no Size field.
 export const SIZE_LINE = /^\s*[*_]*size[*_]*\s*:\s*[*_]*\s*([a-z]+)/i;
@@ -223,14 +226,18 @@ export function lintTicket(t, { root, dir, ref } = {}) {
   const key = keyPattern ? `(?:${keyPattern})` : null;
   const nearKey = key && new RegExp(`${key}\\W+(?:\\w+\\W+){0,4}?${WRITE}\\b|\\b${WRITE}\\W+(?:\\w+\\W+){0,4}?${key}`, 'i');
   const crit = criteria?.lines ?? [];
+  let inGiven = false;  // the lines so far opened a Given and no When/Then has followed it
   for (const [i, l] of crit.entries()) {
     const p = prose(l.text);
     if (!p.trim()) continue;
+    const u = unquoted(p);
+    const setup = GIVEN_LINE.test(u) || (inGiven && SETUP_LINE.test(u));
+    inGiven = setup && !OPENER.test(u);
     const next = crit.slice(i + 1).map((x) => prose(x.text)).find((x) => x.trim());
     const why = (nearKey && nearKey.test(p)) || (/\b(?:in|on|to) Jira\b/i.test(p) && JIRA_VERB.test(p))
       ? 'a Jira write (the filer makes links and field changes when filing)'
       : runsOnProduction(p) ? 'a live production run'
-        : OPERATOR.test(asides(action(unquoted(p), next), valueSource)) ? 'an operator or human step (it belongs under Verification, with who does it)' : null;
+        : OPERATOR.test(asides(action(u, next, setup), valueSource)) ? 'an operator or human step (it belongs under Verification, with who does it)' : null;
     if (why) add('blocking', 'criterion', `line ${l.n} is a criterion the worker cannot do in its branch, ${why}: "${quote(l.text)}"`);
   }
 
