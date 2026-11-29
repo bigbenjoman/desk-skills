@@ -4275,7 +4275,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1184 a stale record, one for another base, or none, is no item',
     [noCi('noci1184b', 4185, { ...rec, at: minsAgo(40) }), noCi('noci1184c', 4186, { ...rec, branch: 'feat/y' }), noCi('noci1184d', 4187, null)].map((x) => x.length).join(), '0,0,0');
   const done = N.record({ word: 'noci1184', ticket: 'base-no-ci:feat/x', action: 'done' });
-  t('DS-1184 done records nothing and says what clears it', `${done.ok} ${noCi('noci1184', 4184, rec).length}`, 'true 1');
+  t('DS-1184 done records nothing and says what clears it', `${done.ok} ${done.line.includes('this item goes once its head has a run')} ${noCi('noci1184', 4184, rec).length}`, 'true true 1');
 }
 
 // ---- DS-959 AC9: the end of the lease trial is one machine item, whose answer sets lease-kinds

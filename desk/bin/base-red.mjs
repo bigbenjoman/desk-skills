@@ -90,12 +90,12 @@ export function readBaseRed(state) {
 export const STALE_MS = 30 * 60 * 1000;
 // The record while it is current: written within STALE_MS of `now`, and for `branch` where one is given
 // (the base this batch merges into now). Else null, as for no record.
-export function liveBaseRed(state, { branch = null, now = Date.now() } = {}) {
-  const r = readBaseRed(state);
+const live = (r, { branch = null, now = Date.now() } = {}) => {
   if (!r || (branch != null && r.branch !== branch)) return null;
   const at = Date.parse(r.at);
   return Number.isFinite(at) && now - at <= STALE_MS ? r : null;
-}
+};
+export const liveBaseRed = (state, o) => live(readBaseRed(state), o);
 
 // Where a required check stands on `branch`: each one's newest completed run, read commit by commit down
 // the branch's first-parent line from its tip, at most WALK commits. `read` gives
@@ -329,13 +329,11 @@ export function noCi(s, { checks, tipRuns, seen, now = Date.now() }) {
   return { state: 'no_ci', sha: seen.sha, since: seen.at, checks,
     why: `no run of ${checks.map((c) => `"${c}"`).join(', ')} on the tip ${short(seen.sha)} since it was first read at ${seen.at}` };
 }
-// The no-CI record while it is current, as liveBaseRed reads the red one; else null.
-export function liveNoCi(state, { branch = null, now = Date.now() } = {}) {
+// The no-CI record while it is current (live); else null.
+export function liveNoCi(state, o) {
   let r;
   try { r = JSON.parse(readFileSync(join(state, NO_CI_FILE), 'utf8')); } catch { return null; }
-  if (!r || typeof r.branch !== 'string' || (branch != null && r.branch !== branch)) return null;
-  const at = Date.parse(r.at);
-  return Number.isFinite(at) && now - at <= STALE_MS ? r : null;
+  return r && typeof r.branch === 'string' ? live(r, o) : null;
 }
 
 // The record to keep for state `s` read now, carrying `since` from the one before while it is red.
