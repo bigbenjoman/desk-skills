@@ -4,12 +4,10 @@
 // person-use.mjs on fixture `ps` output and a fixed clock; the machine profile's row checks; the
 // placement rule by itself (desk-q's line and place are in test_desk_q_eta.mjs, the pass's in
 // test_pass_spawns.sh).
-import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { personUseRows, parsePs, othersHold, overThreshold, nextMode, readProcs, modeLine, parseIdle, idleSources, readIdle, sampleBaseline, baselineOf, baselineFormulaLine } from '../desk/bin/person-use.mjs';
-import { benchSettingError, benchWhy, localDay, readProfile } from '../desk/bin/machine.mjs';
+import { benchSettingError, benchWhy } from '../desk/bin/machine.mjs';
 import { placeAtStart, cloudAble, startsInCloud, fromCloudPr } from '../desk/bin/pass/shared.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -204,33 +202,6 @@ t('issue-1587 AC4 the mode line', modeLine(1), 'you\'re using this computer: loc
     [baselineFormulaLine(get({ 'person-use': 'on', 'person-baseline-gb': '4', 'person-baseline-cpu': '1' })), baselineFormulaLine(get({}))], [null, null]);
 }
 
-// DS-1062 the command itself, on fixture readings: AC4 writes nothing, AC1 writes both rows, dated.
-{
-  const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'desk-env.mjs');
-  const config = join(S, 'config.md');
-  writeFileSync(config, '## 3b. Cost\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | `3000` | `3100` |\n');
-  const machine = join(S, 'machine-cal.md');
-  const start = '# Machine profile\n\n## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `person-use` | `on` | test |\n';
-  writeFileSync(machine, start);
-  const ps = join(S, 'ps-cal.txt');
-  // The IDE and browser (3 GB, 1 core) count; the desk worker does not.
-  writeFileSync(ps, PS.split('\n').slice(1, 4).join('\n'));
-  const idle = join(S, 'idle-cal.txt');
-  const cal = (...args) => {
-    try { return { code: 0, out: execFileSync('node', [BIN, 'machine', 'calibrate', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, DESK_AUTOPILOT_WORKER: '', DESK_CONFIG: config, DESK_MACHINE: machine, HOME: S, AUTOPILOT_PERSON_USE_PS: ps, AUTOPILOT_PERSON_IDLE: idle } }) }; }
-    catch (e) { return { code: e.status, out: `${e.stdout}${e.stderr}` }; }
-  };
-  writeFileSync(idle, 'none\n');
-  const blind = cal('--minutes', '0.001', '--every', '0.01');
-  t('DS-1062 AC4 no idle time: the command says so, exits 3 and writes nothing',
-    [blind.code, /nothing written: cannot tell idle time/.test(blind.out), readFileSync(machine, 'utf8') === start], [3, true, true]);
-  writeFileSync(idle, '600\n');
-  const ok = cal('--minutes', '0.001', '--every', '0.01');
-  const sizing = readProfile(machine).sizing;
-  t('DS-1062 AC1 the command writes both rows from the median plus the margin, with today\'s date',
-    [ok.code, sizing['person-baseline-gb']?.value, sizing['person-baseline-cpu']?.value, sizing['person-baseline-gb']?.why.startsWith(`calibrated ${localDay()}: median 3 GB of `), sizing['person-use']?.value],
-    [0, '3.5', '1.3', true, 'on']);
-  t('DS-1062 a bad flag is refused before sampling', cal('--margin', '100').code, 2);
-}
+// The desk-env machine calibrate command itself starts a process, so it is in test_machine.mjs (L2).
 
 process.exit(fails ? 1 : 0);
