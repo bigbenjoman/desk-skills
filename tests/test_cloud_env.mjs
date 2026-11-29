@@ -106,6 +106,10 @@ t('issue-1857 AC1 AC2 the offer is the extraKnownMarketplaces source at the cont
   { extraKnownMarketplaces: { 'desk-skills': { source: { source: 'directory', path: '/opt/desk-skills-marketplace' } } }, enabledPlugins: { 'desk@desk-skills': true } });
 t('issue-1857 AC1 a file that has it off is off, with no "no file" note', reviewCheck('acme/web', '{"enabledPlugins":{}}').lines[0].endsWith('enable desk@desk-skills'), true);
 t('issue-1857 AC1 a file that enables it: on, no offer', [reviewCheck('acme/web', JSON.stringify(offered)).on, reviewCheck('acme/web', JSON.stringify(offered)).lines.length], [true, 1]);
+const pending = reviewCheck('acme/web', null, 'https://github.com/acme/web/pull/7');
+t('issue-1857 AC1 with an earlier offer\'s PR still open: named, and not offered again', [pending.on, pending.open, pending.lines.length, pending.lines[2], pending.lines.some((l) => l.startsWith('SETTINGS '))],
+  [false, 'https://github.com/acme/web/pull/7', 3, 'OPEN https://github.com/acme/web/pull/7 enables it and is not merged yet: self-review starts once it merges, so it is not offered again', false]);
+t('issue-1857 AC1 an empty PR lookup is no open PR: the offer stands', [reviewCheck('acme/web', null, '').open, reviewCheck('acme/web', null, '').lines[2].startsWith('SETTINGS ')], [null, true]);
 const rb = reviewBlock();
 r = spawnSync('bash', ['-n', '-c', rb], { encoding: 'utf8' });
 t('issue-1857 AC2 the setup script builds the plugin at that path, from the public repo, as valid bash',

@@ -31,7 +31,9 @@ held (`local` for a new config), and you say so.
    block once.
 1b. **Cloud self-review.** Run `$CE review`. It reads the default branch's committed
    `.claude/settings.json`. `ON`: cloud sessions review their own PRs; go on. `OFF`: say its line and
-   its `NEED` line as they read (cloud PRs in this repo will each need a local review try), then one
+   its `NEED` line as they read (cloud PRs in this repo will each need a local review try). With an
+   `OPEN <url>` line, an earlier offer's PR is still open: name it, say self-review starts once it
+   merges, and ask nothing. Otherwise one
    `AskUserQuestion`: "Open a PR to <repo> that enables desk@desk-skills?", options *Open the PR
    (Recommended)* and *Leave it off*, the `SETTINGS` file (the `extraKnownMarketplaces` source at
    `/opt/desk-skills-marketplace` and the `enabledPlugins` entry, the rest of the file kept) as the

@@ -244,15 +244,18 @@ export function setupScript(root, ghRepo, { review = false } = {}) {
 // Whether cloud sessions in `ghRepo` self-review, read from `settingsText`, its default branch's
 // committed `.claude/settings.json` (null where it has none), as `cloud-env.mjs review` prints it:
 // { on, lines } where `lines` are `ON`, or `OFF <why>`, `NEED <what follows>` and `SETTINGS <the file
-// to commit>`, the offer.
-export function reviewCheck(ghRepo, settingsText) {
+// to commit>`, the offer. `openPr` is the URL of an open PR from REVIEW_BRANCH, an earlier offer taken
+// that has not merged: then the last line is `OPEN <url>` in place of the offer, so it is not made again.
+export function reviewCheck(ghRepo, settingsText, openPr = null) {
   if (deskReviewEnabled(settingsText)) return { on: true, lines: [`ON ${ghRepo}'s .claude/settings.json enables ${CLOUD_REVIEW_PLUGIN}: cloud sessions review their own PRs`] };
   return {
     on: false,
+    open: openPr || null,
     lines: [
       `OFF ${selfReviewOff(ghRepo)}${settingsText == null ? ' (it has no .claude/settings.json)' : ''}`,
       'NEED until it does, every cloud PR in it needs a local review try',
-      `SETTINGS ${JSON.stringify(deskReviewSettings(settingsText))}`,
+      openPr ? `OPEN ${openPr} enables it and is not merged yet: self-review starts once it merges, so it is not offered again`
+        : `SETTINGS ${JSON.stringify(deskReviewSettings(settingsText))}`,
     ],
   };
 }
@@ -480,18 +483,22 @@ async function runReview(args) {
   const git = (...a) => spawnSync('git', a, { cwd: root, encoding: 'utf8' });
   if (git('fetch', '--quiet', 'origin', base).status !== 0) { console.log(`FAIL could not fetch origin/${base}`); return 2; }
   const shown = git('show', `origin/${base}:.claude/settings.json`);
-  const check = reviewCheck(ghRepo, shown.status === 0 ? shown.stdout : null);
+  // An earlier `--pr` whose PR is still open: named, and nothing pushed again.
+  const listed = spawnSync('gh', ['pr', 'list', '--repo', ghRepo, '--head', REVIEW_BRANCH, '--state', 'open', '--json', 'url', '-q', '.[0].url'], { cwd: root, encoding: 'utf8' });
+  const check = reviewCheck(ghRepo, shown.status === 0 ? shown.stdout : null, listed.status === 0 ? listed.stdout.trim() : null);
   for (const l of check.lines) console.log(l);
-  if (check.on || !args.includes('--pr')) return check.on ? 0 : 1;
+  if (check.on || check.open || !args.includes('--pr')) return check.on || check.open ? 0 : 1;
+  if (listed.status !== 0) { console.log(`FAIL could not read whether ${REVIEW_BRANCH} already has an open PR: ${(listed.stderr || '').trim()}`); return 2; }
   const wt = join(E.repoConfigDir(), 'enable-cloud-self-review');
   const run = (cmd, a, cwd = wt) => { const r = spawnSync(cmd, a, { cwd, encoding: 'utf8' }); if (r.status !== 0) throw new Error(`${cmd} ${a[0]}: ${(r.stderr || r.stdout).trim()}`); return r.stdout.trim(); };
   try {
     run('git', ['worktree', 'add', '-B', REVIEW_BRANCH, wt, `origin/${base}`], root);
     mkdirSync(join(wt, '.claude'), { recursive: true });
-    writeFileSync(join(wt, '.claude', 'settings.json'), JSON.parse(check.lines.at(-1).slice('SETTINGS '.length)));
+    writeFileSync(join(wt, '.claude', 'settings.json'), deskReviewSettings(shown.status === 0 ? shown.stdout : null));
     run('git', ['add', '.claude/settings.json']);
     run('git', ['commit', '--quiet', '-m', `chore(cloud): enable ${CLOUD_REVIEW_PLUGIN} so cloud sessions self-review`]);
-    run('git', ['push', '--quiet', '-u', 'origin', `${REVIEW_BRANCH}:${REVIEW_BRANCH}`]);
+    // A branch left from an earlier offer whose PR was closed is replaced: it holds only this commit.
+    run('git', ['push', '--quiet', '--force-with-lease', '-u', 'origin', `${REVIEW_BRANCH}:${REVIEW_BRANCH}`]);
     const url = run('gh', ['pr', 'create', '--repo', ghRepo, '--base', base, '--head', REVIEW_BRANCH, '--draft',
       '--title', `chore(cloud): enable ${CLOUD_REVIEW_PLUGIN} for cloud self-review`,
       '--body', `Enables the desk plugin in this repo's committed \`.claude/settings.json\`, so a cloud session reviews its own PR with desk-review, instead of every cloud PR needing a local review try.\n\nThe marketplace is a \`directory\` source at \`${CLOUD_MARKETPLACE_DIR}\`, which the cloud environment's setup script builds (desk-setup's *Cloud environment* step), not a path on any one computer.`]);
