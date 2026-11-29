@@ -20,7 +20,7 @@ const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', '
 const minsAgo = (m) => new Date(Date.now() - m * 60000).toISOString();
 
 // ---- the fixture world: one repo, `acme__shop`, its queue, its last pass's line and the registry ----
-function world({ tickets, line = null, agents = [] }) {
+function world({ tickets, line = null, agents = [], next = null }) {
   const T = scratch('desk-q-audit-');
   const env = { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
     DESK_PLATFORM: 'linux', DESK_SKILLS_DIR: join(T, 'skills'), PATH: `${join(T, 'bin')}:${process.env.PATH}` };
@@ -40,7 +40,7 @@ function world({ tickets, line = null, agents = [] }) {
   writeFileSync(q, JSON.stringify({ version: 1, batch: 'shop', concurrency: 2, tickets: Object.fromEntries(Object.entries(tickets).map(([k, v]) => [k, { key: k, ...v }])) }));
   const state = join(env.HOME, '.desk-autopilot', slug);
   mkdirSync(join(state, 'orchestrators'), { recursive: true });
-  writeFileSync(join(state, 'orchestrators', 'q.json'), JSON.stringify({ queue: q, batch: 'shop', pid: 1, at: minsAgo(1) }));
+  writeFileSync(join(state, 'orchestrators', 'q.json'), JSON.stringify({ queue: q, batch: 'shop', pid: 1, at: minsAgo(1), ...(next ? { next } : {}) }));
   if (line) writeFileSync(join(state, 'passes.jsonl'), `${JSON.stringify({ at: minsAgo(1), repo: slug, batch: null, ...line })}\n`);
   const run = (...args) => { const r = spawnSync('node', [BIN, ...args], { encoding: 'utf8', env, cwd: T }); return { code: r.status, out: r.stdout, err: r.stderr }; };
   return { T, env, run, state };
@@ -64,10 +64,19 @@ const CAP = { config: 3, effective: 3, why: null };
 
 // ---- AC1/AC3: workers running against the live worker sessions
 {
+  // issue-1785: a registry with 0 live sessions and 1 stale running row shows 0 running, so the
+  // invariant holds; the pure fixtures below still break it.
   const W = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY }, line: { held_by: {}, cap: CAP }, agents: [] });
   const r = W.run('audit', 'shop');
-  t('AC1 a running ticket with no live session breaks workers, exit 1', r.code, 1);
-  t('AC3 the break names the workers invariant', r.out.trim(), 'workers: 1 local worker shown running, but 0 live worker sessions in the registry');
+  t('issue-1785 AC3 a stale running row with no live session audits clean', `${r.code} ${r.out.trim()}`, '0 desk-q audit: shop clean');
+  const j = JSON.parse(W.run('--json', 'repo', 'shop').out);
+  t('issue-1785 AC4 and the repo shows 0 running', j.repo?.running, 0);
+  t('issue-1785 AC4 its row reads finishing', /SH-1\s+◑ finishing/.test(W.run('shop', '--plain').out), true);
+  // A cloud row whose session was abandoned counts no cloud worker either; one whose session id was
+  // not recorded is still watched for its PR, so it counts on both sides.
+  const C = world({ tickets: { 'SH-1': { state: 'running', stage: 'cloud', location: 'cloud', cloud: { session: 's1', abandoned_at: minsAgo(2) } },
+    'SH-3': { state: 'running', stage: 'cloud', location: 'cloud', cloud: { started: minsAgo(5) } } }, line: { held_by: {}, cap: CAP }, agents: [] });
+  t('issue-1785 AC3 an abandoned cloud session and an unrecorded one audit clean', `${C.run('audit', 'shop').code} ${JSON.parse(C.run('--json', 'repo', 'shop').out).repo?.running}`, '0 1');
   // An unread registry skips the check and says so, never reading as nothing running.
   const U = world({ tickets: { 'SH-1': RUNNING }, line: { held_by: {}, cap: CAP }, agents: null });
   const u = U.run('audit', 'shop');
@@ -81,6 +90,21 @@ const CAP = { config: 3, effective: 3, why: null };
   const b = B.run('audit', 'shop');
   t('AC1 an unread registry beside a break still says workers were not checked', /\ndesk-q audit: workers not checked: /.test(b.out), true);
   t('AC2 and a pass reads only the breaks from it', parseBreaks(b.out).map((x) => x.invariant).join(), 'conflict');
+}
+
+// ---- issue-1785 AC1/AC4: a free slot with no hold says no "no free slot", and names the next pass
+{
+  const next = new Date(Date.now() + 7 * 60000);
+  const hhmm = `${String(next.getHours()).padStart(2, '0')}:${String(next.getMinutes()).padStart(2, '0')}`;
+  const W = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY }, line: { held_by: {}, cap: CAP }, agents: LIVE, next: next.toISOString() });
+  const home = W.run('--plain').out;
+  t('issue-1785 AC4 a free slot with no hold has no "no free slot" note', /no free slot/.test(home), false);
+  t('issue-1785 AC1 home names the next pass instead', home.includes(`1 ready, next pass ${hhmm}`), true);
+  t('issue-1785 AC1 the ready row starts at the next pass', /SH-2\s+○ ready\s+starts at the next pass/.test(W.run('shop', '--plain').out), true);
+  // Both slots taken: the note is the slot's.
+  const F = world({ tickets: { 'SH-1': RUNNING, 'SH-3': { ...RUNNING, session_id: 'sid-3' }, 'SH-2': READY }, line: { held_by: {}, cap: CAP },
+    agents: [...LIVE, { sessionId: 'sid-3', pid: 4243 }], next: next.toISOString() });
+  t('issue-1785 AC1 with every slot taken the note says no free slot', /1 ready with no free slot/.test(F.run('--plain').out), true);
 }
 
 // ---- AC1/AC3: a ready row's hold against the last pass's held reason

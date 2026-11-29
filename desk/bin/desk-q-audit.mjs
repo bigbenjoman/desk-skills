@@ -25,7 +25,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { addFindings, findingEntry, parseFinding } from './desk-findings.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
-import { cloudSessionLive, runsInCloud } from './pass/shared.mjs';
+import { runsInCloud } from './pass/shared.mjs';
 
 export const INVARIANTS = ['render', 'counts', 'workers', 'ready-hold', 'finishing', 'conflict', 'cap', 'width'];
 
@@ -76,15 +76,19 @@ export function headerCounts(text) {
   return Object.fromEntries(HEADER_COUNTS.map(([name, f]) => [name, f(t)]));
 }
 
+// A running cloud ticket's session is in use until it is recorded abandoned: the pass watches one whose
+// session id it could not record for its PR as well (pass.mjs startCloud).
+export const cloudInUse = (t) => !t?.cloud?.abandoned_at;
+
 // The live sessions of a place's batches: each running ticket on this computer whose session the
 // registry holds, each batch's running base conflict fix it holds, and each running ticket in a cloud
-// session that is in use (pass/shared.mjs runsInCloud, cloudSessionLive).
+// session that is in use (pass/shared.mjs runsInCloud, cloudInUse).
 export function liveWorkers(batches, liveSids) {
   let local = 0, cloud = 0;
   for (const b of batches) {
     for (const t of b.tickets ?? []) {
       if (t?.state !== 'running') continue;
-      if (runsInCloud(t)) { if (cloudSessionLive(t)) cloud += 1; } else if (t.session_id && liveSids.has(t.session_id)) local += 1;
+      if (runsInCloud(t)) { if (cloudInUse(t)) cloud += 1; } else if (t.session_id && liveSids.has(t.session_id)) local += 1;
     }
     if (b.base_fix?.running && liveSids.has(b.base_fix.running)) local += 1;
   }
