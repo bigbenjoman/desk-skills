@@ -329,10 +329,20 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   t('DS-1091 AC1 a held wait keeps the pass that first found it, so its ceiling counts from then',
     j(sets(heldOn).filter((f) => /^(progress_at|suite_wait_since|idle_passes)=/.test(f))), j([]));
   t('DS-1091 AC1 and is not flagged while under its ceiling', flagged(held, heldOn), false);
-  // Past the ceiling the clock runs again, with the ceiling added: its progress 46 minutes old, a wait
-  // held 31 minutes is past 45 + 30 only once its progress is over 75 minutes old.
-  const pastCeiling = (mins) => { const p = waiting(`L-1c-${mins}`, [beat(30)], { mins, fields: { suite_wait_since: NOW - 31 * 60000 } }); return flagged(p, advance(p, { 'suite-wait': 'suite' })); };
-  t('DS-1091 a wait held past its ceiling is flagged once its progress is past the deadline and the ceiling', j([pastCeiling(74), pastCeiling(76)]), j([false, true]));
+  // A wait is held for the stage's deadline: past it the clock runs again with the hold added, so a wait
+  // held 46 minutes at Stage 4 is flagged only once its progress is over 45 + 45 minutes old.
+  const pastHold = (mins, held = 46, stage = '4/9') => { const p = waiting(`L-1c-${mins}`, [beat(30)], { stage, mins, fields: { suite_wait_since: NOW - held * 60000 } }); return flagged(p, advance(p, { 'suite-wait': 'suite' })); };
+  t('DS-1091 a wait held past its hold is flagged once its progress is past the deadline and the hold', j([pastHold(89), pastHold(91)]), j([false, true]));
+  t('DS-1091 AC1 a wait that began 40 minutes after its last progress is not flagged 46 minutes into it', pastHold(86), false);
+  t('DS-1091 AC4 nor at Stage 5, 91 minutes into a wait that began 30 minutes after its last progress', pastHold(121, 91, '5/9'), false);
+  // A held wait whose next pass is quiet ends there: it moves the progress time on by the wait, as an
+  // ended one does, with no suite-wait read before six quiet passes.
+  const quiet = waiting('L-1e', [], { mins: 60, fields: { suite_wait_since: NOW - 20 * 60000 } });
+  const quietOn = advance(quiet, { 'suite-wait': () => { throw new Error('read on one quiet pass'); } });
+  t('DS-1091 a held wait ended on a quiet pass moves the progress time on by the wait',
+    j(sets(quietOn).filter((f) => /^(progress_at|suite_wait_since)=/.test(f))), j(['suite_wait_since=null', `progress_at=${new Date(NOW - 40 * 60000).toISOString()}`]));
+  t('DS-1091 and is not flagged for the time it was held', flagged(quiet, quietOn), false);
+  t('DS-1091 with the lever off a quiet pass is as today', j(sets(advance({ ...quiet, lockAware: false }, { 'suite-wait': () => { throw new Error('read'); } })).filter((f) => /^progress_at=/.test(f))), j([]));
   const ended = waiting('L-1d', [beat(30), call('x4', 'git status')], { mins: 60, fields: { suite_wait_since: NOW - 20 * 60000 } });
   t('DS-1091 a held wait that ends moves the progress time on by the wait, as a quiet one does',
     j(sets(advance(ended, { 'suite-wait': () => { throw new Error('read for real output'); } })).filter((f) => /^(progress_at|suite_wait_since)=/.test(f))),
@@ -358,6 +368,7 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   t('DS-1091 AC5 and the pass log records a would-not-flag line', j(lines(shadow, 'waits')),
     j(['L-5: liveness-lock-aware (shadow) would not flag it NOT PROGRESSING: its only output since the last pass is waiting, running its suite']));
   t('DS-1091 AC5 none before its deadline, when nothing would be flagged', lines(advance(waiting('L-6', [beat(30)], { lockAware: false, mins: 20 }), { 'suite-wait': 'suite' }), 'waits').length, 0);
+  t('DS-1091 AC5 nor past its deadline and hold, when the lever on would flag it too', lines(advance(waiting('L-6b', [beat(30)], { lockAware: false, mins: 91 }), { 'suite-wait': 'suite' }), 'waits').length, 0);
   t('DS-1091 a hung call past its ceiling is still stopped first', types(advance(waiting('L-7', [beat(1830)]), { 'suite-wait': 'suite' })).includes('kill'), true);
 }
 

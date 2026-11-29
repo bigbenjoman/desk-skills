@@ -66,7 +66,7 @@ import { endedNormally, followOnIn, unreadableFollowOn, workerEnd, budgetStop, h
 import { noteLine } from '../decisions.mjs';
 import { usageLimit, resetText, limitName } from '../usage-limit.mjs';
 import { wroteSince, heartbeatOnly, waitOnly } from '../worker-cost.mjs';
-import { progressMs } from './deadlines.mjs';
+import { progressMs, suiteHoldMs } from './deadlines.mjs';
 import { crashOf } from '../undraft.mjs';
 import { ticketShotDir } from '../evidence.mjs';
 import { SUITE_WAIT_TEXT } from '../suite-wait.mjs';
@@ -190,9 +190,12 @@ export function* decideAdvance(s) {
   // A live worker whose only new output is waiting (heartbeats, desk-wait and with-lock.sh calls) while
   // its worktree runs a suite or waits on the test lock is waiting, not stalled. With the
   // liveness-lock-aware lever on, it holds a suite wait from the first pass that finds it so, as a quiet
-  // one does, its quiet count left as it was: the progress clock is paused up to SUITE_WAIT_CEILING_MS
-  // and runs again past it (deadlines.mjs). Off, it is read as output as before, and the report says
-  // where the lever would have kept it from being flagged NOT PROGRESSING.
+  // one does, its quiet count left as it was: the progress clock is paused up to suiteHoldMs and runs
+  // again past it (deadlines.mjs), and the wait's end, quiet or not, moves progress_at on by it. Off, it
+  // is read as output as before, and the report says where the lever would have kept it from being
+  // flagged NOT PROGRESSING.
+  const pauseCap = s.lockAware ? suiteHoldMs(t.stage) : SUITE_WAIT_CEILING_MS;
+  const sinceProgress = s.now - Date.parse(t.progress_at);
   const lockWait = !hungOver && wrote && live && !done && !handoff && !reboot && waitOnly(log.raw, from)
     ? yield { type: 'suite-wait', key: t.key, worktree: t.worktree } : null;
   const lockHeld = lockWait === 'suite' || lockWait === 'lock';
@@ -204,10 +207,11 @@ export function* decideAdvance(s) {
   } else if (lockHeld && s.lockAware) {
     yield set(t.key, `log_bytes=${log.size}`, ...(t.suite_wait_since == null ? [`suite_wait_since=${s.now}`] : []));
   } else if (wrote) {
-    if (lockHeld && s.now - Date.parse(t.progress_at) >= progressMs(t.stage)) {
+    // Only where the lever, on, would still hold it: up to its hold past the deadline.
+    if (lockHeld && sinceProgress >= progressMs(t.stage) && sinceProgress < progressMs(t.stage) + suiteHoldMs(t.stage)) {
       yield say(t.key, 'waits', `${t.key}: liveness-lock-aware (shadow) would not flag it NOT PROGRESSING: its only output since the last pass is waiting, ${SUITE_WAIT_TEXT[lockWait]}`);
     }
-    if (t.suite_wait_since != null) suitePaused = Math.min(Math.max(0, s.now - t.suite_wait_since), SUITE_WAIT_CEILING_MS);
+    if (t.suite_wait_since != null) suitePaused = Math.min(Math.max(0, s.now - t.suite_wait_since), pauseCap);
     yield set(t.key, `log_bytes=${log.size}`, 'idle_passes=0', ...(t.suite_wait_since != null ? ['suite_wait_since=null'] : []));
   } else if (pausedOnLimit) {
     // Waiting for the reset is not a stall.
@@ -221,6 +225,7 @@ export function* decideAdvance(s) {
     const waitOn = stall ? yield { type: 'suite-wait', key: t.key, worktree: t.worktree } : null;
     const since = waitOn ? (t.suite_wait_since ?? s.now) : null;
     const overCeiling = since != null && s.now - since > SUITE_WAIT_CEILING_MS;
+    if (s.lockAware && since == null && t.suite_wait_since != null) suitePaused = Math.min(Math.max(0, s.now - t.suite_wait_since), pauseCap);
     yield set(t.key, `idle_passes=${idle}`, ...(since !== (t.suite_wait_since ?? null) ? [`suite_wait_since=${since}`] : []));
     if (waitOn && !overCeiling) {
       yield say(t.key, 'quiet', `${t.key}: quiet for ${idle} passes, ${SUITE_WAIT_TEXT[waitOn]}`);

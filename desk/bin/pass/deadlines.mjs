@@ -32,7 +32,7 @@
 //                 wait, and the next pass with none opens a new one from it. While the advance step holds a suite wait (suite_wait_since) the wait
 //                 is that step's: under SUITE_WAIT_CEILING_MS its clock is paused (the advance step moves
 //                 progress_at on by the wait once it ends), and past it the ceiling's own report is made, or,
-//                 for a wait still held, the clock runs again with the ceiling added to its deadline.
+//                 for a wait still held past suiteHoldMs, the clock runs again with the hold added to its deadline.
 //
 // The snapshot: { tickets (the queue's, as the pass read them for this step), at (the pass's time, ISO),
 // dry, slotHeld ({ <key>: [the tickets holding the slots] } for each pending handoff the spawn loop
@@ -55,6 +55,9 @@ export const WAITS = Object.freeze({
 // Stage 5 alone has the longer progress deadline: one build turn there can run long with no commit.
 export const EVIDENCE_PROGRESS_MS = 90 * MIN;
 export const progressMs = (stage) => (parseInt(stage, 10) === 5 ? EVIDENCE_PROGRESS_MS : WAITS.progress.ms);
+// How long a held suite wait pauses the progress clock: the suite-wait ceiling, or the stage's progress
+// deadline where that is longer, so a worker that only waits is never flagged within its deadline.
+export const suiteHoldMs = (stage) => Math.max(SUITE_WAIT_CEILING_MS, progressMs(stage));
 
 const MERGE_REF = /^merge ref: (.+)$/;
 
@@ -84,12 +87,13 @@ export function waitsOf(t, at, heldBy = null, collision = null) {
     // the wait follows progress_at until it is escalated. A usage hold opens none: the clock starts again
     // when it lifts.
     const stage = String(t.stage ?? '?');
-    // A suite wait held past its ceiling no longer owns the wait: the clock runs again, the ceiling paused.
+    // A suite wait held past its hold no longer owns the wait: the clock runs again, the hold paused.
     const read = t.progress_sha && typeof t.progress_sha === 'object' ? t.progress_sha : {};
     const held = t.suite_wait_since != null;
-    const pastCeiling = held && Date.parse(at) - t.suite_wait_since > SUITE_WAIT_CEILING_MS;
+    const hold = suiteHoldMs(stage);
+    const pastHold = held && Date.parse(at) - t.suite_wait_since > hold;
     now.progress = { id: { stage, head: read.head ?? null, pushed: read.pushed ?? null }, since: t.progress_at, follows: true,
-      ms: progressMs(stage) + (pastCeiling ? SUITE_WAIT_CEILING_MS : 0), owner: held && !pastCeiling, said: null };
+      ms: progressMs(stage) + (pastHold ? hold : 0), owner: held && !pastHold, said: null };
   }
   return now;
 }
