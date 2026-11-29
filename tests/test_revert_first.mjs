@@ -198,6 +198,7 @@ t('judge waits while GitHub lists no push run yet, never green', judge(null, { r
   const io = stubIo({ runs: () => [] });
   passes(state, io);
   t('a merge being judged makes a pass due', revertFirstDue({ state, now: NOW }), true);
+  t('but one with no push run an hour on wakes nothing', revertFirstDue({ state, now: NOW + 2 * H }), false);
   const late = { tickets: { 'DS-1': { ...queue.tickets['DS-1'], merged_at: new Date(NOW - 30 * H).toISOString() } } };
   t('one that never had a push run settles unlogged at the window', [revertFirstStep({ state, queue: late, branch: 'main', mode: 'shadow', perm: 'yes', io, now: NOW }), io.logged], [[], []]);
   writeFileSync(join(state, 'revert-first.json'), JSON.stringify(io.saved));

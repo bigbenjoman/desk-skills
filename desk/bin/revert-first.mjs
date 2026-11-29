@@ -52,9 +52,11 @@ export function readState(state) {
 }
 // Whether a merge is still being judged: the supervisor runs a pass for it on an idle batch, which
 // would otherwise run none until the next post-merge scan, a day on and past the window.
+// A merge GitHub still lists no push run for after an hour has none coming, and wakes nothing.
 export function revertFirstDue({ state, now = Date.now() }) {
-  return Object.values(readState(state).merges).some((r) => !r?.settled && now - Date.parse(r?.seen) <= KEEP_MS);
+  return Object.values(readState(state).merges).some((r) => !r?.settled && now - Date.parse(r?.seen) <= (r?.wait === NO_RUNS ? NO_RUNS_WAKE_MS : KEEP_MS));
 }
+const NO_RUNS_WAKE_MS = 3600e3;
 
 // Whether a run of `gh run view --json jobs` failed for the runner and not the code: every failed job a
 // runner fault (gate.mjs runnerFault on its annotations), a failed setup step or a timeout.

@@ -8543,9 +8543,10 @@ if (!DRY) { const pm = postMergeWatch({ state: STATE, queue: queue(), repo: GH_R
 // A merge red on a lane that runs only after merge is re-run once and judged for a revert (revert-first.mjs).
 if (!DRY) {
   try {
-    const mode = revertFirstMode(E.configValue('revert-first'));
-    out.push(...revertFirstStep({ state: STATE, queue: queue(), branch: DEFAULT_BRANCH, mode, perm: E.permission('ci-rerun'),
-      io: revertIo({ state: STATE, repo: GH_REPO, branch: DEFAULT_BRANCH, cwd: MAIN }) }));
+    // The repo's default branch, not a batch base: a feature batch lands on it through its promotion.
+    const mode = revertFirstMode(E.configValue('revert-first')), trunk = E.configValue('default-branch') || DEFAULT_BRANCH;
+    out.push(...revertFirstStep({ state: STATE, queue: queue(), branch: trunk, mode, perm: E.permission('ci-rerun'),
+      io: revertIo({ state: STATE, repo: GH_REPO, branch: trunk, cwd: MAIN }) }));
   } catch (e) { out.push(`revert-first: not run (${String(e?.message ?? e).split('\n')[0]})`); }
 }
 // A lever that did visible harm on one of this batch's tickets is reverted in this repo every pass.
