@@ -57,7 +57,7 @@ export function waitKey(line) {
   const m = /^([^:]*): ([A-Z][A-Z ]*[A-Z]) — /.exec(s);
   if (!m) {
     const label = s.split(':')[0];
-    const subject = subjectOf(s.slice(label.length), label, 1);
+    const subject = subjectOf(s.slice(label.length), label, { oneKey: true });
     return subject == null ? s : `${label}\0\0${subject}`;
   }
   const pr = /PR #(\d+)/.exec(s.slice(m[0].length));
@@ -65,14 +65,16 @@ export function waitKey(line) {
 }
 
 // What a line or park with no class waits on, so rewording it keeps its id: the PR it names, else its
-// specific terms (parkTerms) where it has at least `min`, else null, when only its whole text tells it
-// apart. A wait line names what it waits on, so one term is enough; a park asks a question, which takes two.
-export function subjectOf(text, ticket = '', min = 2) {
+// specific terms (parkTerms) where it has two or more, else null, when only its whole text tells it
+// apart. With `oneKey`, a wait line whose one term is another ticket's key waits on that ticket.
+const TICKET_TERM = /^[a-z][a-z0-9]*-\d+$/;
+export function subjectOf(text, ticket = '', { oneKey = false } = {}) {
   const s = String(text ?? '');
   const pr = /\bPR #?(\d+)\b/.exec(s);
   if (pr) return `PR ${pr[1]}`;
   const terms = [...parkTerms(s, ownTerm(ticket))].sort();
-  return terms.length >= min ? terms.join(' ') : null;
+  if (terms.length >= 2) return terms.join(' ');
+  return oneKey && terms.length === 1 && TICKET_TERM.test(terms[0]) ? terms[0] : null;
 }
 
 // Do two parks ask the same thing? Workers word a repeat afresh each time, so past an exact match (as

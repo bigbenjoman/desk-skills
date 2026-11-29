@@ -673,7 +673,8 @@ const kept = !!readGone(S)[c.id];
 pruneHanded(S, [], at(31 + 7 * 24));
 out.push(kept, !readGone(S)[c.id]);
 out.push(item('DS-1091: waits for DS-1073, a higher priority').id === item('DS-1091: held behind DS-1073 by the priority rule').id,
-  item('DS-1091: waits for DS-1073, a higher priority').id !== item('DS-1091: waits for DS-1050, a higher priority').id);
+  item('DS-1091: waits for DS-1073, a higher priority').id !== item('DS-1091: waits for DS-1050, a higher priority').id,
+  item('BASE GATE: "exports report" in tests/acceptance.test.mjs is still skipped').id !== item('BASE GATE: "filters report" in tests/acceptance.test.mjs is still skipped').id);
 const d = item(L2B);
 writeFileSync(S + '/handed.json', JSON.stringify({ 'wait-old': { id: 'wait-old', ticket: d.ticket, kind: d.kind, text: d.text, why: 'w', at: at(40).toISOString() } }));
 const r4 = pruneHanded(S, [d], at(41));
@@ -688,8 +689,8 @@ check "DS-1096 AC1: listed again reworded within 24 hours, it is back on the dig
 check "DS-1096 AC2: listed again past 24 hours, it is handed on afresh with its repeat count" '[ "$(cut -d" " -f15-19 <<< "$out")" = "0 2 2 true true" ]'
 check "DS-1096: answered since it was handed on, its tombstone holds nothing back and carries no count" '[ "$(cut -d" " -f20-23 <<< "$out")" = "0 true 1 0" ]'
 check "DS-1096: a tombstone is dropped after seven days" '[ "$(cut -d" " -f24-25 <<< "$out")" = "true true" ]'
-check "DS-1096 AC1: a wait naming one blocker keeps its id reworded; another blocker gets another" '[ "$(cut -d" " -f26-27 <<< "$out")" = "true true" ]'
-check "DS-1096: an entry recorded under its old whole-text id takes the new id, keeps its time and is not handed on again" '[ "$(cut -d" " -f28-31 <<< "$out")" = "true true 0 true" ]'
+check "DS-1096 AC1: a wait naming one blocker keeps its id reworded; another blocker gets another; two held specs in one file stay two items" '[ "$(cut -d" " -f26-28 <<< "$out")" = "true true true" ]'
+check "DS-1096: an entry recorded under its old whole-text id takes the new id, keeps its time and is not handed on again" '[ "$(cut -d" " -f29-32 <<< "$out")" = "true true 0 true" ]'
 mark; rm -f "$T/state/handed.json" "$T/state/handed-gone.json"
 queue '{"DS-1091":{"key":"DS-1091","state":"running","lane":"A"}}'
 verdict "$(waits "[\"$(sed 's/"/\\"/g' <<< "$L1")\"]")"; out=$(tick)
