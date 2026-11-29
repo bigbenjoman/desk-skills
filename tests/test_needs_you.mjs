@@ -2118,7 +2118,7 @@ const sigmaQ = () => readFileSync(join(env.DESK_HOME, 'repos', 'acme__sigma', 'q
 const sgItems = () => N.collect({ word: 'sigma' }).items;
 const verbs = (k) => sgItems().find((i) => i.t.key === k)?.actions.map((a) => a[0]).join();
 t('DS-399 AC1 a lane D session item with its worktree offers resume beside open and not-now', `${sgItems().find((i) => i.t.key === 'S-1')?.kind} ${verbs('S-1')}`, 'session open,resume,done,drop,not-now');
-t('DS-399 AC1 the list line says what resume does', here('list', 'sigma').out.split('\n').some((l) => l.startsWith('sigma S-1 session') && l.includes('2. resume (once its step is done, resume "<what you did>" hands it back to a worker that starts at self-review)')), true);
+t('DS-399 AC1 the list line says what resume does', here('list', 'sigma').out.split('\n').some((l) => l.startsWith('sigma S-1 session') && l.includes('2. resume (once its step is done, resume "<what you did>" hands it back to a worker that starts at self-review, or from the beginning if nothing was built yet)')), true);
 t('DS-399 a lane C park no worker ever worked has no worktree to start in, so no resume', verbs('S-2'), 'open,done,drop,not-now');
 t('DS-399 a park on a step no worker is allowed is not offered resume, worktree or not', verbs('S-4'), 'open,done,drop,not-now');
 const sgBefore = sigmaQ();
@@ -2147,6 +2147,22 @@ const sgC = N.record({ word: 'sigma', ticket: 'S-5', action: 'resume', text: 'pl
 const s5 = queueOf('sigma').tickets['S-5'];
 t('DS-399 a lane C ticket handed back goes on as lane B, so a later requeue or park treats it as a worker\'s', `${sgC.ok} ${s5.state} ${s5.lane} ${BSs.needsSession(s5)}`, 'true triaged B false');
 t('DS-399 its handoff briefing still names the lane it was', H.readHandoff(sigmaState, 'S-5').data?.lane.startsWith('C, handed back'), true);
+
+// ---- DS-1198: a lane C park asked before anything was built is requeued from the start, not handed
+// back at self-review, and resume's line says so.
+{
+  const uWt = join(T, 'ds1198-wt');
+  spawnSync('git', ['init', '-q', '-b', 'fix/U-1', uWt]);
+  spawnSync('git', ['-C', uWt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'x']);
+  put('ds1198', { port: 5410, beat: 1, supervised: true, tickets: {
+    'U-1': { ...parked('C', 30, 'lane C: agree a 3-PR split before building. Not reached: implement, verify, self-review, PR'), branch: 'fix/U-1', worktree: uWt },
+  } });
+  const uRes = N.record({ word: 'ds1198', ticket: 'U-1', action: 'resume', text: 'split agreed: three PRs' });
+  const u1 = queueOf('ds1198').tickets['U-1'];
+  t('DS-1198 AC1 resume on a park asked before the build requeues it from the start', `${uRes.ok} ${u1.state} ${u1.handoff_stage ?? null} ${u1.handoff ?? null} ${u1.lane}`, 'true triaged null null B');
+  t('DS-1198 AC3 the line says it starts from the beginning, not at self-review', `${/nothing was built yet, so it was sent back to a worker that starts from the beginning/.test(uRes.line)} ${/starts at self-review/.test(uRes.line)}`, 'true false');
+  t('DS-1198 AC1 the answer is in its briefing', readFileSync(join(env.HOME, '.desk-autopilot', 'acme__ds1198', 'briefings', 'U-1.md'), 'utf8').includes('split agreed: three PRs'), true);
+}
 
 // ---- DS-566: approving a step a park says no worker can run makes a session item naming it, never a
 // requeue; done on it sends the ticket back to a worker with the step recorded done. VPL-759's shape.

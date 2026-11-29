@@ -16,7 +16,8 @@
 //       resume "<answer>"   answer it (digest.mjs answer), then requeue it, or mark it answered and
 //                           name the session to ask. On a lane C or D session item whose step the
 //                           person has done, "<what was done>": handed back to a worker that starts at
-//                           self-review, with it in its briefing (queue.mjs handback). On a PR open on
+//                           self-review, with it in its briefing (queue.mjs handback), or, parked before
+//                           anything was built, requeued to start from the beginning. On a PR open on
 //                           GitHub, "<instruction>": kept for its next worker and requeued for a worker
 //                           on the PR, whoever runs the batch; a merged or closed PR is refused, saying so.
 //                           On a park whose step only a person or another account takes, its PR is read
@@ -451,11 +452,12 @@ const SESSION_WHY = "it needs a plan or design agreed with you first, which a wo
 // Why a session park is one: a step no worker is ever allowed, or its lane.
 const sessionWhy = (q) => { const s = neverStep(q); return s ? `a worker can't ${s === '.claude/ write' ? 'write under .claude/' : `run ${s} commands`}, so it needs you` : SESSION_WHY; };
 // Once the person has done a lane C or D park's step, resume hands it back to a worker that starts at
-// self-review (queue.mjs handback). Offered only where that worker has somewhere to start, the
-// worktree and branch the queue records, and never on a step no worker is allowed: a worker parked
-// mid-build there, and self-review would skip the rest of its build.
+// self-review (queue.mjs handback), or, parked before anything was built, to one that starts from the
+// beginning. Offered only where that worker has somewhere to start, the worktree and branch the queue
+// records, and never on a step no worker is allowed: a worker parked mid-build there, and self-review
+// would skip the rest of its build.
 const handBack = (r, t) => (t.worktree && t.branch && !neverStep(parkText(r, t))
-  ? [['resume', null, 'once its step is done, resume "<what you did>" hands it back to a worker that starts at self-review']] : []);
+  ? [['resume', null, 'once its step is done, resume "<what you did>" hands it back to a worker that starts at self-review, or from the beginning if nothing was built yet']] : []);
 // Every parked or session item can be dropped out of its batch (queue.mjs drop, which removes its clean
 // worktree). Where its park says it has no worker work, drop comes first as the recommendation and the
 // item's own first action keeps its reason as a note; otherwise drop is offered just before not-now.
@@ -2969,10 +2971,14 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
     }
     case 'resume': {
       // A session item's step done by the person: handed back to a worker at self-review whoever runs
-      // the batch, as a fix is, since nothing about it is a session's to decide.
+      // the batch, as a fix is, since nothing about it is a session's to decide. One parked before
+      // anything was built starts over instead (queue.mjs handback).
       if (item.kind === 'session') {
         const h = queueCmd(r, ['handback', ticket, text]);
-        return h.ok ? say(true, 'handed back to a worker that starts at self-review, with your note in its briefing; the next pass can spawn it.') : say(false, `not handed back: ${h.out}`);
+        if (!h.ok) return say(false, `not handed back: ${h.out}`);
+        return say(true, / requeued from the start\b/.test(h.out)
+          ? 'nothing was built yet, so it was sent back to a worker that starts from the beginning, with your answer in its briefing; the next pass can spawn it.'
+          : 'handed back to a worker that starts at self-review, with your note in its briefing; the next pass can spawn it.');
       }
       if (item.kind === 'pr') return prResume();
       // A step only the person or another account takes shows on its PR once taken: read GitHub first,
