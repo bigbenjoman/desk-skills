@@ -19,7 +19,8 @@
 // and with-lock.sh's install clear the rest. --keep-worker also leaves out, on Bedrock, the AWS
 // credentials the worker process signs in with: spawn-worker.sh clears the rest, and a worker's test
 // run or install clears those too (with-lock.sh).
-import { readFileSync, writeFileSync, statSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, statSync, lstatSync, unlinkSync, realpathSync } from 'node:fs';
+import { dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // A name that is a key whatever its value, even one shaped like a public value (PUBLIC_VALUE).
@@ -59,9 +60,13 @@ export const isSecret = (name, value) => {
 
 // Whether free text (a comment, a line that is no assignment) holds a key: a private key or service
 // account anywhere, or a word of a key's length that starts with a known key prefix (so prose naming
-// Asia or sk-learn stays).
+// Asia or sk-learn stays). A word is tried whole, so a webhook URL keeps its scheme, and after each
+// `=` or `:` in it.
 const holdsKey = (text) => SECRET_ANYWHERE.test(text)
-  || text.split(/[\s=:,;"'`()<>[\]{}]+/).some((w) => w.length >= 16 && SECRET_VALUE.test(w));
+  || text.split(/[\s,;"'`()<>[\]{}]+/).flatMap((w) => [w, ...w.split(/[=:]/)]).some((w) => w.length >= 16 && SECRET_VALUE.test(w));
+// A private key whose BEGIN line is here and whose END line is not.
+const PEM_END = /-----END [A-Z ]*PRIVATE KEY-----/;
+const pemOpen = (text) => /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(text) && !PEM_END.test(text);
 
 // The dotenv files a product's keys live in, as Read-rule globs: what a worker is refused to read
 // (worker-settings.mjs, desk-lines.mjs). `.env.example` and the like hold no values and stay readable.
@@ -97,27 +102,28 @@ export function stripEnvText(text) {
   const lines = text.split('\n');
   const out = [];
   const removed = [];
-  // 'var' or 'comment' after a variable or line left out: the lines that follow it can only be the rest
-  // of its value (an unquoted PEM body, a commented-out one), so they go too.
+  // 'var', 'comment' or 'pem' after a variable or line left out: the lines that follow it can only be
+  // the rest of its value (an unquoted PEM body, a commented-out one), so they go too.
   let body = false;
   for (let i = 0; i < lines.length; i++) {
     // A CRLF file's lines end in \r, which `.` does not match: read each line without it, keep it on output.
     const cr = lines[i].endsWith('\r') ? '\r' : '';
     const plain = cr ? lines[i].slice(0, -1) : lines[i];
     const t = plain.trim();
-    // A base64 line ending in its `=` padding reads as an assignment, but in a key's body it is the key.
-    if (body && /^[A-Za-z0-9+/]+={1,2}$/.test(t)) continue;
+    // A private key left open on a line already left out runs to its END line, whatever lies between
+    // (base64 lines, which can read as assignments, commented or not).
+    if (body === 'pem') { if (PEM_END.test(t)) body = 'var'; continue; }
     const m = ASSIGN.exec(plain);
     if (!m) {
       const comment = t.startsWith('#');
-      // A variable's body is its stray lines, up to the next assignment; a commented-out key's is the
-      // comment lines after it, up to a blank line or an assignment.
+      // A variable's body is its stray lines, up to the next assignment; a commented-out key's is every
+      // line after it, up to a blank line or an assignment.
       if (!t) { if (body === 'comment') body = false; out.push(lines[i]); continue; }
-      if ((body === 'var' && !comment) || (body === 'comment' && comment)) continue;
+      if ((body === 'var' && !comment) || body === 'comment') continue;
       // A commented-out assignment of a key, or a key anywhere on a comment or stray line, is left out too.
       const c = comment ? ASSIGN.exec(t.replace(/^#+\s*/, '')) : null;
-      if (c && isSecret(c[1], c[2])) { removed.push(c[1]); out.push(`# ${c[1]} left out by desk: workers hold no keys${cr}`); body = 'comment'; }
-      else if (holdsKey(t)) { out.push(`# a line left out by desk: workers hold no keys${cr}`); body = comment ? 'comment' : 'var'; }
+      if (c && isSecret(c[1], c[2])) { removed.push(c[1]); out.push(`# ${c[1]} left out by desk: workers hold no keys${cr}`); body = pemOpen(t) ? 'pem' : 'comment'; }
+      else if (holdsKey(t)) { out.push(`# a line left out by desk: workers hold no keys${cr}`); body = pemOpen(t) ? 'pem' : comment ? 'comment' : 'var'; }
       else out.push(lines[i]);
       continue;
     }
@@ -140,7 +146,7 @@ export function stripEnvText(text) {
     });
     // The whole value is checked, so a private key, service account or key prefix on a later line is seen.
     const key = inner || isSecret(name, [value, ...block.slice(1)].join('\n'));
-    body = key ? 'var' : false;
+    body = !key ? false : pemOpen(block.join('\n')) ? 'pem' : 'var';
     if (key) {
       removed.push(name);
       out.push(`# ${name} left out by desk: workers hold no keys${cr}`);
@@ -162,8 +168,19 @@ export const secretEnvNames = (env = process.env, { keepRuntime = false, keepWor
 function cli([cmd, ...args]) {
   if (cmd === 'strip' && args.length === 2) {
     const [src, dest] = args;
+    // The copy is written only inside this directory (the worktree), never through a link: a link to
+    // the primary checkout's file would otherwise have its keys taken out of the original. A directory
+    // that resolves outside is exit 4, and the file is left alone.
+    const here = realpathSync(process.cwd());
+    const dir = realpathSync(dirname(resolve(dest)));
+    if (dir !== here && !dir.startsWith(`${here}${sep}`)) {
+      console.error(`env-secrets.mjs: ${dest} resolves outside ${here}; not writing it`);
+      return 4;
+    }
     const { text, removed } = stripEnvText(readFileSync(src, 'utf8'));
-    writeFileSync(dest, text, { mode: statSync(src).mode & 0o777 });
+    const mode = statSync(src).mode & 0o777;
+    if (lstatSync(dest, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(dest);
+    writeFileSync(dest, text, { mode });
     for (const n of removed) console.log(n);
     return 0;
   }

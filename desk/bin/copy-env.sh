@@ -44,9 +44,14 @@ missing=0
 # A file whose keys could not be taken out is removed; one that cannot be removed either is exit 3, now.
 drop(){ rm -f "$1" 2>/dev/null || true; if [ -e "$1" ]; then echo "[copy-env] FAIL: $1 may still hold a key and could not be removed" >&2; exit 3; fi; }
 # Take the keys out of an untracked file already in the worktree, keeping its settings.
+# Exit 4 from strip is a path whose directory resolves outside the worktree: nothing there is removed,
+# since that would remove the primary checkout's file, so it is exit 3.
+outside(){ echo "[copy-env] FAIL: $1 resolves outside the worktree, so it may hold a key and is left alone" >&2; exit 3; }
 strip_here(){
-  local rel="$1" left
-  if ! left="$(node "$DESK_ENV_DIR/env-secrets.mjs" strip "$rel" "$rel")"; then
+  local rel="$1" left st=0
+  left="$(node "$DESK_ENV_DIR/env-secrets.mjs" strip "$rel" "$rel")" || st=$?
+  [ "$st" -ne 4 ] || outside "$rel"
+  if [ "$st" -ne 0 ]; then
     echo "[copy-env] FAIL: could not take the keys out of $rel, so removing it" >&2; missing=1; drop "$rel"
   elif [ -n "$left" ]; then echo "[copy-env] $rel already there (took out, as keys: $(printf '%s' "$left" | tr '\n' ' '))"; fi
 }
@@ -101,7 +106,9 @@ while IFS= read -r rel; do
     mkdir -p "$(dirname "$rel")"
     # Copied without its key variables (env-secrets.mjs): a worktree holds no key, so neither the
     # worker nor a test it runs can read one. Its other settings come through as they are.
-    if ! left="$(node "$DESK_ENV_DIR/env-secrets.mjs" strip "$src" "$rel")"; then
+    cp_rc=0; left="$(node "$DESK_ENV_DIR/env-secrets.mjs" strip "$src" "$rel")" || cp_rc=$?
+    [ "$cp_rc" -ne 4 ] || outside "$rel"
+    if [ "$cp_rc" -ne 0 ]; then
       echo "[copy-env] FAIL: could not copy $rel without its keys" >&2; missing=1; drop "$rel"; continue
     fi
     if [ -n "$left" ]; then echo "[copy-env] $rel (left out, as keys: $(printf '%s' "$left" | tr '\n' ' '))"

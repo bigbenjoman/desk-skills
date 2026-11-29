@@ -284,7 +284,9 @@ const GIT_DENY = [
   ' * --upload-pack*', ' * --receive-pack*', ' *--exec=*', ' rebase *--exec*', ...shortFlag(' rebase', '-x'),
   ' *--output*', ' grep *--open-files-in-pager*', ...shortFlag(' grep', '-O'),
   // `git diff --no-index` prints any two files, an env file included; `--no-i` is its shortest prefix.
-  ' *--no-i*',
+  // A path that climbs out of the tree (`git diff ../x .env`) implies it. `git blame --contents <file>`
+  // prints any file too (`--con` is its shortest prefix).
+  ' *--no-i*', ' diff *../*', ' blame *--con*',
   // git takes any unique prefix of a long option, so `--har` is `--hard` and `--me` is `--merge`.
   ' reset *--h*', ' reset *--me*',
 ];
@@ -315,7 +317,8 @@ if (mode === 'triage') {
   // and no desk-jira command that reads a local file (`md2wiki`, `lint`): it reads files with the
   // Read, Grep and Glob tools, which the env-file Read rules cover, and with git, which reads only
   // tracked files: `--no-index` (and `git diff` given a path outside the tree, which implies it),
-  // `--untracked` and `--no-exclude-standard` are denied.
+  // `--untracked`, `--no-exclude-standard`, blame's revision and contents files, and input redirects
+  // are denied.
   allow.push(
     ...bash('git', ...GIT_READ), ...GIT_READ_EXACT.flatMap((t) => exact('git', t)),
     ...bash('desk-jira', ...JIRA_READ),
@@ -327,7 +330,9 @@ if (mode === 'triage') {
     ...READS.flatMap((b) => bash(b)),
     // git takes any unique prefix of a long option: `--u` is `--untracked`, `--no-e` `--no-exclude-standard`.
     ...bash('git', ...GIT_DENY, ...GIT_LOCAL, ' rebase', ' push', ' worktree', ' grep *--u*', ' grep *--no-e*',
-      ' diff /*', ' diff * /*', ' diff ~/*', ' diff * ~/*'),
+      ' diff /*', ' diff * /*', ' diff ~/*', ' diff * ~/*', ' blame *-S*', ' blame *--ignore-rev*'),
+    // Input read from a file (`git cat-file --batch-check < .env` echoes each line): no redirect at all.
+    'Bash(*<*)',
     ...bash('gh', ...GH_DENY, ' pr create', ' pr edit', ' pr comment', ' pr review', ' issue comment', ' run rerun'),
     ...bash('desk-jira', ' edit', ' comment', ' create', ' attach', ' labels', ' md2wiki', ' lint', ...JIRA_NEVER), ...JIRA_TRANSITION_DENY,
     ...[...new Set([PM, ...FORBIDDEN])].filter(Boolean).flatMap((b) => bash(b)),

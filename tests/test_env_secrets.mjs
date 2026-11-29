@@ -5,7 +5,7 @@
 // DS-1179: copy-env.sh copies each §4 Env files entry without its key variables and keeps every other
 // setting; with-lock.sh runs a worker's command with no key variable in its environment; desk-env lines
 // refuses a worker an env file. Scratch HOME, repo, worktree and lock directory only.
-import { mkdirSync, readFileSync, writeFileSync, statSync, chmodSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, statSync, lstatSync, symlinkSync, chmodSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -83,7 +83,14 @@ t('AC1 a commented-out multi-line key goes whole', [commentedPem.removed, commen
 const pem = stripEnvText('GCP_KEY=-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\nAbCd==\n-----END PRIVATE KEY-----\n\nMODE=x\n');
 t('AC1 the body lines after a key left out go with it, up to the next variable',
   [pem.removed, pem.text], [['GCP_KEY'], '# GCP_KEY left out by desk: workers hold no keys\n\nMODE=x\n']);
-const sa = stripEnvText('NOTE="x\n"type": "service_account",\n"private_key": "abc"\nMODE=x\n');
+const pemComment = stripEnvText('# -----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\nAbCd==\n-----END PRIVATE KEY-----\nA=1\n');
+t('AC1 a private key opened on a comment goes to its END line, body uncommented or not',
+  pemComment.text, '# a line left out by desk: workers hold no keys\nA=1\n');
+const empties = stripEnvText('OPENAI_API_KEY=sk-1\nCI=\nDEBUG=\n');
+t('AC4 empty settings after a key left out come through', empties.text, '# OPENAI_API_KEY left out by desk: workers hold no keys\nCI=\nDEBUG=\n');
+t('AC1 a webhook URL on a comment is left out',
+  stripEnvText('# https://hooks.slack.com/services/T000/B000/XXXX\nA=1\n').text, '# a line left out by desk: workers hold no keys\nA=1\n');
+const sa = stripEnvText("NOTE='x\n\"type\": \"service_account\",\n\"private_key\": \"abc\"\nMODE=x\n");
 t('AC1 a service account after an unclosed quote is left out', sa.text.includes('service_account') || sa.text.includes('private_key'), false);
 t('the runtime keeps only the Anthropic credentials Claude Code signs in with',
   secretEnvNames({ ANTHROPIC_API_KEY: 'x', ANTHROPIC_ADMIN_API_KEY: 'x', CLAUDE_CODE_OAUTH_TOKEN: 'x' }, { keepWorker: true }), ['ANTHROPIC_ADMIN_API_KEY']);
@@ -148,6 +155,20 @@ const rgone = existingRun(cfg);
 t('AC1 --existing strips a copy at a path the row no longer lists, beside the paths it does',
   [rgone.status, readFileSync(join(wt, 'apps/old/.env.local'), 'utf8')], [0, '# OLD_API_KEY left out by desk: workers hold no keys\nMODE=x\n']);
 rmSync(join(wt, 'apps/old'), { recursive: true });
+writeFileSync(join(repo, 'primary.secrets'), 'OLD_API_KEY=sk-old\nMODE=x\n');
+symlinkSync(join(repo, 'primary.secrets'), join(wt, '.env.staging'));
+const rlink = existingRun(cfg);
+t('a link to a primary checkout file is replaced by a stripped copy, and the original keeps its keys',
+  [rlink.status, readFileSync(join(repo, 'primary.secrets'), 'utf8'), lstatSync(join(wt, '.env.staging')).isSymbolicLink(), readFileSync(join(wt, '.env.staging'), 'utf8')],
+  [0, 'OLD_API_KEY=sk-old\nMODE=x\n', false, '# OLD_API_KEY left out by desk: workers hold no keys\nMODE=x\n']);
+rmSync(join(wt, '.env.staging')); rmSync(join(repo, 'primary.secrets'));
+mkdirSync(join(T, 'outside'), { recursive: true });
+writeFileSync(join(T, 'outside/.env'), 'OLD_API_KEY=sk-old\n');
+symlinkSync(join(T, 'outside'), join(wt, 'linked'));
+const rdir = spawnSync('node', [join(BIN, 'env-secrets.mjs'), 'strip', 'linked/.env', 'linked/.env'], { cwd: wt, encoding: 'utf8' });
+t('strip refuses (exit 4) a destination whose directory resolves outside, and leaves it alone',
+  [rdir.status, readFileSync(join(T, 'outside/.env'), 'utf8')], [4, 'OLD_API_KEY=sk-old\n']);
+rmSync(join(wt, 'linked'));
 const cfgOf = (row) => { const p = join(T, `config-${row ? 'none' : 'unset'}.md`); writeFileSync(p, readFileSync(cfg, 'utf8').replace(/\| Env files \|.*\n/, row ? `| Env files | ${row} |\n` : '')); return p; };
 for (const [label, config] of [['none', cfgOf('`none`')], ['unset', cfgOf('')]]) {
   mkdirSync(join(wt, 'apps/api'), { recursive: true });
