@@ -134,8 +134,10 @@ export function Tray({ desk = globalThis.window?.desk, get, store, online = () =
     head = <><span className="text-fail"><Icon name="server-off" size={16} /></span>Desk's server isn't running.</>;
     body = <p className="py-2.5 text-[13px] text-muted-fg">Workers and the supervisor keep running.{s?.at ? ` The window shows the copy from ${clock(s.at)}.` : ''}</p>;
     actions = <Button variant="primary" onClick={start} disabled={starting}>{starting ? 'Starting…' : 'Start it'}</Button>;
-  } else if (g.state === 'signed-out' || g.state === 'error') {
-    head = g.state === 'error' ? <>Desk can't read its state</> : <>Desk isn't signed in</>;
+  } else if (g.state === 'signed-out' || g.state === 'error' || (!g.inbox && n === 0)) {
+    // An unread Inbox with the snapshot's 0 is not an all-clear: that count leaves out what only the
+    // Inbox lists, so it reads as the state it is, unknown.
+    head = g.state === 'signed-out' ? <>Desk isn't signed in</> : <>Desk can't read its state</>;
     body = <p className="py-2.5 text-[13px] text-muted-fg">Open Desk to see why.</p>;
     actions = <Button variant="outline" onClick={() => open()}>Open Desk</Button>;
   } else if (n === 0) {

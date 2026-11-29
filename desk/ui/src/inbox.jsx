@@ -984,7 +984,11 @@ export function Inbox({ get, snapshot, go, path = '/inbox' }) {
     let id = null;
     try { id = decodeURIComponent(m[1]); } catch { id = null; }
     go?.('/inbox');
-    if (id) select(id, true);
+    if (!id) return;
+    select(id, true);
+    // The popover read the list afresh; this window's copy may predate the item (a red main moves no
+    // snapshot figure, so nothing re-read it), so read again and the selection resolves once it lists it.
+    if (data && !data.items?.some((i) => i.id === id)) load(false);
   }, [path]);
   // /inbox/<repo>/<KEY>/<kind>, a desk:// link or a clicked notification's route, opens that ticket's
   // item once the list is read: a production break first, then one of that kind, then any of the

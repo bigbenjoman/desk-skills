@@ -73,6 +73,15 @@ describe('the menu-bar popover', () => {
     expect(screen.queryByText(/Nothing needs you/)).toBeNull();
   });
 
+  it('with the Inbox unread and the snapshot\'s 0, it says Desk can\'t read its state, never Nothing needs you', async () => {
+    const zero = { ...SNAPSHOT, needs_you: { count: 0, put_off: 0, after_merge: 0, oldest_at: null } };
+    const get = vi.fn((url) => (url === '/api/snapshot' ? json(zero) : json({ error: 'boom' }, 500)));
+    render(<Tray desk={bridge()} get={get} store={null} online={() => true} />);
+    expect((await screen.findByText(/can't read its state/)).closest('[data-head]').textContent).toBe("Desk can't read its state");
+    expect(screen.queryByText(/Nothing needs you/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Open Desk' })).toBeTruthy();
+  });
+
   it('AC4 with the server not answering, reads Desk\'s server isn\'t running. with Start it', async () => {
     render(<Tray desk={bridge()} get={serve({ '/api/snapshot': new TypeError('Failed to fetch') })} store={storeWith(SNAPSHOT)} online={() => true} />);
     expect((await screen.findByText(/server isn't running/)).textContent).toBe("Desk's server isn't running.");

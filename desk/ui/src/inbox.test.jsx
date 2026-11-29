@@ -74,6 +74,21 @@ describe('the Inbox opened from the menu-bar popover (DS-734)', () => {
     expect(within(detail()).getAllByText('SV-4003').length).toBeGreaterThan(0);
     expect(row('SV-4003').getAttribute('aria-selected')).toBe('true');
   });
+
+  it('an item the popover lists that this window has not read yet is read again, then opened', async () => {
+    const go = vi.fn();
+    const s = server();
+    window.innerWidth = 1440;
+    const { rerender } = render(<Inbox get={s.get} snapshot={snapshot()} go={go} path="/inbox" />);
+    await waitFor(() => expect(row('SV-4003')).toBeTruthy());
+    const red = item('main', 'studia-web', 1);
+    s.list = listOf([red, ...ITEMS]);
+    const reads = s.calls.length;
+    rerender(<Inbox get={s.get} snapshot={snapshot()} go={go} path={`/inbox/${encodeURIComponent(red.id)}`} />);
+    expect(await screen.findByRole('article', { name: 'main detail' })).toBeTruthy();
+    expect(s.calls.length).toBe(reads + 1);
+    expect(row('main').getAttribute('aria-selected')).toBe('true');
+  });
 });
 
 describe('the Inbox list', () => {
