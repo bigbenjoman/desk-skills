@@ -63,7 +63,9 @@ breaks the test lock and the worker allow-list.
 head commit being merged, every §4 Required check completed with success (a skipped one passes, as branch protection counts it);
 no other check failed, errored, timed out or is still queued or running, unless §4 Advisory checks
 names it; and at least one check completed with success. The merge is then pinned to that commit
-(`--match-head-commit`), so a push after the check cannot be merged unchecked. The one exception
+(`--match-head-commit`), so a push after the check cannot be merged unchecked. The merge driver also waits for each §4 Merge
+extra checks check, which must have completed with success on that head (a skipped one does not pass
+there). The one exception
 is the merge driver's written waiver for §4 Known flaky checks: a non-required check that row names,
 still red after two reruns, on a PR that touches none of its paths, is set aside, logged and
 ticketed. Nothing else waives a check, and nothing ever merges past a required one.
