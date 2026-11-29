@@ -742,6 +742,7 @@ import {
   runsInCloud,
   sameLogin,
   startsInCloud,
+  startsSoon as startsSoonOf,
   subscriptionOffWrite,
   tryNo,
   tryWhat,
@@ -893,14 +894,16 @@ import {
   placedMoveText,
   placedMoves,
   plannedFiles,
-  priorityHold,
   priorityHoldLine,
+  priorityHoldMaxH,
+  priorityLapseLine,
   priorityMode,
   priorityRank,
   projectedFinish,
   reach,
   resortLine,
   resortQueue,
+  timedPriorityHold,
   unstarted,
 } from './spawn-order.mjs';
 import {
@@ -4120,6 +4123,8 @@ const budgetFiles = (key) => {
 // (spawn-order.mjs priorityHold).
 const PRIORITY_ROW = E.CONFIG_ROWS['queue-priority'].row;
 const PRIORITY = priorityMode(E.configValue('queue-priority'), PRIORITY_ROW);
+const PRIORITY_MAX_ROW = E.CONFIG_ROWS['priority-hold-max-h'].row;
+const PRIORITY_MAX = priorityHoldMaxH(E.configValue('priority-hold-max-h'), PRIORITY_MAX_ROW);
 let priorityOrder = [];
 try { priorityOrder = priorityOf(E.configValues('jira-priority')).order; } catch { /* no readable §4 Priority: every ticket ranks the same */ }
 const rankOfKey = new Map();
@@ -4272,6 +4277,7 @@ const RESORT = movesPlaced(configOr('placed-order')) ? (() => {
 })() : { ...resortQueue(Object.values(fresh.tickets), resortOpts), placedMoved: [] };
 const orderLines = [];
 if (PRIORITY.bad) orderLines.push(PRIORITY.bad);
+if (PRIORITY.mode === 'soft' && PRIORITY_MAX.bad) orderLines.push(PRIORITY_MAX.bad);
 if (RESORT.changed) {
   const placedNow = new Set(RESORT.placedMoved.map((m) => m.key));
   for (const m of RESORT.placedMoved) {
@@ -6659,6 +6665,19 @@ for (const x of Object.values(fresh.tickets)) for (const p of blockersOf(x)) (bl
 const firstFor = {};
 for (const { t, h } of handoffFronts()) for (const k of h.front) (firstFor[k] ??= new Set()).add(t.key);
 const heldBehind = (x, handoffs) => budgetHolds(x).some((h) => h.handoff.some((k) => handoffs.has(k)));
+// A higher ticket held anyway holds a lower one for a shared file only while it may start soon.
+const startsSoon = (k) => startsSoonOf(fresh.tickets[k], collidesWithRunning);
+// Each ticket's recorded holds (priority_holds, spawn-order.mjs timedPriorityHold), less those whose
+// higher ticket has started or left the queue since.
+const holdsLive = (t) => Object.fromEntries(Object.entries(t.priority_holds ?? {})
+  .filter(([h]) => fresh.tickets[h] && unstarted(fresh.tickets[h]) && !startedNow.has(h)));
+const setHolds = (t, rec) => {
+  const next = Object.keys(rec).length ? rec : null;
+  if (JSON.stringify(next) === JSON.stringify(t.priority_holds ?? null)) return;
+  t.priority_holds = next;
+  if (!DRY) q('set', t.key, `priority_holds=${next ? JSON.stringify(next) : 'null'}`);
+};
+for (const x of Object.values(fresh.tickets)) if (x.priority_holds) setHolds(x, holdsLive(x));
 const priorityHeldBy = (t, ahead) => {
   if (PRIORITY.mode === 'off' || !unstarted(t) || toResume(t) || toHandoff(t)) return null;
   const mine = firstFor[t.key];
@@ -6668,8 +6687,11 @@ const priorityHeldBy = (t, ahead) => {
   const pool = priorityPool(t, ahead, { local: (memStop ? 0 : localSlots) - attempts, cloud: cloudSlots - cloudAttempts,
     localSpare: LOCAL_SPARE, personUse: PERSON.on, able: cloudStartable, slotless });
   if (!pool) return null;
-  return priorityHold(t.key, { mode: PRIORITY.mode, rank: heldRankOf, waiting, pending: pool.pending, free: pool.free, files: budgetFiles,
-    blocks: (a, b) => reach(a, blockerSucc[a] ?? [], blockerSucc).has(b) });
+  const { hold, holds, lapsed } = timedPriorityHold(t.key, { mode: PRIORITY.mode, rank: heldRankOf, waiting, pending: pool.pending, free: pool.free, files: budgetFiles,
+    blocks: (a, b) => reach(a, blockerSucc[a] ?? [], blockerSucc).has(b), soon: startsSoon }, { holds: holdsLive(t), now: PASS_AT, maxH: PRIORITY_MAX.hours });
+  setHolds(t, holds);
+  for (const l of lapsed) report.waits.push(priorityLapseLine(t.key, l, PRIORITY_MAX.hours, PRIORITY_MAX_ROW));
+  return hold;
 };
 for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const t = step.item;

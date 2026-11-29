@@ -2,12 +2,13 @@
 // layer: L1
 // covers: desk/bin/spawn-order.mjs desk/bin/queue-writer.mjs desk/bin/config-schema.mjs desk/bin/pass/shared.mjs
 import { resortQueue, resortLine, chainName, placedMoves, projectedFinish, placedMoveText, placedMoveRecord, placedLanded, movesPlaced, moveThresholdMin, FALLBACK_SLOT_HOURS,
-  priorityMode, priorityRank, priorityHold, priorityHoldLine, inheritedRank, deferringOrder } from '../desk/bin/spawn-order.mjs';
+  priorityMode, priorityRank, priorityHold, priorityHoldLine, inheritedRank, deferringOrder,
+  timedPriorityHold, priorityHoldMaxH, priorityLapseLine } from '../desk/bin/spawn-order.mjs';
 import { ROWS } from '../desk/bin/config-schema.mjs';
 import { readFileSync } from 'node:fs';
 import { layOrder, laidOrder, applySet } from '../desk/bin/queue-writer.mjs';
 import { blockersOf } from '../desk/bin/queue-states.mjs';
-import { priorityPool } from '../desk/bin/pass/shared.mjs';
+import { priorityPool, startsSoon } from '../desk/bin/pass/shared.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -227,6 +228,60 @@ t('#1623 a chain is named for the file, or its folder for a SKILL.md', `${chainN
   t('#1624 a higher priority holds nothing of its own, nor one of the same priority', priorityHold('HI', { mode: 'strict', rank, files: () => [], waiting: ['HI', 'LO', 'X'] }), null);
   t('#1624 a ticket that blocks a higher one is never held by it, even at strict', hold('LO', 'strict', { blocks: (a, b) => a === 'LO' && b === 'HI' }), null);
   t('#1624 the held ticket\'s line names the higher one and the row', priorityHoldLine('LOF', hold('LOF', 'soft', { pending: new Set() }), 'soft'), 'LOF: waits for HI, a higher priority (§3b "Queue order: priority" soft: it is held, and shares f)');
+}
+{
+  // H (P0) and L (P1) share f; H is held anyway (not pending this pass).
+  const rank = (k) => ({ H: 0, H2: 0 }[k] ?? 1);
+  const files = { H: ['f'], H2: ['f'], L: ['f'] };
+  const tickets = {
+    blocked: tk('H', { state: 'parked', park: { kind: 'hold' }, held_by: 'R' }),
+    releasedBlocker: tk('H', { held_by: null }),
+    asked: tk('H', { state: 'parked', park: { kind: 'question', question: '?' } }),
+    open: tk('H', { open_questions: 1 }),
+    cycle: tk('H', { cycle_link: 'L' }),
+    ready: tk('H'),
+  };
+  const soonOf = (x, collides = () => false) => (k) => (k === 'H' ? startsSoon(x, collides) : true);
+  const opts = (x, more) => ({ mode: 'soft', rank, files: (k) => files[k] ?? [], waiting: ['H', 'L'], pending: new Set(), free: 1, soon: soonOf(x), ...more });
+  t('DS-1180 AC1 soft: L is not held by a higher H behind an unmerged blocker', priorityHold('L', opts(tickets.blocked)), null);
+  t('DS-1180 AC1 a released blocker (held_by null) leaves H able to start soon', startsSoon(tickets.releasedBlocker, () => false), true);
+  t('DS-1180 AC2 soft: L is not held by a higher H with a live park or an open question',
+    [tickets.asked, tickets.open, tickets.cycle].map((x) => priorityHold('L', opts(x))).join(','), ',,');
+  t('DS-1180 AC3 soft: L is not held by a higher H held by a collision with a running ticket', priorityHold('L', opts(tickets.ready, { soon: soonOf(tickets.ready, () => true) })), null);
+  const NOW = '2026-11-29T10:00:00.000Z';
+  const ago = (h) => new Date(Date.parse(NOW) - h * 3_600_000).toISOString();
+  const timed = (holds, more = {}, maxH = 2) => timedPriorityHold('L', opts(tickets.ready, more), { holds, now: NOW, maxH });
+  const first = timed(undefined);
+  t('DS-1180 AC4 soft: L is held by an H that may start soon, and the record names H and when the hold began',
+    `${first.hold?.key} ${JSON.stringify(first.holds)} ${first.lapsed.length}`, `H {"H":{"since":"${NOW}"}} 0`);
+  t('DS-1180 AC4 a later pass inside the limit keeps the hold and its start', JSON.stringify(timed({ H: { since: ago(1) } }).holds), `{"H":{"since":"${ago(1)}"}}`);
+  const lapse = timed({ H: { since: ago(3) } });
+  t('DS-1180 AC5 past the limit L may start, and one line names H and the hours held',
+    `${lapse.hold} ${JSON.stringify(lapse.holds)} ${lapse.lapsed.map((l) => priorityLapseLine('L', l, 2)).join(' | ')}`,
+    `null {"H":{"since":"${ago(3)}","released":"${NOW}"}} L: no longer waits for H, a higher priority: held 3.0 h, past §3b "Queue order: priority hold limit (hours)" (2 h)`);
+  const again = timed(lapse.holds);
+  t('DS-1180 AC6 a later pass reading the released pair does not hold L by H again, nor says it again', `${again.hold} ${again.lapsed.length}`, 'null 0');
+  const two = timedPriorityHold('L', { ...opts(tickets.ready), waiting: ['H', 'H2', 'L'] }, { holds: { H: { since: ago(3) } }, now: NOW, maxH: 2 });
+  t('DS-1180 AC6 a release is for that pair: another higher ticket still holds L, its own clock started', `${two.hold?.key} ${two.holds.H2?.since === NOW} ${two.lapsed.map((l) => l.key)}`, 'H2 true H');
+  t('DS-1180 a limit of 0 never lapses', timed({ H: { since: ago(300) } }, {}, 0).hold?.key, 'H');
+  t('DS-1180 a hold for a slot is not timed or recorded', JSON.stringify(timed({}, { pending: new Set(['H']) }).holds), '{}');
+  t('DS-1180 AC7 an unset or TODO row is 2 hours; 0 and none never lapse; a bad one is said and read as 2',
+    [undefined, '', 'TODO', '`3`', '0', 'none', '1.5'].map((v) => priorityHoldMaxH(v).hours).join(' ') + ` | ${priorityHoldMaxH('soon').hours} ${priorityHoldMaxH('soon').bad}`,
+    '2 2 2 3 0 0 1.5 | 2 config §3b "Queue order: priority hold limit (hours)" is "soon" — want a number of hours, or 0 to never lapse; read as 2');
+  const row = ROWS.find((e) => e.id === 'priority-hold-max-h');
+  t('DS-1180 AC7 the schema has the §3b row, default 2', `${row?.section} ${row?.label} ${row?.default}`, '3b Queue order: priority hold limit (hours) 2');
+  const tmpl = readFileSync(new URL('../desk-config.md', import.meta.url), 'utf8').split('\n').find((l) => l.startsWith('| Queue order: priority hold limit (hours) |'));
+  t('DS-1180 AC7 the template\'s row recommends 2', tmpl?.split('|')[2].trim(), '`2`');
+  const strict = timedPriorityHold('L', opts(tickets.blocked, { mode: 'strict' }), { holds: { H: { since: ago(9), released: ago(5) } }, now: NOW, maxH: 2 });
+  t('DS-1180 AC8 strict holds as today: behind a blocked H, past the limit, released or not, and records nothing',
+    `${strict.hold?.key} ${JSON.stringify(strict.holds)} ${strict.lapsed.length}`, `H {"H":{"since":"${ago(9)}","released":"${ago(5)}"}} 0`);
+  // The 29 Nov shape: R running, P0 H blocked by R, 13 ready P1s each sharing a file with H.
+  const q = { R: tk('R', { state: 'running', spawned_at: ago(5) }), H: tickets.blocked };
+  const lows = Array.from({ length: 13 }, (_, i) => `P${i}`);
+  const shape = Object.fromEntries([['H', ['a', 'b', 'c']], ...lows.map((k, i) => [k, [['a', 'b', 'c'][i % 3], `own${i}`]])]);
+  const held = lows.filter((k) => priorityHold(k, { mode: 'soft', rank: (x) => (x === 'H' ? 0 : 1), files: (x) => shape[x] ?? [], waiting: ['H', ...lows], pending: new Set(lows.filter((x) => x !== k)), free: 9,
+    soon: (x) => startsSoon(q[x] ?? tk(x), () => false) }));
+  t('DS-1180 the 29 Nov shape: none of 13 P1s sharing files with a P0 behind a running blocker is held', held.length, 0);
 }
 {
   t('#1624 AC1 AC5 the row reads strict, soft and off', ['strict', 'soft', 'off', '`Strict`'].map((v) => priorityMode(v).mode).join(' '), 'strict soft off strict');

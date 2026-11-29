@@ -8,6 +8,7 @@ import { FOLLOW_ON_MAX } from '../harvest.mjs';
 import { ownedIds } from '../spine-check.mjs';
 import { evaluateGate, stateFailing, loginIn } from '../gate.mjs';
 import { LIVE_READ_FORMS } from '../config-schema.mjs';
+import { blockersOf } from '../queue-states.mjs';
 
 // ---- the snapshot ---------------------------------------------------------
 // The session registry (claude-logins.mjs readRegistry) as a phase reads it. A failed read must never
@@ -360,6 +361,11 @@ export function priorityPool(t, ahead, { local, cloud, localSpare = false, perso
   const pending = ahead.filter((x) => x.key !== t.key && !toResume(x) && !toHandoff(x) && !slotless(x) && (!toCloud || able(x)));
   return { where: place.where, free: toCloud ? cloud : local, pending: new Set(pending.map((x) => x.key)) };
 }
+// Whether a higher ticket `t` held anyway may start soon, so it holds a lower one for a shared file
+// (spawn-order.mjs priorityHold `soon`): triaged, with no unmerged blocker, open question or blocker cycle
+// to settle, and `collides(t)` (the pass's collision with a running ticket) false. A park is not triaged.
+export const startsSoon = (t, collides) => !!t && t.state === 'triaged' && !blockersOf(t).length && (t.open_questions ?? 0) === 0
+  && !keysOf(t.cycle_link).length && !collides(t);
 // The `failed=` field pass.mjs markFailed sets on a failed ticket: why, when, and the error subtype its
 // session ended with where there is one, which the ticket ledger's failed event records.
 export const failedField = (why, { subtype = null, at = new Date().toISOString() } = {}) =>

@@ -261,27 +261,68 @@ export function inheritedRank(tickets, rank) {
 //   files    key -> the files its work collides on
 //   blocks   (a, b) -> true where a holds b through blocker links: a higher ticket `key` itself holds
 //            never holds it, or neither would start
+//   soon     h -> whether a higher ticket held anyway may start soon: not behind an unmerged blocker,
+//            a park or an open question, nor colliding with a running ticket. Soft only
+//   released h -> whether `key`'s hold behind h has lapsed (timedPriorityHold). Soft only
 // strict: any higher ticket waiting holds it. soft: one only where it would lose time, so `key` may
 // take a slot that would otherwise sit idle: the higher ones that may still start this pass hold it only
-// when they would need its slot, and one held anyway only where `key` shares a file with it. A hold for
-// a slot is `defer`: a higher ticket counted as pending may still be refused at spawn without taking a
-// slot, so the caller tries `key` again once every pending one has been tried (its pending then empty).
+// when they would need its slot, and one held anyway only where it may start soon and `key` shares a
+// file with it. A hold for a slot is `defer`: a higher ticket counted as pending may still be refused at
+// spawn without taking a slot, so the caller tries `key` again once every pending one has been tried
+// (its pending then empty).
 // -> { key: the higher ticket, why, defer? } or null
-export function priorityHold(key, { mode, rank, waiting, pending = new Set(), free = 1, files, blocks = () => false }) {
+export function priorityHold(key, { mode, rank, waiting, pending = new Set(), free = 1, files, blocks = () => false, soon = () => true, released = () => false }) {
   if (mode === 'off') return null;
-  const higher = [...waiting].filter((h) => h !== key && rank(h) < rank(key) && !blocks(key, h));
+  const higher = [...waiting].filter((h) => h !== key && rank(h) < rank(key) && !blocks(key, h) && (mode === 'strict' || !released(h)));
   if (!higher.length) return null;
   if (mode === 'strict') return { key: higher[0], why: 'strict: a lower priority never starts first' };
   const before = higher.filter((h) => pending.has(h));
   if (before.length && before.length >= free) return { key: before[0], why: 'it may start this pass, and needs the slot', defer: true };
   const mine = new Set(files(key));
   for (const h of higher) {
-    if (pending.has(h)) continue;
+    if (pending.has(h) || !soon(h)) continue;
     const f = files(h).find((x) => mine.has(x));
     if (f) return { key: h, why: `it is held, and shares ${f}` };
   }
   return null;
 }
+
+// Config §3b "Queue order: priority hold limit (hours)": how long a soft priority hold for a shared file may hold a
+// ticket. A number of hours; `0` or `none` never lapses; unset (missing, blank, TODO) is 2, and anything
+// else is said and read as 2. -> { hours, bad: null | message }
+export const DEFAULT_PRIORITY_HOLD_H = 2;
+export function priorityHoldMaxH(raw, row = 'Queue order: priority hold limit (hours)') {
+  const v = String(raw ?? '').trim().replace(/^`|`$/g, '').toLowerCase();
+  if (v === '' || /^todo\b/.test(v)) return { hours: DEFAULT_PRIORITY_HOLD_H, bad: null };
+  if (v === 'none') return { hours: 0, bad: null };
+  if (/^\d+(\.\d+)?$/.test(v)) return { hours: Number(v), bad: null };
+  return { hours: DEFAULT_PRIORITY_HOLD_H, bad: `config §3b "${row}" is "${raw}" — want a number of hours, or 0 to never lapse; read as ${DEFAULT_PRIORITY_HOLD_H}` };
+}
+
+// priorityHold with a time bound, at soft. `holds` is the held ticket's record (`priority_holds`,
+// { [higher key]: { since, released? } }): a shared-file hold starts its entry at `now`, and one older
+// than `maxH` hours (0: never) is released, so that higher ticket holds it no more while the entry stays.
+// The caller drops an entry once its higher ticket has started, and a requeue drops them all.
+// -> { hold: priorityHold's, holds: the record as it should now be, lapsed: [{ key, hours }] released now }
+export function timedPriorityHold(key, opts, { holds = {}, now, maxH = DEFAULT_PRIORITY_HOLD_H }) {
+  const rec = { ...(holds ?? {}) };
+  const lapsed = [];
+  const released = (h) => !!rec[h]?.released;
+  for (;;) {
+    const hold = priorityHold(key, { ...opts, released });
+    if (!hold || hold.defer || opts.mode !== 'soft') return { hold, holds: rec, lapsed };
+    const since = rec[hold.key]?.since;
+    if (!since) { rec[hold.key] = { since: now }; return { hold, holds: rec, lapsed }; }
+    const hours = (Date.parse(now) - Date.parse(since)) / 3_600_000;
+    if (!(maxH > 0) || !(hours > maxH)) return { hold, holds: rec, lapsed };
+    rec[hold.key] = { since, released: now };
+    lapsed.push({ key: hold.key, hours });
+  }
+}
+
+// The pass's line for a hold timedPriorityHold released.
+export const priorityLapseLine = (key, lapse, maxH, row = 'Queue order: priority hold limit (hours)') =>
+  `${key}: no longer waits for ${lapse.key}, a higher priority: held ${lapse.hours.toFixed(1)} h, past §3b "${row}" (${maxH} h)`;
 
 // The pass's spawn loop order: `list`, with each entry deferred while it is read pushed onto the end
 // and read again there. Yields { item, ahead, deferred, defer } per entry: `ahead` the entries not
