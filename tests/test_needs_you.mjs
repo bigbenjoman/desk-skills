@@ -3516,9 +3516,9 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('#925 desk-q shows it waiting, and counts only the one the person settles', `${r925.rows.find((x) => x.t.key === 'R-1').k} ${N.needsCount(r925).shown}`, 'waiting 1');
 }
 
-// #1540: a fix try's worker parked on a person's sign-off, waiting on that check passing on its red PR.
+// A fix try's worker parked on a person's sign-off, waiting on that check passing on its red PR.
 // Only the person turns that check green, so the park is theirs; one waiting on a merge alone still waits,
-// and its row names the park, not the fix try's repair.
+// though its question mentions an approval in passing, and its row names the park, not the fix try's repair.
 {
   const checks = ['Verify script sign-off', 'unit', 'lint'];
   const fixPark = (question, cw) => ({ ...parked('A', 30, question), branch: 'fix/F-1', result: { pr: 1098 },
@@ -3527,6 +3527,7 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   put('i1540', { port: 4697, beat: 1, supervised: true, tickets: {
     'F-1': fixPark(signOff, { kind: 'checks-pass', pr: 1098, checks: ['Verify script sign-off'] }),
     'F-2': fixPark('Should F-2 wait for PR #995 to merge first?', { kind: 'pr-merged', pr: 995 }),
+    'F-3': fixPark('PR #995 is approved; waiting for it to merge', { kind: 'pr-merged', pr: 995 }),
   } });
   const r1540 = () => loadRepos().find((r) => r.name === 'i1540');
   const groupOf1540 = (key) => { let g = null; for (const l of strip(repoScreen(r1540(), { width: 200 })).split('\n')) { const h = l.match(/^ {2}(Needs you|Put off|Waiting|Ready|Running|Merging) · \d+$/); if (h) g = h[1]; else if (new RegExp(`^ +\\S+ {2}${key} `).test(l)) return g; } return null; };
@@ -3537,6 +3538,7 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   const waitRow = strip(repoScreen(r1540(), { width: 200 })).split('\n').find((l) => / F-2 /.test(l)) ?? '';
   t('#1540 a parked fix try waiting on a merge names that wait, not a worker repairing it', `${groupOf1540('F-2')} ${waitRow.includes('waiting on PR #995 merged')} ${/repairs it/.test(waitRow)}`, 'Waiting true false');
   const rec = N.record({ word: 'i1540', ticket: 'F-1', action: 'resume', text: 'signed off, carry on' });
+  t('#1540 a parked fix try that only mentions an approval in passing still waits', `${N.collect({ word: 'i1540' }).items.some((i) => i.t.key === 'F-3')} ${groupOf1540('F-3')}`, 'false Waiting');
   t('#1540 AC3 a resume on it answers the park, not "no longer waiting on you"', `${rec.ok} ${/no longer waiting on you/.test(rec.line)} ${queueOf('i1540').tickets['F-1'].state}`, 'true false triaged');
 }
 

@@ -25,7 +25,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { answerEntriesSince } from './handoff.mjs';
-import { CLEARS_WHEN_FORMS, describeCond, personClears, recorded, restating } from './clears-when.mjs';
+import { CLEARS_WHEN_FORMS, asksStep, describeCond, personClears, recorded, restating } from './clears-when.mjs';
 import { acceptCall } from './accept-gaps.mjs';
 import { needsSession, planPark, leftPark, personOnlyStep, LEFT_PREFIX, moveTargetsOf, targetsText, moveOffer, openUnknowns } from './batch-state.mjs';
 import { questionKey, readRegister, lookup } from './not-now.mjs';
@@ -173,9 +173,12 @@ export function presort(items, state = null) {
     } else if (item.kind === 'parked' && item.restate != null) {
       ask.push(item);
     } else if (item.kind === 'parked' && item.clears && personClears(JSON.parse(item.clears), item.text)) {
-      hand.push({ item, why: JSON.parse(item.clears).kind === 'file-exists'
-        ? `waits on a file only the person makes (${describeCond(JSON.parse(item.clears))}): a pass requeues it once the file is there`
-        : 'waits on issue links only the person makes: a pass records it done again once each is on Jira' });
+      const c = JSON.parse(item.clears);
+      hand.push({ item, why: c.kind === 'links-made'
+        ? 'waits on issue links only the person makes: a pass records it done again once each is on Jira'
+        : c.kind === 'file-exists' && (c.person === true || asksStep(item.text))
+          ? `waits on a file only the person makes (${describeCond(c)}): a pass requeues it once the file is there`
+          : `waits on an approval or sign-off only the person gives (${describeCond(c)}): a pass requeues it once that holds` });
     } else if (item.kind === 'parked' && item.clears) {
       waits.push(item);
     } else if (item.kind === 'parked' && personOnlyStep(item.text) && !(state && item.since && answered(state, { ticket: item.ticket, at: item.since }))) {
