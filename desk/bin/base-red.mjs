@@ -34,7 +34,7 @@ import { runsState, FAILED } from './failure-class.mjs';
 import { readLog } from './merge-log.mjs';
 import { execGit } from './remote-git.mjs';
 import { openCache } from './read-cache.mjs';
-import { stepFailed } from './gate.mjs';
+import { stepFailed, runnerFault } from './gate.mjs';
 import { runIdFrom } from './evidence.mjs';
 
 export const FILE = 'base-red.json';
@@ -252,10 +252,27 @@ export function timedOut(view, notes = () => null) {
     return Array.isArray(lines) && lines.some((x) => TIMEOUT_LINE.test(String(x?.message ?? '')));
   }).map((j) => j.name);
 }
+// The failed jobs of a run its runner lost or killed (gate.mjs runnerFault), as [{ job, why }], where every
+// other failed job is accounted for: one of `explained` (its timeouts), or a red check's own job (`gates`)
+// that started once every other job of the run had ended (skipped ones aside), as a summary gate failing
+// only because the jobs it needs did. [] otherwise. notes(jobId): the job's annotations as GitHub gives them.
+export function runnerLost(view, notes = () => null, gates = [], explained = []) {
+  const jobs = Array.isArray(view?.jobs) ? view.jobs : [];
+  const lost = [], rest = [];
+  for (const j of jobs.filter((x) => String(x?.conclusion ?? '').toLowerCase() === 'failure')) {
+    const why = j?.databaseId ? runnerFault(notes(j.databaseId), j) : null;
+    if (why) lost.push({ job: j.name, why });
+    else if (!explained.includes(j?.name)) rest.push(j);
+  }
+  if (!lost.length || !rest.every((j) => gates.includes(j?.name))) return [];
+  const others = jobs.filter((j) => !rest.includes(j) && String(j?.conclusion ?? '').toLowerCase() !== 'skipped');
+  const ended = Math.max(...others.map((j) => Date.parse(j?.completedAt)));
+  return Number.isFinite(ended) && rest.every((j) => Date.parse(j?.startedAt) >= ended) ? lost : [];
+}
 // The runs a red base's checks failed in, re-run once before its repair is admitted where the runner
 // failed them and not the code, as a PR's red check classed runner or resource is (fix-tries.mjs): a
-// setup step failed in it, a job of it timed out, or every red check is a §4 Known flaky check (flaky:
-// their names).
+// setup step failed in it, a job of it timed out, its runner was lost or killed (runnerLost), or every
+// red check is a §4 Known flaky check (flaky: their names).
 // reran: the run ids already re-run for a red base (a rerun keeps its run's id, and a rerun still going
 // can read the base green and start a new spell, so the ids and not the spell say a rerun was had).
 // view(id): the run's jobs, null unread; notes(jobId): a job's annotations; status(id): { status,
@@ -282,17 +299,22 @@ export function baseRerun(r, { reran = [], view, status, perm, notes = () => nul
     if (again.length) return { admit: true, why: `re-run once already, run${plural(again)} ${again.join(', ')} failed again` };
     if (!fresh.length) return { wait: `its re-run of run${plural(had)} ${had.join(', ')} passed, so no repair is admitted while the merge driver reads ${r.branch} again` };
   }
-  // Why each run reads as the runner's, not the code's: a setup step, a timeout, or only known flaky checks.
+  // Why each run reads as the runner's, not the code's: a setup step, a timeout, a lost runner, or only known flaky checks.
   const allFlaky = (r.checks ?? []).length > 0 && r.checks.every((c) => flaky.includes(c.name));
   const outs = [];
+  const read = new Map();
+  const note = (id) => { if (!read.has(id)) read.set(id, notes(id)); return read.get(id); };
+  const gates = (r.checks ?? []).map((c) => c.name);
   const why = fresh.map((x) => {
     // Read even for a flaky check, so a timeout on one is kept, and a second inside the window caught.
     const v = view(x);
-    const out = timedOut(v, notes);
+    const out = timedOut(v, note);
     outs.push(...out);
     if (allFlaky) return 'a §4 Known flaky check';
     const setup = setupFailed(v);
-    return [...(setup.length ? [`a setup step (${[...new Set(setup)].map((n) => `"${n}"`).join(', ')})`] : []), ...(out.length ? [`a timeout (${[...new Set(out)].map((n) => `"${n}"`).join(', ')})`] : [])].join(' and ');
+    const lost = runnerLost(v, note, gates, out);
+    return [...(setup.length ? [`a setup step (${[...new Set(setup)].map((n) => `"${n}"`).join(', ')})`] : []), ...(out.length ? [`a timeout (${[...new Set(out)].map((n) => `"${n}"`).join(', ')})`] : []),
+      ...(lost.length ? [`a runner fault (${lost.map((l) => `"${l.job}": ${l.why}`).join(', ')})`] : [])].join(' and ');
   });
   if (!why.every(Boolean)) return { admit: true };
   const recent = new Set(timeouts.filter((t) => t?.job && now - Date.parse(t.at) < TIMEOUT_AGAIN_MS).map((t) => t.job));

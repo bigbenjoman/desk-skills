@@ -257,15 +257,22 @@ const notesOf = (n) => header + Array.from({ length: n }, (_, i) => `- [X-${i + 
 const P = '/state/batch-notes.md';
 t('DS-362 AC3 notes below the cap unchanged', capNotes(notesOf(3), P, 1000), notesOf(3));
 const at = notesOf(20);
-t('DS-362 AC3 notes exactly at the cap unchanged', capNotes(at, P, at.length), at);
+t('DS-362 AC3 notes exactly at the cap unchanged', capNotes(at, P, Buffer.byteLength(at)), at);
 const cut = capNotes(notesOf(600), P, 4000);
 t('DS-362 AC1 notes above the cap cut within it', cut.length <= 4000, true);
 t('DS-362 AC2 the header kept', cut.startsWith(header), true);
 t('DS-362 AC2 the newest entry kept', cut.includes('- [X-600] note 600 '), true);
 t('DS-362 AC2 the oldest entry cut', cut.includes('- [X-1] note 1 '), false);
-t('DS-362 AC2 the full file named', cut.trimEnd().endsWith(`every note is in ${P}: grep it]`), true);
-t('DS-362 a header over the cap is cut within it', capNotes(`${'x'.repeat(5000)}\n- [X-1] y\n`, P, 1000).length <= 1000, true);
-t('DS-362 MAX_NOTES is the default cap', capNotes(notesOf(1000), P).length <= MAX_NOTES, true);
+t('DS-362 AC2 the full file named', cut.trimEnd().endsWith('every note is in batch-notes.md in the batch\'s state directory (desk-env paths prints it as DESK_STATE): grep it]'), true);
+t('DS-362 a header over the cap is cut within it', Buffer.byteLength(capNotes(`${'x'.repeat(5000)}\n- [X-1] y\n`, P, 1000)) <= 1000, true);
+t('DS-362 MAX_NOTES is the default cap', Buffer.byteLength(capNotes(notesOf(1000), P)) <= MAX_NOTES, true);
+// issue-1833: notes with a multi-byte header, cut under paths of every length up to 260 characters.
+const mbNotes = `# Batch notes\n\n## MEMORY — mandatory\n\n${Array.from({ length: 600 }, (_, i) => `- [X-${i + 1}] note ${i + 1} padded to a realistic length\n`).join('')}`;
+const cutAt = (n) => capNotes(mbNotes, `/${'d'.repeat(n)}/state/batch-notes.md`, 4000);
+const lens = Array.from({ length: 261 }, (_, n) => n);
+t('issue-1833 AC1 the cut is the same whatever the path\'s length', lens.every((n) => cutAt(n) === cutAt(0)), true);
+t('issue-1833 the cut is within the cap in bytes, not characters', Buffer.byteLength(cutAt(0)) <= 4000 && Buffer.byteLength(cutAt(0)) > 3900, true);
+t('issue-1833 a cut never splits a character', capNotes(`${'é'.repeat(3000)}\n- [X-1] y\n`, P, 1001).includes('�'), false);
 
 // DS-422: §4 State checks.
 const sc = (items) => JSON.stringify(parseStateChecks(items));
