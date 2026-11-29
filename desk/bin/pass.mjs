@@ -291,6 +291,7 @@ import {
 } from './conflict-record.mjs';
 import {
   answered,
+  answers,
   samePark,
 } from './decider.mjs';
 import {
@@ -596,6 +597,7 @@ import {
   writeHoldAsks,
 } from './new-holds.mjs';
 import {
+  NOT_NOW,
   clearPutOff,
   lookup,
   parseInputs,
@@ -3100,11 +3102,19 @@ const CLEARS_HANDLERS = {
   requeue: (a) => qRun(['requeue', a.key]),
   'lift-put-off': (a) => clearPutOff(a.question, STATE),
 };
+// A park whose briefing holds an answer saved since it parked (needs-you record, answer.mjs), other
+// than a "not now", which puts it off rather than answering it. Read only for a park a pass would
+// check, so the briefings of every other ticket are never opened.
+const answeredPark = (t) => {
+  if (t.state !== 'parked' || !t.park?.since || !recorded(t.park.clears_when)) return false;
+  try { return answers(STATE, { ticket: t.key, at: t.park.since }).some((a) => !NOT_NOW.test(a.text)); } catch { return false; }
+};
 const runClears = (onBase) => runSteps({
   name: onBase ? 'parks waiting on the base' : 'parks whose condition cleared',
   snapshot: () => {
     const { tickets } = queue();
-    return { tickets, onBase, dry: DRY, passAt: PASS_AT, putOff: new Set(Object.values(tickets).filter(putOff).map((t) => t.key)) };
+    return { tickets, onBase, dry: DRY, passAt: PASS_AT, putOff: new Set(Object.values(tickets).filter(putOff).map((t) => t.key)),
+      answered: new Set(Object.values(tickets).filter(answeredPark).map((t) => t.key)) };
   },
   decide: decideClears,
   handlers: CLEARS_HANDLERS,
@@ -6077,7 +6087,7 @@ async function spawnHandoff(t, pick) {
   }
   if (pre.failure) { logPreflight(t.key, pre.cost); return fail(`preflight failed —\n${pre.failure}`); }
   const memWhy = memHeld(t.key);
-  if (memWhy) { logPreflight(t.key, pre.cost); report.waits.push(`${t.key}: ${memWhy}; the handoff waits for the next pass`); return undefined; }
+  if (memWhy) { logPreflight(t.key, pre.cost); handoffMemHeld.set(t.key, memWhy); report.waits.push(`${t.key}: ${memWhy}; the handoff waits for the next pass`); return undefined; }
   const sid = E.uuid();
   const port = await freePort(t);
   E.rotateRound(t.key);
@@ -6716,6 +6726,8 @@ const localOnlyAhead = (ahead) => ahead.filter((x) => !cloudStartable(x) && !slo
 const loopFrom = { attempts, running: localKeys().length };
 // The memory share a local start was refused: no later local ticket starts this pass, though a cloud one may.
 let memStop = false;
+// The pending handoffs whose own memory share was refused this pass, with why (spawnHandoff).
+const handoffMemHeld = new Map();
 // Priority (§3b "Queue order: priority"): an unstarted ticket waits while a higher-priority unstarted one
 // would lose time by its start (spawn-order.mjs priorityHold); `startedNow` are those this loop started.
 // A ticket held only for a slot a pending higher one needs is deferred, not skipped: read again after
@@ -9126,16 +9138,44 @@ runPhase({
 // ---- deadlines -----------------------------------------------------------
 // Each wait a ticket is in, read once this pass's PR reads, undrafts and spawns are made, with its
 // deadline; one past it is escalated once (pass/deadlines.mjs). A pending handoff a running ticket's
-// files hold back waits on that collision, by name, with no deadline while it lasts.
+// files hold back waits on that collision, by name, with no deadline while it lasts. With config §3b
+// "Requeue an unstarted handoff" on (unset is on), one past its deadline that nothing holds is requeued
+// once: what holds it this pass is any hold on every spawn (eligibility's `held`: maintenance, a usage
+// limit or pacing, memory harm, the budget), the batch base holding every spawn, a usage limit met
+// mid-pass, low memory or its own memory share refused, the repo's shared cap unlocked, or the test-lock
+// queue holding it for the next pass.
+const HANDOFF_REQUEUE = (() => { try { return String(E.configValue('handoff-requeue') ?? 'on').trim().replace(/^`|`$/g, '').toLowerCase() !== 'off'; } catch { return true; } })();
+// Pacing holds no fix try, which stays spawnable under it.
+const handoffHoldOf = (key) => (held === PACE_HELD && spawnable.some((r) => r.key === key) ? null : held)
+  ?? (baseHold ? 'the batch base holds every spawn this pass'
+    : USAGE_HOLD || usageStop ? 'a usage limit holds every spawn and resume'
+    : lowMemory || memStop ? 'available memory holds new workers'
+    : handoffMemHeld.get(key) ?? (repoUnlocked ? repoLine : lockQueueHeld.includes(key) ? 'the test-lock queue holds it for the next pass' : null));
 runPhase({
   name: 'deadlines',
   snapshot: () => {
     const tickets = queue().tickets;
-    const collisionHeld = Object.fromEntries(Object.values(tickets).filter((t) => t.state === 'triaged' && toHandoff(t))
-      .map((t) => [t.key, collisionHolds(t)]).filter(([, c]) => c));
-    return { tickets, at: PASS_AT, dry: DRY, slotHeld: SLOT_HELD, collisionHeld };
+    const pending = Object.values(tickets).filter((t) => t.state === 'triaged' && toHandoff(t));
+    const collisionHeld = Object.fromEntries(pending.map((t) => [t.key, collisionHolds(t)]).filter(([, c]) => c));
+    const handoffHolds = Object.fromEntries(pending.map((t) => [t.key, handoffHoldOf(t.key)]).filter(([, why]) => why));
+    return { tickets, at: PASS_AT, dry: DRY, slotHeld: SLOT_HELD, collisionHeld, handoffRequeue: HANDOFF_REQUEUE, handoffHolds };
   },
-  decide: decideDeadlines, handlers: PHASE_HANDLERS, report,
+  decide: decideDeadlines,
+  handlers: {
+    ...PHASE_HANDLERS,
+    requeue: (a) => {
+      const rq = qRun(['requeue', a.key]);
+      if (rq.ok) {
+        report.recovered.push(a.line);
+        if (a.then) PHASE_HANDLERS.set(a.then);
+        // Its one line for the check-in digest, under Checked instead of asking.
+        const check = { kind: 'check', question: `Requeue ${a.key}, its handoff not started by its deadline?`, checked: 'the slot, memory, usage, lock and collision holds this pass', showed: a.line };
+        appendDecisions([decisionEntry({ decision: check, ticket: a.key, run: `handoff-requeue:${PASS_AT}`, repo: GH_REPO, pr: null, source: 'pass' })], STATE);
+      }
+      else report.waiting.push(`${a.key}: HANDOFF NOT STARTED — past its deadline with nothing holding it, but its requeue was refused (${lastLine(rq.out)}), so the next pass tries it again; or requeue it yourself once that is settled: queue.mjs requeue ${a.key}`);
+    },
+  },
+  report,
 });
 
 // The red base as the batch's record (pass/base-gate.mjs decideBaseRed): its one line, the report's RED

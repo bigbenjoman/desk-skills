@@ -19,7 +19,7 @@ export const SCREENS = [
 
 // The pages a link opens rather than the sidebar: a ticket's is /t/<repo>/<KEY>[/<tab>], titled by its key.
 export const PAGES = [
-  { id: 'ticket', path: '/t', label: 'Ticket', title: (path) => path.split('/')[3] ?? 'Ticket' },
+  { id: 'ticket', path: '/t', label: 'Ticket', title: (path) => ticketAt(path)?.key ?? 'Ticket' },
 ];
 
 // The ticket page is read when a screen draws, not as this module loads: it imports the frame, which
@@ -34,5 +34,15 @@ export const screenAt = (path, routes) =>
 // route, or the Inbox where Desk has no such screen yet.
 export const linkTarget = (route, routes) => (typeof route === 'string' && screenAt(route, routes) ? route : '/inbox');
 
+// The sidebar screens `routes` holds, in order, Settings apart: what the sidebar, the rail and the
+// palette's Go to commands list.
+export const shownScreens = (routes) => SCREENS.filter((s) => routes[s.id] && s.id !== 'settings');
+
 // Where a ticket's page is, for a repo named `repo` (the snapshot's repos[].name).
 export const ticketPath = (repo, key) => `/t/${encodeURIComponent(repo)}/${encodeURIComponent(key)}`;
+
+// The ticket page `path` is, as { repo, key, tab }, or null where it is not one: ticketPath read back.
+export function ticketAt(path) {
+  const [, t, repo, key, tab = 'overview'] = path.split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
+  return t === 't' && repo && key ? { repo, key, tab } : null;
+}
