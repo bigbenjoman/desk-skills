@@ -57,7 +57,7 @@ export function waitKey(line) {
   const m = /^([^:]*): ([A-Z][A-Z ]*[A-Z]) — /.exec(s);
   if (!m) {
     const label = s.split(':')[0];
-    const subject = subjectOf(s.slice(label.length), label);
+    const subject = subjectOf(s.slice(label.length), label, 1);
     return subject == null ? s : `${label}\0\0${subject}`;
   }
   const pr = /PR #(\d+)/.exec(s.slice(m[0].length));
@@ -65,13 +65,14 @@ export function waitKey(line) {
 }
 
 // What a line or park with no class waits on, so rewording it keeps its id: the PR it names, else its
-// specific terms (parkTerms) where it has two or more, else null, when only its whole text tells it apart.
-export function subjectOf(text, ticket = '') {
+// specific terms (parkTerms) where it has at least `min`, else null, when only its whole text tells it
+// apart. A wait line names what it waits on, so one term is enough; a park asks a question, which takes two.
+export function subjectOf(text, ticket = '', min = 2) {
   const s = String(text ?? '');
   const pr = /\bPR #?(\d+)\b/.exec(s);
   if (pr) return `PR ${pr[1]}`;
   const terms = [...parkTerms(s, ownTerm(ticket))].sort();
-  return terms.length >= 2 ? terms.join(' ') : null;
+  return terms.length >= min ? terms.join(' ') : null;
 }
 
 // Do two parks ask the same thing? Workers word a repeat afresh each time, so past an exact match (as
@@ -275,6 +276,17 @@ export function pruneHanded(state, items, now = new Date()) {
   const age = (t) => now - Date.parse(t.gone);
   const back = [];
   let tombs = false;
+  // An entry recorded under the id an earlier key gave the same item (its ticket, kind and text) takes
+  // the item's id, so a register written before the key changed is not handed on afresh.
+  let rekeyed = false;
+  for (const [id, i] of live) {
+    if (r[id] || gone[id]) continue;
+    const old = Object.entries(r).find(([k, e]) => !live.has(k) && e.ticket === i.ticket && e.kind === i.kind && e.text === i.text);
+    if (!old) continue;
+    r[id] = { ...old[1], id };
+    delete r[old[0]];
+    rekeyed = true;
+  }
   for (const id of live.keys()) {
     const t = gone[id];
     if (!t || r[id]) continue;
@@ -304,7 +316,7 @@ export function pruneHanded(state, items, now = new Date()) {
     e.text = live.get(id).text;
     if (live.get(id).base) e.base = live.get(id).base;
   }
-  if (Object.keys(kept).length !== Object.keys(r).length || reworded.length || back.length) writeHanded(state, kept);
+  if (Object.keys(kept).length !== Object.keys(r).length || reworded.length || back.length || rekeyed) writeHanded(state, kept);
   if (tombs) writeGone(state, gone);
   return { kept, back: back.filter((e) => kept[e.id]) };
 }

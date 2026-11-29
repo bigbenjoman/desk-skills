@@ -627,7 +627,7 @@ check "DS-809 AC2: handed on and unanswered, a new base head starts one new sess
 verdict '{"status":"nothing_yet","code":10,"message":"x","waiting":[],"parked":[],"notify":false,"push":[]}'
 
 # ---- DS-1096: a wait keys on its ticket, class and subject, and leaves a 24 h tombstone ---------------
-# The real lines are this repo's supervisor log's (2026-11-28/29); each "b" is the same wait reworded.
+# Real lines from this repo's supervisor log; each "b" is the same wait reworded.
 L1='DS-1091: waits for DS-1073, a higher priority (§3b "Queue order: priority" soft: it is held, and shares desk/bin/pass.mjs)'
 L1B='DS-1091: held behind DS-1073 by the soft priority rule, as both change desk/bin/pass.mjs'
 L2='DS-1064: waits for DS-1050, a higher priority (§3b "Queue order: priority" soft: it is held, and shares desk/bin/desk-q.mjs)'
@@ -647,7 +647,7 @@ const at = (h) => new Date(t0 + h * 3600e3);
 const out = [];
 out.push(item(L1).id === item(L1B).id, waitKey(L1) === waitKey(L1B), item(L2).id !== item(L2B).id,
   item('DS-1043: PR #1632 waits on its screenshot upload').id === item('DS-1043: the screenshot upload for PR #1632 crashed twice').id,
-  park(P2) === park(P3), park(P1) !== park(P2));
+  park(P2) === park(P3), park(P2) !== park('DS-313: the spec for tests/test_pass.sh needs a fixture from DS-200 at 1a2b3c4'));
 const a = item(L1);
 const b = item(L1B);
 handItems(S, presort([a]).hand, at(0));
@@ -672,6 +672,13 @@ pruneHanded(S, [], at(31));
 const kept = !!readGone(S)[c.id];
 pruneHanded(S, [], at(31 + 7 * 24));
 out.push(kept, !readGone(S)[c.id]);
+out.push(item('DS-1091: waits for DS-1073, a higher priority').id === item('DS-1091: held behind DS-1073 by the priority rule').id,
+  item('DS-1091: waits for DS-1073, a higher priority').id !== item('DS-1091: waits for DS-1050, a higher priority').id);
+const d = item(L2B);
+writeFileSync(S + '/handed.json', JSON.stringify({ 'wait-old': { id: 'wait-old', ticket: d.ticket, kind: d.kind, text: d.text, why: 'w', at: at(40).toISOString() } }));
+const r4 = pruneHanded(S, [d], at(41));
+const rekeyed = handItems(S, presort([d]).hand, at(41));
+out.push(Object.keys(r4.kept).join() === d.id, readHanded(S)[d.id]?.at === at(40).toISOString(), rekeyed.length, !readGone(S)['wait-old']);
 console.log(out.join(' '));
 EOF
 out=$(L1="$L1" L1B="$L1B" L2="$L2" L2B="$L2B" P1="$P1" P2="$P2" P3="$P3" node "$T/ds1096.mjs" 2>&1)
@@ -681,6 +688,8 @@ check "DS-1096 AC1: listed again reworded within 24 hours, it is back on the dig
 check "DS-1096 AC2: listed again past 24 hours, it is handed on afresh with its repeat count" '[ "$(cut -d" " -f15-19 <<< "$out")" = "0 2 2 true true" ]'
 check "DS-1096: answered since it was handed on, its tombstone holds nothing back and carries no count" '[ "$(cut -d" " -f20-23 <<< "$out")" = "0 true 1 0" ]'
 check "DS-1096: a tombstone is dropped after seven days" '[ "$(cut -d" " -f24-25 <<< "$out")" = "true true" ]'
+check "DS-1096 AC1: a wait naming one blocker keeps its id reworded; another blocker gets another" '[ "$(cut -d" " -f26-27 <<< "$out")" = "true true" ]'
+check "DS-1096: an entry recorded under its old whole-text id takes the new id, keeps its time and is not handed on again" '[ "$(cut -d" " -f28-31 <<< "$out")" = "true true 0 true" ]'
 mark; rm -f "$T/state/handed.json" "$T/state/handed-gone.json"
 queue '{"DS-1091":{"key":"DS-1091","state":"running","lane":"A"}}'
 verdict "$(waits "[\"$(sed 's/"/\\"/g' <<< "$L1")\"]")"; out=$(tick)

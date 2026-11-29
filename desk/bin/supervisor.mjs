@@ -1132,7 +1132,7 @@ function reapDecider(state, s, now = new Date()) {
   const o = outcome(rec, result, q, { state });
   // Handed on from the session's start, to the second answers are stamped at: an answer given while it
   // ran never reached it, so it still counts as one since the hand-over and reaches the next session.
-  handItems(state, o.handed, new Date(Math.floor((Date.parse(rec.started) || now.getTime()) / 1000) * 1000));
+  const repeated = handItems(state, o.handed, new Date(Math.floor((Date.parse(rec.started) || now.getTime()) / 1000) * 1000)).filter((x) => x.repeats);
   noteOutcome(state, o, now);
   s.decider = null;
   s.settled = o.settled.map((x) => ({ id: x.item.id, was: liveState(x.item) }));
@@ -1143,7 +1143,8 @@ function reapDecider(state, s, now = new Date()) {
     ...asksOf(o.settled.map((x) => x.item).filter(gone), q, [() => ({ step: 'answered', by: 'decider', at: now })]),
   ];
   // A session the usage limit refused saw nothing: its items wait for the next one.
-  return [reportLine(rec, o), ...(o.kept ? [] : restatedNone(rec.items)), ...asked];
+  const repeats = repeated.length ? [`decider: handed on again, more than 24 h after it left the digest: ${repeated.map((x) => `${x.item.ticket} (repeat ${x.repeats})`).join(', ')}`] : [];
+  return [reportLine(rec, o), ...repeats, ...(o.kept ? [] : restatedNone(rec.items)), ...asked];
 }
 
 // origin's head of the batch base, as the pass fetched it, when the pass lists a base sync line: or null.
