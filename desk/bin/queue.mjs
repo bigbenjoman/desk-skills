@@ -214,10 +214,17 @@ const waitingUsageResume = (t) => t.state === 'triaged' && t.resume === 'usage' 
 // What a paused worker's worktree keeps when requeue sends it to a fresh session: committed, as stop
 // commits it; but an unfinished fix try's is left as it is, so the try spawns over its interrupted
 // worker's changes at the head that worker left (pass.mjs busyWorktree), where a commit of them would
-// read as work no worker of it made and hold the try.
+// read as work no worker of it made and hold the try. The head it was left at is that worker's
+// (worker_head), as the pass records it when a worker exits: one ended live by --end-paused may have
+// committed since the pass last recorded it.
 function keepPaused(t, key, why) {
-  if (t.fix && !t.fix.finished) return { nothing: 'left uncommitted for its fix try, which spawns over them' };
-  return commitStopped(t.worktree ?? join(worktreesDir(), key), key, t.branch, why);
+  const wt = t.worktree ?? join(worktreesDir(), key);
+  if (!(t.fix && !t.fix.finished)) return commitStopped(wt, key, t.branch, why);
+  try {
+    const sha = execFileSync('git', ['-C', wt, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    if (/^[0-9a-f]{40}$/.test(sha) && sha !== t.worker_head?.sha) t.worker_head = { sha, at: new Date().toISOString() };
+  } catch { /* no worktree to read: the pass's own record stands */ }
+  return { nothing: 'left uncommitted for its fix try, which spawns over them' };
 }
 // Ends worker processes `target` of ticket `key` for `cmd` (stop, requeue): the stop recorded first, so
 // the memory watch never reads the exit 137 its SIGKILL leaves in the worker's log as an OOM kill

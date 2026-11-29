@@ -2647,6 +2647,8 @@ runPhase({
 // workers it found paused hold the batch while they are still running, and so does a preflight the
 // limit refused (the queue's usage_hold), until the limit lifts.
 let USAGE_HOLD = null;
+// Whether the login new sessions start on is signed out, read once, the first time a paused worker would move onto it.
+let repoSignedOut = null;
 // Set when a limit met this pass holds the rest of it: a refused preflight, or a base worker paused.
 let usageStop = false;
 runSteps({
@@ -2665,6 +2667,9 @@ runSteps({
     // committed, and the ticket queued for a fresh session from its handoff stage.
     'move-login': (a) => {
       if (DRY) { report.advanced.push(`${a.key}: would move off login ${a.from.name ?? a.from.dir} to a fresh session (dry run)`); return null; }
+      // A login signed out takes no fresh session: the worker keeps its own, to resume once its limit lifts.
+      repoSignedOut ??= !INHERITS && checkLogin(REPO_LOGIN).state === 'signed out';
+      if (repoSignedOut) { report.waits.push(`${a.key}: not moved off login ${a.from.name ?? a.from.dir}, as login ${REPO_LOGIN.name}, where new sessions start, is signed out: it waits on its own login. Sign it in, in another terminal: ${signInCommand(REPO_LOGIN)}`); return null; }
       const r = qRun(['requeue', a.key, '--end-paused']);
       // A requeue whose worktree could not be committed is still made, and exits for the person.
       const head = `${a.key} requeued: `;

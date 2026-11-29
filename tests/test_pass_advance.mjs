@@ -621,7 +621,7 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const tickets = { A: { key: 'A', state: 'running' }, B: { key: 'B', state: 'done', usage_paused: { type: 'five_hour' } } };
   const holds = [{ key: 'A', limit, was: null, login: repo }, { key: 'B', limit, was: null, login: repo }];
   const held = us({ tickets, holds });
-  t('a held worker no longer running drops its hold and its paused mark', j(held.slice(0, 2)), j([{ type: 'set', key: 'B', fields: ['usage_paused=null'] }, { type: 'keep-holds', keys: ['A'] }]));
+  t('a held worker no longer running drops its hold and its paused mark', j(held.filter((a) => ['set', 'keep-holds'].includes(a.type)).slice(0, 2)), j([{ type: 'set', key: 'B', fields: ['usage_paused=null'] }, { type: 'keep-holds', keys: ['A'] }]));
   t('one still running is reported paused, and holds the batch while its limit stands',
     j([lines(held, 'paused'), held.at(-1)]), j([['A on the 5-hour usage limit, then it resumes, or sooner once a probe call succeeds'], { type: 'usage-hold', hold: { type: 'five_hour', resetsAt: null, preflight: null, login: repo } }]));
   t('once it lifts it holds nothing', types(us({ tickets, holds }, { lifted: true })).includes('usage-hold'), false);
@@ -646,6 +646,8 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const waited = [];
   us({ tickets: waitTickets, waiting: [{ key: 'W', login: other }, { key: 'V', login: repo }] }, { 'move-login': (a) => { waited.push(a.key); return 'x'; } });
   t('one about to resume on a non-default login moves too; one about to resume on the default resumes there', j(waited), '["W"]');
+  const bothFull = us({ tickets: { ...tickets, C: { key: 'C', state: 'running' } }, holds: [holds[0], { ...holds[0], key: 'C', login: other }], waiting: [] }, { 'move-login': () => 'moved' });
+  t('while a limit on the login new sessions start on holds the batch, nothing moves onto it', j([types(bothFull).includes('move-login'), lines(bothFull, 'paused').length, bothFull.at(-1)?.type]), j([false, 2, 'usage-hold']));
   t('with no login known for new sessions nothing moves', types(us({ tickets, holds: [{ ...holds[0], login: other }], repoLogin: null })).includes('move-login'), false);
   // While new work starts on the fallback, the fallback is where a paused worker moves: one paused on
   // the fallback itself stays paused there, and one on the full default moves onto the fallback.
