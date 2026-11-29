@@ -147,6 +147,13 @@
 //                                             "override: <reason>"); <size>= clears an override back to
 //                                             the proposal. A bad value exits 1 naming it, and nothing
 //                                             is written
+//   node desk-env.mjs machine calibrate [--minutes <n>] [--every <s>] [--margin <percent>]
+//                                             read what processes other than desk's hold every 10 s
+//                                             for 5 min with no keyboard or mouse input (input seen
+//                                             starts it again, said), and set person-baseline-gb and
+//                                             person-baseline-cpu to the median plus 10% (at least
+//                                             0.5 GB and 0.25 cores), dated. Where no idle time can
+//                                             be read it says so, writes nothing and exits 3
 //   node desk-env.mjs machine get|why <key>   print a profile value or its reason, exit 3 if there is none
 //   node desk-env.mjs machine wslconfig [set]  on WSL, the Windows .wslconfig's path (WSLCONFIG=) and its
 //                                             autoMemoryReclaim (AUTO_MEMORY_RECLAIM=, unset where none);
@@ -2588,7 +2595,7 @@ export const PATH_VARS = Object.keys(PATHS);
 // or the lever freeze: the user's to
 // confirm, so a worker is refused them here as well as by its deny rules. The deny rules match on the
 // command's start, and `--batch <name>` may come before the subcommand, so they cannot hold alone.
-export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'levers freeze', 'levers thaw'];
+export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'levers freeze', 'levers thaw'];
 export const PER_REPO_ENV = ['DESK_BATCH', ...Object.keys(PATHS).filter((k) => !MACHINE_PATHS.includes(k)), ...Object.keys(IDENTITY)];
 const shellQuote = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
 
@@ -3352,8 +3359,48 @@ if (isMain) {
           console.log(`AUTO_MEMORY_RECLAIM=${RC.wslconfigReclaim(text) ?? 'unset'}`);
           break;
         }
+        if (sub === 'calibrate') {
+          // Measures person-baseline-gb and person-baseline-cpu on this computer with nobody at it.
+          const P = await import('./person-use.mjs');
+          const opts = { minutes: P.CALIBRATE.minutes, everyS: P.CALIBRATE.everyS, marginPct: P.CALIBRATE.marginPct };
+          const flags = { '--minutes': 'minutes', '--every': 'everyS', '--margin': 'marginPct' };
+          for (let j = 0; j < rest.length; j += 2) {
+            const k = flags[rest[j]];
+            const n = Number(rest[j + 1]);
+            if (!k || !(n > 0) || (k === 'marginPct' && n >= 100)) {
+              console.error('usage: desk-env.mjs machine calibrate [--minutes <n>] [--every <seconds>] [--margin <percent under 100>]');
+              process.exit(2);
+            }
+            opts[k] = n;
+          }
+          const wsl = wslOrNot();
+          const marks = [binDir, runBin, worktreesDir].map((f) => { try { return f(); } catch { return null; } }).filter(Boolean);
+          const held = () => { const procs = P.readProcs(); return procs ? P.othersHold(procs, { marks, self: process.pid }) : null; };
+          const r = await P.sampleBaseline({
+            idle: () => P.readIdle(process.env, { wsl })?.s ?? null, held, say: (l) => console.log(l),
+            sleep: (ms) => new Promise((res) => setTimeout(res, ms)), minutes: opts.minutes, everyS: opts.everyS,
+          });
+          if (!r.ok) { console.error(`nothing written: ${r.why}`); process.exit(3); }
+          const b = P.baselineOf(r.readings, { marginPct: opts.marginPct });
+          const day = M.localDay();
+          const over = `${b.n} readings over ${opts.minutes} min with no input`;
+          const rows = [
+            { key: 'person-baseline-gb', value: String(b.gb), why: `calibrated ${day}: median ${b.medianGb} GB of ${over}, plus ${b.marginGb} GB margin` },
+            { key: 'person-baseline-cpu', value: String(b.cpu), why: `calibrated ${day}: median ${b.medianCpu} cores of ${over}, plus ${b.marginCpu} cores margin` },
+          ];
+          for (const row of rows) {
+            const bad = M.benchSettingError(row.key, row.value);
+            if (bad) { console.error(`nothing written: ${bad}`); process.exit(1); }
+          }
+          const text = existsSync(path) ? readFileSync(path, 'utf8') : M.BENCH_ONLY_PROFILE;
+          console.log(writeWithBackup(path, M.setSizingRows(text, rows)));
+          const stored = M.readProfile(path)?.sizing ?? {};
+          for (const row of rows) console.log(`  ${row.key}: ${stored[row.key]?.value} (${stored[row.key]?.why})`);
+          if (!P.personUseRows((k) => machineValue(k)).on) console.log('person-use is off, so nothing reads these rows until it is on: desk-env machine set person-use=on');
+          break;
+        }
         if (!['detect', 'propose', 'write', 'set'].includes(sub)) {
-          console.error('usage: desk-env.mjs machine detect|propose|write|set <key>=<value>...|get <key>|why <key>|wslconfig [set]');
+          console.error('usage: desk-env.mjs machine detect|propose|write|set <key>=<value>...|calibrate|get <key>|why <key>|wslconfig [set]');
           process.exit(2);
         }
         const profile = machineProfile();
