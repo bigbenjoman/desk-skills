@@ -9,7 +9,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseWorkflow, mapping, jobSteps } from '../desk/bin/workflow-yaml.mjs';
+import { parseWorkflow, jobSteps } from '../desk/bin/workflow-yaml.mjs';
 import { scratch } from './scratch.mjs';
 import { COUNTS_PATH, SLACK, lengthProblems, lineCount, modeProblems, parseCounts, raised, sort } from './script_line_counts.mjs';
 
@@ -74,11 +74,14 @@ const r8 = run(['--base', 'HEAD']);
 t('AC8 in mode fail an over-length script fails', [r8.status, r8.stdout.includes(`error: ${P} is 501 lines, over its recorded 500`)], [1, true]);
 write('warn', 500, 399);
 t('AC3 a drop of more than SLACK fails in mode warn', run(['--base', 'HEAD']).status, 1);
-write('warn', 520);
-t('a counts file missing at the base raises nothing', run(['--base', 'no-such-ref']).status, 0);
+write('fail', 520);
+const r0 = run(['--base', 'no-such-ref']);
+t('a counts file missing at the base raises nothing, where the same counts against the base fail',
+  [r0.status, r0.stdout.trim(), run(['--base', 'HEAD']).status], [0, 'the script line counts hold (mode fail)', 1]);
 t('a usage error exits 2', [run([]).status, run(['--base']).status, run(['--base', 'HEAD', 'x']).status], [2, 2, 2]);
 
-// ---- CI: the step runs on every pull request, and its failure fails `tests` --------------------------
+// ---- CI: the step runs on every pull request, before the suites are chosen ----------------------------
+// That every pull request triggers the workflow and `tests` needs `plan` is tests/test_prose_baseline_guard.mjs's check.
 const wf = parseWorkflow(readFileSync(join(R, '.github/workflows/tests.yml'), 'utf8'));
 const job = (id) => wf.jobs.find((j) => j.id === id);
 const text = (k) => [k?.value ?? '', ...(k?.block ?? []).map((l) => l.text)].join('\n');
@@ -89,8 +92,6 @@ t('the plan job runs the counts check against the base', step.run?.value, 'node 
 t('only on a pull request, and nothing lets it fail quietly: no continue-on-error on the step or the job',
   [step.if?.value, Object.keys(step).sort(), 'continue-on-error' in job('plan').keys], ["github.event_name == 'pull_request'", ['if', 'name', 'run'], false]);
 t('before the suites are chosen, so a scope that runs nothing still runs it', gi >= 0 && gi < steps.findIndex((s) => text(s.run).includes('scope_sections.mjs')), true);
-t('every pull request triggers the workflow', mapping(wf.on.block).pull_request?.value, '');
-t('the required tests job needs the plan job', /\bplan\b/.test(job('tests').keys.needs?.value ?? ''), true);
 
 console.log(fails ? `${fails} FAILED` : 'all ok');
 process.exit(fails ? 1 : 0);

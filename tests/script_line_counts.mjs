@@ -10,11 +10,12 @@
 // line_counts.mjs runs the length check as a suite. A counts file missing at the base, or a script it
 // does not list, raises nothing. Exit 1 on a failure, 2 on a usage error, 0 otherwise.
 import { readFileSync, existsSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { baseArg, fileAtRef } from './prose_baseline_guard.mjs';
 
 export const COUNTS_PATH = 'tests/fixtures/script_line_counts.json';
 export const SLACK = 100;
-export const MODES = ['warn', 'fail'];
+const MODES = ['warn', 'fail'];
 
 export const lineCount = (text) => (text.match(/\n/g) || []).length;
 
@@ -47,17 +48,8 @@ export const raised = (base, head) => Object.entries(head).filter(([p, n]) => p 
 // Warnings and failures by mode: in `warn`, over-length and raised counts are warnings.
 export const sort = (mode, { soft, hard }) => (mode === 'fail' ? { warnings: [], failures: [...soft, ...hard] } : { warnings: soft, failures: hard });
 
-function atRef(ref) {
-  try { return execFileSync('git', ['show', `${ref}:${COUNTS_PATH}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return ''; }
-}
-
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const args = process.argv.slice(2);
-  if (args[0] !== '--base' || !args[1] || args.length !== 2) {
-    console.error('usage: script_line_counts.mjs --base <ref>');
-    process.exit(2);
-  }
-  const base = parseCounts(atRef(args[1])).counts;
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const base = parseCounts(fileAtRef(baseArg(process.argv.slice(2), 'script_line_counts.mjs'), COUNTS_PATH)).counts;
   const head = parseCounts(existsSync(COUNTS_PATH) ? readFileSync(COUNTS_PATH, 'utf8') : '');
   const lines = Object.fromEntries(Object.keys(head.counts).map((p) => [p, existsSync(p) ? lineCount(readFileSync(p, 'utf8')) : undefined]));
   const { over, under } = lengthProblems(head.counts, lines);
