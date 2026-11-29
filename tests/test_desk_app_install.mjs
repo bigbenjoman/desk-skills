@@ -39,10 +39,12 @@ mkdir -p "$A/MacOS" "$A/Resources"
 cp /usr/bin/true "$A/MacOS/Desk"
 cp main.mjs "$A/Resources/main.mjs"
 cp desk-paths.json "$A/Resources/desk-paths.json"
-cat > "$A/Info.plist" <<'EOP'
+URLS=""
+grep -q '"schemes": *\\[ *"desk" *\\]' package.json && URLS='<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>Desk link</string><key>CFBundleURLSchemes</key><array><string>desk</string></array></dict></array>'
+cat > "$A/Info.plist" <<EOP
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Desk</string><key>CFBundleIdentifier</key><string>com.desk-skills.desk</string><key>CFBundleName</key><string>Desk</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>
+<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Desk</string><key>CFBundleIdentifier</key><string>com.desk-skills.desk</string><key>CFBundleName</key><string>Desk</string><key>CFBundlePackageType</key><string>APPL</string>$URLS</dict></plist>
 EOP
 EOB
 chmod +x node_modules/.bin/electron-builder`);
@@ -127,6 +129,17 @@ t('a failed build exits 1 and names its log', [broken.code, broken.out.includes(
 t('the log holds the build\'s own error', readFileSync(LOG, 'utf8').includes('electron-builder: build failed'), true);
 t('the previous Desk.app stays, as it was', [builtFrom()?.endsWith('// changed\n'), requirement()], [true, req1]);
 t('a failed build is tried again on the next install', /failed/.test(run(['install', '--src', SRC]).out), true);
+// DS-735 AC5: a build whose Info.plist lacks a scheme the shell package names is a failed build (the
+// stand-in builder writes the desk scheme only for a package naming desk alone).
+const pkgFile = join(SRC, 'package.json');
+const pkgText = readFileSync(pkgFile, 'utf8');
+edit(`${original}// no scheme\n`);
+writeFileSync(pkgFile, pkgText.replace('"schemes": ["desk"]', '"schemes": ["desk", "desk-extra"]'));
+const noScheme = run(['install', '--src', SRC]);
+t('DS-735 AC5 a build that does not declare the package\'s link schemes fails and keeps the previous Desk.app',
+  [noScheme.code, /does not declare the shell package's link schemes \(desk, desk-extra\)/.test(noScheme.out), builtFrom()?.endsWith('// changed\n')], [1, true, true]);
+writeFileSync(pkgFile, pkgText);
+edit(`${original}// BREAK\n`);
 
 // install.sh's own step, taken from install.sh with stand-ins for its output helpers: a failed build
 // is a warning naming the log, and the install goes on.

@@ -15,7 +15,7 @@
 // The supervisor runner, its status reader and turnOn are desk-q's too (`desk-q <repo> supervisor`).
 // DESK_SUPERVISOR_MJS and DESK_PLATFORM stand in for the script and the platform in tests.
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
@@ -43,6 +43,39 @@ export const canSupervise = () => !ready();
 export const supervisorLabel = (slug) => `com.desk-skills.supervisor.${slug}`;
 export const launchdDomain = () => `gui/${process.getuid()}`;
 export const launchctl = (...args) => spawnSync('launchctl', args, { encoding: 'utf8' });
+// Whether launchd has the job `label` loaded for this user.
+export const agentLoaded = (label) => launchctl('print', `${launchdDomain()}/${label}`).status === 0;
+// Unloads the job `label` and removes its plist `file`. -> { ok: true, removed } (removed: there was
+// one to remove) | { ok: false, error } when launchd would not unload it, with the plist left in place.
+export function unloadAgent(label, file) {
+  const was = agentLoaded(label);
+  if (was) {
+    const r = launchctl('bootout', `${launchdDomain()}/${label}`);
+    if (r.status !== 0) return { ok: false, error: `launchctl bootout ${launchdDomain()}/${label} failed: ${(r.stderr || r.stdout || '').trim()}` };
+  }
+  const had = existsSync(file);
+  rmSync(file, { force: true });
+  return { ok: true, removed: was || had };
+}
+// The plist of a long-running desk job (desk-ui's server, desk-ptyd's daemon): `script` serve, in
+// desk's bin, started at load and kept alive, stdout and stderr to `log`. Loaded from a release folder,
+// the job runs through ~/.claude/desk/bin, so its next start loads the current release.
+export function agentPlist(label, { script, log }) {
+  const env = { PATH: process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin' };
+  for (const k of ['DESK_HOME', 'DESK_CONFIG_ROOT']) if (process.env[k]) env[k] = process.env[k];
+  const dir = E.runBin() === HERE ? E.binDir() : HERE;
+  return plist({ Label: label, ProgramArguments: [process.execPath, join(dir, script), 'serve'], EnvironmentVariables: env,
+    RunAtLoad: true, KeepAlive: true, ThrottleInterval: 5, StandardOutPath: log, StandardErrorPath: log });
+}
+// Writes agentPlist's job to `file` and bootstraps it. The caller unloads any job of that label first.
+// -> { ok: true } | { ok: false, error }.
+export function loadAgent(label, file, opts) {
+  mkdirSync(dirname(file), { recursive: true });
+  mkdirSync(dirname(opts.log), { recursive: true });
+  writeFileSync(file, agentPlist(label, opts));
+  const r = launchctl('bootstrap', launchdDomain(), file);
+  return r.status === 0 ? { ok: true } : { ok: false, error: `launchctl bootstrap ${launchdDomain()} ${file} failed: ${(r.stderr || r.stdout || '').trim()}` };
+}
 // A launchd job as plist XML: what supervisor.mjs and desk-ui.mjs write to ~/Library/LaunchAgents.
 const xml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 function plistValue(v, pad) {
