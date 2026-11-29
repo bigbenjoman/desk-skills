@@ -2,23 +2,38 @@
 // Which environment variables hold a key: provider, cloud, chat or payment credentials a worker must
 // never be given. Only fixed privileged handlers hold keys; a worker's worktree and test runs hold none.
 //
-//   env-secrets.mjs strip <src> <dest>   copy a dotenv file without its key lines; prints each name left out
-//   env-secrets.mjs names                print each variable in this environment that holds a key
+//   env-secrets.mjs strip <src> <dest>     copy a dotenv file without its key lines; prints each name left out
+//   env-secrets.mjs names [--keep-runtime] print each variable in this environment that holds a key
 //
-// A variable holds a key when its name says so (*_KEY, *_TOKEN, *SECRET*, *PASSWORD*) or its value
-// starts with a known key prefix (sk-, sk_live_, sk_test_, xoxb-, AKIA). desk's own DESK_* variables
-// are never keys: DESK_EXIT_KEY is a ticket id. Everything else in a file is copied as it is, so a
-// file of non-secret settings comes through whole.
+// A variable holds a key when its name says so (*_KEY, *_TOKEN, *SECRET*, *PASSWORD*, `-` and `.`
+// read as `_`) or its value starts with a known key prefix (SECRET_VALUE). A DESK_* name is never a
+// key by name (DESK_EXIT_KEY is a ticket id), though its value still can be. Everything else in a file
+// is copied as it is, so a file of non-secret settings comes through whole.
+//
+// --keep-runtime leaves out the credentials the worker process itself and a dependency install run
+// on (RUNTIME): spawn-worker.sh and setup-worktree.sh clear the rest, and a worker's test run clears
+// those too (with-lock.sh).
 import { readFileSync, writeFileSync, statSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const SECRET_NAME = /(_KEY|_TOKEN)$|(^|_)SECRET|PASSWORD/i;
-const SECRET_VALUE = /^(sk-|sk_live_|sk_test_|xoxb-|AKIA)/;
+const SECRET_VALUE = new RegExp(`^(${['sk-', 'sk_live_', 'sk_test_', 'rk_live_', 'rk_test_', 'whsec_', 'xoxb-', 'xoxp-', 'xoxa-',
+  'xoxe-', 'xapp-', 'AKIA', 'ASIA', 'AIza', 'ghp_', 'gho_', 'ghu_', 'ghs_', 'github_pat_', 'glpat-',
+  'https://hooks.slack.com/', 'https://discord.com/api/webhooks/', 'https://discordapp.com/api/webhooks/']
+  .map((p) => p.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('|')})`);
 const DESK_OWN = /^DESK_/;
+const RUNTIME = /^(ANTHROPIC_|CLAUDE_)|^(GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|NPM_TOKEN|NODE_AUTH_TOKEN|NPM_AUTH_TOKEN|YARN_NPM_AUTH_TOKEN)$/;
 
-export const isSecretName = (name) => !DESK_OWN.test(name) && SECRET_NAME.test(name);
-export const isSecretValue = (value) => SECRET_VALUE.test(String(value ?? '').trim().replace(/^["'`]/, ''));
-export const isSecret = (name, value) => !DESK_OWN.test(name) && (isSecretName(name) || isSecretValue(value));
+export const isSecret = (name, value) =>
+  (!DESK_OWN.test(name) && SECRET_NAME.test(name.replace(/[-.]/g, '_')))
+  || SECRET_VALUE.test(String(value ?? '').trim().replace(/^["'`]/, ''));
+
+// The dotenv files a product's keys live in, as Read-rule globs: what a worker is refused to read
+// (worker-settings.mjs, desk-lines.mjs). `.env.example` and the like hold no values and stay readable.
+export const ENV_FILE_NAMES = Object.freeze(['.env', '.env.local', '.env.*.local', '.env.development', '.env.production',
+  '.env.test', '.env.staging', '.env.preview']);
+const ENV_FILE_RE = new RegExp(`^(${ENV_FILE_NAMES.map((n) => n.replace(/\./g, '\\.').replace(/\*/g, '.+')).join('|')})$`, 'i');
+export const isEnvFileName = (base) => ENV_FILE_RE.test(base);
 
 // `NAME=value`, `export NAME=value`, with spaces around `=` allowed, as dotenv readers take them.
 const ASSIGN = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(.*)$/;
@@ -48,7 +63,9 @@ export function stripEnvText(text) {
   const out = [];
   const removed = [];
   for (let i = 0; i < lines.length; i++) {
-    const m = ASSIGN.exec(lines[i]);
+    // A CRLF file's lines end in \r, which `.` does not match: read each line without it, keep it on output.
+    const cr = lines[i].endsWith('\r') ? '\r' : '';
+    const m = ASSIGN.exec(cr ? lines[i].slice(0, -1) : lines[i]);
     if (!m) { out.push(lines[i]); continue; }
     const [, name, value] = m;
     const block = [lines[i]];
@@ -56,15 +73,17 @@ export function stripEnvText(text) {
     if (q) while (i + 1 < lines.length) { block.push(lines[++i]); if (closes(lines[i], q)) break; }
     if (isSecret(name, value)) {
       removed.push(name);
-      out.push(`# ${name} left out by desk: workers hold no keys`);
+      out.push(`# ${name} left out by desk: workers hold no keys${cr}`);
     } else out.push(...block);
   }
   return { text: out.join('\n'), removed };
 }
 
-// The names in `env` whose variable holds a key, each a name a shell can unset.
-export const secretEnvNames = (env = process.env) =>
-  Object.entries(env).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && isSecret(k, v)).map(([k]) => k);
+// The names in `env` whose variable holds a key, each a name a shell can unset; with keepRuntime, not
+// the credentials the worker process and an install run on (RUNTIME).
+export const secretEnvNames = (env = process.env, { keepRuntime = false } = {}) =>
+  Object.entries(env).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && isSecret(k, v) && !(keepRuntime && RUNTIME.test(k)))
+    .map(([k]) => k);
 
 function cli([cmd, ...args]) {
   if (cmd === 'strip' && args.length === 2) {
@@ -74,11 +93,11 @@ function cli([cmd, ...args]) {
     for (const n of removed) console.log(n);
     return 0;
   }
-  if (cmd === 'names' && !args.length) {
-    for (const n of secretEnvNames()) console.log(n);
+  if (cmd === 'names' && (!args.length || (args.length === 1 && args[0] === '--keep-runtime'))) {
+    for (const n of secretEnvNames(process.env, { keepRuntime: !!args.length })) console.log(n);
     return 0;
   }
-  console.error('usage: env-secrets.mjs strip <src> <dest> | env-secrets.mjs names');
+  console.error('usage: env-secrets.mjs strip <src> <dest> | env-secrets.mjs names [--keep-runtime]');
   return 2;
 }
 

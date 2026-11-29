@@ -147,9 +147,13 @@ case "$name" in
   *) echo "with-lock.sh: unknown lock '$name'" >&2; exit 2 ;;
 esac
 # An autopilot worker's command runs with no key in its environment (env-secrets.mjs names them): a
-# test it runs builds its environment from this one, and only fixed privileged handlers hold keys.
+# test it runs builds its environment from this one, and only fixed privileged handlers hold keys. An
+# install keeps the registry tokens it needs (--keep-runtime). A listing that fails refuses the run.
 if [ "${DESK_AUTOPILOT_WORKER:-}" = 1 ]; then
-  while IFS= read -r v; do [ -n "$v" ] && unset "$v"; done < <(node "$here/env-secrets.mjs" names </dev/null 2>/dev/null)
+  keep=; [ "$name" != install ] || keep=--keep-runtime
+  keys="$(node "$here/env-secrets.mjs" names $keep </dev/null)" \
+    || { echo "with-lock.sh: could not list the key variables to clear, so not running the command" >&2; exit 2; }
+  while IFS= read -r v; do [ -n "$v" ] && unset "$v"; done <<< "$keys"
 fi
 [ -n "$lock" ] || exec "$@"
 # A Jest or `turbo run` the command starts gets the test cap or turbo-concurrency added

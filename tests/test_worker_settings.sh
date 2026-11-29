@@ -320,11 +320,13 @@ check "AC10 triage: the token is not readable either"      '[ $rc -eq 0 ] && no 
 check "DS-1179 AC2 triage: the main checkout's .env is not readable" '[ "$(readable "$T/repo/.env")" = refused ] && no "cat $T/repo/.env" "grep -c KEY= $T/repo/.env"'
 unreadable(){ local f; for f in "$@"; do [ "$(readable "$f")" = refused ] || { out="readable: $f"; return 1; }; done; }
 settings '`bash tests/run.sh`' '| Env files | `.env` `config/app.secrets` |'
-check "DS-1179 AC2 the .env files in the worktree and main checkout are refused to the Read tool" \
-  'unreadable "$T/repo/.env" "$T/repo/.env.local" "$T/repo/apps/web/.env.local" "$T/repo/apps/web/.env.development.local" "$T/repo/config/app.secrets" "$T/other/.env"'
+check "DS-1179 AC2 the .env files in the worktree and main checkout are refused to the Read tool (by this suite's matcher)" \
+  'unreadable "$T/repo/.env" "$T/repo/.env.local" "$T/repo/apps/web/.env.local" "$T/repo/apps/web/.env.development.local" "$T/repo/.env.production" "$T/repo/config/app.secrets"'
+check "DS-1179 AC2 an env file anywhere else is denied to the Read tool" 'grep -qF "\"Read(//**/.env)\"" "$T/ws.json" && grep -qF "\"Read(//**/.env.*.local)\"" "$T/ws.json"'
 check "DS-1179 AC2 an example env file stays readable"     '[ "$(readable "$T/repo/.env.example")" = allow ]'
-check "DS-1179 AC2 the read commands are refused an env file, by any spelling" \
+check "DS-1179 AC2 the read commands are refused an argument naming an env file (by this suite's matcher)" \
   'no "cat .env" "cat $T/repo/.env" "grep -c PATRICK_AI_GATEWAY_API_KEY=. $T/repo/.env" "grep -o ^[A-Z_]*= .env" "rg KEY apps/web/.env.local" "head -5 ./.env" "cat \".env\"" "tail config/app.secrets" "rg --file=.env x"'
+check "DS-1179 AC2 git diff --no-index, which prints any file, is refused" 'no "git diff --no-index .env /dev/null" "git diff --stat --no-index a b"'
 check "DS-1179 AC2 code that names process.env is still searchable" 'ok "grep -rn process.env src" "rg process.env.FOO src/a.ts" "cat src/env.ts"'
 settings '`bash tests/run.sh`' '' "$(perm3 yes)"
 check "AC6 jira-transition yes: both allowed"             'ok "desk-jira transitions DS-1" "desk-jira transition DS-1 Done"'

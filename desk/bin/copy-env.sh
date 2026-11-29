@@ -16,8 +16,10 @@
 # Which files: config §4 "Env files", one backtick span per repo-relative path (never split on
 # commas or spaces), or `none`. Unset is refused rather than guessed.
 #
-# --base, for a batch base's worktree (base-sync.mjs): a file already there is left as it is, and one
-# git does not ignore is never copied, since the base sync refuses a worktree with changes.
+# --base, for a batch base's worktree (base-sync.mjs) or a worktree being handed out again
+# (setup-worktree.sh): a file already there keeps its settings and only has its key variables taken
+# out, since a copy made before keys were left out still holds them. One git does not ignore is never
+# copied, since the base sync refuses a worktree with changes.
 set -euo pipefail
 BASE_MODE=
 [ "${1:-}" != --base ] || BASE_MODE=1
@@ -44,6 +46,12 @@ while IFS= read -r rel; do
     //*|*/../*) echo "[copy-env] refusing '$rel': env files must be repo-relative, without .." >&2; missing=1; continue ;;
   esac
   src="$main_root/$rel"
+  if [ -n "$BASE_MODE" ] && [ -f "$rel" ] && ! [ "$src" -ef "$rel" ] && git check-ignore -q --no-index "$rel"; then
+    if ! left="$(node "$DESK_ENV_DIR/env-secrets.mjs" strip "$rel" "$rel")"; then
+      rm -f "$rel"; echo "[copy-env] FAIL: could not take the keys out of $rel, so removed it" >&2; missing=1
+    elif [ -n "$left" ]; then echo "[copy-env] $rel already there (took out, as keys: $(printf '%s' "$left" | tr '\n' ' '))"; fi
+    continue
+  fi
   if [ -n "$BASE_MODE" ] && [ -e "$rel" ]; then continue; fi
   if [ -n "$BASE_MODE" ] && ! git check-ignore -q --no-index "$rel"; then
     echo "[copy-env] not copying '$rel': git does not ignore it" >&2; missing=1; continue
@@ -57,7 +65,7 @@ while IFS= read -r rel; do
     # Copied without its key variables (env-secrets.mjs): a worktree holds no key, so neither the
     # worker nor a test it runs can read one. Its other settings come through as they are.
     if ! left="$(node "$DESK_ENV_DIR/env-secrets.mjs" strip "$src" "$rel")"; then
-      echo "[copy-env] FAIL: could not copy $rel without its keys" >&2; missing=1; continue
+      rm -f "$rel"; echo "[copy-env] FAIL: could not copy $rel without its keys" >&2; missing=1; continue
     fi
     if [ -n "$left" ]; then echo "[copy-env] $rel (left out, as keys: $(printf '%s' "$left" | tr '\n' ' '))"
     else echo "[copy-env] $rel"; fi

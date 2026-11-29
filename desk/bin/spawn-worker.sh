@@ -172,6 +172,10 @@ AGENT_NAMES="$(printf '%s\n' "$AGENTS_OUT" | sed -n 's/^AGENTS: //p')"
 while IFS="$(printf '\t')" read -r _ v; do
   case "$v" in ''|none|*[!A-Za-z0-9_]*) ;; *) unset "$v" ;; esac
 done < <(node "$DESK_ENV_MJS" cmds db-url-var 2>/dev/null </dev/null || true)
+# Nor does a key: the worker starts with no key variable but the credentials it and an install run on
+# (env-secrets.mjs names --keep-runtime), so neither echo, ps nor a bare test run can show one.
+KEYS="$(node "$BIN/env-secrets.mjs" names --keep-runtime </dev/null)" || { echo "FAIL: could not list the key variables to clear — refusing to spawn $TICKET" >&2; exit 1; }
+while IFS= read -r v; do [ -n "$v" ] && unset "$v"; done <<< "$KEYS"
 # With no tracker (config §4 Tracker `none`) there is no Jira step to prove reachable.
 TRACKER="$(desk_cfg tracker 2>/dev/null || echo unset)"
 CONFIG_NOTE=""

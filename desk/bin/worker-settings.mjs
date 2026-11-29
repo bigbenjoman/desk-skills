@@ -73,6 +73,7 @@ import { dirname, join, resolve } from 'node:path';
 import { platform } from 'node:os';
 import * as E from './desk-env.mjs';
 import { grantPush } from './batch-state.mjs';
+import { ENV_FILE_NAMES } from './env-secrets.mjs';
 import { baseRefspec } from './base-fix.mjs';
 import { wrappersFile } from './desk-lines.mjs';
 import { parseEvidenceRow } from './evidence.mjs';
@@ -248,12 +249,12 @@ const CREDS_DENY = !CREDS ? [] : [`Read(${abs(CREDS)}/*token*)`, ...READS.flatMa
 // The product's env files, where its keys live in the main checkout: the dotenv names that hold them
 // and each §4 Env files path, denied to the Read tool (and so to Grep and Glob) in the main checkout,
 // in the given worktrees and anywhere, and to every read command by an argument naming one. A
-// worktree's copy holds no key already (copy-env.sh); this keeps the main checkout's out of reach.
+// worktree's copy holds no key already (copy-env.sh). A Bash read outside the directories a worker is
+// granted, the main checkout included, is refused by Claude Code itself, a recursive one too.
 // `.env.example` and the like stay readable to the Read tool: they hold no values.
-const ENV_NAMES = ['.env', '.env.local', '.env.*.local'];
 const ENV_FILES = cfgList('env-files').map((p) => p.trim().replace(/^(\.\/)+/, '')).filter((p) => p && !p.includes('..') && !p.startsWith('/'));
 const envDeny = (dirs) => [
-  ...ENV_NAMES.flatMap((n) => [`Read(${abs(`/**/${n}`)})`, ...dirs.flatMap((d) => [`Read(${abs(`${d}/${n}`)})`, `Read(${abs(`${d}/**/${n}`)})`])]),
+  ...ENV_FILE_NAMES.flatMap((n) => [`Read(${abs(`/**/${n}`)})`, ...dirs.flatMap((d) => [`Read(${abs(`${d}/${n}`)})`, `Read(${abs(`${d}/**/${n}`)})`])]),
   ...ENV_FILES.flatMap((rel) => dirs.map((d) => `Read(${abs(`${d}/${rel}`)})`)),
   ...READS.flatMap((b) => bash(b, ' */.env*', ' .env*', ' * .env*', ' *".env*', " *'.env*", ' *=.env*',
     ...[...new Set(ENV_FILES.map((p) => p.split('/').pop()))].filter((n) => !n.startsWith('.env')).map((n) => ` *${n}*`))),
@@ -282,6 +283,8 @@ const GIT_DENY = [
   ' stash', ' worktree add', ' worktree remove', ' worktree move', ' submodule', ' filter-branch', ' update-ref',
   ' * --upload-pack*', ' * --receive-pack*', ' *--exec=*', ' rebase *--exec*', ...shortFlag(' rebase', '-x'),
   ' *--output*', ' grep *--open-files-in-pager*', ...shortFlag(' grep', '-O'),
+  // `git diff --no-index` prints any two files, an env file included.
+  ' *--no-index*',
   // git takes any unique prefix of a long option, so `--har` is `--hard` and `--me` is `--merge`.
   ' reset *--h*', ' reset *--me*',
 ];
@@ -837,7 +840,8 @@ if (mode === 'triage') {
   // worker, written beside its settings: what it may read, and how it runs one test file.
   if (E.leverOn('wrappers')) {
     opt.wrappers = {
-      worktree: WTS, dirs: [...WTS, ...dirs], creds: CREDS || null, lock: `${BIN_FORMS[BIN_FORMS.length - 1]}/with-lock.sh`,
+      worktree: WTS, dirs: [...WTS, ...dirs], creds: CREDS || null,
+      envFiles: [...new Set([MAIN_ROOT, ...WTS].filter(Boolean))].flatMap((d) => ENV_FILES.map((rel) => join(d, rel))), lock: `${BIN_FORMS[BIN_FORMS.length - 1]}/with-lock.sh`,
       tests: items.filter((i) => i.id === 'test-cmd').map((i) => ({ dir: i.dir, cmd: `${PREFIX ? `${PREFIX} ` : ''}${i.cmd}` })),
     };
   }

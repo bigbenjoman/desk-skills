@@ -76,6 +76,12 @@ desk_take_batch "$@" || exit 2
 set -- ${DESK_ARGS[@]+"${DESK_ARGS[@]}"}
 FOR_WORKER=""
 if [ "${1:-}" = "--for-worker" ]; then FOR_WORKER=1; shift; fi
+# A worker's setup runs repo code (an install, a migrate, a seed) with no key in its environment but
+# the credentials an install runs on (env-secrets.mjs names --keep-runtime).
+if [ -n "$FOR_WORKER" ]; then
+  KEYS="$(node "$DESK_ENV_DIR/env-secrets.mjs" names --keep-runtime </dev/null)" || { echo "FAIL: could not list the key variables to clear" >&2; exit 1; }
+  while IFS= read -r v; do [ -n "$v" ] && unset "$v"; done <<< "$KEYS"
+fi
 FROZEN=""; FROZEN_DIR=""
 if [ "${1:-}" = "--frozen" ]; then FROZEN="${2:?--frozen needs a commit and a directory}"; FROZEN_DIR="${3:?--frozen needs a commit and a directory}"; shift 3; fi
 TICKET="${1:?usage: setup-worktree.sh [--for-worker] [--frozen <commit> <dir>] [--batch <name>] <TICKET> <branch>}"
@@ -625,6 +631,9 @@ if [ -d "$WT" ] && [ ! -f "$MARKER" ]; then
   # ...but ALWAYS re-sync the harness rules and the agent links (a worktree created before either
   # existed has none), and re-apply the database rule, so the `database=` line below is true now.
   sync_local_settings; step_done settings
+  # A copy made before keys were left out still holds them: take them out, keeping its settings.
+  ( cd "$WT" && DESK_ENV_FROM="${FROZEN:+$MAIN}" bash "$DESK_ENV_DIR/copy-env.sh" --base ) || say "env files: copy-env.sh --base reported a problem (above)"
+  step_done env
   sync_agents lenient; step_done agents
   databases; step_done databases
   remigrate_if_needed; step_done migrate

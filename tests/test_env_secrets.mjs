@@ -20,7 +20,10 @@ const BIN = join(root, 'desk', 'bin');
 
 // ---- which variables are keys ----------------------------------------------------------------------
 const keys = [['PATRICK_AI_GATEWAY_API_KEY', 'x'], ['SLACK_BOT_TOKEN', 'x'], ['AWS_SECRET_ACCESS_KEY', 'x'], ['CLERK_SECRET_KEY', 'sk_test_1'],
-  ['DB_PASSWORD', 'x'], ['JWT_SECRET', 'x'], ['ANY', 'sk-abc'], ['ANY2', 'sk_live_1'], ['ANY3', 'xoxb-1'], ['AWS_ACCESS_KEY_ID', 'AKIAXYZ'], ['Q', '"sk-quoted"']];
+  ['DB_PASSWORD', 'x'], ['JWT_SECRET', 'x'], ['ANY', 'sk-abc'], ['ANY2', 'sk_live_1'], ['ANY3', 'xoxb-1'], ['AWS_ACCESS_KEY_ID', 'AKIAXYZ'], ['Q', '"sk-quoted"'],
+  ['API-KEY', 'x'], ['STRIPE_WEBHOOK', 'whsec_1'], ['STRIPE_R', 'rk_live_1'], ['SLACK_WEBHOOK_URL', 'https://hooks.slack.com/services/T/B/x'],
+  ['DISCORD_HOOK', 'https://discord.com/api/webhooks/1/x'], ['AWS_ACCESS_KEY_ID2', 'ASIAXYZ'], ['GH', 'ghp_1'], ['GOOGLE_API', 'AIzaX'],
+  ['SLACK_USER', 'xoxp-1'], ['DESK_STRIPE', 'sk_live_1']];
 const settings = [['DATABASE_URL', 'postgres://localhost/db'], ['LOG_LEVEL', 'debug'], ['PORT', '3000'], ['DESK_EXIT_KEY', 'DS-1'], ['KEYBOARD', 'us'], ['TOKENS_PER_MIN', '5']];
 t('AC1 every key variable is a key, by name or value', keys.filter(([k, v]) => !isSecret(k, v)), []);
 t('AC4 no non-secret setting is a key, nor desk\'s own DESK_* variables', settings.filter(([k, v]) => isSecret(k, v)), []);
@@ -37,6 +40,12 @@ t('AC4 the settings and comments come through as they are, in order',
 t('a comment names each variable left out', s.text.split('\n').filter((l) => l.includes('left out by desk')).length, 4);
 t('AC4 a file of settings alone is copied byte for byte', stripEnvText('A=1\nB="two words"\n# c\n').text, 'A=1\nB="two words"\n# c\n');
 t('AC3 secretEnvNames reads an environment', secretEnvNames({ OPENAI_API_KEY: 'x', HOME: '/h', DESK_EXIT_KEY: 'DS-1', X: 'sk-1', 'BAD-NAME_KEY': 'x' }), ['OPENAI_API_KEY', 'X']);
+const runtimeEnv = { OPENAI_API_KEY: 'x', CLAUDE_CODE_OAUTH_TOKEN: 'x', ANTHROPIC_API_KEY: 'x', GH_TOKEN: 'x', NPM_TOKEN: 'x', SLACK_BOT_TOKEN: 'x' };
+t('keepRuntime keeps the credentials the worker and an install run on', secretEnvNames(runtimeEnv, { keepRuntime: true }), ['OPENAI_API_KEY', 'SLACK_BOT_TOKEN']);
+t('without it every key goes', secretEnvNames(runtimeEnv).length, 6);
+const crlf = stripEnvText('A=1\r\nOPENAI_API_KEY=sk-1\r\nB=2\r\n');
+t('AC1 a CRLF file has its key left out and keeps its line endings',
+  [crlf.removed, crlf.text], [['OPENAI_API_KEY'], 'A=1\r\n# OPENAI_API_KEY left out by desk: workers hold no keys\r\nB=2\r\n']);
 
 // ---- copy-env.sh into a worktree ---------------------------------------------------------------------
 const T = scratch('env-secrets-');
@@ -63,6 +72,13 @@ t('AC1 copy-env.sh names what it left out, never a value', /left out, as keys: P
 t('AC4 a file of settings alone is copied whole', readFileSync(join(wt, 'apps/web/.env.local'), 'utf8'), 'NEXT_PUBLIC_SITE=x\nTHEME=dark\n');
 t('the copy keeps the source file\'s mode', (statSync(join(wt, '.env')).mode & 0o777).toString(8), '600');
 
+// A copy made before keys were left out (a kept worktree, a batch base): --base takes them out in place.
+writeFileSync(join(wt, '.gitignore'), '.env\n.gitignore\n');
+writeFileSync(join(wt, '.env'), 'OLD_API_KEY=sk-old\nLOCAL=1\n');
+const rb = spawnSync('bash', [join(BIN, 'copy-env.sh'), '--base'], { cwd: wt, env: { ...base, DESK_CONFIG: cfg }, encoding: 'utf8' });
+t('AC1 --base takes the keys out of a copy already there and keeps its own settings',
+  [rb.status, readFileSync(join(wt, '.env'), 'utf8')], [0, '# OLD_API_KEY left out by desk: workers hold no keys\nLOCAL=1\n']);
+
 // ---- with-lock.sh runs a worker's command with no key -----------------------------------------------
 const lockDir = join(T, 'locks'); mkdirSync(lockDir);
 const keyEnv = { OPENAI_API_KEY: 'sk-1', SLACK_BOT_TOKEN: 'xoxb-2', FOO_URL: 'AKIA3', LOG_LEVEL: 'debug', DESK_EXIT_KEY: 'DS-1' };
@@ -74,11 +90,16 @@ const envOf = (cls, extra) => {
 t('AC3 a worker\'s test run under the lock holds no key variable, and keeps the rest', envOf('test', { DESK_AUTOPILOT_WORKER: '1' }), ['LOG_LEVEL', 'DESK_EXIT_KEY']);
 t('AC3 so does its nolock command (a dev server)', envOf('nolock', { DESK_AUTOPILOT_WORKER: '1' }), ['LOG_LEVEL', 'DESK_EXIT_KEY']);
 t('outside a worker the environment is left as it is', envOf('nolock', {}), Object.keys(keyEnv));
+const fakeBin = join(T, 'fakebin'); mkdirSync(fakeBin);
+writeFileSync(join(fakeBin, 'node'), '#!/bin/sh\nexit 1\n'); chmodSync(join(fakeBin, 'node'), 0o755);
+const failed = spawnSync('bash', [join(BIN, 'with-lock.sh'), 'nolock', '--', 'echo', 'RAN'], { cwd: wt, env: { ...lockEnv, DESK_AUTOPILOT_WORKER: '1', PATH: `${fakeBin}:${process.env.PATH}` }, encoding: 'utf8' });
+t('AC3 a worker\'s command is not run when the key variables cannot be listed', [failed.status, failed.stdout.includes('RAN')], [2, false]);
 
 // ---- desk-env lines refuses a worker an env file -----------------------------------------------------
 const dirs = [wt];
-t('AC2 a worker is refused its worktree\'s env files by desk-env lines',
-  ['.env', 'apps/web/.env.local', '.env.production.local'].map((p) => /env file/.test(readRefusal(join(wt, p), { dirs }) ?? '')), [true, true, true]);
+t('AC2 readRefusal refuses a worker its worktree\'s env files',
+  ['.env', 'apps/web/.env.local', '.env.production.local', '.env.production', '.ENV'].map((p) => /env file/.test(readRefusal(join(wt, p), { dirs }) ?? '')), [true, true, true, true, true]);
+t('AC2 and a §4 Env files path the sidecar names', /env file/.test(readRefusal(join(wt, 'config/app.secrets'), { dirs, envFiles: [join(wt, 'config/app.secrets')] }) ?? ''), true);
 t('AC2 an example env file and ordinary files are not', [readRefusal(join(wt, '.env.example'), { dirs }), readRefusal(join(wt, 'src.env.ts'), { dirs })], [null, null]);
 t('outside a worker desk-env lines refuses no env file', readRefusal(join(wt, '.env'), {}), null);
 

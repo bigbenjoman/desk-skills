@@ -64,6 +64,7 @@ cat > "$T/stub/pnpm" <<EOF
 #!/bin/sh
 echo "pnpm \$* in \$PWD" >> "$T/tools.log"
 echo "pnpm \${DESK_LOCK_CLASS:-unlocked}" >> "$T/locks.log"
+echo "\${OPENAI_API_KEY:-none} \${NPM_TOKEN:-none}" >> "$T/keys.log"
 n=\$(cat "$T/pnpm.fails" 2>/dev/null || echo 0)
 if [ "\$n" -gt 0 ]; then echo \$((n - 1)) > "$T/pnpm.fails"; echo "ERR_PNPM_FETCH failed, \$n left" >&2; exit 1; fi
 EOF
@@ -72,8 +73,9 @@ export PATH="$T/stub:$PATH" DESK_CONFIG="$T/config.md" DESK_QUEUE="$T/queue.json
 mkdir -p "$DESK_LOCK_DIR"
 cd "$T/repo" || exit 1
 
-out=$(bash "$B/setup-worktree.sh" --for-worker T-1 fix/T-1 2>&1); rc=$?
+out=$(OPENAI_API_KEY=sk-x NPM_TOKEN=n bash "$B/setup-worktree.sh" --for-worker T-1 fix/T-1 2>&1); rc=$?
 W="$T/wt/T-1"
+check "DS-1179 a worker's install runs with no provider key, and keeps the registry token" '[ "$(sort -u "$T/keys.log")" = "none n" ]'
 check "AC3 setup succeeds with a JS and a backend Install item"   '[ $rc -eq 0 ] && [[ "$out" == *"worktree=$W"* ]]'
 check "AC3 the JS item runs at the worktree root"                 'grep -qxF "pnpm install --frozen-lockfile in $W" "$T/tools.log"'
 check "AC3 the backend item runs in backend/"                     'grep -qxF "uv sync --frozen in $W/backend" "$T/tools.log"'
@@ -94,7 +96,7 @@ git -C "$T/repo" worktree add -q -b 'fix/T-3-<slug>' "$T/wt/T-3" main
 out=$(bash "$B/setup-worktree.sh" --for-worker T-3 'fix/T-3-<slug>' 2>&1); rc=$?
 check "DS-346 a finished worktree on a placeholder branch is handed back" '[ $rc -eq 0 ] && [[ "$out" == *"worktree=$T/wt/T-3"* ]]'
 check "DS-698 AC1 a kept worktree names the steps it ran, with no install" \
-  'echo "$out" | grep -Eqx "\[setup-worktree\] steps=config:[0-9]+,checkout:[0-9]+,settings:[0-9]+,agents:[0-9]+,databases:[0-9]+,migrate:[0-9]+"'
+  'echo "$out" | grep -Eqx "\[setup-worktree\] steps=config:[0-9]+,checkout:[0-9]+,settings:[0-9]+,env:[0-9]+,agents:[0-9]+,databases:[0-9]+,migrate:[0-9]+"'
 
 # A §4 Install that fails once runs again and setup goes on; failing twice fails setup.
 echo 1 > "$T/pnpm.fails"; : > "$T/tools.log"
