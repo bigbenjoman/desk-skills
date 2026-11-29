@@ -27,9 +27,7 @@ and the run fails at once.
 
 An item at the root (`<DIR>` `.`) may drop `--cwd`, and `<DIR>` may be your worktree's absolute path.
 Write the command exactly as the row gives it, then your arguments: the allow rule matches that
-prefix and nothing else. Where config §4 Local gate attestation names a command, a run of exactly it
-under `with-lock.sh` (no argument but `--maxWorkers=<cap>`) that passes on your final tree is posted
-at your push as a `desk/local-gate` status, so CI need not run it again; anything else runs in CI.
+prefix and nothing else.
 
 Use the lower cap §3b gives (by default half) while `desk-env mem status` shows `avail=` in the hold
 band (config §3b "Spawn gate (available memory)", `desk-env get spawn-gate`; by default 4–8 GiB), and `1` for a database-backed
