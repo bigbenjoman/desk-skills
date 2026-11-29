@@ -203,10 +203,16 @@ const wtU3 = fixture({ extra: true });
 queue(wtU3, { park: { question: 'lane C: needs a person to pick the copy. Not reached: self-review, PR, the Jira comment', since: new Date().toISOString() } });
 const ru3 = handback();
 t('DS-1198 AC2 a built branch whose park lists only later steps is handed back at Stage 4b', `${ru3.status} ${queued().handoff_stage} ${queued().handoff} ${/handed back to a worker that starts at Stage 4b/.test(ru3.stdout)}`, '0 4b pending true');
-// The queued branch gone and no PR to move to: an unbuilt park still starts over, a built one is refused as before (AC4 above).
+// A request in the tail that names the build ("so confirm the implementation") is not a step: built, so 4b.
+const wtU5 = fixture({ extra: true });
+queue(wtU5, { park: { question: 'lane C: needs a person to check it. Not reached: the PR, so confirm the implementation', since: new Date().toISOString() } });
+t('DS-1198 AC2 a request naming the implementation in the tail is not an unbuilt step', `${handback().status} ${queued().handoff_stage}`, '0 4b');
+// The queued branch gone and no PR to move to: worker setup refuses a worktree off its branch, so an
+// unbuilt park is refused too, and stays parked, rather than reported as requeued.
 const wtU4 = fixture({ queued: false });
 queue(wtU4, { park: { question: PLAN_PARK, since: new Date().toISOString() } });
-t('DS-1198 an unbuilt park whose branch is gone still starts over', `${handback().status} ${queued().state} ${queued().handoff_stage ?? null}`, '0 triaged null');
+const ru4 = handback();
+t('DS-1198 an unbuilt park whose branch is gone is refused and stays parked', `${ru4.status !== 0} ${/no longer exists, so no worker can start it\. Finish it/.test(ru4.stderr)} ${queued().state} ${queued().handoff_stage ?? null}`, 'true true parked null');
 
 // requeue: a worker's own park (a conflict fix on its PR), lane B, re-pointed the same way before it goes back.
 const requeue = (cmd = 'requeue') => spawnSync(process.execPath, [join(BIN, 'queue.mjs'), cmd, 'K-1'], { env, encoding: 'utf8' });

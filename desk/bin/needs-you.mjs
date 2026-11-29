@@ -452,11 +452,12 @@ const SESSION_WHY = "it needs a plan or design agreed with you first, which a wo
 // Why a session park is one: a step no worker is ever allowed, or its lane.
 const sessionWhy = (q) => { const s = neverStep(q); return s ? `a worker can't ${s === '.claude/ write' ? 'write under .claude/' : `run ${s} commands`}, so it needs you` : SESSION_WHY; };
 // Once the person has done a lane C or D park's step, resume hands it back to a worker that starts at
-// self-review (queue.mjs handback). Offered only where that worker has somewhere to start, the
-// worktree and branch the queue records, and never on a step no worker is allowed: a worker parked
-// mid-build there, and self-review would skip the rest of its build.
+// self-review (queue.mjs handback), or, parked before anything was built, to one that starts from the
+// beginning. Offered only where that worker has somewhere to start, the worktree and branch the queue
+// records, and never on a step no worker is allowed: a worker parked mid-build there, and self-review
+// would skip the rest of its build.
 const handBack = (r, t) => (t.worktree && t.branch && !neverStep(parkText(r, t))
-  ? [['resume', null, 'once its step is done, resume "<what you did>" hands it back to a worker that starts at self-review']] : []);
+  ? [['resume', null, 'once its step is done, resume "<what you did>" hands it back to a worker that starts at self-review, or from the beginning if nothing was built yet']] : []);
 // Every parked or session item can be dropped out of its batch (queue.mjs drop, which removes its clean
 // worktree). Where its park says it has no worker work, drop comes first as the recommendation and the
 // item's own first action keeps its reason as a note; otherwise drop is offered just before not-now.

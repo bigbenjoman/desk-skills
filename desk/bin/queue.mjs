@@ -511,9 +511,10 @@ function handback(q, key, note) {
     missing = handoffTarget({ worktree: t.worktree, branch: t.branch });
   }
   // A park asked before anything was built (a plan-first question at Stage 2) has nothing to self-review:
-  // it starts again from the beginning, the person's answer in its briefing.
+  // it starts again from the beginning, the person's answer in its briefing. Either worker needs the
+  // queued worktree on its branch: worker setup refuses a kept worktree on any other.
   const unbuilt = unbuiltWhy(t, missing ? null : commitsPastBase(t.worktree, t.branch, baseOf(q)));
-  if (missing && !unbuilt) throw new Error(`${key}: ${missing}, so no worker can start it at Stage 4b. Finish it in an interactive session: /desk-ticket ${key}`);
+  if (missing) throw new Error(`${key}: ${missing}, so no worker can start it${unbuilt ? '' : ' at Stage 4b'}. Finish it in an interactive session: /desk-ticket ${key}`);
   const at = new Date().toISOString();
   const was = { handoff_stage: t.handoff_stage, lane: t.lane };
   // A lane C ticket goes on as lane B, or every later requeue (a fix, an answered park) would refuse

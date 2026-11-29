@@ -6,7 +6,7 @@
 //   parkWords(question) -> the question in plain words, its not-reached list left out
 //   plainTerms(text)    -> the text with desk's internal terms in plain words
 //   tailSteps(clause)   -> what a not-reached clause lists after its marker, or null (undraft.mjs reads it too)
-//   notReached(question) -> every item the question's not-reached tails list (queue.mjs handback reads it)
+//   notReached(question) -> every step the question's not-reached tails list (queue.mjs handback reads it)
 //
 // Desk's terms are lane letters, config §3 grant ids, stage numbers, AC numbers, requeue, the spine
 // check and § row references. Text in backticks is a command or a path, and is never reworded.
@@ -36,11 +36,12 @@ const STEP = /\b(?:prs?|draft|reviews?|self-review|desk-review|comments?|post|ji
 const ASK = /^(?:so|but|please|confirm|choose|pick|decide|approve|answer|tell|say|send|add|set|give|provide|run|check|which|what|should|can|could|would)\b|\byou\b/i;
 // Whether a clause is only the list of steps its worker did not reach: the marker, a colon or dash,
 // then steps, every one of them a step.
+const tailItems = (steps) => steps.split(/[,;]|\band\b|\bthen\b/i).map((s) => s.trim()).filter(Boolean);
+const isStep = (item) => STEP.test(item) && !ASK.test(item);
 function listTail(clause) {
   const steps = tailSteps(clause);
   if (steps === null || !/^\s*(?:[:—–]|-\s)/.test(steps)) return false;
-  return steps.replace(/^\s*[:—–-]\s*/, '').split(/[,;]|\band\b|\bthen\b/i).map((s) => s.trim()).filter(Boolean)
-    .every((s) => STEP.test(s) && !ASK.test(s));
+  return tailItems(steps.replace(/^\s*[:—–-]\s*/, '')).every(isStep);
 }
 // A tail inside a clause: a bracketed aside, "(not reached: the PR, the Jira comment)", or one after a
 // comma or dash, "Please add the row — not reached: the PR".
@@ -56,11 +57,12 @@ function cutInner(clause) {
   return c;
 }
 
-// Every item a park's not-reached tails list, wherever each sits: its own clause, a bracketed aside, or
-// after a comma or dash. Each tail ends at a closing bracket, a sentence's end mark or a line break.
+// Every step a park's not-reached tails list, wherever each sits: its own clause, a bracketed aside, or
+// after a comma or dash. Each tail ends at a closing bracket, a sentence's end mark or a line break. An
+// item that asks for something ("so confirm the implementation") is a request, not a step, and is left out.
 const TAIL_ANY = new RegExp(String.raw`(?:^|[\s(,;—–-])${MARKER}\s*(?:[:—–]|-\s)\s*([^\n]*?)(?=\)|[.?!](?:\s|$)|\n|$)`, 'gi');
 export const notReached = (question) => [...String(question ?? '').matchAll(TAIL_ANY)]
-  .flatMap((m) => m[1].split(/[,;]|\band\b|\bthen\b/i).map((s) => s.trim()).filter(Boolean));
+  .flatMap((m) => tailItems(m[1]).filter(isStep));
 
 // ---- desk's terms in plain words
 // What each config §3 grant lets a worker do (test_park_words.mjs holds every config grant to a
