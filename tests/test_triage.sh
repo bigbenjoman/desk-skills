@@ -463,6 +463,50 @@ rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
 out=$(STUB_LANE=A STUB_EXTRA=',"verify_only":true' bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-394 AC4: verify-only naming no met criterion is not verify-only" '[ $rc -eq 0 ] && [ "$(lc .verify_only)" = false ] && [ "$(lc -c .already_met)" = "[]" ]'
 check "DS-394 AC5: with nothing recorded, the prompt has no settled section" '! P0 | grep -qF "Already settled for fix-thing"'
+
+# issue-1771: existing coverage. The fixture repo's base holds a journey suite; triage keeps a finding
+# only with whole counts and a path on the base, and says each with its share.
+mkdir -p "$T/repo/e2e/journeys"; printf "export const routes = ['/home', '/billing'];\n" > "$T/repo/e2e/journeys/a11y.journey.ts"
+git -C "$T/repo" add -A; git -C "$T/repo" commit -q -m journeys; git -C "$T/repo" update-ref refs/remotes/origin/main HEAD
+COV=',"existing_coverage":[{"path":"e2e/journeys","target":"routes already scanned by its journeys","covered":14,"total":20},{"path":"e2e/missing","target":"routes","covered":3,"total":20},{"path":"e2e/journeys/a11y.journey.ts","target":"pages","covered":"some","total":20},{"path":"e2e/journeys/a11y.journey.ts","target":"pages","covered":0,"total":20}]'
+rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
+out=$(STUB_LANE=A STUB_EXTRA="$COV" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "issue-1771 AC1: the prompt asks for an existing coverage check over tests, e2e suites, journeys and workflows, counted" \
+  'P0 | grep -qF "Check for existing coverage" && P0 | grep -qF "journey or harness definitions, CI workflows" && P0 | grep -qF "\"existing_coverage\": [{\"path\""'
+check "issue-1771 AC1: the record keeps only a counted finding on the base, with its share" \
+  '[ $rc -eq 0 ] && [ "$(lc -c .existing_coverage)" = "[{\"path\":\"e2e/journeys\",\"target\":\"routes already scanned by its journeys\",\"covered\":14,\"total\":20,\"share\":\"14 of 20 routes already scanned by its journeys\"}]" ]'
+check "issue-1771 AC1: triage says each finding as <path>: <share>" \
+  'grep -qxF "[triage] fix-thing  existing coverage: e2e/journeys: 14 of 20 routes already scanned by its journeys" <<< "$out"'
+rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
+out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "issue-1771 AC1: a record with no finding has an empty existing_coverage" '[ $rc -eq 0 ] && [ "$(lc -c .existing_coverage)" = "[]" ] && ! grep -q "existing coverage" <<< "$out"'
+# issue-1771 AC4: the whole chain on this one fixture repo and its journey suite. Triage records what the
+# suite covers of each of three tickets, admit takes the record (queue.mjs admit, as an epic's children
+# and a feature batch's join are admitted), and the briefing is what pass.mjs writes from it.
+cvtriage(){ printf '# %s\n\nSource: the user\n\nScan the signed-in pages.\n' "$1" > "$T/state/tickets/$1.md"; rm -f "$STUB_LOG".*
+  STUB_TICKET="$1" STUB_BRANCH="fix/$1" STUB_LANE=A STUB_EXTRA="${2:-}" bash "$B/triage.sh" "$1" > /dev/null 2>&1; }
+cvbrief(){ node -e 'import(process.argv[1]).then((m) => console.log(m.coverageBrief(JSON.parse(require("fs").readFileSync(process.argv[2], "utf8"))).join("\n")))' "$B/batch-state.mjs" "$T/state/triage/$1.json"; }
+cvq(){ jq -r ".tickets[\"$1\"]$2" "$DESK_QUEUE"; }
+cvj(){ printf ',"existing_coverage":[{"path":"e2e/journeys","target":"routes already scanned by its journeys","covered":%s,"total":20}]' "$1"; }
+cvtriage cv-most "$(cvj 14)"; cvtriage cv-few "$(cvj 3)"; cvtriage cv-none
+node "$B/queue.mjs" init cov > /dev/null
+out=$(for k in cv-most cv-few cv-none; do node "$B/queue.mjs" admit "$k" --by ben 2>&1; done)
+check "issue-1771 AC4 chain: a ticket the fixture's journey suite mostly covers is parked at admit, naming the share" \
+  '[ "$(cvq cv-most .state)" = parked ] && [[ "$(cvq cv-most .park.question)" == "already covered by e2e/journeys: 14 of 20 routes already scanned by its journeys. Build it anyway"* ]]'
+check "issue-1771 AC4 chain: one it covers a few of is admitted, with the list in its briefing" \
+  '[ "$(cvq cv-few .state)" = triaged ] && cvbrief cv-few | grep -qxF "## Existing coverage" && cvbrief cv-few | grep -qxF -- "- e2e/journeys: 3 of 20 routes already scanned by its journeys"'
+check "issue-1771 AC4 chain: one it covers none of is admitted, with no list" \
+  '[ "$(cvq cv-none .state)" = triaged ] && [ -z "$(cvbrief cv-none)" ]'
+# Answered build in the repo's asks, the ticket joins a named batch, whose own state folder holds no asks:
+# admit there reads the repo's answer and does not park it again.
+mkdir -p "$T/state/batches/fb/triage"; cp "$T/state/triage/cv-most.json" "$T/state/batches/fb/triage/"
+node -e 'import(process.argv[1]).then((m) => { const { id } = m.addAsk(process.argv[2], "cv-most is already covered by e2e/journeys: 14 of 20", Date.now(), { until: ["cv-most"], choice: { options: ["build", "narrow", "drop"] } }); m.answerAsk(process.argv[2], id, { chose: "build" }); })' "$B/asks.mjs" "$T/state"
+out=$(DESK_AUTOPILOT_STATE="$T/state/batches/fb" DESK_STATE="$T/state/batches/fb" DESK_QUEUE="$T/fbq.json" sh -c 'node "$1/queue.mjs" init fb > /dev/null && node "$1/queue.mjs" admit cv-most --by ben' _ "$B" 2>&1)
+check "issue-1771 AC2: a covered ticket the person answered build on is admitted into a named batch, not parked again" \
+  '[ "$(jq -r ".tickets[\"cv-most\"].state" "$T/fbq.json")" = triaged ]'
+rm -rf "$T/state/batches" "$T/fbq.json" "$T/state/asks.json"
+rm -f "$DESK_QUEUE" "$T/state/triage/cv-"* "$T/state/tickets/cv-"*
+git -C "$T/repo" update-ref -d refs/remotes/origin/main
 mkdir -p "$T/state/briefings"
 printf '# Briefing for fix-thing\n\n## Answer from the user (2026-11-01T06:28:00Z)\n\nAC2 holds already: build AC1 only.\n' > "$T/state/briefings/fix-thing.md"
 printf '%s\n' '{"id":"a","ticket":"fix-thing","question":"which retry backoff?","options":["fixed","exponential"],"chose":"exponential","category":"engineering"}' \

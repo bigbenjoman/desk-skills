@@ -298,7 +298,8 @@ t('an ask is its ticket and its park\'s since', A.askId('P-1', SINCE), `P-1:${SI
       writeFileSync(file, `# ${key}\n\n## Decisions\n* 2026-11-20 ben: x\n`);
       const written = new Date('2026-11-21T10:00:00Z');
       utimesSync(file, written, written);
-      const r = spawnSync(process.execPath, [join(B, 'answer.mjs'), key, 'AC3: 212'], { cwd: join(T, 'repo'), encoding: 'utf8', env: { ...process.env, DESK_CONFIG: NONE, DESK_QUEUE: f, DESK_AUTOPILOT_STATE: state } });
+      // Not in the queue, it answers no question, so it is marked as the person's ruling.
+      const r = spawnSync(process.execPath, [join(B, 'answer.mjs'), key, ...(inQueue ? [] : ['--decision']), 'AC3: 212'], { cwd: join(T, 'repo'), encoding: 'utf8', env: { ...process.env, DESK_CONFIG: NONE, DESK_QUEUE: f, DESK_AUTOPILOT_STATE: state } });
       const t0 = JSON.parse(readFileSync(f, 'utf8')).tickets[key] ?? null;
       // The issue was edited after the file was written and before the answer.
       const changed = issueChanged({ updatedAt: '2026-11-22T10:00:00Z', readAt: t0?.issue_read, fileAt: statSync(file).mtime.toISOString() });
@@ -311,6 +312,46 @@ t('an ask is its ticket and its park\'s since', A.askId('P-1', SINCE), `P-1:${SI
   }
   const d = run('M-4', 'AC3: 212', false);
   t('issue-1694 AC2 with no ticket file desk keeps, nothing is written and it says where to record it', j([d.r.status, d.text, /keeps no ticket file for it/.test(d.r.stdout)]), j([0, null, true]));
+}
+
+// issue-1801: naming a criterion is not enough for the Decisions. A note for a fix or conflict try stays
+// in the briefing; an answer to a parked or triage question, a note sent with --decision, and an early
+// answer replayed onto the park it answers go in.
+{
+  const { ticketDecisions } = await import('../desk/bin/decisions-change.mjs');
+  const HINT = 'FAIL AC8 desk-q printed rather than open runs none: "false 2" (want "false 0")';
+  const run = (key, tk, args) => {
+    const f = fixture({ version: 1, batch: 'b', tickets: { [key]: { key, lane: 'A', ...tk } } });
+    const state = join(dirname(f), 'state');
+    mkdirSync(join(state, 'tickets'), { recursive: true });
+    const file = join(state, 'tickets', `${key}.md`);
+    writeFileSync(file, `# ${key}\n\n## Decisions\n* 2026-11-20 ben: x\n`);
+    const go = (a) => spawnSync(process.execPath, [join(B, 'answer.mjs'), ...a], { cwd: join(T, 'repo'), encoding: 'utf8', env: { ...process.env, DESK_QUEUE: f, DESK_AUTOPILOT_STATE: state } });
+    const r = go(args(key));
+    return { r, go, f, entries: () => ticketDecisions(readFileSync(file, 'utf8')).map((d) => d.line) };
+  };
+  const FIX = { state: 'done', result: { pr: 9 }, fix: { kind: 'ci', at: SINCE } };
+  const hint = run('H-1', FIX, (k) => [k, HINT]);
+  t('issue-1801 AC1 AC2 a fix try\'s hint naming AC8 stays out of the Decisions', j([hint.r.status, hint.entries().length]), j([0, 1]));
+  t('issue-1801 AC1 and it says it is in the briefing only', /answers no parked or triage question and was not sent with --decision, so it is in the briefing only/.test(hint.r.stdout), true);
+  const marked = run('H-2', FIX, (k) => [k, '--decision', 'AC8: two open runs is right']);
+  t('issue-1801 AC1 the same note sent with --decision goes in', j([marked.r.status, marked.entries().length, /AC8: two open runs is right$/.test(marked.entries()[1] ?? '')]), j([0, 2, true]));
+  const parked = run('H-3', { state: 'parked', park: { kind: 'question', question: 'does AC8 count finishing runs?', since: SINCE } }, (k) => [k, 'AC8: no, only running ones']);
+  t('issue-1801 AC3 an answer to a parked question about AC8 goes in', j([parked.r.status, parked.entries().length]), j([0, 2]));
+  const held = run('H-4', { state: 'parked', park: { kind: 'hold', question: 'held', since: SINCE }, blocked_by: ['X-1'] }, (k) => [k, HINT]);
+  t('issue-1801 AC1 a held ticket\'s park is no question, so a note naming AC8 stays out', j([held.r.status, held.entries().length]), j([0, 1]));
+  const triage = run('H-5', { state: 'triaged', open_questions: 1 }, (k) => [k, 'AC8: count running ones only']);
+  t('issue-1801 AC1 an answer to an open triage question naming AC8 goes in', j([triage.r.status, triage.entries().length]), j([0, 2]));
+  // The worker parked and exited, and the pass has not recorded the park yet.
+  const early = run('H-6', { state: 'running', session_id: 'sess-H-6' }, (k) => [k, 'AC8: count running ones only']);
+  const kept = early.entries().length;
+  const q = JSON.parse(readFileSync(early.f, 'utf8'));
+  Object.assign(q.tickets['H-6'], { state: 'parked', park: { kind: 'question', question: 'does AC8 count finishing runs?', since: SINCE } });
+  write(early.f, q);
+  const replay = early.go(['--replay', 'H-6']);
+  t('issue-1801 AC1 an early answer naming AC8 waits for its park, and goes in once replayed onto it', j([early.r.status, kept, replay.status, early.entries().length]), j([0, 1, 0, 2]));
+  const refused = run('H-7', FIX, (k) => ['--taken', k, '--decision', j({ question: 'which?', options: ['a', 'b'], chose: 'a', category: 'engineering' })]);
+  t('issue-1801 --decision never goes with --taken', j([refused.r.status, /never goes with --decision/.test(refused.r.stderr), refused.entries().length]), j([11, true, 1]));
 }
 
 console.log(fails ? `${fails} failed` : 'all checks passed');

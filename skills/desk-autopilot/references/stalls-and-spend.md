@@ -135,7 +135,9 @@ ticket records where it started and why (`start_place`), which desk-q's ticket s
 minutes, 5 unset), the local cap drops to `person-use-floor` (1 unset), for local-only tickets, and
 cloud-able tickets go only to the cloud. The floor is each batch's: only that batch's own local
 workers count against it, so another repo's or batch's running workers never hold it. No running
-worker is stopped. Input idle for longer turns the
+worker is stopped. The floor holds no resume, handoff or base sync fix try: each still waits on
+every other hold (the machine and repo caps, memory, the test lock), and counts against the floor
+once it runs. Input idle for longer turns the
 mode off at once, whatever memory and CPU read. The idle time comes from `ioreg` on macOS,
 GetLastInputInfo through PowerShell on Windows and WSL, and `xprintidle` or logind on Linux. Only where
 none of those gives a reading does the fallback decide, and the line says so: processes that are not
@@ -224,12 +226,23 @@ ticket) the pass ends it: it sends the closing follow-up (`claude -p "The ticket
 make no more commits or pushes" --cloud <id>`), or runs `claude archive <id>` where `claude --help`
 lists one, and records it as ended in the repo's `cloud-archived.json` with its branch's head on
 origin then. desk-q's Costs view lists the sessions ended in the last week, each `ended`, `end
-failed` or `pushed after`. A pass that sees the branch move past that head within the week records
-the push. The batch's desk-needs-you item lists only the sessions the person must archive by hand:
+failed`, `pushed after` or `abandoned`. A pass that sees the branch move past that head within the week records
+the push. A session recorded abandoned while a fix try's new writer works its PR is watched the
+same way from the head that writer started at, and a move that is not the writer's is recorded as
+its push: one no writer of the PR since has made or claimed within 30 minutes (a local worker's
+worktree made its commits, or a cloud session's PR comment opening `desk:pushed <sha> <id>` names it,
+or it is the pass's own rewrite), or one a cloud session says refused its lease
+(`desk:lease-refused <head> <id>`). `<id>` is the `w-` id desk gave that session when it told it to
+claim its pushes: a line naming no id, or one posted by a session desk had already given up on or
+ended, is no writer's. A merged ticket's session on that watch with no push is ended as any. The batch's desk-needs-you item lists only the sessions the person must archive by hand:
 one whose end failed (it is not retried), one that pushed after it, and one recorded abandoned
 (`queue.mjs stop`, a fix try's restart), which the pass leaves alone because a new session may be
 working the same branch. A done one not yet ended waits for the next pass, which says why it could
-not end it. Its done records them so none is asked about twice. A clean end is kept 30 days, then
+not end it. Its done records them so none is asked about twice. The item is regrouped every pass,
+so its not-now marks each session it names rather than the item, and `needs-you.mjs record <repo>
+cloud-archive:<id> drop <session>` (its id, URL or name) takes one session that still answers off it
+while the rest stay; both marks are kept per session in `cloud-archived.json` (`kept`) and hold until
+that session is listed for a new reason, such as a push after it. A clean end is kept 30 days, then
 recorded as archived, so no pass ends that session again.
 
 **A ticket admitted mid-batch is placed the same way.** `queue.mjs admit`, which every mid-batch

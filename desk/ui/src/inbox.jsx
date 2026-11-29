@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { COMPACT_BELOW, ExternalLink, Kbd, TicketLink, useWidth, waited } from './frame.jsx';
 import { Button, clock, Command, useCopy, WriteButton } from './system.jsx';
+import { GateBlock } from './gate.jsx';
 import { useKept } from './kept.js';
 
 export const KIND_TIPS = {
@@ -36,8 +37,6 @@ const NEEDS_YOU = ['node', '~/.claude/desk/bin/needs-you.mjs'];
 const MAX_TEXT = 2000;
 const SETTLE_EVERY_MS = 60 * 1000;
 const SORTS = { oldest: 'Oldest first', held: 'Most held behind', repo: 'Repo' };
-const WRITE_WORDS = { 'jira-comment': 'Jira comment', 'jira-transition': 'Jira transition', 'jira-edit': 'Jira edit', 'jira-ticket': 'New Jira ticket',
-  'pr-body': 'PR description', 'pr-review': 'PR review' };
 
 // An argument as the shell reads it back: bare when it is plain, else in single quotes, inside which
 // neither sh nor zsh expands anything (zsh's history expansion of ! included). A leading = is quoted too,
@@ -248,23 +247,6 @@ function CopyCommand({ command, why }) {
         {copied ? 'Copied' : 'Copy needs-you command'}
       </button>
     </span>
-  );
-}
-
-function GateBlock({ approve }) {
-  const [copied, copy] = useCopy();
-  const what = WRITE_WORDS[approve.kind] ?? approve.kind.replace(/-/g, ' ');
-  return (
-    <div className="flex flex-col gap-1.5" data-gate="">
-      <div className="flex items-center">
-        <span className="text-xs font-medium text-foreground">{what}{approve.target ? ` on ${approve.target}` : ''}</span>
-        <span className="flex-1" />
-        <Button variant="outline" aria-label="Copy the exact text"
-          onClick={() => copy(approve.body)}>{copied ? 'Copied' : 'Copy'}</Button>
-      </div>
-      <pre className="m-0 rounded-md border border-border bg-subtle px-3 py-2.5 font-mono text-[12.5px] leading-5 break-words whitespace-pre-wrap">{approve.body}</pre>
-      <span className="text-xs text-muted-fg">This is the exact text that will be posted.</span>
-    </div>
   );
 }
 

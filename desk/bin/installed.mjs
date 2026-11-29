@@ -25,7 +25,7 @@ import { dirname, join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { namedBatches } from './batches.mjs';
-import { supervisorLabel, backend, systemctl } from './run-by.mjs';
+import { agentLoaded, supervisorLabel, backend, systemctl } from './run-by.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const AGENTS = join(E.HOME, 'Library', 'LaunchAgents');
@@ -383,7 +383,7 @@ function loadedAgents(dir, units) {
     if (!AGENT.test(f)) continue;
     const p = readPlist(readFileSync(join(dir, f), 'utf8'));
     const label = p.label ?? f.replace(/\.plist$/, '');
-    if (spawnSync('launchctl', ['print', `gui/${process.getuid()}/${label}`]).status !== 0) continue;
+    if (!agentLoaded(label)) continue;
     found.push({ ...p, label });
   }
   return found;
