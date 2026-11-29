@@ -186,6 +186,17 @@ export const ghTime = (s) => (s && !String(s).startsWith('0001-') ? s : null);
 export const statusChecks = (rollup) => latestPerCheck(normaliseRollup(rollup)).map((c) => ({ name: c.name, status: c.status, conclusion: c.conclusion,
   started: ghTime(c.startedAt), completed: ghTime(c.completedAt), runner: c.status !== 'queued', runId: c.runId ?? null, jobId: c.jobId ?? null,
   ...(c.runId == null && c.description ? { description: c.description.slice(0, 300) } : {}) }));
+// An open promotion PR as `gh pr list --json isDraft,mergeable,mergeStateStatus,statusCheckRollup` gives
+// it, as its unpromoted record holds it: { state, failing? }. `state` is conflicting (it cannot merge into
+// its base), red (the latest run of a check failed), draft or open, in that order, so a draft that conflicts
+// or fails a check is not read as waiting for review; `failing` names the failed checks. Only draft and
+// open count as a promote answered (needs-you).
+export function promotionStatus(p) {
+  const failing = [...new Set(latestPerCheck(normaliseRollup(p?.statusCheckRollup)).filter((c) => FAILED.has(c.conclusion)).map((c) => c.name))];
+  const conflicting = p?.mergeable === 'CONFLICTING' || p?.mergeStateStatus === 'DIRTY';
+  const state = conflicting ? 'conflicting' : failing.length ? 'red' : p?.isDraft ? 'draft' : 'open';
+  return { state, ...(failing.length ? { failing } : {}) };
+}
 
 // Every check finished, at least one was skipped and the rest passed: on a draft, that is CI that
 // does not run there (a workflow that skips drafts), not a check to fix. Undrafting it runs them.

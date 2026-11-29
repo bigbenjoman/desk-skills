@@ -125,6 +125,11 @@ t('a baseline that is not one of the values fails loading', loadError(valued(['a
 t('a single value fails loading', loadError(valued(['a'], 'a')), 'lever-registry: lever "memory" has "values" that are not two or more distinct arm names');
 t('a value named like an on/off arm fails loading', loadError(valued(['on', 'b'], 'b')), 'lever-registry: lever "memory" has value "on"; want a lower-case word other than on, off, adopted, holdback');
 t('a value DESK_LEVER_VALUES could not carry fails loading', /has value "a b"/.test(loadError(valued(['a b', 'c'], 'c'))), true);
+const wmWith = (values) => ({ ...ENTRIES, 'worker-model': { ...ENTRIES['worker-model'], values } });
+t('DS-1038 a worker model lever may name an endpoint model, <provider>/<model>', loadRegistry(wmWith(['config', 'sonnet', 'opencode-go/kimi-k3.1-pro']))['worker-model'].values.at(-1), 'opencode-go/kimi-k3.1-pro');
+t('DS-1038 an endpoint model in capitals fails loading', /has value "OpenCode-Go\/kimi"/.test(loadError(wmWith(['config', 'OpenCode-Go/kimi']))), true);
+t('DS-1038 a lever that is not a worker model lever may not name one', /has value "opencode-go\/kimi"/.test(loadError(valued(['a', 'opencode-go/kimi'], 'a'))), true);
+t('DS-1038 no endpoint model is registered until a worker can run on one', Object.values(REGISTRY).some((l) => l.values?.some((v) => v.includes('/'))), false);
 
 // Question handling: three arms, batched the baseline, on trial.
 const qh = lever('question-handling');

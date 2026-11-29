@@ -28,17 +28,23 @@ export function grown(base, head) {
 export const report = (e) => `${BASELINE_PATH} gains an entry: ${e.file}: ${e.kind} ${e.value} (in: ${e.context})`;
 
 const parse = (text) => JSON.parse(text || '[]');
-function atRef(ref) {
-  try { return execFileSync('git', ['show', `${ref}:${BASELINE_PATH}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return ''; }
+
+// <path> as it is at <ref>, or '' where the ref or the file is missing.
+export function fileAtRef(ref, path) {
+  try { return execFileSync('git', ['show', `${ref}:${path}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return ''; }
+}
+
+// The <ref> of `<script> --base <ref>`, the only arguments a base guard takes; anything else exits 2.
+export function baseArg(argv, script) {
+  if (argv[0] !== '--base' || !argv[1] || argv.length !== 2) {
+    console.error(`usage: ${script} --base <ref>`);
+    process.exit(2);
+  }
+  return argv[1];
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const args = process.argv.slice(2);
-  if (args[0] !== '--base' || !args[1] || args.length !== 2) {
-    console.error('usage: prose_baseline_guard.mjs --base <ref>');
-    process.exit(2);
-  }
-  const base = parse(atRef(args[1]));
+  const base = parse(fileAtRef(baseArg(process.argv.slice(2), 'prose_baseline_guard.mjs'), BASELINE_PATH));
   const head = parse(existsSync(BASELINE_PATH) ? readFileSync(BASELINE_PATH, 'utf8') : '');
   const added = grown(base, head);
   for (const e of added) console.log(report(e));
