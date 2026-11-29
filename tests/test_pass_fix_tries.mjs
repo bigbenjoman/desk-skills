@@ -3,7 +3,7 @@
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideFixTries, decideOutage, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { reviewerGated } from '../desk/bin/pass/shared.mjs';
-import { parseOperatorChecks, confirmMergeable } from '../desk/bin/fix-tries.mjs';
+import { parseOperatorChecks, confirmMergeable, outageRerunsMax } from '../desk/bin/fix-tries.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -264,6 +264,29 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const staleClear = outage(passed, { staleOf, was: first.hold, now: T0 + 13 * 60 * 1000 });
   t('#1327 as a hold they were in clears, their stale runs are not re-run', j(staleClear.reruns.map((a) => a.pr)), '[]');
   t('#1327 nor are they owed a re-run, so their fix tries update them', j(staleClear.held?.rerun ?? []), '[]');
+  // DS-1183: a PR into a feature base, or into the default branch while it is recorded red, waits on its
+  // base's repair: it neither starts nor joins a hold.
+  const into = (e, base) => ({ ...e, s: { ...e.s, base } });
+  const onFeature = outage(three.map((e) => into(e, 'feat/DS-691-desk-app')), { base: 'main' });
+  t('DS-1183 AC1 PRs into a feature base red with one line start no hold and say no OUTAGE line', `${onFeature.held?.held?.size ?? 0} ${lines(onFeature.as, 'report').filter((l) => /OUTAGE/.test(l)).length}`, '0 0');
+  t('DS-1183 AC1 nor does one into main beside one into a feature base', outage([into(three[0], 'main'), into(three[1], 'feat/x')], { base: 'main' }).held?.held?.size ?? 0, 0);
+  t('DS-1183 AC2 PRs into main while main is recorded red start no hold', outage(three.map((e) => into(e, 'main')), { base: 'main', baseRed: true }).held?.held?.size ?? 0, 0);
+  const redLater = outage(three.map((e) => into(e, 'main')), { base: 'main', baseRed: true, was: first.hold, now: T0 + 60 * 1000 });
+  t('DS-1183 AC2 a hold that began before main went red is lifted', j([redLater.held.held.size, redLater.hold, redLater.reruns.length]), j([0, {}, 0]));
+  t('DS-1183 AC3 PRs into a green main start the hold as today', j(outage(three.map((e) => into(e, 'main')), { base: 'main', baseRed: false }).held.held.get('Deploy preview')?.prs), j([701, 702, 703]));
+  // DS-1183 AC4: the hold re-runs one run at one head at most §3b "Outage re-runs per run" times.
+  const spentOn = (counts, head = HEAD) => ({ 'Deploy preview': { ...first.hold['Deploy preview'], reruns: counts.flatMap(([n, k]) => Array.from({ length: k }, () => ({ pr: n, head, run: String(900 + n), at: '2026-11-22T10:00:00.000Z', ok: true }))) } });
+  const due = T0 + 31 * 60 * 1000;
+  t('DS-1183 AC4 a run re-run 3 times at its head is passed over for the next PR\'s', j(outage(three, { was: spentOn([[701, 3]]), now: due }).reruns.map((a) => [a.pr, a.run])), j([[702, '1602']]));
+  const spent = outage(three, { was: spentOn([[701, 3], [702, 3], [703, 3]]), now: due });
+  t('DS-1183 AC4 with every run re-run 3 times it re-runs no more', spent.reruns.length, 0);
+  const spentSaid = lines(spent.as, 'report').filter((l) => /OUTAGE/.test(l));
+  t('DS-1183 AC4 and raises one item naming the check and each run', spentSaid.length === 1 && spentSaid[0].includes('"Deploy preview"') && spentSaid[0].includes('re-run 3 times at each PR\'s head (run 1601 on PR #701, run 1602 on PR #702, run 1603 on PR #703)') && !/next re-run/.test(spentSaid[0]), true);
+  t('DS-1183 AC4 the same counts at an older head do not stop it', outage(three, { was: spentOn([[701, 3], [702, 3], [703, 3]], 'f'.repeat(40)), now: due }).reruns.length, 1);
+  t('DS-1183 AC4 the row sets the cap', j(outage(three, { was: spentOn([[701, 1]]), now: due, rerunsMax: '1' }).reruns.map((a) => a.pr)), j([702]));
+  t('DS-1183 AC5 the row unset, blank or not a whole number reads as 3', j([undefined, null, '', 'TODO', '2.5', ' 5 '].map(outageRerunsMax)), j([3, 3, 3, 3, 3, 5]));
+  t('DS-1183 AC5 and the hold reads it so: with no row a run re-run 3 times is passed over', j(outage(three, { was: spentOn([[701, 3]]), now: due, rerunsMax: undefined }).reruns.map((a) => a.pr)), j([702]));
+  t('DS-1183 AC4 the escalation past the deadline no longer says the pass keeps re-running it', lines(outage(three, { was: spentOn([[701, 3], [702, 3], [703, 3]]), now: T0 + 3 * 3600e3 }).as, 'report').some((l) => /PLATFORM OUTAGE/.test(l) && /keeps re-running/.test(l)), false);
   // AC2: one line, naming the check and the error line, and no STUCK line.
   const said = lines(first.as, 'report');
   t('AC2 the pass says it once, naming the check and the error line', said.length === 1 && said[0].startsWith(`OUTAGE — the deploy platform is failing for every PR: "Deploy preview" is red on 3 open PRs (#701, #702, #703) with the same error, "${LINE}", so no fix try is spent on it and none of them is stuck.`), true);

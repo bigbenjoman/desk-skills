@@ -139,12 +139,15 @@ and its briefing says the other is not the worker's to fix. A check red on two o
 (draft or ready) whose runs have completed, all with the same error line once ids and numbers are
 taken out, and a line that names no file, reads as its deploy or preview platform failing, not their
 code (a platform's own status with no Actions run counts by its description), unless another open PR
-passes it. The pass holds it
+passes it. A PR into a branch other than the default, or into the default branch while it is recorded
+red, is left out of that count: it waits on its base's repair, not on a platform. The pass holds it
 batch-wide, kept in the batch's state folder from pass to pass and recorded once on the batch's
 queue as `platform_outage`: one `OUTAGE` line under `WAITING ON YOU` names the check and
 the error line, and each PR red only on it is held with no fix try or stuck answer. The pass re-runs
 it on one PR whose run has completed, the driver's 12-minute rerun gap after the hold begins, doubling
-after each re-run that stays red up to 30 minutes. Still held 2 hours after it began, it is
+after each re-run that stays red up to 30 minutes. It re-runs one run at one PR head at most §3b
+"Outage re-runs per run" times (unset: 3); once every run it could re-run has had them, it re-runs no
+more there and its `OUTAGE` line names the check and those runs for you. Still held 2 hours after it began, it is
 escalated to you once, with a `PLATFORM OUTAGE` line saying how long it has lasted. Once any open PR
 passes it, the hold and the record clear and the other PRs' runs are re-run. A re-run it cannot make yet (the PR's run still going, or the
 preview build taken) is kept as owed, made by a later pass even after the PR that passed has merged,
