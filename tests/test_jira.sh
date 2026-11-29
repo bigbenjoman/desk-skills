@@ -761,6 +761,10 @@ wikiac '# AC2: Given a park' 'When desk-q renders' 'Then it shows under Needs yo
 check "GH-1835 AC2 lint: an And line after a wiki Then still blocks" "$humanstep"
 wikiac '# AC2: Given a draft when Avi signs off the script' 'Then the ticket is filed.'
 check "GH-1835 AC2 lint: a person step after a bare when on a wiki Given line still blocks" "$humanstep"
+wikiac '# AC2: Given a ticket, the worker drafts the script' 'And the operator signs it off by hand' 'Then it is filed.'
+check "GH-1835 AC2 lint: an And line after a wiki Given that ended at a stop still blocks" "$humanstep"
+wikiac '# AC2: Given a park whose question asks the operator to sign off the script.' 'When desk-q renders' 'Then it shows under Needs you.'
+check "GH-1835 AC1 lint: a wiki Given line ending in a stop with its When/Then under it is not a person step" '[ $rc -eq 0 ]'
 clean | awk '{ print } /^1\. AC1/ { print "2. AC2: Given the v37 call script"; print "   When it is drafted"; print "   Then the operator signs it off." }' > "$LD/acgiven.md"
 lint "$LD/acgiven.md" customfield_10208=M
 check "GH-1835 AC2 lint: a person step on a markdown Then line under its Given still blocks" "$humanstep"
@@ -769,7 +773,8 @@ for a in 'Given the v37 call script, when it is drafted, then Avi signs off the 
   'Given the drafted v37 script, the operator signs it off before release.' \
   'Given a new fee, the operator enters it by hand.' \
   'Given a draft when Avi signs off the script, then it is filed.' \
-  'Given a draft, the operator signs it off by hand, then it is filed.'; do
+  'Given a draft, the operator signs it off by hand, then it is filed.' \
+  'Given Avi signs off the script.'; do
   acline "$a"
   check "GH-1835 AC2 lint: a person step in the When/Then or an imperative still blocks ($a)" "$humanstep"
 done
