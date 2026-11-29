@@ -51,10 +51,11 @@ export const isSecret = (name, value) => {
   const raw = String(value ?? '');
   const v = bare(raw);
   // Each line of a multi-line value is checked for a key prefix, not only its first.
-  // A webhook URL anywhere in it too, so a labelled one (`Slack:https://hooks.slack.com/…`) is seen. Only
-  // a webhook: a word starting `sk-` inside a list (a NO_PROXY host) is not a key.
+  // A webhook URL anywhere in it too, so a labelled one (`Slack:https://hooks.slack.com/…`) is seen, and a
+  // key anywhere (`Bearer sk-…`, `--api-key=sk-…`): a word starting with a key prefix and shaped like a
+  // generated key (keyShaped), which a short lower-case host in a list (NO_PROXY's `sk-learn-inference`) is not.
   if (raw.split('\n').some((l) => SECRET_VALUE.test(bare(l))) || SECRET_ANYWHERE.test(raw)
-    || words(raw).some((w) => WEBHOOK.test(w))) return true;
+    || words(raw).some((w) => WEBHOOK.test(w) || (keyShaped(w) && SECRET_VALUE.test(w)))) return true;
   if (NOT_BY_NAME.test(name)) return false;
   const n = name.replace(/[-.]/g, '_');
   if (STRONG_NAME.test(n)) return true;
@@ -73,6 +74,9 @@ function tails(w) {
   for (let k = 0; k < w.length - 1; k++) if (!/[A-Za-z0-9]/.test(w[k])) out.push(w.slice(k + 1));
   return out;
 }
+// A generated key's shape: 16 characters or more, with a digit or capital past its prefix's first four,
+// or 24 or more of any kind.
+function keyShaped(w) { return w.length >= 24 || (w.length >= 16 && /[0-9A-Z]/.test(w.slice(4))); }
 function words(text) { return text.split(/[\s,;"'`()<>[\]{}]+/).flatMap(tails); }
 const holdsKey = (text) => SECRET_ANYWHERE.test(text) || words(text).some((w) => w.length >= 16 && SECRET_VALUE.test(w));
 // A private key whose BEGIN line is here and whose END line is not.
@@ -141,10 +145,11 @@ export function stripEnvText(text) {
     }
     const [, name, value] = m;
     // In a key's body, a padded base64 line reads as an assignment: `AbCd==` of `=`, a long `…AbC=` of
-    // nothing. It is the key's body, not a setting, so it goes too and the body goes on. Only a name of
-    // base64 letters and digits, and an empty value only from a long one: `FIELD_SEPARATOR==` and `CI=`
-    // are settings.
-    if (body && /^[A-Za-z0-9]+$/.test(name) && (/^==?$/.test(value.trim()) || (!value.trim() && name.length >= 16))) continue;
+    // nothing. It is the key's body, not a setting, so it goes too and the body goes on. Only a name
+    // shaped like base64, letters and digits in both cases, and an empty value only from a long one
+    // holding a digit: `FIELD_SEPARATOR==`, `CI=` and `DEFAULTLOCALEPREFERENCE=` are settings.
+    const b64 = /^[A-Za-z0-9]+$/.test(name) && /[a-z]/.test(name) && /[A-Z]/.test(name);
+    if (body && b64 && (/^==?$/.test(value.trim()) || (!value.trim() && name.length >= 16 && /[0-9]/.test(name)))) continue;
     const block = [lines[i]];
     const q = opens(value.trimStart());
     if (q) {

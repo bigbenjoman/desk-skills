@@ -102,8 +102,14 @@ t('AC1 a webhook URL or key joined to its label by another character is left out
 const onePad = stripEnvText('GCP_KEY=\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nMIIEvQIBADANBgkqhkiG9w0BAQEFAAS=\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nMODE=x\n');
 t('AC1 a base64 line with one `=` of padding in a key\'s body goes with it, and so do the lines after it',
   onePad.text, '# GCP_KEY left out by desk: workers hold no keys\nMODE=x\n');
-t('AC4 a setting whose value is `=` after a key left out comes through',
-  stripEnvText('OPENAI_API_KEY=sk-1\nFIELD_SEPARATOR==\n').text, '# OPENAI_API_KEY left out by desk: workers hold no keys\nFIELD_SEPARATOR==\n');
+t('AC4 a setting whose value is `=`, or a long empty one, after a key left out comes through',
+  stripEnvText('OPENAI_API_KEY=sk-1\nFIELD_SEPARATOR==\nDEFAULTLOCALEPREFERENCE=\n').text,
+  '# OPENAI_API_KEY left out by desk: workers hold no keys\nFIELD_SEPARATOR==\nDEFAULTLOCALEPREFERENCE=\n');
+t('AC1 a key inside a value under any name is a key',
+  [['GIT_CONFIG_VALUE_0', '"Authorization: Bearer ghp_EXAMPLE0123456789"'], ['EXTRA', 'Bearer sk-proj-abcdefghijklmnop1'], ['CONFIG', 'a,sk-proj-abcdefghijklmnop1'],
+    ['LLM_HEADERS', '"Authorization: Bearer sk-proj-abcdefghijklmnopqrstu"'], ['PROVIDER', 'openai:sk-proj-abcdefghijklmnopqrstu'],
+    ['OPTIONS', '--api-key=sk-proj-abcdefghijklmnopqrstu']]
+    .filter(([k, v]) => !isSecret(k, v)), []);
 const pemAlone = stripEnvText('GCP_KEY=\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\nAbCd==\n-----END PRIVATE KEY-----\nMODE=x\n');
 t('AC1 a private key whose BEGIN line stands alone in a key\'s body goes to its END line, padded base64 lines too',
   [pemAlone.removed, pemAlone.text], [['GCP_KEY'], '# GCP_KEY left out by desk: workers hold no keys\nMODE=x\n']);
