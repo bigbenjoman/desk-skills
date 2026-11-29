@@ -12,6 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { isHeld, STOPPED_PREFIX, stoppedHold, bareHold, bareHoldText, heldBehindOf, holdsAmong, dateHeld, badLabelText, spinePark, planPark, childDone, leftPark, LEFT_PREFIX, waitingOnMerge, waitingOnPark, lanePark, designPark, sizePark, triagePark, labelPark, personStepPark, personInputPark, blockerHold, triageGate, needsSession, neverStep, EXIT, crashShowsPerson, readQueue, readTriage, openQuestion, prStatusOf, checksRerun, failedWhy, ownPr, shippedSet, keyPattern, doneOnPr, mergedCurrent } from './batch-state.mjs';
 import { saveAnswer, collectAnswers } from './briefing.mjs';
 import { handoffTarget, openPrOf, fetchPrHead, repointToPr, writeHandback } from './handoff.mjs';
+import { notReached } from './park-words.mjs';
 import { prNames } from './recoveries.mjs';
 import { spineMerger } from './spine-check.mjs';
 import { isSpineOf, ownsSpecsOf } from './pass/shared.mjs';
@@ -476,8 +477,9 @@ function requeue(q, key, { handedBack = false } = {}) {
 
 // A lane C or D park whose step the person has done (desk-needs-you's resume on a session item), handed
 // back to a worker: it starts at Stage 4b in its worktree, on its branch, with what the person did in
-// its handoff briefing and, as a binding answer, in its briefing. Only the lane guards of requeue are
-// skipped: the person's step was the one a worker could not take.
+// its handoff briefing and, as a binding answer, in its briefing. One parked before anything was built
+// (unbuiltWhy) is requeued from the start instead, the answer in its briefing. Only the lane guards of
+// requeue are skipped: the person's step was the one a worker could not take.
 function handback(q, key, note) {
   const t = ticket(q, key);
   if (t.state !== 'parked' || isHeld(t) || spinePark(t) || planPark(t)) throw new Error(`${key} is not parked on a step of its own (state ${t.state}), so there is nothing to hand back`);
@@ -509,13 +511,17 @@ function handback(q, key, note) {
     t.branch = moved.branch;
     missing = handoffTarget({ worktree: t.worktree, branch: t.branch });
   }
-  if (missing) throw new Error(`${key}: ${missing}, so no worker can start it at Stage 4b. Finish it in an interactive session: /desk-ticket ${key}`);
+  // A park asked before anything was built (a plan-first question at Stage 2) has nothing to self-review:
+  // it starts again from the beginning, the person's answer in its briefing. Either worker needs the
+  // queued worktree on its branch: worker setup refuses a kept worktree on any other.
+  const unbuilt = unbuiltWhy(t, missing ? null : commitsPastBase(t.worktree, t.branch, baseOf(q)));
+  if (missing) throw new Error(`${key}: ${missing}, so no worker can start it${unbuilt ? '' : ' at Stage 4b'}. Finish it in an interactive session: /desk-ticket ${key}`);
   const at = new Date().toISOString();
   const was = { handoff_stage: t.handoff_stage, lane: t.lane };
   // A lane C ticket goes on as lane B, or every later requeue (a fix, an answered park) would refuse
   // it on its lane and its parks would read as session items again. A lane D one leaves its design
   // park behind with the requeue, so it needs no change.
-  Object.assign(t, { handoff_stage: '4b', ...(t.lane === 'C' ? { lane: 'B' } : {}) });
+  Object.assign(t, { handoff_stage: unbuilt ? null : '4b', ...(t.lane === 'C' ? { lane: 'B' } : {}) });
   let msg;
   try { msg = requeue(q, key, { handedBack: true }); } catch (e) {
     Object.assign(t, was);
@@ -523,10 +529,33 @@ function handback(q, key, note) {
     if (repointed) { save(q); e.message += `. Not requeued, but${repointed.slice(1)}, and the queue records it`; }
     throw e;
   }
+  const laneMoved = was.lane === 'C' ? '; lane C → B, since its session step is done' : '';
+  if (unbuilt) {
+    saveAnswer(stateDir(), key, `The person answered the question this ticket parked on for an interactive session, before anything was built: ${note}`, at);
+    return `${key} requeued from the start, not at Stage 4b (self-review), since nothing was built yet (${unbuilt}): its next worker begins at Stage 0 with the answer in its briefing${laneMoved}${repointed}; ${msg}`;
+  }
   // After the requeue, so a refused one leaves an earlier handoff briefing as it was.
   const path = writeHandback(stateDir(), { key, lane: was.lane, note, at });
   saveAnswer(stateDir(), key, `The person did the step this ticket parked for an interactive session on, and handed it back: ${note}`, at);
-  return `${key} handed back to a worker that starts at Stage 4b (self-review), with the note in ${path} and its briefing${was.lane === 'C' ? '; lane C → B, since its session step is done' : ''}${repointed}; ${msg.replace(/; it starts again at Stage 4b, where its last session was handed off/, '')}`;
+  return `${key} handed back to a worker that starts at Stage 4b (self-review), with the note in ${path} and its briefing${laneMoved}${repointed}; ${msg.replace(/; it starts again at Stage 4b, where its last session was handed off/, '')}`;
+}
+
+// Why a parked ticket was built nothing yet, or null: its park lists the build among the steps not
+// reached, or its branch holds no commits past the base (`past`, commitsPastBase's, null where unread).
+function unbuiltWhy(t, past) {
+  const built = /\bimplement\w*|^(?:the )?build\b|\bstage 3\b/i;
+  if (notReached(t.park?.question).some((s) => built.test(s))) return 'its park lists implement among the steps not reached';
+  return past?.ahead === 0 ? `its branch ${t.branch} has no commits past ${past.ref}` : null;
+}
+
+// How many commits `branch` holds past the batch's base `base`, as { ahead, ref }, read in `worktree`
+// against origin's copy of the base where it has one, else the local one; null where neither, or the
+// branch, can be read.
+function commitsPastBase(worktree, branch, base) {
+  const git = (...a) => { try { return execFileSync('git', ['-C', worktree, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; } };
+  const found = [[`origin/${base}`, `refs/remotes/origin/${base}`], [base, `refs/heads/${base}`]].find(([, r]) => git('rev-parse', '--verify', '-q', r) != null);
+  const n = found ? git('rev-list', '--count', `refs/heads/${branch}`, '--not', found[1]) : null;
+  return n == null || !/^\d+$/.test(n) ? null : { ahead: Number(n), ref: found[0] };
 }
 
 // queue.mjs stop: one running ticket's worker ended, what its worktree holds committed on its branch,

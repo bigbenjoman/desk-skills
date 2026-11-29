@@ -87,12 +87,12 @@ const check = checkLines({ exists: true, errors: [], logins: [
   { tool: 'claude', name: 'gmail', folder: '~/.claude-logins/gmail', state: 'ok', email: 'b@x', plan: 'max', stored: 'fallback', source: 'file' }], usable: [] }, '/x/subscriptions.md', { fallbackAt: 95 });
 t('AC5 logins check: the fallback\'s rule carries the share', check.some((l) => /gmail .*fallback at 95%/.test(l)), true);
 t('AC5 logins check: the default\'s rule does not', check.some((l) => /default .*fallback at/.test(l)), false);
-const side = (fallbackAtShares, others = []) => ({ logins: { claude: { name: 'a@x', reading: { ...reading(0.4, 0.5), at: NOW }, pinned: 0, fallbackAt: fallbackAtShares, others } } });
+const side = (fallbackAtShares) => ({ logins: { claude: { name: 'a@x', reading: { ...reading(0.4, 0.5), at: NOW }, pinned: 0, fallbackAt: fallbackAtShares } } });
 const plain = (lines) => lines.map((l) => l.segs.map((s) => s[0]).join(''));
-t('AC5 desk-q usage line: the share beside the default when the fallback has no line of its own',
+// Home draws only the default's Claude line (the Usage tab lists every login), so the share sits beside it.
+t('AC5 desk-q usage line: the share beside the default',
   plain(usageLines(side([95]), { now: NOW }))[0].includes('│ default · fallback at 95%'), true);
-const fbLine = plain(usageLines(side([], [{ name: 'b@x', reading: { ...reading(0.1, 0.2), at: NOW }, running: 0, fallbackAt: [95] }]), { now: NOW }));
-t('AC5 desk-q usage line: the share on the fallback\'s own line', `${fbLine[0].includes('fallback at')} ${fbLine[1].includes('│ fallback at 95%')}`, 'false true');
+t('AC5 desk-q usage line: no share with no fallback login', plain(usageLines(side([]), { now: NOW }))[0].includes('fallback at'), false);
 
 // ---- AC4: which repos follow the default, so switch at the share (desk-q followsDefault)
 const follows = followsDefault({ defaults: { claude: { dir: '/x/a' } }, bySlug: new Map([
