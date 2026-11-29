@@ -281,11 +281,13 @@ import {
   heldText,
 } from './pass/report.mjs';
 import {
+  FRESH_LOG_MS,
   cloudAble,
   cloudArchiveWait,
   cloudFixRoute,
   keysOf,
   placedFront,
+  runningHere,
   runsInCloud,
   startsInCloud,
   toHandoff,
@@ -568,7 +570,7 @@ function holdContext(r) {
   // `rerunsRun`: a fix try waits on reruns only from a merge driver the grant covers, running or started
   // by a supervisor, with §3 ci-rerun (pass.mjs fixReads, fix-tries.mjs fixCall): the screen reads it so.
   const merges = granted && (releases || !r.live);
-  return { releases, merges, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), handledBy };
+  return { releases, merges, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), handledBy };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -1070,11 +1072,17 @@ const liveSessions = () => {
   if (!sidSets.has(g)) sidSets.set(g, new Set(g.live.map((a) => a.sessionId)));
   return sidSets.get(g);
 };
+// When ticket `key`'s worker log in `stateDir` was last written, in ms, or null with no log.
+const logWrittenAt = (stateDir, key) => { try { return statSync(join(stateDir, 'logs', `${key}.log`)).mtimeMs; } catch { return null; } };
+// Whether it was written in the last FRESH_LOG_MS: the pass leaves such a worker running whatever the
+// registry lists (pass/advance.mjs). Read against the clock, as the registry is read live.
+const logFresh = (stateDir, key, now = Date.now()) => { const at = logWrittenAt(stateDir, key); return at != null && now - at < FRESH_LOG_MS; };
 // Whether running ticket `t`'s worker has gone before a pass records it, by the audit's own test
-// (desk-q-audit.mjs workerLive). With the registry unread, a local ticket is never gone.
+// (desk-q-audit.mjs workerLive). With the registry unread, a local ticket is never gone, nor is one
+// whose log in `stateDir` is still being written.
 // `sids` is a read the caller made (liveSessions), so a screen built from a load never reads it again.
 // The registry is read only for a ticket with a session to look up, so a build with none never runs claude.
-const workerGone = (t, sids = liveSessions) => t?.state === 'running' && workerLive(t, t.session_id ? sids() : null) === false;
+const workerGone = (t, sids, stateDir) => t?.state === 'running' && workerLive(t, t.session_id ? sids() : null, t.session_id && !runsInCloud(t) && logFresh(stateDir, t.key)) === false;
 // liveSessions, read at most once by whatever keeps it: a loaded batch, read as it loads.
 const sessionsOnce = () => { let s; return () => (s === undefined ? (s = liveSessions()) : s); };
 
@@ -1154,7 +1162,7 @@ function lightBatch(c, repoName, batch, limits) {
   if (existsSync(queuePath)) { try { q = readJsonOrRefuse(queuePath, 'restore it, or start a new batch there'); } catch (e) { error = describeCrash(e); } }
   // A worker that said it finished, or has gone, holds no slot (`finishing`), as a loaded batch counts it.
   const sids = sessionsOnce();
-  const rows = Object.values(q?.tickets ?? {}).filter((t) => t?.state === 'running' && rowStage(stateDir, t, null).done !== true && !workerGone(t, sids)).map((t) => ({ t, k: 'running' }));
+  const rows = Object.values(q?.tickets ?? {}).filter((t) => t?.state === 'running' && rowStage(stateDir, t, null).done !== true && !workerGone(t, sids, stateDir)).map((t) => ({ t, k: 'running' }));
   return { ...batchNames(c, repoName, batch, q), slug: c.slug, batch, stateDir, cap: limits.cap, error, rows, prs: [], baseFixLive: baseFixRunning(q, sids), q: q && { base: q.base, base_fix: q.base_fix, usage_hold: q.usage_hold } };
 }
 
@@ -5540,7 +5548,18 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
     queueRows: queue ? queue.rows.map(textOf) : null,
     repoJson: repoJ,
     workers: place.q ? { local: workersRunning(place), cloud: cloudRunning(place) } : null,
-    batches: batches.filter((b) => b.q).map((b) => ({ tickets: Object.values(b.q.tickets ?? {}), base_fix: b.q.base_fix ?? null })),
+    // The audited batch's local workers shown running, the count its header gives, beside its last
+    // pass's `running` (pass/shared.mjs runningHere at the pass's end). A pass audits only its own batch,
+    // so a sibling batch's older line is not held against it. A row that went finishing since the pass
+    // began (its log written then, or within FRESH_LOG_MS before, when the pass still left it running)
+    // was counted by that pass, so it counts here too.
+    passRunning: batches.filter((b) => b.q && b.id === place.id).map((b) => {
+      const from = Date.parse(b.passLine?.at ?? '') - FRESH_LOG_MS;
+      const raced = (x) => x.k === 'finishing' && (logWrittenAt(b.stateDir, x.t.key) ?? -Infinity) >= from;
+      return { name: b.name, pass: b.passLine?.running ?? null, shown: all.filter((x) => of(x) === b && runningHere(x.t) && (groupOf(x.k) === 'running' || raced(x))).length };
+    }),
+    batches: batches.filter((b) => b.q).map((b) => ({ tickets: Object.values(b.q.tickets ?? {}), base_fix: b.q.base_fix ?? null,
+      fresh: new Set(Object.values(b.q.tickets ?? {}).filter((t) => runningHere(t) && logFresh(b.stateDir, t.key)).map((t) => t.key)) })),
     ready: all.filter((x) => groupOf(x.k) === 'ready').map((x) => ({ key: x.t.key, wait: startWait(of(x), x.t), heldBy: of(x).passLine?.held_by ?? null })),
     finishing: all.filter((x) => x.k === 'finishing').map((x) => ({ key: x.t.key, fix: x.t.fix ?? null })),
     // Each PR in conflict with no conflict try left and none in flight, by the pass's own test

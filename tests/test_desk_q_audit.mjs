@@ -4,7 +4,7 @@
 // registry under a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT; then the pure checks
 // (desk-q-audit.mjs auditViews) fed a fixture per invariant, pass-metrics.mjs's held_by and cap, and
 // logBreaks's once-a-day desk finding. Nothing touches your real ~/.claude, ~/.config/desk or state.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -129,10 +129,53 @@ const CAP = { config: 3, effective: 3, why: null };
 }
 
 // ---- issue-1785 AC3: a running local row with no session recorded holds a worker on both sides
+t('issue-1855 AC1 liveWorkers counts an unlisted session whose log is fresh, as the pass does',
+  JSON.stringify(liveWorkers([{ tickets: [{ key: 'A', state: 'running', session_id: 's-a' }, { key: 'B', state: 'running', session_id: 's-b' }], fresh: new Set(['A']) }], new Set())), '{"local":1,"cloud":0}');
 t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no session', JSON.stringify(liveWorkers([{ tickets: [{ state: 'running', stage: '4/9' }] }], new Set(['sid-1']))), '{"local":1,"cloud":0}');
 {
   const W = world({ tickets: { 'SH-1': { state: 'running', stage: '4/9' }, 'SH-2': READY }, line: { held_by: {}, cap: CAP }, agents: LIVE });
   t('issue-1785 AC3 and desk-q shows it running, so the audit is clean', `${/SH-1\s+● running/.test(W.run('shop', '--plain').out)} ${W.run('audit', 'shop').code}`, 'true 0');
+}
+
+// ---- issue-1855: 7 tickets resumed after a handoff, each with no pid on its row and a session the
+// registry does not list (its spawn found no pid), but a log still being written. The pass leaves such a
+// worker running (pass/advance.mjs FRESH_LOG_MS) and counts it, so desk-q counts all 7 too.
+{
+  const resumed = (i) => ({ state: 'running', stage: i % 2 ? '4b' : '7', session_id: `sid-${i}`, pid: null, handoff: null });
+  const keys = [1, 2, 3, 4, 5, 6, 7];
+  const tickets = Object.fromEntries(keys.map((i) => [`SH-${i}`, resumed(i)]));
+  // The registry lists one of the 7, the "machine 1 of 7" desk-q showed.
+  const agents = [{ sessionId: 'sid-1', pid: 5001 }];
+  // Each worker's log, last written `ms` back.
+  const logs = (W, ago) => {
+    mkdirSync(join(W.state, 'logs'), { recursive: true });
+    for (const [k, ms] of Object.entries(ago)) {
+      const f = join(W.state, 'logs', `${k}.log`);
+      writeFileSync(f, `${JSON.stringify({ type: 'desk_spawn', session: `sid-${k.slice(3)}`, stage: '4b', at: minsAgo(ms / 60000) })}\n`);
+      utimesSync(f, new Date(Date.now() - ms), new Date(Date.now() - ms));
+    }
+  };
+  const fresh = Object.fromEntries(keys.map((i) => [`SH-${i}`, 5_000]));
+  const W = world({ tickets, line: { held_by: {}, cap: CAP, running: 7 }, agents, machine: '7 / 7' });
+  logs(W, fresh);
+  const queue = W.run('shop', '--plain').out;
+  t('issue-1855 AC4 the Queue shows machine 7 of 7', /· machine 7 of 7\b/.test(queue), true);
+  t('issue-1855 AC4 every resumed row reads running', keys.every((i) => new RegExp(`SH-${i}\\s+● running`).test(queue)), true);
+  t('issue-1855 AC1 the repo JSON counts 7 running, as the pass did', JSON.parse(W.run('--json', 'repo', 'shop').out).repo?.running, 7);
+  t('issue-1855 AC1 and the audit against the pass\'s 7 is clean', ((r) => `${r.code} ${r.out.trim()}`)(W.run('audit', 'shop')), '0 desk-q audit: shop clean');
+  // issue-1785 kept: a row whose session the registry does not list and whose log stopped is finishing.
+  const S = world({ tickets: { ...tickets, 'SH-8': resumed(8) }, line: { held_by: {}, cap: CAP, running: 8 }, agents, machine: '8 / 8' });
+  logs(S, { ...fresh, 'SH-8': 10 * 60_000 });
+  t('issue-1855 a row unlisted whose log stopped 10 minutes ago still reads finishing', /SH-8\s+◑ finishing/.test(S.run('shop', '--plain').out), true);
+  // AC3: a header count apart from the last pass's is named. The pass counted SH-8, which went before
+  // that pass began, so the pass should have harvested it.
+  t('issue-1855 AC3 a header count unlike the last pass\'s running breaks pass-running', ((r) => `${r.code} ${r.out.trim()}`)(S.run('audit', 'shop')),
+    '1 pass-running: shop shows 7 local workers running, but its last pass counted 8 running');
+  // A row that went as the pass ran (its log last written 2.5 minutes ago, the pass's line 1 minute ago)
+  // was still running when that pass counted it, so it is no break.
+  const R = world({ tickets: { ...tickets, 'SH-8': resumed(8) }, line: { held_by: {}, cap: CAP, running: 8 }, agents, machine: '8 / 8' });
+  logs(R, { ...fresh, 'SH-8': 150_000 });
+  t('issue-1855 AC3 a row that went finishing as the pass ran audits clean', ((r) => `${/SH-8\s+◑ finishing/.test(R.run('shop', '--plain').out)} ${r.code} ${r.out.trim()}`)(R.run('audit', 'shop')), 'true 0 desk-q audit: shop clean');
 }
 
 // ---- AC1/AC3: a ready row's hold against the last pass's held reason
@@ -191,7 +234,7 @@ const base = () => ({
   repo: 'shop', width: 175, renders: [], lines: [{ view: 'queue', text: 'x'.repeat(175) }],
   queueRows: ['  Running · 1', '  1  SH-1  ● running', '  Ready · 1', '  2  SH-2  ○ ready'],
   repoJson: { repo: { running: 1, ready: 1, merging: 0, waiting: 0, needs_you: 0, after_merge: 0 } },
-  workers: { local: 1, cloud: 0 }, liveSids: new Set(['sid-1']),
+  workers: { local: 1, cloud: 0 }, liveSids: new Set(['sid-1']), passRunning: [{ name: 'shop', pass: 1, shown: 1 }],
   batches: [{ tickets: [{ key: 'SH-1', ...RUNNING }, { key: 'SH-2', ...READY }], base_fix: null }],
   ready: [{ key: 'SH-2', wait: null, heldBy: {} }], finishing: [], spent: [],
   countsLine: '● 1 running  ○ 1 ready │ ✓ 0 done, not shown',
@@ -205,6 +248,7 @@ const broken = {
   render: (v) => { v.renders = [{ view: 'costs JSON', error: 'boom' }]; },
   counts: (v) => { v.queueRows = ['  Running · 2', '  1  SH-1  ● running', '  Ready · 1', '  2  SH-2  ○ ready']; },
   workers: (v) => { v.workers = { local: 2, cloud: 0 }; },
+  'pass-running': (v) => { v.passRunning = [{ name: 'shop', pass: 2, shown: 1 }]; },
   'ready-hold': (v) => { v.ready = [{ key: 'SH-2', wait: 'waits for SH-1 (collides on src/a.ts, 1 of 1 place taken)', heldBy: { 'SH-2': 'slots' } }]; },
   finishing: (v) => { v.finishing = [{ key: 'SH-1', fix: { reason: 'red checks', queued_at: minsAgo(3) } }]; },
   conflict: (v) => { v.spent = [{ key: 'SH-3', pr: 33, group: 'merging', files: ['src/a.ts'], row: '  SH-3  ▸ merging  #33 · merge conflict with main' }]; },
@@ -267,6 +311,9 @@ for (const [inv, breakIt] of Object.entries(broken)) {
   w.liveSids = null;
   w.workers = { local: 5, cloud: 0 };
   t('AC1 workers is skipped with the registry unread', auditViews(w).length, 0);
+  const pl = base();
+  pl.passRunning = [{ name: 'shop', pass: null, shown: 4 }];
+  t('issue-1855 AC3 pass-running is skipped for a pass line without running', auditViews(pl).length, 0);
 }
 // needs: the header, the sum of the NEEDS YOU cells and the key line are one figure.
 {
