@@ -205,7 +205,7 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1840 while the login has not trusted the checkout, the trust-gap pin stays" '[ "$(field TP-1 location)" = "\"local\"" ] && [ "$(field TP-1 pinned)" = "\"login-trust:default\"" ] && ! echo "$out" | grep -q "cloud trust:"'
 node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ projects: { [process.argv[2]]: { hasTrustDialogAccepted: true } } }))' "$HOME/.claude.json" "$CL_MAIN"
 out=$(node "$B/pass.mjs" 2>&1)
-check "issue-1840 AC2 once the login trusts the checkout, the trust-gap pin on an unstarted ticket is cleared" '[ "$(field TP-1 location)" = null ] && [ "$(field TP-1 pinned)" = null ]'
+check "issue-1840 AC2 once the login trusts the checkout, the trust-gap pin on an unstarted ticket is cleared, so placement at start may send it to the cloud" '[ "$(field TP-1 location)" != "\"local\"" ] && [ "$(field TP-1 pinned)" = null ] && [ "$(field TP-1 start_place.where)" = "\"cloud\"" ]'
 check "issue-1840 AC2 the pass says so in one line" '[ "$(echo "$out" | grep -c "cloud trust: claude default now trusts this checkout, so cleared the local pin it made on TP-1;")" -eq 1 ]'
 check "issue-1840 AC3 a pin with no reason, or another reason, is left" '[ "$(field TP-2 location)" = "\"local\"" ] && [ "$(field TP-3 location)" = "\"local\"" ] && [ "$(field TP-3 pinned)" = "\"render\"" ]'
 check "issue-1840 AC4 a started ticket keeps its location and its pin" '[ "$(field TP-4 location)" = "\"local\"" ] && [ "$(field TP-4 pinned)" = "\"login-trust:default\"" ] && [ "$(field TP-4 state)" = "\"parked\"" ]'
