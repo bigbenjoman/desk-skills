@@ -148,12 +148,14 @@ const CI_RUN = /\b(?:wait(?:s|ing)?\s+(?:on|for)|until)\s+(?:the\s+)?(?:(?:CI|Gi
 // advise whether): theirs, whatever limit or run it also names, so it reaches needs-you rather than
 // waiting out a reset. "tell me whether" asks unless a run is its subject ("run 991 to tell me
 // whether", "its results will automatically tell me which"); any other subject (you, Ben, the repo
-// owner, the owner of the run, a job named in quotes, someone asked to run `a command` to tell me)
-// asks, since a misread here should fall to the person. Read with code spans and quoted names (a test,
-// check or job named in quotes) blanked, so a "?" in a test's name is not one, while a quoted question
-// still is.
-const ASKS_CHOICE = /\?(?=[\s"'`)\]”’*]|$)|\b(?:should|shall) (?:we|I)\b|\bdo you (?:want|prefer)\b|\bwould you (?:like|rather|prefer)\b|\bplease advise\b|(?<!(?<!\bof\s+(?:the\s+)?)\b(?:run|CI|it|results?|jobs?|workflows?|checks?|logs?|builds?|tests?|suites?|#?\d+)\s+(?:to|will|would|should|can|could|may|might|must)\s+(?:\w+ly\s+)?)\b(?:advise|let me know|tell me)\b[^.;\n]{0,30}?\b(?:whether|which|if)\b/i;
-const QUOTED_SPAN = /`[^`\n]*`|(?<=\b(?:tests?|specs?|checks?|jobs?|steps?|workflows?|named|titled|called)\s+)(?:"[^"\n]*"|“[^”\n]*”)/gi;
+// owner, the owner of the run, the maintainer of the nightly build, a job named in quotes, someone
+// asked to run `a command` to tell me) asks, since a misread here should fall to the person: a run-like
+// word with an "of" anywhere before it in its clause is not the subject, so "the owner of the release
+// workflow to tell me" asks. Read with code spans and quoted names (a test, check or job named in
+// double or single quotes, straight or curly) blanked, so a "?" in a test's name is not one, while a
+// quoted question still is. An apostrophe inside a single-quoted name ('Doesn't load?') stays in it.
+const ASKS_CHOICE = /\?(?=[\s"'`)\]”’*]|$)|\b(?:should|shall) (?:we|I)\b|\bdo you (?:want|prefer)\b|\bwould you (?:like|rather|prefer)\b|\bplease advise\b|(?<!(?<!\bof\b(?:[^.;!?\n]|\.(?!\s))*)\b(?:run|CI|it|results?|jobs?|workflows?|checks?|logs?|builds?|tests?|suites?|#?\d+)\s+(?:to|will|would|should|can|could|may|might|must)\s+(?:\w+ly\s+)?)\b(?:advise|let me know|tell me)\b[^.;\n]{0,30}?\b(?:whether|which|if)\b/i;
+const QUOTED_SPAN = /`[^`\n]*`|(?<=\b(?:tests?|specs?|checks?|jobs?|steps?|workflows?|named|titled|called)\s+)(?:"[^"\n]*"|“[^”\n]*”|'(?:[^'\n]|'(?=\w))*'(?!\w)|‘(?:[^’\n]|’(?=\w))*’(?!\w))/gi;
 export function transientClear(question, now, { ghReset } = {}) {
   const q = String(question ?? '');
   if (asksStep(q) || ASKS_CHOICE.test(q.replace(QUOTED_SPAN, '""')) || /\bapprov(?:e|al|ed)\b/i.test(q) || new RegExp(`\\b(?:needs? to|has to|must|then)\\s+${ASK_VERB}`, 'i').test(q)) return null;
