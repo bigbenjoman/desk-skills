@@ -64,6 +64,15 @@ describe('the menu-bar popover', () => {
     expect(screen.getByRole('button', { name: 'Open Desk' })).toBeTruthy();
   });
 
+  it('an Inbox item desk-q\'s count leaves out (a red main) is counted and listed, never Nothing needs you', async () => {
+    const zero = { ...SNAPSHOT, needs_you: { count: 0, put_off: 0, after_merge: 0, oldest_at: null } };
+    const red = item('studia-web main', 'main', 'main is red: tests', 45);
+    render(<Tray desk={bridge()} get={serve({ '/api/snapshot': zero, '/api/inbox': { count: 1, items: [red], next_pass_at: at(10, 11) } })} store={null} online={() => true} />);
+    expect((await screen.findByText(/needs you/)).closest('[data-head]').textContent).toBe('◆1 needs youHealthy');
+    expect(within(screen.getByRole('list', { name: 'Needs you' })).getAllByRole('button').map((r) => r.dataset.item)).toEqual(['studia-web main']);
+    expect(screen.queryByText(/Nothing needs you/)).toBeNull();
+  });
+
   it('AC4 with the server not answering, reads Desk\'s server isn\'t running. with Start it', async () => {
     render(<Tray desk={bridge()} get={serve({ '/api/snapshot': new TypeError('Failed to fetch') })} store={storeWith(SNAPSHOT)} online={() => true} />);
     expect((await screen.findByText(/server isn't running/)).textContent).toBe("Desk's server isn't running.");

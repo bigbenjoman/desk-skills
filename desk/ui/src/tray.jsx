@@ -116,7 +116,10 @@ export function Tray({ desk = globalThis.window?.desk, get, store, online = () =
 
   const t = now();
   const s = g?.snapshot;
-  const n = s?.needs_you?.count ?? 0;
+  // The count the rows come from: the Inbox's own, which also lists what desk-q's count leaves out (a red
+  // main, needs-you.mjs `collect`), so the glance never reads Nothing needs you over an item. The snapshot's
+  // count stands in only where the Inbox could not be read.
+  const n = Number.isInteger(g?.inbox?.count) ? g.inbox.count : (s?.needs_you?.count ?? 0);
   const offline = g?.state === 'ok' && !online();
   const items = topItems(g?.inbox?.items);
   // Offline, the figures are the copy from when the Mac went offline: the stamp says when.
