@@ -60,6 +60,12 @@ function step(log, cmd, args, cwd) {
   if (r.status !== 0) throw new Error(`${cmd} ${args[0] ?? ''} failed`);
   return r.stdout ?? '';
 }
+// desk:// links open Desk: macOS reads the schemes an app takes from its Info.plist's CFBundleURLTypes,
+// which electron-builder writes from the shell package's build.protocols. A build that takes none of
+// them, or a package that names none, is a failed build.
+const schemesOf = (dir) => JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).build?.protocols?.flatMap((p) => p.schemes ?? []) ?? [];
+const plistSchemes = (plist) => [...String(plist).matchAll(/<key>CFBundleURLSchemes<\/key>\s*<array>([\s\S]*?)<\/array>/g)]
+  .flatMap((m) => [...m[1].matchAll(/<string>([^<]*)<\/string>/g)].map((s) => s[1]));
 const built = (dist) => (existsSync(dist) ? readdirSync(dist).filter((d) => /^mac/.test(d)).map((d) => join(dist, d, 'Desk.app')).find((p) => existsSync(p)) : null);
 
 // Both builds run in a fresh copy of their source, so the checkout never gets node_modules or dist.
@@ -100,6 +106,8 @@ function build(src, paths, log) {
   step(log, join(work, 'node_modules', '.bin', 'electron-builder'), ['--mac', '--dir'], work);
   const app = built(join(work, 'dist'));
   if (!app) throw new Error('electron-builder wrote no Desk.app');
+  const want = schemesOf(work), has = plistSchemes(readFileSync(join(app, 'Contents', 'Info.plist'), 'utf8'));
+  if (!want.length || want.some((s) => !has.includes(s))) throw new Error(`the built Desk.app does not declare the shell package's link schemes (${want.join(', ') || 'none named'})`);
   step(log, 'codesign', ['--force', '--deep', '--sign', '-', app], work);
   step(log, 'codesign', ['--force', '--sign', '-', '--identifier', APP_ID, '--requirements', `=${REQUIREMENT}`, app], work);
   step(log, 'codesign', ['--verify', '--deep', '--strict', app], work);

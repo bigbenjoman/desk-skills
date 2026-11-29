@@ -30,5 +30,9 @@ export const ROUTES = { inbox: Inbox, settings: Settings, get ticket() { return 
 export const screenAt = (path, routes) =>
   [...SCREENS, ...PAGES].find((s) => routes[s.id] && (path === s.path || path.startsWith(`${s.path}/`))) ?? null;
 
+// Where a desk:// link's route opens (the main process has checked it against the route table): the
+// route, or the Inbox where Desk has no such screen yet.
+export const linkTarget = (route, routes) => (typeof route === 'string' && screenAt(route, routes) ? route : '/inbox');
+
 // Where a ticket's page is, for a repo named `repo` (the snapshot's repos[].name).
 export const ticketPath = (repo, key) => `/t/${encodeURIComponent(repo)}/${encodeURIComponent(key)}`;
