@@ -3466,11 +3466,15 @@ try {
   // standing one, the code its agent loaded, and the code each batch's live driver runs (a batch left
   // out has no driver; `stopped` is one that failed). install.sh installed new1.
   const make944 = (repos) => {
-    const W = world({ ...none944, ...Object.fromEntries(Object.entries(repos).map(([n, r]) => [n, sup944(n, r.port)])) });
+    const W = world({ ...none944, ...Object.fromEntries(Object.entries(repos).map(([n, r]) => [n, { ...sup944(n, r.port), beat: null }])) });
+    const beatAt = clockAgo(1);
     writeFileSync(join(W.env.DESK_HOME, 'installed.json'), JSON.stringify({ commit: 'new1' }));
     mkdirSync(join(W.env.HOME, 'Library', 'LaunchAgents'), { recursive: true });
     for (const [name, r] of Object.entries(repos)) {
       const slug = `acme__${name}`;
+      const beat = join(W.env.HOME, '.desk-autopilot', slug, 'orchestrators');
+      mkdirSync(beat, { recursive: true });
+      writeFileSync(join(beat, 'q.json'), JSON.stringify({ queue: join(W.env.DESK_HOME, 'repos', slug, 'queue.json'), batch: name, pid: 1, at: beatAt }));
       writeFileSync(join(W.env.HOME, 'Library', 'LaunchAgents', `com.desk-skills.supervisor.${slug}.plist`),
         `<plist><dict><key>EnvironmentVariables</key><dict><key>DESK_AGENT_VERSION</key><string>${r.agent}</string></dict></dict></plist>\n`);
       for (const b of r.batches ?? []) {
@@ -3479,12 +3483,12 @@ try {
         mkdirSync(dirname(q), { recursive: true });
         mkdirSync(s, { recursive: true });
         writeFileSync(q, JSON.stringify({ version: 1, batch: b, concurrency: 2, supervised: true, tickets: { [`${b}-1`]: { key: `${b}-1`, ...run215 } } }));
-        writeFileSync(join(s, 'q.json'), JSON.stringify({ queue: q, batch: b, pid: 1, at: minsAgo(1) }));
+        writeFileSync(join(s, 'q.json'), JSON.stringify({ queue: q, batch: b, pid: 1, at: beatAt }));
       }
       for (const [b, v] of Object.entries(r.driver ?? {})) {
         const state = join(W.env.HOME, '.desk-autopilot', slug, ...(b === 'standing' ? [] : ['batches', b]));
         if (v === 'stopped') {
-          writeFileSync(join(state, 'supervisor.json'), JSON.stringify({ driver: { pid: null, started: minsAgo(20), from: 0, failures: 1, notified: false, code: 1, reason: 'FAIL: no ready batch PRs' } }));
+          writeFileSync(join(state, 'supervisor.json'), JSON.stringify({ driver: { pid: null, started: clockAgo(20), from: 0, failures: 1, notified: false, code: 1, reason: 'FAIL: no ready batch PRs' } }));
           writeFileSync(join(state, 'merge-driver.log'), 'FAIL: no ready batch PRs\nmerge driver exited 1\n');
           continue;
         }
