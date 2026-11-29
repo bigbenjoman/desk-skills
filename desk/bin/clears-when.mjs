@@ -142,9 +142,10 @@ const LIMIT_WORDS = /\b(?:usage|rate)[- ]limits?\b|\bquota\b|\bout of (?:usage|c
 const RESET_AT = new RegExp(`\\b(?:resets?|lifts?)\\b[^.;\\n]{0,40}?(?:(${ISO_TIME})|(\\d{4}-\\d\\d-\\d\\d)[ T](\\d\\d:\\d\\d(?::\\d\\d)?)\\s*UTC\\b)`, 'i');
 const CI_RUN = /\b(?:wait(?:s|ing)?\s+(?:on|for)|until)\s+(?:the\s+)?(?:(?:CI|GitHub Actions|Actions|workflow|e2e|evidence)\s+)?run\s+#?(\d+)\b/i;
 // A question that waits on someone's approval or sign-off ("until he approves", "waiting on Ben's
-// sign-off", "awaiting approval"), not one that only mentions it ("PR #9 is approved", "no approval needed").
-const WORDS_TO = String.raw`(?:(?!(?:no|not|without)\b)[^\s.;:!?]+\s+){0,4}?`;
-const SIGN_OFF = String.raw`(?:approv(?:al|e|es)|sign(?:s|ing)?[- ]?off|sign-?off)\b`;
+// sign-off", "awaiting approval", "until it is approved"), not one that only mentions it ("PR #9 is
+// approved", "waiting on PR #9, which is approved", "no approval needed"): the words between stop at a comma.
+const WORDS_TO = String.raw`(?:(?!(?:no|not|without)\b)[^\s.,;:!?]+\s+){0,4}?`;
+const SIGN_OFF = String.raw`(?:approv(?:al|e|es|ed)|sign(?:s|ed|ing)?[- ]?off|sign-?off)\b`;
 const WAITS_ON_SIGN_OFF = new RegExp(String.raw`\b(?:(?:until|till|once)\s+${WORDS_TO}(?:gives?\s+${WORDS_TO})?${SIGN_OFF}|(?:wait(?:s|ing)?\s+(?:on|for)|awaiting|needs?|requires?)\s+${WORDS_TO}${SIGN_OFF})`, 'i');
 const waitsOnSignOff = (q) => WAITS_ON_SIGN_OFF.test(String(q ?? ''));
 export function transientClear(question, now) {
