@@ -254,7 +254,13 @@ check "a ticket waiting to resume after a usage limit is requeued with its work 
 # so the try spawns over them rather than being held on a commit no worker of it made.
 running U-7; q set U-7 "$PAUSED" 'fix={"try":1,"of":2,"kind":"review","pr":88}'; echo "z" > "$T/wt/U-7/z.txt"; heads0=$(heads U-7)
 q requeue U-7
-check "a paused fix try's worktree is left uncommitted for the try" '[ $rc -eq 0 ] && [ "$(f U-7 state)" = "\"triaged\"" ] && [ "$(heads U-7)" = "$heads0" ] && [ -n "$(git -C "$T/wt/U-7" status --porcelain)" ] && [[ "$out" == *"left uncommitted for its fix try"* ]] && [ "$(f U-7 worker_head.sha)" = "\"$(git -C "$T/wt/U-7" rev-parse HEAD)\"" ]'
+check "a paused fix try's worktree is left uncommitted for the try" '[ $rc -eq 0 ] && [ "$(f U-7 state)" = "\"triaged\"" ] && [ "$(heads U-7)" = "$heads0" ] && [ -n "$(git -C "$T/wt/U-7" status --porcelain)" ] && [[ "$out" == *"left uncommitted for its fix try"* ]] && [[ "$(f U-7 worker_head)" =~ ^(null|undefined)$ ]]'
+# One ended live by --end-paused may have committed since the pass last recorded its head: that head is
+# recorded as its worker's, so the try is not held on the commit. One already gone (U-7) keeps the pass's record.
+running U-9; q set U-9 "$PAUSED" 'fix={"try":1,"of":2,"kind":"review","pr":88}'; worker U-9
+echo "w" > "$T/wt/U-9/w.txt"; git -C "$T/wt/U-9" add w.txt; git -C "$T/wt/U-9" commit -q -m "its own commit"
+q requeue U-9 --end-paused; wait "$WPID" 2>/dev/null
+check "a live paused fix try ended by --end-paused has its head recorded as its worker's" '[ $rc -eq 0 ] && gone "$WPID" && [ "$(f U-9 worker_head.sha)" = "\"$(git -C "$T/wt/U-9" rev-parse HEAD)\"" ]'
 # A local worker on a cloud-origin PR (location=cloud, its PR from the cloud, no cloud fix out) is a
 # local session: its paused worktree is committed like any other.
 running U-8; q set U-8 "$PAUSED" location=cloud 'cloud={"session":"session_08","pr_at":"2026-11-27T00:00:00Z"}' result.pr=90; echo "c" > "$T/wt/U-8/c.txt"

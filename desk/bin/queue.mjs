@@ -214,16 +214,19 @@ const waitingUsageResume = (t) => t.state === 'triaged' && t.resume === 'usage' 
 // What a paused worker's worktree keeps when requeue sends it to a fresh session: committed, as stop
 // commits it; but an unfinished fix try's is left as it is, so the try spawns over its interrupted
 // worker's changes at the head that worker left (pass.mjs busyWorktree), where a commit of them would
-// read as work no worker of it made and hold the try. The head it was left at is that worker's
-// (worker_head), as the pass records it when a worker exits: one ended live by --end-paused may have
-// committed since the pass last recorded it.
+// read as work no worker of it made and hold the try. The pass records the head a worker left
+// (worker_head) when it finds it exited; one this requeue ended live (endedLive) may have committed
+// since, so its head is recorded here. A worker that had already exited keeps the pass's record: a
+// commit made since is not its.
 function keepPaused(t, key, why) {
   const wt = t.worktree ?? join(worktreesDir(), key);
   if (!(t.fix && !t.fix.finished)) return commitStopped(wt, key, t.branch, why);
-  try {
-    const sha = execFileSync('git', ['-C', wt, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-    if (/^[0-9a-f]{40}$/.test(sha) && sha !== t.worker_head?.sha) t.worker_head = { sha, at: new Date().toISOString() };
-  } catch { /* no worktree to read: the pass's own record stands */ }
+  if (endedLive?.key === key && endedLive.session === t.session_id) {
+    try {
+      const sha = execFileSync('git', ['-C', wt, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+      if (/^[0-9a-f]{40}$/.test(sha) && sha !== t.worker_head?.sha) t.worker_head = { sha, at: new Date().toISOString() };
+    } catch { /* no worktree to read: the pass's own record stands */ }
+  }
   return { nothing: 'left uncommitted for its fix try, which spawns over them' };
 }
 // Ends worker processes `target` of ticket `key` for `cmd` (stop, requeue): the stop recorded first, so
@@ -261,7 +264,10 @@ function endPaused(key) {
   try { target = workerProcs(t.session_id, processRows()); } catch (e) { throw new Error(`${key}'s worker processes could not be read (${e.message}), so nothing was ended. Nothing was changed`); }
   if (!target.groups.length && !target.pids.length) return;
   endWorker(key, target, 'requeue');
+  endedLive = { key, session: t.session_id };
 }
+// The paused worker endPaused ended live this run, as { key, session }, or null.
+let endedLive = null;
 
 // A ticket still recorded running whose worker has exited on a park, before a pass harvested it:
 // { question, since, stage, markers, notes } from its log (its DESK_FINDING lines among the markers), or null. Its worker is gone when a recorded

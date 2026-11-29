@@ -581,6 +581,9 @@ function* linksOnDone(t, pr) {
 //   tickets    the queue's tickets, by key
 //   holds      the workers the advance step found paused: { key, limit, was, login }
 //   waiting    the tickets that exited at a limit and wait to resume their own session: { key, login }
+//   stayLogin  the fallback login while new work is not on it, or null: a worker there never moves, as
+//              this pass may yet move new work onto it (a pacing reading or a refused preflight on the
+//              default, pass.mjs fallBackMidPass), which would start its fresh session where it was
 //   stored     the queue's usage_hold, or null
 //   preLogin   the login a stored preflight hold ran on
 //   repoLogin  the login new sessions start on: only a limit there holds the batch, and a paused
@@ -603,7 +606,7 @@ export function* decideUsageLimit(s) {
     yield set(t.key, 'login_move=null', ...(waiting ? ['resume=usage', `resume_why=was waiting to move off login ${from}, which desk no longer does`] : []));
     if (waiting) yield say(t.key, 'advanced', `${t.key}: no longer moved off login ${from}: it resumes its own session there`);
   }
-  const off = (login) => !!s.repoLogin && !!login && !sameLogin(s.repoLogin, login);
+  const off = (login) => !!s.repoLogin && !!login && !sameLogin(s.repoLogin, login) && !sameLogin(s.stayLogin, login);
   const onto = s.fallback ? `the fallback login ${s.fallback}, where new work starts while the default is full` : `this repo's subscription ${s.repoLogin?.name ?? s.repoLogin?.dir}`;
   // -> true when the ticket went to a fresh session there; a requeue refused leaves it as it was.
   function* move(key, from, was, paused = null) {
