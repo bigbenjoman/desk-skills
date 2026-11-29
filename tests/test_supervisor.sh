@@ -1027,7 +1027,7 @@ out=$(sup status); rc=$?
 check "#735 AC4: status then says not installed" '[ $rc -eq 1 ] && grep -q "not installed" <<< "$out"'
 unset XDG_CONFIG_HOME; export DESK_PLATFORM=darwin
 
-# ---- issue-1727 AC2: a tick loaded from an older release starts the installed release's driver ----
+# ---- a tick loaded from an older release starts the installed release's driver ----
 # The tick runs from releases/sOld while `current` names sNew (an install landed mid-tick), on a batch
 # of its own: the driver watchOrStart spawns is sNew's merge-driver.sh, which says which it is.
 for r in sOld sNew; do

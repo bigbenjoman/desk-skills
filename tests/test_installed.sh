@@ -197,7 +197,7 @@ check "DS-313 AC1: it keeps its own repo root and state" 'grep -qx "DESK_REPO_DI
 kill "$new" 2>/dev/null; pkill -P "$new"
 i=0; while [ -n "$(held)" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
 
-# ---- issue-1727: a restart run from an older release starts the driver from the installed one ----
+# ---- a restart run from an older release starts the driver from the installed one ----
 # A tick loaded from release relOld while `current` names relNew (an install landed mid-tick): the
 # driver it starts again runs relNew's merge-driver.sh, for a batch's driver and for the repo's one.
 for r in relOld relNew; do
