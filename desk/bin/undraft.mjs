@@ -57,16 +57,55 @@
 // verdict it read, for the comment the PR gets on leaving draft (undraftComment), and `carried`, the
 // commit that verdict was posted on when it was carried to the head (verdictCarries, or with the
 // review-reuse lever on restsOnCarries, whose base range checked is `range`).
-import { evaluateGate, latestPerCheck, skippedOnly, SKIPPED_ON_DRAFT, isHuman, loginIn, PENDING_LIMIT_MS, since } from './gate.mjs';
-import { RERUNS_MAX, runnerRerunsSpent, rerunGate, openFindings, syncSaid, captureTry, VERDICT_CHECK, reviewGates, prInConflict } from './fix-tries.mjs';
-import { dragCells, dragFiles, hasEvidenceBlock, runFailed } from './evidence.mjs';
-import { isLockfile, isConfig } from './test-scope.mjs';
-import { pairs } from './desk-env.mjs';
-import { parkClauses, tailSteps } from './park-words.mjs';
-import { leftOver, statesPhrase, saysNothingLeft } from './review-plain.mjs';
 // The review gate's own parser, so the pass and a repo's desk-gate read a verdict the same way.
 // install.sh installs it at this same relative path; /desk-setup copies it into each repo.
-import { parseVerdict as gateVerdict, LOCAL_MARKER, LOCAL_MARKERS, COUNTS } from '../templates/scripts/desk/review-gate.mjs';
+import {
+  COUNTS,
+  LOCAL_MARKER,
+  LOCAL_MARKERS,
+  parseVerdict as gateVerdict,
+} from '../templates/scripts/desk/review-gate.mjs';
+import { pairs } from './desk-env.mjs';
+import {
+  dragCells,
+  dragFiles,
+  hasEvidenceBlock,
+  runFailed,
+} from './evidence.mjs';
+import {
+  RERUNS_MAX,
+  VERDICT_CHECK,
+  captureTry,
+  openFindings,
+  prInConflict,
+  rerunGate,
+  reviewGates,
+  runnerRerunsSpent,
+  syncSaid,
+} from './fix-tries.mjs';
+import {
+  PENDING_LIMIT_MS,
+  SKIPPED_ON_DRAFT,
+  evaluateGate,
+  isHuman,
+  latestPerCheck,
+  loginIn,
+  since,
+  skippedOnly,
+} from './gate.mjs';
+import {
+  parkClauses,
+  tailSteps,
+} from './park-words.mjs';
+import {
+  leftOver,
+  saysNothingLeft,
+  statesPhrase,
+} from './review-plain.mjs';
+import {
+  isConfig,
+  isLockfile,
+} from './test-scope.mjs';
 // The name of desk-gate.yml's verdict job, the check that runs review-gate.mjs verdict.
 export { VERDICT_CHECK };
 

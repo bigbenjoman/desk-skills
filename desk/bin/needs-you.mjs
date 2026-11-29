@@ -122,56 +122,315 @@
 // offered, that offers none it did not offer then; one put off is listed anyway while three or more
 // held tickets wait behind it. Exits 0, or 11
 // (show the person) on anything it refuses.
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { runOnce, outOrNull } from './build-memo.mjs';
-import { createHash } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
-import { dragCells, evidenceRecord, missingShots, parseEvidenceRow, ticketShots } from './evidence.mjs';
-import { evidenceHold } from './preview-db.mjs';
-import { cellPlan, reviewStep, RUNNER_FIX, UPLOAD_CRASHED } from './undraft.mjs';
-import { conflictTriesMade, draftHasGaps, gapsFix, lastTrySaid, instructionFix, personGapsIn, personGapLines, ANSWERED_ITEM, personReviewFix, reviewGaps as reviewGapLines, stuckFindings, verdictReviewAt } from './fix-tries.mjs';
-import { settledCriteria } from './decisions-change.mjs';
-import { approvalFiles, evaluateGate, globToRegExp, holdNeedsPerson, FAILED, latestPerCheck, normaliseRollup } from './gate.mjs';
-import { SAFE_ID, deskHome, expandHome, machineValue, psRows, slugOf, repoConfigValue, repoConfigValues, parseLevers, releaseCommand, repoPermission, repoPermissionUnset, repoVerdictLogins, isNone, fullMatch, personStepLabels, personInputLabels, repoPortClaims, repoDirs, PERMISSION_KEYS, subscriptionsPath, untrustedByLogin } from './desk-env.mjs';
-import { readSubscriptions, repoSubscription, untrustedRepos } from './logins.mjs';
-import { fixClass } from './failure-class.mjs';
-import { liveBaseRed, MERGES_SHOWN } from './base-red.mjs';
+import {
+  acceptNeed,
+  acceptOnly,
+  evidenceIn,
+  gapParts,
+} from './accept-gaps.mjs';
+import {
+  OPTION,
+  applyByOf,
+  deadlineText,
+  neverDefault,
+  nextCheckin,
+} from './ask-defaults.mjs';
+import {
+  askAnswered,
+  ledgerOnIn,
+} from './ask-ledger.mjs';
+import {
+  addAsk,
+  answerAsk,
+  answerOf,
+  readAsks,
+  removeAsk,
+} from './asks.mjs';
 import { START_TRIES_MAX } from './base-fix.mjs';
-import { describeCond } from './clears-when.mjs';
-import { readRecord as templatesRecord, check as templatesCheck } from './repo-templates.mjs';
-import { landedPr } from './post-merge.mjs';
-import { promotionPr, readQueue, isHeld, heldBehindOf, spinePark, planPark, openQuestion, sessionPark, neverStep, noWorkerWork, personOnlyStep, moveTarget, targetsText, moveOffer, prStatusOf, shippedSet, ownPr, mergedTailPr, mergedTailSteps, gitHold, gitHeld, triageGate, triagePark as parkedAtTriage, holdsKept, epicBatch, promotedAt, unpromotedHolds, promotionState, designParkUrls, EXIT, planFirst, planFirstWaits, planFirstPutOff } from './batch-state.mjs';
-import { snapshotOf, savedAt, canonicalUrl } from './desk-design.mjs';
-import { promotionTitle } from './pass/promotion-pr.mjs';
-import { blockersOf } from './queue-states.mjs';
-import { dayAndTime } from './desk-q-eta.mjs';
-import { browserSignins, reviewerRecord } from './health.mjs';
-import { PAGE_RESUMES, readUploadQueue, SIGNIN_CMD, uploadPause, waitingPrs } from './upload-queue.mjs';
-import { sessionFile } from './find-playwright.mjs';
-import { gateHeldAt, loadRepos, shownRepos, holdOf, holdShown, heldDraft, heldAsks, resolveRepo, resumeOf, needsSession, queueRun, checkoutOf, timeOf, needsRows, needText, prWhy, andList, capital, keysOf, triageOf, usageHoldOf, stuckOf, behindPrs, worktreeBusy,worktreeBusyText, busyPark, outsideOf, JIRA_CATEGORY, personStepOf, inputAge, mtimeOf, sessionStalled, unmergedBlockers, throughOnRecord, BATCH_MERGES, HOLD_CAVEAT, batchMerging, shownState } from './desk-q.mjs';
-import { answer, override, readDecisions, openQuestions, PRODUCTION_BROKEN, checkinTimes, DEFAULT_TIMES } from './digest.mjs';
-import { addPutOff, putOffEntry, notNowPath, readRegister, lookup, changedLine, changes, inputsHash, questionKey, addClaim, claimOf, clearClaim } from './not-now.mjs';
-import { claimHoursOf, claimLive, transcriptOf, SESSION_ID } from './claims.mjs';
-import { batchHolding, listBatches, otherRunningBatches, finishedOnRecord, queuedCopies, copiesElsewhere, copyWhere } from './batches.mjs';
-import { followOnPending, postMergeOwed } from './harvest.mjs';
-import { followKind, checkOf, settled, broken, followDue, followDueAt, followDelayMs, FOLLOW_WAIT_MS, FOLLOW_TIMEOUT_MS, FOLLOW_BROKEN_RETRY_MS } from './follow-steps.mjs';
-import { promotionRef } from './promotion.mjs';
-import { kindMode, readLog, restartTrial, trialOf, TRIAL_DAYS } from './leases.mjs';
-import { LEASE_KINDS } from './machine.mjs';
-import { saveAnswer } from './briefing.mjs';
-import { addAsk, removeAsk, readAsks, answerAsk, answerOf } from './asks.mjs';
-import { OPTION, applyByOf, neverDefault, nextCheckin, deadlineText } from './ask-defaults.mjs';
-import { finishedCloud, readArchived, readPending, recordArchived, readEnded, cloudArchiveAsks, readKept, recordKept, keptOff } from './cloud-worker.mjs';
-import { readArchive } from './queue-store.mjs';
-import { saveNamedFixtures, MAX_BYTES, NAMED_MAX_BYTES } from './live-read.mjs';
-import { prsNaming } from './recoveries.mjs';
-import { parkWords, plainTerms, GRANT_WORDS } from './park-words.mjs';
-import { askAnswered, ledgerOnIn } from './ask-ledger.mjs';
-import { lostAt, readRearm } from './loop-tick.mjs';
+import {
+  MERGES_SHOWN,
+  liveBaseRed,
+} from './base-red.mjs';
+import {
+  EXIT,
+  designParkUrls,
+  epicBatch,
+  gitHeld,
+  gitHold,
+  heldBehindOf,
+  holdsKept,
+  isHeld,
+  mergedTailPr,
+  mergedTailSteps,
+  moveOffer,
+  moveTarget,
+  neverStep,
+  noWorkerWork,
+  openQuestion,
+  ownPr,
+  personOnlyStep,
+  planFirst,
+  planFirstPutOff,
+  planFirstWaits,
+  planPark,
+  prStatusOf,
+  promotedAt,
+  promotionPr,
+  promotionState,
+  readQueue,
+  sessionPark,
+  shippedSet,
+  spinePark,
+  targetsText,
+  triageGate,
+  triagePark as parkedAtTriage,
+  unpromotedHolds,
+} from './batch-state.mjs';
+import {
+  batchHolding,
+  copiesElsewhere,
+  copyWhere,
+  finishedOnRecord,
+  listBatches,
+  otherRunningBatches,
+  queuedCopies,
+} from './batches.mjs';
 import { dueTick } from './borrow.mjs';
-import { acceptNeed, acceptOnly, evidenceIn, gapParts } from './accept-gaps.mjs';
+import { saveAnswer } from './briefing.mjs';
+import {
+  outOrNull,
+  runOnce,
+} from './build-memo.mjs';
+import {
+  SESSION_ID,
+  claimHoursOf,
+  claimLive,
+  transcriptOf,
+} from './claims.mjs';
+import { describeCond } from './clears-when.mjs';
+import {
+  cloudArchiveAsks,
+  finishedCloud,
+  keptOff,
+  readArchived,
+  readEnded,
+  readKept,
+  readPending,
+  recordArchived,
+  recordKept,
+} from './cloud-worker.mjs';
+import { settledCriteria } from './decisions-change.mjs';
+import {
+  canonicalUrl,
+  savedAt,
+  snapshotOf,
+} from './desk-design.mjs';
+import {
+  PERMISSION_KEYS,
+  SAFE_ID,
+  deskHome,
+  expandHome,
+  fullMatch,
+  isNone,
+  machineValue,
+  parseLevers,
+  personInputLabels,
+  personStepLabels,
+  psRows,
+  releaseCommand,
+  repoConfigValue,
+  repoConfigValues,
+  repoDirs,
+  repoPermission,
+  repoPermissionUnset,
+  repoPortClaims,
+  repoVerdictLogins,
+  slugOf,
+  subscriptionsPath,
+  untrustedByLogin,
+} from './desk-env.mjs';
+import { dayAndTime } from './desk-q-eta.mjs';
+import {
+  BATCH_MERGES,
+  HOLD_CAVEAT,
+  JIRA_CATEGORY,
+  andList,
+  batchMerging,
+  behindPrs,
+  busyPark,
+  capital,
+  checkoutOf,
+  gateHeldAt,
+  heldAsks,
+  heldDraft,
+  holdOf,
+  holdShown,
+  inputAge,
+  keysOf,
+  loadRepos,
+  mtimeOf,
+  needText,
+  needsRows,
+  needsSession,
+  outsideOf,
+  personStepOf,
+  prWhy,
+  queueRun,
+  resolveRepo,
+  resumeOf,
+  sessionStalled,
+  shownRepos,
+  shownState,
+  stuckOf,
+  throughOnRecord,
+  timeOf,
+  triageOf,
+  unmergedBlockers,
+  usageHoldOf,
+  worktreeBusy,
+  worktreeBusyText,
+} from './desk-q.mjs';
+import {
+  DEFAULT_TIMES,
+  PRODUCTION_BROKEN,
+  answer,
+  checkinTimes,
+  openQuestions,
+  override,
+  readDecisions,
+} from './digest.mjs';
+import {
+  dragCells,
+  evidenceRecord,
+  missingShots,
+  parseEvidenceRow,
+  ticketShots,
+} from './evidence.mjs';
+import { fixClass } from './failure-class.mjs';
+import { sessionFile } from './find-playwright.mjs';
+import {
+  ANSWERED_ITEM,
+  conflictTriesMade,
+  draftHasGaps,
+  gapsFix,
+  instructionFix,
+  lastTrySaid,
+  personGapLines,
+  personGapsIn,
+  personReviewFix,
+  reviewGaps as reviewGapLines,
+  stuckFindings,
+  verdictReviewAt,
+} from './fix-tries.mjs';
+import {
+  FOLLOW_BROKEN_RETRY_MS,
+  FOLLOW_TIMEOUT_MS,
+  FOLLOW_WAIT_MS,
+  broken,
+  checkOf,
+  followDelayMs,
+  followDue,
+  followDueAt,
+  followKind,
+  settled,
+} from './follow-steps.mjs';
+import {
+  FAILED,
+  approvalFiles,
+  evaluateGate,
+  globToRegExp,
+  holdNeedsPerson,
+  latestPerCheck,
+  normaliseRollup,
+} from './gate.mjs';
+import {
+  followOnPending,
+  postMergeOwed,
+} from './harvest.mjs';
+import {
+  browserSignins,
+  reviewerRecord,
+} from './health.mjs';
+import {
+  TRIAL_DAYS,
+  kindMode,
+  readLog,
+  restartTrial,
+  trialOf,
+} from './leases.mjs';
+import {
+  MAX_BYTES,
+  NAMED_MAX_BYTES,
+  saveNamedFixtures,
+} from './live-read.mjs';
+import {
+  readSubscriptions,
+  repoSubscription,
+  untrustedRepos,
+} from './logins.mjs';
+import {
+  lostAt,
+  readRearm,
+} from './loop-tick.mjs';
+import { LEASE_KINDS } from './machine.mjs';
+import {
+  addClaim,
+  addPutOff,
+  changedLine,
+  changes,
+  claimOf,
+  clearClaim,
+  inputsHash,
+  lookup,
+  notNowPath,
+  putOffEntry,
+  questionKey,
+  readRegister,
+} from './not-now.mjs';
+import {
+  GRANT_WORDS,
+  parkWords,
+  plainTerms,
+} from './park-words.mjs';
+import { promotionTitle } from './pass/promotion-pr.mjs';
+import { landedPr } from './post-merge.mjs';
+import { evidenceHold } from './preview-db.mjs';
+import { promotionRef } from './promotion.mjs';
+import { blockersOf } from './queue-states.mjs';
+import { readArchive } from './queue-store.mjs';
+import { prsNaming } from './recoveries.mjs';
+import {
+  check as templatesCheck,
+  readRecord as templatesRecord,
+} from './repo-templates.mjs';
+import {
+  RUNNER_FIX,
+  UPLOAD_CRASHED,
+  cellPlan,
+  reviewStep,
+} from './undraft.mjs';
+import {
+  PAGE_RESUMES,
+  SIGNIN_CMD,
+  readUploadQueue,
+  uploadPause,
+  waitingPrs,
+} from './upload-queue.mjs';
+import {
+  execFileSync,
+  spawnSync,
+} from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
+import {
+  join,
+  resolve,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // The decisions a parked item offers to override, newest first.
 const DECISIONS_SHOWN = 3;
