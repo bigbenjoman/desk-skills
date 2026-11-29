@@ -6768,9 +6768,11 @@ function fileEvidenceFix(g) {
   const a = admitFix(fix);
   return a.ok ? { fix } : { fix, why: a.why };
 }
+// Admitted unattended, as intakeAdmit is: --assign no answers §3 jira-assign-self `ask` (at `yes`
+// desk-jira create has already assigned the fix).
 function admitFix(key) {
   flushQueue();
-  const r = shOut('node', [join(BIN, 'intake.mjs'), 'admit', key, '--by', 'evidence']);
+  const r = shOut('node', [join(BIN, 'intake.mjs'), 'admit', key, '--by', 'evidence', '--assign', 'no']);
   return r.ok ? { ok: true } : { ok: false, why: r.out.split('\n').filter((line) => !isProgress(line)).pop() };
 }
 // Why PR n's build cannot start yet, or null: the checkout it runs from is moved only while nothing

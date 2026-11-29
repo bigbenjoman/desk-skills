@@ -1683,6 +1683,19 @@ check "#1591 at ask an unattended admit (--assign no) admits it unassigned, and 
 own_cfg yes; status OW-12 "To Do" new; rec OW-12 A; : > "$T/jira.calls"
 out=$(admit OW-12 --by pass --json --assign no); rc=$?
 check "#1591 at yes an unattended admit still assigns it, and its --json result says so" '[ $rc -eq 0 ] && grep -qx "assign OW-12 acc-ben" "$T/jira.calls" && [ "$(tail -1 <<< "$out" | jq -c ".assigned")" = "[\"OW-12\"]" ]'
+# The pass's evidence fix (admitFix) is admitted unattended the same way: a Jira fix desk-jira create left
+# unassigned at ask is admitted, not refused waiting on an answer nobody gives.
+own_cfg ask; status OW-13 "To Do" new; rec OW-13 A; : > "$T/jira.calls"
+out=$(admit OW-13 --by evidence --assign no); rc=$?
+check "#1591 at ask the pass's evidence-fix admit (--by evidence --assign no) admits the fix unassigned" '[ $rc -eq 0 ] && [ "$(assigns)" = 0 ] && [ "$(qget tickets.OW-13.state)" = triaged ] && ! grep -q "^admits nothing" <<< "$out"'
+# A supervisor tick's intake run (the Intake query) puts no assign question either: at ask an unassigned
+# ticket its search finds is admitted unassigned.
+cp "$T/search.json" "$T/search.was" 2>/dev/null; ASSIGN_SELF=ask tracker '`project = ACME AND labels = autopilot`'
+printf '\n## 1. Who you are in this repo\n| Field | Value |\n|---|---|\n| Jira account id | `acc-ben` |\n' >> "$T/cfg/repos/acme__widgets/config.md"
+running_batch; status OW-14 "To Do" new; rec OW-14 A; search OW-14; : > "$T/jira.calls"
+out=$(intake)
+check "#1591 at ask a supervisor tick's intake run admits an unassigned ticket unassigned, asking nothing" '[ "$(assigns)" = 0 ] && [ "$(qget tickets.OW-14.state)" = triaged ] && [ "$(qget tickets.OW-14.admitted_by)" = intake ] && ! grep -q "admits nothing" <<< "$out"'
+if [ -f "$T/search.was" ]; then mv "$T/search.was" "$T/search.json"; else rm -f "$T/search.json"; fi
 out=$(admit OW-9 --assign maybe 2>&1); rc=$?
 check "#1591 --assign takes only yes or no" '[ $rc -eq 11 ] && grep -qx "intake: --assign wants yes or no" <<< "$out"'
 # A GitHub issue: gh issue edit --add-assignee @me, under §3 gh-issue-edit.
