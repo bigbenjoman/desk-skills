@@ -133,9 +133,11 @@ for the whole last pass, and one free now beyond those the local-only tickets be
 ticket records where it started and why (`start_place`), which desk-q's ticket screen shows as Place.
 **While you use this computer** (the keyboard or mouse has had input within `person-idle-min`
 minutes, 5 unset), the local cap drops to `person-use-floor` (1 unset), for local-only tickets, and
-cloud-able tickets go only to the cloud. No running worker is stopped. The floor holds no resume,
-handoff or base sync fix try: each still waits on every other hold (the machine and repo caps,
-memory, the test lock), and counts against the floor once it runs. Input idle for longer turns the
+cloud-able tickets go only to the cloud. The floor is each batch's: only that batch's own local
+workers count against it, so another repo's or batch's running workers never hold it. No running
+worker is stopped. The floor holds no resume, handoff or base sync fix try: each still waits on
+every other hold (the machine and repo caps, memory, the test lock), and counts against the floor
+once it runs. Input idle for longer turns the
 mode off at once, whatever memory and CPU read. The idle time comes from `ioreg` on macOS,
 GetLastInputInfo through PowerShell on Windows and WSL, and `xprintidle` or logind on Linux. Only where
 none of those gives a reading does the fallback decide, and the line says so: processes that are not
@@ -147,7 +149,7 @@ machine profile's `person-baseline-gb` and `person-baseline-cpu` by `person-use-
 machine's own profile has `person-use=on` (`desk-env machine set person-use=on`): unset or `off`, and
 with no machine profile, it never reads and says nothing. Set any of the rows with
 `desk-env machine set`. desk-q and the pass say "you're using this computer: local cap 1, cloud first"
-while it is on.
+while it is on, and the pass adds how many of this batch's local workers hold the floor.
 With config §3b "Cloud environment" set, each cloud prompt first has the
 session check `DESK_CLOUD_ENV` names that environment, stopping with "wrong cloud environment" if not
 (a stall report on it names that as a cause), and says how to start the database (§4 Database migrate
@@ -178,6 +180,24 @@ in a terminal, since a first start on a login asks a question nothing answers in
 Cloud starts have their own limit, §3b "Cloud sessions at once" (unset is 4): a cloud session takes
 no local slot and is not counted in the repo or machine cap or the memory pool, so it starts beside the
 local workers; pacing, the usage limit and maintenance still hold it.
+**Cloud cap: adjust from data** (the machine profile's `cloud-cap-adjust`, off unless set to
+`on <floor>-<ceiling>`, e.g. `desk-env machine set cloud-cap-adjust="on 2-8"`): the cap starts from
+"Cloud sessions at once" and the pass raises it by one once all of these have held for
+`cloud-cap-window-min` minutes (60 unset): the cap is full with cloud-able tickets waiting (a batch with
+none waiting keeps the window where another batch's pass saw demand inside it), 7-day usage is at or
+under an even pace to its reset, open cloud PRs (a PR closed unmerged is not open) are no more than the
+cap or as many merged as opened in the window, no cloud session is erroring (a failed start, one
+abandoned in the window) or stalling (sent the retry follow-up with no PR), and cloud PRs' review
+findings are no worse than local ones: where the shadow trial of cloud verdicts has logged reviews,
+desk's local review of a cloud PR's head finds no more P0+P1 a PR than the cloud review did; with none,
+cloud tickets' latest review P0+P1 against local tickets' (3 finished tickets a side); with neither,
+findings counts as holding and the line says "findings had no data". It lowers it by one when usage passes its pacing headroom, PRs
+pile up, a session errors or stalls, or cloud findings read worse, at most once a window, and never goes
+under the floor or over the ceiling. No usage reading holds a raise back and lowers nothing. The cap is
+the repo's, as the count it limits is: every batch's pass reads and moves the one record in the repo's
+state folder (`cloud-cap.json`) under its own lock, and the signals read every batch's tickets, archived ones included.
+Each change is a report line ("cloud cap 4 → 5: …") and a line in the repo's `cloud-cap.jsonl`, and
+desk-q shows "cloud cap 5 (adjusts from data, 2-8) · last 4 → 5 at 13:00".
 Once its PR is read the session is over: any later work on that PR (a review try, a fix try of any
 kind, a rework) goes to a local worker on the PR's branch at origin's tip, which pushes there.
 The report's cost table shows a cloud worker's session URL and its wall time from session start to
@@ -261,7 +281,9 @@ stage>`. The next pass starts a fresh session at that same stage (`handed off pa
 5 on context (31% used; handoff-threshold 30)`). When two sessions in a row hand off partway through
 the stage they started at with no new commit, the pass raises the ticket's threshold once, to the
 one they ran on plus 25 points (at most 80), and says so on that line. The third such handoff in a
-row at one stage parks the ticket instead, naming the stage. `desk-env drift` names a §2 row that a
+row at one stage parks the ticket instead, naming the stage. A session that added a commit of its own
+since the last handoff starts that count again; a base fast-forward or merge is not its own. The sixth
+mid-stage handoff in a row at one stage parks it whatever its sessions committed. `desk-env drift` names a §2 row that a
 fresh worker's measured start-up use already reaches (`STARTUP`).
 
 **A requeue after a park at Stage 3 or later resumes that round.** When a worker parks, the pass
@@ -287,3 +309,13 @@ with the entries instead. An unfinished fix try keeps its own task, and a PR gh 
 the report and resumes as before. For a GitHub issue (`issue-<n>`), the spawn first refreshes the
 ticket file from the issue when its updated time is after the last read, and a criterion or comment
 change with the PR open is written in as such an entry (`refreshed from issue #<n>` on the spawn line).
+
+## A defect in desk itself
+
+**A defect in desk itself goes to the findings log, not only the report**: a pass that stalled or
+misplaced a ticket, a check that misread, a gap in a script. Record each with
+`node ~/.claude/desk/bin/desk-findings.mjs add [--ticket <TICKET>] '{"what": "…", "evidence": ["…"], "fix": "…"}'`;
+workers print the same object as `DESK_FINDING:` (`worker-findings.md`). Under config §3
+`desk-file-findings` a daily step files them as issues in desk's public home repo, posting only a
+scrubbed rewrite in desk's own terms and the evidence that names desk's own files
+(`desk-findings.mjs file --dry-run` shows what it would post), and desk-q shows its last run.

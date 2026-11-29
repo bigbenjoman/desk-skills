@@ -1,0 +1,44 @@
+// suite: lever fingerprint history (the recount's map from each old whole-file fingerprint to today's part-only one)
+// layer: L2
+// covers: desk/bin/lever-fp-history.mjs
+// historyMap reads a scratch git repository's history through git, so each case starts git as a process.
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { codeFingerprint } from '../desk/bin/lever-registry.mjs';
+import { historyMap, mapFp } from '../desk/bin/lever-fp-history.mjs';
+import { scratch } from './scratch.mjs';
+let fails = 0;
+const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
+
+const files = (o) => (p) => (Object.hasOwn(o, p) ? Buffer.from(o[p]) : null);
+const PART = [{ path: 'a.sh', part: 'p' }];
+const marked = (inside, outside = 'echo before') => `${outside}\n# lever-part: p start\n${inside}\n# lever-part: p end\necho after\n`;
+const fpOf = (o, code = PART) => codeFingerprint(code, files(o));
+
+// The recount's map: each version of the file in git whose part was today's maps to today's fingerprint.
+const G = scratch('lever-fp-history-');
+const git = (...a) => execFileSync('git', ['-C', G, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+git('init', '-q');
+const commit = (body, msg) => { writeFileSync(join(G, 'a.sh'), body); git('add', 'a.sh'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', msg); };
+const v1 = 'echo before\nrun it\necho after\n';
+const v2 = 'echo something else\nrun it\necho after\n';
+const v3 = 'echo something else\nrun it twice\necho after\n';
+[v1, v2, v3].forEach((b, i) => commit(b, `v${i + 1}`));
+const INSTALLED = join(G, 'installed');
+mkdirSync(INSTALLED);
+writeFileSync(join(INSTALLED, 'a.sh'), marked('run it', 'echo moved on'));
+const reg = { lv: { code: PART }, plain: { code: [{ path: 'a.sh' }] } };
+const hm = historyMap({ checkout: G, registry: reg, resolve: (p) => join(INSTALLED, p) });
+// A version's fingerprint as it was recorded before parts: the whole file, hashed as a whole file always is.
+const whole = (body) => createHash('sha256').update(`a.sh\0${Buffer.byteLength(body)}\0`).update(body).digest('hex').slice(0, 16);
+t('DS-1065 AC5 the versions whose part is today\'s map to today\'s part-only fingerprint', JSON.stringify(hm.levers.lv), JSON.stringify({ fp: fpOf({ 'a.sh': marked('run it') }).fp, from: [whole(v1), whole(v2)].sort() }));
+t('DS-1065 AC5 a version whose part differs is not mapped', hm.levers.lv.from.includes(whole(v3)), false);
+t('DS-1065 a lever with no part is left out of the map', 'plain' in hm.levers, false);
+t('DS-1065 an old fingerprint reads through the map; any other as recorded', [mapFp(hm.levers, 'lv', whole(v1)), mapFp(hm.levers, 'lv', whole(v3))].join(' '), `${hm.levers.lv.fp} ${whole(v3)}`);
+const noGit = historyMap({ checkout: join(G, 'nowhere'), registry: reg, resolve: (p) => join(INSTALLED, p) });
+t('DS-1065 a checkout whose history cannot be read maps nothing, and says so', `${Object.keys(noGit.levers).length} ${/lv: the git history of a\.sh cannot be read/.test(noGit.notes[0] ?? '')}`, '0 true');
+
+if (fails) { console.log(`${fails} FAILED`); process.exit(1); }
+console.log('all checks passed');

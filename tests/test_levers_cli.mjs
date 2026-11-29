@@ -298,6 +298,74 @@ rmSync(join(CONFIG, 'repos', ROW), { recursive: true, force: true });
 const ru = levers('decide', 'ai-agents', 'codex');
 t('usage: a missing choice exits 2', ru.status, 2);
 
+// Ben's call on an ended pair trial, `levers decide <repo> <a+b> off|trial`.
+{
+  const { pairTrial } = await import('../desk/bin/levers-auto.mjs');
+  const pt = (slug) => pairTrial({ slug, events: events(slug), states: ALL_AUTO, values: null });
+  const KEY = 'codex+review-reuse';
+  const ended = (gest) => {
+    reset(DS);
+    mkdirSync(state(DS), { recursive: true });
+    writeFileSync(logFile(DS), [
+      { id: 'k1', at: at(60), kind: 'override', lever: 'codex', from: 'trial', to: 'adopted', actor: 'ben', reason_code: 'ben_override', reason: 'kept' },
+      { id: 'k2', at: at(40), kind: 'override', lever: 'review-reuse', from: 'trial', to: 'settled', actor: 'ben', reason_code: 'ben_override', reason: 'kept' },
+    ].map((e) => `${JSON.stringify({ v: 1, repo: DS, ...e })}\n`).join(''));
+    const p = pt(DS);
+    writeFileSync(logFile(DS), `${readFileSync(logFile(DS), 'utf8')}${JSON.stringify({ v: 1, repo: DS, id: 'p1', at: at(3), kind: 'pair', levers: p.levers, pair: KEY, trial_id: p.id, from: 'trial', to: 'reverted', actor: 'levers-auto', reason_code: 'guardrail_review_p0_p1', reason: 'worse', ...ev,
+      guardrails: [{ name: 'review-p0-p1', est: gest, p_worse: 0.97, status: 'breached' }] })}\n`);
+    writeFileSync(logFile(DS), `${readFileSync(logFile(DS), 'utf8')}${JSON.stringify({ v: 1, repo: DS, id: 'n1', at: at(2), kind: 'needs_you', pair: KEY, levers: p.levers, trial_id: p.id, actor: 'levers-auto', reason_code: 'pair_revert_no_figure', revert_id: 'p1', reason: 'Leave the pair ended, or test it again?', ...ev })}\n`);
+    return p;
+  };
+  const pairItems = () => buildView({ root: autopilotRoot(), configRoot: CONFIG }).panels.waiting.items.filter((i) => i.kind === 'lever' && i.pair === KEY);
+  const p0 = ended(null);
+  t('DS-1084 the pair item is listed with both choices and their commands', pairItems().map((i) => i.choices.map((c) => c.command)), [[`levers decide desk-skills ${KEY} off`, `levers decide desk-skills ${KEY} trial`]]);
+  const r = levers('decide', 'desk-skills', KEY, 'trial');
+  const e = events(DS).at(-1);
+  t('DS-1084 AC2 levers decide <repo> <pair> trial writes one ben pair event to trial naming the trial it restarts', [r.status, e.kind, e.actor, e.to, e.restarts, e.pair], [0, 'pair', 'ben', 'trial', p0.id, KEY]);
+  t('DS-1084 AC2 the pair trial runs again under a new trial id', [pt(DS).state, pt(DS).id], ['trial', `${p0.id}/${e.id}`]);
+  t('DS-1084 its decision line is logged', [decisions(DS).at(-1).id, decisions(DS).at(-1).chose, decisions(DS).at(-1).lever], [e.decision_id, 'trial', KEY]);
+  t('DS-1084 and the needs-you item is spent', pairItems().length, 0);
+  const rAgain = levers('decide', 'desk-skills', KEY, 'trial');
+  t('DS-1084 a pair already on trial is refused, exit 2, writing nothing', [rAgain.status, /is trial, not ended/.test(rAgain.stderr), events(DS).at(-1).id], [2, true, e.id]);
+
+  const p1 = ended(null);
+  const rOff = levers('decide', 'desk-skills', KEY, 'off');
+  const eo = events(DS).at(-1);
+  t('DS-1084 off leaves it ended, keeping its trial id, and spends the item', [rOff.status, eo.to, eo.trial_id, pt(DS).state, pt(DS).id, pairItems().length], [0, 'reverted', p1.id, 'reverted', p1.id, 0]);
+  const rBad = levers('decide', 'desk-skills', 'review-reuse+codex', 'trial');
+  t('DS-1084 a pair key not in sorted order is refused, exit 2', [rBad.status, rBad.stderr.includes(KEY)], [2, true]);
+  const rWrong = levers('decide', 'desk-skills', 'codex+wrappers', 'trial');
+  t('DS-1084 a pair the repo is not running is refused, exit 2', [rWrong.status, /not running a pair trial of codex with wrappers/.test(rWrong.stderr)], [2, true]);
+
+  // A lever turned off moves the pair off the ended trial: its item is hidden, not spent, so the undo that
+  // puts the pair back under the same id lists it again.
+  const p2 = ended(null);
+  levers('decide', 'desk-skills', 'codex', 'off');
+  t('DS-1084 a pair lever turned off hides the pair item', [pt(DS)?.id ?? null, pairItems().length], [null, 0]);
+  levers('undo', 'desk-skills', 'codex');
+  t('DS-1084 undone, the pair is back under the same id, still ended, and its item is listed again', [pt(DS).id, pt(DS).state, pairItems().length], [p2.id, 'reverted', 1]);
+
+  // Another lever kept ahead of one moves the repo's pair to a new one: the old pair's item, which levers
+  // decide would refuse, is hidden.
+  const OLD = 'effort+review-reuse';
+  reset(DS);
+  mkdirSync(state(DS), { recursive: true });
+  writeFileSync(logFile(DS), [
+    { id: 'k1', at: at(60), kind: 'override', lever: 'review-reuse', from: 'trial', to: 'adopted', actor: 'ben', reason_code: 'ben_override', reason: 'kept' },
+    { id: 'k2', at: at(40), kind: 'override', lever: 'effort', from: 'trial', to: 'adopted', actor: 'ben', reason_code: 'ben_override', reason: 'kept' },
+  ].map((e) => `${JSON.stringify({ v: 1, repo: DS, ...e })}\n`).join(''));
+  const po = pt(DS);
+  writeFileSync(logFile(DS), `${readFileSync(logFile(DS), 'utf8')}${[
+    { id: 'p1', at: at(3), kind: 'pair', levers: po.levers, pair: OLD, trial_id: po.id, from: 'trial', to: 'reverted', actor: 'levers-auto', reason_code: 'guardrail_review_p0_p1', reason: 'worse', ...ev, guardrails: [{ name: 'review-p0-p1', est: null, p_worse: 0.97, status: 'breached' }] },
+    { id: 'n1', at: at(2), kind: 'needs_you', pair: OLD, levers: po.levers, trial_id: po.id, actor: 'levers-auto', reason_code: 'pair_revert_no_figure', revert_id: 'p1', reason: 'Leave the pair ended, or test it again?', ...ev },
+  ].map((e) => `${JSON.stringify({ v: 1, repo: DS, ...e })}\n`).join('')}`);
+  const oldItems = () => buildView({ root: autopilotRoot(), configRoot: CONFIG }).panels.waiting.items.filter((i) => i.kind === 'lever' && i.pair === OLD);
+  t('DS-1084 the old pair\'s item is listed while it is the repo\'s pair', [po.key, oldItems().length], [OLD, 1]);
+  writeFileSync(logFile(DS), `${readFileSync(logFile(DS), 'utf8')}${JSON.stringify({ v: 1, repo: DS, id: 'k3', at: at(1), kind: 'override', lever: 'codex', from: 'trial', to: 'adopted', actor: 'ben', reason_code: 'ben_override', reason: 'kept' })}\n`);
+  t('DS-1084 once codex is kept ahead of effort, the pair is codex with review-reuse and the old item is hidden', [pt(DS).key, oldItems().length], [KEY, 0]);
+  reset(DS);
+}
+
 // A lever with more than two arms: on its arm on any value but the baseline, and counted per value.
 {
   const { ENTRIES, loadRegistry } = await import('../desk/bin/lever-registry.mjs');

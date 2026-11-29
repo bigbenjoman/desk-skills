@@ -27,7 +27,7 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "DS-271 AC3 an old CI waiting marker holds nothing: the worker spawns" '[ "$(field M-2 state)" = "\"running\"" ] && ! echo "$out" | grep -q "CI is waiting"'
 check "DS-271 AC3 the memory line has no runner segment" 'echo "$out" | grep -qE "memory: vmmem=[0-9.]+G avail=[0-9.]+G$"'
 q add M-3; q set M-3 state=triaged; q set-batch concurrency=3
-out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-271 AC3 held for memory, the pass writes no waiting marker" '[ "$(field M-3 state)" = "\"triaged\"" ] && [ "$(ls "$MT")" = ci.json ]'
 
 # ---- DS-346: a queued branch with a convention placeholder left in, and no worktree yet, is
@@ -164,6 +164,8 @@ case "\$*" in "pr view "*body,commits,comments*) if [ -e "$T/cloud-view.json" ];
 case "\$*" in "pr view "*"--json number,state,headRefOid"*) [ -e "$T/cloud-fixpr.json" ] && cat "$T/cloud-fixpr.json" ;; esac
 # Its head read just before a fix try goes out to a cloud session: "x", unless a test writes its own.
 case "\$*" in "pr view "*"--json headRefOid") if [ -e "$T/cloud-head.json" ]; then cat "$T/cloud-head.json"; else echo '{"headRefOid":"x"}'; fi ;; esac
+# issue-1779: its body alone, read just before a Closes line is added to it: none, unless a test writes one.
+case "\$*" in "pr view "*"--json body") [ -e "$T/cloud-body.json" ] && cat "$T/cloud-body.json" ;; esac
 # Its body and comments read again just before they are edited: as first read, unless a test changes them.
 case "\$*" in "pr view "*"--json body,comments") if [ -e "$T/cloud-live.json" ]; then cat "$T/cloud-live.json"; elif [ -e "$T/cloud-view.json" ]; then cat "$T/cloud-view.json"; fi ;; esac
 exit 0
@@ -172,15 +174,18 @@ chmod +x "$T/stub/claude" "$T/stub/gh"
 cloud_ticket(){ q add "$1"; q set "$1" state=triaged lane=A "branch=feat/$1" location=cloud
   printf '# %s\n\nSource: the user, in this conversation\n\nMake the widget save. AC1: it saves.\n' "$1" > "$T/state-cl/tickets/$1.md"; }
 q init cl; q set-batch concurrency=2
-# issue-1642: a login that has not trusted the checkout parks before any start, naming the folder-trust
-# dialog and the command to answer it from the checkout; once trusted, the start goes ahead.
+# issue-1642, issue-1780: while the cloud's login has not trusted the checkout, no cloud session starts
+# and the ticket is routed to this computer rather than parked, the pass naming the folder-trust dialog
+# and the command to answer it from the checkout; once trusted, the cloud start goes ahead.
 CL_MAIN=$(node --input-type=module -e "import { repoRoot } from '$B/desk-env.mjs'; console.log(repoRoot())")
 printf '{"projects":{"/elsewhere":{"hasTrustDialogAccepted":true}}}' > "$HOME/.claude.json"
 cloud_ticket CW-0
 out=$(node "$B/pass.mjs" 2>&1)
-check "issue-1642 AC2 an untrusted checkout parks before the start, naming the trust dialog and the checkout" '[ "$(field CW-0 state)" = "\"parked\"" ] && [ ! -e "$T/cloud-prompt" ] && field CW-0 park.question | grep -F "would wait on the folder-trust dialog" | grep -F "from the checkout: cd $CL_MAIN && claude, then choose" | grep -qF "Yes, I trust this folder"'
+check "issue-1780 AC2 an untrusted checkout starts no cloud session and parks nothing" '[ "$(field CW-0 state)" != "\"parked\"" ] && [ ! -e "$T/cloud-prompt" ]'
+check "issue-1780 AC2 the pass names the trust dialog and the command from the checkout" 'echo "$out" | grep -F "cloud sessions: none starts this pass, claude default has not answered the folder-trust dialog" | grep -F "cd $CL_MAIN && claude, then choose" | grep -qF "Yes, I trust this folder"'
+check "issue-1780 AC2 the ticket is placed on this computer instead" '[ "$(field CW-0 start_place.where)" = "\"local\"" ]'
 check "issue-1642 AC2 the check writes nothing to the login .claude.json" '[ "$(cat "$HOME/.claude.json")" = "{\"projects\":{\"/elsewhere\":{\"hasTrustDialogAccepted\":true}}}" ]'
-q set CW-0 state=done
+q set CW-0 state=done session_id=null
 node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ projects: { [process.argv[2]]: { hasTrustDialogAccepted: true } } }))' "$HOME/.claude.json" "$CL_MAIN"
 cloud_ticket CW-1
 out=$(node "$B/pass.mjs" 2>&1)
@@ -238,8 +243,14 @@ check "issue-1552 AC3 with the PR's head unreadable the try is not sent, and the
 # A push lands after the try's last read and before the send: the send is told from the head read just
 # before it, "y", so that push is not taken for the session's.
 echo '{"headRefOid":"y"}' > "$T/cloud-head.json"
+# issue-1779 (comment): an answer recorded for the ticket (answer.mjs, in its briefing) and a batch note on
+# it reach the session in the fix try's message.
+mkdir -p "$T/state-cl/briefings"
+printf '# Briefing for CW-3\n\n## Answer from the user (2026-11-29T01:00:00.000Z)\n\nKeep the wrapper design.\n' >> "$T/state-cl/briefings/CW-3.md"
+printf -- '- [CW-3] the helper lives in lib/save.mjs\n' >> "$T/state-cl/batch-notes.md"
 out=$(node "$B/pass.mjs" 2>&1)
 rm -f "$T/cloud-head.json"
+check "issue-1779 a fix try sent to a cloud session relays the answers and notes recorded for its ticket" 'grep -qF "## Recorded for this ticket since desk last wrote to you" "$T/cloud-sent-msg" && grep -qF "Keep the wrapper design." "$T/cloud-sent-msg" && grep -qF -- "- [CW-3] the helper lives in lib/save.mjs" "$T/cloud-sent-msg" && [ "$(field CW-3 cloud.relayed.at)" != null ] && echo "$out" | grep -F "CW-3: fix try 1 of 2 on PR #40 sent to its cloud session" | grep -qF "with 1 answer(s) and 1 note(s) recorded for it"'
 check "issue-1552 AC1 a cloud ticket back for a fix try on its PR has the try sent to its session" '[ "$(cut -d"|" -f1 "$T/cloud-sent")" = "session_01Vy49H7Z4T3CSgAhSxsuhqj" ] && grep -qF "desk has a fix try for PR #40" "$T/cloud-sent-msg" && grep -qF "Lint" "$T/cloud-sent-msg"'
 check "issue-1552 AC1 the send is recorded: running at stage cloud, the try out to the session at the head read as it was sent, not the drafted one" '[ "$(field CW-3 state)" = "\"running\"" ] && [ "$(field CW-3 stage)" = "\"cloud\"" ] && [ "$(field CW-3 cloud.fix.try)" = 1 ] && [ "$(field CW-3 cloud.fix.head)" = "\"y\"" ] && echo "$out" | grep -qF "CW-3: fix try 1 of 2 on PR #40 sent to its cloud session"'
 check "issue-1552 AC1 no local worker and no new cloud session start for it" '[ ! -e "$T/cloud-prompt" ] && [ ! -e "$T/wt/CW-3" ] && ! echo "$out" | grep -q "CW-3 port="'
@@ -270,6 +281,7 @@ check "issue-1552 comment AC a later waiting pass lists it once, not again" 'jq 
 echo '{"sessions":["session_01Vy49H7Z4T3CSgAhSxsuhqj"]}' > "$T/state-cl/cloud-archived.json"
 out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1552 AC2 once archived, the next pass starts the try in a new cloud session on the PR's branch" '[ "$(field CW-3 state)" = "\"running\"" ] && grep -qF "Work a fix try on PR #40 of ticket CW-3" "$T/cloud-prompt" && grep -qF "feat/CW-3" "$T/cloud-prompt" && [ "$(field CW-3 cloud.fix.pr)" = 40 ] && [ "$(field CW-3 cloud.pr_at)" = "\"2026-11-20T10:00:00Z\"" ] && [ "$(field CW-3 cloud.abandoned_at)" = null ] && [ ! -e "$T/cloud-sent" ]'
+check "issue-1779 a new session for the try is given every answer and note on the ticket" 'grep -qF "Keep the wrapper design." "$T/cloud-prompt" && grep -qF -- "- [CW-3] the helper lives in lib/save.mjs" "$T/cloud-prompt" && [ "$(field CW-3 cloud.relayed.at)" != null ]'
 q set CW-3 state=done; rm -f "$T/cloud-prompt"
 # DS-450: a ticket placed in the cloud before the effort lever went on. Nothing gives a cloud session
 # an effort, so it parks rather than run at the session default, and a malformed row names its value.
@@ -389,6 +401,38 @@ node -e 'const s = Date.parse(JSON.parse(process.argv[1])); console.log(JSON.str
 printf '%s\n' '{"baseRefName":"main","headRefName":"pat/cw-11","author":{"login":"pat"},"body":"Done.\n\n🤖 Generated with [Claude Code](https://claude.ai/code)","commits":[],"comments":[]}' > "$T/cloud-view.json"
 out=$(DESK_CONFIG="$T/config-ai.md" node "$B/pass.mjs" 2>&1)
 check "issue-1569 a teammate's PR keeps the ticket on its own branch where config §3 grants neither row too" '[ "$(field CW-11 state)" = "\"parked\"" ] && [ "$(field CW-11 branch)" = "\"feat/CW-11\"" ] && field CW-11 park.question | grep -q "The pass will not rewrite or edit it: it is on pat/cw-11" && ! field CW-11 park.question | grep -q "may not remove it"'
+# issue-1779: with §4 Tracker none, a GitHub-issue ticket's cloud PR closes its issue at merge: the session
+# is asked for the line, and the pass adds it where the body lacks it, under config §3 pr-edit, else on
+# needs-you. The session also names the desk commit it ran, and one older than the installed release is
+# logged as a desk finding.
+node -e 'const fs = require("fs"); const [i, o] = process.argv.slice(1); fs.writeFileSync(o, fs.readFileSync(i, "utf8").replace(/^(\| `pr-images` .*)$/m, "$1\n| `pr-edit` | Edit PRs | `ask` | `yes` |"))' "$T/config.md" "$T/config-ck.md"
+cp "$T/config.md" "$T/config-ck-ask.md"
+for c in "$T/config-ck.md" "$T/config-ck-ask.md"; do printf '\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Tracker | `none` |\n' >> "$c"; done
+# cloud_issue <n> <pr number> <config> <body>: a cloud ticket issue-<n> started, its PR opened with that body, and a pass reading it.
+cloud_issue(){ rm -f "$T/cloud-prompt" "$T/cloud-live.json"; cloud_ticket "issue-$1"
+  DESK_CONFIG="$3" node "$B/pass.mjs" > /dev/null 2>&1
+  node -e 'const [n, pr, st] = process.argv.slice(1); console.log(JSON.stringify([{ number: +pr, title: `fix(w): issue-${n} save`, url: "u", headRefName: `feat/issue-${n}`, createdAt: new Date(Date.parse(JSON.parse(st)) + 600e3).toISOString() }]))' "$1" "$2" "$(field "issue-$1" cloud.started)" > "$T/cloud-prs.json"
+  jq -cn --arg b "$4" '{ body: $b, commits: [], comments: [] }' > "$T/cloud-view.json"; jq -cn --arg b "$4" '{ body: $b }' > "$T/cloud-body.json"
+  : > "$T/gh-calls"; out=$(DESK_CONFIG="$3" node "$B/pass.mjs" 2>&1); }
+cloud_issue 901 91 "$T/config-ck.md" "$(printf 'Done.\n\n<!-- desk-commit: none -->')"
+check "issue-1779 AC1 an issue ticket's cloud brief asks for its Closes line" 'grep -qF "the line \`Closes #901\` on its own" "$T/cloud-prompt"'
+check "issue-1779 AC1 AC3 a cloud PR body without Closes #901 has it added, read just before the edit" '[ "$(field issue-901 state)" = "\"done\"" ] && grep -qx "pr view 91 --repo acme/widgets --json body" "$T/gh-calls" && grep -qx "pr edit 91 --repo acme/widgets --body-file $T/state-cl/pr-bodies/issue-901-closes.md" "$T/gh-calls" && [ "$(cat "$T/state-cl/pr-bodies/issue-901-closes.md")" = "$(printf "Done.\n\n<!-- desk-commit: none -->\n\nCloses #901")" ]'
+check "issue-1779 AC1 and the pass says so" 'echo "$out" | grep -qF "issue-901: PR #91'"'"'s body had no \"Closes #901\" line: the pass added it, so GitHub closes #901 at merge"'
+cloud_issue 902 92 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #902')"
+check "issue-1779 AC3 a cloud PR body with Closes #902 is left alone" '[ "$(field issue-902 state)" = "\"done\"" ] && ! grep -q "pr edit 92 " "$T/gh-calls" && ! grep -q "pr view 92 --repo acme/widgets --json body$" "$T/gh-calls" && [ ! -e "$T/state-cl/pr-bodies/issue-902-closes.md" ]'
+cloud_issue 903 93 "$T/config-ck-ask.md" 'Done.'
+check "issue-1779 AC1 with pr-edit not yes, it is not edited but put on needs-you" '[ "$(field issue-903 state)" = "\"done\"" ] && ! grep -q "pr edit 93 " "$T/gh-calls" && echo "$out" | grep -F "issue-903: add \"Closes #903\" on a line of its own to PR #93'"'"'s body (issue-903)" | grep -qF "config §3 pr-edit is" && jq -e "[.asks[] | select(.text | contains(\"Closes #903\"))] | length == 1" "$T/state-cl/asks.json" >/dev/null'
+# The desk a session ran, older than the installed release: the release's checkout is a repo of two commits.
+git init -q "$T/deskrel"; git -C "$T/deskrel" commit -q --allow-empty -m one; git -C "$T/deskrel" commit -q --allow-empty -m two
+REL_OLD=$(git -C "$T/deskrel" rev-parse --short=12 HEAD~1); REL_NEW=$(git -C "$T/deskrel" rev-parse HEAD)
+jq -cn --arg c "$REL_NEW" --arg f "$T/deskrel" '{ commit: $c, dirty: false, at: "2026-11-28T10:00:00Z", from: $f }' > "$DESK_HOME/installed.json"
+cloud_issue 904 94 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #904\n\n<!-- desk-commit: 0.0.0-%s -->' "$REL_OLD")"
+check "issue-1779 AC2 AC3 a cloud session on an older desk commit is logged as a desk finding from the pass" 'jq -e --arg o "$REL_OLD" "select(.ticket == \"issue-904\" and .source == \"pass\" and (.what | contains(\"ran desk \" + \$o + \", older than the installed release\")))" "$T/state-cl/findings.jsonl" >/dev/null && echo "$out" | grep -qF "issue-904: the cloud session for issue-904 ran desk $REL_OLD"'
+cloud_issue 905 95 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #905\n\n<!-- desk-commit: %s -->' "${REL_NEW:0:12}")"
+check "issue-1779 AC2 one on the installed release is no finding" '[ "$(field issue-905 state)" = "\"done\"" ] && ! grep -q "issue-905" "$T/state-cl/findings.jsonl"'
+cloud_issue 906 96 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #906\n\n<!-- desk-commit: none -->')"
+check "issue-1779 AC2 a session that ran no desk plugin is no finding, with a release installed" '[ "$(field issue-906 state)" = "\"done\"" ] && [ -s "$T/state-cl/findings.jsonl" ] && ! grep -q "issue-906" "$T/state-cl/findings.jsonl"'
+rm -f "$DESK_HOME/installed.json" "$T/cloud-body.json" "$T/cloud-view.json"
 # issue-1621: once a cloud ticket's PR merges, the pass ends its session with the closing follow-up and
 # records it ended with its branch's head on origin; a push past that head is recorded, and a failed
 # end is recorded with why and not retried.
@@ -753,19 +797,33 @@ pu_machine 10
 printf '  100     1 4194304 10.0 /Applications/IDE.app/ide\n  200     1 8388608 90.0 bash -c x desk-worker claude -p go\n' > "$T/ps-pu.out"
 # No input idle time reads here, so memory and CPU decide (the fallback) until a check sets one.
 echo none > "$T/idle-pu.txt"
-pu_pass(){ out=$(AUTOPILOT_PERSON_USE=on AUTOPILOT_PERSON_USE_PS="$T/ps-pu.out" AUTOPILOT_PERSON_IDLE="$T/idle-pu.txt" DESK_MACHINE="$T/machine-pu.md" node "$B/pass.mjs" 2>&1); }
+# A repo cap of 8, so the sibling batch's worker and audit leave the repo room and only the floor binds.
+{ cat "$T/config.md"; printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Autopilot worker concurrency | `2 / 3` | `3 / 8` |\n'; } > "$T/config-pu.md"
+pu_pass(){ out=$(AUTOPILOT_PERSON_USE=on AUTOPILOT_PERSON_USE_PS="$T/ps-pu.out" AUTOPILOT_PERSON_IDLE="$T/idle-pu.txt" DESK_MACHINE="$T/machine-pu.md" DESK_CONFIG="$T/config-pu.md" node "$B/pass.mjs" 2>&1); }
+# pu_audit <state folder>: the repo has one blind audit running, spawned into that batch's state folder.
+PU_AQ="$HOME/.desk-autopilot/acme__widgets/audit-queue.json"
+pu_audit(){ printf '{"v":1,"trials":{},"items":{"PA-1":{"ticket":"PA-1","key":"audit.PA-1","state":"running","session":"s-pa1","state_dir":"%s","started_at":"%s","merged_at":"%s"}}}\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$PU_AQ"; }
+mkdir -p "$(dirname "$PU_AQ")"; pu_audit "$X1S"
 pu_pass
-# The floor counts every batch's local workers: batch X-1 has one running, so a floor of 2 leaves one.
-check "issue-1587 AC3 with the person using the computer, one local worker starts of three ready: the floor of 2, less the sibling batch's running one" \
-  '[ $(( $(spawns_of PU-1) + $(spawns_of PU-2) + $(spawns_of PU-3) )) = 1 ]'
+# The floor is each batch's own: batch X-1's running worker (X-9) and the audit X-1 started do not hold it.
+check "DS-1060 setup: the sibling batch X-1 has a local worker running" '[ "$(x1field X-9 state)" = "\"running\"" ]'
+check "issue-1587 AC3 DS-1060 AC1 with the person using the computer, two local workers start of three ready: the floor of 2, which the sibling batch's running one does not hold" \
+  '[ $(( $(spawns_of PU-1) + $(spawns_of PU-2) + $(spawns_of PU-3) )) = 2 ]'
 check "issue-1587 AC3 AC4 the pass says the mode and why (the IDE counts, the desk worker does not), and records it for desk-q" \
   'echo "$out" | grep -qF "you'"'"'re using this computer: local cap 2, cloud first — no input idle time on this computer, so memory and CPU decide: other processes hold 4 GB, 3 over the 1 GB baseline" && [ "$(bfield person_use.on)" = true ]'
+check "DS-1060 AC3 the line names only this batch's workers as holding the floor, not the sibling batch's" \
+  'echo "$out" | grep -qF "this batch'"'"'s 0 local worker(s) hold it"'
+pu_audit "$DESK_AUTOPILOT_STATE"
+pu_pass
+check "DS-1060 AC2 with this batch's own two running at the floor of 2, the next pass starts no other local worker, and says they and the audit it started hold it" \
+  '[ $(( $(spawns_of PU-1) + $(spawns_of PU-2) + $(spawns_of PU-3) )) = 2 ] && echo "$out" | grep -qF "this batch'"'"'s 3 local worker(s) hold it"'
+printf '{"v":1,"trials":{},"items":{}}\n' > "$PU_AQ"
 check "issue-1587 AC4 the started ticket records its place at start, and why" \
-  '[ "$(jq -r "[.tickets[] | select(.start_place.where == \"local\") | .start_place.why] | join(\",\")" "$DESK_QUEUE")" = "it must run on this computer" ]'
+  '[ "$(jq -r "[.tickets[] | select(.start_place.where == \"local\") | .start_place.why] | unique | join(\",\")" "$DESK_QUEUE")" = "it must run on this computer" ]'
 printf '  100     1 102400 1.0 /Applications/IDE.app/ide\n' > "$T/ps-pu.out"
 pu_pass
 check "issue-1587 AC3 back under the threshold, the mode stays on until it has stayed under for person-use-calm-min" \
-  '[ "$(bfield person_use.on)" = true ] && [ "$(bfield person_use.calm_since)" != null ] && [ $(( $(spawns_of PU-1) + $(spawns_of PU-2) + $(spawns_of PU-3) )) = 1 ]'
+  '[ "$(bfield person_use.on)" = true ] && [ "$(bfield person_use.calm_since)" != null ] && [ $(( $(spawns_of PU-1) + $(spawns_of PU-2) + $(spawns_of PU-3) )) = 2 ]'
 pu_machine 0; pu_pass
 check "issue-1587 AC3 once it has, the mode switches off and the pass says the local cap is back" \
   '[ "$(bfield person_use.on)" = false ] && echo "$out" | grep -qF "person in use: off, no input idle time on this computer, so memory and CPU decide: under the threshold for 0 min; the local cap is back"'
@@ -789,6 +847,20 @@ pu_off off PF
 check "DS-1058 AC4 with person-use=off, the mode is off and nothing about it is shown" \
   '[ $(( $(spawns_of PF-1) + $(spawns_of PF-2) + $(spawns_of PF-3) )) -gt 1 ] && ! echo "$out" | grep -qiE "using this computer|person in use" && [ "$(bfield person_use)" = null ]'
 for k in PF-1 PF-2 PF-3; do q set "$k" state=done session_id=null; done
+# issue-1593: with worker-cap-adjust on, swap use over worker-cap-swap-gb lowers the machine profile's
+# cap by one, logged with its figures; running workers are left running. Off, the profile is untouched.
+mkdir -p "$T/wc"
+wc_machine(){ printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `autopilot-concurrency` | `2 / 4` | test |\n| `worker-cap-adjust` | `%s` | test |\n| `worker-cap-floor` | `2` | test |\n| `worker-cap-swap-gb` | `1` | test |\n' "$1" > "$T/wc/machine.md"; }
+printf 'MemTotal: 16777216 kB\nMemFree: 524288 kB\nMemAvailable: 8388608 kB\nSwapTotal: 8388608 kB\nSwapFree: 2097152 kB\n' > "$T/wc/meminfo"
+q add WC-1; q set WC-1 state=triaged lane=A branch=fix/WC-1
+wc_pass(){ out=$(AUTOPILOT_WORKER_CAP=on AUTOPILOT_WORKER_CAP_MEMINFO="$T/wc/meminfo" DESK_MACHINE="$T/wc/machine.md" node "$B/pass.mjs" 2>&1); }
+wc_machine off; wc_pass
+check "issue-1593 AC1 with worker-cap-adjust off, the cap is not touched and nothing is logged" \
+  'grep -qF "| \`autopilot-concurrency\` | \`2 / 4\` |" "$T/wc/machine.md" && [ ! -e "$T/wc/worker-cap.log" ] && ! echo "$out" | grep -qF "worker cap:"'
+wc_machine on; wc_pass
+check "issue-1593 AC3 with it on and 6 GB of swap in use over 1 GB, the cap is lowered by one, logged with its figures and said" \
+  'grep -qF "| \`autopilot-concurrency\` | \`2 / 3\` | override: worker-cap-adjust lowered it 4 → 3" "$T/wc/machine.md" && [ "$(jq -r "[.from, .to] | join(\" \")" "$T/wc/worker-cap.log")" = "4 3" ] && echo "$out" | grep -qF "worker cap: lowered 4 → 3, 6 GB of swap in use, over 1 GB (" && [ "$(jq -r .last.to "$T/wc/worker-cap.json")" = 3 ]'
+q set WC-1 state=done session_id=null
 # Where input idle time reads, it alone decides: the IDE over the memory threshold does not count.
 pu_machine 10; q set-batch person_use=null
 for k in PI-1 PI-2 PI-3; do q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k"; done
@@ -1624,7 +1696,7 @@ q init mx; q set-batch concurrency=5 concurrency_by=user pass.collision_streak=9
 q add MX-1; q set MX-1 state=running branch=fix/MX-1 session_id=live-1
 q add MX-2; q set MX-2 state=triaged branch=fix/MX-2 collides_with=MX-1
 q add MX-3; q set MX-3 state=triaged branch=fix/MX-3
-out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 ml=$(tail -n 1 "$T/state-mx/passes.jsonl" 2>/dev/null)
 check "DS-758 AC1 a pass appends one metrics line with its time, repo, batch, counts, spawns, duration and queue-write failures" \
   '[ "$(wc -l < "$T/state-mx/passes.jsonl")" -eq 1 ] && echo "$ml" | jq -e ".at and (.repo | type == \"string\") and has(\"batch\") and .running == 1 and .eligible == 1 and .spawned == 0 and (.duration_ms | type == \"number\") and .queue_write_failures == 0 and (.held | keys) == [\"collision\",\"lock\",\"memory\",\"usage\"]" >/dev/null'
@@ -1638,16 +1710,16 @@ check "DS-758 AC4 after nine such passes, this 10th one (1 of 5 running) carries
   'echo "$ml" | jq -e ".concurrency == 5 and (.warning | test(\"^10 passes in a row .*MX-2 \\\\(behind MX-1 on src/a.ts\\\\)\")) and .warned_at >= .at" >/dev/null && echo "$out" | grep -q "^collision warning (sent to the check-in digest): 10 passes"'
 check "DS-758 the queue's pass record carries the streak and the warning on to the next pass" \
   '[ "$(jq -c "[.pass.collision_streak, .pass.collision_warned]" "$DESK_QUEUE")" = "[10,true]" ]'
-out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-758 AC1 the next pass appends a second line" '[ "$(wc -l < "$T/state-mx/passes.jsonl")" -eq 2 ]'
 check "DS-758 AC5 the 11th pass in a row gives no second warning" \
   '! tail -n 1 "$T/state-mx/passes.jsonl" | jq -e "has(\"warning\")" >/dev/null && [ "$(jq -c "[.pass.collision_streak, .pass.collision_warned]" "$DESK_QUEUE")" = "[11,true]" ]'
 q set-batch concurrency=4 concurrency_by=user
-out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-758 AC6 a pass where it clears (1 of 4 running is 25%) resets the streak and the warning" \
   '[ "$(jq -c "[.pass.collision_streak, .pass.collision_warned]" "$DESK_QUEUE")" = "[0,false]" ]'
 rm -f "$T/state-mx/passes.jsonl"; mkdir -p "$T/state-mx/passes.jsonl"
-out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1); code=$?
+out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1); code=$?
 check "DS-758 AC3 a metrics file that cannot be written: the pass completes and its report says so" \
   'echo "$out" | grep -q "metrics: this pass.s metrics line was not written to $T/state-mx/passes.jsonl" && echo "$out" | grep -q "^memory: vmmem=" && [ "$code" -ne 1 ] && [ "$(jq -r .pass.at "$DESK_QUEUE")" != null ]'
 
@@ -2458,8 +2530,8 @@ cat > "$T/stub/claude" <<EOF
 case "\$1 \$2" in
   "-p You are the autopilot follow-step checker for "*)
     echo started >> "$T/follow-prompts"
-    case "\$2" in *"FS-2's PR"*) r=fail ;; *"FS-4's PR"*) r=broken; [ -e "$T/fs4-pending" ] && r=pending ;; *) r=pass ;; esac
-    $NODE -e 'const r = process.argv[1]; console.log(JSON.stringify({ type: "result", total_cost_usd: 0.03, result: "FOLLOW_RESULT: " + JSON.stringify({ steps: [{ n: 0, result: r, found: r === "pass" ? "run 9 is green" : r === "broken" ? "the a11y scan crashed loading, 0 pages scanned" : "run 9 failed lint", evidence: "https://github.com/acme/widgets/actions/runs/9", ...(r === "broken" ? { source: "E2E (advisory) › a11y scan", issue: 812 } : {}) }] }) }))' "\$r"
+    case "\$2" in *"FS-2's PR"*) r=fail ;; *"FS-4's PR"*) r=broken; [ -e "$T/fs4-pending" ] && r=pending ;; *"FS-5's PR"*) r=unchecked ;; *) r=pass ;; esac
+    $NODE -e 'const r = process.argv[1]; console.log(JSON.stringify({ type: "result", total_cost_usd: 0.03, result: "FOLLOW_RESULT: " + JSON.stringify({ steps: [{ n: 0, result: r, found: r === "pass" ? "run 9 is green" : r === "broken" ? "the a11y scan crashed loading, 0 pages scanned" : "run 9 failed lint", evidence: "https://github.com/acme/widgets/actions/runs/9", ...(r === "broken" ? { source: "E2E (advisory) › a11y scan", issue: 812 } : {}), ...(r === "unchecked" ? { tried: "gh run view 9: denied" } : {}) }] }) }))' "\$r"
     exit 0 ;;
 esac
 exec "$T/claude-before-fs" "\$@"
@@ -2516,6 +2588,23 @@ check "#1318 a step still broken as it was is checked again and not said on the 
 : > "$T/fs4-pending"; fs4_recheck; rm -f "$T/fs4-pending"
 check "#1318 a re-check that finds the run still going keeps the step broken, with its source and issue" \
   '[ "$(field FS-4 follow_checks | jq -c "[.[] | [.result, .source, .issue]]")" = "[[\"broken\",\"E2E (advisory) › a11y scan\",812]]" ] && [ "$(field FS-4 follow_checks | jq -r ".[0].at")" != 2026-11-20T00:00:00.000Z ]'
+# #1599: a checker that could not read a step's evidence records it unchecked, with what it tried; the
+# next pass runs it once more, and only a second unchecked is retried (needs-you lists it then).
+fs5_run(){
+  n=0; for f in "$DESK_AUTOPILOT_STATE"/follow/FS-5-*.json; do case "$f" in *settings*|*'*'*) ;; *) n=$((n+1)) ;; esac; done
+  DESK_CONFIG="$T/config-fs.md" node "$B/pass.mjs" >/dev/null 2>&1
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do [ "$(grep -l FOLLOW_RESULT "$DESK_AUTOPILOT_STATE"/follow/FS-5-*.json 2>/dev/null | grep -vc settings)" -gt "$n" ] && break; sleep 0.2; done
+  : > "$T/gh-calls"; out=$(DESK_CONFIG="$T/config-fs.md" node "$B/pass.mjs" 2>&1)
+}
+fs_merged FS-5 805 "follow_on=[$CI_STEP]"
+fs5_run
+check "#1599 AC3 a step whose evidence the checker could not read is recorded unchecked with what it tried, not failed, and not said on the PR yet" \
+  '[ "$(field FS-5 follow_checks | jq -c "[.[] | [.result, .tried, .retried]]")" = "[[\"unchecked\",\"gh run view 9: denied\",null]]" ] && ! grep -q "^pr comment 805" "$T/gh-calls" && echo "$out" | grep -qF "FS-5 follow steps: its follow-step checker passed 0 and failed 0, 1 it could not check, run again on the next pass"'
+fs5_run
+check "#1599 AC3 the next pass runs it once more; unchecked again, it is retried, said on the PR as could not check, and listed" \
+  '[ "$(field FS-5 follow_checks | jq -c "[.[] | [.result, .retried]]")" = "[[\"unchecked\",true]]" ] && grep -q "^pr comment 805 " "$T/gh-calls" && grep -qF "**couldn'"'"'t check**: the CI run on main" "$T/gh-calls" && echo "$out" | grep -qF "1 it could not check a second time, listed in needs-you"'
+check "#1599 AC3 and is not run a third time" \
+  ': > "$T/follow-prompts"; DESK_CONFIG="$T/config-fs.md" node "$B/pass.mjs" >/dev/null 2>&1; [ ! -s "$T/follow-prompts" ]'
 cp "$T/claude-before-fs" "$T/stub/claude"
 
 # ---- DS-843 AC4: a config row the pass cannot read stops it before it starts any worker.

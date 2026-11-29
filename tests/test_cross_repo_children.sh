@@ -106,7 +106,7 @@ echo ok > "$T/intake.mode"
 seed SV-3994 SV-3995
 check "AC2: seeding leaves it out of this queue" '[ "$(qg SV-3994 "")" = null ] && [ "$(qg SV-3995 .state)" = parked ]'
 check "AC2: intake.mjs admit runs once, in the other repo's checkout, with none of this batch's state or queue" \
-  '[ "$(wc -l < "$T/intake.log" | tr -d " ")" = 1 ] && [[ "$(ilog .cwd)" == */studia-web ]] && [ "$(ilog .dir)" = "$T/studia-web" ] && [ "$(ilog ".args | join(\" \")")" = "admit SV-3994 --by plan-batch --json" ] && [ "$(ilog "[.state, .queue, .write] | map(tostring) | join(\",\")")" = null,null,null ]'
+  '[ "$(wc -l < "$T/intake.log" | tr -d " ")" = 1 ] && [[ "$(ilog .cwd)" == */studia-web ]] && [ "$(ilog .dir)" = "$T/studia-web" ] && [ "$(ilog ".args | join(\" \")")" = "admit SV-3994 --by plan-batch --json --assign no" ] && [ "$(ilog "[.state, .queue, .write] | map(tostring) | join(\",\")")" = null,null,null ]'
 check "AC2: the plan says where it went" \
   'printf "%s\n" "$out" | grep -qF "  SV-3994 → acme/studia-web: admitted SV-3994 by plan-batch into batch the standing batch (lane A, size S)"'
 

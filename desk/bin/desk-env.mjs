@@ -81,7 +81,8 @@
 //   node desk-env.mjs identity                print GITHUB_HANDLE= and JIRA_NAME= (fails if unset)
 //   node desk-env.mjs git-author              print §1 Git author name / email as NAME<TAB>EMAIL (gitAuthor);
 //                                             exit 3 if unset or `none`, 4 if it is neither form
-//   node desk-env.mjs mem <avail|used|rss|status>
+//   node desk-env.mjs mem <avail|used|rss|status>   status: on WSL a second line, the page-cache reclaim's
+//                                             state and its last run (vmmem-reclaim.mjs)
 //   node desk-env.mjs test-scope [--base <ref>]   what a worker tests before pushing: scope=related|full|none,
 //                                             reason=, changed=, workspace= per uncovered workspace, then
 //                                             DIR<TAB>CMD<TAB>FILES per suite to run (a workspace-test line per
@@ -99,7 +100,10 @@
 //                                             cannot be read; each harm line goes to $DESK_STATE/mem-harm.json,
 //                                             which the pass reads to hold spawns. A worker's exit 137 within 5m
 //                                             of a queue.mjs stop of it ($DESK_STATE/worker-stops.json) is not
-//                                             harm unless memory was under pressure then
+//                                             harm unless memory was under pressure then. On WSL with the
+//                                             machine profile's vmmem-reclaim on, it drops the page cache when
+//                                             vmmem is its gap over RSS, at most once per its interval, and
+//                                             prints VMMEM-RECLAIM with vmmem before and after
 //   node desk-env.mjs uuid
 //   node desk-env.mjs port-in-use <port>      exit 0 if something is listening
 //   node desk-env.mjs ports [--cap <n>]       every repo config's dev port and worker block (REPO), each
@@ -144,6 +148,10 @@
 //                                             the proposal. A bad value exits 1 naming it, and nothing
 //                                             is written
 //   node desk-env.mjs machine get|why <key>   print a profile value or its reason, exit 3 if there is none
+//   node desk-env.mjs machine wslconfig [set]  on WSL, the Windows .wslconfig's path (WSLCONFIG=) and its
+//                                             autoMemoryReclaim (AUTO_MEMORY_RECLAIM=, unset where none);
+//                                             set writes autoMemoryReclaim=dropCache under [experimental],
+//                                             which applies after the next WSL restart. Exit 3 off WSL
 //   node desk-env.mjs costs detect            print the GitHub repos, Vercel teams and projects and AWS
 //                                             profiles this computer can see
 //   node desk-env.mjs costs propose [edits]   print which name each source would be saved under, merged
@@ -162,7 +170,9 @@
 //                                             keeping the previous file as .bak
 //   node desk-env.mjs logins check [--json]   as list, with each login's sign-in, account and plan, the signed-in
 //                                             folders under ~/.claude-logins and ~/.codex-logins it does not list,
-//                                             and the usable ones (logins.mjs)
+//                                             and the usable ones (logins.mjs); then, per Claude login not off,
+//                                             the configured repos' checkouts it has not trusted, each with
+//                                             its one-time command (`untrusted` in --json)
 //   node desk-env.mjs logins set <claude|codex> <name> <unused|fallback|off>
 //                                             set one login unused or off, or Claude's one fallback (new work
 //                                             of the repos following the default starts there while the
@@ -188,7 +198,9 @@
 //                                             every repo's resolved subscription (row, default or unknown
 //                                             email), ignoring DESK_SUBSCRIPTION
 //   node desk-env.mjs subscription set <slug> <default|email>
-//                                             write that repo's Subscription row, naming the previous value
+//                                             write that repo's Subscription row, naming the previous value,
+//                                             then each first-run prompt its login has not answered for the
+//                                             repo's checkout, with the command that answers it
 import { readFileSync, readdirSync, existsSync, realpathSync, writeFileSync, mkdirSync, copyFileSync, renameSync, statSync, utimesSync, unlinkSync, statfsSync, openSync, readSync, closeSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { gzipSync } from 'node:zlib';
@@ -201,6 +213,7 @@ import { homedir, platform, totalmem, freemem, release } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import net from 'node:net';
 import * as M from './machine.mjs';
+import * as RC from './vmmem-reclaim.mjs';
 import { remember, runOnce, outOrNull } from './build-memo.mjs';
 import { parsePs, psRows as readPs, runPs } from './ps-rows.mjs';
 import * as TS from './test-scope.mjs';
@@ -208,6 +221,7 @@ import { jobKeyedPremerge } from './workflow-yaml.mjs';
 import { unbounded as unboundedRun } from './run-bounds.mjs';
 import { KNOWN_UNTRACKED, treeStatus } from './untracked.mjs';
 import { quantile } from './quantile.mjs';
+import { ticketIssue } from './closing-keywords.mjs';
 import {
   PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
   permValues, permValue, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
@@ -695,7 +709,7 @@ export function admitInRepo(p, key, { by }) {
   const env = otherRepoEnv();
   for (const k of [...PER_REPO_ENV, 'DESK_AUTOPILOT_STATE', 'AUTOPILOT_WRITE_QUEUE']) delete env[k];
   Object.assign(env, { DESK_REPO_DIR: p.root, DESK_REPO_ROOT: p.root, DESK_ADMIT_FROM: from });
-  const x = spawnSync(process.execPath, [intake, 'admit', key, '--by', by, '--json'], { cwd: p.root, env, encoding: 'utf8', maxBuffer: 64 << 20 });
+  const x = spawnSync(process.execPath, [intake, 'admit', key, '--by', by, '--json', '--assign', 'no'], { cwd: p.root, env, encoding: 'utf8', maxBuffer: 64 << 20 });
   let out = null;
   try { out = JSON.parse(String(x.stdout ?? '').trim().split('\n').pop()); } catch { /* no report: the exit and stderr say why */ }
   const mine = (out?.lines ?? []).filter((l) => l.includes(key));
@@ -723,6 +737,12 @@ function writeWithBackup(path, text, { dated = false } = {}) {
 export function configValue(id) {
   const parsed = parseConfig();
   return id === 'suite-weight' ? suiteWeightFrom(parsed).value : configValueIn(parsed, id);
+}
+
+// §1 Jira account id, or null where it is unset, `none` or a TODO.
+export function personOf(raw = configValue('jira-account-id')) {
+  const v = String(raw ?? '').trim().replace(/^`|`$/g, '');
+  return v && !isNone(v) && !/^todo\b/i.test(v) ? v : null;
 }
 
 // The main checkout a config's repo settings live in: its §2 Primary repo root, else (with `cwd`,
@@ -1134,6 +1154,7 @@ export function leverModel(name, env = process.env) {
   const v = leverValue(name, env);
   return v && v !== MODEL_BASELINE ? v : null;
 }
+// lever-part: model finder start
 // The model desk-review's Claude finder seats run on (`desk-env model finder`): the alias the
 // finder-model lever drew for this ticket, else §3b Worker models' `finder=`, null when unset. The row
 // is parsed either way, so a malformed one is refused on every arm. A drawn value that is no Agent
@@ -1145,6 +1166,7 @@ export function finderModel(env = process.env) {
     ?? (leverValue('finder-model', env) == null && leverOn('finder-model', levers(env)) ? legacyModelValue('finder-model', 'on') : null);
   return drew && ALIAS.test(drew) ? drew : finder;
 }
+// lever-part: model finder end
 
 // Where each lever's state comes from: `pinned` (named in the row, or in this ticket's pin), `auto`
 // (the row reads `auto` and does not name it) or `off`. `from` is `pin` inside a pinned worker, else
@@ -1180,7 +1202,13 @@ export function shownNames(slugs) {
   return slugs.map((s, i) => (short.filter((n) => n === short[i]).length > 1 ? s.replace('__', '/') : short[i]));
 }
 // The calendar day of `ms` in time zone `tz`, as YYYY-MM-DD: the levers' evaluation and view key days by it.
-export const localDay = (ms, tz) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+// One formatter per zone, since making one costs far more than formatting with it.
+const dayFormats = new Map();
+export const localDay = (ms, tz) => {
+  const key = tz ?? '';
+  if (!dayFormats.has(key)) dayFormats.set(key, new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }));
+  return dayFormats.get(key).format(new Date(ms));
+};
 
 // The machine-wide freeze: while ~/.desk-autopilot/levers.freeze exists, every trial in every repo is
 // stopped. `leversFrozen` is { at, reason } from the file, or null with no file; a file it cannot parse
@@ -1193,11 +1221,13 @@ export function leversFrozen(file = freezeFile()) {
   return { at: statSync(file).mtime.toISOString(), reason: null };
 }
 
+// lever-part: effort start
 // §3b Worker effort is read by parseWorkerEffort (config-schema.mjs), only with the effort lever on.
 export const DEFAULT_EFFORT = 'medium';
 export const NO_EFFORT = 'default';
 // The effort a session starting at `start` is launched at: NO_EFFORT (no --effort) with the lever off.
 export const workerEffort = (start) => (leverOn('effort') ? parseWorkerEffort(configValues('worker-effort'))[start] ?? DEFAULT_EFFORT : NO_EFFORT);
+// lever-part: effort end
 
 // §3b Codex review, read by parseCodexReview (config-schema.mjs): every role with the codex lever on,
 // and only its timeout with it off (codex-exec.mjs review).
@@ -1624,13 +1654,15 @@ export function ticketKind(key) {
     try { d = defaultBranch(); } catch { /* no usable base */ }
     if ([b, d].some((x) => x && isBaseRedKey(k, x))) return { ok: true, kind: 'base-red' };
   }
-  // A merged ticket's blind audit (levers-audit.mjs), worked under `audit.<its key>`.
-  if (k.startsWith('audit.')) {
-    const inner = ticketKind(k.slice('audit.'.length));
+  // A merged ticket's blind audit (levers-audit.mjs), worked under `audit.<its key>`, and a cloud PR's
+  // shadow review (shadow-review.mjs) under `shadow.<its key>`: both review and post nothing.
+  const reviewOnly = ['audit.', 'shadow.'].find((p) => k.startsWith(p));
+  if (reviewOnly) {
+    const inner = ticketKind(k.slice(reviewOnly.length));
     if (inner.ok && !['audit', 'base', 'base-red'].includes(inner.kind)) return { ok: true, kind: 'audit' };
   }
   if (/^none\b/.test(tracker)) {
-    if (/^issue-[0-9]+$/.test(k)) return { ok: true, kind: 'issue' };
+    if (ticketIssue(k) != null) return { ok: true, kind: 'issue' };
     if (/^[a-z0-9]+(-[a-z0-9]+)*$/.test(k)) return { ok: true, kind: 'slug' };
   }
   const want = [
@@ -1719,6 +1751,25 @@ export function memStatusLine() {
 }
 
 export const memCeilingGiB = () => memoryCeiling().gb;
+
+// The WSL page-cache reclaim (vmmem-reclaim.mjs): its machine profile rows, the machine-wide log of its
+// runs, and what it reads, vmmem against the grant (MemTotal) and Linux RSS, NaN where unread.
+export const reclaimSettings = () => RC.reclaimSettings(machineValue);
+export const reclaimLogFile = () => RC.reclaimLogPath(HOME);
+// The VM's footprint against its .wslconfig grant (MemTotal), from a /proc/meminfo reading: the one
+// figure VMMEM-HIGH is judged on, by the watch (harmSample) and the pass's release (vmmemNow) alike.
+const vmmemOf = (m) => ({ usedGiB: m ? (m.MemTotal - m.MemFree) / GiB : NaN, grantGiB: m ? m.MemTotal / GiB : NaN });
+export const vmmemNow = () => ({ ...vmmemOf(linuxMeminfo()), rssGiB: rssGiB() });
+// The Windows user's .wslconfig as a path inside WSL: DESK_WSLCONFIG where set (tests), else
+// %USERPROFILE% read through cmd.exe and turned into a WSL path; null where either cannot be read.
+export function wslconfigPath() {
+  if (process.env.DESK_WSLCONFIG) return expandHome(process.env.DESK_WSLCONFIG);
+  const win = outOrNull(spawnSync('cmd.exe', ['/c', 'echo %USERPROFILE%'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, cwd: '/' }))?.replace(/\r/g, '');
+  if (!win || win.includes('%')) return null;
+  const dir = outOrNull(spawnSync('wslpath', ['-u', win], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 }));
+  return dir ? join(dir, '.wslconfig') : null;
+}
+export function wslOrNot() { try { return isWSL(); } catch { return false; /* no config here: not known to be WSL */ } }
 
 // Heavy processes (suites, typecheck, dev servers) counted by argv[0]/argv[1], never `pgrep -f`:
 // a claude worker carries its briefing in argv (which mentions jest, vitest and tsc), and the
@@ -1970,9 +2021,7 @@ export function harmSample() {
   if (platform() !== 'linux') return { swapGiB: null, oom: undefined, tmpGiB: null, tmpInodes: null, vmmem: null };
   const m = linuxMeminfo();
   const swapGiB = m?.SwapTotal != null && m?.SwapFree != null ? (m.SwapTotal - m.SwapFree) / GiB : null;
-  let wsl = false;
-  try { wsl = isWSL(); } catch { /* no config here: not known to be WSL */ }
-  const vmmem = wsl && m ? { usedGiB: (m.MemTotal - m.MemFree) / GiB, grantGiB: m.MemTotal / GiB } : null;
+  const vmmem = m && wslOrNot() ? vmmemOf(m) : null;
   let oom = null;
   try {
     const out = execFileSync('dmesg', [], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, maxBuffer: 64 * 1024 * 1024 });
@@ -2498,6 +2547,32 @@ export async function setRepoSubscription(slug, value, root = deskConfigRoot()) 
   return { slug, was, now };
 }
 
+// Every configured repo's checkout, its §2 Primary repo root, where its config names one.
+//   -> [{ slug, checkout }]
+export const repoCheckouts = (root = deskConfigRoot()) => configuredRepos(root)
+  .flatMap(({ slug }) => { const checkout = repoDirs(slug, root).root; return checkout ? [{ slug, checkout }] : []; });
+// The checkouts each Claude login has a first-run prompt still to answer for, among the repos whose
+// cloud sessions start on it (by its Subscription row or the default; never the fallback, where no
+// cloud session starts). Only a repo whose §3b Worker location is `cloud`, with a checkout, starts any;
+// one whose row does not parse is left out. Read from each login's .claude.json, never by starting a
+// session. `only` keeps one repo.
+//   -> [{ login, repos: [{ slug, checkout, gaps, names, fix, why }] }], one entry a login with any
+export function untrustedByLogin(L, subs, { root = deskConfigRoot(), only = null } = {}) {
+  const checkouts = new Map(repoCheckouts(root).map((r) => [r.slug, r]));
+  const cloud = (slug) => { try { return parseWorkerLocation(repoConfigValue(slug, 'worker-location', root) ?? 'local') === 'cloud'; } catch { return false; } };
+  const on = new Map();
+  for (const s of repoSubscriptions(L, subs, root)) {
+    const at = checkouts.get(s.slug);
+    if (!at || !s.login || (only && s.slug !== only) || !cloud(s.slug)) continue;
+    if (!on.has(s.login.dir)) on.set(s.login.dir, { login: s.login, repos: [] });
+    on.get(s.login.dir).repos.push(at);
+  }
+  return [...on.values()].map(({ login, repos }) => ({ login, repos: L.untrustedRepos(login, repos) })).filter((x) => x.repos.length);
+}
+// What `subscription set` prints for untrustedByLogin's entries `u`.
+const untrustedLines = (u) => u.flatMap(({ repos }) => repos.map((r) =>
+  `${r.slug}: ${r.why}, so until it does that repo's cloud-eligible tickets run on this computer and /desk-needs-you lists it. Run this once in a terminal: ${r.fix}`));
+
 // What `paths` and `identity` print, in that order. Most of it belongs to one repo; a child started
 // for another repo must not inherit that part, so PER_REPO_ENV names it (with DESK_BATCH, an input).
 const PATHS = {
@@ -2513,7 +2588,7 @@ export const PATH_VARS = Object.keys(PATHS);
 // or the lever freeze: the user's to
 // confirm, so a worker is refused them here as well as by its deny rules. The deny rules match on the
 // command's start, and `--batch <name>` may come before the subcommand, so they cannot hold alone.
-export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'levers freeze', 'levers thaw'];
+export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'levers freeze', 'levers thaw'];
 export const PER_REPO_ENV = ['DESK_BATCH', ...Object.keys(PATHS).filter((k) => !MACHINE_PATHS.includes(k)), ...Object.keys(IDENTITY)];
 const shellQuote = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
 
@@ -2942,6 +3017,7 @@ if (isMain) {
         if (!PERMISSION_KEYS[args[0]]) throw new Error(`desk-env: unknown permission id "${args[0]}"`);
         console.log(PERMISSION_KEYS[args[0]]);
         break;
+      // lever-part: model finder start
       case 'model': {
         // §3b Worker models' finder or text model; `none` when it is unset (no override). Exits 0
         // either way, so a worker reads the answer without a compound `; echo $?`. The finder model
@@ -2952,11 +3028,14 @@ if (isMain) {
         console.log((args[0] === 'finder' && !row ? finderModel() : workerModels()[args[0]]) || 'none');
         break;
       }
+      // lever-part: model finder end
+      // lever-part: effort start
       case 'effort':
         // What spawn-worker.sh launches a session at; a malformed §3b Worker effort row exits 4.
         if (!args[0]) throw new Error(`usage: desk-env.mjs effort ${EFFORT_STARTS.join('|')}`);
         console.log(workerEffort(args[0]));
         break;
+      // lever-part: effort end
       case 'budget':
         printRead(cmd, args[0]);
         break;
@@ -3019,6 +3098,9 @@ if (isMain) {
           let stateFolder = null;
           try { stateFolder = stateDir(); } catch { /* not in a desk repo */ }
           const thresholds = harmThresholds();
+          // The WSL reclaim runs from here when its machine profile row is on, before the harm sample
+          // reads vmmem, so a run it makes is in that reading.
+          const reclaim = wslOrNot() ? reclaimSettings() : { on: false };
           let logsSeen = null;
           // A restarted watch keeps what the last one recorded, so its recent signals still hold.
           let record = stateFolder ? readHarmRecord(stateFolder) : null;
@@ -3040,6 +3122,10 @@ if (isMain) {
             const now = Date.now();
             // A worker queue.mjs stop ended leaves exit 137 that is no OOM; the avail band is the pressure line.
             const stops = stateFolder ? readStops(stateFolder) : null;
+            if (reclaim.on) {
+              const rc = RC.reclaimStep({ now, settings: reclaim, read: vmmemNow, file: reclaimLogFile() });
+              if (rc.line) console.log(rc.line);
+            }
             const h = harmStep(harm, { now, ...harmSample(), workers: tail.chunks, availGiB: avail, stops }, { ...thresholds, lowAvailGiB: cfg.band });
             harm = h.state;
             for (const l of h.lines) console.log(l);
@@ -3053,7 +3139,10 @@ if (isMain) {
             await new Promise((res) => setTimeout(res, intervalMs));
           }
         }
-        else console.log(memStatusLine());
+        else {
+          console.log(memStatusLine());
+          if (wslOrNot()) console.log(RC.reclaimStatusLine(reclaimSettings(), RC.lastReclaim(reclaimLogFile())));
+        }
         break;
       }
       case 'heavy':
@@ -3246,8 +3335,25 @@ if (isMain) {
           console.log(v);
           break;
         }
+        if (sub === 'wslconfig') {
+          // WSL's own page-cache reclaim in the Windows-side .wslconfig: read, or with `set`, set to dropCache.
+          if (!wslOrNot()) { console.error('not WSL: .wslconfig is read only on WSL'); process.exit(3); }
+          const file = wslconfigPath();
+          if (!file) { console.error('the Windows user folder could not be found (cmd.exe /c echo %USERPROFILE%, then wslpath), so .wslconfig is not known'); process.exit(3); }
+          const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
+          if (key === 'set') {
+            if (/^dropcache$/i.test(RC.wslconfigReclaim(text) ?? '')) { console.log(`${file} already sets autoMemoryReclaim=dropCache`); break; }
+            console.log(writeWithBackup(file, RC.withDropCache(text)));
+            console.log('autoMemoryReclaim=dropCache applies after the next WSL restart (wsl.exe --shutdown from Windows, which ends every WSL process)');
+            break;
+          }
+          if (key != null) { console.error('usage: desk-env.mjs machine wslconfig [set]'); process.exit(2); }
+          console.log(`WSLCONFIG=${shellQuote(file)}`);
+          console.log(`AUTO_MEMORY_RECLAIM=${RC.wslconfigReclaim(text) ?? 'unset'}`);
+          break;
+        }
         if (!['detect', 'propose', 'write', 'set'].includes(sub)) {
-          console.error('usage: desk-env.mjs machine detect|propose|write|set <key>=<value>...|get <key>|why <key>');
+          console.error('usage: desk-env.mjs machine detect|propose|write|set <key>=<value>...|get <key>|why <key>|wslconfig [set]');
           process.exit(2);
         }
         const profile = machineProfile();
@@ -3401,8 +3507,23 @@ if (isMain) {
         }
         if (sub === 'check') {
           const r = L.checkLogins(subs);
-          if (json) console.log(JSON.stringify({ file: path, exists: r.exists, errors: r.errors, logins: r.logins.map(L.loginJson), usable: r.usable.map((l) => `${l.tool}:${l.name}`) }, null, 2));
-          else for (const l of L.checkLines(r, path)) console.log(l);
+          // Each Claude login desk may start work on, and the configured repos' checkouts it has a
+          // first-run prompt still to answer for.
+          const checkouts = repoCheckouts();
+          const trust = r.logins.filter((l) => l.tool === 'claude' && l.rule !== 'off').map((l) => ({ login: l, repos: L.untrustedRepos(l, checkouts) }));
+          if (json) {
+            console.log(JSON.stringify({ file: path, exists: r.exists, errors: r.errors, logins: r.logins.map(L.loginJson), usable: r.usable.map((l) => `${l.tool}:${l.name}`),
+              untrusted: Object.fromEntries(trust.map((x) => [x.login.name, x.repos.map((u) => u.slug)])) }, null, 2));
+            break;
+          }
+          for (const l of L.checkLines(r, path)) console.log(l);
+          if (checkouts.length) {
+            console.log('');
+            for (const { login, repos: u } of trust) {
+              console.log(u.length ? `claude ${login.name} has not trusted ${u.map((x) => x.slug).join(', ')}; run once in a terminal:` : `claude ${login.name} trusts every configured repo`);
+              for (const x of u) console.log(`  ${x.slug}: ${x.fix}`);
+            }
+          }
           break;
         }
         // The repos whose Subscription row runs on login `l`: it is neither removed nor turned off.
@@ -3471,6 +3592,8 @@ if (isMain) {
         if (sub === 'set' && rest.length === 2) {
           const r = await setRepoSubscription(rest[0], rest[1]);
           console.log(`${r.slug}: Subscription ${r.now} (was ${r.was})`);
+          // The switch stands; what its login has still to answer for the repo's checkout is said.
+          for (const l of untrustedLines(untrustedByLogin(L, L.readSubscriptions(subscriptionsPath()), { only: r.slug }))) console.log(l);
           break;
         }
         if (sub === undefined || (sub === '--json' && !rest.length)) {
