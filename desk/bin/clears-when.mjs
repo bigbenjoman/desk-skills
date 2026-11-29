@@ -164,7 +164,9 @@ const SUBJECT = String.raw`(?:(?!(?:no|not|without|that|which|who)\b)[^\s.,;:!?]
 // participle must end its clause ("once approved, it merges", "until approved by Ben"), or it is an
 // adjective ("until approved PR #9 merges").
 const THAT_BE = String.raw`(?:that|this)(?:['’]s|\s+(?:is|was|has))\s+(?:been\s+)?`;
-const CLAUSE_END = String.raw`(?=\s*(?:$|[.,;:!?)]|(?:by|and|or|then|before|so|it|they)\b))`;
+// Another participle joined after it is part of the clause ("once approved and merged, it ships"), and
+// the clause must end after it ("once approved and tested builds ship" describes the builds).
+const CLAUSE_END = String.raw`(?:\s+(?:and|or)\s+[^\s.,;:!?]+)?(?=\s*(?:$|[.,;:!?)]|(?:by|then|before|so|it|they)\b))`;
 const WAITS_ON = String.raw`(?:wait(?:s|ing)?\s+(?:on|for)|awaiting|needs?|requires?)\s+`;
 const WAITS_ON_SIGN_OFF = new RegExp(String.raw`\b(?:(?:until|till|once)\s+(?:${WORDS_TO}(?:gives?\s+${WORDS_TO})?${SIGN_OFF}|(?:${SUBJECT}${BE}|${THAT_BE})${SIGNED_OFF}|${SIGNED_OFF}${CLAUSE_END})|${WAITS_ON}${WORDS_TO}${SIGN_OFF}|(?:${WAITS_ON}${SUBJECT}|wait(?:s|ing)?\s+)${TO_BE}${SIGNED_OFF})`, 'i');
 const waitsOnSignOff = (q) => WAITS_ON_SIGN_OFF.test(String(q ?? ''));
