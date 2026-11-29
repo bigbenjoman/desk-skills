@@ -67,7 +67,7 @@ import { parseLiveReads, liveReadPark, readRecord, readsRunning, startRead, prep
 import { parseEvidenceRow, evidenceRunArgs, evidenceRecord, recordDispatch, missingShots, ticketShots, ticketShotDir, dragCells, dragFiles, errorLinesIn, pathsIn, readFixes, writeFixes, fixTicket } from './evidence.mjs';
 import { childRenames } from './migration-renames.mjs';
 import { parseRecipe, readRecords as readPreviewRecords, evidenceHold, uploadHold, teardownCalls, teardown as previewTeardown, runCommand, DELETE_STEP_MS } from './preview-db.mjs';
-import { fixBrief, fixTask, fixStartStage, parseOperatorChecks, failedSteps, redraftable, unrunFields, feedbackReply, stuckLessHeld, staleChecks, acceptedFix, awaitsAcceptance, grantedPost, RERUN_COOLDOWN_S, resumesAtSeven, prInConflict, stageSevenConflictPark, emptySevenTry, EMPTY_SEVEN_MAX, EMPTY_STAGES } from './fix-tries.mjs';
+import { fixBrief, fixTask, fixStartStage, parseOperatorChecks, failedSteps, redraftable, unrunFields, feedbackReply, stuckLessHeld, staleChecks, acceptedFix, awaitsAcceptance, grantedPost, RERUN_COOLDOWN_S, resumesAtSeven, prInConflict, confirmMergeable, stageSevenConflictPark, emptySevenTry, EMPTY_SEVEN_MAX, EMPTY_STAGES } from './fix-tries.mjs';
 import { gapParts } from './accept-gaps.mjs';
 import { fixClass, WAITING_CLASSES, keptHold } from './failure-class.mjs';
 import { makeBaseReads, memo } from './base-reads.mjs';
@@ -6619,7 +6619,7 @@ runSteps({
     'read-pr': (a) => {
       const s = prStatusReads[a.pr] ?? readPrStatus(a.pr);
       if (s) prStatusReads[a.pr] = s;
-      return s && withErrors(withUntriggered(withHistory(s, a.was)), a.was);
+      return s && withErrors(withUntriggered(withHistory(confirmMergeable(s, a.was, (base, head) => treeConflicts(s, base, head)), a.was)), a.was);
     },
     'pr-status': (a) => q('set', a.key, `pr_status=${JSON.stringify(a.status)}`),
     'free-previews': (a) => releasePreviews(PREVIEW_TEAM, a.done.map((d) => ({ ...d, label: E.previewLabel(GH_REPO, { pr: d.pr }) })), { env: LEASE_ENV }),
@@ -7261,6 +7261,15 @@ function conflictFiles(branch) {
   try { o = execFileSync('git', ['-C', MAIN, 'merge-tree', '--write-tree', '--name-only', '--no-messages', `origin/${DEFAULT_BRANCH}`, `origin/${branch}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); }
   catch (e) { o = e.status === 1 ? String(e.stdout ?? '') : null; }
   return conflictFilesIn(o);
+}
+// The files PR status s's head `head` conflicts on merged into its base's head `base` (fix-tries.mjs
+// confirmMergeable), [] where git merges them cleanly, null when it cannot say (a fetch or an object
+// missing).
+function treeConflicts(s, base, head) {
+  if (!s.base || !s.branch) return null;
+  if (!shOut('git', ['-C', MAIN, 'fetch', '-q', 'origin', s.base, s.branch]).ok) return null;
+  try { execFileSync('git', ['-C', MAIN, 'merge-tree', '--write-tree', '--name-only', '--no-messages', base, head], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); return []; }
+  catch (e) { return e.status === 1 ? conflictFilesIn(String(e.stdout ?? '')) : null; }
 }
 // Whether anyone but the user's own handle, and not a bot, has reviewed or commented on PR n: the line
 // between §3 pr-conflict-unreviewed and pr-conflict-reviewed, read as a draft's is (undraft.mjs). Unread,
