@@ -179,6 +179,35 @@ queue(wt12, { park: { question: 'lane C: the plan needs agreeing', since: new Da
 const r12 = handback();
 t('a refused requeue after a re-point keeps the queue on the moved branch', `${r12.status !== 0} ${queued().branch} ${/Not requeued, but its branch task\/K-1-old re-pointed/.test(r12.stderr)}`, 'true task/K-1-pr true');
 
+// DS-1198: a session park asked before anything was built (a plan-first question at Stage 2) is requeued
+// from the start with the answer in its briefing, never handed back at Stage 4b.
+const PLAN_PARK = 'lane C: agree a 3-PR split before building. Not reached: implement, verify, self-review, PR, the Jira comment, the Jira transition';
+const brief = () => readFileSync(join(state, 'briefings', 'K-1.md'), 'utf8');
+const wtU1 = fixture({ extra: true });
+prs([]);
+queue(wtU1, { park: { question: PLAN_PARK, since: new Date().toISOString() } });
+const ru1 = handback();
+t('DS-1198 AC1 a park listing implement as not reached is requeued from the start, not at Stage 4b', `${ru1.status} ${queued().state} ${queued().handoff_stage ?? null} ${queued().handoff ?? null} ${queued().lane}`, '0 triaged null null B');
+t('DS-1198 AC1 with the answer in its briefing', brief().includes('before anything was built: plan agreed'), true);
+t('DS-1198 AC3 the line says it starts from the start, and why', `${/requeued from the start, not at Stage 4b/.test(ru1.stdout)} ${/lists implement among the steps not reached/.test(ru1.stdout)} ${/handed back to a worker that starts at Stage 4b/.test(ru1.stdout)}`, 'true true false');
+// The same with the tail in a bracketed aside, and a handoff stage an earlier session left.
+const wtU1b = fixture({ extra: true });
+queue(wtU1b, { handoff_stage: '4', park: { question: 'lane C: agree the split (not reached: implement, the PR)', since: new Date().toISOString() } });
+t('DS-1198 AC1 a tail in an aside counts, and an earlier handoff stage is cleared', `${handback().status} ${queued().handoff_stage ?? null}`, '0 null');
+const wtU2 = fixture();
+queue(wtU2, { park: { question: 'lane C: the plan needs agreeing', since: new Date().toISOString() } });
+const ru2 = handback();
+t('DS-1198 AC1 a branch with no commits past its base is requeued from the start', `${ru2.status} ${queued().state} ${queued().handoff_stage ?? null} ${/no commits past origin\/main/.test(ru2.stdout)}`, '0 triaged null true');
+// AC2: built, and the park lists only the steps after the build: handed back at 4b as before.
+const wtU3 = fixture({ extra: true });
+queue(wtU3, { park: { question: 'lane C: needs a person to pick the copy. Not reached: self-review, PR, the Jira comment', since: new Date().toISOString() } });
+const ru3 = handback();
+t('DS-1198 AC2 a built branch whose park lists only later steps is handed back at Stage 4b', `${ru3.status} ${queued().handoff_stage} ${queued().handoff} ${/handed back to a worker that starts at Stage 4b/.test(ru3.stdout)}`, '0 4b pending true');
+// The queued branch gone and no PR to move to: an unbuilt park still starts over, a built one is refused as before (AC4 above).
+const wtU4 = fixture({ queued: false });
+queue(wtU4, { park: { question: PLAN_PARK, since: new Date().toISOString() } });
+t('DS-1198 an unbuilt park whose branch is gone still starts over', `${handback().status} ${queued().state} ${queued().handoff_stage ?? null}`, '0 triaged null');
+
 // requeue: a worker's own park (a conflict fix on its PR), lane B, re-pointed the same way before it goes back.
 const requeue = (cmd = 'requeue') => spawnSync(process.execPath, [join(BIN, 'queue.mjs'), cmd, 'K-1'], { env, encoding: 'utf8' });
 const parkedB = (extra = {}) => ({ lane: 'B', park: { question: 'PR #861 has a merge conflict with main', since: new Date().toISOString() }, ...extra });

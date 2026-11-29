@@ -6,6 +6,7 @@
 //   parkWords(question) -> the question in plain words, its not-reached list left out
 //   plainTerms(text)    -> the text with desk's internal terms in plain words
 //   tailSteps(clause)   -> what a not-reached clause lists after its marker, or null (undraft.mjs reads it too)
+//   notReached(question) -> every item the question's not-reached tails list (queue.mjs handback reads it)
 //
 // Desk's terms are lane letters, config §3 grant ids, stage numbers, AC numbers, requeue, the spine
 // check and § row references. Text in backticks is a command or a path, and is never reworded.
@@ -54,6 +55,12 @@ function cutInner(clause) {
   }
   return c;
 }
+
+// Every item a park's not-reached tails list, wherever each sits: its own clause, a bracketed aside, or
+// after a comma or dash. Each tail ends at a closing bracket, a sentence's end mark or a line break.
+const TAIL_ANY = new RegExp(String.raw`(?:^|[\s(,;—–-])${MARKER}\s*(?:[:—–]|-\s)\s*([^\n]*?)(?=\)|[.?!](?:\s|$)|\n|$)`, 'gi');
+export const notReached = (question) => [...String(question ?? '').matchAll(TAIL_ANY)]
+  .flatMap((m) => m[1].split(/[,;]|\band\b|\bthen\b/i).map((s) => s.trim()).filter(Boolean));
 
 // ---- desk's terms in plain words
 // What each config §3 grant lets a worker do (test_park_words.mjs holds every config grant to a

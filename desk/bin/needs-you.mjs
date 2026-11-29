@@ -16,7 +16,8 @@
 //       resume "<answer>"   answer it (digest.mjs answer), then requeue it, or mark it answered and
 //                           name the session to ask. On a lane C or D session item whose step the
 //                           person has done, "<what was done>": handed back to a worker that starts at
-//                           self-review, with it in its briefing (queue.mjs handback). On a PR open on
+//                           self-review, with it in its briefing (queue.mjs handback), or, parked before
+//                           anything was built, requeued to start from the beginning. On a PR open on
 //                           GitHub, "<instruction>": kept for its next worker and requeued for a worker
 //                           on the PR, whoever runs the batch; a merged or closed PR is refused, saying so.
 //                           On a park whose step only a person or another account takes, its PR is read
@@ -2969,10 +2970,14 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
     }
     case 'resume': {
       // A session item's step done by the person: handed back to a worker at self-review whoever runs
-      // the batch, as a fix is, since nothing about it is a session's to decide.
+      // the batch, as a fix is, since nothing about it is a session's to decide. One parked before
+      // anything was built starts over instead (queue.mjs handback).
       if (item.kind === 'session') {
         const h = queueCmd(r, ['handback', ticket, text]);
-        return h.ok ? say(true, 'handed back to a worker that starts at self-review, with your note in its briefing; the next pass can spawn it.') : say(false, `not handed back: ${h.out}`);
+        if (!h.ok) return say(false, `not handed back: ${h.out}`);
+        return say(true, / requeued from the start\b/.test(h.out)
+          ? 'nothing was built yet, so it was sent back to a worker that starts from the beginning, with your answer in its briefing; the next pass can spawn it.'
+          : 'handed back to a worker that starts at self-review, with your note in its briefing; the next pass can spawn it.');
       }
       if (item.kind === 'pr') return prResume();
       // A step only the person or another account takes shows on its PR once taken: read GitHub first,
