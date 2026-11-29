@@ -712,7 +712,8 @@ export function outagePlan({ prs, lists, was, now, unread: failed = null, reruns
     keep[name] = { line, text, prs: [...new Set([...(w?.prs ?? []).filter((n) => open.has(n) || unread(n)), ...red.map((r) => r.pr)])].sort((a, b) => a - b), since, reruns: tried, ...(seen.length ? { seen } : {}), ...(owed.length ? { owed } : {}) };
     const due = Date.parse(last?.at ?? since) + outageGap(tried.length) * 1000;
     const runnable = red.filter((r) => r.run != null);
-    const rerunsOf = (r) => tried.filter((x) => x.pr === r.pr && x.head === r.head && String(x.run) === String(r.run)).length;
+    // Only a re-run GitHub took counts: a refused one (§3 ci-rerun off, gh failing) ran no CI.
+    const rerunsOf = (r) => tried.filter((x) => x.ok && x.pr === r.pr && x.head === r.head && String(x.run) === String(r.run)).length;
     const capped = runnable.filter((r) => rerunsOf(r) >= max);
     const spent = capped.length ? capped.map((r) => ({ pr: r.pr, head: r.head, run: String(r.run) })).sort((a, b) => a.pr - b.pr) : null;
     held.set(name, { line, text, prs: red.map((r) => r.pr).sort((a, b) => a - b), runnable: runnable.length > 0, due, spent });
