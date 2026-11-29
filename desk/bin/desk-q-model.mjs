@@ -5263,11 +5263,13 @@ function spawnOf(file) {
 const prRepoOf = (r, ps) => String(ps?.url ?? '').match(/github\.com\/([^/]+\/[^/]+)\/pull\//)?.[1]
   ?? (() => { try { const v = repoConfigValue(r.slug, 'gh-repo'); return v && !isNone(v) ? v : null; } catch { return null; } })()
   ?? r.slug.replace('__', '/');
+// Ticket `t`'s PR number, or null. A ticket on a fix try is running again on the PR it opened, which the
+// last pass recorded only while it was done.
+const prNumberOf = (t) => t.result?.pr ?? t.fix?.pr ?? null;
 // Ticket `t`'s PR as the desk app links it, { number, url, ps: its pr_status (prStatusOf) or null }, or null
-// with none. A ticket on a fix try is running again on the PR it opened, which the last pass recorded only
-// while it was done.
+// with none.
 function prLinkOf(r, t) {
-  const number = t.result?.pr ?? t.fix?.pr ?? null;
+  const number = prNumberOf(t);
   if (number == null) return null;
   const ps = prStatusOf(t);
   return { number, ps, url: ps ? prUrl(r, t) : `https://github.com/${prRepoOf(r, ps)}/pull/${number}` };
@@ -5285,7 +5287,7 @@ export function prVerdictJson(r, key, ps, { now = Date.now() } = {}) {
   const f = fixOn(t0);
   if (red.length && f && t0.state === 'running') return { tone: 'warn', text: `Blocked: ${andList(red)} ${red.length === 1 ? 'is' : 'are'} red. Fix try ${f.try} of ${f.of} is running.` };
   // prNeed reads the status the last pass recorded on a done ticket, so it is handed this read as that.
-  const pr = t0.result?.pr ?? t0.fix?.pr ?? null;
+  const pr = prNumberOf(t0);
   const need = prNeed(r.q, { ...t0, state: 'done', result: { ...t0.result, pr }, pr_status: { ...ps, pr } }, ctx, now);
   if (!need.green) {
     const tone = need.k === 'needs' ? 'person' : need.segs.some(([, c]) => c === FAIL || c === WARN) ? 'warn' : 'info';

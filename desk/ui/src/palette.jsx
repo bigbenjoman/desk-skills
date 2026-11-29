@@ -3,6 +3,7 @@
 // PR is listed only once the ticket page is routed, a repo only once Repos is, and the Go to commands
 // are the screens `routes` holds.
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { keep, kept } from './kept.js';
 import { Icon } from './icons.jsx';
 import { Kbd } from './frame.jsx';
 import { shownScreens, ticketAt, ticketPath } from './routes.js';
@@ -68,7 +69,7 @@ export function resultsFor(query, { index, commands, recent }) {
 }
 
 const readRecent = () => {
-  try { const v = JSON.parse(globalThis.localStorage?.getItem(RECENT) ?? '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
+  try { const v = JSON.parse(kept('localStorage', RECENT) ?? '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
 };
 
 // The last RECENT_MAX ticket pages opened, newest first, as { repo, key }, kept across reloads.
@@ -82,7 +83,7 @@ export function useRecent(path) {
       : [x, ...was.filter((y) => y.repo !== x.repo || y.key !== x.key)].slice(0, RECENT_MAX)));
   }, [path]);
   useEffect(() => {
-    try { globalThis.localStorage?.setItem(RECENT, JSON.stringify(list)); } catch { /* storage refused: Recent lasts this load only */ }
+    keep('localStorage', RECENT, JSON.stringify(list));
   }, [list]);
   return list;
 }
