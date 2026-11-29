@@ -146,6 +146,11 @@ case "$name" in
   install)  lock="$dir/desk-install.lock" ;;
   *) echo "with-lock.sh: unknown lock '$name'" >&2; exit 2 ;;
 esac
+# An autopilot worker's command runs with no key in its environment (env-secrets.mjs names them): a
+# test it runs builds its environment from this one, and only fixed privileged handlers hold keys.
+if [ "${DESK_AUTOPILOT_WORKER:-}" = 1 ]; then
+  while IFS= read -r v; do [ -n "$v" ] && unset "$v"; done < <(node "$here/env-secrets.mjs" names </dev/null 2>/dev/null)
+fi
 [ -n "$lock" ] || exec "$@"
 # A Jest or `turbo run` the command starts gets the test cap or turbo-concurrency added
 # (locked-run.mjs bound), unless it sets its own. A node that fails leaves the command as given.

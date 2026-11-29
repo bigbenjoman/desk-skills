@@ -10,6 +10,9 @@
 # A bench checkout is a repository of its own, so setup-worktree.sh names the primary checkout in
 # DESK_ENV_FROM.
 #
+# Each file is copied without its key variables (env-secrets.mjs says which): only fixed privileged
+# handlers hold keys, never a worktree.
+#
 # Which files: config §4 "Env files", one backtick span per repo-relative path (never split on
 # commas or spaces), or `none`. Unset is refused rather than guessed.
 #
@@ -51,8 +54,13 @@ while IFS= read -r rel; do
       continue
     fi
     mkdir -p "$(dirname "$rel")"
-    cp "$src" "$rel"
-    echo "[copy-env] $rel"
+    # Copied without its key variables (env-secrets.mjs): a worktree holds no key, so neither the
+    # worker nor a test it runs can read one. Its other settings come through as they are.
+    if ! left="$(node "$DESK_ENV_DIR/env-secrets.mjs" strip "$src" "$rel")"; then
+      echo "[copy-env] FAIL: could not copy $rel without its keys" >&2; missing=1; continue
+    fi
+    if [ -n "$left" ]; then echo "[copy-env] $rel (left out, as keys: $(printf '%s' "$left" | tr '\n' ' '))"
+    else echo "[copy-env] $rel"; fi
   else
     echo "[copy-env] MISSING: $src — create it in your primary checkout" >&2
     missing=1

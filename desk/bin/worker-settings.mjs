@@ -245,6 +245,20 @@ const READ_DENY = [
 const CREDS = E.credsDir();
 const credForms = !CREDS ? [] : [CREDS, ...(tilde(CREDS) ? [tilde(CREDS), ...['$HOME', '${HOME}', '"$HOME"'].map((h) => `${h}${CREDS.slice(E.HOME.length)}`)] : [])];
 const CREDS_DENY = !CREDS ? [] : [`Read(${abs(CREDS)}/*token*)`, ...READS.flatMap((b) => bash(b, ...credForms.map((c) => ` *${c}*`)))];
+// The product's env files, where its keys live in the main checkout: the dotenv names that hold them
+// and each §4 Env files path, denied to the Read tool (and so to Grep and Glob) in the main checkout,
+// in the given worktrees and anywhere, and to every read command by an argument naming one. A
+// worktree's copy holds no key already (copy-env.sh); this keeps the main checkout's out of reach.
+// `.env.example` and the like stay readable to the Read tool: they hold no values.
+const ENV_NAMES = ['.env', '.env.local', '.env.*.local'];
+const ENV_FILES = cfgList('env-files').map((p) => p.trim().replace(/^(\.\/)+/, '')).filter((p) => p && !p.includes('..') && !p.startsWith('/'));
+const envDeny = (dirs) => [
+  ...ENV_NAMES.flatMap((n) => [`Read(${abs(`/**/${n}`)})`, ...dirs.flatMap((d) => [`Read(${abs(`${d}/${n}`)})`, `Read(${abs(`${d}/**/${n}`)})`])]),
+  ...ENV_FILES.flatMap((rel) => dirs.map((d) => `Read(${abs(`${d}/${rel}`)})`)),
+  ...READS.flatMap((b) => bash(b, ' */.env*', ' .env*', ' * .env*', ' *".env*', " *'.env*", ' *=.env*',
+    ...[...new Set(ENV_FILES.map((p) => p.split('/').pop()))].filter((n) => !n.startsWith('.env')).map((n) => ` *${n}*`))),
+];
+const MAIN_ROOT = (() => { try { return E.repoRoot(); } catch { return null; } })();
 
 // git subcommands that read, or write only inside this worktree. Anything else, including an alias,
 // matches no allow rule and is refused. `branch` is a writer with listing modes: `--show-current` and
@@ -300,7 +314,7 @@ if (mode === 'triage') {
     `Edit(${abs(STATE)}/triage/${T}.json)`, `Edit(${abs(STATE)}/triage/${T}.challenge.json)`,
   );
   deny.push(
-    ...READ_DENY, ...CREDS_DENY,
+    ...READ_DENY, ...CREDS_DENY, ...envDeny([MAIN_ROOT].filter(Boolean)),
     ...bash('git', ...GIT_DENY, ...GIT_LOCAL, ' rebase', ' push', ' worktree'),
     ...bash('gh', ...GH_DENY, ' pr create', ' pr edit', ' pr comment', ' pr review', ' issue comment', ' run rerun'),
     ...bash('desk-jira', ' edit', ' comment', ' create', ' attach', ' labels', ...JIRA_NEVER), ...JIRA_TRANSITION_DENY,
@@ -796,7 +810,7 @@ if (mode === 'triage') {
   // stay unreadable: the directory is never granted, and CREDS_DENY covers the spellings it lists.
   const configPath = E.configPathOrNull();
   if (configPath && existsSync(configPath)) allow.push(`Read(${abs(configPath)})`);
-  deny.push(...CREDS_DENY);
+  deny.push(...CREDS_DENY, ...envDeny([...new Set([MAIN_ROOT, ...WTS].filter(Boolean))]));
   // The user's subagent definitions, which workers list and read when a skill names an agent.
   const agents = join(E.HOME, '.claude', 'agents');
   if (existsSync(agents)) dirs.add(agents);

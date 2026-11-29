@@ -3,7 +3,7 @@
 // may: never this repo's desk credentials directory, and in a worker only its worktree and the
 // directories its settings grant, which worker-settings.mjs writes beside them (wrappersFile).
 import { readFileSync, realpathSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { basename, resolve, sep } from 'node:path';
 
 // '12,40' | '12' | '12,$' -> { from, to } (to null: to the end of the file), or null.
 export function parseRange(spec) {
@@ -46,6 +46,10 @@ export function readRefusal(path, { creds = null, dirs = null } = {}) {
   const at = forms(path);
   if (creds && forms(creds).some((c) => at.some((p) => within(p, c)))) {
     return `${path} is in this repo's desk credentials directory, which no worker's reading tools may read`;
+  }
+  // The dotenv files the product's keys live in, which worker-settings.mjs denies to a worker's Read tool.
+  if (dirs && at.some((p) => /^\.env(\.local|\..+\.local)?$/.test(basename(p)))) {
+    return `${path} is an env file, which no worker may read: workers hold no keys`;
   }
   if (dirs && !at.every((p) => dirs.flatMap(forms).some((d) => within(p, d)))) {
     return `${path} is outside your worktree and the directories your settings let you read`;

@@ -1,0 +1,86 @@
+// suite: env-secrets (a worktree's env files and a worker's test runs hold no key)
+// layer: L2
+// covers: desk/bin/env-secrets.mjs desk/bin/copy-env.sh
+// covers: desk/bin/with-lock.sh desk/bin/desk-lines.mjs
+// DS-1179: copy-env.sh copies each §4 Env files entry without its key variables and keeps every other
+// setting; with-lock.sh runs a worker's command with no key variable in its environment; desk-env lines
+// refuses a worker an env file. Scratch HOME, repo, worktree and lock directory only.
+import { mkdirSync, readFileSync, writeFileSync, statSync, chmodSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync, execFileSync } from 'node:child_process';
+import { isSecret, stripEnvText, secretEnvNames } from '../desk/bin/env-secrets.mjs';
+import { readRefusal } from '../desk/bin/desk-lines.mjs';
+import { scratch } from './scratch.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const BIN = join(root, 'desk', 'bin');
+
+// ---- which variables are keys ----------------------------------------------------------------------
+const keys = [['PATRICK_AI_GATEWAY_API_KEY', 'x'], ['SLACK_BOT_TOKEN', 'x'], ['AWS_SECRET_ACCESS_KEY', 'x'], ['CLERK_SECRET_KEY', 'sk_test_1'],
+  ['DB_PASSWORD', 'x'], ['JWT_SECRET', 'x'], ['ANY', 'sk-abc'], ['ANY2', 'sk_live_1'], ['ANY3', 'xoxb-1'], ['AWS_ACCESS_KEY_ID', 'AKIAXYZ'], ['Q', '"sk-quoted"']];
+const settings = [['DATABASE_URL', 'postgres://localhost/db'], ['LOG_LEVEL', 'debug'], ['PORT', '3000'], ['DESK_EXIT_KEY', 'DS-1'], ['KEYBOARD', 'us'], ['TOKENS_PER_MIN', '5']];
+t('AC1 every key variable is a key, by name or value', keys.filter(([k, v]) => !isSecret(k, v)), []);
+t('AC4 no non-secret setting is a key, nor desk\'s own DESK_* variables', settings.filter(([k, v]) => isSecret(k, v)), []);
+
+const fixture = [
+  '# AI Gateway', 'export PATRICK_AI_GATEWAY_API_KEY=pk-live-1', 'SLACK_BOT_TOKEN = "xoxb-123"', 'LOG_LEVEL=debug',
+  'PRIVATE_KEY="-----BEGIN KEY-----', 'abc', '-----END KEY-----"', 'DATABASE_URL=postgres://localhost/app', '', 'OTHER=sk-abc', 'PORT=3000', '',
+].join('\n');
+const s = stripEnvText(fixture);
+t('AC1 the key lines are left out, a multi-line key whole', s.removed, ['PATRICK_AI_GATEWAY_API_KEY', 'SLACK_BOT_TOKEN', 'PRIVATE_KEY', 'OTHER']);
+t('AC1 no key value survives', ['pk-live-1', 'xoxb-123', 'BEGIN KEY', 'abc', 'END KEY', 'sk-abc'].filter((v) => s.text.includes(v)), []);
+t('AC4 the settings and comments come through as they are, in order',
+  s.text.split('\n').filter((l) => !l.includes('left out by desk')), ['# AI Gateway', 'LOG_LEVEL=debug', 'DATABASE_URL=postgres://localhost/app', '', 'PORT=3000', '']);
+t('a comment names each variable left out', s.text.split('\n').filter((l) => l.includes('left out by desk')).length, 4);
+t('AC4 a file of settings alone is copied byte for byte', stripEnvText('A=1\nB="two words"\n# c\n').text, 'A=1\nB="two words"\n# c\n');
+t('AC3 secretEnvNames reads an environment', secretEnvNames({ OPENAI_API_KEY: 'x', HOME: '/h', DESK_EXIT_KEY: 'DS-1', X: 'sk-1', 'BAD-NAME_KEY': 'x' }), ['OPENAI_API_KEY', 'X']);
+
+// ---- copy-env.sh into a worktree ---------------------------------------------------------------------
+const T = scratch('env-secrets-');
+const HOME = join(T, 'home'); mkdirSync(HOME, { recursive: true });
+const gitcfg = join(T, 'gitconfig'); writeFileSync(gitcfg, '[user]\n\temail = t@example.com\n\tname = t\n');
+const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('DESK_')));
+const base = { ...clean, HOME, GIT_CONFIG_GLOBAL: gitcfg, GIT_CONFIG_NOSYSTEM: '1' };
+const repo = join(T, 'repo'), wt = join(T, 'wt');
+execFileSync('git', ['init', '-q', '-b', 'main', repo], { env: base });
+execFileSync('git', ['-C', repo, 'commit', '-q', '--allow-empty', '-m', 'init'], { env: base });
+execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', '-b', 'fix/x', wt], { env: base });
+const cfg = join(T, 'config.md');
+writeFileSync(cfg, `## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | \`acme/widgets\` |\n| Default branch | \`main\` |\n\n## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | \`${repo}\` |\n\n## 4. Toolchain\n| Field | Value |\n|---|---|\n| Env files | \`.env\` \`apps/web/.env.local\` |\n`);
+writeFileSync(join(repo, '.env'), fixture);
+chmodSync(join(repo, '.env'), 0o600);
+mkdirSync(join(repo, 'apps/web'), { recursive: true });
+writeFileSync(join(repo, 'apps/web/.env.local'), 'NEXT_PUBLIC_SITE=x\nTHEME=dark\n');
+const r = spawnSync('bash', [join(BIN, 'copy-env.sh')], { cwd: wt, env: { ...base, DESK_CONFIG: cfg }, encoding: 'utf8' });
+t('copy-env.sh exits 0', [r.status, r.stderr], [0, '']);
+const copied = readFileSync(join(wt, '.env'), 'utf8');
+t('AC1 the worktree copy holds no key value', ['pk-live-1', 'xoxb-123', 'BEGIN KEY', 'sk-abc'].filter((v) => copied.includes(v)), []);
+t('AC4 the worktree copy keeps the settings', ['LOG_LEVEL=debug', 'DATABASE_URL=postgres://localhost/app', 'PORT=3000'].filter((v) => !copied.includes(v)), []);
+t('AC1 copy-env.sh names what it left out, never a value', /left out, as keys: PATRICK_AI_GATEWAY_API_KEY SLACK_BOT_TOKEN PRIVATE_KEY OTHER/.test(r.stdout) && !r.stdout.includes('xoxb'), true);
+t('AC4 a file of settings alone is copied whole', readFileSync(join(wt, 'apps/web/.env.local'), 'utf8'), 'NEXT_PUBLIC_SITE=x\nTHEME=dark\n');
+t('the copy keeps the source file\'s mode', (statSync(join(wt, '.env')).mode & 0o777).toString(8), '600');
+
+// ---- with-lock.sh runs a worker's command with no key -----------------------------------------------
+const lockDir = join(T, 'locks'); mkdirSync(lockDir);
+const keyEnv = { OPENAI_API_KEY: 'sk-1', SLACK_BOT_TOKEN: 'xoxb-2', FOO_URL: 'AKIA3', LOG_LEVEL: 'debug', DESK_EXIT_KEY: 'DS-1' };
+const lockEnv = { ...base, ...keyEnv, DESK_LOCK_DIR: lockDir, DESK_LEASE_DIR: lockDir, DESK_TEST_LOCK_SLOTS: '1', DESK_CACHE_DIR: '' };
+const envOf = (cls, extra) => {
+  const o = spawnSync('bash', [join(BIN, 'with-lock.sh'), cls, '--', 'env'], { cwd: wt, env: { ...lockEnv, ...extra }, encoding: 'utf8' });
+  return Object.keys(keyEnv).filter((k) => o.stdout.split('\n').some((l) => l.startsWith(`${k}=`)));
+};
+t('AC3 a worker\'s test run under the lock holds no key variable, and keeps the rest', envOf('test', { DESK_AUTOPILOT_WORKER: '1' }), ['LOG_LEVEL', 'DESK_EXIT_KEY']);
+t('AC3 so does its nolock command (a dev server)', envOf('nolock', { DESK_AUTOPILOT_WORKER: '1' }), ['LOG_LEVEL', 'DESK_EXIT_KEY']);
+t('outside a worker the environment is left as it is', envOf('nolock', {}), Object.keys(keyEnv));
+
+// ---- desk-env lines refuses a worker an env file -----------------------------------------------------
+const dirs = [wt];
+t('AC2 a worker is refused its worktree\'s env files by desk-env lines',
+  ['.env', 'apps/web/.env.local', '.env.production.local'].map((p) => /env file/.test(readRefusal(join(wt, p), { dirs }) ?? '')), [true, true, true]);
+t('AC2 an example env file and ordinary files are not', [readRefusal(join(wt, '.env.example'), { dirs }), readRefusal(join(wt, 'src.env.ts'), { dirs })], [null, null]);
+t('outside a worker desk-env lines refuses no env file', readRefusal(join(wt, '.env'), {}), null);
+
+console.log(`env-secrets: ${fails ? `${fails} failed` : 'all passed'}`);
+process.exit(fails ? 1 : 0);

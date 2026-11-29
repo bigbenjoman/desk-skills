@@ -317,6 +317,15 @@ check "DS-398 AC4 a symlinked --wt: git -C by the link or the real path" '[ $rc 
 triage
 check "triage's allow-list is unchanged: no echo or printf"   'no "echo x" "printf %s x"'
 check "AC10 triage: the token is not readable either"      '[ $rc -eq 0 ] && no "cat $CREDS/atlassian-token" "cat \${HOME}/.config/desk/repos/acme__widgets/x" && [ "$(readable "$CREDS/atlassian-token")" = refused ]'
+check "DS-1179 AC2 triage: the main checkout's .env is not readable" '[ "$(readable "$T/repo/.env")" = refused ] && no "cat $T/repo/.env" "grep -c KEY= $T/repo/.env"'
+unreadable(){ local f; for f in "$@"; do [ "$(readable "$f")" = refused ] || { out="readable: $f"; return 1; }; done; }
+settings '`bash tests/run.sh`' '| Env files | `.env` `config/app.secrets` |'
+check "DS-1179 AC2 the .env files in the worktree and main checkout are refused to the Read tool" \
+  'unreadable "$T/repo/.env" "$T/repo/.env.local" "$T/repo/apps/web/.env.local" "$T/repo/apps/web/.env.development.local" "$T/repo/config/app.secrets" "$T/other/.env"'
+check "DS-1179 AC2 an example env file stays readable"     '[ "$(readable "$T/repo/.env.example")" = allow ]'
+check "DS-1179 AC2 the read commands are refused an env file, by any spelling" \
+  'no "cat .env" "cat $T/repo/.env" "grep -c PATRICK_AI_GATEWAY_API_KEY=. $T/repo/.env" "grep -o ^[A-Z_]*= .env" "rg KEY apps/web/.env.local" "head -5 ./.env" "cat \".env\"" "tail config/app.secrets" "rg --file=.env x"'
+check "DS-1179 AC2 code that names process.env is still searchable" 'ok "grep -rn process.env src" "rg process.env.FOO src/a.ts" "cat src/env.ts"'
 settings '`bash tests/run.sh`' '' "$(perm3 yes)"
 check "AC6 jira-transition yes: both allowed"             'ok "desk-jira transitions DS-1" "desk-jira transition DS-1 Done"'
 check "jira-create unset: create and create-batch refused" 'no "desk-jira create Story s b.md" "desk-jira create-batch t.tsv"'
