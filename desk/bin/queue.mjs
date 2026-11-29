@@ -40,6 +40,7 @@ import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBa
 import { assignPin } from './levers-auto.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { QUEUE_COMMANDS, unknownQueueCommand } from './queue-commands.mjs';
+import { coveredPark } from './covered.mjs';
 
 crashShowsPerson((e) => console.error(`queue: ${e?.message ?? e}`));
 
@@ -684,7 +685,9 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
   const size = String(r.size ?? '').toUpperCase();
   // A ticket labelled as the person's step is theirs whatever its lane or size: no worker takes it.
   const stepPark = labelPark(r, personStepLabels(), personInputLabels());
-  const park = stepPark ?? lanePark(r) ?? designPark(r) ?? sizePark(size);
+  // One triage found mostly covered by code the repo already has waits on the person's call, as intake
+  // refuses it (covered.mjs).
+  const park = stepPark ?? lanePark(r) ?? designPark(r) ?? sizePark(size) ?? coveredPark(r, state);
   const unknowns = (r.unknowns ?? []).length + (r.facts_error ? 1 : 0);
   // The collision check plan-batch makes, against every ticket still to finish, recorded both ways for
   // the plan and desk-q. It holds nothing: pass.mjs works out the per-file budget at spawn time from

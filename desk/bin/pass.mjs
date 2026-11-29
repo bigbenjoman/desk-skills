@@ -79,8 +79,7 @@ import {
   batchSettled,
   blockerThrough,
   childDone,
-  coverageLine,
-  coverageOf,
+  coverageBrief,
   crashShowsPerson,
   dateHeld,
   describeCrash,
@@ -5024,7 +5023,6 @@ const triageBrief = (t) => {
     const o = overridden.find((x) => x.question === d.question && x.was === d.chose);
     return o ? { ...d, chose: o.chose, was: o.was } : d;
   });
-  const coverage = coverageOf(r);
   return [
     ...(taken.length ? [
       '## Calls triage took',
@@ -5042,15 +5040,7 @@ const triageBrief = (t) => {
       'Prove each criterion with a test that exercises it. Change code only where a test shows a criterion is not met, and say in the PR which criteria were already met and where.',
       '',
     ] : []),
-    ...(coverage.length ? [
-      '## Existing coverage',
-      '',
-      'Triage found code on the base already exercising what this ticket asks for:',
-      ...coverage.map((c) => `- ${coverageLine(c)}`),
-      '',
-      'Extend what exists for the part not covered rather than adding a second harness beside it, and say in the PR which of these you extended.',
-      '',
-    ] : []),
+    ...coverageBrief(r),
   ].join('\n');
 };
 
