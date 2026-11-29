@@ -18,7 +18,7 @@ import { costTable, ticketCost, preflightLine } from '../desk/bin/worker-cost.mj
 import { runningHere } from '../desk/bin/maintenance.mjs';
 import { ranInCloud } from '../desk/bin/cloud-worker.mjs';
 import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE } from '../desk/bin/cloud-worker.mjs';
-import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, CLOUD_END_MSG } from '../desk/bin/cloud-worker.mjs';
+import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, CLOUD_END_MSG, LEASE_REFUSED, leaseRefused, madeHere, writerMade } from '../desk/bin/cloud-worker.mjs';
 import { cloudStartCommand, cloudStartPark, loginEnv, firstRunGaps, firstRunPark, externalImports, tilde } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -451,6 +451,15 @@ t('issue-1553 no follow-up is sent with no session id recorded', sendCloud(null,
   t('issue-1743 AC2 nor a refusal of the call', cloudSendEnded(parseCloudSend(fixture('stream-json-refused.txt'), 'session_01Vy49H7Z4T3CSgAhSxsuhqj').error), false);
   t('issue-1743 AC2 a session the CLI says has ended, or archived, is', ['Error: session has ended', 'Error: this session was archived'].map(cloudSendEnded).join(), 'true,true');
   t('issue-1743 AC2 so is one with no session id to send to', cloudSendEnded(sendCloud(null, 'x').error), true);
+  // As an ended session answered on 2026-11-28 (tests/fixtures/cloud/send-ended.txt): ok false, no reason.
+  writeFileSync(fake, `#!/bin/sh\nhead -n 1 "${join(FIX, 'send-ended.txt')}"\ntail -n 1 "${join(FIX, 'send-ended.txt')}" >&2\nexit 1\n`);
+  const ended = sendCloud('session_01VP2qMaVAGtwf64tGJCpXym', 'x', { claude: fake }).error;
+  t('issue-1743 AC2 a send an ended session answers with ok false and no reason is an ended session', `${cloudSendEnded(ended)} ${ended}`,
+    'true Error: failed to send message to cloud session session_01VP2qMaVAGtwf64tGJCpXym: (no reason given, as an ended session answers) (exit 1)');
+  t('issue-1743 AC2 the recorded answer reads so on its own', cloudSendEnded(parseCloudSend(fixture('send-ended.txt'), 'session_01VP2qMaVAGtwf64tGJCpXym').error), true);
+  t('issue-1743 AC2 the same failure with a reason, or with ok not false, is not',
+    [cloudSendEnded(parseCloudSend('{"ok":false,"session_id":"session_a","error":"rate limited"}\nError: failed to send message to cloud session session_a: rate limited', 'session_a').error),
+      cloudSendEnded(parseCloudSend('Error: failed to send message to cloud session session_a:', 'session_a').error)].join(), 'false,false');
   rmSync(d, { recursive: true, force: true });
 }
 
@@ -575,10 +584,13 @@ t('archived: records add up, once each', [...readArchived(dir)].sort().join(), '
     `${got.size} ${got.get('session_a')?.head} ${got.get('session_a')?.pushed_head} ${got.has('session_e')}`, '2 aaa bbb true');
   t('issue-1621 a clean one past CLOUD_END_KEEP_MS moves to the archived sessions, so finishedCloud no longer lists it and no pass ends it again',
     `${got.has('session_o')} ${readArchived(ed).has('session_o')} ${finishedCloud({}, { O: { key: 'O', location: 'cloud', cloud: { session: 'session_o', url: 'u/o' } } }, readArchived(ed)).length}`, 'false true 0');
-  recordArchived(ed, ['session_q', 'session_e']);
-  t('issue-1621 recording archived keeps the ended list', `${readEnded(ed).size} ${readArchived(ed).has('session_q')}`, '2 true');
+  // issue-1743: an abandoned one watched while its new writer works was never ended, so it stays until archived.
+  recordEnded(ed, [{ key: 'W', session: 'session_w', at: '2026-09-01T00:00:00Z', via: 'abandoned', head: 'h', writer: { kind: 'local' } }], now);
+  t('issue-1743 an abandoned session on watch past CLOUD_END_KEEP_MS is not moved to the archived sessions', `${readEnded(ed).has('session_w')} ${readArchived(ed).has('session_w')}`, 'true false');
+  recordArchived(ed, ['session_q', 'session_e', 'session_w']);
+  t('issue-1621 recording archived keeps the ended list', `${readEnded(ed).size} ${readArchived(ed).has('session_q')}`, '3 true');
   recordEnded(ed, [{ session: 'session_a', pushed_head: 'bbb' }], now);
-  t('issue-1621 one the person has since recorded archived leaves the ended list', `${readEnded(ed).size} ${readEnded(ed).has('session_e')}`, '1 false');
+  t('issue-1621 one the person has since recorded archived leaves the ended list, an abandoned one too', `${readEnded(ed).size} ${readEnded(ed).has('session_e')} ${readEnded(ed).has('session_w')}`, '1 false false');
 }
 
 // ---- issue-1552: a fix try on a cloud PR ------------------------------------
@@ -610,8 +622,15 @@ t('issue-1552 AC2 with the effort lever on it is a local worker', cloudFixRoute(
 const conflictFix = { try: 1, of: 2, pr: 40, kind: 'conflict', what: 'conflicts with main', base: 'main', files: ['src/a.mjs', 'src/b.mjs'], head: 'aaaa1111bbbb2222' };
 t('issue-1743 AC1 a conflict try on a cloud PR with a live session is sent to it', cloudFixRoute(onPr({ fix: { ...conflictFix } })), 'send');
 t('issue-1743 AC3 one whose session is recorded abandoned goes to a new session, or a local worker as placement says', cloudFixRoute(onPr({ fix: { ...conflictFix }, cloud: { session: 'session_x', pr_at: 'x', abandoned_at: 'y' } })), 'new');
-t('issue-1743 a conflict try the merged-tree check holds runs that check here: a local worker', cloudFixRoute(onPr({ fix: { ...conflictFix, check: { command: 'npm run migrations:check', output: 'two heads' } } })), null);
-t('issue-1743 with the effort lever on a conflict try is a local worker, as any try is', cloudFixRoute(onPr({ fix: { ...conflictFix } }), { effort: true }), null);
+// issue-1743 AC1: a conflict try goes to its live session first whatever else holds, as #1728's and #1726's did.
+const treeFix = { ...conflictFix, check: { command: 'npm run migrations:check', output: 'two heads' } };
+t('issue-1743 AC1 a conflict try the merged-tree check holds is sent to its live session first', cloudFixRoute(onPr({ fix: { ...treeFix } })), 'send');
+t('issue-1743 AC1 so is one with the effort lever on, a resume, or a handoff',
+  [cloudFixRoute(onPr({ fix: { ...conflictFix } }), { effort: true }), cloudFixRoute(onPr({ fix: { ...conflictFix }, resume: 'pending' })), cloudFixRoute(onPr({ fix: { ...conflictFix }, handoff: 'pending' }))].join(), 'send,send,send');
+const goneAt = { session: 'session_x', pr_at: 'x', abandoned_at: 'y', abandoned_after_send: true };
+t('issue-1743 AC3 once its session is recorded abandoned, those run here as before: a local worker',
+  [cloudFixRoute(onPr({ fix: { ...treeFix }, cloud: goneAt })), cloudFixRoute(onPr({ fix: { ...conflictFix }, cloud: goneAt }), { effort: true }), cloudFixRoute(onPr({ fix: { ...conflictFix }, cloud: goneAt, resume: 'pending' })), cloudFixRoute(onPr({ fix: { ...conflictFix }, cloud: goneAt, handoff: 'pending' }))].join(), ',,,');
+t('issue-1743 a checks try keeps its exclusions: with the effort lever on, or as a resume, it is a local worker', [cloudFixRoute(onPr(), { effort: true }), cloudFixRoute(onPr({ handoff: 'pending' }))].join(), ',');
 t('issue-1552 a review-only try is a local worker', cloudFixRoute(onPr({ fix: { ...checksFix, kind: 'rereview' } })), null);
 t('issue-1552 a resume runs here', cloudFixRoute(onPr({ resume: 'pending' })), null);
 t('issue-1552 a finished try goes nowhere', cloudFixRoute(onPr({ fix: { ...checksFix, finished: true } })), null);
@@ -635,7 +654,8 @@ const { abandoned_after_send: _sent, ...unsent } = goneConflict.cloud;
 t('issue-1743 AC1 a conflict try on a session recorded abandoned with nothing sent (a stop, the archive wait) still waits',
   cloudArchiveWait(onPr({ ...goneConflict, cloud: unsent }), new Set()), 'https://claude.ai/code/session_x');
 t('issue-1743 AC3 a checks try on an abandoned session still waits, as before', cloudArchiveWait(onPr({ ...goneConflict, fix: { ...checksFix } }), new Set()), 'https://claude.ai/code/session_x');
-t('issue-1743 a merged-tree conflict try on an abandoned session still waits, as before', cloudArchiveWait(onPr({ ...goneConflict, fix: { ...conflictFix, check: { command: 'c', output: 'o' } } }), new Set()), 'https://claude.ai/code/session_x');
+t('issue-1743 AC3 a merged-tree conflict try, sent first, waits on no archive once its session is recorded abandoned after the send', cloudArchiveWait(onPr({ ...goneConflict, fix: { ...conflictFix, check: { command: 'c', output: 'o' } } }), new Set()), null);
+t('issue-1743 AC3 nor does a resume or handoff of a conflict try', [cloudArchiveWait(onPr({ ...goneConflict, resume: 'pending' }), new Set()), cloudArchiveWait(onPr({ ...goneConflict, handoff: 'pending' }), new Set())].join(), ',');
 t('issue-1743 a conflict try on a live session is still held from a local start: only one recorded abandoned after a send is exempt (cloudFixRoute sends it first)',cloudArchiveWait(onPr({ ...liveTry, fix: { ...conflictFix } }), new Set()), 'https://claude.ai/code/session_x');
 const cm = cloudFixMsg({ pr: 40, branch: 'claude/cw-3', fix: conflictFix, rules: {} });
 t('issue-1743 AC1 the conflict follow-up names the base, the files and how to merge it', cm.includes('It conflicts with `main`') && cm.includes('- src/a.mjs') && cm.includes('- src/b.mjs') && cm.includes('merge origin/main into the branch (git merge, never a rebase or a force push)'), true);
@@ -662,6 +682,24 @@ t('issue-1743 a new session after an abandoned one pushes only with a lease on t
 t('issue-1743 with no head given the new session prompt names no lease', cloudFixPrompt({ key: 'CW-3', repo: 'r', pr: 40, branch: 'b', fix: conflictFix, rules: {}, text: 'T' }).includes('force-with-lease'), false);
 t('issue-1743 needs-you says a session pushed after desk recorded it abandoned, not after it ended it',
   cloudArchiveAsks([{ key: 'A', session: 'session_a', url: 'u/a', at: 'x' }], new Map([['session_a', { session: 'session_a', branch: 'feat/a', via: 'abandoned', pushed_at: 'z' }]]))[0]?.why, 'it pushed to feat/a after desk recorded it abandoned');
+t('issue-1743 a new session whose lease is refused opens its PR comment with the line desk reads', fl.includes(`whose first line is exactly \`${LEASE_REFUSED} <the head you found>\``), true);
+// A merged-tree conflict try sent to its session names the check and its output, as a local worker's does.
+const tm = cloudFixMsg({ pr: 40, branch: 'b', fix: { ...conflictFix, check: { command: 'npm run migrations:check', output: 'two heads: 0042' } } });
+t('issue-1743 AC1 a merged-tree conflict follow-up names the check, its output and how to fix it',
+  tm.includes('`npm run migrations:check` fails on the merged tree') && tm.includes('> two heads: 0042') && tm.includes('merge origin/main into the branch') && !tm.includes('It conflicts with'), true);
+// issue-1743: an abandoned session watched while its new writer works the PR.
+t('issue-1743 needs-you still asks to archive an abandoned session that is watched with no push seen',
+  JSON.stringify(cloudArchiveAsks([{ key: 'A', session: 'session_a', url: 'u/a', at: 'x' }], new Map([['session_a', { session: 'session_a', via: 'abandoned', head: 'h', writer: { kind: 'local' } }]])).map((d) => d.why)), '[null]');
+t('issue-1743 a new session\'s lease-refused comment after it started is read, naming the head it found',
+  JSON.stringify(leaseRefused([cmt('cw-bot', 'desk:lease-refused abcdef1234\nmoved', '2026-11-28T09:00:00Z'), cmt('cw-bot', 'desk:lease-refused 1234abcd5678\nThe branch moved.', '2026-11-28T10:30:00Z')], fixSent)), '{"at":"2026-11-28T10:30:00Z","head":"1234abcd5678"}');
+t('issue-1743 a comment that only mentions the line, or one before the start, is not', [leaseRefused([cmt('x', 'see desk:lease-refused', '2026-11-28T10:30:00Z')], fixSent), leaseRefused([cmt('x', 'desk:lease-refused', '2026-11-28T09:30:00Z')], fixSent), leaseRefused(null, fixSent)].join(), ',,');
+const sha = (c) => c.repeat(40);
+const reflog = [`${sha('a')} commit: fix the conflict`, `${sha('b')} merge origin/main: Merge made by the 'ort' strategy.`, `${sha('c')} merge origin/feat: Fast-forward`,
+  `${sha('d')} checkout: moving from main to feat`, `${sha('e')} reset: moving to HEAD~1`, `${sha('f')} rebase (pick): one`, `${sha('1')} commit (merge): resolve`].join('\n');
+t('issue-1743 a local writer made the commits its HEAD reflog records a commit, merge or rebase made, not a checkout, reset or fast-forward',
+  [...madeHere(reflog)].map((s) => s[0]).join(''), 'abf1');
+t('issue-1743 a move is the local writer\'s only where it made every commit the branch gained',
+  [writerMade([sha('a'), sha('b')], madeHere(reflog)), writerMade([sha('a'), sha('c')], madeHere(reflog)), writerMade([], madeHere(reflog))].join(), 'true,false,false');
 // A cloud session's brief lists what a local fix worker's does (fix-tries.mjs fixItems).
 const pg = cloudFixMsg({ pr: 40, branch: 'b', fix: { try: 1, of: 2, pr: 40, kind: 'review', head: 'cccc', findings: [], person_gaps: ['AC3 price copy'] } });
 t('issue-1552 a review try names the gaps only the person settles, to leave alone', pg.includes('only the person\'s call') && pg.includes('- AC3 price copy'), true);

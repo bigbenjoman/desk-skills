@@ -37,7 +37,7 @@ import { heldCounts, collisionStep, warningText, appendMetrics, metricsPath, par
 import { batchCost, batchTickets, costTable, preflightLine, wallTime } from './worker-cost.mjs';
 import { processRows, workerProcs, endProcs } from './worker-stop.mjs';
 import { cloudPrompt, deskReviewEnabled, cloudNeeds, cloudSetupRows, shotsRef, startCloud, findCloudPr, cloudWall, cloudName, cloudStall, cloudEta, sendCloud, cloudFixMsg, cloudFixPrompt, cloudFixWait, cloudFixReply, cloudSendEnded, handOver, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, CLOUD_COST_UNKNOWN, readArchived, readPending, attributionFound, authorMismatches, stripAttribution, rewriteCommits } from './cloud-worker.mjs';
-import { finishedCloud, readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, CLOUD_END_WATCH_MS } from './cloud-worker.mjs';
+import { finishedCloud, readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, CLOUD_END_WATCH_MS, leaseRefused, madeHere, writerMade, CLOUD_LEASE_WATCH_MS } from './cloud-worker.mjs';
 import { ensureBaseWorktree, syncBase, openingCommit, mergedTreeCheck, dropUnpushed, keepUnpushed, startFromKept } from './base-sync.mjs';
 import * as BL from './baseline.mjs';
 import * as UQ from './upload-queue.mjs';
@@ -4629,7 +4629,7 @@ function spawnCloud(t, pick) {
   // Only once the new writer runs, so a start that failed or was refused keeps the head the session it
   // replaces was given up at for the next try. `t.cloud` is still that session's here, and the write
   // below records the new one without it.
-  if (f) lateCloudPush(t, head.head, { strip: false });
+  if (f) lateCloudPush(t, head.head, { strip: false, writer: { kind: 'cloud', session: s.session, pr: f.pr, started } });
   // config_dir is kept so the retry follow-up (advanceCloud) reaches the session on the same login.
   // `shots` is the ref a first session's prompt told it to push its screenshots to, which advanceCloud
   // fetches (a fix try's prompt names none), and `env` the environment it was told to check it runs in,
@@ -4657,26 +4657,67 @@ function cloudFixOut(f, at, head) {
 // still the session it replaces: where that session was given up on at another head (abandoned_head,
 // abandonCloud), it pushed after it was recorded abandoned. Reported as a push after a session was ended
 // is (the finished-sessions step below), and recorded on its ended record, so needs-you asks the person
-// to archive it with that reason (cloud-worker.mjs cloudArchiveAsks). Read once, only after the new writer
+// to archive it with that reason (cloud-worker.mjs cloudArchiveAsks). Read only after the new writer
 // has started: the head it was given up at is then dropped (`strip`, or by the caller's own write of the
-// new session), so the new writer's own pushes are never read as that session's. A push from it
-// after the new writer starts is not read here: a new session leases its pushes against the head it
-// started from and says in a PR comment that the branch moved (cloud-worker.mjs cloudFixPrompt), and a
+// new session). With no push from it yet, its ended record is written to watch it from the head the new
+// writer starts from, naming that writer (`writer`, cloud-worker.mjs madeHere / leaseRefused): the
+// finished-sessions step below reads every later move of the branch, and reports one that is not the
+// new writer's as this one's (abandonedPushed). A new session leases its pushes against that head, and a
 // local worker's unforced push is refused, so that push is never overwritten.
-function lateCloudPush(t, head, { strip = true } = {}) {
+function lateCloudPush(t, head, { strip = true, writer = null } = {}) {
   const c = t.cloud ?? {};
   if (!c.abandoned_head || !head) return;
   const { abandoned_head: was, ...rest } = c;
   if (!DRY && strip) { q('set', t.key, `cloud=${JSON.stringify(rest)}`); t.cloud = rest; }
-  if (!c.abandoned_at || head === was || !c.session) return;
+  if (!c.abandoned_at || !c.session) return;
   const where = c.url ?? c.session;
+  const row = { key: t.key, session: c.session, name: c.name ?? null, url: c.url, branch: t.branch ?? null, at: c.abandoned_at, via: 'abandoned' };
+  if (head === was) {
+    if (DRY || !c.url || !writer || !t.branch) return;
+    try { recordEnded(STATE, [{ ...row, head, writer }]); } catch (e) {
+      report.waiting.push(`${t.key}: cloud session ${where}, recorded abandoned, could not be put on watch for a push while its new writer works (${lastLine(String(e?.message ?? e))})`);
+    }
+    return;
+  }
   report.stalled.push(`${t.key}: cloud session ${where} pushed ${t.branch ?? 'its branch'} to ${head.slice(0, 7)} after desk recorded it abandoned at ${c.abandoned_at}; ` +
     `the new writer starts from that head${DRY ? ' (dry run: nothing recorded)' : ', and needs-you asks you to archive the session'}`);
   if (DRY || !c.url) return;
   const at = new Date().toISOString();
   try {
-    recordEnded(STATE, [{ key: t.key, session: c.session, name: c.name ?? null, url: c.url, branch: t.branch ?? null, head: was, at: c.abandoned_at, via: 'abandoned', pushed_at: at, pushed_head: head }]);
+    recordEnded(STATE, [{ ...row, head: was, pushed_at: at, pushed_head: head }]);
   } catch (e) { report.waiting.push(`${t.key}: the push from cloud session ${where} after it was recorded abandoned could not be recorded (${lastLine(String(e?.message ?? e))})`); }
+}
+
+// Whether the move of watched abandoned session `e`'s branch to `head` (e.writer, lateCloudPush) is that
+// session's push rather than its new writer's: -> { pushed: true, head } where it is, { writer: true }
+// where the move is the writer's (the record then watches from `head`), or { wait } where it cannot be
+// told this pass.
+//   local writer   every commit the branch gained past e.head, not on the default branch, was made in
+//                  the writer's worktree (cloud-worker.mjs writerMade); one it did not make, or a head
+//                  it does not have, is the abandoned session's
+//   cloud writer   the new session said its leased push was refused (cloud-worker.mjs leaseRefused) in
+//                  a PR comment since it started; with none in CLOUD_LEASE_WATCH_MS, the move is its own
+function abandonedPushed(e, head) {
+  const w = e.writer ?? {};
+  if (w.kind === 'local') {
+    if (!w.worktree || !existsSync(w.worktree)) return { wait: `its new writer's worktree ${w.worktree ?? '(not recorded)'} is gone, so its push cannot be told from the session's` };
+    const has = shOut('git', ['-C', w.worktree, 'cat-file', '-e', `${head}^{commit}`]);
+    if (!has.ok) return { pushed: true, head };
+    const gained = shOut('git', ['-C', w.worktree, 'rev-list', head, `^${e.head}`, `^refs/remotes/origin/${DEFAULT_BRANCH}`]);
+    const log = shOut('git', ['-C', w.worktree, 'reflog', '--format=%H %gs', 'HEAD']);
+    if (!gained.ok || !log.ok) return { wait: `its new writer's worktree could not be read (${lastLine((gained.ok ? log : gained).out)})` };
+    return writerMade(gained.out.split('\n').map((l) => l.trim()).filter(Boolean), madeHere(log.out)) ? { writer: true } : { pushed: true, head };
+  }
+  if (w.kind === 'cloud' && w.pr != null) {
+    const got = shOut('gh', ['pr', 'view', String(w.pr), '--repo', GH_REPO, '--json', 'comments'], { fresh: true });
+    let comments = null;
+    try { comments = got.ok ? JSON.parse(got.out)?.comments ?? [] : null; } catch { comments = null; }
+    if (!comments) return { wait: `PR #${w.pr}'s comments could not be read (${got.ok ? 'no comments in its reply' : lastLine(got.out)})` };
+    const refused = leaseRefused(comments, w.started);
+    if (refused) return { pushed: true, head: refused.head && head.startsWith(refused.head) ? head : (refused.head ?? head) };
+    return Date.now() - (Date.parse(w.started ?? '') || 0) > CLOUD_LEASE_WATCH_MS ? { writer: true } : { wait: null };
+  }
+  return { wait: 'its new writer was not recorded' };
 }
 
 // PR #`pr`'s head now, read fresh before a fix try goes out to a cloud session: -> { head } or { why }.
@@ -4769,6 +4810,10 @@ function sendCloudFix(t) {
     return;
   }
   if (fixStarted(t).length) q('set', t.key, ...fixStarted(t));
+  // A conflict try is sent to its live session even as a resume or handoff (cloudFixRoute): the session
+  // is its writer now, so the local round it would have resumed is not started after it.
+  const local = [...(toResume(t) ? ['resume=null'] : []), ...(toHandoff(t) ? ['handoff=null'] : [])];
+  if (local.length) q('set', t.key, ...local);
   report.spawned.push(`${t.key}: ${tryLabel(f)} on PR #${f.pr} sent to its cloud session ${where}`);
   runningKeys.add(t.key);
   cloudKeys.add(t.key);
@@ -5645,7 +5690,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     continue;
   }
   leaseToWorker(t.key, port, spawned.out);
-  if (lateTips.has(t.key)) lateCloudPush(t, lateTips.get(t.key));
+  if (lateTips.has(t.key)) lateCloudPush(t, lateTips.get(t.key), { writer: { kind: 'local', worktree: wt, started: now } });
   // Its place at start, only now that its worker runs: every refusal above leaves it as cloud-able as it was.
   if (verdict.place) SPAWN_HANDLERS.place({ key: t.key, ...verdict.place }, { t });
   // The first spawn is kept across requeues: the eta history measures spawn to merge from it.
@@ -5835,8 +5880,15 @@ runSteps({
     ended = readEnded(STATE);
   } catch (e) { report.waiting.push(`cloud sessions: the finished ones could not be read (${lastLine(String(e?.message ?? e))})`); }
   const toEnd = rows.filter((d) => d.done && !ended.has(d.session));
-  const watched = rows.map((d) => ended.get(d.session))
-    .filter((e) => e?.branch && !e.error && !e.pushed_at && Date.now() - (Date.parse(e.at) || 0) <= CLOUD_END_WATCH_MS);
+  // An ended session is watched from its end. One recorded abandoned while a fix try's new writer works
+  // its PR (`writer`, lateCloudPush) is watched from that writer's start, by the batch whose ticket it is
+  // (the file is the repo's), whether or not it is listed in `rows`: every move is read, and one that is
+  // not the writer's is reported (abandonedPushed).
+  const mine = new Set(Object.keys(queue().tickets ?? {}));
+  const watchFrom = (e) => Date.parse(e.writer?.started ?? e.at) || 0;
+  const watched = [...new Map([...rows.map((d) => ended.get(d.session)), ...[...ended.values()].filter((e) => e.writer && mine.has(e.key))]
+    .filter(Boolean).map((e) => [e.session, e])).values()]
+    .filter((e) => e?.branch && !e.error && !e.pushed_at && Date.now() - watchFrom(e) <= CLOUD_END_WATCH_MS);
   if (toEnd.length || watched.length) {
     const ls = shOut('git', ['-C', MAIN, 'ls-remote', '--heads', 'origin'], { fresh: true });
     if (!ls.ok) {
@@ -5849,6 +5901,17 @@ runSteps({
       for (const e of watched) {
         const head = cloudPushedAfter(e, heads);
         if (!head) continue;
+        if (e.writer) {
+          const who = abandonedPushed(e, head);
+          if ('wait' in who) {
+            if (who.wait) report.quiet.push(`${e.key}: cloud session ${e.url}, recorded abandoned, may have pushed ${e.branch} to ${head.slice(0, 7)}: ${who.wait}; read again next pass`);
+            continue;
+          }
+          if (who.writer) { if (!DRY) records.push({ ...e, head }); continue; }
+          records.push({ ...e, pushed_at: at, pushed_head: who.head });
+          report.stalled.push(`${e.key}: cloud session ${e.url} pushed ${e.branch} to ${String(who.head).slice(0, 7)} after desk recorded it abandoned at ${e.at}, while its new writer worked the PR${DRY ? ' (dry run: nothing recorded)' : ': needs-you asks you to archive it'}`);
+          continue;
+        }
         records.push({ ...e, pushed_at: at, pushed_head: head });
         report.stalled.push(`${e.key}: cloud session ${e.url} pushed ${e.branch} to ${head.slice(0, 7)} after desk ended it at ${e.at}${DRY ? ' (dry run: nothing recorded)' : ': needs-you asks you to archive it'}`);
       }

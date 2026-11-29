@@ -258,7 +258,7 @@ export const cloudSessionLive = (t) => Boolean(t?.cloud?.session) && !t.cloud.ab
 // cloud PR's branch (any but a review or capture try), while that PR's session is not among `archived`
 // (cloud-worker.mjs readArchived). Recorded abandoned is not enough: nothing here can end a cloud
 // session, so until the person archives it, it may still push to the branch. The one exception is a
-// conflict try a session takes (cloudTakes) on a session recorded abandoned after a fix try was sent to
+// conflict try (any: cloudFixRoute sends each to a live session first) on a session recorded abandoned after a fix try was sent to
 // it (`abandoned_after_send`: no push and no reply in its window, cloud-worker.mjs cloudFixWait, or a
 // send that failed): it starts elsewhere at once, and the archive item on needs-you is housekeeping. Its
 // new writer guards against a late push from it instead (pass.mjs lateCloudPush, and a new session's
@@ -267,18 +267,22 @@ export const cloudSessionLive = (t) => Boolean(t?.cloud?.session) && !t.cloud.ab
 export function cloudArchiveWait(t, archived) {
   const f = t?.fix, s = t?.cloud?.session;
   if (!cloudPrHere(t) || !f || f.finished || ['rereview', 'capture'].includes(f.kind) || !s || archived.has(s)) return null;
-  if (f.kind === 'conflict' && cloudTakes(f) && t.cloud.abandoned_at && t.cloud.abandoned_after_send) return null;
+  if (f.kind === 'conflict' && t.cloud.abandoned_at && t.cloud.abandoned_after_send) return null;
   return t.cloud.url ?? s;
 }
 // Where a cloud ticket's unfinished fix try on its PR goes, decided as its turn in the spawn loop comes:
 // 'send' to its live session (cloud-worker.mjs sendCloud), 'new' for a new cloud session on the PR's
 // branch where it has none, or null for a local worker: not a cloud PR's, a kind no session takes, a
 // resume or handoff (which run here), or with the effort lever on (`effort`), which no cloud session
-// can be given.
+// can be given. A conflict try on a live session is sent to it whatever else holds (issue-1743 AC1):
+// one the merged-tree check holds, a resume or handoff, or with the effort lever on. Otherwise it would
+// wait on the archive and its session be abandoned with nothing sent; sent, it is given up on only once
+// its window passes or the send fails (`abandoned_after_send`), and then runs here as before.
 export function cloudFixRoute(t, { effort = false } = {}) {
   const f = t?.fix;
-  if (!cloudPrHere(t) || !f || f.finished || !cloudTakes(f)) return null;
-  if (toResume(t) || toHandoff(t) || effort) return null;
+  if (!cloudPrHere(t) || !f || f.finished) return null;
+  if (f.kind === 'conflict' && cloudSessionLive(t)) return 'send';
+  if (!cloudTakes(f) || toResume(t) || toHandoff(t) || effort) return null;
   return cloudSessionLive(t) ? 'send' : 'new';
 }
 // Pinned to this computer (queue.mjs set <KEY> location=local, or `local <KEY>`; the pass pins a cloud
