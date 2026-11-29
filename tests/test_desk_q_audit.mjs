@@ -184,6 +184,13 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   mkdirSync(join(E.state, 'logs'), { recursive: true });
   writeFileSync(join(E.state, 'logs', 'SH-8.log'), `${JSON.stringify({ type: 'desk_spawn', session: 'sid-8', stage: '7', at: minsAgo(3) })}\n${JSON.stringify({ type: 'result', subtype: 'success', result: 'AUTOPILOT_DONE: pr=88 jira=none' })}\n`);
   t('issue-1855 a fresh log that ended reads finishing, and the audit is clean', ((r) => `${/SH-8\s+◑ finishing/.test(E.run('shop', '--plain').out)} ${r.code} ${r.out.trim()}`)(E.run('audit', 'shop')), 'true 0 desk-q audit: shop clean');
+  // A worker paused at a usage limit has exited (unlisted, its log ended 10 minutes ago), but the pass
+  // keeps it running, and counts it, until the limit lifts (pass/advance.mjs decideUsageLimit).
+  const P = world({ tickets: { ...tickets, 'SH-8': { ...resumed(8), usage_paused: { type: 'five_hour', resets_at: null } } }, line: { held_by: {}, cap: CAP, running: 8 }, agents, machine: '8 / 8' });
+  logs(P, { ...fresh, 'SH-8': 10 * 60_000 });
+  writeFileSync(join(P.state, 'logs', 'SH-8.log'), `${JSON.stringify({ type: 'desk_spawn', session: 'sid-8', stage: '7', at: minsAgo(12) })}\n${JSON.stringify({ type: 'result', subtype: 'success', result: 'limit' })}\n`);
+  utimesSync(join(P.state, 'logs', 'SH-8.log'), new Date(Date.now() - 10 * 60_000), new Date(Date.now() - 10 * 60_000));
+  t('issue-1855 a worker paused at a usage limit reads running and paused, and the audit against the pass\'s 8 is clean', ((r) => `${/SH-8\s+● running.*paused on/.test(P.run('shop', '--plain').out)} ${r.code} ${r.out.trim()}`)(P.run('audit', 'shop')), 'true 0 desk-q audit: shop clean');
   // The pass stamps each ticket's group from groupsNow, which reads the registry itself: a running
   // ticket with a session is grouped, never thrown on.
   const g = spawnSync('node', ['--input-type=module', '-e',

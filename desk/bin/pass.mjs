@@ -707,6 +707,7 @@ import {
 } from './pass/run-phase.mjs';
 import {
   BUDGET_RESUME_USD,
+  FRESH_LOG_MS,
   FROM_ZERO,
   HANDOFF_ORDER,
   LIMIT_GRACE_MS,
@@ -4918,7 +4919,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
         const log = join(STATE, 'logs', `${BASE_FIX_KEY}.log`);
         let raw = Buffer.alloc(0);
         try { raw = readFileSync(log); } catch { /* no log yet: read as ended */ }
-        const recent = (() => { try { return Date.now() - statSync(log).mtimeMs < 120_000; } catch { return false; } })();
+        const recent = (() => { try { return Date.now() - statSync(log).mtimeMs < FRESH_LOG_MS; } catch { return false; } })();
         const bytes = (() => { try { return statSync(log).size; } catch { return 0; } })();
         return { raw, text: raw.toString(), recent, bytes };
       },

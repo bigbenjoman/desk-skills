@@ -94,9 +94,11 @@ const cloudInUse =(t) => !t?.cloud?.abandoned_at;
 // as holding one. With the registry unread (`liveSids` null), a local ticket's answer is null: not known.
 // One whose log was written in the last FRESH_LOG_MS (`fresh`) holds one whatever the registry lists, as
 // the pass leaves it running (pass/advance.mjs): a worker the registry never listed, its spawn's pid
-// never found, keeps writing its log while the pass counts it running.
+// never found, keeps writing its log while the pass counts it running. So does one paused at a usage
+// limit (`usage_paused`): its session has exited, but the pass keeps it running, and counts it, until
+// the limit lifts (pass/advance.mjs decideUsageLimit).
 export const workerLive = (t, liveSids, fresh = false) => (runsInCloud(t) ? cloudInUse(t)
-  : !t?.session_id || fresh || (liveSids ? liveSids.has(t.session_id) : null));
+  : !t?.session_id || fresh || !!t.usage_paused || (liveSids ? liveSids.has(t.session_id) : null));
 // Whether queue `q`'s base conflict fix holds a worker: it is running and the registry lists its
 // session; null where one runs and the registry is unread.
 export const baseFixLive = (q, liveSids) => (!q?.base_fix?.running ? false : liveSids ? liveSids.has(q.base_fix.running) : null);
