@@ -81,6 +81,9 @@ itself must never read as a full run.
 
 An autopilot worker gets these agents through `--agents` (spawn-worker.sh builds the file from the
 installed agent files, and its preflight refuses to spawn when one is missing), so in a worker they
-resolve like anywhere else. Record each seat's `agent` in the results file as the type you actually
+resolve like anywhere else. Its worktree may have no `.claude/agents/` directory at all, and with
+`--setting-sources ""` no user-level one either: that is expected, not a missing role. A role
+offered to you as an agent type resolves, whichever of the three places it came from, and the
+review runs exactly as it does with the files on disk. Record each seat's `agent` in the results file as the type you actually
 launched: `verdict.mjs` writes the fallback line into the heading for every named seat that ran as
 `general-purpose`.

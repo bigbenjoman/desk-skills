@@ -432,9 +432,10 @@ function requeue(q, key, { handedBack = false } = {}) {
   // The park this requeue clears, and which park in a row it was, so the decider can tell when the
   // next worker parks the same way again (decider.mjs deciderItems). A requeue that clears no park (a
   // fix try, a failed worker) ends the run: the next park is not asking again. So does one that clears
-  // a stall: the pass parked it, the worker asked nothing.
+  // a stall: the pass parked it, the worker asked nothing. Its clears-when too, so a worker parking on the
+  // same run again is not given that finished run as a timer (pass.mjs clearsWhenOf).
   const prevPark = t.state === 'parked' && t.park?.question && !wedged
-    ?{ question: String(t.park.question), since: t.park.since ?? null, requeued_at: new Date().toISOString(), round: (t.prev_park?.round ?? 0) + 1 }
+    ?{ question: String(t.park.question), since: t.park.since ?? null, requeued_at: new Date().toISOString(), round: (t.prev_park?.round ?? 0) + 1, clears_when: t.park.clears_when ?? null }
     : null;
   // A ticket admitted parked on its design kept its blockers in held_by (admit): it goes back behind the
   // ones not yet merged, never straight to a worker. A released hold clears held_by, so nothing else
