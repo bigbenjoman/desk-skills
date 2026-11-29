@@ -3592,6 +3592,13 @@ const SPAWN_HOLDS = new Set(['memory', 'harm', 'maintenance', 'concurrency', 'us
 const DRIVER_WAIT_MS = 5 * 60e3;
 const RESTARTS = 'Nothing to do: the supervisor starts it again once a PR is ready to merge.';
 const logCmd = (r, file) => `tail -n 40 ${tildeOf(join(r.stateDir, file))}`;
+const TRY_STATE = { starting: 'is starting', waiting: 'waits for a worker slot', running: 'is resolving it' };
+// A base sync a fix try holds (pass/batch-base.mjs base_sync_failing `f`), in one sentence; `when` is
+// the time it began, as the caller writes times.
+export function baseFailingText(f, when = null) {
+  return `${f.base} has not synced with ${f.source ?? 'the default branch'}${when ? ` since ${when}` : ''}: ` +
+    `${f.what ?? 'conflict fix'} try ${f.try ?? '?'} of ${f.of ?? '?'} ${TRY_STATE[f.state] ?? 'has it'}. Nothing to do: the base syncs once the try pushes.`;
+}
 function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
   const s = r.stall, tag = `▲ ${r.repo}`;
   if (!s) return [];
@@ -3622,6 +3629,10 @@ function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
     else out.push(greyNote(r.repo, `${what}: every worker it may use is busy. Nothing to do: it starts once one is free.`));
     // Its detail is the pass's own words for why it waited.
     out.at(-1).detail = clauses(why).map(tildeOf);
+  } else if (r.q?.base_sync_failing?.base && !r.q.base_sync_stuck) {
+    // A base sync a fix try holds, from the pass that first met it: nobody's yet, so grey.
+    const f = r.q.base_sync_failing;
+    out.push({ ...greyNote(r.repo, `${r.batch != null ? `${batchName(r)}: ` : ''}${baseFailingText(f, f.since ? clock(f.since) : null)}`), detail: [tildeOf(String(f.why ?? ''))] });
   }
   if (s.sessionToo) out.push(note('a session is also running this supervised batch. Close the session, or run: ', `desk-q ${r.repo} supervisor off`));
   if (s.driver && drivers.get(r.slug) === r) {

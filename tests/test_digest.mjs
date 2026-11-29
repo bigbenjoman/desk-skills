@@ -4,7 +4,8 @@ import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, appendFileS
 import { spawn } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkinTimes, latestSlot, checkin, answer, override, urgentParks, readDecisions, openQuestions, askAgain, doneParks, jiraTarget, jiraLine, repos, DEFAULT_TIMES } from '../desk/bin/digest.mjs';
+import { checkinTimes, latestSlot, checkin, answer, override, urgentParks, readDecisions, openQuestions, askAgain, doneParks, jiraTarget, jiraLine, repos, DEFAULT_TIMES, baseSyncLine } from '../desk/bin/digest.mjs';
+import { baseFailingText } from '../desk/bin/desk-q.mjs';
 import { jiraSearch } from '../desk/bin/jira-search.mjs';
 import { addPutOff, putOffEntry } from '../desk/bin/not-now.mjs';
 import { takeBorrowLock } from '../desk/bin/borrow.mjs';
@@ -469,6 +470,18 @@ t('DS-280 AC8 the page\'s count line says so', page11.includes('; 2 merging PR(s
   const quiet = ledgered('acme__nopush', [parked('Q-1', 'one-at-a-time')], ['Q-1']);
   const dq = await slotOf([quiet], 'digest-nopush');
   t('a page that sent no push gives its listings no share', JSON.stringify([dq.push, shares(quiet)]), JSON.stringify([null, [['Q-1', 0]]]));
+}
+
+// DS-1186 AC1: a base sync a fix try holds is shown from the first pass, and AC4 a stuck one points at
+// its needs-you item.
+{
+  const failing = { since: '2026-11-28T15:02:00.000Z', base: 'feat/x', source: 'main', why: 'merging main into feat/x conflicts, nothing pushed. Conflicting files: a.ts. Conflict fix try 1 of 2 starts this pass in /wt', what: 'conflict fix', try: 1, of: 2, state: 'starting' };
+  t('DS-1186 AC1 the digest shows the base as not syncing, with the try that is starting', baseSyncLine({}, { base_sync_failing: failing }),
+    `feat/x has not synced with main since 2026-11-28 15:02: conflict fix try 1 of 2 is starting. Nothing to do: the base syncs once the try pushes. ${failing.why}`);
+  t('DS-1186 AC4 a stuck sync is the person\'s, named with its item', baseSyncLine({}, { base_sync_failing: failing, base_sync_stuck: { since: failing.since, base: 'feat/x', source: 'main', why: 'still in conflict' } }),
+    'feat/x has not synced with main since 2026-11-28 15:02, and it is yours: still in conflict (its base-sync item in /desk-needs-you)');
+  t('DS-1186 AC5 a base that syncs has no line', baseSyncLine({}, { tickets: {} }), null);
+  t('DS-1186 AC1 desk-q says the same in its note', baseFailingText(failing, '15:02'), 'feat/x has not synced with main since 15:02: conflict fix try 1 of 2 is starting. Nothing to do: the base syncs once the try pushes.');
 }
 
 rmSync(root, { recursive: true, force: true });
