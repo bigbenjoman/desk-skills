@@ -140,14 +140,15 @@ export function figures(r, cap) {
 // The state after this reading, and the change it makes. `prev` is the stored state
 // ({ at_cap_since, seen_at, low, swap_gb, def, last } or null), `r` the reading (raiseBlockers, plus
 // swapGb), `cap` the cap now, `def` the autopilot-concurrency default now, `now` an ISO string.
-// The state keeps the default from before its first change (`def`) while the cap is still the one it
-// last set, so a lower under the default and the raises after it give the default back (capValue).
+// The state keeps the default from before its first change (`def`) while the row is still the one it
+// last wrote, so a lower under the default and the raises after it give the default back (capValue).
+// A row edited by hand since (its cap or its default) gives its own default.
 // -> { state, change: null | { at, from, to, why, figures }, why }
 export function nextCap(prev, r, rows, cap, now, def = cap) {
   const t = Date.parse(now);
   const gap = prev?.seen_at && t - Date.parse(prev.seen_at) > GAP_MS;
   const last = prev?.last ?? null;
-  const keptDef = prev?.def != null && last?.to === cap ? prev.def : def;
+  const keptDef = prev?.def != null && last?.to === cap && def === Math.min(prev.def, cap) ? prev.def : def;
   const state = (o) => ({ at_cap_since: null, low: 0, ...o, swap_gb: r.swapGb ?? null, def: keptDef, seen_at: now, last: o.last ?? last });
   const change = (to, why) => ({ at: now, from: cap, to, why, figures: figures(r, cap) });
   // Lowering first: memory running short outranks every reason to raise. Swap lowers as it passes the

@@ -109,11 +109,15 @@ const roomy = { busy: 4, ready: 3, availGb: 8, swapGb: 0, lockShare: 0.1, usage:
   const grew = nextCap(left.state, { ...roomy, swapGb: 4 }, rows, 4, at(10));
   t('issue-1593 AC3 swap still growing over its size: lowered again', grew.change?.to, 3);
   // A lower under the profile's default keeps the default from before it, so the raises after it give it back.
-  const low1 = workerCapRows(get({ 'worker-cap-adjust': 'on', 'worker-cap-floor': '1', 'worker-cap-ceiling': '4', 'worker-cap-raise-min': '0' }), { cap: 2, def: 2 });
+  const low1 = workerCapRows(get({ 'worker-cap-adjust': 'on', 'worker-cap-floor': '1', 'worker-cap-ceiling': '6', 'worker-cap-raise-min': '0' }), { cap: 2, def: 2 });
   const down = nextCap(null, { ...roomy, swapGb: 9 }, low1, 2, at(0), 2);
   const up = nextCap(down.state, { ...roomy, busy: 1 }, low1, 1, at(5), 1);
   t('issue-1593 AC3 a lower under the default and a raise after it: the default comes back',
     [capValue(down.state.def, down.change.to), capValue(up.state.def, up.change?.to)], ['1 / 1', '2 / 2']);
+  // The row the adjuster last wrote, 2 / 4, edited by hand to 3 / 4: the next raise keeps the 3.
+  const wrote = { at_cap_since: null, seen_at: at(0), low: 0, swap_gb: 0, def: 2, last: { at: at(0), from: 3, to: 4 } };
+  const edited = nextCap(wrote, roomy, low1, 4, at(5), 3);
+  t('issue-1593 AC3 a default edited by hand since the last change is the one kept', capValue(edited.state.def, edited.change?.to), '3 / 5');
   const prior = nextCap({ at_cap_since: at(0), seen_at: at(100), low: 1, last: null }, short, rows, 4, at(110));
   t('issue-1593 AC3 a lower restarts the raise clock', [prior.change.to, prior.state.at_cap_since], [3, null]);
 }
