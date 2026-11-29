@@ -29,10 +29,11 @@ const SECRET_NAME = /(_KEY|_TOKEN)$|APIKEY/i;
 // A key whatever its name or where in the value, its quotes escaped or not: a PEM private key, a cloud
 // service-account file.
 const SECRET_ANYWHERE = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\\?"type\\?"\s*:\s*\\?"service_account/;
-const SECRET_VALUE = new RegExp(`^(${['sk-', 'sk_live_', 'sk_test_', 'rk_live_', 'rk_test_', 'whsec_', 'xoxb-', 'xoxp-', 'xoxa-',
-  'xoxe-', 'xapp-', 'AKIA', 'ASIA', 'AIza', 'ghp_', 'gho_', 'ghu_', 'ghs_', 'github_pat_', 'glpat-',
-  'https://hooks.slack.com/', 'https://discord.com/api/webhooks/', 'https://discordapp.com/api/webhooks/']
-  .map((p) => p.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('|')})`);
+const prefixes = (list) => new RegExp(`^(${list.map((p) => p.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('|')})`);
+const WEBHOOKS = ['https://hooks.slack.com/', 'https://discord.com/api/webhooks/', 'https://discordapp.com/api/webhooks/'];
+const SECRET_VALUE = prefixes(['sk-', 'sk_live_', 'sk_test_', 'rk_live_', 'rk_test_', 'whsec_', 'xoxb-', 'xoxp-', 'xoxa-',
+  'xoxe-', 'xapp-', 'AKIA', 'ASIA', 'AIza', 'ghp_', 'gho_', 'ghu_', 'ghs_', 'github_pat_', 'glpat-', ...WEBHOOKS]);
+const WEBHOOK = prefixes(WEBHOOKS);
 // Never a key by name: desk's own (DESK_EXIT_KEY is a ticket id). Its value is still checked.
 const NOT_BY_NAME = /^DESK_/;
 // A value public by design, which a bundler ships to every browser: a publishable key, a PostHog
@@ -50,8 +51,10 @@ export const isSecret = (name, value) => {
   const raw = String(value ?? '');
   const v = bare(raw);
   // Each line of a multi-line value is checked for a key prefix, not only its first.
-  // Any word of it too, so a labelled webhook URL (`Slack:https://hooks.slack.com/…`) is seen (holdsKey).
-  if (raw.split('\n').some((l) => SECRET_VALUE.test(bare(l))) || holdsKey(raw)) return true;
+  // A webhook URL anywhere in it too, so a labelled one (`Slack:https://hooks.slack.com/…`) is seen. Only
+  // a webhook: a word starting `sk-` inside a list (a NO_PROXY host) is not a key.
+  if (raw.split('\n').some((l) => SECRET_VALUE.test(bare(l))) || SECRET_ANYWHERE.test(raw)
+    || words(raw).some((w) => WEBHOOK.test(w))) return true;
   if (NOT_BY_NAME.test(name)) return false;
   const n = name.replace(/[-.]/g, '_');
   if (STRONG_NAME.test(n)) return true;
@@ -61,11 +64,17 @@ export const isSecret = (name, value) => {
 
 // Whether free text (a comment, a line that is no assignment) holds a key: a private key or service
 // account anywhere, or a word of a key's length that starts with a known key prefix (so prose naming
-// Asia or sk-learn stays). A word is tried whole, so a webhook URL keeps its scheme, and from just after
-// each `=` or `:` in it to its end, so a labelled one (`Slack:https://hooks.slack.com/…`) is seen too.
-const tails = (w) => [w, ...[...w].flatMap((c, k) => (c === '=' || c === ':' ? [w.slice(k + 1)] : []))];
-const holdsKey = (text) => SECRET_ANYWHERE.test(text)
-  || text.split(/[\s,;"'`()<>[\]{}]+/).flatMap(tails).some((w) => w.length >= 16 && SECRET_VALUE.test(w));
+// Asia or sk-learn stays). A word is tried whole, so a webhook URL keeps its scheme, and from each point
+// in it a label could end (tails), so a labelled one (`Slack:https://hooks.slack.com/…`) is seen too.
+function tails(w) {
+  const out = [w];
+  // After every character that is not a letter or digit, so a label joined by any of them (`Slack:`,
+  // `Slack-`, `Slack|`) is seen. By UTF-16 index, as slice counts: an emoji must not shift the cut.
+  for (let k = 0; k < w.length - 1; k++) if (!/[A-Za-z0-9]/.test(w[k])) out.push(w.slice(k + 1));
+  return out;
+}
+function words(text) { return text.split(/[\s,;"'`()<>[\]{}]+/).flatMap(tails); }
+const holdsKey = (text) => SECRET_ANYWHERE.test(text) || words(text).some((w) => w.length >= 16 && SECRET_VALUE.test(w));
 // A private key whose BEGIN line is here and whose END line is not.
 const PEM_END = /-----END [A-Z ]*PRIVATE KEY-----/;
 const pemOpen = (text) => /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(text) && !PEM_END.test(text);
@@ -131,9 +140,11 @@ export function stripEnvText(text) {
       continue;
     }
     const [, name, value] = m;
-    // In a key's body, a base64 line with `==` padding (`AbCd==`) reads as an assignment whose value is
-    // only `=`: it is the key's body, not a setting, so it goes too and the body goes on.
-    if (body && /^==?$/.test(value.trim())) continue;
+    // In a key's body, a padded base64 line reads as an assignment: `AbCd==` of `=`, a long `…AbC=` of
+    // nothing. It is the key's body, not a setting, so it goes too and the body goes on. Only a name of
+    // base64 letters and digits, and an empty value only from a long one: `FIELD_SEPARATOR==` and `CI=`
+    // are settings.
+    if (body && /^[A-Za-z0-9]+$/.test(name) && (/^==?$/.test(value.trim()) || (!value.trim() && name.length >= 16))) continue;
     const block = [lines[i]];
     const q = opens(value.trimStart());
     if (q) {

@@ -31,7 +31,8 @@ const keys = [['PATRICK_AI_GATEWAY_API_KEY', 'x'], ['SLACK_BOT_TOKEN', 'x'], ['A
   ['SMTP_PASS', 'pk.hunter2'], ['DB_PASSWORD', 'pk_live_1'], ['DESK_PEM', '-----BEGIN PRIVATE KEY-----']];
 const settings = [['DATABASE_URL', 'postgres://localhost/db'], ['LOG_LEVEL', 'debug'], ['PORT', '3000'], ['DESK_EXIT_KEY', 'DS-1'], ['KEYBOARD', 'us'], ['TOKENS_PER_MIN', '5'],
   ['NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY', 'pk_test_1'], ['VITE_POSTHOG_KEY', 'phc_1'], ['STRIPE_PUBLISHABLE_KEY', '"pk_live_1"'],
-  ['NEXT_PUBLIC_MAPBOX_TOKEN', 'pk.x'], ['PASSENGER_COUNT', '4'], ['NODE_ENV', 'test'], ['PWD', '/tmp']];
+  ['NEXT_PUBLIC_MAPBOX_TOKEN', 'pk.x'], ['PASSENGER_COUNT', '4'], ['NODE_ENV', 'test'], ['PWD', '/tmp'],
+  ['NO_PROXY', 'localhost,sk-learn-inference']];
 t('AC1 every key variable is a key, by name or value', keys.filter(([k, v]) => !isSecret(k, v)), []);
 t('AC4 no non-secret setting is a key, nor desk\'s own DESK_* variables', settings.filter(([k, v]) => isSecret(k, v)), []);
 
@@ -93,6 +94,16 @@ t('AC1 a webhook URL on a comment is left out',
 t('AC1 a webhook URL attached to a label is left out, in a comment or a setting\'s value',
   stripEnvText('# Slack:https://hooks.slack.com/services/T000/B000/XXXX\nHOOK=Slack:https://hooks.slack.com/services/T0/B0/X\nA=1\n').text,
   '# a line left out by desk: workers hold no keys\n# HOOK left out by desk: workers hold no keys\nA=1\n');
+t('AC1 a labelled webhook URL is left out when the label holds an emoji',
+  stripEnvText('# 🔔Slack:https://hooks.slack.com/services/T000/B000/XXXX\nA=1\n').text, '# a line left out by desk: workers hold no keys\nA=1\n');
+t('AC1 a webhook URL or key joined to its label by another character is left out',
+  stripEnvText('# Slack-https://hooks.slack.com/services/T000/B000/XXXX\n\n# OPENAI|sk-proj-abcdefghijklmnop\n\n# x_xoxb-123456789012345678\nA=1\n').text,
+  '# a line left out by desk: workers hold no keys\n\n# a line left out by desk: workers hold no keys\n\n# a line left out by desk: workers hold no keys\nA=1\n');
+const onePad = stripEnvText('GCP_KEY=\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nMIIEvQIBADANBgkqhkiG9w0BAQEFAAS=\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nMODE=x\n');
+t('AC1 a base64 line with one `=` of padding in a key\'s body goes with it, and so do the lines after it',
+  onePad.text, '# GCP_KEY left out by desk: workers hold no keys\nMODE=x\n');
+t('AC4 a setting whose value is `=` after a key left out comes through',
+  stripEnvText('OPENAI_API_KEY=sk-1\nFIELD_SEPARATOR==\n').text, '# OPENAI_API_KEY left out by desk: workers hold no keys\nFIELD_SEPARATOR==\n');
 const pemAlone = stripEnvText('GCP_KEY=\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\nAbCd==\n-----END PRIVATE KEY-----\nMODE=x\n');
 t('AC1 a private key whose BEGIN line stands alone in a key\'s body goes to its END line, padded base64 lines too',
   [pemAlone.removed, pemAlone.text], [['GCP_KEY'], '# GCP_KEY left out by desk: workers hold no keys\nMODE=x\n']);
