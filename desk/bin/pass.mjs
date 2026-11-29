@@ -338,7 +338,7 @@ import {
   andList,
   groupsNow,
   keysOf,
-} from './desk-q.mjs';
+} from './desk-q-model.mjs';
 import {
   checkin,
   checkinRow,
