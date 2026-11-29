@@ -3814,11 +3814,12 @@ runSteps({
   const pins = reason ? Object.values(queue().tickets).filter(trustPin) : [];
   if (pins.length && !cloudUntrusted(cloudLogin)) {
     const keys = pins.map((t) => t.key);
-    // Only while it is still that pin on an unstarted ticket, now and under the lock at the write.
+    // Only while the ticket has not started and no other reason has been written since, now and under
+    // the lock at the write (checked on the ticket with this clear applied, so its own pinned=null passes).
     if (!DRY) {
       for (const k of keys) {
         const args = ['set', k, 'location=auto', 'pinned=null'];
-        const w = QW.apply(args, { when: trustPin });
+        const w = QW.apply(args, { when: (t) => unstarted(t) && (t.pinned ?? reason) === reason });
         if (!w.ok) report.failed.push(refusedLine(args, 'not recorded', w.why));
       }
     }
