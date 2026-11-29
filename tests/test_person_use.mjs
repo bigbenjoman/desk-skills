@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { personUseRows, parsePs, othersHold, overThreshold, nextMode, readProcs, modeLine, parseIdle, idleSources, readIdle } from '../desk/bin/person-use.mjs';
 import { benchSettingError, benchWhy } from '../desk/bin/machine.mjs';
 import { placeAtStart, cloudAble, startsInCloud, fromCloudPr } from '../desk/bin/pass/shared.mjs';
-import { holdOf, heldText } from '../desk/bin/pass/report.mjs';
+import { heldText, holdOf } from '../desk/bin/pass/report.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;

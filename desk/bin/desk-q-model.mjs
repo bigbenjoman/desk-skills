@@ -291,8 +291,8 @@ import {
   toHandoff,
 } from './pass/shared.mjs';
 import {
-  modeLine as personModeLine,
   PERSON_OFF,
+  modeLine as personModeLine,
   personUseRows,
 } from './person-use.mjs';
 import { blockersOf } from './queue-states.mjs';
