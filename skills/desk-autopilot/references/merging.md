@@ -40,6 +40,10 @@ merge is pinned to that commit, `gh pr merge <n> --<§4 Merge method> --match-he
 push after the checks cannot be merged unchecked. With §4 Branch protection `none`, GitHub will
 accept a merge with red checks, so the rule is enforced only by you and the driver.
 
+**The merge driver also waits for every §4 Merge extra checks entry** to complete with success on
+that same head: not reported, running or skipped holds the merge; failed is red, and never waived as
+flaky.
+
 **Every merge is claimed and recorded** in the machine-wide merge log, so the merge driver and
 another session never race one PR and who merged it is on record. Before merging or arming:
 `node ~/.claude/desk/bin/merge-log.mjs claim <n> <head> --by "session <your session name>"`. When

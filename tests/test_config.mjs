@@ -826,6 +826,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'stale-check-paths|4|Stale-check paths', // DS-1055
     'overlap-holds|3b|Overlap holds', // DS-1031
     'outage-reruns-max|3b|Outage re-runs per run', // DS-1183
+    'merge-extra-checks|4|Merge extra checks', // DS-1188
     'base-checks|4|Base checks', // DS-1184
     'revert-first|3b|Revert first on a red post-merge lane', // DS-1187
   ];
