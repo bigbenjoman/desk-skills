@@ -135,7 +135,9 @@ ticket records where it started and why (`start_place`), which desk-q's ticket s
 minutes, 5 unset), the local cap drops to `person-use-floor` (1 unset), for local-only tickets, and
 cloud-able tickets go only to the cloud. The floor is each batch's: only that batch's own local
 workers count against it, so another repo's or batch's running workers never hold it. No running
-worker is stopped. Input idle for longer turns the
+worker is stopped. The floor holds no resume, handoff or base sync fix try: each still waits on
+every other hold (the machine and repo caps, memory, the test lock), and counts against the floor
+once it runs. Input idle for longer turns the
 mode off at once, whatever memory and CPU read. The idle time comes from `ioreg` on macOS,
 GetLastInputInfo through PowerShell on Windows and WSL, and `xprintidle` or logind on Linux. Only where
 none of those gives a reading does the fallback decide, and the line says so: processes that are not

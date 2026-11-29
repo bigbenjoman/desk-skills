@@ -4718,14 +4718,20 @@ let gateConflict = null;
 // this batch's own local workers only (its running local tickets and base conflict fix, and the blind
 // audits and shadow reviews its own passes spawned, which run in its state folder), so one repo's or
 // batch's workers never stall another's: a running worker over it is left running, and no new one starts,
-// a ticket's (localSlots), a base worker's (baseFixRoom, the epic review's start), a blind audit's or a
-// shadow review's alike. Each start this pass adds to `attempts`, which each of those compares with it.
+// a new ticket's (localSlots), an epic review or promotion check try's, a blind audit's or a shadow
+// review's alike. Each start this pass adds to `attempts`, which each of those compares with it.
+// The floor holds no near-done work and no batch unblocker: a resume, a handoff and the base sync's fix
+// try skip it, held by every other gate as before, and take a slot the floor counts once they run.
 const ownAudits = (() => { try { return (auditsIn(REPO_SLUG, STATE) ?? []).filter((i) => i.state === 'running').length; } catch { return 0; } })()
   + (() => { try { return REPO_SLUG == null ? 0 : shadowsRunning(REPO_SLUG, STATE); } catch { return 0; } })();
 const PERSON_USED = running.length + SLOTS_SNAP.ownBaseFix + ownAudits;
 const PERSON_ROOM = PERSON.on ? Math.max(0, PERSON.rows.floor - PERSON_USED) : Infinity;
 if (PERSON.on) report.waits.push(`${personModeLine(PERSON.rows.floor)} — ${PERSON.next.why}; this batch's ${PERSON_USED} local worker(s) hold it`);
-const baseFixRoom = baseWorkerMay && MACHINE.room > 0 && BASE_REPO.room > 0 && !repoUnlocked && PERSON_ROOM > 0;
+const baseFixRoom = baseWorkerMay && MACHINE.room > 0 && BASE_REPO.room > 0 && !repoUnlocked;
+// A base worker that is not the sync's fix try (an epic review or promotion check try) is held to the
+// floor too, against the starts this pass has made by the time it asks; null from the reason: it may.
+const baseTryRoom = () => baseFixRoom && attempts < PERSON_ROOM;
+const noBaseTryRoom = () => (!baseFixRoom ? noBaseFixRoom() : attempts < PERSON_ROOM ? null : personModeLine(PERSON.rows.floor));
 // Why no base worker may start this pass, the first of the holds baseFixRoom tests.
 const noBaseFixRoom = () => baseWorkerHeld ?? (harmWhy ? harmWhy
   : lowMemory ? `memory: ${availGB.toFixed(1)}G available, under the ${MIN_AVAIL_GB}G spawn gate`
@@ -4733,7 +4739,6 @@ const noBaseFixRoom = () => baseWorkerHeld ?? (harmWhy ? harmWhy
   : running.length >= concurrency ? `the batch's ${running.length} running worker(s) fill its number of ${concurrency}`
   : MACHINE.room <= 0 ? MACHINE.line
   : repoUnlocked ? repoLine
-  : PERSON_ROOM <= 0 ? personModeLine(PERSON.rows.floor)
   : BASE_REPO.line);
 // Worker cap: adjust from data (worker-cap.mjs). With the machine profile's worker-cap-adjust row on,
 // this pass takes a reading of the computer and may raise or lower the cap in the profile's
@@ -5042,8 +5047,9 @@ const triageBrief = (t) => {
 // of 1 it holds the batch's one worker, from the pass that starts it, and no ticket borrows a way round
 // that.
 const { workers: ticketWorkers, plan: ticketPlan, slots: ticketSlots } = ticketSlotsOf(SLOTS_SNAP, slots, { baseFixLive, baseFixOn: baseFix != null });
-// The person-use floor (PERSON_ROOM, above) caps the ticket slots too.
+// The person-use floor (PERSON_ROOM, above) caps the ticket slots too, but not a resume's or a handoff's.
 const localSlots = Math.min(ticketSlots, PERSON_ROOM);
+const slotsFor = (t) => (toResume(t) || toHandoff(t) ? ticketSlots : localSlots);
 let attempts = 0;
 // Ports held by running workers in every other batch's queue, this repo's other batches included. Two
 // batches' worker blocks can meet, and a worker's port is unbound until it starts a server, so probing
@@ -6652,7 +6658,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     name: 'spawn loop',
     // stop: the base fix's preflight above was refused at the usage limit, or its worker is paused at it,
     // or a start in this loop met the limit.
-    snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || usageStop, attempts, slots: memStop ? 0 : localSlots,
+    snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || usageStop, attempts, slots: memStop ? 0 : slotsFor(t),
       cloudAttempts, cloudSlots, cloudRunning: cloudRunning + cloudAttempts, cloudLimit: cloudCapN, cloudAdjusted: !!CLOUD_CAP, cloudHeld, cloudUntrusted: CLOUD_UNTRUSTED?.why ?? null,
       localSpare: LOCAL_SPARE, personUse: PERSON.on, reserve: localOnlyAhead(step.ahead),
       rerun: rerunAllowed.has(t.key), resume: toResume(t), handoff: toHandoff(t), cloudFix: cloudFixOf(t), archiveWait: archiveWaitOf(t),
@@ -6866,7 +6872,7 @@ if (!DRY && (fresh.local_free_at != null) !== localFree) q('set-batch', `local_f
 // An epic review or promotion check try starts in decideEpicPr or promotionChecksStep, after which the lock
 // is released once the slot it counted is taken.
 // So does a due blind audit, which starts after the levers trips, until runAudits has started it.
-const baseKeepsLock = (epicReviewDue || promotionChecksDue) && baseFixRoom && !baseFix;
+const baseKeepsLock = (epicReviewDue || promotionChecksDue) && baseTryRoom() && !baseFix;
 if (!baseKeepsLock && !auditDue) borrowLock?.release();
 // The batch's hold on the usage limit, for desk-q, needs-you and the next pass: one record, kept from
 // the first pass that held until the one that finds it lifted. Saved again after the epic PR's review
@@ -8886,7 +8892,7 @@ async function promotionChecksStep(qx) {
       : `${said}; its check try waits on the base ${tryWhat(last)} worker on ${BASE}`);
   } else if (gateAlive(queue().gate)) out.push(`${said}; check try ${c.fix.try} of ${c.fix.of} waits on the base gate running in the base worktree`);
   else if (!baseWt) out.push(`${said}; check try ${c.fix.try} of ${c.fix.of} waits on the base worktree`);
-  else if (baseFix || !baseFixRoom || !roomLeft) out.push(`${said}; check try ${c.fix.try} of ${c.fix.of} starts once a worker may (none may this pass: ${baseFix ? `the ${tryWhat(baseFix.fix)} on ${BASE} starts first` : !baseFixRoom ? noBaseFixRoom() : 'the ticket workers started this pass took its free slots'})`);
+  else if (baseFix || !baseTryRoom() || !roomLeft) out.push(`${said}; check try ${c.fix.try} of ${c.fix.of} starts once a worker may (none may this pass: ${baseFix ? `the ${tryWhat(baseFix.fix)} on ${BASE} starts first` : noBaseTryRoom() ?? 'the ticket workers started this pass took its free slots'})`);
   // Its slot was claimed, under the lock, only where the pass began with it due.
   else if (!promotionChecksDue) out.push(`${said}; check try ${c.fix.try} of ${c.fix.of} starts on the next pass`);
   else {
@@ -8925,8 +8931,7 @@ const epicNow = (() => {
   return {
     epicOn, due, promotion: qx.promotion ?? null, tickets: qx.tickets, epicPr,
     // The person-use floor is re-read here: the tickets and audits this pass started may have taken it.
-    bf, baseFixLive, baseFix: baseFix != null, baseFixRoom: baseFixRoom && attempts < PERSON_ROOM,
-    noRoom: !baseFixRoom ? noBaseFixRoom() : attempts < PERSON_ROOM ? null : personModeLine(PERSON.rows.floor), baseWt,
+    bf, baseFixLive, baseFix: baseFix != null, baseFixRoom: baseTryRoom(), noRoom: noBaseTryRoom(), baseWt,
     readyPerm: E.permission('pr-ready'), readyKey: E.permissionKey('pr-ready'), base: BASE, source: SOURCE, repo: GH_REPO, dry: DRY,
   };
 })();
