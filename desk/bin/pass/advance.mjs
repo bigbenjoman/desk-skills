@@ -363,7 +363,7 @@ export function* decideAdvance(s) {
     // label it had beside it (park.relabel), which an undo in the digest puts back. A merge question is theirs.
     const label = wedged || merging?.call === 'ask' ? null : yield { type: 'step-label', key: t.key, question };
     yield { type: 'park', key: t.key, question: asked, ...(label ? { kind: label.kind } : {}) };
-    if (label) yield set(t.key, `park.relabel=${JSON.stringify({ id: label.id, was: label.was, cmd: label.cmd, row: label.row, step: question })}`);
+    if (label) yield set(t.key, `park.relabel=${JSON.stringify({ id: label.id, was: label.was })}`);
     // The park and the round a requeue's fresh spawn may resume (resumeRound) are both dated by the
     // log's last write, when the worker parked, not by this pass: an answer given after the worker
     // exited and before this pass saw the park is its answer (answer.mjs saves it to the briefing,

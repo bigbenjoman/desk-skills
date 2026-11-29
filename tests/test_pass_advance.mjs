@@ -728,8 +728,8 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const host = advance(snap(ticket('SL'), log()), { 'step-label': (a) => { asked.push(a.question); return LABEL; } });
   t('the harvest asks for the park\'s label with the worker\'s own words', j(asked), j(['run `bash tests/run.sh` on the host, then requeue me']));
   t('AC1 a park naming a host command parks as host', host.find((a) => a.type === 'park')?.kind, 'host');
-  t('AC1 its old label, command, row, decision and step are kept beside it', sets(host).find((f) => f.startsWith('park.relabel=')),
-    `park.relabel=${j({ id: 'd1', was: 'question', cmd: 'bash tests/run.sh', row: 'Unit tests', step: 'run `bash tests/run.sh` on the host, then requeue me' })}`);
+  t('AC1 its old label and the decision an undo names are kept beside it', sets(host).find((f) => f.startsWith('park.relabel=')),
+    `park.relabel=${j({ id: 'd1', was: 'question' })}`);
   const plain = advance(snap(ticket('SL'), log()));
   t('AC3 a park naming nothing keeps its own kind and gets no relabel',
     j([plain.find((a) => a.type === 'park')?.kind ?? null, sets(plain).some((f) => f.startsWith('park.relabel='))]), j([null, false]));

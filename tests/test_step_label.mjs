@@ -70,7 +70,7 @@ t('AC1 each step of a ticket is its own decision', id(STEP) === id(`${STEP} agai
 
 // A ticket parked on the relabelled step, as the harvest records it (test_pass_advance.mjs).
 const parked = (kind, over = {}) => ({ key: 'KAN-1', state: 'parked', park: { question: STEP, since: '2026-11-28T10:00:00Z', kind, clears_when: { kind: 'none' },
-  relabel: { id: id(STEP), was: 'question', cmd: hit.cmd, row: hit.row, step: STEP } }, ...over });
+  relabel: { id: id(STEP), was: 'question' } }, ...over });
 const host = parked('host');
 t('host and follow are park kinds the queue takes', ['host', 'follow'].every((k) => PARK_KINDS.includes(k)), true);
 t('AC1 the park reads as host', parkKind(host), 'host');
