@@ -58,9 +58,10 @@ export const baseSyncSlot = (base, opts) => ({
 });
 
 // For a shell caller, merge-driver.sh before it merges a PR into a batch base: the base's unit, labelled
-// as the base sync's is, `<repo>#<pr>` with the base's promotion PR open, else `<repo>@<branch>`. A
-// unit already held under that label (a build of the base in flight) is joined as it stands, not
-// renewed, so a merge that is refused leaves that build's expiry where it was; keep renews it.
+// as the base sync's is, `<repo>#<pr>` with the base's PR open, else `<repo>@<branch>`. A unit already
+// held under either label (a build of the base in flight, `@<branch>` where it started before the PR
+// opened) is joined as it stands, not renewed, so a merge that is refused leaves that build's expiry
+// where it was; keep renews it, under the PR's label.
 //   take <repo> <branch> [<pr>]       prints the slot as JSON; exit 0 to go ahead, 3 to wait for a later
 //                                     loop, or leases.mjs's exit where it could not ask
 //   free '<slot json>'                gives back a unit taken for a step that started no build
@@ -70,8 +71,9 @@ function previewSlotCli([cmd, a, b, c], out = console.log) {
   const pr = /^\d+$/.test(c ?? '') ? c : null;
   if (cmd === 'take' && a && b) {
     const team = E.previewSlotArgs('', 0) && E.previewTeam();
-    const label = E.previewLabel(a, { pr, branch: b });
-    const held = team && leases().find((l) => l.kind === 'preview-build' && l.key === team && l.owner === null && l.label === label);
+    const labels = [E.previewLabel(a, { pr, branch: b }), E.previewLabel(a, { branch: b })];
+    const units = team ? leases().filter((l) => l.kind === 'preview-build' && l.key === team && l.owner === null) : [];
+    const held = labels.map((label) => units.find((l) => l.label === label)).find(Boolean);
     const taken = held ? { id: held.id, renewed: true, expires: held.expires } : takePreviewSlot(b, { repo: a, openPr: () => pr });
     out(JSON.stringify(taken));
     return taken.wait ? 3 : taken.failed ?? 0;

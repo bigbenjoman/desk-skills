@@ -677,15 +677,15 @@ lease_take(){
   [ "$rc" -eq 0 ]
 }
 # A merge into a batch base is a push to it, so it starts the base's preview build: base_unit <n> <base>
-# takes the base's preview-build unit first (preview-slot.mjs, labelled as the base sync's is: by the
-# queue's promotion PR once one is open, else <repo>@<base>) -> 0 to merge, with PSLOT the unit taken, 1
-# to wait for a later loop. A lease the broker cannot give is logged and the merge goes ahead without
-# one, as rerun.sh preview_unit does. unit_done <kept> renews the unit for the build the merge started
-# (kept=1), else gives it back: nothing merged, no build.
+# takes the base's preview-build unit first (preview-slot.mjs, labelled as the base sync's is: by the PR
+# GitHub has open from the base, as pass.mjs openPr reads it, else <repo>@<base>) -> 0 to merge, with
+# PSLOT the unit taken, 1 to wait for a later loop. A lease the broker cannot give is logged and the
+# merge goes ahead without one, as rerun.sh preview_unit does. unit_done <kept> renews the unit for the
+# build the merge started (kept=1), else gives it back: nothing merged, no build.
 PSLOT="" PPR=""
 base_unit(){
   local rc
-  PPR=$(jq -r '.promotion.pr // empty' "$DESK_QUEUE" 2>/dev/null)
+  PPR=$(gh pr list --repo "$REPO" --head "$2" --state open --json number -q '.[0].number' </dev/null 2>/dev/null)
   PSLOT=$(node "$DESK_RUN_BIN/preview-slot.mjs" take "$REPO" "$2" ${PPR:+"$PPR"} </dev/null 2>/dev/null); rc=$?
   case "$rc" in
     0) return 0 ;;
