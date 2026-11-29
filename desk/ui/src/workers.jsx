@@ -3,7 +3,7 @@
 // from GET /api/workers, and their logs from the server's worker stream (GET /api/events?watch=…,
 // desk-ui-worker.mjs), which reads a log only while a window watches it. A tool result's body is read
 // only when its card is opened (GET …/tickets/<KEY>/log?at=). There is no stop button (NO_STOP).
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './icons.jsx';
 import { clock } from './system.jsx';
 import { listed, plural, stageName } from './words.js';
@@ -271,7 +271,9 @@ const TOOL_ICON = { Bash: 'square-terminal', Edit: 'pencil', MultiEdit: 'pencil'
   Read: 'file-text', Grep: 'search', Glob: 'search', WebSearch: 'search' };
 
 // One tool call's card: its name and input, then its result's body once opened, read from the server.
-function ToolCard({ e, out, running, base, get }) {
+// Memoised: the stream keeps up to KEEP events and re-renders on each one and every second, and a
+// kept event, its output and `base`/`get` keep their identity, so only the cards that changed render.
+const ToolCard = memo(function ToolCard({ e, out, running, base, get }) {
   const [open, setOpen] = useState(false);
   const [body, setBody] = useState(null);
   const [all, setAll] = useState(false);
@@ -313,9 +315,9 @@ function ToolCard({ e, out, running, base, get }) {
       )}
     </div>
   );
-}
+});
 
-const Divider = ({ children }) => (
+const Divider =({ children }) => (
   <div data-marker="" className="flex items-center gap-2.5 text-xs text-muted-fg before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">{children}</div>
 );
 
