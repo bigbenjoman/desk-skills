@@ -17,7 +17,7 @@
 //   { type: 'park-inputs', key, question, inputs }  a put-off park's refreshed inputs, written only
 //                                          while the ticket is still parked on `question`
 import { isHeld, batchIdle, waitingOnRead, settlesByScript } from '../batch-state.mjs';
-import { restating } from '../clears-when.mjs';
+import { describeCond, restating } from '../clears-when.mjs';
 import { promotionHolds } from '../gate.mjs';
 import { lookup, inputsHash } from '../not-now.mjs';
 import { urgentParks } from '../digest.mjs';
@@ -218,7 +218,8 @@ export function decideGroups(s) {
 // Everything that waits on the person: this pass's failures, WAITING ON YOU, the stalls only they can
 // clear, unanswered questions, and every ticket parked for its own reason (a hold is not one: it
 // releases by itself, nor is a park a pass settles: its live reads, or a clears-when a script reads,
-// unless the park carries a note saying the PR it waits on conflicts with its base or was closed).
+// unless the park carries a note saying the PR it waits on conflicts with its base or was closed, or has
+// waited past clearsWhenMaxMs on something no PR or CI run settles).
 // The snapshot adds:
 //   queue                    the queue as the pass ends
 //   report, blocked          the report lists, and blockedOf the pass's rows
@@ -229,13 +230,35 @@ export function decideGroups(s) {
 //   followPending            a follow-step checker running or still to start (pass/follow-steps.mjs)
 //   previewDbPending         a preview database still to delete (preview-db.mjs records)
 //   spawned                 how many tickets this pass spawned
+//   clearsWhenMaxMs          clearsWhenMaxMs of §3b's row (unset is its default)
 // -> { waiting, parked, idle, status, needsYou }
 // A park a pass settles by checking its recorded clears-when. One still to be restated is not: it stays
 // in `parked`, the only way the decider (decider.mjs deciderItems) is asked to restate it.
 const passChecks = (t) => settlesByScript(t) && !restating(t.park.clears_when);
+// Config §3b "Show a park a pass checks after (hours)", in milliseconds: a park a pass checks, on neither a
+// PR nor a CI run, that has waited longer than this is put to the person with an ageing marker. Unset, or
+// a value that does not read, is 24 hours; 0 shows them at once.
+export const CLEARS_WHEN_MAX_ROW = 'clears-when-max-hours';
+export const DEFAULT_CLEARS_WHEN_MAX_HOURS = 24;
+export const clearsWhenMaxMs = (raw) => {
+  const v = String(raw ?? '').trim();
+  return (/^\d+(\.\d+)?$/.test(v) ? Number(v) : DEFAULT_CLEARS_WHEN_MAX_HOURS) * 3600e3;
+};
+// What a PR or a CI run settles: those move on their own, so age alone does not make them the person's.
+const MOVES_ON_ITS_OWN = new Set(['pr-merged', 'pr-ready', 'pr-reviewed', 'checks-pass', 'run-completed']);
+// The ageing marker of a park a pass checks that has waited past the snapshot's clearsWhenMaxMs, or null.
+function ageingOf(t, s) {
+  if (!passChecks(t) || MOVES_ON_ITS_OWN.has(t.park.clears_when.kind)) return null;
+  const waited = (s.now ?? Date.now()) - Date.parse(t.park.since ?? '');
+  if (!(waited > (s.clearsWhenMaxMs ?? clearsWhenMaxMs(null)))) return null;
+  return `parked ${Math.floor(waited / 3600e3)} h, still waiting on ${describeCond(t.park.clears_when)}`;
+}
 // Each park the person could be shown: its own reason, not put off, and no live read the pass is running.
 const ownParks = (s) => Object.values(s.queue.tickets).filter((t) => t.state === 'parked' && !isHeld(t) && !s.putOff.has(t.key) && !waitingOnRead(t))
-  .map((t) => ({ t, p: { key: t.key, question: t.park?.question ?? '', ...(s.parkNotes.has(t.key) ? { note: s.parkNotes.get(t.key) } : {}) } }));
+  .map((t) => {
+    const ageing = ageingOf(t, s);
+    return { t, p: { key: t.key, question: t.park?.question ?? '', ...(s.parkNotes.has(t.key) ? { note: s.parkNotes.get(t.key) } : {}), ...(ageing ? { ageing } : {}) } };
+  });
 export function verdictOf(s) {
   const r = s.report;
   const waiting = [
@@ -245,8 +268,9 @@ export function verdictOf(s) {
     ...s.blocked.map((b) => `${b.key}: ${b.open_questions} question(s) open — answer with answer.mjs ${b.key} "<answer>"`),
   ];
   // A park with a note is still the person's: the PR it waits on conflicts with its base or was closed
-  // unmerged, so it cannot merge on its own and the condition a pass checks would never hold.
-  const parked = ownParks(s).filter(({ t, p }) => p.note || !passChecks(t)).map(({ p }) => p);
+  // unmerged, so it cannot merge on its own and the condition a pass checks would never hold. So is one
+  // that has waited past §3b's limit on something no PR or CI run settles, whatever its note.
+  const parked = ownParks(s).filter(({ t, p }) => p.note || p.ageing || !passChecks(t)).map(({ p }) => p);
   const idle = batchIdle(s.queue, (n) => s.prStates[n] ?? null) && !s.gatePending && !s.epicPending && !s.promotionPending && !s.followPending && !s.previewDbPending;
   const status = idle ? 'idle' : (waiting.length || parked.length) ? 'show_person' : s.spawned ? 'go_on' : 'nothing_yet';
   const needsYou = [...parked.map((p) => p.key), ...waiting.map((x) => x.split(':')[0])];

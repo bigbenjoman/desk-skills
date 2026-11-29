@@ -1,6 +1,6 @@
 // suite: pass phase: report (base drift, the report's lines, the groups and the verdict)
 // layer: L1
-import { driftCandidates, decideDrift, decideReportOpening, blockedOf, decidePutOffRefresh, decideReportLines, decideGroups, verdictOf, decideVerdict, decideVerdictLines, holdOf, heldText, lockHeldLine, crashVerdict, mergeGaps, mergeGapLine } from '../desk/bin/pass/report.mjs';
+import { driftCandidates, decideDrift, decideReportOpening, blockedOf, decidePutOffRefresh, decideReportLines, decideGroups, verdictOf, decideVerdict, decideVerdictLines, holdOf, heldText, lockHeldLine, crashVerdict, mergeGaps, mergeGapLine, clearsWhenMaxMs } from '../desk/bin/pass/report.mjs';
 import { lockGate, lockQueue } from '../desk/bin/suite-wait.mjs';
 import { inputsHash, questionKey, lookup } from '../desk/bin/not-now.mjs';
 import { HELD_PREFIX } from '../desk/bin/batch-state.mjs';
@@ -248,6 +248,31 @@ const vsnap = (tickets, fields = {}) => {
   t('DS-852 AC1 an idle batch waiting on a run is idle', verdictOf(idleRun).idle, true);
   t('DS-852 AC1 its NOTIFY line names no ticket and does not call the batch finished', j(lines(decideVerdict(idleRun))),
     j(['NOTIFY: nothing needs you — 1 park(s) wait on a condition a pass checks, and are requeued once it holds']));
+}
+{
+  // DS-1095: a park a pass checks is the person's once it waits on an answer, or has waited past §3b's limit.
+  const NOW = Date.parse('2026-11-29T12:00:00Z');
+  const ago = (h) => new Date(NOW - h * 3600e3).toISOString();
+  const waits = (key, clears_when, since) => ({ key, state: 'parked', lane: 'A', park: { question: `${key}?`, clears_when, since } });
+  const sv = waits('SV-2295', { kind: 'file-exists', path: 'answers/SV-2295.txt', root: 'state' }, ago(2));
+  const notes = new Map([['SV-2295', 'a note']]);
+  t('DS-1095 AC1 a park on a file under answers/, with a note, is listed as waiting on the person',
+    j(verdictOf(vsnap([sv], { parkNotes: notes, now: NOW })).parked), j([{ key: 'SV-2295', question: 'SV-2295?', note: 'a note' }]));
+  t('DS-1095 AC1 ...and without one', j(verdictOf(vsnap([sv], { now: NOW })).needsYou), j(['SV-2295']));
+  const file = { kind: 'file-exists', path: 'fixtures/A-1/out.txt', root: 'state' };
+  const old = [waits('A-1', file, ago(30)), waits('A-2', { kind: 'ticket-done', ticket: 'X-9' }, ago(25)),
+    waits('A-3', { kind: 'pr-merged', pr: 12 }, ago(72)), waits('A-4', { kind: 'run-completed', run: 9 }, ago(72)),
+    waits('A-5', { kind: 'checks-pass', pr: 7, checks: ['tests'] }, ago(72))];
+  const v = verdictOf(vsnap(old, { parkNotes: new Map([['A-1', 'a note']]), now: NOW }));
+  t('DS-1095 AC2 a park on neither a PR nor a CI run, older than 24 h, is listed with an ageing marker whatever its note', j(v.parked), j([
+    { key: 'A-1', question: 'A-1?', note: 'a note', ageing: 'parked 30 h, still waiting on file $DESK_STATE/fixtures/A-1/out.txt exists' },
+    { key: 'A-2', question: 'A-2?', ageing: 'parked 25 h, still waiting on X-9 done' }]));
+  t('DS-1095 AC2 its NOTIFY names it', lines(decideVerdict(vsnap(old, { now: NOW })))[0], 'NOTIFY: 2 item(s) need you — A-1, A-2');
+  t('DS-1095 AC3 the same park younger than 24 h is hidden as today',
+    j(verdictOf(vsnap([waits('A-1', file, ago(23)), waits('A-2', { kind: 'ticket-done', ticket: 'X-9' }, ago(1))], { now: NOW })).parked), '[]');
+  t('DS-1095 a park with no time it parked is not aged', j(verdictOf(vsnap([waits('A-1', file, undefined)], { now: NOW })).parked), '[]');
+  t('DS-1095 §3b sets the limit', j(verdictOf(vsnap([waits('A-1', file, ago(3))], { now: NOW, clearsWhenMaxMs: clearsWhenMaxMs('2') })).parked.map((p) => p.key)), j(['A-1']));
+  t('DS-1095 the row unset, or one that does not read, is 24 h', j([clearsWhenMaxMs(null), clearsWhenMaxMs('TODO'), clearsWhenMaxMs('0')]), j([24 * 3600e3, 24 * 3600e3, 0]));
 }
 {
   const done = vsnap([{ key: 'D-1', state: 'done', result: { pr: 5 } }], { prStates: { 5: 'MERGED' } });

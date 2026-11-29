@@ -822,6 +822,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'queue-priority|3b|Queue order: priority', // #1624
     'placed-order|3b|Queue order: placed tickets', // #1625
     'move-threshold|3b|Queue order: move threshold', // #1625
+    'clears-when-max-hours|3b|Show a park a pass checks after (hours)', // DS-1095
     'cloud-env|3b|Cloud environment',
     'stale-check-paths|4|Stale-check paths', // DS-1055
     'overlap-holds|3b|Overlap holds', // DS-1031

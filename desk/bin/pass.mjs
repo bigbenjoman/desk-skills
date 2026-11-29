@@ -677,7 +677,9 @@ import {
   greenRead,
 } from './pass/repair-superseded.mjs';
 import {
+  CLEARS_WHEN_MAX_ROW,
   blockedOf,
+  clearsWhenMaxMs,
   crashVerdict,
   decideDrift,
   decideGroups,
@@ -9161,9 +9163,12 @@ if (!DRY) {
 // ---- verdict -------------------------------------------------------------
 // The decisions are pass/report.mjs verdictOf, decideVerdict and decideVerdictLines.
 const qEnd = queue();
+let clearsWhenMaxRow = null;
+try { clearsWhenMaxRow = E.configValue(CLEARS_WHEN_MAX_ROW); } catch { /* an unreadable config reads as unset */ }
 const verdictSnap = {
   ...baseSnapshot(), tickets: qEnd.tickets, queue: qEnd, report, blocked, putOff: new Set(Object.values(qEnd.tickets).filter(putOff).map((t) => t.key)),
   parkNotes, prStates, gatePending, epicPending, promotionPending, followPending, previewDbPending, spawned: report.spawned.length,
+  clearsWhenMaxMs: clearsWhenMaxMs(clearsWhenMaxRow),
 };
 const { waiting, parked, idle, status } = verdictOf(verdictSnap);
 const lines = [];
