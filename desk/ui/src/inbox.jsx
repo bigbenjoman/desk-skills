@@ -49,8 +49,6 @@ export function recordCommand(item, action, text = '') {
   return [...NEEDS_YOU, ...['record', item.batch, item.key, ...action.split(' '), ...(typed ? [text] : [])].map(shellArg)].join(' ');
 }
 
-// A time as a weekday and a clock, Tue 08:00.
-
 // Actions the record route does not take here: override and move name an argument of their own, and a
 // base push's approve gets a confirm of its own first. They stay copy-only. A drop records here, after
 // its two-step confirm.
