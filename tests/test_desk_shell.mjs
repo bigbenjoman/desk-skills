@@ -522,9 +522,9 @@ t('signed out, opening the popover shows that card, never the server\'s 401', [p
 const outPop = card({ state: 'tray-signed-out' });
 t('the popover\'s not-signed-in card reads Desk isn\'t signed in. with Open Desk, and nothing else',
   [outPop['tray-signed-out']?.includes("Desk isn't signed in."), outPop['open-desk'], 'tray-down' in outPop, 'signed-out' in outPop], [true, 'Open Desk', false, false]);
-const opened = [];
-cardPage({ state: 'tray-signed-out' }, { trayOpen: (r) => { opened.push(r ?? null); } })['open-desk'].on.click();
-t('its Open Desk brings Desk\'s window to the front, with no route', opened, [null]);
+const trayOpened = [];
+cardPage({ state: 'tray-signed-out' }, { trayOpen: (r) => { trayOpened.push(r ?? null); } })['open-desk'].on.click();
+t('its Open Desk brings Desk\'s window to the front, with no route', trayOpened, [null]);
 shellToken = TOKEN;
 await g.ipc['desk:tray-start'](from(pop, 'file:///x/status.html'));
 t('signed in again once the token is right', gShell.view, 'app');
