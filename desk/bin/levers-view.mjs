@@ -8,7 +8,8 @@
 //                                   and prints where; a build
 //                                   another process is running is waited for first
 //                                   (`levers-view build` on PATH runs the same)
-//   node levers-view.mjs render     writes the Levers page, index.html, from view.json beside it
+//   node levers-view.mjs render     writes the Levers pages (index.html, levers.html, lever-<name>.html,
+//                                   trends.html, changes.html and changes-<n>.html) from view.json beside it
 //
 // It only reads its sources: every configured repo's levers row (config §3b "Phase 0 levers"), and
 // under ~/.desk-autopilot/<slug>/ its levers.jsonl, lever-evals.jsonl, audit.jsonl, levers-evidence/
@@ -36,7 +37,7 @@ import { DAY_MS, addDays, addMonths, keyMs, monthOf, weekStart } from './day-key
 import { REGISTRY, DECISION_RULE, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, PAIR_CHOICES, TESTING_STATES, decideChoices, fixTriesLimit, isValued, preconditions, reasonWording, repoValuesOf, unassignableText } from './lever-registry.mjs';
 import { parseBaseline, resultsPath } from './bench-report.mjs';
 import { benchStanding, endpointGate, isEndpointModel, readResults } from './bench-gate.mjs';
-import { ageWords, dayLabel, renderPage } from './levers-page.mjs';
+import { ageWords, dayLabel, isPageFile, renderPages } from './levers-page.mjs';
 import { reworkSummary } from './rework.mjs';
 import { withDirLock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
 import { isStateChange, spendsNeedsYou } from './lever-log.mjs';
@@ -980,14 +981,27 @@ export function build({ out = leversDir(), waitMs = BUILD_WAIT_MS, ...opts } = {
   }, { waitMs, timeout: (pid) => new Error(`another Levers build (pid ${pid ?? '?'}) held ${held} past the ${waitMs / 1000}s wait: nothing was written`) });
 }
 
-// Renders the Levers page from the view.json in `dir` into index.html beside it. -> { file, view }
+// Writes `pages` (renderPages's, by file name) into `dir`, then removes any lever-<name>.html or
+// changes-<n>.html an earlier build left that this set no longer holds. -> the files written, the
+// Overview first
+export function writePages(dir, pages) {
+  mkdirSync(dir, { recursive: true });
+  const files = Object.entries(pages).map(([name, html]) => { const f = join(dir, name); writeTextAtomic(f, html); return f; });
+  for (const f of listDir(dir)) {
+    if (isPageFile(f) && /^(lever-|changes-)/.test(f) && !(f in pages)) rmSync(join(dir, f), { force: true });
+  }
+  return files;
+}
+
+// Renders the Levers pages from the view.json in `dir` beside it: index.html (the Overview), levers.html,
+// a lever-<name>.html per lever, trends.html and changes.html with changes-<n>.html for older weeks.
+// -> { file (index.html), files, view }
 export function render({ dir = leversDir() } = {}) {
   const src = join(dir, 'view.json');
   let view;
   try { view = JSON.parse(readFileSync(src, 'utf8')); } catch (e) { throw new Error(e.code === 'ENOENT' ? `no view.json at ${src}: run \`levers-view.mjs build\` first` : `cannot read ${src}: ${e.message}`); }
-  const file = join(dir, 'index.html');
-  writeTextAtomic(file, renderPage(view));
-  return { file, view };
+  const files = writePages(dir, renderPages(view));
+  return { file: join(dir, 'index.html'), files, view };
 }
 
 const isMain = () => {

@@ -718,15 +718,16 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-1070 AC5 below the minimum sample, as cost', `${V.timeView({ ratio: 1.2, lo90: 1.1, hi90: 1.3, n: { on: 12, off: 40 } }, 30).label}`, 'too early: 12 of 30');
   t('DS-1070 AC5 a time interval over the margin can\'t rule out slower', V.timeView({ lo90: 0.98, hi90: 1.12, n: { on: 31, off: 31 } }, 30).verdict, 'cant_rule_out_slower');
   t('DS-1070 AC6 the verdict line names time', `${v.line.state} ${v.line.time} ${v.line.faster_pct}`, 'working faster 37.5');
+  // The Overview's verdict, as DS-1069 words it: whole percentages, from the line's figures.
   const page = renderPage(v);
-  t('DS-1070 AC6 and the Overview says it', page.includes('cost <b>4.1% less</b> and finished <b>37.5% faster</b> than before levers'), true);
+  t('DS-1070 AC6 and the Overview says it', page.includes('<h2 id="vh">Tickets cost 4% less and finish 38% faster than before levers.</h2>'), true);
   t('DS-1070 AC8 How desk decides says kept only if cheaper and no slower', page.includes('desk keeps the lever only if those tickets cost less and are no slower, and nothing else got worse'), true);
   const slower = view(machine({ repos: autoRepos, files: { ...evidence(DS, rows), ...evals, [`${DS}/phase0-baseline-2026-11-13.txt`]: timed.replace('median 8.00', 'median 4.00') } }));
   const slowerPage = renderPage(slower);
-  t('DS-1070 AC6 slower than before levers is named too', `${slower.line.time} ${slowerPage.includes('finished <b>25.0% slower</b>')}`, 'slower true');
-  t('DS-1070 AC6 and slower is never followed by nothing has got worse', `${/finished <b>25\.0% slower<\/b> than before levers\. /.test(slowerPage)} ${slowerPage.includes('nothing has got worse')}`, 'true false');
+  t('DS-1070 AC6 slower than before levers is named too', `${slower.line.time} ${slowerPage.includes('finish 25% slower than before levers')}`, 'slower true');
+  t('DS-1070 AC6 and slower is never followed by nothing has got worse', slowerPage.includes('nothing has got worse'), false);
   const same = view(machine({ repos: autoRepos, files: { ...evidence(DS, rows), ...evals, [`${DS}/phase0-baseline-2026-11-13.txt`]: timed.replace('median 8.00', 'median 5.02') } }));
-  t('DS-1070 AC6 about the same is not named', `${same.line.time} ${renderPage(same).includes('finished <b>')}`, 'same false');
+  t('DS-1070 AC6 about the same is not named', `${same.line.time} ${/finish \d+%/.test(renderPage(same))}`, 'same false');
   const old = view(machine({ files: evidence(DS, rows) })).panels.trends.metrics.time.baseline;
   t('DS-1070 AC3 a baseline with no start times is null with its reason', `${old.value} ${old.why}`, 'null this baseline report has no time per accepted ticket line: it predates start times being reported');
 }
