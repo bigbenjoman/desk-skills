@@ -380,8 +380,8 @@ import {
 } from './loop-tick.mjs';
 import { LEASE_KINDS } from './machine.mjs';
 import {
-  addClaim,
   NOT_NOW,
+  addClaim,
   addPutOff,
   changedLine,
   changes,
