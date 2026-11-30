@@ -33,6 +33,16 @@ export const plistPath = (slug) => join(AGENTS, `${supervisorLabel(slug)}.plist`
 // The systemd user units, `<label>.service` and `<label>.timer`, where systemd reads a user's own.
 export const unitDir = () => join(process.env.XDG_CONFIG_HOME || join(E.HOME, '.config'), 'systemd', 'user');
 export const unitPath = (slug, kind) => join(unitDir(), `${supervisorLabel(slug)}.${kind}`);
+// The seconds between a repo's supervisor passes when its install names none (supervisor.mjs install).
+export const DEFAULT_PASS_INTERVAL_S = 180;
+// The installed supervisor's interval in seconds: '?' for a plist or timer without one, null when not installed.
+export function installedInterval(slug) {
+  if (backend() === 'systemd') {
+    if (!existsSync(unitPath(slug, 'service')) || !existsSync(unitPath(slug, 'timer'))) return null;
+    return String(readUnit('', readFileSync(unitPath(slug, 'timer'), 'utf8')).every ?? '?');
+  }
+  return existsSync(plistPath(slug)) ? String(readPlist(readFileSync(plistPath(slug), 'utf8')).every ?? '?') : null;
+}
 const WAIT_MS = Number(process.env.DESK_RESTART_WAIT_MS) || 10_000;
 
 export const installedFile = (home = E.deskHome()) => join(home, 'installed.json');
