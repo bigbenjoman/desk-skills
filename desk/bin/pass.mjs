@@ -400,6 +400,7 @@ import {
   EMPTY_STAGES,
   RERUN_COOLDOWN_S,
   acceptedFix,
+  adoptedCall,
   awaitsAcceptance,
   baseSpells,
   confirmMergeable,
@@ -6813,7 +6814,8 @@ function setUpWorktree(t) {
   // --for-worker: the human's own .claude/settings.local.json never reaches a worker's worktree.
   // A cloud ticket's review try reviews the session's branch, which is on origin only: it is checked
   // out from there, never cut afresh from the base.
-  const fromOrigin = fromCloudPr(t) ? { DESK_BRANCH_FROM_ORIGIN: '1' } : {};
+  // So is an adopted PR's (queue.mjs adopt with its ticket): its fix tries work on the PR's own branch.
+  const fromOrigin = fromCloudPr(t) || t.adopted ? { DESK_BRANCH_FROM_ORIGIN: '1' } : {};
   const runSetup = () => shOut('bash', [join(BIN, 'setup-worktree.sh'), '--for-worker', t.key, t.branch], { cwd: MAIN, env: { ...process.env, DESK_GIT_FETCH_TIMEOUT_S: SETUP_FETCH_S, ...fromOrigin } });
   if (remoteHung()) return { wt, kept, renamed, hung: remoteHung() };
   const setUp = (r) => r.ok && [...r.out.matchAll(/\[setup-worktree\] worktree=(.+)/g)].pop()?.[1]?.trim() === wt && existsSync(wt);
@@ -8765,7 +8767,9 @@ function refreshBranch(t, n, head, c) {
 // Stage 7 resume (pass/fix-tries.mjs decideResumeConflicts): `requeue` false writes the try on a ticket
 // that spawns as it is, without requeueing it; `fields` ({ field: value }) are written with the try and
 // put back if its requeue is refused; `instead` names what the try replaces, for the report.
-function applyFix(t, n, head, c, { requeue = true, fields = {}, instead = null } = {}) {
+function applyFix(t, n, head, c0, { requeue = true, fields = {}, instead = null } = {}) {
+  // An adopted PR with no ticket takes no try: what one would fix is put to the person, by name.
+  const c = adoptedCall(n, c0, E.adoptedTicketless(t));
   const rec = keptHold(t.base_red, c, PASS_AT);
   if ('base_red' in c && JSON.stringify(t.base_red ?? null) !== JSON.stringify(rec)) {
     if (!DRY) q('set', t.key, `base_red=${JSON.stringify(rec)}`);

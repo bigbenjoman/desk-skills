@@ -116,6 +116,15 @@ function splitFailing(failing, ctx) {
   return { mine, notMine };
 }
 
+// A try for an adopted PR (queue.mjs adopt) with no ticket (`ticketless`, desk-env.mjs
+// adoptedTicketless): no worker takes one, so the call is the person's instead, naming what the try was
+// for. One adopted with its ticket keeps the call, as any batch PR does, and so does any other call.
+export function adoptedCall(pr, c, ticketless) {
+  if (!ticketless || c?.call !== 'requeue') return c;
+  const items = [...(c.fix?.findings ?? []).map((f) => `${f.sev}: ${String(f.text ?? '').replace(/^-\s*/, '')}`), ...(c.fix?.gaps ?? []).map(String)];
+  return { call: 'stuck', why: `PR #${pr} was adopted with no ticket, so no worker takes its fix try and it needs you: ${c.fix?.what ?? 'what its fix try was for'}${items.length ? ` — ${items.join('; ')}` : ''}. Fix it on the PR itself, and the merge driver merges it once it is green` };
+}
+
 // A stuck reason's text: `lead` and the checks a worker could not fix, each with the step it failed at
 // where its run reports one (or that it could not be read, for a check a person clears by its job),
 // then each check a person clears with what clears it.

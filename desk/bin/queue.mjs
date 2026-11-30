@@ -22,7 +22,7 @@ import { LIVE_MS, beatFile, parseNext } from './borrow.mjs';
 import { markRearmed } from './loop-tick.mjs';
 import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
 import { queueFile, stateDir, wakeMergeDriver, skillsDir, concurrencyLimits, SAFE_ID, BRANCH_NAME, PRODUCTION_BRANCH, configValue, configValues, repoRoot, rotateRound, sessionDefaultMode, DONTASK_WARNING,
-  ghRepo, githubHandle, ticketKind, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf } from './desk-env.mjs';
+  ghRepo, githubHandle, ticketKind, adoptedTicketless, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf } from './desk-env.mjs';
 import { placement, featureRole, runsText, handOver } from './cloud-worker.mjs';
 import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './dir-lock.mjs';
 import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
@@ -426,10 +426,10 @@ const unmergedBlockers = (q, t, keys) => {
 // drop the new one): only a PR of this repo the ticket kept as merged (merged_pr), or result.pr where
 // merged_at has no merged_pr beside it (the PR that merged), is not open. A ticket with a fix try queued and not
 // finished (needs-you's fix or resume, a pass's recovery: they set `fix`, then requeue) is that try being
-// sent, not a restart, so it is null too. So is an adopted PR, which no worker takes at all: requeue's
-// own refusal says what settles it.
+// sent, not a restart, so it is null too. So is an adopted PR with no ticket, which no worker takes at
+// all: requeue's own refusal says what settles it.
 function doneOnOpenPr(t) {
-  if (t.state !== 'done' || t.adopted || (t.fix && !t.fix.finished)) return null;
+  if (t.state !== 'done' || adoptedTicketless(t) || (t.fix && !t.fix.finished)) return null;
   const pr = [t.result?.pr, t.draft_pr].find((n) => n != null);
   if (pr == null) return null;
   const n = Number(pr);
@@ -532,9 +532,11 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   // A lane D ticket handed back (handback) had its session step done by the person, so its design park
   // no longer keeps it from a worker. A lane C one is moved to lane B first.
   if (!handedBack && t.lane === 'D' && needsSession(t)) throw new Error(`${key} was parked at triage on its design (${t.park.question}): once its canvas is saved on the base, run triage.sh ${key} again and re-plan (plan-batch.mjs)`);
-  // An adopted PR (queue.mjs adopt) has no worktree or ticket for a worker: what holds it is the PR's own.
-  if (t.adopted) throw new Error(`${key} is PR #${t.result?.pr ?? '?'}, adopted with no ticket, so no worker takes it: undraft it, review it or fix its checks on the PR itself, and the merge driver merges it once it is green`);
-  if (!['A', 'B', 'D', 'E'].includes(t.lane)) throw new Error(`${key} is lane ${t.lane ?? '?'}, and only lanes A, B and E, and D with its canvas saved, go to a headless worker. Only if the user rules the lane wrong: queue.mjs set ${key} lane=<A, B or E>, then requeue`);
+  // An adopted PR (queue.mjs adopt) with no ticket has none for a worker: what holds it is the PR's own.
+  // One adopted with its ticket (--filed, or a ticket key) takes fix and review tries on its PR's branch
+  // like any batch PR (desk-env.mjs adoptedTicketless).
+  if (adoptedTicketless(t)) throw new Error(`${key} is PR #${t.result?.pr ?? '?'}, adopted with no ticket, so no worker takes it: undraft it, review it or fix its checks on the PR itself, and the merge driver merges it once it is green`);
+  if (!t.adopted && !['A', 'B', 'D', 'E'].includes(t.lane)) throw new Error(`${key} is lane ${t.lane ?? '?'}, and only lanes A, B and E, and D with its canvas saved, go to a headless worker. Only if the user rules the lane wrong: queue.mjs set ${key} lane=<A, B or E>, then requeue`);
   // A standard-model worker that failed, or was stopped as stalled, comes back one step stronger
   // (config §3b Worker models). A park with a question keeps its model, and so does a ticket whose
   // worker never ran (a failed preflight or spawn): that was not the model falling short.
@@ -1299,6 +1301,8 @@ switch (cmd) {
   // A PR opened in the batch with no ticket (a fix for a flaky test it kept hitting, say) taken in as a
   // done ticket on that PR, so the merge driver merges it with the batch's tickets (by its branch), and
   // the pass and desk-q list it while it waits. The key is checked as a merge driver --tickets entry is.
+  // One adopted with its ticket (--filed, a tracker key or issue-<n>) gets the pass's fix and review tries
+  // on its branch like any batch PR; one with none is the person's to fix (desk-env.mjs adoptedTicketless).
   case 'adopt': {
     const filed = args.includes('--filed');
     const [key, prArg] = args.filter((a) => a !== '--filed');
@@ -1335,11 +1339,14 @@ switch (cmd) {
       worktree: null, branch: pr.headRefName, database: null, port: null,
       session_id: null, pid: null, base_sha: null, stage: null,
       park: null, log: null, result: { pr: String(pr.number), summary: `adopted: ${pr.title}` }, adopted: true,
+      // Adopted with the ticket filed for it: the pass sends its PR fix and review tries, on its branch.
+      ...(filed || ['tracker', 'issue'].includes(kind.kind) ? { adopted_ticket: true } : {}),
       added_at: now, updated_at: now,
     };
     save(q);
     if (takeOver) console.log(`${owner.key} is a done red-base repair, so it gave up its branch ${pr.headRefName}`);
-    console.log(`${key} adopted PR #${pr.number} (${pr.headRefName} into ${base}): the merge driver merges it with the batch's tickets, and the pass and desk-q list it until it does`);
+    const tries = q.tickets[key].adopted_ticket ? `, and the pass sends it fix and review tries on ${pr.headRefName} as it does any batch PR` : `; with no ticket, no worker takes it, so what its review or checks find is yours to fix on the PR`;
+    console.log(`${key} adopted PR #${pr.number} (${pr.headRefName} into ${base}): the merge driver merges it with the batch's tickets, and the pass and desk-q list it until it does${tries}`);
     break;
   }
 
