@@ -160,13 +160,14 @@ t('DS-1127 AC2 a login marked signed out is not probed while a sign-in check fin
 writeFileSync(AUTH, 'true');
 await pass2(D);
 t('DS-1127 AC2 once a sign-in check finds it signed in, the mark is cleared and it is probed', `${calls().length}`, '2');
-const { noteSignIn, signedOutMark } = await import(MOD);
+const { noteSignIn } = await import(MOD);
+const markWhy = () => (existsSync(mark) ? JSON.parse(readFileSync(mark, 'utf8')).why : null);
 noteSignIn(D, { state: 'signed in' }, USAGE);
-t('DS-1127 AC2 a sign-in check finding it signed in clears the mark', signedOutMark(USAGE, D), null);
+t('DS-1127 AC2 a sign-in check finding it signed in clears the mark', existsSync(mark), false);
 noteSignIn(D, { state: 'signed out', why: 'no credentials' }, USAGE);
-t('DS-1127 AC2 one finding it signed out marks it', signedOutMark(USAGE, D)?.why, 'signed out (no credentials)');
+t('DS-1127 AC2 one finding it signed out marks it', markWhy(), 'signed out (no credentials)');
 noteSignIn(D, { state: 'error', why: 'timed out' }, USAGE);
-t('DS-1127 AC2 a check that could not run changes nothing', signedOutMark(USAGE, D)?.why, 'signed out (no credentials)');
+t('DS-1127 AC2 a check that could not run changes nothing', markWhy(), 'signed out (no credentials)');
 
 console.log(fails ? `${fails} FAILED` : 'all usage probe shared checks passed');
 process.exit(fails ? 1 : 0);

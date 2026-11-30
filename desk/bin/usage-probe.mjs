@@ -116,7 +116,7 @@ export const noReadingProbeDue = ({ dir = usageDir(), login = null, now = Date.n
 // sign-in check (logins.mjs checkLogin) finds the login signed out, and removed when a sign-in check
 // next finds it signed in. -> { at, why } | null
 const outMark = (dir, login) => join(dir, `probe${forLogin(login)}.out`);
-export function signedOutMark(dir = usageDir(), login = null) {
+function signedOutMark(dir = usageDir(), login = null) {
   try { const m = JSON.parse(readFileSync(outMark(dir, login), 'utf8')); return m && typeof m === 'object' ? m : null; } catch { return null; }
 }
 function markSignedOut(dir, login, why) {
@@ -136,7 +136,7 @@ export function noteSignIn(login, check, dir = usageDir()) {
 // it is signed in again: a sign-in check, which makes no model call, is run on it here, and clears the
 // mark once it finds it signed in.
 //   -> { why, limit: { type, resetsAt } | null, refused: { status, why } | null } | null
-export function probeHeld({ dir = usageDir(), login = null, claude = 'claude', env = process.env, now = Date.now() } = {}) {
+function probeHeld({ dir = usageDir(), login = null, claude = 'claude', env = process.env, now = Date.now() } = {}) {
   const mark = signedOutMark(dir, login);
   if (mark) {
     const l = asLogin(login) ?? defaultLogin('claude');
