@@ -110,6 +110,27 @@ t('AC1 a key inside a value under any name is a key',
     ['LLM_HEADERS', '"Authorization: Bearer sk-proj-abcdefghijklmnopqrstu"'], ['PROVIDER', 'openai:sk-proj-abcdefghijklmnopqrstu'],
     ['OPTIONS', '--api-key=sk-proj-abcdefghijklmnopqrstu']]
     .filter(([k, v]) => !isSecret(k, v)), []);
+// A provider key's shape, joined at run time: written whole, a fake one reads as a real key to the
+// host's secret scanning, which refuses the push.
+const fakeKey = (prefix, body) => [prefix, body].join('');
+t('AC1 a provider key with a fixed prefix is a key, inside a URL or alone',
+  [['SMTP_URL', `smtp://apikey:${fakeKey('SG', '.abcdefghijklmnopqrstuv.ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefg')}@smtp.sendgrid.net:587`],
+    ['HUB', fakeKey('hf', '_abcdefghijklmnopqrstuvwxyzABCDEFGH')], ['SHOP', fakeKey('shp', 'at_0123456789abcdef0123456789abcdef')],
+    ['NOTION', fakeKey('sec', 'ret_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG')], ['REPLICATE', fakeKey('r8', '_abcdefghijklmnopqrstuvwxyz0123456789AB')],
+    ['GROQ', fakeKey('gs', 'k_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOP')], ['SQUARE', fakeKey('sq0', 'atp-abcdefghijklmnopqrstuv')]]
+    .filter(([k, v]) => !isSecret(k, v)), []);
+t('AC1 an npm auth token line goes',
+  stripEnvText(`//registry.npmjs.org/:_authToken=${fakeKey('np', 'm_abcdefghijklmnopqrstuvwxyz0123456789')}\nA=1\n`).text,
+  '# a line left out by desk: workers hold no keys\nA=1\n');
+t('AC4 a short setting starting with a provider prefix, and a host list with a cluster host, are settings',
+  [['HF_HUB_ENABLE', 'hf_transfer'], ['VAULT_MOUNT', 'secret_store'],
+    ['NO_PROXY', 'localhost,sk-learn-inference.default.svc.cluster.local'], ['HF_HUB_ENABLE', 'hf_transfer # Enable fast downloads'],
+    ['VAULT_MOUNT', 'secret_store  # kv v2 mount']].filter(([k, v]) => isSecret(k, v)), []);
+t('AC4 a spaced setting whose value is `=` after a key left out comes through',
+  stripEnvText('OPENAI_API_KEY=sk-1\nFS = =\n').text, '# OPENAI_API_KEY left out by desk: workers hold no keys\nFS = =\n');
+const lastLine = stripEnvText('GCP_KEY=\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nAQ==\nMODE=x\n');
+t('AC1 a padded last base64 line of one case (`AQ==`) in a key\'s body goes with it',
+  lastLine.text, '# GCP_KEY left out by desk: workers hold no keys\nMODE=x\n');
 const pemAlone = stripEnvText('GCP_KEY=\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\nAbCd==\n-----END PRIVATE KEY-----\nMODE=x\n');
 t('AC1 a private key whose BEGIN line stands alone in a key\'s body goes to its END line, padded base64 lines too',
   [pemAlone.removed, pemAlone.text], [['GCP_KEY'], '# GCP_KEY left out by desk: workers hold no keys\nMODE=x\n']);

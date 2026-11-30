@@ -33,6 +33,11 @@ const prefixes = (list) => new RegExp(`^(${list.map((p) => p.replace(/[.*+?^${}(
 const WEBHOOKS = ['https://hooks.slack.com/', 'https://discord.com/api/webhooks/', 'https://discordapp.com/api/webhooks/'];
 const SECRET_VALUE = prefixes(['sk-', 'sk_live_', 'sk_test_', 'rk_live_', 'rk_test_', 'whsec_', 'xoxb-', 'xoxp-', 'xoxa-',
   'xoxe-', 'xapp-', 'AKIA', 'ASIA', 'AIza', 'ghp_', 'gho_', 'ghu_', 'ghs_', 'github_pat_', 'glpat-', ...WEBHOOKS]);
+// More provider prefixes, each a key only in a word shaped like a generated one (keyShaped), since a
+// short setting can start with one (`hf_transfer`, `secret_name`): SendGrid, npm, Hugging Face, Shopify,
+// Groq, Linear, Sentry, Square, Slack's other tokens, GitHub refresh tokens, Notion, Replicate.
+const SHAPED_VALUE = prefixes(['SG.', 'npm_', 'hf_', 'shpat_', 'shpss_', 'shpca_', 'shppa_', 'gsk_', 'lin_api_', 'sntrys_',
+  'sntryu_', 'sq0csp-', 'sq0atp-', 'xoxs-', 'xoxr-', 'ghr_', 'secret_', 'r8_']);
 const WEBHOOK = prefixes(WEBHOOKS);
 // Never a key by name: desk's own (DESK_EXIT_KEY is a ticket id). Its value is still checked.
 const NOT_BY_NAME = /^DESK_/;
@@ -55,7 +60,7 @@ export const isSecret = (name, value) => {
   // key anywhere (`Bearer sk-…`, `--api-key=sk-…`): a word starting with a key prefix and shaped like a
   // generated key (keyShaped), which a short lower-case host in a list (NO_PROXY's `sk-learn-inference`) is not.
   if (raw.split('\n').some((l) => SECRET_VALUE.test(bare(l))) || SECRET_ANYWHERE.test(raw)
-    || words(raw).some((w) => WEBHOOK.test(w) || (keyShaped(w) && SECRET_VALUE.test(w)))) return true;
+    || words(raw).some((w) => WEBHOOK.test(w) || keyWord(w))) return true;
   if (NOT_BY_NAME.test(name)) return false;
   const n = name.replace(/[-.]/g, '_');
   if (STRONG_NAME.test(n)) return true;
@@ -78,7 +83,17 @@ function tails(w) {
 // or 24 or more of any kind.
 function keyShaped(w) { return w.length >= 24 || (w.length >= 16 && /[0-9A-Z]/.test(w.slice(4))); }
 function words(text) { return text.split(/[\s,;"'`()<>[\]{}]+/).flatMap(tails); }
-const holdsKey = (text) => SECRET_ANYWHERE.test(text) || words(text).some((w) => w.length >= 16 && SECRET_VALUE.test(w));
+// A word that starts with a key prefix and is shaped like a generated key up to the first `.`, `:`, `/`
+// or `@` past its prefix, where a host or URL goes on (`sk-learn-inference.default.svc`, `SG.…@smtp…`):
+// no listed key holds one past its prefix but SendGrid's, whose first part alone is a key's length.
+function keyWord(w) {
+  const p = SECRET_VALUE.exec(w) || SHAPED_VALUE.exec(w);
+  if (!p) return false;
+  const cut = w.slice(p[0].length).search(/[.:/@]/);
+  return keyShaped(cut < 0 ? w : w.slice(0, p[0].length + cut));
+}
+const holdsKey = (text) => SECRET_ANYWHERE.test(text)
+  || words(text).some((w) => (w.length >= 16 && SECRET_VALUE.test(w)) || keyWord(w));
 // A private key whose BEGIN line is here and whose END line is not.
 const PEM_END = /-----END [A-Z ]*PRIVATE KEY-----/;
 const pemOpen = (text) => /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(text) && !PEM_END.test(text);
@@ -145,11 +160,15 @@ export function stripEnvText(text) {
     }
     const [, name, value] = m;
     // In a key's body, a padded base64 line reads as an assignment: `AbCd==` of `=`, a long `…AbC=` of
-    // nothing. It is the key's body, not a setting, so it goes too and the body goes on. Only a name
-    // shaped like base64, letters and digits in both cases, and an empty value only from a long one
-    // holding a digit: `FIELD_SEPARATOR==`, `CI=` and `DEFAULTLOCALEPREFERENCE=` are settings.
-    const b64 = /^[A-Za-z0-9]+$/.test(name) && /[a-z]/.test(name) && /[A-Z]/.test(name);
-    if (body && b64 && (/^==?$/.test(value.trim()) || (!value.trim() && name.length >= 16 && /[0-9]/.test(name)))) continue;
+    // nothing. It is the key's body, not a setting, so it goes too and the body goes on. Padded, only a
+    // line of base64 characters with no space in it whose length is a multiple of 4, as every padded line
+    // is (`AQ==` too), or whose name holds both cases; empty, only a long name holding a digit and letters
+    // in both cases: `FIELD_SEPARATOR==`, `FS = =`, `CI=` and `DEFAULTLOCALEPREFERENCE=` are settings.
+    const b64 = /^[A-Za-z0-9]+$/.test(name);
+    const cases = /[a-z]/.test(name) && /[A-Z]/.test(name);
+    const padded = /^==?$/.test(value.trim()) && (cases || (/^[A-Za-z0-9]+==?$/.test(t) && t.length % 4 === 0));
+    const long = !value.trim() && name.length >= 16 && /[0-9]/.test(name) && cases;
+    if (body && b64 && (padded || long)) continue;
     const block = [lines[i]];
     const q = opens(value.trimStart());
     if (q) {
