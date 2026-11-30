@@ -104,6 +104,10 @@ h = await read('/api/health');
 t('a database record with no container names the repo, not this server\'s config', row(h, 'database').fix,
   'start Docker and the database container of studia-web; the queued tickets spawn on the first pass it answers');
 t('a told reviewer holds review and fix tries', row(h, 'reviewer').holds, 'holds review and fix tries on PRs red only on a verdict check, not spawns');
+health(WEB, { at: iso(10, 7), failing: ['gh'], results: ALL({ gh: { ok: false, why: 'HTTP 503: Service Unavailable', kind: 'server' } }) });
+h = await read('/api/health');
+t('a server error holds nothing and offers no sign-in, as the pass applies it', [row(h, 'gh').holds, row(h, 'gh').run, row(h, 'gh').fix],
+  ['holds no spawn; a later pass tries it again', null, 'none needed: GitHub CLI answered with a server error, which is not a sign-in, and a later pass checks it again']);
 health(WEB, { at: iso(10, 7), results: ALL(), failing: [] });
 
 // ---- AC1: the browser failing for 3 passes; and a check that holds every spawn

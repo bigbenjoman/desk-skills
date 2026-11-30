@@ -280,8 +280,12 @@ check "DS-1094 AC2 a server error holds no spawn and is no sign-in" \
 check "DS-1094 AC2 its first try is retried after 5 minutes" 'grep -qF "GitHub CLI: a server error, not a sign-in (try 1); tried again at" <<< "$out" && [ "$(gap)" = 5 ] && [ "$(calls gh)" = 1 ]'
 pj
 check "DS-1094 AC2 a pass before the retry is due does not run it again" '[ "$(calls gh)" = 1 ] && grep -qF "(try 1, not due again yet)" <<< "$out" && [ -z "$(pushes)" ]'
+# runs: gh's failing_runs count, which the Health screen shows as "failing N passes".
+runs(){ node -e 'const h = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(h.failing_runs?.gh?.n)' "$T/state/health.json"; }
+check "DS-732 a pass that skips the retry keeps its failing-runs count" '[ "$(runs)" = 1 ]'
 due; pj
 check "DS-1094 AC2 the second try is retried after 15 minutes, still untold" '[ "$(calls gh)" = 2 ] && [ "$(gap)" = 15 ] && [ -z "$(pushes)" ]'
+check "DS-732 a pass that runs the retry counts it" '[ "$(runs)" = 2 ]'
 due; pj
 check "DS-1094 AC2 the third after 45 minutes, still untold" '[ "$(calls gh)" = 3 ] && [ "$(gap)" = 45 ] && [ -z "$(pushes)" ]'
 due; pj

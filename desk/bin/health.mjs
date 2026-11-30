@@ -392,6 +392,7 @@ export const fixOf = (id, r) => {
   if (id === 'database' && r.engine) return `${notResponding(r)} (docker ps timed out); the queued tickets spawn on the first pass it answers`;
   if (id === 'database') return `start Docker and the container ${r.container ?? perTicketDb().container}; the queued tickets spawn on the first pass it answers`;
   if (r.kind === 'network') return `check this machine's connection to ${byId[id].name}; it is not reaching it, which is not a sign-in`;
+  if (r.kind === 'server') return `none needed: ${byId[id].name} answered with a server error, which is not a sign-in, and a later pass checks it again`;
   if (r.refused) return `${byId[id].fix}; ${REFUSED_ELSE}`;
   return byId[id].fix;
 };
@@ -424,10 +425,12 @@ export function markFailed(id, why, { state = E.stateDir(), slug = E.repoSlug(),
 
 // How many runs in a row each failing check has failed, whatever its kind, and since when, by check id:
 // { <id>: { n, since } }, kept in health.json's `failing_runs` for the Health screen. Unlike the
-// streak, it counts the checks that hold no spawn (the browser) too.
-function failingRuns(prev, failing, now) {
+// streak, it counts the checks that hold no spawn (the browser) too. A check in `skipped` (a server
+// error waiting on its backoff) did not run, so it keeps its count.
+function failingRuns(prev, failing, now, skipped = new Set()) {
   return Object.fromEntries(failing.map((id) => {
     const was = prev?.failing_runs?.[id];
+    if (was && skipped.has(id)) return [id, was];
     return [id, { n: (was?.n ?? 0) + 1, since: was?.since ?? new Date(now).toISOString() }];
   }));
 }
@@ -551,7 +554,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const rev = reviewer ? { reviewer: { ...reviewer, told: reviewerTold }, ...(reviewerOut ? { reviewer_streak: reviewerStreak } : {}) } : {};
     const answered = Object.keys(calls).length ? { calls } : {};
     const backingOff = serverIds.length ? { backoff } : {};
-    writeFileSync(healthFile(state), `${JSON.stringify({ at, results, failing, streak, failing_runs: failingRuns(prev, failing, now), ...kept, ...rev, ...answered, ...backingOff }, null, 2)}\n`);
+    writeFileSync(healthFile(state), `${JSON.stringify({ at, results, failing, streak, failing_runs: failingRuns(prev, failing, now, waiting), ...kept, ...rev, ...answered, ...backingOff }, null, 2)}\n`);
   }
 
   const when = reused ? `checked ${Math.round(age / 60000)} min ago, reused` : 'checked now';

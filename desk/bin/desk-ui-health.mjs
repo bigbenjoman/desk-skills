@@ -53,10 +53,12 @@ function newestRecord(states) {
 }
 
 // What a failing check holds, in the repos named, as health.mjs's pass applies it: the reviewer holds
-// review and fix tries only once told (its record's `told`), and a used-up API limit holds nothing.
+// review and fix tries only once told (its record's `told`), and a used-up API limit or a server error
+// holds nothing.
 function holdsOf(id, r, names) {
   if (r.kind === 'limit') return id === 'reviewer' ? 'holds no review or fix try; it clears at its reset' : 'holds no spawn; it clears at its reset';
   if (id === 'reviewer') return r.told ? 'holds review and fix tries on PRs red only on a verdict check, not spawns' : 'holds nothing until the next pass checks it again';
+  if (r.kind === 'server') return 'holds no spawn; a later pass tries it again';
   if (id === 'browser') return 'holds screenshot uploads, not spawns';
   if (HOLDS_NO_SPAWN.has(id)) return 'holds no spawn';
   return `holds every spawn in ${names.join(', ')}`;
@@ -82,7 +84,7 @@ function failingRow(id, failing) {
   const runs = Math.max(...failing.map((f) => f.rec.failing_runs?.[id]?.n ?? f.rec.streak?.[id]?.n ?? 1));
   const since = failing.map((f) => f.rec.failing_runs?.[id]?.since).filter(Boolean).sort()[0] ?? null;
   const fix = fixFor(id, failing);
-  const run = r.kind === 'network' || r.kind === 'limit' || id === 'reviewer' ? null : RUN[id] ?? null;
+  const run = ['network', 'limit', 'server'].includes(r.kind) || id === 'reviewer' ? null : RUN[id] ?? null;
   return { id, name: NAMES[id], state: 'failed', why: r.why ?? 'failing', runs, since,
     holds: holdsOf(id, r, failing.map((f) => f.name)), fix: fix === run ? null : fix, run, repos: failing.map((f) => f.name) };
 }
