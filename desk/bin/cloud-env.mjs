@@ -8,6 +8,8 @@
 //                                    (never values) the dev server and tests read, with §4 Database URL
 //                                    variable's where config §3b "Cloud environment" provides `db`, and
 //                                    the one value desk writes, DESK_CLOUD_ENV, where that row is set
+//   cloud-env.mjs names <file>...    the variable names (never values) the env files assign, sorted, one
+//                                    a line; a multi-line quoted value's lines are its own, not names
 //   cloud-env.mjs first-start        the first `claude --cloud` start, under the repo's Subscription login
 //   cloud-env.mjs review [--pr]      whether the default branch's committed .claude/settings.json enables
 //                                    the desk plugin, so cloud sessions self-review; --pr opens a PR that
@@ -283,10 +285,11 @@ export function clerkHost(value) {
 }
 
 // The index just past the quote that closes a value opened with `q`, searching `s` from `from`, or -1.
-// Inside double quotes a backslash escapes the next character, as dotenv reads them.
+// A backslash skips the next character inside any of the three quotes: an escaped quote never closes
+// the value, so a NAME= shaped line after it stays the value's rather than leaking out as a name.
 const closeAt = (s, q, from) => {
   for (let i = from; i < s.length; i++) {
-    if (q === '"' && s[i] === '\\') { i++; continue; }
+    if (s[i] === '\\') { i++; continue; }
     if (s[i] === q) return i + 1;
   }
   return -1;
@@ -428,6 +431,12 @@ async function main(cmd, args) {
     process.stdout.write(text);
     return 0;
   }
+  if (cmd === 'names') {
+    const names = new Set();
+    for (const f of args) for (const { name } of envEntries(readText(f) ?? '')) names.add(name);
+    for (const n of [...names].sort()) console.log(n);
+    return 0;
+  }
   if (cmd === 'hosts') {
     const { E, root } = await repoContext();
     const files = envFilesOf(root, rowValues(E, 'env-files'));
@@ -461,7 +470,7 @@ async function main(cmd, args) {
   }
   if (cmd === 'review') return runReview(args);
   if (cmd === 'smoke') return runSmoke(args);
-  console.error('usage: cloud-env.mjs script [--write] | hosts | first-start | review [--pr] | smoke [--timeout <minutes>]');
+  console.error('usage: cloud-env.mjs script [--write] | hosts | names <file>... | first-start | review [--pr] | smoke [--timeout <minutes>]');
   return 2;
 }
 

@@ -139,7 +139,11 @@ const pemEnv = `# keys\nAPP_URL=https://app.acme.dev\nPRIVATE_KEY=${pem}\nAFTER_
 const pemNames = ['AFTER_KEY', 'APP_URL', 'ESCAPED', 'LAST', 'PRIVATE_KEY', 'SINGLE', 'TICKS'];
 t('issue-1904 AC1 AC2 the names are the assignments\' only, nothing from inside a multi-line quoted value', envHosts({ '.env': pemEnv }).names, pemNames);
 t('issue-1904 AC1 a CRLF file reads the same', envHosts({ '.env': pemEnv.replace(/\n/g, '\r\n') }).names, pemNames);
-t('issue-1904 AC1 a value\'s hosts are still read', envHosts({ '.env': pemEnv }).hosts, [{ host: 'app.acme.dev', vars: ['APP_URL'] }]);
+// An escaped single quote or backtick does not close its value either, so the NAME= line after it stays
+// the value's.
+const escEnv = `SQ='open \\' still open\nLEAK_SQ=1\n'\nBT=\`open \\\` still open\nLEAK_BT=2\n\`\nTAIL=3\n`;
+t('issue-1904 AC1 an escaped single quote or backtick leaves its multi-line value open', envHosts({ '.env': escEnv }).names, ['BT', 'SQ', 'TAIL']);
+t('issue-1904 AC1 a value\'s hosts are still read',envHosts({ '.env': pemEnv }).hosts, [{ host: 'app.acme.dev', vars: ['APP_URL'] }]);
 // AC3: `cloud-env.mjs hosts` in a checkout with that .env: its VARS line lists only the real names.
 const pemRepo = repo({ 'package.json': {}, '.env': pemEnv });
 spawnSync('git', ['init', '-q'], { cwd: pemRepo });
@@ -150,6 +154,9 @@ r = spawnSync(process.execPath, [join(dirname(new URL(import.meta.url).pathname)
 const varsLine = r.stdout.split('\n').find((l) => l.startsWith('VARS '));
 t('issue-1904 AC3 hosts\' VARS lists only the real names, nothing from inside the key', [r.status, varsLine], [0, `VARS ${pemNames.join(' ')}`]);
 t('issue-1904 AC3 no part of the key is printed', /MIIE|AbCd|dGVzdA|FAKE_EXPORT|INSIDE_/.test(r.stdout + r.stderr), false);
+// AC1: `cloud-env.mjs names <file>...`, desk-setup's reader of the env files' DB variable names, the same.
+r = spawnSync(process.execPath, [join(dirname(new URL(import.meta.url).pathname), '../desk/bin/cloud-env.mjs'), 'names', join(pemRepo, '.env')], { encoding: 'utf8', env: pemEnvVars });
+t('issue-1904 AC1 names lists only the real names, one a line, nothing from inside the key', [r.status, r.stdout], [0, `${pemNames.join('\n')}\n`]);
 
 const envRepo = repo({ '.env.example': 'A=1\n', 'apps/web/package.json': {}, 'apps/web/.env.local': 'B=2\n', 'docs/.env': 'C=3\n', 'custom/vars.env': 'D=4\n' });
 t('AC3 env files: the row\'s, then the usual names at root and beside a package.json', envFilesOf(envRepo, ['custom/vars.env', 'missing.env']), ['custom/vars.env', '.env.example', 'apps/web/.env.local']);
