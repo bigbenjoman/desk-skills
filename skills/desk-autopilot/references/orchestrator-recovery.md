@@ -223,7 +223,9 @@ re-running a ticket from scratch.
   `pass.mjs` reads the limit from the worker's log (`usage-limit.mjs`), keeps the ticket running,
   reports `paused on the usage limit: <TICKET> on <limit> until <reset>`, and never stops it as
   wedged or marks it failed. While a limit holds, the batch holds every spawn and resume. A limit
-  with a known reset time lifts at that time, and no probe is made of its login before then. For one
+  with a known reset time lifts at that time, and no probe is made of its login before then, by a
+  pass or by desk-q: when new work moves to the fallback login, the pass notes the default's limit
+  beside its probe stamp (`probe.<login>.until`), since no worker paused there holds its probe. For one
   that names no reset, each pass makes one probe call (`usage-probe.mjs`), or, when another pass or
   desk-q started one on that login under a minute ago, waits for that one's answer instead. A login
   marked signed out (a probe refused with HTTP 401 or 403, or a sign-in check finding it signed out)

@@ -130,11 +130,21 @@ export function noteSignIn(login, check, dir = usageDir()) {
   return check;
 }
 
+// The limit the pass holds a login at, kept beside its probe stamp (probe.until, or probe.<login>.until):
+// the reset it names is otherwise only in the logs of the workers paused there, which no probe reads, so
+// once the pass moves the last of them to the fallback login nothing else would keep a probe of the login
+// from running before that reset. A limit with no reset time, or one already past, is not kept.
+const untilNote = (dir, login) => join(dir, `probe${forLogin(login)}.until`);
+export function noteLimit(login, limit, dir = usageDir(), now = Date.now()) {
+  if (!(limit?.resetsAt * 1000 > now)) return;
+  try { mkdirSync(dir, { recursive: true }); writeFileSync(untilNote(dir, login), `${JSON.stringify({ type: limit.type ?? 'unknown', resetsAt: limit.resetsAt })}\n`); } catch { /* the pass's own hold stands without it */ }
+}
+
 // Why no probe of the login is made now, or null. A login at a usage limit whose reset time is known is
-// not probed before that time: its last probe's rejection, or a window of its newest reading at its
-// limit, names the reset, and the limit holds until then. A login marked signed out is not probed until
-// it is signed in again: a sign-in check, which makes no model call, is run on it here, and clears the
-// mark once it finds it signed in.
+// not probed before that time: its last probe's rejection, a window of its newest reading at its limit,
+// or the limit the pass noted for it (noteLimit) names the reset, and the limit holds until then. A
+// login marked signed out is not probed until it is signed in again: a sign-in check, which makes no
+// model call, is run on it here, and clears the mark once it finds it signed in.
 //   -> { why, limit: { type, resetsAt } | null, refused: { status, why } | null } | null
 function probeHeld({ dir = usageDir(), login = null, claude = 'claude', env = process.env, now = Date.now() } = {}) {
   const mark = signedOutMark(dir, login);
@@ -146,8 +156,11 @@ function probeHeld({ dir = usageDir(), login = null, claude = 'claude', env = pr
   }
   let last = null;
   try { last = probeAnswer(readFileSync(loginProbeLog(dir, login), 'utf8'), null).limit; } catch { /* no probe log yet */ }
+  let noted = null;
+  try { noted = JSON.parse(readFileSync(untilNote(dir, login), 'utf8')); } catch { /* none noted */ }
   const w = fullWindow(readLoginUsage({ login, dir, now }), now);
-  const limit = [last?.resetsAt != null && last.resetsAt * 1000 > now ? last : null, w ? { type: w.type, resetsAt: w.resetsAt } : null]
+  const limit = [last, noted].map((l) => (l?.resetsAt != null && l.resetsAt * 1000 > now ? { type: l.type, resetsAt: l.resetsAt } : null))
+    .concat(w ? { type: w.type, resetsAt: w.resetsAt } : null)
     .filter(Boolean).reduce((a, b) => (a && a.resetsAt >= b.resetsAt ? a : b), null);
   return limit ? { why: `login ${loginName(login)} is at ${limitName(limit.type)} until ${resetText(limit.resetsAt)}, so it is not probed before then`, limit, refused: null } : null;
 }

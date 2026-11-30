@@ -129,6 +129,21 @@ t('DS-1127 AC1 a reading with a window at its limit until a reset ahead is not p
 writeFileSync(log(B), limitedLog(secs(Date.now() - 60000)));
 await pass(B);
 t('DS-1127 AC1 once the reset has passed it is probed', calls().length, 1);
+// A limit the pass noted for the login (its workers moved to the fallback, so none holds its probe)
+// names the reset too, though no probe log or reading of the login does.
+const { noteLimit } = await import(MOD);
+reset();
+noteLimit(B, { type: 'five_hour', resetsAt: ahead }, USAGE);
+const noted = await pass(B);
+const qNoted = await probe({ dir: USAGE, lockDir: LOCKS, claude: CLAUDE, login: B, env });
+t('DS-1127 AC1 a login the pass noted at a limit with its reset ahead is not probed, by a pass or desk-q', `${calls().length} ${noted.held} ${j(noted.limit)} ${qNoted.ran}`, `0 true ${j({ type: 'five_hour', resetsAt: ahead })} false`);
+noteLimit(B, { type: 'five_hour', resetsAt: secs(Date.now() - 60000) }, USAGE);
+noteLimit(B, { type: 'pace', resetsAt: null }, USAGE);
+await pass(B);
+t('DS-1127 AC1 a noted limit already past, or with no reset, is not kept, and the noted one holds until its reset', calls().length, 0);
+writeFileSync(join(USAGE, 'probe.b.until'), `${j({ type: 'five_hour', resetsAt: secs(Date.now() - 60000) })}\n`);
+await pass(B);
+t('DS-1127 AC1 once the noted reset has passed it is probed', calls().length, 1);
 
 // ---- DS-1127 AC2: a login whose probe the API refused is marked signed out, and not probed again
 // until a sign-in check finds it signed in, which clears the mark.

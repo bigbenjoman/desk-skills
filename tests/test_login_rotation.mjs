@@ -298,6 +298,10 @@ out = pass(env);
 t('issue-1894 AC1 a cloud ticket starts its session under the fallback login', `${row('CL-1').state} ${row('CL-1').stage} ${cloudCalls().join(' ')}`, `running cloud ${dirOf('c')}`);
 t('issue-1894 AC1 the spawn line names the fallback login', out.includes('CL-1 in a cloud session on c@example.com (fallback login c): https://claude.ai/code/'), true);
 t('issue-1894 AC1 the ticket keeps the fallback login it started on', `${row('CL-1').cloud.login.name} ${row('CL-1').cloud.login.fallback}`, 'c true');
+// With new work on the fallback no worker keeps desk-q from probing the default, so the pass notes the
+// default's known reset beside its probe stamp, where usage-probe.mjs's hold reads it.
+const until = join(process.env.DESK_USAGE_DIR, 'probe.b.until');
+t('DS-1127 AC1 a pass on the fallback notes the default\'s limit and reset for its probe', existsSync(until) ? JSON.stringify(JSON.parse(readFileSync(until, 'utf8'))) : null, JSON.stringify({ type: 'five_hour', resetsAt: RESET }));
 // AC2: c has not trusted the checkout, so no cloud session starts, on c or on b: the ticket goes to a
 // local worker on c, and one line says why.
 env = cloudWorld({ 'CL-2': CLOUD('CL-2') }, { trusted: ['b'] });

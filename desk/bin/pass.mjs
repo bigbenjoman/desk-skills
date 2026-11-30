@@ -1038,6 +1038,7 @@ import {
 import {
   loginProbeLog,
   noReadingProbeDue,
+  noteLimit,
   noteSignIn,
   probeDue,
   probeShared,
@@ -1454,14 +1455,17 @@ function fallbackUsable(full = null) {
     untrusted: () => cloudUntrusted(FALLBACK_LOGIN), reading: () => loginReading(FALLBACK_LOGIN) });
 }
 // What fallbackCall decided, said and kept in the queue's login_fallback. A move to the fallback says
-// what that login has still to answer for this checkout.
-function recordFallback(call) {
+// what that login has still to answer for this checkout. Work moved there because the default is at its
+// limit (`full`, defaultFull's answer, not only past the switch share) notes that limit for the default's
+// probe (usage-probe.mjs noteLimit), as the workers it moves were what kept the default from being probed.
+function recordFallback(call, full) {
   if (call.line) (call.held ? report.stalled : report.advanced).push(call.line);
   const gap = call.line && call.on === 'fallback' ? cloudUntrusted(FALLBACK_LOGIN) : null;
   if (gap) report.waits.push(`fallback login: ${gap.why}. Run this once in a terminal: ${gap.fix}`);
   if (!DRY && call.record !== undefined) q('set-batch', `login_fallback=${JSON.stringify(call.record)}`);
+  if (!DRY && call.on === 'fallback' && full?.full && !full.share) noteLimit(DEFAULT_LOGIN, full.limit);
 }
-recordFallback(FALLBACK);
+recordFallback(FALLBACK, FALLBACK.full);
 let ON_FALLBACK = FALLBACK.on === 'fallback';
 // Only a limit on the login new sessions start on holds the batch. One on another login, where a worker
 // started before the subscription changed or on the default before the fallback took over, holds that
@@ -1488,7 +1492,7 @@ function fallBackMidPass(limit, full = defaultFull({ hold: limit })) {
   midPassTried = true;
   const usable = fallbackUsable() ?? (PACE_READ ? fallbackPaced() : null);
   const call = fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable, record: queue().login_fallback ?? null });
-  recordFallback(call);
+  recordFallback(call, full);
   if (call.on !== 'fallback') return false;
   ON_FALLBACK = true;
   REPO_LOGIN = FALLBACK_LOGIN;
