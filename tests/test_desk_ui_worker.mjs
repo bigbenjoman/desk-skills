@@ -21,6 +21,15 @@ const T = scratch('desk-ui-worker-');
 const HOME = join(T, 'home');
 Object.assign(process.env, { HOME, DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md') });
 mkdirSync(HOME, { recursive: true });
+// The default login's folder, so the live-session registry is read, and a fake `claude agents --json`
+// printing bin/agents.json: the base conflict fix's session, s-9, is live until a check removes it.
+const BIN = join(T, 'bin');
+const AGENTS = join(BIN, 'agents.json');
+mkdirSync(join(HOME, '.claude'), { recursive: true });
+mkdirSync(BIN, { recursive: true });
+writeFileSync(join(BIN, 'claude'), '#!/bin/sh\nd=${0%/*}\n[ -f "$d/agents.json" ] || exit 1\nwhile IFS= read -r x || [ -n "$x" ]; do printf \'%s\\n\' "$x"; done < "$d/agents.json"\n', { mode: 0o755 });
+writeFileSync(AGENTS, JSON.stringify([{ sessionId: 's-9' }]));
+process.env.PATH = `${BIN}:${process.env.PATH}`;
 writeFileSync(process.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
 const TOKEN = ['tok', 'w7'.repeat(30)].join('');
 mkdirSync(process.env.DESK_CONFIG_ROOT, { recursive: true });
@@ -126,6 +135,10 @@ t('a ticket running in a cloud session is not a worker here', list.workers.some(
 const fixW = list.workers.find((w) => w.key === 'base-main');
 t('a batch\'s running base conflict fix is a worker, on its try, with its log', [fixW?.spawned_at, fixW?.fix_try, fixW?.log?.endsWith('/logs/base-main.log')], [FIX_AT, 1, true]);
 t('AC3 a base conflict fix carries the idle passes the pass counted for it', fixW?.idle_passes, 3);
+writeFileSync(AGENTS, '[]');
+t('a base conflict fix whose session has gone is not a running worker, as the header does not count it',
+  (await get('/api/workers')).body.workers.some((w) => w.key === 'base-main'), false);
+writeFileSync(AGENTS, JSON.stringify([{ sessionId: 's-9' }]));
 writeFileSync(join(LOGS, 'base-main.log'), line(L.spawn()));
 const fx = stream([`${SLUG}/base-main`]);
 await until(() => fx.events.length);
