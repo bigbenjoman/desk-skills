@@ -21,6 +21,7 @@
 //   person-use-cpu       cores over the baseline that is use  25% of cpu-cores, at least 1
 //   person-use-floor     the local cap while in use        1
 //   person-use-calm-min  minutes under it before the cap returns  10
+//   person-use-max-h     hours on before the cap returns anyway   2
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { parsePs as parsePsRows, psRows } from './ps-rows.mjs';
@@ -30,7 +31,7 @@ const num = (v) => (v == null || String(v).trim() === '' ? NaN : Number(String(v
 const round1 = (n) => Math.round(n * 10) / 10;
 
 // The rows through `get(key)` (a profile value or null), each with its default where unset:
-// -> { on, idleMin, baselineGb, baselineCpu, overGb, overCpu, floor, calmMin, problems }. A row set but
+// -> { on, idleMin, baselineGb, baselineCpu, overGb, overCpu, floor, calmMin, maxH, problems }. A row set but
 // unreadable reads as its default and is a problem naming it. The mode is on only where `person-use`
 // is exactly `on`; while it is off the other rows still read as values, but only that row's problem
 // is reported, since nothing acts on the rest.
@@ -49,8 +50,9 @@ export function personUseRows(get) {
     'person-use-cpu': Number.isFinite(cores) ? Math.max(1, round1(cores * 0.25)) : 1,
     'person-use-floor': 1,
     'person-use-calm-min': 10,
+    'person-use-max-h': 2,
   };
-  const ok = { 'person-idle-min': (n) => n > 0, 'person-use-floor': (n) => Number.isInteger(n) && n >= 0, 'person-use-gb': (n) => n > 0, 'person-use-cpu': (n) => n > 0 };
+  const ok = { 'person-idle-min': (n) => n > 0, 'person-use-floor': (n) => Number.isInteger(n) && n >= 0, 'person-use-gb': (n) => n > 0, 'person-use-cpu': (n) => n > 0, 'person-use-max-h': (n) => n > 0 };
   const v = {};
   for (const [k, d] of Object.entries(defaults)) {
     const raw = get(k);
@@ -62,7 +64,7 @@ export function personUseRows(get) {
   const on = mode === 'on';
   return {
     on, idleMin: v['person-idle-min'], baselineGb: v['person-baseline-gb'], baselineCpu: v['person-baseline-cpu'], overGb: v['person-use-gb'],
-    overCpu: v['person-use-cpu'], floor: v['person-use-floor'], calmMin: v['person-use-calm-min'], problems: on ? problems : modeProblems,
+    overCpu: v['person-use-cpu'], floor: v['person-use-floor'], calmMin: v['person-use-calm-min'], maxH: v['person-use-max-h'], problems: on ? problems : modeProblems,
   };
 }
 
@@ -200,9 +202,22 @@ const FALLBACK = 'no input idle time on this computer, so memory and CPU decide'
 // null), `now` an ISO string. `idleS` is the input idle time in seconds: where it is read, it alone
 // decides, on while under person-idle-min and off at once past it. Where it is null, `held` decides
 // (null where it could not be taken either: the mode stays as it was): on at once while over the
-// threshold, off only once under it since calm_since for calmMin minutes.
-// -> { on, since, calm_since, gb, cpu, why }
+// threshold, off only once under it since calm_since for calmMin minutes. On for longer than maxH hours,
+// the mode stays on, counting from `since`, but is `lifted`: the cap returns until the mode goes off.
+// -> { on, since, calm_since, gb, cpu, why, lifted }
 export function nextMode(prev, held, rows, now, idleS = null) {
+  const m = readMode(prev, held, rows, now, idleS);
+  // A lift lasts the episode: raising person-use-max-h after it does not bring the floor back.
+  const kept = prev?.lifted === true && m.on === true && m.since === prev.since;
+  return { ...m, lifted: kept || (m.on === true && m.since != null && Date.parse(now) - Date.parse(m.since) > rows.maxH * 3_600_000) };
+}
+
+// What a mode from nextMode holds: `floor` is the local cap held at person-use-floor, which a lift lets
+// go; `inUse` is the person still using the computer, which a lift does not change, so worker-cap-adjust
+// still never raises the cap during the episode.
+export const modeHolds = (m) => ({ floor: m?.on === true && !m.lifted, inUse: m?.on === true });
+
+function readMode(prev, held, rows, now, idleS) {
   const was = prev?.on === true;
   const base = { gb: held?.gb ?? null, cpu: held?.cpu ?? null };
   if (!rows.on) return { on: false, since: null, calm_since: null, ...base, why: 'person-use is off' };

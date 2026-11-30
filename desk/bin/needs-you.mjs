@@ -400,6 +400,7 @@ import {
   plainTerms,
 } from './park-words.mjs';
 import { promotionTitle } from './pass/promotion-pr.mjs';
+import { personUseRows } from './person-use.mjs';
 import { landedPr } from './post-merge.mjs';
 import { evidenceHold } from './preview-db.mjs';
 import { promotionRef } from './promotion.mjs';
@@ -2216,6 +2217,45 @@ const stalledItems = (batches, now = Date.now()) => batches
     actions: [['done', 'once a pass runs again this item leaves the list; done records nothing'], ['not-now']],
     since: b.last } }));
 
+// ---- the person-use mode held past person-use-max-h (person-use.mjs): one item a repo -------------
+// The pass lifts a mode that has held the local cap at the floor for longer than person-use-max-h, so
+// the repo is not stalled unseen; this item says so, the hours from the mode's `since`, and the two
+// ways out. It is listed from the repo's lifted record that went on first, only while this machine's
+// profile has person-use on; done records nothing: the pass drops the record once the mode goes off.
+// not-now holds for the episode, not the hours, which change every few minutes, and is kept in the
+// standing batch's state folder, so every scope and every batch's count read one register. The episode
+// is the earliest `since` of every lifted batch of the repo, read from the queues on disk (as waitingOn
+// does), so a named batch's scope and the repo's build one key whichever batches they were passed.
+const PERSON_HOLD = 'person-use-hold';
+const liftedSince = (q) => (q?.person_use?.on && q.person_use.lifted && q.person_use.since && !Number.isNaN(Date.parse(q.person_use.since)) ? q.person_use.since : null);
+function episodeOf(slug, live) {
+  const onDisk = (() => {
+    try {
+      return listBatches(slug).map((b) => { try { return liftedSince(readQueue(b.queue)); } catch { return null; /* no queue there */ } });
+    } catch { return []; /* no batches to list */ }
+  })();
+  return [...onDisk, ...live.map((b) => liftedSince(b.q))].filter(Boolean)
+    .sort((a, c) => Date.parse(a) - Date.parse(c))[0];
+}
+function personHoldItems(batches, now = Date.now()) {
+  let on;
+  try { on = personUseRows((k) => machineValue(k)).on; } catch { return []; }
+  if (!on) return [];
+  const live = batches.filter((b) => !b.error && b.q?.person_use?.on && b.q.person_use.lifted);
+  return [...new Set(live.map((b) => b.slug))].map((slug) => {
+    const r = live.filter((b) => b.slug === slug)
+      .sort((a, c) => Date.parse(a.q.person_use.since) - Date.parse(c.q.person_use.since) || String(a.batch ?? '').localeCompare(String(c.batch ?? '')))[0];
+    const p = r.q.person_use;
+    const h = Math.round(((now - Date.parse(p.since)) / 3_600_000) * 10) / 10;
+    return { r, dir: standingDir(r), t: { key: PERSON_HOLD }, item: { kind: PERSON_HOLD, repoLevel: true,
+      need: `"you're using this computer" held ${r.repo ?? slug}'s local cap at ${p.floor ?? 1} for ${h} h, past person-use-max-h ${p.max_h ?? 2}, so desk has put the cap back: ${one(p.why ?? 'the mode stayed on')}. Where memory and CPU decide and this computer is this busy with nobody at it, raise its baseline (desk-env machine set person-baseline-gb=<GB> person-baseline-cpu=<cores>), or turn the mode off (desk-env machine set person-use=off)`,
+      putOffNeed: `"you're using this computer" on since ${episodeOf(slug, live.filter((b) => b.slug === slug)) ?? p.since}, past person-use-max-h`,
+      note: 'The floor comes back once the mode has gone off and on again.',
+      actions: [['done', 'once the baseline is raised or the mode is off, the next pass reads it again and drops this item; done records nothing'], ['not-now']],
+      since: Date.parse(p.since) } };
+  });
+}
+
 // One item's kind, its one-line need and its actions, the recommended one first with its reason.
 // `reads` (READS) lets a draft's need quote the gaps its review lists; without it none is read.
 // `finds` (READS) lets a stopped or outside-held ticket's merged PR in another repo be looked for on
@@ -2576,7 +2616,7 @@ export function needsCount(r) {
   for (const s of reviewerItems((r.batches ?? [r]).filter((x) => x.q))) place(s, s.dir);
   const own = (r.batches ?? [r]).filter((x) => x.q);
   for (const s of [...signinItems(own, own), ...trustItems(own, own), ...pageItems(own, { home: true })]) place(s, s.dir);
-  for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...ticketlessItems(own), ...cloudItems(own), ...proposalItems(own)]) place(s, s.dir);
+  for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...personHoldItems(own), ...ticketlessItems(own), ...cloudItems(own), ...proposalItems(own)]) place(s, s.dir);
   return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, follows, checking };
 }
 
@@ -2666,6 +2706,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     for (const s of reviewerItems(repos.filter((x) => x.slug === slug && !x.error && x.q))) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   }
   for (const s of stalledItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of personHoldItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of signinItems(inScope, word ? inScope : null)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of trustItems(inScope, word ? inScope : null)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of pageItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
@@ -2865,7 +2906,7 @@ const ASK_ANSWERS = ['answer', 'resume', 'approve', 'reject', 'done', 'requeue']
 
 // Records one answer: { ok, line, message } where `message` is what a live session must be sent.
 export function record({ word, ticket, action, text = '', now = Date.now(), repos = loadRepos(now, word), reads = READS }) {
-  if (ticket.startsWith(UNSET) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === PAGE || ticket === LEASE_TRIAL || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(PROPOSAL)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
+  if (ticket.startsWith(UNSET) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === PERSON_HOLD || ticket === PAGE || ticket === LEASE_TRIAL || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(PROPOSAL)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
   // A ticket is in one batch at most, so the batch named that holds it is the one its answer goes to.
   const { named, scope } = batchesNamed(repos, word);
   const r = scope.find((b) => b.q?.tickets?.[ticket]) ?? named;
@@ -3311,6 +3352,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
     return say(true, 'done, so it is off your list.');
   }
   if (i.kind === STALLED) return say(true, 'noted: this item goes once a pass runs again; done records nothing.');
+  if (i.kind === PERSON_HOLD) return say(true, 'noted: the next pass reads the mode again, and this item goes once it is off; done records nothing.');
   if (i.kind === 'base-red') return say(true, 'noted: the next pass reads the base again; each hold clears once its check passes there, and this item goes with the last; done records nothing.');
   if (i.kind === 'base-no-ci') return say(true, 'noted: the merge driver reads the base again each loop, and this item goes once its head has a run; done records nothing.');
   if (i.kind === 'ci-red') return say(true, 'noted: this item goes once the alarm closes the issue, when every CI lane on main is green and fresh; done records nothing.');
@@ -3345,9 +3387,17 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
 export function leftText({ word = null, now = Date.now(), repos = loadRepos(now, word) } = {}) {
   const c = scopeOf(repos, word);
   const where = c.named ? ` in ${c.named.name}` : '';
-  const counts = c.scope.filter((x) => !x.error && (x.q || x.asks?.length)).map(needsCount);
-  const n = counts.reduce((a, y) => a + y.shown, 0);
-  const lines = [`desk-q counts ${n} item${n === 1 ? '' : 's'} needing you${where}.${putOffLine({ putOff: counts.reduce((a, y) => a + y.putOff, 0) })}`];
+  const counted = c.scope.filter((x) => !x.error && (x.q || x.asks?.length));
+  const counts = counted.map(needsCount);
+  // Each batch counts its repo's person-use hold; collect lists it once a repo, so it is counted so.
+  const hold = (l) => l.filter((s) => s.item.kind === PERSON_HOLD).length;
+  let n = counts.reduce((a, y) => a + y.shown - hold(y.items), 0);
+  let putOff = counts.reduce((a, y) => a + y.putOff - hold(y.offItems), 0);
+  for (const s of personHoldItems(counted.flatMap((x) => (x.batches ?? [x]).filter((b) => b.q)), now)) {
+    const st = lookupItem(readRegister(s.dir), putOffKey(s.r, s.t, s.item)).status;
+    if (st === 'put_off') putOff++; else if (st !== 'dismissed') n++;
+  }
+  const lines = [`desk-q counts ${n} item${n === 1 ? '' : 's'} needing you${where}.${putOffLine({ putOff })}`];
   for (const r of (c.named ? c.scope : repos).filter((x) => !x.error && x.q && !x.live && (x.rows.length || x.prs.length))) {
     lines.push(`Passes are stopped in ${r.name}, so nothing acts on its answers yet. To resume: ${resumeOf(r)}.`);
   }

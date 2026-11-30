@@ -9,6 +9,9 @@
 //                                    variable's where config §3b "Cloud environment" provides `db`, and
 //                                    the one value desk writes, DESK_CLOUD_ENV, where that row is set
 //   cloud-env.mjs first-start        the first `claude --cloud` start, under the repo's Subscription login
+//   cloud-env.mjs review [--pr]      whether the default branch's committed .claude/settings.json enables
+//                                    the desk plugin, so cloud sessions self-review; --pr opens a PR that
+//                                    enables it, on a branch of its own, never pushing the default branch
 //   cloud-env.mjs smoke [--timeout <minutes>]
 //                                    the cloud smoke, also `node ~/.claude/desk/bin/cloud-smoke.mjs`: a
 //                                    smoke session under that login, its results read from a scratch
@@ -29,7 +32,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { lockfileManager } from './test-scope.mjs';
-import { CLOUD_ENV_VAR } from './cloud-worker.mjs';
+import { CLOUD_ENV_VAR, CLOUD_MARKETPLACE_DIR, CLOUD_REVIEW_PLUGIN, deskReviewEnabled, deskReviewSettings, selfReviewOff } from './cloud-worker.mjs';
 
 export const REGISTRY_MIRROR = 'https://mirror.gcr.io';
 export const SMOKE_FILE = '.desk-cloud-smoke.json';
@@ -210,9 +213,51 @@ export function repoBlock(ghRepo, steps) {
 // sets the environment up (the script's header, `hosts`), so the single environment is taken knowingly.
 export const SHARED_VARS_NOTE = "Every variable set in this environment reaches every desk repo's sessions in it, not only this repo's.";
 
-// The whole script for the checkout at `root` of `ghRepo`.
-export function setupScript(root, ghRepo) {
-  return `#!/bin/bash\n# desk cloud environment setup. One environment serves every desk repo: paste each repo's block, guards and all, one after another.\n# ${SHARED_VARS_NOTE}\n${repoBlock(ghRepo, stepsOf(detect(root)))}\n`;
+// The repo the desk plugin is built from in a cloud container: public, so the setup script clones it
+// with no token.
+export const DESK_SOURCE_REPO = 'bigbenjoman/desk-skills';
+// The block that builds CLOUD_REVIEW_PLUGIN's marketplace at CLOUD_MARKETPLACE_DIR, the `directory`
+// source a repo's `.claude/settings.json` names (cloud-worker.mjs deskReviewSettings). The same for every
+// repo, under its own guards, so an environment that serves several holds it once. A failed clone or
+// build is said and the script goes on: the session then starts without desk-review.
+export const REVIEW_GUARD = `desk plugin ${CLOUD_REVIEW_PLUGIN}`;
+export function reviewBlock() {
+  const dir = q(CLOUD_MARKETPLACE_DIR);
+  return [
+    guardOpen(REVIEW_GUARD),
+    `# Builds the desk plugin at ${CLOUD_MARKETPLACE_DIR}, where a repo's .claude/settings.json enables it for cloud self-review.`,
+    'desk_review_plugin() {',
+    '  local src; src="$(mktemp -d)" || return 0',
+    `  git clone --quiet --depth 1 ${q(`https://github.com/${DESK_SOURCE_REPO}.git`)} "$src/desk-skills" || { echo "desk setup: FAILED: could not clone ${DESK_SOURCE_REPO}, so no desk-review" >&2; return 0; }`,
+    `  node "$src/desk-skills/desk/bin/plugin-build.mjs" ${dir} && echo "desk setup: desk plugin built at ${CLOUD_MARKETPLACE_DIR}" || echo "desk setup: FAILED: the desk plugin build, so no desk-review" >&2`,
+    '}',
+    '( desk_review_plugin )',
+    guardClose(REVIEW_GUARD),
+  ].join('\n');
+}
+
+// The whole script for the checkout at `root` of `ghRepo`; `review` adds reviewBlock after the repo's.
+export function setupScript(root, ghRepo, { review = false } = {}) {
+  return `#!/bin/bash\n# desk cloud environment setup. One environment serves every desk repo: paste each repo's block, guards and all, one after another.\n# ${SHARED_VARS_NOTE}\n${repoBlock(ghRepo, stepsOf(detect(root)))}\n${review ? `${reviewBlock()}\n` : ''}`;
+}
+
+// Whether cloud sessions in `ghRepo` self-review, read from `settingsText`, its default branch's
+// committed `.claude/settings.json` (null where it has none), as `cloud-env.mjs review` prints it:
+// { on, lines } where `lines` are `ON`, or `OFF <why>`, `NEED <what follows>` and `SETTINGS <the file
+// to commit>`, the offer. `openPr` is the URL of an open PR from REVIEW_BRANCH, an earlier offer taken
+// that has not merged: then the last line is `OPEN <url>` in place of the offer, so it is not made again.
+export function reviewCheck(ghRepo, settingsText, openPr = null) {
+  if (deskReviewEnabled(settingsText)) return { on: true, lines: [`ON ${ghRepo}'s .claude/settings.json enables ${CLOUD_REVIEW_PLUGIN}: cloud sessions review their own PRs`] };
+  return {
+    on: false,
+    open: openPr || null,
+    lines: [
+      `OFF ${selfReviewOff(ghRepo)}${settingsText == null ? ' (it has no .claude/settings.json)' : ''}`,
+      'NEED until it does, every cloud PR in it needs a local review try',
+      openPr ? `OPEN ${openPr} enables it and is not merged yet: self-review starts once it merges, so it is not offered again`
+        : `SETTINGS ${JSON.stringify(deskReviewSettings(settingsText))}`,
+    ],
+  };
 }
 
 // ---- hosts and variable names ----------------------------------------------------------------------
@@ -345,7 +390,7 @@ const rowValues = (E, id) => { try { return E.configValues(id) ?? []; } catch { 
 async function main(cmd, args) {
   if (cmd === 'script') {
     const { ghRepo, root, folder } = await repoContext();
-    const text = setupScript(root, ghRepo);
+    const text = setupScript(root, ghRepo, { review: true });
     if (args.includes('--write')) {
       mkdirSync(folder, { recursive: true });
       writeFileSync(join(folder, 'cloud-setup.sh'), text);
@@ -385,8 +430,9 @@ async function main(cmd, args) {
     console.log(`started: ${got.url}`);
     return 0;
   }
+  if (cmd === 'review') return runReview(args);
   if (cmd === 'smoke') return runSmoke(args);
-  console.error('usage: cloud-env.mjs script [--write] | hosts | first-start | smoke [--timeout <minutes>]');
+  console.error('usage: cloud-env.mjs script [--write] | hosts | first-start | review [--pr] | smoke [--timeout <minutes>]');
   return 2;
 }
 
@@ -423,6 +469,47 @@ export async function runSmoke(args = []) {
   for (const l of v.lines) console.log(l);
   console.log(v.ok ? 'cloud smoke passed' : `cloud smoke failed: see ${got.url}`);
   return v.ok ? 0 : 1;
+}
+
+// The branch `review --pr` commits the settings on.
+export const REVIEW_BRANCH = 'desk/enable-cloud-self-review';
+// `cloud-env.mjs review [--pr]`: reviewCheck's lines for this repo's default branch, fetched first. With
+// --pr and the plugin off, the settings are committed on REVIEW_BRANCH in a worktree of their own, cut
+// from origin's default branch, pushed and opened as a PR: the default branch is never pushed. -> exit
+// 0 where it is on or the PR opened, 1 where it is off, 2 where it could not be read or opened.
+async function runReview(args) {
+  const { E, ghRepo, root } = await repoContext();
+  const base = (() => { try { return E.configValue('default-branch'); } catch { return null; } })() ?? 'main';
+  const git = (...a) => spawnSync('git', a, { cwd: root, encoding: 'utf8' });
+  if (git('fetch', '--quiet', 'origin', base).status !== 0) { console.log(`FAIL could not fetch origin/${base}`); return 2; }
+  const shown = git('show', `origin/${base}:.claude/settings.json`);
+  // An earlier `--pr` whose PR is still open: named, and nothing pushed again.
+  const listed = spawnSync('gh', ['pr', 'list', '--repo', ghRepo, '--head', REVIEW_BRANCH, '--state', 'open', '--json', 'url', '-q', '.[0].url'], { cwd: root, encoding: 'utf8' });
+  const check = reviewCheck(ghRepo, shown.status === 0 ? shown.stdout : null, listed.status === 0 ? listed.stdout.trim() : null);
+  for (const l of check.lines) console.log(l);
+  if (check.on || check.open || !args.includes('--pr')) return check.on || check.open ? 0 : 1;
+  if (listed.status !== 0) { console.log(`FAIL could not read whether ${REVIEW_BRANCH} already has an open PR: ${(listed.stderr || '').trim()}`); return 2; }
+  const wt = join(E.repoConfigDir(), 'enable-cloud-self-review');
+  const run = (cmd, a, cwd = wt) => { const r = spawnSync(cmd, a, { cwd, encoding: 'utf8' }); if (r.status !== 0) throw new Error(`${cmd} ${a[0]}: ${(r.stderr || r.stdout).trim()}`); return r.stdout.trim(); };
+  try {
+    run('git', ['worktree', 'add', '-B', REVIEW_BRANCH, wt, `origin/${base}`], root);
+    mkdirSync(join(wt, '.claude'), { recursive: true });
+    writeFileSync(join(wt, '.claude', 'settings.json'), deskReviewSettings(shown.status === 0 ? shown.stdout : null));
+    run('git', ['add', '.claude/settings.json']);
+    run('git', ['commit', '--quiet', '-m', `chore(cloud): enable ${CLOUD_REVIEW_PLUGIN} so cloud sessions self-review`]);
+    // A branch left from an earlier offer whose PR was closed is replaced: it holds only this commit.
+    run('git', ['push', '--quiet', '--force-with-lease', '-u', 'origin', `${REVIEW_BRANCH}:${REVIEW_BRANCH}`]);
+    const url = run('gh', ['pr', 'create', '--repo', ghRepo, '--base', base, '--head', REVIEW_BRANCH, '--draft',
+      '--title', `chore(cloud): enable ${CLOUD_REVIEW_PLUGIN} for cloud self-review`,
+      '--body', `Enables the desk plugin in this repo's committed \`.claude/settings.json\`, so a cloud session reviews its own PR with desk-review, instead of every cloud PR needing a local review try.\n\nThe marketplace is a \`directory\` source at \`${CLOUD_MARKETPLACE_DIR}\`, which the cloud environment's setup script builds (desk-setup's *Cloud environment* step), not a path on any one computer.`]);
+    console.log(`PR ${url}`);
+    return 0;
+  } catch (e) {
+    console.log(`FAIL ${e.message}`);
+    return 2;
+  } finally {
+    spawnSync('git', ['worktree', 'remove', '--force', wt], { cwd: root });
+  }
 }
 
 export const runMain = (fn) => fn().then((c) => process.exit(c), (e) => { console.error(e.message); process.exit(1); });

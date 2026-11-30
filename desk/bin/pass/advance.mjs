@@ -528,9 +528,9 @@ export function* decideAdvance(s) {
         yield say(t.key, 'parked', `${t.key}: ${why}`);
       } else if (stop?.fail) {
         const code = yield { type: 'exit-code', key: t.key };
-        yield { type: 'fail', key: t.key, why: `killed before it finished (${killed}), with no marker and no open PR on ${t.branch} (${workerEnd(log.text)}, ${exitText(code)}). ${stop.fail}`, tail: ` — check ${log.path}` };
+        yield { type: 'fail', key: t.key, why: `killed before it finished (${killed}), with no marker and no open PR on ${t.branch} (${workerEnd(log.text)}, ${exitText(code)}). ${stop.fail}`, tail: ` — check ${log.path}`, killed: true };
       } else if (stop?.park) {
-        yield { type: 'park', key: t.key, question: stop.park };
+        yield { type: 'park', key: t.key, question: stop.park, killed: true };
         yield say(t.key, 'parked', `${t.key}: ${stop.park}`);
       } else if (hostFault(log.text)) {
         // Stopped when the computer could not run commands: the host's fault, not the ticket's.
