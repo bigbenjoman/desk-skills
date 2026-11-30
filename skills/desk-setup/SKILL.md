@@ -220,6 +220,10 @@ location: a path only, never the token.
 - A `JOBKEY` line from `desk-env drift` names a §4 Pre-merge steps item keyed to a CI job that runs
   several steps. Offer the item it proposes, keyed to the step instead, whether or not the user asked
   to change the row.
+- **When the user changes §4 Tracker** (`jira` to `none`, or the other way), run
+  `desk-env tracker-change <old> <new>` before writing the row and tell the user every line it
+  prints: how many tickets in flight came in under the old row, and that they keep working (an
+  `issue-<n>` ticket's PR still closes its issue). It prints nothing when no ticket is affected.
 - Re-detect §4 GitHub and CI on every re-run (protection and required checks change) and show any
   difference as a before/after.
 - Run §4 step 1 (the deny-only plan) on every re-run; it is a no-op when nothing is missing.
