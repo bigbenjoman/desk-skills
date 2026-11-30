@@ -309,7 +309,7 @@ env = cloudWorld({ 'CL-5': CLOUD('CL-5') }, { trusted: ['b'], fallbackOn: false,
 writeFileSync(config, `${readFileSync(config, 'utf8')}| Switch to the fallback login at % | \`100\` | \`95\` |\n`);
 out = pass(env);
 t('issue-1894 AC2 with the default past its switch and the fallback unusable, no cloud session starts', `${cloudCalls().length} ${row('CL-5').start_place?.where} ${on('CL-5')}`, '0 local b');
-t('issue-1894 AC2 and one line says why', /cloud sessions: none starts this pass, default login b is at 98% of the 7-day .*past the switch to the fallback at 95%, and fallback login c has not answered the folder-trust dialog.*so its cloud-eligible tickets run on this computer/.test(out), true);
+t('issue-1894 AC2 and one line says why', /cloud sessions: none starts this pass, default login b is at 98% of the weekly usage limit, past the switch to the fallback at 95% until .*, and fallback login c has not answered the folder-trust dialog.*so its cloud-eligible tickets run on this computer/.test(out), true);
 // While new work runs on the default, a cloud ticket starts there as before.
 env = cloudWorld({ 'CL-6': CLOUD('CL-6') }, { fallbackOn: false });
 out = pass(env);
