@@ -5938,7 +5938,10 @@ function spawnCloud(t, pick) {
     ...(cloudEnvRow ? { env: cloudEnvRow.name } : {}), ...(!f && cloudEnvRow && needs?.browser ? { shots } : {}) })}`, ...fixStarted(t));
   if (!t.spawned_at) q('set', t.key, `spawned_at=${started}`);
   refreshDelivered(t, refreshed);
-  report.spawned.push(`${t.key} in a cloud session on ${who}: ${s.url}${f ? ` (${tryLabel(f)} on PR #${f.pr}, its own session gone${relayLabel(relay)})` : ''}${refreshed.line}`);
+  // While this pass starts new local work on the fallback, a cloud session still starts on the
+  // subscription's account (repoLogin's `fallback: false`), so its line says why it names that login.
+  const stays = ON_FALLBACK && !sameLogin(login, FALLBACK_LOGIN) ? `, the subscription's account: cloud sessions stay on it and do not take fallback login ${FALLBACK_LOGIN.name}` : '';
+  report.spawned.push(`${t.key} in a cloud session on ${who}${stays}: ${s.url}${f ? ` (${tryLabel(f)} on PR #${f.pr}, its own session gone${relayLabel(relay)})` : ''}${refreshed.line}`);
   cloudSpawned += 1;
   runningKeys.add(t.key);
   cloudKeys.add(t.key);

@@ -622,7 +622,19 @@ rm -f "$T/cloud-sent" "$T/cloud-send-login"
 out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-cl.md" node "$B/pass.mjs" 2>&1)
 check "issue-1553 a cloud session's retry follow-up is sent on the login it started on" '[ "$(field CW-12 cloud.retried_at)" != null ] && [ "$(cat "$T/cloud-send-login" 2>/dev/null)" = "$HOME/.claude-logins/b" ]'
 rm -f "$T/cloud-sent" "$T/cloud-send-login" "$T/state-cl/eta.jsonl"
-q set CW-12 state=done; rm -rf "$HOME/.claude-logins/b"
+q set CW-12 state=done
+# issue-1890 AC3: b, the default, is at its limit and c is the fallback, so the pass starts new local work
+# on c. A cloud session still starts on b, the subscription's account, and its line says it does not take
+# the fallback.
+mkdir -p "$HOME/.claude-logins/c" "$T/usage-fb"; cp "$HOME/.claude.json" "$HOME/.claude-logins/c/.claude.json"
+printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `default` | `~/.claude` | `unused` |\n| `claude` | `b` | `~/.claude-logins/b` | `default` |\n| `claude` | `c` | `~/.claude-logins/c` | `fallback` |\n' > "$T/subs-fb.md"
+node -e 'const r = Math.round(Date.now() / 1000); console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: {
+  five_hour: { utilization: 1, resetsAt: r + 3600 }, seven_day: { utilization: 0.1, resetsAt: r + 86400 } } } }))' > "$T/usage-fb/probe.b.log"
+cloud_ticket CW-40; rm -f "$T/cloud-login"
+out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
+check "issue-1890 AC3 with new work on the fallback, a cloud session still starts on the subscription's login" 'echo "$out" | grep -qF "login: new workers start on fallback login c" && [ "$(cat "$T/cloud-login" 2>/dev/null)" = "$HOME/.claude-logins/b" ] && [ "$(field CW-40 state)" = "\"running\"" ]'
+check "issue-1890 AC3 and its spawn line says cloud sessions stay on that account and do not take the fallback" 'echo "$out" | grep -qF "CW-40 in a cloud session on b@example.com (login b), the subscription'"'"'s account: cloud sessions stay on it and do not take fallback login c: https://claude.ai/code/"'
+q set CW-40 state=done; q set-batch login_fallback=null; rm -rf "$HOME/.claude-logins/b" "$HOME/.claude-logins/c" "$T/usage-fb"
 # #1564: a cloud session takes none of the batch's local slots, only one of §3b "Cloud sessions at once".
 # The whole pass, so its loop goes on past a local ticket with no slot to the cloud one behind it.
 export DESK_QUEUE="$T/queue-cs.json"
