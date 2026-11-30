@@ -29,8 +29,17 @@
 // one at a time, in the order they arrived; another repo's do not wait. Each command's exit maps to
 // the status (0 200, 10 202, 11 409, anything else 500), and the body is { exit, stdout, stderr }.
 // Every command run is appended to ~/.desk-autopilot/ui/audit.jsonl with its free text redacted.
-//   POST /api/repos/<slug>/tickets/<KEY>/record {action, text?, batch?}   needs-you.mjs record <batch> <KEY> <action> [text]
-//   POST /api/repos/<slug>/tickets/<KEY>/answer {text, approve?}  answer.mjs <KEY> [--approve] <text>
+//   POST /api/repos/<slug>/tickets/<KEY>/record {action, text?, batch?, confirm?}   needs-you.mjs record <batch> <KEY> <action> [text]
+//                                 a base-push item's approve grants the whole batch, so it needs confirm,
+//                                 the repo's name as typed; anything else is 400 and runs nothing
+//   POST /api/repos/<slug>/tickets/<KEY>/answer {text, approve?, digest?}  answer.mjs <KEY> [--approve] <text>
+//                                 an approval sends digest, the SHA-256 (hex) of the exact text it approves, so
+//                                 a text of any length fits the body cap; one the park no longer holds is 409
+//                                 and runs nothing
+//   POST /api/repos/<slug>/batch/approve {grant, confirm, batch}  queue.mjs set-batch approved.<grant>=true on that
+//                                 batch's queue (batch as needs-you names it); grant is merge, confirm the
+//                                 repo's name as typed: any other is 400 and runs nothing. A merge grant the
+//                                 config does not let the batch take, or one it has already, is 409
 //   POST /api/repos/<slug>/tickets/<KEY>/undo-not-now {}          not-now.mjs clear "<question>", in that batch's
 //                                 state: the newest entry the not-now register holds for <KEY>, put off in
 //                                 the last UNDO_MS; none is 400 and runs nothing
@@ -47,6 +56,9 @@
 // checkout and cached for 30 s, its HTML sanitised here; or why it can't be (no Jira site, a refused token).
 //
 // The Inbox: GET /api/inbox is needs-you.mjs list --json --no-settle, which writes nothing, with
+// `grants` ({ <batch as needs-you names it>: { merge: 'config' | 'batch' | 'ask' | 'off' } }: whether its
+// green PRs merge by the config, by the batch's grant, could on a grant, or never), each action the record
+// route takes only with the repo's name typed marked confirm: 'typed', and
 // `settled_at` (the last settling list's time), `github` (what the last check of GitHub found:
 // { ok } or { ok: false, reason: 'down' | 'signin', detail }), `next_pass_at` / `next_checkin_at`, and
 // `recorded`: the answers needs-you's records log holds from the last RECORDED_MS, wherever they were
@@ -166,6 +178,24 @@ const MAX_WRITE_BODY = 6 * MAX_TEXT + 1024;
 const WRITE_TIMEOUT_MS = 5 * 60 * 1000;
 const READ_TIMEOUT_MS = 60 * 1000;
 const WRITES = { record: 'needs-you.mjs', answer: 'answer.mjs', 'undo-not-now': 'not-now.mjs' };
+// The batch-wide approvals the batch route sets (queue.mjs set-batch approved.<grant>=true). Only merge,
+// which mergeGrantState checks first; a base push's grant is needs-you's record, below.
+const GRANTS = new Set(['merge']);
+const GRANT_FIELDS = new Set(['grant', 'confirm', 'batch']);
+// An answer that grants its whole batch, and so needs the repo's name typed: a base push's approve.
+const grantsBatch = (item, action) => item.kind === 'base-push' && action === 'approve';
+// A batch's merge grant, as the Inbox offers it: 'config' or 'batch' where its green PRs merge already,
+// 'ask' where a batch grant would let them, 'off' where the config never does.
+// `why` is the config's reason, as mergeGrant gives it.
+function mergeGrantState(r) {
+  const perm = (id) => E.repoPermission(r.slug, id);
+  const now = E.mergeGrant(r.q, perm);
+  if (now.by) return { state: now.by, why: now.why };
+  return { state: E.mergeGrant({ ...r.q, approved: { ...(r.q?.approved ?? {}), merge: true } }, perm).by ? 'ask' : 'off', why: now.why };
+}
+// The repo's name typed as confirm, for a write that grants a whole batch; anything else is refused.
+const typedRefusal = (confirm, repo, what) => (confirm === repo ? null
+  : { refuse: [400, 'confirm', `${what} in ${repo}'s batch, so it needs ${repo} typed exactly to confirm. Nothing ran.`] });
 const STATUS = { 0: 200, 10: 202, 11: 409 };
 const binDir = () => (testHome() && process.env.DESK_UI_TEST_BIN) || HERE;
 const auditFile = () => join(logDir(), 'audit.jsonl');
@@ -414,7 +444,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // so needs-you records it there and not against an archived copy elsewhere.
   // `batch`, where sent, is the item's own batch as the list names it: two batches can list one key
   // (each held on the usage limit lists usage-limit), and the answer goes to the one shown.
-  async function planRecord(repo, key, { action, text, batch }) {
+  async function planRecord(repo, key, { action, text, batch, confirm }) {
     const at = { env: E.otherRepoEnv() };
     const listed = await run(join(HERE, 'needs-you.mjs'), ['list', '--json', '--no-settle', repo], at, READ_TIMEOUT_MS);
     let items;
@@ -423,11 +453,15 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const offered = [...new Set(items.flatMap((i) => i.actions.map((a) => a.action)))];
     const item = items.find((i) => i.actions.some((a) => a.action === action));
     if (!item) return { refuse: [400, 'action', `${repo} ${key} does not offer ${action}${offered.length ? ` (it offers ${offered.join(', ')})` : ': nothing there needs you'}.`] };
+    // needs-you records a base push's approve for every later pass of the batch.
+    const grants = grantsBatch(item, action);
+    if (grants) { const no = typedRefusal(confirm, repo, 'Approving the base push lets every later sync run without asking'); if (no) return no; }
+    if (!grants && confirm !== undefined) return { refuse: [400, 'confirm', 'Only an answer that grants a whole batch is confirmed by typing. Nothing ran.'] };
     const free = text === undefined ? [] : [text];
     return { args: ['record', item.batch, key, action, ...free], shown: ['record', item.batch, key, action, ...free.map(() => '<redacted>')], at };
   }
   // The batch holding the ticket is batches.mjs's batchHolding, which prefers a live copy to an archived one.
-  async function planAnswer(Q, batches, slug, repo, key, { text, approve }) {
+  async function planAnswer(Q, batches, slug, repo, key, { text, approve, digest: seen }) {
     const B = await import('./batches.mjs');
     let held;
     try { held = B.batchHolding(key, slug); } catch (e) { return { refuse: [409, 'ticket', e.message] }; }
@@ -437,7 +471,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     // What answer.mjs answers: a parked ticket's question or a triage question still open.
     if (!(t.state === 'parked' || (t.open_questions ?? 0) > 0)) return { refuse: [400, 'answer', `${repo} ${key} has no question to answer.`] };
     const { approveOf } = await import('./batch-state.mjs');
-    if (approve && !approveOf(t)) return { refuse: [400, 'approve', `${repo} ${key} has no write awaiting approval.`] };
+    const awaiting = approve ? approveOf(t) : null;
+    if (approve && !awaiting) return { refuse: [400, 'approve', `${repo} ${key} has no write awaiting approval.`] };
+    // An approval is of the text the window showed: a park re-written since is read again, not approved.
+    if (approve && createHash('sha256').update(awaiting.body).digest('hex') !== seen) return { refuse: [409, 'approve', `${repo} ${key}'s text awaiting approval changed since it was shown. Read the new text, then approve it.`] };
     let at;
     try { at = Q.checkoutOf(r, 'answer it'); } catch (e) { return { refuse: [409, 'checkout', e.message] }; }
     const flag = approve ? ['--approve'] : [];
@@ -478,11 +515,21 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (text !== undefined && (typeof text !== 'string' || text.length > MAX_TEXT)) return refuse(res, 400, 'text', `The text must be a string of at most ${MAX_TEXT} characters.`);
     if (kind === 'record' && (typeof body.action !== 'string' || !VERB.test(body.action) || NOT_HERE.has(body.action))) return refuse(res, 400, 'action', 'That action is not one this route records.');
     if (kind === 'record' && body.batch !== undefined && (typeof body.batch !== 'string' || body.batch.length > 200)) return refuse(res, 400, 'batch', 'The batch must be the item\'s batch as the list names it.');
+    if (body.confirm !== undefined && (kind !== 'record' || typeof body.confirm !== 'string' || body.confirm.length > 200)) return refuse(res, 400, 'confirm', 'Only a record that grants a whole batch takes confirm, the repo\'s name as typed.');
     if (kind === 'answer') {
       if (typeof text !== 'string' || !text.trim()) return refuse(res, 400, 'text', 'An answer needs its text.');
       if (ANSWER_FLAGS.has(text)) return refuse(res, 400, 'text', 'That text reads as one of answer.mjs\'s flags.');
       if (body.approve !== undefined && typeof body.approve !== 'boolean') return refuse(res, 400, 'approve', 'approve is true or false.');
+      if (body.approve && !(typeof body.digest === 'string' && /^[0-9a-f]{64}$/.test(body.digest))) return refuse(res, 400, 'digest', 'An approval sends digest, the SHA-256 (hex) of the exact text it approves.');
+      if (!body.approve && body.digest !== undefined) return refuse(res, 400, 'digest', 'Only an approval takes digest, the hash of the text it approves.');
     }
+    return runPlanned(res, path, slug, kind, WRITES[kind], ({ Q, batches, repo }) => (kind === 'record' ? planRecord(repo, key, body)
+      : kind === 'undo-not-now' ? planUndo(batches, repo, key) : planAnswer(Q, batches, slug, repo, key, body)));
+  }
+
+  // One write in the repo's lane: `plan` reads desk's state in its turn and gives { args, shown, at,
+  // extra? } to run `file` with, or { refuse }. The command's exit is the status; every run is audited.
+  async function runPlanned(res, path, slug, label, file, plan) {
     let done;
     try {
       const first = await loadAll();
@@ -493,16 +540,39 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         const batches = all.filter((r) => r.slug === slug);
         // needs-you names a repo by its name, the standing batch's.
         const repo = (batches.find((r) => r.batch == null) ?? batches[0]).repo;
-        const plan = kind === 'record' ? await planRecord(repo, key, body)
-          : kind === 'undo-not-now' ? await planUndo(batches, repo, key) : await planAnswer(Q, batches, slug, repo, key, body);
-        if (plan.refuse) return plan;
-        const ran = await run(join(binDir(), WRITES[kind]), plan.args, plan.at);
-        audit(path, [WRITES[kind], ...plan.shown], ran.exit);
+        const p = await plan({ Q, batches, repo });
+        if (p.refuse) return p;
+        const ran = await run(join(binDir(), file), p.args, p.at);
+        audit(path, [file, ...p.shown], ran.exit, p.extra);
         return { ran };
       });
-    } catch (e) { console.error(`desk-ui: ${kind}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+    } catch (e) { console.error(`desk-ui: ${label}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     if (done.refuse) return refuse(res, ...done.refuse);
     return send(res, STATUS[done.ran.exit] ?? 500, done.ran);
+  }
+
+  // POST …/batch/approve: a grant for one batch, only once the repo's name is typed as confirm. The
+  // window's own check is not trusted: the typed text is checked here, against desk's state read in turn.
+  async function grantBatch(req, res, path, slugPart, query) {
+    const body = await jsonOnly(req, res, query, GRANT_FIELDS);
+    if (!body) return;
+    let slug;
+    try { slug = decodeURIComponent(slugPart); } catch { return refuse(res, 400, 'repo', 'That is not a configured repo.'); }
+    const { grant, confirm, batch } = body;
+    if (typeof grant !== 'string' || !GRANTS.has(grant)) return refuse(res, 400, 'grant', `grant is one of ${[...GRANTS].join(', ')}.`);
+    if (typeof confirm !== 'string' || confirm.length > 200) return refuse(res, 400, 'confirm', 'confirm is the repo\'s name, as typed.');
+    if (typeof batch !== 'string' || batch.length > 200) return refuse(res, 400, 'batch', 'The batch must be the batch as the Inbox names it.');
+    return runPlanned(res, path, slug, 'grant', 'queue.mjs', ({ batches, repo }) => {
+      const no = typedRefusal(confirm, repo, 'This lets desk merge every green PR');
+      if (no) return no;
+      const r = batches.find((b) => b.word === batch);
+      if (!r) return { refuse: [400, 'batch', `${repo} has no batch ${batch}.`] };
+      if (!r.q) return { refuse: [409, 'batch', `${r.name}'s queue could not be read, so nothing ran.`] };
+      const { state, why } = mergeGrantState(r);
+      if (state !== 'ask') return { refuse: [409, 'grant', state === 'off' ? `A batch grant would not let desk merge here: ${why}. Nothing ran.` : `${r.name} merges its green PRs already: ${why}. Nothing ran.`] };
+      const args = ['set-batch', `approved.${grant}=true`];
+      return { args, shown: args, at: { env: { ...E.otherRepoEnv(), DESK_QUEUE: r.queuePath, DESK_AUTOPILOT_STATE: r.stateDir } }, extra: { batch: r.word } };
+    });
   }
 
   // A repo's required, advisory and known flaky checks (§4), by name, as the PR & CI tab labels them.
@@ -589,7 +659,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const { readRecords } = await import('./needs-you.mjs');
       const recorded = readRecords({ since: now - RECORDED_MS }).slice(-MAX_RECORDED)
         .map(({ at, batch, key, action, line }) => ({ at, batch, key, action, line }));
-      return send(res, 200, { ...list, settled_at: inboxState.settledAt, github: inboxState.github,
+      const grants = {};
+      for (const r of all) {
+        if (!r.q || r.error) continue;
+        try { grants[r.word] = { merge: mergeGrantState(r).state }; } catch { /* a grant that cannot be read is offered nowhere */ }
+      }
+      // An action the record route takes only with the repo's name typed says so, as confirm: 'typed'.
+      const items = (list.items ?? []).map((i) => ({ ...i, actions: (i.actions ?? []).map((a) => (grantsBatch(i, a.action) ? { ...a, confirm: 'typed' } : a)) }));
+      return send(res, 200, { ...list, items, grants, settled_at: inboxState.settledAt, github: inboxState.github,
         next_pass_at: iso(passes.length ? Math.min(...passes) : null), next_checkin_at: iso(await nextCheckinOf(all.map((r) => r.slug), now)), recorded });
     } catch (e) { console.error(`desk-ui: inbox: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
@@ -838,6 +915,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (!s || !same(String(req.headers[LOAD_HEADER] ?? ''), s.load)) return refuse(res, 401, 'unauthorized', 'Not signed in.');
       const w = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/(record|answer|undo-not-now)$/);
       if (w) return method === 'POST' ? write(req, res, path, w[3], w[1], w[2]) : refuse(res, 405, 'method', 'POST only.');
+      const g = path.match(/^\/api\/repos\/([^/]+)\/batch\/approve$/);
+      if (g) return method === 'POST' ? grantBatch(req, res, path, g[1], query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/terminal') return method === 'POST' ? openFolder(req, res, query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/sessions') {
         if (method === 'POST') return startConversation(req, res, query);

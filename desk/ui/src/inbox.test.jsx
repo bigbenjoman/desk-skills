@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Inbox, KIND_TIPS, recordCommand, Tabs } from './inbox.jsx';
@@ -1004,5 +1005,195 @@ describe('items that answer differently', () => {
         expect(detail().querySelector('[data-runs]').textContent).toBe(`Runs: node ~/.claude/desk/bin/needs-you.mjs record studia-web ${f.key} ${a}${field ? " 'go on'" : ''}`);
       }
     }
+  });
+});
+
+// ---- A parked write approved as written, and a batch grant behind a typed confirmation
+const GATE_TEXT = 'The fix is in PR #12.\nIt ships with the next release.';
+const SV3844_GATE = item('SV-3844', 'studia-web', 2, { question: 'SV-3844 parked before posting to Jira: approve this exact text.',
+  approve: { kind: 'jira-comment', target: 'SV-3844', body: GATE_TEXT } });
+const SV3901 = item('base-push', 'studia-web', 6, { id: 'studia-web:base-push:base-push', kind: 'base-push', ticket: null,
+  question: 'epic/SV-3890 is behind main, and config §3 batch-base-push is "ask", so no pass merges main into it: approve it once for this batch',
+  actions: [{ action: 'approve', recommended: true, why: 'it is only code: the next pass merges main into epic/SV-3890 and pushes it', note: null, needs_text: false, confirm: 'typed' }, notNow] });
+const green = (n) => item(`SV-${3950 + n}`, 'studia-web', 10 - n, { kind: 'pr', id: `studia-web:SV-${3950 + n}:pr`, pr: 3110 + n, cause: 'acme__studia-web:pr-green:',
+  question: `#${3110 + n} has all 14 checks green, and desk may not merge in this repo. Merge it on GitHub; the ticket is then done.`,
+  actions: [{ action: 'done', recommended: true, why: 'once it has merged', note: null, needs_text: false }, notNow] });
+const GREENS = Array.from({ length: 9 }, (_, n) => green(n));
+const dialog = () => screen.queryByRole('dialog');
+
+describe('approving a parked write', () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(at(10, 14)); });
+  afterEach(() => { vi.useRealTimers(); });
+  // The lone item opens in the detail once the list has read; wait for its gate before pressing it.
+  const openGate = async () => {
+    const s = await open({ list: listOf([SV3844_GATE]) });
+    await waitFor(() => expect(detail().querySelector('[data-gate]')).toBeTruthy());
+    return s;
+  };
+
+  it('AC1 the block shows verbatim in mono with Copy, the caption, Approve this Jira comment ⏎ and Answer instead…', async () => {
+    await openGate();
+    const gate = detail().querySelector('[data-gate]');
+    expect([gate.querySelector('pre').textContent, gate.querySelector('pre').className.includes('font-mono')]).toEqual([GATE_TEXT, true]);
+    expect(within(gate).getByRole('button', { name: 'Copy the exact text' })).toBeTruthy();
+    expect(within(gate).getByText('This is the exact text that will be posted.')).toBeTruthy();
+    const primary = button(/^Approve this Jira comment/);
+    expect([primary.textContent, primary.className.includes('bg-primary')]).toEqual(['Approve this Jira comment⏎', true]);
+    expect(button('Answer instead…').className).toContain('bg-background');
+    expect(within(detail()).queryAllByRole('radio')).toEqual([]);
+    fireEvent.click(button('Answer instead…'));
+    expect(within(detail()).getAllByRole('radio').map((r) => r.value)).toEqual(['resume', 'not-now']);
+  });
+
+  it('AC2 Approve runs answer.mjs --approve for SV-3844, reads "Approving…", and locks the block and buttons until it exits', async () => {
+    const s = await openGate();
+    let exit;
+    s.write = new Promise((r) => { exit = r; });
+    fireEvent.click(button(/^Approve this Jira comment/));
+    // The approval names the text by its SHA-256, so a write of any length fits the route's body cap.
+    const digest = createHash('sha256').update(GATE_TEXT).digest('hex');
+    await waitFor(() => expect(s.posts).toEqual([{ url: '/api/repos/acme__studia-web/tickets/SV-3844/answer', body: { text: 'Approved. Post it exactly as shown.', approve: true, digest } }]));
+    expect(detail().querySelector('[data-runs]').textContent).toBe("Runs: node ~/.claude/desk/bin/answer.mjs SV-3844 --approve 'Approved. Post it exactly as shown.'");
+    expect(button(/Approving…/).disabled).toBe(true);
+    expect([button('Copy the exact text').disabled, button('Answer instead…').disabled]).toEqual([true, true]);
+    await act(async () => { exit(json({ exit: 0, stdout: 'SV-3844: answer recorded\n', stderr: '' })); });
+  });
+
+  it('AC3 exit 0 reads "✓ Approved at 10:14. The worker posts exactly this text at its next pass." and the block stays, read only', async () => {
+    const s = await open({ list: listOf([SV3844_GATE, ...ITEMS.slice(1, 2)]) });
+    const stillParked = 'SV-3844: answer recorded in its briefing. It is STILL PARKED — the orchestrator decides whether it resumes.';
+    s.answer = { exit: 0, stdout: `${stillParked}\n`, stderr: '' };
+    fireEvent.click(row('SV-3844'));
+    fireEvent.click(button(/^Approve this Jira comment/));
+    const done = await waitFor(() => { const n = detail().querySelector('[data-approved] [role="status"]'); expect(n).toBeTruthy(); return n; });
+    expect(done.textContent).toBe('✓Approved at 10:14. The worker posts exactly this text at its next pass.');
+    // answer.mjs's own line says the ticket stays parked: it shows as written, under the status.
+    expect(detail().querySelector('[data-approved] [data-record-line]').textContent).toBe(stillParked);
+    expect(detail().querySelector('[data-gate] pre').textContent).toBe(GATE_TEXT);
+    expect([within(detail()).queryByRole('button', { name: /^Approve this/ }), within(detail()).queryByRole('button', { name: 'Answer instead…' })]).toEqual([null, null]);
+  });
+
+  it('AC4 exit 11 shows the stdout as written in an alert, the block stays, and Choose another answer focuses the options', async () => {
+    const s = await openGate();
+    const refusal = "SV-3844's park changed at 10:13: its worker rewrote the comment. Read the new text, then approve it.";
+    s.answer = { exit: 11, stdout: `${refusal}\n`, stderr: '' };
+    s.status = 409;
+    fireEvent.click(button(/^Approve this Jira comment/));
+    const alert = await within(detail()).findByRole('alert');
+    expect([alert.querySelector('pre').textContent, within(alert).getByText("Desk didn't record that. Nothing was posted.") != null]).toEqual([refusal, true]);
+    expect(detail().querySelector('[data-gate] pre').textContent).toBe(GATE_TEXT);
+    fireEvent.click(within(alert).getByRole('button', { name: 'Choose another answer' }));
+    await waitFor(() => expect(document.activeElement).toBe(radio(/resume/)));
+  });
+
+  it('a text the park no longer holds is refused, and the list is read again so the new text shows', async () => {
+    const s = await openGate();
+    const rewritten = `${GATE_TEXT}\nOne more line the worker added.`;
+    s.list = listOf([{ ...SV3844_GATE, approve: { ...SV3844_GATE.approve, body: rewritten } }]);
+    s.answer = { error: { code: 'approve', message: "studia-web SV-3844's text awaiting approval changed since it was shown. Read the new text, then approve it." } };
+    s.status = 409;
+    const reads = s.calls.length;
+    fireEvent.click(button(/^Approve this Jira comment/));
+    await waitFor(() => expect(s.calls.length).toBe(reads + 1));
+    expect(s.calls.at(-1)).toBe('/api/inbox?settle=0');
+    await waitFor(() => expect(detail().querySelector('[data-gate] pre').textContent).toBe(rewritten));
+  });
+});
+
+describe('a grant for a whole batch', () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(at(10, 14)); });
+  afterEach(() => { vi.useRealTimers(); });
+  const grants = { 'studia-web': { merge: 'ask' } };
+  const openGrant = async (more = {}) => {
+    const s = await open({ list: listOf(GREENS, { grants, ...more }) });
+    // Nine greens share one cause, so they fold into one group row: open it to reach SV-3950's own row.
+    fireEvent.click(screen.getByRole('button', { name: 'Expand the group' }));
+    fireEvent.click(row('SV-3950'));
+    fireEvent.click(radio(/^grant merging for this batch/));
+    const b = button(/^Grant merging for this batch…/);
+    b.focus();
+    fireEvent.click(b);
+    return { s, opener: b };
+  };
+
+  it('AC5 the base push SV-3901 runs needs-you\'s approve for its batch once studia-web is typed, under the same states', async () => {
+    const s = await open({ list: listOf([SV3901, ...ITEMS.slice(1, 2)]) });
+    fireEvent.click(row('base-push'));
+    fireEvent.click(radio(/^approve for this batch/));
+    expect(detail().querySelector('[data-runs]').textContent).toBe('Runs: node ~/.claude/desk/bin/needs-you.mjs record studia-web base-push approve');
+    fireEvent.click(button(/^Approve for this batch…/));
+    expect(within(dialog()).getByRole('heading').textContent).toBe("Let studia-web's batch push its base without asking?");
+    fireEvent.change(within(dialog()).getByLabelText('Type studia-web to confirm'), { target: { value: 'studia-web' } });
+    let exit;
+    s.write = new Promise((r) => { exit = r; });
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Approve for this batch' }));
+    expect(s.posts).toEqual([{ url: '/api/repos/acme__studia-web/tickets/base-push/record', body: { action: 'approve', batch: 'studia-web', confirm: 'studia-web' } }]);
+    expect([dialog(), button(/Approving…/).disabled]).toEqual([null, true]);
+    const line = 'studia-web base-push: base sync approved for the batch (approved.base_push on its queue): the next pass merges the base up to date, and every later sync runs without asking.';
+    await act(async () => { exit(json({ exit: 0, stdout: `${line}\n`, stderr: '' })); });
+    const done = detail().querySelector('[data-approved]');
+    expect([done.querySelector('[role="status"]').textContent, done.querySelector('[data-record-line]').textContent]).toEqual(['✓Approved at 10:14.', line]);
+  });
+
+  it('AC6 granting merging opens the dialog with its title, 9 PRs, the field, Keep asking each time focused and Grant for this batch off', async () => {
+    await openGrant();
+    const d = dialog();
+    expect([d.getAttribute('aria-modal'), within(d).getByRole('heading').textContent]).toEqual(['true', "Let desk merge every green PR in studia-web's batch?"]);
+    expect(within(d).getByText('9 PRs now, and any that turn green later in this batch.')).toBeTruthy();
+    expect(within(d).getByLabelText('Type studia-web to confirm').value).toBe('');
+    expect(document.activeElement).toBe(within(d).getByRole('button', { name: 'Keep asking each time' }));
+    expect(within(d).getByRole('button', { name: 'Grant for this batch' }).disabled).toBe(true);
+  });
+
+  it('a green PR in a batch whose merge no grant would allow offers no grant', async () => {
+    await open({ list: listOf(GREENS, { grants: { 'studia-web': { merge: 'off' } } }) });
+    fireEvent.click(screen.getByRole('button', { name: 'Expand the group' }));
+    fireEvent.click(row('SV-3950'));
+    expect(within(detail()).queryByRole('radio', { name: /^grant merging/ })).toBeNull();
+  });
+
+  it('AC7 Grant for this batch is enabled only once studia-web is typed exactly', async () => {
+    await openGrant();
+    const field = within(dialog()).getByLabelText('Type studia-web to confirm');
+    const go = () => within(dialog()).getByRole('button', { name: 'Grant for this batch' }).disabled;
+    fireEvent.change(field, { target: { value: 'studia-we' } });
+    expect(go()).toBe(true);
+    fireEvent.change(field, { target: { value: 'Studia-web' } });
+    expect(go()).toBe(true);
+    fireEvent.change(field, { target: { value: 'studia-web' } });
+    expect(go()).toBe(false);
+  });
+
+  it('AC8 Grant for this batch runs queue.mjs set-batch approved.merge for studia-web\'s batch and shows its output as written', async () => {
+    const { s } = await openGrant();
+    s.answer = { exit: 0, stdout: 'batch: approved.merge=true\n', stderr: '' };
+    fireEvent.change(within(dialog()).getByLabelText('Type studia-web to confirm'), { target: { value: 'studia-web' } });
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Grant for this batch' }));
+    expect(s.posts).toEqual([{ url: '/api/repos/acme__studia-web/batch/approve', body: { grant: 'merge', confirm: 'studia-web', batch: 'studia-web' } }]);
+    const done = await waitFor(() => { const n = detail().querySelector('[data-granted]'); expect(n).toBeTruthy(); return n; });
+    expect([done.querySelector('span').textContent, done.querySelector('pre').textContent]).toEqual(["✓Merging granted for studia-web's batch at 10:14.", 'batch: approved.merge=true']);
+    expect(row('SV-3950')).toBeTruthy();
+  });
+
+  it('a grant the server refuses shows its message in the alert', async () => {
+    const { s } = await openGrant();
+    s.answer = { error: { code: 'confirm', message: 'Type studia-web exactly to confirm. Nothing ran.' } };
+    s.status = 400;
+    fireEvent.change(within(dialog()).getByLabelText('Type studia-web to confirm'), { target: { value: 'studia-web' } });
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Grant for this batch' }));
+    const alert = await within(detail()).findByRole('alert');
+    expect(alert.querySelector('pre').textContent).toBe('Type studia-web exactly to confirm. Nothing ran.');
+  });
+
+  it('AC10 Esc or Keep asking each time closes the dialog, runs nothing and gives the focus back to the control that opened it', async () => {
+    const { s, opener } = await openGrant();
+    fireEvent.change(within(dialog()).getByLabelText('Type studia-web to confirm'), { target: { value: 'studia-web' } });
+    fireEvent.keyDown(within(dialog()).getByLabelText('Type studia-web to confirm'), { key: 'Escape' });
+    expect([dialog(), s.posts, document.activeElement === opener]).toEqual([null, [], true]);
+    expect(screen.getByRole('article', { name: 'SV-3950 detail' })).toBeTruthy();
+    opener.focus();
+    fireEvent.click(opener);
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Keep asking each time' }));
+    expect([dialog(), s.posts, document.activeElement === opener]).toEqual([null, [], true]);
   });
 });

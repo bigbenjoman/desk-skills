@@ -3,7 +3,7 @@
 // place they read the queue and triage records, so a corrupt file refuses the same way in all four.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { personClears } from './clears-when.mjs';
+import { describeCond, personClears, restating } from './clears-when.mjs';
 import { attachArchive, mergedPrs } from './queue-store.mjs';
 import { PARK_KINDS, blockersOf } from './queue-states.mjs';
 import { postMergeUnmade } from './harvest.mjs';
@@ -642,6 +642,22 @@ export const planFirstPutOff = (keys) => ({ question: 'plan-first waiting', inpu
 export const settlesByScript = (t) => {
   const c = t?.park?.clears_when;
   return t?.state === 'parked' && !isHeld(t) && !t.park?.claim?.session && !!c?.kind && c.kind !== 'none' && !personClears(c, t.park.question) && !needsSession(t);
+};
+
+// A park that has waited longer than `ms` (claims.mjs clearsWhenMaxMs) on something no PR or CI run
+// settles: those move on their own, but a file, a ticket or a commit may never come, so one a pass
+// settles (settlesByScript) is the person's from then on, and every such park carries ageingText. One
+// still to be restated is the decider's, and one with no time it parked is never aged.
+const MOVES_ON_ITS_OWN = new Set(['pr-merged', 'pr-ready', 'pr-reviewed', 'checks-pass', 'run-completed']);
+export const agedPark = (t, ms, now = Date.now()) => t?.state === 'parked' && !restating(t.park?.clears_when)
+  && !MOVES_ON_ITS_OWN.has(t.park?.clears_when?.kind) && now - Date.parse(t.park?.since ?? '') > ms;
+// A park settlesByScript, unless it has aged past `ms` (agedPark): what the digest, needs-you and desk-q
+// leave to a pass.
+export const leftToPass = (t, ms, now = Date.now()) => settlesByScript(t) && !agedPark(t, ms, now);
+// agedPark's marker for the person: how long it has waited, and on what.
+export const ageingText = (t, now = Date.now()) => {
+  const c = t.park.clears_when;
+  return `parked ${Math.floor((now - Date.parse(t.park.since)) / 3600e3)} h${c?.kind && c.kind !== 'none' ? `, still waiting on ${describeCond(c)}` : ''}`;
 };
 
 // A park a pass settles that waits on an Actions run or a PR's checks: those finish within minutes, so

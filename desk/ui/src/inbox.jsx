@@ -2,11 +2,14 @@
 // beside its evidence, worked from the keyboard. An answer runs needs-you's own record command through
 // desk-ui's record route, the exact command shown under the options as "Runs: …" (and copyable for
 // Terminal); e puts the item off at once, with ⌘Z to take it back for 10 s. Items needs-you gives one
-// cause are answered as a group, one record per checked member in turn; drop takes an inline confirm.
+// cause are answered as a group, one record per checked member in turn; drop takes an inline confirm. A
+// park holding a Jira or GitHub write is approved as written (answer.mjs --approve through the answer
+// route), and a grant for a whole batch (a base push's approve, merging every green PR) goes only once the
+// repo's name is typed.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { COMPACT_BELOW, ExternalLink, Kbd, TicketLink, useWidth, waited } from './frame.jsx';
-import { Button, clock, Command, useCopy, WriteButton } from './system.jsx';
-import { GateBlock } from './gate.jsx';
+import { Button, clock, Command, TypedConfirm, useCopy, WriteButton } from './system.jsx';
+import { GateBlock, writeWords } from './gate.jsx';
 import { useKept } from './kept.js';
 
 export const KIND_TIPS = {
@@ -53,13 +56,23 @@ export function recordCommand(item, action, text = '') {
 const dayTime = (at) => `${new Date(at).toLocaleDateString('en-GB', { weekday: 'short' })} ${clock(at)}`;
 
 // Actions the record route does not take here: override and move name an argument of their own, and a
-// base push's approve gets a confirm of its own first. They stay copy-only. A drop records here, after
-// its two-step confirm.
-const recordsHere = (item, action) => {
-  const verb = action.split(' ')[0];
-  return !['override', 'move'].includes(verb) && !(item.kind === 'base-push' && verb === 'approve');
-};
+// drop records here only after its two-step confirm, and an action the server marks confirm: 'typed' only
+// with the repo's name typed (optionsOf). The first two stay copy-only.
+const recordsHere = (item, action) => !['override', 'move'].includes(action.split(' ')[0]);
 const isDrop = (item, o) => o?.run === 'record' && o.action === 'drop' && recordsHere(item, 'drop');
+
+// A parked write's approval: answer.mjs --approve, with an answer that adds nothing to the text approved.
+const ANSWER_MJS = ['node', '~/.claude/desk/bin/answer.mjs'];
+const APPROVED = 'Approved. Post it exactly as shown.';
+// The SHA-256 (hex) of the text approved, which the answer route checks against the park's own. The
+// window is only ever served from 127.0.0.1, a secure context, so crypto.subtle is there.
+const sha256 = async (text) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))]
+  .map((b) => b.toString(16).padStart(2, '0')).join('');
+const approveCommand = (item) => [...ANSWER_MJS, ...[item.key, '--approve', APPROVED].map(shellArg)].join(' ');
+// A batch grant's command, run on the item's batch queue.
+const grantCommand = (grant) => `node ~/.claude/desk/bin/queue.mjs set-batch approved.${grant}=true`;
+// A green PR desk may not merge, in a batch whose merge a grant would allow (the list's grants).
+const grantsMerge = (item, grants) => item.kind === 'pr' && /:pr-green:$/.test(item.cause ?? '') && grants?.[item.batch]?.merge === 'ask';
 const COPY_ONLY = "Desk can't record this one yet. Copy the needs-you command and run it in Terminal.";
 // A PR only a person merges: the answer is to merge it on GitHub, then say done.
 const MERGE_HOLD = /merge it on GitHub|only a person merges/i;
@@ -77,14 +90,21 @@ const READ_MS = 1000;
 
 // The detail's answer cards: needs-you's actions, each run through record, except a PR merge hold's
 // (opening the PR comes first) and a usage hold's (waiting is not-now; moving the repo is Usage & costs').
-function optionsOf(item, repo, gh) {
-  const base = item.actions.map((a) => ({ ...a, id: a.action, label: a.action, run: 'record' }));
+// An action the server marks confirm: 'typed' (a base push's approve), and a merge grant for the batch,
+// each ask for the repo's name typed first.
+function optionsOf(item, repo, gh, grants) {
+  const base = item.actions.map((a) => (a.confirm === 'typed'
+    ? { ...a, id: a.action, label: 'approve for this batch', run: 'record', grant: 'base_push' }
+    : { ...a, id: a.action, label: a.action, run: 'record' }));
   if (mergeHold(item)) {
     const done = base.find((o) => o.action === 'done');
+    const grant = grantsMerge(item, grants) ? [{ id: 'grant-merge', label: 'grant merging for this batch', run: 'grant', grant: 'merge', recommended: false, needs_text: false, note: null,
+      why: `Desk merges this PR and every other green PR in ${item.repo}'s batch, now and for the rest of the batch. Asks you to type ${item.repo} first.` }] : [];
     return [
       { id: 'open-pr', label: 'Open PR to merge', run: 'open', url: gh ? `https://github.com/${gh}/pull/${item.pr}` : null, recommended: true, needs_text: false, note: null,
         why: 'Merge it on GitHub, then come back and choose "done". Desk checks the PR before it records.' },
       { ...done, label: 'done: I merged it', recommended: false, why: null, note: null },
+      ...grant,
       ...base.filter((o) => o !== done).map((o) => ({ ...o, recommended: false })),
     ];
   }
@@ -102,6 +122,18 @@ function optionsOf(item, repo, gh) {
   return base;
 }
 
+// The typed confirmation's words for a batch grant (screen-spec §4.4 state 14). `greens` is how many green
+// PRs in the item's batch wait for a merge now.
+function confirmCopy(item, o, greens) {
+  if (o.grant === 'merge') {
+    return { title: `Let desk merge every green PR in ${item.repo}'s batch?`, body: `${greens} PR${greens === 1 ? '' : 's'} now, and any that turn green later in this batch.`,
+      keep: 'Keep asking each time', confirm: 'Grant for this batch', runs: grantCommand('merge') };
+  }
+  return { title: `Let ${item.repo}'s batch push its base without asking?`,
+    body: 'The next pass merges the default branch into this batch\'s base and pushes it. Every later sync in this batch then runs without asking, until the batch ends. Config §3 stays "ask" for every other batch.',
+    keep: 'Keep asking each time', confirm: 'Approve for this batch', runs: recordCommand(item, o.action) };
+}
+
 // The primary button's words for the chosen card.
 function primaryLabel(item, o, nextCheckin) {
   const key = item.ticket ?? item.key;
@@ -109,6 +141,8 @@ function primaryLabel(item, o, nextCheckin) {
   if (o.run === 'open') return `Open #${item.pr} on GitHub`;
   if (o.run === 'go') return 'Open Usage & costs';
   if (o.id === 'wait') return o.label;
+  if (o.run === 'grant') return 'Grant merging for this batch…';
+  if (o.grant === 'base_push') return 'Approve for this batch…';
   const verb = o.action.split(' ')[0];
   if (ANSWERS.has(verb)) return `Send answer to ${key}`;
   if (verb === 'start') return `Start ${key}`;
@@ -270,7 +304,10 @@ function DetailSkeleton() {
 // The note under the action bar for a record that leaves the question open: exit 10 (nothing changed),
 // a put-off needs-you still lists (kept), exit 11 (needs-you refused it), or any other failure, each
 // with what the command or the server said.
+// Any other phase shows nothing here.
+const OUTCOMES = new Set(['nothing', 'kept', 'refused', 'failed']);
 function Outcome({ result, again }) {
+  if (!result || !OUTCOMES.has(result.phase)) return null;
   if (result.phase === 'nothing' || result.phase === 'kept') {
     return (
       <div role="status" data-outcome={result.phase} className="flex flex-col gap-1.5 rounded-lg border border-border bg-subtle px-3.5 py-3 text-[13px] leading-[19px]">
@@ -284,7 +321,7 @@ function Outcome({ result, again }) {
     <div role="alert" data-outcome={result.phase} className="flex gap-2.5 rounded-lg border border-fail-bd bg-fail-bg px-3.5 py-3 text-[13px] leading-[19px]">
       <span aria-hidden="true" className="font-semibold text-fail">×</span>
       <div className="flex min-w-0 grow flex-col gap-1.5">
-        <span className="font-semibold">{refused ? "Desk didn't record that" : "Desk couldn't record that"}</span>
+        <span className="font-semibold">{refused ? "Desk didn't record that" : "Desk couldn't record that"}{result.posts ? '. Nothing was posted.' : ''}</span>
         <pre className="m-0 font-mono text-[12.5px] break-words whitespace-pre-wrap">{result.out || result.message}</pre>
         <div className="mt-1"><Button variant="outline" onClick={again}>Choose another answer</Button></div>
       </div>
@@ -347,6 +384,33 @@ function Recorded({ item, result, next, nextPass }) {
       {message && <SessionMessage message={message} />}
       <NextCard next={next} />
       <p className="text-[12.5px] text-muted-fg">Desk doesn't move on by itself, so you read each question before you answer it.</p>
+    </div>
+  );
+}
+
+// What the detail shows once an approval went through (exit 0): the question and the text approved stay,
+// read only, with what happens next and the command's own lines, which say the ticket stays parked.
+function Approved({ item, result, next }) {
+  const lines = recordLines(result.out);
+  return (
+    <div className="flex flex-col gap-3" data-approved="">
+      <div role="status" className="flex gap-2.5 rounded-lg border border-done-bd bg-done-bg px-3.5 py-3 text-[13px] leading-[19px]">
+        <span aria-hidden="true" className="font-semibold text-done">✓</span>
+        <span><span className="font-semibold">Approved at {clock(result.at)}.</span>
+          {item.approve ? ' The worker posts exactly this text at its next pass.' : ''}</span>
+      </div>
+      {lines && <pre data-record-line="" className="m-0 rounded-md border border-border bg-subtle px-3 py-2 font-mono text-[12.5px] break-words whitespace-pre-wrap">{lines}</pre>}
+      <NextCard next={next} />
+    </div>
+  );
+}
+
+// A batch grant that went through: what it set, as the command said it.
+function Granted({ item, result }) {
+  return (
+    <div role="status" data-granted="" className="flex flex-col gap-1.5 rounded-lg border border-done-bd bg-done-bg px-3.5 py-3 text-[13px] leading-[19px]">
+      <span className="font-semibold"><span aria-hidden="true" className="mr-2 text-done">✓</span>Merging granted for {item.repo}'s batch at {clock(result.at)}.</span>
+      {result.out && <pre className="m-0 font-mono text-[12.5px] break-words whitespace-pre-wrap">{result.out}</pre>}
     </div>
   );
 }
@@ -454,12 +518,17 @@ function DropConfirm({ name, busy, keep, drop }) {
   );
 }
 
-function Detail({ item, snapshot, compact, step, result, record, go, next, nextPass, nextCheckin }) {
+function Detail({ item, snapshot, compact, step, result, record, approve, grant, grants, greens, go, next, nextPass, nextCheckin }) {
   const [chosen, setChosenRaw] = useKept(`inbox:chosen:${questionKey(item)}`, null);
   const [confirm, setConfirm] = useState(false);
   const [text, setText] = useKept(`inbox:draft:${questionKey(item)}`, '');
   const [hint, setHint] = useState(null);
   const setChosen = (id) => { setChosenRaw(id); setConfirm(false); };
+  // A park holding a write is approved as written, unless answered instead.
+  const [instead, setInstead] = useState(false);
+  // The option whose typed confirmation is open.
+  const [asking, setAsking] = useState(null);
+  const [focusOptions, setFocusOptions] = useState(false);
   const [seen, setSeen] = useState(() => typeof IntersectionObserver === 'undefined');
   const field = useRef(null);
   const question = useRef(null);
@@ -470,13 +539,22 @@ function Detail({ item, snapshot, compact, step, result, record, go, next, nextP
   const ticket = item.ticket;
   const jira = ticket && repo?.jira_browse ? `${repo.jira_browse}${ticket}` : null;
   // A number key only chooses: drop's selects it, and the drop itself waits for the confirm.
-  const options = optionsOf(item, repo, gh).map((o, i) => ({ ...o, n: i + 1 }));
+  const options = optionsOf(item, repo, gh, grants).map((o, i) => ({ ...o, n: i + 1 }));
   const recommended = options.some((o) => o.recommended);
   const o = options.find((x) => x.id === chosen) ?? null;
   const busy = result?.phase === 'busy';
   const done = result?.phase === 'done';
   // A recorded answer is sent: a reload from the confirmation brings none of it back.
   useEffect(() => { if (done) { setChosen(null); setText(''); } }, [done, setChosen, setText]);
+  const gate = !!item.approve && !instead;
+  const approved = done && result.approving;
+
+  useEffect(() => {
+    if (!focusOptions) return;
+    setFocusOptions(false);
+    const radios = [...(article.current?.querySelectorAll('input[type="radio"]') ?? [])];
+    (radios.find((r) => r.checked) ?? radios[0])?.focus();
+  }, [focusOptions]);
 
   // The question counts as read once any of it has been on screen.
   useEffect(() => {
@@ -487,16 +565,21 @@ function Detail({ item, snapshot, compact, step, result, record, go, next, nextP
   }, []);
 
   const typed = o?.needs_text ? text : '';
-  const command = o?.run === 'record' ? recordCommand(item, o.action, typed) : null;
-  const why = !o ? 'Choose an answer first.'
-    : o.needs_text && !text.trim() ? 'Say what to do first.'
-      : o.run === 'record' && !recordsHere(item, o.action) ? COPY_ONLY
-        : o.run === 'record' && !repo?.slug ? `Desk can't find ${item.repo} among its repos, so it can't record this.`
-          : o.run === 'open' && !o.url ? `${item.repo} has no GitHub repo set, so Desk can't open the PR.` : null;
+  const command = gate ? null : o?.run === 'record' ? recordCommand(item, o.action, typed) : null;
+  const unfound = `Desk can't find ${item.repo} among its repos, so it can't record this.`;
+  const why = gate ? (!repo?.slug ? unfound : null)
+    : !o ? 'Choose an answer first.'
+      : o.needs_text && !text.trim() ? 'Say what to do first.'
+        : o.run === 'record' && !recordsHere(item, o.action) ? COPY_ONLY
+          : (o.run === 'record' || o.run === 'grant') && !repo?.slug ? unfound
+            : o.run === 'open' && !o.url ? `${item.repo} has no GitHub repo set, so Desk can't open the PR.` : null;
   const act = () => {
-    if (!o || why || busy || done || confirm) return;
+    if (why || busy || done || confirm) return;
+    if (gate) { approve(item); return; }
+    if (!o) return;
     if (o.run === 'open') window.desk?.openExternal?.(o.url);
     else if (o.run === 'go') go?.(o.path);
+    else if (o.grant) setAsking(o);
     else if (isDrop(item, o)) setConfirm(true);
     else record(item, o, o.needs_text ? text : undefined);
   };
@@ -508,7 +591,7 @@ function Detail({ item, snapshot, compact, step, result, record, go, next, nextP
   const drop = () => { if (!busy) record(item, o, undefined).finally(() => setConfirm(false)); };
   // ⏎ answers only once the question has been read: shown for a second, and on screen.
   const press = () => {
-    if (busy || done || confirm) return;
+    if (busy || done || confirm || asking) return;
     if (Date.now() - opened.current < READ_MS || !seen) {
       question.current?.scrollIntoView?.({ block: 'nearest' });
       setHint('Read the question first, then press ⏎.');
@@ -517,13 +600,12 @@ function Detail({ item, snapshot, compact, step, result, record, go, next, nextP
     setHint(why);
     act();
   };
-  const again = () => {
-    const radios = [...(article.current?.querySelectorAll('input[type="radio"]') ?? [])];
-    (radios.find((r) => r.checked) ?? radios[0])?.focus();
-  };
+  // Back to the options, which a park holding a write shows only once it is answered instead.
+  const again = () => { setInstead(true); setFocusOptions(true); };
 
-  useAnswerKeys({ press, options, choose: (id) => { setChosen(id); setHint(null); }, blocked: busy || confirm,
-    more: (e) => { if (e.key === 'a' && field.current) { e.preventDefault(); field.current.focus(); } } });
+  // While a typed confirmation is open, its own keys are the only ones; a park's write takes no number key.
+  useAnswerKeys({ press, options, choose: (id) => { setChosen(id); setHint(null); }, blocked: busy || confirm || gate || !!asking,
+    more: (e) => { if (!asking && e.key === 'a' && field.current) { e.preventDefault(); field.current.focus(); } } });
   // Esc during the confirm keeps the ticket wherever the focus is, before the Inbox reads it as leaving.
   useEffect(() => {
     if (!confirm) return undefined;
@@ -562,14 +644,29 @@ function Detail({ item, snapshot, compact, step, result, record, go, next, nextP
         </div>
       </header>
       <div className={`flex min-h-0 flex-1 flex-col gap-4 overflow-auto py-4 ${compact ? 'px-4' : 'px-5'}`}>
-        {done ? <Recorded item={item} result={result} next={next} nextPass={nextPass} /> : <>
+        {done && !approved ? <Recorded item={item} result={result} next={next} nextPass={nextPass} /> : <>
         <section className="flex flex-col gap-2" aria-labelledby="needs-answer">
           <span id="needs-answer" className="text-[11px] font-semibold tracking-[.07em] text-muted-fg uppercase">Needs your answer</span>
           <div ref={question} data-question="" className="max-w-[60ch] rounded-r-md border-l-[3px] border-needs-solid bg-needs-bg py-3 pr-4 pl-[15px] text-[15px] leading-6 break-words whitespace-pre-wrap">
             <Linked text={item.question} repo={repo} />{item.note ? <> <Linked text={item.note} repo={repo} /></> : null}
           </div>
         </section>
-        {item.approve && <GateBlock approve={item.approve} />}
+        {item.approve && <GateBlock approve={item.approve} locked={busy && gate} />}
+        {approved ? <Approved item={item} result={result} next={next} /> : gate ? (
+        <section className="flex flex-col gap-2" aria-label="Approve the exact text">
+          <div className="mt-1 flex flex-wrap items-center gap-3" data-actions="">
+            <span className="inline-flex" title={busy ? undefined : (why ?? undefined)}>
+              <WriteButton variant="primary" disabled={!!why || busy} aria-busy={busy || undefined} onClick={act}>
+                {busy ? <><Ring /><span className="ml-1.5">Approving…</span></> : <>Approve this {writeWords(item.approve)}<span className="ml-2"><Kbd>⏎</Kbd></span></>}
+              </WriteButton>
+            </span>
+            <Button variant="outline" disabled={busy} onClick={() => { setInstead(true); setHint(null); }}>Answer instead…</Button>
+          </div>
+          {hint && <p role="status" data-hint="" className="text-[12.5px] text-needs">{hint}</p>}
+          <div data-runs="" className="truncate font-mono text-[11.5px] leading-4 text-muted-fg" title={approveCommand(item)}>Runs: {approveCommand(item)}</div>
+          <Outcome result={result} again={again} />
+        </section>
+        ) : (
         <section className="flex flex-col gap-2" aria-labelledby="your-answer">
           <span id="your-answer" className="text-[11px] font-semibold tracking-[.07em] text-muted-fg uppercase">Your answer</span>
           {!recommended && <p className="text-[13px] text-muted-fg">No recommendation: this needs something only you know.</p>}
@@ -587,24 +684,34 @@ function Detail({ item, snapshot, compact, step, result, record, go, next, nextP
               {o?.run === 'open' || o?.run === 'go'
                 ? <Button variant="primary" disabled={!!why} onClick={act}>{primaryLabel(item, o, nextCheckin)}{o.run === 'open' && <span aria-hidden="true" className="ml-1">↗</span>}<span className="ml-2"><Kbd>⏎</Kbd></span></Button>
                 : <WriteButton variant="primary" disabled={!!why || busy} aria-busy={busy || undefined} onClick={act}>
-                  {busy ? <><Ring /><span className="ml-1.5">{ANSWERS.has(result.action.split(' ')[0]) ? 'Sending answer…' : 'Recording…'}</span></> : <>{primaryLabel(item, o, nextCheckin)}<span className="ml-2"><Kbd>⏎</Kbd></span></>}
+                  {busy ? <><Ring /><span className="ml-1.5">{result.approving ? 'Approving…' : result.granting ? 'Granting…' : ANSWERS.has(result.action.split(' ')[0]) ? 'Sending answer…' : 'Recording…'}</span></> : <>{primaryLabel(item, o, nextCheckin)}<span className="ml-2"><Kbd>⏎</Kbd></span></>}
                 </WriteButton>}
             </span>
             <CopyCommand command={command} why={why ?? (o && o.run !== 'record' ? 'This answer runs no needs-you command.' : 'Choose an answer first.')} />
+            {item.approve && <Button variant="outline" disabled={busy} onClick={() => { setInstead(false); setHint(null); }}>Approve the text instead</Button>}
           </div>)}
           {hint && <p role="status" data-hint="" className="text-[12.5px] text-needs">{hint}</p>}
           {command && <div data-runs="" className="truncate font-mono text-[11.5px] leading-4 text-muted-fg" title={command}>Runs: {command}</div>}
+          {o?.run === 'grant' && <div data-runs="" className="truncate font-mono text-[11.5px] leading-4 text-muted-fg">Runs: {grantCommand(o.grant)} (on {item.repo}'s batch)</div>}
           {o?.run === 'open' && o.url && <div data-opens="" className="truncate font-mono text-[11.5px] leading-4 text-muted-fg">Opens: {o.url}</div>}
           {o?.run === 'go' && <div data-opens="" className="font-mono text-[11.5px] leading-4 text-muted-fg">Opens: Usage &amp; costs</div>}
           {item.kind === 'usage' && <p className="text-[12.5px] text-muted-fg">Every subscription change happens in Usage &amp; costs, not here.</p>}
-          {result && ['nothing', 'kept', 'refused', 'failed'].includes(result.phase) && <Outcome result={result} again={again} />}
-        </section></>}
+          <Outcome result={result} again={again} />
+          {result?.phase === 'granted' && <Granted item={item} result={result} />}
+        </section>)}</>}
         <div className="flex flex-wrap gap-1.5 text-[12.5px]">
           {item.pr != null && <span className="inline-flex h-7 items-center rounded-md border border-border px-2"><ExternalLink text={`PR #${item.pr}`} url={gh ? `https://github.com/${gh}/pull/${item.pr}` : null} where="GitHub" /></span>}
           {jira && <span className="inline-flex h-7 items-center gap-1 rounded-md border border-border px-2"><TicketLink ticket={ticket} browse={repo.jira_browse} /> in Jira</span>}
         </div>
         <Tabs key={item.id} tabs={tabs} compact={compact} />
       </div>
+      {asking && <TypedConfirm {...confirmCopy(item, asking, greens)} word={item.repo} onClose={() => setAsking(null)}
+        onConfirm={(typed) => {
+          const x = asking;
+          setAsking(null);
+          if (x.run === 'grant') grant(item, x.grant, typed);
+          else record(item, x, undefined, typed);
+        }} />}
     </article>
   );
 }
@@ -629,7 +736,10 @@ function groupQuestion(cause, members) {
 function groupOptions(members) {
   const offers = members.map((m) => new Set(optionsOf(m, null, null).filter((o) => o.run === 'record').map((o) => o.action)));
   return members[0].actions
-    .filter((a) => a.action.split(' ')[0] !== 'drop' && members.every((m, i) => offers[i].has(a.action) && recordsHere(m, a.action)))
+    .filter((a) => a.action.split(' ')[0] !== 'drop' && members.every((m, i) => {
+      const own = m.actions.find((x) => x.action === a.action);
+      return offers[i].has(a.action) && recordsHere(m, a.action) && own?.confirm !== 'typed';
+    }))
     .map((a) => {
       const all = members.map((m) => m.actions.find((x) => x.action === a.action));
       const same = (k) => (all.every((x) => x[k] === a[k]) ? a[k] : null);
@@ -851,7 +961,7 @@ async function resultOf(r) {
   const exit = body?.exit;
   const phase = exit === 0 ? 'done' : exit === 10 ? 'nothing' : exit === 11 ? 'refused' : 'failed';
   const message = body?.error?.message ?? ([body?.stdout, body?.stderr].filter(Boolean).join('\n').trim() || `Desk's server answered ${r.status}. See the server log.`);
-  return { phase, out: typeof body?.stdout === 'string' ? body.stdout.replace(/\n$/, '') : '', message };
+  return { phase, out: typeof body?.stdout === 'string' ? body.stdout.replace(/\n$/, '') : '', message, code: body?.error?.code ?? null };
 }
 
 // `get` is the window's fetch, `snapshot` the live one: a change to its needs-you figures reads the list
@@ -1018,26 +1128,51 @@ export function Inbox({ get, snapshot, go, path = '/inbox' }) {
     select(GROUP + cause);
   };
 
-  const record = async (item, option, text) => {
+  // One write through a route under the item's repo: `busy` shows while it runs, then its result, which
+  // `after` reads first; `failed` is what nothing was, had the server not been reached. `body` may be a
+  // promise, awaited once `busy` shows; any other body is sent at once.
+  const post = async (item, route, body, busy, failed, after = (res) => res) => {
     const slug = repoOf(snapshot, item.repo)?.slug;
     const next = nextOf(item.id);
-    setResults((r) => ({ ...r, [item.id]: { phase: 'busy', action: option.action, label: option.id === 'wait' ? option.label : null, item } }));
+    setResults((r) => ({ ...r, [item.id]: { phase: 'busy', ...busy, item } }));
     let res;
     try {
-      const r = await get(`/api/repos/${encodeURIComponent(slug)}/tickets/${encodeURIComponent(item.key)}/record`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(text === undefined ? { action: option.action, batch: item.batch } : { action: option.action, text, batch: item.batch }),
+      const r = await get(`/api/repos/${encodeURIComponent(slug)}/${route}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body instanceof Promise ? await body : body),
       });
-      res = await resultOf(r);
-      // An instruction (admit, a plan-first start) exits 0 having recorded nothing: the item stays.
-      const first = res.out.split('\n')[0];
-      if (res.phase === 'done' && (NOTHING_RECORDED.test(first) || (option.action === 'done' && NOTED_DONE.test(first)))) res = { ...res, phase: 'nothing' };
-      if (res.phase === 'done' && STILL_LISTED.test(res.out)) res = { ...res, phase: 'kept' };
-    } catch { res = { phase: 'failed', out: '', message: "Desk couldn't reach its server, so nothing was recorded. Try again once it's back." }; }
-    const at = new Date().toISOString();
-    setResults((r) => ({ ...r, [item.id]: { ...r[item.id], ...res, at, next } }));
+      res = after(await resultOf(r));
+    } catch { res = { phase: 'failed', out: '', message: `Desk couldn't reach its server, so nothing was ${failed}. Try again once it's back.` }; }
+    setResults((r) => ({ ...r, [item.id]: { ...r[item.id], ...res, at: new Date().toISOString(), next } }));
     return res;
   };
+  const ticketRoute = (item, what) => `tickets/${encodeURIComponent(item.key)}/${what}`;
+  // `confirm`, the repo's name as typed, goes with an answer that grants the whole batch.
+  const record = (item, option, text, confirm) => {
+    const approving = confirm !== undefined;
+    return post(item, ticketRoute(item, 'record'),
+      { action: option.action, ...(text === undefined ? {} : { text }), batch: item.batch, ...(approving ? { confirm } : {}) },
+      { action: option.action, label: option.id === 'wait' ? option.label : null, approving }, 'recorded', (res) => {
+        // An instruction (admit, a plan-first start) exits 0 having recorded nothing: the item stays.
+        const first = res.out.split('\n')[0];
+        if (res.phase === 'done' && (NOTHING_RECORDED.test(first) || (option.action === 'done' && NOTED_DONE.test(first)))) return { ...res, phase: 'nothing' };
+        if (res.phase === 'done' && STILL_LISTED.test(res.out)) return { ...res, phase: 'kept' };
+        return res;
+      });
+  };
+  // A park's write, approved as written: answer.mjs --approve through the answer route, with the hash of
+  // the text shown, which the server refuses once the park holds another. The hash, not the text, so a
+  // write of any length fits the route's body cap. Refused for that, the list is read again, so the
+  // detail shows the park's new text before anyone approves it.
+  const approve = (item) => post(item, ticketRoute(item, 'answer'),
+    sha256(String(item.approve.body ?? '')).then((digest) => ({ text: APPROVED, approve: true, digest })),
+    { action: 'approve', approving: true, posts: true }, 'approved', (res) => {
+      if (res.code === 'approve') load(false);
+      return res;
+    });
+  // A grant for the item's whole batch, once its repo's name was typed. The item stays listed: its PR
+  // leaves once desk has merged it.
+  const grant = (item, what, confirm) => post(item, 'batch/approve', { grant: what, confirm, batch: item.batch },
+    { action: `grant ${what}`, granting: true }, 'granted', (res) => (res.phase === 'done' ? { ...res, phase: 'granted' } : res));
   // A group apply: the record for each checked member, one after another, stopping at the first one
   // refused or failed, so the rest stay unanswered. Each member gets its text only where its action takes it.
   const applyGroup = async (cause, members, option, text) => {
@@ -1213,8 +1348,10 @@ export function Inbox({ get, snapshot, go, path = '/inbox' }) {
             {!data ? <DetailSkeleton />
               : groupCause && (groupRunOf || groupMembers.length) ? <GroupDetail key={sel} cause={groupCause} members={groupMembers} snapshot={snapshot} compact={compact}
                 run={groupRunOf} apply={applyGroup} />
-              : current ?<Detail key={current.id} item={current} snapshot={snapshot} compact={compact} step={step} go={go}
-                result={results[current.id] ?? null} record={record} next={results[current.id]?.next ?? null}
+              : current ? <Detail key={current.id} item={current} snapshot={snapshot} compact={compact} step={step} go={go}
+                result={results[current.id] ?? null} record={record} approve={approve} grant={grant} grants={data.grants}
+                greens={items.filter((i) => i.batch === current.batch && i.cause === current.cause && current.cause != null).length}
+                next={results[current.id]?.next ?? null}
                 nextPass={data.next_pass_at} nextCheckin={data.next_checkin_at} />
                 : gone ? <Gone gone={gone} next={gone.next && items.some((i) => i.id === gone.next.id) ? gone.next : (items[0] ?? null)} step={step} />
                   : <p className="m-auto max-w-[36ch] text-center text-[13px] text-muted-fg">Choose an item to read its question, or press <Kbd>j</Kbd> to open the first.</p>}

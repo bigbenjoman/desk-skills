@@ -76,6 +76,8 @@ export function toFront(q, key) {
   if (q.tickets[key].placed) return `stays at position ${position(q, key)} of the spawn order, where the user placed it`;
   q.tickets = Object.setPrototypeOf({ [key]: q.tickets[key], ...Object.fromEntries(Object.entries(q.tickets).filter(([k]) => k !== key)) },
     Object.getPrototypeOf(q.tickets));
+  // Marked until it starts, so a pass that holds it for a slot counts its waits (pass.mjs front_waits).
+  if (q.tickets[key].state === 'triaged' || q.tickets[key].state === 'queued') q.tickets[key].fronted = true;
   return 'moved to the front of the spawn order';
 }
 
