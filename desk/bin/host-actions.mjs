@@ -17,7 +17,7 @@
 // The registry is this module's own, so it is the one in the installed desk release the pass runs
 // from, never a copy on a worker branch. Tests build their own with createRegistry.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, realpathSync, statSync, writeFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, realpathSync, statSync, writeFileSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -87,7 +87,7 @@ export function parseHostActions(items, registry = REGISTRY) {
 }
 
 // Params `given` checked against handler `def`'s schema: -> { params } or { error }. Every parameter the
-// schema names is required unless marked optional, and one it does not name is refused.
+// schema names is required, and one it does not name is refused.
 export function checkParams(def, given) {
   if (!given || typeof given !== 'object' || Array.isArray(given)) return { error: `handler ${def.id} takes its parameters as one JSON object` };
   const schema = def.params ?? {};
@@ -95,7 +95,7 @@ export function checkParams(def, given) {
   if (extra.length) return { error: `handler ${def.id} takes no parameter ${extra.join(', ')}` };
   const params = {};
   for (const [name, p] of Object.entries(schema)) {
-    if (!Object.hasOwn(given, name)) { if (p.optional) continue; return { error: `handler ${def.id} needs parameter ${name}` }; }
+    if (!Object.hasOwn(given, name)) return { error: `handler ${def.id} needs parameter ${name}` };
     const v = given[name];
     const bad = (why) => ({ error: `handler ${def.id} parameter ${name} ${why}` });
     if (p.type === 'boolean') { if (typeof v !== 'boolean') return bad('is not true or false'); }
@@ -106,8 +106,6 @@ export function checkParams(def, given) {
     } else {
       if (typeof v !== 'string') return bad('is not a string');
       if (v.length > (p.max ?? 200)) return bad(`is over ${p.max ?? 200} characters`);
-      if (p.enum && !p.enum.includes(v)) return bad(`is not one of ${p.enum.join(', ')}`);
-      if (p.pattern && !p.pattern.test(v)) return bad(`does not match ${p.pattern}`);
     }
     params[name] = v;
   }
@@ -155,6 +153,15 @@ export function checkRequest(req, enabled, registry = REGISTRY) {
   if (req.error) return { def, error: req.error };
   const p = checkParams(def, req.params);
   return p.error ? { def, error: p.error } : { def, params: p.params };
+}
+
+// checkRequest for request { key, head, handler, params, error? }, with a refusal logged under `dir`
+// with the capability the handler's definition gives. The pass calls it when it harvests the park and
+// again before the run (handleRequest). -> checkRequest's result.
+export function admitRequest(req, { enabled, dir, registry = REGISTRY }) {
+  const c = checkRequest(req, enabled, registry);
+  if (c.error) logAction(logFile(dir), { key: req.key, head: req.head, handler: req.handler, capability: c.def?.capability ?? null, outcome: 'refused', why: c.error });
+  return c;
 }
 
 const inside = (p, dir) => { const rel = relative(dir, p); return rel === '' || (!!rel && !rel.startsWith('..') && !isAbsolute(rel)); };
@@ -222,31 +229,20 @@ export function actionRecord(dir, key, head, id) {
   try { return JSON.parse(readFileSync(recordPath(dir, key, head, id), 'utf8')); } catch { return null; }
 }
 
-// Saves what handler `id` printed as ticket `key`'s fixture, <fixtures>/<key>/host-<id>.json, mode 0644,
-// where the requeued worker reads it as data. Returns its path.
-export function saveActionFixture(fixtures, key, id, out) {
-  const dir = join(fixtures, key);
-  mkdirSync(dir, { recursive: true });
-  const to = join(dir, `host-${id}.json`);
-  writeFileSync(to, out, { mode: 0o644 });
-  chmodSync(to, 0o644);
-  return to;
-}
-
 // Handles request { key, head, handler, params, error? } for the pass: checked against `enabled` and the
-// registry, logged, run in <dir>/run/<key>-<head>-<id>/ and recorded. Nothing runs on a refusal.
-// -> { ok, handler, capability, out, error }.
+// registry, logged, run in <dir>/run/<key>-<head>-<id>/ and recorded. Nothing runs on a refusal. What a
+// finished run printed is also in `outFile`, for the pass to save as the ticket's fixture (live-read.mjs
+// saveFixture). -> { ok, handler, capability, out, outFile, error }.
 export function handleRequest(req, { enabled, dir, registry = REGISTRY, deskCode = DESK_CODE }) {
-  const c = checkRequest(req, enabled, registry);
+  const c = admitRequest(req, { enabled, dir, registry });
   const base = { key: req.key, head: req.head, handler: req.handler, capability: c.def?.capability ?? null };
-  if (c.error) {
-    logAction(logFile(dir), { ...base, outcome: 'refused', why: c.error });
-    return { ok: false, handler: req.handler, capability: base.capability, out: '', error: c.error };
-  }
-  const r = runHandler(c.def, c.params, { dir: join(dir, 'run', `${req.key}-${req.head}-${c.def.id}`), deskCode });
+  if (c.error) return { ok: false, handler: req.handler, capability: base.capability, out: '', outFile: null, error: c.error };
+  const runDir = join(dir, 'run', `${req.key}-${req.head}-${c.def.id}`);
+  const r = runHandler(c.def, c.params, { dir: runDir, deskCode });
   const ok = r.code === 0 && !r.error;
   logAction(logFile(dir), { ...base, outcome: ok ? 'ran' : 'failed', ...(r.error ? { why: r.error } : {}) });
-  mkdirSync(dir, { recursive: true });
   writeFileSync(recordPath(dir, req.key, req.head, c.def.id), `${JSON.stringify({ handler: c.def.id, params: c.params, code: r.code, error: r.error, at: new Date().toISOString() })}\n`);
-  return { ok, handler: c.def.id, capability: c.def.capability, out: r.out, error: r.error };
+  let outFile = null;
+  if (ok) { outFile = join(runDir, 'stdout'); writeFileSync(outFile, r.out); }
+  return { ok, handler: c.def.id, capability: c.def.capability, out: r.out, outFile, error: r.error };
 }

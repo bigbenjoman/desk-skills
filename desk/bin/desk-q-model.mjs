@@ -19,6 +19,7 @@ import {
   failedWhy,
   handoffWaitText,
   holdsKept,
+  HOST_ACTION,
   isHeld,
   leftToPass,
   needsSession,
@@ -4910,7 +4911,11 @@ function moveOf(r, row, k, t, h, now) {
     return { text: `Needs you. ${capital(h.text)}.`, ...(h.act ? { lead: `Run, in ${r.name}:`, cmds: h.act.split(/, then /) } : {}) };
   }
   if (answeredPark(t, r.ctx)) return { text: `Moves without you: ${answeredText(r.q)}, and a worker picks it up from there.` };
-  if (readPark(t, r.ctx)) return { text: `Moves without you: a pass runs its live read ${(t.park.clears_when.reads ?? []).join(', ')} on this computer, then requeues it with what it printed.` };
+  if (readPark(t, r.ctx)) {
+    const c = t.park.clears_when;
+    const what = c.kind === HOST_ACTION ? `desk's host action ${c.handler}` : `its live read ${(c.reads ?? []).join(', ')}`;
+    return { text: `Moves without you: a pass runs ${what} on this computer, then requeues it with what it printed.` };
+  }
   if (clearsPark(t, r.ctx)) return { text: `Moves without you: ${capital(clearsText(t))}.` };
   if (slotWait(t)) return { text: `Moves without you: ${slotWaitText(t)}. Its Stage ${t.handoff_stage ?? '?'} session starts once ${slotHeldBy(t) ? 'one frees' : 'that ticket stops running'}.` };
   if (higher) return { text: `Moves without you: ${priorityWaitWords(higher)} (config §3b "Queue order: priority"). A pass starts it once ${higher} has started or left the queue.` };

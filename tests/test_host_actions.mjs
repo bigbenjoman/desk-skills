@@ -5,9 +5,10 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  REGISTRY, DESK_CODE, createRegistry, parseHostActions, checkParams, hostActionPark, checkRequest, spawnRefusal, runHandler,
-  handleRequest, logFile, actionRecord, saveActionFixture,
+  REGISTRY, DESK_CODE, MAX_BYTES, createRegistry, parseHostActions, checkParams, hostActionPark, checkRequest, admitRequest, spawnRefusal,
+  runHandler, handleRequest, logFile, actionRecord,
 } from '../desk/bin/host-actions.mjs';
+import { saveFixture } from '../desk/bin/live-read.mjs';
 import { ROWS, checkRow } from '../desk/bin/config-schema.mjs';
 import { waitingOnRead } from '../desk/bin/batch-state.mjs';
 import { describeCond } from '../desk/bin/clears-when.mjs';
@@ -74,6 +75,53 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   t('AC3 a request failing the schema runs nothing', `${r.ok} ${existsSync(marker)}`, 'false false');
   t('AC3 and its refusal is logged', j(log.map((l) => [l.key, l.handler, l.outcome, l.why])), j([['HA-3', 'fixture-spy', 'refused', 'handler fixture-spy parameter text is not a string']]));
   t('AC3 and nothing is recorded as run at that head', actionRecord(dir, 'HA-3', 'h3', 'fixture-spy'), null);
+
+  // The pass's first check, when it harvests the park (pass.mjs hostActionOf), is admitRequest too.
+  const hdir = scratch('host-ac3-harvest-');
+  const req = { ...hostActionPark('host action fixture-cred {"n": 9}. Not reached: the PR'), key: 'HA-3', head: 'h3h' };
+  const h = admitRequest(req, { enabled: ['fixture-cred'], dir: hdir, registry: reg });
+  t('AC3 at harvest a request failing the schema is refused, and logged with the definition\'s capability',
+    j([h.error, logOf(hdir).map((l) => [l.key, l.head, l.handler, l.capability, l.outcome, l.why])]),
+    j(['handler fixture-cred parameter n is over 3', [['HA-3', 'h3h', 'fixture-cred', 'capped-call', 'refused', 'handler fixture-cred parameter n is over 3']]]));
+  const ok = admitRequest({ ...hostActionPark('host action fixture-cred {"n": 2}'), key: 'HA-3', head: 'h3i' }, { enabled: ['fixture-cred'], dir: hdir, registry: reg });
+  t('a request that checks out is admitted with its checked params, and nothing more is logged', j([ok.error ?? null, ok.params, logOf(hdir).length]), j([null, { n: 2 }, 1]));
+  const unparsed = admitRequest({ ...hostActionPark('host action fixture-cred {"n": 2'), key: 'HA-3', head: 'h3j' }, { enabled: ['fixture-cred'], dir: hdir, registry: reg });
+  t('a park whose parameters do not parse is refused and logged', `${unparsed.error.includes('not one closed JSON object')} ${logOf(hdir).at(-1)?.outcome}`, 'true refused');
+}
+
+// One test per refusal: the row, the schema, the handler's own definition and what it asks to run.
+{
+  t('an id listed twice in the row is refused', parseHostActions(['fixture-echo', 'fixture-echo'], reg).errors[0], '`fixture-echo` (listed twice)');
+  const flag = { id: 'fixture-flag', capability: 'record', bins: ['node'], params: { on: { type: 'boolean' } }, run: () => ({ bin: 'node', args: [] }) };
+  t('a boolean parameter that is not true or false is refused', checkParams(flag, { on: 'yes' }).error, 'handler fixture-flag parameter on is not true or false');
+  t('an integer under its minimum is refused', checkParams(cred, { n: 0 }).error, 'handler fixture-cred parameter n is under 1');
+  t('a string over its length is refused', checkParams(echo, { text: 'x'.repeat(501) }).error, 'handler fixture-echo parameter text is over 500 characters');
+  const bad = (d) => { try { createRegistry([{ ...echo, ...d }]); return 'made'; } catch (e) { return e.message; } };
+  t('a handler id that is not lowercase letters, digits and - is refused', bad({ id: 'Echo!' }), 'handler id "Echo!" is not lowercase letters, digits and -');
+  t('a handler with no run is refused', bad({ run: null }), 'handler fixture-echo has no run');
+  t('a handler naming no binaries is refused', bad({ bins: [] }).includes('names no binaries'), true);
+  t('a handler naming a binary with a path or arguments is refused', bad({ bins: ['./x sh'] }).includes('names no binaries'), true);
+  t('a parameter with a bad name is refused', bad({ params: { 'a-b': { type: 'string' } } }), 'handler fixture-echo has a parameter named "a-b"');
+  t('a parameter of an unknown type is refused', bad({ params: { a: { type: 'json' } } }), 'handler fixture-echo parameter a has type "json", not string, integer or boolean');
+  const spec = (s) => spawnRefusal(echo, s, code);
+  t('a handler returning nothing to run is refused', spec(null), 'handler fixture-echo returned nothing to run');
+  t('arguments that are not all strings are refused', spec({ bin: 'node', args: [join(code, 'echo.mjs'), 3] }), 'handler fixture-echo gave arguments that are not all strings');
+  t('an environment that is not NAME=string pairs is refused', spec({ bin: 'node', args: [join(code, 'echo.mjs')], env: { 'bad-key': 'x' } }), 'handler fixture-echo gave an environment that is not NAME=string pairs');
+  const dir = scratch('host-refusals-');
+  const thrower = { ...echo, id: 'fixture-throws', run: () => { throw new Error('boom'); } };
+  t('a run that throws building its command runs nothing', runHandler(thrower, {}, { dir: join(dir, 'throws'), deskCode: code }).error, 'handler fixture-throws failed to build its command: boom');
+  writeFileSync(join(code, 'loud.mjs'), `process.stdout.write('x'.repeat(${MAX_BYTES + 10}));\n`);
+  writeFileSync(join(code, 'slow.mjs'), 'setTimeout(() => {}, 10000);\n');
+  writeFileSync(join(code, 'fails.mjs'), "console.error('nope'); process.exit(3);\n");
+  const script = (id, file, extra = {}) => ({ ...echo, id, run: () => ({ bin: 'node', args: [join(code, file)] }), ...extra });
+  const loud = handleRequest({ key: 'HA-R', head: 'hr', handler: 'fixture-loud', params: { text: 'x' } }, { enabled: ['fixture-loud'], dir, registry: createRegistry([script('fixture-loud', 'loud.mjs')]), deskCode: code });
+  t('a run printing over the cap fails, and saves no output', `${loud.ok} ${loud.error} ${loud.outFile}`, `false handler fixture-loud printed over ${MAX_BYTES} bytes null`);
+  const slow = runHandler(script('fixture-slow', 'slow.mjs', { timeoutMs: 300 }), {}, { dir: join(dir, 'slow'), deskCode: code });
+  t('a run past its time limit fails', slow.error, 'handler fixture-slow ran past its 0.3s limit');
+  const fails = handleRequest({ key: 'HA-R', head: 'hr', handler: 'fixture-fails', params: { text: 'x' } }, { enabled: ['fixture-fails'], dir, registry: createRegistry([script('fixture-fails', 'fails.mjs')]), deskCode: code });
+  t('a run exiting non-zero fails, naming its last line', `${fails.ok} ${fails.error}`, 'false handler fixture-fails exited 3: nope');
+  t('and each failure is logged as failed, with why', j(logOf(dir).map((l) => [l.handler, l.outcome, !!l.why])), j([['fixture-loud', 'failed', true], ['fixture-fails', 'failed', true]]));
+  t('a failed run is still recorded at its head, so the same park there goes to the person', actionRecord(dir, 'HA-R', 'hr', 'fixture-fails')?.code, 3);
 }
 
 // AC4: a parameter with shell characters reaches the process as one argv item.
@@ -85,8 +133,9 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   t('AC4 the parameter is one argv item, exactly as given', r.out.trim(), j([nasty]));
   t('AC4 and no shell ran it', `${existsSync(join(dir, 'PWNED'))} ${existsSync(join(dir, 'PWNED2'))}`, 'false false');
   t('the run is recorded at its head, so a second park there is the person\'s', actionRecord(dir, 'HA-4', 'h4', 'fixture-echo')?.code, 0);
-  const saved = saveActionFixture(join(dir, 'fixtures'), 'HA-4', 'fixture-echo', r.out);
-  t('its output is saved as the ticket\'s host-<id>.json fixture', `${saved.endsWith('/HA-4/host-fixture-echo.json')} ${readFileSync(saved, 'utf8') === r.out}`, 'true true');
+  t('what it printed is in its output file', readFileSync(r.outFile, 'utf8'), r.out);
+  const saved = saveFixture(join(dir, 'fixtures'), 'HA-4', `host-${r.handler}`, r.outFile);
+  t('which the pass saves as the ticket\'s host-<id>.json fixture, as a live read\'s', `${saved.endsWith('/HA-4/host-fixture-echo.json')} ${readFileSync(saved, 'utf8') === r.out}`, 'true true');
 }
 
 // AC5: a handler holding a credential runs only desk's installed code and the binaries it names.
