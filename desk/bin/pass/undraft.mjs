@@ -41,10 +41,10 @@ import { undraftCall, undraftComment, personHold, repairSaid, verdictReadAt, ver
 import { reviewFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, prInConflict, treeConflicting } from '../fix-tries.mjs';
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { dragCells, dragFiles } from '../evidence.mjs';
-import { set, say, cloudHead, verdictHandle } from './shared.mjs';
+import { set, say, waitOn, cloudHead, verdictHandle } from './shared.mjs';
 
 const out = (line) => ({ type: 'out', line });
-const waiting = (line) => say(null, 'waiting', line);
+const waiting = (cause, line) => waitOn(null, cause, line);
 const lastLine = (o) => String(o ?? '').split('\n').pop();
 const cap = (s) => `${s[0].toUpperCase()}${s.slice(1)}`;
 
@@ -90,7 +90,7 @@ export function* decideReopen(snap) {
       done.push(`PR #${n} (${t.key})`);
       continue;
     }
-    yield waiting(closed.ok
+    yield waiting('rerun', closed.ok
       ? `reopen: PR #${n} (${t.key}) is closed, to start its CI, and did not reopen (${lastLine(r.out)}); the next pass tries again, or: gh pr reopen ${n} --repo ${snap.repo}`
       : `reopen: PR #${n} (${t.key}) could not be closed to start its CI (${lastLine(r.out)}); the next pass tries again`);
   }
@@ -272,7 +272,7 @@ export function* decideUndraft(snap) {
       : c.range ? `; its review verdict is carried from ${String(c.carried).slice(0, 12)}, as its own diff is unchanged and ${snap.base}'s range ${c.range} changed none of the files the review rests on`
         : `; its review verdict is carried from ${String(c.carried).slice(0, 12)}, as only clean merges of ${snap.base} and empty commits came since`;
     const act = (type) => ({ type, key: t.key, t, pr: n, head, c, rec });
-    if (hold) yield waiting(`${t.key}: HELD — PR #${n} stays draft: ${hold.why}. ${cap(hold.action)} (gh pr ready ${n} --repo ${snap.repo})`);
+    if (hold) yield waiting('step', `${t.key}: HELD — PR #${n} stays draft: ${hold.why}. ${cap(hold.action)} (gh pr ready ${n} --repo ${snap.repo})`);
     else if (rf) {
       yield { type: 'apply-fix', key: t.key, t, pr: n, head, fix: rf };
       if (rf.call === 'rerun' || rf.call === 'wait') rec = { ...rec, call: rf.call, why: rf.why, action: null };
@@ -298,14 +298,14 @@ export function* decideUndraft(snap) {
         const tried = { at: snap.at, head: head ?? null, ok: !!r.ok, ...(r.ok ? {} : { out: lastLine(r.out) }) };
         rec = r.ok ? { ...rec, call: 'wait', why: `${c.why}: requested`, action: null, unknown_repair: tried }
           : { ...rec, call: 'person', why: `${c.stuck}; ${repairSaid(tried)}`, action: c.action, unknown_repair: tried };
-        yield r.ok ? out(`undraft: PR #${n} (${t.key}) stays draft for now: ${c.why}: requested`) : waiting(`${t.key}: DRAFT — PR #${n} stays draft: ${rec.why}. ${cap(rec.action)}`);
+        yield r.ok ? out(`undraft: PR #${n} (${t.key}) stays draft for now: ${c.why}: requested`) : waiting('step', `${t.key}: DRAFT — PR #${n} stays draft: ${rec.why}. ${cap(rec.action)}`);
       }
     }
     else if (c.call === 'rerun' && snap.dry) yield out(`undraft (dry run): would re-run run(s) ${c.runs.join(', ')} on PR #${n} (${t.key}): ${c.why}`);
     else if (c.call === 'rerun') yield { type: 'rerun-draft', key: t.key, t, pr: n, head, c };
     else if (['cancel', 'build', 'rebuilt', 'evidence'].includes(c.call)) rec = yield act(c.call);
     else if (c.call === 'evidence-failed') { evidenceFailed.push({ t, n, head, c, rec, cells: dragCells(v.body) }); continue; }
-    else if (['person', 'findings', 'checks', 'review', 'conflict', 'sync', 'capture'].includes(c.call)) yield waiting(`${t.key}: DRAFT — PR #${n} stays draft: ${c.why}${carried}. ${cap(c.action)}`);
+    else if (['person', 'findings', 'checks', 'review', 'conflict', 'sync', 'capture'].includes(c.call)) yield waiting('step', `${t.key}: DRAFT — PR #${n} stays draft: ${c.why}${carried}. ${cap(c.action)}`);
     else if (snap.dry) yield out(`undraft (dry run): would mark PR #${n} (${t.key}) ready at ${String(head).slice(0, 12)}${carried}`);
     else {
       const r = yield { type: 'ready', key: t.key, pr: n };

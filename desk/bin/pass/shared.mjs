@@ -31,9 +31,11 @@ export const phaseSnapshot = ({ tickets, registry, now }) => ({ tickets, registr
 
 // ---- the shared actions --------------------------------------------------------
 // The two actions every phase may return, each run by pass.mjs PHASE_HANDLERS: queue fields to set on a
-// ticket, and a line for the pass's report list `list` (with no key where the line is the batch's).
+// ticket, and a line for the pass's report list `list` (with no key where the line is the batch's). A
+// waiting line names its cause instead of a list (waitOn): pass/causes.mjs picks the list from it.
 export const set = (key, ...fields) => ({ type: 'set', key, fields });
 export const say = (key, list, line) => ({ type: 'report', ...(key ? { key } : {}), list, line });
+export const waitOn = (key, cause, line) => ({ type: 'report', ...(key ? { key } : {}), list: 'waiting', cause, line });
 
 // ---- logins, subscriptions and usage holds ----------------------------------
 // A paused worker whose session is still live is quiet, not wedged, until this long after the reset.

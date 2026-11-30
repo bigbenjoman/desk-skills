@@ -162,7 +162,7 @@ export function* decideEpicPr(s) {
   const link = p.url ?? prLink(repo, n);
   if (epicPr.unreadable) { yield out(`epic PR #${n}: could not be read; the next pass tries again`); return; }
   if (epicPr.state === 'CLOSED') {
-    yield waiting(`EPIC PR: #${n} (${base} → ${source}) was closed without merging, so nothing lands on ${source}: reopen it, or open a new one with queue.mjs set-batch promotion=null. ${link}`);
+    yield waiting('step', `EPIC PR: #${n} (${base} → ${source}) was closed without merging, so nothing lands on ${source}: reopen it, or open a new one with queue.mjs set-batch promotion=null. ${link}`);
     return;
   }
   if (epicPr.isDraft) {
@@ -170,10 +170,10 @@ export function* decideEpicPr(s) {
     if (!fb) { yield out(`epic PR #${n}: its review could not be read; the next pass tries again`); return; }
     const v = yield { type: 'verdict', fb };
     if (v?.clean) {
-      if (s.readyPerm !== 'yes') { yield waiting(`EPIC PR: #${n} has a clean review at its head, but config §3 ${s.readyKey} is "${s.readyPerm}": mark it ready (gh pr ready ${n} --repo ${repo}). ${link}`); return; }
+      if (s.readyPerm !== 'yes') { yield waiting('grant', `EPIC PR: #${n} has a clean review at its head, but config §3 ${s.readyKey} is "${s.readyPerm}": mark it ready (gh pr ready ${n} --repo ${repo}). ${link}`); return; }
       if (s.dry) { yield out(`epic PR #${n} (dry run): would mark it ready, its review clean at its head`); return; }
       const r = yield { type: 'ready', pr: n };
-      if (!r.ok) { yield waiting(`EPIC PR: #${n} has a clean review at its head, but gh pr ready failed (${r.out.split('\n').pop()}): mark it ready. The next pass tries again. ${link}`); return; }
+      if (!r.ok) { yield waiting('rerun', `EPIC PR: #${n} has a clean review at its head, but gh pr ready failed (${r.out.split('\n').pop()}): mark it ready. The next pass tries again. ${link}`); return; }
       const why = v.range ? `its clean review at ${String(v.carried).slice(0, 12)} is carried to its head, not reviewed there: ${source}'s range ${v.range} changed none of the files it rests on` : 'its review is clean at its head';
       yield out(`epic PR #${n}: ${why}, so it is out of draft; the merge driver merges it once it is green`);
       return;
@@ -181,7 +181,7 @@ export function* decideEpicPr(s) {
     const c = epicReviewCall(s.bf, { pr: n, head: fb.head }, { alive: s.baseFixLive });
     if (s.baseFixLive && c.call !== 'wait') yield out(`epic PR #${n}: its review try waits on the base conflict fix worker on ${base}`);
     else if (c.call === 'wait') yield out(`epic PR #${n}: review try ${c.try?.try ?? '?'} of ${FIX_TRIES_MAX} is at it (session ${s.bf.running})`);
-    else if (c.call === 'stuck') yield waiting(`EPIC PR: #${n} stays draft: ${c.why}. Review it yourself, fix it on ${base}, or post a clean review at its head; it leaves draft once one stands there. ${link}`);
+    else if (c.call === 'stuck') yield waiting('step', `EPIC PR: #${n} stays draft: ${c.why}. Review it yourself, fix it on ${base}, or post a clean review at its head; it leaves draft once one stands there. ${link}`);
     else if (!s.baseWt) yield out(`epic PR #${n}: review try ${c.fix.try} of ${c.fix.of} waits on the base worktree`);
     else if (s.baseFix || !s.baseFixRoom) yield out(`epic PR #${n}: review try ${c.fix.try} of ${c.fix.of} starts once a worker may (none may this pass: ${s.baseFix ? `the conflict fix on ${base} starts first` : s.noRoom})`);
     else yield { type: 'start-try', fix: c.fix };
@@ -189,10 +189,10 @@ export function* decideEpicPr(s) {
   }
   // Out of draft: the merge driver's, where config §3 lets one merge and nothing holds it for the person.
   const merger = yield { type: 'merger' };
-  if (!merger.driver) yield waiting(`EPIC PR: #${n} is out of draft, but no merge driver merges it (${merger.rows}): merge it yourself once it is green, pinned to its head (gh pr merge ${n} --repo ${repo} --match-head-commit <sha>). ${link}`);
-  else if (p.merge_blocked) yield waiting(`EPIC PR: #${n} is out of draft, but the merge driver holds it: ${p.merge_blocked}. ${link}`);
+  if (!merger.driver) yield waiting('step', `EPIC PR: #${n} is out of draft, but no merge driver merges it (${merger.rows}): merge it yourself once it is green, pinned to its head (gh pr merge ${n} --repo ${repo} --match-head-commit <sha>). ${link}`);
+  else if (p.merge_blocked) yield waiting('step', `EPIC PR: #${n} is out of draft, but the merge driver holds it: ${p.merge_blocked}. ${link}`);
   else if (promotionHolds(Object.values(s.tickets), p.since ?? null).length) { /* said by promotionHoldLine (pass/report.mjs) */ }
-  else if (!(yield { type: 'driver-running' })) yield waiting(`EPIC PR: #${n} is out of draft, and no merge driver is running to merge it: start one, or merge it yourself once it is green. ${link}`);
+  else if (!(yield { type: 'driver-running' })) yield waiting('step', `EPIC PR: #${n} is out of draft, and no merge driver is running to merge it: start one, or merge it yourself once it is green. ${link}`);
   else yield out(`epic PR #${n}: out of draft; the merge driver merges it once it is green`);
 }
 
@@ -224,4 +224,4 @@ export function* decideLedger(s) {
 const setBatch = (...fields) => ({ type: 'set-batch', fields });
 const baseLine = (line) => ({ type: 'base-line', line });
 const out = (line) => ({ type: 'out', line });
-const waiting = (line) => ({ type: 'report', list: 'waiting', line });
+const waiting = (cause, line) => ({ type: 'report', list: 'waiting', cause, line });

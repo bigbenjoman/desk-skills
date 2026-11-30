@@ -25,6 +25,7 @@ import { PERSON_OFF } from '../person-use.mjs';
 import { urgentParks } from '../digest.mjs';
 import { batchScopeTotals } from '../scope-report.mjs';
 import { queueLine } from '../suite-wait.mjs';
+import { causeByLine, yoursText } from './causes.mjs';
 
 const out = (line) => ({ type: 'out', line });
 const line = (l) => ({ type: 'line', line: l });
@@ -148,7 +149,13 @@ export function* decidePutOffRefresh(s) {
 export function decideReportLines(s) {
   const acts = [];
   const waiting = [...s.report.waiting];
-  const wait = (l, key) => { waiting.push(l); acts.push({ type: 'report', ...(key ? { key } : {}), list: 'waiting', line: l }); };
+  const causeOf = causeByLine(s.report);
+  // Both lines here are a person's step: a merge only they make, and work to redo to their new choice.
+  const wait = (l, key) => {
+    waiting.push(l);
+    causeOf.set(l, 'step');
+    acts.push({ type: 'report', ...(key ? { key } : {}), list: 'waiting', cause: 'step', line: l });
+  };
   const hold = promotionHoldLine(s);
   if (hold) wait(hold);
   const fresh = [];
@@ -164,7 +171,8 @@ export function decideReportLines(s) {
   }
   // A red base is the batch's, not one of the person's own steps, so it is listed apart from them.
   if (s.baseRed) acts.push(out(`RED BASE:\n  ${s.baseRed}`));
-  if (waiting.length) acts.push(out(`WAITING ON YOU:\n  ${waiting.join('\n  ')}`));
+  // Each says why it is the person's, from its cause (pass/causes.mjs).
+  if (waiting.length) acts.push(out(`WAITING ON YOU:\n  ${waiting.map((l) => `${l} ${yoursText(causeOf.get(l))}`).join('\n  ')}`));
   // What waits on a slot or the next pass moves without the person, so it is listed apart and never in the verdict.
   if (s.report.waits?.length) acts.push(out(`waiting, nothing for you to do:\n  ${s.report.waits.join('\n  ')}`));
 
