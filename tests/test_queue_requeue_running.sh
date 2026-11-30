@@ -56,6 +56,8 @@ check "AC1: the round it parked at is kept for the next spawn"            '[ "$(
 check "AC1: the decision it printed reaches the decision log"             'grep -q "\"question\":\"Which helper?\"" "$T/state/decisions.jsonl"'
 check "AC1: its log is moved aside"                                        '[ ! -f "$T/state/logs/R-1.log" ]'
 check "AC1: the note it printed reaches the batch notes once"              '[ "$(grep -c "^- \[R-1\] helper x lives in y$" "$T/state/batch-notes.md")" = 1 ]'
+check "the exited park leaves its session's stop row: parked by its marker, owned by the person" \
+  'jq -e ".session == \"s-dead\" and .stop.class == \"parked\" and .stop.marker == \"AUTOPILOT_PARK\" and .stop.end_marker_inferred == false and .stop.reaped == false and .stop.host_action == \"park\" and .stop.owner == \"person\"" "$T/state/workers/R-1.exit.json" >/dev/null && jq -se "map(.session) == [\"s-dead\"]" "$T/state/workers/R-1.stops.jsonl" >/dev/null'
 
 # AC2: its session is live in the registry.
 running R-2 session_id=s-live

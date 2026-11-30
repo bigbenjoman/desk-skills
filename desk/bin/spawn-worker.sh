@@ -651,7 +651,9 @@ node "$DESK_ENV_DIR/claude-logins.mjs" login-event > "$STATE/workers/$TICKET.log
 export DESK_WORKER_SETTINGS="$SETTINGS"
 # The session's exit code, written beside its settings once claude exits, for pass.mjs to quote when it
 # marks the ticket failed: { session, code, at }. A reboot ends the shell that writes it too, so none is.
-export DESK_EXIT_FILE="$STATE/workers/$TICKET.exit.json" DESK_EXIT_SID="$SID"
+# worker-stop.mjs writes it, keeping the stop row the pass may already have written for a session it
+# killed; where node cannot, the plain record is written as before.
+export DESK_EXIT_FILE="$STATE/workers/$TICKET.exit.json" DESK_EXIT_SID="$SID" DESK_STOP_MJS="$DESK_ENV_DIR/worker-stop.mjs"
 rm -f "$DESK_EXIT_FILE"
 # The same record, renamed into $DESK_EXITS_DIR (desk-env paths), wakes the supervisor's next pass.
 # Written to a dot-named file first, so the rename is the one change a tick reads. A folder it cannot
@@ -661,8 +663,8 @@ mkdir -p "$DESK_EXITS_DIR" 2>/dev/null || true
 # A supervisor's tick deletes the files it has seen; with none installed, nothing older than a day is kept.
 find "$DESK_EXITS_DIR" -type f -mtime +0 -delete 2>/dev/null || true
 # ${arr[@]+"${arr[@]}"}: bash 3.2 (stock macOS) treats an empty array as unbound under set -u.
-desk_detach bash -c '"$@"; rc=$?; rec="$(printf "{\"session\":\"%s\",\"code\":%d,\"at\":\"%s\"}" "$DESK_EXIT_SID" "$rc" "$(date -u +%Y-%m-%dT%H:%M:%SZ)")"
-printf "%s\n" "$rec" > "$DESK_EXIT_FILE"
+desk_detach bash -c '"$@"; rc=$?; at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; rec="$(printf "{\"session\":\"%s\",\"code\":%d,\"at\":\"%s\"}" "$DESK_EXIT_SID" "$rc" "$at")"
+node "$DESK_STOP_MJS" exit "$DESK_EXIT_FILE" "$DESK_EXIT_SID" "$rc" "$at" </dev/null >/dev/null 2>&1 || printf "%s\n" "$rec" > "$DESK_EXIT_FILE"
 tmp="$DESK_EXITS_DIR/.$DESK_EXIT_KEY.$$.tmp"
 { printf "%s\n" "$rec" > "$tmp" && mv -f "$tmp" "$DESK_EXITS_DIR/$DESK_EXIT_KEY.$(date +%s).json"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null
 exit "$rc"' desk-worker \

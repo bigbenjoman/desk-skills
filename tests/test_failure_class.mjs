@@ -33,6 +33,10 @@ const PARKS = [
   // red is new. Each is a worker's park in the form the contract has it write.
   ['quota', 'stopped at the worker budget ($25.00 of $25): the self-review and the PR are not reached'],
   ['base red', 'CI Lint is red on main too (run 9001), so it is not this branch\'s: the PR, the review comment and the Jira comment are not reached'],
+  // gh's own replies to a used-up rate limit and to a server error, quoted by a worker's park.
+  ['quota', 'gh pr create failed: HTTP 403: API rate limit exceeded for user ID 111733264. Not reached: the PR, the Jira comment'],
+  ['runner or resource', 'gh pr create failed: HTTP 502: 502 Bad Gateway (https://api.github.com/graphql). Not reached: the PR, the Jira comment'],
+  ['runner or resource', 'GitHub refused the push of feat/DS-9 with a 5xx'],
 ];
 PARKS.forEach(([want, text], i) => t(`AC1 park fixture ${i + 1} is ${want}`, parkClass(text).class, want));
 t('AC1 every class but unclassified has a park rule', CLASSES.filter((c) => c !== 'unclassified' && !PARK_RULES.some((r) => r.class === c)).join(', '), '');

@@ -23,8 +23,10 @@ import {
   recordAsks,
 } from './ask-ledger.mjs';
 import {
+  ageingText,
   heldBehindOf,
   isHeld,
+  leftToPass,
   localDay,
   openUnknowns,
   planFirst,
@@ -36,7 +38,10 @@ import {
 } from './batch-state.mjs';
 import { namedBatches } from './batches.mjs';
 import { takeBorrowLock } from './borrow.mjs';
-import { planFirstWaitMs } from './claims.mjs';
+import {
+  clearsWhenMaxMs,
+  planFirstWaitMs,
+} from './claims.mjs';
 import { describeCond } from './clears-when.mjs';
 import {
   CHECKIN_TIME,
@@ -290,7 +295,8 @@ export function sessionWork(r) {
 
 // One repo's open questions: each parked ticket's question (a hold is not one, nor a question the
 // person put off with the same inputs, nor a park waiting on a recorded clears-when, which a pass
-// settles unless only a session may take the ticket or only the person's step makes it hold) and each triaged or held ticket's unanswered triage unknowns. Questions
+// settles unless only a session may take the ticket or only the person's step makes it hold, or it has
+// aged past §3b's limit, batch-state.mjs agedPark) and each triaged or held ticket's unanswered triage unknowns. Questions
 // already answered from a digest are left out. A put-off question whose inputs changed says what changed.
 // `r.triage(key)`, where given, reads a ticket's triage record in place of its file, so a listing that
 // has read it already reads it once.
@@ -329,9 +335,10 @@ export function openQuestions(r, answered = {}, register = readRegister(r.state)
     const key = questionKey(r.slug, PLAN_FIRST_KEY, text);
     if (!answered[key]) out.push({ ticket: pf.keys[0], kind: 'plan-first', text, key });
   }
+  const maxMs = clearsWhenMaxMs(r.slug);
   for (const t of Object.values(q?.tickets ?? {})) {
     if (t.state === 'parked' && !isHeld(t)) {
-      if (settlesByScript(t)) continue;
+      if (leftToPass(t, maxMs)) continue;
       // A park a live session claimed is that session's to settle, in any lane.
       if (planFirst(t) || sessionClaim(t)) continue;
       // So is one a batch session claimed to answer (needs-you.mjs claim), until it parks again.
@@ -342,7 +349,9 @@ export function openQuestions(r, answered = {}, register = readRegister(r.state)
       // Keyed to this park, so the same question parked again after a requeue is a new one.
       const key = questionKey(r.slug, t.key, `${text}\0${t.park?.since ?? ''}`);
       const why = handed.find((x) => x.kind === 'parked' && x.ticket === t.key && x.text === String(t.park?.question ?? ''))?.why;
-      if (!answered[key]) out.push({ ticket: t.key, kind: 'parked', text: why ? `${text} (handed on: ${why})` : text, key });
+      // An aged park's marker is said, never keyed: its hours move every pass.
+      const shown = settlesByScript(t) ? `${text} (${ageingText(t)})` : text;
+      if (!answered[key]) out.push({ ticket: t.key, kind: 'parked', text: why ? `${shown} (handed on: ${why})` : shown, key });
     } else if ((t.state === 'triaged' || isHeld(t)) && (t.open_questions ?? 0) > 0) {
       const unknowns = openUnknowns((r.triage ? r.triage(t.key) : readJson(join(r.state, 'triage', `${t.key}.json`), {}))?.unknowns, t);
       const text = unknowns.length ? unknowns.join(' · ') : `${t.open_questions} triage question(s) open`;
