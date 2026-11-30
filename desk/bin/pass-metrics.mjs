@@ -18,6 +18,10 @@
 //            under, lowered only by the machine's worker cap or its memory reservations (`why`, null
 //            when effective equals config); other repos' workers filling the machine lower no cap
 //
+// A line also carries `merged`, the merges the pass first found, which the stall sentinel reads beside
+// `spawned`, and `stall_warning` on the pass that pushed a stall (stall-sentinel.mjs), which the
+// check-in digest lists.
+//
 // A line also carries `setup`: one entry per worktree setup-worktree.sh finished this pass, with the
 // seconds each step took. `node pass-metrics.mjs setup-medians [<state dir> ...]` reports each repo's
 // median per step over its new worktrees: every repo under ~/.desk-autopilot when none is named, each
@@ -130,9 +134,12 @@ function linesWith(state, field) {
   return out;
 }
 
-// Every warning the batch's metrics file holds: [{at, text}], `at` the time it was written.
+// Every warning the batch's metrics file holds, a stall push's (stall-sentinel.mjs) included:
+// [{at, text}], `at` the time it was written.
 export function readWarnings(state) {
-  return linesWith(state, 'warning').flatMap((e) => { const at = e.warned_at ?? e.at; return at && e.warning ? [{ at, text: e.warning }] : []; });
+  const collision = linesWith(state, 'warning').flatMap((e) => { const at = e.warned_at ?? e.at; return at && e.warning ? [{ at, text: e.warning }] : []; });
+  const stall = linesWith(state, 'stall_warning').flatMap((e) => (e.at && e.stall_warning ? [{ at: e.at, text: `stall: ${e.stall_warning}` }] : []));
+  return [...collision, ...stall].sort((a, b) => String(a.at).localeCompare(String(b.at)));
 }
 
 // Every placed ticket a pass moved (§3b "Queue order: placed tickets" `move-and-say`), as the metrics
