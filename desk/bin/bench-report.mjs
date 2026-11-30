@@ -247,9 +247,15 @@ export function armValue(f, plans, now = Date.now()) {
   const base = { plan, rate, stale, gbp };
   if (!f.accepted) return { ...base, perTask: 'no task accepted', perWindow: 'no task accepted' };
   const points = median(f.acceptedQuota.map((q) => q.points).filter((v) => typeof v === 'number'));
-  const windows = (served.windows ?? plan.windows).map((w) => ({ ...w, use: w.unit === WEEKLY_POINTS ? points : null }));
+  // A window in usd is measured by the dollars each accepted run counted against it (OpenCode Go's
+  // opencode.allowance), so a Go model's monthly limit binds where it is the tightest.
+  const dollars = median(f.acceptedQuota.map((q) => q.allowance).filter((v) => typeof v === 'number'));
+  const isUsd = (w) => String(w.unit).toLowerCase() === 'usd';
+  const windows = (served.windows ?? plan.windows).map((w) => ({ ...w, use: w.unit === WEEKLY_POINTS ? points : isUsd(w) ? dollars : null }));
   const label = (w) => w.name ?? `${w.hours}-hour`;
-  const notMeasured = (w) => (w.unit === WEEKLY_POINTS ? `no accepted run recorded its use in ${WEEKLY_POINTS}` : `the bench records use only in ${WEEKLY_POINTS}, not ${w.unit}`);
+  const notMeasured = (w) => (w.unit === WEEKLY_POINTS ? `no accepted run recorded its use in ${WEEKLY_POINTS}`
+    : isUsd(w) ? 'no accepted run recorded its allowance in usd'
+    : `the bench records use only in ${WEEKLY_POINTS} or usd, not ${w.unit}`);
   const measured = windows.filter((w) => w.use > 0);
   const unmeasured = windows.filter((w) => !(w.use > 0)).map((w) => `${label(w)} window not measured: ${notMeasured(w)}`);
   const five = windows.find((w) => w.hours === 5);
@@ -332,7 +338,8 @@ export function armFigures(tasks, arm, scores) {
   return {
     arm,
     model: model ?? null,
-    vendor: armVendor({ model }),
+    // An arm stopped before any run has no vendor, never Claude's by default: it ran on no runner.
+    vendor: model || ran.length ? armVendor({ model }) : null,
     acceptedQuota: accepted.map((r) => r.result?.quota).filter(Boolean),
     ran: ran.map((r) => r.task),
     accepted: accepted.length,
@@ -458,7 +465,8 @@ export function resultsLine({ report, plans, figures, at = new Date().toISOStrin
   const baseline = claude.length === 1 ? claude[0].arm : null;
   const baselineWhy = baseline ? null : claude.length ? `it has ${claude.length} arms on Claude (${claude.map((f) => f.arm).join(', ')}), so no one baseline arm` : 'it has no arm on Claude';
   const arms = figures.map((f) => {
-    const scored = f.accepted + f.rejected;
+    // A failed run, a timeout included, counts against the pass rate.
+    const scored = f.accepted + f.rejected + f.failed;
     return { arm: f.arm, model: f.model, vendor: f.vendor, ran: f.ran ?? null, accepted: f.accepted, rejected: f.rejected, failed: f.failed,
       pass_rate: scored ? f.accepted / scored : null, gbp_per_task: f.value?.gbpPerTask ?? null, per_task: f.value?.perTask ?? null,
       score: f.score?.mean ?? null, score_n: f.score?.n ?? 0 };

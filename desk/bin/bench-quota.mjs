@@ -297,7 +297,8 @@ const MONTH_MIN_HOURS = 28 * 24;
 export const OWN_USE = "the bench's own use only: Go publishes no meter";
 const usd = (n) => `$${n > 0 && n < 0.01 ? n.toPrecision(2) : n.toFixed(2)}`;
 const lower = (s) => String(s ?? '').toLowerCase();
-const endedAt = (e) => Date.parse(e.ended ?? e.at);
+// A live worker's open line carries `seen`, when its spend so far was read (worker-endpoint.mjs).
+const endedAt = (e) => Date.parse(e.ended ?? e.seen ?? e.at);
 
 // The model's monthly limit in USD: the longest window in unit `usd` on the plan table row serving the
 // arm (`plans` as bench-report.mjs's loadPlans returns it).  -> { limit } | { why }
@@ -327,7 +328,7 @@ export function allowanceOf(values) {
 }
 
 // The bench's own use of one model's allowance in each rolling window ending at `at`, a run counted
-// from when it ended (or started, until it ends). `unknown` is the first run in the month whose
+// from when it ended (until it ends, when its spend was last read, or else when it started). `unknown` is the first run in the month whose
 // allowance was never recorded: it died, or its responses could not be read.
 //   -> { windows: [{ name, hours, size, used, pct }], unknown: entry | null }
 export function goUse(entries, account, limit, at = Date.now()) {

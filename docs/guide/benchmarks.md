@@ -189,18 +189,37 @@ node ~/.claude/desk/bin/bench-report.mjs --tasks <tasks.json> [--out <dir>] [--b
 
 Each report written also appends one line to `bench-results.jsonl` in the desk usage dir, beside
 `bench-quota.jsonl`. The line names the report and its plan table, and holds each arm's tasks run,
-accepted and rejected, pass rate, £ per accepted task and blind score. Its baseline arm is the
-report's one arm on Claude. With none, or more than one, the line says so. A worker model lever's
-value that names an endpoint model (`<provider>/<model>`, such as `opencode-go/kimi-k3.1-pro`) is
-drawn on live tickets only once its newest line passes. No such value is registered yet: one is added
-once a worker can run through the endpoint. A line passes when the model ran the same tasks as the
-baseline arm, its £ per accepted task is no more than the baseline arm's and its pass rate is no
-lower. A figure missing on either side is not a pass. Until then no ticket draws the value, and the levers page lists it as waiting on the bench.
+accepted, rejected and failed, pass rate, £ per accepted task and blind score. The pass rate is
+accepted of every run accepted, rejected or failed, so a run that timed out counts against it. An
+OpenCode Go arm's £ per accepted task measures each `usd` window on its plan row by the dollars each
+accepted run counted against the allowance, so the model's monthly limit binds where it is the
+tightest. Its baseline arm is the report's one arm on Claude; an arm stopped before any run has no
+model and is not counted as one. With none, or more than one, the line says so. A worker model
+lever's value that names an endpoint model (`<provider>/<model>`) is drawn on live tickets only once
+its newest line passes; the worker-model lever's first is `opencode-go/kimi-k3.1-pro`. A line passes
+when the model ran the same tasks as the baseline arm, its £ per accepted task is no more than the
+baseline arm's and its pass rate is no lower. A figure missing on either side is not a pass. Until then no ticket draws the value, and the levers page lists it as waiting on the bench.
 Once it has passed, it is drawn only while its allowance guard has room: on OpenCode Go, the guard
 is the bench's own allowance ledger against the plan table's monthly limit, under the same cap and
 reserve. A ticket that would draw it while that window is spent runs on the baseline instead, and
 its assign record says why. The levers page's bench panel shows the newest reports, each model with
 its £ per accepted task, pass rate and blind score.
+
+A ticket that drew an endpoint value runs its worker the way the bench runs an endpoint arm
+(`worker-endpoint.mjs`): Claude Code on the provider's endpoint with the model after the slash, behind
+`endpoint-proxy.mjs`, which alone reads the key. Its environment holds no Claude credential, and its
+`CLAUDE_CONFIG_DIR` is a folder of its own session's, `<state>/endpoint/<ticket>/<session>`. It is
+fresh and empty when the session first starts, and a resume runs in the same folder, which then
+holds only that session. Its settings deny the key file and its folder to every tool. Each start's
+spend is a line in `bench-quota.jsonl`, written as the proxy records each response's allowance, so
+the allowance guard counts live workers beside the bench's own runs; a worker still running counts in
+each window from when its spend was last read. The spawn record names the endpoint. The draw checks
+the key file (it must exist and be `chmod 600`) beside the bench row and the allowance, and a ticket it
+refuses runs on the baseline with the assign record's `fallbacks` saying why. At each start the pass
+checks all three again: where any refuses a fresh start, it runs on the baseline, and the spawn line
+and the start's record (`model_fallback_why`) say why; a resume waits for the next pass instead, since
+its session can only resume on its own model. `worker-endpoint.mjs` checks the allowance once more
+just before claude starts.
 
 **`bench-replay.mjs`** asks whether the spawn preflight and the decider need Opus. It samples
 calls Opus answered in the last `--days` from every batch of this repo (or each `--state`): a
