@@ -190,11 +190,16 @@ location: a path only, never the token.
 ## Re-running and revoking
 
 - **Read this repo's config first**; show current values as the starting point.
-- **Then run `desk-env drift` and show its report before asking anything.** It names each row the
+- **Then run `desk-env drift --rows` and show its report before asking anything.** It names each row the
   template has that the file lacks (`MISSING`, with its section), each `ask` row an unattended batch
-  can only park on while `autopilot-workers` is `yes` (`STALLS`), and a settings file that starts
-  sessions in `dontAsk` (`DONTASK`). Exit 0 prints `no drift`. It changes nothing: the report is
-  what the user decides from.
+  can only park on while `autopilot-workers` is `yes` (`STALLS`), a §3 grant at `yes` or `ask` whose
+  GitHub setting is off, read with gh, so the grant does nothing (`GRANT`: `pr-auto-merge` while the
+  repo's auto-merge is off), and a settings file that starts sessions in `dontAsk` (`DONTASK`). Exit 0
+  prints `no drift`. `--rows` then lists every §3 row with the asks its setting brings (`ASKS`: none
+  at `yes` or `no`, one per use at `ask`, each stalling a worker while `autopilot-workers` is `yes`),
+  which is not drift. It changes nothing: the report is what the user decides from. A `GRANT` line is
+  offered as a change (the row to `no`, or the setting turned on in GitHub), never made without an
+  answer.
 - **An `UNLISTED` line from `desk-env drift` is blocking.** It names a §4 command item a worker's
   allow-list cannot hold (a `$(…)`, a pipe, `&&`, an env prefix, a bare shell), so every worker is
   refused it. Propose one plain command in its place, usually the logic moved into a repo script run
