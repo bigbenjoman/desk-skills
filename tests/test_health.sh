@@ -540,8 +540,9 @@ rm -f "$T/state/health.json"
 unset DESK_SUBSCRIPTIONS
 
 # ---- DS-589: the local Postgres container ------------------------------------------------------
-# docker answers pg_isready per $T/mode.docker (ok, down, or hang: the engine does not answer) and logs
-# each call. `docker ps` answers unless hung; `docker context show` always answers, $T/ctx.docker or orbstack.
+# docker answers pg_isready per $T/mode.docker (ok, down, stuck: down and `docker start` does not bring
+# it up, or hang: the engine does not answer) and logs each call. `docker ps` answers unless hung;
+# `docker start` brings a down container up; `docker context show` always answers, $T/ctx.docker or orbstack.
 cat > "$T/stub/docker" <<EOF
 #!/bin/sh
 echo "\$@" >> "$T/calls.docker"
@@ -549,7 +550,8 @@ echo "\$@" >> "$T/calls.docker"
 m=\$(cat "$T/mode.docker" 2>/dev/null || echo ok)
 [ "\$m" = hang ] && { sleep 5; exit 0; }
 [ "\$1" = ps ] && exit 0
-[ "\$m" = down ] && { echo "/var/run/postgresql:5432 - no response"; exit 2; }
+[ "\$1" = start ] && { [ "\$m" = down ] && echo ok > "$T/mode.docker"; echo "\$2"; exit 0; }
+case "\$m" in down|stuck) echo "/var/run/postgresql:5432 - no response"; exit 2 ;; esac
 echo "/var/run/postgresql:5432 - accepting connections"
 EOF
 chmod +x "$T/stub/docker"
@@ -594,6 +596,35 @@ json=$(PATH="$T/stub:$T/sysbin" "$(command -v node)" --input-type=module -e 'con
 out=$(node -e 'console.log(JSON.parse(process.argv[1]).message)' "$json")
 check "DS-589 AC6 no docker on PATH: the check fails saying so" 'grep -qF "health: local database (docker exec acme-pg pg_isready) failed: docker not found" <<< "$out"'
 mv "$T/docker.off" "$T/stub/docker"
+rm -f "$T/state/health.json"
+
+# ---- DS-1128: a stopped container is started again, at most twice a local day ---------------------
+starts(){ grep -c "^start acme-pg$" "$T/calls.docker"; }
+: > "$T/calls.docker"
+q add H-40; q set H-40 state=triaged branch=fix/H-40
+mode docker down
+pj
+check "DS-1128 AC1 the first failure starts nothing"            '[ "$(starts)" = 0 ] && [ "$(field H-40 state)" = triaged ]'
+pj
+check "DS-1128 AC1 the second failure in a row runs docker start" '[ "$(starts)" = 1 ]'
+check "DS-1128 AC1 spawns resume once it answers, that pass"     '[ "$(field H-40 state)" = running ] && grep -qF "health: all checks pass (checked now; started the container acme-pg, restart 1 of 2 today; recovered: database)" <<< "$out"'
+q set H-40 state=done
+mode docker down; pj; pj
+check "DS-1128 a second stop the same day: the second restart"    '[ "$(starts)" = 2 ] && grep -qF "restart 2 of 2 today" <<< "$out"'
+q add H-41; q set H-41 state=triaged branch=fix/H-41
+mode docker down; pj; pj
+check "DS-1128 AC2 two restarts already today: no third, held"   '[ "$(starts)" = 2 ] && [ "$(field H-41 state)" = triaged ] && grep -q "health: 1 check(s) failing — database — holding new spawns (.*restarted 2 times today, its limit" <<< "$out"'
+check "DS-1128 AC2 one health item is raised"                    '[ "$(pushes | tr " " "\n" | grep -c ":database-restarts$")" = 1 ] && grep -qF "restarts it again no sooner than tomorrow" <<< "$out"'
+node -e 'const f = process.argv[1]; const h = JSON.parse(require("fs").readFileSync(f, "utf8")); h.db_restarts.day = "2000-01-01"; require("fs").writeFileSync(f, JSON.stringify(h))' "$T/state/health.json"
+pj
+check "DS-1128 the next local day starts it again"               '[ "$(starts)" = 3 ] && [ "$(field H-41 state)" = running ]'
+q set H-41 state=done
+rm -f "$T/state/health.json"
+q add H-42; q set H-42 state=triaged branch=fix/H-42
+mode docker stuck; pj; pj
+check "DS-1128 started but not answering: still held"            '[ "$(starts)" = 4 ] && [ "$(field H-42 state)" = triaged ] && grep -qF "started the container acme-pg, restart 1 of 2 today; it is not answering yet" <<< "$out"'
+mode docker ok; pj
+q set H-42 state=done
 rm -f "$T/state/health.json"
 
 # AC3/AC4: health passes, then setup itself fails.
