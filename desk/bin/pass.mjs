@@ -401,6 +401,7 @@ import {
   RERUN_COOLDOWN_S,
   acceptedFix,
   awaitsAcceptance,
+  baseSpells,
   confirmMergeable,
   emptySevenTry,
   failedSteps,
@@ -8176,7 +8177,7 @@ const [hostSpellsNow, baseSpellsNow] = (() => {
   const baseRed = queue().base_red;
   const red = baseRed?.since && (baseRed.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH ? baseRed : null;
   const next = hostSpells(was.spells ?? [], HOST_FULL, PASS_AT);
-  const base = hostSpells(was.base ?? [], red ? 'base red' : null, PASS_AT, red?.since, red ? String(red.check ?? '').split(', ').filter(Boolean) : null);
+  const base = baseSpells(was.base ?? [], red ? String(red.check ?? '').split(', ').filter(Boolean) : null, PASS_AT, red?.since);
   if ((next !== was.spells || base !== was.base) && !DRY) {
     try { writeJsonAtomic(HOST_FULL_FILE, { spells: next, base }); } catch (e) { out.push(`fix tries: the disk-full record could not be kept (${String(e?.message ?? e).split('\n')[0]})`); }
   }

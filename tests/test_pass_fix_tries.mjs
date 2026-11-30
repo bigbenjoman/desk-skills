@@ -3,7 +3,7 @@
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideFixTries, decideOutage, decideRefunds, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { reviewerGated, fixTryQuote } from '../desk/bin/pass/shared.mjs';
-import { parseOperatorChecks, confirmMergeable, outageRerunsMax, hostFull, frozenLine, hostSpells, withFinish, heldSpell, captureTry, reviewTry, renamesFix } from '../desk/bin/fix-tries.mjs';
+import { parseOperatorChecks, confirmMergeable, outageRerunsMax, hostFull, frozenLine, hostSpells, baseSpells, withFinish, heldSpell, captureTry, reviewTry, renamesFix, feedbackFix } from '../desk/bin/fix-tries.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -669,11 +669,23 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1919 fix 1 nor any where the spell names no check', given(refunds([[spent(), redPr()]], [{ cond: 'base red', from: at('10:30'), to: null }])).length, 0);
   t('issue-1919 fix 1 the checks a try recorded are read before its what', j(given(refunds([[tk({ fix_tries: tries2().map((x) => ({ ...x, what: 'red: Other', checks: ['Lint'] })), fix: { kind: 'checks', try: 2, of: 2, at: at('11:00'), finished: at('11:30') } }), redPr()]], [BASE]))), j(['1 base red', '2 base red']));
   t('issue-1919 fix 1 a red-checks try records the checks it was sent for, a feedback try its reviewer', j([fixTryQuote({ kind: 'checks', checks: [{ name: 'Lint', url: 'u' }] }), fixTryQuote({ kind: 'feedback', external: { login: 'agent-pullbot', check: 'Pullbot' } }), fixTryQuote({ kind: 'feedback' })]), j([{ checks: ['Lint'] }, { external: { login: 'agent-pullbot' } }, {}]));
-  // A red base's spell keeps every check it was red on while it held.
-  const redSpell = hostSpells([], 'base red', at('10:00'), at('09:00'), ['Lint']);
-  t('issue-1919 fix 1 a red base\'s spell names the checks red in it', j(redSpell), j([{ from: at('09:00'), to: null, why: 'base red', checks: ['Lint'] }]));
-  t('issue-1919 fix 1 and adds one gone red later, keeping it once it is green', j(hostSpells(hostSpells(redSpell, 'base red', at('10:10'), at('09:00'), ['Backend tests']), null, at('10:20'))), j([{ from: at('09:00'), to: at('10:20'), why: 'base red', checks: ['Lint', 'Backend tests'] }]));
-  t('issue-1919 fix 1 the same checks again change nothing', hostSpells(redSpell, 'base red', at('10:10'), at('09:00'), ['Lint']) === redSpell, true);
+  // A red base's spells are kept one per check, so a check gone green closes its own.
+  const redSpell = baseSpells([], ['Lint'], at('10:00'), at('09:00'));
+  t('issue-1919 fix 1 a red base opens a spell for each check red on it, when the base went red', j(redSpell), j([{ from: at('09:00'), to: null, why: 'base red', checks: ['Lint'] }]));
+  t('issue-1919 fix 1 the same checks again change nothing', baseSpells(redSpell, ['Lint'], at('10:10'), at('09:00')) === redSpell, true);
+  const rotated = baseSpells(redSpell, ['Backend tests'], at('10:10'), at('09:00'));
+  t('issue-1919 fix 1 a check gone green closes its spell, and one gone red later opens its own then', j(rotated), j([{ from: at('09:00'), to: at('10:10'), why: 'base red', checks: ['Lint'] }, { from: at('10:10'), to: null, why: 'base red', checks: ['Backend tests'] }]));
+  t('issue-1919 fix 1 a green base closes every spell', j(baseSpells(rotated, null, at('10:20')).map((s) => s.to)), j([at('10:10'), at('10:20')]));
+  // Round 4: a try on a check gone green on the base before it ran is not given back, though another check stays red.
+  const lateTry = tk({ fix_tries: [{ try: 1, head: 'b'.repeat(40), kind: 'checks', what: 'red: Lint', checks: ['Lint'], at: at('10:30'), finished: at('10:40') }, { try: 2, head: 'c'.repeat(40), kind: 'checks', what: 'red: Lint', checks: ['Lint'], at: at('11:00') }], fix: { kind: 'checks', try: 2, of: 2, at: at('11:00'), finished: at('11:30') } });
+  const asSpells = (xs) => xs.map((s) => ({ cond: 'base red', from: s.from, to: s.to, checks: s.checks }));
+  t('issue-1919 round 4 a try on a check gone green on the base before it ran is not given back', given(refunds([[lateTry, redPr()]], asSpells(rotated))).length, 0);
+  t('issue-1919 round 4 control: while that check was red it is', j(given(refunds([[lateTry, redPr()]], asSpells(baseSpells(redSpell, ['Lint', 'Backend tests'], at('10:10'), at('09:00'))))).length), '2');
+  // Round 4: a check red on the base too but failing tests of the PR's own is not held, so its tries are not given back.
+  const ownTry = (o) => tk({ fix_tries: tries2().map((x) => ({ ...x, ...o })), fix: { kind: 'checks', try: 2, of: 2, at: at('11:00'), finished: at('11:30') } });
+  t('issue-1919 round 4 a try on a base-red check failing the PR\'s own tests there is not given back', given(refunds([[ownTry({ checks: ['Lint'], own: ['Lint'] }), redPr()]], [BASE])).length, 0);
+  t('issue-1919 round 4 nor one recorded before `own` was, read from its what', given(refunds([[ownTry({ what: 'red: Lint; red on main too, but failing its own tests there: Lint (a.test)' }), redPr()]], [BASE])).length, 0);
+  t('issue-1919 round 4 a red-checks try records which checks failed its own tests', j(fixTryQuote({ kind: 'checks', checks: [{ name: 'Lint', url: 'u', own_tests: ['a.test'] }, { name: 'E2E', url: 'v' }] })), j({ checks: ['Lint', 'E2E'], own: ['Lint'] }));
   // Gap: a full disk gives back the tries under caps of their own too, and those caps leave them out.
   const ownTries = (kind, o = {}) => tk({ fix_tries: [{ try: 1, of: 1, head: 'b'.repeat(40), kind, what: 'x', at: at('10:00'), finished: at('10:40'), ...o }, { try: 2, head: 'c'.repeat(40), kind: 'checks', what: 'red: Lint', at: at('11:00') }], fix: { kind: 'checks', try: 2, of: 2, at: at('11:00'), finished: at('11:30') } });
   const DISK_ALL = { cond: 'disk full', from: at('10:10'), to: at('10:20') };
@@ -685,6 +697,9 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1919 gap a capture try given back leaves the capture try to make', captureTry(tk({ fix_tries: [{ kind: 'capture', try: 1, of: 1, refunded: at('12:00') }] }), { pr: 697, head: HEAD, files: ['a.png'] })?.call, 'requeue');
   t('issue-1919 gap control: one not given back is spent', captureTry(tk({ fix_tries: [{ kind: 'capture', try: 1, of: 1 }] }), { pr: 697, head: HEAD, files: ['a.png'] })?.call, 'stuck');
   t('issue-1919 gap a review try given back at the head leaves its review tries', j(['refunded', 'kept'].map((w) => reviewTry(tk({ fix_tries: [1, 2].map((n) => ({ kind: 'rereview', try: n, head: HEAD, ...(w === 'refunded' ? { refunded: at('12:00') } : {}) })) }), { pr: 697, head: HEAD, why: 'w' })?.call)), j(['requeue', 'stuck']));
+  // Round 4: changes requested with no thread left goes to the reviewer only after a feedback try that counts.
+  const fb = (refunded) => tk({ fix_tries: [{ try: 1, head: 'b'.repeat(40), kind: 'feedback', what: 'review feedback: changes requested', ...(refunded ? { refunded: at('12:00'), refunded_why: 'disk full' } : {}) }] });
+  t('issue-1919 round 4 a feedback try given back leaves changes requested a feedback try', j([true, false].map((r) => feedbackFix(fb(r), { pr: 697, head: HEAD, decision: 'CHANGES_REQUESTED', threads: [] })?.call)), j(['requeue', 'stuck']));
   t('issue-1919 gap a renames try given back sends its renames again', renamesFix(tk({ fix_tries: [{ kind: 'renames', extra: true, renames: [{ from: 'a', to: 'b' }], refunded: at('12:00') }] }), { pr: 697, head: HEAD, base: 'main', renames: [{ from: 'a', to: 'b', old: 'a', new: 'b' }] })?.call, 'requeue');
   t('issue-1919 AC2 a reviewer down gives back no red-checks try', given(refunds([[spent(), redPr()]], [OUT])).length, 0);
   t('issue-1919 AC2 a red base gives back no conflict try', given(refunds([[spent({ kind: 'conflict' }), redPr()]], [BASE])).length, 0);

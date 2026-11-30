@@ -301,19 +301,40 @@ export function hostFull({ disk = null, harm = [] } = {}) {
 export const frozenLine = (prs, why) => `fix tries: none started or spent this pass, since ${why}: ${prs.join(', ')} ${prs.length === 1 ? 'waits' : 'wait'} with ${prs.length === 1 ? 'its try' : 'their tries'} unspent, and fix tries resume on the first pass with space back`;
 // The spells the host was full, as the pass keeps them from pass to pass: [{ from, to (null while it
 // holds), why }], the newest HOST_SPELLS_KEPT. `full` is hostFull's answer now; `since`, where the
-// condition records its own start (the batch's base_red.since), opens the spell then. The pass keeps the
-// red base's spells the same way, so a try is given back after the base is green again, each with the
-// checks the base was red on in it (`checks`, every one read while it held), since a red base gives back
-// only a try sent for those (refundsFor). -> the spells, the same array where nothing changed.
+// condition records its own start, opens the spell then. -> the spells, the same array where nothing
+// changed.
 const HOST_SPELLS_KEPT = 10;
-export function hostSpells(was, full, now, since = null, checks = null) {
+export function hostSpells(was, full, now, since = null) {
   const spells = Array.isArray(was) ? was : [];
   const open = spells.at(-1)?.to === null ? spells.at(-1) : null;
-  const named = (o) => (checks?.length ? { checks: [...new Set([...(o?.checks ?? []), ...checks])] } : o?.checks ? { checks: o.checks } : {});
-  if (full && open) return checks?.some((c) => !(open.checks ?? []).includes(c)) ? [...spells.slice(0, -1), { ...open, ...named(open) }] : spells;
-  if (full) return [...spells, { from: since ?? now, to: null, why: full, ...named(null) }].slice(-HOST_SPELLS_KEPT);
+  if (full && open) return spells;
+  if (full) return [...spells, { from: since ?? now, to: null, why: full }].slice(-HOST_SPELLS_KEPT);
   if (open) return [...spells.slice(0, -1), { ...open, to: now }];
   return spells;
+}
+// The spells the base was red, kept from pass to pass as hostSpells keeps the disk's, one per check
+// ([{ from, to, why: 'base red', checks: [name] }]), so a try is given back after the base is green
+// again, and only for the checks red while it ran (refundsFor): a check gone green on the base closes its
+// own spell while another stays red. `checks` are the checks red on the base now (the batch's base_red
+// `check`), null or [] once it is green; the checks red as a spell begins open at `since` (the batch's
+// base_red.since), one gone red later at `now`. -> the spells, the same array where nothing changed.
+const BASE_SPELLS_KEPT = 30;
+export function baseSpells(was, checks, now, since = null) {
+  const spells = Array.isArray(was) ? was : [];
+  const red = new Set(checks ?? []);
+  const anyOpen = spells.some((s) => s?.to === null);
+  let changed = false;
+  const next = spells.map((s) => {
+    if (s?.to !== null || (s.checks ?? []).some((c) => red.has(c))) return s;
+    changed = true;
+    return { ...s, to: now };
+  });
+  for (const c of red) {
+    if (next.some((s) => s?.to === null && s.checks?.includes(c))) continue;
+    next.push({ from: !anyOpen && since ? since : now, to: null, why: 'base red', checks: [c] });
+    changed = true;
+  }
+  return changed ? next.slice(-BASE_SPELLS_KEPT) : spells;
 }
 
 // A fix try that failed while its environment held, not its code, is given back: it counts toward no
@@ -330,9 +351,11 @@ export function hostSpells(was, full, now, since = null, checks = null) {
 // person's, so nothing is given back on it. No cap: each try failed so is given back, and what keeps a
 // long spell from buying endless tries is that a condition gives back only the tries it also holds new
 // ones of. A red base gives back a red-checks try only where every check it was sent for (`checks`, kept
-// by pass/shared.mjs fixTryQuote, else read from its `what`) is one the base was red on (the spell's
-// `checks`): a PR red on those is held as base red (againstBase), while one red on a check of its own is
-// not, so its tries are not given back. A reviewer down gives back only a feedback try on that
+// by pass/shared.mjs fixTryQuote, else read from its `what`) was red on the base while the try ran (a
+// base-red spell naming it overlaps the try, baseSpells), and none was failing tests of the PR's own
+// there (`own`, else its `what`, ownOf): a PR red only where the base is red is held as base red
+// (againstBase), while one red on a check of its own, or failing its own tests in a check the base is
+// red on too, is not, so its tries are not given back. A reviewer down gives back only a feedback try on that
 // reviewer's own review (`external.login`, the spell's `login`) whose worker moved the head: until that
 // reviewer reviews the new head no try is made on it (externalTry waits), so none is bought while they
 // are down; desk's own review tries are not that reviewer's to fail. A full disk freezes every try
@@ -341,9 +364,12 @@ export function hostSpells(was, full, now, since = null, checks = null) {
 // try given back.
 // -> [{ index (in fix_tries), cond, spell }]
 const sentFor = (x) => x.checks ?? (/^red: ([^;]+)/.exec(x.what ?? '')?.[1].split(', ') ?? []);
+const ownTests = (x) => (x.checks ? (x.own?.length ?? 0) > 0 : /but failing its own tests there/.test(x.what ?? ''));
+// Each condition's test of a try, given the spell, whether its worker moved the head, and the checks a
+// base-red spell overlapping the try names (`red`).
 const FAILS = {
-  'base red': (x, p) => x.kind === 'checks' && !ownCount(x) && sentFor(x).length > 0 && sentFor(x).every((n) => (p.checks ?? []).includes(n)),
-  'reviewer outage': (x, p, moved) => x.kind === 'feedback' && !ownCount(x) && Boolean(p.login) && x.external?.login === p.login && moved,
+  'base red': (x, { red }) => x.kind === 'checks' && !ownCount(x) && !ownTests(x) && sentFor(x).length > 0 && sentFor(x).every((n) => red.has(n)),
+  'reviewer outage': (x, { spell: p, moved }) => x.kind === 'feedback' && !ownCount(x) && Boolean(p.login) && x.external?.login === p.login && moved,
   'disk full': () => true,
 };
 const ms = (iso) => Date.parse(iso ?? '');
@@ -363,7 +389,9 @@ export function refundsFor(t, spells, { now, needsFix, head = null }) {
     // Its worker moved the head: the next try was made at another head, or, for the last, the PR's is not its.
     const after = last ? head : done[i + 1].head;
     const moved = Boolean(x.head && after && after !== x.head);
-    const spell = all.find((p) => FAILS[p.cond](x, p, moved) && ms(p.from) <= end && (p.to == null ? now : ms(p.to)) > ms(x.at));
+    const live = all.filter((p) => ms(p.from) <= end && (p.to == null ? now : ms(p.to)) > ms(x.at));
+    const red = new Set(live.filter((p) => p.cond === 'base red').flatMap((p) => p.checks ?? []));
+    const spell = live.find((p) => FAILS[p.cond](x, { spell: p, moved, red }));
     if (!spell) return;
     out.push({ index: i, cond: spell.cond, spell });
   });
@@ -1335,7 +1363,7 @@ export function feedbackFix(t, { pr, head, decision, threads, external = null })
   const what = [threadsN ? threadCount(threadsN) : '', body, changes ? 'changes requested' : ''].filter(Boolean).join(', ');
   const done = t.fix_tries ?? [];
   // Changes requested with every thread resolved is the reviewer's to clear: no worker can.
-  if (!left.length && done.some((x) => x.kind === 'feedback')) {
+  if (!left.length && done.some((x) => x.kind === 'feedback' && !x.refunded)) {
     return { call: 'stuck', why: `review feedback still open after ${tries(triesMade(done))}: changes requested, which only the reviewer clears, by reviewing it again` };
   }
   if (spent(done, fixedAt(done, head))) {
