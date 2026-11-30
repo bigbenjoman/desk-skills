@@ -213,8 +213,7 @@ node "$B/queue.mjs" set TP-2 location=auto >/dev/null; node "$B/queue.mjs" local
 check "issue-1840 a location written without a reason drops the old one" '[ "$(field TP-3 pinned)" = null ] && [ "$(field TP-3 location)" = "\"local\"" ]'
 export DESK_QUEUE="$T/queue-cl.json"
 cloud_ticket CW-1
-# issue-1895: the default branch is on origin and has no .claude/settings.json, so the start reads
-# self-review as off. git's "does not exist in" error is not printed into the pass output.
+# The default branch is on origin and has no .claude/settings.json, so the start reads self-review as off.
 git -C "$CL_MAIN" update-ref refs/remotes/origin/main HEAD
 out=$(node "$B/pass.mjs" 2>&1)
 git -C "$CL_MAIN" update-ref -d refs/remotes/origin/main
