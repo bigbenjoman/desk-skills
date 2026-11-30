@@ -112,7 +112,7 @@ export function kindsOf(text, n) {
 // What runModel and classify give where no model call was made, which is not a failed classify call.
 export const NOT_RUN = Symbol('model call not made');
 
-// One headless model call on the repo's subscription (call-login.mjs callLogin): the reply text, null
+// One headless model call on the login new work starts on (call-login.mjs callLogin): the reply text, null
 // where the call failed, or NOT_RUN where no login here may take it or `refused(login)` (the pass's last
 // health check, health.mjs refusedIn) finds the API refusing that login. `raw` gives the whole JSON output
 // instead of the reply text (decider.mjs markedResult reads its cost too); `model` null runs the default.

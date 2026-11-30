@@ -388,7 +388,9 @@ import {
 import {
   defaultFull,
   fallbackCall,
-  fallbackPast,
+  fallbackUnusable,
+  liveEmail,
+  loginUnusable,
 } from './fallback-login.mjs';
 import {
   latestPrFindings,
@@ -1438,17 +1440,9 @@ const FALLBACK = (() => {
 // unanswered for this checkout takes no work either, as its workers would stall on them.
 function fallbackUsable(full = null) {
   FALLBACK_CHECK = checkLogin(FALLBACK_LOGIN);
-  const no = loginUnusable(FALLBACK_LOGIN, FALLBACK_CHECK);
-  const live = liveEmail(FALLBACK_CHECK);
-  const sameAccount = !no && live && live === (DEFAULT_LOGIN.account ?? liveEmail(checkLogin(DEFAULT_LOGIN)));
-  return no?.kind === 'signed out' ? `is signed out (sign it in, in another terminal: ${signInCommand(FALLBACK_LOGIN)})`
-    : no ? `is signed in to ${no.live} instead of ${FALLBACK_LOGIN.account}`
-      : sameAccount ? `is signed in to ${live}, the default's own account, so it shares the default's limits`
-        : untrustedAtShare(full) ?? fallbackPast({ reading: loginReading(FALLBACK_LOGIN), at: SWITCH_AT.pct });
-}
-function untrustedAtShare(full) {
-  const gap = full?.share ? cloudUntrusted(FALLBACK_LOGIN) : null;
-  return gap ? `has not answered ${gap.names} for this checkout (run this once in a terminal: ${gap.fix})` : null;
+  return fallbackUnusable({ fallback: FALLBACK_LOGIN, check: FALLBACK_CHECK, full, at: SWITCH_AT.pct, signIn: signInCommand(FALLBACK_LOGIN),
+    defEmail: () => DEFAULT_LOGIN.account ?? liveEmail(checkLogin(DEFAULT_LOGIN)),
+    untrusted: () => cloudUntrusted(FALLBACK_LOGIN), reading: () => loginReading(FALLBACK_LOGIN) });
 }
 // What fallbackCall decided, said and kept in the queue's login_fallback. A move to the fallback says
 // what that login has still to answer for this checkout.
@@ -5433,16 +5427,6 @@ function repoLogin() {
     return null;
   }
   return { login, email, vars: loginVars(login.configDir), row: `login=${JSON.stringify({ name: login.name, config_dir: login.configDir, email })}`, line: ` login=${login.name}` };
-}
-// The email a checkLogin answer is signed in to, lower-cased, or null when signed out or unread.
-function liveEmail(check) { return check.state === 'signed in' ? check.email?.toLowerCase() ?? null : null; }
-// Why a checked login cannot take new work, or null: { kind: 'signed out' }, or, for a folder pinned to an
-// account (DS-528), { kind: 'wrong account', live } while it is signed in to another. An email the check
-// could not read is no other account: the preflight says what is wrong with such a login.
-function loginUnusable(login, check) {
-  if (check.state === 'signed out') return { kind: 'signed out' };
-  const live = liveEmail(check);
-  return login.account && live && live !== login.account ? { kind: 'wrong account', live } : null;
 }
 function noLogin(why) {
   if (noLoginWhy) return;
