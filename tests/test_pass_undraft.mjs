@@ -41,7 +41,7 @@ const undraftSnap = (drafts, fields = {}) => ({
 // The runner with stub handlers: each read answers from `answers` (a value, or a function of the action).
 const READS = { 'pr-close': { ok: true, out: '' }, 'pr-reopen': { ok: true, out: '' }, fetch: true, 'child-renames': [], events: { hold: null }, 'pr-view': null, 'pr-files': [], 'conflict-files': null, 'base-at': null, ready: { ok: true, out: '' }, comment: { ok: true, out: '' }, 'update-branch': { ok: true, out: '' } };
 const RECS = ['cancel', 'build', 'rebuilt', 'evidence'];
-const WRITES = ['set', 'report', 'out', 'set-batch', 'apply-fix', 'take', 'gate-hold', 'upload', 'rerun-draft', 'carried', 'record-carry', 'verdict-read', 'note', 'undraft-error', 'evidence-failures'];
+const WRITES = ['set', 'report', 'out', 'set-batch', 'apply-fix', 'take', 'gate-hold', 'upload', 'rerun-draft', 'carried', 'record-carry', 'verdict-read', 'note', 'undraft-error', 'evidence-failures', 'body-note'];
 function drive(decide, s, answers = {}) {
   const handlers = Object.fromEntries([...Object.keys(READS), ...RECS, ...WRITES].map((type) => [type, (a) => {
     if (Object.hasOwn(answers, type)) return typeof answers[type] === 'function' ? answers[type](a) : answers[type];
@@ -98,6 +98,24 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   t('DS-1124 under pr-ready ask it stays draft for the person, with the step kept', `${acts(asked).includes('ready')} ${sets(asked).some((f) => f.startsWith('follow_on='))}`, 'false true');
   const step = JSON.parse(sets(asked).find((f) => f.startsWith('follow_on=')).slice(10));
   t('DS-1124 the next pass, its step kept, writes it again nowhere', sets(ask(crashed({ follow_on: step }))).some((f) => f.startsWith('follow_on=')), false);
+}
+
+// #1982 AC2: a draft whose screenshots wait in an upload queue its uploader found GitHub's page broken
+// for leaves draft, says so, and its body gets the note naming them; no follow-on step is kept.
+{
+  const WHY = "GitHub's PR page changed: the comment composer took no file by its file input, add-files button, drop or paste";
+  const snap = (cfg = {}) => ({ reads: { ...undraftSnap([]).reads, missingShots: () => [], uploadBroken: (_t, names) => ({ why: WHY, files: names.map((n) => `/state/images/A/${n}`) }) }, cfg: { ...undraftSnap([]).cfg, upload: 'yes', ...cfg } });
+  const run = (fields, answers = {}) => drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status() }], fields), { 'pr-view': view([review(marker(ALL_ZERO))], { body: 'x _drag a.png_' }), 'body-note': { ok: true, out: '' }, ...answers }).actions;
+  const out = run(snap());
+  t('#1982 AC2 the draft is undrafted rather than held', j(acts(out)), '["ready","comment"]');
+  const note = out.find((a) => a.type === 'body-note');
+  t('#1982 AC2 its body gets the note naming the queued files', j(note?.queued), j({ why: WHY, files: ['/state/images/A/a.png'] }));
+  t('#1982 AC2 and the pass says the screenshots are queued with the upload broken', lines(out).some((l) => l === `undraft: PR #701 (A) left draft with its screenshots queued: upload broken (${WHY}); its body names them: /state/images/A/a.png`), true);
+  t('#1982 AC2 no follow-on step is kept: the queue puts them in', sets(out).some((f) => f.startsWith('follow_on=')), false);
+  const asked = run(snap({ perm: 'ask' }), { 'body-note': { ok: true, already: true } });
+  t('#1982 AC2 under pr-ready ask, a note already in the body is not said again', `${acts(asked).includes('ready')} ${asked.some((a) => a.type === 'body-note')} ${lines(asked).some((l) => /queued/.test(l))}`, 'false true false');
+  const failed = run(snap(), { 'body-note': { ok: false, out: 'HTTP 502' } });
+  t('#1982 AC2 a note that could not be written is said, for the next pass', lines(failed).some((l) => l.endsWith('its body could not be given their names (HTTP 502); the next pass tries again')), true);
 }
 
 // issue-1556: a cloud ticket's draft PR with the verdict its session posted at its current head goes

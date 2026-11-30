@@ -62,7 +62,13 @@ Playwright reads `PLAYWRIGHT_BROWSERS_PATH` once, on first import.
    **GitHub's current PR page has no file input at all**: its "Paste, drop, or click to add files"
    button, in the same ancestor as the composer's textarea, makes one off the page and clicks it.
    There, click that button inside `page.waitForEvent('filechooser')` and `setFiles` on the
-   chooser, one click per batch (`pr-composer.mjs`'s `setFiles` does this). Either way it is `multiple`; setting up to 15 files in one `setInputFiles` works **provided the wait in
+   chooser, one click per batch (`pr-composer.mjs`'s `setFiles` does this). The button is known by
+   its text, an `aria-label` or `title` naming files, or its paperclip icon. **With neither an input
+   nor that button once focused**, drop the files on the textarea (a `DataTransfer` holding them, in
+   `dragenter`, `dragover` and `drop` events), else paste them (a `paste` event carrying it), and
+   keep the route only once the textarea's value changes, which GitHub's "Uploading <file>" does at
+   once. A textarea that changes for neither is a page change (exit 7), never a stall.
+   `upload-images.mjs --selftest <pr>` says which route a PR's page gives, uploading nothing. Either way it is `multiple`; setting up to 15 files in one `setInputFiles` works **provided the wait in
    step 5 is per file**. Set only the files the cells name, 15 at a time, and record each batch's
    links before the next. `input.files.length` reads 0 afterwards because GitHub consumes it.
 5. **Wait per file, on that file's own finished tag.** GitHub inserts an HTML `<img>` into the

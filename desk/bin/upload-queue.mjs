@@ -20,10 +20,15 @@
 //     running: { id, pr, pid, at } | null     the job an upload is running now (inFlight)
 //     signin:  { [session file]: { at, why, mtime } }   GitHub refused that saved login (the
 //                                             uploader's exit 6), until the file is written again (signedIn)
-//     page:    { at, why, repo, pr, install } | null }   the uploader found no comment composer on
-//                                             GitHub's PR page (its exit 7 saying "GitHub's PR page changed")
-//                                             from the desk release `install` (deskInstall)
+//     page:    { at, why, repo, pr, install } | null   the uploader found no comment composer on
+//                                             GitHub's PR page, or no route a file reaches it by (its exit
+//                                             7 saying "GitHub's PR page changed"), from the desk release
+//                                             `install` (deskInstall)
+//     selftest: { install, at, repo, pr, code, said } | null }   the self-test that release ran (selfTest)
 //
+// While `page` is set for the release a pass runs, the tickets whose jobs wait in the queue leave draft
+// without their screenshots (uploadBroken): their PR bodies name the files queued, which their jobs put
+// in once a release with a fix runs them.
 // While a job's browser profile's saved GitHub login is not signed in (signedIn), no job uploading with
 // it runs, from any repo: each keeps its place and spends no try, and one health item per login asks
 // for the sign-in. Jobs with another login still run.
@@ -37,7 +42,7 @@ import { browserProfile, deskHome, runBin } from './desk-env.mjs';
 import { loginState } from './find-playwright.mjs';
 import { UPLOAD_PACE } from './desk-design.mjs';
 import { readUploadLog, uploadsBefore } from './upload-log.mjs';
-import { EXIT_PACED, EXIT_THROTTLED, throttleMs } from './upload-batches.mjs';
+import { EXIT_PACED, EXIT_THROTTLED, throttleMs, shotIndex, findShot } from './upload-batches.mjs';
 
 export const uploadQueueFile = () => join(deskHome(), 'upload-queue.json');
 export const EXIT_BUSY = 2;
@@ -50,7 +55,7 @@ export function readUploadQueue(file = uploadQueueFile()) {
   try { q = JSON.parse(readFileSync(file, 'utf8')); } catch (e) {
     if (e.code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e;
   }
-  return { jobs: Array.isArray(q?.jobs) ? q.jobs : [], results: Array.isArray(q?.results) ? q.results : [], served: q?.served ?? {}, backoff: q?.backoff ?? null, running: q?.running ?? null, signin: q?.signin && typeof q.signin === 'object' ? q.signin : {}, page: q?.page ?? null };
+  return { jobs: Array.isArray(q?.jobs) ? q.jobs : [], results: Array.isArray(q?.results) ? q.results : [], served: q?.served ?? {}, backoff: q?.backoff ?? null, running: q?.running ?? null, signin: q?.signin && typeof q.signin === 'object' ? q.signin : {}, page: q?.page ?? null, selftest: q?.selftest ?? null };
 }
 
 // The PRs some jobs are for, once each, as "<repo> #<pr>".
@@ -70,8 +75,58 @@ const PAGE_CHANGED = /GitHub's PR page changed/;
 // Which desk release this process runs, and so whose uploader its pass starts: runBin's real path (a
 // release folder per install). Never the live bin, which an install mid-run moves to a release that
 // has not tried the page.
-function deskInstall() {
+export function deskInstall() {
   try { return realpathSync(runBin()); } catch { return runBin(); }
+}
+const pageRecord = (out, end, job, install) => {
+  const changed = PAGE_CHANGED.exec(out ?? '');
+  return changed ? { at: iso(end), why: String(out).slice(changed.index).split('\n')[0], repo: job.repo, pr: job.pr, install } : null;
+};
+
+// Whether `queue`'s ticket `key` has a job waiting in the queue while the release this pass runs found
+// GitHub's PR page changed: { why, at, pr, dir, files } (the page's record, the job's PR and screenshot
+// directory, and the path of each file `names` names there, as the upload would find it), or null. A
+// queue that cannot be read says null.
+export function uploadBroken(queue, key, { names = [], file = uploadQueueFile(), install = deskInstall } = {}) {
+  let q;
+  try { q = readUploadQueue(file); } catch { return null; }
+  if (!q.page || q.page.install !== install()) return null;
+  const job = q.jobs.find((j) => j.queue === queue && j.key === key);
+  if (!job) return null;
+  let index = new Map();
+  try { index = shotIndex(job.dir); } catch { /* gone: each file is named where the job looks */ }
+  return { why: q.page.why, at: q.page.at, pr: job.pr, dir: job.dir, files: names.map((n) => findShot(index, n) ?? join(job.dir, n)) };
+}
+
+// Once for each desk release (install()), the uploader's self-test on the PR of the first job in the
+// queue that can run here (eligible) with a signed-in login: run(job) is `upload-images.mjs --selftest`,
+// -> { code, out }. Under the pump's run lock, so it never drives the profile beside an upload. A page
+// change it finds pauses the queue as an upload's does; a route found clears the pause. It is not
+// recorded where the profile was in use, so the next pass runs it. -> the line to report, or null where
+// none ran (run already, no job, the lock held).
+export function selfTest({ run, file = uploadQueueFile(), now = Date.now, install = deskInstall, eligible = () => true, login = (job) => signedIn({ profile: job.profile ?? undefined, file, now: now() }) }) {
+  const at = install();
+  const q = readUploadQueue(file);
+  if (q.selftest?.install === at) return null;
+  const job = q.jobs.find((j) => {
+    if (!eligible(j)) return false;
+    try { return login(j).ok; } catch { return false; }
+  });
+  if (!job) return null;
+  const runLock = `${file}.run`;
+  if (tryLock(runLock) !== true) return null;
+  let r;
+  try { r = run(job); } finally { unlock(runLock); }
+  const end = now();
+  const said = String(r.out ?? '').trim().split('\n').filter(Boolean).at(-1) ?? '';
+  if (r.code === EXIT_BUSY) return `the uploader's self-test on ${job.repo} #${job.pr} found the shared browser profile in use; the next pass runs it`;
+  withQueue(file, (w) => {
+    w.selftest = { install: at, at: iso(end), repo: job.repo, pr: job.pr, code: r.code, said };
+    const page = r.code === EXIT_THROTTLED ? pageRecord(r.out, end, job, at) : null;
+    if (page) w.page = page;
+    else if (r.code === 0) w.page = null;
+  });
+  return `the uploader's self-test for this install, on ${job.repo} #${job.pr} (exit ${r.code}): ${said.replace(/^\[upload\]\s*/, '')}`;
 }
 const pageWhy =(p) => `desk's screenshot uploader is broken: ${p.why} (an upload for ${p.repo} #${p.pr} at ${p.at}), so no repo's upload runs until desk is installed again with a fix`;
 
@@ -204,10 +259,10 @@ export function pump({ run, file = uploadQueueFile(), now = Date.now, uploadLog 
       const refused = r.code === EXIT_SIGNIN && REFUSED.test(r.out ?? '');
       // No composer on GitHub's page keeps the job queued, as a refused login does, and pauses every
       // repo's jobs: each would find the same page.
-      const changed = r.code === EXIT_THROTTLED ? PAGE_CHANGED.exec(r.out ?? '') : null;
+      const changed = r.code === EXIT_THROTTLED ? pageRecord(r.out, end, job, install()) : null;
       stop = withQueue(file, (w) => {
         if (changed) {
-          w.page = { at: iso(end), why: String(r.out).slice(changed.index).split('\n')[0], repo: job.repo, pr: job.pr, install: install() };
+          w.page = changed;
           return pageWhy(w.page);
         }
         if (r.code === EXIT_THROTTLED) w.backoff = backoffAfter(w.backoff, r.out, end, job);

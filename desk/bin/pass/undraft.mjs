@@ -33,6 +33,8 @@
 //                                      slot), or { wait } naming why it waits for a later pass
 //   ready {key, pr}                    -> { ok, out } (gh pr ready)
 //   comment {key, pr, body}            -> { ok, out } (gh pr comment)
+//   body-note {key, pr, queued}        -> { ok, out, already } the PR body gets the note naming the files
+//                                      queued (../undraft.mjs withQueuedNote); already: it had it
 //   carried {key, pr, head}            record that the carry was said at this head
 //   note {line}                        a batch-notes line
 //   undraft-error {line}               a gh pr ready that failed, for the pass record
@@ -159,7 +161,9 @@ export function* decideRenames(snap) {
 //                 evidenceHold(n) (why PR n, having a preview database, takes no evidence run, or null:
 //                 preview-db.mjs evidenceHold), uploadHold(n, t, shots) (why those files in t's
 //                 screenshot directory may not be uploaded to PR n, or null: preview-db.mjs uploadHold),
-//                 nonUi(t) (t's triage record is there and its `renders` is not true: it changes no UI)
+//                 nonUi(t) (t's triage record is there and its `renders` is not true: it changes no UI),
+//                 uploadBroken(t, names) (where t's upload job waits in a queue its uploader found
+//                 GitHub's page changed for: { why, files }, the paths of the files `names` (cells) name)
 export function* decideUndraft(snap) {
   const { cfg, reads } = snap;
   if (!snap.drafts.length) return;
@@ -195,6 +199,7 @@ export function* decideUndraft(snap) {
         ...(reads.evidenceHold?.(n) ? { evidence: null } : {}),
         // Read against the repo's own §4 Evidence workflow, before a preview database's hold above unsets it.
         nonUi: !cfg.evidence?.workflow && reads.nonUi?.(t) === true,
+        uploadBroken: (names) => reads.uploadBroken?.(t, names) ?? null,
         waived: (names) => s.head === head && !!reads.waived?.(n, head, s.checks, names) });
     if (!c) continue;
     // A verdict carried to this head is recorded there (findings.mjs recordCarry), with no round run.
@@ -313,7 +318,7 @@ export function* decideUndraft(snap) {
       yield waiting(`${t.key}: DRAFT — PR #${n} stays draft: ${c.why}${carried}. ${cap(c.action)}`);
       // Left to the person to undraft (§3 pr-ready not yes): the step and the push are kept now, as they
       // would be had desk undrafted it, since the person is told the cells are for after the merge.
-      if (c.past && !snap.dry) yield* crashedPast(t, n, c.past, false);
+      if (c.past && !snap.dry) yield* pastStep(t, n, c.past, false);
     }
     else if (snap.dry) yield out(`undraft (dry run): would mark PR #${n} (${t.key}) ready at ${String(head).slice(0, 12)}${carried}`);
     else {
@@ -325,7 +330,7 @@ export function* decideUndraft(snap) {
         // Said here, the merge driver need not say the carry again at this head.
         else if (c.range) yield { type: 'carried', key: t.key, pr: n, head };
         if (c.note) yield { type: 'note', line: c.note };
-        if (c.past) yield* crashedPast(t, n, c.past, true);
+        if (c.past) yield* pastStep(t, n, c.past, true);
       } else {
         const why = lastLine(r.out);
         yield { type: 'undraft-error', line: `${t.key}: gh pr ready ${n} failed: ${why}` };
@@ -337,6 +342,18 @@ export function* decideUndraft(snap) {
     if (w) yield w;
   }
   if (evidenceFailed.length) yield { type: 'evidence-failures', items: evidenceFailed };
+}
+
+const pastStep = (t, n, past, left) => (past.queued ? queuedPast(t, n, past, left) : crashedPast(t, n, past, left));
+
+// A draft left with the cells whose files wait in the upload queue while its uploader is broken
+// (undraftCall `past` with `queued`): its body names each file queued, once, and the queue's job puts
+// them in once desk is installed with a fix, so no follow-on step is kept.
+function* queuedPast(t, n, past, left) {
+  const r = yield { type: 'body-note', key: t.key, pr: n, queued: past.queued };
+  if (r?.already) return;
+  const said = r?.ok ? `its body names them: ${past.queued.files.join(', ')}` : `its body could not be given their names (${lastLine(r?.out)}); the next pass tries again`;
+  yield out(`undraft: PR #${n} (${t.key}) ${left ? 'left' : 'may leave'} draft with its ${past.why}; ${said}`);
 }
 
 // A PR that changes no UI left draft with the cells its upload crashed on every try (undraftCall
