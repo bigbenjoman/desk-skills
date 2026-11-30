@@ -1439,6 +1439,8 @@ EOF_RESOLVE
       # their checks each time it moves, for PRs that cannot merge yet anyway. A red one is updated where its
       # red is the base's (stale_base); red only on checks the written waiver covers, it takes its turn as a
       # green one does, since it may merge only once current; otherwise it is rerun so its fix tries come.
+      # Without §3 pr-update-branch nothing is updated, so there is no turn to wait: each is parked for the person.
+      [ "$UPDATE_PERM" = yes ] || { behind "$n" "$sha" "$key"; return 1; }
       waived=""
       if [ "$state" = fail ]; then
         stale_base "$n" "$sha" "$g" "$key" && return 1
