@@ -37,6 +37,18 @@ that ended. desk-q's repo screen and the levers report show the week's hours per
 affected and the top causes, each with the tracking issue `node stuck-time.mjs link <cause> <issue>`
 set; parked hours per ticket is a lever guardrail.
 
+**A batch with work ready and nothing moving gets a named diagnosis** (`stall-sentinel.mjs`, config
+§3b "Stall sentinel" and "Stall hours"). Once every pass for "Stall hours" (unset: 3) has had ready
+work and no spawn or merge, the pass logs one diagnosis in `stall-sentinel.jsonl`: each held ticket's
+hold and the row behind it, and whether a hold on slots disagrees with the workers running. A soft hold
+(priority, the per-file collision budget, a slot reservation while slots are free) is relaxed once,
+for the highest ranked ticket it held: at `on` the next pass starts it past those holds where a slot
+and its hard holds allow; at `shadow` (the default) the pass only logs the release it would make. A
+hard hold (full slots, memory, the usage limit, a red base, an unmerged blocker, the test lock, a
+question for the person) is never relaxed. Two passes after the release with still no spawn or merge,
+or at once where every hold is hard, the person gets one push naming the rule and the tickets held,
+and a line in the check-in digest; the same rule is not pushed again in that stall.
+
 **Every ask is recorded step by step where the ledger lever is on** (`ask-ledger.mjs`). An ask is a
 park handed to the person or the decider, keyed `<KEY>:<park.since>`. The ticket ledger records it
 raised, presented (by push, the check-in digest or the decider), answered (by the person, with the
