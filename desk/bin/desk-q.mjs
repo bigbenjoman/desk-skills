@@ -21,6 +21,9 @@
 //   desk-q levers                        opens the Levers page in the browser, rebuilt first when it is
 //                                        over 10 minutes old (levers-refresh.mjs); with --plain, prints
 //                                        home's Levers line and the page's path
+//   desk-q parks [<repo>] [--days=<n>]   each repo's parks in the last 7 days (or n) by cause, with
+//                                        their count and hours stuck, and what the human-capability
+//                                        ones lacked; plain text, in a terminal too
 //   desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]
 //                                        the view as JSON: its figures, each input's age, and its plain
 //                                        lines; home carries the Levers line's figures from view.json
@@ -1046,6 +1049,7 @@ export function interactive({
       const v = target(repos, words);
       if (v.kind === 'supervisor') act(v);
       else if (v.kind === 'levers') openLevers();
+      else if (v.kind === 'parks') msg = `Parks by cause prints as text: run desk-q ${words.join(' ')} in a shell.`;
       else if (isWrite(v)) {
         // A change typed anywhere lands on that repo's Queue, with the moved ticket selected.
         if (!(view.kind === 'repo' && view.slug === v.slug && tab === 'queue')) { goPlace({ kind: 'repo', slug: v.slug }); tab = 'queue'; }

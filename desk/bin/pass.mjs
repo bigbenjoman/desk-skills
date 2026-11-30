@@ -109,6 +109,7 @@ import {
   parkFileFault,
   parkKind,
   parkKindOf,
+  parkLacks,
   passLeaseGrant,
   personStep,
   personStepPark,
@@ -1019,6 +1020,7 @@ import {
 } from './step-label.mjs';
 import { recordSessionStop } from './stop-row.mjs';
 import * as ST from './stuck-time.mjs';
+import { parkCauseOf } from './park-cause.mjs';
 import {
   dirUsers,
   holdersText,
@@ -2739,7 +2741,10 @@ const ADVANCE_HANDLERS = {
     if (target && (target.groups.length || target.pids.length)) endProcs(target, { graceMs: 5000 });
     else if (a.pid) sh('kill', [String(a.pid)], { tolerant: true });
   },
-  park: (a) => { q('park', a.key, ...kindArgs(a), a.question); },
+  park: (a) => {
+    const lacks = a.from ? parkLacks(STATE, a.key, a.from) : null;
+    q('park', a.key, ...kindArgs(a), ...(lacks ? ['--lacks', lacks] : []), a.question);
+  },
   'build-park': (a, s) => buildParkOf(s.t, a.question),
   'merge-park': (a, s) => {
     const m = mergeParkOf(s.t, parseClearsWhen(afterLastPark(s.log.path, 'AUTOPILOT_PARK_CLEARS_WHEN'), { here: GH_REPO }).cond);
@@ -10059,8 +10064,10 @@ if (!DRY) {
   const stepSnap = { tickets: qEnd.tickets, ...personLabels() };
   const personHold = (t) => holdsKept(t) && blockersOf(t).some((b) => (qEnd.tickets[b]
     ? personStepPark(qEnd.tickets[b]) : outsideStepOf(stepSnap, triageRec(t.key), b) != null));
+  // A park written before parks carried their cause is given one from its record (park-cause.mjs).
+  const whyParked = (p) => (p?.cause ? { park_cause: p.cause, lacks: p.lacks ?? null } : ((c) => ({ park_cause: c.cause, lacks: c.lacks }))(parkCauseOf(p)));
   const parkedEnd = Object.values(qEnd.tickets).filter((t) => t.state === 'parked').map((t) => ({ key: t.key, kind: parkKind(t), class: t.park?.class ?? null, since: t.park?.since ?? null,
-    cause: ST.waitCause(t, { kind: parkKind(t), putOff: putOff(t), personHold: personHold(t), now: PASS_AT }) }));
+    cause: ST.waitCause(t, { kind: parkKind(t), putOff: putOff(t), personHold: personHold(t), now: PASS_AT }), ...whyParked({ ...t.park, kind: parkKind(t) }) }));
   const finishedEnd = Object.values(qEnd.tickets).map((t) => ({ key: t.key, at: ST.finishedAt(t, PASS_AT) })).filter((f) => f.at != null);
   lines.push(...ST.stuckStep(E.repoStateOf(STATE), {
     batch, batchState: STATE, parked: parkedEnd, waits, finished: finishedEnd, now: PASS_AT,

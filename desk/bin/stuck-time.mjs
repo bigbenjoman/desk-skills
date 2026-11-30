@@ -30,6 +30,7 @@ import { fileURLToPath } from 'node:url';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { keys, prClosed } from './queue-store.mjs';
 import { unpromotedHolds } from './batch-state.mjs';
+import { HUMAN_CAPABILITY, causeOfStuck } from './park-cause.mjs';
 
 const fileOf = (state) => join(state, 'stuck-intervals.jsonl');
 const linksFile = (state) => join(state, 'stuck-links.json');
@@ -49,7 +50,11 @@ const TOP = 3;
 // A parked ticket's cause: its park kind (queue-states.mjs PARK_KINDS), and its failure class where set.
 const parkCause = (kind, cls) => `park: ${kind ?? 'question'}${cls ? ` (${cls})` : ''}`;
 
-// The causes a park's kind and class do not name: a done ticket whose open PR a merge hold keeps, a
+// A park interval's cause as park-cause.mjs names it (`park_cause`) and the capability it lacked
+// (`lacks`), where the park gives them, kept on its every line.
+const parkWhy = (p) => ({ ...(p?.park_cause ? { park_cause: p.park_cause } : {}), ...(p?.lacks ? { lacks: p.lacks } : {}) });
+
+// The causes a park's kind and class do not name:a done ticket whose open PR a merge hold keeps, a
 // ticket waiting on the person's own step, a park whose question the person put off, and a hold
 // behind a blocker merged only into a branch that is not yet on the default branch.
 export const MERGE_HELD = 'merge-held', PERSON_WAIT = 'person-wait', PUT_OFF = 'put-off', UNPROMOTED = 'unpromoted';
@@ -190,8 +195,9 @@ export function closeTicket(state, { batchState, key, at = new Date().toISOStrin
 }
 
 // One pass's step for batch `batch` (null for the standing one), whose state folder is `batchState`
-// (its first pass notes there when it began). `parked`: [{ key, kind, class, since, cause? }]
-// for each parked ticket, `cause` (waitCause) standing in for its kind and class where set; `waits`:
+// (its first pass notes there when it began). `parked`: [{ key, kind, class, since, cause?, park_cause?,
+// lacks? }] for each parked ticket, `cause` (waitCause) standing in for its kind and class where set, and
+// `park_cause` and `lacks` (park-cause.mjs) kept on its interval; `waits`:
 // [{ key, cause }] for each ticket a hold or stall kept waiting this pass; `finished`: [{ key, at }] for
 // each ticket done or failed (finishedAt), whose open intervals close at `at` (held between their start
 // and the pass) and which opens none (a dropped ticket's close at its drop, closeTicket). A park whose
@@ -213,7 +219,7 @@ export function stuckStep(state, { batch = null, batchState = null, parked = [],
     if (!p?.key || ended.has(p.key)) continue;
     const cause = p.cause ?? parkCause(p.kind, p.class);
     const since = Number.isFinite(ms(p.since)) && ms(p.since) <= ms(now) && !(parkOpen.has(p.key) && parkOpen.get(p.key) !== cause) ? p.since : now;
-    want.set(pair(p.key, cause), { key: p.key, cause, start: since });
+    want.set(pair(p.key, cause), { key: p.key, cause, start: since, ...parkWhy(p) });
   }
   for (const w of waits) if (w?.key && w.cause && !ended.has(w.key) && !want.has(pair(w.key, w.cause))) want.set(pair(w.key, w.cause), { key: w.key, cause: w.cause, start: now });
   const endOf = (e) => {
@@ -224,7 +230,7 @@ export function stuckStep(state, { batch = null, batchState = null, parked = [],
   const lines = [];
   const write = writer(state, ledger, lines);
   for (const e of open) {
-    if (!want.has(pair(e.key, e.cause))) write({ key: e.key, batch, created, cause: e.cause, start: e.start, end: endOf(e), recorded: now });
+    if (!want.has(pair(e.key, e.cause))) write({ key: e.key, batch, created, cause: e.cause, start: e.start, ...parkWhy(e), end: endOf(e), recorded: now });
   }
   const opened = new Set(open.map((e) => pair(e.key, e.cause)));
   for (const [k, w] of want) if (!opened.has(k)) write({ ...w, batch, created, end: null, recorded: now });
@@ -313,6 +319,55 @@ export function weekSummary(state, { now = Date.now(), weeksAgo = 0, live = null
   const groups = { stalled: group('stalled'), held: group('held') };
   return { week: weekName(from), from: new Date(from).toISOString(), to: new Date(to).toISOString(),
     hours: Math.round((groups.stalled.hours + groups.held.hours) * 10) / 10, tickets: spans.size, causes, groups };
+}
+
+// A park interval's cause (park-cause.mjs PARK_CAUSES): the one it carries, else its stuck cause's; null
+// for an interval that is not a park (a hold on a spawn, a stall, a merge hold on a done ticket).
+function parkCauseOfInterval(e) {
+  if (e.park_cause) return e.park_cause;
+  if (e.cause === UNPROMOTED) return 'dependency wait';
+  if (e.cause === PERSON_WAIT || e.cause === PUT_OFF) return 'other';
+  return causeOfStuck(e.cause);
+}
+
+// The joined spans of [[a, b]], those that overlap or touch made one: a park whose stuck cause changed,
+// or a park reopened in the batch it moved to, is still one park.
+function joinSpans(spans) {
+  const out = [];
+  for (const [a, b] of [...spans].sort((x, y) => x[0] - y[0])) {
+    if (out.length && a <= out.at(-1)[1]) out.at(-1)[1] = Math.max(out.at(-1)[1], b);
+    else out.push([a, b]);
+  }
+  return out;
+}
+
+// Repo state `state`'s parks in the `days` before `now`, by cause (park-cause.mjs): each cause with its
+// parks (a ticket's park counted once however many intervals it spans) and the hours they sat in the
+// window, most hours first, and the capabilities its human-capability parks lacked, each with its parks
+// (`lacks` null for those that named none). `live` as counted takes it.
+//   { days, from, to, parks, hours, causes: [{ cause, parks, hours }], lacks: [{ lacks, parks, hours }] }
+export function parksByCause(state, { now = Date.now(), days = 7, live = null } = {}) {
+  const from = now - days * 24 * HOUR_MS;
+  const byCause = new Map(), byLacks = new Map();
+  const add = (m, k, key, span) => {
+    if (!m.has(k)) m.set(k, new Map());
+    m.get(k).set(key, [...(m.get(k).get(key) ?? []), span]);
+  };
+  for (const e of counted(state, live) ?? []) {
+    const cause = parkCauseOfInterval(e);
+    if (!cause) continue;
+    const a = Math.max(ms(e.start), from), b = Math.min(e.end == null ? now : ms(e.end), now);
+    if (!(b > a)) continue;
+    add(byCause, cause, e.key, [a, b]);
+    if (cause === HUMAN_CAPABILITY) add(byLacks, e.lacks ?? null, e.key, [a, b]);
+  }
+  const sum = (m) => [...m.values()].reduce((n, s) => ({ parks: n.parks + joinSpans(s).length, ms: n.ms + unionMs(s) }), { parks: 0, ms: 0 });
+  const rows = (m, field) => [...m].map(([k, keys]) => ({ [field]: k, ...sum(keys) })).sort((x, y) => y.ms - x.ms || y.parks - x.parks)
+    .map(({ ms: m2, ...r }) => ({ ...r, hours: hours(m2) }));
+  const causes = rows(byCause, 'cause');
+  return { days, from: new Date(from).toISOString(), to: new Date(now).toISOString(),
+    parks: causes.reduce((n, c) => n + c.parks, 0), hours: Math.round(causes.reduce((n, c) => n + c.hours, 0) * 10) / 10,
+    causes, lacks: rows(byLacks, 'lacks') };
 }
 
 export const fmtHours = (h) => `${h < 10 ? h.toFixed(1) : Math.round(h)}h`;
