@@ -171,7 +171,11 @@ check results; with no push an hour after that, a second; and an hour after the 
 push, it is moved to this computer: pinned local and requeued, a local worker carrying on from the
 PR's branch, and the pass names the session URL. A push starts the count over. **A pin to this
 computer**: `queue.mjs set <KEY> location=local` (or `queue.mjs local <KEY>`) keeps a ticket off the
-cloud whatever its `runs:` line said, until `location=auto` clears it; `location=null` is refused, and so
+cloud whatever its `runs:` line said, until `location=auto` clears it. A pin made only because the
+repo's login has not trusted the checkout says so: `queue.mjs local <KEY> --reason login-trust:<login>`
+(`pinned=login-trust:<login>` on a `set`); once that login trusts it, the next pass clears every such
+pin on a ticket that has not started and says so in one line. A pin with no reason or any other is
+left for you to clear. `location=null` is refused, and so
 is a pin on a ticket still running in a cloud session (`queue.mjs stop` it first, then pin and requeue). The session starts on the login a local worker for the repo would get, its §3b
 Subscription row and never the fallback, and the spawn line and the desk-q row name its account.
 A start that fails parks with the CLI's error and is never run locally without asking; one that does
@@ -244,6 +248,13 @@ cloud-archive:<id> drop <session>` (its id, URL or name) takes one session that 
 while the rest stay; both marks are kept per session in `cloud-archived.json` (`kept`) and hold until
 that session is listed for a new reason, such as a push after it. A clean end is kept 30 days, then
 recorded as archived, so no pass ends that session again.
+
+**The person-use mode lets go after `person-use-max-h` hours** (2 unset). Once "you're using this
+computer" has been on for longer than that, the local cap comes back anyway, so a repo is never held
+back unseen: the mode stays on, counting from when it went on, and `/desk-needs-you` lists one item
+for the repo naming the hours held, the reason, and the ways out (raise `person-baseline-gb` and
+`person-baseline-cpu` where memory and CPU decide, or `desk-env machine set person-use=off`). The
+floor returns once the mode has gone off and on again.
 
 **`desk-env machine calibrate` measures the person-use baseline** rather than leaving it a formula of
 memory size. It reads what processes other than desk's hold every 10 seconds for 5 minutes with no

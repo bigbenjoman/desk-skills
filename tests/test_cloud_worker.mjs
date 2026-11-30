@@ -5,11 +5,11 @@
 // its own (a fake claude that prints the recording, and one that refuses the way --print does), the
 // PR a session opened, the batch report's cloud row, the session's name, and the finished sessions
 // needs-you asks the person to archive.
-import { mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, cloudFixPrompt, cloudNeeds, shotsRef, CLOUD_ENV_VAR } from '../desk/bin/cloud-worker.mjs';
-import { cloudFixRoute, runsInCloud, fixInCloud, cloudArchiveWait } from '../desk/bin/pass/shared.mjs';
+import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, cloudFixPrompt, cloudNeeds, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR } from '../desk/bin/cloud-worker.mjs';
+import { cloudFixRoute, runsInCloud, fixInCloud, cloudArchiveWait, localConflictCloud, startsInCloud, fromCloudPr, placeTicket, unpushedIn } from '../desk/bin/pass/shared.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { cloudIdleText } from '../desk/bin/desk-q.mjs';
 import { execFileSync } from 'node:child_process';
@@ -115,6 +115,27 @@ const settings = (o) => JSON.stringify({ enabledPlugins: o });
 t('issue-1555 the repo\'s settings enabling the desk plugin make desk-review available', deskReviewEnabled(settings({ [CLOUD_REVIEW_PLUGIN]: true })), true);
 t('issue-1555 disabled, missing, another value, another plugin, no file or bad JSON: not available',
   [settings({ [CLOUD_REVIEW_PLUGIN]: false }), settings({}), settings({ [CLOUD_REVIEW_PLUGIN]: 'true' }), settings({ 'other@x': true }), '{}', '', '{nope', null, '[]'].map(deskReviewEnabled).some(Boolean), false);
+const tj = (name, got, want) => t(name, JSON.stringify(got), JSON.stringify(want));
+tj('issue-1857 AC4 a repo with no .claude/settings.json on its default branch (git show prints nothing) has no desk-review', [deskReviewEnabled(''), deskReviewEnabled(null), deskReviewEnabled(undefined)], [false, false, false]);
+const enabling = JSON.parse(deskReviewSettings(JSON.stringify({ permissions: { allow: ['Bash(ls)'] }, enabledPlugins: { 'other@x': false } })));
+tj('issue-1857 AC1 the settings it offers enable the plugin and keep what the file had', [deskReviewEnabled(JSON.stringify(enabling)), enabling.permissions, enabling.enabledPlugins['other@x']], [true, { allow: ['Bash(ls)'] }, false]);
+tj('issue-1857 AC2 its marketplace source is a fixed path in the cloud container, not one on this computer',
+  [enabling.extraKnownMarketplaces['desk-skills'], CLOUD_MARKETPLACE_DIR], [{ source: { source: 'directory', path: '/opt/desk-skills-marketplace' } }, '/opt/desk-skills-marketplace']);
+tj('issue-1857 AC1 a missing or malformed file starts from nothing', [null, '{nope', '[]'].map((x) => deskReviewEnabled(deskReviewSettings(x))), [true, true, true]);
+const said = new Set();
+const noVerdict = 'review read from the PR: the head abc123456 has no review verdict';
+const reason = noVerdictReason({ line: noVerdict, enabled: false, repo: 'acme/web', said });
+t('issue-1857 AC3 a cloud PR with no verdict names why, where its repo does not enable the plugin', reason,
+  ' (cloud self-review is off: acme/web\'s .claude/settings.json doesn\'t enable desk@desk-skills, so this PR needs a local review try)');
+t('issue-1857 AC3 the reason is the ticket\'s sentence', reason.includes(selfReviewOff('acme/web')) && selfReviewOff('acme/web') === 'cloud self-review is off: acme/web\'s .claude/settings.json doesn\'t enable desk@desk-skills', true);
+t('issue-1857 AC3 once per repo: a second PR in the same repo says nothing more', noVerdictReason({ line: noVerdict, enabled: false, repo: 'acme/web', said }), '');
+t('issue-1857 AC3 another repo gets its own once', noVerdictReason({ line: noVerdict, enabled: false, repo: 'acme/api', said }).includes('acme/api'), true);
+let calls = 0;
+const lazy = () => { calls += 1; return false; };
+noVerdictReason({ line: 'review read from the PR: round 1 at abc123456, P0=0', enabled: lazy, repo: 'x/l', said: new Set() });
+t('issue-1857 AC3 the settings are read only for a line with no verdict, and a function counts as the flag', [calls, noVerdictReason({ line: noVerdict, enabled: lazy, repo: 'x/l', said: new Set() }).includes('x/l'), calls].join(), '0,true,1');
+tj('issue-1857 AC3 nothing where the plugin is on, or the head has a verdict',
+  [noVerdictReason({ line: noVerdict, enabled: true, repo: 'x/on', said: new Set() }), noVerdictReason({ line: 'review read from the PR: round 1 at abc123456, P0=0', enabled: false, repo: 'x/v', said: new Set() })], ['', '']);
 
 // ---- a cloud ticket that needs the database or a browser: its prompt ----------
 const widgets = parseCloudEnv('widgets: db browser services:redis');
@@ -635,6 +656,74 @@ t('issue-1552 a review-only try is a local worker', cloudFixRoute(onPr({ fix: { 
 t('issue-1552 a resume runs here', cloudFixRoute(onPr({ resume: 'pending' })), null);
 t('issue-1552 a finished try goes nowhere', cloudFixRoute(onPr({ fix: { ...checksFix, finished: true } })), null);
 t('issue-1552 a local ticket is never routed to the cloud', cloudFixRoute(onPr({ location: 'local' })), null);
+// issue-1865: a conflict-only try on a PR built on this computer, its branch pushed, goes to a new cloud
+// session from that branch; with anything in its worktree origin lacks, or findings to fix, it stays here.
+const builtHere = (more = {}) => ({ key: 'A', cloud_ok: true, location: null, start_place: { where: 'local' }, result: { pr: 40 }, fix: { ...conflictFix },
+  pr_status: { state: 'OPEN', mergeable: 'CONFLICTING', reviewDecision: null, checks: [{ name: 'Lint', status: 'completed', conclusion: 'success' }] }, ...more });
+const none = () => 0, two = () => 2, unread = () => null;
+t('issue-1865 AC1 a conflict-only try on a pushed, locally built PR with nothing unpushed is cloud-eligible: a new session on its branch',
+  [cloudFixRoute(builtHere(), { unpushed: none }), startsInCloud(builtHere())].join(), 'new,false');
+t('issue-1865 AC1 only under the worker location: not without cloud_ok, nor pinned here, nor with the effort lever on',
+  [cloudFixRoute(builtHere({ cloud_ok: false }), { unpushed: none }), cloudFixRoute(builtHere({ location: 'local' }), { unpushed: none }), cloudFixRoute(builtHere(), { unpushed: none, effort: true })].join(), ',,');
+t('issue-1865 nor a ticket moved here from its cloud PR, which never goes back (issue-1689)', cloudFixRoute(builtHere({ cloud: { pr_at: 'x' } }), { unpushed: none }), null);
+t('issue-1865 AC3 a try with unpushed local commits or files, or a worktree git could not read, stays local',
+  [cloudFixRoute(builtHere(), { unpushed: two }), cloudFixRoute(builtHere(), { unpushed: unread }), cloudFixRoute(builtHere())].join(), ',,');
+t('issue-1865 AC3 a try with review findings to fix stays local, and so does a conflict beside a review asking for changes or a red check',
+  [cloudFixRoute(builtHere({ fix: { ...checksFix, kind: 'review' } }), { unpushed: none }), cloudFixRoute(builtHere({ pr_status: { reviewDecision: 'CHANGES_REQUESTED', checks: [] } }), { unpushed: none }),
+    cloudFixRoute(builtHere({ pr_status: { checks: [{ name: 'Lint', status: 'completed', conclusion: 'failure' }] } }), { unpushed: none })].join(), ',,');
+t('issue-1865 AC3 so do one the merged-tree check holds, a resume and a handoff',
+  [cloudFixRoute(builtHere({ fix: { ...treeFix } }), { unpushed: none }), cloudFixRoute(builtHere({ resume: 'pending' }), { unpushed: none }), cloudFixRoute(builtHere({ handoff: 'pending' }), { unpushed: none })].join(), ',,');
+t('issue-1865 AC1 a check still running or skipped is no failing check', localConflictCloud(builtHere({ pr_status: { checks: [{ name: 'a', status: 'in_progress', conclusion: null }, { name: 'b', status: 'completed', conclusion: 'skipped' }] } }), none), true);
+// Placed in the cloud, the ticket is that PR's cloud ticket (location=cloud, cloud.local_pr); once its
+// session pushed, a later local try works from the PR's branch at origin's tip (fromCloudPr:
+// setup-worktree.sh's DESK_BRANCH_FROM_ORIGIN fast-forwards the kept worktree, and fails on work origin lacks).
+const pushed = builtHere({ location: 'cloud', fix: { ...conflictFix, finished: '2026-11-29T12:00:00Z' }, cloud: { session: 'session_y', pr_at: '2026-11-29T10:00:00Z', local_pr: true } });
+t('issue-1865 AC2 once its cloud try pushed, it runs here and a later local try starts from the pushed branch', [runsInCloud(pushed), fromCloudPr(pushed)].join(), 'false,true');
+t('issue-1865 AC2 its later review, checks and feedback tries stay local, and wait for that session to be archived before writing to its branch',
+  [cloudFixRoute({ ...pushed, fix: { ...checksFix } }, { unpushed: none }), cloudFixRoute({ ...pushed, fix: { ...checksFix, kind: 'feedback' } }, { unpushed: none }),
+    cloudArchiveWait({ ...pushed, fix: { ...checksFix } }, new Set())].join(), ',,session_y');
+t('issue-1865 AC2 a later conflict-only try goes to its live session, unless the worktree holds work origin lacks',
+  [cloudFixRoute({ ...pushed, fix: { ...conflictFix } }, { unpushed: none }), cloudFixRoute({ ...pushed, fix: { ...conflictFix } }, { unpushed: two })].join(), 'send,');
+// AC2: the spawn loop's `place` step (pass.mjs, pass/shared.mjs placeTicket) turns a locally built PR's
+// conflict try placed in the cloud into that PR's cloud ticket, and records it so.
+{
+  const at = '2026-11-30T09:00:00Z';
+  const placed = builtHere();
+  const fields = placeTicket(placed, { where: 'cloud', why: 'cloud first: a cloud session is free', cloudFix: 'new', at });
+  t('issue-1865 AC2 placed in the cloud, it is written as that PR\'s cloud ticket: location=cloud, cloud.pr_at and cloud.local_pr',
+    JSON.stringify([fields.find((f) => f.startsWith('location=')), JSON.parse(fields.find((f) => f.startsWith('cloud=')).slice(6))]),
+    JSON.stringify(['location=cloud', { pr_at: at, local_pr: true }]));
+  t('issue-1865 AC2 start_place says it is a conflict-only try from the pushed branch',
+    JSON.parse(fields.find((f) => f.startsWith('start_place=')).slice(12)).why, 'cloud first: a cloud session is free; a conflict-only try, from PR #40\'s pushed branch');
+  t('issue-1865 AC2 so it reads as a cloud PR, never a fresh cloud start, and a later local try works from the pushed branch',
+    [startsInCloud(placed), fromCloudPr(placed), cloudFixRoute({ ...placed, fix: { ...checksFix } }, { unpushed: none })].join(), 'false,true,');
+  const local = builtHere();
+  const localFields = placeTicket(local, { where: 'local', why: 'the cloud is full', cloudFix: 'new', at });
+  t('issue-1865 AC3 placed local instead (the cloud full), it stays a local ticket with no cloud record',
+    JSON.stringify([local.location, local.cloud ?? null, localFields.some((f) => f.startsWith('cloud='))]), JSON.stringify([null, null, false]));
+  const kept = { key: 'B', location: 'cloud', result: { pr: 5 }, cloud: { session: 's', pr_at: 'x' }, fix: { ...conflictFix } };
+  placeTicket(kept, { where: 'cloud', why: 'w', cloudFix: 'new', at });
+  t('issue-1865 a cloud PR\'s own try placed in the cloud is not marked local_pr', [kept.cloud.local_pr, kept.cloud.pr_at].join(), ',x');
+}
+// AC1 AC3: what a worktree holds that origin lacks (pass/shared.mjs unpushedIn, the pass's worktreeUnpushed), on real git.
+{
+  const d = scratch('cloud-unpushed');
+  const g = (cwd, ...a) => execFileSync('git', ['-C', cwd, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  const origin = join(d, 'origin.git'), wt = join(d, 'wt');
+  execFileSync('git', ['init', '-q', '--bare', origin]);
+  execFileSync('git', ['clone', '-q', origin, wt], { stdio: 'ignore' });
+  g(wt, 'config', 'user.email', 't@example.com'); g(wt, 'config', 'user.name', 'T'); g(wt, 'config', 'commit.gpgsign', 'false');
+  writeFileSync(join(wt, 'a.txt'), '1\n'); g(wt, 'add', 'a.txt'); g(wt, 'commit', '-qm', 'one'); g(wt, 'push', '-q', 'origin', 'HEAD:refs/heads/b');
+  const git = (args) => { try { return { ok: true, out: g(wt, ...args).trim() }; } catch (e) { return { ok: false, out: String(e.message) }; } };
+  const read = () => unpushedIn(wt, { git, exists: existsSync });
+  t('issue-1865 AC1 a worktree whose every commit is on origin, with nothing uncommitted, holds none', read(), 0);
+  writeFileSync(join(wt, 'a.txt'), '2\n');
+  t('issue-1865 AC3 an uncommitted change counts', read(), 1);
+  g(wt, 'commit', '-qam', 'two');
+  t('issue-1865 AC3 a commit not on origin counts', read(), 1);
+  t('issue-1865 no worktree holds none; one git cannot read is null',
+    JSON.stringify([unpushedIn(join(d, 'gone'), { git, exists: existsSync }), unpushedIn(wt, { git: () => ({ ok: false, out: 'fatal' }), exists: existsSync })]), JSON.stringify([0, null]));
+}
 t('issue-1552 a cloud PR runs here once its session is over', runsInCloud(onPr()), false);
 t('issue-1552 and runs in the cloud while a fix try is out to a session', [runsInCloud(onPr({ cloud: { session: 's', pr_at: 'x', fix: { pr: 40 } } })), fixInCloud(onPr({ cloud: { session: 's', pr_at: 'x', fix: { pr: 40 } } }))].join(), 'true,true');
 const stopped = onPr({ cloud: { session: 's', pr_at: 'x', abandoned_at: 'y', fix: { pr: 40 } } });

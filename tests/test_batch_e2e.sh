@@ -50,8 +50,11 @@ rm -f "$T/preflight-text"
 check "DS-158 AC3 a preflight that gives no result says its cost is unknown, not zero" 'echo "$out" | grep "^spawned: " | grep -q "T-3 .*; preflight cost unknown, turns unknown"'
 check "both tickets reach done with the PRs their workers printed" '[ "$(state T-1)" = done ] && [ "$(field T-1 result.pr)" = 101 ] && [ "$(state T-2)" = done ] && [ "$(field T-2 result.pr)" = 102 ]'
 check "the stage a worker printed is recorded"                  '[ "$(field T-1 stage)" = "\"4/9\"" ]'
-check "DS-554 AC1 the worker's exit code is recorded for its session once it exits" 'grep -qE "^\{\"session\":\"[0-9a-f-]{36}\",\"code\":0,\"at\":\"[0-9T:-]+Z\"\}$" "$T/state/workers/T-1.exit.json"'
-check "DS-695 AC1 the same record is renamed into the repo's exits folder, with no temp file left" '[ "$(cat "$T/state/exits"/T-1.[0-9]*.json)" = "$(cat "$T/state/workers/T-1.exit.json")" ] && ! ls -A "$T/state/exits" | grep -q "^\."'
+# The exit file also holds the stop row the pass wrote once it recorded T-1 done, so the
+# wrapper's record is read as its three fields (del, not an object filter: bash 3.2 brace-expands one in an eval).
+check "DS-554 AC1 the worker's exit code is recorded for its session once it exits" '"$JQ" -e "(.session | test(\"^[0-9a-f-]{36}$\")) and .code == 0 and (.at | test(\"^[0-9T:-]+Z$\"))" "$T/state/workers/T-1.exit.json" >/dev/null'
+check "DS-695 AC1 the same record is renamed into the repo's exits folder, with no temp file left" 'grep -qE "^\{\"session\":\"[0-9a-f-]{36}\",\"code\":0,\"at\":\"[0-9T:-]+Z\"\}$" "$T/state/exits"/T-1.[0-9]*.json && [ "$(cat "$T/state/exits"/T-1.[0-9]*.json)" = "$("$JQ" -c "del(.stop)" "$T/state/workers/T-1.exit.json")" ] && ! ls -A "$T/state/exits" | grep -q "^\."'
+check "DS-1099 AC1 the exit file keeps the wrapper's record beside the stop row of a session that ended done" '"$JQ" -e ".stop.class == \"done\" and .stop.end_marker_inferred == false and .stop.host_action == \"record-done\"" "$T/state/workers/T-1.exit.json" >/dev/null'
 check "the held ticket spawns once its blocker has finished"    '[ $rc -eq 0 ] && [ "$(state T-3)" = running ] && live T-3'
 
 finish T-3
@@ -129,7 +132,7 @@ check "DS-157 AC3 the Stage 7 session runs on the text model, and the batch repo
 check "DS-696 AC1 every preflight proved the text model from the CLI's list, spending no model turn on it" '[ "$(grep -c "^claude model-list$" "$T/calls.log")" = 4 ] && ! grep -q "^claude model-check model=haiku$" "$T/calls.log"'
 finish T-80
 pass
-check "DS-155 the handoff session's DONE finishes the ticket, and a later rework requeue starts from Stage 0" '[ "$(state T-80)" = done ] && [ "$(field T-80 result.pr)" = 180 ] && [ "$(field T-80 handoff_stage)" = null ] && node "$B/queue.mjs" requeue T-80 >/dev/null 2>&1 && [ "$(field T-80 handoff)" = null ]'
+check "DS-155 the handoff session's DONE finishes the ticket, and a later rework requeue starts from Stage 0" '[ "$(state T-80)" = done ] && [ "$(field T-80 result.pr)" = 180 ] && [ "$(field T-80 handoff_stage)" = null ] && node "$B/queue.mjs" requeue T-80 --fresh >/dev/null 2>&1 && [ "$(field T-80 handoff)" = null ]'
 q drop T-80
 config
 

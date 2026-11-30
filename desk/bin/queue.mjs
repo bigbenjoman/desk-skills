@@ -26,8 +26,13 @@ import { queueFile, stateDir, wakeMergeDriver, skillsDir, concurrencyLimits, SAF
 import { placement, featureRole, runsText, handOver } from './cloud-worker.mjs';
 import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './dir-lock.mjs';
 import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
-import { writeQueueFile, versionOf, archivePath, isArchived, archivedOf, keepPrs, recordedPr } from './queue-store.mjs';
+import { logMarkersOf, recordSessionStop } from './stop-row.mjs';
+import { writeQueueFile, versionOf, archivePath, isArchived, archivedOf, keepPrs, recordedPr, mergedPrs } from './queue-store.mjs';
+import { stuckFindings } from './fix-tries.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
+import { execGit, REMOTE_GIT_MS } from './remote-git.mjs';
+import { isNone } from './config-schema.mjs';
+import { takePreviewSlot, freePreviewSlot, keepPreviewSlot } from './preview-slot.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { LEDGER_BY_ENV, queueDifference, ledgerOn, ledgerTarget } from './queue-ledger.mjs';
 import { isSha, append as ledgerAppend } from './ticket-ledger.mjs';
@@ -66,6 +71,11 @@ function setBase(q, v) {
 // runs as clears-when.mjs --check). Reads no queue. Exit 0 naming what it reads as, or 1 listing the forms.
 if (process.argv[2] === 'clears-when' && process.argv[3] === '--check') await runCheck(process.argv.slice(4));
 const hereRepo = () => { try { return ghRepo(); } catch { return null; } };
+
+// requeue's --fresh, taken out of argv first, before the batch routing below and the reads before the lock,
+// so they see the ticket wherever --fresh was put.
+const freshAt = process.argv[2] === 'requeue' ? process.argv.indexOf('--fresh', 3) : -1;
+const requeueFresh = freshAt >= 0 && process.argv.splice(freshAt, 1).length === 1;
 
 // A command about one ticket already in a batch acts on the batch holding it (useTicketBatch). add and
 // admit put a ticket in this batch, so they are not looked up.
@@ -295,7 +305,7 @@ function exitedOnPark(t) {
   if (end?.[0] !== 'AUTOPILOT_PARK' || !end[1].trim() || markers.some(([k]) => k === 'AUTOPILOT_LINK')) return null;
   if (passRunning()) return null;
   const notes = markers.filter(([k, v]) => k === 'AUTOPILOT_NOTE' && v.trim()).map(([, v]) => noteLine(t.key, v));
-  return { question: end[1].trim(), since: statSync(log).mtime.toISOString(), stage: lastStage(round)?.stage ?? t.stage ?? null, markers, notes, log, logStamp: stamp };
+  return { question: end[1].trim(), since: statSync(log).mtime.toISOString(), stage: lastStage(round)?.stage ?? t.stage ?? null, markers, notes, log, logStamp: stamp, text };
 }
 
 const logStamp = (log) => { try { const s = statSync(log); return `${s.size}:${s.mtimeMs}`; } catch { return null; } };
@@ -410,14 +420,61 @@ const unmergedBlockers = (q, t, keys) => {
   return keys.filter((p) => (q.tickets[p] ? !mergedCurrent(q.tickets, p) : outside.includes(p)));
 };
 
-function requeue(q, key, { handedBack = false } = {}) {
+// A done ticket's PR that is still open, as the pass last read it (pr_status.state is GitHub's OPEN,
+// CLOSED or MERGED; a PR never read counts as open): its number, else null. Its PR is result.pr, else
+// draft_pr, even after an earlier PR of its merged (merged_at stays set through a rework, so ownPr would
+// drop the new one): only a PR of this repo the ticket kept as merged (merged_pr), or result.pr where
+// merged_at has no merged_pr beside it (the PR that merged), is not open. A ticket with a fix try queued and not
+// finished (needs-you's fix or resume, a pass's recovery: they set `fix`, then requeue) is that try being
+// sent, not a restart, so it is null too. So is an adopted PR, which no worker takes at all: requeue's
+// own refusal says what settles it.
+function doneOnOpenPr(t) {
+  if (t.state !== 'done' || t.adopted || (t.fix && !t.fix.finished)) return null;
+  const pr = [t.result?.pr, t.draft_pr].find((n) => n != null);
+  if (pr == null) return null;
+  const n = Number(pr);
+  // A kept PR with another repo's url (needs-you's elsewhereDone) is that repo's, not this repo's PR of the
+  // same number: judged by the url GitHub gave this PR where its status names one, else by this repo, as
+  // the pass's own reads judge it (pass.mjs foreign).
+  const ownStatus = Number(t.pr_status?.pr) === n ? t.pr_status : null;
+  const here = ownStatus?.url ? repoOfPr(ownStatus.url) : hereRepo() ? repoOfPr(`https://github.com/${hereRepo()}/pull/`) : null;
+  const kept = mergedPrs(t);
+  const keptHere = kept.some((x) => x.pr === n && (!x.url || !here || repoOfPr(x.url) === here));
+  if (keptHere || (t.merged_at && !kept.length && Number(t.result?.pr) === n)) return null;
+  const st = ownStatus?.state ?? null;
+  return st === 'MERGED' || st === 'CLOSED' ? null : n;
+}
+
+// What to run instead of restarting a done ticket on open PR #pr (doneOnOpenPr). A PR the pass recorded
+// stuck on its review's findings, at the head it is at now (desk-q-model.mjs stuckOf), takes needs-you's
+// `fix`: one more review try. Any other open PR is the pass's: it sends a conflict or check fix try itself
+// while the PR has tries left, and needs-you lists it once it needs the person.
+function openPrRefusal(t, key, pr) {
+  const s = t.stuck;
+  const head = Number(t.pr_status?.pr) === pr ? t.pr_status.head : null;
+  const onReview = s && !Array.isArray(s.checks) && !(s.head && head && s.head !== head) && stuckFindings(s.why).length > 0;
+  const instead = onReview
+    ? `PR #${pr} is stuck on its review's findings: for one more review try at them, run needs-you.mjs record <repo> ${key} fix`
+    : `Nothing needs requeueing for PR #${pr}: the next pass sends it its conflict or check fix try itself while it has tries left, and needs-you lists it once it needs you`;
+  return `${key} is done on PR #${pr}, which is still open: a requeue would restart it from Stage 0 with a new worker, so nothing was requeued. `
+    + `${instead}. Only to start it over from Stage 0: queue.mjs requeue ${key} --fresh`;
+}
+
+function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   const t = ticket(q, key);
+  // A done ticket on an open PR requeued restarts from Stage 0 with a new worker, paying for the whole
+  // ticket again: what it wants is a fix or review try on that PR. Only --fresh restarts it.
+  const openPr = doneOnOpenPr(t);
+  if (openPr != null && !fresh) throw new Error(openPrRefusal(t, key, openPr));
   // Recorded parked as a pass's harvest records it, with the round a fresh spawn may resume and the
   // calls and notes the worker logged, before the requeue moves its log aside.
   let harvested = '';
   let calls = null;
   let p = null;
   let pausedWip = null;
+  // The paused session this requeue sends away: its stop row is written once saved, from its log as it
+  // was before the round's files move aside.
+  let pausedStop = null;
   if (t.state === 'running') {
     // Read again under the lock: a resume of the same session since appends to the log, and a pass
     // started since would harvest it too.
@@ -430,6 +487,11 @@ function requeue(q, key, { handedBack = false } = {}) {
     if (!p && pausedGone(t)) {
       if (!holdPassLock(key)) throw new Error(`${key} is paused at a usage limit with no worker process, but a pass is running now and may resume it: requeue it again once the pass has finished`);
       pausedWip = keepPaused(t, key, 'its worker, paused at a usage limit, was gone and queue.mjs requeue sent it to a new one');
+      let text = '';
+      try { text = readFileSync(join(stateDir(), 'logs', `${key}.log`), 'utf8'); } catch { /* no log: no markers */ }
+      // Ended here by --end-paused, or gone on its own: a died session reads as killed.
+      const ended = endedLive?.key === key && endedLive.session === t.session_id;
+      pausedStop = { sid: t.session_id, text, actions: [ended ? { type: 'kill', key } : { type: 'requeue', key, killed: true }] };
     } else if (!p && pausedOnLimit(t)) {
       throw new Error(`${key} is paused at a usage limit, but its worker is still live (a process runs its session ${t.session_id}, or none could be checked): stop it first (queue.mjs stop ${key}), or it gets a second one`);
     } else if (!p) throw new Error(`${key} is running: stop its worker first, or it gets a second one`);
@@ -441,9 +503,12 @@ function requeue(q, key, { handedBack = false } = {}) {
     if (!holdPassLock(key)) throw new Error(`${key} waits to resume its session after a usage limit, but a pass is running now and may resume it: requeue it again once the pass has finished`);
     pausedWip = keepPaused(t, key, 'its worker, which exited at a usage limit, was waiting to resume and queue.mjs requeue sent it to a new one');
   }
+  // The exited session's park, recorded here rather than by a pass: its stop row is written once saved.
+  let parkedStop = null;
   if (t.state === 'running' && p) {
     calls = workerCalls(p.markers, { ticket: key, run: t.session_id, repo: ghRepo(), pr: null });
     Object.assign(t, { state: 'parked', park: newPark(p.question, p.since), last_round: { stage: p.stage, question: p.question, at: p.since } });
+    parkedStop = { sid: t.session_id, after: { ...t } };
     harvested = `; its worker had exited on a park no pass had recorded yet, kept as prev_park: ${p.question}`
       + `${calls.unreadable.map((u) => `; unreadable ${u.what} (${u.why}), nothing logged: ${u.raw}`).join('')}`;
   }
@@ -535,9 +600,15 @@ function requeue(q, key, { handedBack = false } = {}) {
     if (found.unreadable.length) appendNotes(found.unreadable.map((u) => noteLine(key, unreadableNote(u))), stateDir());
   }
   save(q);
+  if (parkedStop) stopRow(t, parkedStop.sid, p.text, [], parkedStop.after, 'requeue');
+  if (pausedStop) stopRow(t, pausedStop.sid, pausedStop.text, pausedStop.actions, t, 'requeue');
   if (pausedWip?.error) process.exitCode = EXIT.SHOW_PERSON;
-  const wip = !pausedWip ? '' : `; its worker, ${resumeWaited ? 'waiting to resume after a usage limit' : 'paused at a usage limit, was gone'}: its work so far is ${keptText(pausedWip)}, and a new worker starts on whichever login the next spawn picks`;
-  return `${key} requeued: ${placed}${wip}${harvested}${repointed}${pending.length ? `; held behind ${pending.join(', ')} until they merge` : ''}${fromStage ? `; it starts again at Stage ${fromStage}, where its last session was handed off` : ''}${bumped}${moved.length ? `; moved aside: ${moved.join(', ')}` : ''}${undrafted}`;
+  // Pushed after the save, which lets the queue lock go before a call to the remote. The pass lock is
+  // still held, so no pass spawns into the worktree meanwhile.
+  const pushed = pausedWip?.sha ? pushWip(t.worktree ?? join(worktreesDir(), key), pausedWip, t.branch, ownPr(t)) : '';
+  const wip = !pausedWip ? '' : `; its worker, ${resumeWaited ? 'waiting to resume after a usage limit' : 'paused at a usage limit, was gone'}: its work so far is ${keptText(pausedWip)}${pushed}, and a new worker starts on whichever login the next spawn picks`;
+  const restart = openPr != null ? `; it was done on open PR #${openPr}, and --fresh restarts it${fromStage ? '' : ' from Stage 0'} with a new worker` : '';
+  return `${key} requeued: ${placed}${wip}${harvested}${repointed}${pending.length ? `; held behind ${pending.join(', ')} until they merge` : ''}${fromStage ? `; it starts again at Stage ${fromStage}, where its last session was handed off` : ''}${restart}${bumped}${moved.length ? `; moved aside: ${moved.join(', ')}` : ''}${undrafted}`;
 }
 
 // A lane C or D park whose step the person has done (desk-needs-you's resume on a session item), handed
@@ -669,8 +740,63 @@ function commitStopped(wt, key, branch, why = 'queue.mjs stop ended its worker')
   }
 }
 
+// The commit keepPaused made (commitStopped's result `c`), pushed to origin, so the next spawn finds its
+// branch level with origin: one ahead of it is held as work origin lacks (pass.mjs busyWorktree,
+// batch-state gitHold), and the ticket stalls until a person pushes. Only that commit, only to the
+// ticket's own branch (`branch`, the one its worker's push grant names), and only where origin's copy
+// of that branch is the commit's parent: one never pushed holds nothing back (its next worker pushes
+// it), and earlier commits origin lacks are its worker's, never published here. The push is a
+// fast-forward by one commit, leased on that parent, so a branch origin deleted or moved since the
+// last fetch is refused rather than recreated or overwritten, and left to that check; no tags follow
+// it. After config §3 git-push and the preview-build slot, as the pass's own pushes. --no-verify, as the commit was: a
+// save point of unfinished work is not what the pre-push checks are for, its next worker's push runs
+// them, and a hook taking minutes would hold the pass's login move (pass.mjs move-login) that long.
+// Bounded at the remote-read limit for the same reason. A commit touching a config §4 Env files path
+// (copied in by copy-env.sh, which may hold credentials, and committed here only because git does not
+// ignore it) stays local. A push that got no answer may have landed and started a build, so its slot
+// is kept to expire rather than freed. `pr`, the ticket's recorded PR, labels the slot. Never throws:
+// the requeue is saved by now. -> what is added to keptText's words.
+function pushWip(wt, c, branch, pr) {
+  const left = `push ${branch} from ${wt}, or its next worker's spawn holds on it as unpushed`;
+  try {
+    if (!branch || c.branch !== branch) return `; not pushed, as it is on ${c.branch}, not the ticket's branch ${branch ?? '(none recorded)'}`;
+    const git = (...a) => String(execGit('git', ['-C', wt, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: REMOTE_GIT_MS })).trim();
+    let up;
+    try { up = git('rev-parse', '--verify', '-q', `refs/remotes/origin/${branch}`); } catch { return `; not pushed, as ${branch} is not on origin yet: its next worker pushes it`; }
+    const parent = git('rev-parse', `${c.sha}^`);
+    if (up !== parent) return `; not pushed, as origin/${branch} is not its parent (${branch} holds earlier commits origin lacks, or origin has moved): ${left}`;
+    const env = [].concat(configValues('env-files') ?? []).map((v) => String(v).trim()).filter((v) => v && !isNone(v));
+    const touched = new Set(git('diff-tree', '--no-commit-id', '--name-only', '-r', c.sha).split('\n').filter(Boolean));
+    const secret = env.filter((f) => touched.has(f.replace(/^\.\//, '')));
+    if (secret.length) return `; not pushed, as it changes ${secret.join(', ')}, named in config §4 Env files: check it holds no credentials, then ${left}`;
+    const may = permission('git-push');
+    if (may !== 'yes') return `; not pushed, as config §3 git-push is "${may}": ${left}`;
+    const slot = takePreviewSlot(branch, { repo: hereRepo(), openPr: () => pr });
+    if (slot.wait) return `; not pushed: the push ${slot.wait}. Once it is free, ${left}`;
+    try {
+      git('push', '-q', '--no-verify', '--no-follow-tags', `--force-with-lease=refs/heads/${branch}:${parent}`, 'origin', `${c.sha}:refs/heads/${branch}`);
+    } catch (e) {
+      if (e.unreached) return `; not known to be pushed (${e.message}): check origin/${branch}, and ${left}`;
+      freePreviewSlot(slot);
+      return `; not pushed: git push origin ${branch} was refused (${String(e.stderr || e.message).trim().split('\n').pop()}). ${left[0].toUpperCase()}${left.slice(1)}`;
+    }
+    keepPreviewSlot(slot, { repo: hereRepo(), pr });
+    return ' and pushed to origin';
+  } catch (e) {
+    return `; not pushed, or not known to be (${String(e.message).split('\n')[0]}): ${left}`;
+  }
+}
+
 // What commitStopped's result `c` kept, for the line that reports it.
 const keptText = (c) => (c.sha ? `committed as ${c.sha.slice(0, 12)} on ${c.branch}` : c.nothing ? `nothing to commit (${c.nothing})` : `not committed: ${c.error}`);
+
+// Session `sid`'s stop row for ticket `t` as `after` now holds it, its markers read from log text
+// `text` as the pass reads them; one that cannot be written is said, and changes nothing else.
+function stopRow(t, sid, text, actions, after, verb) {
+  try { recordSessionStop(stateDir(), t.key, sid, { actions, markers: logMarkersOf(text, t), after }); } catch (e) {
+    console.error(`queue.mjs ${verb} ${t.key}: its stop row was not written (${e.message})`);
+  }
+}
 
 function stop(key) {
   claimPassLock(key);
@@ -684,9 +810,11 @@ function stop(key) {
   const target = workerProcs(t.session_id, processRows());
   if (!target.groups.length && !target.pids.length) throw new Error(`${key} has no running worker: no process runs its session ${t.session_id}, so the next pass records how it ended. Nothing was changed`);
   const log = join(stateDir(), 'logs', `${key}.log`);
+  let text = '';
   let round = '';
   try {
-    const lines = readFileSync(log, 'utf8').split('\n');
+    text = readFileSync(log, 'utf8');
+    const lines = text.split('\n');
     round = lines.slice(lines.findLastIndex((l) => l.startsWith('{"type":"desk_spawn"')) + 1).join('\n');
   } catch { /* no log: the stage recorded on the ticket */ }
   if (workerMarkers(round).some(([k]) => k === 'AUTOPILOT_DONE')) throw new Error(`${key}'s worker has already printed AUTOPILOT_DONE, so the next pass records it done and stops its session: nothing was changed`);
@@ -710,6 +838,8 @@ function stop(key) {
     held_by: null, held_outside: null, last_round: stage ? { stage, question: `stopped by queue.mjs stop; its work so far is ${kept}`, at } : now.last_round ?? null,
     session_id: null, pid: null, resume: null, resume_why: null, usage_paused: null, idle_passes: 0, updated_at: at });
   save(q);
+  // Its stop row, as the pass writes one for a session it kills.
+  stopRow(t, t.session_id, text, [{ type: 'kill', key }], now, 'stop');
   if (c.error) process.exitCode = EXIT.SHOW_PERSON;
   return `${key} stopped: its worker (pid ${ended.ended.join(', ')}) ended; ${kept}; ${key} is held, and starts again only once you let it (needs-you: start)`;
 }
@@ -1366,14 +1496,19 @@ switch (cmd) {
     break;
   }
 
-  // `local <KEY>`: `set <KEY> location=local`, which pins it to this computer until `location=auto`
-  // (queue-writer.mjs LOCATIONS).
+  // `local <KEY> [--reason <why>]`: `set <KEY> location=local [pinned=<why>]`, which pins it to this
+  // computer until `location=auto` (queue-writer.mjs LOCATIONS). `--reason login-trust:<login>` says
+  // the pin stands only while that login has not trusted the checkout: the pass clears it once it has
+  // (pass/shared.mjs trustPinned). A pin with no reason, or any other, is the person's to clear.
   case 'local': {
-    const [key] = args;
-    if (!key) throw new Error('usage: queue.mjs local <TICKET>');
-    applySet(ticket(q, key), ['location=local']);
+    const ri = args.indexOf('--reason');
+    const reason = ri >= 0 ? args[ri + 1] : null;
+    if (ri >= 0 && !reason) throw new Error('usage: queue.mjs local <TICKET> [--reason <why>]');
+    const [key] = ri >= 0 ? args.filter((_, i) => i !== ri && i !== ri + 1) : args;
+    if (!key) throw new Error('usage: queue.mjs local <TICKET> [--reason <why>]');
+    applySet(ticket(q, key), ['location=local', ...(reason ? [`pinned=${reason}`] : [])]);
     save(q);
-    console.log(`${key}: location=local (pinned to this computer; queue.mjs set ${key} location=auto clears it)`);
+    console.log(`${key}: location=local${reason ? ` pinned=${reason}` : ''} (pinned to this computer; queue.mjs set ${key} location=auto clears it)`);
     break;
   }
 
@@ -1425,8 +1560,8 @@ switch (cmd) {
 
   case 'requeue': {
     const [key] = args;
-    if (!key || key.startsWith('--')) throw new Error('usage: queue.mjs requeue <TICKET> [--end-paused]');
-    console.log(requeue(q, key));
+    if (!key || key.startsWith('--')) throw new Error('usage: queue.mjs requeue <TICKET> [--fresh] [--end-paused]');
+    console.log(requeue(q, key, { fresh: requeueFresh }));
     break;
   }
 

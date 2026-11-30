@@ -27,7 +27,8 @@
 //   desk-q audit [<repo>]                renders every view, as JSON and as text at 175 columns, and
 //                                        checks what they show against the queue, passes.jsonl and the
 //                                        session registry (desk-q-audit.mjs): one line per break, exit 1
-//                                        on any; each pass runs it for its repo
+//                                        on any; each pass runs it for its repo, with --own-batch,
+//                                        which holds only that batch's header against its pass's line
 //
 // A repo is named by its short name or any unique prefix of it, which is its standing batch; a named
 // batch (an epic's) has a row of its own and is named `<repo>:<name>`. In a terminal, without --plain,

@@ -136,16 +136,75 @@ export const capAfter = (c, now) => (c?.kind === 'after' && Date.parse(c.at) - n
 // recorded no condition: a usage or rate limit's reset time, still ahead, is after that time, and a CI
 // run waited on is that run completed. A reset reads as ISO with its zone, or as usage-limit.mjs
 // resetText prints it ("2026-12-01 10:00 UTC"). null for any other park, or one that asks the person
-// for a step: asksStep, a later step named for someone (then Ben needs to run …, then run …), or an
-// approval (the person's to give, whatever finishes first).
+// for a step or a choice: asksStep, ASKS_CHOICE, a later step named for someone (then Ben needs to run …, then run …), or an
+// approval (the person's to give, whatever finishes first). A GitHub rate limit a gh command hit, with
+// no reset named, takes the one `ghReset` reads (health.mjs ghLimitResetNow: gh api rate_limit, an ISO
+// time or null). Only a limit hit: a question that merely names GitHub's rate limit is the person's.
 const LIMIT_WORDS = /\b(?:usage|rate)[- ]limits?\b|\bquota\b|\bout of (?:usage|credits)\b/i;
+const GH_RATE = /\bAPI rate limit (?:already )?exceeded for (?:user|installation)\b|\b(?:gh|GitHub|GraphQL)\b[^.;\n?]{0,60}?(?:\brate[- ]limited\b|\brate[- ]limits? (?:(?:is|was|has been|got) )?(?:already )?(?:exceeded|hit|used up)\b|\b(?:hit|exceeded|used up) (?:the |its |a |our )?(?:API |GraphQL |secondary )?rate[- ]limits?\b)/i;
 const RESET_AT = new RegExp(`\\b(?:resets?|lifts?)\\b[^.;\\n]{0,40}?(?:(${ISO_TIME})|(\\d{4}-\\d\\d-\\d\\d)[ T](\\d\\d:\\d\\d(?::\\d\\d)?)\\s*UTC\\b)`, 'i');
 const CI_RUN = /\b(?:wait(?:s|ing)?\s+(?:on|for)|until)\s+(?:the\s+)?(?:(?:CI|GitHub Actions|Actions|workflow|e2e|evidence)\s+)?run\s+#?(\d+)\b/i;
-export function transientClear(question, now) {
+// A question that waits on someone's approval or sign-off ("until he approves", "waiting on Ben's
+// sign-off", "awaiting approval", "waiting on Ben approving it", "until it is approved"), not one that only mentions it ("PR #9 is
+// approved", "waiting on PR #9, which is approved", "waiting on the approved PR to merge", "no approval
+// needed"): the words between stop at a comma, and approved or signed off counts only as what is waited
+// for ("until it is approved", "until Ben has signed off", "once signed off", "waiting for PR #9 to be
+// approved", "needs to be approved", "until it's approved", "until Ben signs it off"), never as an adjective.
+const WORDS_TO = String.raw`(?:(?!(?:no|not|without)\b)[^\s.,;:!?]+\s+){0,4}?`;
+// Between sign and off: a hyphen, a space, or a short object ("sign it off", "signed the script off"),
+// never another phrase ("sign up and kick off").
+const SEP = String.raw`(?:[- ]|\s+(?:(?!(?:up|in|out|and|or|then|to)\b)[^\s.,;:!?]+\s+){1,4}?)`;
+const SIGN_OFF = String.raw`(?:approv(?:al|e|es|ing)|sign(?:s|ing)?${SEP}?off|sign-?off)\b`;
+// The participle, after another it is joined to ("reviewed and approved").
+const SIGNED_OFF = String.raw`(?:[^\s.,;:!?]+\s+(?:and|&)\s+)?(?:approved|signed${SEP}?off)\b`;
+// A be or have: its own word, or contracted onto a pronoun ("it's", "they've"), never onto a noun,
+// where 's is as often a possessive ("until Ben's approved PR merges").
+const BE = String.raw`(?:(?:is|are|was|were|be|been|gets?|got)\s+|(?:has|have|had)\s+(?:been\s+)?|(?:it|he|she|they|we|you|i)['’](?:s|re|ve|d)\s+(?:been\s+)?)`;
+const TO_BE = String.raw`(?:to\s+(?:be|get)\s+|being\s+)`;
+// The subject before that be: no relative clause ("until the PR that was approved merges").
+const SUBJECT = String.raw`(?:(?!(?:no|not|without|that|which|who)\b)[^\s.,;:!?]+\s+){0,4}?`;
+// Straight after until or once, the subject may be that or this ("until that's approved"), and a bare
+// participle must end its clause ("once approved, it merges", "until approved by Ben"), or it is an
+// adjective ("until approved PR #9 merges").
+const THAT_BE = String.raw`(?:that|this)(?:['’]s|\s+(?:is|was|has))\s+(?:been\s+)?`;
+// Another participle joined after it is part of the clause ("once approved and merged, it ships"), and
+// the clause must end after it ("once approved and tested builds ship" describes the builds).
+const CLAUSE_END = String.raw`(?:\s+(?:and|or)\s+[^\s.,;:!?]+)?(?=\s*(?:$|[.,;:!?)]|(?:by|then|before|so|it|they)\b))`;
+// Pending and blocked on wait too ("pending the owner's sign-off", as desk-config's product-calls row
+// words it, "blocked on Ben's approval"), and so does a sign-off said to be pending after it ("Ben's
+// sign-off is still pending"), unless no, not or without comes shortly before ("no approval pending").
+const WAITS_ON = String.raw`(?:wait(?:s|ing)?\s+(?:on|for)|awaiting|needs?|requires?|(?:blocked\s+)?pending|blocked\s+(?:on|by))\s+`;
+const PENDING = String.raw`(?<!\b(?:no|not|without)\s+(?:[^\s.,;:!?]+\s+){0,2})${SIGN_OFF}\s+(?:(?:is|are)\s+)?(?:still\s+)?(?:pending|outstanding)\b`;
+const WAITS_ON_SIGN_OFF = new RegExp(String.raw`\b(?:(?:until|till|once)\s+(?:${WORDS_TO}(?:gives?\s+${WORDS_TO})?${SIGN_OFF}|(?:${SUBJECT}${BE}|${THAT_BE})${SIGNED_OFF}|${SIGNED_OFF}${CLAUSE_END})|${WAITS_ON}${WORDS_TO}${SIGN_OFF}|(?:${WAITS_ON}${SUBJECT}|wait(?:s|ing)?\s+)${TO_BE}${SIGNED_OFF}|${PENDING})`, 'i');
+const waitsOnSignOff = (q) => WAITS_ON_SIGN_OFF.test(String(q ?? ''));
+// A question that asks the person to choose (a sentence ending "?", should we, do you want, please
+// advise whether): theirs, whatever limit or run it also names, so it reaches needs-you rather than
+// waiting out a reset. "tell me whether" asks unless a run is its subject ("run 991 to tell me
+// whether", "its results will automatically tell me which"); any other subject (you, Ben, the repo
+// owner, the owner of the run, the maintainer of the nightly build, a job named in quotes, someone
+// asked to run `a command` to tell me) asks, since a misread here should fall to the person: a run-like
+// word with an "of" anywhere before it in its clause is not the subject, so "the owner of the release
+// workflow to tell me" asks. A full stop does not end that clause, since an abbreviation ("the owner of
+// the U.S. release workflow") carries one; only ; ! ? or a line break does. The same clause bounds
+// "let me know" and its whether, which or if, at any distance and across full stops (Dr. Smith),
+// so no name or aside between them hides the ask. GitHub or Actions is a run's subject only opening
+// its sentence before a finite modal (will, can, …, never to), so "GitHub will let me know when it
+// finishes. If all checks pass" is still a run wait, while "Reply on GitHub to let me know whether" and
+// "someone from GitHub to tell me whether" ask. Read twice, with code
+// spans and quoted names (a test, check or job named in double or single quotes, straight or curly)
+// once blanked and once with only their "?" taken out; either reading asking makes it the person's.
+// So a "?" in a test's name is not one, a long name between "let me know" and "whether" does not hide
+// the ask, and the name's words still count: a quoted "Should we rerun?" after "step" asks, and a
+// quoted question anywhere else keeps its "?". An apostrophe inside a single-quoted name ('Doesn't
+// load?') stays in it.
+const ASKS_CHOICE = /\?(?=[\s"'`)\]”’*]|$)|\b(?:should|shall) (?:we|I)\b|\bdo you (?:want|prefer)\b|\bwould you (?:like|rather|prefer)\b|\bplease advise\b|(?<!(?<!\bof\b[^;!?\n]*)\b(?:run|CI|it|results?|jobs?|workflows?|checks?|logs?|builds?|tests?|suites?|#?\d+)\s+(?:to|will|would|should|can|could|may|might|must)\s+(?:\w+ly\s+)?)(?<!(?:^|[.;!?\n]\s*)(?:GitHub\s+Actions|GitHub|Actions)\s+(?:will|would|should|can|could|may|might|must)\s+(?:\w+ly\s+)?)\b(?:advise|let me know|tell me)\b[^;!?\n]*?\b(?:whether|which|if)\b/i;
+const QUOTED_SPAN = /`[^`\n]*`|(?<=\b(?:tests?|specs?|checks?|jobs?|steps?|workflows?|named|titled|called)\s+)(?:"[^"\n]*"|“[^”\n]*”|'(?:[^'\n]|'(?=\w))*'(?!\w)|‘(?:[^’\n]|’(?=\w))*’(?!\w))/gi;
+export function transientClear(question, now, { ghReset } = {}) {
   const q = String(question ?? '');
-  if (asksStep(q) || /\bapprov(?:e|al|ed)\b/i.test(q) || new RegExp(`\\b(?:needs? to|has to|must|then)\\s+${ASK_VERB}`, 'i').test(q)) return null;
+  if (asksStep(q) || [q.replace(QUOTED_SPAN, '""'), q.replace(QUOTED_SPAN, (s) => s.replaceAll('?', ''))].some((t) => ASKS_CHOICE.test(t)) || /\bapprov(?:e|al|ed)\b/i.test(q) || new RegExp(`\\b(?:needs? to|has to|must|then)\\s+${ASK_VERB}`, 'i').test(q)) return null;
   const reset = LIMIT_WORDS.test(q) ? RESET_AT.exec(q) : null;
-  const at = reset ? realTime(reset[1] ?? `${reset[2]}T${reset[3]}Z`) : NaN;
+  let at = reset ? realTime(reset[1] ?? `${reset[2]}T${reset[3]}Z`) : NaN;
+  if (!reset && ghReset && GH_RATE.test(q)) at = Date.parse(ghReset() ?? '');
   if (at > now) return capAfter({ kind: 'after', at: new Date(at).toISOString() }, now);
   const run = CI_RUN.exec(q);
   return run ? { kind: 'run-completed', run: Number(run[1]) } : null;
@@ -244,9 +303,12 @@ export function queuedIn(ticket, repo, queues, live) {
 // or worker makes a file for a parked ticket, so a host-side step the person is asked for (`npm install`
 // writing a lockfile) is what makes it. And a file under the state directory's answers/, whatever the
 // question says: only an answer (answer.mjs) writes there. Read here rather than only as recorded, so a
-// park stored before the question was read this way is put to the person too.
+// park stored before the question was read this way is put to the person too. Any condition a pass checks
+// is the person's where the question waits on an approval or sign-off (waitsOnSignOff): a check that
+// passes only once they sign off, or a PR that merges only then, waits on them, though a pass still reads it.
 export const personClears = (c, question) => c?.kind === 'links-made'
-  || (c?.kind === 'file-exists' && (c.person === true || answerFile(c) || asksStep(question)));
+  || (c?.kind === 'file-exists' && (c.person === true || answerFile(c) || asksStep(question)))
+  || (recorded(c) && waitsOnSignOff(question));
 // Whether a file-exists condition names a file under $DESK_STATE/answers/.
 const answerFile = (c) => c.root === 'state' && /^answers\//.test(c.path);
 
