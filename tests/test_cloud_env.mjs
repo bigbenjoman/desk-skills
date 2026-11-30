@@ -50,9 +50,7 @@ t('AC1 package.json engines pins node when no file does', detect(repo({ 'package
 t('AC1 .tool-versions wins over .nvmrc', detect(repo({ '.tool-versions': 'nodejs 20.1.0\n', '.nvmrc': '18' })).toolchain[0].version, '20.1.0');
 const nodeStep = stepsOf(detect(repo({ '.nvmrc': '20' })))[0].cmd;
 t('AC1 node is installed directly with n, not through mise', nodeStep.includes('n \'20\'') && !nodeStep.includes('mise'), true);
-// The step on a stubbed PATH (issue-1909): an image's node 18 sits ahead of n's prefix, n "installs" a
-// node 20 there, and a later shell must find 20. The PATH holds only scratch directories, so the step's
-// links can touch no real node on this machine.
+// The PATH holds only scratch directories, so the step's links touch no real node.
 {
   const box = join(S, 'node-path');
   const dir = (d) => { mkdirSync(join(box, d), { recursive: true }); return join(box, d); };

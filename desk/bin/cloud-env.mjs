@@ -134,9 +134,7 @@ const inDir = (dir, cmd) => (dir === '.' ? cmd : `cd ${q(dir)} && ${cmd}`);
 // The install commands for one pin, each a shell string.
 function installOf({ tool, version }) {
   if (tool === 'node') {
-    // n installs under $N_PREFIX/bin, which a later session's PATH may reach only after an image's own
-    // node (issue-1909). So the step links the pinned binaries over every earlier one this PATH finds,
-    // and puts that directory first in ~/.bashrc for a session whose PATH holds one the setup run did not.
+    // A later session's PATH can find an image's node before n's, so every copy on PATH is linked to the pin.
     const pinned = `v${version}|v${version}.*`;
     return [
       'nbin="${N_PREFIX:-/usr/local}/bin"',

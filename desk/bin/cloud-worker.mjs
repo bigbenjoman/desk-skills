@@ -280,8 +280,7 @@ export const CLOUD_ENV_VAR = 'DESK_CLOUD_ENV';
 const cmdText = (item) => { const { dir, cmd } = parseCommandItem(item); return `\`${cmd}\`${dir === '.' ? '' : ` in \`${dir}\``}`; };
 const andList = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
 
-// A session restored from the environment's checkpoint starts with the Docker daemon stopped
-// (issue-1909), so it is started before any compose service: by the ticket's session and the smoke's.
+// A session restored from a checkpoint starts with the Docker daemon stopped.
 export const DOCKER_START = 'Before starting any local service, run `docker info`: if it fails, the Docker daemon is not running, so start it with `service docker start` (or `dockerd` in the background where there is no service), wait until `docker info` answers, and say in one line that you started it.';
 
 // How the session starts what the ticket needs in its cloud environment, and takes its screenshots.
