@@ -46,7 +46,7 @@
 //   external-seen {key, pr, head, login, reviewedAtHead, last}   an outside reviewer's review read on a ready PR
 //   external-wait {key, pr, head, login, line}   the PR waits on that reviewer: `line` is its report line, which
 //                                       the pass prints unless that reviewer reads as down (gate-reviewer.mjs)
-import { prInConflict, resumeConflict, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, resolvable, settleable, verdictTry, externalTry, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S } from '../fix-tries.mjs';
+import { prInConflict, resumeConflict, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, resolvable, settleable, verdictTry, externalTry, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX } from '../fix-tries.mjs';
 import { reviewerGated, set, say } from './shared.mjs';
 import { OUTAGE_MS, outageWait } from './deadlines.mjs';
 import { externalReview } from '../review-threads.mjs';
@@ -184,6 +184,33 @@ function* outageRecord(s, held, keep) {
   const { rec: next, line } = outageWait(rec, new Date(s.now).toISOString(), s.base ?? 'the base', { runnable, spent });
   if (line) yield say(null, 'waiting', line);
   if (!s.dry && JSON.stringify(next) !== JSON.stringify(was)) yield { type: 'set-batch', fields: [`platform_outage=${JSON.stringify(next)}`] };
+}
+
+// ---- tries given back (issue-1919) ----------------------------------------------
+// A fix try that failed while a red base, an outside reviewer down or a full disk held is given back
+// (fix-tries.mjs refundsFor): marked `refunded` on `fix_tries`, so it counts toward none of the PR's
+// caps, with a line naming the try and the condition. Runs before the undraft and fix tries steps, so
+// both read the tries left after it.
+//
+// The snapshot: { prs (the pass's drafts and ready PRs, [{ t, s }]), spells ([{ cond, from, to, login? }]),
+// gate (config §4 Required and Advisory checks), now (ms), at (the pass's time, ISO), dry }.
+// Actions: `out`, and refund {key, tries}: write the ticket's fix_tries so, and let the steps after
+// this one read them (none on a dry run).
+const when = (iso) => (iso ? String(iso).slice(0, 16).replace('T', ' ') : null);
+const COND_TEXT = { 'base red': 'its base was red', 'reviewer outage': 'its outside reviewer was down', 'disk full': 'the disk or /tmp was full' };
+const condText = (p) => `${p.cond === 'reviewer outage' && p.login ? `${p.login} was down` : COND_TEXT[p.cond] ?? p.cond} (${p.to ? `${when(p.from)} to ${when(p.to)} UTC` : `since ${when(p.from)} UTC`})`;
+export function* decideRefunds(s) {
+  for (const { t, s: p } of s.prs ?? []) {
+    const back = refundsFor(t, s.spells, { now: s.now, needsFix: needsFixNow(p, s.gate) });
+    if (!back.length) continue;
+    const marks = new Map(back.map((b) => [b.index, b]));
+    const tries = t.fix_tries.map((x, i) => (marks.has(i) ? { ...x, refunded: s.at, refunded_why: marks.get(i).cond } : x));
+    for (const b of back) {
+      const x = t.fix_tries[b.index];
+      yield out(`fix tries: ${s.dry ? '(dry run) would give back' : 'gave back'} ${tryLabel({ ...x, of: x.of ?? FIX_TRIES_MAX })} on PR #${p.pr} (${t.key}), ${x.what ?? x.kind ?? 'fix'}: it failed while ${condText(b.spell)}, so it no longer counts toward the PR's tries`);
+    }
+    if (!s.dry) yield { type: 'refund', key: t.key, tries };
+  }
 }
 
 // How the report names a try: "capture try", "extra review try", "protected files try 1 of 2".

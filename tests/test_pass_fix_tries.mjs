@@ -1,9 +1,9 @@
 // suite: pass phase: fix tries (the decision, run through the generator runner)
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
-import { decideFixTries, decideOutage, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
+import { decideFixTries, decideOutage, decideRefunds, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { reviewerGated } from '../desk/bin/pass/shared.mjs';
-import { parseOperatorChecks, confirmMergeable, outageRerunsMax } from '../desk/bin/fix-tries.mjs';
+import { parseOperatorChecks, confirmMergeable, outageRerunsMax, hostFull, frozenLine, hostSpells } from '../desk/bin/fix-tries.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -593,6 +593,81 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1885 AC3 gateTry\'s stale-verdict review try on a merge-only head names why it is free', j([gOnly?.fix?.kind, /\(free of the fix tries: head moved by a merge from main only\)/.test(gOnly?.fix?.what), /No PullBot review/.test(gOnly?.fix?.what)]), j(['rereview', true, true]));
   const gOwn = applied(drive(snap([[spentT, staleGate]], GS), { feedback: { ...fb, left: [] }, reads: gateReads(false) }))[0]?.call;
   t('issue-1885 AC2 and not with a commit of its own', j([gOwn?.fix?.kind, /free/.test(gOwn?.fix?.what)]), j(['rereview', false]));
+}
+
+// issue-1919 AC1: while the disk or /tmp is full or out of inodes, no fix try is started or spent.
+{
+  const disk = (gb, floor = 20) => ({ ok: gb >= floor, gb, floor, path: '/home/u/code/wt', ...(gb < floor ? { why: `${gb} GB free` } : {}) });
+  t('issue-1919 AC1 the disk under its floor, as the health check reads it, is full', hostFull({ disk: disk(3) }), 'the disk is full: 3 GB free on /home/u/code/wt, under the 20 GB floor');
+  t('issue-1919 AC1 the disk at or over its floor is not', hostFull({ disk: disk(20) }), null);
+  t('issue-1919 AC1 a disk whose free space could not be read is not called full', hostFull({ disk: { ok: false, why: 'could not read the free space on /' } }), null);
+  const inodes = { signal: 'TMPFS-INODES', at: 1, line: 'TMPFS-INODES: /tmp (tmpfs) has used 93% of its inodes (975,000 of 1,048,576)' };
+  t('issue-1919 AC1 /tmp out of inodes, as the memory watch holds it, is full, in the watch\'s words', hostFull({ harm: [inodes] }), inodes.line);
+  t('issue-1919 AC1 /tmp over its size line is full', hostFull({ harm: [{ signal: 'TMPFS-HIGH', line: 'TMPFS-HIGH: /tmp (tmpfs) holds 2.4G' }] }), 'TMPFS-HIGH: /tmp (tmpfs) holds 2.4G');
+  t('issue-1919 AC1 a memory hold that is not /tmp\'s is not', hostFull({ harm: [{ signal: 'VMMEM-HIGH', line: 'VMMEM-HIGH: x' }, { signal: 'OOM-KILL', line: 'OOM-KILL: y' }] }), null);
+  t('issue-1919 AC1 both at once are named together', hostFull({ disk: disk(3), harm: [inodes] }), `the disk is full: 3 GB free on /home/u/code/wt, under the 20 GB floor; ${inodes.line}`);
+  t('issue-1919 AC1 nothing read is nothing full', hostFull(), null);
+  t('issue-1919 AC1 the PRs held say so in one line', frozenLine(['#697 (T-1)', '#704 (T-2)'], 'the disk is full: 3 GB free on /, under the 20 GB floor'),
+    'fix tries: none started or spent this pass, since the disk is full: 3 GB free on /, under the 20 GB floor: #697 (T-1), #704 (T-2) wait with their tries unspent, and fix tries resume on the first pass with space back');
+  t('issue-1919 AC1 one PR held', frozenLine(['#697 (T-1)'], 'x').includes('#697 (T-1) waits with its try unspent'), true);
+  // The spells it held, kept from pass to pass: opened as it fills, closed as space is back.
+  const opened = hostSpells([], 'the disk is full', '2026-11-30T10:00:00Z');
+  t('issue-1919 AC1 a full disk opens a spell', j(opened), j([{ from: '2026-11-30T10:00:00Z', to: null, why: 'the disk is full' }]));
+  t('issue-1919 AC1 still full, the spell is kept as it was', hostSpells(opened, 'the disk is full', '2026-11-30T10:10:00Z') === opened, true);
+  const closed = hostSpells(opened, null, '2026-11-30T10:20:00Z');
+  t('issue-1919 AC1 space back closes it, and fix tries resume', j(closed), j([{ from: '2026-11-30T10:00:00Z', to: '2026-11-30T10:20:00Z', why: 'the disk is full' }]));
+  t('issue-1919 AC1 with space, nothing changes', hostSpells(closed, null, '2026-11-30T10:30:00Z') === closed, true);
+  t('issue-1919 AC1 only the newest spells are kept', hostSpells(Array.from({ length: 10 }, (_, i) => ({ from: String(i), to: String(i) })), 'full', 'now').map((x) => x.from).join(), '1,2,3,4,5,6,7,8,9,now');
+}
+
+// issue-1919 AC2: a fix try that failed while the base was red, an outside reviewer was down or the disk
+// was full is given back, with a line naming the try and the condition.
+{
+  const at = (hm) => `2026-11-30T${hm}:00.000Z`;
+  const NOW = Date.parse(at('12:00'));
+  const tries2 = (kind = 'checks') => [{ try: 1, head: 'b'.repeat(40), kind, what: 'red: Lint', at: at('10:00') }, { try: 2, head: 'c'.repeat(40), kind, what: 'red: Lint', at: at('11:00') }];
+  const spent = (o = {}) => tk({ fix_tries: tries2(o.kind), fix: { kind: o.kind ?? 'checks', try: 2, of: 2, at: at('11:00'), finished: at('11:30') }, ...o.t });
+  const refunds = (prs, spells, o = {}) => {
+    const report = { failed: [] };
+    const as = runSteps({ name: 'refunds', snapshot: () => ({ prs: prs.map(([tt, s]) => ({ t: tt, s })), spells, gate: GATE, now: NOW, at: at('12:00'), dry: false, ...o }),
+      decide: decideRefunds, handlers: { out: () => {}, refund: () => {} }, report });
+    if (report.failed.length) { fails++; console.log(`FAIL a handler was missing: ${j(report.failed)}`); }
+    return as;
+  };
+  const given = (as) => as.filter((a) => a.type === 'refund').flatMap((a) => a.tries.filter((x) => x.refunded).map((x) => `${x.try} ${x.refunded_why}`));
+  const BASE = { cond: 'base red', from: at('10:30'), to: null };
+  const both = refunds([[spent(), redPr()]], [BASE]);
+  t('issue-1919 AC2 two red-checks tries spent while the base was red are both given back', j(given(both)), j(['1 base red', '2 base red']));
+  t('issue-1919 AC2 with a line naming each try and the condition', lines(both)[0], 'fix tries: gave back fix try 1 of 2 on PR #697 (T-1), red: Lint: it failed while its base was red (since 2026-11-30 10:30 UTC), so it no longer counts toward the PR\'s tries');
+  t('issue-1919 AC2 the tries are kept, marked when and why', j(both.find((a) => a.type === 'refund').tries[0]), j({ ...tries2()[0], refunded: at('12:00'), refunded_why: 'base red' }));
+  // Given back, they count toward no cap: the PR gets try 1 again, not a stuck record.
+  const back = both.find((a) => a.type === 'refund').tries;
+  const next = applied(drive(snap([[tk({ fix_tries: back }), redPr()]])))[0]?.call;
+  t('issue-1919 AC2 a PR whose tries were given back gets a try again, not stuck', j([next?.call, next?.fix?.try]), j(['requeue', 1]));
+  t('issue-1919 AC2 where without the refund it was stuck', applied(drive(snap([[tk({ fix_tries: tries2() }), redPr()]])))[0]?.call?.call, 'stuck');
+  // Each condition gives back the tries it could fail.
+  const OUT = { cond: 'reviewer outage', from: at('09:00'), to: at('11:15'), login: 'agent-pullbot' };
+  const reviewOut = refunds([[spent({ kind: 'review' }), redPr()]], [OUT]);
+  t('issue-1919 AC2 review tries that failed while the outside reviewer was down are given back', j(given(reviewOut)), j(['1 reviewer outage', '2 reviewer outage']));
+  t('issue-1919 AC2 its line names that reviewer and the outage', lines(reviewOut)[1].includes('it failed while agent-pullbot was down (2026-11-30 09:00 to 2026-11-30 11:15 UTC)'), true);
+  t('issue-1919 AC2 a reviewer down gives back no red-checks try', given(refunds([[spent(), redPr()]], [OUT])).length, 0);
+  t('issue-1919 AC2 a red base gives back no conflict try', given(refunds([[spent({ kind: 'conflict' }), redPr()]], [BASE])).length, 0);
+  const DISK = { cond: 'disk full', from: at('10:50'), to: at('11:10') };
+  const disk = refunds([[spent({ kind: 'conflict' }), redPr()]], [DISK]);
+  t('issue-1919 AC2 a full disk gives back any try that overlapped it', j(given(disk)), j(['1 disk full', '2 disk full']));
+  t('issue-1919 AC2 its line names the disk', lines(disk)[0].includes('it failed while the disk or /tmp was full (2026-11-30 10:50 to 2026-11-30 11:10 UTC)'), true);
+  t('issue-1919 AC2 the ticket\'s own base red hold counts', j(given(refunds([[spent({ t: { base_red: { checks: ['Lint'], since: at('11:10'), head: HEAD } } }), redPr()]], []))), j(['2 base red']));
+  // What is not given back.
+  t('issue-1919 AC2 a spell over before the try began gives nothing back', given(refunds([[spent(), redPr()]], [{ cond: 'disk full', from: at('08:00'), to: at('09:00') }])).length, 0);
+  t('issue-1919 AC2 nor one that began after it ended', given(refunds([[spent(), redPr()]], [{ cond: 'disk full', from: at('11:45'), to: null }])).length, 0);
+  t('issue-1919 AC2 a try still running is not failed, so it is not given back', j(given(refunds([[spent({ t: { fix: { kind: 'checks', try: 2, at: at('11:00') } } }), redPr()]], [BASE]))), j(['1 base red']));
+  t('issue-1919 AC2 a stuck ticket stays the person\'s: nothing is given back', refunds([[spent({ t: { stuck: { why: 'still red after 2 fix tries' } } }), redPr()]], [BASE]).length, 0);
+  t('issue-1919 AC2 a PR now green needs no try: nothing is given back', refunds([[spent(), pr([ok('tests')])]], [BASE]).length, 0);
+  const already = tk({ fix_tries: [...tries2().map((x) => ({ ...x, refunded: at('11:59'), refunded_why: 'base red' })), { try: 1, head: 'd'.repeat(40), kind: 'checks', at: at('11:40') }, { try: 2, head: 'e'.repeat(40), kind: 'checks', at: at('11:50') }] });
+  t('issue-1919 AC2 at most two tries a ticket are given back, so a long red base buys no endless tries', refunds([[already, redPr()]], [BASE]).length, 0);
+  const dry = refunds([[spent(), redPr()]], [BASE], { dry: true });
+  t('issue-1919 AC2 a dry run writes nothing and says it would', j([types(dry).includes('refund'), lines(dry)[0].startsWith('fix tries: (dry run) would give back fix try 1 of 2')]), j([false, true]));
+  t('issue-1919 AC2 the step starts no process and writes nothing itself', j(withNoIo(() => types(refunds([[spent(), redPr()]], [BASE]))).calls), '[]');
 }
 
 if (fails) { console.log(`${fails} failure(s)`); process.exit(1); }

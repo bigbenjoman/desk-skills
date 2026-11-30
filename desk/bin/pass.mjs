@@ -408,7 +408,10 @@ import {
   fixBrief,
   fixStartStage,
   fixTask,
+  frozenLine,
   grantedPost,
+  hostFull,
+  hostSpells,
   parseOperatorChecks,
   prInConflict,
   redraftable,
@@ -653,6 +656,7 @@ import { decideEvidenceFailures } from './pass/evidence-failures.mjs';
 import {
   decideFixTries,
   decideOutage,
+  decideRefunds,
   decideResumeConflicts,
   tryLabel,
 } from './pass/fix-tries.mjs';
@@ -4101,6 +4105,13 @@ report.recovered.push(...VMMEM.lines);
 const HARM = HARM_HELD.filter((h) => (h.signal !== 'TMPFS-HIGH' || TMPFS.over) && (h.signal !== 'VMMEM-HIGH' || VMMEM.over));
 const harmWhy = HARM.length ? `memory harm: ${HARM.map((h) => h.signal).join(', ')} within the last ${E.HARM_WINDOW_MS / 60000}m (${HARM[0].line})` : null;
 const lowMemory = MIN_AVAIL_GB > 0 && (availGB < MIN_AVAIL_GB || HARM.length > 0);
+// The disk the worktrees live on, or /tmp, full or out of inodes (fix-tries.mjs hostFull): read from the
+// health check's free-disk result and the memory watch's /tmp holds (HARM, TMPFS-HIGH only while /tmp is
+// still over its line after the sweep). While it holds no fix try is started or spent (applyFix), and the
+// spells it held are kept (HOST_FULL_FILE) so a try that failed in one is given back (decideRefunds).
+const HOST_FULL = hostFull({ disk: HEALTH.results?.disk ?? null, harm: HARM });
+const HOST_FULL_FILE = join(STATE, 'host-full.json');
+const frozenTries = [];
 // Concurrency: the queue's field (the orchestrator's per-pass ladder decision, or a count the user
 // set), never above the cap from config §3b "Autopilot worker concurrency" (`<default> / <cap>`,
 // default 2 / 3). The report says whose number it is, and whether memory lowered it.
@@ -8145,6 +8156,42 @@ function outageRerunRun(a) {
   if (r.ok) keepSlot(slot, a.pr); else freeSlot(slot);
   return r.ok ? { ok: true } : { ok: false, why: r.out.split('\n').pop() };
 }
+// The spells the disk or /tmp was full, kept from pass to pass (fix-tries.mjs hostSpells), and the fix
+// tries that failed in one, or while the base was red or an outside reviewer down, given back
+// (pass/fix-tries.mjs decideRefunds) before the undraft and fix tries steps count them.
+const hostSpellsNow = (() => {
+  let was = [];
+  try { was = JSON.parse(readFileSync(HOST_FULL_FILE, 'utf8'))?.spells ?? []; } catch { /* none kept yet */ }
+  const next = hostSpells(was, HOST_FULL, PASS_AT);
+  if (next !== was && !DRY) {
+    try { writeJsonAtomic(HOST_FULL_FILE, { spells: next }); } catch (e) { out.push(`fix tries: the disk-full record could not be kept (${String(e?.message ?? e).split('\n')[0]})`); }
+  }
+  return next;
+})();
+runSteps({
+  name: 'refunds',
+  snapshot: () => {
+    const baseRed = queue().base_red;
+    const outages = (() => { try { return GR.readRecord(E.repoStateOf(STATE)).outages ?? []; } catch { return []; } })();
+    return {
+      prs: [...drafts, ...undrafted], gate: gateLists(), now: Date.now(), at: PASS_AT, dry: DRY,
+      spells: [
+        ...(baseRed?.since && (baseRed.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH ? [{ cond: 'base red', from: baseRed.since, to: null }] : []),
+        ...outages.map((o) => ({ cond: 'reviewer outage', from: o.from, to: o.to ?? null, login: o.login })),
+        ...hostSpellsNow.map((h) => ({ cond: 'disk full', from: h.from, to: h.to ?? null })),
+      ],
+    };
+  },
+  decide: decideRefunds,
+  handlers: {
+    ...OUT_HANDLERS,
+    refund: (a) => {
+      q('set', a.key, `fix_tries=${JSON.stringify(a.tries)}`);
+      for (const e of [...drafts, ...undrafted]) if (e.t.key === a.key) e.t.fix_tries = a.tries;
+    },
+  },
+  report,
+});
 runSteps({
   name: 'outage',
   snapshot: () => ({ prs: [...drafts, ...undrafted], gate: gateLists(), stateChecks: stateRow.checks, was: readOutageHold(), now: Date.now(), unread: prUnread, dry: DRY, rowErrors: fixRowErrors, recorded: queue().platform_outage ?? null, base: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT,
@@ -8557,6 +8604,8 @@ const externalSeen = [], externalWaits = [];
       'external-wait': (a) => { externalWaits.push(a); },
     },
   });
+  // The tries held for a full disk or /tmp, by the undraft step and this one, in one line.
+  if (frozenTries.length) out.push(frozenLine(frozenTries, HOST_FULL));
 }
 // The repo's named batches that still exist, or null where they cannot be listed.
 function liveNamed() { try { return listBatches().map((b) => b.name).filter(Boolean); } catch { return null; } }
@@ -8700,6 +8749,10 @@ function applyFix(t, n, head, c, { requeue = true, fields = {}, instead = null }
     if (!DRY && (t.stuck?.why !== c.why || t.stuck?.head !== head)) q('set', t.key, `stuck=${JSON.stringify({ why: c.why, pr: n, head, at: PASS_AT, ...checks })}`);
     return;
   }
+  // While the disk or /tmp is full (HOST_FULL) no fix try is written, so none is spent or started: the
+  // PR is named in the step's one line, and the next pass with space back decides it afresh. A try in
+  // place of a Stage 7 resume (`instead`) is not held, as that ticket would otherwise resume at Stage 7.
+  if (!instead && HOST_FULL) { frozenTries.push(`#${n} (${t.key})`); return; }
   const fc = fixClass(c.fix, t);
   if (leverFor('failure-class', t) && WAITING_CLASSES.includes(fc.class)) {
     report.waiting.push(`${t.key}: WAITING — PR #${n}: no fix try for ${c.fix.what}, classed ${fc.class}: ${fc.waiting}`);
