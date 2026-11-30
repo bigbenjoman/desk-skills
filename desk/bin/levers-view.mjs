@@ -807,7 +807,7 @@ function armPanel(repos, latest, key) {
 // rate and blind score, an endpoint model's beside whether it passed the gate (bench-gate.mjs); and
 // each model lever's endpoint value no ticket draws now, with why:
 // { reports: [{ at, report, baseline, baseline_why, arms: [{ arm, model, per_task, gbp_per_task, pass_rate,
-//   score, score_n, accepted, rejected, gate: { passed, why } | null }] }], waiting: [{ lever, value, kind, why }] }
+//   score, score_n, accepted, rejected, failed, gate: { passed, why } | null }] }], waiting: [{ lever, value, kind, why }] }
 const BENCH_REPORTS = 5;
 export function benchPanel(file, now = Date.now(), registry = REGISTRY) {
   const rows = readResults(file);
@@ -817,7 +817,7 @@ export function benchPanel(file, now = Date.now(), registry = REGISTRY) {
     arms: r.arms.map((a) => {
       const st = isEndpointModel(a.model) ? benchStanding(a.model, rows) : null;
       return { arm: a.arm, model: a.model ?? null, per_task: a.per_task ?? null, gbp_per_task: a.gbp_per_task ?? null, pass_rate: a.pass_rate ?? null,
-        score: a.score ?? null, score_n: a.score_n ?? 0, accepted: a.accepted ?? null, rejected: a.rejected ?? null,
+        score: a.score ?? null, score_n: a.score_n ?? 0, accepted: a.accepted ?? null, rejected: a.rejected ?? null, failed: a.failed ?? 0,
         gate: st && st.report === r ? { passed: st.passed, why: st.why } : null };
     }),
   }));

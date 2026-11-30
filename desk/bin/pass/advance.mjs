@@ -33,7 +33,8 @@
 //   suite-wait {key, worktree}     -> the suite the worktree runs or waits for, or null
 //   progress {key}                 -> {head (the worktree's HEAD), pushed (origin's branch, or null)}, or null unread
 //   kill {key, pid}                stop the worker's process
-//   park {key, question}           park the ticket
+//   step-label {key, question}     -> {kind, was, cmd, row, id} where the park names a step desk runs (step-label.mjs), else null
+//   park {key, question, kind?}    park the ticket, as `kind` where given
 //   build-park {key, question}     -> the park waits only on a §4 Check builds check: {pr, head, checks, command}, or null
 //   merge-park {key}               -> the park asks only who merges its PR: {call, pr, head, question, grant}, or null
 //   shots {key, dir}               -> the screenshot files in dir ([] when missing)
@@ -358,7 +359,11 @@ export function* decideAdvance(s) {
     const question = park.trim();
     const linkNeeds = yield { type: 'settle-links', key: t.key };
     const asked = `${merging?.call === 'ask' ? `${merging.question}. The park: ${question}` : question}${linkNeeds.length ? `. ${linksLine(linkNeeds)}` : ''}`;
-    yield { type: 'park', key: t.key, question: asked };
+    // A park naming a command desk runs itself is relabelled host or follow (step-label.mjs), keeping the
+    // label it had beside it (park.relabel), which an undo in the digest puts back. A merge question is theirs.
+    const label = wedged || merging?.call === 'ask' ? null : yield { type: 'step-label', key: t.key, question };
+    yield { type: 'park', key: t.key, question: asked, ...(label ? { kind: label.kind } : {}) };
+    if (label) yield set(t.key, `park.relabel=${JSON.stringify({ id: label.id, was: label.was })}`);
     // The park and the round a requeue's fresh spawn may resume (resumeRound) are both dated by the
     // log's last write, when the worker parked, not by this pass: an answer given after the worker
     // exited and before this pass saw the park is its answer (answer.mjs saves it to the briefing,
@@ -525,9 +530,9 @@ export function* decideAdvance(s) {
         yield say(t.key, 'parked', `${t.key}: ${why}`);
       } else if (stop?.fail) {
         const code = yield { type: 'exit-code', key: t.key };
-        yield { type: 'fail', key: t.key, why: `killed before it finished (${killed}), with no marker and no open PR on ${t.branch} (${workerEnd(log.text)}, ${exitText(code)}). ${stop.fail}`, tail: ` — check ${log.path}` };
+        yield { type: 'fail', key: t.key, why: `killed before it finished (${killed}), with no marker and no open PR on ${t.branch} (${workerEnd(log.text)}, ${exitText(code)}). ${stop.fail}`, tail: ` — check ${log.path}`, killed: true };
       } else if (stop?.park) {
-        yield { type: 'park', key: t.key, question: stop.park };
+        yield { type: 'park', key: t.key, question: stop.park, killed: true };
         yield say(t.key, 'parked', `${t.key}: ${stop.park}`);
       } else if (hostFault(log.text)) {
         // Stopped when the computer could not run commands: the host's fault, not the ticket's.

@@ -136,16 +136,42 @@ export const capAfter = (c, now) => (c?.kind === 'after' && Date.parse(c.at) - n
 // recorded no condition: a usage or rate limit's reset time, still ahead, is after that time, and a CI
 // run waited on is that run completed. A reset reads as ISO with its zone, or as usage-limit.mjs
 // resetText prints it ("2026-12-01 10:00 UTC"). null for any other park, or one that asks the person
-// for a step: asksStep, a later step named for someone (then Ben needs to run …, then run …), or an
-// approval (the person's to give, whatever finishes first).
+// for a step or a choice: asksStep, ASKS_CHOICE, a later step named for someone (then Ben needs to run …, then run …), or an
+// approval (the person's to give, whatever finishes first). A GitHub rate limit a gh command hit, with
+// no reset named, takes the one `ghReset` reads (health.mjs ghLimitResetNow: gh api rate_limit, an ISO
+// time or null). Only a limit hit: a question that merely names GitHub's rate limit is the person's.
 const LIMIT_WORDS = /\b(?:usage|rate)[- ]limits?\b|\bquota\b|\bout of (?:usage|credits)\b/i;
+const GH_RATE = /\bAPI rate limit (?:already )?exceeded for (?:user|installation)\b|\b(?:gh|GitHub|GraphQL)\b[^.;\n?]{0,60}?(?:\brate[- ]limited\b|\brate[- ]limits? (?:(?:is|was|has been|got) )?(?:already )?(?:exceeded|hit|used up)\b|\b(?:hit|exceeded|used up) (?:the |its |a |our )?(?:API |GraphQL |secondary )?rate[- ]limits?\b)/i;
 const RESET_AT = new RegExp(`\\b(?:resets?|lifts?)\\b[^.;\\n]{0,40}?(?:(${ISO_TIME})|(\\d{4}-\\d\\d-\\d\\d)[ T](\\d\\d:\\d\\d(?::\\d\\d)?)\\s*UTC\\b)`, 'i');
 const CI_RUN = /\b(?:wait(?:s|ing)?\s+(?:on|for)|until)\s+(?:the\s+)?(?:(?:CI|GitHub Actions|Actions|workflow|e2e|evidence)\s+)?run\s+#?(\d+)\b/i;
-export function transientClear(question, now) {
+// A question that asks the person to choose (a sentence ending "?", should we, do you want, please
+// advise whether): theirs, whatever limit or run it also names, so it reaches needs-you rather than
+// waiting out a reset. "tell me whether" asks unless a run is its subject ("run 991 to tell me
+// whether", "its results will automatically tell me which"); any other subject (you, Ben, the repo
+// owner, the owner of the run, the maintainer of the nightly build, a job named in quotes, someone
+// asked to run `a command` to tell me) asks, since a misread here should fall to the person: a run-like
+// word with an "of" anywhere before it in its clause is not the subject, so "the owner of the release
+// workflow to tell me" asks. A full stop does not end that clause, since an abbreviation ("the owner of
+// the U.S. release workflow") carries one; only ; ! ? or a line break does. The same clause bounds
+// "let me know" and its whether, which or if, at any distance and across full stops (Dr. Smith),
+// so no name or aside between them hides the ask. GitHub or Actions is a run's subject only opening
+// its sentence before a finite modal (will, can, …, never to), so "GitHub will let me know when it
+// finishes. If all checks pass" is still a run wait, while "Reply on GitHub to let me know whether" and
+// "someone from GitHub to tell me whether" ask. Read twice, with code
+// spans and quoted names (a test, check or job named in double or single quotes, straight or curly)
+// once blanked and once with only their "?" taken out; either reading asking makes it the person's.
+// So a "?" in a test's name is not one, a long name between "let me know" and "whether" does not hide
+// the ask, and the name's words still count: a quoted "Should we rerun?" after "step" asks, and a
+// quoted question anywhere else keeps its "?". An apostrophe inside a single-quoted name ('Doesn't
+// load?') stays in it.
+const ASKS_CHOICE = /\?(?=[\s"'`)\]”’*]|$)|\b(?:should|shall) (?:we|I)\b|\bdo you (?:want|prefer)\b|\bwould you (?:like|rather|prefer)\b|\bplease advise\b|(?<!(?<!\bof\b[^;!?\n]*)\b(?:run|CI|it|results?|jobs?|workflows?|checks?|logs?|builds?|tests?|suites?|#?\d+)\s+(?:to|will|would|should|can|could|may|might|must)\s+(?:\w+ly\s+)?)(?<!(?:^|[.;!?\n]\s*)(?:GitHub\s+Actions|GitHub|Actions)\s+(?:will|would|should|can|could|may|might|must)\s+(?:\w+ly\s+)?)\b(?:advise|let me know|tell me)\b[^;!?\n]*?\b(?:whether|which|if)\b/i;
+const QUOTED_SPAN = /`[^`\n]*`|(?<=\b(?:tests?|specs?|checks?|jobs?|steps?|workflows?|named|titled|called)\s+)(?:"[^"\n]*"|“[^”\n]*”|'(?:[^'\n]|'(?=\w))*'(?!\w)|‘(?:[^’\n]|’(?=\w))*’(?!\w))/gi;
+export function transientClear(question, now, { ghReset } = {}) {
   const q = String(question ?? '');
-  if (asksStep(q) || /\bapprov(?:e|al|ed)\b/i.test(q) || new RegExp(`\\b(?:needs? to|has to|must|then)\\s+${ASK_VERB}`, 'i').test(q)) return null;
+  if (asksStep(q) || [q.replace(QUOTED_SPAN, '""'), q.replace(QUOTED_SPAN, (s) => s.replaceAll('?', ''))].some((t) => ASKS_CHOICE.test(t)) || /\bapprov(?:e|al|ed)\b/i.test(q) || new RegExp(`\\b(?:needs? to|has to|must|then)\\s+${ASK_VERB}`, 'i').test(q)) return null;
   const reset = LIMIT_WORDS.test(q) ? RESET_AT.exec(q) : null;
-  const at = reset ? realTime(reset[1] ?? `${reset[2]}T${reset[3]}Z`) : NaN;
+  let at = reset ? realTime(reset[1] ?? `${reset[2]}T${reset[3]}Z`) : NaN;
+  if (!reset && ghReset && GH_RATE.test(q)) at = Date.parse(ghReset() ?? '');
   if (at > now) return capAfter({ kind: 'after', at: new Date(at).toISOString() }, now);
   const run = CI_RUN.exec(q);
   return run ? { kind: 'run-completed', run: Number(run[1]) } : null;
@@ -242,10 +268,13 @@ export function queuedIn(ticket, repo, queues, live) {
 // issue links, or a file its park's question asks them to make (withQuestion marks it person). A file is
 // also the person's where `question`, the park's, asks them for a step in any sentence (asksStep): no pass
 // or worker makes a file for a parked ticket, so a host-side step the person is asked for (`npm install`
-// writing a lockfile) is what makes it. Read here rather than only as recorded, so a park stored before
-// the question was read this way is put to the person too.
+// writing a lockfile) is what makes it. And a file under the state directory's answers/, whatever the
+// question says: only an answer (answer.mjs) writes there. Read here rather than only as recorded, so a
+// park stored before the question was read this way is put to the person too.
 export const personClears = (c, question) => c?.kind === 'links-made'
-  || (c?.kind === 'file-exists' && (c.person === true || asksStep(question)));
+  || (c?.kind === 'file-exists' && (c.person === true || answerFile(c) || asksStep(question)));
+// Whether a file-exists condition names a file under $DESK_STATE/answers/.
+const answerFile = (c) => c.root === 'state' && /^answers\//.test(c.path);
 
 // The words of a park's question: one in quotes or backticks runs to the closing one, spaces and all;
 // any other runs to the first unescaped space (`Screen\ Recording.mov`, as a dragged-in path is written).
@@ -320,14 +349,15 @@ export function asksStep(q) {
 // {ok: false, why}. The question names the file by its name. Where a relative condition names it
 // somewhere the question does not, it looks where the question says when that is one absolute or
 // $DESK_STATE path ($DESK_STATE first, and never one a copy reads from), and is refused when it is not. An absolute or $DESK_STATE condition is kept. Where the question asks the person to
-// make it, the condition is marked person (personClears). Any other condition, or a question naming no
-// such file, is kept as given.
+// make it, or it is under the state directory's answers/ (an absolute path there too), the condition is
+// marked person (personClears). Any other condition, or a question naming no such file, is kept as given.
 export function withQuestion(cond, question, { state = null, home = homedir() } = {}) {
   if (cond?.kind !== 'file-exists') return { ok: true, cond };
+  const answered = (c) => (answerFile(inState(c, state)) ? { ...c, person: true } : c);
   const q = String(question ?? '');
   const name = posix.basename(cond.path);
   const named = questionFiles(q, home).map((f) => ({ ...f, cond: inState(f.cond, state) })).filter((f) => posix.basename(f.cond.path) === name);
-  if (!named.length) return { ok: true, cond };
+  if (!named.length) return { ok: true, cond: answered(cond) };
   const own = inState(cond, state);
   let at = cond;
   if (own.root === 'worktree' && !named.some((f) => sameFile(f.cond, own))) {
@@ -342,7 +372,7 @@ export function withQuestion(cond, question, { state = null, home = homedir() } 
     [at] = pick;
   }
   const { person, ...file } = at;
-  return { ok: true, cond: named.some((f) => askedAt(q, f.at)) ? { ...file, person: true } : file };
+  return { ok: true, cond: named.some((f) => askedAt(q, f.at)) ? { ...file, person: true } : answered(file) };
 }
 
 // Why condition `c` can never hold while parked ticket `t` stays parked, or null. That is the ticket's

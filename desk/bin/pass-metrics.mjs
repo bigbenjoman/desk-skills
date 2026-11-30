@@ -9,9 +9,11 @@
 //
 // A line also carries `held_by` and `cap`, which desk-q audit checks the screens against:
 //   held_by  { KEY: reason } for each ticket the pass held: `collision` for one behind a running
-//            ticket's files, else the hold that kept an eligible ticket unspawned (memory, lock, usage),
-//            `other` for any other spawn hold, `slots` where the worker slots were full, `archive` for
-//            a fix try waiting for the person to archive its cloud PR's session
+//            ticket's files, `priority` for one held behind a higher priority, else the hold that kept
+//            an eligible ticket unspawned (memory, lock, usage), `other` for any other spawn hold,
+//            `slots` where the worker slots were full, `archive` for a fix try waiting for the person
+//            to archive its cloud PR's session
+//   priority { KEY: the higher key } for each ticket held behind a higher priority, which desk-q names
 //   cap      { config, effective, why }: the repo's worker cap from config §3b, and the cap this pass ran
 //            under, lowered only by the machine's worker cap or its memory reservations (`why`, null
 //            when effective equals config); other repos' workers filling the machine lower no cap
@@ -30,28 +32,32 @@ import { quantile } from './quantile.mjs';
 
 export const STREAK_PASSES = 10;
 export const IDLE_SHARE = 0.25;
-export const HOLD_REASONS = ['collision', 'memory', 'lock', 'usage'];
+export const HOLD_REASONS = ['collision', 'memory', 'lock', 'usage', 'priority'];
 
 export const metricsPath = (state) => join(state, 'passes.jsonl');
 
-// Tickets held this pass, by reason: `collision` the triaged tickets a running one collides with, and
-// the eligible tickets left unspawned counted under the one hold that kept them (`why`, one of memory,
+// Tickets held this pass, by reason: `collision` the triaged tickets a running one collides with,
+// `priority` those the spawn loop held behind a higher priority (spawn-order.mjs priorityHold), and the
+// other eligible tickets left unspawned counted under the one hold that kept them (`why`, one of memory,
 // lock or usage, or null when slots or another hold did).
-export function heldCounts({ collision = 0, unspawned = 0, why = null }) {
+export function heldCounts({ collision = 0, unspawned = 0, why = null, priority = 0 }) {
   const held = Object.fromEntries(HOLD_REASONS.map((r) => [r, 0]));
   held.collision = collision;
-  if (why && why !== 'collision' && HOLD_REASONS.includes(why)) held[why] += unspawned;
+  held.priority = priority;
+  if (why && !['collision', 'priority'].includes(why) && HOLD_REASONS.includes(why)) held[why] += unspawned;
   return held;
 }
 
 // Each held ticket's reason, { KEY: reason }: `collisions` the keys held on a file's budget, `unspawned`
-// the eligible keys left unspawned, under `why` (memory, lock or usage), else `other` where another
-// spawn hold (`held`) kept them, else `slots`. A key held on a collision keeps that reason, and one in
-// `archive`, a fix try waiting for the person to archive its cloud PR's session (pass/shared.mjs
+// the eligible keys left unspawned, `priority` among them under that reason (the keys the spawn loop
+// held behind a higher priority), the rest under `why` (memory, lock or usage), else `other` where
+// another spawn hold (`held`) kept them, else `slots`. A key held on a collision keeps that reason, and
+// one in `archive`, a fix try waiting for the person to archive its cloud PR's session (pass/shared.mjs
 // cloudArchiveWait), is `archive` whatever else held it, as desk-q names that wait first.
-export function heldBy({ collisions = [], unspawned = [], why = null, held = false, archive = [] }) {
-  const rest = why && why !== 'collision' && HOLD_REASONS.includes(why) ? why : held ? 'other' : 'slots';
-  return { ...Object.fromEntries(unspawned.map((k) => [k, rest])), ...Object.fromEntries(collisions.map((k) => [k, 'collision'])),
+export function heldBy({ collisions = [], unspawned = [], why = null, held = false, archive = [], priority = [] }) {
+  const rest = why && !['collision', 'priority'].includes(why) && HOLD_REASONS.includes(why) ? why : held ? 'other' : 'slots';
+  const byPriority = new Set(priority);
+  return { ...Object.fromEntries(unspawned.map((k) => [k, byPriority.has(k) ? 'priority' : rest])), ...Object.fromEntries(collisions.map((k) => [k, 'collision'])),
     ...Object.fromEntries(archive.map((k) => [k, 'archive'])) };
 }
 

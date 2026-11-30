@@ -218,6 +218,7 @@ const own = ownWf('tests.yml');
 t('own workflow classifies', placed(own), 'plan=self-hosted@29 bash32=self-hosted@81 shard=self-hosted@100 tests=self-hosted@173 record=self-hosted@216');
 t('own workflow lints clean', linted(own), '');
 t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-macos.yml')) + linted(ownWf('ci-main-red.yml')) + linted(ownWf('base-tests.yml')), '');
+t('DS-1188 own macOS PR workflow lints clean', linted(ownWf('macos-pr.yml')), '');
 
 // The feature-base run: a push to feat/** calls tests.yml, so each of its checks reports as
 // `<caller job> / <called job>` and none is the required `tests`.

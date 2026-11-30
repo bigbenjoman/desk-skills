@@ -780,7 +780,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'subagents-without-asking|3b|Subagents that may run without asking', 'test-cap|3b|Test worker cap under the test lock',
     'spawn-gate|3b|Spawn gate (available memory)', 'park-after|3b|Park an unanswered question after (minutes)',
     'resume-killed|3b|Resume a killed worker (times)', 'disk-floor|3b|Free disk floor (GB)', 'promotion-slice|3b|Promotion slice size (children)',
-    'claim-release|3b|Release idle claims after (hours)', 'usage-pacing|3b|Usage pacing headroom (points)', 'subscription|3b|Subscription',
+    'claim-release|3b|Release idle claims after (hours)', 'usage-pacing|3b|Usage pacing headroom (points)', 'subscription|3b|Subscription', 'fallback-at|3b|Switch to the fallback login at %',
     'checkin-times|3b|Check-in times', 'intake-query|3b|Intake query', 'file-budget|3b|Per-file collision budget',
     'triage-concurrency|3b|Triage concurrency', 'maintenance-window|3b|Maintenance window', 'maintenance-drain|3b|Maintenance drain limit (minutes)',
     'env-files|4|Env files', 'local-db|4|Local database', 'local-services|4|Local services', 'staging|4|Staging', 'promotion-ref|4|Promotion ref',
@@ -820,13 +820,18 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'cloud-sessions|3b|Cloud sessions at once', // #1564
     'worker-memory|3b|Worker memory weight (GB)', // issue-1523
     'queue-priority|3b|Queue order: priority', // #1624
+    'priority-hold-max-h|3b|Queue order: priority hold limit (hours)', // DS-1180
     'placed-order|3b|Queue order: placed tickets', // #1625
     'move-threshold|3b|Queue order: move threshold', // #1625
+    'clears-when-max-hours|3b|Show a park a pass checks after (hours)',
     'cloud-env|3b|Cloud environment',
     'stale-check-paths|4|Stale-check paths', // DS-1055
     'overlap-holds|3b|Overlap holds', // DS-1031
     'outage-reruns-max|3b|Outage re-runs per run', // DS-1183
+    'merge-extra-checks|4|Merge extra checks', // DS-1188
     'base-checks|4|Base checks', // DS-1184
+    'revert-first|3b|Revert first on a red post-merge lane', // DS-1187
+    'handoff-requeue|3b|Requeue an unstarted handoff', // DS-1185
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings']; // DS-550, #1383, #1434, #1709, #1592
   const sorted = (a) => [...a].sort().join('\n');
@@ -870,7 +875,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['subagent-cap', 'no cap', 'lots', false], ['concurrency', '2 / 3', 'two', false], ['times', '08:00, 17:00', 'morning', false],
     ['yes-no', 'no', 'maybe', false], ['on-off', 'on', 'yes', false], ['tracker', 'none', 'linear', false],
     ['merge-method', 'rebase', 'squash-merge', false], ['suite-weight', 'heavy', 'medium', false], ['status-table', 'quiet', 'loud', false], ['queue-priority', 'strict', 'high', false],
-    ['placed-order', 'move-and-say', 'move', false], ['overlap-holds', 'start', 'starts', false],
+    ['placed-order', 'move-and-say', 'move', false], ['overlap-holds', 'start', 'starts', false], ['off-shadow-on', 'shadow', 'dry-run', false],
     ['batches-run-by', 'session', 'cron', false], ['ai-attribution', 'allowed', 'sometimes', false], ['regex', 'KAN-[0-9]+', 'KAN-[0-9', false],
     ['command', 'apps/api: uv run pytest', null], ['test-signin', 'apps/portal: dev@example.test', 'apps/portal: hunter2', false], ['signin-permissions', 'apps/portal: HELP_ARTICLES, ADMIN', 'apps/portal: help articles', false],['preview-db', 'delete: neonctl branches delete {db}', 'delete: x {name}', false], ['service-port', 'search: 8108', 'Typesense on port 8108', false],
     ['required-fields', 'Bug: customfield_1', 'customfield_1', false], ['field-defaults', 'customfield_1 = from parent', 'customfield_1', false], ['lever', 'codex, effort', 'turbo', false],
@@ -922,7 +927,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
   t('DS-868 a default is only where the reader has one fixed value', ['memory-ceiling', 'handoff-pct-1m'].filter((id) => 'default' in row(id)).join(' '), '');
 
   // The machine profile fallback desk-env reads.
-  t('DS-868 MACHINE_FALLBACK is the four machine rows', JSON.stringify(MACHINE_FALLBACK), '{"concurrency":"autopilot-concurrency","memory-ceiling":"memory-ceiling-gb","test-cap":"test-cap","light-lock-slots":"light-lock-slots"}');
+  t('DS-868 MACHINE_FALLBACK is the five machine rows', JSON.stringify(MACHINE_FALLBACK), '{"concurrency":"autopilot-concurrency","memory-ceiling":"memory-ceiling-gb","test-cap":"test-cap","light-lock-slots":"light-lock-slots","fallback-at":"fallback-login-pct"}');
 }
 
 // `desk-env get --json`: typed rows with where each value came from, its default and its type errors.

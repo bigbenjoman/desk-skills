@@ -709,7 +709,7 @@ function benchTable(lever, p) {
   const gbp = (a) => (a.gbp_per_task != null ? esc(money(a.gbp_per_task)) : `<span class="muted" title="${esc(a.per_task ?? '')}">${DASH}</span>`);
   const gate = (a) => (!a.gate ? DASH : a.gate.passed ? 'Passed: can be drawn' : `<span title="${esc(a.gate.why)}">Not passed</span>`);
   const rows = (r) => r.arms.map((a) => [esc(a.arm === r.baseline ? `${a.model ?? a.arm} (baseline)` : a.model ?? a.arm), gbp(a),
-    a.pass_rate == null ? DASH : `${share(a.pass_rate)} (${a.accepted} of ${a.accepted + a.rejected})`,
+    a.pass_rate == null ? DASH : `${share(a.pass_rate)} (${a.accepted} of ${a.accepted + a.rejected + (a.failed ?? 0)})`,
     a.score == null ? DASH : `${a.score.toFixed(2)} (${a.score_n} scored)`, gate(a)]);
   const groups = (p.reports ?? []).map((r) => ({ head: `Bench report ${String(r.at).slice(0, 10)} · ${r.report ?? DASH}`, rows: rows(r) }));
   if (waiting.length) groups.push({ head: 'Not drawn on live tickets', rows: waiting.map((w) => [esc(w.value), DASH, DASH, DASH, esc(w.why)]) });

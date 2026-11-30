@@ -5,7 +5,7 @@
 # its worktree holds is committed on its branch, and the ticket is held behind no blocker, which only
 # the person's start releases. A ticket with no running worker exits 11, a key the queue does not hold
 # exits 2, and both change nothing. A worker paused at a usage limit whose process is gone is requeued
-# instead, its worktree committed first.
+# instead, its worktree committed first and pushed where its branch is on origin.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
@@ -61,6 +61,8 @@ check "AC1: the ticket is held, behind no blocker, not failed"            '[ "$(
 check "DS-895 AC2: the hold records its park kind, stopped"                '[ "$(f S-1 park.kind)" = "\"stopped\"" ]'
 check "AC1: its session is cleared and its stage kept for the next worker" '[ "$(f S-1 session_id)" = null ] && [ "$(f S-1 last_round.stage)" = "\"6/9\"" ]'
 check "AC8: the output names the ticket, the commit and the hold"         '[[ "$out" == *"S-1 stopped"* ]] && [[ "$out" == *"committed as ${sha:0:12} on fix/S-1"* ]] && [[ "$out" == *"S-1 is held"* ]]'
+check "DS-1099 the stopped session leaves a killed stop row, in its exit file and its history" \
+  'jq -e ".session == \"s-S-1\" and .stop.class == \"killed\" and .stop.reaped == true and .stop.host_action == \"park\" and .stop.owner == \"person\"" "$T/state/workers/S-1.exit.json" >/dev/null && jq -se "length == 1 and .[0].session == \"s-S-1\"" "$T/state/workers/S-1.stops.jsonl" >/dev/null'
 
 # AC4: a clean worktree makes no commit; desk's own .claude files are not work.
 running S-2; worker S-2
@@ -214,6 +216,8 @@ q requeue U-1
 sha=$(git -C "$T/wt/U-1" rev-parse HEAD)
 check "DS-1056 AC1: a usage-paused ticket whose worker is gone is requeued"            '[ $rc -eq 0 ] && [[ "$out" == *"U-1 requeued"* ]] && [ "$(f U-1 state)" = "\"triaged\"" ] && [ "$(f U-1 usage_paused)" = null ] && [ "$(f U-1 session_id)" = null ]'
 check "DS-1056 AC1: its worktree work is committed on its branch first"                '[ -z "$(git -C "$T/wt/U-1" status --porcelain)" ] && git -C "$T/wt/U-1" show --stat HEAD | grep -q half.txt && [ "$(git -C "$T/wt/U-1" rev-parse --abbrev-ref HEAD)" = fix/U-1 ] && [[ "$out" == *"committed as ${sha:0:12} on fix/U-1"* ]]'
+check "DS-1099 its gone session leaves a killed stop row, not reaped, its ticket requeued" \
+  'jq -e ".session == \"s-U-1\" and .stop.class == \"killed\" and .stop.end_marker_inferred == true and .stop.reaped == false and .stop.host_action == \"requeue\" and .stop.owner == \"desk\"" "$T/state/workers/U-1.exit.json" >/dev/null'
 # DS-1056 AC4: nothing on it resumes or hands off its old session, so the next pass starts it fresh
 # (pass.mjs startsFresh) on the login that pass picks (repoLogin), not the limited one.
 fresh_u1=$(node --input-type=module -e 'import { toResume, toHandoff } from "'"$B"'/pass/shared.mjs"; import { readFileSync } from "node:fs"; const t = JSON.parse(readFileSync(process.argv[1], "utf8")).tickets["U-1"]; console.log(JSON.stringify([toResume(t), !!toHandoff(t), t.session_id, t.login_move ?? null, t.resume]))' "$DESK_QUEUE")
@@ -244,6 +248,8 @@ echo "x" > "$T/wt/U-5/x.txt"
 q requeue U-5 --end-paused; wait "$WPID" 2>/dev/null
 check "--end-paused ends a paused worker's live process, then requeues it with its work committed" '[ $rc -eq 0 ] && gone "$WPID" && gone "$WCHILD" && [ "$(f U-5 state)" = "\"triaged\"" ] && [ "$(f U-5 session_id)" = null ] && [ -z "$(git -C "$T/wt/U-5" status --porcelain)" ] && git -C "$T/wt/U-5" show --stat HEAD | grep -q x.txt'
 check "and records the stop for the memory watch"                                       'grep -q "\"U-5\"" "$T/state/worker-stops.json"'
+check "DS-1099 and leaves a reaped killed stop row for the session it ended" \
+  'jq -e ".session == \"s-U-5\" and .stop.class == \"killed\" and .stop.reaped == true and .stop.host_action == \"requeue\"" "$T/state/workers/U-5.exit.json" >/dev/null'
 # A worker that exited at a limit and waits to resume its own session (resume=usage) is sent to a
 # fresh one the same way, its worktree committed first.
 q add U-6; q set U-6 state=triaged lane=A branch=fix/U-6 "worktree=$T/wt/U-6" session_id=s-u6 resume=usage 'resume_why=exited at a limit'
@@ -266,6 +272,55 @@ check "a live paused fix try ended by --end-paused has its head recorded as its 
 running U-8; q set U-8 "$PAUSED" location=cloud 'cloud={"session":"session_08","pr_at":"2026-11-27T00:00:00Z"}' result.pr=90; echo "c" > "$T/wt/U-8/c.txt"
 q requeue U-8
 check "a paused local worker on a cloud-origin PR is requeued with its work committed" '[ $rc -eq 0 ] && [ "$(f U-8 state)" = "\"triaged\"" ] && [ -z "$(git -C "$T/wt/U-8" status --porcelain)" ]'
+# The commit a requeue makes of a paused worker's worktree is pushed (a branch already on origin, config
+# §3 git-push yes), so the next spawn does not hold the worktree as unpushed work and stall the ticket.
+git init -q --bare -b main "$T/origin.git"; git -C "$T/repo" remote add origin "$T/origin.git"; git -C "$T/repo" push -q origin main
+origin_has(){ git --git-dir="$T/origin.git" rev-parse --verify -q "refs/heads/$1" 2>/dev/null; }
+onorigin(){ running "$1"; git -C "$T/wt/$1" push -q -u origin "fix/$1"; q set "$1" "$PAUSED"; echo "$1" > "$T/wt/$1/$1.txt"; }
+onorigin P-0
+q requeue P-0
+check "a paused worker's commit is not pushed while config §3 git-push is not yes, and says so" '[ $rc -eq 0 ] && [ "$(f P-0 state)" = "\"triaged\"" ] && [ "$(origin_has fix/P-0)" != "$(git -C "$T/wt/P-0" rev-parse HEAD)" ] && [[ "$out" == *"not pushed, as config §3 git-push is \"no\""* ]]'
+printf '\n## 3. Permissions\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| `git-push` | Push the ticket'"'"'s branch | `yes` | `yes` |\n' >> "$T/config.md"
+onorigin P-1
+q requeue P-1
+check "a usage-paused gone worker's committed work is pushed to origin by the requeue" '[ $rc -eq 0 ] && [ "$(f P-1 state)" = "\"triaged\"" ] && [ "$(origin_has fix/P-1)" = "$(git -C "$T/wt/P-1" rev-parse HEAD)" ] && git --git-dir="$T/origin.git" log -1 --format=%s fix/P-1 | grep -q "^wip(P-1)" && [[ "$out" == *"on fix/P-1 and pushed to origin"* ]]'
+check "so its branch is level with origin: no unpushed-work hold for the next spawn" '[ "$(git -C "$T/wt/P-1" rev-list --count origin/fix/P-1..HEAD)" = 0 ]'
+onorigin P-2; worker P-2
+q requeue P-2 --end-paused; wait "$WPID" 2>/dev/null
+check "--end-paused's requeue pushes the ended worker's committed work to origin" '[ $rc -eq 0 ] && gone "$WPID" && [ "$(origin_has fix/P-2)" = "$(git -C "$T/wt/P-2" rev-parse HEAD)" ] && [[ "$out" == *"and pushed to origin"* ]]'
+# Origin moved past the worktree's head (its branch rewritten elsewhere): the push is never forced, the
+# requeue still lands, and the refusal is in its output for the person; the pass's worktree check holds it.
+onorigin P-3
+git clone -q "$T/origin.git" "$T/other" && git -C "$T/other" checkout -q fix/P-3 && git -C "$T/other" commit -q --allow-empty -m elsewhere && git -C "$T/other" push -q origin fix/P-3
+before_p3=$(origin_has fix/P-3)
+q requeue P-3
+check "a push origin refuses leaves the commit local, says so, and the requeue still lands" '[ $rc -eq 0 ] && [ "$(f P-3 state)" = "\"triaged\"" ] && [ "$(origin_has fix/P-3)" = "$before_p3" ] && [ -z "$(git -C "$T/wt/P-3" status --porcelain)" ] && [[ "$out" == *"not pushed: git push origin fix/P-3 was refused"* ]]'
+# A branch never pushed is left to its next worker: nothing holds it back, and no branch is made on origin.
+running P-4; q set P-4 "$PAUSED"; echo x > "$T/wt/P-4/x.txt"
+q requeue P-4
+check "a branch not on origin yet is committed, not pushed" '[ $rc -eq 0 ] && [ -z "$(origin_has fix/P-4)" ] && [[ "$out" == *"not pushed, as fix/P-4 is not on origin yet"* ]]'
+# A worktree switched off the ticket's branch: its commit is never pushed to the branch it is on, which
+# its worker's push grant does not name.
+onorigin P-5; git -C "$T/wt/P-5" checkout -q -b other-P-5; git -C "$T/wt/P-5" push -q origin other-P-5
+before_p5=$(origin_has fix/P-5)
+q requeue P-5
+check "a worktree on another branch than its ticket's is committed there, not pushed" '[ $rc -eq 0 ] && [ "$(origin_has fix/P-5)" = "$before_p5" ] && [ "$(origin_has other-P-5)" != "$(git -C "$T/wt/P-5" rev-parse HEAD)" ] && [[ "$out" == *"not pushed, as it is on other-P-5, not the ticket"* ]]'
+# Earlier commits its worker made and never pushed are the worker's: the requeue publishes none of them.
+onorigin P-6; git -C "$T/wt/P-6" add -A; git -C "$T/wt/P-6" commit -q -m "its worker's own"; echo more > "$T/wt/P-6/more.txt"
+before_p6=$(origin_has fix/P-6)
+q requeue P-6
+check "a branch with earlier unpushed commits of its worker's is committed, not pushed" '[ $rc -eq 0 ] && [ "$(origin_has fix/P-6)" = "$before_p6" ] && [[ "$out" == *"not pushed, as origin/fix/P-6 is not its parent"* ]]'
+# A branch deleted on origin since the last fetch (its tracking ref stale) is never recreated.
+onorigin P-7; git --git-dir="$T/origin.git" update-ref -d refs/heads/fix/P-7
+q requeue P-7
+check "a branch origin deleted since the last fetch is not recreated by the push" '[ $rc -eq 0 ] && [ -z "$(origin_has fix/P-7)" ] && [[ "$out" == *"not pushed: git push origin fix/P-7 was refused"* ]]'
+# A commit touching a config §4 Env files path (copied in from the primary checkout, possibly holding
+# credentials) stays local, naming the path.
+printf '\n## 4. Desk\n| Field | Value |\n|---|---|\n| Env files | `.env.local` |\n' >> "$T/config.md"
+onorigin P-8; echo SECRET=1 > "$T/wt/P-8/.env.local"
+before_p8=$(origin_has fix/P-8)
+q requeue P-8
+check "a commit changing a config §4 Env files path is not pushed, and says which" '[ $rc -eq 0 ] && [ "$(origin_has fix/P-8)" = "$before_p8" ] && [[ "$out" == *"not pushed, as it changes .env.local, named in config §4 Env files"* ]]'
 # Running and not paused: refused, its worker live or not (the pass records how a gone one ended).
 running U-3; worker U-3
 before=$(sum); q requeue U-3
