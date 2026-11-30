@@ -702,7 +702,7 @@ import {
   greenRead,
   unpushedRepair,
 } from './pass/repair-superseded.mjs';
-import { stalledRepair } from './pass/base-repair-stalled.mjs';
+import { repairStall, stalledRepair } from './pass/base-repair-stalled.mjs';
 import {
   blockedOf,
   crashVerdict,
@@ -3299,11 +3299,11 @@ function finishPush(t) {
 //    | { unlisted } (its PRs could not be listed)
 function pushDraft(t, { title, body, summary, refuse = () => null, fields = [] }) {
   const wt = t.worktree;
-  const rows = ['git-push', 'pr-open'].filter((k) => E.permission(k) !== 'yes');
+  const rows = pushRowsDenied();
   if (rows.length) return { why: `config §3 ${rows.map((k) => `${k} is "${E.permission(k)}"`).join(' and ')}` };
   const refused = refuse();
   if (refused) return { why: refused };
-  if (sh('git', ['-C', wt, 'status', '--porcelain'], { tolerant: true })) return { why: `its worktree ${wt} has uncommitted changes` };
+  if (dirtyTree(wt)) return { why: `its worktree ${wt} has uncommitted changes` };
   const own = sh('git', ['-C', wt, 'rev-list', '--count', `origin/${DEFAULT_BRANCH}..${t.branch}`], { tolerant: true });
   if (!(Number(own) > 0)) return { why: `its branch ${t.branch} has no commit of its own on ${DEFAULT_BRANCH}` };
   const open = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'all', '--json', 'number', '-q', '.[0].number']);
@@ -3332,10 +3332,7 @@ function pushDraft(t, { title, body, summary, refuse = () => null, fields = [] }
 // branch and open the repair's draft PR, so it reaches the merge driver rather than a "push or discard"
 // for the person. -> { pr } | { why } (not pushed, and why) | null (nothing of its own to push).
 function pushRepairFix(t) {
-  const wt = t.worktree && existsSync(t.worktree) ? t.worktree : null;
-  if (!wt || !t.branch) return null;
-  const own = sh('git', ['-C', wt, 'rev-list', '--count', `origin/${DEFAULT_BRANCH}..${t.branch}`], { tolerant: true });
-  if (!(Number(own) > 0)) return null;
+  if (!ownFixTree(t)) return null;
   const checks = (readBaseRed(STATE)?.checks ?? []).map((c) => `"${c.name}"`).join(', ') || 'a required check';
   const r = pushDraft(t, {
     body: `Repairs the red ${DEFAULT_BRANCH}: ${checks} failed on its latest run there.\n\n`
@@ -3345,6 +3342,22 @@ function pushRepairFix(t) {
   });
   if (r.unlisted != null) return { why: `its PRs could not be listed (${r.unlisted})` };
   return r.pr ? { pr: r.pr } : { why: r.why ?? `${r.wait}: the next pass tries again` };
+}
+// The §3 rows pushDraft needs that are not granted.
+function pushRowsDenied() { return ['git-push', 'pr-open'].filter((k) => E.permission(k) !== 'yes'); }
+function dirtyTree(wt) { return !!sh('git', ['-C', wt, 'status', '--porcelain'], { tolerant: true }); }
+// Repair `t`'s worktree where its branch holds a commit of its own on the default branch, else null.
+function ownFixTree(t) {
+  const wt = t.worktree && existsSync(t.worktree) ? t.worktree : null;
+  if (!wt || !t.branch) return null;
+  const own = sh('git', ['-C', wt, 'rev-list', '--count', `origin/${DEFAULT_BRANCH}..${t.branch}`], { tolerant: true });
+  return Number(own) > 0 ? wt : null;
+}
+// Which repairs of the default branch's live red the push-fix step may push: its own and its second.
+function repairScope() {
+  const red = liveBaseRed(STATE, { branch: DEFAULT_BRANCH });
+  return { isRepair: (k) => E.isBaseRedKey(k, DEFAULT_BRANCH), repairKey: red?.repair_key ?? null,
+    secondKey: red ? E.baseRedKey(red.branch, red.since, 2) : null };
 }
 // The §3b check-in times, or null where the row cannot be read (the digest says why).
 const checkinTimesNow = () => { try { return checkinTimes(checkinRow()).times ?? null; } catch { return null; } };
@@ -3785,10 +3798,12 @@ if (BASE_RED) {
 // its PR still open) and has not stalled, no second one
 // is admitted: this red is noted on that one instead (`red_again` on its row, and a line in its ticket
 // file, which its worker reads), once per spell.
-// Open: still being worked (parked included), or done with its PR neither merged nor closed.
+// Open: still being worked (parked included), or done with its PR neither merged nor closed. Where an
+// earlier spell has more than one (its repair stalled and a second was admitted), the one not stalled.
 function openRepair(key, qB) {
-  return Object.values(qB.tickets).find((x) => x.key !== key && E.isBaseRedKey(x.key, BASE_RED.branch)
-    && (x.state !== 'done' || (x.result?.pr && !x.merged_at && !prClosed(x)))) ?? null;
+  const open = Object.values(qB.tickets).filter((x) => x.key !== key && E.isBaseRedKey(x.key, BASE_RED.branch)
+    && (x.state !== 'done' || (x.result?.pr && !x.merged_at && !prClosed(x))));
+  return (open.length > 1 ? open.find((x) => !repairStall(x, Date.now(), willPushFix)) : null) ?? open[0] ?? null;
 }
 // A dry run says so and writes nothing.
 function noteOnOpen(open, key) {
@@ -3862,11 +3877,13 @@ function readOpenPrs() {
   const keyOf = (n) => tickets.find((t) => String(t.result?.pr ?? t.draft_pr ?? '') === String(n))?.key ?? null;
   return list.map((p) => ({ number: p.number, head: p.headRefOid, checks: p.statusCheckRollup ?? [], key: keyOf(p.number) }));
 }
-// Whether the red-base repairs step below pushes repair `t`'s committed fix this pass (pushRepairFix's test).
+// Whether the red-base repairs step below pushes repair `t`'s committed fix this pass: it has one to push,
+// and none of pushDraft's own checks refuses it, so a fix that can never go (a dirty worktree, a row not
+// granted) leaves the repair stalled rather than holding the base.
 function willPushFix(t) {
-  if (DRY || !unpushedRepair(t, { isRepair: (k) => E.isBaseRedKey(k, DEFAULT_BRANCH), repairKey: BASE_RED.repair_key })) return false;
-  if (!t.worktree || !existsSync(t.worktree) || !t.branch) return false;
-  return Number(shOut('git', ['-C', t.worktree, 'rev-list', '--count', `origin/${DEFAULT_BRANCH}..${t.branch}`]).out) > 0;
+  if (DRY || !unpushedRepair(t, repairScope())) return false;
+  const wt = ownFixTree(t);
+  return !!wt && !pushRowsDenied().length && !dirtyTree(wt);
 }
 // Whether the red SHA is in `head`'s history: GitHub's compare of the two reads `head` ahead of it, or the same.
 function redIn(head) {
@@ -3945,8 +3962,7 @@ const REPAIR_HANDLERS = {
 };
 runSteps({
   name: 'red-base repairs done elsewhere',
-  snapshot: () => ({ tickets: queue().tickets, isRepair: (k) => E.isBaseRedKey(k, DEFAULT_BRANCH), base: DEFAULT_BRANCH, dry: DRY,
-    repairKey: liveBaseRed(STATE, { branch: DEFAULT_BRANCH })?.repair_key ?? null }),
+  snapshot: () => ({ tickets: queue().tickets, base: DEFAULT_BRANCH, dry: DRY, ...repairScope() }),
   decide: decideSupersededRepairs,
   handlers: REPAIR_HANDLERS,
   report,

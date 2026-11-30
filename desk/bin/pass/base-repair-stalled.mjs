@@ -10,27 +10,30 @@
 //                      statusCheckRollup nodes and `key` the queue ticket whose PR it is, or null; null
 //                      where the list could not be read
 //   contains(head)  -> whether the red SHA is in `head`'s history, or null where that could not be read
-// and, of a failed or PR-less repair, unpushed(t) -> whether the pass pushes its committed fix this pass.
-import { QUIET_PASSES } from './shared.mjs';
+// and, of a failed or PR-less repair, unpushed(t) -> whether the pass pushes its committed fix this pass,
+// false where a check the push makes first would refuse it (a dirty worktree, a §3 row not granted).
+import { WEDGE_PASSES } from './shared.mjs';
 import { progressMs } from './deadlines.mjs';
 import { normaliseRollup, latestPerCheck } from '../gate.mjs';
 
 const MIN = 60 * 1000;
 
 // Why repair `t` is paused or dead at `now` (ms), or null where it is not: parked, failed, done with no
-// PR, or running quiet past its stage's progress deadline, its log silent for QUIET_PASSES and no stage
-// change, commit or push since (progress_at), outside a usage-limit or suite wait. A failed or PR-less
-// repair whose fix the pass pushes for it (`unpushed(t)`, repair-superseded.mjs push-fix) is not dead.
+// PR, or running quiet past its stage's progress deadline, its log silent for WEDGE_PASSES (the count the
+// pass stops a worker at, so a long model turn is not taken for a dead one) and no stage change, commit or
+// push since (progress_at), outside a usage-limit or suite wait. A failed or PR-less repair whose fix the
+// pass pushes for it (`unpushed(t)`, repair-superseded.mjs push-fix) is not dead, nor one done because the
+// pass closed it as superseded (closed_superseded, done_by) or handed to its next session (handoff).
 export function repairStall(t, now, unpushed = () => false) {
   if (!t) return null;
   if (t.state === 'parked') return `parked${t.park?.question ? ` (${String(t.park.question).slice(0, 100)})` : ''}`;
   const noPr = t.result?.pr == null && t.draft_pr == null;
   if (t.state === 'failed') return noPr && unpushed(t) ? null : 'failed';
-  if (t.state === 'done') return !t.merged_at && noPr && !unpushed(t) ? 'done with no PR' : null;
+  if (t.state === 'done') return !t.merged_at && noPr && !t.closed_superseded && !t.done_by && !t.handoff && !unpushed(t) ? 'done with no PR' : null;
   if (t.state !== 'running' || t.usage_paused || t.suite_wait_since != null) return null;
   const at = Date.parse(t.progress_at ?? '');
   const quiet = t.idle_passes ?? 0;
-  if (!Number.isFinite(at) || quiet < QUIET_PASSES || now - at <= progressMs(t.stage)) return null;
+  if (!Number.isFinite(at) || quiet < WEDGE_PASSES || now - at <= progressMs(t.stage)) return null;
   return `running with no output for ${quiet} passes and no stage change, commit or push for ${Math.floor((now - at) / MIN)} minutes`;
 }
 
@@ -51,7 +54,8 @@ export function passesRed(p, names) {
 //   { unread, why }           stalled, but the open PRs could not be read: tried again next pass
 //   { follow: pr, why }       stalled, and open PR `pr` fixes the red: followed, no second repair
 //   { admit: why }            stalled, and no open PR fixes it: a second repair is admitted
-// `red` is the live red record (base-red.mjs), `why` the stalled repair's state.
+// `red` is the live red record (base-red.mjs), `why` the stalled repair's state. The stalled repair's own
+// PR is never the one followed: it is that repair's, stalled with it.
 export function stalledRepair({ repair, second = null, red, now, openPrs, contains, unpushed }) {
   if (second) {
     if (second.merged_at) return { exhausted: `merged at ${second.merged_at} with ${red.branch} still red` };
@@ -61,11 +65,12 @@ export function stalledRepair({ repair, second = null, red, now, openPrs, contai
   const why = repairStall(repair, now, unpushed);
   if (!why) return { live: repair };
   const names = [...new Set((red.checks ?? []).map((c) => c.name).filter(Boolean))];
+  const own = [repair.result?.pr, repair.draft_pr].filter((n) => n != null).map(String);
   const prs = openPrs();
   if (!Array.isArray(prs)) return { unread: 'the open PRs could not be read', why };
   let unread = null;
   for (const p of prs) {
-    if (!passesRed(p, names)) continue;
+    if (own.includes(String(p.number)) || !passesRed(p, names)) continue;
     const c = contains(p.head);
     if (c === true) return { follow: p, why };
     if (c == null) unread ??= `whether PR #${p.number}'s head holds ${String(red.sha).slice(0, 12)} could not be read`;

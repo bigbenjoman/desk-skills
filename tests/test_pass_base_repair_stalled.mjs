@@ -3,6 +3,7 @@
 // covers: desk/bin/pass/base-repair-stalled.mjs
 import { repairStall, passesRed, stalledRepair } from '../desk/bin/pass/base-repair-stalled.mjs';
 import { baseRedKey, isBaseRedKey } from '../desk/bin/desk-env.mjs';
+import { unpushedRepair } from '../desk/bin/pass/repair-superseded.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
@@ -28,6 +29,13 @@ t('not of another base, and -1 or a ticket ending in a number is not one', `${is
   const long = `feature/${'x'.repeat(120)}`;
   const k2 = baseRedKey(long, red.since, 2);
   t('a long branch keeps its second key within 100 characters, still read as a repair key', `${k2.length <= 100} ${k2.endsWith('-2')} ${isBaseRedKey(k2, long)}`, 'true true true');
+  // A slug that fits beside the spell, but not with -2 as well: the second key is cut, so it is matched whole.
+  const edge = 'y'.repeat(75);
+  const k1 = baseRedKey(edge, red.since), e2 = baseRedKey(edge, red.since, 2);
+  const scope = { isRepair: (k) => isBaseRedKey(k, edge), repairKey: k1, secondKey: e2 };
+  const left = (k) => ({ key: k, state: 'failed' });
+  t('the push-fix step takes the spell\'s second repair whose key was cut, and only its own two',
+    `${e2.startsWith(`${k1}-`)} ${unpushedRepair(left(e2), scope)} ${unpushedRepair(left(k1), scope)} ${unpushedRepair(left(baseRedKey(edge, red.since, 3)), scope)}`, 'false true true false');
 }
 
 // ---- AC3: a repair running and making progress: nothing changes ------------------------------------------
@@ -41,7 +49,11 @@ t('a repair waiting on a usage limit or the test lock is live',
   `${repairStall(repair({ idle_passes: 9, progress_at: ago(120), usage_paused: { type: 'five_hour' } }), NOW)} ${repairStall(repair({ idle_passes: 9, progress_at: ago(120), suite_wait_since: NOW - 60_000 }), NOW)}`, 'null null');
 t('a repair waiting for a slot, or done with its PR open, is live',
   `${repairStall(repair({ state: 'triaged' }), NOW)} ${repairStall(repair({ state: 'done', result: { pr: 12 } }), NOW)}`, 'null null');
-t('Stage 5 has the longer progress deadline', repairStall(repair({ stage: '5', idle_passes: 4, progress_at: ago(60) }), NOW), null);
+t('Stage 5 has the longer progress deadline', repairStall(repair({ stage: '5', idle_passes: 6, progress_at: ago(60) }), NOW), null);
+t('a repair quiet for fewer passes than the pass stops a worker at is live, past its deadline or not',
+  repairStall(repair({ idle_passes: 5, progress_at: ago(120) }), NOW), null);
+t('one the pass closed as superseded, done by another PR, or handed to its next session is not dead',
+  `${repairStall(repair({ state: 'done', closed_superseded: 'yes' }), NOW)} ${repairStall(repair({ state: 'done', done_by: { pr: 3 } }), NOW)} ${repairStall(repair({ state: 'done', handoff: { stage: '7' } }), NOW)}`, 'null null null');
 
 // ---- paused or dead ------------------------------------------------------------------------------------
 t('a parked repair is paused, its question named', repairStall(repair({ state: 'parked', park: { question: 'which login?' } }), NOW), 'parked (which login?)');
@@ -50,7 +62,7 @@ t('one recorded done with no PR is dead', repairStall(repair({ state: 'done' }),
 t('a failed or PR-less repair whose fix the pass pushes this pass is not',
   `${repairStall(repair({ state: 'failed' }), NOW, () => true)} ${repairStall(repair({ state: 'done' }), NOW, () => true)}`, 'null null');
 t('a running repair quiet in its log and past its progress deadline is dead',
-  repairStall(repair({ idle_passes: 3, progress_at: ago(50) }), NOW), 'running with no output for 3 passes and no stage change, commit or push for 50 minutes');
+  repairStall(repair({ idle_passes: 6, progress_at: ago(50) }), NOW), 'running with no output for 6 passes and no stage change, commit or push for 50 minutes');
 
 // ---- AC1: paused or dead, and no open PR fixes it: a second repair ----------------------------------------
 {
@@ -73,6 +85,11 @@ t('a running repair quiet in its log and past its progress deadline is dead',
   const prs = [{ number: 7, head: 'h7', key: 'DS-7', checks: [run('lint', 'FAILURE')] }, { number: 9, head: 'h9', key: 'DS-9', checks: passing }];
   const { d, seen } = decide(repair({ state: 'parked' }), prs);
   t('AC2 a PR whose latest run of each red check passes on a head holding the red commit is followed', `${d.follow?.number} ${d.follow?.key} ${d.admit ?? null} ${seen.contains.join(',')}`, '9 DS-9 null h9');
+}
+{
+  const own = { number: 5, head: 'h5', key, checks: passing };
+  const { d, seen } = decide(repair({ state: 'parked', draft_pr: 5 }), [own]);
+  t('the stalled repair\'s own PR is never followed, however it passes: admitted', `${d.admit} ${d.follow ?? null} ${seen.contains.length}`, 'parked null 0');
 }
 {
   const checks = [run('lint', 'FAILURE', { detailsUrl: 'https://github.com/o/r/actions/runs/1/job/1', startedAt: ago(30), workflowName: 'CI' }),
