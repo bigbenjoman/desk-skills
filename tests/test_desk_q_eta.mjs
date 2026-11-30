@@ -637,6 +637,25 @@ t('DS-218 AC10: on Epics, "no date while passes are stopped" is grey, and the no
   [sepRaw.includes('\x1b[38;5;247mno date while passes are stopped\x1b[39m'), sepRaw.includes('\x1b[38;5;180m▲ stalledep'), sepRaw.includes('\x1b[1mRun /desk-autopilot in stalledep.\x1b[22m'), /\x1b\[38;5;176mno date/.test(sepRaw), sep.filter((l) => l.startsWith('key ')).length],
   [true, true, true, false, 1]);
 
+// ---- an Epics row fits the width, its long no-date reason cut and its bar and count whole
+repo('longwhy', 4735, { tickets: { 'W-1': { state: 'parked', park: { question: 'which copy?' } }, 'W-2': heldBy('W-1') }, sizes: { 'W-1': 'M', 'W-2': 'M' },
+  epics: { 'W-1': ep('EP-1788', 'An epic whose reason runs long', [['W-1'], ['W-2'], ['W-3', true]]), 'W-2': ep('EP-1788', 'An epic whose reason runs long', [['W-1'], ['W-2'], ['W-3', true]]) }, history: hist12 });
+const whyParts = (width) => Q.epicsParts(Q.loadRepos(FIXED), null, { now: FIXED, width });
+const whyRow = (width) => whyParts(width).rows.find((x) => x.id.endsWith('EP-1788'));
+const whyOf = (line) => line.split(' 1/3  ')[1];
+const fullWhy = whyOf(whyRow(null).line);
+t('issue-1788: with no width, the row keeps its whole reason', fullWhy, 'No date: 1 needs you, 1 behind those · c: date them as if answered at the next check-in');
+for (const width of [175, 120, 100, 80, 70]) {
+  const x = whyRow(width), why = whyOf(x.line), bar = x.line.match(/■+□*|■*□+/)?.[0].length;
+  const heading = whyParts(width).head.filter((l) => typeof l === 'string').map((l) => l.replace(ANSI_ETA, '')).find((l) => /^ {2}REPO +EPIC +TITLE/.test(l)) ?? '';
+  t(`issue-1788 AC1-AC3: at ${width} columns the row and its heading fit, the bar keeps EP_BAR and the count stays, and the reason is cut with …`,
+    [x.line.length <= width, heading.length <= width, bar, why != null, why === fullWhy || (why.endsWith('…') && fullWhy.startsWith(why.slice(0, -1))), x.segs.map((s) => s[0]).join('') === x.line],
+    [true, true, 16, true, true, true]);
+}
+t('issue-1788 AC3: where SHIPS has room, the title is not cut', whyRow(120).line.includes('An epic whose reason runs long  '), true);
+t('issue-1788 AC2: at 40 columns, too narrow for the bar, the whole row is cut to the width with …',
+  [whyRow(40).line.length, whyRow(40).line.endsWith('…'), whyRow(40).segs.map((s) => s[0]).join('') === whyRow(40).line], [40, true, true]);
+
 // AC7: at a width narrower than the note, it wraps at word boundaries; AC8: with no width it is one line.
 const narrow = Q.timelineScreen(Q.loadRepos(FIXED), 'acme__stalled', { now: FIXED, width: 50 }).split('\n');
 const at7 = narrow.findIndex((l) => l.startsWith('note  ▲ '));

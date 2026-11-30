@@ -252,6 +252,14 @@ for the repo naming the hours held, the reason, and the ways out (raise `person-
 `person-baseline-cpu` where memory and CPU decide, or `desk-env machine set person-use=off`). The
 floor returns once the mode has gone off and on again.
 
+**`desk-env machine calibrate` measures the person-use baseline** rather than leaving it a formula of
+memory size. It reads what processes other than desk's hold every 10 seconds for 5 minutes with no
+keyboard or mouse input, starting again (and saying so) whenever input is seen, then sets
+`person-baseline-gb` and `person-baseline-cpu` to the median plus 10% of it, at least 0.5 GB and 0.25
+cores, with the date in each row's Why. `--minutes`, `--every` and `--margin` change those figures.
+Where no idle time can be read it says so and writes nothing. While person-use is on and either row is
+unset, the pass says once per batch that the baseline is a formula and names the command.
+
 **A ticket admitted mid-batch is placed the same way.** `queue.mjs admit`, which every mid-batch
 route admits through (intake, `/desk-admit`, an approved epic plan's children, a ticket handed over
 from another repo), applies the same rules to its triage record and the batch's feature
