@@ -111,9 +111,16 @@ export function lockWaits(waits, { from, to }) {
 
 // ---- false stalls ------------------------------------------------------------------------------
 // What a ticket's later record says about a flag: 'false' (it finished the stage first), 'real' (a
-// restart, a park or a failure came first), or null (nothing decides it). `stage` is the flag's.
+// restart, a park or a failure came first), or null (nothing decides it). `stage` is the flag's, and
+// `mid` the ticket's handoff_mid as its events so far leave it (midOf).
 const unset = (v) => v == null || v === 'null';
-function ledgerVerdict(ev, stage) {
+// A ticket's handoff_mid after event `ev`, from `mid` before it: a legacy_set holds only the fields it
+// changed (queue-ledger.mjs), so one that leaves handoff_mid out leaves it as it was.
+const midOf = (mid, ev) => {
+  const f = ev.type === 'legacy_set' ? ev.data?.fields : null;
+  return f && 'handoff_mid' in f ? f.handoff_mid : mid;
+};
+function ledgerVerdict(ev, stage, mid) {
   const f = ev.type === 'legacy_set' ? ev.data?.fields ?? {} : {};
   switch (ev.type) {
     case 'legacy_set':
@@ -122,7 +129,7 @@ function ledgerVerdict(ev, stage) {
       if ('session_id' in f && unset(f.session_id)) return 'real';
       // A handoff partway through the flagged stage (pass.mjs handedOff, handoff_mid) restarts it in a
       // fresh session; one at a stage's end finished it.
-      if (f.handoff === 'pending') return !unset(f.handoff_mid) && String(f.handoff_mid) === String(stage) ? 'real' : 'false';
+      if (f.handoff === 'pending') return !unset(mid) && String(mid) === String(stage) ? 'real' : 'false';
       if (f.stage != null && String(f.stage) !== String(stage)) return 'false';
       return null;
     case 'finished': return 'false';
@@ -145,17 +152,20 @@ function stopVerdict(row, stage) {
 export function stallFlags(events, stops = []) {
   const flags = [];
   const seen = new Set();
+  const mids = new Map();
   events.forEach((ev, i) => {
+    mids.set(ev.key, midOf(mids.get(ev.key) ?? null, ev));
     const d = ev.data ?? {};
     if (ev.type !== 'waiting' || d.on !== 'progress' || typeof d.escalated !== 'string') return;
     const at = Date.parse(d.escalated);
     const id = `${ev.key}\0${d.escalated}`;
     if (!Number.isFinite(at) || seen.has(id)) return;
     seen.add(id);
-    let verdict = null, when = Infinity;
+    let verdict = null, when = Infinity, mid = mids.get(ev.key);
     for (const later of events.slice(i + 1)) {
       if (later.key !== ev.key) continue;
-      const v = ledgerVerdict(later, d.stage);
+      mid = midOf(mid, later);
+      const v = ledgerVerdict(later, d.stage, mid);
       if (v) { verdict = v; when = Date.parse(later.at); break; }
     }
     // A stop row of the ticket's after the flag, where it comes before the ledger's word on it.

@@ -95,6 +95,11 @@ const events = [
   flag('J', '4', iso(4, 10)), ev('J', 'legacy_set', { fields: { state: 'triaged', session_id: null, resume: null, handoff: 'pending', handoff_stage: '4' } }, iso(4, 11)),
   // K, L, M: flagged, then only a stop row: a handoff at the stage's end, a reboot, a handoff partway through.
   flag('K', '4', iso(4, 10)), flag('L', '4', iso(4, 10)), flag('M', '4', iso(4, 10)),
+  // N: handed off partway through Stage 7, its next session flagged, then handed off partway through 7
+  // again. The ledger writes only changed fields, so that second handoff leaves handoff_mid out: real.
+  ev('N', 'legacy_set', { fields: { state: 'triaged', handoff: 'pending', handoff_stage: '7', handoff_mid: '7' } }, iso(4, 8)),
+  ev('N', 'legacy_set', { fields: { state: 'running', handoff: null, session_id: 's2' } }, iso(4, 9)),
+  flag('N', '7', iso(4, 10)), ev('N', 'legacy_set', { fields: { state: 'triaged', handoff: 'pending', session_id: 's2' } }, iso(4, 11)),
 ];
 const stops = [{ key: 'F', class: 'killed', reaped: true, at: iso(3, 12) }, { key: 'D', class: 'done', at: iso(1) },
   { key: 'K', class: 'handoff', marker: 'AUTOPILOT_HANDOFF', host_action: 'start-stage-4b', at: iso(4, 11) },
@@ -102,10 +107,10 @@ const stops = [{ key: 'F', class: 'killed', reaped: true, at: iso(3, 12) }, { ke
   { key: 'M', class: 'handoff', marker: null, host_action: 'start-stage-4', at: iso(4, 11) }];
 const flags = G.stallFlags(events, stops);
 t('AC2 each flag judged', Object.fromEntries(flags.map((f) => [f.key, f.verdict])),
-  { A: 'false', B: 'false', C: 'real', D: 'open', E: 'false', F: 'real', H: 'open', I: 'real', J: 'real', K: 'false', L: 'real', M: 'real' });
+  { A: 'false', B: 'false', C: 'real', D: 'open', E: 'false', F: 'real', H: 'open', I: 'real', J: 'real', K: 'false', L: 'real', M: 'real', N: 'real' });
 t('AC2 a flag keeps its stage', flags.find((f) => f.key === 'A').stage, '4');
 const fs = G.falseStalls(flags, { from: day(1, 0), to: day(8, 0) });
-t('AC2 the window\'s counts', [fs.flags, fs.false, fs.real, fs.open], [11, 4, 6, 1]);
+t('AC2 the window\'s counts', [fs.flags, fs.false, fs.real, fs.open], [12, 4, 7, 1]);
 t('AC2 false stalls per day', fs.perDay, 4 / 7);
 
 // ---- AC3, AC4: the gate line ---------------------------------------------------------------------
