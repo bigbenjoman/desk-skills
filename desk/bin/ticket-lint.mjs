@@ -114,7 +114,8 @@ const CHANGE = /\b(?:add(?:s|ed|ing)?|remov(?:e[sd]?|ing)|delet(?:e[sd]?|ing)|cr
 // ("covered by KAN-3's block", "handled by the block in KAN-3"), or as the subject of a verb saying
 // it covers something ("KAN-3's block covers it", "the block in KAN-3 already handles"). A bare
 // "by" is not enough: it also names the means or agent of a write ("confirm by a comment in KAN-3",
-// "replaced by a link from KAN-3 to KAN-4"). Anywhere else ("then post a comment in KAN-3",
+// "replaced by a link from KAN-3 to KAN-4"), and the part must end its clause there: one with more
+// after it may say it changes ("covered by a comment in KAN-3 posted at merge"). Anywhere else ("then post a comment in KAN-3",
 // "KAN-3's comment says …", "KAN-3's block is lifted") it stays in the line, so its write word flags it.
 const REFERENCE_BEFORE = String.raw`(?<=\b(?:covered|handled|tested|checked|exercised|asserted)\s+by\s+(?:(?:the|a|an|its|this|that)\s+)?)`;
 const READS = String.raw`(?:(?:already|still|also)\s+)?(?:cover(?:s|ed)?|handle[sd]?|test(?:s|ed)?|check(?:s|ed)?|exercise[sd]?|assert(?:s|ed)?)\b`;
@@ -123,7 +124,7 @@ const writesKey = (key) => {
   const near = new RegExp(`${key}\\W+(?:\\w+\\W+){0,4}?${WRITE}\\b|\\b${WRITE}\\W+(?:\\w+\\W+){0,4}?${key}`, 'i');
   const field = new RegExp(`\\b${SET}\\s+(?:the\\s+)?(?:${key}['’]s\\s+${FIELD}|${FIELD}\\s+(?:of|on)\\s+${key})\\b|${key}['’]s\\s+${FIELD}\\s+(?:is|are|was|gets?)\\s+${SET}\\b`, 'i');
   const part = `(?:${key}(?:['’]s|\\s+(?:'[^']*'|"[^"]*"|‘[^’]*’|“[^”]*”))\\s+${BARE}\\b|${DETERMINER}${BARE}\\s+(?:in|of|from|under)\\s+${key})`;
-  const named = new RegExp(`${REFERENCE_BEFORE}${part}|${part}(?=(?:\\s+(?:on|to|from|of)\\s+${key})?\\s+${READS})`, 'gi');
+  const named = new RegExp(`${REFERENCE_BEFORE}${part}(?=\\s*(?:[.;:!?]|$))|${part}(?=(?:\\s+(?:on|to|from|of)\\s+${key})?\\s+${READS})`, 'gi');
   return (text) => {
     if (field.test(text)) return true;
     if (!near.test(text)) return false;
