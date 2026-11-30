@@ -758,7 +758,6 @@ export function cellPlan(t, pr, cfg) {
   const spent = c.call === 'capture' && captureTry(t, { pr: pr.number, head: pr.head, files: c.files })?.call === 'stuck';
   const doing = (file) => {
     if (c.crashed?.throttled && c.call === 'wait') return `GitHub's rate limit throttled desk's upload of it, and a pass${typeof c.crashed.throttled === 'string' ? ` after ${c.crashed.throttled}` : ''} tries it again`;
-    if (c.call === 'past') return `desk's upload of it crashed on every try (its output is in ${c.crashed.log}), so the PR leaves draft without it and putting it in is a step for after the merge`;
     if (c.crashed) return c.call === 'wait' ? `desk's upload of it ${c.crashed.busy ? 'found the shared browser profile in use' : 'crashed'}, and the next pass tries it again` : `desk's upload of it crashed on every try (its output is in ${c.crashed.log})`;
     if (c.call === 'evidence') return `${wf} takes it at the next pass`;
     if (c.call === 'wait') return `${wf} is taking it now`;
@@ -969,7 +968,7 @@ export function undraftCall(t, pr, cfg) {
   const shots = cellCall(t, pr, cfg);
   if (shots && shots.call !== 'past') return shots;
   // Cells a crashed upload left on a PR that changes no UI go with it out of draft (cellCall `past`):
-  // `past` carries them, for the pass to keep as a follow-on step.
+  // `past` carries them, on the ready call and the person's alike, for the pass to keep as a follow-on step.
   const past = shots ? { past: { why: shots.why, action: shots.action, log: shots.crashed.log } } : {};
   if (skipped) return person(SKIPPED_ON_DRAFT, `undraft #${n}`);
   const read = plain ? v.verdict : verdict;
@@ -979,6 +978,5 @@ export function undraftCall(t, pr, cfg) {
   }
   const state = waived ? `clean, red only on §4 Known flaky checks the merge driver waives (${[...new Set(codeRed.map((f) => f.name))].join(', ')})`
     : red ? `clean, red only on §4 State checks (${stateRed.join(', ')})` : 'clean and green';
-  const cells = shots ? `; ${shots.why}, so ${noCellsLeft(n)} once it merges` : '';
-  return withCarried(person(`it is ${state}, and config §3 ${cfg.permKey} is "${cfg.perm}"${cfg.perm === 'ask' ? ' with no batch approval' : ''}${cells}`, `undraft #${n}`));
+  return withCarried({ ...person(`it is ${state}, and config §3 ${cfg.permKey} is "${cfg.perm}"${cfg.perm === 'ask' ? ' with no batch approval' : ''}`, `undraft #${n}`), ...past });
 }
