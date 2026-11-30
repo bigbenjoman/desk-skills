@@ -1055,6 +1055,24 @@ out=$(sup status); rc=$?
 check "#735 AC4: status then says not installed" '[ $rc -eq 1 ] && grep -q "not installed" <<< "$out"'
 unset XDG_CONFIG_HOME; export DESK_PLATFORM=darwin
 
+# ---- a tick loaded from an older release starts the installed release's driver ----
+# The tick runs from releases/sOld while `current` names sNew (an install landed mid-tick), on a batch
+# of its own: the driver watchOrStart spawns is sNew's merge-driver.sh, which says which it is.
+for r in sOld sNew; do
+  mkdir -p "$DESK_HOME/releases/$r/bin"; cp "$T/bin/supervisor.mjs" "$DESK_HOME/releases/$r/bin/"; link_bin "$T/bin" "$DESK_HOME/releases/$r/bin"
+  printf '#!/bin/sh\necho "%s $*" >> "%s/rel.calls"\necho "00:00:01Z merge driver exited 0"\n' "$r" "$T" > "$DESK_HOME/releases/$r/bin/merge-driver.sh"
+  chmod +x "$DESK_HOME/releases/$r/bin/merge-driver.sh"
+done
+ln -sfn releases/sNew "$DESK_HOME/current"
+(
+  export DESK_AUTOPILOT_STATE="$T/s1727" DESK_QUEUE="$T/q1727.json"
+  queue true '{}' "$RUNNING"; verdict "$NOTHING"
+  cd "$T/repo" && node "$DESK_HOME/releases/sOld/bin/supervisor.mjs" tick --foreground >/dev/null 2>&1
+)
+waitlines "$T/rel.calls" 1
+check "issue-1727 AC2: a tick from release A while current is B spawns B's merge-driver.sh" '[ "$(cat "$T/rel.calls" 2>/dev/null)" = "sNew --all-batches --log" ]'
+rm -f "$DESK_HOME/current"
+
 # Let any detached fake driver finish before the scratch directory goes.
 waitlines "$T/driver.calls" "$(started)"
 echo "$PASS checks passed, $FAIL failed"

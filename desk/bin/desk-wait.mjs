@@ -54,9 +54,10 @@ const LIGHT = wrapperOf('light');
 const HELPER = /^(?:\S*\/)?(?:flock|sleep|cat|mkdir|find|mv|rm|git|dirname|pwd|lsof|ps|sysctl)(?:\s|$)/;
 // Matched by the script's whole file name, so a suite such as tests/test_admission.mjs is not one.
 const NODE_HELPER = /^(?:\S*\/)?node\s+(?:\S*\/)?(?:slot-lease|desk-env|admission)\.mjs(?:\s|$)/;
-// The node calls with-lock.sh makes on the way to its slot: the lease client, its config reads, and
-// the admission watcher.
-const WAIT_CLIENT = /^(?:\S*\/)?node\s+(?:\S*\/)?(?:slot-lease\.mjs|admission\.mjs|desk-env\.mjs\s+(?:get|machine))(?:\s|$)/;
+// The node calls with-lock.sh makes on the way to its slot: the lease client, its config reads, the
+// admission watcher, and the Jest and turbo bound it reads before taking the lock (locked-run.mjs bound,
+// whose command line names the command; locked-run.mjs run is the command, measured).
+const WAIT_CLIENT = /^(?:\S*\/)?node\s+(?:\S*\/)?(?:slot-lease\.mjs|admission\.mjs|desk-env\.mjs\s+(?:get|machine)|locked-run\.mjs\s+bound)(?:\s|$)/;
 // A Bash tool background task's output file.
 const TASK_OUTPUT = /\/tasks\/[^/]+\.output$/;
 
