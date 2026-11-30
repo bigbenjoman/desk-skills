@@ -720,6 +720,7 @@ import {
 } from './pass/run-phase.mjs';
 import {
   BUDGET_RESUME_USD,
+  FRESH_LOG_MS,
   FROM_ZERO,
   HANDOFF_ORDER,
   LIMIT_GRACE_MS,
@@ -4981,7 +4982,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
         const log = join(STATE, 'logs', `${BASE_FIX_KEY}.log`);
         let raw = Buffer.alloc(0);
         try { raw = readFileSync(log); } catch { /* no log yet: read as ended */ }
-        const recent = (() => { try { return Date.now() - statSync(log).mtimeMs < 120_000; } catch { return false; } })();
+        const recent = (() => { try { return Date.now() - statSync(log).mtimeMs < FRESH_LOG_MS; } catch { return false; } })();
         const bytes = (() => { try { return statSync(log).size; } catch { return 0; } })();
         return { raw, text: raw.toString(), recent, bytes };
       },
@@ -9604,7 +9605,7 @@ if (!DRY) {
   // cannot run (desk-q-audit.mjs auditOutcome) is said and the pass goes on.
   {
     const id = batch ? `${SLUG}:${batch}` : SLUG;
-    const a = spawnSync('node', [join(BIN, 'desk-q.mjs'), 'audit', id], { encoding: 'utf8', timeout: AUDIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
+    const a = spawnSync('node', [join(BIN, 'desk-q.mjs'), 'audit', id, '--own-batch'], { encoding: 'utf8', timeout: AUDIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
     const { why, breaks = [] } = auditOutcome(a, AUDIT_TIMEOUT_MS);
     if (why) {
       lines.push(`desk-q audit: did not run for ${id} (${why})`);

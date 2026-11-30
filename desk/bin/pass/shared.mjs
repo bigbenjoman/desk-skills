@@ -299,6 +299,10 @@ export const fromCloudPr = (t) => cloudPrHere(t) || t?.cloud?.pr_at != null;
 // no local slot and the maintenance window neither waits for one nor stops it, in any repo, a fix try
 // sent to one included; a review try on a cloud ticket's PR runs here.
 export const runningHere = (t) => t?.state === 'running' && !runsInCloud(t);
+// A worker whose log was written this recently is one the session registry has not caught up with, not a
+// dead one: the pass leaves it running (advance.mjs), and desk-q counts it running too (desk-q-audit.mjs
+// workerLive), so neither drops a live worker the registry does not list yet.
+export const FRESH_LOG_MS = 120_000;
 // A killed worker waiting to resume, and a session handed off to its next stage (both run here).
 export const toResume = (r) => ['pending', 'usage', 'maintenance', 'reboot', 'budget'].includes(r.resume);
 export const toHandoff = (r) => r.handoff === 'pending';

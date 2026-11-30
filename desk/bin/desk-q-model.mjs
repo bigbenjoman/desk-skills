@@ -225,6 +225,7 @@ import {
 } from './gate.mjs';
 import {
   STAGE_TAIL,
+  endedNormally,
   logStage,
   saidDone,
   tailText,
@@ -292,11 +293,13 @@ import {
   heldText,
 } from './pass/report.mjs';
 import {
+  FRESH_LOG_MS,
   cloudAble,
   cloudArchiveWait,
   cloudFixRoute,
   keysOf,
   placedFront,
+  runningHere,
   runsInCloud,
   startsInCloud,
   toHandoff,
@@ -594,7 +597,7 @@ function holdContext(r) {
     const o = typeof h === 'string' ? r.q?.tickets?.[h] : null;
     return o && unstarted(o) ? h : null;
   };
-  return { releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy };
+  return { releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -1096,11 +1099,25 @@ const liveSessions = () => {
   if (!sidSets.has(g)) sidSets.set(g, new Set(g.live.map((a) => a.sessionId)));
   return sidSets.get(g);
 };
+// When ticket `key`'s worker log in `stateDir` was last written, in ms, or null with no log.
+const logWrittenAt = (stateDir, key) => { try { return statSync(join(stateDir, 'logs', `${key}.log`)).mtimeMs; } catch { return null; } };
+// Whether it was written in the last FRESH_LOG_MS and has not ended: the pass leaves such a worker
+// running whatever the registry lists, and harvests one whose log ended (pass/advance.mjs, its
+// `killed` test). Read against the clock, as the registry is read live; the text only when fresh.
+const logFresh = (stateDir, key, now = Date.now()) => {
+  const at = logWrittenAt(stateDir, key);
+  if (at == null || now - at >= FRESH_LOG_MS) return false;
+  try { return !endedNormally(readFileSync(join(stateDir, 'logs', `${key}.log`), 'utf8')); } catch { return false; }
+};
 // Whether running ticket `t`'s worker has gone before a pass records it, by the audit's own test
-// (desk-q-audit.mjs workerLive). With the registry unread, a local ticket is never gone.
-// `sids` is a read the caller made (liveSessions), so a screen built from a load never reads it again.
+// (desk-q-audit.mjs workerLive). With the registry unread, a local ticket is never gone, nor is one
+// whose log in `stateDir` is still being written (logFresh), which is read only once the registry
+// says it has gone.
+// `sids` is a read the caller made (liveSessions), so a screen built from a load never reads it again;
+// a caller with none (groupsNow, stalledPrs) reads the registry here.
 // The registry is read only for a ticket with a session to look up, so a build with none never runs claude.
-const workerGone = (t, sids = liveSessions) => t?.state === 'running' && workerLive(t, t.session_id ? sids() : null) === false;
+const workerGone = (t, sids = liveSessions, stateDir = null) => t?.state === 'running'
+  && workerLive(t, t.session_id ? sids() : null) === false && (runsInCloud(t) || !stateDir || !logFresh(stateDir, t.key));
 // liveSessions, read at most once by whatever keeps it: a loaded batch, read as it loads. `read` is
 // what it read, as modelWire carries it: the ids as a list, null where the registry was unreadable,
 // undefined where nothing asked yet.
@@ -1227,7 +1244,7 @@ function lightBatch(c, repoName, batch, limits) {
   if (existsSync(queuePath)) { try { q = readJsonOrRefuse(queuePath, 'restore it, or start a new batch there'); } catch (e) { error = describeCrash(e); } }
   // A worker that said it finished, or has gone, holds no slot (`finishing`), as a loaded batch counts it.
   const sids = sessionsOnce();
-  const rows = Object.values(q?.tickets ?? {}).filter((t) => t?.state === 'running' && rowStage(stateDir, t, null).done !== true && !workerGone(t, sids)).map((t) => ({ t, k: 'running' }));
+  const rows = Object.values(q?.tickets ?? {}).filter((t) => t?.state === 'running' && rowStage(stateDir, t, null).done !== true && !workerGone(t, sids, stateDir)).map((t) => ({ t, k: 'running' }));
   return { ...batchNames(c, repoName, batch, q), slug: c.slug, batch, stateDir, cap: limits.cap, error, rows, prs: [], baseFixLive: baseFixRunning(q, sids), q: q && { base: q.base, base_fix: q.base_fix, usage_hold: q.usage_hold } };
 }
 
@@ -5901,9 +5918,10 @@ export const VIEWS = [['queue', 'Queue'], ['timeline', 'Timeline'], ['days', 'By
 // the screens draw from. Each view renders as the interactive screen builds it (its usage lines pinned
 // below, home's head as a terminal draws it), and the lines the screen adds around a view, its
 // breadcrumb, tab line, parked note and pinned usage lines, are checked for width too. `liveSids` is
-// the registry's session ids, null when it cannot be read.
+// the registry's session ids, null when it cannot be read. `ownBatch` holds only the batch whose id is
+// the place's against its pass's line, as a pass auditing itself does.
 export const AUDIT_WIDTH = 175;
-export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH, liveSids = null, homeChecks = true } = {}) {
+export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH, liveSids = null, homeChecks = true, ownBatch = false } = {}) {
   const renders = [], lines = [];
   const fail = (view, e) => { renders.push({ view, error: String(e?.message ?? e).split('\n')[0] }); return null; };
   const add = (view, ls) => { for (const l of ls) if (l != null) lines.push({ view, text: textOf(l) }); };
@@ -5957,7 +5975,19 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
     queueRows: queue ? queue.rows.map(textOf) : null,
     repoJson: repoJ,
     workers: place.q ? { local: workersRunning(place), cloud: cloudRunning(place) } : null,
-    batches: batches.filter((b) => b.q).map((b) => ({ tickets: Object.values(b.q.tickets ?? {}), base_fix: b.q.base_fix ?? null })),
+    // Each audited batch's local workers shown running, the count its header gives, beside its own last
+    // pass's `running` (pass/shared.mjs runningHere at the pass's end): every batch of a repo's place,
+    // named ones included. A pass audits only its own batch (`ownBatch`, desk-q audit --own-batch), so a
+    // sibling batch's line, perhaps from a pass still spawning, is not held against it. A row that went
+    // finishing since the pass began (its log written then, or within FRESH_LOG_MS before, when the pass
+    // still left it running) was counted by that pass, so it counts here too.
+    passRunning: batches.filter((b) => b.q && (!ownBatch || b.id === place.id)).map((b) => {
+      const from = Date.parse(b.passLine?.at ?? '') - FRESH_LOG_MS;
+      const raced = (x) => x.k === 'finishing' && (logWrittenAt(b.stateDir, x.t.key) ?? -Infinity) >= from;
+      return { name: b.name, pass: b.passLine?.running ?? null, shown: all.filter((x) => of(x) === b && runningHere(x.t) && (groupOf(x.k) === 'running' || raced(x))).length };
+    }),
+    batches: batches.filter((b) => b.q).map((b) => ({ tickets: Object.values(b.q.tickets ?? {}), base_fix: b.q.base_fix ?? null,
+      fresh: new Set(Object.values(b.q.tickets ?? {}).filter((t) => runningHere(t) && logFresh(b.stateDir, t.key)).map((t) => t.key)) })),
     ready: all.filter((x) => groupOf(x.k) === 'ready').map((x) => ({ key: x.t.key, wait: startWait(of(x), x.t), heldBy: of(x).passLine?.held_by ?? null })),
     finishing: all.filter((x) => x.k === 'finishing').map((x) => ({ key: x.t.key, fix: x.t.fix ?? null })),
     // Each PR in conflict with no conflict try left and none in flight, by the pass's own test
@@ -5983,8 +6013,11 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
 // `desk-q audit [<repo>]`: each break on its own line, "<invariant>: <text>", and exit 1 on any; one
 // clean line and exit 0 with none. With no repo, every place with a batch. An unread registry is said
 // either way, on a line of its own after the breaks, which names no invariant (parseBreaks skips it).
+// With --own-batch (a pass auditing itself), only the named batch's header is held against its pass's
+// line; otherwise every batch of each place is held against its own.
 export function auditCommand(argv, now) {
   const word = argv.filter((a) => !a.startsWith('--'))[1] ?? null;
+  const ownBatch = argv.includes('--own-batch');
   const repos = loadOrRefuse(now, word);
   const places = word ? [repoPlace(repos, resolveRepo(repos, word).id)] : byRepo(repos.filter(hasBatch));
   // The same read the screens counted their running workers by (workerGone).
@@ -5992,7 +6025,7 @@ export function auditCommand(argv, now) {
   const liveSids = liveSessions();
   const out = [];
   for (const [i, place] of places.entries()) {
-    const breaks = auditViews(auditInput(repos, place, { now, liveSids, homeChecks: i === 0 }));
+    const breaks = auditViews(auditInput(repos, place, { now, liveSids, homeChecks: i === 0, ownBatch }));
     out.push(...breaks.map((b) => `${b.invariant}: ${places.length > 1 ? `${place.word}: ` : ''}${b.text}`));
   }
   const why = liveSids ? null : `workers not checked: ${reg.why ?? 'the session registry did not read'}`;
