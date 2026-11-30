@@ -68,7 +68,7 @@
 #   - BEHIND                                 updated with `gh pr update-branch` where §3 pr-update-branch
 #                                            is yes (once per head), else parked for a person. It is
 #                                            updated only when it is the loop's next in order: the first
-#                                            PR the loop reaches, BEHIND, pending or past every hold before
+#                                            PR the loop reaches, BEHIND, running checks or past every hold before
 #                                            its merge, that is not red, wants no approving review, has no
 #                                            merge_after or merge_order hold and is under the day's cap;
 #                                            the rest wait their turn. A red one is updated only where it
@@ -763,8 +763,8 @@ queue_holds(){
 # next_in_order <n> <key> <gate json> -> 0 when #n is this loop's next in order: the first PR try_pr reaches,
 # past its earlier holds, that is not red, wants no approving review, has no merge_after or merge_order
 # hold and is not at the day's update cap. The first such PR claims it (NEXT_PR) for the loop; NOT_NEXT
-# says why another is not. A PR that is not BEHIND claims it only while pending or once past every hold
-# before its merge, and gives it back (next_release) when a later hold stops it.
+# says why another is not. A PR that is not BEHIND claims it only while a check of its is running or once
+# past every hold before its merge, and gives it back (next_release) when a later hold stops it.
 NEXT_PR=""
 next_in_order(){
   NOT_NEXT=""
@@ -1479,7 +1479,8 @@ EOF_RESOLVE
       else [ -n "$review_required" ] || [ -n "$awaiting" ] || approval_clear "$key"; stale_base "$n" "$sha" "$g" "$key" || rerun "$n" "$sha" "$g"; return 1; fi ;;
     *) [ -n "$review_required" ] || approval_clear "$key"; log "#$n not green yet ($state): $(printf '%s' "$g" | jq -r '.gate.reasons[:2] | join("; ")')"
        # A PR whose checks are running may be the loop's next in order, which holds back the BEHIND PRs after it.
-       [ "$state" = pending ] && { next_in_order "$n" "$key" "$g" || true; }
+       # Pending with nothing running (a merge extra check missing or skipped) waits on no run, so it holds nothing.
+       [ "$state" = pending ] && [ "$(printf '%s' "$g" | jq -r '.gate.running // [] | length')" -gt 0 ] && { next_in_order "$n" "$key" "$g" || true; }
        return 1 ;;
   esac
   [ -n "$review_required" ] && return 1
@@ -1560,10 +1561,10 @@ EOF_RESOLVE
   fi
   if [ $(( $(date +%s) - green_at )) -lt "$GREEN_HOLD_SECS" ]; then confirm_due "$n" $((green_at + GREEN_HOLD_SECS)); log "#$n $label at ${sha:0:9} — confirming"; return 1; fi
 
-  # Held from merging here, it gives the next-in-order slot back: an update it waits on (stale checks)
-  # keeps it, unless the day's cap stops that update.
+  # Held from merging here, it gives the next-in-order slot back, unless it waits on an update to its
+  # branch made at this head (stale checks).
   if [ -z "$EPIC_KEY" ] && repair_held "$n" "$g"; then next_release "$n"; return 1; fi
-  checks_current "$n" "$sha" "$key" || { update_capped "$n" && next_release "$n"; return 1; }
+  checks_current "$n" "$sha" "$key" || { [ -e "$SD/updated-$n-$sha" ] || next_release "$n"; return 1; }
   # The epic PR too: §0 Default branch may have gained a migration since the base's last sync.
   if ! tree_checked "$n" "$sha" "$key" "$want"; then next_release "$n"; return 1; fi
 
