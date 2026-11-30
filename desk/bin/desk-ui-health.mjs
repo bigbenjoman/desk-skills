@@ -78,9 +78,10 @@ function fixFor(id, failing) {
   try { return fixOf(id, r); } catch { return null; }
 }
 
-// Whether the pass holds something on this failure: a used-up limit and a server error hold nothing,
-// and the reviewer holds only once told.
-const holding = (id, r) => !['limit', 'server'].includes(r.kind) && (id !== 'reviewer' || r.told);
+// Whether the pass holds something on this failure: a used-up limit holds nothing; the reviewer holds
+// once told, a server error included (health.mjs tells it after two runs of one); any other check's
+// server error holds nothing.
+const holding = (id, r) => r.kind !== 'limit' && (id === 'reviewer' ? !!r.told : r.kind !== 'server');
 
 // One row for a check failing in one or more repos. The repos whose failure the pass holds on lead it,
 // so a limit or server error in one repo never hides a sign-out holding another's spawns.

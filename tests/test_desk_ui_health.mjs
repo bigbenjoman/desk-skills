@@ -112,6 +112,13 @@ health(SKILLS, { at: iso(10, 7), failing: ['gh'], results: ALL({ gh: { ok: false
 h = await read('/api/health');
 t('a sign-out in one repo leads the row over a server error in another', [row(h, 'gh').why, row(h, 'gh').holds, row(h, 'gh').run, row(h, 'gh').repos],
   ['not logged in', 'holds every spawn in desk-skills', 'gh auth login', ['desk-skills', 'studia-web']]);
+health(SKILLS, { at: iso(10, 7), failing: [], results: ALL(),
+  reviewer: { ok: false, kind: 'server', why: 'HTTP 502 once', fix: 'wait for the next pass', told: false } });
+health(WEB, { at: iso(10, 7), failing: [], results: ALL(),
+  reviewer: { ok: false, kind: 'server', why: 'HTTP 502 for two runs', fix: 'check GitHub status', told: true } });
+h = await read('/api/health');
+t('a reviewer told of repeated server errors leads its row over an untold one', [row(h, 'reviewer').why, row(h, 'reviewer').holds, row(h, 'reviewer').fix],
+  ['HTTP 502 for two runs', 'holds review and fix tries on PRs red only on a verdict check, not spawns', 'check GitHub status']);
 health(SKILLS, { at: iso(10, 2), results: ALL({ jira: undefined, database: undefined }), failing: [] });
 health(WEB, { at: iso(10, 7), results: ALL(), failing: [] });
 
