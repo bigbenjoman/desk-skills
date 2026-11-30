@@ -7468,8 +7468,8 @@ const intakeAdmit = (key, extra = []) => {
 // (outside_admit_tried, {key: updated}, from ticket-facts.mjs's read of the blocker), so a refusal costs
 // one triage and stays in needs-you to admit by hand until the blocker changes in Jira, when it is tried
 // again; at most MAX_TRIAGE are tried a pass, as intake triages at most that many a run.
-// A pipe list (the field's form before it held times) reads as tried at an unknown time, so the first
-// read of the blocker that carries its time re-arms it once.
+// A pipe-list value holds keys with no time: each reads as tried at an unknown time, so the first read
+// of the blocker that carries its time re-arms it once.
 const triedAt = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : Object.fromEntries(keysOf(v).map((k) => [k, null])));
 {
   const qA = queue();

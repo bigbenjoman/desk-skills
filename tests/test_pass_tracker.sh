@@ -288,13 +288,15 @@ q add J-4; q set J-4 state=done result.pr=600
 printf '%s\n' '{"epic":null,"blockers":[{"key":"X-9","category":"new"},{"key":"J-2","category":"new"}]}' > "$T/state-j/triage/J-1.json"
 printf '%s\n' '{"epic":null,"blockers":[]}' > "$T/state-j/triage/J-2.json"
 blocked indeterminate
-printf '%s\n' '{"fields":{"assignee":null}}' > "$T/jira/X-9.json"
+printf '%s\n' '{"fields":{"assignee":null,"updated":"2026-11-03T00:00:00.000+0000"}}' > "$T/jira/X-9.json"
 printf '%s\n' '{"fields":{"issuelinks":[]}}' > "$T/jira/J-2.json"
 : > "$T/jira-calls"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-221 AC1 a draft PR records isDraft, reviewDecision and mergeable as GitHub reports them" \
   '[ "$(field J-4 pr_status | jq -c "[.isDraft, .reviewDecision, .mergeable]")" = "[true,\"REVIEW_REQUIRED\",\"MERGEABLE\"]" ]'
 check "DS-221 AC2 (DS-599) an open blocker outside the batch is recorded with its status category and assignee, read again from Jira; one inside the batch is not" \
   '[ "$(field J-1 outside_blockers | jq -c .)" = "[{\"key\":\"X-9\",\"category\":\"indeterminate\",\"assignee\":null}]" ] && [ "$(cat "$T/jira-calls")" = "$(printf "search key in (J-1, J-2) 2 --fields=issuelinks,parent --json\nsearch key in (X-9, J-2) 2 --fields=resolution,resolutiondate,updated --json")" ] || { echo "     calls: $(tr "\n" "," < "$T/jira-calls")"; false; }'
+check "DS-1114 AC2 the read of an open blocker records its Jira updated time on the triage record" \
+  '[ "$(jq -r ".blockers[] | select(.key == \"X-9\") | .updated" "$T/state-j/triage/J-1.json")" = "2026-11-03T00:00:00.000+0000" ]'
 check "DS-221 a ticket with no outside blockers records none" '[ "$(field J-2 outside_blockers)" = "[]" ]'
 check "DS-221 AC4 a pass a session ran names session" '[ "$(pass_rec by)" = "\"session\"" ] && [ "$(pass_rec errors)" = 0 ]'
 STATUS_AT=$(field J-4 pr_status.at); SESSION_AT=$(pass_rec at)
@@ -899,7 +901,7 @@ held_on J-66 J-67 'done'
 held_on J-68 X-69 indeterminate
 held_on J-70 J-71 new
 held_on J-72 J-73 new ',"updated":"2026-11-01T00:00:00.000+0000"'; touch "$T/refuse-J-73"
-# J-70's held item is put off on the inputs needs-you keys it to now (DS-1114: its blocker is admitted all the same).
+# J-70's held item is put off on the inputs needs-you keys it to now.
 node -e 'import(process.argv[1]).then((m) => { const off = (t, b, cat) => console.log(JSON.stringify(m.putOffEntry({ question: `${t} held`, ticket: t,
   inputs: { ticket: t, need: `held by ${b} (${cat}, in no batch), outside this batch`, blockers: `${b}:${cat === "to do" ? "new" : "indeterminate"}@none` } })));
   off("J-70", "J-71", "to do"); })' "$B/not-now.mjs" > "$T/state-a/not-now.jsonl"
