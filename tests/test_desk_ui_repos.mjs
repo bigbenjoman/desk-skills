@@ -151,6 +151,18 @@ t('a Queue with every batch read names none', q.unreadable, []);
 const across = Q.queuePageJson({ ...named, passHolds: { 'DS-615': { with: ['DS-999 in batch other'], holds: [] } } }).rows.find((r) => r.key === 'DS-615');
 t('a holder in another batch is held by its key', [across.holders, across.need], [['DS-999'], 'waits for DS-999 in batch other (shared files)']);
 
+// ---- the Done group lists what the header's done figure counts: done today, archived ones included,
+// and not a live ticket done another day
+repo('acme__done-days', 3940, {
+  'DD-1': { key: 'DD-1', state: 'done', merged_at: iso(NOW - 5 * MIN), result: { pr: 1 } },
+  'DD-2': { key: 'DD-2', state: 'done', merged_at: iso(NOW - 3 * 24 * 60 * MIN), result: { pr: 2 } },
+}, { pass: NOW - MIN });
+writeFileSync(join(process.env.DESK_HOME, 'repos', 'acme__done-days', 'queue.archive.json'),
+  JSON.stringify({ tickets: { 'DD-0': { key: 'DD-0', state: 'done', merged_at: iso(NOW - 10 * MIN), result: { pr: 0 } } } }));
+const daysQ = (await get('/api/repos/acme__done-days')).body;
+const doneRows = daysQ.rows.filter((r) => r.group === 'done').map((r) => r.key);
+t("the Done group's rows are the header's done figure", [doneRows, daysQ.figures.done], [['DD-1', 'DD-0'], 2]);
+
 // ---- a repo whose slug has a space (a remote-less checkout's): its Queue opens
 mkdirSync(join(process.env.DESK_CONFIG_ROOT, 'repos', 'local__my app-1a2b'), { recursive: true });
 writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'repos', 'local__my app-1a2b', 'config.md'),

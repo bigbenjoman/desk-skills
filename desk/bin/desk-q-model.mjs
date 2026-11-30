@@ -870,9 +870,15 @@ function lightBatch(c, repoName, batch, limits) {
 // work finished. A ticket stays counted until the day ends; one with no time recorded counts, as nothing
 // says it finished another day.
 export function doneToday(q, now = Date.now()) {
+  return doneTodayEntries(q, now).length;
+}
+
+// The [key, ticket] pairs doneToday counts, so the Queue's Done rows (queuePageJson) list exactly the
+// tickets its header's done figure counts.
+export function doneTodayEntries(q, now = Date.now()) {
   const day = new Date(now).toDateString();
   const today = (t) => { const at = Date.parse(t.merged_at ?? t.updated_at ?? ''); return !Number.isFinite(at) || new Date(at).toDateString() === day; };
-  return Object.values(everyTicket(q)).filter((t) => t?.state === 'done' && !prRow(t) && today(t)).length;
+  return Object.entries(everyTicket(q)).filter(([, t]) => t?.state === 'done' && !prRow(t) && today(t));
 }
 
 function loadBatch(c, repoName, batch, limits, now) {
@@ -5292,7 +5298,7 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false } = {}) {
 // state keys): ticket rows in queue order, then each counted item that is not a ticket row (a step, an
 // ask, a sign-in, …; `kind` says which) as desk-q adds them, so a count never names more than the rows
 // show: needs, follow (Checks after merge), putoff (put off with not-now, which no count includes), the
-// rest, and done, newest merge first. `need` is desk-q's WHAT IT NEEDS and `starts` / `ships` its STARTS
+// rest, and done (what the header's done figure counts: done today, archived ones included), newest merge first. `need` is desk-q's WHAT IT NEEDS and `starts` / `ships` its STARTS
 // and SHIPS; `holders` are the tickets a ready one waits for on a shared file's budget, and `behind` its
 // unmerged blockers. A repo with no batch yet has only its items, and figures only while a session's ask
 // gives it a home row.
@@ -5322,7 +5328,8 @@ export function queuePageJson(r, { now = Date.now(), checkin = false } = {}) {
       starts: startsText(b, F, x, now), ships: shipsText(F, x, now), title: summaryOf({ r: b, x }) || null,
       lane: rowLane(b, t), size: tr.size ?? null };
   };
-  const done = bs.flatMap((b) => Object.entries(b.q?.tickets ?? {}).filter(([, t]) => t.state === 'done' && !prRow(t)).map(([key, t]) => {
+  // The tickets the header's done figure counts (doneToday): done today, archived ones included.
+  const done = bs.flatMap((b) => (b.q ? doneTodayEntries(b.q, now) : []).map(([key, t]) => {
     const tr = triageOf(b, key) ?? {};
     return [String(isoOrNull(t.merged_at) ?? ''), { key, group: 'done', state: 'done', pos: null, need: '', holders: [], behind: [],
       starts: '—', ships: '—', title: tr.summary ?? null, lane: rowLane(b, t), size: tr.size ?? null }];
