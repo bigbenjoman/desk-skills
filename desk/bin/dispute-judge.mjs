@@ -20,8 +20,11 @@ const SAID_MAX = 600;
 const SEV = /^\s*(P[0-2])\s*:\s*/i;
 const SITE = /[\w@./-]+\.[A-Za-z]\w*:\d+/;
 const clip = (s, n) => { const x = String(s ?? '').trim(); return x.length > n ? `${x.slice(0, n - 2)} …` : x; };
-// A finding's words with its severity, case and spacing left out, so a dispute quoting it matches it.
-const plain = (s) => String(s ?? '').replace(SEV, '').replace(/\s+/g, ' ').trim().toLowerCase();
+// A finding's line without the list bullet reviewFindings keeps (`- src/a.ts:12 …`).
+const unbulleted = (s) => String(s ?? '').replace(/^\s*[-*•]\s+/, '');
+// A finding's words with its severity, bullet, case and spacing left out, so a dispute quoting it, with
+// or without them, matches it.
+const plain = (s) => unbulleted(String(s ?? '').replace(SEV, '')).replace(/\s+/g, ' ').trim().toLowerCase();
 const siteOf = (s) => SITE.exec(String(s ?? ''))?.[0] ?? null;
 
 // One printed marker's value: { ok: true, dispute: { finding, reasoning } } or { ok: false, why }.
@@ -81,11 +84,12 @@ export function findingOf(quoted, listed) {
 }
 
 // The disputes on ticket `t` no ruling has settled whose finding review findings `listed` still lists:
-// [{ dispute, finding }].
+// [{ dispute, finding }], the finding's text without its list bullet.
 export function pendingDisputes(t, listed) {
   const ruled = new Set((t?.rulings ?? []).map((r) => disputeKey(r.dispute)));
   return (t?.disputes ?? []).filter((d) => !ruled.has(disputeKey(d)))
-    .map((dispute) => ({ dispute, finding: findingOf(dispute.finding, listed) })).filter((x) => x.finding);
+    .map((dispute) => ({ dispute, finding: findingOf(dispute.finding, listed) })).filter((x) => x.finding)
+    .map((x) => ({ ...x, finding: { ...x.finding, text: unbulleted(x.finding.text).trim() } }));
 }
 
 // The vendor that raised a review's findings, from the reviewer that posted it (its command, or the

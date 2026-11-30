@@ -163,6 +163,7 @@ import {
   capNotes,
   collectAnswers,
 } from './briefing.mjs';
+import { callLogin } from './call-login.mjs';
 import {
   admitRun,
   priorityOf,
@@ -361,6 +362,12 @@ import {
   writeTextAtomic,
 } from './dir-lock.mjs';
 import {
+  disputesOf,
+  markersSince,
+  raisedBy,
+  ruleOn,
+} from './dispute-judge.mjs';
+import {
   considered,
   devDirsIn,
   takeRows,
@@ -398,13 +405,6 @@ import {
   recordCarry,
   recordFindings,
 } from './findings.mjs';
-import {
-  disputesOf,
-  markersSince,
-  raisedBy,
-  ruleOn,
-} from './dispute-judge.mjs';
-import { callLogin } from './call-login.mjs';
 import {
   EMPTY_SEVEN_MAX,
   EMPTY_STAGES,

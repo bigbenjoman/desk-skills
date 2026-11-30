@@ -40,7 +40,10 @@ t('a dispute names the finding with its words, severity aside', findingOf('P1:  
 t('or the one finding at its file:line, reworded', findingOf('src/a.ts:12 loops forever', [finding]), finding);
 t('two at that file:line are not guessed between', findingOf('src/a.ts:12 loops forever', [finding, { sev: 'P0', text: 'src/a.ts:12 also leaks' }]), null);
 t('a pending dispute is one with no ruling whose finding is still listed', pendingDisputes({ disputes: [dispute] }, [finding]), [{ dispute, finding }]);
-t('one ruled on is not pending', pendingDisputes({ disputes: [dispute], rulings: [{ dispute, outcome: 'uphold' }] }, [finding]), []);
+const bulleted = { sev: 'P1', text: '- src/a.ts:12 the loop never ends' };
+t('a finding reviewFindings lists with its bullet matches a dispute quoting it either way', [findingOf('P1: - src/a.ts:12 the loop never ends', [bulleted]), findingOf(dispute.finding, [bulleted])], [bulleted, bulleted]);
+t('and goes to the judge without its bullet', pendingDisputes({ disputes: [dispute] }, [bulleted]), [{ dispute, finding }]);
+t('one ruled on is not pending',pendingDisputes({ disputes: [dispute], rulings: [{ dispute, outcome: 'uphold' }] }, [finding]), []);
 t('one whose finding is gone is not pending', pendingDisputes({ disputes: [dispute] }, [{ sev: 'P1', text: 'src/b.ts:1 other' }]), []);
 
 // The judge is the other vendor; a mixed or unknown finder is Claude, so Codex judges.
