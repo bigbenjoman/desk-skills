@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { ROUTES, SCREENS } from './routes.js';
 import { TicketPage } from './ticket.jsx';
-import { NO_LOG_YET, NO_STOP, Workers, idleLine } from './workers.jsx';
+import { NO_LOG_YET, Workers, idleLine, stopOutcome } from './workers.jsx';
+
+const NO_STOP = 'To stop a worker, use /desk-reboot or the terminal. Desk has no safe stop button yet.';
 
 const NOW = new Date(2026, 10, 28, 10, 2, 0).getTime();
 const iso = (msAgo) => new Date(NOW - msAgo).toISOString();
@@ -123,11 +125,106 @@ describe('the Workers grid', () => {
       .toBe('No worker is running. 1 ticket is ready in desk-skills and 3 in studia-web.');
   });
 
-  it('AC13: the grid has no Stop button and says how to stop a worker', async () => {
-    grid();
+  it('DS-743 AC4: each tile that is not stuck has Stop…, and the old no-stop line is gone', async () => {
+    grid({ workers: [worker('DS-676'), worker('DS-677', { idle_passes: 2, log_at: iso(14 * 60e3) }), worker('base-main', { base_fix: true })], ready: [], next_pass_at: null });
+    await screen.findByText('DS-677');
+    const stopOn = (key) => within(document.querySelector(`[data-worker="${key}"]`)).queryByRole('button', { name: 'Stop…' });
+    expect([!!stopOn('DS-676'), !!stopOn('DS-677'), !!stopOn('base-main')]).toEqual([true, false, false]);
+    expect(screen.queryByText(NO_STOP)).toBeNull();
+  });
+
+  it('DS-743 AC2: a tile\'s Stop and hold that exits 0 shows the tile held, with when and its stage', async () => {
+    const s = grid();
     await screen.findByText('DS-682');
-    expect(screen.queryByRole('button', { name: /stop/i })).toBeNull();
-    expect(screen.getByText(NO_STOP).textContent).toBe('To stop a worker, use /desk-reboot or the terminal. Desk has no safe stop button yet.');
+    const ok = { exit: 0, stdout: 'DS-676 stopped: its worker (pid 48213) ended; committed as 3f9a2c1d8e04 on feat/DS-676-x; DS-676 is held, and starts again only once you let it (needs-you: start)\n', stderr: '',
+      before: { state: 'running', held: false, stage: '4/9 verify', at: null }, after: { state: 'parked', held: true, stage: '4/9 verify', at: at(10, 14) } };
+    s.get.mockImplementation(async (url, o) => (url.endsWith('/stop') && o?.method === 'POST' ? json(ok) : url === '/api/workers' ? json({ workers: SEVEN.slice(1), ready: [], next_pass_at: null }) : json({}, 404)));
+    const tile = document.querySelector('[data-worker="DS-676"]');
+    fireEvent.click(within(tile).getByRole('button', { name: 'Stop…' }));
+    await act(async () => { fireEvent.click(within(tile).getByRole('button', { name: 'Stop and hold' })); });
+    const held = await screen.findByText('held by you at 10:14 · 4/9 Verify');
+    expect(held.closest('[data-worker]').dataset.worker).toBe('DS-676');
+    expect(held.closest('[data-worker]').hasAttribute('data-held')).toBe(true);
+    expect(within(tile).getByText('◆ held')).toBeTruthy();
+    expect(within(tile).getByText('Stopped at 10:14. DS-676 is held.')).toBeTruthy();
+    expect(s.get.mock.calls.filter(([u]) => u === '/api/workers').length).toBeGreaterThan(1);
+  });
+});
+
+describe('stopping a worker', () => {
+  const stopped = (res) => {
+    const s = focused();
+    s.get.mockImplementation(async (url, o) => (url.endsWith('/stop') && o?.method === 'POST' ? json(res, res.exit === 0 ? 200 : res.exit === 11 ? 409 : 500)
+      : url === '/api/workers' ? json({ workers: [worker('DS-676')], ready: [], next_pass_at: null }) : json({}, 404)));
+    return s;
+  };
+
+  it('AC1: Stop worker… opens an inline confirm on Keep running; Stop and hold posts the stop and shows its output as written', async () => {
+    const out = 'DS-676 stopped: its worker (pid 48213) ended; committed as 3f9a2c1d8e04 on feat/DS-676-x; DS-676 is held, and starts again only once you let it (needs-you: start)';
+    const s = stopped({ exit: 0, stdout: `${out}\n`, stderr: '', before: { state: 'running', held: false, stage: '4/9 verify' }, after: { state: 'parked', held: true, stage: '4/9 verify', at: at(10, 14) } });
+    await screen.findByText('Reading its log…');
+    await screen.findByText(/running$/);
+    fireEvent.click(screen.getByRole('button', { name: 'Stop worker…' }));
+    const confirm = screen.getByRole('group', { name: 'Stop DS-676' });
+    expect(within(confirm).getByText('Stop DS-676 and hold it?')).toBeTruthy();
+    expect(document.activeElement.textContent).toBe('Keep running');
+    expect(confirm.textContent).toContain('Runs: queue.mjs stop DS-676');
+    expect(s.get.mock.calls.some(([u]) => u.endsWith('/stop'))).toBe(false);
+    await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Stop and hold' })); });
+    const posts = s.get.mock.calls.filter(([u]) => u.endsWith('/stop'));
+    expect(posts.map(([u, o]) => [u, o.method, o.body])).toEqual([[`/api/repos/${SLUG}/tickets/DS-676/stop`, 'POST', '{}']]);
+    expect((await screen.findByText(out)).tagName).toBe('PRE');
+    expect(screen.getByText('Stopped at 10:14. DS-676 is held.')).toBeTruthy();
+    expect(screen.getByText("It's in Needs you. Answer it with start to resume.")).toBeTruthy();
+  });
+
+  it('AC2: the live view\'s state line shows it held once the stop exits 0', async () => {
+    stopped({ exit: 0, stdout: 'x\n', stderr: '', before: { state: 'running', held: false, stage: '4/9 verify' }, after: { state: 'parked', held: true, stage: '4/9 verify', at: at(10, 14) } });
+    await screen.findByText(/running$/);
+    fireEvent.click(screen.getByRole('button', { name: 'Stop worker…' }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Stop and hold' })); });
+    expect((await screen.findByText(/◆ held/)).closest('[data-state-line]').textContent).toBe('◆ held held by you at 10:14 · 4/9 Verify');
+    expect(screen.queryByText(/● running/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Stop worker…' })).toBeNull();
+  });
+
+  it('AC3: a stop that exits 11 with its state unchanged shows the refusal as written beside the button, and nothing reads as stopped', async () => {
+    const refusal = "queue: DS-676's worker has already printed AUTOPILOT_DONE, so the next pass records it done and stops its session: nothing was changed";
+    stopped({ exit: 11, stdout: '', stderr: `${refusal}\n`, before: { state: 'running', held: false, stage: '4/9 verify' }, after: { state: 'running', held: false, stage: '4/9 verify', at: null } });
+    await screen.findByText(/running$/);
+    fireEvent.click(screen.getByRole('button', { name: 'Stop worker…' }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Stop and hold' })); });
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByText('queue.mjs stop refused (exit 11)')).toBeTruthy();
+    expect(alert.querySelector('[data-stop-out]').textContent).toBe(refusal);
+    expect(within(alert).getByText('Nothing was changed. The Workers list is current.')).toBeTruthy();
+    expect(alert.closest('section[aria-label="Actions"]').querySelector('button').textContent).toBe('Stop worker…');
+    expect(screen.queryByText(/held/)).toBeNull();
+    expect(screen.queryByText(/^Stopped/)).toBeNull();
+    expect(screen.getByText(/running$/)).toBeTruthy();
+  });
+
+  it('Esc and Keep running close the confirm and post nothing', async () => {
+    const s = stopped({ exit: 0 });
+    await screen.findByText(/running$/);
+    fireEvent.click(screen.getByRole('button', { name: 'Stop worker…' }));
+    fireEvent.keyDown(screen.getByRole('group', { name: 'Stop DS-676' }), { key: 'Escape' });
+    expect(screen.queryByRole('group', { name: 'Stop DS-676' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop worker…' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Keep running' }));
+    expect(screen.queryByRole('group', { name: 'Stop DS-676' })).toBeNull();
+    expect(s.get.mock.calls.some(([u]) => u.endsWith('/stop'))).toBe(false);
+  });
+
+  it('the result is picked by exit code and state, never by the output\'s wording', () => {
+    const running = { state: 'running', held: false, stage: '4/9 verify', at: null };
+    const heldAt = { state: 'parked', held: true, stage: '4/9 verify', at: at(10, 14) };
+    expect(stopOutcome('DS-676', { exit: 11, stdout: 'DS-676 stopped: … not committed: boom', stderr: '', before: running, after: heldAt })).toMatchObject({ title: "DS-676's worker has ended, but not cleanly", state: '◆ held', note: 'Any uncommitted work is still in its worktree.', held: true });
+    expect(stopOutcome('DS-676', { exit: 11, stdout: 'DS-676 stopped', stderr: '', before: running, after: running })).toMatchObject({ title: 'queue.mjs stop refused (exit 11)', held: false });
+    expect(stopOutcome('DS-676', { exit: 2, stdout: '', stderr: 'queue: no such ticket in the queue: DS-676. Nothing was changed\n', before: running, after: { state: null, held: false } }))
+      .toMatchObject({ title: 'DS-676 is no longer in the queue', out: 'queue: no such ticket in the queue: DS-676. Nothing was changed', note: 'It may have finished. The Workers list is current.' });
+    expect(stopOutcome('DS-676', { error: { code: 'running', message: 'DS-676 is not running in desk-skills, so nothing was stopped.' } })).toMatchObject({ title: 'DS-676 is not running in desk-skills, so nothing was stopped.', held: false });
+    expect(stopOutcome('DS-676', null).held).toBe(false);
   });
 });
 
@@ -304,11 +401,11 @@ describe('a worker\'s live view', () => {
     expect(screen.getByText(NO_LOG_YET)).toBeTruthy();
   });
 
-  it('AC13: the live view has no Stop button and says how to stop a worker', async () => {
+  it('DS-743 AC4: the live view offers Stop worker… and no longer says Desk has no stop button', async () => {
     focused();
-    await screen.findByText('Reading its log…');
-    expect(screen.queryByRole('button', { name: /stop/i })).toBeNull();
-    expect(screen.getByText(NO_STOP)).toBeTruthy();
+    await screen.findByText(/running$/);
+    expect(screen.getByRole('button', { name: 'Stop worker…' })).toBeTruthy();
+    expect(screen.queryByText(NO_STOP)).toBeNull();
   });
 });
 
@@ -323,7 +420,7 @@ describe('the ticket page\'s Live tab', () => {
     expect(s.streams.map((e) => e.url)).toEqual([`/api/events?watch=${encodeURIComponent(ID)}`]);
     s.send('backfill', { key: ID, round: 1, log_at: iso(4000), events: [tool('t1', 'Edit', 'skills/desk-pr/scripts/stitch.mjs')] });
     expect(document.querySelector('[data-tool="Edit"]').textContent).toContain('skills/desk-pr/scripts/stitch.mjs');
-    expect(screen.getByText(NO_STOP)).toBeTruthy();
+    expect(screen.queryByText(NO_STOP)).toBeNull();
   });
 
   it('AC12: the same key\'s Live tab in another repo shows none of the first repo\'s earlier rounds', async () => {
