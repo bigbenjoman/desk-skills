@@ -1,0 +1,320 @@
+#!/usr/bin/env node
+// The Gate 0 to 1 report: whether Phase 0 fixed the stall, from records desk already keeps. Read-only.
+//
+//   node gate-report.mjs --baseline <from>..<to> --current <from>..<to> [--cycle <s>] [--json]
+//   node gate-report.mjs --current <from>..<to> [--cycle <s>] [--json]      the window alone, no gate line
+//   desk-q gate-report …                                                    the same
+//
+// Days are local, both ends counted (cache-report.mjs rangeWindow).
+//
+// Lock wait: every run of the test lock (with-lock.sh test, tsc or a lint: the heavy pool) that ended
+// its wait in the window, from the lease log's grant and gave-up lines (leases.mjs, the wait fields
+// slot-lease.mjs writes), across every repo on this computer. A gave-up run counts the wait it gave up
+// after. Each is put under its caller's class, repair or standing (lock-priority.mjs callerClass: the
+// line's `caller`, else a worktree named as a repair's key is one), and under the repo whose root or
+// worktrees folder holds its worktree (`other` for none). Each window gives p50 and p90 by class and
+// by repo, with the lock-priority-repair and slot (broker) modes the lines record. The part of a
+// window that ran with the broker off (a line's `slot_mode` off, or, before lines carried it, a wait
+// line with no lease) is reported apart. A class with fewer than MIN_WAITS waits is too few to judge.
+//
+// False stalls: each NOT PROGRESSING flag the pass raised in the window (a ticket ledger `waiting`
+// event on `progress` with `escalated` set, pass/deadlines.mjs), judged by what its ticket did next in
+// the ledger and its stop rows (stop-row.mjs): it is false where the same worker went on to finish the
+// flagged stage (a later stage set, a handoff, the ticket done, a stop row of done or handoff) before
+// any restart (a resume, a requeue, a new spawn, a stop row of killed or failed) or a park or failure;
+// otherwise it is real, or open while nothing has followed it yet.
+//
+// The gate line (with both windows): pass when the current window's repair p90 is under one cycle,
+// the repo's autopilot pass interval (its installed supervisor's, installed.mjs installedInterval, or
+// --cycle), its standing p90 is no worse than the baseline's, and its false stalls per day are down at
+// least 90% on the baseline's. Any of those that is too few to judge makes the line too few to judge,
+// never a pass.
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as E from './desk-env.mjs';
+import { allBatches } from './batches.mjs';
+import { rangeWindow } from './cache-report.mjs';
+import { DEFAULT_PASS_INTERVAL_S, installedInterval } from './installed.mjs';
+import { leaseDir, logFile } from './leases.mjs';
+import { REPAIR_KEY } from './lock-priority.mjs';
+import { quantile } from './quantile.mjs';
+import { read as readLedger } from './ticket-ledger.mjs';
+
+export const MIN_WAITS = 20;
+export const FALSE_STALL_CUT = 0.9;
+export const CLASSES = ['repair', 'standing'];
+// The test lock's lease keys: test, tsc and a lint under tsc share the heavy pool (leases.mjs SLOTS).
+const TEST_LOCK = new Set(['test', 'tsc', 'lint']);
+const DAY_MS = 86_400_000;
+
+// ---- lock wait ---------------------------------------------------------------------------------
+// The repo slug whose root or worktrees folder holds `worktree`, `repos` [{ slug, root, worktrees }],
+// else 'other'.
+export function repoOf(worktree, repos) {
+  const w = String(worktree ?? '');
+  const inside = (d) => !!d && (w === d || w.startsWith(`${d}/`));
+  return repos.find((r) => inside(r.worktrees) || inside(r.root))?.slug ?? 'other';
+}
+
+// One lease log line as a test lock wait, or null where it is not one: { at, wait_s, caller, repo,
+// broker, priority }. `broker` is the line's slot mode, or for a line from before lines carried it,
+// `lease` where a lease carried the wait and `off` where none did. `priority` is the lever's mode, or null.
+export function waitOf(e, repos) {
+  if (e?.kind !== 'slot' || !['grant', 'gave-up'].includes(e.event) || !TEST_LOCK.has(e.key)) return null;
+  const at = Date.parse(e.at);
+  if (!Number.isFinite(at) || !Number.isFinite(e.wait_s) || e.wait_s < 0) return null;
+  const caller = CLASSES.includes(e.caller) ? e.caller : REPAIR_KEY.test(basename(String(e.worktree ?? ''))) ? 'repair' : 'standing';
+  return { at, wait_s: e.wait_s, caller, repo: repoOf(e.worktree, repos), broker: e.slot_mode ?? (e.id ? 'lease' : 'off'), priority: e.priority_mode ?? null };
+}
+
+// The lease log's text as test lock waits, oldest first; a line that is not JSON is skipped.
+export function waitsIn(text, repos) {
+  const out = [];
+  for (const line of String(text ?? '').split('\n')) {
+    if (!line.includes('"wait_s"')) continue;
+    let e;
+    try { e = JSON.parse(line); } catch { continue; }
+    const w = waitOf(e, repos);
+    if (w) out.push(w);
+  }
+  return out;
+}
+
+// p50 and p90 of `waits`' seconds, and their count: { n, p50, p90, tooFew }.
+export function waitStats(waits) {
+  const xs = waits.map((w) => w.wait_s);
+  return { n: xs.length, p50: quantile(xs, 0.5), p90: quantile(xs, 0.9), tooFew: xs.length < MIN_WAITS };
+}
+
+const countBy = (xs, f) => xs.reduce((m, x) => { const k = f(x) ?? 'not recorded'; m[k] = (m[k] ?? 0) + 1; return m; }, {});
+
+// One part of a window's waits: stats by class, and by repo and class, and the modes its lines record.
+export function waitPart(waits) {
+  const byClass = (ws) => Object.fromEntries(CLASSES.map((c) => [c, waitStats(ws.filter((w) => w.caller === c))]));
+  const repos = [...new Set(waits.map((w) => w.repo))].sort();
+  return {
+    classes: byClass(waits),
+    repos: Object.fromEntries(repos.map((r) => [r, byClass(waits.filter((w) => w.repo === r))])),
+    modes: { broker: countBy(waits, (w) => w.broker), priority: countBy(waits, (w) => w.priority) },
+  };
+}
+
+// A window's waits ({ from, to } in ms, `to` exclusive): all of them, and the broker-off part and the
+// rest apart.
+export function lockWaits(waits, { from, to }) {
+  const inside = waits.filter((w) => w.at >= from && w.at < to);
+  return { all: waitPart(inside), off: waitPart(inside.filter((w) => w.broker === 'off')), on: waitPart(inside.filter((w) => w.broker !== 'off')) };
+}
+
+// ---- false stalls ------------------------------------------------------------------------------
+// What a ticket's later record says about a flag: 'false' (it finished the stage first), 'real' (a
+// restart, a park or a failure came first), or null (nothing decides it). `stage` is the flag's.
+function ledgerVerdict(ev, stage) {
+  const f = ev.type === 'legacy_set' ? ev.data?.fields ?? {} : {};
+  switch (ev.type) {
+    case 'legacy_set':
+      if (f.resume != null && f.resume !== false) return 'real';
+      if (f.handoff === 'pending') return 'false';
+      if (f.stage != null && String(f.stage) !== String(stage)) return 'false';
+      return null;
+    case 'finished': return 'false';
+    case 'spawned': case 'requeued': case 'parked': case 'failed': return 'real';
+    default: return null;
+  }
+}
+const STOP_VERDICT = { done: 'false', handoff: 'false', killed: 'real', failed: 'real', parked: 'real' };
+const stopVerdict = (row) => (row.reaped === true ? 'real' : STOP_VERDICT[row.class] ?? null);
+
+// Every NOT PROGRESSING flag in ledger `events` (oldest first), each judged against the events after it
+// and `stops` (stop rows, each with its ticket as `key`): [{ key, stage, at, verdict: false | real | open }].
+// A flag is one wait's escalation, counted once however often the wait is written after it.
+export function stallFlags(events, stops = []) {
+  const flags = [];
+  const seen = new Set();
+  events.forEach((ev, i) => {
+    const d = ev.data ?? {};
+    if (ev.type !== 'waiting' || d.on !== 'progress' || typeof d.escalated !== 'string') return;
+    const at = Date.parse(d.escalated);
+    const id = `${ev.key}\0${d.escalated}`;
+    if (!Number.isFinite(at) || seen.has(id)) return;
+    seen.add(id);
+    let verdict = null, when = Infinity;
+    for (const later of events.slice(i + 1)) {
+      if (later.key !== ev.key) continue;
+      const v = ledgerVerdict(later, d.stage);
+      if (v) { verdict = v; when = Date.parse(later.at); break; }
+    }
+    // A stop row of the ticket's after the flag, where it comes before the ledger's word on it.
+    const row = stops.filter((s) => s.key === ev.key && Date.parse(s.at) > at && stopVerdict(s)).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))[0];
+    if (row && !(Date.parse(row.at) >= when)) verdict = stopVerdict(row);
+    flags.push({ key: ev.key, stage: d.stage ?? null, at, verdict: verdict ?? 'open' });
+  });
+  return flags;
+}
+
+// A window's flags ({ from, to }): how many were raised in it, false, real and open, and false per day.
+export function falseStalls(flags, { from, to }) {
+  const inside = flags.filter((f) => f.at >= from && f.at < to);
+  const n = (v) => inside.filter((f) => f.verdict === v).length;
+  const days = (to - from) / DAY_MS;
+  return { flags: inside.length, false: n('false'), real: n('real'), open: n('open'), perDay: days > 0 ? n('false') / days : null };
+}
+
+// ---- the gate ----------------------------------------------------------------------------------
+// The gate's verdict from the baseline's and the current window's figures and one cycle's seconds:
+// { verdict: pass | fail | too few to judge, checks: [{ name, verdict, text }] }.
+export function gate({ baseline, current, cycleS }) {
+  const fmt = secs;
+  const repair = current.locks.all.classes.repair;
+  const standing = current.locks.all.classes.standing, was = baseline.locks.all.classes.standing;
+  const stall = current.stalls, wasStall = baseline.stalls;
+  const checks = [
+    repair.tooFew
+      ? { name: 'repair', verdict: 'too few', text: `repair lock wait: ${repair.n} waits, too few to judge` }
+      : { name: 'repair', verdict: repair.p90 < cycleS ? 'pass' : 'fail', text: `repair lock wait p90 ${fmt(repair.p90)} ${repair.p90 < cycleS ? 'is under' : 'is not under'} one cycle (${fmt(cycleS)})` },
+    standing.tooFew || was.tooFew
+      ? { name: 'standing', verdict: 'too few', text: `standing lock wait: ${standing.n} waits now, ${was.n} in the baseline, too few to judge` }
+      : { name: 'standing', verdict: standing.p90 <= was.p90 ? 'pass' : 'fail', text: `standing lock wait p90 ${fmt(standing.p90)} against ${fmt(was.p90)} in the baseline${standing.p90 <= was.p90 ? '' : ', worse'}` },
+    !wasStall.false
+      ? { name: 'false stalls', verdict: 'too few', text: 'false stalls: none in the baseline to cut, too few to judge' }
+      : (() => {
+        const cut = 1 - stall.perDay / wasStall.perDay;
+        return { name: 'false stalls', verdict: cut >= FALSE_STALL_CUT ? 'pass' : 'fail',
+          text: `false stalls ${perDay(stall.perDay)} against ${perDay(wasStall.perDay)} in the baseline, ${cut >= 0 ? `down ${Math.floor(cut * 100)}%` : `up ${Math.floor(-cut * 100)}%`} (pass at ${FALSE_STALL_CUT * 100}%)` };
+      })(),
+  ];
+  const verdict = checks.some((c) => c.verdict === 'fail') ? 'fail' : checks.some((c) => c.verdict === 'too few') ? 'too few to judge' : 'pass';
+  return { verdict, checks };
+}
+
+// ---- reading the records -----------------------------------------------------------------------
+// Every configured repo as { slug, root, worktrees, ledger, states }: its dirs (desk-env repoDirs), its
+// ledger's folder beside its standing queue, and every batch's state folder, archived ones included.
+export function configuredRepoRecords() {
+  return E.configuredRepos().map(({ slug }) => {
+    const { root, worktrees } = E.repoDirs(slug);
+    let states = [];
+    try { states = allBatches(slug).map((b) => b.state); } catch { /* no batches */ }
+    return { slug, root, worktrees, ledger: dirname(E.batchPaths(slug).queue), states };
+  });
+}
+
+// Every stop row under the state folders `states`, each with its ticket as `key`.
+export function stopRows(states) {
+  const out = [];
+  for (const s of states) {
+    const dir = join(s, 'workers');
+    let names = [];
+    try { names = readdirSync(dir).filter((f) => f.endsWith('.stops.jsonl')); } catch { continue; }
+    for (const f of names) {
+      let text = '';
+      try { text = readFileSync(join(dir, f), 'utf8'); } catch { continue; }
+      const key = f.slice(0, -'.stops.jsonl'.length);
+      for (const line of text.split('\n')) {
+        try { const r = JSON.parse(line); if (r && typeof r === 'object') out.push({ ...r, key }); } catch { /* a cut line */ }
+      }
+    }
+  }
+  return out;
+}
+
+// The records the report reads: { waits, flags, unread } with `unread` the repos whose ledger has none.
+export function gather({ repos = configuredRepoRecords(), dir = leaseDir() } = {}) {
+  let text = '';
+  try { text = readFileSync(logFile(dir), 'utf8'); } catch { /* no log: no waits */ }
+  const waits = waitsIn(text, repos);
+  const flags = [], unread = [];
+  for (const r of repos) {
+    if (!existsSync(join(r.ledger, 'ledger'))) { unread.push(r.slug); continue; }
+    let events = [];
+    try { events = readLedger(r.ledger).events; } catch { unread.push(r.slug); continue; }
+    flags.push(...stallFlags(events, stopRows(r.states)).map((f) => ({ ...f, repo: r.slug })));
+  }
+  return { waits, flags, unread };
+}
+
+// One cycle: `given` seconds, else the installed supervisor's interval for `slug`, else the default.
+export function cycleOf(slug, given = null, read = installedInterval) {
+  if (given != null) return { s: given, from: '--cycle' };
+  let v = null;
+  try { v = Number(read(slug)); } catch { /* not installed */ }
+  return Number.isFinite(v) && v > 0 ? { s: v, from: `the supervisor's pass interval for ${slug}` }
+    : { s: DEFAULT_PASS_INTERVAL_S, from: `the default pass interval: no supervisor is installed for ${slug}` };
+}
+
+// ---- text --------------------------------------------------------------------------------------
+export const secs = (s) => (s == null ? '-' : s < 120 ? `${Math.round(s)}s` : `${(s / 60).toFixed(1)}m`);
+const perDay = (x) => (x == null ? '-' : `${x.toFixed(2)}/day`);
+const statText = (c, st) => `${c} ${st.n} waits${st.n ? `, p50 ${secs(st.p50)}, p90 ${secs(st.p90)}` : ''}${st.tooFew ? ', too few to judge' : ''}`;
+const modesText = (m) => Object.entries(m).sort().map(([k, n]) => `${k} ${n}`).join(', ');
+
+function partLines(name, p) {
+  const n = CLASSES.reduce((s, c) => s + p.classes[c].n, 0);
+  if (!n) return [`  ${name}: no waits`];
+  return [`  ${name}: ${CLASSES.map((c) => statText(c, p.classes[c])).join('; ')}`,
+    `    modes: lock-priority-repair ${modesText(p.modes.priority)}; broker ${modesText(p.modes.broker)}`,
+    ...Object.entries(p.repos).map(([r, cs]) => `    ${r}: ${CLASSES.map((c) => statText(c, cs[c])).join('; ')}`)];
+}
+
+const dayOf = (ms) => E.localDay(ms);
+export function windowText(name, w, figures) {
+  const { locks, stalls } = figures;
+  return [`${name} ${dayOf(w.from)}..${dayOf(w.to - 1)}`,
+    '  lock wait (the test lock):',
+    ...partLines('broker on', locks.on).map((l) => `  ${l}`),
+    ...partLines('broker off', locks.off).map((l) => `  ${l}`),
+    `  NOT PROGRESSING flags: ${stalls.flags}, false stalls ${stalls.false} (${perDay(stalls.perDay)}), real ${stalls.real}, not yet decided ${stalls.open}`].join('\n');
+}
+
+export function figuresOf(records, w) {
+  return { locks: lockWaits(records.waits, w), stalls: falseStalls(records.flags, w) };
+}
+
+export function reportText({ windows, records, cycle }) {
+  const out = [`gate report: one cycle is ${secs(cycle.s)} (${cycle.from})`];
+  if (records.unread.length) out.push(`no ticket ledger to read flags from: ${records.unread.join(', ')}`);
+  const figs = windows.map((w) => figuresOf(records, w));
+  windows.forEach((w, i) => out.push('', windowText(w.name, w, figs[i])));
+  if (windows.length === 2) {
+    const g = gate({ baseline: figs[0], current: figs[1], cycleS: cycle.s });
+    out.push('', `gate 0 to 1: ${g.verdict.toUpperCase()} — ${g.checks.map((c) => `${c.text}: ${c.verdict}`).join('; ')}`);
+  }
+  return out.join('\n');
+}
+
+// ---- CLI ---------------------------------------------------------------------------------------
+export const USAGE = 'usage: gate-report.mjs [--baseline <from>..<to>] --current <from>..<to> [--cycle <s>] [--json]';
+// The windows and cycle argv names: { windows, cycle } or null on a usage error.
+export function parseArgs(argv) {
+  const opt = (k) => { const i = argv.indexOf(k); return i < 0 ? undefined : argv[i + 1] ?? ''; };
+  const known = new Set(['--baseline', '--current', '--cycle', '--json']);
+  for (let i = 0; i < argv.length; i += 1) {
+    if (!known.has(argv[i])) return null;
+    if (argv[i] !== '--json') i += 1;
+  }
+  if (opt('--current') === undefined) return null;
+  const windows = [...(opt('--baseline') !== undefined ? [rangeWindow('baseline', opt('--baseline'))] : []), rangeWindow('current', opt('--current'))];
+  if (!windows.every(Boolean)) return null;
+  const c = opt('--cycle');
+  if (c !== undefined && !/^[1-9]\d*$/.test(c)) return null;
+  return { windows, cycle: c === undefined ? null : Number(c), json: argv.includes('--json') };
+}
+
+export function cli(argv, { out = console.log, err = console.error } = {}) {
+  const a = parseArgs(argv);
+  if (!a) { err(USAGE); return 2; }
+  const records = gather();
+  const cycle = cycleOf(E.repoSlug(), a.cycle);
+  if (a.json) {
+    const figs = a.windows.map((w) => ({ ...w, ...figuresOf(records, w) }));
+    out(JSON.stringify({ cycle, unread: records.unread, windows: figs,
+      ...(figs.length === 2 ? { gate: gate({ baseline: figs[0], current: figs[1], cycleS: cycle.s }) } : {}) }, null, 2));
+  } else out(reportText({ windows: a.windows, records, cycle }));
+  return 0;
+}
+
+const isMain = (() => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+})();
+if (isMain) process.exitCode = cli(process.argv.slice(2));
