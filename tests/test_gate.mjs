@@ -257,15 +257,22 @@ const notesOf = (n) => header + Array.from({ length: n }, (_, i) => `- [X-${i + 
 const P = '/state/batch-notes.md';
 t('DS-362 AC3 notes below the cap unchanged', capNotes(notesOf(3), P, 1000), notesOf(3));
 const at = notesOf(20);
-t('DS-362 AC3 notes exactly at the cap unchanged', capNotes(at, P, at.length), at);
+t('DS-362 AC3 notes exactly at the cap unchanged', capNotes(at, P, Buffer.byteLength(at)), at);
 const cut = capNotes(notesOf(600), P, 4000);
 t('DS-362 AC1 notes above the cap cut within it', cut.length <= 4000, true);
 t('DS-362 AC2 the header kept', cut.startsWith(header), true);
 t('DS-362 AC2 the newest entry kept', cut.includes('- [X-600] note 600 '), true);
 t('DS-362 AC2 the oldest entry cut', cut.includes('- [X-1] note 1 '), false);
-t('DS-362 AC2 the full file named', cut.trimEnd().endsWith(`every note is in ${P}: grep it]`), true);
-t('DS-362 a header over the cap is cut within it', capNotes(`${'x'.repeat(5000)}\n- [X-1] y\n`, P, 1000).length <= 1000, true);
-t('DS-362 MAX_NOTES is the default cap', capNotes(notesOf(1000), P).length <= MAX_NOTES, true);
+t('DS-362 AC2 the full file named', cut.trimEnd().endsWith('every note is in batch-notes.md in the batch\'s state directory (desk-env paths prints it as DESK_STATE): grep it]'), true);
+t('DS-362 a header over the cap is cut within it', Buffer.byteLength(capNotes(`${'x'.repeat(5000)}\n- [X-1] y\n`, P, 1000)) <= 1000, true);
+t('DS-362 MAX_NOTES is the default cap', Buffer.byteLength(capNotes(notesOf(1000), P)) <= MAX_NOTES, true);
+// issue-1833: notes with a multi-byte header, cut under paths of every length up to 260 characters.
+const mbNotes = `# Batch notes\n\n## MEMORY — mandatory\n\n${Array.from({ length: 600 }, (_, i) => `- [X-${i + 1}] note ${i + 1} padded to a realistic length\n`).join('')}`;
+const cutAt = (n) => capNotes(mbNotes, `/${'d'.repeat(n)}/state/batch-notes.md`, 4000);
+const lens = Array.from({ length: 261 }, (_, n) => n);
+t('issue-1833 AC1 the cut is the same whatever the path\'s length', lens.every((n) => cutAt(n) === cutAt(0)), true);
+t('issue-1833 the cut is within the cap in bytes, not characters', Buffer.byteLength(cutAt(0)) <= 4000 && Buffer.byteLength(cutAt(0)) > 3900, true);
+t('issue-1833 a cut never splits a character', capNotes(`${'é'.repeat(3000)}\n- [X-1] y\n`, P, 1001).includes('�'), false);
 
 // DS-422: §4 State checks.
 const sc = (items) => JSON.stringify(parseStateChecks(items));
@@ -327,6 +334,27 @@ t('DS-503 AC1 hold-kind sorts the items it is given', gcli(['a/**: legal sign-of
 const update = readFileSync(new URL('../skills/desk-update/references/repo-drift.md', import.meta.url), 'utf8').replace(/\s+/g, ' ');
 t('DS-503 AC2 desk-update proposes a routine for each agent line hold-kind prints', /gate\.mjs hold-kind/.test(update) && /\*\*Each `agent` line gets a routine proposed\*\*/.test(update), true);
 rmSync(gtmp, { recursive: true, force: true });
+// DS-1188 AC5: a §4 Merge extra checks check holds the merge until it completed with success on the head.
+{
+  const mac = 'macOS related suites';
+  const run = (status, conclusion, id, startedAt) => ({ name: mac, workflowName: 'macOS PR', status, conclusion, startedAt,
+    detailsUrl: `https://github.com/o/r/actions/runs/${id}/job/${id}` });
+  const ok = [cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS')];
+  const X = (nodes) => G([...ok, ...nodes], { extra: [mac] });
+  t('DS-1188 AC5 an extra check that has not reported holds the merge', X([]).state, 'pending');
+  t('DS-1188 AC5 and says which', X([]).reasons.join('; '), `merge extra check "${mac}" has not reported`);
+  t('DS-1188 AC5 an extra check still running holds it', X([run('IN_PROGRESS', null, 5, '2026-11-29T10:00:00Z')]).state, 'pending');
+  t('DS-1188 AC5 a failed extra check is red', X([run('COMPLETED', 'FAILURE', 5, '2026-11-29T10:00:00Z')]).state, 'fail');
+  t('DS-1188 AC5 a cancelled extra check is red', X([run('COMPLETED', 'CANCELLED', 5, '2026-11-29T10:00:00Z')]).state, 'fail');
+  t('DS-1188 AC5 an extra check skipped on a draft does not pass: the ready run is still to come', X([run('COMPLETED', 'SKIPPED', 5, '2026-11-29T10:00:00Z')]).state, 'pending');
+  t('DS-1188 AC5 the ready run after the draft\'s skip passes', X([run('COMPLETED', 'SKIPPED', 5, '2026-11-29T10:00:00Z'), run('COMPLETED', 'SUCCESS', 6, '2026-11-29T10:05:00Z')]).state, 'pass');
+  t('DS-1188 AC5 a ready run queued after the skip still holds it', X([run('COMPLETED', 'SKIPPED', 5, '2026-11-29T10:00:00Z'), run('QUEUED', null, 6, null)]).state, 'pending');
+  t('DS-1188 AC5 a success passes', X([run('COMPLETED', 'SUCCESS', 6, '2026-11-29T10:05:00Z')]).state, 'pass');
+  t('DS-1188 an empty row adds no wait', G(ok, { extra: [] }).state, 'pass');
+  const waiver = flakyWaiver(normaliseRollup([...ok, run('COMPLETED', 'FAILURE', 5, '2026-11-29T10:00:00Z')]),
+    { required: req, extra: [mac], flaky: [{ name: mac, paths: ['nothing/**'] }], files: ['src/x.ts'] });
+  t('DS-1188 AC5 an extra check is never waived as a known flake', `${waiver?.applies} ${waiver?.reason}`, 'false required');
+}
 // DS-647: each pending check carries its run, so a check build's re-run waits only on its own run.
 {
   const g = evaluateGate([

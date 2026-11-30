@@ -11,11 +11,11 @@ import { dirname, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isHeld, STOPPED_PREFIX, stoppedHold, bareHold, bareHoldText, heldBehindOf, holdsAmong, dateHeld, badLabelText, spinePark, planPark, childDone, leftPark, LEFT_PREFIX, waitingOnMerge, waitingOnPark, lanePark, designPark, sizePark, triagePark, labelPark, personStepPark, personInputPark, blockerHold, triageGate, needsSession, neverStep, EXIT, crashShowsPerson, readQueue, readTriage, openQuestion, prStatusOf, checksRerun, failedWhy, ownPr, shippedSet, keyPattern, doneOnPr, mergedCurrent } from './batch-state.mjs';
 import { saveAnswer, collectAnswers } from './briefing.mjs';
-import { handoffTarget, openPrOf, fetchPrHead, repointToPr, writeHandback } from './handoff.mjs';
+import { handoffTarget, openPrOf, fetchPrHead, repointToPr, writeHandback, workerHeadRecord } from './handoff.mjs';
 import { notReached } from './park-words.mjs';
 import { prNames } from './recoveries.mjs';
 import { spineMerger } from './spine-check.mjs';
-import { isSpineOf, ownsSpecsOf } from './pass/shared.mjs';
+import { isSpineOf, ownsSpecsOf, runsInCloud } from './pass/shared.mjs';
 import { parseClearsWhen, describeCond, CLEARS_WHEN_FORMS, runCheck, ownDraftWhy, withQuestion, personClears } from './clears-when.mjs';
 import { recordMerge, recordEstimateMerge, ghMergedPrs, describe as describeHistory, sizeOf } from './desk-q-eta.mjs';
 import { LIVE_MS, beatFile, parseNext } from './borrow.mjs';
@@ -194,17 +194,76 @@ function refuseLeft(t, key, what) {
   throw new Error(`${key} was left in finished batch ${name} (${t.park.question}), so it is not ${what} there: move it (node queue.mjs --batch ${name} transfer ${key} standing) or drop it`);
 }
 
+// Whether ticket `t` is recorded running, paused at a usage limit in a local session (a local worker
+// on a cloud-origin PR included, as the pass reads it: runsInCloud).
+const pausedOnLimit = (t) => t.state === 'running' && !!t.usage_paused && !!t.session_id && !runsInCloud(t);
 // Whether running ticket `t` is paused at a usage limit with no worker left: a session recorded, no live
 // recorded pid, and no process running that session (workerProcs, the test stop uses). A ps that cannot be
 // read is never taken as the worker being gone.
 function pausedGone(t) {
-  if (!t.usage_paused || !t.session_id || t.location === 'cloud') return false;
+  if (!pausedOnLimit(t)) return false;
   if (t.pid != null && alive(Number(t.pid))) return false;
   try {
     const target = workerProcs(t.session_id, processRows());
     return !target.groups.length && !target.pids.length;
   } catch { return false; }
 }
+// Whether triaged ticket `t` is a worker that exited at a usage limit, waiting to resume its own session
+// (resume=usage) once that limit lifted: its worktree may hold work its session never committed.
+const waitingUsageResume = (t) => t.state === 'triaged' && t.resume === 'usage' && !!t.session_id && !runsInCloud(t);
+// What a paused worker's worktree keeps when requeue sends it to a fresh session: committed, as stop
+// commits it; but an unfinished fix try's is left as it is, so the try spawns over its interrupted
+// worker's changes at the head that worker left (pass.mjs busyWorktree), where a commit of them would
+// read as work no worker of it made and hold the try. The pass records the head a worker left
+// (worker_head) when it finds it exited; one this requeue ended live (endedLive) may have committed
+// since, so its head is recorded here. A worker that had already exited keeps the pass's record: a
+// commit made since is not its.
+function keepPaused(t, key, why) {
+  const wt = t.worktree ?? join(worktreesDir(), key);
+  if (!(t.fix && !t.fix.finished)) return commitStopped(wt, key, t.branch, why);
+  const head = endedLive?.key === key && endedLive.session === t.session_id ? workerHeadRecord(wt, t.worker_head) : null;
+  if (head) t.worker_head = head;
+  return { nothing: 'left uncommitted for its fix try, which spawns over them' };
+}
+// Ends worker processes `target` of ticket `key` for `cmd` (stop, requeue): the stop recorded first, so
+// the memory watch never reads the exit 137 its SIGKILL leaves in the worker's log as an OOM kill
+// (desk-env.mjs harmStep); a record that cannot be written stops nothing. -> endProcs's result; throws
+// when a process outlives SIGKILL.
+function endWorker(key, target, cmd) {
+  const pids = targetPids(target, processRows());
+  try { recordStop(stateDir(), { key, at: Date.now(), pids }); } catch (e) { console.error(`queue.mjs ${cmd} ${key}: the stop could not be recorded for the memory watch (${e.message}), so it may read the ended worker as killed for memory and hold spawns for 10m`); }
+  const ended = endProcs(target, { graceMs: STOP_GRACE_MS });
+  if (ended.left.length) throw new Error(`${key}'s worker did not end: pid ${ended.left.join(', ')} still alive after SIGTERM and SIGKILL. Nothing in the queue was changed`);
+  return ended;
+}
+// The pass lock, held until this process exits (after the save), so no pass starts meanwhile and
+// resumes the old session over a requeue that sends it to a new worker. Never waited for under the
+// queue lock, which a pass may be waiting on: a pass running now refuses it. One that ran this requeue
+// itself (or this process, taking it earlier) holds it. -> true when held.
+function holdPassLock(key) {
+  const holder = tryLockFile(join(stateDir(), 'orchestrator.lock'), { by: `queue.mjs requeue ${key}` });
+  return holder === true || holder === process.ppid || holder === process.pid;
+}
+// requeue --end-paused, before the queue lock as stop's ending is: a running ticket paused at a usage
+// limit whose session still has a process has that process ended (endWorker), so the requeue below finds
+// its worker gone, commits its worktree and sends it to a fresh session. pass.mjs runs it to move a
+// worker off the login new sessions start on. The pass lock is taken before the ticket is read, so no
+// pass resumes the session between the read and the signal. Anything else is left to the requeue's own
+// checks.
+function endPaused(key) {
+  const first = readQueue(QUEUE).tickets?.[key];
+  if (!first || !pausedOnLimit(first) || pausedGone(first)) return;
+  if (!holdPassLock(key)) throw new Error(`${key} is paused at a usage limit, but a pass is running now and may resume it: requeue it again once the pass has finished. Nothing was changed`);
+  const t = readQueue(QUEUE).tickets?.[key];
+  if (!t || !pausedOnLimit(t) || t.session_id !== first.session_id) return;
+  let target;
+  try { target = workerProcs(t.session_id, processRows()); } catch (e) { throw new Error(`${key}'s worker processes could not be read (${e.message}), so nothing was ended. Nothing was changed`); }
+  if (!target.groups.length && !target.pids.length) return;
+  endWorker(key, target, 'requeue');
+  endedLive = { key, session: t.session_id };
+}
+// The paused worker endPaused ended live this run, as { key, session }, or null.
+let endedLive = null;
 
 // A ticket still recorded running whose worker has exited on a park, before a pass harvested it:
 // { question, since, stage, markers, notes } from its log (its DESK_FINDING lines among the markers), or null. Its worker is gone when a recorded
@@ -369,15 +428,18 @@ function requeue(q, key, { handedBack = false } = {}) {
     // resume on its own login, and stop finds nothing to end. The person sends it to a fresh worker on
     // whichever login the next spawn picks, its worktree committed first as stop commits it.
     if (!p && pausedGone(t)) {
-      // The pass lock, held until this process exits (after the save), so no pass starts meanwhile and
-      // resumes the old session over this requeue. Never waited for under the queue lock, which a pass
-      // may be waiting on: a pass running now refuses it. One that ran this requeue itself holds it.
-      const holder = tryLockFile(join(stateDir(), 'orchestrator.lock'), { by: `queue.mjs requeue ${key}` });
-      if (holder !== true && holder !== process.ppid) throw new Error(`${key} is paused at a usage limit with no worker process, but a pass is running now and may resume it: requeue it again once the pass has finished`);
-      pausedWip = commitStopped(t.worktree ?? join(worktreesDir(), key), key, t.branch, 'its worker, paused at a usage limit, was gone and queue.mjs requeue sent it to a new one');
-    } else if (!p && t.usage_paused && t.session_id && t.location !== 'cloud') {
+      if (!holdPassLock(key)) throw new Error(`${key} is paused at a usage limit with no worker process, but a pass is running now and may resume it: requeue it again once the pass has finished`);
+      pausedWip = keepPaused(t, key, 'its worker, paused at a usage limit, was gone and queue.mjs requeue sent it to a new one');
+    } else if (!p && pausedOnLimit(t)) {
       throw new Error(`${key} is paused at a usage limit, but its worker is still live (a process runs its session ${t.session_id}, or none could be checked): stop it first (queue.mjs stop ${key}), or it gets a second one`);
     } else if (!p) throw new Error(`${key} is running: stop its worker first, or it gets a second one`);
+  }
+  // One that exited at a usage limit and waits to resume its own session: its worktree committed the
+  // same way, as a fresh session takes over from it.
+  const resumeWaited = waitingUsageResume(t);
+  if (resumeWaited) {
+    if (!holdPassLock(key)) throw new Error(`${key} waits to resume its session after a usage limit, but a pass is running now and may resume it: requeue it again once the pass has finished`);
+    pausedWip = keepPaused(t, key, 'its worker, which exited at a usage limit, was waiting to resume and queue.mjs requeue sent it to a new one');
   }
   if (t.state === 'running' && p) {
     calls = workerCalls(p.markers, { ticket: key, run: t.session_id, repo: ghRepo(), pr: null });
@@ -454,6 +516,8 @@ function requeue(q, key, { handedBack = false } = {}) {
     handoff: fromStage ? 'pending' : null,
     // Done by another's PR no longer, once sent back for work of its own.
     spine_check: null, spec_check: null, approved: null, approved_at: null, done_by: null,
+    // Its priority holds (pass.mjs, spawn-order.mjs timedPriorityHold) start over, released ones too.
+    priority_holds: null,
     // A red-base repair the pass closed as needless is owed its own work again, so what it commits next is pushed.
     ...(t.closed_superseded ? { closed_superseded: null } : {}),
     // A cloud ticket with no PR from its session starts a new one: the old session, abandoned when it was
@@ -472,7 +536,7 @@ function requeue(q, key, { handedBack = false } = {}) {
   }
   save(q);
   if (pausedWip?.error) process.exitCode = EXIT.SHOW_PERSON;
-  const wip = !pausedWip ? '' : `; its worker, paused at a usage limit, was gone: its work so far is ${keptText(pausedWip)}, and a new worker starts on whichever login the next spawn picks`;
+  const wip = !pausedWip ? '' : `; its worker, ${resumeWaited ? 'waiting to resume after a usage limit' : 'paused at a usage limit, was gone'}: its work so far is ${keptText(pausedWip)}, and a new worker starts on whichever login the next spawn picks`;
   return `${key} requeued: ${placed}${wip}${harvested}${repointed}${pending.length ? `; held behind ${pending.join(', ')} until they merge` : ''}${fromStage ? `; it starts again at Stage ${fromStage}, where its last session was handed off` : ''}${bumped}${moved.length ? `; moved aside: ${moved.join(', ')}` : ''}${undrafted}`;
 }
 
@@ -626,12 +690,7 @@ function stop(key) {
     round = lines.slice(lines.findLastIndex((l) => l.startsWith('{"type":"desk_spawn"')) + 1).join('\n');
   } catch { /* no log: the stage recorded on the ticket */ }
   if (workerMarkers(round).some(([k]) => k === 'AUTOPILOT_DONE')) throw new Error(`${key}'s worker has already printed AUTOPILOT_DONE, so the next pass records it done and stops its session: nothing was changed`);
-  // Recorded before any signal goes, so the memory watch never reads the exit 137 its SIGKILL leaves in
-  // the worker's log as an OOM kill (desk-env.mjs harmStep); a record that cannot be written stops nothing.
-  const pids = targetPids(target, processRows());
-  try { recordStop(stateDir(), { key, at: Date.now(), pids }); } catch (e) { console.error(`queue.mjs stop ${key}: the stop could not be recorded for the memory watch (${e.message}), so it may read the stopped worker as killed for memory and hold spawns for 10m`); }
-  const ended = endProcs(target, { graceMs: STOP_GRACE_MS });
-  if (ended.left.length) throw new Error(`${key}'s worker did not end: pid ${ended.left.join(', ')} still alive after SIGTERM and SIGKILL. Nothing in the queue was changed`);
+  const ended = endWorker(key, target, 'stop');
   const wt = t.worktree ?? join(worktreesDir(), key);
   const c = commitStopped(wt, key, t.branch);
   const at = new Date().toISOString();
@@ -981,6 +1040,8 @@ const WRITES = ['init', 'add', 'adopt', 'admit', 'hold', 'set', 'local', 'set-ba
 
 try {
 if (!Object.hasOwn(QUEUE_COMMANDS, cmd ?? '')) throw new Error(unknownQueueCommand(cmd));
+// requeue --end-paused ends a paused worker's live process first (endPaused), outside the queue lock.
+if (cmd === 'requeue' && args.includes('--end-paused') && args[0] && existsSync(QUEUE)) endPaused(args[0]);
 if (cmd === 'requeue' && args[0] && existsSync(QUEUE)) {
   const t = readQueue(QUEUE).tickets?.[args[0]];
   if (t?.state === 'running') exitedPark = { key: args[0], session: t.session_id ?? null, park: exitedOnPark(t) };
@@ -1369,7 +1430,7 @@ switch (cmd) {
 
   case 'requeue': {
     const [key] = args;
-    if (!key) throw new Error('usage: queue.mjs requeue <TICKET>');
+    if (!key || key.startsWith('--')) throw new Error('usage: queue.mjs requeue <TICKET> [--end-paused]');
     console.log(requeue(q, key));
     break;
   }
