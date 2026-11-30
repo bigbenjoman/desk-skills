@@ -101,9 +101,7 @@ jobs:
     name: shard ${{ matrix.shard }}/${{ matrix.of }}
     needs: plan
     runs-on: ubuntu-latest
-    # On a main push test_compare_pass.sh replays every pass shell suite on both trees, one suite of
-    # about 27 minutes on its own, so a 30-minute limit cancelled shard 1 whenever a pass suite grew.
-    timeout-minutes: 45
+    timeout-minutes: 45 # main's full test_compare_pass.sh replay alone takes about 27 minutes
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
