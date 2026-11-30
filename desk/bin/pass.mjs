@@ -12,7 +12,6 @@ import {
   gateOf,
   parkFields,
   shadowLine,
-  spentThisMonth,
   usdRow,
 } from './ask-gate.mjs';
 import {
@@ -1772,7 +1771,9 @@ function shadowAskGate(t, question, log, recommended) {
   const result = gateOf({ question, fields }, {
     perCallUsd: usdRow(E.configValue('test-call-limit'), LIMIT_DEFAULTS['test-call-limit']),
     monthlyUsd: usdRow(E.configValue('test-spend-month'), LIMIT_DEFAULTS['test-spend-month']),
-    spentUsd: spentThisMonth(SPEND, Date.parse(PASS_AT)),
+    // No USD spend is recorded yet (the spend ledger is its own ticket), and the live-read log is in
+    // pounds, so the month's budget is read as unspent.
+    spentUsd: 0,
   });
   for (const u of unreadable) report.inputs.push(`${t.key}: unreadable ask-gate field (${u}), read as none`);
   if (DRY) return;

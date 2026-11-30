@@ -1,17 +1,14 @@
 // suite: ask gate (a park is the person's by the capability it names and what it spends, read in shadow)
 // layer: L1
 // covers: desk/bin/ask-gate.mjs
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { gateOf, parkFields, textGate, spentThisMonth, shadowLine, askGateMode, usdRow, LIMIT_DEFAULTS, CAPABILITIES, BEN, NOT_BEN } from '../desk/bin/ask-gate.mjs';
+import { gateOf, parkFields, textGate, shadowLine, askGateMode, usdRow, LIMIT_DEFAULTS, CAPABILITIES, BEN, NOT_BEN } from '../desk/bin/ask-gate.mjs';
 import { ROWS } from '../desk/bin/config-schema.mjs';
 import { ASK_CATEGORIES } from '../desk/bin/decisions.mjs';
-import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
-// Each repo's limits as its config rows give them (D6, revised 2026-11-29): the per-call limit, the
-// monthly budget, and what it has spent this month.
+// Each repo's limits as its config rows give them: the per-call limit, the monthly budget, and what it
+// has spent this month in USD.
 const LIMITS = {
   'ai-agents': { perCallUsd: 0.1, monthlyUsd: 5, spentUsd: 1.2 },
   'studia-zendesk': { perCallUsd: 0.25, monthlyUsd: 3, spentUsd: 0 },
@@ -89,8 +86,16 @@ t('the user-only steps are gated capabilities', ['production-migration', 'deploy
 }
 t('a paid call with no readable limits is the person\'s', gateOf({ question: 'x', fields: { usd: 0.01 } }, { perCallUsd: null, monthlyUsd: null }).gate, BEN);
 t('a free call names no limit', gateOf({ question: 'x', fields: { usd: 0, capability: 'none' } }, LIMITS['desk-skills']).gate, NOT_BEN);
-t('the worker\'s own claim alone does not make a park the person\'s', gateOf({ question: 'Which helper?', fields: { claim: 'ben' } }, LIMITS.voicepa).gate, NOT_BEN);
+{
+  const claim = gateOf({ question: 'Which helper?', fields: { claim: 'ben' } }, LIMITS.voicepa);
+  t('the worker\'s own claim alone does not make a park the person\'s: it falls back to its words', [claim.gate, claim.fallback], [NOT_BEN, true]);
+  const rec = gateOf({ question: 'The Stripe webhook test sends a live payment of £1. Go ahead?', fields: { recommended: { chose: 'run it' } } }, LIMITS['gygg-platform']);
+  t('AC4 a money park carrying only a recommendation falls back to its words, with no false positive', [rec.gate, rec.fallback, rec.textFalsePositive], [BEN, true, false]);
+}
 t('a spend exactly at the per-call limit is within it', gateOf({ question: 'x', fields: { usd: 0.25 } }, LIMITS['studia-zendesk']).gate, NOT_BEN);
+t('AC1 a call under half a cent still costs something: with no monthly budget it is the person\'s', gateOf({ question: 'x', fields: { usd: 0.004, capability: 'none' } }, LIMITS['desk-skills']).gate, BEN);
+t('AC1 a fraction of a cent over the per-call limit is over it', gateOf({ question: 'x', fields: { usd: 0.104, capability: 'none' } }, LIMITS.voicepa).gate, BEN);
+t('AC1 a sub-cent call is named to the tenth of a cent', gateOf({ question: 'x', fields: { usd: 0.004 } }, LIMITS['desk-skills']).why, '$0.004 on top of $0.00 spent this month passes the monthly budget of $0.00');
 
 // AC1: the limits come from config rows, with these defaults when a repo leaves them unset.
 const row = (id) => ROWS.find((r) => r.id === id);
@@ -100,18 +105,6 @@ t('AC1 a row\'s value is read as written', usdRow('0.25', 0.1), 0.25);
 t('AC1 an unset or TODO row is its default', [usdRow(null, 0.1), usdRow('TODO', 0.1), usdRow([], 0)], [0.1, 0.1, 0]);
 t('AC1 a row that is not a number is no allowance', usdRow('lots', 0.1), null);
 t('the rollout row is off, shadow or on, shadow unset', [askGateMode('off'), askGateMode('ON'), askGateMode(null), askGateMode('later'), row('ask-gate')?.default], ['off', 'on', 'shadow', 'shadow', 'shadow']);
-
-// What the repo has spent this month: the spend log's lines in this month, in its own units.
-{
-  const dir = scratch('ask-gate-');
-  const file = join(dir, 'live-read-spend.jsonl');
-  writeFileSync(file, [
-    { day: '2026-11-02', name: 'a', est: 0.03 }, { day: '2026-11-20', name: 'b', est: 0.04 },
-    { day: '2026-10-31', name: 'a', est: 1 }, 'not json', { day: '2026-11-03', name: 'c', est: 'n/a' },
-  ].map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join('\n'));
-  t('the month\'s spend sums this month\'s lines only', spentThisMonth(file, Date.parse('2026-11-15T12:00:00Z')), 0.07);
-  t('no spend log is nothing spent', spentThisMonth(join(dir, 'none.jsonl')), 0);
-}
 
 // AC2, AC4, AC5: the shadow line keeps both results, and says when the text was wrong or the fields missing.
 {
