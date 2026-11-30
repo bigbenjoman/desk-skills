@@ -66,6 +66,12 @@ user. One whose inputs changed is asked, with a line saying what changed since i
   checks the register when it harvests the run. While the park stays put off, each pass reads its
   `pr-head` (the branch's head on origin) and `config:<row id>` inputs again, and asks the question
   as soon as one has changed; any other input is compared only when a session asks again.
+- **A park on a capability the worker lacks names it in the park file as `lacks`**: a command its
+  settings refuse, as refused (`gh workflow run e2e.yml`), the §3 key that does not grant it, a
+  secret or a sign-in, as `{"question": "<one line>", "lacks": "gh workflow run"}`. The park record
+  keeps it beside the park's cause (`park-cause.mjs`), and `desk-q parks` counts parks by cause and
+  by what they lacked, so desk can grant it or run it itself. A park with no `lacks` has it read from
+  its question.
 - **An input may be a list of plain values**, as `{"conflict-files": ["a.ts", "b.ts"]}`, stored
   joined (`a.ts, b.ts`); a nested object is not. Inputs that cannot be read are logged under the
   pass's `park inputs:` and read as none: the park is asked as usual, with no notice for the person to clear.
