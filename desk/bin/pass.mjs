@@ -9314,7 +9314,8 @@ if (!DRY) {
     name: 'groups',
     snapshot: () => {
       const s = { ...baseSnapshot(), at: PASS_AT };
-      try { s.groups = groupsNow({ slug: E.repoSlug(), stateDir: STATE, queuePath: QUEUE_FILE, q: queue() }); }
+      // This pass's priority holds, as its metrics line is written after this phase.
+      try { s.groups = groupsNow({ slug: E.repoSlug(), stateDir: STATE, queuePath: QUEUE_FILE, q: queue(), priority: priorityHeld }); }
       catch (e) { s.groupsError = describeCrash(e).split('\n')[0]; }
       return s;
     },

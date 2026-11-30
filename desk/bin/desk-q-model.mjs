@@ -4445,9 +4445,10 @@ export const AGE_RED_MS = 3 * 24 * 60 * 60 * 1000;
 
 // Each unfinished ticket's and unmerged PR's group, as a running pass reads the batch, for it to stamp
 // when a row entered its group (`group` on the ticket): the age WAITING shows, and the digest's stalled PRs.
-export function groupsNow({ slug, stateDir, queuePath, q, now = Date.now() }) {
-  // The last pass's line, whose priority holds move a row to waiting (holdContext priorityFor).
-  const r = { slug, stateDir, queuePath, q, live: true, last: now, passLine: latestLine(stateDir) };
+// `priority` is the running pass's own priority holds ({ KEY: higher key }), whose metrics line is not
+// written yet; without it, the last pass's line gives them. Either moves a row to waiting (holdContext priorityFor).
+export function groupsNow({ slug, stateDir, queuePath, q, now = Date.now(), priority = null }) {
+  const r = { slug, stateDir, queuePath, q, live: true, last: now, passLine: priority ? { priority } : latestLine(stateDir) };
   const ctx = holdContext(r);
   return Object.fromEntries(Object.entries(q?.tickets ?? {}).filter(([, t]) => t.state !== 'done' || prRow(t)).map(([key, t]) => [key, groupOf(shownState(q, t, ctx))]));
 }
