@@ -5839,9 +5839,13 @@ export function subscriptionsJson(repos, { now = Date.now() } = {}) {
   // A moved repo waiting on the fallback's limit starts again at whichever limit lifts first: the
   // fallback's, or the default's, when the pass sends new work back to the default (pass.mjs FALLBACK).
   // Where the default's lifts first those repos wait on it, `back`, `via` the fallback that is full too.
+  // A repo whose pass would find the default past its usage pacing headroom (fallback-login.mjs
+  // defaultFull, on the repo's own pacing row) keeps new work on the fallback once that limit lifts, so it
+  // waits on the fallback.
   const lifts = (l) => l.at ?? Infinity;
+  const paced = (r) => ((p) => p.hold && !p.bad)(usagePace({ setting: pacingSetting(repoConfigValue(r.slug, 'usage-pacing')), usage: def.reading?.seven_day ?? null, now }));
   const waiting = waitingFor(u, runsOn, null).flatMap((w) => {
-    const back = w.x === fb && def?.limit && lifts(def.limit) < lifts(w.limit) ? w.repos.filter((r) => moved.has(r.slug)) : [];
+    const back = w.x === fb && def?.limit && lifts(def.limit) < lifts(w.limit) ? w.repos.filter((r) => moved.has(r.slug) && !paced(r)) : [];
     if (!back.length) return [entry(w)];
     const stay = w.repos.filter((r) => !moved.has(r.slug));
     return [...(stay.length ? [entry({ ...w, repos: stay })] : []), entry({ x: def, limit: def.limit, repos: back }, email(fb) ?? loginLabel(fb.login))];

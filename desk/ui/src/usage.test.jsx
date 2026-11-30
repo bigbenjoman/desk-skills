@@ -235,6 +235,11 @@ describe('Usage & costs', () => {
     draw(subs);
     expect(document.querySelector('[data-wait="desk-skills"]').textContent)
       .toBe("desk-skills waits for ben@studia.example's 5-hour reset, as spare@studia.example, the fallback, is full too · 12 ready · starts back on the default Sun 23:10");
+    cleanup();
+    // A back wait on the default's 7-day limit: the row's 7-day % is still the fallback's own.
+    subs.waiting = [{ ...subs.waiting[0], type: 'seven_day', at: RESET }];
+    draw(subs);
+    expect(document.querySelector('[data-repo="desk-skills"]').children[2].textContent).toBe('20%');
   });
 
   it('a fallback not in use says when work would start on it, and the repos stay on the default', () => {

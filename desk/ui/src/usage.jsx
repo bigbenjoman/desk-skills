@@ -214,7 +214,8 @@ function ReposTable({ subs, now }) {
     const s = r.on_fallback && fb ? fb : r.source === 'default' ? def : r.on ? byName.get(r.on) : null;
     const w = waitOf.get(r.name) ?? null;
     const week = s?.reading?.seven_day ?? null;
-    const pct = w?.type === 'seven_day' || weekLimit(s) ? 100 : week?.pct ?? null;
+    // The 7-day % is the subscription the row names; a `back` wait is the default's, not that one's.
+    const pct = (w?.type === 'seven_day' && !w.back) || weekLimit(s) ? 100 : week?.pct ?? null;
     const tone = pct == null ? null : level(pct, false).tone;
     const cannot = !r.known && !r.unread;
     const now_ = cannot ? <span className="font-medium text-fail">✕ can't start work</span>
