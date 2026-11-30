@@ -5,11 +5,12 @@
 // every hold is hard. Every rule here is code: no model decides whether a hold applies.
 //
 // Soft holds, which a release relaxes: `priority` (§3b "Queue order: priority"), `collision` (§3b
-// "Per-file collision budget") and `slots` while fewer workers run than the effective cap (a batch slot
-// reservation, or a slot count that disagrees with the workers running). Every other hold is hard and
-// is never relaxed: full worker slots, memory, the machine's shared cap, the usage limit, a person's
-// archive, and `other` (a red base, maintenance, a harm signal). An unmerged blocker, the test lock
-// queue and a park keep a ticket out of the pass's held tickets altogether.
+// "Per-file collision budget") and `slots` while fewer workers run than the effective cap (the batch's
+// local slot reservation, or a slot count that disagrees with the workers running). Every other hold is
+// hard and is never relaxed: full worker slots, memory, the machine's shared cap, the usage limit, the
+// test-lock queue (the line's `test_lock`, which held_by counts under slots), a person's archive, and
+// `other` (a red base, maintenance, a harm signal). An unmerged blocker and a park keep a ticket out of
+// the pass's held tickets altogether. The pass has no other spawn hold to relax: no sweep holds a spawn.
 //
 //   stall-sentinel  off, shadow or on (§3b "Stall sentinel"): at shadow the pass logs the release it would
 //                   make and starts nothing; off reads nothing. Unset is shadow
@@ -18,16 +19,19 @@
 // The step runs as a pass writes its metrics line (pass-metrics.mjs), over the lines before it and that
 // one. A release it records at `on` is taken by the next pass's spawn loop, once (takeRelease).
 // State, <state>/stall-sentinel.json: { since, diagnosed_at, release: { key, reason, rule, at, mode,
-// taken } | null, pushed: [rule] }, reset once a pass finds no stall. Log, <state>/stall-sentinel.jsonl:
+// taken } | null, pushed: [rule] }, reset once a pass finds no stall, and kept while the whole of the
+// metrics tail read is that stall. Log, <state>/stall-sentinel.jsonl:
 // one line per diagnosis, release (would-release at shadow), release taken, and push.
-import { existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, renameSync } from 'node:fs';
+import { existsSync, readFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CONFIG_ROWS } from './config-schema.mjs';
 import { metricsPath } from './pass-metrics.mjs';
 import { tailText } from './harvest.mjs';
+import { writeTextAtomic } from './dir-lock.mjs';
+import { DEFAULT_MODE, revertFirstMode } from './revert-first.mjs';
 
-export const MODES = ['off', 'shadow', 'on'];
-export const DEFAULT_MODE = 'shadow';
+// The row's mode: off, shadow or on, read as every off/shadow/on row is; unset is shadow.
+export const stallMode = revertFirstMode;
 export const DEFAULT_HOURS = 3;
 // Passes after the one that made a release, with still no spawn or merge, before the person is pushed.
 export const RELEASE_PASSES = 2;
@@ -36,11 +40,7 @@ export const LOG = 'stall-sentinel.jsonl';
 export const statePath = (state) => join(state, FILE);
 export const logPath = (state) => join(state, LOG);
 
-const first = (raw) => String(Array.isArray(raw) ? raw[0] ?? '' : raw ?? '').trim().toLowerCase();
-export function stallMode(raw) {
-  const v = first(raw);
-  return MODES.includes(v) ? v : DEFAULT_MODE;
-}
+const first = (raw) => String(Array.isArray(raw) ? raw[0] ?? '' : raw ?? '').trim();
 export function stallHours(raw) {
   const n = Number(first(raw));
   return first(raw) !== '' && Number.isFinite(n) && n > 0 ? n : DEFAULT_HOURS;
@@ -55,6 +55,7 @@ const REASONS = {
   memory: { id: 'spawn-gate', soft: false },
   lock: { id: 'concurrency', soft: false },
   usage: { id: 'usage-pacing', soft: false },
+  'test-lock': { id: null, soft: false, what: 'the test-lock queue (a suite-bound ticket waits while the box-wide test lock is full)' },
   archive: { id: null, soft: false, what: "the person archiving a cloud PR's session" },
   other: { id: null, soft: false, what: 'a hold on every spawn (a red base, maintenance, a harm signal)' },
 };
@@ -65,10 +66,18 @@ export const rowOf = (reason) => {
   return row ? `§${row.section} "${row.row}"` : r.what ?? r.id;
 };
 
+// Each held ticket's reason: held_by's, but `test-lock` for one the test-lock queue held.
+const reasonsOf = (line) => {
+  const lock = new Set(Array.isArray(line?.test_lock) ? line.test_lock : []);
+  return Object.entries(line?.held_by ?? {}).map(([key, reason]) => [key, reason === 'slots' && lock.has(key) ? 'test-lock' : reason]);
+};
+
 // The pass held a ticket on `slots` while fewer workers ran than the cap it ran under.
-export const slotsDisagree = (line) => Object.values(line?.held_by ?? {}).includes('slots')
+export const slotsDisagree = (line) => reasonsOf(line).some(([, r]) => r === 'slots')
   && Number.isFinite(Number(line?.cap?.effective)) && (Number(line?.running) || 0) < Number(line.cap.effective);
 const softHold = (reason, line) => (reason === 'slots' ? slotsDisagree(line) : !!REASONS[reason]?.soft);
+// What a release relaxes for a soft hold: for `slots`, only the batch's local slot reservation.
+const bypassOf = (reason, row) => (reason === 'slots' ? `the batch's local slot reservation under ${row}` : row);
 
 // A pass with work ready to start (eligible, or kept only by a hold), and no spawn or merge.
 const ready = (l) => (Number(l?.eligible) || 0) > 0 || Object.keys(l?.held_by ?? {}).length > 0;
@@ -85,11 +94,11 @@ export function stallRun(lines) {
 const hoursSince = (since, now) => Math.round(((Date.parse(now) - Date.parse(since)) / 3_600_000) * 10) / 10;
 
 // The diagnosis of the stall in `run`, from its last pass: each held ticket with its hold, the row
-// behind it and whether it is soft, in the pass's order (its rank); whether the slot count disagrees;
-// and its text.
+// behind it and whether it is soft, in held_by's order (the queue's, pass-metrics.mjs heldBy); whether
+// the slot count disagrees; and its text.
 export function diagnose(run, { now }) {
   const last = run.lines.at(-1);
-  const holds = Object.entries(last.held_by ?? {}).map(([key, reason]) => ({ key, reason, row: rowOf(reason), soft: softHold(reason, last) }));
+  const holds = reasonsOf(last).map(([key, reason]) => ({ key, reason, row: rowOf(reason), soft: softHold(reason, last) }));
   const disagree = slotsDisagree(last);
   const h = hoursSince(run.since, now);
   const named = holds.map((x) => `${x.key} ${x.reason} (${x.row}${x.soft ? ', soft' : ''})`).join('; ');
@@ -104,7 +113,10 @@ export function diagnose(run, { now }) {
 export function sentinelStep(prev, lines, { now, hours = DEFAULT_HOURS, mode = DEFAULT_MODE, slug = '' } = {}) {
   const out = { next: prev ?? {}, events: [], push: null, lines: [] };
   if (mode === 'off') return out;
-  const run = stallRun(lines);
+  const found = stallRun(lines);
+  // A stall older than the tail read starts at its first line read: the stall the state holds goes on.
+  const run = found && found.lines.length === lines.length && prev?.since && Date.parse(prev.since) < Date.parse(found.since)
+    ? { ...found, since: prev.since } : found;
   if (!run || Date.parse(now) - Date.parse(run.since) < hours * 3_600_000) return { ...out, next: {} };
   const next = prev?.since === run.since ? { pushed: [], ...prev } : { since: run.since, pushed: [] };
   const d = diagnose(run, { now });
@@ -119,28 +131,32 @@ export function sentinelStep(prev, lines, { now, hours = DEFAULT_HOURS, mode = D
   // Once per stall: the highest ranked ticket a soft hold kept.
   if (!next.release && softHolds.length) {
     const pick = softHolds[0];
-    next.release = { key: pick.key, reason: pick.reason, rule: pick.row, at: now, mode, taken: false };
-    out.events.push({ at: now, kind: mode === 'on' ? 'release' : 'would-release', mode, since: d.since, key: pick.key, reason: pick.reason, rule: pick.row });
+    const rule = bypassOf(pick.reason, pick.row);
+    next.release = { key: pick.key, reason: pick.reason, rule, at: now, mode, taken: false };
+    out.events.push({ at: now, kind: mode === 'on' ? 'release' : 'would-release', mode, since: d.since, key: pick.key, reason: pick.reason, rule });
     out.lines.push(mode === 'on'
-      ? `${lead}: ${pick.key} is released past ${pick.row} (${pick.reason}) for the next pass, once; its hard holds still apply`
-      : `${lead}: would release ${pick.key} past ${pick.row} (${pick.reason}); nothing started`);
+      ? `${lead}: ${pick.key} is released past ${rule} (${pick.reason}) for the next pass, once; its hard holds still apply`
+      : `${lead}: would release ${pick.key} past ${rule} (${pick.reason}); nothing started`);
   }
-  // The person, once per rule: after a release that has not moved it, or with only hard holds.
+  // The person, once per rule: after a release that has not moved it, or with only hard holds. A rule
+  // already pushed in this stall is not pushed again, whatever other rules hold beside it.
   const after = next.release ? run.lines.filter((l) => Date.parse(l.at) > Date.parse(next.release.at)).length : 0;
   const spent = !!next.release && after >= RELEASE_PASSES;
-  let rule = null, keys = [];
+  let rules = [], keys = [];
   if (spent) {
-    rule = next.release.rule;
+    rules = [next.release.rule];
     keys = d.holds.map((x) => x.key);
   } else if (!softHolds.length && hardHolds.length) {
-    rule = [...new Set(hardHolds.map((x) => x.row))].sort().join(' and ');
+    rules = [...new Set(hardHolds.map((x) => x.row))].sort();
     keys = hardHolds.map((x) => x.key);
   }
-  if (rule && !next.pushed.includes(rule)) {
+  const fresh = rules.filter((r) => !next.pushed.includes(r));
+  if (fresh.length) {
+    const rule = rules.join(' and ');
     const released = spent ? `; ${next.release.mode === 'on' ? 'releasing' : 'a shadow release of'} ${next.release.key} did not move it in ${after} passes` : '';
     const text = `${slug ? `${slug}: ` : ''}no spawn or merge for ${d.hours} h, held by ${rule}: ${keys.join(', ') || 'no ticket named'}${released}`;
-    out.push = { key: `stall:${slug}:${d.since}:${rule}`, text };
-    next.pushed = [...next.pushed, rule];
+    out.push = { key: `stall:${slug}:${d.since}:${fresh.join(' and ')}`, text };
+    next.pushed = [...next.pushed, ...fresh];
     out.events.push({ at: now, kind: 'push', mode, since: d.since, rule, keys, text });
     out.lines.push(`${lead}: pushed: ${text}`);
   }
@@ -174,10 +190,7 @@ export function readState(state) {
 // Writes the state and appends the events: -> null, or why it could not.
 function record(state, next, events) {
   try {
-    mkdirSync(state, { recursive: true });
-    const tmp = `${statePath(state)}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(next)}\n`);
-    renameSync(tmp, statePath(state));
+    writeTextAtomic(statePath(state), `${JSON.stringify(next)}\n`);
     if (events.length) appendFileSync(logPath(state), events.map((e) => `${JSON.stringify(e)}\n`).join(''));
     return null;
   } catch (e) { return String(e?.message ?? e).split('\n')[0]; }

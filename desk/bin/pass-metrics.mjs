@@ -19,7 +19,8 @@
 //            when effective equals config); other repos' workers filling the machine lower no cap
 //
 // A line also carries `merged`, the merges the pass first found, which the stall sentinel reads beside
-// `spawned`, and `stall_warning` on the pass that pushed a stall (stall-sentinel.mjs), which the
+// `spawned`, `test_lock` the tickets the test-lock queue held (which held_by counts under slots), and
+// `stall_warning` with `stall_warned_at` on the pass that pushed a stall (stall-sentinel.mjs), which the
 // check-in digest lists.
 //
 // A line also carries `setup`: one entry per worktree setup-worktree.sh finished this pass, with the
@@ -57,12 +58,16 @@ export function heldCounts({ collision = 0, unspawned = 0, why = null, priority 
 // held behind a higher priority), the rest under `why` (memory, lock or usage), else `other` where
 // another spawn hold (`held`) kept them, else `slots`. A key held on a collision keeps that reason, and
 // one in `archive`, a fix try waiting for the person to archive its cloud PR's session (pass/shared.mjs
-// cloudArchiveWait), is `archive` whatever else held it, as desk-q names that wait first.
-export function heldBy({ collisions = [], unspawned = [], why = null, held = false, archive = [], priority = [] }) {
+// cloudArchiveWait), is `archive` whatever else held it, as desk-q names that wait first. The keys come
+// in `order`, the queue's (a key it lacks last), so the first held is the highest ranked.
+export function heldBy({ collisions = [], unspawned = [], why = null, held = false, archive = [], priority = [], order = [] }) {
   const rest = why && !['collision', 'priority'].includes(why) && HOLD_REASONS.includes(why) ? why : held ? 'other' : 'slots';
   const byPriority = new Set(priority);
-  return { ...Object.fromEntries(unspawned.map((k) => [k, byPriority.has(k) ? 'priority' : rest])), ...Object.fromEntries(collisions.map((k) => [k, 'collision'])),
+  const by = { ...Object.fromEntries(unspawned.map((k) => [k, byPriority.has(k) ? 'priority' : rest])), ...Object.fromEntries(collisions.map((k) => [k, 'collision'])),
     ...Object.fromEntries(archive.map((k) => [k, 'archive'])) };
+  const rank = new Map(order.map((k, i) => [k, i]));
+  const at = (k) => rank.get(k) ?? order.length;
+  return Object.fromEntries(Object.entries(by).sort(([a], [b]) => at(a) - at(b)));
 }
 
 // The worker cap this pass ran under: config §3b's `config`, lowered by the machine's worker cap
@@ -138,7 +143,7 @@ function linesWith(state, field) {
 // [{at, text}], `at` the time it was written.
 export function readWarnings(state) {
   const collision = linesWith(state, 'warning').flatMap((e) => { const at = e.warned_at ?? e.at; return at && e.warning ? [{ at, text: e.warning }] : []; });
-  const stall = linesWith(state, 'stall_warning').flatMap((e) => (e.at && e.stall_warning ? [{ at: e.at, text: `stall: ${e.stall_warning}` }] : []));
+  const stall = linesWith(state, 'stall_warning').flatMap((e) => { const at = e.stall_warned_at ?? e.at; return at && e.stall_warning ? [{ at, text: `stall: ${e.stall_warning}` }] : []; });
   return [...collision, ...stall].sort((a, b) => String(a.at).localeCompare(String(b.at)));
 }
 

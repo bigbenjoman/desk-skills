@@ -9580,7 +9580,9 @@ if (!DRY) {
     held: heldCounts({ collision: heldBack.length, unspawned: unspawned - priorityKeys.length, why: holdWhy, priority: priorityKeys.length }),
     // Per ticket, and the cap the pass ran under, which desk-q audit checks the screens against.
     held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held, priority: priorityKeys,
-      archive: eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged' && archiveWaitOf(r)).map((r) => r.key) }),
+      archive: eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged' && archiveWaitOf(r)).map((r) => r.key), order: all.map((r) => r.key) }),
+    // The suite-bound tickets the test-lock queue held, which held_by counts under slots.
+    ...(lockQueueHeld.length ? { test_lock: [...lockQueueHeld] } : {}),
     priority: Object.fromEntries(priorityKeys.map((k) => [k, priorityHeld[k]])),
     cap: effectiveCap({ config: E.concurrencyLimits().cap, machineCap: MACHINE_CAP, memRoom: memBudget(MEM_POOL).room, running: running.length }),
     spawned: report.spawned.length,
@@ -9604,7 +9606,8 @@ if (!DRY) {
   try {
     const stall = runSentinel(STATE, line, { now: PASS_AT, hours: stallHours(E.configValue('stall-hours')), mode: STALL_MODE, slug: SLUG });
     lines.push(...stall.lines);
-    if (stall.push) { push.push(stall.push); line.stall_warning = stall.push.text; }
+    // Stamped as it is written, as the collision warning is, so a check-in sent since PASS_AT still lists it.
+    if (stall.push) { push.push(stall.push); Object.assign(line, { stall_warning: stall.push.text, stall_warned_at: new Date().toISOString() }); }
   } catch (e) { lines.push(`stall sentinel: not run (${String(e?.message ?? e).split('\n')[0]})`); }
   const wrote = appendMetrics(STATE, line);
   if (!wrote.ok) lines.push(`metrics: this pass's metrics line was not written to ${metricsPath(STATE)} (${wrote.why})${line.queue_moves ? ', so the check-in digest will not list its placed-ticket moves' : ''}`);

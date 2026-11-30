@@ -3,8 +3,8 @@
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { sentinelStep, releaseOf, stallHours, stallMode, runSentinel, takeRelease, readState, logPath, rowOf, RELEASE_PASSES } from '../desk/bin/stall-sentinel.mjs';
-import { appendMetrics, readWarnings } from '../desk/bin/pass-metrics.mjs';
+import { sentinelStep, releaseOf, stallHours, stallMode, runSentinel, takeRelease, readState, logPath, statePath, rowOf, RELEASE_PASSES } from '../desk/bin/stall-sentinel.mjs';
+import { appendMetrics, readWarnings, heldBy } from '../desk/bin/pass-metrics.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -53,7 +53,7 @@ t('stall-sentinel unset or unknown is shadow; on and off are read', [stallMode(u
   t('AC3 at shadow nothing is released for the next pass', r.states.map((s) => releaseOf(s, 'shadow')).filter(Boolean).length, 0);
   t('AC3 a shadow release is not taken at on either', releaseOf(r.states.at(-2), 'on'), null);
   t(`AC6 ${RELEASE_PASSES} passes on, still stalled: one push naming the rule and the tickets`, r.pushes.map((p) => p.at), ['2026-11-29T00:53:28.651Z']);
-  t('AC6 the push names the rule, the tickets and the release', /held by §3b "Autopilot worker concurrency": DS-1091, DS-1061,.*DS-1038; a shadow release of DS-1091 did not move it in 2 passes/.test(r.pushes[0].text), true);
+  t('AC6 the push names the rule, the tickets and the release', /held by the batch's local slot reservation under §3b "Autopilot worker concurrency": DS-1091, DS-1061,.*DS-1038; a shadow release of DS-1091 did not move it in 2 passes/.test(r.pushes[0].text), true);
   t('AC7 the stall going on into the morning pushes nothing more', r.pushes.length, 1);
   t('the 07:33Z spawn ends the stall: its state is reset', r.last, {});
 }
@@ -61,9 +61,10 @@ t('stall-sentinel unset or unknown is shadow; on and off are read', [stallMode(u
 // The recorded stall, at on.
 {
   const r = replay(RECORDED, { mode: 'on' });
-  t('AC4 at on the highest ranked held ticket is released for the next pass', r.events.filter((e) => e.kind === 'release').map((e) => [e.key, e.rule]), [['DS-1091', '§3b "Autopilot worker concurrency"']]);
+  const reservation = 'the batch\'s local slot reservation under §3b "Autopilot worker concurrency"';
+  t('AC4 at on the highest ranked held ticket is released past the rule it bypasses', r.events.filter((e) => e.kind === 'release').map((e) => [e.key, e.rule]), [['DS-1091', reservation]]);
   const i = RECORDED.findIndex((l) => l.at === '2026-11-29T00:47:28.343Z');
-  t('AC4 the next pass takes it', releaseOf(r.states[i], 'on'), { key: 'DS-1091', rule: '§3b "Autopilot worker concurrency"', reason: 'slots' });
+  t('AC4 the next pass takes it', releaseOf(r.states[i], 'on'), { key: 'DS-1091', rule: reservation, reason: 'slots' });
   t('AC4 once: a taken release is not taken again', releaseOf({ ...r.states[i], release: { ...r.states[i].release, taken: true } }, 'on'), null);
   t('AC4 a release made at on is not taken once the row is back at shadow', releaseOf(r.states[i], 'shadow'), null);
   t('AC6 it pushes when the release did not move it', /releasing DS-1091 did not move it/.test(r.pushes[0]?.text ?? ''), true);
@@ -82,6 +83,25 @@ t('stall-sentinel unset or unknown is shadow; on and off are read', [stallMode(u
   const full = replay(series({ 'C-1': 'slots' }, 62, { running: 4 }), { mode: 'on' });
   t('AC5 slots with every slot running is a hard hold: no release, a push', [full.events.filter((e) => /release/.test(e.kind)).length, full.pushes.length], [0, 1]);
   t('AC2 slots with every slot running: the slot count agrees', full.events.find((e) => e.kind === 'diagnosis').slots_disagree, false);
+  const lock = replay(series({ 'F-1': 'slots', 'F-2': 'slots' }, 62, { running: 0, test_lock: ['F-1', 'F-2'] }), { mode: 'on' });
+  t('AC5 a ticket the test-lock queue held is a hard hold under its own name, not slots', [lock.events.find((e) => e.kind === 'diagnosis').holds.map((h) => [h.reason, h.soft]), lock.events.filter((e) => /release/.test(e.kind)).length, lock.pushes.length], [[['test-lock', false], ['test-lock', false]], 0, 1]);
+  // Memory and usage hold, then usage clears with the stall going on: memory was pushed already.
+  const mixed = [...series({ 'G-1': 'memory', 'G-2': 'usage' }, 62), ...series({ 'G-1': 'memory', 'G-2': 'memory' }, 30).map((l, i) => ({ ...l, at: at(62 * 3 + i * 3) }))];
+  t('AC7 a rule pushed beside another is not pushed again once that other clears', replay(mixed).pushes.length, 1);
+  const added = [...series({ 'G-1': 'memory' }, 62), ...series({ 'G-1': 'memory', 'G-2': 'usage' }, 30).map((l, i) => ({ ...l, at: at(62 * 3 + i * 3) }))];
+  t('AC6 a new rule joining the stall is pushed, once', replay(added).pushes.map((p) => p.key), ['stall:o__r:2026-12-01T00:00:00.000Z:§3b "Spawn gate (available memory)"', 'stall:o__r:2026-12-01T00:00:00.000Z:§3b "Usage pacing headroom (points)"']);
+  // A stall longer than the metrics tail read: the tail's first line moves on each pass.
+  let prev = {}, pushes = 0;
+  const long = series({ 'H-1': 'memory' }, 200);
+  long.forEach((l, i) => { const r = sentinelStep(prev, long.slice(Math.max(0, i - 70), i + 1), { now: l.at, mode: 'on' }); prev = r.next; if (r.push) pushes++; });
+  t('AC7 a stall older than the tail read keeps its start and pushes once', [prev.since, pushes], [at(0), 1]);
+}
+
+// AC4: the release goes to the highest ranked held ticket, by the queue's order, a collision too.
+{
+  const by = heldBy({ unspawned: ['K-3'], priority: ['K-3'], collisions: ['K-1'], order: ['K-1', 'K-2', 'K-3'] });
+  t('held_by comes in the queue\'s order', Object.keys(by), ['K-1', 'K-3']);
+  t('AC4 a higher ranked collision is released ahead of a lower ranked priority hold', replay(series(by, 62), { mode: 'on' }).events.filter((e) => e.kind === 'release').map((e) => e.key), ['K-1']);
 }
 
 // What is not a stall.
@@ -112,9 +132,11 @@ t('stall-sentinel unset or unknown is shadow; on and off are read', [stallMode(u
   t('and the one after does not', takeRelease(state, { now: at(63 * 3), mode: 'on' }).key, null);
   const log = readFileSync(logPath(state), 'utf8').trim().split('\n').map((l) => JSON.parse(l).kind);
   t('the log holds the diagnosis, the release and its taking', log, ['diagnosis', 'release', 'release-taken']);
-  t('off runs nothing and records nothing', runSentinel(state, pass(64 * 3, {}), { now: at(64 * 3), mode: 'off' }).lines, []);
-  appendMetrics(state, { at: at(70 * 3), stall_warning: 'o__r: no spawn or merge for 3 h, held by x: E-2' });
-  t('the check-in digest reads a stall push from the metrics line', readWarnings(state).map((w) => w.text), ['stall: o__r: no spawn or merge for 3 h, held by x: E-2']);
+  const before = readFileSync(statePath(state), 'utf8');
+  const off = runSentinel(state, pass(64 * 3, { 'E-1': 'priority', 'E-2': 'memory' }), { now: at(64 * 3), mode: 'off' });
+  t('off runs nothing and records nothing, on a stalled pass', [off.lines, readFileSync(statePath(state), 'utf8') === before, readFileSync(logPath(state), 'utf8').trim().split('\n').length], [[], true, 3]);
+  appendMetrics(state, { at: at(70 * 3), stall_warning: 'o__r: no spawn or merge for 3 h, held by x: E-2', stall_warned_at: at(71 * 3) });
+  t('the check-in digest reads a stall push from the metrics line, at the time it was written', readWarnings(state).map((w) => [w.at, w.text]), [[at(71 * 3), 'stall: o__r: no spawn or merge for 3 h, held by x: E-2']]);
 }
 
 console.log(fails ? `${fails} failed` : 'all passed');
