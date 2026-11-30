@@ -516,6 +516,8 @@ function requeue(q, key, { handedBack = false } = {}) {
     handoff: fromStage ? 'pending' : null,
     // Done by another's PR no longer, once sent back for work of its own.
     spine_check: null, spec_check: null, approved: null, approved_at: null, done_by: null,
+    // Its priority holds (pass.mjs, spawn-order.mjs timedPriorityHold) start over, released ones too.
+    priority_holds: null,
     // A red-base repair the pass closed as needless is owed its own work again, so what it commits next is pushed.
     ...(t.closed_superseded ? { closed_superseded: null } : {}),
     // A cloud ticket with no PR from its session starts a new one: the old session, abandoned when it was

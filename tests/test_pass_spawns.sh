@@ -999,6 +999,15 @@ check "DS-1061 AC1 with person-use on and its floor full, a pending handoff star
 check "DS-1061 AC2 and a pending resume starts its session" '[ "$(spawns_of PH-2)" = 1 ] && [ "$(field PH-2 state)" = "\"running\"" ]'
 check "DS-1061 AC4 while a new ticket still waits for the floor" '[ "$(spawns_of PH-1)" = 0 ] && [ "$(field PH-1 state)" = "\"triaged\"" ]'
 for k in PH-1 PH-2 PH-3; do q set "$k" state=done session_id=null; done
+# DS-1062: with person-use on and the baseline rows unset, the baseline is the formula, said once a batch.
+printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `person-use` | `on` | test |\n| `person-use-floor` | `2` | test |\n' > "$T/machine-pu.md"
+q add PB-1; q set PB-1 state=triaged lane=A branch=fix/PB-1; q set-batch person_use=null
+pu_pass
+check "DS-1062 AC3 the pass says the baseline is a formula and names desk-env machine calibrate" \
+  'echo "$out" | grep -qF "person in use: person-baseline-gb and person-baseline-cpu are unset, so the baseline" && echo "$out" | grep -qF "not measured: desk-env machine calibrate measures it" && [ "$(bfield person_baseline_told)" != null ]'
+pu_pass
+check "DS-1062 AC3 and says it once: the next pass does not" '! echo "$out" | grep -qF "desk-env machine calibrate"'
+q set PB-1 state=done session_id=null
 export DESK_QUEUE="$pu_prev"
 rm -f "$T/ps.out" "$T/lsof.out"
 rm "$T/desk/bin/queue.mjs"; ln -s "$B/queue.mjs" "$T/desk/bin/queue.mjs"
