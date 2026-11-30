@@ -44,7 +44,7 @@ const snap = (tk, log, { sessions = [], read = true, upload = true } = {}) => ({
 // action), else from what the pass reads when nothing is there.
 const READS = {
   'open-pr': '', 'suite-wait': null, 'build-park': null, 'merge-park': null, shots: [], 'same-pairs': [], cells: null, 'open-question': null,
-  'settle-links': [], 'live-read': null, 'clears-when': { kind: 'none' }, register: { inputs: {}, status: 'new' }, recommends: null,
+  'settle-links': [], 'live-read': null, 'clears-when': { kind: 'none' }, register: { inputs: {}, status: 'new' }, recommends: null, 'ask-gate': null,
   'refuse-lease': false, lifted: false, 'exit-code': null, uncommitted: null, approval: { approve: null, missing: null }, 'pr-owner': null,
   'pr-verdict': null, 'park-file': null, progress: PROGRESS, 'pr-conflict': null, 'move-login': null, 'step-label': null,
 };
@@ -527,7 +527,7 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const as = advance(s, { 'settle-links': [{ why: 'no grant', link: null }] });
   t('a park\'s question carries the links not made', as.find((a) => a.type === 'park')?.question, 'which colour?. Issue links not made: no grant');
   t('its reads and writes run in the pass\'s order', j(types(as).slice(types(as).indexOf('worker-head'))),
-    '["worker-head","settle-links","step-label","park","set","live-read","clears-when","register","recommends","approval","park-file","set","early-answer","keep-links","decisions","report"]');
+    '["worker-head","settle-links","step-label","park","set","live-read","clears-when","register","recommends","ask-gate","approval","park-file","set","early-answer","keep-links","decisions","report"]');
   t('#775 the text a park awaits approval of is read for the question the worker parked on', j(as.find((a) => a.type === 'approval')), j({ type: 'approval', key: 'Q-1', question: 'which colour?' }));
   t('and it is reported parked', j(lines(as, 'parked')), j(['Q-1: which colour?. Issue links not made: no grant']));
   const off = advance(s, { register: { inputs: {}, status: 'put_off', entry: { at: '2026-11-01T00:00:00Z' } } });

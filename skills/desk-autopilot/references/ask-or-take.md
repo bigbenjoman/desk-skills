@@ -155,6 +155,17 @@ user. One whose inputs changed is asked, with a line saying what changed since i
   category before writing and never records a grant), requeues and logs
   the call (`decisions.mjs log --source decider`), once, as the pass does, and hands on an ask
   category or a park with no recommendation.
+- **A park says what its step can do**, on the lines after it, so the ask gate reads it rather than
+  its words (`ask-gate.mjs`, §3b "Ask gate"):
+  `AUTOPILOT_PARK_CAPABILITY: <capability>`, one of `money`, `legal`, `production`, `customer-copy`,
+  `user-fact`, `production-migration`, `deploy`, `third-party-registration` (an IAM role, an OAuth
+  client, a webhook, an API key), `sign-off` or `user-credential`, or `none` where the step needs
+  none of them; `AUTOPILOT_PARK_USD: <dollars>` for a paid call, its estimate in USD; and
+  `AUTOPILOT_PARK_GATE: ben` or `desk`, your own reading of whether it is the person's. A capability
+  in the list, or a paid call over §3b "Test call limit (USD)" or past what is left this month of
+  "Test spend monthly budget (USD)", makes the park the person's; one with none of these lines is
+  read from its words. At `shadow` the pass only logs both readings, one line per park in
+  `ask-gate.jsonl` in the state directory, and routes the park as before.
 - **You and interactive sessions** check before asking, and record a "not now" the user gives in
   the conversation (an answer through `answer.mjs` or the digest is recorded for you):
 

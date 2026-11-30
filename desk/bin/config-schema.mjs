@@ -742,6 +742,9 @@ export const ROWS = Object.freeze([
   v('placed-order', '3b', 'Queue order: placed tickets', 'placed-order', 'keep', dflt('keep')),
   v('move-threshold', '3b', 'Queue order: move threshold', 'whole', '30', dflt('30')),
   v('revert-first', '3b', 'Revert first on a red post-merge lane', 'off-shadow-on', 'shadow', dflt('shadow')),
+  v('ask-gate', '3b', 'Ask gate', 'off-shadow-on', 'shadow', dflt('shadow')),
+  v('test-call-limit', '3b', 'Test call limit (USD)', 'number', '0.10', dflt('0.10')),
+  v('test-spend-month', '3b', 'Test spend monthly budget (USD)', 'number', '0', dflt('0')),
   // §4 Tracker
   v('tracker', '4', 'Tracker', 'tracker', 'jira'),
   v('jira-site', '4', 'Jira site', 'text', 'yourteam.atlassian.net'),

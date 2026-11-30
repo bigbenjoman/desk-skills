@@ -1,0 +1,129 @@
+// suite: ask gate (a park is the person's by the capability it names and what it spends, read in shadow)
+// layer: L1
+// covers: desk/bin/ask-gate.mjs
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { gateOf, parkFields, textGate, spentThisMonth, shadowLine, askGateMode, usdRow, LIMIT_DEFAULTS, CAPABILITIES, BEN, NOT_BEN } from '../desk/bin/ask-gate.mjs';
+import { ROWS } from '../desk/bin/config-schema.mjs';
+import { ASK_CATEGORIES } from '../desk/bin/decisions.mjs';
+import { scratch } from './scratch.mjs';
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+
+// Each repo's limits as its config rows give them (D6, revised 2026-11-29): the per-call limit, the
+// monthly budget, and what it has spent this month.
+const LIMITS = {
+  'ai-agents': { perCallUsd: 0.1, monthlyUsd: 5, spentUsd: 1.2 },
+  'studia-zendesk': { perCallUsd: 0.25, monthlyUsd: 3, spentUsd: 0 },
+  'pr-ninja': { perCallUsd: 0.1, monthlyUsd: 12, spentUsd: 11.97 },
+  voicepa: { perCallUsd: 0.1, monthlyUsd: 20, spentUsd: 4 },
+  'studia-web': { perCallUsd: 0.1, monthlyUsd: 2, spentUsd: 0 },
+  'gygg-platform': { perCallUsd: 0.1, monthlyUsd: 1, spentUsd: 0 },
+  forewatt: { perCallUsd: 0.1, monthlyUsd: 1, spentUsd: 0 },
+  'desk-skills': { perCallUsd: 0.1, monthlyUsd: 0, spentUsd: 0 },
+};
+
+// Parks across the repos, with the marker lines each printed. The desk-skills ones are recorded parks
+// from its state directory, verbatim; the others are written from the parks the ticket describes.
+// [label, repo, question, markers, gate, text gate, flags]
+const PARKS = [
+  ['AC2 a 0.6 cent call reads as money but is within every limit', 'ai-agents',
+    'The gateway smoke test makes one paid model call, about $0.006. OK to run it against the staging key? Not reached: the PR.',
+    { usd: '0.006', capability: 'none' }, NOT_BEN, BEN, { textFalsePositive: true }],
+  ['AC1 a call over the repo\'s per-call limit is the person\'s', 'studia-zendesk',
+    'The ticket-summary check calls the model once at about $0.30. Run it?',
+    { usd: '0.30', capability: 'none' }, BEN, BEN, {}],
+  ['AC1 a call that would pass the monthly budget is the person\'s, whatever its words', 'pr-ninja',
+    'One more review-bot replay call, about five cents. Run it?',
+    { usd: '0.05', capability: 'none' }, BEN, NOT_BEN, { textMissed: true }],
+  ['AC1 any paid call in a repo with no monthly budget is the person\'s', 'desk-skills',
+    'One model call to check the triage prompt, about a cent. Run it?',
+    { usd: '0.01', capability: 'none' }, BEN, NOT_BEN, { textMissed: true }],
+  ['AC1 a call within the per-call limit and the budget is not', 'voicepa',
+    'The call-summary eval makes four model calls, about $0.02 each. Run them?',
+    { usd: '0.08' }, NOT_BEN, BEN, { textFalsePositive: true }],
+  ['AC3 a production migration with no matching words is the person\'s', 'voicepa',
+    'The new column needs its migration applied to the primary database once PR #812 merges. Will you apply it then? Not reached: the Jira comment.',
+    { capability: 'production-migration' }, BEN, NOT_BEN, { textMissed: true }],
+  ['AC3 a deploy with no matching words is the person\'s', 'studia-web',
+    'Everything is merged; the site needs a redeploy on Vercel to pick up the new env var. Shall I hand it to you?',
+    { capability: 'deploy', gate: 'ben' }, BEN, NOT_BEN, { textMissed: true }],
+  ['a credential only the person holds is theirs either way', 'forewatt',
+    'The meter API needs the account password, which only Ben holds. Not reached: the PR.',
+    { capability: 'user-credential' }, BEN, BEN, {}],
+  ['a scope call with a recommendation and no capability is not the person\'s', 'desk-skills',
+    'AC3 (a worker actually running through the endpoint proxy) is a large separate job and needs a third-party provider key handed to unattended workers. Split AC3 into its own ticket and ship the bench gate, allowance fallback and bench panel now (recommended), or build AC3 here? Not reached: self-review, PR, review post, Jira comment, Jira transition to review',
+    { capability: 'none', recommended: { options: ['split', 'build here'], chose: 'split', category: 'scope' } }, NOT_BEN, null, {}],
+  ['AC4 a recorded park with no fields falls back to its words', 'desk-skills',
+    'Machine test lock /tmp/desk-test.lock busy (an AA-184 pytest has held it 42+ min, 8 runs queued): DS-546\'s change is committed (03b5416d) but tests/test_needs_you.mjs has not run. Requeue once the lock is free; resumes at Stage 4.',
+    {}, NOT_BEN, NOT_BEN, { fallback: true }],
+  ['AC4 a money park with no fields is the person\'s by its words, as today', 'gygg-platform',
+    'The Stripe webhook test sends a live payment of £1. Go ahead?',
+    {}, BEN, BEN, { fallback: true }],
+  ['AC4 a step only a person takes, with no fields, is theirs as today', 'desk-skills',
+    'Close PR #1505, superseded by #1516: my settings refuse gh pr close, so run `gh pr close 1505 --repo bigbenjoman/desk-skills`. No worker can run it. Not reached: closing PR #1505.',
+    {}, BEN, BEN, { fallback: true }],
+];
+
+for (const [label, repo, question, m, gate, today, flags] of PARKS) {
+  const { fields } = parkFields(m);
+  const r = gateOf({ question, fields }, LIMITS[repo]);
+  const text = today ?? r.text.gate;
+  t(`${label} (${repo})`, [r.gate, r.text.gate, r.fallback, r.textFalsePositive, r.textMissed],
+    [gate, text, !!flags.fallback, !!flags.textFalsePositive, !!flags.textMissed]);
+}
+
+// The gate's text reading is today's routing: an ask category in the words, or a person-only step.
+t('today\'s reading names the category it matched', textGate('This needs a production API key').why, 'its text reads as production');
+t('today\'s reading of plain words is not the person\'s', textGate('Which helper should the spec use?').gate, NOT_BEN);
+
+// The capabilities are a closed list: every ask category, and the steps only the user takes.
+t('every ask category is a gated capability', ASK_CATEGORIES.every((c) => CAPABILITIES.includes(c)), true);
+t('the user-only steps are gated capabilities', ['production-migration', 'deploy', 'third-party-registration', 'sign-off', 'user-credential'].every((c) => CAPABILITIES.includes(c)), true);
+{
+  const p = parkFields({ capability: 'admin rights', usd: 'a few cents', gate: 'maybe' });
+  t('a capability outside the list, an amount that is not one and a gate that is neither are unreadable', [Object.keys(p.fields), p.unreadable.length], [[], 3]);
+  t('a park whose only fields are unreadable falls back to its words', gateOf({ question: 'Spend $5 on it?', fields: p.fields }, LIMITS.voicepa).fallback, true);
+  t('a dollar sign on the amount still reads', parkFields({ usd: '$0.02' }).fields.usd, 0.02);
+  t('a capability reads in any case', parkFields({ capability: 'Deploy' }).fields.capability, 'deploy');
+}
+t('a paid call with no readable limits is the person\'s', gateOf({ question: 'x', fields: { usd: 0.01 } }, { perCallUsd: null, monthlyUsd: null }).gate, BEN);
+t('a free call names no limit', gateOf({ question: 'x', fields: { usd: 0, capability: 'none' } }, LIMITS['desk-skills']).gate, NOT_BEN);
+t('the worker\'s own claim alone does not make a park the person\'s', gateOf({ question: 'Which helper?', fields: { claim: 'ben' } }, LIMITS.voicepa).gate, NOT_BEN);
+t('a spend exactly at the per-call limit is within it', gateOf({ question: 'x', fields: { usd: 0.25 } }, LIMITS['studia-zendesk']).gate, NOT_BEN);
+
+// AC1: the limits come from config rows, with these defaults when a repo leaves them unset.
+const row = (id) => ROWS.find((r) => r.id === id);
+t('AC1 the per-call limit is a §3b row, 0.10 unset', [row('test-call-limit')?.section, row('test-call-limit')?.default, LIMIT_DEFAULTS['test-call-limit']], ['3b', '0.10', 0.1]);
+t('AC1 the monthly budget is a §3b row, 0 unset', [row('test-spend-month')?.section, row('test-spend-month')?.default, LIMIT_DEFAULTS['test-spend-month']], ['3b', '0', 0]);
+t('AC1 a row\'s value is read as written', usdRow('0.25', 0.1), 0.25);
+t('AC1 an unset or TODO row is its default', [usdRow(null, 0.1), usdRow('TODO', 0.1), usdRow([], 0)], [0.1, 0.1, 0]);
+t('AC1 a row that is not a number is no allowance', usdRow('lots', 0.1), null);
+t('the rollout row is off, shadow or on, shadow unset', [askGateMode('off'), askGateMode('ON'), askGateMode(null), askGateMode('later'), row('ask-gate')?.default], ['off', 'on', 'shadow', 'shadow', 'shadow']);
+
+// What the repo has spent this month: the spend log's lines in this month, in its own units.
+{
+  const dir = scratch('ask-gate-');
+  const file = join(dir, 'live-read-spend.jsonl');
+  writeFileSync(file, [
+    { day: '2026-11-02', name: 'a', est: 0.03 }, { day: '2026-11-20', name: 'b', est: 0.04 },
+    { day: '2026-10-31', name: 'a', est: 1 }, 'not json', { day: '2026-11-03', name: 'c', est: 'n/a' },
+  ].map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join('\n'));
+  t('the month\'s spend sums this month\'s lines only', spentThisMonth(file, Date.parse('2026-11-15T12:00:00Z')), 0.07);
+  t('no spend log is nothing spent', spentThisMonth(join(dir, 'none.jsonl')), 0);
+}
+
+// AC2, AC4, AC5: the shadow line keeps both results, and says when the text was wrong or the fields missing.
+{
+  const q = PARKS[0][2];
+  const { fields } = parkFields(PARKS[0][3]);
+  const line = shadowLine({ at: 'T', ticket: 'AA-187', question: q, fields, result: gateOf({ question: q, fields }, LIMITS['ai-agents']) });
+  t('AC2 the log records a text false positive', [line.today, line.gate, line.agrees, line.text_false_positive, line.usd, line.capability], [BEN, NOT_BEN, false, true, 0.006, 'none']);
+  const bare = shadowLine({ at: 'T', ticket: 'DS-546', question: PARKS[9][2], fields: {}, result: gateOf({ question: PARKS[9][2], fields: {} }, LIMITS['desk-skills']) });
+  t('AC4 the log records that the fields were missing', [bare.fields_missing, bare.agrees, 'text_false_positive' in bare], [true, true, false]);
+  const rec = shadowLine({ at: 'T', ticket: 'X', question: 'q', fields: { recommended: { chose: 'split' } }, unreadable: ['u'], result: gateOf({ question: 'q', fields: { recommended: { chose: 'split' } } }) });
+  t('the log names the recommended option and anything unreadable', [rec.recommended, rec.unreadable], ['split', ['u']]);
+}
+
+console.log(fails ? `${fails} failed` : 'all passed');
+process.exit(fails ? 1 : 0);

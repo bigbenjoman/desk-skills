@@ -7,6 +7,15 @@
 import { gapParts } from './accept-gaps.mjs';
 import { liveWaiters } from './admit-ledger.mjs';
 import {
+  LIMIT_DEFAULTS,
+  askGateMode,
+  gateOf,
+  parkFields,
+  shadowLine,
+  spentThisMonth,
+  usdRow,
+} from './ask-gate.mjs';
+import {
   ASK_BY_ENV,
   measure as measureAsks,
   recordAsks,
@@ -1749,6 +1758,31 @@ function recommendsOf(t, question, log) {
   return r.ok ? r.decision : null;
 }
 
+// The ask gate's reading of a worker's park, beside the text classification it is routed by, logged
+// as one line of ask-gate.jsonl (ask-gate.mjs). At §3b "Ask gate" shadow, and for now on, it changes
+// nothing about how the park is routed; at off nothing is read.
+function shadowAskGate(t, question, log, recommended) {
+  if (askGateMode(E.configValue('ask-gate')) === 'off') return;
+  const { fields, unreadable } = parkFields({
+    capability: afterLastPark(log, 'AUTOPILOT_PARK_CAPABILITY'),
+    usd: afterLastPark(log, 'AUTOPILOT_PARK_USD'),
+    gate: afterLastPark(log, 'AUTOPILOT_PARK_GATE'),
+    recommended,
+  });
+  const result = gateOf({ question, fields }, {
+    perCallUsd: usdRow(E.configValue('test-call-limit'), LIMIT_DEFAULTS['test-call-limit']),
+    monthlyUsd: usdRow(E.configValue('test-spend-month'), LIMIT_DEFAULTS['test-spend-month']),
+    spentUsd: spentThisMonth(SPEND, Date.parse(PASS_AT)),
+  });
+  for (const u of unreadable) report.inputs.push(`${t.key}: unreadable ask-gate field (${u}), read as none`);
+  if (DRY) return;
+  try {
+    appendFileSync(join(STATE, 'ask-gate.jsonl'), `${JSON.stringify(shadowLine({ at: PASS_AT, ticket: t.key, question, fields, unreadable, result }))}\n`);
+  } catch (e) {
+    report.inputs.push(`${t.key}: its ask-gate line was not written (${String(e?.message ?? e).split('\n')[0]})`);
+  }
+}
+
 // A worker's park that asks for a force-push and names no lease SHA goes back to a worker, told to name
 // it (writeBrief), and is true when it went. Once a ticket: a second one stays parked, saying why no yes
 // can grant it, so a worker that never names the SHA cannot loop. It records that park as the refused
@@ -2653,6 +2687,7 @@ const ADVANCE_HANDLERS = {
   'step-label': (a, s) => stepLabelOf(s.t, a.question),
   register: (a, s) => againstRegister(s.t, a.question, s.log.path, a.cond),
   recommends: (a, s) => recommendsOf(s.t, a.question, s.log.path),
+  'ask-gate': (a, s) => shadowAskGate(s.t, a.question, s.log.path, a.recommends),
   approval: (a) => parkApproval(STATE, a.key, a.question),
   'park-file': (a) => parkFileFault(STATE, a.key, a.question),
   'keep-links': (a, s) => keepLinks(s.t, a.needs, a.pr),
