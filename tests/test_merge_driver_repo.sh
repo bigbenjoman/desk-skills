@@ -45,6 +45,11 @@ printf '{"tip":"%s","tips":{"feat/y":"%s"},"commits":{"%s":{"parent":null,"runs"
 cat > "$T/stub/sleep" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >> "\$FAKE_SLEEPS"
+# What the repo's lock says as the driver waits: its pid, and its idle mark at each wait in idle.log.
+cat "$SS/merge-driver/repo.lock.d/pid" > "$T/pid.seen" 2>/dev/null
+{ cat "$SS/merge-driver/repo.lock.d/idle" 2>/dev/null || echo none; } >> "$T/idle.log"
+# sleep.hook runs once, at the next wait.
+if [ -f "$T/sleep.hook" ]; then bash "$T/sleep.hook"; rm -f "$T/sleep.hook"; fi
 if [ -f "$T/sleep.real" ]; then exec /bin/sleep "\$@"; fi
 n=\$(cat "$T/sleep.pass" 2>/dev/null || echo 0)
 if [ "\$n" -gt 0 ]; then echo \$((n - 1)) > "$T/sleep.pass"; exit 0; fi
@@ -99,8 +104,9 @@ checks204 SUCCESS; rm -f "$XS/merge-driver/green-204"
 s=$(cat "$T/sleeps")
 check "a sweep that leaves a PR first seen green pauses until its 60s hold ends, not 120s" '! grep -q "^204 " "$T/merges.log" && echo "$out" | grep -q "#204 green at 444444444" && [ "$s" -ge 50 ] && [ "$s" -le 60 ]'
 checks204 PENDING; rm -f "$XS/merge-driver/green-204"
-: > "$T/gh.log"; rm -f "$T/sleeps"; out=$(MERGE_DRIVER_GREEN_SECS=60 bash "$B/merge-driver.sh" --all-batches 2>&1); rc=$?
+: > "$T/gh.log"; rm -f "$T/sleeps" "$T/idle.log"; out=$(MERGE_DRIVER_GREEN_SECS=60 bash "$B/merge-driver.sh" --all-batches 2>&1); rc=$?
 check "a sweep with ready PRs and none confirming still pauses 120s" '[ "$(cat "$T/sleeps")" = 120 ]'
+check "watching ready PRs, the driver waits with no idle mark, so it still counts as work" '[ "$(tail -1 "$T/idle.log")" = none ]'
 
 # ---- TERM between sweeps lets every lock go -----------------------------------------------------
 touch "$T/sleep.real"; rm -f "$T/sleep.pass" "$T/sleeps"
@@ -131,6 +137,27 @@ cp "$T/sq.json" "$SQ"
 # ---- a list as long as its limit falls back to each batch's own --------------------------------
 : > "$T/gh.log"; out=$(MERGE_DRIVER_LIST_LIMIT=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --all-batches 2>&1); rc=$?
 check "a PR list at its limit is said once, and each batch lists its own PRs that sweep" 'echo "$out" | grep -q "the open PR list reached its limit of 1, so each batch lists its own this sweep" && [ "$(grep -c "^pr list.*--base" "$T/gh.log")" -ge 3 ]'
+
+# ---- waiting with nothing to merge, the driver marks its lock idle; merging, it does not -----------
+idles(){ paste -sd' ' - < "$T/idle.log" 2>/dev/null; }
+cp "$T/prs.json" "$T/prs.kept"; echo '{}' > "$T/prs.json"
+for q in "$SQ" "$XQ" "$YQ"; do cp "$q" "$q.kept"; jq '.supervised = false' "$q.kept" > "$q"; done
+rm -f "$T/idle.log"; sweep
+check "with no batch to merge, the driver waits with its own pid in its lock's idle mark, which goes with the lock" 'echo "$out" | grep -q "no batch has tickets to merge" && [ -s "$T/pid.seen" ] && [ "$(idles)" = "$(cat "$T/pid.seen")" ] && [ ! -e "$RL" ]'
+# One driver going from idle to covering batches: the mark is gone by the sweep's PR list.
+echo "{ cat '$RL/idle' 2>/dev/null || echo none; } > '$T/idle.atlist'" > "$T/gh.atlist"
+echo "for q in '$SQ' '$XQ' '$YQ'; do mv \"\$q.kept\" \"\$q\"; done" > "$T/sleep.hook"
+echo 1 > "$T/sleep.pass"; rm -f "$T/idle.log" "$T/idle.atlist"; sweep; rm -f "$T/gh.atlist" "$T/sleep.pass"
+check "once it covers a batch, the same driver drops its idle mark as the sweep begins" '[ "$(head -1 "$T/idle.log")" = "$(cat "$T/pid.seen")" ] && [ "$(cat "$T/idle.atlist" 2>/dev/null)" = none ]'
+check "covering batches with no PR to merge or watch, it waits marked idle again" '[ "$(tail -1 "$T/idle.log")" = "$(cat "$T/pid.seen")" ]'
+# A batch left to a merge driver of its own may be merging, so the repo's driver is not idle.
+/bin/sleep 30 & OWN=$!
+mkdir -p "$SS/merge-driver.lock.d"; echo "$OWN" > "$SS/merge-driver.lock.d/pid"
+for q in "$XQ" "$YQ"; do cp "$q" "$q.kept"; jq '.supervised = false' "$q.kept" > "$q"; done
+rm -f "$T/idle.log"; sweep
+check "with every batch left to a driver of its own, it waits with no idle mark" 'echo "$out" | grep -q "its own merge driver (pid $OWN) runs it" && [ "$(idles)" = none ]'
+kill "$OWN" 2>/dev/null; wait "$OWN" 2>/dev/null; rm -rf "$SS/merge-driver.lock.d"
+for q in "$XQ" "$YQ"; do mv "$q.kept" "$q"; done; mv "$T/prs.kept" "$T/prs.json"
 
 # ---- signed out, the one PR list stops the driver -----------------------------------------------
 touch "$T/gh.signedout"
