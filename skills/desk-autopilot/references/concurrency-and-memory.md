@@ -160,7 +160,10 @@ ready PR in conflict with its base, or a base sync that stops on one, it records
 conflicting file (the file, the ticket, the PR and the time) in `conflicts.jsonl` in the repo's
 state folder (`desk-env paths` prints `DESK_STATE`), which every batch shares. Three conflicts on a
 file within 7 days run it one place fewer than its configured budget, and each 7 days with none
-gives one back, never above the configured budget nor below 1. The report's `collisions:` lines
+gives one back, never above the configured budget nor below 1. Git conflicts only where two edits
+overlap, so tickets editing different hunks of one file record nothing. A file whose every conflict
+hunk holds only import lines is recorded as such and lowers nothing, since either side's names are
+kept with no call to make. The report's `collisions:` lines
 name each lowered file and its conflicts in the last 7 days. A record that does not read lowers
 nothing: every file runs at its configured budget, and the report says the record was not read.
 

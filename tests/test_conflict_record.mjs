@@ -2,7 +2,8 @@
 // layer: L1
 import { readFileSync, writeFileSync, mkdirSync, chmodSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { conflictsPath, readConflicts, recordConflicts, conflictTimes, loweredBy, recentCount, CONFLICT_WINDOW_MS } from '../desk/bin/conflict-record.mjs';
+import { execFileSync } from 'node:child_process';
+import { conflictsPath, readConflicts, recordConflicts, conflictTimes, loweredBy, recentCount, importOnly, CONFLICT_WINDOW_MS } from '../desk/bin/conflict-record.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -77,6 +78,78 @@ const legacyRead = readConflicts(legacy);
 t('DS-940 AC4 an existing record of base-sync entries reads, unedited', `${legacyRead.entries.length} ${legacyRead.bad}`, '50 null');
 t('DS-940 AC4 and lowers no file', conflictTimes(legacyRead.entries).size, 0);
 t('DS-940 a ticket PR whose key starts base- still counts', conflictTimes([{ file: 'f', ticket: 'base-x', pr: 9, at }]).size, 1);
+
+// DS-1160: collisions count overlapping hunks, and an import-only overlap lowers nothing. Two tickets'
+// branches off one base, merged by git as the pass merges a PR into its base.
+const repo = join(dir, 'repo');
+mkdirSync(repo);
+const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+const body = Array.from({ length: 40 }, (_, i) => `export const v${i} = ${i};`);
+const srcOf = (names, lines) => ['import {', ...names.map((n) => `  ${n},`), "} from './lib.mjs';", "import { x } from './x.mjs';", '', ...lines, ''].join('\n');
+const BASE_NAMES = ['alpha', 'delta'];
+git('init', '-q', '-b', 'main');
+writeFileSync(join(repo, 'a.mjs'), srcOf(BASE_NAMES, body));
+git('add', '.');
+git('commit', '-q', '-m', 'base');
+const branch = (name, content) => {
+  git('checkout', '-q', '-b', name, 'main');
+  writeFileSync(join(repo, 'a.mjs'), content);
+  git('commit', '-q', '-am', name);
+  git('checkout', '-q', 'main');
+};
+const edit = (i, s) => body.map((l, j) => (j === i ? s : l));
+// -> { files, imports } as the pass works them out: merge-tree's conflicting files, and those whose
+// hunks in its merged tree are import lines only.
+const mergeOf = (ours, theirs, style = 'merge') => {
+  let o;
+  try { o = git('-c', `merge.conflictStyle=${style}`, 'merge-tree', '--write-tree', '--name-only', '--no-messages', ours, theirs); }
+  catch (e) { o = e.status === 1 ? String(e.stdout) : null; }
+  const [tree, ...files] = o.split('\n').filter(Boolean);
+  return { files, imports: files.filter((f) => importOnly(git('cat-file', 'blob', `${tree}:${f}`))) };
+};
+branch('t1', srcOf(BASE_NAMES, edit(2, 'export const v2 = "one";')));
+branch('t2', srcOf(BASE_NAMES, edit(35, 'export const v35 = "two";')));
+branch('t3', srcOf(BASE_NAMES, edit(2, 'export const v2 = "three";')));
+branch('t4', srcOf(['alpha', 'beta', 'delta'], body));
+branch('t5', srcOf(['alpha', 'gamma', 'delta'], body));
+branch('t6', srcOf(['alpha', 'gamma', 'delta'], edit(20, 'export const v20 = "six";')));
+branch('t7', srcOf(['alpha', 'beta', 'delta'], edit(20, 'export const v20 = "seven";')));
+const counted = (m, ticket) => {
+  const f = join(dir, `${ticket}.jsonl`);
+  recordConflicts(f, { files: m.files, imports: m.imports, ticket, pr: 1, head: ticket, at });
+  return conflictTimes(readConflicts(f).entries).size;
+};
+const ac1 = mergeOf('t1', 't2');
+t('DS-1160 AC1 different hunks of one file: no conflicting file', ac1.files.length, 0);
+t('DS-1160 AC1 and no collision counted', counted(ac1, 'ac1'), 0);
+const ac2 = mergeOf('t1', 't3');
+t('DS-1160 AC2 overlapping hunks: the file conflicts, on more than imports', JSON.stringify(ac2), '{"files":["a.mjs"],"imports":[]}');
+t('DS-1160 AC2 and it is a collision counted', counted(ac2, 'ac2'), 1);
+const ac3 = mergeOf('t4', 't5');
+t('DS-1160 AC3 overlap on import lines only: the file conflicts on imports only', JSON.stringify(ac3), '{"files":["a.mjs"],"imports":["a.mjs"]}');
+t('DS-1160 AC3 and no collision counted, so both may run', counted(ac3, 'ac3'), 0);
+t('DS-1160 AC3 the entry is kept, saying why it lowers nothing', JSON.parse(readFileSync(join(dir, 'ac3.jsonl'), 'utf8').split('\n')[0]).overlap, 'imports');
+t('DS-1160 AC3 in diff3 style too', JSON.stringify(mergeOf('t4', 't5', 'diff3')), '{"files":["a.mjs"],"imports":["a.mjs"]}');
+const mixedMerge = mergeOf('t6', 't7');
+t('DS-1160 an import overlap beside an overlap in code is not import-only', JSON.stringify(mixedMerge), '{"files":["a.mjs"],"imports":[]}');
+t('DS-1160 and is a collision counted', counted(mixedMerge, 'mixed-merge'), 1);
+
+// The classifier on its own, against the markers git writes.
+const hunk = (ours, theirs, base) => ['<<<<<<< ours', ...ours, ...(base ? ['||||||| base', ...base] : []), '=======', ...theirs, '>>>>>>> theirs'];
+const fileOf = (...parts) => parts.flat().join('\n');
+t('importOnly: no hunk is not import-only', importOnly(fileOf(["import a from 'a';", 'run();'])), false);
+t('importOnly: one-line JS imports', importOnly(fileOf(hunk(["import { b } from './b.mjs';"], ["import { c } from './c.mjs';", "import d from 'd';"]), 'run();')), true);
+t('importOnly: names inside a multi-line import', importOnly(fileOf('import {', '  a,', hunk(['  b,'], ['  c,']), "} from './x.mjs';", 'run();')), true);
+t('importOnly: a multi-line import\'s closing line', importOnly(fileOf('import {', '  a,', hunk(["} from './x.mjs';"], ['  c,', "} from './x.mjs';"]))), true);
+t('importOnly: a hunk past the imports is not', importOnly(fileOf('import {', '  a,', "} from './x.mjs';", hunk(['b,'], ['c,']))), false);
+t('importOnly: an export from and a require', importOnly(fileOf(hunk(["export { a } from './a.mjs';"], ["const fs = require('node:fs');"]))), true);
+t('importOnly: code on one side is not', importOnly(fileOf(hunk(["import { b } from './b.mjs';"], ['const b = 1;']))), false);
+t('importOnly: one import hunk and one code hunk is not', importOnly(fileOf(hunk(["import b from 'b';"], ["import c from 'c';"]), 'x();', hunk(['f(1);'], ['f(2);']))), false);
+t('importOnly: Python imports, one line and parenthesised', importOnly(fileOf('from x import (', '    a,', hunk(['    b,'], ['    c,']), ')', hunk(['import os'], ['import os, sys', 'from y import z as w']), 'run()')), true);
+t('importOnly: diff3 style, the base side read too', importOnly(fileOf(hunk(["import b from 'b';"], ["import c from 'c';"], ["import a from 'a';"]))), true);
+t('importOnly: diff3 style with code in the base is not', importOnly(fileOf(hunk(["import b from 'b';"], ["import c from 'c';"], ['a();']))), false);
+t('importOnly: CRLF lines', importOnly(fileOf(hunk(["import b from 'b';"], ["import c from 'c';"])).replace(/\n/g, '\r\n')), true);
+t('importOnly: a hunk left open is not', importOnly(fileOf('<<<<<<< ours', "import b from 'b';", '=======')), false);
 
 // AC5: a record that does not read.
 writeFileSync(file, `${readFileSync(file, 'utf8')}{"file": "src/c.ts", "at": "not a time"}\nnot json\n`);
