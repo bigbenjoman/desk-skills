@@ -98,7 +98,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { psRows } from './ps-rows.mjs';
 import { startTimes } from './leases.mjs';
-import { readQueue, describeCrash, isHeld, bareHold, spinePark, IDLE_RECHECK_MS, RUN_RECHECK_MS, waitingOnRun } from './batch-state.mjs';
+import { readQueue, describeCrash, isHeld, bareHold, spinePark, sessionClaim, IDLE_RECHECK_MS, RUN_RECHECK_MS, waitingOnRun } from './batch-state.mjs';
 import { batchPinned, runBatches, alive, orchestratorHolder, supervisorHolder } from './batches.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
@@ -109,7 +109,8 @@ import { readCloseouts } from './closeout.mjs';
 import { postMergeDue } from './post-merge.mjs';
 import { revertFirstDue, revertFirstMode } from './revert-first.mjs';
 import { followDueSince } from './follow-steps.mjs';
-import { outAt } from './needs-you.mjs';
+import { outAt, liveClaim } from './needs-you.mjs';
+import { pushList } from './needs-you-contract.mjs';
 import { auditEnded } from './levers-audit.mjs';
 import { readInstalled, oldCode, lockVersion, AGENTS, plistPath, unitDir, unitPath, readUnit, restartDriver, installedInterval, DEFAULT_PASS_INTERVAL_S } from './installed.mjs';
 import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, platform } from './run-by.mjs';
@@ -407,6 +408,11 @@ function toPush(v) {
   }
   return (Array.isArray(v.push) ? v.push : []).filter((p) => p?.key && p.text);
 }
+
+// The interactive session holding ticket `key` of batch `state`, or null: its claim on the parked ticket
+// (queue.mjs park --claimed-by), or its live claim in the not-now register (needs-you.mjs claim).
+const claimedBy = (state, q) => (key) => sessionClaim(q?.tickets?.[key])?.session
+  ?? liveClaim({ slug: E.repoSlug(), stateDir: state }, key)?.session ?? null;
 
 // One notification: -> { err, said }. `err` is why it failed, so the next tick tries again; `said` is
 // what the log says went out. A computer with no notifier that works shows none and the log is the
@@ -1013,8 +1019,13 @@ function runPass(state, q, s, log, stamp, intake = []) {
 
   // A pass that crashed or hung gave no verdict, and needs the person as much as one that said so. An
   // ask handed on that its question-handling arm pushes goes out with it.
-  const asks = duePushes(state, qAfter, { queue: qf, slug });
-  const pushes = [...toPush(v), ...asks];
+  // One a live interactive session has claimed is left out: that session is already answering it.
+  const held = claimedBy(state, qAfter);
+  const due = pushList(duePushes(state, qAfter, { queue: qf, slug }), held);
+  const passPush = pushList(toPush(v), held);
+  const asks = due.push;
+  const pushes = [...passPush.push, ...asks];
+  for (const l of [...passPush.left, ...due.left]) out.push(`notification: ${l.key} left out, claimed by session ${l.session}`);
   const items = pushes.map((p) => p.key);
   const { sent, line } = pushFresh(state, s, pushes, (ps) => ps.map((p) => p.key).join(', '), 'pass');
   if (line) out.push(line);

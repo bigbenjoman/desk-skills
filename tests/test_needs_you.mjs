@@ -212,6 +212,9 @@ const here = (cmd, ...rest) => {
   onStubDepth++;
   try { return NY.run([cmd, ...rest], { reads: STUB }); } finally { onStubDepth--; }
 };
+// The four fields every recorded ask states (needs-you-contract.mjs), for checks about something else.
+const CONTRACT = ['--blocked', 'the release', '--why', 'only you hold the account', '--recommendation', 'do it today', '--if-silent', 'the release waits'];
+const TOLD = ' Blocked: the release. Why you: only you hold the account. Recommended: do it today. If you are silent: the release waits.';
 
 // ---- AC1: every item desk-q counts, in every repo, and nothing it does not
 const c = N.collect();
@@ -1044,6 +1047,18 @@ t('DS-701 two PRs held by the same approval share a cause', `${phi701['V-1'] != 
 t('DS-701 a different approval is another cause', phi701['V-2'] !== phi701['V-1'] && phi701['V-2'] != null, true);
 t('DS-701 a PR held by a failing check beside the approval has no shared cause', phi701['V-6'], null);
 t('DS-701 the cause is keyed to its repo', phi701['V-1']?.startsWith('acme__phi:approval:'), true);
+// DS-1131 AC3: items sharing one root are listed as one item naming each of them.
+{
+  const lines = N.listText(N.collect({ word: 'phi' })).split('\n');
+  const json = N.listItems({ word: 'phi', reads: null }).items;
+  const head = json.find((i) => i.dependants?.includes('V-1') && i.dependants.includes('V-8'));
+  const named = `(one root holds ${head?.dependants.length} items, ${head?.dependants.slice(0, -1).join(', ')} and ${head?.dependants.at(-1)}: answer it once, and record that answer for each)`;
+  t('DS-1131 AC3 PRs held by one approval are one listed line naming each, and the rest have no line of their own',
+    `${lines.filter((l) => l.includes(named)).length} ${lines.filter((l) => head?.dependants.some((k) => l.startsWith(`phi ${k} `))).map((l) => l.split(' ')[1]).join()}`, `1 ${head?.key}`);
+  t('DS-1131 AC3 the JSON keeps each item, the first naming its dependants and the rest pointing at it',
+    `${!!head} ${json.filter((i) => i.root === head?.id).map((i) => i.key).sort().join()} ${json.length === N.collect({ word: 'phi' }).items.length}`, `true ${head?.dependants.filter((k) => k !== head.key).sort().join()} true`);
+  t('DS-1131 a listed item carries its contract, its key, need and recommended action', ['blocked', 'why_you', 'if_silent'].every((k) => json.find((i) => i.key === 'V-1')?.contract?.[k]), true);
+}
 const TAIL = 'No code change clears it, only an approving review on GitHub at its latest commit; desk then merges it once its checks are green.';
 t('DS-499 AC1 protected files: the reason in plain words and the approver, not "fix it on its branch"', v1['V-1']?.need, `PR #121 needs Chris Anthony's approval: it changes a database migration and the database schema. ${TAIL}`);
 t('DS-499 AC1 the file limit', v1['V-2']?.need, `PR #122 needs Chris Anthony's approval: it has 37 changed files, over the 30-file limit. ${TAIL}`);
@@ -2569,7 +2584,7 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   put('ask1494', { port: 4495 });
   const standing = () => loadRepos(Date.now(), 'ask1494').find((r) => r.slug === 'acme__ask1494' && r.batch == null);
   const off = () => N.collect({ word: 'ask1494' }).putOff;
-  for (const text of ['Send the Slack draft asking for PullBot on #3530 to #3534', 'Set the §3 row once #1461 merges', 'Tidy the old branch']) here('ask', 'ask1494', text);
+  for (const text of ['Send the Slack draft asking for PullBot on #3530 to #3534', 'Set the §3 row once #1461 merges', 'Tidy the old branch']) here('ask', 'ask1494', text, ...CONTRACT);
   for (const id of [1, 2, 3]) N.record({ word: 'ask1494', ticket: `ask:${id}`, action: 'not-now' });
   t('issue-1494 three asks are put off', `${off()} ${N.needsCount(standing()).shown}`, '3 0');
   const a1 = N.record({ word: 'ask1494', ticket: 'ask:1', action: 'done' });
@@ -4037,13 +4052,24 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
 {
   put('ask811', { port: 4811 });
   const asks = () => N.collect({ word: 'ask811' }).items.filter((i) => i.kind === 'ask');
-  const a1 = cli('ask', 'ask811', 'File the follow-up issue drafted in the handoff');
+  const a1 = cli('ask', 'ask811', 'File the follow-up issue drafted in the handoff', ...CONTRACT);
   t('#811 ask records it and says so', `${a1.code} ${a1.out.trim()}`, '0 ask811 ask:1: recorded; /desk-needs-you and desk-q list it until you say done.');
-  here('ask', 'ask811', 'File the follow-up issue drafted in the handoff');
-  here('ask', 'ask811', 'Merge PR #12 once its checks are green');
+  here('ask', 'ask811', 'File the follow-up issue drafted in the handoff', ...CONTRACT);
+  here('ask', 'ask811', 'Merge PR #12 once its checks are green', ...CONTRACT);
   const items = asks();
   t('#811 a repo with no batch lists each ask once, as its own item', items.map((i) => `${i.t.key}|${i.need}|${i.actions.map((a) => a[0]).join()}`).join(' ; '),
-    'ask:1|File the follow-up issue drafted in the handoff|done,not-now ; ask:2|Merge PR #12 once its checks are green|done,not-now');
+    `ask:1|File the follow-up issue drafted in the handoff${TOLD}|done,not-now ; ask:2|Merge PR #12 once its checks are green${TOLD}|done,not-now`);
+  // DS-1131: an ask states what is blocked, why it needs the person, the recommendation and what desk
+  // does if they are silent; one missing any is refused, naming each missing field.
+  const bare = cli('ask', 'ask811', 'Rotate the deploy key', '--blocked', 'the deploy');
+  t('DS-1131 AC1 an ask missing fields is refused, naming each one and its flag, and nothing is recorded',
+    `${bare.code} ${bare.out.trim().startsWith('refused: it does not say why it needs you, the recommendation and what desk does if you are silent (--why, --recommendation and --if-silent), so nothing was recorded: needs-you.mjs ask ')} ${asks().length}`, '11 true 2');
+  t('DS-1131 AC1 an ask with none of them names all four', /^refused: it does not say what is blocked, why it needs you, the recommendation and what desk does if you are silent /.test(cli('ask', 'ask811', 'Rotate the deploy key').out), true);
+  const rev = cli('ask', 'ask811', 'Write the launch email copy', '--blocked', 'the launch email', '--why', 'the copy is yours to write', '--recommendation', 'write it before Friday', '--reversible');
+  const revItem = asks().find((i) => i.need.startsWith('Write the launch email copy'));
+  t('DS-1131 AC2 a reversible blocker with no if-silent line is recorded, and says desk builds without it',
+    `${rev.code} ${revItem?.need.endsWith('If you are silent: build now without it, and wire it in when you answer.')} ${revItem?.contract.if_silent}`, '0 true build now without it, and wire it in when you answer');
+  N.record({ word: 'ask811', ticket: revItem?.t.key, action: 'done' });
   t('#811 the list shows it', here('list', 'ask811').out.split('\n').filter((l) => l.startsWith('ask811 ask:')).length, 2);
   const standing = loadRepos(Date.now(), 'ask811').find((r) => r.slug === 'acme__ask811' && r.batch == null);
   t('#811 desk-q counts both', N.needsCount(standing).shown, 2);
@@ -4069,12 +4095,12 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('#811 done takes it off the list', `${done.ok} ${done.line} ${asks().length}`, 'true ask811 ask:1: done, so it is off your list. 0');
   t('#811 an empty ask is refused', cli('ask', 'ask811', '  ').code, 11);
   // #1366: a choice offers each option, recommended first, says when it applies by itself, and keeps the answer.
-  const c1 = cli('ask', 'ask811', 'Merge PR #12 now, or hold it for the release?', '--options', 'merge|hold', '--recommend', 'hold', '--apply-by', '2099-01-01T17:00:00Z');
+  const c1 = cli('ask', 'ask811', 'Merge PR #12 now, or hold it for the release?', '--options', 'merge|hold', '--recommend', 'hold', '--apply-by', '2099-01-01T17:00:00Z', '--blocked', 'PR #12', '--why', 'the release date is yours', '--if-silent', 'desk holds it');
   const cid = /ask:(\d+)/.exec(c1.out)?.[1];
   t('#1366 a choice is recorded, saying what to choose and when its recommendation applies', `${c1.code} ${c1.out.includes('until you choose (merge, hold)')} ${/it applies hold at .* unless you choose\.$/.test(c1.out.trim())}`, '0 true true');
   const ci = asks().find((i) => i.t.key === `ask:${cid}`);
   t('#1366 its item offers each option, the recommended one first, then done and not-now', ci.actions.map((a) => a[0]).join(), 'hold,merge,done,not-now');
-  t('#1366 and its need says when it applies', /^Merge PR #12 now, or hold it for the release\? \(applies hold at .* unless you choose\)$/.test(ci.need), true);
+  t('#1366 and its need says when it applies', /^Merge PR #12 now, or hold it for the release\? \(applies hold at .* unless you choose\) Blocked: PR #12\. Why you: the release date is yours\. Recommended: hold\. If you are silent: desk holds it\.$/.test(ci.need), true);
   t('#1366 before anyone chooses, ask-status says it is open and when it applies', /^ask811 ask:\d+: open; it applies hold at /.test(cli('ask-status', 'ask811', cid).out), true);
   const chose = N.record({ word: 'ask811', ticket: `ask:${cid}`, action: 'merge' });
   t('#1366 choosing an option records it and takes the item off the list', `${chose.ok} ${asks().some((i) => i.t.key === `ask:${cid}`)}`, 'true false');
@@ -4087,14 +4113,14 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     writeFileSync(join(standing.stateDir, 'decisions.jsonl'), `${JSON.stringify({ id: 'o1', override_of: 'x1', at: '2026-11-24T18:00:00.000Z', ticket: `ask:${d.id}`, was: 'squash', chose: 'keep', by: 'person' })}\n`, { flag: 'a' });
     t('#1366 the person overriding it from the check-in digest is what ask-status reports', cli('ask-status', 'ask811', d.id).out.trim(), `ask811 ask:${d.id}: keep, chosen by the person at 2026-11-24T18:00:00.000Z, overriding squash, which desk applied by default at 2026-11-24T17:00:05.000Z`);
   }
-  const money = cli('ask', 'ask811', 'Upgrade the CI plan to the paid tier?', '--options', 'upgrade|stay', '--recommend', 'upgrade');
+  const money = cli('ask', 'ask811', 'Upgrade the CI plan to the paid tier?', '--options', 'upgrade|stay', '--recommend', 'upgrade', ...CONTRACT);
   t('#1366 a recommendation that spends money never applies by itself, and says so', money.out.includes('it never applies by itself: it is a money call'), true);
-  t('#1366 a choice needs two one-word options, and a recommendation among them', `${cli('ask', 'ask811', 'x', '--options', 'merge').code} ${cli('ask', 'ask811', 'x', '--options', 'merge|two words').code} ${cli('ask', 'ask811', 'x', '--options', 'merge|hold', '--recommend', 'ship').code}`, '11 11 11');
-  const a3 = cli('ask', 'ask811', 'Say whether to admit F-8', '--until', 'F-8, G-9');
+  t('#1366 a choice needs two one-word options, and a recommendation among them', `${cli('ask', 'ask811', 'x', '--options', 'merge', ...CONTRACT).code} ${cli('ask', 'ask811', 'x', '--options', 'merge|two words', ...CONTRACT).code} ${cli('ask', 'ask811', 'x', '--options', 'merge|hold', '--recommend', 'ship', ...CONTRACT).code}`, '11 11 11');
+  const a3 = cli('ask', 'ask811', 'Say whether to admit F-8', '--until', 'F-8, G-9', ...CONTRACT);
   t('#1341 ask --until records the tickets it waits on, and says a pass drops it once they finish',
     `${a3.code} ${a3.out.includes('or a pass finds F-8, G-9 merged or done')} ${JSON.stringify(JSON.parse(readFileSync(join(standing.stateDir, 'asks.json'), 'utf8')).asks.find((a) => a.text === 'Say whether to admit F-8')?.until)}`,
     '0 true ["F-8","G-9"]');
-  t('#1341 ask --until refuses a value that is not ticket keys', cli('ask', 'ask811', 'Merge it', '--until', 'F-8;rm').code, 11);
+  t('#1341 ask --until refuses a value that is not ticket keys', cli('ask', 'ask811', 'Merge it', '--until', 'F-8;rm', ...CONTRACT).code, 11);
   // #1380: a gate-reviewer-down ask keeps its id and its not-now while the outage is the same one.
   {
     const GR = await import('../desk/bin/gate-reviewer.mjs');

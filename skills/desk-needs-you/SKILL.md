@@ -38,6 +38,10 @@ Otherwise it prints:
 `<repo>` is `<repo>:<batch>` for an item in a named batch (an epic's feature batch): pass it to
 `record` as printed.
 
+Items held by one root (one approval, one gate, one step) are one line whose need ends `(one root
+holds <n> items, <TICKET>, <TICKET> and <TICKET>: …)`: ask it once, and `record` the answer for each
+ticket it names.
+
 `<kind>` is `parked` (lane A, B or E), `session` (lane C or D), `plan-first` (a batch's lane C
 work no session claimed, past §3b "Plan-first wait before needs-you (hours)", as one item), `spine` (feature specs), `plan` (an
 epic admitted with `/desk-admit` or by intake: its drafted plan, in the file the need names, waits
