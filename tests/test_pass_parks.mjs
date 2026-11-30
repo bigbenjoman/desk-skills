@@ -17,11 +17,13 @@ const byKey = (...ts) => Object.fromEntries(ts.map((x) => [x.key, x]));
 const parked = (key, clears, fields = {}) => ({ key, state: 'parked', branch: `fix/${key}`, park: { question: 'which colour?', clears_when: clears }, ...fields });
 const held = (key, by, fields = {}) => ({ key, state: 'parked', park: { question: `${HELD_PREFIX}: blocked by ${by}` }, held_by: by, ...fields });
 
+// A `landed` read's answer (intake.mjs blockerTruth): its code on the base or not, with any open PRs.
+function L(landed, open = [], onBase = landed) { return { landed, onBase, open }; }
 // The runner with stub handlers: each read answers from `answers` (a value, or a function of the
 // action), else from READS. A plain decision runs through runPhase, a generator through runSteps.
 const READS = {
   'merge-park': null, check: { holds: false }, 'own-merged': { pr: null }, 'other-merged': null, 'drop-worktree': null, 'tail-after-merge': false, write: true, requeue: { ok: true, out: '' }, 'pr-verdict': null,
-  'lift-put-off': { ok: true }, 'read-blockers': { unread: [], why: '' }, triage: {}, 'epic-merged': false, 'other-repo': false, landed: false, 'landed-here': false, unpromoted: null,
+  'lift-put-off': { ok: true }, 'read-blockers': { unread: [], why: '' }, triage: {}, 'epic-merged': false, 'other-repo': false, landed: L(false), 'landed-here': false, unpromoted: null,
 };
 const WRITES = ['set', 'report', 'front', 'park', 'date-line', 'epic-line'];
 function drive(decide, s, answers = {}, steps = true) {
@@ -270,13 +272,13 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
   const s = { tickets: byKey(tk), epic: null, triage: { A: rec }, defaultBranch: 'main', repoDefault: 'main', now: NOW, dry: false };
   const stamp = `outside_read=${new Date(NOW).toISOString()}`;
   const asked = [];
-  const as = drive(decideOutsideHolds, s, { landed: (a) => { asked.push(a.key); return true; } });
-  t('only a Done blocker is asked whether it landed', j(asked), '["X-1"]');
+  const as = drive(decideOutsideHolds, s, { landed: (a) => { asked.push(a.key); return L(a.key === 'X-1'); } });
+  t('DS-1107 every linked blocker, Done in Jira or not, is asked whether it landed', j(asked), '["X-1","X-2"]');
   t('one that landed is lifted, the rest still hold, and when they were read is kept', j(sets(as)), j(['held_by=X-2', 'held_outside=X-2', stamp]));
   t('and it says so', lines(as, 'epic-line')[0], 'outside hold: A: X-1 Done and on main; still held behind X-2');
-  const all = drive(decideOutsideHolds, { ...s, triage: { A: { blockers: [rec.blockers[0]] } } }, { landed: true });
+  const all = drive(decideOutsideHolds, { ...s, triage: { A: { blockers: [rec.blockers[0]] } } }, { landed: L(true) });
   t('lifting the last releases it to the front', j(types(all.filter((a) => !['epic-merged', 'other-repo', 'landed'].includes(a.type)))), j(['set', 'front', 'epic-line']));
-  const away = drive(decideOutsideHolds, s, { 'other-repo': (a) => a.key === 'X-1', landed: () => { throw new Error('asked'); } });
+  const away = drive(decideOutsideHolds, s, { 'other-repo': (a) => a.key === 'X-1', landed: (a) => { if (a.key === 'X-1') throw new Error('asked'); return L(false); } });
   t('Done in another repo lifts it with no landed read', lines(away, 'epic-line')[0], 'outside hold: A: X-1 Done in Jira, in another repo; still held behind X-2');
   const none = drive(decideOutsideHolds, s);
   t('nothing lifted, nothing said', j(lines(none, 'epic-line')), '[]');
@@ -284,7 +286,7 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
   const both = { blockers: [rec.blockers[0], { key: 'X-2', category: 'done', resolution: 'Done' }] };
   const three = { ...s, tickets: byKey(tk, { ...tk, key: 'B' }, { ...tk, key: 'C' }), triage: { A: both, B: both, C: both } };
   const reads = [];
-  const gh = { landed: (a) => { reads.push(`landed ${a.key}`); return false; }, 'epic-merged': (a) => { reads.push(`epic ${a.key}`); return false; } };
+  const gh = { landed: (a) => { reads.push(`landed ${a.key}`); return L(false); }, 'epic-merged': (a) => { reads.push(`epic ${a.key}`); return false; } };
   drive(decideOutsideHolds, three, gh);
   t('DS-815 AC3 three tickets held behind the same two blockers ask GitHub once per blocker, and a Done one only whether it landed', j(reads), j(['landed X-1', 'landed X-2']));
   reads.length = 0;
@@ -299,7 +301,7 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
   reads.length = 0;
   const open = { blockers: [{ key: 'X-1', category: 'new' }, { key: 'X-2', category: 'new' }] };
   drive(decideOutsideHolds, { ...three, triage: { A: open, B: open, C: open } }, gh);
-  t('DS-815 AC3 one not Done is asked once per pass only whether it landed through its epic PR', j(reads), j(['epic X-1', 'epic X-2']));
+  t('DS-815 AC3 one not Done is asked once per pass whether it landed through its epic PR, and (DS-1107) once whether git has it on the base', j(reads), j(['epic X-1', 'epic X-2', 'landed X-1', 'landed X-2']));
   reads.length = 0;
   const openLater = drive(decideOutsideHolds, { ...three, triage: { A: open, B: open, C: open }, tickets: byKey(readAt(60_000), { ...readAt(60_000), key: 'B' }, { ...readAt(60_000), key: 'C' }) }, gh);
   t('DS-815 its own batch landing through its epic PR is read from disk on every pass, within the interval too (its GitHub read keeps its own interval, pass.mjs epicMerged)', j(reads), j(['epic X-1', 'epic X-2']));
@@ -348,9 +350,9 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
   t('DS-811 so does a landed read that failed, with nothing said', j([sets(noLanded), lines(noLanded, 'epic-line')]), j([[stamp], []]));
   const recent = { ...recorded, outside_read: new Date(NOW - 60_000).toISOString() };
   const throttledReads = [];
-  const throttled = drive(decideOutsideHolds, snap(48, recent), { landed: (a) => { throttledReads.push(`landed ${a.key}`); return false; }, unpromoted: (a) => { throttledReads.push(`unpromoted ${a.key}`); return base; } });
+  const throttled = drive(decideOutsideHolds, snap(48, recent), { landed: (a) => { throttledReads.push(`landed ${a.key}`); return L(false); }, unpromoted: (a) => { throttledReads.push(`unpromoted ${a.key}`); return base; } });
   t('DS-811 within the recheck interval nothing is asked, and the record is kept, unwritten and unsaid', j([throttledReads, sets(throttled), lines(throttled, 'epic-line')]), '[[],[],[]]');
-  const landed = drive(decideOutsideHolds, snap(48, recorded), { landed: true });
+  const landed = drive(decideOutsideHolds, snap(48, recorded), { landed: L(true) });
   t('DS-811 once it lands the record is dropped and the hold lifted', j(sets(landed)), j(['unpromoted=null', 'state=triaged', 'park=null', 'held_by=null', 'held_outside=null', 'outside_read=null']));
   const into = [];
   drive(decideOutsideHolds, { ...snap(48), defaultBranch: 'feat/DS-700-other', repoDefault: 'main' }, { unpromoted: (a) => { into.push(a.into); return base; } });
@@ -359,12 +361,45 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
   // DS-947: its branch's promotion PR into the default branch has merged, and the batch base has not synced it yet.
   const promoted = { ...base, pr: 871, state: 'merged' };
   const named = { ...snap(48), defaultBranch: 'feat/DS-691-desk-app', repoDefault: 'main' };
-  const waits = drive(decideOutsideHolds, named, { landed: false, unpromoted: promoted });
+  const waits = drive(decideOutsideHolds, named, { landed: L(false), unpromoted: promoted });
   t('DS-947 AC1 a merged promotion raises nothing: the hold stays, waiting for the base to sync', j([sets(waits), lines(waits, 'epic-line')]), j([[stamp], []]));
-  const raisedBefore = drive(decideOutsideHolds, { ...named, tickets: byKey(recorded) }, { landed: false, unpromoted: promoted });
+  const raisedBefore = drive(decideOutsideHolds, { ...named, tickets: byKey(recorded) }, { landed: L(false), unpromoted: promoted });
   t('DS-947 AC1 and a promote item raised before it merged is dropped, the ticket still held', j([sets(raisedBefore), lines(raisedBefore, 'epic-line')]), j([['unpromoted=null', stamp], []]));
-  const synced = drive(decideOutsideHolds, named, { landed: true, unpromoted: () => { throw new Error('asked'); } });
+  const synced = drive(decideOutsideHolds, named, { landed: L(true), unpromoted: () => { throw new Error('asked'); } });
   t('DS-947 AC2 once the base holds it the hold lifts', j(sets(synced)), j(['state=triaged', 'park=null', 'held_by=null', 'held_outside=null', 'outside_read=null']));
+}
+
+// DS-1107: git, not Jira, says whether a blocker in no batch is on the held ticket's base.
+{
+  const tk = held('A', 'X-1', { held_outside: 'X-1' });
+  const snap = (category, ticket = tk) => ({ tickets: byKey(ticket), epic: null, triage: { A: { blockers: [{ key: 'X-1', category, ...(category === 'done' ? { resolution: 'Done' } : {}) }] } },
+    defaultBranch: 'feat/x', repoDefault: 'main', now: NOW, dry: false });
+  const released = ['state=triaged', 'park=null', 'held_by=null', 'held_outside=null', 'outside_read=null'];
+  const merged = drive(decideOutsideHolds, snap('indeterminate'), { landed: L(true) });
+  t('DS-1107 AC1 a blocker still in progress in Jira whose PR is on the feature base lifts the hold', j(sets(merged)), j(released));
+  t('DS-1107 AC1 and it says why', lines(merged, 'epic-line')[0], 'outside hold: A: X-1 merged and on feat/x, though not Done in Jira; RELEASED');
+  const more = drive(decideOutsideHolds, snap('indeterminate'), { landed: L(false, [13], true) });
+  t('DS-1107 one not Done with a PR still open beside the merged one still holds', j(sets(more)), j([`outside_read=${new Date(NOW).toISOString()}`]));
+  const onMain = drive(decideOutsideHolds, snap('indeterminate'), { landed: L(false) });
+  t('DS-1107 AC2 one merged only into main, not the feature base, still holds', j([sets(onMain), lines(onMain, 'epic-line')]), j([[`outside_read=${new Date(NOW).toISOString()}`], []]));
+  const noPr = drive(decideOutsideHolds, snap('indeterminate'), { landed: L(true, [], false) });
+  t('DS-1107 one not Done with no PR at all is not landed by git', j(sets(noPr)), j([`outside_read=${new Date(NOW).toISOString()}`]));
+  const doneNoPr = drive(decideOutsideHolds, snap('done'), { landed: L(true, [], false) });
+  t('DS-1107 AC3 one Done in Jira with no PR lifts the hold', j(sets(doneNoPr)), j(released));
+  const stamp = `outside_read=${new Date(NOW).toISOString()}`;
+  const open = drive(decideOutsideHolds, snap('done'), { landed: L(false, [12]) });
+  t('DS-1107 AC4 one Done with its PR still open holds, and its PR is recorded', j(sets(open)), j(['open_blocker_pr={"X-1":[12]}', stamp]));
+  t('DS-1107 AC4 and one ask names it', j(lines(open, 'epic-line')), j(['outside hold: A: X-1 is Done in Jira, but PR #12 naming it is still open, so its code is not on feat/x: raised once, in needs-you']));
+  const recorded = { ...tk, open_blocker_pr: { 'X-1': [12] } };
+  const again = drive(decideOutsideHolds, snap('done', recorded), { landed: L(false, [12]) });
+  t('DS-1107 AC4 the next pass raises nothing again, nor writes it', j([sets(again), lines(again, 'epic-line')]), j([[stamp], []]));
+  const unread = drive(decideOutsideHolds, snap('done', recorded), { landed: null });
+  t('DS-1107 a read that failed keeps the record', j(sets(unread)), j([stamp]));
+  const landedAfter = drive(decideOutsideHolds, snap('done', recorded), { landed: L(true) });
+  t('DS-1107 AC4 once it merges the record goes and the hold lifts', j(sets(landedAfter)), j(['open_blocker_pr=null', ...released]));
+  const unlinked = drive(decideOutsideHolds, { ...snap('done', recorded), triage: { A: { blockers: [] } } }, { landed: () => { throw new Error('asked'); } });
+  t('DS-1107 AC5 a removed link ends the hold with no read, and its record goes', j([sets(unlinked), lines(unlinked, 'epic-line')]),
+    j([['open_blocker_pr=null', ...released], ['outside hold: A: X-1 no longer linked as a blocker; RELEASED']]));
 }
 
 // ---- merge holds ----
@@ -442,7 +477,7 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
     dates(dateSnap(byKey({ key: 'A', state: 'triaged' }), { A: { labels: ['blocked-until-2026-12-01'] } })),
     drive(decidePersonSteps, { tickets: byKey(held('A', 'P-1', { held_outside: 'P-1' })), triage: { A: { blockers: [{ key: 'P-1', category: 'new', labels: ['s'] }] } }, stepLabels: ['s'], inputLabels: [], dry: false }, {}, false),
     drive(decideOutsideBlockers, { tickets: byKey({ key: 'DS-1', state: 'triaged' }), epic: null, onJira: true, trackerKeys: new Set(['DS-1']), triage: { 'DS-1': { blockers: [{ key: 'X-9', category: 'new' }] } }, now: NOW, dry: false }),
-    drive(decideOutsideHolds, { tickets: byKey(held('A', 'X-1', { held_outside: 'X-1' })), epic: null, triage: { A: { blockers: [{ key: 'X-1', category: 'done' }] } }, defaultBranch: 'main', repoDefault: 'main', now: NOW, dry: false }, { landed: true }),
+    drive(decideOutsideHolds, { tickets: byKey(held('A', 'X-1', { held_outside: 'X-1' })), epic: null, triage: { A: { blockers: [{ key: 'X-1', category: 'done' }] } }, defaultBranch: 'main', repoDefault: 'main', now: NOW, dry: false }, { landed: L(true) }),
     drive(decideMergeHolds, { tickets: byKey({ key: 'A', state: 'running', merge_after: 'P-1' }), triage: { A: { blockers: [{ key: 'P-1', category: 'done' }] } }, stepLabels: [], inputLabels: [], dry: false }),
   ].map((as) => as.length));
   t('AC5 every decision returns its actions', out.every((n) => n > 0), true);

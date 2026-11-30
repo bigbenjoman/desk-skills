@@ -3029,6 +3029,20 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('DS-717 a done ticket whose merge waits on the link still lists it', li().map((i) => i.t.key).join(), 'link:W-2:X-2');
 }
 
+// DS-1107 AC4: a blocker in no batch Done in Jira with its PR still open (pass.mjs open_blocker_pr) is
+// one triage item naming that PR, while the ticket is still held behind it.
+{
+  const held = (b, more = {}) => ({ state: 'parked', lane: 'A', held_by: b, held_outside: b, park: { question: `held by orchestrator: blocked by ${b} — starts once ${b} is Done and on the base`, since: minsAgo(30) }, ...more });
+  put('omega1107', { port: 4107, beat: 1, supervised: true, pattern: 'U-[0-9]+', tickets: {
+    'U-1': held('X-1', { open_blocker_pr: { 'X-1': [12] } }),
+    // Released from X-2 by hand since: the record left behind lists nothing.
+    'U-2': { state: 'triaged', lane: 'A', open_blocker_pr: { 'X-2': [14] } },
+  }, triage: { 'U-1': { blockers: [{ key: 'X-1', category: 'done', status: 'Done', resolution: 'Done', summary: 'Add the flag' }] } } });
+  const li = N.collect({ word: 'omega1107' }).items.filter((i) => i.blocker);
+  t('DS-1107 AC4 one item, for the ticket still held behind it', li.map((i) => `${i.t.key} ${i.kind}`).join(), 'link:U-1:X-1 triage');
+  t('DS-1107 AC4 it names the open PR', /^U-1 is held behind X-1 \("Add the flag"\), which is Done in Jira, but PR #12 naming it is still open, so its code is not on main and U-1 does not start\. Merge it/.test(li[0]?.need ?? ''), true);
+}
+
 // DS-811: a DS-705-shaped hold. The blocker is Done, and its PR merged into a feature base with no
 // promotion PR, recorded by the pass (unpromoted). Once it has been Done a day it is one held item,
 // offering promote or start.

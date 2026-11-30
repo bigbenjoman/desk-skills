@@ -1693,16 +1693,19 @@ function duplicateItem(t, { o, mine }) {
   return { kind: 'duplicate', ticket: t.key, need, actions: [drop, ['not-now']], since: timeOf(t.added_at) };
 }
 
-// ---- links that no hold settles (pass.mjs wont_do_link, dropped_link, cycle_link) -----------------
+// ---- links that no hold settles (pass.mjs wont_do_link, dropped_link, cycle_link, open_blocker_pr) ---
 // A blocker Done under a resolution that ships nothing (Won't Do, Duplicate), in no batch or in this one
 // with its PR unmerged, never lands, a blocker dropped from the batch is released by nothing, and two
 // tickets linked as blocking each other cannot both wait: whatever waits on one waits for ever. Each such
 // link is one triage item, `link:<KEY>:<BLOCKER>`, asking whether it is still right; the ticket's own
 // item (a hold, a park) stays as it is. The pass clears the marker once the link no longer stands, and
 // the item leaves the list. A ticket done and waiting to merge on no step waits on nothing, and the pass
-// reads it no more, so it has none.
+// reads it no more, so it has none. A blocker outside the batch Done in Jira with a PR naming it still
+// open (pass.mjs open_blocker_pr) holds its ticket until that PR merges: one item names the PR.
 const LINK = 'link:';
-const LINK_KINDS = [['wont_do_link', 'wontDo'], ['dropped_link', 'dropped'], ['cycle_link', 'cycle']];
+const LINK_KINDS = [['wont_do_link', 'wontDo'], ['dropped_link', 'dropped'], ['cycle_link', 'cycle'], ['open_blocker_pr', 'openPr']];
+// The blockers ticket `t` records under link field `field`: open_blocker_pr is {BLOCKER: [PR numbers]}.
+const linkKeys = (t, field) => (field === 'open_blocker_pr' ? Object.keys(t[field] ?? {}).filter((b) => blockersOf(t).includes(b)) : keysOf(t[field]));
 function linkItems(r) {
   const copies = queuedCopies();
   return Object.values(r.q?.tickets ?? {}).filter((t) => !t.merged_at && !(t.state === 'done' && !keysOf(t.merge_after).length))
@@ -1710,7 +1713,7 @@ function linkItems(r) {
       // A hold on a ticket the other repo's copy has beside it is the duplicate's item (duplicateItems).
       const dup = duplicateOf(r, t, copies);
       const seen = new Set();
-      return LINK_KINDS.flatMap(([field, kind]) => keysOf(t[field]).filter((b) => !seen.has(b) && seen.add(b) && !(kind === 'dropped' && dup?.o.q.tickets?.[b]))
+      return LINK_KINDS.flatMap(([field, kind]) => linkKeys(t, field).filter((b) => !seen.has(b) && seen.add(b) && !(kind === 'dropped' && dup?.o.q.tickets?.[b]))
         .map((b) => ({ r, t: { key: `${LINK}${t.key}:${b}` }, item: linkItem(r, t, b, kind), behind: linkBehind(r, t, b, kind) })));
     });
 }
@@ -1759,6 +1762,14 @@ function linkItem(r, t, b, kind = 'wontDo') {
   const about = `${b}${rec?.summary ? ` ("${one(rec.summary)}")` : ''}`;
   const fixed = 'If not, remove it in Jira; the next pass that reads it lifts any hold and clears this';
   let need;
+  if (kind === 'openPr') {
+    const prs = (t.open_blocker_pr?.[b] ?? []).map((n) => `PR #${n}`);
+    const base = r.q?.base ?? defaultOf(r);
+    need = `${t.key} is held behind ${about}, which is Done in Jira, but ${andList(prs)} naming it ${prs.length === 1 ? 'is' : 'are'} still open, so its code is not on ${base} and ${t.key} does not start. Merge ${prs.length === 1 ? 'it' : 'them'}, or close ${prs.length === 1 ? 'it' : 'them'} if ${b} shipped without ${prs.length === 1 ? 'it' : 'them'}, or reopen ${b} in Jira if work remains`;
+    return { kind: 'triage', ticket: t.key, blocker: b, openPr: prs.join(', '), need,
+      actions: [['done', `once ${andList(prs)} ${prs.length === 1 ? 'merges or closes' : 'merge or close'}, the next pass that reads ${b} lifts the hold and clears this item`], ['not-now']],
+      since: timeOf(t.added_at) };
+  }
   if (kind === 'dropped') {
     need = `${t.key} is held behind ${about}, which is no longer in this batch, so nothing releases it. Is the link still right? If not, release ${t.key} from it (${freeCommand(t, b)}); if ${t.key} still needs that work, admit ${b} again (/desk-admit ${b}), and this clears`;
   } else if (kind === 'cycle') {
@@ -2453,7 +2464,8 @@ function putOffKey(r, t, item) {
   // A ticket newly held behind it brings it back.
   if (item.finished) return { question: `${t.key} finished`, inputs: { blocker: item.finished, waiting: item.waiting.join(', ') } };
   if (item.planFirst) return planFirstPutOff(item.planFirst);
-  if (item.blocker) return { question: `${t.key} link`, inputs: { ticket: item.ticket, blocker: item.blocker } };
+  // A blocker's open PR: another PR opened brings it back.
+  if (item.blocker) return { question: `${t.key} link`, inputs: { ticket: item.ticket, blocker: item.blocker, ...(item.openPr ? { prs: item.openPr } : {}) } };
   // A promotion PR opened, or one that changes state, brings it back.
   if (item.unpromoted) return { question: `${t.key} unpromoted`, inputs: { ticket: item.ticket, blocker: item.waitsOn, branch: item.unpromoted.branch, pr: String(item.unpromoted.pr ?? 'none'), state: item.unpromoted.state } };
   if (item.promotion != null) return { question: `${t.key} red`, inputs: { 'pr-head': item.head, checks: item.checks.join(', ') } };
