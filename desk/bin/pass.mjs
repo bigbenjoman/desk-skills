@@ -646,7 +646,10 @@ import {
   queueCommand,
   refusedLine,
 } from './pass/ctx.mjs';
-import { decideDeadlines, mergeRecheck } from './pass/deadlines.mjs';
+import {
+  decideDeadlines,
+  mergeRecheck,
+} from './pass/deadlines.mjs';
 import {
   PACE_HELD,
   decideEligibility,
