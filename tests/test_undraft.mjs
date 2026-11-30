@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { followOnIn, followOnPending, unreadableFollowOn } from '../desk/bin/harvest.mjs';
 import { undraftWrite } from '../desk/bin/pass/undraft.mjs';
 import { verdictHandle } from '../desk/bin/pass/shared.mjs';
-import { undraftCall, buildPark, mergePark, undraftComment, leftOver, verdictCarries, restsOnCarries, reviewCarries, targetedReview, reviewScope, restsOn, restsOnAlways, personHold, cellPlan, humanReviewed, DESK_REVIEW_CLEAN, VERDICT_CHECK, doneVerdictLine } from '../desk/bin/undraft.mjs';
+import { undraftCall, buildPark, mergePark, undraftComment, leftOver, verdictCarries, mergedOnly, restsOnCarries, reviewCarries, targetedReview, reviewScope, restsOn, restsOnAlways, personHold, cellPlan, humanReviewed, DESK_REVIEW_CLEAN, VERDICT_CHECK, doneVerdictLine } from '../desk/bin/undraft.mjs';
 import { untriggeredChecks, runnerFault, DEFAULT_STATE_CHECKS } from '../desk/bin/gate.mjs';
 import { render } from '../skills/desk-review/bin/verdict.mjs';
 import { pullbotRound, PULLBOT_SHA, PULLBOT_CLEAN_COUNTS, PULLBOT_APPROVAL } from './fixtures/pullbot-review.mjs';
@@ -837,6 +837,13 @@ t('DS-316 a base merge that resolved a conflict is not a carry', carries(A3, g('
 g('checkout', '-q', '-b', 'side', A); put('e.txt', 'side\n'); commit('side');
 g('checkout', '-q', '-b', 'pr4', A); g('merge', '-q', '--no-ff', '--no-edit', 'side');
 t('DS-316 a merge of a branch that is not the base is not a carry', carries(A, g('rev-parse', 'HEAD')), false);
+// Merges from the base alone since the last clean verdict, with no commit of the PR's own.
+const only = (from, head) => mergedOnly({ from, head, base: 'main', git });
+t('issue-1885 AC1 a head moved only by a merge from the base is merge-only', only(A, B), true);
+t('issue-1885 AC2 a head with a commit of its own since is not', only(A, C), false);
+t('issue-1885 nor is the reviewed head itself, which no merge moved', only(A, A), false);
+t('issue-1885 nor a merge of a branch that is not the base', only(A, g('rev-parse', 'HEAD')), false);
+t('issue-1885 nor a head the verdict\'s commit is not under', only(C, B), false);
 g('checkout', '-q', 'main'); g('merge', '-q', '--no-ff', '--no-edit', 'pr');
 t('DS-316 a head whose first parents pass the reviewed commit by is not a carry', carries(A, g('rev-parse', 'HEAD')), false);
 // Its only commit since is a clean merge of the base, but its first parent is older than the reviewed commit.
