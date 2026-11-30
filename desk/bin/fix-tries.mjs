@@ -1526,15 +1526,25 @@ const dirOf = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
 // A path as the repo names it, and less leading folders while two segments are left.
 const pathTails = (p) => { const s = p.split('/'); return [p, ...s.slice(1, -1).map((_, i) => s.slice(i + 1).join('/'))]; };
 const inDir = (p, ch) => !!dirOf(ch) && pathTails(dirOf(ch)).includes(dirOf(p));
+// A page-level check (an accessibility or visual scan) names the page route it failed on
+// (`/legal/cookie-notice @ mobile`), not a file. A failure whose failing lines name routes and no file is
+// read against whether the diff can reach a page at all: a change under a folder named app, pages, routes,
+// views or components, or to a .tsx/.jsx/.vue/.svelte/.css file. A route is a path from the root with no
+// file extension, outside a filesystem root a runner prints (ROOTS).
+const ROOTS = /^\/(?:home|Users|usr|tmp|var|opt|etc|private|mnt|proc|dev|bin|lib|root|srv|snap|nix|__w|github)(?:\/|$)/;
+const isRoute = (p) => /^\/[A-Za-z0-9_~@-]/.test(p) && !ROOTS.test(p) && !/\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(p);
+const PAGE_DIRS = new Set(['app', 'pages', 'routes', 'views', 'components']);
+const touchesPages = (changed) => changed.some((p) => /\.(?:tsx|jsx|vue|svelte|css)$/.test(p) || p.split('/').slice(0, -1).some((s) => PAGE_DIRS.has(s)));
 function namesChanged(c, changed) {
   const lines = errorLines(c);
+  const failed = [...pathsIn(lines.join('\n')), ...(c?.error_paths ?? []), ...(c?.log_fail_paths ?? [])];
+  if (failed.length && failed.every(isRoute)) return touchesPages(changed);
   const text = [...lines, ...(c?.error_paths ?? [])];
   const tails = changed.flatMap(pathTails);
   const names = [...new Set(changed.map(stem))].filter((n) => n.length >= 4 && !GENERIC.has(n.toLowerCase())).map(wordIn);
   if (text.some((l) => tails.some((p) => l.includes(p)) || names.some((re) => re.test(l)))) return true;
-  const failing = [...pathsIn(lines.join('\n')), ...(c?.error_paths ?? []), ...(c?.log_fail_paths ?? [])];
-  const all = [...failing, ...(c?.log_paths ?? [])];
-  return all.some((p) => changed.some((ch) => sameName(p, ch))) || failing.some((p) => changed.some((ch) => inDir(p, ch)));
+  const all = [...failed, ...(c?.log_paths ?? [])];
+  return all.some((p) => changed.some((ch) => sameName(p, ch))) || failed.some((p) => changed.some((ch) => inDir(p, ch)));
 }
 // A `rerun` call while a rerun is left at this head, a `wait` while another job of a run to re-run is still
 // going (GitHub refuses a run in progress, and a refusal counts as a rerun tried) and the run is inside

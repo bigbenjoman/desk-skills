@@ -6,6 +6,22 @@ import { Palette, useRecent } from './palette.jsx';
 import { linkTarget, ROUTES, screenAt } from './routes.js';
 import { blockedIn, useConnection, Writes } from './connection.jsx';
 import { clock, FirstRun, NotInstalled, SignedOut, Toast, Unreachable } from './system.jsx';
+import { OFFLINE_SINCE } from './tray.jsx';
+
+// Desk.app's shell features, from the window: the Dock badge follows the needs-you count on every change
+// (the shell shows it only while Show dock badge is on); and the time the Mac went offline is kept for
+// the popover's "As of". The popover's rows and buttons open a screen as a desk:// link does (Body).
+function useShell(desk, count) {
+  useEffect(() => { if (Number.isSafeInteger(count)) desk?.badge?.(count); }, [desk, count]);
+  useEffect(() => {
+    const down = () => keep('localStorage', OFFLINE_SINCE, String(Date.now()));
+    const up = () => keep('localStorage', OFFLINE_SINCE, null);
+    if (navigator.onLine === false) { if (!kept('localStorage', OFFLINE_SINCE)) down(); } else up();
+    window.addEventListener('offline', down);
+    window.addEventListener('online', up);
+    return () => { window.removeEventListener('offline', down); window.removeEventListener('online', up); };
+  }, []);
+}
 
 // Opens Terminal running /desk-setup in one of the repos /api/setup found.
 const openFolder = (get) => (folder) => get('/api/terminal', {
@@ -66,9 +82,11 @@ function useAppBanners(c, get, reload) {
 function Body({ c, get, routes, reload, desk, Events }) {
   // Kept across a reload for a new app, so the window comes back on the same screen (§2.5).
   const [path, go] = useKept('path', '/');
+  useShell(desk, c.snapshot?.needs_you?.count);
   const banners = useAppBanners(c, get, reload);
-  // A desk:// link or a clicked notification opens its screen (Desk.app's preload: the one that opened
-  // Desk, then each later one). It is asked for once: the preload has no way to stop listening.
+  // A desk:// link, a clicked notification, or the popover's row or button opens its screen (Desk.app's
+  // preload: the one that opened Desk, then each later one). It is asked for once: the preload has no
+  // way to stop listening.
   const linked = useRef(false);
   const known = useRef(routes);
   known.current = routes;
