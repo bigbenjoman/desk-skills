@@ -51,7 +51,8 @@
 // restates it once (decider.mjs; in a batch a session runs, that session), and it waits for a person
 // only once the decider has seen it, or once RESTATE_MS has passed with no restate.
 // The pass records one more itself, live-read {reads, head}, for a park waiting on §4 Live reads it
-// runs (live-read.mjs), and settles it in its own section. And links-made {links, pr}, for a ticket that
+// runs (live-read.mjs), and settles it in its own section; host-action {handler, params, head} likewise
+// for a §4 Host actions request (host-actions.mjs). And links-made {links, pr}, for a ticket that
 // ended on DONE parked on issue links the pass did not make (pass.mjs parkLinks): it holds once each
 // {key, type, other} is on Jira, and the ticket goes back to done on PR `pr`. Only the person's step
 // makes that one hold, so its park is still put to them (personClears), not left to wait unseen.
@@ -491,6 +492,7 @@ export function describeCond(c) {
     case 'after': return `${c.at} passed`;
     case UNREADABLE: return `"${c.text}", for the decider to restate as a form a pass reads`;
     case 'live-read': return `live read ${(c.reads ?? []).join(', ')} finished`;
+    case 'host-action': return `host action ${c.handler} finished`;
     case 'links-made': return `issue links ${(c.links ?? []).map((l) => `${l.key} ${l.type} ${l.other}`).join(', ')} made`;
     default: return 'none';
   }
