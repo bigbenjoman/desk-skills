@@ -1480,8 +1480,11 @@ function fallbackPaced() {
   const p = usagePace({ usage: loginReading(FALLBACK_LOGIN).seven_day });
   return p.hold && !p.bad ? `is past its usage pacing headroom (${String(p.line).replace(/^usage: /, '')})` : null;
 }
+// Whether this pass may still try the fallback: there is one, new work is not on it yet, and no try
+// was made this pass.
+const mayFallBack = () => !!FALLBACK_LOGIN && !ON_FALLBACK && !FALLBACK.held && !midPassTried;
 function fallBackMidPass(limit, full = defaultFull({ hold: limit })) {
-  if (!FALLBACK_LOGIN || ON_FALLBACK || FALLBACK.held || midPassTried) return false;
+  if (!mayFallBack()) return false;
   midPassTried = true;
   const usable = fallbackUsable() ?? (PACE_READ ? fallbackPaced() : null);
   const call = fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable, record: queue().login_fallback ?? null });
@@ -2739,8 +2742,7 @@ runSteps({
     const preLogin = stored?.preflight ? (stored.login_dir === undefined ? OWN_LOGIN : loginOf(stored.login_dir)) : null;
     const waiting = Object.values(tickets).filter((t) => t.state === 'triaged' && t.resume === 'usage' && t.session_id && !runsInCloud(t))
       .map((t) => ({ key: t.key, login: loginOf(loginDirOf(t)) }));
-    const canFallBack = !!FALLBACK_LOGIN && !ON_FALLBACK && !FALLBACK.held && !midPassTried;
-    return { tickets, holds: [...usageHolds], waiting, moves: !FALLBACK_LOGIN || ON_FALLBACK, canFallBack, stored, preLogin, repoLogin: REPO_LOGIN, fallback: ON_FALLBACK ? FALLBACK_LOGIN.name : null, now: Date.now() };
+    return { tickets, holds: [...usageHolds], waiting, moves: !FALLBACK_LOGIN || ON_FALLBACK, canFallBack: mayFallBack(), fallbackLogin: mayFallBack() ? FALLBACK_LOGIN : null, stored, preLogin, repoLogin: REPO_LOGIN, fallback: ON_FALLBACK ? FALLBACK_LOGIN.name : null, now: Date.now() };
   },
   decide: decideUsageLimit,
   handlers: {

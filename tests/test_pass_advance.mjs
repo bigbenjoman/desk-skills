@@ -675,6 +675,14 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   // AC6: no fallback that can take them: they wait on the default, holding the batch.
   const noFb = us({ tickets, holds, moves: false, canFallBack: true }, { 'fall-back': () => null, 'move-login': () => 'placed' });
   t('DS-1127 AC6 with no healthy fallback the workers wait for the reset, holding the batch', j([types(noFb).includes('move-login'), lines(noFb, 'paused').length, noFb.at(-1)?.type]), j([false, 1, 'usage-hold']));
+  // AC6: a worker already paused on the fallback, at a limit not yet lifted, shows it is no healthy login.
+  const fbFull = us({ tickets: { ...tickets, F: { key: 'F', state: 'running' } }, holds: [holds[0], { ...holds[0], key: 'F', login: fbl }], moves: false, canFallBack: true, fallbackLogin: fbl },
+    { 'fall-back': () => fbl, 'move-login': () => 'placed' });
+  t('DS-1127 AC6 a fallback a paused worker shows at its own limit takes nothing: none move, and the batch holds',
+    j([types(fbFull).includes('fall-back'), types(fbFull).includes('move-login'), lines(fbFull, 'paused').length, fbFull.at(-1)?.type]), j([false, false, 2, 'usage-hold']));
+  const fbLifted = us({ tickets: { ...tickets, F: { key: 'F', state: 'running' } }, holds: [holds[0], { ...holds[0], key: 'F', login: fbl }], moves: false, canFallBack: true, fallbackLogin: fbl },
+    { 'fall-back': () => fbl, 'move-login': () => 'placed', lifted: (a) => a.login === fbl });
+  t('DS-1127 AC3 once the fallback worker\'s limit has lifted, the default\'s workers move there', types(fbLifted).includes('move-login'), true);
   t('DS-1127 a repo already on its fallback moves a worker paused on the default there', j(types(us({ tickets, holds, repoLogin: fbl, fallback: 'spare', moves: true }, { 'move-login': () => 'placed' })).includes('move-login')), 'true');
   const fixTry = us({ tickets: { A: { key: 'A', state: 'running', fix: { try: 1, of: 2 } } }, holds: [{ ...holds[0], login: other }] }, { 'move-login': () => 'placed' });
   t('an unfinished fix try never moves: it waits on its own login', j([types(fixTry).includes('move-login'), lines(fixTry, 'paused').length]), '[false,1]');

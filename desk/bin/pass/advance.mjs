@@ -585,9 +585,9 @@ function* linksOnDone(t, pr) {
 // worker whose process is gone (requeue --end-paused ends a live one first). One already on that login
 // waits for its limit, and the batch with it, as before; and while a limit there holds the batch
 // nothing moves onto it, unless it is the default and a fallback login takes new sessions over: then
-// they move to fresh sessions on the fallback (DS-1127). An unfinished fix try never moves: its next worker continues from the head its
-// last one left (worker_head), which a fresh session after a move could not tell from a commit made by
-// hand.
+// they move to fresh sessions on the fallback. An unfinished fix try never moves: its next worker
+// continues from the head its last one left (worker_head), which a fresh session after a move could
+// not tell from a commit made by hand.
 //
 // The snapshot:
 //   tickets    the queue's tickets, by key
@@ -601,6 +601,8 @@ function* linksOnDone(t, pr) {
 //   canFallBack  true in a repo with a fallback login new sessions do not start on yet: a limit holding
 //              the default moves new sessions to it (fall-back), and the workers paused on the default
 //              to fresh sessions there
+//   fallbackLogin  the fallback login while canFallBack, else null: a paused worker on it whose limit
+//              has not lifted keeps work off it
 //   stored     the queue's usage_hold, or null
 //   preLogin   the login a stored preflight hold ran on
 //   repoLogin  the login new sessions start on: only a limit there holds the batch, and a paused
@@ -657,8 +659,13 @@ export function* decideUsageLimit(s) {
   }
   // A limit holding the default, in a repo with a fallback login that can take new work, moves new
   // sessions there (pass.mjs fallBackMidPass), and then the workers paused on the default move to fresh
-  // sessions on it rather than wait for its reset. With no fallback that can take them, they wait.
-  if (holding && s.canFallBack) {
+  // sessions on it rather than wait for its reset. With no fallback that can take them, they wait, as
+  // they do while a worker paused on the fallback shows it at a limit of its own.
+  let fallbackHeld = false;
+  for (const h of holding && s.canFallBack ? running : []) {
+    if (sameLogin(s.fallbackLogin, h.login) && !(yield { type: 'lifted', limit: h.limit, login: h.login })) { fallbackHeld = true; break; }
+  }
+  if (holding && s.canFallBack && !fallbackHeld) {
     const to = yield { type: 'fall-back', limit: holding.limit };
     if (to) { repoLogin = to; fallback = to.name; moves = true; holding = null; }
   }
