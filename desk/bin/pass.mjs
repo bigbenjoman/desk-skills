@@ -952,6 +952,12 @@ import {
   spineMerger,
 } from './spine-check.mjs';
 import {
+  runSentinel,
+  stallHours,
+  stallMode,
+  takeRelease,
+} from './stall-sentinel.mjs';
+import {
   deskSteps,
   relabelCall,
   relabelUndone,
@@ -1002,6 +1008,7 @@ import {
   humanReviewed,
   latestReview,
   mergePark,
+  mergedOnly,
   movedByBase,
   parseVerdict,
   personHold,
@@ -4522,6 +4529,18 @@ const frontWins = () => handoffFronts().map(({ t, h }) => `${h.file}: ${andList(
   `placed at the front of the spawn order (--front, or a person's move) above it, so ${t.key} waits for the file with its handoff briefing kept, and its handoff deadline keeps running until ${h.front.length === 1 ? 'that ticket starts' : 'they start'}`);
 const collidesWithRunning = (r) => budgetHolds(r).length > 0;
 
+// The stall sentinel's release (stall-sentinel.mjs), recorded by the last pass at §3b "Stall sentinel"
+// `on`: the one ticket whose soft holds (the collision budget, priority, the local slot reserve) this
+// pass relaxes, once; its hard holds still apply. The sentinel itself runs as the metrics line is written.
+const STALL_MODE = stallMode(E.configValue('stall-sentinel'));
+const STALL = (() => {
+  try { return takeRelease(STATE, { now: PASS_AT, mode: STALL_MODE, dry: DRY }); }
+  catch (e) { return { key: null, lines: [`stall sentinel: its release not read (${String(e?.message ?? e).split('\n')[0]})`] }; }
+})();
+report.waits.push(...STALL.lines);
+const stallReleased = (k) => STALL.key != null && k === STALL.key;
+const holdsOnBudget = (r) => !stallReleased(r.key) && collidesWithRunning(r);
+
 // The candidates, in the order they start, and what holds every spawn (pass/eligibility.mjs). The
 // tickets are this section's own, so a candidate is the same object the rest of the pass reads.
 let ELIGIBILITY = null;
@@ -4538,7 +4557,7 @@ runSteps({
   handlers: {
     ...PHASE_HANDLERS,
     stall: (a) => personStall(a.line),
-    collides: (a) => collidesWithRunning(fresh.tickets[a.key]),
+    collides: (a) => holdsOnBudget(fresh.tickets[a.key]),
     finished: (a) => alreadyFinished(fresh.tickets[a.key]),
     'reboot-wait': (a) => rebootReady(fresh.tickets[a.key]).wait,
     eligibility: (a) => { ELIGIBILITY = a; },
@@ -5948,7 +5967,9 @@ function spawnCloud(t, pick) {
     ...(cloudEnvRow ? { env: cloudEnvRow.name } : {}), ...(!f && cloudEnvRow && needs?.browser ? { shots } : {}) })}`, ...fixStarted(t));
   if (!t.spawned_at) q('set', t.key, `spawned_at=${started}`);
   refreshDelivered(t, refreshed);
-  report.spawned.push(`${t.key} in a cloud session on ${who}: ${s.url}${f ? ` (${tryLabel(f)} on PR #${f.pr}, its own session gone${relayLabel(relay)})` : ''}${refreshed.line}`);
+  // Cloud sessions never take the fallback (repoLogin's `fallback: false`), so the line says why.
+  const stays = ON_FALLBACK && !sameLogin(login, FALLBACK_LOGIN) ? `, the subscription's account: cloud sessions stay on it and do not take fallback login ${FALLBACK_LOGIN.name}` : '';
+  report.spawned.push(`${t.key} in a cloud session on ${who}${stays}: ${s.url}${f ? ` (${tryLabel(f)} on PR #${f.pr}, its own session gone${relayLabel(relay)})` : ''}${refreshed.line}`);
   cloudSpawned += 1;
   runningKeys.add(t.key);
   cloudKeys.add(t.key);
@@ -6768,7 +6789,7 @@ function setUpWorktree(t) {
 // worker is started here.
 const SPAWN_HANDLERS = {
   ...PHASE_HANDLERS,
-  'file-budget': (a, s) => collidesWithRunning(s.t),
+  'file-budget': (a, s) => holdsOnBudget(s.t),
   'fix-try-stale': (a, s) => fixTryStale(s.t),
   shipped: (a, s) => shippedElsewhere(s.t),
   fresh: (a, s) => startsFresh(s.t),
@@ -6884,7 +6905,7 @@ for (const x of Object.values(fresh.tickets)) if (x.priority_holds) setHolds(x, 
 // the loop), so time spent out of the loop never counts toward a hold's limit.
 const weighed = new Set();
 const priorityHeldBy = (t, ahead) => {
-  if (PRIORITY.mode === 'off' || !unstarted(t) || toResume(t) || toHandoff(t)) return null;
+  if (PRIORITY.mode === 'off' || !unstarted(t) || toResume(t) || toHandoff(t) || stallReleased(t.key)) return null;
   const mine = firstFor[t.key];
   const waiting = Object.values(fresh.tickets).filter((x) => unstarted(x) && !startedNow.has(x.key) && !(mine && heldBehind(x, mine))).map((x) => x.key);
   // The slot it would take, as decideSpawn places it: a cloud-able ticket with the cloud full may still
@@ -6911,7 +6932,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     // or a start in this loop met the limit.
     snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || usageStop, attempts, slots: memStop ? 0 : slotsFor(t),
       cloudAttempts, cloudSlots, cloudRunning: cloudRunning + cloudAttempts, cloudLimit: cloudCapN, cloudAdjusted: !!CLOUD_CAP, cloudHeld, cloudUntrusted: CLOUD_UNTRUSTED?.why ?? null,
-      localSpare: LOCAL_SPARE, personUse: PERSON.on, reserve: localOnlyAhead(step.ahead),
+      localSpare: LOCAL_SPARE, personUse: PERSON.on, reserve: stallReleased(t.key) ? 0 : localOnlyAhead(step.ahead),
       rerun: rerunAllowed.has(t.key), resume: toResume(t), handoff: toHandoff(t), cloudFix: cloudFixOf(t), archiveWait: archiveWaitOf(t),
       dbDown: !!dbDown, dbUp: !HEALTH.reused && HEALTH.results?.database?.ok === true, fetchLimit: SETUP_FETCH_S }),
     decide: decideSpawn,
@@ -7998,6 +8019,8 @@ const baseMoves = (t, head) => {
     carry: (sha, body) => fetched() && reviewCarries({ reuse: reviewReuse, from: sha, head, base: `origin/${DEFAULT_BRANCH}`, body, git }),
     scope: (sha, body) => reviewReuse && fetched() && reviewScope({ reuse: reviewReuse, from: sha, head, base: `origin/${DEFAULT_BRANCH}`, body, git }),
     baseMerge: (from) => fetched() && movedByBase({ from, head, base: `origin/${DEFAULT_BRANCH}`, git }),
+    // Whether merges from the base alone moved the head since `from`, with no commit of its own.
+    mergedOnly: (from) => fetched() && mergedOnly({ from, head, base: `origin/${DEFAULT_BRANCH}`, git }),
     // The base's name when it has commits the head lacks; null when the head has them or git cannot say.
     behind: () => {
       if (!fetched()) return null;
@@ -8490,6 +8513,9 @@ function fixReads(t, s, dirty, dirtyFiles) {
       if (r.error) out.push(`fix tries: PR #${n} (${t.key}): its review's inline comments could not be read (${r.error}), so only its body's findings count`);
       return r.comments;
     },
+    // The verdict at the head, read whatever waits on it, and recorded nowhere: what tells a head that merges
+    // from the base alone moved since its last clean verdict, with no §4 Local review or merge grant too.
+    verdict: (payload, carry, scope) => readVerdict(payload, { handle: verdictHandle(t, n, conflictHandle), clean: E.configValue('clean-verdict'), carry, scope, cloudHead: cloudHead(t) }),
     atHead: (payload, carry, scope) => {
       if (!localReviewSet(E.configValue('local-review')) || !E.mergeGrant(queue()).by) return null;
       const r = readVerdict(payload, { handle: verdictHandle(t, n, conflictHandle), clean: E.configValue('clean-verdict'), carry, scope, cloudHead: cloudHead(t) });
@@ -9582,10 +9608,15 @@ if (!DRY) {
     held: heldCounts({ collision: heldBack.length, unspawned: unspawned - priorityKeys.length, why: holdWhy, priority: priorityKeys.length }),
     // Per ticket, and the cap the pass ran under, which desk-q audit checks the screens against.
     held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held, priority: priorityKeys,
-      archive: eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged' && archiveWaitOf(r)).map((r) => r.key) }),
+      archive: eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged' && archiveWaitOf(r)).map((r) => r.key), order: Object.keys(fresh.tickets) }),
+    // The suite-bound tickets the test-lock queue held, which held_by counts under slots.
+    ...(lockQueueHeld.length ? { test_lock: [...lockQueueHeld] } : {}),
     priority: Object.fromEntries(priorityKeys.map((k) => [k, priorityHeld[k]])),
     cap: effectiveCap({ config: E.concurrencyLimits().cap, machineCap: MACHINE_CAP, memRoom: memBudget(MEM_POOL).room, running: running.length }),
-    spawned: report.spawned.length, duration_ms: Date.now() - Date.parse(PASS_AT),
+    spawned: report.spawned.length,
+    // The merges this pass first found, read as the pass record's progress is below.
+    merged: Math.max(merges.length, Array.isArray(prevPass.merged_tickets) ? mergedEnd.filter((k) => !prevPass.merged_tickets.includes(k)).length : 0),
+    duration_ms: Date.now() - Date.parse(PASS_AT),
     queue_write_failures: report.failed.filter((x) => x.includes('queue write refused')).length,
     collisions,
     ...ledgerRec,
@@ -9598,6 +9629,14 @@ if (!DRY) {
   if (placedSaid.length) {
     Object.assign(line, { queue_moves: placedSaid.map((m) => placedMoveRecord(m).line), moved_at: new Date().toISOString() });
   }
+  // The stall sentinel over the passes so far and this one (stall-sentinel.mjs): a push goes out now,
+  // and on this line for the check-in digest.
+  try {
+    const stall = runSentinel(STATE, line, { now: PASS_AT, hours: stallHours(E.configValue('stall-hours')), mode: STALL_MODE, slug: SLUG });
+    lines.push(...stall.lines);
+    // Stamped as it is written, as the collision warning is, so a check-in sent since PASS_AT still lists it.
+    if (stall.push) { push.push(stall.push); Object.assign(line, { stall_warning: stall.push.text, stall_warned_at: new Date().toISOString() }); }
+  } catch (e) { lines.push(`stall sentinel: not run (${String(e?.message ?? e).split('\n')[0]})`); }
   const wrote = appendMetrics(STATE, line);
   if (!wrote.ok) lines.push(`metrics: this pass's metrics line was not written to ${metricsPath(STATE)} (${wrote.why})${line.queue_moves ? ', so the check-in digest will not list its placed-ticket moves' : ''}`);
   else if (step.warn) lines.push(`collision warning (sent to the check-in digest): ${line.warning}`);

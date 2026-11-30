@@ -135,6 +135,18 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   t('issue-1556 cloudHead: a try at another head leaves it', cloudHead(cloudT(HEAD, { fix_tries: [{ try: 1, head: OLD, kind: 'rereview' }] })), HEAD);
 }
 
+// A draft whose head merges from main alone moved since its clean verdict says its review try is free.
+{
+  const OLD = 'b'.repeat(40);
+  const at = review(marker(ALL_ZERO).replace(`sha=${HEAD}`, `sha=${OLD}`));
+  const snapOnly = (only) => undraftSnap([{ t: ticket('A'), s: status() }], { reads: { ...undraftSnap([]).reads, baseMoves: () => ({ carry: () => false, scope: () => null, baseMerge: () => true, mergedOnly: (from) => only && from === OLD, behind: () => null }) } });
+  const fixOf = (only) => drive(decideUndraft, snapOnly(only), { 'pr-view': view([at]) }).actions.find((a) => a.type === 'apply-fix')?.fix?.fix;
+  const free = fixOf(true);
+  t('issue-1885 AC3 a merge-only draft\'s review try names why it is free', j([free?.kind, /\(free of the fix tries: head moved by a merge from main only\)/.test(free?.what)]), j(['rereview', true]));
+  const own = fixOf(false);
+  t('issue-1885 AC2 a draft with a commit of its own since gets its review try as before', j([own?.kind, /free/.test(own?.what)]), j(['rereview', false]));
+}
+
 // A draft's review round whose gaps only widen a broad AC an earlier try worked, past triage's files: the
 // pass reads the PR's files and triage's scope, and puts the scope question rather than a fix try.
 {
