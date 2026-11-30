@@ -189,6 +189,16 @@ s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
 t('a held 5-hour limit on the default does not hide its full 7-day window: the moved repo goes back at the 7-day reset',
   s.waiting.filter((w) => w.repos.some((r) => r.name === 'desk-skills')),
   [{ email: 'ben@studia.example', name: 'personal', type: 'seven_day', at: at(27, 12, 0) * 1000, repos: [{ name: 'desk-skills', ready: 3 }], back: true, via: 'ben@personal.example' }]);
+// Another batch's hold on the default lifting at 11:00, while the moved repo's own switch record holds
+// the default until 13:00 and no window is full: its own pass keeps it on the fallback until 13:00, so
+// it goes back then, not at the other batch's 11:00.
+claudeReading('personal', [0.32, at(26, 13, 10)], [0.2, at(1 + 30, 8, 0)]);
+queue('studia__studia-web', 0, { usage_hold: { type: 'five_hour', resets_at: at(26, 11, 0), login_dir: PERSONAL } });
+queue('studia__desk-skills', 3, { login_fallback: { ...switched, type: 'five_hour', resets_at: at(26, 13, 0) } });
+s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
+t('a moved repo goes back when the limits its own pass holds have lifted, not at another batch\'s earlier hold',
+  s.waiting.filter((w) => w.repos.some((r) => r.name === 'desk-skills')),
+  [{ email: 'ben@studia.example', name: 'personal', type: 'five_hour', at: at(26, 13, 0) * 1000, repos: [{ name: 'desk-skills', ready: 3 }], back: true, via: 'ben@personal.example' }]);
 rmSync(join(env.DESK_HOME, 'repos', 'studia__studia-web'), { recursive: true, force: true });
 queue('studia__desk-skills', 3, { login_fallback: { ...switched, resets_at: at(27, 12, 0) } });
 claudeReading('personal', [0.32, at(26, 13, 10)], [0.88, at(1 + 30, 8, 0)]);

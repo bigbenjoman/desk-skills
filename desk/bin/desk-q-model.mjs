@@ -5843,20 +5843,33 @@ export function subscriptionsJson(repos, { now = Date.now() } = {}) {
   // (fallback-login.mjs defaultFull, on the repo's own pacing row, judged at the lift as the pass judges
   // it, so a 7-day reading that resets then holds nothing) keeps new work on the fallback, so it waits on
   // the fallback.
-  // The default's limit lifts for a moved repo only once its pass finds it with room: a held limit (a
-  // batch's usage hold, which may be another repo's) can lift while the default's reading still has a
-  // window full, and that repo's pass, reading the default (fallback-login.mjs defaultFull), keeps its new
-  // work on the fallback until that window resets too. So the lift is that window's reset, where the
-  // reading has one full past the held limit's.
+  // The default's limit lifts for a moved repo only once its own pass finds it with room (pass.mjs
+  // FALLBACK): every limit that pass holds the default on has lifted (its batches' own usage hold on the
+  // default and its own switch record, never another repo's, with the default's limit here as a floor),
+  // and then the default's reading has no window still full (fallback-login.mjs defaultFull). So a repo's
+  // lift is the latest of those limits, or the reset of a window the reading has full past it.
   const lifts = (l) => l.at ?? Infinity;
-  const defLift = def?.limit?.at == null ? def?.limit ?? null
-    : ((f) => (f ? { type: f.type, at: f.resetsAt } : def.limit))(fullWindow(def.reading, def.limit.at * 1000));
-  const paced = (r) => ((p) => p.hold && !p.bad)(usagePace({ setting: pacingSetting(repoConfigValue(r.slug, 'usage-pacing')), usage: def.reading?.seven_day ?? null, now: defLift.at * 1000 }));
+  const ownHold = (slug) => holdOn(withOthers(repos).filter((x) => x.slug === slug).flatMap((x) => (x.batches ?? [x]).map((b) => b.q)),
+    def.login, loginOf(process.env.CLAUDE_CONFIG_DIR), now);
+  const liftOf = (r) => {
+    const f = switches.get(r.slug);
+    const h = ownHold(r.slug);
+    const held = [def.limit, ...(f?.type && f.type !== 'pace' ? [{ type: f.type, at: f.resets_at ?? null }] : []),
+      ...(h ? [{ type: h.type ?? def.limit.type, at: h.resets_at ?? null }] : [])];
+    const last = held.reduce((a, b) => (lifts(b) > lifts(a) ? b : a));
+    const w = last.at == null ? null : fullWindow(def.reading, last.at * 1000);
+    return w ? { type: w.type, at: w.resetsAt } : last;
+  };
+  const paced = (r, l) => ((p) => p.hold && !p.bad)(usagePace({ setting: pacingSetting(repoConfigValue(r.slug, 'usage-pacing')), usage: def.reading?.seven_day ?? null, now: l.at * 1000 }));
   const waiting = waitingFor(u, runsOn, null).flatMap((w) => {
-    const back = w.x === fb && defLift && lifts(defLift) < lifts(w.limit) ? w.repos.filter((r) => moved.has(r.slug) && !paced(r)) : [];
+    const back = w.x === fb && def?.limit ? w.repos.filter((r) => moved.has(r.slug)).map((r) => ({ r, l: liftOf(r) }))
+      .filter(({ r, l }) => lifts(l) < lifts(w.limit) && !paced(r, l)) : [];
     if (!back.length) return [entry(w)];
-    const stay = w.repos.filter((r) => !back.includes(r));
-    return [...(stay.length ? [entry({ ...w, repos: stay })] : []), entry({ x: def, limit: defLift, repos: back }, email(fb) ?? loginLabel(fb.login))];
+    const stay = w.repos.filter((r) => !back.some((b) => b.r === r));
+    // Repos going back at the same limit's lift wait together.
+    const groups = [...back.reduce((m, b) => m.set(`${b.l.type} ${b.l.at}`, [...(m.get(`${b.l.type} ${b.l.at}`) ?? []), b]), new Map()).values()];
+    return [...(stay.length ? [entry({ ...w, repos: stay })] : []),
+      ...groups.map((g) => entry({ x: def, limit: g[0].l, repos: g.map(({ r }) => r) }, email(fb) ?? loginLabel(fb.login)))];
   }).sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
   return {
     claude: u.claude.map(sub),
