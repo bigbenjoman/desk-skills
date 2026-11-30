@@ -3213,7 +3213,9 @@ function limitOf(x, now) {
 // While a repo's new work runs on the fallback (fallback-login.mjs), the pass keeps the default's limit in
 // the queue's login_fallback rather than usage_hold. One still holding, a limit and not pacing, its reset
 // not passed, is the default login's limit as { at, type }, as the pass reads it until a probe finds it
-// lifted; null for any other login, or with none. Only a record naming the current fallback counts: one
+// lifted; null for any other login, or with none. A switch at the share (`share`, fallback-login.mjs
+// fallbackCall), its window past the switch but short of its limit, is no limit either: the default
+// still has room. Only a record naming the current fallback counts: one
 // left for a login that is no longer the fallback (an idle batch's, which no pass has rewritten) holds
 // nothing.
 function fallbackOut(repos, l, now) {
@@ -3224,7 +3226,7 @@ function fallbackOut(repos, l, now) {
   if (!def || !fb || def.dir !== l.dir) return null;
   for (const q of withOthers(repos).flatMap((r) => (r.batches ?? [r]).map((b) => b.q))) {
     const f = liveSwitch(q?.login_fallback, fb.name, now);
-    if (f?.type && f.type !== 'pace') return { at: f.resets_at ?? null, type: f.type };
+    if (f?.type && f.type !== 'pace' && !f.share) return { at: f.resets_at ?? null, type: f.type };
   }
   return null;
 }
@@ -5982,9 +5984,11 @@ export function subscriptionsJson(repos, { now = Date.now() } = {}) {
   // the switch) is the default's limit here too (loginLimit), so the screen reads the limit the pass
   // honours. A record left for a login that is no longer the fallback is none.
   if (def && moved.size) def.limit ??= fallbackOut(repos, def.login, now);
-  // Why the pass moved: the default at a limit, or only past its usage pacing headroom (a 'pace' record,
-  // fallback-login.mjs defaultFull), where the default has room left and no limit holds.
-  const why = !moved.size ? null : def?.limit || [...switches.values()].some((f) => f.type !== 'pace') ? 'limit' : 'pace';
+  // Why the pass moved: the default at a limit; else a window past the switch share but short of its
+  // limit ('share', a `share` record); else only past its usage pacing headroom (a 'pace' record,
+  // fallback-login.mjs defaultFull). With 'share' or 'pace' the default has room left and no limit holds.
+  const sw = [...switches.values()];
+  const why = !moved.size ? null : def?.limit || sw.some((f) => f.type !== 'pace' && !f.share) ? 'limit' : sw.some((f) => f.share) ? 'share' : 'pace';
   // A repo whose new work moved waits on the fallback, should that reach its own limit, never the default.
   const runsOn = u.repos.map((r) => (moved.has(r.slug) ? { ...r, sub: { ...r.sub, login: fb.login } } : r));
   const entry = (w, back = null) => ({ email: email(w.x) ?? loginLabel(w.x.login), name: w.x.login.name, type: w.limit.type, at: secMs(w.limit.at),

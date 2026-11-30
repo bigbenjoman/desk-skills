@@ -208,6 +208,15 @@ queue('studia__desk-skills', 3, { login_fallback: { ...switched, why: 'past the 
 s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
 t('a switch at the pacing headroom moves new work, says why, and is no limit on the default',
   [s.fallback.active, s.fallback.why, byEmail(s.claude, 'ben@studia.example').limit, s.waiting], [true, 'pace', null, []]);
+// A switch at the share (an 80% switch, the default's 7-day window at 88%): the window is past the switch
+// but short of its limit, so the default has room, no limit, and its real figure; why 'share'.
+queue('studia__desk-skills', 3, { login_fallback: { ...switched, why: 'at 88% of the weekly usage limit, past the switch to the fallback at 80%', share: true } });
+s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
+t('a switch at the share moves new work, says why, and is no limit on the default, which keeps its figure',
+  [s.fallback.active, s.fallback.why, byEmail(s.claude, 'ben@studia.example').limit, byEmail(s.claude, 'ben@studia.example').reading.seven_day.pct, s.waiting],
+  [true, 'share', null, 88, []]);
+t('desk-q\'s loginLimit reads no limit on the default from a switch at the share',
+  Q.loginLimit(Q.loadRepos(FIXED), (await import(join(BIN, 'claude-logins.mjs'))).loginOf(PERSONAL), FIXED), null);
 queue('studia__desk-skills', 3, { login_fallback: switched });
 subscriptions([['claude', 'personal', '~/.claude-logins/personal', 'ben@studia.example', 'default'],
   ['claude', 'work', '~/.claude-logins/work', 'ops@studia.example', 'unused'],

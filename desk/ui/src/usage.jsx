@@ -6,7 +6,7 @@
 import { useEffect } from 'react';
 import { Icon } from './icons.jsx';
 import { dayTime } from './system.jsx';
-import { activeFallback, defaultSub, level, paceOf, paced, probeStamp, useNow, weekLimit, windowWord } from './usage-figures.js';
+import { activeFallback, atShare, defaultSub, level, paceOf, paced, probeStamp, useNow, weekLimit, windowWord } from './usage-figures.js';
 import { listed } from './words.js';
 
 const FILL = { done: 'bg-done', needs: 'bg-needs-solid', fail: 'bg-fail' };
@@ -108,7 +108,9 @@ function Hero({ subs, now }) {
         <p className="text-[13.5px]" data-fallback="">
           {paced(subs)
             ? `The default is past its usage pacing headroom, so new local work of repos that follow it starts on ${fb.email ?? fb.label}, the fallback, until the default is back under it.`
-            : `The default is full, so new local work of repos that follow it starts on ${fb.email ?? fb.label}, the fallback, until the default has room.`}
+            : atShare(subs)
+              ? `The default is past the share where desk switches to the fallback, so new local work of repos that follow it starts on ${fb.email ?? fb.label}, the fallback, until the default is back under it.`
+              : `The default is full, so new local work of repos that follow it starts on ${fb.email ?? fb.label}, the fallback, until the default has room.`}
         </p>
       )}
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border pt-3 text-[13px] whitespace-nowrap">
@@ -153,9 +155,11 @@ function cardNote(s, codex, subs) {
   if (s.off) return "Off: desk won't pick it for new work.";
   const fb = activeFallback(subs);
   const pace = paced(subs);
+  const share = atShare(subs);
   if (s.is_default && fb) {
     return pace ? `Past its usage pacing headroom: new local work of repos that aren't pinned starts on ${fb.email ?? fb.label}, the fallback, until it's back under it.`
-      : `Full: new local work of repos that aren't pinned starts on ${fb.email ?? fb.label}, the fallback, until it has room.`;
+      : share ? `Past the switch to the fallback: new local work of repos that aren't pinned starts on ${fb.email ?? fb.label}, the fallback, until it's back under it.`
+        : `Full: new local work of repos that aren't pinned starts on ${fb.email ?? fb.label}, the fallback, until it has room.`;
   }
   if (s.is_fallback) {
     const pins = s.pinned.length ? ` Pinned by ${listed(s.pinned)}.` : '';
@@ -163,6 +167,7 @@ function cardNote(s, codex, subs) {
     // every repo pinned all leave alike, so the line states the rule and no reason.
     return `${fb !== s ? "New local work of repos that aren't pinned starts here while the default is full, when desk can use it."
       : pace ? "The default is past its usage pacing headroom, so new local work of repos that aren't pinned starts here until it's back under it."
+        : share ? "The default is past the share where desk switches to the fallback, so new local work of repos that aren't pinned starts here until it's back under it."
         : "The default is full, so new local work of repos that aren't pinned starts here until it has room."}${pins}`;
   }
   if (s.pinned.length) return `Pinned by ${listed(s.pinned)}`;

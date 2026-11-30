@@ -27,6 +27,9 @@ export const activeFallback = (subs) => (subs?.fallback?.active ? subs.claude?.f
 // Whether new work moved to the fallback only because the default passed its usage pacing headroom,
 // with room left and no limit holding (the server's fallback.why), rather than at a limit.
 export const paced = (subs) => !!activeFallback(subs) && subs.fallback.why === 'pace';
+// Whether it moved because a window of the default passed the switch share (config §3b "Switch to the
+// fallback login at %") short of its limit, so the default still has room and no limit holds.
+export const atShare = (subs) => !!activeFallback(subs) && subs.fallback.why === 'share';
 
 // A 7-day window's projection at its use so far, linear from the window's start:
 //   -> { at, hours } when it fills before it resets (`hours` before the reset), else null.
