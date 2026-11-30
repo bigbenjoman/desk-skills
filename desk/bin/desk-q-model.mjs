@@ -269,8 +269,10 @@ import {
   untrustedRepos,
 } from './logins.mjs';
 import {
+  HOME_PINNED_LINES_KEY,
   LEASE_KINDS,
   RULES,
+  homePinnedLinesOn,
 } from './machine.mjs';
 import {
   latest as latestMerge,
@@ -2937,17 +2939,21 @@ function claudeSide(repos, now, subs) {
 }
 // The repo rows of loginUses' `uses` pinned to Claude login `l`.
 const pinnedTo = (uses, l) => uses.pinned.filter((s) => s.login.dir === l.dir);
-// The Claude login other than the default `def` that home shows a line for: the configured fallback,
+// The Claude logins other than the default `def` that home shows a line for: the configured fallback,
 // only while a pass here has switched new work to it (its queue's login_fallback names it, the call
-// fallback-login.mjs made, and the limit it was for has not reset). A login a repo is pinned to gets no
-// line: the default's line counts those repos, and the Usage tab lists every login. Each is a side
-// { login, name, reading, pinned, fallback }, `pinned` how many repos are pinned to it.
+// fallback-login.mjs made, and the limit it was for has not reset), and, with the machine profile's
+// home-pinned-login-lines on, each login a repo is pinned to. Off, a pinned login gets no line: the
+// default's line counts those repos, and the Usage tab lists every login. Each is a side
+// { login, name, reading, pinned, fallback }, `pinned` how many repos are pinned to it; the most first.
 function othersOn(repos, now, def, uses) {
   const fb = uses.fallback;
   const live = (rec) => rec?.login === fb.name && !(rec.resets_at != null && now >= rec.resets_at * 1000);
   const switched = !!fb && fb.dir !== def.dir && withOthers(repos).some((r) => (r.batches ?? [r]).some((b) => live(b.q?.login_fallback)));
-  if (!switched) return [];
-  return [{ login: fb, name: loginLabel(fb), reading: readUsage({ dirs: stateDirs({ self: usageDir() }), login: fb, now }), pinned: pinnedTo(uses, fb).length, fallback: true }];
+  const pinned = homePinnedLinesOn(machineValue(HOME_PINNED_LINES_KEY)) ? uses.pinned.map((s) => s.login) : [];
+  const logins = new Map([...pinned, ...(switched ? [fb] : [])].filter((l) => l.dir !== def.dir).map((l) => [l.dir, l]));
+  const dirs = stateDirs({ self: usageDir() });
+  return [...logins.values()].map((l) => ({ login: l, name: loginLabel(l), reading: readUsage({ dirs, login: l, now }), pinned: pinnedTo(uses, l).length, fallback: switched && l.dir === fb.dir }))
+    .sort((a, b) => b.pinned - a.pinned || a.name.localeCompare(b.name));
 }
 // Config §3b "Switch to the fallback login at %" of the repos following the default (`follows`), each
 // figure once, lowest first; [] with no such repo.
@@ -3007,8 +3013,8 @@ export function usageLine({ reading, running, held, heldBy }, { now, solid = fal
 // when Codex is used, which logs anew. The names take the longest one's width, so the two lines' bars
 // line up. Weekly pace is judged on desk-q's own login (usageOf), which need not be the one named, so a
 // hold is the note alone. Of the other Claude logins, only the fallback while it takes the default's new
-// work (claudeSide's `others`) has a line, under the default's, saying why it is shown; the Usage tab
-// (view 6) lists every login.
+// work, and with home-pinned-login-lines on a login a repo is pinned to (claudeSide's `others`), has a
+// line, under the default's, saying why it is shown; the Usage tab (view 6) lists every login.
 const repoCount = (n) => `${n} repo${n === 1 ? '' : 's'} pinned`;
 function loginLine(tool, s, { now, solid = false, nameW = 0 }, { held = false, heldBy = [], running = null } = {}, why = null) {
   const r = s.reading;

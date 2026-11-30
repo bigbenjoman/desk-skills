@@ -4,7 +4,8 @@
 // session logs, each repo's Subscription row and queue, on a fixed clock, under a throwaway HOME,
 // DESK_HOME, DESK_CONFIG_ROOT, DESK_LOCK_DIR and DESK_USAGE_DIR. Each line is checked in plain output,
 // and drawn at 120 columns under NO_COLOR. One check or more per acceptance criterion of DS-628.
-import { mkdirSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -127,8 +128,21 @@ const AC1 = `Claude  ben.lavender@me.com  ${BARS}  │ default · 2 repos pinned
 t('AC1 the Claude line names the default, its bars, then │ default · 2 repos pinned', lines()[0], AC1);
 // #1929: a login a repo is pinned to has no line of its own; the default's line counts the repos.
 const W = 'ben.lavender@me.com'.length;
-const SPARE_BARS = '5h ·········· 0% 15:00 · 7d ·········· 4% Thu 22:00';
+const WORK_BARS = '5h █████····· 50% 13:20 · 7d ███████··· 70% Mon 09:00', SPARE_BARS = '5h ·········· 0% 15:00 · 7d ·········· 4% Thu 22:00';
 t('#1929 AC2 two repos pinned to two other logins, no fallback configured: the default\'s line alone', lines().join('\n'), AC1);
+// With the machine profile's home-pinned-login-lines on, each login a repo is pinned to has a line
+// under the default's, the names padded alike (issue-1842). The profile is read once a process, so
+// these run desk-q in a child reading a profile with the row on: { home, tab } usage lines.
+const MACHINE_ON = join(T, 'machine-pinned-on.md');
+writeFileSync(MACHINE_ON, `${readFileSync(env.DESK_MACHINE, 'utf8')}| home-pinned-login-lines | \`on\` | x |\n`);
+const pinnedOn = () => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', `const Q = await import(${JSON.stringify(join(BIN, 'desk-q.mjs'))});
+  const row = ${usageRow.toString()}, rs = Q.loadRepos(${FIXED});
+  console.log(JSON.stringify({ home: Q.overview(rs, { now: ${FIXED}, avail: 30, all: true }).split('\\n').filter(row),
+    tab: Q.repoScreen(rs.find((r) => r.slug === 'acme__solo'), { now: ${FIXED} }).split('\\n').filter(row) }));`],
+  { env: { ...process.env, DESK_MACHINE: MACHINE_ON }, encoding: 'utf8' }));
+t('issue-1842 with home-pinned-login-lines on, two repos pinned to two other logins: a line for each, under the default\'s', pinnedOn().home.join('\n'), [AC1,
+  `        ${'ben@studia.io'.padEnd(W)}  ${SPARE_BARS}  │ new work runs here · 1 repo pinned`,
+  `        ${'ben@voicepa.ai'.padEnd(W)}  ${WORK_BARS}  │ new work runs here · 1 repo pinned`].join('\n'));
 t('AC1 drawn at 120 columns under NO_COLOR, uncut', (await drawn())[0], AC1);
 const segs1 = Q.usageLines(Q.usageOf(Q.loadRepos(FIXED), FIXED), { now: FIXED, solid: true })[0].segs;
 t('AC1 the label and the default segment are grey, the name in the text colour',
@@ -211,6 +225,10 @@ const PINNED2 = `Claude  ben.lavender@me.com  ${BARS}  │ default · 2 repos pi
 t('#1929 AC3 two repos pinned to another login, no fallback configured: one line, at 175 columns', await at175(), PINNED2);
 t('#1929 AC3 the same one line in plain output on home', lines().join('\n'), PINNED2);
 t('#1929 AC3 and on the tab of a repo following the default', tabLines().join('\n'), PINNED2);
+const PINNED2_ON = [PINNED2, `        ${'ben@voicepa.ai'.padEnd(W)}  ${WORK_BARS}  │ new work runs here · 2 repos pinned`].join('\n');
+const on2 = pinnedOn();
+t('issue-1842 AC2/AC3 with home-pinned-login-lines on, two repos pinned to another login: two lines on home', on2.home.join('\n'), PINNED2_ON);
+t('issue-1842 AC3 with it on, the same two lines on the tab of a repo following the default', on2.tab.join('\n'), PINNED2_ON);
 // A configured fallback new work has not been switched to has no line either.
 subscriptions([CLAUDE[0], CLAUDE[1], ['claude', 'spare', '~/.claude-logins/spare', 'fallback']]);
 repos();

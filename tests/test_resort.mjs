@@ -295,8 +295,9 @@ t('#1623 a chain is named for the file, or its folder for a SKILL.md', `${chainN
   const bad = priorityMode('high');
   t('#1624 AC5 an invalid row is read as off, and said', `${bad.mode} ${bad.bad}`, 'off config §3b "Queue order: priority" is "high" — want `strict`, `soft` or `off`; read as off');
   const files = { LO: ['a'], HI: ['a'] };
-  const unset = priorityHold('LO', { mode: priorityMode(undefined).mode, rank: (x) => (x === 'HI' ? 0 : 1), files: (x) => files[x] ?? [], waiting: ['HI', 'LO'], pending: new Set(['HI']), free: 2, soon: () => true });
-  t('#1929 AC3 with the row unset, a lower ticket sharing a file with a waiting higher one is not held', unset, null);
+  const holdAt = (mode) => priorityHold('LO', { mode, rank: (x) => (x === 'HI' ? 0 : 1), files: (x) => files[x] ?? [], waiting: ['HI', 'LO'], pending: new Set(), free: 2, soon: () => true });
+  t('#1929 AC3 at soft, a lower ticket sharing a file with a waiting higher one is held', holdAt('soft')?.key, 'HI');
+  t('#1929 AC3 with the row unset, the same lower ticket is not held', holdAt(priorityMode(undefined).mode), null);
   const row = ROWS.find((e) => e.id === 'queue-priority');
   t('#1929 AC3 the schema has the §3b row, default off', `${row?.section} ${row?.label} ${row?.default}`, '3b Queue order: priority off');
   const tmpl = readFileSync(new URL('../desk-config.md', import.meta.url), 'utf8').split('\n').find((l) => l.startsWith('| Queue order: priority |'));
