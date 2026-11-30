@@ -264,7 +264,13 @@ t('the spawn holds the pass counts name their cause', j([
   t('the line names the week, its hours and tickets, and the top three causes with their tracking issues', ST.stuckLine(s),
     'time parked by cause, week 2026-W48: 20h over 5 tickets; top: usage limit 15h (2 tickets, #1377) · parked: question 3.0h (1 ticket, #88) · waiting on shared files 1.0h (1 ticket)');
   t('with nothing stuck that week there is no line', ST.stuckLine(ST.weekSummary(S, { now: Date.parse(D(25, 12)), weeksAgo: 2 })), null);
-  t('the CLI prints this week\'s line and last week\'s', cli().stdout.split('\n')[1], 'time parked by cause, week 2026-W47: none recorded');
+  // The CLI reads the real clock, so the weeks it prints are worked out from it too: this fixture's
+  // week (2026-W48) is "this week" or "last week" only on the days it was written.
+  {
+    const out = cli().stdout.split('\n').slice(0, 2);
+    const want = [0, 1].map((weeksAgo) => { const s = ST.weekSummary(S, { weeksAgo }); return ST.stuckLine(s) ?? `time parked by cause, week ${s.week}: none recorded`; });
+    t('the CLI prints this week\'s line and last week\'s', j(out), j(want));
+  }
   const un = cli('unlink', 'usage');
   t('unlink drops a cause\'s link', j([un.status, 'usage' in links(S), cli('unlink', 'usage').status]), j([0, false, 1]));
   cli('link', 'usage', '#1377');
