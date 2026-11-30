@@ -576,6 +576,23 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1885 AC3 a held PR\'s merge-only review try names why it is free', /\(free of the fix tries: head moved by a merge from main only\)/.test(applied(heldOnly)[0]?.call.fix?.what), true);
   const heldOwn = drive(snap([[spentT, redVerdict]], mismatch), { feedback: { ...fb, left: [] }, reads: moved(false) });
   t('issue-1885 AC2 and not with a commit of its own', j([applied(heldOwn)[0]?.call.fix?.kind, /free/.test(applied(heldOwn)[0]?.call.fix?.what)]), j(['rereview', false]));
+  // Where nothing waits on a verdict (no red verdict check, no driver's hold: atHead null), a merge-only head
+  // gets no review try, so its open threads keep their feedback route as before rather than get no try.
+  const unwaited = () => reads({ reads: { atHead: () => null, verdict: () => stale, moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => true, mergedOnly: () => true }) } });
+  const noWait = applied(drive(snap([[spentT, green]]), { feedback: fb, reads: unwaited }))[0]?.call;
+  t('issue-1885 a merge-only head nothing waits a verdict on keeps its threads\' feedback route: at 2 of 2, the person\'s as now', j([noWait?.call, /^review feedback still open after 2 fix tries/.test(noWait?.why)]), j(['stuck', true]));
+  const noWaitLeft = applied(drive(snap([[tk({ fix_tries: [{ try: 1, head: OLD, kind: 'checks', what: 'red: Lint' }] }), green]]), { feedback: fb, reads: unwaited }))[0]?.call;
+  t('issue-1885 and with a try left, that feedback try, as now', j([noWaitLeft?.fix?.kind, noWaitLeft?.fix?.try]), j(['feedback', 2]));
+  // A red gate check (not a §4 verdict state check) whose line says the verdict is stale goes to gateTry's
+  // review try first; on a merge-only head that try says it is free too.
+  const GATE = '🔐 Review gate';
+  const GS = { gate: { required: ['tests'], advisory: [] }, stateChecks: [{ name: GATE, kind: 'approval' }] };
+  const staleGate = pr([ok('tests'), { ...red(GATE, '7'), error: 'No PullBot review at f93b2f8a0 yet', errors: ['No PullBot review at f93b2f8a0 yet'] }]);
+  const gateReads = (only) => () => reads({ ctx: { stateChecks: GS.stateChecks }, reads: { atHead: () => stale, verdict: () => stale, moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => true, mergedOnly: () => only }) } });
+  const gOnly = applied(drive(snap([[spentT, staleGate]], GS), { feedback: { ...fb, left: [] }, reads: gateReads(true) }))[0]?.call;
+  t('issue-1885 AC3 gateTry\'s stale-verdict review try on a merge-only head names why it is free', j([gOnly?.fix?.kind, gOnly?.fix?.merge_only, /\(free of the fix tries: head moved by a merge from main only\)/.test(gOnly?.fix?.what), /No PullBot review/.test(gOnly?.fix?.what)]), j(['rereview', true, true, true]));
+  const gOwn = applied(drive(snap([[spentT, staleGate]], GS), { feedback: { ...fb, left: [] }, reads: gateReads(false) }))[0]?.call;
+  t('issue-1885 AC2 and not with a commit of its own', j([gOwn?.fix?.kind, /free/.test(gOwn?.fix?.what)]), j(['rereview', false]));
 }
 
 if (fails) { console.log(`${fails} failure(s)`); process.exit(1); }

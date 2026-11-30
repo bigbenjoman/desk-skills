@@ -299,7 +299,14 @@ function* fixTry(t, p, s) {
   if (less !== undefined && !s.dry) { yield set(t.key, `stuck=${JSON.stringify(less)}`); t = { ...t, stuck: less }; }
   // A red check a change on the branch may clear (an unneeded protected file, a stale verdict) goes to a
   // worker before anything is put to the person.
-  let c = gateTry(t, p, { ...ctx, baseMerge }) ?? fixCall(t, p, ctx) ?? (yield* feedbackCall(t, p, s, ctx.waived, reads, settled));
+  let c = gateTry(t, p, { ...ctx, baseMerge });
+  // A stale-verdict review try on a head that merges from the base alone moved since its last clean
+  // verdict says it is free (issue-1885): the head's review is read only for such a try.
+  if (c?.call === 'requeue' && c.fix?.kind === 'rereview') {
+    const fb = yield { type: 'feedback', key: t.key, pr: n };
+    if (fb && fb.head === p.head && mergeOnlyOf(fb, reads, reads.moves())()) c = gateTry(t, p, { ...ctx, baseMerge, mergeOnly: () => true });
+  }
+  c ??= fixCall(t, p, ctx) ?? (yield* feedbackCall(t, p, s, ctx.waived, reads, settled));
   if (!c) { if (t.stuck && !s.dry) yield set(t.key, 'stuck=null'); return; }
   // Waiting on an outside reviewer leaves the person nothing to do, so an earlier stuck record goes.
   if (c.call === 'wait') {
@@ -396,18 +403,24 @@ function* feedbackCall(t, p, s, waived, reads, settled = []) {
   const moves = reads.moves();
   const { carry, scope, baseMerge } = moves;
   const atHead = () => reads.atHead(fb.payload, carry, scope);
+  const mergeOnly = mergeOnlyOf(fb, reads, moves);
+  // A red verdict state check with no unclean review at the head to fix: a review worker posts one. So
+  // does a green PR the driver would hold for want of a clean verdict, where a driver may merge.
+  const review = () => verdictTry(t, p, { ...s.gate, stateChecks: s.stateChecks, settled: !!fb.review, resolvedNow: settled, atHead, external, clean: s.clean ?? null, waived, base: s.base, baseMerge, mergeOnly });
+  const feedback = s.feedbackFirst && (fb.left.length || fb.decision === 'CHANGES_REQUESTED');
   // A head that merges from the base alone moved since its last clean verdict (issue-1885) owes a review
   // of the head first: the threads the stale verdict leaves open are the ones it settled, so they go to
-  // no fix try, whose tries may be spent, and the review try is free of them.
-  const mergeOnly = mergeOnlyOf(fb, reads, moves);
-  const ff = !s.feedbackFirst || !(fb.left.length || fb.decision === 'CHANGES_REQUESTED') ? null
-    : mergeOnly() ? null
-    : feedbackFix(t, { pr: n, head: p.head, decision: fb.decision, threads: fb.left.filter((x) => !settled.includes(x.id)) });
+  // no fix try, whose tries may be spent, and the review try is free of them. Only where that review try
+  // goes: where nothing waits on a verdict (no red verdict check, no driver's hold), the threads keep
+  // their feedback route as before.
+  if (feedback && mergeOnly()) {
+    const rv = review();
+    if (rv?.call === 'requeue') return rv;
+  }
+  const ff = feedback ? feedbackFix(t, { pr: n, head: p.head, decision: fb.decision, threads: fb.left.filter((x) => !settled.includes(x.id)) }) : null;
   if (ff) return ff;
   // Gaps only the person can settle wait on their call, whatever the checks or the merge grant say.
   const gaps = fb.review ? personGapsCall(fb.review, { judgement, workerMay: s.workerMay, settled: reads.settled }) : null;
   if (gaps) return gaps;
-  // A red verdict state check with no unclean review at the head to fix: a review worker posts one. So
-  // does a green PR the driver would hold for want of a clean verdict, where a driver may merge.
-  return verdictTry(t, p, { ...s.gate, stateChecks: s.stateChecks, settled: !!fb.review, resolvedNow: settled, atHead, external, clean: s.clean ?? null, waived, base: s.base, baseMerge, mergeOnly });
+  return review();
 }

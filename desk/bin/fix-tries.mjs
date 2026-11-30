@@ -1439,7 +1439,7 @@ export function driverReviewTry(t, s, ctx) {
 // once they are spent at the head, unless a §4 State check of kind verdict is the one red
 // (verdictTry takes that) or another red check a worker can fix is (fixCall takes that). null where
 // neither applies, so fixCall decides as before.
-// s: its pr_status; ctx: fixCall's, with base and baseMerge.
+// s: its pr_status; ctx: fixCall's, with base, baseMerge and mergeOnly() (reviewTry's mergeOnly, read only for a try).
 export function gateTry(t, s, ctx) {
   if (s?.state !== 'OPEN' || s.isDraft !== false || !s.head) return null;
   const gate = readGate(s, ctx);
@@ -1457,7 +1457,7 @@ export function gateTry(t, s, ctx) {
   const state = stateFailing(gate.failing, ctx.stateChecks);
   const rest = gate.failing.filter((f) => !staleNames.has(f.name) && !state.some((x) => x.name === f.name));
   if (splitFailing(rest, ctx).mine.length) return null;
-  const c = reviewTry(t, { pr: s.pr, head: s.head, why: `its "${stale[0].name}" check says: ${stale[0].line}`, base: ctx.base, baseMerge: ctx.baseMerge });
+  const c = reviewTry(t, { pr: s.pr, head: s.head, why: `its "${stale[0].name}" check says: ${stale[0].line}`, base: ctx.base, baseMerge: ctx.baseMerge, mergeOnly: !!ctx.mergeOnly?.() });
   return c?.call === 'requeue' ? { ...c, fix: { ...c.fix, ready: true } } : c;
 }
 // A PR's gate, read only where it is red with nothing pending and no conflict holds it; else null.
