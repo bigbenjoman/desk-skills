@@ -619,6 +619,7 @@ import {
 import {
   decideAdvance,
   decideUsageLimit,
+  logMarkers,
 } from './pass/advance.mjs';
 import {
   decideBaseGate,
@@ -948,6 +949,7 @@ import {
   undoOf,
   undoSets,
 } from './step-label.mjs';
+import { recordSessionStop } from './stop-row.mjs';
 import * as ST from './stuck-time.mjs';
 import {
   dirUsers,
@@ -2674,11 +2676,28 @@ function advanceLog(t) {
   return { path, h, raw, text: raw.toString(), size, mtimeMs };
 }
 const UPLOAD_GRANT = { perm: uploadPerm, key: E.permissionKey('pr-images'), command: join(SHOWN_BIN, 'upload-images.mjs') };
+// The stop row of a session this pass ended or found ended (stop-row.mjs), in its exit file: the
+// reaper's record of why it stopped. A ticket still running, or a cloud one, gets none; one the pass
+// moved on while its session lives with no pid to end gets one marked left_running.
+function recordStopRow(t, log, actions) {
+  if (DRY || !log || !t.session_id) return;
+  try {
+    recordSessionStop(STATE, t.key, t.session_id, {
+      actions,
+      markers: logMarkers(log.h, t),
+      after: queue().tickets[t.key],
+      live: !!(REGISTRY.read && REGISTRY.liveSids.has(t.session_id)),
+    });
+  } catch (e) {
+    report.recovered.push(`${t.key}: its stop row was not written (${String(e?.message ?? e).split('\n')[0]})`);
+  }
+}
 for (const t of rows.filter((r) => r.state === 'running')) {
-  runSteps({
+  let log = null;
+  const actions = runSteps({
     name: 'advance',
     snapshot: () => {
-      const log = advanceLog(t);
+      log = advanceLog(t);
       return { t, log, registry: REGISTRY, now: Date.now(), woken: WOKEN, stateDir: STATE, resume: RESUME, bootMs, budget: WORKER_BUDGET,
         upload: { allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, ...UPLOAD_GRANT },
         read: { branch: READ_BRANCH, checkout: READ_CHECKOUT }, logins: conflictHandle, lockAware: leverFor('liveness-lock-aware', t) };
@@ -2687,6 +2706,7 @@ for (const t of rows.filter((r) => r.state === 'running')) {
     handlers: ADVANCE_HANDLERS,
     report,
   });
+  recordStopRow(t, log, actions);
 }
 
 // ---- crashed uploads -----------------------------------------------------
@@ -3520,20 +3540,28 @@ const MAINT = await maintenance({
   // This pass's view, so a handoff harvested above and not yet written still holds the release.
   selfView: queue(),
   running: runningWorkers(queue()),
-  stop: (t) => stopForWindow(t, {
-    live: registryOk ? live : null,
-    kill: (pid) => sh('kill', [String(pid)], { tolerant: true }),
-    setQueue: (key, fields) => {
-      const before = report.failed.length;
-      q('set', key, ...fields);
-      return report.failed.length === before ? { ok: true } : { ok: false, why: report.failed.at(-1) };
-    },
-    setBaseFix: () => {
-      const before = report.failed.length;
-      q('set-batch', `base_fix=${JSON.stringify({ ...queue().base_fix, resume: 'maintenance' })}`);
-      return report.failed.length === before ? { ok: true } : { ok: false, why: report.failed.at(-1) };
-    },
-  }),
+  // A ticket's worker it stopped leaves its stop row, as one the advance loop kills does: the resume
+  // deletes the exit file. One with no log yet printed no marker.
+  stop: (t) => {
+    const r = stopForWindow(t, {
+      live: registryOk ? live : null,
+      kill: (pid) => sh('kill', [String(pid)], { tolerant: true }),
+      setQueue: (key, fields) => {
+        const before = report.failed.length;
+        q('set', key, ...fields);
+        return report.failed.length === before ? { ok: true } : { ok: false, why: report.failed.at(-1) };
+      },
+      setBaseFix: () => {
+        const before = report.failed.length;
+        q('set-batch', `base_fix=${JSON.stringify({ ...queue().base_fix, resume: 'maintenance' })}`);
+        return report.failed.length === before ? { ok: true } : { ok: false, why: report.failed.at(-1) };
+      },
+    });
+    // One already gone, with no pid to end, died: it reads as killed. A base conflict fix is no ticket,
+    // so it has no queue row to record a stop against.
+    if (r.ok && !t.base_fix) recordStopRow(t, advanceLog(t) ?? { h: '' }, [r.pid ? { type: 'kill', key: t.key, pid: r.pid } : { type: 'stop', key: t.key, killed: true }]);
+    return r;
+  },
 });
 
 const triageRec = (key) => { try { return JSON.parse(readFileSync(join(STATE, 'triage', `${key}.json`), 'utf8')); } catch { return null; } };

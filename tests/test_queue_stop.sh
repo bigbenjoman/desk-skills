@@ -61,6 +61,8 @@ check "AC1: the ticket is held, behind no blocker, not failed"            '[ "$(
 check "DS-895 AC2: the hold records its park kind, stopped"                '[ "$(f S-1 park.kind)" = "\"stopped\"" ]'
 check "AC1: its session is cleared and its stage kept for the next worker" '[ "$(f S-1 session_id)" = null ] && [ "$(f S-1 last_round.stage)" = "\"6/9\"" ]'
 check "AC8: the output names the ticket, the commit and the hold"         '[[ "$out" == *"S-1 stopped"* ]] && [[ "$out" == *"committed as ${sha:0:12} on fix/S-1"* ]] && [[ "$out" == *"S-1 is held"* ]]'
+check "DS-1099 the stopped session leaves a killed stop row, in its exit file and its history" \
+  'jq -e ".session == \"s-S-1\" and .stop.class == \"killed\" and .stop.reaped == true and .stop.host_action == \"park\" and .stop.owner == \"person\"" "$T/state/workers/S-1.exit.json" >/dev/null && jq -se "length == 1 and .[0].session == \"s-S-1\"" "$T/state/workers/S-1.stops.jsonl" >/dev/null'
 
 # AC4: a clean worktree makes no commit; desk's own .claude files are not work.
 running S-2; worker S-2
@@ -214,6 +216,8 @@ q requeue U-1
 sha=$(git -C "$T/wt/U-1" rev-parse HEAD)
 check "DS-1056 AC1: a usage-paused ticket whose worker is gone is requeued"            '[ $rc -eq 0 ] && [[ "$out" == *"U-1 requeued"* ]] && [ "$(f U-1 state)" = "\"triaged\"" ] && [ "$(f U-1 usage_paused)" = null ] && [ "$(f U-1 session_id)" = null ]'
 check "DS-1056 AC1: its worktree work is committed on its branch first"                '[ -z "$(git -C "$T/wt/U-1" status --porcelain)" ] && git -C "$T/wt/U-1" show --stat HEAD | grep -q half.txt && [ "$(git -C "$T/wt/U-1" rev-parse --abbrev-ref HEAD)" = fix/U-1 ] && [[ "$out" == *"committed as ${sha:0:12} on fix/U-1"* ]]'
+check "DS-1099 its gone session leaves a killed stop row, not reaped, its ticket requeued" \
+  'jq -e ".session == \"s-U-1\" and .stop.class == \"killed\" and .stop.end_marker_inferred == true and .stop.reaped == false and .stop.host_action == \"requeue\" and .stop.owner == \"desk\"" "$T/state/workers/U-1.exit.json" >/dev/null'
 # DS-1056 AC4: nothing on it resumes or hands off its old session, so the next pass starts it fresh
 # (pass.mjs startsFresh) on the login that pass picks (repoLogin), not the limited one.
 fresh_u1=$(node --input-type=module -e 'import { toResume, toHandoff } from "'"$B"'/pass/shared.mjs"; import { readFileSync } from "node:fs"; const t = JSON.parse(readFileSync(process.argv[1], "utf8")).tickets["U-1"]; console.log(JSON.stringify([toResume(t), !!toHandoff(t), t.session_id, t.login_move ?? null, t.resume]))' "$DESK_QUEUE")
@@ -244,6 +248,8 @@ echo "x" > "$T/wt/U-5/x.txt"
 q requeue U-5 --end-paused; wait "$WPID" 2>/dev/null
 check "--end-paused ends a paused worker's live process, then requeues it with its work committed" '[ $rc -eq 0 ] && gone "$WPID" && gone "$WCHILD" && [ "$(f U-5 state)" = "\"triaged\"" ] && [ "$(f U-5 session_id)" = null ] && [ -z "$(git -C "$T/wt/U-5" status --porcelain)" ] && git -C "$T/wt/U-5" show --stat HEAD | grep -q x.txt'
 check "and records the stop for the memory watch"                                       'grep -q "\"U-5\"" "$T/state/worker-stops.json"'
+check "DS-1099 and leaves a reaped killed stop row for the session it ended" \
+  'jq -e ".session == \"s-U-5\" and .stop.class == \"killed\" and .stop.reaped == true and .stop.host_action == \"requeue\"" "$T/state/workers/U-5.exit.json" >/dev/null'
 # A worker that exited at a limit and waits to resume its own session (resume=usage) is sent to a
 # fresh one the same way, its worktree committed first.
 q add U-6; q set U-6 state=triaged lane=A branch=fix/U-6 "worktree=$T/wt/U-6" session_id=s-u6 resume=usage 'resume_why=exited at a limit'

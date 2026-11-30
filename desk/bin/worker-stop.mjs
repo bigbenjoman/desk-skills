@@ -1,7 +1,12 @@
 // Ending one worker session's processes, for queue.mjs stop. spawn-worker.sh records no pid it can
 // trust (setsid may fork), so the session id on the command line is the handle: the claude CLI and the
 // wrapper spawn-worker.sh runs it under both carry `--session-id <sid>` or `--resume <sid>`.
-import { sleepSync } from './dir-lock.mjs';
+// And the exit file each ended session leaves: the stop row's write (writeStopRow; the row itself is
+// stop-row.mjs's) and the wrapper's exit record (recordExit, its `exit` command).
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { sleepSync, writeTextAtomic } from './dir-lock.mjs';
 import { readRows, treeTarget } from './lock-orphans.mjs';
 
 // Every live process as { pid, ppid, pgid, stat, tty, args } (lock-orphans.mjs readRows); a zombie is
@@ -56,4 +61,46 @@ export function endProcs(target, { graceMs = 10_000, killMs = 3_000, rows = proc
     still = waitGone(killMs);
   }
   return { ended: before.filter((p) => !still.includes(p)), left: still };
+}
+
+// ---- the exit file -------------------------------------------------------
+// Whether `file` was written at or after `since` (a file the session's spawn wrote): false when
+// either cannot be read.
+export function writtenSince(file, since) {
+  try { return statSync(file).mtimeMs >= statSync(since).mtimeMs; } catch { return false; }
+}
+
+const readExit = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
+// One line, as the wrapper's own printf writes it, so a session with no stop row reads exactly as before.
+const writeExit = (file, rec) => writeTextAtomic(file, `${JSON.stringify(rec)}\n`);
+
+// Writes `row` as session `sid`'s stop row into exit file `file`, keeping the code and time the spawn's
+// wrapper recorded for that session, and replacing a record left by an earlier session; then appends
+// it to the ticket's stop history (stopsFile).
+export function writeStopRow(file, sid, row) {
+  const e = readExit(file);
+  mkdirSync(dirname(file), { recursive: true });
+  writeExit(file, { ...(e?.session === sid ? e : { session: sid }), stop: row });
+  appendFileSync(stopsFile(file), `${JSON.stringify({ session: sid, ...row })}\n`);
+}
+export const stopsFile = (exitFile) => exitFile.replace(/\.exit\.json$/, '') + '.stops.jsonl';
+
+// The record spawn-worker.sh's wrapper writes once its session's process exits: { session, code, at },
+// keeping a stop row the pass already wrote for that session (a kill's), which a plain overwrite would drop.
+export function recordExit(file, sid, code, at = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')) {
+  const e = readExit(file);
+  writeExit(file, { session: sid, code, at, ...(e?.session === sid && e.stop ? { stop: e.stop } : {}) });
+}
+
+const isMain = (() => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+})();
+// `worker-stop.mjs exit <exit file> <session> <code> [<at>]`: recordExit, for spawn-worker.sh's wrapper.
+if (isMain) {
+  const [cmd, file, sid, code, at] = process.argv.slice(2);
+  if (cmd !== 'exit' || !file || !sid || !/^-?\d+$/.test(code ?? '')) {
+    console.error('usage: worker-stop.mjs exit <exit file> <session> <code> [<at>]');
+    process.exit(2);
+  }
+  recordExit(file, sid, Number(code), ...(at ? [at] : []));
 }
