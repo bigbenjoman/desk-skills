@@ -5,7 +5,12 @@
 # checkout purely to read code. Writes a JSON record the orchestrator can act on
 # without ever reading the ticket itself — that is what keeps its context flat.
 #
-#   triage.sh <TICKET>
+#   triage.sh [--force] <TICKET>
+#
+# A ticket triaged before whose inputs are unchanged (triage-inputs.mjs: its text, comments, labels,
+# Size, links and parent, and the answers and calls recorded for it, hashed as the record's
+# `inputs_hash`) runs no model pass: its record is kept, its Jira facts read again. --force triages it
+# anyway, for a change outside those inputs (a canvas saved on the base, say).
 #
 # Exits 3 when Claude refused a pass at a usage limit, with a USAGE LIMIT line naming it and its reset;
 # each pass's output is kept at $DESK_STATE/triage/<TICKET>.log.
@@ -25,7 +30,9 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/desk-env.sh"
 desk_take_batch "$@" || exit 2
 set -- ${DESK_ARGS[@]+"${DESK_ARGS[@]}"}
-TICKET="${1:?usage: triage.sh [--batch <name>] <TICKET>}"
+FORCE=''
+[ "${1:-}" != --force ] || { FORCE=1; shift; }
+TICKET="${1:?usage: triage.sh [--batch <name>] [--force] <TICKET>}"
 KIND="$(node "$DESK_ENV_MJS" ticket-kind "$TICKET")" || exit 2
 desk_apply_batch_base || exit 1
 desk_load_paths || exit 1
@@ -105,29 +112,39 @@ desk_tool_args triage || { echo "FAIL: could not read the tool list (worker-tool
 
 # What is already settled for this ticket: the user's answers in its briefing (answer.mjs) and the
 # calls logged for it (decisions.mjs), so a re-triage does not ask them again.
-read -r -d '' RECORDED_JS <<'RECORDED_END' || true
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-const [state, ticket, bin] = process.argv.slice(-3);
-const load = (f) => import(pathToFileURL(join(bin, f)).href);
-const { collectAnswers, capBriefing } = await load('briefing.mjs');
-const { readDecisions } = await load('digest.mjs');
-const { ticketCalls } = await load('decisions.mjs');
-const brief = join(state, 'briefings', `${ticket}.md`);
-const answers = existsSync(brief) ? collectAnswers(readFileSync(brief, 'utf8')) : '';
-const { taken, checks } = ticketCalls(readDecisions(state), ticket);
-const calls = [
-  ...taken.map((d) => `- ${d.question}: took "${d.chose}"${d.was !== undefined ? `, overriding "${d.was}"${d.by ? ` (${d.by})` : ''}` : ''} (${d.category})`),
-  ...checks.map((c) => `- ${c.question}: checked ${c.checked}, which showed ${c.showed}`),
-];
-const out = [answers, calls.length ? `Calls already taken or checked for ${ticket}:\n${[...new Set(calls)].join('\n')}` : ''].filter(Boolean).join('\n\n');
-if (out) process.stdout.write(capBriefing(out, 12000));
-RECORDED_END
 # Taken before this triage reads any answer: the record's `triaged_at`, so an answer saved while the
 # pass runs counts as after it.
 TRIAGE_START="$(node -e 'process.stdout.write(new Date().toISOString())')"
-RECORDED="$(node --input-type=module -e "$RECORDED_JS" "$STATE" "$TICKET" "$DESK_RUN_BIN" 2>/dev/null || true)"
+RECORDED="$(node "$DESK_RUN_BIN/triage-inputs.mjs" recorded "$TICKET" --state "$STATE" 2>/dev/null || true)"
+# The hash of what this triage reads, taken before it reads it, so a change while the pass runs reads
+# as a change next time. A ticket that cannot be read has none, and is triaged as before.
+INPUTS_HASH="$(node "$DESK_RUN_BIN/triage-inputs.mjs" hash "$TICKET" --state "$STATE" 2>/dev/null || true)"
+EARLIER="$STATE/triage/$TICKET.earlier.json"
+
+# The same inputs as the last triage that finished: no model pass. Only its Jira facts are read again,
+# and an open blocker they now list with no call in blocker_needs sends it to a full triage after all.
+# An earlier record set aside means the last triage failed, so there is nothing finished to keep.
+if [ -z "$FORCE" ] && [ -n "$INPUTS_HASH" ] && [ -f "$OUT" ] && [ ! -f "$EARLIER" ] \
+  && [ "$(node -e 'try { const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(String(d?.inputs_hash ?? "")); } catch {}' "$OUT")" = "$INPUTS_HASH" ]; then
+  node "$DESK_RUN_BIN/ticket-facts.mjs" "$TICKET" \
+    || { echo "FAIL: could not record $TICKET's Jira facts in $OUT" >&2; exit 1; }
+  if UNCALLED=$(node --input-type=module - "$OUT" "$DESK_RUN_BIN" 2>&1 <<'KEPT_END'
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+const [out, bin] = process.argv.slice(2);
+const { uncalledBlockers } = await import(pathToFileURL(join(bin, 'batch-state.mjs')).href);
+const d = JSON.parse(readFileSync(out, 'utf8'));
+const missing = uncalledBlockers(d);
+if (missing.length) { console.log(missing.join(', ')); process.exit(1); }
+console.log(`[triage] ${d.ticket}  inputs unchanged since its triage at ${d.triaged_at ?? 'an unknown time'}: record kept, no triage run (lane ${d.lane})`);
+KEPT_END
+  ); then
+    printf '%s\n' "$UNCALLED"
+    exit 0
+  fi
+  echo "[triage] $TICKET  inputs unchanged, but open blocker(s) $UNCALLED have no call: triaging again"
+fi
 
 # What the earlier triage left open (its unknowns and person steps), so a re-triage carries them unless
 # the ticket now settles them. The earlier record is kept aside (EARLIER) from the moment this pass
@@ -135,7 +152,6 @@ RECORDED="$(node --input-type=module -e "$RECORDED_JS" "$STATE" "$TICKET" "$DESK
 # last record a triage finished, never a failed pass's record left at $OUT. An answer saved since that
 # triage (its `triaged_at`; a record from before the stamp, its file time) settles its unknowns, as
 # answer.mjs does.
-EARLIER="$STATE/triage/$TICKET.earlier.json"
 EARLIER_SRC="$OUT"
 [ ! -f "$EARLIER" ] || EARLIER_SRC="$EARLIER"
 read -r -d '' EARLIER_JS <<'EARLIER_END' || true
@@ -447,11 +463,11 @@ CALLS_END
 # The earlier triage's open items this pass left out come back, unless it named each in
 # `dropped_earlier` with the ticket text that settles it; every one dropped is said.
 # An answer saved while this pass ran settles them too.
-node --input-type=module - "$OUT" "$OPEN" "$STATE/briefings/$TICKET.md" "$TRIAGE_START" "$DESK_RUN_BIN" <<'CARRY_END' || { echo "FAIL: $TICKET triage record's earlier questions could not be carried" >&2; exit 1; }
+node --input-type=module - "$OUT" "$OPEN" "$STATE/briefings/$TICKET.md" "$TRIAGE_START" "$DESK_RUN_BIN" "$INPUTS_HASH" <<'CARRY_END' || { echo "FAIL: $TICKET triage record's earlier questions could not be carried" >&2; exit 1; }
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-const [out, open, brief, start, bin] = process.argv.slice(2);
+const [out, open, brief, start, bin, hash] = process.argv.slice(2);
 const { answerEntriesSince } = await import(pathToFileURL(join(bin, 'handoff.mjs')).href);
 const d = JSON.parse(fs.readFileSync(out, 'utf8'));
 const o = JSON.parse(open);
@@ -487,6 +503,10 @@ else delete d.dropped_earlier;
 // When this triage started reading answers: one after it settles its unknowns at the next re-triage,
 // whatever rewrites the file in between (ticket-facts.mjs refreshes its blockers and epic).
 d.triaged_at = start;
+// What it was triaged on (triage-inputs.mjs), the model's own value never kept: the next admission runs
+// no triage while it is unchanged. One whose ticket could not be read has none, so it is triaged again.
+if (hash) d.inputs_hash = hash;
+else delete d.inputs_hash;
 if (unknowns || steps) said.push(`carried ${unknowns} earlier unknown(s) and ${steps} earlier person step(s) this pass left out`);
 for (const x of dropped) said.push(`dropped earlier ${x.kind} "${x.item}": ${x.why}`);
 if (o.answered) said.push(`${o.answered} earlier unknown(s) not carried: answered since`);
