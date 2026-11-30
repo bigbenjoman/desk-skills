@@ -97,9 +97,10 @@ function usageBanners({ subs, routes, go, now, dismissed, dismiss }) {
     const until = w.at != null ? `until ${dayTime(w.at)}` : 'until its limit lifts';
     const run = usage('/usage/subscriptions');
     // `back`: repos whose new work moved to the fallback, which is full too, start back on the default
-    // when its limit lifts first.
+    // when its limit lifts first. Repos going back at different lifts are one entry each, so the lift
+    // keeps each banner's id its own.
     out.push({
-      id: `limit ${w.name}${w.back ? ' back' : ''}`, tone: 'warn', glyph: <Icon name="gauge" />,
+      id: `limit ${w.name}${w.back ? ` back ${w.type} ${w.at ?? 'open'}` : ''}`, tone: 'warn', glyph: <Icon name="gauge" />,
       body: w.back
         ? `${w.email} has reached its ${windowWord(w.type) ? `${windowWord(w.type)} ` : 'usage '}limit, and ${w.via}, the fallback, is full too. ${andList(names)} wait${one ? 's' : ''} ${until}, then new work starts back on ${w.email}.`
         : `${w.email} has reached its ${windowWord(w.type) ? `${windowWord(w.type)} ` : 'usage '}limit. ${andList(names)} wait${one ? 's' : ''} ${until}. desk doesn't move ${one ? 'it' : 'them'} to another subscription.`,

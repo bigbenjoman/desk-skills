@@ -282,7 +282,16 @@ describe('the usage banners and the sidebar', () => {
     const subs = subscriptions({ d7: 100, limited: true, fallback: true });
     subs.waiting = [{ email: 'ben@studia.example', name: 'default', type: 'seven_day', at: RESET, repos: [{ name: 'desk-skills', ready: 12 }], back: true, via: 'spare@studia.example' }];
     await open(subs);
-    expect(banner('limit default back').textContent).toContain('ben@studia.example has reached its 7-day limit, and spare@studia.example, the fallback, is full too. desk-skills waits until Tue 08:00, then new work starts back on ben@studia.example.');
+    expect(banner(`limit default back seven_day ${RESET}`).textContent).toContain('ben@studia.example has reached its 7-day limit, and spare@studia.example, the fallback, is full too. desk-skills waits until Tue 08:00, then new work starts back on ben@studia.example.');
+  });
+
+  it('moved repos going back to the default at different lifts each get a banner of their own', async () => {
+    const subs = subscriptions({ d7: 100, limited: true, fallback: true });
+    const back = { email: 'ben@studia.example', name: 'default', type: 'seven_day', back: true, via: 'spare@studia.example' };
+    subs.waiting = [{ ...back, at: RESET - 3600000, repos: [{ name: 'desk-skills', ready: 12 }] }, { ...back, at: RESET, repos: [{ name: 'studia-zendesk', ready: 2 }] }];
+    await open(subs);
+    const ids = [...document.querySelectorAll('[data-banner^="limit default back"]')].map((b) => b.getAttribute('data-banner'));
+    expect(ids).toEqual([`limit default back seven_day ${RESET - 3600000}`, `limit default back seven_day ${RESET}`]);
   });
 
   it('AC8 the 7-day window at 88% shows its banner with See usage', async () => {
