@@ -181,4 +181,25 @@ vp 601 "$SHAEP" "$CLEAN"; jq --arg s "$SHAEP" '."601".sha = $s' "$T/prs.json" > 
 RV_CONFIG="$T/config-rv-tc.md"; rvloop; rvloop; RV_CONFIG=""
 check "DS-552: renumbered, the epic PR passes, its note is cleared and it merges" '[ "$(merged)" = 601 ] && [ "$(jq -r .promotion.merge_blocked "$DESK_QUEUE")" = null ]'
 
+# DS-1151: a feature batch's open promotion PR gets one owner record, the driver's, and once green with the
+# base gate passed at its head the driver takes it out of draft under §3b Promotion owner on; in shadow it
+# only records and says what it would do.
+SHAFT=$(git -C "$T/repo" rev-parse origin/feat/TC)
+vp 701 "$SHAFT" "$CLEAN"
+: > "$T/merges.log"; rm -f "$SD"/green-* "$SD/promotion-owner-at"; q init promotion-owner
+q set-batch base=feat/TC feature=true 'promotion={"pr":701}' "gate={\"state\":\"passed\",\"sha\":\"$SHAFT\"}"
+q add T-71 Story A; q set T-71 branch=fix/T-71 state=done result.pr=710 merged_at=2026-11-06T10:00:00Z
+jq -n --arg s "$SHAFT" --arg pl "$T/vp-701.json" \
+  '{ "701": { head: "feat/TC", base: "main", sha: $s, state: "open", draft: true, title: "Feature: promote feat/TC to main", payload: $pl, checks: [["test", "SUCCESS"]] } }' > "$T/prs.json"
+{ cat "$T/config-rv.md"; printf '\n## 3b. Cost and autonomy\n| Field | Value |\n|---|---|\n| Promotion owner | `%s` |\n' shadow; } > "$T/config-po.md"
+RV_TICKETS="T-71"; RV_CONFIG="$T/config-po.md"; MERGE_DRIVER_PROMOTION_SECS=0 rvloop
+check "DS-1151 AC1/AC2: the feature's promotion PR has one owner record, the driver's, with its next step and since" \
+  '[ "$(jq -r ".promotion.owner | \"\(.pr) \(.owner) \(.next) \(.mode)\"" "$DESK_QUEUE")" = "701 driver undraft it shadow" ] && [ "$(jq -r .promotion.owner.since "$DESK_QUEUE")" != null ]'
+check "DS-1151 shadow: it says it would undraft it, and leaves it in draft" \
+  'echo "$out" | grep -q "#701 promotion PR (shadow): would undraft it" && [ "$(jq -r ".\"701\".draft" "$T/prs.json")" = true ]'
+{ cat "$T/config-rv.md"; printf '\n## 3b. Cost and autonomy\n| Field | Value |\n|---|---|\n| Promotion owner | `%s` |\n' on; } > "$T/config-po.md"
+MERGE_DRIVER_PROMOTION_SECS=0 rvloop; RV_CONFIG=""
+check "DS-1151 AC5: on, green with the base gate passed at its head, the driver takes it out of draft" \
+  'echo "$out" | grep -q "#701 promotion PR: green with the base gate passed at its head, so it is out of draft" && [ "$(jq -r ".\"701\".draft" "$T/prs.json")" = false ]'
+
 finish tree
