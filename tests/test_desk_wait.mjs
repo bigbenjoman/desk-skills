@@ -151,6 +151,8 @@ try {
     let rows = runProcs(r);
     for (let i = 0; i < 150 && !rows.some(isCmd); i++) { await sleep(100); rows = runProcs(r); }
     const ready = { started: rows.some(isCmd), since: new Date(at).toISOString(), ms: Date.now() - at, rows: rows.map(row) };
+    // A poll that ran out is a failure of its own, not a silent fall-through into the wait.
+    if (!t('AC1 the command is running before the wait', ready.started, true)) console.log(JSON.stringify({ commandSeen: ready }, null, 1));
     const w = wait(r.out, ['--max', '1']);
     const ok = t('AC1 a run under the lock that has started returns started at --max', [w.rc, /^started \d+$/.test(w.out.trim()), w.seconds < 10], [0, true, true]);
     // The run's processes when the wait began and when it ended, and what desk-wait said, so a failure
