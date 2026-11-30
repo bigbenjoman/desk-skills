@@ -1013,6 +1013,25 @@ t('issue-1621 AC2 Costs lists each session the pass ended this week, newest firs
 const endedJson = JSON.parse(JSON.stringify(Q.costsJson(Q.loadRepos(FIXED), {}, { now: FIXED, costs: { exists: false, entries: [] }, cache: {} })));
 t('issue-1621 AC2 desk-q --json costs carries them too', (endedJson.data?.cloudEnded ?? endedJson.cloudEnded ?? []).map((x) => `${x.key}:${x.state}`).join(), 'CL-7:end failed,CL-6:pushed after,CL-5:ended');
 
+// ---- issue-1865 AC2: a conflict-only try on a PR built here, that the pass sends to its live cloud
+// session, is not shown waiting on that session's archive; with work in its worktree origin lacks, the
+// pass runs it locally, and desk-q shows it waiting there as the pass does.
+{
+  const d = scratch('desk-q-localpr-');
+  const git = (cwd, ...a) => spawnSync('git', ['-C', cwd, '-c', 'user.email=t@example.com', '-c', 'user.name=T', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' });
+  const origin = join(d, 'origin.git'), wt = join(d, 'wt');
+  spawnSync('git', ['init', '-q', '--bare', origin]);
+  spawnSync('git', ['clone', '-q', origin, wt]);
+  writeFileSync(join(wt, 'a.txt'), '1\n'); git(wt, 'add', 'a.txt'); git(wt, 'commit', '-qm', 'one'); git(wt, 'push', '-q', 'origin', 'HEAD:refs/heads/b');
+  const r = repoAt('cloudy');
+  const t1865 = { key: 'CL-9', state: 'triaged', cloud_ok: true, location: 'cloud', worktree: wt, result: { pr: 40 },
+    fix: { try: 1, of: 2, pr: 40, kind: 'conflict', base: 'main', head: 'h' }, pr_status: { state: 'OPEN', mergeable: 'CONFLICTING', reviewDecision: null, checks: [] },
+    cloud: { session: 'session_lp', url: 'https://claude.ai/code/session_lp', pr_at: iso(FIXED - HOUR), local_pr: true } };
+  t('issue-1865 AC2 desk-q shows no archive wait for a conflict-only try the pass sends to its live session', Q.archiveSession(r, t1865), null);
+  writeFileSync(join(wt, 'a.txt'), '2\n');
+  t('issue-1865 AC3 with uncommitted work in its worktree it runs here, and desk-q shows it waiting on that archive, as the pass does', Q.archiveSession(r, t1865), 'https://claude.ai/code/session_lp');
+}
+
 // ---- issue-1747 AC4: a ready ticket starts at the next pass while a slot is free for it, local or cloud
 const ahead1747 = [{ key: 'W-1', k: 'waiting', size: 'M', held: [], collides: [] }, { key: 'R-1', k: 'ready', size: 'M', held: [], collides: [], now: true }];
 const f1747 = E.forecast({ rows: ahead1747, workers: 1, history: hist10, now: FIXED, start: FIXED + 10 * MIN });

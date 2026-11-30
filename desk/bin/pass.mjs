@@ -728,6 +728,7 @@ import {
 } from './pass/run-phase.mjs';
 import {
   BUDGET_RESUME_USD,
+  FRESH_LOG_MS,
   FROM_ZERO,
   HANDOFF_ORDER,
   LIMIT_GRACE_MS,
@@ -755,7 +756,7 @@ import {
   notOwnPr,
   ownsSpecsOf,
   phaseSnapshot,
-  pinnedLocal,
+  placeTicket,
   placedFront,
   priorityPool,
   rebootReady as rebootReadyOf,
@@ -775,6 +776,7 @@ import {
   trustPinned,
   tryNo,
   tryWhat,
+  unpushedIn,
   verdictHandle,
 } from './pass/shared.mjs';
 import {
@@ -4659,7 +4661,18 @@ const LOCAL_SPARE = fresh.local_free_at != null && !PERSON.on;
 // Where a fix try on a cloud PR goes (pass/shared.mjs cloudFixRoute): sent to its live session, which
 // takes no slot, a new cloud session where it is gone, or null for a local worker. The effort lever is
 // the ticket's pin's (leverFor).
-const cloudFixOf = (t) => cloudFixRoute(t, { effort: leverFor('effort', t) });
+// A conflict try on a PR built here goes to a new cloud session only with nothing in its worktree that
+// origin lacks (pass/shared.mjs localConflictCloud), read once a pass and only when asked.
+const cloudFixOf = (t) => cloudFixRoute(t, { effort: leverFor('effort', t), unpushed: () => worktreeUnpushed(t) });
+// What ticket t's worktree holds that origin lacks (pass/shared.mjs unpushedIn), read once a pass.
+const unpushedSeen = new Map();
+function worktreeUnpushed(t) {
+  if (!unpushedSeen.has(t.key)) {
+    const wt = t.worktree && existsSync(t.worktree) ? t.worktree : join(WORKTREES, t.key);
+    unpushedSeen.set(t.key, unpushedIn(wt, { exists: existsSync, git: (args) => shOut('git', ['-C', wt, ...args]) }));
+  }
+  return unpushedSeen.get(t.key);
+}
 // The tickets that may start in a cloud session (pass/shared.mjs startsInCloud, and a fix try whose
 // session is gone), and those that would take a local slot: the rest, and the cloud-able ones too where
 // LOCAL_SPARE lets them. A fix try sent to its session takes neither.
@@ -4990,7 +5003,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
         const log = join(STATE, 'logs', `${BASE_FIX_KEY}.log`);
         let raw = Buffer.alloc(0);
         try { raw = readFileSync(log); } catch { /* no log yet: read as ended */ }
-        const recent = (() => { try { return Date.now() - statSync(log).mtimeMs < 120_000; } catch { return false; } })();
+        const recent = (() => { try { return Date.now() - statSync(log).mtimeMs < FRESH_LOG_MS; } catch { return false; } })();
         const bytes = (() => { try { return statSync(log).size; } catch { return 0; } })();
         return { raw, text: raw.toString(), recent, bytes };
       },
@@ -5899,6 +5912,7 @@ function spawnCloud(t, pick) {
   const claim = f && t.cloud?.abandoned_at ? writerId() : null;
   const gone = f ? carryGone(t.cloud) : [];
   const onPr = f ? { pr_at: t.cloud?.pr_at ?? PASS_AT, fix: cloudFixOut(f, started, head.head), relayed: relay.relayed, ...(t.cloud?.opener ? { opener: t.cloud.opener } : {}),
+    ...(t.cloud?.local_pr ? { local_pr: true } : {}),
     ...(claim ? { claim } : {}), ...(gone.length ? { gone_claims: gone } : {}) } : {};
   // Recorded running before the session starts, which cannot be taken back. A start that fails parks,
   // which moves it off running. `cloud` holds `started` from here, so a refused write of the session
@@ -6828,13 +6842,8 @@ const SPAWN_HANDLERS = {
   // Its place at start: location says where it runs from here on (cloud_ok keeps that it could run in
   // the cloud, for a requeue), and start_place what desk-q shows, with why.
   place: (a, s) => {
-    const cloudOk = startsInCloud(s.t);
-    // A pin to this computer (pinnedLocal) stays until the person clears it with location=auto.
-    s.t.location = a.where === 'cloud' ? 'cloud' : (cloudPrHere(s.t) || pinnedLocal(s.t) ? s.t.location : null);
-    if (cloudOk) s.t.cloud_ok = true;
-    const place = { where: a.where, why: a.why, at: PASS_AT };
-    s.t.start_place = place;
-    if (!DRY) q('set', a.key, `location=${s.t.location ?? 'auto'}`, ...(cloudOk ? ['cloud_ok=true'] : []), `start_place=${JSON.stringify(place)}`);
+    const fields = placeTicket(s.t, { where: a.where, why: a.why, cloudFix: s.cloudFix, at: PASS_AT });
+    if (!DRY) q('set', a.key, ...fields);
   },
   setup: (a, s) => setUpWorktree(s.t),
   'remote-hung': (a) => { markRemoteHung(a.why); },
@@ -9670,7 +9679,7 @@ if (!DRY) {
   // cannot run (desk-q-audit.mjs auditOutcome) is said and the pass goes on.
   {
     const id = batch ? `${SLUG}:${batch}` : SLUG;
-    const a = spawnSync('node', [join(BIN, 'desk-q.mjs'), 'audit', id], { encoding: 'utf8', timeout: AUDIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
+    const a = spawnSync('node', [join(BIN, 'desk-q.mjs'), 'audit', id, '--own-batch'], { encoding: 'utf8', timeout: AUDIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
     const { why, breaks = [] } = auditOutcome(a, AUDIT_TIMEOUT_MS);
     if (why) {
       lines.push(`desk-q audit: did not run for ${id} (${why})`);
