@@ -292,6 +292,10 @@ import {
   needsCount,
   parkClaim,
 } from './needs-you.mjs';
+import {
+  HUMAN_CAPABILITY,
+  PARK_CAUSES,
+} from './park-cause.mjs';
 import { latestLine } from './pass-metrics.mjs';
 import {
   heldHoldOf,
@@ -346,7 +350,6 @@ import {
   unstarted,
 } from './spawn-order.mjs';
 import * as ST from './stuck-time.mjs';
-import { HUMAN_CAPABILITY, PARK_CAUSES } from './park-cause.mjs';
 import {
   holderText,
   queueLine,

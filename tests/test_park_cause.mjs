@@ -1,5 +1,5 @@
 // suite: park cause (each park's cause and, for a human-capability park, what the worker lacked; the parks-by-cause counts and hours desk-q parks shows)
-// layer: L2
+// layer: L1
 // covers: desk/bin/park-cause.mjs desk/bin/queue-writer.mjs desk/bin/stuck-time.mjs desk/bin/desk-q-model.mjs desk/bin/batch-state.mjs
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';

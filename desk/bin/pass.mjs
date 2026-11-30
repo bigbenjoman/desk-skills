@@ -633,6 +633,7 @@ import {
   readRegister,
   refreshInputs,
 } from './not-now.mjs';
+import { parkCauseOf } from './park-cause.mjs';
 import {
   appendMetrics,
   collisionStep,
@@ -1020,7 +1021,6 @@ import {
 } from './step-label.mjs';
 import { recordSessionStop } from './stop-row.mjs';
 import * as ST from './stuck-time.mjs';
-import { parkCauseOf } from './park-cause.mjs';
 import {
   dirUsers,
   holdersText,
