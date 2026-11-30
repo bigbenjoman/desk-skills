@@ -3,7 +3,7 @@
 // triage record ($DESK_STATE/triage/<KEY>.json). Run by triage.sh after the model has written it, so
 // plan-batch never needs the network and never takes a link from a model's summary.
 //
-//   ticket-facts.mjs <KEY>
+//   ticket-facts.mjs <KEY> [--out <record>]   (--out: fill that record instead of the triage record)
 //   ticket-facts.mjs --epic <KEY>...   fill in `epic` alone, for records written before it existed
 //   ticket-facts.mjs --blockers <KEY>...   read `blockers` again, alone, for every key in one Jira
 //                                          search (and their blockers in one more); a key that cannot
@@ -183,7 +183,10 @@ if (process.argv[2] === '--epic') {
 const key = process.argv[2];
 const kind = ticketKind(key);
 if (!kind.ok) { console.error(kind.error); process.exit(2); }
-const path = join(stateDir(), 'triage', `${key}.json`);
+// --out <path>: the record to read and fill, in place of the triage record (triage-rules.mjs reads the
+// facts before the model has written one).
+const outAt = process.argv.indexOf('--out');
+const path = outAt > 2 && process.argv[outAt + 1] ? process.argv[outAt + 1] : join(stateDir(), 'triage', `${key}.json`);
 if (!existsSync(path)) { console.error(`no triage record at ${path}`); process.exit(1); }
 const rec = JSON.parse(readFileSync(path, 'utf8'));
 for (const f of ['blockers', 'own_epic_blockers', 'other_links', 'size', 'repository', 'labels', 'priority', 'priority_proposal', 'epic', 'epic_error', 'facts_error', 'links', 'lint', 'lint_error', 'design', 'design_error']) delete rec[f];
