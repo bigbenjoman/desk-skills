@@ -401,6 +401,7 @@ import {
   RERUN_COOLDOWN_S,
   acceptedFix,
   awaitsAcceptance,
+  baseSpells,
   confirmMergeable,
   emptySevenTry,
   failedSteps,
@@ -408,7 +409,11 @@ import {
   fixBrief,
   fixStartStage,
   fixTask,
+  frozenLine,
   grantedPost,
+  heldSpell,
+  hostFull,
+  hostSpells,
   parseOperatorChecks,
   prInConflict,
   redraftable,
@@ -417,6 +422,7 @@ import {
   staleChecks,
   stuckLessHeld,
   unrunFields,
+  withFinish,
 } from './fix-tries.mjs';
 import {
   FOLLOW_TIMEOUT_MS,
@@ -653,6 +659,7 @@ import { decideEvidenceFailures } from './pass/evidence-failures.mjs';
 import {
   decideFixTries,
   decideOutage,
+  decideRefunds,
   decideResumeConflicts,
   tryLabel,
 } from './pass/fix-tries.mjs';
@@ -1153,6 +1160,15 @@ const BY_AT = process.argv.indexOf('--by');
 const PASS_BY = BY_AT < 0 ? 'session' : process.argv[BY_AT + 1];
 if (!['supervisor', 'session'].includes(PASS_BY)) refuse(`--by wants supervisor or session, not "${PASS_BY ?? ''}"`);
 const PASS_AT = new Date().toISOString();
+// The disk or /tmp full (HOST_FULL, read once the health check has run): a fix try decided before then,
+// in place of a Stage 7 resume, reads the spell the last pass kept as still open (fix-tries.mjs heldSpell).
+// `prs` and `why` are the tries applyFix held for it, said in one line after the fix tries step.
+const HOST_FULL_FILE = join(STATE, 'host-full.json');
+const frozen = { read: undefined, prs: [], why: null };
+const hostFullNow = () => {
+  if (frozen.read !== undefined) return frozen.read;
+  try { return heldSpell(JSON.parse(readFileSync(HOST_FULL_FILE, 'utf8'))?.spells); } catch { return null; }
+};
 // --woken: the supervisor ran this pass between intervals, for a worker's exit, before a quiet pass is
 // due (supervisor.mjs). It counts none toward WEDGE_PASSES, so extra passes never stop a quiet worker
 // sooner than the interval would.
@@ -4102,6 +4118,12 @@ report.recovered.push(...VMMEM.lines);
 const HARM = HARM_HELD.filter((h) => (h.signal !== 'TMPFS-HIGH' || TMPFS.over) && (h.signal !== 'VMMEM-HIGH' || VMMEM.over));
 const harmWhy = HARM.length ? `memory harm: ${HARM.map((h) => h.signal).join(', ')} within the last ${E.HARM_WINDOW_MS / 60000}m (${HARM[0].line})` : null;
 const lowMemory = MIN_AVAIL_GB > 0 && (availGB < MIN_AVAIL_GB || HARM.length > 0);
+// The disk the worktrees live on, or /tmp, full or out of inodes (fix-tries.mjs hostFull): read from the
+// health check's free-disk result and the memory watch's /tmp holds (HARM, TMPFS-HIGH only while /tmp is
+// still over its line after the sweep). While it holds no fix try is started or spent (applyFix), and the
+// spells it held are kept (HOST_FULL_FILE) so a try that failed in one is given back (decideRefunds).
+const HOST_FULL = hostFull({ disk: HEALTH.results?.disk ?? null, harm: HARM });
+frozen.read = HOST_FULL;
 // Concurrency: the queue's field (the orchestrator's per-pass ladder decision, or a count the user
 // set), never above the cap from config §3b "Autopilot worker concurrency" (`<default> / <cap>`,
 // default 2 / 3). The report says whose number it is, and whether memory lowered it.
@@ -8185,6 +8207,46 @@ function outageRerunRun(a) {
   if (r.ok) keepSlot(slot, a.pr); else freeSlot(slot);
   return r.ok ? { ok: true } : { ok: false, why: r.out.split('\n').pop() };
 }
+// The spells the disk or /tmp was full, kept from pass to pass (fix-tries.mjs hostSpells), and the fix
+// tries that failed in one, or while the base was red or an outside reviewer down, given back
+// (pass/fix-tries.mjs decideRefunds) before the undraft and fix tries steps count them. The red base's
+// spells are kept beside them (`base`), so a try that failed in one is given back once the base is green.
+const [hostSpellsNow, baseSpellsNow] = (() => {
+  let was = {};
+  try { was = JSON.parse(readFileSync(HOST_FULL_FILE, 'utf8')) ?? {}; } catch { /* none kept yet */ }
+  const baseRed = queue().base_red;
+  const red = baseRed?.since && (baseRed.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH ? baseRed : null;
+  const next = hostSpells(was.spells ?? [], HOST_FULL, PASS_AT);
+  // The names whole from `checks`; a record written before it kept them only as the line's `check`.
+  const base = baseSpells(was.base ?? [], red ? (Array.isArray(red.checks) ? red.checks : String(red.check ?? '').split(', ').filter(Boolean)) : null, PASS_AT, red?.since);
+  if ((next !== was.spells || base !== was.base) && !DRY) {
+    try { writeJsonAtomic(HOST_FULL_FILE, { spells: next, base }); } catch (e) { out.push(`fix tries: the disk-full record could not be kept (${String(e?.message ?? e).split('\n')[0]})`); }
+  }
+  return [next, base];
+})();
+runSteps({
+  name: 'refunds',
+  snapshot: () => {
+    const outages = (() => { try { return GR.readRecord(E.repoStateOf(STATE)).outages ?? []; } catch { return []; } })();
+    return {
+      prs: [...drafts, ...undrafted], gate: gateLists(), now: Date.now(), at: PASS_AT, dry: DRY,
+      spells: [
+        ...baseSpellsNow.map((b) => ({ cond: 'base red', from: b.from, to: b.to ?? null, checks: b.checks ?? [] })),
+        ...outages.map((o) => ({ cond: 'reviewer outage', from: o.from, to: o.to ?? null, login: o.login })),
+        ...hostSpellsNow.map((h) => ({ cond: 'disk full', from: h.from, to: h.to ?? null })),
+      ],
+    };
+  },
+  decide: decideRefunds,
+  handlers: {
+    ...OUT_HANDLERS,
+    refund: (a) => {
+      q('set', a.key, `fix_tries=${JSON.stringify(a.tries)}`);
+      for (const e of [...drafts, ...undrafted]) if (e.t.key === a.key) e.t.fix_tries = a.tries;
+    },
+  },
+  report,
+});
 runSteps({
   name: 'outage',
   snapshot: () => ({ prs: [...drafts, ...undrafted], gate: gateLists(), stateChecks: stateRow.checks, was: readOutageHold(), now: Date.now(), unread: prUnread, dry: DRY, rowErrors: fixRowErrors, recorded: queue().platform_outage ?? null, base: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT,
@@ -8597,6 +8659,8 @@ const externalSeen = [], externalWaits = [];
       'external-wait': (a) => { externalWaits.push(a); },
     },
   });
+  // The tries held for a full disk or /tmp, by the undraft step and this one, in one line.
+  if (frozen.prs.length) out.push(frozenLine(frozen.prs, frozen.why));
 }
 // The repo's named batches that still exist, or null where they cannot be listed.
 function liveNamed() { try { return listBatches().map((b) => b.name).filter(Boolean); } catch { return null; } }
@@ -8740,6 +8804,10 @@ function applyFix(t, n, head, c, { requeue = true, fields = {}, instead = null }
     if (!DRY && (t.stuck?.why !== c.why || t.stuck?.head !== head)) q('set', t.key, `stuck=${JSON.stringify({ why: c.why, pr: n, head, at: PASS_AT, ...checks })}`);
     return;
   }
+  // While the disk or /tmp is full (hostFullNow) no fix try is written, so none is spent or started: the
+  // PR is named in the step's one line, and the next pass with space back decides it afresh.
+  const full = hostFullNow();
+  if (full) { frozen.prs.push(`#${n} (${t.key})`); frozen.why ??= full; return; }
   const fc = fixClass(c.fix, t);
   if (leverFor('failure-class', t) && WAITING_CLASSES.includes(fc.class)) {
     report.waiting.push(`${t.key}: WAITING — PR #${n}: no fix try for ${c.fix.what}, classed ${fc.class}: ${fc.waiting}`);
@@ -8756,6 +8824,7 @@ function applyFix(t, n, head, c, { requeue = true, fields = {}, instead = null }
   // The try is written first, so the spawn that follows the requeue reads it; a refused requeue takes it
   // back, and puts back the fields written with it.
   const pairs = Object.entries(fields);
+  const prevFix = t.fix;
   q('set', t.key, `fix=${JSON.stringify({ ...f, at: PASS_AT })}`, ...pairs.map(([k, v]) => `${k}=${v ?? 'null'}`));
   const rq = requeue ? qRun(['requeue', t.key]) : { ok: true };
   if (!rq.ok) {
@@ -8764,7 +8833,7 @@ function applyFix(t, n, head, c, { requeue = true, fields = {}, instead = null }
     return;
   }
   const quoted = fixTryQuote(f);
-  q('set', t.key, `fix_tries=${JSON.stringify([...(t.fix_tries ?? []), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...quoted, ...(f.extra ? { extra: true } : {}), ...(f.class ? { class: f.class } : {}), at: PASS_AT }])}`, 'stuck=null');
+  q('set', t.key, `fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...quoted, ...(f.extra ? { extra: true } : {}), ...(f.class ? { class: f.class } : {}), at: PASS_AT }])}`, 'stuck=null');
   tell(`${tryLabel(f)}: ${t.key} ${requeue ? 'requeued' : 'sent'} for PR #${n} — ${f.what}${insteadOf}`);
   return 'requeued';
 }
