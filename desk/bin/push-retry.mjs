@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { describeCond } from './clears-when.mjs';
 import { previewLabel } from './desk-env.mjs';
+import { branchOpenPr } from './preview-slot.mjs';
 
 export const TRANSIENT_EXIT = 75;
 const FIRST_WAITS = [30, 60, 120, 240];
@@ -207,8 +208,8 @@ if (isMain()) {
   const branch = args.push.at(-1);
   const repo = /^GH_REPO='([^']*)'/m.exec(deskEnv(['where']).stdout ?? '')?.[1] ?? '';
   // The branch's open PR, whose number its unit carries once the PR exists; none read, the branch's label.
-  const pr = repo ? spawnSync('gh', ['pr', 'list', '--repo', repo, '--head', branch, '--state', 'open', '--json', 'number', '-q', '.[0].number'], { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'ignore'] }) : null;
-  const label = slotLabel(branch, repo, /^\d+$/.test(pr?.stdout?.trim() ?? '') ? pr.stdout.trim() : null);
+  const gh = (cmd, a) => { const r = spawnSync(cmd, a, { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'ignore'] }); return r.status === 0 ? r.stdout : null; };
+  const label = slotLabel(branch, repo, repo ? branchOpenPr(repo, branch, gh) : null);
   const leases = () => (deskEnv(['lease', 'list', '--json']).stdout ?? '').split('\n').flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
   const slot = {
     take: () => {

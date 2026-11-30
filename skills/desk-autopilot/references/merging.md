@@ -477,6 +477,14 @@ forever) and **no preview build starts without its team's preview-build lease** 
   Where config §3 `read-vercel` allows, read the build log before treating it as broken code:
   `vercel inspect --logs <url> --scope <team slug from §4 Vercel>`, looking for exit 137 or "Out of
   Memory".
+- **A merge into a batch base, and the empty commit that opens a promotion PR, take the base's unit
+  too**, labelled as the base sync's is (`<repo>#<promotion PR>` once that PR is open, else
+  `<repo>@<base>`), so the base's builds share one unit: each is a push to the base, so a preview
+  build of it. A refused merge leaves a build in flight's unit as it was. While every
+  unit is held the merge driver leaves the green PR unmerged that loop and logs that the merge waits
+  for the preview-build slot, and the pass pushes no commit, records nothing on the promotion PR and
+  opens it on a later pass. A merge into §0 Default branch takes none: its build is production, which
+  the lease does not cover.
 
 **Act, do not watch.** The failure this stage exists to prevent is a green PR sitting unmerged while
 the orchestrator reports on it. If a PR can be merged, merge it before writing the next status
