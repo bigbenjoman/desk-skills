@@ -36,7 +36,9 @@
 //   human-seen {key, pr}                -> whether anyone but the user's handle, and not a bot, reviewed or commented on it
 //   reads {key, dirty, dirtyFiles}      -> the reads fix-tries.mjs's calls make, each run only when called: fixCall's
 //                                          ctx, with baseMerge, moves() (the head against the base, read afresh),
-//                                          comments(id) (a review's inline comments) and atHead(payload, carry, scope)
+//                                          comments(id) (a review's inline comments), atHead(payload, carry, scope)
+//                                          and verdict(payload, carry, scope) (the verdict at the head, read
+//                                          whether or not anything waits on it: mergeOnlyOf)
 //   feedback {key, pr}                  -> the PR's review threads (review-threads.mjs readThreads, with its payload), or null
 //   settle-worked {key, pr, head, worked}   -> the ids of the threads a finished feedback try worked, replied on and resolved
 //   check-build {key, pr, head, call}   -> the build's record: `call` 'person' where it could not start or re-run
@@ -44,7 +46,7 @@
 //   external-seen {key, pr, head, login, reviewedAtHead, last}   an outside reviewer's review read on a ready PR
 //   external-wait {key, pr, head, login, line}   the PR waits on that reviewer: `line` is its report line, which
 //                                       the pass prints unless that reviewer reads as down (gate-reviewer.mjs)
-import { prInConflict, resumeConflict, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, resolvable, settleable, verdictTry, externalTry, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S } from '../fix-tries.mjs';
+import { prInConflict, resumeConflict, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, resolvable, settleable, verdictTry, externalTry, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX } from '../fix-tries.mjs';
 import { reviewerGated, set, say } from './shared.mjs';
 import { OUTAGE_MS, outageWait } from './deadlines.mjs';
 import { externalReview } from '../review-threads.mjs';
@@ -184,6 +186,33 @@ function* outageRecord(s, held, keep) {
   if (!s.dry && JSON.stringify(next) !== JSON.stringify(was)) yield { type: 'set-batch', fields: [`platform_outage=${JSON.stringify(next)}`] };
 }
 
+// ---- tries given back (issue-1919) ----------------------------------------------
+// A fix try that failed while a red base, an outside reviewer down or a full disk held is given back
+// (fix-tries.mjs refundsFor): marked `refunded` on `fix_tries`, so it counts toward none of the PR's
+// caps, with a line naming the try and the condition. Runs before the undraft and fix tries steps, so
+// both read the tries left after it.
+//
+// The snapshot: { prs (the pass's drafts and ready PRs, [{ t, s }]), spells ([{ cond, from, to, login? }]),
+// gate (config §4 Required and Advisory checks), now (ms), at (the pass's time, ISO), dry }.
+// Actions: `out`, and refund {key, tries}: write the ticket's fix_tries so, and let the steps after
+// this one read them (none on a dry run).
+const when = (iso) => (iso ? String(iso).slice(0, 16).replace('T', ' ') : null);
+const COND_TEXT = { 'base red': 'its base was red', 'reviewer outage': 'its outside reviewer was down', 'disk full': 'the disk or /tmp was full' };
+const condText = (p) => `${p.cond === 'reviewer outage' && p.login ? `${p.login} was down` : COND_TEXT[p.cond] ?? p.cond} (${p.to ? `${when(p.from)} to ${when(p.to)} UTC` : `since ${when(p.from)} UTC`})`;
+export function* decideRefunds(s) {
+  for (const { t, s: p } of s.prs ?? []) {
+    const back = refundsFor(t, s.spells, { now: s.now, needsFix: needsFixNow(p, s.gate), head: p.head ?? null });
+    if (!back.length) continue;
+    const marks = new Map(back.map((b) => [b.index, b]));
+    const tries = t.fix_tries.map((x, i) => (marks.has(i) ? { ...x, refunded: s.at, refunded_why: marks.get(i).cond } : x));
+    for (const b of back) {
+      const x = t.fix_tries[b.index];
+      yield out(`fix tries: ${s.dry ? '(dry run) would give back' : 'gave back'} ${tryLabel({ ...x, of: x.of ?? FIX_TRIES_MAX })} on PR #${p.pr} (${t.key}), ${x.what ?? x.kind ?? 'fix'}: it failed while ${condText(b.spell)}, so it no longer counts toward the PR's tries`);
+    }
+    if (!s.dry) yield { type: 'refund', key: t.key, tries };
+  }
+}
+
 // How the report names a try: "capture try", "extra review try", "protected files try 1 of 2".
 export function tryLabel(f) {
   if (f.kind === 'capture') return 'capture try';
@@ -297,7 +326,14 @@ function* fixTry(t, p, s) {
   if (less !== undefined && !s.dry) { yield set(t.key, `stuck=${JSON.stringify(less)}`); t = { ...t, stuck: less }; }
   // A red check a change on the branch may clear (an unneeded protected file, a stale verdict) goes to a
   // worker before anything is put to the person.
-  let c = gateTry(t, p, { ...ctx, baseMerge }) ?? fixCall(t, p, ctx) ?? (yield* feedbackCall(t, p, s, ctx.waived, reads, settled));
+  let c = gateTry(t, p, { ...ctx, baseMerge });
+  // A stale-verdict review try on a head that merges from the base alone moved since its last clean
+  // verdict says it is free: the head's review is read only for such a try.
+  if (c?.call === 'requeue' && c.fix?.kind === 'rereview') {
+    const fb = yield { type: 'feedback', key: t.key, pr: n };
+    if (fb && fb.head === p.head && mergeOnlyOf(fb, reads, reads.moves())()) c = gateTry(t, p, { ...ctx, baseMerge, mergeOnly: () => true });
+  }
+  c ??= fixCall(t, p, ctx) ?? (yield* feedbackCall(t, p, s, ctx.waived, reads, settled));
   if (!c) { if (t.stuck && !s.dry) yield set(t.key, 'stuck=null'); return; }
   // Waiting on an outside reviewer leaves the person nothing to do, so an earlier stuck record goes.
   if (c.call === 'wait') {
@@ -340,11 +376,25 @@ function* heldTry(t, p, s) {
   if (!atHead) return;
   let c = worked;
   if (!review && s.reviewer?.kind === 'mismatch') {
-    const { carry, scope, baseMerge } = reads.moves();
-    const r = driverReviewTry(t, p, { atHead: () => reads.atHead(fb.payload, carry, scope), stateChecks: s.stateChecks, base: s.base, baseMerge });
+    const moves = reads.moves();
+    const { carry, scope, baseMerge } = moves;
+    const r = driverReviewTry(t, p, { atHead: () => reads.atHead(fb.payload, carry, scope), stateChecks: s.stateChecks, base: s.base, baseMerge, mergeOnly: mergeOnlyOf({ ...fb, review }, reads, moves) });
     c = r?.call === 'requeue' ? r : null;
   }
   if (c) yield { type: 'apply', key: t.key, pr: p.pr, head: p.head, call: c };
+}
+// Whether merges from the base alone moved a ready PR's head since its last clean verdict,
+// read once and only when asked: no unclean review at the head (fb.review), a clean verdict for an older
+// head that does not hold here (`cleanAt`), and no commit of the PR's own since it (undraft.mjs mergedOnly).
+// The verdict is read with reads.verdict, not atHead, so the answer stands where nothing waits on a verdict
+// for a merge (no §4 Local review command, or no merge grant) and only a red verdict state check holds it.
+function mergeOnlyOf(fb, reads, { carry, scope, mergedOnly }) {
+  let got;
+  return () => (got ??= (() => {
+    if (fb.review) return false;
+    const v = reads.verdict?.(fb.payload, carry, scope);
+    return !!(v && !v.clean && !v.settle && !v.person && v.cleanAt && mergedOnly?.(v.cleanAt));
+  })());
 }
 // The review fix a ready PR's review at its head that is not clean gets (reviewFix), marked ready.
 function findingsFix(t, p, s, fb, reads) {
@@ -377,15 +427,27 @@ function* feedbackCall(t, p, s, waived, reads, settled = []) {
     const rf = findingsFix(t, p, s, fb, reads);
     if (rf) return rf;
   }
-  const ff = !s.feedbackFirst ? null
-    : feedbackFix(t, { pr: n, head: p.head, decision: fb.decision, threads: fb.left.filter((x) => !settled.includes(x.id)) });
+  const moves = reads.moves();
+  const { carry, scope, baseMerge } = moves;
+  const atHead = () => reads.atHead(fb.payload, carry, scope);
+  const mergeOnly = mergeOnlyOf(fb, reads, moves);
+  // A red verdict state check with no unclean review at the head to fix: a review worker posts one. So
+  // does a green PR the driver would hold for want of a clean verdict, where a driver may merge.
+  const review = () => verdictTry(t, p, { ...s.gate, stateChecks: s.stateChecks, settled: !!fb.review, resolvedNow: settled, atHead, external, clean: s.clean ?? null, waived, base: s.base, baseMerge, mergeOnly });
+  const feedback = s.feedbackFirst && (fb.left.length || fb.decision === 'CHANGES_REQUESTED');
+  // A head that merges from the base alone moved since its last clean verdict owes a review
+  // of the head first: the threads the stale verdict leaves open are the ones it settled, so they go to
+  // no fix try, whose tries may be spent, and the review try is free of them. Only where that review try
+  // goes: where nothing waits on a verdict (no red verdict check, no driver's hold), the threads keep
+  // their feedback route as before.
+  if (feedback && mergeOnly()) {
+    const rv = review();
+    if (rv?.call === 'requeue') return rv;
+  }
+  const ff = feedback ? feedbackFix(t, { pr: n, head: p.head, decision: fb.decision, threads: fb.left.filter((x) => !settled.includes(x.id)) }) : null;
   if (ff) return ff;
   // Gaps only the person can settle wait on their call, whatever the checks or the merge grant say.
   const gaps = fb.review ? personGapsCall(fb.review, { judgement, workerMay: s.workerMay, settled: reads.settled }) : null;
   if (gaps) return gaps;
-  // A red verdict state check with no unclean review at the head to fix: a review worker posts one. So
-  // does a green PR the driver would hold for want of a clean verdict, where a driver may merge.
-  const { carry, scope, baseMerge } = reads.moves();
-  const atHead = () => reads.atHead(fb.payload, carry, scope);
-  return verdictTry(t, p, { ...s.gate, stateChecks: s.stateChecks, settled: !!fb.review, resolvedNow: settled, atHead, external, clean: s.clean ?? null, waived, base: s.base, baseMerge });
+  return review();
 }

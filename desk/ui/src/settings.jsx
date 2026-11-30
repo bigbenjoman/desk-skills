@@ -3,7 +3,7 @@
 // Desk install, all read only. A repo's setup changes through /desk-setup and a subscription in Usage
 // & costs; nothing here runs a desk command.
 import { useEffect, useRef, useState } from 'react';
-import { DENSITIES, THEMES, usePrefsContext } from './color-scheme.js';
+import { DENSITIES, SWITCH, THEMES, usePrefsContext } from './color-scheme.js';
 import { useRead } from './read.js';
 import { Button, clock, dayClock as day } from './system.jsx';
 import { plural, short } from './words.js';
@@ -59,10 +59,10 @@ const Saved = ({ on, className = 'ml-auto shrink-0' }) => (on ? <span role="stat
 function Choice({ label, value, options, onPick }) {
   const [saved, save] = useSaved();
   const pick = (v) => { if (v !== value) save(label, onPick(v)); };
-  const id = `pref-${label.toLowerCase()}`;
+  const id = `pref-${label.toLowerCase().replaceAll(' ', '-')}`;
   return (
     <div className="flex items-center gap-4 px-4 py-3">
-      <span id={id} className="w-28 text-[13px] font-medium">{label}</span>
+      <span id={id} className="w-32 text-[13px] font-medium">{label}</span>
       <div role="radiogroup" aria-labelledby={id} className="inline-flex rounded-md border border-border bg-muted p-0.5">
         {options.map((o) => (
           <button key={o} type="button" role="radio" aria-checked={o === value} onClick={() => pick(o)}
@@ -81,6 +81,10 @@ function AppSection() {
       <Group title="Appearance">
         <Choice label="Theme" value={prefs.theme} options={THEMES} onPick={(v) => setPref('theme', v)} />
         <Choice label="Density" value={prefs.density} options={DENSITIES} onPick={(v) => setPref('density', v)} />
+      </Group>
+      <Group title="On this Mac">
+        <Choice label="Open at login" value={prefs.openAtLogin} options={SWITCH} onPick={(v) => setPref('openAtLogin', v)} />
+        <Choice label="Show dock badge" value={prefs.dockBadge} options={SWITCH} onPick={(v) => setPref('dockBadge', v)} />
       </Group>
     </>
   );

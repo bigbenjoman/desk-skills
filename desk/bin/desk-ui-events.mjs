@@ -4,7 +4,8 @@
 // difference to every open window as its own event, numbered by the revision it makes:
 //   snapshot  { at, rev, ...desk-q's home view but its inputs, tickets: { <slug>: [row] } }  first, and after a gap
 //   home      { needs_you, machine, no_batch, usage, levers, health, decisions }  the machine-wide figures;
-//             health { failing, total } and decisions { count, since } are the sidebar's badges
+//             health { failing, total } and decisions { count, since } are the sidebar's badges (health is
+//             desk-q's { failing: [id] } where the badges' read fails)
 //   repo      { slug, summary }      one repo's home-view row; summary null once the repo has gone
 //   tickets   { slug, upsert: [row], remove: [key] }                            the rows that moved
 //   ping      { at }                 after PING_MS with nothing else sent; carries no revision

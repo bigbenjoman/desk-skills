@@ -85,7 +85,9 @@
 //        repo a slug, mode chat, login another subscription's email for this conversation only, taken
 //        only while the repo's own is at its limit (409 otherwise). Any other field (a prompt, flags, a
 //        command) is 400 and starts nothing. 429 when the repo's subscription is at its usage limit and
-//        no login is named, or at the broker's own limits.
+//        no login is named, or at the broker's own limits. One about a ticket runs in its worktree, where
+//        the pass then spawns no worker, unless a worker or another process works there: then in a fresh
+//        clone of it, removed once the conversation ends. With no worktree, in the repo's checkout.
 //   GET /api/sessions                      { items }: every conversation, open and ended
 //   POST /api/sessions/<id>/messages {text}  the person's next message; resumes one a restart ended
 //   DELETE /api/sessions/<id>               ends it; its transcript is kept
@@ -97,14 +99,17 @@
 import { createServer } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { dirname, extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { makeFeed } from './desk-ui-events.mjs';
-import { ID as SESSION_ID, makeBroker, seedPrompt, shownArgs } from './desk-ui-sessions.mjs';
+import { ID as SESSION_ID, claimLock, makeBroker, registryPath, seedPrompt, shownArgs } from './desk-ui-sessions.mjs';
+import { tryLock, unlock } from './dir-lock.mjs';
+import { runningHere } from './pass/shared.mjs';
+import { dirUsers, processCwds, usersText } from './suite-wait.mjs';
 import { execOut, makePrReader } from './desk-ui-ticket.mjs';
 import { makeJiraReader } from './desk-ui-jira.mjs';
 import * as S from './desk-ui-settings.mjs';
@@ -312,8 +317,72 @@ const SKILL = /^desk-[a-z][a-z0-9-]{0,40}$/;
 const EMAIL = /^[^\s@`]{1,128}@[^\s@`]{1,128}\.[^\s@`]{1,63}$/;
 const MAX_MESSAGE = 16000;
 const MAX_MESSAGE_BODY = 6 * MAX_MESSAGE + 1024;
-const sessionsFile = () => join(logDir(), 'sessions.json');
+const sessionsFile = () => registryPath(E.HOME);
+const copiesDir = () => join(logDir(), 'copies');
 const possessive = (name) => (name.endsWith('s') ? `${name}'` : `${name}'s`);
+
+// Who works in `ticket`'s worktree `wt` now, other than this server, as text, or null: its queue
+// worker while it runs on this computer or is recorded running in `wt` (a cloud ticket the pass placed
+// here keeps its cloud location until its worker has started), or any process whose working directory it is.
+function worktreeUser(wt, ticket, batches) {
+  const worker = (t) => runningHere(t) || (t?.state === 'running' && t.worktree === wt);
+  if (batches.some((b) => worker(b.q?.tickets?.[ticket]))) return `${ticket}'s worker is running in its worktree`;
+  const users = dirUsers(wt, [process.pid], processCwds({ fresh: true })) ?? [];
+  return users.length ? `its worktree is the working directory of ${usersText(users)}` : null;
+}
+
+// Whether a conversation may put its child in `ticket`'s worktree `wt` now, read from the queue as it is
+// (`batchesNow()`) under the worktree's claim lock, which the pass takes to record a worker running
+// there (claimLock). -> { why } when it may not; else { release }, the lock held until `release()`, called
+// once the conversation's entry is saved, which then holds the worktree against the pass.
+async function worktreeClaim(wt, ticket, batchesNow) {
+  const lock = claimLock(E.HOME, wt);
+  let got;
+  try { got = tryLock(lock); } catch (e) { return { why: `its worktree's claim lock could not be taken (${e.message})` }; }
+  if (got !== true) return { why: `the pass is starting ${ticket}'s worker in its worktree` };
+  let why;
+  try { why = worktreeUser(wt, ticket, await batchesNow()); } catch (e) { why = `desk's queue could not be read (${e.message})`; }
+  if (why) { unlock(lock); return { why }; }
+  return { release: () => unlock(lock) };
+}
+
+// Where a conversation about `ticket` runs: its worktree, which the conversation then holds against the
+// pass, when one exists and nobody works in it; a fresh clone of it when somebody does; with no ticket
+// or no worktree, the repo's checkout. -> { cwd, copy?, release? } | { error }, `release` as worktreeClaim's
+async function conversationFolder({ slug, ticket, batchesNow, checkout, inFolder }) {
+  const dir = ticket ? E.repoDirs(slug).worktrees : null;
+  const wt = dir ? join(dir, ticket) : null;
+  if (!wt || !existsSync(wt)) return { cwd: checkout };
+  if (!inFolder(wt)) {
+    const claim = await worktreeClaim(wt, ticket, batchesNow);
+    if (claim.release) return { cwd: wt, release: claim.release };
+  }
+  const copy = join(copiesDir(), `${ticket}-${randomBytes(6).toString('hex')}`);
+  mkdirSync(copiesDir(), { recursive: true, mode: 0o700 });
+  const git = (argv) => new Promise((resolve) => {
+    execFile(argv[0], argv.slice(1), { shell: false, timeout: READ_TIMEOUT_MS }, (err, stdout) => resolve({ exit: err ? (Number.isInteger(err.code) ? err.code : null) : 0, out: String(stdout ?? '').trim() }));
+  });
+  const failed = (what, exit) => {
+    rmSync(copy, { recursive: true, force: true });
+    return { error: `Could not copy ${ticket}'s worktree for this conversation (${what} exited ${exit ?? 'without a code'}), so nothing started.` };
+  };
+  // A clone's origin is the folder it was cloned from, which names no repo, so desk commands in the copy
+  // would find no config: it takes the worktree's own origin, as desk-env currentRepo reads it. Read
+  // before the clone, so a worktree removed meanwhile fails the clone rather than leave a copy with none.
+  const url = (await git(['git', '-C', wt, 'remote', 'get-url', 'origin'])).out;
+  const clone = ['git', 'clone', '--quiet', '--shared', wt, copy];
+  const cloned = await git(clone);
+  audit('/api/sessions', clone, cloned.exit, { repo: slug, ticket });
+  if (cloned.exit !== 0) return failed('git clone', cloned.exit);
+  if (url) {
+    const setUrl = ['git', '-C', copy, 'remote', 'set-url', 'origin', url];
+    const set = await git(setUrl);
+    // The audit log never holds a credential an https origin carries in its user part.
+    audit('/api/sessions', [...setUrl.slice(0, -1), url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, '$1<redacted>@')], set.exit, { repo: slug, ticket });
+    if (set.exit !== 0) return failed('git remote set-url', set.exit);
+  }
+  return { cwd: copy, copy };
+}
 
 // The quotes a conversation is seeded with: for a ticket desk parked, its park question as written.
 // -> [{ source, text }]
@@ -373,8 +442,17 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   const seed = chat.seed ?? parkSeed;
   // A conversation's child runs in its repo's checkout on its subscription's login folder, with no
   // API key, so it is billed to that subscription.
+  // One that ran in its ticket's worktree starts again there only while nobody else works in it.
   const broker = makeBroker({ file: sessionsFile(), now: chat.now, checkMs: chat.checkMs,
-    envOf: (e) => ({ ...loginEnv({ tool: 'claude', configDir: e.configDir }, E.otherRepoEnv()), DESK_REPO_DIR: e.cwd, DESK_REPO_ROOT: e.cwd }) });
+    envOf: (e) => ({ ...loginEnv({ tool: 'claude', configDir: e.configDir }, E.otherRepoEnv()), DESK_REPO_DIR: e.cwd, DESK_REPO_ROOT: e.cwd }),
+    busy: async (e, claim) => {
+      const dir = e.ticket && !e.copy ? E.repoDirs(e.slug).worktrees : null;
+      if (!dir || e.cwd !== join(dir, e.ticket)) return null;
+      const held = await worktreeClaim(e.cwd, e.ticket, async () => (await loadAll()).all.filter((r) => r.slug === e.slug));
+      if (held.why) return held.why;
+      try { claim(); } finally { held.release(); }
+      return null;
+    } });
   // The terminals live in the pty daemon, so they outlast this server; it only asks for them.
   const terminals = makeTerminals({ socket: ptyd });
 
@@ -797,9 +875,20 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
 
     let quotes;
     try { quotes = await seed({ slug, repo: name, ticket, purpose, batches }); } catch (e) { console.error(`desk-ui: sessions: seed: ${e.message}`); quotes = []; }
-    const started = await broker.start({ purpose, slug, repo: name, ticket, subscription: email, configDir: login.configDir ?? null, cwd: at.cwd,
-      seed: seedPrompt({ repo: name, ticket, purpose }, Array.isArray(quotes) ? quotes : []) });
-    if (started.refuse) return refuse(res, ...started.refuse);
+    const no = broker.room();
+    if (no) return refuse(res, ...no);
+    const folder = await conversationFolder({ slug, ticket, checkout: at.cwd, inFolder: broker.inFolder,
+      batchesNow: async () => (await loadAll()).all.filter((r) => r.slug === slug) });
+    if (folder.error) return refuse(res, 500, 'folder', folder.error);
+    let started;
+    try {
+      started = await broker.start({ purpose, slug, repo: name, ticket, subscription: email, configDir: login.configDir ?? null, cwd: folder.cwd, copy: folder.copy,
+        seed: seedPrompt({ repo: name, ticket, purpose }, Array.isArray(quotes) ? quotes : []) });
+    } finally { folder.release?.(); }
+    if (started.refuse) {
+      if (folder.copy) rmSync(folder.copy, { recursive: true, force: true });
+      return refuse(res, ...started.refuse);
+    }
     const e = started.entry;
     audit('/api/sessions', ['claude', ...shownArgs(e)], started.error ? null : 'started',
       { purpose, repo: slug, ticket: ticket ?? null, subscription: email, id: e.id });

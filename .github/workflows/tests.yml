@@ -140,7 +140,7 @@ jobs:
     name: shard ${{ matrix.shard }}/${{ matrix.of }}
     needs: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45 # main's full test_compare_pass.sh replay alone takes about 27 minutes
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}

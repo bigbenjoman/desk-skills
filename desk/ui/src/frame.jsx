@@ -149,11 +149,12 @@ function Pill({ needs, broken, onClick }) {
     : <span title={tip} aria-label={tip} className={cls}>{body}</span>;
 }
 
-// "● 7 workers · cap 30 · room for 7 more · 27.5 GiB free"
-export function machineLine(m) {
+// "● 7 workers · cap 30 · room for 7 more · 27.5 GiB free"; the menu-bar popover's, with its own dot,
+// "7 workers · cap 30 · 27.5 GiB free" (`dot` and `room` false).
+export function machineLine(m, { dot = true, room = true } = {}) {
   if (!m) return null;
-  return [`● ${plural(m.running, 'worker')}`, m.cap != null ? `cap ${m.cap}` : null,
-    m.room != null ? `room for ${m.room} more` : null, m.avail_gib != null ? `${Number(m.avail_gib).toFixed(1)} GiB free` : null]
+  return [`${dot ? '● ' : ''}${plural(m.running ?? 0, 'worker')}`, m.cap != null ? `cap ${m.cap}` : null,
+    room && m.room != null ? `room for ${m.room} more` : null, m.avail_gib != null ? `${Number(m.avail_gib).toFixed(1)} GiB free` : null]
     .filter(Boolean).join(' · ');
 }
 
@@ -217,12 +218,16 @@ function RepoRow({ name, title, running, needs, under = null, open, on }) {
   );
 }
 
+// How many health checks fail: the Health badge's count (desk-ui-health.mjs badges), or desk-q's list of
+// failing ids where the server could not read the badges.
+export const failingCount = (health) => (Array.isArray(health?.failing) ? health.failing.length : health?.failing ?? 0);
+
 // What the sidebar and the rail both draw: the shipped screens in order, Settings apart (or null
 // until it ships), and each screen's badge count.
 const navOf = (snapshot, routes) => ({
   screens: shownScreens(routes),
   settings: routes.settings ? SCREENS.find((s) => s.id === 'settings') : null,
-  badge: { inbox: snapshot?.needs_you?.count, workers: snapshot?.machine?.running, health: snapshot?.health?.failing, decisions: snapshot?.decisions?.count },
+  badge: { inbox: snapshot?.needs_you?.count, workers: snapshot?.machine?.running, health: snapshot?.health && failingCount(snapshot.health), decisions: snapshot?.decisions?.count },
 });
 // How the sidebar words a badge where the bare count would not say what it counts (screen-spec 2.3):
 // Health's failing checks as "✕ 1 failing", Decisions' as "12 new".

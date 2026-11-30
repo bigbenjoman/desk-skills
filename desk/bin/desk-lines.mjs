@@ -3,7 +3,8 @@
 // may: never this repo's desk credentials directory, and in a worker only its worktree and the
 // directories its settings grant, which worker-settings.mjs writes beside them (wrappersFile).
 import { readFileSync, realpathSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { basename, resolve, sep } from 'node:path';
+import { isEnvFileName } from './env-secrets.mjs';
 
 // '12,40' | '12' | '12,$' -> { from, to } (to null: to the end of the file), or null.
 export function parseRange(spec) {
@@ -32,7 +33,7 @@ export function workerReads(env = process.env) {
   let w;
   try { w = JSON.parse(readFileSync(file, 'utf8')); } catch { throw new Error(`cannot read ${file}, so the directories this worker may read are unknown`); }
   if (!Array.isArray(w.dirs) || !w.dirs.length) throw new Error(`${file} names no directory this worker may read`);
-  return { dirs: w.dirs, creds: w.creds ?? null };
+  return { dirs: w.dirs, creds: w.creds ?? null, envFiles: Array.isArray(w.envFiles) ? w.envFiles : [] };
 }
 
 const real = (p) => { try { return realpathSync(p); } catch { return null; } };
@@ -41,11 +42,17 @@ const forms = (p) => [...new Set([resolve(p), real(p)].filter(Boolean))];
 
 // Why a worker's reading tools would refuse this path, or null. `creds`: this repo's credentials
 // directory (cat and every other reading tool are denied any argument naming it). `dirs`: null
-// outside a worker, else every directory it may read. The path and its real path are both checked.
-export function readRefusal(path, { creds = null, dirs = null } = {}) {
+// outside a worker, else every directory it may read. `envFiles`: the §4 Env files paths in each
+// checkout, refused as the dotenv names are. The path and its real path are both checked.
+export function readRefusal(path, { creds = null, dirs = null, envFiles = [] } = {}) {
   const at = forms(path);
   if (creds && forms(creds).some((c) => at.some((p) => within(p, c)))) {
     return `${path} is in this repo's desk credentials directory, which no worker's reading tools may read`;
+  }
+  // The env files the product's keys live in, which worker-settings.mjs denies to a worker's Read tool.
+  const envAt = envFiles.flatMap(forms);
+  if (dirs && at.some((p) => isEnvFileName(basename(p)) || envAt.includes(p))) {
+    return `${path} is an env file, which no worker may read: workers hold no keys`;
   }
   if (dirs && !at.every((p) => dirs.flatMap(forms).some((d) => within(p, d)))) {
     return `${path} is outside your worktree and the directories your settings let you read`;

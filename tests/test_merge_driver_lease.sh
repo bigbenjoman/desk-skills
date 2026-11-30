@@ -130,4 +130,55 @@ out=""; for _ in 1 2; do out="$out$(DESK_LEVERS=ledger MERGE_DRIVER_MERGE_SECS=1
 check "AC4 in shadow the merge call is not bounded: a slow one merges as before" '[ "$(merged)" = 501 ] && ! echo "$out" | grep -q "UNCONFIRMED"'
 rm -f "$T/gh.hang"
 
+# ---- DS-1088: a merge into a batch base takes the base's preview-build unit first ---------------------
+# pfresh <preview mode> [<base>]: the merge kind off and preview-build at <mode>, Vercel team acme, and
+# #501 merging into the batch's base feat/x (or <base>, which may be main). pheld: another PR's build
+# holds acme's one unit. punits: the preview-build units the store holds, as "<label> <ttl>".
+cp "$T/config.md" "$T/config-vercel.md"; echo '| Vercel | `acme` |' >> "$T/config-vercel.md"
+pfresh(){
+  fresh off
+  printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `lease-kinds` | `merge=off,preview-build=%s` | test |\n' "$1" > "$DESK_MACHINE"
+  jq --arg b "${2:-feat/x}" '.base = $b' "$DESK_QUEUE" > "$T/q.tmp" && mv "$T/q.tmp" "$DESK_QUEUE"
+  jq --arg b "${2:-feat/x}" '."501".base = $b' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+}
+pheld(){ node "$B/leases.mjs" acquire preview-build acme --ttl 1200 --no-owner --label "acme/site#7" >/dev/null 2>&1; }
+punits(){ node "$B/leases.mjs" list --json 2>/dev/null | jq -r 'select(.kind == "preview-build") | "\(.label) \(.ttl)"' | paste -sd',' -; }
+pgrant(){ jq -r 'select(.kind == "preview-build" and .event == "grant" and .label == "acme/widgets@feat/x") | .at' "$LLOG" 2>/dev/null | head -1; }
+export DESK_CONFIG="$T/config-vercel.md"
+pfresh on; pheld; go
+check "DS-1088 AC1 with the preview-build slot held, a green PR into the batch base is not merged this loop" '[ -z "$(merged)" ] && [ -e "$SD/green-501" ] && [ "$(punits)" = "acme/site#7 1200" ]'
+check "DS-1088 AC1 and the log says the merge waits for the preview-build slot" 'echo "$out" | grep -qF "#501 the merge into feat/x waits for the preview-build slot (acme: the preview-build slot for acme is held by acme/site#7" && echo "$out" | grep -qF "not merging it this loop"'
+rm -rf "$DESK_LEASE_DIR"; mkdir -p "$DESK_LEASE_DIR"; go
+MERGED_AT=$(jq -r 'select(.event == "merged" and .pr == "501") | .at' "$DESK_MERGE_LOG" 2>/dev/null)
+check "DS-1088 AC2 with the slot free it merges, and the lease log shows the base's preview-build grant before the merge" '[ "$(merged)" = 501 ] && [ -n "$(pgrant)" ] && [ -n "$MERGED_AT" ] && [[ "$(pgrant)" < "$MERGED_AT" || "$(pgrant)" == "$MERGED_AT" ]]'
+check "DS-1088 AC2 the unit is kept for the base's build, lapsing at its TTL" '[ "$(punits)" = "acme/widgets@feat/x 1200" ]'
+for mode in off shadow; do
+  pfresh "$mode"; pheld; : > "$T/gh.log"; go
+  check "DS-1088 AC4 preview-build $mode: a PR into the batch base merges as before, the slot held or not" '[ "$(merged)" = 501 ] && ! echo "$out" | grep -q "waits for the preview-build slot"'
+  if [ "$mode" = off ]; then check "DS-1088 AC4 preview-build off: no unit is taken, so the base's open PR is not looked up" '! grep -q "^pr list .*--head" "$T/gh.log"'; fi
+done
+pfresh on; export DESK_CONFIG="$T/config.md"; : > "$T/gh.log"; go
+check "DS-1088 with no §4 Vercel team, a merge into the batch base makes no preview-build GitHub read" '[ "$(merged)" = 501 ] && ! grep -q "^pr list .*--head" "$T/gh.log"'
+export DESK_CONFIG="$T/config-vercel.md"
+pfresh on main; pheld; go
+check "DS-1088 a merge into the default branch takes no preview-build unit: its build is production" '[ "$(merged)" = 501 ] && [ "$(punits)" = "acme/site#7 1200" ] && ! echo "$out" | grep -q "preview-build"'
+# With the base's promotion PR open on GitHub, its builds hold one unit labelled by that PR, as the base
+# sync's push does: a merge joins it rather than waiting on it, and joins a unit the base took before the
+# PR opened (`@feat/x`) too, putting the PR's number on it. ppromo: #300, feat/x into main, open.
+ppromo(){ jq '."300" = { head: "feat/x", base: "main", sha: "'"$SHA2"'", state: "open", draft: true, checks: [] }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; }
+for held in "acme/widgets#300" "acme/widgets@feat/x"; do
+  pfresh on; ppromo; node "$B/leases.mjs" acquire preview-build acme --ttl 600 --no-owner --label "$held" >/dev/null 2>&1; go
+  check "DS-1088 with the promotion PR open and the base's unit held as $held, the merge joins it and keeps it for the build under the PR's label" '[ "$(merged)" = 501 ] && [ "$(punits)" = "acme/widgets#300 1200" ] && ! echo "$out" | grep -q "waits for the preview-build slot"'
+done
+pfresh on; ppromo; go
+check "DS-1088 with the promotion PR open and the slot free, the merge's grant is labelled by that PR, as the base sync's is" '[ "$(merged)" = 501 ] && jq -e "select(.kind == \"preview-build\" and .event == \"grant\" and .label == \"acme/widgets#300\")" "$LLOG" >/dev/null'
+# A merge that is refused started no build, so the unit of the base's build in flight keeps its expiry.
+pfresh on; jq '."501".refuse = true' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+node "$B/leases.mjs" acquire preview-build acme --ttl 600 --no-owner --label "acme/widgets@feat/x" >/dev/null 2>&1
+was=$(node "$B/leases.mjs" list --json 2>/dev/null | jq -r 'select(.kind == "preview-build") | .expires'); go
+check "DS-1088 a refused merge into the base leaves the unit of its build in flight as it was, not renewed" '[ -z "$(merged)" ] && echo "$out" | grep -q "#501 merge refused" && [ "$(punits)" = "acme/widgets@feat/x 600" ] && [ "$(node "$B/leases.mjs" list --json 2>/dev/null | jq -r "select(.kind == \"preview-build\") | .expires")" = "$was" ]'
+pfresh on; echo 'not json' > "$DESK_LEASE_DIR/leases.json"; go
+check "DS-1088 a lease store it cannot read is logged, and the merge goes ahead without a unit" '[ "$(merged)" = 501 ] && echo "$out" | grep -qF "#501 could not take a preview-build lease for feat/x (preview-slot.mjs exit 4) — merging without it"'
+export DESK_CONFIG="$T/config.md"
+
 finish lease

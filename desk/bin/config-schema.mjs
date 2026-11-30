@@ -662,7 +662,7 @@ export const ROWS = Object.freeze([
   v('wsl', '2', 'Running on WSL?', 'yes-no', 'no'),
   v('browser-profile', '2', 'Signed-in browser profile', 'text', '~/.cache/ms-playwright-mcp/desk-profile', dflt('~/.cache/ms-playwright-mcp/desk-profile')),
   v('handoff-pct', '2', 'Handoff at context %', 'whole', '45', dflt('45')),
-  v('handoff-pct-1m', '2', 'Handoff at context % on a 1M window', 'whole', '20'),
+  v('handoff-pct-1m', '2', 'Handoff at context % on a 1M window', 'whole', '45'),
   l('autopilot-state', '2', 'Autopilot state', 'text', ['~/.desk-autopilot/<slug>/', '~/.claude/desk/'], unread),
   // §3 Permissions: Reading
   p('read-own-work'), p('read-local-git'), p('read-others'), p('read-slack-public'), p('read-figma'),
@@ -743,6 +743,8 @@ export const ROWS = Object.freeze([
   v('placed-order', '3b', 'Queue order: placed tickets', 'placed-order', 'keep', dflt('keep')),
   v('move-threshold', '3b', 'Queue order: move threshold', 'whole', '30', dflt('30')),
   v('revert-first', '3b', 'Revert first on a red post-merge lane', 'off-shadow-on', 'shadow', dflt('shadow')),
+  v('stall-sentinel', '3b', 'Stall sentinel', 'off-shadow-on', 'shadow', dflt('shadow')),
+  v('stall-hours', '3b', 'Stall hours', 'number', '3', dflt('3')),
   // §4 Tracker
   v('tracker', '4', 'Tracker', 'tracker', 'jira'),
   v('jira-site', '4', 'Jira site', 'text', 'yourteam.atlassian.net'),
