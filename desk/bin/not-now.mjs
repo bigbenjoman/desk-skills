@@ -19,13 +19,18 @@
 // inputs (refreshInputs), so those bring the question back when they change.
 // An unreadable register reads as empty, so the question is asked as it would be without one.
 // It also holds sessions' claims on needs-you items (addClaim), which `list` leaves out.
-import { readFileSync, appendFileSync, writeFileSync, renameSync, unlinkSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { readFileSync, appendFileSync, writeFileSync, renameSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stateDir, configValue, SAFE_ID } from './desk-env.mjs';
+import { withDirLock } from './dir-lock.mjs';
 
 export const notNowPath = (state = stateDir()) => join(state, 'not-now.jsonl');
+// Held around every append and the migration's swap, so a line appended while a migration rewrites the
+// register is never lost.
+const locked = (dir, fn) => withDirLock(`${notNowPath(dir)}.lock`, fn);
+const append = (dir, line) => locked(dir, () => appendFileSync(notNowPath(dir), `${JSON.stringify(line)}\n`));
 // Where the register's text is kept as it was before its first migration.
 export const legacyPath = (state = stateDir()) => join(state, 'not-now.legacy.json');
 // An answer that puts the question off: "not now", "Not now.", "not now — after the launch".
@@ -111,28 +116,31 @@ export function migrateLines(parsed, at = new Date().toISOString()) {
   return { lines, migrated };
 }
 
-// Replaces the register with its migrated lines, keeping its old text in not-now.legacy.json. Left as
-// it is when another writer added a line since it was read: the next read migrates again.
+// Replaces the register with its migrated lines, keeping its old text in not-now.legacy.json. Under the
+// register's lock, so no append lands between the check and the swap; left as it is when another writer
+// added a line since it was read, and the next read migrates again. -> whether it was written.
 function writeMigration(dir, text, old, lines) {
   const path = notNowPath(dir);
-  const legacy = legacyPath(dir);
-  if (!existsSync(legacy)) writeFileSync(legacy, text);
-  else appendFileSync(legacy, old.filter(isLegacy).map((l) => `${JSON.stringify(l)}\n`).join(''));
   const tmp = `${path}.migrate-${process.pid}`;
-  writeFileSync(tmp, lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
-  if (readFileSync(path, 'utf8') !== text) { unlinkSync(tmp); return false; }
-  renameSync(tmp, path);
-  return true;
+  return locked(dir, () => {
+    if (readFileSync(path, 'utf8') !== text) return false;
+    const legacy = legacyPath(dir);
+    if (!existsSync(legacy)) writeFileSync(legacy, text);
+    else appendFileSync(legacy, old.filter(isLegacy).map((l) => `${JSON.stringify(l)}\n`).join(''));
+    writeFileSync(tmp, lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
+    renameSync(tmp, path);
+    return true;
+  });
 }
 
-// {ok: true, entries: Map(key -> entry), migrated} or {ok: false, why}. The last line for a key wins,
+// {ok: true, entries: Map(key -> entry), migrated, written, unreported} or {ok: false, why}. The last line for a key wins,
 // and a cleared line removes it. A missing file is an empty register; a line that does not parse makes
 // the whole file unreadable, since a lost entry would be guessed at rather than asked. A register still
 // holding legacy entries is migrated on this read (migrateLines), and written back where `write` and the
 // state folder allow; a reader that cannot write reads the migrated entries all the same.
 export function readRegister(dir = stateDir(), { write = true, now = Date.now() } = {}) {
   const path = notNowPath(dir);
-  if (!existsSync(path)) return { ok: true, entries: new Map(), migrated: 0 };
+  if (!existsSync(path)) return { ok: true, entries: new Map(), migrated: 0, written: false, unreported: [] };
   let text;
   try { text = readFileSync(path, 'utf8'); } catch (e) { return { ok: false, why: `${path} could not be read (${e.code ?? e.message})` }; }
   let parsed = [];
@@ -144,21 +152,27 @@ export function readRegister(dir = stateDir(), { write = true, now = Date.now() 
     if (!e?.key && !e?.migrated) return { ok: false, why: `${path} line ${i + 1} has no key` };
     parsed.push(e);
   }
-  let migrated = 0;
+  let migrated = 0, written = false, onDisk = parsed;
   if (parsed.some(isLegacy)) {
     const m = migrateLines(parsed, new Date(now).toISOString());
-    if (write) { try { writeMigration(dir, text, parsed, m.lines); } catch { /* read-only here: migrated in memory */ } }
+    if (write) { try { written = writeMigration(dir, text, parsed, m.lines); } catch { /* read-only here: migrated in memory */ } }
     ({ migrated } = m);
     parsed = m.lines;
+    if (written) onDisk = parsed;
   }
+  // Migrations written to the file that no pass has reported yet (markMigrationReported), whoever wrote them.
+  const reported = new Set(onDisk.filter((l) => l.migrated && l.reported).map((l) => l.migrated));
+  const unreported = onDisk.filter((l) => l.migrated && !l.key && !l.reported && !reported.has(l.migrated));
   const entries = new Map();
   for (const e of parsed) {
     if (!e.key) continue;
     if (e.cleared) entries.delete(e.key);
     else entries.set(e.key, e);
   }
-  return { ok: true, entries, migrated };
+  return { ok: true, entries, migrated, written, unreported };
 }
+// Records that a pass reported the migration `rec` (a line readRegister's `unreported` gave).
+export const markMigrationReported = (rec, dir = stateDir(), at = new Date().toISOString()) => append(dir, { ...rec, reported: at });
 
 const day = (iso) => String(iso ?? '').slice(0, 10);
 
@@ -215,7 +229,7 @@ export function refreshInputs(inputs = {}, read) {
 
 export function addPutOff(entry, dir = stateDir()) {
   mkdirSync(dir, { recursive: true });
-  appendFileSync(notNowPath(dir), `${JSON.stringify(entry)}\n`);
+  append(dir, entry);
   return entry;
 }
 
@@ -225,7 +239,7 @@ export function clearPutOff(of, dir = stateDir(), at = new Date().toISOString())
   const reg = readRegister(dir);
   if (!reg.ok) return { ok: false, why: reg.why };
   if (!reg.entries.has(key)) return { ok: false, why: 'that question is not in the register' };
-  appendFileSync(notNowPath(dir), `${JSON.stringify({ key, cleared: at })}\n`);
+  append(dir, { key, cleared: at });
   return { ok: true, key };
 }
 
@@ -244,7 +258,7 @@ export function claimOf(register, item) {
 export function clearClaim(item, dir = stateDir(), at = new Date().toISOString()) {
   const reg = readRegister(dir);
   if (!claimOf(reg, item)) return false;
-  appendFileSync(notNowPath(dir), `${JSON.stringify({ key: questionKey(claimQuestion(item)), cleared: at })}\n`);
+  append(dir, { key: questionKey(claimQuestion(item)), cleared: at });
   return true;
 }
 

@@ -2249,6 +2249,8 @@ function ticketlessItems(batches) {
 // still answers, taking it off while the rest stay. A marked session is left out of the item while it
 // is listed for the same reason (keptOff).
 const CLOUD_ARCHIVE = 'cloud-archive';
+// A register entry for an archive item, whose sessions are kept off the list by their own marks, not by it.
+export const keptBySession = (entry) => String(entry?.ticket ?? '').startsWith(`${CLOUD_ARCHIVE}:`);
 function cloudItems(batches) {
   return batches.filter((b) => !b.error && b.q).flatMap((r) => {
     let archive = {};
@@ -2621,7 +2623,7 @@ function judged(r, x, register, reads = null) {
 // as this list judges it: one a moved blocker or a new action has brought back is not, and one listed
 // only because enough tickets wait behind it still is. `r` needs only the batch's slug, state directory
 // and queue (`q`), as pass.mjs has them.
-export const heldPutOff = (r, t) => ['put_off', 'holding'].includes(judged(r, { t, k: 'stuck' }, readRegister(r.stateDir)).l.status);
+export const heldPutOff = (r, t, register = readRegister(r.stateDir)) => ['put_off', 'holding'].includes(judged(r, { t, k: 'stuck' }, register).l.status);
 
 // Records on a ticket's put-off entry the actions its item offers now, so one it gains later brings it
 // back (judged). answer.mjs and not-now.mjs add call it once they have put a question off, as this

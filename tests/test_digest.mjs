@@ -138,7 +138,8 @@ addPutOff(putOffEntry({ question: 'Which plan tier?', ticket: 'P-3', inputs: { p
 const r6 = await checkin({ times: DEFAULT_TIMES, now: at('2026-10-25', '17:01'), dir, list: [P], bin: BIN, self: 'acme__p' });
 const page6 = readFileSync(r6.page, 'utf8');
 t('DS-143 AC6 a put-off question is not asked', page6.includes('`P-1` (parked)') || page6.includes('`P-2` (parked)'), false);
-t('DS-143 AC6 it is listed once under Put off, with the date', page6.split('\n').filter((l) => l.includes('Put off on 2026-10-21 by Ben')).length === 1 && page6.includes('### Put off') && page6.includes('- `P-1`, `P-2`: Rotate the prod DB password?'), true);
+t('DS-143 AC6 it is listed once under Put off', page6.includes('### Put off') && page6.split('\n').filter((l) => l.startsWith('- `P-1`, `P-2`: Rotate the prod DB password?')).length, 1);
+t('DS-1110 each ticket on the same words has its own date and its own ask-again', ['P-1', 'P-2'].map((k) => page6.includes(`  \`${k}\`, put off on 2026-10-21 by Ben; ask it now: \`node ${join(BIN, 'digest.mjs')} ask-again acme__p ${k}\``)).join(' '), 'true true');
 t('DS-143 AC7 changed inputs are asked, saying what changed', page6.includes('`P-3` (parked): Which plan tier? (Changed since Ben put it off on 2026-10-21: pr 1 → 2.)'), true);
 t('DS-143 AC2 a check made instead of asking is listed with what it showed', page6.includes('### Checked instead of asking') && page6.includes('`P-4`: Is the DNS record in? Checked dig +short api.acme.dev: 203.0.113.7'), true);
 t('DS-143 the push counts the questions and checks, not the put-off ones', r6.push?.text.includes('1 question(s), 0 decision(s), 1 check(s)'), true);

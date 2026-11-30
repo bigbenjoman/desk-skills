@@ -613,6 +613,7 @@ import { childRenames } from './migration-renames.mjs';
 import {
   followGateHeld,
   heldPutOff,
+  keptBySession,
   outAt,
   pushClaim,
 } from './needs-you.mjs';
@@ -626,6 +627,7 @@ import {
   expiredLine,
   expiredUnsurfaced,
   lookup,
+  markMigrationReported,
   markResurfaced,
   parseInputs,
   readRegister,
@@ -1382,11 +1384,20 @@ const leverFor = (name, t) => {
 // question is asked as it would be without one, and the person is told.
 const REGISTER = readRegister(STATE, { write: !DRY });
 if (!REGISTER.ok) report.waiting.push(`not-now register: unreadable (${REGISTER.why}), so every question is asked as usual. Fix or remove the file`);
-if (REGISTER.migrated) report.advanced.push(`not-now register: ${REGISTER.migrated} entr${REGISTER.migrated === 1 ? 'y' : 'ies'} keyed by question alone moved to keys by ticket, cause and subject, each put off until a week after it was recorded; the old file is kept as not-now.legacy.json`);
+// A migration of the register is reported once, by the first pass to read it written, whichever reader wrote it.
+const entriesWord = (n) => `${n} entr${n === 1 ? 'y' : 'ies'}`;
+if (DRY && REGISTER.migrated) report.advanced.push(`not-now register (dry run): would move ${entriesWord(REGISTER.migrated)} keyed by question alone to keys by ticket, cause and subject`);
+if (!DRY) {
+  for (const m of REGISTER.unreported ?? []) {
+    try { markMigrationReported(m, STATE, PASS_AT); } catch (err) { report.failed.push(`not-now register: its migration's report not recorded (${err.message})`); continue; }
+    report.advanced.push(`not-now register: ${entriesWord(m.entries)} keyed by question alone moved to keys by ticket, cause and subject, each put off until a week after it was recorded; the old file is kept as not-now.legacy.json`);
+  }
+}
 // A put-off past its deadline no longer hides its item, which is asked again where it stands: said once,
 // on the first pass after, and recorded on its entry (resurfaced_at). It holds nothing, so nothing is released.
+// An archive item's sessions stay hidden by their own marks (keptBySession), so its entry is not said to resurface.
 if (!DRY) {
-  for (const e of expiredUnsurfaced(REGISTER, Date.parse(PASS_AT))) {
+  for (const e of expiredUnsurfaced(REGISTER, Date.parse(PASS_AT)).filter((x) => !keptBySession(x))) {
     try { markResurfaced(e, STATE, PASS_AT); } catch (err) { report.failed.push(`not-now register: ${e.ticket || '-'}'s resurfacing not recorded (${err.message})`); continue; }
     report.waiting.push(`${e.ticket || '-'}: ${e.question} — ${expiredLine(e)} It is no longer put off.`);
   }
@@ -7617,7 +7628,7 @@ const intakeAdmit = (key, extra = []) => {
     const stepOf = (k) => personStep((Array.isArray(rec?.blockers) ? rec.blockers : []).find((b) => b?.key === k), rec, stepLabels, inputLabels);
     const due = (t.outside_blockers ?? []).map((b) => b?.key).filter((k) => k && keysOf(t.held_outside).includes(k) && blockersOf(t).includes(k)
       && !qA.tickets[k] && !before.includes(k) && !tried.has(k) && !!project && String(k).replace(/-\d+$/, '') === project && !stepOf(k));
-    if (!due.length || heldPutOff({ slug: REPO_SLUG, stateDir: STATE, q: qA }, t)) continue;
+    if (!due.length || heldPutOff({ slug: REPO_SLUG, stateDir: STATE, q: qA }, t, readRegister(STATE, { write: !DRY }))) continue;
     const now = due.slice(0, budget);
     budget -= now.length;
     now.forEach((k) => tried.add(k));

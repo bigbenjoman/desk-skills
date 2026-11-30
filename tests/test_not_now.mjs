@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node
 import { execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readRegister, lookup, putOffEntry, addPutOff, clearPutOff, parseInputs, refreshInputs, notNowPath, legacyPath, questionKey, entryKey, inputsHash, NOT_NOW, addClaim, claimOf, clearClaim, expiredUnsurfaced, markResurfaced, migrationCounts } from '../desk/bin/not-now.mjs';
+import { readRegister, lookup, putOffEntry, addPutOff, clearPutOff, parseInputs, refreshInputs, notNowPath, legacyPath, questionKey, entryKey, inputsHash, NOT_NOW, addClaim, claimOf, clearClaim, expiredUnsurfaced, markResurfaced, markMigrationReported, migrationCounts } from '../desk/bin/not-now.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -101,7 +101,7 @@ t('clearing what is not there is refused', clearPutOff({ ticket: 'V-7', question
 // empty inputs across tickets, a needs-you item entry, a cleared line, a claim, and one with no date.
 {
   const d = scratch('desk-not-now-legacy-');
-  const legacyLine = (question, ticket, at, extra = {}) => ({ key: questionKey(question), question, ticket, ...(at ? { at } : {}), by: null, inputs: {}, hash: '44136fa355b3678a', ...extra });
+  const legacyLine = (question, ticket, at, extra = {}) => ({ key: questionKey(question), question, ticket, ...(at ? { at } : {}), by: null, inputs: {}, hash: inputsHash(extra.inputs ?? {}), ...extra });
   const SHARED = 'Approve the force-push to origin?';
   const lines = [
     legacyLine(SHARED, 'PN-10', '2026-11-25T10:00:00.000Z'),
@@ -130,12 +130,18 @@ t('clearing what is not there is refused', clearPutOff({ ticket: 'V-7', question
   t('DS-1110 a claim is left as it was', claimOf(r, 'follow:VPL-1')?.session, 's1');
   const written = readFileSync(notNowPath(d), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   t('DS-1110 AC4 the migration is logged in the register, with the count', JSON.stringify(written.find((l) => l.migrated)), JSON.stringify({ migrated: '2026-11-30T12:00:00.000Z', entries: 6, legacy: 'not-now.legacy.json' }));
+  t('DS-1110 the read that wrote it says so, and the migration is still to report', `${r.written} ${r.unreported.map((l) => l.entries).join()}`, 'true 6');
+  t('DS-1110 another reader sees the written migration still to report', readRegister(d, { now }).unreported.length, 1);
+  markMigrationReported(readRegister(d, { now }).unreported[0], d, new Date(now).toISOString());
+  t('DS-1110 once reported, no reader is told of it again', readRegister(d, { now }).unreported.length, 0);
   t('DS-1110 the legacy file is kept as not-now.legacy.json, as it was', readFileSync(legacyPath(d), 'utf8'), text);
   t('DS-1110 no key after migration is shared or empty', `${written.filter((l) => l.migrated_from).every((l) => l.ticket && l.cause)} ${migrationCounts(d, { now }).noTicket}`, 'true 0');
   t('DS-1110 a second read migrates nothing', readRegister(d, { now }).migrated, 0);
   // AC6: the migrated entry whose deadline has already passed resurfaces once.
   const r2 = readRegister(d, { now });
-  t('DS-1110 AC6 a migrated entry past its deadline is not put off', lookup(r2, { ticket: 'VPL-5', question: 'Long ago?', inputs: {} }, now).status, 'changed');
+  const gone = lookup(r2, { ticket: 'VPL-5', question: 'Long ago?', inputs: {} }, now);
+  t('DS-1110 AC6 a migrated entry past its deadline is not put off, for its deadline', `${gone.status} ${gone.expired}`, 'changed true');
+  t('DS-1110 AC4 one before its deadline with the same inputs stays put off', lookup(r2, { ticket: 'PN-10', question: SHARED, inputs: {} }, now).status, 'put_off');
   t('DS-1110 AC6 and is the one the next pass resurfaces', expiredUnsurfaced(r2, now).map((x) => x.ticket).join(), 'VPL-5');
   markResurfaced(expiredUnsurfaced(r2, now)[0], d, new Date(now).toISOString());
   t('DS-1110 AC6 once', expiredUnsurfaced(readRegister(d, { now }), now + 3600000).length, 0);
@@ -147,6 +153,14 @@ t('clearing what is not there is refused', clearPutOff({ ticket: 'V-7', question
   writeFileSync(notNowPath(d), `${JSON.stringify({ key: questionKey('Q?'), question: 'Q?', ticket: 'R-1', at: new Date().toISOString(), inputs: {}, hash: inputsHash({}) })}\n`);
   const r = readRegister(d, { write: false });
   t('DS-1110 a read that does not write still reads legacy entries migrated', `${r.migrated} ${lookup(r, { ticket: 'R-1', question: 'Q?', inputs: {} }).status} ${existsSync(legacyPath(d))}`, '1 put_off false');
+  t('DS-1110 and has written nothing, so it has no migration to report', `${r.written} ${r.unreported.length}`, 'false 0');
+  // The migration's swap waits for the register's lock, which every append takes: a held lock leaves the
+  // register unmigrated rather than racing an append.
+  mkdirSync(`${notNowPath(d)}.lock`);
+  writeFileSync(join(`${notNowPath(d)}.lock`, 'pid'), String(process.pid));
+  const locked = readRegister(d);
+  rmSync(`${notNowPath(d)}.lock`, { recursive: true, force: true });
+  t('DS-1110 a read that cannot take the lock migrates in memory and writes nothing', `${locked.migrated} ${locked.written} ${existsSync(legacyPath(d))}`, '1 false false');
   rmSync(d, { recursive: true, force: true });
 }
 
