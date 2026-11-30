@@ -110,15 +110,23 @@ const FIELD = String.raw`(?:status|priority|labels?|assignee|parent|resolution|f
 const SET = String.raw`(?:set|update[sd]?|change[sd]?|edit(?:s|ed)?|clear(?:s|ed)?)`;
 const WRITE_WORD = new RegExp(`\\b${WRITE}\\b`, 'i');
 const CHANGE = /\b(?:add(?:s|ed|ing)?|remov(?:e[sd]?|ing)|delet(?:e[sd]?|ing)|creat(?:e[sd]?|ing)|updat(?:e[sd]?|ing)|edit(?:s|ed|ing)?|chang(?:e[sd]?|ing)|clear(?:s|ed|ing)?|set(?:s|ting)?|get(?:s|ting)?|got|ha(?:s|ve|d)|receiv(?:e[sd]?|ing)|carr(?:y|ies|ied|ying)|g[ai]ven?|gives|giving|attach(?:es|ed|ing)?|drop(?:s|ped|ping)?|mark(?:s|ed|ing)?|tag(?:s|ged|ging)?|put(?:s|ting)?|unlink(?:s|ed|ing)?|write|written)\b/i;
+const MODAL = String.raw`(?:will|would|should|shall|must|can|could|may|might)`;
+const BECOMES = String.raw`(?:is|are|was|were|be|been|being|has|have|had|gets?|got|goes|go|went|becomes?|became|turns?|turned)`;
+const LEADING_GIVEN = /^(\W*(?:\d+\W+)?(?:AC\d+\W*)?)given\b/i;
 const writesKey = (key) => {
   const near = new RegExp(`${key}\\W+(?:\\w+\\W+){0,4}?${WRITE}\\b|\\b${WRITE}\\W+(?:\\w+\\W+){0,4}?${key}`, 'i');
   const field = new RegExp(`\\b${SET}\\s+(?:the\\s+)?(?:${key}['’]s\\s+${FIELD}|${FIELD}\\s+(?:of|on)\\s+${key})\\b|${key}['’]s\\s+${FIELD}\\s+(?:is|are|was|gets?)\\s+${SET}\\b`, 'i');
-  const named = new RegExp(`${key}(?:['’]s|\\s+(?:'[^']*'|"[^"]*"|‘[^’]*’|“[^”]*”))\\s+${BARE}\\b|${DETERMINER}${BARE}\\s+(?:in|of|from|under)\\s+${key}`, 'gi');
+  // A named part is a reference only while it is not the subject of a change: one followed (past an
+  // optional "on KAN-4") by a modal or a be/get/become verb ("KAN-3's block is lifted", "a comment in
+  // KAN-3 is posted", "KAN-3's label becomes …") stays in the line, so its write word flags it.
+  const subject = String.raw`(?!(?:\s+(?:to|on|from|of)\s+(?:${key}|\w+))?\s+(?:(?:already|still|now|also|then|not)\s+)?(?:${MODAL}|${BECOMES})\b)`;
+  const named = new RegExp(`${key}(?:['’]s|\\s+(?:'[^']*'|"[^"]*"|‘[^’]*’|“[^”]*”))\\s+${BARE}\\b${subject}|${DETERMINER}${BARE}\\s+(?:in|of|from|under)\\s+${key}${subject}`, 'gi');
   return (text) => {
     if (field.test(text)) return true;
     if (!near.test(text)) return false;
     const rest = text.replace(named, ' ');
-    return WRITE_WORD.test(rest) || CHANGE.test(rest);
+    // The criterion's own opening "Given" is not a ticket being given something.
+    return WRITE_WORD.test(rest) || CHANGE.test(rest.replace(LEADING_GIVEN, '$1'));
   };
 };
 const PRODUCTION =/\b(?:in|on|against) (?:production|prod)\b|\bproduction (?:data|database|traffic|run|users|site)\b|\blive (?:site|traffic|users|customers|data|database|measurement|environment)\b/i;
