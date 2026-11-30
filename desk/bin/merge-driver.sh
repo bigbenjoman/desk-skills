@@ -66,7 +66,14 @@
 #   - DIRTY                                  a conflict needs resolving and a fresh review: pass.mjs
 #                                            sends it to a fix worker (fix-tries.mjs)
 #   - BEHIND                                 updated with `gh pr update-branch` where §3 pr-update-branch
-#                                            is yes (once per head), else parked for a person
+#                                            is yes (once per head), else parked for a person. A PR that
+#                                            is not red is updated only when it is the loop's next in
+#                                            order: the first PR the loop reaches past its other holds
+#                                            that is not red, wants no approving review and has no
+#                                            merge_after or merge_order hold; the rest wait their turn.
+#                                            Every update-branch, on this path or any below, counts toward
+#                                            MERGE_DRIVER_UPDATE_MAX per PR per UTC day, past which it is
+#                                            logged and not run
 #   - its checks are stale                   green, but the base changed a §4 Stale-check paths glob since
 #                                            the PR's merge base, which GitHub reports as no BEHIND where the
 #                                            base need not be up to date: updated as BEHIND is, so it merges
@@ -206,6 +213,8 @@
 #   MERGE_DRIVER_UNKNOWN_SECS=<n>  how long a ready PR may have no mergeability answer before its one
 #                                branch update, and again after it before the queue asks the person
 #                                (default DESK_UNKNOWN_SECS, which the pass's undraft reads too, else 1800)
+#   MERGE_DRIVER_UPDATE_MAX=<n>  the most `gh pr update-branch` calls for one PR in a UTC day, on every
+#                                path that updates a branch (default 3)
 #
 # Exit codes: 2 bad arguments · 1 not permitted, missing tool or config row, another driver running, or
 # gh signed out (a PR list it refuses for that is logged and stops the driver, never read as empty).
@@ -715,10 +724,47 @@ disarm(){
 }
 
 # update_branch <n> <why> -> 0 updated, 1 refused (gh's output in UPDATE_OUT), 2 waiting for the
-# PR's preview-build unit. The update is a new head, so a new preview build: it takes that unit first (rerun.sh).
+# PR's preview-build unit, 3 at the day's cap. The update is a new head, so a new preview build: it takes
+# that unit first (rerun.sh). Every call, on any path, counts toward UPDATE_MAX per PR per UTC day
+# (`update-count-<n>`: the day and the count), so a PR whose base keeps moving is not updated every loop.
+UPDATE_MAX="${MERGE_DRIVER_UPDATE_MAX:-3}"
 update_branch(){
+  local f="$SD/update-count-$1" day count=0 today
+  today=$(date -u +%Y-%m-%d)
+  if [ -f "$f" ]; then read -r day count < "$f" || true; fi
+  [ "${day:-}" = "$today" ] || count=0
+  if [ "${count:-0}" -ge "$UPDATE_MAX" ]; then
+    log "#$1 $2, but gh pr update-branch already ran $count times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=$UPDATE_MAX — not updated again until tomorrow"
+    return 3
+  fi
   preview_unit "$1" "$2" "updating the branch" || return 2
+  printf '%s %s\n' "$today" "$((count + 1))" > "$f"
   UPDATE_OUT=$(gh pr update-branch "$1" --repo "$REPO" 2>&1) || return 1
+}
+
+# queue_holds <key> -> QSTEPS and QFIRSTS set to its ticket's merge_after and merge_order (comma-separated,
+# empty when none); 1 when the queue is there but cannot be read.
+queue_holds(){
+  local m
+  QSTEPS=""; QFIRSTS=""
+  [ -f "$DESK_QUEUE" ] || return 0
+  m=$(jq -r --arg k "$1" '[.tickets[$k].merge_after, .tickets[$k].merge_order] | map((. // "") | split("|") | map(select(. != "")) | join(", ")) | join("\t")' "$DESK_QUEUE" 2>/dev/null) || return 1
+  QSTEPS=${m%%$'\t'*}; QFIRSTS=${m#*$'\t'}
+}
+
+# next_in_order <n> <key> <gate json> -> 0 when #n is this loop's next in order: the first PR try_pr reaches,
+# past its earlier holds, that is not red, wants no approving review and has no merge_after or merge_order
+# hold. The first such PR claims it (NEXT_PR) for the loop; NOT_NEXT says why another is not.
+NEXT_PR=""
+next_in_order(){
+  NOT_NEXT=""
+  if [ -n "$NEXT_PR" ]; then [ "$NEXT_PR" = "$1" ] && return 0; NOT_NEXT="#$NEXT_PR is first"; return 1; fi
+  [ "$(printf '%s' "$3" | jq -r .gate.state)" = fail ] && { NOT_NEXT="it is red"; return 1; }
+  [ "$(printf '%s' "$3" | jq -r .reviewDecision)" = REVIEW_REQUIRED ] && { NOT_NEXT="it needs an approving review"; return 1; }
+  queue_holds "$2" || { NOT_NEXT="the queue could not be read for its merge holds"; return 1; }
+  if [ -n "$QSTEPS" ]; then NOT_NEXT="it waits on the person's step $QSTEPS"; return 1; fi
+  if [ -n "$QFIRSTS" ]; then NOT_NEXT="it merges after the PR of $QFIRSTS"; return 1; fi
+  NEXT_PR="$1"
 }
 
 # behind <n> <sha> <key> [<why> <what> <note>] -> 0 once it updated the branch: once per head where §3
@@ -1211,7 +1257,8 @@ unknown_age(){ # unknown_age <n> <sha> <key> <merge state>
   [ "$age" -ge "$UNKNOWN_LIMIT_SECS" ] || return 0
   if [ -z "$tried" ] && [ "$UPDATE_PERM" = yes ]; then
     update_branch "$1" "with no mergeability answer for $(( total / 60 )) minutes" || rc=$?
-    [ "$rc" = 2 ] && return 0
+    # Waiting on the preview build, or at the day's cap: tried again on a later loop.
+    [ "$rc" -ge 2 ] && return 0
     if [ "$rc" = 0 ]; then
       printf '%s updated\n' "$at" > "$r"; printf '%s %s\n' "$2" "$now" > "$f"
       log "#$1 at ${2:0:9} has had no mergeability answer from GitHub for $(( total / 60 )) minutes — its merge ref looks wedged; gh pr update-branch once for a fresh merge ref"
@@ -1258,6 +1305,8 @@ stale_base(){ # stale_base <n> <sha> <gate json> <key>
   list=$(printf '%s\n' "$said" | paste -sd ',' - | sed 's/,/, /g')
   update_branch "$1" "red only where $BASE_BRANCH was" || rc=$?
   [ "$rc" = 2 ] && return 0
+  # At the day's cap: no update to record, so it is rerun as usual.
+  [ "$rc" = 3 ] && return 1
   at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   node "$Q" set "$4" "base_refresh=$(jq -nc --arg h "$2" --arg at "$at" --argjson ok "$([ "$rc" = 0 ] && echo true || echo false)" --arg n "$said" --arg out "$(printf '%s' "${UPDATE_OUT:-}" | tail -1)" \
     '{head: $h, at: $at, ok: $ok, checks: ($n | split("\n") | map(select(length > 0)))} + (if $ok then {} else {out: $out} end)')" >/dev/null 2>&1 || true
@@ -1274,7 +1323,7 @@ stale_base(){ # stale_base <n> <sha> <gate json> <key>
 CONFIRM_DUE=""; CONFIRM_PR=""
 confirm_due(){ if [ -z "$CONFIRM_DUE" ] || [ "$2" -lt "$CONFIRM_DUE" ]; then CONFIRM_DUE="$2"; CONFIRM_PR="$1"; fi; }
 try_pr(){ # try_pr <n> <key> [epic] -> 0 when it merged
-  local n="$1" key="$2" g sha ms state holds met carried="" bare nbare bare_more routines="" fb decision unresolved held settled tid text green_at out waived label grant steps="" firsts="" mholds="" review_required awaiting verdict carried_from carried_range want="$BASE_BRANCH" mat="" head="" pbase=""
+  local n="$1" key="$2" g sha ms state holds met carried="" bare nbare bare_more routines="" fb decision unresolved held settled tid text green_at out waived label grant steps="" firsts="" review_required awaiting verdict carried_from carried_range want="$BASE_BRANCH" mat="" head="" pbase=""
   EPIC_KEY=""; [ "${3:-}" = epic ] && EPIC_KEY="$key"
   backed_off "$n" && { log "#$n backed off after a refused merge — retrying later"; return 1; }
   g=$(node "$GATE" pr "$n" --repo "$REPO" --merger "$AUTHOR" --files-cache "$SD/pr-files.json" 2>&1) || { log "#$n could not be evaluated: $(printf '%s' "$g" | tail -1)"; return 1; }
@@ -1370,8 +1419,19 @@ EOF_RESOLVE
 
   case "$ms" in
     DIRTY) approval_clear "$key"; log "#$n DIRTY — the pass sends it to a fix worker for the conflict, or reports it stuck"; return 1 ;;
-    BEHIND) approval_clear "$key"; behind "$n" "$sha" "$key"; return 1 ;;
+    BEHIND)
+      approval_clear "$key"
+      # Only the next in order is brought up to date: updating every PR behind a moving base restarts
+      # their checks each time it moves, for PRs that cannot merge yet anyway. A red one is still updated,
+      # as its checks need a run on the current base. Either way UPDATE_MAX caps it.
+      if [ "$state" != fail ] && ! next_in_order "$n" "$key" "$g"; then
+        log "#$n BEHIND at ${sha:0:9}, but not next in order ($NOT_NEXT) — not updated this loop"
+        return 1
+      fi
+      behind "$n" "$sha" "$key"; return 1 ;;
   esac
+  # Not BEHIND: it may still be the loop's next in order, which holds back the BEHIND PRs after it.
+  next_in_order "$n" "$key" "$g" || true
 
   # Branch protection wants an approving review the PR has not had, which no rerun or fix worker gives
   # it: the queue asks the person, red or green. A red one is still rerun, so its fix tries still come.
@@ -1415,10 +1475,10 @@ EOF_RESOLVE
   # Two holds on the merge, not the build, which pass.mjs lifts: the person's steps in no batch
   # (merge_after), each once Jira has it Done, and the batch's merge order (merge_order), each once that
   # ticket's PR has merged. A queue that is there but cannot be read holds it too.
-  if [ -f "$DESK_QUEUE" ] && ! mholds=$(jq -r --arg k "$key" '[.tickets[$k].merge_after, .tickets[$k].merge_order] | map((. // "") | split("|") | map(select(. != "")) | join(", ")) | join("\t")' "$DESK_QUEUE" 2>/dev/null); then
+  if ! queue_holds "$key"; then
     log "#$n could not read the queue for its merge holds — not merging it this loop"; return 1
   fi
-  steps=${mholds%%$'\t'*}; firsts=${mholds#*$'\t'}
+  steps=$QSTEPS; firsts=$QFIRSTS
   if [ -n "$steps$firsts" ]; then
     disarm "$n" "$g"
     rm -f "$SD/green-$n"
@@ -1665,7 +1725,7 @@ while true; do
   fi
 
   REPAIRS=$(repaired_prs "$(printf '%s\n' "$list" | cut -f1 | paste -sd ' ' -)" </dev/null)
-  merged=""; CONFIRM_DUE=""; CONFIRM_PR=""
+  merged=""; CONFIRM_DUE=""; CONFIRM_PR=""; NEXT_PR=""
   while IFS="$(printf '\t')" read -r n key kind; do
     [ -n "$n" ] || continue
     # stdin from /dev/null: nothing inside may eat the list this loop is reading.
