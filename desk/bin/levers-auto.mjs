@@ -41,8 +41,9 @@
 //
 // A value naming an endpoint model (bench-gate.mjs) is drawn only once its bench row has passed: until
 // then no ticket is drawn on it, and a lever with no other value to draw puts every ticket on its off
-// arm. One that has passed but whose allowance guard says the window is spent, drawn, kept or set by
-// hand, runs on the baseline instead, and the assign event names it under `fallbacks` with why.
+// arm. One that has passed but whose allowance guard says the window is spent, or whose endpoint a
+// worker could not start on (its key file missing or open to others), drawn, kept or set by hand, runs
+// on the baseline instead, and the assign event names it under `fallbacks` with why.
 //
 // The pin is the queue ticket's `levers: { set, arms, trial_ids, fp, block, at }`, with `values` where
 // it carries a valued lever (lever-pin.mjs); one
@@ -70,6 +71,7 @@ import { SIZES, sizeOf } from './desk-q-eta.mjs';
 import { lock, unlock } from './dir-lock.mjs';
 import { writeQueueFile } from './queue-store.mjs';
 import { endpointGate } from './bench-gate.mjs';
+import { workerEndpoint } from './worker-endpoint.mjs';
 
 export const STATES = Object.freeze(['off', 'trial', 'adopted', 'settled', 'reverted', 'frozen', 'overridden']);
 export const BLOCK_SIZE = 4;
@@ -518,7 +520,7 @@ export function assignPin(key, {
     slug ??= repoSlug();
     if (frozen === undefined) frozen = leversFrozen();
     values ??= repoValues();
-    gate ??= endpointGate({ now: now.getTime() });
+    gate ??= endpointGate({ now: now.getTime(), endpointWhy: (v) => workerEndpoint(v).why ?? null });
     // The repo's tickets, read under the lever log's lock with the draw, so two admissions at once
     // count each other's pins once each is saved, and each other's draws not yet saved (pendingPins).
     const tickets = () => {

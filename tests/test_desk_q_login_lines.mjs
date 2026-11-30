@@ -46,13 +46,15 @@ function config(slug, sub = null) {
 }
 // The repo with a queue, solo, following the default; voicepa and studia, with no batch, pinned to
 // the subscriptions named (null: following the default).
-function repos(voicepa = null, studia = null) {
+// solo's queue keeps `fallback` as its login_fallback, the switch a pass recorded, when given.
+function repos(voicepa = null, studia = null, fallback = null) {
   config('acme__solo');
   config('acme__voicepa', voicepa);
   config('acme__studia', studia);
   const q = join(env.DESK_HOME, 'repos', 'acme__solo', 'queue.json');
   mkdirSync(dirname(q), { recursive: true });
-  writeFileSync(q, JSON.stringify({ version: 1, batch: 'solo', concurrency: 2, tickets: { 'S-1': { key: 'S-1', state: 'triaged' } } }));
+  writeFileSync(q, JSON.stringify({ version: 1, batch: 'solo', concurrency: 2, ...(fallback ? { login_fallback: fallback } : {}),
+    tickets: { 'S-1': { key: 'S-1', state: 'triaged' } } }));
 }
 
 // The subscriptions file: rows as [tool, name, folder, rule].
@@ -61,12 +63,13 @@ const subscriptions = (rows) => writeFileSync(env.DESK_SUBSCRIPTIONS,
 const CLAUDE = [['claude', 'personal', '~/.claude', 'default'], ['claude', 'work', '~/.claude-logins/work', 'unused'], ['claude', 'spare', '~/.claude-logins/spare', 'unused']];
 const CODEX = [['codex', 'codex-2', '~/.codex', 'default'], ['codex', 'codex-3', '~/.codex-logins/codex-3', 'unused']];
 
-// A Claude login's probe log holding one reading, written a minute before FIXED.
-function claudeReading(key, five, seven) {
+// A Claude login's probe log holding one reading, written `ago` minutes before FIXED. desk-q keeps a
+// log's reading by its time and size, so a rewrite of the same length needs its own `ago`.
+function claudeReading(key, five, seven, ago = 1) {
   const path = join(env.DESK_USAGE_DIR, key ? `probe.${key}.log` : 'probe.log');
   writeFileSync(path, `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: {
     five_hour: { utilization: five[0], resetsAt: five[1] }, seven_day: { utilization: seven[0], resetsAt: seven[1] } } } })}\n`);
-  utimesSync(path, (FIXED - MIN) / 1000, (FIXED - MIN) / 1000);
+  utimesSync(path, (FIXED - ago * MIN) / 1000, (FIXED - ago * MIN) / 1000);
 }
 claudeReading(null, [0.31, at(24, 14, 5)], [0.61, at(27, 6, 0)]);
 claudeReading('work', [0.5, at(24, 13, 20)], [0.7, at(26, 9, 0)]);
@@ -92,14 +95,18 @@ const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
 
 // Home in plain output, every configured repo listed; its usage lines; its table head.
 const home = (opts = {}) => Q.overview(Q.loadRepos(FIXED), { now: FIXED, avail: 30, all: true, ...opts }).split('\n');
-const lines = () => home().filter((l) => /^(Claude|Codex) /.test(l));
+// A usage line: a tool's, or under the Claude line another Claude login's, its tool column blank.
+const usageRow = (l) => /^(Claude|Codex) /.test(l) || /^ {8}\S.*│ /.test(l);
+const lines = () => home().filter(usageRow);
 const head = (opts) => home(opts).find((l) => /^ {2}REPO /.test(l));
-// Home drawn at 120 columns under NO_COLOR: the lines from the Claude line to the keys.
-async function drawn() {
+// solo's tab in plain output, and its usage lines.
+const tabLines = () => Q.repoScreen(Q.loadRepos(FIXED).find((r) => r.slug === 'acme__solo'), { now: FIXED }).split('\n').filter(usageRow);
+// Home drawn at `columns` (120 by default) under NO_COLOR: the lines from the Claude line to the keys.
+async function drawn(columns = 120) {
   process.env.NO_COLOR = '1';
   const input = new PassThrough();
   Object.assign(input, { isTTY: true, setRawMode() {} });
-  const output = { buf: '', columns: 120, rows: 40, write(s) { this.buf += s; }, on() {}, removeListener() {} };
+  const output = { buf: '', columns, rows: 40, write(s) { this.buf += s; }, on() {}, removeListener() {} };
   const ui = Q.interactive({ input, output, start: { kind: 'overview', all: false }, exit() {}, refreshMs: 600000, clock: () => FIXED, probeMs: 600000, probeWith: async () => ({ ran: true }) });
   await sleep(20);
   ui.finish(0);
@@ -117,7 +124,13 @@ const quiet = (h) => !h.some((l) => /^(Claude|Codex) /.test(l) && /in rotation|s
 subscriptions(CLAUDE);
 repos('ben@voicepa.ai', 'ben@studia.io');
 const AC1 = `Claude  ben.lavender@me.com  ${BARS}  │ default · 2 repos pinned`;
-t('AC1 the Claude line names the default, its bars, then │ default · 2 repos pinned', lines().join('\n'), AC1);
+t('AC1 the Claude line names the default, its bars, then │ default · 2 repos pinned', lines()[0], AC1);
+// issue-1842: each login a repo is pinned to has a line under it, the names padded alike.
+const W = 'ben.lavender@me.com'.length;
+const WORK_BARS = '5h █████····· 50% 13:20 · 7d ███████··· 70% Mon 09:00', SPARE_BARS = '5h ·········· 0% 15:00 · 7d ·········· 4% Thu 22:00';
+t('issue-1842 two repos pinned to two other logins: a line for each, under the default\'s', lines().join('\n'), [AC1,
+  `        ${'ben@studia.io'.padEnd(W)}  ${SPARE_BARS}  │ new work runs here · 1 repo pinned`,
+  `        ${'ben@voicepa.ai'.padEnd(W)}  ${WORK_BARS}  │ new work runs here · 1 repo pinned`].join('\n'));
 t('AC1 drawn at 120 columns under NO_COLOR, uncut', (await drawn())[0], AC1);
 const segs1 = Q.usageLines(Q.usageOf(Q.loadRepos(FIXED), FIXED), { now: FIXED, solid: true })[0].segs;
 t('AC1 the label and the default segment are grey, the name in the text colour',
@@ -187,6 +200,46 @@ t('AC8 the Claude line still names the default, its 5h bar full', lines()[0].sta
 t('AC9 with the default at its limit', quiet(h8), true);
 claudeReading(null, [0.31, at(24, 14, 5)], [0.61, at(27, 6, 0)]);
 t('AC8 no note once the default has room', home().some((l) => l.includes('▲ usage')), false);
+
+// ---- issue-1842: the logins new work runs on, snapshot at 175 columns, plain on home and on a repo tab
+const at175 = async () => (await drawn(175)).filter(usageRow).join('\n');
+// AC1: nothing pinned, no fallback in use: the default's line alone.
+repos();
+t('issue-1842 AC1/AC4 nothing pinned: one line, at 175 columns', await at175(), AC3);
+t('issue-1842 AC1/AC3 nothing pinned: one line, plain, on home and on the repo tab', [lines(), tabLines()].map((x) => x.join('\n')).join('\n'), [AC3, AC3].join('\n'));
+// AC2: two repos pinned to one other login.
+repos('ben@voicepa.ai', 'ben@voicepa.ai');
+const PINNED2 = [`Claude  ben.lavender@me.com  ${BARS}  │ default · 2 repos pinned`,
+  `        ${'ben@voicepa.ai'.padEnd(W)}  ${WORK_BARS}  │ new work runs here · 2 repos pinned`].join('\n');
+t('issue-1842 AC2/AC4 two repos pinned to another login: two lines, at 175 columns', await at175(), PINNED2);
+t('issue-1842 AC3 two repos pinned: the same two lines in plain output on home', lines().join('\n'), PINNED2);
+t('issue-1842 AC3 and on the tab of a repo following the default', tabLines().join('\n'), PINNED2);
+// AC2: the fallback taking new work: the default is at its 5-hour limit until 14:05 and a pass here
+// switched new work to the fallback (its queue's login_fallback, until that limit resets).
+subscriptions([CLAUDE[0], CLAUDE[1], ['claude', 'spare', '~/.claude-logins/spare', 'fallback']]);
+claudeReading(null, [1, at(24, 14, 5)], [0.61, at(27, 6, 0)]);
+repos(null, null, { login: 'spare', type: 'five_hour', resets_at: at(24, 14, 5) });
+// With a fallback login the default's line also carries main's "fallback at <§3b %>" (switchShares).
+const FULL = `Claude  ben.lavender@me.com  5h ██████████ 100% 14:05 · 7d ██████···· 61% Tue 06:00  │ default · fallback at 100%`;
+const AC3_FB = `${AC3} · fallback at 100%`;
+const FALLBACK = [FULL, `        ${'ben@studia.io'.padEnd(W)}  ${SPARE_BARS}  │ fallback · new work runs here`].join('\n');
+t('issue-1842 AC2/AC4 the fallback in use: two lines, at 175 columns', await at175(), FALLBACK);
+t('issue-1842 AC3 the fallback in use: the same two lines in plain output, on home and on the repo tab',
+  [lines(), tabLines()].map((x) => x.join('\n')).join('\n'), [FALLBACK, FALLBACK].join('\n'));
+// The default at its limit alone is not the fallback in use: with no switch recorded (the pass found the
+// fallback not signed in, say) new work waits, so there is no fallback line.
+repos();
+t('issue-1842 AC1 the default at its limit with no switch recorded: one line', lines().join('\n'), FULL);
+// The default with room again: the fallback's line goes, unless a pass here recorded the switch and
+// that limit has not reset.
+claudeReading(null, [0.31, at(24, 14, 5)], [0.61, at(27, 6, 0)]);
+t('issue-1842 AC1 the default with room and no switch recorded: one line', lines().join('\n'), AC3_FB);
+repos(null, null, { login: 'spare', type: 'seven_day', resets_at: at(27, 6, 0) });
+t('issue-1842 AC2 a switch the pass recorded keeps the fallback\'s line', lines()[1], `        ${'ben@studia.io'.padEnd(W)}  ${SPARE_BARS}  │ fallback · new work runs here`);
+repos(null, null, { login: 'spare', type: 'five_hour', resets_at: at(24, 8, 0) });
+t('issue-1842 AC1 a recorded switch whose limit has reset: one line', lines().join('\n'), AC3_FB);
+subscriptions(CLAUDE);
+repos();
 
 // ---- AC10: one login and no subscriptions file
 rmSync(env.DESK_SUBSCRIPTIONS);

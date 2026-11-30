@@ -252,6 +252,13 @@ while the rest stay; both marks are kept per session in `cloud-archived.json` (`
 that session is listed for a new reason, such as a push after it. A clean end is kept 30 days, then
 recorded as archived, so no pass ends that session again.
 
+**The person-use mode lets go after `person-use-max-h` hours** (2 unset). Once "you're using this
+computer" has been on for longer than that, the local cap comes back anyway, so a repo is never held
+back unseen: the mode stays on, counting from when it went on, and `/desk-needs-you` lists one item
+for the repo naming the hours held, the reason, and the ways out (raise `person-baseline-gb` and
+`person-baseline-cpu` where memory and CPU decide, or `desk-env machine set person-use=off`). The
+floor returns once the mode has gone off and on again.
+
 **`desk-env machine calibrate` measures the person-use baseline** rather than leaving it a formula of
 memory size. It reads what processes other than desk's hold every 10 seconds for 5 minutes with no
 keyboard or mouse input, starting again (and saying so) whenever input is seen, then sets
