@@ -798,6 +798,7 @@ import {
   decideReopen,
   decideUndraft,
   undraftWrite,
+  uploadPush,
 } from './pass/undraft.mjs';
 import {
   baselineFormulaLine,
@@ -8369,6 +8370,7 @@ runSteps({
       evidenceRun: (n, head) => evidenceRecord(EVIDENCE_DIR, n, head, viewRun), evidenceHold: (n) => evidenceHold(STATE, n),
       uploadHold: (n, t, shots) => uploadHold(STATE, n, ticketShotDir(t, STATE), shots),
       missingShots: (body, t) => missingShots(body, ticketShots(t, STATE)), shotDir: (t) => ticketShotDir(t, STATE),
+      nonUi: (t) => { const rec = triageRec(t.key); return !!rec && rec.renders !== true; },
       baseReads, reviewComments,
     },
   }),
@@ -9688,7 +9690,7 @@ if (CHECKIN.ok && !DRY) {
   askLines.push(...(d.ledger ?? []));
 }
 lines.push(...askLines);
-push.push(...HEALTH.push, ...claimPush);
+push.push(...HEALTH.push, ...claimPush, ...uploadPush(qEnd.tickets, GH_REPO));
 push.push(...(MAINT.push ?? []));
 // The status table, filled in once this pass's last queue write has been made.
 let tableAt = -1;
