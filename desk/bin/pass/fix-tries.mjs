@@ -36,7 +36,9 @@
 //   human-seen {key, pr}                -> whether anyone but the user's handle, and not a bot, reviewed or commented on it
 //   reads {key, dirty, dirtyFiles}      -> the reads fix-tries.mjs's calls make, each run only when called: fixCall's
 //                                          ctx, with baseMerge, moves() (the head against the base, read afresh),
-//                                          comments(id) (a review's inline comments) and atHead(payload, carry, scope)
+//                                          comments(id) (a review's inline comments), atHead(payload, carry, scope)
+//                                          and verdict(payload, carry, scope) (the verdict at the head, read
+//                                          whether or not anything waits on it: mergeOnlyOf)
 //   feedback {key, pr}                  -> the PR's review threads (review-threads.mjs readThreads, with its payload), or null
 //   settle-worked {key, pr, head, worked}   -> the ids of the threads a finished feedback try worked, replied on and resolved
 //   check-build {key, pr, head, call}   -> the build's record: `call` 'person' where it could not start or re-run
@@ -340,11 +342,25 @@ function* heldTry(t, p, s) {
   if (!atHead) return;
   let c = worked;
   if (!review && s.reviewer?.kind === 'mismatch') {
-    const { carry, scope, baseMerge } = reads.moves();
-    const r = driverReviewTry(t, p, { atHead: () => reads.atHead(fb.payload, carry, scope), stateChecks: s.stateChecks, base: s.base, baseMerge });
+    const moves = reads.moves();
+    const { carry, scope, baseMerge } = moves;
+    const r = driverReviewTry(t, p, { atHead: () => reads.atHead(fb.payload, carry, scope), stateChecks: s.stateChecks, base: s.base, baseMerge, mergeOnly: mergeOnlyOf({ ...fb, review }, reads, moves) });
     c = r?.call === 'requeue' ? r : null;
   }
   if (c) yield { type: 'apply', key: t.key, pr: p.pr, head: p.head, call: c };
+}
+// Whether merges from the base alone moved a ready PR's head since its last clean verdict (issue-1885),
+// read once and only when asked: no unclean review at the head (fb.review), a clean verdict for an older
+// head that does not hold here (`cleanAt`), and no commit of the PR's own since it (undraft.mjs mergedOnly).
+// The verdict is read with reads.verdict, not atHead, so the answer stands where nothing waits on a verdict
+// for a merge (no §4 Local review command, or no merge grant) and only a red verdict state check holds it.
+function mergeOnlyOf(fb, reads, { carry, scope, mergedOnly }) {
+  let got;
+  return () => (got ??= (() => {
+    if (fb.review) return false;
+    const v = reads.verdict?.(fb.payload, carry, scope);
+    return !!(v && !v.clean && !v.settle && !v.person && v.cleanAt && mergedOnly?.(v.cleanAt));
+  })());
 }
 // The review fix a ready PR's review at its head that is not clean gets (reviewFix), marked ready.
 function findingsFix(t, p, s, fb, reads) {
@@ -377,17 +393,13 @@ function* feedbackCall(t, p, s, waived, reads, settled = []) {
     const rf = findingsFix(t, p, s, fb, reads);
     if (rf) return rf;
   }
-  const { carry, scope, baseMerge, mergedOnly } = reads.moves();
-  let at;
-  const atHead = () => (at === undefined ? (at = reads.atHead(fb.payload, carry, scope)) : at);
+  const moves = reads.moves();
+  const { carry, scope, baseMerge } = moves;
+  const atHead = () => reads.atHead(fb.payload, carry, scope);
   // A head that merges from the base alone moved since its last clean verdict (issue-1885) owes a review
   // of the head first: the threads the stale verdict leaves open are the ones it settled, so they go to
   // no fix try, whose tries may be spent, and the review try is free of them.
-  const mergeOnly = () => {
-    if (fb.review) return false;
-    const v = atHead();
-    return !!(v && !v.clean && !v.settle && !v.person && v.cleanAt && mergedOnly?.(v.cleanAt));
-  };
+  const mergeOnly = mergeOnlyOf(fb, reads, moves);
   const ff = !s.feedbackFirst || !(fb.left.length || fb.decision === 'CHANGES_REQUESTED') ? null
     : mergeOnly() ? null
     : feedbackFix(t, { pr: n, head: p.head, decision: fb.decision, threads: fb.left.filter((x) => !settled.includes(x.id)) });

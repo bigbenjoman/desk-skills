@@ -541,7 +541,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   // Desk's own old review thread, which the stale verdict no longer settles, so it reads left open.
   const fb = { decision: 'COMMENTED', head: HEAD, verdict: null, review: null, resolve: [], left: [{ id: 'T1', text: 'src/a.ts:3 "drops the row"' }], payload: {} };
   let askedFrom = null;
-  const moved = (only) => () => reads({ reads: { atHead: () => stale, moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => true, mergedOnly: (from) => { askedFrom = from; return only; } }) } });
+  const moved = (only) => () => reads({ reads: { atHead: () => stale, verdict: () => stale, moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => true, mergedOnly: (from) => { askedFrom = from; return only; } }) } });
   const green = pr([ok('tests')]);
   const as = drive(snap([[spentT, green]]), { feedback: fb, reads: moved(true) });
   const c = applied(as)[0]?.call;
@@ -559,8 +559,23 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1885 AC1 with no thread open, the held PR\'s review try says it is free too', /\(free of the fix tries: head moved by a merge from main only\)/.test(applied(noThreads)[0]?.call.fix?.what), true);
   const noThreadsOwn = drive(snap([[spentT, green]]), { feedback: { ...fb, left: [] }, reads: moved(false) });
   t('issue-1885 AC2 and does not with a commit of its own', j([applied(noThreadsOwn)[0]?.call.fix?.kind, /free/.test(applied(noThreadsOwn)[0]?.call.fix?.what)]), j(['rereview', false]));
-  const unclean = drive(snap([[spentT, green]]), { feedback: fb, reads: () => (reads({ reads: { atHead: () => ({ ...stale, cleanAt: undefined }), moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => true, mergedOnly: () => true }) } })) });
+  const unclean = drive(snap([[spentT, green]]), { feedback: fb, reads: () => (reads({ reads: { atHead: () => ({ ...stale, cleanAt: undefined }), verdict: () => ({ ...stale, cleanAt: undefined }), moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => true, mergedOnly: () => true }) } })) });
   t('issue-1885 a head with no clean verdict before it is not merge-only: the tries hold', applied(unclean)[0]?.call.call, 'stuck');
+  // With no §4 Local review command or no merge grant nothing waits on the verdict for a merge (atHead
+  // reads null), but a red desk-review verdict check still holds the PR: the merge-only read stands there too.
+  const VS = { gate: { required: ['tests', 'desk-review'], advisory: [] }, stateChecks: [{ name: 'desk-review', kind: 'verdict' }] };
+  const ungranted = (only) => () => reads({ ctx: { stateChecks: VS.stateChecks }, reads: { atHead: () => null, verdict: () => stale, moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => true, mergedOnly: () => only }) } });
+  const redVerdict = pr([ok('tests'), red('desk-review', '9')]);
+  const noGrant = drive(snap([[spentT, redVerdict]], VS), { feedback: fb, reads: ungranted(true) });
+  const ng = applied(noGrant)[0]?.call;
+  t('issue-1885 AC1 with no merge grant, a red verdict check at try 2 of 2 and threads open, a merge-only head still gets its free review try', j([ng?.call, ng?.fix?.kind, ng?.fix?.merge_only, /\(free of the fix tries: head moved by a merge from main only\)/.test(ng?.fix?.what)]), j(['requeue', 'rereview', true, true]));
+  t('issue-1885 AC2 and a head with a commit of its own there follows the tries as now', applied(drive(snap([[spentT, redVerdict]], VS), { feedback: fb, reads: ungranted(false) }))[0]?.call.call, 'stuck');
+  // A PR the reviewer check holds because the gate counts another account (heldTry) says its try is free too.
+  const mismatch = { ...VS, reviewer: { key: 'reviewer', kind: 'mismatch', why: 'the gate counts another account' } };
+  const heldOnly = drive(snap([[spentT, redVerdict]], mismatch), { feedback: { ...fb, left: [] }, reads: moved(true) });
+  t('issue-1885 AC3 a held PR\'s merge-only review try names why it is free', /\(free of the fix tries: head moved by a merge from main only\)/.test(applied(heldOnly)[0]?.call.fix?.what), true);
+  const heldOwn = drive(snap([[spentT, redVerdict]], mismatch), { feedback: { ...fb, left: [] }, reads: moved(false) });
+  t('issue-1885 AC2 and not with a commit of its own', j([applied(heldOwn)[0]?.call.fix?.kind, /free/.test(applied(heldOwn)[0]?.call.fix?.what)]), j(['rereview', false]));
 }
 
 if (fails) { console.log(`${fails} failure(s)`); process.exit(1); }

@@ -37,7 +37,7 @@
 //   note {line}                        a batch-notes line
 //   undraft-error {line}               a gh pr ready that failed, for the pass record
 //   evidence-failures {items}          settle the drafts whose evidence run failed, together
-import { undraftCall, undraftComment, personHold, repairSaid, verdictReadAt } from '../undraft.mjs';
+import { undraftCall, undraftComment, personHold, repairSaid, verdictReadAt, verdictAtHead } from '../undraft.mjs';
 import { reviewFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, prInConflict, treeConflicting } from '../fix-tries.mjs';
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { dragCells, dragFiles } from '../evidence.mjs';
@@ -150,7 +150,7 @@ export function* decideRenames(snap) {
 //   outageRerun   the PRs that step re-ran as a hold cleared: each waits for that run, with no fix try
 //   reads         the readers undraftCall and the fix tries call as they need them (pass.mjs's):
 //                 untriggered, runOf, fault, stale (undraftCall's), baseMoves(t, head) -> { carry,
-//                 scope, baseMerge, behind }, driver(n, head) (the merge driver's rerun record),
+//                 scope, baseMerge, mergedOnly, behind }, driver(n, head) (the merge driver's rerun record),
 //                 built(n, head), evidenceRun(n, head), missingShots(body, t) (the files body's cells
 //                 name that t's screenshot directory does not hold), shotDir(t), baseReads(head),
 //                 reviewComments(id) -> { comments } or { comments: null, error },
@@ -173,7 +173,7 @@ export function* decideUndraft(snap) {
     const head = v.headRefOid;
     const spine = t.key === snap.spine || t.spine_check != null || t.approved === true;
     // A verdict for an older head holds at this one when only clean merges of the base and empty commits came since.
-    const { carry, scope, baseMerge, behind } = reads.baseMoves(t, head);
+    const { carry, scope, baseMerge, behind, mergedOnly } = reads.baseMoves(t, head);
     // The logins whose verdict counts on this PR: the handle's, and a cloud ticket's PR opener's on its own PR.
     const handle = verdictHandle(t, n, cfg.handle);
     // A head merge-tree found in conflict with the base though GitHub said MERGEABLE (fix-tries.mjs
@@ -246,7 +246,11 @@ export function* decideUndraft(snap) {
       const driver = reads.driver(n, head);
       const changed = yield { type: 'pr-files', key: t.key, pr: n, head };
       rf = draftChecksFix(t, { pr: n, head, failing: [...c.failing, ...(c.state ?? [])], checks: s.checks }, { ...ctx, classRerun: { perm: cfg.rerun, ...driver, classes: typeof snap.failureClass === 'function' ? snap.failureClass(t) : snap.failureClass, changed } });
-    } else if (c.call === 'review') rf = reviewTry(t, { pr: n, head, why: c.why, base: snap.base, baseMerge, targeted: c.targeted });
+    } else if (c.call === 'review') {
+      // A head that merges from the base alone moved since its last clean verdict says its try is free (issue-1885).
+      const cleanAt = verdictAtHead(v.reviews ?? [], handle, head, String(cfg.clean ?? '').trim(), carry).cleanAt;
+      rf = reviewTry(t, { pr: n, head, why: c.why, base: snap.base, baseMerge, targeted: c.targeted, mergeOnly: !!(cleanAt && mergedOnly?.(cleanAt)) });
+    }
     else if (c.call === 'conflict') {
       const files = yield { type: 'conflict-files', key: t.key, branch: t.branch };
       const baseAt = yield { type: 'base-at', key: t.key, head };
