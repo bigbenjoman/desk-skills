@@ -86,8 +86,12 @@ function worktree() {
   try { return execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: SAMPLE_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] }).trim() || process.cwd(); }
   catch { return process.cwd(); }
 }
-// The fields of a wait line for class `cls`'s run, its wrapper `pid`, `waited` seconds in.
-const waitNow = (cls, pid, waited) => waitFields({ cls, worktree: worktree(), waited, queue: queueDepth(cls, pid), sample: sampleLoad() });
+// The slot kind's mode, or null where it cannot be read.
+const brokerMode = () => { try { return kindMode('slot', E).mode; } catch { return null; } };
+// The fields of a wait line for class `cls`'s run, its wrapper `pid`, `waited` seconds in, with its
+// caller's class and the lock-priority-repair and slot modes it waited under.
+const waitNow = (cls, pid, waited, broker = brokerMode()) => waitFields({ cls, worktree: worktree(), waited, queue: queueDepth(cls, pid), sample: sampleLoad(),
+  caller: callerClass(), priority: priorityMode(E.machineValue), broker });
 
 // Logs a queued, grant or gave-up line for a run that waited on the lock files, not a lease: the slot
 // kind is off, or a shadow lease failed. A grant line names `release`, the release this runs from. -> 0,
@@ -100,7 +104,8 @@ function note(rest, release) {
     || (lane != null && !(lane === 'express' && cls === 'light' && event === 'grant'))) {
     console.error('usage: slot-lease.mjs note <queued|grant|gave-up> <class> --pid <wrapper pid> --waited <s> [--lane express]'); return 2;
   }
-  logEvent({ event, kind: 'slot', key: cls, ...(lane ? { lane } : {}), ...waitNow(cls, pid, Number(waited)), ...(event === 'grant' ? { release } : {}) });
+  // The lock files carried this wait, so the broker was off for it whatever the slot kind's mode.
+  logEvent({ event, kind: 'slot', key: cls, ...(lane ? { lane } : {}), ...waitNow(cls, pid, Number(waited), 'off'), ...(event === 'grant' ? { release } : {}) });
   return 0;
 }
 

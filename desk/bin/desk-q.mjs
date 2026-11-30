@@ -29,6 +29,9 @@
 //                                        session registry (desk-q-audit.mjs): one line per break, exit 1
 //                                        on any; each pass runs it for its repo, with --own-batch,
 //                                        which holds only that batch's header against its pass's line
+//   desk-q gate-report [--baseline <from>..<to>] --current <from>..<to> [--cycle <s>] [--json]
+//                                        the Gate 0 to 1 report: test lock wait by caller class and
+//                                        repo, false NOT PROGRESSING flags, and the gate line (gate-report.mjs)
 //
 // A repo is named by its short name or any unique prefix of it, which is its standing batch; a named
 // batch (an epic's) has a row of its own and is named `<repo>:<name>`. In a terminal, without --plain,
@@ -1188,6 +1191,10 @@ if (isMain && process.argv[2] === 'rollback') {
     (r.code === 2 ? console.error : console.log)(r.text);
     process.exit(r.code);
   }).catch((e) => { console.error(`desk-q rollback: ${e.message}`); process.exit(1); });
+} else if (isMain && process.argv[2] === 'gate-report') {
+  // `desk-q gate-report`: the Gate 0 to 1 report (gate-report.mjs). It reads no queue.
+  import('./gate-report.mjs').then((g) => { process.exitCode = g.cli(process.argv.slice(3)); })
+    .catch((e) => { console.error(`desk-q gate-report: ${e.message}`); process.exitCode = 1; });
 } else if (isMain && process.argv[2] === 'audit') {
   try {
     const r = oneBuild(() => auditCommand(process.argv.slice(2), Date.now()));
