@@ -543,10 +543,8 @@ How to turn what you find into rows:
   window, the `desk-handoff.py` hook (registered by `install.sh`) has it finish its step and write
   `.handoffs/<yyyy-mm-dd>[-n].md`, and the session after `/clear` or a compaction picks that up on
   its own. A whole number from `1` to `99`, or `0` to turn it off for this repo.
-- **Handoff at context % on a 1M window.** Propose `20`, with one line of why: replaying 71
-  orchestrator sessions, a fresh start at about 200k tokens saved 53% of the tokens re-read each
-  turn, against 10% at 45% of a 1M window (450k). A whole number from `1` to `99`, `0` to turn it off
-  on 1M windows only, or empty to take the row above's value. Later, `node
+- **Handoff at context % on a 1M window.** Propose `45`, the same as the row above. A whole number
+  from `1` to `99`, `0` to turn it off on 1M windows only, or empty to take the row above's value. Later, `node
   ~/.claude/desk/bin/handoff-report.mjs` measures the thresholds sessions ran under and names the
   cheapest within guardrails for either row.
 - **Design canvases directory.** Propose `docs/design/`, or the directory the repo already commits
