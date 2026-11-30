@@ -110,17 +110,18 @@ const FIELD = String.raw`(?:status|priority|labels?|assignee|parent|resolution|f
 const SET = String.raw`(?:set|update[sd]?|change[sd]?|edit(?:s|ed)?|clear(?:s|ed)?)`;
 const WRITE_WORD = new RegExp(`\\b${WRITE}\\b`, 'i');
 const CHANGE = /\b(?:add(?:s|ed|ing)?|remov(?:e[sd]?|ing)|delet(?:e[sd]?|ing)|creat(?:e[sd]?|ing)|updat(?:e[sd]?|ing)|edit(?:s|ed|ing)?|chang(?:e[sd]?|ing)|clear(?:s|ed|ing)?|set(?:s|ting)?|get(?:s|ting)?|got|ha(?:s|ve|d)|receiv(?:e[sd]?|ing)|carr(?:y|ies|ied|ying)|g[ai]ven?|gives|giving|attach(?:es|ed|ing)?|drop(?:s|ped|ping)?|mark(?:s|ed|ing)?|tag(?:s|ged|ging)?|put(?:s|ting)?|unlink(?:s|ed|ing)?|write|written)\b/i;
-const MODAL = String.raw`(?:will|would|should|shall|must|can|could|may|might)`;
-const BECOMES = String.raw`(?:is|are|was|were|be|been|being|has|have|had|gets?|got|goes|go|went|becomes?|became|turns?|turned)`;
+// A named part is a reference only where it stands as one: after "by", "like", "than" or "as"
+// ("covered by KAN-3's block"), or as the subject of a verb that only reads it ("KAN-3's block
+// covers it", "the block in KAN-3 already handles"). Anywhere else ("then post a comment in KAN-3",
+// "KAN-3's block is lifted") it stays in the line, so its write word flags it.
+const REFERENCE_BEFORE = String.raw`(?<=\b(?:by|like|than|as)\s+(?:(?:the|a|an|its|this|that)\s+)?)`;
+const READS = String.raw`(?:(?:already|still|also)\s+)?(?:cover(?:s|ed)?|handle[sd]?|test(?:s|ed)?|check(?:s|ed)?|describe[sd]?|document(?:s|ed)?|explain(?:s|ed)?|show(?:s|ed|n)?|reads|says|said|list(?:s|ed)?|holds|held|contain(?:s|ed)?|match(?:es|ed)?|exercise[sd]?|assert(?:s|ed)?|does|did)\b`;
 const LEADING_GIVEN = /^(\W*(?:\d+\W+)?(?:AC\d+\W*)?)given\b/i;
 const writesKey = (key) => {
   const near = new RegExp(`${key}\\W+(?:\\w+\\W+){0,4}?${WRITE}\\b|\\b${WRITE}\\W+(?:\\w+\\W+){0,4}?${key}`, 'i');
   const field = new RegExp(`\\b${SET}\\s+(?:the\\s+)?(?:${key}['’]s\\s+${FIELD}|${FIELD}\\s+(?:of|on)\\s+${key})\\b|${key}['’]s\\s+${FIELD}\\s+(?:is|are|was|gets?)\\s+${SET}\\b`, 'i');
-  // A named part is a reference only while it is not the subject of a change: one followed (past an
-  // optional "on KAN-4") by a modal or a be/get/become verb ("KAN-3's block is lifted", "a comment in
-  // KAN-3 is posted", "KAN-3's label becomes …") stays in the line, so its write word flags it.
-  const subject = String.raw`(?!(?:\s+(?:to|on|from|of)\s+(?:${key}|\w+))?\s+(?:(?:already|still|now|also|then|not)\s+)?(?:${MODAL}|${BECOMES})\b)`;
-  const named = new RegExp(`${key}(?:['’]s|\\s+(?:'[^']*'|"[^"]*"|‘[^’]*’|“[^”]*”))\\s+${BARE}\\b${subject}|${DETERMINER}${BARE}\\s+(?:in|of|from|under)\\s+${key}${subject}`, 'gi');
+  const part = `(?:${key}(?:['’]s|\\s+(?:'[^']*'|"[^"]*"|‘[^’]*’|“[^”]*”))\\s+${BARE}\\b|${DETERMINER}${BARE}\\s+(?:in|of|from|under)\\s+${key})`;
+  const named = new RegExp(`${REFERENCE_BEFORE}${part}|${part}(?=(?:\\s+(?:on|to|from|of)\\s+${key})?\\s+${READS})`, 'gi');
   return (text) => {
     if (field.test(text)) return true;
     if (!near.test(text)) return false;
