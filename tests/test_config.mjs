@@ -820,6 +820,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'cloud-sessions|3b|Cloud sessions at once', // #1564
     'worker-memory|3b|Worker memory weight (GB)', // issue-1523
     'queue-priority|3b|Queue order: priority', // #1624
+    'priority-hold-max-h|3b|Queue order: priority hold limit (hours)', // DS-1180
     'placed-order|3b|Queue order: placed tickets', // #1625
     'move-threshold|3b|Queue order: move threshold', // #1625
     'cloud-env|3b|Cloud environment',
