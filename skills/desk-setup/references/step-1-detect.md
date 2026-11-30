@@ -53,7 +53,7 @@ find "$(git rev-parse --git-common-dir)/hooks" -type f ! -name '*.sample' -print
 find .githooks scripts/desk .github/workflows/desk-gate.yml -maxdepth 1 -type f -print 2>/dev/null   # templates already committed?
 # §4 environments: names only, never values
 find . -maxdepth 3 -name node_modules -prune -o -name '.env*' -type f -print | sort
-grep -hoE '^[A-Z0-9_]*(DATABASE|DB|POSTGRES|PG)[A-Z0-9_]*=' $(find . -maxdepth 3 -name node_modules -prune -o -name '.env*' -type f -print) 2>/dev/null | sort -u   # variable names only
+node ~/.claude/desk/bin/cloud-env.mjs names $(find . -maxdepth 3 -name node_modules -prune -o -name '.env*' -type f -print) 2>/dev/null | grep -E '^[A-Z0-9_]*(DATABASE|DB|POSTGRES|PG)[A-Z0-9_]*$'   # variable names only
 # §4 other work ids and merge holds
 git branch -r --sort=-committerdate --format='%(refname:short)' | head -50
 find . -maxdepth 2 -type d \( -name .belmont -o -name .planning -o -name .plans \) -print   # planning tools that mint their own ids
