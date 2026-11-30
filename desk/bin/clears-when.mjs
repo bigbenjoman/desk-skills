@@ -457,7 +457,8 @@ export function checksWhy(c, { checks = null, preMerge = [] } = {}) {
   if (c?.kind !== 'checks-pass') return null;
   const names = c.checks ?? [];
   const lc = (s) => String(s).toLowerCase();
-  const steps = (preMerge ?? []).filter((s) => names.some((n) => lc(n) === lc(s?.name)));
+  const isStep = (n, step) => lc(n) === lc(step) || lc(n).endsWith(` / ${lc(step)}`) || (checks ?? []).some((r) => sameCheck(r, n) && sameCheck(r, step));
+  const steps = (preMerge ?? []).filter((s) => names.some((n) => isStep(n, s?.name)));
   if (steps.length) {
     return { person: true, why: `${steps.map((s) => `"${s.name}" is a §4 Pre-merge step: it goes green only once a person does its host action, ${s.command}`).join('; ')}. So "${describeCond(c)}" waits on that step, and the park waiting on the check would ask nobody: park naming the host action, with clears-when none` };
   }
