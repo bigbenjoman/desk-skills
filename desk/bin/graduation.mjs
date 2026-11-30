@@ -56,11 +56,10 @@ export function observe(record, values, { channel, day, host }) {
 // Whole days from one YYYY-MM-DD to another.
 export const daysBetween = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
 
-// The serious issues whose body names `name` as a whole word (a hyphen joins words, so job-tokens does
-// not name tokens). `issues` as gh issue list --json number,body,labels,url gives them.
+// The serious issues whose body contains `name` anywhere (job-tokens-induced holds job-tokens: an issue
+// that may be about it holds it). `issues` as gh issue list --json number,body,labels,url gives them.
 export function seriousNaming(issues, name) {
-  const named = new RegExp(`(^|[^A-Za-z0-9-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^A-Za-z0-9-])`);
-  return issues.filter((i) => (i.labels ?? []).some((l) => (l?.name ?? l) === SERIOUS) && named.test(String(i.body ?? '')));
+  return issues.filter((i) => (i.labels ?? []).some((l) => (l?.name ?? l) === SERIOUS) && String(i.body ?? '').includes(name));
 }
 
 // Which new settings are due: on here since GRADUATE_DAYS or more ago and still on today, with no serious
@@ -122,25 +121,34 @@ export function prBody(c, { host, repo, day }) {
 const git = (root, args, opts = {}) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts });
 
 // The flip as a branch of `root`, made in a temporary worktree from origin/<base>; pushed and opened as a
-// PR unless `dryRun`. -> { code, lines }
+// PR unless `dryRun`. A branch left by an earlier open is picked up: one only here (a dry run, or a push
+// that failed) is made again; one on origin with no PR (gh pr create failed) gets its PR. Only a PR, open
+// or closed, stops it. -> { code, lines }
 export async function openFlip(name, { root, repo, base = 'main', dryRun = false, day = localDay(), record = readRecord(), issues = [], gh = 'gh' }) {
   const out = [];
   if (git(root, ['status', '--porcelain']).trim()) return { code: 1, lines: [`${root} has uncommitted changes: commit or set them aside first. Nothing made.`] };
   git(root, ['fetch', '-q', 'origin']);
   const branch = branchFor(name);
-  const local = (() => { try { git(root, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`]); return true; } catch { return false; } })();
-  const remote = git(root, ['ls-remote', '--heads', 'origin', branch]).trim() !== '';
-  if (local || remote) return { code: 1, lines: [`${branch} already exists${local ? ' here' : ''}${local && remote ? ' and' : ''}${remote ? ' on origin' : ''}: its PR is the one to merge. Nothing made.`] };
   const text = git(root, ['show', `origin/${base}:${REGISTRY_PATH}`]);
   const now = await rowsOf(text);
   const c = graduation(record, issues, { day, rows: now }).due.find((d) => d.name === name);
   if (!c) return { code: 1, lines: [`${name} is not due on origin/${base}: graduation.mjs check lists what is. Nothing made.`] };
+  const body = prBody(c, { host: record.host, repo, day });
+  if (git(root, ['ls-remote', '--heads', 'origin', branch]).trim() !== '') {
+    const prs = JSON.parse(execFileSync(gh, ['pr', 'list', '--repo', repo, '--head', branch, '--state', 'all', '--json', 'url'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) || '[]');
+    if (prs.length) return { code: 1, lines: [`${branch} already has a PR, ${prs[0].url}: that is the one to merge. Nothing made.`] };
+    if (dryRun) return { code: 0, lines: [`${branch} is on origin with no PR; not opened (--dry-run). The PR body would be:`, '', body] };
+    return { code: 0, lines: [`${branch} is on origin with no PR, so its PR is opened from it`, `opened ${createPr(gh, { repo, base, branch, name, body })}`] };
+  }
+  const local = (() => { try { git(root, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`]); return true; } catch { return false; } })();
+  if (local) { git(root, ['branch', '-D', branch]); out.push(`${branch} was only here, left by an earlier open: made again`); }
   const flipped = flipRegistry(text, name);
   const after = await rowsOf(flipped);
   const row = after.find((r) => r.name === name);
   const bad = registryProblems(after);
   if (row?.default !== 'on' || row?.isNew !== false || bad.length) return { code: 1, lines: [`the flipped registry does not read: ${bad.join('; ') || `${name} reads default ${row?.default}, isNew ${row?.isNew}`}. Nothing made.`] };
   const tmp = mkdtempSync(join(tmpdir(), 'desk-graduate-'));
+  let made = false;
   try {
     git(root, ['worktree', 'add', '-q', '-b', branch, tmp, `origin/${base}`]);
     writeFileSync(join(tmp, REGISTRY_PATH), flipped);
@@ -148,19 +156,22 @@ export async function openFlip(name, { root, repo, base = 'main', dryRun = false
     writeFileSync(log, addChangelog(existsSync(log) ? readFileSync(log, 'utf8') : '# Changelog\n', changelogLine(c.row, day)));
     git(tmp, ['add', REGISTRY_PATH, CHANGELOG_PATH]);
     git(tmp, ['commit', '-q', '-m', prTitle(name)]);
+    made = true;
     out.push(`committed ${prTitle(name)} on ${branch}`);
   } finally {
     try { git(root, ['worktree', 'remove', '--force', tmp]); } catch { rmSync(tmp, { recursive: true, force: true }); }
+    // A commit that failed leaves no half-made branch behind.
+    if (!made) try { git(root, ['branch', '-D', branch]); } catch { /* never made */ }
   }
-  const body = prBody(c, { host: record.host, repo, day });
   if (dryRun) return { code: 0, lines: [...out, `not pushed (--dry-run). The PR body would be:`, '', body] };
   git(root, ['push', '-q', '-u', 'origin', branch]);
   out.push(`pushed ${branch}`);
-  const url = execFileSync(gh, ['pr', 'create', '--repo', repo, '--base', base, '--head', branch, '--title', prTitle(name), '--label', LABEL, '--body', body],
-    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  out.push(`opened ${url}`);
+  out.push(`opened ${createPr(gh, { repo, base, branch, name, body })}`);
   return { code: 0, lines: out };
 }
+
+const createPr = (gh, { repo, base, branch, name, body }) => execFileSync(gh, ['pr', 'create', '--repo', repo, '--base', base, '--head', branch, '--title', prTitle(name), '--label', LABEL, '--body', body],
+  { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 // The serious issues of `repo`, open and closed, or { error }.
 export function seriousIssues(repo, gh = 'gh') {

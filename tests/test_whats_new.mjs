@@ -54,13 +54,18 @@ const rows = [
   { name: 'a-new', where: 'machine', what: 'another new thing', shipped: '2026-12-02', default: 'off', isNew: true },
 ];
 t('never opened: every setting is listed, newest first, then by name', W.newRows({}, rows).map((r) => r.name), ['a-new', 'b-new', 'old-one']);
-t('opened before: only what shipped on or after that day', W.newRows({ opened: '2026-12-02', seen: {} }, rows).map((r) => r.name), ['a-new', 'b-new']);
-t('a seen setting is not listed', W.newRows({ opened: '2026-11-01', seen: { 'a-new': '2026-12-03' } }, rows).map((r) => r.name), ['b-new']);
-t('no record reads as never opened', W.readSeen(SEEN), { opened: null, seen: {} });
+t('opened before: only what was not in the registry then', W.newRows({ opened: '2026-12-02', known: ['old-one'], seen: {} }, rows).map((r) => r.name), ['a-new', 'b-new']);
+t('a setting an update brings after the view was opened is listed, though it shipped before that day', W.newRows({ opened: '2026-12-05', known: ['old-one', 'a-new'], seen: {} }, rows).map((r) => r.name), ['b-new']);
+t('a seen setting is not listed', W.newRows({ opened: '2026-11-01', known: ['old-one'], seen: { 'a-new': '2026-12-03' } }, rows).map((r) => r.name), ['b-new']);
+t('a record with no known list lists every unseen setting', W.newRows({ opened: '2026-12-05', seen: { 'a-new': '2026-12-03' } }, rows).map((r) => r.name), ['b-new', 'old-one']);
+t('no record reads as never opened', W.readSeen(SEEN), { opened: null, known: null, seen: {} });
 writeFileSync(SEEN, '{not json');
-t('an unreadable record reads as never opened', W.readSeen(SEEN), { opened: null, seen: {} });
-W.markOpened(SEEN, '2026-12-01'); W.markSeen(SEEN, 'a-new', '2026-12-03');
-t('markOpened and markSeen keep each other', W.readSeen(SEEN), { opened: '2026-12-01', seen: { 'a-new': '2026-12-03' } });
+t('an unreadable record reads as never opened', W.readSeen(SEEN), { opened: null, known: null, seen: {} });
+W.markOpened(SEEN, '2026-12-01', rows.slice(0, 1)); W.markSeen(SEEN, 'a-new', '2026-12-03');
+t('markOpened and markSeen keep each other', W.readSeen(SEEN), { opened: '2026-12-01', known: ['old-one'], seen: { 'a-new': '2026-12-03' } });
+W.markOpened(SEEN, '2026-12-04', rows);
+t('a later open adds the settings there are then', W.readSeen(SEEN).known, ['old-one', 'b-new', 'a-new']);
+t('and the next look lists nothing but what comes after', W.newRows(W.readSeen(SEEN), [...rows, { ...rows[0], name: 'late', shipped: '2026-11-15' }]).map((r) => r.name), ['late']);
 
 const listed = W.withValues(rows.slice(0, 2), (n) => ({ value: n === 'b-new' ? 'on' : 'off', source: n === 'b-new' ? 'machine config' : 'default' }));
 const parts = whatsNewParts(listed, { since: '2026-12-01' });
@@ -157,11 +162,11 @@ t('the row stays listed for the rest of the session', S.frame().some((l) => l.sl
 await S.press('o');
 t('o again: already on', S.frame().includes('person-use is already on here.'), true);
 S.done();
-// The next look lists only what shipped since today.
-const since = BEHAVIOURS.filter((b) => b.shipped >= TODAY && !(b.name in W.readSeen(SEEN).seen)).map((b) => b.name);
+// Opening the view knew every setting there is, so the next look lists none of them.
+t('opening it records every setting there is as known', W.readSeen(SEEN).known, BEHAVIOURS.map((b) => b.name));
 const after = deskQ('whats-new').out.split('\n');
-t('the next look lists only what shipped on or after the day it was opened', BEHAVIOURS.filter((b) => after.some((l) => l.startsWith(`  ${b.name} `))).map((b) => b.name), since);
-t('and says since when', after[2] === `Behaviour settings shipped since you last looked, on ${TODAY}.` || after[2] === `Nothing new since you last looked, on ${TODAY}.`, true);
+t('the next look lists no setting that was there when it was opened', BEHAVIOURS.filter((b) => after.some((l) => l.startsWith(`  ${b.name} `))).map((b) => b.name), []);
+t('and says since when', after[2], `Nothing new since you last looked, on ${TODAY}.`);
 t('no stray backup beside the record', existsSync(`${SEEN}.bak`), false);
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

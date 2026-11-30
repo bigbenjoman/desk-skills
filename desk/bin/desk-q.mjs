@@ -157,6 +157,7 @@ import {
 } from './desk-q-model.mjs';
 import { behaviourOf } from './behaviours.mjs';
 import {
+  alreadyOn,
   detailText,
   markOpened,
   newRows,
@@ -926,7 +927,7 @@ export function interactive({
     const r = x?.setting;
     if (!r) return;
     if (saving) { msg = 'Still saving the last change.'; return; }
-    if (r.value === 'on' && r.source === 'machine config') { msg = `${r.name} is already on here.`; return; }
+    try { const on = alreadyOn(r.name); if (on) { msg = on; return; } } catch (e) { msg = `Not turned on: ${describeCrash(e)}`; return; }
     saveStarted();
     msg = 'Saving…';
     deskEnvRun(optInArgs(r.name), (res) => {

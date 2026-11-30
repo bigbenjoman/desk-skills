@@ -4,9 +4,10 @@
 // with `desk-q whats-new` and turns one on with `desk-q whats-new on <setting>`.
 //
 // The record is one file per computer, <desk home>/whats-new.json:
-//   { "opened": "<YYYY-MM-DD the view was last opened>", "seen": { "<setting>": "<YYYY-MM-DD>" } }
-// A setting is listed while it is not seen and shipped on or after the day the view was last opened
-// (every setting, before it was ever opened). Opting in marks it seen.
+//   { "opened": "<YYYY-MM-DD the view was last opened>", "known": ["<setting>", …], "seen": { "<setting>": "<YYYY-MM-DD>" } }
+// `known` is every registry setting there was when the view was last opened. A setting is listed while it
+// is neither seen nor known (every unseen setting, before the view was ever opened), so one an update
+// brings later is listed whatever day it shipped. Opting in marks it seen.
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,26 +19,40 @@ import { localDay, profileValue, readProfile } from './machine.mjs';
 
 export const whatsNewFile = () => join(deskHome(), 'whats-new.json');
 
-// The record, with anything unreadable read as never opened and nothing seen. -> { opened, seen }
+// The record, with anything unreadable read as never opened and nothing seen. -> { opened, known, seen }
+// `known` is null where no open recorded it.
 export function readSeen(file = whatsNewFile()) {
   let j = null;
   try { j = JSON.parse(readFileSync(file, 'utf8')); } catch { /* none yet */ }
   const day = (s) => (/^\d{4}-\d{2}-\d{2}$/.test(String(s ?? '')) ? s : null);
   const seen = j?.seen && typeof j.seen === 'object' ? Object.fromEntries(Object.entries(j.seen).filter(([, d]) => day(d))) : {};
-  return { opened: day(j?.opened), seen };
+  const known = Array.isArray(j?.known) ? j.known.filter((n) => typeof n === 'string') : null;
+  return { opened: day(j?.opened), known, seen };
 }
-const writeSeen = (file, s) => writeJsonAtomic(file, { opened: s.opened, seen: s.seen });
-// The view opened on `day`: the next open lists only what shipped since.
-export const markOpened = (file = whatsNewFile(), day = localDay()) => writeSeen(file, { ...readSeen(file), opened: day });
+const writeSeen = (file, s) => writeJsonAtomic(file, { opened: s.opened, ...(s.known ? { known: s.known } : {}), seen: s.seen });
+// The view opened on `day` with the registry `rows`: the next open lists only settings not among them.
+export const markOpened = (file = whatsNewFile(), day = localDay(), rows = BEHAVIOURS) => {
+  const s = readSeen(file);
+  writeSeen(file, { ...s, opened: day, known: [...new Set([...(s.known ?? []), ...rows.map((r) => r.name)])] });
+};
 export const markSeen = (file = whatsNewFile(), name, day = localDay()) => {
   const s = readSeen(file);
   writeSeen(file, { ...s, seen: { ...s.seen, [name]: day } });
 };
 
-// The registry rows to list, newest first: not seen, and shipped on or after `opened`.
-export function newRows({ opened = null, seen = {} } = {}, rows = BEHAVIOURS) {
-  return rows.filter((r) => !(r.name in seen) && (opened == null || r.shipped >= opened))
+// The registry rows to list, newest first: neither seen nor known when the view was last opened.
+export function newRows({ known = null, seen = {} } = {}, rows = BEHAVIOURS) {
+  const was = new Set(known ?? []);
+  return rows.filter((r) => !(r.name in seen) && !was.has(r.name))
     .sort((a, b) => b.shipped.localeCompare(a.shipped) || a.name.localeCompare(b.name));
+}
+
+// Where `name` already reads on from this computer's machine profile, marks it seen and says so; else
+// null, and the write is still to do. desk-q's o key and `desk-q whats-new on` both ask this first.
+export function alreadyOn(name, { file = whatsNewFile(), day = localDay() } = {}) {
+  if (machineBehaviour(name).value !== 'on' || profileValue(readProfile(machineProfilePath()), name) !== 'on') return null;
+  markSeen(file, name, day);
+  return `${name} is already on here.`;
 }
 
 // Each listed row with its value on this computer (machineBehaviour): -> [{ ...row, value, source }]
@@ -73,10 +88,8 @@ export function optInResult(name, r, { profile = machineProfilePath(), file = wh
 export function optIn(name, { day = localDay() } = {}) {
   const row = behaviourOf(name);
   if (!row) return { ok: false, said: `${name} is not a behaviour setting. Settings: ${BEHAVIOURS.map((b) => b.name).join(', ')}.` };
-  if (machineBehaviour(name).value === 'on' && profileValue(readProfile(machineProfilePath()), name) === 'on') {
-    markSeen(whatsNewFile(), name, day);
-    return { ok: true, said: `${name} is already on here.` };
-  }
+  const on = alreadyOn(name, { day });
+  if (on) return { ok: true, said: on };
   let r;
   try { r = { code: 0, out: execFileSync(process.execPath, [DESK_ENV, ...optInArgs(name)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }), err: '' }; }
   catch (e) { r = { code: e.status ?? 1, out: String(e.stdout ?? ''), err: String(e.stderr ?? e.message) }; }

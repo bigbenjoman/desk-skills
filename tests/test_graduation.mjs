@@ -46,8 +46,8 @@ const issues = [
   { number: 3, body: 'see job-tokens-extra', labels: [{ name: 'serious' }] },
   { number: 4, body: 'Stall with `borrow-idle` on', labels: [{ name: 'serious' }, { name: 'bug' }] },
 ];
-t('a serious issue whose body names the setting counts', G.seriousNaming(issues, 'job-tokens').map((i) => i.number), [1]);
-t('a display issue does not, nor a longer name', G.seriousNaming(issues.slice(1, 3), 'job-tokens').length + G.seriousNaming(issues.slice(1, 2), 'borrow-idle').length, 0);
+t('a serious issue whose body contains the setting counts, inside a longer word too', G.seriousNaming(issues, 'job-tokens').map((i) => i.number), [1, 3]);
+t('a display issue does not', G.seriousNaming(issues.slice(1, 2), 'borrow-idle').length, 0);
 t('a name in backticks counts', G.seriousNaming(issues, 'borrow-idle').map((i) => i.number), [4]);
 
 // ---- AC2 the check on fixture data
@@ -60,9 +60,9 @@ t('on 6 days: held, saying how long', [g.due.length, g.held], [0, [{ name: 'job-
 g = G.graduation(record({ 'job-tokens': { since: '2026-11-01', last: '2026-12-07' } }), [], { day: DAY, rows: ROWS });
 t('not read on today: held', g.held[0].why, 'not read on today (last on 2026-12-07)');
 g = G.graduation(record({ 'job-tokens': { since: '2026-11-01', last: DAY }, 'borrow-idle': { since: '2026-11-01', last: DAY } }), issues.slice(0, 3), { day: DAY, rows: ROWS });
-t('a serious issue naming it holds it, the other is due', [g.due.map((d) => d.name), g.held], [['borrow-idle'], [{ name: 'job-tokens', why: 'serious issue #1 names it' }]]);
+t('a serious issue naming it holds it, the other is due', [g.due.map((d) => d.name), g.held], [['borrow-idle'], [{ name: 'job-tokens', why: 'serious issues #1, #3 name it' }]]);
 g = G.graduation(record({ 'job-tokens': { since: '2026-11-01', last: DAY }, 'borrow-idle': { since: '2026-11-01', last: DAY } }), issues, { day: DAY, rows: ROWS });
-t('each held one names its own serious issue', [g.due.length, g.held.map((h) => h.why).sort()], [0, ['serious issue #1 names it', 'serious issue #4 names it']]);
+t('each held one names its own serious issue', [g.due.length, g.held.map((h) => h.why).sort()], [0, ['serious issue #4 names it', 'serious issues #1, #3 name it']]);
 t('a setting that is not new is never due', G.graduation(record({ 'person-use': { since: '2026-11-01', last: DAY } }), [], { day: DAY, rows: ROWS }), { due: [], held: [] });
 
 // ---- the flip and its CHANGELOG line
@@ -106,7 +106,24 @@ const verdict = behaviourCheck({ before: ROWS, after: await rowsOf(headReg), lab
 t('with the behaviour-change label the branch passes the behaviour-change check', [verdict.ok, verdict.lines[0]], [true, 'behaviour settings in desk/bin/behaviours.mjs: job-tokens changed']);
 t('its commit changes the registry and CHANGELOG.md alone', git(root, 'show', '--name-only', '--format=', 'feat/graduate-job-tokens').trim().split('\n'), ['CHANGELOG.md', 'desk/bin/behaviours.mjs']);
 o = await G.openFlip('job-tokens', { root, repo: 'acme/desk-skills', dryRun: true, day: DAY, record: due, issues: [] });
-t('a second open finds the branch and makes nothing', [o.code, o.lines[0]], [1, 'feat/graduate-job-tokens already exists here: its PR is the one to merge. Nothing made.']);
+t('a second open makes again a branch left only here', [o.code, o.lines[0], o.lines[1]], [0, 'feat/graduate-job-tokens was only here, left by an earlier open: made again', 'committed feat(behaviours): job-tokens on by default on feat/graduate-job-tokens']);
+t('and leaves one branch with one commit on main', git(root, 'rev-list', '--count', 'main..feat/graduate-job-tokens').trim(), '1');
+// A commit that fails leaves no branch: a pre-commit hook that refuses it, in a checkout of its own.
+const hooked = join(T, 'hooked');
+git(T, 'clone', '-q', origin, hooked);
+mkdirSync(join(T, 'hooks'));
+writeFileSync(join(T, 'hooks', 'pre-commit'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+git(hooked, 'config', 'core.hooksPath', join(T, 'hooks'));
+threw = null;
+try { await G.openFlip('job-tokens', { root: hooked, repo: 'acme/desk-skills', dryRun: true, day: DAY, record: due, issues: [] }); } catch (e) { threw = !!e; }
+t('a commit that fails throws, and leaves no branch and no worktree', [threw, git(hooked, 'branch', '--list', 'feat/graduate-job-tokens').trim(), git(hooked, 'worktree', 'list').trim().split('\n').length], [true, '', 1]);
+// A branch on origin: its PR, when there is one, stops the open; with none, the PR is opened from it.
+git(root, 'push', '-q', 'origin', 'feat/graduate-job-tokens');
+const fakeGh = (prs) => { const p = join(T, `gh-${Math.random().toString(36).slice(2)}`); writeFileSync(p, `#!/bin/sh\n[ "$2" = list ] && { echo '${JSON.stringify(prs)}'; exit 0; }\n[ "$2" = create ] && { echo https://github.com/acme/desk-skills/pull/9; exit 0; }\nexit 1\n`, { mode: 0o755 }); return p; };
+o = await G.openFlip('job-tokens', { root, repo: 'acme/desk-skills', day: DAY, record: due, issues: [], gh: fakeGh([]) });
+t('a branch on origin with no PR gets its PR opened from it', [o.code, o.lines], [0, ['feat/graduate-job-tokens is on origin with no PR, so its PR is opened from it', 'opened https://github.com/acme/desk-skills/pull/9']]);
+o = await G.openFlip('job-tokens', { root, repo: 'acme/desk-skills', day: DAY, record: due, issues: [], gh: fakeGh([{ url: 'https://github.com/acme/desk-skills/pull/9' }]) });
+t('a branch whose PR exists makes nothing, naming the PR', [o.code, o.lines[0]], [1, 'feat/graduate-job-tokens already has a PR, https://github.com/acme/desk-skills/pull/9: that is the one to merge. Nothing made.']);
 o = await G.openFlip('borrow-idle', { root, repo: 'acme/desk-skills', dryRun: true, day: DAY, record: due, issues: [] });
 t('a setting that is not due makes nothing', [o.code, o.lines[0]], [1, 'borrow-idle is not due on origin/main: graduation.mjs check lists what is. Nothing made.']);
 writeFileSync(join(root, 'stray.txt'), 'x');
