@@ -403,10 +403,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return run;
   }
 
-  async function loadAll() {
+  async function loadAll(now = Date.now()) {
     const Q = await import('./desk-q-model.mjs');
     E.forgetReads();
-    return { Q, all: Q.loadRepos(Date.now()) };
+    return { Q, all: Q.loadRepos(now) };
   }
 
   // What a write runs, from desk's state read in its turn: { args, shown, at } or { refuse }.
@@ -558,10 +558,13 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     // slug may hold a space), so any id no repo has is a 404 rather than a pattern's 400.
     if (!id || id.length > 300) return refuse(res, 400, 'repo', 'That is not a repo.');
     try {
-      const { Q, all } = await loadAll();
+      // One time for the load and the page, so the header's done figure (loadRepos) and the Done rows
+      // (queuePageJson) judge "today" at the same instant.
+      const now = clock();
+      const { Q, all } = await loadAll(now);
       const r = Q.repoPlace(all, id);
       if (!r) return refuse(res, 404, 'repo', 'That is not a configured repo or batch.');
-      return send(res, 200, Q.queuePageJson(r, { now: clock() }));
+      return send(res, 200, Q.queuePageJson(r, { now }));
     } catch (e) { console.error(`desk-ui: queue: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 
