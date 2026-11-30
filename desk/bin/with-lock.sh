@@ -187,8 +187,11 @@ esac
 # The record is this wrapper's, named by its pid, whichever process ends up running the command.
 export DESK_RUN_RECORD="$$"
 # A measured run's locked-run.mjs hands fd 9 on to the command only when this shell holds it (flock).
+# A run outside its class's slots (the express lane, or a job token) says so for its record.
+unset DESK_RUN_POOL
 run_cmd() {
   if [ -n "${measure[*]+x}" ] && { : >&9; } 2>/dev/null; then export DESK_RUN_FD9=1; else unset DESK_RUN_FD9; fi
+  [ -z "${lane:-}" ] || export DESK_RUN_POOL="$lane"
   exec ${measure[@]+"${measure[@]}"} "$@"
 }
 # An autopilot worker's test run keeps its temporary files on disk, never in a tmpfs /tmp: its TMPDIR is
@@ -263,7 +266,7 @@ if [ "$name" = light ] && [ "$(node "$here/job-token.mjs" lever 2>/dev/null)" = 
   token="$(node "$here/job-token.mjs" take --pid "$$" --worktree "$(pwd -P)" --as with-lock.sh ${timeout:+--timeout "$timeout"} -- "$*" </dev/null)"
   case $? in
     0) if [ -n "$token" ]; then
-         export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$((SECONDS - t0))"
+         export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$((SECONDS - t0))" DESK_RUN_POOL=job
          # Given back before run.sh's suites ask for theirs. A release that fails leaves it held by this
          # pid, run.sh once it execs, where a suite could wait on it until run.sh ends: so run.sh then
          # takes none, and runs in the light slot below, as with the row off.

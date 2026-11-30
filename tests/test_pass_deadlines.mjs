@@ -1,7 +1,7 @@
 // suite: pass phase: deadlines (each wait a ticket is in, with its deadline, escalated once past it)
 // layer: L1
 import { runPhase } from '../desk/bin/pass/run-phase.mjs';
-import { decideDeadlines, nextWaits, waitsOf, liveTestRun, WAITS, EVIDENCE_PROGRESS_MS, BASE_RED_MS, baseRedWait, OUTAGE_MS, outageWait } from '../desk/bin/pass/deadlines.mjs';
+import { decideDeadlines, nextWaits, waitsOf, WAITS, EVIDENCE_PROGRESS_MS, BASE_RED_MS, baseRedWait, OUTAGE_MS, outageWait } from '../desk/bin/pass/deadlines.mjs';
 import { SUITE_WAIT_CEILING_MS } from '../desk/bin/pass/shared.mjs';
 import { deciderItems } from '../desk/bin/decider.mjs';
 import { UNKNOWN_LIMIT_MS } from '../desk/bin/undraft.mjs';
@@ -383,18 +383,21 @@ t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
   const over = pass([k], 130, { testRuns: [queued('41-1', 5), holder] });
   t('AC4 past it, one lock-wait overrun line names the ticket and the run holding the lock', j(over.waits),
     j([`K: LOCK WAIT OVERRUN — its test run has waited 125 minutes for its lock, since ${at(5)}, past its 120-minute queue deadline, held by H (tsc, pid 9). Desk leaves it waiting`]));
-  t('AC4 the worker is not stopped, nothing goes to the person, and it still counts as live', j([over.actions.some((x) => !['set', 'report'].includes(x.type)), over.lines, liveTestRun(k)]), j([false, [], true]));
+  t('AC4 the worker is not stopped, nothing goes to the person, and its lock wait stays open', j([over.actions.some((x) => !['set', 'report'].includes(x.type)), over.lines, k.waits.lock_wait.escalated]), j([false, [], at(130)]));
   t('AC4 and the line is said once', pass([k], 140, { testRuns: [queued('41-1', 5), holder] }).waits.length, 0);
+  const lightWait = (holderPool) => waitsOf(running('K'), at(10), null, null, [queued('41-1', 5, { cls: 'light', pool: 'light' }),
+    runningRec('8-1', 0, { ticket: 'E', worktree: '/w/E', pid: 8, cls: 'light', pool: holderPool })]).lock_wait.holders;
+  t('AC4 a run in another pool of its class (the express lane, a job token) is not named as holding its lock', [lightWait('light'), lightWait('express'), lightWait('job')], [['E (light, pid 8)'], [], []]);
   t('AC4 with no run record holding the lock, the line says so', /held by no run with a run record/.test(pass([running('L')], 130, { testRuns: [queued('5-1', 5, { ticket: 'L' })] }).waits[0]), true);
 
   const granted = pass([k], 141, { testRuns: [runningRec('41-1', 141), holder] });
   t('AC2 granted, the run is running with its running deadline, and the lock wait ends', j([k.waits, granted.waits]),
     j([{ test_run: { since: at(141), deadline: at(186), escalate_to: 'log', run: '41-1', cls: 'test' } }, []]));
-  t('AC2 a running run inside its deadline counts as live', liveTestRun(k), true);
+  t('AC2 a running run inside its deadline is not marked overrun', k.waits.test_run.escalated ?? null, null);
   const hung = pass([k], 187, { testRuns: [runningRec('41-1', 141), holder] });
   t('AC5 past its running deadline, one test overrun line', j(hung.stalled),
-    j([`K: TEST OVERRUN — its test run (bash tests/run.sh) has run 46 minutes, since ${at(141)}, past its 45-minute running deadline, so its worker no longer counts as live for the restart check. Desk leaves it running`]));
-  t('AC5 and the worker no longer counts as live for the restart check, and is not stopped', j([liveTestRun(k), hung.actions.some((x) => !['set', 'report'].includes(x.type))]), j([false, false]));
+    j([`K: TEST OVERRUN — its test run (bash tests/run.sh) has run 46 minutes, since ${at(141)}, past its 45-minute running deadline, so it is marked overrun for the restart check. Desk leaves it running`]));
+  t('AC5 and its stored wait is marked overrun for the restart check, and the worker is not stopped', j([k.waits.test_run.escalated, hung.actions.some((x) => !['set', 'report'].includes(x.type))]), j([at(187), false]));
   t('AC5 said once', pass([k], 200, { testRuns: [runningRec('41-1', 141), holder] }).stalled.length, 0);
   const ended = pass([k], 201, { testRuns: [holder] });
   t('AC3 a run closed by its wrapper leaves no wait and nothing to say', j([k.waits, ended.waits, ended.closed]), j([null, [], []]));

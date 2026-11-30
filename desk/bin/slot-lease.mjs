@@ -96,19 +96,8 @@ const waitNow = (cls, pid, waited, broker = brokerMode()) => waitFields({ cls, w
 
 // The run's record (test-runs.mjs): queued as wrapper `pid` starts to wait for `cls`'s lock, running `words`,
 // with its queue deadline from gate-report.mjs's exports `report`; closed as gave-up `waited` seconds in.
-// A record that cannot be written never holds the run up.
-function recordQueued(cls, pid, words, report) {
-  if (!TR.RECORDED.includes(cls)) return;
-  try {
-    let start = null;
-    try { start = startsOf([pid]).get(pid) ?? null; } catch { /* unread */ }
-    TR.queued({ pid, cls, ticket: process.env.DESK_EXIT_KEY || null, worktree: worktree(), cmd: words.join(' '), start, ms: TR.queueMsNow(report) });
-  } catch { /* the record is a measurement */ }
-}
-function recordGaveUp(cls, pid, waited) {
-  if (!TR.RECORDED.includes(cls)) return;
-  try { TR.closed({ wrapper: pid, outcome: 'gave-up', secs: waited }); } catch { /* the record is a measurement */ }
-}
+const recordQueued = (cls, pid, words, report) => TR.queueWait({ cls, pid, cmd: words.join(' '), worktree: worktree(), report, startsOf });
+const recordGaveUp = (cls, pid, waited) => TR.gaveUp({ cls, pid, secs: waited });
 
 // Logs a queued, grant or gave-up line for a run that waited on the lock files, not a lease: the slot
 // kind is off, or a shadow lease failed. A grant line names `release`, the release this runs from. A

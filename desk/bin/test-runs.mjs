@@ -5,7 +5,8 @@
 //   <lease dir>/test-runs/closed/<id>.json            a run that ended: exited, gave up, or orphaned
 //
 // A record: { id, ticket (the worker's DESK_EXIT_KEY, or null), worktree, cls (test, tsc, lint or
-// light), cmd, pid (the process that holds it: the wrapper while it waits, the run's owner while it
+// light), pool (the slots it waits for or holds: leases.mjs SLOTS of its class, or express for the light
+// lock's express lane, job for a job token), cmd, pid (the process that holds it: the wrapper while it waits, the run's owner while it
 // runs), start (that process's start time, admit-ledger.mjs startStamp, or null), state (queued,
 // running or closed), queued_at, queue_deadline, started_at, run_deadline, closed_at, code, secs,
 // outcome (exited, gave-up or orphaned) }, times as ISO strings.
@@ -21,8 +22,8 @@
 // deadline (minutes)", else RUN_DEFAULT_MS. Nothing here ever stops a run: the deadlines are read.
 import { mkdirSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { writeJsonAtomic } from './dir-lock.mjs';
-import { leaseDir, logFile } from './leases.mjs';
+import { alive, writeJsonAtomic } from './dir-lock.mjs';
+import { SLOTS, leaseDir, logFile } from './leases.mjs';
 
 const MIN = 60_000;
 export const QUEUE_DEFAULT_MS = 120 * MIN;
@@ -92,22 +93,39 @@ function openOf(pid, start, dir, now) {
 
 // Records wrapper `pid`'s run of `cls` as queued, with its queue deadline `ms` from `now`: { ticket,
 // worktree, cmd, start (the wrapper's start time) }. A run already queued keeps its record. -> the record.
-export function queued({ pid, cls, ticket = null, worktree = null, cmd = '', start = null, ms = QUEUE_DEFAULT_MS, now = Date.now(), dir = leaseDir() }) {
+export function queued({ pid, cls, pool = null, ticket = null, worktree = null, cmd = '', start = null, ms = QUEUE_DEFAULT_MS, now = Date.now(), dir = leaseDir() }) {
   const was = openOf(pid, start, dir, now);
   if (was) return was;
   return write(openFile(pid, dir), {
-    id: `${pid}-${now}`, ticket, worktree, cls, cmd: String(cmd).slice(0, 160), wrapper: pid, wrapper_start: start, pid, start,
+    id: `${pid}-${now}`, ticket, worktree, cls, pool: pool ?? SLOTS[cls] ?? null, cmd: String(cmd).slice(0, 160), wrapper: pid, wrapper_start: start, pid, start,
     state: 'queued', queued_at: iso(now), queue_deadline: iso(now + ms),
   });
 }
 
+// A wrapper's wait, as the lock clients record it (slot-lease.mjs for a slot, job-token.mjs for a job
+// token): wrapper `pid`'s `cls` run of `cmd` in `worktree` queued for the worker DESK_EXIT_KEY names,
+// with its queue deadline from `report` (gateReport) and the wrapper's start time from `startsOf` (a Map
+// pid -> start); and closed as gave-up `secs` in. A record that cannot be written never holds the run up.
+export function queueWait({ cls, pool = null, pid, cmd = '', worktree = null, report = null, startsOf = null }) {
+  if (!RECORDED.includes(cls)) return;
+  try {
+    let start = null;
+    try { start = startsOf?.([pid]).get(pid) ?? null; } catch { /* unread */ }
+    queued({ pid, cls, pool, ticket: process.env.DESK_EXIT_KEY || null, worktree, cmd, start, ms: queueMsNow(report) });
+  } catch { /* the record is a measurement */ }
+}
+export function gaveUp({ cls, pid, secs }) {
+  if (!RECORDED.includes(cls)) return;
+  try { closed({ wrapper: pid, outcome: 'gave-up', secs }); } catch { /* the record is a measurement */ }
+}
+
 // Records wrapper `wrapper`'s run as running, owned by `pid` (whose start time is `start`), with its
 // running deadline `ms` from `now`. A run never queued gets its record here. -> the record.
-export function running({ wrapper, pid, start = null, cls, ticket = null, worktree = null, cmd = '', ms = RUN_DEFAULT_MS, now = Date.now(), dir = leaseDir() }) {
+export function running({ wrapper, pid, start = null, cls, pool = null, ticket = null, worktree = null, cmd = '', ms = RUN_DEFAULT_MS, now = Date.now(), dir = leaseDir() }) {
   const was = openOf(wrapper, pid === wrapper ? start : null, dir, now);
   return write(openFile(wrapper, dir), {
     ...(was ?? { id: `${wrapper}-${now}`, wrapper, wrapper_start: pid === wrapper ? start : null, queued_at: null, queue_deadline: null }),
-    ticket: was?.ticket ?? ticket, worktree: was?.worktree ?? worktree, cls: was?.cls ?? cls, cmd: String(was?.cmd ?? cmd).slice(0, 160),
+    ticket: was?.ticket ?? ticket, worktree: was?.worktree ?? worktree, cls: was?.cls ?? cls, pool: pool ?? was?.pool ?? SLOTS[was?.cls ?? cls] ?? null, cmd: String(was?.cmd ?? cmd).slice(0, 160),
     pid, start, state: 'running', started_at: iso(now), run_deadline: iso(now + ms),
   });
 }
@@ -139,7 +157,7 @@ export function openRuns({ dir = leaseDir(), isAlive = null, startsOf = null } =
   const recs = names.map((n) => readJson(join(openDir(dir), n))).filter((r) => r && r.id && Number.isInteger(r.pid));
   let starts = null;
   try { starts = startsOf ? startsOf(recs.filter((r) => r.start).map((r) => r.pid)) : null; } catch { /* unread: by pid alone */ }
-  const live = isAlive ?? ((p) => { try { process.kill(p, 0); return true; } catch (e) { return e.code === 'EPERM'; } });
+  const live = isAlive ?? alive;
   return recs.map((r) => ({ ...r, alive: live(r.pid) && (!r.start || !starts || !starts.has(r.pid) || starts.get(r.pid) === r.start) }));
 }
 

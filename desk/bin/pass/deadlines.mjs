@@ -41,9 +41,10 @@
 //                 another wait's deadline.
 //   lock_wait    a running worker's test run queued for its lock (its run record, test-runs.mjs), with
 //                 the queue deadline the record holds. Past it, one line names the ticket and the runs
-//                 holding the lock; the worker is left waiting, and still counts as live (liveTestRun).
+//                 holding the lock; the worker is left waiting.
 //   test_run     a running worker's test run that runs, with the running deadline its record holds. Past
-//                 it, one line says so, and the worker no longer counts as live for the restart check.
+//                 it, one line says so, and the wait stays escalated: the mark a restart check reads to
+//                 stop counting the worker as live. Nothing here stops it.
 //   A run record whose process has gone with no close is closed as orphaned, and said once.
 //
 // The snapshot: { tickets (the queue's, as the pass read them for this step), at (the pass's time, ISO),
@@ -61,6 +62,7 @@ import { prStatusOf, slotWaitWords, collisionWaitWords } from '../batch-state.mj
 import { UNKNOWN_LIMIT_MS, unknownSpell, freshMergeRef } from '../undraft.mjs';
 import { mergeWords } from '../base-red.mjs';
 import { QUEUE_DEFAULT_MS, RUN_DEFAULT_MS } from '../test-runs.mjs';
+import { SLOTS } from '../leases.mjs';
 
 const MIN = 60 * 1000;
 // How long each wait may last before it escalates, and where to: the person, or a requeue. A PR with no
@@ -89,21 +91,18 @@ const MERGE_REF = /^merge ref: (.+)$/;
 // run with no ticket in its worktree.
 export const runsOf = (t, runs) => (runs ?? []).filter((r) => (r.ticket ? r.ticket === t.key
   : !!t.worktree && (r.worktree === t.worktree || String(r.worktree ?? '').startsWith(`${t.worktree}/`))));
-const POOL = Object.freeze({ test: 'heavy', tsc: 'heavy', lint: 'heavy', light: 'light' });
 const oldest = (rs, field) => [...rs].sort((a, b) => Date.parse(a[field]) - Date.parse(b[field]))[0] ?? null;
 // How a run is named in a line: its ticket, else its worktree's folder, with its class and pid.
 const runName = (r) => `${r.ticket ?? (basename(String(r.worktree ?? '')) || 'a run')} (${r.cls}, pid ${r.pid})`;
-// The live runs holding the lock queued run `r` waits for: every running record in its pool.
-const holdersOf = (r, runs) => runs.filter((x) => x.alive && x.state === 'running' && x.id !== r.id && POOL[x.cls] === POOL[r.cls]);
+// The live runs holding the lock queued run `r` waits for: every running record in its pool (a record
+// from before records named one is in its class's).
+const poolOf = (x) => x.pool ?? SLOTS[x.cls];
+const holdersOf = (r, runs) => runs.filter((x) => x.alive && x.state === 'running' && x.id !== r.id && poolOf(x) === poolOf(r));
 // A record's deadline as ms from `since`, or `dflt` where it does not read.
 const spanMs = (since, deadline, dflt) => {
   const ms = Date.parse(deadline) - Date.parse(since);
   return Number.isFinite(ms) && ms > 0 ? ms : dflt;
 };
-// Whether ticket `t`'s worker counts as live for the restart check from its run records: a run queued
-// for its lock, inside its queue deadline or past it, or a run inside its running deadline. A run past
-// its running deadline does not count.
-export const liveTestRun = (t) => !!t?.waits?.lock_wait || (!!t?.waits?.test_run && !t.waits.test_run.escalated);
 
 // What ticket `t` waits on at `at`: { <on>: { id (what identifies that wait), since (where another step
 // first saw it), ms (its deadline, where not WAITS'), owner (whether another step decides when it is the person's), said (that step's
@@ -168,7 +167,7 @@ function escalation(t, on, w, said, at, info = {}) {
   }
   if (on === 'test_run') {
     return `${t.key}: TEST OVERRUN — its ${w.cls} run${info.cmd ? ` (${info.cmd})` : ''} has run ${mins} minutes, since ${w.since}, past its ${limit}-minute running deadline, ` +
-      'so its worker no longer counts as live for the restart check. Desk leaves it running';
+      'so it is marked overrun for the restart check. Desk leaves it running';
   }
   if (on === 'mergeability') {
     if (said === '') return null;

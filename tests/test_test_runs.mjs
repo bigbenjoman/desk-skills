@@ -58,6 +58,28 @@ t('a running run\'s deadline is §4 Test run deadline, else 45 minutes', [TR.run
   t('prune drops closed records past a week and closes long-dead open ones', [existsSync(old), TR.openRuns({ dir }).length], [false, 0]);
 }
 
+// ---- a lock client's wait, and the pool a record is in -----------------------------------------------
+{
+  const dir = scratch('test-runs-wait-');
+  const was = process.env.DESK_EXIT_KEY;
+  process.env.DESK_EXIT_KEY = 'J-1';
+  const prevDir = process.env.DESK_LEASE_DIR;
+  process.env.DESK_LEASE_DIR = dir;
+  TR.queueWait({ cls: 'light', pool: 'job', pid: 900, cmd: 'bash tests/run.sh', worktree: '/w/J-1', startsOf: () => new Map([[900, 's9']]) });
+  const w = TR.openRuns({ dir })[0];
+  t('AC1 a job-token wait is queued for the worker, in the job pool, with the default queue deadline', [w?.state, w?.ticket, w?.pool, w?.start, Date.parse(w?.queue_deadline) - Date.parse(w?.queued_at)], ['queued', 'J-1', 'job', 's9', 120 * MIN]);
+  TR.queueWait({ cls: 'browser', pid: 901 });
+  t('a browser wait keeps no record', TR.openRuns({ dir }).length, 1);
+  TR.gaveUp({ cls: 'light', pid: 900, secs: 12 });
+  t('a wait given up is closed as gave-up', [TR.openRuns({ dir }).length, JSON.parse(readFileSync(join(TR.runsDir(dir), 'closed', `${w?.id}.json`), 'utf8')).outcome], [0, 'gave-up']);
+  if (was == null) delete process.env.DESK_EXIT_KEY; else process.env.DESK_EXIT_KEY = was;
+  if (prevDir == null) delete process.env.DESK_LEASE_DIR; else process.env.DESK_LEASE_DIR = prevDir;
+  t('a record\'s pool is its class\'s slots', [TR.queued({ pid: 910, cls: 'lint', now: T0, dir }).pool, TR.running({ wrapper: 911, pid: 911, cls: 'light', now: T0, dir }).pool], ['heavy', 'light']);
+  TR.queued({ pid: 912, cls: 'light', now: T0, dir });
+  t('a queued run granted the express lane runs in it', TR.running({ wrapper: 912, pid: 912, cls: 'light', pool: 'express', now: T0, dir }).pool, 'express');
+  t('and one granted its own pool keeps it', TR.running({ wrapper: 910, pid: 910, cls: 'lint', now: T0, dir }).pool, 'heavy');
+}
+
 // ---- with-lock.sh, with a fake test child that exits, waits, hangs and vanishes ---------------------
 const S = scratch('test-runs-');
 const app = join(S, 'app'), locks = join(S, 'locks'), leases = join(S, 'leases');
@@ -65,7 +87,7 @@ for (const d of [app, locks, leases]) mkdirSync(d, { recursive: true });
 const env = (extra = {}) => {
   const e = { ...process.env, HOME: S, DESK_LOCK_DIR: locks, DESK_LEASE_DIR: leases, DESK_MACHINE: join(S, 'no-machine.md'), DESK_CONFIG: join(S, 'no-config.md'),
     DESK_RUN_PEAK: 'off', DESK_TEST_LOCK_SLOTS: '1', ...extra };
-  for (const k of ['DESK_LOCK_HELD', 'DESK_EXIT_KEY', 'TEST_JOB_TOKENS', 'DESK_AUTOPILOT_WORKER', 'DESK_RUN_RECORD']) if (!(k in extra)) delete e[k];
+  for (const k of ['DESK_LOCK_HELD', 'DESK_EXIT_KEY', 'TEST_JOB_TOKENS', 'DESK_AUTOPILOT_WORKER', 'DESK_RUN_RECORD', 'DESK_RUN_POOL']) if (!(k in extra)) delete e[k];
   return e;
 };
 const closedRuns = () => { try { return readdirSync(join(TR.runsDir(leases), 'closed')).map((n) => JSON.parse(readFileSync(join(TR.runsDir(leases), 'closed', n), 'utf8'))); } catch { return []; } };

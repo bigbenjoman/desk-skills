@@ -82,11 +82,14 @@ export function jestWorkers(procs, root) {
 const SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGKILL: 9, SIGTERM: 15 };
 
 // The run's record (test-runs.mjs), as running and then closed, for wrapper DESK_RUN_RECORD (this
-// process where it is unset): a record that cannot be written never holds the run up.
+// process where it is unset), in the pool DESK_RUN_POOL names where with-lock.sh ran it outside its
+// class's slots: a record that cannot be written never holds the run up.
 async function runRecord(lock, ws) {
   const wrapper = Number(process.env.DESK_RUN_RECORD) || process.pid;
+  const pool = process.env.DESK_RUN_POOL || null;
   // A run its command starts under the lock again has a record of its own.
   delete process.env.DESK_RUN_RECORD;
+  delete process.env.DESK_RUN_POOL;
   try {
     const TR = await import('./test-runs.mjs');
     let cls = lock;
@@ -95,7 +98,7 @@ async function runRecord(lock, ws) {
     const E = await import('./desk-env.mjs');
     let start = null;
     try { start = (await import('./leases.mjs')).ledgerStarts([process.pid], E.psRows).get(process.pid) ?? null; } catch { /* unread */ }
-    TR.running({ wrapper, pid: process.pid, start, cls, ticket: process.env.DESK_EXIT_KEY || null, worktree: process.cwd(), cmd: ws.join(' '), ms: TR.runMs(E.configValue) });
+    TR.running({ wrapper, pid: process.pid, start, cls, pool, ticket: process.env.DESK_EXIT_KEY || null, worktree: process.cwd(), cmd: ws.join(' '), ms: TR.runMs(E.configValue) });
     return (code, secs) => { try { TR.closed({ wrapper, code, secs }); } catch { /* the record is a measurement */ } };
   } catch { return null; }
 }
