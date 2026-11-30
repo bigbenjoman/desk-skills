@@ -155,8 +155,11 @@ export function conflictFilesIn(o) {
 // it was read against; a red-checks try the checks it was sent for (and, as `own`, those failing tests
 // of the PR's own where the base is red too), and a feedback try on an outside
 // reviewer's review that reviewer, so a try failed while the base was red on those checks, or while that
-// reviewer was down, can be given back (fix-tries.mjs refundsFor).
-export const fixTryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(f.gaps?.length ? { gaps: f.gaps } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
+// reviewer was down, can be given back (fix-tries.mjs refundsFor). Under the progress budget a try also
+// keeps the failing checks it was sent at (`failing`), so the next try's can be compared with them
+// (fix-tries.mjs budgetSpent).
+export const fixTryQuote = (f) => ({ ...tryQuote(f), ...(Array.isArray(f.failing) ? { failing: f.failing } : {}) });
+const tryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(f.gaps?.length ? { gaps: f.gaps } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
   : f.kind === 'protected' ? { paths: f.paths } : f.kind === 'renames' ? { renames: f.renames }
     : f.kind === 'conflict' && f.base_sha ? { base_sha: f.base_sha, merge_base: f.merge_base }
       : f.kind === 'checks' && f.checks?.length ? { checks: f.checks.map((c) => c.name), ...(f.checks.some((c) => c.own_tests?.length) ? { own: f.checks.filter((c) => c.own_tests?.length).map((c) => c.name) } : {}) }
