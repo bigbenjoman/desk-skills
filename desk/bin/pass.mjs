@@ -3331,7 +3331,7 @@ function pushDraft(t, { title, body, summary, refuse = () => null, fields = [] }
   const bodyFile = join(STATE, 'pr-bodies', `${t.key}.md`);
   mkdirSync(join(STATE, 'pr-bodies'), { recursive: true });
   // A GitHub-issue ticket's PR closes its issue at merge (§4 Tracker none).
-  writeFileSync(bodyFile, `${E.ticketKind(t.key).kind === 'issue' ? withCloses(body, t.key) : body}\n`);
+  writeFileSync(bodyFile, `${E.ticketPrBody(body, t.key)}\n`);
   const made = shOut('gh', ['pr', 'create', '--repo', GH_REPO, '--draft', '--base', DEFAULT_BRANCH, '--head', t.branch, '--title', subject, '--body-file', bodyFile]);
   const n = /\/pull\/(\d+)/.exec(made.out)?.[1];
   if (!made.ok || !n) return { why: `${t.branch} was pushed, but gh pr create failed (${lastLine(made.out)})` };
@@ -8477,12 +8477,11 @@ function fileEvidenceFix(g) {
     // leave one file, not one a pass.
     const file = join(EVIDENCE_DIR, `fix-${createHash('sha1').update(g.key).digest('hex').slice(0, 8)}.md`);
     // A workflow fix is small: S, in the §4 Size field, or the body's first line where there is none.
-    const sizeField = String(E.configValue('jira-size-field') ?? '').trim();
-    const sized = sizeField && !E.isNone(sizeField);
-    writeFileSync(file, sized ? body : `Size: S\n\n${body}`);
+    const sized = E.jiraSized(body, 'S');
+    writeFileSync(file, sized.body);
     // desk-jira sends a body only from inside $DESK_STATE (or the repo or a temp dir).
-    const r = shOut('desk-jira', ['create', 'Bug', summary, file, ...(sized ? [`${sizeField}=S`] : [])], { env: { ...process.env, DESK_STATE: STATE } });
-    fix = /^created ([A-Z][A-Z0-9_]*-\d+)/m.exec(r.out)?.[1];
+    const r = shOut('desk-jira', ['create', 'Bug', summary, file, ...sized.args], { env: { ...process.env, DESK_STATE: STATE } });
+    fix = E.createdJiraKey(r.out);
     if (!r.ok || !fix) {
       // Every line it printed (a lint refusal's findings sit above its last line), and the body
       // file it was given wherever those lines do not name it (a Jira field error does not).

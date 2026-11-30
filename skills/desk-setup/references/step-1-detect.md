@@ -104,7 +104,11 @@ desk-env machine detect                                 # this computer's hardwa
 How to turn what you find into rows:
 
 - **Tracker.** Ask once: does this repo use Jira? If not, write `none` in every Jira row, `none` in
-  §1 Jira email / display name / account id, and skip the Jira rounds of the interview.
+  §1 Jira email / display name / account id, and skip the Jira rounds of the interview. When this
+  changes a Tracker the config already had, run `desk-env tracker-change <old> <new>` and tell the
+  user every line it prints: how many tickets in flight came in under the old row, and that they
+  keep working (an `issue-<n>` ticket's PR still closes its issue). It prints nothing when no ticket
+  is affected.
 - **Jira credentials.** If `desk-jira where` shows no email or token, tell the user to write them
   (`CREDS` from `desk-env where`), as their own action, and wait:
 

@@ -68,13 +68,20 @@ for (const t of tickets) {
 // assignee by display name, so the owner is config §1's Jira display name. No default:
 // a wrong name would admit someone else's tickets. With config §4 Tracker `none` a ticket is either
 // a GitHub issue (`issue-<n>`), whose assignee is a GitHub login and is tested against config §1's
-// GitHub handle (logins are case-insensitive), or a plain description, which has no assignee.
+// GitHub handle (logins are case-insensitive), or a plain description, which has no assignee. A GitHub
+// issue still in flight from before the row changed to a tracker (ticketKind kind issue) is tested the
+// same way. Each owner is read only when a ticket needs it, so an unset one refuses only then.
 const noTracker = /^none\b/i.test(configValue('tracker') ?? '');
-let OWNER;
-try { OWNER = noTracker ? githubHandle() : jiraName(); } catch (e) { refuse(e.message); }
-const isOwner = (a) => (noTracker ? String(a).toLowerCase() === OWNER.toLowerCase() : a === OWNER);
-const notOurs = records.filter((r) => r.assignee && !isOwner(r.assignee));
-const ours = records.filter((r) => !r.assignee || isOwner(r.assignee));
+const byGithub = (r) => noTracker || ticketKind(r.ticket).kind === 'issue';
+const owners = {};
+const ownerFor = (github) => {
+  const k = github ? 'github' : 'jira';
+  if (!(k in owners)) { try { owners[k] = github ? githubHandle() : jiraName(); } catch (e) { refuse(e.message); } }
+  return owners[k];
+};
+const isOwnerOf = (r) => (byGithub(r) ? String(r.assignee).toLowerCase() === ownerFor(true).toLowerCase() : r.assignee === ownerFor(false));
+const notOurs = records.filter((r) => r.assignee && !isOwnerOf(r));
+const ours = records.filter((r) => !r.assignee || isOwnerOf(r));
 
 // A ticket whose Jira Repository (ticket-facts.mjs) names another repo is never built here. One
 // configured on this computer is handed to that repo when the queue is seeded (handOver); one that is
