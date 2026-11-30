@@ -180,8 +180,12 @@
 # person, unless its run started before an APPROVED review of the head or a clean verdict at it,
 # whichever is newer: that run read the PR before the approval, so its job is rerun once per head.
 # One of kind `verdict` the pass sends to a review worker (fix-tries.mjs verdictTry).
-# It NEVER undrafts, and never arms auto-merge (the platform's idea of green is not this one); an
-# armed auto-merge on a held PR, or one with feedback outstanding, is disarmed.
+# It never undrafts a child PR, and never arms auto-merge (the platform's idea of green is not this one); an
+# armed auto-merge on a held PR, or one with feedback outstanding, is disarmed. The one PR it may undraft
+# is a feature batch's promotion PR, which it owns: once green with the base gate passed at its head,
+# under §3b "Promotion owner" on and §3 pr-ready (promotion-owner.mjs). Every loop, at most once every
+# 5 minutes, it records the batch's open promotion or epic PR's owner and next step on the queue's
+# promotion, and syncs a feature base that lags past half of §3b "Promotion lag cap (hours)".
 #
 # Refuses to start unless config §3 autopilot-merge AND pr-merge-green are both `yes`, or each is `yes`
 # or `ask` and the user approved merging this batch at Stage 3 (`queue.mjs set-batch approved.merge=true`),
@@ -1089,6 +1093,22 @@ EOF_EPIC
   esac
 }
 
+# The batch's open promotion or epic PR gets one owner record and next step on the queue's promotion,
+# and a feature batch's promotion PR, which this driver owns, has its steps taken: its base synced once
+# it lags past half of §3b "Promotion lag cap (hours)", and it is taken out of draft once green with the
+# base gate passed at its head (promotion-owner.mjs, under §3b "Promotion owner"). Looked at once every
+# PROMOTION_OWNER_SECS at most, since it reads the PR and fetches.
+PROMOTION_OWNER_SECS="${MERGE_DRIVER_PROMOTION_SECS:-300}"
+promotion_owner(){
+  local stamp="$SD/promotion-owner-at" now line
+  now=$(date +%s)
+  [ "$now" -ge $(( $(cat "$stamp" 2>/dev/null || echo 0) + PROMOTION_OWNER_SECS )) ] || return 0
+  echo "$now" > "$stamp"
+  while IFS= read -r line; do [ -n "$line" ] && log "$line"; done <<EOF_OWNER
+$(DESK_QUEUE="$DESK_QUEUE" DESK_STATE="$DESK_STATE" DESK_GH_REPO="$REPO" DESK_REPO_ROOT="$DESK_REPO_ROOT" node "$DESK_RUN_BIN/promotion-owner.mjs" drive 2>&1)
+EOF_OWNER
+}
+
 # A repair nothing recorded, a person's push above all, is seen here: a head that moved on a PR the
 # driver last read DIRTY, and now reads free of it. `repaired-<n>` holds when it was seen and the
 # conflicted head. A PR GitHub has not worked out yet (UNKNOWN) keeps its mark for the next loop.
@@ -1713,6 +1733,7 @@ while true; do
   ready=$(printf '%s\n' "$list" | awk -F'\t' '$2 == "false" { print $1 "\t" $3 "\t-" }')
   epic=$(epic_pr </dev/null)
   [ -n "$epic" ] && ready="${ready:+$ready$'\n'}$epic"
+  promotion_owner </dev/null
 
   # The base is read every loop, PRs ready or not, so the record the pass reports from is current: a
   # red base takes no merge but its repair ticket's PR, which may be none this loop. A base GitHub could

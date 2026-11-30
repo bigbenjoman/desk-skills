@@ -30,6 +30,7 @@ import { runItem } from './baseline.mjs';
 import { takesFiles } from './test-scope.mjs';
 import { normaliseRollup, parseStateChecks } from './gate.mjs';
 import { baseGateRed } from './pass/base-gate.mjs';
+import { withBaseSyncLock } from './promotion-owner.mjs';
 
 const BIN = E.runBin();
 const started = new Date().toISOString();
@@ -136,7 +137,7 @@ function gate() {
   // for a build in flight: the gate runs in the background.
   const repo = E.ghRepo();
   const slot = baseSyncSlot(BASE, { repo, openPr: openPrLookup(repo), wait: E.PREVIEW_WAIT_S });
-  const s = syncBase({ path, base: BASE, branch: SOURCE, push, check: mergedTreeCheck(), slot });
+  const s = withBaseSyncLock(STATE, BASE, () => syncBase({ path, base: BASE, branch: SOURCE, push, check: mergedTreeCheck(), slot }));
   if (!s.ok) {
     if (s.reason === 'conflict' || s.reason === 'check') conflict = s.files;
     if (s.reason === 'check') treeCheck = s.check;
