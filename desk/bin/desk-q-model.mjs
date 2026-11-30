@@ -5201,15 +5201,16 @@ function repoFigures(r, needs, now, checkin) {
     jira_browse: jiraBrowseOf(r.slug),
     supervisor_off: supervisorOff(r), run_by: /** @type {any} */ (r).run?.by ?? null, no_slot_holders: slotHolders(r) };
 }
+// The ready tickets the app's "ready, no free slot" callout counts: those a worker or machine slot
+// holds (unslotted) and those a shared file's budget holds, whose holders slotHolders names in its
+// hover card. desk-q's own "ready with no free slot" stays unslotted's, slot holds alone.
+/** @param {Batch} r @returns {number} */
+const placeless = (r) => (r.batches ? r.batches.reduce((a, b) => a + placeless(b), 0)
+  : (r.rows ?? []).filter((x) => x.k === 'ready' && ['slot', 'files'].includes(startHold(r, x.t)?.kind ?? '')).length);
 // The tickets holding ready ones back on a shared file's budget (holdersOf), over every batch of the
 // repo: each holder's key, how many ready tickets it holds, most first, and its state key in the repo's
 // Queue (running, a handoff's waiting, …), null for a holder no batch of the repo lists (another batch's).
 /** @param {Batch} r @returns {{ key: string, ready: number, state: string | null }[]} */
-// The ready tickets the app's "ready, no free slot" callout counts: those a worker or machine slot
-// holds (unslotted) and those a shared file's budget holds, whose holders slotHolders names in its
-// hover card. desk-q's own "ready with no free slot" stays unslotted's, slot holds alone.
-const placeless = (r) => (r.batches ? r.batches.reduce((a, b) => a + placeless(b), 0)
-  : (r.rows ?? []).filter((x) => x.k === 'ready' && ['slot', 'files'].includes(startHold(r, x.t)?.kind ?? '')).length);
 function slotHolders(r) {
   const held = new Map(), state = new Map();
   for (const b of /** @type {any[]} */ (r.batches ?? [r])) {
