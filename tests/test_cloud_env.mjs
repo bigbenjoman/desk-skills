@@ -8,7 +8,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, versionOf, REGISTRY_MIRROR, SMOKE_FILE, SHARED_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD, NO_SETUP_LINE, defaultEnvironmentOf, defaultEnvCheck } from '../desk/bin/cloud-env.mjs';
+import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, versionOf, REGISTRY_MIRROR, SMOKE_FILE, SHARED_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD, NO_SETUP_LINE, defaultEnvironmentOf, defaultEnvCheck, cloudLoginsOf } from '../desk/bin/cloud-env.mjs';
 import { CLOUD_ENV_VAR } from '../desk/bin/cloud-worker.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { scratch } from './scratch.mjs';
@@ -173,6 +173,14 @@ t('issue-1905 AC2 a login without one is named, saying its cloud sessions run in
   [false, true, true, true]);
 t('issue-1905 AC2 a login with no settings.json is missing too', envCheck.lines[2].startsWith('MISSING claude fresh (fallback login): '), true);
 t('issue-1905 AC2 every login saved: ok', defaultEnvCheck([asLogin(saved, 'Subscription login', 'claude studia')]).ok, true);
+const fakeL = { claudeAccount: () => ({ email: null }), signInParts: (l) => ({ shell: `claude-${l.name}` }) };
+const sub = { name: 'studia', dir: saved, account: 'a@x.com' };
+const fb = { name: 'gmail', dir: unsaved, account: 'b@x.com' };
+t('issue-1905 AC2 a default Subscription lists its login and the fallback the pass starts sessions on',
+  cloudLoginsOf({ login: sub, fallback: fb }, fakeL).map((l) => [l.role, l.who, l.settings, l.shell]),
+  [['Subscription login', 'claude studia (a@x.com)', join(saved, 'settings.json'), 'claude-studia'], ['fallback login', 'claude gmail (b@x.com)', join(unsaved, 'settings.json'), 'claude-gmail']]);
+t('issue-1905 AC2 a pinned Subscription (no fallback) lists only its login, and a fallback in the same folder is listed once',
+  [cloudLoginsOf({ login: sub }, fakeL).length, cloudLoginsOf({ login: sub, fallback: { ...fb, dir: saved } }, fakeL).length], [1, 1]);
 // cloud-smoke.mjs is the smoke's own entry point: in a checkout with no GitHub origin it stops at the
 // repo lookup, before any login or cloud start, with runSmoke's message and exit 1.
 const noOrigin = repo({ 'README.md': '' });

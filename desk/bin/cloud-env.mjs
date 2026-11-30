@@ -9,7 +9,7 @@
 //                                    variable's where config §3b "Cloud environment" provides `db`, and
 //                                    the one value desk writes, DESK_CLOUD_ENV, where that row is set
 //   cloud-env.mjs default-env        whether each login desk starts cloud sessions on (the Subscription
-//                                    login and the fallback login) saved a default environment with
+//                                    login, and the fallback login for a default one) saved a default environment with
 //                                    /remote-env; exit 1 naming any that did not, as its sessions run in Default
 //   cloud-env.mjs first-start        the first `claude --cloud` start, under the repo's Subscription login
 //   cloud-env.mjs review [--pr]      whether the default branch's committed .claude/settings.json enables
@@ -410,27 +410,30 @@ async function repoContext() {
   return { E, ghRepo: r.ownerRepo, root, folder: E.repoConfigDir() };
 }
 
-// The environment `claude` runs under for this repo: its Subscription login's (desk-env subscription).
-async function loginEnv(E) {
+// This repo's resolved Subscription (desk-env subscription), its login signed in. -> { L, r }
+async function repoSubscription(E) {
   const L = await import('./logins.mjs');
   const r = E.thisRepoSubscription(L, L.readSubscriptions(E.subscriptionsPath()));
   if (!r.login) throw new Error(`cloud-env: ${r.from} names ${r.email}, which no login on this computer is signed in to; sign it in first`);
+  return { L, r };
+}
+
+// The environment `claude` runs under for this repo: its Subscription login's.
+async function loginEnv(E) {
+  const { L, r } = await repoSubscription(E);
   return { env: L.loginEnv(r.login), who: r.email ?? 'the default login', configDir: r.login.configDir ?? null };
 }
 
-// The Claude logins desk starts this repo's cloud sessions on: its Subscription login, and the machine's
-// fallback login where one is set and is another folder. -> [{ role, who, settings, shell }]
-async function cloudLogins(E) {
-  const L = await import('./logins.mjs');
-  const subs = L.readSubscriptions(E.subscriptionsPath());
-  const r = E.thisRepoSubscription(L, subs);
-  if (!r.login) throw new Error(`cloud-env: ${r.from} names ${r.email}, which no login on this computer is signed in to; sign it in first`);
-  const fb = L.fallbackOf(L.migrateLogins(subs.logins));
+// The Claude logins desk starts this repo's cloud sessions on, from its resolved Subscription `r`: its
+// login, and the fallback login only where the repo follows the default (`r.fallback`, as the pass reads
+// it). -> [{ role, who, settings, shell }]
+export function cloudLoginsOf(r, L) {
   const of = (l, role) => {
     const email = l.account ?? L.claudeAccount(l).email;
     return { role, who: `claude ${l.name}${email ? ` (${email})` : ''}`, settings: join(l.dir, 'settings.json'), shell: L.signInParts(l).shell };
   };
-  return [of(r.login, 'Subscription login'), ...(fb && fb.dir !== r.login.dir ? [of(fb, 'fallback login')] : [])];
+  const fb = r.fallback && r.fallback.dir !== r.login.dir ? [of(r.fallback, 'fallback login')] : [];
+  return [of(r.login, 'Subscription login'), ...fb];
 }
 
 const rowValues = (E, id) => { try { return E.configValues(id) ?? []; } catch { return []; } };
@@ -480,7 +483,8 @@ async function main(cmd, args) {
   }
   if (cmd === 'default-env') {
     const { E } = await repoContext();
-    const v = defaultEnvCheck(await cloudLogins(E));
+    const { L, r } = await repoSubscription(E);
+    const v = defaultEnvCheck(cloudLoginsOf(r, L));
     for (const l of v.lines) console.log(l);
     return v.ok ? 0 : 1;
   }

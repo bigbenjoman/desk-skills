@@ -31,8 +31,9 @@ held (`local` for a new config), and you say so.
    saved for the login it runs under; with none it runs in the Anthropic-hosted Default environment,
    which has no setup script. The claude.ai/code environment selector does not set it, and
    `--environment` refuses a hosted `env_` id. Run `$CE default-env`: it prints one line per login desk
-   starts this repo's cloud sessions on, the repo's Subscription login and the machine's fallback
-   login, each with its own `CLAUDE_CONFIG_DIR`. For each `MISSING` line, have the person run the
+   starts this repo's cloud sessions on, the repo's Subscription login and, where the repo's
+   Subscription follows the default, the machine's fallback login, each with its own
+   `CLAUDE_CONFIG_DIR`. For each `MISSING` line, have the person run the
    command it names in their own terminal, type `/remote-env` and pick the environment holding the
    script, then run `$CE default-env` again until every line reads `OK`.
 1b. **Cloud self-review.** Run `$CE review`. It reads the default branch's committed
