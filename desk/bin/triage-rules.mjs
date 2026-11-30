@@ -1,0 +1,180 @@
+#!/usr/bin/env node
+// The checks intake runs on a triaged ticket that need no model, run before the model reads it: a
+// ticket they settle is routed, refused or held with no model call, and one a hard lane rule places
+// has its lane set in code. triage.sh runs it first.
+//
+//   triage-rules.mjs <KEY>
+//
+// config §3b "Triage rules first" (triage-rules-first) says what it does:
+//   off      nothing: triage runs as it did before these rules
+//   shadow   the rules are read and recorded beside the model's call (the default): nothing changes
+//            what triage does, so the two can be compared before the rules act
+//   on       a verdict settles the ticket with no model call (exit 4), and a hard lane rule sets the
+//            lane and skips the lane challenge
+//
+// For a tracker key with §4 Field defaults set, `desk-jira fill-defaults` first fills each required
+// field the ticket has blank (a dry run in shadow, and where §3 jira-edit is not yes). Then the Jira
+// facts are read (ticket-facts.mjs --out) into $DESK_STATE/triage/<KEY>.rules.json, with:
+//   mode, verdict (route | refuse | hold | null), why, until (a hold's blockers), repo (a route's
+//   {slug, ghRepo, root}), hard_lane ({lane, why} or null), model_calls 0
+// and one line, "[rules] <KEY> <mode>: <verdict or none>: <why>". Exit 4 only when mode is on and a
+// verdict is set; else 0. Facts that could not be read settle nothing: the model triages it.
+//
+// The rules, in order (rulesVerdict):
+//   1. its Repository field names another repo set up for desk: route there (desk-env repoPlacement);
+//      a repo no configured repo is, or several are: refuse, saying so
+//   2. a blocking lint finding: refuse with its line, less a design finding on a canvas no worker can
+//      read (the ticket is admitted parked on it) and, for a GitHub issue or a ticket file, criteria
+//      and design findings, which /desk-admit fills from triage's draft (ticket-fill.mjs)
+//   3. a Blocks link to a ticket in no batch and not in this call (DESK_TRIAGE_PEERS) that is open, or
+//      Done with its code not on the batch's base (intake.mjs landedOn): hold until each lands. A
+//      blocker that is the person's step, or whose landing cannot be read, settles nothing
+// A ticket labelled as the person's step (labelPark) is admitted parked whatever its lint or links, so
+// only rule 1 applies to it.
+// The hard lane rules (hardLane): size L or XL, and a pending priority proposal (priority-proposal.mjs),
+// which a person settles first, are lane C.
+import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { dirname, join, resolve as resolvePath } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as E from './desk-env.mjs';
+import { labelPark, personStep, unreadCanvases, readQueue, sizePark } from './batch-state.mjs';
+import { listBatches } from './batches.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+export const RULES_EXIT = 4;
+export const MODES = ['off', 'shadow', 'on'];
+
+// config §3b "Triage rules first": off, shadow or on; unset, TODO or anything else is shadow.
+export function rulesMode(raw = (() => { try { return E.configValue('triage-rules-first'); } catch { return null; } })()) {
+  const v = String(raw ?? '').trim().toLowerCase();
+  return MODES.includes(v) ? v : 'shadow';
+}
+
+// The record's path beside the triage record.
+export const rulesPath = (state, key) => join(state, 'triage', `${key}.rules.json`);
+
+// The blocking lint findings that keep a ticket from a worker before triage, as intake.mjs lintBlocking
+// reads them, less the ones /desk-admit fills for a GitHub issue or a ticket file (`kind`).
+function blockingLint(rec, kind) {
+  const unread = unreadCanvases(rec);
+  const fills = kind === 'issue' || kind === 'work-id' || kind === 'slug';
+  return (Array.isArray(rec.lint) ? rec.lint : []).filter((f) => f?.severity === 'blocking'
+    && !(f.rule === 'design' && unread.some((u) => String(f.message ?? '').includes(u)))
+    && !(fills && (f.rule === 'criteria' || f.rule === 'design')));
+}
+
+// What the rules settle for the facts `rec` (ticket-facts.mjs's fields), or null for the model to triage:
+// {verdict: 'route', why, repo: {slug, ghRepo, root}} | {verdict: 'refuse', why} | {verdict: 'hold', why, until}.
+//   placement(repository) -> repoPlacement's answer (null: this repo)
+//   landed(key)           -> true, false, or null when it cannot be read (intake.mjs landedOn on the base)
+//   peers                 -> the keys of this admission, which it waits for there
+//   inBatch(key)          -> whether a live batch holds it, where intake's holds wait for it
+//   kind                  -> desk-env ticketKind's kind
+//   stepLabels, inputLabels -> config §4 Person-step and Person-input labels
+export function rulesVerdict(rec, { placement = () => null, landed = () => null, peers = [], inBatch = () => false, kind = 'tracker', stepLabels = [], inputLabels = [] } = {}) {
+  if (!rec || typeof rec !== 'object') return null;
+  const p = rec.repository ? placement(rec.repository) : null;
+  if (p?.unknown) {
+    const which = p.slugs?.length ? `several are (${p.slugs.join(', ')})` : 'no repo set up for desk on this computer is';
+    return { verdict: 'refuse', why: `its Repository field names ${rec.repository}, which ${which}: correct the field, or set that repo up with /desk-setup` };
+  }
+  if (p) return { verdict: 'route', why: `its Repository field names ${p.ghRepo}`, repo: { slug: p.slug, ghRepo: p.ghRepo, root: p.root ?? null } };
+  if (labelPark(rec, stepLabels, inputLabels)) return null;
+  // Unread facts never settle a ticket: the model triages it, and intake asks about what it could not read.
+  if (rec.facts_error || rec.lint_error) return null;
+  const lint = blockingLint(rec, kind);
+  if (lint.length) return { verdict: 'refuse', why: lint.map((f) => `lint (blocking): ${f.message}`).join('; ') };
+  const until = [];
+  for (const b of Array.isArray(rec.blockers) ? rec.blockers : []) {
+    if (!b?.key || peers.includes(b.key) || inBatch(b.key)) continue;
+    if (b.category !== 'done') {
+      // The person's step holds as its label or summary says (blockerHold), which the model may read.
+      if (personStep(b, null, stepLabels, inputLabels)) return null;
+      until.push(b.key);
+      continue;
+    }
+    const l = landed(b.key);
+    if (l === null) return null;
+    if (l === false) until.push(b.key);
+  }
+  if (until.length) {
+    return { verdict: 'hold', until, why: `blocked by ${until.join(', ')}, outside any batch, not yet landed: held until ${until.length === 1 ? 'it lands' : 'each lands'}` };
+  }
+  return null;
+}
+
+// The lane a hard rule sets, or null: {lane: 'C', why}.
+export function hardLane(rec) {
+  const size = String(rec?.size ?? '').toUpperCase();
+  if (sizePark(size)) return { lane: 'C', why: `size ${size}: a person agrees a plan or a split before a worker takes it` };
+  const pp = rec?.priority_proposal;
+  if (pp) return { lane: 'C', why: `a pending priority proposal${pp.to ? ` (to ${pp.to})` : ''} on it, which a person settles before a worker takes it` };
+  return null;
+}
+
+// Whether a live batch in this repo, standing or named, holds `key`.
+function batchHolds() {
+  const held = new Set();
+  const queues = [E.queueFile()];
+  try {
+    for (const b of listBatches()) queues.push(b.queue);
+  } catch { /* outside a repo: the standing queue only */ }
+  for (const q of new Set(queues.map((x) => resolvePath(x)))) {
+    try { if (existsSync(q)) for (const k of Object.keys(readQueue(q).tickets ?? {})) held.add(k); } catch { /* unreadable: holds nothing known */ }
+  }
+  return (k) => held.has(k);
+}
+
+const isMain = (() => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+})();
+
+if (isMain) {
+  const key = process.argv[2];
+  const mode = rulesMode();
+  if (mode === 'off') process.exit(0);
+  const kind = E.ticketKind(key);
+  if (!kind.ok) { console.error(kind.error); process.exit(2); }
+  const state = E.stateDir();
+  mkdirSync(join(state, 'triage'), { recursive: true });
+  const out = rulesPath(state, key);
+  const notes = [];
+  // §4 Field defaults, filled before anything reads the ticket: a dry run unless the rules act and
+  // §3 jira-edit lets the write go.
+  if (kind.kind === 'tracker' && E.configValues('jira-field-defaults').length) {
+    const write = mode === 'on' && E.permission('jira-edit') === 'yes';
+    const f = spawnSync('desk-jira', ['fill-defaults', key, ...(write ? [] : ['--dry-run'])], { encoding: 'utf8', env: process.env });
+    const said = `${f.stdout ?? ''}`.trim();
+    if (f.status === 0) { if (said) console.log(said.split('\n').map((l) => `[rules] ${key} ${l}`).join('\n')); }
+    else notes.push(`field defaults not filled: ${String(f.stderr ?? '').trim().split('\n').pop() || `exit ${f.status}`}`);
+    if (f.status === 0 && !write && /^would fill/m.test(said)) notes.push(`field defaults not written (${mode === 'on' ? `config §3 ${E.permissionKey('jira-edit')} is "${E.permission('jira-edit')}"` : 'shadow'})`);
+  }
+  writeFileSync(out, `${JSON.stringify({ ticket: key }, null, 2)}\n`);
+  const facts = spawnSync(process.execPath, [join(HERE, 'ticket-facts.mjs'), key, '--out', out], { encoding: 'utf8', env: process.env, maxBuffer: 64 << 20 });
+  if (facts.status !== 0) {
+    console.error(`[rules] ${key} ${mode}: none: its facts could not be read (${String(facts.stderr ?? '').trim().split('\n').pop()}): the model triages it`);
+    process.exit(0);
+  }
+  const rec = JSON.parse(readFileSync(out, 'utf8'));
+  let base = E.configValue('default-branch') || 'main';
+  try { const q = readQueue(E.queueFile()); base = q?.base ?? base; } catch { /* no queue: the default branch */ }
+  const { landedOn } = await import('./intake.mjs');
+  const peers = String(process.env.DESK_TRIAGE_PEERS ?? '').split(',').map((s) => s.trim()).filter((s) => s && s !== key);
+  const v = rulesVerdict(rec, {
+    placement: (r) => E.repoPlacement(r),
+    landed: (k) => landedOn(k, base),
+    peers,
+    inBatch: batchHolds(),
+    kind: kind.kind,
+    stepLabels: E.personStepLabels(),
+    inputLabels: E.personInputLabels(),
+  });
+  const lane = hardLane(rec);
+  const record = { ...rec, ticket: key, mode, verdict: v?.verdict ?? null, why: v?.why ?? null, ...(v?.until ? { until: v.until } : {}), ...(v?.repo ? { repo: v.repo } : {}),
+    hard_lane: lane, model_calls: 0, ...(notes.length ? { notes } : {}) };
+  writeFileSync(out, `${JSON.stringify(record, null, 2)}\n`);
+  for (const n of notes) console.log(`[rules] ${key} ${n}`);
+  console.log(`[rules] ${key} ${mode}: ${v ? `${v.verdict}: ${v.why}` : 'none: the model triages it'}${lane ? `; lane ${lane.lane} by rule: ${lane.why}` : ''}`);
+  process.exit(mode === 'on' && v ? RULES_EXIT : 0);
+}

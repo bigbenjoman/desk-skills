@@ -1116,6 +1116,9 @@ desk-jira <command> [args]
                                   with --route or a reporter needs --route on the command too
   edit <KEY> <field=value ...> [--approved <text>]
                                   prints each field read back from Jira after the write
+  fill-defaults <KEY> [--dry-run] fills each config §4 Required fields field the issue has blank
+                                  that §4 Field defaults gives a value (or takes from its parent),
+                                  read back as edit does; --dry-run prints what it would fill
   assign <KEY> <accountId|me> [--route]
                                   sets the assignee and reads it back, failing when it did not stick;
                                   anyone but you needs --route (§3 jira-route)
@@ -1673,6 +1676,58 @@ case "$cmd" in
       [[ "$got" == "$want" ]] || die "desk-jira: the parent of $key reads back as ${got:--}, not ${want:-none}: the parent did not stick"
     fi
     if [[ -n "$APPROVED" ]]; then record_approval "$key" "$f" "$APPROVED"; fi
+    ;;
+
+  fill-defaults)
+    # The §4 Required fields an existing issue has blank that §4 Field defaults fills, written as edit
+    # writes them and read back: what create fills on a new ticket, for one filed without it (triage
+    # runs it before the model reads the ticket: triage-rules.mjs).
+    [[ $# -ge 1 ]] || die 'usage: desk-jira fill-defaults <KEY> [--dry-run]'
+    key="$1"; shift
+    [[ "$key" =~ ^[A-Z][A-Z0-9]*-[0-9]+$ ]] || die "desk-jira: not an issue key: $key"
+    dry=0
+    for a in "$@"; do case "$a" in --dry-run) dry=1 ;; *) die "desk-jira: fill-defaults takes only --dry-run, got: $a" ;; esac; done
+    ensure_auth
+    load_rules
+    issue=$(api GET "api/2/issue/$key?fields=issuetype,parent") || exit 2
+    type=$(printf '%s' "$issue" | jq -r '.fields.issuetype.name // empty')
+    [[ -n "$type" ]] || die "desk-jira: could not read the issue type of $key, so its required fields are unknown"
+    parent=$(printf '%s' "$issue" | jq -r '.fields.parent.key // empty')
+    need=$(cfg_required "$type" | jq -c '.need | unique')
+    if [[ "$need" == '[]' ]]; then echo "nothing to fill: config §4 Required fields names none for a $type"; exit 0; fi
+    have=$(api GET "api/2/issue/$key?fields=$(printf '%s' "$need" | jq -r 'join(",")')") || exit 2
+    blank=$(printf '%s' "$have" | jq -r --argjson need "$need" "$JQ_BLANK"' .fields as $f | $need[] | select(($f[.] // null) | blank)')
+    pairs=() FROM_PARENT=() hints=''
+    while IFS= read -r k; do
+      [[ -n "$k" ]] || continue
+      d=$(jq -c --arg k "$k" '.[$k] // empty' <<<"$RULES_DEF")
+      if [[ -z "$d" ]]; then hints+="  $k: blank, and §4 Field defaults gives it none"$'\n'
+      elif jq -e '.parent' <<<"$d" >/dev/null; then
+        if [[ -n "$parent" ]]; then FROM_PARENT+=("$k"); else hints+="  $k: blank, and §4 Field defaults takes it from the parent, which $key has none of"$'\n'; fi
+      else pairs+=("$k=$(jq -r '.value' <<<"$d")"); fi
+    done <<<"$blank"
+    if [[ ${#pairs[@]} -eq 0 && ${#FROM_PARENT[@]} -eq 0 ]]; then
+      echo "nothing to fill on $key"
+      [[ -z "$hints" ]] || printf '%s' "$hints"
+      exit 0
+    fi
+    f='{}'
+    if [[ ${#pairs[@]} -gt 0 ]]; then f=$(fields_from_args "${pairs[@]}") || exit 2; fi
+    if [[ ${#FROM_PARENT[@]} -gt 0 ]]; then f=$(inherit_fields "$parent" "$f"); fi
+    if (( dry )); then
+      echo "would fill $key (dry run, nothing sent):"
+      printf '%s' "$f" | jq -r "$JQ_VAL"'to_entries[] | "  \(.key): \(.value | val)\(if $from | index(.key) then " (from \($p))" else "" end)"' \
+        --argjson from "$(printf '%s\n' ${FROM_PARENT[@]+"${FROM_PARENT[@]}"} | jq -Rsc 'split("\n") | map(select(length > 0))')" --arg p "$parent"
+      [[ -z "$hints" ]] || printf '%s' "$hints"
+      exit 0
+    fi
+    errs=$(rule_errors edit "$type" "$f" "") || die "desk-jira: could not check the field rules"
+    [[ -z "$errs" ]] || die "$errs"
+    json PUT "api/2/issue/$key" -d "$(jq -n --argjson f "$f" '{fields:$f}')" >/dev/null
+    back=$(api GET "api/2/issue/$key?fields=$(printf '%s' "$f" | jq -r 'keys | join(",")')")
+    echo "filled $key from §4 Field defaults - read back:"
+    printf '%s' "$back" | jq -r --argjson sent "$f" "$JQ_VAL$JQ_BLANK$JQ_READBACK"'readback($sent; [])'
+    [[ -z "$hints" ]] || printf '%s' "$hints"
     ;;
 
   assign)
