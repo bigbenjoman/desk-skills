@@ -12,7 +12,9 @@ import { append as ledgerAppend } from '../desk/bin/ticket-ledger.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
-const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+// A passing check prints its name alone: tests/run.sh fails a suite whose output holds FAIL anywhere,
+// and the gate line a check reads can itself say FAIL.
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(ok ? `ok   ${name}` : `FAIL ${name}: ${JSON.stringify(got)} (want ${JSON.stringify(want)})`); };
 
 const REPOS = [
   { slug: 'acme__widgets', root: '/x/widgets', worktrees: '/x/widgets-worktrees' },
