@@ -950,6 +950,12 @@ import {
   spineMerger,
 } from './spine-check.mjs';
 import {
+  runSentinel,
+  stallHours,
+  stallMode,
+  takeRelease,
+} from './stall-sentinel.mjs';
+import {
   deskSteps,
   relabelCall,
   relabelUndone,
@@ -986,12 +992,6 @@ import {
   refreshBrief,
   refreshTicket,
 } from './ticket-refresh.mjs';
-import {
-  runSentinel,
-  stallHours,
-  stallMode,
-  takeRelease,
-} from './stall-sentinel.mjs';
 import {
   settledLines as tmpfsSettled,
   tmpfsStep,
