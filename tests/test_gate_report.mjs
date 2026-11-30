@@ -28,18 +28,24 @@ t('a wait line records its caller class and the modes in force',
   { class: 'test', worktree: '/w', wait_s: 5, queue: 1, load_1m: null, mem_free_pct: null, compressed_gb: null, caller: 'repair', priority_mode: 'on', slot_mode: 'on' });
 
 // ---- one line as a wait ----------------------------------------------------------------------
-t('repoOf: a worktree under a repo\'s worktrees folder', G.repoOf('/y/trees/DS-4', REPOS), 'acme__gadgets');
-t('repoOf: the main checkout', G.repoOf('/x/widgets', REPOS), 'acme__widgets');
-t('repoOf: a folder no repo holds', G.repoOf('/z/elsewhere', REPOS), 'other');
-t('repoOf: a sibling folder sharing a prefix is not inside', G.repoOf('/x/widgets-old/DS-1', REPOS), 'other');
-const recorded = G.waitOf({ kind: 'slot', event: 'grant', key: 'tsc', at: iso(2), wait_s: 30, worktree: '/x/widgets-worktrees/DS-1', caller: 'standing', priority_mode: 'log', slot_mode: 'on', id: 'L-1' }, REPOS);
+const AT = G.repoMatcher(REPOS);
+t('repoMatcher: a worktree under a repo\'s worktrees folder', AT('/y/trees/DS-4'), 'acme__gadgets');
+t('repoMatcher: the main checkout', AT('/x/widgets'), 'acme__widgets');
+t('repoMatcher: a folder no repo holds', AT('/z/elsewhere'), 'other');
+t('repoMatcher: a sibling folder sharing a prefix is not inside', AT('/x/widgets-old/DS-1'), 'other');
+const recorded = G.waitOf({ kind: 'slot', event: 'grant', key: 'tsc', at: iso(2), wait_s: 30, worktree: '/x/widgets-worktrees/DS-1', caller: 'standing', priority_mode: 'log', slot_mode: 'on', id: 'L-1' }, AT);
 t('a recorded line keeps its caller and modes', [recorded.caller, recorded.repo, recorded.broker, recorded.priority], ['standing', 'acme__widgets', 'on', 'log']);
-const oldRepair = G.waitOf({ kind: 'slot', event: 'gave-up', key: 'test', at: iso(2), wait_s: 900, worktree: '/x/widgets-worktrees/base-red-main-20261130000656' }, REPOS);
-t('an older line from a repair\'s worktree is a repair, with no lease the broker was off', [oldRepair.caller, oldRepair.broker, oldRepair.priority], ['repair', 'off', null]);
-t('an older line a lease carried reads as a lease', G.waitOf({ kind: 'slot', event: 'grant', key: 'test', at: iso(2), wait_s: 1, worktree: '/x/widgets', id: 'L-2' }, REPOS).broker, 'lease');
+// An older line as the lock files wrote it (slot-lease.mjs note): the wait fields, no lease's units.
+const oldRepair = G.waitOf({ kind: 'slot', event: 'gave-up', key: 'test', at: iso(2), wait_s: 900, worktree: '/x/widgets-worktrees/base-red-main-20261130000656', class: 'test', queue: 0 }, AT);
+t('an older line from a repair\'s worktree is a repair, and one the lock files wrote had the broker off', [oldRepair.caller, oldRepair.broker, oldRepair.priority], ['repair', 'off', null]);
+t('an older grant the broker wrote reads as a lease', G.waitOf({ kind: 'slot', event: 'grant', key: 'test', at: iso(2), wait_s: 1, worktree: '/x/widgets', id: 'L-2', units: 1, owner: 9, label: 'test' }, AT).broker, 'lease');
+// The broker's gave-up line (leases.mjs place) has no lease id, but carries the units it asked for.
+t('an older gave-up the broker wrote reads as a lease, not broker off',
+  G.waitOf({ kind: 'slot', event: 'gave-up', key: 'test', at: iso(2), wait_s: 900, worktree: '/x/widgets', units: 1, owner: 9, label: 'test', why: 'full' }, AT).broker, 'lease');
 t('a light, browser or queued line is not a test lock wait',
-  [{ key: 'light' }, { key: 'browser' }, { event: 'queued' }, { kind: 'port' }, { wait_s: 'x' }].map((o) => G.waitOf({ kind: 'slot', event: 'grant', key: 'test', at: iso(2), wait_s: 3, worktree: '/x/widgets', ...o }, REPOS)),
+  [{ key: 'light' }, { key: 'browser' }, { event: 'queued' }, { kind: 'port' }, { wait_s: 'x' }].map((o) => G.waitOf({ kind: 'slot', event: 'grant', key: 'test', at: iso(2), wait_s: 3, worktree: '/x/widgets', ...o }, AT)),
   [null, null, null, null, null]);
+t('a lint under tsc is a test lock wait', G.waitOf({ kind: 'slot', event: 'grant', key: 'lint', at: iso(2), wait_s: 3, worktree: '/x/widgets' }, AT)?.wait_s, 3);
 t('waitsIn skips a line that is not JSON', G.waitsIn(`${line({ at: iso(2), wait_s: 4, worktree: '/x/widgets' })}\n{"wait_s": oops\n`, REPOS).length, 1);
 
 // ---- AC1, AC4, AC5: lock wait by class and repo, too few, the broker-off part ------------------
@@ -83,14 +89,24 @@ const events = [
   ev('G', 'waiting', { on: 'mergeability', since: iso(3), deadline: iso(3), escalate_to: 'person', escalated: iso(3) }, iso(3)),
   // H: flagged after the window.
   flag('H', '4', iso(9, 10)),
+  // I: flagged at Stage 7, then handed off partway through Stage 7 (pass.mjs handedOff): a fresh session restarts it, real.
+  flag('I', '7', iso(4, 10)), ev('I', 'legacy_set', { fields: { state: 'triaged', handoff: 'pending', handoff_stage: '7', handoff_mid: '7' } }, iso(4, 11)),
+  // J: flagged, then requeued to a new worker (queue.mjs requeue clears the session): real.
+  flag('J', '4', iso(4, 10)), ev('J', 'legacy_set', { fields: { state: 'triaged', session_id: null, resume: null, handoff: 'pending', handoff_stage: '4' } }, iso(4, 11)),
+  // K, L, M: flagged, then only a stop row: a handoff at the stage's end, a reboot, a handoff partway through.
+  flag('K', '4', iso(4, 10)), flag('L', '4', iso(4, 10)), flag('M', '4', iso(4, 10)),
 ];
-const stops = [{ key: 'F', class: 'killed', reaped: true, at: iso(3, 12) }, { key: 'D', class: 'done', at: iso(1) }];
+const stops = [{ key: 'F', class: 'killed', reaped: true, at: iso(3, 12) }, { key: 'D', class: 'done', at: iso(1) },
+  { key: 'K', class: 'handoff', marker: 'AUTOPILOT_HANDOFF', host_action: 'start-stage-4b', at: iso(4, 11) },
+  { key: 'L', class: 'handoff', marker: 'AUTOPILOT_REBOOT', host_action: 'resume-pending', at: iso(4, 11) },
+  { key: 'M', class: 'handoff', marker: null, host_action: 'start-stage-4', at: iso(4, 11) }];
 const flags = G.stallFlags(events, stops);
-t('AC2 each flag judged', Object.fromEntries(flags.map((f) => [f.key, f.verdict])), { A: 'false', B: 'false', C: 'real', D: 'open', E: 'false', F: 'real', H: 'open' });
+t('AC2 each flag judged', Object.fromEntries(flags.map((f) => [f.key, f.verdict])),
+  { A: 'false', B: 'false', C: 'real', D: 'open', E: 'false', F: 'real', H: 'open', I: 'real', J: 'real', K: 'false', L: 'real', M: 'real' });
 t('AC2 a flag keeps its stage', flags.find((f) => f.key === 'A').stage, '4');
 const fs = G.falseStalls(flags, { from: day(1, 0), to: day(8, 0) });
-t('AC2 the window\'s counts', [fs.flags, fs.false, fs.real, fs.open], [6, 3, 2, 1]);
-t('AC2 false stalls per day', fs.perDay, 3 / 7);
+t('AC2 the window\'s counts', [fs.flags, fs.false, fs.real, fs.open], [11, 4, 6, 1]);
+t('AC2 false stalls per day', fs.perDay, 4 / 7);
 
 // ---- AC3, AC4: the gate line ---------------------------------------------------------------------
 const stats = (n, p90) => ({ n, p50: p90 / 2, p90, tooFew: n < G.MIN_WAITS });
@@ -107,10 +123,15 @@ t('AC4 too few repair waits is too few to judge, never a pass',
 t('AC4 too few standing waits in the baseline', G.gate({ baseline: fig({ standing: stats(3, 1), perDay: 2 }), current: fig({ repair: stats(25, 10), perDay: 0 }), cycleS: 180 }).checks[1].verdict, 'too few');
 t('a fail outranks too few', G.gate({ baseline: base, current: fig({ repair: stats(5, 10), standing: stats(40, 999), perDay: 0 }), cycleS: 180 }).verdict, 'fail');
 t('no false stalls in the baseline is too few to judge', G.gate({ baseline: fig({ perDay: 0, falses: 0 }), current: fig({ repair: stats(25, 10), perDay: 0 }), cycleS: 180 }).checks[2].verdict, 'too few');
+// Baseline 2/day; now 0 false over 7 days with flags not yet decided: 1 could leave it down 93%, 2 only 86%.
+const undecided = (open) => G.gate({ baseline: base, current: { ...fig({ repair: stats(25, 10), perDay: 0, falses: 0 }), stalls: { false: 0, perDay: 0, open, days: 7 } }, cycleS: 180 }).checks[2];
+t('flags not yet decided that cannot take the cut under still pass', undecided(1).verdict, 'pass');
+t('flags not yet decided that could take the cut under are too few to judge, never a pass', [undecided(2).verdict, undecided(2).text.endsWith('2 flags not yet decided could still take it under')], ['too few', true]);
 
 // ---- one cycle: the repo's pass interval -----------------------------------------------------------
 t('one cycle is the installed supervisor\'s interval', G.cycleOf('acme__widgets', null, () => '240').s, 240);
 t('with no supervisor installed it is the default', G.cycleOf('acme__widgets', null, () => null).s, 180);
+t('a supervisor that names no interval is not called uninstalled', G.cycleOf('acme__widgets', null, () => '?'), { s: 180, from: 'the default pass interval: the supervisor installed for acme__widgets names none' });
 t('--cycle stands in for it', G.cycleOf('acme__widgets', 90, () => '240'), { s: 90, from: '--cycle' });
 
 // ---- arguments ---------------------------------------------------------------------------------------
@@ -134,13 +155,16 @@ writeFileSync(join(state, 'workers', 'DS-1.stops.jsonl'), `${JSON.stringify({ se
 t('stop rows carry their ticket', G.stopRows([state, join(T, 'nowhere')]).map((r) => [r.key, r.class]), [['DS-1', 'done']]);
 const records = G.gather({ dir: leases, repos: [{ ...REPOS[0], ledger: ledgerDir, states: [state] }, { ...REPOS[1], ledger: join(T, 'repos', 'acme__gadgets'), states: [] }] });
 t('gather: the waits, the flags and the repos with no ledger', [records.waits.length, records.flags.map((f) => [f.key, f.verdict, f.repo]), records.unread], [34, [['DS-1', 'false', 'acme__widgets']], ['acme__gadgets']]);
+t('gather: when each read ledger starts', records.ledgerFrom, { acme__widgets: Date.parse(iso(3, 10)) });
 const text = G.reportText({ windows: [{ name: 'baseline', from: day(1, 0), to: day(4, 0) }, { name: 'current', from: day(1, 0), to: day(8, 0) }], records, cycle: { s: 180, from: '--cycle' } });
 t('the report names the cycle', text.split('\n')[0], 'gate report: one cycle is 3.0m (--cycle)');
+t('the report gives the waits the gate reads', text.includes('all, as the gate reads them: repair 5 waits'), true);
 t('the report gives the broker-off part apart', text.includes('broker off: repair 0 waits, too few to judge; standing 3 waits, p50 10.0m, p90 10.0m, too few to judge'), true);
+t('the report names a ledger that starts after the window', text.includes('acme__widgets\'s ticket ledger starts '), true);
 // One false stall in 3 days, then the same one in 7: down 57%, which fails, and a fail outranks too few.
 t('the report ends with one gate line', text.split('\n').at(-1),
   'gate 0 to 1: FAIL — repair lock wait: 5 waits, too few to judge: too few; standing lock wait p90 3.3m against 3.3m in the baseline: pass; '
-  + 'false stalls 0.14/day against 0.33/day in the baseline, down 57% (pass at 90%): fail');
+  + 'false stalls 0.14/day against 0.33/day in the baseline, down 57% (pass at 90%): fail; no ticket ledger to read flags from: acme__gadgets');
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);

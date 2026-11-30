@@ -41,8 +41,7 @@ export function installedInterval(slug) {
     if (!existsSync(unitPath(slug, 'service')) || !existsSync(unitPath(slug, 'timer'))) return null;
     return String(readUnit('', readFileSync(unitPath(slug, 'timer'), 'utf8')).every ?? '?');
   }
-  return existsSync(plistPath(slug))
-    ? (/<key>StartInterval<\/key>\s*<integer>(\d+)<\/integer>/.exec(readFileSync(plistPath(slug), 'utf8'))?.[1] ?? '?') : null;
+  return existsSync(plistPath(slug)) ? String(readPlist(readFileSync(plistPath(slug), 'utf8')).every ?? '?') : null;
 }
 const WAIT_MS = Number(process.env.DESK_RESTART_WAIT_MS) || 10_000;
 
