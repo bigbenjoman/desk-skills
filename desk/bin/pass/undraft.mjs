@@ -42,7 +42,7 @@ import { reviewFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix,
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { dragCells, dragFiles } from '../evidence.mjs';
 import { FOLLOW_ON_MAX } from '../harvest.mjs';
-import { set, say, cloudHead, verdictHandle, UPLOAD_STEP, uploadPr } from './shared.mjs';
+import { set, say, cloudHead, verdictHandle, UPLOAD_STEP, uploadPr, staleUpload } from './shared.mjs';
 
 const out = (line) => ({ type: 'out', line });
 const waiting = (line) => say(null, 'waiting', line);
@@ -356,7 +356,7 @@ function* crashedPast(t, n, past, left) {
 export const UPLOAD_HEALTH_KEY = 'health:upload';
 export function uploadPush(tickets, repo) {
   const held = Object.values(tickets ?? {}).filter((t) => !t?.follow_on_done && Array.isArray(t?.follow_on))
-    .flatMap((t) => t.follow_on.map(uploadPr).filter((n) => n != null).map((n) => `PR #${n} (${t.key})`));
+    .flatMap((t) => t.follow_on.filter((s) => !staleUpload(s, t.result?.pr)).map(uploadPr).filter((n) => n != null).map((n) => `PR #${n} (${t.key})`));
   if (!held.length) return [];
   return [{ key: UPLOAD_HEALTH_KEY, text: `desk: the screenshot upload crashed on every try for ${held.join(', ')} in ${repo}, which change${held.length === 1 ? 's' : ''} no UI, so ${held.length === 1 ? 'it leaves' : 'they leave'} draft without them and putting them in is a follow-on step for after the merge. desk-needs-you lists it, with the command and the upload's saved output` }];
 }

@@ -352,6 +352,7 @@ import {
 import {
   followOnPending,
   postMergeOwed,
+  staleUpload,
 } from './harvest.mjs';
 import {
   browserSignins,
@@ -1457,6 +1458,8 @@ function followSplit(r, t, now = Date.now(), reads = null) {
   const out = timeOf(outAt(r.q, t)) ?? now;
   const running = !!t.follow_run && now - Date.parse(t.follow_run.started) < FOLLOW_TIMEOUT_MS;
   for (const s of t.follow_on) {
+    // An upload step for a PR the ticket has since moved off never falls due (harvest.mjs staleUpload).
+    if (staleUpload(s, t.result?.pr)) continue;
     const c = checkOf(t, s);
     if (c?.result === 'pass') continue;
     // A source found broken is listed at once, waiting on its fix, whether or not a checker runs it again.

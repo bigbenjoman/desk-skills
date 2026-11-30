@@ -80,6 +80,7 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   const pushes = (tickets) => uploadPush(tickets, 'o/r');
   t('DS-1124 AC1 and one machine health:upload push while its step is still to run', j(pushes({ A: { key: 'A', follow_on: follow } }).map((p) => [p.key, p.text.includes('PR #701 (A) in o/r')])), j([['health:upload', true]]));
   t('DS-1124 two tickets so held are one push naming both', j(pushes({ A: { key: 'A', follow_on: follow }, B: { key: 'B', follow_on: follow } }).map((p) => p.text.includes('PR #701 (A), PR #701 (B)'))), '[true]');
+  t('DS-1124 none for a step naming a PR the ticket has since moved off', j(pushes({ A: { key: 'A', follow_on: follow, result: { pr: 702 } } })), '[]');
   t('DS-1124 none once the step is settled, or with no upload step', j([...pushes({ A: { key: 'A', follow_on: follow, follow_on_done: AT } }), ...pushes({ B: { key: 'B', follow_on: [{ step: 'other', row: null }] } }), ...pushes(null)]), '[]');
   const steps = (as) => JSON.parse(sets(as).find((f) => f.startsWith('follow_on='))?.slice(10) ?? '[]').map((x) => x.step.slice(0, 14));
   const had = run(crashed({ follow_on: [{ step: 'an earlier step', row: null }] }), nonUi(true));
