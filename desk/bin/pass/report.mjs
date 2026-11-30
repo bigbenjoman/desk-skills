@@ -289,7 +289,7 @@ function notifyLine(q, needsYou) {
   const roots = heldRoots(q, needsYou);
   const held = new Set(roots.flatMap((r) => [...r.behind]));
   const named = roots.map((r) => (r.behind.size ? `${r.key} (holding ${r.behind.size})` : r.key));
-  return `NOTIFY: ${needsYou.length} item(s) need you${held.size ? `, holding ${held.size} ticket(s)` : ''} — ${named.join(', ')}`;
+  return `NOTIFY: ${roots.length} item(s) need you${held.size ? `, holding ${held.size} ticket(s)` : ''} — ${named.join(', ')}`;
 }
 
 // The verdict's opening line, and the parks that are pushed now rather than shown in the session (a
@@ -505,13 +505,17 @@ export function heldText(hold) {
 // unstarted (each one it started a try on and parked or failed has its own line). The snapshot:
 //   spawned       how many tickets this pass spawned
 //   unspawned     the eligible keys still triaged as the pass ends
-//   hold          holdOf's hold, or null
+//   hold          holdOf's hold, or null; a test-lock hold names only the tickets it held (`lockQueue`)
 //   usage, mem    the usage limit met mid-pass, or a local start refused its memory share, after `hold`
+//   login         why the repo had no login to start a new session on (pass.mjs noLoginWhy), or null
 //   priority      { key: the higher key } the spawn loop held behind a higher priority
 //   archive       keys waiting for the person to archive their cloud PR's session
 //   lockQueue     keys the test-lock queue held
+//   collisions    keys held on a file's budget beside a running ticket (the report's held-back line)
+//   cloud         keys placed in the cloud whose cloud starts were full or shut off this pass
 //   slotted       keys the spawn loop reached with its slots spent
-//   said          the pass's report lines for the person and for nobody (report.waiting, report.waits)
+//   slotsStarted  false where some of those slots went to starts that never came up
+//   said          the pass's report lines (report.waiting, report.waits, report.stalled)
 //   running, concurrency   the batch's workers running, and its cap
 // -> { line, unexplained }: `unexplained` the keys no hold, wait or line of the pass accounts for, which
 // the line says have no reason recorded.
@@ -520,16 +524,22 @@ export function whyIdle(s) {
   if (s.spawned || !s.unspawned?.length) return null;
   const n = s.unspawned.length;
   const lead = `why idle: ${n} eligible ticket(s) spawned nothing`;
-  const whole = heldText(s.hold) ?? (s.usage ? 'the usage limit was met this pass' : s.mem ? 'a local start was refused its memory share, so no other local ticket started' : null);
+  const whole = (s.hold?.cause === 'test-lock' ? null : heldText(s.hold))
+    ?? (s.usage ? 'the usage limit was met this pass' : s.mem ? 'a local start was refused its memory share, so no other local ticket started'
+      : s.login ? `no login could start a new session: ${s.login}` : null);
   if (whole) return { line: `${lead} — ${whole}`, unexplained: [] };
   const groups = new Map();
   const add = (why, key) => groups.set(why, [...(groups.get(why) ?? []), key]);
   const unexplained = [];
-  const slots = `every slot is taken: ${s.running ?? 0} worker(s) running against the batch's cap of ${s.concurrency ?? 0}`;
+  const slots = s.slotsStarted === false
+    ? `this pass's start slots went to starts that did not come up: ${s.running ?? 0} worker(s) running against the batch's cap of ${s.concurrency ?? 0}`
+    : `every slot is taken: ${s.running ?? 0} worker(s) running against the batch's cap of ${s.concurrency ?? 0}`;
   for (const key of s.unspawned) {
     if (s.priority?.[key]) add(`behind ${s.priority[key]} by priority`, key);
     else if (s.archive?.includes(key)) add('waiting for the person to archive its cloud PR\'s session', key);
     else if (s.lockQueue?.includes(key)) add('held by the test lock queue', key);
+    else if (s.collisions?.includes(key)) add('held on a file\'s budget beside a running ticket', key);
+    else if (s.cloud?.includes(key)) add('placed in the cloud, where no session could start this pass', key);
     else if (keyed(s.said ?? [], key)) add('its own line above says why', key);
     else if (s.slotted?.includes(key)) add(slots, key);
     else unexplained.push(key);

@@ -457,7 +457,7 @@ const vsnap = (tickets, fields = {}) => {
     'merges: 1 recorded with the PR missing (A): queue.mjs merged was run with no --pr, so the merge names no PR');
 }
 
-// ---- DS-1132: NOTIFY counts held roots, and a pass with eligible work says why it is idle
+// ---- NOTIFY counts held roots, and a pass with eligible work says why it is idle
 {
   const held = (key, by) => ({ key, state: 'parked', park: { question: `${HELD_PREFIX}: behind ${by}` }, held_by: by });
   const s = vsnap([
@@ -485,6 +485,19 @@ const vsnap = (tickets, fields = {}) => {
   t('DS-1132 AC2 a hold on every spawn is the reason, said in its own words', whyIdle({ ...base, hold: memory }).line,
     'why idle: 6 eligible ticket(s) spawned nothing — memory: 2.0G available, under the 4G spawn gate');
   t('DS-1132 AC2 so is the usage limit met mid-pass', j(whyIdle({ ...base, usage: true })), j({ line: 'why idle: 6 eligible ticket(s) spawned nothing — the usage limit was met this pass', unexplained: [] }));
+  t('DS-1132 AC2 no login to start on is the reason, not a missing one',
+    j(whyIdle({ ...base, login: 'this repo\'s subscription is signed out' })),
+    j({ line: 'why idle: 6 eligible ticket(s) spawned nothing — no login could start a new session: this repo\'s subscription is signed out', unexplained: [] }));
+  const lock = { cause: 'test-lock', scope: 'batch', numbers: { stall: false, running: 2, concurrency: 2 }, holders: [], tickets: ['C'], action: null };
+  t('DS-1132 AC3 a test-lock hold names only its own tickets, so another with no reason is still found',
+    j(whyIdle({ ...base, hold: lock }).unexplained), j(['F']));
+  t('DS-1132 AC2 a ticket held on a file\'s budget, or with its own STALLED line, has its reason',
+    whyIdle({ ...base, unspawned: ['G', 'H', 'I'], collisions: ['G'], said: ['H: read-only repo could not be refreshed'], cloud: ['I'] }).line,
+    'why idle: 3 eligible ticket(s) spawned nothing — G: held on a file\'s budget beside a running ticket; H: its own line above says why; ' +
+    'I: placed in the cloud, where no session could start this pass');
+  t('DS-1132 AC2 slots spent on starts that did not come up are not called taken',
+    whyIdle({ ...base, unspawned: ['E'], slotsStarted: false, running: 0, concurrency: 1 }).line,
+    'why idle: 1 eligible ticket(s) spawned nothing — E: this pass\'s start slots went to starts that did not come up: 0 worker(s) running against the batch\'s cap of 1');
   t('DS-1132 a pass that spawned, or left nothing eligible unstarted, has no why-idle line', j([whyIdle({ ...base, spawned: 1 }), whyIdle({ ...base, unspawned: [] })]), '[null,null]');
 }
 

@@ -6908,6 +6908,8 @@ let slotStopAt = null;
 const slotless = (x) => cloudFixOf(x) === 'send' || !!archiveWaitOf(x);
 const localOnlyAhead = (ahead) => ahead.filter((x) => !cloudStartable(x) && !slotless(x)).length;
 const loopFrom = { attempts, running: localKeys().length };
+// The tickets placed in the cloud and held there this pass, its cloud starts full or shut off.
+const cloudFull = [];
 // The memory share a local start was refused: no later local ticket starts this pass, though a cloud one may.
 let memStop = false;
 // The pending handoffs whose own memory share was refused this pass, with why (spawnHandoff).
@@ -6995,6 +6997,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (verdict?.type === 'skip' && verdict.full) {
     // A deferred retry comes after every ticket in spawnable: none is left behind it.
     if (!verdict.cloud && !memStop && slotStopAt == null) slotStopAt = step.deferred ? spawnable.length : spawnable.indexOf(t);
+    if (verdict.cloud) cloudFull.push(t.key);
     continue;
   }
   if (verdict?.type !== 'start') continue;
@@ -9653,15 +9656,19 @@ const HOLD = holdOf({
   bins: { queue: join(SHOWN_BIN, 'queue.mjs'), pass: join(SHOWN_BIN, 'pass.mjs') },
 });
 const heldWhy = heldText(HOLD);
+// The eligible tickets still unspawned as the pass ends, and the local workers running, beside the
+// batch's number (a cloud session holds no slot): the why-idle line and the pass metrics read both.
+const unspawnedKeys = eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged').map((r) => r.key);
+const runningEnd = Object.values(qEnd.tickets).filter(runningHere);
 // Eligible work and no spawn: the why-idle line names what kept each ticket waiting, and a ticket
 // nothing accounts for is logged as a desk finding.
 {
   const idleWhy = whyIdle({
-    spawned: report.spawned.length, unspawned: eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged').map((r) => r.key),
-    hold: HOLD, usage: !!(USAGE_HOLD || usageStop), mem: memStop, priority: priorityHeld,
-    archive: eligible.filter((r) => archiveWaitOf(r)).map((r) => r.key), lockQueue: lockQueueHeld,
-    slotted: slotStopAt == null ? [] : spawnable.slice(slotStopAt).map((r) => r.key),
-    said: [...report.waiting, ...report.waits], running: Object.values(qEnd.tickets).filter(runningHere).length, concurrency,
+    spawned: report.spawned.length, unspawned: unspawnedKeys,
+    hold: HOLD, usage: !!(USAGE_HOLD || usageStop), mem: memStop, login: noLoginWhy, priority: priorityHeld,
+    archive: eligible.filter((r) => archiveWaitOf(r)).map((r) => r.key), lockQueue: lockQueueHeld, collisions: heldBack.map((r) => r.key), cloud: cloudFull,
+    slotted: slotStopAt == null ? [] : spawnable.slice(slotStopAt).map((r) => r.key), slotsStarted: slotsAllStarted,
+    said: [...report.waiting, ...report.waits, ...report.stalled], running: runningEnd.length, concurrency,
   });
   if (idleWhy) {
     let logged = '';
@@ -9717,9 +9724,6 @@ let collisionRec = {};
 const AUDIT_TIMEOUT_MS = 60_000;
 if (!DRY) {
   const prevPass = (() => { try { return readQueue(QUEUE_FILE).pass ?? {}; } catch { return {}; } })();
-  // The local workers, beside the batch's number: a cloud session holds no slot.
-  const runningEnd = Object.values(qEnd.tickets).filter(runningHere);
-  const unspawnedKeys = eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged').map((r) => r.key);
   const unspawned = unspawnedKeys.length;
   // Those the spawn loop held behind a higher priority, still unspawned as the pass ends.
   const priorityKeys = unspawnedKeys.filter((k) => priorityHeld[k]);
