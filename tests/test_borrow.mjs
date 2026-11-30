@@ -115,6 +115,47 @@ t('issue-1938 AC3 and its line names the high batch and why', p.line,
 t('issue-1938 AC3 borrowing on too', tie({}).slots, 0);
 t('issue-1938 AC3 a high batch facing a normal one starts its own number as before', tie({}, { priority: 'high', others: [{ ...B.otherBatches({ self: queuePath('acme__a'), now: NOW })[0], priority: 'normal' }] }).slots, 1);
 t('issue-1938 AC3 between equals each starts its own number as before', tie({ priority: 'high' }, { on: false }).slots, 1);
+// With no ticket to start, the slots borrowing off leaves are capped too, so an audit or a base worker
+// the pass adds to them does not take a slot the high batch claims.
+p = tie({ wanted: 0 }, { on: false });
+t('issue-1938 AC3 borrowing off with nothing to start, a high claim filling the room leaves no slot', `${p.slots} ${p.yielded}`, '0 1');
+// desk-q counts the slots as the pass does: on the machine of 10, a high batch's claim of 9 fills the 9
+// free slots, so the normal batch's ready ticket waits for a machine slot, not for the next pass.
+{
+  fresh();
+  repo('acme__a', { share: 2, running: 1, ready: 1 });
+  repo('acme__hi', { conc: '9 / 9', share: 9, ready: 9, priority: 'high' });
+  const Q = await import(join(BIN, 'desk-q-model.mjs'));
+  const qRow = { k: 'ready', t: { key: 'Y-1', state: 'triaged' } };
+  const qr = { slug: 'acme__a', batch: null, workers: 2, cap: 4, live: false, queuePath: queuePath('acme__a'), rows: [{ k: 'running', t: { key: 'R-1', state: 'running' } }, qRow] };
+  t('issue-1938 AC3 desk-q: the normal batch has no slot beyond its running worker while the high claim fills the machine', JSON.stringify(Q.slotPlan(qr)), '{"n":1,"yielded":1}');
+  t('issue-1938 AC3 desk-q: its ready ticket says a higher Batch priority batch takes the free slots first', Q.startHold(qr, qRow.t)?.text,
+    'waits for a machine slot (a batch of higher Batch priority takes the free ones first)');
+  repo('acme__hi', { conc: '9 / 9', share: 9, ready: 9 });
+  t('issue-1938 AC3 desk-q: with the other batch normal, its own number as before', JSON.stringify(Q.slotPlan(qr)), '{"n":2,"yielded":0}');
+  t('issue-1938 AC3 desk-q: and its ready ticket is not held', Q.startHold(qr, qRow.t), null);
+}
+// otherBatches claims only what the other batch's pass can start: none while its last pass was held by
+// a cause no free slot lifts (a budget), its claim kept while slots or the machine held it, and never a
+// ticket linked in a cycle.
+{
+  fresh();
+  repo('acme__a', { share: 2, running: 1 });
+  const hq = repo('acme__held', { share: 2, ready: 2 });
+  const heldBy = (cause) => {
+    const q = JSON.parse(readFileSync(hq, 'utf8'));
+    writeFileSync(hq, JSON.stringify({ ...q, pass: { hold: { cause } } }));
+    return B.otherBatches({ self: queuePath('acme__a'), now: NOW })[0].ready;
+  };
+  t('a batch whose last pass a budget held claims no slot', heldBy('budget'), 0);
+  t('one the machine held keeps its claim', heldBy('machine'), 2);
+  t('one its repo cap held keeps its claim', heldBy('repo-cap'), 2);
+  const q = JSON.parse(readFileSync(hq, 'utf8'));
+  writeFileSync(hq, JSON.stringify({ ...q, pass: null, tickets: { ...q.tickets, 'Y-2': { ...q.tickets['Y-2'], cycle_link: ['Y-1'] } } }));
+  t('a ticket linked in a cycle is not counted ready', B.otherBatches({ self: queuePath('acme__a'), now: NOW })[0].ready, 1);
+}
+fresh();
+repo('acme__a', { share: 2, running: 1, ready: 1 });
 repo('acme__hi', { share: 2, ready: 2 });
 p = tie({}, { on: false });
 t('issue-1938 AC3 unset is normal: today\'s behaviour, its own number first and no line', `${p.slots} ${p.line}`, '1 null');

@@ -18,7 +18,7 @@ import * as E from './desk-env.mjs';
 import { batchConcurrency, describeCrash, isHeld, readJsonOrRefuse } from './batch-state.mjs';
 import { namedBatches } from './batches.mjs';
 import { whole } from './leases.mjs';
-import { runningHere, startsInCloud } from './pass/shared.mjs';
+import { readyToStart, runningHere, startsInCloud } from './pass/shared.mjs';
 
 // A heartbeat fresher than this is a live batch: queue.mjs init, desk-q and borrowing all use it,
 // desk-q and borrowing through liveBeat, which also counts a recorded next pass still to come.
@@ -37,12 +37,12 @@ export function borrowSetting(raw = E.configValue('borrow-idle')) {
 // Config §3b "Batch priority": `normal` or `high`, unset meaning normal. A `high` batch's first claim on
 // the machine's free slots comes before a `normal` batch's starts within its own number; between equals
 // each starts its own number as the slots free. Anything else is said and read as normal.
-//   -> { value: 'normal' | 'high', rank, bad: null | message }
+//   -> { value: 'normal' | 'high', bad: null | message }
 export function batchPriority(raw = E.configValue('batch-priority')) {
   const v = String(raw ?? '').trim().toLowerCase();
-  if (v === 'high') return { value: 'high', rank: 1, bad: null };
-  if (v === '' || v === 'normal') return { value: 'normal', rank: 0, bad: null };
-  return { value: 'normal', rank: 0, bad: `config §3b "${E.CONFIG_ROWS['batch-priority'].row}" is "${raw}" — want \`normal\` or \`high\`; read as normal` };
+  if (v === 'high') return { value: 'high', bad: null };
+  if (v === '' || v === 'normal') return { value: 'normal', bad: null };
+  return { value: 'normal', bad: `config §3b "${E.CONFIG_ROWS['batch-priority'].row}" is "${raw}" — want \`normal\` or \`high\`; read as normal` };
 }
 const rankOf = (p) => (p === 'high' ? 1 : 0);
 // Repo `slug`'s Batch priority, `normal` where its config cannot be read.
@@ -261,9 +261,13 @@ export function machineSpawnedLine(line, { all, spawned }) {
   return `${line}; ${all + spawned} running after this pass started ${workers(spawned)}`;
 }
 
-// A ticket another batch could start now on a local slot: triaged, with no question open, not held, and
-// not one that starts in a cloud session, which takes none of these slots.
-const isReady = (t) => t?.state === 'triaged' && (t.open_questions ?? 0) === 0 && !isHeld(t) && !startsInCloud(t);
+// A ticket another batch could start now on a local slot: ready to start (no question open, no cycle
+// link), not held, and not one that starts in a cloud session, which takes none of these slots.
+const isReady = (t) => readyToStart(t) && !isHeld(t) && !startsInCloud(t);
+// The causes of a pass's hold on every spawn (pass/report.mjs holdOf) that a free slot or memory lifts:
+// a batch held by any other (a budget, a grant, its base, the test lock) cannot take the slots it claims.
+export const CAP_HOLDS = new Set(['harm', 'memory', 'machine', 'repo-cap']);
+const startsNothing = (q) => { const h = q.pass?.hold; return !!h && typeof h === 'object' && !CAP_HOLDS.has(h.cause); };
 
 export const batchLabel = (b) => (b == null ? 'the standing batch' : `batch ${b}`);
 
@@ -319,7 +323,7 @@ export function repoBudget({ batch = null, running, wanted = 0, last = null, cap
 
 // What borrowing needs from each other queue: { slug, batch, live, running, ready, share, last, priority },
 // or { slug, batch, error }. `priority` is its repo's Batch priority (repoPriority).
-export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stateRoot = join(E.HOME, '.desk-autopilot'), queues = otherQueues({ self, home }), priorityOf = repoPriority } = {}) {
+export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stateRoot = join(E.HOME, '.desk-autopilot'), queues = otherQueues({ self, home }) } = {}) {
   return queues.map(({ slug, batch = null, path, q, error }) => {
     if (error) return { slug, batch, error };
     const tickets = Object.values(q.tickets ?? {});
@@ -328,10 +332,10 @@ export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stat
       batch,
       live: queueLive({ slug, batch, path }, { now, stateRoot }),
       running: runningIn(q),
-      ready: tickets.filter(isReady).length,
+      ready: startsNothing(q) ? 0 : tickets.filter(isReady).length,
       share: batchConcurrency(q, E.concurrencyLimits(E.repoConfigValue(slug, 'concurrency'))).n,
       last: q.last_start ?? null,
-      priority: priorityOf(slug),
+      priority: repoPriority(slug),
     };
   });
 }
@@ -359,7 +363,7 @@ const machineCount = (machine, running, claimed) => `machine ${machine}: ${runni
 //
 // Another live batch below its own number with ready tickets has first claim on the free slots: while
 // any such claim is open this batch borrows nothing, a handoff's next session above its own number
-// included, so a slot that frees goes to that batch (issue-1938). A claim from a batch of higher Batch
+// included, so a slot that frees goes to that batch. A claim from a batch of higher Batch
 // priority comes before this batch's own number too; between equals each starts its own number.
 export function borrowPlan({ on, share, cap, running, wanted, others = [], machine, memory = null, held = null, lock = null, priority = 'normal' }) {
   const base = Math.max(0, share - running);
@@ -385,9 +389,15 @@ export function borrowPlan({ on, share, cap, running, wanted, others = [], machi
   // Its own number, less what a higher-priority batch's claim takes of the free slots.
   const own = Math.min(want, Math.max(0, room - aheadN));
   const aheadLine = (lead) => `${lead}starting ${own} of the ${want} the batch's own number of ${share} leaves room for: ${goFirst(ahead, room - own)}, and the rest start once ${ahead.length === 1 ? 'it has' : 'they have'} (${count})`;
+  // How much of its own number the machine has room for that a higher-priority claim takes.
+  const yielded = (n) => Math.max(0, Math.min(n, room) - Math.min(n, Math.max(0, room - aheadN)));
   if (!on) {
-    if (!ahead.length || own >= want) return { slots: base, own: base, borrow: 0, line: null };
-    return { slots: own, own, borrow: 0, line: aheadLine('batch priority: '), count, machine, runningAll, claimed };
+    if (!ahead.length) return { slots: base, own: base, borrow: 0, line: null };
+    // With no ticket to start (want 0) the slots are still capped, so an audit or a base worker the
+    // pass adds to them does not take a slot the higher-priority claim has.
+    const left = Math.min(base, Math.max(0, room - aheadN));
+    if (own >= want) return { slots: left, own: left, borrow: 0, line: null, yielded: yielded(base) };
+    return { slots: own, own, borrow: 0, line: aheadLine('batch priority: '), count, machine, runningAll, claimed, yielded: yielded(base) };
   }
   // The slots cannot be counted: up to its own number, as with borrowing off, and nothing above.
   const uncounted = (why) => ({ slots: base, own: base, borrow: 0, line: `borrowing: ${why}, so the free slots cannot be counted: starting up to the batch's own number of ${share} and nothing above it` });
@@ -398,7 +408,7 @@ export function borrowPlan({ on, share, cap, running, wanted, others = [], machi
   // Its own number first, as far as the machine has room; then borrowing, only once no other batch has
   // a claim open.
   const borrow = own < base || claimed > 0 ? 0 : Math.max(0, Math.min(cap - Math.max(running, share), room - own, wanted - own));
-  const plan = (line) => ({ slots: own + borrow, own, borrow, line, count, machine, runningAll, claimed });
+  const plan = (line) => ({ slots: own + borrow, own, borrow, line, count, machine, runningAll, claimed, yielded: yielded(want) });
   if (own < want) {
     if (own < Math.min(want, room)) return plan(aheadLine('borrowing: '));
     return plan(`borrowing: starting ${own} of the ${want} the batch's own number of ${share} leaves room for: the machine is full (${count}), and the rest start as running workers finish`);
