@@ -12,13 +12,13 @@
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fallbackAt, queueFile, subscriptionsPath, thisRepoSubscription } from './desk-env.mjs';
+import { fallbackAt, queueFile, repoRoot, subscriptionsPath, thisRepoSubscription } from './desk-env.mjs';
 import { readQueue } from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
 import { loginOf } from './claude-logins.mjs';
-import { checkLogin, loginEnv, readSubscriptions, repoSubscription } from './logins.mjs';
+import { checkLogin, loginEnv, readSubscriptions, repoSubscription, untrustedRepos } from './logins.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
-import { defaultFull, fallbackPast } from './fallback-login.mjs';
+import { defaultFull, fallbackUnusable, liveEmail } from './fallback-login.mjs';
 import { newestReading, usageDir, usagePace } from './usage-pace.mjs';
 import { loginProbeLog } from './usage-probe.mjs';
 
@@ -60,10 +60,10 @@ export function switchOn(queues, fb, now) {
 // A switch a pass recorded stands (switchOn). With none, the default is full (defaultFull) when a
 // limit holds it (`limit`, one just met on it, or a queue's usage_hold) or its newest reading is past
 // config §3b "Switch to the fallback login at %" or its pacing headroom; then the fallback takes the
-// work unless it is signed out, signed in to another account than its own or to the default's, or
-// itself past the switch share (pass.mjs fallbackUsable).
+// work unless fallback-login.mjs fallbackUnusable, the rule pass.mjs fallbackUsable reads too, says it
+// cannot: the first-run prompts it reads for this repo's checkout (repoRoot), where one is configured.
 //   -> { login, fallback: true when it is the fallback, why: why the fallback, or why not, or null }
-export function newWorkLogin(sub, { queues = [], own, limit = null, now = Date.now(), check = checkLogin } = {}) {
+export function newWorkLogin(sub, { queues = [], own, limit = null, now = Date.now() } = {}) {
   const def = sub.login;
   const fb = sub.source === 'default' && def ? sub.fallback ?? null : null;
   if (!fb || fb.dir === def.dir) return { login: def, fallback: false, why: null };
@@ -79,13 +79,10 @@ export function newWorkLogin(sub, { queues = [], own, limit = null, now = Date.n
   try { pace = usagePace({ usage: reading.seven_day, now }); } catch { /* unread: no pacing */ }
   const full = defaultFull({ hold, reading, pace, at, now });
   if (!full.full) return { login: def, fallback: false, why: null };
-  const c = check(fb);
-  const live = c.state === 'signed in' ? c.email?.toLowerCase() ?? null : null;
-  const defLive = def.account ?? (() => { const d = check(def); return d.state === 'signed in' ? d.email?.toLowerCase() ?? null : null; })();
-  const no = c.state === 'signed out' ? 'is signed out'
-    : fb.account && live && live !== fb.account ? `is signed in to ${live} instead of ${fb.account}`
-      : live && live === defLive ? `is signed in to ${live}, the default's own account, so it shares the default's limits`
-        : fallbackPast({ reading: newestReading({ files: [loginProbeLog(usageDir(), fb)], login: fb, now }), at, now });
+  const no = fallbackUnusable({ fallback: fb, check: checkLogin(fb), full, at, now,
+    defEmail: () => def.account ?? liveEmail(checkLogin(def)),
+    untrusted: () => { try { return untrustedRepos(fb, [{ checkout: repoRoot() }])[0] ?? null; } catch { return null; } },
+    reading: () => newestReading({ files: [loginProbeLog(usageDir(), fb)], login: fb, now }) });
   return no ? { login: def, fallback: false, why: `default login ${def.name} is ${full.why}, and fallback login ${fb.name} ${no}` }
     : { login: fb, fallback: true, why: `default login ${def.name} is ${full.why}` };
 }
@@ -100,7 +97,7 @@ function subscriptionOf(subs, env) {
 // it starts), why no call may run at all (null unless the subscription has no login here), and
 // newWorkLogin's answer (null where no subscription is read). `limit` is a usage limit just met,
 // { login, type, resetsAt }, read as holding that login.
-export function callLogin({ env = process.env, now = Date.now(), limit = null, check = checkLogin } = {}) {
+export function callLogin({ env = process.env, now = Date.now(), limit = null } = {}) {
   const subs = readSubscriptions(subscriptionsPath());
   const sub = subscriptionOf(subs, env);
   if (!subs.exists && sub.source === 'default') return { login: null, env, wait: null, refuse: null, pick: null };
@@ -110,7 +107,7 @@ export function callLogin({ env = process.env, now = Date.now(), limit = null, c
   }
   const own = loginOf(env.CLAUDE_CONFIG_DIR);
   const queues = repoQueues();
-  const pick = newWorkLogin(sub, { queues, own, limit, now, check });
+  const pick = newWorkLogin(sub, { queues, own, limit, now });
   const login = pick.login;
   const hold = holdOn(queues, login, own, now);
   const whose = pick.fallback ? `the fallback login new work runs on, ${login.name},` : `the repo's subscription, ${login.name},`;
@@ -121,10 +118,10 @@ export function callLogin({ env = process.env, now = Date.now(), limit = null, c
 
 // For a call a usage limit stopped on the login of `env` (`type`, `resetsAt`): the login it ran on and
 // the one the fallback rule picks now that limit holds it, as one clause.
-export function limitNote({ env = process.env, type = 'unknown', resetsAt = null, now = Date.now(), check = checkLogin } = {}) {
+export function limitNote({ env = process.env, type = 'unknown', resetsAt = null, now = Date.now() } = {}) {
   const ran = loginOf(env.CLAUDE_CONFIG_DIR);
   let c;
-  try { c = callLogin({ env, now, limit: { login: ran, type, resetsAt }, check }); } catch { c = null; }
+  try { c = callLogin({ env, now, limit: { login: ran, type, resetsAt } }); } catch { c = null; }
   const pick = c?.pick ?? null;
   if (!pick) return `on login ${ran.name}`;
   if (pick.login.dir === ran.dir) return `on login ${ran.name}, the login the fallback rule picks${pick.why ? ` (${pick.why})` : ''}`;

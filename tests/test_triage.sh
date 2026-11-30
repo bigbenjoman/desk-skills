@@ -625,7 +625,7 @@ rm -f "$T/queue.json" "$T/logins" "$T/subs.md"; rm -rf "$T/home/.claude-logins"
 # AC3: a's newest reading is past the 95% switch share, so both passes run with b's config folder.
 mkdir -p "$T/home/.claude-logins/b" "$T/usage"
 printf '{"oauthAccount":{"emailAddress":"a@example.com"}}\n' > "$T/home/.claude.json"
-printf '{"oauthAccount":{"emailAddress":"b@example.com"}}\n' > "$T/home/.claude-logins/b/.claude.json"
+printf '{"oauthAccount":{"emailAddress":"b@example.com"},"projects":{"%s":{"hasTrustDialogAccepted":true}}}\n' "$T/repo" > "$T/home/.claude-logins/b/.claude.json"
 printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `a` | `~/.claude` | `default` |\n| `claude` | `b` | `~/.claude-logins/b` | `fallback` |\n' > "$T/subs.md"
 sed 's/^## 4. Tracker$/## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Switch to the fallback login at % | `100` | `95` |\n\n## 4. Tracker/' "$T/config.md" > "$T/config-fb.md"
 now=$(date +%s)

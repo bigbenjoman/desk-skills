@@ -521,8 +521,12 @@ t('DS-630 AC2 the report says so', out.includes('K-1: no longer moved off login 
 // where new workers do: on the fallback login while the fallback rule has moved new work there.
 const FB = [['b', 'default', 98, 10], ['c', 'fallback', 10, 14]];
 const limitNote = (env2, type = 'seven_day', at = RESET) => spawnSync('node', [join(BIN, 'call-login.mjs'), 'limit-note', type, String(at)], { env: env2, cwd: join(W, 'repo'), encoding: 'utf8' }).stdout.trim();
+// `c` has answered the first-run prompts for the checkout, as the pass asks of a fallback taking work
+// from a default only past its share (fallback-login.mjs fallbackUnusable).
+const trustC = () => writeFileSync(join(dirOf('c'), '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'c@example.com' }, projects: { [join(W, 'repo')]: { hasTrustDialogAccepted: true } } }));
 // AC3: the default b past its 95% switch share, no pass having switched yet.
 env = world(FB, {}, { switchAt: '95' });
+trustC();
 got = calling(env);
 t('issue-1961 AC3 with the default over its fallback share, triage runs with the fallback\'s config folder', got.triage, dirOf('c'));
 t('issue-1961 AC1 so do the decider and epic planning', `${got.decider} ${got.line} ${got.epic}`, `${dirOf('c')} c ${dirOf('c')}`);
@@ -551,7 +555,12 @@ env = world(FB, {}, { switchAt: '95' });
 writeFileSync(join(dirOf('c'), '.account'), 'b');
 t('issue-1961 a fallback on the default\'s own account takes no call', calling(env).triage, dirOf('b'));
 env = world([['b', 'default', 98, 10], ['c', 'fallback', 97, 14]], {}, { switchAt: '95' });
+trustC();
 t('issue-1961 a fallback itself past the share takes no call', calling(env).triage, dirOf('b'));
+// As the pass: a default only past its share keeps the work while the fallback has first-run prompts
+// unanswered for this checkout, so the calls stay on the default with the workers.
+env = world(FB, {}, { switchAt: '95' });
+t('issue-1961 a fallback with prompts unanswered for the checkout takes no call from a default past its share', calling(env).triage, dirOf('b'));
 // A repo pinned to its subscription never moves.
 env = world(FB, {}, { sub: 'b@example.com', switchAt: '95' });
 t('issue-1961 AC4 a repo pinned to an email stays on it', calling(env).triage, dirOf('b'));
