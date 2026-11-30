@@ -1676,6 +1676,8 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const flat = fixCall(tk({ ...ON, fix_tries: [chk(B, ['lint', 'tests'])] }), redSwap, cx());
   t('issue-1922 AC2 a try with no progress is stuck, saying so', `${flat?.call} ${/progress budget: fix try 1 made no progress, and no escalation step is left/.test(flat?.why)}`, 'stuck true');
   t('issue-1922 AC2 with a report of each try and what it changed', flat?.why.includes(`[try 1 (checks at ${B.slice(0, 12)}): failing checks 2 → 2; fixed: tests; new: e2e]`), true);
+  t('issue-1922 AC2 the budget\'s reason is in the stuck record\'s lead too, which desk-q and needs-you rebuild the text from', `${flat?.lead.includes('fix try 1 made no progress')} ${stuckWhy({ lead: flat?.lead, checks: flat?.checks }) === flat?.why}`, 'true true');
+  t('issue-1922 AC2 a try\'s brief states the budget rule, not the fixed count', fixBrief(tk({ fix: progressed.fix })).includes('This is try 3 of 6 under the progress budget: another try follows only if fewer checks fail at your new head than now'), true);
   const five = [B, C, D, E, F].map((h, i) => chk(h, ['tests', 'lint', 'e2e', 'a', 'b', 'c'].slice(0, 7 - i)));
   const sixth = fixCall(tk({ ...ON, fix_tries: five }), red1, cx());
   t('issue-1922 AC2 the sixth try is made while each made progress', `${sixth?.call} ${sixth?.fix.try}/${sixth?.fix.of}`, 'requeue 6/6');
@@ -1701,6 +1703,7 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const dropping = [at(B, [total40, other, elsewhere]), at(C, [total40, other])];
   const fewer = reviewFix(tk({ ...ON, fix_tries: dropping }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: body(['`src/cart.ts:40` `cartTotal` returns NaN for an empty cart']) });
   t('issue-1922 AC2 review findings that drop get a third try, of 6', `${fewer?.call} ${fewer?.fix.try}/${fewer?.fix.of}`, 'requeue 3/6');
+  t('issue-1922 AC2 a review try\'s brief states the budget rule, not a last try per finding', ((b) => b.includes('This is try 3 of 6 under the progress budget') && !b.includes('this is the last for'))(fixBrief(tk({ fix: fewer.fix }))), true);
   const offReview = reviewFix(tk({ fix_tries: dropping }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: body(['`src/cart.ts:40` `cartTotal` returns NaN for an empty cart']) });
   t('issue-1922 AC2 lever off: the same review is held to today\'s caps', `${offReview?.call} ${offReview?.why.startsWith('review not clean after 2 fix tries (2 review): 1 P1 — still open after 2 fix tries that quoted it')}`, 'stuck true');
   // A draft's red checks take the same budget.

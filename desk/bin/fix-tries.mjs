@@ -394,6 +394,10 @@ export function budgetSpent(done, head, now) {
   if (last && progressOf(trySnapshot(last), stateAfter(done, last, now)).progress === false) return out(`fix try ${counted.length} made no progress, and no escalation step is left`);
   return null;
 }
+// A PR still red once the budget is spent: stuck as stillRed has it, the budget's reason and report in
+// its lead too, so desk-q and needs-you, which rebuild the text from the lead and checks, keep them.
+const budgetStuck = (done, mine, notMine, ctx, checks, base, b) => withRecord(checksStuck(`still red after ${tries(done.filter((x) => !x.withdrawn).length)}; ${budgetText(b)}`, withLines(mine, checks), notMine, ctx), base?.record);
+const failingNames = (failing) => [...new Set((failing ?? []).map((f) => f.name))];
 // A requeue under the budget: numbered over the counted tries, of PROGRESS_CEILING, with the failing
 // checks it is sent at (`failing`) kept for the next comparison.
 const budgetTry = (c, done, failing) => (c?.call === 'requeue' && !c.fix.extra
@@ -710,7 +714,7 @@ export function fixCall(t, s, ctx) {
     // With no try left at this head, a red check a worker would fix is the person's now: the driver's
     // reruns still run, and a green head still merges, but the pass says so rather than wait in silence.
     // Only that stuck answer skips the wait (`waiting`); the extra try, or a hold, still waits for it.
-    failingNow = [...new Set(gate.failing.map((f) => f.name))];
+    failingNow = failingNames(gate.failing);
     budgetWhy = budget ? budgetSpent(done, s.head, { findings: null, failing: failingNow }) : null;
     const noTryLeft = budget ? budgetWhy != null : spent(done, fixedAt(done, s.head));
     if (gate.pending.length) {
@@ -770,10 +774,7 @@ export function fixCall(t, s, ctx) {
   // head is final, so its build runs beside the stuck answer (besideStuck).
   const withBuilds = (c) => (built && c.call === 'requeue' ? { ...c, fix: { ...c.fix, builds: built.names } } : besideStuck(c, built));
   // Under the budget no extra try is given: the budget is the only bound, and its reason says what each try changed.
-  if (budget && budgetWhy) {
-    const c = withRecord(stillRed(done, withLines(split.mine, s.checks), split.notMine, ctx), base?.record);
-    return withBuilds({ ...c, why: `${c.why}; ${budgetText(budgetWhy)}` });
-  }
+  if (budget && budgetWhy) return withBuilds(budgetStuck(done, split.mine, split.notMine, ctx, s.checks, base, budgetWhy));
   if (!budget && spent(done, fixedAt(done, s.head))) {
     const c = spentOnRed(done, { pr: s.pr, head: s.head }, split.mine, split.notMine, ctx, s.checks, base);
     return waiting && c.call !== 'stuck' ? null : withBuilds(c);
@@ -1905,9 +1906,9 @@ export function draftChecksFix(t, { pr, head, failing, checks }, ctx) {
   const done = t.fix_tries ?? [];
   const fix = { ...checksFix(base?.mine ?? mine, notMine, ctx.repo, base), draft: true };
   if (budgetOn(t)) {
-    const failingNow = [...new Set((failing ?? []).map((f) => f.name))];
+    const failingNow = failingNames(failing);
     const why = budgetSpent(done, head, { findings: null, failing: failingNow });
-    const b = why ? (() => { const x = withRecord(stillRed(done, withLines(base?.mine ?? mine, checks), base?.notMine ?? notMine, ctx), base?.record); return { ...x, why: `${x.why}; ${budgetText(why)}` }; })()
+    const b = why ? budgetStuck(done, base?.mine ?? mine, base?.notMine ?? notMine, ctx, checks, base, why)
       : withRecord(budgetTry(nextTry(done, pr, head, fix), done, failingNow), base?.record);
     return unstated(classed ? withRerunNote(b, classed.note) : b);
   }
@@ -2181,6 +2182,10 @@ export function fixBrief(t, review = null) {
   if (f.kind === 'review') {
     const og = f.gaps?.length || f.taken?.length ? ' or gap' : '';
     const last = (f.item_tries ?? []).filter((x) => x.try >= FIX_TRIES_MAX).map((x) => firstAt(x.item) ?? x.item);
+    if (f.budget) {
+      lines.push('', `This is try ${f.try} of ${f.of} under the progress budget: another try follows only if the review of your new head lists fewer P0 and P1 findings than this one (a finding that only moved counts as the same one), and none after try ${f.of}. What is left then goes to the person.`, '');
+      return lines.join('\n');
+    }
     lines.push('', f.person || !f.item_tries ? `${f.person ? "desk's own fix tries were spent, and the person sent this one more." : `This is try ${f.try} of ${f.of}.`} A finding${og} quoted here that the review of your new head still lists goes to the person.`
       : `This is try ${f.try} of ${f.of}. Each finding${og} gets ${FIX_TRIES_MAX} fix tries: ${last.length ? `this is the last for ${last.join(', ')}, so one of those the review of your new head still lists goes to the person` : 'one quoted here that the review of your new head still lists gets one more'}.`, '');
     return lines.join('\n');
@@ -2188,7 +2193,8 @@ export function fixBrief(t, review = null) {
   const left = f.kind === 'feedback' ? 'holding unresolved review feedback' : f.kind === 'conflict' && f.check ? 'failing the merged-tree check'
     : f.kind === 'conflict' && f.draft ? 'in conflict'
     : f.kind === 'sync' ? `behind ${f.base} with its check build failing` : f.draft ? 'red' : 'red or in conflict';
-  lines.push('', f.extra ? `This is the one extra try after the ${f.of} fix tries. A PR still ${left} after it goes to the person, with these lines quoted.`
+  lines.push('', f.budget ? `This is try ${f.try} of ${f.of} under the progress budget: another try follows only if fewer checks fail at your new head than now, and none after try ${f.of}. A PR still ${left} then goes to the person.`
+    : f.extra ? `This is the one extra try after the ${f.of} fix tries. A PR still ${left} after it goes to the person, with these lines quoted.`
     : `This is try ${f.try} of ${f.of}. A PR still ${left} after try ${f.of} goes to the person.`, '');
   return lines.join('\n');
 }
