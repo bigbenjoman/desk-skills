@@ -81,8 +81,7 @@ on a compaction, makes the next crossing a new one.
 Any other worker (a fix or base try: AUTOPILOT_TASK, or no DESK_HANDOFF_FILE) never hands off, and
 the hook is silent in it.
 
-Run as `desk-handoff.py offer-1m [--asked] [<dir>]` (not a hook event), it is /desk-update's one-time
-offer to lower a 1M threshold of 45 to 20: see offer_1m. Run as `desk-handoff.py pick [<dir>]`, it is
+Run as `desk-handoff.py pick [<dir>]` (not a hook event), it is
 /desk-resume's choice in a session started fresh, which SessionStart names no handoff for: see pick.
 """
 import calendar
@@ -1023,39 +1022,6 @@ def on_session_start(data, session, root):
         f"questions as still open.{rename}"))
 
 
-OFFER_1M = (
-    "handoff at 45% of a 1M window (~450k tokens): lower §2 \"Handoff at context % on a "
-    "1M window\" to 20 (~200k)? Replaying 71 orchestrator sessions, a fresh start at 200k saved 53% "
-    "of re-read tokens, against 10% at 450k")
-
-
-def offer_1m(args):
-    """`desk-handoff.py offer-1m [<dir>]`: print desk-update's SETTING text and exit 0 when the repo's
-    1M threshold is 45 (its row at 45, or unset under a 45 row) and it has not been offered before;
-    else exit 1. `offer-1m --asked [<dir>]` records that it was offered, whatever the answer."""
-    asked = "--asked" in args
-    rest = [a for a in args if a != "--asked"]
-    root = git(rest[0] if rest else os.getcwd(), "rev-parse", "--show-toplevel")
-    if not root:
-        return 1
-    rc, out = desk_env(root, "where")
-    slug = next((line.split("=", 1)[1].strip("'") for line in out.splitlines()
-                 if line.startswith("SLUG=")), "")
-    if rc != 0 or "EXISTS=yes" not in out or not slug:
-        return 1
-    marker = os.path.join(STATE_DIR, "offered-1m-" + "".join(
-        c for c in slug if c.isalnum() or c in "-_.") + ".json")
-    if asked:
-        os.makedirs(STATE_DIR, exist_ok=True)
-        with open(marker, "w") as f:
-            json.dump({"at": time.time()}, f)
-        return 0
-    if os.path.exists(marker) or threshold(root)[1] != 45:
-        return 1
-    print(OFFER_1M)
-    return 0
-
-
 def consumed_names(root):
     try:
         return open(os.path.join(handoff_dir(root), ".consumed")).read().split()
@@ -1116,11 +1082,6 @@ def main():
     if sys.argv[1:2] == ["pick"]:
         try:
             sys.exit(pick(sys.argv[2:]))
-        except Exception:
-            sys.exit(1)
-    if sys.argv[1:2] == ["offer-1m"]:
-        try:
-            sys.exit(offer_1m(sys.argv[2:]))
         except Exception:
             sys.exit(1)
     data = json.load(sys.stdin)

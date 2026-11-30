@@ -146,10 +146,12 @@ export function appendChecked(slug, build, { registry = REGISTRY } = {}) {
 // Ben's answer: while a lever change has moved the pair off it, it is hidden instead (levers-auto.mjs
 // pairAsked), so an undo that puts the pair back asks again. The levers view lists an item until one
 // follows it; levers undo relists the ones a decision it reverses spent.
+// A recount's ask about a trial it would empty is spent too by a recount that accepts the reset.
 const SPENDS = Object.freeze(['transition', 'override', 'thaw', 'trip']);
 export const spendsNeedsYou = (item, later) => (item.pair != null
   ? later.kind === 'pair' && later.pair === item.pair
-  : SPENDS.includes(later.kind) && (item.lever == null || later.lever === item.lever));
+  : (SPENDS.includes(later.kind) && (item.lever == null || later.lever === item.lever))
+    || (item.reason_code === 'recount_review' && item.lever_state === 'trial' && later.kind === 'recount' && later.accept_reset === true));
 
 // The log's events, oldest first, narrowed to `kinds` and to those at or after `since` when given. A
 // line that does not parse as an event is skipped and named in `bad` by its 1-based line number.

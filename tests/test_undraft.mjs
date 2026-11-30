@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { followOnIn, followOnPending, unreadableFollowOn } from '../desk/bin/harvest.mjs';
 import { undraftWrite } from '../desk/bin/pass/undraft.mjs';
 import { verdictHandle } from '../desk/bin/pass/shared.mjs';
-import { undraftCall, buildPark, mergePark, undraftComment, leftOver, verdictCarries, mergedOnly, restsOnCarries, reviewCarries, targetedReview, reviewScope, restsOn, restsOnAlways, personHold, cellPlan, humanReviewed, DESK_REVIEW_CLEAN, VERDICT_CHECK, doneVerdictLine } from '../desk/bin/undraft.mjs';
+import { undraftCall, buildPark, mergePark, undraftComment, leftOver, verdictCarries, mergedOnly, restsOnCarries, reviewCarries, targetedReview, reviewScope, restsOn, restsOnAlways, personHold, cellPlan, humanReviewed, DESK_REVIEW_CLEAN, VERDICT_CHECK, doneVerdictLine, UPLOAD_CRASHED } from '../desk/bin/undraft.mjs';
 import { untriggeredChecks, runnerFault, DEFAULT_STATE_CHECKS } from '../desk/bin/gate.mjs';
 import { render } from '../skills/desk-review/bin/verdict.mjs';
 import { pullbotRound, PULLBOT_SHA, PULLBOT_CLEAN_COUNTS, PULLBOT_APPROVAL } from './fixtures/pullbot-review.mjs';
@@ -597,6 +597,22 @@ for (const rerun of ['ask', 'no']) t(`DS-402 AC3 ci-rerun ${rerun}, so the pass 
   t('KAN-629 a file still missing goes to capture first', shotDraft({}, two, { evidence: null, ...have(['a.png']), ...up })?.call, 'capture');
   t('KAN-629 a crash with a retry to come still waits on it', shotDraft({ upload_crash: { pr: 740, dir: '/d', tries: 1, log: 'l' } }, two, { evidence: null, ...have(['a.png', 'b.png']), ...up })?.call, 'wait');
   t('KAN-629 a spent crash still goes to the person, never a third upload', shotDraft({ upload_crash: { pr: 740, dir: '/d', tries: 2, log: 'l' } }, two, { evidence: null, ...have(['a.png', 'b.png']), ...up })?.call, 'person');
+  // DS-1124: a spent crash on a PR that changes no UI leaves draft, carrying its cells for a follow-on step.
+  const spentCrash = { upload_crash: { pr: 740, dir: '/d', tries: 2, log: 'l' } };
+  const noUi = { evidence: null, ...have(['a.png', 'b.png']), ...up, nonUi: true };
+  const past = shotDraft(spentCrash, two, noUi);
+  t('DS-1124 AC1 a non-UI PR whose upload crashed twice is undrafted', `${past?.call} ${past?.past?.log}`, 'ready l');
+  t('DS-1124 AC1 and it carries what puts the cells in', past?.past?.action.startsWith('read that output, then put them in with `node ~/.claude/desk/bin/upload-images.mjs 740 /d`'), true);
+  t('DS-1124 AC2 a repo whose §4 Evidence workflow is set keeps it draft', shotDraft(spentCrash, two, { ...noUi, evidence: { workflow: 'pr-evidence.yml' } })?.call, 'person');
+  t('DS-1124 AC3 the first crash still waits on its retry', shotDraft({ upload_crash: { pr: 740, dir: '/d', tries: 1, log: 'l' } }, two, noUi)?.call, 'wait');
+  t('DS-1124 AC4 a PR that changes UI stays draft', shotDraft(spentCrash, two, { ...noUi, nonUi: false })?.call, 'person');
+  const askPast = shotDraft(spentCrash, two, { ...noUi, perm: 'ask', permKey: 'pr-ready' });
+  t('DS-1124 under §3 pr-ready ask the person undrafts it, told the cells are for after the merge', `${askPast?.call} ${askPast?.why.includes("the cells desk's upload could not put in (its output is saved in l) are a follow-on step for after it merges")}`, 'person true');
+  t('DS-1124 worded so needs-you reads it as an undraft, not as cells to fill', `${UPLOAD_CRASHED.test(askPast?.why)} ${/screenshot/.test(askPast?.why)}`, 'false false');
+  const skipPast = undraftCall({ key: 'T-1', ...spentCrash }, { number: 740, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: two, reviews: [review(marker(ALL_ZERO))], checks: [{ name: 'tests', status: 'completed', conclusion: 'skipped' }] },
+    { perm: 'yes', localReview: '/desk-review', clean: 'p0=0 p1=0 gaps=0', handle: 'ben', required: ['tests'], ...noUi });
+  t('DS-1124 CI skipped on the draft: the person undrafts it, and the cells still go with it for after the merge', `${skipPast?.call} ${skipPast?.past?.log} ${skipPast?.why.startsWith("CI does not run on a draft, so its checks were skipped; the cells desk's upload could not put in")}`, 'person l true');
+  t('DS-1124 done says the cell waits for after the merge', plan(spentCrash, '_drag a.png_', { evidence: null, ...have(['a.png']), nonUi: true }), "a.png: desk's upload of it crashed on every try (its output is in l), so the PR leaves draft without it and putting it in is a step for after the merge");
   t('KAN-629 held for approval, the approval stays the person\'s', shotDraft({ images_reported: true }, two, { evidence: null, ...have(['a.png', 'b.png']), ...up })?.unapproved, true);
   t('KAN-629 cells an evidence run left with their files held are uploaded, not put to the person', shotDraft({}, EVB, { ...ranSome, ...have(['a-before.png', 'a-after.png']), ...up })?.call, 'upload');
   t('KAN-629 and done says desk uploads them', plan({}, two, { evidence: null, ...have(['a.png', 'b.png']), ...up }), 'a.png: desk holds its file and uploads it at the next pass; b.png: desk holds its file and uploads it at the next pass');

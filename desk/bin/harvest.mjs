@@ -320,6 +320,19 @@ export function settleSteps(followOn, ran, at) {
   return { left, fields };
 }
 export const followOnPending = (t) => !!t?.merged_at && !t.follow_on_done && Array.isArray(t.follow_on) && t.follow_on.length > 0;
+// Screenshots desk's upload crashed on, kept as a follow-on step under §3 pr-edit for a PR that changes
+// no UI (pass/undraft.mjs crashedPast).
+export const UPLOAD_STEP = "put the screenshots desk's upload crashed on into #";
+// The PR an upload step names, or null for any other step.
+export const uploadPr = (s) => {
+  const step = String(s?.step ?? '');
+  const m = step.startsWith(UPLOAD_STEP) ? /^\d+/.exec(step.slice(UPLOAD_STEP.length)) : null;
+  return m ? Number(m[0]) : null;
+};
+// An upload step for a PR other than `pr` (one closed unmerged, its ticket since done on another): that
+// PR never merges, so its step is never due. Every path that records a ticket done on a new PR keeps
+// follow_on as it was, so readers skip these against the ticket's own result.pr.
+export const staleUpload = (s, pr) => pr != null && uploadPr(s) != null && uploadPr(s) !== Number(pr);
 // A kept PR status naming criteria its review left for after the merge that the pass has not made
 // follow-on steps of yet for PR `n` (pass.mjs post_merge_read).
 export const postMergeOwed = (t, n = t?.result?.pr) => (t?.pr_status?.post_merge ?? []).length > 0 && String(t.post_merge_read ?? '') !== String(n);

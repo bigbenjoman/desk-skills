@@ -1,0 +1,34 @@
+name: behaviour change
+
+# A pull request that adds, changes or removes a row of the behaviour registry (desk/bin/behaviours.mjs)
+# carries the behaviour-change label and a one-line CHANGELOG.md entry (desk/bin/behaviour-change.mjs).
+# Its own workflow, so adding or removing a label reruns this check alone and not the suites.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: behaviour-change-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  behaviour-change:
+    name: behaviour change
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # The merge commit, whose first parent is the base it merges into.
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: A behaviour setting change carries its label and CHANGELOG entry
+        env:
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: node desk/bin/behaviour-change.mjs --base HEAD^1 --labels "$LABELS"
