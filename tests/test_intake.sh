@@ -425,7 +425,7 @@ p=$(count "$T/pass.calls")
 out=$(tick)
 check "AC2: with no batch, intake starts a standing one for the ticket" 'grep -q "^standing-" <<< "$(qget batch)" && [ "$(qget tickets.A-9.state)" = triaged ]'
 check "AC2: the standing batch is handed over to the supervisor" '[ "$(qget supervised)" = true ]'
-check "AC2: the same tick runs a pass for it, reporting the start" '[ "$(count "$T/pass.calls")" = $((p + 1)) ] && grep -B1 "intake: started standing batch standing-" "$T/state/supervisor.log" | grep -q "pass: exit 10"'
+check "AC2: the same tick runs a pass for it, reporting the start" '[ "$(count "$T/pass.calls")" = $((p + 1)) ] && grep -B2 "intake: started standing batch standing-" "$T/state/supervisor.log" | grep -q "pass: exit 10" && grep -B1 "intake: started standing batch standing-" "$T/state/supervisor.log" | grep -q "triage: A-9 made 0 model calls"'
 i=0; while ! grep -q -- "--all-batches --log" "$T/driver.calls" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
 check "AC2: the merge driver picks it up" 'grep -q -- "--all-batches --log" "$T/driver.calls"'
 # A finished batch is not live either: the next ticket starts a new one. A blocker in it is outside the
@@ -1538,8 +1538,8 @@ kill -0 "$pid" 2>/dev/null; running=$?
 sofar=$(sed -E 's/\([0-9]+s\)$/(t)/' "$T/admit.out")
 release SL-2; wait "$pid"; rc=$?
 out=$(sed -E 's/\([0-9]+s\)$/(t)/' "$T/admit.out")
-check "DS-507 AC2: each line is printed in order while the run is still going" '[ "$running" -eq 0 ] && [ "$sofar" = "$(printf "%s\n" "triage: started SL-1 (1/4 running)" "triage: started SL-2 (2/4 running)" "triage: done SL-1 lane A (t)" "admitted SL-1 by ben into batch b1 (lane A, size S)" "triage: started SL-3 (2/4 running)" "triage: done SL-3 lane A (t)" "waiting: SL-3 for blocker SL-2" "triage: started SL-4 (2/4 running)" "triage: done SL-4 lane C (t)" "not admitted SL-4: lane C: needs a plan")" ]'
-check "DS-507 AC2: the rest follows when the blocker ends, a final summary last, and nothing is printed twice" '[ $rc -eq 11 ] && [ "$out" = "$(printf "%s\n" "$sofar" "triage: done SL-2 lane A (t)" "admitted SL-2 by ben into batch b1 (lane A, size S)" "admitted SL-3 by ben into batch b1 (lane A, size S), held behind SL-2" "the supervisor'\''s next tick picks them up" "summary: 3 of 4 admitted, 1 not admitted (t)")" ]'
+check "DS-507 AC2: each line is printed in order while the run is still going" '[ "$running" -eq 0 ] && [ "$sofar" = "$(printf "%s\n" "triage: started SL-1 (1/4 running)" "triage: started SL-2 (2/4 running)" "triage: done SL-1 lane A (t)" "triage: SL-1 made 0 model calls" "admitted SL-1 by ben into batch b1 (lane A, size S)" "triage: started SL-3 (2/4 running)" "triage: done SL-3 lane A (t)" "triage: SL-3 made 0 model calls" "waiting: SL-3 for blocker SL-2" "triage: started SL-4 (2/4 running)" "triage: done SL-4 lane C (t)" "triage: SL-4 made 0 model calls" "not admitted SL-4: lane C: needs a plan")" ]'
+check "DS-507 AC2: the rest follows when the blocker ends, a final summary last, and nothing is printed twice" '[ $rc -eq 11 ] && [ "$out" = "$(printf "%s\n" "$sofar" "triage: done SL-2 lane A (t)" "triage: SL-2 made 0 model calls" "admitted SL-2 by ben into batch b1 (lane A, size S)" "admitted SL-3 by ben into batch b1 (lane A, size S), held behind SL-2" "the supervisor'\''s next tick picks them up" "summary: 3 of 4 admitted, 1 not admitted (t)")" ]'
 # An epic's children are triaged in its feature batch, and each says so while the epic is still starting.
 # SC-3's triage in the feature batch ends only once the test has read what was said so far.
 rec SC-1 A '"type":"Epic","branch":"feat/SC-1-lines"'; epicget SC-1; rec SC-2 A; rec SC-3 A
@@ -1551,7 +1551,7 @@ kill -0 "$pid" 2>/dev/null; running=$?
 sofar=$(sed -E 's/\([0-9]+s\)$/(t)/' "$T/admit.out")
 release SC-3; wait "$pid"; rc=$?
 out=$(sed -E 's/\([0-9]+s\)$/(t)/' "$T/admit.out")
-check "DS-507 AC2: an epic's start and each child's triage are printed while the epic is still starting" '[ "$running" -eq 0 ] && [ "$sofar" = "$(printf "%s\n" "triage: started SC-1 (1/1 running)" "triage: done SC-1 lane A (t)" "started feature batch SC-1 on feat/SC-1-lines, beside the standing batch" "triage: started SC-2 in batch SC-1" "triage: done SC-2 lane A (t)" "triage: started SC-3 in batch SC-1")" ]'
+check "DS-507 AC2: an epic's start and each child's triage are printed while the epic is still starting" '[ "$running" -eq 0 ] && [ "$sofar" = "$(printf "%s\n" "triage: started SC-1 (1/1 running)" "triage: done SC-1 lane A (t)" "triage: SC-1 made 0 model calls" "started feature batch SC-1 on feat/SC-1-lines, beside the standing batch" "triage: started SC-2 in batch SC-1" "triage: done SC-2 lane A (t)" "triage: started SC-3 in batch SC-1")" ]'
 check "DS-507 AC2: the child's end follows, and no epic line is printed twice" '[ $rc -eq 0 ] && grep -q "^triage: done SC-3 lane A (t)$" <<< "$out" && [ "$(grep -c "^started feature batch SC-1" <<< "$out")" = 1 ] && [ "$(grep -c "held behind it, and its plan waits" <<< "$out")" = 1 ]'
 rec SF-1 A '"type":"Epic","branch":"feat/SF-1-lines"'; epicget SF-1; rec SF-2 A; touch "$T/recs/SF-2.fails"; printf 'SF-2\n' > "$T/children/SF-1"
 out=$(admit SF-1 --by ben); rc=$?
@@ -1744,21 +1744,23 @@ rules RR-1 refuse 'lint (blocking): no acceptance criteria'
 rules RH-1 hold 'blocked by X-9, outside any batch, not yet landed: held until it lands' '"until":["X-9"]'
 rules RT-1 route 'its Repository field names acme/other' "\"repository\":\"acme/other\",\"repo\":{\"slug\":\"acme__other\",\"ghRepo\":\"acme/other\",\"root\":\"$T/no-such-checkout\"}"
 rec RA-1 A '"model_calls":2'
-search RR-1 RH-1 RT-1 RA-1
+# Intake triages three a run: RT-1 waits for the next.
+search RR-1 RH-1 RA-1
 out=$(intake)
 check "DS-1136 AC4: a ticket a rule refuses is handed to the digest with the rule's line, and is not admitted" \
   '[ "$(handed RR-1)" = "handed: lint (blocking): no acceptance criteria (settled by rule: no model call)" ] && [ "$(qget tickets.RR-1)" = undefined ]'
 check "DS-1136 AC5: a ticket a rule holds is held in the register until its blocker lands, and not admitted" \
   '[ "$(jget "$T/state/intake.json" tickets.RH-1.outcome)" = held ] && [ "$(jget "$T/state/intake.json" tickets.RH-1.until)" = "[\"X-9\"]" ] && [ "$(qget tickets.RH-1)" = undefined ] && grep -q "intake: RH-1 held until X-9 lands: no model call" <<< "$out"'
-check "DS-1136 AC1: a route whose repo cannot take it is handed on naming the command that admits it there" \
-  '[[ "$(handed RT-1)" == "handed: its Repository field names acme/other, so it runs there, but it was not admitted there: acme/other'"'"'s checkout (its config §2 Primary repo root) is not at $T/no-such-checkout. Admit it there: "* ]] && [ "$(qget tickets.RT-1)" = undefined ]'
 check "DS-1136 AC7: every admission logs its model calls: none for a rule, the record's count for a model triage" \
   'grep -q "triage: RR-1 made 0 model calls (settled by rule: refuse)" <<< "$out" && grep -q "triage: RH-1 made 0 model calls (settled by rule: hold)" <<< "$out" && grep -q "triage: RA-1 made 2 model calls" <<< "$out" && [ "$(qget tickets.RA-1.state)" = triaged ]'
 check "DS-1136: intake triages as an admission, naming this run's keys as peers" \
   'grep -q "^RR-1 1 .*RR-1" "$T/triage.admission" && grep -q "^RA-1 1 .*RH-1" "$T/triage.admission"'
 n=$(grep -cx RH-1 "$T/triage.calls")
+search RR-1 RH-1 RA-1 RT-1
 out=$(intake)
 check "DS-1136 AC5: a held ticket is settled again by the next intake" '[ "$(grep -cx RH-1 "$T/triage.calls")" = $((n + 1)) ] && [ "$(jget "$T/state/intake.json" tickets.RH-1.outcome)" = held ]'
+check "DS-1136 AC1: a route whose repo cannot take it is handed on naming the command that admits it there" \
+  '[[ "$(handed RT-1)" == "handed: its Repository field names acme/other, so it runs there, but it was not admitted there: acme/other'"'"'s checkout (its config §2 Primary repo root) is not at "*"/no-such-checkout. Admit it there: "* ]] && [ "$(qget tickets.RT-1)" = undefined ] && grep -q "triage: RT-1 made 0 model calls (settled by rule: route)" <<< "$out"'
 rm -f "$T/recs/RH-1.rules.json"; rec RH-1 A
 out=$(intake)
 check "DS-1136 AC5: once nothing holds it, the held ticket is admitted" '[ "$(qget tickets.RH-1.state)" = triaged ]'

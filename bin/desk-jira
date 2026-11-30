@@ -1716,7 +1716,7 @@ case "$cmd" in
     if [[ ${#FROM_PARENT[@]} -gt 0 ]]; then f=$(inherit_fields "$parent" "$f"); fi
     if (( dry )); then
       echo "would fill $key (dry run, nothing sent):"
-      printf '%s' "$f" | jq -r "$JQ_VAL"'to_entries[] | "  \(.key): \(.value | val)\(if $from | index(.key) then " (from \($p))" else "" end)"' \
+      printf '%s' "$f" | jq -r "$JQ_VAL"'to_entries[] | .key as $k | "  \($k): \(.value | val)\(if any($from[]; . == $k) then " (from \($p))" else "" end)"' \
         --argjson from "$(printf '%s\n' ${FROM_PARENT[@]+"${FROM_PARENT[@]}"} | jq -Rsc 'split("\n") | map(select(length > 0))')" --arg p "$parent"
       [[ -z "$hints" ]] || printf '%s' "$hints"
       exit 0

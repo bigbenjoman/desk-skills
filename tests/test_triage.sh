@@ -347,12 +347,12 @@ out=$(DESK_TRIAGE_ADMISSION=1 DESK_CONFIG="$T/config-on.md" bash "$B/triage.sh" 
 check "DS-1136 AC4: at on, an admission with a blocking lint finding is refused with its line and no model call" \
   '[ $rc -eq 4 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$LX" ] && [ "$(jq -r .verdict "$LXR")" = refuse ] && [[ "$(jq -r .why "$LXR")" == "lint (blocking): line "*"TBD"* ]] && [[ "$out" == *"SETTLED BY RULE: lint-thing (refuse): lint (blocking): line "* ]]'
 rm -f "$STUB_LOG".* "$LX" "$LXR"
-out=$(DESK_TRIAGE_ADMISSION=1 DESK_CONFIG="$T/config-shadow.md" STUB_TICKET=lint-thing STUB_BRANCH=fix/lint-thing bash "$B/triage.sh" lint-thing 2>&1); rc=$?
+out=$(DESK_TRIAGE_ADMISSION=1 DESK_CONFIG="$T/config-shadow.md" STUB_TICKET=lint-thing STUB_LANE=A STUB_BRANCH=fix/lint-thing bash "$B/triage.sh" lint-thing 2>&1); rc=$?
 check "DS-1136: at shadow the model triages it, its record carrying the rules' refuse and one model call" \
   '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [ "$(jq -r .rules.verdict "$LX")" = refuse ] && [ "$(jq -r .model_calls "$LX")" = 1 ] && [[ "$out" == *"[rules] lint-thing shadow: rule refuse"* ]]'
 rm -f "$STUB_LOG".* "$LX" "$LXR"
 { cat "$T/config.md"; rules_row off; } > "$T/config-off.md"
-out=$(DESK_TRIAGE_ADMISSION=1 DESK_CONFIG="$T/config-off.md" STUB_TICKET=lint-thing STUB_BRANCH=fix/lint-thing bash "$B/triage.sh" lint-thing 2>&1); rc=$?
+out=$(DESK_TRIAGE_ADMISSION=1 DESK_CONFIG="$T/config-off.md" STUB_TICKET=lint-thing STUB_LANE=A STUB_BRANCH=fix/lint-thing bash "$B/triage.sh" lint-thing 2>&1); rc=$?
 check "DS-1136: at off no rules record is written, and the model calls are still counted" \
   '[ $rc -eq 0 ] && [ ! -f "$LXR" ] && [ "$(jq -r .rules "$LX")" = null ] && [ "$(jq -r .model_calls "$LX")" = 1 ]'
 rm -f "$STUB_LOG".* "$LX" "$T/state/tickets/lint-thing.md"

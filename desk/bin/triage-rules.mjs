@@ -143,7 +143,7 @@ if (isMain) {
   const notes = [];
   // §4 Field defaults, filled before anything reads the ticket: a dry run unless the rules act and
   // §3 jira-edit lets the write go.
-  if (kind.kind === 'tracker' && E.configValues('jira-field-defaults').length) {
+  if (kind.kind === 'tracker' && (E.configValues('jira-field-defaults') ?? []).length) {
     const write = mode === 'on' && E.permission('jira-edit') === 'yes';
     const f = spawnSync('desk-jira', ['fill-defaults', key, ...(write ? [] : ['--dry-run'])], { encoding: 'utf8', env: process.env });
     const said = `${f.stdout ?? ''}`.trim();
