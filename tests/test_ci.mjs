@@ -220,6 +220,23 @@ t('own workflow lints clean', linted(own), '');
 t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-macos.yml')) + linted(ownWf('ci-main-red.yml')) + linted(ownWf('base-tests.yml')), '');
 t('DS-1188 own macOS PR workflow lints clean', linted(ownWf('macos-pr.yml')), '');
 
+// The macOS PR job runs no suite when tests/docs_only.sh finds only docs: files under docs/ or ending
+// in .md. It is fed `git diff --name-only --no-renames`, so a rename arrives as both of its paths.
+{
+  const docsOnly = (paths) => {
+    try { return `0 ${execFileSync('bash', [join(dirname(fileURLToPath(import.meta.url)), 'docs_only.sh')], { input: paths.join('\n'), encoding: 'utf8' }).trim().split('\n').length}`; }
+    catch (e) { return `${e.status}`; }
+  };
+  t('DS-1203 AC1 a change only under docs/, in any format, is docs only and lists its paths', docsOnly(['docs/roadmap-2026-11-06.html', 'docs/design/board.png']), '0 2');
+  t('DS-1203 AC1 Markdown anywhere is docs only', docsOnly(['README.md', 'skills/desk-pr/SKILL.md', 'docs/a.html']), '0 3');
+  t('DS-1203 AC2 any file outside docs/ that is not Markdown runs the suites', docsOnly(['docs/a.html', 'desk/bin/pass.mjs']), '1');
+  t('DS-1203 AC2 a rename out of docs/ runs the suites', docsOnly(['docs/notes.html', 'tests/notes.html']), '1');
+  t('DS-1203 AC2 a directory merely named docs below the root is not docs', docsOnly(['skills/docs/run.sh']), '1');
+  const text = ownWf('macos-pr.yml');
+  t('DS-1203 AC3 the step is named and logs "only docs changed", through the script with --no-renames',
+    ['name: Only docs changed?', 'echo "only docs changed, so no suite runs"', 'git diff --name-only --no-renames HEAD^1 HEAD | bash tests/docs_only.sh'].map((s) => text.includes(s)).join(' '), 'true true true');
+}
+
 // The feature-base run: a push to feat/** calls tests.yml, so each of its checks reports as
 // `<caller job> / <called job>` and none is the required `tests`.
 {
