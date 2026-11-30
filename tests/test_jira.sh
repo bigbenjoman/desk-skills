@@ -683,7 +683,7 @@ lint "$LD/sized.md"
 check "lint: a first-line Size counts as set" '[ $rc -eq 0 ]'
 lint "$LD/clean.md" Subtask
 check "lint: a subtask needs no Size (its parent is sized)" '[ $rc -eq 0 ]'
-for ac in 'then KAN-3 is linked to KAN-4' 'then link KAN-2289 to this ticket' "then set KAN-2289's status to Done" 'then KAN-3 moves to Done' 'then KAN-3 closes' 'then add a comment to KAN-3' 'then a link to KAN-4 is added' 'then this blocks KAN-4' 'then the KAN-3 link is added' 'then the field is set in Jira' 'then the p95 is measured in production' 'then an operator restarts the service'; do
+for ac in 'then KAN-3 is linked to KAN-4' 'then link KAN-2289 to this ticket' "then set KAN-2289's status to Done" 'then KAN-3 moves to Done' 'then KAN-3 closes' 'then add a comment to KAN-3' 'then a link to KAN-4 is added' 'then this blocks KAN-4' 'then the KAN-3 link is added' 'then the link from KAN-3 to KAN-4 is added' 'then remove the link from KAN-3' 'then the labels of KAN-3 are updated' 'then KAN-3 and KAN-4 move to Done' 'then KAN-3 can close' 'then KAN-3 gets a comment' 'then KAN-3 has the needs-review label' "then KAN-3's block is removed" "then KAN-3's status is set to Done" 'then the field is set in Jira' 'then the p95 is measured in production' 'then an operator restarts the service'; do
   clean | awk -v a="$ac" '{ print } /^1\. AC1/ { print "2. AC2: Given a filed ticket, when it is picked up, " a "." }' > "$LD/ac.md"
   lint "$LD/ac.md" customfield_10208=M
   check "lint: a criterion the worker cannot do ($ac) is blocking" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "^blocking: line [0-9]* is a criterion the worker cannot do"'

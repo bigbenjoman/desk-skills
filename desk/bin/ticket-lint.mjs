@@ -101,17 +101,26 @@ export function withoutLines(text, drop) {
 }
 const WRITE = String.raw`(?:link(?:s|ed)?|block(?:s|ed)?|transition(?:s|ed)?|move[sd]?|assign(?:s|ed)?|label(?:s|l?ed)?|comment(?:s|ed)?|close[sd]?|reopen(?:s|ed)?|re-?parent(?:s|ed)?)`;
 const JIRA_VERB = new RegExp(`\\b(?:create|set|update|edit|write|add)\\b|\\b${WRITE}\\b`, 'i');
-// A bare write word after a key, or "the <word> in <key>", is a noun naming that ticket's part, not a write.
+// A write word near a ticket key is a Jira write, unless each one names a part of that ticket
+// ("KAN-3's block", "the KAN-3 'empty reads' block", "the block in KAN-3") and nothing left in the
+// line says a ticket changes. A field change is caught by naming the field ("set KAN-3's status").
 const BARE = String.raw`(?:link|block|transition|move|assign|label|comment|close|reopen|re-?parent)`;
-const DETERMINER = String.raw`\b(?:the|a|an|its|this|that|these|those|their)\s+`;
+const DETERMINER = String.raw`\b(?:the|a|an|its|this|that)\s+`;
 const FIELD = String.raw`(?:status|priority|labels?|assignee|parent|resolution|fix ?versions?|sprint|components?|due date|summary|description)`;
 const SET = String.raw`(?:set|update[sd]?|change[sd]?|edit(?:s|ed)?|clear(?:s|ed)?)`;
-const writesKey = (key) => new RegExp([
-  `${key}\\W+(?:\\w+\\W+){0,4}?(?:(?!${BARE}\\b)${WRITE}|${WRITE}\\s+(?:is|are|was|were|gets?|should|must|will|shall)|(?:should|must|will|shall|to)\\s+(?:be\\s+)?${WRITE})\\b`,
-  `\\b(?!(?<=${DETERMINER})${WRITE}\\W+(?:in|from|of|under)\\b)${WRITE}\\W+(?:\\w+\\W+){0,4}?${key}`,
-  `\\b${SET}\\s+(?:the\\s+)?(?:${key}['’]s\\s+${FIELD}|${FIELD}\\s+(?:of|on)\\s+${key})\\b`,
-  `${key}['’]s\\s+${FIELD}\\s+(?:is|are|was|gets?)\\s+${SET}\\b`,
-].join('|'), 'i');
+const WRITE_WORD = new RegExp(`\\b${WRITE}\\b`, 'i');
+const CHANGE = /\b(?:add(?:s|ed|ing)?|remov(?:e[sd]?|ing)|delet(?:e[sd]?|ing)|creat(?:e[sd]?|ing)|updat(?:e[sd]?|ing)|edit(?:s|ed|ing)?|chang(?:e[sd]?|ing)|clear(?:s|ed|ing)?|set(?:s|ting)?|get(?:s|ting)?|got|ha(?:s|ve|d)|receiv(?:e[sd]?|ing)|carr(?:y|ies|ied|ying)|g[ai]ven?|gives|giving|attach(?:es|ed|ing)?|drop(?:s|ped|ping)?|mark(?:s|ed|ing)?|tag(?:s|ged|ging)?|put(?:s|ting)?|unlink(?:s|ed|ing)?|write|written)\b/i;
+const writesKey = (key) => {
+  const near = new RegExp(`${key}\\W+(?:\\w+\\W+){0,4}?${WRITE}\\b|\\b${WRITE}\\W+(?:\\w+\\W+){0,4}?${key}`, 'i');
+  const field = new RegExp(`\\b${SET}\\s+(?:the\\s+)?(?:${key}['’]s\\s+${FIELD}|${FIELD}\\s+(?:of|on)\\s+${key})\\b|${key}['’]s\\s+${FIELD}\\s+(?:is|are|was|gets?)\\s+${SET}\\b`, 'i');
+  const named = new RegExp(`${key}(?:['’]s|\\s+(?:'[^']*'|"[^"]*"|‘[^’]*’|“[^”]*”))\\s+${BARE}\\b|${DETERMINER}${BARE}\\s+(?:in|of|from|under)\\s+${key}`, 'gi');
+  return (text) => {
+    if (field.test(text)) return true;
+    if (!near.test(text)) return false;
+    const rest = text.replace(named, ' ');
+    return WRITE_WORD.test(rest) || CHANGE.test(rest);
+  };
+};
 const PRODUCTION =/\b(?:in|on|against) (?:production|prod)\b|\bproduction (?:data|database|traffic|run|users|site)\b|\blive (?:site|traffic|users|customers|data|database|measurement|environment)\b/i;
 // A sentence that names production is a production run when it does something there, or when it is
 // the criterion's then-clause ("then p95 in production is under 300 ms" can only be met there);
@@ -245,7 +254,7 @@ export function lintTicket(t, { root, dir, ref } = {}) {
     const setup = GIVEN_LINE.test(u) || (inGiven && SETUP_LINE.test(u));
     inGiven = setup && !SETUP_CLAUSE.test(u);
     const next = crit.slice(i + 1).map((x) => prose(x.text)).find((x) => x.trim());
-    const why = (nearKey && nearKey.test(p)) || (/\b(?:in|on|to) Jira\b/i.test(p) && JIRA_VERB.test(p))
+    const why = (nearKey && nearKey(p)) || (/\b(?:in|on|to) Jira\b/i.test(p) && JIRA_VERB.test(p))
       ? 'a Jira write (the filer makes links and field changes when filing)'
       : runsOnProduction(p) ? 'a live production run'
         : OPERATOR.test(asides(action(u, next, setup), valueSource)) ? 'an operator or human step (it belongs under Verification, with who does it)' : null;
