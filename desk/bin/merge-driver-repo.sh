@@ -131,7 +131,13 @@ EOF_L
 $POINTED
 EOF_P
   POINTED="$kept"
-  if [ -z "$COVER" ]; then say "no batch has tickets to merge"; idle_pause "$R_MARK" sweep "${wakes[@]}"; continue; fi
+  # With no batch to merge, <lock>/idle holds this driver's pid while it waits, so the supervisor's
+  # keep-awake does not count it as work. It goes with the lock, or as soon as a batch is covered.
+  if [ -z "$COVER" ]; then
+    say "no batch has tickets to merge"; echo "$$" > "$R_LOCK/idle" 2>/dev/null
+    idle_pause "$R_MARK" sweep "${wakes[@]}"; continue
+  fi
+  rm -f "$R_LOCK/idle"
   say "batches: $(printf '%s' "$COVER" | cut -f1 | sed 's/^:$/standing/' | paste -sd ' ' -)"
 
   raw=$(gh pr list --repo "$R_REPO" --state open --author "$R_AUTHOR" --limit "$LIST_LIMIT" \

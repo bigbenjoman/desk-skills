@@ -74,8 +74,9 @@
 // After intake, each tick runs repo-templates.mjs check, which at most hourly records in the standing
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
 // After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs).
-// On macOS each tick, at its start and after its round, keeps idle system sleep off while any batch has
-// a running worker, a handed-over batch not yet idle, or the merge driver running (keepAwake, a timed
+// On macOS each tick, at its start, after intake and after its round, keeps idle system sleep off while
+// any batch has a running worker, a handed-over batch not yet idle, or the merge driver with a batch to
+// merge (keepAwake, a timed
 // `caffeinate -i` recorded in <repo state>/keep-awake.json), and lets it go once none has.
 // A tick runs intake once, then every batch the repo holds (batches.mjs listBatches), one after another:
 // the standing batch, then each named batch. Each runs as above in its own state folder, with
@@ -92,7 +93,7 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync, appendFileSync, mkdirSync, rmSync, renameSync, statSync, openSync, closeSync, fstatSync, readSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { readQueue, describeCrash, isHeld, bareHold, spinePark, IDLE_RECHECK_MS, RUN_RECHECK_MS, waitingOnRun } from './batch-state.mjs';
@@ -573,6 +574,8 @@ function intervalRound(named) {
   // leaves them in the state folder it ran in, which a tick pinned to a batch shares with it.
   const intake = [...takePushed(E.stateDir()), ...runIntake()];
   templateCheck(batches[0].state);
+  // Intake may have handed an idle batch tickets, whose pass below starts workers: hold sleep off first.
+  try { keepAwake(batches); } catch { /* the round's end tries again */ }
   batches.forEach((b, i) => {
     if (!named) enterBatch(b.name);
     try {
@@ -598,14 +601,24 @@ function intervalRound(named) {
 // ---- keep-awake (macOS) ----------------------------------------------------------------------
 // Idle system sleep freezes passes and workers on a Mac, so while any batch has work the repo holds
 // an idle-sleep assertion (`caffeinate -i`: the display may still sleep). Work is a running worker, a
-// handed-over batch not yet idle, or the repo's merge driver running. The caffeinate is bounded by
+// handed-over batch not yet idle, or the repo's merge driver merging or watching a PR: one waiting
+// with no batch to merge (its lock's `idle` holds its pid) is not work. The caffeinate is bounded by
 // time (-t), long enough to outlast two missed ticks and a pass at its limit, and each tick that finds
 // it past one interval old starts its successor before stopping it, so the hold never gaps and lapses
-// by itself if the supervisor stops. A tick that finds no work stops it. Its record ({pid, until}) is
-// <repo state>/keep-awake.json; a pid past `until` is gone and may be another process's, so it is
-// never signalled. Anything but darwin changes nothing.
+// by itself if the supervisor stops. A tick that finds no work stops it. Its record ({pid, started,
+// until}) is <repo state>/keep-awake.json, `started` being the process's start time as ps prints it.
+// A pid is signalled only while it is before `until`, still named caffeinate and started when the
+// record says: after a reboot, or once it has died, the pid may be another process's, so the record
+// is dropped and nothing signalled. Anything but darwin changes nothing.
 const keepAwakeFile = () => repoFile('keep-awake.json');
 const readKeepAwake = () => { try { return JSON.parse(readFileSync(keepAwakeFile(), 'utf8')) ?? {}; } catch { return {}; } };
+const psField = (pid, field) => {
+  const r = spawnSync('ps', ['-o', `${field}=`, '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
+  return r.status === 0 ? String(r.stdout).trim() : '';
+};
+const ourCaffeinate = (k) => Boolean(k.pid && k.started && alive(k.pid)
+  && basename(psField(k.pid, 'comm')) === 'caffeinate' && psField(k.pid, 'lstart') === k.started);
+const driverIdle = (state, pid) => { try { return readFileSync(join(state, E.REPO_DRIVER_LOCK, 'idle'), 'utf8').trim() === String(pid); } catch { return false; } };
 function hasWork(batches) {
   for (const b of batches) {
     let q;
@@ -613,13 +626,15 @@ function hasWork(batches) {
     if (Object.values(q.tickets ?? {}).some((t) => t.state === 'running')) return true;
     if (q.supervised === true && readState(b.state).idle !== fingerprint(q)) return true;
   }
-  return Boolean(batches.length && driverHolder(batches[0].state, E.REPO_DRIVER_LOCK));
+  if (!batches.length) return false;
+  const pid = driverHolder(batches[0].state, E.REPO_DRIVER_LOCK);
+  return Boolean(pid) && !driverIdle(batches[0].state, pid);
 }
 function keepAwake(batches) {
   if (platform() !== 'darwin') return;
   const now = Date.now();
   const k = readKeepAwake();
-  const held = k.pid && now < (Date.parse(k.until ?? '') || 0) && alive(k.pid);
+  const held = k.pid && now < (Date.parse(k.until ?? '') || 0) && ourCaffeinate(k);
   const stop = () => { if (held) { try { process.kill(k.pid, 'SIGTERM'); } catch { /* gone */ } } };
   const say = (line) => { try { mkdirSync(batches[0].state, { recursive: true }); logTo(batches[0].state)([`== ${stamp()} keep-awake: ${line}`]); } catch { /* nowhere to say it */ } };
   let work;
@@ -640,11 +655,14 @@ function keepAwake(batches) {
     child.on('error', () => {});
     child.unref();
   } catch { /* said below */ }
-  if (!child?.pid) {
+  // Its start time, read now while the pid is surely this child, is what later ticks check it by.
+  const started = child?.pid ? psField(child.pid, 'lstart') : '';
+  if (child?.pid && !started) { try { child.kill('SIGTERM'); } catch { /* gone */ } }
+  if (!started) {
     if (!k.failed) { writeTextAtomic(keepAwakeFile(), `${JSON.stringify({ ...k, failed: true })}\n`); say('could not start caffeinate, so idle sleep may pause passes; the next tick tries again'); }
     return;
   }
-  writeTextAtomic(keepAwakeFile(), `${JSON.stringify({ pid: child.pid, until: new Date(now + secs * 1000).toISOString() })}\n`);
+  writeTextAtomic(keepAwakeFile(), `${JSON.stringify({ pid: child.pid, started, until: new Date(now + secs * 1000).toISOString() })}\n`);
   stop();
   if (!held) say(`holding idle system sleep off while work runs (caffeinate pid ${child.pid})`);
 }

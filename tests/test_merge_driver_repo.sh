@@ -45,6 +45,9 @@ printf '{"tip":"%s","tips":{"feat/y":"%s"},"commits":{"%s":{"parent":null,"runs"
 cat > "$T/stub/sleep" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >> "\$FAKE_SLEEPS"
+# What the repo's lock says as the driver waits: its pid and its idle mark (DS-1202).
+cat "$SS/merge-driver/repo.lock.d/pid" > "$T/pid.seen" 2>/dev/null
+cat "$SS/merge-driver/repo.lock.d/idle" > "$T/idle.seen" 2>/dev/null || echo none > "$T/idle.seen"
 if [ -f "$T/sleep.real" ]; then exec /bin/sleep "\$@"; fi
 n=\$(cat "$T/sleep.pass" 2>/dev/null || echo 0)
 if [ "\$n" -gt 0 ]; then echo \$((n - 1)) > "$T/sleep.pass"; exit 0; fi
@@ -131,6 +134,14 @@ cp "$T/sq.json" "$SQ"
 # ---- a list as long as its limit falls back to each batch's own --------------------------------
 : > "$T/gh.log"; out=$(MERGE_DRIVER_LIST_LIMIT=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --all-batches 2>&1); rc=$?
 check "a PR list at its limit is said once, and each batch lists its own PRs that sweep" 'echo "$out" | grep -q "the open PR list reached its limit of 1, so each batch lists its own this sweep" && [ "$(grep -c "^pr list.*--base" "$T/gh.log")" -ge 3 ]'
+
+# ---- DS-1202: waiting with no batch to merge, the driver marks its lock idle ---------------------
+for q in "$SQ" "$XQ" "$YQ"; do cp "$q" "$q.kept"; jq '.supervised = false' "$q.kept" > "$q"; done
+sweep
+check "DS-1202 AC1: with no batch to merge, the driver waits with its own pid in its lock's idle mark" 'echo "$out" | grep -q "no batch has tickets to merge" && [ -s "$T/pid.seen" ] && [ "$(cat "$T/idle.seen")" = "$(cat "$T/pid.seen")" ] && [ ! -e "$RL" ]'
+for q in "$SQ" "$XQ" "$YQ"; do mv "$q.kept" "$q"; done
+sweep
+check "DS-1202 AC2: covering a batch, it waits with no idle mark" '[ -s "$T/pid.seen" ] && [ "$(cat "$T/idle.seen")" = none ]'
 
 # ---- signed out, the one PR list stops the driver -----------------------------------------------
 touch "$T/gh.signedout"
