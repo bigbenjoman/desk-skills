@@ -726,6 +726,7 @@ import {
   failedField,
   fixTryQuote,
   fromCloudPr,
+  frontWaitsPass,
   gateListsOf,
   isSpineOf,
   linksLine,
@@ -6997,8 +6998,17 @@ const capHolder = localNow.length + (baseFixLive ? 1 : 0) >= concurrency ? null
 const slotHolders = [...localNow, ...(baseFixLive ? ['the base conflict fix'] : []), ...(capHolder ? [capHolder] : [])];
 const slotsAllStarted = localNow.length - loopFrom.running >= attempts - loopFrom.attempts;
 const slotsHeld = slotStopAt != null && slotsAllStarted && (capHolder != null || localNow.length + (baseFixLive ? 1 : 0) >= concurrency);
-const SLOT_HELD = !slotsHeld || spawnHeld || lowMemory || MAINT.hold || repoUnlocked ? {}
+// A hold on every spawn is its own report, so a stop on slots under one holds nothing for a slot.
+const everyHeld = !!(spawnHeld || lowMemory || MAINT.hold || repoUnlocked);
+const SLOT_HELD = !slotsHeld || everyHeld ? {}
   : Object.fromEntries(spawnable.slice(slotStopAt).filter(toHandoff).map((t) => [t.key, slotHolders]));
+// A fronted start counts the passes in a row it was held for a free local slot (`front_waits`), which
+// the eligibility order reads to put it ahead of pending resumes and handoffs (pass/shared.mjs).
+if (!DRY) {
+  const front = frontWaitsPass(fresh.tickets, { spawnable, slotStopAt, slotsHeld, everyHeld, running: runningKeys, tried: startedNow, holders: andList(slotHolders) });
+  for (const w of front.writes) q('set', w.key, ...w.sets);
+  report.waits.push(...front.lines);
+}
 const LOCK_HELD = lockHeldLine({ gate: LOCK_QUEUE, held: lockQueueHeld, running: localNow.length, concurrency });
 if (LOCK_HELD) report[LOCK_HELD.stall ? 'stalled' : 'waits'].push(LOCK_HELD.line);
 // A worktree held at an earlier pass and not this one: dropped once it is clean, or the ticket has

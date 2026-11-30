@@ -23,7 +23,7 @@ import { parseBudget } from '../desk-env.mjs';
 import { keysOf } from '../desk-q-model.mjs';
 import { borrowPlan, machineBudget, repoBudget } from '../borrow.mjs';
 import { memBudget } from '../mem-lease.mjs';
-import { readyToStart, say, usageHeldText, toResume, toHandoff } from './shared.mjs';
+import { readyToStart, say, usageHeldText, toResume, toHandoff, frontFirst } from './shared.mjs';
 
 const stall = (line) => ({ type: 'stall', line });
 
@@ -33,6 +33,9 @@ export const PACE_HELD = '7-day usage ahead of pace holds every spawn';
 // ticket (pass/shared.mjs, where desk-q reads them too).
 export { toResume, toHandoff };
 const goesFirst = (r) => toResume(r) || toHandoff(r);
+// But a start fronted in the spawn order and held for a free local slot at FRONT_WAITS_FIRST passes in a
+// row goes ahead of those, so resumes taking every freed slot in turn never starve it.
+const rankOf = (r) => (frontFirst(r) ? 2 : goesFirst(r) ? 1 : 0);
 // A ticket linked in Jira as blocked by one held behind it (cycle_link) waits until the person says which
 // comes first, so neither of the two starts while the triage item asks.
 const inCycle = (r) => keysOf(r.cycle_link).length > 0;
@@ -105,7 +108,7 @@ export function* decideEligibility(s) {
   // A worker stopped for a planned reboot is held until it may resume.
   const rebootWaits = [];
   for (const r of eligibleBase) if (r.resume === 'reboot' && (yield { type: 'reboot-wait', key: r.key })) rebootWaits.push(r);
-  const eligible = eligibleBase.filter((r) => !finished.has(r) && !rebootWaits.includes(r)).sort((a, b) => goesFirst(b) - goesFirst(a));
+  const eligible = eligibleBase.filter((r) => !finished.has(r) && !rebootWaits.includes(r)).sort((a, b) => rankOf(b) - rankOf(a));
   const g = s.spawnGrant;
   if (!g.may && eligible.length) {
     yield stall(`not spawning ${eligible.length} ticket(s): config §3 ${g.key} is "${g.perm}"` +
