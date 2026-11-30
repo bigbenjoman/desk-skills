@@ -7,7 +7,7 @@ import { closeSync, existsSync, openSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
-import { parseArgs, standing, recordLine, MAX_DEFAULT } from '../desk/bin/desk-wait.mjs';
+import { parseArgs, standing, recordLine, treeOf, MAX_DEFAULT } from '../desk/bin/desk-wait.mjs';
 import { waitCalls } from '../desk/bin/log-tool-calls.mjs';
 import { callerClass, priorityMode, waitsForever } from '../desk/bin/lock-priority.mjs';
 import { psRows } from '../desk/bin/desk-env.mjs';
@@ -15,7 +15,7 @@ import { waitingDir } from '../desk/bin/slot-lease.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
-const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); return ok; };
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const bin = join(root, 'desk', 'bin');
 const S = scratch('desk-wait-');
@@ -57,6 +57,10 @@ t('headroom admission\'s watcher and the judge it runs are a wait too',
   standing([wrapper, { pid: 12, ppid: 11, etime: '00:01', args: 'node /x/admission.mjs watch test --pid 11 --marker /l/desk-test.waiting/11' },
     { pid: 13, ppid: 12, etime: '00:00', args: '/opt/node/bin/node /x/admission.mjs judge test --pid 11' },
     { pid: 14, ppid: 13, etime: '00:00', args: '/usr/bin/xcrun git rev-parse --show-toplevel' }]).state, 'waiting');
+t('the Jest and turbo bound read with-lock.sh takes before the lock (locked-run.mjs bound) is a wait, not the command',
+  standing([wrapper, { pid: 12, ppid: 11, etime: '00:01', args: '/opt/node/bin/node /x/locked-run.mjs bound test -- node -e setTimeout(() => {}, 60000)' }]).state, 'waiting');
+t('the measured command, locked-run.mjs run exec\'d into the wrapper\'s pid, has started',
+  standing([shell, { ...wrapper, args: 'node /x/locked-run.mjs run test -- bash tests/run.sh' }]), { state: 'started', pid: 11 });
 t('a suite whose file name only ends in admission.mjs, run under the mkdir path\'s wrapper, has started',
   standing([wrapper, { pid: 12, ppid: 11, etime: '00:01', args: 'node tests/test_admission.mjs' },
     { pid: 13, ppid: 12, etime: '00:00', args: '/opt/node/bin/node /x/admission.mjs judge test --pid 99' }]), { state: 'started', pid: 12 });
@@ -119,6 +123,10 @@ const wait = (target, extra = [], more = {}) => {
 };
 const nodeSleep = (ms) => [process.execPath, '-e', `setTimeout(() => {}, ${ms})`];
 const lockRun = (cmd) => ['bash', join(bin, 'with-lock.sh'), 'test', '--', ...cmd];
+// A background run's processes now, and as lines for a failure's report.
+const runProcs = (b) => { const rows = psRows('pid=,ppid=,args='); const tree = treeOf([b.c.pid], rows); return rows.filter((p) => tree.has(p.pid)); };
+const row = (p) => `${p.pid}<${p.ppid} ${p.args.slice(0, 120)}`;
+const runRows = (b) => runProcs(b).map(row);
 
 const held = [];
 try {
@@ -132,23 +140,35 @@ try {
   }
   // AC1: a run still going when --max is up returns started, with the command's pid.
   {
-    const r = background(lockRun(nodeSleep(60_000))); held.push(r);
+    const cmd = nodeSleep(60_000);
+    const r = background(lockRun(cmd)); held.push(r);
     // with-lock.sh runs its command once it holds the lock (exec'd into its pid where it has flock, a
-    // child of it where not): wait for that, not a fixed time. The wrapper's own command line names the
-    // command too, so it is the command only once that line is not with-lock.sh's.
-    const running = () => psRows('pid=,ppid=,args=').some((p) =>
-      [p.pid, p.ppid].includes(r.c.pid) && p.args.includes('setTimeout') && !p.args.includes('with-lock.sh'));
-    for (let i = 0; i < 150 && !running(); i++) await sleep(100);
+    // child of it, or of locked-run.mjs exec'd into it, where not): wait for that, not a fixed time.
+    // Its steps before the lock name the command too (locked-run.mjs bound, slot-lease.mjs take), so
+    // only a process whose whole command line is the command's is the command.
+    const isCmd = (p) => [p.pid, p.ppid].includes(r.c.pid) && p.args === cmd.join(' ');
+    const at = Date.now();
+    let rows = runProcs(r);
+    for (let i = 0; i < 150 && !rows.some(isCmd); i++) { await sleep(100); rows = runProcs(r); }
+    const ready = { started: rows.some(isCmd), since: new Date(at).toISOString(), ms: Date.now() - at, rows: rows.map(row) };
+    // A poll that ran out is a failure of its own, not a silent fall-through into the wait.
+    if (!t('AC1 the command is running before the wait', ready.started, true)) console.log(JSON.stringify({ commandSeen: ready }, null, 1));
     const w = wait(r.out, ['--max', '1']);
-    t('AC1 a run under the lock that has started returns started at --max', [w.rc, /^started \d+$/.test(w.out.trim()), w.seconds < 10], [0, true, true]);
+    const ok = t('AC1 a run under the lock that has started returns started at --max', [w.rc, /^started \d+$/.test(w.out.trim()), w.seconds < 10], [0, true, true]);
+    // The run's processes when the wait began and when it ended, and what desk-wait said, so a failure
+    // shows whether the command had started or desk-wait misread it.
+    if (!ok) console.log(JSON.stringify({ commandSeen: ready, waitSaid: { out: w.out, err: w.err, seconds: w.seconds }, after: runRows(r) }, null, 1));
     t('AC3 a wait leaves the run running', alive(r.c.pid), true);
     // AC1: a run queued behind it returns waiting, with the holder and the minutes waited.
     const q = background(lockRun(['sh', '-c', `: > '${join(S, 'queued-ran')}'`])); held.push(q);
     // It waits once its marker is in the lock's waiting directory: wait for that, not a fixed time.
     const marker = join(waitingDir('test', locks), String(q.c.pid));
+    const at2 = Date.now();
     for (let i = 0; i < 150 && !existsSync(marker); i++) await sleep(100);
+    const queued = { marker: existsSync(marker), since: new Date(at2).toISOString(), ms: Date.now() - at2, rows: runRows(q) };
     const w2 = wait(q.out, ['--max', '1']);
-    t('AC1 a run the lock has not started returns waiting, naming the holder', [w2.rc, /^waiting \(.+\) 0$/.test(w2.out.trim()), w2.out.includes('held'), w2.seconds < 10], [0, true, true, true]);
+    if (!t('AC1 a run the lock has not started returns waiting, naming the holder', [w2.rc, /^waiting \(.+\) 0$/.test(w2.out.trim()), w2.out.includes('held'), w2.seconds < 10], [0, true, true, true]))
+      console.log(JSON.stringify({ queued, holder: runRows(r), waitSaid: { out: w2.out, err: w2.err, seconds: w2.seconds }, after: runRows(q) }, null, 1));
     // AC2: past the threshold it stops the queued run, prints the holder and the record line, and
     // leaves the holder running.
     const w3 = wait(q.out, ['--max', '20'], { DESK_WAIT_SKIP_AFTER: '1' });

@@ -45,8 +45,9 @@ the summary names it under `flaked:` (CI's `tests` job prints each shard's); fai
 fails with both runs printed. `test_compare_pass.sh` is never retried. `run.sh` finds every `tests/test_*.sh` and `tests/test_*.mjs` itself, so a new suite
 needs no edit there: give it a `# suite: <label>` line (`// suite: <label>` in `.mjs`) near the top.
 A suite that reads a directory rather than naming files says so with a `# covers: <glob>` line.
-`run.sh` starts every suite without the caller's `DESK_*` variables (bar CI's `DESK_REQUIRE_SHELLCHECK` and `DESK_REQUIRE_PLAYWRIGHT`)
-or `DATABASE_URL` and `DIRECT_DATABASE_URL`, so a desk worker's environment cannot reach a suite.
+`run.sh` starts every suite without the caller's `DESK_*` variables (bar CI's `DESK_REQUIRE_SHELLCHECK` and `DESK_REQUIRE_PLAYWRIGHT`),
+`AUTOPILOT_*` variables (it sets its own three switches off) or `DATABASE_URL` and `DIRECT_DATABASE_URL`,
+so a desk worker's environment cannot reach a suite.
 
 `bash tests/compare_pass.sh <base> [<head>]` shows whether a change moved what `pass.mjs` does. It
 runs the base's `tests/test_pass*.sh` against both trees (a ref or a directory each; head defaults to
@@ -115,7 +116,11 @@ a file no suite names, `tests/run.sh`, `scope_sections.mjs` and the `desk/bin/un
 `desk/bin/import-closure.mjs` it reads, any other change to `desk-env.mjs`, CI itself, or a deletion. `tests/related.sh`, which
 decides for the working tree, leaves out the files desk itself leaves untracked there (that module's
 list: a desk-ticket resume file, a desk-review run's scratch files). Every push to main runs every suite on Linux, and on macOS under `/bin/bash` 3.2 in four
-shards (the `macOS` workflow, not a required check). Every run, pull requests included, uses
+shards (the `macOS` workflow, not a required check). A pull request marked ready for review also
+runs, on macOS, only the suites `tests/related.sh` maps from its changed files, under the runner's
+own long `TMPDIR` (the `macOS PR` workflow, its check `macOS related suites`; a Markdown-only change
+passes without running any, and a newer push cancels the older run). It is not a required check, but
+the merge driver waits for it where §4 Merge extra checks names it. Every run, pull requests included, uses
 Node 24, the version desk runs on. The `macOS` workflow's nightly run only runs the suite when no
 macOS run on main passed in the last 24 hours. While the Linux run is red, or the macOS lane is red,
 cancelled or over 36 hours old, an issue labelled `ci-main-red` stays open, assigned to the repo's
