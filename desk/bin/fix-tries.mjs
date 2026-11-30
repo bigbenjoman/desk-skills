@@ -1271,9 +1271,12 @@ export const feedbackReply = (f, head) => `${REPLY_LEAD} ${f.try} of ${f.of} at 
 // said. `base` and baseMerge(lastHead) name a head a merge from the base moved since the last try's.
 // `targeted` (undraft.mjs reviewScope) narrows the try to what an older clean review that did not carry
 // still needs read at the head; the review posted says what it carried from that one.
+// `mergeOnly`: merges from the base are all that moved the head since its last clean verdict (issue-1885,
+// undraft.mjs mergedOnly), so the try says it is free: it is a review try, whatever the fix tries made.
 export const REVIEW_TRIES_PER_HEAD = 2;
+export const MERGE_ONLY = 'head moved by a merge from main only';
 const reviewTries = (n) => `${n} review ${n === 1 ? 'try' : 'tries'}`;
-export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, targeted = null }) {
+export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, targeted = null, mergeOnly = false }) {
   if (!head) return null;
   const done = t.fix_tries ?? [];
   const here = done.filter((x) => x.head === head && x.kind === 'rereview').length;
@@ -1281,9 +1284,10 @@ export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, tar
     return { call: 'stuck', why: `no review verdict readable at its head after ${reviewTries(here)} at it: ${why}${t.fix?.head === head ? lastSaid(t, 'rereview') : ''}` };
   }
   const last = done.at(-1)?.head;
-  const moved = !here && last && last !== head && baseMerge?.(last);
+  const moved = !mergeOnly && !here && last && last !== head && baseMerge?.(last);
+  const free = mergeOnly ? ` (free of the fix tries: ${MERGE_ONLY.replace('main', base ?? 'its base')})` : '';
   return { call: 'requeue', fix: { try: here + 1, of: REVIEW_TRIES_PER_HEAD, pr, head, kind: 'rereview',
-    what: `review its head${moved ? `, moved by a merge from ${base ?? 'its base'}` : ''}: ${why}`, ...(targeted ? { targeted } : {}) } };
+    what: `review its head${moved ? `, moved by a merge from ${base ?? 'its base'}` : ''}${free}: ${why}`, ...(targeted ? { targeted } : {}), ...(mergeOnly ? { merge_only: true } : {}) } };
 }
 
 // A Stage 7 or Stage 4b session that hands off partway through on context, leaving the branch where
@@ -1320,7 +1324,7 @@ export function emptySevenTry(t, { empties, s, head, tracker, stage = '7' }) {
 // head that is not clean and that no fix worker took (reviewFix: a deferred item, findings it does not
 // list) the person's.
 // s: its pr_status; ctx: { required, advisory, stateChecks, settled (a review at the head reads as not
-// clean), atHead, waived(names) (the driver waives these red checks), base, baseMerge }.
+// clean), atHead, waived(names) (the driver waives these red checks), base, baseMerge, mergeOnly() (reviewTry's mergeOnly, read only for a try) }.
 export function verdictTry(t, s, ctx) {
   if (s?.state !== 'OPEN' || s.isDraft !== false || !s.head) return null;
   const gate = evaluateGate(s.checks ?? [], { required: ctx.required ?? [], advisory: ctx.advisory ?? [] });
@@ -1332,7 +1336,7 @@ export function verdictTry(t, s, ctx) {
   if (red.length) {
     if (ctx.settled) return null;
     const names = [...new Set(red.map((f) => `"${f.name}"`))].join(', ');
-    return asReady(reviewTry(t, { pr: s.pr, head: s.head, why: `its ${names} check is red, and a rerun reads the same verdict` }));
+    return asReady(reviewTry(t, { pr: s.pr, head: s.head, why: `its ${names} check is red, and a rerun reads the same verdict`, base: ctx.base, mergeOnly: !!ctx.mergeOnly?.() }));
   }
   // The driver reaches its hold only on a head it would otherwise merge: green, or red only on a waiver.
   const failing = [...new Set(gate.failing.map((f) => f.name))];
@@ -1413,7 +1417,7 @@ export function externalTry(t, s, ctx, gate = evaluateGate(s.checks ?? [], { req
 // The try a ready PR's head needs where the merge driver would hold it for want of a clean verdict,
 // on what ctx.atHead() reads (verdictTry): a review worker, out of draft and `held`, for none or a stale
 // one, and the person for a review at the head that no fix worker took. null where the head's verdict is
-// clean or nothing waits on one. ctx: { atHead, base, baseMerge }.
+// clean or nothing waits on one. ctx: { atHead, base, baseMerge, mergeOnly() (reviewTry's mergeOnly, read only for a try) }.
 export function driverReviewTry(t, s, ctx) {
   // A §4 State check of kind external passed at the head: that reviewer's review is the head's review,
   // and the merge driver takes it as one (merge-driver.sh), so no desk review is owed there.
@@ -1421,7 +1425,7 @@ export function driverReviewTry(t, s, ctx) {
   const at = ctx.atHead?.();
   if (!at || at.clean) return null;
   if (at.settle || at.person) return { call: 'stuck', why: at.why };
-  const c = reviewTry(t, { pr: s.pr, head: s.head, why: at.why, base: ctx.base, baseMerge: ctx.baseMerge, targeted: at.targeted });
+  const c = reviewTry(t, { pr: s.pr, head: s.head, why: at.why, base: ctx.base, baseMerge: ctx.baseMerge, targeted: at.targeted, mergeOnly: !!ctx.mergeOnly?.() });
   return c?.call === 'requeue' ? { ...c, fix: { ...c.fix, ready: true, held: true } } : c;
 }
 

@@ -377,7 +377,19 @@ function* feedbackCall(t, p, s, waived, reads, settled = []) {
     const rf = findingsFix(t, p, s, fb, reads);
     if (rf) return rf;
   }
-  const ff = !s.feedbackFirst ? null
+  const { carry, scope, baseMerge, mergedOnly } = reads.moves();
+  let at;
+  const atHead = () => (at === undefined ? (at = reads.atHead(fb.payload, carry, scope)) : at);
+  // A head that merges from the base alone moved since its last clean verdict (issue-1885) owes a review
+  // of the head first: the threads the stale verdict leaves open are the ones it settled, so they go to
+  // no fix try, whose tries may be spent, and the review try is free of them.
+  const mergeOnly = () => {
+    if (fb.review) return false;
+    const v = atHead();
+    return !!(v && !v.clean && !v.settle && !v.person && v.cleanAt && mergedOnly?.(v.cleanAt));
+  };
+  const ff = !s.feedbackFirst || !(fb.left.length || fb.decision === 'CHANGES_REQUESTED') ? null
+    : mergeOnly() ? null
     : feedbackFix(t, { pr: n, head: p.head, decision: fb.decision, threads: fb.left.filter((x) => !settled.includes(x.id)) });
   if (ff) return ff;
   // Gaps only the person can settle wait on their call, whatever the checks or the merge grant say.
@@ -385,7 +397,5 @@ function* feedbackCall(t, p, s, waived, reads, settled = []) {
   if (gaps) return gaps;
   // A red verdict state check with no unclean review at the head to fix: a review worker posts one. So
   // does a green PR the driver would hold for want of a clean verdict, where a driver may merge.
-  const { carry, scope, baseMerge } = reads.moves();
-  const atHead = () => reads.atHead(fb.payload, carry, scope);
-  return verdictTry(t, p, { ...s.gate, stateChecks: s.stateChecks, settled: !!fb.review, resolvedNow: settled, atHead, external, clean: s.clean ?? null, waived, base: s.base, baseMerge });
+  return verdictTry(t, p, { ...s.gate, stateChecks: s.stateChecks, settled: !!fb.review, resolvedNow: settled, atHead, external, clean: s.clean ?? null, waived, base: s.base, baseMerge, mergeOnly });
 }

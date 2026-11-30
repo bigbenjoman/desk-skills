@@ -530,5 +530,38 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1669 a dry run requeues nothing', j(types(rDrive(rSnap([[parkedT, mergeable, { parked: true }]], { dry: true })))), '[]');
 }
 
+// issue-1885: a ready PR whose head merges from main alone moved since its last clean verdict gets a
+// review try whatever its fix tries, free of them; one with a commit of its own since follows them as before.
+{
+  const OLD = 'b'.repeat(40);
+  // The ticket at "extra try 2 of 2": both fix tries made, then the extra one.
+  const spentT = tk({ fix_tries: [{ try: 1, head: 'c'.repeat(40), kind: 'checks', what: 'red: Lint' }, { try: 2, head: OLD, kind: 'checks', what: 'red: Lint' }, { try: 2, head: OLD, kind: 'checks', what: 'red: Lint', extra: true }],
+    fix: { try: 2, of: 2, extra: true, kind: 'checks', head: OLD, finished: '2026-11-29T10:00:00Z' } });
+  const stale = { head: HEAD, clean: false, carried: null, why: `its review verdict is for ${OLD.slice(0, 9)}, not the head ${HEAD.slice(0, 9)}`, settle: false, person: false, location: null, cleanAt: OLD };
+  // Desk's own old review thread, which the stale verdict no longer settles, so it reads left open.
+  const fb = { decision: 'COMMENTED', head: HEAD, verdict: null, review: null, resolve: [], left: [{ id: 'T1', text: 'src/a.ts:3 "drops the row"' }], payload: {} };
+  let askedFrom = null;
+  const moved = (only) => () => reads({ reads: { atHead: () => stale, moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => true, mergedOnly: (from) => { askedFrom = from; return only; } }) } });
+  const green = pr([ok('tests')]);
+  const as = drive(snap([[spentT, green]]), { feedback: fb, reads: moved(true) });
+  const c = applied(as)[0]?.call;
+  t('issue-1885 AC1 at try 2 of 2, a head moved by a merge from main only gets a review try', j([applied(as).length, c?.call, c?.fix?.kind, c?.fix?.try, c?.fix?.of, c?.fix?.merge_only, c?.fix?.ready]), j([1, 'requeue', 'rereview', 1, 2, true, true]));
+  t('issue-1885 AC1 the merge-only read is from the last clean verdict\'s head', askedFrom, OLD);
+  t('issue-1885 AC3 the try says it is free and why', c?.fix?.what, `review its head (free of the fix tries: head moved by a merge from main only): ${stale.why}`);
+  t('issue-1885 AC3 the report line names the rereview', tryLabel(c?.fix ?? {}), 'review try 1 of 2');
+  const fresh = drive(snap([[tk({ fix_tries: [{ try: 1, head: OLD, kind: 'checks', what: 'red: Lint' }] }), green]]), { feedback: fb, reads: moved(true) });
+  t('issue-1885 AC1 with tries left too it is a review try, not a fix try spent on the threads', j([applied(fresh)[0]?.call.fix?.kind, applied(fresh)[0]?.call.fix?.merge_only]), j(['rereview', true]));
+  const own = drive(snap([[spentT, green]]), { feedback: fb, reads: moved(false) });
+  t('issue-1885 AC2 at try 2 of 2, a head with a commit of its own follows the tries: the person\'s', j([applied(own)[0]?.call.call, /^review feedback still open after 2 fix tries/.test(applied(own)[0]?.call.why)]), j(['stuck', true]));
+  const ownLeft = drive(snap([[tk({ fix_tries: [{ try: 1, head: OLD, kind: 'checks', what: 'red: Lint' }] }), green]]), { feedback: fb, reads: moved(false) });
+  t('issue-1885 AC2 with a try left, it is that fix try, as now', j([applied(ownLeft)[0]?.call.fix?.kind, applied(ownLeft)[0]?.call.fix?.try]), j(['feedback', 2]));
+  const noThreads = drive(snap([[spentT, green]]), { feedback: { ...fb, left: [] }, reads: moved(true) });
+  t('issue-1885 AC1 with no thread open, the held PR\'s review try says it is free too', /\(free of the fix tries: head moved by a merge from main only\)/.test(applied(noThreads)[0]?.call.fix?.what), true);
+  const noThreadsOwn = drive(snap([[spentT, green]]), { feedback: { ...fb, left: [] }, reads: moved(false) });
+  t('issue-1885 AC2 and does not with a commit of its own', j([applied(noThreadsOwn)[0]?.call.fix?.kind, /free/.test(applied(noThreadsOwn)[0]?.call.fix?.what)]), j(['rereview', false]));
+  const unclean = drive(snap([[spentT, green]]), { feedback: fb, reads: () => (reads({ reads: { atHead: () => ({ ...stale, cleanAt: undefined }), moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => true, mergedOnly: () => true }) } })) });
+  t('issue-1885 a head with no clean verdict before it is not merge-only: the tries hold', applied(unclean)[0]?.call.call, 'stuck');
+}
+
 if (fails) { console.log(`${fails} failure(s)`); process.exit(1); }
 console.log('all passed');

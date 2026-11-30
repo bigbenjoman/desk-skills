@@ -983,6 +983,7 @@ import {
   humanReviewed,
   latestReview,
   mergePark,
+  mergedOnly,
   movedByBase,
   parseVerdict,
   personHold,
@@ -7885,6 +7886,8 @@ const baseMoves = (t, head) => {
     carry: (sha, body) => fetched() && reviewCarries({ reuse: reviewReuse, from: sha, head, base: `origin/${DEFAULT_BRANCH}`, body, git }),
     scope: (sha, body) => reviewReuse && fetched() && reviewScope({ reuse: reviewReuse, from: sha, head, base: `origin/${DEFAULT_BRANCH}`, body, git }),
     baseMerge: (from) => fetched() && movedByBase({ from, head, base: `origin/${DEFAULT_BRANCH}`, git }),
+    // Whether merges from the base alone moved the head since `from`, with no commit of its own (issue-1885).
+    mergedOnly: (from) => fetched() && mergedOnly({ from, head, base: `origin/${DEFAULT_BRANCH}`, git }),
     // The base's name when it has commits the head lacks; null when the head has them or git cannot say.
     behind: () => {
       if (!fetched()) return null;
