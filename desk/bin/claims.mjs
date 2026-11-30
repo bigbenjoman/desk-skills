@@ -46,11 +46,25 @@ export function claimLive(tr, at, hours, now = Date.now()) {
 // hours. `slug` reads another repo's config, as desk-q and needs-you do.
 export const PLAN_FIRST_ROW = E.CONFIG_ROWS['plan-first-wait'].row;
 export const DEFAULT_PLAN_FIRST_HOURS = 4;
-export function planFirstWaitMs(slug = null) {
-  let raw = null;
-  try { raw = slug ? E.repoConfigValue(slug, 'plan-first-wait') : E.configValue('plan-first-wait'); } catch { /* an unreadable config reads as unset */ }
+export const planFirstWaitMs = (slug = null) => hoursRowMs('plan-first-wait', DEFAULT_PLAN_FIRST_HOURS, slug);
+
+// Config §3b "Show a park a pass checks after (hours)", in milliseconds: a park a pass checks, on neither a
+// PR nor a CI run, that has waited longer than this is put to the person (batch-state.mjs agedPark).
+// Unset, or a value that does not read, is 24 hours; 0 shows them at once.
+export const DEFAULT_CLEARS_WHEN_MAX_HOURS = 24;
+export const clearsWhenMaxMs = (slug = null) => hoursRowMs('clears-when-max-hours', DEFAULT_CLEARS_WHEN_MAX_HOURS, slug);
+
+// A §3b number-of-hours value `raw` in milliseconds, or `dflt` hours where it does not read.
+export function hoursMs(raw, dflt) {
   const v = String(raw ?? '').trim();
-  return (/^\d+(\.\d+)?$/.test(v) ? Number(v) : DEFAULT_PLAN_FIRST_HOURS) * 3600e3;
+  return (/^\d+(\.\d+)?$/.test(v) ? Number(v) : dflt) * 3600e3;
+}
+// hoursMs of row `id`, this repo's or with `slug` another's, as desk-q and needs-you read it; an
+// unreadable config reads as unset.
+function hoursRowMs(id, dflt, slug) {
+  let raw = null;
+  try { raw = slug ? E.repoConfigValue(slug, id) : E.configValue(id); } catch { /* an unreadable config reads as unset */ }
+  return hoursMs(raw, dflt);
 }
 
 // The session's transcript, `<projects>/<any project>/<session>.jsonl` under any Claude login's folder,

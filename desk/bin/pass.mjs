@@ -181,6 +181,7 @@ import {
   claimLive,
   claimQuestion,
   claimWorktree,
+  clearsWhenMaxMs,
   transcriptOf,
   uncommitted,
 } from './claims.mjs';
@@ -9326,6 +9327,7 @@ const qEnd = queue();
 const verdictSnap = {
   ...baseSnapshot(), tickets: qEnd.tickets, queue: qEnd, report, blocked, putOff: new Set(Object.values(qEnd.tickets).filter(putOff).map((t) => t.key)),
   parkNotes, prStates, gatePending, epicPending, promotionPending, followPending, previewDbPending, spawned: report.spawned.length,
+  clearsWhenMaxMs: clearsWhenMaxMs(),
 };
 const { waiting, parked, idle, status } = verdictOf(verdictSnap);
 const lines = [];
