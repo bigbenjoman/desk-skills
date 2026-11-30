@@ -67,6 +67,8 @@ case "\$1 \$2" in
   "api --paginate") n=\$(echo "\$3" | sed -n 's#.*/pulls/\([0-9]*\)/files.*#\1#p')
     [ -n "\$n" ] && [ -f "$T/gh/files-\$n.txt" ] && cat "$T/gh/files-\$n.txt"; exit 0 ;;
   "run view") [ -f "$T/gh/run-\$3.json" ] && { cat "$T/gh/run-\$3.json"; exit 0; }; echo "gh: HTTP 404: run \$3 not found" >&2; exit 1 ;;
+  # The core rate limit's reset, as epoch seconds: $T/gh/rate-reset.
+  "api rate_limit") [ -f "$T/gh/rate-reset" ] && cat "$T/gh/rate-reset"; exit 0 ;;
 esac
 exit 0
 EOF
@@ -472,6 +474,11 @@ say "AUTOPILOT_PARK: waiting for the usage reset" "AUTOPILOT_PARK_CLEARS_WHEN: a
 q set TW-5 'prev_park={"question":"waiting on run 41048026798","clears_when":{"kind":"run-completed","run":41048026798}}'
 say "AUTOPILOT_PARK: waiting on run 41048026798 again: it passed but the evidence is missing" > "$T/state/logs/TW-5.log"
 say "AUTOPILOT_PARK: the rate limit resets at $RESET; please run desk-env mem status first" > "$T/state/logs/TW-6.log"
+# DS-1094: a gh rate limit named with no reset waits out the one gh api rate_limit reads, two hours off.
+q add TW-7 Story A; q set TW-7 state=running branch=feat/TW-7 session_id=gone
+say "AUTOPILOT_PARK: gh pr create failed: HTTP 403: API rate limit exceeded for user ID 111733264. Not reached: the PR, the Jira comment" > "$T/state/logs/TW-7.log"
+GH_RESET=$(( $(date +%s) + 7200 )); echo "$GH_RESET" > "$T/gh/rate-reset"
+GH_RESET_ISO=$(node -e 'console.log(new Date(Number(process.argv[1]) * 1000).toISOString())' "$GH_RESET")
 BEFORE=$(node -e 'console.log(Date.now())')
 out=$(node "$B/pass.mjs" 2>&1)
 AFTER=$(node -e 'console.log(Date.now())')
@@ -588,6 +595,17 @@ check "DS-1093 AC5 and so is a worker's own after line, which the report names" 
   '[ "$(capped TW-4)" = true ] && grep -q "TW-4: clears-when \"after .*\" is more than a day away: recorded as .* passed" <<< "$out"'
 check "DS-1093 the run its last park cleared on, parked on again, stays the person's" '[ "$(field TW-5 park.clears_when)" = "{\"kind\":\"none\"}" ]'
 check "DS-1093 a reset whose park asks the person for a step stays theirs" '[ "$(field TW-6 park.clears_when)" = "{\"kind\":\"none\"}" ]'
+check "DS-1094 AC1 a gh rate limit naming no reset is recorded after the reset gh api rate_limit gives" \
+  '[ "$(field TW-7 park.clears_when)" = "{\"kind\":\"after\",\"at\":\"$GH_RESET_ISO\"}" ] && [ "$(field TW-7 state)" = "\"parked\"" ] && grep -qF "TW-7: its park waits only on $GH_RESET_ISO passed" <<< "$out"'
+r=$(node --input-type=module -e "
+import { settlesByScript } from '$B/batch-state.mjs';
+import { verdictOf } from '$B/pass/report.mjs';
+const q = JSON.parse((await import('node:fs')).readFileSync('$DESK_QUEUE', 'utf8'));
+const tickets = Object.fromEntries(['TW-7', 'E-2'].map((k) => [k, q.tickets[k]]));
+const v = verdictOf({ queue: { tickets }, report: { failed: [], waiting: [], personStalls: [] }, blocked: [], putOff: new Set(), parkNotes: new Map(), prStates: {} });
+console.log([settlesByScript(q.tickets['TW-7']), v.needsYou.join(',')].join('|'));
+")
+check "DS-1094 AC3 a park waiting on a timer is not counted among the items that need a person" '[ "$r" = "true|E-2" ]'
 check "DS-496 AC2 the pass makes the push, requeues, and tells the next worker" \
   'on_origin P-1 && [ "$(field P-1 state)" = "\"triaged\"" ] && [ "$(field P-1 branch)" = "\"feat/P-1\"" ] && [ "$(field P-1 cleared.what)" = "\"git push origin feat/P-1 succeeds\"" ] && grep -q "P-1: \"git push origin feat/P-1 succeeds\" holds: requeued" <<< "$out"'
 check "DS-496 AC2 another 5xx: the park stays, its condition kept for the next pass" \
@@ -834,6 +852,86 @@ check "DS-1093 after reads its zone, and holds from that instant" \
 check "DS-1093 an after with no zone, or not a real time, is refused" '[ "$(cut -d"|" -f4,5 <<< "$r")" = "true|true" ]'
 check "DS-1093 a reset as resetText prints it reads; one passed, or with no limit named, is not a timer; a run with its # is" \
   '[ "$(cut -d"|" -f6- <<< "$r")" = "{\"kind\":\"after\",\"at\":\"2026-12-01T10:00:00.000Z\"}|null|{\"kind\":\"run-completed\",\"run\":41048026799}|null" ]'
+r=$(node --input-type=module -e "
+import { transientClear } from '$B/clears-when.mjs';
+const now = Date.parse('2026-12-01T08:00:00Z');
+let reads = 0;
+const ghReset = (iso) => () => { reads++; return iso; };
+console.log([transientClear('gh: API rate limit exceeded for user ID 1', now, { ghReset: ghReset('2026-12-01T09:00:00.000Z') }),
+  transientClear('gh: API rate limit exceeded for user ID 1', now, { ghReset: ghReset('2026-12-01T07:00:00.000Z') }),
+  transientClear('gh: API rate limit exceeded for user ID 1', now, { ghReset: ghReset(null) }),
+  transientClear('the GitHub rate limit resets at 2026-12-01T10:00:00Z', now, { ghReset: ghReset('2026-12-01T09:00:00.000Z') }),
+  transientClear('Claude rate limit hit', now, { ghReset: ghReset('2026-12-01T09:00:00.000Z') }),
+  transientClear('Should our GitHub rate limit be 100 or 200 requests per minute?', now, { ghReset: ghReset('2026-12-01T09:00:00.000Z') }),
+  transientClear('gh pr create hit the GraphQL rate limit', now, { ghReset: ghReset('2026-12-01T09:30:00.000Z') }),
+  transientClear('Jira rejected the comment because it exceeded a rate limit. Should we skip the Jira comment and open the PR?', now, { ghReset: ghReset('2026-12-01T09:00:00.000Z') })].map((x) => JSON.stringify(x)).join('|') + '|' + reads);
+")
+check "DS-1094 AC1 a gh rate limit hit with no reset reads gh's; one passed or unread is no timer; a named reset, another rate limit or a question about one does not read it" \
+  '[ "$r" = "{\"kind\":\"after\",\"at\":\"2026-12-01T09:00:00.000Z\"}|null|null|{\"kind\":\"after\",\"at\":\"2026-12-01T10:00:00.000Z\"}|null|null|{\"kind\":\"after\",\"at\":\"2026-12-01T09:30:00.000Z\"}|null|4" ]'
+r=$(node --input-type=module -e "
+import { transientClear } from '$B/clears-when.mjs';
+const now = Date.parse('2026-12-01T08:00:00Z');
+const at = { ghReset: () => '2026-12-01T09:00:00.000Z' };
+console.log(['gh pr create failed because the GitHub API rate limit is used up',
+  'gh pr view failed: GraphQL: API rate limit already exceeded for user ID 111733264.',
+  'gh pr create failed: You have exceeded a secondary rate limit'].map((q) => transientClear(q, now, at)?.at ?? null).join('|'));
+")
+check "DS-1094 AC1 gh's own wordings of a limit hit, primary, GraphQL and secondary, each read gh's reset" \
+  '[ "$r" = "2026-12-01T09:00:00.000Z|2026-12-01T09:00:00.000Z|2026-12-01T09:00:00.000Z" ]'
+r=$(node --input-type=module -e "
+import { transientClear } from '$B/clears-when.mjs';
+const now = Date.parse('2026-12-01T08:00:00Z');
+let reads = 0;
+const at = { ghReset: () => { reads++; return '2026-12-01T09:00:00.000Z'; } };
+console.log(['The GitHub API rate limit is used up. Should we switch accounts?',
+  'gh pr create hit the GraphQL rate limit; do you want me to retry on the other login',
+  'gh: API rate limit exceeded for user ID 1. Retry now or wait for the reset?',
+  'Codex usage limit; it resets at 2026-12-01 10:00 UTC. Should we switch to the same-vendor refuter?',
+  'Waiting on CI run 991. Shall I rerun it if it fails?',
+  'The GitHub API rate limit is used up and resets at 2026-12-01 10:00 UTC. Please advise whether to switch accounts or wait for the reset.',
+  'The GitHub API rate limit is used up and resets at 2026-12-01 10:00 UTC. My question is: \"Retry now or wait for the reset?\"',
+  'The GitHub API rate limit is used up, so let me know whether to switch accounts or wait.',
+  'Waiting on CI run 991; if it fails, let me know whether to rerun',
+  'The GitHub API rate limit is used up and I need you to tell me whether to switch accounts',
+  'The GitHub API rate limit is used up. Ben should probably tell me whether to switch accounts.',
+  'The GitHub API rate limit is used up and resets at 2026-12-01 10:00 UTC. I need the repo owner to explicitly tell me which account to use.',
+  'The GitHub API rate limit is used up. I need the repo owner to run \`gh auth status\` to tell me which account to use.',
+  'The GitHub API rate limit is used up. I need the owner of the workflow \"release\" to tell me which account to use.',
+  'The GitHub API rate limit is used up. The owner of the job \"release\" will tell me which account to use.',
+  'The GitHub API rate limit is used up and resets at 2026-12-01 10:00 UTC. Whoever owns the step \"release\" will tell me which account to use.',
+  'Waiting on CI run 991. The job \"smoke\" will tell me whether the fix works.',
+  'The GitHub API rate limit is used up; let me know if you want me to switch accounts or wait for the reset.',
+  'The GitHub API rate limit is used up and the other login is free. Please advise.',
+  'The GitHub API rate limit is used up. My question is: \\u201cRetry now or wait for the reset?\\u201d',
+  'The GitHub API rate limit is used up. I need the owner of the release workflow to tell me which account to use.',
+  'The GitHub API rate limit is used up. I need the owner of run 991 to tell me which account to use.',
+  'The GitHub API rate limit is used up. I need the maintainer of the nightly build to tell me which account to use.',
+  \"Waiting on CI run 991. Open question for the next step 'Should we rerun using the other account?'\",
+  'Waiting on CI run 991. I need the owner of the U.S. release workflow to tell me which account to use.',
+  'The GitHub API rate limit is used up; let me know after you run \`gh auth switch --user other\` whether to retry.',
+  'Waiting on CI run 991. Let me know after the smoke test ‘Does the homepage load quickly on mobile?’ whether I should rerun.',
+  'Waiting on CI run 991. Let me know after the mobile smoke test ‘Does the homepage load quickly on mobile?’ whether I should rerun.',
+  'Waiting on CI run 991. Let me know, once you have looked over the U.S. nightly build and the release notes for it, whether I should rerun.',
+  'Waiting on CI run 991. Let me know after checking with Dr. Smith whether I should rerun.',
+  'Waiting on CI run 991. Reply on GitHub to let me know whether I should rerun.',
+  'Waiting on CI run 991. I need someone from GitHub to tell me whether to rerun.',
+  'Waiting on CI run 991. Someone on GitHub will let me know whether I should rerun.'].map((q) => JSON.stringify(transientClear(q, now, at))).join('|') + '|' + reads);
+console.log([transientClear('Waiting on CI run 991 for the smoke test \"Does the page load?\" to finish.', now, at),
+  transientClear(\"Waiting on CI run 991 for the smoke test 'Does the page load?' to finish.\", now, at),
+  transientClear(\"Waiting on CI run 991 for the smoke test 'Doesn't the page load?' to finish.\", now, at),
+  transientClear('Waiting on CI run 991 for the smoke test ‘Does the page load?’ to finish.', now, at),
+  transientClear('Waiting on CI run 991 to confirm the fix, which takes 20 minutes', now, at),
+  transientClear('Waiting on CI run 991 to tell me whether the fix works.', now, at),
+  transientClear('Waiting on CI run 991. Its results will automatically tell me whether the fix works.', now, at),
+  transientClear('Waiting on CI run 991. Its results will tell me, once the mobile smoke test and the U.S. release checks finish, whether the fix works.', now, at),
+  transientClear('Waiting on CI run 991. GitHub will let me know when it finishes. If all checks pass, I can continue.', now, at),
+  transientClear('Waiting on CI run 991. GitHub Actions will let me know when it finishes. If all checks pass, I can continue.', now, at)].map((x) => JSON.stringify(x)).join('|'));
+")
+r2=$(tail -1 <<< "$r"); r=$(head -1 <<< "$r")
+check "DS-1094 a limit hit or a run wait that also asks the person to choose, a quoted question too, is theirs, not a timer, and reads no reset; so is a tell me whether whose subject is not plainly a run" \
+  '[ "$r" = "null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|null|0" ]'
+check "DS-1094 a ? inside a quoted test name, or a which or whether that asks nothing, leaves a run wait a run wait" \
+  '[ "$r2" = "{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}" ]'
 check "Ask or take carries each form beside its example" 'while IFS= read -r row; do grep -qxF "  $row" "$contract" || exit 1; done < <(tail -n +2 <<< "$rows")'
 check "and the worker contract's core sends the worker to that table, and to --check" 'grep -qF "table of forms" "$S/../skills/desk-autopilot/references/autopilot-worker-contract.md" && grep -qF "shows, and run \`clears-when.mjs --check\` on it first." "$S/../skills/desk-autopilot/references/autopilot-worker-contract.md"'
 

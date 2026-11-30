@@ -251,6 +251,7 @@ import {
   deskReviewEnabled,
   findCloudPr,
   handOver,
+  noVerdictReason,
   ranInCloud,
   readArchived,
   readPending,
@@ -481,6 +482,7 @@ import {
 } from './harvest.mjs';
 import {
   MISMATCH_WORDS,
+  ghLimitResetNow,
   health,
   markFailed as markHealthFailed,
   refusedIn,
@@ -617,6 +619,7 @@ import {
 import {
   decideAdvance,
   decideUsageLimit,
+  logMarkers,
 } from './pass/advance.mjs';
 import {
   decideBaseGate,
@@ -946,6 +949,7 @@ import {
   undoOf,
   undoSets,
 } from './step-label.mjs';
+import { recordSessionStop } from './stop-row.mjs';
 import * as ST from './stuck-time.mjs';
 import {
   dirUsers,
@@ -1336,6 +1340,8 @@ const notes = [];
 const deskFindings = [];
 // `waiting` is WAITING ON YOU, the person's; `waits` is what waits on a slot or the next pass, nobody's.
 const report = { advanced: [], parked: [], done: [], failed: [], spawned: [], waiting: [], waits: [], quiet: [], stalled: [], personStalls: [], outOfScope: [], paused: [], unrecognised: [], putOff: [], clears: [], inputs: [], recovered: [] };
+// The repos whose "cloud self-review is off" reason a done line has said this pass (noVerdictReason).
+const selfReviewOffSaid = new Set();
 // The handlers every phase's actions share (pass/run-phase.mjs): a queue write and a report line.
 const PHASE_HANDLERS = {
   set: (a) => q('set', a.key, ...a.fields),
@@ -1683,7 +1689,8 @@ function againstRegister(t, question, log, cond) {
 // is kept as unreadable too, naming why. An after time further off than AFTER_CAP_MS is recorded that far
 // from now (capAfter). With none given, or one no form reads, a park that only waits out a usage reset
 // or a CI run (transientClear) is recorded as that timer, so a pass settles it rather than the person or
-// the decider. Not a run the last park already cleared on: its worker parked on it again, so it is theirs.
+// the decider; a GitHub rate limit naming no reset waits out the one gh api rate_limit reads. Not a run
+// the last park already cleared on: its worker parked on it again, so it is theirs.
 function clearsWhenOf(t, log, question) {
   const raw = afterLastPark(log, 'AUTOPILOT_PARK_CLEARS_WHEN');
   const parsed = parseClearsWhen(raw, { here: GH_REPO });
@@ -1702,7 +1709,7 @@ function clearsWhenOf(t, log, question) {
     if (capped !== p.cond) report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" is more than a day away: recorded as ${describeCond(capped)}`);
     return capped;
   }
-  const timer = transientClear(question, now);
+  const timer = transientClear(question, now, { ghReset: () => ghLimitResetNow() });
   const prev = t.prev_park?.clears_when;
   if (timer && !(timer.kind === 'run-completed' && prev?.kind === timer.kind && prev.run === timer.run)) {
     report.clears.push(`${t.key}: its park waits only on ${describeCond(timer)}: recorded as its clears-when, so a pass settles it`);
@@ -2141,7 +2148,9 @@ function advanceCloud(t) {
     const label = tryLabel(c.fix);
     q('set', t.key, 'state=done', 'handoff_stage=null', `branch=${pr.headRefName}`, `cloud=${JSON.stringify(cloud)}`,
       `result.pr=${pr.number}`, `result.summary=cloud session pushed its ${label} to PR #${pr.number}`);
-    report.done.push(`${t.key}: ${prVerdict(pr.number, { ...t, location: 'cloud', cloud })}; cloud session ${where} pushed its ${label} to PR #${pr.number} (${CLOUD_COST_UNKNOWN})`);
+    const fixVerdict = prVerdict(pr.number, { ...t, location: 'cloud', cloud });
+    const fixOff = noVerdictReason({ line: fixVerdict, enabled: () => deskReviewEnabled(cloudSettings()), repo: GH_REPO, said: selfReviewOffSaid });
+    report.done.push(`${t.key}: ${fixVerdict}${fixOff}; cloud session ${where} pushed its ${label} to PR #${pr.number} (${CLOUD_COST_UNKNOWN})`);
     closesOnPr(t, pr.number, view.body);
     return;
   }
@@ -2163,7 +2172,9 @@ function advanceCloud(t) {
   if (view.author?.login) cloud.opener = view.author.login;
   q('set', t.key, 'state=done', 'handoff_stage=null', `branch=${pr.headRefName}`, `cloud=${JSON.stringify(cloud)}`,
     `result.pr=${pr.number}`, `result.summary=cloud session opened PR #${pr.number} in ${wall}`, 'tracker_steps=due', ...(ask ? ['images_reported=true'] : []));
-  report.done.push(`${t.key}: ${prVerdict(pr.number, { ...t, location: 'cloud', cloud })}; PR #${pr.number} from cloud session ${where} in ${wall} (${CLOUD_COST_UNKNOWN}: no tokens or cost are reported for a cloud session; its tracker steps are made by the pass)`);
+  const verdictLine = prVerdict(pr.number, { ...t, location: 'cloud', cloud });
+  const off = noVerdictReason({ line: verdictLine, enabled: () => deskReviewEnabled(cloudSettings()), repo: GH_REPO, said: selfReviewOffSaid });
+  report.done.push(`${t.key}: ${verdictLine}${off}; PR #${pr.number} from cloud session ${where} in ${wall} (${CLOUD_COST_UNKNOWN}: no tokens or cost are reported for a cloud session; its tracker steps are made by the pass)`);
   closesOnPr(t, pr.number, view.body);
   cloudDesk(t, pr.number, view.body);
 }
@@ -2665,11 +2676,28 @@ function advanceLog(t) {
   return { path, h, raw, text: raw.toString(), size, mtimeMs };
 }
 const UPLOAD_GRANT = { perm: uploadPerm, key: E.permissionKey('pr-images'), command: join(SHOWN_BIN, 'upload-images.mjs') };
+// The stop row of a session this pass ended or found ended (stop-row.mjs), in its exit file: the
+// reaper's record of why it stopped. A ticket still running, or a cloud one, gets none; one the pass
+// moved on while its session lives with no pid to end gets one marked left_running.
+function recordStopRow(t, log, actions) {
+  if (DRY || !log || !t.session_id) return;
+  try {
+    recordSessionStop(STATE, t.key, t.session_id, {
+      actions,
+      markers: logMarkers(log.h, t),
+      after: queue().tickets[t.key],
+      live: !!(REGISTRY.read && REGISTRY.liveSids.has(t.session_id)),
+    });
+  } catch (e) {
+    report.recovered.push(`${t.key}: its stop row was not written (${String(e?.message ?? e).split('\n')[0]})`);
+  }
+}
 for (const t of rows.filter((r) => r.state === 'running')) {
-  runSteps({
+  let log = null;
+  const actions = runSteps({
     name: 'advance',
     snapshot: () => {
-      const log = advanceLog(t);
+      log = advanceLog(t);
       return { t, log, registry: REGISTRY, now: Date.now(), woken: WOKEN, stateDir: STATE, resume: RESUME, bootMs, budget: WORKER_BUDGET,
         upload: { allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, ...UPLOAD_GRANT },
         read: { branch: READ_BRANCH, checkout: READ_CHECKOUT }, logins: conflictHandle, lockAware: leverFor('liveness-lock-aware', t) };
@@ -2678,6 +2706,7 @@ for (const t of rows.filter((r) => r.state === 'running')) {
     handlers: ADVANCE_HANDLERS,
     report,
   });
+  recordStopRow(t, log, actions);
 }
 
 // ---- crashed uploads -----------------------------------------------------
@@ -3511,20 +3540,28 @@ const MAINT = await maintenance({
   // This pass's view, so a handoff harvested above and not yet written still holds the release.
   selfView: queue(),
   running: runningWorkers(queue()),
-  stop: (t) => stopForWindow(t, {
-    live: registryOk ? live : null,
-    kill: (pid) => sh('kill', [String(pid)], { tolerant: true }),
-    setQueue: (key, fields) => {
-      const before = report.failed.length;
-      q('set', key, ...fields);
-      return report.failed.length === before ? { ok: true } : { ok: false, why: report.failed.at(-1) };
-    },
-    setBaseFix: () => {
-      const before = report.failed.length;
-      q('set-batch', `base_fix=${JSON.stringify({ ...queue().base_fix, resume: 'maintenance' })}`);
-      return report.failed.length === before ? { ok: true } : { ok: false, why: report.failed.at(-1) };
-    },
-  }),
+  // A ticket's worker it stopped leaves its stop row, as one the advance loop kills does: the resume
+  // deletes the exit file. One with no log yet printed no marker.
+  stop: (t) => {
+    const r = stopForWindow(t, {
+      live: registryOk ? live : null,
+      kill: (pid) => sh('kill', [String(pid)], { tolerant: true }),
+      setQueue: (key, fields) => {
+        const before = report.failed.length;
+        q('set', key, ...fields);
+        return report.failed.length === before ? { ok: true } : { ok: false, why: report.failed.at(-1) };
+      },
+      setBaseFix: () => {
+        const before = report.failed.length;
+        q('set-batch', `base_fix=${JSON.stringify({ ...queue().base_fix, resume: 'maintenance' })}`);
+        return report.failed.length === before ? { ok: true } : { ok: false, why: report.failed.at(-1) };
+      },
+    });
+    // One already gone, with no pid to end, died: it reads as killed. A base conflict fix is no ticket,
+    // so it has no queue row to record a stop against.
+    if (r.ok && !t.base_fix) recordStopRow(t, advanceLog(t) ?? { h: '' }, [r.pid ? { type: 'kill', key: t.key, pid: r.pid } : { type: 'stop', key: t.key, killed: true }]);
+    return r;
+  },
 });
 
 const triageRec = (key) => { try { return JSON.parse(readFileSync(join(STATE, 'triage', `${key}.json`), 'utf8')); } catch { return null; } };
@@ -5807,9 +5844,10 @@ function cloudReviewRows() {
 // else null, and the brief is as before. `post` is this repo's §3 `pr-self-review-comment` read as
 // `yes`: DESK_CONFIG_FILE carries no §3 row, so the brief tells the session whether to post. `ask` reads
 // as no, since nobody answers a cloud session.
+// The default branch's committed `.claude/settings.json`, as a cloud session clones it ('' with none).
+function cloudSettings() { return sh('git', ['-C', MAIN, 'show', `origin/${DEFAULT_BRANCH}:.claude/settings.json`], { tolerant: true }); }
 function cloudReview() {
-  const settings = sh('git', ['-C', MAIN, 'show', `origin/${DEFAULT_BRANCH}:.claude/settings.json`], { tolerant: true });
-  if (!deskReviewEnabled(settings)) return null;
+  if (!deskReviewEnabled(cloudSettings())) return null;
   let post = false;
   try { post = E.permission('pr-self-review-comment') === 'yes'; } catch { /* unread: no */ }
   return { config: cloudReviewRows(), post };
