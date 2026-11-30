@@ -66,10 +66,17 @@ import { startRefresh } from './cost-cache.mjs';
 import { readCosts } from './costs.mjs';
 import {
   availableGiB,
+  binDir,
   costsPath,
+  releaseDirOf,
   repoConfigValue,
   subscriptionsPath,
 } from './desk-env.mjs';
+import {
+  oldCode,
+  readInstalled,
+  runningVersion,
+} from './installed.mjs';
 import {
   BAND,
   BOLD,
@@ -139,6 +146,7 @@ import {
   segLine,
   shownRepos,
   shownState,
+  staleReleaseLines,
   stateStamp,
   supervisorState,
   supplierPageParts,
@@ -273,6 +281,22 @@ function rebuildLevers(done) {
   p.on('error', end);
   p.on('close', end);
 }
+// The release this desk-q runs from (issue-1918): its own folder's, so one left open across an install
+// reads as old. One run from a checkout, outside any release folder, has none and never reads as old.
+const HERE = dirname(fileURLToPath(import.meta.url));
+export const startedRelease = (bin = HERE) => (releaseDirOf(bin) ? runningVersion(undefined, bin) : null);
+// The installed commit while it is not the release `started`, else null.
+export function newerRelease(started) {
+  const installed = readInstalled();
+  return started && oldCode(started, installed) ? installed.commit : null;
+}
+// r on an old desk-q: the installed one started in this terminal with the same arguments, this one
+// ending with its code once it ends.
+function restartInstalled() {
+  const p = spawn(process.execPath, [join(binDir(), 'desk-q.mjs'), ...process.argv.slice(2)], { stdio: 'inherit' });
+  p.on('error', (e) => { console.error(`desk-q could not start again: ${e.message}`); process.exit(1); });
+  p.on('exit', (code) => process.exit(code ?? 1));
+}
 // The account check is rerun this often while Usage is shown, and while a login is being added, this
 // often whatever is shown, so a sign-in shows well within a minute.
 const CHECK_EVERY_MS = 60_000;
@@ -360,14 +384,19 @@ const placeOf = (v) => (v.kind === 'timeline' || v.kind === 'days'
 // The full-screen view is a place (every repo, a repo, an epic, a ticket) and, for every place but a
 // ticket, a view of it: Queue, Timeline, By day or Epics. Tab, 1–4, w and a click on the tab line change the view
 // and keep the place; Enter, Esc and a click on the breadcrumb change the place and keep the view.
-// ↑↓ select, : takes a command, q quits. Redraws every REFRESH_MS, rereading the queues when their
+// ↑↓ select, : takes a command, q quits, and r, while desk is installed at another release than the one
+// it started on, starts it again on that one. Redraws every REFRESH_MS, rereading the queues when their
 // files changed (stateStamp) or REREAD_MS has passed, keeping the selection on the same repo or ticket.
 export function interactive({
   input = process.stdin, output = process.stdout, start = { kind: 'overview', all: false },
   opener = systemOpener, exit = (c) => process.exit(c), refreshMs = REFRESH_MS, clock = Date.now,
   probeMs = PROBE_EVERY_MS, probeWith = probe, costWith = startRefresh, loginsWith = deskEnvLogins, copier = (text) => systemCopier(text, output),
   addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, word = null,
+  restart = restartInstalled,
 } = {}) {
+  // The release it started on, and the installed one while that differs (withRelease), which r restarts on.
+  const started = startedRelease();
+  let newer = null;
   // Started on a repo (`desk-q <repo>`, scopeWord), the screen loads only that repo, as run() does,
   // while it shows that repo's own queue, timeline, days, epics or tickets. Anywhere else, and a workers
   // change, read every repo, so the first move there loads every repo, and so does every reread after.
@@ -548,9 +577,20 @@ export function interactive({
       if (done) return;
       try { widen(); } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
       try { screen = build(); } catch (e) { screen = { head: [`Could not draw this screen: ${describeCrash(e)}`], rows: [], foot: [], keys: 'esc back · q quit' }; }
+      screen = withRelease(screen);
       crumbs = crumbParts();
       frame();
     });
+  }
+
+  // While desk is installed at another release than this desk-q's, every screen says so under its summary
+  // lines: before the head's first blank line, else at its end. Read on every build, so within one refresh.
+  function withRelease(s) {
+    try { newer = newerRelease(started); } catch { newer = null; }
+    if (!newer) return s;
+    const head = [...s.head], at = head.indexOf('');
+    head.splice(at < 0 ? head.length : at, 0, ...staleReleaseLines(newer, { width: width() }));
+    return { ...s, head };
   }
 
   // Writes the screen last built, reading nothing: all a change of selection, window or command line
@@ -997,7 +1037,8 @@ export function interactive({
     if (partial) flush = setTimeout(() => { const p = partial; partial = ''; if (!done) keys.write(p); }, PARTIAL_MS);
   }
 
-  function finish(code) {
+  // Leaves the screen, then `then` (exit, or restart on the installed release) with the code.
+  function finish(code, then = exit) {
     if (done) return;
     done = true;
     clearInterval(timer);
@@ -1010,7 +1051,7 @@ export function interactive({
     if (input.isTTY) input.setRawMode(false);
     input.pause?.();
     output.write(LEAVE_SCREEN);
-    exit(code);
+    then(code);
   }
 
   // Opens the Levers page, rebuilding it first (leversWith, in the background) when it is due; the
@@ -1118,6 +1159,7 @@ export function interactive({
     else if (key.name === 'escape' && adding && usageTab()) stopWaiting();
     else if (key.name === 'escape') back();
     else if (str === 'q') return finish(0);
+    else if (str === 'r' && newer) return finish(0, () => restart());
     else if (str === ':') { cmd = ''; msg = ''; return frame(); }
     else if (str === 'a' && view.kind === 'overview' && tab === 'queue') view = { ...view, all: !view.all };
     else if (['a', 'y', 'f'].includes(str) && view.kind === 'ticket' && screen?.can?.[str]) { if (!unfold.delete(str)) unfold.add(str); msg = ''; }
@@ -1256,6 +1298,10 @@ if (isMain && process.argv[2] === 'rollback') {
     if (ui) {
       process.on('SIGTERM', () => ui.finish(143));
       process.on('SIGHUP', () => ui.finish(129));
-    } else console.log(run(argv));
+    } else {
+      // Plain text says the same first, while this desk-q's release is not the installed one.
+      const newer = ['--json', '--help'].some((f) => argv.includes(f)) ? null : newerRelease(startedRelease());
+      console.log([...(newer ? staleReleaseLines(newer, { plain: true }).map((l) => l.line) : []), run(argv)].join('\n'));
+    }
   } catch (e) { console.error(e instanceof Usage ? e.message : describeCrash(e)); process.exit(1); }
 }

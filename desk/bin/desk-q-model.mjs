@@ -3691,6 +3691,15 @@ const OLD_CODE = [
     (repos) => `the merge drivers of ${repos} run old desk code. Nothing to do: each moves to the installed code when it next waits between loops.`, null],
 ];
 const greyNote = (tag, text) => ({ tag: `· ${tag}`, sgr: GREY, text: [[text, null]] });
+// The note desk-q shows while desk is installed at another release than the one it started on (issue-1918):
+// its code, and so its figures and rules, stay that release's until it starts again. `installed` is the
+// installed commit, shortened when it is a sha; `plain`, for text that has no r key.  -> note lines
+const STALE_TAG = '▲ desk';
+export function staleReleaseLines(installed, { width = null, plain = false } = {}) {
+  const c = String(installed);
+  const text = `desk updated to ${/^[0-9a-f]{40}$/.test(c) ? c.slice(0, 7) : c} since this desk-q started: `;
+  return noteLines([warnNote(STALE_TAG, text, plain ? 'run desk-q again' : 'press r to restart')], STALE_TAG.length, width);
+}
 function oldCodeNotes(shown) {
   const at = new Map();
   for (const [kind, one, many, fix] of OLD_CODE) {

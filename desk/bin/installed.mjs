@@ -59,9 +59,10 @@ export function recordedCommit(home = E.deskHome(), bin = HERE) {
 }
 // The desk version this script runs: its release folder's (releaseCommit), so one started from an older
 // release reads as old whatever is installed since. Outside a release folder, the installed commit, or null.
-export function runningVersion(home = E.deskHome()) {
-  const dir = E.releaseDirOf(HERE, home);
-  return dir ? releaseCommit(basename(dir), { commit: recordedCommit(home) }) : recordedCommit(home);
+// `bin` is the script's own folder, for a caller loaded from another file than this one (desk-q).
+export function runningVersion(home = E.deskHome(), bin = HERE) {
+  const dir = E.releaseDirOf(bin, home);
+  return dir ? releaseCommit(basename(dir), { commit: recordedCommit(home, bin) }) : recordedCommit(home, bin);
 }
 // A process runs old code when an installed version is known and the one it started at is not it.
 export const oldCode = (version, installed = readInstalled()) => Boolean(installed?.commit) && version !== installed.commit;
