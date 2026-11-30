@@ -37,6 +37,18 @@ that ended. desk-q's repo screen and the levers report show the week's hours per
 affected and the top causes, each with the tracking issue `node stuck-time.mjs link <cause> <issue>`
 set; parked hours per ticket is a lever guardrail.
 
+**A batch with work ready and nothing moving gets a named diagnosis** (`stall-sentinel.mjs`, config
+§3b "Stall sentinel" and "Stall hours"). Once every pass for "Stall hours" (unset: 3) has had ready
+work and no spawn or merge, the pass logs one diagnosis in `stall-sentinel.jsonl`: each held ticket's
+hold and the row behind it, and whether a hold on slots disagrees with the workers running. A soft hold
+(priority, the per-file collision budget, a slot reservation while slots are free) is relaxed once,
+for the highest ranked ticket it held: at `on` the next pass starts it past those holds where a slot
+and its hard holds allow; at `shadow` (the default) the pass only logs the release it would make. A
+hard hold (full slots, memory, the usage limit, a red base, an unmerged blocker, the test lock, a
+question for the person) is never relaxed. Two passes after the release with still no spawn or merge,
+or at once where every hold is hard, the person gets one push naming the rule and the tickets held,
+and a line in the check-in digest; the same rule is not pushed again in that stall.
+
 **Every ask is recorded step by step where the ledger lever is on** (`ask-ledger.mjs`). An ask is a
 park handed to the person or the decider, keyed `<KEY>:<park.since>`. The ticket ledger records it
 raised, presented (by push, the check-in digest or the decider), answered (by the person, with the
@@ -148,8 +160,11 @@ machine profile's `person-baseline-gb` and `person-baseline-cpu` by `person-use-
 `cpu-cores`, and the threshold 10% of `memory-gb` and 25% of `cpu-cores`. The mode is off unless the
 machine's own profile has `person-use=on` (`desk-env machine set person-use=on`): unset or `off`, and
 with no machine profile, it never reads and says nothing. Set any of the rows with
-`desk-env machine set`. desk-q and the pass say "you're using this computer: local cap 1, cloud first"
-while it is on, and the pass adds how many of this batch's local workers hold the floor.
+`desk-env machine set`. desk-q and the pass say "you're using this computer: local cap 1" while it is on, with ", cloud
+first" only while cloud-able tickets wait to start, and the pass adds how many of this batch's local
+workers hold the floor. A batch the floor holds records it as its hold, so desk-q's note for the stall
+names the mode, since when, and `desk-env machine set person-use=off`, and its LAST PASS reads
+`person-use` rather than `no progress`.
 With config §3b "Cloud environment" set, each cloud prompt first has the
 session check `DESK_CLOUD_ENV` names that environment, stopping with "wrong cloud environment" if not
 (a stall report on it names that as a cause), and says how to start the database (§4 Database migrate
