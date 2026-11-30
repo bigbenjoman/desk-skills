@@ -72,7 +72,9 @@ const ownStepError = (step) => Object.freeze({ id: 'own-step-error', step, when:
 
 // The models each model lever tries against its baseline.
 const FINDER_MODELS = Object.freeze(['sonnet', 'haiku']);
-const WORKER_MODELS = Object.freeze(['sonnet']);
+// An endpoint model (`<provider>/<model>`) among them is drawn only once its bench row passes and while
+// its allowance has room (bench-gate.mjs), and its workers run through the endpoint (worker-endpoint.mjs).
+const WORKER_MODELS = Object.freeze(['sonnet', 'opencode-go/kimi-k3.1-pro']);
 const MODEL_KINDS = Object.freeze(['finder', 'worker']);
 
 // A lever's code: a whole file, or with `part` only the lines its file marks for that part (partBlocks),
@@ -153,7 +155,8 @@ export const ENTRIES = Object.freeze({
   },
   // Every start of a ticket on each model in place of §3b Worker models' standard and high models
   // (`config`), its Stage 7 text model and its finders' left as they are (pass.mjs startModel). A model
-  // the CLI cannot start on runs the start on the row's model instead, recorded as model_fallback.
+  // the CLI cannot start on, or an endpoint model whose endpoint refuses the start, runs the start on the
+  // row's model instead, recorded as model_fallback.
   'worker-model': {
     layer: 'quality-risk', trialled: true, model: 'worker', values: [MODEL_BASELINE, ...WORKER_MODELS], baseline: MODEL_BASELINE,
     mechanism: metric('dollars per ticket', null),
@@ -161,7 +164,7 @@ export const ENTRIES = Object.freeze({
     code: [code('desk/bin/pass.mjs', 'startModel')],
     preconditions: [
       Object.freeze({ id: 'worker-location', want: 'local', status: 'needs local workers', why: 'the model is set on the local claude launch; a cloud worker never takes it' }),
-      Object.freeze({ id: 'worker-model', not: WORKER_MODELS, status: `workers already on ${WORKER_MODELS.join('/')}`, why: `§3b Worker models already runs its standard workers on one of ${WORKER_MODELS.join(', ')}, so that value would be the baseline` }),
+      Object.freeze({ id: 'worker-model', not: WORKER_MODELS, status: 'workers already on a tried model', why: `§3b Worker models already runs its standard workers on one of ${WORKER_MODELS.join(', ')}, so that value would be the baseline` }),
     ],
   },
   // How a parked ticket's question reaches the person (question-arms.mjs): `batched` waits for the

@@ -130,6 +130,7 @@ import {
   prState as batchPrState,
   repoTickets,
 } from './batches.mjs';
+import { isEndpointModel } from './bench-gate.mjs';
 import {
   batchLabel,
   borrowSetting,
@@ -778,6 +779,7 @@ import {
 } from './pass/undraft.mjs';
 import {
   baselineFormulaLine,
+  modeHolds,
   modeLine as personModeLine,
   nextMode,
   othersHold,
@@ -1035,6 +1037,7 @@ import {
   preflightLine,
   wallTime,
 } from './worker-cost.mjs';
+import { endpointStartWhy } from './worker-endpoint.mjs';
 import {
   endProcs,
   processRows,
@@ -4644,7 +4647,9 @@ const auditDue = !DRY && REPO_SLUG != null && !lowMemory && !MAINT.hold && !PACE
 // profile's person-use row is `on` (unset is off: a machine opts in), and never with
 // AUTOPILOT_PERSON_USE=off (every test suite but the one that tests it). Off, the batch keeps no
 // person_use record and the pass says nothing of it. A reading that cannot be taken keeps the mode the
-// last pass left.
+// last pass left. Held past person-use-max-h, the mode is recorded as on and lifted: the cap returns, and
+// needs-you names the hold, until the mode goes off. `on` is the floor held; `inUse` the person still
+// using the computer, lifted or not, which keeps worker-cap-adjust from raising the cap.
 const PERSON = (() => {
   const prev = fresh.person_use ?? null;
   if (process.env.AUTOPILOT_PERSON_USE === 'off' || E.machineProfile() == null) return { on: false, rows: null, prev, next: null };
@@ -4661,18 +4666,23 @@ const PERSON = (() => {
   const procs = idle ? null : readProcs();
   const held = procs ? othersHold(procs, { marks: [SHOWN_BIN, BIN, WORKTREES].filter(Boolean), self: process.pid }) : null;
   const next = nextMode(prev, held, rows, PASS_AT, idle?.s ?? null);
-  return { on: next.on, rows, prev, next };
+  const { floor, inUse } = modeHolds(next);
+  return { on: floor, inUse, rows, prev, next };
 })();
 {
-  const { on, since, calm_since, gb, cpu } = PERSON.next ?? { on: false, since: null, calm_since: null, gb: null, cpu: null };
-  // desk-q says the mode from this record, the floor with it.
-  const stored = PERSON.next ? { on, since, calm_since, gb, cpu, floor: PERSON.rows.floor } : null;
+  const { on, since, calm_since, gb, cpu, lifted, why } = PERSON.next ?? { on: false, since: null, calm_since: null, gb: null, cpu: null, lifted: false };
+  // desk-q says the mode from this record, the floor with it; needs-you the hold, from a lifted one.
   const was = PERSON.prev;
-  // Written when the mode, or when it went calm, changes: not every pass's reading.
-  const changed = (was?.on ?? false) !== on || (was?.calm_since ?? null) !== (stored?.calm_since ?? null) || (was != null && stored == null);
+  // A lift kept for the episode keeps the max it passed.
+  const maxH = was?.lifted && was.since === since ? (was.max_h ?? PERSON.rows?.maxH) : PERSON.rows?.maxH;
+  const stored = PERSON.next ? { on, since, calm_since, gb, cpu, floor: PERSON.rows.floor, ...(lifted ? { lifted, why, max_h: maxH } : {}) } : null;
+  // Written when the mode, when it went calm, or its lift changes: not every pass's reading.
+  const changed = (was?.on ?? false) !== on || (was?.calm_since ?? null) !== (stored?.calm_since ?? null) || (was != null && stored == null)
+    || (was?.lifted ?? false) !== (lifted ?? false);
   if (!DRY && changed) q('set-batch', `person_use=${stored ? JSON.stringify(stored) : 'null'}`);
   // While on, the mode's line is said with the workers holding the floor (PERSON_ROOM, below).
   if (!on && was?.on && PERSON.next) report.recovered.push(`person in use: off, ${PERSON.next.why}; the local cap is back`);
+  else if (lifted && !was?.lifted) report.recovered.push(`person in use: on since ${since}, past person-use-max-h ${PERSON.rows.maxH}, so the local cap is back; /desk-needs-you says why`);
 }
 // A cloud-able ticket takes a local slot only once a local slot stayed free for the whole last pass
 // (local_free_at, written at the end of the spawn loop) and the person is not using the computer.
@@ -4968,7 +4978,7 @@ if (process.env.AUTOPILOT_WORKER_CAP !== 'off' && MACHINE_CAP != null && !DRY) (
   const reading = {
     busy: running.length + localElsewhere + SLOTS_SNAP.ownBaseFix + SLOTS_SNAP.auditWorkers,
     ready: spawnableLocal.length, availGb: mem.availGb, swapGb: mem.swapGb, lockShare: lockShareOf(LOCK_QUEUE),
-    usage: usageOf(READING.seven_day, Date.parse(PASS_AT)), openPrs, personUse: PERSON.on,
+    usage: usageOf(READING.seven_day, Date.parse(PASS_AT)), openPrs, personUse: PERSON.inUse === true,
   };
   const prev = readCapState(profilePath);
   const { state, change } = nextCap(prev, reading, rows, lim.cap, PASS_AT, lim.def);
@@ -5436,21 +5446,29 @@ function startModel(t, base) {
 // CLI cannot start on it (the MODEL check fails), the start runs on `base` instead: workerEnv is moved to
 // it, with AUTOPILOT_MODEL_FALLBACK naming the drawn model for the start's record, and preflighted
 // again. The same for the finder-model lever's drawn finder model and the FINDER check.
-//   -> preflight's result, every call's cost, `fellBack`, the drawn model, and `finderFellBack`, the
-//   drawn finder model, each where it fell back.
+//   -> preflight's result, every call's cost, `fellBack`, the drawn model, with `fellBackWhy` where its
+//   endpoint refused the start, and `finderFellBack`, the drawn finder model, each where it fell back.
 function preflightStart(t, wt, workerEnv, base) {
   const drew = workerEnv.AUTOPILOT_MODEL;
-  const drawn = drew !== base && drew === startModel(t, base);
+  let drawn = drew !== base && drew === startModel(t, base);
+  // An endpoint model the worker may not start on now (its key file, its bench row or its allowance,
+  // worker-endpoint.mjs) runs the start on `base`, AUTOPILOT_MODEL_FALLBACK_WHY saying why.
+  const refused = drawn && isEndpointModel(drew) ? endpointStartWhy(drew) : null;
+  if (refused) {
+    Object.assign(workerEnv, { AUTOPILOT_MODEL: base, AUTOPILOT_MODEL_FALLBACK: drew, AUTOPILOT_MODEL_FALLBACK_WHY: refused });
+    drawn = false;
+  }
+  const fell = refused ? { fellBack: drew, fellBackWhy: refused } : {};
   // The alias the finder-model lever drew is proved too, beside the row's finder.
   let finder = startFinder(t);
   // On a drawn model, AUTOPILOT_MODEL_DRAWN tells spawn-worker.sh that a model the CLI rejects is the
   // worker-model lever's, retried below, so it is not recorded as the preflight lever's own step failing.
-  let pre = preflight(t.key, wt, drawn ? { ...workerEnv, AUTOPILOT_MODEL_DRAWN: '1' } : workerEnv, finder);
+  let pre = { ...preflight(t.key, wt, drawn ? { ...workerEnv, AUTOPILOT_MODEL_DRAWN: '1' } : workerEnv, finder), ...fell };
   const sum = (a, b) => (a == null || b == null ? null : a + b);
   const retry = (out) => {
     const again = preflight(t.key, wt, workerEnv, finder);
     const cost = again.cost.skipped ? out.cost : { usd: sum(out.cost.usd, again.cost.usd), turns: sum(out.cost.turns, again.cost.turns), skipped: false };
-    return { ...again, cost, fellBack: out.fellBack, finderFellBack: out.finderFellBack };
+    return { ...again, cost, fellBack: out.fellBack, fellBackWhy: out.fellBackWhy, finderFellBack: out.finderFellBack };
   };
   if (pre.failure && !pre.limit && drawn && /^\s*MODEL\s+FAIL/m.test(pre.failure)) {
     workerEnv.AUTOPILOT_MODEL = base;
@@ -5559,6 +5577,10 @@ async function resumeKilled(t) {
   }
   // The model its session started on, and the drawn model it fell back from, if it did.
   const model = t.model && t.model !== 'default' ? t.model : '';
+  // A session on an endpoint model resumes there or not at all: while its endpoint refuses a start (its
+  // key file, its allowance), it waits.
+  const endpointWhy = isEndpointModel(model) ? endpointStartWhy(model) : null;
+  if (endpointWhy) { report.waits.push(`${t.key}: its session runs on ${model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
   const workerEnv = { AUTOPILOT_BRANCH: t.branch ?? '', AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: model,
     ...(t.model_fallback ? { AUTOPILOT_MODEL_FALLBACK: t.model_fallback } : {}),
     ...(t.finder_fallback ? { AUTOPILOT_FINDER_FALLBACK: t.finder_fallback } : {}), ...loginVars(loginDir), ...handoffPctEnv(t) };
@@ -7071,7 +7093,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // So the restart's own handoffs and later requeues compare the entries with this spawn, not the review.
   if (restart) q('set', t.key, `decisions_seen=${restart.seen}`);
   refreshDelivered(t, refreshed);
-  report.spawned.push(`${t.key} port=${port} db=${database} model=${model || 'default'}${pre.fellBack ? ` (the worker-model lever drew ${pre.fellBack}, which the CLI could not start on)` : ''}${pre.finderFellBack ? ` (finders on the row's model: the finder-model lever drew ${pre.finderFellBack}, which the CLI could not start on)` : ''}${pick.line}${renamed}${resumed.line}${refreshed.line}${t.fix && !t.fix.finished ? (t.fix.kind === 'gaps' ? ` (the person's call on PR #${t.fix.pr}'s review gaps)` : t.fix.kind === 'capture' ? ` (capture try on PR #${t.fix.pr})` : t.fix.kind === 'rereview' ? (t.fix.extra ? ` (extra review try on PR #${t.fix.pr}, after a merge from the base)` : ` (review try ${t.fix.try} of ${t.fix.of} on PR #${t.fix.pr})`) : ` (${tryLabel(t.fix)} on PR #${t.fix.pr})`) : ''}; ${preflightNote(pre.cost)}`);
+  report.spawned.push(`${t.key} port=${port} db=${database} model=${model || 'default'}${pre.fellBack ? ` (the worker-model lever drew ${pre.fellBack}, ${pre.fellBackWhy ? `whose endpoint refused the start: ${pre.fellBackWhy}` : 'which the CLI could not start on'})` : ''}${pre.finderFellBack ? ` (finders on the row's model: the finder-model lever drew ${pre.finderFellBack}, which the CLI could not start on)` : ''}${pick.line}${renamed}${resumed.line}${refreshed.line}${t.fix && !t.fix.finished ? (t.fix.kind === 'gaps' ? ` (the person's call on PR #${t.fix.pr}'s review gaps)` : t.fix.kind === 'capture' ? ` (capture try on PR #${t.fix.pr})` : t.fix.kind === 'rereview' ? (t.fix.extra ? ` (extra review try on PR #${t.fix.pr}, after a merge from the base)` : ` (review try ${t.fix.try} of ${t.fix.of} on PR #${t.fix.pr})`) : ` (${tryLabel(t.fix)} on PR #${t.fix.pr})`) : ''}; ${preflightNote(pre.cost)}`);
   runningKeys.add(t.key);
   if (reviewOnlyTry(t)) reviewKeys.add(t.key);
   actedOn(t);

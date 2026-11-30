@@ -6,7 +6,7 @@
 // test_pass_spawns.sh).
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { personUseRows, parsePs, othersHold, overThreshold, nextMode, readProcs, modeLine, parseIdle, idleSources, readIdle, sampleBaseline, baselineOf, baselineFormulaLine } from '../desk/bin/person-use.mjs';
+import { personUseRows, parsePs, othersHold, overThreshold, nextMode, modeHolds, readProcs, modeLine, parseIdle, idleSources, readIdle, sampleBaseline, baselineOf, baselineFormulaLine } from '../desk/bin/person-use.mjs';
 import { benchSettingError, benchWhy } from '../desk/bin/machine.mjs';
 import { placeAtStart, cloudAble, startsInCloud, fromCloudPr } from '../desk/bin/pass/shared.mjs';
 import { scratch } from './scratch.mjs';
@@ -163,6 +163,25 @@ const PS = [
     [p({}), p({ localSpare: false }), p({ reserve: 1 }), p({ personUse: true }), p({ localRoom: false, free: 0 })], ['local', null, null, null, null]);
   t('issue-1587 AC1 cloud room: the cloud, whatever the local slots', placeAtStart({ able: true, cloudRoom: true, localRoom: true, localSpare: true, free: 2 }).where, 'cloud');
   t('issue-1587 AC1 local-only: a local slot or a wait for one', [placeAtStart({ able: false, cloudRoom: true, localRoom: true }).where, placeAtStart({ able: false, cloudRoom: true, localRoom: false }).full], ['local', 'local']);
+}
+
+// DS-1063 person-use-max-h: past it, the mode stays on from its `since` but is lifted, so the cap returns.
+{
+  const rows = (o = {}) => personUseRows((k) => ({ 'person-use': 'on', ...o })[k] ?? null);
+  t('DS-1063 AC3 person-use-max-h unset reads as 2', rows().maxH, 2);
+  t('DS-1063 AC3 set, it is read; set wrong, 2 and said', [rows({ 'person-use-max-h': '4' }).maxH, rows({ 'person-use-max-h': '0' }).problems], [4, ['`person-use-max-h` is "0": read as 2']]);
+  t('DS-1063 desk-env machine set checks it', [benchSettingError('person-use-max-h', '3'), benchSettingError('person-use-max-h', '0')], [null, '`person-use-max-h` is "0": want a number of hours over 0']);
+  const at = (h) => new Date(Date.UTC(2026, 10, 29, 9) + h * 3_600_000).toISOString();
+  const on = nextMode(null, null, rows(), at(0), 30);
+  t('DS-1063 AC4 on for less than person-use-max-h: not lifted, so the floor applies', [on.on, nextMode(on, null, rows(), at(2), 30).lifted], [true, false]);
+  const past = nextMode(on, null, rows(), at(2.1), 30);
+  t('DS-1063 AC1 on for longer than person-use-max-h: still on from the same since, and lifted', [past.on, past.since, past.lifted], [true, at(0), true]);
+  t('DS-1063 AC1 the fallback reading over the threshold lifts the same way', nextMode({ on: true, since: at(0), calm_since: null }, { gb: 99, cpu: 0 }, rows({ 'person-baseline-gb': '1', 'person-use-gb': '2' }), at(3)).lifted, true);
+  t('DS-1063 a lift lasts the episode: raising person-use-max-h after it keeps the cap back', nextMode(past, null, rows({ 'person-use-max-h': '4' }), at(2.2), 30).lifted, true);
+  t('DS-1063 a lift lets go of the floor but the person is still in use, so worker-cap-adjust still never raises',
+    [modeHolds(on), modeHolds(past), modeHolds(null)], [{ floor: true, inUse: true }, { floor: false, inUse: true }, { floor: false, inUse: false }]);
+  const away = nextMode(past, null, rows(), at(2.2), 600);
+  t('DS-1063 once the mode goes off, the lift goes with it, and the next on starts the count again', [away.on, away.lifted, nextMode(away, null, rows(), at(2.3), 10).lifted], [false, false, false]);
 }
 
 t('issue-1587 AC4 the mode line', modeLine(1), 'you\'re using this computer: local cap 1, cloud first');

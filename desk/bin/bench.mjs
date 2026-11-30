@@ -179,12 +179,16 @@ const OUT_OF_BOUNDS = /\b(gh|desk-jira|desk-gh|desk-env|desk-design|codex|docker
 // every tool. A command names a path under $HOME by `~` or $HOME as well, so each is denied in those
 // spellings too.
 const homeForms = (p) => (p.startsWith(`${HOME}/`) ? [p, ...['~', '$HOME', '${HOME}', '"$HOME"'].map((h) => `${h}${p.slice(HOME.length)}`)] : [p]);
+// The rules that deny each path to every tool: Read of it and under it, and any command naming it.
+export const secretDenies = (paths) => paths.flatMap((d) => [`Read(/${d})`, `Read(/${d}/**)`, ...homeForms(d).map((f) => `Bash(*${f}*)`)]);
+// An endpoint's key file and its folder, so a glob in it names no file and still matches; never $HOME
+// or / itself.
+export const keyPaths = (keyFile) => [keyFile, dirname(keyFile)].filter((k) => k !== HOME && k !== '/');
 export function armSettings(generated, { wt, secrets, lockDirs }) {
   const s = structuredClone(generated);
   const p = s.permissions;
   p.allow = p.allow.filter((r) => !OUT_OF_BOUNDS.test(r) && (!r.startsWith('Edit(') || r.startsWith(`Edit(/${wt}/`)));
-  p.deny.push('WebFetch', 'WebSearch', 'Bash(gh:*)', 'Bash(desk-jira:*)', 'Bash(desk-gh:*)',
-    ...secrets.flatMap((d) => [`Read(/${d})`, `Read(/${d}/**)`, ...homeForms(d).map((f) => `Bash(*${f}*)`)]));
+  p.deny.push('WebFetch', 'WebSearch', 'Bash(gh:*)', 'Bash(desk-jira:*)', 'Bash(desk-gh:*)', ...secretDenies(secrets));
   p.additionalDirectories = p.additionalDirectories.filter((d) => lockDirs.includes(d) || d === '/proc');
   s.autoMemoryEnabled = false;
   return s;
@@ -424,8 +428,7 @@ export function runBench(opts, log = () => {}) {
   const report = tasks.map((task) => {
     const repo = repos.get(task.repo);
     const order = armOrder(arms, opts.seed, task.id);
-    // The folder too, so a glob in it names no file and still matches; never $HOME itself.
-    const keys = arms.flatMap((a) => (a.endpoint ? [a.endpoint.keyFile, dirname(a.endpoint.keyFile)] : [])).filter((k) => k !== HOME);
+    const keys = arms.flatMap((a) => (a.endpoint ? keyPaths(a.endpoint.keyFile) : []));
     const secrets = [repo.root, resolve(opts.tasks), task.hidden_tests.dir, out, ...[...(opts.secrets ?? []), ...keys].filter(existsSync)].flatMap(both);
     const runs = order.map((arm) => {
       const dir = join(out, 'runs', `${task.id}.${arm.name}.${runKey(task, arm)}`);

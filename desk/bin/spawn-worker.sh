@@ -153,6 +153,28 @@ if ! WS_OUT="$(node "$BIN/worker-settings.mjs" worker --ticket "$TICKET" --wt "$
   echo "FAIL: settings for $TICKET are invalid or unsafe — refusing to spawn" >&2
   exit 1
 fi
+# An endpoint model (`<provider>/<model>`, a worker-model lever value that passed the bench) runs claude
+# through worker-endpoint.mjs, the preflight's too: on the provider's endpoint with the model after the
+# slash, behind the proxy that alone reads the key, its spend in the bench's allowance ledger. Its
+# config folder is its session's own, $STATE/endpoint/<ticket>/<session>: fresh and empty at the
+# session's first start, and the same folder, holding only that session, when it resumes. The key file
+# and its folder are denied to every tool in its settings. ENDPOINT is `<provider> <base url>`.
+ENDPOINT=""
+ENDPOINT_LAUNCH=()
+case "$MODEL" in */*)
+  if ! ENDPOINT="$(node "$BIN/worker-endpoint.mjs" deny "$SETTINGS" "$MODEL" </dev/null)"; then
+    echo "FAIL: $TICKET runs on the endpoint model $MODEL, whose endpoint cannot be used — refusing to spawn" >&2
+    [ -n "${AUTOPILOT_PREFLIGHT:-}" ] && echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
+    exit 1
+  fi
+  MODEL_ARGS=(--model "${MODEL#*/}") ;;
+esac
+ENDPOINT_HOME="$STATE/endpoint/$TICKET"
+endpoint_launch() { # <session> [--resume]: ENDPOINT_LAUNCH, the command claude runs behind, for that session
+  ENDPOINT_LAUNCH=()
+  [ -n "$ENDPOINT" ] || return 0
+  ENDPOINT_LAUNCH=(node "$BIN/worker-endpoint.mjs" run --ticket "$TICKET" --session "$1" --model "$MODEL" --config-dir "$ENDPOINT_HOME/$1" ${2:+"$2"} --)
+}
 DENIED="$(printf '%s\n' "$WS_OUT" | grep '^CONFIG_DENIED: ' || true)"
 printf '%s\n' "$WS_OUT" | grep '^CONFIG_WARN: ' | sed 's/^/[spawn] /' >&2 || true
 # The commands that prove each toolchain binary executes under the generated rules (config §4).
@@ -314,7 +336,9 @@ $CHECKS"
   }
   # One preflight call: its raw output, recorded for the bench, then its cost, reply and limit.
   preflight_call() {
-    RAW=$(desk_timeout 300 claude -p "$PRE_PROMPT" \
+    # On an endpoint, every preflight call starts on a fresh config folder of its own.
+    if [ -n "$ENDPOINT" ]; then rm -rf "$ENDPOINT_HOME/preflight" "$ENDPOINT_HOME/preflight.allowance.json"; endpoint_launch preflight; fi
+    RAW=$(desk_timeout 300 ${ENDPOINT_LAUNCH[@]+"${ENDPOINT_LAUNCH[@]}"} claude -p "$PRE_PROMPT" \
       --setting-sources "" --strict-mcp-config \
       ${TOOL_ARGS[@]+"${TOOL_ARGS[@]}"} \
       --settings "$SETTINGS" \
@@ -599,7 +623,9 @@ fi
 # worker-model lever drew that the CLI could not start on, so this start runs on the row's model, and
 # AUTOPILOT_FINDER_FALLBACK the same for the finder-model lever's finders.
 node "$BIN/phase0-report.mjs" spawn-line --ticket "$TICKET" --session "$SID" --stage "$START" --model "${MODEL:-default}" \
+  ${ENDPOINT:+--endpoint "${ENDPOINT%% *}" --endpoint-url "${ENDPOINT#* }"} \
   ${AUTOPILOT_MODEL_FALLBACK:+--model-fallback "$AUTOPILOT_MODEL_FALLBACK"} \
+  ${AUTOPILOT_MODEL_FALLBACK_WHY:+--model-fallback-why "$AUTOPILOT_MODEL_FALLBACK_WHY"} \
   ${AUTOPILOT_FINDER_FALLBACK:+--finder-fallback "$AUTOPILOT_FINDER_FALLBACK"} \
   --effort "$EFFORT" --log "$LOG" --system-bytes "$(printf '%s' "$SYSTEM" | wc -c | tr -d ' ')" --prompt-bytes "$(printf '%s' "$PROMPT" | wc -c | tr -d ' ')" \
   >> "$STATE/workers/$TICKET.runs.jsonl" 2>/dev/null || true
@@ -660,6 +686,8 @@ rm -f "$DESK_EXIT_FILE"
 # write leaves the supervisor's interval to find the exit.
 export DESK_EXIT_KEY="$TICKET"
 mkdir -p "$DESK_EXITS_DIR" 2>/dev/null || true
+# On an endpoint, the session's own config folder: a resume runs in the folder its first start made.
+endpoint_launch "$SID" ${AUTOPILOT_RESUME:+--resume}
 # A supervisor's tick deletes the files it has seen; with none installed, nothing older than a day is kept.
 find "$DESK_EXITS_DIR" -type f -mtime +0 -delete 2>/dev/null || true
 # ${arr[@]+"${arr[@]}"}: bash 3.2 (stock macOS) treats an empty array as unbound under set -u.
@@ -668,7 +696,7 @@ node "$DESK_STOP_MJS" exit "$DESK_EXIT_FILE" "$DESK_EXIT_SID" "$rc" "$at" </dev/
 tmp="$DESK_EXITS_DIR/.$DESK_EXIT_KEY.$$.tmp"
 { printf "%s\n" "$rec" > "$tmp" && mv -f "$tmp" "$DESK_EXITS_DIR/$DESK_EXIT_KEY.$(date +%s).json"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null
 exit "$rc"' desk-worker \
-  claude -p "$PROMPT" \
+  ${ENDPOINT_LAUNCH[@]+"${ENDPOINT_LAUNCH[@]}"} claude -p "$PROMPT" \
   "${RESUME_ARGS[@]}" \
   --name "$WORKER_NAME" \
   --output-format stream-json --verbose \
@@ -697,9 +725,11 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
   sleep 2
 done
 
-printf '[spawn] ticket=%s pid=%s port=%s model=%s session=%s%s\n' \
-  "$TICKET" "$PID" "$PORT" "${MODEL:-default}" "$SID" "${AUTOPILOT_DRY_RUN:+ (dry run)}"
+printf '[spawn] ticket=%s pid=%s port=%s model=%s session=%s%s%s\n' \
+  "$TICKET" "$PID" "$PORT" "${MODEL:-default}" "$SID" "${ENDPOINT:+ endpoint=${ENDPOINT%% *}}" "${AUTOPILOT_DRY_RUN:+ (dry run)}"
 printf '[spawn] log=%s\n' "$LOG"
 [ -n "$DENIED" ] && printf '[spawn] %s\n' "$DENIED"
 [ -n "$GRANTED" ] && printf '[spawn] CONFIG_GRANT: %s\n' "$GRANTED"
-printf '[spawn] wait: until ! %sclaude agents --json | grep -q %s; do sleep 20; done\n' "${CLAUDE_CONFIG_DIR:+CLAUDE_CONFIG_DIR=$(printf '%q' "$CLAUDE_CONFIG_DIR") }" "$SID"
+WAIT_DIR="${CLAUDE_CONFIG_DIR:-}"
+[ -n "$ENDPOINT" ] && WAIT_DIR="$ENDPOINT_HOME/$SID"
+printf '[spawn] wait: until ! %sclaude agents --json | grep -q %s; do sleep 20; done\n' "${WAIT_DIR:+CLAUDE_CONFIG_DIR=$(printf '%q' "$WAIT_DIR") }" "$SID"
