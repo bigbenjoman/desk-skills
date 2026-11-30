@@ -24,3 +24,9 @@ review falls back to when codex is unavailable. Nothing warns you. First command
 
 Env files go in before §4 Install (`desk-env cmds install-cmd`), which can fail without them. If a review did run without the
 agents, say so in the report header rather than letting it pass as a full fleet run.
+
+`copy-env.sh` leaves every key variable out of the copy (a `*_KEY`, `*_TOKEN`, `*SECRET*` or
+`*PASSWORD*` name, or a value with a known key prefix such as `sk-`, `whsec_`, `xoxb-` or `AKIA`;
+`env-secrets.mjs` lists them), with a comment in its place, and takes them out of a copy a kept
+worktree already has: a worktree holds no key. A test that needs one fails for want of it; never copy
+it in by hand.

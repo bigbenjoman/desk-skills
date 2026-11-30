@@ -280,6 +280,9 @@ export const CLOUD_ENV_VAR = 'DESK_CLOUD_ENV';
 const cmdText = (item) => { const { dir, cmd } = parseCommandItem(item); return `\`${cmd}\`${dir === '.' ? '' : ` in \`${dir}\``}`; };
 const andList = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
 
+// A session restored from a checkpoint starts with the Docker daemon stopped.
+export const DOCKER_START = 'Before starting any local service, run `docker info`: if it fails, the Docker daemon is not running, so start it with `service docker start` (or `dockerd` in the background where there is no service), wait until `docker info` answers, and say in one line that you started it.';
+
 // How the session starts what the ticket needs in its cloud environment, and takes its screenshots.
 // `needs` is cloudNeeds' result; `setup` holds the §4 rows they come from, each a list of items:
 // { services, migrate, seed, dev, dbVars } (services as §4 Local services writes them, `<service> :<port>`).
@@ -293,7 +296,10 @@ function servicesSection({ branch, base, needs, setup, shots }) {
       `${s.dbVars?.length ? `, point ${andList(s.dbVars.map((v) => `\`${v}\``))} at it` : ''}${then.length ? `, then run ${then.join(' and then ')}` : ''}.`);
   }
   const names = (needs?.services ?? []).map((n) => (s.services ?? []).find((i) => parseServicePort(i).value?.service === n) ?? n);
-  if (names.length) lines.push(`- It needs the local service${names.length === 1 ? '' : 's'} ${andList(names.map((n) => `\`${n}\``))}: start ${names.length === 1 ? 'it' : 'them'} with \`docker compose up -d ${needs.services.join(' ')}\`.`);
+  if (names.length) {
+    lines.push(`- ${DOCKER_START}`,
+      `- It needs the local service${names.length === 1 ? '' : 's'} ${andList(names.map((n) => `\`${n}\``))}: start ${names.length === 1 ? 'it' : 'them'} with \`docker compose up -d ${needs.services.join(' ')}\`.`);
+  }
   if (needs?.browser) {
     const dev = (s.dev ?? []).map(cmdText);
     lines.push(`- It changes what a user sees, so its PR shows before and after screenshots. Start the dev server${dev.length ? ` (${dev.join(', ')})` : ''} ` +

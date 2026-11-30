@@ -2984,7 +2984,7 @@ if (isMain) {
         try { reads = L.workerReads(); } catch (e) { console.error(`desk-env lines: refused: ${e.message}`); process.exit(1); }
         let creds = reads?.creds ?? null;
         try { creds ??= credsDir(); } catch { /* no repo config: no credentials directory to keep out of */ }
-        const why = L.readRefusal(args[0], { creds, dirs: reads?.dirs ?? null });
+        const why = L.readRefusal(args[0], { creds, dirs: reads?.dirs ?? null, envFiles: reads?.envFiles ?? [] });
         if (why) { console.error(`desk-env lines: refused: ${why}`); process.exit(1); }
         let text;
         try { text = readFileSync(args[0], 'latin1'); }

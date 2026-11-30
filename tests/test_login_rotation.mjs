@@ -78,13 +78,15 @@ const state = join(H, '.desk-autopilot', slug);
 const config = join(process.env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md');
 mkdirSync(dirname(config), { recursive: true });
 // `sub` is the repo's §3b Subscription row, left out when null; `levers` sets the Phase 0 levers row to
-// auto; `pacing` is the Usage pacing headroom row (off unless a check turns it on).
-const writeConfig = (sub, to = config, levers = false, pacing = 'off') => writeFileSync(to, [
+// auto; `pacing` is the Usage pacing headroom row (off unless a check turns it on); `switchAt` is the
+// "Switch to the fallback login at %" row, left out when null.
+const writeConfig = (sub, to = config, levers = false, pacing = 'off', switchAt = null) => writeFileSync(to, [
   '## 0. Repo', '| Field | Value |', '|---|---|', '| GitHub repo | `acme/widgets` |', '| Default branch | `main` |', '',
   '## 2. Paths', '| Field | Value |', '|---|---|', `| Primary repo root | \`${join(W, 'repo')}\` |`, `| Worktrees directory | \`${join(W, 'wt')}\` |`, '',
   '## 3. Permissions', '| Key | Capability | Recommended | Your setting |', '|---|---|---|---|', '| `autopilot-workers` | Run workers | `yes` | `yes` |', '',
   '## 3b. Cost and autonomy', '| Field | Recommended | Your setting |', '|---|---|---|', '| Autopilot worker concurrency | `3 / 3` | `3 / 3` |', `| Usage pacing headroom (points) | \`5\` | \`${pacing}\` |`,
-  ...(sub ? [`| Subscription | \`default\` | \`${sub}\` |`] : []), ...(levers ? ['| Phase 0 levers | `auto` | `auto` |'] : []), '',
+  ...(sub ? [`| Subscription | \`default\` | \`${sub}\` |`] : []), ...(levers ? ['| Phase 0 levers | `auto` | `auto` |'] : []),
+  ...(switchAt ? [`| Switch to the fallback login at % | \`100\` | \`${switchAt}\` |`] : []), '',
 ].join('\n'));
 const QF = join(process.env.DESK_HOME, 'repos', slug, 'queue.json');
 mkdirSync(dirname(QF), { recursive: true });
@@ -101,12 +103,12 @@ function writeSubs(logins) {
   const rows = logins.map(([n, r]) => `| \`claude\` | \`${n}\` | \`${n === 'default' ? '~/.claude' : `~/.claude-logins/${n}`}\` | \`${r}\` |`);
   writeFileSync(process.env.DESK_SUBSCRIPTIONS, `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n${rows.join('\n')}\n`);
 }
-function world(logins, tickets, { sub = null, levers = false, pacing = 'off' } = {}) {
+function world(logins, tickets, { sub = null, levers = false, pacing = 'off', switchAt = null } = {}) {
   for (const p of [state, process.env.DESK_USAGE_DIR, CALLS, AUTHS, SIGNED_OUT, LIMITED, process.env.DESK_SUBSCRIPTIONS, join(H, '.claude-logins'), join(H, '.claude.json')]) rmSync(p, { recursive: true, force: true });
   mkdirSync(join(state, 'logs'), { recursive: true });
   mkdirSync(join(state, 'workers'), { recursive: true });
   mkdirSync(process.env.DESK_USAGE_DIR, { recursive: true });
-  writeConfig(sub, config, levers, pacing);
+  writeConfig(sub, config, levers, pacing, switchAt);
   if (logins) {
     writeSubs(logins);
     for (const [n, , five, week] of logins) {
@@ -247,6 +249,16 @@ out = pass(env);
 t('issue-1490 a fallback past its pacing headroom takes no work mid-pass', `${row('Y-1').state} ${row('Y-2').state} ${batchOf().usage_hold?.preflight} ${batchOf().login_fallback ?? null}`, 'triaged triaged Y-1 null');
 t('issue-1490 nothing was preflighted on the fallback', readFileSync(CALLS, 'utf8').includes(dirOf('c')), false);
 t('issue-1490 and the report says why', out.includes('fallback login c is past its usage pacing headroom'), true);
+// issue-1890 AC1, AC2: the default's newest reading is past the 95% switch share (short of its limit) and
+// a ticket is ready: the pass makes the switch before its spawn, so the ticket's preflight and spawn
+// both run on the fallback, and no spawn line names the default.
+env = world([['b', 'default', 98, 10], ['c', 'fallback', 10, 10]], fresh, { switchAt: '95' });
+writeFileSync(join(dirOf('c'), '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'c@example.com' }, projects: { [join(W, 'repo')]: { hasTrustDialogAccepted: true } } }));
+out = pass(env);
+t('issue-1890 AC1 the switch is made at the share', out.includes('login: new workers start on fallback login c, as default login b is at 98% of the 5-hour usage limit, past the switch to the fallback at 95%'), true);
+t('issue-1890 AC2 the ticket is preflighted and spawned on the fallback, never the default', `${row('Y-1').state} ${on('Y-1')} ${calls('Y-1').map(loginArg).join(' ')}`, `running c ${dirOf('c')} ${dirOf('c')}`);
+t('issue-1890 AC2 the spawn line names the fallback', /Y-1 port=.* login=c \(fallback\);/.test(out), true);
+t('issue-1890 AC2 no spawn line names the default', /Y-1 port=.* login=b[;\s]/.test(out), false);
 // A repo pinned to an email never falls back.
 env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 10]], TWO, { sub: 'b@example.com' });
 atLimit(dirOf('b'));
