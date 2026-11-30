@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Prefs, useColorScheme, usePrefs } from './color-scheme.js';
 import { Frame, WINDOW_DRAG } from './frame.jsx';
 import { keep, kept, saveKept, useKept } from './kept.js';
+import { Palette, useRecent } from './palette.jsx';
 import { linkTarget, ROUTES, screenAt } from './routes.js';
 import { blockedIn, useConnection, Writes } from './connection.jsx';
 import { clock, FirstRun, NotInstalled, SignedOut, Toast, Unreachable } from './system.jsx';
@@ -62,34 +63,40 @@ function useAppBanners(c, get, reload) {
   return out;
 }
 
-function Body({ c, get, routes, reload, Events }) {
+function Body({ c, get, routes, reload, desk, Events }) {
   // Kept across a reload for a new app, so the window comes back on the same screen (§2.5).
   const [path, go] = useKept('path', '/');
   const banners = useAppBanners(c, get, reload);
-  // A desk:// link opens its screen (Desk.app's preload: the one that opened Desk, then each later one).
-  // It is asked for once: the preload has no way to stop listening.
+  // A desk:// link or a clicked notification opens its screen (Desk.app's preload: the one that opened
+  // Desk, then each later one). It is asked for once: the preload has no way to stop listening.
   const linked = useRef(false);
   const known = useRef(routes);
   known.current = routes;
   useEffect(() => {
     if (linked.current) return;
     linked.current = true;
-    window.desk?.onDeepLink?.((route) => go(linkTarget(route, known.current)));
+    desk?.onDeepLink?.((route) => go(linkTarget(route, known.current)));
   }, []);
+  const [palette, setPalette] = useState(false);
+  const recent = useRecent(path);
   const card = systemView(c, get);
   // The window has no native title bar, so a card keeps the top 40 px to drag it by.
   if (card) return <>{card}<div aria-hidden="true" data-drag="" style={WINDOW_DRAG} className="fixed inset-x-0 top-0 h-10" /></>;
   const screen = screenAt(path, routes);
   const Screen = screen ? routes[screen.id] : null;
   return (
-    <Frame snapshot={c.snapshot} live={c.view === 'app'} path={screen ? path : '/'} go={go} routes={routes} title={screen ? screen.title?.(path) ?? screen.label : null} banners={banners}>
-      {Screen ? <Screen path={path} go={go} snapshot={c.snapshot} get={get} routes={routes} Events={Events} /> : (
-        <main className="flex h-full flex-col items-center justify-center gap-1">
-          <h1 className="text-base font-semibold">Desk</h1>
-          {c.snapshot?.at && <p className="text-xs text-muted-fg">As of {clock(c.snapshot.at)}</p>}
-        </main>
-      )}
-    </Frame>
+    <>
+      <Frame snapshot={c.snapshot} live={c.view === 'app'} path={screen ? path : '/'} go={go} routes={routes} title={screen ? screen.title?.(path) ?? screen.label : null}
+        banners={banners} search={() => setPalette(true)}>
+        {Screen ? <Screen path={path} go={go} snapshot={c.snapshot} get={get} routes={routes} Events={Events} /> : (
+          <main className="flex h-full flex-col items-center justify-center gap-1">
+            <h1 className="text-base font-semibold">Desk</h1>
+            {c.snapshot?.at && <p className="text-xs text-muted-fg">As of {clock(c.snapshot.at)}</p>}
+          </main>
+        )}
+      </Frame>
+      <Palette open={palette} setOpen={setPalette} snapshot={c.snapshot} routes={routes} go={go} recent={recent} />
+    </>
   );
 }
 
@@ -97,7 +104,8 @@ function Body({ c, get, routes, reload, Events }) {
 // `routes` for the screens that exist (routes.js ROUTES), `desk` for Desk.app's bridge (window.desk)
 // and `reload` for reloading the window.
 export default function App({ deps = {} }) {
-  const prefs = usePrefs(deps.desk ?? globalThis.window?.desk);
+  const desk = deps.desk ?? globalThis.window?.desk;
+  const prefs = usePrefs(desk);
   useColorScheme(document.documentElement, prefs.prefs);
   const c = useConnection(deps);
   // One function for the window's life: a screen reads again when the `get` it holds changes.
@@ -106,7 +114,7 @@ export default function App({ deps = {} }) {
   return (
     <Prefs.Provider value={prefs}>
       <Writes.Provider value={blockedIn(c.view)}>
-        <Body c={c} get={get} routes={deps.routes ?? ROUTES} reload={deps.reload ?? reloadApp} Events={deps.Events ?? globalThis.EventSource} />
+        <Body c={c} get={get} routes={deps.routes ?? ROUTES} reload={deps.reload ?? reloadApp} desk={desk} Events={deps.Events ?? globalThis.EventSource} />
         <Toast text={c.toast} onDismiss={c.dismiss} />
       </Writes.Provider>
     </Prefs.Provider>

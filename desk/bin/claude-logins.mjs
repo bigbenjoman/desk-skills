@@ -8,9 +8,10 @@
 // call, with no CLAUDE_CONFIG_DIR.
 import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loginFile, repoSubscriptions, subscriptionsPath } from './desk-env.mjs';
+import { liveEndpointDirs } from './endpoint-runs.mjs';
 import { CHECK_TIMEOUT_MS, defaultLogin, isDir, login, loginEnv, readSubscriptions, repoSubscription, toolLogins } from './logins.mjs';
 import { WORKER_LOG } from './worker-cost.mjs';
 
@@ -37,6 +38,10 @@ function runningLogins(env = process.env) {
   if (!out.some((l) => l.dir === own.dir) && isDir(own.dir)) out.unshift(own);
   for (const r of readSubscriptions(subscriptionsPath()).removed) {
     if (r.tool === 'claude' && isDir(r.dir) && !out.some((l) => l.dir === r.dir)) out.push(login({ tool: 'claude', name: r.name, folder: r.dir, rule: null, source: 'removed' }));
+  }
+  // A live worker on an endpoint model runs on a config folder of its own (endpoint-runs.mjs).
+  for (const d of liveEndpointDirs()) {
+    if (isDir(d) && !out.some((l) => l.dir === resolve(d))) out.push(login({ tool: 'claude', name: `endpoint ${basename(dirname(d))}`, folder: d, rule: null, source: 'endpoint' }));
   }
   return out;
 }

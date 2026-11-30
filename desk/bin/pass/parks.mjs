@@ -77,7 +77,8 @@ export function decideLapsedRestates(s) {
 // Each clearable park in turn: those on "base contains" where `onBase`, every other one where not.
 //
 // The snapshot: tickets, onBase, dry, putOff (the keys whose park the person put off with not-now), passAt
-// (when the pass started, ISO).
+// (when the pass started, ISO), answered (the keys whose briefing holds an answer saved since their park,
+// other than a not-now).
 export function* decideClears(s) {
   for (const t of Object.values(s.tickets)) {
     if (clearable(t) && (t.park.clears_when.kind === BASE_CONTAINS) === s.onBase) yield* settleClear(t, s);
@@ -129,6 +130,15 @@ function* settleClear(t, s) {
     return;
   }
   const r = yield { type: 'check', key: t.key, cond: c };
+  // A park the person has answered since it parked is theirs settled: its check usually measures what
+  // the answered worker is about to do (a sign-off the worker writes, a check its push turns green), so
+  // one that does not hold yet is not waited on, or the answer never reaches a worker. Not a lane left
+  // for a person, nor a done ticket waiting on links only the person makes: no worker acts on either.
+  if (!r.holds && s.answered?.has(t.key) && c.kind !== LINKS_MADE && !needsSession(t)) {
+    const why = r.error ? `could not be checked (${r.error})` : r.never ? `can never hold (${r.never})` : `does not hold yet${r.note ? ` (${r.note})` : ''}`;
+    yield* requeueCleared(t, null, `${t.key}: answered since its park, so "${cond}", which ${why}, no longer holds it`, s);
+    return;
+  }
   if (r.error) { yield say(t.key, 'clears', `${t.key}: could not check "${cond}" (${r.error}): left parked`); return; }
   // A condition that can never hold no longer moves by itself: recorded none, so needs-you puts the park
   // to the person with why (park.stale).
@@ -187,10 +197,15 @@ function* settleClear(t, s) {
     if (other?.error) { yield say(t.key, 'clears', `${t.key}: "${what}" holds, but whether #${c.pr} is its own could not be read (${other.error}): left parked`); return; }
     if (other?.why) { yield* doneByOther(t, c.pr, other, what, s); return; }
   }
+  yield* requeueCleared(t, what, `${t.key}: "${what}" holds`, s);
+}
+// Ticket t requeued off its park, the report line led by `lead`. `what` is the condition that held,
+// recorded for the next worker's briefing (writeBrief), so it acts on the result; null for a park the
+// person answered, whose answer the briefing already carries.
+function* requeueCleared(t, what, lead, s) {
   const wasPutOff = s.putOff.has(t.key);
   const rq = yield { type: 'requeue', key: t.key };
-  // The next worker's briefing says what cleared the park (writeBrief), so it acts on the result.
-  if (rq.ok) yield set(t.key, `cleared=${JSON.stringify({ what })}`);
+  if (rq.ok && what) yield set(t.key, `cleared=${JSON.stringify({ what })}`);
   // A park put off with not-now that clears is no longer put off: the same question parked again is
   // asked, and desk-needs-you no longer lists it under Put off.
   let lifted = '';
@@ -198,7 +213,7 @@ function* settleClear(t, s) {
     const cl = yield { type: 'lift-put-off', key: t.key, question: t.park.question };
     lifted = cl.ok ? ', its not-now entry lifted' : `, but its not-now entry could not be lifted (${cl.why})`;
   }
-  yield say(t.key, 'clears', rq.ok ? `${t.key}: "${what}" holds: requeued${lifted}` : `${t.key}: "${what}" holds, but the requeue was refused (${String(rq.out).split('\n').pop()}): left parked`);
+  yield say(t.key, 'clears', rq.ok ? `${lead}: requeued${lifted}` : `${lead}, but the requeue was refused (${String(rq.out).split('\n').pop()}): left parked`);
 }
 
 // ---- person-step holds ---------------------------------------------------
@@ -215,8 +230,9 @@ function* settleClear(t, s) {
 //
 // The snapshot of both: tickets, triage (each ticket's triage record by key, null where unread),
 // stepLabels, inputLabels (config §4 Person-step and Person-input labels), dry.
+// outsideStepOf is also stuck-time's person-wait read (pass.mjs), with a snapshot of tickets and the labels.
 const openOutside = (s, rec, p) => (s.tickets[p] ? null : (Array.isArray(rec?.blockers) ? rec.blockers : []).find((b) => b?.key === p && b.category !== 'done') ?? null);
-const stepOf = (s, rec, p) => { const b = openOutside(s, rec, p); return b ? personStep(b, rec, s.stepLabels, s.inputLabels) : null; };
+export const outsideStepOf = (s, rec, p) => { const b = openOutside(s, rec, p); return b ? personStep(b, rec, s.stepLabels, s.inputLabels) : null; };
 export function decidePersonSteps(s) {
   const out = [];
   for (const t of Object.values(s.tickets).filter((x) => isHeld(x) && x.held_outside)) {
@@ -224,7 +240,7 @@ export function decidePersonSteps(s) {
     // Only keys still in held_by: a person's release (held_by=null) leaves held_outside behind, and a
     // stale key there is no hold to lift (a date hold set since would be released on it).
     const holding = blockersOf(t);
-    const steps = keysOf(t.held_outside).filter((p) => holding.includes(p) && stepOf(s, rec, p) === 'merge');
+    const steps = keysOf(t.held_outside).filter((p) => holding.includes(p) && outsideStepOf(s, rec, p) === 'merge');
     if (!steps.length) continue;
     const what = steps.map((p) => `RECLASSIFIED ${t.key}: ${p} is a person step: build now, merge after`);
     if (s.dry) { out.push(...what.map((l) => dateLine(`${l} (dry run)`))); continue; }
@@ -243,7 +259,7 @@ export function decidePersonInputs(s) {
   const out = [];
   for (const t of Object.values(s.tickets).filter((x) => keysOf(x.merge_after).length && !x.worktree && (x.state === 'triaged' || isHeld(x)))) {
     const rec = s.triage[t.key] ?? null;
-    const inputs = keysOf(t.merge_after).filter((p) => stepOf(s, rec, p) === 'build');
+    const inputs = keysOf(t.merge_after).filter((p) => outsideStepOf(s, rec, p) === 'build');
     if (!inputs.length) continue;
     const line = `person-step hold: ${t.key}: ${inputs.join(', ')} now labelled as your input (config §4 Person-input labels), so the build waits for ${inputs.length === 1 ? 'it' : 'them'}: HELD again`;
     if (s.dry) { out.push(dateLine(`${line} (dry run)`)); continue; }

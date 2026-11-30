@@ -78,7 +78,7 @@ tr.grp th{background:var(--bg);color:var(--fg);font-size:12px;letter-spacing:.06
 <div class="wrap">
 
 <header style="display:flex;flex-direction:column;gap:12px">
-  <div class="eyebrow">desk-skills · as of Sun 29 Nov 2026, 10:15 UTC</div>
+  <div class="eyebrow">desk-skills · as of Mon 30 Nov 2026, 09:15 UTC</div>
   <h1>Desk roadmap</h1>
   <p class="lede">The goal still stands from the 6 Nov throughput review: more tickets on the subscriptions you already pay for, at the same review quality, with less of your time. What has changed since 21 Nov:</p>
   <ul>
@@ -89,7 +89,7 @@ tr.grp th{background:var(--bg);color:var(--fg);font-size:12px;letter-spacing:.06
         <li>parks that never clear</li>
         <li>feature bases that stay unpromoted</li>
       </ul></li>
-    <li><b>28 to 29 Nov:</b> Jim combined the reviews into the <a href="https://claude.ai/artifact/KG3Vz993bdaXKpjH3X91JU">Desk Unblock Plan</a>: four phases with gates between them, filed as <span class="k">DS-1088</span> to <span class="k">DS-1197</span>.</li>
+    <li><b>28 to 29 Nov:</b> Jim combined the reviews into the <a href="https://claude.ai/artifact/7AzrtuctNsR7kZwZSvhJTD">Desk Unblock Plan</a>: four phases with gates between them, filed as <span class="k">DS-1088</span> to <span class="k">DS-1197</span>.</li>
     <li><b>29 Nov:</b> you answered all 16 of the plan's decisions and approved P1 for the Phase 0 stall fixes.</li>
   </ul>
   <p class="lede">That plan is now the main line. The lever trials, the bench, the desk app and the structural epics run beside it.</p>
@@ -101,33 +101,33 @@ tr.grp th{background:var(--bg);color:var(--fg);font-size:12px;letter-spacing:.06
 <section aria-labelledby="where">
   <h2 id="where">Where we are</h2>
   <div class="now">
-    <div><span>Shipped since 21 Nov 15:10</span><b>365 merges to main</b><span>
+    <div><span>Shipped since 21 Nov 15:10</span><b>383 merges to main</b><span>
       <ul>
         <li>Plus 20 merges to the desk app branch.</li>
         <li>Jira: 216 DS tickets resolved and 242 created. 179 are open, up from 148.</li>
-        <li>Busiest days: 61 merges on each of 27 and 28 Nov.</li>
+        <li>35 merges on 29 Nov, including the P0 <span class="k">DS-1073</span> at 17:50. Busiest days: 61 on each of 27 and 28 Nov.</li>
         <li>Longest gap with no merge: 12 h 46 m on 25 Nov.</li>
-        <li>Main is green, including the macOS lane, since <span class="k">#1793</span> fixed it this morning.</li>
+        <li>Main is green, including the macOS lane, since <span class="k">#1793</span> fixed it on 29 Nov.</li>
       </ul></span></div>
-    <div><span>Batch running</span><b>18 workers, cap 30</b><span>
+    <div><span>Batch running</span><b>12 workers, cap 30</b><span>
       <ul>
-        <li>15 tickets are ready and 29 waiting.</li>
+        <li>15 tickets are ready and 26 waiting; 18 done on 29 Nov.</li>
         <li>Phase 0 and the stall fixes hold most of the slots. Of the 15 ready, 6 wait for a free slot and 9 are desk app tickets.</li>
         <li>Merge timing over the last 102 PRs: desk review takes a median 2.3 h, then about 15 minutes to undraft and merge.</li>
         <li>On desk-skills, nothing needs you.</li>
       </ul></span></div>
-    <div><span>Subscriptions</span><b>Claude at 89% of its week</b><span>
+    <div><span>Subscriptions</span><b>Claude at 39% of its week</b><span>
       <ul>
-        <li>ben@studia.io (login-3) has been the default since 27 Nov. Its week resets Thu 3 Dec 18:00.</li>
-        <li>The gmail login (login-4) is marked unused but still runs 3 workers, and it is at 100% until Tue 1 Dec 06:00.</li>
-        <li>Codex is at 56% and resets Mon 30 Nov 10:23.</li>
+        <li>Every repo runs on ben.lavender@studia.io (login-5): 39% of its week, resetting Tue 1 Dec 08:00.</li><li>ben@studia.io (login-3), the default from 27 Nov, had reached 92% of its week.</li>
+        
+        <li>Codex is at 61% and resets Mon 30 Nov 10:23.</li>
       </ul></span></div>
-    <div><span>Levers</span><b>8 on trial, none adopted yet</b><span>
+    <div><span>Levers</span><b>9 on trial, none adopted yet</b><span>
       <ul>
-        <li>Three were reverted on their own numbers: memory, preflight and failure-class.</li>
+        <li>failure-class and preflight went back on trial on 30 Nov: their reverts were counted on no data. memory stays reverted.</li>
+        <li>review-reuse stays off: an audit found 3 P0s that merged while it was on.</li>
         <li>No lever has enough tickets to decide. codex is furthest along, at 11 of 40.</li>
         <li>Nothing can be adopted while some outcome files are missing, which desk logs every night.</li>
-        <li>Two lever items need you.</li>
       </ul></span></div>
   </div>
 </section>
@@ -144,11 +144,11 @@ tr.grp th{background:var(--bg);color:var(--fg);font-size:12px;letter-spacing:.06
       <li><b>Fewer tokens per ticket.</b> Desk runs its own lever trials (<span class="k">DS-631</span>). The levers page reports 16.6% cheaper per ticket so far, but no lever has been adopted yet.</li>
       <li><b>More autonomy.</b>
         <ul>
-          <li>Done: <span class="k">DS-237</span> (no false stops) has no open children.</li>
+          <li>Done: <span class="k">DS-237</span> (no false stops) closed on 30 Nov with all 36 children done.</li>
           <li><span class="k">DS-241</span> (park only for your steps) has one left, <span class="k">DS-431</span>.</li>
           <li>Phases 1 and 3 aim for at most 30%, then 10%, of needs-you items not being yours. Today 60% to over 90% are not yours.</li>
         </ul></li>
-      <li><b>The model bench (<span class="k">DS-475</span>).</b> Go Plus is bought and its key is on this Mac, but no Go arm has run yet. The Kimi trial (<span class="k">DS-1041</span>) depends on the bench re-freeze (<span class="k">DS-1023</span>), and both are put off. The Go offer prices end tomorrow, 30 Nov.</li>
+      <li><b>The model bench (<span class="k">DS-475</span>).</b> Go Plus is bought and its key is on this Mac, but no Go arm has run yet. The Kimi trial (<span class="k">DS-1041</span>) depends on the bench re-freeze (<span class="k">DS-1023</span>), whose run resumes Tue 1 Dec 07:07. The Go offer prices end today, 30 Nov. The gate that keeps an endpoint model off live tickets until its bench row passes (<span class="k">DS-1038</span>) merged on 29 Nov.</li>
       <li><b>The desk app (<span class="k">DS-691</span>, P3).</b> 24 of 49 children are done, 21 of them this week. 9 PRs are open on its branch: 3 have merge conflicts and 3 have P1 review findings.</li>
       <li><b>Not now: Sentry intake (<span class="k">DS-206</span>, P3).</b> <span class="k">DS-207</span> is done; <span class="k">DS-208</span> and <span class="k">DS-210</span> to <span class="k">DS-212</span> wait.</li>
     </ul>
@@ -157,7 +157,7 @@ tr.grp th{background:var(--bg);color:var(--fg);font-size:12px;letter-spacing:.06
 
 <section aria-labelledby="phases">
   <h2 id="phases">The unblock plan, phase by phase</h2>
-  <p>Each phase changes one thing at a time and keeps every quality gate. A gate ticket reads the phase's metrics and decides whether the next phase is admitted. Full design and every ticket: <a href="https://claude.ai/artifact/KG3Vz993bdaXKpjH3X91JU">Desk Unblock Plan</a> (v6).</p>
+  <p>Each phase changes one thing at a time and keeps every quality gate. A gate ticket reads the phase's metrics and decides whether the next phase is admitted. Every ticket with its live status, the gates and your decisions: <a href="https://claude.ai/artifact/7AzrtuctNsR7kZwZSvhJTD">Desk Unblock Plan</a>, rebuilt from Jira on 29 Nov after the original page was lost and refreshed on 30 Nov at 09:15. Each ticket carries its own design.</p>
   <div class="track">
 
     <div class="phase here">
@@ -172,23 +172,19 @@ tr.grp th{background:var(--bg);color:var(--fg);font-size:12px;letter-spacing:.06
           <li>Desk starts writing honest stop records.</li>
         </ul>
         <ul>
-          <li><span class="chip c-done">merged · 6 of 16</span> <span class="k">DS-1089</span> (worker allow rules), <span class="k">DS-1090</span> (lock never gives up on repair), <span class="k">DS-1092</span>, <span class="k">DS-1097</span>, <span class="k">DS-1098</span> and <span class="k">DS-1103</span>.</li>
-          <li><span class="chip c-filed">running · 8</span> <span class="k">DS-1091</span>, <span class="k">DS-1093</span>, <span class="k">DS-1095</span>, <span class="k">DS-1096</span>, <span class="k">DS-1099</span>, <span class="k">DS-1100</span> and <span class="k">DS-1102</span>, plus <span class="k">DS-1073</span>: the P0 that every lower-priority ticket sharing its files waits for. <span class="k">DS-1072</span> merged.</li>
-          <li><span class="chip c-filed">queued · 3</span> <span class="k">DS-1094</span> (gh rate limits wait in the pass), <span class="k">DS-1101</span> (ask gate, shadow only, waits on <span class="k">DS-1099</span>) and <span class="k">DS-1104</span>.</li>
-          <li><span class="chip c-filed">stall fixes · 11, filed 29 Nov</span> <span class="k">DS-1180</span> (the root fix: a priority hold has a time limit) and <span class="k">DS-1181</span> to <span class="k">DS-1188</span>.
+          <li><span class="chip c-done">merged · 15 of 16</span> Every Phase 0 ticket from <span class="k">DS-1089</span> to <span class="k">DS-1104</span> except <span class="k">DS-1101</span>, including <span class="k">DS-1089</span> (worker allow rules), <span class="k">DS-1090</span> (lock never gives up on repair), <span class="k">DS-1091</span> (a worker waiting on a lock is not stalled) and <span class="k">DS-1093</span> (transient waits become timers). <span class="k">DS-1072</span> and the P0 <span class="k">DS-1073</span> have merged too.</li>
+          <li><span class="chip c-filed">running · 1</span> <span class="k">DS-1101</span> (ask gate, shadow only), now that <span class="k">DS-1099</span> has merged.</li>
+          <li><span class="chip c-filed">stall fixes · 7 of 11 merged</span> <span class="k">DS-1180</span> to <span class="k">DS-1188</span>, filed 29 Nov, plus <span class="k">DS-1179</span> and <span class="k">DS-1172</span>.
             <ul>
-              <li>Six are running.</li>
-              <li><span class="k">DS-1181</span> waits on <span class="k">DS-1180</span>, and <span class="k">DS-1182</span> on <span class="k">DS-1181</span>.</li>
-              <li><span class="k">DS-1187</span>, the revert-first fix, is first in line. Its plan was agreed as 3 PRs.</li>
-            </ul></li>
-          <li><span class="chip c-filed">also admitted</span>
-            <ul>
-              <li><span class="k">DS-1172</span>: the gate metrics report. It waits on <span class="k">DS-1099</span>.</li>
-              <li><span class="k">DS-1179</span>: workers could read product API keys from <span class="k">.env</span>. The keys were rotated on 29 Nov; the code fix is running.</li>
+              <li>Merged: <span class="k">DS-1180</span> (the root fix: a priority hold has a time limit), <span class="k">DS-1183</span>, <span class="k">DS-1184</span> (a feature base gets its own CI run), <span class="k">DS-1185</span>, <span class="k">DS-1186</span> (a failed base sync is shown at once), <span class="k">DS-1187</span> (the revert-first fix) and <span class="k">DS-1188</span>.</li>
+              <li><span class="k">DS-1181</span> is merging in <span class="k">#1881</span>, and <span class="k">DS-1182</span> waits behind it.</li>
+              <li><span class="k">DS-1179</span>: workers could read product API keys from <span class="k">.env</span>. The keys were rotated on 29 Nov. The code fix, <span class="k">#1800</span>, is on its fifth and last fix try.</li>
+              <li><span class="k">DS-1172</span>, the gate metrics report, is running.</li>
             </ul></li>
         </ul>
       </div>
-      <p class="gate"><b>Gate 0 to 1 (<span class="k">DS-1189</span>):</b> 7 days after Phase 0's last merge, desk-skills must be back above 60 merges a day, and the p90 lock wait must be no worse than the baseline. If either fails, stop and re-plan before Phase 1. The gate waits on 21 open tickets.</p>
+      <p class="gate"><b>Gate 0 to 1 (<span class="k">DS-1189</span>):</b> 7 days after Phase 0's last merge, desk-skills must be back above 60 merges a day, and the p90 lock wait must be no worse than the baseline. If either fails, stop and re-plan before Phase 1. The gate waits on 5 open tickets: <span class="k">DS-1101</span>, <span class="k">DS-1172</span>, <span class="k">DS-1179</span> (<span class="k">#1800</span>), <span class="k">DS-1181</span> (<span class="k">#1881</span>) and <span class="k">DS-1182</span>.</p>
+      <p class="gate"><b>Watch for the gate:</b> the macOS related suites check that <span class="k">DS-1188</span> added makes a ready PR wait a median 14 minutes for a GitHub-hosted macOS runner (p90 87, max 161, over 33 jobs since 29 Nov), then about 62 minutes to run (median; p90 73). That time sits in front of every merge, so it counts against the 60 merges a day target. This is something to watch, not a decision yet.</p>
     </div>
 
     <div class="phase">
@@ -287,13 +283,13 @@ tr.grp th{background:var(--bg);color:var(--fg);font-size:12px;letter-spacing:.06
   <div class="grid2">
 
     <div class="card">
-      <div class="phead"><h3>Model bench</h3><span class="chip c-you">deadline 30 Nov</span></div>
+      <div class="phead"><h3>Model bench</h3><span class="chip c-you">deadline today, 30 Nov</span></div>
       <p class="when"><span class="k">DS-475</span> · <span class="k">DS-1023</span> · <span class="k">DS-1041</span></p>
       <ul>
         <li><span class="chip c-done">done</span> <span class="k">DS-547</span>: the report shows each arm's pass rate on the checks a PR added. <span class="k">DS-535</span>: 24 PRs frozen and the Opus arm run, with 2 of 24 accepted. Blind scoring was split into <span class="k">DS-1006</span>, because scoring one arm blind hides nothing.</li>
-        <li><span class="chip c-filed">partial run</span> On 26 Nov the Opus and stage-pack arms ran 35 tasks, then stopped at the quota cap. A resume is scheduled for Tue 1 Dec 07:07 (launchd). That is after the Go offer ends.</li>
+        <li><span class="chip c-filed">partial run</span> On 26 Nov the Opus and stage-pack arms ran 35 tasks, then stopped at the quota cap. A resume is scheduled for Tue 1 Dec 07:07 (launchd). That is after the Go offer ends. Blind scoring goes to an opus judge agent, not to you.</li>
         <li><span class="chip c-you">put off</span> <span class="k">DS-1041</span> runs Kimi K3.1 Pro on Go beside Opus, on 10 frozen tasks. Go's key and provider file are in place, but no Go arm has run. It waits on <span class="k">DS-1023</span>'s re-freeze, which needs an interactive session.</li>
-        <li><span class="chip c-filed">running</span> <span class="k">DS-1038</span>: an endpoint model is drawn on live tickets only after its bench row passes.</li>
+        <li><span class="chip c-done">merged 29 Nov</span> <span class="k">DS-1038</span>: an endpoint model is drawn on live tickets only after its bench row passes.</li>
       </ul>
     </div>
 
@@ -301,32 +297,26 @@ tr.grp th{background:var(--bg);color:var(--fg);font-size:12px;letter-spacing:.06
       <div class="phead"><h3>Levers</h3><span class="chip c-filed">on auto in desk-skills</span></div>
       <p class="when"><span class="k">DS-631</span> · 29 of 30 done · <span class="k">DS-443</span> · 18 of 20 done</p>
       <ul>
-        <li><b>On trial (8):</b> wrappers, codex, review-reuse, effort, finder-model, worker-model, question-handling and handoff-threshold.</li>
-        <li><b>Reverted:</b>
+        <li><b>On trial (9):</b> wrappers, codex, effort, finder-model, worker-model, question-handling, handoff-threshold, and since 30 Nov failure-class and preflight again.</li>
+        <li><b>Off:</b>
           <ul>
-            <li>memory, on 23 Nov: CI reds per ticket were 5.75 against 1.25.</li>
-            <li>preflight, after it tripped on <span class="k">DS-1047</span>.</li>
-            <li>failure-class.</li>
+            <li>memory, reverted on 23 Nov: CI reds per ticket were 5.75 against 1.25.</li>
+            <li>review-reuse, kept off: the blind audit of <span class="k">#1874</span> (<span class="k">DS-1199</span>) found 3 P0s that merged while it was on. They are filed as <span class="k">DS-1202</span>, a keep-awake bug (autopilot, raised to P1 by you on 30 Nov).</li>
           </ul>
           You moved the pin from preflight to ledger on 26 Nov.</li>
-        <li><span class="chip c-you">2 need you</span>
-          <ul>
-            <li>failure-class was turned off on a check that had no figure.</li>
-            <li>preflight was reverted on 0 on and 0 off tickets. Recounted, it has 1 on.</li>
-          </ul>
-          Both are the case <span class="k">DS-1195</span> fixes: a recount that would empty a trial asks first.</li>
+        <li><span class="chip c-done">back on trial 30 Nov</span> failure-class and preflight. failure-class was turned off on a check that had no figure, and preflight was reverted on 0 on and 0 off tickets. That is the case <span class="k">DS-1195</span> fixes: a recount that would empty a trial asks first.</li>
         <li><span class="chip c-filed">running</span> <span class="k">DS-1069</span>: the levers page becomes part of the desk app.</li>
       </ul>
     </div>
 
     <div class="card">
-      <div class="phead"><h3>Structure</h3><span class="chip c-done">3 epics complete</span></div>
+      <div class="phead"><h3>Structure</h3><span class="chip c-done">3 epics closed</span></div>
       <p class="when">The four 20 Nov epics, and the two that followed</p>
       <ul>
-        <li><span class="chip c-done">no open children</span> <span class="k">DS-866</span> typed config, <span class="k">DS-878</span> skill text matches the code, and <span class="k">DS-891</span> ticket ledger. All three are ready to close.</li>
+        <li><span class="chip c-done">closed 30 Nov</span> <span class="k">DS-866</span> typed config, <span class="k">DS-878</span> skill text matches the code, and <span class="k">DS-891</span> ticket ledger. desk-q's "skills 1/12" line for <span class="k">DS-878</span> was an old snapshot: every child has merged code on main.</li>
         <li><span class="chip c-filed">1 left</span> <span class="k">DS-906</span> machine leases: <span class="k">DS-919</span> turns every lease kind on by default. You reviewed the shadow counts (<span class="k">DS-918</span>) on 23 Nov.</li>
         <li><span class="chip c-filed">17 of 19</span> <span class="k">DS-974</span>: test runs never wait while the machine has room. <span class="k">DS-978</span> and <span class="k">DS-982</span>, a 48 h calibration of lock admission and slot leases, are left. The plan has desk run the trial itself.</li>
-        <li><span class="chip c-done">closed 28 Nov</span> <span class="k">DS-762</span> split pass.mjs into phase modules. <span class="k">DS-1071</span> moves the rest of pass.mjs out, in 8 tickets (<span class="k">DS-1075</span> to <span class="k">DS-1082</span>), chained behind <span class="k">DS-1073</span> and <span class="k">DS-1074</span>, the line cap. Expected Sat 5 Dec.</li>
+        <li><span class="chip c-done">closed 28 Nov</span> <span class="k">DS-762</span> split pass.mjs into phase modules. <span class="k">DS-1071</span> moves the rest of pass.mjs out, in 8 tickets (<span class="k">DS-1075</span> to <span class="k">DS-1082</span>), now open: <span class="k">DS-1073</span> and <span class="k">DS-1074</span> (the line cap) both merged on 29 Nov.</li>
       </ul>
     </div>
 
@@ -453,14 +443,13 @@ tr.grp th{background:var(--bg);color:var(--fg);font-size:12px;letter-spacing:.06
     <tbody>
       <tr class="grp"><th colspan="6">Closed since 21 Nov</th></tr>
       <tr><td class="k">DS-762</td><td>pass.mjs split into tested phase modules</td><td>Done</td><td class="n">0</td><td class="n">1</td><td>Closed 28 Nov. <span class="k">DS-1071</span> carries on</td></tr>
-      <tr class="grp"><th colspan="6">No open children, ready to close</th></tr>
-      <tr><td class="k">DS-866</td><td>Every config row is typed and read through one call</td><td>To do · P2</td><td class="n">0</td><td class="n">7</td><td>All 12 done</td></tr>
-      <tr><td class="k">DS-878</td><td>Skill text matches the code, enforced in CI</td><td>To do · P2</td><td class="n">0</td><td class="n">4</td><td>All 12 done in Jira; check desk-q's "skills 1/12" line before closing</td></tr>
-      <tr><td class="k">DS-891</td><td>One typed event log per repo</td><td>To do · P2</td><td class="n">0</td><td class="n">13</td><td>All 14 done</td></tr>
-      <tr><td class="k">DS-237</td><td>A batch finishes without false stops or flaky reds</td><td>In progress · P2</td><td class="n">0</td><td class="n">4</td><td>All 36 done</td></tr>
+      <tr><td class="k">DS-866</td><td>Every config row is typed and read through one call</td><td>Done</td><td class="n">0</td><td class="n">7</td><td>Closed 30 Nov. All 12 done</td></tr>
+      <tr><td class="k">DS-878</td><td>Skill text matches the code, enforced in CI</td><td>Done</td><td class="n">0</td><td class="n">4</td><td>Closed 30 Nov. All 12 done, each with merged code on main; desk-q's "skills 1/12" was an old snapshot</td></tr>
+      <tr><td class="k">DS-891</td><td>One typed event log per repo</td><td>Done</td><td class="n">0</td><td class="n">13</td><td>Closed 30 Nov. All 14 done</td></tr>
+      <tr><td class="k">DS-237</td><td>A batch finishes without false stops or flaky reds</td><td>Done</td><td class="n">0</td><td class="n">4</td><td>Closed 30 Nov. All 36 done</td></tr>
       <tr class="grp"><th colspan="6">Top priority: throughput, tokens and autonomy</th></tr>
       <tr><td class="k">DS-974</td><td>Desk test runs never wait while the machine has room</td><td>To do · P1</td><td class="n">2</td><td class="n">17</td><td>New 22 Nov. <span class="k">DS-978</span> and <span class="k">DS-982</span> left, the 48 h calibration</td></tr>
-      <tr><td class="k">DS-1071</td><td>The rest of pass.mjs moves into <span class="k">desk/bin/pass/</span></td><td>To do · P2</td><td class="n">8</td><td class="n">0</td><td>New 28 Nov. Chained behind <span class="k">DS-1073</span> and <span class="k">DS-1074</span></td></tr>
+      <tr><td class="k">DS-1071</td><td>The rest of pass.mjs moves into <span class="k">desk/bin/pass/</span></td><td>To do · P2</td><td class="n">8</td><td class="n">0</td><td>New 28 Nov. Open since <span class="k">DS-1073</span> and <span class="k">DS-1074</span> merged on 29 Nov</td></tr>
       <tr><td class="k">DS-906</td><td>One broker for ports, slots, previews, merges and memory</td><td>To do · P2</td><td class="n">1</td><td class="n">8</td><td><span class="k">DS-919</span>, every lease kind on by default</td></tr>
       <tr><td class="k">DS-631</td><td>Desk trials, adopts and reverts its own levers</td><td>To do · P2</td><td class="n">1</td><td class="n">8</td><td><span class="k">DS-1069</span> running</td></tr>
       <tr><td class="k">DS-443</td><td>Fewer tokens and interruptions per ticket</td><td>To do · P2</td><td class="n">2</td><td class="n">5</td><td><span class="k">DS-1023</span> (bench re-freeze) in progress; <span class="k">DS-694</span> (P4)</td></tr>
@@ -475,23 +464,17 @@ tr.grp th{background:var(--bg);color:var(--fg);font-size:12px;letter-spacing:.06
       <tr><td class="k">DS-206</td><td>Production events raise investigated tickets that jump the queue</td><td>To do · P3</td><td class="n">5</td><td class="n">1</td><td>Sentry intake. <span class="k">DS-207</span> done; <span class="k">DS-208</span>, <span class="k">DS-210</span> to <span class="k">DS-212</span> wait</td></tr>
     </tbody>
   </table></div>
-  <p class="foot">Read from Jira at about 10:00 UTC on 29 Nov, paged over every DS issue. "Done this week" means resolved since 21 Nov 15:10. Five epics (<span class="k">DS-616</span>, <span class="k">DS-528</span>, <span class="k">DS-228</span>, <span class="k">DS-671</span>, <span class="k">DS-713</span>) were closed at 15:21 on 21 Nov, just after the last snapshot.</p>
+  <p class="foot">Read from Jira at about 10:00 UTC on 29 Nov, paged over every DS issue. "Done this week" means resolved since 21 Nov 15:10. Five epics (<span class="k">DS-616</span>, <span class="k">DS-528</span>, <span class="k">DS-228</span>, <span class="k">DS-671</span>, <span class="k">DS-713</span>) were closed at 15:21 on 21 Nov, just after the last snapshot. On 30 Nov, <span class="k">DS-866</span>, <span class="k">DS-878</span>, <span class="k">DS-891</span> and <span class="k">DS-237</span> moved to the closed group; the other counts are from 29 Nov.</p>
 </section>
 
 <section aria-labelledby="you">
   <h2 id="you">Waiting on you</h2>
   <div class="card">
     <ul>
-      <li><span class="chip c-you">Today</span> <b>Bench before Go's prices lapse on 30 Nov.</b> Either:
-        <ul>
-          <li>run <span class="k">/desk-ticket DS-1023</span> today, then <span class="k">DS-1041</span>, the Kimi arm on 10 tasks; or</li>
-          <li>accept running after the offer ends, on 1 Dec's scheduled resume.</li>
-        </ul>
-        Claude's main login is at 89% of its week, so a full run may not fit before Thursday's reset.</li>
-      <li><span class="chip c-you">Answer</span> <b>Two lever items:</b> failure-class turned off on a null figure, and preflight reverted on 0 tickets. Both are the recount case <span class="k">DS-1195</span> fixes. The recommendation is to put both back on trial.</li>
-      <li><span class="chip c-you">Answer</span> <b>16 needs-you items in the work repos:</b> studia-web 9 and ai-agents 7, plus 53 put off. Three are desk-q audit reports asking for desk-skills issues. Run <span class="k">/desk-needs-you</span>.</li>
+      <li><span class="chip c-you">Today</span> <b>Bench before Go's prices lapse on 30 Nov.</b> You chose on 30 Nov to run it today: run <span class="k">/desk-ticket DS-1023</span>, then <span class="k">DS-1041</span>, the Kimi arm on 10 tasks. The login is at 39% of its week, so it fits. Blind scoring goes to a judge agent. ask:34 is recorded done.</li>
+      <li><span class="chip c-you">Answer</span> <b>18 needs-you items in the work repos:</b> studia-web 9 and ai-agents 9, plus 54 put off. Three are desk-q audit reports asking for desk-skills issues. Run <span class="k">/desk-needs-you</span>.</li>
       <li><span class="chip c-you">Check</span> <b><span class="k">DS-650</span>:</b> keep or revert the 5-minute cache, now that two weeks have passed since <span class="k">DS-649</span> merged.</li>
-      <li><span class="chip c-you">Fix</span> <b>The gmail login (login-4)</b> is marked unused but still carries 3 workers at 100% of its week. ben.lavender@studia.io (login-5) has never been used. Give login-5 to a repo for more weekly headroom.</li>
+      
       <li><span class="chip c-wait">/desk-setup</span> <b>Section 8 config rows</b> from the unblock plan, offered per repo, recommended value first. The ai-agents D16 rule is already in that repo's config (<span class="k">AA-280</span>).</li>
       <li><span class="chip c-done">Done 29 Nov</span>
         <ul>
@@ -500,7 +483,12 @@ tr.grp th{background:var(--bg);color:var(--fg);font-size:12px;letter-spacing:.06
           <li>Keys rotated (ask:33).</li>
           <li>The D9 pinned-merge permission is in this Mac's settings.</li>
           <li>ask:31 is closed.</li>
-          <li><span class="k">DS-1187</span>'s plan is agreed.</li>
+          <li><span class="k">DS-1187</span>'s plan is agreed.</li><li>The plan page was rebuilt from Jira after the original was lost.</li><li><span class="k">DS-1198</span>, the bug found answering <span class="k">DS-1187</span>, is fixed and merged.</li>
+        </ul></li>
+      <li><span class="chip c-done">Done 30 Nov</span>
+        <ul>
+          <li>failure-class and preflight are back on trial in desk-skills.</li>
+          <li>The finished epics are closed: <span class="k">DS-866</span>, <span class="k">DS-878</span>, <span class="k">DS-891</span> and <span class="k">DS-237</span>.</li>
         </ul></li>
     </ul>
   </div>
@@ -516,13 +504,12 @@ tr.grp th{background:var(--bg);color:var(--fg);font-size:12px;letter-spacing:.06
   </ul>
   <p>The new order follows the unblock plan:</p>
   <ol class="next">
-    <li><div><b>Finish Phase 0.</b> <span class="k">DS-1073</span> merges first. Then the stall fixes and the remaining Phase 0 tickets. At most 3 plan tickets are in flight at once, because each needs the 3-slot test lock.</div></li>
+    <li><div><b>Finish Phase 0.</b> One Phase 0 ticket, <span class="k">DS-1101</span>, and four stall fixes are left: <span class="k">DS-1181</span> (<span class="k">#1881</span>) then <span class="k">DS-1182</span>, <span class="k">DS-1179</span> (<span class="k">#1800</span>) and <span class="k">DS-1172</span>. At most 3 plan tickets are in flight at once, because each needs the 3-slot test lock.</div></li>
     <li><div><b>Bench today</b>, if you want the offer price: <span class="k">DS-1023</span>, then <span class="k">DS-1041</span>.</div></li>
-    <li><div><b>Close the finished epics:</b> <span class="k">DS-866</span>, <span class="k">DS-891</span>, <span class="k">DS-237</span>, and <span class="k">DS-878</span> once desk-q agrees.</div></li>
-    <li><div><b>Gate 0 to 1</b> (<span class="k">DS-1189</span>), 7 days after Phase 0's last merge. Admit Phase 1 only if merges are above 60 a day and lock wait is no worse.</div></li>
+    <li><div><b>Gate 0 to 1</b> (<span class="k">DS-1189</span>), 7 days after Phase 0's last merge. Admit Phase 1 only if merges are above 60 a day and lock wait is no worse. Watch the macOS runner wait on ready PRs, since it slows every merge.</div></li>
     <li><div><b>Beside it:</b>
       <ul>
-        <li><span class="k">DS-1071</span>'s pass.mjs extraction, from 5 Dec.</li>
+        <li><span class="k">DS-1071</span>'s pass.mjs extraction, now unblocked.</li>
         <li><span class="k">DS-974</span>'s calibration.</li>
         <li>The desk app's open PRs: 3 conflicts and 3 with P1 findings.</li>
       </ul></div></li>
@@ -536,9 +523,9 @@ tr.grp th{background:var(--bg);color:var(--fg);font-size:12px;letter-spacing:.06
   <li>git and gh on <span class="k">origin/main</span> since 21 Nov 15:10 UTC.</li>
   <li><span class="k">desk-q</span> for every repo, including levers, usage, ships and costs; <span class="k">needs-you.mjs list</span>; <span class="k">levers.jsonl</span>; and <span class="k">~/.config/desk/subscriptions.md</span>.</li>
   <li>The bench folder under <span class="k">~/.config/desk/bench/ds-535/</span>.</li>
-  <li>The <a href="https://claude.ai/artifact/KG3Vz993bdaXKpjH3X91JU">Desk Unblock Plan</a> (v6), whose phases, gates and baselines come from the six repo reviews.</li>
+  <li>The <a href="https://claude.ai/artifact/7AzrtuctNsR7kZwZSvhJTD">Desk Unblock Plan</a> (rebuilt from Jira on 29 Nov, refreshed 30 Nov at 09:15), whose phases, gates and baselines come from the six repo reviews.</li>
 </ul>
-<p class="foot">All read on 29 Nov 2026, about 10:00 to 10:15 UTC. Model and price figures in the comparison above are unchanged since 9 Nov. This page is a snapshot; Jira is the record.</p>
+<p class="foot">First read on 29 Nov 2026, about 10:00 to 10:15 UTC, refreshed at about 18:00 UTC, and again on 30 Nov at about 09:15 UTC. Model and price figures in the comparison above are unchanged since 9 Nov. This page is a snapshot; Jira is the record.</p>
 </div>
 
 </html>

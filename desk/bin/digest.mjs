@@ -23,8 +23,10 @@ import {
   recordAsks,
 } from './ask-ledger.mjs';
 import {
+  ageingText,
   heldBehindOf,
   isHeld,
+  leftToPass,
   localDay,
   openUnknowns,
   planFirst,
@@ -36,7 +38,10 @@ import {
 } from './batch-state.mjs';
 import { namedBatches } from './batches.mjs';
 import { takeBorrowLock } from './borrow.mjs';
-import { planFirstWaitMs } from './claims.mjs';
+import {
+  clearsWhenMaxMs,
+  planFirstWaitMs,
+} from './claims.mjs';
 import { describeCond } from './clears-when.mjs';
 import {
   CHECKIN_TIME,
@@ -46,6 +51,7 @@ import { readHanded } from './decider.mjs';
 import * as E from './desk-env.mjs';
 import {
   STALL_FOR,
+  baseFailingText,
   newHoldPrs,
   stalledPrs as stalledOf,
 } from './desk-q-model.mjs';
@@ -296,10 +302,21 @@ export function sessionWork(r) {
 
 // One repo's open questions: each parked ticket's question (a hold is not one, nor a question the
 // person put off with the same inputs, nor a park waiting on a recorded clears-when, which a pass
-// settles unless only a session may take the ticket or only the person's step makes it hold) and each triaged or held ticket's unanswered triage unknowns. Questions
+// settles unless only a session may take the ticket or only the person's step makes it hold, or it has
+// aged past §3b's limit, batch-state.mjs agedPark) and each triaged or held ticket's unanswered triage unknowns. Questions
 // already answered from a digest are left out. A put-off question whose inputs changed says what changed.
 // `r.triage(key)`, where given, reads a ticket's triage record in place of its file, so a listing that
 // has read it already reads it once.
+// A batch base that has not synced (pass/batch-base.mjs), as one line: a fix try holding it, or, once
+// none is left, the person's base-sync item in /desk-needs-you. -> string, or null
+export function baseSyncLine(r, q = readJson(r.queue, null)) {
+  const when = (at) => (at ? String(at).slice(0, 16).replace('T', ' ') : null);
+  const s = q?.base_sync_stuck;
+  if (s?.base) return `${s.base} has not synced with ${s.source ?? 'the default branch'}${s.since ? ` since ${when(s.since)}` : ''}, and it is yours: ${s.why} (its base-sync item in /desk-needs-you)`;
+  const f = q?.base_sync_failing;
+  return f?.base ? `${baseFailingText(f, when(f.since))} ${f.why ?? ''}`.trim() : null;
+}
+
 export function openQuestions(r, answered = {}, register = readRegister(r.state)) {
   const q = readJson(r.queue, null);
   const out = [];
@@ -325,9 +342,10 @@ export function openQuestions(r, answered = {}, register = readRegister(r.state)
     const key = questionKey(r.slug, PLAN_FIRST_KEY, text);
     if (!answered[key]) out.push({ ticket: pf.keys[0], kind: 'plan-first', text, key });
   }
+  const maxMs = clearsWhenMaxMs(r.slug);
   for (const t of Object.values(q?.tickets ?? {})) {
     if (t.state === 'parked' && !isHeld(t)) {
-      if (settlesByScript(t)) continue;
+      if (leftToPass(t, maxMs)) continue;
       // A park a live session claimed is that session's to settle, in any lane.
       if (planFirst(t) || sessionClaim(t)) continue;
       // So is one a batch session claimed to answer (needs-you.mjs claim), until it parks again.
@@ -338,7 +356,9 @@ export function openQuestions(r, answered = {}, register = readRegister(r.state)
       // Keyed to this park, so the same question parked again after a requeue is a new one.
       const key = questionKey(r.slug, t.key, `${text}\0${t.park?.since ?? ''}`);
       const why = handed.find((x) => x.kind === 'parked' && x.ticket === t.key && x.text === String(t.park?.question ?? ''))?.why;
-      if (!answered[key]) out.push({ ticket: t.key, kind: 'parked', text: why ? `${text} (handed on: ${why})` : text, key });
+      // An aged park's marker is said, never keyed: its hours move every pass.
+      const shown = settlesByScript(t) ? `${text} (${ageingText(t)})` : text;
+      if (!answered[key]) out.push({ ticket: t.key, kind: 'parked', text: why ? `${shown} (handed on: ${why})` : shown, key });
     } else if ((t.state === 'triaged' || isHeld(t)) && (t.open_questions ?? 0) > 0) {
       const unknowns = openUnknowns((r.triage ? r.triage(t.key) : readJson(join(r.state, 'triage', `${t.key}.json`), {}))?.unknowns, t);
       const text = unknowns.length ? unknowns.join(' · ') : `${t.open_questions} triage question(s) open`;
@@ -464,11 +484,12 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
   const nlc = levers.filter((l) => l.slug).length;
   const nses = groups.reduce((n, g) => n + (g.sessions?.length ?? 0), 0);
   const nf = groups.reduce((n, g) => n + (g.follows?.length ?? 0), 0);
-  if (!nq && !nd && !nc && !np && !nm && !npr && !nj && !ns && !nh && !nw && !nl && !nses && !nwait && !nmv && !nf) {
+  const nb = groups.filter((g) => g.base).length;
+  if (!nq && !nd && !nc && !np && !nm && !npr && !nj && !ns && !nh && !nw && !nl && !nses && !nwait && !nmv && !nf && !nb) {
     lines.push(`Nothing to answer, and no decisions taken${since ? ` since ${since}` : ''}.`, '');
     return footer();
   }
-  lines.push(`${nq} question(s) to answer${npr ? `, ${npr} promotion question(s)` : ''}${nf ? `, ${nf} check(s) after merge` : ''}, ${nd} decision(s) taken${nc ? `, ${nc} question(s) settled by checking` : ''}${since ? ` since ${since}` : ''}${nlc ? `; ${nlc} lever change(s)` : ''}${np ? `; ${np} put off` : ''}${nm ? `; ${nm} maintenance note(s)` : ''}${ndone ? `; ${ndone} parked ticket(s) already Done in Jira` : ''}${ns ? `; ${ns} merging PR(s) with no change for ${STALL_FOR} or more` : ''}${nh ? `; ${nh} PR(s) that now need your merge` : ''}${nw ? `; ${nw} warning(s)` : ''}${nwait ? `; ${nwait} wait(s) past the last check-in with tickets held behind` : ''}${nmv ? `; ${nmv} placed ticket(s) moved` : ''}${nses ? `; ${nses} being worked in a session` : ''}.`, '');
+  lines.push(`${nq} question(s) to answer${npr ? `, ${npr} promotion question(s)` : ''}${nf ? `, ${nf} check(s) after merge` : ''}, ${nd} decision(s) taken${nc ? `, ${nc} question(s) settled by checking` : ''}${since ? ` since ${since}` : ''}${nlc ? `; ${nlc} lever change(s)` : ''}${np ? `; ${np} put off` : ''}${nm ? `; ${nm} maintenance note(s)` : ''}${ndone ? `; ${ndone} parked ticket(s) already Done in Jira` : ''}${ns ? `; ${ns} merging PR(s) with no change for ${STALL_FOR} or more` : ''}${nh ? `; ${nh} PR(s) that now need your merge` : ''}${nw ? `; ${nw} warning(s)` : ''}${nwait ? `; ${nwait} wait(s) past the last check-in with tickets held behind` : ''}${nmv ? `; ${nmv} placed ticket(s) moved` : ''}${nses ? `; ${nses} being worked in a session` : ''}${nb ? `; ${nb} batch base(s) not syncing` : ''}.`, '');
   if (nm) {
     lines.push('## Maintenance', '');
     for (const m of maintenance) lines.push(`- ${m.at.slice(0, 16).replace('T', ' ')}: ${m.text}`);
@@ -479,10 +500,11 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
     for (const l of levers) lines.push(`- ${l.open ? '[ ] ' : ''}${l.line}`);
     lines.push('', `open: ${leversPage}`, '');
   }
-  for (const g of groups.filter((x) => x.questions.length || x.follows?.length || x.sessions?.length || x.decisions.length || x.checks?.length || x.putOff?.length || x.promotion?.key || jiraLine(x.slug, x.jira) || x.stalled?.length || x.held?.length || x.waiting?.length || x.warnings?.length || x.moves?.length)) {
+  for (const g of groups.filter((x) => x.questions.length || x.follows?.length || x.sessions?.length || x.decisions.length || x.checks?.length || x.putOff?.length || x.promotion?.key || jiraLine(x.slug, x.jira) || x.stalled?.length || x.held?.length || x.waiting?.length || x.warnings?.length || x.moves?.length || x.base)) {
     lines.push(batchHeading(g), '');
     const jl = jiraLine(g.slug, g.jira);
     if (jl) lines.push(jl, '');
+    if (g.base) lines.push('### Base not syncing', '', `- ${g.base}`, '');
     if (g.warnings?.length) {
       lines.push('### Warnings', '');
       for (const w of g.warnings) lines.push(`- ${w.at.slice(0, 16).replace('T', ' ')}: ${w.text}`);
@@ -641,6 +663,7 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
         promotion: promotionOf(r),
         jira,
         stalled: stalledPrs(r, now),
+        base: baseSyncLine(r),
         held: newHolds(r),
         waiting: waitingBehind(r, prev?.at).filter((w) => !done.has(w.ticket)),
         warnings: [...readWarnings(r.state), ...followOnWarnings(r)].filter(inWindow),

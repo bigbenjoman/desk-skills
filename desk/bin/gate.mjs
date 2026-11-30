@@ -9,10 +9,11 @@
 //   2. no other check failed, errored, timed out, was cancelled, or is still queued or running,
 //      unless §4 Advisory checks names it; and no workflow run for that commit is still in flight;
 //   3. at least one check completed with success.
-// The merge is then pinned to that commit with `--match-head-commit <sha>`.
+// The merge is then pinned to that commit with `--match-head-commit <sha>`. The merge driver (`gate.mjs
+// pr`) also waits for each §4 Merge extra checks check to complete with success on that commit.
 //
 // Library:
-//   evaluateGate(checks, { required, advisory, runs, untriggered }) -> { state, reasons, failing, pending, succeeded, untriggered }
+//   evaluateGate(checks, { required, advisory, runs, untriggered, extra }) -> { state, reasons, failing, pending, succeeded, untriggered }
 //     checks: normalised { name, status: 'queued'|'in_progress'|'completed', conclusion, runId }
 //     state:  'pass' | 'fail' | 'pending' | 'absent'
 //   untriggeredChecks(required, base, workflows, { branch }) -> { <check>: <why> } the required checks
@@ -41,7 +42,7 @@
 //     every held file the base's CODEOWNERS gives to `merger` alone is satisfied
 //   parseFlaky(items)        §4 Known flaky checks items `<check>: <glob> [<glob>…]` or `<check>: <file> > <test>`
 //                            -> { flaky: [{ name, paths, test? }], errors }
-//   flakyWaiver(checks, { required, advisory, runs, flaky, files, notes }) -> null | { applies, reason, checks, hits, lines, tests }
+//   flakyWaiver(checks, { required, advisory, runs, extra, flaky, files, notes }) -> null | { applies, reason, checks, hits, lines, tests }
 //   failureNotes(notes)      a job's failure annotations, exit-code lines aside -> [{ path, title, message }]
 //   notesIn(checks)          (failing check) -> the error_notes the pass kept on its runs, or undefined
 //   parseStateChecks(items)  §4 State checks items `<check>[: verdict|approval]` -> { checks: [{ name, kind }], errors }
@@ -186,6 +187,17 @@ export const ghTime = (s) => (s && !String(s).startsWith('0001-') ? s : null);
 export const statusChecks = (rollup) => latestPerCheck(normaliseRollup(rollup)).map((c) => ({ name: c.name, status: c.status, conclusion: c.conclusion,
   started: ghTime(c.startedAt), completed: ghTime(c.completedAt), runner: c.status !== 'queued', runId: c.runId ?? null, jobId: c.jobId ?? null,
   ...(c.runId == null && c.description ? { description: c.description.slice(0, 300) } : {}) }));
+// An open promotion PR as `gh pr list --json isDraft,mergeable,mergeStateStatus,statusCheckRollup` gives
+// it, as its unpromoted record holds it: { state, failing? }. `state` is conflicting (it cannot merge into
+// its base), red (the latest run of a check failed), draft or open, in that order, so a draft that conflicts
+// or fails a check is not read as waiting for review; `failing` names the failed checks. Only draft and
+// open count as a promote answered (needs-you).
+export function promotionStatus(p) {
+  const failing = [...new Set(latestPerCheck(normaliseRollup(p?.statusCheckRollup)).filter((c) => FAILED.has(c.conclusion)).map((c) => c.name))];
+  const conflicting = p?.mergeable === 'CONFLICTING' || p?.mergeStateStatus === 'DIRTY';
+  const state = conflicting ? 'conflicting' : failing.length ? 'red' : p?.isDraft ? 'draft' : 'open';
+  return { state, ...(failing.length ? { failing } : {}) };
+}
 
 // Every check finished, at least one was skipped and the rest passed: on a draft, that is CI that
 // does not run there (a workflow that skips drafts), not a check to fix. Undrafting it runs them.
@@ -315,7 +327,10 @@ export function readWorkflows({ repo, ref, run }) {
 
 // untriggered: untriggeredChecks's map. A required check that has not reported and is in it gets that
 // reason instead, and is listed in the result's `untriggered`.
-export function evaluateGate(allChecks, { required = [], advisory = [], runs = [], untriggered = {} } = {}) {
+// extra: §4 Merge extra checks, which branch protection does not require: each must have reported on
+// the head and its latest run completed with success. Not reported, running or skipped (a draft's run)
+// is pending, since a ready PR's run is still to come; a failed one is red.
+export function evaluateGate(allChecks, { required = [], advisory = [], runs = [], untriggered = {}, extra = [] } = {}) {
   const checks = latestPerCheck(allChecks);
   const adv = new Set(advisory);
   const reasons = [];
@@ -347,10 +362,21 @@ export function evaluateGate(allChecks, { required = [], advisory = [], runs = [
       }
     }
   }
+  // 1b. Merge extra checks: each present, completed with success (skipped does not pass).
+  const ext = new Set(extra.filter((n) => !required.includes(n)));
+  for (const n of ext) {
+    const hits = checks.filter((c) => c.name === n);
+    if (!hits.length) { pending.push(n); reasons.push(`merge extra check "${n}" has not reported`); continue; }
+    for (const h of hits) {
+      if (h.status !== 'completed') { pending.push(n); running.push({ name: n, runId: h.runId ?? null }); reasons.push(`merge extra check "${n}" is ${h.status}`); }
+      else if (FAILED.has(h.conclusion)) { failing.push({ name: n, conclusion: h.conclusion, runId: h.runId }); reasons.push(`merge extra check "${n}" is ${h.conclusion}`); }
+      else if (h.conclusion !== 'success') { pending.push(n); reasons.push(`merge extra check "${n}" is ${h.conclusion ?? 'unknown'} on this head, waiting for its run`); }
+    }
+  }
   // 2. Everything else: no failure and nothing in flight, unless advisory.
   const req = new Set(required);
   for (const c of checks) {
-    if (req.has(c.name) || adv.has(c.name)) continue;
+    if (req.has(c.name) || ext.has(c.name) || adv.has(c.name)) continue;
     if (c.status !== 'completed') { pending.push(c.name); running.push({ name: c.name, runId: c.runId ?? null }); reasons.push(`"${c.name}" is ${c.status}`); }
     else if (FAILED.has(c.conclusion)) { failing.push({ name: c.name, conclusion: c.conclusion, runId: c.runId }); reasons.push(`"${c.name}" ${c.conclusion}`); }
   }
@@ -604,8 +630,8 @@ export const stateFailing = (failing, stateChecks, lineOf = () => null) => (fail
 // undefined when they could not be read. Each failure annotation of a check listed only by its tests
 // must name one of them: its path the test's file, its title ending in the test's name (namesTest). A
 // check with none is never waived, since nothing says which test failed.
-export function flakyWaiver(checks, { required = [], advisory = [], runs = [], flaky = [], files = null, notes = () => undefined } = {}) {
-  const gate = evaluateGate(checks, { required, advisory, runs });
+export function flakyWaiver(checks, { required = [], advisory = [], runs = [], extra = [], flaky = [], files = null, notes = () => undefined } = {}) {
+  const gate = evaluateGate(checks, { required, advisory, runs, extra });
   if (gate.state !== 'fail' || !gate.failing.length || !flaky.length) return null;
   const globs = new Map();
   for (const f of flaky) globs.set(f.name, [...(globs.get(f.name) ?? []), ...f.paths]);
@@ -613,7 +639,7 @@ export function flakyWaiver(checks, { required = [], advisory = [], runs = [], f
   const no = (reason, extra = {}) => ({ applies: false, reason, checks: names, ...extra });
   const unlisted = names.filter((n) => !globs.has(n));
   if (unlisted.length) return no('unlisted', { checks: unlisted });
-  const req = names.filter((n) => required.includes(n));
+  const req = names.filter((n) => required.includes(n) || extra.includes(n));
   if (req.length) return no('required', { checks: req });
   const waivedTests = [];
   for (const n of names.filter((x) => !flaky.some((f) => f.name === x && !f.test))) {
@@ -637,7 +663,7 @@ export function flakyWaiver(checks, { required = [], advisory = [], runs = [], f
     }
   }
   if (hits.length) return no('paths', { hits });
-  const rest = evaluateGate(checks, { required, advisory: [...advisory, ...names], runs });
+  const rest = evaluateGate(checks, { required, advisory: [...advisory, ...names], runs, extra });
   if (rest.state !== 'pass') return no('gate', { reasons: rest.reasons });
   return { applies: true, reason: null, checks: names, tests: waivedTests };
 }
@@ -687,7 +713,7 @@ const isMain = (() => {
 async function loadConfigLists() {
   const E = await import('./desk-env.mjs');
   const list = (id) => { const v = E.configValues(id); return v && !E.isNone(v) ? v : []; };
-  return { E, required: list('required-checks'), advisory: list('advisory-checks'), holds: parseHolds(E.configValues('merge-holds')) };
+  return { E, required: list('required-checks'), advisory: list('advisory-checks'), extra: list('merge-extra-checks'), holds: parseHolds(E.configValues('merge-holds')) };
 }
 // §0 Default branch, `main` where it is unset.
 function defaultOf(E) {
@@ -811,7 +837,7 @@ if (isMain) {
     if (cmd === 'pr') {
       const n = rest[0];
       if (!/^\d+$/.test(n ?? '')) throw new Error('usage: gate.mjs pr <number> [--repo owner/name]');
-      const { E, required, advisory, holds } = await loadConfigLists();
+      const { E, required, advisory, extra, holds } = await loadConfigLists();
       const ri = rest.indexOf('--repo');
       const repo = ri >= 0 ? rest[ri + 1] : E.ghRepo();
       const pr = JSON.parse(gh(['pr', 'view', n, '--repo', repo, '--json',
@@ -823,7 +849,7 @@ if (isMain) {
       // A hold is for the merge that deploys: one into the repo's default branch (§0, never a batch
       // base). A PR into any other base merges past it, and the hold falls on that base's own PR.
       const defaultBranch = defaultOf(E);
-      let gate = evaluateGate(checks, { required, advisory, runs });
+      let gate = evaluateGate(checks, { required, advisory, runs, extra });
       // A required check that never reported may be one its workflow never runs on this base, or one a
       // base behind the default branch has not yet been given the trigger for.
       if (gate.state === 'absent') {
@@ -832,7 +858,7 @@ if (isMain) {
         if (Object.keys(atHead).length) {
           const s = staleTriggers(atHead, pr.baseRefName, { branch, defaultBranch,
             atBase: readWorkflows({ repo, ref: pr.baseRefName, run: gh }), atDefault: readWorkflows({ repo, ref: defaultBranch, run: gh }) });
-          gate = evaluateGate(checks, { required, advisory, runs, untriggered: { ...s.untriggered, ...s.behind, ...s.reopen } });
+          gate = evaluateGate(checks, { required, advisory, runs, extra, untriggered: { ...s.untriggered, ...s.behind, ...s.reopen } });
         }
       }
       // A failing §4 State check is never rerun: it reads the PR's state, which a rerun reads again.
@@ -883,7 +909,7 @@ if (isMain) {
         const files = owned.files ?? [];
         const held = agentLast(owned.held);
         const notes = (f) => { const a = jobAnnotations(repo, jobOf(f)); return a === undefined ? undefined : failureNotes(a); };
-        const waiver = flakyWaiver(checks, { required, advisory, runs, flaky: loadFlaky(E), files: filesOk ? files : null, notes });
+        const waiver = flakyWaiver(checks, { required, advisory, runs, extra, flaky: loadFlaky(E), files: filesOk ? files : null, notes });
         // The failing runs of the checks it would waive, for the ticket filed after the merge.
         if (waiver) waiver.runs = [...new Set(gate.failing.filter((f) => waiver.checks.includes(f.name)).map((f) => f.runId).filter(Boolean))];
         if (waiver && !waiver.runs.length) waiver.runs = [...ids];

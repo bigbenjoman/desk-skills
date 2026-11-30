@@ -865,10 +865,12 @@ function tableLines(subs, path, head, body) {
   ];
 }
 
-export function checkLines(r, path) {
+// `fallbackAt`, config §3b "Switch to the fallback login at %", goes beside the fallback's rule.
+export function checkLines(r, path, { fallbackAt = null } = {}) {
   const head = ['TOOL', 'NAME', 'FOLDER', 'STATE', 'ACCOUNT', 'PLAN', 'RULE'];
+  const rule = (l) => (ruleWord(l) === 'fallback' && fallbackAt != null ? `fallback at ${fallbackAt}%` : ruleWord(l) ?? 'found, no rule');
   const body = r.logins.map((l) => [l.tool, l.name, l.folder, STATE[l.state] ?? l.state,
-    l.tool === 'claude' ? l.email ?? '-' : '-', l.tool === 'claude' ? l.plan ?? '-' : '-', ruleWord(l) ?? 'found, no rule']);
+    l.tool === 'claude' ? l.email ?? '-' : '-', l.tool === 'claude' ? l.plan ?? '-' : '-', rule(l)]);
   const notes = [];
   for (const l of r.logins) {
     if (l.state === 'signed out') notes.push(`${l.tool} ${l.name} is signed out${l.why ? ` (${l.why})` : ''}: sign it in, in another terminal: ${signInCommand(l)}`);

@@ -2,7 +2,7 @@
 // layer: L1
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { heldCounts, collisionStep, warningText, appendMetrics, readWarnings, readQueueMoves, metricsPath, STREAK_PASSES, parseSetupSteps, setupMedians, setupMediansText, repoStates } from '../desk/bin/pass-metrics.mjs';
+import { heldBy, heldCounts, collisionStep, warningText, appendMetrics, readWarnings, readQueueMoves, metricsPath, STREAK_PASSES, parseSetupSteps, setupMedians, setupMediansText, repoStates } from '../desk/bin/pass-metrics.mjs';
 import { checkin } from '../desk/bin/digest.mjs';
 import { archivePath } from '../desk/bin/queue-store.mjs';
 import { scratch } from './scratch.mjs';
@@ -33,8 +33,17 @@ t('2 of 8 running is 25%, not fewer: the condition does not hold', run(Array(10)
 t('no collision hold: the condition does not hold', run(Array(10).fill(line(0, 0))).warned.length, 0);
 t('a batch at concurrency 0 is paused, never warned', run(Array(10).fill({ ...idle, concurrency: 0 })).warned.length, 0);
 t('a warning whose line was not written is given on the next pass', collisionStep({ streak: 10, warned: false }, idle).warn, true);
-t('AC2 tickets held for memory count under memory, not collision', JSON.stringify(heldCounts({ collision: 0, unspawned: 3, why: 'memory' })), '{"collision":0,"memory":3,"lock":0,"usage":0}');
-t('a ticket left unspawned by full slots counts under no reason', JSON.stringify(heldCounts({ collision: 1, unspawned: 2, why: null })), '{"collision":1,"memory":0,"lock":0,"usage":0}');
+t('AC2 tickets held for memory count under memory, not collision', JSON.stringify(heldCounts({ collision: 0, unspawned: 3, why: 'memory' })), '{"collision":0,"memory":3,"lock":0,"usage":0,"priority":0}');
+t('a ticket left unspawned by full slots counts under no reason', JSON.stringify(heldCounts({ collision: 1, unspawned: 2, why: null })), '{"collision":1,"memory":0,"lock":0,"usage":0,"priority":0}');
+// DS-1181 AC4: a ticket the spawn loop held behind a higher priority is recorded as priority, never slots.
+t('DS-1181 AC4 held counts a priority hold under priority', JSON.stringify(heldCounts({ collision: 0, unspawned: 1, why: 'memory', priority: 2 })),
+  '{"collision":0,"memory":1,"lock":0,"usage":0,"priority":2}');
+t('DS-1181 AC4 held_by records priority for a priority-held ticket and slots for the rest',
+  JSON.stringify(heldBy({ unspawned: ['LO', 'S-1'], priority: ['LO'] })), '{"LO":"priority","S-1":"slots"}');
+t('DS-1181 AC4 a priority hold outranks the pass\'s memory hold, and a collision or archive wait outranks it',
+  JSON.stringify(heldBy({ unspawned: ['LO', 'M-1', 'C-1', 'A-1'], priority: ['LO', 'C-1', 'A-1'], collisions: ['C-1'], archive: ['A-1'], why: 'memory' })),
+  '{"LO":"priority","M-1":"memory","C-1":"collision","A-1":"archive"}');
+t('DS-1181 AC4 a `why` of priority is no reason for the others', JSON.stringify(heldBy({ unspawned: ['S-1'], why: 'priority' })), '{"S-1":"slots"}');
 
 // The digest lists the warning a line carries, in its window, under its batch.
 const root = scratch('desk-metrics-');

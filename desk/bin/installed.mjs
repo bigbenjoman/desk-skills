@@ -300,7 +300,7 @@ function startDriver({ argv, env, root, dir, lock, pid }) {
   try {
     mkdirSync(dir, { recursive: true });
     fd = openSync(join(dir, 'merge-driver.log'), 'a');
-    const child = spawn(join(HERE, 'merge-driver.sh'), argv, { cwd: root, env, detached: true, stdio: ['ignore', fd, fd] });
+    const child = spawn(E.installedDriver(HERE), argv, { cwd: root, env, detached: true, stdio: ['ignore', fd, fd] });
     child.on('error', () => {});
     child.unref();
   } catch (e) { return e.message; }
