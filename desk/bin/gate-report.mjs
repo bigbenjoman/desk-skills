@@ -40,6 +40,7 @@ import * as E from './desk-env.mjs';
 import { LOCK_OF } from './admit-ledger.mjs';
 import { allBatches } from './batches.mjs';
 import { rangeWindow } from './cache-report.mjs';
+import { roundStage } from './handoff.mjs';
 import { DEFAULT_PASS_INTERVAL_S, installedInterval } from './installed.mjs';
 import { leaseDir, logFile } from './leases.mjs';
 import { REPAIR_KEY } from './lock-priority.mjs';
@@ -114,6 +115,9 @@ export function lockWaits(waits, { from, to }) {
 // restart, a park or a failure came first), or null (nothing decides it). `stage` is the flag's, and
 // `mid` the ticket's handoff_mid as its events so far leave it (midOf).
 const unset = (v) => v == null || v === 'null';
+// A stage as the handoff fields and stop rows write it: a flag's is the worker's marker as the queue
+// keeps it ("7/9", pass/advance.mjs), while handoff_mid and host_action hold the bare stage ("7").
+const stageKey = (s) => roundStage(s) ?? String(s);
 // A ticket's handoff_mid after event `ev`, from `mid` before it: a legacy_set holds only the fields it
 // changed (queue-ledger.mjs), so one that leaves handoff_mid out leaves it as it was.
 const midOf = (mid, ev) => {
@@ -129,8 +133,8 @@ function ledgerVerdict(ev, stage, mid) {
       if ('session_id' in f && unset(f.session_id)) return 'real';
       // A handoff partway through the flagged stage (pass.mjs handedOff, handoff_mid) restarts it in a
       // fresh session; one at a stage's end finished it.
-      if (f.handoff === 'pending') return !unset(mid) && String(mid) === String(stage) ? 'real' : 'false';
-      if (f.stage != null && String(f.stage) !== String(stage)) return 'false';
+      if (f.handoff === 'pending') return !unset(mid) && stageKey(mid) === stageKey(stage) ? 'real' : 'false';
+      if (f.stage != null && stageKey(f.stage) !== stageKey(stage)) return 'false';
       return null;
     case 'finished': return 'false';
     case 'spawned': case 'requeued': case 'parked': case 'failed': return 'real';
@@ -142,7 +146,7 @@ const STOP_VERDICT = { done: 'false', killed: 'real', failed: 'real', parked: 'r
 // session starts at another stage (stop-row.mjs host_action).
 function stopVerdict(row, stage) {
   if (row.reaped === true) return 'real';
-  if (row.class === 'handoff') return row.marker === 'AUTOPILOT_REBOOT' || row.host_action === `start-stage-${stage}` ? 'real' : 'false';
+  if (row.class === 'handoff') return row.marker === 'AUTOPILOT_REBOOT' || row.host_action === `start-stage-${stageKey(stage)}` ? 'real' : 'false';
   return STOP_VERDICT[row.class] ?? null;
 }
 

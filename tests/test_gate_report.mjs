@@ -102,18 +102,25 @@ const events = [
   ev('N', 'legacy_set', { fields: { state: 'triaged', handoff: 'pending', handoff_stage: '7', handoff_mid: '7' } }, iso(4, 8)),
   ev('N', 'legacy_set', { fields: { state: 'running', handoff: null, session_id: 's2' } }, iso(4, 9)),
   flag('N', '7', iso(4, 10)), ev('N', 'legacy_set', { fields: { state: 'triaged', handoff: 'pending', session_id: 's2' } }, iso(4, 11)),
+  // O, P, Q: a real wait's stage is the worker's marker ("7/9", pass/advance.mjs), while handoff_mid and a
+  // stop row's host_action hold the bare stage. O hands off partway through 7 and P's stop row starts 4
+  // again: real. Q reaches 4b: false.
+  flag('O', '7/9', iso(4, 10)), ev('O', 'legacy_set', { fields: { state: 'triaged', handoff: 'pending', handoff_stage: '7', handoff_mid: '7' } }, iso(4, 11)),
+  flag('P', '4/9', iso(4, 10)),
+  flag('Q', '4/9', iso(4, 10)), ev('Q', 'legacy_set', { fields: { stage: '4b/9' } }, iso(4, 11)),
 ];
 const stops = [{ key: 'F', class: 'killed', reaped: true, at: iso(3, 12) }, { key: 'D', class: 'done', at: iso(1) },
   { key: 'K', class: 'handoff', marker: 'AUTOPILOT_HANDOFF', host_action: 'start-stage-4b', at: iso(4, 11) },
   { key: 'L', class: 'handoff', marker: 'AUTOPILOT_REBOOT', host_action: 'resume-pending', at: iso(4, 11) },
-  { key: 'M', class: 'handoff', marker: null, host_action: 'start-stage-4', at: iso(4, 11) }];
+  { key: 'M', class: 'handoff', marker: null, host_action: 'start-stage-4', at: iso(4, 11) },
+  { key: 'P', class: 'handoff', marker: 'AUTOPILOT_HANDOFF', host_action: 'start-stage-4', at: iso(4, 11) }];
 const flags = G.stallFlags(events, stops);
 t('AC2 each flag judged', Object.fromEntries(flags.map((f) => [f.key, f.verdict])),
-  { A: 'false', B: 'false', C: 'real', D: 'open', E: 'false', F: 'real', H: 'open', I: 'real', J: 'real', K: 'false', L: 'real', M: 'real', N: 'real' });
+  { A: 'false', B: 'false', C: 'real', D: 'open', E: 'false', F: 'real', H: 'open', I: 'real', J: 'real', K: 'false', L: 'real', M: 'real', N: 'real', O: 'real', P: 'real', Q: 'false' });
 t('AC2 a flag keeps its stage', flags.find((f) => f.key === 'A').stage, '4');
 const fs = G.falseStalls(flags, { from: day(1, 0), to: day(8, 0) });
-t('AC2 the window\'s counts', [fs.flags, fs.false, fs.real, fs.open], [12, 4, 7, 1]);
-t('AC2 false stalls per day', fs.perDay, 4 / 7);
+t('AC2 the window\'s counts', [fs.flags, fs.false, fs.real, fs.open], [15, 5, 9, 1]);
+t('AC2 false stalls per day', fs.perDay, 5 / 7);
 
 // ---- AC3, AC4: the gate line ---------------------------------------------------------------------
 const stats = (n, p90) => ({ n, p50: p90 / 2, p90, tooFew: n < G.MIN_WAITS });
