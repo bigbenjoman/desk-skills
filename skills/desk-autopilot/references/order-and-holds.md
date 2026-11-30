@@ -81,6 +81,16 @@ records `collides_with` for the plan and `desk-q` only, and the pass starts tick
 up to that file's per-file budget (`concurrency-and-memory.md`). A ticket added mid-batch is not
 chained for you: hold it with `queue.mjs hold <SUCCESSOR> <TICKET>` where its merge must wait.
 
+**A sweep holds no other ticket.** A ticket whose triage scope (`files_in_scope`) names more files
+than §3b "Sweep: files in scope" (unset 25, `0` turns sweeps off), or that carries the label `sweep`,
+is a sweep: a change across most of the repo, such as an import cleanup. desk-q marks it `sweep`. It
+never holds another ticket by priority, its files fill no place in the per-file budget, and the re-sort
+counts no shared file for it, so it never sorts ahead for one. It starts only once no running or
+handed-off ticket, in any batch of the repo, names one of its files. A ready sweep's wait is recorded on
+it (`sweep_wait`); once it is older than §3b "Sweep: wait limit (hours)" (unset 6, `0` never) the
+sweep starts over the tickets still on its files, and the pass says so once, naming them and the hours
+waited. A ticket it blocks still lends it its priority.
+
 ### Dependencies from Jira links
 
 `triage.sh` records each ticket's "is blocked by" (Blocks) links and size from Jira, and
