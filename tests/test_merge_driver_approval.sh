@@ -50,6 +50,13 @@ q set T-21 merge_after=OPS-9
 mpj "$T/config-ask.md"
 check "DS-407 AC1: with no merge driver, a green PR waiting on the person's step is held, never put to them to merge" 'js ".waiting[]" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and green, but it merges only after your step OPS-9 is Done in Jira: do not merge it yet" && ! js ".waiting[]" | grep -q "T-21: READY TO MERGE"'
 q set T-21 merge_after=null
+# issue-1981 AC1/AC4: an enrolled cloud PR whose shadow review is not logged is shown held, and gets no merge line.
+SHADOW_F=$(DESK_CONFIG="$T/config-ask.md" node "$B/shadow-review.mjs" file)
+mkdir -p "$(dirname "$SHADOW_F")"
+printf '{"v":1,"items":{"T-21#121":{"ticket":"T-21","pr":121,"head":"%s","key":"shadow.T-21","state":"running","round":1,"session":"sid-shadow","started_at":"%s","tries":0,"cloud":{"p0":0,"p1":0,"p2":0,"findings":[]}}}}\n' "$SHA21" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$SHADOW_F"
+mpj "$T/config-ask.md"
+check "issue-1981 AC4: an enrolled, unlogged cloud PR is shown as held by shadow review, with no merge line" 'js ".waiting[]" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and green, but held by shadow review (not logged yet): do not merge it yet" && ! js ".waiting[]" | grep -q "T-21: READY TO MERGE" && ! js ".waiting[]" | grep -q "gh pr merge 121"'
+rm -f "$SHADOW_F"
 
 q set-batch approved.merge=true
 mloop "$T/config-no.md"

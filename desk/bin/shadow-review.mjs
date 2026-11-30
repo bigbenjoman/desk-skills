@@ -1,8 +1,10 @@
 #!/usr/bin/env node
-// The shadow trial of cloud-posted verdicts (issue-1557): before a verdict a cloud session posted
-// replaces desk's local review, the first SHADOW_LIMIT cloud PRs whose verdict the pass takes at their
-// head (pass/shared.mjs cloudHead, undraft.mjs verdictReadAt `cloud`) are also reviewed here, at that
-// same head, in the background. Nothing waits on it: the PR goes on as part 3 lets it.
+// The shadow review of cloud-posted verdicts (issue-1557, issue-1981): every cloud PR whose verdict the
+// pass takes at its head (pass/shared.mjs cloudHead, undraft.mjs verdictReadAt `cloud`) is also reviewed
+// here, at that same head, in the background, so it gets the cross-vendor review a local PR gets. Not
+// one whose cloud verdict is cross-vendor already (its marker's vendor=codex-cross), nor any where §3b
+// "Shadow review of cloud PRs" is `off` (shadowOn). The first SHADOW_LIMIT logged make the trial whose
+// summary the pass prints once; the reviews go on past it.
 //
 // Each enrolled PR is an item in <repo state>/shadow-review.json, keyed `<ticket>#<pr>`, holding the
 // cloud review's findings as its posted body lists them. One shadow review runs at a time per repo,
@@ -23,6 +25,9 @@
 // later head of the PR is reviewed locally again (round 2 on), and only a local review at a later head
 // with no P0 or P1 lifts it (a `shadow_hold` event, outcome `lifted`). A clean cloud verdict alone does
 // not. A PR that merges with its missed P0/P1 not held is logged as a missed hold (outcome `missed`).
+// A PR that merged before its review was logged is still reviewed: a missed hold's P0s and P1s are
+// filed as a follow-up issue linked to the merged PR (runShadows' followUp), retried each pass until
+// filed. The pass lists a held PR as held, never as READY TO MERGE (heldLabel).
 // Once SHADOW_LIMIT PRs are logged the pass prints the summary once: what the local review found that
 // the cloud one missed, by severity, and any missed hold (summaryLines).
 //
@@ -42,7 +47,10 @@ import { ledgerOn } from './queue-ledger.mjs';
 import { parseVerdict } from './undraft.mjs';
 import { reviewFindings } from './fix-tries.mjs';
 
+// The trial's size: its summary is printed once this many PRs are logged. Enrollment is not capped.
 export const SHADOW_LIMIT = 10;
+// §3b "Shadow review of cloud PRs": `on` (unset, or anything but `off`) or `off`.
+export const shadowOn = (value) => String(value ?? '').trim().toLowerCase() !== 'off';
 // Two findings in one file this many lines apart or fewer are the same finding.
 export const LINE_NEAR = 3;
 export const SEVERITIES = ['P0', 'P1', 'P2'];
@@ -158,31 +166,46 @@ const taken = (q, trial) => new Set([
   ...Object.values(q.items).filter(pending).map((i) => itemId(i.ticket, i.pr)),
 ]);
 
-// Whether ticket `ticket`'s PR `pr` is one the trial still takes: not taken already, and fewer than
-// SHADOW_LIMIT PRs taken. `trial` is the record (trialFromLedger), or null to read it from the file.
-// Read without the lock, so the pass asks GitHub for nothing it would not enroll; enroll asks again under it.
+// Whether ticket `ticket`'s PR `pr` is one to review still: not taken already. `trial` is the record
+// (trialFromLedger), or null to read it from the file. Read without the lock, so the pass asks GitHub
+// for nothing it would not enroll; enroll asks again under it.
 export function wanted(file, ticket, pr, trial = null) {
   if (!ticket || pr == null) return false;
   const q = load(file);
   const t = taken(q, trial ?? trialFromCache(q));
-  return !q.items[itemId(ticket, pr)] && !t.has(itemId(ticket, pr)) && t.size < SHADOW_LIMIT;
+  return !q.items[itemId(ticket, pr)] && !t.has(itemId(ticket, pr));
 }
 
 // Enrolls ticket `ticket`'s cloud PR `pr`, its verdict taken at `head` from the cloud review `body`
 // (the posted desk-review the pass read there), to be reviewed locally at that head against `base`
-// (the PR's base branch, or null where the read had none). -> the item, or null where the trial does
-// not take it (wanted) or the body has no verdict at the head.
+// (the PR's base branch, or null where the read had none). -> the item, or null where it is taken
+// already (wanted), the body has no verdict at the head, or that verdict is cross-vendor already.
 export function enroll(file, { ticket, pr, head, base = null, body, trial = null, now = Date.now() }) {
   const cloud = reviewSide(body, head);
-  if (!cloud || !wanted(file, ticket, pr, trial)) return null;
+  if (!cloud || crossVendor(body) || !wanted(file, ticket, pr, trial)) return null;
   return withFile(file, (q) => {
     const id = itemId(ticket, pr);
     const t = taken(q, trial ?? trialFromCache(q));
-    if (q.items[id] || t.has(id) || t.size >= SHADOW_LIMIT) return null;
+    if (q.items[id] || t.has(id)) return null;
     q.items[id] = { ticket, pr: Number(pr), head, base, key: shadowKey(ticket), state: 'queued', round: 1, queued_at: new Date(now).toISOString(), tries: 0, cloud };
     return { ...q.items[id] };
   });
 }
+
+// Whether a desk-review body's verdict is cross-vendor (codex read the diff cold and refuted across vendors).
+export const crossVendor = (body) => parseVerdict(body)?.vendor === 'codex-cross';
+
+// What the pass prints beside PR `pr` in place of READY TO MERGE, or null where nothing holds it.
+export function heldLabel(items, pr) {
+  for (const i of Object.values(items ?? {})) {
+    if (Number(i.pr) !== Number(pr)) continue;
+    if (pending(i)) return 'held by shadow review (not logged yet)';
+    if (i.hold?.active) return 'held by shadow review (a P0/P1 the cloud review missed is not fixed yet)';
+  }
+  return null;
+}
+// The items of repo `slug`'s shadow-review.json ({} where there is none or it cannot be read).
+export const shadowItems = (slug) => load(shadowFile(slug)).items;
 
 // Why the merge of PR `pr` is held by the trial, or null: its round 1 review is not logged yet, or a
 // logged review found a P0/P1 the cloud one missed and no local review at a later head is clean yet.
@@ -222,7 +245,7 @@ export function shadowTask({ pr, head, base, repo, out }) {
 export function shadowBrief({ ticket, pr, head, repo }) {
   return [
     `## Local review of PR #${pr}`, '',
-    `PR #${pr} in ${repo} (${ticket}) was reviewed by its cloud session at ${head}. It is one of the first ${SHADOW_LIMIT} cloud PRs reviewed here as well, at the same head, so the two reviews can be compared.`,
+    `PR #${pr} in ${repo} (${ticket}) was reviewed by its cloud session at ${head}. Every cloud PR is reviewed here as well, at the same head, so it gets the cross-vendor review a local PR gets.`,
     'Review it as you would any PR, at that commit, with the review your config names. The cloud review is left out of this briefing on purpose.', '',
   ].join('\n');
 }
@@ -260,8 +283,10 @@ function giveUp(i, why) {
 //   readLedger() -> the trial's record (trialFromLedger), or null with no ledger (the file stands in)
 //   cleanup(item)                          room() -> why no worker may start now, or null
 //   outFile(item) -> where the worker writes its body
+//   followUp(item, findings, head) -> { ok, url?, why? }: files a missed hold's P0s and P1s as an issue
+//     linked to the PR merged at `head` (followUpIssue); null files none
 //   -> { logged: [item], held: [item], started: [item], failed: [text], summary: [line] | null, line }
-export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, ended, body, prHead, post, ledger, ledgerHold = () => true, readLedger = () => null, cleanup = () => {}, room = () => null, outFile }) {
+export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, ended, body, prHead, post, ledger, ledgerHold = () => true, readLedger = () => null, cleanup = () => {}, room = () => null, outFile, followUp = null }) {
   const file = shadowFile(slug);
   const out = { logged: [], held: [], started: [], failed: [], notes: [], summary: null, line: null };
   if (!existsSync(file)) return out;
@@ -309,7 +334,7 @@ export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, e
       if (held.length || (round > 1 && !clean)) {
         const pr = prHead(item.pr);
         const h = { active: true, posted: false, head: item.head, findings: held.map((f) => ({ sev: f.sev, at: f.at })), since: item.hold?.since ?? iso };
-        if (pr?.state === 'MERGED') { hold = { ...h, active: false, missed: true, why: `PR #${item.pr} merged at ${short(pr.head)} before its shadow review was logged` }; outcome = { outcome: 'missed', head: pr.head }; }
+        if (pr?.state === 'MERGED') { hold = { ...h, active: false, missed: true, follow_up_due: { head: pr.head }, why: `PR #${item.pr} merged at ${short(pr.head)} before its shadow review was logged` }; outcome = { outcome: 'missed', head: pr.head }; }
         else if (pr?.state === 'CLOSED') hold = { ...h, active: false, why: `PR #${item.pr} is closed` };
         else if (!pr) hold = { ...h, why: `PR #${item.pr} could not be read; the review is posted on a later pass` };
         else if (pr.head !== item.head) hold = { ...h, why: `PR #${item.pr} moved to ${short(pr.head)}; that head is reviewed locally next` };
@@ -353,7 +378,7 @@ export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, e
         withFile(file, (q) => {
           const i = q.items[idOf(item)];
           if (!same(i)) return;
-          Object.assign(i.hold, { active: false, missed: true, why: `PR #${item.pr} merged at ${short(pr.head)} with its P0/P1 not fixed`, ...(u ? { unlogged: u } : {}) });
+          Object.assign(i.hold, { active: false, missed: true, follow_up_due: { head: pr.head }, why: `PR #${item.pr} merged at ${short(pr.head)} with its P0/P1 not fixed`, ...(u ? { unlogged: u } : {}) });
           (i.outcomes ??= []).push({ outcome: 'missed', head_sha: pr.head, at: iso });
         });
         out.notes.push(`${item.ticket} PR #${item.pr} merged under its shadow hold: a missed hold`);
@@ -390,6 +415,34 @@ export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, e
       }
     } catch (err) {
       out.failed.push(`${item.ticket} shadow hold not kept this pass: ${String(err?.message ?? err).split('\n')[0]}`);
+    }
+  }
+
+  // Each missed hold's P0s and P1s, filed as a follow-up issue linked to the merged PR, once. Claimed
+  // under the lock first, so a sibling batch's pass does not file it as well; one not filed is tried again.
+  for (const item of followUp ? Object.values(load(file).items).filter((i) => i.hold?.follow_up_due) : []) {
+    try {
+      const claim = withFile(file, (q) => {
+        const i = q.items[idOf(item)];
+        if (!i?.hold?.follow_up_due || now - Date.parse(i.hold.filing_at ?? 0) < RECORDING_MS) return null;
+        i.hold.filing_at = iso;
+        return { ...i };
+      });
+      if (!claim) continue;
+      const findings = blocking(claim.missed).length ? blocking(claim.missed) : (claim.hold.findings ?? []);
+      let r;
+      try { r = followUp(claim, findings, claim.hold.follow_up_due.head); } catch (e) { r = { ok: false, why: e?.message ?? String(e) }; }
+      withFile(file, (q) => {
+        const i = q.items[idOf(item)];
+        if (!i?.hold?.follow_up_due) return;
+        delete i.hold.filing_at;
+        if (r?.ok) { i.hold.follow_up = r.url ?? true; delete i.hold.follow_up_due; }
+      });
+      out.notes.push(r?.ok
+        ? `${item.ticket} PR #${item.pr} merged with ${findings.length} P0/P1 its shadow review found: follow-up filed${r.url ? ` (${r.url})` : ''}`
+        : `${item.ticket} PR #${item.pr} merged with ${findings.length} P0/P1 its shadow review found: follow-up not filed (${String(r?.why ?? 'no reason given').split('\n')[0]}), tried again next pass`);
+    } catch (err) {
+      out.failed.push(`${item.ticket} shadow follow-up not filed this pass: ${String(err?.message ?? err).split('\n')[0]}`);
     }
   }
 
@@ -446,6 +499,20 @@ export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, e
   ];
   out.line = parts.length ? `shadow reviews: ${parts.join(', ')}` : null;
   return out;
+}
+
+// The follow-up issue for a missed hold: PR `item.pr` merged at `head` with `findings` (its P0s and P1s
+// the shadow review found) not fixed. -> { title, body }.
+export function followUpIssue(item, findings, head) {
+  return {
+    title: `${item.ticket}: follow-up to #${item.pr}, ${findings.length} P0/P1 its shadow review found after it merged`,
+    body: [
+      `PR #${item.pr} (${item.ticket}) merged at ${head} before desk's local cross-vendor review of its cloud verdict was logged, or with what that review found not fixed.`,
+      `That review, at ${item.hold?.head ?? item.head}, found:`, '',
+      ...findings.map((f) => `- ${f.sev} ${f.at ?? '(no file:line)'}${f.text && f.text !== f.at ? `: ${f.text}` : ''}`), '',
+      `Follow-up to #${item.pr}.`,
+    ].join('\n'),
+  };
 }
 
 // The trial's summary from its record (trialFromLedger): the findings the local review had that the

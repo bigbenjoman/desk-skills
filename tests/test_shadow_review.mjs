@@ -1,4 +1,4 @@
-// suite: shadow review (the first cloud verdicts the pass takes are reviewed locally too, logged side by side, a missed P0/P1 holds the merge)
+// suite: shadow review (every cloud verdict the pass takes is reviewed locally too, logged side by side, a missed P0/P1 holds the merge)
 // layer: L1
 // covers: desk/bin/shadow-review.mjs desk/bin/ticket-ledger.mjs desk/bin/review-threads.mjs desk/bin/pass.mjs
 // runShadows() runs on a scratch HOME with a stub review worker: its spawn, end, review body, PR read,
@@ -22,9 +22,9 @@ const SLUG = 'o-r';
 const CLEAN = 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0';
 const sha = (n) => String(n).padStart(40, '0').replace(/[^0-9a-f]/g, 'a');
 // A posted desk-review body at `head`, its counts in the marker and its findings under their headings.
-const body = (head, { p0 = [], p1 = [], p2 = [] } = {}) => [
+const body = (head, { p0 = [], p1 = [], p2 = [], vendor = 'same-vendor' } = {}) => [
   '<!-- desk-review:local -->',
-  `<!-- desk-review:verdict v=1 sha=${head} p0=${p0.length} p1=${p1.length} p2=${p2.length} deferred=0 gaps=0 unrefuted=0 partial=0 vendor=claude round=1 -->`,
+  `<!-- desk-review:verdict v=1 sha=${head} p0=${p0.length} p1=${p1.length} p2=${p2.length} deferred=0 gaps=0 unrefuted=0 partial=0 vendor=${vendor} round=1 -->`,
   `**desk-review, round 1: ${p0.length + p1.length + p2.length ? 'not clean' : 'No P0, P1 or P2 findings'} at \`${head.slice(0, 7)}\`**`, '',
   ...[['P0', p0], ['P1', p1], ['P2', p2]].flatMap(([s, list]) => (list.length ? [`### ${s} (${list.length})`, ...list.map((f) => `- ${f}`), ''] : [])),
 ].join('\n');
@@ -68,12 +68,14 @@ const file = S.shadowFile(SLUG);
   t('issue-1557 only a missed P0 or P1 holds', S.blocking(S.missedBy(local, cloud)).map((f) => f.sev), ['P0']);
 }
 
-// AC1: the first 10 cloud PRs are enrolled, one shadow review runs at a time, each in the background.
+// AC1: cloud PRs are enrolled, one shadow review runs at a time, each in the background.
 {
-  for (let n = 1; n <= 11; n++) S.enroll(file, { ticket: `issue-${n}`, pr: n, head: sha(n), base: 'main', body: body(sha(n), { p1: n === 3 ? ['src/a.ts:10 off by one'] : [] }), now: NOW + n * MIN });
+  for (let n = 1; n <= 10; n++) S.enroll(file, { ticket: `issue-${n}`, pr: n, head: sha(n), base: 'main', body: body(sha(n), { p1: n === 3 ? ['src/a.ts:10 off by one'] : [] }), now: NOW + n * MIN });
   const q = JSON.parse(readFileSync(file, 'utf8'));
-  t('issue-1557 AC1 only the first 10 cloud PRs are enrolled', Object.keys(q.items).length, 10);
-  t('issue-1557 AC1 an 11th cloud PR is not wanted', S.wanted(file, 'issue-11', 11), false);
+  t('issue-1557 AC1 each cloud PR is enrolled', Object.keys(q.items).length, 10);
+  t('issue-1981 AC2 an 11th cloud PR is still wanted', S.wanted(file, 'issue-11', 11), true);
+  t('issue-1981 AC2 a cloud verdict that is cross-vendor already enrolls nothing', S.enroll(S.shadowFile('cross'), { ticket: 'issue-1', pr: 1, head: sha(1), body: body(sha(1), { vendor: 'codex-cross' }) }), null);
+  t('issue-1981 AC2 the §3b row is on unset, and off only at off', [S.shadowOn(undefined), S.shadowOn('on'), S.shadowOn('OFF'), S.shadowOn(' off ')], [true, true, false, false]);
   t('issue-1557 a PR enrolled already is not enrolled again', S.enroll(file, { ticket: 'issue-1', pr: 1, head: sha(1), body: body(sha(1)) }), null);
   t('issue-1557 a body with no verdict at the head enrolls nothing', S.enroll(S.shadowFile('other'), { ticket: 'issue-1', pr: 1, head: sha(1), body: 'LGTM' }), null);
   t('issue-1557 AC1 the cloud review\'s findings are kept with the item', q.items['issue-3#3'].cloud.findings.map((f) => f.at), ['src/a.ts:10']);
@@ -144,10 +146,15 @@ for (let n = 1; n <= 10; n++) {
   t('issue-1557 AC2 the summary counts the merges held and the missed holds', last.summary.find((l) => l.startsWith('merges held')), 'merges held for a missed P0/P1: 2 PR(s), 0 lifted by a clean local review at a later head; missed holds (merged with it not held): 1');
   // The ledger is the record: with the file's logged items gone, the count and the summary still read 10.
   const trial = S.trialFromLedger(LEDGER);
-  t('issue-1557 the count is read back from the ticket ledger, not the file', [trial.reviews.length, S.wanted(S.shadowFile('empty-cache'), 'issue-12', 12, trial), S.wanted(S.shadowFile('empty-cache'), 'issue-12', 12)], [10, false, true]);
+  t('issue-1557 the count is read back from the ticket ledger, not the file', trial.reviews.length, 10);
+  t('issue-1981 AC2 a PR the ledger logged is not taken again; a new one past 10 is', [S.wanted(S.shadowFile('empty-cache'), 'issue-1', 1, trial), S.wanted(S.shadowFile('empty-cache'), 'issue-12', 12, trial)], [false, true]);
   t('issue-1557 the summary is read back from the ticket ledger', S.summaryLines(trial).slice(0, 2), last.summary.slice(0, 2));
   t('issue-1557 AC2 the summary prints once', (await S.runShadows({ ...w.deps, now: NOW + 60 * MIN })).summary, null);
-  t('issue-1557 a full trial enrolls no more', S.enroll(file, { ticket: 'issue-12', pr: 12, head: sha(12), body: body(sha(12)) }), null);
+  // AC4: the 11th cloud PR still gets a shadow review, once the trial's 10 are logged.
+  t('issue-1981 AC4 the 11th cloud PR is enrolled past the trial', S.enroll(file, { ticket: 'issue-11', pr: 11, head: sha(11), base: 'main', body: body(sha(11)), trial, now: NOW + 61 * MIN })?.state, 'queued');
+  const r11 = await S.runShadows({ ...w.deps, now: NOW + 62 * MIN });
+  t('issue-1981 AC4 and its local review starts', r11.started.map((i) => i.pr), [11]);
+  t('issue-1981 AC4 and it holds the merge until logged', S.heldLabel(JSON.parse(readFileSync(file, 'utf8')).items, 11), 'held by shadow review (not logged yet)');
 }
 
 // A ledger that has not named the batch yet: the review waits a pass, nothing posted or cleaned.
@@ -286,7 +293,48 @@ for (let n = 1; n <= 10; n++) {
   const i6 = JSON.parse(readFileSync(f2, 'utf8')).items['issue-6#6'];
   t('issue-1557 a held PR merged anyway is a missed hold, logged and said', [m.holds, i6.hold.active, rm.line.includes('merged under its shadow hold: a missed hold')], [[{ pr: 6, outcome: 'missed', head: sha(6) }], false, true]);
   t('issue-1557 with no ledger the file stands in for the summary, and says so', S.summaryLines(S.trialFromCache(JSON.parse(readFileSync(f2, 'utf8'))))[0].endsWith('read from shadow-review.json: the ticket ledger is off'), true);
+  t('issue-1981 a held PR merged anyway has its P0 filed as a follow-up once a filer is given', [i6.hold.follow_up_due?.head, i6.hold.follow_up], [sha(6), undefined]);
+  const filed = [];
+  m.deps.followUp = (item, findings, head) => { filed.push({ pr: item.pr, head, findings: findings.map((x) => [x.sev, x.at]) }); return { ok: true, url: 'https://example.test/issues/77' }; };
+  const rf = await S.runShadows({ ...m.deps, now: NOW + 4 * MIN });
+  t('issue-1981 AC3 the follow-up names the merged PR\'s P0, once', [filed, JSON.parse(readFileSync(f2, 'utf8')).items['issue-6#6'].hold.follow_up, rf.line.includes('follow-up filed (https://example.test/issues/77)')], [[{ pr: 6, head: sha(6), findings: [['P0', 'src/q.ts:1']] }], 'https://example.test/issues/77', true]);
+  await S.runShadows({ ...m.deps, now: NOW + 5 * MIN });
+  t('issue-1981 AC3 and is not filed again', filed.length, 1);
   t('issue-1557 a round 1 review failed for good holds no merge', S.heldBy({ x: { ticket: 'issue-9', pr: 9, head: sha(9), state: 'failed', round: 1 } }, 9), null);
+}
+
+// issue-1981 AC1/AC4: an enrolled cloud PR whose review is not logged is shown held, and gets no merge line.
+{
+  const f = S.shadowFile('held-label');
+  S.enroll(f, { ticket: 'issue-1972', pr: 1972, head: sha(1972), body: body(sha(1972)), now: NOW });
+  const items = JSON.parse(readFileSync(f, 'utf8')).items;
+  t('issue-1981 AC4 an enrolled, unlogged cloud PR is shown as held', S.heldLabel(items, 1972), 'held by shadow review (not logged yet)');
+  t('issue-1981 a PR no shadow review has is not held', S.heldLabel(items, 1), null);
+  t('issue-1981 a missed P0/P1 not fixed yet is held too', S.heldLabel({ x: { ticket: 'a', pr: 2, state: 'logged', first: {}, hold: { active: true } } }, 2), 'held by shadow review (a P0/P1 the cloud review missed is not fixed yet)');
+  t('issue-1981 the repo\'s items are read for the pass', Object.keys(S.shadowItems('held-label')), ['issue-1972#1972']);
+  t('issue-1981 none where the repo has no file', S.shadowItems('no-such-repo'), {});
+}
+
+// issue-1981 AC3/AC4: a cloud PR merged before its shadow review was logged is reviewed anyway, and a
+// missed P0 is filed as a follow-up linked to it; a filing that fails is tried again on the next pass.
+{
+  const f = S.shadowFile('merged-early');
+  S.enroll(f, { ticket: 'issue-1973', pr: 1973, head: sha(1973), body: body(sha(1973)), now: NOW });
+  const w2 = world({ local: { 1973: body(sha(1973), { p0: ['src/merge.ts:3 drops the hold'] }) }, pr: { 1973: { state: 'MERGED', head: sha(1973) } } });
+  w2.deps.slug = 'merged-early';
+  const filed = [];
+  let fileOk = false;
+  w2.deps.followUp = (item, findings, head) => { if (!fileOk) return { ok: false, why: 'gh: 502' }; filed.push({ pr: item.pr, head, findings: findings.map((x) => `${x.sev} ${x.at} ${x.text}`) }); return { ok: true, url: 'https://example.test/issues/90' }; };
+  const r1 = await S.runShadows({ ...w2.deps, now: NOW + MIN });
+  t('issue-1981 AC3 a PR merged before its review is logged still has its shadow review run', r1.started.map((i) => i.pr), [1973]);
+  w2.endedKeys.add(1973);
+  const r2 = await S.runShadows({ ...w2.deps, now: NOW + 2 * MIN });
+  t('issue-1981 AC4 a missed P0 after merge: a missed hold, its follow-up tried', [w2.holds, r2.line.includes('follow-up not filed (gh: 502), tried again next pass')], [[{ pr: 1973, outcome: 'missed', head: sha(1973) }], true]);
+  fileOk = true;
+  const r3 = await S.runShadows({ ...w2.deps, now: NOW + 3 * MIN });
+  t('issue-1981 AC4 a missed P0 after merge files a follow-up, linked to the merged PR', [filed, r3.line.includes('follow-up filed (https://example.test/issues/90)')], [[{ pr: 1973, head: sha(1973), findings: ['P0 src/merge.ts:3 src/merge.ts:3 drops the hold'] }], true]);
+  const issue = S.followUpIssue({ ticket: 'issue-1973', pr: 1973, head: sha(1973) }, [{ sev: 'P0', at: 'src/merge.ts:3', text: 'src/merge.ts:3 drops the hold' }], sha(1973));
+  t('issue-1981 AC3 the follow-up issue names the PR, the finding and links back', [issue.title, issue.body.includes('- P0 src/merge.ts:3: src/merge.ts:3 drops the hold'), issue.body.includes('Follow-up to #1973.')], ['issue-1973: follow-up to #1973, 1 P0/P1 its shadow review found after it merged', true, true]);
 }
 
 console.log(fails ? `${fails} failed` : 'all checks passed');
