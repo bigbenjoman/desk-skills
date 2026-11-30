@@ -103,7 +103,7 @@ levers(RECORD);
   try { writeQueueFile(f, { ...read(f), tickets: { D: { ...read(f).tickets.D, state: 'running', session_id: 's-9' } } }, { by: 'test' }); } catch (e) { threw = e; }
   t('AC3 writeQueueFile throws a LedgerRefusal', threw instanceof LedgerRefusal, true);
 
-  const ok = queueCmd(f, RECORD, 'requeue', 'D');
+  const ok = queueCmd(f, RECORD, 'requeue', 'D', '--fresh');
   t('a requeue first is not refused', ok.status === 0 ? read(f).tickets.D.state : ok.stderr, 'triaged');
   const sh = queueCmd(f, 'ledger', 'set', 'D', 'state=done');
   const shadow = queueCmd(f, 'ledger', 'set', 'D', 'state=running', 'session_id=s-9');
