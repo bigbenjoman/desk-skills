@@ -8177,7 +8177,8 @@ const [hostSpellsNow, baseSpellsNow] = (() => {
   const baseRed = queue().base_red;
   const red = baseRed?.since && (baseRed.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH ? baseRed : null;
   const next = hostSpells(was.spells ?? [], HOST_FULL, PASS_AT);
-  const base = baseSpells(was.base ?? [], red ? String(red.check ?? '').split(', ').filter(Boolean) : null, PASS_AT, red?.since);
+  // The names whole from `checks`; a record written before it kept them only as the line's `check`.
+  const base = baseSpells(was.base ?? [], red ? (Array.isArray(red.checks) ? red.checks : String(red.check ?? '').split(', ').filter(Boolean)) : null, PASS_AT, red?.since);
   if ((next !== was.spells || base !== was.base) && !DRY) {
     try { writeJsonAtomic(HOST_FULL_FILE, { spells: next, base }); } catch (e) { out.push(`fix tries: the disk-full record could not be kept (${String(e?.message ?? e).split('\n')[0]})`); }
   }
