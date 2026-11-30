@@ -49,9 +49,13 @@
 #           A slot whose lock file a live run holds with no lease (an older wrapper) counts as held.
 #           An unreadable store or a failing broker falls back to the lock files, saying so once.
 # In every mode the grant line names the commit of the release that took the slot (`release`).
-# The lease is owned by this script's pid, which execs into the command (on WSL into locked-run.mjs,
-# which runs it as a child to measure it), or by the command's pid where the mkdir fallback runs it as
-# a child, so it is held exactly as long as the command runs.
+# The lease is owned by this script's pid, which execs into the command (for test, tsc and light into
+# locked-run.mjs, which runs it as a child to keep its run record), or by the command's pid where the
+# mkdir fallback runs it as a child, so it is held exactly as long as the command runs.
+#
+# Each test, tsc or light run has a run record with a deadline (test-runs.mjs), which the pass reads
+# (pass/deadlines.mjs): queued as it starts to wait, running once its command starts, and closed with
+# its exit status and duration when the command exits.
 #
 # Every wait is logged in the lease log (leases.mjs), in every mode: a queued line as a run starts to
 # wait, then a grant line (the lease's own where a lease is taken) or a gave-up line, each with the
@@ -163,14 +167,25 @@ case "$name" in test|tsc|light)
   while IFS= read -r -d '' x; do bounded+=("$x"); nb=$((nb + 1)); done < <(node "$here/locked-run.mjs" bound "$name" -- "$@" </dev/null)
   [ "$nb" -gt 0 ] && set -- "${bounded[@]}" ;;
 esac
-# On WSL a test or tsc run is measured: its command runs as locked-run.mjs's child, which logs the
-# guest's memory peak once it exits (DESK_RUN_PEAK=on or off overrides the kernel check).
+# The command as the run's record names it (test-runs.mjs).
+run_words="$*"
+# A test, tsc or light run's command runs as locked-run.mjs's child, which keeps the run's record
+# (test-runs.mjs) as running and then closed with its exit status. On WSL a test or tsc run is also
+# measured: locked-run.mjs logs the guest's memory peak once it exits (DESK_RUN_PEAK=on or off
+# overrides the kernel check).
 measure=()
-case "$name" in test|tsc)
-  peak="${DESK_RUN_PEAK:-}"
-  [ -n "$peak" ] || { grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null && peak=on; }
-  [ "$peak" = on ] && measure=(node "$here/locked-run.mjs" run "$name" --) ;;
+case "$name" in test|tsc|light)
+  peak=""
+  if [ "$name" != light ]; then
+    peak="${DESK_RUN_PEAK:-}"
+    [ -n "$peak" ] || { grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null && peak=on; }
+  fi
+  measure=(node "$here/locked-run.mjs" run "$name")
+  [ "$peak" = on ] && measure+=(--peak)
+  measure+=(--) ;;
 esac
+# The record is this wrapper's, named by its pid, whichever process ends up running the command.
+export DESK_RUN_RECORD="$$"
 # A measured run's locked-run.mjs hands fd 9 on to the command only when this shell holds it (flock).
 run_cmd() {
   if [ -n "${measure[*]+x}" ] && { : >&9; } 2>/dev/null; then export DESK_RUN_FD9=1; else unset DESK_RUN_FD9; fi
@@ -253,9 +268,9 @@ if [ "$name" = light ] && [ "$(node "$here/job-token.mjs" lever 2>/dev/null)" = 
          # pid, run.sh once it execs, where a suite could wait on it until run.sh ends: so run.sh then
          # takes none, and runs in the light slot below, as with the row off.
          watch_caller
-         [ -n "$per_suite" ] && node "$here/job-token.mjs" release "$token" --pid "$$" >/dev/null </dev/null && exec "$@"
+         [ -n "$per_suite" ] && node "$here/job-token.mjs" release "$token" --pid "$$" >/dev/null </dev/null && run_cmd "$@"
          export TEST_JOB_TOKENS=held
-         [ -n "$per_suite" ] || exec "$@"
+         [ -n "$per_suite" ] || run_cmd "$@"
        fi ;;
     # The line every lock's give-up prints, which the pre-push hook reads as the box being busy.
     75) echo "with-lock.sh: gave up waiting for the $name lock after ${timeout}s (no job token came free)" >&2; exit 75 ;;
@@ -267,8 +282,15 @@ fi
 case "$name" in test|tsc) wdir="$dir/desk-test.waiting" ;; *) wdir="$dir/desk-$name.waiting" ;; esac
 queued=""; w=""
 waited_s() { if [ -n "$w" ]; then echo "$w"; elif [ -n "$queued" ]; then echo $((SECONDS - t0)); else echo 0; fi; }
-# Logs this run's queued, grant or gave-up line ($1), saying nothing whatever happens.
-note() { node "$here/slot-lease.mjs" note "$1" "$name" --pid "$$" --waited "$(waited_s)" ${lane:+--lane "$lane"} </dev/null >/dev/null 2>&1 || true; }
+# Logs this run's queued, grant or gave-up line ($1), saying nothing whatever happens. A queued one
+# names the command, for the run's record.
+note() {
+  if [ "$1" = queued ]; then
+    node "$here/slot-lease.mjs" note "$1" "$name" --pid "$$" --waited "$(waited_s)" -- "$run_words" </dev/null >/dev/null 2>&1 || true
+  else
+    node "$here/slot-lease.mjs" note "$1" "$name" --pid "$$" --waited "$(waited_s)" ${lane:+--lane "$lane"} </dev/null >/dev/null 2>&1 || true
+  fi
+}
 # This wrapper's process start time as leases.mjs startTimes reads it and admit-ledger.mjs startStamp
 # writes it (/proc's starttime, else ps's lstart in UTC), which the marker holds so a reader tells a
 # later process given its pid from it; empty where it does not read.

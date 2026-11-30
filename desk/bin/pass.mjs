@@ -647,6 +647,7 @@ import {
   refusedLine,
 } from './pass/ctx.mjs';
 import { decideDeadlines } from './pass/deadlines.mjs';
+import * as TEST_RUNS from './test-runs.mjs';
 import {
   PACE_HELD,
   decideEligibility,
@@ -9447,11 +9448,19 @@ runPhase({
     const pending = Object.values(tickets).filter((t) => t.state === 'triaged' && toHandoff(t));
     const collisionHeld = Object.fromEntries(pending.map((t) => [t.key, collisionHolds(t)]).filter(([, c]) => c));
     const handoffHolds = Object.fromEntries(pending.map((t) => [t.key, handoffHoldOf(t.key)]).filter(([, why]) => why));
-    return { tickets, at: PASS_AT, dry: DRY, slotHeld: SLOT_HELD, collisionHeld, handoffRequeue: HANDOFF_REQUEUE, handoffHolds };
+    // Every open test run record on this computer, each with whether its process still runs.
+    let testRuns = [];
+    try { testRuns = TEST_RUNS.openRuns({ startsOf: (pids) => ledgerStarts(pids, E.psRows) }); } catch { /* unread: none this pass */ }
+    return { tickets, at: PASS_AT, dry: DRY, slotHeld: SLOT_HELD, collisionHeld, handoffRequeue: HANDOFF_REQUEUE, handoffHolds, testRuns };
   },
   decide: decideDeadlines,
   handlers: {
     ...PHASE_HANDLERS,
+    'close-run': (a) => {
+      let closed = null;
+      try { closed = TEST_RUNS.orphaned(a.run); } catch { /* unwritable: tried again next pass */ }
+      if (closed) report.waits.push(a.line);
+    },
     requeue: (a) => {
       const rq = qRun(['requeue', a.key]);
       if (rq.ok) {

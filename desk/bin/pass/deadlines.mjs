@@ -37,18 +37,30 @@
 //                 is that step's: under SUITE_WAIT_CEILING_MS its clock is paused (the advance step moves
 //                 progress_at on by the wait once it ends), and past it the ceiling's own report is made, or,
 //                 for a wait still held past suiteHoldMs, the clock runs again with the hold added to its deadline.
+//                 Past its deadline it is a diagnostic, said once: it never stops the worker or moves
+//                 another wait's deadline.
+//   lock_wait    a running worker's test run queued for its lock (its run record, test-runs.mjs), with
+//                 the queue deadline the record holds. Past it, one line names the ticket and the runs
+//                 holding the lock; the worker is left waiting, and still counts as live (liveTestRun).
+//   test_run     a running worker's test run that runs, with the running deadline its record holds. Past
+//                 it, one line says so, and the worker no longer counts as live for the restart check.
+//   A run record whose process has gone with no close is closed as orphaned, and said once.
 //
 // The snapshot: { tickets (the queue's, as the pass read them for this step), at (the pass's time, ISO),
 // dry, slotHeld ({ <key>: [the tickets holding the slots] } for each pending handoff the spawn loop
 // left for want of a slot), collisionHeld ({ <key>: [{ file, with }] } for each pending handoff a
 // running ticket's files hold back), handoffRequeue (config §3b "Requeue an unstarted handoff" on; unset
 // is off), handoffHolds ({ <key>: why } for each pending handoff a memory, usage, lock or maintenance hold
-// keeps this pass) }. The actions are the shared `set` and `report` (pass/shared.mjs), and `requeue`.
+// keeps this pass), testRuns (every open run record, each with `alive`, test-runs.mjs openRuns) }. The
+// actions are the shared `set` and `report` (pass/shared.mjs), `requeue`, and `close-run` {key, run,
+// line}: close the run record `run` as orphaned, and say `line` only once it is closed.
+import { basename } from 'node:path';
 import { set, say, SUITE_WAIT_CEILING_MS } from './shared.mjs';
 import { toHandoff } from './eligibility.mjs';
 import { prStatusOf, slotWaitWords, collisionWaitWords } from '../batch-state.mjs';
 import { UNKNOWN_LIMIT_MS, unknownSpell, freshMergeRef } from '../undraft.mjs';
 import { mergeWords } from '../base-red.mjs';
+import { QUEUE_DEFAULT_MS, RUN_DEFAULT_MS } from '../test-runs.mjs';
 
 const MIN = 60 * 1000;
 // How long each wait may last before it escalates, and where to: the person, or a requeue. A PR with no
@@ -56,8 +68,13 @@ const MIN = 60 * 1000;
 export const WAITS = Object.freeze({
   mergeability: { ms: 2 * UNKNOWN_LIMIT_MS, escalate_to: 'person' },
   handoff: { ms: 15 * MIN, escalate_to: 'requeue' },
-  progress: { ms: 45 * MIN, escalate_to: 'person' },
+  progress: { ms: 45 * MIN, escalate_to: 'log' },
+  lock_wait: { ms: QUEUE_DEFAULT_MS, escalate_to: 'log' },
+  test_run: { ms: RUN_DEFAULT_MS, escalate_to: 'log' },
 });
+// The report list a wait escalated to `log` is said in, once: `waits` is nobody's, `stalled` a worker
+// that looks hung.
+const LOG_LIST = Object.freeze({ progress: 'waits', lock_wait: 'waits', test_run: 'stalled' });
 // Stage 5 alone has the longer progress deadline: one build turn there can run long with no commit.
 export const EVIDENCE_PROGRESS_MS = 90 * MIN;
 export const progressMs = (stage) => (parseInt(stage, 10) === 5 ? EVIDENCE_PROGRESS_MS : WAITS.progress.ms);
@@ -67,12 +84,34 @@ export const suiteHoldMs = (stage) => Math.max(SUITE_WAIT_CEILING_MS, progressMs
 
 const MERGE_REF = /^merge ref: (.+)$/;
 
+// ---- test run records (test-runs.mjs) --------------------------------------------------------------
+// Ticket `t`'s run records among `runs` (openRuns): those its worker made (the record's ticket), and a
+// run with no ticket in its worktree.
+export const runsOf = (t, runs) => (runs ?? []).filter((r) => (r.ticket ? r.ticket === t.key
+  : !!t.worktree && (r.worktree === t.worktree || String(r.worktree ?? '').startsWith(`${t.worktree}/`))));
+const POOL = Object.freeze({ test: 'heavy', tsc: 'heavy', lint: 'heavy', light: 'light' });
+const oldest = (rs, field) => [...rs].sort((a, b) => Date.parse(a[field]) - Date.parse(b[field]))[0] ?? null;
+// How a run is named in a line: its ticket, else its worktree's folder, with its class and pid.
+const runName = (r) => `${r.ticket ?? (basename(String(r.worktree ?? '')) || 'a run')} (${r.cls}, pid ${r.pid})`;
+// The live runs holding the lock queued run `r` waits for: every running record in its pool.
+const holdersOf = (r, runs) => runs.filter((x) => x.alive && x.state === 'running' && x.id !== r.id && POOL[x.cls] === POOL[r.cls]);
+// A record's deadline as ms from `since`, or `dflt` where it does not read.
+const spanMs = (since, deadline, dflt) => {
+  const ms = Date.parse(deadline) - Date.parse(since);
+  return Number.isFinite(ms) && ms > 0 ? ms : dflt;
+};
+// Whether ticket `t`'s worker counts as live for the restart check from its run records: a run queued
+// for its lock, inside its queue deadline or past it, or a run inside its running deadline. A run past
+// its running deadline does not count.
+export const liveTestRun = (t) => !!t?.waits?.lock_wait || (!!t?.waits?.test_run && !t.waits.test_run.escalated);
+
 // What ticket `t` waits on at `at`: { <on>: { id (what identifies that wait), since (where another step
 // first saw it), ms (its deadline, where not WAITS'), owner (whether another step decides when it is the person's), said (that step's
 // words once it has: '' where that step says them itself), held (the tickets holding every slot it
-// could use, or null), collision (the files and tickets holding it back, or null) } }. `heldBy` and
-// `collision` are those for t, or null.
-export function waitsOf(t, at, heldBy = null, collision = null) {
+// could use, or null), collision (the files and tickets holding it back, or null), holders (for a
+// lock wait, the runs holding its lock) } }. `heldBy` and `collision` are those for t, or null; `runs`
+// every open run record (openRuns).
+export function waitsOf(t, at, heldBy = null, collision = null, runs = []) {
   const now = {};
   const s = prStatusOf(t);
   if (s?.state === 'OPEN' && s.mergeable === 'UNKNOWN') {
@@ -101,16 +140,36 @@ export function waitsOf(t, at, heldBy = null, collision = null) {
     now.progress = { id: { stage, head: read.head ?? null, pushed: read.pushed ?? null }, since: t.progress_at, follows: true,
       ms: progressMs(stage) + (pastHold ? hold : 0), owner: held && !pastHold, said: null };
   }
+  if (t.state === 'running') {
+    // The oldest of its live runs in each state: a run inside another's has its own record too.
+    const mine = runsOf(t, runs).filter((r) => r.alive);
+    const q = oldest(mine.filter((r) => r.state === 'queued'), 'queued_at');
+    if (q) {
+      now.lock_wait = { id: { run: q.id, cls: q.cls }, since: q.queued_at, ms: spanMs(q.queued_at, q.queue_deadline, WAITS.lock_wait.ms),
+        owner: false, said: null, holders: holdersOf(q, runs).map(runName) };
+    }
+    const r = oldest(mine.filter((x) => x.state === 'running'), 'started_at');
+    if (r) now.test_run = { id: { run: r.id, cls: r.cls }, since: r.started_at, ms: spanMs(r.started_at, r.run_deadline, WAITS.test_run.ms), owner: false, said: null, cmd: r.cmd };
+  }
   return now;
 }
 
 const minsSince = (since, at) => Math.max(0, Math.floor((Date.parse(at) - Date.parse(since)) / MIN));
 
-// The WAITING ON YOU line for ticket `t`'s escalated wait `w` on `on` at `at`, or null where its owner
-// says it. `said` is the owner's words, or null.
-function escalation(t, on, w, said, at) {
+// The line for ticket `t`'s escalated wait `w` on `on` at `at`, or null where its owner says it: WAITING
+// ON YOU for a wait escalated to the person, else the report's once. `said` is the owner's words, or
+// null; `info` the wait's holders (a lock wait) or command (a test run) as waitsOf read them.
+function escalation(t, on, w, said, at, info = {}) {
   const mins = minsSince(w.since, at);
   const limit = minsSince(w.since, w.deadline);
+  if (on === 'lock_wait') {
+    return `${t.key}: LOCK WAIT OVERRUN — its ${w.cls} run has waited ${mins} minutes for its lock, since ${w.since}, past its ${limit}-minute queue deadline, ` +
+      `held by ${info.holders?.length ? info.holders.join(', ') : 'no run with a run record (an older wrapper, or a run outside desk)'}. Desk leaves it waiting`;
+  }
+  if (on === 'test_run') {
+    return `${t.key}: TEST OVERRUN — its ${w.cls} run${info.cmd ? ` (${info.cmd})` : ''} has run ${mins} minutes, since ${w.since}, past its ${limit}-minute running deadline, ` +
+      'so its worker no longer counts as live for the restart check. Desk leaves it running';
+  }
   if (on === 'mergeability') {
     if (said === '') return null;
     return `${t.key}: NO MERGE ANSWER — PR #${w.pr}: ${said ?? `GitHub has not worked out whether it conflicts with its base for ${mins} minutes, since ${w.since}, past its ${limit}-minute deadline; ${freshMergeRef(w.pr)}`}`;
@@ -148,13 +207,16 @@ const collisionLine = (t, w) => `${t.key}: ${collisionWaitWords(w.collision)} �
 // past its deadline is requeued once instead (`requeues`, its line, and `requeued` kept on the wait across
 // any slot or collision hold, so a handoff is requeued once however often it is held), unless `hold` (why
 // a memory, usage, lock or maintenance hold keeps it this pass) is set: then it waits, unescalated.
-export function nextWaits(t, at, heldBy = null, collision = null, { requeue = false, hold = null } = {}) {
+// A wait escalated to `log` is said once, on the pass that escalates it, in `logs` ([{ list, line }]),
+// never under WAITING ON YOU. `runs` is every open run record (openRuns).
+export function nextWaits(t, at, heldBy = null, collision = null, { requeue = false, hold = null, runs = [] } = {}) {
   const was = t.waits && typeof t.waits === 'object' ? t.waits : {};
   const next = {};
   const lines = [];
   const held = [];
   const requeues = [];
-  for (const [on, { id, since: first, follows = false, ms = WAITS[on].ms, owner, said, held: by = null, collision: col = null }] of Object.entries(waitsOf(t, at, heldBy, collision))) {
+  const logs = [];
+  for (const [on, { id, since: first, follows = false, ms = WAITS[on].ms, owner, said, held: by = null, collision: col = null, holders, cmd }] of Object.entries(waitsOf(t, at, heldBy, collision, runs))) {
     const matched = was[on] && Object.entries(id).every(([k, v]) => was[on][k] === v) ? was[on] : null;
     const kept = matched?.requeued ? { requeued: matched.requeued } : {};
     // A wait that follows its start keeps it only once escalated: until then its start and deadline move with it.
@@ -176,12 +238,16 @@ export function nextWaits(t, at, heldBy = null, collision = null, { requeue = fa
       next[on] = w;
       continue;
     }
-    if (!w.escalated && due) w = { ...w, escalated: at };
-    const line = w.escalated ? escalation(t, on, w, said, at) : null;
+    const logged = WAITS[on].escalate_to === 'log';
+    if (!w.escalated && due) {
+      w = { ...w, escalated: at };
+      if (logged) logs.push({ list: LOG_LIST[on], line: escalation(t, on, w, said, at, { holders, cmd }) });
+    }
+    const line = w.escalated && !logged ? escalation(t, on, w, said, at) : null;
     if (line) lines.push(line);
     next[on] = w;
   }
-  return { waits: next, lines, held, requeues };
+  return { waits: next, lines, held, requeues, logs };
 }
 
 // The red base under a batch (pass/base-gate.mjs decideBaseRed) is a wait of the batch's, kept as the
@@ -216,13 +282,23 @@ export const outageWait = (rec, at, base, { runnable = true, spent = false } = {
       ? ', and its run has been re-run as often as config §3b "Outage re-runs per run" allows and stayed red, so the pass re-runs it no more: check the deploy platform\'s status, and once it is back re-run it or push to the PRs'
       : ', and no Actions run reports it, so nothing desk re-runs turns it green: check the deploy platform\'s status, and once it is back redeploy there or push to the PRs'}`);
 
+// The line for ticket `t`'s run record `r`, whose process has gone with no close.
+const orphanLine = (t, r) => `${t.key}: ORPHANED TEST RUN — its ${r.cls} run (pid ${r.pid}), ${r.state} since ${r.state === 'running' ? r.started_at : r.queued_at}, ` +
+  'ended with no close: its process has gone, so its record is closed as orphaned';
+
 export function decideDeadlines(snap) {
   const actions = [];
+  const runs = snap.testRuns ?? [];
   for (const t of Object.values(snap.tickets)) {
-    const { waits, lines, held, requeues } = nextWaits(t, snap.at, snap.slotHeld?.[t.key] ?? null, snap.collisionHeld?.[t.key] ?? null,
-      { requeue: snap.handoffRequeue === true, hold: snap.handoffHolds?.[t.key] ?? null });
+    // A record whose process has gone is closed as orphaned, and said once it is.
+    for (const r of runsOf(t, runs).filter((x) => !x.alive)) {
+      actions.push(snap.dry ? say(t.key, 'waits', `${orphanLine(t, r)} (dry run: not closed)`) : { type: 'close-run', key: t.key, run: r, line: orphanLine(t, r) });
+    }
+    const { waits, lines, held, requeues, logs } = nextWaits(t, snap.at, snap.slotHeld?.[t.key] ?? null, snap.collisionHeld?.[t.key] ?? null,
+      { requeue: snap.handoffRequeue === true, hold: snap.handoffHolds?.[t.key] ?? null, runs });
     for (const line of lines) actions.push(say(t.key, 'waiting', line));
     for (const line of held) actions.push(say(t.key, 'waits', line));
+    for (const { list, line } of logs) actions.push(say(t.key, list, line));
     const open = Object.keys(waits).length ? waits : null;
     const write = !snap.dry && JSON.stringify(open) !== JSON.stringify(t.waits ?? null) ? set(t.key, `waits=${JSON.stringify(open)}`) : null;
     // The requeue, its line said and its wait written (`then`) by its handler only once it is made, so a
