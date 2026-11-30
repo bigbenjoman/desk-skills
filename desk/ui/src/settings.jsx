@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { DENSITIES, SWITCH, THEMES, usePrefsContext } from './color-scheme.js';
 import { useRead as useServerRead } from './connection.jsx';
+import { fullName } from './frame.jsx';
 import { Button, clock, dayClock as day } from './system.jsx';
 import { plural, short } from './words.js';
 
@@ -256,7 +257,7 @@ function RepoSection({ get, slug, name }) {
   const groups = data?.rows ? [...new Set(data.rows.map((r) => r.group))] : [];
   return (
     <>
-      <Header title={name} sub={`${slug.replace('__', '/')} · read only here`} />
+      <Header title={name} sub={`${fullName(slug)} · read only here`} />
       {failed ? <Note tone="fail">{COULD_NOT}</Note> : !data ? <Skeleton rows={5} /> : data.error ? <Note tone="fail">{data.error}</Note> : (
         <>
           <div className="pb-4"><Note>{`These come from ${name}'s desk setup. To change them, run /desk-setup: it checks each change with you before saving.`}</Note></div>
