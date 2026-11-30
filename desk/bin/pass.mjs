@@ -767,6 +767,7 @@ import {
 } from './pass/undraft.mjs';
 import {
   baselineFormulaLine,
+  modeHolds,
   modeLine as personModeLine,
   nextMode,
   othersHold,
@@ -4552,7 +4553,8 @@ const auditDue = !DRY && REPO_SLUG != null && !lowMemory && !MAINT.hold && !PACE
 // AUTOPILOT_PERSON_USE=off (every test suite but the one that tests it). Off, the batch keeps no
 // person_use record and the pass says nothing of it. A reading that cannot be taken keeps the mode the
 // last pass left. Held past person-use-max-h, the mode is recorded as on and lifted: the cap returns, and
-// needs-you names the hold, until the mode goes off.
+// needs-you names the hold, until the mode goes off. `on` is the floor held; `inUse` the person still
+// using the computer, lifted or not, which keeps worker-cap-adjust from raising the cap.
 const PERSON = (() => {
   const prev = fresh.person_use ?? null;
   if (process.env.AUTOPILOT_PERSON_USE === 'off' || E.machineProfile() == null) return { on: false, rows: null, prev, next: null };
@@ -4569,7 +4571,8 @@ const PERSON = (() => {
   const procs = idle ? null : readProcs();
   const held = procs ? othersHold(procs, { marks: [SHOWN_BIN, BIN, WORKTREES].filter(Boolean), self: process.pid }) : null;
   const next = nextMode(prev, held, rows, PASS_AT, idle?.s ?? null);
-  return { on: next.on && !next.lifted, rows, prev, next };
+  const { floor, inUse } = modeHolds(next);
+  return { on: floor, inUse, rows, prev, next };
 })();
 {
   const { on, since, calm_since, gb, cpu, lifted, why } = PERSON.next ?? { on: false, since: null, calm_since: null, gb: null, cpu: null, lifted: false };
@@ -4880,7 +4883,7 @@ if (process.env.AUTOPILOT_WORKER_CAP !== 'off' && MACHINE_CAP != null && !DRY) (
   const reading = {
     busy: running.length + localElsewhere + SLOTS_SNAP.ownBaseFix + SLOTS_SNAP.auditWorkers,
     ready: spawnableLocal.length, availGb: mem.availGb, swapGb: mem.swapGb, lockShare: lockShareOf(LOCK_QUEUE),
-    usage: usageOf(READING.seven_day, Date.parse(PASS_AT)), openPrs, personUse: PERSON.on,
+    usage: usageOf(READING.seven_day, Date.parse(PASS_AT)), openPrs, personUse: PERSON.inUse === true,
   };
   const prev = readCapState(profilePath);
   const { state, change } = nextCap(prev, reading, rows, lim.cap, PASS_AT, lim.def);

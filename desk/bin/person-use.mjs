@@ -212,6 +212,11 @@ export function nextMode(prev, held, rows, now, idleS = null) {
   return { ...m, lifted: kept || (m.on === true && m.since != null && Date.parse(now) - Date.parse(m.since) > rows.maxH * 3_600_000) };
 }
 
+// What a mode from nextMode holds: `floor` is the local cap held at person-use-floor, which a lift lets
+// go; `inUse` is the person still using the computer, which a lift does not change, so worker-cap-adjust
+// still never raises the cap during the episode.
+export const modeHolds = (m) => ({ floor: m?.on === true && !m.lifted, inUse: m?.on === true });
+
 function readMode(prev, held, rows, now, idleS) {
   const was = prev?.on === true;
   const base = { gb: held?.gb ?? null, cpu: held?.cpu ?? null };
