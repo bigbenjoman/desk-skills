@@ -1,5 +1,5 @@
 // suite: tracker switch (issue-<n> and slug tickets in flight when §4 Tracker changes from none to jira)
-// layer: L1
+// layer: L2
 // covers: desk/bin/desk-env.mjs, desk/bin/closing-keywords.mjs, desk/bin/desk-findings.mjs
 import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
