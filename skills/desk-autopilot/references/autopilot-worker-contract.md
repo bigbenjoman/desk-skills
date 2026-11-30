@@ -107,10 +107,6 @@ When the call parks, or `desk-ticket` says stop and wait for anything else:
    ```json
    {"question": "<one line>, awaiting approval", "approve": {"kind": "jira-comment", "target": "<ticket or PR>", "body": "<exact text>"}}
    ```
-
-   A park on a capability you lack (a command your settings refuse, a secret, a sign-in, a workflow
-   dispatch) names it as `lacks`: the command as refused, or the §3 key that does not grant it.
-   `desk-q parks` counts these by what they lacked: `{"question": "<one line>", "lacks": "gh workflow run"}`.
 2. **Print the question**, at the start of a line and never inside a code fence:
    `AUTOPILOT_PARK: <one-line question>`, with the full payload (the exact Jira text, the PR body,
    the diff) in your output above it. The file and that line are the whole channel, read by the next

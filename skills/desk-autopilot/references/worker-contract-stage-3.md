@@ -160,6 +160,11 @@ Your settings are an **allow-list**: anything not named here is refused.
 
 If something is refused, try the plain form once before concluding you lack the capability.
 
+**A park on a capability you lack names it in the park file as `lacks`**: a command your settings
+refuse, as refused (`gh workflow run e2e.yml`), the §3 key that does not grant it, a secret or a
+sign-in. `desk-q parks` counts parks by what they lacked, so desk can grant it or run it itself:
+`{"question": "<one line>", "lacks": "gh workflow run"}`.
+
 **Some refusals no setting unlocks.** The harness or the launcher enforces these whatever §3, an
 allow rule or a settings change says:
 
