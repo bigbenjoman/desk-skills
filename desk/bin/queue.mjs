@@ -699,8 +699,11 @@ function commitStopped(wt, key, branch, why = 'queue.mjs stop ended its worker')
 // it. After config §3 git-push and the preview-build slot, as the pass's own pushes. --no-verify, as the commit was: a
 // save point of unfinished work is not what the pre-push checks are for, its next worker's push runs
 // them, and a hook taking minutes would hold the pass's login move (pass.mjs move-login) that long.
-// Bounded at the remote-read limit for the same reason. `pr`, the ticket's recorded PR, labels the
-// slot. Never throws: the requeue is saved by now. -> what is added to keptText's words.
+// Bounded at the remote-read limit for the same reason. A commit touching a config §4 Env files path
+// (copied in by copy-env.sh, which may hold credentials, and committed here only because git does not
+// ignore it) stays local. A push that got no answer may have landed and started a build, so its slot
+// is kept to expire rather than freed. `pr`, the ticket's recorded PR, labels the slot. Never throws:
+// the requeue is saved by now. -> what is added to keptText's words.
 function pushWip(wt, c, branch, pr) {
   const left = `push ${branch} from ${wt}, or its next worker's spawn holds on it as unpushed`;
   try {
@@ -710,6 +713,10 @@ function pushWip(wt, c, branch, pr) {
     try { up = git('rev-parse', '--verify', '-q', `refs/remotes/origin/${branch}`); } catch { return `; not pushed, as ${branch} is not on origin yet: its next worker pushes it`; }
     const parent = git('rev-parse', `${c.sha}^`);
     if (up !== parent) return `; not pushed, as origin/${branch} is not its parent (${branch} holds earlier commits origin lacks, or origin has moved): ${left}`;
+    const env = [].concat(configValues('env-files') ?? []).map((v) => String(v).trim()).filter((v) => v && !/^none\b/i.test(v));
+    const touched = new Set(git('diff-tree', '--no-commit-id', '--name-only', '-r', c.sha).split('\n').filter(Boolean));
+    const secret = env.filter((f) => touched.has(f.replace(/^\.\//, '')));
+    if (secret.length) return `; not pushed, as it changes ${secret.join(', ')}, named in config §4 Env files: check it holds no credentials, then ${left}`;
     const may = permission('git-push');
     if (may !== 'yes') return `; not pushed, as config §3 git-push is "${may}": ${left}`;
     const slot = takePreviewSlot(branch, { repo: hereRepo(), openPr: () => pr });
@@ -717,6 +724,7 @@ function pushWip(wt, c, branch, pr) {
     try {
       git('push', '-q', '--no-verify', '--no-follow-tags', `--force-with-lease=refs/heads/${branch}:${parent}`, 'origin', `${c.sha}:refs/heads/${branch}`);
     } catch (e) {
+      if (e.unreached) return `; not known to be pushed (${e.message}): check origin/${branch}, and ${left}`;
       freePreviewSlot(slot);
       return `; not pushed: git push origin ${branch} was refused (${String(e.stderr || e.message).trim().split('\n').pop()}). ${left[0].toUpperCase()}${left.slice(1)}`;
     }
