@@ -188,6 +188,7 @@ import {
   promotionState,
   readQueue,
   sessionPark,
+  settlesByScript,
   shippedSet,
   spinePark,
   targetsText,
@@ -386,6 +387,7 @@ import {
 } from './loop-tick.mjs';
 import { LEASE_KINDS } from './machine.mjs';
 import {
+  NOT_NOW,
   addClaim,
   addPutOff,
   changedLine,
@@ -2836,6 +2838,47 @@ function movedOn(r, ticket, verb, text, now) {
   return { ok: true, line: `${r.name} ${ticket}: no longer waiting on you; your answer is saved in its briefing for its next worker.${namedFixturesText(r, ticket, text)}` };
 }
 
+// An answer or resume on a park a pass settles by its clears-when (settlesByScript), which desk-q lists
+// as moving without the person, so it has no row here. Its check often measures what the answered
+// worker is about to do (a sign-off it writes, a check its push turns green), so leaving it parked
+// until the check holds would never run that worker: it is recorded through answer.mjs and requeued,
+// as a resume on a parked row is, and a live session running the batch is asked to requeue it. A pass
+// that finds an answer saved since the park requeues it too (pass/parks.mjs), if this requeue fails.
+function answerClearsPark(r, t, text, now) {
+  const ticket = t.key;
+  const w = runner(r);
+  const tail = w.by === 'stopped' ? ` Passes are stopped in ${r.name}: nothing acts on it until they resume.` : '';
+  const copied = namedFixturesText(r, ticket, text);
+  const cond = describeCond(t.park.clears_when);
+  const say = (ok, line, message = null) => {
+    const asked = ok ? askAnswered(r.queuePath, { key: ticket, since: t.park.since, by: 'person', session: process.env.CLAUDE_CODE_SESSION_ID ?? null, at: now }, { on: ledgerOnIn(r.slug), by: 'needs-you' }).map((l) => ` ${l}`).join('') : '';
+    return { ok, line: `${r.name} ${ticket}: ${line}${ok ? tail : ''}${copied}${asked}`, message };
+  };
+  const a = answer({ slug: r.slug, ticket, text, list: digestList(r), now: new Date(now) });
+  if (!a.ok) return say(false, `${a.why}; it stays parked on ${cond}.`);
+  return requeueAnswered(r, ticket, w, say, now, cond);
+}
+
+// A parked ticket's answer, recorded through answer.mjs, sent on to a worker: requeued, unless it
+// approved a step no worker can run (park.session_step, which answer.mjs sets, so read again) or a live
+// session runs the batch, which is asked to requeue it. `cond` describes the clears-when of a park a
+// pass settles (answerClearsPark), null for any other: a pass requeues one of those it finds answered
+// (pass.mjs answeredPark), so only there does a refused requeue get tried again.
+function requeueAnswered(r, ticket, w, say, now, cond = null) {
+  const step = readQueue(r.queuePath).tickets?.[ticket]?.park?.session_step;
+  if (step) return say(true, `answer recorded; not requeued, because no worker can run the step you approved (${one(step.step)}): run it in an interactive session, then say done and it goes back to a worker with the step recorded done.`);
+  if (w.by === 'session') {
+    // Marked answered, so desk-q shows it waiting on that session rather than needing the person.
+    const m = queueCmd(r, ['set', ticket, `park.answered=${new Date(now).toISOString()}`]);
+    if (!m.ok) return say(false, `answer recorded, but marking it answered was refused: ${m.out}`);
+    return say(true, `answer recorded; not requeued, because a live session runs ${r.name}: message it to requeue ${ticket}${cond ? `, which ${cond} no longer holds` : ''}.`,
+      { to: w.name, text: `${ticket} was answered through desk-needs-you: requeue it (node ~/.claude/desk/bin/queue.mjs requeue ${ticket})${cond ? `; its park on ${cond} does not wait once answered` : ''}.` });
+  }
+  const q = queueCmd(r, ['requeue', ticket]);
+  if (!q.ok) return say(false, cond ? `answer recorded, but the requeue was refused (${q.out}): the next pass tries the requeue again, as it was answered since it parked.` : `answer recorded, but the requeue was refused: ${q.out}`);
+  return say(true, cond ? `answer recorded and requeued, though it was parked on ${cond}: the answer settles it, so the next pass can spawn it with your answer in its briefing.` : 'answer recorded and requeued; the next pass can spawn it.');
+}
+
 // What saveNamedFixtures did with the paths an answer names, as sentences led by a space; '' when it
 // names none outside the state folders.
 function namedFixturesText(r, ticket, text) {
@@ -2874,6 +2917,11 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
   // A drop or done the ticket's own row does not take may name a put-off item by the ticket key desk-q shows.
   const offDrop = () => (verb === 'drop' ? dropPutOff(collect({ word, now, repos, reads: null }), ticket, now)
     : verb === 'done' ? donePutOff(collect({ word, now, repos, reads: null }), ticket, { word, now, repos, reads }) : null);
+  if (!x && ['answer', 'resume'].includes(verb) && settlesByScript(queued) && text.trim()) {
+    // A not-now answers nothing, and a park a pass settles has no ask to put off: it stays on its check.
+    if (NOT_NOW.test(text)) return { ok: false, line: `${r.name} ${ticket}: it stays parked on ${describeCond(queued.park.clears_when)}, which a pass checks without you, so there is nothing to put off and nothing was recorded.` };
+    return answerClearsPark(r, queued, text, now);
+  }
   if (!x) return offDrop() ?? movedOn(r, ticket, verb, text, now);
   const item = itemOf(r, x, null, reads);
   // move is taken on any parked or stopped item, listed or not, so one naming no running batch is
@@ -3055,18 +3103,7 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
       const a = ans();
       if (!a.ok) return say(false, a.why);
       if (item.kind === 'worktree') return say(true, 'recorded for its next worker; the next pass that finds the worktree clean starts it.');
-      // Approving a step no worker can run makes it a session item (answer.mjs), never a requeue.
-      const step = readQueue(r.queuePath).tickets?.[ticket]?.park?.session_step;
-      if (step) return say(true, `answer recorded; not requeued, because no worker can run the step you approved (${one(step.step)}): run it in an interactive session, then say done and it goes back to a worker with the step recorded done.`);
-      if (w.by === 'session') {
-        // Marked answered, so desk-q shows it waiting on that session rather than needing the person.
-        const m = queueCmd(r, ['set', ticket, `park.answered=${new Date(now).toISOString()}`]);
-        if (!m.ok) return say(false, `answer recorded, but marking it answered was refused: ${m.out}`);
-        return say(true, `answer recorded; not requeued, because a live session runs ${r.name}: message it to requeue ${ticket}.`,
-          { to: w.name, text: `${ticket} was answered through desk-needs-you: requeue it (node ~/.claude/desk/bin/queue.mjs requeue ${ticket}).` });
-      }
-      const q = queueCmd(r, ['requeue', ticket]);
-      return q.ok ? say(true, `answer recorded and requeued; the next pass can spawn it.`) : say(false, `answer recorded, but the requeue was refused: ${q.out}`);
+      return requeueAnswered(r, ticket, w, say, now);
     }
     case 'requeue': {
       if (w.by === 'session') {

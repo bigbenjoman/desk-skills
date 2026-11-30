@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Prefs, useColorScheme, usePrefs } from './color-scheme.js';
 import { Frame, WINDOW_DRAG } from './frame.jsx';
 import { keep, kept, saveKept, useKept } from './kept.js';
+import { Palette, useRecent } from './palette.jsx';
 import { linkTarget, ROUTES, screenAt } from './routes.js';
 import { blockedIn, useConnection, Writes } from './connection.jsx';
 import { clock, FirstRun, NotInstalled, SignedOut, Toast, Unreachable } from './system.jsx';
@@ -76,20 +77,26 @@ function Body({ c, get, routes, reload, desk }) {
     linked.current = true;
     desk?.onDeepLink?.((route) => go(linkTarget(route, known.current)));
   }, []);
+  const [palette, setPalette] = useState(false);
+  const recent = useRecent(path);
   const card = systemView(c, get);
   // The window has no native title bar, so a card keeps the top 40 px to drag it by.
   if (card) return <>{card}<div aria-hidden="true" data-drag="" style={WINDOW_DRAG} className="fixed inset-x-0 top-0 h-10" /></>;
   const screen = screenAt(path, routes);
   const Screen = screen ? routes[screen.id] : null;
   return (
-    <Frame snapshot={c.snapshot} live={c.view === 'app'} path={screen ? path : '/'} go={go} routes={routes} title={screen ? screen.title?.(path) ?? screen.label : null} banners={banners}>
-      {Screen ? <Screen path={path} go={go} snapshot={c.snapshot} get={get} routes={routes} /> : (
-        <main className="flex h-full flex-col items-center justify-center gap-1">
-          <h1 className="text-base font-semibold">Desk</h1>
-          {c.snapshot?.at && <p className="text-xs text-muted-fg">As of {clock(c.snapshot.at)}</p>}
-        </main>
-      )}
-    </Frame>
+    <>
+      <Frame snapshot={c.snapshot} live={c.view === 'app'} path={screen ? path : '/'} go={go} routes={routes} title={screen ? screen.title?.(path) ?? screen.label : null}
+        banners={banners} search={() => setPalette(true)}>
+        {Screen ? <Screen path={path} go={go} snapshot={c.snapshot} get={get} routes={routes} /> : (
+          <main className="flex h-full flex-col items-center justify-center gap-1">
+            <h1 className="text-base font-semibold">Desk</h1>
+            {c.snapshot?.at && <p className="text-xs text-muted-fg">As of {clock(c.snapshot.at)}</p>}
+          </main>
+        )}
+      </Frame>
+      <Palette open={palette} setOpen={setPalette} snapshot={c.snapshot} routes={routes} go={go} recent={recent} />
+    </>
   );
 }
 
