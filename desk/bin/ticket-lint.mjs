@@ -101,6 +101,21 @@ export function withoutLines(text, drop) {
 }
 const WRITE = String.raw`(?:link(?:s|ed)?|block(?:s|ed)?|transition(?:s|ed)?|move[sd]?|assign(?:s|ed)?|label(?:s|l?ed)?|comment(?:s|ed)?|close[sd]?|reopen(?:s|ed)?|re-?parent(?:s|ed)?)`;
 const JIRA_VERB = new RegExp(`\\b(?:create|set|update|edit|write|add)\\b|\\b${WRITE}\\b`, 'i');
+// A criterion writes to a ticket it names only when the write word acts on it. After the key that is a
+// participle or a modal ("KAN-3 is linked to KAN-4", "KAN-3 should close"); a bare word there is a
+// noun, so "covered by the KAN-2289 'empty reads' block" only refers to the ticket. Before the key it
+// is a verb unless a determiner makes it a noun ("link KAN-3 to this ticket", not "the block in
+// KAN-3"). A field change names the field: "set KAN-3's status to Done", "KAN-3's status is set".
+const WRITTEN = String.raw`(?:linked|blocked|transitioned|moved|assigned|label(?:l)?ed|commented|closed|reopened|re-?parented)`;
+const DETERMINER = String.raw`\b(?:the|a|an|its|this|that|these|those|their|each|every|any|no)\s+`;
+const FIELD = String.raw`(?:status|priority|labels?|assignee|parent|resolution|fix ?versions?|sprint|components?|due date|summary|description)`;
+const SET = String.raw`(?:set|update[sd]?|change[sd]?|edit(?:s|ed)?|clear(?:s|ed)?)`;
+const writesKey = (key) => new RegExp([
+  `${key}\\W+(?:\\w+\\W+){0,4}?(?:${WRITTEN}|(?:should|must|will|shall)\\s+(?:be\\s+)?${WRITE})\\b`,
+  `(?<!${DETERMINER})\\b${WRITE}\\W+(?:\\w+\\W+){0,4}?${key}`,
+  `\\b${SET}\\s+(?:the\\s+)?(?:${key}['’]s\\s+${FIELD}|${FIELD}\\s+(?:of|on)\\s+${key})\\b`,
+  `${key}['’]s\\s+${FIELD}\\s+(?:is|are|was|gets?)\\s+${SET}\\b`,
+].join('|'), 'i');
 const PRODUCTION =/\b(?:in|on|against) (?:production|prod)\b|\bproduction (?:data|database|traffic|run|users|site)\b|\blive (?:site|traffic|users|customers|data|database|measurement|environment)\b/i;
 // A sentence that names production is a production run when it does something there, or when it is
 // the criterion's then-clause ("then p95 in production is under 300 ms" can only be met there);
@@ -224,7 +239,7 @@ export function lintTicket(t, { root, dir, ref } = {}) {
   }
 
   const key = keyPattern ? `(?:${keyPattern})` : null;
-  const nearKey = key && new RegExp(`${key}\\W+(?:\\w+\\W+){0,4}?${WRITE}\\b|\\b${WRITE}\\W+(?:\\w+\\W+){0,4}?${key}`, 'i');
+  const nearKey = key && writesKey(key);
   const crit = criteria?.lines ?? [];
   let inGiven = false;  // the lines so far opened a Given and its clause has not ended
   for (const [i, l] of crit.entries()) {

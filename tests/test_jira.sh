@@ -683,7 +683,7 @@ lint "$LD/sized.md"
 check "lint: a first-line Size counts as set" '[ $rc -eq 0 ]'
 lint "$LD/clean.md" Subtask
 check "lint: a subtask needs no Size (its parent is sized)" '[ $rc -eq 0 ]'
-for ac in 'then KAN-3 is linked to KAN-4' 'then the field is set in Jira' 'then the p95 is measured in production' 'then an operator restarts the service'; do
+for ac in 'then KAN-3 is linked to KAN-4' 'then link KAN-2289 to this ticket' "then set KAN-2289's status to Done" 'then the field is set in Jira' 'then the p95 is measured in production' 'then an operator restarts the service'; do
   clean | awk -v a="$ac" '{ print } /^1\. AC1/ { print "2. AC2: Given a filed ticket, when it is picked up, " a "." }' > "$LD/ac.md"
   lint "$LD/ac.md" customfield_10208=M
   check "lint: a criterion the worker cannot do ($ac) is blocking" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "^blocking: line [0-9]* is a criterion the worker cannot do"'
@@ -691,6 +691,10 @@ done
 clean | awk '{ print } /^1\. AC1/ { print "2. AC2: Given a live session, when the link is created, then it is read back." }' > "$LD/acok.md"
 lint "$LD/acok.md" customfield_10208=M
 check "lint: a criterion about link code, or a live session, is one the worker can do" '[ $rc -eq 0 ]'
+# #1891: SV-4820's AC2 named another ticket only as a reference, its write word a noun.
+clean | awk '{ print } /^1\. AC1/ { print "2. AC2: The zero-row case is already covered by the KAN-2289 '"'"'empty reads'"'"' block; don'"'"'t duplicate it." }' > "$LD/acref.md"
+lint "$LD/acref.md" customfield_10208=M
+check "#1891 AC1 lint: a ticket key named only as a reference is not a Jira write" '[ $rc -eq 0 ] && ! printf "%s\n" "$out" | grep -q "a Jira write"'
 acline(){ clean | awk -v a="$1" '{ print } /^1\. AC1/ { print "2. AC2: " a }' > "$LD/acq.md"; lint "$LD/acq.md" customfield_10208=M; }
 acline 'Given one shared server check, "is billing live?", when the account page loads, then it reads that one answer.'
 check "lint: a question mark only inside a quoted phrase is not an open question" '[ $rc -eq 0 ]'
