@@ -994,13 +994,15 @@ i=0; while kill -0 "$P4" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)
 check "DS-1202: with the driver gone and the batch idle, it is released" '[ ! -e "$KA" ] && ! kill -0 "$P4" 2>/dev/null'
 # A record whose pid is now another process's, as after a reboot: never signalled.
 karec(){ node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ pid: Number(process.argv[2]), started: process.argv[3], until: new Date(Date.now() + 3600e3).toISOString() }))' "$KA" "$1" "$2"; }
+# A pid's start time as desk reads it (leases.mjs startTimes).
+kastart(){ node --input-type=module -e "const { startTimes } = await import('$B/leases.mjs'); const { psRows } = await import('$B/ps-rows.mjs'); console.log(startTimes([Number(process.argv[1])], psRows).get(Number(process.argv[1])) ?? '')" "$1"; }
 /bin/sleep 60 & OTHER=$!
 "$T/fakes/held/caffeinate" 60 & OTHER2=$!
 sleep 0.3
-karec "$OTHER" "$(LC_ALL=C ps -o lstart= -p "$OTHER" | sed 's/^ *//; s/ *$//')"
+karec "$OTHER" "$(kastart "$OTHER")"
 queue true '{}' "$RUNNING"; verdict "$NOTHING"; out=$(tick); kawait; P5=$(ka pid)
 check "DS-1202 AC3: a recorded pid now running something other than caffeinate is not signalled; a fresh caffeinate is started" 'kill -0 "$OTHER" 2>/dev/null && [ -n "$P5" ] && [ "$P5" != "$OTHER" ] && kill -0 "$P5" 2>/dev/null'
-check "DS-1202 AC3: the record names the caffeinate's start time, as ps prints it" '[ "$(ka started)" = "$(LC_ALL=C ps -o lstart= -p "$P5" | sed "s/^ *//; s/ *$//")" ]'
+check "DS-1202 AC3: the record names the caffeinate's start time, as desk reads it" '[ -n "$(ka started)" ] && [ "$(ka started)" = "$(kastart "$P5")" ]'
 kill "$P5" 2>/dev/null
 karec "$OTHER2" "Thu Jan  1 00:00:00 1970"
 queue true '{}' "$DONE1"; verdict "$IDLE"; out=$(tick)
@@ -1011,7 +1013,12 @@ out=$(tick); : > "$T/pass.awake"
 printf '{"version":1,"batch":"b1","supervised":true,"approved":{},"tickets":{"A":{"key":"A","state":"done"},"C":{"key":"C","state":"triaged"}}}\n' > "$T/intake.admits"
 verdict "$NOTHING"; out=$(tick)
 check "DS-1202 AC4: when intake hands an idle batch tickets, the keep-awake is held before that batch's pass starts" '[ ! -e "$T/intake.admits" ] && [ "$(cat "$T/pass.awake")" = held ] && [ -n "$(ka pid)" ]'
-kill "$(ka pid)" 2>/dev/null; rm -f "$KA" "$T/pass.awake"
+kill "$(ka pid)" 2>/dev/null; rm -f "$KA"
+# An idle batch whose recheck falls due runs a pass, which may start a worker: the hold comes first.
+queue true '{}' '{"A":{"key":"A","state":"failed"}}'; verdict "$IDLE"; out=$(tick); out=$(tick)
+: > "$T/pass.awake"; backdate 600; out=$(DESK_IDLE_RECHECK_MS=300000 tick)
+check "DS-1202 AC4: an idle batch's recheck pass starts with the keep-awake held, and the idle round's end lets it go" '[ "$(cat "$T/pass.awake")" = held ] && [ ! -e "$KA" ]'
+rm -f "$KA" "$T/pass.awake"
 rm -f "$T/verdict.json"; verdict "$NOTHING"
 
 # ---- AC10: uninstall ----------------------------------------------------------------------------
