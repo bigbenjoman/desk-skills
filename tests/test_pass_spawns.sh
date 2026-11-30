@@ -190,7 +190,28 @@ check "issue-1780 AC2 the pass names the trust dialog and the command from the c
 check "issue-1780 AC2 the ticket is placed on this computer instead" '[ "$(field CW-0 start_place.where)" = "\"local\"" ]'
 check "issue-1642 AC2 the check writes nothing to the login .claude.json" '[ "$(cat "$HOME/.claude.json")" = "{\"projects\":{\"/elsewhere\":{\"hasTrustDialogAccepted\":true}}}" ]'
 q set CW-0 state=done session_id=null
+# A pin made for the trust gap says so (pinned=login-trust:<login>) and is cleared once the
+# login trusts the checkout, on a ticket that has not started; a pin with no reason, another reason, or
+# on a started ticket is left. Its own queue, so the cloud start it lets go ahead holds no slot below.
+export DESK_QUEUE="$T/queue-tp.json"
+q init tp; q set-batch concurrency=0
+cloud_ticket TP-1; node "$B/queue.mjs" local TP-1 --reason login-trust:default >/dev/null
+cloud_ticket TP-2; node "$B/queue.mjs" local TP-2 >/dev/null
+cloud_ticket TP-3; node "$B/queue.mjs" local TP-3 --reason render >/dev/null
+cloud_ticket TP-4; node "$B/queue.mjs" local TP-4 --reason login-trust:default >/dev/null
+q park TP-4 "which colour?"; q set TP-4 session_id=sess-tp4 'start_place={"where":"local","why":"untrusted"}'
+check "issue-1840 AC1 a trust-gap pin records its reason on the ticket" '[ "$(field TP-1 location)" = "\"local\"" ] && [ "$(field TP-1 pinned)" = "\"login-trust:default\"" ] && [ "$(field TP-2 pinned)" = null ]'
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1840 while the login has not trusted the checkout, the trust-gap pin stays" '[ "$(field TP-1 location)" = "\"local\"" ] && [ "$(field TP-1 pinned)" = "\"login-trust:default\"" ] && ! echo "$out" | grep -q "cloud trust:"'
 node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ projects: { [process.argv[2]]: { hasTrustDialogAccepted: true } } }))' "$HOME/.claude.json" "$CL_MAIN"
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1840 AC2 once the login trusts the checkout, the trust-gap pin on an unstarted ticket is cleared, so placement at start may send it to the cloud" '[ "$(field TP-1 location)" != "\"local\"" ] && [ "$(field TP-1 pinned)" = null ]'
+check "issue-1840 AC2 the pass says so in one line" '[ "$(echo "$out" | grep -c "cloud trust: claude default now trusts this checkout, so cleared the local pin it made on TP-1;")" -eq 1 ]'
+check "issue-1840 AC3 a pin with no reason, or another reason, is left" '[ "$(field TP-2 location)" = "\"local\"" ] && [ "$(field TP-3 location)" = "\"local\"" ] && [ "$(field TP-3 pinned)" = "\"render\"" ]'
+check "issue-1840 AC4 a started ticket keeps its location and its pin" '[ "$(field TP-4 location)" = "\"local\"" ] && [ "$(field TP-4 pinned)" = "\"login-trust:default\"" ] && [ "$(field TP-4 state)" = "\"parked\"" ]'
+node "$B/queue.mjs" set TP-2 location=auto >/dev/null; node "$B/queue.mjs" local TP-3 >/dev/null
+check "issue-1840 a location written without a reason drops the old one" '[ "$(field TP-3 pinned)" = null ] && [ "$(field TP-3 location)" = "\"local\"" ]'
+export DESK_QUEUE="$T/queue-cl.json"
 cloud_ticket CW-1
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-124 AC2 a cloud ticket starts as a cloud session, recorded running" '[ "$(field CW-1 state)" = "\"running\"" ] && [ "$(field CW-1 cloud.session)" = "\"session_01Vy49H7Z4T3CSgAhSxsuhqj\"" ]'

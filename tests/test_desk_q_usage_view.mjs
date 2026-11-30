@@ -513,6 +513,33 @@ L.done();
 for (const slug of ['acme__pr-ninja', 'acme__forewatt', 'acme__desk-skills']) { config(slug, false); rmSync(join(env.DESK_HOME, 'repos', slug), { recursive: true, force: true }); }
 config('acme__web', 'work@example.test');
 
+// ---- issue-1818 AC4: the default past a switch share below 100, short of its limit, with work the fallback.
+// solo and api follow the default and switch at 95%; the headline says which login new work starts on.
+const subsBefore = subsText();
+subscriptions([ROWS[0], ['claude', 'work', '~/.claude-logins/work', 'fallback'], ...ROWS.slice(2)]);
+const switchAt95 = (slug) => { const p = join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'); writeFileSync(p, `${readFileSync(p, 'utf8')}| Switch to the fallback login at % | \`95\` | \`95\` |\n`); };
+switchAt95('acme__solo');
+switchAt95('acme__api');
+// Each rewritten log is given an age of its own, so desk-q reads it again rather than its cached reading.
+claudeReading('personal', [0.31, at(24, 14, 5)], [0.96, at(27, 6, 0)], 2 * MIN);
+claudeReading('work', [0.20, at(24, 13, 20)], [0.30, at(26, 9, 0)], 2 * MIN);
+// The headline, from the line under the tabs to the blank line after it, its wrapped lines joined.
+const headline = (fr) => fr.slice(3, fr.indexOf('', 3)).join(' ');
+L = await usage();
+t('issue-1818 AC4 the default past the switch: the headline says new work starts on the fallback', headline(L.frame()),
+  'me@example.test, the default, is at 96% of its weekly limit, past the switch to the fallback at 95%. New work of the repos following it starts on work@example.test, the fallback, until it resets.');
+L.done();
+claudeReading('work', [0.20, at(24, 13, 20)], [0.97, at(26, 9, 0)], 3 * MIN);
+L = await usage();
+t('issue-1818 AC4 the fallback past the switch too: the headline says new work stays on the default', headline(L.frame()),
+  'me@example.test, the default, is at 96% of its weekly limit, past the switch to the fallback at 95%. New work stays on it, as the fallback has no room to take it.');
+L.done();
+writeFileSync(env.DESK_SUBSCRIPTIONS, subsBefore);
+repo();
+config('acme__api');
+claudeReading('personal', [0.31, at(24, 14, 5)], [0.61, at(27, 6, 0)]);
+claudeReading('work', [0.58, at(24, 13, 20)], [0.72, at(26, 9, 0)]);
+
 // ---- DS-472 AC5: a Codex plan with no 5-hour window
 codexReading(join(H, '.codex'), null, [27, at(26, 9, 0)], 'prolite');
 const W = await usage();

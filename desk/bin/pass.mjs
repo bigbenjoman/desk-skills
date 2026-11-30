@@ -386,6 +386,7 @@ import {
 import {
   defaultFull,
   fallbackCall,
+  fallbackPast,
 } from './fallback-login.mjs';
 import {
   latestPrFindings,
@@ -726,6 +727,7 @@ import {
   failedField,
   fixTryQuote,
   fromCloudPr,
+  frontWaitsPass,
   gateListsOf,
   isSpineOf,
   linksLine,
@@ -749,6 +751,9 @@ import {
   startsInCloud,
   startsSoon as startsSoonOf,
   subscriptionOffWrite,
+  trustPinClearHolds,
+  trustPinReason,
+  trustPinned,
   tryNo,
   tryWhat,
   verdictHandle,
@@ -1406,7 +1411,13 @@ const loginReading = (login, recent) => newestReading({ files: [loginProbeLog(us
 // while the default is full (fallback-login.mjs), and on the default once it has room. The switch is
 // kept in the queue's login_fallback, with the limit it was for, so it holds until that limit lifts.
 const FALLBACK_LOGIN = !INHERITS && DEFAULT_LOGIN ? REPO_SUB.fallback ?? null : null;
+// The share of a window at which the switch happens (config §3b "Switch to the fallback login at %").
+const SWITCH_AT = FALLBACK_LOGIN ? E.fallbackAt() : { pct: 100, bad: null };
+if (SWITCH_AT.bad) report.waits.push(`fallback login: ${SWITCH_AT.bad}`);
 let FALLBACK_CHECK = null;
+// `login`'s first-run prompts still to answer for this checkout, from its .claude.json, as
+// { why, fix }, or null with none (or no login).
+const cloudUntrusted = (login) => (login ? untrustedRepos(login, [{ checkout: MAIN }])[0] : null) ?? null;
 const FALLBACK = (() => {
   const record = queue().login_fallback ?? null;
   if (!FALLBACK_LOGIN) return fallbackCall({ fallback: null, record });
@@ -1420,23 +1431,28 @@ const FALLBACK = (() => {
   let reading = loginReading(DEFAULT_LOGIN);
   // While new work runs on the fallback no worker starts on the default, so only a probe reads it again.
   if (record && !hold && probeDue({ running: 0, reading, now: Date.now() }) && probeOnce(DEFAULT_LOGIN).ok) reading = loginReading(DEFAULT_LOGIN);
-  const full = defaultFull({ hold, reading, pace: usagePace({ usage: reading.seven_day }) });
-  return fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable: full.full ? fallbackUsable() : null, record });
+  const full = defaultFull({ hold, reading, pace: usagePace({ usage: reading.seven_day }), at: SWITCH_AT.pct });
+  return fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable: full.full ? fallbackUsable(full) : null, record });
 })();
 // Why the fallback login cannot take new work, or null (fallbackCall's `usable`). A fallback signed in to
-// the default's own account shares its limits, so it has no room to give.
-function fallbackUsable() {
+// the default's own account shares its limits, so it has no room to give, and one at or past the switch
+// share itself would only be switched away from. `full` is defaultFull's answer: where the default only
+// reached the switch share (`full.share`) and so still has room, a fallback with first-run prompts
+// unanswered for this checkout takes no work either, as its workers would stall on them.
+function fallbackUsable(full = null) {
   FALLBACK_CHECK = checkLogin(FALLBACK_LOGIN);
   const no = loginUnusable(FALLBACK_LOGIN, FALLBACK_CHECK);
   const live = liveEmail(FALLBACK_CHECK);
   const sameAccount = !no && live && live === (DEFAULT_LOGIN.account ?? liveEmail(checkLogin(DEFAULT_LOGIN)));
   return no?.kind === 'signed out' ? `is signed out (sign it in, in another terminal: ${signInCommand(FALLBACK_LOGIN)})`
     : no ? `is signed in to ${no.live} instead of ${FALLBACK_LOGIN.account}`
-      : sameAccount ? `is signed in to ${live}, the default's own account, so it shares the default's limits` : null;
+      : sameAccount ? `is signed in to ${live}, the default's own account, so it shares the default's limits`
+        : untrustedAtShare(full) ?? fallbackPast({ reading: loginReading(FALLBACK_LOGIN), at: SWITCH_AT.pct });
 }
-// `login`'s first-run prompts still to answer for this checkout, from its .claude.json, as
-// { why, fix }, or null with none (or no login).
-const cloudUntrusted = (login) => (login ? untrustedRepos(login, [{ checkout: MAIN }])[0] : null) ?? null;
+function untrustedAtShare(full) {
+  const gap = full?.share ? cloudUntrusted(FALLBACK_LOGIN) : null;
+  return gap ? `has not answered ${gap.names} for this checkout (run this once in a terminal: ${gap.fix})` : null;
+}
 // What fallbackCall decided, said and kept in the queue's login_fallback. A move to the fallback says
 // what that login has still to answer for this checkout.
 function recordFallback(call) {
@@ -3885,6 +3901,43 @@ runSteps({
       apply: (a) => applyFix(resumeOf(a.key).t, a.pr, a.head, a.call, { requeue: a.parked, fields: { handoff: null, handoff_stage: null }, instead: `${a.parked ? 'finishing' : 'resuming at'} Stage 7` }) === 'requeued',
     },
   });
+}
+
+// ---- trust pins ----------------------------------------------------------
+// A pin to this computer made because the login cloud sessions start on had not trusted this checkout
+// carries `pinned: login-trust:<login>` (queue.mjs local <KEY> --reason login-trust:<login>). Once that
+// login trusts it (logins.mjs untrustedRepos, the check `desk-env logins check` runs), every such pin
+// on a ticket that has not started is cleared (location=auto), and the pass says so in one line. A pin
+// with no reason or another one is left, and so is a ticket that has started: running, finished, or
+// one with a session, a cloud record or a start placement (a requeued ticket keeps its place).
+{
+  const reason = trustPinReason(DEFAULT_LOGIN);
+  const pins = reason ? Object.values(queue().tickets).filter((t) => trustPinned(t, reason)) : [];
+  if (pins.length && !cloudUntrusted(DEFAULT_LOGIN)) {
+    // Each clear holds only while the ticket is still that pin, unstarted (pass/shared.mjs
+    // trustPinClearHolds), now and under the lock; it is written at once, so the line names only the
+    // pins the write cleared, and says which were left because another writer changed them first.
+    let cleared = pins.map((t) => t.key); let left = [];
+    if (!DRY) {
+      const applied = [];
+      for (const k of cleared) {
+        const args = ['set', k, 'location=auto', 'pinned=null'];
+        const w = QW.apply(args, { when: trustPinClearHolds(reason) });
+        if (!w.ok) report.failed.push(refusedLine(args, 'not recorded', w.why));
+        else if (w.skipped) left.push(k);
+        else applied.push(k);
+      }
+      const f = applied.length ? flushQueue() : null;
+      cleared = f?.ok ? applied.filter((k) => !f.skipped.includes(k)) : [];
+      left = [...left, ...(f?.ok ? applied.filter((k) => f.skipped.includes(k)) : [])];
+    }
+    const s = (n) => (n === 1 ? '' : 's');
+    const parts = [
+      ...(cleared.length ? [`${DRY ? 'would clear' : 'cleared'} the local pin${s(cleared.length)} it made on ${cleared.join(', ')}; placement at start decides where ${cleared.length === 1 ? 'it runs' : 'they run'}`] : []),
+      ...(left.length ? [`left the pin${s(left.length)} on ${left.join(', ')}, changed by another writer since this pass read ${left.length === 1 ? 'it' : 'them'}`] : []),
+    ];
+    if (parts.length) report.advanced.push(`cloud trust: claude ${DEFAULT_LOGIN.name} now trusts this checkout, so ${parts.join('; ')}`);
+  }
 }
 
 // ---- spawn ---------------------------------------------------------------
@@ -6997,8 +7050,17 @@ const capHolder = localNow.length + (baseFixLive ? 1 : 0) >= concurrency ? null
 const slotHolders = [...localNow, ...(baseFixLive ? ['the base conflict fix'] : []), ...(capHolder ? [capHolder] : [])];
 const slotsAllStarted = localNow.length - loopFrom.running >= attempts - loopFrom.attempts;
 const slotsHeld = slotStopAt != null && slotsAllStarted && (capHolder != null || localNow.length + (baseFixLive ? 1 : 0) >= concurrency);
-const SLOT_HELD = !slotsHeld || spawnHeld || lowMemory || MAINT.hold || repoUnlocked ? {}
+// A hold on every spawn is its own report, so a stop on slots under one holds nothing for a slot.
+const everyHeld = !!(spawnHeld || lowMemory || MAINT.hold || repoUnlocked);
+const SLOT_HELD = !slotsHeld || everyHeld ? {}
   : Object.fromEntries(spawnable.slice(slotStopAt).filter(toHandoff).map((t) => [t.key, slotHolders]));
+// A fronted start counts the passes in a row it was held for a free local slot (`front_waits`), which
+// the eligibility order reads to put it ahead of pending resumes and handoffs (pass/shared.mjs).
+if (!DRY) {
+  const front = frontWaitsPass(fresh.tickets, { spawnable, slotStopAt, slotsHeld, everyHeld, running: runningKeys, tried: startedNow, holders: andList(slotHolders) });
+  for (const w of front.writes) q('set', w.key, ...w.sets);
+  report.waits.push(...front.lines);
+}
 const LOCK_HELD = lockHeldLine({ gate: LOCK_QUEUE, held: lockQueueHeld, running: localNow.length, concurrency });
 if (LOCK_HELD) report[LOCK_HELD.stall ? 'stalled' : 'waits'].push(LOCK_HELD.line);
 // A worktree held at an earlier pass and not this one: dropped once it is clean, or the ticket has
