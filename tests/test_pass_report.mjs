@@ -1,6 +1,7 @@
 // suite: pass phase: report (base drift, the report's lines, the groups and the verdict)
 // layer: L1
-import { driftCandidates, decideDrift, decideReportOpening, blockedOf, decidePutOffRefresh, decideReportLines, decideGroups, verdictOf, decideVerdict, decideVerdictLines, holdOf, heldText, lockHeldLine, crashVerdict, mergeGaps, mergeGapLine } from '../desk/bin/pass/report.mjs';
+import { driftCandidates, decideDrift, decideReportOpening, blockedOf, decidePutOffRefresh, decideReportLines, decideGroups, verdictOf, decideVerdict, decideVerdictLines, holdOf, heldText, lockHeldLine, crashVerdict, mergeGaps, mergeGapLine, heldRoots, whyIdle, unexplainedFinding } from '../desk/bin/pass/report.mjs';
+import { parseFinding, findingEntry } from '../desk/bin/desk-findings.mjs';
 import { hoursMs } from '../desk/bin/claims.mjs';
 import { agedPark, leftToPass } from '../desk/bin/batch-state.mjs';
 import { lockGate, lockQueue } from '../desk/bin/suite-wait.mjs';
@@ -454,6 +455,37 @@ const vsnap = (tickets, fields = {}) => {
   t('DS-899 AC4 but names a later merge of it with its PR missing',
     mergeGapLine([{ key: 'A', merge: { ...merge(null), at: '2026-11-22T09:00:00.000Z' } }], mergeGaps(kept)),
     'merges: 1 recorded with the PR missing (A): queue.mjs merged was run with no --pr, so the merge names no PR');
+}
+
+// ---- DS-1132: NOTIFY counts held roots, and a pass with eligible work says why it is idle
+{
+  const held = (key, by) => ({ key, state: 'parked', park: { question: `${HELD_PREFIX}: behind ${by}` }, held_by: by });
+  const s = vsnap([
+    { key: 'R-1', state: 'parked', park: { question: 'Which copy?' } },
+    held('H-1', 'R-1'), held('H-2', 'R-1'), held('H-3', 'H-2'),
+    { key: 'Q-1', state: 'parked', park: { question: 'Which price?' } },
+  ]);
+  t('DS-1132 AC1 three tickets held behind one root count as one root holding three', lines(decideVerdict(s))[0],
+    'NOTIFY: 2 item(s) need you, holding 3 ticket(s) — R-1 (holding 3), Q-1');
+  t('DS-1132 AC1 heldRoots names each root once, with the held tickets behind it',
+    j(heldRoots(s.queue, ['R-1', 'Q-1', 'R-1']).map((r) => [r.key, [...r.behind].sort()])), j([['R-1', ['H-1', 'H-2', 'H-3']], ['Q-1', []]]));
+}
+{
+  const base = { spawned: 0, unspawned: ['A', 'B', 'C', 'D', 'E', 'F'], hold: null, priority: { A: 'Z' }, archive: ['B'], lockQueue: ['C'],
+    said: ['D: WORKTREE IN USE — pushing, so no worker was spawned'], slotted: ['E'], running: 2, concurrency: 2 };
+  const w = whyIdle(base);
+  t('DS-1132 AC2 eligible work and no spawn: the why-idle line names each ticket\'s reason', w.line,
+    'why idle: 6 eligible ticket(s) spawned nothing — A: behind Z by priority; B: waiting for the person to archive its cloud PR\'s session; ' +
+    'C: held by the test lock queue; D: its own line above says why; E: every slot is taken: 2 worker(s) running against the batch\'s cap of 2; F: no reason recorded');
+  t('DS-1132 AC3 a held ticket with no recorded reason is returned to be logged', j(w.unexplained), j(['F']));
+  const f = unexplainedFinding(w.unexplained);
+  t('DS-1132 AC3 its desk finding reads as a DESK_FINDING does, and is the same for the same tickets',
+    j([parseFinding(j(f)).ok, findingEntry({ finding: f, source: 'pass' }).id === findingEntry({ finding: unexplainedFinding(['F']), source: 'pass', at: 'later' }).id]), '[true,true]');
+  const memory = holdOf({ spawned: 0, eligible: 1, lowMemory: true, availGB: 2, minAvailGB: 4, machine: { room: 1 }, repo: { room: 1 }, concurrency: 2 });
+  t('DS-1132 AC2 a hold on every spawn is the reason, said in its own words', whyIdle({ ...base, hold: memory }).line,
+    'why idle: 6 eligible ticket(s) spawned nothing — memory: 2.0G available, under the 4G spawn gate');
+  t('DS-1132 AC2 so is the usage limit met mid-pass', j(whyIdle({ ...base, usage: true })), j({ line: 'why idle: 6 eligible ticket(s) spawned nothing — the usage limit was met this pass', unexplained: [] }));
+  t('DS-1132 a pass that spawned, or left nothing eligible unstarted, has no why-idle line', j([whyIdle({ ...base, spawned: 1 }), whyIdle({ ...base, unspawned: [] })]), '[null,null]');
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

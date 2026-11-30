@@ -722,7 +722,9 @@ import {
   mergeGaps,
   rebuiltLine,
   recordLine,
+  unexplainedFinding,
   verdictOf,
+  whyIdle,
 } from './pass/report.mjs';
 import {
   runPhase,
@@ -9651,6 +9653,27 @@ const HOLD = holdOf({
   bins: { queue: join(SHOWN_BIN, 'queue.mjs'), pass: join(SHOWN_BIN, 'pass.mjs') },
 });
 const heldWhy = heldText(HOLD);
+// Eligible work and no spawn: the why-idle line names what kept each ticket waiting, and a ticket
+// nothing accounts for is logged as a desk finding.
+{
+  const idleWhy = whyIdle({
+    spawned: report.spawned.length, unspawned: eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged').map((r) => r.key),
+    hold: HOLD, usage: !!(USAGE_HOLD || usageStop), mem: memStop, priority: priorityHeld,
+    archive: eligible.filter((r) => archiveWaitOf(r)).map((r) => r.key), lockQueue: lockQueueHeld,
+    slotted: slotStopAt == null ? [] : spawnable.slice(slotStopAt).map((r) => r.key),
+    said: [...report.waiting, ...report.waits], running: Object.values(qEnd.tickets).filter(runningHere).length, concurrency,
+  });
+  if (idleWhy) {
+    let logged = '';
+    if (idleWhy.unexplained.length && !DRY) {
+      try {
+        const fresh = addFindings([findingEntry({ finding: unexplainedFinding(idleWhy.unexplained), source: 'pass' })], STATE);
+        logged = fresh.length ? ' (logged as a desk finding)' : ' (logged as a desk finding already)';
+      } catch (e) { logged = ` (not logged as a desk finding: ${String(e?.message ?? e).split('\n')[0]})`; }
+    }
+    lines.push(`${idleWhy.line}${logged}`);
+  }
+}
 const heldEnd = Object.values(qEnd.tickets).filter(isHeld).map((t) => t.key);
 const mergedEnd = Object.values(qEnd.tickets).filter((t) => t.merged_at).map((t) => t.key);
 const mergeGapsEnd = mergeGaps(Object.values(qEnd.tickets));
