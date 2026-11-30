@@ -549,7 +549,8 @@ export function Workers({ path, go, snapshot, get = (u, o) => fetch(u, o), Event
   if (name && key) {
     const repo = (snapshot?.repos ?? []).find((r) => r.name === name);
     if (!repo) return <p className="p-5 text-sm text-muted-fg">No repo named {name} is set up in desk.</p>;
-    return <WorkerLive slug={repo.slug} repo={name} ticket={key} get={get} go={go} Events={Events} workers={read} />;
+    // Keyed by worker, so another worker's live view starts with none of this one's rounds or reads.
+    return <WorkerLive key={`${repo.slug}/${key}`} slug={repo.slug} repo={name} ticket={key} get={get} go={go} Events={Events} workers={read} />;
   }
   return <Grid read={read} snapshot={snapshot} go={go} Events={Events} />;
 }

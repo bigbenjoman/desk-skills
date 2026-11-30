@@ -228,6 +228,26 @@ describe('a worker\'s live view', () => {
     expect(await screen.findByText('/w/round-one.mjs')).toBeTruthy();
   });
 
+  it('AC9: opening another worker shows none of the last one\'s earlier rounds, and reads its own from the server', async () => {
+    const two = { workers: [worker('DS-676', { fix_try: 1 }), worker('DS-677', { fix_try: 1 })], ready: [], next_pass_at: null };
+    const s = server(two, { [`/api/repos/${SLUG}/tickets/DS-676/rounds/1`]: { round: 1, events: [tool('t0', 'Read', '/w/676-round-one.mjs')] },
+      [`/api/repos/${SLUG}/tickets/DS-677/rounds/1`]: { round: 1, events: [tool('u0', 'Read', '/w/677-round-one.mjs')] } });
+    const view = (key) => <Workers path={`/workers/desk-skills/${key}`} go={vi.fn()} snapshot={SNAP} get={s.get} Events={s.Events} />;
+    const divider = () => [...document.querySelectorAll('[data-marker]')].find((d) => d.textContent.startsWith('Round 2'));
+    const { rerender } = render(view('DS-676'));
+    await screen.findByText('Reading its log…');
+    backfill(s, [{ kind: 'rotated', round: 2, at: at(11, 20) }, tool('t1', 'Read', '/w/676-round-two.mjs')], { round: 2 });
+    await act(async () => { fireEvent.click(within(divider()).getByRole('button', { name: 'Show round 1' })); });
+    expect(await screen.findByText('/w/676-round-one.mjs')).toBeTruthy();
+    rerender(view('DS-677'));
+    await screen.findByText('Reading its log…');
+    s.send('backfill', { key: `${SLUG}/DS-677`, round: 2, log_at: iso(4000), events: [{ kind: 'rotated', round: 2, at: at(11, 20) }, tool('u1', 'Read', '/w/677-round-two.mjs')] });
+    expect(screen.queryByText('/w/676-round-one.mjs')).toBeNull();
+    await act(async () => { fireEvent.click(within(divider()).getByRole('button', { name: 'Show round 1' })); });
+    expect(await screen.findByText('/w/677-round-one.mjs')).toBeTruthy();
+    expect(screen.queryByText('/w/676-round-one.mjs')).toBeNull();
+  });
+
   it('AC9: a log rotated to a new round shows the round\'s divider, and Show round 1 shows the round before', async () => {
     const s = focused({ workers: [worker('DS-676', { fix_try: 1 })], ready: [], next_pass_at: null });
     await screen.findByText('Reading its log…');

@@ -909,7 +909,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return { r: held[0] };
   }
   // The id a batch's running base conflict fix runs as, its log's name (desk-env baseFixKey), or null.
-  const baseFixOf = (r) => (r.q?.base_fix?.running ? E.baseFixKey(r.q.base ?? 'base') : null);
+  // Running as desk-q-model counts it (baseFixes): its session still live where the registry is read.
+  const baseFixOf = (r) => (r.q?.base_fix?.running && (r.baseFixLive ?? true) ? E.baseFixKey(r.q.base ?? 'base') : null);
   // The batch of `slug` whose worker log `key` is: the one holding the ticket, or the one whose base fix
   // it is, running or finished, as its log stays readable once the pass clears it. -> { r } with a
   // state folder, or { refuse }.
