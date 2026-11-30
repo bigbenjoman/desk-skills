@@ -167,8 +167,12 @@ const THAT_BE = String.raw`(?:that|this)(?:['’]s|\s+(?:is|was|has))\s+(?:been\
 // Another participle joined after it is part of the clause ("once approved and merged, it ships"), and
 // the clause must end after it ("once approved and tested builds ship" describes the builds).
 const CLAUSE_END = String.raw`(?:\s+(?:and|or)\s+[^\s.,;:!?]+)?(?=\s*(?:$|[.,;:!?)]|(?:by|then|before|so|it|they)\b))`;
-const WAITS_ON = String.raw`(?:wait(?:s|ing)?\s+(?:on|for)|awaiting|needs?|requires?)\s+`;
-const WAITS_ON_SIGN_OFF = new RegExp(String.raw`\b(?:(?:until|till|once)\s+(?:${WORDS_TO}(?:gives?\s+${WORDS_TO})?${SIGN_OFF}|(?:${SUBJECT}${BE}|${THAT_BE})${SIGNED_OFF}|${SIGNED_OFF}${CLAUSE_END})|${WAITS_ON}${WORDS_TO}${SIGN_OFF}|(?:${WAITS_ON}${SUBJECT}|wait(?:s|ing)?\s+)${TO_BE}${SIGNED_OFF})`, 'i');
+// Pending and blocked on wait too ("pending the owner's sign-off", as desk-config's product-calls row
+// words it, "blocked on Ben's approval"), and so does a sign-off said to be pending after it ("Ben's
+// sign-off is still pending"), unless no, not or without comes shortly before ("no approval pending").
+const WAITS_ON = String.raw`(?:wait(?:s|ing)?\s+(?:on|for)|awaiting|needs?|requires?|(?:blocked\s+)?pending|blocked\s+(?:on|by))\s+`;
+const PENDING = String.raw`(?<!\b(?:no|not|without)\s+(?:[^\s.,;:!?]+\s+){0,2})${SIGN_OFF}\s+(?:(?:is|are)\s+)?(?:still\s+)?(?:pending|outstanding)\b`;
+const WAITS_ON_SIGN_OFF = new RegExp(String.raw`\b(?:(?:until|till|once)\s+(?:${WORDS_TO}(?:gives?\s+${WORDS_TO})?${SIGN_OFF}|(?:${SUBJECT}${BE}|${THAT_BE})${SIGNED_OFF}|${SIGNED_OFF}${CLAUSE_END})|${WAITS_ON}${WORDS_TO}${SIGN_OFF}|(?:${WAITS_ON}${SUBJECT}|wait(?:s|ing)?\s+)${TO_BE}${SIGNED_OFF}|${PENDING})`, 'i');
 const waitsOnSignOff = (q) => WAITS_ON_SIGN_OFF.test(String(q ?? ''));
 export function transientClear(question, now) {
   const q = String(question ?? '');

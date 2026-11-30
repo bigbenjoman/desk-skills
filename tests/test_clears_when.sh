@@ -537,12 +537,18 @@ console.log(process.argv.slice(1).map((q) => personClears(c, q)).join('|'));
   "Needs to be reviewed and signed off by Ben." "Waiting until Ben signs the revised script off." \
   "Parked until reviewed and approved builds ship." "Waits until we sign up and kick off the run" \
   "Retry once approved and tested builds are published." "Once approved and merged, it ships" \
-  "Waiting on Ben approving PR #995 before it merges.")
+  "Waiting on Ben approving PR #995 before it merges." \
+  "Parked pending the owner's sign-off." "Blocked pending approval of the script" "Blocked on Ben's sign-off" \
+  "Ben's sign-off is still pending" \
+  "PR #995 is pending; no sign-off needed" "No approval pending: waiting on the check" \
+  "Blocked pending the approved PR #995 to merge" "The merge is pending without a sign-off pending")
 check "#1540 a park waiting on a sign-off or approval is the person's, whatever check it waits on" '[ "$(cut -d"|" -f1-5 <<< "$r")" = "true|true|true|true|true" ] && [ "$(cut -d"|" -f14-25 <<< "$r")" = "true|true|true|true|true|true|true|true|true|true|true|true" ]'
 check "#1540 a contraction onto a relative or a possessive is not a wait on an approval" '[ "$(cut -d"|" -f26,27 <<< "$r")" = "false|false" ]'
 check "#1540 a bare participle straight after until or once is a wait only where it ends its clause" '[ "$(cut -d"|" -f28-31 <<< "$r")" = "false|false|true|true" ] && [ "$(cut -d"|" -f36-39 <<< "$r")" = "false|false|false|true" ]'
 check "#1540 a participle joined to another, or a sign-off around a longer object, is still a wait on the person" '[ "$(cut -d"|" -f32-35 <<< "$r")" = "true|true|true|true" ]'
 check "#1540 a wait on someone approving it is the person's" '[ "$(cut -d"|" -f40 <<< "$r")" = "true" ]'
+check "#1540 a sign-off pending, or one a park is blocked on, is the person's" '[ "$(cut -d"|" -f41-44 <<< "$r")" = "true|true|true|true" ]'
+check "#1540 pending beside a sign-off none is needed for, or an approved PR, still settles by script" '[ "$(cut -d"|" -f45-48 <<< "$r")" = "false|false|false|false" ]'
 check "#1540 a park that only mentions an approval, or says none is needed, still settles by script" '[ "$(cut -d"|" -f6-9 <<< "$r")" = "false|false|false|false" ]'
 check "#1540 approved or signed off as an adjective after a waits-on word does not make the park the person's" '[ "$(cut -d"|" -f10-13 <<< "$r")" = "false|false|false|false" ]'
 check "DS-807 the pass still checks the person's file, and leaves the park while it is not there" '[ "$(field FP-1 state)" = "\"parked\"" ]'
