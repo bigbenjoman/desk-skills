@@ -681,8 +681,16 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1919 AC2 a try still running is not failed, so it is not given back', j(given(refunds([[spent({ t: { fix: { kind: 'checks', try: 2, at: at('11:00') } } }), redPr()]], [BASE]))), j(['1 base red']));
   t('issue-1919 AC2 a stuck ticket stays the person\'s: nothing is given back', refunds([[spent({ t: { stuck: { why: 'still red after 2 fix tries' } } }), redPr()]], [BASE]).length, 0);
   t('issue-1919 AC2 a PR now green needs no try: its last try is not given back', j(given(refunds([[spent(), pr([ok('tests')])]], [BASE]))), j(['1 base red']));
-  const already = tk({ fix_tries: [...tries2().map((x) => ({ ...x, refunded: at('11:59'), refunded_why: 'base red' })), { try: 1, head: 'd'.repeat(40), kind: 'checks', at: at('11:40') }, { try: 2, head: 'e'.repeat(40), kind: 'checks', at: at('11:50') }] });
-  t('issue-1919 AC2 at most two tries a ticket are given back, so a long red base buys no endless tries', refunds([[already, redPr()]], [BASE]).length, 0);
+  // No cap: tries already given back leave every later try failed so to be given back too (AC2 as worded).
+  const later = [{ try: 1, head: 'd'.repeat(40), kind: 'checks', what: 'red: Lint', at: at('11:40'), finished: at('11:45') }, { try: 2, head: 'e'.repeat(40), kind: 'checks', what: 'red: Lint', at: at('11:50') }];
+  const laterFix = { kind: 'checks', try: 2, of: 2, at: at('11:50'), finished: at('11:55') };
+  const already = tk({ fix_tries: [...tries2().map((x) => ({ ...x, refunded: at('11:59'), refunded_why: 'base red' })), ...later], fix: laterFix });
+  const again = refunds([[already, redPr()]], [BASE]);
+  t('issue-1919 AC2 tries already given back do not stop later ones failed so being given back', j(again.filter((a) => a.type === 'refund').flatMap((a) => a.tries.map((x, i) => (x.refunded === at('12:00') ? i : null)).filter((i) => i !== null))), j([2, 3]));
+  t('issue-1919 AC2 and the ones given back before are kept as they were', j(again.find((a) => a.type === 'refund')?.tries.slice(0, 2).map((x) => x.refunded)), j([at('11:59'), at('11:59')]));
+  t('issue-1919 AC2 control: the same tries with none given back before are both given back', j(given(refunds([[tk({ fix_tries: later, fix: laterFix }), redPr()]], [BASE]))), j(['1 base red', '2 base red']));
+  // A disk-full spell opens at the pass that first sees it, the same pass that stamps the try's finish.
+  t('issue-1919 AC2 a spell opened at the pass that stamped the try\'s finish gives it back', j(given(refunds([[spent(), redPr()]], [{ cond: 'disk full', from: at('11:30'), to: null }]))), j(['2 disk full']));
   const dry = refunds([[spent(), redPr()]], [BASE], { dry: true });
   t('issue-1919 AC2 a dry run writes nothing and says it would', j([types(dry).includes('refund'), lines(dry)[0].startsWith('fix tries: (dry run) would give back fix try 1 of 2')]), j([false, true]));
   t('issue-1919 AC2 the step starts no process and writes nothing itself', j(withNoIo(() => types(refunds([[spent(), redPr()]], [BASE]))).calls), '[]');

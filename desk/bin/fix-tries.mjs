@@ -323,10 +323,12 @@ export function hostSpells(was, full, now, since = null) {
 // worker's finish (`finished` on the try, stamped by withFinish when the next try is written, else the
 // ticket's `fix` for the last), overlaps a spell of a condition that could fail it: a red base fails a
 // red-checks try, a reviewer down a review or feedback try, a full disk any try. A try with no finish
-// recorded is not given back. A stuck ticket is the person's, so nothing is given back on it, and at
-// most REFUNDS_MAX tries a ticket are, so a base red for days does not buy endless tries.
+// recorded is not given back. A spell a pass opened as it first saw the condition may open at the very
+// pass that stamped the try's finish, so a spell from its finish on overlaps it. A stuck ticket is the
+// person's, so nothing is given back on it. No cap: each try failed so is given back, and what keeps a
+// long spell from buying endless tries is the hold each condition puts on new ones (the disk freeze, a
+// ticket's held base_red, the outage hold), not a count.
 // -> [{ index (in fix_tries), cond, spell }]
-const REFUNDS_MAX = FIX_TRIES_MAX;
 const FAILS = {
   'base red': (kind) => !kind || kind === 'checks',
   'reviewer outage': (kind) => kind === 'review' || kind === 'feedback',
@@ -339,18 +341,16 @@ export function refundsFor(t, spells, { now, needsFix }) {
   // The ticket's own red base counts only while it holds the ticket's tries (failure-class.mjs keptHold).
   const own = t.base_red?.held === true && t.base_red.checks?.length && t.base_red.since ? [{ cond: 'base red', from: t.base_red.since, to: null }] : [];
   const all = [...(spells ?? []), ...own].filter((p) => FAILS[p.cond] && Number.isFinite(ms(p.from)));
-  let left = REFUNDS_MAX - done.filter((x) => x.refunded).length;
   const out = [];
   done.forEach((x, i) => {
-    if (left <= 0 || ownCount(x) || !Number.isFinite(ms(x.at))) return;
+    if (ownCount(x) || !Number.isFinite(ms(x.at))) return;
     const last = i === done.length - 1;
     if (last && !needsFix) return;
     const end = x.finished ? ms(x.finished) : last && workerFinished(t.fix) && t.fix.at === x.at ? ms(t.fix.finished) : NaN;
     if (!Number.isFinite(end)) return;
-    const spell = all.find((p) => FAILS[p.cond](x.kind) && ms(p.from) < end && (p.to == null ? now : ms(p.to)) > ms(x.at));
+    const spell = all.find((p) => FAILS[p.cond](x.kind) && ms(p.from) <= end && (p.to == null ? now : ms(p.to)) > ms(x.at));
     if (!spell) return;
     out.push({ index: i, cond: spell.cond, spell });
-    left -= 1;
   });
   return out;
 }
