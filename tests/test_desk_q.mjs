@@ -3111,7 +3111,7 @@ t('a 30-ticket transitively held chain waits behind its running head', denseStat
 // ---- DS-1005: a park whose question asks the person for a host-side step, on a file only that step
 // makes, needs them even where the file was recorded without the person flag; a self-clearing one waits.
 const q1005 = 'DS-722\'s desk app needs its npm packages installed to make /w/DS-722/desk/ui/package-lock.json, and npm is refused to workers because §4 Package manager is none. Please run `npm install` in /w/DS-722/desk/ui (the next worker commits the lockfile and runs the tests). Not reached: the push, the draft PR.';
-const park1005 = (question, clears_when) => ({ state: 'parked', park: { question, since: '2026-11-25T09:00:00Z', clears_when } });
+const park1005 = (question, clears_when) => ({ state: 'parked', park: { question, since: new Date(Date.now() - 3600e3).toISOString(), clears_when } });
 const st1005 = (x) => Q.shownState({ tickets: { X: { key: 'X', ...x } } }, { key: 'X', ...x });
 const lock1005 = { kind: 'file-exists', root: 'worktree', path: 'desk/ui/package-lock.json' };
 t('DS-1005 AC1 a park asking the person for a step, on a file no pass makes, needs them though stored without the person flag',
@@ -3141,6 +3141,11 @@ t('DS-1005 AC1 an ask saying when you take it, once you pass the review, still n
 t('DS-1005 AC1 so does one stored with it', st1005(park1005(q1005, { ...lock1005, person: true })), 'needs');
 t('DS-1005 AC1 negative: a file the question leaves to a script still waits',
   st1005(park1005('waiting on the recall capture to write $DESK_STATE/fixtures/X/meet.json', { kind: 'file-exists', root: 'state', path: 'fixtures/X/meet.json' })), 'waiting');
+{
+  const stale = { ...park1005('waiting on the recall capture to write $DESK_STATE/fixtures/X/meet.json', { kind: 'file-exists', root: 'state', path: 'fixtures/X/meet.json' }) };
+  stale.park.since = new Date(Date.now() - 30 * 3600e3).toISOString();
+  t('DS-1095 AC2 a park a pass settles needs the person once it has waited past 24 h', st1005(stale), 'needs');
+}
 t('DS-1005 AC3 a PR merging and a run completing still wait, whatever the question asks',
   `${st1005(park1005(q1005, { kind: 'pr-merged', pr: 12 }))} ${st1005(park1005(q1005, { kind: 'run-completed', run: 34 }))}`, 'waiting waiting');
 

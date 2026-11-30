@@ -2,7 +2,11 @@
 // layer: L1
 import { runPhase, runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { PACE_HELD, decideEligibility, decideSlots, ticketSlotsOf, toResume, toHandoff } from '../desk/bin/pass/eligibility.mjs';
-import { usageHeldText } from '../desk/bin/pass/shared.mjs';
+import {
+  frontWaitsAfter,
+  frontWaitsPass,
+  usageHeldText,
+} from '../desk/bin/pass/shared.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -289,6 +293,78 @@ function slots(s) {
   t('AC7 they started no process and wrote nothing', j(run.calls), '[]');
   t('AC7 every action they returned had a handler', j(run.out.e.failed), '[]');
   t('AC7 their actions are reads, lines and the decision', j([...new Set(run.out.e.actions.map((a) => a.type))]), j(['stall', 'report', 'collides', 'finished', 'reboot-wait', 'eligibility']));
+}
+
+// ---- a fronted start held for slots is not starved by resumes ----
+// One pass of a full batch where one slot frees: the eligibility order, then the pass's post-loop step
+// (frontWaitsPass) given what the spawn loop leaves with one slot: the first candidate started (running
+// now) and the loop stopped for want of a slot at the second, every slot it took a running worker.
+// `failFirst` has the first candidate picked but refused (a preflight or its memory share), which stops
+// the loop's local starts without a stop on slots. The writes are applied as queue.mjs set applies them.
+const HOLDERS = 'A1, A2';
+function passWithOneSlot(tickets, { failFirst = false } = {}) {
+  const e = eligibility(snap(tickets));
+  const first = e.spawnable[0]?.key ?? null;
+  const running = new Set(Object.values(tickets).filter((r) => r.state === 'running').map((r) => r.key));
+  if (first && !failFirst) running.add(first);
+  const front = frontWaitsPass(tickets, { spawnable: e.spawnable, slotStopAt: failFirst ? null : 1, slotsHeld: !failFirst, everyHeld: false,
+    running, tried: new Set(first ? [first] : []), holders: HOLDERS });
+  for (const w of front.writes) for (const kv of w.sets) { const [k, v] = kv.split('='); tickets[w.key][k] = v === 'null' ? null : Number(v); }
+  // The next pass's resume or handoff is a new one: the one that started is running now.
+  if (first && !failFirst) tickets[first].state = 'running';
+  return { got: failFirst ? null : first, e, lines: front.lines };
+}
+const linesOf = (p, key) => p.lines.filter((l) => l.startsWith(`${key}: `));
+{
+  // F fronted while R1..R3 hand off or resume in turn, each taking the slot that frees.
+  const tickets = byKey(triaged('F', { fronted: true }), triaged('R1', { handoff: 'pending' }), triaged('R2', { resume: 'pending' }), triaged('R3', { handoff: 'pending' }));
+  const p1 = passWithOneSlot(tickets);
+  t('fronted pass 1: the handoff resume takes the freed slot', p1.got, 'R1');
+  t('fronted pass 1: the fronted ticket has waited 1 pass, said once', j([tickets.F.front_waits, linesOf(p1, 'F')]),
+    j([1, [`F: at the front of the spawn order, held for a free local slot 1 pass in a row (${HOLDERS} hold the slots); from 2 in a row it takes the next free local slot ahead of the pending resume or handoff of R2, R3`]]));
+  const p2 = passWithOneSlot(tickets);
+  t('fronted pass 2: the resume still goes first', p2.got, 'R2');
+  t('fronted pass 2: the fronted ticket has waited 2 passes, said once', j([tickets.F.front_waits, linesOf(p2, 'F')]),
+    j([2, [`F: at the front of the spawn order, held for a free local slot 2 passes in a row (${HOLDERS} hold the slots); it takes the next free local slot ahead of the pending resume or handoff of R3`]]));
+  const p3 = passWithOneSlot(tickets);
+  t('fronted pass 3: the fronted ticket takes the next free local slot over the pending handoff', p3.got, 'F');
+  t('fronted pass 3: the handoff waits behind it, still pending (its worktree kept)', j([keys(p3.e.spawnable), tickets.R3.handoff]), j([['F', 'R3'], 'pending']));
+  t('fronted pass 3: one line names it, its waits and the handoff it went ahead of', j(linesOf(p3, 'F')),
+    j(['F: took a free local slot ahead of the pending resume or handoff of R3 after 2 passes held at the front of the spawn order; they wait a pass with their worktrees kept']));
+  t('fronted once it starts its mark and count are cleared', j([tickets.F.fronted, tickets.F.front_waits]), j([null, null]));
+}
+{
+  // Promoted, picked, but refused at its start (memory share, preflight): it keeps its mark and count, and
+  // goes first again on the next pass.
+  const tickets = byKey(triaged('F', { fronted: true, front_waits: 2 }), triaged('R', { resume: 'pending' }));
+  const p = passWithOneSlot(tickets, { failFirst: true });
+  t('a fronted start the loop picked but could not start keeps its mark and count', j([tickets.F.fronted, tickets.F.front_waits, linesOf(p, 'F')]), j([true, 2, []]));
+  t('and goes ahead of the resume on the next pass', passWithOneSlot(tickets).got, 'F');
+}
+{
+  // A resume keeps priority over a ticket that is not fronted, however long that one has waited.
+  const tickets = byKey(triaged('N', { front_waits: 5 }), triaged('R', { resume: 'pending' }), triaged('H', { handoff: 'pending' }));
+  t('a resume and a handoff keep priority over a ticket that is not fronted', keys(eligibility(snap(tickets)).spawnable).join(), 'R,H,N');
+  const once = byKey(triaged('F', { fronted: true, front_waits: 1 }), triaged('R', { resume: 'pending' }));
+  t('a fronted ticket held only once still waits behind the resume', keys(eligibility(snap(once)).spawnable).join(), 'R,F');
+  // A person's placing alone (move, order --placed) marks nothing: it can put a ticket anywhere, even last.
+  const placed = byKey(triaged('P', { placed: true }), triaged('R1', { resume: 'usage' }), triaged('R2', { handoff: 'pending' }), triaged('R3', { resume: 'pending' }));
+  const got = [0, 1, 2].map(() => passWithOneSlot(placed).got);
+  t('a ticket only placed by a person is never counted or promoted', j([got, placed.P.front_waits ?? null]), j([['R1', 'R2', 'R3'], null]));
+  const asked = byKey(triaged('F', { fronted: true, front_waits: 2, open_questions: 1 }), triaged('R', { resume: 'pending' }));
+  t('one with a question open is not a candidate at all', keys(eligibility(snap(asked)).spawnable).join(), 'R');
+}
+{
+  // The count is of passes in a row: a pass that reached it and did not hold it for a slot starts it
+  // again, one that held every spawn leaves it, and a park keeps the mark but starts the count again.
+  const f = (more) => triaged('F', { fronted: true, front_waits: 1, ...more });
+  t('not held for a slot: the count starts again', j(frontWaitsAfter(f(), {}).sets), j(['front_waits=null']));
+  t('a pass that held every spawn leaves the count', j(frontWaitsAfter(f(), { everyHeld: true }).sets), '[]');
+  t('parked, the mark stays and the count starts again', j(frontWaitsAfter(f({ state: 'parked' }), { slotHeld: true }).sets), j(['front_waits=null']));
+  t('a ticket never fronted writes nothing', j(frontWaitsAfter(triaged('X'), { slotHeld: true })), j({ sets: [], waits: null }));
+  t('a running one is cleared', j(frontWaitsAfter(f({ state: 'running' }), {}).sets), j(['fronted=null', 'front_waits=null']));
+  const every = frontWaitsPass(byKey(f()), { spawnable: [f()], slotStopAt: 0, slotsHeld: true, everyHeld: true });
+  t('a stop on slots under a hold on every spawn counts nothing and says nothing', j(every), j({ writes: [], lines: [] }));
 }
 
 console.log(fails ? `${fails} FAILED` : 'all checks passed');

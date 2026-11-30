@@ -686,6 +686,11 @@ const G = deciderItems({ waiting: ['BASE GATE: promotion PR #1700\'s required ch
   'BASE GATE: failed on 2026-11-29T08:00:00Z, so promotion PR #1700 stays draft. Fix it on main: the gate runs again once main moves, or now with queue.mjs set-batch gate=null'] }, q).map((i) => i.id);
 out.push(new Set(G).size === 3, G[0] === item('BASE GATE: promotion PR #1700\'s required check "tests (1/6)" failed out of draft').id,
   G[1] !== item('BASE GATE: promotion PR #1700\'s required check "Lint" failed').id);
+const ap = deciderItems({ parked: [{ key: 'DS-313', question: P2, ageing: 'parked 30 h, still waiting on answers/DS-313.txt' }] }, {})[0];
+writeFileSync(S + '/handed.json', JSON.stringify({ 'park-old': { id: 'park-old', ticket: 'DS-313', kind: 'parked', text: P2, why: 'w', at: at(50).toISOString() } }));
+const r5 = pruneHanded(S, [ap], at(51));
+const agedAgain = handItems(S, presort([ap]).hand, at(51));
+out.push(ap.text !== P2, Object.keys(r5.kept).join() === ap.id, readHanded(S)[ap.id]?.at === at(50).toISOString(), agedAgain.length);
 console.log(out.join(' '));
 EOF
 out=$(L1="$L1" L1B="$L1B" L2="$L2" L2B="$L2B" P1="$P1" P2="$P2" P3="$P3" node "$T/ds1096.mjs" 2>&1)
@@ -698,6 +703,7 @@ check "DS-1096: a tombstone is dropped after seven days" '[ "$(cut -d" " -f24-25
 check "DS-1096 AC1: a wait naming one blocker keeps its id reworded; another blocker gets another; two held specs in one file stay two items" '[ "$(cut -d" " -f26-28 <<< "$out")" = "true true true" ]'
 check "DS-1096: an entry recorded under its old whole-text id takes the new id, keeps its time and is not handed on again" '[ "$(cut -d" " -f29-32 <<< "$out")" = "true true 0 true" ]'
 check "DS-1096: a failed base gate's red checks and its summary on one promotion PR stay apart; a check line reworded keeps its id; checks differing only in case stay apart" '[ "$(cut -d" " -f33-35 <<< "$out")" = "true true true" ]'
+check "DS-1095: an aged park whose entry predates its ageing marker takes the new id, keeps its time and is not handed on again" '[ "$(cut -d" " -f36-39 <<< "$out")" = "true true true 0" ]'
 mark; rm -f "$T/state/handed.json" "$T/state/handed-gone.json"
 queue '{"DS-1091":{"key":"DS-1091","state":"running","lane":"A"}}'
 verdict "$(waits "[\"$(sed 's/"/\\"/g' <<< "$L1")\"]")"; out=$(tick)
@@ -737,7 +743,8 @@ check "ask ledger: a park listed again, still handed on, is not raised again" '[
 # A notifier that works, and a time zone where the clock reads noon (the arms push nothing 22:00 to
 # 08:00), or 23:00 for the quiet-hours case.
 printf '#!/bin/sh\nprintf "%%s|%%s\\n" "$2" "$3" >> "%s/notified"\nexit 0\n' "$T" > "$T/fakes/notify-send"; chmod +x "$T/fakes/notify-send"
-tz_at(){ local o=$(( $1 - 10#$(date -u +%H) )); [ "$o" -gt 12 ] && o=$((o - 24)); [ "$o" -lt -11 ] && o=$((o + 24)); if [ "$o" -ge 0 ]; then echo "Etc/GMT-$o"; else echo "Etc/GMT+$(( -o ))"; fi; }
+# shellcheck source=tz_at.sh
+. "$S/tz_at.sh"
 qtick(){ (cd "$T/repo" && TZ="$(tz_at "$1")" DESK_PLATFORM=linux node "$T/bin/supervisor.mjs" tick --foreground 2>&1); }
 arm(){ printf ',"levers":{"set":["question-handling"],"values":{"question-handling":"%s"},"at":"2026-10-28T00:00:00Z"}' "$1"; }
 cpark(){ printf '"%s":{"key":"%s","state":"parked","lane":"C","park":{"kind":"question","question":"%s: which of two layouts?","since":"2026-10-28T1%s:00:00Z"}%s}' "$1" "$1" "$1" "$2" "$3"; }

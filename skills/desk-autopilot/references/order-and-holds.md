@@ -64,9 +64,10 @@ recorded on the held ticket (`priority_holds`) and lapses once it has held witho
 the held ticket out of the spawn loop, restarts the clock), said once naming the higher ticket and the hours held, and that one holds
 it no more until it starts or the held ticket is requeued; at `off` priority is not read. A
 ticket that blocks a higher one is never held by it, nor is a ticket placed at the front that goes first
-for a file ahead of a handoff by a higher one waiting behind that handoff. A ticket priority holds is in the report's
-"waiting, nothing for you to do" list, naming the higher one, never under WAITING ON YOU: it starts
-once the higher one does. Placed tickets stay put while config §3b "Queue order:
+for a file ahead of a handoff by a higher one waiting behind that handoff. A ticket priority holds waits on
+the higher one, not on you: the report lists it under "waiting, nothing for you to do", naming the higher
+one, never under WAITING ON YOU, NOTIFY or the decider; passes.jsonl records it as `priority` in
+`held_by` and `held`, with the higher key under `priority`; and desk-q shows it waiting for that key. Placed tickets stay put while config §3b "Queue order:
 placed tickets" is `keep`. At `move-and-say` the pass also moves a placed ticket, one at a time in
 queue order and only among the places of its own kind (cloud-able or local-only), when that brings the projected finish of the whole queue forward by more than §3b
 "Queue order: move threshold" (minutes). The projection fills the batch's local slots and cloud sessions apart, in queue order,
