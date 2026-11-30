@@ -238,7 +238,7 @@ import { jobKeyedPremerge } from './workflow-yaml.mjs';
 import { unbounded as unboundedRun } from './run-bounds.mjs';
 import { KNOWN_UNTRACKED, treeStatus } from './untracked.mjs';
 import { quantile } from './quantile.mjs';
-import { ticketIssue } from './closing-keywords.mjs';
+import { ticketIssue, withCloses } from './closing-keywords.mjs';
 import {
   PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
   permValues, permValue, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
@@ -1723,6 +1723,19 @@ let batchArg = null;
 try { batchArg = takeBatchArg(); batchName(); } catch (e) { console.error(e.message); process.exit(4); }
 export const fullMatch = (pattern, s) => { try { return new RegExp(`^(?:${pattern})$`).test(s); } catch { return false; } };
 
+// A slug ticket key: lower-case kebab words.
+const SLUG_KEY = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+// A ticket desk files in Jira at `size` (create's lint asks every ticket for one): the §4 Size field's
+// create argument, or, where there is none, a `Size:` line atop the body. -> {body, args}
+export function jiraSized(body, size = 'S') {
+  let field = '';
+  try { field = String(configValue('jira-size-field') ?? '').trim(); } catch { /* unread: no field */ }
+  return field && !isNone(field) ? { body, args: [`${field}=${size}`] } : { body: `Size: ${size}\n\n${body}`, args: [] };
+}
+// The key `desk-jira create` printed (`created <KEY>`), or null.
+export const createdJiraKey = (out) => /^created ([A-Z][A-Z0-9_]*-\d+)/m.exec(String(out ?? ''))?.[1] ?? null;
+
 // This repo's batch queue files: an explicit DESK_QUEUE, the standing queue and each named batch's,
 // and with `archived` each queue's archive and the archived batches' (`batches/.done/<name>/`) too.
 export function repoQueueFiles({ archived = true } = {}) {
@@ -1771,7 +1784,7 @@ export function inflightByShape() {
       if (seen.has(key) || 'carried_from' in (t ?? {})) continue;
       if (t?.state === 'done' && (t.result?.pr == null || t.merged_at)) continue;
       seen.add(key);
-      const shape = ticketIssue(key) != null ? 'issue' : pattern && !isNone(pattern) && fullMatch(pattern, key) ? 'tracker' : /^[a-z0-9]+(-[a-z0-9]+)*$/.test(key) ? 'slug' : 'other';
+      const shape = ticketIssue(key) != null ? 'issue' : pattern && !isNone(pattern) && fullMatch(pattern, key) ? 'tracker' : SLUG_KEY.test(key) ? 'slug' : 'other';
       out[shape].push(key);
     }
   }
@@ -1820,7 +1833,7 @@ export function ticketKind(key) {
     const inner = ticketKind(k.slice(reviewOnly.length));
     if (inner.ok && !['audit', 'base', 'base-red'].includes(inner.kind)) return { ok: true, kind: 'audit' };
   }
-  const isSlug = /^[a-z0-9]+(-[a-z0-9]+)*$/.test(k);
+  const isSlug = SLUG_KEY.test(k);
   if (/^none\b/.test(tracker)) {
     if (ticketIssue(k) != null) return { ok: true, kind: 'issue' };
     if (isSlug) return { ok: true, kind: 'slug' };
@@ -1839,6 +1852,10 @@ export function ticketKind(key) {
   if (!tracker) want.push('(§4 Tracker is unset — run /desk-setup)');
   return { ok: false, error: `'${k}' is not ${want.join(', or ') || 'a ticket id this config accepts'}` };
 }
+
+// A ticket's PR body as desk opens it: an issue ticket's (whatever §4 Tracker says now) ends
+// `Closes #<n>` so GitHub closes its issue at merge; any other ticket's is left as written.
+export const ticketPrBody = (body, key) => (ticketKind(key).kind === 'issue' ? withCloses(body, key) : body);
 
 // ---- branch names ----------------------------------------------------------------------------
 // A ticket's branch is pushed by name, so a convention placeholder left in it (`<slug>`), a space,

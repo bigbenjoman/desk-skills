@@ -585,7 +585,7 @@ function fileSpine({ epic, state, env, draft }) {
   writeFileSync(file, `${spine.body || spine.summary}\n`);
   // desk-jira sends a body only from inside the repo, $DESK_STATE or a temp dir.
   const r = run('desk-jira', ['create', spine.type, spine.summary, file, `parent=${epic}`, ...spine.fields], { ...env, DESK_STATE: state });
-  const key = /^created ([A-Z][A-Z0-9_]*-\d+)/m.exec(r.stdout ?? '')?.[1];
+  const key = E.createdJiraKey(r.stdout);
   return r.status === 0 && key ? { key } : { why: `filing its spine was refused (${lastLine(r)})` };
 }
 

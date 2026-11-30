@@ -31,7 +31,7 @@ Object.assign(process.env, { DESK_CONFIG: cfg, DESK_REPO_OVERRIDE: 'acme/widgets
 delete process.env.DESK_BATCH;
 
 const E = await import('../desk/bin/desk-env.mjs');
-const { withCloses, closesIssue } = await import('../desk/bin/closing-keywords.mjs');
+const { closesIssue } = await import('../desk/bin/closing-keywords.mjs');
 const archived = join(dirname(E.batchPaths(E.repoSlug()).queue), 'batches', '.done', 'spring', 'queue.json');
 mkdirSync(dirname(archived), { recursive: true });
 writeFileSync(archived, j({ tickets: { 'old-cleanup': { key: 'old-cleanup', state: 'done' } } }));
@@ -51,10 +51,12 @@ t('AC2 the refusal says what an issue or slug ticket needs under a tracker', /al
   t('AC1 desk-env ticket-kind says issue from the command line too', `${r.status} ${r.stdout.trim()}`, '0 issue');
 }
 
-// AC1 AC4: the issue ticket's PR body closes its issue, as pass.mjs writes it (kind issue -> withCloses).
+// AC1 AC4: the issue ticket's PR body closes its issue, as pass.mjs writes it (desk-env ticketPrBody).
 {
   const body = '## Summary\n\nFixes the thing.';
-  const written = (key) => (E.ticketKind(key).kind === 'issue' ? withCloses(body, key) : body);
+  const written = (key) => E.ticketPrBody(body, key);
+  const passSrc = readFileSync(join(import.meta.dirname, '..', 'desk', 'bin', 'pass.mjs'), 'utf8');
+  t('AC1 pass.mjs writes the PR body through ticketPrBody', /writeFileSync\(bodyFile, `\$\{E\.ticketPrBody\(body, t\.key\)\}\\n`\)/.test(passSrc), true);
   t('AC1 AC4 an issue ticket\'s PR body says Closes #12 under Tracker jira', closesIssue(written('issue-12'), 12), true);
   t('AC1 AC4 the line is Closes #12 on a line of its own', written('issue-12').split('\n').pop(), 'Closes #12');
   t('AC4 a Jira ticket\'s PR body in the same batch is left as written', written('DS-5'), body);
@@ -84,10 +86,17 @@ t('AC2 the refusal says what an issue or slug ticket needs under a tracker', /al
 // AC2: the findings filer files to Jira in desk's home repo when its tracker is jira.
 const F = await import('../desk/bin/desk-findings.mjs');
 {
-  const stubE = (o) => ({ ghRepo: () => o.repo, configValue: (id) => ({ tracker: o.tracker, 'jira-project': 'DS', 'jira-size-field': 'none' })[id], isNone: (v) => v === 'none' });
+  const stubE = (o) => ({ ghRepo: () => o.repo, configValue: (id) => ({ tracker: o.tracker, 'jira-project': 'DS', 'jira-size-field': 'none' })[id], isNone: (v) => v === 'none',
+    permission: (id) => o.perms?.[id] ?? 'yes', permissionKey: (id) => id, jiraSized: E.jiraSized, createdJiraKey: E.createdJiraKey });
   t('AC2 desk\'s home repo with Tracker jira files to Jira', F.jiraFor(stubE({ repo: 'acme/desk', tracker: 'jira' }), 'acme/desk')?.project, 'DS');
   t('AC2 desk\'s home repo with Tracker none keeps GitHub issues', F.jiraFor(stubE({ repo: 'acme/desk', tracker: 'none' }), 'acme/desk'), null);
   t('AC2 another repo using desk keeps filing to desk\'s GitHub issues', F.jiraFor(stubE({ repo: 'acme/widgets', tracker: 'jira' }), 'acme/desk'), null);
+  // Each Jira write needs its own §3 row, as every desk write to Jira does; no desk-jira call is made without it.
+  const gated = F.jiraFor(stubE({ repo: 'acme/desk', tracker: 'jira', perms: { 'jira-create': 'no', 'jira-comment': 'ask' } }), 'acme/desk');
+  t('AC2 jira-create no: no ticket is created', j(gated.create('t', 'b', 'S')), j({ ok: false, out: '', err: 'config §3 jira-create is "no"' }));
+  t('AC2 jira-comment ask: no comment without file --approved', /jira-comment is "ask": post it with file --approved/.test(gated.comment('DS-1', 'b').err), true);
+  t('AC2 the size goes in the body where there is no Size field', j(E.jiraSized('b', 'M')), j({ body: 'Size: M\n\nb', args: [] }));
+  t('AC2 the key is read from desk-jira create', E.createdJiraKey('linting\ncreated DS-77 https://x/browse/DS-77'), 'DS-77');
 
   const NOW = Date.parse('2026-11-28T09:00:00.000Z');
   const clock = () => new Date(NOW);
