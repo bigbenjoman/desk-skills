@@ -930,6 +930,20 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     const kb3 = Math.round(Buffer.byteLength(h3) / 1024);
     t(`DS-1069 AC1 a change over 120 KB shows its summary line and says why (${kb3} KB)`, [kb3 < 60, h3.includes('30 settings changed at once'), h3.includes('Too long to show here: desk-changes lists it in full.'), h3.includes('class="srows"')].join(), 'true,true,true,false');
   }
+  // A lever with 60 changes whose reasons are long and all quotes, and five quote-heavy commits a day for
+  // five days: its page shows the newest 50 and how many more, and Trends keeps its marker words short.
+  {
+    const q = '"'.repeat(400);
+    const lev = jsonl(Array.from({ length: 60 }, (_, i) => ({ kind: 'override', lever: 'memory', to: i % 2 ? 'on' : 'off', actor: 'ben', reason_code: 'not-a-known-code', reason: `${i} ${q}`, at: iso(i * 7 * HOUR + 5 * MIN) })));
+    const commits = Array.from({ length: 25 }, (_, i) => ({ kind: 'pr', at: iso(Math.floor(i / 5) * DAY + (i % 5) * HOUR + 10 * MIN), pr: null, sha: `${i}`.padStart(40, 'a'), title: `Commit ${i} ${q}`, summary: null, paths: [] }));
+    const m4 = machine({ files: { [`${DS}/levers.jsonl`]: lev } });
+    const logs = (r) => (r.slug === DS ? { log: { v: 1, window_days: 7, entries: commits }, error: null } : { log: null, error: null });
+    const { view: v4 } = V.build({ root: m4.root, configRoot: m4.configRoot, now: NOW, tz: 'UTC', out: join(m4.out, 'quotes'), changeLogs: logs });
+    const h4 = P.renderPages({ ...v4, generated_at: new Date(NOW).toISOString() });
+    const sizes = Object.entries(h4).map(([f, h]) => [f, Math.round(Buffer.byteLength(h) / 1024)]);
+    t(`DS-1069 AC1 long lever reasons and quote-heavy commits leave every page under 300 KB (${j(sizes.filter(([, kb]) => kb > 50))})`, sizes.every(([, kb]) => kb < 300), true);
+    t('DS-1069 AC1 a lever page shows its newest 50 changes and how many more', (h4['lever-memory.html'] ?? '').includes('and 10 earlier changes, on Changes'), true);
+  }
   // A commit with no PR is titled by its whole subject: the pages show its first 300 characters.
   {
     const m2 = machine();

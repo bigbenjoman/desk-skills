@@ -153,9 +153,9 @@ function nice(lo, hi, minStep) {
 const decimals = (st) => (String(Number(st.toFixed(6))).split('.')[1] ?? '').length;
 const f1 = (v) => v.toFixed(1);
 
-// What one marker item says, in a line of at most 300 characters (clip): a lever's change or a
-// change-log entry.
-const itemTitle = (i) => clip(itemWords(i));
+// What one marker item says, in a line of at most 100 characters (clip): a lever's change or a
+// change-log entry. Trends repeats each marker on every chart, so its words are kept short.
+const itemTitle = (i) => clip(itemWords(i), 100);
 function itemWords(i) {
   if (isLever(i)) return `${changeWhat(i)}${i.wording ? `: ${i.wording}` : ''}`;
   if (i.kind === 'claude') return claudeTitle(i);
@@ -761,7 +761,7 @@ function leverBody(s, view) {
       + `${(s.not_enrolled ?? []).length ? `<tr><td colspan="5" class="muted">${esc(andList(s.not_enrolled.map((n) => n.repo)))} ${s.not_enrolled.length === 1 ? 'isn’t' : 'aren’t'} enrolled.</td></tr>` : ''}</tbody></table></div></section>`
     : `<section aria-labelledby="tk"><div class="sec-h"><h2 id="tk">Tickets so far</h2></div><p class="note">${esc(seesWords(r))}</p></section>`;
   const history = (s.changes ?? []).length
-    ? `<section aria-labelledby="hi"><div class="sec-h"><h2 id="hi">History</h2><a class="lnk end" href="changes.html">Every change</a></div><div class="card list">${[...s.changes].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).map((e) => `<div class="hrow"><span class="w">${esc(when(e.at, tz))}</span><span class="t">${esc(changeWhat(e))}${e.wording ?? e.reason ? `<span class="note"> · ${esc(cap(e.wording ?? e.reason))}</span>` : ''}</span></div>`).join('')}</div></section>`
+    ? `<section aria-labelledby="hi"><div class="sec-h"><h2 id="hi">History</h2><a class="lnk end" href="changes.html">Every change</a></div><div class="card list">${[...s.changes].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, HISTORY_ROWS).map((e) => `<div class="hrow"><span class="w">${esc(when(e.at, tz))}</span><span class="t">${esc(clip(changeWhat(e)))}${e.wording ?? e.reason ? `<span class="note"> · ${esc(clip(cap(e.wording ?? e.reason)))}</span>` : ''}</span></div>`).join('')}${s.changes.length > HISTORY_ROWS ? `<div class="hrow"><span class="t note">and ${plural(s.changes.length - HISTORY_ROWS, 'earlier change')}, on Changes</span></div>` : ''}</div></section>`
     : '';
   return `${notes(s.board)}${intro}${decide}${tickets}${checksTable(s.guardrails ?? [])}${armTables(s.lever, view)}${history}`;
 }
@@ -820,7 +820,9 @@ const SETTINGS_ROWS = 30;
 const SETTINGS_CHARS = 300;
 // A change's title or note as a page shows it: at most SETTINGS_CHARS characters, since a commit with
 // no PR is titled by its whole subject.
-const clip = (s) => { const t = String(s ?? ''); return t.length > SETTINGS_CHARS ? `${t.slice(0, SETTINGS_CHARS)}…` : t; };
+const clip = (s, n = SETTINGS_CHARS) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
+// A lever page's History shows its newest HISTORY_ROWS changes; the rest are on Changes.
+const HISTORY_ROWS = 50;
 // The most one change takes on a page: one bigger shows only its summary line, every part of it clipped.
 const ENTRY_BYTES = 120 * 1024;
 function settingsValues(xs) {
