@@ -157,7 +157,9 @@ export function stripEnvText(text) {
       // line after it, up to a blank line or an assignment.
       if (!t) { if (body === 'comment') body = false; out.push(lines[i]); continue; }
       // A dropped body line that opens a private key runs it to its END line.
-      if ((body === 'var' && !comment) || body === 'comment') { if (pemOpen(t)) body = 'pem'; continued = true; continue; }
+      // Only a variable's own body runs it on: a commented-out key's body is commented out, so an
+      // uncommented line after it is never that key's last line.
+      if ((body === 'var' && !comment) || body === 'comment') { if (pemOpen(t)) body = 'pem'; if (body === 'var') continued = true; continue; }
       // A commented-out assignment of a key, or a key anywhere on a comment or stray line, is left out too.
       const c = comment ? ASSIGN.exec(t.replace(/^#+\s*/, '')) : null;
       continued = false;
@@ -172,8 +174,9 @@ export function stripEnvText(text) {
     // line of base64 characters with no space in it whose length is a multiple of 4, as every padded line
     // is (`AQ==` too), or whose name holds both cases; empty, only a long name holding a digit and letters
     // in both cases: `FIELD_SEPARATOR==`, `FS = =`, `CI=` and `DEFAULTLOCALEPREFERENCE=` are settings.
-    // Once a body line has already gone (the key's value runs on past its own line), a one-pad last line
-    // of that shape of any case (`QUI=`) goes too; right after a single-line key, `URL=` is a setting.
+    // Once the key's value runs on past its own line (a body line has already gone, or the key's own
+    // line holds no value), a one-pad line of that shape of any case (`QUI=`) goes too; right after a
+    // key with a value on its line, `URL=` is a setting.
     const b64 = /^[A-Za-z0-9]+$/.test(name);
     const cases = /[a-z]/.test(name) && /[A-Z]/.test(name);
     const shape = /^[A-Za-z0-9]+={1,2}$/.test(t) && t.length % 4 === 0;
@@ -199,7 +202,8 @@ export function stripEnvText(text) {
     // The whole value is checked, so a private key, service account or key prefix on a later line is seen.
     const key = inner || isSecret(name, [value, ...block.slice(1)].join('\n'));
     body = !key ? false : pemOpen(block.join('\n')) ? 'pem' : 'var';
-    continued = false;
+    // A key with no value on its own line (`SIGNING_KEY=`) runs on to the next: its value is there.
+    continued = key && block.length === 1 && !value.trim();
     if (key) {
       removed.push(name);
       out.push(`# ${name} left out by desk: workers hold no keys${cr}`);

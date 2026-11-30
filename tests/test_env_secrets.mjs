@@ -138,6 +138,12 @@ t('AC1 a one-pad last base64 line of mixed case (`AbCdEfG=`) in a key\'s body go
   stripEnvText('GCP_KEY=\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nAbCdEfG=\nMODE=x\n').text, '# GCP_KEY left out by desk: workers hold no keys\nMODE=x\n');
 t('AC4 an empty setting of four characters (`URL=`) right after a single-line key comes through',
   stripEnvText('OPENAI_API_KEY=sk-1\nURL=\nMODE=x\n').text, '# OPENAI_API_KEY left out by desk: workers hold no keys\nURL=\nMODE=x\n');
+t('AC1 a key with no value on its line, then a single one-pad base64 line of letters, goes whole',
+  stripEnvText(`SIGNING_KEY=\n${'AbCdEfGhIjKlMnOpQrStUvWxYzAbCdEfGhIjKlMnOpQ'}=\nMODE=x\n`).text,
+  '# SIGNING_KEY left out by desk: workers hold no keys\nMODE=x\n');
+t('AC4 after a commented-out key and another comment line, an empty setting (`VERBOSE=`) comes through',
+  stripEnvText('# STRIPE_SECRET_KEY=sk_live_old\n# Logging\nVERBOSE=\n').text,
+  '# STRIPE_SECRET_KEY left out by desk: workers hold no keys\nVERBOSE=\n');
 t('AC1 more provider keys under a name no name rule matches are keys (Notion ntn_, Mapbox sk., Airtable, Doppler, Figma, Grafana, PyPI)',
   [['NOTION_AUTH', fakeKey('nt', 'n_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ')],
     ['MAPBOX', fakeKey('sk', '.eyJ1IjoiZXhhbXBsZSIsImEiOiJja2Zha2UwMDAwMDAwMDAwMDAwMDAwMDAwIn0.AbCdEfGhIjKlMnOpQrStUv')],
