@@ -213,7 +213,11 @@ node "$B/queue.mjs" set TP-2 location=auto >/dev/null; node "$B/queue.mjs" local
 check "issue-1840 a location written without a reason drops the old one" '[ "$(field TP-3 pinned)" = null ] && [ "$(field TP-3 location)" = "\"local\"" ]'
 export DESK_QUEUE="$T/queue-cl.json"
 cloud_ticket CW-1
+# The default branch is on origin and has no .claude/settings.json, so the start reads self-review as off.
+git -C "$CL_MAIN" update-ref refs/remotes/origin/main HEAD
 out=$(node "$B/pass.mjs" 2>&1)
+git -C "$CL_MAIN" update-ref -d refs/remotes/origin/main
+check "issue-1895 AC1 AC2 with no .claude/settings.json on the default branch, the pass prints no git error and the session is not asked to self-review" '[ -e "$T/cloud-prompt" ] && ! grep -qF "review it with desk-review" "$T/cloud-prompt" && ! echo "$out" | grep -qF "does not exist in" && ! echo "$out" | grep -q "^fatal:"'
 check "DS-124 AC2 a cloud ticket starts as a cloud session, recorded running" '[ "$(field CW-1 state)" = "\"running\"" ] && [ "$(field CW-1 cloud.session)" = "\"session_01Vy49H7Z4T3CSgAhSxsuhqj\"" ]'
 check "the cloud session is named <repo>-ticket-<KEY>, and the name is kept with it" '[ "$(cat "$T/cloud-name")" = "--name|widgets-ticket-CW-1" ] && [ "$(field CW-1 cloud.name)" = "\"widgets-ticket-CW-1\"" ]'
 check "DS-124 AC2 its prompt carries the ticket's text and its branch" 'grep -q "AC1: it saves" "$T/cloud-prompt" && grep -q "feat/CW-1" "$T/cloud-prompt"'
@@ -943,8 +947,8 @@ pu_pass
 check "DS-1060 setup: the sibling batch X-1 has a local worker running" '[ "$(x1field X-9 state)" = "\"running\"" ]'
 check "issue-1587 AC3 DS-1060 AC1 with the person using the computer, two local workers start of three ready: the floor of 2, which the sibling batch's running one does not hold" \
   '[ $(( $(spawns_of PU-1) + $(spawns_of PU-2) + $(spawns_of PU-3) )) = 2 ]'
-check "issue-1587 AC3 AC4 the pass says the mode and why (the IDE counts, the desk worker does not), and records it for desk-q" \
-  'echo "$out" | grep -qF "you'"'"'re using this computer: local cap 2, cloud first — no input idle time on this computer, so memory and CPU decide: other processes hold 4 GB, 3 over the 1 GB baseline" && [ "$(bfield person_use.on)" = true ]'
+check "issue-1587 AC3 AC4 the pass says the mode and why (the IDE counts, the desk worker does not), and records it for desk-q; DS-1064 AC3 with no cloud-able ticket, not cloud first" \
+  'echo "$out" | grep -qF "you'"'"'re using this computer: local cap 2 — no input idle time on this computer, so memory and CPU decide: other processes hold 4 GB, 3 over the 1 GB baseline" && [ "$(bfield person_use.on)" = true ]'
 check "DS-1060 AC3 the line names only this batch's workers as holding the floor, not the sibling batch's" \
   'echo "$out" | grep -qF "this batch'"'"'s 0 local worker(s) hold it"'
 pu_audit "$DESK_AUTOPILOT_STATE"
@@ -1003,7 +1007,7 @@ check "DS-1059 AC1 no input for 10 min, past person-idle-min 5, with the IDE ove
   '[ $(( $(spawns_of PI-1) + $(spawns_of PI-2) + $(spawns_of PI-3) )) -gt 1 ] && ! echo "$out" | grep -qiE "using this computer" && [ "$(bfield person_use.on)" != true ]'
 echo 30 > "$T/idle-pu.txt"; pu_pass
 check "DS-1059 AC2 input 30 s ago: the mode is on and its line names input as the reason" \
-  'echo "$out" | grep -qF "you'"'"'re using this computer: local cap 2, cloud first — keyboard or mouse input 30 s ago, within person-idle-min 5" && [ "$(bfield person_use.on)" = true ]'
+  'echo "$out" | grep -qF "you'"'"'re using this computer: local cap 2 — keyboard or mouse input 30 s ago, within person-idle-min 5" && [ "$(bfield person_use.on)" = true ]'
 for k in PI-1 PI-2 PI-3; do q set "$k" state=done session_id=null; done
 # DS-1063: on for longer than person-use-max-h (2 unset), the mode stays on from its since but is
 # lifted: the local cap returns, and the record says so for needs-you.
