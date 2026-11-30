@@ -134,8 +134,12 @@ moves; a cancelled one pushes nothing. Each move goes in `maintenance.log` as a 
   slot a pass saw after it) carries, per batch, `Why work stopped: this week against the week
   before`: the stop rows its ended worker sessions left (`<state>/workers/<key>.stops.jsonl`) counted
   by class (done, parked, handoff, killed, failed) over the seven days to that slot, each against the
-  seven before, and how many had no end marker to read. A batch with no stop row in either week has
-  none. Listed, never pushed. `stop-review.mjs [--since 7d]` prints the same for this repo at any time.
+  seven before, and how many had no end marker to read. A week is Monday's slot time to the next
+  Monday's, by the local clock, so a clock change does not move it. A repo's standing batch also
+  counts its archived batches' stops (`batches/.done/`), so a batch archived in the fortnight is not
+  lost. A batch with no stop row in either week has none. Listed, never pushed.
+  `stop-review.mjs [--since <n>d|<n>h]` prints the same for this repo at any time, archived batches
+  listed apart.
 - **Collision warnings.** Each pass appends one JSON line to `<state>/passes.jsonl` (running,
   eligible, held by reason, spawned, duration, queue-write failures). After 10 passes in a row each
   holding a ticket on a collision while fewer than 25% of the batch's concurrency run, that pass's

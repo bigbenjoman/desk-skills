@@ -97,11 +97,17 @@ const append = (path, lines) => {
   appendFileSync(path, lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
 };
 
+// GitHub's newest `limit` merged PRs in `repo`, each with the JSON `fields` named. Throws when gh cannot
+// read them. stop-review.mjs's merge backfill reads them through this too.
+export function ghMergedList(repo, { limit = 1000, fields = 'number,mergedAt' } = {}) {
+  const out = execFileSync('gh', ['pr', 'list', '--repo', repo, '--state', 'merged', '--limit', String(limit), '--json', fields],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+  return JSON.parse(out);
+}
+
 // Merge times by PR number, from GitHub, for tickets the queue holds no merged_at for.
 export function ghMergedPrs(repo) {
-  const out = execFileSync('gh', ['pr', 'list', '--repo', repo, '--state', 'merged', '--limit', '1000', '--json', 'number,mergedAt'],
-    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  return Object.fromEntries(JSON.parse(out).map((p) => [p.number, p.mergedAt]));
+  return Object.fromEntries(ghMergedList(repo).map((p) => [p.number, p.mergedAt]));
 }
 
 // Add a line for every ticket that merged in the last WINDOW_DAYS and is not in the history yet.

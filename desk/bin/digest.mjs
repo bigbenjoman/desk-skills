@@ -36,7 +36,7 @@ import {
   sessionClaim,
   settlesByScript,
 } from './batch-state.mjs';
-import { namedBatches } from './batches.mjs';
+import { archivedBatches, namedBatches } from './batches.mjs';
 import { takeBorrowLock } from './borrow.mjs';
 import {
   clearsWhenMaxMs,
@@ -133,7 +133,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { userInfo } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const DEFAULT_TIMES = ['08:00', '17:00'];
@@ -634,9 +634,11 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
     const name = slot.id.replace(':', '');
     const prev = previousSlot(times, slot);
     // The first page of each week (Monday's first slot, or the first a pass saw after it) carries each
-    // batch's stop review: its seven days to this slot against the seven before.
+    // batch's stop review: its seven days to this slot against the seven before. A repo's standing batch
+    // also counts its archived batches' stops, so a batch archived in the fortnight is not lost.
     const stopWeek = weekOf(slot.id);
-    const stopsOf = (r) => (last?.stop_week === stopWeek ? null : compareStops(readStopRows(r.state), { now: slot.at.getTime() }));
+    const stopStates = (r) => (r.batch ? [r.state] : [r.state, ...archivedBatches({ queueRoot: dirname(r.queue), stateRoot: r.state }).map((b) => b.state)]);
+    const stopsOf = (r) => (last?.stop_week === stopWeek ? null : compareStops(stopStates(r).flatMap(readStopRows), { now: slot.at.getTime() }));
     // Going to production is asked once a day, in the last slot; nothing merged asks nothing.
     // Promotion is the repo's, so only its standing batch asks it.
     const promotionOf = (r) => {

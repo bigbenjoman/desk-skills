@@ -5,27 +5,30 @@
 // every merged PR a merge log line, so no merge goes unattributed.
 //
 //   stop-review.mjs [--since <n>d|<n>h]
-//       this repo's batches' stop classes in the last window (7d unless given) against the one before.
+//       each of this repo's batches' stop classes (archived batches included) in the last window
+//       (7d unless given) against the one before.
 //   stop-review.mjs backfill [--repo <owner/name>] [--limit <n>] [--dry-run]
-//       for each PR GitHub shows merged (the newest <n>, 1000 unless given) with no merge log line
-//       naming its outcome (merge-log.mjs latest), writes a `merged` line from GitHub's merged_by:
-//       `hand` where that login is §1 GitHub handle, else `other`, dated when GitHub merged it.
-//       A PR with a line already gets no second one.
-import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+//       for each PR GitHub shows merged (the newest <n>, 1000 unless given) that has no line in the
+//       merge log at all, writes a `merged` line from GitHub's merged_by: `hand` where that login is
+//       §1 GitHub handle, else `other`, dated when GitHub merged it. A PR with any line already gets
+//       no second one.
+import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
 import * as E from './desk-env.mjs';
 import { EXIT } from './batch-state.mjs';
+import { allBatches } from './batches.mjs';
 import { weekStart } from './day-keys.mjs';
-import { latest, logPath, readLog, record } from './merge-log.mjs';
+import { ghMergedList } from './desk-q-eta.mjs';
+import { withDirLock } from './dir-lock.mjs';
+import { logPath, readLog, record } from './merge-log.mjs';
 
 // The classes a stop row carries (stop-row.mjs), in the order the review lists them.
-export const CLASSES = ['done', 'parked', 'handoff', 'killed', 'failed'];
-export const WEEK_MS = 7 * 86_400_000;
+const CLASSES = ['done', 'parked', 'handoff', 'killed', 'failed'];
+const WEEK = { n: 7, unit: 'd' };
 
-// Every stop row under state folder `state`, each with `ticket` from its file's name; a torn line or an
-// unreadable file gives none.
+// Every stop row under state folder `state`, each with its ticket as `key` from its file's name; a torn
+// line or an unreadable file gives none. gate-report.mjs reads them through this too.
 export function readStopRows(state) {
   const dir = join(state, 'workers');
   let names;
@@ -33,8 +36,8 @@ export function readStopRows(state) {
   return names.flatMap((n) => {
     let text;
     try { text = readFileSync(join(dir, n), 'utf8'); } catch { return []; }
-    const ticket = n.slice(0, -'.stops.jsonl'.length);
-    return text.split('\n').flatMap((l) => { if (!l) return []; try { const v = JSON.parse(l); return v && typeof v === 'object' ? [{ ticket, ...v }] : []; } catch { return []; } });
+    const key = n.slice(0, -'.stops.jsonl'.length);
+    return text.split('\n').flatMap((l) => { if (!l) return []; try { const v = JSON.parse(l); return v && typeof v === 'object' ? [{ ...v, key }] : []; } catch { return []; } });
   });
 }
 
@@ -54,11 +57,21 @@ export function classCounts(rows, from, to) {
   return { classes: c, total, inferred };
 }
 
-// The window of `span` ms ending at `now` against the one before it: { now, before } (classCounts), or
+// `ms` moved back `k` windows of `since` ({ n, unit }): a day window keeps the local wall-clock time across
+// a clock change, so a week back from Monday 08:00 is the Monday before at 08:00; an hour window is exact.
+export function windowStart(ms, since = WEEK, k = 1) {
+  if (since.unit === 'h') return ms - k * since.n * 3_600_000;
+  const d = new Date(ms);
+  d.setDate(d.getDate() - k * since.n);
+  return d.getTime();
+}
+
+// The window of `since` ending at `now` against the one before it: { now, before } (classCounts), or
 // null when neither holds a row.
-export function compare(rows, { now = Date.now(), span = WEEK_MS } = {}) {
-  const cur = classCounts(rows, now - span, now);
-  const prev = classCounts(rows, now - 2 * span, now - span);
+export function compare(rows, { now = Date.now(), since = WEEK } = {}) {
+  const start = windowStart(now, since);
+  const cur = classCounts(rows, start, now);
+  const prev = classCounts(rows, windowStart(now, since, 2), start);
   return cur.total || prev.total ? { now: cur, before: prev } : null;
 }
 
@@ -80,10 +93,10 @@ export function reviewLines(cmp, { label = 'week before' } = {}) {
 // The week a check-in slot ('YYYY-MM-DDTHH:MM', local) falls in, by its Monday's day key.
 export const weekOf = (slotId) => weekStart(String(slotId).slice(0, 10));
 
-// `--since` as ms: <n>d or <n>h; null for anything else.
+// `--since` as a window, <n>d or <n>h: { n, unit }; null for anything else.
 export function parseSince(s) {
   const m = /^([1-9][0-9]*)([dh])$/.exec(String(s ?? ''));
-  return m ? Number(m[1]) * (m[2] === 'd' ? 86_400_000 : 3_600_000) : null;
+  return m ? { n: Number(m[1]), unit: m[2] } : null;
 }
 
 // ---- the merge backfill --------------------------------------------------
@@ -91,30 +104,27 @@ export function parseSince(s) {
 export const backfillBy = (login, hand) => (login && hand && login.toLowerCase() === String(hand).toLowerCase() ? 'hand' : 'other');
 
 // Writes a `merged` line for each of `prs` (GitHub's merged PRs: { number, headRefOid, mergedAt,
-// mergedBy: { login } }) the merge log at `path` has no outcome for (latest), in repo `repo`, `hand` the
-// person's GitHub login. `dryRun` writes nothing. -> the lines written (or that would be), oldest first.
+// mergedBy: { login } }) that has no line at all in the merge log at `path`, in repo `repo` (any case,
+// as GitHub names repos), `hand` the person's GitHub login. The read and the writes hold one lock, so two
+// backfills at once cannot both find a PR missing. `dryRun` writes nothing.
+// -> { at, pr, by, merged_by } for each line written (or that would be), oldest first.
 export function backfill({ repo, prs, hand, path = logPath(), dryRun = false }) {
-  const events = readLog(path);
-  const seen = new Set();
-  const out = [];
-  for (const p of [...prs].sort((x, y) => Date.parse(x.mergedAt ?? 0) - Date.parse(y.mergedAt ?? 0))) {
-    const pr = String(p.number);
-    if (seen.has(pr) || latest(events, { repo, pr })) continue;
-    seen.add(pr);
-    const login = p.mergedBy?.login ? String(p.mergedBy.login) : null;
-    const e = { repo, pr, sha: p.headRefOid ?? null, by: backfillBy(login, hand), event: 'merged', why: 'backfill',
-      ...(login ? { mergedBy: login } : {}), now: Number.isFinite(Date.parse(p.mergedAt)) ? Date.parse(p.mergedAt) : Date.now() };
-    out.push(dryRun ? { at: new Date(e.now).toISOString(), repo, pr, sha: e.sha, by: e.by, event: 'merged', ...(login ? { merged_by: login } : {}), why: 'backfill' } : record({ ...e, path }));
-  }
-  return out;
-}
-
-// GitHub's newest `limit` merged PRs in `repo`, as backfill takes them. Throws when gh cannot read them.
-export function ghMergedPrs(repo, limit = 1000) {
-  const r = spawnSync('gh', ['pr', 'list', '--repo', repo, '--state', 'merged', '--limit', String(limit), '--json', 'number,headRefOid,mergedAt,mergedBy'],
-    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000, maxBuffer: 64 * 1024 * 1024 });
-  if (r.status !== 0) throw new Error((r.stderr || r.error?.message || `gh exited ${r.status}`).trim());
-  return JSON.parse(r.stdout);
+  return withDirLock(`${path}.backfill.lock.d`, () => {
+    const lower = String(repo).toLowerCase();
+    const logged = new Set(readLog(path).filter((e) => String(e?.repo).toLowerCase() === lower).map((e) => String(e.pr)));
+    const out = [];
+    for (const p of [...prs].sort((x, y) => Date.parse(x.mergedAt ?? 0) - Date.parse(y.mergedAt ?? 0))) {
+      const pr = String(p.number);
+      if (logged.has(pr)) continue;
+      logged.add(pr);
+      const login = p.mergedBy?.login ? String(p.mergedBy.login) : null;
+      const now = Number.isFinite(Date.parse(p.mergedAt)) ? Date.parse(p.mergedAt) : Date.now();
+      const by = backfillBy(login, hand);
+      if (!dryRun) record({ repo, pr, sha: p.headRefOid ?? null, by, event: 'merged', why: 'backfill', ...(login ? { mergedBy: login } : {}), now, path });
+      out.push({ at: new Date(now).toISOString(), pr, by, merged_by: login });
+    }
+    return out;
+  }, { waitMs: 60_000 });
 }
 
 const isMain = (() => {
@@ -124,7 +134,7 @@ if (isMain) {
   const args = process.argv.slice(2);
   const flag = (name) => { const i = args.indexOf(name); if (i < 0) return null; const v = args[i + 1]; args.splice(i, 2); return v ?? ''; };
   const dry = args.includes('--dry-run'); if (dry) args.splice(args.indexOf('--dry-run'), 1);
-  const since = flag('--since'); const repoFlag = flag('--repo'); const limit = flag('--limit');
+  const sinceArg = flag('--since'); const repoFlag = flag('--repo'); const limit = flag('--limit');
   const usage = 'usage: stop-review.mjs [--since <n>d|<n>h] | backfill [--repo <owner/name>] [--limit <n>] [--dry-run]';
   const die = (m) => { console.error(`stop-review: ${m}`); process.exit(EXIT.SHOW_PERSON); };
   const [cmd] = args;
@@ -135,28 +145,26 @@ if (isMain) {
     let hand = null;
     try { hand = E.githubHandle(); } catch (e) { die(`§1 GitHub handle could not be read (${e.message}), so a merge by hand cannot be told from another`); }
     let prs;
-    try { prs = ghMergedPrs(repo, limit ? Number(limit) : 1000); } catch (e) { die(`GitHub's merged PRs could not be read (${e.message})`); }
+    try { prs = ghMergedList(repo, { limit: limit ? Number(limit) : 1000, fields: 'number,headRefOid,mergedAt,mergedBy' }); } catch (e) { die(`GitHub's merged PRs could not be read (${e.message})`); }
     const out = backfill({ repo, prs, hand, dryRun: dry });
     for (const e of out) console.log(`${dry ? 'would record' : 'recorded'} ${repo}#${e.pr} merged ${e.at.slice(0, 10)} by ${e.by}${e.merged_by ? ` (GitHub: ${e.merged_by})` : ''}`);
     console.log(`${out.length} of ${prs.length} merged PR(s) ${dry ? 'would be' : 'were'} backfilled; ${prs.length - out.length} already in the merge log`);
     process.exit(EXIT.GO_ON);
   }
   if (cmd != null) die(usage);
-  const span = since == null ? WEEK_MS : parseSince(since);
-  if (!span) die(usage);
+  const since = sinceArg == null ? WEEK : parseSince(sinceArg);
+  if (!since) die(usage);
+  const window = sinceArg ?? '7d';
+  const label = sinceArg == null ? 'week before' : `${sinceArg} before`;
   const slug = E.repoSlug();
-  // Every batch of this repo: the standing one and each named one, as the digest lists them.
-  const { repos } = await import('./digest.mjs');
-  const list = repos({ self: { slug, batch: E.batchName(), state: E.stateDir(), queue: E.queueFile(), self: true } }).filter((r) => r.slug === slug && existsSync(r.state));
-  const label = since == null ? 'week before' : `${since} before`;
   let any = false;
-  for (const r of list) {
-    const lines = reviewLines(compare(readStopRows(r.state), { span }), { label });
+  for (const b of allBatches(slug)) {
+    const lines = reviewLines(compare(readStopRows(b.state), { since }), { label });
     if (!lines.length) continue;
     any = true;
-    console.log(`${r.slug}${r.batch ? `, batch ${r.batch}` : ''}: stops in the last ${since ?? '7d'}`);
+    console.log(`${slug}${b.name ? `, batch ${b.name}` : ''}: stops in the last ${window}`);
     for (const l of lines) console.log(l);
   }
-  if (!any) console.log(`no stop rows in the last ${since ?? '7d'} or the ${since ?? '7d'} before`);
+  if (!any) console.log(`no stop rows in the last ${window} or the ${window} before`);
   process.exit(EXIT.GO_ON);
 }

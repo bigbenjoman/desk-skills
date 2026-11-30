@@ -3,7 +3,9 @@
 // covers: desk/bin/stop-review.mjs desk/bin/digest.mjs
 // readStopRows and compare count a batch's stop rows by class over a week against the week before;
 // the check-in digest's first page of each week carries it; backfill writes a merge log line for a
-// merged PR the log has no outcome for, as hand or other, and never a second one. Scratch directory only.
+// merged PR the log has no line for, as hand or other, and never a second one. Scratch directory only.
+// A clock change sits inside the windows, so they are set in a zone that has one, before any date is made.
+process.env.TZ = 'Europe/London';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -40,7 +42,7 @@ writeFileSync(join(state, 'workers', 'A-5.exit.json'), j({ session: 's', stop: {
 
 const rows = readStopRows(state);
 t('every stop row is read, a torn line skipped and the exit file left alone', rows.length, 8);
-t('each row names its ticket from its file', rows.filter((r) => r.ticket === 'A-2').length, 2);
+t('each row names its ticket from its file', rows.filter((r) => r.key === 'A-2').length, 2);
 t('a state with no workers folder has none', readStopRows(join(root, 'nowhere')).length, 0);
 t('classCounts counts only the window', j(classCounts(rows, ago(7).getTime(), MON.getTime()).classes), j({ done: 1, parked: 2, handoff: 0, killed: 1, failed: 0 }));
 
@@ -58,7 +60,13 @@ t('AC1 a class either week holds is listed with the week before and the change',
   ].join('\n'));
 t('two empty weeks compare to nothing', compare(rows, { now: ago(-30).getTime() }), null);
 t('the week of a slot is its Monday', `${weekOf('2026-11-30T08:00')} ${weekOf('2026-12-06T17:00')} ${weekOf('2026-12-07T08:00')}`, '2026-11-30 2026-11-30 2026-12-07');
-t('--since reads days and hours', `${parseSince('7d')} ${parseSince('12h')} ${parseSince('7')} ${parseSince('0d')}`, `${7 * DAY} ${12 * 3_600_000} null null`);
+t('--since reads days and hours', j([parseSince('7d'), parseSince('12h'), parseSince('7'), parseSince('0d')]), j([{ n: 7, unit: 'd' }, { n: 12, unit: 'h' }, null, null]));
+t('an hour window counts exact hours', compare(rows, { now: MON.getTime(), since: { n: 36, unit: 'h' } }).now.total, 2);
+// The clocks go back on Sunday 2026-10-25: the week to Monday 26 October 08:00 is eight days of 24h
+// and one of 25h, so a stop at 08:30 on Monday 19 October is in this week, not the week before.
+const dst = [{ class: 'parked', at: at('2026-10-19', '08:30').toISOString() }, { class: 'done', at: at('2026-10-19', '07:30').toISOString() }];
+const dcmp = compare(dst, { now: at('2026-10-26', '08:00').getTime() });
+t('a week across a clock change runs Monday 08:00 to Monday 08:00 local', j([dcmp.now.classes.parked, dcmp.before.classes.done]), j([1, 1]));
 
 // AC1 on the digest: Monday's 08:00 page carries it, the 17:00 page that week does not, next Monday's does.
 const dir = join(root, 'digest');
@@ -77,8 +85,16 @@ const r3 = await run(at('2026-12-07', '08:02'));
 const p3 = readFileSync(r3.page, 'utf8');
 t('AC1 next Monday\'s digest carries the new week', p3.includes('- handoff: 1 (week before 0, +1)') && p3.includes('- all stops: 1 (week before 4, -3)'), true);
 // A week whose first slot no pass saw: the first page after it carries the review.
+// A batch archived inside the week still counts, on its repo's standing batch.
+const archived = join(state, 'batches', '.done', 'DS-9', 'workers');
+mkdirSync(archived, { recursive: true });
+mkdirSync(join(dirname(queue), 'batches', '.done', 'DS-9'), { recursive: true });
+writeFileSync(join(dirname(queue), 'batches', '.done', 'DS-9', 'queue.json'), JSON.stringify({ batch: 'DS-9', tickets: {} }));
+appendFileSync(join(archived, 'B-1.stops.jsonl'), `${j({ session: 's-b', class: 'killed', end_marker_inferred: false, at: at('2026-12-10', '12:00').toISOString() })}\n`);
 const r4 = await run(at('2026-12-15', '17:05'));
-t('a week whose Monday slot was missed carries it on its first page', readFileSync(r4.page, 'utf8').includes('Why work stopped'), true);
+const p4 = readFileSync(r4.page, 'utf8');
+t('a week whose Monday slot was missed carries it on its first page', p4.includes('Why work stopped'), true);
+t('an archived batch\'s stops count on the standing batch', p4.includes('- killed: 1 (week before 0, +1)'), true);
 
 // AC2 and AC3: the merge log backfill.
 const log = join(root, 'merges.jsonl');
@@ -89,19 +105,20 @@ record({ repo: REPO, pr: '12', sha: 'ccccccc', by: 'session x', event: 'failed',
 record({ repo: 'acme/other', pr: '13', sha: 'ddddddd', by: 'session x', event: 'merged', path: log, now: Date.parse('2026-11-01T00:00:00Z') });
 const pr = (number, login, mergedAt) => ({ number, headRefOid: `${number}`.padStart(7, 'f'), mergedAt, mergedBy: login ? { login } : null });
 const prs = [pr(10, 'ben', '2026-11-01T00:00:00Z'), pr(11, 'ben', '2026-11-02T00:00:00Z'), pr(12, 'Ben', '2026-11-04T00:00:00Z'),
-  pr(13, 'carol', '2026-11-03T00:00:00Z'), pr(14, null, '2026-11-05T00:00:00Z')];
+  pr(13, 'carol', '2026-11-03T00:00:00Z'), pr(14, null, '2026-11-05T00:00:00Z'), pr(15, 'Ben', '2026-11-04T00:00:00Z')];
 t('the person\'s own login is hand, whatever its case', `${backfillBy('Ben', 'ben')} ${backfillBy('carol', 'ben')} ${backfillBy(null, 'ben')}`, 'hand other other');
 const dry = backfill({ repo: REPO, prs, hand: 'ben', path: log, dryRun: true });
 t('a dry run writes nothing', readLog(log).length, 4);
 const out = backfill({ repo: REPO, prs, hand: 'ben', path: log });
-t('the dry run names what the run writes', j(dry.map((e) => [e.pr, e.by])), j(out.map((e) => [e.pr, e.by])));
-t('AC2 each merged PR with no outcome in the log gets one, oldest first', j(out.map((e) => [e.pr, e.by])), j([['13', 'other'], ['12', 'hand'], ['14', 'other']]));
-const e12 = readLog(log).find((e) => e.pr === '12' && e.event === 'merged');
-t('AC2 the line is from GitHub: its merger, head and merge time', j([e12.merged_by, e12.sha, e12.at, e12.why]), j(['Ben', 'fffff12', '2026-11-04T00:00:00.000Z', 'backfill']));
+t('the dry run names exactly what the run writes', j(dry), j(out));
+t('AC2 each merged PR with no line in the log gets one, oldest first', j(out.map((e) => [e.pr, e.by])), j([['13', 'other'], ['15', 'hand'], ['14', 'other']]));
+const e15 = readLog(log).find((e) => e.pr === '15');
+t('AC2 the line is from GitHub: its merger, head and merge time', j([e15.event, e15.merged_by, e15.sha, e15.at, e15.why]), j(['merged', 'Ben', 'fffff15', '2026-11-04T00:00:00.000Z', 'backfill']));
 t('AC2 a PR GitHub names no merger for is other', readLog(log).find((e) => e.pr === '14' && e.repo === REPO).by, 'other');
-t('AC3 a PR already merged or armed in the log gets no line', readLog(log).filter((e) => e.repo === REPO && ['10', '11'].includes(e.pr)).length, 2);
-const again = backfill({ repo: REPO, prs: [...prs, pr(12, 'Ben', '2026-11-04T00:00:00Z')], hand: 'ben', path: log });
+t('AC3 a PR already merged, armed or failed in the log gets no line', readLog(log).filter((e) => e.repo === REPO && ['10', '11', '12'].includes(e.pr)).length, 3);
+const again = backfill({ repo: REPO, prs: [...prs, pr(15, 'Ben', '2026-11-04T00:00:00Z')], hand: 'ben', path: log });
 t('AC3 a second run writes no second row', `${again.length} ${readLog(log).length}`, '0 7');
+t('AC3 the repo is matched whatever its case', backfill({ repo: 'Acme/A', prs, hand: 'ben', path: log, dryRun: true }).length, 0);
 
 console.log(fails ? `${fails} FAILED` : 'all passed');
 process.exit(fails ? 1 : 0);

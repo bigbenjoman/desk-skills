@@ -54,7 +54,8 @@ other refusal (a usage error, an unreadable repo) is not another merger, so do n
 `merge-log.mjs show --pr <n>` says who did. A PR merged with no line, such as one merged in GitHub's
 own UI, gets one from `stop-review.mjs backfill [--dry-run]`: a `merged` line dated when GitHub merged
 it, `--by hand` where GitHub's merged_by is §1 GitHub handle, `other` for anyone else, `why`
-`backfill`. A PR the log already names an outcome for gets no second one.
+`backfill`. A PR with any line in the log already (a claim, an arming or a failure included) gets
+none, so a PR is never given a second line.
 
 **Merge holds.** A PR into §0 Default branch whose diff touches any glob in §4 Merge holds (for a
 `<glob>#<key>` hold, changes that key of the file) is merged by a person, never by
