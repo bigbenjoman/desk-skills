@@ -594,7 +594,7 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const PLANS = join(T, 'plans.json');
   writeFileSync(PLANS, JSON.stringify({ plans: [{ provider: 'opencode-go', plan: 'go', price: 10, currency: 'USD', read: '2026-11-10', url: 'https://opencode.ai/docs/console/go',
     windows: [{ name: 'monthly', hours: 720, size: 12, unit: 'usd' }, { name: 'weekly', hours: 168, size: 100, unit: 'weekly points' }], serves: [{ model: EP }] }] }));
-  const allowance = JSON.parse(readFileSync(join(ROOT, 'tests', 'fixtures', 'opencode-go-responses.json'), 'utf8')).good.opencode.allowance;
+  const allowance = JSON.parse(readFileSync(join(ROOT, 'tests', 'fixtures', 'opencode-go-responses.json'), 'utf8')).good.usage.opencode.allowance;
   const EMPTY = join(T, 'ledger-empty.jsonl');
   const SPENT = join(T, 'ledger-spent.jsonl');
   writeFileSync(EMPTY, '');
