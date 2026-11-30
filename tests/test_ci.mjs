@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { classify, lint, parseCiConfig } from '../desk/bin/desk-ci.mjs';
-import { parseWorkflow, mapping, checkNameOf, unquote } from '../desk/bin/workflow-yaml.mjs';
+import { parseWorkflow, mapping, checkNameOf, unquote, jobSteps } from '../desk/bin/workflow-yaml.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -223,8 +223,9 @@ t('DS-1188 own macOS PR workflow lints clean', linted(ownWf('macos-pr.yml')), ''
 // The macOS PR job runs no suite when tests/docs_only.sh finds only docs: files under docs/ or ending
 // in .md. It is fed `git diff --name-only --no-renames`, so a rename arrives as both of its paths.
 {
+  const script = join(dirname(fileURLToPath(import.meta.url)), 'docs_only.sh');
   const docsOnly = (paths) => {
-    try { return `0 ${execFileSync('bash', [join(dirname(fileURLToPath(import.meta.url)), 'docs_only.sh')], { input: paths.join('\n'), encoding: 'utf8' }).trim().split('\n').length}`; }
+    try { return `0 ${execFileSync('bash', [script], { input: paths.join('\n'), encoding: 'utf8' }).trim().split('\n').length}`; }
     catch (e) { return `${e.status}`; }
   };
   t('DS-1203 AC1 a change only under docs/, in any format, is docs only and lists its paths', docsOnly(['docs/roadmap-2026-11-06.html', 'docs/design/board.png']), '0 2');
@@ -232,9 +233,34 @@ t('DS-1188 own macOS PR workflow lints clean', linted(ownWf('macos-pr.yml')), ''
   t('DS-1203 AC2 any file outside docs/ that is not Markdown runs the suites', docsOnly(['docs/a.html', 'desk/bin/pass.mjs']), '1');
   t('DS-1203 AC2 a rename out of docs/ runs the suites', docsOnly(['docs/notes.html', 'tests/notes.html']), '1');
   t('DS-1203 AC2 a directory merely named docs below the root is not docs', docsOnly(['skills/docs/run.sh']), '1');
-  const text = ownWf('macos-pr.yml');
-  t('DS-1203 AC3 the step is named and logs "only docs changed", through the script with --no-renames',
-    ['name: Only docs changed?', 'echo "only docs changed, so no suite runs"', 'git diff --name-only --no-renames HEAD^1 HEAD | bash tests/docs_only.sh'].map((s) => text.includes(s)).join(' '), 'true true true');
+
+  // The step itself, run as the runner runs it (bash -e) in a scratch repo whose HEAD^1 is the base,
+  // as the PR's merge commit is: its output and log line, not how it is written.
+  const step = parseWorkflow(ownWf('macos-pr.yml')).jobs.flatMap(jobSteps).find((s) => s.id?.value === 'docs');
+  t('DS-1203 AC3 the step is named "Only docs changed?"', step?.name?.value, 'Only docs changed?');
+  const body = (step?.run?.block ?? []).map((l) => l.text).join('\n');
+  const git = (cwd, ...a) => execFileSync('git', ['-c', 'init.defaultBranch=main', '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd, encoding: 'utf8' });
+  const runStep = (change) => {
+    const r = scratch('desk-docs-only-');
+    mkdirSync(join(r, 'tests')); mkdirSync(join(r, 'docs'));
+    writeFileSync(join(r, 'tests/docs_only.sh'), readFileSync(script));
+    writeFileSync(join(r, 'docs/notes.html'), 'notes\n'.repeat(20));
+    writeFileSync(join(r, 'run.sh'), 'echo run\n'.repeat(20));
+    git(r, 'init', '-q'); git(r, 'add', '-A'); git(r, 'commit', '-qm', 'base');
+    change(r); git(r, 'add', '-A'); git(r, 'commit', '-qm', 'pr');
+    const out = join(r, 'out');
+    writeFileSync(out, '');
+    const log = execFileSync('bash', ['-e', '-c', body], { cwd: r, encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: out } });
+    return `${readFileSync(out, 'utf8').trim()} ${log.includes('only docs changed, so no suite runs')}`;
+  };
+  t('DS-1203 AC1 AC3 the step passes a docs-only change and logs "only docs changed"',
+    runStep((r) => { writeFileSync(join(r, 'docs/roadmap.html'), 'x\n'); writeFileSync(join(r, 'README.md'), 'x\n'); }), 'only=true true');
+  t('DS-1203 AC2 the step runs the suites for a change outside docs',
+    runStep((r) => { writeFileSync(join(r, 'docs/roadmap.html'), 'x\n'); writeFileSync(join(r, 'run.sh'), 'echo changed\n'); }), 'only=false false');
+  t('DS-1203 AC2 the step runs the suites for a rename out of docs/',
+    runStep((r) => git(r, 'mv', 'docs/notes.html', 'notes.html')), 'only=false false');
+  t('DS-1203 AC2 --no-renames: a script moved into docs/ runs the suites',
+    runStep((r) => git(r, 'mv', 'run.sh', 'docs/run.sh')), 'only=false false');
 }
 
 // The feature-base run: a push to feat/** calls tests.yml, so each of its checks reports as
