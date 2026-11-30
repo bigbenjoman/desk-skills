@@ -399,7 +399,7 @@ export function TicketPage({ path, go, snapshot, get = (u, o) => fetch(u, o), Ev
       <Header t={t} tab={TABS.includes(tab) ? tab : 'overview'} go={go} base={base} />
       {tab === 'pr' ? <PrTab t={t} get={get} base={api} />
         : tab === 'jira' ? <JiraTab t={t} get={get} base={api} />
-          : tab === 'live' ? <WorkerLive embedded slug={repo.slug} repo={name} ticket={key} title={t.title} get={get} go={go} Events={Events} />
+          : tab === 'live' ? <WorkerLive key={`${repo.slug}/${key}`} embedded slug={repo.slug} repo={name} ticket={key} title={t.title} get={get} go={go} Events={Events} />
             : <Overview t={t} go={go} />}
     </div>
   );

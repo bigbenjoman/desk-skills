@@ -325,6 +325,33 @@ describe('the ticket page\'s Live tab', () => {
     expect(document.querySelector('[data-tool="Edit"]').textContent).toContain('skills/desk-pr/scripts/stitch.mjs');
     expect(screen.getByText(NO_STOP)).toBeTruthy();
   });
+
+  it('AC12: the same key\'s Live tab in another repo shows none of the first repo\'s earlier rounds', async () => {
+    const OTHER = 'acme__other';
+    const snap = { ...SNAP, repos: [...SNAP.repos, { ...SNAP.repos[0], id: OTHER, slug: OTHER, name: 'other' }] };
+    const ticket = (repo) => ({ key: 'DS-676', repo, state: 'running', group: 'running', title: `${repo} DS-676`, stage: { label: '3/9 implement', at: iso(15 * 60e3) },
+      passes: { live: true }, behind: [], collides: [], blocks: [], files: [], schedule: [], worker: null, pr: null });
+    const s = server({ workers: [worker('DS-676', { fix_try: 1 }), worker('DS-676', { slug: OTHER, repo: 'other', fix_try: 1 })], ready: [], next_pass_at: null }, {
+      [`/api/repos/${SLUG}/tickets/DS-676/rounds/1`]: { round: 1, events: [tool('t0', 'Read', '/w/skills-round-one.mjs')] },
+      [`/api/repos/${OTHER}/tickets/DS-676/rounds/1`]: { round: 1, events: [tool('u0', 'Read', '/w/other-round-one.mjs')] },
+      [`/api/repos/${SLUG}/tickets/DS-676`]: ticket('desk-skills'),
+      [`/api/repos/${OTHER}/tickets/DS-676`]: ticket('other') });
+    const view = (repo) => <TicketPage path={`/t/${repo}/DS-676/live`} go={vi.fn()} snapshot={snap} get={s.get} Events={s.Events} />;
+    const divider = () => [...document.querySelectorAll('[data-marker]')].find((d) => d.textContent.startsWith('Round 2'));
+    const { rerender } = render(view('desk-skills'));
+    await screen.findByText('Reading its log…');
+    s.send('backfill', { key: ID, round: 2, log_at: iso(4000), events: [{ kind: 'rotated', round: 2, at: at(11, 20) }, tool('t1', 'Read', '/w/skills-round-two.mjs')] });
+    await act(async () => { fireEvent.click(within(divider()).getByRole('button', { name: 'Show round 1' })); });
+    expect(await screen.findByText('/w/skills-round-one.mjs')).toBeTruthy();
+    rerender(view('other'));
+    await screen.findByText('Reading its log…');
+    s.send('backfill', { key: `${OTHER}/DS-676`, round: 2, log_at: iso(4000), events: [{ kind: 'rotated', round: 2, at: at(11, 20) }, tool('u1', 'Read', '/w/other-round-two.mjs')] });
+    expect(screen.getByText('/w/other-round-two.mjs')).toBeTruthy();
+    expect(screen.queryByText('/w/skills-round-one.mjs')).toBeNull();
+    await act(async () => { fireEvent.click(within(divider()).getByRole('button', { name: 'Show round 1' })); });
+    expect(await screen.findByText('/w/other-round-one.mjs')).toBeTruthy();
+    expect(screen.queryByText('/w/skills-round-one.mjs')).toBeNull();
+  });
 });
 
 describe('the sidebar', () => {
