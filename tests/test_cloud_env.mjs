@@ -5,11 +5,11 @@
 // script running (a failing step, no checkout found, and a no-op block), the hosts and variable names
 // from env files, the smoke checks from §4 rows, the smoke verdict, and cloud-smoke.mjs running the
 // smoke. Scratch directories only.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, versionOf, REGISTRY_MIRROR, SMOKE_FILE, SHARED_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD } from '../desk/bin/cloud-env.mjs';
-import { CLOUD_ENV_VAR } from '../desk/bin/cloud-worker.mjs';
+import { CLOUD_ENV_VAR, DOCKER_START } from '../desk/bin/cloud-worker.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -50,6 +50,31 @@ t('AC1 package.json engines pins node when no file does', detect(repo({ 'package
 t('AC1 .tool-versions wins over .nvmrc', detect(repo({ '.tool-versions': 'nodejs 20.1.0\n', '.nvmrc': '18' })).toolchain[0].version, '20.1.0');
 const nodeStep = stepsOf(detect(repo({ '.nvmrc': '20' })))[0].cmd;
 t('AC1 node is installed directly with n, not through mise', nodeStep.includes('n \'20\'') && !nodeStep.includes('mise'), true);
+// The PATH holds only scratch directories, so the step's links touch no real node.
+{
+  const box = join(S, 'node-path');
+  const dir = (d) => { mkdirSync(join(box, d), { recursive: true }); return join(box, d); };
+  const exe = (d, name, body) => { writeFileSync(join(dir(d), name), `#!/bin/sh\n${body}\n`); chmodSync(join(box, d, name), 0o755); };
+  exe('image', 'node', 'echo v18.19.0');
+  exe('tools', 'npm', 'exit 0');
+  exe('tools', 'n', `/bin/mkdir -p "$N_PREFIX/bin" && printf '#!/bin/sh\\necho v20.11.0\\n' > "$N_PREFIX/bin/node" && /bin/chmod 755 "$N_PREFIX/bin/node"`);
+  for (const tool of ['ln', 'grep']) symlinkSync(spawnSync('/bin/sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim(), join(dir('sys'), tool));
+  const env = { HOME: dir('home'), N_PREFIX: join(box, 'n'), PATH: ['image', 'tools', 'n/bin', 'sys'].map((d) => join(box, d)).join(':') };
+  r = spawnSync('/bin/bash', ['-c', nodeStep], { encoding: 'utf8', env });
+  t('issue-1909 AC1 the node step installs with n and says node 20 is first on PATH', [r.status, r.stdout.includes('node v20.11.0 is first on PATH')], [0, true]);
+  r = spawnSync('/bin/bash', ['-c', 'node -v'], { encoding: 'utf8', env });
+  t('issue-1909 AC1 a later shell on the same PATH finds the pinned node, not the image\'s', r.stdout.trim(), 'v20.11.0');
+  exe('other', 'node', 'echo v16.0.0');
+  r = spawnSync('/bin/bash', ['-c', '. ~/.bashrc; node -v'], { encoding: 'utf8', env: { ...env, PATH: `${join(box, 'other')}:${env.PATH}` } });
+  t('issue-1909 AC1 a session reading ~/.bashrc finds it first even ahead of a node the setup run never saw', r.stdout.trim(), 'v20.11.0');
+  r = spawnSync('/bin/bash', ['-c', nodeStep], { encoding: 'utf8', env });
+  t('issue-1909 AC1 a second run adds no second ~/.bashrc entry', [r.status, readFileSync(join(box, 'home', '.bashrc'), 'utf8').split('desk: pinned node').length - 1], [0, 1]);
+  exe('tools', 'n', 'exit 0');
+  for (const p of ['image/node', 'n']) rmSync(join(box, p), { recursive: true });
+  exe('image', 'node', 'echo v18.19.0');
+  r = spawnSync('/bin/bash', ['-c', nodeStep], { encoding: 'utf8', env });
+  t('issue-1909 AC1 a step that leaves another node first on PATH exits non-zero and names it', [r.status, r.stderr.includes('node on PATH is v18.19.0')], [1, true]);
+}
 
 // ---- package manager ------------------------------------------------------------------------------
 t('AC1 pnpm-lock.yaml installs with pnpm, frozen', whats(repo({ 'package.json': { packageManager: 'pnpm@9.1.0' }, 'pnpm-lock.yaml': '' })), ['pnpm install (pnpm-lock.yaml)']);
@@ -165,6 +190,7 @@ t('AC3 env files: the row\'s, then the usual names at root and beside a package.
 const checks = smokeChecks({ services: ['postgres :5432'], migrate: ['pnpm db:migrate'], seed: ['none'], dev: ['apps/web: pnpm dev'], unit: ['pnpm test'], e2e: ['pnpm e2e'], signin: ['apps/web: dev@example.test'] },
   [{ tool: 'node', version: '20', from: '.nvmrc' }]);
 t('AC5 the smoke checks follow the §4 rows, an unset or none row not asked', checks.map((c) => c.name), ['environment', 'toolchain', 'services', 'migrate', 'dev-server', 'unit-test', 'browser-test']);
+t('issue-1909 AC2 the smoke starts the Docker daemon when docker info fails, before the services', checks[2].how.startsWith(`${DOCKER_START} Then start these compose services`), true);
 t('AC5 the browser test signs in as the §4 Test sign-in user', checks.at(-1).how.includes('dev@example.test'), true);
 const prompt = smokePrompt({ repo: 'acme/mono', base: 'main', branch: 'desk/cloud-smoke-1', checks });
 t('AC5 the prompt sends the results to the scratch branch, and only that file', prompt.includes('`desk/cloud-smoke-1`') && prompt.includes(SMOKE_FILE) && prompt.includes('open no pull request'), true);
