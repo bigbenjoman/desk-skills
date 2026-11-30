@@ -254,7 +254,7 @@ export const REASON_CODES = Object.freeze({
   not_evaluated: 'the lever is settled, frozen, overridden or off here, so it is not weighed',
   fp_reset: 'the lever\'s own code changed, so evidence from before the change was dropped',
   recount: 'the evidence already recorded was counted again on the code each ticket ran on',
-  recount_review: 'the lever was turned off, and counting its evidence again changed it, so Ben decides whether to test it again',
+  recount_review: 'counting the lever\'s evidence again changed it (one turned off) or left a trial under half its tickets, so Ben decides',
   evidence_incomplete: 'some outcomes the evaluation reads weren’t recorded',
   frozen_second_revert: 'the lever was reverted a second time in this repo, so it is frozen there',
   no_figure_yet: 'a guardrail has no figure yet, so the maximum sample holds rather than reverts',
