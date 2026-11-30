@@ -108,8 +108,9 @@ export function samePark(a, b, ticket = '') {
 // A park carries its round (which park in a row this is, counted by queue.mjs requeue), the park the
 // last requeue cleared, whether this one asks the same thing, and the clears-when it had when listed.
 // A triaged ticket's line carries its open questions word for word (openQuestionsOf). A park's `note`
-// (its PR conflicting with the base, say) goes in its text, never its id, so the item stays one item.
-// A park's id is its ticket and subject (subjectOf), as a wait line's is, else its whole question.
+// (its PR conflicting with the base, say) and its `ageing` marker go in its text, never its id, so the
+// item stays one item. A park's id is its ticket and subject (subjectOf), as a wait line's is, else its
+// whole question.
 // The base sync line carries `baseSha`, origin's head of the batch base, as its `base`: one handed on
 // is dropped once that moves (pruneHanded), so a new base gets one new session.
 export function deciderItems(v, q = {}, state = null, { baseSha = null } = {}) {
@@ -117,8 +118,10 @@ export function deciderItems(v, q = {}, state = null, { baseSha = null } = {}) {
   const parked = (Array.isArray(v?.parked) ? v.parked : []).map((p) => {
     const prev = tickets[p.key]?.prev_park ?? null;
     const subject = subjectOf(p.question, p.key);
+    const plain = `${p.question ?? ''}${p.note ? ` (${p.note})` : ''}`;
     return {
-      id: `park-${h(subject == null ? `${p.key}\0${p.question ?? ''}` : `${p.key}\0\0${subject}`)}`, ticket: p.key, kind: 'parked', text: `${p.question ?? ''}${p.note ? ` (${p.note})` : ''}`, lane: tickets[p.key]?.lane ?? null,
+      id: `park-${h(subject == null ? `${p.key}\0${p.question ?? ''}` : `${p.key}\0\0${subject}`)}`, ticket: p.key, kind: 'parked', text: `${plain}${p.ageing ? ` (${p.ageing})` : ''}`, lane: tickets[p.key]?.lane ?? null, aged: !!p.ageing,
+      ...(p.ageing ? { plain } : {}),
       since: tickets[p.key]?.park?.since ?? null, clears: condKey(tickets[p.key]?.park?.clears_when),
       round: (prev?.round ?? 0) + 1, prev, repeat: !!prev && samePark(prev.question, p.question, p.key),
       takenOnce: !!tickets[p.key]?.auto_answered && samePark(tickets[p.key].auto_answered.question, p.question, p.key),
@@ -176,6 +179,8 @@ export function presort(items, state = null) {
       hand.push({ item, why: JSON.parse(item.clears).kind === 'file-exists'
         ? `waits on a file only the person makes (${describeCond(JSON.parse(item.clears))}): a pass requeues it once the file is there`
         : 'waits on issue links only the person makes: a pass records it done again once each is on Jira' });
+    } else if (item.kind === 'parked' && item.clears && item.aged) {
+      hand.push({ item, why: `still waiting on ${describeCond(JSON.parse(item.clears))} past config §3b "Show a park a pass checks after (hours)": a pass still requeues it once that holds` });
     } else if (item.kind === 'parked' && item.clears) {
       waits.push(item);
     } else if (item.kind === 'parked' && personOnlyStep(item.text) && !(state && item.since && answered(state, { ticket: item.ticket, at: item.since }))) {
@@ -283,11 +288,12 @@ export function pruneHanded(state, items, now = new Date()) {
   const back = [];
   let tombs = false;
   // An entry recorded under the id an earlier key gave the same item (its ticket, kind and text) takes
-  // the item's id, so a register written before the key changed is not handed on afresh.
+  // the item's id, so a register written before the key changed is not handed on afresh. An aged park's
+  // text carries its ageing marker, which that entry predates, so its `plain` text matches too.
   let rekeyed = false;
   for (const [id, i] of live) {
     if (r[id] || gone[id]) continue;
-    const old = Object.entries(r).find(([k, e]) => !live.has(k) && e.ticket === i.ticket && e.kind === i.kind && e.text === i.text);
+    const old = Object.entries(r).find(([k, e]) => !live.has(k) && e.ticket === i.ticket && e.kind === i.kind && (e.text === i.text || (i.plain != null && e.text === i.plain)));
     if (!old) continue;
     r[id] = { ...old[1], id };
     delete r[old[0]];
