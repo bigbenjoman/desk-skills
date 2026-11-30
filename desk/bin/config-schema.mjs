@@ -661,7 +661,7 @@ export const ROWS = Object.freeze([
   v('wsl', '2', 'Running on WSL?', 'yes-no', 'no'),
   v('browser-profile', '2', 'Signed-in browser profile', 'text', '~/.cache/ms-playwright-mcp/desk-profile', dflt('~/.cache/ms-playwright-mcp/desk-profile')),
   v('handoff-pct', '2', 'Handoff at context %', 'whole', '45', dflt('45')),
-  v('handoff-pct-1m', '2', 'Handoff at context % on a 1M window', 'whole', '20'),
+  v('handoff-pct-1m', '2', 'Handoff at context % on a 1M window', 'whole', '45'),
   l('autopilot-state', '2', 'Autopilot state', 'text', ['~/.desk-autopilot/<slug>/', '~/.claude/desk/'], unread),
   // §3 Permissions: Reading
   p('read-own-work'), p('read-local-git'), p('read-others'), p('read-slack-public'), p('read-figma'),

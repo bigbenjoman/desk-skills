@@ -46,6 +46,7 @@ const REWRITTEN = [
   ['#827', '**Before the autopilot round, say this plainly:**', 1],
   ['DS-890', 'git commit -m "<§5 PR title format>: add the desk', 2], // config's row is §5 PR title
   ['DS-890', '`vercel switch <§4 Vercel team>`', 1], // the team is §4 Vercel's first item
+  ['handoff-1m-45', '- **Handoff at context % on a 1M window.** Propose `20`', 1], // Ben 2026-11-30: proposes 45 on a 1M window too
 ];
 checkSplit({ t, label: 'AC2', before, files, read, headings: 33, minRows: 40, rewritten: REWRITTEN });
 
