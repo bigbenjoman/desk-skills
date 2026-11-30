@@ -5836,7 +5836,10 @@ function cloudReviewRows() {
 // `yes`: DESK_CONFIG_FILE carries no §3 row, so the brief tells the session whether to post. `ask` reads
 // as no, since nobody answers a cloud session.
 // The default branch's committed `.claude/settings.json`, as a cloud session clones it ('' with none).
-function cloudSettings() { return sh('git', ['-C', MAIN, 'show', `origin/${DEFAULT_BRANCH}:.claude/settings.json`], { tolerant: true }); }
+// git's stderr is piped, not shown: a missing file is the answer "off", not an error for the pass log.
+function cloudSettings() {
+  return sh('git', ['-C', MAIN, 'show', `origin/${DEFAULT_BRANCH}:.claude/settings.json`], { tolerant: true, stdio: ['ignore', 'pipe', 'pipe'] });
+}
 function cloudReview() {
   if (!deskReviewEnabled(cloudSettings())) return null;
   let post = false;
