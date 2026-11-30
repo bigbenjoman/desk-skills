@@ -59,12 +59,12 @@ srchead(){ git -C "$T/desk-src" rev-parse HEAD; }
 printf '#!/bin/sh\necho "$1" >> "%s/check.calls"\nif [ -f "%s/check.$1" ]; then cat "%s/check.$1"; else cat "%s/check.state"; fi\n' "$T" "$T" "$T" "$T" > "$T/check.sh"
 echo pending > "$T/check.state"
 
-# The session registry (claude agents --json) and PR states (gh pr view ... --jq .state) the Stage 7
-# wait reads: $T/agents.json, unreadable while $T/registry.down exists, and $T/pr.<n>, else OPEN. A
-# Stage 7 row runs in session s-live, whose pid is this shell's, unless a case says otherwise.
+# The session registry (claude agents --json) and PR states (gh pr view <n> ... --json state,...) the
+# Stage 7 wait reads: $T/agents.json, unreadable while $T/registry.down exists, and $T/pr.<n>, else
+# OPEN. A Stage 7 row runs in session s-live, whose pid is this shell's, unless a case says otherwise.
 mkdir -p "$T/bin" "$HOME/.claude"
 printf '#!/bin/sh\n[ "$1 $2" = "agents --json" ] || exit 1\n[ -f "%s/registry.down" ] && exit 1\ncat "%s/agents.json"\n' "$T" "$T" > "$T/bin/claude"
-printf '#!/bin/sh\n[ "$1 $2" = "pr view" ] || exit 1\ncat "%s/pr.$3" 2>/dev/null || echo OPEN\n' "$T" > "$T/bin/gh"
+printf '#!/bin/sh\n[ "$1 $2" = "pr view" ] || exit 1\ns=$(cat "%s/pr.$3" 2>/dev/null || echo OPEN)\nprintf '"'"'{"state":"%%s"}\\n'"'"' "$s"\n' "$T" > "$T/bin/gh"
 chmod +x "$T/bin/claude" "$T/bin/gh"; export PATH="$T/bin:$PATH"
 printf '[{"sessionId":"s-live","pid":%s}]\n' "$$" > "$T/agents.json"
 
@@ -295,6 +295,14 @@ printf '{"version":1,"batch":"r","tickets":{"R-14":{"key":"R-14","state":"runnin
 step 2026-10-27T10:57:00Z
 check "DS-1167 AC1 a registry that cannot be read keeps a running row" '[ "$(calls install)" = "$inst" ] && grep -q "waiting to install it for [^ ]* R-14 at Stage 7" <<< "$out" && ! grep -q "not waited on" <<< "$out"'
 rm "$T/registry.down"; unwait
+# A worker the registry does not list yet but whose log is still being written, and one with no session
+# recorded, hold a worker by desk-q's own rule (workerLive), so the release waits on both.
+mkdir -p "$T/state/logs"; echo working > "$T/state/logs/R-15.log"
+printf '{"version":1,"batch":"r","tickets":{"R-15":{"key":"R-15","state":"running","stage":"7/9","session_id":"s-new"},"R-16":{"key":"R-16","state":"running","stage":"7/9"}}}\n' > "$T/queue.json"
+step 2026-10-27T10:57:30Z
+check "DS-1167 AC1 a just-started worker the registry does not list yet, and a row with no session, still hold it" \
+  '[ "$(calls install)" = "$inst" ] && grep -q "waiting to install it for [^ ]* R-15 at Stage 7, [^ ]* R-16 at Stage 7" <<< "$out" && ! grep -q "not waited on" <<< "$out"'
+rm "$T/state/logs/R-15.log"; unwait
 printf '{"version":1,"batch":"r","tickets":{}}\n' > "$T/queue.json"
 
 # ---- DS-1167 AC2: the release installs the clean clone, never the source checkout ------------------

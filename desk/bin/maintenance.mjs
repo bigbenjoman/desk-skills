@@ -29,6 +29,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { readRegistry } from './claude-logins.mjs';
+import { logFresh, workerLive } from './desk-q-audit.mjs';
+import { alive } from './dir-lock.mjs';
+import { ghMerged } from './merge-log.mjs';
 import { takeBorrowLock, tryBorrowLock, otherQueues } from './borrow.mjs';
 import { readInstalled } from './installed.mjs';
 import { bootTime, runsInCloud, runningHere } from './pass/shared.mjs';
@@ -126,9 +129,11 @@ function othersRunning(selfQueue, { self = false, selfView = null, where = () =>
     try { queues.unshift({ slug: selfSlug(), q: JSON.parse(readFileSync(selfQueue, 'utf8')) }); } catch (e) { queues.unshift({ slug: selfSlug(), error: e.message }); }
   }
   const running = []; const unreadable = [];
-  for (const { slug, q, error } of queues) {
+  for (const { slug, batch, q, error } of queues) {
     if (error) unreadable.push(`${slug}'s queue cannot be read, so its workers cannot be counted (${error})`);
-    for (const t of rows(q)) if (where(t, slug)) running.push(`${slug} ${t.key}${label(t)}`);
+    // The queue's state folder, where its workers' logs are: this pass's own, or the batch's.
+    const state = slug === selfSlug() && batch === undefined ? E.stateDir() : E.batchPaths(slug, batch ?? null).state;
+    for (const t of rows(q)) if (where(t, slug, state)) running.push(`${slug} ${t.key}${label(t)}`);
   }
   return { running, unreadable };
 }
@@ -303,32 +308,31 @@ const atStage7 = (t) => /^7(\/|$)/.test(String(t.stage ?? '')) || (t.stage == nu
 const awaitingStage7 = (t) => t?.handoff === 'pending' && String(t.handoff_stage) === '7' && !runsInCloud(t);
 const stage7Rows = (q) => [...runningWorkers(q), ...Object.values(q?.tickets ?? {}).filter((t) => !runningHere(t) && awaitingStage7(t))];
 
-// Whether process `pid` exists: kill(pid, 0) sends nothing, and EPERM is a process owned by someone else.
-const pidAlive = (pid) => {
-  try { process.kill(Number(pid), 0); return true; } catch (e) { return e.code === 'EPERM'; }
-};
 // Whether PR `n` in the repo with slug `slug` has merged; one that cannot be read has not.
 function prMerged(slug, n) {
   let repo = null;
   try { repo = E.repoConfigValue(slug, 'gh-repo'); } catch { /* no config: the slug names it */ }
   repo ??= slug.includes('__') ? slug.replace('__', '/') : null;
-  if (!repo) return false;
-  return run('gh', ['pr', 'view', String(n), '--repo', repo, '--json', 'state', '--jq', '.state'], { timeout: FETCH_TIMEOUT_MS }).out === 'MERGED';
+  return !!repo && ghMerged(repo, n)?.merged === true;
 }
 // Why a Stage 7 row can no longer push, so the release does not wait on it, or null: its PR has merged,
-// or it is running here and its session is not in the session registry or its pid has exited. The
-// registry is read once, and only for a running row; one that cannot be read keeps every running row.
-export function stage7Gone({ registry = readRegistry, merged = prMerged } = {}) {
-  let reg;
-  return (t, slug) => {
+// or it runs here and holds no worker by the rule desk-q and the audit share (workerLive: the registry
+// does not list its session and its log in `state` is not still being written), or the registry lists
+// its session with a pid that has exited. The registry is read once, and only for a running row; one
+// that cannot be read keeps every running row.
+export function stage7Gone() {
+  let reg; let sids;
+  return (t, slug, state) => {
     const pr = t.result?.pr ?? t.draft_pr ?? t.pr;
-    if (pr != null && merged(slug, pr)) return `PR #${pr} merged`;
+    if (pr != null && prMerged(slug, pr)) return `PR #${pr} merged`;
     if (!runningHere(t) && !t.base_fix) return null;
-    reg ??= registry();
+    reg ??= readRegistry();
     if (!Array.isArray(reg?.live)) return null;
-    const a = reg.live.find((x) => x.sessionId === t.session_id);
-    if (!a) return 'no live session';
-    return a.pid && !pidAlive(a.pid) ? `session pid ${a.pid} exited` : null;
+    sids ??= new Set(reg.live.map((a) => a.sessionId));
+    const fresh = !!state && logFresh(state, t.key);
+    if (workerLive(t, sids, fresh) === false) return 'no live session';
+    const a = !fresh && t.session_id ? reg.live.find((x) => x.sessionId === t.session_id) : null;
+    return a?.pid && !alive(Number(a.pid)) ? `session pid ${a.pid} exited` : null;
   };
 }
 
@@ -435,9 +439,9 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
     const ignored = [];
     const o = othersRunning(selfQueue, {
       self: true, selfView, rows: stage7Rows,
-      where: (t, slug) => {
+      where: (t, slug, state) => {
         if (!atStage7(t) && !awaitingStage7(t)) return false;
-        const why = gone(t, slug);
+        const why = gone(t, slug, state);
         if (why) ignored.push(`${slug} ${t.key} (${why})`);
         return !why;
       },

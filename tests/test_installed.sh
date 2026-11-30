@@ -493,6 +493,16 @@ check "DS-1167 a clone it cannot sync installs nothing, and names why and the fl
 out=$(cc "$D" --any-branch); rc=$?
 check "DS-1167 with --any-branch it warns and installs the checkout as it stands" \
   '[ $rc -eq 0 ] && grep -q "WARN  installing this checkout as it stands (--any-branch): $CL is not a git clone" <<< "$out" && [ "$(tail -n 1 <<< "$out")" = "IN PLACE checkout=$D" ]'
+# The real installer, left uncommitted over a committed stub in a checkout on main level with origin:
+# its checkout guard passes, its clean clone step runs before any install section, and what runs is
+# the clone's committed stub, which reads the committed file, not the edited one.
+E2="$T/e2e-src"; git clone -q "$O" "$E2"
+mkdir -p "$E2/desk/bin"; echo v1 > "$E2/desk/bin/x.txt"; cp "$D/install.sh" "$E2/install.sh"
+gc "$E2" add -A; gc "$E2" commit -q -m stub; gc "$E2" push -q origin main
+cp "$SRCSH" "$E2/install.sh"; echo v2 > "$E2/desk/bin/x.txt"
+out=$(HOME="$T/e2e-home" "${BASH:-bash}" "$E2/install.sh" </dev/null 2>&1); rc=$?
+check "DS-1167 AC2: install.sh itself, with uncommitted changes, installs the clean clone's commit before any install section runs" \
+  '[ $rc -eq 0 ] && [ "$(tail -n 1 <<< "$out")" = "RAN $T/e2e-home/.claude/desk/src checkout=$E2 args= x=v1" ] && grep -q "$E2 has uncommitted changes; they are not installed" <<< "$out" && ! grep -q "^== " <<< "$out"'
 
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
