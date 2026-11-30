@@ -6852,7 +6852,11 @@ const SPAWN_HANDLERS = {
     try { return { ok: true, up: DRY ? UQ.inFlight(UQ.readUploadQueue(), QUEUE_FILE, a.key) : UQ.claimForSpawn(QUEUE_FILE, a.key) }; } catch (e) { return { ok: false, why: e.message }; }
   },
   'read-repos': () => (readRepoFailures ??= refreshReadRepos()),
-  login: () => repoLogin(),
+  login: (a) => {
+    const pick = repoLogin();
+    if (!pick) loginRefused.push(a.key);
+    return pick;
+  },
   'take-slot': () => { attempts += 1; },
   'take-cloud-slot': () => { cloudAttempts += 1; },
   // Its place at start: location says where it runs from here on (cloud_ok keeps that it could run in
@@ -6908,8 +6912,11 @@ let slotStopAt = null;
 const slotless = (x) => cloudFixOf(x) === 'send' || !!archiveWaitOf(x);
 const localOnlyAhead = (ahead) => ahead.filter((x) => !cloudStartable(x) && !slotless(x)).length;
 const loopFrom = { attempts, running: localKeys().length };
-// The tickets placed in the cloud and held there this pass, its cloud starts full or shut off.
+// For the why-idle line: the tickets placed in the cloud and held there this pass (its cloud starts full
+// or shut off), those refused a local slot (a deferred retry's too), and those stopped at the login step.
 const cloudFull = [];
+const slotFull = [];
+const loginRefused = [];
 // The memory share a local start was refused: no later local ticket starts this pass, though a cloud one may.
 let memStop = false;
 // The pending handoffs whose own memory share was refused this pass, with why (spawnHandoff).
@@ -6997,7 +7004,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (verdict?.type === 'skip' && verdict.full) {
     // A deferred retry comes after every ticket in spawnable: none is left behind it.
     if (!verdict.cloud && !memStop && slotStopAt == null) slotStopAt = step.deferred ? spawnable.length : spawnable.indexOf(t);
-    if (verdict.cloud) cloudFull.push(t.key);
+    (verdict.cloud ? cloudFull : slotFull).push(t.key);
     continue;
   }
   if (verdict?.type !== 'start') continue;
@@ -9665,9 +9672,9 @@ const runningEnd = Object.values(qEnd.tickets).filter(runningHere);
 {
   const idleWhy = whyIdle({
     spawned: report.spawned.length, unspawned: unspawnedKeys,
-    hold: HOLD, usage: !!(USAGE_HOLD || usageStop), mem: memStop, login: noLoginWhy, priority: priorityHeld,
+    hold: HOLD, usage: !!(USAGE_HOLD || usageStop), mem: memStop, login: noLoginWhy ? { why: noLoginWhy, keys: loginRefused } : null, priority: priorityHeld,
     archive: eligible.filter((r) => archiveWaitOf(r)).map((r) => r.key), lockQueue: lockQueueHeld, collisions: heldBack.map((r) => r.key), cloud: cloudFull,
-    slotted: slotStopAt == null ? [] : spawnable.slice(slotStopAt).map((r) => r.key), slotsStarted: slotsAllStarted,
+    slotted: slotFull, slotsStarted: slotsAllStarted,
     said: [...report.waiting, ...report.waits, ...report.stalled], running: runningEnd.length, concurrency,
   });
   if (idleWhy) {

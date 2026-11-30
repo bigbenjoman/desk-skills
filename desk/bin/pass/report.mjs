@@ -507,13 +507,14 @@ export function heldText(hold) {
 //   unspawned     the eligible keys still triaged as the pass ends
 //   hold          holdOf's hold, or null; a test-lock hold names only the tickets it held (`lockQueue`)
 //   usage, mem    the usage limit met mid-pass, or a local start refused its memory share, after `hold`
-//   login         why the repo had no login to start a new session on (pass.mjs noLoginWhy), or null
+//   login         { why, keys }: why the repo had no login to start a new session on (pass.mjs
+//                 noLoginWhy), and the keys the spawn loop stopped at its login step; or null
 //   priority      { key: the higher key } the spawn loop held behind a higher priority
 //   archive       keys waiting for the person to archive their cloud PR's session
 //   lockQueue     keys the test-lock queue held
 //   collisions    keys held on a file's budget beside a running ticket (the report's held-back line)
 //   cloud         keys placed in the cloud whose cloud starts were full or shut off this pass
-//   slotted       keys the spawn loop reached with its slots spent
+//   slotted       keys the spawn loop refused a local slot, deferred retries included
 //   slotsStarted  false where some of those slots went to starts that never came up
 //   said          the pass's report lines (report.waiting, report.waits, report.stalled)
 //   running, concurrency   the batch's workers running, and its cap
@@ -525,8 +526,7 @@ export function whyIdle(s) {
   const n = s.unspawned.length;
   const lead = `why idle: ${n} eligible ticket(s) spawned nothing`;
   const whole = (s.hold?.cause === 'test-lock' ? null : heldText(s.hold))
-    ?? (s.usage ? 'the usage limit was met this pass' : s.mem ? 'a local start was refused its memory share, so no other local ticket started'
-      : s.login ? `no login could start a new session: ${s.login}` : null);
+    ?? (s.usage ? 'the usage limit was met this pass' : s.mem ? 'a local start was refused its memory share, so no other local ticket started' : null);
   if (whole) return { line: `${lead} — ${whole}`, unexplained: [] };
   const groups = new Map();
   const add = (why, key) => groups.set(why, [...(groups.get(why) ?? []), key]);
@@ -540,6 +540,7 @@ export function whyIdle(s) {
     else if (s.lockQueue?.includes(key)) add('held by the test lock queue', key);
     else if (s.collisions?.includes(key)) add('held on a file\'s budget beside a running ticket', key);
     else if (s.cloud?.includes(key)) add('placed in the cloud, where no session could start this pass', key);
+    else if (s.login?.keys.includes(key)) add(`no login could start a new session: ${s.login.why}`, key);
     else if (keyed(s.said ?? [], key)) add('its own line above says why', key);
     else if (s.slotted?.includes(key)) add(slots, key);
     else unexplained.push(key);

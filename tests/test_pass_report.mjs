@@ -485,9 +485,9 @@ const vsnap = (tickets, fields = {}) => {
   t('DS-1132 AC2 a hold on every spawn is the reason, said in its own words', whyIdle({ ...base, hold: memory }).line,
     'why idle: 6 eligible ticket(s) spawned nothing — memory: 2.0G available, under the 4G spawn gate');
   t('DS-1132 AC2 so is the usage limit met mid-pass', j(whyIdle({ ...base, usage: true })), j({ line: 'why idle: 6 eligible ticket(s) spawned nothing — the usage limit was met this pass', unexplained: [] }));
-  t('DS-1132 AC2 no login to start on is the reason, not a missing one',
-    j(whyIdle({ ...base, login: 'this repo\'s subscription is signed out' })),
-    j({ line: 'why idle: 6 eligible ticket(s) spawned nothing — no login could start a new session: this repo\'s subscription is signed out', unexplained: [] }));
+  t('DS-1132 AC2 no login to start on is the reason for the tickets it stopped, and only those',
+    j(whyIdle({ ...base, unspawned: ['C', 'F', 'K'], login: { why: 'this repo\'s subscription is signed out', keys: ['F'] } })),
+    j({ line: 'why idle: 3 eligible ticket(s) spawned nothing — C: held by the test lock queue; F: no login could start a new session: this repo\'s subscription is signed out; K: no reason recorded', unexplained: ['K'] }));
   const lock = { cause: 'test-lock', scope: 'batch', numbers: { stall: false, running: 2, concurrency: 2 }, holders: [], tickets: ['C'], action: null };
   t('DS-1132 AC3 a test-lock hold names only its own tickets, so another with no reason is still found',
     j(whyIdle({ ...base, hold: lock }).unexplained), j(['F']));
