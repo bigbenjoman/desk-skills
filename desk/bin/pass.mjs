@@ -1415,7 +1415,8 @@ const FALLBACK = (() => {
   // While new work runs on the fallback no worker starts on the default, so only a probe reads it again.
   if (record && !hold && probeDue({ running: 0, reading, now: Date.now() }) && probeOnce(DEFAULT_LOGIN).ok) reading = loginReading(DEFAULT_LOGIN);
   const full = defaultFull({ hold, reading, pace: usagePace({ usage: reading.seven_day }), at: SWITCH_AT.pct });
-  return fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable: full.full ? fallbackUsable(full) : null, record });
+  const usable = full.full ? fallbackUsable(full) : null;
+  return { ...fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable, record }), full, usable };
 })();
 // Why the fallback login cannot take new work, or null (fallbackCall's `usable`). A fallback signed in to
 // the default's own account shares its limits, so it has no room to give, and one at or past the switch
@@ -2199,7 +2200,7 @@ function cloudFixPr(t, c, where) {
   // a local worker as placement says. The head it was abandoned at is kept, so a push from it after this
   // is seen when the next writer starts (lateCloudPush).
   const done = abandonCloud(t, null, ['state=triaged', `result.pr=${f.pr}`], f.head);
-  const outside = c.env ? ` (if it ends "wrong cloud environment", it started outside cloud environment ${c.env}: set the claude.ai/code environment selector to Auto)` : '';
+  const outside = c.env ? ` (if it ends "wrong cloud environment", it started outside cloud environment ${c.env}: save it as the login's default with /remote-env; cloud-env.mjs default-env names any login without one)` : '';
   report.stalled.push(`${t.key}: its ${label} out to cloud session ${where} has ${quiet}${outside}, past the ${wallTime(given)} a sent fix is given, so ${done}. The next pass starts the try in a new cloud session, or a local worker where placement says local`);
   return null;
 }
@@ -4692,13 +4693,38 @@ function worktreeUnpushed(t) {
 // The tickets that may start in a cloud session (pass/shared.mjs startsInCloud, and a fix try whose
 // session is gone), and those that would take a local slot: the rest, and the cloud-able ones too where
 // LOCAL_SPARE lets them. A fix try sent to its session takes neither.
-// While the login cloud sessions start on (repoLogin's, never the fallback) has a first-run prompt to
-// answer for this checkout, a start there would wait on it: none is cloud-able, so they run here.
-const CLOUD_UNTRUSTED = cloudUntrusted(INHERITS ? OWN_LOGIN : REPO_SUB.login);
-const cloudStartable = (t) => !CLOUD_UNTRUSTED && (startsInCloud(t) || cloudFixOf(t) === 'new');
-if (CLOUD_UNTRUSTED && spawnable.some((t) => startsInCloud(t) || cloudFixOf(t) === 'new')) {
-  sayWait('step', `cloud sessions: none starts this pass, ${CLOUD_UNTRUSTED.why}, so its cloud-eligible tickets run on this computer. Run this once in a terminal: ${CLOUD_UNTRUSTED.fix}`);
+// While the login cloud sessions start on has a first-run prompt to answer for this checkout, a start
+// there would wait on it: none is cloud-able, so they run here. That login is the one new work starts on
+// (REPO_LOGIN), the fallback too while new work runs there, so it is read as each ticket's
+// turn comes, and a switch mid-pass moves it. A cloud start the fallback failed this pass
+// (fallbackCloudFailed) reads the same: the rest run here, on the fallback, never in the cloud on the
+// default. Nor does one start on a default past its switch share whose fallback could take no new work
+// (fallbackCall's `held`), since a cloud session cannot pause at the limit and resume as a local worker
+// does: those run here as well. -> { why, fix } (fix null with nothing to run), or null.
+const CLOUD_GAPS = new Map();
+let fallbackCloudFailed = null;
+const DEFAULT_PAST = !INHERITS && FALLBACK.held && FALLBACK.usable
+  ? { why: `default login ${DEFAULT_LOGIN.name} is ${FALLBACK.full.why}, and fallback login ${FALLBACK_LOGIN.name} ${FALLBACK.usable}`, fix: null } : null;
+function cloudGap() {
+  if (!INHERITS && ON_FALLBACK && fallbackCloudFailed) return fallbackCloudFailed;
+  if (DEFAULT_PAST && !ON_FALLBACK) return DEFAULT_PAST;
+  const k = loginKey(REPO_LOGIN);
+  if (!CLOUD_GAPS.has(k)) CLOUD_GAPS.set(k, cloudUntrusted(REPO_LOGIN));
+  return CLOUD_GAPS.get(k);
 }
+// Said once a pass for each gap, where a cloud-eligible ticket meets it. A gap with a command to run is
+// the person's step; the default past its share waits on a usage reset; the rest (a failed fallback start,
+// a first-run prompt with nothing to run) the next pass reads again.
+const cloudGapSaid = new Set();
+function sayCloudGap(gap) {
+  if (!gap || cloudGapSaid.has(gap.why)) return;
+  cloudGapSaid.add(gap.why);
+  const fb = !INHERITS && ON_FALLBACK ? ` on fallback login ${FALLBACK_LOGIN.name}, where new work runs, and none on the default instead` : '';
+  const cause = gap.fix ? 'step' : gap === DEFAULT_PAST ? 'usage-reset' : 'rerun';
+  sayWait(cause, `cloud sessions: none starts this pass${fb}, ${gap.why}, so its cloud-eligible tickets run on this computer${fb ? ` on ${FALLBACK_LOGIN.name}` : ''}${gap.fix ? `. Run this once in a terminal: ${gap.fix}` : ''}`);
+}
+const cloudStartable = (t) => !cloudGap() && (startsInCloud(t) || cloudFixOf(t) === 'new');
+if (spawnable.some((t) => startsInCloud(t) || cloudFixOf(t) === 'new')) sayCloudGap(cloudGap());
 // The cloud sessions the person has said are archived (cloud-worker.mjs readArchived), read once: a fix
 // try that writes to a cloud PR's branch, other than one sent to its live session, waits for that PR's
 // session to be among them (pass/shared.mjs cloudArchiveWait), and takes no slot of either kind meanwhile.
@@ -5351,13 +5377,14 @@ const loginVars = (dir) => (dir === OWN_LOGIN.configDir ? {} : { AUTOPILOT_LOGIN
 // the subscription names no login here, or one set off, or its login is signed out: nothing falls back
 // to another.
 // A login that could not be checked goes on to its preflight, which says what is wrong with it.
-// A cloud session (`fallback: false`) never starts on the fallback: the repo's cloud environment lives
-// in its subscription's account.
+// A cloud session starts on it too, the fallback included (its answer then carries `fallback: true`), so
+// none starts on a default past its switch share; where the fallback cannot start one, the
+// ticket runs here on the fallback (cloudGap, spawnCloud).
 let REPO_CHECK = null;
 let noLoginWhy = null;
-function repoLogin({ fallback = true } = {}) {
+function repoLogin() {
   if (INHERITS) return { login: OWN_LOGIN, email: OWN_LOGIN.account ?? null, vars: {}, row: 'login=null', line: '' };
-  if (ON_FALLBACK && fallback) {
+  if (ON_FALLBACK) {
     const login = FALLBACK_LOGIN;
     const refused = refusedOf(login);
     if (refused) {
@@ -5365,7 +5392,7 @@ function repoLogin({ fallback = true } = {}) {
       return null;
     }
     const email = login.account ?? FALLBACK_CHECK?.email?.toLowerCase() ?? null;
-    return { login, email, vars: loginVars(login.configDir), row: `login=${JSON.stringify({ name: login.name, config_dir: login.configDir, email, fallback: true })}`, line: ` login=${login.name} (fallback)` };
+    return { login, email, vars: loginVars(login.configDir), row: `login=${JSON.stringify({ name: login.name, config_dir: login.configDir, email, fallback: true })}`, line: ` login=${login.name} (fallback)`, fallback: true };
   }
   const login = REPO_SUB.login;
   if (!login && REPO_SUB.off) {
@@ -5820,10 +5847,11 @@ function decisionsRestart(t, { resumable = true } = {}) {
 // Its log starts as a round of its own, so the batch report adds every session's tokens and cost.
 // A ticket plan-batch placed in the cloud starts as one `claude --cloud` session, with no worktree,
 // preflight or local worker. The session reads nothing from this computer, the tracker included, so
-// its prompt carries the ticket's text. It starts on the login a local worker would (repoLogin, never
-// the fallback), named in the spawn line and kept in `cloud.login`. A start that fails parks with the
-// CLI's error, and one that does not answer with the one-time command to run on that login: it is never
-// run locally instead without asking.
+// its prompt carries the ticket's text. It starts on the login a local worker would (repoLogin, the
+// fallback too while new work runs there), named in the spawn line and kept in `cloud.login`. A start
+// that fails parks with the CLI's error, and one that does not answer with the one-time command to run
+// on that login: it is never run locally instead without asking, but for a first session the fallback
+// failed to start, which runs here on the fallback (fallbackCloudLocal) rather than on the default.
 function cloudTicketText(key) {
   if (E.ticketKind(key).kind !== 'tracker') return readFileSync(join(STATE, 'tickets', `${key}.md`), 'utf8');
   const got = shOut('desk-jira', ['get', key]);
@@ -5891,6 +5919,18 @@ function cloudReview() {
   try { post = E.permission('pr-self-review-comment') === 'yes'; } catch { /* unread: no */ }
   return { config: cloudReviewRows(), post };
 }
+// A first cloud session the fallback login failed to start: the ticket is not parked, and
+// not started in the cloud on the default, which is past its switch share. It goes back to waiting,
+// placed on this computer (start_place local, so placement never sends it to the cloud again), where a
+// local worker on the fallback takes it, and every cloud-eligible ticket after it this pass runs here
+// too (cloudGap).
+function fallbackCloudLocal(t, login, why) {
+  const at = new Date().toISOString();
+  fallbackCloudFailed = { why: `a cloud start on claude ${login.name} failed (${why})`, fix: null };
+  q('set', t.key, 'state=triaged', 'stage=null', 'location=auto', `requeued_at=${at}`,
+    `start_place=${JSON.stringify({ where: 'local', why: `the fallback login ${login.name} could not start a cloud session`, at })}`);
+  report.advanced.push(`${t.key}: cloud worker did not start on fallback login ${login.name}, where new work runs: ${why}. It runs on this computer on ${login.name} instead, not in the cloud on the default`);
+}
 function spawnCloud(t, pick) {
   // Its first words are what the cloud cap reads as a failed start (cloud-cap.mjs START_FAILED).
   const park = (why) => {
@@ -5916,7 +5956,8 @@ function spawnCloud(t, pick) {
   try { needs = cloudEnvRow ? cloudNeeds(readTriage(STATE, t.key)) : null; } catch { needs = cloudNeeds(null); }
   if (DRY) { report.spawned.push(`${t.key} (dry run: no cloud session started)`); cloudSpawned += 1; return; }
   const { login, email } = pick;
-  const who = email ? `${email} (login ${login.name})` : `login ${login.name}`;
+  const as = `${pick.fallback ? 'fallback ' : ''}login ${login.name}`;
+  const who = email ? `${email} (${as})` : as;
   const tests = E.configValues('test-cmd') ?? [];
   const started = new Date().toISOString();
   // A fix try on its PR whose session is gone (cloudFixRoute 'new'): the new session works the PR's
@@ -5959,7 +6000,9 @@ function spawnCloud(t, pick) {
   const s = startCloud(prompt, { name, env, cwd: MAIN });
   if (s.error) {
     q('set', t.key, `cloud=${t.cloud ? JSON.stringify(t.cloud) : 'null'}`);
-    park(cloudStartPark(s, { who, login, checkout: MAIN }));
+    const why = cloudStartPark(s, { who, login, checkout: MAIN });
+    if (pick.fallback && !f) { fallbackCloudLocal(t, login, why); return; }
+    park(why);
     return;
   }
   // Only once the new writer runs, so a start that failed or was refused keeps the head the session it
@@ -5970,13 +6013,11 @@ function spawnCloud(t, pick) {
   // `shots` is the ref a first session's prompt told it to push its screenshots to, which advanceCloud
   // fetches (a fix try's prompt names none), and `env` the environment it was told to check it runs in,
   // which a stall report names.
-  q('set', t.key, `cloud=${JSON.stringify({ session: s.session, url: s.url, name, started, ...onPr, login: { name: login.name, email, config_dir: login.configDir ?? null },
+  q('set', t.key, `cloud=${JSON.stringify({ session: s.session, url: s.url, name, started, ...onPr, login: { name: login.name, email, config_dir: login.configDir ?? null, ...(pick.fallback ? { fallback: true } : {}) },
     ...(cloudEnvRow ? { env: cloudEnvRow.name } : {}), ...(!f && cloudEnvRow && needs?.browser ? { shots } : {}) })}`, ...fixStarted(t));
   if (!t.spawned_at) q('set', t.key, `spawned_at=${started}`);
   refreshDelivered(t, refreshed);
-  // Cloud sessions never take the fallback (repoLogin's `fallback: false`), so the line says why.
-  const stays = ON_FALLBACK && !sameLogin(login, FALLBACK_LOGIN) ? `, the subscription's account: cloud sessions stay on it and do not take fallback login ${FALLBACK_LOGIN.name}` : '';
-  report.spawned.push(`${t.key} in a cloud session on ${who}${stays}: ${s.url}${f ? ` (${tryLabel(f)} on PR #${f.pr}, its own session gone${relayLabel(relay)})` : ''}${refreshed.line}`);
+  report.spawned.push(`${t.key} in a cloud session on ${who}: ${s.url}${f ? ` (${tryLabel(f)} on PR #${f.pr}, its own session gone${relayLabel(relay)})` : ''}${refreshed.line}`);
   cloudSpawned += 1;
   runningKeys.add(t.key);
   cloudKeys.add(t.key);
@@ -6810,7 +6851,7 @@ const SPAWN_HANDLERS = {
     try { return { ok: true, up: DRY ? UQ.inFlight(UQ.readUploadQueue(), QUEUE_FILE, a.key) : UQ.claimForSpawn(QUEUE_FILE, a.key) }; } catch (e) { return { ok: false, why: e.message }; }
   },
   'read-repos': () => (readRepoFailures ??= refreshReadRepos()),
-  login: (a) => repoLogin({ fallback: !a.cloud }),
+  login: () => repoLogin(),
   'take-slot': () => { attempts += 1; },
   'take-cloud-slot': () => { cloudAttempts += 1; },
   // Its place at start: location says where it runs from here on (cloud_ok keeps that it could run in
@@ -6933,12 +6974,14 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (pHold?.defer && step.defer()) continue;
   // It waits on the higher ticket, not on the person: listed with what needs nobody, never in the verdict.
   if (pHold) { sayWait('priority', priorityHoldLine(t.key, pHold, PRIORITY.mode, PRIORITY_ROW)); priorityHeld[t.key] = pHold.key; continue; }
+  const gap = cloudGap();
+  if (startsInCloud(t) || cloudFixOf(t) === 'new') sayCloudGap(gap);
   const [verdict] = runSteps({
     name: 'spawn loop',
     // stop: the base fix's preflight above was refused at the usage limit, or its worker is paused at it,
     // or a start in this loop met the limit.
     snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || usageStop, attempts, slots: memStop ? 0 : slotsFor(t),
-      cloudAttempts, cloudSlots, cloudRunning: cloudRunning + cloudAttempts, cloudLimit: cloudCapN, cloudAdjusted: !!CLOUD_CAP, cloudHeld, cloudUntrusted: CLOUD_UNTRUSTED?.why ?? null,
+      cloudAttempts, cloudSlots, cloudRunning: cloudRunning + cloudAttempts, cloudLimit: cloudCapN, cloudAdjusted: !!CLOUD_CAP, cloudHeld, cloudUntrusted: gap?.why ?? null,
       localSpare: LOCAL_SPARE, personUse: PERSON.on, reserve: stallReleased(t.key) ? 0 : localOnlyAhead(step.ahead),
       rerun: rerunAllowed.has(t.key), resume: toResume(t), handoff: toHandoff(t), cloudFix: cloudFixOf(t), archiveWait: archiveWaitOf(t),
       dbDown: !!dbDown, dbUp: !HEALTH.reused && HEALTH.results?.database?.ok === true, fetchLimit: SETUP_FETCH_S }),

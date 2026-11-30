@@ -3,7 +3,7 @@ name: macOS PR
 # One macOS job per ready pull request, running the suites tests/related.sh maps from the PR's change,
 # under the system /bin/bash (3.2.57) and the runner's own TMPDIR, so a change that breaks only on
 # macOS is caught before it reaches main (nightly-macos.yml runs the full suite there after). A draft
-# PR skips it, and a PR changing only Markdown passes without running a suite. Its check is not named
+# PR skips it, and a PR changing only docs passes without running a suite. Its check is not named
 # `tests`, so branch protection does not require it: the merge driver waits for it through config §4
 # Merge extra checks.
 on:
@@ -31,13 +31,14 @@ jobs:
           persist-credentials: false
           # The PR's merge commit, whose first parent is the base it merges into.
           fetch-depth: 2
-      - name: Only Markdown changed?
+      - name: Only docs changed?
         id: docs
-        # --no-renames lists both sides of a rename, so renaming a script to .md still runs suites.
+        # Docs are files under docs/ or ending in .md (tests/docs_only.sh). --no-renames lists both
+        # sides of a rename, so moving a file out of docs/ or renaming a script to .md still runs suites.
         run: |
-          git diff --name-only --no-renames HEAD^1 HEAD
-          if git diff --name-only --no-renames HEAD^1 HEAD | grep -qv '\.md$'; then echo only=false >> "$GITHUB_OUTPUT"
-          else echo "only Markdown changed, so no suite runs"; echo only=true >> "$GITHUB_OUTPUT"; fi
+          if git diff --name-only --no-renames HEAD^1 HEAD | bash tests/docs_only.sh; then
+            echo "only docs changed, so no suite runs"; echo only=true >> "$GITHUB_OUTPUT"
+          else echo only=false >> "$GITHUB_OUTPUT"; fi
       # The runner's own long temp path (/var/folders/…), never a shortened one, so a test that assumes a
       # short temp path fails here as it would on a Mac.
       - name: The runner's own TMPDIR
