@@ -213,7 +213,11 @@ node "$B/queue.mjs" set TP-2 location=auto >/dev/null; node "$B/queue.mjs" local
 check "issue-1840 a location written without a reason drops the old one" '[ "$(field TP-3 pinned)" = null ] && [ "$(field TP-3 location)" = "\"local\"" ]'
 export DESK_QUEUE="$T/queue-cl.json"
 cloud_ticket CW-1
+# The default branch is on origin and has no .claude/settings.json, so the start reads self-review as off.
+git -C "$CL_MAIN" update-ref refs/remotes/origin/main HEAD
 out=$(node "$B/pass.mjs" 2>&1)
+git -C "$CL_MAIN" update-ref -d refs/remotes/origin/main
+check "issue-1895 AC1 AC2 with no .claude/settings.json on the default branch, the pass prints no git error and the session is not asked to self-review" '[ -e "$T/cloud-prompt" ] && ! grep -qF "review it with desk-review" "$T/cloud-prompt" && ! echo "$out" | grep -qF "does not exist in" && ! echo "$out" | grep -q "^fatal:"'
 check "DS-124 AC2 a cloud ticket starts as a cloud session, recorded running" '[ "$(field CW-1 state)" = "\"running\"" ] && [ "$(field CW-1 cloud.session)" = "\"session_01Vy49H7Z4T3CSgAhSxsuhqj\"" ]'
 check "the cloud session is named <repo>-ticket-<KEY>, and the name is kept with it" '[ "$(cat "$T/cloud-name")" = "--name|widgets-ticket-CW-1" ] && [ "$(field CW-1 cloud.name)" = "\"widgets-ticket-CW-1\"" ]'
 check "DS-124 AC2 its prompt carries the ticket's text and its branch" 'grep -q "AC1: it saves" "$T/cloud-prompt" && grep -q "feat/CW-1" "$T/cloud-prompt"'

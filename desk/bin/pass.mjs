@@ -5850,7 +5850,14 @@ function cloudReviewRows() {
 // `yes`: DESK_CONFIG_FILE carries no §3 row, so the brief tells the session whether to post. `ask` reads
 // as no, since nobody answers a cloud session.
 // The default branch's committed `.claude/settings.json`, as a cloud session clones it ('' with none).
-function cloudSettings() { return sh('git', ['-C', MAIN, 'show', `origin/${DEFAULT_BRANCH}:.claude/settings.json`], { tolerant: true }); }
+// A missing file is an answer (self-review off), so git's does-not-exist error is not printed;
+// any other failure still prints git's error, and reads as off.
+function cloudSettings() {
+  const r = shOut('git', ['-C', MAIN, 'show', `origin/${DEFAULT_BRANCH}:.claude/settings.json`]);
+  if (r.ok) return r.out;
+  if (!/does not exist in|exists on disk, but not in/.test(r.out)) process.stderr.write(`${r.out}\n`);
+  return '';
+}
 function cloudReview() {
   if (!deskReviewEnabled(cloudSettings())) return null;
   let post = false;
