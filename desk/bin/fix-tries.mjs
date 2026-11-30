@@ -1261,12 +1261,28 @@ export const verdictReviewAt = (reviews, logins, sha) => (!sha ? null : (reviews
 // on gaps only its person settles, some of which only their own comment accepts (accept-gaps.mjs).
 export const awaitsAcceptance = (t) => t?.result?.pr != null && t.pr_status?.state !== 'MERGED' && t.pr_status?.state !== 'CLOSED'
   && (draftHasGaps(t) || personGapsIn(t.stuck?.why).some(acceptOnly));
-// A ticket done on an open PR held on review gaps the person settles, as needs-you offers it an answer
-// (needs-you.mjs reviewGaps): a draft whose review has gaps, or a ready PR stuck on tagged gaps. Its
-// answer goes through needs-you, which posts it on the PR and requeues a worker on it (accept-gaps.mjs
-// answerRoute): answer.mjs and queue.mjs requeue name that route for it.
-export const gapsOnOpenPr = (t) => t?.state === 'done' && t.result?.pr != null && t.pr_status?.state !== 'MERGED' && t.pr_status?.state !== 'CLOSED'
-  && (draftHasGaps(t) || (t.pr_status?.isDraft === false && personGapsIn(t.stuck?.why).length > 0));
+// Whether a PR is held on review gaps the person settles: a draft whose review has gaps, or a ready PR
+// whose `stuck` (the record as it holds at the PR's head) names tagged gaps. needs-you offers its call
+// on such a PR from this (needs-you.mjs prItem).
+export const reviewGapsHeld = (t, stuck) => draftHasGaps(t) || (t?.pr_status?.isDraft === false && personGapsIn(stuck?.why).length > 0);
+// A stuck record that names no checks, as it holds at the PR's head: one written at another head no
+// longer does (desk-q-model.mjs stuckOf).
+const stuckAtHead = (t) => {
+  const s = t?.stuck, head = t?.pr_status?.head;
+  return !s || Array.isArray(s.checks) || (s.head && head && s.head !== head) ? null : s;
+};
+// How a ticket done on an open PR held on such gaps takes the person's call, as needs-you offers it:
+// { route: 'accept', gaps } where every tagged gap is one only their own comment accepts, else
+// { route: 'answer', draft } (a draft's gaps are on the PR, so whether they all are is not known here).
+// null when the PR is not held on them. answer.mjs and queue.mjs requeue name the route (accept-gaps.mjs
+// gapsRoute).
+export function gapsOnOpenPr(t) {
+  if (t?.state !== 'done' || t.result?.pr == null || t.pr_status?.state === 'MERGED' || t.pr_status?.state === 'CLOSED') return null;
+  const stuck = stuckAtHead(t);
+  if (!reviewGapsHeld(t, stuck)) return null;
+  const tagged = draftHasGaps(t) ? [] : personGapsIn(stuck?.why);
+  return tagged.length && tagged.every(acceptOnly) ? { route: 'accept', gaps: tagged } : { route: 'answer', draft: draftHasGaps(t) };
+}
 // The gaps fix the person's acceptance on the PR sends it to (gapsFix), so its worker posts the round's
 // verdict again with those gaps accepted. `v`: the PR as `gh pr view --json
 // state,isDraft,headRefOid,comments,reviews` gives it; `logins`: desk's verdict logins, the §1 GitHub

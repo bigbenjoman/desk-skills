@@ -166,7 +166,7 @@ export const acceptedAnswer = (a) => `${a.body.trim()}\n\n(Posted on the PR by $
 // Its one route that records the answer and moves the PR on is needs-you's: it posts the answer on the
 // PR and requeues a worker on the PR that records it (needs-you.mjs gapsAnswer). answer.mjs keeps an
 // answer in the briefing or a ticket file no worker on the PR acts on, and queue.mjs requeue restarts
-// the ticket, so both name this route instead (#1963).
+// the ticket, so both name this route instead.
 
 // The env needs-you sets on the answer.mjs it runs itself (digest.mjs answer), so answer.mjs records it
 // rather than naming the route it is already on.
@@ -175,6 +175,17 @@ export const ANSWER_VIA_ENV = 'DESK_ANSWER_VIA';
 const dq = (s) => String(s).replace(/(["\\$`])/g, '\\$1');
 // The route as one command for `key` in `repo` (the repo word needs-you lists, `<repo>` when unknown).
 export const answerRoute = (key, text = '<answer>', repo = '<repo>') => `node ~/.claude/desk/bin/needs-you.mjs record ${repo} ${key} answer "${dq(text)}"`;
+// How the person's call reaches a ticket done on PR `pr` held on review gaps (`held`: fix-tries.mjs
+// gapsOnOpenPr), for a refusal to name: gaps only their own comment accepts take that comment (the next
+// pass reads it from the PR); any other takes needs-you's answer. `repo` is the GitHub `owner/name`,
+// which needs-you takes as the repo word too; `text` the answer given, where there is one.
+export function gapsRoute(key, pr, held, { repo = null, text } = {}) {
+  if (held.route === 'accept') {
+    return `its gaps all recommend accepting them, which only the person's own comment on the PR does: post it from their GitHub account with ${acceptCommand(pr, repo ?? '<owner>/<repo>', held.gaps)}; the next pass reads it and sends the PR to a worker that records it`;
+  }
+  return `answer them with ${answerRoute(key, text, repo ?? undefined)}, which posts the answer on the PR and requeues a worker on it that records it`
+    + (held.draft ? `. Where needs-you lists PR #${pr}'s gaps as ones only the person's own comment accepts, post the ready comment it gives instead` : '');
+}
 // Evidence a measurement is met by: a run's URL, or a figure.
 export const measureEvidence = (s) => /\bhttps?:\/\/\S+|\d/.test(String(s ?? ''));
 // The answer recording measured criterion `ac` met by `evidence`, as a worker on the PR records it.

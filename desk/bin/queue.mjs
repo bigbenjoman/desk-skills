@@ -29,7 +29,7 @@ import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mj
 import { logMarkersOf, recordSessionStop } from './stop-row.mjs';
 import { writeQueueFile, versionOf, archivePath, isArchived, archivedOf, keepPrs, recordedPr, mergedPrs } from './queue-store.mjs';
 import { gapsOnOpenPr, stuckFindings } from './fix-tries.mjs';
-import { answerRoute } from './accept-gaps.mjs';
+import { gapsRoute } from './accept-gaps.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
 import { execGit, REMOTE_GIT_MS } from './remote-git.mjs';
 import { isNone } from './config-schema.mjs';
@@ -455,9 +455,8 @@ function openPrRefusal(t, key, pr) {
   const head = Number(t.pr_status?.pr) === pr ? t.pr_status.head : null;
   const onReview = s && !Array.isArray(s.checks) && !(s.head && head && s.head !== head) && stuckFindings(s.why).length > 0;
   // Review gaps the person settles (a person's call, a measurement) take their answer on the PR.
-  const gaps = gapsOnOpenPr(t)
-    ? `PR #${pr} is held on review gaps only the person settles (a person's call or a measurement): to answer them, run ${answerRoute(key)}, which posts the answer on the PR and requeues a worker on it that records it`
-    : null;
+  const held = gapsOnOpenPr(t);
+  const gaps = held ? `PR #${pr} is held on review gaps only the person settles (a person's call or a measurement): ${gapsRoute(key, pr, held, { repo: hereRepo() })}` : null;
   const instead = [gaps, onReview
     ? `PR #${pr} is stuck on its review's findings: for one more review try at them, run needs-you.mjs record <repo> ${key} fix`
     : gaps ? null : `Nothing needs requeueing for PR #${pr}: the next pass sends it its conflict or check fix try itself while it has tries left, and needs-you lists it once it needs you`].filter(Boolean).join('. ');

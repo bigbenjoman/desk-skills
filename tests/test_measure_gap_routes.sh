@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# suite: answer routes for a review gap on a ticket done on an open PR (#1963)
+# suite: answer routes for a review gap on a ticket done on an open PR
 # layer: L2
 # A ticket done on an open draft PR held on a PERSON'S CALL · MEASURE gap (gaps=1) has one route that
 # records an answer and moves the PR on: needs-you.mjs record <repo> <KEY> answer "<text>", which posts it
@@ -7,7 +7,9 @@
 # dead-ending: answer.mjs, with or without --decision, records nothing and names it (needs-you's own
 # answer, which comes through answer.mjs, is still recorded); accept-gaps.mjs measure records the
 # criterion met through it given evidence (a run URL, figures), and names it without; queue.mjs requeue's
-# refusal names it. A done ticket on an open PR with no gaps still takes an answer.mjs note.
+# refusal names it, with the repo filled in. Gaps that all recommend accepting take the person's own
+# comment instead, and both refusals name it. A done ticket on an open PR with no gaps, or one stuck at an
+# older head, still takes an answer.mjs note.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
@@ -32,7 +34,7 @@ a(){ out=$(node "$B/answer.mjs" "$@" 2>&1); rc=$?; }
 f(){ node -e 'let v = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).tickets[process.argv[2]]; for (const p of process.argv[3].split(".")) v = v?.[p]; console.log(JSON.stringify(v));' "$DESK_QUEUE" "$1" "$2"; }
 sum(){ cksum < "$DESK_QUEUE"; }
 brief(){ cat "$T/state/briefings/$1.md" 2>/dev/null; }
-ROUTE='needs-you.mjs record <repo> M-1 answer'
+ROUTE='needs-you.mjs record acme/widgets M-1 answer'
 
 q init t
 # The fixture: M-1 done on open draft PR #3943, its review at the head not clean on one MEASURE gap.
@@ -81,7 +83,20 @@ check "and not the pass's own fix try"                                    '[[ "$
 q add M-2; q set M-2 state=triaged lane=A
 q set M-2 state=done stage=9/9 result.pr=3944 'pr_status={"pr":3944,"state":"OPEN","isDraft":false,"head":"def5678"}' "stuck={\"why\":\"review gaps only you can settle: $GAP\",\"pr\":3944,\"head\":\"def5678\"}"
 a M-2 "AC3: 1.4s"
-check "a ready PR stuck on a MEASURE gap: answer.mjs names the route"     '[ $rc -eq 11 ] && [[ "$out" == *"needs-you.mjs record <repo> M-2 answer"* ]]'
+check "a ready PR stuck on a MEASURE gap: answer.mjs names the route"     '[ $rc -eq 11 ] && [[ "$out" == *"needs-you.mjs record acme/widgets M-2 answer"* ]]'
+# Stuck at an older head, the record no longer holds the PR (needs-you offers no answer then either).
+q set M-2 'pr_status={"pr":3944,"state":"OPEN","isDraft":false,"head":"9f9f9f9"}'
+a M-2 "AC3: 1.4s"
+check "a stuck record at an older head holds nothing: answer.mjs records" '[ $rc -eq 0 ] && [[ "$(brief M-2)" == *"AC3: 1.4s"* ]]'
+
+# Gaps that all recommend accepting take the person's own comment, which needs-you gives, not its answer.
+ACC="PERSON'S CALL · AC4: \\\"the job finishes within a minute\\\" — takes 90s. Recommended: accept it as it stands"
+q add M-5; q set M-5 state=triaged lane=A
+q set M-5 state=done stage=9/9 result.pr=3947 'pr_status={"pr":3947,"state":"OPEN","isDraft":false,"head":"5e5e5e5"}' "stuck={\"why\":\"review gaps only you can settle: $ACC\",\"pr\":3947,\"head\":\"5e5e5e5\"}"
+a M-5 "accept AC4"
+check "accept-only gaps: answer.mjs names the ready comment, not answer"  '[ $rc -eq 11 ] && [[ "$out" == *"gh pr comment 3947 --repo acme/widgets --body"*"I accept this requirement gap"* ]] && [[ "$out" != *"record acme/widgets M-5 answer"* ]] && [ -z "$(brief M-5)" ]'
+q requeue M-5
+check "accept-only gaps: requeue names the ready comment too"            '[ $rc -ne 0 ] && [[ "$out" == *"gh pr comment 3947"* ]] && [[ "$out" != *"M-5 answer"* ]]'
 
 # Out of this: a done ticket on an open PR with no gaps keeps answer.mjs for a fix try's note; a merged one too.
 q add M-3; q set M-3 state=triaged lane=A
