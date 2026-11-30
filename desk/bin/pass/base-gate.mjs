@@ -40,6 +40,7 @@
 import { BASE_RED_MS, baseRedWait } from './deadlines.mjs';
 import { evaluateGate } from '../gate.mjs';
 import { reviewGates } from '../fix-tries.mjs';
+import { waitOn } from './shared.mjs';
 
 // The promotion PR's red checks, by name: those evaluateGate fails under gate lists `lists`
 // (gateListsOf), less the names in `aside` and, given `only`, among those names alone. Both readers of
@@ -250,5 +251,5 @@ export function decideBaseRed(s) {
 }
 
 const out = (line) => ({ type: 'out', line });
-const waiting = (cause, line) => ({ type: 'report', list: 'waiting', cause, line });
+const waiting = (cause, line) => waitOn(null, cause, line);
 const setBatch = (...fields) => ({ type: 'set-batch', fields });

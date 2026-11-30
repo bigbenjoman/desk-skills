@@ -712,7 +712,7 @@ import {
   recordLine,
   verdictOf,
 } from './pass/report.mjs';
-import { unknownFindings } from './pass/causes.mjs';
+import { reportAction, unknownFindings } from './pass/causes.mjs';
 import {
   runPhase,
   runSteps,
@@ -1316,14 +1316,11 @@ const rows = Object.values(Q.tickets);
 const deskFindings = [];
 // The repos whose "cloud self-review is off" reason a done line has said this pass (noVerdictReason).
 const selfReviewOffSaid = new Set();
-// A report action's line on its list. A waiting line goes where its cause says (pass/causes.mjs), whatever
-// list the action named; one naming no cause is the person's, and a desk finding.
-const toReport = (a) => (WAIT_LISTS.includes(a.list) ? report.say(a.cause, a.line) : report[a.list].push(a.line));
-const WAIT_LISTS = ['waiting', 'waits'];
-// The handlers every phase's actions share (pass/run-phase.mjs): a queue write and a report line.
+// The handlers every phase's actions share (pass/run-phase.mjs): a queue write and a report line, a
+// waiting one on the list its cause says (pass/causes.mjs reportAction).
 const PHASE_HANDLERS = {
   set: (a) => q('set', a.key, ...a.fields),
-  report: toReport,
+  report: reportAction(report),
 };
 // A line under WAITING ON YOU or "waiting, nothing for you to do", by its cause.
 const sayWait = (cause, line) => report.say(cause, line);
@@ -3292,7 +3289,7 @@ function finishPush(t) {
 function pushDraft(t, { title, body, summary, refuse = () => null, fields = [] }) {
   const wt = t.worktree;
   const rows = ['git-push', 'pr-open'].filter((k) => E.permission(k) !== 'yes');
-  if (rows.length) return { why: `config §3 ${rows.map((k) => `${k} is "${E.permission(k)}"`).join(' and ')}` };
+  if (rows.length) return { why: `config §3 ${rows.map((k) => `${k} is "${E.permission(k)}"`).join(' and ')}`, grant: true };
   const refused = refuse();
   if (refused) return { why: refused };
   if (sh('git', ['-C', wt, 'status', '--porcelain'], { tolerant: true })) return { why: `its worktree ${wt} has uncommitted changes` };
@@ -3322,7 +3319,8 @@ function pushDraft(t, { title, body, summary, refuse = () => null, fields = [] }
 }
 // A red-base repair whose worker left its fix committed and unpushed, with the base still red: push the
 // branch and open the repair's draft PR, so it reaches the merge driver rather than a "push or discard"
-// for the person. -> { pr } | { why } (not pushed, and why) | null (nothing of its own to push).
+// for the person. -> { pr } | { why, cause } (not pushed, why, and whose that is: pass/causes.mjs) | null
+// (nothing of its own to push). Only a wait or an unlisted read clears on the next pass by itself.
 function pushRepairFix(t) {
   const wt = t.worktree && existsSync(t.worktree) ? t.worktree : null;
   if (!wt || !t.branch) return null;
@@ -3335,8 +3333,10 @@ function pushRepairFix(t) {
     summary: (n) => `draft PR #${n} opened by the pass: its worker left an unpushed fix while ${DEFAULT_BRANCH} was red`,
     fields: ['handoff=null', 'park=null'],
   });
-  if (r.unlisted != null) return { why: `its PRs could not be listed (${r.unlisted})` };
-  return r.pr ? { pr: r.pr } : { why: r.why ?? `${r.wait}: the next pass tries again` };
+  if (r.unlisted != null) return { why: `its PRs could not be listed (${r.unlisted})`, cause: 'rerun' };
+  if (r.pr) return { pr: r.pr };
+  if (r.wait) return { why: `${r.wait}: the next pass tries again`, cause: 'rerun' };
+  return { why: r.why, cause: r.grant ? 'grant' : 'step' };
 }
 // The §3b check-in times, or null where the row cannot be read (the digest says why).
 const checkinTimesNow = () => { try { return checkinTimes(checkinRow()).times ?? null; } catch { return null; } };
@@ -4773,7 +4773,7 @@ const cloudHeld = !!(ELIG_CLOUD_HELD || MAINT.hold || CLOUD.bad || cloudUnlocked
 const CLOUD_CAP = (() => {
   const repoState = E.repoStateOf(STATE);
   const rows = CLOUD_CAP_ROWS;
-  for (const p of rows?.problems ?? []) sayWait('rerun', `cloud cap:${p} (machine profile)`);
+  for (const p of rows?.problems ?? []) sayWait('rerun', `cloud cap: ${p} (machine profile)`);
   if (!CLOUD_CAP_ON) {
     if (CLOUD_CAP_PREV != null && !DRY) { try { dropCloudCap(repoState); } catch { /* removed next pass */ } }
     return null;
@@ -4966,7 +4966,7 @@ const noBaseFixRoom = () => baseWorkerHeld ?? (harmWhy ? harmWhy
 if (process.env.AUTOPILOT_WORKER_CAP !== 'off' && MACHINE_CAP != null && !DRY) (() => {
   const lim = E.concurrencyLimits(E.machineValue('autopilot-concurrency'));
   const rows = workerCapRows((k) => E.machineValue(k), { cap: lim.cap, def: lim.def });
-  for (const p of rows.problems) sayWait('rerun', `worker cap:${p} (machine profile)`);
+  for (const p of rows.problems) sayWait('rerun', `worker cap: ${p} (machine profile)`);
   if (!rows.on) return;
   const profilePath = E.machineProfilePath();
   const mem = readMeminfo() ?? { availGb: Math.round(availGB * 10) / 10, swapGb: null };
@@ -7570,7 +7570,7 @@ runPhase({
     teardown: (a) => {
       if (DRY) { report.advanced.push(`preview database ${a.rec.db} for ${a.rec.branch} (${a.why}, dry run): would run ${a.cmds.map((c) => `\`${c}\``).join(', ')}`); return; }
       const r = previewTeardown(a, { state: STATE, run: (cmd) => runCommand(cmd, { cwd: MAIN, timeout: DELETE_STEP_MS }) });
-      toReport(r);
+      PHASE_HANDLERS.report(r);
     },
   },
   report,
@@ -8157,7 +8157,7 @@ function outageRerunRun(a) {
 runSteps({
   name: 'outage',
   snapshot: () => ({ prs: [...drafts, ...undrafted], gate: gateLists(), stateChecks: stateRow.checks, was: readOutageHold(), now: Date.now(), unread: prUnread, dry: DRY, rowErrors: fixRowErrors, recorded: queue().platform_outage ?? null, base: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT,
-    baseRed: !!BASE_RED || (!!queue().base_red && (queue().base_red.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH), rerunsMax: configOr('outage-reruns-max'),
+    baseRed: !!BASE_RED || (!!queue().base_red && (queue().base_red.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH), rerunsMax: configOr('outage-reruns-max'), ciRerun: E.permission('ci-rerun'),
     staleOf: (t, p, names) => { const r = baseReads(p?.head); return r.refreshBase ? staleChecks(t, p.head, names, r.baseRead) : []; } }),
   decide: decideOutage,
   handlers: {
@@ -8694,7 +8694,8 @@ function applyFix(t, n, head, c, { requeue = true, fields = {}, instead = null }
     out.push(`outage: PR #${n} (${t.key}) is held, with no fix try: ${c.why}`);
     return;
   }
-  if (c.call === 'held') { sayWait('rerun', `${t.key}: ${c.label ?? 'BASE RED'} — PR #${n}: ${c.why}`); return; }
+  // Held on a check red on the base that no worker repairs: fixing the base, or reverting, is the person's.
+  if (c.call === 'held') { sayWait('step', `${t.key}: ${c.label ?? 'BASE RED'} — PR #${n}: ${c.why}`); return; }
   if (c.call === 'refresh') { refreshBranch(t, n, head, c); return; }
   if (c.call === 'wait') { out.push(`undraft: PR #${n} (${t.key}) stays draft for now: ${c.why}`); return; }
   if (c.call === 'rerun') {
@@ -9186,7 +9187,7 @@ async function promotionChecksStep(qx) {
     const red = { pr: n, head: now.head, checks: failing, why: c.why, tried: c.tried, since: p.red?.pr === n ? p.red.since : PASS_AT };
     const same = p.red && ['pr', 'head', 'why', 'tried'].every((k) => p.red[k] === red[k]) && p.red.checks?.join() === red.checks.join();
     if (!same && !DRY) q('set-batch', `promotion.red=${JSON.stringify(red)}`);
-    sayWait('step', `PROMOTION PR: #${n} is red:${c.why}. Fix it on ${BASE}; merging it stays yours. ${link}`);
+    sayWait('step', `PROMOTION PR: #${n} is red: ${c.why}. Fix it on ${BASE}; merging it stays yours. ${link}`);
     return true;
   }
   clear();
@@ -9203,7 +9204,7 @@ async function promotionChecksStep(qx) {
   else if (!promotionChecksDue) out.push(`${said}; check try ${c.fix.try} of ${c.fix.of} starts on the next pass`);
   else {
     const held = baseWtHolds(baseWt);
-    if (held) sayWait('step', `PROMOTION PR:#${n} is red (${failing.join(', ')}), and its check try ${c.fix.try} of ${c.fix.of} cannot start, since ${held}. ${link}`);
+    if (held) sayWait('step', `PROMOTION PR: #${n} is red (${failing.join(', ')}), and its check try ${c.fix.try} of ${c.fix.of} cannot start, since ${held}. ${link}`);
     else await startBaseTry(c.fix);
   }
   return true;

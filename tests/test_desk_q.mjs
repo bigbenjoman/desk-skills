@@ -1686,6 +1686,12 @@ t('DS-1192 AC6 the repo row gives its last pass\'s WAITING ON YOU count, and NEE
     const row = ov1192.find((l) => l.startsWith('  onyou ')) ?? '', at = (ov1192.find((l) => l.startsWith('  REPO ')) ?? '').indexOf('NEEDS YOU');
     return `${row.includes(' · 3 waiting on you')} ${row.slice(at, at + 'NEEDS YOU'.length).trim()}`;
   })(), 'true 0');
+{
+  const narrow = lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.name === 'onyou'), { now: NOW, avail: 30, width: 96 }));
+  const row = narrow.find((l) => l.startsWith('  onyou ')) ?? '';
+  t('DS-1192 AC6 too narrow for the count, the compact WORKERS cell leaves it out rather than be cut away whole',
+    `${wider(narrow, 96)} ${/cap 3$/.test(row)} ${row.includes('waiting on you')}`, '0 true false');
+}
 t('DS-1192 AC6 a repo\'s batches add up, and a pass line without the count adds nothing',
   Q.waitingOnYou({ batches: [{ passLine: { waiting_on_you: 2 } }, { passLine: { waiting_on_you: 1 } }, { passLine: { running: 1 } }] }), 3);
 t('DS-1192 AC6 with no pass line recording it there is no count, and the row says nothing of it',

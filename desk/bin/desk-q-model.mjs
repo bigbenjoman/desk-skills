@@ -3878,7 +3878,8 @@ function homeLayout(list, w, width, now, checkin, needs, runsW = null) {
   const ok = list.filter((r) => !r.error);
   const needsW = Math.max(11, ...ok.map((r) => needsCell(needs.get(r)).length + 2));
   const numCols = NUM_COLS.map((c) => (c[1] === 'needs' ? [c[0], c[1], needsW] : c));
-  const workers = (r, slot, compact) => (compact ? `  ${r.workers == null ? '—' : workersText(r, true)} ${capText(r, true)}${onYouText(r)}`
+  // The compact cell is the last step, so it leaves the WAITING ON YOU count out rather than lose the cell.
+  const workers = (r, slot, compact) => (compact ? `  ${r.workers == null ? '—' : workersText(r, true)} ${capText(r, true)}`
     : `  ${r.workers == null ? '—' : workersText(r)} · ${capText(r)}${onYouText(r)}${slot && unslotted(r) > 0 ? ` · ${unslotted(r)} ready with no free slot` : ''}${slot && triagingText(r) ? ` · ${triagingText(r)}` : ''}`);
   const lastFit = Math.max(24, ...ok.map((r) => lastPass(r, now)[0].length + 2)), qdFit = Math.max(12, ...ok.map((r) => queueDone(r, now, checkin).length));
   const wide = { lastW: LAST_W, qdW: QD_W, drop: [], runsW }, fit = { lastW: lastFit, qdW: qdFit, slot: false, runsW };

@@ -25,7 +25,8 @@ import { PERSON_OFF } from '../person-use.mjs';
 import { urgentParks } from '../digest.mjs';
 import { batchScopeTotals } from '../scope-report.mjs';
 import { queueLine } from '../suite-wait.mjs';
-import { causeByLine, yoursText } from './causes.mjs';
+import { causeByLine, listOf, yoursText } from './causes.mjs';
+import { waitOn } from './shared.mjs';
 
 const out = (line) => ({ type: 'out', line });
 const line = (l) => ({ type: 'line', line: l });
@@ -148,14 +149,10 @@ export function* decidePutOffRefresh(s) {
 //   baseRed                 the red base's one line for the batch (base-red.mjs batchLine), or null
 export function decideReportLines(s) {
   const acts = [];
-  const waiting = [...s.report.waiting];
-  const causeOf = causeByLine(s.report);
   // Both lines here are a person's step: a merge only they make, and work to redo to their new choice.
-  const wait = (l, key) => {
-    waiting.push(l);
-    causeOf.set(l, 'step');
-    acts.push({ type: 'report', ...(key ? { key } : {}), list: 'waiting', cause: 'step', line: l });
-  };
+  // Each is a report action said through its cause when it runs, and listed below by that cause.
+  const said = [];
+  const wait = (l, key) => { const a = waitOn(key ?? null, 'step', l); said.push(a); acts.push(a); };
   const hold = promotionHoldLine(s);
   if (hold) wait(hold);
   const fresh = [];
@@ -172,6 +169,10 @@ export function decideReportLines(s) {
   // A red base is the batch's, not one of the person's own steps, so it is listed apart from them.
   if (s.baseRed) acts.push(out(`RED BASE:\n  ${s.baseRed}`));
   // Each says why it is the person's, from its cause (pass/causes.mjs).
+  const causeOf = causeByLine(s.report);
+  const mine = said.filter((a) => listOf(a.cause) === 'waiting');
+  for (const a of mine) causeOf.set(a.line, a.cause);
+  const waiting = [...s.report.waiting, ...mine.map((a) => a.line)];
   if (waiting.length) acts.push(out(`WAITING ON YOU:\n  ${waiting.map((l) => `${l} ${yoursText(causeOf.get(l))}`).join('\n  ')}`));
   // What waits on a slot or the next pass moves without the person, so it is listed apart and never in the verdict.
   if (s.report.waits?.length) acts.push(out(`waiting, nothing for you to do:\n  ${s.report.waits.join('\n  ')}`));

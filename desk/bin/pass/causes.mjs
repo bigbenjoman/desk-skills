@@ -19,12 +19,9 @@ export const CAUSES = Object.freeze({
   rerun: { whose: 'nobody', why: 'the next pass trying again' },
   handoff: { whose: 'nobody', why: 'a pending handoff' },
 });
-export const PERSON_CAUSES = Object.freeze(Object.keys(CAUSES).filter((c) => CAUSES[c].whose === 'person'));
-export const NOBODY_CAUSES = Object.freeze(Object.keys(CAUSES).filter((c) => CAUSES[c].whose === 'nobody'));
-
 // The report list a line of cause `cause` goes on: 'waits' for a nobody cause, else 'waiting'.
 export const listOf = (cause) => (CAUSES[cause]?.whose === 'nobody' ? 'waits' : 'waiting');
-export const knownCause = (cause) => Object.hasOwn(CAUSES, String(cause));
+const knownCause = (cause) => Object.hasOwn(CAUSES, String(cause));
 
 // What a WAITING ON YOU line adds to say why it is the person's.
 export const yoursText = (cause) => (knownCause(cause) ? `(yours: ${CAUSES[cause].why})`
@@ -45,19 +42,24 @@ export function causedReport(report) {
   return report;
 }
 
+// The handler for a phase's report action (pass.mjs PHASE_HANDLERS): a line for either waiting list goes
+// where its cause says, whatever list the action named, and one naming no cause is the person's and a
+// desk finding; any other list takes the line as named. -> (action) => void
+export const reportAction = (report) => (a) => (a.list === 'waiting' || a.list === 'waits' ? report.say(a.cause, a.line) : report[a.list].push(a.line));
+
 // The cause of each line on `list` (report.causes), by line; the last said wins.
 export const causeByLine = (report, list = 'waiting') => new Map((report?.causes ?? []).filter((c) => c.list === list).map((c) => [c.line, c.cause]));
 
 // A desk finding for each cause outside the list a line was said with (desk-findings.mjs findingEntry),
-// one per cause: its content is the cause, so the log keeps one however many passes say it again.
+// one per cause: its content is the cause alone, never a line or its ticket, so the log keeps one however
+// many passes, and lines, say it again.
 export function unknownFindings(report, at = new Date().toISOString()) {
-  const first = new Map();
-  for (const u of report?.unknownCauses ?? []) if (!first.has(u.cause)) first.set(u.cause, u.line);
-  return [...first].map(([cause, line]) => findingEntry({
+  const causes = new Set((report?.unknownCauses ?? []).map((u) => u.cause));
+  return [...causes].map((cause) => findingEntry({
     source: 'pass', at,
     finding: {
       what: `a pass report line was said with the cause ${JSON.stringify(cause)}, which is not on desk's closed list, so it was listed under WAITING ON YOU`,
-      evidence: ['desk/bin/pass/causes.mjs CAUSES', `the line's label: ${String(line).split(':')[0].slice(0, 80)}`],
+      evidence: ['desk/bin/pass/causes.mjs CAUSES'],
       fix: `name one of ${Object.keys(CAUSES).join(', ')} where the line is said, or add the cause to CAUSES with whose it is`,
     },
   }));

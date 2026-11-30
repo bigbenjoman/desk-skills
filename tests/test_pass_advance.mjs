@@ -14,6 +14,7 @@ import { saveAnswer } from '../desk/bin/briefing.mjs';
 import { answers } from '../desk/bin/decider.mjs';
 import { waitOnly } from '../desk/bin/worker-cost.mjs';
 import { nextWaits } from '../desk/bin/pass/deadlines.mjs';
+import { listOf } from '../desk/bin/pass/causes.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -60,7 +61,9 @@ function drive(decide, s, answers = {}) {
 }
 const advance = (s, answers) => drive(decideAdvance, s, answers).actions;
 const types = (as) => as.map((a) => a.type);
-const lines = (as, list) => as.filter((a) => a.type === 'report' && (!list || a.list === list)).map((a) => a.line);
+// A waiting line's list is the one its cause says, as pass.mjs's report handler puts it (pass/causes.mjs).
+const listIs = (a) => (a.list === 'waiting' || a.list === 'waits' ? listOf(a.cause) : a.list);
+const lines = (as, list) => as.filter((a) => a.type === 'report' && (!list || listIs(a) === list)).map((a) => a.line);
 const sets = (as) => as.filter((a) => a.type === 'set').flatMap((a) => a.fields);
 // What moves a ticket on: anything but a read, or the liveness count (log_bytes, idle_passes).
 const LIVENESS = /^(log_bytes|idle_passes|suite_wait_since)=/;

@@ -6,6 +6,7 @@ import { SUITE_WAIT_CEILING_MS } from '../desk/bin/pass/shared.mjs';
 import { deciderItems } from '../desk/bin/decider.mjs';
 import { UNKNOWN_LIMIT_MS } from '../desk/bin/undraft.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
+import { causedReport, reportAction } from '../desk/bin/pass/causes.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -33,7 +34,7 @@ const writes = (p) => p.actions.filter((x) => x.type === 'set').length;
 // succeeds. `refuse` stubs a refused requeue instead: nothing said under recovered, nothing written.
 // -> { actions, lines (the waiting lines), waits (the lines that are nobody's), recovered, requeued, failed }
 function pass(tickets, mins, { dry = false, slotHeld = {}, collisionHeld = {}, handoffRequeue, handoffHolds, refuse = false } = {}) {
-  const report = { failed: [], waiting: [], waits: [], recovered: [] };
+  const report = causedReport({ failed: [], waiting: [], waits: [], recovered: [] });
   const requeued = [];
   const byKey = Object.fromEntries(tickets.map((x) => [x.key, x]));
   const write = (a) => { for (const f of a.fields) { const i = f.indexOf('='); byKey[a.key][f.slice(0, i)] = JSON.parse(f.slice(i + 1)); } };
@@ -41,7 +42,8 @@ function pass(tickets, mins, { dry = false, slotHeld = {}, collisionHeld = {}, h
     name: 'deadlines', snapshot: () => ({ tickets: byKey, at: at(mins), dry, slotHeld, collisionHeld, handoffRequeue, handoffHolds }), decide: decideDeadlines, report,
     handlers: {
       set: write,
-      report: (a) => report[a.list].push(a.line),
+      // As pass.mjs's: a waiting line on the list its cause says.
+      report: reportAction(report),
       requeue: (a) => {
         if (refuse) { report.waiting.push(`${a.key}: requeue refused`); return; }
         requeued.push(a.key); report.recovered.push(a.line); if (a.then) write(a.then);

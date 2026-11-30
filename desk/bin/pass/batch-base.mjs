@@ -66,7 +66,7 @@ import { baseFixCall, baseFixOutcome, lockWaitPark, mergeTry, countedTry, notSta
 import { tries } from '../fix-tries.mjs';
 import { behindPrs } from '../desk-q-model.mjs';
 import { summary } from '../baseline.mjs';
-import { QUIET_PASSES, WEDGE_PASSES, sameLogin, liftedHow, untilText, pausedOn, usageHeldText, tryWhat, tryNo } from './shared.mjs';
+import { QUIET_PASSES, WEDGE_PASSES, sameLogin, liftedHow, untilText, pausedOn, usageHeldText, tryWhat, tryNo, waitOn as waitOnFor } from './shared.mjs';
 
 // What endTry kept of the last try, for its report line.
 const keptNote = (x) => (!x?.kept ? '' : x.kept.ref ? `; its unpushed ${String(x.kept.sha).slice(0, 12)} is kept on ${x.kept.ref}`
@@ -452,6 +452,6 @@ export function* decideBaseline(s) {
 }
 
 const say = (list, line) => ({ type: 'report', list, line });
-const waitOn = (cause, line) => ({ type: 'report', list: 'waiting', cause, line });
+const waitOn = (cause, line) => waitOnFor(null, cause, line);
 const baseLine = (line) => ({ type: 'base-line', line });
 const setBatch = (...fields) => ({ type: 'set-batch', fields });

@@ -71,7 +71,7 @@ export function* decideSupersededRepairs(s) {
     if (unpushedRepair(t, s) && !s.dry) {
       const p = yield { type: 'push-fix', key: t.key };
       if (p?.pr) { yield say(t.key, 'done', `${t.key}: its worker left an unpushed fix while ${s.base} is still red: pushed ${t.branch} and opened draft PR #${p.pr}`); continue; }
-      if (p?.why) { yield waitOn(t.key, 'rerun',`${t.key}: its worker left a fix while ${s.base} is still red, but the pass did not push it: ${p.why}`); continue; }
+      if (p?.why) { yield waitOn(t.key, p.cause ?? 'step', `${t.key}: its worker left a fix while ${s.base} is still red, but the pass did not push it: ${p.why}`); continue; }
     }
     if (!repairCandidate(t, s.isRepair)) continue;
     const r = yield { type: 'superseded', key: t.key };

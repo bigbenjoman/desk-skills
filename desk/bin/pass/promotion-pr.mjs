@@ -26,7 +26,7 @@ import { epicReviewCall, FIX_TRIES_MAX } from '../base-fix.mjs';
 import { promotionHolds } from '../gate.mjs';
 import { ledgerHash } from '../ledger.mjs';
 import { epicUnread } from '../desk-q-eta.mjs';
-import { mergeOid } from './shared.mjs';
+import { mergeOid, waitOn } from './shared.mjs';
 
 const prLink = (repo, n) => `https://github.com/${repo}/pull/${n}`;
 
@@ -224,4 +224,4 @@ export function* decideLedger(s) {
 const setBatch = (...fields) => ({ type: 'set-batch', fields });
 const baseLine = (line) => ({ type: 'base-line', line });
 const out = (line) => ({ type: 'out', line });
-const waiting = (cause, line) => ({ type: 'report', list: 'waiting', cause, line });
+const waiting = (cause, line) => waitOn(null, cause, line);

@@ -53,7 +53,6 @@ import { externalReview } from '../review-threads.mjs';
 import { FAILED, externalPassed } from '../gate.mjs';
 
 const out = (line) => ({ type: 'out', line });
-const waiting = (key, cause, line) => waitOn(key, cause, line);
 
 export function* decideFixTries(s) {
   if (s.rowErrors.length && s.undrafted.length) yield out(`fix tries: none this pass, since config ${s.rowErrors.join('; ')}. Run /desk-setup`);
@@ -155,13 +154,18 @@ export function* decideOutage(s) {
     const n = keep[name].reruns.length;
     const next = tried.has(name) ? s.now + outageGap(n) * 1000 : Math.max(h.due, s.now);
     const runs = (h.spent ?? []).map((x) => `run ${x.run} on PR #${x.pr}`).join(', ');
+    // Re-runs §3 ci-rerun refuses are never made, and refused ones are not counted, so they never run out.
+    const ungranted = h.runnable && !h.spent && s.ciRerun != null && s.ciRerun !== 'yes';
     const how = !h.runnable
       ? 'No Actions run reports it, so nothing desk re-runs turns it green: once the platform is back, redeploy there or push to the PRs'
+      : ungranted
+        ? `The pass re-runs nothing while config §3 ci-rerun is "${s.ciRerun}": once the platform is back, re-run a run yourself or push to the PRs`
       : h.spent
         ? `${probed.has(name) ? `It ${probed.get(name)}. ` : ''}It has been re-run ${outageRerunsMax(s.rerunsMax)} times at the same head (${runs}) and stayed red, so the pass re-runs it no more (config §3b "Outage re-runs per run"): check the platform's status, then re-run ${h.spent.length === 1 ? 'that run' : 'one of those runs'} or push to the PR`
       : `${probed.has(name) ? `It ${probed.get(name)}; the` : 'The'} next re-run on one PR whose run has completed is due at ${clock(next)} UTC (${Math.round(outageGap(n) / 60)} minutes after the last, doubling to ${Math.round(OUTAGE_GAP_MAX_S / 60)}); once one passes, the hold clears and the other PRs' runs are re-run`;
-    // Re-run by the pass on its back-off, it waits on nobody; with nothing left to re-run, on the person.
-    yield waitOn(null, h.runnable && !h.spent ? 'rerun' : 'step', `OUTAGE — the deploy platform is failing for every PR: "${name}" is red on ${h.prs.length} open PRs (${prList(h.prs)}) with the same error, "${h.text}", so no fix try is spent on it and none of them is stuck. ${how}`);
+    // Re-run by the pass on its back-off, it waits on nobody; with nothing left to re-run, on the person,
+    // and with re-runs not granted, on the §3 row.
+    yield waitOn(null, ungranted ? 'grant' : h.runnable && !h.spent ? 'rerun' : 'step', `OUTAGE — the deploy platform is failing for every PR: "${name}" is red on ${h.prs.length} open PRs (${prList(h.prs)}) with the same error, "${h.text}", so no fix try is spent on it and none of them is stuck. ${how}`);
   }
   if (!s.dry && JSON.stringify(keep) !== JSON.stringify(s.was ?? {})) yield { type: 'outage-hold', hold: keep };
   yield* outageRecord(s, plan.held, keep);
@@ -249,8 +253,8 @@ export function* decideResumeConflicts(s) {
 }
 const lastOf = (s) => String(s ?? '').split('\n').filter(Boolean).at(-1) ?? '';
 function* parkResume(t, parked, dry, why) {
-  if (parked) { yield waiting(t.key, 'step', `${t.key}: ${why}`); return; }
-  if (dry) { yield waiting(t.key, 'step', `${t.key} (dry run): would park instead of resuming at Stage 7: ${why}`); return; }
+  if (parked) { yield waitOn(t.key, 'step', `${t.key}: ${why}`); return; }
+  if (dry) { yield waitOn(t.key, 'step', `${t.key} (dry run): would park instead of resuming at Stage 7: ${why}`); return; }
   yield { type: 'park', key: t.key, question: why };
   yield say(t.key, 'parked', `${t.key}: ${why}`);
 }
@@ -289,7 +293,7 @@ function* fixTry(t, p, s) {
     if (perm !== 'yes') {
       const what = tree ? `merged into ${s.base}, fails §4 Merged-tree check \`${tree.command}\`` : `conflicts with ${s.base}`;
       const fix = tree ? `merge ${s.base} into the PR's branch, fix what the check names, and push` : "resolve it on the PR's branch and push";
-      yield waiting(t.key, 'grant', `${t.key}: CONFLICT — PR #${n} is out of draft and ${what}, and config §3 ${key} is "${perm}", so no fix worker ${tree ? 'fixes' : 'resolves'} it: ${fix}`);
+      yield waitOn(t.key, 'grant', `${t.key}: CONFLICT — PR #${n} is out of draft and ${what}, and config §3 ${key} is "${perm}", so no fix worker ${tree ? 'fixes' : 'resolves'} it: ${fix}`);
       return;
     }
   }
