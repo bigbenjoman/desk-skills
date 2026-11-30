@@ -370,6 +370,23 @@ export function frontWaitsPass(tickets, { spawnable = [], slotStopAt = null, slo
 // (pinnedLocal) is not, whatever triage's `runs:` said, until `location=auto` clears the pin.
 export const cloudAble = (t) => (t?.cloud_ok === true || t?.location === 'cloud') && !cloudPrHere(t)
   && !pinnedLocal(t) && t.cloud?.pr_at == null && t.result?.pr == null && t.start_place?.where !== 'local';
+// ---- trust pins ----
+// The reason a pin to this computer carries when it was made only because `login` (the one cloud
+// sessions start on) had not trusted this checkout: queue.mjs local <KEY> --reason login-trust:<name>.
+export const trustPinReason = (login) => (login?.name ? `login-trust:${login.name}` : null);
+// Not started: waiting or parked, with no session, no cloud record and no start placement (a requeued
+// ticket that ran before keeps its start_place, so it stays where it is).
+export const unstartedForPin = (t) => ['queued', 'triaged', 'parked'].includes(t?.state) && !t.session_id && !t.cloud && !t.start_place;
+// A pin the pass clears once `reason`'s login trusts the checkout.
+export const trustPinned = (t, reason) => !!reason && t?.pinned === reason && t.location === 'local' && unstartedForPin(t);
+// The guard on that clear (`set <KEY> location=auto pinned=null`), which queue-writer.mjs checks on
+// the ticket before the clear and again, with it applied, under the lock: before, the trust pin;
+// after, still unstarted with exactly the clear's own values (pinned null, no location). Another
+// writer's pin since keeps its own value through the merge (queue-store.mjs mergeFields), and fails
+// it: a pin with no reason leaves pinned absent, not null; another reason or location differs.
+export const trustPinClearHolds = (reason) => (t) => trustPinned(t, reason)
+  || (unstartedForPin(t) && t.pinned === null && t.location == null);
+
 // A ticket the spawn loop may start in a cloud session, taking one of §3b "Cloud sessions at once" and
 // no local slot: a resume or handoff of one runs here.
 export const startsInCloud = (t) => cloudAble(t) && !toResume(t) && !toHandoff(t);

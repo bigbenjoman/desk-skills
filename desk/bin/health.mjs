@@ -46,7 +46,10 @@
 // minutes, so a pass every few minutes does not run them each time; a failing run is not reused.
 //
 // A pass holds every new spawn while a required check other than the browser fails (`holding`), but
-// not for gh whose only failure is a used-up API limit, told in the health line with its reset time. A
+// not for gh whose only failure is a used-up API rate limit, told in the health line with its reset time,
+// nor for a remote check whose host answers with a server error (5xx): that one is run again only after
+// 5, 15 and 45 minutes (then three times longer each time, up to a day), and told as one item for the
+// repo (`health:<slug>:server-error`) only once the third retry has failed too. A
 // remote check is told to the person (a stall line and a push) only once it has failed on two runs in
 // a row, as a blip clears by itself; the local ones (browser, disk, database) on the first. Every remote check failing together, with at
 // least one of them not reaching its host, is the network, one item (`health:<slug>:network`) with no
@@ -97,7 +100,17 @@ const HOLDS_NO_SPAWN = new Set(['browser']);
 // What a failed command's output says when the host could not be reached, as against a refused sign-in.
 // It is read over the whole output: a CLI often prints the connection error above a closing hint.
 const NETWORK = /timed? ?out|timeout|could not resolve|couldn't resolve|no such host|name resolution|getaddrinfo|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|network is unreachable|connection (refused|reset)|error connecting|failed to connect|unable to connect|could not connect|could not reach|internet connection|dial tcp|offline/i;
-const failureKind = (out) => (NETWORK.test(out ?? '') ? 'network' : 'auth');
+// A host that answered with a server error (`HTTP 502`, `503 Service Unavailable`): reached, and no
+// sign-in. Read before NETWORK, as a 504's "Gateway Timeout" is the host's answer, not a lost connection.
+const SERVER = /\bHTTP(?:\/[\d.]+)?:? 5\d\d\b|\b5\d\d (?:Bad Gateway|Service Unavailable|Gateway Time-?out|Internal Server Error)\b|\bstatus(?: code)?:? 5\d\d\b/i;
+const failureKind = (out) => (SERVER.test(out ?? '') ? 'server' : NETWORK.test(out ?? '') ? 'network' : 'auth');
+// A server error is tried again after 5, 15 and 45 minutes, then three times longer each time up to a
+// day, and told as one item for the repo once the third retry has failed too. It holds no spawn.
+const SERVER_BACKOFF_MS = Object.freeze([5, 15, 45].map((m) => m * 60 * 1000));
+const SERVER_BACKOFF_CAP_MS = 24 * 60 * 60 * 1000;
+// How long after its `n`th failing try in a row a server error is tried again.
+export const serverDelay = (n) => Math.min(SERVER_BACKOFF_MS[n - 1] ?? SERVER_BACKOFF_MS.at(-1) * 3 ** (n - SERVER_BACKOFF_MS.length), SERVER_BACKOFF_CAP_MS);
+const serverTold = (b) => (b?.n ?? 0) > SERVER_BACKOFF_MS.length;
 // What `gh auth status` says when the token is signed in but its API limit is used up ("HTTP 403: API
 // rate limit exceeded for user ID …"). That is no sign-out: it is told with its reset time and holds no spawn.
 // A 401 or bad credentials beside it is a sign-out. The check reads only the active account (`--active`),
@@ -112,10 +125,21 @@ const GH_NO_ACTIVE = /unknown flag: --active/;
 const GH_ALL_ACCOUNTS = ['gh', 'auth', 'status'];
 // When the token's core API limit resets, as an ISO time, or null. The rate_limit endpoint answers
 // while the limit is used up. `cmdEnv`: the account's environment, where it is not gh as it stands.
-async function ghLimitReset(timeoutMs, cmdEnv) {
-  const r = await runCommand(['gh', 'api', 'rate_limit', '--jq', '.resources.core.reset'], timeoutMs, cmdEnv, true);
-  const at = Number(r.ok ? r.out : NaN);
+const RATE_LIMIT_CMD = ['gh', 'api', 'rate_limit', '--jq', '.resources.core.reset'];
+const resetIso = (out) => {
+  const at = Number(String(out ?? '').trim() || NaN);
   return Number.isFinite(at) && at > 0 ? new Date(at * 1000).toISOString() : null;
+};
+async function ghLimitReset(timeoutMs, cmdEnv) {
+  const r = await runCommand(RATE_LIMIT_CMD, timeoutMs, cmdEnv, true);
+  return r.ok ? resetIso(r.out) : null;
+}
+// The same read, made at once, for a caller that cannot wait on a promise (pass.mjs harvest). A worker's
+// gh command may have used up GraphQL's limit (gh pr …) rather than core's, so this waits for the later.
+const PARK_RATE_LIMIT_CMD = ['gh', 'api', 'rate_limit', '--jq', '[.resources.core.reset, .resources.graphql.reset] | max'];
+export function ghLimitResetNow() {
+  const r = spawnSync(PARK_RATE_LIMIT_CMD[0], PARK_RATE_LIMIT_CMD.slice(1), { encoding: 'utf8', timeout: CHECK_TIMEOUT_MS });
+  return r.status === 0 ? resetIso(r.stdout) : null;
 }
 
 export const healthFile = (state) => join(state, 'health.json');
@@ -321,6 +345,7 @@ async function reviewerCheck(env, timeoutMs, retryMs) {
   if (!r.ok && r.limited) return { ok: false, kind: 'limit', gate, who, why: `gh api user as ${who}: the GitHub API limit is used up`, reset: await ghLimitReset(timeoutMs, cmdEnv) };
   if (!r.ok) {
     const fix = r.kind === 'network' ? "check this machine's connection to GitHub; it is not reaching it, which is not a sign-in"
+      : r.kind === 'server' ? 'none needed: GitHub answered with a server error, which is not a sign-in, and a later pass reads it again'
       : acct ? `sign it in, in another terminal: GH_CONFIG_DIR=${acct.dir} gh auth login` : 'gh auth login';
     return { ok: false, kind: r.kind ?? 'auth', gate, who, why: `gh api user as ${who} failed: ${r.why}`, fix };
   }
@@ -426,18 +451,22 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   let reviewer = null;
   let at;
   const calls = {};
+  // A server error whose retry is not yet due is not run again: its last result stands.
+  let waiting = new Set();
   if (reused) {
     ({ results, at, logins: loginResults = {} } = prev);
     reviewer = reviewerWanted ? prev.reviewer : null;
   } else {
     const timeoutMs = Number(env.DESK_HEALTH_TIMEOUT_MS) > 0 ? Number(env.DESK_HEALTH_TIMEOUT_MS) : CHECK_TIMEOUT_MS;
     const retryMs = env.DESK_HEALTH_RETRY_MS != null && Number(env.DESK_HEALTH_RETRY_MS) >= 0 ? Number(env.DESK_HEALTH_RETRY_MS) : RETRY_DELAY_MS;
+    waiting = new Set(wanted.filter((id) => prev?.results?.[id]?.kind === 'server' && now < Date.parse(prev.backoff?.[id]?.next ?? '')));
+    const due = wanted.filter((id) => !waiting.has(id));
     const [ran, ranLogins, ranReviewer] = await Promise.all([
-      Promise.all(wanted.map((id) => runCheck(id, env, timeoutMs, retryMs))),
+      Promise.all(due.map((id) => runCheck(id, env, timeoutMs, retryMs))),
       Promise.all(others.map((l) => runCommand(byId.claude.cmd, timeoutMs, loginEnv(l, env)))),
       reviewerWanted ? reviewerCheck(env, timeoutMs, retryMs) : null,
     ]);
-    results = Object.fromEntries(wanted.map((id, i) => [id, ran[i]]));
+    results = Object.fromEntries(wanted.map((id) => [id, waiting.has(id) ? prev.results[id] : ran[due.indexOf(id)]]));
     loginResults = Object.fromEntries(others.map((l, i) => [loginKey(l), ranLogins[i]]));
     // Once the rest have answered, as a real call waits on its session and would hold their timers.
     const real = (key, login, r) => {
@@ -457,11 +486,20 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   const reviewerOut = reviewer && !reviewer.ok ? reviewer : null;
   const reviewerStreak = reused ? prev.reviewer_streak ?? {}
     : nextStreak({ streak: prev?.reviewer_streak ?? {} }, reviewerOut ? [{ key: 'reviewer', kind: reviewerOut.kind }] : []);
-  const reviewerTold = !!reviewerOut && reviewerOut.kind !== 'limit' && (reviewerOut.kind !== 'network' || reviewerStreak.reviewer?.n >= 2);
+  const reviewerTold = !!reviewerOut && reviewerOut.kind !== 'limit' && (!['network', 'server'].includes(reviewerOut.kind) || reviewerStreak.reviewer?.n >= 2);
   const failing = wanted.filter((id) => !results[id].ok);
   // A used-up GitHub API limit holds no spawn and is no sign-in item: it clears by itself at its reset.
   const limited = failing.filter((id) => results[id].kind === 'limit');
-  const holding = failing.filter((id) => !HOLDS_NO_SPAWN.has(id) && !limited.includes(id));
+  // Nor does a server error, which is tried again on its backoff: `backoff` holds { n, since, next } by
+  // check, n its failing tries in a row.
+  const serverIds = failing.filter((id) => results[id].kind === 'server');
+  const backoff = reused ? prev.backoff ?? {} : Object.fromEntries(serverIds.map((id) => {
+    const was = prev?.backoff?.[id];
+    if (waiting.has(id)) return [id, was];
+    const n = (prev?.results?.[id]?.kind === 'server' ? was?.n ?? 0 : 0) + 1;
+    return [id, { n, since: n > 1 && was?.since ? was.since : at, next: new Date(now + serverDelay(n)).toISOString() }];
+  }));
+  const holding = failing.filter((id) => !HOLDS_NO_SPAWN.has(id) && !limited.includes(id) && !serverIds.includes(id));
   const remote = wanted.filter(isRemote);
   const network = remote.length > 1 && remote.every((id) => !results[id].ok) && remote.some((id) => results[id].kind === 'network');
   // The browser is told as the machine's one sign-in item for its login, below, not as this slot's.
@@ -484,18 +522,19 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   const recovered = reused ? [] : [...(prev?.failing ?? []).filter((id) => byId[id] && !failing.includes(id)),
     ...(prev?.reviewer && !prev.reviewer.ok && !reviewerOut ? ['reviewer'] : [])];
   // Another login failing holds no spawn: a pass starts no worker on it. It is told with its
-  // sign-in command once signed out or refused by the API, and a connection failure once it has lasted
-  // two runs. A refused one is also kept out of new work (refusedIn: pass.mjs repoLogin, the decider).
+  // sign-in command once signed out or refused by the API, and a connection failure or server error
+  // once it has lasted two runs, with no sign-in command. A refused one is also kept out of new work (refusedIn: pass.mjs repoLogin, the decider).
   const loginsOut = others.filter((l) => !loginResults[loginKey(l)]?.ok);
   const loginStreak = reused ? prev.login_streak ?? {}
     : nextStreak({ streak: prev?.login_streak ?? {} }, loginsOut.map((l) => ({ key: loginKey(l), kind: loginResults[loginKey(l)].kind ?? 'auth' })));
-  const loginTold = loginsOut.filter((l) => loginResults[loginKey(l)].kind !== 'network' || loginStreak[loginKey(l)]?.n >= 2);
+  const loginTold = loginsOut.filter((l) => !['network', 'server'].includes(loginResults[loginKey(l)].kind) || loginStreak[loginKey(l)]?.n >= 2);
   if (!reused) {
     mkdirSync(state, { recursive: true });
     const kept = others.length ? { logins: loginResults, login_streak: loginStreak } : {};
     const rev = reviewer ? { reviewer: { ...reviewer, told: reviewerTold }, ...(reviewerOut ? { reviewer_streak: reviewerStreak } : {}) } : {};
     const answered = Object.keys(calls).length ? { calls } : {};
-    writeFileSync(healthFile(state), `${JSON.stringify({ at, results, failing, streak, ...kept, ...rev, ...answered }, null, 2)}\n`);
+    const backingOff = serverIds.length ? { backoff } : {};
+    writeFileSync(healthFile(state), `${JSON.stringify({ at, results, failing, streak, ...kept, ...rev, ...answered, ...backingOff }, null, 2)}\n`);
   }
 
   const when = reused ? `checked ${Math.round(age / 60000)} min ago, reused` : 'checked now';
@@ -504,8 +543,9 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   if (recovered.length) notes.push(`recovered: ${recovered.join(', ')}`);
   const rechecking = [...unconfirmed, ...(reviewerOut && !reviewerTold && reviewerOut.kind !== 'limit' ? ['reviewer'] : [])];
   if (rechecking.length) notes.push(`rechecking before telling you: ${rechecking.join(', ')}`);
-  const limitNote = (name, reset) => `${name}: the GitHub API limit is used up, not a sign-in${reset ? `; it resets at ${reset}` : ''}`;
+  const limitNote = (name, reset) => `${name}: the GitHub API rate limit is used up, not a sign-in${reset ? `; it resets at ${reset}` : ''}`;
   for (const id of limited) notes.push(`${limitNote(byId[id].name, results[id].reset)}; not holding spawns`);
+  for (const id of serverIds) notes.push(`${byId[id].name}: a server error, not a sign-in (try ${backoff[id].n}${waiting.has(id) ? ', not due again yet' : ''}); tried again at ${backoff[id].next}; not holding spawns`);
   if (reviewerOut?.kind === 'limit') notes.push(`${limitNote('reviewer', reviewerOut.reset)}; not holding review or fix tries`);
   if (reviewerTold) notes.push(`reviewer failing, holding review and fix tries on PRs red only on a verdict state check, not spawns`);
   if (browserOut) notes.push(`browser failing, not holding spawns: every repo's screenshot uploads with that login wait in the machine's upload queue${tellsBrowser ? '' : `, told once for the machine by ${browserSignins().find((s) => s.id === signinId(browserOut.file))?.slug ?? 'another slot'}'s pass`}`);
@@ -528,10 +568,23 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   const push = shown.map((u) => (u.key === 'network'
     ? { key: `health:${slug}:network`, text: `desk ${slug}: every remote check is failing (${u.ids.join(', ')}), so this machine looks offline rather than signed out, and no new worker starts. Fix: check its network connection` }
     : pushOf(slug, u.key, results[u.key])));
+  // Server errors outlasting their retries are one item for the repo, however many checks meet them;
+  // under the network item where that is told.
+  const serverOut = network ? [] : serverIds.filter((id) => serverTold(backoff[id]));
+  if (serverOut.length) {
+    const names = serverOut.map((id) => byId[id].name).join(', ');
+    const since = serverOut.map((id) => backoff[id].since).sort()[0];
+    const next = serverOut.map((id) => backoff[id].next).sort()[0];
+    const whys = serverOut.map((id) => `${id}: ${results[id].why}`).join('; ');
+    stalls.push(`health: ${names} answered with a server error since ${since}, through retries 5, 15 and 45 minutes apart (${whys}) — not a sign-in; tried again at ${next}; new workers still start`);
+    push.push({ key: `health:${slug}:server-error`, text: `desk ${slug}: ${names} has answered with a server error since ${since}, through retries 5, 15 and 45 minutes apart (${whys}). It is not a sign-in: desk tries again at ${next}, and new workers still start` });
+  }
   for (const l of loginTold) {
     const r = loginResults[loginKey(l)];
-    const out = r.kind === 'network' ? `could not reach Claude (${r.why})` : r.refused ? `is refused by the Claude API (${r.why})` : `is signed out (${r.why})`;
+    const out = r.kind === 'network' ? `could not reach Claude (${r.why})` : r.kind === 'server' ? `got a server error from Claude, not a sign-in (${r.why})`
+      : r.refused ? `is refused by the Claude API (${r.why})` : `is signed out (${r.why})`;
     const fix = r.kind === 'network' ? "check this machine's connection to Claude"
+      : r.kind === 'server' ? 'none needed: a later pass checks it again'
       : `sign it in, in another terminal: ${signInCommand(l)}${r.refused ? `; ${REFUSED_ELSE}` : ''}`;
     stalls.push(`health: Claude login ${l.name} (${l.folder}) ${out} — ${fix}; ${r.refused ? 'no new worker or decider starts on it' : 'spawns are not held for it'}`);
     push.push({ key: `health:${slug}:claude:${loginKey(l)}`, text: `desk ${slug}: Claude login ${l.name} ${out}. Fix: ${fix}` });
@@ -574,7 +627,7 @@ export const MISMATCH_WORDS = ', except the review a head with no clean verdict 
 // The repo item a failing reviewer check is told as, and that holds a PR's tries: a sign-in failure is
 // a sign-in item of its own, not a mismatch. { key, signin, why, fix, ... the check's result }.
 export function reviewerItem(slug, r) {
-  const signin = r.kind === 'auth' || r.kind === 'network';
+  const signin = r.kind === 'auth' || r.kind === 'network' || r.kind === 'server';
   return { ...r, signin, key: `health:${slug}:${signin ? 'reviewer-signin' : 'reviewer'}` };
 }
 // The reviewer check as the last health run at `state` recorded it: null where it recorded none, or

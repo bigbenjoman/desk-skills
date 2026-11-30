@@ -129,6 +129,9 @@ export function applySet(t, pairs, now = new Date().toISOString()) {
     throw new Error(`${t.key ?? 'this ticket'} is running in a cloud session, so its location cannot be changed while it runs there (location=${loc[1] ?? 'auto'}): queue.mjs stop ${t.key ?? '<KEY>'} first (it records the session abandoned), then pin it and requeue it. Nothing written.`);
   }
   for (const [k, v] of sets) setPath(t, k, v);
+  // A pin's reason (`pinned`, e.g. login-trust:<login>) belongs to the pin it was written
+  // with: a location written without one, a new pin or its clearing, drops the old reason.
+  if (loc && !sets.some(([k]) => k === 'pinned')) delete t.pinned;
   t.updated_at = now;
   const named = new Set(sets.map(([k]) => k.split('.')[0]));
   if (named.has('park')) return '';
