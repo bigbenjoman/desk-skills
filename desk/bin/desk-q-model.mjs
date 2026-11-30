@@ -1547,6 +1547,16 @@ export function probesDue(repos, { now } = {}) {
   if (!own || !others.length) return probeOwn && probeDue({ running: machineRunning(repos), reading: readUsage({ login: own, now }), now }) ? [{ login: own }] : [];
   return [...(probeOwn ? [own] : []), ...others.filter(probed)].filter((login) => probeDue({ running: runningOn(repos, login), reading: readLoginUsage({ login, now }), now })).map((login) => ({ login }));
 }
+// Whether desk-ui's server probes `login` when its probesDue makes it due. The server starts with no
+// CLAUDE_CONFIG_DIR, so a config folder reaches its probes only as one of otherLogins: in rotation or
+// on standby, and probed. A folder with no rule (only a CLAUDE_CONFIG_DIR names it, or one found under
+// the logins folder with no subscriptions file) never does, so the desk-q naming it probes it itself.
+// The default is the server's own login, probed as a desk-q on it would.
+/** @param {any} login */
+export function serverProbesLogin(login) {
+  if (!login?.configDir) return true;
+  return inUse(login) && probedBy()(login);
+}
 // The repo's tickets and unmerged PRs in Needs you: what its count is, and what /desk-needs-you asks about.
 export const needsRows = (r) => [...r.rows, ...(r.prs ?? [])].filter((x) => groupOf(x.k) === 'needs');
 // The repo's needsCount where it has one to count (a readable batch, or a session's ask), else null.

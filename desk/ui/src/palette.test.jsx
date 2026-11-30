@@ -2,9 +2,9 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { noMatch, PLACEHOLDER } from './palette.jsx';
+import { stubServer as stubWith } from './test-server.js';
 
 const AT = new Date(2026, 10, 26, 10, 8).toISOString();
-const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const JIRA = 'https://jira.example.net/browse/';
 const repo = (name, slug, more = {}) => ({ id: slug, slug, name, error: null, running: 0, needs_you: 0, waiting: 0,
   batches: [], production_broken: [], jira_browse: null, ...more });
@@ -28,21 +28,8 @@ const fixture = () => ({
   },
 });
 
-function stubServer(snapshot = fixture()) {
-  const s = { streams: [] };
-  s.get = vi.fn(async (url) => {
-    if (url === '/api/setup') return json({ installed: true, checkout: '~/studia/desk-skills', repos: 2, found: [] });
-    if (url === '/api/snapshot') return json(snapshot);
-    return json({ error: { code: 'not_found' } }, 404);
-  });
-  s.Events = class {
-    constructor(url) { this.url = url; this.on = {}; s.streams.push(this); queueMicrotask(() => this.onopen?.()); }
-    addEventListener(name, f) { this.on[name] = f; }
-    close() {}
-  };
-  s.send = (event, data) => act(() => { for (const es of s.streams) es.on[event]?.({ data: JSON.stringify(data) }); });
-  return s;
-}
+// A desk-ui server with a stream the test drives: `send(event, data)` is the server emitting a change.
+const stubServer = (snapshot = fixture()) => stubWith(snapshot);
 
 const page = (name) => ({ path }) => <p data-page="">{name} page {path}</p>;
 const ROUTES = { inbox: page('Inbox'), workers: page('Workers'), ticket: page('Ticket') };
