@@ -150,6 +150,20 @@ t('importOnly: diff3 style, the base side read too', importOnly(fileOf(hunk(["im
 t('importOnly: diff3 style with code in the base is not', importOnly(fileOf(hunk(["import b from 'b';"], ["import c from 'c';"], ['a();']))), false);
 t('importOnly: CRLF lines', importOnly(fileOf(hunk(["import b from 'b';"], ["import c from 'c';"])).replace(/\n/g, '\r\n')), true);
 t('importOnly: a hunk left open is not', importOnly(fileOf('<<<<<<< ours', "import b from 'b';", '=======')), false);
+t('importOnly: names inside a local export block are not imports', importOnly(fileOf('export {', '  a,', hunk(['  b,'], ['  c,']), '};', 'run();')), false);
+t('importOnly: names inside a multi-line re-export are', importOnly(fileOf('export {', '  a,', hunk(['  b,'], ['  c,']), "} from './x.mjs';")), true);
+t('importOnly: a block a hunk sits in that never closes is not', importOnly(fileOf('import {', hunk(['  b,'], ['  c,']), '  d,')), false);
+t('importOnly: JS imports with a trailing comment', importOnly(fileOf(hunk(["import { b } from './b.mjs'; // b"], ["import c from 'c'; // c"]))), true);
+t('importOnly: a Python parenthesised import opened on its first name', importOnly(fileOf(hunk(['from x import (a,', '    b)'], ['from x import (a,', '    c)']))), true);
+t('importOnly: an unbalanced one-line Python import is not read as whole', importOnly(fileOf(hunk(['from x import (a,'], ['from x import (b,']), 'run()')), false);
+
+// A code conflict met at commits already recorded as import-only (the base moved, the head did not)
+// is recorded too, and counts; the same import-only conflict met again is not recorded twice.
+const moved = join(dir, 'moved.jsonl');
+recordConflicts(moved, { files: ['a.mjs'], imports: ['a.mjs'], ticket: 'M-1', pr: 3, head: 'h', at });
+t('an import-only conflict met again at the same commits is not recorded twice', recordConflicts(moved, { files: ['a.mjs'], imports: ['a.mjs'], ticket: 'M-1', pr: 3, head: 'h', at }).recorded.length, 0);
+t('a code conflict at the same commits is recorded', recordConflicts(moved, { files: ['a.mjs'], ticket: 'M-1', pr: 3, head: 'h', at }).recorded.join(), 'a.mjs');
+t('and counts', conflictTimes(readConflicts(moved).entries).get('a.mjs')?.length, 1);
 
 // AC5: a record that does not read.
 writeFileSync(file, `${readFileSync(file, 'utf8')}{"file": "src/c.ts", "at": "not a time"}\nnot json\n`);

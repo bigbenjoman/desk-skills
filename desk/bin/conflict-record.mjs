@@ -46,7 +46,9 @@ export function readConflicts(file) {
   return { entries, bad };
 }
 
-const entryKey = (e) => [e.ticket ?? '', e.pr ?? '', e.head ?? '', e.source ?? '', e.file].join('\u0000');
+// The overlap is part of the key, so a code conflict met at commits already recorded as import-only
+// (the base moved, the head did not) is still recorded, and counts.
+const entryKey = (e) => [e.ticket ?? '', e.pr ?? '', e.head ?? '', e.source ?? '', e.file, e.overlap ?? ''].join('\u0000');
 
 // Appends one entry per file of `files` not already recorded for this ticket, PR and commits, those
 // also in `imports` marked as conflicting on import lines only.
@@ -111,17 +113,19 @@ export const recentCount = (times, now) => times.filter((x) => x <= now && now -
 // Import lines, JavaScript and Python: a whole statement on one line, or the opening, names and closing
 // of one spread over several.
 const Q = `['"][^'"]+['"]`;
+const JS_END = `\\s*;?\\s*(?:\\/\\/.*)?$`;
+const PY_NAMES = String.raw`\w+(?:\s+as\s+\w+)?(?:\s*,\s*\w+(?:\s+as\s+\w+)?)*`;
 const IMPORT_LINE = [
-  new RegExp(`^\\s*import\\s+(?:type\\s+)?[^'"]*\\bfrom\\s*${Q}\\s*;?\\s*$`),
-  new RegExp(`^\\s*import\\s*${Q}\\s*;?\\s*$`),
-  new RegExp(`^\\s*export\\s+(?:type\\s+)?(?:\\*(?:\\s+as\\s+[\\w$]+)?|\\{[^}]*\\})\\s*from\\s*${Q}\\s*;?\\s*$`),
-  new RegExp(`^\\s*(?:const|let|var)\\s+[^=]+=\\s*require\\(\\s*${Q}\\s*\\)\\s*;?\\s*$`),
+  new RegExp(`^\\s*import\\s+(?:type\\s+)?[^'"]*\\bfrom\\s*${Q}${JS_END}`),
+  new RegExp(`^\\s*import\\s*${Q}${JS_END}`),
+  new RegExp(`^\\s*export\\s+(?:type\\s+)?(?:\\*(?:\\s+as\\s+[\\w$]+)?|\\{[^}]*\\})\\s*from\\s*${Q}${JS_END}`),
+  new RegExp(`^\\s*(?:const|let|var)\\s+[^=]+=\\s*require\\(\\s*${Q}\\s*\\)${JS_END}`),
   /^\s*import\s+[\w.]+(?:\s+as\s+\w+)?(?:\s*,\s*[\w.]+(?:\s+as\s+\w+)?)*\s*(?:#.*)?$/,
-  /^\s*from\s+[\w.]+\s+import\s+(?:\*|\(?\s*\w+(?:\s+as\s+\w+)?(?:\s*,\s*\w+(?:\s+as\s+\w+)?)*\s*,?\s*\)?)\s*(?:#.*)?$/,
+  new RegExp(String.raw`^\s*from\s+[\w.]+\s+import\s+(?:\*|\(\s*${PY_NAMES}\s*,?\s*\)|${PY_NAMES})\s*(?:#.*)?$`),
 ];
 const JS_OPEN = /^\s*(?:import|export)\s+(?:type\s+)?(?:[\w$]+\s*,\s*)?\{[^}]*$/;
 const JS_NAME = /^\s*(?:type\s+)?[\w$]+(?:\s+as\s+[\w$]+)?\s*,?\s*(?:\/\/.*)?$/;
-const JS_CLOSE = new RegExp(`^\\s*\\}\\s*from\\s*${Q}\\s*;?\\s*$`);
+const JS_CLOSE = new RegExp(`^\\s*\\}\\s*from\\s*${Q}${JS_END}`);
 const PY_OPEN = /^\s*from\s+[\w.]+\s+import\s*\(\s*(?:\w+(?:\s+as\s+\w+)?\s*,\s*)*(?:#.*)?$/;
 const PY_NAME = /^\s*\w+(?:\s+as\s+\w+)?\s*,?\s*(?:#.*)?$/;
 const PY_CLOSE = /^\s*(?:\w+(?:\s+as\s+\w+)?\s*,?\s*)?\)\s*(?:#.*)?$/;
@@ -149,25 +153,30 @@ const SPLIT_MARK = /^={7,}\s*$/;
 const THEIRS_MARK = /^>{7,}(?:\s|$)/;
 // Whether a file as git leaves it in conflict (its text with conflict markers, in the merge or diff3
 // style) conflicts on import lines only: it has a conflict hunk, and every side of every hunk holds
-// only import lines or blanks. A file with no hunk (a modify/delete conflict, a binary) is not.
+// only import lines or blanks. A file with no hunk (a modify/delete conflict, a binary) is not. A
+// multi-line block a hunk sits in must then close as an import does (`} from '…'`, or `)`), so the
+// names of a local `export { … };` are not taken for imports.
 export function importOnly(text) {
-  let state = null, hunks = 0, hunk = null;
+  let state = null, hunks = 0, hunk = null, inBlock = false;
   for (const raw of String(text ?? '').split('\n')) {
     const line = raw.replace(/\r$/, '');
     if (!hunk) {
-      if (OURS_MARK.test(line)) { hunks += 1; hunk = { from: state, side: { state, ok: true }, ours: undefined }; }
-      else state = importStep(line, state).state;
+      if (OURS_MARK.test(line)) { hunks += 1; hunk = { from: state, side: { state, ok: true }, ours: undefined }; continue; }
+      const r = importStep(line, state);
+      if (inBlock && state && !r.ok) return false;
+      state = r.state;
+      if (!state) inBlock = false;
       continue;
     }
     const ends = THEIRS_MARK.test(line);
     if (ends || BASE_MARK.test(line) || SPLIT_MARK.test(line)) {
       if (!hunk.side.ok) return false;
       if (hunk.ours === undefined) hunk.ours = hunk.side.state;
-      if (ends) { state = hunk.ours; hunk = null; } else hunk.side = { state: hunk.from, ok: true };
+      if (ends) { state = hunk.ours; inBlock = Boolean(state); hunk = null; } else hunk.side = { state: hunk.from, ok: true };
       continue;
     }
     const r = importStep(line, hunk.side.state);
     hunk.side = { state: r.state, ok: hunk.side.ok && r.ok };
   }
-  return hunks > 0 && !hunk;
+  return hunks > 0 && !hunk && !inBlock;
 }
