@@ -20,8 +20,8 @@ const PAGE_DAYS = 7;
 // The most bytes of changes one page holds, as levers-page.mjs renders them (changeBytes): a week with
 // more is split across pages, so with the page's own ~35 KB of styles, script and headings the busiest
 // page stays under the 300 KB a browser opens comfortably. A change is never split; the biggest kind, a
-// settings change, shows at most 30 rows of 300 characters a side (levers-page.mjs settingsRows), so one
-// change alone stays far under it.
+// settings change, shows at most 30 rows of 300 characters a side (levers-page.mjs settingsRows), and a
+// title or note at most 300 characters, so one change alone stays far under it.
 export const PAGE_BYTES = 200 * 1024;
 const DAY_MS = 86_400_000;
 // A time as the slices write it: to the second.
@@ -190,7 +190,8 @@ export function changesSlices(view, { now = Date.now() } = {}) {
 
   const today = localDay(now, tz);
   const weekOf = (e) => { const age = Math.round((keyMs(today) - keyMs(e.day)) / DAY_MS); return age < 0 ? null : Math.floor(age / PAGE_DAYS) + 1; };
-  const placed = entries.map((e) => [weekOf(e), e]).filter(([w]) => w != null);
+  // Each change as its page will hold it, scrubbed and to the second, so it is measured as it renders.
+  const placed = entries.map((e) => [weekOf(e), e]).filter(([w]) => w != null).map(([w, e]) => [w, scrubAll({ ...e, at: secs(e.at) })]);
   const weeks = Math.max(1, ...placed.map(([w]) => w));
   const all = placed.map(([, e]) => e);
   const errors = [...(log.errors ?? []), ...(levers.errors ?? [])];
@@ -214,7 +215,7 @@ export function changesSlices(view, { now = Date.now() } = {}) {
     const days = [];
     for (const { day, ...e } of mine) {
       if (days.at(-1)?.day !== day) days.push({ day, entries: [] });
-      days.at(-1).entries.push({ ...e, at: secs(e.at) });
+      days.at(-1).entries.push(e);
     }
     return scrubAll({
       v: VERSION, generated_at: view.generated_at, tz, window_days: PAGE_DAYS, page: i + 1, pages: chunks.length, week, part, parts,

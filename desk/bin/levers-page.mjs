@@ -401,7 +401,7 @@ function lastChanges(pages, tz, nowMs) {
   const all = pages.flatMap((p) => p.days.flatMap((d) => d.entries.map((e) => ({ e, p }))));
   const five = all.slice(0, 5);
   const list = five.length
-    ? `<div class="card list">${five.map(({ e, p }) => `<a class="li" href="${changeHref(p.page, e.id)}"><span class="kind">${esc(KIND_LABEL[e.kind] ?? 'Change')}</span><span class="w">${esc(when(e.at, tz))}</span><span class="t">${esc(e.title)}</span><span class="ef">${esc(effectWords(e, p, nowMs))}</span></a>`).join('')}</div>`
+    ? `<div class="card list">${five.map(({ e, p }) => `<a class="li" href="${changeHref(p.page, e.id)}"><span class="kind">${esc(KIND_LABEL[e.kind] ?? 'Change')}</span><span class="w">${esc(when(e.at, tz))}</span><span class="t">${esc(clip(e.title))}</span><span class="ef">${esc(effectWords(e, p, nowMs))}</span></a>`).join('')}</div>`
     : '<div class="card list"><p class="li-empty muted">Nothing has changed how desk works in the last 7 days.</p></div>';
   return `<section aria-labelledby="lc"><div class="sec-h"><h2 id="lc">Last 5 changes</h2><span class="sub">all kinds, newest first</span><a class="lnk end" href="changes.html">All changes in the last 7 days</a></div>${list}</section>`;
 }
@@ -816,6 +816,9 @@ function sideBox(e, side, page, nowMs) {
 // single change bigger than a page may be (AC1). desk-changes.mjs prints them in full.
 const SETTINGS_ROWS = 30;
 const SETTINGS_CHARS = 300;
+// A change's title or note as a page shows it: at most SETTINGS_CHARS characters, since a commit with
+// no PR is titled by its whole subject.
+const clip = (s) => { const t = String(s ?? ''); return t.length > SETTINGS_CHARS ? `${t.slice(0, SETTINGS_CHARS)}…` : t; };
 function settingsValues(xs) {
   const all = (xs ?? []).map(String);
   if (!all.length) return 'none';
@@ -844,13 +847,13 @@ function entryHtml(e, page, nowMs) {
   if (e.kind === 'settings') {
     detail = settingsRows(e.rows);
   } else if (e.kind === 'lever') {
-    detail = `${e.note ? `<p class="note">${esc(cap(e.note))}</p>` : ''}${(e.levers ?? []).length ? `<p>${e.levers.map((l) => `<a class="lnk" href="${leverFile(l)}">See ${esc(l)}</a>`).join(' · ')}</p>` : ''}`;
+    detail = `${e.note ? `<p class="note">${esc(clip(cap(e.note)))}</p>` : ''}${(e.levers ?? []).length ? `<p>${e.levers.map((l) => `<a class="lnk" href="${leverFile(l)}">See ${esc(l)}</a>`).join(' · ')}</p>` : ''}`;
   } else if (ba) {
     detail = `<div class="bxs">${sideBox(e, 'before', page, nowMs)}${sideBox(e, 'after', page, nowMs)}</div>`;
   } else {
     detail = `<p class="note">${esc(cap(e.why?.figures ?? 'No before-and-after recorded'))}.</p>`;
   }
-  return `<details class="ce" id="change-${esc(e.id)}" data-kind="${esc(e.kind)}"${ba ? ' data-ba' : ''}><summary><span class="w num">${esc(clock(e.at, tz))}</span><span class="kind">${esc(KIND_LABEL[e.kind] ?? 'Change')}</span><span class="note repo">${esc(e.repo ?? '')}</span><span class="t">${esc(e.title)}</span><span class="r">${right}</span></summary><div class="cd">${detail}</div></details>`;
+  return `<details class="ce" id="change-${esc(e.id)}" data-kind="${esc(e.kind)}"${ba ? ' data-ba' : ''}><summary><span class="w num">${esc(clock(e.at, tz))}</span><span class="kind">${esc(KIND_LABEL[e.kind] ?? 'Change')}</span><span class="note repo">${esc(e.repo ?? '')}</span><span class="t">${esc(clip(e.title))}</span><span class="r">${right}</span></summary><div class="cd">${detail}</div></details>`;
 }
 
 // The bytes one change takes on a Changes page in time zone `tz` as of `nowMs`: changes-slices.mjs

@@ -876,6 +876,8 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   const list = (n, tag) => Array.from({ length: 20 }, (_, k) => `${tag}-value-${n}-${k}-with-a-long-name`);
   const weeks = {
     prs: Array.from({ length: 420 }, (_, i) => pr(i, iso(i * 20 * MIN))),
+    // Scrubbing turns each /a/b into "a file path", so a change is measured as the page shows it.
+    paths: Array.from({ length: 420 }, (_, i) => ({ ...pr(i, iso(i * 20 * MIN)), summary: `/a/b ${i} ${'/a/b '.repeat(95)}` })),
     settings: [
       ...Array.from({ length: 121 }, (_, i) => pr(i, iso(i * 60 * MIN))),
       ...Array.from({ length: 30 }, (_, g) => Array.from({ length: 6 }, (_, r) => ({ kind: 'config', at: iso(g * 4 * HOUR + 30 * MIN + r * 1000), row: `§3b Long list row ${r}`, from: list(g, 'old'), to: list(g, 'new'), before: side(180), after: side(170) }))).flat(),
@@ -916,6 +918,17 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t(`DS-1069 AC1 one save of 45 long list rows is one page under 300 KB (${kb} KB)`, kb < 300, true);
   const rows = /<ul class="srows">(.*?)<\/ul>/s.exec(page)?.[1] ?? '';
   t('DS-1069 AC1 it shows 30 rows and says how many more', [(rows.match(/<li>/g) ?? []).length, rows.endsWith('<li class="muted">and 15 more rows</li>')].join(), '30,true');
+  // A commit with no PR is titled by its whole subject: the pages show its first 300 characters.
+  {
+    const m2 = machine();
+    const huge = { kind: 'pr', at: iso(HOUR), pr: null, sha: 'cd'.repeat(20), title: `Huge ${'& '.repeat(30_000)}`, summary: null, paths: [] };
+    const logs = (r) => (r.slug === DS ? { log: { v: 1, window_days: 7, entries: [huge] }, error: null } : { log: null, error: null });
+    const { view: v2 } = V.build({ root: m2.root, configRoot: m2.configRoot, now: NOW, tz: 'UTC', out: join(m2.out, 'huge'), changeLogs: logs });
+    const h2 = P.renderPages({ ...v2, generated_at: new Date(NOW).toISOString() });
+    const sizes = ['index.html', 'changes.html'].map((f) => Math.round(Buffer.byteLength(h2[f]) / 1024));
+    t(`DS-1069 AC1 a 60 KB commit subject leaves the Overview and Changes under 300 KB (${j(sizes)})`, sizes.every((kb) => kb < 300), true);
+    t('DS-1069 AC1 its title is cut to 300 characters', h2['changes.html'].includes(`<span class="t">Huge ${'&amp; '.repeat(147)}&amp;…</span>`), true);
+  }
   t('DS-1069 AC1 each side shows the values that fit and how many more', /<li>Long list row 44: old-44-0, old-44-1, [^<]*? <span class="muted">and \d+ more<\/span> to new-44-0-&quot;quoted&quot;&amp;&lt;tag&gt;, [^<]*? <span class="muted">and \d+ more<\/span><\/li>/.test(rows), true);
 }
 
