@@ -246,8 +246,9 @@ t('the spawn holds the pass counts name their cause', j([
   const S = scratch('stuck-time-links-');
   const cwd = scratch('stuck-time-cwd-');
   const env = { ...process.env, DESK_AUTOPILOT_STATE: S, DESK_GH_REPO: 'acme/app', HOME: cwd };
-  for (const k of Object.keys(env)) if (/^DESK_BATCH$/.test(k)) delete env[k];
+  for (const k of Object.keys(env)) if (/^DESK_(BATCH|STUCK_NOW)$/.test(k)) delete env[k];
   const cli = (...a) => spawnSync('node', [BIN, ...a], { encoding: 'utf8', env, cwd });
+  const cliAt = (now) => spawnSync('node', [BIN], { encoding: 'utf8', env: { ...env, DESK_STUCK_NOW: now }, cwd });
   writeFileSync(join(S, 'stuck-intervals.jsonl'), [
     { key: 'A', batch: null, cause: 'usage', start: D(23, 0), end: D(23, 10) },
     { key: 'B', batch: null, cause: 'usage', start: D(23, 0), end: D(23, 5) },
@@ -264,10 +265,12 @@ t('the spawn holds the pass counts name their cause', j([
   t('the line names the week, its hours and tickets, and the top three causes with their tracking issues', ST.stuckLine(s),
     'time parked by cause, week 2026-W48: 20h over 5 tickets; top: usage limit 15h (2 tickets, #1377) · parked: question 3.0h (1 ticket, #88) · waiting on shared files 1.0h (1 ticket)');
   t('with nothing stuck that week there is no line', ST.stuckLine(ST.weekSummary(S, { now: Date.parse(D(25, 12)), weeksAgo: 2 })), null);
-  // The CLI reads the real clock, so the weeks it prints move with the day the suite runs: the fixture's
-  // week (2026-W48) is this week, last week or neither. Expect what the summary gives for each real week.
-  const realWeek = (weeksAgo) => { const w = ST.weekSummary(S, { weeksAgo }); return ST.stuckLine(w) ?? `time parked by cause, week ${w.week}: none recorded`; };
-  t('the CLI prints this week\'s line and last week\'s', j(cli().stdout.split('\n').slice(0, 2)), j([realWeek(0), realWeek(1)]));
+  const none = (week) => `time parked by cause, week ${week}: none recorded`;
+  const weekLines = (now) => cliAt(now).stdout.split('\n').filter(Boolean);
+  t('the CLI prints this week\'s line and last week\'s, at the time it is given, across a year\'s end too', j([
+    weekLines(D(25, 12)), weekLines('2026-12-02T12:00:00.000Z'), weekLines('2026-12-30T12:00:00.000Z'), weekLines('2027-01-05T12:00:00.000Z'),
+  ]), j([[ST.stuckLine(s), none('2026-W47')], [none('2026-W49'), ST.stuckLine(s)], [none('2026-W53'), none('2026-W52')], [none('2027-W01'), none('2026-W53')]]));
+  t('a time that is no date is refused', cliAt('soon').status, 2);
   const un = cli('unlink', 'usage');
   t('unlink drops a cause\'s link', j([un.status, 'usage' in links(S), cli('unlink', 'usage').status]), j([0, false, 1]));
   cli('link', 'usage', '#1377');
