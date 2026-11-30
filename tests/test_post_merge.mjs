@@ -4,6 +4,7 @@ import { rmSync, readFileSync, writeFileSync, mkdirSync, chmodSync } from 'node:
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { postMergeScan, postMergeDue, readPostMerge, revertedPr, landedPr, gitLog, ghRuns, ghLatest, postMergePath } from '../desk/bin/post-merge.mjs';
+import { shipTargets, shipTimes, ghDeploys } from '../desk/bin/ship-times.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -264,6 +265,78 @@ t('and the pass line says so', /scan incomplete/.test(rUnread.line), true);
 const notAsked = [];
 postMergeScan({ state: join(tmp, 'own-spelt'), queue: local, repo: 'O/Here', resolveRepo: (n) => { notAsked.push(n); return github[n.toLowerCase()]; }, log, runs: () => [], now: NOW });
 t('with every url on origin\'s spelling, GitHub is not asked', notAsked.join(), '');
+
+// When a merge shipped, from deployment records alone (ship-times.mjs). `gh` answers as GitHub's API does:
+// `world` is { <environment>: [deployments, each with its statuses oldest first] }.
+const dep = (id, sha, hoursAgo, states, extra = {}) => ({ id, sha, created_at: iso(NOW - hoursAgo * H), url: `https://api.github.com/repos/o/r/deployments/${id}`,
+  statuses: states.map((state, i) => ({ id: id * 10 + i, state, created_at: iso(NOW - hoursAgo * H + (i + 1) * 60_000), log_url: `https://example.com/deploy/${id}`, ...extra })) });
+const ghOf = (world) => (args) => {
+  const u = new URL(`https://api.github.com/${args[1]}`);
+  const all = Object.entries(world).flatMap(([env, list]) => list.map((d) => ({ ...d, environment: env })));
+  if (u.pathname.endsWith('/environments')) return JSON.stringify({ environments: Object.keys(world).map((name) => ({ name })) });
+  const one = /\/deployments\/(\d+)\/statuses$/.exec(u.pathname);
+  if (one) return JSON.stringify([...all.find((d) => d.id === Number(one[1])).statuses].reverse());
+  return JSON.stringify(all.filter((d) => d.environment === u.searchParams.get('environment')).map(({ statuses, ...d }) => d));
+};
+const shipped = { tickets: { 'T-B': queue.tickets['T-B'] } };
+const shipScan = (name, world, { at = NOW, gh = ghOf(world), targets = ['prod', 'staging'] } = {}) => {
+  const state = join(tmp, name);
+  const r = postMergeScan({ state, queue: shipped, log, runs: () => [{ id: 900, name: 'Deploy', url: 'u', conclusion: 'success', created_at: iso(NOW - 39 * H), event: 'push', workflow_id: 5 }],
+    targets, deploys: ghDeploys('o/r', repo, gh), now: at });
+  const recs = readPostMerge(state);
+  return { ...r, recs, scan: recs.filter((x) => x.kind === 'scan').at(-1), times: shipTimes(recs, 'T-B', 2), ships: r.written.filter((x) => x.kind === 'shipped') };
+};
+
+// GitHub deployments, as a workflow writes them.
+const gha = { production: [dep(1, SHA_B, 38, ['in_progress', 'success'])], staging: [dep(2, shaP, 19, ['success'])] };
+const s1 = shipScan('ship-github', gha);
+t('DS-1165 AC1 a successful production deployment holding the merge records prod_at', s1.times.prod_at, iso(NOW - 38 * H + 120_000));
+t('DS-1165 AC1 with a link to that deployment', s1.times.prod_url, 'https://example.com/deploy/1');
+t('DS-1165 AC2 the staging one records staging_at', s1.times.staging_at, iso(NOW - 19 * H + 60_000));
+t('DS-1165 AC2 with its link', s1.times.staging_url, 'https://example.com/deploy/2');
+t('DS-1165 the pass line names both', /T-B on production at .*T-B on staging at /.test(s1.line), true);
+t('DS-1165 a later scan records neither again', shipScan('ship-github', gha, { at: NOW + 25 * H }).ships.length, 0);
+t('DS-1165 a time recorded for one PR is not another PR\'s', JSON.stringify(shipTimes(s1.recs, 'T-B', 77)), '{}');
+
+// Vercel's GitHub integration: its environment names, a link in target_url, and superseded deployments made inactive.
+const vercel = (list) => ({ 'Production – web': list, Preview: [dep(30, SHA_B, 39, ['success'])] });
+const link = { log_url: '', target_url: 'https://web-abc.vercel.app' };
+const s2 = shipScan('ship-vercel', vercel([dep(12, revertD, 0.5, ['success'], link), dep(11, SHA_B, 38, ['success', 'inactive'], link), dep(10, shaC, 50, ['success', 'inactive'], link)]));
+t('DS-1165 AC1 a Vercel production deployment records prod_at at the first that held the merge', s2.times.prod_at, iso(NOW - 38 * H + 60_000));
+t('DS-1165 AC1 with the Vercel link', s2.times.prod_url, 'https://web-abc.vercel.app');
+t('DS-1165 a preview deployment is neither target', s2.times.staging_at, undefined);
+t('DS-1165 and the missing staging record is logged', /no staging time for T-B: no deployment record on a staging environment/.test(s2.line), true);
+
+const s3 = shipScan('ship-none', {});
+t('DS-1165 AC3 a green deploy run with no deployment record records nothing', s3.ships.length, 0);
+t('DS-1165 AC3 and the reason is logged', s3.scan.unshipped?.map((u) => `${u.target} ${u.tickets} ${u.why}`).join('; '),
+  'prod T-B no deployment record on a production environment (a workflow run is not one); staging T-B no deployment record on a staging environment (a workflow run is not one)');
+t('DS-1165 AC3 on the pass line too', /no production time for T-B: .*workflow run is not one/.test(s3.line), true);
+
+const prodOnly = (name, list, o) => shipScan(name, { production: list }, { targets: ['prod'], ...o });
+t('DS-1165 AC4 a failed deployment does not count', prodOnly('ship-failed', [dep(1, SHA_B, 38, ['in_progress', 'failure'])]).ships.length, 0);
+t('DS-1165 AC4 nor one that failed after succeeding', prodOnly('ship-failed-late', [dep(1, SHA_B, 38, ['success', 'failure'])]).ships.length, 0);
+const rolled = [dep(2, shaC, 10, ['success']), dep(1, SHA_B, 38, ['success', 'inactive'])];
+t('DS-1165 AC4 a deployment rolled back to an older commit does not count', prodOnly('ship-rolled', rolled).ships.length, 0);
+t('DS-1165 AC4 nor one made inactive with nothing newer', prodOnly('ship-inactive', [dep(1, SHA_B, 38, ['success', 'inactive'])]).ships.length, 0);
+t('DS-1165 a failed deploy after a good one leaves the good one live', prodOnly('ship-then-failed', [dep(2, shaP, 10, ['failure']), dep(1, SHA_B, 38, ['success'])]).times.prod_url, 'https://example.com/deploy/1');
+t('DS-1165 a redeploy after a rollback ships at the redeploy', prodOnly('ship-again', [dep(3, shaP, 5, ['success']), ...rolled]).times.prod_url, 'https://example.com/deploy/3');
+prodOnly('ship-later-rolled', [dep(1, SHA_B, 38, ['success'])]);
+const s4 = prodOnly('ship-later-rolled', rolled, { at: NOW + 25 * H });
+t('DS-1165 AC4 a recorded time is withdrawn when the deployment is rolled back', `${s4.written.map((r) => r.kind)} ${s4.times.prod_at}`, 'rolled_back undefined');
+t('DS-1165 AC4 saying so', /T-B rolled back from production/.test(s4.line), true);
+const s5 = prodOnly('ship-later-rolled', [], { at: NOW + 50 * H });
+t('DS-1165 a read with no deployment records nothing further', s5.written.length, 0);
+
+const s6 = prodOnly('ship-502', [], { gh: () => { throw new Error('gh: HTTP 502'); } });
+t('DS-1165 unread deployments are said, and record nothing', `${s6.ships.length} ${s6.scan.deploys_unread}`, '0 production deployments: gh: HTTP 502');
+t('DS-1165 without marking the revert and red-run watch incomplete', s6.scan.complete, true);
+const s7 = prodOnly('ship-unknown-sha', [dep(1, 'f'.repeat(40), 38, ['success'])]);
+t('DS-1165 a deployed commit that cannot be read records nothing', `${s7.ships.length} ${/ffffffffffff of deployment 1 could not be read/.test(s7.scan.deploys_unread)}`, '0 true');
+const s8 = shipScan('ship-off', gha, { targets: [], gh: () => { throw new Error('asked'); } });
+t('DS-1165 with no target configured, GitHub\'s deployments are not asked', `${s8.ships.length} ${s8.scan.deploys_unread}`, '0 undefined');
+const rows = (production, staging) => shipTargets((id) => ({ production, staging })[id]).join();
+t('DS-1165 the targets are the configured §4 rows', [rows('https://x.test', 'web: https://s.test'), rows('https://x.test', 'none'), rows(null, 'TODO')].join(' | '), 'prod,staging | prod | ');
 
 rmSync(tmp, { recursive: true, force: true });
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

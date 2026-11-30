@@ -840,7 +840,7 @@ export const ROWS = Object.freeze([
   l('local-services', '4', 'Local services', 'service-port', ['typesense :8108', 'mailpit :8025']),
   l('staging', '4', 'Staging', 'text', ['web: https://staging.example.com']),
   v('staging-bypass', '4', 'Staging bypass token location', 'text', '~/.config/desk/repos/<slug>/vercel-staging-bypass'),
-  v('production', '4', 'Production', 'text', 'https://example.com, deployed by Vercel from main', unread),
+  v('production', '4', 'Production', 'text', 'https://example.com, deployed by Vercel from main'),
   v('promotion-ref', '4', 'Promotion ref', 'text', 'origin/production'),
   l('vercel', '4', 'Vercel', 'text', ['acme-team', 'web: prj_0a1b2c3d']),
   l('slack-channels', '4', 'Slack channels', 'text', ['#widgets-dev']),

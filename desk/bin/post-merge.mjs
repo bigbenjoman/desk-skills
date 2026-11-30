@@ -9,15 +9,20 @@
 //   {kind: 'red_main', ticket, pr, merged_at, run: {id, name, url, created_at}, at}
 //   {kind: 'red_recovered', ticket, pr, merged_at, run, green: {id, url, created_at}, at}   a red_main
 //       run (recorded or not) whose workflow's newest completed push run since is green
-//   {kind: 'scan', at, complete, why?}   one per scan; the next is due SCAN_EVERY_MS after it
+//   {kind: 'scan', at, complete, why?, deploys_unread?, unshipped?}   one per scan; the next is due
+//       SCAN_EVERY_MS after it. `unshipped` says why a watched merge got no staging or production time
 // A scan that could not read a source says so on its scan line and records nothing from that source.
+// The scan also records when each watched merge shipped, from deployment records alone (ship-times.mjs,
+// which has those records' shapes). A deployment not read is `deploys_unread`, never `complete: false`,
+// which says reverts and red runs may have been missed.
 import { readFileSync, existsSync, appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { everyTicket } from './queue-store.mjs';
 import { promotionPr } from './batch-state.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
-import { ownerRepoFromUrl } from './desk-env.mjs';
+import { configValue, ownerRepoFromUrl } from './desk-env.mjs';
+import { shipRecords, shipTargets, ghDeploys, TARGETS } from './ship-times.mjs';
 // gh with a buffer a page of runs fits in: one can pass spawnSync's 1 MiB default.
 import { gh as ghRead } from './gate.mjs';
 
@@ -169,8 +174,9 @@ export function postMergeDue({ state, queue, now = Date.now() }) {
 // another branch (`branch` names the default) whose promotion has not merged is not there yet: it has
 // no runs to read. Given `repo` (origin's owner/name), a ticket whose PR url names another repo is left
 // out (repoJudge, with `resolveRepo`).
+// `targets` and `deploys` are shipRecords'; with no target configured, no deployment is read.
 // -> {ran, written: [records], line}
-export function postMergeScan({ state, queue, log, runs, latest = () => null, branch = null, repo = null, resolveRepo = null, now = Date.now() }) {
+export function postMergeScan({ state, queue, log, runs, latest = () => null, branch = null, repo = null, resolveRepo = null, targets = [], deploys = null, now = Date.now() }) {
   const have = readPostMerge(state);
   if (now - lastScan(have) < SCAN_EVERY_MS) return { ran: false, written: [], line: null };
   const at = new Date(now).toISOString();
@@ -207,15 +213,31 @@ export function postMergeScan({ state, queue, log, runs, latest = () => null, br
   const seen = new Set(have.map(recordKey).filter(Boolean));
   const written = found.filter((r) => !seen.has(recordKey(r)) && seen.add(recordKey(r)));
   const complete = !why.length;
-  const lines = [...written, { kind: 'scan', at, complete, ...(complete ? {} : { why: why.join('; ') }) }];
+  let ships = { written: [], unshipped: [], unread: [] };
+  if (targets.length && deploys) {
+    // A merge's own commit and the one that put it on the default branch: a deployment of either holds it.
+    const shas = (m) => [...new Set([m.own, landing(m, commits)?.sha].filter(Boolean))];
+    try { ships = shipRecords({ merges: merges.map((m) => ({ ...m, shas: shas(m) })), have, targets, deploys, at }); }
+    catch (e) { ships.unread.push(firstLine(e)); }
+  }
+  const scan = { kind: 'scan', at, complete, ...(complete ? {} : { why: why.join('; ') }),
+    ...(ships.unread.length ? { deploys_unread: ships.unread.join('; ') } : {}), ...(ships.unshipped.length ? { unshipped: ships.unshipped } : {}) };
+  const lines = [...written, ...ships.written, scan];
   mkdirSync(state, { recursive: true });
   appendFileSync(postMergePath(state), lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
   const named = written.map((r) => `${r.ticket} ${r.kind === 'revert' ? `reverted by ${r.commit.slice(0, 12)}`
     : r.kind === 'red_recovered' ? `red main in run ${r.run.id}, since green in run ${r.green.id}` : `red main in run ${r.run.id}`}`);
-  const line = written.length || !complete
-    ? `post-merge watch: ${named.length ? named.join(', ') : 'nothing recorded'}${complete ? '' : `; scan incomplete (${why.join('; ')})`}`
+  named.push(...ships.written.map((r) => (r.kind === 'shipped' ? `${r.ticket} on ${TARGETS[r.target]} at ${r[`${r.target}_at`]}`
+    : `${r.ticket} rolled back from ${TARGETS[r.target]} (${r.why})`)));
+  const notes = [
+    ...(complete ? [] : [`scan incomplete (${why.join('; ')})`]),
+    ...(ships.unread.length ? [`deployments not read (${ships.unread.join('; ')})`] : []),
+    ...ships.unshipped.map((u) => `no ${TARGETS[u.target]} time for ${u.tickets.join(', ')}: ${u.why}`),
+  ];
+  const line = named.length || notes.length
+    ? [`post-merge watch: ${named.length ? named.join(', ') : 'nothing recorded'}`, ...notes].join('; ')
     : null;
-  return { ran: true, written, line };
+  return { ran: true, written: [...written, ...ships.written], line };
 }
 
 function firstLine(e) { return String(e?.stderr || e?.message || e).trim().split('\n')[0]; }
@@ -249,8 +271,11 @@ export function ghLatest(repo, branch, id, gh = ghRead) {
 // -> the line for the pass's report, or null when there is nothing to say.
 export function postMergeWatch({ state, queue, repo, branch, cwd }) {
   try {
-    return postMergeScan({
-      state, queue, branch, repo,
+    // A config that cannot be read costs the ship times, never the revert and red-run watch.
+    let targets = [], unset = null;
+    try { targets = shipTargets(configValue); } catch (e) { unset = `post-merge watch: ship times not read (${firstLine(e)})`; }
+    const { line } = postMergeScan({
+      state, queue, branch, repo, targets, deploys: ghDeploys(repo, cwd),
       // GitHub follows a rename, so this names a repo as its PR urls do now.
       resolveRepo: (name) => execFileSync('gh', ['repo', 'view', name, '--json', 'url', '--jq', '.url'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }),
       log: (since) => {
@@ -259,6 +284,7 @@ export function postMergeWatch({ state, queue, repo, branch, cwd }) {
       },
       runs: (sha) => ghRuns(repo, branch, sha),
       latest: (id) => ghLatest(repo, branch, id),
-    }).line;
+    });
+    return [line, unset].filter(Boolean).join('; ') || null;
   } catch (e) { return `post-merge watch: not run (${firstLine(e)})`; }
 }
