@@ -20,6 +20,7 @@ import {
   handoffWaitText,
   holdsKept,
   isHeld,
+  leftToPass,
   needsSession,
   openUnknowns,
   personStep,
@@ -30,7 +31,6 @@ import {
   promotionWords,
   readJsonOrRefuse,
   sessionClaim,
-  settlesByScript,
   slotHeldBy,
   spinePark,
   stoppedHold,
@@ -68,8 +68,10 @@ import {
   admitText,
 } from './candidates.mjs';
 import {
+  DEFAULT_CLEARS_WHEN_MAX_HOURS,
   DEFAULT_PLAN_FIRST_HOURS,
   PLAN_FIRST_ROW,
+  clearsWhenMaxMs,
   planFirstWaitMs,
 } from './claims.mjs';
 import {
@@ -445,7 +447,7 @@ function stateOf(q, t, ctx, seen) {
   const ph = parkHold(q, t, ctx, seen);
   if (ph) return ph.k;
   if (worktreeBusy(t)) return 'needs';
-  if (answeredPark(t, ctx) || readPark(t, ctx) || clearsPark(t)) return 'waiting';
+  if (answeredPark(t, ctx) || readPark(t, ctx) || clearsPark(t, ctx)) return 'waiting';
   // A park a live session claimed is that session's, in any lane; plan-first work that has not waited
   // unclaimed past its wait yet needs nobody either.
   // A park a batch session claimed (needs-you.mjs claim) is being handled by it.
@@ -472,7 +474,7 @@ function stalledHandoff(t, ctx) {
   return null;
 }
 
-const NOBODY = { releases: false, merges: false, batchMerges: false, reruns: false, rerunsRun: false, live: false, stage: () => null, finished: () => false, printedDone: () => false, blockerCategory: () => undefined, stepOf: () => null, base: 'main', required: [], advisory: [], uploadPage: null, planFirstMs: DEFAULT_PLAN_FIRST_HOURS * 3600e3 };
+const NOBODY = { releases: false, merges: false, batchMerges: false, reruns: false, rerunsRun: false, live: false, stage: () => null, finished: () => false, printedDone: () => false, blockerCategory: () => undefined, stepOf: () => null, base: 'main', required: [], advisory: [], uploadPage: null, planFirstMs: DEFAULT_PLAN_FIRST_HOURS * 3600e3, clearsWhenMs: DEFAULT_CLEARS_WHEN_MAX_HOURS * 3600e3 };
 
 // The one note a screen gives the machine's upload pause on GitHub's PR page (upload-queue.mjs
 // uploadPause), however many of its PRs wait on it.
@@ -486,8 +488,9 @@ const answeredPark = (t, ctx) => t?.state === 'parked' && !!t.park?.answered && 
 // A park waiting on the §4 Live reads a pass runs on this computer: with passes stopped, nothing runs them.
 const readPark = (t, ctx) => waitingOnRead(t) && ctx?.live === true;
 // A park a pass settles once its clears-when holds (a PR merging, a ticket done): it waits on that,
-// not on the person. A live read is readPark's.
-const clearsPark = (t) => settlesByScript(t) && !waitingOnRead(t);
+// not on the person, until it has aged past §3b's limit (batch-state.mjs agedPark). A live read is
+// readPark's.
+const clearsPark = (t, ctx = NOBODY) => leftToPass(t, ctx?.clearsWhenMs ?? NOBODY.clearsWhenMs) && !waitingOnRead(t);
 const clearsText = (t) => (restating(t.park.clears_when)
   ? `waiting on the decider to restate its clears-when "${t.park.clears_when.text}": it reaches you if the decider records none, or after an hour with no restate`
   : `waiting on ${describeCond(t.park.clears_when)}: a pass requeues it then`);
@@ -577,7 +580,7 @@ function holdContext(r) {
     const o = typeof h === 'string' ? r.q?.tickets?.[h] : null;
     return o && unstarted(o) ? h : null;
   };
-  return { releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), handledBy };
+  return { releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -4388,7 +4391,7 @@ function needSegs(r, x, now = Date.now()) {
   if (k === 'running') return [[runningStage(r, x), null]];
   if (k === 'finishing') return [[FINISHING_TEXT, null]];
   if (answeredPark(t, r.ctx)) return [[answeredText(r.q), null]];
-  if (clearsPark(t)) return [[clearsText(t), null]];
+  if (clearsPark(t, r.ctx)) return [[clearsText(t), null]];
   if (k === 'waiting' && slotWait(t)) return [[slotWaitText(t), null]];
   if (k === 'waiting' && r.ctx?.priorityFor?.(t)) return [[priorityWaitWords(r.ctx.priorityFor(t)), null]];
   if (k === 'ready') return [[readyWhy(r, t), null]];
@@ -4795,8 +4798,8 @@ function moveOf(r, row, k, t, h, now) {
   }
   // With passes stopped nothing new starts and no held ticket starts, so only resuming them moves it.
   const higher = r.ctx?.priorityFor?.(t);
-  if (!r.live && (['ready', 'queued'].includes(k) || h?.k === 'waiting' || clearsPark(t) || slotWait(t) || higher)) {
-    const why = h ? h.text : clearsPark(t) ? clearsText(t) : slotWait(t) ? slotWaitText(t) : higher ? priorityWaitWords(higher) : '';
+  if (!r.live && (['ready', 'queued'].includes(k) || h?.k === 'waiting' || clearsPark(t, r.ctx) || slotWait(t) || higher)) {
+    const why = h ? h.text : clearsPark(t, r.ctx) ? clearsText(t) : slotWait(t) ? slotWaitText(t) : higher ? priorityWaitWords(higher) : '';
     const text = `Will not move until passes resume${why ? `: ${why}` : ''}.`;
     return supervisorOff(r) ? { text, lead: 'Run:', cmds: [resumeOf(r)] } : { text, lead: `${capital(resumeOf(r))}.` };
   }
@@ -4806,7 +4809,7 @@ function moveOf(r, row, k, t, h, now) {
   }
   if (answeredPark(t, r.ctx)) return { text: `Moves without you: ${answeredText(r.q)}, and a worker picks it up from there.` };
   if (readPark(t, r.ctx)) return { text: `Moves without you: a pass runs its live read ${(t.park.clears_when.reads ?? []).join(', ')} on this computer, then requeues it with what it printed.` };
-  if (clearsPark(t)) return { text: `Moves without you: ${capital(clearsText(t))}.` };
+  if (clearsPark(t, r.ctx)) return { text: `Moves without you: ${capital(clearsText(t))}.` };
   if (slotWait(t)) return { text: `Moves without you: ${slotWaitText(t)}. Its Stage ${t.handoff_stage ?? '?'} session starts once ${slotHeldBy(t) ? 'one frees' : 'that ticket stops running'}.` };
   if (higher) return { text: `Moves without you: ${priorityWaitWords(higher)} (config §3b "Queue order: priority"). A pass starts it once ${higher} has started or left the queue.` };
   if (planFirstClaim(t)) {
@@ -5192,7 +5195,7 @@ function moveTicket(r, key, verb, to) {
   if (n < 1 || n > last || n === i) throw new Usage(`${key} is already at position ${i}. Nothing moved.`);
   queueCmd(r, ['move', key, String(n)]);
   const why = answeredPark(x.t, r.ctx) ? ` It is ${answeredText(r.q)}, then starts from here.`
-    : clearsPark(x.t) ? ` It is ${clearsText(x.t)}, and starts from here.`
+    : clearsPark(x.t, r.ctx) ? ` It is ${clearsText(x.t)}, and starts from here.`
     : x.k === 'waiting' ? ` It still waits on ${unmergedBlockers(r.q, x.t).join(', ') || 'its blockers'}, then starts from here.`
     : x.k === 'stuck' ? ` It is still held outside this batch: moving it does not start it.`
       : x.k === 'needs' ? ' It still needs you first.' : x.k === 'queued' ? ' It still waits for triage.' : '';
