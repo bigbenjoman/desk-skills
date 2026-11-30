@@ -5731,7 +5731,7 @@ function repoFigures(r, needs, now, checkin) {
 // worker or machine slot holds (unslotted) and those a shared file's budget holds, whose holders
 // slotHolders names in its hover card. workers.ready_no_slot, which scripts read, and desk-q's own
 // "ready with no free slot" stay unslotted's, slot holds alone.
-/** @param {Batch} r @returns {number} */
+/** @param {any} r a repo row (Batch) or one of its loaded batches, whose `rows` Batch does not type @returns {number} */
 const placeless = (r) => (r.batches ? r.batches.reduce((a, b) => a + placeless(b), 0)
   : (r.rows ?? []).filter((x) => x.k === 'ready' && ['slot', 'files'].includes(startHold(r, x.t)?.kind ?? '')).length);
 // The tickets holding ready ones back on a shared file's budget (holdersOf), over every batch of the
