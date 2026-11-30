@@ -1,23 +1,26 @@
 #!/usr/bin/env node
 // The one owner of a batch's open promotion PR, and its next step, as the merge driver records them on
-// the queue's promotion (DS-1151): `promotion.owner` = { pr, owner, next, owned, head, since, mode }.
-// Nobody owning a promotion PR is how one drifted until it could not merge (a 310-hour livelock, two
-// features a week unpromoted), so each driver loop that reads it writes who has it and what comes next.
+// the queue's promotion: `promotion.owner` = { pr, owner, next, owned, head, since, mode }. A promotion
+// PR nobody owns drifts until it cannot merge, so each driver loop that reads it writes who has it and
+// what comes next.
 //
 // A feature batch's promotion PR with no owner is the driver's own, and the driver takes its steps:
 // it syncs the base once it has lagged the default branch past half of config §3b "Promotion lag cap
-// (hours)" (under the base-sync lock, and the preview-build unit every base push holds), leaves a sync
-// that conflicts to the pass's conflict-fix worker, which merges on the base and never force-pushes,
-// and takes the PR out of draft once it is green and the base gate passed at its head. An epic PR is
-// the pass's (it opens, reviews and undrafts it; the driver merges it as a child), so the driver only
-// records it. Merging a promotion PR stays out of this (DS-1152).
+// (hours)" (under the base-sync lock, as a base-sync caller of the test lock, and holding the
+// preview-build unit every base push holds), leaves a sync that conflicts to the pass's conflict-fix
+// worker, which merges on the base and never force-pushes, and takes the PR out of draft once its
+// checks pass as the base gate reads them and the gate passed at its head. An epic PR is the pass's (it
+// opens, reviews and undrafts it; the driver merges it as a child), so the driver only records it.
+// Merging a promotion PR stays out of this.
 //
 // `since` is when the owner, the next step or the PR's head last changed. One unchanged for
 // OWNER_STALE_H hours, on a step that is the owner's to take (`owned`; children still to merge into the
-// base are not), is one needs-you item naming the owner and the step (needs-you.mjs ownerItems).
+// base are not), is one needs-you item naming the owner and the step (needs-you.mjs ownerItems). The
+// record goes once the PR merges or closes, or the row is off.
 //
-// Config §3b "Promotion owner" is off, shadow or on: off reads nothing; shadow records the owner and
-// logs each step it would take, taking none and raising no item; on takes them. Unset is shadow.
+// Config §3b "Promotion owner" is off, shadow or on: off clears the record and does nothing else;
+// shadow records the owner and logs each step it would take, taking none and raising no item; on takes
+// them. Unset is shadow.
 //
 //   node promotion-owner.mjs drive      one driver loop's look at the batch's promotion PR; prints the
 //                                       lines for the driver's log. Reads DESK_QUEUE and DESK_STATE.
