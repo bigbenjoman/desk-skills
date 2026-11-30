@@ -9,16 +9,17 @@
 //   off      nothing: triage runs as it did before these rules
 //   shadow   the rules are read and recorded beside the model's call (the default): nothing changes
 //            what triage does, so the two can be compared before the rules act
-//   on       a verdict settles the ticket with no model call (exit 4), and a hard lane rule sets the
-//            lane and skips the lane challenge
+//   on       a verdict settles the ticket with no model call (exit 4) in an admission (intake.mjs sets
+//            DESK_TRIAGE_ADMISSION=1; a session's plan and an epic's children need a record, so the
+//            model triages them), and a hard lane rule sets the lane and skips the lane challenge
 //
 // For a tracker key with §4 Field defaults set, `desk-jira fill-defaults` first fills each required
 // field the ticket has blank (a dry run in shadow, and where §3 jira-edit is not yes). Then the Jira
 // facts are read (ticket-facts.mjs --out) into $DESK_STATE/triage/<KEY>.rules.json, with:
 //   mode, verdict (route | refuse | hold | null), why, until (a hold's blockers), repo (a route's
 //   {slug, ghRepo, root}), hard_lane ({lane, why} or null), model_calls 0
-// and one line, "[rules] <KEY> <mode>: <verdict or none>: <why>". Exit 4 only when mode is on and a
-// verdict is set; else 0. Facts that could not be read settle nothing: the model triages it.
+// and settles (whether the verdict acts), and one line, "[rules] <KEY> <mode>: <verdict or none>: <why>".
+// Exit 4 only when mode is on, a verdict is set and this is an admission; else 0. Facts that could not be read settle nothing: the model triages it.
 //
 // The rules, in order (rulesVerdict):
 //   1. its Repository field names another repo set up for desk: route there (desk-env repoPlacement);
@@ -171,10 +172,13 @@ if (isMain) {
     inputLabels: E.personInputLabels(),
   });
   const lane = hardLane(rec);
+  // Only an admission acts on a verdict (intake.mjs sets DESK_TRIAGE_ADMISSION): a session planning a
+  // batch, and an epic's children, need the model's record whatever the rules say.
+  const settles = mode === 'on' && !!v && process.env.DESK_TRIAGE_ADMISSION === '1';
   const record = { ...rec, ticket: key, mode, verdict: v?.verdict ?? null, why: v?.why ?? null, ...(v?.until ? { until: v.until } : {}), ...(v?.repo ? { repo: v.repo } : {}),
-    hard_lane: lane, model_calls: 0, ...(notes.length ? { notes } : {}) };
+    settles, hard_lane: lane, model_calls: 0, ...(notes.length ? { notes } : {}) };
   writeFileSync(out, `${JSON.stringify(record, null, 2)}\n`);
   for (const n of notes) console.log(`[rules] ${key} ${n}`);
-  console.log(`[rules] ${key} ${mode}: ${v ? `${v.verdict}: ${v.why}` : 'none: the model triages it'}${lane ? `; lane ${lane.lane} by rule: ${lane.why}` : ''}`);
-  process.exit(mode === 'on' && v ? RULES_EXIT : 0);
+  console.log(`[rules] ${key} ${mode}: ${v ? `${v.verdict}: ${v.why}${mode === 'on' && !settles ? ' (not an admission: the model triages it)' : ''}` : 'none: the model triages it'}${lane ? `; lane ${lane.lane} by rule: ${lane.why}` : ''}`);
+  process.exit(settles ? RULES_EXIT : 0);
 }

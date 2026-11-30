@@ -813,11 +813,12 @@ const [out, rules, mode, calls] = process.argv.slice(2);
 const d = JSON.parse(fs.readFileSync(out, 'utf8'));
 d.model_calls = Number(calls);
 delete d.rules;
-if (mode === 'shadow' && fs.existsSync(rules)) {
+// At `on`, a verdict outside an admission is recorded the same way: it did not act.
+if (mode !== 'off' && fs.existsSync(rules)) {
   const r = JSON.parse(fs.readFileSync(rules, 'utf8'));
-  d.rules = { mode: 'shadow', verdict: r.verdict ?? null, why: r.why ?? null, hard_lane: r.hard_lane ?? null };
-  const said = [r.verdict ? `rule ${r.verdict} (${r.why})` : null, r.hard_lane ? `rule lane ${r.hard_lane.lane} (${r.hard_lane.why})` : null].filter(Boolean);
-  if (said.length) console.log(`[rules] ${d.ticket} shadow: ${said.join(', ')} beside model lane ${d.lane}`);
+  d.rules = { mode, verdict: r.verdict ?? null, why: r.why ?? null, hard_lane: r.hard_lane ?? null };
+  const said = [r.verdict ? `rule ${r.verdict} (${r.why})` : null, mode === 'shadow' && r.hard_lane ? `rule lane ${r.hard_lane.lane} (${r.hard_lane.why})` : null].filter(Boolean);
+  if (said.length) console.log(`[rules] ${d.ticket} ${mode}: ${said.join(', ')} beside model lane ${d.lane}`);
 }
 fs.writeFileSync(out, `${JSON.stringify(d, null, 2)}\n`);
 console.log(`[triage] ${d.ticket}  model calls: ${d.model_calls}`);

@@ -27,6 +27,13 @@
 //     admitted there when the supervisor runs it, else pointed at /desk-admit as a child is; on two such
 //     bases, handed to the digest to say which. One blocked by a ticket in another live batch is
 //     routed to that batch the same way;
+//   - settled by rule before any model call where config §3b "Triage rules first" is `on`
+//     (triage-rules.mjs, triage.sh exit 4): one whose Repository field names another repo set up
+//     for desk is admitted there (desk-env admitInRepo); one naming a repo not set up, or with a
+//     blocking lint finding, is handed to the digest with the rule's line; one blocked by a ticket in
+//     no batch and not landed is held (register outcome `held`) and settled again by each intake
+//     until it lands. By hand, a hold is refused, to admit again once the blocker lands;
+//   - every triage logs how many model calls it made ("triage: <KEY> made N model call(s)");
 //   - triaged (triage.sh), then handed to the digest for lane C or D, a blocking lint finding (or a
 //     lint that did not run), open triage questions (or Jira facts that could not be read), size L
 //     or XL, or a blocker that failed in the batch. A question is open only on a reserved topic,
@@ -116,8 +123,9 @@ export function intakeQuery(raw = E.configValue('intake-query')) {
 }
 
 // ---- the register ------------------------------------------------------------------------------
-// {last_run, tickets: {KEY: {at, outcome: admitted | handed | triage_failed | elsewhere, text, tries, batch}}}
-// `batch` is the other batch an `elsewhere` ticket belongs to.
+// {last_run, tickets: {KEY: {at, outcome: admitted | handed | triage_failed | elsewhere | held, text, tries, batch, repo, until}}}
+// `batch` is the other batch an `elsewhere` ticket belongs to; `repo` the other repo a rule routed an
+// admitted one to; `until` the blockers a rule holds a `held` one behind.
 export const intakePath = (state) => join(state, 'intake.json');
 export function readIntake(state) {
   const r = readJson(intakePath(state), null);
@@ -418,9 +426,16 @@ function blockersFirst(recs) {
 // What one triage.sh run `t` ({status, stdout, stderr, error}) left for `key`: its record, or why there
 // is none. Exit 3 is a usage limit (`limit`, {resets: its reset time as said, or null}), said as triage's
 // own USAGE LIMIT line words it, less its key and log path.
+// Exit 4 is a ticket a rule settled before any model call (triage-rules.mjs): `rule`, its rules record
+// ({verdict: route | refuse | hold, why, until, repo}).
 function triageOutcome(key, state, t) {
   const rec = t.status === 0 ? readJson(join(state, 'triage', `${key}.json`), null) : null;
   if (rec) return { rec };
+  if (t.status === 4) {
+    const rule = readJson(join(state, 'triage', `${key}.rules.json`), null);
+    if (['route', 'refuse', 'hold'].includes(rule?.verdict)) return { rule };
+    return { why: `triage said a rule settled it but left no readable rules record at ${join(state, 'triage', `${key}.rules.json`)}` };
+  }
   if (t.status === 3) {
     const line = (t.stderr ?? '').split('\n').find((s) => s.startsWith('USAGE LIMIT: ')) ?? '';
     const said = line.replace(/^USAGE LIMIT: \S+ /, '').replace(/ \(log: .*\)$/, '');
@@ -428,11 +443,36 @@ function triageOutcome(key, state, t) {
   }
   return { why: t.status === 0 ? 'triage wrote no record' : `triage failed: ${lastLine(t)}` };
 }
+// `env` for an admission's triage (triage-rules.mjs): DESK_TRIAGE_ADMISSION lets a rule settle the ticket
+// with no model call (exit 4), which only an admission can act on, never a session's plan or an epic's
+// children, which need a record; DESK_TRIAGE_PEERS, the keys of this admission, whose blockers among them
+// are waited for here, so no rule holds a ticket on one.
+const withPeers = (env, keys) => ({ ...env, DESK_TRIAGE_ADMISSION: '1', DESK_TRIAGE_PEERS: [...keys].join(',') });
 // Run triage.sh for one ticket, in the batch `env` names, and wait for it.
 const triage = (key, state, env = process.env) =>
   triageOutcome(key, state, spawnSync(join(HERE, 'triage.sh'), [key], { encoding: 'utf8', env, maxBuffer: 64 << 20 }));
 // The same, run beside others: a promise of its outcome.
 const triageLater = (key, state, env = process.env) => triageRun(key, env).then((r) => triageOutcome(key, state, r));
+// How many model calls a triage outcome made, as every admission logs it: a rule's none, a record's
+// model_calls (0 for a record written before they were counted), and none known for a failed one.
+export const modelCalls = (t) => (t?.rule ? 0 : Number.isInteger(t?.rec?.model_calls) ? t.rec.model_calls : t?.rec ? 0 : null);
+export const callsLine = (key, t) => {
+  const n = modelCalls(t);
+  return `triage: ${key} made ${n == null ? 'an unknown number of' : n} model call${n === 1 ? '' : 's'}${t?.rule ? ` (settled by rule: ${t.rule.verdict})` : ''}`;
+};
+// What a rule's verdict does with ticket `key` (triageOutcome's `rule`), admitted `by`: a route is admitted
+// into its repo there (desk-env admitInRepo) -> {routed: text} or {refuse: why}; a refusal -> {refuse: why};
+// a hold -> {hold: [blocker keys], text}.
+function ruleSettles(key, rule, by) {
+  if (rule.verdict === 'route') {
+    const p = { repository: rule.repository, ...rule.repo };
+    const h = E.admitInRepo(p, key, { by });
+    return h.ok ? { routed: `routed to ${p.ghRepo} by its Repository field: ${h.line}` }
+      : { refuse: `${rule.why}, so it runs there, but it was not admitted there: ${h.why}. Admit it there: ${h.cmd}` };
+  }
+  if (rule.verdict === 'hold') return { hold: Array.isArray(rule.until) ? rule.until : [], text: rule.why };
+  return { refuse: rule.why };
+}
 
 // How many triages /desk-admit runs at once: config §3b "Triage concurrency" (a whole number, 0 read as
 // 1, else TRIAGE_DEFAULT), at most the machine profile's worker cap, and 1 while the spawn gate or usage
@@ -711,7 +751,9 @@ async function intake({ state, query, reg, now }) {
       continue;
     }
     if (n > 0) { lines.push(`intake: epic ${key} waits for the next intake: one epic's feature batch is started a run`); continue; }
-    const t = triage(key, state);
+    const t = triage(key, state, withPeers(process.env, [key]));
+    lines.push(callsLine(key, t));
+    if (t.rule) { ruleSettle(key, t.rule, { state, reg, now, by: 'intake', lines, hand }); continue; }
     if (!t.rec) { lines.push(`intake: epic ${key} not admitted: ${t.why}; the next intake tries again`); continue; }
     const s = await startEpic(key, t.rec, { by: 'intake' });
     if (s.why) { hand(key, `an epic, and its feature batch was not started: ${s.why}`); continue; }
@@ -720,7 +762,9 @@ async function intake({ state, query, reg, now }) {
     lines.push(...s.lines.map((l) => `intake: ${l}`));
   }
   // Asked again: a child of an epic started above now belongs to that epic's feature batch.
-  const fresh = open.filter((i) => !epicKeys.includes(i.key) && isNew(i.key)).map((i) => i.key);
+  // One a rule held goes after the rest, so a ticket still waiting on its blockers takes no new one's turn.
+  const heldLast = (i) => (reg.tickets[i.key]?.outcome === 'held' ? 1 : 0);
+  const fresh = open.filter((i) => !epicKeys.includes(i.key) && isNew(i.key)).sort((a, b) => heldLast(a) - heldLast(b)).map((i) => i.key);
   for (const why of unchecked.values()) lines.push(`intake: not admitted: ${why}; the next intake tries again`);
   if (!fresh.length) return done();
   const triageNow = fresh.slice(0, MAX_TRIAGE);
@@ -729,9 +773,11 @@ async function intake({ state, query, reg, now }) {
   // Triage every one first, so a blocker found in the same run is admitted before what it blocks.
   const recs = {};
   for (const key of triageNow) {
-    const { rec, why } = triage(key, state);
-    if (rec) recs[key] = rec;
-    else triageFailed({ key, why, reg, now, lines, handed });
+    const t = triage(key, state, withPeers(process.env, triageNow));
+    lines.push(callsLine(key, t));
+    if (t.rule) ruleSettle(key, t.rule, { state, reg, now, by: 'intake', lines, hand });
+    else if (t.rec) recs[key] = t.rec;
+    else triageFailed({ key, why: t.why, reg, now, lines, handed });
   }
   writeIntake(state, reg);
   const order = blockersFirst(recs);
@@ -768,6 +814,25 @@ function triageFailed({ key, why, reg, now, lines, handed }) {
   reg.tickets[key] = { at: now.toISOString(), outcome: 'triage_failed', text: why, tries };
   lines.push(`intake: ${key} not admitted: ${why}; the next intake tries again`);
   return 'retry';
+}
+
+// A ticket a rule settled with no model call, placed by intake, standing or pushed: routed to the repo
+// its Repository field names, handed to the digest with the rule's reason, or held until its blockers
+// land. A held ticket is triaged again by each intake, which settles it again until they have.
+// -> 'routed', 'handed' or 'held'. The register is written.
+function ruleSettle(key, rule, { state, reg, now, by, lines, hand }) {
+  const s = ruleSettles(key, rule, by);
+  if (s.refuse) { hand(key, `${s.refuse} (settled by rule: no model call)`); return 'handed'; }
+  if (s.routed) {
+    reg.tickets[key] = { at: now.toISOString(), outcome: 'admitted', by, repo: rule.repo?.ghRepo ?? null, text: s.routed };
+    writeIntake(state, reg);
+    lines.push(`intake: ${key} ${s.routed}: no model call`);
+    return 'routed';
+  }
+  reg.tickets[key] = { at: now.toISOString(), outcome: 'held', until: s.hold, text: s.text };
+  writeIntake(state, reg);
+  lines.push(`intake: ${key} held until ${s.hold.join(', ') || 'its blockers'} ${s.hold.length === 1 ? 'lands' : 'land'}: no model call`);
+  return 'held';
 }
 
 // One triaged ticket placed by intake, standing or pushed: admitted, handed to the digest, or left for
@@ -851,8 +916,14 @@ async function joinFeature(key, epic, { by, say = () => {} }) {
   if (!b) return { why: `batch ${epic} is no longer live: run /desk-admit ${key} again` };
   const began = Date.now();
   say(`triage: started ${key} in batch ${epic}`);
-  const t = await triageLater(key, b.state, batchEnv(b));
+  const t = await triageLater(key, b.state, withPeers(batchEnv(b), [key]));
   say(triageDone(key, t.rec, Date.now() - began));
+  say(callsLine(key, t));
+  // A rule settled it there with no model call: routed to its own repo, or kept out with the rule's reason.
+  if (t.rule) {
+    const s = ruleSettles(key, t.rule, by);
+    return { why: s.routed ?? s.refuse ?? `${s.text}: run /desk-admit ${key} again once ${s.hold.length === 1 ? 'it has' : 'they have'} landed` };
+  }
   if (!t.rec) return { why: `${t.why} in feature batch ${epic}: ${triageAgain(t, key)}`, limit: t.limit ?? null };
   let fq;
   try { fq = readQueueAt(b.queue); } catch (e) { return { why: `feature batch ${epic}'s queue cannot be read (${e.message})` }; }
@@ -980,6 +1051,18 @@ async function byHand(keys, { state, by, front, into, session, assign, now, onLi
   const putOff = (key) => { refused.push(key); later.push(key); limited.add(key); };
   // One finished triage: refused, an epic started or left to plan, or its record left to place.
   const triaged = async (key, t) => {
+    // A rule settled it with no model call: routed into the repo its Repository field names, or refused
+    // with the rule's reason (a hold too: the person admits it again once its blockers land).
+    if (t.rule) {
+      const s = ruleSettles(key, t.rule, by);
+      if (s.refuse) return refuse(key, s.refuse);
+      if (s.hold) return refuse(key, `${s.text}: run /desk-admit ${key} again once ${s.hold.length === 1 ? 'it has' : 'they have'} landed`);
+      const reg = readIntake(state);
+      reg.tickets[key] = { at: now.toISOString(), outcome: 'admitted', by, repo: t.rule.repo?.ghRepo ?? null, text: s.routed };
+      writeIntake(state, reg);
+      admitted.push(key);
+      return say(`${key} ${s.routed}`);
+    }
     if (!t.rec) { if (t.limit) limited.add(key); return refuse(key, `${t.why}: ${triageAgain(t, key)}`); }
     if (isEpic({ name: t.rec.type })) {
       // Each epic runs as its own feature batch, beside the standing batch and any other epic's.
@@ -1115,7 +1198,11 @@ async function byHand(keys, { state, by, front, into, session, assign, now, onLi
       if (taken(key)) { unsettled.delete(key); continue; }
       const start = Date.now();
       // Said here, not below, which may be busy starting an epic or joining a ticket to a batch.
-      inFlight.set(key, triageLater(key, state).then((t) => { say(triageDone(key, t.rec, Date.now() - start)); return [key, t]; }));
+      inFlight.set(key, triageLater(key, state, withPeers(process.env, Object.keys(links))).then((t) => {
+        say(t.rule ? `triage: done ${key} settled by rule (${elapsed(Date.now() - start)})` : triageDone(key, t.rec, Date.now() - start));
+        say(callsLine(key, t));
+        return [key, t];
+      }));
       say(`triage: started ${key} (${inFlight.size}/${order.length} running)`);
     }
     if (!inFlight.size) break;
@@ -1230,7 +1317,13 @@ async function pushOne(key, { state, now }) {
   const handed = [];
   const admitted = [];
   const hand = handTo({ state, reg, now, handed, lines });
-  const { rec, why } = triage(key, state);
+  const tri = triage(key, state, withPeers(process.env, [key]));
+  lines.push(callsLine(key, tri));
+  if (tri.rule) {
+    const s = ruleSettle(key, tri.rule, { state, reg, now, by: 'push', lines, hand });
+    return result({ routed: EXIT.GO_ON, held: EXIT.NOTHING_YET }[s] ?? EXIT.SHOW_PERSON, { admitted: false, batch: null });
+  }
+  const { rec, why } = tri;
   if (!rec) {
     const t = triageFailed({ key, why, reg, now, lines, handed });
     writeIntake(state, reg);
