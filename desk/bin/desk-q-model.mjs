@@ -230,6 +230,7 @@ import {
   saidDone,
   tailText,
 } from './harvest.mjs';
+import { failingChecks } from './health.mjs';
 import {
   agentVersion,
   lockVersion,
@@ -5562,7 +5563,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
  */
 /** @typedef {{ utilization: number, resetsAt: number }} UsageWindow */
 /** @typedef {{ five_hour: UsageWindow | null, seven_day: UsageWindow | null, at: number | null, none: string[] }} UsageReading */
-/** @typedef {{ reading: UsageReading, running: number, held: boolean, held_by: string[] }} UsageFigures */
+/** @typedef {{ reading: UsageReading, running: number, held: boolean, held_by: string[], pct: { five_hour: number | null, seven_day: number | null } | null }} UsageFigures */
 /** @typedef {{ id: string, slug: string, name: string }} RepoIdentity */
 /**
  * A repo row (repoRow) as homeJson and repoFigures read it: only the fields their JSON copies, so a
@@ -5591,6 +5592,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
  * @typedef {JsonEnvelope<'home', { queues: QueueAge[], usage: InputAge, levers: InputAge, memory: InputAge }> & {
  *   needs_you: { count: number, put_off: number, after_merge: number, oldest_at: string | null },
  *   machine: { running: number, cap: number | null, room: number, avail_gib: number },
+ *   health: { failing: string[] },
  *   levers: LeversFigures, usage: UsageFigures, repos: (RepoFigures | RepoFault)[], no_batch: string[] }} HomeView
  */
 /**
@@ -5693,8 +5695,22 @@ export function leversJson(p, now) {
     page: p.page ? p.file : null, built: inputAge(p.builtAt, now), figures: p.view?.line ?? null };
 }
 
-/** @type {(u: ReturnType<typeof usageOf>) => UsageFigures} */
-const usageJson = (u) => ({ reading: u.reading, running: u.running, held: u.held, held_by: u.heldBy });
+// The health watchdog's checks failing in any shown batch, by id, as each batch's last health run
+// recorded them.
+/** @type {(list: any[]) => { failing: string[] }} */
+function healthJson(list) {
+  const failing = new Set(list.flatMap((r) => r.batches ?? [r]).filter((b) => b.stateDir).flatMap((b) => failingChecks(b.stateDir)));
+  return { failing: [...failing].sort() };
+}
+
+// `pct`: each window's use at `now`, null for one the reading has none of, and null with no reading.
+/** @type {(u: ReturnType<typeof usageOf>, now: number) => UsageFigures} */
+const usageJson = (u, now) => {
+  const r = u.reading;
+  const pct = r?.at == null ? null : { five_hour: null, seven_day: null };
+  for (const k of pct ? Object.keys(pct) : []) if (r[k] && !r.none?.includes(k)) pct[k] = windowUse(r[k], now).pct;
+  return { reading: r, running: u.running, held: u.held, held_by: u.heldBy, pct };
+};
 
 /**
  * @param {Batch[]} repos
@@ -5719,8 +5735,9 @@ export function homeJson(repos, { all = false, now = Date.now(), avail = availab
       const w = weightedRoom(headroom({ running, cap, avail, gate, perWorker }), mem);
       return { running, cap: cap ?? null, room: w.room, avail_gib: avail, ...(mem ? { gb_used: mem.used, gb_ceiling: mem.ceiling, room_light: w.light } : {}) };
     })(),
+    health: healthJson(ok),
     levers: leversJson(levers, now),
-    usage: usageJson(usage),
+    usage: usageJson(usage, now),
     repos: list.map((r) => repoFigures(r, needs.get(r), now, checkin)),
     no_batch: none.map((r) => r.name),
   }, parts);
@@ -5742,7 +5759,7 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false } = {}) {
     tickets.push({ key: row.id, group, state: x?.k ?? null, pos: x?.pos ?? null, placed: !!x?.t.placed, lane: x?.t.lane ?? null, pr: pr?.number ?? null, pr_url: pr?.url ?? null, line: row.line });
   }
   const repo = r.error || !r.q ? { id: r.id, slug: r.slug, name: r.name, error: r.error ?? null } : repoFigures(r, needsCount(r), now, checkin);
-  return envelope('repo', now, { queues: queueAges([r], now), usage: inputAge(usage.reading?.at, now) }, { repo, tickets, usage: usageJson(usage) }, parts);
+  return envelope('repo', now, { queues: queueAges([r], now), usage: inputAge(usage.reading?.at, now) }, { repo, tickets, usage: usageJson(usage, now) }, parts);
 }
 
 /** @returns {TicketView} */

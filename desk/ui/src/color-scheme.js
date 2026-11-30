@@ -2,13 +2,16 @@ import { createContext, useCallback, useContext, useEffect, useState } from 'rea
 
 const DARK = '(prefers-color-scheme: dark)';
 
-// The app's own display preferences (screen-spec §9.2): Theme, Density and Notifications. Desk.app keeps them in its
-// preferences file outside desk's state (window.desk.prefs / setPref); no desk command runs. A window
+// The app's own display preferences (screen-spec §9.2): Theme, Density, Open at login, Show dock badge
+// and Notifications. Desk.app keeps them in its preferences file outside desk's state
+// (window.desk.prefs / setPref); no desk command runs. A window
 // without that bridge (an older Desk.app) shows a choice at once but saves nothing, so setPref answers
 // false. Anything missing or unreadable is the default, with no error. The choices are declared here:
 // the shell's file keeps whatever the window sends for a known key.
+// Open at login and Show dock badge are Desk.app's to act on (desk/shell/app.mjs): it reads the same file.
 export const THEMES = ['system', 'light', 'dark'];
 export const DENSITIES = ['comfortable', 'compact'];
+export const SWITCH = ['on', 'off'];
 // Settings · Notifications, which the supervisor reads from the same file: the kinds turned off, quiet
 // hours (null for none), the repos muted and who sends them. The supervisor's reading of it is
 // desk/bin/notify-sender.mjs normalizeNotify, which this must match rule for rule: the window is built
@@ -28,13 +31,12 @@ export function validNotify(n) {
     sender: r.sender === 'supervisor' ? 'supervisor' : 'desk',
   };
 }
-export const DEFAULT_PREFS = { theme: 'system', density: 'comfortable', notifications: DEFAULT_NOTIFY };
+export const DEFAULT_PREFS = { theme: 'system', density: 'comfortable', openAtLogin: 'off', dockBadge: 'on', notifications: DEFAULT_NOTIFY };
+const CHOICES = { theme: THEMES, density: DENSITIES, openAtLogin: SWITCH, dockBadge: SWITCH };
 const valid = (p) => ({
-  theme: THEMES.includes(p?.theme) ? p.theme : DEFAULT_PREFS.theme,
-  density: DENSITIES.includes(p?.density) ? p.density : DEFAULT_PREFS.density,
+  ...Object.fromEntries(Object.entries(CHOICES).map(([k, opts]) => [k, opts.includes(p?.[k]) ? p[k] : DEFAULT_PREFS[k]])),
   notifications: validNotify(p?.notifications),
 });
-const CHOICES = { theme: THEMES, density: DENSITIES };
 const allowed = (key, value) => (key === 'notifications' ? !!value && typeof value === 'object' && !Array.isArray(value) : !!CHOICES[key]?.includes(value));
 
 // `bridge` is window.desk (the tests pass a stub). -> { prefs, setPref(key, value) -> Promise<boolean> }
