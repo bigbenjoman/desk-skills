@@ -10,6 +10,9 @@
 //                                    the one value desk writes, DESK_CLOUD_ENV, where that row is set
 //   cloud-env.mjs names <file>...    the variable names (never values) the env files assign, sorted, one
 //                                    a line; a multi-line quoted value's lines are its own, not names
+//   cloud-env.mjs default-env        whether each login desk starts cloud sessions on (the Subscription
+//                                    login, and the fallback login for a default one) saved a default environment with
+//                                    /remote-env; exit 1 naming any that did not, as its sessions run in Default
 //   cloud-env.mjs first-start        the first `claude --cloud` start, under the repo's Subscription login
 //   cloud-env.mjs review [--pr]      whether the default branch's committed .claude/settings.json enables
 //                                    the desk plugin, so cloud sessions self-review; --pr opens a PR that
@@ -19,8 +22,8 @@
 //                                    smoke session under that login, its results read from a scratch
 //                                    branch that is then deleted; exit 0 only when every check passed
 //
-// The script is repo-agnostic: `claude --cloud` cannot name a hosted environment, so the person sets the
-// claude.ai/code environment selector to Auto (it picks by repository), and one environment may still
+// The script is repo-agnostic: `claude --cloud` cannot name a hosted environment, so each login saves the
+// environment as its default with /remote-env (default-env checks it), and one environment may still
 // serve several desk repos. So each repo's part is a block between guard lines, self-contained, and
 // several repos' blocks are joined one after another. A block finds its
 // checkout by searching for a clone whose origin names the repo: the setup script does not run in the
@@ -276,6 +279,29 @@ export function reviewCheck(ghRepo, settingsText, openPr = null) {
   };
 }
 
+// ---- each login's default environment -------------------------------------------------------------
+// `claude --cloud` starts in the environment `/remote-env` saved, `remote.defaultEnvironmentId` in the
+// login's user settings.json; with none it runs in the Anthropic-hosted Default environment, which has
+// none of the setup script. The claude.ai/code picker does not set it, and `--environment` refuses a
+// hosted `env_` id, so each login desk starts cloud sessions on saves its own.
+export const defaultEnvironmentOf = (settingsText) => {
+  let s;
+  try { s = JSON.parse(settingsText ?? 'null'); } catch { return null; }
+  const id = s?.remote?.defaultEnvironmentId;
+  return typeof id === 'string' && id.trim() ? id.trim() : null;
+};
+// `logins`: [{ role, who, settings: path to its settings.json, shell: the command that opens claude on
+// it }], each login once. -> { ok, lines } where each line is `OK <who> (<role>) <id>` or `MISSING <who>
+// (<role>) …`, naming the login, that its cloud sessions run in Default, and how to save one.
+export function defaultEnvCheck(logins) {
+  const lines = logins.map((l) => {
+    const id = defaultEnvironmentOf(readText(l.settings));
+    return id ? `OK ${l.who} (${l.role}): cloud sessions start in environment ${id}`
+      : `MISSING ${l.who} (${l.role}): ${l.settings} has no remote.defaultEnvironmentId, so its cloud sessions will run in the Default environment, without the setup script: run \`${l.shell}\`, then /remote-env, and pick the environment holding it`;
+  });
+  return { ok: lines.every((l) => l.startsWith('OK ')), lines };
+}
+
 // ---- hosts and variable names ----------------------------------------------------------------------
 // Whole-name matches only: `localhost.example.com` and `127.example.com` are real hosts to allow.
 const LOCAL = /^(?:localhost|0\.0\.0\.0|\[?::1\]?|host\.docker\.internal|127(?:\.\d{1,3}){3}|.+\.local|.+\.localhost)$/;
@@ -371,7 +397,7 @@ export function cloudEnvVars({ names = [], env = null, dbVars = [] }) {
 export function smokeChecks(rows, toolchain = []) {
   const list = (v) => [].concat(v ?? []).filter((x) => x && String(x).trim() && String(x).trim() !== 'none');
   const code = (xs) => xs.map((x) => `\`${x}\``).join(', then ');
-  const out = [{ name: 'environment', how: 'Say which directory the checkout is in, and confirm the setup script ran: its "desk setup:" lines, or that it printed none. Name any variable the dev server needs that is unset.' }];
+  const out = [{ name: 'environment', how: 'Say which directory the checkout is in, and confirm the setup script ran: copy every "desk setup:" line it printed into this check\'s `setup` list, which stays empty if it printed none. Name any variable the dev server needs that is unset.' }];
   out.push({ name: 'toolchain', how: toolchain.length ? `Check these versions answer: ${toolchain.map((t) => `${t.tool} ${t.version}`).join(', ')}.` : 'Report node, python and bun versions present; nothing is pinned.' });
   const r = Object.fromEntries(Object.entries(rows ?? {}).map(([k, v]) => [k, list(v)]));
   if (r.services?.length) out.push({ name: 'services', how: `${DOCKER_START} Then start these compose services and check each answers on its port: ${code(r.services)}.` });
@@ -394,13 +420,19 @@ export function smokePrompt({ repo, base, branch, checks }) {
     '',
     ...checks.map((c, i) => `${i + 1}. \`${c.name}\`: ${c.how}`),
     '',
-    `Then write the results to \`${SMOKE_FILE}\` at the checkout's root, as JSON: {"checks": [{"name": "<check>", "status": "pass" | "fail", "detail": "<one line>"}]}, one entry per check above.`,
+    `Then write the results to \`${SMOKE_FILE}\` at the checkout's root, as JSON: {"checks": [{"name": "<check>", "status": "pass" | "fail", "detail": "<one line>"}]}, one entry per check above; the \`environment\` entry also has "setup": ["<each desk setup: line>"].`,
     `Commit only that file on a new branch named exactly \`${branch}\`, cut from \`${base}\`, and push it to origin. Push nothing else.`,
   ].join('\n');
 }
 
+// The `environment` check with no "desk setup:" line in its `setup` list or its detail: the setup script
+// did not run in the session, which happens when it started in the Default environment.
+export const NO_SETUP_LINE = 'FAIL environment: no "desk setup:" line appeared in the session, so the setup script did not run there: the session most likely started in the Default environment (run cloud-env.mjs default-env)';
+const setupLines = (r) => [...(Array.isArray(r?.setup) ? r.setup : []), r?.detail].filter((l) => /desk setup:/.test(String(l ?? '')));
+
 // What the smoke session wrote, against the checks asked. Only `pass` passes: `fail`, any other status
-// and a check the file lacks all fail it. -> { ok, lines: [string] }
+// and a check the file lacks all fail it, and so does an `environment` check with no "desk setup:"
+// line (NO_SETUP_LINE). -> { ok, lines: [string] }
 export function smokeVerdict(text, asked) {
   let got;
   try { got = JSON.parse(text); } catch (e) { return { ok: false, lines: [`${SMOKE_FILE} is not JSON (${e.message})`] }; }
@@ -408,6 +440,7 @@ export function smokeVerdict(text, asked) {
   const lines = asked.map((name) => {
     const r = rows.find((c) => c?.name === name);
     if (!r) return `FAIL ${name}: the session did not report it`;
+    if (name === 'environment' && !setupLines(r).length) return NO_SETUP_LINE;
     const detail = r.detail ? ` — ${String(r.detail).split('\n')[0]}` : '';
     return r.status === 'pass' ? `ok   ${name}${detail}` : `FAIL ${name} (${r.status ?? 'no status'})${detail}`;
   });
@@ -423,12 +456,30 @@ async function repoContext() {
   return { E, ghRepo: r.ownerRepo, root, folder: E.repoConfigDir() };
 }
 
-// The environment `claude` runs under for this repo: its Subscription login's (desk-env subscription).
-async function loginEnv(E) {
+// This repo's resolved Subscription (desk-env subscription), its login signed in. -> { L, r }
+async function repoSubscription(E) {
   const L = await import('./logins.mjs');
   const r = E.thisRepoSubscription(L, L.readSubscriptions(E.subscriptionsPath()));
   if (!r.login) throw new Error(`cloud-env: ${r.from} names ${r.email}, which no login on this computer is signed in to; sign it in first`);
+  return { L, r };
+}
+
+// The environment `claude` runs under for this repo: its Subscription login's.
+async function loginEnv(E) {
+  const { L, r } = await repoSubscription(E);
   return { env: L.loginEnv(r.login), who: r.email ?? 'the default login', configDir: r.login.configDir ?? null };
+}
+
+// The Claude logins desk starts this repo's cloud sessions on, from its resolved Subscription `r`: its
+// login, and the fallback login only where the repo follows the default (`r.fallback`, as the pass reads
+// it). -> [{ role, who, settings, shell }]
+export function cloudLoginsOf(r, L) {
+  const of = (l, role) => {
+    const email = l.account ?? L.claudeAccount(l).email;
+    return { role, who: `claude ${l.name}${email ? ` (${email})` : ''}`, settings: join(l.dir, 'settings.json'), shell: L.signInParts(l).shell };
+  };
+  const fb = r.fallback && r.fallback.dir !== r.login.dir ? [of(r.fallback, 'fallback login')] : [];
+  return [of(r.login, 'Subscription login'), ...fb];
 }
 
 const rowValues = (E, id) => { try { return E.configValues(id) ?? []; } catch { return []; } };
@@ -482,9 +533,16 @@ async function main(cmd, args) {
     console.log(`started: ${got.url}`);
     return 0;
   }
+  if (cmd === 'default-env') {
+    const { E } = await repoContext();
+    const { L, r } = await repoSubscription(E);
+    const v = defaultEnvCheck(cloudLoginsOf(r, L));
+    for (const l of v.lines) console.log(l);
+    return v.ok ? 0 : 1;
+  }
   if (cmd === 'review') return runReview(args);
   if (cmd === 'smoke') return runSmoke(args);
-  console.error('usage: cloud-env.mjs script [--write] | hosts | names <file>... | first-start | review [--pr] | smoke [--timeout <minutes>]');
+  console.error('usage: cloud-env.mjs script [--write] | hosts | names <file>... | default-env | first-start | review [--pr] | smoke [--timeout <minutes>]');
   return 2;
 }
 
