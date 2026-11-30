@@ -1,34 +1,55 @@
 #!/usr/bin/env node
-// The "not now" register: one JSON line per question the person put off, in <state>/not-now.jsonl,
-// with the inputs it depends on. A question in it whose inputs are unchanged is not asked again (the
-// digest lists it under "Put off"); one whose inputs changed is asked, saying what changed.
+// The "not now" register: one JSON line per item the person put off, in <state>/not-now.jsonl, with
+// the inputs it depends on and a deadline. Putting an item off only hides it until that deadline (7 days
+// from when it was put off, moved on by putting it off again); it never releases or changes the work it
+// holds. An entry is keyed by its ticket, cause and subject: a park's cause is `park` and its subject the
+// question, so two tickets parked on the same words are two entries. One whose inputs are unchanged is
+// not asked again before its deadline (the digest lists it under "Put off"); one whose inputs changed,
+// or whose deadline has passed, is asked, saying why.
 //
-//   not-now.mjs check "<question>" [--inputs '<json>']           exit 0: ask (prints why); 3: put off
+//   not-now.mjs check <TICKET> "<question>" [--inputs '<json>']  exit 0: ask (prints why); 3: put off
 //   not-now.mjs add <TICKET> "<question>" [--inputs '<json>']    record a "not now" answer
-//   not-now.mjs clear "<question>"                               ask it again from now on
+//   not-now.mjs clear <TICKET> "<question>"                      ask it again from now on
 //   not-now.mjs list
+//   not-now.mjs migrate [--dry-run] [--state <dir>]              move entries keyed by question text alone to the key above
 //
 // <json> is a flat object naming what the question depends on, e.g. {"ticket": "ABC-1", "pr-head":
-// "3f2a…", "config:default-branch": "main", "conflict-files": ["a.ts", "b.ts"]}. A question is matched by its text, with case, spacing
+// "3f2a…", "config:default-branch": "main", "conflict-files": ["a.ts", "b.ts"]}. A subject is matched by its text, with case, spacing
 // and closing punctuation ignored. Each pass re-reads a put-off park's `pr-head` and `config:<id>`
 // inputs (refreshInputs), so those bring the question back when they change.
 // An unreadable register reads as empty, so the question is asked as it would be without one.
 // It also holds sessions' claims on needs-you items (addClaim), which `list` leaves out.
-import { readFileSync, appendFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { readFileSync, appendFileSync, writeFileSync, renameSync, unlinkSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stateDir, configValue, SAFE_ID } from './desk-env.mjs';
 
 export const notNowPath = (state = stateDir()) => join(state, 'not-now.jsonl');
+// Where the register's text is kept as it was before its first migration.
+export const legacyPath = (state = stateDir()) => join(state, 'not-now.legacy.json');
 // An answer that puts the question off: "not now", "Not now.", "not now — after the launch".
 export const NOT_NOW = /^\s*not now\b/i;
+// How long a put-off hides its item.
+export const DEFAULT_DAYS = 7;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 const normal = (q) => String(q).toLowerCase().replace(/\s+/g, ' ').trim().replace(/[\s?.!:;,]+$/, '');
+// A question's text as one id, case, spacing and closing punctuation aside. Not an entry's key.
 export const questionKey = (question) => sha(normal(question)).slice(0, 12);
 const stable = (o) => JSON.stringify(Object.keys(o).sort().map((k) => [k, o[k]]));
 export const inputsHash = (inputs) => sha(stable(inputs ?? {})).slice(0, 16);
+
+// What an entry is keyed by: its ticket, its cause and its subject. Given no cause it is a park, whose
+// subject is its question.
+export function partsOf({ ticket = null, cause = null, subject = null, question = '' }) {
+  return { ticket: String(ticket ?? ''), cause: cause || 'park', subject: String(subject ?? question ?? '').trim() };
+}
+export const entryKey = (of) => { const p = partsOf(of); return sha(`${p.ticket}\0${p.cause}\0${normal(p.subject)}`).slice(0, 16); };
+export const deadlineOf = (at, days = DEFAULT_DAYS) => new Date(Date.parse(at) + days * DAY_MS).toISOString();
+// Whether a put-off's deadline has passed. A dismissed entry has none: it waits on its inputs alone.
+export const expired = (entry, now = Date.now()) => !entry?.dismissed && !!entry?.deadline && Date.parse(entry.deadline) <= now;
 
 // {ok, inputs} or {ok: false, why}: a flat object of strings, numbers or booleans, or lists of them,
 // each kept as text (a list joined with ", ", in its order). Nothing is {}.
@@ -46,29 +67,97 @@ export function parseInputs(raw) {
 // `actions`, where given, are the actions the item offered when it was put off: not part of its
 // inputs, so a pass or the digest still reads the question as put off, but one it gains brings it back
 // in desk-needs-you.
-export function putOffEntry({ question, ticket, inputs = {}, by = null, at = new Date().toISOString(), actions = null }) {
-  return { key: questionKey(question), question: String(question).trim(), ticket, at, by, inputs, hash: inputsHash(inputs), ...(actions ? { actions } : {}) };
+// The deadline is `days` after `at`: putting the same ticket, cause and subject off again keeps its key
+// and moves its deadline.
+export function putOffEntry({ question, ticket, cause = null, subject = null, inputs = {}, by = null, at = new Date().toISOString(), days = DEFAULT_DAYS, actions = null }) {
+  const parts = partsOf({ ticket, cause, subject, question });
+  return { key: entryKey(parts), ...parts, question: String(question).trim(), at, deadline: deadlineOf(at, days), by, inputs, hash: inputsHash(inputs), ...(actions ? { actions } : {}) };
 }
 
-// {ok: true, entries: Map(key -> entry)} or {ok: false, why}. The last line for a key wins, and a
-// cleared line removes it. A missing file is an empty register; a line that does not parse makes the
-// whole file unreadable, since a lost entry would be guessed at rather than asked.
-export function readRegister(dir = stateDir()) {
+// An entry from before entries were keyed by ticket, cause and subject: keyed by its question text
+// alone, with no deadline. Claims, cleared lines and migration records are not entries of that kind.
+const isLegacy = (e) => !!e.key && !e.cleared && !e.claim && !e.migrated && !e.deadline;
+// A needs-you item was put off under the question `<ticket> <cause>`; anything else was a park.
+const ITEM_QUESTION = /^(\S+) ([a-z][a-z0-9_-]*)$/;
+function legacyParts(e) {
+  const q = String(e.question ?? '').trim();
+  const m = ITEM_QUESTION.exec(q);
+  return m && (!e.ticket || m[1] === String(e.ticket)) ? { ticket: m[1], cause: m[2], subject: '' } : partsOf({ ticket: e.ticket, question: q });
+}
+
+// The register's entries in the current form, given its parsed lines in order: each legacy entry
+// re-keyed by its ticket, cause and subject, its deadline the default after its recorded date (or after
+// `at`, the migration's, where it recorded none), and a legacy cleared line clearing every entry its
+// question was moved to. Ends with one line recording the migration. -> { lines, migrated, keys }
+export function migrateLines(parsed, at = new Date().toISOString()) {
+  const moved = new Map();
+  const lines = [];
+  let migrated = 0;
+  for (const e of parsed) {
+    if (e.cleared && moved.has(e.key)) {
+      for (const k of moved.get(e.key)) lines.push({ key: k, cleared: e.cleared });
+      moved.delete(e.key);
+    } else if (isLegacy(e)) {
+      const parts = legacyParts(e);
+      const key = entryKey(parts);
+      const from = Number.isFinite(Date.parse(e.at)) ? e.at : at;
+      lines.push({ ...e, key, ...parts, deadline: deadlineOf(from), migrated_from: e.key });
+      if (!moved.has(e.key)) moved.set(e.key, new Set());
+      moved.get(e.key).add(key);
+      migrated++;
+    } else lines.push(e);
+  }
+  if (migrated) lines.push({ migrated: at, entries: migrated, legacy: 'not-now.legacy.json' });
+  return { lines, migrated };
+}
+
+// Replaces the register with its migrated lines, keeping its old text in not-now.legacy.json. Left as
+// it is when another writer added a line since it was read: the next read migrates again.
+function writeMigration(dir, text, old, lines) {
   const path = notNowPath(dir);
-  if (!existsSync(path)) return { ok: true, entries: new Map() };
+  const legacy = legacyPath(dir);
+  if (!existsSync(legacy)) writeFileSync(legacy, text);
+  else appendFileSync(legacy, old.filter(isLegacy).map((l) => `${JSON.stringify(l)}\n`).join(''));
+  const tmp = `${path}.migrate-${process.pid}`;
+  writeFileSync(tmp, lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
+  if (readFileSync(path, 'utf8') !== text) { unlinkSync(tmp); return false; }
+  renameSync(tmp, path);
+  return true;
+}
+
+// {ok: true, entries: Map(key -> entry), migrated} or {ok: false, why}. The last line for a key wins,
+// and a cleared line removes it. A missing file is an empty register; a line that does not parse makes
+// the whole file unreadable, since a lost entry would be guessed at rather than asked. A register still
+// holding legacy entries is migrated on this read (migrateLines), and written back where `write` and the
+// state folder allow; a reader that cannot write reads the migrated entries all the same.
+export function readRegister(dir = stateDir(), { write = true, now = Date.now() } = {}) {
+  const path = notNowPath(dir);
+  if (!existsSync(path)) return { ok: true, entries: new Map(), migrated: 0 };
   let text;
   try { text = readFileSync(path, 'utf8'); } catch (e) { return { ok: false, why: `${path} could not be read (${e.code ?? e.message})` }; }
-  const entries = new Map();
+  let parsed = [];
   const lines = text.split('\n');
   for (let i = 0; i < lines.length; i++) {
     if (!lines[i].trim()) continue;
     let e;
     try { e = JSON.parse(lines[i]); } catch { return { ok: false, why: `${path} line ${i + 1} is not JSON` }; }
-    if (!e?.key) return { ok: false, why: `${path} line ${i + 1} has no key` };
+    if (!e?.key && !e?.migrated) return { ok: false, why: `${path} line ${i + 1} has no key` };
+    parsed.push(e);
+  }
+  let migrated = 0;
+  if (parsed.some(isLegacy)) {
+    const m = migrateLines(parsed, new Date(now).toISOString());
+    if (write) { try { writeMigration(dir, text, parsed, m.lines); } catch { /* read-only here: migrated in memory */ } }
+    ({ migrated } = m);
+    parsed = m.lines;
+  }
+  const entries = new Map();
+  for (const e of parsed) {
+    if (!e.key) continue;
     if (e.cleared) entries.delete(e.key);
     else entries.set(e.key, e);
   }
-  return { ok: true, entries };
+  return { ok: true, entries, migrated };
 }
 
 const day = (iso) => String(iso ?? '').slice(0, 10);
@@ -84,19 +173,33 @@ export function changes(was = {}, now = {}) {
   return out;
 }
 
-// {status: 'ask'} for a question nobody put off, {status: 'put_off', entry} when its inputs are
-// unchanged, or {status: 'changed', entry, line} naming what changed since. A dismissed entry (a
-// put-off item the person dropped) is {status: 'dismissed', entry} while its inputs are unchanged, so
-// the item is not asked again until it changes, and a new occurrence under the same question is.
-export function lookup(register, { question, inputs = {} }) {
-  const entry = register?.ok ? register.entries.get(questionKey(question)) : null;
+// What the register says of an item, given its ticket, cause and subject (a park's: its ticket and
+// question) and its inputs now: {status: 'ask'} for one nobody put off, {status: 'put_off', entry}
+// when its inputs are unchanged and its deadline not reached, or {status: 'changed', entry, line}
+// naming what changed since, or, with `expired: true`, that its deadline has passed. A dismissed entry
+// (a put-off item the person dropped) is {status: 'dismissed', entry} while its inputs are unchanged, so
+// the item is not asked again until it changes, and a new occurrence under the same key is.
+export function lookup(register, of, now = Date.now()) {
+  const entry = register?.ok ? register.entries.get(entryKey(of)) : null;
   if (!entry) return { status: 'ask' };
-  if (entry.hash === inputsHash(inputs)) return { status: entry.dismissed ? 'dismissed' : 'put_off', entry };
-  return { status: 'changed', entry, line: changedLine(entry, changes(entry.inputs, inputs)) };
+  if (expired(entry, now)) return { status: 'changed', expired: true, entry, line: expiredLine(entry) };
+  if (entry.hash === inputsHash(of.inputs ?? {})) return { status: entry.dismissed ? 'dismissed' : 'put_off', entry };
+  return { status: 'changed', entry, line: changedLine(entry, changes(entry.inputs, of.inputs ?? {})) };
 }
 
 // The line a question asked again carries: who put it off and when, then what changed since.
 export const changedLine = (entry, what) => `Changed since ${entry.by ?? 'it was'} put ${entry.by ? 'it ' : ''}off on ${day(entry.at)}: ${what.join('; ') || 'its inputs'}.`;
+// The line one asked again at its deadline carries.
+export const expiredLine = (entry) => `${entry.by ?? 'It was'} put ${entry.by ? 'it ' : ''}off${entry.at ? ` on ${day(entry.at)}` : ''} until ${day(entry.deadline)}, which has passed.`;
+
+// The put-offs whose deadline has passed that no pass has said so of yet (resurfaced_at), oldest first.
+export function expiredUnsurfaced(register, now = Date.now()) {
+  if (!register?.ok) return [];
+  return [...register.entries.values()].filter((e) => !e.claim && expired(e, now) && !e.resurfaced_at)
+    .sort((a, b) => Date.parse(a.deadline) - Date.parse(b.deadline));
+}
+// Records that a pass said once that `entry` resurfaced at its deadline.
+export const markResurfaced = (entry, dir = stateDir(), at = new Date().toISOString()) => addPutOff({ ...entry, resurfaced_at: at }, dir);
 
 // The inputs a pass can read again for itself: `config:<row id>` through read.config(id), and
 // `pr-head` through read.prHead(). A reader that answers null leaves the input as it was; any other
@@ -116,8 +219,9 @@ export function addPutOff(entry, dir = stateDir()) {
   return entry;
 }
 
-export function clearPutOff(question, dir = stateDir(), at = new Date().toISOString()) {
-  const key = questionKey(question);
+// `of` is what lookup takes: a ticket, cause and subject, or a park's ticket and question.
+export function clearPutOff(of, dir = stateDir(), at = new Date().toISOString()) {
+  const key = entryKey(of);
   const reg = readRegister(dir);
   if (!reg.ok) return { ok: false, why: reg.why };
   if (!reg.entries.has(key)) return { ok: false, why: 'that question is not in the register' };
@@ -144,6 +248,16 @@ export function clearClaim(item, dir = stateDir(), at = new Date().toISOString()
   return true;
 }
 
+// What a migration of `dir`'s register moves, or moved, and what it leaves: { ok, migrated, entries,
+// expired, noTicket }. Every key holds one ticket, so `noTicket` is the count of keys that tell two
+// tickets' put-offs apart by nothing but their words. `dry` reads it without writing anything back.
+export function migrationCounts(dir = stateDir(), { dry = false, now = Date.now() } = {}) {
+  const reg = readRegister(dir, { write: !dry, now });
+  if (!reg.ok) return reg;
+  const offs = [...reg.entries.values()].filter((e) => !e.claim);
+  return { ok: true, migrated: reg.migrated, entries: offs.length, expired: offs.filter((e) => expired(e, now)).length, noTicket: offs.filter((e) => !e.ticket).length };
+}
+
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
@@ -155,43 +269,54 @@ if (isMain) (async () => {
   const { EXIT, crashShowsPerson } = await import('./batch-state.mjs');
   crashShowsPerson();
   const args = process.argv.slice(2);
-  const at = args.indexOf('--inputs');
-  const rawInputs = at >= 0 ? args[at + 1] : null;
-  const [cmd, ...rest] = at >= 0 ? [...args.slice(0, at), ...args.slice(at + 2)] : args;
+  const flag = (name, takes = true) => { const i = args.indexOf(name); if (i < 0) return null; const v = takes ? args[i + 1] : true; args.splice(i, takes ? 2 : 1); return v; };
+  const rawInputs = flag('--inputs');
+  const dry = flag('--dry-run', false);
+  const dir = flag('--state') ?? undefined;
+  const [cmd, ...rest] = args;
   const refuse = (why) => { console.error(why); process.exit(EXIT.SHOW_PERSON); };
-  const usage = 'usage: not-now.mjs check "<question>" [--inputs \'<json>\'] | add <TICKET> "<question>" [--inputs \'<json>\'] | clear "<question>" | list';
+  const usage = 'usage: not-now.mjs check <TICKET> "<question>" [--inputs \'<json>\'] | add <TICKET> "<question>" [--inputs \'<json>\'] | clear <TICKET> "<question>" | list | migrate [--dry-run] [--state <dir>]';
   const inputs = () => { const p = parseInputs(rawInputs); if (!p.ok) refuse(p.why); return p.inputs; };
-  if (cmd === 'check' && rest[0]) {
-    const reg = readRegister();
+  const ticketOf = (ticket) => { if (!SAFE_ID.test(ticket) || ticket.includes('..')) refuse(`'${ticket}' is not usable as a ticket id (letters, digits, . _ - only; no ..)`); return ticket; };
+  if (cmd === 'check' && rest[0] && rest[1]) {
+    const [ticket, ...q] = rest;
+    const reg = readRegister(dir);
     if (!reg.ok) console.log(`register unreadable (${reg.why}): ask as usual`);
-    const r = lookup(reg, { question: rest.join(' '), inputs: inputs() });
-    if (r.status === 'put_off') { console.log(`put off on ${day(r.entry.at)}${r.entry.by ? ` by ${r.entry.by}` : ''}, inputs unchanged: do not ask`); process.exit(3); }
+    const r = lookup(reg, { ticket: ticketOf(ticket), question: q.join(' '), inputs: inputs() });
+    if (r.status === 'put_off') { console.log(`put off on ${day(r.entry.at)}${r.entry.by ? ` by ${r.entry.by}` : ''} until ${day(r.entry.deadline)}, inputs unchanged: do not ask`); process.exit(3); }
     if (r.status === 'dismissed') { console.log(`dropped on ${day(r.entry.at)}: do not ask`); process.exit(3); }
     console.log(r.status === 'changed' ? `ask, with this line: ${r.line}` : 'ask');
     process.exit(0);
   }
   if (cmd === 'add' && rest[0] && rest[1]) {
     const [ticket, ...q] = rest;
-    if (!SAFE_ID.test(ticket) || ticket.includes('..')) refuse(`'${ticket}' is not usable as a ticket id (letters, digits, . _ - only; no ..)`);
+    ticketOf(ticket);
     let by = null;
     try { by = configValue('name') ?? null; } catch { /* outside a repo */ }
-    const e = addPutOff(putOffEntry({ question: q.join(' '), ticket, inputs: inputs(), by }));
-    console.log(`put off: ${e.key} in ${notNowPath()}`);
+    const e = addPutOff(putOffEntry({ question: q.join(' '), ticket, inputs: inputs(), by }), dir);
+    console.log(`put off until ${day(e.deadline)}: ${e.key} in ${notNowPath(dir)}`);
     // With the actions the ticket's needs-you item offers, where this is that item's question.
-    try { (await import('./needs-you.mjs')).stampActions({ stateDir: stateDir(), ticket, question: e.question }); }
+    try { (await import('./needs-you.mjs')).stampActions({ stateDir: dir ?? stateDir(), ticket, question: e.question }); }
     catch (err) { console.error(`put off, but without its actions, so a new one will not bring it back: ${err.message}`); }
     process.exit(0);
   }
-  if (cmd === 'clear' && rest[0]) {
-    const r = clearPutOff(rest.join(' '));
+  if (cmd === 'clear' && rest[0] && rest[1]) {
+    const [ticket, ...q] = rest;
+    const r = clearPutOff({ ticket: ticketOf(ticket), question: q.join(' ') }, dir);
     if (!r.ok) refuse(`not cleared: ${r.why}`);
     console.log(`cleared: ${r.key}; the question is asked again from now on`);
     process.exit(0);
   }
   if (cmd === 'list') {
-    const reg = readRegister();
+    const reg = readRegister(dir);
     if (!reg.ok) refuse(`register unreadable: ${reg.why}`);
-    for (const e of [...reg.entries.values()].filter((x) => !x.claim)) console.log(`${day(e.at)} ${e.ticket ?? '-'} ${e.question}  ${JSON.stringify(e.inputs)}${e.dismissed ? '  (dismissed)' : ''}`);
+    for (const e of [...reg.entries.values()].filter((x) => !x.claim)) console.log(`${day(e.at)} ${e.ticket || '-'} ${e.question}  ${JSON.stringify(e.inputs)}${e.dismissed ? '  (dismissed)' : `  until ${day(e.deadline)}`}`);
+    process.exit(0);
+  }
+  if (cmd === 'migrate') {
+    const s = migrationCounts(dir, { dry: !!dry });
+    if (!s.ok) refuse(`register unreadable: ${s.why}`);
+    console.log(`${dry ? 'dry run: ' : ''}${s.migrated} legacy entr${s.migrated === 1 ? 'y' : 'ies'} ${dry ? 'would move' : 'moved'} to keys by ticket, cause and subject; ${s.entries} put off after, ${s.expired} past their deadline, ${s.noTicket} with no ticket`);
     process.exit(0);
   }
   refuse(usage);

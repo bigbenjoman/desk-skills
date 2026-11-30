@@ -5,7 +5,7 @@ import { parseFinding, findingEntry } from '../desk/bin/desk-findings.mjs';
 import { hoursMs } from '../desk/bin/claims.mjs';
 import { agedPark, leftToPass } from '../desk/bin/batch-state.mjs';
 import { lockGate, lockQueue } from '../desk/bin/suite-wait.mjs';
-import { inputsHash, questionKey, lookup } from '../desk/bin/not-now.mjs';
+import { inputsHash, entryKey, lookup } from '../desk/bin/not-now.mjs';
 import { HELD_PREFIX } from '../desk/bin/batch-state.mjs';
 import { deciderItems } from '../desk/bin/decider.mjs';
 import { priorityHoldLine } from '../desk/bin/spawn-order.mjs';
@@ -158,7 +158,7 @@ const after = (fields = {}) => ({
 {
   const at = '2026-11-10T09:00:00.000Z';
   const was = { 'pr-head': 'aaa' };
-  const register = { ok: true, entries: new Map([[questionKey('Q?'), { hash: inputsHash(was), inputs: was, by: 'Ben', at }]]) };
+  const register = { ok: true, entries: new Map([[entryKey({ ticket: 'P-1', question: 'Q?' }), { hash: inputsHash(was), inputs: was, by: 'Ben', at, deadline: '2036-11-10T09:00:00.000Z' }]]) };
   const reads = { 'P-1': { 'pr-head': 'bbb' }, 'P-2': was };
   const refresh = drive(decidePutOffRefresh({ putOff: [
     { key: 'P-1', question: 'Q?', inputs: was, branch: 'fix/P-1' },
@@ -171,7 +171,7 @@ const after = (fields = {}) => ({
   t('...and a read names the park\'s inputs and branch', j(refresh[0]), j({ type: 'read-inputs', key: 'P-1', inputs: was, branch: 'fix/P-1' }));
   const acts = decideReportLines(after({ register, askedAgain: [{ key: 'P-1', question: 'Q?', now: { 'pr-head': 'bbb' } }] }));
   t('a put-off park asked again is reported, and writes nothing more', j(acts.map((a) => `${a.type}:${a.key ?? ''}`)), '["report:P-1","out:"]');
-  t('...and it is listed under PARKED, saying what changed', acts[1].line, `PARKED:\n  P-1: Q? — ${lookup(register, { question: 'Q?', inputs: { 'pr-head': 'bbb' } }).line}`);
+  t('...and it is listed under PARKED, saying what changed', acts[1].line, `PARKED:\n  P-1: Q? — ${lookup(register, { ticket: 'P-1', question: 'Q?', inputs: { 'pr-head': 'bbb' } }).line}`);
   t('...which is a changed line', /^Changed since Ben put it off/.test(acts[0].line.split(' — ')[1]), true);
 }
 t('blocked on answers: triaged tickets with questions open',

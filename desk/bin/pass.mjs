@@ -623,7 +623,10 @@ import {
 import {
   NOT_NOW,
   clearPutOff,
+  expiredLine,
+  expiredUnsurfaced,
   lookup,
+  markResurfaced,
   parseInputs,
   readRegister,
   refreshInputs,
@@ -1377,11 +1380,20 @@ const leverFor = (name, t) => {
 
 // The "not now" register (not-now.mjs), read once a pass. An unreadable one puts nothing off, so every
 // question is asked as it would be without one, and the person is told.
-const REGISTER = readRegister(STATE);
+const REGISTER = readRegister(STATE, { write: !DRY });
 if (!REGISTER.ok) report.waiting.push(`not-now register: unreadable (${REGISTER.why}), so every question is asked as usual. Fix or remove the file`);
+if (REGISTER.migrated) report.advanced.push(`not-now register: ${REGISTER.migrated} entr${REGISTER.migrated === 1 ? 'y' : 'ies'} keyed by question alone moved to keys by ticket, cause and subject, each put off until a week after it was recorded; the old file is kept as not-now.legacy.json`);
+// A put-off past its deadline no longer hides its item, which is asked again where it stands: said once,
+// on the first pass after, and recorded on its entry (resurfaced_at). It holds nothing, so nothing is released.
+if (!DRY) {
+  for (const e of expiredUnsurfaced(REGISTER, Date.parse(PASS_AT))) {
+    try { markResurfaced(e, STATE, PASS_AT); } catch (err) { report.failed.push(`not-now register: ${e.ticket || '-'}'s resurfacing not recorded (${err.message})`); continue; }
+    report.waiting.push(`${e.ticket || '-'}: ${e.question} — ${expiredLine(e)} It is no longer put off.`);
+  }
+}
 // A park the person put off with the same inputs: it stays parked, and is not asked again.
 const putOff = (t) => t.state === 'parked' && !!t.park?.question && !isHeld(t)
-  && lookup(REGISTER, { question: t.park.question, inputs: t.park.inputs ?? {} }).status === 'put_off';
+  && lookup(REGISTER, { ticket: t.key, question: t.park.question, inputs: t.park.inputs ?? {} }).status === 'put_off';
 
 // The usage limit, any of them (usage-limit.mjs). A worker never gives up on one: the batch holds
 // every spawn and resume, and a worker that ended its session at the limit stays running, paused, until
@@ -1683,7 +1695,7 @@ function againstRegister(t, question, log, cond) {
   // Logged, never waiting on the person: nobody can clear it, and the park itself is asked as usual.
   if (!p.ok) report.inputs.push(`${t.key}: unreadable park inputs (${p.why}), read as none: ${raw}`);
   const inputs = withLeaseInput(p.ok ? p.inputs : {}, cond);
-  return { inputs, ...lookup(REGISTER, { question, inputs }) };
+  return { inputs, ...lookup(REGISTER, { ticket: t.key, question, inputs }) };
 }
 
 // What clears a worker's park, from the `AUTOPILOT_PARK_CLEARS_WHEN:` after its last park (clears-when.mjs).
@@ -3260,7 +3272,7 @@ const CLEARS_HANDLERS = {
   },
   write: (a) => { const before = report.failed.length; q('set', a.key, ...a.fields); return report.failed.length === before; },
   requeue: (a) => qRun(['requeue', a.key]),
-  'lift-put-off': (a) => clearPutOff(a.question, STATE),
+  'lift-put-off': (a) => clearPutOff({ ticket: a.key, question: a.question }, STATE),
 };
 // A park whose briefing holds an answer saved since it parked (needs-you record, answer.mjs), other
 // than a "not now", which puts it off rather than answering it. Read only for a park a pass would

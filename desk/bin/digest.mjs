@@ -96,6 +96,7 @@ import {
   NOT_NOW,
   clearPutOff,
   lookup,
+  questionKey as notNowQuestionKey,
   readRegister,
 } from './not-now.mjs';
 import {
@@ -228,7 +229,7 @@ export function readDecisions(state) {
 // Is this ticket's park a question the person put off, with the same inputs? An unreadable register
 // puts nothing off.
 const parkPutOff = (register, t) => (t.park?.question
-  ? lookup(register, { question: t.park.question, inputs: t.park.inputs ?? {} })
+  ? lookup(register, { ticket: t.key, question: t.park.question, inputs: t.park.inputs ?? {} })
   : { status: 'ask' });
 
 // One repo's put-off questions, each once however many parked tickets ask it: {question, at, by, tickets}.
@@ -239,9 +240,11 @@ export function putOffQuestions(r, register = readRegister(r.state)) {
     if (t.state !== 'parked' || isHeld(t) || planFirst(t) || sessionClaim(t)) continue;
     const l = parkPutOff(register, t);
     if (l.status !== 'put_off') continue;
-    const o = out.get(l.entry.key) ?? { question: l.entry.question, at: l.entry.at, by: l.entry.by ?? null, tickets: [] };
+    // Each ticket has an entry of its own; tickets put off on the same words are listed as one question.
+    const k = notNowQuestionKey(l.entry.question);
+    const o = out.get(k) ?? { question: l.entry.question, at: l.entry.at, by: l.entry.by ?? null, tickets: [] };
     o.tickets.push(t.key);
-    out.set(l.entry.key, o);
+    out.set(k, o);
   }
   const pf = planFirstAsk(r, q, register);
   if (pf?.l.status === 'put_off') out.set(pf.l.entry.key, { question: pf.lead, at: pf.l.entry.at, by: pf.l.entry.by ?? null, tickets: [...pf.keys] });
@@ -884,10 +887,10 @@ export function askAgain({ slug, ticket, list = repos() }) {
   const r = batchFor(list, slug, ticket);
   if (!r) return { ok: false, why: `no repo ${slug} in the digest (it has no queue and no decision log)` };
   const t = readJson(r.queue, null)?.tickets?.[ticket];
-  if (planFirst(t)) return clearPutOff(planFirstPutOff([ticket]).question, r.state);
+  if (planFirst(t)) return clearPutOff(planFirstPutOff([ticket]), r.state);
   const question = t?.park?.question;
   if (!question) return { ok: false, why: `${ticket} has no parked question in ${slug}` };
-  return clearPutOff(question, r.state);
+  return clearPutOff({ ticket, question }, r.state);
 }
 
 const isMain = (() => {

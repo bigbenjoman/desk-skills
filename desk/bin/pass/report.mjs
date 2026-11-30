@@ -184,7 +184,7 @@ export function decideReportLines(s) {
   // A put-off park asked again is listed under PARKED, saying what changed.
   const parked = [...s.report.parked];
   for (const p of s.askedAgain) {
-    const l = `${p.key}: ${p.question} — ${lookup(s.register, { question: p.question, inputs: p.now }).line}`;
+    const l = `${p.key}: ${p.question} — ${lookup(s.register, { ticket: p.key, question: p.question, inputs: p.now }).line}`;
     parked.push(l);
     acts.push({ type: 'report', key: p.key, list: 'parked', line: l });
   }

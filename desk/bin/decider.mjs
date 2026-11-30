@@ -534,7 +534,7 @@ export function outcome(rec, result, q = {}, { state = null } = {}) {
   const putOff = (t) => {
     if (!state) return false;
     register ??= readRegister(state);
-    return lookup(register, { question: t.park.question, inputs: t.park.inputs ?? {} }).status === 'put_off';
+    return lookup(register, { ticket: t.key, question: t.park.question, inputs: t.park.inputs ?? {} }).status === 'put_off';
   };
   for (const item of rec.items) {
     const did = result.settled?.[item.id];

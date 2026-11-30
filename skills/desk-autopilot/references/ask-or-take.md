@@ -55,14 +55,18 @@ names a person, or makes a product or design call is put to the person.
 
 **Do not re-ask what the user put off.** An answer of "not now" puts the question in the repo's
 register, `<state>/not-now.jsonl` (`not-now.mjs`), with the date and the inputs it depends on: the
-ticket, a PR head SHA, config rows, an external value it read, whatever the question names. A
-question in the register whose inputs are unchanged is not asked again: the digest lists it once
-under `Put off`, with the date, and its ticket stays parked without counting as waiting on the
-user. One whose inputs changed is asked, with a line saying what changed since it was put off.
+ticket, a PR head SHA, config rows, an external value it read, whatever the question names. Each
+entry belongs to one ticket, cause and subject (a park's: its ticket and question), so two tickets
+parked on the same words are put off apart. Putting it off only hides it until a deadline, 7 days
+after it was put off (putting it off again moves the deadline); it never releases or changes the work
+it holds. A question in the register whose inputs are unchanged is not asked again before then: the
+digest lists it once under `Put off`, with the date, and its ticket stays parked without counting as
+waiting on the user. One whose inputs changed is asked, with a line saying what changed since it was
+put off, and one past its deadline is asked again, said once in the pass's `WAITING ON YOU`.
 
 - **A worker** names a park's inputs on the line after it, as
   `AUTOPILOT_PARK_INPUTS: {"ticket": "ABC-1", "pr-head": "3f2a…"}` (a flat object of plain values;
-  none is `{}`, which matches on the question's text alone). `pass.mjs` stores them on the park and
+  none is `{}`, which matches on the ticket and the question's text alone). `pass.mjs` stores them on the park and
   checks the register when it harvests the run. While the park stays put off, each pass reads its
   `pr-head` (the branch's head on origin) and `config:<row id>` inputs again, and asks the question
   as soon as one has changed; any other input is compared only when a session asks again.
@@ -167,15 +171,18 @@ user. One whose inputs changed is asked, with a line saying what changed since i
   the conversation (an answer through `answer.mjs` or the digest is recorded for you):
 
 ```
-node ~/.claude/desk/bin/not-now.mjs check "<question>" --inputs '{"ticket": "ABC-1"}'
+node ~/.claude/desk/bin/not-now.mjs check <TICKET> "<question>" --inputs '{"ticket": "ABC-1"}'
 node ~/.claude/desk/bin/not-now.mjs add <TICKET> "<question>" --inputs '{"ticket": "ABC-1"}'
 ```
 
   `check` exits 3 for a question put off with the same inputs (do not ask it), and 0 to ask, printing
   the what-changed line to put in the question when there is one. An entry stops holding the question back once its
-  inputs change, and goes when the user answers the question or clears it (`not-now.mjs clear "<question>"`, or `ask-again` from the digest); it never
-  expires by age. A register that cannot be read puts nothing off: every question is asked as it
-  would be without one, and each pass reports it under `WAITING ON YOU`.
+  inputs change or its deadline passes, and goes when the user answers the question or clears it (`not-now.mjs clear <TICKET> "<question>"`, or `ask-again` from the digest).
+  A register that cannot be read puts nothing off: every question is asked as it
+  would be without one, and each pass reports it under `WAITING ON YOU`. A register from before
+  entries were keyed by ticket is migrated on its first read, each entry put off until 7 days after
+  its recorded date, and the old file kept as `not-now.legacy.json`;
+  `not-now.mjs migrate --dry-run --state <dir>` prints what it would move.
 
 **Ask** only when it falls in one of the five ask categories (the id in brackets is the one
 `decisions.mjs` knows):

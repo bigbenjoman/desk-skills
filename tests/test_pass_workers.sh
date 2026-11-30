@@ -564,11 +564,15 @@ check "DS-143 and is asked" 'echo "$out" | grep -q "^NOTIFY: .*N-1"'
 out=$(node "$B/answer.mjs" N-1 "not now" 2>&1)
 reg="$T/state-d/not-now.jsonl"
 check "DS-143 AC5 a not-now answer lands in the register with the question, date and inputs" 'echo "$out" | grep -q "N-1: put off in" && node -e "const e = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\").trim()); process.exit(e.question === process.argv[2] && /^20/.test(e.at) && e.inputs[\"pr-head\"] === \"a1\" && e.ticket === \"N-1\" ? 0 : 1)" "$reg" "$NQ"'
+# DS-1110 AC6: a put-off past its deadline (here N-9's, a week after 2026-01-01) is said once by the next pass.
+node -e 'import(process.argv[1]).then((m) => m.addPutOff(m.putOffEntry({ question: "Which tier for N-9?", ticket: "N-9", inputs: {}, at: "2026-01-01T09:00:00.000Z" }), process.argv[2]))' "$B/not-now.mjs" "$T/state-d"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-143 AC6 a parked question put off is no longer waiting on the person" '! echo "$out" | grep -q "^NOTIFY: .*N-1"'
+check "DS-1110 AC6 a put-off past its deadline is said once under WAITING ON YOU" 'echo "$out" | awk "/^WAITING ON YOU/,0" | grep -qF "N-9: Which tier for N-9? — It was put off on 2026-01-01 until 2026-01-08, which has passed. It is no longer put off." && grep -q "\"resurfaced_at\"" "$reg"'
 nlog a1; q set N-1 state=running
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-143 AC6 the same question with unchanged inputs is not asked again" '[ "$(field N-1 state)" = "\"parked\"" ] && ! echo "$out" | grep -q "^NOTIFY: .*N-1" && echo "$out" | grep -q "^  N-1: $NQ (put off on 20"'
+check "DS-1110 AC6 the next pass does not say it again" '! echo "$out" | grep -qF "N-9: Which tier for N-9?"'
 cp "$reg" "$reg.ok"; printf '{"key": "torn\n' >> "$reg"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-143 AC8 an unreadable register is reported, and the put-off question asked as usual" 'echo "$out" | awk "/^WAITING ON YOU/,0" | grep -q "not-now register: unreadable" && echo "$out" | grep -q "^NOTIFY: .*N-1"'

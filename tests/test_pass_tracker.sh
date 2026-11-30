@@ -903,7 +903,7 @@ held_on J-72 J-73 new; touch "$T/refuse-J-73"
 # blockers were settled: its blocker's Jira status since moving in flight leaves it put off. J-80's was
 # put off while another blocker held it, so the blocker that holds it now has brought it back.
 held_on J-80 J-81 new
-node -e 'import(process.argv[1]).then((m) => { const off = (t, b, cat) => console.log(JSON.stringify(m.putOffEntry({ question: `${t} held`, ticket: t,
+node -e 'import(process.argv[1]).then((m) => { const off = (t, b, cat) => console.log(JSON.stringify(m.putOffEntry({ question: `${t} held`, ticket: t, cause: "held", subject: "",
   inputs: { ticket: t, need: `held by ${b} (${cat}, in no batch), outside this batch`, blockers: `${b}:${cat === "to do" ? "new" : "indeterminate"}@none` } })));
   off("J-70", "J-71", "to do"); off("J-80", "J-82", "in progress"); })' "$B/not-now.mjs" > "$T/state-a/not-now.jsonl"
 out=$(node "$B/pass.mjs" 2>&1)
