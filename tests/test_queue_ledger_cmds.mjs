@@ -130,6 +130,8 @@ const run = (q0, args, { file, env = {} } = {}) => {
 {
   const wt = join(T, 'wt', 'HB-1');
   git('worktree', 'add', '-q', '-b', 'fix/HB-1', wt);
+  // Built, so it goes back at Stage 4b rather than from the start (DS-1198).
+  execFileSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'built']);
   const { r, evs } = run({ tickets: { 'HB-1': tk('HB-1', { lane: 'C', state: 'parked', park: { question: 'lane C: needs a person to pick the copy', since: 'x' }, branch: 'fix/HB-1', worktree: wt }) } }, ['handback', 'HB-1', 'picked the copy']);
   t('AC3 handback: requeued, triaged, then lane B and Stage 4b', `${r.status} ${typed(evs)} / ${by(evs)} ${evs.at(-1)?.data.fields?.lane} ${evs.at(-1)?.data.fields?.handoff_stage}`, '0 requeued HB-1, triaged HB-1 / queue.mjs handback B 4b');
 }
@@ -168,10 +170,11 @@ const run = (q0, args, { file, env = {} } = {}) => {
 }
 
 // front and order change the spawn order, which is the queue's key order and no ticket's field: the
-// queue is written, and the log, which records tickets, gains nothing.
+// queue is written, and the log, which records tickets, gains nothing for the order. front also marks
+// the ticket it moved `fronted` until it starts, and that field is logged.
 {
   const { r, f, evs } = run({ tickets: { 'FT-1': tk('FT-1'), 'FT-2': tk('FT-2') } }, ['front', 'FT-2']);
-  t('AC3 front: the queue is reordered and no ticket changed, so nothing is appended', `${r.status} ${Object.keys(read(f).tickets).join(' ')} ${read(f).version} ${evs.length}`, '0 FT-2 FT-1 2 0');
+  t('AC3 front: the queue is reordered, and only the mark on the ticket it moved is appended', `${r.status} ${Object.keys(read(f).tickets).join(' ')} ${read(f).version} ${evs.length} ${evs[0]?.ticket ?? evs[0]?.key} ${evs[0]?.data?.fields?.fronted}`, '0 FT-2 FT-1 2 1 FT-2 true');
   const o = run(null, ['order', 'FT-1', 'FT-2'], { file: f });
   t('AC3 order: the same', `${o.r.status} ${Object.keys(read(f).tickets).join(' ')} ${read(f).version} ${o.evs.length}`, '0 FT-1 FT-2 3 0');
 }

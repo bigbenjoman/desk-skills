@@ -14,13 +14,13 @@ const without = (name, drop) => ({ ...ENTRIES, [name]: drop({ ...ENTRIES[name], 
 
 // AC1: all seven, in their layers, and the same names desk-env levers parses.
 const byLayer = (layer) => Object.values(REGISTRY).filter((l) => l.layer === layer).map((l) => l.name).sort().join(' ');
-t('AC1 low-risk layer', byLayer('low-risk'), 'failure-class handoff-threshold ledger ledger-record memory preflight question-handling wrappers');
+t('AC1 low-risk layer', byLayer('low-risk'), 'failure-class handoff-threshold ledger ledger-record liveness-lock-aware memory preflight question-handling wrappers');
 t('AC1 quality-risk layer', byLayer('quality-risk'), 'codex effort finder-model review-reuse worker-model');
 const dropCodex = Object.fromEntries(Object.entries(ENTRIES).filter(([n]) => n !== 'codex'));
 t('AC1 a lever desk-env knows with no entry fails loading, by name', loadError(dropCodex), 'lever-registry: no entry for "codex", which desk-env knows as a lever');
 t('AC1 an entry desk-env does not know fails loading, by name', loadError({ ...ENTRIES, turbo: ENTRIES.memory }), 'lever-registry: entry "turbo" is not a lever desk-env knows (add it to LEVERS in desk-env.mjs)');
 t('AC1 the quality-risk layer is trialled (DS-646)', Object.values(REGISTRY).filter((l) => l.layer === 'quality-risk').every((l) => l.trialled === true), true);
-t('AC1 the low-risk layer is trialled, but the ledger levers', Object.values(REGISTRY).filter((l) => l.layer === 'low-risk' && !['ledger', 'ledger-record'].includes(l.name)).every((l) => l.trialled === true), true);
+t('AC1 the low-risk layer is trialled, but the ledger levers', Object.values(REGISTRY).filter((l) => l.layer === 'low-risk' && !['ledger', 'ledger-record', 'liveness-lock-aware'].includes(l.name)).every((l) => l.trialled === true), true);
 t('AC1 the ledger is declared but not trialled (DS-893)', REGISTRY.ledger.trialled, false);
 t('the ledger-record lever is declared but not trialled', REGISTRY['ledger-record'].trialled, false);
 const ht = REGISTRY['handoff-threshold'];
@@ -80,7 +80,7 @@ t('DS-1000 AC4 an unreadable row does not make it ineligible', preconditions('fi
 
 // The worker-model lever: every start on its model against the row's.
 const wm = lever('worker-model');
-t('DS-1036 AC1 worker-model is a quality-risk lever with values and a baseline, on trial', `${wm.layer} ${wm.model} ${wm.values.join(',')} ${wm.baseline} ${wm.trialled}`, 'quality-risk worker config,sonnet config true');
+t('DS-1036 AC1 worker-model is a quality-risk lever with values and a baseline, on trial', `${wm.layer} ${wm.model} ${wm.values.join(',')} ${wm.baseline} ${wm.trialled}`, 'quality-risk worker config,sonnet,opencode-go/kimi-k3.1-pro config true');
 t('DS-1036 AC1 a quality-risk lever with values loads', loadError({ ...ENTRIES, codex: { ...ENTRIES.codex, values: ['a', 'b'], baseline: 'a' } }), 'loaded');
 t('DS-1036 weighed on dollars per ticket, its code pass.mjs startModel', `${wm.mechanism.metric} ${wm.mechanism.minimum} | ${JSON.stringify(wm.code)}`, 'dollars per ticket null | [{"path":"desk/bin/pass.mjs","part":"startModel"}]');
 t('DS-1036 trips: post-merge revert and a blind-audit P0', wm.trips.map((x) => x.id).join(' '), 'post-merge-revert audit-p0');
@@ -125,6 +125,12 @@ t('a baseline that is not one of the values fails loading', loadError(valued(['a
 t('a single value fails loading', loadError(valued(['a'], 'a')), 'lever-registry: lever "memory" has "values" that are not two or more distinct arm names');
 t('a value named like an on/off arm fails loading', loadError(valued(['on', 'b'], 'b')), 'lever-registry: lever "memory" has value "on"; want a lower-case word other than on, off, adopted, holdback');
 t('a value DESK_LEVER_VALUES could not carry fails loading', /has value "a b"/.test(loadError(valued(['a b', 'c'], 'c'))), true);
+const wmWith = (values) => ({ ...ENTRIES, 'worker-model': { ...ENTRIES['worker-model'], values } });
+t('DS-1038 a worker model lever may name an endpoint model, <provider>/<model>', loadRegistry(wmWith(['config', 'sonnet', 'opencode-go/kimi-k3.1-pro']))['worker-model'].values.at(-1), 'opencode-go/kimi-k3.1-pro');
+t('DS-1038 an endpoint model in capitals fails loading', /has value "OpenCode-Go\/kimi"/.test(loadError(wmWith(['config', 'OpenCode-Go/kimi']))), true);
+t('DS-1038 a lever that is not a worker model lever may not name one', /has value "opencode-go\/kimi"/.test(loadError(valued(['a', 'opencode-go/kimi'], 'a'))), true);
+t('DS-1200 AC7 the registry loads with its first endpoint value, on the worker-model lever only',
+  Object.entries(REGISTRY).filter(([, l]) => l.values?.some((v) => v.includes('/'))).map(([n, l]) => `${n} ${l.values.filter((v) => v.includes('/'))}`).join(' | '), 'worker-model opencode-go/kimi-k3.1-pro');
 
 // Question handling: three arms, batched the baseline, on trial.
 const qh = lever('question-handling');

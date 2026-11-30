@@ -576,7 +576,7 @@ const gr = here('record', 'iota', 'I-1', 'answer', call323);
 const i1q = queueOf('iota').tickets['I-1'];
 const ghLog = readFileSync(GH_LOG, 'utf8');
 t('DS-323 AC2 the answer is posted on the PR', `${gr.code} ${ghLog.includes('pr comment 71 --repo acme/iota --body') && ghLog.includes(`> ${call323}`)}`, '0 true');
-t('DS-323 AC2 it is kept in the briefing for the next worker', `${JSON.stringify(answers().at(-1).args)} ${readFileSync(join(env.HOME, '.desk-autopilot', 'acme__iota', 'briefings', 'I-1.md'), 'utf8').includes(call323)}`, `${JSON.stringify(['I-1', '--all', call323])} true`);
+t('DS-323 AC2 it is kept in the briefing for the next worker, as the person\'s ruling (issue-1801)', `${JSON.stringify(answers().at(-1).args)} ${readFileSync(join(env.HOME, '.desk-autopilot', 'acme__iota', 'briefings', 'I-1.md'), 'utf8').includes(call323)}`, `${JSON.stringify(['I-1', '--all', '--decision', call323])} true`);
 t('DS-323 AC2 and requeued for a worker on the PR, carrying the call', `${i1q.state} ${i1q.fix?.kind} ${i1q.fix?.pr} ${i1q.fix?.head} ${i1q.fix?.answer === call323}`, 'triaged gaps 71 h71 true');
 const { fixBrief, fixTask } = await import('../desk/bin/fix-tries.mjs');
 t('DS-323 AC2 the fix worker\'s briefing quotes the call, and its task is to carry it out', `${fixBrief(i1q).includes(`> ${call323}`)} ${/carry out the person's call on the review gaps of PR #71/.test(fixTask(i1q))} ${/leave the PR in draft/.test(fixTask(i1q))}`, 'true true true');
@@ -2138,7 +2138,7 @@ const sigmaQ = () => readFileSync(join(env.DESK_HOME, 'repos', 'acme__sigma', 'q
 const sgItems = () => N.collect({ word: 'sigma' }).items;
 const verbs = (k) => sgItems().find((i) => i.t.key === k)?.actions.map((a) => a[0]).join();
 t('DS-399 AC1 a lane D session item with its worktree offers resume beside open and not-now', `${sgItems().find((i) => i.t.key === 'S-1')?.kind} ${verbs('S-1')}`, 'session open,resume,done,drop,not-now');
-t('DS-399 AC1 the list line says what resume does', here('list', 'sigma').out.split('\n').some((l) => l.startsWith('sigma S-1 session') && l.includes('2. resume (once its step is done, resume "<what you did>" hands it back to a worker that starts at self-review)')), true);
+t('DS-399 AC1 the list line says what resume does', here('list', 'sigma').out.split('\n').some((l) => l.startsWith('sigma S-1 session') && l.includes('2. resume (once its step is done, resume "<what you did>" hands it back to a worker that starts at self-review, or from the beginning if nothing was built yet)')), true);
 t('DS-399 a lane C park no worker ever worked has no worktree to start in, so no resume', verbs('S-2'), 'open,done,drop,not-now');
 t('DS-399 a park on a step no worker is allowed is not offered resume, worktree or not', verbs('S-4'), 'open,done,drop,not-now');
 const sgBefore = sigmaQ();
@@ -2167,6 +2167,22 @@ const sgC = N.record({ word: 'sigma', ticket: 'S-5', action: 'resume', text: 'pl
 const s5 = queueOf('sigma').tickets['S-5'];
 t('DS-399 a lane C ticket handed back goes on as lane B, so a later requeue or park treats it as a worker\'s', `${sgC.ok} ${s5.state} ${s5.lane} ${BSs.needsSession(s5)}`, 'true triaged B false');
 t('DS-399 its handoff briefing still names the lane it was', H.readHandoff(sigmaState, 'S-5').data?.lane.startsWith('C, handed back'), true);
+
+// ---- DS-1198: a lane C park asked before anything was built is requeued from the start, not handed
+// back at self-review, and resume's line says so.
+{
+  const uWt = join(T, 'ds1198-wt');
+  spawnSync('git', ['init', '-q', '-b', 'fix/U-1', uWt]);
+  spawnSync('git', ['-C', uWt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'x']);
+  put('ds1198', { port: 5410, beat: 1, supervised: true, tickets: {
+    'U-1': { ...parked('C', 30, 'lane C: agree a 3-PR split before building. Not reached: implement, verify, self-review, PR'), branch: 'fix/U-1', worktree: uWt },
+  } });
+  const uRes = N.record({ word: 'ds1198', ticket: 'U-1', action: 'resume', text: 'split agreed: three PRs' });
+  const u1 = queueOf('ds1198').tickets['U-1'];
+  t('DS-1198 AC1 resume on a park asked before the build requeues it from the start', `${uRes.ok} ${u1.state} ${u1.handoff_stage ?? null} ${u1.handoff ?? null} ${u1.lane}`, 'true triaged null null B');
+  t('DS-1198 AC3 the line says it starts from the beginning, not at self-review', `${/nothing was built yet, so it was sent back to a worker that starts from the beginning/.test(uRes.line)} ${/starts at self-review/.test(uRes.line)}`, 'true false');
+  t('DS-1198 AC1 the answer is in its briefing', readFileSync(join(env.HOME, '.desk-autopilot', 'acme__ds1198', 'briefings', 'U-1.md'), 'utf8').includes('split agreed: three PRs'), true);
+}
 
 // ---- DS-566: approving a step a park says no worker can run makes a session item naming it, never a
 // requeue; done on it sends the ticket back to a worker with the step recorded done. VPL-759's shape.
@@ -2271,6 +2287,18 @@ t('DS-965 AC1 it names the base, the fetch failure and what clears it', bs965[0]
 t('DS-965 AC1 the list prints it', here('list', 'rho808').out.split('\n').some((l) => l.startsWith('rho808 base-sync base-sync')), true);
 put('rho808', { port: 3832, beat: 1, supervised: true, batch: { base: 'feat/x' }, tickets: { 'R-1': { state: 'triaged', lane: 'A' } } });
 t('DS-965 AC2 once a pass clears the record the item is gone', N.collect({ word: 'rho808' }).items.length, 0);
+// ---- DS-1186 AC4: a conflict whose fix tries are spent, while that holds every spawn, is the same one
+// item for the batch, naming the conflicting files.
+const why1186 = 'merging main into feat/x conflicts, nothing pushed. Conflicting files: src/a.ts, src/b.ts. Still in conflict after 2 fix tries; the last try parked: x: resolve it by hand in /wt/base-feat-x and push';
+put('rho808', { port: 3832, beat: 1, supervised: true, batch: { base: 'feat/x', base_sync_stuck: { since: minsAgo(5), base: 'feat/x', source: 'main', behind: 4, frozen: 2, why: why1186, path: '/wt/base-feat-x' } }, tickets: { 'R-1': { state: 'triaged', lane: 'A' } } });
+const bs1186 = N.collect({ word: 'rho808' }).items;
+t('DS-1186 AC4 one base-sync item for the batch', bs1186.map((i) => `${i.t.key} ${i.kind}`).join(), 'base-sync base-sync');
+t('DS-1186 AC4 it names the conflicting files', bs1186[0]?.need.includes('Conflicting files: src/a.ts, src/b.ts'), true);
+put('rho808', { port: 3832, beat: 1, supervised: true, batch: { base: 'feat/x', base_sync_stuck: { since: minsAgo(5), base: 'feat/x', source: 'main', behind: 4, frozen: 0, holds: false, why: why1186, path: '/wt/base-feat-x' } }, tickets: { 'R-1': { state: 'triaged', lane: 'A' } } });
+const free1186 = N.collect({ word: 'rho808' }).items;
+t('DS-1186 AC4 one that holds no spawn is still one item, saying nothing is frozen', `${free1186.length} ${free1186[0]?.need.includes('spawning carries on from it as it stands')} ${free1186[0]?.need.includes('frozen until')}`, '1 true false');
+put('rho808', { port: 3832, beat: 1, supervised: true, batch: { base: 'feat/x' }, tickets: { 'R-1': { state: 'triaged', lane: 'A' } } });
+t('DS-1186 AC5 once the base syncs and a pass clears the record, the item is gone', N.collect({ word: 'rho808' }).items.length, 0);
 // ---- DS-1034: a base conflict fix whose worker could not be started in 3 tries is one item for the
 // batch, naming it, the files and the last reason.
 const start1034 = (failed) => ({ tries: [], running: null, port: null, start: { try: 1, files: ['a.txt', 'b.txt'], since: minsAgo(30), passes: 4, failed, why: 'failed its spawn: spawn refused: no seat' } });
@@ -3063,6 +3091,41 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('DS-811 AC4 and its item leaves the list', items().some((i) => i.t.key === 'unpromoted:DS-708:DS-695'), false);
 }
 
+// DS-1102: a promotion PR that conflicts with its base or fails a check does not answer the promote
+// question, whether the pass recorded it so or promote found it so; one that is clean and green does.
+{
+  const BASE = 'feat/DS-631-levers-auto-trial-adopt';
+  const heldOn = (b, more = {}) => ({ state: 'parked', lane: 'A', held_by: b, held_outside: b, park: { question: `held by orchestrator: blocked by ${b} — starts once ${b} is Done and on the base`, since: minsAgo(3000) },
+    unpromoted: { [b]: { branch: BASE, pr: null, state: 'none', since: minsAgo(48 * 60), ...more } } });
+  put('ds1102', { port: 5102, beat: 1, supervised: true, pattern: 'DS-[0-9]+', tickets: {
+    'DS-901': heldOn('DS-801', { pr: 1697, state: 'conflicting', promote: 1697 }),
+    'DS-902': heldOn('DS-802', { pr: 1697, state: 'red', failing: ['tests'], promote: 1697 }),
+    'DS-903': heldOn('DS-803'), 'DS-904': heldOn('DS-804'), 'DS-905': heldOn('DS-805'),
+  } });
+  const items = () => N.collect({ word: 'ds1102' }).items;
+  const need = (k) => items().find((i) => i.t.key === k)?.need ?? '';
+  t('DS-1102 AC1 a promotion PR recorded in conflict stays listed, naming the conflict',
+    /Promotion PR #1697, feat\/DS-631-levers-auto-trial-adopt into main, is in conflict with its base, and DS-901 waits until it merges\./.test(need('unpromoted:DS-901:DS-801')), true);
+  t('DS-1102 AC2 a promotion PR recorded red stays listed, naming the failed check',
+    /Promotion PR #1697, feat\/DS-631-levers-auto-trial-adopt into main, is red with tests failing, and DS-902 waits until it merges\./.test(need('unpromoted:DS-902:DS-802')), true);
+  const promoteOn = (ticket, pr) => {
+    writeFileSync(join(GH_PRS, 'list-open.json'), JSON.stringify([{ number: 1697, isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', statusCheckRollup: [], ...pr }]));
+    try { return N.record({ word: 'ds1102', ticket, action: 'promote' }); } finally { rmSync(join(GH_PRS, 'list-open.json')); }
+  };
+  const rec = (k, b) => queueOf('ds1102').tickets[k].unpromoted[b];
+  const c = promoteOn('unpromoted:DS-903:DS-803', { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' });
+  t('DS-1102 AC1 promote naming an open PR that conflicts records it so, and says the item stays',
+    `${c.ok} ${rec('DS-903', 'DS-803').state} ${/is already open, and in conflict with its base; DS-903 stays held behind DS-803 until it merges, and this item stays until it merges cleanly into main\./.test(c.line)}`, 'true conflicting true');
+  t('DS-1102 AC1 and its item stays listed, naming the conflict', /is in conflict with its base, and DS-903 waits/.test(need('unpromoted:DS-903:DS-803')), true);
+  const red = promoteOn('unpromoted:DS-904:DS-804', { isDraft: true, statusCheckRollup: [{ name: 'tests', status: 'COMPLETED', conclusion: 'FAILURE' }, { name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS' }] });
+  t('DS-1102 AC2 promote naming a draft that fails a check records it red with that check, not as a draft',
+    `${red.ok} ${rec('DS-904', 'DS-804').state} ${JSON.stringify(rec('DS-904', 'DS-804').failing)} ${/and red with tests failing; .* this item stays until it is green\./.test(red.line)}`, 'true red ["tests"] true');
+  t('DS-1102 AC2 and its item stays listed, naming the failed check', /is red with tests failing, and DS-904 waits/.test(need('unpromoted:DS-904:DS-804')), true);
+  const ok = promoteOn('unpromoted:DS-905:DS-805', { statusCheckRollup: [{ name: 'tests', status: 'COMPLETED', conclusion: 'SUCCESS' }] });
+  t('DS-1102 AC3 promote naming a clean, green PR records it open and answered, as before',
+    `${ok.ok} ${rec('DS-905', 'DS-805').state} ${rec('DS-905', 'DS-805').failing ?? null} ${items().some((i) => i.t.key === 'unpromoted:DS-905:DS-805')}`, 'true open null false');
+}
+
 // A hold on a ticket dropped from the batch (dropped_link), a blocker in this batch closed as
 // Won't Do with its PR unmerged (wont_do_link) and two tickets linked as blocking each other (cycle_link)
 // are each one triage item, and the ticket held behind the dropped one is not listed again.
@@ -3722,6 +3785,27 @@ const keysIn = (name) => N.collect({ word: name }).items.map((i) => i.t.key);
   t('DS-601 an answer with no text is refused', `${N.record({ word: 'moved', ticket: 'M-1', action: 'answer', text: ' ' }).ok} ${brief('M-1') === b1}`, 'false true');
 }
 
+// issue-1724: an answer or resume on a park a pass settles by its clears-when check is recorded and
+// requeued, never left parked behind a check only the answered worker can turn green.
+{
+  const cw = { kind: 'checks-pass', pr: 1144, checks: ['Backend tests'] };
+  const onCheck = (m) => ({ state: 'parked', lane: 'A', park: { question: 'Do you sign off call script v37?', since: minsAgo(m), clears_when: cw } });
+  put('cw', { port: 3724, beat: 1, supervised: true, tickets: { 'W-1': onCheck(60), 'W-2': onCheck(60), 'W-3': onCheck(60) } });
+  const st = (k) => queueOf('cw').tickets[k];
+  const before = answers().length;
+  const r1 = N.record({ word: 'cw', ticket: 'W-1', action: 'resume', text: 'signed off: approved_by Avi' });
+  t('issue-1724 AC1 a resume on a clears-when park goes through answer.mjs and requeues it',
+    `${r1.ok} ${st('W-1').state} ${st('W-1').park} ${answers().length - before} ${answers().at(-1)?.args?.[0]}`, 'true triaged null 1 W-1');
+  t('issue-1724 AC3 its line says it was requeued, not "no longer waiting on you"',
+    `${/answer recorded and requeued/.test(r1.line)} ${/no longer waiting on you/.test(r1.line)}`, 'true false');
+  const r2 = N.record({ word: 'cw', ticket: 'W-2', action: 'answer', text: 'yes, sign it off' });
+  t('issue-1724 AC1 an answer is recorded and requeued the same way', `${r2.ok} ${st('W-2').state}`, 'true triaged');
+  const r3 = N.record({ word: 'cw', ticket: 'W-3', action: 'answer', text: 'not now' });
+  t('issue-1724 a not-now is no answer: it stays parked on its check', `${r3.ok && /requeued/.test(r3.line)} ${st('W-3').state}`, 'false parked');
+  t('issue-1724 AC3 its line says it stays parked on its check, not "no longer waiting on you"',
+    `${/stays parked on .*Backend tests/.test(r3.line)} ${/no longer waiting on you/.test(r3.line)}`, 'true false');
+}
+
 // DS-609: a file an answer names is copied into the ticket's fixtures before the requeue.
 {
   const { openSync, ftruncateSync, closeSync } = await import('node:fs');
@@ -4282,6 +4366,26 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('#756 no PR held now, no item: a merged one, or one green at the head its hold read', N.collect({ word: 'green756' }).items.filter((i) => i.kind === 'base-red').length, 0);
 }
 
+// ---- DS-1184 AC5: a feature base with no CI on its head is one item, while the driver's record is current
+{
+  const noCi = (word, port, rec) => {
+    put(word, { port, beat: 1, batch: { base: 'feat/x' }, tickets: { 'N-1': { state: 'running', lane: 'A', stage: '3/9' } } });
+    if (rec) writeFileSync(join(env.HOME, '.desk-autopilot', `acme__${word}`, 'base-no-ci.json'), JSON.stringify(rec));
+    return N.collect({ word }).items.filter((i) => i.kind === 'base-no-ci');
+  };
+  const since = minsAgo(45);
+  const rec = { branch: 'feat/x', sha: 'c'.repeat(40), since, checks: ['base tests / tests'], at: minsAgo(1) };
+  const s = noCi('noci1184', 4184, rec);
+  t('DS-1184 AC5 one item for the feature base', s.map((i) => i.t.key).join(), 'base-no-ci:feat/x');
+  t('DS-1184 AC5 its need names the head, the base check and since when', s[0]?.need,
+    `feat/x has no CI on its head cccccccccccc: no run of "base tests / tests" since ${dayAndTime(since)}, so the merge driver cannot tell whether it is red. Check the workflow that runs on pushes to feat/x (§4 Base checks names its check), then say done`);
+  t('DS-1184 AC5 it is aged from when the head was first read', s[0]?.since, Date.parse(since));
+  t('DS-1184 a stale record, one for another base, or none, is no item',
+    [noCi('noci1184b', 4185, { ...rec, at: minsAgo(40) }), noCi('noci1184c', 4186, { ...rec, branch: 'feat/y' }), noCi('noci1184d', 4187, null)].map((x) => x.length).join(), '0,0,0');
+  const done = N.record({ word: 'noci1184', ticket: 'base-no-ci:feat/x', action: 'done' });
+  t('DS-1184 done records nothing and says what clears it', `${done.ok} ${done.line.includes('this item goes once its head has a run')} ${noCi('noci1184', 4184, rec).length}`, 'true true 1');
+}
+
 // ---- DS-959 AC9: the end of the lease trial is one machine item, whose answer sets lease-kinds
 {
   const DAY = 86_400_000;
@@ -4427,6 +4531,48 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('the standing batch lists a session an archived batch handed it', c[0]?.need, '1 cloud session has finished in cloud1311 and is still open: archive it in claude.ai/code: cloud1311-ticket-E-1 https://claude.ai/code/session_e');
   N.record({ word: 'cloud1311', ticket: c[0].t.key, action: 'done' });
   t('and its done takes it off the handed list', `${items().length} ${JSON.parse(readFileSync(join(state, 'cloud-archived.json'), 'utf8')).pending.length}`, '0 0');
+
+  // issue-1743 (comment): not-now and drop mark sessions, not the regrouped item.
+  const handed = (id, at) => ({ key: `E-${id}`, session: `session_e${id}`, name: `cloud1311-ticket-E-${id}`, url: `https://claude.ai/code/session_e${id}?from=cli`, at: minsAgo(at) });
+  const hand = (...rows) => putArchived((f) => ({ ...f, pending: [...(f.pending ?? []), ...rows] }));
+  const named = () => (items()[0]?.sessions ?? []).join();
+  const readKeptOf = () => new Map((JSON.parse(readFileSync(archivedFile, 'utf8')).kept ?? []).map((k) => [k.session, k]));
+  hand(handed(2, 9), handed(3, 8));
+  const off1743 = N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'not-now' });
+  t('issue-1743 not-now on an archive item puts it off and marks each session it named', `${off1743.ok} ${items().length} ${[...readKeptOf().values()].map((k) => `${k.session}:${k.mark}`).join()}`, 'true 0 session_e2:not-now,session_e3:not-now');
+  hand(handed(4, 7));
+  t('issue-1743 a session joining regroups the item without bringing back the sessions put off', named(), 'session_e4');
+  hand(handed(5, 6));
+  const shown1743 = items()[0].t.key;
+  hand(handed(6, 5));
+  t('issue-1743 the item lists the three unmarked sessions under a new key', `${named()} ${items()[0].t.key === shown1743}`, 'session_e4,session_e5,session_e6 false');
+  t('issue-1743 it offers drop beside done and not-now', items()[0].actions.map((a) => a[0]).join(), 'done,not-now,drop');
+  const none1743 = N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'drop', text: 'session_zz' });
+  t('issue-1743 a drop naming no session the item lists is refused, and records nothing', `${none1743.ok} ${none1743.line.includes('"session_zz" is none of them')} ${named()}`, 'false true session_e4,session_e5,session_e6');
+  // Dropped by its URL on the key shown before E-6 joined: a drop names one session, so the stale key still finds it.
+  const drop1743 = here('record', 'cloud1311', shown1743, 'drop', 'https://claude.ai/code/session_e5?from=cli');
+  t('issue-1743 drop <session> on a key since regrouped takes that one session off, and the rest stay', `${drop1743.code} ${drop1743.out.trim()} | ${named()}`,
+    `0 cloud1311 ${shown1743}: dropped cloud1311-ticket-E-5 (session_e5) as still live: it is not listed again unless it is listed for a new reason. 2 sessions stay on the item, under a new key. | session_e4,session_e6`);
+  t('issue-1743 the drop is kept as a live mark on its session', readKeptOf().get('session_e5')?.mark, 'live');
+  N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'drop', text: 'cloud1311-ticket-E-6' });
+  t('issue-1743 drop also takes the session by its name', named(), 'session_e4');
+  // E-2, put off as abandoned, pushes after it was recorded abandoned: a new reason lists it again.
+  putArchived((f) => ({ ...f, ended: [...(f.ended ?? []), { key: 'E-2', session: 'session_e2', url: 'https://claude.ai/code/session_e2?from=cli', branch: 'feat/e-2', head: 'f'.repeat(40), at: minsAgo(9), via: 'abandoned', pushed_at: minsAgo(1) }] }));
+  t('issue-1743 a marked session listed for a new reason comes back', named(), 'session_e2,session_e4');
+  N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'done' });
+  t('issue-1743 done records them archived and clears their marks', `${items().length} ${readKeptOf().has('session_e2')} ${readKeptOf().has('session_e3')}`, '0 false true');
+  // Two sessions of one ticket share its key and name: a drop by either names both, so it is refused
+  // naming each by id and URL, and a drop by id still takes the one it names.
+  const twin = (s, at) => ({ key: 'E-7', session: `session_e7${s}`, name: 'cloud1311-ticket-E-7', url: `https://claude.ai/code/session_e7${s}?from=cli`, at: minsAgo(at) });
+  hand(twin('a', 4), twin('b', 3));
+  const both1743 = N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'drop', text: 'E-7' });
+  t('issue-1743 a drop by a ticket key two listed sessions share is refused, naming each id and URL, and records nothing',
+    `${both1743.ok} ${both1743.line.includes('"E-7" names 2 sessions it lists (session_e7a https://claude.ai/code/session_e7a?from=cli; session_e7b https://claude.ai/code/session_e7b?from=cli)')} ${readKeptOf().has('session_e7a')} ${named()}`,
+    'false true false session_e7a,session_e7b');
+  t('issue-1743 so is a drop by the name they share', N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'drop', text: 'cloud1311-ticket-E-7' }).ok, false);
+  N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'drop', text: 'session_e7b' });
+  t('issue-1743 a drop by one of their session ids takes that one alone', `${named()} ${readKeptOf().get('session_e7b')?.mark}`, 'session_e7a live');
+  N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'done' });
 }
 
 // ---- DS-896: a ticket's blockers, read by desk-q, needs-you and queue.mjs watch from one helper, in the
@@ -4547,6 +4693,56 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('its latency runs from the park', Math.abs(ask?.answered?.latency_s - 90 * 60) < 120, true);
   t('the line says nothing of the ledger when it was written', `${!!ask?.answered} ${k.line.includes('ask ledger')}`, 'true false');
   t('a repo whose ledger lever is off gets no ask from it', `${u.ok} ${existsSync(ledgerPaths(repoDir('unasked')).events)} ${!!ask?.answered}`, 'true false true');
+}
+
+// ---- DS-1063: the person-use mode held past person-use-max-h is one item for the repo
+{
+  const lifted = { on: true, since: minsAgo(150), calm_since: null, gb: 14, cpu: 2, floor: 1, lifted: true, max_h: 2, why: 'keyboard or mouse input 40 s ago, within person-idle-min 5' };
+  put('pu1063', { port: 5930, beat: 1, supervised: true, batch: { person_use: lifted }, tickets: { 'P-1': { state: 'triaged', lane: 'A' } } });
+  put('pu1063b', { port: 5931, beat: 1, supervised: true, batch: { person_use: { ...lifted, since: minsAgo(30), lifted: undefined, max_h: undefined } }, tickets: { 'P-1': { state: 'triaged', lane: 'A' } } });
+  const holds = (w, now = NOW) => N.collect({ word: w, now }).items.filter((i) => i.kind === 'person-use-hold');
+  // This process read the machine profile once, before this block, so the row is set on that read.
+  const { machineProfile } = await import('../desk/bin/desk-env.mjs');
+  const sizing = machineProfile().sizing;
+  sizing['person-use'] = { value: 'on', why: 'x' };
+  const h = holds('pu1063');
+  const shown = loadRepos().find((r) => r.slug === 'acme__pu1063').repo;
+  t('DS-1063 AC2 one item names the repo, the hours held and the reason', `${h.length} ${h[0]?.need.split(', so desk')[0]} ${h[0]?.need.includes('keyboard or mouse input 40 s ago')}`,
+    `1 "you're using this computer" held ${shown}'s local cap at 1 for 2.5 h, past person-use-max-h 2 true`);
+  t('DS-1063 AC2 it offers the baseline rows and person-use=off', ['desk-env machine set person-baseline-gb=<GB> person-baseline-cpu=<cores>', 'desk-env machine set person-use=off'].every((c) => h[0]?.need.includes(c)), true);
+  t('DS-1063 AC4 a mode on for less than person-use-max-h raises no item', holds('pu1063b').length, 0);
+  const counted = () => N.leftText({ repos: loadRepos() }).match(/^desk-q counts (\d+) /)?.[1];
+  const one = counted();
+  const pq = join(env.DESK_HOME, 'repos', 'acme__pu1063', 'batches', 'PU-2', 'queue.json');
+  mkdirSync(dirname(pq), { recursive: true });
+  mkdirSync(join(env.HOME, '.desk-autopilot', 'acme__pu1063', 'batches', 'PU-2'), { recursive: true });
+  // The named batch went on at a later pass than the standing one, so its record has its own since.
+  writeFileSync(pq, JSON.stringify({ version: 1, batch: 'pu2-batch', concurrency: 1, person_use: { ...lifted, since: minsAgo(140) }, tickets: {} }));
+  t('DS-1063 two lifted batches of one repo: one item, counted once in left',
+    `${N.needsCount(loadRepos().find((r) => r.slug === 'acme__pu1063' && !r.batch)).items.some((s) => s.item.kind === 'person-use-hold')} ${holds('pu1063').length} ${counted() === one}`, 'true 1 true');
+  const done = N.record({ word: 'pu1063', ticket: 'person-use-hold', action: 'done' });
+  t('DS-1063 done records nothing and says what clears it', `${done.ok} ${/once it is off; done records nothing/.test(done.line)} ${holds('pu1063').length}`, 'true true 1');
+  delete sizing['person-use'];
+  t('DS-1063 with person-use off on this machine, a stale lifted record raises nothing', holds('pu1063').length, 0);
+  sizing['person-use'] = { value: 'on', why: 'x' };
+  const putOff = (w) => Number(N.leftText({ word: w, repos: loadRepos() }).match(/ (\d+) put off with not-now/)?.[1] ?? 0);
+  const off = putOff('pu1063');
+  N.record({ word: 'pu1063:PU-2', ticket: 'person-use-hold', action: 'not-now' });
+  t('DS-1063 not-now in the named batch holds while the hours tick on, there and in the repo\'s list, and left counts it put off once',
+    `${holds('pu1063', NOW + 30 * 60000).length} ${holds('pu1063:PU-2', NOW + 30 * 60000).length} ${Number(counted()) === Number(one) - 1} ${putOff('pu1063') - off}`, '0 0 true 1');
+  // The reverse: not-now in the repo's list, whose record is the standing batch's, holds in the named batch.
+  const pv = { ...lifted, since: minsAgo(160) };
+  put('pv1063', { port: 5932, beat: 1, supervised: true, batch: { person_use: pv }, tickets: { 'P-1': { state: 'triaged', lane: 'A' } } });
+  const vq = join(env.DESK_HOME, 'repos', 'acme__pv1063', 'batches', 'PV-3', 'queue.json');
+  mkdirSync(dirname(vq), { recursive: true });
+  mkdirSync(join(env.HOME, '.desk-autopilot', 'acme__pv1063', 'batches', 'PV-3'), { recursive: true });
+  writeFileSync(vq, JSON.stringify({ version: 1, batch: 'pv3-batch', concurrency: 1, person_use: { ...pv, since: minsAgo(140) }, tickets: {} }));
+  const pvOff = putOff('pv1063');
+  t('DS-1063 the repo with two batches of different since lists the hold in both scopes', `${holds('pv1063').length} ${holds('pv1063:PV-3').length}`, '1 1');
+  N.record({ word: 'pv1063', ticket: 'person-use-hold', action: 'not-now' });
+  t('DS-1063 not-now in the repo\'s list holds in its named batch, put off once',
+    `${holds('pv1063').length} ${holds('pv1063:PV-3').length} ${putOff('pv1063') - pvOff}`, '0 0 1');
+  delete sizing['person-use'];
 }
 
 // ---- DS-929 AC1: every in-process collect and refresh above ran on injected repos and reads, and started

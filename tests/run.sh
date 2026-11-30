@@ -175,7 +175,7 @@ show_failure() { why_failed "$1" "$2"; printf '%s\n' "$why" | grep -v '^failed$'
 # --record reads. A budget is checked against the last run's CPU, so a retry does not double it.
 report() { o="$OUT/$1.out"; read -r rc took cpu runs rc1 last <"$OUT/$1.done"
   printf '\n== %s\n' "${lab[$1]}"
-  grep -E "checks passed|^SKIP" "$o"; checks_in "$o"
+  grep -E "checks passed|^SKIP|^warning: " "$o"; checks_in "$o"
   total=$((total + c)); echo "ok: $c"; echo "took: $took s"; echo "cpu: $(secs "$cpu") s"
   cpu_all=$((cpu_all + cpu)); ran="$ran${ran:+,}\"${name[$1]}\""
   [ "${kind[$1]}" = hook ] || { dsec="$dsec${dsec:+,}\"${name[$1]}\":$took"; dcpu="$dcpu${dcpu:+,}\"${name[$1]}\":$(secs "$cpu")"; }

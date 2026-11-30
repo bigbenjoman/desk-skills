@@ -240,11 +240,19 @@ settle
 mark; echo "requeue X" > "$T/claude.mode"
 queue '{"X":{"key":"X","state":"failed","lane":"A"}}'
 verdict '{"status":"show_person","code":11,"message":"x","waiting":["X: FAILED — requeue it"],"parked":[],"notify":true,"push":[]}'
+out=$(tick); settle
+# The requeue did not hold: X is failed again in the queue the next pass reads.
+queue '{"X":{"key":"X","state":"failed","lane":"A"}}'
+out=$(tick)
+check "a line the last session settled and the next pass lists again, its ticket's state unchanged, is handed on, no new session" '[ "$(calls)" = 1 ] && handed | grep -q "^X|the decider settled it, but the next pass still lists it$"'
+mark; rm -f "$T/state/handed.json"; echo "requeue Y" > "$T/claude.mode"
+queue '{"Y":{"key":"Y","state":"failed","lane":"A"}}'
+verdict '{"status":"show_person","code":11,"message":"x","waiting":["Y: FAILED — requeue it"],"parked":[],"notify":true,"push":[]}'
 out=$(tick); settle; out=$(tick)
-check "a line the last session settled and the next pass lists again is handed on, no new session" '[ "$(calls)" = 1 ] && handed | grep -q "^X|the decider settled it, but the next pass still lists it$"'
+check "DS-1096 AC3: one the last session settled whose ticket's state has changed is not handed on, and starts no session" '[ "$(calls)" = 1 ] && [ -z "$(handed | grep "^Y|")" ] && grep -q "^decider: not handed on, the last session settled each and its ticket.s state has changed since: Y$" "$LOG"'
 
 # ---- a session with no result line hands its items on -----------------------------------------------
-mark
+mark; rm -f "$T/state/handed.json" "$T/state/handed-gone.json"
 queue '{"H":{"key":"H","state":"parked","lane":"A","park":{"question":"h?"}}}'
 verdict "$(parked H "h?")"; echo "none" > "$T/claude.mode"
 out=$(tick); settle; out=$(tick)
@@ -352,13 +360,13 @@ out=$(node "$B/answer.mjs" --taken J5 '{"question":"Merge as foundation, or spli
 check "DS-565: answer.mjs --taken refuses a park a session has claimed before it writes anything" '[ "$code" = 11 ] && grep -q "claimed by session s1" <<< "$out" && [ ! -e "$T/state/briefings/J5.md" ] && [ "$(takenof J5)" = none ] && [ "$(stateof J5)" = parked ]'
 check "DS-565: the decider prompt hands on a claimed park" 'grep -q "one a session has claimed" "$P"'
 
-# ---- DS-331: a done ticket's line is handed on without a session, and a reworded line keeps its id ---
+# ---- DS-331: a line handed on without a session, reworded, keeps its id ------------------------------
 mark; rm -f "$T/state/handed.json"; echo "hand" > "$T/claude.mode"
 waits(){ printf '{"status":"show_person","code":11,"message":"x","waiting":%s,"parked":[],"notify":true,"push":[]}' "$1"; }
-queue '{"V":{"key":"V","state":"done","lane":"A","result":{"pr":7}}}'
+queue '{"V":{"key":"V","state":"running","lane":"A"}}'
 verdict "$(waits '["V: DRAFT — PR #7 stays draft: check ci has not reported. Look at it"]')"
 out=$(tick)
-check "DS-331 AC1: a done ticket's DRAFT line is handed on without a session" '[ "$(calls)" = 0 ] && handed | grep -q "^V|V is done, and the decider can only requeue"'
+check "DS-1092 AC1: a running worker's line starts no session, and the tick log says it is a running worker" '[ "$(calls)" = 0 ] && handed | grep -q "^V|V'"'"'s worker is running" && grep -q "^decider: handed to the digest without a session: V (V'"'"'s worker is running" "$LOG"'
 entry(){ node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(Object.values(r).filter((h) => h.ticket === process.argv[2]).map((h) => `${h.id}|${h.at}`).join(" "))' "$T/state/handed.json" "$1"; }
 v1=$(entry V); sleep 1
 verdict "$(waits '["V: DRAFT — PR #7 stays draft: check ci is failure. Look at it"]')"
@@ -380,6 +388,25 @@ out=$(tick); settle; out=$(tick)
 verdict "$(waits '["W: DRAFT — PR #9 stays draft: check ci is in_progress. Look at it"]')"
 out=$(tick)
 check "DS-331 AC2: a line handed on by a session, reworded, starts no second session and shows its latest text" '[ "$(calls)" = 1 ] && [ "$(handed | grep -c "^W|")" = 1 ] && questions | grep -q "^W|.*check ci is in_progress"'
+
+# ---- DS-1092: a running worker's line never reaches a session, and a done ticket's is dropped --------
+mark; rm -f "$T/state/handed.json"; echo "hand" > "$T/claude.mode"
+queue '{"R":{"key":"R","state":"running","lane":"A"},"P":{"key":"P","state":"parked","lane":"A","park":{"question":"p needs a fixture"}}}'
+verdict '{"status":"show_person","code":11,"message":"x","waiting":["R: worker running past its deadline with no progress for 46 min"],"parked":[{"key":"P","question":"p needs a fixture"}],"notify":true,"push":[]}'
+out=$(tick); settle
+RP=$(grep -l "p needs a fixture" "$T"/claude.args.* | head -1)
+check "DS-1092 AC2: with one running worker and one park, the session lists the park only" '[ "$(calls)" = 1 ] && [ -n "$RP" ] && grep -q "· P · parked · lane A: p needs a fixture$" "$RP" && ! grep -q "· R · " "$RP" && handed | grep -q "^R|R'"'"'s worker is running"'
+out=$(tick)
+mark; rm -f "$T/state/handed.json"
+queue '{"X":{"key":"X","state":"done","lane":"A","result":{"pr":8}}}'
+XL='X: DRAFT — PR #8 stays draft: check ci has not reported. Look at it'
+verdict "$(waits "[\"$XL\"]")"
+node --input-type=module -e "import { deciderItems, presort, handItems } from '$B/decider.mjs'; const items = deciderItems({ waiting: [process.argv[1]] }, { tickets: { X: { key: 'X', state: 'running' } } }); handItems('$T/state', presort(items).hand);" "$XL"
+check "DS-1092 AC3: (setup) X's line was handed on while it ran" 'handed | grep -q "^X|"'
+out=$(tick)
+check "DS-1092 AC3: once X is done its line is dropped: no session, not handed on, off the digest" '[ "$(calls)" = 0 ] && [ -z "$(handed | grep "^X|")" ] && grep -q "^decider: taken off the digest, each ticket is done: X$" "$LOG"'
+out=$(node --input-type=module -e "import { deciderItems, presort } from '$B/decider.mjs'; const r = presort(deciderItems({ waiting: [process.argv[1]] }, { tickets: { X: { key: 'X', state: 'done' } } })); console.log(r.drop.length, r.hand.length, r.ask.length);" "$XL")
+check "DS-1092 AC3: presort drops a done ticket's line" '[ "$out" = "1 0 0" ]'
 
 # ---- DS-334: a park asking again what its last requeue cleared is handed on -------------------------
 # Two of DS-313's real parks, a requeue apart: the same conflict, worded afresh.
@@ -599,6 +626,94 @@ for n in 24 25; do sync "$n"; out=$(tick); settle; done
 check "DS-809 AC2: handed on and unanswered, a new base head starts one new session, and later passes none" '[ "$(calls)" = 2 ] && [ "$(handed | grep -c "^base sync|")" = 1 ]'
 verdict '{"status":"nothing_yet","code":10,"message":"x","waiting":[],"parked":[],"notify":false,"push":[]}'
 
+# ---- DS-1096: a wait keys on its ticket, class and subject, and leaves a 24 h tombstone ---------------
+# Real lines from this repo's supervisor log; each "b" is the same wait reworded.
+L1='DS-1091: waits for DS-1073, a higher priority (§3b "Queue order: priority" soft: it is held, and shares desk/bin/pass.mjs)'
+L1B='DS-1091: held behind DS-1073 by the soft priority rule, as both change desk/bin/pass.mjs'
+L2='DS-1064: waits for DS-1050, a higher priority (§3b "Queue order: priority" soft: it is held, and shares desk/bin/desk-q.mjs)'
+L2B='DS-1064: waits for DS-1073, a higher priority (§3b "Queue order: priority" soft: it is held, and shares desk/bin/desk-q.mjs)'
+P3='DS-313: who rebases fix/DS-313-restart-driver-inherited-base? Rebasing onto origin/main (6d1deb6) conflicts with DS-306 (3bc33a7, a53865c, e2f5c2f) in tests/test_installed.sh and desk/bin/installed.mjs.'
+mkdir -p "$T/ds1096/briefings"
+cat > "$T/ds1096.mjs" <<EOF
+import { writeFileSync } from 'node:fs';
+import { deciderItems, presort, handItems, pruneHanded, readHanded, readGone, waitKey } from '$B/decider.mjs';
+const { L1, L1B, L2, L2B, P1, P2, P3 } = process.env;
+const S = '$T/ds1096';
+const q = { tickets: { 'DS-1091': { key: 'DS-1091', state: 'running' }, 'DS-1064': { key: 'DS-1064', state: 'running' } } };
+const item = (l) => deciderItems({ waiting: [l] }, q)[0];
+const park = (question) => deciderItems({ parked: [{ key: 'DS-313', question }] }, {})[0].id;
+const t0 = Date.parse('2026-11-29T08:00:00Z');
+const at = (h) => new Date(t0 + h * 3600e3);
+const out = [];
+out.push(item(L1).id === item(L1B).id, waitKey(L1) === waitKey(L1B), item(L2).id !== item(L2B).id,
+  item('DS-1043: PR #1632 waits on its screenshot upload').id === item('DS-1043: the screenshot upload for PR #1632 crashed twice').id,
+  park(P2) === park(P3), park(P2) !== park('DS-313: the spec for tests/test_pass.sh needs a fixture from DS-200 at 1a2b3c4'));
+const a = item(L1);
+const b = item(L1B);
+handItems(S, presort([a]).hand, at(0));
+pruneHanded(S, [], at(1));
+out.push(Object.keys(readHanded(S)).length, !!readGone(S)[a.id]);
+const r1 = pruneHanded(S, [b], at(2));
+const again = handItems(S, presort([b]).hand, at(2));
+const e1 = readHanded(S)[b.id];
+out.push(r1.back.map((e) => e.ticket + ':' + e.repeats).join(), again.length, e1.at === at(0).toISOString(), e1.text === L1B, e1.repeats, !readGone(S)[a.id]);
+pruneHanded(S, [], at(3));
+const r2 = pruneHanded(S, [a], at(28));
+const later = handItems(S, presort([a]).hand, at(28));
+out.push(r2.back.length, later.map((x) => x.repeats).join(), readHanded(S)[a.id].repeats, readHanded(S)[a.id].at === at(28).toISOString(), !readGone(S)[a.id]);
+pruneHanded(S, [], at(29));
+writeFileSync(S + '/briefings/DS-1091.md', '\n## Answer from the user (' + at(29.5).toISOString() + ')\n\nrun it first\n');
+const r3 = pruneHanded(S, [a], at(30));
+const answered = handItems(S, presort([a]).hand, at(30));
+out.push(r3.back.length, !readGone(S)[a.id], answered.length, answered[0]?.repeats ?? 0);
+const c = item(L2);
+handItems(S, presort([c]).hand, at(30));
+pruneHanded(S, [], at(31));
+const kept = !!readGone(S)[c.id];
+pruneHanded(S, [], at(31 + 7 * 24));
+out.push(kept, !readGone(S)[c.id]);
+out.push(item('DS-1091: waits for DS-1073, a higher priority').id === item('DS-1091: held behind DS-1073 by the priority rule').id,
+  item('DS-1091: waits for DS-1073, a higher priority').id !== item('DS-1091: waits for DS-1050, a higher priority').id,
+  item('BASE GATE: "exports report" in tests/acceptance.test.mjs is still skipped').id !== item('BASE GATE: "filters report" in tests/acceptance.test.mjs is still skipped').id);
+const d = item(L2B);
+writeFileSync(S + '/handed.json', JSON.stringify({ 'wait-old': { id: 'wait-old', ticket: d.ticket, kind: d.kind, text: d.text, why: 'w', at: at(40).toISOString() } }));
+const r4 = pruneHanded(S, [d], at(41));
+const rekeyed = handItems(S, presort([d]).hand, at(41));
+out.push(Object.keys(r4.kept).join() === d.id, readHanded(S)[d.id]?.at === at(40).toISOString(), rekeyed.length, !readGone(S)['wait-old']);
+// A failed base gate's lines on one promotion PR (base-gate.mjs, pass/base-gate.mjs): each red check and
+// the summary stay their own item, and a check line reworded keeps its id.
+const G = deciderItems({ waiting: ['BASE GATE: promotion PR #1700\'s required check "tests (1/6)" failed', 'BASE GATE: promotion PR #1700\'s required check "lint" failed',
+  'BASE GATE: failed on 2026-11-29T08:00:00Z, so promotion PR #1700 stays draft. Fix it on main: the gate runs again once main moves, or now with queue.mjs set-batch gate=null'] }, q).map((i) => i.id);
+out.push(new Set(G).size === 3, G[0] === item('BASE GATE: promotion PR #1700\'s required check "tests (1/6)" failed out of draft').id,
+  G[1] !== item('BASE GATE: promotion PR #1700\'s required check "Lint" failed').id);
+const ap = deciderItems({ parked: [{ key: 'DS-313', question: P2, ageing: 'parked 30 h, still waiting on answers/DS-313.txt' }] }, {})[0];
+writeFileSync(S + '/handed.json', JSON.stringify({ 'park-old': { id: 'park-old', ticket: 'DS-313', kind: 'parked', text: P2, why: 'w', at: at(50).toISOString() } }));
+const r5 = pruneHanded(S, [ap], at(51));
+const agedAgain = handItems(S, presort([ap]).hand, at(51));
+out.push(ap.text !== P2, Object.keys(r5.kept).join() === ap.id, readHanded(S)[ap.id]?.at === at(50).toISOString(), agedAgain.length);
+console.log(out.join(' '));
+EOF
+out=$(L1="$L1" L1B="$L1B" L2="$L2" L2B="$L2B" P1="$P1" P2="$P2" P3="$P3" node "$T/ds1096.mjs" 2>&1)
+check "DS-1096 AC1: a line or a park reworded around the same PR or terms keeps its id; another blocker gets another" '[ "$(cut -d" " -f1-6 <<< "$out")" = "true true true true true true" ]'
+check "DS-1096 AC1: a handed item the pass stops listing leaves the digest and leaves a tombstone" '[ "$(cut -d" " -f7-8 <<< "$out")" = "0 true" ]'
+check "DS-1096 AC1: listed again reworded within 24 hours, it is back on the digest, not handed on again, its time kept, its text the latest, its repeat count one" '[ "$(cut -d" " -f9-14 <<< "$out")" = "DS-1091:1 0 true true 1 true" ]'
+check "DS-1096 AC2: listed again past 24 hours, it is handed on afresh with its repeat count" '[ "$(cut -d" " -f15-19 <<< "$out")" = "0 2 2 true true" ]'
+check "DS-1096: answered since it was handed on, its tombstone holds nothing back and carries no count" '[ "$(cut -d" " -f20-23 <<< "$out")" = "0 true 1 0" ]'
+check "DS-1096: a tombstone is dropped after seven days" '[ "$(cut -d" " -f24-25 <<< "$out")" = "true true" ]'
+check "DS-1096 AC1: a wait naming one blocker keeps its id reworded; another blocker gets another; two held specs in one file stay two items" '[ "$(cut -d" " -f26-28 <<< "$out")" = "true true true" ]'
+check "DS-1096: an entry recorded under its old whole-text id takes the new id, keeps its time and is not handed on again" '[ "$(cut -d" " -f29-32 <<< "$out")" = "true true 0 true" ]'
+check "DS-1096: a failed base gate's red checks and its summary on one promotion PR stay apart; a check line reworded keeps its id; checks differing only in case stay apart" '[ "$(cut -d" " -f33-35 <<< "$out")" = "true true true" ]'
+check "DS-1095: an aged park whose entry predates its ageing marker takes the new id, keeps its time and is not handed on again" '[ "$(cut -d" " -f36-39 <<< "$out")" = "true true true 0" ]'
+mark; rm -f "$T/state/handed.json" "$T/state/handed-gone.json"
+queue '{"DS-1091":{"key":"DS-1091","state":"running","lane":"A"}}'
+verdict "$(waits "[\"$(sed 's/"/\\"/g' <<< "$L1")\"]")"; out=$(tick)
+verdict '{"status":"nothing_yet","code":10,"message":"x","waiting":[],"parked":[],"notify":false,"push":[]}'; out=$(tick)
+gone=$(handed | grep -c "^DS-1091|")
+verdict "$(waits "[\"$L1B\"]")"; out=$(tick)
+check "DS-1096 AC1: on the supervisor, the reworded wait is not handed on again, the tick says it is a repeat, and the digest shows its latest text" \
+  '[ "$gone" = 0 ] && [ "$(calls)" = 0 ] && [ "$(grep -c "^decider: handed to the digest without a session: DS-1091" "$LOG")" = 1 ] && grep -q "^decider: listed again within 24 h of leaving the digest, so not handed on again: DS-1091 (repeat 1)$" "$LOG" && questions | grep -q "^DS-1091|handed on|DS-1091: held behind DS-1073"'
+verdict '{"status":"nothing_yet","code":10,"message":"x","waiting":[],"parked":[],"notify":false,"push":[]}'; out=$(tick)
+
 # ---- the ask ledger: with the ledger lever on, a park handed to the decider is raised and presented by
 # it, the decider's take is its answer, and a park handed to the person without a session is raised only
 printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Phase 0 levers | `none` | `ledger` |\n' >> "$T/cfg/repos/acme__widgets/config.md"
@@ -628,7 +743,8 @@ check "ask ledger: a park listed again, still handed on, is not raised again" '[
 # A notifier that works, and a time zone where the clock reads noon (the arms push nothing 22:00 to
 # 08:00), or 23:00 for the quiet-hours case.
 printf '#!/bin/sh\nprintf "%%s|%%s\\n" "$2" "$3" >> "%s/notified"\nexit 0\n' "$T" > "$T/fakes/notify-send"; chmod +x "$T/fakes/notify-send"
-tz_at(){ local o=$(( $1 - 10#$(date -u +%H) )); [ "$o" -gt 12 ] && o=$((o - 24)); [ "$o" -lt -11 ] && o=$((o + 24)); if [ "$o" -ge 0 ]; then echo "Etc/GMT-$o"; else echo "Etc/GMT+$(( -o ))"; fi; }
+# shellcheck source=tz_at.sh
+. "$S/tz_at.sh"
 qtick(){ (cd "$T/repo" && TZ="$(tz_at "$1")" DESK_PLATFORM=linux node "$T/bin/supervisor.mjs" tick --foreground 2>&1); }
 arm(){ printf ',"levers":{"set":["question-handling"],"values":{"question-handling":"%s"},"at":"2026-10-28T00:00:00Z"}' "$1"; }
 cpark(){ printf '"%s":{"key":"%s","state":"parked","lane":"C","park":{"kind":"question","question":"%s: which of two layouts?","since":"2026-10-28T1%s:00:00Z"}%s}' "$1" "$1" "$1" "$2" "$3"; }

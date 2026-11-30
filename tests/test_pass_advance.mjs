@@ -12,6 +12,8 @@ import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
 import { saveAnswer } from '../desk/bin/briefing.mjs';
 import { answers } from '../desk/bin/decider.mjs';
+import { waitOnly } from '../desk/bin/worker-cost.mjs';
+import { nextWaits } from '../desk/bin/pass/deadlines.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -44,7 +46,7 @@ const READS = {
   'open-pr': '', 'suite-wait': null, 'build-park': null, 'merge-park': null, shots: [], 'same-pairs': [], cells: null, 'open-question': null,
   'settle-links': [], 'live-read': null, 'clears-when': { kind: 'none' }, register: { inputs: {}, status: 'new' }, recommends: null,
   'refuse-lease': false, lifted: false, 'exit-code': null, uncommitted: null, approval: { approve: null, missing: null }, 'pr-owner': null,
-  'pr-verdict': null, 'park-file': null, progress: PROGRESS, 'pr-conflict': null,
+  'pr-verdict': null, 'park-file': null, progress: PROGRESS, 'pr-conflict': null, 'move-login': null, 'step-label': null,
 };
 const WRITES = ['set', 'report', 'cloud', 'note', 'finding', 'hold', 'kill', 'park', 'upload', 'worker-head', 'done', 'park-links', 'keep-links', 'decisions', 'handoff', 'fail', 'keep-holds', 'usage-hold'];
 function drive(decide, s, answers = {}) {
@@ -272,6 +274,104 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
     j([lines(exited, 'stalled').length, exited.filter((a) => a.type === 'park' && /^wedged/.test(a.question)).length]), '[0,0]');
 }
 
+// A live worker whose only new output is waiting (heartbeats, desk-wait and with-lock.sh calls)
+// while its worktree runs a suite or waits on the test lock is not flagged NOT PROGRESSING.
+{
+  const beat = (secs) => ({ type: 'tool_progress', tool_use_id: `toolu_w-heartbeat-${secs / 30}`, tool_name: 'Bash', parent_tool_use_id: 'toolu_w', elapsed_time_seconds: secs, heartbeat: true });
+  const call = (id, command) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } });
+  const result = (id) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'still running' }] } });
+  const WAIT = '~/.claude/desk/bin/desk-wait.mjs /tmp/tasks/b1.output --max 540';
+  // A worker at `stage` whose last pass saw its log up to `before`, its progress `mins` minutes old.
+  const waiting = (key, after, { stage = '4/9', mins = 46, lockAware = true, before = [said(`AUTOPILOT_STAGE: ${stage}`)], fields = {} } = {}) => {
+    const log = logOf(key, `AUTOPILOT_STAGE: ${stage}`, [...before, ...after]);
+    const seen = Buffer.byteLength(`${before.map((e) => JSON.stringify(e)).join('\n')}\n`);
+    const tk = ticket(key, { stage, log_bytes: seen, idle_passes: 0, progress_at: new Date(NOW - mins * 60000).toISOString(), ...fields });
+    return { ...snap(tk, log, { sessions: [{ sessionId: `sid-${key}`, pid: 93 }] }), lockAware };
+  };
+  // The progress wait the deadlines step keeps after this pass's sets, as the next sweep reads it.
+  const flagged = (s, as) => {
+    const after = Object.fromEntries(sets(as).map((f) => f.split(/=(.*)/s).slice(0, 2)).map(([k, v]) => [k, /^\d+$/.test(v) ? Number(v) : v === 'null' ? null : v]));
+    return nextWaits({ ...s.t, ...after }, new Date(NOW).toISOString()).lines.some((l) => /NOT PROGRESSING/.test(l));
+  };
+
+  t('DS-1091 waitOnly: heartbeats alone are waiting', waitOnly(Buffer.from(`${j(beat(30))}\n${j(beat(60))}\n`), 0), true);
+  t('DS-1091 waitOnly: a desk-wait call and its result are waiting', waitOnly(Buffer.from(`${j(call('w1', WAIT))}\n${j(result('w1'))}\n`), 0), true);
+  t('DS-1091 waitOnly: a with-lock.sh call is waiting', waitOnly(Buffer.from(`${j(call('w2', '~/.claude/desk/bin/with-lock.sh test --cwd . -- bash tests/run.sh'))}\n`), 0), true);
+  const early = `${j(call('w3', WAIT))}\n`;
+  t('DS-1091 waitOnly: the result of a wait call made before `from` is waiting', waitOnly(Buffer.from(`${early}${j(result('w3'))}\n`), Buffer.byteLength(early)), true);
+  t('DS-1091 waitOnly: any other call is not', waitOnly(Buffer.from(`${j(call('x1', 'git status'))}\n`), 0), false);
+  t('DS-1091 waitOnly: the result of another call is not', waitOnly(Buffer.from(`${j(result('x2'))}\n`), 0), false);
+  t('DS-1091 waitOnly: text is not', waitOnly(Buffer.from(`${j(beat(30))}\n${j(said('waiting on the lock'))}\n`), 0), false);
+  t('DS-1091 waitOnly: nothing written is not', waitOnly(Buffer.from(`${j(beat(30))}\n`), Buffer.byteLength(`${j(beat(30))}\n`)), false);
+  // The lines a real worker log holds between two desk-wait calls: the harness's task and thinking-token
+  // bookkeeping, and a turn of only thinking before the next call.
+  const sys = (subtype, extra = {}) => ({ type: 'system', subtype, ...extra });
+  const thought = { type: 'assistant', message: { content: [{ type: 'thinking', thinking: '', signature: 'x' }] } };
+  const boundary = [beat(510), beat(540), sys('task_notification', { tool_use_id: 'w4', status: 'completed' }), result('w4'),
+    sys('thinking_tokens'), sys('thinking_tokens'), thought, call('w5', WAIT), sys('task_started', { tool_use_id: 'w5' }), beat(30),
+    sys('task_updated', { task_id: 'b1', patch: { status: 'killed' } }), sys('background_tasks_changed', { tasks: [] })];
+  const callW4 = `${j(call('w4', WAIT))}\n`;
+  t('DS-1091 waitOnly: a boundary between two desk-wait calls, with the harness bookkeeping, is waiting',
+    waitOnly(Buffer.from(`${callW4}${boundary.map(j).join('\n')}\n`), Buffer.byteLength(callW4)), true);
+  t('DS-1091 waitOnly: a turn of only thinking is waiting', waitOnly(Buffer.from(`${j(thought)}\n`), 0), true);
+  t('DS-1091 waitOnly: another system line is not', waitOnly(Buffer.from(`${j(sys('vcs_state_changed', { kind: 'rebase' }))}\n`), 0), false);
+  t('DS-1091 waitOnly: a turn of thinking and another call is not', waitOnly(Buffer.from(`${j({ type: 'assistant', message: { content: [thought.message.content[0], call('x3', 'git push origin b').message.content[0]] } })}\n`), 0), false);
+
+  const s1 = waiting('L-1', [beat(30), beat(60), call('w1', WAIT), result('w1'), beat(30)]);
+  const on = advance(s1, { 'suite-wait': 'suite' });
+  t('DS-1091 AC1 a worker only waiting, with its suite alive, holds a suite wait and keeps its quiet count',
+    j(sets(on).filter((f) => LIVENESS.test(f))), j([`log_bytes=${s1.log.size}`, `suite_wait_since=${NOW}`]));
+  t('DS-1091 AC1 and is not flagged NOT PROGRESSING past 45 minutes', flagged(s1, on), false);
+  t('DS-1091 AC1 a wait on the test lock holds it too', flagged(s1, advance(s1, { 'suite-wait': 'lock' })), false);
+  t('DS-1091 AC1 the suite-wait read is asked of its worktree', j(on.find((a) => a.type === 'suite-wait')), j({ type: 'suite-wait', key: 'L-1', worktree: undefined }));
+  const held = waiting('L-1b', [beat(30)], { fields: { suite_wait_since: NOW - 5 * 60000 } });
+  const heldOn = advance(held, { 'suite-wait': 'suite' });
+  t('DS-1091 AC1 a held wait keeps the pass that first found it, so its ceiling counts from then',
+    j(sets(heldOn).filter((f) => /^(progress_at|suite_wait_since|idle_passes)=/.test(f))), j([]));
+  t('DS-1091 AC1 and is not flagged while under its ceiling', flagged(held, heldOn), false);
+  // A wait is held for the stage's deadline: past it the clock runs again with the hold added, so a wait
+  // held 46 minutes at Stage 4 is flagged only once its progress is over 45 + 45 minutes old.
+  const pastHold = (mins, held = 46, stage = '4/9') => { const p = waiting(`L-1c-${mins}`, [beat(30)], { stage, mins, fields: { suite_wait_since: NOW - held * 60000 } }); return flagged(p, advance(p, { 'suite-wait': 'suite' })); };
+  t('DS-1091 a wait held past its hold is flagged once its progress is past the deadline and the hold', j([pastHold(89), pastHold(91)]), j([false, true]));
+  t('DS-1091 AC1 a wait that began 40 minutes after its last progress is not flagged 46 minutes into it', pastHold(86), false);
+  t('DS-1091 AC4 nor at Stage 5, 91 minutes into a wait that began 30 minutes after its last progress', pastHold(121, 91, '5/9'), false);
+  // A held wait whose next pass is quiet ends there: it moves the progress time on by the wait, as an
+  // ended one does, with no suite-wait read before six quiet passes.
+  const quiet = waiting('L-1e', [], { mins: 60, fields: { suite_wait_since: NOW - 20 * 60000 } });
+  const quietOn = advance(quiet, { 'suite-wait': () => { throw new Error('read on one quiet pass'); } });
+  t('DS-1091 a held wait ended on a quiet pass moves the progress time on by the wait',
+    j(sets(quietOn).filter((f) => /^(progress_at|suite_wait_since)=/.test(f))), j(['suite_wait_since=null', `progress_at=${new Date(NOW - 40 * 60000).toISOString()}`]));
+  t('DS-1091 and is not flagged for the time it was held', flagged(quiet, quietOn), false);
+  t('DS-1091 with the lever off a quiet pass is as today', j(sets(advance({ ...quiet, lockAware: false }, { 'suite-wait': () => { throw new Error('read'); } })).filter((f) => /^progress_at=/.test(f))), j([]));
+  const ended = waiting('L-1d', [beat(30), call('x4', 'git status')], { mins: 60, fields: { suite_wait_since: NOW - 20 * 60000 } });
+  t('DS-1091 a held wait that ends moves the progress time on by the wait, as a quiet one does',
+    j(sets(advance(ended, { 'suite-wait': () => { throw new Error('read for real output'); } })).filter((f) => /^(progress_at|suite_wait_since)=/.test(f))),
+    j(['suite_wait_since=null', `progress_at=${new Date(NOW - 40 * 60000).toISOString()}`]));
+
+  const s2 = waiting('L-2', [beat(30), beat(60)]);
+  const none = advance(s2, { 'suite-wait': null });
+  t('DS-1091 AC2 with no lock or test child, it is read as output as today', j(sets(none).filter((f) => LIVENESS.test(f))), j([`log_bytes=${s2.log.size}`, 'idle_passes=0']));
+  t('DS-1091 AC2 and is flagged NOT PROGRESSING', flagged(s2, none), true);
+  t('DS-1091 AC2 ps unread holds nothing', flagged(s2, advance(s2, { 'suite-wait': 'unknown' })), true);
+
+  const s3 = waiting('L-3', [beat(30), call('x1', 'git diff'), said('editing')]);
+  const real = advance(s3, { 'suite-wait': () => { throw new Error('read for real output'); } });
+  t('DS-1091 AC3 real output reads no suite wait and is as today', j([sets(real).filter((f) => LIVENESS.test(f)), flagged(s3, real)]), j([[`log_bytes=${s3.log.size}`, 'idle_passes=0'], true]));
+
+  const s4 = waiting('L-4', [beat(30), beat(60)], { stage: '5/9', mins: 91 });
+  t('DS-1091 AC4 a Stage 5 worker only waiting for 90 minutes, with a test child alive, is not flagged', flagged(s4, advance(s4, { 'suite-wait': 'suite' })), false);
+  t('DS-1091 AC4 with none it is flagged as today', flagged(s4, advance(s4, { 'suite-wait': null })), true);
+
+  const s5 = waiting('L-5', [beat(30), beat(60)], { lockAware: false });
+  const shadow = advance(s5, { 'suite-wait': 'suite' });
+  t('DS-1091 AC5 with the lever off it is flagged as today', j([sets(shadow).filter((f) => LIVENESS.test(f)), flagged(s5, shadow)]), j([[`log_bytes=${s5.log.size}`, 'idle_passes=0'], true]));
+  t('DS-1091 AC5 and the pass log records a would-not-flag line', j(lines(shadow, 'waits')),
+    j(['L-5: liveness-lock-aware (shadow) would not flag it NOT PROGRESSING: its only output since the last pass is waiting, running its suite']));
+  t('DS-1091 AC5 none before its deadline, when nothing would be flagged', lines(advance(waiting('L-6', [beat(30)], { lockAware: false, mins: 20 }), { 'suite-wait': 'suite' }), 'waits').length, 0);
+  t('DS-1091 AC5 nor past its deadline and hold, when the lever on would flag it too', lines(advance(waiting('L-6b', [beat(30)], { lockAware: false, mins: 91 }), { 'suite-wait': 'suite' }), 'waits').length, 0);
+  t('DS-1091 a hung call past its ceiling is still stopped first', types(advance(waiting('L-7', [beat(1830)]), { 'suite-wait': 'suite' })).includes('kill'), true);
+}
+
 // DS-857 AC4: ending a session's processes takes its own groups (its hung codex's too) and no other session's.
 {
   const rows = [
@@ -427,7 +527,7 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const as = advance(s, { 'settle-links': [{ why: 'no grant', link: null }] });
   t('a park\'s question carries the links not made', as.find((a) => a.type === 'park')?.question, 'which colour?. Issue links not made: no grant');
   t('its reads and writes run in the pass\'s order', j(types(as).slice(types(as).indexOf('worker-head'))),
-    '["worker-head","settle-links","park","set","live-read","clears-when","register","recommends","approval","park-file","set","early-answer","keep-links","decisions","report"]');
+    '["worker-head","settle-links","step-label","park","set","live-read","clears-when","register","recommends","approval","park-file","set","early-answer","keep-links","decisions","report"]');
   t('#775 the text a park awaits approval of is read for the question the worker parked on', j(as.find((a) => a.type === 'approval')), j({ type: 'approval', key: 'Q-1', question: 'which colour?' }));
   t('and it is reported parked', j(lines(as, 'parked')), j(['Q-1: which colour?. Issue links not made: no grant']));
   const off = advance(s, { register: { inputs: {}, status: 'put_off', entry: { at: '2026-11-01T00:00:00Z' } } });
@@ -521,7 +621,7 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const tickets = { A: { key: 'A', state: 'running' }, B: { key: 'B', state: 'done', usage_paused: { type: 'five_hour' } } };
   const holds = [{ key: 'A', limit, was: null, login: repo }, { key: 'B', limit, was: null, login: repo }];
   const held = us({ tickets, holds });
-  t('a held worker no longer running drops its hold and its paused mark', j(held.slice(0, 2)), j([{ type: 'set', key: 'B', fields: ['usage_paused=null'] }, { type: 'keep-holds', keys: ['A'] }]));
+  t('a held worker no longer running drops its hold and its paused mark', j(held.filter((a) => ['set', 'keep-holds'].includes(a.type)).slice(0, 2)), j([{ type: 'set', key: 'B', fields: ['usage_paused=null'] }, { type: 'keep-holds', keys: ['A'] }]));
   t('one still running is reported paused, and holds the batch while its limit stands',
     j([lines(held, 'paused'), held.at(-1)]), j([['A on the 5-hour usage limit, then it resumes, or sooner once a probe call succeeds'], { type: 'usage-hold', hold: { type: 'five_hour', resetsAt: null, preflight: null, login: repo } }]));
   t('once it lifts it holds nothing', types(us({ tickets, holds }, { lifted: true })).includes('usage-hold'), false);
@@ -531,6 +631,29 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('and once a probe succeeds, spawns go ahead', j(lines(us({ stored, preLogin: repo }, { lifted: true }))), j(['the weekly usage limit lifted (a probe call succeeded): spawns and resumes go ahead']));
   t('one on another login no longer holds the batch', j(lines(us({ stored, preLogin: other }))), j(['the weekly usage limit on login work no longer holds the batch, as this repo\'s subscription is another: spawns go ahead']));
   const moved = us({ tickets: { M: { key: 'M', state: 'triaged', session_id: 's', login_move: { from: 'work' } }, N: { key: 'N', state: 'parked', login_move: {} } } });
+  // A started worker at a limit on a login that is not the repo's subscription moves onto the default:
+  // queue.mjs requeue (move-login) commits it and queues a fresh session; one on the default stays paused.
+  const asked = [];
+  const onOther = us({ tickets, holds: [{ ...holds[0], login: other }] }, { 'move-login': (a) => { asked.push([a.key, a.from.name]); return 'placed at the front'; } });
+  t('a paused worker on a non-default login is moved to the default', j(asked), j([['A', 'work']]));
+  t('with one line in the report, and no paused line or hold for it', j([lines(onOther, 'advanced'), lines(onOther, 'paused'), onOther.find((a) => a.type === 'keep-holds')?.keys, types(onOther).includes('usage-hold')]),
+    j([['A: paused on the 5-hour usage limit on login work: moved to a fresh session on this repo\'s subscription own (placed at the front)'], [], [], false]));
+  const refused = us({ tickets, holds: [{ ...holds[0], login: other }] });
+  t('a move queue.mjs refuses leaves it paused there, as before', j([lines(refused, 'paused').length, refused.find((a) => a.type === 'keep-holds')?.keys]), j([1, ['A']]));
+  const onDefault = us({ tickets, holds }, { 'move-login': () => 'moved' });
+  t('a paused worker already on the default stays paused at the default\'s limit, holding the batch', j([types(onDefault).includes('move-login'), lines(onDefault, 'paused').length, onDefault.at(-1)?.type]), j([false, 1, 'usage-hold']));
+  const waitTickets = { W: { key: 'W', state: 'triaged', resume: 'usage', session_id: 's' }, V: { key: 'V', state: 'triaged', resume: 'usage', session_id: 's' } };
+  const waited = [];
+  us({ tickets: waitTickets, waiting: [{ key: 'W', login: other }, { key: 'V', login: repo }] }, { 'move-login': (a) => { waited.push(a.key); return 'x'; } });
+  t('one about to resume on a non-default login moves too; one about to resume on the default resumes there', j(waited), '["W"]');
+  const bothFull = us({ tickets: { ...tickets, C: { key: 'C', state: 'running' } }, holds: [holds[0], { ...holds[0], key: 'C', login: other }], waiting: [] }, { 'move-login': () => 'moved' });
+  t('while a limit on the login new sessions start on holds the batch, nothing moves onto it', j([types(bothFull).includes('move-login'), lines(bothFull, 'paused').length, bothFull.at(-1)?.type]), j([false, 2, 'usage-hold']));
+  t('with no login known for new sessions nothing moves', types(us({ tickets, holds: [{ ...holds[0], login: other }], repoLogin: null })).includes('move-login'), false);
+  // A repo with a fallback login moves nothing: the login new sessions start on may change mid-pass.
+  const fb = us({ tickets, holds: [{ ...holds[0], login: other }], moves: false }, { 'move-login': () => 'placed' });
+  t('a repo with a fallback login moves nothing: the worker waits on its own login', j([types(fb).includes('move-login'), lines(fb, 'paused').length]), '[false,1]');
+  const fixTry = us({ tickets: { A: { key: 'A', state: 'running', fix: { try: 1, of: 2 } } }, holds: [{ ...holds[0], login: other }] }, { 'move-login': () => 'placed' });
+  t('an unfinished fix try never moves: it waits on its own login', j([types(fixTry).includes('move-login'), lines(fixTry, 'paused').length]), '[false,1]');
   t('a ticket left waiting to move logins resumes its own session there, and the field goes from every ticket',
     j(moved.filter((a) => a.type === 'set')), j([{ type: 'set', key: 'M', fields: ['login_move=null', 'resume=usage', 'resume_why=was waiting to move off login work, which desk no longer does'] }, { type: 'set', key: 'N', fields: ['login_move=null'] }]));
 }
@@ -594,6 +717,22 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('issue-1592 AC1 and its payload reads as a finding', JSON.parse(pf[0].raw).evidence.includes('/state/logs/B.log'), true);
   const again = advance(snap(ticket('B', { stage: '3/9', log_bytes: 0, usage_unrecognised: 1 }), logOf('B', '', [said('working'), odd]), { sessions: [{ sessionId: 'sid-B', pid: 7 }] }));
   t('issue-1592 AC1 one already counted is not raised again', again.some((a) => a.type === 'finding'), false);
+}
+
+// A park naming a command desk runs (step-label.mjs) parks as its label, its old label kept beside it.
+{
+  const PARK = 'AUTOPILOT_PARK: run `bash tests/run.sh` on the host, then requeue me';
+  const log = () => logOf('SL', PARK, [said(PARK), RESULT]);
+  const LABEL = { kind: 'host', was: 'question', cmd: 'bash tests/run.sh', row: 'Unit tests', id: 'd1' };
+  const asked = [];
+  const host = advance(snap(ticket('SL'), log()), { 'step-label': (a) => { asked.push(a.question); return LABEL; } });
+  t('the harvest asks for the park\'s label with the worker\'s own words', j(asked), j(['run `bash tests/run.sh` on the host, then requeue me']));
+  t('AC1 a park naming a host command parks as host', host.find((a) => a.type === 'park')?.kind, 'host');
+  t('AC1 its old label and the decision an undo names are kept beside it', sets(host).find((f) => f.startsWith('park.relabel=')),
+    `park.relabel=${j({ id: 'd1', was: 'question' })}`);
+  const plain = advance(snap(ticket('SL'), log()));
+  t('AC3 a park naming nothing keeps its own kind and gets no relabel',
+    j([plain.find((a) => a.type === 'park')?.kind ?? null, sets(plain).some((f) => f.startsWith('park.relabel='))]), j([null, false]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

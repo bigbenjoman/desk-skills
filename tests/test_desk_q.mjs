@@ -3109,7 +3109,7 @@ t('a 30-ticket transitively held chain waits behind its running head', denseStat
 // ---- DS-1005: a park whose question asks the person for a host-side step, on a file only that step
 // makes, needs them even where the file was recorded without the person flag; a self-clearing one waits.
 const q1005 = 'DS-722\'s desk app needs its npm packages installed to make /w/DS-722/desk/ui/package-lock.json, and npm is refused to workers because §4 Package manager is none. Please run `npm install` in /w/DS-722/desk/ui (the next worker commits the lockfile and runs the tests). Not reached: the push, the draft PR.';
-const park1005 = (question, clears_when) => ({ state: 'parked', park: { question, since: '2026-11-25T09:00:00Z', clears_when } });
+const park1005 = (question, clears_when) => ({ state: 'parked', park: { question, since: new Date(Date.now() - 3600e3).toISOString(), clears_when } });
 const st1005 = (x) => Q.shownState({ tickets: { X: { key: 'X', ...x } } }, { key: 'X', ...x });
 const lock1005 = { kind: 'file-exists', root: 'worktree', path: 'desk/ui/package-lock.json' };
 t('DS-1005 AC1 a park asking the person for a step, on a file no pass makes, needs them though stored without the person flag',
@@ -3139,6 +3139,11 @@ t('DS-1005 AC1 an ask saying when you take it, once you pass the review, still n
 t('DS-1005 AC1 so does one stored with it', st1005(park1005(q1005, { ...lock1005, person: true })), 'needs');
 t('DS-1005 AC1 negative: a file the question leaves to a script still waits',
   st1005(park1005('waiting on the recall capture to write $DESK_STATE/fixtures/X/meet.json', { kind: 'file-exists', root: 'state', path: 'fixtures/X/meet.json' })), 'waiting');
+{
+  const stale = { ...park1005('waiting on the recall capture to write $DESK_STATE/fixtures/X/meet.json', { kind: 'file-exists', root: 'state', path: 'fixtures/X/meet.json' }) };
+  stale.park.since = new Date(Date.now() - 30 * 3600e3).toISOString();
+  t('DS-1095 AC2 a park a pass settles needs the person once it has waited past 24 h', st1005(stale), 'needs');
+}
 t('DS-1005 AC3 a PR merging and a run completing still wait, whatever the question asks',
   `${st1005(park1005(q1005, { kind: 'pr-merged', pr: 12 }))} ${st1005(park1005(q1005, { kind: 'run-completed', run: 34 }))}`, 'waiting waiting');
 
@@ -3482,11 +3487,15 @@ try {
   // standing one, the code its agent loaded, and the code each batch's live driver runs (a batch left
   // out has no driver; `stopped` is one that failed). install.sh installed new1.
   const make944 = (repos) => {
-    const W = world({ ...none944, ...Object.fromEntries(Object.entries(repos).map(([n, r]) => [n, sup944(n, r.port)])) });
+    const W = world({ ...none944, ...Object.fromEntries(Object.entries(repos).map(([n, r]) => [n, { ...sup944(n, r.port), beat: null }])) });
+    const beatAt = clockAgo(1);
     writeFileSync(join(W.env.DESK_HOME, 'installed.json'), JSON.stringify({ commit: 'new1' }));
     mkdirSync(join(W.env.HOME, 'Library', 'LaunchAgents'), { recursive: true });
     for (const [name, r] of Object.entries(repos)) {
       const slug = `acme__${name}`;
+      const beat = join(W.env.HOME, '.desk-autopilot', slug, 'orchestrators');
+      mkdirSync(beat, { recursive: true });
+      writeFileSync(join(beat, 'q.json'), JSON.stringify({ queue: join(W.env.DESK_HOME, 'repos', slug, 'queue.json'), batch: name, pid: 1, at: beatAt }));
       writeFileSync(join(W.env.HOME, 'Library', 'LaunchAgents', `com.desk-skills.supervisor.${slug}.plist`),
         `<plist><dict><key>EnvironmentVariables</key><dict><key>DESK_AGENT_VERSION</key><string>${r.agent}</string></dict></dict></plist>\n`);
       for (const b of r.batches ?? []) {
@@ -3495,12 +3504,12 @@ try {
         mkdirSync(dirname(q), { recursive: true });
         mkdirSync(s, { recursive: true });
         writeFileSync(q, JSON.stringify({ version: 1, batch: b, concurrency: 2, supervised: true, tickets: { [`${b}-1`]: { key: `${b}-1`, ...run215 } } }));
-        writeFileSync(join(s, 'q.json'), JSON.stringify({ queue: q, batch: b, pid: 1, at: minsAgo(1) }));
+        writeFileSync(join(s, 'q.json'), JSON.stringify({ queue: q, batch: b, pid: 1, at: beatAt }));
       }
       for (const [b, v] of Object.entries(r.driver ?? {})) {
         const state = join(W.env.HOME, '.desk-autopilot', slug, ...(b === 'standing' ? [] : ['batches', b]));
         if (v === 'stopped') {
-          writeFileSync(join(state, 'supervisor.json'), JSON.stringify({ driver: { pid: null, started: minsAgo(20), from: 0, failures: 1, notified: false, code: 1, reason: 'FAIL: no ready batch PRs' } }));
+          writeFileSync(join(state, 'supervisor.json'), JSON.stringify({ driver: { pid: null, started: clockAgo(20), from: 0, failures: 1, notified: false, code: 1, reason: 'FAIL: no ready batch PRs' } }));
           writeFileSync(join(state, 'merge-driver.log'), 'FAIL: no ready batch PRs\nmerge driver exited 1\n');
           continue;
         }

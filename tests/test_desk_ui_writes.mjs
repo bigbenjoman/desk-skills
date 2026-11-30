@@ -7,6 +7,7 @@
 import { mkdirSync, readFileSync, realpathSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -28,12 +29,12 @@ writeFileSync(env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|--
 mkdirSync(env.DESK_CONFIG_ROOT, { recursive: true });
 writeFileSync(join(env.DESK_CONFIG_ROOT, 'ui-token'), `${TOKEN}\n`, { mode: 0o600 });
 
-const repo = (slug, port, tickets) => {
+const repo = (slug, port, tickets, perms = '') => {
   const root = join(T, 'checkouts', slug);
   mkdirSync(root, { recursive: true });
   mkdirSync(join(env.DESK_CONFIG_ROOT, 'repos', slug), { recursive: true });
   writeFileSync(join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'),
-    `## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${root}\` |\n\n` +
+    `## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${root}\` |\n\n` + perms +
     `## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | \`3000\` | \`${port}\` |\n| Autopilot worker concurrency | \`2 / 3\` | \`2 / 3\` |\n`);
   mkdirSync(join(env.DESK_HOME, 'repos', slug), { recursive: true });
   writeFileSync(join(env.DESK_HOME, 'repos', slug, 'queue.json'), JSON.stringify({ version: 1, batch: 'w', concurrency: 2, tickets }));
@@ -44,7 +45,8 @@ const SW_ROOT = repo('acme__studia-web', 3700, {
   'SV-3845': { key: 'SV-3845', state: 'parked', park: { question: 'awaiting approval: post this comment?',
     approve: { kind: 'jira-comment', target: 'SV-3845', body: 'The fix is in PR #12.' } } },
   'SV-3846': { key: 'SV-3846', state: 'queued' },
-});
+}, // Merging a green PR is asked, so a batch grant lets desk merge in studia-web's batch.
+'## 3. Permissions\n\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| `autopilot-merge` | x | `yes` | `ask` |\n| `pr-merge-green` | x | `yes` | `ask` |\n\n');
 repo('acme__desk-skills', 3800, { 'DS-1': { key: 'DS-1', state: 'queued', open_questions: 1 } });
 // DS-737: the standing batch is held on a usage limit too, so needs-you lists its usage-limit item.
 const RESETS = Math.floor(Date.now() / 1000) + 2 * 86400;
@@ -57,8 +59,11 @@ const DS_HOME = join(env.DESK_HOME, 'repos', 'acme__desk-skills');
 writeFileSync(join(DS_HOME, 'queue.archive.json'), JSON.stringify({ tickets: { 'DS-7': { key: 'DS-7', state: 'done', result: { pr: 1 } } } }));
 const E1_QUEUE = join(DS_HOME, 'batches', 'E-1', 'queue.json');
 mkdirSync(dirname(E1_QUEUE), { recursive: true });
-writeFileSync(E1_QUEUE, JSON.stringify({ version: 1, batch: 'E-1', concurrency: 1, tickets: {
-  'DS-7': { key: 'DS-7', state: 'parked', park: { question: 'awaiting approval: post this comment?', approve: { kind: 'jira-comment', target: 'DS-7', body: 'Done.' } } } } }));
+// E-1's base is behind and its base push is asked, so needs-you lists its base-push item. DS-7's write is
+// longer than the write route's whole body cap (about 13 KB), which its approval must still get past.
+const DS7_BODY = `Done.\n${'All of it is in the PR. '.repeat(1000)}`;
+writeFileSync(E1_QUEUE, JSON.stringify({ version: 1, batch: 'E-1', concurrency: 1, base_push_ask: { base: 'epic/E-1', source: 'main' }, tickets: {
+  'DS-7': { key: 'DS-7', state: 'parked', park: { question: 'awaiting approval: post this comment?', approve: { kind: 'jira-comment', target: 'DS-7', body: DS7_BODY } } } } }));
 
 // The stub for every allow-listed command: what it does is keyed by the ticket it names, in ctl.json.
 mkdirSync(STUBS, { recursive: true });
@@ -75,7 +80,7 @@ process.stdout.write(c.stdout ?? 'recorded\\n');
 process.stderr.write(c.stderr ?? '');
 process.exit(c.exit ?? 0);
 `;
-for (const f of ['needs-you.mjs', 'answer.mjs', 'not-now.mjs']) writeFileSync(join(STUBS, f), stub);
+for (const f of ['needs-you.mjs', 'answer.mjs', 'not-now.mjs', 'queue.mjs']) writeFileSync(join(STUBS, f), stub);
 const ctl = (o) => writeFileSync(join(T, 'ctl.json'), JSON.stringify(o));
 const calls = () => (existsSync(join(T, 'calls.jsonl')) ? readFileSync(join(T, 'calls.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 ctl({});
@@ -183,7 +188,7 @@ for (const [name, p, body] of [
   ['a ticket in another repo', '/api/repos/acme__desk-skills/tickets/SV-3844/record', { action: 'answer', text: 'a' }],
   ['a ticket that needs nothing', '/api/repos/acme__studia-web/tickets/SV-9999/record', { action: 'answer', text: 'a' }],
   ['an answer for a ticket in no batch', '/api/repos/acme__studia-web/tickets/SV-9999/answer', { text: 'a' }],
-  ['an approval on a ticket with nothing awaiting one', '/api/repos/acme__studia-web/tickets/SV-3844/answer', { text: 'yes', approve: true }],
+  ['an approval on a ticket with nothing awaiting one', '/api/repos/acme__studia-web/tickets/SV-3844/answer', { text: 'yes', approve: true, digest: createHash('sha256').update('yes').digest('hex') }],
   ['answer text that reads as a flag', '/api/repos/acme__studia-web/tickets/SV-3845/answer', { text: '--approve' }],
   ['text that is not a string', '/api/repos/acme__studia-web/tickets/SV-3844/record', { action: 'answer', text: ['a', 'b'] }],
 ]) {
@@ -224,15 +229,27 @@ t('AC9 desk-skills\'s write finished while studia-web\'s was still running', [or
 ctl({});
 
 // ---- AC11: approving a parked gate block runs answer.mjs with --approve, in the repo's checkout
-const r11 = await answer('studia-web', 'SV-3845', { text: 'approved as written', approve: true });
+const sha = (s) => createHash('sha256').update(s).digest('hex');
+const SHOWN = sha('The fix is in PR #12.');
+const r11 = await answer('studia-web', 'SV-3845', { text: 'approved as written', approve: true, digest: SHOWN });
 t('AC11 the approval answers 200', r11.status, 200);
 t('AC11 it runs answer.mjs SV-3845 --approve with the text', [last()?.file, last()?.argv], ['answer.mjs', ['SV-3845', '--approve', 'approved as written']]);
 t('AC11 it runs in studia-web\'s checkout', realpathSync(last()?.cwd ?? T), realpathSync(SW_ROOT));
 ctl({ 'SV-3845': { exit: 11, stdout: 'SV-3845: refused\n' } });
-const r11b = await answer('studia-web', 'SV-3845', { text: 'approved', approve: true });
+const r11b = await answer('studia-web', 'SV-3845', { text: 'approved', approve: true, digest: SHOWN });
 t('AC11 its result follows the same rules', [r11b.status, r11b.json?.stdout], [409, 'SV-3845: refused\n']);
 ctl({});
-const r11c = await answer('desk-skills', 'DS-7', { text: 'approved', approve: true });
+const n11 = calls().length;
+const staleText = await answer('studia-web', 'SV-3845', { text: 'approved', approve: true, digest: sha('The fix is in PR #11.') });
+const unshown = await answer('studia-web', 'SV-3845', { text: 'approved', approve: true });
+const asText = await answer('studia-web', 'SV-3845', { text: 'approved', approve: true, digest: 'The fix is in PR #12.' });
+const shownAlone = await answer('studia-web', 'SV-3845', { text: 'go on', digest: SHOWN });
+t('an approval of text the park no longer holds is refused with 409 and runs nothing',
+  [staleText.status, /changed since it was shown/.test(staleText.json?.error?.message ?? ''), calls().length - n11], [409, true, 0]);
+t('an approval that sends no digest, or text in its place, or a digest on an answer that approves nothing, is refused with 400',
+  [unshown.status, asText.status, shownAlone.status, calls().length - n11], [400, 400, 400, 0]);
+const r11c = await answer('desk-skills', 'DS-7', { text: 'approved', approve: true, digest: sha(DS7_BODY) });
+t('DS-739 a write longer than the route\'s body cap is approved by its digest', [DS7_BODY.length > 6 * 2000 + 1024, r11c.status], [true, 200]);
 t('AC11 a ticket live in a named batch is approved there, not as its archived copy in the standing batch',
   [r11c.status, last()?.argv, realpathSync(last()?.queue ?? T)], [200, ['DS-7', '--approve', 'approved'], realpathSync(E1_QUEUE)]);
 const r11d = await record('desk-skills', 'DS-7', { action: 'resume', text: 'go on' });
@@ -299,6 +316,53 @@ writeFileSync(RECORDS, [{ at: ago(7 * 3600_000), batch: 'studia-web', key: 'SV-1
 const inbox737 = await call('GET', '/api/inbox?settle=0', { headers: { Cookie: auth.Cookie, 'X-Desk-Load': auth['X-Desk-Load'] } });
 t('DS-737 the usage item carries resets_at as an ISO time', inbox737.json?.items?.find((i) => i.key === 'usage-limit')?.resets_at, new Date(RESETS * 1000).toISOString());
 t('DS-737 recorded holds the last 6 hours of the records log', inbox737.json?.recorded?.map((e) => [e.key, e.line]), [['SV-3952', 'recorded studia-web SV-3952 done']]);
+
+// ---- A batch grant runs queue.mjs set-batch on that batch's queue, only with the repo's name typed
+const SW_QUEUE = join(env.DESK_HOME, 'repos', 'acme__studia-web', 'queue.json');
+const grant = (slug, body) => post(`/api/repos/${slug}/batch/approve`, body);
+const inbox739 = (await call('GET', '/api/inbox?settle=0', { headers: { Cookie: auth.Cookie, 'X-Desk-Load': auth['X-Desk-Load'] } })).json;
+const inboxGrants = inbox739?.grants;
+t('DS-739 the Inbox says which batches a merge grant would let desk merge in', [inboxGrants?.['studia-web'], inboxGrants?.['desk-skills']], [{ merge: 'ask' }, { merge: 'off' }]);
+const bpItem = inbox739?.items?.find((i) => i.kind === 'base-push');
+t('DS-739 the Inbox marks a base push\'s approve, and only it, as confirmed by typing',
+  bpItem?.actions?.map((a) => [a.action, a.confirm ?? null]), [['approve', 'typed'], ['not-now', null]]);
+const g8 = await grant('acme__studia-web', { grant: 'merge', confirm: 'studia-web', batch: 'studia-web' });
+t('DS-739 AC8 the grant runs queue.mjs set-batch approved.merge=true and answers with its output', [g8.status, last()?.file, last()?.argv, g8.json?.stdout], [200, 'queue.mjs', ['set-batch', 'approved.merge=true'], 'recorded\n']);
+t('DS-739 AC8 it runs on studia-web\'s batch queue', realpathSync(last()?.queue ?? T), realpathSync(SW_QUEUE));
+const before739 = calls().length;
+for (const [name, slug, body, code] of [
+  ['AC9 a confirm that is not the repo\'s name', 'acme__studia-web', { grant: 'merge', confirm: 'studia-we', batch: 'studia-web' }, 'confirm'],
+  ['AC9 a confirm in another case', 'acme__studia-web', { grant: 'merge', confirm: 'Studia-web', batch: 'studia-web' }, 'confirm'],
+  ['AC9 a confirm with a space around it', 'acme__studia-web', { grant: 'merge', confirm: ' studia-web', batch: 'studia-web' }, 'confirm'],
+  ['AC9 the slug typed in place of the name', 'acme__studia-web', { grant: 'merge', confirm: 'acme__studia-web', batch: 'studia-web' }, 'confirm'],
+  ['AC9 no confirm at all', 'acme__studia-web', { grant: 'merge', batch: 'studia-web' }, 'confirm'],
+  ['a grant desk does not read', 'acme__studia-web', { grant: 'deploy', confirm: 'studia-web', batch: 'studia-web' }, 'grant'],
+  ['a workers grant, which no screen asks for', 'acme__studia-web', { grant: 'workers', confirm: 'studia-web', batch: 'studia-web' }, 'grant'],
+  ['an undraft grant', 'acme__studia-web', { grant: 'undraft', confirm: 'studia-web', batch: 'studia-web' }, 'grant'],
+  ['a base push grant, which is needs-you\'s record', 'acme__studia-web', { grant: 'base_push', confirm: 'studia-web', batch: 'studia-web' }, 'grant'],
+  ['a batch the repo does not have', 'acme__studia-web', { grant: 'merge', confirm: 'studia-web', batch: 'studia-web:nope' }, 'batch'],
+  ['a field the route does not read', 'acme__studia-web', { grant: 'merge', confirm: 'studia-web', batch: 'studia-web', key: 'approved.merge' }, 'fields'],
+]) {
+  const r = await grant(slug, body);
+  t(`DS-739 ${name} is refused with 400`, [r.status, r.json?.error?.code], [400, code]);
+}
+const off = await grant('acme__desk-skills', { grant: 'merge', confirm: 'desk-skills', batch: 'desk-skills' });
+t('DS-739 a merge grant the config would not honour is 409, saying why', [off.status, /autopilot-merge is "no"/.test(off.json?.error?.message ?? '')], [409, true]);
+t('DS-739 no command ran for any refused grant', calls().length - before739, 0);
+const audit739 = readFileSync(join(env.HOME, '.desk-autopilot', 'ui', 'audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).at(-1);
+t('DS-739 the grant is audited with its batch', [audit739.route, audit739.argv, audit739.batch], ['/api/repos/acme__studia-web/batch/approve', ['queue.mjs', 'set-batch', 'approved.merge=true'], 'studia-web']);
+
+// ---- A base push's approve grants the batch, so the record route needs the repo's name typed
+const bp = (body) => record('desk-skills', 'base-push', { action: 'approve', batch: 'desk-skills:E-1', ...body });
+const before739b = calls().length;
+const bpNone = await bp({});
+const bpWrong = await bp({ confirm: 'desk' });
+const bpOther = await record('studia-web', 'SV-3844', { action: 'answer', text: 'a', confirm: 'studia-web' });
+t('DS-739 a base push approved with no confirm, or the wrong one, is 400 and runs nothing',
+  [bpNone.status, bpNone.json?.error?.code, bpWrong.status, calls().length - before739b], [400, 'confirm', 400, 0]);
+t('DS-739 a confirm on an answer that grants nothing is 400 too', [bpOther.status, bpOther.json?.error?.code], [400, 'confirm']);
+const bpOk = await bp({ confirm: 'desk-skills' });
+t('DS-739 AC5 with desk-skills typed it runs needs-you\'s approve for the base-push item of that batch', [bpOk.status, last()?.argv], [200, ['record', 'desk-skills:E-1', 'base-push', 'approve']]);
 
 // ---- any text the length limit allows gets an HTTP answer, however many bytes it takes
 const wide = '漢'.repeat(2000);

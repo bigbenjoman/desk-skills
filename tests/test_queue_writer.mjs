@@ -135,6 +135,36 @@ const other = (f, change) => { const q = read(f); change(q); q.version = version
   t('nor is it applied while the ticket it names is gone', w2.apply(['set', 'S', 'post_merge_read=7'], { when: ownerTook }).skipped, true);
 }
 
+// DS-1180: a pass's priority_holds write, worked out from its snapshot, never overwrites the null a
+// requeue left, whether the requeue lands before the set is applied or between it and the write.
+{
+  const { holdsWriteGuard } = await import('../desk/bin/spawn-order.mjs');
+  const held = { H: { since: '2026-11-29T10:00:00Z', released: true } };
+  const f = fixture({ version: 1, batch: 'b', tickets: { A: tk('A', { priority_holds: held }), B: tk('B', { priority_holds: held }), C: tk('C', { priority_holds: held, requeued_at: '2026-11-28T00:00:00Z' }) } });
+  const snap = read(f).tickets;
+  const w = queueWriter(f);
+  const requeue = (x) => { x.priority_holds = null; x.requeued_at = '2026-11-29T12:00:00Z'; };
+  const set = (k, v) => w.apply(['set', k, `priority_holds=${JSON.stringify(v)}`], { when: holdsWriteGuard(snap[k]) });
+  other(f, (q) => requeue(q.tickets.A));
+  t('a requeue before the holds write is applied leaves it unwritten', set('A', held).skipped, true);
+  set('B', held);
+  other(f, (q) => requeue(q.tickets.B));
+  // Two writes to one ticket's holds in a pass: the later one leaves the earlier one's condition met.
+  const last = { H: { since: '2026-11-29T11:00:00Z', released: true } };
+  set('C', { H: { since: '2026-11-29T11:00:00Z' } });
+  set('C', last);
+  const r = w.flush();
+  const q = read(f);
+  t('a requeue between the holds write and the flush keeps its null', `${q.tickets.A.priority_holds} ${q.tickets.B.priority_holds} ${r.skipped.join(',')}`, 'null null B');
+  t('a ticket not requeued takes the last holds written', JSON.stringify(q.tickets.C.priority_holds), JSON.stringify(last));
+  // Dropped and admitted again under its key (a new added_at, no requeued_at): the old record's holds stay off it.
+  const g = fixture({ version: 1, batch: 'b', tickets: { D: tk('D', { added_at: '2026-11-28T00:00:00Z' }) } });
+  const dsnap = read(g).tickets.D;
+  const w2 = queueWriter(g);
+  other(g, (x) => { x.tickets.D = tk('D', { added_at: '2026-11-29T12:00:00Z' }); });
+  t('a ticket admitted again under its key takes no holds worked out for the old one', w2.apply(['set', 'D', `priority_holds=${JSON.stringify(held)}`], { when: holdsWriteGuard(dsnap) }).skipped, true);
+}
+
 // AC5: the lock not taken within its wait: nothing written, every change named.
 {
   const f = fixture({ version: 3, batch: 'b', tickets: { A: tk('A'), B: tk('B') } });
@@ -278,6 +308,34 @@ const other = (f, change) => { const q = read(f); change(q); q.version = version
   const g = fixture({ batch: 'b', tickets: { A: tk('A') } });
   spawnSync(process.execPath, [join(B, 'queue.mjs'), 'set', 'A', 'lane=B'], { env: { ...process.env, DESK_QUEUE: g } });
   t('AC9 queue.mjs writes it as version 1', read(g).version, 1);
+}
+
+// The pass's clear of a login-trust pin (pass/shared.mjs trustPinClearHolds), with another
+// writer's change between the pass's read and its write. Only an untouched trust pin is cleared, and
+// the flush names the ones it left.
+{
+  const { applySet } = await import('../desk/bin/queue-writer.mjs');
+  const { trustPinClearHolds, trustPinned } = await import('../desk/bin/pass/shared.mjs');
+  const R = 'login-trust:default';
+  const pin = (key) => tk(key, { location: 'local', pinned: R });
+  const f = fixture({ version: 1, batch: 'b', tickets: { A: pin('A'), B: pin('B'), C: pin('C'), D: pin('D') } });
+  const w = queueWriter(f);
+  for (const k of ['A', 'B', 'C', 'D']) w.apply(['set', k, 'location=auto', 'pinned=null'], { when: trustPinClearHolds(R) });
+  // Meanwhile, as queue.mjs writes them: B re-pinned by hand with no reason, C with another reason, D started.
+  other(f, (q) => {
+    applySet(q.tickets.B, ['location=local']);
+    applySet(q.tickets.C, ['location=local', 'pinned=render']);
+    applySet(q.tickets.D, ['state=running', 'session_id=s-d']);
+  });
+  const r = w.flush();
+  const q = read(f);
+  t('issue-1840 an untouched trust pin is cleared', [q.tickets.A.location, q.tickets.A.pinned].join('|'), '|');
+  t('issue-1840 the flush names every clear it left', r.skipped.join(' '), 'B C D');
+  t('issue-1840 a no-reason re-pin made meanwhile stands', `${q.tickets.B.location}|${'pinned' in q.tickets.B}`, 'local|false');
+  t('issue-1840 a pin with another reason made meanwhile stands', `${q.tickets.C.location}|${q.tickets.C.pinned}`, 'local|render');
+  t('issue-1840 a ticket started meanwhile keeps its pin', `${q.tickets.D.location}|${q.tickets.D.pinned}`, `local|${R}`);
+  t('issue-1840 a ticket with a start placement is not a trust pin to clear', trustPinned(tk('E', { location: 'local', pinned: R, start_place: { where: 'local' } }), R), false);
+  t('issue-1840 no reason, no trust pin', trustPinned(tk('F', { location: 'local' }), R), false);
 }
 
 rmSync(T, { recursive: true, force: true });

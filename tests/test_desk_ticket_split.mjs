@@ -50,6 +50,7 @@ const REWRITTEN = [
   // a session is named for its role, <repo>-ticket-<TICKET>, not <TICKET>-<type>
   ...['Sessions want naming for the ticket', '<TICKET>-<type> ABC-448-bug', '`<type>` is the literal Jira issue type', '`/rename ABC-612-bug`',
     "If the ticket type isn't obvious yet"].map((s) => ['#1308', s, 1]),
+  ['#1771', '| 0 | Triage | Read the ticket fully', 1], // Stage 0 checks for existing coverage before the lane
 ];
 const kept = (s) => !rewrittenBy(REWRITTEN, s);
 

@@ -6,10 +6,11 @@
 //
 // What a pass lists becomes items, each with an id that stays the same while the item does:
 //   - an epic's feature-plan park, a lane C park, a lane D one parked at triage on its design, and anything naming a config §3 row
-//     that is not `yes`, is handed straight on, as is a waiting line for a done ticket, which no
-//     decider tool acts on, and a park asking again what the park its last requeue cleared asked,
+//     that is not `yes`, is handed straight on, as is a waiting line for a ticket whose worker is running,
+//     which no decider tool acts on, and a park asking again what the park its last requeue cleared asked,
 //     with no answer since (queue.mjs requeue keeps that park as `prev_park`), and a park on a step only a
 //     person or another account takes (batch-state.mjs personOnlyStep), with no answer since it parked;
+//   - a waiting line for a done ticket is dropped: nothing is left for the decider or the digest to do;
 //   - a park with a recorded clears-when waits on it, neither handed on nor given to a session;
 //   - a park whose clears-when no form read goes to a session to restate as a form, or as none; once a
 //     session has seen it, or none will, the supervisor records it none (restateKeys);
@@ -17,7 +18,8 @@
 //     answer.mjs, which the ticket's briefing records), and an answered one goes with its answers;
 //   - what the session does not report settled is handed on with its reason, unless the usage limit
 //     refused the session, which keeps every item for the next one.
-// Handed items live in <state>/handed.json, which the digest lists; one the pass no longer lists is dropped.
+// Handed items live in <state>/handed.json, which the digest lists; one the pass no longer lists is dropped,
+// and listed again within 24 hours, unanswered, goes back on the digest without being handed on again.
 import { existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, openSync, closeSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -46,16 +48,37 @@ const readJson = (path, fallback) => { try { return JSON.parse(readFileSync(path
 // What a WAITING ON YOU line waits on, for its id: its ticket, its class (`DRAFT`, `STUCK`, `READY TO
 // MERGE`) and the PR it names, so a line whose check states or reason reword keeps its id. The batch's
 // base sync line is keyed on its label alone, as its cause and commit count change pass to pass. Any
-// other line with no class is keyed on all of it.
+// other line with no class is keyed on its ticket and its subject (subjectOf).
 const BASE_SYNC = 'base sync';
 export const baseSyncLine = (line) => String(line).split(':')[0] === BASE_SYNC;
-function waitKey(line) {
+export function waitKey(line) {
   const s = String(line);
   if (baseSyncLine(s)) return BASE_SYNC;
   const m = /^([^:]*): ([A-Z][A-Z ]*[A-Z]) — /.exec(s);
-  if (!m) return s;
+  if (!m) {
+    const label = s.split(':')[0];
+    const subject = subjectOf(s.slice(label.length), label, { oneKey: true });
+    return subject == null ? s : `${label}\0\0${subject}`;
+  }
   const pr = /PR #(\d+)/.exec(s.slice(m[0].length));
   return `${m[1]}\0${m[2]}\0${pr ? pr[1] : ''}`;
+}
+
+// What a line or park with no class waits on, so rewording it keeps its id: the PR it names, with any
+// name it quotes (a required check's, so each red check on one PR stays its own item), else its
+// specific terms (parkTerms) where it has two or more, else null, when only its whole text tells it
+// apart. With `oneKey`, a wait line whose one term is another ticket's key waits on that ticket.
+const TICKET_TERM = /^[a-z][a-z0-9]*-\d+$/;
+export function subjectOf(text, ticket = '', { oneKey = false } = {}) {
+  const s = String(text ?? '');
+  const pr = /\bPR #?(\d+)\b/.exec(s);
+  if (pr) {
+    const named = [...new Set([...s.matchAll(/"([^"\n]+)"/g)].map((m) => m[1].trim()))].sort();
+    return [`PR ${pr[1]}`, ...named.map((n) => `"${n}"`)].join(' ');
+  }
+  const terms = [...parkTerms(s, ownTerm(ticket))].sort();
+  if (terms.length >= 2) return terms.join(' ');
+  return oneKey && terms.length === 1 && TICKET_TERM.test(terms[0]) ? terms[0] : null;
 }
 
 // Do two parks ask the same thing? Workers word a repeat afresh each time, so past an exact match (as
@@ -65,11 +88,14 @@ function waitKey(line) {
 const parkTerms = (s, own) => new Set((String(s).toLowerCase().match(/[\w./-]+/g) ?? [])
   .map((w) => w.replace(/[.\-/]+$/, ''))
   .filter((w) => w.length >= 3 && /[\d/._]/.test(w) && !own?.test(w) && !w.startsWith('origin/')));
+function ownTerm(ticket) {
+  const key = String(ticket ?? '').toLowerCase().replace(/[^\w-]/g, '');
+  return key ? new RegExp(`(^|[^a-z0-9])${key}([^a-z0-9]|$)`) : null;
+}
 export function samePark(a, b, ticket = '') {
   if (!String(a ?? '').trim() || !String(b ?? '').trim()) return false;
   if (questionKey(a) === questionKey(b)) return true;
-  const key = String(ticket).toLowerCase().replace(/[^\w-]/g, '');
-  const own = key ? new RegExp(`(^|[^a-z0-9])${key}([^a-z0-9]|$)`) : null;
+  const own = ownTerm(ticket);
   const x = parkTerms(a, own);
   const y = parkTerms(b, own);
   if (x.size < 2 || y.size < 2) return false;
@@ -82,15 +108,20 @@ export function samePark(a, b, ticket = '') {
 // A park carries its round (which park in a row this is, counted by queue.mjs requeue), the park the
 // last requeue cleared, whether this one asks the same thing, and the clears-when it had when listed.
 // A triaged ticket's line carries its open questions word for word (openQuestionsOf). A park's `note`
-// (its PR conflicting with the base, say) goes in its text, never its id, so the item stays one item.
+// (its PR conflicting with the base, say) and its `ageing` marker go in its text, never its id, so the
+// item stays one item. A park's id is its ticket and subject (subjectOf), as a wait line's is, else its
+// whole question.
 // The base sync line carries `baseSha`, origin's head of the batch base, as its `base`: one handed on
 // is dropped once that moves (pruneHanded), so a new base gets one new session.
 export function deciderItems(v, q = {}, state = null, { baseSha = null } = {}) {
   const tickets = q.tickets ?? {};
   const parked = (Array.isArray(v?.parked) ? v.parked : []).map((p) => {
     const prev = tickets[p.key]?.prev_park ?? null;
+    const subject = subjectOf(p.question, p.key);
+    const plain = `${p.question ?? ''}${p.note ? ` (${p.note})` : ''}`;
     return {
-      id: `park-${h(`${p.key}\0${p.question ?? ''}`)}`, ticket: p.key, kind: 'parked', text: `${p.question ?? ''}${p.note ? ` (${p.note})` : ''}`, lane: tickets[p.key]?.lane ?? null,
+      id: `park-${h(subject == null ? `${p.key}\0${p.question ?? ''}` : `${p.key}\0\0${subject}`)}`, ticket: p.key, kind: 'parked', text: `${plain}${p.ageing ? ` (${p.ageing})` : ''}`, lane: tickets[p.key]?.lane ?? null, aged: !!p.ageing,
+      ...(p.ageing ? { plain } : {}),
       since: tickets[p.key]?.park?.since ?? null, clears: condKey(tickets[p.key]?.park?.clears_when),
       round: (prev?.round ?? 0) + 1, prev, repeat: !!prev && samePark(prev.question, p.question, p.key),
       takenOnce: !!tickets[p.key]?.auto_answered && samePark(tickets[p.key].auto_answered.question, p.question, p.key),
@@ -117,8 +148,9 @@ export function openQuestionsOf(state, key, t = {}) {
   return [...new Set(all)];
 }
 
-// Items the rules hand on without a session: {hand: [{item, why}], ask: [item], waits: [item]}. A §3
-// row is read as the pass's line gives it. A park that asks again what the park its last requeue
+// Items the rules hand on without a session: {hand: [{item, why}], ask: [item], waits: [item], drop: [item]}.
+// A §3 row is read as the pass's line gives it. A waiting line for a done ticket that names no such row
+// is dropped, and one for a ticket whose worker is running is handed on: no decider tool acts on either. A park that asks again what the park its last requeue
 // cleared asked, with no answer since that one, is handed on: another worker would park the same way.
 // So is a park on a step only a person or another account takes, with no answer since it parked.
 // With no `state` to read answers from, none is counted. A park with a recorded clears-when waits on
@@ -128,6 +160,7 @@ export function presort(items, state = null) {
   const hand = [];
   const ask = [];
   const waits = [];
+  const drop = [];
   const short = (s) => (s.length > 160 ? `${s.slice(0, 159)}…` : s);
   for (const item of items) {
     const row = /config §3 `?([\w-]+)`? is "([^"]*)"/.exec(item.text);
@@ -146,6 +179,8 @@ export function presort(items, state = null) {
       hand.push({ item, why: JSON.parse(item.clears).kind === 'file-exists'
         ? `waits on a file only the person makes (${describeCond(JSON.parse(item.clears))}): a pass requeues it once the file is there`
         : 'waits on issue links only the person makes: a pass records it done again once each is on Jira' });
+    } else if (item.kind === 'parked' && item.clears && item.aged) {
+      hand.push({ item, why: `still waiting on ${describeCond(JSON.parse(item.clears))} past config §3b "Show a park a pass checks after (hours)": a pass still requeues it once that holds` });
     } else if (item.kind === 'parked' && item.clears) {
       waits.push(item);
     } else if (item.kind === 'parked' && personOnlyStep(item.text) && !(state && item.since && answered(state, { ticket: item.ticket, at: item.since }))) {
@@ -159,10 +194,12 @@ export function presort(items, state = null) {
     } else if (row && row[2] !== 'yes') {
       hand.push({ item, why: `needs config §3 ${row[1]}, which is "${row[2]}"` });
     } else if (item.kind === 'waiting' && item.state === 'done') {
-      hand.push({ item, why: `${item.ticket} is done, and the decider can only requeue or record clears-when for a parked ticket` });
+      drop.push(item);
+    } else if (item.kind === 'waiting' && item.state === 'running') {
+      hand.push({ item, why: `${item.ticket}'s worker is running, and the decider can only requeue or record clears-when for a parked ticket: stopping the worker or letting it run is the person's call` });
     } else ask.push(item);
   }
-  return { hand, ask, waits };
+  return { hand, ask, waits, drop };
 }
 
 // A recorded clears-when as one comparable string, or null for none or one still to be restated.
@@ -202,17 +239,32 @@ export function freshItems(state, items, handed = readHanded(state)) {
     });
 }
 
-// Records items handed on and returns the ones newly recorded. One already handed and still
-// unanswered keeps its time, so a later answer still counts; one answered since is handed again from now.
+// A handed item the pass stops listing leaves a tombstone in <state>/handed-gone.json. Listed again
+// within TOMBSTONE_MS and unanswered since it was handed on, it is handed again by no one: it goes back
+// on the digest as it was, its `repeats` one more. Later, it is handed on afresh, carrying its count.
+// A tombstone is kept TOMBSTONE_KEEP_MS.
+export const TOMBSTONE_MS = 24 * 60 * 60 * 1000;
+export const TOMBSTONE_KEEP_MS = 7 * TOMBSTONE_MS;
+export const gonePath = (state) => join(state, 'handed-gone.json');
+export const readGone = (state) => readJson(gonePath(state), {}) ?? {};
+const writeGone = (state, r) => writeFileSync(gonePath(state), `${JSON.stringify(r, null, 2)}\n`);
+
+// Records items handed on and returns the ones newly recorded, each with its `repeats` where it has
+// some. One already handed and still unanswered keeps its time, so a later answer still counts; one
+// answered since is handed again from now.
 export function handItems(state, handed, now = new Date()) {
   const r = readHanded(state);
+  const gone = readGone(state);
   const added = [];
   for (const h of handed) {
     if (r[h.item.id] && !answered(state, r[h.item.id])) continue;
-    r[h.item.id] = { id: h.item.id, ticket: h.item.ticket, kind: h.item.kind, text: h.item.text, why: h.why, at: now.toISOString(), ...(h.item.base ? { base: h.item.base } : {}) };
-    added.push(h);
+    const repeats = gone[h.item.id] ? (gone[h.item.id].repeats ?? 0) + 1 : 0;
+    delete gone[h.item.id];
+    r[h.item.id] = { id: h.item.id, ticket: h.item.ticket, kind: h.item.kind, text: h.item.text, why: h.why, at: now.toISOString(), ...(h.item.base ? { base: h.item.base } : {}), ...(repeats ? { repeats } : {}) };
+    added.push(repeats ? { ...h, repeats } : h);
   }
   if (added.length) writeHanded(state, r);
+  if (added.some((x) => x.repeats)) writeGone(state, gone);
   return added;
 }
 
@@ -223,23 +275,67 @@ export function dropHanded(state, ids) {
   writeHanded(state, r);
 }
 
-// Drops every handed item the latest pass no longer lists: it was settled some other way. One it still
-// lists keeps its time and takes the line's latest wording, unless it was handed on at another base
-// than the item now names, which drops it too. The archive check's own items (kind `archive`,
-// batch.mjs) are no pass's, and that check drops them.
-export function pruneHanded(state, items) {
+// Takes every handed item the latest pass no longer lists off the digest, leaving its tombstone: it was
+// settled some other way, or it is gone for now. One it still lists keeps its time and takes the line's
+// latest wording, unless it was handed on at another base than the item now names, which drops it with
+// no tombstone. One listed again that its tombstone puts back is returned in `back`. The archive check's
+// own items (kind `archive`, batch.mjs) are no pass's, and that check drops them. Returns {kept, back}.
+export function pruneHanded(state, items, now = new Date()) {
   const r = readHanded(state);
+  const gone = readGone(state);
   const live = new Map(items.map((i) => [i.id, i]));
+  const age = (t) => now - Date.parse(t.gone);
+  const back = [];
+  let tombs = false;
+  // An entry recorded under the id an earlier key gave the same item (its ticket, kind and text) takes
+  // the item's id, so a register written before the key changed is not handed on afresh. An aged park's
+  // text carries its ageing marker, which that entry predates, so its `plain` text matches too.
+  let rekeyed = false;
+  for (const [id, i] of live) {
+    if (r[id] || gone[id]) continue;
+    const old = Object.entries(r).find(([k, e]) => !live.has(k) && e.ticket === i.ticket && e.kind === i.kind && (e.text === i.text || (i.plain != null && e.text === i.plain)));
+    if (!old) continue;
+    r[id] = { ...old[1], id };
+    delete r[old[0]];
+    rekeyed = true;
+  }
+  for (const id of live.keys()) {
+    const t = gone[id];
+    if (!t || r[id]) continue;
+    if (age(t) < TOMBSTONE_MS && !answered(state, t)) {
+      const { gone: _, ...e } = t;
+      r[id] = { ...e, repeats: (t.repeats ?? 0) + 1 };
+      back.push(r[id]);
+      delete gone[id];
+      tombs = true;
+    } else if (answered(state, t)) {
+      delete gone[id];
+      tombs = true;
+    }
+  }
   const moved = (e, i) => !!(e.base && i.base && e.base !== i.base);
   const kept = Object.fromEntries(Object.entries(r).filter(([id, e]) => (live.has(id) && !moved(e, live.get(id))) || e.kind === 'archive'));
+  for (const [id, e] of Object.entries(r)) {
+    if (kept[id] || live.has(id)) continue;
+    gone[id] = { ...e, gone: now.toISOString() };
+    tombs = true;
+  }
+  for (const [id, t] of Object.entries(gone)) {
+    if (!(age(t) < TOMBSTONE_KEEP_MS)) { delete gone[id]; tombs = true; }
+  }
   const reworded = Object.entries(kept).filter(([id, e]) => live.has(id) && (e.text !== live.get(id).text || (!e.base && live.get(id).base)));
   for (const [id, e] of reworded) {
     e.text = live.get(id).text;
     if (live.get(id).base) e.base = live.get(id).base;
   }
-  if (Object.keys(kept).length !== Object.keys(r).length || reworded.length) writeHanded(state, kept);
-  return kept;
+  if (Object.keys(kept).length !== Object.keys(r).length || reworded.length || back.length || rekeyed) writeHanded(state, kept);
+  if (tombs) writeGone(state, gone);
+  return { kept, back: back.filter((e) => kept[e.id]) };
 }
+
+// A listed item's ticket as the queue holds it: its state and, for a park, when it parked. A session
+// that settled an item the next pass still lists settled nothing only where this is unchanged.
+export const liveState = (item) => JSON.stringify([item.kind === 'parked' ? 'parked' : item.state ?? null, item.since ?? null]);
 
 // ---- moving a ticket to another batch --------------------------------------------------------------
 // The repo's other running batches a ticket of this batch can be moved into (batch-state.mjs

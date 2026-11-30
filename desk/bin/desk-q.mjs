@@ -44,30 +44,139 @@
 //
 // This file is the full-screen view and the command line. Everything else, the views, their JSON and the
 // one-shot commands, is desk-q-model.mjs, which loads no terminal code; this file re-exports it.
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { describeCrash } from './batch-state.mjs';
+import {
+  newBuild,
+  oneBuild,
+} from './build-memo.mjs';
+import { claudeLogins } from './claude-logins.mjs';
+import { codexLogins } from './codex-usage.mjs';
+import { startRefresh } from './cost-cache.mjs';
+import { readCosts } from './costs.mjs';
+import {
+  availableGiB,
+  costsPath,
+  subscriptionsPath,
+} from './desk-env.mjs';
+import {
+  BAND,
+  BOLD,
+  DIM,
+  DROP_IN,
+  DROP_W,
+  FAINT,
+  GREY,
+  LABEL,
+  OPT_BOLD,
+  OPT_GOOD,
+  OPT_GREY,
+  OPT_ON,
+  REREAD_MS,
+  R_RUNS,
+  SELECT_BG,
+  STATE_SGR,
+  SUPPLIER_BILL,
+  SUPPLIER_LABEL,
+  UNDERLINE,
+  U_NAME,
+  Usage,
+  VIEWS,
+  YOU_BOLD,
+  ZOOMS,
+  accountOf,
+  addingName,
+  andList,
+  apply,
+  auditCommand,
+  checkFlags,
+  checkKey,
+  costCheck,
+  costNameOf,
+  costsParts,
+  countOf,
+  cut,
+  daysParts,
+  dim,
+  epicIn,
+  epicShort,
+  epicsParts,
+  forecastOf,
+  forgetLogins,
+  hhmm,
+  isCommand,
+  isWrite,
+  jiraBrowseOf,
+  leversDue,
+  loadOrRefuse,
+  logPath,
+  loginLabel,
+  noSupervisor,
+  openLeversPage,
+  overviewParts,
+  parkedBadge,
+  pickKeys,
+  prToOpen,
+  printable,
+  probesDue,
+  readHidden,
+  repoParts,
+  repoPlace,
+  resolveRepo,
+  run,
+  runningOn,
+  sameAccountAs,
+  scopeWord,
+  segLine,
+  shownRepos,
+  shownState,
+  stateStamp,
+  supervisorState,
+  supplierPageParts,
+  supplierParts,
+  systemOpener,
+  target,
+  ticketParts,
+  timelineParts,
+  unusable,
+  usageLines,
+  usageOf,
+  usageParts,
+  wrap,
+  writeHidden,
+} from './desk-q-model.mjs';
+import { serverModel } from './desk-q-server.mjs';
+import { pageState } from './levers-refresh.mjs';
+import {
+  defaultLogin,
+  dropNewFolder,
+  login as makeLogin,
+  makeLabelledFolder,
+  multiAccount,
+  needsPinMigration,
+  nextLoginFolder,
+  readSubscriptions,
+  signInParts,
+} from './logins.mjs';
+import {
+  PROBE_EVERY_MS,
+  probe,
+} from './usage-probe.mjs';
+import {
+  execFileSync,
+  spawn,
+} from 'node:child_process';
+import {
+  existsSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
 import { emitKeypressEvents } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { availableGiB,costsPath, subscriptionsPath } from './desk-env.mjs';
-import { describeCrash } from './batch-state.mjs';
-import { backend } from './run-by.mjs';
-import { probe, PROBE_EVERY_MS } from './usage-probe.mjs';
-import { claudeLogins } from './claude-logins.mjs';
-import { codexLogins } from './codex-usage.mjs';
-import { defaultLogin, dropNewFolder, login as makeLogin, makeLabelledFolder, multiAccount, needsPinMigration, nextLoginFolder, readSubscriptions, signInParts } from './logins.mjs';
-import { startRefresh } from './cost-cache.mjs';
-import { readCosts } from './costs.mjs';
-import { pageState } from './levers-refresh.mjs';
-import { newBuild, oneBuild } from './build-memo.mjs';
-import { serverModel } from './desk-q-server.mjs';
-import { LABEL, cut, wrap, stateStamp, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, YOU_BOLD, BAND, UNDERLINE, segLine, dim,
-  timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, supplierPageParts, parkedBadge,
-  openLeversPage, leversDue, U_NAME, accountOf, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_RUNS, addingName,
-  usageParts, usageLines, usageOf, forgetLogins, overviewParts, hhmm, repoParts, logPath, ticketParts, prToOpen, shownState, shownRepos, repoPlace,
-  forecastOf, runningOn, andList, probesDue, ZOOMS, Usage, resolveRepo, isWrite, isCommand, target, apply, supervisorState, noSupervisor, readHidden, writeHidden,
-  checkFlags, loadOrRefuse, scopeWord, run, SELECT_BG, OPT_ON, OPT_BOLD, OPT_GREY, OPT_GOOD, printable, systemOpener, REREAD_MS, costCheck, jiraBrowseOf, VIEWS, auditCommand } from './desk-q-model.mjs';
 
 export * from './desk-q-model.mjs';
 

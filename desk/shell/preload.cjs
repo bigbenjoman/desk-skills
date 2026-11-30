@@ -8,11 +8,14 @@ contextBridge.exposeInMainWorld('desk', {
   badge: (count) => ipcRenderer.invoke('desk:badge', count),
   notify: (note) => ipcRenderer.invoke('desk:notify', { title: note?.title, body: note?.body }),
   openExternal: (url) => ipcRenderer.invoke('desk:open-external', url),
+  // Later links are sent as they come; the one that opened or woke Desk is waiting, so it is asked for.
   onDeepLink: (fn) => {
-    if (typeof fn === 'function') ipcRenderer.on('desk:deep-link', (_e, route) => fn(route));
+    if (typeof fn !== 'function') return;
+    ipcRenderer.on('desk:deep-link', (_e, route) => fn(route));
+    Promise.resolve(ipcRenderer.invoke('desk:deep-link')).then((route) => { if (typeof route === 'string') fn(route); }, () => {});
   },
   startServer: () => ipcRenderer.invoke('desk:start-server'),
-  // Settings · App's theme and density, kept in the app's own preferences file.
+  // Settings · App's theme and density, and Settings · Notifications, kept in the app's own preferences file.
   prefs: () => ipcRenderer.invoke('desk:prefs-get'),
   setPref: (key, value) => ipcRenderer.invoke('desk:prefs-set', { [key]: value }),
 });
