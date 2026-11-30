@@ -219,7 +219,9 @@ t('issue-1842 AC3 and on the tab of a repo following the default', tabLines().jo
 subscriptions([CLAUDE[0], CLAUDE[1], ['claude', 'spare', '~/.claude-logins/spare', 'fallback']]);
 claudeReading(null, [1, at(24, 14, 5)], [0.61, at(27, 6, 0)]);
 repos(null, null, { login: 'spare', type: 'five_hour', resets_at: at(24, 14, 5) });
-const FULL = `Claude  ben.lavender@me.com  5h ██████████ 100% 14:05 · 7d ██████···· 61% Tue 06:00  │ default`;
+// With a fallback login the default's line also carries main's "fallback at <§3b %>" (switchShares).
+const FULL = `Claude  ben.lavender@me.com  5h ██████████ 100% 14:05 · 7d ██████···· 61% Tue 06:00  │ default · fallback at 100%`;
+const AC3_FB = `${AC3} · fallback at 100%`;
 const FALLBACK = [FULL, `        ${'ben@studia.io'.padEnd(W)}  ${SPARE_BARS}  │ fallback · new work runs here`].join('\n');
 t('issue-1842 AC2/AC4 the fallback in use: two lines, at 175 columns', await at175(), FALLBACK);
 t('issue-1842 AC3 the fallback in use: the same two lines in plain output, on home and on the repo tab',
@@ -231,11 +233,11 @@ t('issue-1842 AC1 the default at its limit with no switch recorded: one line', l
 // The default with room again: the fallback's line goes, unless a pass here recorded the switch and
 // that limit has not reset.
 claudeReading(null, [0.31, at(24, 14, 5)], [0.61, at(27, 6, 0)]);
-t('issue-1842 AC1 the default with room and no switch recorded: one line', lines().join('\n'), AC3);
+t('issue-1842 AC1 the default with room and no switch recorded: one line', lines().join('\n'), AC3_FB);
 repos(null, null, { login: 'spare', type: 'seven_day', resets_at: at(27, 6, 0) });
 t('issue-1842 AC2 a switch the pass recorded keeps the fallback\'s line', lines()[1], `        ${'ben@studia.io'.padEnd(W)}  ${SPARE_BARS}  │ fallback · new work runs here`);
 repos(null, null, { login: 'spare', type: 'five_hour', resets_at: at(24, 8, 0) });
-t('issue-1842 AC1 a recorded switch whose limit has reset: one line', lines().join('\n'), AC3);
+t('issue-1842 AC1 a recorded switch whose limit has reset: one line', lines().join('\n'), AC3_FB);
 subscriptions(CLAUDE);
 repos();
 
