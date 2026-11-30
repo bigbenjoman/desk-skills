@@ -1379,6 +1379,10 @@ q set-batch base=
 # ---- DS-574: a paid §4 Live reads entry runs within its per-call and daily caps, else goes to the person
 # gateway-chat is a stubbed POST endpoint capped at £0.10 a call and £2 a day. P-1 asks for it at £0.03,
 # P-2 at £0.12, P-3 with no estimate; then the day's log is brought to £2 and P-4 asks at £0.03.
+# The spend is logged against the local day, so the block runs at a local hour of 12 (an Etc/GMT zone
+# picked from the UTC hour, as test_decider.sh's tz_at does): run near midnight, the day TODAY reads
+# and the days the passes log would otherwise differ.
+tz_was=${TZ-unset}; tz_o=$(( 12 - 10#$(date -u +%H) )); if [ "$tz_o" -ge 0 ]; then export TZ="Etc/GMT-$tz_o"; else export TZ="Etc/GMT+$(( -tz_o ))"; fi
 printf 'echo "chat:$#" >> "%s/chat-calls"\necho %s\n' "$T" "'{\"reply\":\"ok\"}'" > "$T/chat.sh"
 sed -e '/^| Live reads /d' "$T/config-l.md" > "$T/config-p.md"
 printf '| Live reads | `gateway-models: ./scripts/fetch-gateway-models.sh` `gateway-chat [£0.10/call, £2/day]: sh %s/chat.sh` |\n' "$T" >> "$T/config-p.md"
@@ -1421,6 +1425,7 @@ q add P-6; q set P-6 state=parked lane=A branch=fix/P-6 "worktree=$T/wt/P-6" "pa
 : > "$T/chat-calls"; out=$(DESK_CONFIG="$T/config-dup.md" node "$B/pass.mjs" 2>&1)
 check "DS-574 a waiting paid read does not start while the row does not parse, so a repeated uncapped name cannot run it uncapped" \
   'echo "$out" | grep -qF "P-6: live read gateway-chat waits for config §4 Live reads to parse: left parked" && [ ! -s "$T/chat-calls" ] && ! ls "$T/state-l/live-reads" | grep -q "^P-6-" && [ "$(field P-6 park.clears_when.kind)" = "\"live-read\"" ]'
+if [ "$tz_was" = unset ]; then unset TZ; else export TZ="$tz_was"; fi
 
 # ---- DS-419: a ready PR held for review feedback, or with a review at its head that is not clean,
 # goes back to a fix worker; the threads a finished try worked are replied on and resolved.
