@@ -58,10 +58,10 @@ const short = (sha) => String(sha ?? '').slice(0, 12);
 
 // A repair whose worker exited, failed or recorded done, with no PR, while the base is still red: what it
 // committed and left unpushed is the fix, pushed and opened as its PR (push-fix) rather than asked about.
-// Only the live red spell's own repair (repairKey): one from an earlier spell fixed another failure. Not
-// one this step closed itself (closed_superseded, cleared by a requeue), whose commits it judged needless.
-// A handoff's next session pushes its own.
-export const unpushedRepair = (t, s) => s.isRepair(t.key) && s.repairKey != null && t.key === s.repairKey
+// Only the live red spell's own repair (repairKey, or its second, `<repairKey>-<n>`): one from an earlier
+// spell fixed another failure. Not one this step closed itself (closed_superseded, cleared by a requeue),
+// whose commits it judged needless. A handoff's next session pushes its own.
+export const unpushedRepair = (t, s) => s.isRepair(t.key) && s.repairKey != null && (t.key === s.repairKey || t.key.startsWith(`${s.repairKey}-`))
   && !t.closed_superseded && !t.merged_at && !t.done_by && !t.handoff
   && (t.state === 'failed' || t.state === 'done') && t.result?.pr == null && t.draft_pr == null;
 
