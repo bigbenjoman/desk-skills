@@ -340,10 +340,16 @@ import {
   typicalSlotHours,
 } from './desk-q-eta.mjs';
 import {
+  CONVERSATION_HOLD,
   andList,
   groupsNow,
   keysOf,
 } from './desk-q-model.mjs';
+import {
+  claimLock,
+  heldFolders,
+  registryPath,
+} from './desk-ui-sessions.mjs';
 import {
   checkin,
   checkinRow,
@@ -354,7 +360,9 @@ import {
 } from './digest.mjs';
 import {
   filePid,
+  lock as takeLock,
   tryLockFile,
+  unlock as dropLock,
   withDirLock,
   writeJsonAtomic,
   writeTextAtomic,
@@ -978,6 +986,7 @@ import * as ST from './stuck-time.mjs';
 import {
   dirUsers,
   holdersText,
+  insideOf,
   lockGate,
   lockHolderRuns,
   lockHolderStamps,
@@ -5661,8 +5670,8 @@ async function resumeKilled(t) {
     `${fixtures ? ` ${fixtures.trimEnd()}` : ''}`;
   const log = join(STATE, 'logs', `${t.key}.log`);
   logPreflight(t.key, pre.cost);
-  if (!recordRunning(t.key, ['resume=null', `resumes=${n}`, `port=${port}`, 'idle_passes=0', ...(boot ? ['reboot_stop_at=null'] : []), ...fixStarted(t),
-    `log_bytes=${existsSync(log) ? statSync(log).size : 0}`], 'no worker was resumed; it waits to resume on the next pass')) return undefined;
+  if (recordUnlessTalk(t.key, t.worktree, () => recordRunning(t.key, ['resume=null', `resumes=${n}`, `port=${port}`, 'idle_passes=0', ...(boot ? ['reboot_stop_at=null'] : []), ...fixStarted(t),
+    `log_bytes=${existsSync(log) ? statSync(log).size : 0}`], 'no worker was resumed; it waits to resume on the next pass')) !== true) return undefined;
   const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), t.key, t.worktree, t.session_id, ...(existsSync(briefPath) ? [briefPath] : [])], {
     cwd: MAIN,
     // A fix try resumed is still a task worker, which never hands off (spawn-worker.sh's DESK_HANDOFF_FILE).
@@ -6291,11 +6300,15 @@ async function spawnHandoff(t, pick) {
   if (memWhy) { logPreflight(t.key, pre.cost); handoffMemHeld.set(t.key, memWhy); report.waits.push(`${t.key}: ${memWhy}; the handoff waits for the next pass`); return undefined; }
   const sid = E.uuid();
   const port = await freePort(t);
-  E.rotateRound(t.key);
-  const logBytes = logPreflight(t.key, pre.cost);
-  if (!recordRunning(t.key, [`session_id=${sid}`, `stage=${stage}`, `port=${port}`, `log_bytes=${logBytes}`, 'idle_passes=0',
-    'handoff=null', 'last_round=null', 'cleared=null', `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, pick.row, 'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null', ...fixStarted(t)],
-  `no Stage ${stage} session was started; the handoff waits for the next pass`)) return undefined;
+  const recorded = recordUnlessTalk(t.key, t.worktree, () => {
+    E.rotateRound(t.key);
+    const logBytes = logPreflight(t.key, pre.cost);
+    return recordRunning(t.key, [`session_id=${sid}`, `stage=${stage}`, `port=${port}`, `log_bytes=${logBytes}`, 'idle_passes=0',
+      'handoff=null', 'last_round=null', 'cleared=null', `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, pick.row, 'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null', ...fixStarted(t)],
+    `no Stage ${stage} session was started; the handoff waits for the next pass`);
+  });
+  if (recorded === 'held') logPreflight(t.key, pre.cost);
+  if (recorded !== true) return undefined;
   const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), t.key, t.worktree, sid, briefPath], {
     cwd: MAIN,
     env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_START_STAGE: stage, ...(DRY ? { AUTOPILOT_DRY_RUN: '1' } : {}) },
@@ -6512,11 +6525,43 @@ if (baseFixResume) await resumeBaseFix(baseFixResume);
 // Uncommitted changes at that head are its interrupted worker's:
 // the fix try spawns over them (fix.left_dirty names them) and its worker tests and commits them.
 // The branch is fetched first, so a stale origin ref never counts pushed commits as unpushed.
+// The Desk conversation holding worktree `wt` (desk-ui-sessions.mjs heldFolders), as the hold's why, or null.
+function conversationHold(wt) {
+  const inWt = insideOf(wt);
+  const talk = heldFolders(registryPath(E.HOME)).find((c) => inWt(c.cwd));
+  return talk ? `${CONVERSATION_HOLD} ${wt} (pid ${talk.pid})` : null;
+}
+// Runs `record()`, which records `key`'s worker running in worktree `wt`, unless a Desk conversation
+// holds that worktree now. Checked under the claim lock desk-ui takes to put a conversation there
+// (desk-ui-sessions.mjs claimLock), so a conversation started since the spawn loop's check either holds
+// it here, and the worker waits as the loop's hold does, or finds the worker running and works in a
+// copy. -> record()'s result, or 'held'
+function recordUnlessTalk(key, wt, record) {
+  const dir = claimLock(E.HOME, wt);
+  let talk = null;
+  try { takeLock(dir); } catch (e) { talk = `${CONVERSATION_HOLD} ${wt}, or may: its claim lock is held (${e.message})`; }
+  if (!talk) {
+    try {
+      talk = conversationHold(wt);
+      if (!talk) return record();
+    } finally { dropLock(dir); }
+  }
+  holdForTalk(key, talk);
+  return 'held';
+}
+// `key` waits for the next pass: a Desk conversation holds, or may hold, its worktree (`talk`, the why).
+function holdForTalk(key, talk) {
+  busyNow.add(key);
+  if (!DRY) q('set', key, `worktree_busy=${JSON.stringify({ why: talk, at: PASS_AT })}`);
+  report.waits.push(`${key}: WORKTREE IN USE — ${talk}, so no worker was spawned. The next pass looks again`);
+}
 function busyWorktree(t, { push = false } = {}) {
   if (runsInCloud(t)) return null;
   const resumed = toResume(t) || toHandoff(t);
   const wt = resumed ? t.worktree : join(WORKTREES, t.key);
   if (!wt || !existsSync(wt)) return null;
+  const talk = conversationHold(wt);
+  if (talk) return talk;
   const users = dirUsers(wt, [process.pid, process.ppid]) ?? [];
   if (users.length) return `its worktree ${wt} is the working directory of ${usersText(users)}, which the pass did not start`;
   if (!(t.fix && !t.fix.finished) || resumed) return null;
@@ -6787,7 +6832,8 @@ let dbDown = null;
 const setupTimes = [];
 const SETUP_FETCH_S = String(Math.max(1, Math.ceil(REMOTE_GIT_MS / 1000)));
 // A local spawn's worktree, set up by setup-worktree.sh for decideSpawn's `setup` action: { wt, kept,
-// renamed, hung } where origin was found hung before it ran, else { wt, kept, renamed, ok, exitOk, out,
+// renamed, hung } where origin was found hung before it ran, { wt, kept, renamed, held } where a Desk
+// conversation holds, or may hold, the worktree (held the why), else { wt, kept, renamed, ok, exitOk, out,
 // retried }. `ok` is the verdict, never the directory's existence: setup-worktree.sh removes a
 // worktree it could not finish, and a half-built one must not get a worker.
 // The tip of a cloud PR's branch each local fix try's worktree was set up from, by ticket key, where the
@@ -6819,17 +6865,33 @@ function setUpWorktree(t) {
   const runSetup = () => shOut('bash', [join(BIN, 'setup-worktree.sh'), '--for-worker', t.key, t.branch], { cwd: MAIN, env: { ...process.env, DESK_GIT_FETCH_TIMEOUT_S: SETUP_FETCH_S, ...fromOrigin } });
   if (remoteHung()) return { wt, kept, renamed, hung: remoteHung() };
   const setUp = (r) => r.ok && [...r.out.matchAll(/\[setup-worktree\] worktree=(.+)/g)].pop()?.[1]?.trim() === wt && existsSync(wt);
-  let setupRun = runSetup();
-  // A remote-tracking ref that moved under setup's fetch is stale, not broken: re-fetch it and retry once.
-  const staleRef = !setUp(setupRun) && setupRun.out.match(/cannot lock ref '(refs\/remotes\/([^/']+)\/[^']+)'/);
-  let retried = '';
-  if (staleRef) {
-    const first = whyOf(setupRun.out);
-    const refetch = shOut('git', ['-C', MAIN, 'fetch', '--prune', staleRef[2]]);
-    setupRun = runSetup();
-    retried = `first try: ${first}; re-fetched ${staleRef[2]}${refetch.ok ? '' : ` (that fetch failed: ${lastLine(refetch.out)})`} and retried once: `;
-    if (setUp(setupRun)) report.recovered.push(`${t.key}: worktree setup could not lock the stale ref ${staleRef[1]}; re-fetched ${staleRef[2]} and the retry set it up`);
+  // Setup writes in the worktree: it makes one, or finishes one after a killed run (its incomplete
+  // marker) and removes it again when it fails, and re-syncs a kept one's settings, agents and
+  // migrations. So the worktree's claim lock is held while it runs: a Desk conversation started
+  // meanwhile works in a copy (desk-ui worktreeClaim). A conversation already in a kept one holds it,
+  // and nothing is set up until it ends.
+  const claim = claimLock(E.HOME, wt);
+  let talk = null;
+  try { takeLock(claim); } catch (e) { talk = `${CONVERSATION_HOLD} ${wt}, or may: its claim lock is held (${e.message})`; }
+  if (!talk && kept) talk = conversationHold(wt);
+  if (talk) {
+    dropLock(claim);
+    holdForTalk(t.key, talk);
+    return { wt, kept, renamed, held: talk };
   }
+  let setupRun, retried = '';
+  try {
+    setupRun = runSetup();
+    // A remote-tracking ref that moved under setup's fetch is stale, not broken: re-fetch it and retry once.
+    const staleRef = !setUp(setupRun) && setupRun.out.match(/cannot lock ref '(refs\/remotes\/([^/']+)\/[^']+)'/);
+    if (staleRef) {
+      const first = whyOf(setupRun.out);
+      const refetch = shOut('git', ['-C', MAIN, 'fetch', '--prune', staleRef[2]]);
+      setupRun = runSetup();
+      retried = `first try: ${first}; re-fetched ${staleRef[2]}${refetch.ok ? '' : ` (that fetch failed: ${lastLine(refetch.out)})`} and retried once: `;
+      if (setUp(setupRun)) report.recovered.push(`${t.key}: worktree setup could not lock the stale ref ${staleRef[1]}; re-fetched ${staleRef[2]} and the retry set it up`);
+    }
+  } finally { dropLock(claim); }
   const ok = setUp(setupRun);
   // A fix try's local worker replacing a cloud session given up on starts from origin's tip of the PR's
   // branch, read against the head that session was given up at (lateCloudPush), once spawn-worker.sh has
@@ -7107,25 +7169,29 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // screenshots to the last round's PR, and a stale images_uploaded=true stopped them uploading.
   // Every spawn is a fresh session, so the last round's log and park record move aside first:
   // spawn-worker.sh appends to the log, and a kept park file reads as this worker's question.
-  E.rotateRound(t.key);
-  const logBytes = logPreflight(t.key, pre.cost);
-  const recorded = recordRunning(t.key, [`session_id=${sid}`, `worktree=${wt}`, `branch=${branch}`, `stage=${resumed.stage ?? (t.fix && !t.fix.finished ? fixStartStage(t.fix) : '0/9')}`, 'last_round=null', 'cleared=null',
-    `port=${port}`, `database=${database}`, `log_bytes=${logBytes}`, 'idle_passes=0',
-    'result=null', ...keepMergedPr(t), 'draft_pr=null', 'images_uploaded=null', 'images_reported=null',
-    // No tier at `default`: nothing ran on one, so a requeue has nothing to raise.
-    `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, pick.row, 'spawn_failed=null', 'out_of_scope=null', 'usage_unrecognised=null',
-    // A fresh session has not been resumed, and starts at Stage 0 rather than from a handoff.
-    'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null',
-    // A try sent in place of Stage 7 keeps the cost of the sessions before it (handedOff).
-    'handoff=null', 'handoff_stage=null', ...(t.fix?.replaces && !t.fix.finished ? [] : ['handoff_cost=null']), 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_head=null', 'handoff_stuck=null', 'handoff_pct=null', 'images_dir=null',
-    // The round the upload queue's jobs belong to: the last round's job was dropped before setup
-    // (claimForSpawn), and a result of it that ends after this is not recorded (pumpUploads). A
-    // handoff's session is the same round.
-    `upload_round=${sid}`,
-    // A fix try a stopped cloud session kept (queue.mjs stopCloud) is this local worker's now, not out to
-    // that session (pass/shared.mjs fixInCloud).
-    ...(t.cloud?.fix ? [`cloud=${JSON.stringify((({ fix: _f, ...rest }) => rest)(t.cloud))}`] : [])]);
-  if (!recorded) continue;
+  // Recorded running only while no Desk conversation holds its worktree (recordUnlessTalk).
+  const recorded = recordUnlessTalk(t.key, wt, () => {
+    E.rotateRound(t.key);
+    const logBytes = logPreflight(t.key, pre.cost);
+    return recordRunning(t.key, [`session_id=${sid}`, `worktree=${wt}`, `branch=${branch}`, `stage=${resumed.stage ?? (t.fix && !t.fix.finished ? fixStartStage(t.fix) : '0/9')}`, 'last_round=null', 'cleared=null',
+      `port=${port}`, `database=${database}`, `log_bytes=${logBytes}`, 'idle_passes=0',
+      'result=null', ...keepMergedPr(t), 'draft_pr=null', 'images_uploaded=null', 'images_reported=null',
+      // No tier at `default`: nothing ran on one, so a requeue has nothing to raise.
+      `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, pick.row, 'spawn_failed=null', 'out_of_scope=null', 'usage_unrecognised=null',
+      // A fresh session has not been resumed, and starts at Stage 0 rather than from a handoff.
+      'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null',
+      // A try sent in place of Stage 7 keeps the cost of the sessions before it (handedOff).
+      'handoff=null', 'handoff_stage=null', ...(t.fix?.replaces && !t.fix.finished ? [] : ['handoff_cost=null']), 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_head=null', 'handoff_stuck=null', 'handoff_pct=null', 'images_dir=null',
+      // The round the upload queue's jobs belong to: the last round's job was dropped before setup
+      // (claimForSpawn), and a result of it that ends after this is not recorded (pumpUploads). A
+      // handoff's session is the same round.
+      `upload_round=${sid}`,
+      // A fix try a stopped cloud session kept (queue.mjs stopCloud) is this local worker's now, not out to
+      // that session (pass/shared.mjs fixInCloud).
+      ...(t.cloud?.fix ? [`cloud=${JSON.stringify((({ fix: _f, ...rest }) => rest)(t.cloud))}`] : [])]);
+  });
+  if (recorded === 'held') logPreflight(t.key, pre.cost);
+  if (recorded !== true) continue;
   // A local try that writes to a cloud PR's branch started only once that PR's session was archived
   // (decideSpawn's archiveWait hold), so the two never both push to it.
   // Only once the round is recorded: a refused write leaves last_round, and a resume file kept beside
