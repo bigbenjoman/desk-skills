@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { codeFingerprint } from '../desk/bin/lever-registry.mjs';
-import { historyMap, mapFp } from '../desk/bin/lever-fp-history.mjs';
+import { historyMap, mapFp, changedCode } from '../desk/bin/lever-fp-history.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -39,6 +39,28 @@ t('DS-1065 a lever with no part is left out of the map', 'plain' in hm.levers, f
 t('DS-1065 an old fingerprint reads through the map; any other as recorded', [mapFp(hm.levers, 'lv', whole(v1)), mapFp(hm.levers, 'lv', whole(v3))].join(' '), `${hm.levers.lv.fp} ${whole(v3)}`);
 const noGit = historyMap({ checkout: join(G, 'nowhere'), registry: reg, resolve: (p) => join(INSTALLED, p) });
 t('DS-1065 a checkout whose history cannot be read maps nothing, and says so', `${Object.keys(noGit.levers).length} ${/lv: the git history of a\.sh cannot be read/.test(noGit.notes[0] ?? '')}`, '0 true');
+
+// Which of a lever's code files changed under a fingerprint a ticket recorded. b.sh is never
+// changed in git; a.sh's versions are v1 to v3. Today a.sh is v3 marked as a part, b.sh as committed.
+writeFileSync(join(G, 'b.sh'), 'echo b\n');
+git('add', 'b.sh');
+git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'b');
+writeFileSync(join(INSTALLED, 'b.sh'), 'echo b\n');
+const TWO = [{ path: 'a.sh', part: 'p' }, { path: 'b.sh' }];
+const reg2 = { lv2: { code: TWO } };
+const resolve = (p) => join(INSTALLED, p);
+// Fingerprints as recorded then: before parts, each file whole; since, the part's text alone.
+const wholeOf = (a, b) => createHash('sha256').update(`a.sh\0${Buffer.byteLength(a)}\0`).update(a).update(`b.sh\0${Buffer.byteLength(b)}\0`).update(b).digest('hex').slice(0, 16);
+const oldPart = codeFingerprint(TWO, files({ 'a.sh': marked('run it twice'), 'b.sh': 'echo b\n' })).fp;
+writeFileSync(join(G, 'a.sh'), marked('run it twice'));
+git('add', 'a.sh');
+git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'v4 marked');
+writeFileSync(join(INSTALLED, 'a.sh'), marked('run it three times'));
+const cc = changedCode({ checkout: G, lever: 'lv2', fps: [wholeOf(v1, 'echo b\n'), oldPart, 'ffffffffffffffff'], registry: reg2, resolve });
+t('DS-1195 AC2 a whole-file fingerprint from before parts names the file whose version differs', JSON.stringify(cc[wholeOf(v1, 'echo b\n')]), '["a.sh"]');
+t('DS-1195 AC2 a part-only fingerprint of an older part names that file', JSON.stringify(cc[oldPart]), '["a.sh"]');
+t('DS-1195 AC2 a fingerprint no version hashes to is null', cc.ffffffffffffffff, null);
+t('DS-1195 AC2 a lever the registry does not declare names nothing', JSON.stringify(changedCode({ checkout: G, lever: 'nope', fps: ['x'], registry: reg2, resolve })), '{"x":null}');
 
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }
 console.log('all checks passed');

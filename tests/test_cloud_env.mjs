@@ -5,11 +5,11 @@
 // script running (a failing step, no checkout found, and a no-op block), the hosts and variable names
 // from env files, the smoke checks from §4 rows, the smoke verdict, and cloud-smoke.mjs running the
 // smoke. Scratch directories only.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, versionOf, REGISTRY_MIRROR, SMOKE_FILE, SHARED_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD } from '../desk/bin/cloud-env.mjs';
-import { CLOUD_ENV_VAR } from '../desk/bin/cloud-worker.mjs';
+import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, versionOf, REGISTRY_MIRROR, SMOKE_FILE, SHARED_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD, NO_SETUP_LINE, defaultEnvironmentOf, defaultEnvCheck, cloudLoginsOf } from '../desk/bin/cloud-env.mjs';
+import { CLOUD_ENV_VAR, DOCKER_START } from '../desk/bin/cloud-worker.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -50,6 +50,31 @@ t('AC1 package.json engines pins node when no file does', detect(repo({ 'package
 t('AC1 .tool-versions wins over .nvmrc', detect(repo({ '.tool-versions': 'nodejs 20.1.0\n', '.nvmrc': '18' })).toolchain[0].version, '20.1.0');
 const nodeStep = stepsOf(detect(repo({ '.nvmrc': '20' })))[0].cmd;
 t('AC1 node is installed directly with n, not through mise', nodeStep.includes('n \'20\'') && !nodeStep.includes('mise'), true);
+// The PATH holds only scratch directories, so the step's links touch no real node.
+{
+  const box = join(S, 'node-path');
+  const dir = (d) => { mkdirSync(join(box, d), { recursive: true }); return join(box, d); };
+  const exe = (d, name, body) => { writeFileSync(join(dir(d), name), `#!/bin/sh\n${body}\n`); chmodSync(join(box, d, name), 0o755); };
+  exe('image', 'node', 'echo v18.19.0');
+  exe('tools', 'npm', 'exit 0');
+  exe('tools', 'n', `/bin/mkdir -p "$N_PREFIX/bin" && printf '#!/bin/sh\\necho v20.11.0\\n' > "$N_PREFIX/bin/node" && /bin/chmod 755 "$N_PREFIX/bin/node"`);
+  for (const tool of ['ln', 'grep']) symlinkSync(spawnSync('/bin/sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim(), join(dir('sys'), tool));
+  const env = { HOME: dir('home'), N_PREFIX: join(box, 'n'), PATH: ['image', 'tools', 'n/bin', 'sys'].map((d) => join(box, d)).join(':') };
+  r = spawnSync('/bin/bash', ['-c', nodeStep], { encoding: 'utf8', env });
+  t('issue-1909 AC1 the node step installs with n and says node 20 is first on PATH', [r.status, r.stdout.includes('node v20.11.0 is first on PATH')], [0, true]);
+  r = spawnSync('/bin/bash', ['-c', 'node -v'], { encoding: 'utf8', env });
+  t('issue-1909 AC1 a later shell on the same PATH finds the pinned node, not the image\'s', r.stdout.trim(), 'v20.11.0');
+  exe('other', 'node', 'echo v16.0.0');
+  r = spawnSync('/bin/bash', ['-c', '. ~/.bashrc; node -v'], { encoding: 'utf8', env: { ...env, PATH: `${join(box, 'other')}:${env.PATH}` } });
+  t('issue-1909 AC1 a session reading ~/.bashrc finds it first even ahead of a node the setup run never saw', r.stdout.trim(), 'v20.11.0');
+  r = spawnSync('/bin/bash', ['-c', nodeStep], { encoding: 'utf8', env });
+  t('issue-1909 AC1 a second run adds no second ~/.bashrc entry', [r.status, readFileSync(join(box, 'home', '.bashrc'), 'utf8').split('desk: pinned node').length - 1], [0, 1]);
+  exe('tools', 'n', 'exit 0');
+  for (const p of ['image/node', 'n']) rmSync(join(box, p), { recursive: true });
+  exe('image', 'node', 'echo v18.19.0');
+  r = spawnSync('/bin/bash', ['-c', nodeStep], { encoding: 'utf8', env });
+  t('issue-1909 AC1 a step that leaves another node first on PATH exits non-zero and names it', [r.status, r.stderr.includes('node on PATH is v18.19.0')], [1, true]);
+}
 
 // ---- package manager ------------------------------------------------------------------------------
 t('AC1 pnpm-lock.yaml installs with pnpm, frozen', whats(repo({ 'package.json': { packageManager: 'pnpm@9.1.0' }, 'pnpm-lock.yaml': '' })), ['pnpm install (pnpm-lock.yaml)']);
@@ -131,6 +156,33 @@ t('AC3 a lookalike of a local name is a real host; true local names are left out
 t('AC3 each host names the variables that point there', eh.hosts.find((h) => h.host === 'api.clerk.com').vars, ['CLERK_SECRET_KEY']);
 t('AC3 every variable name, and no value', [eh.names, JSON.stringify(eh).includes('sk_test_abc'), JSON.stringify(eh).includes('u:p')],
   [['API_URL', 'CLERK_SECRET_KEY', 'DATABASE_URL', 'EMPTY', 'NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY', 'SENTRY_DSN'], false, false]);
+// issue-1904: a quoted value left open on its line runs on until its closing quote, and none of those
+// lines is a name: here a dummy PEM key whose body has lines shaped like NAME=, one with an escaped
+// quote, and single-quoted and backtick values that open, run on and close.
+const pem = '"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC=AKcwggSjAgEAAoIBAQC\n  export FAKE_EXPORT=dGVzdA\nAbCdEfGhIjKlMnOpQrStUvW=\n-----END PRIVATE KEY-----"';
+const pemEnv = `# keys\nAPP_URL=https://app.acme.dev\nPRIVATE_KEY=${pem}\nAFTER_KEY=1\nESCAPED="a \\" quote\nINSIDE_ESCAPED=x\nstill open"\nSINGLE='line one\nINSIDE_SINGLE=y\n'\nTICKS=\`one\nINSIDE_TICKS=z\`\nexport LAST="closed on its line"\n`;
+const pemNames = ['AFTER_KEY', 'APP_URL', 'ESCAPED', 'LAST', 'PRIVATE_KEY', 'SINGLE', 'TICKS'];
+t('issue-1904 AC1 AC2 the names are the assignments\' only, nothing from inside a multi-line quoted value', envHosts({ '.env': pemEnv }).names, pemNames);
+t('issue-1904 AC1 a CRLF file reads the same', envHosts({ '.env': pemEnv.replace(/\n/g, '\r\n') }).names, pemNames);
+// An escaped single quote or backtick does not close its value either, so the NAME= line after it stays
+// the value's.
+const escEnv = `SQ='open \\' still open\nLEAK_SQ=1\n'\nBT=\`open \\\` still open\nLEAK_BT=2\n\`\nTAIL=3\n`;
+t('issue-1904 AC1 an escaped single quote or backtick leaves its multi-line value open', envHosts({ '.env': escEnv }).names, ['BT', 'SQ', 'TAIL']);
+t('issue-1904 AC1 a value\'s hosts are still read',envHosts({ '.env': pemEnv }).hosts, [{ host: 'app.acme.dev', vars: ['APP_URL'] }]);
+// AC3: `cloud-env.mjs hosts` in a checkout with that .env: its VARS line lists only the real names.
+const pemRepo = repo({ 'package.json': {}, '.env': pemEnv });
+spawnSync('git', ['init', '-q'], { cwd: pemRepo });
+spawnSync('git', ['remote', 'add', 'origin', 'https://github.com/acme/pem.git'], { cwd: pemRepo });
+const pemEnvVars = { ...process.env, HOME: pemRepo };
+for (const k of Object.keys(pemEnvVars)) if (k.startsWith('DESK_')) delete pemEnvVars[k];
+r = spawnSync(process.execPath, [join(dirname(new URL(import.meta.url).pathname), '../desk/bin/cloud-env.mjs'), 'hosts'], { cwd: pemRepo, encoding: 'utf8', env: pemEnvVars });
+const varsLine = r.stdout.split('\n').find((l) => l.startsWith('VARS '));
+t('issue-1904 AC3 hosts\' VARS lists only the real names, nothing from inside the key', [r.status, varsLine], [0, `VARS ${pemNames.join(' ')}`]);
+t('issue-1904 AC3 no part of the key is printed', /MIIE|AbCd|dGVzdA|FAKE_EXPORT|INSIDE_/.test(r.stdout + r.stderr), false);
+// AC1: `cloud-env.mjs names <file>...`, desk-setup's reader of the env files' DB variable names, the same.
+r = spawnSync(process.execPath, [join(dirname(new URL(import.meta.url).pathname), '../desk/bin/cloud-env.mjs'), 'names', join(pemRepo, '.env')], { encoding: 'utf8', env: pemEnvVars });
+t('issue-1904 AC1 names lists only the real names, one a line, nothing from inside the key', [r.status, r.stdout], [0, `${pemNames.join('\n')}\n`]);
+
 const envRepo = repo({ '.env.example': 'A=1\n', 'apps/web/package.json': {}, 'apps/web/.env.local': 'B=2\n', 'docs/.env': 'C=3\n', 'custom/vars.env': 'D=4\n' });
 t('AC3 env files: the row\'s, then the usual names at root and beside a package.json', envFilesOf(envRepo, ['custom/vars.env', 'missing.env']), ['custom/vars.env', '.env.example', 'apps/web/.env.local']);
 
@@ -138,16 +190,50 @@ t('AC3 env files: the row\'s, then the usual names at root and beside a package.
 const checks = smokeChecks({ services: ['postgres :5432'], migrate: ['pnpm db:migrate'], seed: ['none'], dev: ['apps/web: pnpm dev'], unit: ['pnpm test'], e2e: ['pnpm e2e'], signin: ['apps/web: dev@example.test'] },
   [{ tool: 'node', version: '20', from: '.nvmrc' }]);
 t('AC5 the smoke checks follow the §4 rows, an unset or none row not asked', checks.map((c) => c.name), ['environment', 'toolchain', 'services', 'migrate', 'dev-server', 'unit-test', 'browser-test']);
+t('issue-1909 AC2 the smoke starts the Docker daemon when docker info fails, before the services', checks[2].how.startsWith(`${DOCKER_START} Then start these compose services`), true);
 t('AC5 the browser test signs in as the §4 Test sign-in user', checks.at(-1).how.includes('dev@example.test'), true);
 const prompt = smokePrompt({ repo: 'acme/mono', base: 'main', branch: 'desk/cloud-smoke-1', checks });
 t('AC5 the prompt sends the results to the scratch branch, and only that file', prompt.includes('`desk/cloud-smoke-1`') && prompt.includes(SMOKE_FILE) && prompt.includes('open no pull request'), true);
 const asked = checks.map((c) => c.name);
-const all = (status) => JSON.stringify({ checks: asked.map((name) => ({ name, status, detail: 'd' })) });
+const all = (status) => JSON.stringify({ checks: asked.map((name) => ({ name, status, detail: 'd', ...(name === 'environment' ? { setup: ['desk setup: acme/mono in /home/user/mono'] } : {}) })) });
 t('AC5 every check passing passes', smokeVerdict(all('pass'), asked).ok, true);
 t('AC5 a fail fails, and is named', (() => { const o = JSON.parse(all('pass')); o.checks[3].status = 'fail'; const v = smokeVerdict(JSON.stringify(o), asked); return [v.ok, v.lines[3]]; })(), [false, 'FAIL migrate (fail) — d']);
 t('AC5 any status but pass fails (skip, missing)', [smokeVerdict(all('skip'), asked).ok, smokeVerdict(JSON.stringify({ checks: [{ name: 'environment' }] }), asked).ok], [false, false]);
 t('AC5 a check the file lacks fails', smokeVerdict(JSON.stringify({ checks: [] }), ['environment']).lines, ['FAIL environment: the session did not report it']);
 t('AC5 a file that is not JSON fails', smokeVerdict('nope', asked).ok, false);
+// issue-1905 AC3: a session that saw no "desk setup:" line ran without the setup script (the Default
+// environment), so its environment check fails even where the session called it a pass.
+const noSetup = (setup, detail = 'checkout in /home/user/mono') => smokeVerdict(JSON.stringify({ checks: [{ name: 'environment', status: 'pass', detail, ...(setup ? { setup } : {}) }] }), ['environment']);
+t('issue-1905 AC3 an environment pass with no "desk setup:" line fails the environment check, not ok', [noSetup([]).ok, noSetup([]).lines], [false, [NO_SETUP_LINE]]);
+t('issue-1905 AC3 so is one with no setup list at all, or only other lines in it', [noSetup(null).lines[0], noSetup(['node v22.1.0']).lines[0]], [NO_SETUP_LINE, NO_SETUP_LINE]);
+t('issue-1905 AC3 its line names the Default environment and the check to run', NO_SETUP_LINE.startsWith('FAIL environment: no "desk setup:" line') && NO_SETUP_LINE.includes('Default environment') && NO_SETUP_LINE.includes('default-env'), true);
+t('issue-1905 AC3 a "desk setup:" line in the list, or in the detail, passes', [noSetup(['desk setup: acme/mono in /x']).ok, noSetup(null, 'desk setup: acme/mono in /x').ok], [true, true]);
+t('issue-1905 AC3 the prompt asks for the setup lines in the environment entry', checks[0].how.includes('`setup` list') && prompt.includes('"setup": ["<each desk setup: line>"]'), true);
+
+// ---- issue-1905 AC2: each cloud login's saved default environment --------------------------------
+const loginDir = (name, settings) => { const d = join(S, 'logins', name); mkdirSync(d, { recursive: true }); if (settings != null) writeFileSync(join(d, 'settings.json'), typeof settings === 'string' ? settings : JSON.stringify(settings)); return d; };
+const asLogin = (dir, role, who) => ({ role, who, settings: join(dir, 'settings.json'), shell: `CLAUDE_CONFIG_DIR=${dir} claude` });
+t('issue-1905 AC2 defaultEnvironmentOf reads remote.defaultEnvironmentId',
+  [defaultEnvironmentOf('{"remote":{"defaultEnvironmentId":"env_01abc"}}'), defaultEnvironmentOf('{"remote":{}}'), defaultEnvironmentOf('{"remote":{"defaultEnvironmentId":" "}}'), defaultEnvironmentOf('not json'), defaultEnvironmentOf(null)],
+  ['env_01abc', null, null, null, null]);
+const saved = loginDir('studia', { model: 'x', remote: { defaultEnvironmentId: 'env_01studia' } });
+const unsaved = loginDir('gmail', { model: 'x' });
+const noFile = loginDir('fresh', null);
+const envCheck = defaultEnvCheck([asLogin(saved, 'Subscription login', 'claude studia'), asLogin(unsaved, 'fallback login', 'claude gmail'), asLogin(noFile, 'fallback login', 'claude fresh')]);
+t('issue-1905 AC2 a login that saved one is OK, with its id', envCheck.lines[0], 'OK claude studia (Subscription login): cloud sessions start in environment env_01studia');
+t('issue-1905 AC2 a login without one is named, saying its cloud sessions run in Default, and how to save one',
+  [envCheck.ok, envCheck.lines[1].startsWith('MISSING claude gmail (fallback login): '), envCheck.lines[1].includes('will run in the Default environment'), envCheck.lines[1].includes(`CLAUDE_CONFIG_DIR=${unsaved} claude\`, then /remote-env`)],
+  [false, true, true, true]);
+t('issue-1905 AC2 a login with no settings.json is missing too', envCheck.lines[2].startsWith('MISSING claude fresh (fallback login): '), true);
+t('issue-1905 AC2 every login saved: ok', defaultEnvCheck([asLogin(saved, 'Subscription login', 'claude studia')]).ok, true);
+const fakeL = { claudeAccount: () => ({ email: null }), signInParts: (l) => ({ shell: `claude-${l.name}` }) };
+const sub = { name: 'studia', dir: saved, account: 'a@x.com' };
+const fb = { name: 'gmail', dir: unsaved, account: 'b@x.com' };
+t('issue-1905 AC2 a default Subscription lists its login and the fallback the pass starts sessions on',
+  cloudLoginsOf({ login: sub, fallback: fb }, fakeL).map((l) => [l.role, l.who, l.settings, l.shell]),
+  [['Subscription login', 'claude studia (a@x.com)', join(saved, 'settings.json'), 'claude-studia'], ['fallback login', 'claude gmail (b@x.com)', join(unsaved, 'settings.json'), 'claude-gmail']]);
+t('issue-1905 AC2 a pinned Subscription (no fallback) lists only its login, and a fallback in the same folder is listed once',
+  [cloudLoginsOf({ login: sub }, fakeL).length, cloudLoginsOf({ login: sub, fallback: { ...fb, dir: saved } }, fakeL).length], [1, 1]);
 // cloud-smoke.mjs is the smoke's own entry point: in a checkout with no GitHub origin it stops at the
 // repo lookup, before any login or cloud start, with runSmoke's message and exit 1.
 const noOrigin = repo({ 'README.md': '' });

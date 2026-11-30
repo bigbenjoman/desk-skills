@@ -5,7 +5,7 @@ import { Icon } from './icons.jsx';
 import { SCREENS, shownScreens, ticketPath } from './routes.js';
 import { dayTime } from './system.jsx';
 import { defaultSub, paceOf, step, useNow, usageBadge, windowWord } from './usage-figures.js';
-import { andList, plural } from './words.js';
+import { listed, plural } from './words.js';
 
 export const SERVER = '127.0.0.1:4823';
 // Below this width the window is Compact: Standard's sidebar, list and detail pane need 1192 px.
@@ -102,8 +102,8 @@ function usageBanners({ subs, routes, go, now, dismissed, dismiss }) {
     out.push({
       id: `limit ${w.name}${w.back ? ` back ${w.type} ${w.at ?? 'open'}` : ''}`, tone: 'warn', glyph: <Icon name="gauge" />,
       body: w.back
-        ? `${w.email} has reached its ${windowWord(w.type) ? `${windowWord(w.type)} ` : 'usage '}limit, and ${w.via}, the fallback, is full too. ${andList(names)} wait${one ? 's' : ''} ${until}, then new work starts back on ${w.email}.`
-        : `${w.email} has reached its ${windowWord(w.type) ? `${windowWord(w.type)} ` : 'usage '}limit. ${andList(names)} wait${one ? 's' : ''} ${until}. desk doesn't move ${one ? 'it' : 'them'} to another subscription.`,
+        ? `${w.email} has reached its ${windowWord(w.type) ? `${windowWord(w.type)} ` : 'usage '}limit, and ${w.via}, the fallback, is full too. ${listed(names)} wait${one ? 's' : ''} ${until}, then new work starts back on ${w.email}.`
+        : `${w.email} has reached its ${windowWord(w.type) ? `${windowWord(w.type)} ` : 'usage '}limit. ${listed(names)} wait${one ? 's' : ''} ${until}. desk doesn't move ${one ? 'it' : 'them'} to another subscription.`,
       action: run ? { label: 'See subscriptions', run } : null,
     });
   }
@@ -202,11 +202,12 @@ function Pill({ needs, broken, onClick }) {
     : <span title={tip} aria-label={tip} className={cls}>{body}</span>;
 }
 
-// "● 7 workers · cap 30 · room for 7 more · 27.5 GiB free"
-export function machineLine(m) {
+// "● 7 workers · cap 30 · room for 7 more · 27.5 GiB free"; the menu-bar popover's, with its own dot,
+// "7 workers · cap 30 · 27.5 GiB free" (`dot` and `room` false).
+export function machineLine(m, { dot = true, room = true } = {}) {
   if (!m) return null;
-  return [`● ${plural(m.running, 'worker')}`, m.cap != null ? `cap ${m.cap}` : null,
-    m.room != null ? `room for ${m.room} more` : null, m.avail_gib != null ? `${Number(m.avail_gib).toFixed(1)} GiB free` : null]
+  return [`${dot ? '● ' : ''}${plural(m.running ?? 0, 'worker')}`, m.cap != null ? `cap ${m.cap}` : null,
+    room && m.room != null ? `room for ${m.room} more` : null, m.avail_gib != null ? `${Number(m.avail_gib).toFixed(1)} GiB free` : null]
     .filter(Boolean).join(' · ');
 }
 

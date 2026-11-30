@@ -17,7 +17,7 @@ import { attributionForbidden } from '../desk/bin/desk-env.mjs';
 import { costTable, ticketCost, preflightLine } from '../desk/bin/worker-cost.mjs';
 import { runningHere } from '../desk/bin/maintenance.mjs';
 import { ranInCloud, deskCommitOf, deskCommitStep, staleDesk, DESK_COMMIT_MARK, ticketNotes, relayFor, relaySection, MAX_RELAY } from '../desk/bin/cloud-worker.mjs';
-import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE } from '../desk/bin/cloud-worker.mjs';
+import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE, DOCKER_START } from '../desk/bin/cloud-worker.mjs';
 import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, CLOUD_END_MSG, LEASE_REFUSED, WRITER_PUSHED, writerSaid, claimedHead, madeHere, writerMade, writerId, goneClaims, carryGone } from '../desk/bin/cloud-worker.mjs';
 import { cloudStartCommand, cloudStartPark, loginEnv, firstRunGaps, firstRunPark, externalImports, tilde } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
@@ -147,6 +147,9 @@ t('issue-1550 AC2 a service item written service:port is matched by its name', c
 t('issue-1550 AC2 the prompt starts the database, points its variable at it, then migrates and seeds',
   ['service postgresql start', '`DATABASE_URL`', 'then run `pnpm db:migrate` and then `pnpm db:seed` in `apps/api`'].every((x) => served.includes(x)), true);
 t('issue-1550 AC2 it starts the services the ticket needs, and only those', served.includes('docker compose up -d redis') && !served.includes('typesense'), true);
+t('issue-1909 AC2 a ticket that needs services starts the Docker daemon first when docker info fails, in one line',
+  `${served.split('\n').filter((l) => l === `- ${DOCKER_START}`).length} ${served.indexOf(DOCKER_START) < served.indexOf('docker compose up -d')} ${DOCKER_START.includes('`docker info`') && DOCKER_START.includes('`service docker start`')}`, '1 true true');
+t('issue-1909 AC2 a ticket that needs no services gets no Docker line', cloudPrompt({ key: 'K-1', repo: 'r', base: 'main', branch: 'b', text: 'T', tests: [], env: widgets, needs: cloudNeeds(rec({ needs_db: true })), setup }).includes(DOCKER_START), false);
 t('issue-1550 AC2 it takes its screenshots with the environment\'s Chrome, from the dev server', ['`pnpm dev`', 'Chrome for Testing', 'before-<view>.png', 'after-<view>.png'].every((x) => served.includes(x)), true);
 t('issue-1550 AC4 it pushes them to the side ref and leaves _drag cells naming them', served.includes(`push it to origin as \`${shots}\``) && served.includes('`_drag before-<view>.png_`'), true);
 t('issue-1550 AC6 its first step checks the environment, and stops naming the wrong one',
@@ -633,6 +636,7 @@ t('issue-1550 AC6 a fix try\'s new session checks the environment first, and sto
   fpEnv.indexOf(`printenv ${CLOUD_ENV_VAR}`) > -1 && fpEnv.indexOf(`printenv ${CLOUD_ENV_VAR}`) < fpEnv.indexOf('desk has a fix try') && fpEnv.includes('`wrong cloud environment: <what it printed, or none>`'), true);
 t('issue-1550 AC2 a fix try\'s new session starts the database and services, and is given no screenshot ref',
   fpEnv.includes('service postgresql start') && fpEnv.includes('docker compose up -d redis') && !fpEnv.includes('desk-shots/') && !fpEnv.includes('_drag'), true);
+t('issue-1909 AC2 a fix try that needs services starts the Docker daemon first too', fpEnv.includes(`- ${DOCKER_START}`) && fpEnv.indexOf(DOCKER_START) < fpEnv.indexOf('docker compose up -d'), true);
 t('issue-1550 AC3 with no environment the fix try prompt is as before', fp.includes(CLOUD_ENV_VAR) || fp.includes('What this ticket needs'), false);
 const onPr = (more = {}) => ({ key: 'A', location: 'cloud', result: { pr: 40 }, fix: { ...checksFix }, cloud: { session: 'session_x', pr_at: '2026-11-20T10:00:00Z' }, ...more });
 t('issue-1552 AC1 a fix try on a cloud PR with a live session is sent to it', cloudFixRoute(onPr()), 'send');

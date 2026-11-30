@@ -7,7 +7,7 @@ import { useEffect } from 'react';
 import { Icon } from './icons.jsx';
 import { dayTime } from './system.jsx';
 import { activeFallback, defaultSub, level, paceOf, paced, probeStamp, useNow, weekLimit, windowWord } from './usage-figures.js';
-import { andList } from './words.js';
+import { listed } from './words.js';
 
 const FILL = { done: 'bg-done', needs: 'bg-needs-solid', fail: 'bg-fail' };
 const TEXT = { done: 'text-done', needs: 'text-needs', fail: 'text-fail' };
@@ -158,14 +158,14 @@ function cardNote(s, codex, subs) {
       : `Full: new local work of repos that aren't pinned starts on ${fb.email ?? fb.label}, the fallback, until it has room.`;
   }
   if (s.is_fallback) {
-    const pins = s.pinned.length ? ` Pinned by ${andList(s.pinned)}.` : '';
+    const pins = s.pinned.length ? ` Pinned by ${listed(s.pinned)}.` : '';
     // Nothing moved here says only that: no pass recorded a switch, which a held pass, no pass yet or
     // every repo pinned all leave alike, so the line states the rule and no reason.
     return `${fb !== s ? "New local work of repos that aren't pinned starts here while the default is full, when desk can use it."
       : pace ? "The default is past its usage pacing headroom, so new local work of repos that aren't pinned starts here until it's back under it."
         : "The default is full, so new local work of repos that aren't pinned starts here until it has room."}${pins}`;
   }
-  if (s.pinned.length) return `Pinned by ${andList(s.pinned)}`;
+  if (s.pinned.length) return `Pinned by ${listed(s.pinned)}`;
   return s.is_default ? "Repos that aren't pinned run here." : 'No repo runs on it.';
 }
 

@@ -109,7 +109,8 @@ export const localReviewSet = rowSet;
 // checked, and `said` the comment that tells the PR). Not clean, `settle` is a review at the head that says so, and
 // `person` a row only the person can set; with neither, a review worker has what it needs: there is
 // no verdict, a stale one, or one the gate cannot read, and `targeted` what that review need read only
-// (scope(sha, body), as reviewScope says), when a clean review for an older head narrows it.
+// (scope(sha, body), as reviewScope says), when a clean review for an older head narrows it, and
+// `cleanAt` that older head.
 // `location` is where the desk-format verdict at the head was reviewed (undraft.mjs verdictReadAt:
 // `cloud` or `local`; one carried from an older head, where it was reviewed there), null where none is
 // at the head.
@@ -120,11 +121,12 @@ export function readVerdict(payload, { handle, clean, carry, scope, cloudHead = 
   const row = String(clean ?? '').trim();
   if (!rowSet(row)) return { head, clean: false, carried: null, why: '§4 Clean review verdict is not set, so no review can be read as clean', settle: false, person: true, location: null };
   const reviews = pr.reviews?.nodes ?? [];
-  const { v, carried, range, targeted } = verdictAtHead(reviews, handle, head, row, carry, scope);
+  const { v, carried, range, targeted, cleanAt } = verdictAtHead(reviews, handle, head, row, carry, scope);
   const location = verdictReadAt(reviews, handle, head, cloudHead, v.clean ? carried : null)?.location ?? null;
   if (v.clean) return { head, clean: true, carried, range, said: range ? carryComment(carried, head, range) : null, why: null, settle: false, person: false, location };
   // An unclean verdict carried from an older head is not at this one: reviewing the head posts it there.
-  return { head, clean: false, carried: null, why: v.why, settle: !!v.settle && !carried, person: false, location, ...(targeted ? { targeted } : {}) };
+  // `cleanAt`: the older head whose clean verdict does not hold here (verdictAtHead).
+  return { head, clean: false, carried: null, why: v.why, settle: !!v.settle && !carried, person: false, location, ...(targeted ? { targeted } : {}), ...(cleanAt ? { cleanAt } : {}) };
 }
 
 // When the PR last had an approval at its head: the newest of an APPROVED review of the head and a clean

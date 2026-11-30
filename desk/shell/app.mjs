@@ -7,9 +7,14 @@
 // and is tried again every few seconds.
 // The window is sandboxed with no Node, never leaves the server, opens no other window, and the page
 // can ask only for the preload's badge, notify, openExternal, onDeepLink, startServer and the app's
-// own preferences (prefs, setPref).
+// own preferences (prefs, setPref). Closing it hides it; quitting closes it.
 // A desk:// link opens the window on its route, whether Desk was running or not: the route waits here
 // until the server's page asks for it, so a link that arrives while the window starts or signs in is kept.
+// The menu-bar icon and ⌃⌥D open the glance (screen-spec §12): a popover window on the same server
+// page at /?view=tray, as sandboxed, which may ask only for trayOpen (Desk's window to the front, on
+// an Inbox route), trayStart (start the server's job) and trayClose, and read the preferences. The
+// Dock badge shows the count the page sends while Show dock badge is on; Open at login is a login item
+// that starts Desk with its window hidden.
 import { request } from 'node:http';
 import { execFile } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, statSync, watchFile, writeFileSync } from 'node:fs';
@@ -21,6 +26,12 @@ export const ORIGIN = 'http://127.0.0.1:4823';
 export const PARTITION = 'persist:desk';
 export const RETRY_MS = 5000;
 export const UI_JOB = 'com.desk-skills.ui';
+// The glance (screen-spec §12): the popover's size, its page, and the global hotkey.
+export const HOTKEY = 'Control+Alt+D';
+export const POPOVER = { width: 320, height: 360 };
+export const TRAY_PAGE = '/?view=tray';
+// The screens the popover may open Desk's window on: the Inbox, or one of its items.
+const TRAY_ROUTE = /^\/inbox(\/[^\s/]+)?$/;
 const COOKIE = 'desk_ui';
 const LOAD_HEADER = 'X-Desk-Load';
 
@@ -131,7 +142,7 @@ export async function externalUrl(raw, sites = async () => []) {
 // unreadable file reads as nothing, which the window shows as the defaults, with no error.
 // Settings · Notifications is kept the same way, as the window sends it: an object, whose fields its
 // readers (the window, and the supervisor's desk/bin/notify-sender.mjs) check for themselves.
-export const PREF_KEYS = ['theme', 'density', 'notifications'];
+export const PREF_KEYS = ['theme', 'density', 'openAtLogin', 'dockBadge', 'notifications'];
 const word = (v) => typeof v === 'string' && /^[a-z][a-z-]{0,31}$/.test(v);
 const NOTIFY_MAX = 16 * 1024;
 // Settings · Notifications -> the value kept, or null for one that is not a small plain object.
@@ -243,6 +254,10 @@ export function createShell(electron, {
   const { BrowserWindow, session, ipcMain, app, Notification } = electron;
   const ses = session.fromPartition(PARTITION);
   let win = null, view = null, load = null, timer = null, attempt = 0;
+  let pop = null;          // the menu-bar popover's window, once opened
+  let popWaiting = false;  // the popover is on a card, not the server's page: it reads again once the server answers
+  let count = null;        // the needs-you count the page last sent, for the Dock badge
+  let quitting = false;    // closing the window hides it, until the app quits
   let refusedToken = null; // the token the server refused at sign-in: not tried again until it changes
   let cardBoot = null;     // the run of the server the not-signed-in card is for: a new run gets one more try
   let signedBoot = null;   // the run of the server the window signed in to
@@ -253,9 +268,14 @@ export function createShell(electron, {
   const fromServer = (url) => { try { return new URL(url).origin === origin; } catch { return false; } };
   const ours = (e) => !!win && e?.sender === win.webContents;
   const fromPage = (e) => ours(e) && fromServer(e.senderFrame?.url);
+  const fromPop = (e) => !!pop && e?.sender === pop.webContents;
+  const prefs = () => readPrefs(prefsFile());
+  // The Dock badge: the count, or none at 0 or while Settings · App's Show dock badge is off.
+  const showBadge = () => app?.dock?.setBadge(count && prefs().dockBadge !== 'off' ? String(count) : '');
   ipcMain.handle('desk:badge', (e, n) => {
     if (!fromPage(e) || !Number.isSafeInteger(n) || n < 0) return false;
-    app?.dock?.setBadge(n ? String(n) : '');
+    count = n;
+    showBadge();
     return true;
   });
   ipcMain.handle('desk:notify', (e, note) => {
@@ -271,10 +291,16 @@ export function createShell(electron, {
     return true;
   });
   // Settings · App: read and change the app's own preferences. A file that can't be written is false.
-  ipcMain.handle('desk:prefs-get', (e) => (fromPage(e) ? readPrefs(prefsFile()) : null));
+  // The popover reads them too, for its theme. Open at login and Show dock badge take effect at once.
+  ipcMain.handle('desk:prefs-get', (e) => (fromPage(e) || (fromPop(e) && fromServer(e.senderFrame?.url)) ? prefs() : null));
   ipcMain.handle('desk:prefs-set', (e, change) => {
     if (!fromPage(e)) return false;
-    try { return writePrefs(prefsFile(), change) ?? false; } catch { return false; }
+    let next;
+    try { next = writePrefs(prefsFile(), change); } catch { return false; }
+    if (!next) return false;
+    if ('dockBadge' in change) showBadge();
+    if ('openAtLogin' in change) app?.setLoginItemSettings?.({ openAtLogin: next.openAtLogin === 'on', openAsHidden: true });
+    return next;
   });
   // The server's page asks for deep links once it can open a route: it takes the one waiting, if any,
   // and later links are sent to it.
@@ -304,7 +330,8 @@ export function createShell(electron, {
   const isStream = (url) => { try { return new URL(url).pathname === '/api/events'; } catch { return false; } };
   ses.webRequest.onBeforeSendHeaders({ urls: [`${origin}/*`] }, (d, done) => {
     const requestHeaders = Object.fromEntries(Object.entries(d.requestHeaders ?? {}).filter(([k]) => k.toLowerCase() !== LOAD_HEADER.toLowerCase()));
-    if (load && view === 'app' && win && d.webContentsId === win.webContents.id && frameOk(d)) {
+    const mine = (w) => !!w && d.webContentsId === w.webContents.id;
+    if (load && view === 'app' && (mine(win) || mine(pop)) && frameOk(d)) {
       requestHeaders[LOAD_HEADER] = load;
       if (isStream(d.url)) {
         for (const k of Object.keys(requestHeaders)) if (k.toLowerCase() === 'origin') delete requestHeaders[k];
@@ -386,6 +413,21 @@ export function createShell(electron, {
     show('signed-out', from ? { checkout: from } : {});
     clearTimer(timer);
     timer = setTimer(watchServer, retryMs);
+    popReads();
+  }
+  // A popover waiting on the server reads again once the server answers, signed in or not, rather than
+  // the server-down card staying up with Start it spent.
+  function popReads() {
+    if (popWaiting && pop?.isVisible()) { popWaiting = false; popLoad(pop); }
+  }
+  // The server's tray page, signed in. Signed out, the server answers its pages with a plain-text 401,
+  // so the popover shows the shell's own card, with Open Desk, and reads the server once the window signs in.
+  // Opened before the window has signed in (its sign-in still running), it waits too: the sign-in's end
+  // reads it again, onto the tray page or the not-signed-in card, rather than leaving it on that 401.
+  function popLoad(p) {
+    if (view === 'signed-out') { popWaiting = true; quiet(p.loadFile(page, { query: { state: 'tray-signed-out' } })); return; }
+    if (view !== 'app') popWaiting = true;
+    quiet(p.loadURL(`${origin}${TRAY_PAGE}`));
   }
   async function watchServer() {
     timer = null;
@@ -419,6 +461,7 @@ export function createShell(electron, {
       if (!win) return;
       load = r.loadToken; signedBoot = r.boot ?? ''; attempt = 0; fresh = true; view = 'app';
       quiet(win.loadURL(`${origin}/`));
+      popReads();
     })().catch(() => { if (win) unreachable(); }).finally(() => { busy = null; });
     return busy;
   }
@@ -434,38 +477,115 @@ export function createShell(electron, {
   });
   watch(() => { if (view === 'signed-out') connect(); });
 
-  function open() {
+  const webPreferences = { partition: PARTITION, preload, contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: false };
+  // A page never leaves the server and opens no window; GitHub and Jira go through openExternal.
+  function harden(w) {
+    const stay = (e, url) => { if (!fromServer(e?.url ?? url)) e.preventDefault(); };
+    w.webContents.on('will-navigate', stay);
+    w.webContents.on('will-redirect', stay);
+    w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  }
+
+  // `hidden`: opened at login, the window starts hidden behind the menu-bar icon (Settings · App).
+  function open({ hidden = false } = {}) {
     if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); return win; }
     win = new BrowserWindow({
-      width: 1280, height: 820, minWidth: 900, minHeight: 600, title: 'Desk', backgroundColor: '#09090b',
+      width: 1280, height: 820, minWidth: 900, minHeight: 600, title: 'Desk', backgroundColor: '#09090b', show: !hidden,
       // The page draws the 40 px title bar; the traffic lights sit in its left end.
       titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 14 },
-      webPreferences: { partition: PARTITION, preload, contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: false },
+      webPreferences,
     });
-    // The page never leaves the server and opens no window; GitHub and Jira go through openExternal.
-    const stay = (e, url) => { if (!fromServer(e?.url ?? url)) e.preventDefault(); };
-    win.webContents.on('will-navigate', stay);
-    win.webContents.on('will-redirect', stay);
-    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    harden(win);
     // A new document from the server (a reload included) has not asked for links yet: one arriving now
-    // waits for it. A navigation elsewhere is cancelled by `stay` below, so the page stays and listens.
+    // waits for it. A navigation elsewhere is cancelled by `harden`, so the page stays and listens.
     win.webContents.on('did-start-navigation', (d, url, inPlace, isMain) => {
       if ((d?.isMainFrame ?? isMain) && !(d?.isSameDocument ?? inPlace) && fromServer(d?.url ?? url)) listening = false;
     });
     // -3 is a load that another navigation replaced, not a failure.
     win.webContents.on('did-fail-load', (_e, code, _desc, url, isMain) => { if (isMain && code !== -3 && fromServer(url)) unreachable(); });
+    // Closing the window hides it, so it stays signed in and keeps the Dock badge and the popover
+    // current; Open Desk brings it back where it was. Quitting closes it.
+    win.on('close', (e) => { if (!quitting) { e.preventDefault(); win.hide(); } });
     win.on('closed', () => { win = null; view = null; listening = false; clearTimer(timer); timer = null; });
     connect();
     return win;
   }
-  // A desk:// link: the window comes to the front, and opens the route once the server's page is up.
+  app?.on?.('before-quit', () => { quitting = true; });
+  // A desk:// link, or the popover's row: the window comes to the front, and opens the route once the
+  // server's page is up.
   function navigate(to) {
     route = to;
     open();
     deliver();
     return win;
   }
-  return { open, connect, navigate, get view() { return view; } };
+
+  // ---- the glance: the menu-bar popover (screen-spec §12) --------------------------------------
+  let hiddenAt = 0; // a click on the icon that also blurred the open popover closes it, not reopens it
+  function popover() {
+    if (pop) return pop;
+    pop = new BrowserWindow({
+      ...POPOVER, show: false, frame: false, resizable: false, movable: false, minimizable: false, maximizable: false,
+      fullscreenable: false, skipTaskbar: true, alwaysOnTop: true, title: 'Desk', backgroundColor: '#09090b', webPreferences,
+    });
+    harden(pop);
+    // Nothing kept to show with the server down: the shell's own card says so, with Start it.
+    pop.webContents.on('did-fail-load', (_e, code, _desc, url, isMain) => {
+      if (isMain && code !== -3 && fromServer(url)) { popWaiting = true; quiet(pop?.loadFile(page, { query: { state: 'tray-down' } })); }
+    });
+    pop.on('blur', () => { hiddenAt = Date.now(); pop?.hide(); });
+    pop.on('closed', () => { pop = null; });
+    return pop;
+  }
+  // Under the menu-bar icon, or where the screen puts it when the icon has no place (the hotkey alone).
+  function place(p, bounds) {
+    if (!bounds?.width) { p.center?.(); return; }
+    p.setPosition(Math.round(bounds.x + bounds.width / 2 - POPOVER.width / 2), Math.round(bounds.y + bounds.height + 4));
+  }
+  // Each time it opens it reads afresh: the page asks the server for the snapshot and the list.
+  function showPopover() {
+    const p = popover();
+    popLoad(p);
+    place(p, tray?.getBounds?.());
+    p.show();
+    p.focus();
+    return p;
+  }
+  function togglePopover() {
+    if (pop?.isVisible()) { pop.hide(); return null; }
+    if (Date.now() - hiddenAt < 300) return null;
+    return showPopover();
+  }
+  // A row, Answer next and Open Desk: the window to the front, on `route` where one is named.
+  ipcMain.handle('desk:tray-open', (e, route) => {
+    if (!fromPop(e) || (route != null && (typeof route !== 'string' || !TRAY_ROUTE.test(route)))) return false;
+    pop.hide();
+    if (route) navigate(route); else open();
+    return true;
+  });
+  // Start it: the server's job, then a sign-in. The job takes a moment to listen, so the window's
+  // sign-in retries until it answers, and the popover reads again once it has.
+  ipcMain.handle('desk:tray-start', async (e) => {
+    if (!fromPop(e)) return false;
+    popWaiting = true;
+    await kick();
+    if (!win) open({ hidden: true }); else await connect();
+    return true;
+  });
+  ipcMain.handle('desk:tray-close', (e) => { if (!fromPop(e)) return false; pop.hide(); return true; });
+
+  // The menu-bar icon and ⌃⌥D both open the popover. The icon is the needs-you glyph, drawn as text.
+  let tray = null;
+  if (electron.Tray && electron.nativeImage) {
+    tray = new electron.Tray(electron.nativeImage.createEmpty());
+    tray.setTitle?.('◆');
+    tray.setToolTip?.('Desk');
+    tray.on('click', togglePopover);
+  }
+  const hotkey = electron.globalShortcut?.register?.(HOTKEY, togglePopover) ?? false;
+  app?.on?.('will-quit', () => electron.globalShortcut?.unregisterAll?.());
+
+  return { open, connect, navigate, get view() { return view; }, get hotkey() { return hotkey; }, get popover() { return pop; } };
 }
 
 // One copy only: a second launch hands over to the first, whose window comes to the front. A desk://
@@ -480,10 +600,13 @@ export function run(electron, opts, argv = process.argv) {
   app.on('open-url', (e, url) => { e?.preventDefault?.(); link(url); });
   app.on('second-instance', (_e, args) => { const url = linkIn(args); if (url) link(url); else open(); });
   app.on('activate', open);
+  // Started at login (Settings · App's Open at login): the window starts hidden, the menu-bar icon shown.
+  // A desk:// link that started Desk opens the window whatever the login item says.
+  const atLogin = () => { try { const s = app.getLoginItemSettings?.(); return !!(s?.wasOpenedAtLogin || s?.wasOpenedAsHidden); } catch { return false; } };
   app.whenReady().then(() => {
     if (app.isPackaged) app.setAsDefaultProtocolClient(SCHEME);
     shell = createShell(electron, opts);
-    if (pending) shell.navigate(pending); else shell.open();
+    if (pending) shell.navigate(pending); else shell.open({ hidden: atLogin() });
     pending = null;
   });
   return { get shell() { return shell; } };

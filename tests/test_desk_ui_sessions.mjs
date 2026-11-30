@@ -4,7 +4,8 @@
 // desk-ui's server, made in this process on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT, with
 // three Claude logins signed in to their accounts and a stub `claude` first on PATH that records its
 // argv, its login folder and every stream-json line it reads, and answers each message with a result.
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -92,7 +93,8 @@ const inputs = (pid) => lines('input.jsonl').filter((l) => l.pid === pid).map((l
 
 // ---- the server, in this process, with a clock the test moves and a fixed seed of Jira and GitHub text
 const UI = await import(pathToFileURL(join(BIN, 'desk-ui.mjs')).href);
-const { userMessage } = await import(pathToFileURL(join(BIN, 'desk-ui-sessions.mjs')).href);
+const { claimLock, heldFolders, makeBroker, userMessage } = await import(pathToFileURL(join(BIN, 'desk-ui-sessions.mjs')).href);
+const { tryLock, unlock } = await import(pathToFileURL(join(BIN, 'dir-lock.mjs')).href);
 const { machineBudget, otherQueues } = await import(pathToFileURL(join(BIN, 'borrow.mjs')).href);
 let NOW = Date.now();
 const JIRA = 'SV-3844: the hero image picker shows the wrong colour.';
@@ -349,6 +351,99 @@ writeFileSync(vpQueue, vpBefore);
 writeFileSync(process.env.DESK_SUBSCRIPTIONS, subsBefore);
 await until(() => starts().length - nfb === 5);
 t('the refused one started nothing: the other five each started one', [fbRetired.status, fbOther.status, fbPace.status, fbPast.status, fbSwap.status, starts().length - nfb], [201, 201, 201, 201, 201, 5]);
+
+// ---- a conversation about a ticket runs in its worktree and holds it while its child lives; with a
+// worker running there it runs in a fresh copy instead and holds nothing (DS-744)
+NOW += 11 * 60 * 1000;
+for (const i of await list()) if (i.state !== 'ended') await call('DELETE', `/api/sessions/${i.id}`, { headers: auth });
+const REG = join(H, '.desk-autopilot', 'ui', 'sessions.json');
+const WT = join(T, 'checkouts', 'acme__studia-web-worktrees', 'SV-3844');
+const git = (...a) => execFileSync('git', a, { cwd: WT, stdio: 'ignore', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+mkdirSync(WT, { recursive: true });
+git('init', '-q', '-b', 'feat/SV-3844');
+writeFileSync(join(WT, 'a.txt'), 'a\n');
+git('add', 'a.txt');
+git('commit', '-q', '-m', 'a');
+const WT_ORIGIN = 'https://x-access-token:wt-s3cret@github.com/acme/studia-web.git';
+git('remote', 'add', 'origin', WT_ORIGIN);
+const SW = join(DH, 'repos', 'acme__studia-web', 'queue.json');
+const swBefore = readFileSync(SW, 'utf8');
+const swState = (state) => writeFileSync(SW, JSON.stringify({ ...JSON.parse(swBefore), tickets: { 'SV-3844': { key: 'SV-3844', state, ...(state === 'parked' ? { park: { question: 'Which colour?' } } : {}) } } }));
+const real = (p) => { try { return realpathSync(p); } catch { return p; } };
+const held = () => heldFolders(REG).map((c) => real(c.cwd));
+const nW = starts().length;
+const w1 = await start({ purpose: 'park', repo: 'acme__studia-web', ticket: 'SV-3844' });
+await until(() => starts().length === nW + 1);
+const sw1 = starts()[nW];
+t('DS-744 with no worker in it, a conversation on SV-3844 runs in SV-3844\'s worktree', [w1.status, real(sw1?.cwd)], [201, real(WT)]);
+await until(() => heldFolders(REG).length === 1);
+t('DS-744 AC1 its registry entry names the worktree and its live child, which is the claim the pass reads', [held(), heldFolders(REG)[0]?.pid], [[real(WT)], sw1?.pid]);
+process.kill(sw1.pid, 'SIGTERM');
+await until(() => heldFolders(REG).length === 0);
+t('DS-744 AC3 once its child is gone, the claim is gone', held(), []);
+swState('running');
+t('DS-744 a conversation whose child is gone does not start again in a worktree a worker now runs in',
+  [(await message(w1.json.id, 'still there?')).json?.error?.code, starts().length], ['folder', nW + 1]);
+await call('DELETE', `/api/sessions/${w1.json.id}`, { headers: auth });
+const w4 = await start({ purpose: 'ticket', repo: 'acme__studia-web', ticket: 'SV-3844' });
+await until(() => starts().length === nW + 2);
+const sw4 = starts()[nW + 1];
+const copyDir = sw4?.cwd ?? '';
+t('DS-744 AC4 with a worker running in the worktree, it runs in a fresh copy of the repo instead', [w4.status, real(copyDir) !== real(WT), existsSync(join(copyDir, 'a.txt')), real(copyDir).startsWith(real(join(H, '.desk-autopilot', 'ui', 'copies')))], [201, true, true, true]);
+const copyOrigin = (() => { try { return execFileSync('git', ['-C', copyDir, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }).trim(); } catch { return null; } })();
+t('DS-744 the copy\'s origin is the worktree\'s, so desk commands in it find the same repo', copyOrigin, WT_ORIGIN);
+t('DS-744 the audit log names the copy\'s origin without the credential it carries', [readFileSync(AUDIT, 'utf8').includes('wt-s3cret'), readFileSync(AUDIT, 'utf8').includes('https://<redacted>@github.com/acme/studia-web.git')], [false, true]);
+await until(() => heldFolders(REG).length === 1);
+t('DS-744 AC4 and takes no claim on the worktree', held().includes(real(WT)), false);
+await call('DELETE', `/api/sessions/${w4.json.id}`, { headers: auth });
+await until(() => !existsSync(copyDir));
+t('DS-744 the copy is removed once its conversation ends', existsSync(copyDir), false);
+writeFileSync(SW, swBefore);
+// The pass holds the worktree's claim lock while it records a worker running there: a conversation
+// starting meanwhile goes to a copy, and once the lock is free it goes to the worktree again.
+const CL = claimLock(H, WT);
+t('DS-744 the claim lock is one path for the worktree however it is named', claimLock(H, real(WT)), CL);
+// The pass takes it before setup makes the worktree, desk-ui once it exists: through a symlinked
+// parent, both are the same lock.
+const LINKED = join(T, 'linked-worktrees');
+mkdirSync(join(T, 'real-worktrees'), { recursive: true });
+symlinkSync(join(T, 'real-worktrees'), LINKED);
+const before = claimLock(H, join(LINKED, 'SV-1'));
+mkdirSync(join(T, 'real-worktrees', 'SV-1'));
+t('DS-744 a worktree not yet made under a symlinked folder has the claim lock it has once made', [before, claimLock(H, join(LINKED, 'SV-1'))], [claimLock(H, join(real(join(T, 'real-worktrees')), 'SV-1')), before]);
+t('DS-744 the test holds the claim lock, as the pass would', tryLock(CL), true);
+const w5 = await start({ purpose: 'ticket', repo: 'acme__studia-web', ticket: 'SV-3844' });
+await until(() => starts().length === nW + 3);
+const sw5 = starts()[nW + 2];
+t('DS-744 with the worktree\'s claim lock held, a conversation on SV-3844 runs in a copy', [w5.status, real(sw5?.cwd ?? WT) !== real(WT)], [201, true]);
+await call('DELETE', `/api/sessions/${w5.json.id}`, { headers: auth });
+unlock(CL);
+await until(() => !existsSync(sw5?.cwd ?? ''));
+// A cloud ticket the pass placed on this computer is recorded running in its worktree before its
+// cloud location is cleared: its conversation goes to a copy all the same.
+writeFileSync(SW, JSON.stringify({ ...JSON.parse(swBefore), tickets: { 'SV-3844': { key: 'SV-3844', state: 'running', location: 'cloud', worktree: WT } } }));
+const w6 = await start({ purpose: 'ticket', repo: 'acme__studia-web', ticket: 'SV-3844' });
+await until(() => starts().length === nW + 4);
+const sw6 = starts()[nW + 3];
+t('DS-744 with a cloud ticket recorded running in its worktree, a conversation on it runs in a copy', [w6.status, real(sw6?.cwd ?? WT) !== real(WT)], [201, true]);
+await call('DELETE', `/api/sessions/${w6.json.id}`, { headers: auth });
+await until(() => !existsSync(sw6?.cwd ?? ''));
+writeFileSync(SW, swBefore);
+// A starting conversation holds its folder while the server starting its child lives; a restarted
+// server's registry keeps no pid, which another process may have since.
+const R2 = join(T, 'held.json');
+const entry = (over) => ({ id: 'e'.repeat(32), cwd: WT, state: 'starting', pid: null, server: process.pid, ...over });
+writeFileSync(R2, JSON.stringify({ v: 1, items: [entry({})] }));
+t('DS-744 a starting conversation with no child yet holds its folder while its server lives', heldFolders(R2).map((c) => c.pid), [process.pid]);
+const gone = (() => { const r = execFileSync('sh', ['-c', 'sleep 0 & echo $!'], { encoding: 'utf8' }); return Number(r.trim()); })();
+await until(() => { try { process.kill(gone, 0); return false; } catch { return true; } });
+writeFileSync(R2, JSON.stringify({ v: 1, items: [entry({ server: gone }), entry({ id: 'f'.repeat(32), state: 'waiting', server: process.pid })] }));
+t('DS-744 nor once its server is gone, and an idle one with no child holds nothing', heldFolders(R2), []);
+writeFileSync(R2, JSON.stringify({ v: 1, items: [entry({ state: 'waiting', pid: process.pid })] }));
+const B2 = makeBroker({ file: R2, envOf: () => ({}), log: () => {} });
+t('DS-744 a registry read at a server start keeps no child pid', B2.find('e'.repeat(32))?.pid ?? null, null);
+B2.stop();
+t('DS-744 so, once saved, the conversation holds nothing', heldFolders(R2), []);
 
 const reg = JSON.parse(readFileSync(join(H, '.desk-autopilot', 'ui', 'sessions.json'), 'utf8'));
 t('the registry is readable only by this user', (await import('node:fs')).statSync(join(H, '.desk-autopilot', 'ui', 'sessions.json')).mode & 0o777, 0o600);

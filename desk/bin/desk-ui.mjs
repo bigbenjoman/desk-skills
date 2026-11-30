@@ -85,10 +85,27 @@
 //        repo a slug, mode chat, login another subscription's email for this conversation only, taken
 //        only while the repo's own is at its limit (409 otherwise). Any other field (a prompt, flags, a
 //        command) is 400 and starts nothing. 429 when the repo's subscription is at its usage limit and
-//        no login is named, or at the broker's own limits.
+//        no login is named, or at the broker's own limits. One about a ticket runs in its worktree, where
+//        the pass then spawns no worker, unless a worker or another process works there: then in a fresh
+//        clone of it, removed once the conversation ends. With no worktree, in the repo's checkout.
 //   GET /api/sessions                      { items }: every conversation, open and ended
 //   POST /api/sessions/<id>/messages {text}  the person's next message; resumes one a restart ended
 //   DELETE /api/sessions/<id>               ends it; its transcript is kept
+//
+// Workers (screen-spec §7, desk-ui-worker.mjs): the running workers and their logs, read only.
+//   GET /api/workers   { workers, ready, next_pass_at }: each worker running here as the queue holds it
+//        (a ticket in a cloud session is not one), and each batch's running base conflict fix
+//        ({ slug, repo, key, title, stage, spawned_at, model, effort, subscription, idle_passes, fix_try,
+//        log_at, log, port }), longest running first; `log_at` is its log's mtime, from a stat that never
+//        reads the log. `ready` is each repo's ready tickets ({ slug, repo, count }).
+//   GET /api/events?watch=<slug>/<KEY>[,…]   that worker log stream in place of the change stream, under
+//        the change stream's Origin rule: at most MAX_WATCH logs, each a ticket a batch of <slug> holds.
+//   GET /api/repos/<slug>/tickets/<KEY>/log?at=<offset>&round=<n>   one tool result's body (capped at
+//        BODY_MAX), from the log line at that byte offset, which the stream's `output` event names; a
+//        round the log has moved on from is read from the file rotateRound kept it in.
+//   GET /api/repos/<slug>/tickets/<KEY>/rounds/<n>   { round, events }: an earlier round's events (its
+//        last part), for the stream's Show round <n>. A running base conflict fix's log is read by its
+//        id (desk-env baseFixKey) on these routes and the stream, as GET /api/workers lists it.
 //
 // Terminals (desk-ui-terminals.mjs): held by the pty daemon (desk-ptyd.mjs, launchd com.desk-skills.ptyd),
 // so they outlive this server. server.terminals.openSkill({ repo, skill, ticket? }) opens /<skill>
@@ -97,7 +114,7 @@
 import { createServer } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { dirname, extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -105,10 +122,14 @@ import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { makeFeed } from './desk-ui-events.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
-import { ID as SESSION_ID, makeBroker, seedPrompt, shownArgs } from './desk-ui-sessions.mjs';
+import { ID as SESSION_ID, claimLock, makeBroker, registryPath, seedPrompt, shownArgs } from './desk-ui-sessions.mjs';
+import { tryLock, unlock } from './dir-lock.mjs';
+import { runningHere } from './pass/shared.mjs';
+import { dirUsers, processCwds, usersText } from './suite-wait.mjs';
 import { execOut, makePrReader } from './desk-ui-ticket.mjs';
 import { makeJiraReader } from './desk-ui-jira.mjs';
 import * as S from './desk-ui-settings.mjs';
+import { makeWorkerStreams, resultBody, roundEvents } from './desk-ui-worker.mjs';
 import { priorityOf } from './candidates.mjs';
 import { makeTerminals } from './desk-ui-terminals.mjs';
 import { socketPath as ptydSocket } from './desk-ptyd.mjs';
@@ -180,6 +201,8 @@ const NOT_HERE = new Set(['override', 'move']);
 // answer.mjs reads a leading argument equal to one of these as its flag, so such text is refused.
 const ANSWER_FLAGS = new Set(['--approve', '--all', '--taken']);
 const MAX_TEXT = 2000;
+// The most worker logs one window's stream follows: the Workers grid watches every running worker.
+const MAX_WATCH = 40;
 // Room for any text MAX_TEXT allows: one UTF-16 unit is at most 6 bytes of JSON (a \u escape).
 const MAX_WRITE_BODY = 6 * MAX_TEXT + 1024;
 const WRITE_TIMEOUT_MS = 5 * 60 * 1000;
@@ -310,8 +333,72 @@ const SKILL = /^desk-[a-z][a-z0-9-]{0,40}$/;
 const EMAIL = /^[^\s@`]{1,128}@[^\s@`]{1,128}\.[^\s@`]{1,63}$/;
 const MAX_MESSAGE = 16000;
 const MAX_MESSAGE_BODY = 6 * MAX_MESSAGE + 1024;
-const sessionsFile = () => join(logDir(), 'sessions.json');
+const sessionsFile = () => registryPath(E.HOME);
+const copiesDir = () => join(logDir(), 'copies');
 const possessive = (name) => (name.endsWith('s') ? `${name}'` : `${name}'s`);
+
+// Who works in `ticket`'s worktree `wt` now, other than this server, as text, or null: its queue
+// worker while it runs on this computer or is recorded running in `wt` (a cloud ticket the pass placed
+// here keeps its cloud location until its worker has started), or any process whose working directory it is.
+function worktreeUser(wt, ticket, batches) {
+  const worker = (t) => runningHere(t) || (t?.state === 'running' && t.worktree === wt);
+  if (batches.some((b) => worker(b.q?.tickets?.[ticket]))) return `${ticket}'s worker is running in its worktree`;
+  const users = dirUsers(wt, [process.pid], processCwds({ fresh: true })) ?? [];
+  return users.length ? `its worktree is the working directory of ${usersText(users)}` : null;
+}
+
+// Whether a conversation may put its child in `ticket`'s worktree `wt` now, read from the queue as it is
+// (`batchesNow()`) under the worktree's claim lock, which the pass takes to record a worker running
+// there (claimLock). -> { why } when it may not; else { release }, the lock held until `release()`, called
+// once the conversation's entry is saved, which then holds the worktree against the pass.
+async function worktreeClaim(wt, ticket, batchesNow) {
+  const lock = claimLock(E.HOME, wt);
+  let got;
+  try { got = tryLock(lock); } catch (e) { return { why: `its worktree's claim lock could not be taken (${e.message})` }; }
+  if (got !== true) return { why: `the pass is starting ${ticket}'s worker in its worktree` };
+  let why;
+  try { why = worktreeUser(wt, ticket, await batchesNow()); } catch (e) { why = `desk's queue could not be read (${e.message})`; }
+  if (why) { unlock(lock); return { why }; }
+  return { release: () => unlock(lock) };
+}
+
+// Where a conversation about `ticket` runs: its worktree, which the conversation then holds against the
+// pass, when one exists and nobody works in it; a fresh clone of it when somebody does; with no ticket
+// or no worktree, the repo's checkout. -> { cwd, copy?, release? } | { error }, `release` as worktreeClaim's
+async function conversationFolder({ slug, ticket, batchesNow, checkout, inFolder }) {
+  const dir = ticket ? E.repoDirs(slug).worktrees : null;
+  const wt = dir ? join(dir, ticket) : null;
+  if (!wt || !existsSync(wt)) return { cwd: checkout };
+  if (!inFolder(wt)) {
+    const claim = await worktreeClaim(wt, ticket, batchesNow);
+    if (claim.release) return { cwd: wt, release: claim.release };
+  }
+  const copy = join(copiesDir(), `${ticket}-${randomBytes(6).toString('hex')}`);
+  mkdirSync(copiesDir(), { recursive: true, mode: 0o700 });
+  const git = (argv) => new Promise((resolve) => {
+    execFile(argv[0], argv.slice(1), { shell: false, timeout: READ_TIMEOUT_MS }, (err, stdout) => resolve({ exit: err ? (Number.isInteger(err.code) ? err.code : null) : 0, out: String(stdout ?? '').trim() }));
+  });
+  const failed = (what, exit) => {
+    rmSync(copy, { recursive: true, force: true });
+    return { error: `Could not copy ${ticket}'s worktree for this conversation (${what} exited ${exit ?? 'without a code'}), so nothing started.` };
+  };
+  // A clone's origin is the folder it was cloned from, which names no repo, so desk commands in the copy
+  // would find no config: it takes the worktree's own origin, as desk-env currentRepo reads it. Read
+  // before the clone, so a worktree removed meanwhile fails the clone rather than leave a copy with none.
+  const url = (await git(['git', '-C', wt, 'remote', 'get-url', 'origin'])).out;
+  const clone = ['git', 'clone', '--quiet', '--shared', wt, copy];
+  const cloned = await git(clone);
+  audit('/api/sessions', clone, cloned.exit, { repo: slug, ticket });
+  if (cloned.exit !== 0) return failed('git clone', cloned.exit);
+  if (url) {
+    const setUrl = ['git', '-C', copy, 'remote', 'set-url', 'origin', url];
+    const set = await git(setUrl);
+    // The audit log never holds a credential an https origin carries in its user part.
+    audit('/api/sessions', [...setUrl.slice(0, -1), url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, '$1<redacted>@')], set.exit, { repo: slug, ticket });
+    if (set.exit !== 0) return failed('git remote set-url', set.exit);
+  }
+  return { cwd: copy, copy };
+}
 
 // The quotes a conversation is seeded with: for a ticket desk parked, its park question as written.
 // -> [{ source, text }]
@@ -355,8 +442,9 @@ const openFile = (file) => new Promise((resolve) => {
 // `chat` passes the conversations' options: `seed(about)` -> the quotes (parkSeed), `now`, `checkMs`.
 // `pr` passes options to the ticket page's PR reader (makePrReader): the tests' gh stub and clock; `jira`
 // the same to its Jira reader (makeJiraReader): a desk-jira stub and clock.
+// `workers` passes options to the worker log streams (makeWorkerStreams): the tests' rate and poll.
 // `ptyd` names the pty daemon's socket (desk-ptyd.mjs socketPath).
-export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, github = probeGitHub, chat = {}, pr = {}, jira = {}, settings = {}, ptyd = ptydSocket() } = {}) {
+export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, github = probeGitHub, chat = {}, pr = {}, jira = {}, settings = {}, workers = {}, ptyd = ptydSocket() } = {}) {
   const origin = `http://${HOST}:${p}`;
   const hosts = new Set([`${HOST}:${p}`, `localhost:${p}`]);
   const sessions = new Map(); // session id -> { load, expires }
@@ -367,12 +455,22 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   const feed = makeFeed(events);
   const clock = events.now ?? Date.now; // the feed's, which dates each model it reads
   const prs = makePrReader(pr);
+  const streams = makeWorkerStreams({ tilde, ...workers });
   const jiras = makeJiraReader(jira);
   const seed = chat.seed ?? parkSeed;
   // A conversation's child runs in its repo's checkout on its subscription's login folder, with no
   // API key, so it is billed to that subscription.
+  // One that ran in its ticket's worktree starts again there only while nobody else works in it.
   const broker = makeBroker({ file: sessionsFile(), now: chat.now, checkMs: chat.checkMs,
-    envOf: (e) => ({ ...loginEnv({ tool: 'claude', configDir: e.configDir }, E.otherRepoEnv()), DESK_REPO_DIR: e.cwd, DESK_REPO_ROOT: e.cwd }) });
+    envOf: (e) => ({ ...loginEnv({ tool: 'claude', configDir: e.configDir }, E.otherRepoEnv()), DESK_REPO_DIR: e.cwd, DESK_REPO_ROOT: e.cwd }),
+    busy: async (e, claim) => {
+      const dir = e.ticket && !e.copy ? E.repoDirs(e.slug).worktrees : null;
+      if (!dir || e.cwd !== join(dir, e.ticket)) return null;
+      const held = await worktreeClaim(e.cwd, e.ticket, async () => (await loadAll()).all.filter((r) => r.slug === e.slug));
+      if (held.why) return held.why;
+      try { claim(); } finally { held.release(); }
+      return null;
+    } });
   // The terminals live in the pty daemon, so they outlast this server; it only asks for them.
   const terminals = makeTerminals({ socket: ptyd });
 
@@ -598,14 +696,11 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     let t, recorded, verdict, repo;
     try {
       const { Q, all } = await loadAll();
-      const batches = all.filter((r) => r.slug === slug);
-      if (!batches.length) return refuse(res, 404, 'repo', 'That is not a configured repo.');
-      const { holdersOf } = await import('./batches.mjs');
-      const held = holdersOf(batches.map((b) => ({ b, q: b.q ?? {} })), key);
-      if (held.length > 1) return refuse(res, 409, 'ticket', `${key} is in more than one batch of ${batches[0].repo}.`);
-      const r = held[0];
-      t = r ? Q.ticketPageJson(r, key, { now: Date.now() }) : null;
-      if (!t) return refuse(res, 404, 'ticket', `${key} is in no batch of ${batches[0].repo}.`);
+      const h = await holding(all, slug, key);
+      if (h.refuse) return refuse(res, ...h.refuse);
+      const r = h.r;
+      t = Q.ticketPageJson(r, key, { now: Date.now() });
+      if (!t) return refuse(res, 404, 'ticket', `${key} is in no batch of ${nameOf(all, slug)}.`);
       const { prStatusOf } = await import('./batch-state.mjs');
       const q = r.q.tickets[key];
       // A ticket on a fix try keeps the copy the pass recorded while it was done.
@@ -661,7 +756,6 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         : want && clock() - inboxState.lastSettle >= SETTLE_EVERY_MS ? await settleInbox() : await needsYouList(false);
       const { all } = await loadAll();
       const now = clock();
-      const passes = all.filter((r) => r.live && Number.isFinite(Number(r.next)) && Number(r.next) > now).map((r) => Number(r.next));
       const iso = (ms) => (ms == null ? null : new Date(ms).toISOString());
       const { readRecords } = await import('./needs-you.mjs');
       const recorded = readRecords({ since: now - RECORDED_MS }).slice(-MAX_RECORDED)
@@ -674,7 +768,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       // An action the record route takes only with the repo's name typed says so, as confirm: 'typed'.
       const items = (list.items ?? []).map((i) => ({ ...i, actions: (i.actions ?? []).map((a) => (grantsBatch(i, a.action) ? { ...a, confirm: 'typed' } : a)) }));
       return send(res, 200, { ...list, items, grants, settled_at: inboxState.settledAt, github: inboxState.github,
-        next_pass_at: iso(passes.length ? Math.min(...passes) : null), next_checkin_at: iso(await nextCheckinOf(all.map((r) => r.slug), now)), recorded });
+        next_pass_at: nextPassAt(all, now), next_checkin_at: iso(await nextCheckinOf(all.map((r) => r.slug), now)), recorded });
     } catch (e) { console.error(`desk-ui: inbox: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 
@@ -783,9 +877,20 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
 
     let quotes;
     try { quotes = await seed({ slug, repo: name, ticket, purpose, batches }); } catch (e) { console.error(`desk-ui: sessions: seed: ${e.message}`); quotes = []; }
-    const started = await broker.start({ purpose, slug, repo: name, ticket, subscription: email, configDir: login.configDir ?? null, cwd: at.cwd,
-      seed: seedPrompt({ repo: name, ticket, purpose }, Array.isArray(quotes) ? quotes : []) });
-    if (started.refuse) return refuse(res, ...started.refuse);
+    const no = broker.room();
+    if (no) return refuse(res, ...no);
+    const folder = await conversationFolder({ slug, ticket, checkout: at.cwd, inFolder: broker.inFolder,
+      batchesNow: async () => (await loadAll()).all.filter((r) => r.slug === slug) });
+    if (folder.error) return refuse(res, 500, 'folder', folder.error);
+    let started;
+    try {
+      started = await broker.start({ purpose, slug, repo: name, ticket, subscription: email, configDir: login.configDir ?? null, cwd: folder.cwd, copy: folder.copy,
+        seed: seedPrompt({ repo: name, ticket, purpose }, Array.isArray(quotes) ? quotes : []) });
+    } finally { folder.release?.(); }
+    if (started.refuse) {
+      if (folder.copy) rmSync(folder.copy, { recursive: true, force: true });
+      return refuse(res, ...started.refuse);
+    }
     const e = started.entry;
     audit('/api/sessions', ['claude', ...shownArgs(e)], started.error ? null : 'started',
       { purpose, repo: slug, ticket: ticket ?? null, subscription: email, id: e.id });
@@ -885,6 +990,123 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return refuse(res, 404, 'not_found', 'No such route.');
   }
 
+  // ---- Workers ----
+  const logOf = (r, key) => join(r.stateDir, 'logs', `${key}.log`);
+  // The repo name the snapshot shows for `slug` (its standing batch's), which the window's routes use.
+  const nameOf = (all, slug) => { const b = all.filter((r) => r.slug === slug); return (b.find((r) => r.batch == null) ?? b[0])?.name ?? slug; };
+  // The batch of `slug` holding `key`: { r }, or { refuse }.
+  async function holding(all, slug, key) {
+    const batches = all.filter((r) => r.slug === slug);
+    if (!batches.length) return { refuse: [404, 'repo', 'That is not a configured repo.'] };
+    const { holdersOf } = await import('./batches.mjs');
+    const held = holdersOf(batches.map((b) => ({ b, q: b.q ?? {} })), key);
+    if (held.length > 1) return { refuse: [409, 'ticket', `${key} is in more than one batch of ${nameOf(all, slug)}.`] };
+    if (!held.length) return { refuse: [404, 'ticket', `${key} is in no batch of ${nameOf(all, slug)}.`] };
+    return { r: held[0] };
+  }
+  // The id a batch's running base conflict fix runs as, its log's name (desk-env baseFixKey), or null.
+  // Running as desk-q-model counts it (baseFixes): its session still live where the registry is read.
+  const baseFixOf = (r) => (r.q?.base_fix?.running && (r.baseFixLive ?? true) ? E.baseFixKey(r.q.base ?? 'base') : null);
+  // The batch of `slug` whose worker log `key` is: the one holding the ticket, or the one whose base fix
+  // it is, running or finished, as its log stays readable once the pass clears it. -> { r } with a
+  // state folder, or { refuse }.
+  async function logHolder(all, slug, key) {
+    const fix = all.find((r) => r.slug === slug && r.stateDir && r.q && E.baseFixKey(r.q.base ?? 'base') === key);
+    if (fix) return { r: fix };
+    const h = await holding(all, slug, key);
+    return h.r && !h.r.stateDir ? { refuse: [404, 'ticket', `${key} has no worker log in ${nameOf(all, slug)}.`] } : h;
+  }
+  // When the next pass of any live batch is due, or null.
+  const nextPassAt = (all, now) => {
+    const passes = all.filter((r) => r.live && Number.isFinite(Number(r.next)) && Number(r.next) > now).map((r) => Number(r.next));
+    return passes.length ? new Date(Math.min(...passes)).toISOString() : null;
+  };
+
+  async function workersList(res) {
+    try {
+      const { Q, all } = await loadAll();
+      const { runsInCloud } = await import('./pass/shared.mjs');
+      const now = clock();
+      const list = [];
+      const ready = new Map();
+      const logAtOf = (r, key) => { try { return statSync(logOf(r, key)).mtime.toISOString(); } catch { return null; } };
+      for (const r of all) {
+        if (!r.q || r.error) continue;
+        for (const x of r.rows ?? []) {
+          // The Queue's Ready group: an untriaged (queued) ticket is ready too (desk-q-model GROUP_OF).
+          if (x.k === 'ready' || x.k === 'queued') ready.set(r.slug, (ready.get(r.slug) ?? 0) + 1);
+          // A ticket in a cloud session holds no worker here and writes no log here (machineRunning).
+          if (x.k !== 'running' || runsInCloud(x.t)) continue;
+          const t = x.t, key = t.key;
+          const fix = t.fix ?? null;
+          list.push({ slug: r.slug, repo: nameOf(all, r.slug), key, title: Q.triageOf(r, key)?.summary ?? null,
+            stage: x.st?.label ? { label: x.st.label, at: Q.isoOrNull(x.st.at) } : null, spawned_at: Q.isoOrNull(t.spawned_at),
+            model: t.model && t.model !== 'default' ? t.model : null, effort: t.effort ?? null,
+            subscription: t.login?.email ?? Q.subscriptionEmail(r.slug), idle_passes: Number(t.idle_passes) || 0,
+            fix_try: fix && Number.isInteger(Number(fix.try)) ? Number(fix.try) : null,
+            log_at: logAtOf(r, key), log: tilde(logOf(r, key)), port: t.port ?? null });
+        }
+        // A batch's base conflict fix holds a worker too, and the header counts it (machineRunning).
+        const fixKey = r.stateDir ? baseFixOf(r) : null;
+        if (fixKey) {
+          const bf = r.q.base_fix, last = bf.tries?.at(-1) ?? {};
+          list.push({ slug: r.slug, repo: nameOf(all, r.slug), key: fixKey, title: `Base conflict fix for ${r.q.base ?? 'the base'}`, stage: null,
+            spawned_at: Q.isoOrNull(last.at), model: null, effort: null, subscription: Q.subscriptionEmail(r.slug), idle_passes: Number(bf.idle_passes) || 0,
+            fix_try: Number.isInteger(Number(last.try)) ? Number(last.try) : null, log_at: logAtOf(r, fixKey), log: tilde(logOf(r, fixKey)), port: bf.port ?? null });
+        }
+      }
+      list.sort((a, b) => (Date.parse(a.spawned_at ?? '') || now) - (Date.parse(b.spawned_at ?? '') || now));
+      return send(res, 200, { workers: list, ready: [...ready].map(([slug, count]) => ({ slug, repo: nameOf(all, slug), count })),
+        next_pass_at: nextPassAt(all, now) });
+    } catch (e) { console.error(`desk-ui: workers: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+  }
+
+  // GET /api/events?watch=…: the worker logs named, each "<slug>/<KEY>".
+  async function workerStream(req, res, raw) {
+    const ids = String(raw).split(',').filter(Boolean);
+    if (!ids.length || ids.length > MAX_WATCH) return refuse(res, 400, 'watch', `Watch from 1 to ${MAX_WATCH} workers, each as <repo slug>/<KEY>.`);
+    const watches = [];
+    try {
+      const { all } = await loadAll();
+      for (const id of new Set(ids)) {
+        const m = /^([^/]+)\/([^/]+)$/.exec(id);
+        if (!m || !SLUG.test(m[1]) || !E.SAFE_ID.test(m[2]) || m[2].includes('..')) return refuse(res, 400, 'watch', `${id.slice(0, 80)} is not <repo slug>/<KEY>.`);
+        const h = await logHolder(all, m[1], m[2]);
+        if (h.refuse) return refuse(res, ...h.refuse);
+        watches.push({ key: id, file: logOf(h.r, m[2]) });
+      }
+    } catch (e) { console.error(`desk-ui: workers: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+    return streams.subscribe(res, watches, { ...BASE_HEADERS, 'X-Desk-Boot': boot });
+  }
+
+  // The worker log of <slug>/<KEY> from a route's parts: its path, or null once refused.
+  async function workerLogFile(res, slugPart, keyPart) {
+    let slug, key;
+    try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); } catch { refuse(res, 400, 'ticket', 'That is not a ticket key.'); return null; }
+    if (!E.SAFE_ID.test(key) || key.includes('..')) { refuse(res, 400, 'ticket', 'That is not a ticket key.'); return null; }
+    try {
+      const { all } = await loadAll();
+      const h = await logHolder(all, slug, key);
+      if (h.refuse) { refuse(res, ...h.refuse); return null; }
+      return logOf(h.r, key);
+    } catch (e) { console.error(`desk-ui: log: ${e.message}`); refuse(res, 500, 'read', "Could not read desk's state; see the server log."); return null; }
+  }
+  const sendOut = (res, out) => (out.status === 200 ? send(res, 200, out.body) : refuse(res, out.status, 'log', out.message));
+
+  // GET …/<KEY>/log?at=<offset>&round=<n>: one tool result's body, from an earlier round's kept log
+  // once the log has moved on.
+  async function logRead(res, slugPart, keyPart, query) {
+    const at = query.get('at'), round = query.get('round');
+    if (!/^\d{1,15}$/.test(at ?? '') || (round != null && !/^\d{1,6}$/.test(round))) return refuse(res, 400, 'at', 'at is the byte offset a stream event named, and round its round.');
+    const file = await workerLogFile(res, slugPart, keyPart);
+    return file && sendOut(res, resultBody(file, Number(at), round == null ? null : Number(round)));
+  }
+  // GET …/<KEY>/rounds/<n>: an earlier round's events, as the stream sent them.
+  async function roundRead(res, slugPart, keyPart, n) {
+    const file = await workerLogFile(res, slugPart, keyPart);
+    return file && sendOut(res, roundEvents(file, Number(n)));
+  }
+
   async function handle(req, res) {
     const [path, query = ''] = String(req.url ?? '/').split('?');
     const method = req.method ?? 'GET';
@@ -934,9 +1156,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (c) return sessionRoute(req, res, method, c[1], c[2], query);
       if (path === '/api/settings' || path.startsWith('/api/settings/')) return settingsRoute(req, res, path, method, query);
       if (!reading) return refuse(res, 405, 'method', 'Not allowed.');
+      const lg = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/log$/);
+      if (lg) return logRead(res, lg[1], lg[2], new URLSearchParams(query));
+      const rd = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/rounds\/(\d{1,6})$/);
+      if (rd) return roundRead(res, rd[1], rd[2], rd[3]);
       const tk = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)(?:\/(pr)(?:\/jobs\/(\d{1,20})\/log)?|\/(jira))?$/);
       if (tk?.[5]) return ticketRead(res, tk[1], tk[2], 'jira');
       if (tk) return ticketRead(res, tk[1], tk[2], tk[3], tk[4]);
+      if (path === '/api/workers') return workersList(res);
       if (path === '/api/setup') {
         try { return send(res, 200, setup()); } catch (e) { console.error(`desk-ui: setup: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
       }
@@ -949,6 +1176,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         // As strictly as a POST (the ticket's ruling): the app's Origin, never none or null. A
         // same-origin GET carries none, so Desk.app adds it to its own window's stream request.
         if (from !== origin) return refuse(res, 403, 'origin', `Requests must come from ${origin}.`);
+        const watching = new URLSearchParams(query).get('watch');
+        if (watching != null) return workerStream(req, res, watching);
         const opened = await feed.subscribe(req, res, { headers: { ...BASE_HEADERS, 'X-Desk-Boot': boot }, query: new URLSearchParams(query) });
         return opened || refuse(res, 500, 'read', "Could not read desk's state; see the server log.");
       }
@@ -980,11 +1209,12 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     log(`${new Date().toISOString()} UPGRADE ${String(req.url ?? '').split('?')[0].slice(0, 200)} ${status.slice(0, 3)}`);
     socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\nX-Desk-Boot: ${boot}\r\n\r\n`);
   });
-  server.on('close', () => { clearInterval(appWatch); feed.stop(); broker.stop(); terminals.stop(); });
+  server.on('close', () => { clearInterval(appWatch); feed.stop(); broker.stop(); streams.stop(); terminals.stop(); });
   server.headersTimeout = 10_000;
   server.requestTimeout = 10_000;
   server.feed = feed;
   server.sessions = broker;
+  server.workers = streams;
   // Before the streams end: a stop while the installed commit is not the one this server runs is
   // install.sh restarting it after an update, which the window says while it reconnects.
   server.restarting = () => { const a = appNow(); if (a.restartRequired) feed.announce('server', { ...a, restarting: true }); };
@@ -1020,7 +1250,7 @@ async function serve() {
   // The usage probe loop runs for as long as the server does, a window open or not (desk-ui-probes.mjs).
   const probes = await serverScheduler({ changed: () => server.feed.changed() });
   probes.start();
-  const stop = () => { server.restarting(); probes.stop(); server.feed.stop(); server.sessions.stop(); server.terminals.stop(); server.close(() => process.exit(0)); };
+  const stop = () => { server.restarting(); probes.stop(); server.feed.stop(); server.sessions.stop(); server.workers.stop(); server.terminals.stop(); server.close(() => process.exit(0)); };
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
 }
