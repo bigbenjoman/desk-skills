@@ -136,6 +136,8 @@ t('AC1 a one-pad last base64 line of one case (`QUI=`) in a key\'s body goes wit
   quiLine.text, '# GCP_KEY left out by desk: workers hold no keys\nMODE=x\n');
 t('AC1 a one-pad last base64 line of mixed case (`AbCdEfG=`) in a key\'s body goes with it',
   stripEnvText('GCP_KEY=\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nAbCdEfG=\nMODE=x\n').text, '# GCP_KEY left out by desk: workers hold no keys\nMODE=x\n');
+t('AC4 an empty setting of four characters (`URL=`) right after a single-line key comes through',
+  stripEnvText('OPENAI_API_KEY=sk-1\nURL=\nMODE=x\n').text, '# OPENAI_API_KEY left out by desk: workers hold no keys\nURL=\nMODE=x\n');
 t('AC1 more provider keys under a name no name rule matches are keys (Notion ntn_, Mapbox sk., Airtable, Doppler, Figma, Grafana, PyPI)',
   [['NOTION_AUTH', fakeKey('nt', 'n_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ')],
     ['MAPBOX', fakeKey('sk', '.eyJ1IjoiZXhhbXBsZSIsImEiOiJja2Zha2UwMDAwMDAwMDAwMDAwMDAwMDAwIn0.AbCdEfGhIjKlMnOpQrStUv')],

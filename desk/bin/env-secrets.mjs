@@ -140,6 +140,8 @@ export function stripEnvText(text) {
   // 'var', 'comment' or 'pem' after a variable or line left out: the lines that follow it can only be
   // the rest of its value (an unquoted PEM body, a commented-out one), so they go too.
   let body = false;
+  // Whether a line of the current key's body has already been left out after the key's own line.
+  let continued = false;
   for (let i = 0; i < lines.length; i++) {
     // A CRLF file's lines end in \r, which `.` does not match: read each line without it, keep it on output.
     const cr = lines[i].endsWith('\r') ? '\r' : '';
@@ -147,7 +149,7 @@ export function stripEnvText(text) {
     const t = plain.trim();
     // A private key left open on a line already left out runs to its END line, whatever lies between
     // (base64 lines, which can read as assignments, commented or not).
-    if (body === 'pem') { if (PEM_END.test(t)) body = 'var'; continue; }
+    if (body === 'pem') { if (PEM_END.test(t)) { body = 'var'; continued = false; } continue; }
     const m = ASSIGN.exec(plain);
     if (!m) {
       const comment = t.startsWith('#');
@@ -155,9 +157,10 @@ export function stripEnvText(text) {
       // line after it, up to a blank line or an assignment.
       if (!t) { if (body === 'comment') body = false; out.push(lines[i]); continue; }
       // A dropped body line that opens a private key runs it to its END line.
-      if ((body === 'var' && !comment) || body === 'comment') { if (pemOpen(t)) body = 'pem'; continue; }
+      if ((body === 'var' && !comment) || body === 'comment') { if (pemOpen(t)) body = 'pem'; continued = true; continue; }
       // A commented-out assignment of a key, or a key anywhere on a comment or stray line, is left out too.
       const c = comment ? ASSIGN.exec(t.replace(/^#+\s*/, '')) : null;
+      continued = false;
       if (c && isSecret(c[1], c[2])) { removed.push(c[1]); out.push(`# ${c[1]} left out by desk: workers hold no keys${cr}`); body = pemOpen(t) ? 'pem' : 'comment'; }
       else if (holdsKey(t)) { out.push(`# a line left out by desk: workers hold no keys${cr}`); body = pemOpen(t) ? 'pem' : comment ? 'comment' : 'var'; }
       else out.push(lines[i]);
@@ -167,14 +170,16 @@ export function stripEnvText(text) {
     // In a key's body, a padded base64 line reads as an assignment: `AbCd==` of `=`, a long `…AbC=` of
     // nothing. It is the key's body, not a setting, so it goes too and the body goes on. Padded, only a
     // line of base64 characters with no space in it whose length is a multiple of 4, as every padded line
-    // is (`AQ==`, `QUI=` too), whatever case, or whose value is `=` or `==` and whose name holds both
-    // cases; empty, only a long name holding a digit and letters in both cases: `FIELD_SEPARATOR==`,
-    // `FS = =`, `CI=` and `DEFAULTLOCALEPREFERENCE=` are settings.
+    // is (`AQ==` too), or whose name holds both cases; empty, only a long name holding a digit and letters
+    // in both cases: `FIELD_SEPARATOR==`, `FS = =`, `CI=` and `DEFAULTLOCALEPREFERENCE=` are settings.
+    // Once a body line has already gone (the key's value runs on past its own line), a one-pad last line
+    // of that shape of any case (`QUI=`) goes too; right after a single-line key, `URL=` is a setting.
     const b64 = /^[A-Za-z0-9]+$/.test(name);
     const cases = /[a-z]/.test(name) && /[A-Z]/.test(name);
-    const padded = (/^[A-Za-z0-9]+={1,2}$/.test(t) && t.length % 4 === 0) || (/^==?$/.test(value.trim()) && cases);
+    const shape = /^[A-Za-z0-9]+={1,2}$/.test(t) && t.length % 4 === 0;
+    const padded = (/^==?$/.test(value.trim()) && (cases || shape)) || (continued && shape);
     const long = !value.trim() && name.length >= 16 && /[0-9]/.test(name) && cases;
-    if (body && b64 && (padded || long)) continue;
+    if (body && b64 && (padded || long)) { continued = true; continue; }
     const block = [lines[i]];
     const q = opens(value.trimStart());
     if (q) {
@@ -194,6 +199,7 @@ export function stripEnvText(text) {
     // The whole value is checked, so a private key, service account or key prefix on a later line is seen.
     const key = inner || isSecret(name, [value, ...block.slice(1)].join('\n'));
     body = !key ? false : pemOpen(block.join('\n')) ? 'pem' : 'var';
+    continued = false;
     if (key) {
       removed.push(name);
       out.push(`# ${name} left out by desk: workers hold no keys${cr}`);
