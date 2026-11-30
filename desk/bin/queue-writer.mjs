@@ -76,6 +76,8 @@ export function toFront(q, key) {
   if (q.tickets[key].placed) return `stays at position ${position(q, key)} of the spawn order, where the user placed it`;
   q.tickets = Object.setPrototypeOf({ [key]: q.tickets[key], ...Object.fromEntries(Object.entries(q.tickets).filter(([k]) => k !== key)) },
     Object.getPrototypeOf(q.tickets));
+  // Marked until it starts, so a pass that holds it for a slot counts its waits (pass.mjs front_waits).
+  if (q.tickets[key].state === 'triaged' || q.tickets[key].state === 'queued') q.tickets[key].fronted = true;
   return 'moved to the front of the spawn order';
 }
 
@@ -127,6 +129,9 @@ export function applySet(t, pairs, now = new Date().toISOString()) {
     throw new Error(`${t.key ?? 'this ticket'} is running in a cloud session, so its location cannot be changed while it runs there (location=${loc[1] ?? 'auto'}): queue.mjs stop ${t.key ?? '<KEY>'} first (it records the session abandoned), then pin it and requeue it. Nothing written.`);
   }
   for (const [k, v] of sets) setPath(t, k, v);
+  // A pin's reason (`pinned`, e.g. login-trust:<login>) belongs to the pin it was written
+  // with: a location written without one, a new pin or its clearing, drops the old reason.
+  if (loc && !sets.some(([k]) => k === 'pinned')) delete t.pinned;
   t.updated_at = now;
   const named = new Set(sets.map(([k]) => k.split('.')[0]));
   if (named.has('park')) return '';

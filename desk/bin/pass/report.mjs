@@ -16,7 +16,8 @@
 //                                          back as the inputs now: decidePutOffRefresh)
 //   { type: 'park-inputs', key, question, inputs }  a put-off park's refreshed inputs, written only
 //                                          while the ticket is still parked on `question`
-import { isHeld, batchIdle, waitingOnRead, settlesByScript } from '../batch-state.mjs';
+import { isHeld, batchIdle, waitingOnRead, settlesByScript, agedPark, ageingText } from '../batch-state.mjs';
+import { DEFAULT_CLEARS_WHEN_MAX_HOURS } from '../claims.mjs';
 import { restating } from '../clears-when.mjs';
 import { promotionHolds } from '../gate.mjs';
 import { lookup, inputsHash } from '../not-now.mjs';
@@ -218,7 +219,8 @@ export function decideGroups(s) {
 // Everything that waits on the person: this pass's failures, WAITING ON YOU, the stalls only they can
 // clear, unanswered questions, and every ticket parked for its own reason (a hold is not one: it
 // releases by itself, nor is a park a pass settles: its live reads, or a clears-when a script reads,
-// unless the park carries a note saying the PR it waits on conflicts with its base or was closed).
+// unless the park carries a note saying the PR it waits on conflicts with its base or was closed, or has
+// waited past clearsWhenMaxMs on something no PR or CI run settles).
 // The snapshot adds:
 //   queue                    the queue as the pass ends
 //   report, blocked          the report lists, and blockedOf the pass's rows
@@ -229,13 +231,22 @@ export function decideGroups(s) {
 //   followPending            a follow-step checker running or still to start (pass/follow-steps.mjs)
 //   previewDbPending         a preview database still to delete (preview-db.mjs records)
 //   spawned                 how many tickets this pass spawned
+//   clearsWhenMaxMs          claims.mjs clearsWhenMaxMs, §3b's row (unset is its default)
 // -> { waiting, parked, idle, status, needsYou }
 // A park a pass settles by checking its recorded clears-when. One still to be restated is not: it stays
 // in `parked`, the only way the decider (decider.mjs deciderItems) is asked to restate it.
 const passChecks = (t) => settlesByScript(t) && !restating(t.park.clears_when);
+// The ageing marker of a park that has waited past the snapshot's clearsWhenMaxMs (agedPark), or null.
+const ageingOf = (t, s) => {
+  const now = s.now ?? Date.now();
+  return agedPark(t, s.clearsWhenMaxMs ?? DEFAULT_CLEARS_WHEN_MAX_HOURS * 3600e3, now) ? ageingText(t, now) : null;
+};
 // Each park the person could be shown: its own reason, not put off, and no live read the pass is running.
 const ownParks = (s) => Object.values(s.queue.tickets).filter((t) => t.state === 'parked' && !isHeld(t) && !s.putOff.has(t.key) && !waitingOnRead(t))
-  .map((t) => ({ t, p: { key: t.key, question: t.park?.question ?? '', ...(s.parkNotes.has(t.key) ? { note: s.parkNotes.get(t.key) } : {}) } }));
+  .map((t) => {
+    const ageing = ageingOf(t, s);
+    return { t, p: { key: t.key, question: t.park?.question ?? '', ...(s.parkNotes.has(t.key) ? { note: s.parkNotes.get(t.key) } : {}), ...(ageing ? { ageing } : {}) } };
+  });
 export function verdictOf(s) {
   const r = s.report;
   const waiting = [
@@ -245,8 +256,9 @@ export function verdictOf(s) {
     ...s.blocked.map((b) => `${b.key}: ${b.open_questions} question(s) open — answer with answer.mjs ${b.key} "<answer>"`),
   ];
   // A park with a note is still the person's: the PR it waits on conflicts with its base or was closed
-  // unmerged, so it cannot merge on its own and the condition a pass checks would never hold.
-  const parked = ownParks(s).filter(({ t, p }) => p.note || !passChecks(t)).map(({ p }) => p);
+  // unmerged, so it cannot merge on its own and the condition a pass checks would never hold. So is one
+  // that has waited past §3b's limit on something no PR or CI run settles, whatever its note.
+  const parked = ownParks(s).filter(({ t, p }) => p.note || p.ageing || !passChecks(t)).map(({ p }) => p);
   const idle = batchIdle(s.queue, (n) => s.prStates[n] ?? null) && !s.gatePending && !s.epicPending && !s.promotionPending && !s.followPending && !s.previewDbPending;
   const status = idle ? 'idle' : (waiting.length || parked.length) ? 'show_person' : s.spawned ? 'go_on' : 'nothing_yet';
   const needsYou = [...parked.map((p) => p.key), ...waiting.map((x) => x.split(':')[0])];

@@ -242,10 +242,13 @@ export function queuedIn(ticket, repo, queues, live) {
 // issue links, or a file its park's question asks them to make (withQuestion marks it person). A file is
 // also the person's where `question`, the park's, asks them for a step in any sentence (asksStep): no pass
 // or worker makes a file for a parked ticket, so a host-side step the person is asked for (`npm install`
-// writing a lockfile) is what makes it. Read here rather than only as recorded, so a park stored before
-// the question was read this way is put to the person too.
+// writing a lockfile) is what makes it. And a file under the state directory's answers/, whatever the
+// question says: only an answer (answer.mjs) writes there. Read here rather than only as recorded, so a
+// park stored before the question was read this way is put to the person too.
 export const personClears = (c, question) => c?.kind === 'links-made'
-  || (c?.kind === 'file-exists' && (c.person === true || asksStep(question)));
+  || (c?.kind === 'file-exists' && (c.person === true || answerFile(c) || asksStep(question)));
+// Whether a file-exists condition names a file under $DESK_STATE/answers/.
+const answerFile = (c) => c.root === 'state' && /^answers\//.test(c.path);
 
 // The words of a park's question: one in quotes or backticks runs to the closing one, spaces and all;
 // any other runs to the first unescaped space (`Screen\ Recording.mov`, as a dragged-in path is written).
@@ -320,14 +323,15 @@ export function asksStep(q) {
 // {ok: false, why}. The question names the file by its name. Where a relative condition names it
 // somewhere the question does not, it looks where the question says when that is one absolute or
 // $DESK_STATE path ($DESK_STATE first, and never one a copy reads from), and is refused when it is not. An absolute or $DESK_STATE condition is kept. Where the question asks the person to
-// make it, the condition is marked person (personClears). Any other condition, or a question naming no
-// such file, is kept as given.
+// make it, or it is under the state directory's answers/ (an absolute path there too), the condition is
+// marked person (personClears). Any other condition, or a question naming no such file, is kept as given.
 export function withQuestion(cond, question, { state = null, home = homedir() } = {}) {
   if (cond?.kind !== 'file-exists') return { ok: true, cond };
+  const answered = (c) => (answerFile(inState(c, state)) ? { ...c, person: true } : c);
   const q = String(question ?? '');
   const name = posix.basename(cond.path);
   const named = questionFiles(q, home).map((f) => ({ ...f, cond: inState(f.cond, state) })).filter((f) => posix.basename(f.cond.path) === name);
-  if (!named.length) return { ok: true, cond };
+  if (!named.length) return { ok: true, cond: answered(cond) };
   const own = inState(cond, state);
   let at = cond;
   if (own.root === 'worktree' && !named.some((f) => sameFile(f.cond, own))) {
@@ -342,7 +346,7 @@ export function withQuestion(cond, question, { state = null, home = homedir() } 
     [at] = pick;
   }
   const { person, ...file } = at;
-  return { ok: true, cond: named.some((f) => askedAt(q, f.at)) ? { ...file, person: true } : file };
+  return { ok: true, cond: named.some((f) => askedAt(q, f.at)) ? { ...file, person: true } : answered(file) };
 }
 
 // Why condition `c` can never hold while parked ticket `t` stays parked, or null. That is the ticket's
