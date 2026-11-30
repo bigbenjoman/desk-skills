@@ -481,6 +481,7 @@ import {
 } from './harvest.mjs';
 import {
   MISMATCH_WORDS,
+  ghLimitResetNow,
   health,
   markFailed as markHealthFailed,
   refusedIn,
@@ -1683,7 +1684,8 @@ function againstRegister(t, question, log, cond) {
 // is kept as unreadable too, naming why. An after time further off than AFTER_CAP_MS is recorded that far
 // from now (capAfter). With none given, or one no form reads, a park that only waits out a usage reset
 // or a CI run (transientClear) is recorded as that timer, so a pass settles it rather than the person or
-// the decider. Not a run the last park already cleared on: its worker parked on it again, so it is theirs.
+// the decider; a GitHub rate limit naming no reset waits out the one gh api rate_limit reads. Not a run
+// the last park already cleared on: its worker parked on it again, so it is theirs.
 function clearsWhenOf(t, log, question) {
   const raw = afterLastPark(log, 'AUTOPILOT_PARK_CLEARS_WHEN');
   const parsed = parseClearsWhen(raw, { here: GH_REPO });
@@ -1702,7 +1704,7 @@ function clearsWhenOf(t, log, question) {
     if (capped !== p.cond) report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" is more than a day away: recorded as ${describeCond(capped)}`);
     return capped;
   }
-  const timer = transientClear(question, now);
+  const timer = transientClear(question, now, { ghReset: () => ghLimitResetNow() });
   const prev = t.prev_park?.clears_when;
   if (timer && !(timer.kind === 'run-completed' && prev?.kind === timer.kind && prev.run === timer.run)) {
     report.clears.push(`${t.key}: its park waits only on ${describeCond(timer)}: recorded as its clears-when, so a pass settles it`);
