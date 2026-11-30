@@ -811,6 +811,30 @@ function sideBox(e, side, page, nowMs) {
   return `<div class="bx${open ? ' open' : ''}"><span class="note">${esc(lbl)}</span><span>${value}</span>${vs}${audit}${fin}</div>`;
 }
 
+// A settings change shows at most SETTINGS_ROWS rows, and each side of a row at most SETTINGS_CHARS of
+// its values, then how many more: one save that rewrites long lists in every row would otherwise make a
+// single change bigger than a page may be (AC1). desk-changes.mjs prints them in full.
+const SETTINGS_ROWS = 30;
+const SETTINGS_CHARS = 300;
+function settingsValues(xs) {
+  const all = (xs ?? []).map(String);
+  if (!all.length) return 'none';
+  const shown = [];
+  let n = 0;
+  for (const x of all) {
+    if (shown.length && n + 2 + x.length > SETTINGS_CHARS) break;
+    shown.push(x.length > SETTINGS_CHARS ? `${x.slice(0, SETTINGS_CHARS)}…` : x);
+    n += x.length + 2;
+  }
+  const more = all.length - shown.length;
+  return `${esc(shown.join(', '))}${more ? ` <span class="muted">and ${more} more</span>` : ''}`;
+}
+function settingsRows(rows = []) {
+  const li = rows.slice(0, SETTINGS_ROWS).map((r) => `<li>${r.repo ? `<span class="muted">${esc(r.repo)} · </span>` : ''}${esc(r.row)}: ${settingsValues(r.was)} to ${settingsValues(r.now)}${r.edits > 1 ? ` <span class="muted">(${r.edits} edits)</span>` : ''}${r.redacted?.includes('secret') ? ' <span class="muted">(values not shown)</span>' : ''}</li>`).join('');
+  const more = rows.length - SETTINGS_ROWS;
+  return `<ul class="srows">${li}${more > 0 ? `<li class="muted">and ${plural(more, 'more row')}</li>` : ''}</ul>`;
+}
+
 function entryHtml(e, page, nowMs) {
   const tz = page.tz;
   const right = e.kind === 'pr' ? `${e.ticket ? `<span class="note">${esc(e.ticket)}</span>` : ''}${e.pr != null ? `<span class="mono b5">#${esc(e.pr)}</span>` : e.sha ? `<span class="mono note">${esc(e.sha)}</span>` : ''}`
@@ -818,7 +842,7 @@ function entryHtml(e, page, nowMs) {
   const ba = e.before || e.after;
   let detail = '';
   if (e.kind === 'settings') {
-    detail = `<ul class="srows">${(e.rows ?? []).map((r) => `<li>${r.repo ? `<span class="muted">${esc(r.repo)} · </span>` : ''}${esc(r.row)}: ${esc((r.was ?? []).join(', ') || 'none')} to ${esc((r.now ?? []).join(', ') || 'none')}${r.edits > 1 ? ` <span class="muted">(${r.edits} edits)</span>` : ''}${r.redacted?.includes('secret') ? ' <span class="muted">(values not shown)</span>' : ''}</li>`).join('')}</ul>`;
+    detail = settingsRows(e.rows);
   } else if (e.kind === 'lever') {
     detail = `${e.note ? `<p class="note">${esc(cap(e.note))}</p>` : ''}${(e.levers ?? []).length ? `<p>${e.levers.map((l) => `<a class="lnk" href="${leverFile(l)}">See ${esc(l)}</a>`).join(' · ')}</p>` : ''}`;
   } else if (ba) {

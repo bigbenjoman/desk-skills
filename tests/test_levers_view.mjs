@@ -905,6 +905,18 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     t(`DS-1069 AC1 ${name}: a split page says which part of its week it is`, html['changes-2.html'].includes(`part 2 of ${n}`) && !html[`changes-${n + 1}.html`].includes(' part '), true);
     t(`DS-1069 AC1 ${name}: only the first part of this week labels today`, [html['changes.html'].includes('Today, '), html['changes-2.html'].includes('Today, ')].join(), 'true,false');
   }
+  // One save that rewrites 45 rows, each a list of 340 values, is one change: the page shows 30 rows and
+  // 300 characters of each side, and says how many more, so it stays under 300 KB on its own.
+  const save = Array.from({ length: 45 }, (_, r) => ({ kind: 'config', at: iso(2 * HOUR + 30_000 + r * 100), row: `§3b Long list row ${r}`, from: Array.from({ length: 340 }, (_, k) => `old-${r}-${k}`), to: Array.from({ length: 340 }, (_, k) => `new-${r}-${k}-"quoted"&<tag>`) }));
+  const m = machine();
+  const changeLogs = (r) => (r.slug === DS ? { log: { v: 1, window_days: 7, entries: save }, error: null } : { log: null, error: null });
+  const { view } = V.build({ root: m.root, configRoot: m.configRoot, now: NOW, tz: 'UTC', out: join(m.out, 'one-save'), changeLogs });
+  const page = P.renderPages({ ...view, generated_at: new Date(NOW).toISOString() })['changes.html'];
+  const kb = Math.round(Buffer.byteLength(page) / 1024);
+  t(`DS-1069 AC1 one save of 45 long list rows is one page under 300 KB (${kb} KB)`, kb < 300, true);
+  const rows = /<ul class="srows">(.*?)<\/ul>/s.exec(page)?.[1] ?? '';
+  t('DS-1069 AC1 it shows 30 rows and says how many more', [(rows.match(/<li>/g) ?? []).length, rows.endsWith('<li class="muted">and 15 more rows</li>')].join(), '30,true');
+  t('DS-1069 AC1 each side shows the values that fit and how many more', /<li>Long list row 44: old-44-0, old-44-1, [^<]*? <span class="muted">and \d+ more<\/span> to new-44-0-&quot;quoted&quot;&amp;&lt;tag&gt;, [^<]*? <span class="muted">and \d+ more<\/span><\/li>/.test(rows), true);
 }
 
 {
