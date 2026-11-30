@@ -320,17 +320,19 @@ async function conversationFolder({ slug, ticket, batchesNow, checkout, inFolder
     rmSync(copy, { recursive: true, force: true });
     return { error: `Could not copy ${ticket}'s worktree for this conversation (${what} exited ${exit ?? 'without a code'}), so nothing started.` };
   };
+  // A clone's origin is the folder it was cloned from, which names no repo, so desk commands in the copy
+  // would find no config: it takes the worktree's own origin, as desk-env currentRepo reads it. Read
+  // before the clone, so a worktree removed meanwhile fails the clone rather than leave a copy with none.
+  const url = (await git(['git', '-C', wt, 'remote', 'get-url', 'origin'])).out;
   const clone = ['git', 'clone', '--quiet', '--shared', wt, copy];
   const cloned = await git(clone);
   audit('/api/sessions', clone, cloned.exit, { repo: slug, ticket });
   if (cloned.exit !== 0) return failed('git clone', cloned.exit);
-  // A clone's origin is the folder it was cloned from, which names no repo, so desk commands in the copy
-  // would find no config: it takes the worktree's own origin, as desk-env currentRepo reads it.
-  const url = (await git(['git', '-C', wt, 'remote', 'get-url', 'origin'])).out;
   if (url) {
     const setUrl = ['git', '-C', copy, 'remote', 'set-url', 'origin', url];
     const set = await git(setUrl);
-    audit('/api/sessions', setUrl, set.exit, { repo: slug, ticket });
+    // The audit log never holds a credential an https origin carries in its user part.
+    audit('/api/sessions', [...setUrl.slice(0, -1), url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, '$1<redacted>@')], set.exit, { repo: slug, ticket });
     if (set.exit !== 0) return failed('git remote set-url', set.exit);
   }
   return { cwd: copy, copy };

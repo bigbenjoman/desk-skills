@@ -5520,20 +5520,19 @@ function setUpWorktree(t) {
   const runSetup = () => shOut('bash', [join(BIN, 'setup-worktree.sh'), '--for-worker', t.key, t.branch], { cwd: MAIN, env: { ...process.env, DESK_GIT_FETCH_TIMEOUT_S: SETUP_FETCH_S, ...fromOrigin } });
   if (remoteHung()) return { wt, kept, renamed, hung: remoteHung() };
   const setUp = (r) => r.ok && [...r.out.matchAll(/\[setup-worktree\] worktree=(.+)/g)].pop()?.[1]?.trim() === wt && existsSync(wt);
-  // A worktree setup makes, or finishes after a killed run (its incomplete marker), it removes again when
-  // it fails, so the worktree's claim lock is held while it is built: a Desk conversation started
-  // meanwhile works in a copy (desk-ui worktreeClaim). A conversation already in a half-built one holds
-  // it, and nothing is set up until it ends.
-  const claim = reused ? null : claimLock(E.HOME, wt);
-  if (claim) {
-    let talk = null;
-    try { takeLock(claim); } catch (e) { talk = `${CONVERSATION_HOLD} ${wt}, or may: its claim lock is held (${e.message})`; }
-    if (!talk && kept) talk = conversationHold(wt);
-    if (talk) {
-      dropLock(claim);
-      holdForTalk(t.key, talk);
-      return { wt, kept, renamed, held: talk };
-    }
+  // Setup writes in the worktree: it makes one, or finishes one after a killed run (its incomplete
+  // marker) and removes it again when it fails, and re-syncs a kept one's settings, agents and
+  // migrations. So the worktree's claim lock is held while it runs: a Desk conversation started
+  // meanwhile works in a copy (desk-ui worktreeClaim). A conversation already in a kept one holds it,
+  // and nothing is set up until it ends.
+  const claim = claimLock(E.HOME, wt);
+  let talk = null;
+  try { takeLock(claim); } catch (e) { talk = `${CONVERSATION_HOLD} ${wt}, or may: its claim lock is held (${e.message})`; }
+  if (!talk && kept) talk = conversationHold(wt);
+  if (talk) {
+    dropLock(claim);
+    holdForTalk(t.key, talk);
+    return { wt, kept, renamed, held: talk };
   }
   let setupRun, retried = '';
   try {
@@ -5547,7 +5546,7 @@ function setUpWorktree(t) {
       retried = `first try: ${first}; re-fetched ${staleRef[2]}${refetch.ok ? '' : ` (that fetch failed: ${lastLine(refetch.out)})`} and retried once: `;
       if (setUp(setupRun)) report.recovered.push(`${t.key}: worktree setup could not lock the stale ref ${staleRef[1]}; re-fetched ${staleRef[2]} and the retry set it up`);
     }
-  } finally { if (claim) dropLock(claim); }
+  } finally { dropLock(claim); }
   const ok = setUp(setupRun);
   const steps = ok ? parseSetupSteps(setupRun.out) : null;
   if (steps) setupTimes.push({ key: t.key, kept: reused, steps });
