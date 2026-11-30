@@ -506,9 +506,15 @@ function decisionView({ e, before, all, repo, base }) {
     evidence: file ? { file: file.startsWith(base) ? file.slice(base.length) : file, line: e.evidence_line ?? off?.evidence_line ?? null } : null,
     reverts, freezes_next: revertTarget(reverts) === 'frozen',
     min: DECISION_RULE.min_per_arm[reg.layer] ?? null, baseline: isValued(reg) ? reg.baseline : null,
-    choices: decideChoices(e.lever).map((choice) => ({ choice, command: `levers decide ${repo} ${e.lever} ${choice}` })),
+    choices: recountTrial(e)
+      // A trial a recount left under half its tickets (levers-evaluate.mjs): count it on today's code, or
+      // turn it off. Testing it again would leave the fingerprint map held.
+      ? [{ choice: 'accept-reset', command: ACCEPT_RESET }, { choice: isValued(reg) ? reg.baseline : 'off', command: `levers decide ${repo} ${e.lever} ${isValued(reg) ? reg.baseline : 'off'}` }]
+      : decideChoices(e.lever).map((choice) => ({ choice, command: `levers decide ${repo} ${e.lever} ${choice}` })),
   };
 }
+const ACCEPT_RESET = 'node ~/.claude/desk/bin/levers-evaluate.mjs --recount --accept-reset';
+const recountTrial = (e) => e.reason_code === 'recount_review' && TESTING_STATES.includes(e.lever_state);
 
 // Each lever's latest state change in a repo's log `rows`: lever -> event.
 function latestChanges(rows) {

@@ -333,6 +333,22 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   t('AC15 the change list holds this week\'s changes only', v.panels.changes.events.map((e) => e.kind).join(), 'transition');
 }
 
+// DS-1069 AC5 with DS-1195: a recount that leaves a trial under half its tickets is decided by counting it
+// on today's code or turning it off, never by testing it again, on the Overview line and the lever page.
+{
+  const P = await import('../desk/bin/levers-page.mjs');
+  const log = [
+    { v: 1, id: 'a', at: iso(3 * DAY), repo: DS, lever: 'codex', kind: 'transition', from: 'off', to: 'trial', actor: 'controller', reason_code: 'adopt_all_conditions', reason: 'started', eval_id: 'e', evidence_file: 'f' },
+    { v: 1, id: 'b', at: iso(DAY), repo: DS, lever: 'codex', kind: 'needs_you', actor: 'levers-evaluate', reason_code: 'recount_review', lever_state: 'trial', before: { on: 20, off: 19 }, after: { on: 8, off: 9 }, changed_files: [], reason: 'codex is on trial; count it on today\'s code or turn it off' },
+  ];
+  const v = view(machine({ repos: autoRepos, files: { [`${DS}/levers.jsonl`]: jsonl(log) } }));
+  const item = v.panels.waiting.items.find((i) => i.kind === 'lever' && i.lever === 'codex');
+  t('DS-1069 AC5 a trial recount offers the accept-reset command and turning it off', j(item?.choices), j([{ choice: 'accept-reset', command: 'node ~/.claude/desk/bin/levers-evaluate.mjs --recount --accept-reset' }, { choice: 'off', command: 'levers decide desk-skills codex off' }]));
+  const html = P.renderPages(v);
+  t('DS-1069 AC5 the Overview line names both commands and not trial', [html['index.html'].includes('levers-evaluate.mjs --recount --accept-reset'), html['index.html'].includes('levers decide desk-skills codex off'), html['index.html'].includes('codex trial')].join(), 'true,true,false');
+  t('DS-1069 AC5 the lever page offers counting it on today’s code', (html['lever-codex.html'] ?? '').includes('Count it on today’s code'), true);
+}
+
 // An auto repo whose lever log cannot be read as far as the assignment's item is one item saying the
 // repo cannot be assigned trial arms.
 {
