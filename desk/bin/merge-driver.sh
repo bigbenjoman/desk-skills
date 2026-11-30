@@ -66,11 +66,13 @@
 #   - DIRTY                                  a conflict needs resolving and a fresh review: pass.mjs
 #                                            sends it to a fix worker (fix-tries.mjs)
 #   - BEHIND                                 updated with `gh pr update-branch` where §3 pr-update-branch
-#                                            is yes (once per head), else parked for a person. A PR that
-#                                            is not red is updated only when it is the loop's next in
-#                                            order: the first PR the loop reaches past its other holds
-#                                            that is not red, wants no approving review and has no
-#                                            merge_after or merge_order hold; the rest wait their turn.
+#                                            is yes (once per head), else parked for a person. It is
+#                                            updated only when it is the loop's next in order: the first
+#                                            PR the loop reaches, BEHIND, pending or past every hold before
+#                                            its merge, that is not red, wants no approving review, has no
+#                                            merge_after or merge_order hold and is under the day's cap;
+#                                            the rest wait their turn. A red one is updated only where it
+#                                            is red only where the base was (as below), else rerun.
 #                                            Every update-branch, on this path or any below, counts toward
 #                                            MERGE_DRIVER_UPDATE_MAX per PR per UTC day, past which it is
 #                                            logged and not run
@@ -728,17 +730,23 @@ disarm(){
 # that unit first (rerun.sh). Every call, on any path, counts toward UPDATE_MAX per PR per UTC day
 # (`update-count-<n>`: the day and the count), so a PR whose base keeps moving is not updated every loop.
 UPDATE_MAX="${MERGE_DRIVER_UPDATE_MAX:-3}"
+# update_capped <n> -> 0 when #n is at the day's cap. Sets UPDATE_DAY and UPDATE_COUNT (today's count),
+# and CAP_WHY for the log.
+update_capped(){
+  local f="$SD/update-count-$1" day=""
+  UPDATE_DAY=$(date -u +%Y-%m-%d); UPDATE_COUNT=0
+  if [ -f "$f" ]; then read -r day UPDATE_COUNT < "$f" || true; fi
+  [ "$day" = "$UPDATE_DAY" ] || UPDATE_COUNT=0
+  CAP_WHY="gh pr update-branch already ran ${UPDATE_COUNT:-0} times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=$UPDATE_MAX"
+  [ "${UPDATE_COUNT:-0}" -ge "$UPDATE_MAX" ]
+}
 update_branch(){
-  local f="$SD/update-count-$1" day count=0 today
-  today=$(date -u +%Y-%m-%d)
-  if [ -f "$f" ]; then read -r day count < "$f" || true; fi
-  [ "${day:-}" = "$today" ] || count=0
-  if [ "${count:-0}" -ge "$UPDATE_MAX" ]; then
-    log "#$1 $2, but gh pr update-branch already ran $count times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=$UPDATE_MAX — not updated again until tomorrow"
+  if update_capped "$1"; then
+    log "#$1 $2, but $CAP_WHY — not updated again until tomorrow"
     return 3
   fi
   preview_unit "$1" "$2" "updating the branch" || return 2
-  printf '%s %s\n' "$today" "$((count + 1))" > "$f"
+  printf '%s %s\n' "$UPDATE_DAY" "$(( ${UPDATE_COUNT:-0} + 1 ))" > "$SD/update-count-$1"
   UPDATE_OUT=$(gh pr update-branch "$1" --repo "$REPO" 2>&1) || return 1
 }
 
@@ -753,8 +761,10 @@ queue_holds(){
 }
 
 # next_in_order <n> <key> <gate json> -> 0 when #n is this loop's next in order: the first PR try_pr reaches,
-# past its earlier holds, that is not red, wants no approving review and has no merge_after or merge_order
-# hold. The first such PR claims it (NEXT_PR) for the loop; NOT_NEXT says why another is not.
+# past its earlier holds, that is not red, wants no approving review, has no merge_after or merge_order
+# hold and is not at the day's update cap. The first such PR claims it (NEXT_PR) for the loop; NOT_NEXT
+# says why another is not. A PR that is not BEHIND claims it only while pending or once past every hold
+# before its merge, and gives it back (next_release) when a later hold stops it.
 NEXT_PR=""
 next_in_order(){
   NOT_NEXT=""
@@ -764,8 +774,10 @@ next_in_order(){
   queue_holds "$2" || { NOT_NEXT="the queue could not be read for its merge holds"; return 1; }
   if [ -n "$QSTEPS" ]; then NOT_NEXT="it waits on the person's step $QSTEPS"; return 1; fi
   if [ -n "$QFIRSTS" ]; then NOT_NEXT="it merges after the PR of $QFIRSTS"; return 1; fi
+  update_capped "$1" && { NOT_NEXT="$CAP_WHY"; return 1; }
   NEXT_PR="$1"
 }
+next_release(){ [ "$NEXT_PR" = "$1" ] && NEXT_PR=""; return 0; }
 
 # behind <n> <sha> <key> [<why> <what> <note>] -> 0 once it updated the branch: once per head where §3
 # pr-update-branch is yes, else parked for a person with queue note <note>. <why> is update_branch's
@@ -1422,16 +1434,15 @@ EOF_RESOLVE
     BEHIND)
       approval_clear "$key"
       # Only the next in order is brought up to date: updating every PR behind a moving base restarts
-      # their checks each time it moves, for PRs that cannot merge yet anyway. A red one is still updated,
-      # as its checks need a run on the current base. Either way UPDATE_MAX caps it.
-      if [ "$state" != fail ] && ! next_in_order "$n" "$key" "$g"; then
+      # their checks each time it moves, for PRs that cannot merge yet anyway. A red one is never next: it
+      # is updated only where its red is the base's (stale_base), else rerun so its fix tries come.
+      if ! next_in_order "$n" "$key" "$g"; then
         log "#$n BEHIND at ${sha:0:9}, but not next in order ($NOT_NEXT) — not updated this loop"
+        [ "$state" = fail ] && { stale_base "$n" "$sha" "$g" "$key" || rerun "$n" "$sha" "$g"; }
         return 1
       fi
       behind "$n" "$sha" "$key"; return 1 ;;
   esac
-  # Not BEHIND: it may still be the loop's next in order, which holds back the BEHIND PRs after it.
-  next_in_order "$n" "$key" "$g" || true
 
   # Branch protection wants an approving review the PR has not had, which no rerun or fix worker gives
   # it: the queue asks the person, red or green. A red one is still rerun, so its fix tries still come.
@@ -1466,7 +1477,10 @@ EOF_RESOLVE
       # A waiver only lets a head merge, which one awaiting an approval may not, and its note would replace the approval's.
       if [ -z "$review_required" ] && [ -z "$awaiting" ] && waivable "$n" "$sha" "$g" "$key"; then waived="$WAIVED"
       else [ -n "$review_required" ] || [ -n "$awaiting" ] || approval_clear "$key"; stale_base "$n" "$sha" "$g" "$key" || rerun "$n" "$sha" "$g"; return 1; fi ;;
-    *) [ -n "$review_required" ] || approval_clear "$key"; log "#$n not green yet ($state): $(printf '%s' "$g" | jq -r '.gate.reasons[:2] | join("; ")')"; return 1 ;;
+    *) [ -n "$review_required" ] || approval_clear "$key"; log "#$n not green yet ($state): $(printf '%s' "$g" | jq -r '.gate.reasons[:2] | join("; ")')"
+       # A PR whose checks are running may be the loop's next in order, which holds back the BEHIND PRs after it.
+       [ "$state" = pending ] && { next_in_order "$n" "$key" "$g" || true; }
+       return 1 ;;
   esac
   [ -n "$review_required" ] && return 1
   # A waived head is held like a green one: the same head, still only red on its known flakes, a loop later.
@@ -1535,6 +1549,9 @@ EOF_RESOLVE
     fi
   fi
 
+  # Past every hold that waits on someone else: it is the loop's next in order unless an earlier PR is.
+  next_in_order "$n" "$key" "$g" || true
+
   # Green now. It must still be green at the same head on a later loop before it merges.
   green_at=$(awk -v s="$sha" '$1 == s { print $2 }' "$SD/green-$n" 2>/dev/null)
   if [ -z "$green_at" ]; then
@@ -1543,10 +1560,12 @@ EOF_RESOLVE
   fi
   if [ $(( $(date +%s) - green_at )) -lt "$GREEN_HOLD_SECS" ]; then confirm_due "$n" $((green_at + GREEN_HOLD_SECS)); log "#$n $label at ${sha:0:9} — confirming"; return 1; fi
 
-  if [ -z "$EPIC_KEY" ] && repair_held "$n" "$g"; then return 1; fi
-  checks_current "$n" "$sha" "$key" || return 1
+  # Held from merging here, it gives the next-in-order slot back: an update it waits on (stale checks)
+  # keeps it, unless the day's cap stops that update.
+  if [ -z "$EPIC_KEY" ] && repair_held "$n" "$g"; then next_release "$n"; return 1; fi
+  checks_current "$n" "$sha" "$key" || { update_capped "$n" && next_release "$n"; return 1; }
   # The epic PR too: §0 Default branch may have gained a migration since the base's last sync.
-  if ! tree_checked "$n" "$sha" "$key" "$want"; then return 1; fi
+  if ! tree_checked "$n" "$sha" "$key" "$want"; then next_release "$n"; return 1; fi
 
   if ! grant=$(node "$DESK_ENV_MJS" merge-grant 2>&1); then
     log "FAIL: ${grant#*"$TAB"} — not merging #$n; stopping"; exit 1

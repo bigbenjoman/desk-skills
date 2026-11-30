@@ -348,7 +348,7 @@ ups(){ grep -c "^pr update-branch $1 " "$T/gh.log"; }
 nxloop
 check "DS-1123 AC3: the next PR in order behind main is updated" '[ "$(ups 1917)" = 1 ] && [ -e "$SD/updated-1917-$SHA917" ]'
 check "DS-1123 AC1: a green PR behind main that is not next is not updated, and the log says which is" '[ "$(ups 1918)" = 0 ] && echo "$out" | grep -qF "#1918 BEHIND at e91800000, but not next in order (#1917 is first) — not updated this loop"'
-check "DS-1123: a red PR behind main is still updated, its checks needing a run on the current base" '[ "$(ups 1919)" = 1 ]'
+check "DS-1123 AC1: a red PR behind main, red on more than its base, is not next and is not updated" '[ "$(ups 1919)" = 0 ] && echo "$out" | grep -qF "#1919 BEHIND at e91900000, but not next in order (#1917 is first) — not updated this loop"'
 # #1917 now merges after another ticket's PR: it is not next, so #1918 is.
 q set T-917 merge_order=T-916; : > "$T/gh.log"
 nxloop
@@ -361,10 +361,27 @@ for s in e917b e917c e917d; do
   nxloop
 done
 check "DS-1123 AC2: a PR updated 3 times today is not updated a fourth time" '[ "$(ups 1917)" = 2 ] && [ "$(cut -d" " -f2 "$SD/update-count-1917")" = 3 ] && ! ls "$SD"/updated-1917-e917d* >/dev/null 2>&1'
-check "DS-1123 AC2: and the log names the cap" 'echo "$out" | grep -qF "#1917 BEHIND, but gh pr update-branch already ran 3 times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3 — not updated again until tomorrow"'
+check "DS-1123 AC2: and the log names the cap" 'echo "$out" | grep -qF "#1917 BEHIND at e917d0000, but not next in order (gh pr update-branch already ran 3 times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3) — not updated this loop"'
+# At the cap it is not next, so the PR after it is: #1918 at a new head is updated in the same loop.
+setsha(){ jq --arg p "$1" --arg s "${2}00000000000000000000000000000000000" '.[$p].sha = $s' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; }
+setsha 1918 e918b; : > "$T/gh.log"
+nxloop
+check "DS-1123: a PR at the day's cap gives the next-in-order slot to the PR after it" '[ "$(ups 1917)" = 0 ] && [ "$(ups 1918)" = 1 ]'
 echo "2000-01-01 3" > "$SD/update-count-1917"; : > "$T/gh.log"
 nxloop
 check "DS-1123 AC2: a new UTC day starts the count again" '[ "$(ups 1917)" = 1 ] && [ "$(cut -d" " -f2 "$SD/update-count-1917")" = 1 ]'
+# A green PR not BEHIND, past every hold, is next in order and holds back the BEHIND PRs after it.
+jq '."1917".mergeState = "CLEAN"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+setsha 1918 e918c; : > "$T/gh.log"
+nxloop
+check "DS-1123: a green PR on its way to merge is next, so the BEHIND PR after it waits" '[ "$(ups 1918)" = 0 ] && echo "$out" | grep -qF "#1918 BEHIND at e918c0000, but not next in order (#1917 is first) — not updated this loop"'
+# Held with no clean review at its head, it is not on its way to merge, so it holds nothing back.
+cp "$T/config-up.md" "$T/config-up-rv.md"
+echo '| Local review command | `/desk-review` |' >> "$T/config-up-rv.md"
+echo "| Clean review verdict | \`$CLEAN\` |" >> "$T/config-up-rv.md"
+rm -f "$SD/green-1917"; : > "$T/gh.log"
+out=$(DESK_CONFIG="$T/config-up-rv.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-917 T-918 T-919" 2>&1)
+check "DS-1123: a green PR held for its review is not next, so the BEHIND PR after it is updated" '[ "$(ups 1918)" = 1 ] && ! grep -q "^1917 " "$T/merges.log"'
 
 # ---- a ready PR red only where its base was red, the base green since ----------------------------
 # Where §3 pr-update-branch is yes, the driver updates its branch from the base rather than rerun its
