@@ -627,17 +627,16 @@ out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-cl.md" node "$B/pass.
 check "issue-1553 a cloud session's retry follow-up is sent on the login it started on" '[ "$(field CW-12 cloud.retried_at)" != null ] && [ "$(cat "$T/cloud-send-login" 2>/dev/null)" = "$HOME/.claude-logins/b" ]'
 rm -f "$T/cloud-sent" "$T/cloud-send-login" "$T/state-cl/eta.jsonl"
 q set CW-12 state=done
-# issue-1890 AC3: b, the default, is at its limit and c is the fallback, so the pass starts new local work
-# on c. A cloud session still starts on b, the subscription's account, and its line says it does not take
-# the fallback.
+# issue-1890 AC3: b, the default, is at its limit and c is the fallback, so the pass starts new work on c.
+# A cloud session starts on c too (issue-1894 AC1), so its spawn line names c and no line names b.
 mkdir -p "$HOME/.claude-logins/c" "$T/usage-fb"; cp "$HOME/.claude.json" "$HOME/.claude-logins/c/.claude.json"
 printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `default` | `~/.claude` | `unused` |\n| `claude` | `b` | `~/.claude-logins/b` | `default` |\n| `claude` | `c` | `~/.claude-logins/c` | `fallback` |\n' > "$T/subs-fb.md"
 node -e 'const r = Math.round(Date.now() / 1000); console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: {
   five_hour: { utilization: 1, resetsAt: r + 3600 }, seven_day: { utilization: 0.1, resetsAt: r + 86400 } } } }))' > "$T/usage-fb/probe.b.log"
 cloud_ticket CW-40; rm -f "$T/cloud-login"
 out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
-check "issue-1890 AC3 with new work on the fallback, a cloud session still starts on the subscription's login" 'echo "$out" | grep -qF "login: new workers start on fallback login c" && [ "$(cat "$T/cloud-login" 2>/dev/null)" = "$HOME/.claude-logins/b" ] && [ "$(field CW-40 state)" = "\"running\"" ]'
-check "issue-1890 AC3 and its spawn line says cloud sessions stay on that account and do not take the fallback" 'echo "$out" | grep -qF "CW-40 in a cloud session on b@example.com (login b), the subscription'"'"'s account: cloud sessions stay on it and do not take fallback login c: https://claude.ai/code/"'
+check "issue-1890 AC3 with new work on the fallback, a cloud session starts on the fallback login too" 'echo "$out" | grep -qF "login: new workers start on fallback login c" && [ "$(cat "$T/cloud-login" 2>/dev/null)" = "$HOME/.claude-logins/c" ] && [ "$(field CW-40 state)" = "\"running\"" ]'
+check "issue-1890 AC3 and its spawn line names the fallback login, and no spawn line names the default" 'echo "$out" | grep -qF "CW-40 in a cloud session on c@example.com (fallback login c): https://claude.ai/code/" && ! echo "$out" | grep -qE "in a cloud session on b@example.com|\(login b\)"'
 q set CW-40 state=done; q set-batch login_fallback=null; rm -rf "$HOME/.claude-logins/b" "$HOME/.claude-logins/c" "$T/usage-fb"
 # #1564: a cloud session takes none of the batch's local slots, only one of §3b "Cloud sessions at once".
 # The whole pass, so its loop goes on past a local ticket with no slot to the cloud one behind it.
@@ -1144,6 +1143,54 @@ check "DS-348 AC3 once each cause clears, the next pass spawns the worker" \
   '[ "$(grep -cxE "W-[123]" "$T/wb-spawns")" = 3 ] && [ -z "$held" ]'
 check "and the record is dropped from each ticket once its worktree is clean" \
   '[ "$(field W-1 worktree_busy)$(field W-2 worktree_busy)$(field W-3 worktree_busy)" = nullnullnull ]'
+
+# ---- DS-744: a Desk conversation whose child runs in a ticket's worktree (desk-ui's registry) holds that
+# ticket's spawn until it ends. CV-1's child is this shell, alive; CV-2's has exited.
+for w in W-1 W-2 W-3 W-4; do q set "$w" state=done session_id=null; done
+mkdir -p "$T/wt/CV-1" "$T/wt/CV-2" "$HOME/.desk-autopilot/ui"; : > "$T/wb-spawns"
+sh -c 'exit 0' & gone=$!; wait "$gone"
+talks(){ printf '{"v":1,"items":[{"id":"c1","ticket":"CV-1","state":"%s","cwd":"%s/wt/CV-1","pid":%s},{"id":"c2","ticket":"CV-2","state":"waiting","cwd":"%s/wt/CV-2","pid":%s}]}\n' "$1" "$T" "$$" "$T" "$gone" > "$HOME/.desk-autopilot/ui/sessions.json"; }
+for k in CV-1 CV-2; do q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k"; done
+talks waiting
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-744 AC1 a conversation running in a ticket's worktree holds its spawn" \
+  '[ "$(field CV-1 state)" = "\"triaged\"" ] && ! grep -qx CV-1 "$T/wb-spawns" && echo "$out" | grep -qF "CV-1: WORKTREE IN USE — a conversation in Desk holds its worktree $T/wt/CV-1 (pid $$), so no worker was spawned"'
+check "DS-744 AC3 a claim whose conversation's process is gone holds nothing" '[ "$(field CV-2 state)" = "\"running\"" ] && grep -qx CV-2 "$T/wb-spawns"'
+cat > "$T/busy-text.mjs" <<'EOF'
+const M = await import(process.argv[2]);
+const { readFileSync } = await import('node:fs');
+const q = JSON.parse(readFileSync(process.argv[3], 'utf8'));
+const t = q.tickets[process.argv[4]];
+console.log(`${M.shownState(q, t)}|${M.worktreeBusyText(M.worktreeBusy(t))}`);
+EOF
+check "DS-744 AC5 desk-q shows that a conversation in Desk holds its worktree" \
+  '[ "$(node "$T/busy-text.mjs" "$B/desk-q.mjs" "$DESK_QUEUE" CV-1)" = "needs|a conversation in Desk holds its worktree $T/wt/CV-1 (pid $$) · its worker starts once that conversation ends" ]'
+talks ended; q set CV-2 state=done session_id=null
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-744 AC2 once the conversation has ended, the next pass spawns the worker and drops the hold" \
+  '[ "$(field CV-1 state)" = "\"running\"" ] && grep -qx CV-1 "$T/wb-spawns" && [ "$(field CV-1 worktree_busy)" = null ]'
+for k in CV-1 CV-2; do q set "$k" state=done session_id=null; done
+rm -f "$HOME/.desk-autopilot/ui/sessions.json"
+# CV-3's worktree is left half set up, which setup removes if it fails again, and its claim lock is held
+# (by this shell, as desk-ui would while it puts a conversation there): setup does not run, and it waits.
+mkdir -p "$T/wt/CV-3"; : > "$T/wt/CV-3/.desk-setup-incomplete"; : > "$T/setup-ran"
+cat > "$T/desk/bin/setup-worktree.sh" <<EOF
+echo "\$2" >> "$T/setup-ran"; mkdir -p "$T/wt/\$2"; echo "[setup-worktree] worktree=$T/wt/\$2"; echo "[setup-worktree] branch=\$3"
+EOF
+CV3_LOCK=$(node --input-type=module -e "import { claimLock } from '$B/desk-ui-sessions.mjs'; console.log(claimLock(process.env.HOME, process.argv[1]))" "$T/wt/CV-3")
+mkdir -p "$CV3_LOCK"; echo "$$" > "$CV3_LOCK/pid"
+q add CV-3; q set CV-3 state=triaged lane=A branch=fix/CV-3
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-744 a half-set-up worktree whose claim lock is held is not set up again, and its ticket waits" \
+  '[ "$(field CV-3 state)" = "\"triaged\"" ] && ! grep -qx CV-3 "$T/setup-ran" && [ -f "$T/wt/CV-3/.desk-setup-incomplete" ] && echo "$out" | grep -qF "CV-3: WORKTREE IN USE — a conversation in Desk holds its worktree $T/wt/CV-3, or may: its claim lock is held"'
+rm -rf "$CV3_LOCK"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-744 once the claim lock is free, the next pass sets it up and spawns its worker" \
+  '[ "$(field CV-3 state)" = "\"running\"" ] && grep -qx CV-3 "$T/setup-ran" && grep -qx CV-3 "$T/wb-spawns"'
+q set CV-3 state=done session_id=null
+cat > "$T/desk/bin/setup-worktree.sh" <<EOF
+mkdir -p "$T/wt/\$2"; echo "[setup-worktree] worktree=$T/wt/\$2"; echo "[setup-worktree] branch=\$3"
+EOF
 
 # W-5 is a fix try on its open PR whose worker was killed mid-edit, leaving an uncommitted change: its
 # own session is resumed, not held. W-6 is a fix try requeued for a fresh worker, with an uncommitted change no worker

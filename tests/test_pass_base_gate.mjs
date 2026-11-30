@@ -210,7 +210,7 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
   t('AC1 naming the check and the two merges desk made', /"tests" \(run https:\/\/github\.com\/o\/r\/actions\/runs\/77\) failed/.test(notices(first)[0]) && notices(first)[0].includes('#802 (T-2), #801 (T-1)'), true);
   t('AC1 and the four PRs it holds on that one line, with no line of their own', `${held.every((h) => notices(first)[0].includes(h))} ${lines(first, 'report').length}`, 'true 0');
   const rec = recordOf(first);
-  t('AC1 the batch records it once, with its start and a 60-minute deadline', j(rec), j({ branch: 'main', check: 'tests', since: SINCE, deadline: minsOn(60), merges: [{ pr: 802, ticket: 'T-2' }, { pr: 801, ticket: 'T-1' }] }));
+  t('AC1 the batch records it once, with its start and a 60-minute deadline', j(rec), j({ branch: 'main', check: 'tests', checks: ['tests'], since: SINCE, deadline: minsOn(60), merges: [{ pr: 802, ticket: 'T-2' }, { pr: 801, ticket: 'T-1' }] }));
 
   const again = decide({ recorded: rec, at: minsOn(20) });
   t('AC2 the next pass with the base still red sends no second notice, and writes nothing', j(again), '[]');
@@ -227,6 +227,8 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
 
   const moved = recordOf(decide({ recorded: esc, red: { ...red, checks: [{ name: 'lint', sha: HEAD, url: null }] }, at: minsOn(85) }));
   t('within a spell the record names the checks failing now, and keeps its start, deadline and escalation', j([moved?.check, moved?.since, moved?.deadline, moved?.escalated]), j(['lint', SINCE, minsOn(60), minsOn(75)]));
+  const matrix = recordOf(decide({ red: { ...red, checks: [{ name: 'test (ubuntu-latest, 20)', sha: HEAD, url: null }, { name: 'lint', sha: HEAD, url: null }] } }));
+  t('issue-1919 the record keeps each check name whole, a matrix job\'s ", " included', j(matrix?.checks), j(['test (ubuntu-latest, 20)', 'lint']));
   const repairWait = 'main: RED BASE REPAIR — repair ticket main-red is merged with main still red';
   t('a repair that needs the person is said on each pass after the notice', j(lines(decide({ recorded: rec, at: minsOn(20), repairWait }), 'report')), j([repairWait]));
   t('and not beside the notice, which names it', `${notices(decide({ repairWait })).length} ${lines(decide({ repairWait }), 'report').length}`, '1 0');

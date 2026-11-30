@@ -2610,8 +2610,8 @@ export async function setRepoSubscription(slug, value, root = deskConfigRoot()) 
 export const repoCheckouts = (root = deskConfigRoot()) => configuredRepos(root)
   .flatMap(({ slug }) => { const checkout = repoDirs(slug, root).root; return checkout ? [{ slug, checkout }] : []; });
 // The checkouts each Claude login has a first-run prompt still to answer for, among the repos whose
-// cloud sessions start on it (by its Subscription row or the default; never the fallback, where no
-// cloud session starts). Only a repo whose §3b Worker location is `cloud`, with a checkout, starts any;
+// cloud sessions start on it (by its Subscription row or the default; not the fallback, where an
+// untrusted checkout only runs the cloud-eligible tickets on this computer, pass.mjs cloudGap). Only a repo whose §3b Worker location is `cloud`, with a checkout, starts any;
 // one whose row does not parse is left out. Read from each login's .claude.json, never by starting a
 // session. `only` keeps one repo.
 //   -> [{ login, repos: [{ slug, checkout, gaps, names, fix, why }] }], one entry a login with any

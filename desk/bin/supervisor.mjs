@@ -112,7 +112,7 @@ import { revertFirstDue, revertFirstMode } from './revert-first.mjs';
 import { followDueSince } from './follow-steps.mjs';
 import { outAt } from './needs-you.mjs';
 import { auditEnded } from './levers-audit.mjs';
-import { readInstalled, oldCode, lockVersion, AGENTS, plistPath, unitDir, unitPath, readUnit, restartDriver } from './installed.mjs';
+import { readInstalled, oldCode, lockVersion, AGENTS, plistPath, unitDir, unitPath, readUnit, restartDriver, installedInterval, DEFAULT_PASS_INTERVAL_S } from './installed.mjs';
 import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, launchctl, plist, unloadAgent, platform } from './run-by.mjs';
 import { notify as show } from './notify.mjs';
 import { flushUnread, held as heldBy, holdKeys, kindOf, readNotifyPrefs, routeOf, send, shownOnly } from './notify-sender.mjs';
@@ -124,7 +124,7 @@ import { due as findingsDue } from './desk-findings.mjs';
 import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, liveState, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine } from './decider.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const DEFAULT_INTERVAL = 180;
+const DEFAULT_INTERVAL = DEFAULT_PASS_INTERVAL_S;
 const MIN_INTERVAL = 60;
 // A pass takes seconds; one still going after this is hung, and launchd or systemd starts no tick while one runs.
 const PASS_TIMEOUT_MS = 10 * 60 * 1000;
@@ -153,15 +153,6 @@ const domain = launchdDomain;
 
 // ---- launchd ---------------------------------------------------------------------------------
 const loaded = supervisorLoaded;
-// The installed agent's interval in seconds: '?' for a plist or timer without one, null when not installed.
-function installedInterval(slug) {
-  if (backend() === 'systemd') {
-    if (!existsSync(unitPath(slug, 'service')) || !existsSync(unitPath(slug, 'timer'))) return null;
-    return String(readUnit('', readFileSync(unitPath(slug, 'timer'), 'utf8')).every ?? '?');
-  }
-  return existsSync(plistPath(slug))
-    ? (/<key>StartInterval<\/key>\s*<integer>(\d+)<\/integer>/.exec(readFileSync(plistPath(slug), 'utf8'))?.[1] ?? '?') : null;
-}
 
 // ---- systemd -----------------------------------------------------------------------------------
 // A value inside a unit's double quotes: systemd reads C escapes there and % as a specifier.

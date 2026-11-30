@@ -25,7 +25,8 @@
 //   dbUp       the database health check answered on this pass
 //   fetchLimit the seconds a worktree setup's git fetch is given
 //   cloudUntrusted  why the login cloud sessions start on would wait on a first-run prompt for this
-//              checkout, or null: while set, a cloud-able ticket is placed as a local-only one
+//              checkout, or why the fallback cannot start one, or null: while set, a cloud-able ticket
+//              is placed as a local-only one
 //   cloudFix   where its unfinished fix try on a cloud PR goes (pass/shared.mjs cloudFixRoute): 'send'
 //              to its live session, 'new' for a new cloud session on the PR's branch, or null
 //   archiveWait the cloud session a local start must wait for the person to archive, or null
@@ -46,7 +47,7 @@
 //   claim-upload {key}   -> { ok: true, up }: up its last round's upload still running, else null and the
 //                           job dropped; { ok: false, why } where the upload queue could not be read
 //   read-repos {}        -> the read-only repos that could not be refreshed, once a pass: [{ repo, why }]
-//   login {key, cloud?}  -> the login a new session starts on (pass.mjs repoLogin), or null; a cloud one never the fallback
+//   login {key}          -> the login a new session starts on (pass.mjs repoLogin), or null; a cloud one too, the fallback included
 //   take-slot {key}      one of the pass's local slots is taken
 //   take-cloud-slot {key} one of the pass's cloud sessions is taken
 //   setup {key}          -> the worktree setup: { wt, kept, renamed, hung } where origin was found hung
@@ -184,9 +185,9 @@ export function* decideSpawn(s) {
       return yield { type: 'park', key, line: `${failure}. Once it is reachable: queue.mjs requeue ${key}` };
     }
   }
-  // A new session starts on the repo's subscription, a cloud one too (never its fallback); a resumed one
-  // has its own, so it still goes ahead.
-  const pick = s.resume ? null : yield { type: 'login', key, ...(cloud ? { cloud } : {}) };
+  // A new session starts on the repo's subscription, or its fallback while new work runs there, a cloud
+  // one too; a resumed one has its own, so it still goes ahead.
+  const pick = s.resume ? null : yield { type: 'login', key };
   if (!s.resume && !pick) return yield skip;
   // Its place at start, with why: recorded on the ticket for desk-q, and location set to match. A new
   // local session does not record it here: its `start` verdict carries it, and pass.mjs records it
@@ -218,6 +219,8 @@ function* afterSetup(s, pick, setup, placed) {
     yield remoteDown(setup.hung);
     return yield skip;
   }
+  // A Desk conversation holds the worktree setup would build: the hold is recorded, and it waits.
+  if (setup.held) return yield skip;
   const fetchHung = !setup.ok && /FAIL: git fetch origin did not answer within \d+s/.exec(setup.out)?.[0];
   if (fetchHung) {
     yield { type: 'remote-hung', why: `git fetch ran past its ${s.fetchLimit} seconds earlier in this run` };
