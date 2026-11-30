@@ -6,11 +6,12 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, readdirSync, symlinkSync, mkdirSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BEHAVIOURS, registryProblems, channelOf, channelProblem, resolveBehaviour, diffLines, behaviourOf } from '../desk/bin/behaviours.mjs';
 import { changedRows, addedEntries, behaviourCheck, rowsOf, LABEL } from '../desk/bin/behaviour-change.mjs';
 import { ROWS } from '../desk/bin/config-schema.mjs';
-import { benchSettingError } from '../desk/bin/machine.mjs';
+import { benchSettingError, ON_OFF_KEYS } from '../desk/bin/machine.mjs';
+import { parseWorkflow, mapping, jobSteps, unquote } from '../desk/bin/workflow-yaml.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -29,6 +30,10 @@ const schemaBehaviours = ROWS.filter((e) => e.behaviour).map((e) => e.id).sort()
 t('every repo row of the registry is a schema row marked behaviour, and only those', schemaBehaviours, BEHAVIOURS.filter((r) => r.where === 'repo').map((r) => r.name).sort());
 t('each repo behaviour row is on/off with the registry\'s default', ROWS.filter((e) => e.behaviour).filter((e) => e.type !== 'on-off' || e.default !== behaviourOf(e.id).default).map((e) => e.id), []);
 t('each machine behaviour row is one desk-env machine set takes', BEHAVIOURS.filter((r) => r.where === 'machine').filter((r) => benchSettingError(r.name, 'on') || benchSettingError(r.name, 'off')).map((r) => r.name), []);
+// A new on/off setting must be a registry row, or the behaviour-change check cannot see it.
+t('every on/off config row is a behaviour row', ROWS.filter((e) => e.type === 'on-off' && !e.behaviour).map((e) => e.id), []);
+t('every on/off machine lever is a machine row of the registry', ON_OFF_KEYS.filter((k) => behaviourOf(k)?.where !== 'machine'), []);
+t('the machine levers are found', ON_OFF_KEYS.includes('job-tokens') && !ON_OFF_KEYS.includes('lock-priority-repair'), true);
 t('backfilled rows are not new behaviours', BEHAVIOURS.filter((r) => r.isNew).map((r) => r.name), []);
 const row = (over) => ({ name: 'quiet-merges', where: 'repo', what: 'one line', shipped: '2026-12-01', default: 'off', isNew: true, ...over });
 t('a new behaviour must ship off', registryProblems([row({ default: 'on' })]), ['behaviour `quiet-merges`: a new behaviour ships off, so its default is off']);
@@ -81,6 +86,14 @@ t('stable: diff says every setting is at its default', run(['diff'], { config: b
 t('early: get reads the new repo behaviour as on', run(['get', 'borrow-idle'], { config: blank, machine: early }).out, 'on');
 t('early: machine get reads the new machine behaviour as on', run(['machine', 'get', 'job-tokens'], { config: blank, machine: early }).out, 'on');
 t('early: a behaviour that is not new stays unset', run(['get', 'slot-candidates'], { config: blank, machine: early }).code, 3);
+t('early: machine get of a machine behaviour that is not new stays unset', run(['machine', 'get', 'person-use'], { config: blank, machine: early }).code, 3);
+// A script reading a machine row through machineValue (job-token.mjs, desk-q-model.mjs) honours the channel.
+const readValue = (key, machine) => spawnSync(process.execPath, ['--preserve-symlinks', '--input-type=module', '-e',
+  `import { machineValue } from ${JSON.stringify(pathToFileURL(join(bin, 'desk-env.mjs')).href)}; console.log(String(machineValue(${JSON.stringify(key)})));`],
+  { encoding: 'utf8', cwd: T, env: { ...process.env, HOME: T, DESK_CONFIG: blank, DESK_MACHINE: machine } }).stdout.trim();
+t('machineValue: a new machine behaviour reads on, early; unset on stable; a set value wins',
+  [readValue('job-tokens', early), readValue('job-tokens', none), readValue('job-tokens', profile('| `release-channel` | `early` | x |\n| `job-tokens` | `off` | x |')), readValue('person-use', early)],
+  ['on', 'null', 'off', 'null']);
 const json = JSON.parse(run(['get', '--json', 'borrow-idle'], { config: blank, machine: early }).out).rows['borrow-idle'];
 t('early: get --json names the source, and the row as not set', [json.value, json.source, json.set], ['on', 'early', false]);
 t('early: diff names the channel and each new behaviour', run(['diff'], { config: blank, machine: early }).out.split('\n'), [
@@ -150,7 +163,13 @@ t('cli: labels that are not a JSON array of names exit 2', check('bug').code, 2)
 git('rm', '-q', '--cached', 'desk/bin/behaviours.mjs'); git('commit', '-q', '-m', 'no registry');
 writeFileSync(regPath, registry);
 t('cli: a registry the base lacks is all added rows', check().out.split('\n')[0].startsWith('behaviour settings in desk/bin/behaviours.mjs: baseline-checks added'), true);
-t('the workflow file runs the check on label changes', /types: \[opened, synchronize, reopened, labeled, unlabeled\][\s\S]*node desk\/bin\/behaviour-change\.mjs --base HEAD\^1 --labels "\$LABELS"/.test(readFileSync(join(ROOT, '.github', 'workflows', 'behaviour-change.yml'), 'utf8')), true);
+const wf = parseWorkflow(readFileSync(join(ROOT, '.github', 'workflows', 'behaviour-change.yml'), 'utf8'));
+const types = mapping(mapping(wf.on?.block ?? []).pull_request?.block ?? []).types?.value ?? '';
+t('the workflow runs on pull requests, label changes included', types.replace(/[[\]\s]/g, '').split(',').sort(), ['labeled', 'opened', 'reopened', 'synchronize', 'unlabeled']);
+const last = wf.jobs.length === 1 ? jobSteps(wf.jobs[0]).at(-1) : null;
+t('its one job ends running the check on the merge commit\'s base with the PR\'s labels',
+  [last?.run?.value, unquote(mapping(last?.env?.block ?? []).LABELS?.value ?? '')],
+  ['node desk/bin/behaviour-change.mjs --base HEAD^1 --labels "$LABELS"', '${{ toJSON(github.event.pull_request.labels.*.name) }}']);
 t('CHANGELOG.md exists', existsSync(join(ROOT, 'CHANGELOG.md')), true);
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

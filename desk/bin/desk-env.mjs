@@ -154,8 +154,8 @@
 //                                             person-baseline-cpu to the median plus 10% (at least
 //                                             0.5 GB and 0.25 cores), dated. Where no idle time can
 //                                             be read it says so, writes nothing and exits 3
-//   node desk-env.mjs machine get|why <key>   print a profile value or its reason, exit 3 if there is none; a
-//                                             machine row of the behaviour registry reads as behaviourValue does
+//   node desk-env.mjs machine get|why <key>   print a profile value or its reason, exit 3 if there is none; an
+//                                             unset new behaviour reads as on on an early machine (machineValue)
 //   node desk-env.mjs machine set release-channel=<stable|early>
 //                                             this machine's release channel: on early, each new behaviour of
 //                                             the registry (behaviours.mjs) unset where it lives reads as on
@@ -583,7 +583,17 @@ export function machineProfile() {
   return machineCache;
 }
 // A profile value by key (hardware or sizing), or null.
+// A profile value, or null. A machine row of the behaviour registry unset in the profile reads as
+// behaviours.mjs resolves it (on for a new behaviour on an early machine), so every reader honours the
+// release channel.
 export function machineValue(key) {
+  const v = profileSet(key);
+  if (v != null) return v;
+  const row = B.behaviourOf(key);
+  return row?.where === 'machine' ? earlyValue(row) : null;
+}
+// The profile's own value, with no release channel. Unset is null.
+function profileSet(key) {
   const v = M.profileValue(machineProfile(), key);
   return unset(v) ? null : v;
 }
@@ -823,21 +833,25 @@ function configValueFrom(parsed, id, rows = CONFIG_ROWS) {
   }
   const value = MACHINE_FALLBACK[id] ? machineValue(MACHINE_FALLBACK[id]) : null;
   const row = B.behaviourOf(id);
-  if (value == null && row?.where === 'repo' && earlyOn(row)) return { value: B.EARLY_VALUE, source: 'early', fromRow: false };
+  const early = value == null && row?.where === 'repo' ? earlyValue(row) : null;
+  if (early != null) return { value: early, source: 'early', fromRow: false };
   return { value, source: value != null ? 'machine' : 'unset', fromRow: false };
 }
 
 // ---- the release channel and behaviour settings (behaviours.mjs) ----------------------------
 // This machine's release channel, from its profile: -> { channel, bad } (behaviours.mjs channelOf).
-export const releaseChannel = () => B.channelOf(machineValue(B.CHANNEL_KEY));
-// Whether a registry row, unset where it lives, reads as on here: a new behaviour on an early machine.
-const earlyOn = (row) => !!row?.isNew && releaseChannel().channel === 'early';
+export const releaseChannel = () => B.channelOf(profileSet(B.CHANNEL_KEY));
+// What a registry row unset where it lives reads as from the release channel, or null where it reads
+// as its default (the unset row's own reading).
+function earlyValue(row) {
+  const r = B.resolveBehaviour(row, { channel: releaseChannel().channel });
+  return r.source === 'early channel' ? r.value : null;
+}
 // A registry row's value as set where it lives (the repo's row, or the machine profile's), or null. A
 // repo row reads as unset with no repo config.
-const behaviourSet = (row) => (row.where === 'machine' ? machineValue(row.name) : repoValueIn(parseConfig(), row.name));
+const behaviourSet = (row) => (row.where === 'machine' ? profileSet(row.name) : repoValueIn(parseConfig(), row.name));
 // A behaviour's value on this machine and repo, and where it came from: -> { name, value, default,
-// source }, source as behaviours.mjs resolveBehaviour names it. A reader of a machine row that is a new
-// behaviour takes its value from here (or `desk-env machine get`), not from the profile.
+// source }, source as behaviours.mjs resolveBehaviour names it.
 export function behaviourValue(name) {
   const row = B.behaviourOf(name);
   if (!row) throw new Error(`desk-env: "${name}" is not a behaviour setting (known: ${B.BEHAVIOURS.map((r) => r.name).join(', ')})`);
@@ -845,7 +859,7 @@ export function behaviourValue(name) {
 }
 // `desk-env diff`'s rows: the channel, then every registry behaviour, each { name, value, default, source }.
 export function behaviourValues() {
-  const raw = machineValue(B.CHANNEL_KEY);
+  const raw = profileSet(B.CHANNEL_KEY);
   const { channel } = releaseChannel();
   return [{ name: B.CHANNEL_KEY, value: channel, default: B.DEFAULT_CHANNEL, source: raw == null ? 'default' : 'machine config' },
     ...B.BEHAVIOURS.map((r) => behaviourValue(r.name))];
@@ -3407,8 +3421,7 @@ if (isMain) {
         const path = machineProfilePath();
         if (sub === 'get' || sub === 'why') {
           const k = String(key ?? '').toLowerCase();
-          const early = sub === 'get' && B.behaviourOf(k)?.where === 'machine' ? behaviourValue(k) : null;
-          const v = early?.source === 'early channel' ? early.value : sub === 'get' ? machineValue(k) : machineWhy(k);
+          const v = sub === 'get' ? machineValue(k) : machineWhy(k);
           if (v == null) process.exit(3);
           console.log(v);
           break;
