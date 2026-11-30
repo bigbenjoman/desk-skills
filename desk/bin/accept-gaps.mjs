@@ -4,6 +4,10 @@
 // accepted"), so no default, decider or worker applies it for them: the person is given a ready comment
 // to post themselves, and the next pass that reads one from their handle sends the PR to a worker that
 // records the acceptance in the review's verdict (fix-tries.mjs gapsFix).
+import { spawnSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // The tag a review puts on a gap only the person can settle.
 export const personsCall = (gap) => /PERSON['’]S CALL/.test(String(gap ?? ''));
@@ -157,3 +161,45 @@ export function acceptanceOn(gaps, items, { handle, since = null }) {
 // where they are, so the worker's `accepted` entry links them. Which gaps the words accept is the
 // worker's reading, as with any gaps call: desk claims none for them.
 export const acceptedAnswer = (a) => `${a.body.trim()}\n\n(Posted on the PR by ${a.by} at ${a.at}${a.url ? `: ${a.url}` : ''}. Record as accepted only the gaps these words accept.)`;
+
+// ---- A gap on a ticket done on an open PR: a measurement (PERSON'S CALL · MEASURE) or any other call.
+// Its one route that records the answer and moves the PR on is needs-you's: it posts the answer on the
+// PR and requeues a worker on the PR that records it (needs-you.mjs gapsAnswer). answer.mjs keeps an
+// answer in the briefing or a ticket file no worker on the PR acts on, and queue.mjs requeue restarts
+// the ticket, so both name this route instead (#1963).
+
+// The env needs-you sets on the answer.mjs it runs itself (digest.mjs answer), so answer.mjs records it
+// rather than naming the route it is already on.
+export const ANSWER_VIA_ENV = 'DESK_ANSWER_VIA';
+// A value for a double-quoted shell word.
+const dq = (s) => String(s).replace(/(["\\$`])/g, '\\$1');
+// The route as one command for `key` in `repo` (the repo word needs-you lists, `<repo>` when unknown).
+export const answerRoute = (key, text = '<answer>', repo = '<repo>') => `node ~/.claude/desk/bin/needs-you.mjs record ${repo} ${key} answer "${dq(text)}"`;
+// Evidence a measurement is met by: a run's URL, or a figure.
+export const measureEvidence = (s) => /\bhttps?:\/\/\S+|\d/.test(String(s ?? ''));
+// The answer recording measured criterion `ac` met by `evidence`, as a worker on the PR records it.
+export const measuredAnswer = (ac, evidence) => `${ac}: met. Measured: ${String(evidence).replace(/\s+/g, ' ').trim()}. Record ${ac} as met in the review's verdict, citing this measurement, and undraft once nothing else holds the PR.`;
+
+// accept-gaps.mjs measure <repo> <TICKET> <AC> ["<evidence>"]: a measurement gap on a ticket done on
+// an open PR. With evidence (a run URL or figures) it records the criterion met through the route above
+// and exits with its code; without, it names that route and exits 11 (EXIT.SHOW_PERSON).
+export function measureCommand([repo, key, ac, ...rest], run) {
+  const evidence = rest.join(' ').trim();
+  if (!repo || !key || !/^(AC|DoD)\s?\d+$/i.test(ac ?? '')) return { code: 11, err: 'usage: accept-gaps.mjs measure <repo> <TICKET> <AC> ["<evidence: a run URL, figures>"]' };
+  if (!measureEvidence(evidence)) {
+    return { code: 11, err: `${key}: no evidence for ${ac} (a run URL or figures), so nothing was recorded. A measurement gap is not accepted by a comment: record what it measured with ${answerRoute(key, `${ac}: met. Measured: <run URL>, <figures>`, repo)}, which posts it on the PR and requeues a worker that records ${ac} as met.` };
+  }
+  return run(['record', repo, key, 'answer', measuredAnswer(ac, evidence)]);
+}
+
+const isMain = () => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+};
+if (isMain()) {
+  const [cmd, ...args] = process.argv.slice(2);
+  const r = cmd === 'measure'
+    ? measureCommand(args, (a) => spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'needs-you.mjs'), ...a], { stdio: 'inherit' }))
+    : { code: 11, err: 'usage: accept-gaps.mjs measure <repo> <TICKET> <AC> ["<evidence: a run URL, figures>"]' };
+  if (r.err) console.error(r.err);
+  process.exit(r.code ?? r.status ?? 11);
+}

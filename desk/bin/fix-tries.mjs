@@ -1261,6 +1261,12 @@ export const verdictReviewAt = (reviews, logins, sha) => (!sha ? null : (reviews
 // on gaps only its person settles, some of which only their own comment accepts (accept-gaps.mjs).
 export const awaitsAcceptance = (t) => t?.result?.pr != null && t.pr_status?.state !== 'MERGED' && t.pr_status?.state !== 'CLOSED'
   && (draftHasGaps(t) || personGapsIn(t.stuck?.why).some(acceptOnly));
+// A ticket done on an open PR held on review gaps the person settles, as needs-you offers it an answer
+// (needs-you.mjs reviewGaps): a draft whose review has gaps, or a ready PR stuck on tagged gaps. Its
+// answer goes through needs-you, which posts it on the PR and requeues a worker on it (accept-gaps.mjs
+// answerRoute): answer.mjs and queue.mjs requeue name that route for it.
+export const gapsOnOpenPr = (t) => t?.state === 'done' && t.result?.pr != null && t.pr_status?.state !== 'MERGED' && t.pr_status?.state !== 'CLOSED'
+  && (draftHasGaps(t) || (t.pr_status?.isDraft === false && personGapsIn(t.stuck?.why).length > 0));
 // The gaps fix the person's acceptance on the PR sends it to (gapsFix), so its worker posts the round's
 // verdict again with those gaps accepted. `v`: the PR as `gh pr view --json
 // state,isDraft,headRefOid,comments,reviews` gives it; `logins`: desk's verdict logins, the §1 GitHub

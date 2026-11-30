@@ -2860,7 +2860,7 @@ function answerClearsPark(r, t, text, now) {
     const asked = ok ? askAnswered(r.queuePath, { key: ticket, since: t.park.since, by: 'person', session: process.env.CLAUDE_CODE_SESSION_ID ?? null, at: now }, { on: ledgerOnIn(r.slug), by: 'needs-you' }).map((l) => ` ${l}`).join('') : '';
     return { ok, line: `${r.name} ${ticket}: ${line}${ok ? tail : ''}${copied}${asked}`, message };
   };
-  const a = answer({ slug: r.slug, ticket, text, list: digestList(r), now: new Date(now) });
+  const a = answer({ slug: r.slug, ticket, text, list: digestList(r), via: 'needs-you', now: new Date(now) });
   if (!a.ok) return say(false, `${a.why}; it stays parked on ${cond}.`);
   return requeueAnswered(r, ticket, w, say, now, cond);
 }
@@ -2952,7 +2952,7 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
   // A file the answer names is copied where the ticket's next worker reads it, before any requeue.
   if (['answer', 'resume'].includes(verb)) copiedNote = namedFixturesText(r, ticket, text);
   if (verb === 'move' && !text.trim()) return say(false, 'move needs the batch to move it to.');
-  const ans = (decision = false) => answer({ slug: r.slug, ticket, text, decision, list: digestList(r), now: new Date(now) });
+  const ans = (decision = false) => answer({ slug: r.slug, ticket, text, decision, list: digestList(r), via: 'needs-you', now: new Date(now) });
   const putOff = () => addPutOff(putOffEntry({ ...putOffKey(r, x.t, item), ticket, at: new Date(now).toISOString(), actions: verbsOf(item) }), r.stateDir);
   // A fix for the ticket's next worker, then the requeue that spawns it: written first so the spawn
   // reads it, and taken back if the requeue is refused. null once both are made, else what refused.
@@ -3153,7 +3153,7 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
       if (dup && x !== dup) addPutOff(putOffEntry({ ...putOffKey(r, dup.t, dup.dup), ticket, at: new Date(now).toISOString(), actions: verbsOf(dup.dup) }), r.stateDir);
       const still = stillListed(r, ticket);
       if (PARK_KINDS.includes(item.kind)) {
-        const a = answer({ slug: r.slug, ticket, text: 'not now', list: digestList(r), now: new Date(now) });
+        const a = answer({ slug: r.slug, ticket, text: 'not now', list: digestList(r), via: 'needs-you', now: new Date(now) });
         if (!a.ok) return say(false, a.why);
         stampItem(r, x, item);
         return say(true, `put off (not-now register).${still}`);
