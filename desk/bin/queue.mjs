@@ -29,6 +29,8 @@ import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mj
 import { logMarkersOf, recordSessionStop } from './stop-row.mjs';
 import { writeQueueFile, versionOf, archivePath, isArchived, archivedOf, keepPrs, recordedPr } from './queue-store.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
+import { execGit } from './remote-git.mjs';
+import { takePreviewSlot, freePreviewSlot, keepPreviewSlot } from './preview-slot.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { LEDGER_BY_ENV, queueDifference, ledgerOn, ledgerTarget } from './queue-ledger.mjs';
 import { isSha, append as ledgerAppend } from './ticket-ledger.mjs';
@@ -550,7 +552,10 @@ function requeue(q, key, { handedBack = false } = {}) {
   if (parkedStop) stopRow(t, parkedStop.sid, p.text, [], parkedStop.after, 'requeue');
   if (pausedStop) stopRow(t, pausedStop.sid, pausedStop.text, pausedStop.actions, t, 'requeue');
   if (pausedWip?.error) process.exitCode = EXIT.SHOW_PERSON;
-  const wip = !pausedWip ? '' : `; its worker, ${resumeWaited ? 'waiting to resume after a usage limit' : 'paused at a usage limit, was gone'}: its work so far is ${keptText(pausedWip)}, and a new worker starts on whichever login the next spawn picks`;
+  // Pushed after the save, which lets the queue lock go: the pre-push hook can take minutes. The pass
+  // lock is still held, so no pass spawns into the worktree meanwhile.
+  const pushed = pausedWip?.sha ? pushWip(t.worktree ?? join(worktreesDir(), key), pausedWip, ownPr(t)) : '';
+  const wip = !pausedWip ? '' : `; its worker, ${resumeWaited ? 'waiting to resume after a usage limit' : 'paused at a usage limit, was gone'}: its work so far is ${keptText(pausedWip)}${pushed}, and a new worker starts on whichever login the next spawn picks`;
   return `${key} requeued: ${placed}${wip}${harvested}${repointed}${pending.length ? `; held behind ${pending.join(', ')} until they merge` : ''}${fromStage ? `; it starts again at Stage ${fromStage}, where its last session was handed off` : ''}${bumped}${moved.length ? `; moved aside: ${moved.join(', ')}` : ''}${undrafted}`;
 }
 
@@ -681,6 +686,36 @@ function commitStopped(wt, key, branch, why = 'queue.mjs stop ended its worker')
   } catch (e) {
     return { error: `committing in ${wt} failed (${String(e.stderr || e.message).trim().split('\n').pop()}): its changes are left in place` };
   }
+}
+
+// The commit keepPaused made (commitStopped's result `c`), pushed to origin, so the next spawn finds its
+// branch level with origin: one ahead of it is held as work origin lacks (pass.mjs busyWorktree,
+// batch-state gitHold), and the ticket stalls until a person pushes. A plain push, never forced, after
+// config §3 git-push and the preview-build slot, as the pass's own pushes take them; a branch origin has
+// moved past (its worker rebased it) is refused and left to that check. Only a branch already on origin
+// is pushed: one never pushed holds nothing back, and its next worker pushes it. `pr`, the ticket's
+// recorded PR, labels the slot. -> what is added to keptText's words: how the push went.
+function pushWip(wt, c, pr) {
+  const branch = c.branch;
+  if (!branch || branch === 'HEAD') return '';
+  const git = (...a) => String(execGit('git', ['-C', wt, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })).trim();
+  const left = `push it from ${wt}, or its next worker's spawn holds on it as unpushed`;
+  try {
+    git('rev-parse', '--verify', '-q', `refs/remotes/origin/${branch}`);
+  } catch { return `; not pushed, as ${branch} is not on origin yet: its next worker pushes it`; }
+  let may;
+  try { may = permission('git-push'); } catch (e) { return `; not pushed, as config §3 git-push could not be read (${e.message}): ${left}`; }
+  if (may !== 'yes') return `; not pushed, as config §3 git-push is "${may}": ${left}`;
+  const slot = takePreviewSlot(branch, { repo: hereRepo(), openPr: () => pr });
+  if (slot.wait) return `; not pushed: the push ${slot.wait}. Once it is free, ${left}`;
+  try {
+    git('push', '-q', 'origin', `refs/heads/${branch}:refs/heads/${branch}`);
+  } catch (e) {
+    freePreviewSlot(slot);
+    return `; not pushed: git push origin ${branch} was refused (${String(e.stderr || e.message).trim().split('\n').pop()}). ${left[0].toUpperCase()}${left.slice(1)}`;
+  }
+  keepPreviewSlot(slot, { repo: hereRepo(), pr });
+  return ' and pushed to origin';
 }
 
 // What commitStopped's result `c` kept, for the line that reports it.
