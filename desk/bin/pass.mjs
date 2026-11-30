@@ -3803,7 +3803,7 @@ if (BASE_RED) {
 function openRepair(key, qB) {
   const open = Object.values(qB.tickets).filter((x) => x.key !== key && E.isBaseRedKey(x.key, BASE_RED.branch)
     && (x.state !== 'done' || (x.result?.pr && !x.merged_at && !prClosed(x))));
-  return (open.length > 1 ? open.find((x) => !repairStall(x, Date.now(), willPushFix)) : null) ?? open[0] ?? null;
+  return (open.length > 1 ? open.find((x) => !repairStall(x, Date.now(), willPushFix, BASE_RED.at)) : null) ?? open[0] ?? null;
 }
 // A dry run says so and writes nothing.
 function noteOnOpen(open, key) {
@@ -3962,7 +3962,7 @@ const REPAIR_HANDLERS = {
 };
 runSteps({
   name: 'red-base repairs done elsewhere',
-  snapshot: () => ({ tickets: queue().tickets, base: DEFAULT_BRANCH, dry: DRY, ...repairScope() }),
+  snapshot: () => ({ tickets: queue().tickets, base: DEFAULT_BRANCH, dry: DRY, now: Date.now(), ...repairScope() }),
   decide: decideSupersededRepairs,
   handlers: REPAIR_HANDLERS,
   report,

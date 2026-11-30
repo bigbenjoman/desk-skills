@@ -52,8 +52,14 @@ t('a repair waiting for a slot, or done with its PR open, is live',
 t('Stage 5 has the longer progress deadline', repairStall(repair({ stage: '5', idle_passes: 6, progress_at: ago(60) }), NOW), null);
 t('a repair quiet for fewer passes than the pass stops a worker at is live, past its deadline or not',
   repairStall(repair({ idle_passes: 5, progress_at: ago(120) }), NOW), null);
-t('one the pass closed as superseded, done by another PR, or handed to its next session is not dead',
-  `${repairStall(repair({ state: 'done', closed_superseded: 'yes' }), NOW)} ${repairStall(repair({ state: 'done', done_by: { pr: 3 } }), NOW)} ${repairStall(repair({ state: 'done', handoff: { stage: '7' } }), NOW)}`, 'null null null');
+t('one the pass closed as superseded, or done by another PR, is not dead until the base is read red after it closed, nor one handed to its next session',
+  `${repairStall(repair({ state: 'done', closed_superseded: 'yes', closed_at: ago(10) }), NOW, undefined, ago(20))} ${repairStall(repair({ state: 'done', done_by: { pr: 3 } }), NOW, undefined, ago(1))} ${repairStall(repair({ state: 'done', handoff: { stage: '7' } }), NOW)}`, 'null null null');
+t('a superseded repair whose fix is on the base, with the base read red since it closed, is dead: the red outlived it',
+  repairStall(repair({ state: 'done', closed_superseded: 'yes', closed_at: ago(10) }), NOW, undefined, ago(2)), 'closed as superseded, and the base read red since');
+{
+  const { d } = decide(repair({ state: 'done', closed_superseded: 'yes', closed_at: ago(10) }), [], { red: { ...red, at: ago(2) } });
+  t('so a second repair is admitted for it', d.admit, 'closed as superseded, and the base read red since');
+}
 
 // ---- paused or dead ------------------------------------------------------------------------------------
 t('a parked repair is paused, its question named', repairStall(repair({ state: 'parked', park: { question: 'which login?' } }), NOW), 'parked (which login?)');

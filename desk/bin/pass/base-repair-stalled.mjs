@@ -22,14 +22,20 @@ const MIN = 60 * 1000;
 // PR, or running quiet past its stage's progress deadline, its log silent for WEDGE_PASSES (the count the
 // pass stops a worker at, so a long model turn is not taken for a dead one) and no stage change, commit or
 // push since (progress_at), outside a usage-limit or suite wait. A failed or PR-less repair whose fix the
-// pass pushes for it (`unpushed(t)`, repair-superseded.mjs push-fix) is not dead, nor one done because the
-// pass closed it as superseded (closed_superseded, done_by) or handed to its next session (handoff).
-export function repairStall(t, now, unpushed = () => false) {
+// pass pushes for it (`unpushed(t)`, repair-superseded.mjs push-fix) is not dead, nor one handed to its
+// next session (handoff). Nor is one the pass closed as superseded (closed_superseded, done_by) until the
+// base is read red again after it closed (`redAt`, the red record's last read, past its closed_at): its fix
+// is on the base by then, and the base still red.
+export function repairStall(t, now, unpushed = () => false, redAt = null) {
   if (!t) return null;
   if (t.state === 'parked') return `parked${t.park?.question ? ` (${String(t.park.question).slice(0, 100)})` : ''}`;
   const noPr = t.result?.pr == null && t.draft_pr == null;
   if (t.state === 'failed') return noPr && unpushed(t) ? null : 'failed';
-  if (t.state === 'done') return !t.merged_at && noPr && !t.closed_superseded && !t.done_by && !t.handoff && !unpushed(t) ? 'done with no PR' : null;
+  if (t.state === 'done') {
+    if (t.merged_at || !noPr || t.handoff || unpushed(t)) return null;
+    if (!t.closed_superseded && !t.done_by) return 'done with no PR';
+    return Date.parse(redAt ?? '') > Date.parse(t.closed_at ?? '') ? 'closed as superseded, and the base read red since' : null;
+  }
   if (t.state !== 'running' || t.usage_paused || t.suite_wait_since != null) return null;
   const at = Date.parse(t.progress_at ?? '');
   const quiet = t.idle_passes ?? 0;
@@ -59,10 +65,10 @@ export function passesRed(p, names) {
 export function stalledRepair({ repair, second = null, red, now, openPrs, contains, unpushed }) {
   if (second) {
     if (second.merged_at) return { exhausted: `merged at ${second.merged_at} with ${red.branch} still red` };
-    const again = repairStall(second, now, unpushed);
+    const again = repairStall(second, now, unpushed, red.at);
     return again ? { exhausted: again } : { live: second };
   }
-  const why = repairStall(repair, now, unpushed);
+  const why = repairStall(repair, now, unpushed, red.at);
   if (!why) return { live: repair };
   const names = [...new Set((red.checks ?? []).map((c) => c.name).filter(Boolean))];
   const own = [repair.result?.pr, repair.draft_pr].filter((n) => n != null).map(String);

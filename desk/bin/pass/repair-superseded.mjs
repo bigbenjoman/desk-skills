@@ -92,6 +92,8 @@ export function* decideSupersededRepairs(s) {
     // A pending fix try is cleared too, so no worker is spawned on it.
     const fields = [...(by ? doneByFields(t, by.pr, { why: `it fixed the red ${s.base} this repair was for`, at: by.at }, `(it fixed the red ${s.base} this repair was for): ${how}${closedOwn}`)
       : ['state=done', 'park=null', 'handoff=null', 'handoff_stage=null', 'resume=null', `result.summary=closed unmerged: ${how}${closedOwn}`]), 'fix=null', 'closed_superseded=yes',
+      // When, so a base still read red after it is known to have kept the red with its fix on it (base-repair-stalled.mjs).
+      `closed_at=${new Date(s.now ?? Date.now()).toISOString()}`,
       // The green read it was closed on, so a requeue is not closed again on that same read.
       ...(r.mark ? [`closed_green=${r.mark}`] : [])];
     if (!(yield { type: 'write', key: t.key, fields })) continue;
