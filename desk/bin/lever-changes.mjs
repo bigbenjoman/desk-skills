@@ -10,7 +10,7 @@
 //   import { leverDecision, recordLeverDecision, changeLine, overrideEvent, summaryLine } from './lever-changes.mjs'
 import { decisionEntry, appendDecisions } from './decisions.mjs';
 import { shortName } from './desk-env.mjs';
-import { REGISTRY, DECISION_RULE, reasonWording, isValued } from './lever-registry.mjs';
+import { REGISTRY, DECISION_RULE, TESTING_STATES, reasonWording, isValued } from './lever-registry.mjs';
 import { leverStatesIn, trialId, inHoldback } from './levers-auto.mjs';
 
 export const CATEGORY = 'engineering';
@@ -85,7 +85,7 @@ export function evidenceText(e) {
 }
 
 // One lever log event as the digest's Levers section words it, or null for an event that changes no
-// lever's state. `decision` is the taken call it was logged as, to name its id and the override; it is
+// lever's state and is no fingerprint reset that cost a trial over half its tickets. `decision` is the taken call it was logged as, to name its id and the override; it is
 // left off once overridden.
 export function changeLine(e, { decision = null, overridden = false, cmd = 'digest.mjs' } = {}) {
   const name = repoName(e.repo);
@@ -95,6 +95,10 @@ export function changeLine(e, { decision = null, overridden = false, cmd = 'dige
     const trip = `${e.trip ?? e.reason_code} on ${e.ticket}`;
     const why = String(e.reason ?? '').startsWith(`${trip}: `) ? e.reason.slice(trip.length + 2) : e.reason;
     line = `${e.to === 'frozen' ? 'reverted and froze' : 'reverted'} ${e.lever} in ${name} on a hard trip, ${trip}${why ? `: ${why}` : ''}`;
+  } else if (e.kind === 'fp_reset') {
+    // Only a trial that lost over half the tickets it counted to its code changing is told about.
+    if (!TESTING_STATES.includes(e.lever_state) || !Number.isFinite(e.dropped) || !Number.isFinite(e.counted) || e.dropped * 2 <= e.counted) return null;
+    line = `${e.lever} in ${name} lost ${e.dropped} of its ${e.counted} trial ticket(s) when its code fingerprint changed (${e.from_fp} to ${e.to_fp}): those run on the old code are left out and its count restarts`;
   } else if (e.kind === 'override') {
     line = `overridden ${e.lever} ${e.value ?? e.to ?? '?'} in ${name} by ${e.actor}${e.decision_id ? ` (decision \`${e.decision_id}\`)` : ''}`;
   } else if (e.kind === 'transition' && e.to) {

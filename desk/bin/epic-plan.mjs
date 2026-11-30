@@ -338,8 +338,8 @@ export function readDraft(text) {
   return s ? { ...s, cost } : { why: 'the drafter gave no spine draft or owner table' };
 }
 
-// One headless session with no tools, answering `prompt`: the spawn result. It runs on the repo's
-// subscription (call-login.mjs), at its limit too. A subscription no login here is signed in to runs
+// One headless session with no tools, answering `prompt`: the spawn result. It runs on the login new
+// work starts on (call-login.mjs), at its limit too. A subscription no login here is signed in to runs
 // none: `refused` is the failed result the caller reports, and nothing falls back to the caller's login.
 const headlessArgs = (prompt) => ['-p', prompt, '--output-format', 'json', '--setting-sources', '', '--strict-mcp-config',
   '--permission-mode', 'dontAsk', '--tools', '', '--max-budget-usd', String(DRAFT_BUDGET_USD)];

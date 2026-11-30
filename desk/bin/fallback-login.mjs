@@ -58,3 +58,36 @@ export function fallbackCall({ def, fallback, full, usable = null, record = null
   if (record) return { on: 'default', record: null, line: `login: new workers start on default login ${name(def)} again, as it has room; workers on fallback login ${record.login} finish there` };
   return { on: 'default', record: undefined, line: null };
 }
+
+// The email a logins.mjs checkLogin answer is signed in to, lower-cased, or null when signed out or unread.
+export const liveEmail = (check) => (check?.state === 'signed in' ? check.email?.toLowerCase() ?? null : null);
+// Why a checked login cannot take new work, or null: { kind: 'signed out' }, or, for a folder pinned to an
+// account (DS-528), { kind: 'wrong account', live } while it is signed in to another. An email the check
+// could not read is no other account: the preflight says what is wrong with such a login.
+export function loginUnusable(login, check) {
+  if (check.state === 'signed out') return { kind: 'signed out' };
+  const live = liveEmail(check);
+  return login.account && live && live !== login.account ? { kind: 'wrong account', live } : null;
+}
+
+// Why fallback login `fallback` cannot take new work, or null: the one rule the pass's workers and the
+// pass's own model calls (call-login.mjs) both decide on. It runs nothing; what it needs is passed in,
+// the costly parts as functions asked only when the answer turns on them. Snapshot:
+//   check      checkLogin's answer for the fallback
+//   defEmail   () -> the default's account, lower-cased, or null
+//   full       defaultFull's answer, or null: where the default only reached the switch share
+//              (`full.share`) and so still has room, a fallback with first-run prompts unanswered for
+//              this checkout takes no work either, as its workers would stall on them
+//   untrusted  () -> logins.mjs untrustedRepos' entry for the fallback and this checkout, or null
+//   reading    () -> the fallback's newest reading, for fallbackPast at the switch share `at`
+//   signIn     the command that signs the fallback in, named when it is signed out, or null
+export function fallbackUnusable({ fallback, check, defEmail = () => null, full = null, untrusted = () => null, reading = () => null, at = 100, now = Date.now(), signIn = null }) {
+  const no = loginUnusable(fallback, check);
+  if (no?.kind === 'signed out') return `is signed out${signIn ? ` (sign it in, in another terminal: ${signIn})` : ''}`;
+  if (no) return `is signed in to ${no.live} instead of ${fallback.account}`;
+  const live = liveEmail(check);
+  if (live && live === defEmail()) return `is signed in to ${live}, the default's own account, so it shares the default's limits`;
+  const gap = full?.share ? untrusted() : null;
+  if (gap) return `has not answered ${gap.names} for this checkout (run this once in a terminal: ${gap.fix})`;
+  return fallbackPast({ reading: reading(), at, now });
+}

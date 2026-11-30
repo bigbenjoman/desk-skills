@@ -70,8 +70,11 @@ const { threw, calls } = withNoIo(() => {
     t('a park\'s own words drop the links line', S.ownWords('Need X. Issue links not made: y'), 'Need X');
     t('a park with no links line keeps its words', j([S.ownWords('Need X'), S.ownWords(null)]), j(['Need X', '']));
     const steps = [{ step: 'Issue link not made: a', row: 'jira-edit' }, { step: 'Comment on DS-1', row: 'jira-comment' }];
-    t('only link steps are kept as link steps', j(S.linkSteps(steps)), j([steps[0]]));
-    t('anything not a list has none', j(S.linkSteps(undefined)), '[]');
+    t('only link steps are kept as link steps', j(S.deskSteps(steps)), j([steps[0]]));
+    t('anything not a list has none', j(S.deskSteps(undefined)), '[]');
+    const upload = { step: `${S.UPLOAD_STEP}7's body: run it`, row: 'pr-edit' };
+    t('DS-1124 an upload step desk made is kept with the link steps', j(S.deskSteps([...steps, upload])), j([steps[0], upload]));
+    t('DS-1124 and dropped where it names a PR other than the one given', j([S.deskSteps([upload], 8), S.deskSteps([upload], '7'), S.uploadPr(upload), S.uploadPr(steps[0])]), j([[], [upload], 7, null]));
     t('a merge-only park keeps its words after the link steps', S.parkFollowOn('  who merges #4?  ', steps), `follow_on=${j([steps[0], { step: 'who merges #4?', row: null }])}`);
     t('a park longer than a follow-on step is cut to it', JSON.parse(S.parkFollowOn('x'.repeat(900), []).slice('follow_on='.length))[0].step.length, 500);
     t('the links-made kind', S.LINKS_MADE, 'links-made');

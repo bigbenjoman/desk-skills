@@ -154,7 +154,14 @@
 //                                             person-baseline-cpu to the median plus 10% (at least
 //                                             0.5 GB and 0.25 cores), dated. Where no idle time can
 //                                             be read it says so, writes nothing and exits 3
-//   node desk-env.mjs machine get|why <key>   print a profile value or its reason, exit 3 if there is none
+//   node desk-env.mjs machine get|why <key>   print a profile value or its reason, exit 3 if there is none; an
+//                                             unset new behaviour reads as on on an early machine (machineValue)
+//   node desk-env.mjs machine set release-channel=<stable|early>
+//                                             this machine's release channel: on early, each new behaviour of
+//                                             the registry (behaviours.mjs) unset where it lives reads as on
+//   node desk-env.mjs diff                    each behaviour setting whose value here differs from its default,
+//                                             and the channel when early, as `<setting>  <value>  (default
+//                                             <default>; from <repo config|machine config|early channel>)`
 //   node desk-env.mjs machine wslconfig [set]  on WSL, the Windows .wslconfig's path (WSLCONFIG=) and its
 //                                             autoMemoryReclaim (AUTO_MEMORY_RECLAIM=, unset where none);
 //                                             set writes autoMemoryReclaim=dropCache under [experimental],
@@ -220,6 +227,7 @@ import { homedir, platform, totalmem, freemem, release } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import net from 'node:net';
 import * as M from './machine.mjs';
+import * as B from './behaviours.mjs';
 import * as RC from './vmmem-reclaim.mjs';
 import { remember, runOnce, outOrNull } from './build-memo.mjs';
 import { parsePs, psRows as readPs, runPs } from './ps-rows.mjs';
@@ -575,7 +583,17 @@ export function machineProfile() {
   return machineCache;
 }
 // A profile value by key (hardware or sizing), or null.
+// A profile value, or null. A machine row of the behaviour registry unset in the profile reads as
+// behaviours.mjs resolves it (on for a new behaviour on an early machine), so every reader honours the
+// release channel.
 export function machineValue(key) {
+  const v = profileSet(key);
+  if (v != null) return v;
+  const row = B.behaviourOf(key);
+  return row?.where === 'machine' ? earlyValue(row) : null;
+}
+// The profile's own value, with no release channel. Unset is null.
+function profileSet(key) {
   const v = M.profileValue(machineProfile(), key);
   return unset(v) ? null : v;
 }
@@ -804,7 +822,8 @@ function configValueIn(parsed, id) {
   return configValueFrom(parsed, id).value;
 }
 // configValueIn's value with where it came from: -> { value, source, fromRow }. source is 'repo',
-// 'machine' (the profile's fallback, or its cap on memory-ceiling) or 'unset'; fromRow is whether value
+// 'machine' (the profile's fallback, or its cap on memory-ceiling), 'early' (a new behaviour on an
+// early machine, behaviours.mjs) or 'unset'; fromRow is whether value
 // is the repo row's own first item, so a reader that checks the row's items checks the value.
 function configValueFrom(parsed, id, rows = CONFIG_ROWS) {
   const own = repoValueIn(parsed, id, rows);
@@ -813,7 +832,37 @@ function configValueFrom(parsed, id, rows = CONFIG_ROWS) {
     return capped?.limited ? { value: capped.value, source: 'machine', fromRow: false } : { value: own, source: 'repo', fromRow: true };
   }
   const value = MACHINE_FALLBACK[id] ? machineValue(MACHINE_FALLBACK[id]) : null;
+  const row = B.behaviourOf(id);
+  const early = value == null && row?.where === 'repo' ? earlyValue(row) : null;
+  if (early != null) return { value: early, source: 'early', fromRow: false };
   return { value, source: value != null ? 'machine' : 'unset', fromRow: false };
+}
+
+// ---- the release channel and behaviour settings (behaviours.mjs) ----------------------------
+// This machine's release channel, from its profile: -> { channel, bad } (behaviours.mjs channelOf).
+export const releaseChannel = () => B.channelOf(profileSet(B.CHANNEL_KEY));
+// What a registry row unset where it lives reads as from the release channel, or null where it reads
+// as its default (the unset row's own reading).
+function earlyValue(row) {
+  const r = B.resolveBehaviour(row, { channel: releaseChannel().channel });
+  return r.source === 'early channel' ? r.value : null;
+}
+// A registry row's value as set where it lives (the repo's row, or the machine profile's), or null. A
+// repo row reads as unset with no repo config.
+const behaviourSet = (row) => (row.where === 'machine' ? profileSet(row.name) : repoValueIn(parseConfig(), row.name));
+// A behaviour's value on this machine and repo, and where it came from: -> { name, value, default,
+// source }, source as behaviours.mjs resolveBehaviour names it.
+export function behaviourValue(name) {
+  const row = B.behaviourOf(name);
+  if (!row) throw new Error(`desk-env: "${name}" is not a behaviour setting (known: ${B.BEHAVIOURS.map((r) => r.name).join(', ')})`);
+  return { name, default: row.default, ...B.resolveBehaviour(row, { set: behaviourSet(row), channel: releaseChannel().channel }) };
+}
+// `desk-env diff`'s rows: the channel, then every registry behaviour, each { name, value, default, source }.
+export function behaviourValues() {
+  const raw = profileSet(B.CHANNEL_KEY);
+  const { channel } = releaseChannel();
+  return [{ name: B.CHANNEL_KEY, value: channel, default: B.DEFAULT_CHANNEL, source: raw == null ? 'default' : 'machine config' },
+    ...B.BEHAVIOURS.map((r) => behaviourValue(r.name))];
 }
 // The repo's own row, with no machine fallback. Unset is null.
 function repoValueIn(parsed, id, rows = CONFIG_ROWS) {
@@ -2731,7 +2780,7 @@ function valueRow(id) {
   const errors = !refused ? checked.errors
     : readsAsList(e) ? checked.errors.map((x) => ({ ...x, error: refused.message }))
       : [{ item: null, error: refused.message, fatal: false }, ...checked.errors];
-  return { ...rowHead(e), set: source !== 'default' && source !== 'unset', source, value, items,
+  return { ...rowHead(e), set: !['default', 'unset', 'early'].includes(source), source, value, items,
     parsed: errors.length ? null : checked.value, default: e.default ?? null, errors };
 }
 
@@ -2839,7 +2888,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
   'levers', 'lines', 'batch-base', 'ticket-kind', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
   'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'mem', 'heavy', 'test-scope', 'workspace-test',
-  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status']);
+  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status']);
 const deskEnvUsage = () => `usage: desk-env.mjs ${DESK_ENV_COMMANDS.join('|')}`;
 
 const isMain = (() => {
@@ -3358,12 +3407,21 @@ if (isMain) {
         console.log(`PROPOSE\t${proposePort(cap, others) ?? 'none'}`);
         break;
       }
+      case 'diff': {
+        if (args.length) { console.error('usage: desk-env.mjs diff'); process.exit(2); }
+        const { channel, bad } = releaseChannel();
+        if (bad) console.error(`warning: ${bad} (desk-env machine set ${B.CHANNEL_KEY}=${B.CHANNELS.join('|')})`);
+        const lines = B.diffLines(behaviourValues());
+        console.log(lines.length ? lines.join('\n') : `every behaviour setting is at its default (${B.CHANNEL_KEY} ${channel})`);
+        break;
+      }
       case 'machine': {
         const [sub, ...rest] = args;
         const [key] = rest;
         const path = machineProfilePath();
         if (sub === 'get' || sub === 'why') {
-          const v = sub === 'get' ? machineValue(String(key ?? '').toLowerCase()) : machineWhy(String(key ?? '').toLowerCase());
+          const k = String(key ?? '').toLowerCase();
+          const v = sub === 'get' ? machineValue(k) : machineWhy(k);
           if (v == null) process.exit(3);
           console.log(v);
           break;
@@ -3442,6 +3500,12 @@ if (isMain) {
             const i = pair.indexOf('=');
             const k = (i > 0 ? pair.slice(0, i) : pair).trim().toLowerCase();
             const v = i > 0 ? pair.slice(i + 1).trim() : '';
+            if (i > 0 && k === B.CHANNEL_KEY) {
+              const bad = B.channelProblem(v);
+              if (bad) { console.error(`nothing written: ${bad}`); process.exit(1); }
+              rows.push({ key: k, value: v.toLowerCase(), why: 'release channel: early turns on each new behaviour unset where it lives; stable keeps its default (desk-env diff)' });
+              continue;
+            }
             if (i > 0 && M.isSizingKey(k)) {
               if (v === '') {
                 if (!M.isOverride(profile?.sizing?.[k])) { console.error(`nothing written: \`${k}\` holds no override to clear`); process.exit(1); }
