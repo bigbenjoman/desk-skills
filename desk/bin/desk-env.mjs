@@ -1759,10 +1759,10 @@ export function ticketKind(key) {
 // A PR taken in by queue.mjs adopt with no ticket of its own: no worker takes it. One adopted with
 // --filed (`adopted_ticket`), or under a tracker key or issue-<n> (a ticket, whether or not it was
 // adopted before adopt recorded --filed), takes fix and review tries on its PR's branch.
+export const ticketedKind = (k) => !!k?.ok && ['tracker', 'issue'].includes(k.kind);
 export function adoptedTicketless(t) {
   if (!t?.adopted || t.adopted_ticket) return false;
-  const k = ticketKind(t.key);
-  return !(k.ok && ['tracker', 'issue'].includes(k.kind));
+  return !ticketedKind(ticketKind(t.key));
 }
 
 // ---- branch names ----------------------------------------------------------------------------

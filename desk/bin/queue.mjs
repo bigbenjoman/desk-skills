@@ -22,7 +22,7 @@ import { LIVE_MS, beatFile, parseNext } from './borrow.mjs';
 import { markRearmed } from './loop-tick.mjs';
 import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
 import { queueFile, stateDir, wakeMergeDriver, skillsDir, concurrencyLimits, SAFE_ID, BRANCH_NAME, PRODUCTION_BRANCH, configValue, configValues, repoRoot, rotateRound, sessionDefaultMode, DONTASK_WARNING,
-  ghRepo, githubHandle, ticketKind, adoptedTicketless, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf } from './desk-env.mjs';
+  ghRepo, githubHandle, ticketKind, ticketedKind, adoptedTicketless, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf } from './desk-env.mjs';
 import { placement, featureRole, runsText, handOver } from './cloud-worker.mjs';
 import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './dir-lock.mjs';
 import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
@@ -1340,12 +1340,12 @@ switch (cmd) {
       session_id: null, pid: null, base_sha: null, stage: null,
       park: null, log: null, result: { pr: String(pr.number), summary: `adopted: ${pr.title}` }, adopted: true,
       // Adopted with the ticket filed for it: the pass sends its PR fix and review tries, on its branch.
-      ...(filed || ['tracker', 'issue'].includes(kind.kind) ? { adopted_ticket: true } : {}),
+      ...(filed || ticketedKind(kind) ? { adopted_ticket: true } : {}),
       added_at: now, updated_at: now,
     };
     save(q);
     if (takeOver) console.log(`${owner.key} is a done red-base repair, so it gave up its branch ${pr.headRefName}`);
-    const tries = q.tickets[key].adopted_ticket ? `, and the pass sends it fix and review tries on ${pr.headRefName} as it does any batch PR` : `; with no ticket, no worker takes it, so what its review or checks find is yours to fix on the PR`;
+    const tries = !adoptedTicketless(q.tickets[key]) ? `, and the pass sends it fix and review tries on ${pr.headRefName} as it does any batch PR` : `; with no ticket, no worker takes it, so what its review or checks find is yours to fix on the PR`;
     console.log(`${key} adopted PR #${pr.number} (${pr.headRefName} into ${base}): the merge driver merges it with the batch's tickets, and the pass and desk-q list it until it does${tries}`);
     break;
   }
