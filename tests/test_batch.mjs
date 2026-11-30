@@ -78,6 +78,7 @@ r = batch(['start', 'X-1', 'feat/x-1']);
 t('AC1 start exits 0', r.code, 0);
 const q1 = existsSync(namedQ('X-1')) ? readQ('X-1') : {};
 t('AC1 the X-1 batch has its epic and base', `${q1.batch} ${q1.epic} ${q1.base}`, 'X-1 X-1 feat/x-1');
+t('DS-1153 the X-1 batch records when it started', Math.abs(Date.now() - Date.parse(q1.started_at)) < 60_000, true);
 t('AC1 it is not handed to the supervisor', q1.supervised, undefined);
 t('AC1 it is listed', listed(), '- X-1');
 t('AC1 its state folder is made', existsSync(join(namedS('X-1'), 'batch-notes.md')), true);
@@ -267,6 +268,56 @@ writeQ('X-3', { epic: 'X-3', base: 'feat/x-3', promotion: { pr: 9 }, tickets: { 
 t('a merged promotion slice with children still to come: not archived', res(archive('X-3', { 9: 'MERGED' })).archived, false);
 writeQ('X-3', { epic: 'X-3', base: 'feat/x-3', promotion: { pr: 9 }, tickets: { 'X-6': { key: 'X-6', state: 'done', result: { pr: 10 }, merged_at: '2026-10-30T13:00:00Z' } } });
 t('a merged promotion slice with a child merged after it: not archived', res(archive('X-3', { 9: 'MERGED', 10: 'MERGED' })).archived, false);
+
+// DS-1153: a base holding nothing main lacks, with no ticket PR open and nothing running or waiting
+// to run, is archived once the batch is 7 days old. `ahead` is injected unless left out, when the
+// real base on origin is read (feat/e-1 is main's commit, feat/x-2 has one main lacks, feat/x-1 was
+// deleted above).
+{
+  g(REPO, 'push', '-q', 'origin', 'main:feat/e-1');
+  const DAY = 86_400_000;
+  const NOW = Date.parse('2026-11-30T12:00:00Z');
+  const ago = (d) => new Date(NOW - d * DAY).toISOString();
+  const emptyQ = (q) => { writeQ('E-1', { epic: 'E-1', base: 'feat/e-1', started_at: ago(8), ...q }); mkdirSync(namedS('E-1'), { recursive: true }); };
+  const check = (states, ahead) => res(run(`const s = ${JSON.stringify(states)}; const b = B.listBatches().find((x) => x.name === 'E-1');
+    console.log(JSON.stringify(A.archiveCheck(b, { state: (n) => s[n] ?? 'OPEN', mergedAt: () => null, now: new Date(${NOW})${ahead === undefined ? '' : `, ahead: () => ${JSON.stringify(ahead)}`} })))`));
+  const doneTicket = { 'E-2': { key: 'E-2', state: 'done', result: { pr: 20 } } };
+
+  emptyQ({ tickets: { 'E-2': { key: 'E-2', state: 'done', result: { pr: 20 } }, 'E-3': { key: 'E-3', state: 'done', result: { pr: 21 } } } });
+  t('DS-1153 AC2 an open child PR: kept', check({ 20: 'CLOSED', 21: 'OPEN' }, 0).archived === false && existsSync(namedQ('E-1')), true);
+  t('DS-1153 AC2 an unread child PR state: kept', check({ 20: 'CLOSED', 21: null }, 0).archived, false);
+  emptyQ({ tickets: doneTicket });
+  t('DS-1153 a base with commits main lacks: kept', check({ 20: 'CLOSED' }, 2).archived, false);
+  t('DS-1153 a base that cannot be read: kept', check({ 20: 'CLOSED' }, null).archived, false);
+  for (const s of ['queued', 'triaged', 'running', 'parked']) {
+    emptyQ({ tickets: { ...doneTicket, 'E-4': { key: 'E-4', state: s } } });
+    t(`DS-1153 a ${s} ticket (running or waiting to run): kept`, check({ 20: 'CLOSED' }, 0).archived, false);
+  }
+  emptyQ({ started_at: ago(6), tickets: doneTicket });
+  t('DS-1153 a batch under 7 days old: kept', check({ 20: 'CLOSED' }, 0).archived, false);
+  emptyQ({ promotion: { pr: 22 }, tickets: doneTicket });
+  t('DS-1153 an open promotion PR: kept', check({ 20: 'CLOSED', 22: 'OPEN' }, 0).archived, false);
+  t('DS-1153 an unread promotion PR: kept', check({ 20: 'CLOSED', 22: null }, 0).archived, false);
+  emptyQ({ base: 'feat/x-2', tickets: doneTicket });
+  t('DS-1153 the real base feat/x-2, a commit main lacks: kept', check({ 20: 'CLOSED' }).archived, false);
+  emptyQ({ base: 'feat/x-1', tickets: doneTicket });
+  t('DS-1153 a real base no longer on origin: kept', check({ 20: 'CLOSED' }).archived, false);
+
+  emptyQ({ tickets: doneTicket });
+  a = check({ 20: 'CLOSED' });
+  t('DS-1153 AC1 the real base feat/e-1, nothing main lacks and no child PR open: archived', a.archived === true && existsSync(doneQ('E-1')) && !existsSync(namedQ('E-1')), true);
+  t('DS-1153 AC1 the log line says why', (a.log ?? []).join(' ').includes('batch E-1 archived: its base feat/e-1 has no commit main lacks, it started over 7 days ago'), true);
+  rmSync(dirname(doneQ('E-1')), { recursive: true, force: true });
+  rmSync(doneS('E-1'), { recursive: true, force: true });
+
+  // A failed ticket is left behind, as in a finished batch: handed to the digest, holding the archive.
+  emptyQ({ tickets: { ...doneTicket, 'E-5': { key: 'E-5', state: 'failed' } } });
+  a = check({ 20: 'CLOSED' }, 0);
+  t('DS-1153 a failed ticket left in it: kept', a.archived === false && existsSync(namedQ('E-1')), true);
+  t('DS-1153 and handed to the digest naming the empty base', Object.values(handed('E-1')).some((e) => e.ticket === 'E-5' && e.text.includes('whose base feat/e-1 has no commit main lacks')), true);
+  rmSync(dirname(namedQ('E-1')), { recursive: true, force: true });
+  rmSync(namedS('E-1'), { recursive: true, force: true });
+}
 
 // AC7: a closed promotion with a ticket PR still open: not archived, and the digest lists the PR.
 writeQ('X-3', { epic: 'X-3', base: 'feat/x-3', promotion: { pr: 9 }, tickets: {
