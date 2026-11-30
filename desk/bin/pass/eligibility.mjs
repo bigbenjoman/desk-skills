@@ -150,11 +150,12 @@ export function* decideEligibility(s) {
 // The borrow plan (borrow.mjs borrowPlan) for `workers` running, under decideSlots's snapshot `s`.
 const planOf =(s, workers, on = s.borrowOn) => borrowPlan({
   on, share: s.concurrency, cap: s.cap, running: workers, wanted: s.spawnable,
-  others: s.others, machine: s.machineCap, memory: s.memory, held: s.spawnHeld, lock: s.lockWhy,
+  others: s.others, machine: s.machineCap, memory: s.memory, held: s.spawnHeld, lock: s.lockWhy, priority: s.priority,
 });
 
 // How many workers this pass may start: up to the batch's own number, and with config §3b "Borrow idle
-// workers" on, above it into slots no other live batch has first claim on (borrow.mjs). With a machine
+// workers" on, above it into slots once no other live batch has a first claim open (borrow.mjs), and a
+// higher config §3b "Batch priority"'s claim before its own number (`priority`). With a machine
 // profile its worker cap is a hard limit across every repo (machineBudget), and the repo's §3b cap is
 // shared by all its batches (repoBudget). Snapshot, beside planOf's:
 //   running       this batch's running tickets, and ownBaseFix 1 while its base conflict fix runs

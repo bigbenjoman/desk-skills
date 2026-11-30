@@ -133,6 +133,7 @@ import {
 import { isEndpointModel } from './bench-gate.mjs';
 import {
   batchLabel,
+  batchPriority,
   borrowSetting,
   borrowedLine,
   lastBeat,
@@ -4771,7 +4772,9 @@ const otherRepos = MACHINE_CAP != null || borrowLock || SIBLINGS ? otherQueues({
 // The per-file budget counts the other batches' running tickets from this read too, so a ticket another
 // batch started while this pass waited for the lock holds its files here.
 if (MACHINE_CAP != null || borrowLock || SIBLINGS) countElsewhere(otherRepos);
-if (borrowLock && BORROW.on) others = otherBatches({ self: QUEUE_FILE, queues: otherRepos });
+// Borrowing off, they are read for a higher Batch priority's claim, which comes before this batch's own.
+if (borrowLock) others = otherBatches({ self: QUEUE_FILE, queues: otherRepos });
+const BATCH_PRIORITY = batchPriority();
 // Each repo's workers weigh config §3b "Worker memory weight (GB)" against the machine profile's memory
 // ceiling, the flat share (the ceiling over the worker cap) where a repo sets none (borrow.mjs).
 const MACHINE_CEILING = machineCeiling();
@@ -4856,7 +4859,7 @@ const cloudSlots = cloudHeld ? 0 : Math.max(0, cloudCapN - cloudRunning);
 // The loop starts none of them locally this pass; while the person uses the computer they never go local.
 const cloudOverflow = LOCAL_SPARE || PERSON.on ? 0 : Math.max(0, spawnableCloud.length - cloudSlots);
 const SLOTS_SNAP = {
-  borrowOn: BORROW.on, concurrency, cap: E.concurrencyLimits().cap, running: running.length, spawnable: spawnableLocal.length + cloudOverflow,
+  borrowOn: BORROW.on, priority: BATCH_PRIORITY.value, concurrency, cap: E.concurrencyLimits().cap, running: running.length, spawnable: spawnableLocal.length + cloudOverflow,
   others, machineCap: MACHINE_CAP, memory: { avail: availGB, start: MIN_AVAIL_GB }, spawnHeld, lockWhy,
   // This batch's own base conflict fix is a running worker too, as other batches count it (borrow.mjs).
   ownBaseFix: fresh.base_fix?.running ? 1 : 0,
@@ -9636,6 +9639,7 @@ runPhase({
     if (memLine) footer.push(memLine);
     if (repoLine) footer.push(repoLine);
     if (BORROW.bad) footer.push(`borrowing: ${BORROW.bad}`);
+    if (BATCH_PRIORITY.bad) footer.push(`batch priority: ${BATCH_PRIORITY.bad}`);
     if (borrowLine) footer.push(borrowLine);
     const cost = idle ? batchCost(STATE, batchTickets(qEnd)) : [];
     return { ...verdictSnap, push, out, footer, idle, costTable: cost.length ? costTable(cost) : null };

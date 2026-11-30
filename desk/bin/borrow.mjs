@@ -34,6 +34,20 @@ export function borrowSetting(raw = E.configValue('borrow-idle')) {
   return { on: false, bad: `config §3b "${E.CONFIG_ROWS['borrow-idle'].row}" is "${raw}" — want \`on\` or \`off\`; read as off` };
 }
 
+// Config §3b "Batch priority": `normal` or `high`, unset meaning normal. A `high` batch's first claim on
+// the machine's free slots comes before a `normal` batch's starts within its own number; between equals
+// each starts its own number as the slots free. Anything else is said and read as normal.
+//   -> { value: 'normal' | 'high', rank, bad: null | message }
+export function batchPriority(raw = E.configValue('batch-priority')) {
+  const v = String(raw ?? '').trim().toLowerCase();
+  if (v === 'high') return { value: 'high', rank: 1, bad: null };
+  if (v === '' || v === 'normal') return { value: 'normal', rank: 0, bad: null };
+  return { value: 'normal', rank: 0, bad: `config §3b "${E.CONFIG_ROWS['batch-priority'].row}" is "${raw}" — want \`normal\` or \`high\`; read as normal` };
+}
+const rankOf = (p) => (p === 'high' ? 1 : 0);
+// Repo `slug`'s Batch priority, `normal` where its config cannot be read.
+export const repoPriority = (slug) => { try { return batchPriority(E.repoConfigValue(slug, 'batch-priority')).value; } catch { return 'normal'; } };
+
 // The machine's worker total: the cap in the machine profile's autopilot-concurrency, or null.
 export function machineCap(value = E.machineValue('autopilot-concurrency')) {
   return value ? E.concurrencyLimits(value).cap : null;
@@ -303,9 +317,9 @@ export function repoBudget({ batch = null, running, wanted = 0, last = null, cap
   return { room, line: head + held + tail };
 }
 
-// What borrowing needs from each other queue: { slug, batch, live, running, ready, share, last }, or
-// { slug, batch, error }.
-export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stateRoot = join(E.HOME, '.desk-autopilot'), queues = otherQueues({ self, home }) } = {}) {
+// What borrowing needs from each other queue: { slug, batch, live, running, ready, share, last, priority },
+// or { slug, batch, error }. `priority` is its repo's Batch priority (repoPriority).
+export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stateRoot = join(E.HOME, '.desk-autopilot'), queues = otherQueues({ self, home }), priorityOf = repoPriority } = {}) {
   return queues.map(({ slug, batch = null, path, q, error }) => {
     if (error) return { slug, batch, error };
     const tickets = Object.values(q.tickets ?? {});
@@ -317,6 +331,7 @@ export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stat
       ready: tickets.filter(isReady).length,
       share: batchConcurrency(q, E.concurrencyLimits(E.repoConfigValue(slug, 'concurrency'))).n,
       last: q.last_start ?? null,
+      priority: priorityOf(slug),
     };
   });
 }
@@ -339,8 +354,14 @@ const workers = (n) => `${n} worker${n === 1 ? '' : 's'}`;
 // The machine's count, as every borrowing line words it.
 const machineCount = (machine, running, claimed) => `machine ${machine}: ${running} running, ${claimed} claimed by other batches`;
 
+//   priority  this repo's Batch priority (batchPriority's value)
 // -> { slots, own, borrow, line, count }   line is null when there is nothing to say
-export function borrowPlan({ on, share, cap, running, wanted, others = [], machine, memory = null, held = null, lock = null }) {
+//
+// Another live batch below its own number with ready tickets has first claim on the free slots: while
+// any such claim is open this batch borrows nothing, a handoff's next session above its own number
+// included, so a slot that frees goes to that batch (issue-1938). A claim from a batch of higher Batch
+// priority comes before this batch's own number too; between equals each starts its own number.
+export function borrowPlan({ on, share, cap, running, wanted, others = [], machine, memory = null, held = null, lock = null, priority = 'normal' }) {
   const base = Math.max(0, share - running);
   const lowMemory = !!memory && memory.start > 0 && memory.avail < memory.start;
   if (held || lowMemory) {
@@ -348,25 +369,38 @@ export function borrowPlan({ on, share, cap, running, wanted, others = [], machi
     return { slots: 0, own: 0, borrow: 0, line: on ? `borrowing: nothing starts, borrowed or not: ${why}` : null };
   }
   // A worker count of 0 is a pause, which borrowing must not undo.
-  if (!on || share <= 0) return { slots: base, own: base, borrow: 0, line: null };
+  if (share <= 0) return { slots: base, own: base, borrow: 0, line: null };
+  const bad = others.filter((o) => o.error);
+  const counted = !bad.length && machine != null && !lock;
+  const runningAll = running + (counted ? others.reduce((n, o) => n + o.running, 0) : 0);
+  // The other live batches' first claims, a higher Batch priority first.
+  const claims = (counted ? others : []).filter((o) => o.live).map((o) => ({ ...o, claim: Math.min(Math.max(0, o.share - o.running), o.ready) }))
+    .filter((o) => o.claim > 0).sort((a, b) => rankOf(b.priority) - rankOf(a.priority));
+  const claimed = claims.reduce((n, o) => n + o.claim, 0);
+  const ahead = claims.filter((o) => rankOf(o.priority) > rankOf(priority));
+  const aheadN = ahead.reduce((n, o) => n + o.claim, 0);
+  const room = Math.max(0, machine - runningAll);
+  const count = counted ? machineCount(machine, runningAll, claimed) : null;
+  const want = Math.min(base, wanted);
+  // Its own number, less what a higher-priority batch's claim takes of the free slots.
+  const own = Math.min(want, Math.max(0, room - aheadN));
+  const aheadLine = (lead) => `${lead}starting ${own} of the ${want} the batch's own number of ${share} leaves room for: ${goFirst(ahead, room - own)}, and the rest start once ${ahead.length === 1 ? 'it has' : 'they have'} (${count})`;
+  if (!on) {
+    if (!ahead.length || own >= want) return { slots: base, own: base, borrow: 0, line: null };
+    return { slots: own, own, borrow: 0, line: aheadLine('batch priority: '), count, machine, runningAll, claimed };
+  }
   // The slots cannot be counted: up to its own number, as with borrowing off, and nothing above.
   const uncounted = (why) => ({ slots: base, own: base, borrow: 0, line: `borrowing: ${why}, so the free slots cannot be counted: starting up to the batch's own number of ${share} and nothing above it` });
-  const bad = others.filter((o) => o.error);
   if (bad.length) return uncounted(`another repo's queue cannot be read (${bad.map((o) => o.error).join('; ')})`);
   if (machine == null) return uncounted('the machine profile has no autopilot-concurrency, so there is no machine total');
   if (lock) return uncounted(lock);
 
-  const runningAll = running + others.reduce((n, o) => n + o.running, 0);
-  const claims = others.filter((o) => o.live).map((o) => ({ ...o, claim: Math.min(Math.max(0, o.share - o.running), o.ready) })).filter((o) => o.claim > 0);
-  const claimed = claims.reduce((n, o) => n + o.claim, 0);
-  const room = Math.max(0, machine - runningAll);
-  const count = machineCount(machine, runningAll, claimed);
-  // Its own number first, as far as the machine has room; then borrowing, after the others' claims.
-  const want = Math.min(base, wanted);
-  const own = Math.min(want, room);
-  const borrow = own < base ? 0 : Math.max(0, Math.min(cap - Math.max(running, share), room - claimed - own, wanted - own));
+  // Its own number first, as far as the machine has room; then borrowing, only once no other batch has
+  // a claim open.
+  const borrow = own < base || claimed > 0 ? 0 : Math.max(0, Math.min(cap - Math.max(running, share), room - own, wanted - own));
   const plan = (line) => ({ slots: own + borrow, own, borrow, line, count, machine, runningAll, claimed });
   if (own < want) {
+    if (own < Math.min(want, room)) return plan(aheadLine('borrowing: '));
     return plan(`borrowing: starting ${own} of the ${want} the batch's own number of ${share} leaves room for: the machine is full (${count}), and the rest start as running workers finish`);
   }
   if (borrow > 0) return plan(null);
@@ -375,11 +409,16 @@ export function borrowPlan({ on, share, cap, running, wanted, others = [], machi
     : `at ${running + own} of the batch's own number of ${share}, starting nothing above it`;
   if (wanted <= own) return plan(above ? `borrowing: ${where}: nothing more is ready` : null);
   if (running + own >= cap) return plan(`borrowing: ${where}: it is at its §3b cap of ${cap}`);
-  if (claims.length && room - own > 0) {
-    return plan(`borrowing: ${where}: ${claims.map((o) => `${queueName(o)} has first claim on the free slots (${o.ready} ready, ${o.running} of its ${o.share} running)`).join('; ')} (${count})`);
-  }
+  if (claims.length) return plan(`borrowing: ${where}: ${goFirst(claims, room - own)}, so nothing is borrowed until ${claims.length === 1 ? 'it has' : 'they have'} started them (${count})`);
   return plan(`borrowing: ${where}: no free machine slot (${count})`);
 }
+
+// Which batches the free slots go to first, and why: each below its own number with ready tickets, a
+// higher Batch priority first. `free` is how many the machine has now; with none, the next to free.
+const goFirst = (claims, free) => {
+  const who = claims.map((o) => `${queueName(o)} (${o.ready} ready, ${o.running} of its own ${o.share} running${o.priority === 'high' ? ', Batch priority high' : ''})`).join(', then ');
+  return `${free > 0 ? `the ${free === 1 ? 'free slot goes' : `${free} free slots go`} first to` : 'no free machine slot, and the next to free goes first to'} ${who}, below ${claims.length === 1 ? 'its own number' : 'their own numbers'} with ready tickets`;
+};
 
 // The report line once the pass has spawned: how many of its new workers were borrowed. `lockHeld` is
 // how many tickets the pass's lock-queue gate held: with borrowed slots left unused, the line names it.

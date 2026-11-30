@@ -52,6 +52,7 @@ import {
   machineCeiling,
   memoryRoom,
   otherBatches,
+  repoPriority,
   repoWeightRaw,
   repoWeights,
   stoppedAt,
@@ -4347,7 +4348,7 @@ const othersOf = (r) => remember(['desk-q borrow others', r.slug, r.batch ?? nul
 const slotsOf = (r) => {
   if (!borrows(r) || r.cap == null) return Math.min(r.workers, capNow(r)?.n ?? Infinity);
   const busy = workersRunning(r);
-  const plan = borrowPlan({ on: true, share: r.workers, cap: r.cap, running: busy, wanted: Infinity, others: othersOf(r), machine: machineCap() });
+  const plan = borrowPlan({ on: true, share: r.workers, cap: r.cap, running: busy, wanted: Infinity, others: othersOf(r), machine: machineCap(), priority: repoPriority(r.slug) });
   return Math.min(Math.max(r.workers, busy + plan.slots), capNow(r)?.n ?? Infinity);
 };
 const localAhead = (r, t) => {
