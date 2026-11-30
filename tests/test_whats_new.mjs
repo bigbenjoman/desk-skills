@@ -147,7 +147,9 @@ await S.press('\r');
 t('enter shows what it does and where its value comes from', S.frame().some((l) => l.startsWith(`person-use, shipped ${BEHAVIOURS.find((b) => b.name === 'person-use').shipped}:`)), true);
 await S.press('o');
 f = await S.until((x) => x.some((l) => l.startsWith('✓ person-use is on here.')));
-t('o turns it on, saying where the previous copy is', f.some((l) => l.startsWith(`✓ person-use is on here. Saved in ${env.DESK_MACHINE}, the previous copy kept as`)), true);
+// The message wraps at the terminal's width (the scratch path is long), so read it joined.
+const saidAt = f.findIndex((l) => l.startsWith('✓ person-use is on here.'));
+t('o turns it on, saying where the previous copy is', f.slice(saidAt, saidAt + 4).join(' ').replace(/\s+/g, ' ').includes(`Saved in ${env.DESK_MACHINE}, the previous copy kept as ${env.DESK_MACHINE}.bak.`), true);
 t('o: the row now reads on', f.find((l) => l.startsWith('›'))?.trimEnd().endsWith(' on'), true);
 t('o: the profile holds it, and the backup the profile before', [deskEnv('machine', 'get', 'person-use').out, readFileSync(`${env.DESK_MACHINE}.bak`, 'utf8')], ['on', PROFILE]);
 t('o: it is marked seen', W.readSeen(SEEN).seen['person-use'], TODAY);

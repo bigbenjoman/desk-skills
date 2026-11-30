@@ -59,8 +59,10 @@ g = G.graduation(record({ 'job-tokens': { since: '2026-12-02', last: DAY } }), [
 t('on 6 days: held, saying how long', [g.due.length, g.held], [0, [{ name: 'job-tokens', why: 'on for 6 of 7 days, since 2026-12-02' }]]);
 g = G.graduation(record({ 'job-tokens': { since: '2026-11-01', last: '2026-12-07' } }), [], { day: DAY, rows: ROWS });
 t('not read on today: held', g.held[0].why, 'not read on today (last on 2026-12-07)');
-g = G.graduation(record({ 'job-tokens': { since: '2026-11-01', last: DAY }, 'borrow-idle': { since: '2026-11-01', last: DAY } }), issues, { day: DAY, rows: ROWS });
+g = G.graduation(record({ 'job-tokens': { since: '2026-11-01', last: DAY }, 'borrow-idle': { since: '2026-11-01', last: DAY } }), issues.slice(0, 3), { day: DAY, rows: ROWS });
 t('a serious issue naming it holds it, the other is due', [g.due.map((d) => d.name), g.held], [['borrow-idle'], [{ name: 'job-tokens', why: 'serious issue #1 names it' }]]);
+g = G.graduation(record({ 'job-tokens': { since: '2026-11-01', last: DAY }, 'borrow-idle': { since: '2026-11-01', last: DAY } }), issues, { day: DAY, rows: ROWS });
+t('each held one names its own serious issue', [g.due.length, g.held.map((h) => h.why).sort()], [0, ['serious issue #1 names it', 'serious issue #4 names it']]);
 t('a setting that is not new is never due', G.graduation(record({ 'person-use': { since: '2026-11-01', last: DAY } }), [], { day: DAY, rows: ROWS }), { due: [], held: [] });
 
 // ---- the flip and its CHANGELOG line
