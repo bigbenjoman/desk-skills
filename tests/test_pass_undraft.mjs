@@ -85,6 +85,12 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   t('DS-1124 AC4 no triage read (no nonUi reader) stays draft', acts(run(crashed())).includes('ready'), false);
   const first = run(crashed({ upload_crash: { pr: 701, dir: '/state/images/A', tries: 1, log: 'l' } }), nonUi(true));
   t('DS-1124 AC3 the first crash waits on its retry, with no push', `${acts(first).includes('ready')} ${types(first).includes('health-push')}`, 'false false');
+  // Under §3 pr-ready ask the person undrafts it: the step and the push are kept once, not every pass.
+  const ask = (tk) => run(tk, { ...nonUi(true), cfg: { ...undraftSnap([]).cfg, perm: 'ask' } });
+  const asked = ask(crashed());
+  t('DS-1124 under pr-ready ask it stays draft for the person, with the step and one push', `${acts(asked).includes('ready')} ${sets(asked).some((f) => f.startsWith('follow_on='))} ${asked.filter((a) => a.type === 'health-push').length}`, 'false true 1');
+  const step = JSON.parse(sets(asked).find((f) => f.startsWith('follow_on=')).slice(10));
+  t('DS-1124 the next pass, its step kept, pushes nothing again', types(ask(crashed({ follow_on: step }))).includes('health-push'), false);
 }
 
 // issue-1556: a cloud ticket's draft PR with the verdict its session posted at its current head goes

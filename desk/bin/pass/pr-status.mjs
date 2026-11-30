@@ -60,7 +60,7 @@
 //                                      unread, so with their merger unknown
 import { FOLLOW_ON_MAX, followOnPending, postMergeOwed } from '../harvest.mjs';
 import { fromReview, reviewStep } from '../undraft.mjs';
-import { LINK_STEP, notOwnPr, foreignQuestion } from './shared.mjs';
+import { deskStep, notOwnPr, foreignQuestion } from './shared.mjs';
 import { owesReopen } from '../queue-store.mjs';
 import { FAILED, PREVIEW_CHECK } from '../gate.mjs';
 import { latest, CLAIM_MS } from '../merge-log.mjs';
