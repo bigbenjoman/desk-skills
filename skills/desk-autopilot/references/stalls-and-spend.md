@@ -192,8 +192,11 @@ repo's login has not trusted the checkout says so: `queue.mjs local <KEY> --reas
 pin on a ticket that has not started and says so in one line. A pin with no reason or any other is
 left for you to clear. `location=null` is refused, and so
 is a pin on a ticket still running in a cloud session (`queue.mjs stop` it first, then pin and requeue). The session starts on the login a local worker for the repo would get, its §3b
-Subscription row and never the fallback, and the spawn line and the desk-q row name its account.
-A start that fails parks with the CLI's error and is never run locally without asking; one that does
+Subscription row or, while new work runs there, its fallback, and the spawn line and the desk-q row
+name its account (the spawn line says `fallback login`). Where the fallback has not trusted the
+checkout, or its cloud start fails, the ticket runs on this computer on the fallback instead, never in
+the cloud on the default, and the pass says why in one line.
+Any other start that fails parks with the CLI's error and is never run locally without asking; one that does
 not answer within its timeout parks naming the login and the one-time `claude --cloud` to run on it
 in a terminal, since a first start on a login asks a question nothing answers in the background.
 Cloud starts have their own limit, §3b "Cloud sessions at once" (unset is 4): a cloud session takes
