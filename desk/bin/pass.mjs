@@ -7654,10 +7654,21 @@ runPhase({
 });
 // ---- a parked ticket's file claims -----------------------------------------
 // The decision is pass/parks.mjs decideClaimRelease. Before the held tickets are read, so a hold it
-// leaves with no blocker is released this pass.
+// leaves with no blocker is released this pass. `containers` is expand-parent.mjs's map of this batch's
+// epic, whose container stories hand their Jira blockers to their subtasks (plan-batch.mjs).
+const epicContainers = (epic) => {
+  if (!epic) return {};
+  try {
+    const x = JSON.parse(readFileSync(join(E.stateDir(), 'expansion.json'), 'utf8'));
+    return x.parent === epic ? (x.containers ?? {}) : {};
+  } catch { return {}; }
+};
 runPhase({
   name: 'file claims',
-  snapshot: () => holdsSnapshot({ feature: queue().feature === true, releaseMs: fileClaimReleaseMs(), now: PASS_MS }),
+  snapshot: () => {
+    const s = holdsSnapshot({ feature: queue().feature === true, releaseMs: fileClaimReleaseMs(), now: PASS_MS });
+    return { ...s, containers: epicContainers(s.epic) };
+  },
   decide: decideClaimRelease,
   handlers: OUT_HANDLERS,
   report,

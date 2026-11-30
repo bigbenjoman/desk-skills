@@ -167,9 +167,12 @@ export const liveBeat = (beat, now = Date.now()) => beat != null && now < stoppe
 // though that pass's beat still reads live for LIVE_MS.
 export const idlePass = (q) => q?.pass?.idle_at != null && q.pass.idle_at === q.pass.at;
 
+// The state directory of `slug`'s standing batch, or of its named `batch`, under `stateRoot`.
+const batchStateDir = (stateRoot, slug, batch) => join(stateRoot, slug, ...(batch ? [E.BATCHES_DIR, batch] : []));
+
 // Whether otherQueues() entry `o` has an orchestrator with a live beat.
 export const queueLive = (o, { now = Date.now(), stateRoot = join(E.HOME, '.desk-autopilot') } = {}) =>
-  liveBeat(lastBeat(join(stateRoot, o.slug, ...(o.batch ? [E.BATCHES_DIR, o.batch] : [])), o.path), now);
+  liveBeat(lastBeat(batchStateDir(stateRoot, o.slug, o.batch), o.path), now);
 
 // Every batch's queue under $DESK_HOME/repos but `self`, read and never written: each repo's standing
 // batch, then its named batches (this repo's own included), in slug order. Each is
@@ -312,7 +315,7 @@ export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stat
   return queues.map(({ slug, batch = null, path, q, error }) => {
     if (error) return { slug, batch, error };
     const tickets = Object.values(q.tickets ?? {});
-    const held = latestLine(join(stateRoot, slug, ...(batch ? [E.BATCHES_DIR, batch] : [])))?.held_by;
+    const held = latestLine(batchStateDir(stateRoot, slug, batch))?.held_by;
     return {
       slug,
       batch,

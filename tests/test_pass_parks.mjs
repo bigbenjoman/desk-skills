@@ -406,8 +406,8 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
   t('DS-1031 a dry run writes nothing', j(sets(dry)), '[]');
 }
 
-// ---- DS-1161: a parked ticket's file claims ----
-// AC1: a ticket parked past §3b's hours stops holding back the tickets it shares files with.
+// ---- a parked ticket's file claims ----
+// A ticket parked past §3b's hours stops holding back the tickets it shares files with.
 {
   const H = 3600e3;
   const hoursAgo = (h) => new Date(NOW - h * H).toISOString();
@@ -420,16 +420,22 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
   t('DS-1161 AC1 a ticket parked under the hours keeps its file claims', j(fresh), '[]');
   const old = run(snap(holder(13)));
   t('DS-1161 AC1 one parked past them frees the merge order and the start hold on it, others kept',
-    j(old.filter((a) => a.type === 'set').map((a) => [a.key, a.fields])), j([['B', ['merge_order=A']], ['C', ['held_by=A']]]));
+    j(old.filter((a) => a.type === 'set').map((a) => [a.key, a.fields])), j([['B', ['merge_order=A', 'freed_from=P']], ['C', ['held_by=A', 'freed_from=P']]]));
+  const before = run({ ...snap(holder(13)), tickets: byKey(holder(13), { key: 'A', state: 'running' }, held('C', 'P|A', { collides_with: 'P', freed_from: 'Z' })) });
+  t('DS-1161 AC1 freed_from keeps what it named, so the merge driver\'s --deps skip the parked one too', j(before.find((a) => a.type === 'set')?.fields), j(['held_by=A', 'freed_from=Z|P']));
   t('DS-1161 AC1 and each release is logged', j(lines(old, 'out')), j([
     'file claims released: B no longer waits on P (parked 13 h) for the files they share, parked past §3b\'s 12 h',
     'file claims released: C no longer waits on P (parked 13 h) for the files they share, parked past §3b\'s 12 h']));
   const jira = run(snap(holder(13), { triage: { B: { blockers: [{ key: 'P', category: 'indeterminate' }] } } }));
   t('DS-1161 AC1 a Jira blocker is no file claim, so it still holds', j(jira.filter((a) => a.type === 'set').map((a) => a.key)), '["C"]');
+  const inherited = run(snap(holder(13), { containers: { S: { subtasks: ['C'], blocked_by: [{ key: 'P' }] } } }));
+  t('DS-1161 AC1 nor is one its container story hands it', j(inherited.filter((a) => a.type === 'set').map((a) => a.key)), '["B"]');
+  const viaStory = run(snap(holder(13), { triage: { C: { blockers: [{ key: 'S' }] } }, containers: { S: { subtasks: ['P'], blocked_by: [] } } }));
+  t('DS-1161 AC1 nor a subtask of a container story it is blocked by', j(viaStory.filter((a) => a.type === 'set').map((a) => a.key)), '["B"]');
   const noShare = run({ ...snap(holder(13)), tickets: byKey(holder(13), { ...later, collides_with: null }) });
   t('DS-1161 AC1 a merge order on a ticket it shares no file with is left', j(noShare), '[]');
   const feature = run(snap(holder(13), { feature: true }));
-  t('DS-1161 AC1 in a feature batch a start hold stays, the plan may order it, the merge order goes', j(feature.filter((a) => a.type === 'set').map((a) => [a.key, a.fields])), j([['B', ['merge_order=A']]]));
+  t('DS-1161 AC1 in a feature batch a start hold stays, the plan may order it, the merge order goes', j(feature.filter((a) => a.type === 'set').map((a) => [a.key, a.fields])), j([['B', ['merge_order=A', 'freed_from=P']]]));
   const claimed = run(snap(holder(13, { park: { question: 'q', since: hoursAgo(13), claim: { session: 's-1', at: hoursAgo(1) } } })));
   t('DS-1161 AC1 a park a session has claimed is being worked, so it keeps its claims', j(claimed), '[]');
   t('DS-1161 AC1 at 0 hours nothing is ever released', j(run(snap(holder(1000), { releaseMs: 0 }))), '[]');

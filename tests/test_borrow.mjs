@@ -481,7 +481,7 @@ t('DS-308 pass AC6: and prints no repo workers line', /repo workers/.test(out), 
   t('issue-1747 18:44 the machine budget line is unchanged with no machine total', B.machineSpawnedLine('machine budget: none', { all: null, spawned: 2 }), 'machine budget: none');
 }
 
-// DS-1161 AC3: a slot is kept for another batch only for a ticket it could start: one its own spawn
+// A slot is kept for another batch only for a ticket it could start: one its own spawn
 // eligibility admits, and one its last pass did not hold on a running ticket's files.
 {
   fresh();
