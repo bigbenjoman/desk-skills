@@ -164,7 +164,7 @@ export const ENTRIES = Object.freeze({
     code: [code('desk/bin/pass.mjs', 'startModel')],
     preconditions: [
       Object.freeze({ id: 'worker-location', want: 'local', status: 'needs local workers', why: 'the model is set on the local claude launch; a cloud worker never takes it' }),
-      Object.freeze({ id: 'worker-model', not: WORKER_MODELS, status: `workers already on ${WORKER_MODELS.join('/')}`, why: `§3b Worker models already runs its standard workers on one of ${WORKER_MODELS.join(', ')}, so that value would be the baseline` }),
+      Object.freeze({ id: 'worker-model', not: WORKER_MODELS, status: 'workers already on a tried model', why: `§3b Worker models already runs its standard workers on one of ${WORKER_MODELS.join(', ')}, so that value would be the baseline` }),
     ],
   },
   // How a parked ticket's question reaches the person (question-arms.mjs): `batched` waits for the
