@@ -129,11 +129,14 @@ esac
 EOF
 printf '#!/bin/sh\n[ -f "%s/notify.fails" ] && exit 1\nprintf "%%s|" "$@" >> "%s/notify.calls"; echo >> "%s/notify.calls"\n' "$T" "$T" "$T" > "$T/fakes/osascript"
 printf '#!/bin/sh\necho OPEN\n' > "$T/fakes/gh"
-# A fake caffeinate records its pid and arguments, and holds for a while as the real one does. It holds
-# as sleep run through a link named caffeinate, so ps names it caffeinate as it does the real one, which
-# keepAwake checks: Linux names a process by the file it ran, macOS by its argv[0]. (A copy of sleep
-# would do on Linux, but macOS kills a copied system binary.)
-mkdir -p "$T/fakes/held"; ln -s "$(command -v sleep)" "$T/fakes/held/caffeinate"
+# A fake caffeinate records its pid and arguments, and holds for a while as the real one does, named
+# caffeinate by ps as the real one is, which keepAwake checks. macOS names a process by its argv[0], so
+# there it is sleep run through a link named caffeinate (macOS kills a copied system binary). Linux names
+# it by the file it ran, and a multi-call coreutils refuses to run as caffeinate, so there it is a script
+# of that name that sleeps a second at a time.
+mkdir -p "$T/fakes/held"
+if [ "$(uname)" = Darwin ]; then ln -s "$(command -v sleep)" "$T/fakes/held/caffeinate"
+else printf '#!/bin/bash\nend=$((SECONDS + ${1:-20}))\nwhile [ "$SECONDS" -lt "$end" ]; do sleep 1; done\n' > "$T/fakes/held/caffeinate"; chmod +x "$T/fakes/held/caffeinate"; fi
 printf '#!/bin/bash\necho "$$ $*" >> "%s/caffeinate.calls"\nexec -a caffeinate "%s/fakes/held/caffeinate" 20\n' "$T" "$T" > "$T/fakes/caffeinate"
 chmod +x "$T/bin/merge-driver.sh" "$T/fakes/launchctl" "$T/fakes/osascript" "$T/fakes/gh" "$T/fakes/caffeinate"
 export PATH="$T/fakes:$PATH"
@@ -982,6 +985,18 @@ i=0; while kill -0 "$P3" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)
 check "DS-1202 AC1: a merge driver idle with no batch to merge is not work: with nothing running and the batch idle, the tick releases the caffeinate" '[ -n "$P3" ] && kill -0 "$DRV" 2>/dev/null && [ ! -e "$KA" ] && ! kill -0 "$P3" 2>/dev/null && grep -q "keep-awake: released (caffeinate pid $P3)" "$LOG"'
 n=$(count "$T/caffeinate.calls"); out=$(tick)
 check "DS-1202 AC1: and the next tick starts none while it stays idle" '[ ! -e "$KA" ] && [ "$(count "$T/caffeinate.calls")" = "$n" ]'
+# While the repo's driver waits idle, a batch's own merge driver (a session's) may be merging: work.
+/bin/sleep 30 & OWN=$!
+mkdir -p "$T/state/merge-driver.lock.d"; echo "$OWN" > "$T/state/merge-driver.lock.d/pid"; cp "$RL/version" "$T/state/merge-driver.lock.d/version" 2>/dev/null
+out=$(tick); kawait
+check "DS-1202 AC2: a batch's own merge driver counts as work while the repo's waits idle" '[ -n "$(ka pid)" ] && kill -0 "$(ka pid)" 2>/dev/null && kill -0 "$OWN" 2>/dev/null'
+kill "$OWN" 2>/dev/null; wait "$OWN" 2>/dev/null; rm -rf "$T/state/merge-driver.lock.d"; out=$(tick)
+# A pass another tick is running may start workers, so this tick does not let the hold go.
+/bin/sleep 30 & PASSER=$!
+printf '{"pid":%s}\n' "$PASSER" > "$T/state/supervisor.lock"; out=$(tick); kawait
+check "DS-1202 AC4: a pass another tick is running counts as work, so a tick does not release the hold under it" '[ -n "$(ka pid)" ] && kill -0 "$(ka pid)" 2>/dev/null'
+kill "$PASSER" 2>/dev/null; wait "$PASSER" 2>/dev/null; rm -f "$T/state/supervisor.lock"; out=$(tick)
+check "DS-1202: once neither runs, the next tick lets it go" '[ ! -e "$KA" ]'
 # Covering a batch, it drops the mark: merging or watching a PR is work.
 rm -f "$RL/idle"; out=$(tick); kawait; P4=$(ka pid)
 check "DS-1202 AC2: a merge driver merging or watching a PR still counts as work" '[ -n "$P4" ] && kill -0 "$P4" 2>/dev/null && grep -q "keep-awake: holding idle system sleep off while work runs (caffeinate pid $P4)" "$LOG"'

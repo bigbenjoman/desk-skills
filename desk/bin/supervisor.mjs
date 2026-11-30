@@ -99,7 +99,7 @@ import * as E from './desk-env.mjs';
 import { psRows } from './ps-rows.mjs';
 import { startTimes } from './leases.mjs';
 import { readQueue, describeCrash, isHeld, bareHold, spinePark, IDLE_RECHECK_MS, RUN_RECHECK_MS, waitingOnRun } from './batch-state.mjs';
-import { batchPinned, runBatches, alive, orchestratorHolder } from './batches.mjs';
+import { batchPinned, runBatches, alive, orchestratorHolder, supervisorHolder } from './batches.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { archiveCheck } from './batch.mjs';
@@ -603,9 +603,10 @@ function intervalRound(named) {
 
 // ---- keep-awake (macOS) ----------------------------------------------------------------------
 // Idle system sleep freezes passes and workers on a Mac, so while any batch has work the repo holds
-// an idle-sleep assertion (`caffeinate -i`: the display may still sleep). Work is a pass about to run,
-// a running worker, a handed-over batch not yet idle, or the repo's merge driver merging or watching a
-// PR: one waiting with nothing to merge (its lock's `idle` holds its pid) is not work. The caffeinate is bounded by
+// an idle-sleep assertion (`caffeinate -i`: the display may still sleep). Work is a pass about to run or
+// running in another tick, a running worker, a handed-over batch not yet idle, a batch's own merge
+// driver, or the repo's merge driver merging or watching a PR: the repo's one waiting with nothing to
+// merge (its lock's `idle` holds its pid) is not work. The caffeinate is bounded by
 // time (-t), long enough to outlast two missed ticks and a pass at its limit, and each tick that finds
 // it past one interval old starts its successor before stopping it, so the hold never gaps and lapses
 // by itself if the supervisor stops. A tick that finds no work stops it. Its record ({pid, started,
@@ -622,15 +623,20 @@ const ourCaffeinate = (k) => Boolean(k.pid && k.started && alive(k.pid)
   && commOf(k.pid) === 'caffeinate' && startOf(k.pid) === k.started);
 const driverIdle = (state, pid) => { try { return readFileSync(join(state, E.REPO_DRIVER_LOCK, 'idle'), 'utf8').trim() === String(pid); } catch { return false; } };
 function hasWork(batches) {
+  if (!batches.length) return false;
+  const repo = driverHolder(batches[0].state, E.REPO_DRIVER_LOCK);
   for (const b of batches) {
+    // A pass another tick is running, which may start workers.
+    if (supervisorHolder(b.state)) return true;
+    // A batch's own merge driver (a session's), not the repo's pointing at it, may be merging.
+    const own = driverHolder(b.state);
+    if (own && own !== repo) return true;
     let q;
     try { q = readQueue(b.queue); } catch { continue; }
     if (Object.values(q.tickets ?? {}).some((t) => t.state === 'running')) return true;
     if (q.supervised === true && readState(b.state).idle !== fingerprint(q)) return true;
   }
-  if (!batches.length) return false;
-  const pid = driverHolder(batches[0].state, E.REPO_DRIVER_LOCK);
-  return Boolean(pid) && !driverIdle(batches[0].state, pid);
+  return Boolean(repo) && !driverIdle(batches[0].state, repo);
 }
 // `passing`: a pass is about to run, which is work whatever the batches read.
 function keepAwake(batches, passing = false) {

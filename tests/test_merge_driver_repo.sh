@@ -104,8 +104,9 @@ checks204 SUCCESS; rm -f "$XS/merge-driver/green-204"
 s=$(cat "$T/sleeps")
 check "a sweep that leaves a PR first seen green pauses until its 60s hold ends, not 120s" '! grep -q "^204 " "$T/merges.log" && echo "$out" | grep -q "#204 green at 444444444" && [ "$s" -ge 50 ] && [ "$s" -le 60 ]'
 checks204 PENDING; rm -f "$XS/merge-driver/green-204"
-: > "$T/gh.log"; rm -f "$T/sleeps"; out=$(MERGE_DRIVER_GREEN_SECS=60 bash "$B/merge-driver.sh" --all-batches 2>&1); rc=$?
+: > "$T/gh.log"; rm -f "$T/sleeps" "$T/idle.log"; out=$(MERGE_DRIVER_GREEN_SECS=60 bash "$B/merge-driver.sh" --all-batches 2>&1); rc=$?
 check "a sweep with ready PRs and none confirming still pauses 120s" '[ "$(cat "$T/sleeps")" = 120 ]'
+check "watching ready PRs, the driver waits with no idle mark, so it still counts as work" '[ "$(tail -1 "$T/idle.log")" = none ]'
 
 # ---- TERM between sweeps lets every lock go -----------------------------------------------------
 touch "$T/sleep.real"; rm -f "$T/sleep.pass" "$T/sleeps"
