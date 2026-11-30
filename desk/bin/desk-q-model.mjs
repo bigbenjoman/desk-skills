@@ -198,14 +198,14 @@ import {
   PROGRESS_CEILING,
   RERUNS_MAX,
   RERUN_COOLDOWN_S,
+  budgetOn,
+  budgetTries,
   conflictSpent,
   conflictTriesMade,
   personCall,
   prInConflict,
   stuckWhy,
   triesMade,
-  budgetOn,
-  budgetTries,
 } from './fix-tries.mjs';
 import {
   readRecord as gateReviewerRecord,
