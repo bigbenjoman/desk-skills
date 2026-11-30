@@ -262,7 +262,7 @@ out = pass(env);
 t('fallback on the default\'s own account holds as before', `${row('Y-1').state} ${row('Y-2').state} ${batchOf().login_fallback ?? null}`, 'triaged triaged null');
 t('fallback on the default\'s own account says why', out.includes('fallback login c is signed in to b@example.com, the default\'s own account, so it shares the default\'s limits'), true);
 
-// issue-1894: cloud tickets while new work runs on the fallback. The last pass switched to c for b's
+// Cloud tickets while new work runs on the fallback. The last pass switched to c for b's
 // 5-hour limit, which still holds, so this pass starts new work on c from the outset. `trusted` are the
 // logins that have answered the folder-trust dialog for the checkout.
 const CLOUD = (key) => ({ ...NEW(key), lane: 'A', location: 'cloud' });

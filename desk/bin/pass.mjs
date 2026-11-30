@@ -4668,7 +4668,7 @@ function worktreeUnpushed(t) {
 // LOCAL_SPARE lets them. A fix try sent to its session takes neither.
 // While the login cloud sessions start on has a first-run prompt to answer for this checkout, a start
 // there would wait on it: none is cloud-able, so they run here. That login is the one new work starts on
-// (repoLogin), the fallback too while new work runs there (issue-1894), so it is read as each ticket's
+// (REPO_LOGIN), the fallback too while new work runs there, so it is read as each ticket's
 // turn comes, and a switch mid-pass moves it. A cloud start the fallback failed this pass
 // (fallbackCloudFailed) reads the same: the rest run here, on the fallback, never in the cloud on the
 // default. Nor does one start on a default past its switch share whose fallback could take no new work
@@ -4681,9 +4681,8 @@ const DEFAULT_PAST = !INHERITS && FALLBACK.held && FALLBACK.usable
 function cloudGap() {
   if (!INHERITS && ON_FALLBACK && fallbackCloudFailed) return fallbackCloudFailed;
   if (DEFAULT_PAST && !ON_FALLBACK) return DEFAULT_PAST;
-  const login = INHERITS ? OWN_LOGIN : ON_FALLBACK ? FALLBACK_LOGIN : REPO_SUB.login;
-  const k = login?.configDir ?? login?.name ?? '';
-  if (!CLOUD_GAPS.has(k)) CLOUD_GAPS.set(k, cloudUntrusted(login));
+  const k = loginKey(REPO_LOGIN);
+  if (!CLOUD_GAPS.has(k)) CLOUD_GAPS.set(k, cloudUntrusted(REPO_LOGIN));
   return CLOUD_GAPS.get(k);
 }
 // Said once a pass for each gap, where a cloud-eligible ticket meets it.
@@ -5347,7 +5346,7 @@ const loginVars = (dir) => (dir === OWN_LOGIN.configDir ? {} : { AUTOPILOT_LOGIN
 // to another.
 // A login that could not be checked goes on to its preflight, which says what is wrong with it.
 // A cloud session starts on it too, the fallback included (its answer then carries `fallback: true`), so
-// none starts on a default past its switch share (issue-1894); where the fallback cannot start one, the
+// none starts on a default past its switch share; where the fallback cannot start one, the
 // ticket runs here on the fallback (cloudGap, spawnCloud).
 let REPO_CHECK = null;
 let noLoginWhy = null;
@@ -5881,7 +5880,7 @@ function cloudReview() {
   try { post = E.permission('pr-self-review-comment') === 'yes'; } catch { /* unread: no */ }
   return { config: cloudReviewRows(), post };
 }
-// A first cloud session the fallback login failed to start (issue-1894): the ticket is not parked, and
+// A first cloud session the fallback login failed to start: the ticket is not parked, and
 // not started in the cloud on the default, which is past its switch share. It goes back to waiting,
 // placed on this computer (start_place local, so placement never sends it to the cloud again), where a
 // local worker on the fallback takes it, and every cloud-eligible ticket after it this pass runs here
