@@ -6,7 +6,7 @@
 import { useEffect } from 'react';
 import { Icon } from './icons.jsx';
 import { dayTime } from './system.jsx';
-import { activeFallback, defaultSub, level, paceOf, probeStamp, useNow, weekLimit, windowWord } from './usage-figures.js';
+import { activeFallback, defaultSub, level, paceOf, paced, probeStamp, useNow, weekLimit, windowWord } from './usage-figures.js';
 import { andList } from './words.js';
 
 const FILL = { done: 'bg-done', needs: 'bg-needs-solid', fail: 'bg-fail' };
@@ -106,7 +106,9 @@ function Hero({ subs, now }) {
       )}
       {fb && !limit && (
         <p className="text-[13.5px]" data-fallback="">
-          {`The default is full, so new local work of repos that follow it starts on ${fb.email ?? fb.label}, the fallback, until the default has room.`}
+          {paced(subs)
+            ? `The default is past its usage pacing headroom, so new local work of repos that follow it starts on ${fb.email ?? fb.label}, the fallback, until the default is back under it.`
+            : `The default is full, so new local work of repos that follow it starts on ${fb.email ?? fb.label}, the fallback, until the default has room.`}
         </p>
       )}
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border pt-3 text-[13px] whitespace-nowrap">
@@ -150,14 +152,18 @@ function cardNote(s, codex, subs) {
   if (codex) return s.is_default && !s.off ? "Every Codex review in every repo runs on this computer's default Codex subscription." : 'Codex reviews run on the default, not here.';
   if (s.off) return "Off: desk won't pick it for new work.";
   const fb = activeFallback(subs);
-  if (s.is_default && fb) return `Full: new local work of repos that aren't pinned starts on ${fb.email ?? fb.label}, the fallback, until it has room.`;
+  const pace = paced(subs);
+  if (s.is_default && fb) {
+    return pace ? `Past its usage pacing headroom: new local work of repos that aren't pinned starts on ${fb.email ?? fb.label}, the fallback, until it's back under it.`
+      : `Full: new local work of repos that aren't pinned starts on ${fb.email ?? fb.label}, the fallback, until it has room.`;
+  }
   if (s.is_fallback) {
     const pins = s.pinned.length ? ` Pinned by ${andList(s.pinned)}.` : '';
-    // At its limit with nothing moved here, the pass could not use this login (signed out, say).
-    const held = !fb && defaultSub(subs)?.limit;
-    return `${fb === s ? "The default is full, so new local work of repos that aren't pinned starts here until it has room."
-      : held ? "The default is full, but desk couldn't start new work here, so repos that aren't pinned wait for the default."
-        : "New local work of repos that aren't pinned starts here while the default is full, when desk can use it."}${pins}`;
+    // Nothing moved here says only that: no pass recorded a switch, which a held pass, no pass yet or
+    // every repo pinned all leave alike, so the line states the rule and no reason.
+    return `${fb !== s ? "New local work of repos that aren't pinned starts here while the default is full, when desk can use it."
+      : pace ? "The default is past its usage pacing headroom, so new local work of repos that aren't pinned starts here until it's back under it."
+        : "The default is full, so new local work of repos that aren't pinned starts here until it has room."}${pins}`;
   }
   if (s.pinned.length) return `Pinned by ${andList(s.pinned)}`;
   return s.is_default ? "Repos that aren't pinned run here." : 'No repo runs on it.';
@@ -229,7 +235,9 @@ function ReposTable({ subs, now }) {
           <td colSpan={4} className="px-3 py-2 text-[13px]">
             <span className="inline-flex items-center gap-2" data-wait={r.name}>
               <span className="text-needs"><Icon name="hourglass" size={14} /></span>
-              {`${r.name} waits for ${w.email}'s ${windowWord(w.type) ? `${windowWord(w.type)} reset` : 'usage limit to lift'} · ${r.ready} ready · starts ${w.at != null ? dayTime(w.at) : 'once its limit lifts'}`}
+              {w.back
+                ? `${r.name} waits for ${w.email}'s ${windowWord(w.type) ? `${windowWord(w.type)} reset` : 'usage limit to lift'}, as ${w.via}, the fallback, is full too · ${r.ready} ready · starts back on the default ${w.at != null ? dayTime(w.at) : 'once its limit lifts'}`
+                : `${r.name} waits for ${w.email}'s ${windowWord(w.type) ? `${windowWord(w.type)} reset` : 'usage limit to lift'} · ${r.ready} ready · starts ${w.at != null ? dayTime(w.at) : 'once its limit lifts'}`}
             </span>
           </td>
         </tr>,

@@ -318,8 +318,15 @@ const withFallback = (rec) => writeFileSync(vpQueue, JSON.stringify({ ...JSON.pa
 // A limit's reset is read on the real clock (desk-ui's events clock), not the conversations' NOW.
 const REAL = Math.floor(Date.now() / 1000);
 const fbRec = { since: new Date().toISOString(), login: 'login-2', why: 'at the usage limit', type: 'five_hour', resets_at: REAL + 2 * 3600 };
-withFallback(fbRec);
+// Only a record naming the current fallback holds: login-2 is Claude's fallback for this section.
+const subsBefore = readFileSync(process.env.DESK_SUBSCRIPTIONS, 'utf8');
+writeFileSync(process.env.DESK_SUBSCRIPTIONS, subsBefore.replace('| `login-2` | `~/.claude-logins/login-2` | `unused` |', '| `login-2` | `~/.claude-logins/login-2` | `fallback` |'));
 const nfb = starts().length;
+withFallback({ ...fbRec, login: 'login-3' });
+const fbRetired = await start({ purpose: 'blank', repo: 'acme__voicepa' });
+t('a record for a login that is no longer the fallback is no limit on the default', fbRetired.status === 429, false);
+if (fbRetired.status === 201) await call('DELETE', `/api/sessions/${fbRetired.json.id}`, { headers: auth });
+withFallback(fbRec);
 const fb = await start({ purpose: 'blank', repo: 'acme__voicepa' });
 t('a fallback switch\'s limit on the default refuses it with 429', [fb.status, fb.json?.error?.code, /^voicepa's subscription, ben@example\.com, is at the [a-z0-9 -]*limit until /.test(fb.json?.error?.message ?? '')], [429, 'usage_limit', true]);
 const fbOther = await start({ purpose: 'blank', repo: 'acme__voicepa', login: 'ops@studia.example' });
@@ -339,8 +346,9 @@ const fbSwap = await start({ purpose: 'blank', repo: 'acme__voicepa' });
 t('nor one made for the default before it, once its fallback is the default', fbSwap.status === 429, false);
 if (fbSwap.status === 201) await call('DELETE', `/api/sessions/${fbSwap.json.id}`, { headers: auth });
 writeFileSync(vpQueue, vpBefore);
-await until(() => starts().length - nfb === 4);
-t('the refused one started nothing: the other four each started one', [fbOther.status, fbPace.status, fbPast.status, fbSwap.status, starts().length - nfb], [201, 201, 201, 201, 4]);
+writeFileSync(process.env.DESK_SUBSCRIPTIONS, subsBefore);
+await until(() => starts().length - nfb === 5);
+t('the refused one started nothing: the other five each started one', [fbRetired.status, fbOther.status, fbPace.status, fbPast.status, fbSwap.status, starts().length - nfb], [201, 201, 201, 201, 201, 5]);
 
 const reg = JSON.parse(readFileSync(join(H, '.desk-autopilot', 'ui', 'sessions.json'), 'utf8'));
 t('the registry is readable only by this user', (await import('node:fs')).statSync(join(H, '.desk-autopilot', 'ui', 'sessions.json')).mode & 0o777, 0o600);

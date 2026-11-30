@@ -105,7 +105,7 @@ claudeReading('personal', [0.32, at(26, 13, 10)], [1, at(1 + 30, 8, 0)]);
 s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
 t('AC6 the default at its limit carries the limit and its reset', byEmail(s.claude, 'ben@studia.example').limit, { type: 'seven_day', at: at(31, 8, 0) * 1000 });
 t('AC3 desk-skills waits for ben@studia.example with its ready tickets, until the reset',
-  s.waiting, [{ email: 'ben@studia.example', name: 'personal', type: 'seven_day', at: at(31, 8, 0) * 1000, repos: [{ name: 'desk-skills', ready: 3 }] }]);
+  s.waiting, [{ email: 'ben@studia.example', name: 'personal', type: 'seven_day', at: at(31, 8, 0) * 1000, repos: [{ name: 'desk-skills', ready: 3 }], back: false, via: null }]);
 
 // ---- the same limit with spare as Claude's fallback. Whether desk-skills' new work is on spare is what
 // its last pass recorded (the queue's login_fallback), never a guess: with no record (the pass found the
@@ -116,11 +116,23 @@ subscriptions([['claude', 'personal', '~/.claude-logins/personal', 'ben@studia.e
 s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
 t('the fallback badge reads Fallback', [byEmail(s.claude, 'ben@personal.example').badge, byEmail(s.claude, 'ben@personal.example').is_fallback], ['Fallback', true]);
 t('with no switch recorded, the fallback takes no work and desk-skills waits for the default', [s.fallback, s.waiting.map((w) => w.repos.map((r) => r.name))],
-  [{ name: 'spare', email: 'ben@personal.example', active: false }, [['desk-skills']]]);
+  [{ name: 'spare', email: 'ben@personal.example', active: false, why: null }, [['desk-skills']]]);
 const switched = { since: new Date(FIXED - 60 * MIN).toISOString(), login: 'spare', why: 'at the 7-day limit', type: 'seven_day', resets_at: at(31, 8, 0) };
 queue('studia__desk-skills', 3, { login_fallback: switched });
 s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
-t('with the switch recorded, new work is on the fallback', [s.fallback.active, s.repos.find((r) => r.name === 'desk-skills').on_fallback], [true, true]);
+t('with the switch recorded, new work is on the fallback, moved at a limit', [s.fallback.active, s.fallback.why, s.repos.find((r) => r.name === 'desk-skills').on_fallback], [true, 'limit', true]);
+// A sibling batch of the same repo whose idle queue keeps a record for a retired fallback ('old') hides
+// neither the current switch nor gives the default a limit.
+{
+  const loaded = Q.loadRepos(FIXED);
+  const ds = loaded.find((r) => r.slug === 'studia__desk-skills');
+  const idle = { ...ds, id: `${ds.id}-idle`, q: { ...ds.q, tickets: {}, login_fallback: { ...switched, login: 'old', resets_at: at(29, 9, 0) } } };
+  const both = Q.subscriptionsJson([idle, ...loaded], { now: FIXED });
+  t('a retired fallback\'s record in a sibling batch hides no current switch', [both.fallback.active, both.repos.find((r) => r.name === 'desk-skills').on_fallback], [true, true]);
+  const onlyOld = Q.subscriptionsJson([idle, ...loaded.filter((r) => r !== ds)], { now: FIXED });
+  t('a retired fallback\'s record alone moves nothing and is no limit on the default',
+    [onlyOld.fallback.active, onlyOld.repos.find((r) => r.name === 'desk-skills').on_fallback, byEmail(onlyOld.claude, 'ben@studia.example').limit], [false, false, { type: 'seven_day', at: at(31, 8, 0) * 1000 }]);
+}
 t('a pinned repo is never on the fallback', s.repos.filter((r) => r.on_fallback).map((r) => r.name), ['desk-skills']);
 t('no repo on the fallback waits', s.waiting, []);
 claudeReading('personal', [0.32, at(26, 13, 10)], [0.88, at(1 + 30, 8, 0)]);
@@ -134,8 +146,19 @@ queue('studia__desk-skills', 3, { login_fallback: switched });
 claudeReading('spare', [0.2, at(26, 14, 0)], [1, at(28, 9, 0)]);
 s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
 t('a repo moved to the fallback waits for the fallback once that reaches its own limit',
-  s.waiting, [{ email: 'ben@personal.example', name: 'spare', type: 'seven_day', at: at(28, 9, 0) * 1000, repos: [{ name: 'desk-skills', ready: 3 }] }]);
+  s.waiting, [{ email: 'ben@personal.example', name: 'spare', type: 'seven_day', at: at(28, 9, 0) * 1000, repos: [{ name: 'desk-skills', ready: 3 }], back: false, via: null }]);
+// The default's limit lifting before the fallback's: the pass sends new work back to the default then.
+queue('studia__desk-skills', 3, { login_fallback: { ...switched, type: 'five_hour', resets_at: at(26, 13, 10) } });
+s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
+t('a moved repo waits for the default when its limit lifts before the fallback\'s, marked as going back',
+  s.waiting, [{ email: 'ben@studia.example', name: 'personal', type: 'five_hour', at: at(26, 13, 10) * 1000, repos: [{ name: 'desk-skills', ready: 3 }], back: true, via: 'ben@personal.example' }]);
 rmSync(join(env.DESK_USAGE_DIR, 'probe.spare.log'));
+// A switch made at the default's pacing headroom: the default has room, so no limit and why 'pace'.
+queue('studia__desk-skills', 3, { login_fallback: { ...switched, why: 'past the usage pacing headroom', type: 'pace', resets_at: null } });
+s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
+t('a switch at the pacing headroom moves new work, says why, and is no limit on the default',
+  [s.fallback.active, s.fallback.why, byEmail(s.claude, 'ben@studia.example').limit, s.waiting], [true, 'pace', null, []]);
+queue('studia__desk-skills', 3, { login_fallback: switched });
 subscriptions([['claude', 'personal', '~/.claude-logins/personal', 'ben@studia.example', 'default'],
   ['claude', 'work', '~/.claude-logins/work', 'ops@studia.example', 'unused'],
   ['claude', 'spare', '~/.claude-logins/spare', 'ben@personal.example', 'unused']]);

@@ -24,6 +24,9 @@ export const windowWord = (type) => WINDOW_WORD[type] ?? null;
 export const defaultSub = (subs) => subs?.claude?.find((s) => s.is_default && !s.off) ?? null;
 // Claude's fallback while new work of the repos following the default starts on it, or null.
 export const activeFallback = (subs) => (subs?.fallback?.active ? subs.claude?.find((s) => s.name === subs.fallback.name) ?? null : null);
+// Whether new work moved to the fallback only because the default passed its usage pacing headroom,
+// with room left and no limit holding (the server's fallback.why), rather than at a limit.
+export const paced = (subs) => !!activeFallback(subs) && subs.fallback.why === 'pace';
 
 // A 7-day window's projection at its use so far, linear from the window's start:
 //   -> { at, hours } when it fills before it resets (`hours` before the reset), else null.

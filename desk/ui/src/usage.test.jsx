@@ -20,7 +20,8 @@ const repo = (name, email, more = {}) => ({ slug: `studia__${name}`, name, email
 // ben@studia.example the default at 88%; studia-web and ai-agents pinned to ops@studia.example (work-2).
 // With `fallback`, spare@studia.example (work-4) is Claude's fallback; with `moved` too (by default, while
 // `limited`), the last pass of each repo following the default started its new local work there.
-function subscriptions({ d7 = 88, limited = false, at = NOW - MIN, fallback = false, moved = fallback && limited } = {}) {
+// `why` is why the pass moved (the server's fallback.why): at a limit, or past the pacing headroom.
+function subscriptions({ d7 = 88, limited = false, at = NOW - MIN, fallback = false, moved = fallback && limited, why = limited ? 'limit' : 'pace' } = {}) {
   const def = sub('default', 'ben@studia.example', { plan: 'Max 20x', folder: '~/.claude', badge: 'Default', is_default: true, reading: reading(d7, at),
     limit: limited ? { type: 'seven_day', at: RESET } : null });
   return {
@@ -29,7 +30,7 @@ function subscriptions({ d7 = 88, limited = false, at = NOW - MIN, fallback = fa
       ...(fallback ? [sub('work-4', 'spare@studia.example', { badge: 'Fallback', is_fallback: true, reading: reading(20) })] : [])],
     codex: [sub('default', 'ben@studia.example', { plan: 'Pro', folder: '~/.codex', badge: 'Default', is_default: true, reading: { five_hour: { pct: 9, resets_at: H5 }, seven_day: { pct: 46, resets_at: RESET }, at: NOW - MIN, none: [] } })],
     default_email: 'ben@studia.example',
-    fallback: fallback ? { name: 'work-4', email: 'spare@studia.example', active: moved } : null,
+    fallback: fallback ? { name: 'work-4', email: 'spare@studia.example', active: moved, why: moved ? why : null } : null,
     repos: [
       repo('ai-agents', 'ops@studia.example', { on: 'work-2', workers: 3 }),
       repo('desk-skills', 'ben@studia.example', { source: 'default', on: 'default', ready: 12, workers: limited ? 0 : 4, on_fallback: moved }),
@@ -210,15 +211,30 @@ describe('Usage & costs', () => {
     expect(document.querySelector('[data-wait="desk-skills"]').textContent).toBe("desk-skills waits for ben@studia.example's 7-day reset · 12 ready · starts Tue 08:00");
     expect(document.querySelector('[data-limit]').textContent).toBe("Limit reached. Repos on ben@studia.example wait until Tue 08:00. desk doesn't move them.");
     const fbCard = screen.getByRole('article', { name: 'spare@studia.example' });
-    expect(within(fbCard).getByText("The default is full, but desk couldn't start new work here, so repos that aren't pinned wait for the default.")).toBeTruthy();
-    expect(document.body.textContent).not.toMatch(/starts here while/);
+    // No switch recorded says nothing about why (a held pass, no pass yet and every repo pinned look
+    // alike), so the card states the rule, never that desk couldn't use the fallback.
+    expect(within(fbCard).getByText("New local work of repos that aren't pinned starts here while the default is full, when desk can use it.")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/couldn't start new work/);
   });
 
-  it('new local work moved to the fallback with no limit to show (pacing) says so under the hero', () => {
+  it('new local work moved at the pacing headroom says the default is past it, never that it is full', () => {
     draw(subscriptions({ fallback: true, moved: true }));
     expect(document.querySelector('[data-limit]')).toBe(null);
     expect(document.querySelector('[data-fallback]').textContent)
-      .toBe('The default is full, so new local work of repos that follow it starts on spare@studia.example, the fallback, until the default has room.');
+      .toBe('The default is past its usage pacing headroom, so new local work of repos that follow it starts on spare@studia.example, the fallback, until the default is back under it.');
+    const defCard = screen.getAllByRole('article', { name: 'ben@studia.example' })[0];
+    expect(within(defCard).getByText("Past its usage pacing headroom: new local work of repos that aren't pinned starts on spare@studia.example, the fallback, until it's back under it.")).toBeTruthy();
+    const fbCard = screen.getByRole('article', { name: 'spare@studia.example' });
+    expect(within(fbCard).getByText("The default is past its usage pacing headroom, so new local work of repos that aren't pinned starts here until it's back under it.")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/The default is full|Full: new local work/);
+  });
+
+  it('a moved repo whose fallback is full too waits for the default when its limit lifts first, and says it goes back', () => {
+    const subs = subscriptions({ d7: 100, limited: true, fallback: true });
+    subs.waiting = [{ email: 'ben@studia.example', name: 'default', type: 'five_hour', at: H5, repos: [{ name: 'desk-skills', ready: 12 }], back: true, via: 'spare@studia.example' }];
+    draw(subs);
+    expect(document.querySelector('[data-wait="desk-skills"]').textContent)
+      .toBe("desk-skills waits for ben@studia.example's 5-hour reset, as spare@studia.example, the fallback, is full too · 12 ready · starts back on the default Sun 23:10");
   });
 
   it('a fallback not in use says when work would start on it, and the repos stay on the default', () => {
@@ -255,6 +271,13 @@ describe('the usage banners and the sidebar', () => {
     subs.waiting[0] = { ...subs.waiting[0], type: 'unknown', at: null };
     await open(subs);
     expect(banner('limit default').textContent).toContain('ben@studia.example has reached its usage limit. desk-skills and studia-zendesk wait until its limit lifts.');
+  });
+
+  it('a moved repo going back to the default when its limit lifts first says so, and that the fallback is full too', async () => {
+    const subs = subscriptions({ d7: 100, limited: true, fallback: true });
+    subs.waiting = [{ email: 'ben@studia.example', name: 'default', type: 'seven_day', at: RESET, repos: [{ name: 'desk-skills', ready: 12 }], back: true, via: 'spare@studia.example' }];
+    await open(subs);
+    expect(banner('limit default back').textContent).toContain('ben@studia.example has reached its 7-day limit, and spare@studia.example, the fallback, is full too. desk-skills waits until Tue 08:00, then new work starts back on ben@studia.example.');
   });
 
   it('AC8 the 7-day window at 88% shows its banner with See usage', async () => {
