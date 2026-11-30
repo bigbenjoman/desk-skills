@@ -81,6 +81,9 @@ check "DS-278 AC2 its briefing names each failing check and its run URL" \
 check "DS-278 AC3 the conflict worker's briefing says it conflicts with the base" 'grep -q "it conflicts with main" "$T/state-f/briefings/F-2.md"'
 check "DS-278 AC7 the briefing says the other check is not the worker's to fix" 'grep -q "^- Flows image missing is red too, and it is not yours to fix: build it: ensure-flows-image.sh" "$T/state-f/briefings/F-4.md"'
 check "DS-278 AC4 a running fix worker's PR is not requeued again" '[ "$(field F-1 fix_tries | jq length)" = 1 ] && [ "$(grep -c "^F-1 " "$T/spawns")" = 1 ]'
+# F-4 is done with too. Left running, each later pass reads its worker as live or killed by whether
+# its log is under two minutes old, so a slow run differs from a fast one (compare_pass DS-763 AC4).
+q set F-4 state=done session_id=null fix=null fix_tries=null; fx 698 "$H1" MERGEABLE tests:SUCCESS
 
 # F-1's worker pushes a new head that is still red after its reruns: try 2. F-2's left its head where it was.
 q set F-1 state=done session_id=null result.pr=697; fx 697 "$H2" MERGEABLE tests:SUCCESS Lint:FAILURE:906; reran 697 "$H2" Lint
