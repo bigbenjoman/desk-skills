@@ -152,10 +152,15 @@ export function conflictFilesIn(o) {
 // What a fix try's record on the ticket keeps beside its try, kind and head: a review try what it quoted,
 // so a later review can tell a finding it cleared from one that survived it; a protected-files try the
 // files it judged, so none is sent to a worker twice; a renames try its renames; a conflict try the base
-// it was read against.
+// it was read against; a red-checks try the checks it was sent for (and, as `own`, those failing tests
+// of the PR's own where the base is red too), and a feedback try on an outside
+// reviewer's review that reviewer, so a try failed while the base was red on those checks, or while that
+// reviewer was down, can be given back (fix-tries.mjs refundsFor).
 export const fixTryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(f.gaps?.length ? { gaps: f.gaps } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
   : f.kind === 'protected' ? { paths: f.paths } : f.kind === 'renames' ? { renames: f.renames }
-    : f.kind === 'conflict' && f.base_sha ? { base_sha: f.base_sha, merge_base: f.merge_base } : {});
+    : f.kind === 'conflict' && f.base_sha ? { base_sha: f.base_sha, merge_base: f.merge_base }
+      : f.kind === 'checks' && f.checks?.length ? { checks: f.checks.map((c) => c.name), ...(f.checks.some((c) => c.own_tests?.length) ? { own: f.checks.filter((c) => c.own_tests?.length).map((c) => c.name) } : {}) }
+        : f.kind === 'feedback' && f.external?.login ? { external: { login: f.external.login } } : {});
 
 // ---- handoffs and resumes --------------------------------------------------
 // What a session stopped at the per-worker budget gets on top of that budget, once, to commit, push
