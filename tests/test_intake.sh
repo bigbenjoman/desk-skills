@@ -928,8 +928,8 @@ check "DS-1107 AC1 so has one whose change the base holds with no ancestry (a sq
 check "DS-1107 AC2 one merged into main but not into the feature base has not" '[ "$(truth H-2)" = "{\"landed\":false,\"onBase\":false,\"open\":[]}" ]'
 check "DS-1107 AC3 one with no PR has landed, with nothing of it on the base" '[ "$(truth H-3)" = "{\"landed\":true,\"onBase\":false,\"open\":[]}" ]'
 check "DS-1107 AC4 one whose PR is still open has not, and names that PR" '[ "$(truth H-5)" = "{\"landed\":false,\"onBase\":false,\"open\":[105]}" ]'
-landedx(){ (cd "$T/repo" && node -e 'import(process.argv[1]).then((m) => console.log(["H-1", "H-2", "H-3", "H-4", "H-5"].map((k) => m.landedOn(k, "feat/x", "main")).join()))' "$T/bin/intake.mjs"); }
-check "DS-1107 landedOn reads the same" '[ "$(landedx)" = "true,false,true,true,false" ]'
+landedx(){ (cd "$T/repo" && node -e 'const a = process.argv.slice(1); import(a.pop()).then((m) => console.log(a.map((k) => m.landedOn(k, "feat/x", "main")).join()))' "$@" "$T/bin/intake.mjs"); }
+check "DS-1107 landedOn reads the same" '[ "$(landedx H-1 H-2 H-3 H-4 H-5)" = "true,false,true,true,false" ]'
 hg push -q origin --delete h2 epic/H4 feat/x
 printf '%s\n' '[{"number":5,"state":"MERGED","title":"fix: M-1 x","headRefName":"fix/M-1-x","baseRefName":"main","mergedAt":"2026-11-01T10:00:00Z"}]' > "$T/prs.json"
 check "DS-811 one merged only into main is not elsewhere" '[ "$(unpromoted M-1)" = null ]'
