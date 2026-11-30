@@ -13,7 +13,7 @@ export const QUEUE_COMMANDS = Object.freeze({
   'set-batch': [],
   park: ['--claimed-by'],
   'clears-when': ['--check'],
-  requeue: ['--end-paused'],
+  requeue: ['--fresh', '--end-paused'],
   stop: [],
   handback: [],
   finish: ['--pr'],

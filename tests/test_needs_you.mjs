@@ -3516,6 +3516,32 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('#925 desk-q shows it waiting, and counts only the one the person settles', `${r925.rows.find((x) => x.t.key === 'R-1').k} ${N.needsCount(r925).shown}`, 'waiting 1');
 }
 
+// A fix try's worker parked on a person's sign-off, waiting on that check passing on its red PR.
+// Only the person turns that check green, so the park is theirs; one waiting on a merge alone still waits,
+// though its question mentions an approval in passing, and its row names the park, not the fix try's repair.
+{
+  const checks = ['Verify script sign-off', 'unit', 'lint'];
+  const fixPark = (question, cw) => ({ ...parked('A', 30, question), branch: 'fix/F-1', result: { pr: 1098 },
+    fix: { try: 1, of: 2, pr: 1098, head: 'a'.repeat(40), checks, started: minsAgo(90) }, park: { question, since: minsAgo(30), clears_when: cw } });
+  const signOff = "Waiting on Ben's v37 call-script sign-off: the Verify script sign-off check stays red until he approves the script";
+  put('i1540', { port: 4697, beat: 1, supervised: true, tickets: {
+    'F-1': fixPark(signOff, { kind: 'checks-pass', pr: 1098, checks: ['Verify script sign-off'] }),
+    'F-2': fixPark('Should F-2 wait for PR #995 to merge first?', { kind: 'pr-merged', pr: 995 }),
+    'F-3': fixPark('PR #995 is approved; waiting for it to merge', { kind: 'pr-merged', pr: 995 }),
+  } });
+  const r1540 = () => loadRepos().find((r) => r.name === 'i1540');
+  const groupOf1540 = (key) => { let g = null; for (const l of strip(repoScreen(r1540(), { width: 200 })).split('\n')) { const h = l.match(/^ {2}(Needs you|Put off|Waiting|Ready|Running|Merging) · \d+$/); if (h) g = h[1]; else if (new RegExp(`^ +\\S+ {2}${key} `).test(l)) return g; } return null; };
+  t('#1540 AC1 needs-you lists the fix try parked on a sign-off, and not the one waiting on a merge', N.collect({ word: 'i1540' }).items.map((i) => i.t.key).join(), 'F-1');
+  const row = strip(repoScreen(r1540(), { width: 200 })).split('\n').find((l) => / F-1 /.test(l)) ?? '';
+  t('#1540 AC2 desk-q shows it under Needs you with its question, not as a worker repair',
+    `${r1540().rows.find((x) => x.t.key === 'F-1').k} ${groupOf1540('F-1')} ${row.includes("Waiting on Ben's v37")} ${/repairs it/.test(row)}`, 'needs Needs you true false');
+  const waitRow = strip(repoScreen(r1540(), { width: 200 })).split('\n').find((l) => / F-2 /.test(l)) ?? '';
+  t('#1540 a parked fix try waiting on a merge names that wait, not a worker repairing it', `${groupOf1540('F-2')} ${waitRow.includes('waiting on PR #995 merged')} ${/repairs it/.test(waitRow)}`, 'Waiting true false');
+  const rec = N.record({ word: 'i1540', ticket: 'F-1', action: 'resume', text: 'signed off, carry on' });
+  t('#1540 a parked fix try that only mentions an approval in passing still waits', `${N.collect({ word: 'i1540' }).items.some((i) => i.t.key === 'F-3')} ${groupOf1540('F-3')}`, 'false Waiting');
+  t('#1540 AC3 a resume on it answers the park, not "no longer waiting on you"', `${rec.ok} ${/no longer waiting on you/.test(rec.line)} ${queueOf('i1540').tickets['F-1'].state}`, 'true false triaged');
+}
+
 // A ticket held behind `by`, and the keys needs-you lists for batch `name`, for the blocks below.
 const behind = (k, by) => ({ state: 'parked', lane: 'A', held_by: by, park: { question: `held by orchestrator: blocked by ${by} — starts once their PRs merge (${k})` } });
 const keysIn = (name) => N.collect({ word: name }).items.map((i) => i.t.key);
@@ -4668,6 +4694,56 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('its latency runs from the park', Math.abs(ask?.answered?.latency_s - 90 * 60) < 120, true);
   t('the line says nothing of the ledger when it was written', `${!!ask?.answered} ${k.line.includes('ask ledger')}`, 'true false');
   t('a repo whose ledger lever is off gets no ask from it', `${u.ok} ${existsSync(ledgerPaths(repoDir('unasked')).events)} ${!!ask?.answered}`, 'true false true');
+}
+
+// ---- DS-1063: the person-use mode held past person-use-max-h is one item for the repo
+{
+  const lifted = { on: true, since: minsAgo(150), calm_since: null, gb: 14, cpu: 2, floor: 1, lifted: true, max_h: 2, why: 'keyboard or mouse input 40 s ago, within person-idle-min 5' };
+  put('pu1063', { port: 5930, beat: 1, supervised: true, batch: { person_use: lifted }, tickets: { 'P-1': { state: 'triaged', lane: 'A' } } });
+  put('pu1063b', { port: 5931, beat: 1, supervised: true, batch: { person_use: { ...lifted, since: minsAgo(30), lifted: undefined, max_h: undefined } }, tickets: { 'P-1': { state: 'triaged', lane: 'A' } } });
+  const holds = (w, now = NOW) => N.collect({ word: w, now }).items.filter((i) => i.kind === 'person-use-hold');
+  // This process read the machine profile once, before this block, so the row is set on that read.
+  const { machineProfile } = await import('../desk/bin/desk-env.mjs');
+  const sizing = machineProfile().sizing;
+  sizing['person-use'] = { value: 'on', why: 'x' };
+  const h = holds('pu1063');
+  const shown = loadRepos().find((r) => r.slug === 'acme__pu1063').repo;
+  t('DS-1063 AC2 one item names the repo, the hours held and the reason', `${h.length} ${h[0]?.need.split(', so desk')[0]} ${h[0]?.need.includes('keyboard or mouse input 40 s ago')}`,
+    `1 "you're using this computer" held ${shown}'s local cap at 1 for 2.5 h, past person-use-max-h 2 true`);
+  t('DS-1063 AC2 it offers the baseline rows and person-use=off', ['desk-env machine set person-baseline-gb=<GB> person-baseline-cpu=<cores>', 'desk-env machine set person-use=off'].every((c) => h[0]?.need.includes(c)), true);
+  t('DS-1063 AC4 a mode on for less than person-use-max-h raises no item', holds('pu1063b').length, 0);
+  const counted = () => N.leftText({ repos: loadRepos() }).match(/^desk-q counts (\d+) /)?.[1];
+  const one = counted();
+  const pq = join(env.DESK_HOME, 'repos', 'acme__pu1063', 'batches', 'PU-2', 'queue.json');
+  mkdirSync(dirname(pq), { recursive: true });
+  mkdirSync(join(env.HOME, '.desk-autopilot', 'acme__pu1063', 'batches', 'PU-2'), { recursive: true });
+  // The named batch went on at a later pass than the standing one, so its record has its own since.
+  writeFileSync(pq, JSON.stringify({ version: 1, batch: 'pu2-batch', concurrency: 1, person_use: { ...lifted, since: minsAgo(140) }, tickets: {} }));
+  t('DS-1063 two lifted batches of one repo: one item, counted once in left',
+    `${N.needsCount(loadRepos().find((r) => r.slug === 'acme__pu1063' && !r.batch)).items.some((s) => s.item.kind === 'person-use-hold')} ${holds('pu1063').length} ${counted() === one}`, 'true 1 true');
+  const done = N.record({ word: 'pu1063', ticket: 'person-use-hold', action: 'done' });
+  t('DS-1063 done records nothing and says what clears it', `${done.ok} ${/once it is off; done records nothing/.test(done.line)} ${holds('pu1063').length}`, 'true true 1');
+  delete sizing['person-use'];
+  t('DS-1063 with person-use off on this machine, a stale lifted record raises nothing', holds('pu1063').length, 0);
+  sizing['person-use'] = { value: 'on', why: 'x' };
+  const putOff = (w) => Number(N.leftText({ word: w, repos: loadRepos() }).match(/ (\d+) put off with not-now/)?.[1] ?? 0);
+  const off = putOff('pu1063');
+  N.record({ word: 'pu1063:PU-2', ticket: 'person-use-hold', action: 'not-now' });
+  t('DS-1063 not-now in the named batch holds while the hours tick on, there and in the repo\'s list, and left counts it put off once',
+    `${holds('pu1063', NOW + 30 * 60000).length} ${holds('pu1063:PU-2', NOW + 30 * 60000).length} ${Number(counted()) === Number(one) - 1} ${putOff('pu1063') - off}`, '0 0 true 1');
+  // The reverse: not-now in the repo's list, whose record is the standing batch's, holds in the named batch.
+  const pv = { ...lifted, since: minsAgo(160) };
+  put('pv1063', { port: 5932, beat: 1, supervised: true, batch: { person_use: pv }, tickets: { 'P-1': { state: 'triaged', lane: 'A' } } });
+  const vq = join(env.DESK_HOME, 'repos', 'acme__pv1063', 'batches', 'PV-3', 'queue.json');
+  mkdirSync(dirname(vq), { recursive: true });
+  mkdirSync(join(env.HOME, '.desk-autopilot', 'acme__pv1063', 'batches', 'PV-3'), { recursive: true });
+  writeFileSync(vq, JSON.stringify({ version: 1, batch: 'pv3-batch', concurrency: 1, person_use: { ...pv, since: minsAgo(140) }, tickets: {} }));
+  const pvOff = putOff('pv1063');
+  t('DS-1063 the repo with two batches of different since lists the hold in both scopes', `${holds('pv1063').length} ${holds('pv1063:PV-3').length}`, '1 1');
+  N.record({ word: 'pv1063', ticket: 'person-use-hold', action: 'not-now' });
+  t('DS-1063 not-now in the repo\'s list holds in its named batch, put off once',
+    `${holds('pv1063').length} ${holds('pv1063:PV-3').length} ${putOff('pv1063') - pvOff}`, '0 0 1');
+  delete sizing['person-use'];
 }
 
 // ---- DS-929 AC1: every in-process collect and refresh above ran on injected repos and reads, and started

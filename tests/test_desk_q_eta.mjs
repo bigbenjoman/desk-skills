@@ -478,6 +478,17 @@ repo('inuse', 4680, { tickets: { 'P-1': { state: 'running', stage: '3/9', start_
 const inUse = Q.repoScreen(repoAt('inuse'), { now: FIXED, width: 200 });
 t('issue-1587 AC4 desk-q says the person is using this computer: local cap 1, cloud first', inUse.split('\n').some((l) => l.startsWith('you\'re using this computer: local cap 1, cloud first · since 09:05')), true);
 t('issue-1587 AC4 and says nothing of it with the mode off', cloudy.includes('using this computer'), false);
+// DS-1064 AC3 / AC4: "cloud first" only while a cloud-able ticket waits to start.
+repo('inuselocal', 4685, { tickets: { 'P-3': { state: 'triaged' } }, sizes: { 'P-3': 'M' }, history: range(12, (i) => ['M', 2 + (i % 5)]), pass: FIXED - 2 * MIN });
+{
+  const qp = join(zenv.DESK_HOME, 'repos', 'acme__inuselocal', 'queue.json');
+  const qj = JSON.parse(readFileSync(qp, 'utf8'));
+  writeFileSync(qp, JSON.stringify({ ...qj, person_use: { on: true, since: '2026-11-27T09:05:00.000Z', calm_since: null, gb: 14, cpu: 2, floor: 1 } }));
+}
+const modeOf = (s) => s.split('\n').find((l) => l.startsWith('you\'re using this computer')) ?? '';
+t('DS-1064 AC3 with no cloud-able ticket waiting, the mode line does not say cloud first',
+  modeOf(Q.repoScreen(repoAt('inuselocal'), { now: FIXED, width: 200 })), 'you\'re using this computer: local cap 1 · since 09:05');
+t('DS-1064 AC4 with a cloud-able ticket waiting, it does', modeOf(inUse), 'you\'re using this computer: local cap 1, cloud first · since 09:05');
 {
   // A batch still holding an "on" record from before its machine's row went off (its pass has not
   // run since) shows nothing on a machine with no person-use row, or with it off.
@@ -1012,6 +1023,25 @@ t('issue-1621 AC2 Costs lists each session the pass ended this week, newest firs
     endedCosts.indexOf(endedRow('CL-7')) < endedCosts.indexOf(endedRow('CL-5')), endedRow('CL-4')], [true, true, true, true, true, '']);
 const endedJson = JSON.parse(JSON.stringify(Q.costsJson(Q.loadRepos(FIXED), {}, { now: FIXED, costs: { exists: false, entries: [] }, cache: {} })));
 t('issue-1621 AC2 desk-q --json costs carries them too', (endedJson.data?.cloudEnded ?? endedJson.cloudEnded ?? []).map((x) => `${x.key}:${x.state}`).join(), 'CL-7:end failed,CL-6:pushed after,CL-5:ended');
+
+// ---- issue-1865 AC2: a conflict-only try on a PR built here, that the pass sends to its live cloud
+// session, is not shown waiting on that session's archive; with work in its worktree origin lacks, the
+// pass runs it locally, and desk-q shows it waiting there as the pass does.
+{
+  const d = scratch('desk-q-localpr-');
+  const git = (cwd, ...a) => spawnSync('git', ['-C', cwd, '-c', 'user.email=t@example.com', '-c', 'user.name=T', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' });
+  const origin = join(d, 'origin.git'), wt = join(d, 'wt');
+  spawnSync('git', ['init', '-q', '--bare', origin]);
+  spawnSync('git', ['clone', '-q', origin, wt]);
+  writeFileSync(join(wt, 'a.txt'), '1\n'); git(wt, 'add', 'a.txt'); git(wt, 'commit', '-qm', 'one'); git(wt, 'push', '-q', 'origin', 'HEAD:refs/heads/b');
+  const r = repoAt('cloudy');
+  const t1865 = { key: 'CL-9', state: 'triaged', cloud_ok: true, location: 'cloud', worktree: wt, result: { pr: 40 },
+    fix: { try: 1, of: 2, pr: 40, kind: 'conflict', base: 'main', head: 'h' }, pr_status: { state: 'OPEN', mergeable: 'CONFLICTING', reviewDecision: null, checks: [] },
+    cloud: { session: 'session_lp', url: 'https://claude.ai/code/session_lp', pr_at: iso(FIXED - HOUR), local_pr: true } };
+  t('issue-1865 AC2 desk-q shows no archive wait for a conflict-only try the pass sends to its live session', Q.archiveSession(r, t1865), null);
+  writeFileSync(join(wt, 'a.txt'), '2\n');
+  t('issue-1865 AC3 with uncommitted work in its worktree it runs here, and desk-q shows it waiting on that archive, as the pass does', Q.archiveSession(r, t1865), 'https://claude.ai/code/session_lp');
+}
 
 // ---- issue-1747 AC4: a ready ticket starts at the next pass while a slot is free for it, local or cloud
 const ahead1747 = [{ key: 'W-1', k: 'waiting', size: 'M', held: [], collides: [] }, { key: 'R-1', k: 'ready', size: 'M', held: [], collides: [], now: true }];

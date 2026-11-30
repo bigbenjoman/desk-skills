@@ -295,10 +295,15 @@ resolving each thread an earlier desk-review by that handle opened, once the lat
 verdict reads as §4 Clean review verdict at the head; anyone else's thread stays), skips
 a PR under a §4 Merge holds glob (logging `HELD` and the reason), disarming any auto-merge armed on
 either, merges with §4 Merge method and `--match-head-commit <sha>` when the head is green, updates
-a `BEHIND` PR with `gh pr update-branch` where §3 `pr-update-branch` is `yes`, updates a green PR the
+a `BEHIND` PR with `gh pr update-branch` where §3 `pr-update-branch` is `yes` (only when it is
+next in order: the first PR the loop reaches, BEHIND, running checks or past every hold before its merge,
+that is not red, wants no approving review, has no merge_after or merge_order hold and is under the
+day's cap; a red one is updated where it is red only where the base was, takes its turn where it is
+red only on checks the written waiver covers, and is otherwise rerun), updates a green PR the
 same way where the base changed a §4 Stale-check paths glob since its merge base (GitHub reports no
 `BEHIND` where the base need not be up to date; the person updates it where §3 does not grant it, and
-it merges once green at the new head), skips a `DIRTY` PR,
+it merges once green at the new head), runs `gh pr update-branch` at most `MERGE_DRIVER_UPDATE_MAX`
+(default 3) times per PR per UTC day across every path that updates a branch, skips a `DIRTY` PR,
 holds a green one that fails §4 Merged-tree check once merged into the base's head (run last before
 the merge, in a throwaway checkout; recorded on the ticket as `tree_check`, which the pass sends to a
 conflict fix worker under the same §3 conflict rows as a `DIRTY` PR, not to the person; an epic PR's
@@ -477,6 +482,14 @@ forever) and **no preview build starts without its team's preview-build lease** 
   Where config §3 `read-vercel` allows, read the build log before treating it as broken code:
   `vercel inspect --logs <url> --scope <team slug from §4 Vercel>`, looking for exit 137 or "Out of
   Memory".
+- **A merge into a batch base, and the empty commit that opens a promotion PR, take the base's unit
+  too**, labelled as the base sync's is (`<repo>#<promotion PR>` once that PR is open, else
+  `<repo>@<base>`), so the base's builds share one unit: each is a push to the base, so a preview
+  build of it. A refused merge leaves a build in flight's unit as it was. While every
+  unit is held the merge driver leaves the green PR unmerged that loop and logs that the merge waits
+  for the preview-build slot, and the pass pushes no commit, records nothing on the promotion PR and
+  opens it on a later pass. A merge into §0 Default branch takes none: its build is production, which
+  the lease does not cover.
 
 **Act, do not watch.** The failure this stage exists to prevent is a green PR sitting unmerged while
 the orchestrator reports on it. If a PR can be merged, merge it before writing the next status

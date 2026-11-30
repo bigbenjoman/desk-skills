@@ -4,8 +4,7 @@
 # The context handoff hook (hooks/desk-handoff.py), fed hook inputs and fixture transcripts in a
 # throwaway repo: one injection past the §2 threshold and none under it, the main chain only, the
 # window (200k, [1m], a chosen model's [1m], past 200k, DESK_CONTEXT_WINDOW), the separate 1M-window row (unset, the 200k row's), a
-# single Stop block, the .handoffs/ exclude, /desk-update's one-time offer-1m of a 20% 1M row
-# and the -n name, and the SessionStart injection for clear and compact (fresh, unconsumed only),
+# single Stop block, the .handoffs/ exclude and the -n name, and the SessionStart injection for clear and compact (fresh, unconsumed only),
 # two sessions in one repo: a reserved name each, and each resuming its own handoff; and the
 # session's /rename name, recorded in the handoff and given back as a /rename line after /clear; and
 # worker mode (DS-1037): a mid-stage handoff at the handoff-threshold lever's value or the §2 rows;
@@ -196,29 +195,6 @@ printf '{"model":"opus[1m]"}\n' > "$HOME/.claude/settings.json"
 check "#745: and a chosen [1m] model too" '[ "$(win claude-opus-4-6 CLAUDE_CODE_DISABLE_1M_CONTEXT=1)" = 200k ]'
 rm -f "$HOME/.claude/settings.json"
 config '`45`'
-
-# ---- /desk-update offers to lower a 1M threshold of 45 to 20, once ----
-offer(){ out=$(python3 "$HOOK" offer-1m "$@" "$R/sub" 2>&1); rc=$?; }
-config '`45`'
-offer
-check "DS-199 AC2: unset under a 45 row is offered"       '[ $rc -eq 0 ] && [[ "$out" == "handoff at 45%"*"to 20"*"53%"* ]]'
-config '`45`' '`45`'
-offer
-check "DS-199 AC2: a 1M row at 45 is offered"             '[ $rc -eq 0 ] && [[ "$out" == "handoff at 45%"* ]]'
-config '`45`' '`20`'
-offer
-check "DS-199 AC2: a 1M row at 20 is not"                 '[ $rc -eq 1 ] && [ -z "$out" ]'
-config '`60`'
-offer
-check "DS-199 AC2: unset under a 60 row is not"           '[ $rc -eq 1 ] && [ -z "$out" ]'
-config '`45`'; before="$(cat "$DESK_CONFIG")"
-DESK_CONFIG="$T/missing.md" offer
-check "DS-199 AC2: no desk config: not offered"           '[ $rc -eq 1 ] && [ -z "$out" ]'
-offer --asked
-check "DS-199 AC2: --asked records it"                    '[ $rc -eq 0 ] && [ -f "$DESK_HOME/handoff/offered-1m-acme__demo.json" ]'
-offer
-check "DS-199 AC2: once asked, never offered again"       '[ $rc -eq 1 ] && [ -z "$out" ]'
-check "DS-199 AC2: and the config is unchanged"           '[ "$(cat "$DESK_CONFIG")" = "$before" ]'
 
 # ---- AC5: the row ----
 config '`10`'

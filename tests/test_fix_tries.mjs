@@ -1168,6 +1168,9 @@ t('DS-433 clean at the head reads clean', read433(pl(HEAD, marked(HEAD))).clean,
 t('DS-433 no payload is no answer', readVerdict({}, { handle: 'ben', clean: CLEAN }), null);
 t('DS-433 no verdict is a review worker\'s', JSON.stringify(read433(pl(HEAD))), JSON.stringify({ head: HEAD, clean: false, carried: null, why: 'no desk-review verdict is posted on it', settle: false, person: false, location: null }));
 t('DS-433 a stale verdict is too', `${read433(pl(HEAD, marked(OLD))).clean} ${read433(pl(HEAD, marked(OLD))).settle}`, 'false false');
+t('issue-1885 a stale clean verdict names the head it was posted for', read433(pl(HEAD, marked(OLD))).cleanAt, OLD);
+t('issue-1885 an unclean one for an older head names none', 'cleanAt' in read433(pl(HEAD, marked(OLD, 'p0=0 p1=1 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0'))), false);
+t('issue-1885 nor one carried to the head', 'cleanAt' in read433(pl(HEAD, marked(OLD)), { carry: () => true }), false);
 t('DS-433 someone else\'s clean verdict attests nothing', read433(pl(HEAD, marked(HEAD, CLEAN, 'mallory'))).clean, false);
 t('DS-433 the latest verdict counts: a dirty one after a clean one holds it', read433(pl(HEAD, marked(HEAD), marked(HEAD, 'p0=0 p1=1 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0'))).settle, true);
 t('DS-433 an uncarried P2 at the head is not clean', read433(pl(HEAD, marked(HEAD, 'p0=0 p1=0 p2=1 deferred=0 gaps=0 unrefuted=0 partial=0'))).clean, false);

@@ -2888,6 +2888,17 @@ t('DS-1049 AC2 a usage hold: amber, ending with the key that switches subscripti
 t('DS-1049 every worker this computer allows running: grey, nothing to do, and none of the budget\'s own words',
   `${greyIn(act1049, 'actb').join(' / ')} | ${notesIn(act1049, 'actb').length}`,
   'nothing started or merged for 3h 5m: every worker this computer allows is running. Nothing to do: new workers start as running ones finish. | 0');
+// DS-1064: a batch the person using this computer holds names that as its cause, since when, and the
+// command that lifts it, in its note and its LAST PASS cell.
+// Every overview after it reads this fixture too, so each test that wants it puts it and removes it.
+const put1064 = () => put1048('pua', 6010, hold1049('person', 'batch', { numbers: { floor: 1, used: 1, since: minsAgo(190) }, action: { text: 'turn person-use off on this computer', cmd: 'desk-env machine set person-use=off' } }));
+const rm1064 = () => { for (const d of [join(I.env.DESK_CONFIG_ROOT, 'repos'), join(I.env.DESK_HOME, 'repos'), join(I.env.HOME, '.desk-autopilot')]) rmSync(join(d, 'acme__pua'), { recursive: true, force: true }); };
+put1064();
+const pu1064 = Q.overview(Q.loadRepos(NOW).filter((r) => r.repo === 'pua'), { now: NOW, avail: 30 });
+rm1064();
+t('DS-1064 AC1 a batch held by person-use: a grey note naming it, since when, and the command that lifts it; LAST PASS says person-use',
+  `${greyIn(lines(pu1064), 'pua').join(' / ')} | ${notesIn(lines(pu1064), 'pua').length} | ${(rowOf(pu1064, 'pua') ?? '').slice(2).replace(/^\S+ +/, '').split(/ {2,}/)[0]}`,
+  `nothing started or merged for 3h 5m: you're using this computer since ${new Date(NOW - 190 * 60000).toTimeString().slice(0, 5)} (3h 10m), so its local cap is 1 and this batch's local workers fill it. Workers start once you step away. To start them now, run: desk-env machine set person-use=off | 0 | ▲ person-use 3h 5m`);
 // AC5: no note on any of these screens has a formula, a worktree path, a test command, a PID word, an
 // exit code or an internal word.
 const banned1049 = /\b(hold|share|room|gate|suite-bound)\b|standing batch|Stage 4|exit \d|\(exit|worktrees\/|--maxWorkers|tests\/run\.sh|\bpid\b|kill \d|\b(4242|4243|4244|4101|4102)\b|budget_usd|AUTOPILOT_USER_APPROVED|ceil\(| = \d|of the §3b cap|this pass/i;
@@ -3180,6 +3191,17 @@ L654 = await leversLine654({ line: WORKING654, age: 180 });
 t('DS-654 AC9 a page built 3 hours ago, the headline in the warning colour', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;180m● Levers page built 3h ago\x1b[39m')}`,
   '● Levers page built 3h ago │ the supervisor may be stopped │ Rebuild and open ↗ | true');
 t('DS-654 AC11 every state\'s link ends its underline', L654.raw.endsWith('\x1b[4mRebuild and open ↗\x1b[24m'), true);
+// DS-1064 AC2: beside a repo person-use holds, whose passes run, a stale page names no supervisor.
+{
+  put1064();
+  const levers = (names) => lines(Q.overview(Q.loadRepos(NOW).filter((r) => names.includes(r.repo)), { now: NOW, avail: 30 })).find((l) => /Levers page built/.test(l))?.trim();
+  t('DS-1064 AC2 with a repo held by person-use, a stale Levers page does not say the supervisor may be stopped; without one it still does',
+    [levers(['pua']), levers(['acta'])].join(' / '), '● Levers page built 3h ago │ Rebuild and open ↗ / ● Levers page built 3h ago │ the supervisor may be stopped │ Rebuild and open ↗');
+  const leversJ = (names) => Q.homeJson(Q.loadRepos(NOW).filter((r) => names.includes(r.repo)), { now: NOW, avail: 30 }).levers.text;
+  t('DS-1064 AC2 home --json\'s levers.text says the same as the line home shows',
+    [leversJ(['pua']), leversJ(['acta'])].join(' / '), '● Levers page built 3h ago │ Rebuild and open / ● Levers page built 3h ago │ the supervisor may be stopped │ Rebuild and open');
+  rm1064();
+}
 L654 = await leversLine654({ line: WORKING654, age: 180, failed: FAILED654 });
 t('DS-654 AC10 a last build that failed, the headline in red', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;210m● Levers couldn\'t update\x1b[39m')}`,
   `● Levers couldn't update │ ${WHERE} │ Open the last good page ↗ | true`);

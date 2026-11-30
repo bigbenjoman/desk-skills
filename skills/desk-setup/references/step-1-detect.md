@@ -53,7 +53,7 @@ find "$(git rev-parse --git-common-dir)/hooks" -type f ! -name '*.sample' -print
 find .githooks scripts/desk .github/workflows/desk-gate.yml -maxdepth 1 -type f -print 2>/dev/null   # templates already committed?
 # §4 environments: names only, never values
 find . -maxdepth 3 -name node_modules -prune -o -name '.env*' -type f -print | sort
-grep -hoE '^[A-Z0-9_]*(DATABASE|DB|POSTGRES|PG)[A-Z0-9_]*=' $(find . -maxdepth 3 -name node_modules -prune -o -name '.env*' -type f -print) 2>/dev/null | sort -u   # variable names only
+node ~/.claude/desk/bin/cloud-env.mjs names $(find . -maxdepth 3 -name node_modules -prune -o -name '.env*' -type f -print) 2>/dev/null | grep -E '^[A-Z0-9_]*(DATABASE|DB|POSTGRES|PG)[A-Z0-9_]*$'   # variable names only
 # §4 other work ids and merge holds
 git branch -r --sort=-committerdate --format='%(refname:short)' | head -50
 find . -maxdepth 2 -type d \( -name .belmont -o -name .planning -o -name .plans \) -print   # planning tools that mint their own ids
@@ -543,10 +543,8 @@ How to turn what you find into rows:
   window, the `desk-handoff.py` hook (registered by `install.sh`) has it finish its step and write
   `.handoffs/<yyyy-mm-dd>[-n].md`, and the session after `/clear` or a compaction picks that up on
   its own. A whole number from `1` to `99`, or `0` to turn it off for this repo.
-- **Handoff at context % on a 1M window.** Propose `20`, with one line of why: replaying 71
-  orchestrator sessions, a fresh start at about 200k tokens saved 53% of the tokens re-read each
-  turn, against 10% at 45% of a 1M window (450k). A whole number from `1` to `99`, `0` to turn it off
-  on 1M windows only, or empty to take the row above's value. Later, `node
+- **Handoff at context % on a 1M window.** Propose `45`, the same as the row above. A whole number
+  from `1` to `99`, `0` to turn it off on 1M windows only, or empty to take the row above's value. Later, `node
   ~/.claude/desk/bin/handoff-report.mjs` measures the thresholds sessions ran under and names the
   cheapest within guardrails for either row.
 - **Design canvases directory.** Propose `docs/design/`, or the directory the repo already commits
