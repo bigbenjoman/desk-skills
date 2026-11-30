@@ -1003,6 +1003,7 @@ import {
   humanReviewed,
   latestReview,
   mergePark,
+  mergedOnly,
   movedByBase,
   parseVerdict,
   personHold,
@@ -5949,7 +5950,9 @@ function spawnCloud(t, pick) {
     ...(cloudEnvRow ? { env: cloudEnvRow.name } : {}), ...(!f && cloudEnvRow && needs?.browser ? { shots } : {}) })}`, ...fixStarted(t));
   if (!t.spawned_at) q('set', t.key, `spawned_at=${started}`);
   refreshDelivered(t, refreshed);
-  report.spawned.push(`${t.key} in a cloud session on ${who}: ${s.url}${f ? ` (${tryLabel(f)} on PR #${f.pr}, its own session gone${relayLabel(relay)})` : ''}${refreshed.line}`);
+  // Cloud sessions never take the fallback (repoLogin's `fallback: false`), so the line says why.
+  const stays = ON_FALLBACK && !sameLogin(login, FALLBACK_LOGIN) ? `, the subscription's account: cloud sessions stay on it and do not take fallback login ${FALLBACK_LOGIN.name}` : '';
+  report.spawned.push(`${t.key} in a cloud session on ${who}${stays}: ${s.url}${f ? ` (${tryLabel(f)} on PR #${f.pr}, its own session gone${relayLabel(relay)})` : ''}${refreshed.line}`);
   cloudSpawned += 1;
   runningKeys.add(t.key);
   cloudKeys.add(t.key);
@@ -7998,6 +8001,8 @@ const baseMoves = (t, head) => {
     carry: (sha, body) => fetched() && reviewCarries({ reuse: reviewReuse, from: sha, head, base: `origin/${DEFAULT_BRANCH}`, body, git }),
     scope: (sha, body) => reviewReuse && fetched() && reviewScope({ reuse: reviewReuse, from: sha, head, base: `origin/${DEFAULT_BRANCH}`, body, git }),
     baseMerge: (from) => fetched() && movedByBase({ from, head, base: `origin/${DEFAULT_BRANCH}`, git }),
+    // Whether merges from the base alone moved the head since `from`, with no commit of its own.
+    mergedOnly: (from) => fetched() && mergedOnly({ from, head, base: `origin/${DEFAULT_BRANCH}`, git }),
     // The base's name when it has commits the head lacks; null when the head has them or git cannot say.
     behind: () => {
       if (!fetched()) return null;
@@ -8489,6 +8494,9 @@ function fixReads(t, s, dirty, dirtyFiles) {
       if (r.error) out.push(`fix tries: PR #${n} (${t.key}): its review's inline comments could not be read (${r.error}), so only its body's findings count`);
       return r.comments;
     },
+    // The verdict at the head, read whatever waits on it, and recorded nowhere: what tells a head that merges
+    // from the base alone moved since its last clean verdict, with no §4 Local review or merge grant too.
+    verdict: (payload, carry, scope) => readVerdict(payload, { handle: verdictHandle(t, n, conflictHandle), clean: E.configValue('clean-verdict'), carry, scope, cloudHead: cloudHead(t) }),
     atHead: (payload, carry, scope) => {
       if (!localReviewSet(E.configValue('local-review')) || !E.mergeGrant(queue()).by) return null;
       const r = readVerdict(payload, { handle: verdictHandle(t, n, conflictHandle), clean: E.configValue('clean-verdict'), carry, scope, cloudHead: cloudHead(t) });
