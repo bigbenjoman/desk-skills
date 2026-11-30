@@ -23,7 +23,7 @@ import { parseBudget } from '../desk-env.mjs';
 import { keysOf } from '../desk-q-model.mjs';
 import { borrowPlan, machineBudget, repoBudget } from '../borrow.mjs';
 import { memBudget } from '../mem-lease.mjs';
-import { say, usageHeldText, toResume, toHandoff, frontFirst } from './shared.mjs';
+import { readyToStart, say, usageHeldText, toResume, toHandoff, frontFirst } from './shared.mjs';
 
 const stall = (line) => ({ type: 'stall', line });
 
@@ -97,7 +97,7 @@ export function* decideEligibility(s) {
 
   const eligibleBase = [];
   for (const r of all) {
-    if (r.state === 'triaged' && (r.open_questions ?? 0) === 0 && !inCycle(r) && !(yield { type: 'collides', key: r.key })) eligibleBase.push(r);
+    if (readyToStart(r) && !(yield { type: 'collides', key: r.key })) eligibleBase.push(r);
   }
   const cycleWaits = all.filter((r) => r.state === 'triaged' && inCycle(r));
   if (cycleWaits.length) yield say(null, 'stalled', `not spawning ${cycleWaits.map((r) => `${r.key} (linked in Jira as blocked by ${keysOf(r.cycle_link).join(', ')}, which ${keysOf(r.cycle_link).length === 1 ? 'is' : 'are'} held behind it)`).join(', ')}: which comes first is asked in needs-you`);

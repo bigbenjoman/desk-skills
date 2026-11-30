@@ -46,7 +46,7 @@ const READS = {
   'open-pr': '', 'suite-wait': null, 'build-park': null, 'merge-park': null, shots: [], 'same-pairs': [], cells: null, 'open-question': null,
   'settle-links': [], 'live-read': null, 'clears-when': { kind: 'none' }, register: { inputs: {}, status: 'new' }, recommends: null,
   'refuse-lease': false, lifted: false, 'exit-code': null, uncommitted: null, approval: { approve: null, missing: null }, 'pr-owner': null,
-  'pr-verdict': null, 'park-file': null, progress: PROGRESS, 'pr-conflict': null, 'move-login': null,
+  'pr-verdict': null, 'park-file': null, progress: PROGRESS, 'pr-conflict': null, 'move-login': null, 'step-label': null,
 };
 const WRITES = ['set', 'report', 'cloud', 'note', 'finding', 'hold', 'kill', 'park', 'upload', 'worker-head', 'done', 'park-links', 'keep-links', 'decisions', 'handoff', 'fail', 'keep-holds', 'usage-hold'];
 function drive(decide, s, answers = {}) {
@@ -527,7 +527,7 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const as = advance(s, { 'settle-links': [{ why: 'no grant', link: null }] });
   t('a park\'s question carries the links not made', as.find((a) => a.type === 'park')?.question, 'which colour?. Issue links not made: no grant');
   t('its reads and writes run in the pass\'s order', j(types(as).slice(types(as).indexOf('worker-head'))),
-    '["worker-head","settle-links","park","set","live-read","clears-when","register","recommends","approval","park-file","set","early-answer","keep-links","decisions","report"]');
+    '["worker-head","settle-links","step-label","park","set","live-read","clears-when","register","recommends","approval","park-file","set","early-answer","keep-links","decisions","report"]');
   t('#775 the text a park awaits approval of is read for the question the worker parked on', j(as.find((a) => a.type === 'approval')), j({ type: 'approval', key: 'Q-1', question: 'which colour?' }));
   t('and it is reported parked', j(lines(as, 'parked')), j(['Q-1: which colour?. Issue links not made: no grant']));
   const off = advance(s, { register: { inputs: {}, status: 'put_off', entry: { at: '2026-11-01T00:00:00Z' } } });
@@ -717,6 +717,22 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('issue-1592 AC1 and its payload reads as a finding', JSON.parse(pf[0].raw).evidence.includes('/state/logs/B.log'), true);
   const again = advance(snap(ticket('B', { stage: '3/9', log_bytes: 0, usage_unrecognised: 1 }), logOf('B', '', [said('working'), odd]), { sessions: [{ sessionId: 'sid-B', pid: 7 }] }));
   t('issue-1592 AC1 one already counted is not raised again', again.some((a) => a.type === 'finding'), false);
+}
+
+// A park naming a command desk runs (step-label.mjs) parks as its label, its old label kept beside it.
+{
+  const PARK = 'AUTOPILOT_PARK: run `bash tests/run.sh` on the host, then requeue me';
+  const log = () => logOf('SL', PARK, [said(PARK), RESULT]);
+  const LABEL = { kind: 'host', was: 'question', cmd: 'bash tests/run.sh', row: 'Unit tests', id: 'd1' };
+  const asked = [];
+  const host = advance(snap(ticket('SL'), log()), { 'step-label': (a) => { asked.push(a.question); return LABEL; } });
+  t('the harvest asks for the park\'s label with the worker\'s own words', j(asked), j(['run `bash tests/run.sh` on the host, then requeue me']));
+  t('AC1 a park naming a host command parks as host', host.find((a) => a.type === 'park')?.kind, 'host');
+  t('AC1 its old label and the decision an undo names are kept beside it', sets(host).find((f) => f.startsWith('park.relabel=')),
+    `park.relabel=${j({ id: 'd1', was: 'question' })}`);
+  const plain = advance(snap(ticket('SL'), log()));
+  t('AC3 a park naming nothing keeps its own kind and gets no relabel',
+    j([plain.find((a) => a.type === 'park')?.kind ?? null, sets(plain).some((f) => f.startsWith('park.relabel='))]), j([null, false]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
