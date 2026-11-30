@@ -34,7 +34,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { lockfileManager } from './test-scope.mjs';
-import { CLOUD_ENV_VAR, CLOUD_MARKETPLACE_DIR, CLOUD_REVIEW_PLUGIN, deskReviewEnabled, deskReviewSettings, selfReviewOff } from './cloud-worker.mjs';
+import { CLOUD_ENV_VAR, CLOUD_MARKETPLACE_DIR, DOCKER_START, CLOUD_REVIEW_PLUGIN, deskReviewEnabled, deskReviewSettings, selfReviewOff } from './cloud-worker.mjs';
 
 export const REGISTRY_MIRROR = 'https://mirror.gcr.io';
 export const SMOKE_FILE = '.desk-cloud-smoke.json';
@@ -134,7 +134,23 @@ const inDir = (dir, cmd) => (dir === '.' ? cmd : `cd ${q(dir)} && ${cmd}`);
 // The install commands for one pin, each a shell string.
 function installOf({ tool, version }) {
   if (tool === 'node') {
-    return `case "$(node -v 2>/dev/null)" in v${version}|v${version}.*) echo "node $(node -v) already here" ;; *) npm install -g n >/dev/null && n ${q(version)} && hash -r ;; esac`;
+    // n installs under $N_PREFIX/bin, which a later session's PATH may reach only after an image's own
+    // node (issue-1909). So the step links the pinned binaries over every earlier one this PATH finds,
+    // and puts that directory first in ~/.bashrc for a session whose PATH holds one the setup run did not.
+    const pinned = `v${version}|v${version}.*`;
+    return [
+      'nbin="${N_PREFIX:-/usr/local}/bin"',
+      `case "$(node -v 2>/dev/null)" in ${pinned}) echo "node $(node -v) already here" ;; *) { npm install -g n >/dev/null && n ${q(version)}; } || exit 1 ;; esac`,
+      `case "$("$nbin/node" -v 2>/dev/null)" in ${pinned})`,
+      '  for t in node npm npx corepack; do',
+      '    [ -e "$nbin/$t" ] || continue',
+      '    type -ap "$t" | while IFS= read -r b; do [ "$b" -ef "$nbin/$t" ] || ln -sf "$nbin/$t" "$b"; done',
+      '  done',
+      `  grep -qs '# desk: pinned node' ~/.bashrc || printf 'export PATH="%s:$PATH" # desk: pinned node\\n' "$nbin" >> ~/.bashrc ;;`,
+      'esac',
+      'hash -r',
+      `case "$(node -v 2>/dev/null)" in ${pinned}) echo "node $(node -v) is first on PATH at $(command -v node)" ;; *) echo "node on PATH is $(node -v 2>/dev/null) at $(command -v node), not ${version}" >&2; exit 1 ;; esac`,
+    ].join('\n');
   }
   if (tool === 'bun') {
     const tag = version === 'latest' ? '' : ` -s ${q(`bun-v${version}`)}`;
@@ -360,7 +376,7 @@ export function smokeChecks(rows, toolchain = []) {
   const out = [{ name: 'environment', how: 'Say which directory the checkout is in, and confirm the setup script ran: its "desk setup:" lines, or that it printed none. Name any variable the dev server needs that is unset.' }];
   out.push({ name: 'toolchain', how: toolchain.length ? `Check these versions answer: ${toolchain.map((t) => `${t.tool} ${t.version}`).join(', ')}.` : 'Report node, python and bun versions present; nothing is pinned.' });
   const r = Object.fromEntries(Object.entries(rows ?? {}).map(([k, v]) => [k, list(v)]));
-  if (r.services?.length) out.push({ name: 'services', how: `Start these compose services and check each answers on its port: ${code(r.services)}.` });
+  if (r.services?.length) out.push({ name: 'services', how: `${DOCKER_START} Then start these compose services and check each answers on its port: ${code(r.services)}.` });
   if (r.migrate?.length) out.push({ name: 'migrate', how: `Run ${code(r.migrate)}.` });
   if (r.seed?.length) out.push({ name: 'seed', how: `Run ${code(r.seed)}.` });
   if (r.dev?.length) out.push({ name: 'dev-server', how: `Start ${code(r.dev)} (an item \`dir: cmd\` runs cmd in dir), and check it answers an HTTP request; stop it after the browser test.` });
