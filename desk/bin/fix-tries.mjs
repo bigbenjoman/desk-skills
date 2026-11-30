@@ -300,14 +300,16 @@ export function hostFull({ disk = null, harm = [] } = {}) {
 // The one line a pass says for the fix tries it held while the host is full (`prs`: '#n (KEY)' each).
 export const frozenLine = (prs, why) => `fix tries: none started or spent this pass, since ${why}: ${prs.join(', ')} ${prs.length === 1 ? 'waits' : 'wait'} with ${prs.length === 1 ? 'its try' : 'their tries'} unspent, and fix tries resume on the first pass with space back`;
 // The spells the host was full, as the pass keeps them from pass to pass: [{ from, to (null while it
-// holds), why }], the newest HOST_SPELLS_KEPT. `full` is hostFull's answer now. -> the spells, the
-// same array where nothing changed.
+// holds), why }], the newest HOST_SPELLS_KEPT. `full` is hostFull's answer now; `since`, where the
+// condition records its own start (the batch's base_red.since), opens the spell then. The pass keeps the
+// red base's spells the same way, so a try is given back after the base is green again. -> the spells,
+// the same array where nothing changed.
 const HOST_SPELLS_KEPT = 10;
-export function hostSpells(was, full, now) {
+export function hostSpells(was, full, now, since = null) {
   const spells = Array.isArray(was) ? was : [];
   const open = spells.at(-1)?.to === null ? spells.at(-1) : null;
   if (full && open) return spells;
-  if (full) return [...spells, { from: now, to: null, why: full }].slice(-HOST_SPELLS_KEPT);
+  if (full) return [...spells, { from: since ?? now, to: null, why: full }].slice(-HOST_SPELLS_KEPT);
   if (open) return [...spells.slice(0, -1), { ...open, to: now }];
   return spells;
 }
@@ -316,13 +318,15 @@ export function hostSpells(was, full, now) {
 // cap (ownCount). The conditions (`spells`: [{ cond, from, to (null while it holds) }]) are a red base
 // ('base red', the batch's or the ticket's own base_red hold), an outside reviewer down
 // ('reviewer outage', gate-reviewer.mjs outages) and a full disk or /tmp ('disk full', hostSpells). A
-// try failed when the PR still needs a fix (`needsFix`) and the try is over: another try came after it,
-// or its worker finished. It is given back when its run, from its `at` to that end, overlaps a spell of
-// a condition that could fail it: a red base fails a red-checks try, a reviewer down a review or
-// feedback try, a full disk any try. A stuck ticket is the person's, so nothing is given back on it, and
-// at most REFUNDS_MAX tries a ticket are, so a base red for days does not buy endless tries.
+// try failed when its worker finished and the PR still needed a fix: another try came after it, or, for
+// the last, the PR needs one now (`needsFix`). It is given back when its run, from its `at` to its
+// worker's finish (`finished` on the try, stamped by withFinish when the next try is written, else the
+// ticket's `fix` for the last), overlaps a spell of a condition that could fail it: a red base fails a
+// red-checks try, a reviewer down a review or feedback try, a full disk any try. A try with no finish
+// recorded is not given back. A stuck ticket is the person's, so nothing is given back on it, and at
+// most REFUNDS_MAX tries a ticket are, so a base red for days does not buy endless tries.
 // -> [{ index (in fix_tries), cond, spell }]
-export const REFUNDS_MAX = FIX_TRIES_MAX;
+const REFUNDS_MAX = FIX_TRIES_MAX;
 const FAILS = {
   'base red': (kind) => !kind || kind === 'checks',
   'reviewer outage': (kind) => kind === 'review' || kind === 'feedback',
@@ -331,15 +335,17 @@ const FAILS = {
 const ms = (iso) => Date.parse(iso ?? '');
 export function refundsFor(t, spells, { now, needsFix }) {
   const done = t?.fix_tries ?? [];
-  if (t?.stuck || !needsFix || !done.length) return [];
-  const own = t.base_red?.checks?.length && t.base_red.since ? [{ cond: 'base red', from: t.base_red.since, to: null }] : [];
+  if (t?.stuck || !done.length) return [];
+  // The ticket's own red base counts only while it holds the ticket's tries (failure-class.mjs keptHold).
+  const own = t.base_red?.held === true && t.base_red.checks?.length && t.base_red.since ? [{ cond: 'base red', from: t.base_red.since, to: null }] : [];
   const all = [...(spells ?? []), ...own].filter((p) => FAILS[p.cond] && Number.isFinite(ms(p.from)));
   let left = REFUNDS_MAX - done.filter((x) => x.refunded).length;
   const out = [];
   done.forEach((x, i) => {
     if (left <= 0 || ownCount(x) || !Number.isFinite(ms(x.at))) return;
     const last = i === done.length - 1;
-    const end = !last ? ms(done[i + 1].at) : workerFinished(t.fix) && t.fix.at === x.at ? ms(t.fix.finished) : NaN;
+    if (last && !needsFix) return;
+    const end = x.finished ? ms(x.finished) : last && workerFinished(t.fix) && t.fix.at === x.at ? ms(t.fix.finished) : NaN;
     if (!Number.isFinite(end)) return;
     const spell = all.find((p) => FAILS[p.cond](x.kind) && ms(p.from) < end && (p.to == null ? now : ms(p.to)) > ms(x.at));
     if (!spell) return;
@@ -348,9 +354,20 @@ export function refundsFor(t, spells, { now, needsFix }) {
   });
   return out;
 }
-// Whether a PR still needs a fix: open and in conflict, or red on its gate.
+// Whether a PR still needs a fix: open and in conflict, red on its gate, or with changes requested.
 export const needsFixNow = (s, gate) => s?.state === 'OPEN' && !!s.head
-  && (prInConflict(s) || evaluateGate(s.checks ?? [], { required: gate?.required ?? [], advisory: gate?.advisory ?? [] }).state === 'fail');
+  && (prInConflict(s) || s.reviewDecision === 'CHANGES_REQUESTED'
+    || evaluateGate(s.checks ?? [], { required: gate?.required ?? [], advisory: gate?.advisory ?? [] }).state === 'fail');
+// The tries with the last one's worker finish stamped on it (`finished`), from the ticket's `fix`, before
+// the next try is appended, so refundsFor reads that try's run and not the wait for the next one.
+export function withFinish(done, fix) {
+  const tries = done ?? [];
+  const i = tries.length - 1;
+  if (i < 0 || tries[i].finished || !workerFinished(fix) || fix.at !== tries[i].at) return tries;
+  return [...tries.slice(0, i), { ...tries[i], finished: fix.finished }];
+}
+// The why of the disk-full spell a pass kept as still open (hostSpells), or null.
+export const heldSpell = (spells) => (Array.isArray(spells) && spells.at(-1)?.to === null ? spells.at(-1).why ?? null : null);
 // A review fix counts its tries per finding: each finding or gap a review lists gets FIX_TRIES_MAX
 // review fix tries of its own (itemTries), so tries of any other kind, and review tries that quoted
 // other findings, leave a new finding all of them. A review fix try that recorded nothing it quoted

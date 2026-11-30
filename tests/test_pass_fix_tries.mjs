@@ -3,7 +3,7 @@
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideFixTries, decideOutage, decideRefunds, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { reviewerGated } from '../desk/bin/pass/shared.mjs';
-import { parseOperatorChecks, confirmMergeable, outageRerunsMax, hostFull, frozenLine, hostSpells } from '../desk/bin/fix-tries.mjs';
+import { parseOperatorChecks, confirmMergeable, outageRerunsMax, hostFull, frozenLine, hostSpells, withFinish, heldSpell } from '../desk/bin/fix-tries.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -618,6 +618,10 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1919 AC1 space back closes it, and fix tries resume', j(closed), j([{ from: '2026-11-30T10:00:00Z', to: '2026-11-30T10:20:00Z', why: 'the disk is full' }]));
   t('issue-1919 AC1 with space, nothing changes', hostSpells(closed, null, '2026-11-30T10:30:00Z') === closed, true);
   t('issue-1919 AC1 only the newest spells are kept', hostSpells(Array.from({ length: 10 }, (_, i) => ({ from: String(i), to: String(i) })), 'full', 'now').map((x) => x.from).join(), '1,2,3,4,5,6,7,8,9,now');
+  t('issue-1919 AC2 a red base\'s spell opens when the base went red, and is kept once it is green', j(hostSpells(hostSpells([], 'base red', '2026-11-30T10:10:00Z', '2026-11-30T09:00:00Z'), null, '2026-11-30T10:20:00Z')), j([{ from: '2026-11-30T09:00:00Z', to: '2026-11-30T10:20:00Z', why: 'base red' }]));
+  // A try decided before this pass reads the disk (a Stage 7 resume's) reads the spell the last pass kept.
+  t('issue-1919 AC1 a spell kept open reads as still full', heldSpell(opened), 'the disk is full');
+  t('issue-1919 AC1 a closed or missing one does not', j([heldSpell(closed), heldSpell(undefined), heldSpell([])]), j([null, null, null]));
 }
 
 // issue-1919 AC2: a fix try that failed while the base was red, an outside reviewer was down or the disk
@@ -625,7 +629,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
 {
   const at = (hm) => `2026-11-30T${hm}:00.000Z`;
   const NOW = Date.parse(at('12:00'));
-  const tries2 = (kind = 'checks') => [{ try: 1, head: 'b'.repeat(40), kind, what: 'red: Lint', at: at('10:00') }, { try: 2, head: 'c'.repeat(40), kind, what: 'red: Lint', at: at('11:00') }];
+  const tries2 = (kind = 'checks') => [{ try: 1, head: 'b'.repeat(40), kind, what: 'red: Lint', at: at('10:00'), finished: at('10:40') }, { try: 2, head: 'c'.repeat(40), kind, what: 'red: Lint', at: at('11:00') }];
   const spent = (o = {}) => tk({ fix_tries: tries2(o.kind), fix: { kind: o.kind ?? 'checks', try: 2, of: 2, at: at('11:00'), finished: at('11:30') }, ...o.t });
   const refunds = (prs, spells, o = {}) => {
     const report = { failed: [] };
@@ -652,17 +656,31 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1919 AC2 its line names that reviewer and the outage', lines(reviewOut)[1].includes('it failed while agent-pullbot was down (2026-11-30 09:00 to 2026-11-30 11:15 UTC)'), true);
   t('issue-1919 AC2 a reviewer down gives back no red-checks try', given(refunds([[spent(), redPr()]], [OUT])).length, 0);
   t('issue-1919 AC2 a red base gives back no conflict try', given(refunds([[spent({ kind: 'conflict' }), redPr()]], [BASE])).length, 0);
-  const DISK = { cond: 'disk full', from: at('10:50'), to: at('11:10') };
+  const DISK = { cond: 'disk full', from: at('10:30'), to: at('11:10') };
   const disk = refunds([[spent({ kind: 'conflict' }), redPr()]], [DISK]);
   t('issue-1919 AC2 a full disk gives back any try that overlapped it', j(given(disk)), j(['1 disk full', '2 disk full']));
-  t('issue-1919 AC2 its line names the disk', lines(disk)[0].includes('it failed while the disk or /tmp was full (2026-11-30 10:50 to 2026-11-30 11:10 UTC)'), true);
-  t('issue-1919 AC2 the ticket\'s own base red hold counts', j(given(refunds([[spent({ t: { base_red: { checks: ['Lint'], since: at('11:10'), head: HEAD } } }), redPr()]], []))), j(['2 base red']));
+  t('issue-1919 AC2 its line names the disk', lines(disk)[0].includes('it failed while the disk or /tmp was full (2026-11-30 10:30 to 2026-11-30 11:10 UTC)'), true);
+  t('issue-1919 AC2 the ticket\'s own base red hold counts', j(given(refunds([[spent({ t: { base_red: { checks: ['Lint'], since: at('11:10'), head: HEAD, held: true } } }), redPr()]], []))), j(['2 base red']));
+  t('issue-1919 AC2 but not a base red record that holds nothing, the PR red on its own checks', given(refunds([[spent({ t: { base_red: { checks: ['Lint'], since: at('11:10'), head: HEAD, held: false } } }), redPr()]], [])).length, 0);
+  // A try's run ends when its worker finished, not when the next try was written.
+  const GAP = { cond: 'disk full', from: at('10:45'), to: at('10:55') };
+  t('issue-1919 AC2 a spell between a try\'s finish and the next try gives nothing back', given(refunds([[spent(), redPr()]], [GAP])).length, 0);
+  const unstamped = tk({ fix_tries: tries2().map(({ finished: _f, ...x }) => x), fix: { kind: 'checks', try: 2, of: 2, at: at('11:00'), finished: at('11:30') } });
+  t('issue-1919 AC2 a try with no finish recorded is not given back', j(given(refunds([[unstamped, redPr()]], [BASE]))), j(['2 base red']));
+  // A review try's PR may be green: a later try shows the try failed, and changes requested the last one.
+  const greenReview = (o = {}) => pr([ok('tests')], o);
+  t('issue-1919 AC2 a review try followed by another is given back on a green PR', j(given(refunds([[spent({ kind: 'review' }), greenReview()]], [OUT]))), j(['1 reviewer outage']));
+  t('issue-1919 AC2 the last one too where changes are requested', j(given(refunds([[spent({ kind: 'review' }), greenReview({ reviewDecision: 'CHANGES_REQUESTED' })]], [OUT]))), j(['1 reviewer outage', '2 reviewer outage']));
+  // withFinish stamps the last try's finish from the ticket's fix before the next try is written.
+  const two = tries2().map(({ finished: _f, ...x }) => x);
+  t('issue-1919 AC2 the next try stamps the last one\'s finish', withFinish(two, { at: at('11:00'), finished: at('11:30') }).at(-1).finished, at('11:30'));
+  t('issue-1919 AC2 not from a fix still running, or another try\'s', j([withFinish(two, { at: at('11:00') }) === two, withFinish(two, { at: at('10:00'), finished: at('10:40') }) === two, withFinish(two, { at: at('11:00'), finished: at('11:30'), no_worker: true }) === two]), j([true, true, true]));
   // What is not given back.
   t('issue-1919 AC2 a spell over before the try began gives nothing back', given(refunds([[spent(), redPr()]], [{ cond: 'disk full', from: at('08:00'), to: at('09:00') }])).length, 0);
   t('issue-1919 AC2 nor one that began after it ended', given(refunds([[spent(), redPr()]], [{ cond: 'disk full', from: at('11:45'), to: null }])).length, 0);
   t('issue-1919 AC2 a try still running is not failed, so it is not given back', j(given(refunds([[spent({ t: { fix: { kind: 'checks', try: 2, at: at('11:00') } } }), redPr()]], [BASE]))), j(['1 base red']));
   t('issue-1919 AC2 a stuck ticket stays the person\'s: nothing is given back', refunds([[spent({ t: { stuck: { why: 'still red after 2 fix tries' } } }), redPr()]], [BASE]).length, 0);
-  t('issue-1919 AC2 a PR now green needs no try: nothing is given back', refunds([[spent(), pr([ok('tests')])]], [BASE]).length, 0);
+  t('issue-1919 AC2 a PR now green needs no try: its last try is not given back', j(given(refunds([[spent(), pr([ok('tests')])]], [BASE]))), j(['1 base red']));
   const already = tk({ fix_tries: [...tries2().map((x) => ({ ...x, refunded: at('11:59'), refunded_why: 'base red' })), { try: 1, head: 'd'.repeat(40), kind: 'checks', at: at('11:40') }, { try: 2, head: 'e'.repeat(40), kind: 'checks', at: at('11:50') }] });
   t('issue-1919 AC2 at most two tries a ticket are given back, so a long red base buys no endless tries', refunds([[already, redPr()]], [BASE]).length, 0);
   const dry = refunds([[spent(), redPr()]], [BASE], { dry: true });
