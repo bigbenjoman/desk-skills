@@ -153,9 +153,9 @@ t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
   t('a ticket not done is no mergeability wait', j(waitsOf({ ...draft('E', 'UNKNOWN'), state: 'running' })), '{}');
 }
 
-// issue-1934: before NO MERGE ANSWER is said, GitHub is read again; an answer ends the wait unsaid.
+// Before NO MERGE ANSWER is said, GitHub is read again; an answer ends the wait unsaid.
 {
-  const answer = (mergeable, mergeState) => ({ mergeable, mergeState, head: HEAD });
+  const answer = (mergeable, mergeState) => ({ mergeable, mergeState });
   const r = ready('R', 'UNKNOWN');
   pass([r], 0);
   t('issue-1934 no re-read is asked for before the deadline', mergeRecheck(r, at(2 * LIMIT - 1)), null);

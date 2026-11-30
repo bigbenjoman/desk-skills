@@ -21,7 +21,7 @@
 //                 is said here. It ends once GitHub answers or the PR closes. A wait about to be said,
 //                 or said already, is read again from GitHub first (`mergeAnswers`, mergeRecheck): a
 //                 PR GitHub now reads MERGEABLE or CONFLICTING (or DIRTY) ends it, unsaid, as the
-//                 pass's own read of the PR can be an UNKNOWN GitHub has answered since (issue-1934).
+//                 pass's own read of the PR can be an UNKNOWN GitHub has answered since.
 //   handoff       a ticket handed off between sessions whose next session has not started: it starts
 //                 at the pass that first sees the handoff pending, and ends once the session starts.
 //                 While every slot it could use is held (`held_by`, the tickets holding them) it has no
@@ -46,13 +46,14 @@
 // left for want of a slot), collisionHeld ({ <key>: [{ file, with }] } for each pending handoff a
 // running ticket's files hold back), handoffRequeue (config §3b "Requeue an unstarted handoff" on; unset
 // is off), handoffHolds ({ <key>: why } for each pending handoff a memory, usage, lock or maintenance hold
-// keeps this pass), mergeAnswers ({ <key>: { mergeable, mergeState, head } }, GitHub's answer read again
+// keeps this pass), mergeAnswers ({ <key>: { mergeable, mergeState } }, GitHub's answer read again
 // this pass for each ticket mergeRecheck names; a read that failed is left out) }. The actions are the shared `set` and `report` (pass/shared.mjs), and `requeue`.
 import { set, say, SUITE_WAIT_CEILING_MS } from './shared.mjs';
 import { toHandoff } from './eligibility.mjs';
 import { prStatusOf, slotWaitWords, collisionWaitWords } from '../batch-state.mjs';
 import { UNKNOWN_LIMIT_MS, unknownSpell, freshMergeRef } from '../undraft.mjs';
 import { mergeWords } from '../base-red.mjs';
+import { prInConflict } from '../fix-tries.mjs';
 
 const MIN = 60 * 1000;
 // How long each wait may last before it escalates, and where to: the person, or a requeue. A PR with no
@@ -110,9 +111,8 @@ export function waitsOf(t, at, heldBy = null, collision = null, answer = null) {
 }
 
 // Whether GitHub has answered whether a PR conflicts with its base, from its status or a read of it
-// ({ mergeable, mergeState }): MERGEABLE or CONFLICTING, or a DIRTY merge state (fix-tries.mjs
-// prInConflict). A PR that is MERGEABLE with checks still running waits on those checks, not on this.
-const answered = (r) => ['MERGEABLE', 'CONFLICTING'].includes(r?.mergeable) || r?.mergeState === 'DIRTY';
+// ({ mergeable, mergeState }). A PR that is MERGEABLE with checks still running waits on those checks.
+const answered = (r) => r?.mergeable === 'MERGEABLE' || prInConflict(r);
 
 // The PR whose mergeability pass.mjs reads again for ticket `t` before this sweep at `at`: one whose
 // mergeability wait the sweep would say this pass (escalated now or before), or null.

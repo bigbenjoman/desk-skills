@@ -9443,13 +9443,14 @@ const handoffHoldOf = (key) => (held === PACE_HELD && spawnable.some((r) => r.ke
     : USAGE_HOLD || usageStop ? 'a usage limit holds every spawn and resume'
     : lowMemory || memStop ? 'available memory holds new workers'
     : handoffMemHeld.get(key) ?? (repoUnlocked ? repoLine : lockQueueHeld.includes(key) ? 'the test-lock queue holds it for the next pass' : null));
-// GitHub's mergeability answer for PR n read again now, { mergeable, mergeState, head }, or null where
-// the read fails: a mergeability wait about to be said, or said already, is read again first, as this
+// GitHub's mergeability answer for PR n read again now, { mergeable, mergeState }, or null where the
+// read fails: a mergeability wait about to be said, or said already, is read again first, as this
 // pass's read of the PR can be an UNKNOWN GitHub has answered since (pass/deadlines.mjs mergeRecheck).
+// Fresh, as the PR status step's read of the same fields is kept for the pass (PR_READS).
 function readMergeAnswer(n) {
   let v;
-  try { v = JSON.parse(sh('gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'mergeable,mergeStateStatus,headRefOid'], { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return null; }
-  return v && typeof v === 'object' ? { mergeable: v.mergeable ?? null, mergeState: v.mergeStateStatus ?? null, head: v.headRefOid ?? null } : null;
+  try { v = JSON.parse(sh('gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'mergeable,mergeStateStatus'], { tolerant: true, fresh: true, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return null; }
+  return v && typeof v === 'object' ? { mergeable: v.mergeable ?? null, mergeState: v.mergeStateStatus ?? null } : null;
 }
 runPhase({
   name: 'deadlines',
