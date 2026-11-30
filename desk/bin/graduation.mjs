@@ -141,7 +141,16 @@ export async function openFlip(name, { root, repo, base = 'main', dryRun = false
     return { code: 0, lines: [`${branch} is on origin with no PR, so its PR is opened from it`, `opened ${createPr(gh, { repo, base, branch, name, body })}`] };
   }
   const local = (() => { try { git(root, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`]); return true; } catch { return false; } })();
-  if (local) { git(root, ['branch', '-D', branch]); out.push(`${branch} was only here, left by an earlier open: made again`); }
+  if (local) {
+    // Only the open's own leftover goes: one commit past origin/<base>, its flip, touching the registry
+    // and CHANGELOG alone. Anything else on it is someone's work, and stays.
+    const ahead = git(root, ['rev-list', `origin/${base}..${branch}`]).trim().split('\n').filter(Boolean);
+    const ours = ahead.length === 1 && git(root, ['log', '-1', '--format=%s', ahead[0]]).trim() === prTitle(name)
+      && git(root, ['show', '--name-only', '--format=', ahead[0]]).trim().split('\n').sort().join(' ') === [CHANGELOG_PATH, REGISTRY_PATH].sort().join(' ');
+    if (!ours) return { code: 1, lines: [`${branch} is here with commits the open did not make: push it, or delete it yourself if it is not wanted. Nothing made.`] };
+    git(root, ['branch', '-D', branch]);
+    out.push(`${branch} was only here, left by an earlier open: made again`);
+  }
   const flipped = flipRegistry(text, name);
   const after = await rowsOf(flipped);
   const row = after.find((r) => r.name === name);

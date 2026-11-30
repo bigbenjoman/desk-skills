@@ -65,6 +65,8 @@ node ~/.claude/desk/bin/graduation.mjs open <setting> --root "$D" --repo <owner/
 It cuts `feat/graduate-<setting>` from `origin/main` in a worktree of its own (the checkout's branch
 and files are left alone), flips the registry row to `default: 'on'` and `isNew: false`, adds the
 CHANGELOG line, commits, pushes that branch and opens the PR with the `behaviour-change` label and a
-body naming the evidence. Report the PR URL. A branch already made here or on origin, a setting no
-longer due, or a dirty checkout makes nothing: report its line. A machine or repo that set the
+body naming the evidence. Report the PR URL. The branch an earlier open left here, with only its own
+flip commit, is made again; one on origin with no PR gets its PR. A branch with a PR, one here holding
+commits the open did not make, a setting no longer due, or a dirty checkout makes nothing: report its
+line. A machine or repo that set the
 setting where it lives keeps that value after the PR merges.

@@ -108,6 +108,16 @@ t('its commit changes the registry and CHANGELOG.md alone', git(root, 'show', '-
 o = await G.openFlip('job-tokens', { root, repo: 'acme/desk-skills', dryRun: true, day: DAY, record: due, issues: [] });
 t('a second open makes again a branch left only here', [o.code, o.lines[0], o.lines[1]], [0, 'feat/graduate-job-tokens was only here, left by an earlier open: made again', 'committed feat(behaviours): job-tokens on by default on feat/graduate-job-tokens']);
 t('and leaves one branch with one commit on main', git(root, 'rev-list', '--count', 'main..feat/graduate-job-tokens').trim(), '1');
+// A branch here holding a commit the open did not make is someone's work: kept, and nothing made.
+git(root, 'checkout', '-q', 'feat/graduate-job-tokens');
+writeFileSync(join(root, 'notes.txt'), 'mine');
+git(root, 'add', 'notes.txt'); git(root, 'commit', '-q', '-m', 'my own work');
+git(root, 'checkout', '-q', 'main');
+const mine = git(root, 'rev-parse', 'feat/graduate-job-tokens').trim();
+o = await G.openFlip('job-tokens', { root, repo: 'acme/desk-skills', dryRun: true, day: DAY, record: due, issues: [] });
+t('a branch here with commits the open did not make is kept, and nothing made', [o.code, o.lines[0], git(root, 'rev-parse', 'feat/graduate-job-tokens').trim() === mine],
+  [1, 'feat/graduate-job-tokens is here with commits the open did not make: push it, or delete it yourself if it is not wanted. Nothing made.', true]);
+git(root, 'branch', '-q', '-f', 'feat/graduate-job-tokens', 'feat/graduate-job-tokens~1');
 // A commit that fails leaves no branch: a pre-commit hook that refuses it, in a checkout of its own.
 const hooked = join(T, 'hooked');
 git(T, 'clone', '-q', origin, hooked);
