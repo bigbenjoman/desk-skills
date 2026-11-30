@@ -8,19 +8,18 @@ import {
 import { queueWriter } from '../desk/bin/queue-writer.mjs';
 import {
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
 
 // AC1: a fixture state directory and queue, with AUTOPILOT_DRY_RUN set, as pass.mjs builds the context.
 {
-  const state = mkdtempSync(join(tmpdir(), 'pass-ctx-'));
+  const state = scratch('pass-ctx-');
   const file = join(state, 'queue.json');
   writeFileSync(file, `${j({ batch: 'b', tickets: { 'ABC-1': { key: 'ABC-1', state: 'queued' } } })}\n`);
   mkdirSync(join(state, 'triage'));
@@ -56,7 +55,7 @@ const fakeWriter = ({ direct = false, refuse = null } = {}) => {
 
 // AC2: a queue write through the context lands in a fake writer, and no queue file is written.
 {
-  const state = mkdtempSync(join(tmpdir(), 'pass-ctx-'));
+  const state = scratch('pass-ctx-');
   const W = fakeWriter();
   const ran = [];
   const ctx = passCtx({ env: {}, state, writer: () => W, run: (args) => { ran.push(args); return { status: 0, stdout: '', stderr: '' }; }, flushLines: () => [] });
