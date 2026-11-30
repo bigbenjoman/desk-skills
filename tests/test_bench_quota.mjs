@@ -168,11 +168,11 @@ const later = quotaRun('later');
 t('AC2 the killed run counts its 4 points to the next reading, not the 15 to now', `${later.why ?? 'runs'}: ${/the bench has used (\S+) of 10 points this week, weekly use 75%$/.exec(later.line)?.[1]}`, 'runs: 6');
 
 // OpenCode Go: no meter, so the bench's own allowance per model, from what each response reported,
-// against the model's monthly limit in the plan table. The responses are an unrecorded fixture.
+// against the model's monthly limit in the plan table. The response shape is recorded from Go.
 const { readFileSync } = await import('node:fs');
 const { loadPlans } = await import('../desk/bin/bench-report.mjs');
 const fx = JSON.parse(readFileSync(new URL('./fixtures/opencode-go-responses.json', import.meta.url), 'utf8'));
-t('the Go fixtures say they are unrecorded', `${fx.recorded} ${/^UNRECORDED/.test(fx.source)}`, 'false true');
+t('the Go fixtures say they are recorded', `${fx.recorded} ${/^RECORDED/.test(fx.source)}`, 'true true');
 t('an arm on an opencode-go/ model spends OpenCode Go', Q.armVendor({ model: 'opencode-go/kimi-k3' }), Q.GO);
 t('an arm on another provider/model spends that provider', Q.armVendor({ model: 'DeepSeek/v4.1-flash' }), 'deepseek');
 const plansPath = join(T, 'plans.json');
@@ -184,8 +184,9 @@ const kimi = { name: 'kimi', model: 'opencode-go/kimi-k3', runner };
 const goAccount = Q.accountFor(Q.GO, {}, kimi);
 const goLedger = join(T, 'usage', 'go.jsonl');
 const H = 3_600_000;
-// What a Go runner records from each response body.
-const allowances = (...bodies) => ({ opencode_allowance: bodies.map((b) => b?.opencode?.allowance ?? null) });
+// What a Go runner records from each response body: the proxy's own reader.
+const { bodyAllowance } = await import('../desk/bin/endpoint-proxy.mjs');
+const allowances = (...bodies) => ({ opencode_allowance: bodies.map((b) => bodyAllowance(JSON.stringify(b), 'application/json') ?? null) });
 const go = (id, at, more = {}) => Q.startRun({ account: goAccount, settings, ledger: goLedger, id, fields: { task: id, arm: 'kimi' }, plans, arm: kimi, now: at, ...more });
 const goEnd = (s, result, at) => Q.endRun({ account: goAccount, settings, ledger: goLedger, before: s.before, entry: s.entry, label: `${s.entry.task} (kimi)`, result, now: at });
 
@@ -207,6 +208,25 @@ t('AC2 and the next run is stopped before it starts', go('g3', now + 7 * H).why,
   'the OpenCode Go quota is unreadable for OpenCode Go model opencode-go/kimi-k3: run g2 (task g2, arm kimi) has no allowance recorded: response 1 of 1 carries no opencode.allowance');
 t('a run that died before its end is unknown too', Q.goUse([{ id: 'x', account: goAccount.key, at: new Date(now).toISOString(), allowance: null }], goAccount, 15, now).unknown?.id, 'x');
 t('an unknown run past the month window no longer stops the model', go('g4', now + 31 * 24 * H).why, undefined);
+// Settling an unknown run: the stated dollars stand as its allowance, and the model runs again.
+const settleLedger = join(T, 'usage', 'settle.jsonl');
+const goS = (id, at) => Q.startRun({ account: goAccount, settings, ledger: settleLedger, id, fields: { task: id, arm: 'kimi' }, plans, arm: kimi, now: at });
+const u1 = goS('task-a.kimi.abc@1', now);
+Q.endRun({ account: goAccount, settings, ledger: settleLedger, before: u1.before, entry: u1.entry, label: 'u1', result: allowances(fx.missing), now: now + 1000 });
+t('settle: the unknown run holds the model first', /has no allowance recorded/.test(goS('u2', now + 2000).why), true);
+t('settle: a value that is not dollars is refused', Q.settleGo({ ledger: settleLedger, run: 'task-a', usd: 'lots', now }).why, '"lots" is not a finite non-negative number of dollars');
+t('settle: a part naming no unsettled run is refused, listing them', Q.settleGo({ ledger: settleLedger, run: 'nope', usd: '0.3', now }).why, 'no unsettled OpenCode Go run matches "nope"; unsettled: task-a.kimi.abc@1');
+const settled = Q.settleGo({ ledger: settleLedger, run: 'task-a', usd: '0.3', why: 'meter bound', now: now + 3000 });
+t('settle: the run\'s line now carries the dollars, their shares and the reason', JSON.stringify([settled.entry.allowance, settled.entry.points, settled.entry.settled.why, settled.entry.settled.was, 'why' in settled.entry]),
+  JSON.stringify([0.3, { '5-hour': 10, weekly: 4, monthly: 2 }, 'meter bound', 'response 1 of 1 carries no opencode.allowance', false]));
+t('settle: and the model is gated on what it counted, not held as unknown', goS('u3', now + 4000).why, "the bench has used 10% of OpenCode Go model opencode-go/kimi-k3's 5-hour allowance ($0.30 of $3.00), at its 10-point cap; the bench's own use only: Go publishes no meter");
+const live = join(T, 'usage', 'settle-live.jsonl');
+Q.record({ id: 'running', account: goAccount.key, at: new Date(now).toISOString(), limit: 15, allowance: null, pid: process.pid }, live);
+t('settle: a run whose bench still runs is refused', Q.settleGo({ ledger: live, run: 'running', usd: '0.3', now }).why, `run running is still running (bench pid ${process.pid}); its end records what it spent`);
+Q.record({ id: 'died', account: goAccount.key, at: new Date(now - 40 * 24 * H).toISOString(), limit: 15, allowance: null }, live);
+const died = Q.settleGo({ ledger: live, run: 'died', usd: '1', now });
+t('settle: a run that never finished counts from its start, not from the settling', `${died.entry.ended} ${Q.goUse(Q.readLedger(live), goAccount, 15, now).windows.every((w) => w.used === 0)}`, `${new Date(now - 40 * 24 * H).toISOString()} true`);
+t('settle: a settled run is not settled twice', /no unsettled OpenCode Go run matches/.test(Q.settleGo({ ledger: settleLedger, run: 'task-a', usd: '0', now }).why), true);
 t('AC2 an allowance in a shape the reader does not know', Q.allowanceOf(allowances(fx.unknownShape).opencode_allowance).why, 'response 1 of 1\'s opencode.allowance is {"usd":0.3}, a shape the bench cannot read');
 t('AC2 a negative allowance', Q.allowanceOf([0.1, -1]).why, 'response 2 of 2\'s opencode.allowance is -1, not a finite non-negative number of dollars');
 t('AC2 a run with no responses', Q.allowanceOf(undefined).why, 'the run recorded no response carrying opencode.allowance');
