@@ -4461,8 +4461,11 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const strays = () => N.collect({ word: 'stray836' }).items.filter((i) => i.kind === 'ticketless');
   const s = strays();
   t('DS-836 AC1/AC5 one item a PR, on the standing batch, however many batches record it', s.map((i) => `${i.t.key} ${i.r.batch ?? 'standing'}`).join(), 'ticketless:77 standing');
-  t('DS-836 AC1 its need names the PR and that no ticket owns it, so nothing will merge it', s[0]?.need,
-    'PR #77 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it, so nothing will merge it: review it, then merge or close it yourself');
+  t('DS-836 AC1 its need names the PR, that no ticket owns it, and that the merge driver merges it once green and clean-reviewed', s[0]?.need,
+    'PR #77 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it: the merge driver merges it once it is green and clean-reviewed at its head, outside §4 Merge holds; until then, review it, or merge or close it yourself');
+  put('bare1121', { port: 4838, beat: 1, batch: { ticketless_prs: [{ ...rec, pr: 78, fence: false }] }, tickets: { 'B-1': { state: 'triaged', lane: 'A' } } });
+  t('DS-1121 AC2 a PR with no desk fence is listed, saying nothing will merge it', N.collect({ word: 'bare1121' }).items.find((i) => i.kind === 'ticketless')?.need,
+    'PR #78 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main has no desk fence, and no ticket owns it, so nothing will merge it: review it, then merge or close it yourself');
   t('DS-836 AC1 it is aged from when the PR was opened, and offers done and not-now', `${s[0]?.since === Date.parse(rec.since)} ${s[0]?.actions.map((a) => a[0]).join()}`, 'true done,not-now');
   t('DS-836 AC1 desk-q\'s count lists it once', N.needsCount(loadRepos(Date.now(), 'stray836').find((r) => r.slug === 'acme__stray836' && r.batch == null)).items.filter((i) => i.item.kind === 'ticketless').length, 1);
   const done = N.record({ word: 'stray836', ticket: 'ticketless:77', action: 'done' });
