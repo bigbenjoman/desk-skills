@@ -71,8 +71,9 @@
 #                                            PR the loop reaches, BEHIND, running checks or past every hold before
 #                                            its merge, that is not red, wants no approving review, has no
 #                                            merge_after or merge_order hold and is under the day's cap;
-#                                            the rest wait their turn. A red one is updated only where it
-#                                            is red only where the base was (as below), else rerun.
+#                                            the rest wait their turn. A red one is updated where it is
+#                                            red only where the base was (as below); red only on checks
+#                                            the written waiver covers, it takes its turn; else rerun.
 #                                            Every update-branch, on this path or any below, counts toward
 #                                            MERGE_DRIVER_UPDATE_MAX per PR per UTC day, past which it is
 #                                            logged and not run
@@ -769,7 +770,8 @@ NEXT_PR=""
 next_in_order(){
   NOT_NEXT=""
   if [ -n "$NEXT_PR" ]; then [ "$NEXT_PR" = "$1" ] && return 0; NOT_NEXT="#$NEXT_PR is first"; return 1; fi
-  [ "$(printf '%s' "$3" | jq -r .gate.state)" = fail ] && { NOT_NEXT="it is red"; return 1; }
+  # <waived> (4th): red only on checks the written waiver covers, which counts as not red.
+  [ -z "${4:-}" ] && [ "$(printf '%s' "$3" | jq -r .gate.state)" = fail ] && { NOT_NEXT="it is red"; return 1; }
   [ "$(printf '%s' "$3" | jq -r .reviewDecision)" = REVIEW_REQUIRED ] && { NOT_NEXT="it needs an approving review"; return 1; }
   queue_holds "$2" || { NOT_NEXT="the queue could not be read for its merge holds"; return 1; }
   if [ -n "$QSTEPS" ]; then NOT_NEXT="it waits on the person's step $QSTEPS"; return 1; fi
@@ -1434,11 +1436,20 @@ EOF_RESOLVE
     BEHIND)
       approval_clear "$key"
       # Only the next in order is brought up to date: updating every PR behind a moving base restarts
-      # their checks each time it moves, for PRs that cannot merge yet anyway. A red one is never next: it
-      # is updated only where its red is the base's (stale_base), else rerun so its fix tries come.
-      if ! next_in_order "$n" "$key" "$g"; then
+      # their checks each time it moves, for PRs that cannot merge yet anyway. A red one is updated where its
+      # red is the base's (stale_base); red only on checks the written waiver covers, it takes its turn as a
+      # green one does, since it may merge only once current; otherwise it is rerun so its fix tries come.
+      waived=""
+      if [ "$state" = fail ]; then
+        stale_base "$n" "$sha" "$g" "$key" && return 1
+        waivable "$n" "$sha" "$g" "$key" && waived=1
+        if [ -z "$waived" ]; then
+          log "#$n BEHIND at ${sha:0:9}, but not next in order (it is red) — not updated this loop"
+          rerun "$n" "$sha" "$g"; return 1
+        fi
+      fi
+      if ! next_in_order "$n" "$key" "$g" "$waived"; then
         log "#$n BEHIND at ${sha:0:9}, but not next in order ($NOT_NEXT) — not updated this loop"
-        [ "$state" = fail ] && { stale_base "$n" "$sha" "$g" "$key" || rerun "$n" "$sha" "$g"; }
         return 1
       fi
       behind "$n" "$sha" "$key"; return 1 ;;

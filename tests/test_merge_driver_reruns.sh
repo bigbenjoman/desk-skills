@@ -348,7 +348,7 @@ ups(){ grep -c "^pr update-branch $1 " "$T/gh.log"; }
 nxloop
 check "DS-1123 AC3: the next PR in order behind main is updated" '[ "$(ups 1917)" = 1 ] && [ -e "$SD/updated-1917-$SHA917" ]'
 check "DS-1123 AC1: a green PR behind main that is not next is not updated, and the log says which is" '[ "$(ups 1918)" = 0 ] && echo "$out" | grep -qF "#1918 BEHIND at e91800000, but not next in order (#1917 is first) — not updated this loop"'
-check "DS-1123 AC1: a red PR behind main, red on more than its base, is not next and is not updated" '[ "$(ups 1919)" = 0 ] && echo "$out" | grep -qF "#1919 BEHIND at e91900000, but not next in order (#1917 is first) — not updated this loop"'
+check "DS-1123 AC1: a red PR behind main, red on more than its base, is not next and is not updated" '[ "$(ups 1919)" = 0 ] && echo "$out" | grep -qF "#1919 BEHIND at e91900000, but not next in order (it is red) — not updated this loop"'
 # #1917 now merges after another ticket's PR: it is not next, so #1918 is.
 q set T-917 merge_order=T-916; : > "$T/gh.log"
 nxloop
@@ -382,6 +382,16 @@ echo "| Clean review verdict | \`$CLEAN\` |" >> "$T/config-up-rv.md"
 rm -f "$SD/green-1917"; : > "$T/gh.log"
 out=$(DESK_CONFIG="$T/config-up-rv.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-917 T-918 T-919" 2>&1)
 check "DS-1123: a green PR held for its review is not next, so the BEHIND PR after it is updated" '[ "$(ups 1918)" = 1 ] && ! grep -q "^1917 " "$T/merges.log"'
+# Red only on a known flaky check the waiver covers (reruns spent), a BEHIND PR takes its turn as a green one.
+SHA921=e921000000000000000000000000000000000000
+jq --arg s "$SHA921" '. + { "1921": { head: "fix/T-921", base: "main", sha: $s, state: "open", draft: false, mergeState: "BEHIND", files: ["src/q.ts"],
+  checks: [["test", "SUCCESS", 9090], ["e2e", "FAILURE", 9921]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+q init merge-waived; q add T-921 Bug A; q set T-921 branch=fix/T-921 state=done result.pr=1921
+for f in reruns reruns-ok; do printf 'e2e\ne2e\n' > "$SD/$f-1921-$SHA921"; done
+awk '{ print } /^\| `pr-ready`/ { print "| `pr-update-branch` | Update branch | `yes` | `yes` |" }' "$T/config-flaky.md" > "$T/config-flaky-up.md"
+: > "$T/gh.log"
+out=$(DESK_CONFIG="$T/config-flaky-up.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-921 2>&1)
+check "DS-1123: a BEHIND PR red only on a waived flaky check is next, and is updated" '[ "$(ups 1921)" = 1 ] && [ -e "$SD/updated-1921-$SHA921" ]'
 
 # ---- a ready PR red only where its base was red, the base green since ----------------------------
 # Where §3 pr-update-branch is yes, the driver updates its branch from the base rather than rerun its
