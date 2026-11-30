@@ -159,6 +159,28 @@ claudeReading('personal', [0.32, at(26, 13, 10)], [0.88, at(1 + 30, 8, 0)]);
 s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
 t('a moved repo whose default is past its pacing headroom waits on the fallback, not back on the default',
   s.waiting, [{ email: 'ben@personal.example', name: 'spare', type: 'seven_day', at: at(28, 9, 0) * 1000, repos: [{ name: 'desk-skills', ready: 3 }], back: false, via: null }]);
+// Two moved repos, studia-zendesk with pacing off: it goes back to the default, while desk-skills, held
+// by pacing, still waits on the fallback and is never dropped.
+{
+  const zd = join(env.DESK_CONFIG_ROOT, 'repos', 'studia__studia-zendesk');
+  mkdirSync(zd, { recursive: true });
+  writeFileSync(join(zd, 'config.md'), '## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | `3000` | `3100` |\n| Usage pacing headroom (points) | `5` | `off` |\n');
+  queue('studia__studia-zendesk', 2, { login_fallback: { ...switched, type: 'five_hour', resets_at: at(26, 13, 10) } });
+  s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
+  t('with mixed pacing, the unpaced repo goes back to the default and the paced one still waits on the fallback', s.waiting, [
+    { email: 'ben@studia.example', name: 'personal', type: 'five_hour', at: at(26, 13, 10) * 1000, repos: [{ name: 'studia-zendesk', ready: 2 }], back: true, via: 'ben@personal.example' },
+    { email: 'ben@personal.example', name: 'spare', type: 'seven_day', at: at(28, 9, 0) * 1000, repos: [{ name: 'desk-skills', ready: 3 }], back: false, via: null }]);
+  rmSync(zd, { recursive: true, force: true });
+  rmSync(join(env.DESK_HOME, 'repos', 'studia__studia-zendesk'), { recursive: true, force: true });
+}
+// The default at its 7-day limit lifting first: its full reading resets with it, so pacing holds nothing
+// at the lift and the repo goes back to the default then.
+claudeReading('personal', [0.32, at(26, 13, 10)], [1, at(27, 12, 0)]);
+queue('studia__desk-skills', 3, { login_fallback: { ...switched, resets_at: at(27, 12, 0) } });
+s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
+t('a moved repo whose default\'s 7-day limit lifts first goes back to the default at that reset',
+  s.waiting, [{ email: 'ben@studia.example', name: 'personal', type: 'seven_day', at: at(27, 12, 0) * 1000, repos: [{ name: 'desk-skills', ready: 3 }], back: true, via: 'ben@personal.example' }]);
+claudeReading('personal', [0.32, at(26, 13, 10)], [0.88, at(1 + 30, 8, 0)]);
 rmSync(join(env.DESK_USAGE_DIR, 'probe.spare.log'));
 // A switch made at the default's pacing headroom: the default has room, so no limit and why 'pace'.
 queue('studia__desk-skills', 3, { login_fallback: { ...switched, why: 'past the usage pacing headroom', type: 'pace', resets_at: null } });
