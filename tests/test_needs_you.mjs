@@ -401,6 +401,7 @@ put('theta', { port: 3800, beat: 1, supervised: true, project: 'X', tickets: {
   'H-2': { state: 'parked', lane: 'A', held_by: 'H-1', open_questions: 1, outside_blockers: [{ key: 'X-9', assignee: null }], park: { question: 'held by orchestrator: blocked by H-1 — starts once their PRs merge' } },
 } });
 const NN = await import('../desk/bin/not-now.mjs');
+const { pushList } = await import('../desk/bin/needs-you-contract.mjs');
 const thetaState = join(env.HOME, '.desk-autopilot', 'acme__theta');
 // A put-off under the outside question's triage key, with its start-anyway need and no blocker input.
 NN.addPutOff(NN.putOffEntry({ question: 'H-2 triage', ticket: 'H-2', inputs: { ticket: 'H-2', need: 'held by X-9, outside this batch: start anyway?' } }), thetaState);
@@ -1052,9 +1053,12 @@ t('DS-701 the cause is keyed to its repo', phi701['V-1']?.startsWith('acme__phi:
   const lines = N.listText(N.collect({ word: 'phi' })).split('\n');
   const json = N.listItems({ word: 'phi', reads: null }).items;
   const head = json.find((i) => i.dependants?.includes('V-1') && i.dependants.includes('V-8'));
-  const named = `(one root holds ${head?.dependants.length} items, ${head?.dependants.slice(0, -1).join(', ')} and ${head?.dependants.at(-1)}: answer it once, and record that answer for each)`;
+  const named = `(one root holds ${head?.dependants.length} items, ${head?.dependants.slice(0, -1).join(', ')} and ${head?.dependants.at(-1)}: each one's own step is below, and record takes each one's answer)`;
   t('DS-1131 AC3 PRs held by one approval are one listed line naming each, and the rest have no line of their own',
     `${lines.filter((l) => l.includes(named)).length} ${lines.filter((l) => head?.dependants.some((k) => l.startsWith(`phi ${k} `))).map((l) => l.split(' ')[1]).join()}`, `1 ${head?.key}`);
+  const rest = head?.dependants.filter((k) => k !== head.key) ?? [];
+  t('DS-1131 AC3 each other PR keeps its own need, PR number included, on a line under the item',
+    rest.map((k) => lines.some((l) => l.startsWith(`  ${k}: `) && l.includes(json.find((i) => i.key === k)?.question))).join(), rest.map(() => 'true').join());
   t('DS-1131 AC3 the JSON keeps each item, the first naming its dependants and the rest pointing at it',
     `${!!head} ${json.filter((i) => i.root === head?.id).map((i) => i.key).sort().join()} ${json.length === N.collect({ word: 'phi' }).items.length}`, `true ${head?.dependants.filter((k) => k !== head.key).sort().join()} true`);
   t('DS-1131 a listed item carries its contract, its key, need and recommended action', ['blocked', 'why_you', 'if_silent'].every((k) => json.find((i) => i.key === 'V-1')?.contract?.[k]), true);
@@ -2543,9 +2547,13 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('issue-1745 AC2 claimed again while handled, it stays claimed', `${N.claim({ word: 'kappa1745', item: 'K-1', session: 'sess-1745' }).ok} ${groupOfK1()}`, 'true Waiting');
   const kappaDigest = { slug: 'acme__kappa1745', state: join(env.HOME, '.desk-autopilot', 'acme__kappa1745'), queue: join(env.DESK_HOME, 'repos', 'acme__kappa1745', 'queue.json') };
   t('issue-1745 AC2 the check-in digest does not ask a claimed park either', digestQuestions(kappaDigest).some((q) => q.ticket === 'K-1'), false);
+  const pushHeld = () => N.pushClaim({ slug: kappaDigest.slug, stateDir: kappaDigest.state }, repo().q)('K-1');
+  t('DS-1131 AC4 a push for a ticket a live session claimed is left out of the push list',
+    `${pushHeld()} ${pushList([{ key: 'urgent:acme__kappa1745:K-1', text: 'K-1: PRODUCTION BROKEN' }], N.pushClaim({ slug: kappaDigest.slug, stateDir: kappaDigest.state }, repo().q)).left.map((l) => l.session).join()}`, 'sess-1745 sess-1745');
   // Parked again after the claim (a fresh park.since), it is the person's again.
   put('kappa1745', { port: 4745, beat: 1, supervised: true, tickets: { 'K-1': parked('A', -60, 'Which price?') } });
   t('issue-1745 AC2 a park after the claim needs the person again', `${N.needsCount(repo()).shown} ${groupOfK1()}`, '1 Needs you');
+  t('DS-1131 AC4 negative control: parked again after the claim, its push is sent again', pushHeld(), null);
   t('issue-1745 AC2 and the check-in digest asks it again', digestQuestions(kappaDigest).some((q) => q.ticket === 'K-1' && q.kind === 'parked'), true);
   // A park the orchestrator holds is settled only by its release: a claim would leave it in Needs you.
   put('kappa1745', { port: 4745, beat: 1, supervised: true, tickets: { 'K-2': { state: 'parked', lane: 'A', park: { question: 'stopped: the person stopped it', kind: 'stopped', since: minsAgo(30) } } } });
@@ -4070,6 +4078,18 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1131 AC2 a reversible blocker with no if-silent line is recorded, and says desk builds without it',
     `${rev.code} ${revItem?.need.endsWith('If you are silent: build now without it, and wire it in when you answer.')} ${revItem?.contract.if_silent}`, '0 true build now without it, and wire it in when you answer');
   N.record({ word: 'ask811', ticket: revItem?.t.key, action: 'done' });
+  {
+    // An ask desk's own callers record (asks.mjs addAsk, no contract) is listed all the same, and the
+    // list names each field it leaves out.
+    const { addAsk } = await import('../desk/bin/asks.mjs');
+    const st = loadRepos(Date.now(), 'ask811').find((r) => r.slug === 'acme__ask811' && r.batch == null);
+    const { id } = addAsk(st.stateDir, 'Rotate the gate reviewer key', Date.now());
+    const line = here('list', 'ask811').out.split('\n').find((l) => l.startsWith(`ask811 ask:${id} `)) ?? '';
+    t('DS-1131 AC1 an ask recorded without its contract is listed, naming each field it leaves out',
+      `${line.includes('Rotate the gate reviewer key (it does not say what is blocked, why it needs you, the recommendation and what desk does if you are silent)')} ${asks().find((i) => i.t.key === `ask:${id}`)?.contract.missing.join()}`, 'true blocked,why_you,recommendation,if_silent');
+    t('DS-1131 AC1 negative control: an ask recorded with all four names nothing missing', here('list', 'ask811').out.includes('File the follow-up issue drafted in the handoff Blocked: the release. Why you: only you hold the account. Recommended: do it today. If you are silent: the release waits. |'), true);
+    N.record({ word: 'ask811', ticket: `ask:${id}`, action: 'done' });
+  }
   t('#811 the list shows it', here('list', 'ask811').out.split('\n').filter((l) => l.startsWith('ask811 ask:')).length, 2);
   const standing = loadRepos(Date.now(), 'ask811').find((r) => r.slug === 'acme__ask811' && r.batch == null);
   t('#811 desk-q counts both', N.needsCount(standing).shown, 2);

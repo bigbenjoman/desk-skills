@@ -1,6 +1,6 @@
 // suite: needs-you item contract (what is blocked, why you, the recommendation, if silent)
 // layer: L1
-import { FIELDS, BUILD_WITHOUT, WAITS, checkItem, completed, contractOf, byRoot, pushTicket, pushList } from '../desk/bin/needs-you-contract.mjs';
+import { FIELDS, CONTRACT_KEYS, BUILD_WITHOUT, WAITS, checkItem, contractOf, byRoot, pushTicket, pushList, missingText } from '../desk/bin/needs-you-contract.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
@@ -21,7 +21,9 @@ t('AC1 several missing are each named', checkItem({ blocked: 'DS-9' }).line,
 const rev = checkItem({ ...full, if_silent: null, reversible: true });
 t('AC2 a reversible blocker with no if-silent line passes, building without it', `${rev.ok} ${rev.contract.if_silent}`, `true ${BUILD_WITHOUT}`);
 t('AC2 the line is the one the ticket gives', BUILD_WITHOUT, 'build now without it, and wire it in when you answer');
-t('AC2 its own if-silent line stands', completed({ ...full, reversible: true }).if_silent, 'DS-9 waits');
+t('AC2 its own if-silent line stands', checkItem({ ...full, reversible: true }).contract.if_silent, 'DS-9 waits');
+t('an ask keeps the four fields and whether it is reversible', CONTRACT_KEYS.join(), 'blocked,why_you,recommendation,if_silent,reversible');
+t('what an item leaves out, in words, in field order', missingText(['if_silent', 'blocked']), 'it does not say what is blocked and what desk does if you are silent');
 t('AC2 negative control: not reversible, it is still refused', checkItem({ ...full, if_silent: '' }).ok, false);
 
 // A listed item's contract, from what its line already says.
@@ -35,10 +37,13 @@ t('a reversible listed item builds without it', contractOf({ ...listed, reversib
 t('its own fields win', contractOf({ ...listed, ...full }).blocked, 'DS-9 and its PR');
 
 // AC3: three items sharing one root are one item naming the three dependants.
-const items = [{ k: 'A', root: 'r1' }, { k: 'B', root: null }, { k: 'C', root: 'r1' }, { k: 'D', root: 'r1' }, { k: 'E', root: 'r2' }];
-const g = byRoot(items, { rootOf: (i) => i.root, keyOf: (i) => i.k });
-t('AC3 three sharing a root are one item, the first standing for them, naming all three', g.map((i) => `${i.k}${i.dependants ? `[${i.dependants.join()}]` : ''}`).join(' '), 'A[A,C,D] B E');
-t('AC3 the input is left as it was', items.some((i) => i.dependants), false);
+const b1 = { word: 'b1' }, b2 = { word: 'b2' };
+const it = (k, r, cause) => ({ t: { key: k }, r, cause });
+const items = [it('A', b1, 'approval:x'), it('B', b1, null), it('C', b1, 'approval:x'), it('D', b1, 'approval:x'), it('E', b1, 'base:y'), it('F', b2, 'approval:x')];
+const g = byRoot(items);
+t('AC3 three sharing a root are one item, the first standing for them, naming all three', g.map((i) => `${i.t.key}${i.dependants ? `[${i.dependants.join()}]` : ''}`).join(' '), 'A[A,C,D] B E F');
+t('AC3 the item standing for them carries the members themselves', g[0].members.map((m) => m.t.key).join(), 'A,C,D');
+t('AC3 negative control: the same cause in another batch is another root, and the input is left as it was', `${g.at(-1).t.key} ${items.some((i) => i.dependants)}`, 'F false');
 
 // AC4: an item claimed by a live interactive session is left out of the push list.
 t('a push names its ticket, or an urgent key gives it', `${pushTicket({ key: 'ask:acme:x', ticket: 'K-1' })} ${pushTicket({ key: 'urgent:acme__web:K-2' })} ${pushTicket({ key: 'digest:acme' })}`, 'K-1 K-2 null');

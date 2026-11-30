@@ -200,6 +200,7 @@ import {
   triageGate,
   triagePark as parkedAtTriage,
   unpromotedHolds,
+  sessionClaim,
 } from './batch-state.mjs';
 import {
   batchHolding,
@@ -391,9 +392,11 @@ import {
 } from './loop-tick.mjs';
 import { LEASE_KINDS } from './machine.mjs';
 import {
+  CONTRACT_KEYS,
   byRoot,
   checkItem,
   contractOf,
+  missingText,
 } from './needs-you-contract.mjs';
 import {
   NOT_NOW,
@@ -1537,6 +1540,14 @@ export function parkClaim(r, t, register = readRegister(r.stateDir), now = Date.
   const c = liveClaim(r, t.key, register, now);
   return c && !(Date.parse(c.at) < Date.parse(t.park?.since ?? '')) ? c : null;
 }
+// The interactive session holding ticket `key` of the batch `r` (its slug and stateDir) whose queue is
+// `q`, or null: its claim on the parked ticket (queue.mjs park --claimed-by), or its live claim made
+// since the ticket last parked (parkClaim). A push for a ticket so held is left out (needs-you-contract.mjs
+// pushList), the session being already on it.
+export const pushClaim = (r, q) => (key) => {
+  const t = q?.tickets?.[key];
+  return sessionClaim(t)?.session ?? parkClaim(r, t)?.session ?? null;
+};
 // A follow item's need from its first "Check: " on (followItem's wording), whitespace folded: what
 // desk-q's and the digest's Checks after merge show. Any other item's need is kept whole.
 export function followCheckText(item) {
@@ -2070,7 +2081,6 @@ function leaseTrialAnswer(verb, now, say) {
 // ---- what a session handed the person (asks.mjs): one item an ask, on the repo's standing batch ----
 const ASK = 'ask:';
 const ASK_USAGE = 'needs-you.mjs ask <repo> "<what to do>" --blocked "<what waits on it>" --why "<why only you can do it>" --recommendation "<what you recommend>" --if-silent "<what desk does meanwhile>" [--reversible] [--until <TICKET>[,<TICKET>...]] [--options <a>|<b> [--recommend <a>] [--apply-by <HH:MM|ISO>] [--never-default "<why>"]]';
-const CONTRACT_KEYS = ['blocked', 'why_you', 'recommendation', 'if_silent', 'reversible'];
 const askItems = (batches) => batches.filter((b) => b.batch == null && !b.error).flatMap((r) => (r.asks ?? []).map((a) => ({ r, dir: r.stateDir, t: { key: `${ASK}${a.id}` },
   // A desk bug desk-q audit found (pass.mjs) stays an ask, so done and not-now act on it, and carries
   // its kind and the invariant it broke.
@@ -2747,7 +2757,13 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     const item = r && !r.error ? templatesItem(r, templatesRecord(slug)) : null;
     if (item) repoItem(r, { key: TEMPLATES }, item, item.since);
   }
-  for (const i of items) { i.cause = causeOf(i); i.contract = contractOf(i); }
+  // An ask is recorded, so its contract is what it said, and `missing` names each field it left out
+  // (one recorded before the four were asked for, or by desk's own callers); any other item's is derived.
+  for (const i of items) {
+    i.cause = causeOf(i);
+    i.contract = contractOf(i);
+    if (i.kind === 'ask') i.contract.missing = checkItem(i).missing ?? [];
+  }
   // Heads of one batch with tickets waiting behind them go in build order (its queue's), as a fork's do.
   const built = (x) => Object.keys(x.r?.q?.tickets ?? {}).indexOf(x.t.key);
   const heads = (a, b) => (a.r === b.r && (a.behind ?? 0) > 0 && built(a) >= 0 && built(b) >= 0 ? built(a) - built(b) : 0);
@@ -2780,27 +2796,25 @@ export const approvalLines = (key, a) => [
   `--- end of ${key}'s text awaiting approval ---`,
 ];
 
-// Items of one batch sharing a cause (causeOf), as one listed item naming them all (byRoot), with
-// `members` the items it stands for. One answer settles the root, but record takes each ticket's own.
-const rootKey = (i) => (i.cause == null ? null : `${i.r.word}\t${i.cause}`);
-function rootGroups(items) {
-  return byRoot(items, { rootOf: rootKey, keyOf: (i) => i.t.key })
-    .map((h) => (h.dependants ? { ...h, members: items.filter((i) => rootKey(i) === rootKey(h)) } : h));
-}
-const dependantsText = (keys) => `(one root holds ${keys.length} items, ${andList(keys)}: answer it once, and record that answer for each)`;
+// Items of one batch sharing a cause (causeOf) are one listed item naming them all (byRoot); each
+// member's own need follows on a line of its own, as each may want its own step (a review at its own
+// head, say), and record takes each ticket's answer.
+const dependantsText = (keys) => `(one root holds ${keys.length} items, ${andList(keys)}: each one's own step is below, and record takes each one's answer)`;
+const noteOf = (i) => `${i.note ? ` ${i.note}` : ''}${i.contract?.missing?.length ? ` (${missingText(i.contract.missing)})` : ''}`;
 
 export function listText(c, now = Date.now()) {
   if (!c.items.length) return `Nothing needs you${c.named ? ` in ${c.named.name}` : ''}.${putOffLine(c)}${movingLine(c)}`;
   // A repo-level item is the person's own step, so who runs the batch says nothing about it.
   const lines = [...new Set(c.items.filter((i) => !i.repoLevel).map((i) => i.r))].map(runLine);
   const repos = [...new Set(c.items.map((i) => i.r))];
-  const shown = rootGroups(c.items);
+  const shown = byRoot(c.items);
   for (const i of shown) {
     const waited = i.since == null ? '' : ` ${since(now - i.since)}`;
     // The need is never cut: the session asks from this line, so a recommendation or URL in it must
-    // survive. A done note follows it whole: what GitHub showed when the person last said done.
-    const need = `${i.need}${i.note ? ` ${i.note}` : ''}${i.dependants ? ` ${dependantsText(i.dependants)}` : ''}`;
-    lines.push(`${i.r.word} ${i.t.key} ${i.kind}${waited} | ${need} | ${i.actions.map(actionText).join(' | ')}`);
+    // survive. A done note follows it whole: what GitHub showed when the person last said done. An ask
+    // recorded without its whole contract says what it leaves out.
+    lines.push(`${i.r.word} ${i.t.key} ${i.kind}${waited} | ${i.need}${noteOf(i)} | ${i.actions.map(actionText).join(' | ')}`);
+    if (i.dependants) lines.push(`  ${dependantsText(i.dependants)}`, ...i.members.slice(1).map((m) => `  ${m.t.key}: ${m.need}${noteOf(m)}`));
     // A write its park waits for the person to approve: the exact text, verbatim, under the question.
     for (const m of i.members ?? [i]) {
       const a = m.t.state === 'parked' ? m.t.park?.approve : null;
@@ -2850,11 +2864,11 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
   const batches = [...new Set(c.scope.filter((x) => !x.error && x.q))];
   // Every item stays, so each keeps its id and actions; a root's first names its dependants, the rest it.
   const roots = new Map();
-  for (const h of rootGroups(c.items)) if (h.members) for (const m of h.members) roots.set(m, { head: h, first: m === h.members[0] });
+  for (const h of byRoot(c.items)) for (const m of h.members ?? []) roots.set(m, h);
   const json = (i) => {
-    const j = itemJson(i, now), g = roots.get(i);
-    if (!g) return j;
-    return g.first ? { ...j, dependants: g.head.dependants } : { ...j, root: itemJson(g.head.members[0], now).id };
+    const j = itemJson(i, now), h = roots.get(i);
+    if (!h) return j;
+    return i === h.members[0] ? { ...j, dependants: h.dependants } : { ...j, root: itemJson(h.members[0], now).id };
   };
   return { v: 1, generated_at: new Date(now).toISOString(), settled: settle, settled_lines: settled,
     inputs: { queues: batches.map((b) => ({ batch: b.word, ...inputAge(mtimeOf(b.queuePath), now) })) },

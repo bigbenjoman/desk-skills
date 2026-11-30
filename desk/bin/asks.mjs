@@ -4,6 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
+import { CONTRACT_KEYS } from './needs-you-contract.mjs';
 
 const asksPath = (stateDir) => join(stateDir, 'asks.json');
 
@@ -58,7 +59,7 @@ export function addAsk(stateDir, text, now = Date.now(), { until = [], settles =
       if (keys.length) same.until = keys;
       if (keys.length && settles) same.settles = settles;
       if (pick) { for (const k of ['options', 'recommended', 'apply_by', 'never_default']) delete same[k]; Object.assign(same, pick); }
-      if (told) { for (const k of ['blocked', 'why_you', 'recommendation', 'if_silent', 'reversible']) delete same[k]; Object.assign(same, told); }
+      if (told) { for (const k of CONTRACT_KEYS) delete same[k]; Object.assign(same, told); }
       return { id: same.id, added: false, until: same.until ?? [], ask: { ...same } };
     }
     // A reviewer's ask, or the tmpfs one, kept up to date takes the new text and keeps its id, so a not-now on it holds.

@@ -6,6 +6,7 @@
 // estimate a live batch's forecast adds to <state>/eta.jsonl. It loads no terminal code, so a server can
 // import it alone; desk-q.mjs, the full-screen view and the desk-q command, re-exports all of it.
 import { readAsks } from './asks.mjs';
+import { andList } from './needs-you-contract.mjs';
 import { START_TRIES_MAX } from './base-fix.mjs';
 import {
   badLabelText,
@@ -2283,7 +2284,7 @@ function staleReads(x, now) {
     .map((r) => ({ ...r, days: -calendarDays(r.at, now), failedToday: r.failedAt != null && r.failedAt > r.at && calendarDays(r.failedAt, now) === 0 }))
     .sort((a, b) => b.days - a.days);
 }
-export const andList = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
+export { andList };
 
 // What a row's figure leaves out, one tag: a bill that can't be read, a figure not read today, use
 // AWS credits covered, a name with no repo, CI minutes GitHub discounted in full, a Neon org on the

@@ -10,29 +10,29 @@ export const FIELDS = [
   ['recommendation', 'the recommendation', '--recommendation'],
   ['if_silent', 'what desk does if you are silent', '--if-silent'],
 ];
+// The keys an ask keeps for its contract (asks.mjs): the four fields, and whether it is reversible.
+export const CONTRACT_KEYS = [...FIELDS.map(([k]) => k), 'reversible'];
 // The if-silent line of a reversible manual blocker that gives none: the work goes on without it.
 export const BUILD_WITHOUT = 'build now without it, and wire it in when you answer';
 // The if-silent line list gives an item that states none and is not reversible.
 export const WAITS = 'it waits until you answer';
 
 const val = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
-const andList = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
+export const andList = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
 
-// The item's four fields, whitespace folded, with a reversible blocker's missing if-silent line filled.
-export function completed(item) {
-  const c = Object.fromEntries(FIELDS.map(([k]) => [k, val(item?.[k])]));
-  if (!c.if_silent && item?.reversible) c.if_silent = BUILD_WITHOUT;
-  return c;
-}
+// "it does not say <each missing field, in words>", for `missing` field keys.
+export const missingText = (missing) => `it does not say ${andList(FIELDS.filter(([k]) => missing.includes(k)).map(([, words]) => words))}`;
 
 // -> { ok: true, contract } or { ok: false, missing: [field], line }, `line` naming each missing field
-// in words and by the ask flag that sets it.
+// in words and by the ask flag that sets it. `contract` is the four fields, whitespace folded, with a
+// reversible blocker's missing if-silent line filled.
 export function checkItem(item) {
-  const contract = completed(item);
+  const contract = Object.fromEntries(FIELDS.map(([k]) => [k, val(item?.[k])]));
+  if (!contract.if_silent && item?.reversible) contract.if_silent = BUILD_WITHOUT;
   const gone = FIELDS.filter(([k]) => !contract[k]);
   if (!gone.length) return { ok: true, contract };
-  return { ok: false, contract, missing: gone.map(([k]) => k),
-    line: `refused: it does not say ${andList(gone.map(([, words]) => words))} (${andList(gone.map(([, , flag]) => flag))})` };
+  const missing = gone.map(([k]) => k);
+  return { ok: false, contract, missing, line: `refused: ${missingText(missing)} (${andList(gone.map(([, , flag]) => flag))})` };
 }
 
 // A listed item's contract: its own fields where it has them, else what its line already says (its key
@@ -53,21 +53,22 @@ export function contractOf(i) {
   return { ...r.contract, missing: r.missing ?? [] };
 }
 
-// Items sharing one root, as one: in their order, the first of each root stands for the rest, with
-// `dependants` naming every member's key, its own first. An item with no root stands alone.
-// `rootOf(item)` -> its root or null; `keyOf(item)` -> its key.
-export function byRoot(items, { rootOf, keyOf }) {
-  const heads = new Map(), out = [];
+// Listed items sharing one root (their batch and cause, causeOf), as one: in their order, the first of
+// each root stands for the rest, with `dependants` naming every member's key, its own first, and
+// `members` the items themselves. An item with no cause, or alone on its root, stands alone.
+export function byRoot(items) {
+  const groups = new Map(), out = [];
   for (const i of items) {
-    const root = rootOf(i);
+    const root = i.cause == null ? null : `${i.r?.word}\t${i.cause}`;
     if (root == null) { out.push(i); continue; }
-    const h = heads.get(root);
-    if (h) { h.dependants.push(keyOf(i)); continue; }
-    const head = { ...i, dependants: [keyOf(i)] };
-    heads.set(root, head);
-    out.push(head);
+    if (!groups.has(root)) { groups.set(root, []); out.push(root); }
+    groups.get(root).push(i);
   }
-  return out.map((i) => (i.dependants?.length === 1 ? (({ dependants, ...rest }) => rest)(i) : i));
+  return out.map((x) => {
+    if (typeof x !== 'string') return x;
+    const members = groups.get(x);
+    return members.length === 1 ? members[0] : { ...members[0], dependants: members.map((m) => m.t.key), members };
+  });
 }
 
 // The ticket a push is about: its own `ticket`, else the last part of an `urgent:<slug>:<KEY>` key.
