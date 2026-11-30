@@ -736,6 +736,7 @@ export const ROWS = Object.freeze([
   v('slot-candidates', '3b', 'Propose candidates for a free slot', 'on-off', 'off', dflt('off')),
   v('admit-candidates', '3b', 'Admit candidates for a free slot', 'on-off', 'off', dflt('off')),
   v('queue-priority', '3b', 'Queue order: priority', 'queue-priority', 'soft', dflt('soft')),
+  v('priority-hold-max-h', '3b', 'Queue order: priority hold limit (hours)', 'number', '2', dflt('2')),
   l('checkout-worklogs', '3b', 'Check-out work logs', 'text', ['~/notes/worklog.md', '~/notes/daily/*.md'], dflt(['none'])),
   v('placed-order', '3b', 'Queue order: placed tickets', 'placed-order', 'keep', dflt('keep')),
   v('move-threshold', '3b', 'Queue order: move threshold', 'whole', '30', dflt('30')),
