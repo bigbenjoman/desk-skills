@@ -144,6 +144,39 @@ const LIMIT_WORDS = /\b(?:usage|rate)[- ]limits?\b|\bquota\b|\bout of (?:usage|c
 const GH_RATE = /\bAPI rate limit (?:already )?exceeded for (?:user|installation)\b|\b(?:gh|GitHub|GraphQL)\b[^.;\n?]{0,60}?(?:\brate[- ]limited\b|\brate[- ]limits? (?:(?:is|was|has been|got) )?(?:already )?(?:exceeded|hit|used up)\b|\b(?:hit|exceeded|used up) (?:the |its |a |our )?(?:API |GraphQL |secondary )?rate[- ]limits?\b)/i;
 const RESET_AT = new RegExp(`\\b(?:resets?|lifts?)\\b[^.;\\n]{0,40}?(?:(${ISO_TIME})|(\\d{4}-\\d\\d-\\d\\d)[ T](\\d\\d:\\d\\d(?::\\d\\d)?)\\s*UTC\\b)`, 'i');
 const CI_RUN = /\b(?:wait(?:s|ing)?\s+(?:on|for)|until)\s+(?:the\s+)?(?:(?:CI|GitHub Actions|Actions|workflow|e2e|evidence)\s+)?run\s+#?(\d+)\b/i;
+// A question that waits on someone's approval or sign-off ("until he approves", "waiting on Ben's
+// sign-off", "awaiting approval", "waiting on Ben approving it", "until it is approved"), not one that only mentions it ("PR #9 is
+// approved", "waiting on PR #9, which is approved", "waiting on the approved PR to merge", "no approval
+// needed"): the words between stop at a comma, and approved or signed off counts only as what is waited
+// for ("until it is approved", "until Ben has signed off", "once signed off", "waiting for PR #9 to be
+// approved", "needs to be approved", "until it's approved", "until Ben signs it off"), never as an adjective.
+const WORDS_TO = String.raw`(?:(?!(?:no|not|without)\b)[^\s.,;:!?]+\s+){0,4}?`;
+// Between sign and off: a hyphen, a space, or a short object ("sign it off", "signed the script off"),
+// never another phrase ("sign up and kick off").
+const SEP = String.raw`(?:[- ]|\s+(?:(?!(?:up|in|out|and|or|then|to)\b)[^\s.,;:!?]+\s+){1,4}?)`;
+const SIGN_OFF = String.raw`(?:approv(?:al|e|es|ing)|sign(?:s|ing)?${SEP}?off|sign-?off)\b`;
+// The participle, after another it is joined to ("reviewed and approved").
+const SIGNED_OFF = String.raw`(?:[^\s.,;:!?]+\s+(?:and|&)\s+)?(?:approved|signed${SEP}?off)\b`;
+// A be or have: its own word, or contracted onto a pronoun ("it's", "they've"), never onto a noun,
+// where 's is as often a possessive ("until Ben's approved PR merges").
+const BE = String.raw`(?:(?:is|are|was|were|be|been|gets?|got)\s+|(?:has|have|had)\s+(?:been\s+)?|(?:it|he|she|they|we|you|i)['’](?:s|re|ve|d)\s+(?:been\s+)?)`;
+const TO_BE = String.raw`(?:to\s+(?:be|get)\s+|being\s+)`;
+// The subject before that be: no relative clause ("until the PR that was approved merges").
+const SUBJECT = String.raw`(?:(?!(?:no|not|without|that|which|who)\b)[^\s.,;:!?]+\s+){0,4}?`;
+// Straight after until or once, the subject may be that or this ("until that's approved"), and a bare
+// participle must end its clause ("once approved, it merges", "until approved by Ben"), or it is an
+// adjective ("until approved PR #9 merges").
+const THAT_BE = String.raw`(?:that|this)(?:['’]s|\s+(?:is|was|has))\s+(?:been\s+)?`;
+// Another participle joined after it is part of the clause ("once approved and merged, it ships"), and
+// the clause must end after it ("once approved and tested builds ship" describes the builds).
+const CLAUSE_END = String.raw`(?:\s+(?:and|or)\s+[^\s.,;:!?]+)?(?=\s*(?:$|[.,;:!?)]|(?:by|then|before|so|it|they)\b))`;
+// Pending and blocked on wait too ("pending the owner's sign-off", as desk-config's product-calls row
+// words it, "blocked on Ben's approval"), and so does a sign-off said to be pending after it ("Ben's
+// sign-off is still pending"), unless no, not or without comes shortly before ("no approval pending").
+const WAITS_ON = String.raw`(?:wait(?:s|ing)?\s+(?:on|for)|awaiting|needs?|requires?|(?:blocked\s+)?pending|blocked\s+(?:on|by))\s+`;
+const PENDING = String.raw`(?<!\b(?:no|not|without)\s+(?:[^\s.,;:!?]+\s+){0,2})${SIGN_OFF}\s+(?:(?:is|are)\s+)?(?:still\s+)?(?:pending|outstanding)\b`;
+const WAITS_ON_SIGN_OFF = new RegExp(String.raw`\b(?:(?:until|till|once)\s+(?:${WORDS_TO}(?:gives?\s+${WORDS_TO})?${SIGN_OFF}|(?:${SUBJECT}${BE}|${THAT_BE})${SIGNED_OFF}|${SIGNED_OFF}${CLAUSE_END})|${WAITS_ON}${WORDS_TO}${SIGN_OFF}|(?:${WAITS_ON}${SUBJECT}|wait(?:s|ing)?\s+)${TO_BE}${SIGNED_OFF}|${PENDING})`, 'i');
+const waitsOnSignOff = (q) => WAITS_ON_SIGN_OFF.test(String(q ?? ''));
 // A question that asks the person to choose (a sentence ending "?", should we, do you want, please
 // advise whether): theirs, whatever limit or run it also names, so it reaches needs-you rather than
 // waiting out a reset. "tell me whether" asks unless a run is its subject ("run 991 to tell me
@@ -270,9 +303,12 @@ export function queuedIn(ticket, repo, queues, live) {
 // or worker makes a file for a parked ticket, so a host-side step the person is asked for (`npm install`
 // writing a lockfile) is what makes it. And a file under the state directory's answers/, whatever the
 // question says: only an answer (answer.mjs) writes there. Read here rather than only as recorded, so a
-// park stored before the question was read this way is put to the person too.
+// park stored before the question was read this way is put to the person too. Any condition a pass checks
+// is the person's where the question waits on an approval or sign-off (waitsOnSignOff): a check that
+// passes only once they sign off, or a PR that merges only then, waits on them, though a pass still reads it.
 export const personClears = (c, question) => c?.kind === 'links-made'
-  || (c?.kind === 'file-exists' && (c.person === true || answerFile(c) || asksStep(question)));
+  || (c?.kind === 'file-exists' && (c.person === true || answerFile(c) || asksStep(question)))
+  || (recorded(c) && waitsOnSignOff(question));
 // Whether a file-exists condition names a file under $DESK_STATE/answers/.
 const answerFile = (c) => c.root === 'state' && /^answers\//.test(c.path);
 
