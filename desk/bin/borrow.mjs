@@ -359,7 +359,8 @@ const workers = (n) => `${n} worker${n === 1 ? '' : 's'}`;
 const machineCount = (machine, running, claimed) => `machine ${machine}: ${running} running, ${claimed} claimed by other batches`;
 
 //   priority  this repo's Batch priority (batchPriority's value)
-// -> { slots, own, borrow, line, count }   line is null when there is nothing to say
+// -> { slots, own, borrow, line, count, yielded, priorityRoom, priorityLine }   line is null when there is
+//    nothing to say; priorityRoom and priorityLine are set only behind a higher-priority claim
 //
 // Another live batch below its own number with ready tickets has first claim on the free slots: while
 // any such claim is open this batch borrows nothing, a handoff's next session above its own number
@@ -391,13 +392,17 @@ export function borrowPlan({ on, share, cap, running, wanted, others = [], machi
   const aheadLine = (lead) => `${lead}starting ${own} of the ${want} the batch's own number of ${share} leaves room for: ${goFirst(ahead, room - own)}, and the rest start once ${ahead.length === 1 ? 'it has' : 'they have'} (${count})`;
   // How much of its own number the machine has room for that a higher-priority claim takes.
   const yielded = (n) => Math.max(0, Math.min(n, room) - Math.min(n, Math.max(0, room - aheadN)));
+  // What a higher-priority claim leaves of the free machine slots for every worker this batch starts,
+  // an audit or a base worker as well as a ticket (decideSlots, pass.mjs), and the line saying why
+  // none is left; null with no such claim.
+  const ranked = ahead.length ? { priorityRoom: Math.max(0, room - aheadN), priorityLine: `batch priority: ${goFirst(ahead, room)} (${count})` } : {};
   if (!on) {
     if (!ahead.length) return { slots: base, own: base, borrow: 0, line: null };
     // With no ticket to start (want 0) the slots are still capped, so an audit or a base worker the
     // pass adds to them does not take a slot the higher-priority claim has.
     const left = Math.min(base, Math.max(0, room - aheadN));
-    if (own >= want) return { slots: left, own: left, borrow: 0, line: null, yielded: yielded(base) };
-    return { slots: own, own, borrow: 0, line: aheadLine('batch priority: '), count, machine, runningAll, claimed, yielded: yielded(base) };
+    if (own >= want) return { slots: left, own: left, borrow: 0, line: null, yielded: yielded(base), ...ranked };
+    return { slots: own, own, borrow: 0, line: aheadLine('batch priority: '), count, machine, runningAll, claimed, yielded: yielded(base), ...ranked };
   }
   // The slots cannot be counted: up to its own number, as with borrowing off, and nothing above.
   const uncounted = (why) => ({ slots: base, own: base, borrow: 0, line: `borrowing: ${why}, so the free slots cannot be counted: starting up to the batch's own number of ${share} and nothing above it` });
@@ -408,7 +413,7 @@ export function borrowPlan({ on, share, cap, running, wanted, others = [], machi
   // Its own number first, as far as the machine has room; then borrowing, only once no other batch has
   // a claim open.
   const borrow = own < base || claimed > 0 ? 0 : Math.max(0, Math.min(cap - Math.max(running, share), room - own, wanted - own));
-  const plan = (line) => ({ slots: own + borrow, own, borrow, line, count, machine, runningAll, claimed, yielded: yielded(want) });
+  const plan = (line) => ({ slots: own + borrow, own, borrow, line, count, machine, runningAll, claimed, yielded: yielded(want), ...ranked });
   if (own < want) {
     if (own < Math.min(want, room)) return plan(aheadLine('borrowing: '));
     return plan(`borrowing: starting ${own} of the ${want} the batch's own number of ${share} leaves room for: the machine is full (${count}), and the rest start as running workers finish`);

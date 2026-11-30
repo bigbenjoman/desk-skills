@@ -171,8 +171,11 @@ const planOf =(s, workers, on = s.borrowOn) => borrowPlan({
 export function decideSlots(s) {
   const plan = planOf(s, s.running);
   const tickets = Math.min(plan.slots, s.spawnable);
-  // A due audit adds its one slot where the batch's own number has one the tickets leave free.
-  const audit = s.auditWanted && tickets < s.concurrency - s.running - s.ownBaseFix ? 1 : 0;
+  // A due audit adds its one slot where the batch's own number has one the tickets leave free, and a
+  // higher Batch priority claim leaves one too (borrow.mjs priorityRoom; the pass gates its base workers
+  // and audits on it as well).
+  const priorityRoom = plan.priorityRoom ?? Infinity;
+  const audit = s.auditWanted && tickets < s.concurrency - s.running - s.ownBaseFix && tickets < priorityRoom ? 1 : 0;
   const wanted = (tickets + audit) || (s.baseWanted ? 1 : 0);
   // The batch's own workers, its base conflict fix and the repo's blind audits, as other batches count them.
   const busy = s.running + s.ownBaseFix + (s.auditWorkers ?? 0);
@@ -197,7 +200,8 @@ export function decideSlots(s) {
   const slots = s.maintHold || repoUnlocked ? 0 : Math.min(plan.slots, machine.room, repo.room);
   const machineLine = workers.line + (s.machineCap != null && s.lockWhy ? ` (counted without the lock: ${s.lockWhy})` : '');
   const repoLine = repoUnlocked ? `repo workers: nothing starts this pass: the repo's batches share its §3b cap, and ${s.lockWhy}` : repo.line;
-  return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line }];
+  return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
+    priorityRoom, priorityLine: plan.priorityLine ?? null }];
 }
 
 // The slots a ticket worker may take: a base conflict fix worker still at it holds one of the batch's

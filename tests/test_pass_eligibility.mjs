@@ -251,6 +251,21 @@ function slots(s) {
   t('with none, a ticket takes the slot', ticketSlotsOf(s, 1, { baseFixLive: false, baseFixOn: false }).slots, 1);
   t('the ticket slots are never above the pass\'s', ticketSlotsOf(slotsSnap(e), 1, { baseFixLive: false, baseFixOn: false }).slots, 1);
 }
+// issue-1938: a higher Batch priority claim filling the machine's free slots leaves none for this
+// batch's audit or base worker either: the pass gates both on priorityRoom and says why on priorityLine.
+{
+  const high = { slug: 'acme__hi', batch: null, live: true, running: 0, share: 2, ready: 2, priority: 'high' };
+  const idle = eligibility(snap({}));
+  const behind = (more) => slots(slotsSnap(idle, { running: 1, machineCap: 3, machineProfiled: true, auditWanted: true, baseWanted: true, others: [high], ...more }));
+  const full = behind({});
+  t('issue-1938 behind a high claim filling the free slots, no room is left for an audit or base worker', j([full.slots, full.priorityRoom]), j([0, 0]));
+  t('issue-1938 and the line says which batch the slots go to',
+    full.priorityLine, 'batch priority: the 2 free slots go first to acme/hi (2 ready, 0 of its own 2 running, Batch priority high), below its own number with ready tickets (machine 3: 1 running, 2 claimed by other batches)');
+  t('issue-1938 a slot the claim leaves is room for one', behind({ machineCap: 4 }).priorityRoom, 1);
+  t('issue-1938 with borrowing on, the same', behind({ borrowOn: true }).priorityRoom, 0);
+  t('issue-1938 a normal claim leaves the room as before', behind({ others: [{ ...high, priority: 'normal' }] }).priorityRoom, Infinity);
+  t('issue-1938 so does a high batch behind no one', behind({ priority: 'high' }).priorityRoom, Infinity);
+}
 
 // DS-916: the memory reservations sit beside the machine's worker count, and the stricter decides.
 {
