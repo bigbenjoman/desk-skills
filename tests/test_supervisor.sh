@@ -91,6 +91,13 @@ if (existsSync('$T/checkin.hangs')) await new Promise((r) => setTimeout(r, 60_00
 try { d = JSON.parse(readFileSync('$T/checkin.json', 'utf8')); } catch {}
 console.log(JSON.stringify(d));
 EOF
+# The unblock step an idle tick runs (DS-1130): whatever $T/unblock.json holds, else nothing to push.
+cat > "$T/bin/unblock-push.mjs" <<EOF
+import { readFileSync } from 'node:fs';
+let d = { push: null, lines: [] };
+try { d = JSON.parse(readFileSync('$T/unblock.json', 'utf8')); } catch {}
+console.log(JSON.stringify(d));
+EOF
 # The maintenance step an idle tick runs: no window.
 echo "console.log(JSON.stringify({ hold: false, lines: [] }));" > "$T/bin/maintenance.mjs"
 link_bin "$B" "$T/bin"
@@ -499,6 +506,23 @@ check "a ticket requeued into the batch runs passes again" '[ "$(count "$T/pass.
 queue true '{}' "$DONE" b2
 out=$(tick)
 check "a new batch runs passes again" '[ "$(count "$T/pass.calls")" = 5 ]'
+
+# ---- DS-1130: with no worker running, an idle tick pushes the item that frees the most, once --------
+verdict '{"status":"idle","code":11,"message":"IDLE","waiting":[],"parked":[],"notify":true,"push":[]}'
+echo '{"push":{"key":"unblock:widgets:B:failed","text":"Nothing is running. Answer B first"},"lines":[]}' > "$T/unblock.json"
+notified=$(count "$T/notify.calls")
+out=$(tick); out=$(tick)
+check "DS-1130 AC1: an idle tick with no worker running pushes the step's item" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && tail -1 "$T/notify.calls" | grep -q "|Nothing is running. Answer B first|$" && grep -q "idle unblock: notification sent for unblock:widgets:B:failed$" "$LOG"'
+out=$(tick)
+queue true '{}' "$DONE" b5
+out=$(tick); out=$(tick)
+check "DS-1130 AC2: the item pushed is not pushed again, by the next idle tick or after a pass" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && [ "$(grep -c "idle unblock:" "$LOG")" = 1 ] && grep -q "unblock:widgets:B:failed" "$T/state/unblock-pushed.json"'
+queue true '{}' "$RUNNING" b6
+echo '{"push":{"key":"unblock:widgets:C:parked","text":"Nothing is running. Answer C first"},"lines":[]}' > "$T/unblock.json"
+out=$(tick); out=$(tick)
+check "DS-1130 AC3: with a worker running, an idle tick pushes nothing" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && ! grep -q "unblock:widgets:C:parked" "$LOG"'
+rm -f "$T/unblock.json"
+queue true '{}' "$DONE" b2
 
 # ---- DS-269: an idle batch rechecks on a timer, and any answer to a park wakes it -------------------
 verdict '{"status":"idle","code":11,"message":"IDLE","waiting":[],"parked":[],"notify":true,"push":[]}'

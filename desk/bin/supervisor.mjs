@@ -926,6 +926,7 @@ function idleCheckin(state, s, log, stamp, { maintenance = true } = {}) {
   // The findings log is the batch's, so each idle batch's step runs (desk-findings.mjs, at most once a
   // day under config §3 desk-file-findings).
   if (maintenance && findingsDue(state)) idleStep(state, s, log, stamp, { script: 'desk-findings.mjs', what: 'findings', env: { ...process.env, DESK_AUTOPILOT_STATE: state } });
+  if (firstTime('unblock')) idleUnblock(state, log, stamp);
   if (!firstTime('checkin')) return;
   const r = spawnSync(process.execPath, [join(HERE, 'digest.mjs'), 'checkin'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: CHECKIN_TIMEOUT_MS, killSignal: 'SIGKILL' });
   if (r.error?.code === 'ETIMEDOUT') {
@@ -938,6 +939,38 @@ function idleCheckin(state, s, log, stamp, { maintenance = true } = {}) {
     return;
   }
   pushOnce(state, s, log, stamp, 'idle check-in', d.push);
+}
+
+// While no worker runs in any of the repo's batches, the item that frees the most, waiting 2 hours or
+// more (unblock-push.mjs step), is pushed once (DS-1130). Its key is recorded for the repo, in
+// <repo state>/unblock-pushed.json, not in a batch's notified list, which a pass's own pushes replace:
+// so an item is pushed once whichever batch is idle and however many passes run in between.
+const UNBLOCK_KEEP = 200;
+const unblockPushedFile = (state) => join(E.repoStateOf(state), 'unblock-pushed.json');
+function readUnblockPushed(state) {
+  try { const k = JSON.parse(readFileSync(unblockPushedFile(state), 'utf8')).keys; return Array.isArray(k) ? k : []; } catch { return []; }
+}
+const workersRunning = () => roundBatches.some((b) => {
+  try { return Object.values(readQueue(b.queue).tickets ?? {}).some((t) => t.state === 'running'); } catch { return false; }
+});
+function idleUnblock(state, log, stamp) {
+  if (workersRunning()) return;
+  const r = spawnSync(process.execPath, [join(HERE, 'unblock-push.mjs'), 'step'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: CHECKIN_TIMEOUT_MS, killSignal: 'SIGKILL' });
+  let m;
+  try { m = JSON.parse(String(r.stdout ?? '').trim()); } catch {
+    log([`== ${stamp()} idle unblock: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); the next tick tries again`]);
+    return;
+  }
+  const p = m?.push;
+  if (!p?.key || !p.text || sentThisTick.has(p.key)) return;
+  const had = readUnblockPushed(state);
+  if (had.includes(p.key)) return;
+  const { err, said } = notify(title(), p.text);
+  log([`== ${stamp()} idle unblock: ${err ? `notification failed (${err}) for ${p.key}; the next tick tries again` : `notification ${said} for ${p.key}`}`]);
+  if (err) return;
+  sentThisTick.add(p.key);
+  mkdirSync(E.repoStateOf(state), { recursive: true });
+  writeFileSync(unblockPushedFile(state), `${JSON.stringify({ keys: [...had, p.key].slice(-UNBLOCK_KEEP) }, null, 2)}\n`);
 }
 
 // Sends one push unless its key went out already, and records the key once it has.
