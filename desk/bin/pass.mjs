@@ -8176,7 +8176,7 @@ const [hostSpellsNow, baseSpellsNow] = (() => {
   const baseRed = queue().base_red;
   const red = baseRed?.since && (baseRed.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH ? baseRed : null;
   const next = hostSpells(was.spells ?? [], HOST_FULL, PASS_AT);
-  const base = hostSpells(was.base ?? [], red ? 'base red' : null, PASS_AT, red?.since);
+  const base = hostSpells(was.base ?? [], red ? 'base red' : null, PASS_AT, red?.since, red ? String(red.check ?? '').split(', ').filter(Boolean) : null);
   if ((next !== was.spells || base !== was.base) && !DRY) {
     try { writeJsonAtomic(HOST_FULL_FILE, { spells: next, base }); } catch (e) { out.push(`fix tries: the disk-full record could not be kept (${String(e?.message ?? e).split('\n')[0]})`); }
   }
@@ -8189,7 +8189,7 @@ runSteps({
     return {
       prs: [...drafts, ...undrafted], gate: gateLists(), now: Date.now(), at: PASS_AT, dry: DRY,
       spells: [
-        ...baseSpellsNow.map((b) => ({ cond: 'base red', from: b.from, to: b.to ?? null })),
+        ...baseSpellsNow.map((b) => ({ cond: 'base red', from: b.from, to: b.to ?? null, checks: b.checks ?? [] })),
         ...outages.map((o) => ({ cond: 'reviewer outage', from: o.from, to: o.to ?? null, login: o.login })),
         ...hostSpellsNow.map((h) => ({ cond: 'disk full', from: h.from, to: h.to ?? null })),
       ],

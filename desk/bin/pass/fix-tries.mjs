@@ -201,7 +201,7 @@ const COND_TEXT = { 'base red': 'its base was red', 'reviewer outage': 'its outs
 const condText = (p) => `${p.cond === 'reviewer outage' && p.login ? `${p.login} was down` : COND_TEXT[p.cond] ?? p.cond} (${p.to ? `${when(p.from)} to ${when(p.to)} UTC` : `since ${when(p.from)} UTC`})`;
 export function* decideRefunds(s) {
   for (const { t, s: p } of s.prs ?? []) {
-    const back = refundsFor(t, s.spells, { now: s.now, needsFix: needsFixNow(p, s.gate) });
+    const back = refundsFor(t, s.spells, { now: s.now, needsFix: needsFixNow(p, s.gate), head: p.head ?? null });
     if (!back.length) continue;
     const marks = new Map(back.map((b) => [b.index, b]));
     const tries = t.fix_tries.map((x, i) => (marks.has(i) ? { ...x, refunded: s.at, refunded_why: marks.get(i).cond } : x));

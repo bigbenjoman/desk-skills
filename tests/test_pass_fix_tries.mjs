@@ -2,8 +2,8 @@
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideFixTries, decideOutage, decideRefunds, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
-import { reviewerGated } from '../desk/bin/pass/shared.mjs';
-import { parseOperatorChecks, confirmMergeable, outageRerunsMax, hostFull, frozenLine, hostSpells, withFinish, heldSpell } from '../desk/bin/fix-tries.mjs';
+import { reviewerGated, fixTryQuote } from '../desk/bin/pass/shared.mjs';
+import { parseOperatorChecks, confirmMergeable, outageRerunsMax, hostFull, frozenLine, hostSpells, withFinish, heldSpell, captureTry, reviewTry, renamesFix } from '../desk/bin/fix-tries.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -639,7 +639,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
     return as;
   };
   const given = (as) => as.filter((a) => a.type === 'refund').flatMap((a) => a.tries.filter((x) => x.refunded).map((x) => `${x.try} ${x.refunded_why}`));
-  const BASE = { cond: 'base red', from: at('10:30'), to: null };
+  const BASE = { cond: 'base red', from: at('10:30'), to: null, checks: ['Lint'] };
   const both = refunds([[spent(), redPr()]], [BASE]);
   t('issue-1919 AC2 two red-checks tries spent while the base was red are both given back', j(given(both)), j(['1 base red', '2 base red']));
   t('issue-1919 AC2 with a line naming each try and the condition', lines(both)[0], 'fix tries: gave back fix try 1 of 2 on PR #697 (T-1), red: Lint: it failed while its base was red (since 2026-11-30 10:30 UTC), so it no longer counts toward the PR\'s tries');
@@ -651,9 +651,41 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1919 AC2 where without the refund it was stuck', applied(drive(snap([[tk({ fix_tries: tries2() }), redPr()]])))[0]?.call?.call, 'stuck');
   // Each condition gives back the tries it could fail.
   const OUT = { cond: 'reviewer outage', from: at('09:00'), to: at('11:15'), login: 'agent-pullbot' };
-  const reviewOut = refunds([[spent({ kind: 'review' }), redPr()]], [OUT]);
-  t('issue-1919 AC2 review tries that failed while the outside reviewer was down are given back', j(given(reviewOut)), j(['1 reviewer outage', '2 reviewer outage']));
+  // A feedback try on that reviewer's review, as applyFix records it (fixTryQuote keeps its login).
+  const onReview = (login = 'agent-pullbot') => (o = {}) => tk({ fix_tries: tries2('feedback').map((x) => ({ ...x, external: { login } })), fix: { kind: 'feedback', try: 2, of: 2, at: at('11:00'), finished: at('11:30') }, ...o.t });
+  const reviewOut = refunds([[onReview()(), redPr()]], [OUT]);
+  t('issue-1919 AC2 feedback tries on the outside reviewer\'s review, failed while it was down, are given back', j(given(reviewOut)), j(['1 reviewer outage', '2 reviewer outage']));
   t('issue-1919 AC2 its line names that reviewer and the outage', lines(reviewOut)[1].includes('it failed while agent-pullbot was down (2026-11-30 09:00 to 2026-11-30 11:15 UTC)'), true);
+  // Fix try 1 P0: an outage gives back only that reviewer's tries, and only those that moved the head,
+  // since no try is made at a new head until that reviewer reviews it; desk's own review tries are not its.
+  t('issue-1919 fix 1 a reviewer down gives back no desk review try', given(refunds([[spent({ kind: 'review' }), redPr()]], [OUT])).length, 0);
+  t('issue-1919 fix 1 nor a feedback try on another reviewer\'s review', given(refunds([[onReview('other-bot')(), redPr()]], [OUT])).length, 0);
+  t('issue-1919 fix 1 nor a feedback try with no reviewer recorded (a thread desk replies on)', given(refunds([[spent({ kind: 'feedback' }), redPr()]], [OUT])).length, 0);
+  const still = tk({ fix_tries: tries2('feedback').map((x) => ({ ...x, head: HEAD, external: { login: 'agent-pullbot' } })), fix: { kind: 'feedback', try: 2, of: 2, at: at('11:00'), finished: at('11:30') } });
+  t('issue-1919 fix 1 nor one whose worker left the head where it was', given(refunds([[still, redPr()]], [OUT])).length, 0);
+  // Fix try 1 P0: a red base gives back only a try sent for checks it was red on.
+  t('issue-1919 fix 1 a red base gives back no try sent for a check of the PR\'s own', given(refunds([[spent(), redPr()]], [{ ...BASE, checks: ['Backend tests'] }])).length, 0);
+  t('issue-1919 fix 1 nor one sent for that check and another the base was not red on', given(refunds([[tk({ fix_tries: tries2().map((x) => ({ ...x, checks: ['Lint', 'Backend tests'] })), fix: { kind: 'checks', try: 2, of: 2, at: at('11:00'), finished: at('11:30') } }), redPr()]], [BASE])).length, 0);
+  t('issue-1919 fix 1 nor any where the spell names no check', given(refunds([[spent(), redPr()]], [{ cond: 'base red', from: at('10:30'), to: null }])).length, 0);
+  t('issue-1919 fix 1 the checks a try recorded are read before its what', j(given(refunds([[tk({ fix_tries: tries2().map((x) => ({ ...x, what: 'red: Other', checks: ['Lint'] })), fix: { kind: 'checks', try: 2, of: 2, at: at('11:00'), finished: at('11:30') } }), redPr()]], [BASE]))), j(['1 base red', '2 base red']));
+  t('issue-1919 fix 1 a red-checks try records the checks it was sent for, a feedback try its reviewer', j([fixTryQuote({ kind: 'checks', checks: [{ name: 'Lint', url: 'u' }] }), fixTryQuote({ kind: 'feedback', external: { login: 'agent-pullbot', check: 'Pullbot' } }), fixTryQuote({ kind: 'feedback' })]), j([{ checks: ['Lint'] }, { external: { login: 'agent-pullbot' } }, {}]));
+  // A red base's spell keeps every check it was red on while it held.
+  const redSpell = hostSpells([], 'base red', at('10:00'), at('09:00'), ['Lint']);
+  t('issue-1919 fix 1 a red base\'s spell names the checks red in it', j(redSpell), j([{ from: at('09:00'), to: null, why: 'base red', checks: ['Lint'] }]));
+  t('issue-1919 fix 1 and adds one gone red later, keeping it once it is green', j(hostSpells(hostSpells(redSpell, 'base red', at('10:10'), at('09:00'), ['Backend tests']), null, at('10:20'))), j([{ from: at('09:00'), to: at('10:20'), why: 'base red', checks: ['Lint', 'Backend tests'] }]));
+  t('issue-1919 fix 1 the same checks again change nothing', hostSpells(redSpell, 'base red', at('10:10'), at('09:00'), ['Lint']) === redSpell, true);
+  // Gap: a full disk gives back the tries under caps of their own too, and those caps leave them out.
+  const ownTries = (kind, o = {}) => tk({ fix_tries: [{ try: 1, of: 1, head: 'b'.repeat(40), kind, what: 'x', at: at('10:00'), finished: at('10:40'), ...o }, { try: 2, head: 'c'.repeat(40), kind: 'checks', what: 'red: Lint', at: at('11:00') }], fix: { kind: 'checks', try: 2, of: 2, at: at('11:00'), finished: at('11:30') } });
+  const DISK_ALL = { cond: 'disk full', from: at('10:10'), to: at('10:20') };
+  t('issue-1919 gap a full disk gives back a capture, protected-files, review, renames or extra try',
+    j(['capture', 'protected', 'rereview', 'renames'].map((k) => given(refunds([[ownTries(k), redPr()]], [DISK_ALL])).join()).concat(given(refunds([[ownTries('checks', { extra: true }), redPr()]], [DISK_ALL])).join())),
+    j(['1 disk full', '1 disk full', '1 disk full', '1 disk full', '1 disk full']));
+  t('issue-1919 gap but a red base or a reviewer down gives none of them back',
+    j([given(refunds([[ownTries('checks', { extra: true }), redPr()]], [{ ...BASE, from: at('10:10') }])), given(refunds([[ownTries('rereview'), redPr()]], [{ ...OUT }]))]), j([['2 base red'], []]));
+  t('issue-1919 gap a capture try given back leaves the capture try to make', captureTry(tk({ fix_tries: [{ kind: 'capture', try: 1, of: 1, refunded: at('12:00') }] }), { pr: 697, head: HEAD, files: ['a.png'] })?.call, 'requeue');
+  t('issue-1919 gap control: one not given back is spent', captureTry(tk({ fix_tries: [{ kind: 'capture', try: 1, of: 1 }] }), { pr: 697, head: HEAD, files: ['a.png'] })?.call, 'stuck');
+  t('issue-1919 gap a review try given back at the head leaves its review tries', j(['refunded', 'kept'].map((w) => reviewTry(tk({ fix_tries: [1, 2].map((n) => ({ kind: 'rereview', try: n, head: HEAD, ...(w === 'refunded' ? { refunded: at('12:00') } : {}) })) }), { pr: 697, head: HEAD, why: 'w' })?.call)), j(['requeue', 'stuck']));
+  t('issue-1919 gap a renames try given back sends its renames again', renamesFix(tk({ fix_tries: [{ kind: 'renames', extra: true, renames: [{ from: 'a', to: 'b' }], refunded: at('12:00') }] }), { pr: 697, head: HEAD, base: 'main', renames: [{ from: 'a', to: 'b', old: 'a', new: 'b' }] })?.call, 'requeue');
   t('issue-1919 AC2 a reviewer down gives back no red-checks try', given(refunds([[spent(), redPr()]], [OUT])).length, 0);
   t('issue-1919 AC2 a red base gives back no conflict try', given(refunds([[spent({ kind: 'conflict' }), redPr()]], [BASE])).length, 0);
   const DISK = { cond: 'disk full', from: at('10:30'), to: at('11:10') };
@@ -669,8 +701,8 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1919 AC2 a try with no finish recorded is not given back', j(given(refunds([[unstamped, redPr()]], [BASE]))), j(['2 base red']));
   // A review try's PR may be green: a later try shows the try failed, and changes requested the last one.
   const greenReview = (o = {}) => pr([ok('tests')], o);
-  t('issue-1919 AC2 a review try followed by another is given back on a green PR', j(given(refunds([[spent({ kind: 'review' }), greenReview()]], [OUT]))), j(['1 reviewer outage']));
-  t('issue-1919 AC2 the last one too where changes are requested', j(given(refunds([[spent({ kind: 'review' }), greenReview({ reviewDecision: 'CHANGES_REQUESTED' })]], [OUT]))), j(['1 reviewer outage', '2 reviewer outage']));
+  t('issue-1919 AC2 a feedback try followed by another is given back on a green PR', j(given(refunds([[onReview()(), greenReview()]], [OUT]))), j(['1 reviewer outage']));
+  t('issue-1919 AC2 the last one too where changes are requested', j(given(refunds([[onReview()(), greenReview({ reviewDecision: 'CHANGES_REQUESTED' })]], [OUT]))), j(['1 reviewer outage', '2 reviewer outage']));
   // withFinish stamps the last try's finish from the ticket's fix before the next try is written.
   const two = tries2().map(({ finished: _f, ...x }) => x);
   t('issue-1919 AC2 the next try stamps the last one\'s finish', withFinish(two, { at: at('11:00'), finished: at('11:30') }).at(-1).finished, at('11:30'));
