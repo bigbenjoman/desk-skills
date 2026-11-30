@@ -1379,10 +1379,11 @@ q set-batch base=
 # ---- DS-574: a paid §4 Live reads entry runs within its per-call and daily caps, else goes to the person
 # gateway-chat is a stubbed POST endpoint capped at £0.10 a call and £2 a day. P-1 asks for it at £0.03,
 # P-2 at £0.12, P-3 with no estimate; then the day's log is brought to £2 and P-4 asks at £0.03.
-# The spend is logged against the local day, so the block runs at a local hour of 12 (an Etc/GMT zone
-# picked from the UTC hour, as test_decider.sh's tz_at does): run near midnight, the day TODAY reads
-# and the days the passes log would otherwise differ.
-tz_was=${TZ-unset}; tz_o=$(( 12 - 10#$(date -u +%H) )); if [ "$tz_o" -ge 0 ]; then export TZ="Etc/GMT-$tz_o"; else export TZ="Etc/GMT+$(( -tz_o ))"; fi
+# The spend is logged against the local day, so the block runs at a local hour of 12: run near
+# midnight, the day TODAY reads and the days the passes log would otherwise differ.
+# shellcheck source=tz_at.sh
+. "$S/tz_at.sh"
+tz_was=${TZ-unset}; TZ="$(tz_at 12)"; export TZ
 printf 'echo "chat:$#" >> "%s/chat-calls"\necho %s\n' "$T" "'{\"reply\":\"ok\"}'" > "$T/chat.sh"
 sed -e '/^| Live reads /d' "$T/config-l.md" > "$T/config-p.md"
 printf '| Live reads | `gateway-models: ./scripts/fetch-gateway-models.sh` `gateway-chat [£0.10/call, £2/day]: sh %s/chat.sh` |\n' "$T" >> "$T/config-p.md"
