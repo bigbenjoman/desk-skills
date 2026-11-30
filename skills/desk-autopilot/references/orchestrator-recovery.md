@@ -261,9 +261,12 @@ re-running a ticket from scratch.
   left, of a login set aside at its limit or of a ticket waiting to move to another login, is
   cleared, and that ticket resumes its own session on its own login, as a paused worker does.
 - **The pass's own model calls run on the repo's subscription too.** The decider, triage and its
-  lane challenge, and epic planning's headless calls start on the subscription the repo's workers use
-  (`call-login.mjs`), never on another login with more room. At its limit no decider starts and its
-  items wait for the next one, while triage and epic planning still run on it. A subscription no
+  lane challenge, epic planning's headless calls, and the finders' and follow-steps' calls start on the
+  login the repo's new workers start on (`call-login.mjs`): its subscription, or its fallback login
+  while the fallback rule has moved new work there, never on another login with more room. At that
+  login's limit no decider starts and its items wait for the next one, while triage and epic planning
+  still run on it; a triage stopped at a limit names the login it ran on and the one the fallback rule
+  picks. A subscription no
   login here is signed in to runs none of them: triage fails naming it, and none falls back to
   another login.
 - **A worker never reaches the orchestrator.** It runs with no setting sources, often on another

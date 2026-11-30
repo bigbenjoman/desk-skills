@@ -209,16 +209,16 @@ stale(){ printf '{"ticket":"fix-thing","lane":"A","branch":"fix/fix-thing","chan
 rm -f "$STUB_LOG".* "$TLOG"; stale
 out=$(STUB_LANE=A STUB_LIMIT=0 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-505 AC2: a first pass refused at the weekly limit exits 3, naming it and its reset, though an earlier record was on disk" \
-  '[ $rc -eq 3 ] && grep -qxF "USAGE LIMIT: fix-thing triage stopped at the weekly usage limit, which resets at 2027-01-15 08:00 UTC (log: $TLOG)" <<< "$out" && [[ "$out" != *"produced no triage record"* ]] && [ ! -f "$T/state/triage/fix-thing.json" ]'
+  '[ $rc -eq 3 ] && grep -qxF "USAGE LIMIT: fix-thing triage stopped at the weekly usage limit on login default, which resets at 2027-01-15 08:00 UTC (log: $TLOG)" <<< "$out" && [[ "$out" != *"produced no triage record"* ]] && [ ! -f "$T/state/triage/fix-thing.json" ]'
 check "DS-505 AC1: the refused pass's output is kept in the log" 'grep -q "\"api_error_status\":429" "$TLOG"'
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$TLOG"
 out=$(STUB_LANE=A STUB_LIMIT=0 STUB_NO_RESET=1 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-505 AC2: a limit that gives no reset time exits 3 naming the limit alone" \
-  '[ $rc -eq 3 ] && grep -qxF "USAGE LIMIT: fix-thing triage stopped at the usage limit (log: $TLOG)" <<< "$out"'
+  '[ $rc -eq 3 ] && grep -qxF "USAGE LIMIT: fix-thing triage stopped at the usage limit on login default (log: $TLOG)" <<< "$out"'
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$TLOG"
 out=$(STUB_LANE=C STUB_LIMIT=1 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-505 AC2: a challenge refused at the limit exits 3, and its record goes so the ticket is triaged again" \
-  '[ $rc -eq 3 ] && grep -qF "USAGE LIMIT: fix-thing triage stopped at the weekly usage limit, which resets at 2027-01-15 08:00 UTC" <<< "$out" && [ ! -f "$T/state/triage/fix-thing.json" ] && [ "$(grep -c STUB-STDOUT "$TLOG")" = 1 ]'
+  '[ $rc -eq 3 ] && grep -qF "USAGE LIMIT: fix-thing triage stopped at the weekly usage limit on login default, which resets at 2027-01-15 08:00 UTC" <<< "$out" && [ ! -f "$T/state/triage/fix-thing.json" ] && [ "$(grep -c STUB-STDOUT "$TLOG")" = 1 ]'
 rm -f "$STUB_LOG".* "$TLOG"; stale
 out=$(STUB_LANE=A STUB_NOREC=0 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-505 AC3: any other run that writes no record fails as before, though an earlier record was on disk" \
@@ -620,6 +620,27 @@ rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$T/logins" "$T/queue.json"
 out=$(STUB_LOGINS="$T/logins" STUB_LANE=C bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-621 AC7: with no subscriptions file, both run as the shell does" '[ $rc -eq 0 ] && [ "$(logins)" = "unset unset" ]'
 rm -f "$T/queue.json" "$T/logins" "$T/subs.md"; rm -rf "$T/home/.claude-logins"
+
+# issue-1961: triage runs where new workers start. Login a is the default (~/.claude), b its fallback.
+# AC3: a's newest reading is past the 95% switch share, so both passes run with b's config folder.
+mkdir -p "$T/home/.claude-logins/b" "$T/usage"
+printf '{"oauthAccount":{"emailAddress":"a@example.com"}}\n' > "$T/home/.claude.json"
+printf '{"oauthAccount":{"emailAddress":"b@example.com"}}\n' > "$T/home/.claude-logins/b/.claude.json"
+printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `a` | `~/.claude` | `default` |\n| `claude` | `b` | `~/.claude-logins/b` | `fallback` |\n' > "$T/subs.md"
+sed 's/^## 4. Tracker$/## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Switch to the fallback login at % | `100` | `95` |\n\n## 4. Tracker/' "$T/config.md" > "$T/config-fb.md"
+now=$(date +%s)
+printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.2,"resetsAt":%s},"seven_day":{"utilization":0.99,"resetsAt":%s}}}}\n' $((now + 3600)) $((now + 86400)) > "$T/usage/probe.log"
+rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$T/logins"
+out=$(DESK_CONFIG="$T/config-fb.md" DESK_USAGE_DIR="$T/usage" DESK_SUBSCRIPTIONS="$T/subs.md" STUB_LOGINS="$T/logins" STUB_LANE=C bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "issue-1961 AC3: with the default over its fallback share, triage and its challenge run with the fallback's config folder" \
+  '[ $rc -eq 0 ] && [ "$(logins)" = "$T/home/.claude-logins/b $T/home/.claude-logins/b" ]'
+# AC2: a triage on the default refused at the limit names a, and b, the login the fallback rule picks.
+printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.2,"resetsAt":%s},"seven_day":{"utilization":0.5,"resetsAt":%s}}}}\n' $((now + 3600)) $((now + 86400)) > "$T/usage/probe.log"
+rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$T/logins"
+out=$(DESK_CONFIG="$T/config-fb.md" DESK_USAGE_DIR="$T/usage" DESK_SUBSCRIPTIONS="$T/subs.md" STUB_LOGINS="$T/logins" STUB_LANE=A STUB_LIMIT=0 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "issue-1961 AC2: a triage stopped at the limit names the login it ran on and the one the fallback rule picks" \
+  '[ $rc -eq 3 ] && [ "$(logins)" = "unset" ] && grep -qF "USAGE LIMIT: fix-thing triage stopped at the weekly usage limit on login a; the fallback rule now picks fallback login b, as default login a is at the weekly usage limit until" <<< "$out"'
+rm -f "$T/logins" "$T/subs.md" "$T/config-fb.md" "$T/home/.claude.json"; rm -rf "$T/home/.claude-logins" "$T/usage"
 
 # DS-649 AC1: both passes ask for the 5-minute prompt cache.
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$T/cache"
