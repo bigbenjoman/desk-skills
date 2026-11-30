@@ -33,8 +33,8 @@ for (const b of ['git', 'launchctl', 'systemctl']) writeFileSync(join(SHIMS, b),
 for (const k of Object.keys(process.env)) if (k.startsWith('DESK_') || k.startsWith('AUTOPILOT_')) delete process.env[k];
 Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
   DESK_PLATFORM: 'darwin', DESK_SKILLS_DIR: join(T, 'skills'), DESK_LOCK_DIR: join(T, 'locks'), DESK_UI_TEST_PORT: String(PORT), PATH: `${SHIMS}:${process.env.PATH}`, NO_COLOR: '1',
-  // Free memory pinned: the machine line's "room for N more" is worked out from it, so a live reading
-  // that moves between two runs would change a figure the comparisons below say must match.
+  // Free memory pinned: the machine line prints it and works "room for N more" out from it, so a live
+  // reading that moved between two runs would change figures the comparisons below say must match.
   DESK_MEM_AVAIL_GB: '64' });
 const env = { ...process.env };
 mkdirSync(env.DESK_LOCK_DIR, { recursive: true });
@@ -69,8 +69,7 @@ const deskQ = (args, port = PORT) => new Promise((resolve) => {
   let stdout = '', stderr = '';
   p.stdout.on('data', (d) => { stdout += d; });
   p.stderr.on('data', (d) => { stderr += d; });
-  // Free memory is pinned (DESK_MEM_AVAIL_GB above) and masked as well: every other figure must match.
-  p.on('close', (code) => resolve({ code, stdout: stdout.replace(/\d+(\.\d+)? GiB free/g, 'N GiB free'), stderr, ms: Date.now() - at, starts: readFileSync(STARTS, 'utf8').split('\n').filter(Boolean) }));
+  p.on('close', (code) => resolve({ code, stdout, stderr, ms: Date.now() - at, starts: readFileSync(STARTS, 'utf8').split('\n').filter(Boolean) }));
 });
 
 // ---- What reading the files prints, with no token file and so no server asked
