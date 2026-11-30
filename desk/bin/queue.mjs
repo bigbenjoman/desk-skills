@@ -1544,7 +1544,7 @@ switch (cmd) {
     const kept = session && t.state === 'parked' && t.park ? t.park : null;
     t.state = 'parked';
     t.park = kept ? { ...kept, claim: { session, at: now } }
-      : { ...newPark(question || (session ? claimQuestion(session) : ''), now, kind, lacks),...(session ? { claim: { session, at: now } } : {}) };
+      : { ...newPark(question || (session ? claimQuestion(session) : ''), now, kind, lacks), ...(session ? { claim: { session, at: now } } : {}) };
     save(q);
     console.log(session ? `${key} parked, claimed by session ${session}` : `${key} parked`);
     break;

@@ -54,7 +54,7 @@ const parkCause = (kind, cls) => `park: ${kind ?? 'question'}${cls ? ` (${cls})`
 // (`lacks`), where the park gives them, kept on its every line.
 const parkWhy = (p) => ({ ...(p?.park_cause ? { park_cause: p.park_cause } : {}), ...(p?.lacks ? { lacks: p.lacks } : {}) });
 
-// The causes a park's kind and class do not name:a done ticket whose open PR a merge hold keeps, a
+// The causes a park's kind and class do not name: a done ticket whose open PR a merge hold keeps, a
 // ticket waiting on the person's own step, a park whose question the person put off, and a hold
 // behind a blocker merged only into a branch that is not yet on the default branch.
 export const MERGE_HELD = 'merge-held', PERSON_WAIT = 'person-wait', PUT_OFF = 'put-off', UNPROMOTED = 'unpromoted';

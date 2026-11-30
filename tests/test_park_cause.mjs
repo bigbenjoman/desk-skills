@@ -1,0 +1,144 @@
+// suite: park cause (each park's cause and, for a human-capability park, what the worker lacked; the parks-by-cause counts and hours desk-q parks shows)
+// layer: L2
+// covers: desk/bin/park-cause.mjs desk/bin/queue-writer.mjs desk/bin/stuck-time.mjs desk/bin/desk-q-model.mjs desk/bin/batch-state.mjs
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { scratch } from './scratch.mjs';
+import { HUMAN_CAPABILITY, PARK_CAUSES, causeOfStuck, lackedOf, parkCauseOf } from '../desk/bin/park-cause.mjs';
+import { newPark, parkArgs } from '../desk/bin/queue-writer.mjs';
+import { validatePark } from '../desk/bin/batch-state.mjs';
+import * as ST from '../desk/bin/stuck-time.mjs';
+import { parksScreen } from '../desk/bin/desk-q-model.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+const j = JSON.stringify;
+const D = (day, h, m = 0) => `2026-11-${String(day).padStart(2, '0')}T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00.000Z`;
+const cause = (p) => parkCauseOf(typeof p === 'string' ? { question: p } : p).cause;
+
+// ---- each cause, from the question and the park's kind and class -------------------------------------------------
+{
+  t('the causes are the ticket\'s, with other last', j(PARK_CAUSES), j([HUMAN_CAPABILITY, 'product decision', 'disk or tmp', 'duplicate or superseded', 'approval', 'CI', 'fix-try cap', 'dependency wait', 'other']));
+  t('a step the config does not grant is a human capability', cause('worker-workflow-dispatch (no): need gh workflow run evidence.yml for the PR'), HUMAN_CAPABILITY);
+  t('a refused command is a human capability', cause('`python3 ./measure.py` is refused under my permission mode'), HUMAN_CAPABILITY);
+  t('a missing permission word alone is a human capability', cause('I lack the permission to read the staging logs'), HUMAN_CAPABILITY);
+  t('a call the person makes is a product decision', cause({ question: 'Should the empty state show the import button?', class: 'missing decision' }), 'product decision');
+  t('a full disk is disk or tmp', cause('ENOSPC: no space left on device writing the build'), 'disk or tmp');
+  t('a full /tmp is disk or tmp', cause('the suite cannot write /tmp: it is full'), 'disk or tmp');
+  t('a duplicate ticket is duplicate or superseded', cause('this is a duplicate of ABC-12'), 'duplicate or superseded');
+  t('work another PR covers is duplicate or superseded', cause('already merged: covered by PR #44'), 'duplicate or superseded');
+  t('a write awaiting approval is approval', cause('Post the Jira comment, awaiting approval'), 'approval');
+  t('awaiting approval wins over a not-granted step in the same question', cause('jira-comment is not granted: post this text, awaiting approval'), 'approval');
+  t('a sign-off asked for is approval', cause('Needs your sign-off on the migration'), 'approval');
+  t('a check red on the base is CI', cause({ question: 'lint is red on main too', class: 'base red' }), 'CI');
+  t('checks still running are CI', cause('checks still running on the PR'), 'CI');
+  t('a spent fix-try budget is the fix-try cap', cause('out of fix tries on PR #88'), 'fix-try cap');
+  t('fix tries used up is the fix-try cap', cause('the fix tries are used up after 3 rounds'), 'fix-try cap');
+  t('a hold is a dependency wait', cause({ question: 'held: behind ABC-3', kind: 'hold' }), 'dependency wait');
+  t('a blocked-until date is a dependency wait', cause({ question: 'held: blocked until 2026-12-01', kind: 'date' }), 'dependency wait');
+  t('a dependency-wait class is a dependency wait', cause({ question: 'waiting on PR #9', class: 'dependency wait' }), 'dependency wait');
+  t('anything else is other', cause('the worker ended without a marker'), 'other');
+  t('an empty park is other', cause({}), 'other');
+  t('every cause it gives is one of PARK_CAUSES', ['x', 'refused', '?', 'ENOSPC'].every((q) => PARK_CAUSES.includes(cause(q))), true);
+}
+
+// ---- what a human-capability park lacked ----------------------------------------------------------------------------
+{
+  t('workflow dispatch is named as gh workflow run', lackedOf('need to run gh workflow run evidence.yml --ref b'), 'workflow dispatch (gh workflow run)');
+  t('workflow_dispatch is named the same', lackedOf('this needs a workflow_dispatch of e2e.yml'), 'workflow dispatch (gh workflow run)');
+  t('a §3 key is named as its row', lackedOf('§3 `worker-local-services` is no, so postgres cannot start'), '§3 worker-local-services');
+  t('a command quoted before refused is named as quoted', lackedOf('`docker compose up -d db` is refused'), 'docker compose up -d db');
+  t('a command quoted after denied is named as quoted', lackedOf('denied when I ran `uv sync` in the worktree'), 'uv sync');
+  t('python refused is named python', lackedOf('python3 is refused here'), 'python');
+  t('a missing secret is named secrets', lackedOf('the STRIPE api key is missing from my env'), 'secrets');
+  t('a needed sign-in is named sign-in', lackedOf('gh is not logged in on this host'), 'sign-in');
+  t('a live session is named', lackedOf('this needs a live Claude session to drive the browser'), 'a live Claude session');
+  t('a question naming none gives null', lackedOf('what colour should it be'), null);
+  t('a human-capability park carries what it lacked', j(parkCauseOf({ question: '`gh pr merge` is denied to workers' })), j({ cause: HUMAN_CAPABILITY, lacks: 'gh pr merge' }));
+  t('another cause carries no lacks', parkCauseOf({ question: 'out of fix tries' }).lacks, null);
+  t('the worker\'s own lacks wins over the question\'s text', j(parkCauseOf({ question: 'gh workflow run is refused', lacks: 'gh workflow run e2e.yml (§3 worker-workflow-dispatch)' })),
+    j({ cause: HUMAN_CAPABILITY, lacks: 'gh workflow run e2e.yml (§3 worker-workflow-dispatch)' }));
+  t('a lacks given makes the park a human capability whatever its text', parkCauseOf({ question: 'cannot go on', lacks: 'secrets' }).cause, HUMAN_CAPABILITY);
+  t('a blank lacks is no lacks', parkCauseOf({ question: 'cannot go on', lacks: '  ' }).cause, 'other');
+  t('an old interval\'s stuck cause gives its cause: a hold', causeOfStuck('park: hold (dependency wait)'), 'dependency wait');
+  t('an old interval\'s stuck cause gives its cause: a classed question', causeOfStuck('park: question (missing decision)'), 'product decision');
+  t('an old interval\'s stuck cause gives its cause: base red', causeOfStuck('park: failure (base red)'), 'CI');
+  t('a stuck cause that is not a park gives null', causeOfStuck('usage'), null);
+}
+
+// ---- a park record carries its cause when it is written -------------------------------------------------------------
+{
+  const p = newPark('`gh workflow run e2e.yml` is refused: worker-workflow-dispatch is no', D(30, 9));
+  t('a new park carries its cause and what it lacked', j([p.cause, p.lacks]), j([HUMAN_CAPABILITY, 'workflow dispatch (gh workflow run)']));
+  t('a new park keeps its kind and class beside its cause', j([p.kind, p.class, p.since]), j(['question', 'missing decision', D(30, 9)]));
+  const own = newPark('cannot dispatch the e2e run', D(30, 9), null, 'gh workflow run e2e.yml');
+  t('a new park takes the worker\'s own lacks', j([own.cause, own.lacks]), j([HUMAN_CAPABILITY, 'gh workflow run e2e.yml']));
+  const other = newPark('out of fix tries', D(30, 9));
+  t('a park of another cause carries no lacks field', j([other.cause, 'lacks' in other]), j(['fix-try cap', false]));
+  t('park arguments take --lacks out of the question', j(parkArgs(['--lacks', 'secrets', 'need', 'the', 'key'])), j({ question: 'need the key', kind: null, lacks: 'secrets' }));
+  t('park arguments take --kind and --lacks together', j(parkArgs(['--kind', 'host', 'q', '--lacks', 'sign-in'])), j({ question: 'q', kind: 'host', lacks: 'sign-in' }));
+  t('park arguments without --lacks give null', parkArgs(['a', 'question']).lacks, null);
+  let why = '';
+  try { parkArgs(['--lacks', '', 'q']); } catch (e) { why = e.message; }
+  t('an empty --lacks is refused', why, '--lacks wants the command or permission the worker lacked');
+  t('a park file\'s lacks is a declared field', validatePark({ question: 'q', lacks: 'gh workflow run' }), null);
+  t('a field still undeclared is still named', validatePark({ question: 'q', lack: 'x' }), 'its park file holds a field the park file does not declare: lack');
+}
+
+// ---- the counts: parks and hours by cause in the window -------------------------------------------------------------
+const intervalsFile = (S, rows) => writeFileSync(join(S, 'stuck-intervals.jsonl'), rows.map((r) => JSON.stringify({ batch: null, created: null, recorded: r.end ?? r.start, ...r })).join('\n') + '\n');
+{
+  const S = scratch('park-cause-');
+  const now = Date.parse(D(30, 12));
+  intervalsFile(S, [
+    // A: one park whose stuck cause changed mid-way: two joined spans, one park, 4h.
+    { key: 'A', cause: 'park: question (missing decision)', park_cause: HUMAN_CAPABILITY, lacks: 'workflow dispatch (gh workflow run)', start: D(29, 8), end: D(29, 10) },
+    { key: 'A', cause: 'person-wait', park_cause: HUMAN_CAPABILITY, lacks: 'workflow dispatch (gh workflow run)', start: D(29, 10), end: D(29, 12) },
+    // B: another workflow-dispatch park, 1h; C: a human-capability park naming nothing, 2h.
+    { key: 'B', cause: 'park: question', park_cause: HUMAN_CAPABILITY, lacks: 'workflow dispatch (gh workflow run)', start: D(30, 9), end: D(30, 10) },
+    { key: 'C', cause: 'park: question', park_cause: HUMAN_CAPABILITY, start: D(30, 6), end: D(30, 8) },
+    // A again later: a second park of A, apart from the first.
+    { key: 'A', cause: 'park: question', park_cause: HUMAN_CAPABILITY, lacks: 'secrets', start: D(30, 10), end: D(30, 11) },
+    // D: an approval park still open, from 10:00 to now: 2h.
+    { key: 'D', cause: 'park: question', park_cause: 'approval', start: D(30, 10), end: null },
+    // E: a park started before the window: only its hours inside count.
+    { key: 'E', cause: 'park: failure (base red)', start: D(22, 12), end: D(23, 15) },
+    // F: an old interval with no park_cause, from before parks carried one.
+    { key: 'F', cause: 'park: hold (dependency wait)', start: D(28, 0), end: D(28, 5) },
+    // G: a park wholly before the window, and H: a stall that is no park.
+    { key: 'G', cause: 'park: question', park_cause: 'other', start: D(10, 0), end: D(10, 5) },
+    { key: 'H', cause: 'usage', start: D(30, 0), end: D(30, 6) },
+  ]);
+  const s = ST.parksByCause(S, { now, days: 7 });
+  const row = (c) => s.causes.find((r) => r.cause === c);
+  t('the window is the 7 days to now', j([s.days, s.from, s.to]), j([7, D(23, 12), D(30, 12)]));
+  t('human capability: joined spans one park, a later park another, hours summed', j(row(HUMAN_CAPABILITY)), j({ cause: HUMAN_CAPABILITY, parks: 4, hours: 8 }));
+  t('an open park counts to now', j(row('approval')), j({ cause: 'approval', parks: 1, hours: 2 }));
+  t('a park begun before the window counts its hours inside it', j(row('CI')), j({ cause: 'CI', parks: 1, hours: 3 }));
+  t('an interval with no park_cause takes its stuck cause\'s', j(row('dependency wait')), j({ cause: 'dependency wait', parks: 1, hours: 5 }));
+  t('a park before the window and a stall are not counted', j([row('other'), s.causes.some((c) => c.cause === 'usage')]), j([undefined, false]));
+  t('the causes run most hours first', j(s.causes.map((c) => c.cause)), j([HUMAN_CAPABILITY, 'dependency wait', 'CI', 'approval']));
+  t('the totals', j([s.parks, s.hours]), j([7, 18]));
+  t('what human-capability parks lacked, each with its parks and hours',
+    j(s.lacks), j([{ lacks: 'workflow dispatch (gh workflow run)', parks: 2, hours: 5 }, { lacks: null, parks: 1, hours: 2 }, { lacks: 'secrets', parks: 1, hours: 1 }]));
+  // From 29 Nov 12:00, A's first park ends at the window's start, so only A's second park counts of it.
+  t('a 1-day window keeps only its own day\'s', j(ST.parksByCause(S, { now, days: 1 }).causes.map((c) => [c.cause, c.parks, c.hours])), j([[HUMAN_CAPABILITY, 3, 4], ['approval', 1, 2]]));
+  t('an empty state has no parks', j(ST.parksByCause(scratch('park-cause-empty-'), { now })), j({ days: 7, from: D(23, 12), to: D(30, 12), parks: 0, hours: 0, causes: [], lacks: [] }));
+
+  // ---- desk-q parks: the screen ----------------------------------------------------------------------------------
+  const repos = [{ name: 'alpha', slug: 'test-owner__park-cause-alpha', stateDir: S, batch: null }, { name: 'beta', slug: 'test-owner__park-cause-beta', stateDir: null, batch: null },
+    { name: 'gamma', slug: 'test-owner__park-cause-gamma', stateDir: scratch('park-cause-gamma-'), batch: null }];
+  const out = parksScreen(repos, null, { now, days: 7 }).split('\n');
+  t('the screen names its window', out[0], 'Parks by cause · last 7 days');
+  t('a repo line gives its parks and hours stuck', out.includes('alpha · 7 parks · 18h stuck'), true);
+  t('each cause is a row of parks and hours', out.some((l) => /^ {2}human capability +4 +8\.0h$/.test(l)), true);
+  t('under human capability, what its parks lacked', out.includes('    lacked: workflow dispatch (gh workflow run) ×2 · not named ×1 · secrets ×1'), true);
+  t('the lacked line sits under the human capability row', out.findIndex((l) => l.startsWith('    lacked:')) === out.findIndex((l) => l.startsWith('  human capability')) + 1, true);
+  t('a repo with no state says so', out.includes('beta · no autopilot state yet'), true);
+  t('a repo with no parks says so', out.includes('gamma · no parks in the last 7 days'), true);
+  const one = parksScreen(repos, 'test-owner__park-cause-gamma', { now, days: 1 });
+  t('a repo named keeps to that repo, and one day reads singular', j(one.split('\n')), j(['Parks by cause · last 1 day', '', 'gamma · no parks in the last 1 day']));
+}
+
+console.log(fails ? `\n${fails} failed` : '\nall passed');
+process.exit(fails ? 1 : 0);
