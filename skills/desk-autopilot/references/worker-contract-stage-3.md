@@ -119,7 +119,10 @@ Your settings are an **allow-list**: anything not named here is refused.
 - **`gh workflow run`**, only where §3 `worker-workflow-dispatch` is `yes`, and only exactly as
   §4 Worker workflows (`desk-env list worker-workflows`) lists each entry: `gh workflow run <file>.yml --ref <your branch> -f …` (or
   `--repo <§0 GitHub repo>` after the file), no input changed; all else is refused, `enable`/`disable`
-  too. With your draft PR open, §4 Evidence workflow (`desk-env list evidence-workflow`) only as
+  too. An entry with a `-f key=~<regex>` input has no `gh` form: run it (or any entry) as
+  `node ~/.claude/desk/bin/dispatch.mjs <your branch> <file>.yml -f key=value …`, giving every input
+  the entry names and no other, each literal as written and each `~` one a value its regex matches
+  whole; it refuses anything else and names why. With your draft PR open, §4 Evidence workflow (`desk-env list evidence-workflow`) only as
   `node ~/.claude/desk/bin/evidence.mjs dispatch <your branch> <your PR>`. The run id is in the
   `/actions/runs/<id>` URL printed (else `gh run list --workflow <file>.yml --branch <its --ref>
   --limit 1 --json databaseId`); park with `AUTOPILOT_PARK_CLEARS_WHEN: run <id> completed`, and
