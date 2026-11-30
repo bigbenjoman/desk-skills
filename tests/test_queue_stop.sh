@@ -304,6 +304,15 @@ check "a branch not on origin yet is committed, not pushed" '[ $rc -eq 0 ] && [ 
 onorigin P-5; git -C "$T/wt/P-5" checkout -q -b other-P-5; git -C "$T/wt/P-5" push -q origin other-P-5
 q requeue P-5
 check "a worktree on another branch than its ticket's is committed there, not pushed" '[ $rc -eq 0 ] && [ "$(origin_has other-P-5)" != "$(git -C "$T/wt/P-5" rev-parse HEAD)" ] && [[ "$out" == *"not pushed, as it is on other-P-5, not the ticket"* ]]'
+# Earlier commits its worker made and never pushed are the worker's: the requeue publishes none of them.
+onorigin P-6; git -C "$T/wt/P-6" add -A; git -C "$T/wt/P-6" commit -q -m "its worker's own"; echo more > "$T/wt/P-6/more.txt"
+before_p6=$(origin_has fix/P-6)
+q requeue P-6
+check "a branch with earlier unpushed commits of its worker's is committed, not pushed" '[ $rc -eq 0 ] && [ "$(origin_has fix/P-6)" = "$before_p6" ] && [[ "$out" == *"not pushed, as origin/fix/P-6 is not its parent"* ]]'
+# A branch deleted on origin since the last fetch (its tracking ref stale) is never recreated.
+onorigin P-7; git --git-dir="$T/origin.git" update-ref -d refs/heads/fix/P-7
+q requeue P-7
+check "a branch origin deleted since the last fetch is not recreated by the push" '[ $rc -eq 0 ] && [ -z "$(origin_has fix/P-7)" ] && [[ "$out" == *"not pushed: git push origin fix/P-7 was refused"* ]]'
 # Running and not paused: refused, its worker live or not (the pass records how a gone one ended).
 running U-3; worker U-3
 before=$(sum); q requeue U-3

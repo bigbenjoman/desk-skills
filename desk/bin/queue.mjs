@@ -552,8 +552,8 @@ function requeue(q, key, { handedBack = false } = {}) {
   if (parkedStop) stopRow(t, parkedStop.sid, p.text, [], parkedStop.after, 'requeue');
   if (pausedStop) stopRow(t, pausedStop.sid, pausedStop.text, pausedStop.actions, t, 'requeue');
   if (pausedWip?.error) process.exitCode = EXIT.SHOW_PERSON;
-  // Pushed after the save, which lets the queue lock go: the pre-push hook can take minutes. The pass
-  // lock is still held, so no pass spawns into the worktree meanwhile.
+  // Pushed after the save, which lets the queue lock go before a call to the remote. The pass lock is
+  // still held, so no pass spawns into the worktree meanwhile.
   const pushed = pausedWip?.sha ? pushWip(t.worktree ?? join(worktreesDir(), key), pausedWip, t.branch, ownPr(t)) : '';
   const wip = !pausedWip ? '' : `; its worker, ${resumeWaited ? 'waiting to resume after a usage limit' : 'paused at a usage limit, was gone'}: its work so far is ${keptText(pausedWip)}${pushed}, and a new worker starts on whichever login the next spawn picks`;
   return `${key} requeued: ${placed}${wip}${harvested}${repointed}${pending.length ? `; held behind ${pending.join(', ')} until they merge` : ''}${fromStage ? `; it starts again at Stage ${fromStage}, where its last session was handed off` : ''}${bumped}${moved.length ? `; moved aside: ${moved.join(', ')}` : ''}${undrafted}`;
@@ -691,10 +691,12 @@ function commitStopped(wt, key, branch, why = 'queue.mjs stop ended its worker')
 // The commit keepPaused made (commitStopped's result `c`), pushed to origin, so the next spawn finds its
 // branch level with origin: one ahead of it is held as work origin lacks (pass.mjs busyWorktree,
 // batch-state gitHold), and the ticket stalls until a person pushes. Only that commit, only to the
-// ticket's own branch (`branch`, the one its worker's push grant names) and only where origin already
-// has it: one never pushed holds nothing back, and its next worker pushes it. A plain push, never
-// forced, after config §3 git-push and the preview-build slot, as the pass's own pushes take them; a
-// branch origin has moved past is refused and left to that check. --no-verify, as the commit was: a
+// ticket's own branch (`branch`, the one its worker's push grant names), and only where origin's copy
+// of that branch is the commit's parent: one never pushed holds nothing back (its next worker pushes
+// it), and earlier commits origin lacks are its worker's, never published here. The push is a
+// fast-forward by one commit, leased on that parent, so a branch origin deleted or moved since the
+// last fetch is refused rather than recreated or overwritten, and left to that check; no tags follow
+// it. After config §3 git-push and the preview-build slot, as the pass's own pushes. --no-verify, as the commit was: a
 // save point of unfinished work is not what the pre-push checks are for, its next worker's push runs
 // them, and a hook taking minutes would hold the pass's login move (pass.mjs move-login) that long.
 // Bounded at the remote-read limit for the same reason. `pr`, the ticket's recorded PR, labels the
@@ -704,15 +706,16 @@ function pushWip(wt, c, branch, pr) {
   try {
     if (!branch || c.branch !== branch) return `; not pushed, as it is on ${c.branch}, not the ticket's branch ${branch ?? '(none recorded)'}`;
     const git = (...a) => String(execGit('git', ['-C', wt, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: REMOTE_GIT_MS })).trim();
-    try {
-      git('rev-parse', '--verify', '-q', `refs/remotes/origin/${branch}`);
-    } catch { return `; not pushed, as ${branch} is not on origin yet: its next worker pushes it`; }
+    let up;
+    try { up = git('rev-parse', '--verify', '-q', `refs/remotes/origin/${branch}`); } catch { return `; not pushed, as ${branch} is not on origin yet: its next worker pushes it`; }
+    const parent = git('rev-parse', `${c.sha}^`);
+    if (up !== parent) return `; not pushed, as origin/${branch} is not its parent (${branch} holds earlier commits origin lacks, or origin has moved): ${left}`;
     const may = permission('git-push');
     if (may !== 'yes') return `; not pushed, as config §3 git-push is "${may}": ${left}`;
     const slot = takePreviewSlot(branch, { repo: hereRepo(), openPr: () => pr });
     if (slot.wait) return `; not pushed: the push ${slot.wait}. Once it is free, ${left}`;
     try {
-      git('push', '-q', '--no-verify', 'origin', `${c.sha}:refs/heads/${branch}`);
+      git('push', '-q', '--no-verify', '--no-follow-tags', `--force-with-lease=refs/heads/${branch}:${parent}`, 'origin', `${c.sha}:refs/heads/${branch}`);
     } catch (e) {
       freePreviewSlot(slot);
       return `; not pushed: git push origin ${branch} was refused (${String(e.stderr || e.message).trim().split('\n').pop()}). ${left[0].toUpperCase()}${left.slice(1)}`;
