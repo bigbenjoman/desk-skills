@@ -837,7 +837,7 @@ t('DS-316 a base merge that resolved a conflict is not a carry', carries(A3, g('
 g('checkout', '-q', '-b', 'side', A); put('e.txt', 'side\n'); commit('side');
 g('checkout', '-q', '-b', 'pr4', A); g('merge', '-q', '--no-ff', '--no-edit', 'side');
 t('DS-316 a merge of a branch that is not the base is not a carry', carries(A, g('rev-parse', 'HEAD')), false);
-// issue-1885: merges from the base alone since the last clean verdict, with no commit of the PR's own.
+// Merges from the base alone since the last clean verdict, with no commit of the PR's own.
 const only = (from, head) => mergedOnly({ from, head, base: 'main', git });
 t('issue-1885 AC1 a head moved only by a merge from the base is merge-only', only(A, B), true);
 t('issue-1885 AC2 a head with a commit of its own since is not', only(A, C), false);

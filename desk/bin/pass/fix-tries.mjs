@@ -301,7 +301,7 @@ function* fixTry(t, p, s) {
   // worker before anything is put to the person.
   let c = gateTry(t, p, { ...ctx, baseMerge });
   // A stale-verdict review try on a head that merges from the base alone moved since its last clean
-  // verdict says it is free (issue-1885): the head's review is read only for such a try.
+  // verdict says it is free: the head's review is read only for such a try.
   if (c?.call === 'requeue' && c.fix?.kind === 'rereview') {
     const fb = yield { type: 'feedback', key: t.key, pr: n };
     if (fb && fb.head === p.head && mergeOnlyOf(fb, reads, reads.moves())()) c = gateTry(t, p, { ...ctx, baseMerge, mergeOnly: () => true });
@@ -356,7 +356,7 @@ function* heldTry(t, p, s) {
   }
   if (c) yield { type: 'apply', key: t.key, pr: p.pr, head: p.head, call: c };
 }
-// Whether merges from the base alone moved a ready PR's head since its last clean verdict (issue-1885),
+// Whether merges from the base alone moved a ready PR's head since its last clean verdict,
 // read once and only when asked: no unclean review at the head (fb.review), a clean verdict for an older
 // head that does not hold here (`cleanAt`), and no commit of the PR's own since it (undraft.mjs mergedOnly).
 // The verdict is read with reads.verdict, not atHead, so the answer stands where nothing waits on a verdict
@@ -408,7 +408,7 @@ function* feedbackCall(t, p, s, waived, reads, settled = []) {
   // does a green PR the driver would hold for want of a clean verdict, where a driver may merge.
   const review = () => verdictTry(t, p, { ...s.gate, stateChecks: s.stateChecks, settled: !!fb.review, resolvedNow: settled, atHead, external, clean: s.clean ?? null, waived, base: s.base, baseMerge, mergeOnly });
   const feedback = s.feedbackFirst && (fb.left.length || fb.decision === 'CHANGES_REQUESTED');
-  // A head that merges from the base alone moved since its last clean verdict (issue-1885) owes a review
+  // A head that merges from the base alone moved since its last clean verdict owes a review
   // of the head first: the threads the stale verdict leaves open are the ones it settled, so they go to
   // no fix try, whose tries may be spent, and the review try is free of them. Only where that review try
   // goes: where nothing waits on a verdict (no red verdict check, no driver's hold), the threads keep

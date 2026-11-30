@@ -7886,7 +7886,7 @@ const baseMoves = (t, head) => {
     carry: (sha, body) => fetched() && reviewCarries({ reuse: reviewReuse, from: sha, head, base: `origin/${DEFAULT_BRANCH}`, body, git }),
     scope: (sha, body) => reviewReuse && fetched() && reviewScope({ reuse: reviewReuse, from: sha, head, base: `origin/${DEFAULT_BRANCH}`, body, git }),
     baseMerge: (from) => fetched() && movedByBase({ from, head, base: `origin/${DEFAULT_BRANCH}`, git }),
-    // Whether merges from the base alone moved the head since `from`, with no commit of its own (issue-1885).
+    // Whether merges from the base alone moved the head since `from`, with no commit of its own.
     mergedOnly: (from) => fetched() && mergedOnly({ from, head, base: `origin/${DEFAULT_BRANCH}`, git }),
     // The base's name when it has commits the head lacks; null when the head has them or git cannot say.
     behind: () => {
@@ -8380,7 +8380,7 @@ function fixReads(t, s, dirty, dirtyFiles) {
       return r.comments;
     },
     // The verdict at the head, read whatever waits on it, and recorded nowhere: what tells a head that merges
-    // from the base alone moved since its last clean verdict (issue-1885), with no §4 Local review or merge grant too.
+    // from the base alone moved since its last clean verdict, with no §4 Local review or merge grant too.
     verdict: (payload, carry, scope) => readVerdict(payload, { handle: verdictHandle(t, n, conflictHandle), clean: E.configValue('clean-verdict'), carry, scope, cloudHead: cloudHead(t) }),
     atHead: (payload, carry, scope) => {
       if (!localReviewSet(E.configValue('local-review')) || !E.mergeGrant(queue()).by) return null;

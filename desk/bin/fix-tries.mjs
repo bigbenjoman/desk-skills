@@ -1271,8 +1271,8 @@ export const feedbackReply = (f, head) => `${REPLY_LEAD} ${f.try} of ${f.of} at 
 // said. `base` and baseMerge(lastHead) name a head a merge from the base moved since the last try's.
 // `targeted` (undraft.mjs reviewScope) narrows the try to what an older clean review that did not carry
 // still needs read at the head; the review posted says what it carried from that one.
-// `mergeOnly`: merges from the base are all that moved the head since its last clean verdict (issue-1885,
-// undraft.mjs mergedOnly), so the try says it is free: it is a review try, whatever the fix tries made.
+// `mergeOnly`: merges from the base are all that moved the head since its last clean verdict
+// (undraft.mjs mergedOnly), so the try says it is free: it is a review try, whatever the fix tries made.
 export const REVIEW_TRIES_PER_HEAD = 2;
 export const MERGE_ONLY = 'head moved by a merge from main only';
 const reviewTries = (n) => `${n} review ${n === 1 ? 'try' : 'tries'}`;
@@ -1287,7 +1287,7 @@ export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, tar
   const moved = !mergeOnly && !here && last && last !== head && baseMerge?.(last);
   const free = mergeOnly ? ` (free of the fix tries: ${MERGE_ONLY.replace('main', base ?? 'its base')})` : '';
   return { call: 'requeue', fix: { try: here + 1, of: REVIEW_TRIES_PER_HEAD, pr, head, kind: 'rereview',
-    what: `review its head${moved ? `, moved by a merge from ${base ?? 'its base'}` : ''}${free}: ${why}`, ...(targeted ? { targeted } : {}), ...(mergeOnly ? { merge_only: true } : {}) } };
+    what: `review its head${moved ? `, moved by a merge from ${base ?? 'its base'}` : ''}${free}: ${why}`, ...(targeted ? { targeted } : {}) } };
 }
 
 // A Stage 7 or Stage 4b session that hands off partway through on context, leaving the branch where

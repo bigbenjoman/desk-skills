@@ -247,7 +247,7 @@ export function* decideUndraft(snap) {
       const changed = yield { type: 'pr-files', key: t.key, pr: n, head };
       rf = draftChecksFix(t, { pr: n, head, failing: [...c.failing, ...(c.state ?? [])], checks: s.checks }, { ...ctx, classRerun: { perm: cfg.rerun, ...driver, classes: typeof snap.failureClass === 'function' ? snap.failureClass(t) : snap.failureClass, changed } });
     } else if (c.call === 'review') {
-      // A head that merges from the base alone moved since its last clean verdict says its try is free (issue-1885).
+      // A head that merges from the base alone moved since its last clean verdict says its try is free.
       const cleanAt = verdictAtHead(v.reviews ?? [], handle, head, String(cfg.clean ?? '').trim(), carry).cleanAt;
       rf = reviewTry(t, { pr: n, head, why: c.why, base: snap.base, baseMerge, targeted: c.targeted, mergeOnly: !!(cleanAt && mergedOnly?.(cleanAt)) });
     }

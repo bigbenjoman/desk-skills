@@ -220,7 +220,7 @@ export function verdictAtHead(reviews, handle, head, clean, carry, scope = null)
     carried = found.sha;
     range = held.range ?? null;
   } else if (older && was.clean) targeted = scope?.(found.sha, review?.body) || null;
-  // The older head a clean verdict that does not hold here was posted for (issue-1885).
+  // The older head a clean verdict that does not hold here was posted for.
   const cleanAt = !held && older && was.clean ? found.sha : null;
   return { plain, review, verdict, found, carried, range, targeted, cleanAt, v };
 }
@@ -268,7 +268,7 @@ export const movedByBase = ({ from, head, base, git }) => {
   const chain = firstParentChain({ from, head, base, git });
   return !!chain && isBaseMerge(chain[0], base, git);
 };
-// Whether merges from the base are all that moved `head` since `from` (issue-1885): it descends from
+// Whether merges from the base are all that moved `head` since `from`: it descends from
 // `from` by a merge from the base, and has no commit of its own since (`git rev-list --no-merges
 // <from>..<head> ^<base>` is empty), so what the PR changes is what was reviewed at `from`. false
 // whenever git cannot say.

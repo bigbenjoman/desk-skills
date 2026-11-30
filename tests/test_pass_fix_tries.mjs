@@ -530,7 +530,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1669 a dry run requeues nothing', j(types(rDrive(rSnap([[parkedT, mergeable, { parked: true }]], { dry: true })))), '[]');
 }
 
-// issue-1885: a ready PR whose head merges from main alone moved since its last clean verdict gets a
+// A ready PR whose head merges from main alone moved since its last clean verdict gets a
 // review try whatever its fix tries, free of them; one with a commit of its own since follows them as before.
 {
   const OLD = 'b'.repeat(40);
@@ -545,12 +545,12 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const green = pr([ok('tests')]);
   const as = drive(snap([[spentT, green]]), { feedback: fb, reads: moved(true) });
   const c = applied(as)[0]?.call;
-  t('issue-1885 AC1 at try 2 of 2, a head moved by a merge from main only gets a review try', j([applied(as).length, c?.call, c?.fix?.kind, c?.fix?.try, c?.fix?.of, c?.fix?.merge_only, c?.fix?.ready]), j([1, 'requeue', 'rereview', 1, 2, true, true]));
+  t('issue-1885 AC1 at try 2 of 2, a head moved by a merge from main only gets a review try', j([applied(as).length, c?.call, c?.fix?.kind, c?.fix?.try, c?.fix?.of, c?.fix?.ready]), j([1, 'requeue', 'rereview', 1, 2, true]));
   t('issue-1885 AC1 the merge-only read is from the last clean verdict\'s head', askedFrom, OLD);
   t('issue-1885 AC3 the try says it is free and why', c?.fix?.what, `review its head (free of the fix tries: head moved by a merge from main only): ${stale.why}`);
   t('issue-1885 AC3 the report line names the rereview', tryLabel(c?.fix ?? {}), 'review try 1 of 2');
   const fresh = drive(snap([[tk({ fix_tries: [{ try: 1, head: OLD, kind: 'checks', what: 'red: Lint' }] }), green]]), { feedback: fb, reads: moved(true) });
-  t('issue-1885 AC1 with tries left too it is a review try, not a fix try spent on the threads', j([applied(fresh)[0]?.call.fix?.kind, applied(fresh)[0]?.call.fix?.merge_only]), j(['rereview', true]));
+  t('issue-1885 AC1 with tries left too it is a review try, not a fix try spent on the threads', j([applied(fresh)[0]?.call.fix?.kind, /\(free of the fix tries: head moved by a merge from main only\)/.test(applied(fresh)[0]?.call.fix?.what)]), j(['rereview', true]));
   const own = drive(snap([[spentT, green]]), { feedback: fb, reads: moved(false) });
   t('issue-1885 AC2 at try 2 of 2, a head with a commit of its own follows the tries: the person\'s', j([applied(own)[0]?.call.call, /^review feedback still open after 2 fix tries/.test(applied(own)[0]?.call.why)]), j(['stuck', true]));
   const ownLeft = drive(snap([[tk({ fix_tries: [{ try: 1, head: OLD, kind: 'checks', what: 'red: Lint' }] }), green]]), { feedback: fb, reads: moved(false) });
@@ -568,7 +568,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const redVerdict = pr([ok('tests'), red('desk-review', '9')]);
   const noGrant = drive(snap([[spentT, redVerdict]], VS), { feedback: fb, reads: ungranted(true) });
   const ng = applied(noGrant)[0]?.call;
-  t('issue-1885 AC1 with no merge grant, a red verdict check at try 2 of 2 and threads open, a merge-only head still gets its free review try', j([ng?.call, ng?.fix?.kind, ng?.fix?.merge_only, /\(free of the fix tries: head moved by a merge from main only\)/.test(ng?.fix?.what)]), j(['requeue', 'rereview', true, true]));
+  t('issue-1885 AC1 with no merge grant, a red verdict check at try 2 of 2 and threads open, a merge-only head still gets its free review try', j([ng?.call, ng?.fix?.kind, /\(free of the fix tries: head moved by a merge from main only\)/.test(ng?.fix?.what)]), j(['requeue', 'rereview', true]));
   t('issue-1885 AC2 and a head with a commit of its own there follows the tries as now', applied(drive(snap([[spentT, redVerdict]], VS), { feedback: fb, reads: ungranted(false) }))[0]?.call.call, 'stuck');
   // A PR the reviewer check holds because the gate counts another account (heldTry) says its try is free too.
   const mismatch = { ...VS, reviewer: { key: 'reviewer', kind: 'mismatch', why: 'the gate counts another account' } };
@@ -590,7 +590,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const staleGate = pr([ok('tests'), { ...red(GATE, '7'), error: 'No PullBot review at f93b2f8a0 yet', errors: ['No PullBot review at f93b2f8a0 yet'] }]);
   const gateReads = (only) => () => reads({ ctx: { stateChecks: GS.stateChecks }, reads: { atHead: () => stale, verdict: () => stale, moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => true, mergedOnly: () => only }) } });
   const gOnly = applied(drive(snap([[spentT, staleGate]], GS), { feedback: { ...fb, left: [] }, reads: gateReads(true) }))[0]?.call;
-  t('issue-1885 AC3 gateTry\'s stale-verdict review try on a merge-only head names why it is free', j([gOnly?.fix?.kind, gOnly?.fix?.merge_only, /\(free of the fix tries: head moved by a merge from main only\)/.test(gOnly?.fix?.what), /No PullBot review/.test(gOnly?.fix?.what)]), j(['rereview', true, true, true]));
+  t('issue-1885 AC3 gateTry\'s stale-verdict review try on a merge-only head names why it is free', j([gOnly?.fix?.kind, /\(free of the fix tries: head moved by a merge from main only\)/.test(gOnly?.fix?.what), /No PullBot review/.test(gOnly?.fix?.what)]), j(['rereview', true, true]));
   const gOwn = applied(drive(snap([[spentT, staleGate]], GS), { feedback: { ...fb, left: [] }, reads: gateReads(false) }))[0]?.call;
   t('issue-1885 AC2 and not with a commit of its own', j([gOwn?.fix?.kind, /free/.test(gOwn?.fix?.what)]), j(['rereview', false]));
 }
