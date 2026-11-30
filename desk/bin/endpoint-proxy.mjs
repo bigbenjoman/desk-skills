@@ -20,10 +20,10 @@ import { fileURLToPath } from 'node:url';
 
 // The allowance a response body reports. Go puts it beside the usage the API already returns
 // (opencode.ai/docs/console/api/inference, "Cost"): `usage.opencode.allowance` on a JSON body, and in
-// a Messages stream on the `message_delta` event that carries the final usage, as recorded from Go on
-// 2026-11-30 (tests/fixtures/opencode-go-responses.json). A stream's last event carrying one wins. An
-// `opencode` beside `usage`, on the body or its message, is still read where `usage` carries none.
-// undefined where none does.
+// a Messages stream on the `message_delta` event that carries the final usage (a recorded one is in
+// tests/fixtures/opencode-go-responses.json). A stream's last event carrying one wins. Where `usage`
+// carries none, an `opencode` beside it, on the body or its message, is read instead. undefined where
+// none does.
 const opencodeOf = (d) => d.usage?.opencode ?? d.message?.usage?.opencode ?? d.opencode ?? d.message?.opencode;
 const own = (d) => (d && typeof d === 'object' ? opencodeOf(d)?.allowance : undefined);
 export function bodyAllowance(text, contentType = '') {

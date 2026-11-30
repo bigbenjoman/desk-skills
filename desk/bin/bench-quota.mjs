@@ -363,10 +363,13 @@ function goStart({ account, settings, ledger, id, fields, plans, arm, now }) {
   const line = goLine(account, use);
   const why = goGate({ account, use, settings });
   if (why) return { line, why };
-  const entry = { id, account: account.key, name: account.name, model: account.model, ...fields, limit: l.limit, at: new Date(now).toISOString(), allowance: null, points: null };
+  const entry = { id, account: account.key, name: account.name, model: account.model, ...fields, limit: l.limit, at: new Date(now).toISOString(), allowance: null, points: null, pid: process.pid };
   record(entry, ledger);
   return { line, before: { limit: l.limit }, entry };
 }
+
+// Dollars as a share of each window of a model's monthly limit.  -> { '5-hour', weekly, monthly }
+const goShare = (dollars, limit) => Object.fromEntries(GO_WINDOWS.map((w) => [w.name, round1((dollars / (limit * w.share)) * 100)]));
 
 // A finished Go run's line: its dollars, and their share of each window, weekly as its points.
 function goEnd({ account, ledger, before, entry, label, result, now }) {
@@ -376,7 +379,7 @@ function goEnd({ account, ledger, before, entry, label, result, now }) {
     record({ ...entry, ended, why: a.why }, ledger);
     return { quota: { account: account.name, model: account.model, allowance: null, points: null, why: a.why }, stop: unreadable(account, a.why, ` after ${label}`) };
   }
-  const share = Object.fromEntries(GO_WINDOWS.map((w) => [w.name, round1((a.usd / (before.limit * w.share)) * 100)]));
+  const share = goShare(a.usd, before.limit);
   record({ ...entry, ended, allowance: a.usd, points: share }, ledger);
   const quota = { account: account.name, model: account.model, allowance: a.usd, points: share.weekly, windows: share };
   return { quota, line: goLine(account, goUse(readLedger(ledger), account, before.limit, now)) };
@@ -384,9 +387,11 @@ function goEnd({ account, ledger, before, entry, label, result, now }) {
 
 // A Go run whose allowance was never recorded holds its model's runs for 30 days, since what it spent
 // is unknown. Settling it states the dollars it counted: from the OpenCode console, or an upper bound,
-// Go's usage meter's monthly percent of the allowance times the model's monthly limit, which counts all
-// use of the plan this period, the run's included. The settled line is appended, so it stands as the
-// run's last, and keeps the dollars, the reason given and why the run was unknown.
+// Go's usage meter's monthly percent of the allowance times the model's monthly limit, read in the paid
+// period the run ran in, so it counts all use of the plan that period, the run's included. A run whose
+// bench still runs is refused: its own end may yet record what it spent. The settled line is appended,
+// so it stands as the run's last; a run that never finished keeps its start as the time it counts
+// from, and the line keeps the dollars, the reason given and why the run was unknown.
 //   node bench-quota.mjs settle <run id, or a part of it naming one unsettled Go run> <usd> [why...]
 //   -> { entry } | { why }
 export function settleGo({ ledger = ledgerPath(), run, usd: dollars, why = '', now = Date.now() }) {
@@ -400,10 +405,10 @@ export function settleGo({ ledger = ledgerPath(), run, usd: dollars, why = '', n
     return { why: `${which} ${JSON.stringify(run ?? '')}${open.length ? `; unsettled: ${open.map((e) => e.id).join(', ')}` : ''}` };
   }
   const { why: was, ...e } = hits[0];
+  if (!e.ended && benchAlive(e)) return { why: `run ${e.id} is still running (bench pid ${e.pid}); its end records what it spent` };
   if (!(e.limit > 0)) return { why: `run ${e.id} has no monthly limit recorded, so its share cannot be counted` };
-  const share = Object.fromEntries(GO_WINDOWS.map((w) => [w.name, round1((n / (e.limit * w.share)) * 100)]));
-  const at = new Date(now).toISOString();
-  const entry = { ...e, ended: e.ended ?? at, allowance: n, points: share, settled: { at, why: String(why || 'settled by hand'), was: was ?? 'it never finished' } };
+  const settled = { at: new Date(now).toISOString(), why: String(why || 'settled by hand'), was: was ?? 'it never finished' };
+  const entry = { ...e, ended: e.ended ?? e.at, allowance: n, points: goShare(n, e.limit), settled };
   record(entry, ledger);
   return { entry };
 }

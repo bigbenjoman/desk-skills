@@ -220,6 +220,12 @@ const settled = Q.settleGo({ ledger: settleLedger, run: 'task-a', usd: '0.3', wh
 t('settle: the run\'s line now carries the dollars, their shares and the reason', JSON.stringify([settled.entry.allowance, settled.entry.points, settled.entry.settled.why, settled.entry.settled.was, 'why' in settled.entry]),
   JSON.stringify([0.3, { '5-hour': 10, weekly: 4, monthly: 2 }, 'meter bound', 'response 1 of 1 carries no opencode.allowance', false]));
 t('settle: and the model is gated on what it counted, not held as unknown', goS('u3', now + 4000).why, "the bench has used 10% of OpenCode Go model opencode-go/kimi-k3's 5-hour allowance ($0.30 of $3.00), at its 10-point cap; the bench's own use only: Go publishes no meter");
+const live = join(T, 'usage', 'settle-live.jsonl');
+Q.record({ id: 'running', account: goAccount.key, at: new Date(now).toISOString(), limit: 15, allowance: null, pid: process.pid }, live);
+t('settle: a run whose bench still runs is refused', Q.settleGo({ ledger: live, run: 'running', usd: '0.3', now }).why, `run running is still running (bench pid ${process.pid}); its end records what it spent`);
+Q.record({ id: 'died', account: goAccount.key, at: new Date(now - 40 * 24 * H).toISOString(), limit: 15, allowance: null }, live);
+const died = Q.settleGo({ ledger: live, run: 'died', usd: '1', now });
+t('settle: a run that never finished counts from its start, not from the settling', `${died.entry.ended} ${Q.goUse(Q.readLedger(live), goAccount, 15, now).windows.every((w) => w.used === 0)}`, `${new Date(now - 40 * 24 * H).toISOString()} true`);
 t('settle: a settled run is not settled twice', /no unsettled OpenCode Go run matches/.test(Q.settleGo({ ledger: settleLedger, run: 'task-a', usd: '0', now }).why), true);
 t('AC2 an allowance in a shape the reader does not know', Q.allowanceOf(allowances(fx.unknownShape).opencode_allowance).why, 'response 1 of 1\'s opencode.allowance is {"usd":0.3}, a shape the bench cannot read');
 t('AC2 a negative allowance', Q.allowanceOf([0.1, -1]).why, 'response 2 of 2\'s opencode.allowance is -1, not a finite non-negative number of dollars');

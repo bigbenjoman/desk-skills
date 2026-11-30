@@ -92,8 +92,11 @@ holds that model's runs until the run is 30 days old, or until it is settled wit
 `node bench-quota.mjs settle <run id, or a unique part of it> <usd> [why]`, which appends the run's
 line with those dollars as its allowance and the reason given. State what the run counted, from the
 OpenCode console, or an upper bound: the monthly `percent` from Go's usage meter
-(`GET https://opencode.ai/inference/go/v1/usage`) times the model's monthly limit, which counts all
-use of the plan this period, the run's included. Never delete the run's line by hand. An arm on any other `<provider>/<model>` has no
+(`GET https://opencode.ai/inference/go/v1/usage`) times the model's monthly limit, read before the
+paid period the run ran in resets (the meter's `monthly.resetsAt`), so it counts all use of the plan
+that period, the run's included; after that reset the meter no longer holds the run, so use the
+console's figure or the model's whole monthly limit. A run whose bench is still running is refused,
+and a run that never finished still counts from its start. Never delete the run's line by hand. An arm on any other `<provider>/<model>` has no
 meter and no ledger, so it is refused unless the machine profile gives that provider a run limit,
 the most runs a week the bench may start on it: `desk-env machine set bench-run-limit-<provider>=<runs>`.
 Either kind of arm also needs a runner that sends its runs to that provider, and a Go one that records
