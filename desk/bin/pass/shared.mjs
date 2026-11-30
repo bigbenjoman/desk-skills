@@ -8,6 +8,7 @@ import { FOLLOW_ON_MAX } from '../harvest.mjs';
 import { ownedIds } from '../spine-check.mjs';
 import { evaluateGate, stateFailing, loginIn, FAILED } from '../gate.mjs';
 import { LIVE_READ_FORMS } from '../config-schema.mjs';
+import { blockersOf } from '../queue-states.mjs';
 
 // ---- the snapshot ---------------------------------------------------------
 // The session registry (claude-logins.mjs readRegistry) as a phase reads it. A failed read must never
@@ -358,8 +359,10 @@ export const toHandoff = (r) => r.handoff === 'pending';
 export const keysOf = (s) => String(s ?? '').split('|').filter(Boolean);
 // A ticket placed at the front of the queue that is a new start, as far as its own record says: the pass's
 // atFront adds what only the pass knows (not running, its worker not finished), and desk-q reads the rest.
-export const placedFront = (t) => !!t?.placed && t.state === 'triaged' && !toHandoff(t) && !toResume(t) && !reviewOnlyTry(t)
-  && (t.open_questions ?? 0) === 0 && keysOf(t.cycle_link).length === 0;
+export const placedFront = (t) => !!t?.placed && readyToStart(t) && !toHandoff(t) && !toResume(t) && !reviewOnlyTry(t);
+// What spawn eligibility (pass/eligibility.mjs) reads off a ticket's own record before its collision
+// check: triaged, with no open question and no blocker cycle to settle.
+export const readyToStart = (t) => t?.state === 'triaged' && (t.open_questions ?? 0) === 0 && keysOf(t.cycle_link).length === 0;
 // A ticket that can run in a cloud session: its triage record needs nothing this computer has (admission
 // writes cloud_ok; a ticket admitted before that carries location=cloud), no PR of its is read yet, and
 // it has not started on this computer (its work is then in a local worktree, and stays there). Where it
@@ -414,6 +417,10 @@ export function priorityPool(t, ahead, { local, cloud, localSpare = false, perso
   const pending = ahead.filter((x) => x.key !== t.key && !toResume(x) && !toHandoff(x) && !slotless(x) && (!toCloud || able(x)));
   return { where: place.where, free: toCloud ? cloud : local, pending: new Set(pending.map((x) => x.key)) };
 }
+// Whether a higher ticket `t` held anyway may start soon, so it holds a lower one for a shared file
+// (spawn-order.mjs priorityHold `soon`): eligible to spawn (readyToStart, and `collides(t)`, the pass's
+// collision with a running ticket, false), with no unmerged blocker. A park is not triaged.
+export const startsSoon = (t, collides) => readyToStart(t) && !blockersOf(t).length && !collides(t);
 // The `failed=` field pass.mjs markFailed sets on a failed ticket: why, when, and the error subtype its
 // session ended with where there is one, which the ticket ledger's failed event records.
 export const failedField = (why, { subtype = null, at = new Date().toISOString() } = {}) =>

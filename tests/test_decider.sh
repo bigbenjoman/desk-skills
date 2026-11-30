@@ -737,7 +737,8 @@ check "ask ledger: a park listed again, still handed on, is not raised again" '[
 # A notifier that works, and a time zone where the clock reads noon (the arms push nothing 22:00 to
 # 08:00), or 23:00 for the quiet-hours case.
 printf '#!/bin/sh\nprintf "%%s|%%s\\n" "$2" "$3" >> "%s/notified"\nexit 0\n' "$T" > "$T/fakes/notify-send"; chmod +x "$T/fakes/notify-send"
-tz_at(){ local o=$(( $1 - 10#$(date -u +%H) )); [ "$o" -gt 12 ] && o=$((o - 24)); [ "$o" -lt -11 ] && o=$((o + 24)); if [ "$o" -ge 0 ]; then echo "Etc/GMT-$o"; else echo "Etc/GMT+$(( -o ))"; fi; }
+# shellcheck source=tz_at.sh
+. "$S/tz_at.sh"
 qtick(){ (cd "$T/repo" && TZ="$(tz_at "$1")" DESK_PLATFORM=linux node "$T/bin/supervisor.mjs" tick --foreground 2>&1); }
 arm(){ printf ',"levers":{"set":["question-handling"],"values":{"question-handling":"%s"},"at":"2026-10-28T00:00:00Z"}' "$1"; }
 cpark(){ printf '"%s":{"key":"%s","state":"parked","lane":"C","park":{"kind":"question","question":"%s: which of two layouts?","since":"2026-10-28T1%s:00:00Z"}%s}' "$1" "$1" "$1" "$2" "$3"; }
