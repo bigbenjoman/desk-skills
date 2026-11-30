@@ -11,7 +11,8 @@
 #                               terminal; each prompt's id is shown in the Skipped list (and below)
 #
 # Installs nothing from a checkout off the default branch or behind origin's (fetched first), or
-# when that cannot be checked, unless given --any-branch.
+# when that cannot be checked, unless given --any-branch. Installs the checkout's last commit, from a
+# clean clone in ~/.claude/desk/src: changes not committed are never installed.
 #
 # desk's scripts and templates go into ~/.claude/desk/releases/<commit>/, which goes live in one step
 # (~/.claude/desk/current, which ~/.claude/desk/bin and /templates link through); the newest three are kept.
@@ -60,7 +61,7 @@ for arg in "$@"; do
     --rollback) ROLLBACK=1 ;;
     --accept=*) ACCEPT="$ACCEPT,${arg#--accept=}," ;;
     --decline=*) DECLINE="$DECLINE,${arg#--decline=}," ;;
-    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; printf '\nPrompt ids: %s\n' "$PROMPT_IDS skill-<name>"; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; printf '\nPrompt ids: %s\n' "$PROMPT_IDS skill-<name>"; exit 0 ;;
     *) echo "unknown option: $arg (try --help)" >&2; exit 2 ;;
   esac
 done
@@ -181,7 +182,15 @@ have_tty() { [ -t 0 ] && { : </dev/tty; } 2>/dev/null; }
 # Every prompt skipped for want of a terminal, listed at the end with the way to apply it.
 SKIPPED=""
 SKIPPED_N=0
-IN_TERMINAL="run in a terminal: cd \"$SRC\" && ./install.sh"
+# CLONE is the clean clone desk installs from (the "clean clone" step below). CHECKOUT is the checkout
+# the person runs install.sh from, which ~/.claude/desk/source-checkout and every "run this" line name:
+# the clone's own run, from that step or the auto-release, keeps the one source-checkout names.
+CLONE="$DESKDIR/src"
+CHECKOUT="${DESK_INSTALL_CHECKOUT:-$SRC}"
+if [ -z "${DESK_INSTALL_CHECKOUT:-}" ] && [ "$(resolved "$SRC")" = "$(resolved "$CLONE")" ]; then
+  CHECKOUT="$(cat "$DESKDIR/source-checkout" 2>/dev/null || true)"; CHECKOUT="${CHECKOUT:-$SRC}"
+fi
+IN_TERMINAL="run in a terminal: cd \"$CHECKOUT\" && ./install.sh"
 
 # PROMPT_ID=<id> confirm "question" [big] [apply]  — big=1 means --yes does not accept it on your
 # behalf; apply is the command that does the same thing later, if there is one (otherwise
@@ -195,7 +204,7 @@ confirm() {
   if ! have_tty; then
     printf '  skip  %s (no terminal to ask on)\n' "$1"
     local apply="${3:-}"
-    [ -n "$apply" ] || apply="${id:+cd \"$SRC\" && ./install.sh --accept=$id}"
+    [ -n "$apply" ] || apply="${id:+cd \"$CHECKOUT\" && ./install.sh --accept=$id}"
     SKIPPED="$SKIPPED  SKIP  $1${id:+ (--accept=$id)}
         apply: ${apply:-$IN_TERMINAL}
 "
@@ -479,16 +488,58 @@ checkout_problem() {
     echo "$SRC is on $def but $behind commit(s) behind origin/$def"
   fi
 }
-if [ "$CHECK_ONLY" = 0 ]; then
+# The run the clean clone below re-starts skips the guard: the checkout it came from passed it.
+if [ "$CHECK_ONLY" = 0 ] && [ -z "${DESK_INSTALL_CHECKOUT:-}" ]; then
   problem="$(checkout_problem)"
   if [ -n "$problem" ] && [ "$ANY_BRANCH" = 0 ]; then
     printf '\nNothing installed: %s.\n' "$problem" >&2
     printf 'Install desk from its default branch, up to date with origin (git -C "%s" switch <branch> && git -C "%s" pull --ff-only),\nor install this checkout anyway: ./install.sh --any-branch\n' "$SRC" "$SRC" >&2
     exit 3
   fi
-  [ -n "$problem" ] && warn "installing anyway (--any-branch): $problem"
+  if [ -n "$problem" ]; then warn "installing anyway (--any-branch): $problem"; fi
 fi
 # end checkout guard
+
+# The clean clone: desk installs from ~/.claude/desk/src, a clone kept at the checkout's committed
+# HEAD, so a change left uncommitted in the checkout never reaches the install. Run from a checkout,
+# install.sh brings the clone to that commit (cloning it the first time) and re-runs itself from
+# there; the auto-release (maintenance.mjs) fast-forwards and installs the clone itself. A folder
+# outside git installs as it stands.
+# sync_clone — makes $CLONE hold this checkout's committed HEAD, on the same branch (or detached), its
+# origin the checkout's origin; prints why it could not
+sync_clone() {
+  local head branch url out
+  head="$(git -C "$SRC" rev-parse --verify -q HEAD 2>/dev/null)" || { echo "$SRC has no commit"; return 1; }
+  branch="$(git -C "$SRC" branch --show-current 2>/dev/null || true)"
+  if [ ! -e "$CLONE/.git" ]; then
+    if [ -e "$CLONE" ] && [ -n "$(ls -A "$CLONE" 2>/dev/null)" ]; then echo "$CLONE is not a git clone"; return 1; fi
+    out="$(git clone -q --no-checkout "$SRC" "$CLONE" 2>&1)" || { echo "git clone into $CLONE failed: ${out##*$'\n'}"; return 1; }
+  fi
+  if url="$(git -C "$SRC" remote get-url origin 2>/dev/null)"; then
+    git -C "$CLONE" remote set-url origin "$url" 2>/dev/null || git -C "$CLONE" remote add origin "$url" || { echo "could not set $CLONE's origin"; return 1; }
+  fi
+  out="$(git -C "$CLONE" fetch -q "$SRC" HEAD 2>&1)" || { echo "git fetch of $SRC's HEAD into $CLONE failed: ${out##*$'\n'}"; return 1; }
+  [ "$(git -C "$CLONE" rev-parse FETCH_HEAD 2>/dev/null)" = "$head" ] || { echo "$SRC's HEAD moved while it was fetched"; return 1; }
+  # origin's branches as the guard just fetched them, which the installed-version record reads
+  git -C "$CLONE" fetch -q "$SRC" '+refs/remotes/origin/*:refs/remotes/origin/*' >/dev/null 2>&1 || true
+  if [ -n "$branch" ]; then out="$(git -C "$CLONE" checkout -q -f -B "$branch" "$head" 2>&1)"
+  else out="$(git -C "$CLONE" checkout -q -f --detach "$head" 2>&1)"; fi || { echo "git checkout in $CLONE failed: ${out##*$'\n'}"; return 1; }
+  git -C "$CLONE" clean -q -fd >/dev/null 2>&1 || true
+}
+if [ "$CHECK_ONLY" = 0 ] && [ -z "${DESK_INSTALL_CHECKOUT:-}" ] && [ "$(resolved "$SRC")" != "$(resolved "$CLONE")" ] \
+   && has git && git -C "$SRC" rev-parse --git-dir >/dev/null 2>&1; then
+  if why="$(sync_clone)"; then
+    [ -z "$(git -C "$SRC" status --porcelain --untracked-files=no 2>/dev/null)" ] \
+      || note "$SRC has uncommitted changes; they are not installed: desk installs its last commit from $CLONE"
+    DESK_INSTALL_CHECKOUT="$SRC" exec "${BASH:-bash}" "$CLONE/install.sh" "$@"
+  fi
+  if [ "$ANY_BRANCH" = 0 ]; then
+    printf '\nNothing installed: %s.\nFix that, or install this checkout as it stands: ./install.sh --any-branch\n' "$why" >&2
+    exit 3
+  fi
+  warn "installing this checkout as it stands (--any-branch): $why"
+fi
+# end clean clone
 
 # ---------------------------------------------------------------------------------------------
 section "Dependencies"
@@ -840,14 +891,15 @@ if [ -d "$SRC/desk/bin" ]; then
   done
   ok "levers, levers-view -> ~/.local/bin (levers decide|undo <repo> <lever>; levers-view build)"
   wrote "levers   ~/.local/bin/levers, ~/.local/bin/levers-view"
-  # skills-upstream runs from this checkout (vendor/ lives here), so the shim records where it is.
+  # skills-upstream runs from the person's checkout (vendor/ lives there, and upgrades are committed
+  # there), so the shim records where it is.
   UP_SHIM="$(mktemp)"
   printf '#!/usr/bin/env bash\n# Installed by desk-skills install.sh: check and upgrade the pinned third-party skills.\nexec python3 "%s" "$@"\n' \
-    "$SRC/bin/skills-upstream" > "$UP_SHIM"
+    "$CHECKOUT/bin/skills-upstream" > "$UP_SHIM"
   install_file "$UP_SHIM" "$HOME/.local/bin/skills-upstream"; rm -f "$UP_SHIM"
   chmod +x "$HOME/.local/bin/skills-upstream"
-  printf '%s\n' "$SRC" > "$DESKDIR/source-checkout"
-  ok "skills-upstream -> ~/.local/bin (runs from $SRC)"
+  printf '%s\n' "$CHECKOUT" > "$DESKDIR/source-checkout"
+  ok "skills-upstream -> ~/.local/bin (runs from $CHECKOUT)"
   wrote "shim     ~/.local/bin/skills-upstream, ~/.claude/desk/source-checkout"
 else
   note "this checkout ships no desk/bin; skipped"

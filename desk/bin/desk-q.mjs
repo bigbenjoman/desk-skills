@@ -1166,7 +1166,7 @@ const isMain = (() => {
 // queue. Not awaited: release-watch's imports reach back into this module, which must finish loading first.
 if (isMain && process.argv[2] === 'rollback') {
   Promise.all([import('./maintenance.mjs'), import('./release-watch.mjs')]).then(([m, w]) => {
-    const r = w.manualRollback(process.argv.slice(3), { dir: m.maintDir(), src: m.sourceCheckout() });
+    const r = w.manualRollback(process.argv.slice(3), { dir: m.maintDir(), src: m.releaseSource() });
     (r.code === 2 ? console.error : console.log)(r.text);
     process.exit(r.code);
   }).catch((e) => { console.error(`desk-q rollback: ${e.message}`); process.exit(1); });
