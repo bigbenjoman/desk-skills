@@ -367,9 +367,10 @@ const offArm = (l, state) => (isValued(l) && state !== 'adopted' ? l.baseline : 
 // current round finishes: merged_at keeps only its first merge.
 export const outcomeIn = (r) => !r.reworked && (!!r.merged_at || OUTCOME_STATES.includes(r.state));
 
-// The fingerprints of a lever's code a row ran on: its starts' records, else its pin's at admission,
-// each read through the recount's map (lever-fp-history.mjs) as that code's part-only fingerprint.
-function rowFps(r, lever, map) {
+// The fingerprints of a lever's code a row ran on: its starts' records, else its pin's at admission.
+// Each is read through the recount's `map` (lever-fp-history.mjs) as that code's part-only fingerprint;
+// with no map, as recorded.
+function rowFps(r, lever, map = null) {
   const starts = (r.start_records ?? []).map((s) => s.lever_fp?.[lever]).filter(Boolean);
   const p = r.pin?.fp?.[lever];
   return (starts.length ? starts : p ? [p] : []).map((x) => mapFp(map, lever, x));
@@ -1043,12 +1044,6 @@ const halved = (b, a) => (a.on + a.off) * 2 < b.on + b.off;
 export const trialLoses = (state, c) => TESTING_STATES.includes(state) && halved(c.before, c.after);
 const recountAsks = (state, c, acceptReset = false) => (OFF_STATES.includes(state) && (moved(c.before, c.after) || (!!c.pool && moved(c.pool.before, c.pool.after))))
   || (!acceptReset && trialLoses(state, c));
-// The fingerprints of `lever` recorded on a row, as recorded (rowFps reads them through the map).
-const recordedFps = (r, lever) => {
-  const starts = (r.start_records ?? []).map((s) => s.lever_fp?.[lever]).filter(Boolean);
-  const p = r.pin?.fp?.[lever];
-  return starts.length ? starts : p ? [p] : [];
-};
 function recountUnder({ repos, checkout, dryRun, root, fingerprints, registry, now, history, changed, acceptReset }) {
   const { levers: map, notes } = history({ checkout, registry });
   const at = new Date(now).toISOString();
@@ -1091,7 +1086,7 @@ function recountUnder({ repos, checkout, dryRun, root, fingerprints, registry, n
       // A trial losing over half its tickets names the code that changed under the ones it loses.
       if (trialLoses(counts[lever].state, counts[lever])) {
         const lost = rows.filter((x) => !x.excluded && excludedWhy(x, lever, fingerprints[lever], map) === 'fp_reset');
-        const fps = [...new Set(lost.flatMap((x) => recordedFps(x, lever)).filter((f) => mapFp(map, lever, f) !== fingerprints[lever]))].sort();
+        const fps = [...new Set(lost.flatMap((x) => rowFps(x, lever)).filter((f) => mapFp(map, lever, f) !== fingerprints[lever]))].sort();
         const found = fps.length ? changed({ checkout, lever, fps, registry }) : {};
         counts[lever].changed = {
           files: [...new Set(Object.values(found).filter(Boolean).flat())].sort(),
@@ -1167,7 +1162,7 @@ export function changedText(changed) {
 export function trialRecountText(lever, name, c, registry = REGISTRY) {
   const keep = isValued(registry[lever]) ? registry[lever].baseline : 'off';
   return `${lever} is on trial in ${name} on ${c.before.on} on and ${c.before.off} off tickets; counted again on the code each ran on, it has ${c.after.on} on and ${c.after.off} off${poolText(c)}, as ${changedText(c.changed)}. `
-    + `The fingerprint map keeps ${lever}'s entries as they were until you decide. Count it on today's code from now (levers-evaluate.mjs --recount --accept-reset) or turn it off (levers decide ${name} ${lever} ${keep})`;
+    + `The fingerprint map keeps ${lever}'s entries as they were until you decide. Count it on today's code from now (node ~/.claude/desk/bin/levers-evaluate.mjs --recount --accept-reset) or turn it off (levers decide ${name} ${lever} ${keep})`;
 }
 
 const isMain = (() => {

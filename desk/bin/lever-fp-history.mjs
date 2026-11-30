@@ -16,7 +16,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOME } from './desk-env.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
-import { REGISTRY, installedPath, codeFingerprint, hashWhole, partBlocks, partText, partOf } from './lever-registry.mjs';
+import { REGISTRY, installedPath, codeFingerprint, hashWhole, hashPart, partBlocks, partText, partOf } from './lever-registry.mjs';
 
 export const fpMapFile = (root = join(HOME, '.desk-autopilot')) => join(root, 'levers', 'fp-map.json');
 
@@ -141,7 +141,7 @@ export function changedCode({ checkout, lever, fps, registry = REGISTRY, resolve
     if (body == null) return { key: '', add: (h) => h };
     if (scheme === 'part' && c.part) {
       const text = partOf(body.toString('utf8'), c.part);
-      return text == null ? null : { key: `p:${text}`, add: (h) => h.update(`${c.path}\0${c.part}\0${Buffer.byteLength(text)}\0`).update(text) };
+      return text == null ? null : { key: `p:${text}`, add: (h) => hashPart(h, c.path, c.part, text) };
     }
     return { key: `w:${createHash('sha256').update(body).digest('hex')}`, add: (h) => hashWhole(h, c.path, body) };
   };

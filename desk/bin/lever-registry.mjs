@@ -423,6 +423,8 @@ export const partOf = (text, part) => { const b = partBlocks(text, part); return
 
 // A whole file's bytes added to a lever's hash `h`, as every fingerprint was taken before parts were.
 export const hashWhole = (h, path, body) => h.update(`${path}\0${body.length}\0`).update(body);
+// A declared part's text added to a lever's hash `h`, as fingerprints are taken since parts.
+export const hashPart = (h, path, part, text) => h.update(`${path}\0${part}\0${Buffer.byteLength(text)}\0`).update(text);
 
 // One lever's hash over its `code` entries in registry order: a whole file's bytes, or a part's text
 // alone, so an edit outside a declared part leaves it unchanged. `read(path)` gives a file's bytes (null
@@ -440,7 +442,7 @@ export function codeFingerprint(code, read) {
     if (c.part) {
       const text = partOf(body.toString('utf8'), c.part);
       if (text == null) { missing.push(c.path); lost = true; continue; }
-      h.update(`${c.path}\0${c.part}\0${Buffer.byteLength(text)}\0`).update(text);
+      hashPart(h, c.path, c.part, text);
     } else hashWhole(h, c.path, body);
     hashed++;
   }

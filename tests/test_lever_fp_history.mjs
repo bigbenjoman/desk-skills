@@ -40,7 +40,7 @@ t('DS-1065 an old fingerprint reads through the map; any other as recorded', [ma
 const noGit = historyMap({ checkout: join(G, 'nowhere'), registry: reg, resolve: (p) => join(INSTALLED, p) });
 t('DS-1065 a checkout whose history cannot be read maps nothing, and says so', `${Object.keys(noGit.levers).length} ${/lv: the git history of a\.sh cannot be read/.test(noGit.notes[0] ?? '')}`, '0 true');
 
-// DS-1195 AC2: which of a lever's code files changed under a fingerprint a ticket recorded. b.sh is never
+// Which of a lever's code files changed under a fingerprint a ticket recorded. b.sh is never
 // changed in git; a.sh's versions are v1 to v3. Today a.sh is v3 marked as a part, b.sh as committed.
 writeFileSync(join(G, 'b.sh'), 'echo b\n');
 git('add', 'b.sh');
