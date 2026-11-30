@@ -12,9 +12,9 @@ let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
 
-const own = { name: 'own', folder: '~/.claude', dir: '/own', configDir: '/own' };
-const repo = { name: 'work', folder: '~/.claude-work', dir: '/work', configDir: '/work', account: 'work@example.com' };
-const fb = { name: 'spare', folder: '~/.claude-spare', dir: '/spare', configDir: '/spare' };
+const own = { tool: 'claude', name: 'own', folder: '~/.claude', dir: '/own', configDir: '/own' };
+const repo = { tool: 'claude', name: 'work', folder: '~/.claude-work', dir: '/work', configDir: '/work', account: 'work@example.com' };
+const fb = { tool: 'claude', name: 'spare', folder: '~/.claude-spare', dir: '/spare', configDir: '/spare' };
 // A context as pass.mjs builds it, with the logins' checks given: `states` maps a login's name to its
 // checkLogin answer.
 const fakeCtx = (states, extra = {}) => {
