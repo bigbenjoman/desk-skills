@@ -251,6 +251,7 @@ import {
   deskReviewEnabled,
   findCloudPr,
   handOver,
+  noVerdictReason,
   ranInCloud,
   readArchived,
   readPending,
@@ -1337,6 +1338,8 @@ const notes = [];
 const deskFindings = [];
 // `waiting` is WAITING ON YOU, the person's; `waits` is what waits on a slot or the next pass, nobody's.
 const report = { advanced: [], parked: [], done: [], failed: [], spawned: [], waiting: [], waits: [], quiet: [], stalled: [], personStalls: [], outOfScope: [], paused: [], unrecognised: [], putOff: [], clears: [], inputs: [], recovered: [] };
+// The repos whose "cloud self-review is off" reason a done line has said this pass (noVerdictReason).
+const selfReviewOffSaid = new Set();
 // The handlers every phase's actions share (pass/run-phase.mjs): a queue write and a report line.
 const PHASE_HANDLERS = {
   set: (a) => q('set', a.key, ...a.fields),
@@ -2143,7 +2146,9 @@ function advanceCloud(t) {
     const label = tryLabel(c.fix);
     q('set', t.key, 'state=done', 'handoff_stage=null', `branch=${pr.headRefName}`, `cloud=${JSON.stringify(cloud)}`,
       `result.pr=${pr.number}`, `result.summary=cloud session pushed its ${label} to PR #${pr.number}`);
-    report.done.push(`${t.key}: ${prVerdict(pr.number, { ...t, location: 'cloud', cloud })}; cloud session ${where} pushed its ${label} to PR #${pr.number} (${CLOUD_COST_UNKNOWN})`);
+    const fixVerdict = prVerdict(pr.number, { ...t, location: 'cloud', cloud });
+    const fixOff = noVerdictReason({ line: fixVerdict, enabled: () => deskReviewEnabled(cloudSettings()), repo: GH_REPO, said: selfReviewOffSaid });
+    report.done.push(`${t.key}: ${fixVerdict}${fixOff}; cloud session ${where} pushed its ${label} to PR #${pr.number} (${CLOUD_COST_UNKNOWN})`);
     closesOnPr(t, pr.number, view.body);
     return;
   }
@@ -2165,7 +2170,9 @@ function advanceCloud(t) {
   if (view.author?.login) cloud.opener = view.author.login;
   q('set', t.key, 'state=done', 'handoff_stage=null', `branch=${pr.headRefName}`, `cloud=${JSON.stringify(cloud)}`,
     `result.pr=${pr.number}`, `result.summary=cloud session opened PR #${pr.number} in ${wall}`, 'tracker_steps=due', ...(ask ? ['images_reported=true'] : []));
-  report.done.push(`${t.key}: ${prVerdict(pr.number, { ...t, location: 'cloud', cloud })}; PR #${pr.number} from cloud session ${where} in ${wall} (${CLOUD_COST_UNKNOWN}: no tokens or cost are reported for a cloud session; its tracker steps are made by the pass)`);
+  const verdictLine = prVerdict(pr.number, { ...t, location: 'cloud', cloud });
+  const off = noVerdictReason({ line: verdictLine, enabled: () => deskReviewEnabled(cloudSettings()), repo: GH_REPO, said: selfReviewOffSaid });
+  report.done.push(`${t.key}: ${verdictLine}${off}; PR #${pr.number} from cloud session ${where} in ${wall} (${CLOUD_COST_UNKNOWN}: no tokens or cost are reported for a cloud session; its tracker steps are made by the pass)`);
   closesOnPr(t, pr.number, view.body);
   cloudDesk(t, pr.number, view.body);
 }
@@ -5809,9 +5816,10 @@ function cloudReviewRows() {
 // else null, and the brief is as before. `post` is this repo's §3 `pr-self-review-comment` read as
 // `yes`: DESK_CONFIG_FILE carries no §3 row, so the brief tells the session whether to post. `ask` reads
 // as no, since nobody answers a cloud session.
+// The default branch's committed `.claude/settings.json`, as a cloud session clones it ('' with none).
+function cloudSettings() { return sh('git', ['-C', MAIN, 'show', `origin/${DEFAULT_BRANCH}:.claude/settings.json`], { tolerant: true }); }
 function cloudReview() {
-  const settings = sh('git', ['-C', MAIN, 'show', `origin/${DEFAULT_BRANCH}:.claude/settings.json`], { tolerant: true });
-  if (!deskReviewEnabled(settings)) return null;
+  if (!deskReviewEnabled(cloudSettings())) return null;
   let post = false;
   try { post = E.permission('pr-self-review-comment') === 'yes'; } catch { /* unread: no */ }
   return { config: cloudReviewRows(), post };
