@@ -8,7 +8,7 @@
 import { mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, cloudFixPrompt, cloudNeeds, shotsRef, CLOUD_ENV_VAR } from '../desk/bin/cloud-worker.mjs';
+import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, cloudFixPrompt, cloudNeeds, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR } from '../desk/bin/cloud-worker.mjs';
 import { cloudFixRoute, runsInCloud, fixInCloud, cloudArchiveWait, localConflictCloud, startsInCloud, fromCloudPr, placeTicket, unpushedIn } from '../desk/bin/pass/shared.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { cloudIdleText } from '../desk/bin/desk-q.mjs';
@@ -115,6 +115,27 @@ const settings = (o) => JSON.stringify({ enabledPlugins: o });
 t('issue-1555 the repo\'s settings enabling the desk plugin make desk-review available', deskReviewEnabled(settings({ [CLOUD_REVIEW_PLUGIN]: true })), true);
 t('issue-1555 disabled, missing, another value, another plugin, no file or bad JSON: not available',
   [settings({ [CLOUD_REVIEW_PLUGIN]: false }), settings({}), settings({ [CLOUD_REVIEW_PLUGIN]: 'true' }), settings({ 'other@x': true }), '{}', '', '{nope', null, '[]'].map(deskReviewEnabled).some(Boolean), false);
+const tj = (name, got, want) => t(name, JSON.stringify(got), JSON.stringify(want));
+tj('issue-1857 AC4 a repo with no .claude/settings.json on its default branch (git show prints nothing) has no desk-review', [deskReviewEnabled(''), deskReviewEnabled(null), deskReviewEnabled(undefined)], [false, false, false]);
+const enabling = JSON.parse(deskReviewSettings(JSON.stringify({ permissions: { allow: ['Bash(ls)'] }, enabledPlugins: { 'other@x': false } })));
+tj('issue-1857 AC1 the settings it offers enable the plugin and keep what the file had', [deskReviewEnabled(JSON.stringify(enabling)), enabling.permissions, enabling.enabledPlugins['other@x']], [true, { allow: ['Bash(ls)'] }, false]);
+tj('issue-1857 AC2 its marketplace source is a fixed path in the cloud container, not one on this computer',
+  [enabling.extraKnownMarketplaces['desk-skills'], CLOUD_MARKETPLACE_DIR], [{ source: { source: 'directory', path: '/opt/desk-skills-marketplace' } }, '/opt/desk-skills-marketplace']);
+tj('issue-1857 AC1 a missing or malformed file starts from nothing', [null, '{nope', '[]'].map((x) => deskReviewEnabled(deskReviewSettings(x))), [true, true, true]);
+const said = new Set();
+const noVerdict = 'review read from the PR: the head abc123456 has no review verdict';
+const reason = noVerdictReason({ line: noVerdict, enabled: false, repo: 'acme/web', said });
+t('issue-1857 AC3 a cloud PR with no verdict names why, where its repo does not enable the plugin', reason,
+  ' (cloud self-review is off: acme/web\'s .claude/settings.json doesn\'t enable desk@desk-skills, so this PR needs a local review try)');
+t('issue-1857 AC3 the reason is the ticket\'s sentence', reason.includes(selfReviewOff('acme/web')) && selfReviewOff('acme/web') === 'cloud self-review is off: acme/web\'s .claude/settings.json doesn\'t enable desk@desk-skills', true);
+t('issue-1857 AC3 once per repo: a second PR in the same repo says nothing more', noVerdictReason({ line: noVerdict, enabled: false, repo: 'acme/web', said }), '');
+t('issue-1857 AC3 another repo gets its own once', noVerdictReason({ line: noVerdict, enabled: false, repo: 'acme/api', said }).includes('acme/api'), true);
+let calls = 0;
+const lazy = () => { calls += 1; return false; };
+noVerdictReason({ line: 'review read from the PR: round 1 at abc123456, P0=0', enabled: lazy, repo: 'x/l', said: new Set() });
+t('issue-1857 AC3 the settings are read only for a line with no verdict, and a function counts as the flag', [calls, noVerdictReason({ line: noVerdict, enabled: lazy, repo: 'x/l', said: new Set() }).includes('x/l'), calls].join(), '0,true,1');
+tj('issue-1857 AC3 nothing where the plugin is on, or the head has a verdict',
+  [noVerdictReason({ line: noVerdict, enabled: true, repo: 'x/on', said: new Set() }), noVerdictReason({ line: 'review read from the PR: round 1 at abc123456, P0=0', enabled: false, repo: 'x/v', said: new Set() })], ['', '']);
 
 // ---- a cloud ticket that needs the database or a browser: its prompt ----------
 const widgets = parseCloudEnv('widgets: db browser services:redis');

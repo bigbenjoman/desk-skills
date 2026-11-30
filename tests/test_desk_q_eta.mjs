@@ -425,6 +425,15 @@ repo('sharedRoomy', 4650, { ...between, workers: 3, tickets: { ...noB3, 'B-4': {
 t('issue-1543 AC5: with a free slot and no pass hold, a colliding ready row starts at the next pass', /\sB-4\s+○ ready\s+starts at the next pass\s/.test(bRow(Q.repoScreen(repoAt('sharedRoomy'), { now: FIXED, width: 200 }), 'B-4')), true);
 repo('roomy', 4630, { ...between, workers: 3, pass: FIXED - 2 * MIN });
 t('DS-185 AC5: with a free slot, a ready row starts at the next pass', /\sB-3\s+○ ready\s+starts at the next pass\s/.test(bRow(Q.repoScreen(repoAt('roomy'), { now: FIXED, width: 200 }), 'B-3')), true);
+// DS-1181 AC5: a ticket the last pass held behind a higher priority (its line's `priority`) waits for
+// that ticket, neither ready nor needing you; once the higher one has started, it is ready again.
+repo('prio', 4675, { tickets: { 'P-1': { state: 'triaged' }, 'P-2': { state: 'triaged' }, 'P-3': { state: 'triaged' }, 'P-4': { state: 'running', stage: '3/9', spawned_at: iso(FIXED - 9 * MIN) } },
+  sizes: { 'P-1': 'M', 'P-2': 'M', 'P-3': 'M', 'P-4': 'M' }, history: range(12, (i) => ['M', 2 + (i % 5)]), workers: 3, pass: FIXED - 2 * MIN });
+writeFileSync(join(stateOf('prio'), 'passes.jsonl'), `${JSON.stringify({ at: new Date(FIXED - 2 * MIN).toISOString(), held_by: { 'P-2': 'priority', 'P-3': 'priority' }, priority: { 'P-2': 'P-1', 'P-3': 'P-4' } })}\n`);
+const prio = Q.repoScreen(repoAt('prio'), { now: FIXED, width: 200 });
+t('DS-1181 AC5 a ticket held behind a higher priority shows waiting for that key, not ready or needs you',
+  /\sP-2\s+\S+ waiting\s+waits for P-1, a higher priority\s/.test(bRow(prio, 'P-2')) || bRow(prio, 'P-2'), true);
+t('DS-1181 AC5 once the higher ticket has started, the held one is ready again', /\sP-3\s+○ ready\s/.test(bRow(prio, 'P-3')) || bRow(prio, 'P-3'), true);
 // ---- #1564: a cloud session takes no worker slot, only one of §3b "Cloud sessions at once"
 const clouded = { tickets: { 'C-1': { state: 'running', stage: '3/9' }, 'C-2': { state: 'running', stage: '3/9', location: 'cloud' }, 'C-3': { state: 'running', stage: '2/9', location: 'cloud' },
   'C-4': { state: 'triaged', location: 'cloud' }, 'C-5': { state: 'triaged' } }, sizes: { 'C-1': 'M', 'C-2': 'M', 'C-3': 'M', 'C-4': 'M', 'C-5': 'M' }, history: range(12, (i) => ['M', 2 + (i % 5)]), pass: FIXED - 2 * MIN };

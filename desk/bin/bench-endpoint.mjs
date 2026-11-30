@@ -75,8 +75,9 @@ export function endpointEnv(env, ep, configDir, session = randomUUID()) {
     ...(Object.keys(headers).length ? { ANTHROPIC_CUSTOM_HEADERS: Object.entries(headers).map(([k, v]) => `${k}: ${v}`).join('\n') } : {}) };
 }
 
-// Why an environment could still reach a Claude login, or null.
-export function loginReach(env) {
+// Why an environment could still reach a Claude login, or null. `resumed`: its config folder holds the
+// session being resumed, which ran under this same check, so it must exist rather than be empty.
+export function loginReach(env, { resumed = false } = {}) {
   const base = baseUrlProblem(env.ANTHROPIC_BASE_URL);
   if (base) return base;
   for (const [k, what] of [['CLAUDE_CODE_OAUTH_TOKEN', 'a Claude OAuth token'], ['ANTHROPIC_API_KEY', 'an Anthropic API key'],
@@ -87,6 +88,7 @@ export function loginReach(env) {
   if (!dir) return 'CLAUDE_CONFIG_DIR is not set, so claude would read the default Claude login';
   let entries;
   try { entries = readdirSync(dir); } catch { return `CLAUDE_CONFIG_DIR ${dir} cannot be read`; }
+  if (resumed) return entries.includes('.credentials.json') ? `CLAUDE_CONFIG_DIR ${dir} holds a Claude login (.credentials.json)` : null;
   if (entries.length) return `CLAUDE_CONFIG_DIR ${dir} is not a fresh empty folder, so it could hold a Claude login`;
   return null;
 }
@@ -100,8 +102,8 @@ export function loadProviders(path) {
   return t.providers;
 }
 
-// One provider entry, checked.  -> { endpoint } | { why }
-function endpointOf(entry, provider, model, path) {
+// One provider entry, checked, its key file included.  -> { endpoint } | { why }
+export function endpointOf(entry, provider, model, path) {
   const where = `the providers file's ${provider} entry`;
   const base = baseUrlProblem(entry?.base_url);
   if (base) return { why: `${where}: ${base}` };
@@ -135,9 +137,13 @@ export function endpointArms(arms, path = providersPath()) {
   });
 }
 
-function readAllowance(file) {
+// The allowance values endpoint-proxy.mjs recorded in the file, one per response; [] while it holds none.
+export function readAllowance(file) {
   try { const v = JSON.parse(readFileSync(file, 'utf8')); return Array.isArray(v) ? v : []; } catch { return []; }
 }
+
+// The command that runs `cmd` behind endpoint-proxy.mjs, which alone reads the key; '-' records no allowance.
+export const proxyCommand = (keyFile, allowanceFile, cmd) => [process.execPath, join(HERE, 'endpoint-proxy.mjs'), keyFile, allowanceFile, cmd];
 
 // One run on the arm's endpoint. -> bench.mjs's runner result.
 export function runEndpoint(task, arm, wt, settings, opts, dir, { env = armEnv() } = {}) {
@@ -156,7 +162,7 @@ export function runEndpoint(task, arm, wt, settings, opts, dir, { env = armEnv()
   if (reach) return refuse(reach);
   const go = ep.provider === GO;
   const allowance = join(home, 'allowance.json');
-  const command = [process.execPath, join(HERE, 'endpoint-proxy.mjs'), ep.keyFile, go ? allowance : '-', 'claude'];
+  const command = proxyCommand(ep.keyFile, go ? allowance : '-', 'claude');
   const run = runClaude(task, { ...arm, model: ep.model }, wt, settings, opts, dir, { env: e, command, killSignal: 'SIGTERM' });
   return { ...run, cost: null, extra: { runner: 'endpoint', provider: ep.provider, claude_priced_usd: run.cost ?? null, ...(go ? { opencode_allowance: readAllowance(allowance) } : {}) } };
 }
