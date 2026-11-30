@@ -4543,7 +4543,8 @@ const STALL = (() => {
   try { return takeRelease(STATE, { now: PASS_AT, mode: STALL_MODE, dry: DRY }); }
   catch (e) { return { key: null, lines: [`stall sentinel: its release not read (${String(e?.message ?? e).split('\n')[0]})`] }; }
 })();
-report.waits.push(...STALL.lines);
+// The sentinel acts on its own, and a release not taken is taken by the next pass: nobody's.
+for (const l of STALL.lines) sayWait('rerun', l);
 const stallReleased = (k) => STALL.key != null && k === STALL.key;
 const holdsOnBudget = (r) => !stallReleased(r.key) && collidesWithRunning(r);
 
