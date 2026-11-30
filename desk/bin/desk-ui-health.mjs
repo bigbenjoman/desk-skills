@@ -78,15 +78,22 @@ function fixFor(id, failing) {
   try { return fixOf(id, r); } catch { return null; }
 }
 
+// Whether the pass holds something on this failure: a used-up limit and a server error hold nothing,
+// and the reviewer holds only once told.
+const holding = (id, r) => !['limit', 'server'].includes(r.kind) && (id !== 'reviewer' || r.told);
+
+// One row for a check failing in one or more repos. The repos whose failure the pass holds on lead it,
+// so a limit or server error in one repo never hides a sign-out holding another's spawns.
 function failingRow(id, failing) {
-  const [first] = failing;
-  const r = first.r;
+  const held = failing.filter((f) => holding(id, f.r));
+  const lead = held.length ? held : failing;
+  const r = lead[0].r;
   const runs = Math.max(...failing.map((f) => f.rec.failing_runs?.[id]?.n ?? f.rec.streak?.[id]?.n ?? 1));
   const since = failing.map((f) => f.rec.failing_runs?.[id]?.since).filter(Boolean).sort()[0] ?? null;
-  const fix = fixFor(id, failing);
+  const fix = fixFor(id, lead);
   const run = ['network', 'limit', 'server'].includes(r.kind) || id === 'reviewer' ? null : RUN[id] ?? null;
   return { id, name: NAMES[id], state: 'failed', why: r.why ?? 'failing', runs, since,
-    holds: holdsOf(id, r, failing.map((f) => f.name)), fix: fix === run ? null : fix, run, repos: failing.map((f) => f.name) };
+    holds: holdsOf(id, r, lead.map((f) => f.name)), fix: fix === run ? null : fix, run, repos: failing.map((f) => f.name) };
 }
 
 const passText = (id, passing) => {

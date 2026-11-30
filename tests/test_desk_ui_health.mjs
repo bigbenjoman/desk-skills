@@ -108,6 +108,11 @@ health(WEB, { at: iso(10, 7), failing: ['gh'], results: ALL({ gh: { ok: false, w
 h = await read('/api/health');
 t('a server error holds nothing and offers no sign-in, as the pass applies it', [row(h, 'gh').holds, row(h, 'gh').run, row(h, 'gh').fix],
   ['holds no spawn; a later pass tries it again', null, 'none needed: GitHub CLI answered with a server error, which is not a sign-in, and a later pass checks it again']);
+health(SKILLS, { at: iso(10, 7), failing: ['gh'], results: ALL({ gh: { ok: false, why: 'not logged in', kind: 'auth' } }) });
+h = await read('/api/health');
+t('a sign-out in one repo leads the row over a server error in another', [row(h, 'gh').why, row(h, 'gh').holds, row(h, 'gh').run, row(h, 'gh').repos],
+  ['not logged in', 'holds every spawn in desk-skills', 'gh auth login', ['desk-skills', 'studia-web']]);
+health(SKILLS, { at: iso(10, 2), results: ALL({ jira: undefined, database: undefined }), failing: [] });
 health(WEB, { at: iso(10, 7), results: ALL(), failing: [] });
 
 // ---- AC1: the browser failing for 3 passes; and a check that holds every spawn
