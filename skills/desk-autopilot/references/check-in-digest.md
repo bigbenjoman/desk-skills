@@ -130,6 +130,12 @@ moves; a cancelled one pushes nothing. Each move goes in `maintenance.log` as a 
   slot ahead of this one, with tickets held behind it (counted through the whole chain), most held
   first, with the condition, when it parked and how many wait behind it. Counted in the push, since
   nothing else asks the person about a wait.
+- **The weekly stop review.** The first page of each week (Monday's first check-in, or the first
+  slot a pass saw after it) carries, per batch, `Why work stopped: this week against the week
+  before`: the stop rows its ended worker sessions left (`<state>/workers/<key>.stops.jsonl`) counted
+  by class (done, parked, handoff, killed, failed) over the seven days to that slot, each against the
+  seven before, and how many had no end marker to read. A batch with no stop row in either week has
+  none. Listed, never pushed. `stop-review.mjs [--since 7d]` prints the same for this repo at any time.
 - **Collision warnings.** Each pass appends one JSON line to `<state>/passes.jsonl` (running,
   eligible, held by reason, spawned, duration, queue-write failures). After 10 passes in a row each
   holding a ticket on a collision while fewer than 25% of the batch's concurrency run, that pass's

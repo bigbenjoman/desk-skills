@@ -51,7 +51,10 @@ it refuses (exit 11), do not merge or arm it, and report the line it printed. Wh
 path already merged, armed or claimed the PR, that line names who did it and at which head; any
 other refusal (a usage error, an unreadable repo) is not another merger, so do not say it is. After: `merge-log.mjs record <n> <head> --by
 "session <your session name>" --event merged` (`armed` for auto-merge, `disarmed` when you turn it off, `failed` when gh refuses).
-`merge-log.mjs show --pr <n>` says who did.
+`merge-log.mjs show --pr <n>` says who did. A PR merged with no line, such as one merged in GitHub's
+own UI, gets one from `stop-review.mjs backfill [--dry-run]`: a `merged` line dated when GitHub merged
+it, `--by hand` where GitHub's merged_by is §1 GitHub handle, `other` for anyone else, `why`
+`backfill`. A PR the log already names an outcome for gets no second one.
 
 **Merge holds.** A PR into §0 Default branch whose diff touches any glob in §4 Merge holds (for a
 `<glob>#<key>` hold, changes that key of the file) is merged by a person, never by
