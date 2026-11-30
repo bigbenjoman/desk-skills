@@ -72,10 +72,12 @@ export function textGate(question) {
   return { gate: NOT_BEN, why: 'its text names no ask category or person-only step' };
 }
 
-// Millionths of a dollar, so sums and comparisons hold exactly and a sub-cent call still costs something.
-const micros = (usd) => Math.round(Number(usd) * 1e6);
+// Millionths of a dollar, so sums and comparisons hold exactly. A spend rounds up and an allowance
+// down, so no fraction of a millionth reads as free or as within a limit it passes; the 1e-6 absorbs
+// float noise such as 0.1 * 1e6.
+const spendMicros = (usd) => (Number(usd) > 0 ? Math.max(1, Math.ceil(Number(usd) * 1e6 - 1e-6)) : 0);
 const dollars = (m) => `$${m % 1e4 ? m / 1e6 : (m / 1e6).toFixed(2)}`;
-const allowance = (usd) => (usd != null && Number.isFinite(Number(usd)) ? micros(usd) : 0);
+const allowance = (usd) => (usd != null && Number.isFinite(Number(usd)) ? Math.floor(Number(usd) * 1e6 + 1e-6) : 0);
 
 // The gate for one park. `fields` is parkFields's; `limits` is { perCallUsd, monthlyUsd, spentUsd }, the
 // repo's §3b rows and what it has spent this month in USD, a limit that is not a number read as no
@@ -88,15 +90,15 @@ export function gateOf({ question, fields = {} }, { perCallUsd = null, monthlyUs
   if (fields.capability == null && fields.usd == null) return { gate: text.gate, why: `no capability or spend field, so ${text.why}`, text, fallback: true, textFalsePositive: false, textMissed: false };
   const verdict = (gate, why) => ({ gate, why, text, fallback: false, textFalsePositive: text.gate === BEN && gate === NOT_BEN, textMissed: text.gate === NOT_BEN && gate === BEN });
   if (fields.usd != null && fields.usd > 0) {
-    const usd = micros(fields.usd);
+    const usd = spendMicros(fields.usd);
     const call = allowance(perCallUsd);
     const month = allowance(monthlyUsd);
-    const spent = allowance(spentUsd);
+    const spent = spendMicros(spentUsd);
     if (usd > call) return verdict(BEN, `${dollars(usd)} is over the per-call limit of ${dollars(call)}`);
     if (spent + usd > month) return verdict(BEN, `${dollars(usd)} on top of ${dollars(spent)} spent this month passes the monthly budget of ${dollars(month)}`);
   }
   if (fields.capability && fields.capability !== NO_CAPABILITY) return verdict(BEN, `it names the gated capability ${fields.capability}`);
-  return verdict(NOT_BEN, `it names no gated capability${fields.usd != null ? `, and ${dollars(micros(fields.usd))} is within the limits` : ''}`);
+  return verdict(NOT_BEN, `it names no gated capability${fields.usd != null ? `, and ${dollars(spendMicros(fields.usd))} is within the limits` : ''}`);
 }
 
 // The one line the shadow log keeps for a park.

@@ -95,6 +95,9 @@ t('a free call names no limit', gateOf({ question: 'x', fields: { usd: 0, capabi
 t('a spend exactly at the per-call limit is within it', gateOf({ question: 'x', fields: { usd: 0.25 } }, LIMITS['studia-zendesk']).gate, NOT_BEN);
 t('AC1 a call under half a cent still costs something: with no monthly budget it is the person\'s', gateOf({ question: 'x', fields: { usd: 0.004, capability: 'none' } }, LIMITS['desk-skills']).gate, BEN);
 t('AC1 a fraction of a cent over the per-call limit is over it', gateOf({ question: 'x', fields: { usd: 0.104, capability: 'none' } }, LIMITS.voicepa).gate, BEN);
+t('AC1 a call under a millionth of a dollar still costs something', gateOf({ question: 'x', fields: { usd: 0.0000002, capability: 'none' } }, LIMITS['desk-skills']).gate, BEN);
+t('AC1 a millionth of a dollar over the per-call limit is over it', gateOf({ question: 'x', fields: { usd: 0.1000002, capability: 'none' } }, LIMITS.voicepa).gate, BEN);
+t('a spend of a limit written with float noise is still within it', gateOf({ question: 'x', fields: { usd: 0.1 + 0.2 - 0.2, capability: 'none' } }, LIMITS.voicepa).gate, NOT_BEN);
 t('AC1 a sub-cent call is named to the tenth of a cent', gateOf({ question: 'x', fields: { usd: 0.004 } }, LIMITS['desk-skills']).why, '$0.004 on top of $0.00 spent this month passes the monthly budget of $0.00');
 
 // AC1: the limits come from config rows, with these defaults when a repo leaves them unset.
