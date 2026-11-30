@@ -17,7 +17,8 @@
 #                                                    $DESK_STATE/tickets/<TICKET>.md, which the
 #                                                    orchestrator writes before triage
 #   `issue-<n>` with Tracker none                  GitHub issue n of this repo, via `gh issue view`
-# Ids are case-sensitive as written.
+# With Tracker jira, an `issue-<n>` or slug from before it changed (one a batch holds, or an open
+# issue) keeps its kind: desk-env ticket-kind decides. Ids are case-sensitive as written.
 set -euo pipefail
 
 # shellcheck source=desk-env.sh

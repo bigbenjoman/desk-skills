@@ -5,7 +5,7 @@ batch that has gone quiet. Every rule here is a place where the scripts' obvious
 
 `<state>` is this repo's batch state, `~/.desk-autopilot/<slug>/` (`desk-env paths` prints it as
 `DESK_STATE`). `<TICKET>` is a queue key: a tracker key, an §4 Other work id patterns id, or with §4
-Tracker `none` the `issue-<n>` or slug key the batch gave it. Every non-tracker key has its ticket
+Tracker `none` (or from before it changed) the `issue-<n>` or slug key the batch gave it. Every non-tracker key has its ticket
 text in `<state>/tickets/<TICKET>.md`, written by you before triage; a requeue reuses it.
 
 ## The ledger is GitHub and the tracker, never the log
