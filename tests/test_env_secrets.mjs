@@ -131,6 +131,23 @@ t('AC4 a spaced setting whose value is `=` after a key left out comes through',
 const lastLine = stripEnvText('GCP_KEY=\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nAQ==\nMODE=x\n');
 t('AC1 a padded last base64 line of one case (`AQ==`) in a key\'s body goes with it',
   lastLine.text, '# GCP_KEY left out by desk: workers hold no keys\nMODE=x\n');
+const quiLine = stripEnvText('GCP_KEY=\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nQUI=\nMODE=x\n');
+t('AC1 a one-pad last base64 line of one case (`QUI=`) in a key\'s body goes with it',
+  quiLine.text, '# GCP_KEY left out by desk: workers hold no keys\nMODE=x\n');
+t('AC1 a one-pad last base64 line of mixed case (`AbCdEfG=`) in a key\'s body goes with it',
+  stripEnvText('GCP_KEY=\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nAbCdEfG=\nMODE=x\n').text, '# GCP_KEY left out by desk: workers hold no keys\nMODE=x\n');
+t('AC1 more provider keys under a name no name rule matches are keys (Notion ntn_, Mapbox sk., Airtable, Doppler, Figma, Grafana, PyPI)',
+  [['NOTION_AUTH', fakeKey('nt', 'n_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ')],
+    ['MAPBOX', fakeKey('sk', '.eyJ1IjoiZXhhbXBsZSIsImEiOiJja2Zha2UwMDAwMDAwMDAwMDAwMDAwMDAwIn0.AbCdEfGhIjKlMnOpQrStUv')],
+    ['AIRTABLE_BASE', fakeKey('pat', `AbCdEfGh012345.${'0123456789abcdef'.repeat(4)}`)],
+    ['DOPPLER', fakeKey('dp', '.st.dev.AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd')],
+    ['FIGMA', fakeKey('fig', 'd_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789')],
+    ['GRAFANA', fakeKey('gl', 'c_eyJvIjoiMTIzNDU2IiwibiI6InN0YWNrLTEyMzQ1Ni1obS1yZWFkIn0=')],
+    ['GRAFANA_SA', fakeKey('gl', 'sa_AbCdEfGhIjKlMnOpQrStUvWxYz012345_0a1b2c3d')],
+    ['PYPI', fakeKey('py', 'pi-AgEIcHlwaS5vcmcCJGFiY2RlZjAxLTIzNDUtNjc4OS1hYmNkLWVmMDEyMzQ1Njc4OQ')]]
+    .filter(([k, v]) => !isSecret(k, v)), []);
+t('AC4 short settings that start like those keys are settings',
+  [['MODE', 'pattern'], ['MAP_STYLE', 'sk.light'], ['FIGMA_FILE', 'figd_x'], ['DP', 'dp.st.dev']].filter(([k, v]) => isSecret(k, v)), []);
 const pemAlone = stripEnvText('GCP_KEY=\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\nAbCd==\n-----END PRIVATE KEY-----\nMODE=x\n');
 t('AC1 a private key whose BEGIN line stands alone in a key\'s body goes to its END line, padded base64 lines too',
   [pemAlone.removed, pemAlone.text], [['GCP_KEY'], '# GCP_KEY left out by desk: workers hold no keys\nMODE=x\n']);

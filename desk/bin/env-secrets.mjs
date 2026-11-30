@@ -35,9 +35,13 @@ const SECRET_VALUE = prefixes(['sk-', 'sk_live_', 'sk_test_', 'rk_live_', 'rk_te
   'xoxe-', 'xapp-', 'AKIA', 'ASIA', 'AIza', 'ghp_', 'gho_', 'ghu_', 'ghs_', 'github_pat_', 'glpat-', ...WEBHOOKS]);
 // More provider prefixes, each a key only in a word shaped like a generated one (keyShaped), since a
 // short setting can start with one (`hf_transfer`, `secret_name`): SendGrid, npm, Hugging Face, Shopify,
-// Groq, Linear, Sentry, Square, Slack's other tokens, GitHub refresh tokens, Notion, Replicate.
+// Groq, Linear, Sentry, Square, Slack's other tokens, GitHub refresh tokens, Notion (legacy and current),
+// Replicate, Mapbox secret tokens, Figma, Grafana, PyPI.
 const SHAPED_VALUE = prefixes(['SG.', 'npm_', 'hf_', 'shpat_', 'shpss_', 'shpca_', 'shppa_', 'gsk_', 'lin_api_', 'sntrys_',
-  'sntryu_', 'sq0csp-', 'sq0atp-', 'xoxs-', 'xoxr-', 'ghr_', 'secret_', 'r8_']);
+  'sntryu_', 'sq0csp-', 'sq0atp-', 'xoxs-', 'xoxr-', 'ghr_', 'secret_', 'ntn_', 'r8_', 'sk.', 'figd_', 'glc_', 'glsa_', 'pypi-']);
+// Keys whose prefix is too short, or whose body holds dots, for the prefix-and-shape rule, each matched
+// whole: an Airtable personal access token, a Doppler token (`dp.st.<config>.<token>`).
+const WHOLE_VALUE = [/^pat[A-Za-z0-9]{14}\.[0-9a-f]{64}/, /^dp\.(?:st|pt|ct|sa|scim|audit)\.[A-Za-z0-9_.-]{16,}/];
 const WEBHOOK = prefixes(WEBHOOKS);
 // Never a key by name: desk's own (DESK_EXIT_KEY is a ticket id). Its value is still checked.
 const NOT_BY_NAME = /^DESK_/;
@@ -87,7 +91,8 @@ function words(text) { return text.split(/[\s,;"'`()<>[\]{}]+/).flatMap(tails); 
 // or `@` past its prefix, where a host or URL goes on (`sk-learn-inference.default.svc`, `SG.…@smtp…`):
 // no listed key holds one past its prefix but SendGrid's, whose first part alone is a key's length.
 function keyWord(w) {
-  const p = SECRET_VALUE.exec(w) || SHAPED_VALUE.exec(w);
+  if (WHOLE_VALUE.some((r) => r.test(w))) return true;
+  const p =SECRET_VALUE.exec(w) || SHAPED_VALUE.exec(w);
   if (!p) return false;
   const cut = w.slice(p[0].length).search(/[.:/@]/);
   return keyShaped(cut < 0 ? w : w.slice(0, p[0].length + cut));
@@ -162,11 +167,12 @@ export function stripEnvText(text) {
     // In a key's body, a padded base64 line reads as an assignment: `AbCd==` of `=`, a long `…AbC=` of
     // nothing. It is the key's body, not a setting, so it goes too and the body goes on. Padded, only a
     // line of base64 characters with no space in it whose length is a multiple of 4, as every padded line
-    // is (`AQ==` too), or whose name holds both cases; empty, only a long name holding a digit and letters
-    // in both cases: `FIELD_SEPARATOR==`, `FS = =`, `CI=` and `DEFAULTLOCALEPREFERENCE=` are settings.
+    // is (`AQ==`, `QUI=` too), whatever case, or whose value is `=` or `==` and whose name holds both
+    // cases; empty, only a long name holding a digit and letters in both cases: `FIELD_SEPARATOR==`,
+    // `FS = =`, `CI=` and `DEFAULTLOCALEPREFERENCE=` are settings.
     const b64 = /^[A-Za-z0-9]+$/.test(name);
     const cases = /[a-z]/.test(name) && /[A-Z]/.test(name);
-    const padded = /^==?$/.test(value.trim()) && (cases || (/^[A-Za-z0-9]+==?$/.test(t) && t.length % 4 === 0));
+    const padded = (/^[A-Za-z0-9]+={1,2}$/.test(t) && t.length % 4 === 0) || (/^==?$/.test(value.trim()) && cases);
     const long = !value.trim() && name.length >= 16 && /[0-9]/.test(name) && cases;
     if (body && b64 && (padded || long)) continue;
     const block = [lines[i]];
