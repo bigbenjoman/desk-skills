@@ -153,8 +153,10 @@ function nice(lo, hi, minStep) {
 const decimals = (st) => (String(Number(st.toFixed(6))).split('.')[1] ?? '').length;
 const f1 = (v) => v.toFixed(1);
 
-// What one marker item says, in a line: a lever's change or a change-log entry.
-function itemTitle(i) {
+// What one marker item says, in a line of at most 300 characters (clip): a lever's change or a
+// change-log entry.
+const itemTitle = (i) => clip(itemWords(i));
+function itemWords(i) {
   if (isLever(i)) return `${changeWhat(i)}${i.wording ? `: ${i.wording}` : ''}`;
   if (i.kind === 'claude') return claudeTitle(i);
   if (i.kind === 'pr') return i.title ?? (i.pr != null ? `PR #${i.pr}` : 'A merged PR');
@@ -819,6 +821,8 @@ const SETTINGS_CHARS = 300;
 // A change's title or note as a page shows it: at most SETTINGS_CHARS characters, since a commit with
 // no PR is titled by its whole subject.
 const clip = (s) => { const t = String(s ?? ''); return t.length > SETTINGS_CHARS ? `${t.slice(0, SETTINGS_CHARS)}…` : t; };
+// The most one change takes on a page: one bigger shows only its summary line, every part of it clipped.
+const ENTRY_BYTES = 120 * 1024;
 function settingsValues(xs) {
   const all = (xs ?? []).map(String);
   if (!all.length) return 'none';
@@ -833,15 +837,15 @@ function settingsValues(xs) {
   return `${esc(shown.join(', '))}${more ? ` <span class="muted">and ${more} more</span>` : ''}`;
 }
 function settingsRows(rows = []) {
-  const li = rows.slice(0, SETTINGS_ROWS).map((r) => `<li>${r.repo ? `<span class="muted">${esc(r.repo)} · </span>` : ''}${esc(r.row)}: ${settingsValues(r.was)} to ${settingsValues(r.now)}${r.edits > 1 ? ` <span class="muted">(${r.edits} edits)</span>` : ''}${r.redacted?.includes('secret') ? ' <span class="muted">(values not shown)</span>' : ''}</li>`).join('');
+  const li = rows.slice(0, SETTINGS_ROWS).map((r) => `<li>${r.repo ? `<span class="muted">${esc(clip(r.repo))} · </span>` : ''}${esc(clip(r.row))}: ${settingsValues(r.was)} to ${settingsValues(r.now)}${r.edits > 1 ? ` <span class="muted">(${r.edits} edits)</span>` : ''}${r.redacted?.includes('secret') ? ' <span class="muted">(values not shown)</span>' : ''}</li>`).join('');
   const more = rows.length - SETTINGS_ROWS;
   return `<ul class="srows">${li}${more > 0 ? `<li class="muted">and ${plural(more, 'more row')}</li>` : ''}</ul>`;
 }
 
 function entryHtml(e, page, nowMs) {
   const tz = page.tz;
-  const right = e.kind === 'pr' ? `${e.ticket ? `<span class="note">${esc(e.ticket)}</span>` : ''}${e.pr != null ? `<span class="mono b5">#${esc(e.pr)}</span>` : e.sha ? `<span class="mono note">${esc(e.sha)}</span>` : ''}`
-    : e.kind === 'settings' ? '<span class="note">no before-and-after</span>' : e.ticket ? `<span class="note">${esc(e.ticket)}</span>` : '';
+  const right = e.kind === 'pr' ? `${e.ticket ? `<span class="note">${esc(clip(e.ticket))}</span>` : ''}${e.pr != null ? `<span class="mono b5">#${esc(clip(e.pr))}</span>` : e.sha ? `<span class="mono note">${esc(clip(e.sha))}</span>` : ''}`
+    : e.kind === 'settings' ? '<span class="note">no before-and-after</span>' : e.ticket ? `<span class="note">${esc(clip(e.ticket))}</span>` : '';
   const ba = e.before || e.after;
   let detail = '';
   if (e.kind === 'settings') {
@@ -853,7 +857,10 @@ function entryHtml(e, page, nowMs) {
   } else {
     detail = `<p class="note">${esc(cap(e.why?.figures ?? 'No before-and-after recorded'))}.</p>`;
   }
-  return `<details class="ce" id="change-${esc(e.id)}" data-kind="${esc(e.kind)}"${ba ? ' data-ba' : ''}><summary><span class="w num">${esc(clock(e.at, tz))}</span><span class="kind">${esc(KIND_LABEL[e.kind] ?? 'Change')}</span><span class="note repo">${esc(e.repo ?? '')}</span><span class="t">${esc(clip(e.title))}</span><span class="r">${right}</span></summary><div class="cd">${detail}</div></details>`;
+  const html = (d) => `<details class="ce" id="change-${esc(e.id)}" data-kind="${esc(e.kind)}"${ba ? ' data-ba' : ''}><summary><span class="w num">${esc(clock(e.at, tz))}</span><span class="kind">${esc(KIND_LABEL[e.kind] ?? 'Change')}</span><span class="note repo">${esc(clip(e.repo))}</span><span class="t">${esc(clip(e.title))}</span><span class="r">${right}</span></summary><div class="cd">${d}</div></details>`;
+  const full = html(detail);
+  // Whatever a change holds, it takes at most ENTRY_BYTES of a page, so a page of them stays under 300 KB.
+  return Buffer.byteLength(full) <= ENTRY_BYTES ? full : html('<p class="note">Too long to show here: desk-changes lists it in full.</p>');
 }
 
 // The bytes one change takes on a Changes page in time zone `tz` as of `nowMs`: changes-slices.mjs

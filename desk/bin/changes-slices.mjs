@@ -19,9 +19,8 @@ const VERSION = 1;
 const PAGE_DAYS = 7;
 // The most bytes of changes one page holds, as levers-page.mjs renders them (changeBytes): a week with
 // more is split across pages, so with the page's own ~35 KB of styles, script and headings the busiest
-// page stays under the 300 KB a browser opens comfortably. A change is never split; the biggest kind, a
-// settings change, shows at most 30 rows of 300 characters a side (levers-page.mjs settingsRows), and a
-// title or note at most 300 characters, so one change alone stays far under it.
+// page stays under the 300 KB a browser opens comfortably. A change is never split, but any one
+// change takes at most 120 KB as levers-page.mjs renders it (ENTRY_BYTES), so one alone stays under it.
 export const PAGE_BYTES = 200 * 1024;
 const DAY_MS = 86_400_000;
 // A time as the slices write it: to the second.
