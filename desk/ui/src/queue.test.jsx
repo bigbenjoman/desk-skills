@@ -26,7 +26,7 @@ const ROWS = [
 const figures = (rows) => {
   const n = (g) => rows.filter((x) => x.group === g).length;
   return { needs_you: n('needs'), running: n('running'), ready: n('ready'), merging: n('merging'), waiting: n('waiting'), done: n('done'),
-    last_pass: '● supervisor · just now', workers: { running: n('running'), allowed: 4, cap: 30, ready_no_slot: 1 } };
+    last_pass: '● supervisor · just now', workers: { running: n('running'), allowed: 4, cap: 30, ready_no_place: 1 } };
 };
 const queue = ({ rows = ROWS, passes = {} } = {}) => ({
   v: 1, id: 'acme__desk-skills', slug: 'acme__desk-skills', name: 'desk-skills', repo: 'desk-skills', jira_browse: null, error: null, figures: figures(rows),

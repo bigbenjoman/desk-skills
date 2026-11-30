@@ -11,19 +11,19 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), { status
 const row = (name, more = {}) => ({
   id: `acme__${name}`, slug: `acme__${name}`, name, error: null, live: true, last_pass_at: ago(0), last_pass: '● supervisor · just now',
   running: 0, ready: 0, merging: 0, waiting: 0, needs_you: 0, put_off: 0, after_merge: 0, done: 0,
-  workers: { running: 0, allowed: 4, cap: 30, ready_no_slot: 0 }, all_done_by: 'no date yet', wait_cause: null, batches: [],
+  workers: { running: 0, allowed: 4, cap: 30, ready_no_place: 0 }, all_done_by: 'no date yet', wait_cause: null, batches: [],
   production_broken: [], jira_browse: null, supervisor_off: false, run_by: 'supervisor', no_slot_holders: [], ...more,
 });
 
 // Four configured repos and one whose setup was never finished.
 const HOME = {
   repos: [
-    row('desk-skills', { running: 4, ready: 17, merging: 2, waiting: 14, done: 90, workers: { running: 4, allowed: 30, cap: 30, ready_no_slot: 12 },
+    row('desk-skills', { running: 4, ready: 17, merging: 2, waiting: 14, done: 90, workers: { running: 4, allowed: 30, cap: 30, ready_no_place: 12 },
       no_slot_holders: [{ key: 'DS-606', ready: 12, state: 'running' }], batches: [{ id: 'acme__desk-skills:DS-631', name: 'desk-skills:DS-631', running: 0, needs_you: 0 }] }),
     row('studia-web', { live: false, supervisor_off: true, last_pass_at: ago(125), last_pass: '✕ supervisor off · 2h 5m', needs_you: 14, waiting: 59, done: 36 }),
     row('studia-zendesk', { needs_you: 5, waiting: 15, done: 8 }),
     row('ai-agents', { needs_you: 6, put_off: 17, running: 3, ready: 3, waiting: 14, done: 141, run_by: 'session', last_pass: '● session · just now',
-      all_done_by: 'Mon 18:32', workers: { running: 3, allowed: 3, cap: 3, ready_no_slot: 3 } }),
+      all_done_by: 'Mon 18:32', workers: { running: 3, allowed: 3, cap: 3, ready_no_place: 3 } }),
   ],
   no_batch: [],
   not_set_up: [{ slug: 'acme__forewatt', name: 'forewatt' }],
@@ -72,7 +72,7 @@ describe('the Repos table', () => {
 
   it('a holder that is not running is not said to be running', async () => {
     const holders = [{ key: 'DS-606', ready: 2, state: 'waiting' }];
-    open({ ...HOME, repos: [row('desk-skills', { ready: 2, workers: { running: 0, allowed: 4, cap: 30, ready_no_slot: 2 }, no_slot_holders: holders })] });
+    open({ ...HOME, repos: [row('desk-skills', { ready: 2, workers: { running: 0, allowed: 4, cap: 30, ready_no_place: 2 }, no_slot_holders: holders })] });
     const callout = within(await waitFor(() => cell('acme__desk-skills', 'workers'))).getByRole('button', { name: '2 ready, no free slot' });
     expect(document.getElementById(callout.getAttribute('aria-describedby')).textContent)
       .toBe('2 ready, no free slotDS-606 collides with 2 ready tickets, so they wait for it. Raising workers won’t help until DS-606 finishes.');

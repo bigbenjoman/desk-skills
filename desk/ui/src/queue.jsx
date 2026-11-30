@@ -117,7 +117,7 @@ function List({ q, name, open, known }) {
   const [toggled, setToggled] = useState({});
   const by = (g) => q.rows.filter((x) => x.group === g);
   const shutAt = (g, n) => toggled[g] ?? (g === 'done' || (g === 'waiting' && n > WAITING_SHOWN));
-  const noSlot = q.figures?.workers?.ready_no_slot ?? 0;
+  const noSlot = q.figures?.workers?.ready_no_place ?? 0;
   const row = (x, i) => (
     <tr key={rowKey(x, i)} data-row={x.key} data-kind={x.kind} className="border-b border-faint align-top hover:bg-muted">
       <td className="w-10 px-2 py-2 text-right font-mono text-xs text-muted-fg tabular-nums">{x.pos ?? '–'}</td>

@@ -5606,7 +5606,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
 /**
  * @typedef {RepoIdentity & { error: null, live: boolean, last_pass_at: string | null, last_pass: string,
  *   running: number, ready: number, merging: number, waiting: number, needs_you: number, put_off: number, after_merge: number, done: number,
- *   workers: { running: number, allowed: number | null, cap: number, cap_now: number, cap_why: string | null, ready_no_slot: number },
+ *   workers: { running: number, allowed: number | null, cap: number, cap_now: number, cap_why: string | null, ready_no_slot: number, ready_no_place: number },
  *   all_done_by: string, wait_cause: string | null,
  *   batches: { id: string, name: string, running: number, needs_you: number }[], production_broken: string[],
  *   jira_browse: string | null, supervisor_off: boolean, run_by: string | null, no_slot_holders: { key: string, ready: number, state: string | null }[] }} RepoFigures
@@ -5699,16 +5699,18 @@ function repoFigures(r, needs, now, checkin) {
   return { ...id, error: null, live: !!r.live, last_pass_at: isoOf(r.last), last_pass: lastPass(r, now)[0],
     running: count(r, 'running'), ready: count(r, 'ready'), merging: count(r, 'merging'), waiting: count(r, 'waiting'),
     needs_you: needs.shown, put_off: needs.putOff, after_merge: checksOf(needs), done: r.done,
-    workers: { running: workersRunning(r), allowed: r.workers, cap: r.cap, cap_now: capNow(r)?.n ?? r.cap, cap_why: capNow(r)?.why ?? null, ready_no_slot: placeless(r) },
+    workers: { running: workersRunning(r), allowed: r.workers, cap: r.cap, cap_now: capNow(r)?.n ?? r.cap, cap_why: capNow(r)?.why ?? null, ready_no_slot: Math.max(0, unslotted(r)),
+      ready_no_place: placeless(r) },
     all_done_by: queueDone(r, now, checkin), wait_cause: waitCause(r) ?? null,
     batches: (r.batches ?? []).filter((b) => b.batch).map((b) => ({ id: b.id, name: b.word, running: count(b, 'running'), needs_you: needsCount(b).shown })),
     production_broken: needs.rows.filter((x) => PRODUCTION_BROKEN.test(x.t.park?.question ?? '')).map((x) => x.t.key),
     jira_browse: jiraBrowseOf(r.slug),
     supervisor_off: supervisorOff(r), run_by: /** @type {any} */ (r).run?.by ?? null, no_slot_holders: slotHolders(r) };
 }
-// The ready tickets the app's "ready, no free slot" callout counts: those a worker or machine slot
-// holds (unslotted) and those a shared file's budget holds, whose holders slotHolders names in its
-// hover card. desk-q's own "ready with no free slot" stays unslotted's, slot holds alone.
+// The ready tickets the app's "ready, no free slot" callout counts (workers.ready_no_place): those a
+// worker or machine slot holds (unslotted) and those a shared file's budget holds, whose holders
+// slotHolders names in its hover card. workers.ready_no_slot, which scripts read, and desk-q's own
+// "ready with no free slot" stay unslotted's, slot holds alone.
 /** @param {Batch} r @returns {number} */
 const placeless = (r) => (r.batches ? r.batches.reduce((a, b) => a + placeless(b), 0)
   : (r.rows ?? []).filter((x) => x.k === 'ready' && ['slot', 'files'].includes(startHold(r, x.t)?.kind ?? '')).length);

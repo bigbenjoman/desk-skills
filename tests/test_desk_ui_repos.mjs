@@ -89,7 +89,8 @@ const ds = repos.repos.find((r) => r.slug === 'acme__desk-skills');
 t('AC1 desk-skills: 2 running, 12 ready, 1 waiting, 2 done', [ds.running, ds.ready, ds.waiting, ds.done], [2, 12, 1, 2]);
 
 // ---- AC3: twelve ready with no free slot, DS-606 holding them
-t('AC3 desk-skills has 12 ready with no free slot', ds.workers.ready_no_slot, 12);
+t('AC3 desk-skills has 12 ready with no free slot', ds.workers.ready_no_place, 12);
+t('AC3 the scripts\' ready_no_slot still counts slot holds alone, not the shared-file ones', ds.workers.ready_no_slot, 0);
 t('AC3 the holder is DS-606, holding all 12, and it is running', ds.no_slot_holders, [{ key: 'DS-606', ready: 12, state: 'running' }]);
 
 // ---- AC4, AC5: who runs the passes and whether the supervisor is off

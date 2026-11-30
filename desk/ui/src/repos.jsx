@@ -22,7 +22,7 @@ function SlotCard({ r, id, open }) {
   return (
     <div id={id} role="tooltip" data-slot-card=""
       className="invisible absolute top-full right-0 z-20 mt-1.5 w-80 rounded-lg border border-border bg-popover p-3 text-left text-[12.5px] leading-[18px] font-normal whitespace-normal text-foreground opacity-0 shadow-lg group-focus-within:visible group-focus-within:opacity-100 group-hover:visible group-hover:opacity-100">
-      <p className="m-0 mb-1 font-semibold">{w.ready_no_slot} ready, no free slot</p>
+      <p className="m-0 mb-1 font-semibold">{w.ready_no_place} ready, no free slot</p>
       {holders.length ? holders.slice(0, 3).map((h) => (
         <p key={h.key} className="m-0 mt-1">
           <TicketLink ticket={h.key} browse={r.jira_browse} open={() => open(h.key)} /> {h.state === 'running' ? 'is running and ' : ''}collides with {h.ready} ready ticket{h.ready === 1 ? '' : 's'}, so they wait for it.
@@ -40,11 +40,11 @@ function Workers({ r, open }) {
   return (
     <span className="flex items-center gap-2 whitespace-nowrap">
       <span className="tabular-nums">{w.running} of {w.allowed ?? w.cap}</span>
-      {w.ready_no_slot > 0 && (
+      {w.ready_no_place > 0 && (
         <span className="group relative" onClick={(e) => e.stopPropagation()}>
           <button type="button" aria-describedby={id} data-callout=""
             className="inline-flex h-[22px] items-center rounded-full border border-needs-bd px-2 text-xs font-medium text-needs">
-            {w.ready_no_slot} ready, no free slot
+            {w.ready_no_place} ready, no free slot
           </button>
           <SlotCard r={r} id={id} open={open} />
         </span>
@@ -128,7 +128,7 @@ export function Repos({ go, snapshot, get = (u, o) => fetch(u, o) }) {
   const notSetUp = home?.not_set_up ?? [];
   const idle = (home?.no_batch ?? snapshot?.no_batch ?? []).filter((n) => !repos.some((r) => r.name === n));
   const sum = (k) => repos.reduce((a, r) => a + (r[k] ?? 0), 0);
-  const noSlot = repos.reduce((a, r) => a + (r.workers?.ready_no_slot ?? 0), 0);
+  const noSlot = repos.reduce((a, r) => a + (r.workers?.ready_no_place ?? 0), 0);
   const m = snapshot?.machine;
   const n = repos.length + idle.length + notSetUp.length;
   return (
