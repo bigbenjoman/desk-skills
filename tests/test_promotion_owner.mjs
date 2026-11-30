@@ -1,7 +1,7 @@
 // suite: promotion-owner (every open promotion PR has one owner and next step; the driver owns a feature's)
 // layer: L1
 // covers: desk/bin/promotion-owner.mjs
-import { ownerMode, lagCapHours, baseLag, decideOwner, staleOwner, staleLine, withBaseSyncLock, OWNER_STALE_H } from '../desk/bin/promotion-owner.mjs';
+import { ownerMode, lagCapHours, baseLag, decideOwner, staleOwner, staleLine, withBaseSyncLock, promotionFinished, promotionRed, conflictStep, OWNER_STALE_H } from '../desk/bin/promotion-owner.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : `: ${JSON.stringify(got)} (want ${JSON.stringify(want)})`}`); };
@@ -36,6 +36,9 @@ t('DS-1151 AC1 the record names owner, next and since', a1.record, { pr: 40, own
 t('DS-1151 AC1 a new record is written', a1.changed, true);
 t('DS-1151 AC1 none for a closed PR', decideOwner(snap({ pr: { state: 'CLOSED', isDraft: false, head: HEAD } })), null);
 t('DS-1151 AC1 none once merged', decideOwner(snap({ promotion: { pr: 40, merged_at: iso(NOW) } })), null);
+t('DS-1151 AC1 none once feature mode records it among the merged promotions', decideOwner(snap({ promotion: { pr: 40, merged: [{ pr: 40 }] } })), null);
+t('DS-1151 AC1 an earlier merged promotion does not finish this one', decideOwner(snap({ promotion: { pr: 40, merged: [{ pr: 39 }] } }))?.record.pr, 40);
+t('promotionFinished: merged_at, or recorded merged', [promotionFinished({ pr: 40, merged_at: iso(NOW) }), promotionFinished({ pr: 40, merged: [{ pr: '40' }] }), promotionFinished({ pr: 40 })], [true, true, false]);
 const kept = decideOwner(snap({ promotion: { pr: 40, owner: { ...a1.record, since: iso(NOW - 5 * H) } } }));
 t('DS-1151 AC1 an unchanged state keeps its since, and is not rewritten', [kept.record.since, kept.changed], [iso(NOW - 5 * H), false]);
 const moved = decideOwner(snap({ promotion: { pr: 40, owner: { ...a1.record, since: iso(NOW - 5 * H) } }, pr: { state: 'OPEN', isDraft: true, head: 'd'.repeat(40) } }));
@@ -58,6 +61,13 @@ t('DS-1151 AC3 a lag unread takes no step', decideOwner(snap({ lag: null })).act
 // AC4: a sync that conflicts is the conflict-fix worker's, and the driver takes no step over it.
 const fixing = decideOwner(snap({ lag: { behind: 4, hours: 30 }, baseFix: true }));
 t('DS-1151 AC4 an open conflict fix is the next step, and nothing else runs', [fixing.act, fixing.record.next], [null, 'a conflict-fix worker merges main into feat/x']);
+// A sync the driver saw conflict, before the pass records its fix: the step stays the fix's, and its since stands.
+const conflicted = { ...a1.record, next: conflictStep('feat/x', 'main').next, since: iso(NOW - 5 * H) };
+const sticky = decideOwner(snap({ lag: { behind: 4, hours: 30 }, promotion: { pr: 40, owner: conflicted } }));
+t('DS-1151 AC4 a conflicted sync is not tried again while the base still lags', [sticky.act, sticky.record.next, sticky.record.since, sticky.changed], [null, conflicted.next, conflicted.since, false]);
+t('DS-1151 AC6 a conflicted sync nobody fixes goes stale at a day', decideOwner(snap({ lag: { behind: 4, hours: 50 }, promotion: { pr: 40, owner: { ...conflicted, since: iso(NOW - 24 * H) } } })).stale, true);
+const caughtUp = decideOwner(snap({ promotion: { pr: 40, owner: conflicted } }));
+t('DS-1151 AC4 once the base is current the conflict step goes', [caughtUp.record.next, caughtUp.record.since], ['the base gate passes at its head', iso(NOW)]);
 
 // AC5: green with the base gate passed at its head: undrafted.
 t('DS-1151 AC5 green and gate passed: undraft', decideOwner(snap({ green: true, gatePassed: true })).act, 'undraft');
@@ -79,6 +89,15 @@ t('DS-1151 AC6 no item under a day', staleOwner(q({ ...old, since: iso(NOW - H) 
 t('DS-1151 AC6 no item in shadow', staleOwner(q({ ...old, mode: 'shadow' }), NOW), null);
 t('DS-1151 AC6 no item for a record of another PR', staleOwner({ promotion: { pr: 41, owner: old } }, NOW), null);
 t('DS-1151 AC6 no item once merged', staleOwner({ promotion: { pr: 40, merged_at: iso(NOW), owner: old } }, NOW), null);
+t('DS-1151 AC6 no item once feature mode records it merged', staleOwner({ promotion: { pr: 40, merged: [{ pr: 40 }], owner: old } }, NOW), null);
+t('DS-1151 AC6 not owned: no item', staleOwner(q({ ...old, owned: false }), NOW), null);
+
+// AC5's green is the base gate's read of the PR's checks (promotionRed, as base-gate.mjs finish counts them).
+const run = (name, conclusion) => ({ name, status: 'COMPLETED', conclusion });
+const lists = { required: ['Unit tests'], stateChecks: [] };
+t('DS-1151 AC5 a red required check is red', promotionRed({ isDraft: true, statusCheckRollup: [run('Unit tests', 'FAILURE')] }, lists), { red: ['Unit tests'], draft: true });
+t('DS-1151 AC5 a passing required check is green', promotionRed({ isDraft: true, statusCheckRollup: [run('Unit tests', 'SUCCESS')] }, lists).red, []);
+t('DS-1151 AC5 a red check not required is not counted', promotionRed({ isDraft: false, statusCheckRollup: [run('preview', 'FAILURE')] }, lists), { red: [], draft: false });
 t('DS-1151 AC6 the log line names owner and step', staleLine(old, 'feat/x', 'main', NOW),
   '#40 promotion PR (feat/x → main) STALE: its owner, the merge driver, has not moved it for 24 hours; next: the base gate passes at its head — needs-you lists it');
 

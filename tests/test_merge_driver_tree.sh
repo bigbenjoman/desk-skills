@@ -198,8 +198,22 @@ check "DS-1151 AC1/AC2: the feature's promotion PR has one owner record, the dri
 check "DS-1151 shadow: it says it would undraft it, and leaves it in draft" \
   'echo "$out" | grep -q "#701 promotion PR (shadow): would undraft it" && [ "$(jq -r ".\"701\".draft" "$T/prs.json")" = true ]'
 { cat "$T/config-rv.md"; printf '\n## 3b. Cost and autonomy\n| Field | Value |\n|---|---|\n| Promotion owner | `%s` |\n' on; } > "$T/config-po.md"
-MERGE_DRIVER_PROMOTION_SECS=0 rvloop; RV_CONFIG=""
+MERGE_DRIVER_PROMOTION_SECS=0 rvloop
 check "DS-1151 AC5: on, green with the base gate passed at its head, the driver takes it out of draft" \
   'echo "$out" | grep -q "#701 promotion PR: green with the base gate passed at its head, so it is out of draft" && [ "$(jq -r ".\"701\".draft" "$T/prs.json")" = false ]'
+check "DS-1151 AC5: and the gate's record says it is ready, as when the base gate undrafts it" \
+  '[ "$(jq -r .gate.ready "$DESK_QUEUE")" = true ] && [ "$(jq -r .gate.note "$DESK_QUEUE")" = null ]'
+# Merged as feature mode records it (promotion.merged), the record goes, so needs-you raises nothing from it.
+MERGE_DRIVER_PROMOTION_SECS=0 rvloop
+q set-batch 'promotion.merged=[{"pr":701}]'
+MERGE_DRIVER_PROMOTION_SECS=0 rvloop
+check "DS-1151 AC6: a promotion recorded merged has its owner record cleared" \
+  '[ "$(jq -r .promotion.owner "$DESK_QUEUE")" = null ] && echo "$out" | grep -q "#701 promotion PR: owner record cleared (#701 merged)"'
+# Turned off, a record left from before is cleared too.
+q set-batch 'promotion.merged=[]' 'promotion.owner={"pr":701,"owner":"driver","next":"a person merges it","owned":true,"since":"2026-11-01T00:00:00Z","mode":"on"}'
+{ cat "$T/config-rv.md"; printf '\n## 3b. Cost and autonomy\n| Field | Value |\n|---|---|\n| Promotion owner | `%s` |\n' off; } > "$T/config-po.md"
+MERGE_DRIVER_PROMOTION_SECS=0 rvloop; RV_CONFIG=""
+check "DS-1151 off: an owner record left from before is cleared" \
+  '[ "$(jq -r .promotion.owner "$DESK_QUEUE")" = null ] && echo "$out" | grep -q "owner record cleared (config §3b Promotion owner is off)"'
 
 finish tree

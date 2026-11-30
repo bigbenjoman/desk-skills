@@ -9,14 +9,14 @@
 // (hours)" (under the base-sync lock, as a base-sync caller of the test lock, and holding the
 // preview-build unit every base push holds), leaves a sync that conflicts to the pass's conflict-fix
 // worker, which merges on the base and never force-pushes, and takes the PR out of draft once its
-// checks pass as the base gate reads them and the gate passed at its head. An epic PR is the pass's (it
-// opens, reviews and undrafts it; the driver merges it as a child), so the driver only records it.
-// Merging a promotion PR stays out of this.
+// checks pass as the base gate reads them (promotionChecks, readyPromotion: the base gate's own) and
+// the gate passed at its head. An epic PR is the pass's (it opens, reviews and undrafts it; the driver
+// merges it as a child), so the driver only records it. Merging a promotion PR stays out of this.
 //
 // `since` is when the owner, the next step or the PR's head last changed. One unchanged for
 // OWNER_STALE_H hours, on a step that is the owner's to take (`owned`; children still to merge into the
 // base are not), is one needs-you item naming the owner and the step (needs-you.mjs ownerItems). The
-// record goes once the PR merges or closes, or the row is off.
+// driver clears the record once the PR merges or closes, or the row is off.
 //
 // Config §3b "Promotion owner" is off, shadow or on: off clears the record and does nothing else;
 // shadow records the owner and logs each step it would take, taking none and raising no item; on takes
@@ -30,6 +30,9 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as E from './desk-env.mjs';
 import { lock, unlock } from './dir-lock.mjs';
+import { lastPromotionRecorded } from './batches.mjs';
+import { normaliseRollup, parseStateChecks } from './gate.mjs';
+import { baseGateRed } from './pass/base-gate.mjs';
 
 export const OWNER_STALE_H = 24;
 export const DEFAULT_LAG_CAP_H = 24;
@@ -61,7 +64,7 @@ export function baseLag(log, nowMs) {
 //   promotion    the queue's promotion record
 //   feature      a feature-mode batch (the PR is a promotion PR, not an epic PR)
 //   pr           the PR as gh has it: { state, isDraft, head }
-//   green        it passes gate.mjs's green at its head
+//   green        none of its §4 Required checks is red as the base gate reads them (promotionChecks)
 //   gatePassed   the base gate passed at its head (queue gate: passed, sha the head)
 //   childrenDone every child has merged into the base or left the batch
 //   lag          baseLag, or null unread;  capH  the lag cap in hours
@@ -71,24 +74,35 @@ export function baseLag(log, nowMs) {
 // -> null with no open PR, else { record, act: 'sync' | 'undraft' | null, stale, changed }
 export function decideOwner(s) {
   const p = s.promotion ?? {};
-  if (p.pr == null || p.merged_at || s.pr?.state !== 'OPEN') return null;
+  if (p.pr == null || promotionFinished(p) || s.pr?.state !== 'OPEN') return null;
   const prev = p.owner?.pr === p.pr ? p.owner : null;
   const owner = prev?.owner ?? (s.feature ? 'driver' : 'pass');
-  const step = s.feature ? featureStep(s) : epicStep(s);
+  const step = s.feature ? featureStep(s, prev) : epicStep(s);
   const head = s.pr.head ?? null;
   const same = prev && prev.owner === owner && prev.next === step.next && (prev.head ?? null) === head;
   const since = same ? prev.since : new Date(s.now).toISOString();
   const record = { pr: p.pr, owner, next: step.next, owned: step.owned, head, since, mode: s.mode };
-  const stale = s.mode === 'on' && step.owned && s.now - Date.parse(since) >= OWNER_STALE_H * HOUR;
+  const stale = !!staleOwner({ promotion: { ...p, owner: record } }, s.now);
   const changed = !prev || !same || prev.owned !== step.owned || prev.mode !== s.mode;
   return { record, act: step.act ?? null, stale, changed };
 }
 
-// A feature batch's promotion PR, which the driver owns.
-function featureStep(s) {
+// The promotion has landed: merged_at set, or the pass recorded its PR among the merged promotions
+// (batches.mjs lastPromotionRecorded, as feature mode writes it). Its owner record is then cleared.
+export const promotionFinished = (p) => !!p?.merged_at || lastPromotionRecorded({ promotion: p });
+
+// The step a sync that conflicted leaves: the conflict-fix worker's merge on the base.
+export const conflictStep = (base, source) => ({ next: `a conflict-fix worker merges ${source} into ${base}`, owned: true });
+
+// A feature batch's promotion PR, which the driver owns. A sync the driver saw conflict stays the
+// conflict-fix worker's step while the base still lags, before the pass records the fix, so the step
+// does not flip back to a sync each loop and its since stands until it goes stale.
+function featureStep(s, prev) {
   const { base, source } = s;
-  if (s.baseFix) return { next: `a conflict-fix worker merges ${source} into ${base}`, owned: true };
+  const fix = conflictStep(base, source);
+  if (s.baseFix) return fix;
   if (s.lag && s.lag.behind > 0 && s.lag.hours > s.capH / 2) {
+    if (prev?.next === fix.next) return fix;
     return { next: `sync ${base} with ${source}`, owned: true, act: s.gateBusy ? null : 'sync' };
   }
   if (!s.childrenDone) return { next: `children merge into ${base}`, owned: false };
@@ -111,7 +125,7 @@ function epicStep(s) {
 // with `hours` it has stood, or null.
 export function staleOwner(q, now = Date.now()) {
   const p = q?.promotion, o = p?.owner;
-  if (!o || o.pr == null || o.pr !== p.pr || p.merged_at || o.mode !== 'on' || !o.owned) return null;
+  if (!o || o.pr == null || o.pr !== p.pr || promotionFinished(p) || o.mode !== 'on' || !o.owned) return null;
   const since = Date.parse(o.since);
   if (!(now - since >= OWNER_STALE_H * HOUR)) return null;
   return { ...o, hours: Math.floor((now - since) / HOUR) };
@@ -139,27 +153,73 @@ export function withBaseSyncLock(state, base, fn, { waitMs = 300_000 } = {}) {
   try { return fn(); } finally { unlock(dir); }
 }
 
+// ---- the promotion PR's checks and its undraft: the base gate's (base-gate.mjs finish) and the driver's
+const lastLine = (e) => String(e.stderr ?? e.message).trim().split('\n').pop();
+
+// The red §4 Required checks of a promotion PR as gh's view reads them (baseGateRed: its review gates
+// set aside while it is a draft). -> { red, draft }
+export function promotionRed(view, { required = [], stateChecks = [] } = {}) {
+  const draft = view?.isDraft === true;
+  return { red: baseGateRed(normaliseRollup(view?.statusCheckRollup ?? []), { required, stateChecks, draft }), draft };
+}
+
+// promotionRed for PR <pr>, read now unless `view` (gh pr view --json isDraft,statusCheckRollup) is
+// given. -> { red, draft }, or { why } where config or the PR could not be read, which leaves the PR
+// as it is.
+export function promotionChecks(pr, repo, view = null) {
+  const list = (id) => { const x = E.configValues(id); return x && !E.isNone(x) ? x : []; };
+  const { checks: stateChecks, errors } = parseStateChecks(E.configValues('state-checks'));
+  if (errors.length) return { why: `config §4 State checks does not parse (${errors.join(', ')}), so PR #${pr}'s checks were not read: run /desk-setup` };
+  try {
+    const v = view ?? JSON.parse(execFileSync('gh', ['pr', 'view', String(pr), '--repo', repo, '--json', 'isDraft,statusCheckRollup'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+    return promotionRed(v, { required: list('required-checks'), stateChecks });
+  } catch (e) {
+    return { why: `PR #${pr}'s checks could not be read (${lastLine(e)}), so it was left as it is: gh pr checks ${pr}` };
+  }
+}
+
+// Take promotion PR <pr> out of draft where config §3 pr-ready allows it. -> { ready, note }: note says
+// why it was not, and what a person runs.
+export function readyPromotion(pr, repo) {
+  const perm = E.permission('pr-ready');
+  if (perm !== 'yes') return { ready: false, note: `config §3 ${E.permissionKey('pr-ready')} is "${perm}": undraft PR #${pr} yourself (gh pr ready ${pr} --repo ${repo})` };
+  try {
+    execFileSync('gh', ['pr', 'ready', String(pr), '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'] });
+    return { ready: true, note: null };
+  } catch (e) {
+    return { ready: false, note: `PR #${pr} could not leave draft (${lastLine(e)}): gh pr ready ${pr} --repo ${repo}` };
+  }
+}
+
 async function drive(out = console.log) {
   const mode = ownerMode(E.configValue(MODE_ROW));
-  if (mode === 'off') return 0;
   const qf = process.env.DESK_QUEUE;
   const state = process.env.DESK_STATE;
   let q;
   try { q = JSON.parse(readFileSync(qf, 'utf8')); } catch { return 0; }
   const p = q.promotion;
+  const setBatch = (...pairs) => sh('node', [join(E.runBin(), 'queue.mjs'), 'set-batch', ...pairs], { env: process.env });
+  // A record left once the row is off or the PR is gone: cleared, so needs-you raises nothing from it.
+  const clear = (why) => {
+    if (!p?.owner) return 0;
+    const w = setBatch('promotion.owner=null');
+    out(w.ok ? `#${p.owner.pr} promotion PR: owner record cleared (${why})` : `#${p.owner.pr} promotion PR: its owner record could not be cleared (${firstLine(w.out)}) — tried again next loop`);
+    return 0;
+  };
+  if (mode === 'off') return clear('config §3b Promotion owner is off');
   const base = q.base, source = E.configValue('default-branch') || 'main';
-  if (p?.pr == null || p.merged_at || !base || base === source) return 0;
+  if (p?.pr == null || !base || base === source) return clear('the batch has no open promotion PR');
+  if (promotionFinished(p)) return clear(`#${p.pr} merged`);
   const repo = process.env.DESK_GH_REPO;
   const root = process.env.DESK_REPO_ROOT || process.cwd();
-  const v = sh('gh', ['pr', 'view', String(p.pr), '--repo', repo, '--json', 'state,isDraft,headRefOid']);
-  let pr = null;
-  try { const j = JSON.parse(v.out); pr = { state: j.state, isDraft: j.isDraft === true, head: j.headRefOid ?? null }; } catch { /* unread */ }
+  const v = sh('gh', ['pr', 'view', String(p.pr), '--repo', repo, '--json', 'state,isDraft,headRefOid,statusCheckRollup']);
+  let view = null, pr = null;
+  try { view = JSON.parse(v.out); pr = { state: view.state, isDraft: view.isDraft === true, head: view.headRefOid ?? null }; } catch { /* unread */ }
   if (!pr) { out(`#${p.pr} promotion PR: could not be read for its owner record — tried again next loop`); return 0; }
-  if (pr.state !== 'OPEN') return 0;
+  if (pr.state !== 'OPEN') return clear(`#${p.pr} is ${String(pr.state).toLowerCase()}`);
   const feature = q.feature === true;
-  const g = sh('node', [join(E.runBin(), 'gate.mjs'), 'pr', String(p.pr), '--repo', repo]);
-  let green = false;
-  try { green = JSON.parse(g.out)?.gate?.state === 'pass'; } catch { /* unread: not green */ }
+  const checks = promotionChecks(p.pr, repo, view);
+  const green = !checks.why && checks.red.length === 0;
   const { childDone } = await import('./batch-state.mjs');
   sh('git', ['-C', root, 'fetch', '-q', 'origin', `refs/heads/${base}:refs/remotes/origin/${base}`, `refs/heads/${source}:refs/remotes/origin/${source}`]);
   const log = sh('git', ['-C', root, 'log', '--first-parent', '--format=%ct', `origin/${base}..origin/${source}`]);
@@ -177,7 +237,7 @@ async function drive(out = console.log) {
   const d = decideOwner(s);
   if (!d) return 0;
   const r = d.record;
-  const setOwner = (rec) => sh('node', [join(E.runBin(), 'queue.mjs'), 'set-batch', `promotion.owner=${JSON.stringify(rec)}`], { env: process.env });
+  const setOwner = (rec) => setBatch(`promotion.owner=${JSON.stringify(rec)}`);
   if (d.changed) {
     const w = setOwner(r);
     out(w.ok ? `#${r.pr} promotion PR: owner ${r.owner}, next: ${r.next}${mode === 'shadow' ? ' (shadow)' : ''}`
@@ -187,11 +247,11 @@ async function drive(out = console.log) {
   if (!d.act) return 0;
   if (mode === 'shadow') { out(`#${r.pr} promotion PR (shadow): would ${d.act === 'sync' ? `sync ${base} with ${source}, ${s.lag.behind} commit(s) and over ${Math.floor(s.lag.hours)} hours behind (cap ${s.capH})` : 'undraft it, green with the base gate passed at its head'}`); return 0; }
   if (d.act === 'undraft') {
-    const perm = E.permission('pr-ready');
-    if (perm !== 'yes') { out(`#${r.pr} promotion PR: green with the base gate passed at its head, but config §3 ${E.permissionKey('pr-ready')} is "${perm}": a person undrafts it`); return 0; }
-    const u = sh('gh', ['pr', 'ready', String(r.pr), '--repo', repo]);
-    out(u.ok ? `#${r.pr} promotion PR: green with the base gate passed at its head, so it is out of draft`
-      : `#${r.pr} promotion PR: gh pr ready failed (${firstLine(u.out)}) — tried again next loop`);
+    const u = readyPromotion(r.pr, repo);
+    if (!u.ready) { out(`#${r.pr} promotion PR: green with the base gate passed at its head, not out of draft: ${u.note}`); return 0; }
+    // The gate's record says so too, as when the base gate undrafts it.
+    const w = setBatch('gate.ready=true', 'gate.note=null');
+    out(`#${r.pr} promotion PR: green with the base gate passed at its head, so it is out of draft${w.ok ? '' : ` (the gate's record could not say so: ${firstLine(w.out)})`}`);
     return 0;
   }
   return syncStep({ state, root, base, source, repo, r, lag: s.lag, capH: s.capH, out, setOwner });
@@ -206,16 +266,24 @@ async function syncStep({ state, root, base, source, repo, r, lag, capH, out, se
   const { ensureBaseWorktree, syncBase, mergedTreeCheck } = await import('./base-sync.mjs');
   const { baseSyncSlot, openPrLookup } = await import('./preview-slot.mjs');
   // A sync already in the base worktree (the pass's, the base gate's) is left to finish: this loop skips.
+  // The sync runs as the base's repair caller (lock-priority.mjs REPAIR_KEY), as the base's fix worker
+  // does, so any lock it takes, the test lock's included, ranks it a base-sync caller.
   const res = withBaseSyncLock(state, base, () => {
-    const wt = ensureBaseWorktree({ main: root, worktrees: E.worktreesDir(), base });
-    if (!wt.ok) return { ok: false, reason: 'error', why: wt.why };
-    return syncBase({ path: wt.path, base, branch: source, push: true, check: mergedTreeCheck(),
-      slot: baseSyncSlot(base, { repo, openPr: openPrLookup(repo) }) });
+    const was = process.env.DESK_EXIT_KEY;
+    process.env.DESK_EXIT_KEY = E.baseFixKey(base);
+    try {
+      const wt = ensureBaseWorktree({ main: root, worktrees: E.worktreesDir(), base });
+      if (!wt.ok) return { ok: false, reason: 'error', why: wt.why };
+      return syncBase({ path: wt.path, base, branch: source, push: true, check: mergedTreeCheck(),
+        slot: baseSyncSlot(base, { repo, openPr: openPrLookup(repo) }) });
+    } finally {
+      if (was === undefined) delete process.env.DESK_EXIT_KEY; else process.env.DESK_EXIT_KEY = was;
+    }
   }, { waitMs: 0 });
   const lead = `#${r.pr} promotion PR: ${base} was ${lag.behind} commit(s) and ${lag.hours.toFixed(1)} hours behind ${source}, past half its ${capH}-hour cap`;
   if (res.ok) { out(`${lead}: synced${res.pushed ? ', merged and pushed' : ''}`); return 0; }
   if (res.reason === 'conflict') {
-    setOwner({ ...r, next: `a conflict-fix worker merges ${source} into ${base}`, since: new Date().toISOString() });
+    setOwner({ ...r, next: conflictStep(base, source).next, since: new Date().toISOString() });
     out(`${lead}: the merge conflicts on ${(res.files ?? []).join(', ') || 'files not listed'}, so the pass's conflict-fix worker resolves it on ${base} with a merge commit, never a force-push`);
     return 0;
   }

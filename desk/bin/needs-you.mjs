@@ -1611,11 +1611,12 @@ function promotionItems(r) {
 // The merge driver records one owner and next step for the batch's open promotion or epic PR. One whose
 // step is the owner's to take and has not moved (owner, step and head unchanged) for OWNER_STALE_H hours,
 // under §3b "Promotion owner" on, is one `pr` item, `promotion-owner:<n>`, naming the owner and the
-// step. done records nothing: the item goes once the driver records the state moving.
+// step. done records nothing: the item goes once the driver records the state moving. A PR that already
+// has a `promotion:<n>` item (red, its check tries spent) gets no second one.
 const PROMOTION_OWNER = 'promotion-owner:';
 function ownerItems(r) {
   const o = staleOwner(r.q);
-  if (!o) return [];
+  if (!o || promotionItems(r).length) return [];
   const base = r.q.base ?? 'the base';
   return [{ r, t: { key: `${PROMOTION_OWNER}${o.pr}` }, behind: 0,
     item: { kind: 'pr', promotionOwner: o.pr, head: o.head ?? '', owner: o.owner, next: o.next,
