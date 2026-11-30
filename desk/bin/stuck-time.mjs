@@ -23,6 +23,7 @@
 // A cause's tracking issue is set by hand, in <state>/stuck-links.json:
 //   node stuck-time.mjs link <cause> <issue number | #N | URL>     node stuck-time.mjs unlink <cause>
 //   node stuck-time.mjs                                            this week's and last week's lines
+// DESK_STUCK_NOW (ISO) stands in for the clock those lines are read at.
 import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -355,11 +356,14 @@ async function main() {
     const E = await import('./desk-env.mjs');
     const state = E.repoStateOf(E.stateDir());
     if (cmd == null) {
+      const fixed = process.env.DESK_STUCK_NOW;
+      const now = fixed ? Date.parse(fixed) : Date.now();
+      if (!Number.isFinite(now)) { console.error(`stuck-time: DESK_STUCK_NOW "${fixed}" is not a date`); process.exit(2); }
       const { listBatches } = await import('./batches.mjs');
       let live = null;
       try { live = liveOf(listBatches(E.repoSlug())); } catch { /* every batch read as live */ }
       for (const weeksAgo of [0, 1]) {
-        const s = weekSummary(state, { weeksAgo, live });
+        const s = weekSummary(state, { now, weeksAgo, live });
         console.log(stuckLine(s) ?? `time parked by cause, week ${s.week}: none recorded`);
       }
     } else if (cmd === 'link' && cause && target) {

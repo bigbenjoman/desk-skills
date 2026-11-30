@@ -820,14 +820,18 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'cloud-sessions|3b|Cloud sessions at once', // #1564
     'worker-memory|3b|Worker memory weight (GB)', // issue-1523
     'queue-priority|3b|Queue order: priority', // #1624
+    'priority-hold-max-h|3b|Queue order: priority hold limit (hours)', // DS-1180
     'placed-order|3b|Queue order: placed tickets', // #1625
     'move-threshold|3b|Queue order: move threshold', // #1625
+    'clears-when-max-hours|3b|Show a park a pass checks after (hours)',
     'cloud-env|3b|Cloud environment',
     'stale-check-paths|4|Stale-check paths', // DS-1055
     'overlap-holds|3b|Overlap holds', // DS-1031
     'outage-reruns-max|3b|Outage re-runs per run', // DS-1183
+    'merge-extra-checks|4|Merge extra checks', // DS-1188
     'base-checks|4|Base checks', // DS-1184
     'revert-first|3b|Revert first on a red post-merge lane', // DS-1187
+    'handoff-requeue|3b|Requeue an unstarted handoff', // DS-1185
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings']; // DS-550, #1383, #1434, #1709, #1592
   const sorted = (a) => [...a].sort().join('\n');

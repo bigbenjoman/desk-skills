@@ -379,6 +379,25 @@ check "DS-807 AC3 a file a job, a run or the worker makes is not the person's" \
 check "DS-807 AC4 a question naming two places for the file is refused, naming both" \
   '[[ "$(cut -d"|" -f8 <<< "$r")" == "the question names \"/a/compare-pass.txt\", \"/b/compare-pass.txt\" and the clears-when \"fixtures/DS-776/compare-pass.txt\": it names more than one place"* ]]'
 check "DS-807 AC1 a question asking the person by name is theirs" '[ "$(cut -d"|" -f9 <<< "$r")" = "state fixtures/DS-776/compare-pass.txt true" ]'
+# A park waiting on its answer file, whose question asks for no step.
+r=$(node --input-type=module -e "
+import { personClears, withQuestion } from '$B/clears-when.mjs';
+const w = (cond, q) => { const r = withQuestion(cond, q, { state: '/h/.desk-autopilot/acme__w', home: '/h' }); return r.ok ? [r.cond.root, r.cond.path, !!r.cond.person].join(' ') : r.why; };
+const q = 'Which SLA tier should the escalation macro use, gold or platinum?';
+console.log([
+  personClears({ kind: 'file-exists', path: 'answers/SV-2295.txt', root: 'state' }, q),
+  personClears({ kind: 'file-exists', path: 'fixtures/SV-2295/out.txt', root: 'state' }, q),
+  personClears({ kind: 'file-exists', path: 'answers/SV-2295.txt', root: 'worktree' }, q),
+  w({ kind: 'file-exists', path: '/h/.desk-autopilot/acme__w/answers/SV-2295.txt', root: 'abs' }, q),
+  w({ kind: 'file-exists', path: 'answers/SV-2295.txt', root: 'state' }, 'Waiting on the answer in \$DESK_STATE/answers/SV-2295.txt'),
+  w({ kind: 'file-exists', path: 'fixtures/SV-2295/out.txt', root: 'state' }, q),
+].join('|'));
+")
+check "DS-1095 AC1 a file under the state directory's answers/ is the person's, whatever the question says" '[ "$(cut -d"|" -f1 <<< "$r")" = "true" ]'
+check "DS-1095 AC1 another state file, or an answers/ folder in the worktree, is not" '[ "$(cut -d"|" -f2,3 <<< "$r")" = "false|false" ]'
+check "DS-1095 AC1 an answer file is recorded the person's, by an absolute path too" \
+  '[ "$(cut -d"|" -f4,5 <<< "$r")" = "abs /h/.desk-autopilot/acme__w/answers/SV-2295.txt true|state answers/SV-2295.txt true" ]'
+check "DS-1095 a state file a question asks no step for is still recorded the pass's" '[ "$(cut -d"|" -f6 <<< "$r")" = "state fixtures/SV-2295/out.txt false" ]'
 check "DS-349 queue.mjs clears-when stores a run" '[ "$(field R-1 park.clears_when)" = "{\"kind\":\"run-completed\",\"run\":41048026730}" ]'
 check "queue.mjs clears-when stores the condition on the park" '[ "$(field D-1 park.clears_when)" = "{\"kind\":\"ticket-done\",\"ticket\":\"ABC-9\"}" ]'
 # A condition only the parked ticket's own draft leaving draft or merging makes hold is refused.
