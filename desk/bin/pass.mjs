@@ -1622,7 +1622,7 @@ function recordDisputes(t, log) {
 function judgeDispute(a) {
   const t = queue().tickets[a.key] ?? {};
   let reviewer = null;
-  try { reviewer = a.gate ? E.gateReviewers()?.join(',') : reviewRun(); } catch { /* unread: a Claude reviewer */ }
+  try { reviewer = a.gate ? E.gateReviewers() : reviewRun(); } catch { /* unread: a Claude reviewer */ }
   const raised = raisedBy(reviewer ?? 'desk-review');
   const wt = t.worktree || join(WORKTREES, a.key);
   const at = runsInCloud(t) || !existsSync(wt) ? null : shOut('git', ['-C', wt, 'rev-parse', 'HEAD']);

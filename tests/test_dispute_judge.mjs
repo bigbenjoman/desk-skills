@@ -1,7 +1,7 @@
 // suite: dispute judge (a review fix try's disputed finding, ruled on by the other vendor: uphold or escalate only)
 // layer: L1
 // covers: desk/bin/dispute-judge.mjs desk/bin/fix-tries.mjs
-import { parseDispute, markersSince, disputesOf, findingOf, pendingDisputes, raisedBy, judgeFor, judgePrompt, readRuling, withRulings, ruleOn, callJudge, DISPUTED } from '../desk/bin/dispute-judge.mjs';
+import { parseDispute, markersSince, disputesOf, findingOf, pendingDisputes, standingRulings, raisedBy, judgeFor, judgePrompt, readRuling, withRulings, ruleOn, callJudge, DISPUTED } from '../desk/bin/dispute-judge.mjs';
 import { fixBrief, fixTask, DISPUTE_LINE } from '../desk/bin/fix-tries.mjs';
 
 let fails = 0;
@@ -45,11 +45,17 @@ t('a finding reviewFindings lists with its bullet matches a dispute quoting it e
 t('and goes to the judge without its bullet', pendingDisputes({ disputes: [dispute] }, [bulleted]), [{ dispute, finding }]);
 t('one ruled on is not pending',pendingDisputes({ disputes: [dispute], rulings: [{ dispute, outcome: 'uphold' }] }, [finding]), []);
 t('one whose finding is gone is not pending', pendingDisputes({ disputes: [dispute] }, [{ sev: 'P1', text: 'src/b.ts:1 other' }]), []);
+const upheldOnce = { dispute, sev: 'P1', finding: finding.text, outcome: 'uphold' };
+t('a later try\'s dispute of a finding already ruled on is not pending, so it is not judged again', pendingDisputes({ disputes: [dispute, { ...dispute, try: 2 }], rulings: [upheldOnce] }, [bulleted]), []);
+t('a ruling stands while the review lists its finding', standingRulings({ rulings: [upheldOnce] }, [bulleted]), [upheldOnce]);
+t('and not once it is gone', standingRulings({ rulings: [upheldOnce] }, [{ sev: 'P1', text: 'src/b.ts:1 other' }]), []);
 
 // The judge is the other vendor; a mixed or unknown finder is Claude, so Codex judges.
 t('AC1 a Claude reviewer\'s finding goes to Codex', [raisedBy('/desk-review'), judgeFor(raisedBy('/desk-review'))], ['claude', 'codex']);
 t('AC1 a Codex reviewer\'s finding goes to Claude', [raisedBy('chatgpt-codex-connector'), judgeFor(raisedBy('codex review --base main'))], ['codex', 'claude']);
 t('AC1 an unknown reviewer is Claude', raisedBy(null), 'claude');
+t('AC1 gate reviewers that are all Codex are Codex', raisedBy(['chatgpt-codex-connector', 'codex-bot']), 'codex');
+t('AC1 mixed gate reviewers are Claude, so Codex judges', [raisedBy(['claude', 'chatgpt-codex-connector']), raisedBy([])], ['claude', 'claude']);
 const prompt = judgePrompt({ pr: 7, head: HEAD, finding, dispute });
 t('AC1 the judge is given the finding, the dispute and the head', [prompt.includes('P1: src/a.ts:12 the loop never ends'), prompt.includes('it breaks at src/a.ts:15'), prompt.includes(HEAD)], [true, true, true]);
 t('AC2 the judge is told it cannot dismiss', /You cannot dismiss a finding/.test(prompt), true);

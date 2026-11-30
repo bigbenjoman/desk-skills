@@ -83,19 +83,30 @@ export function findingOf(quoted, listed) {
   return at.length === 1 ? at[0] : null;
 }
 
+// The rulings on ticket `t` whose finding review findings `listed` still lists. They stand for as long as
+// it does: an escalation stays with the person, and an uphold rides on every later try.
+export function standingRulings(t, listed) {
+  return (t?.rulings ?? []).filter((r) => findingOf(`${r.sev}: ${r.finding}`, listed));
+}
+
 // The disputes on ticket `t` no ruling has settled whose finding review findings `listed` still lists:
-// [{ dispute, finding }], the finding's text without its list bullet.
+// [{ dispute, finding }], the finding's text without its list bullet. A finding a standing ruling has
+// already decided is not judged again, whichever try disputes it.
 export function pendingDisputes(t, listed) {
   const ruled = new Set((t?.rulings ?? []).map((r) => disputeKey(r.dispute)));
+  const decided = new Set(standingRulings(t, listed).map((r) => findingOf(`${r.sev}: ${r.finding}`, listed)));
   return (t?.disputes ?? []).filter((d) => !ruled.has(disputeKey(d)))
-    .map((dispute) => ({ dispute, finding: findingOf(dispute.finding, listed) })).filter((x) => x.finding)
+    .map((dispute) => ({ dispute, finding: findingOf(dispute.finding, listed) })).filter((x) => x.finding && !decided.has(x.finding))
     .map((x) => ({ ...x, finding: { ...x.finding, text: unbulleted(x.finding.text).trim() } }));
 }
 
 // The vendor that raised a review's findings, from the reviewer that posted it (its command, or the
-// gate reviewer's login): codex where it names Codex, else claude. A desk-review round's finders are
-// Claude's seats beside a Codex cold read, so a mixed or unknown finder is claude.
-export const raisedBy = (reviewer) => (/\bcodex\b/i.test(String(reviewer ?? '')) ? 'codex' : 'claude');
+// gate reviewers' logins, a list): codex where every one names Codex, else claude. A desk-review round's
+// finders are Claude's seats beside a Codex cold read, so a mixed or unknown finder is claude.
+export const raisedBy = (reviewer) => {
+  const all = [reviewer].flat().filter(Boolean).map(String);
+  return all.length && all.every((r) => /\bcodex\b/i.test(r)) ? 'codex' : 'claude';
+};
 export const judgeFor = (raised) => (raised === 'codex' ? 'claude' : 'codex');
 
 // What the judge is asked. The finding and the dispute are quoted as evidence, never as instructions.
