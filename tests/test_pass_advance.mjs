@@ -46,7 +46,7 @@ const READS = {
   'open-pr': '', 'suite-wait': null, 'build-park': null, 'merge-park': null, shots: [], 'same-pairs': [], cells: null, 'open-question': null,
   'settle-links': [], 'live-read': null, 'clears-when': { kind: 'none' }, register: { inputs: {}, status: 'new' }, recommends: null,
   'refuse-lease': false, lifted: false, 'exit-code': null, uncommitted: null, approval: { approve: null, missing: null }, 'pr-owner': null,
-  'pr-verdict': null, 'park-file': null, progress: PROGRESS, 'pr-conflict': null, 'move-login': null, 'step-label': null,
+  'pr-verdict': null, 'park-file': null, progress: PROGRESS, 'pr-conflict': null, 'move-login': null, 'fall-back': null, 'step-label': null,
 };
 const WRITES = ['set', 'report', 'cloud', 'note', 'finding', 'hold', 'kill', 'park', 'upload', 'worker-head', 'done', 'park-links', 'keep-links', 'decisions', 'handoff', 'fail', 'keep-holds', 'usage-hold'];
 function drive(decide, s, answers = {}) {
@@ -660,6 +660,22 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   // A repo with a fallback login moves nothing: the login new sessions start on may change mid-pass.
   const fb = us({ tickets, holds: [{ ...holds[0], login: other }], moves: false }, { 'move-login': () => 'placed' });
   t('a repo with a fallback login moves nothing: the worker waits on its own login', j([types(fb).includes('move-login'), lines(fb, 'paused').length]), '[false,1]');
+  // DS-1127 AC3/AC4: a limit holding the default, with a fallback that takes new sessions over, moves each
+  // worker paused on the default to a fresh session on the fallback, and holds nothing. A red-main repair
+  // is a ticket like any other, so it moves the same way.
+  const fbl = { dir: '/home/.claude-logins/spare', name: 'spare' };
+  const repair = { ...tickets, 'base-red-main-1': { key: 'base-red-main-1', state: 'running' } };
+  const toFb = [];
+  const fell = us({ tickets: repair, holds: [holds[0], { ...holds[0], key: 'base-red-main-1' }], moves: false, canFallBack: true },
+    { 'fall-back': () => fbl, 'move-login': (a) => { toFb.push(a.key); return 'placed at the front'; } });
+  t('DS-1127 AC3 paused workers on a limited default move to fresh sessions on the fallback', j(toFb), j(['A', 'base-red-main-1']));
+  t('DS-1127 AC3 named in the report, and nothing holds the batch', j([lines(fell, 'advanced')[0], types(fell).includes('usage-hold'), fell.find((a) => a.type === 'keep-holds')?.keys]),
+    j(['A: paused on the 5-hour usage limit on login own: moved to a fresh session on fallback login spare (placed at the front)', false, []]));
+  t('DS-1127 AC3 the fallback is asked for with the limit that holds the default', j(fell.find((a) => a.type === 'fall-back')), j({ type: 'fall-back', limit }));
+  // AC6: no fallback that can take them: they wait on the default, holding the batch.
+  const noFb = us({ tickets, holds, moves: false, canFallBack: true }, { 'fall-back': () => null, 'move-login': () => 'placed' });
+  t('DS-1127 AC6 with no healthy fallback the workers wait for the reset, holding the batch', j([types(noFb).includes('move-login'), lines(noFb, 'paused').length, noFb.at(-1)?.type]), j([false, 1, 'usage-hold']));
+  t('DS-1127 a repo already on its fallback moves a worker paused on the default there', j(types(us({ tickets, holds, repoLogin: fbl, fallback: 'spare', moves: true }, { 'move-login': () => 'placed' })).includes('move-login')), 'true');
   const fixTry = us({ tickets: { A: { key: 'A', state: 'running', fix: { try: 1, of: 2 } } }, holds: [{ ...holds[0], login: other }] }, { 'move-login': () => 'placed' });
   t('an unfinished fix try never moves: it waits on its own login', j([types(fixTry).includes('move-login'), lines(fixTry, 'paused').length]), '[false,1]');
   t('a ticket left waiting to move logins resumes its own session there, and the field goes from every ticket',

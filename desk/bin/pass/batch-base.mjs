@@ -66,7 +66,7 @@ import { baseFixCall, baseFixOutcome, lockWaitPark, mergeTry, countedTry, notSta
 import { tries } from '../fix-tries.mjs';
 import { behindPrs } from '../desk-q-model.mjs';
 import { summary } from '../baseline.mjs';
-import { QUIET_PASSES, WEDGE_PASSES, sameLogin, liftedHow, untilText, pausedOn, usageHeldText, tryWhat, tryNo } from './shared.mjs';
+import { QUIET_PASSES, WEDGE_PASSES, sameLogin, liftedHow, untilText, resumeText, pausedOn, usageHeldText, tryWhat, tryNo } from './shared.mjs';
 
 // What endTry kept of the last try, for its report line.
 const keptNote = (x) => (!x?.kept ? '' : x.kept.ref ? `; its unpushed ${String(x.kept.sha).slice(0, 12)} is kept on ${x.kept.ref}`
@@ -212,7 +212,7 @@ export function* decideBaseSync(s) {
         // Alone on the repo's login only while no fallback takes new work: a merge try on another login
         // has ended above, and a review or check try waits on its own login whatever new work does.
         if (awaitsLift) fixAtLimit = { limit: atLimit, login: from, alone: mergeTry(bf.tries?.[bf.tries.length - 1]) && sameLogin(s.repoLogin, from) };
-        yield say('paused', `${KEY} on ${limitName(atLimit.type)}${untilText(atLimit)}, then it resumes, or sooner once a probe call succeeds`);
+        yield say('paused', `${KEY} on ${limitName(atLimit.type)}${untilText(atLimit)}, ${resumeText(atLimit)}`);
         // On the repo's login its limit holds the batch, as a paused ticket's worker does, unless new
         // work moves to the fallback login, where this worker alone waits for its own login.
         if (sameLogin(s.repoLogin, from) && !(yield { type: 'lifted', limit: atLimit, login: from })) {

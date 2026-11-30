@@ -108,7 +108,7 @@ rm -f "$T/agents.json"
 conflict; pass; live; limit_event "$(( $(date +%s) + 3600 ))"
 for _ in 1 2 3 4 5 6 7; do pass; done
 check "DS-320 a worker paused on the usage limit is waited on, not wedged" \
-  '[ ! -s "$T/kills" ] && [ "$(jq -r .base_fix.running "$DESK_QUEUE")" != null ] && [[ "$out" == *"base-feat-x on the 5-hour usage limit until "*"then it resumes, or sooner once a probe call succeeds"* ]] && [[ "$out" != *"by hand"* ]]'
+  '[ ! -s "$T/kills" ] && [ "$(jq -r .base_fix.running "$DESK_QUEUE")" != null ] && [[ "$out" == *"base-feat-x on the 5-hour usage limit until "*", then it resumes"* ]] && [[ "$out" != *"or sooner once a probe call succeeds"* ]] && [[ "$out" != *"by hand"* ]]'
 rm -f "$T/agents.json"
 # Its session exits at the limit, as a headless worker's does: held until the limit lifts, never ended
 # as no marker, then resumed in its own session as the same try, once per limit. The log is aged so the

@@ -564,7 +564,7 @@ import {
 } from './lock-holds.mjs';
 import { reclaimOrphans } from './lock-orphans.mjs';
 import {
-  checkLogin,
+  checkLogin as checkLoginNow,
   cloudStartPark,
   loginEnv,
   readSubscriptions,
@@ -1038,6 +1038,7 @@ import {
 import {
   loginProbeLog,
   noReadingProbeDue,
+  noteSignIn,
   probeDue,
   probeShared,
   usageDir,
@@ -1367,8 +1368,8 @@ const putOff = (t) => t.state === 'parked' && !!t.park?.question && !isHeld(t)
 
 // The usage limit, any of them (usage-limit.mjs). A worker never gives up on one: the batch holds
 // every spawn and resume, and a worker that ended its session at the limit stays running, paused, until
-// the limit lifts: at its reset time, or sooner when the one probe call a held pass makes succeeds, as
-// it does once the person switches subscription. A paused worker whose session is still live is quiet,
+// the limit lifts: at its reset time, or, for a limit that names none, when the one probe call a held
+// pass makes succeeds. A paused worker whose session is still live is quiet,
 // not wedged, until LIMIT_GRACE_MS after the reset; then the stall check runs as before.
 // The probe runs on the login the hold is on, its reading kept as that login's (usage-probe.mjs): a
 // worker's login is the one its session lives in, and a preflight's the one it ran on.
@@ -1402,7 +1403,12 @@ const probeOnce = (login = OWN_LOGIN) => {
   if (!PROBES.has(k)) PROBES.set(k, probeShared({ login }));
   return PROBES.get(k);
 };
-const lifted = (l, login) => (l.resetsAt != null && Date.now() >= l.resetsAt * 1000) || probeOnce(login).ok;
+// A limit with a known reset time lifts at that time, and no probe is made of it before then; one with
+// none lifts once the probe succeeds.
+const lifted = (l, login) => (l.resetsAt != null ? Date.now() >= l.resetsAt * 1000 : probeOnce(login).ok);
+// A login's sign-in check, kept as its signed-out mark (usage-probe.mjs noteSignIn): no probe is made of
+// a login marked signed out until a check finds it signed in again.
+const checkLogin = (login) => noteSignIn(login, checkLoginNow(login));
 // The limits that hold this pass's spawns: each paused worker's, and the batch's own from a preflight
 // the limit refused (the queue's usage_hold).
 const usageHolds = [];
@@ -2733,7 +2739,8 @@ runSteps({
     const preLogin = stored?.preflight ? (stored.login_dir === undefined ? OWN_LOGIN : loginOf(stored.login_dir)) : null;
     const waiting = Object.values(tickets).filter((t) => t.state === 'triaged' && t.resume === 'usage' && t.session_id && !runsInCloud(t))
       .map((t) => ({ key: t.key, login: loginOf(loginDirOf(t)) }));
-    return { tickets, holds: [...usageHolds], waiting, moves: !FALLBACK_LOGIN, stored, preLogin, repoLogin: REPO_LOGIN, fallback: ON_FALLBACK ? FALLBACK_LOGIN.name : null, now: Date.now() };
+    const canFallBack = !!FALLBACK_LOGIN && !ON_FALLBACK && !FALLBACK.held && !midPassTried;
+    return { tickets, holds: [...usageHolds], waiting, moves: !FALLBACK_LOGIN || ON_FALLBACK, canFallBack, stored, preLogin, repoLogin: REPO_LOGIN, fallback: ON_FALLBACK ? FALLBACK_LOGIN.name : null, now: Date.now() };
   },
   decide: decideUsageLimit,
   handlers: {
@@ -2762,12 +2769,13 @@ runSteps({
     },
     'keep-holds': (a) => { const keep = new Set(a.keys); usageHolds.splice(0, usageHolds.length, ...usageHolds.filter((h) => keep.has(h.key))); },
     lifted: (a) => lifted(a.limit, a.login),
+    // A limit holding the default moves new work to the fallback, where the fallback can take it; the
+    // workers paused on the default then move to fresh sessions there.
+    'fall-back': (a) => (fallBackMidPass(a.limit) ? REPO_LOGIN : null),
     'usage-hold': (a) => { USAGE_HOLD = a.hold; },
   },
   report,
 });
-// A worker found paused at the default's limit moves new work to the fallback rather than holding it.
-if (USAGE_HOLD && fallBackMidPass(USAGE_HOLD)) USAGE_HOLD = null;
 
 // ---- batch notes ---------------------------------------------------------
 if (notes.length) appendNotes(notes, STATE);
