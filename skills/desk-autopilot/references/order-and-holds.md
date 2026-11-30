@@ -56,11 +56,18 @@ desk-checkout chain`, `fills an idle slot`, `higher priority`). Config §3b "Que
 bounds both the re-sort and which ticket starts by the tracker priority (each triage record's
 `priority`, ranked by §4 Priority): at `strict` a lower priority never starts while a higher one waits
 to start; at `soft` (unset or invalid reads as `soft`) higher priorities sort first, and a lower one
-starts first only into a slot that would otherwise sit idle, or past a higher one held anyway (a file
-collision, a blocker, the test lock) that it shares no file with; at `off` priority is not read. A
+starts first only into a slot that would otherwise sit idle, past a higher one held anyway (the test
+lock, a busy worktree) that it shares no file with, or past one that cannot start soon (an unmerged
+blocker, a park, an open question, a collision with a running ticket); a hold for a shared file is
+recorded on the held ticket (`priority_holds`) and lapses once it has held without a break for §3b
+"Queue order: priority hold limit (hours)" (unset 2, `0` never; a hold that ends, or a pass that leaves
+the held ticket out of the spawn loop, restarts the clock), said once naming the higher ticket and the hours held, and that one holds
+it no more until it starts or the held ticket is requeued; at `off` priority is not read. A
 ticket that blocks a higher one is never held by it, nor is a ticket placed at the front that goes first
-for a file ahead of a handoff by a higher one waiting behind that handoff. A ticket priority holds is in the report's
-waiting list, naming the higher one. Placed tickets stay put while config §3b "Queue order:
+for a file ahead of a handoff by a higher one waiting behind that handoff. A ticket priority holds waits on
+the higher one, not on you: the report lists it under "waiting, nothing for you to do", naming the higher
+one, never under WAITING ON YOU, NOTIFY or the decider; passes.jsonl records it as `priority` in
+`held_by` and `held`, with the higher key under `priority`; and desk-q shows it waiting for that key. Placed tickets stay put while config §3b "Queue order:
 placed tickets" is `keep`. At `move-and-say` the pass also moves a placed ticket, one at a time in
 queue order and only among the places of its own kind (cloud-able or local-only), when that brings the projected finish of the whole queue forward by more than §3b
 "Queue order: move threshold" (minutes). The projection fills the batch's local slots and cloud sessions apart, in queue order,

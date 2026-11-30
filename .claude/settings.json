@@ -1,0 +1,13 @@
+{
+  "extraKnownMarketplaces": {
+    "desk-skills": {
+      "source": {
+        "source": "directory",
+        "path": "/opt/desk-skills-marketplace"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "desk@desk-skills": true
+  }
+}

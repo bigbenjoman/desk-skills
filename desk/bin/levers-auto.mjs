@@ -39,6 +39,12 @@
 // rather than run on the baseline; one the row names is left out of the pin, with a warning, since the
 // row names no value.
 //
+// A value naming an endpoint model (bench-gate.mjs) is drawn only once its bench row has passed: until
+// then no ticket is drawn on it, and a lever with no other value to draw puts every ticket on its off
+// arm. One that has passed but whose allowance guard says the window is spent, or whose endpoint a
+// worker could not start on (its key file missing or open to others), drawn, kept or set by hand, runs
+// on the baseline instead, and the assign event names it under `fallbacks` with why.
+//
 // The pin is the queue ticket's `levers: { set, arms, trial_ids, fp, block, at }`, with `values` where
 // it carries a valued lever (lever-pin.mjs); one
 // `assign` event in the lever log records the same draw, so exposure outlives the queue. A repo whose
@@ -64,6 +70,8 @@ import { listBatches, repoTickets } from './batches.mjs';
 import { SIZES, sizeOf } from './desk-q-eta.mjs';
 import { lock, unlock } from './dir-lock.mjs';
 import { writeQueueFile } from './queue-store.mjs';
+import { endpointGate } from './bench-gate.mjs';
+import { workerEndpoint } from './worker-endpoint.mjs';
 
 export const STATES = Object.freeze(['off', 'trial', 'adopted', 'settled', 'reverted', 'frozen', 'overridden']);
 export const BLOCK_SIZE = 4;
@@ -316,67 +324,95 @@ export function pendingPins(events, { saved, merged, key, now }) {
   return [...latest.values()];
 }
 
-// One of a lever with more than two arms' values other than its baseline, each as likely.
-const onValue = (l, random) => {
-  const others = l.values.filter((v) => v !== l.baseline);
+// The values of a lever with more than two arms a ticket may be drawn on: each but its baseline, less
+// an endpoint model still waiting on the bench (bench-gate.mjs).
+const onValues = (l, gate) => l.values.filter((v) => v !== l.baseline && gate(v)?.kind !== 'bench');
+// One of those values, each as likely.
+const onValue = (l, random, gate) => {
+  const others = onValues(l, gate);
   return others[Math.min(others.length - 1, Math.floor(random() * others.length))];
 };
 
-// The quality-risk part of a ticket's draw: { set, arms, trialIds }.
-function qualityDraw({ slug, events, byLever, states, frozen, values, random, now, registry, inFlight }) {
+// The quality-risk part of a ticket's draw: { set, arms, trialIds, fallbacks }. A trial whose lever has
+// no value a ticket may be drawn on is never picked, so each ticket is on its off arm. A ticket picked
+// for an endpoint model the gate refuses now (its allowance is spent) is on the baseline instead, and
+// one whose kept lever runs on such a model does not carry it: `fallbacks` names each, with why.
+function qualityDraw({ slug, events, byLever, states, frozen, values, random, now, registry, inFlight, gate }) {
   const q = qualityLevers({ states, values, byLever, registry });
-  const out = { set: [], arms: {}, trialIds: {} };
+  const out = { set: [], arms: {}, trialIds: {}, fallbacks: {} };
   const pair = pairTrial({ slug, events, states, values, registry });
   const trials = frozen ? [] : qualityTrials({ slug, events, states, values, registry });
+  const drawable = trials.filter((t) => isPairKey(t.key) || !isValued(registry[t.key]) || onValues(registry[t.key], gate).length);
   let picked = null;
-  if (trials.length) {
+  if (drawable.length) {
     // Drawn on only while the repo's tickets in flight, this one counted, stay within the cap.
     const live = inFlight.filter((p) => p && typeof p === 'object');
     const carrying = live.filter((p) => carriesUnproven(p, registry)).length;
-    const cap = registry[trials[0].levers[0]].ramp.cap;
+    const cap = registry[drawable[0].levers[0]].ramp.cap;
     if ((carrying + 1) / (live.length + 1) <= cap) {
-      const shares = trials.map((t) => exposureOf(events, t, registry[t.levers[0]].ramp, undefined, registry).share);
+      const shares = drawable.map((t) => exposureOf(events, t, registry[t.levers[0]].ramp, undefined, registry).share);
       const total = shares.reduce((n, s) => n + s, 0);
       const scale = total > 1 ? 1 / total : 1;
       const u = random();
       let acc = 0;
-      for (const [i, t] of trials.entries()) {
+      for (const [i, t] of drawable.entries()) {
         acc += shares[i] * scale;
         if (u < acc) { picked = t; break; }
       }
     }
-    // A lever with more than two arms is drawn one of its other values on, and its baseline off.
-    for (const t of trials) {
-      if (picked && picked !== t) continue;
-      const l = registry[t.key];
-      out.arms[t.key] = !isValued(l) ? (picked === t ? 'on' : 'off') : picked === t ? onValue(l, random) : l.baseline;
-      out.trialIds[t.key] = t.id;
-    }
   }
-  if (picked) { out.set.push(...picked.levers); return out; }
+  // A kept lever whose value the gate refuses now runs on its baseline, so it is not carried.
+  const keptRefused = (n) => {
+    const v = byLever[n].value;
+    const refused = isValued(registry[n]) && v ? gate(v) : null;
+    if (refused) out.fallbacks[n] = { value: v, why: refused.why };
+    return !!refused;
+  };
+  let refusedPick = false;
+  // A lever with more than two arms is drawn one of its other values on, and its baseline off. A pair
+  // trial drawn on carries both its kept levers, so one the gate refuses puts the ticket on its off arm.
+  for (const t of trials) {
+    if (picked && picked !== t) continue;
+    const l = registry[t.key];
+    let arm = !isValued(l) ? (picked === t ? 'on' : 'off') : picked === t ? onValue(l, random, gate) : l.baseline;
+    const refused = picked === t && isValued(l) ? gate(arm) : null;
+    if (refused) {
+      out.fallbacks[t.key] = { value: arm, why: refused.why };
+      arm = l.baseline;
+      refusedPick = true;
+    } else if (picked === t && isPairKey(t.key) && t.levers.filter(keptRefused).length) {
+      arm = 'off';
+      refusedPick = true;
+    }
+    out.arms[t.key] = arm;
+    out.trialIds[t.key] = t.id;
+  }
+  if (picked && !refusedPick) { out.set.push(...picked.levers); return out; }
+  const kept = q.kept.filter((n) => !keptRefused(n));
   // Not drawn on for a trial: the kept set, exclusive unless its pair is proven.
-  if (pair && KEPT_STATES.includes(pair.state)) { out.set.push(...pair.levers); return out; }
+  if (pair && KEPT_STATES.includes(pair.state) && pair.levers.every((n) => kept.includes(n))) { out.set.push(...pair.levers); return out; }
   const pick = (names) => (names.length === 1 ? names[0] : names[Math.min(names.length - 1, Math.floor(random() * names.length))]);
   // A lever adopted lately draws its holdback arm: `adopted` carries it, `holdback` what the repo kept
   // before it, the other kept levers (one, at random).
-  const held = frozen ? null : q.kept.find((n) => inHoldback(byLever[n], registry[n], now.getTime()));
+  const held = frozen ? null : kept.find((n) => inHoldback(byLever[n], registry[n], now.getTime()));
   if (held) {
     out.arms[held] = random() < registry[held].ramp.holdback ? 'holdback' : 'adopted';
     out.trialIds[held] = trialId(slug, held, byLever[held]);
-    const before = q.kept.filter((n) => n !== held);
+    const before = kept.filter((n) => n !== held);
     if (out.arms[held] === 'adopted') out.set.push(held);
     else if (before.length) out.set.push(pick(before));
-  } else if (q.kept.length) out.set.push(pick(q.kept));
+  } else if (kept.length) out.set.push(pick(kept));
   return out;
 }
 
 // The draw for ticket `key` from the repo's log events: the pin and the assign event recording it.
-function draw({ slug, key, size, events, states, frozen, values, random, now, registry, inFlight = [] }) {
+function draw({ slug, key, size, events, states, frozen, values, random, now, registry, inFlight = [], gate = () => null }) {
   const byLever = leverStatesIn(events, registry);
   const set = [];
   const arms = {};
   const trialIds = {};
   const leverValues = {};
+  const fallbacks = {};
   // The valued levers drawn in a block here: they size the block, and each member of the block joined
   // must hold one of their values.
   const auto = (name) => states[name] === 'auto' && preconditions(name, values, registry).eligible;
@@ -401,9 +437,14 @@ function draw({ slug, key, size, events, states, frozen, values, random, now, re
     // in this repo (never trialled or set) carries no value, so desk's own reads for the ticket
     // (lever-pin.mjs leverValueFor) find it off, not on its baseline.
     if (isValued(l) && s.state !== 'off') leverValues[name] = ['overridden', ...KEPT_STATES].includes(s.state) ? s.value : l.baseline;
-    // Set by hand: pinned to its value, with no arm, whatever the freeze or the layer.
+    // Set by hand: pinned to its value, with no arm, whatever the freeze or the layer; on its baseline
+    // while that value is an endpoint model the gate refuses.
     if (s.state === 'overridden') {
-      if (armOn(l, s.value)) set.push(name);
+      const refused = isValued(l) && armOn(l, s.value) ? gate(s.value) : null;
+      if (refused) {
+        fallbacks[name] = { value: s.value, why: refused.why };
+        leverValues[name] = l.baseline;
+      } else if (armOn(l, s.value)) set.push(name);
       continue;
     }
     // The quality-risk layer is drawn as one, below.
@@ -429,10 +470,11 @@ function draw({ slug, key, size, events, states, frozen, values, random, now, re
   }
   // The block is the low-risk layer's: a quality-risk arm is drawn by its exposure, not in blocks.
   const block = blocked ? b.id : null;
-  const qd = qualityDraw({ slug, events, byLever, states, frozen, values, random, now, registry, inFlight });
+  const qd = qualityDraw({ slug, events, byLever, states, frozen, values, random, now, registry, inFlight, gate });
   for (const n of qd.set) if (!set.includes(n)) set.push(n);
   Object.assign(arms, qd.arms);
   Object.assign(trialIds, qd.trialIds);
+  Object.assign(fallbacks, qd.fallbacks);
   // A quality-risk lever with more than two arms runs on the value it drew, else on its kept or set
   // value where the ticket carries it, and on its baseline where it does not (its holdback arm, or
   // another quality-risk lever drawn or kept in its place).
@@ -445,11 +487,14 @@ function draw({ slug, key, size, events, states, frozen, values, random, now, re
   const valued = Object.keys(leverValues).length ? { values: leverValues } : {};
   const pin = { set, arms, trial_ids: trialIds, ...valued, fp: leverFingerprints(registry).fp, block, at };
   const drawn = Object.keys(arms).length;
+  // Each model the gate turned the ticket off, said in the reason and kept as `fallbacks`.
+  const fell = Object.entries(fallbacks);
+  const fellText = fell.map(([n, f]) => `; ${n} runs on ${registry[n].baseline} instead of ${f.value}: ${f.why}`).join('');
   const event = {
     kind: 'assign', actor: ACTOR, reason_code: 'assigned_at_admission', at,
-    reason: frozen ? `${key} was admitted while trials were frozen: kept levers only, no arm`
-      : `${key} drew ${drawn ? Object.entries(arms).map(([n, a]) => `${n} ${a}`).join(', ') : 'no arm'} at admission`,
-    ticket: key, size, block, arms, trial_ids: trialIds, set, ...valued,
+    reason: `${frozen ? `${key} was admitted while trials were frozen: kept levers only, no arm`
+      : `${key} drew ${drawn ? Object.entries(arms).map(([n, a]) => `${n} ${a}`).join(', ') : 'no arm'} at admission`}${fellText}`,
+    ticket: key, size, block, arms, trial_ids: trialIds, set, ...valued, ...(fell.length ? { fallbacks } : {}),
   };
   return { pin, event, refused };
 }
@@ -462,7 +507,7 @@ function draw({ slug, key, size, events, states, frozen, values, random, now, re
 //   -> { pin, assigned: bool, warning: text | null }
 export function assignPin(key, {
   size = null, slug, states = leverStates({}).states, frozen, random = systemRandom,
-  now = new Date(), registry = REGISTRY, values = null, inFlight = null, merged = null,
+  now = new Date(), registry = REGISTRY, values = null, inFlight = null, merged = null, gate = null,
 } = {}) {
   // A lever with more than two arms is never pinned by the row, which names no value for it.
   const rowRefused = Object.keys(states).filter((n) => states[n] === 'pinned' && isValued(registry[n]));
@@ -475,6 +520,7 @@ export function assignPin(key, {
     slug ??= repoSlug();
     if (frozen === undefined) frozen = leversFrozen();
     values ??= repoValues();
+    gate ??= endpointGate({ now: now.getTime(), endpointWhy: (v) => workerEndpoint(v).why ?? null });
     // The repo's tickets, read under the lever log's lock with the draw, so two admissions at once
     // count each other's pins once each is saved, and each other's draws not yet saved (pendingPins).
     const tickets = () => {
@@ -507,7 +553,7 @@ export function assignPin(key, {
       const t = tickets();
       const pending = t.saved ? pendingPins(log.events, { saved: t.saved, merged: t.merged, key, now: now.getTime() }) : [];
       try {
-        result = draw({ slug, key, size: blockSize(size), events: log.events, states, frozen: !!frozen, values, random, now, registry, inFlight: [...t.inFlight, ...pending] });
+        result = draw({ slug, key, size: blockSize(size), events: log.events, states, frozen: !!frozen, values, random, now, registry, inFlight: [...t.inFlight, ...pending], gate });
       } catch (e) {
         if (!(e instanceof ValueMissing)) throw e;
         unreadable = e.message;

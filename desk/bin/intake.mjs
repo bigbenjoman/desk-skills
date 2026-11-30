@@ -75,13 +75,15 @@ import * as E from './desk-env.mjs';
 import { isEpic, blockersFact } from './desk-q-eta.mjs';
 import { machineCap, idlePass, lastBeat, liveBeat } from './borrow.mjs';
 import { addAsk, settleAdmitted } from './asks.mjs';
+import { askCovered, coveredRefusal as coveredOn } from './covered.mjs';
 import { usagePace } from './usage-pace.mjs';
 import { readUsage } from './usage-probe.mjs';
 import { loginOf } from './claude-logins.mjs';
-import { EXIT, designGap, designPark, needsPersonLane, unreadCanvases, readQueue as readQueueAt, keyPattern, labelPark, personStepPark, blockerHold, startWithout, sizePark, holdThrough, mergedCurrent } from './batch-state.mjs';
+import { EXIT, designGap, designPark, needsPersonLane, unreadCanvases, readQueue as readQueueAt, keyPattern, labelPark, personStepPark, blockerHold, startWithout, sizePark, holdThrough, mergedCurrent,
+  coveredWhy } from './batch-state.mjs';
 import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting } from './run-by.mjs';
 import { blockersOf } from './queue-states.mjs';
-import { FAILED, normaliseRollup, latestPerCheck, loginIn } from './gate.mjs';
+import { loginIn, promotionStatus } from './gate.mjs';
 import { belongsElsewhere, liveBatch, finished, prOpen, listBatches, slotFor, promotedEpicBatch, batchEnv } from './batches.mjs';
 import { startEpic, clearAbandoned, elapsed, triageDone, triageRun } from './epic-plan.mjs';
 import { triageCalls, decisionEntry, appendDecisions } from './decisions.mjs';
@@ -150,11 +152,17 @@ const criteriaDrafted = (r) => {
   if (drafted?.length) return ` — triage drafted ${drafted.length} from its goal and proposal; write them as its Acceptance criteria, under "${DRAFTED_NOTE}", then admit it again: ${drafted.map((c, i) => `AC${i + 1}: ${c}`).join(' · ')}`;
   return noTestableOutcome(r) ? ' — its text states no testable outcome, so desk drafted none: the person writes them (asked on /desk-needs-you)' : '';
 };
+// A mostly covered ticket's refusal and its question are covered.mjs's, shared with queue.mjs admit and
+// plan-batch.mjs's seeding.
+const coveredRefusal = (r, state = null) => coveredOn(r, state ?? E.stateDir());
+
 // A ticket labelled as the person's step (labelPark) has none: it is admitted parked on it, whatever its
 // lane, lint or questions, since no worker takes it.
 export function intakeReasons(r) {
   const out = [];
   if (labelPark(r, E.personStepLabels(), E.personInputLabels())) return out;
+  const covered = coveredRefusal(r);
+  if (covered) out.push(coveredWhy(covered));
   if (needsPersonLane(r)) out.push(`lane ${r.lane}: ${r.lane === 'D' ? `${designGap(r)}; ` : ''}${String(r.lane_reason ?? 'needs a person').slice(0, 160)}`);
   if (r.lint_error) out.push(`lint did not run (${r.lint_error})`);
   for (const f of lintBlocking(r)) out.push(`lint (blocking): ${f.message}${f.rule === 'design' ? rendersNothing(r) : f.rule === 'criteria' ? criteriaDrafted(r) : ''}`);
@@ -242,8 +250,8 @@ export function landedOn(key, base, via = base) {
 
 // Where ticket `key`'s code waits when landedOn finds it merged only into another branch: { branch, pr,
 // state }, `branch` the latest branch other than `base` a PR naming it merged into, and the open PR from
-// that branch into `base` as `pr` (its number, null for none) and `state`: none, draft, red (the latest
-// run of a check failed, as gate.mjs reads a rollup) or open; one from that branch merged into `base`
+// that branch into `base` as `pr` (its number, null for none) and `state`: none, or as gate.mjs
+// promotionStatus reads it, conflicting, red (with the failed checks as `failing`), draft or open; one from that branch merged into `base`
 // after it is `merged`, its code on `base` already, whatever is open after it. null when no PR naming it merged
 // elsewhere, or GitHub cannot be read.
 export function unpromotedBase(key, base) {
@@ -259,12 +267,11 @@ export function unpromotedBase(key, base) {
   const done = promotionsAfter(repo, away.baseRefName, base, away.mergedAt);
   if (!done) return null;
   if (done[0]) return { branch: away.baseRefName, pr: done[0].number, state: 'merged' };
-  const open = ghPrList(repo, ['--state', 'open', '--head', away.baseRefName, '--base', base, '--json', 'number,isDraft,statusCheckRollup']);
+  const open = ghPrList(repo, ['--state', 'open', '--head', away.baseRefName, '--base', base, '--json', 'number,isDraft,mergeable,mergeStateStatus,statusCheckRollup']);
   if (!open) return null;
   const p = open[0];
   if (!p) return { branch: away.baseRefName, pr: null, state: 'none' };
-  const red = latestPerCheck(normaliseRollup(p.statusCheckRollup)).some((c) => FAILED.has(c.conclusion));
-  return { branch: away.baseRefName, pr: p.number, state: p.isDraft ? 'draft' : red ? 'red' : 'open' };
+  return { branch: away.baseRefName, pr: p.number, ...promotionStatus(p) };
 }
 
 // How a triaged ticket's blockers hold it in a batch holding `tickets`, on `base`: `held`, those in
@@ -452,6 +459,11 @@ function reasonsAgainst(rec, holds) {
   const reasons = intakeReasons(rec);
   for (const b of holds.failed) reasons.push(`blocked by ${b}, which failed in the batch: requeue or drop it, or settle the link`);
   reasons.push(...holds.ask);
+  // A ticket refused as already covered puts its one question wherever it is refused (standing intake and
+  // a feature batch's join as well as by hand), so the refusal is never left with nothing to answer. Only
+  // where coverage is one of its reasons: the person's own step (labelPark) is never refused on it.
+  const covered = coveredRefusal(rec);
+  if (covered && reasons.includes(coveredWhy(covered))) askCovered(E.stateDir(), rec.ticket, covered);
   return reasons;
 }
 
@@ -1004,6 +1016,11 @@ async function byHand(keys, { state, by, front, into, session, assign, now, onLi
     if (noTestableOutcome(rec)) {
       const { added } = addAsk(state, `write acceptance criteria for ${key}: its text states no testable outcome, so desk drafted none and /desk-admit admitted nothing`, now.getTime(), { until: [key], settles: 'admit' });
       say(`needs-you: ${added ? 'recorded' : 'already records'} writing acceptance criteria for ${key}`);
+    }
+    const covered = coveredRefusal(rec, state);
+    if (covered) {
+      const { added } = askCovered(state, key, covered, now.getTime());
+      say(`needs-you: ${added ? 'recorded' : 'already records'} whether to build, narrow or drop ${key}`);
     }
     recs[key] = rec;
     seen[key] = rec;

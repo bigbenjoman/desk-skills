@@ -425,6 +425,15 @@ repo('sharedRoomy', 4650, { ...between, workers: 3, tickets: { ...noB3, 'B-4': {
 t('issue-1543 AC5: with a free slot and no pass hold, a colliding ready row starts at the next pass', /\sB-4\s+○ ready\s+starts at the next pass\s/.test(bRow(Q.repoScreen(repoAt('sharedRoomy'), { now: FIXED, width: 200 }), 'B-4')), true);
 repo('roomy', 4630, { ...between, workers: 3, pass: FIXED - 2 * MIN });
 t('DS-185 AC5: with a free slot, a ready row starts at the next pass', /\sB-3\s+○ ready\s+starts at the next pass\s/.test(bRow(Q.repoScreen(repoAt('roomy'), { now: FIXED, width: 200 }), 'B-3')), true);
+// DS-1181 AC5: a ticket the last pass held behind a higher priority (its line's `priority`) waits for
+// that ticket, neither ready nor needing you; once the higher one has started, it is ready again.
+repo('prio', 4675, { tickets: { 'P-1': { state: 'triaged' }, 'P-2': { state: 'triaged' }, 'P-3': { state: 'triaged' }, 'P-4': { state: 'running', stage: '3/9', spawned_at: iso(FIXED - 9 * MIN) } },
+  sizes: { 'P-1': 'M', 'P-2': 'M', 'P-3': 'M', 'P-4': 'M' }, history: range(12, (i) => ['M', 2 + (i % 5)]), workers: 3, pass: FIXED - 2 * MIN });
+writeFileSync(join(stateOf('prio'), 'passes.jsonl'), `${JSON.stringify({ at: new Date(FIXED - 2 * MIN).toISOString(), held_by: { 'P-2': 'priority', 'P-3': 'priority' }, priority: { 'P-2': 'P-1', 'P-3': 'P-4' } })}\n`);
+const prio = Q.repoScreen(repoAt('prio'), { now: FIXED, width: 200 });
+t('DS-1181 AC5 a ticket held behind a higher priority shows waiting for that key, not ready or needs you',
+  /\sP-2\s+\S+ waiting\s+waits for P-1, a higher priority\s/.test(bRow(prio, 'P-2')) || bRow(prio, 'P-2'), true);
+t('DS-1181 AC5 once the higher ticket has started, the held one is ready again', /\sP-3\s+○ ready\s/.test(bRow(prio, 'P-3')) || bRow(prio, 'P-3'), true);
 // ---- #1564: a cloud session takes no worker slot, only one of §3b "Cloud sessions at once"
 const clouded = { tickets: { 'C-1': { state: 'running', stage: '3/9' }, 'C-2': { state: 'running', stage: '3/9', location: 'cloud' }, 'C-3': { state: 'running', stage: '2/9', location: 'cloud' },
   'C-4': { state: 'triaged', location: 'cloud' }, 'C-5': { state: 'triaged' } }, sizes: { 'C-1': 'M', 'C-2': 'M', 'C-3': 'M', 'C-4': 'M', 'C-5': 'M' }, history: range(12, (i) => ['M', 2 + (i % 5)]), pass: FIXED - 2 * MIN };
@@ -636,6 +645,25 @@ t('DS-184 AC6 (DS-218 AC10): and Epics lists its epics undated, then the one not
 t('DS-218 AC10: on Epics, "no date while passes are stopped" is grey, and the note\'s tag amber with its fix bold',
   [sepRaw.includes('\x1b[38;5;247mno date while passes are stopped\x1b[39m'), sepRaw.includes('\x1b[38;5;180m▲ stalledep'), sepRaw.includes('\x1b[1mRun /desk-autopilot in stalledep.\x1b[22m'), /\x1b\[38;5;176mno date/.test(sepRaw), sep.filter((l) => l.startsWith('key ')).length],
   [true, true, true, false, 1]);
+
+// ---- an Epics row fits the width, its long no-date reason cut and its bar and count whole
+repo('longwhy', 4735, { tickets: { 'W-1': { state: 'parked', park: { question: 'which copy?' } }, 'W-2': heldBy('W-1') }, sizes: { 'W-1': 'M', 'W-2': 'M' },
+  epics: { 'W-1': ep('EP-1788', 'An epic whose reason runs long', [['W-1'], ['W-2'], ['W-3', true]]), 'W-2': ep('EP-1788', 'An epic whose reason runs long', [['W-1'], ['W-2'], ['W-3', true]]) }, history: hist12 });
+const whyParts = (width) => Q.epicsParts(Q.loadRepos(FIXED), null, { now: FIXED, width });
+const whyRow = (width) => whyParts(width).rows.find((x) => x.id.endsWith('EP-1788'));
+const whyOf = (line) => line.split(' 1/3  ')[1];
+const fullWhy = whyOf(whyRow(null).line);
+t('issue-1788: with no width, the row keeps its whole reason', fullWhy, 'No date: 1 needs you, 1 behind those · c: date them as if answered at the next check-in');
+for (const width of [175, 120, 100, 80, 70]) {
+  const x = whyRow(width), why = whyOf(x.line), bar = x.line.match(/■+□*|■*□+/)?.[0].length;
+  const heading = whyParts(width).head.filter((l) => typeof l === 'string').map((l) => l.replace(ANSI_ETA, '')).find((l) => /^ {2}REPO +EPIC +TITLE/.test(l)) ?? '';
+  t(`issue-1788 AC1-AC3: at ${width} columns the row and its heading fit, the bar keeps EP_BAR and the count stays, and the reason is cut with …`,
+    [x.line.length <= width, heading.length <= width, bar, why != null, why === fullWhy || (why.endsWith('…') && fullWhy.startsWith(why.slice(0, -1))), x.segs.map((s) => s[0]).join('') === x.line],
+    [true, true, 16, true, true, true]);
+}
+t('issue-1788 AC3: where SHIPS has room, the title is not cut', whyRow(120).line.includes('An epic whose reason runs long  '), true);
+t('issue-1788 AC2: at 40 columns, too narrow for the bar, the whole row is cut to the width with …',
+  [whyRow(40).line.length, whyRow(40).line.endsWith('…'), whyRow(40).segs.map((s) => s[0]).join('') === whyRow(40).line], [40, true, true]);
 
 // AC7: at a width narrower than the note, it wraps at word boundaries; AC8: with no width it is one line.
 const narrow = Q.timelineScreen(Q.loadRepos(FIXED), 'acme__stalled', { now: FIXED, width: 50 }).split('\n');
@@ -885,6 +913,17 @@ const outageWaits = undrafted.map((e, i) => (i < 8 ? { ...e, ready: e.merged - 3
 t('#1487 AC1: a wait recorded inside a reviewer outage is not drawn as an outside review',
   E.forecast({ rows: two, workers: 1, history: hist10, now: FIXED, stages: outageWaits }).T['K-2'].start - FIXED, 10 * HOUR);
 
+// ---- issue-1785 AC2/AC4: a ready ticket with a free slot and no hold starts at the next pass
+{
+  const busy = [{ key: 'K-0', k: 'running', size: 'M', stage: '1/9', held: [], collides: [] }, { ...two[1], now: true }];
+  const nextPass = FIXED + 0.5 * HOUR;
+  const held = E.forecast({ rows: busy, workers: 1, history: hist10, now: FIXED, start: nextPass }).T['K-2'].start;
+  t('issue-1785 AC2: a ready ticket behind a full slot waits for it', held > nextPass, true);
+  const free = E.forecast({ rows: [busy[0], { ...busy[1], free: true }], workers: 1, history: hist10, now: FIXED, start: nextPass }).T['K-2'];
+  t('issue-1785 AC2: with a free slot and no hold it starts at the next pass', free.start, nextPass);
+  t('issue-1785 AC2: and ships after it', free.likely > nextPass, true);
+}
+
 // ---- AC5: recent merges count most
 t('#1487 AC5: a merge a week old weighs half as much', [E.weightOf(FIXED - 7 * 86_400_000, FIXED), E.weightOf(iso(FIXED), FIXED), E.weightOf(undefined, FIXED)], [0.5, 1, 1]);
 const paced = E.forecast({ rows: two.slice(0, 1), workers: 1, history: [...histOf(6, 'M', 2), ...histOf(6, 'M', 10, 20 * 24)], now: FIXED });
@@ -973,6 +1012,25 @@ t('issue-1621 AC2 Costs lists each session the pass ended this week, newest firs
     endedCosts.indexOf(endedRow('CL-7')) < endedCosts.indexOf(endedRow('CL-5')), endedRow('CL-4')], [true, true, true, true, true, '']);
 const endedJson = JSON.parse(JSON.stringify(Q.costsJson(Q.loadRepos(FIXED), {}, { now: FIXED, costs: { exists: false, entries: [] }, cache: {} })));
 t('issue-1621 AC2 desk-q --json costs carries them too', (endedJson.data?.cloudEnded ?? endedJson.cloudEnded ?? []).map((x) => `${x.key}:${x.state}`).join(), 'CL-7:end failed,CL-6:pushed after,CL-5:ended');
+
+// ---- issue-1865 AC2: a conflict-only try on a PR built here, that the pass sends to its live cloud
+// session, is not shown waiting on that session's archive; with work in its worktree origin lacks, the
+// pass runs it locally, and desk-q shows it waiting there as the pass does.
+{
+  const d = scratch('desk-q-localpr-');
+  const git = (cwd, ...a) => spawnSync('git', ['-C', cwd, '-c', 'user.email=t@example.com', '-c', 'user.name=T', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' });
+  const origin = join(d, 'origin.git'), wt = join(d, 'wt');
+  spawnSync('git', ['init', '-q', '--bare', origin]);
+  spawnSync('git', ['clone', '-q', origin, wt]);
+  writeFileSync(join(wt, 'a.txt'), '1\n'); git(wt, 'add', 'a.txt'); git(wt, 'commit', '-qm', 'one'); git(wt, 'push', '-q', 'origin', 'HEAD:refs/heads/b');
+  const r = repoAt('cloudy');
+  const t1865 = { key: 'CL-9', state: 'triaged', cloud_ok: true, location: 'cloud', worktree: wt, result: { pr: 40 },
+    fix: { try: 1, of: 2, pr: 40, kind: 'conflict', base: 'main', head: 'h' }, pr_status: { state: 'OPEN', mergeable: 'CONFLICTING', reviewDecision: null, checks: [] },
+    cloud: { session: 'session_lp', url: 'https://claude.ai/code/session_lp', pr_at: iso(FIXED - HOUR), local_pr: true } };
+  t('issue-1865 AC2 desk-q shows no archive wait for a conflict-only try the pass sends to its live session', Q.archiveSession(r, t1865), null);
+  writeFileSync(join(wt, 'a.txt'), '2\n');
+  t('issue-1865 AC3 with uncommitted work in its worktree it runs here, and desk-q shows it waiting on that archive, as the pass does', Q.archiveSession(r, t1865), 'https://claude.ai/code/session_lp');
+}
 
 // ---- issue-1747 AC4: a ready ticket starts at the next pass while a slot is free for it, local or cloud
 const ahead1747 = [{ key: 'W-1', k: 'waiting', size: 'M', held: [], collides: [] }, { key: 'R-1', k: 'ready', size: 'M', held: [], collides: [], now: true }];

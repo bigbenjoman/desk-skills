@@ -114,6 +114,10 @@ const SLUG = /\b(local__[\w.-]*?)-[0-9a-f]{8}\b/g;
 const PORT = /\b(port[= ]|localhost:|127\.0\.0\.1:)(\d{2,5}\b(?!…)|\d{1,5}(?=…))/g;
 // git words one refused fetch differently, depending on which side of the connection reports it first.
 const UPLOAD_PACK = /\bfatal: (?:remote error: |git )?upload-pack: /g;
+// A stack frame or error header in a script of the tree ("<TREE>/desk/bin/pass.mjs:4909:40"): a head
+// that only moved lines in that script prints another line number for the same frame, so the line
+// and column are masked, and the script's path and the text around it are still compared.
+const FRAME = /(<TREE>[^\s:()'"]*\.[cm]?[jt]s):\d+(?::\d+)?\b/g;
 
 // Two runs of the same tree differ in their scratch paths and in the ids they make up, so each is
 // replaced by a placeholder. Times are matched across the trees instead (sameTime).
@@ -123,6 +127,7 @@ function normalizer(roots) {
   return (s) => {
     for (const r of reps) s = s.split(r).join('<TREE>');
     return s
+      .replace(FRAME, '$1:<LINE>')
       .replace(UUID, '<UUID>')
       .replace(TMP, '<TMP>')
       .replace(MEM, (_, key) => `${key || ''}<MEM>`)

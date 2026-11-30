@@ -1,0 +1,121 @@
+// suite: spawn worker agents (a spawned worker can run desk-review's learned-checks step, and gets its named review agents with no .claude/agents)
+// layer: L2
+// covers: desk/bin/spawn-worker.sh desk/bin/worker-settings.mjs desk/bin/worker-agents.mjs desk/bin/review-misses.mjs skills/desk-review/references/** skills/desk-autopilot/references/worker-contract-stage-3.md
+// spawn-worker.sh is run in a dry run through a stub claude that records its argv, in a repo with no
+// .claude/agents. The --settings file it launched the worker with allows the review-misses.mjs command
+// desk-review's Phase 3 names, run alone, and denies no form of it; desk-review says what to write when
+// that step is refused anyway. The --agents file holds every named agent desk-review dispatches, and
+// desk-review says that is how they arrive. Scratch HOME and repo only.
+import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync, statSync, chmodSync, cpSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { scratch } from './scratch.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const refs = join(root, 'skills', 'desk-review', 'references');
+const review = readdirSync(refs).map((f) => readFileSync(join(refs, f), 'utf8')).join('\n');
+const flat = (s) => s.replace(/\s+/g, ' ');
+
+const T = scratch('spawn-agents-');
+for (const d of ['home', 'state', 'stub', 'repo']) mkdirSync(join(T, d), { recursive: true });
+cpSync(join(root, 'agents'), join(T, 'home', '.claude', 'agents'), { recursive: true });
+const git = (...a) => spawnSync('git', ['-C', join(T, 'repo'), ...a], { env: { ...process.env, HOME: join(T, 'home'), GIT_CONFIG_NOSYSTEM: '1' } });
+git('init', '-q', '-b', 'main'); git('-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init');
+writeFileSync(join(T, 'config.md'), `## 0. Repo
+| Field | Value |
+|---|---|
+| GitHub repo | \`acme/widgets\` |
+| Default branch | \`main\` |
+
+## 2. Paths
+| Field | Value |
+|---|---|
+| Primary repo root | \`${join(T, 'repo')}\` |
+
+## 3. Permissions
+| Key | Capability | Recommended | Your setting |
+|---|---|---|---|
+| \`autopilot-workers\` | Run detached headless workers | \`yes\` | \`yes\` |
+
+## 4. Toolchain
+| Field | Value |
+|---|---|
+| Tracker | \`none\` |
+| Ticket key pattern | \`none\` |
+| Other work id patterns | \`none\` |
+| Package manager | \`none\` |
+| Command prefix | \`none\` |
+| Install | \`none\` |
+| Unit tests | \`bash tests/run.sh\` |
+`);
+const SID = '11111111-2222-3333-4444-555555555555';
+const stub = join(T, 'stub', 'claude');
+writeFileSync(stub, `#!/usr/bin/env bash
+if [ "$1" = agents ]; then printf '[{"sessionId":"%s","pid":4242}]' "${SID}"; exit 0; fi
+if [ "$1" = --version ]; then echo '2.1.0 (Claude Code)'; exit 0; fi
+n=0; while [ -e "$STUB_LOG.$n" ]; do n=$((n+1)); done
+printf '%s\\0' "$@" > "$STUB_LOG.$n.tmp"
+mv "$STUB_LOG.$n.tmp" "$STUB_LOG.$n"
+`);
+chmodSync(stub, 0o755);
+const env = () => {
+  const e = { ...process.env };
+  for (const k of Object.keys(e)) if (/^(DESK_|AUTOPILOT_)/.test(k)) delete e[k];
+  return { ...e, HOME: join(T, 'home'), GIT_CONFIG_NOSYSTEM: '1', PATH: `${join(T, 'stub')}:${process.env.PATH}`,
+    DESK_CONFIG: join(T, 'config.md'), DESK_HOME: join(root, 'desk'), DESK_STATE: join(T, 'state'),
+    DESK_AUTOPILOT_STATE: join(T, 'state'), DESK_QUEUE: join(T, 'queue.json'), DESK_SKILLS_DIR: join(root, 'skills'),
+    AUTOPILOT_PORT: '3999', AUTOPILOT_BRANCH: 'fix/fix-thing', AUTOPILOT_DRY_RUN: '1', STUB_LOG: join(T, 'run') };
+};
+
+t('the worktree has no .claude/agents', existsSync(join(T, 'repo', '.claude', 'agents')), false);
+const r = spawnSync('bash', [join(root, 'desk/bin/spawn-worker.sh'), 'fix-thing', join(T, 'repo'), SID],
+  { cwd: join(T, 'repo'), env: env(), encoding: 'utf8', timeout: 60000 });
+const f = join(T, 'run.0');
+for (let i = 0; i < 50 && !(existsSync(f) && statSync(f).size); i++) spawnSync('sleep', ['0.1']);
+const a = existsSync(f) ? readFileSync(f, 'utf8').split('\0').slice(0, -1) : [];
+const val = (flag) => (a.includes(flag) ? a[a.indexOf(flag) + 1] : undefined);
+t('the worker is launched with --settings and --agents', [r.status, !!val('--settings'), !!val('--agents')], [0, true, true]);
+t('AC4 and with --setting-sources "", so the agents reach it only through --agents', val('--setting-sources'), '');
+const json = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return {}; } };
+
+// ---- AC1/AC2: the learned-checks step either runs or is skipped with a stated reason
+const perms = json(val('--settings')).permissions ?? {};
+const glob = (s) => new RegExp(`^${s.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`);
+// A `prefix:*` rule is read both as a bare and a word-bounded prefix, as test_worker_settings.sh does.
+const matches = (rule, cmd, bounded) => {
+  const m = /^Bash\((.*)\)$/.exec(rule);
+  if (!m) return false;
+  if (!m[1].endsWith(':*') || m[1].slice(0, -2).includes('*')) return glob(m[1]).test(cmd);
+  const pre = m[1].slice(0, -2);
+  return bounded ? cmd === pre || cmd.startsWith(`${pre} `) : cmd.startsWith(pre);
+};
+const either = (rules, cmd) => (rules ?? []).filter((x) => matches(x, cmd, false) || matches(x, cmd, true));
+const named = /`node <desk bin>\/review-misses\.mjs`/.test(review);
+t('AC2 desk-review Phase 3 names the command it runs', named, true);
+const cmd = `node ${join(root, 'desk', 'bin')}/review-misses.mjs`;
+t('AC1 the spawned worker\'s settings allow that command, either way a prefix rule is read',
+  [false, true].map((b) => (perms.allow ?? []).some((x) => matches(x, cmd, b))), [true, true]);
+t('AC1 and deny no form of it', either(perms.deny, cmd), []);
+const ran = spawnSync(process.execPath, [join(root, 'desk', 'bin', 'review-misses.mjs')], { env: env(), encoding: 'utf8' });
+t('AC1 the command runs and prints the learned bar\'s path', [ran.status, ran.stdout.split('\n')[0]], [0, join(T, 'state', 'review-bar.learned.md')]);
+t('AC2 desk-review runs it alone, never joined to another command', /Run that command on its own, never joined to another/.test(flat(review)), true);
+t('AC2 a refused or failed run is skipped with a one-line reason in the header',
+  /Where it is still refused or fails, the run goes on without learned checks and the header adds `· learned: skipped \(<the refusal or error, one line>\)`/.test(flat(review)), true);
+
+// ---- AC3/AC4: the named agents arrive through --agents with no .claude/agents
+const offered = json(val('--agents'));
+const shipped = readdirSync(join(root, 'agents')).map((x) => x.replace(/\.md$/, ''));
+const seats = shipped.filter((x) => review.includes(`\`${x}\``)).sort();
+t('AC4 desk-review names some agents', seats.length >= 7, true);
+t('AC4 every agent desk-review names is in the spawned worker\'s --agents file', seats.filter((x) => !offered[x]?.prompt), []);
+t('AC3 desk-review says the agents may come through --agents with no .claude/agents',
+  /Its worktree may have no `\.claude\/agents\/` directory at all, .* that is expected, not a missing role/.test(flat(review)), true);
+t('AC3 and that the review runs the same way', /the review runs exactly as it does with the files on disk/.test(flat(review)), true);
+const contract = flat(readFileSync(join(root, 'skills', 'desk-autopilot', 'references', 'worker-contract-stage-3.md'), 'utf8'));
+t('AC3 the worker contract does not read an absent .claude/agents as a fault', /come through `--agents`, so no `\.claude\/agents\/` is expected/.test(contract), true);
+
+console.log(fails ? `${fails} failed` : 'all passed');
+process.exit(fails ? 1 : 0);

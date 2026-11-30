@@ -3,7 +3,7 @@
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideFixTries, decideOutage, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { reviewerGated } from '../desk/bin/pass/shared.mjs';
-import { parseOperatorChecks } from '../desk/bin/fix-tries.mjs';
+import { parseOperatorChecks, confirmMergeable, outageRerunsMax } from '../desk/bin/fix-tries.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -179,7 +179,7 @@ const lines = (as, type = 'out') => as.filter((a) => a.type === type).map((a) =>
   const wide = applied(drive(snap([[wideTk, green]]), { feedback: wideFb, reads: wideReads(['src/card.tsx']) }))[0]?.call;
   t('a ready PR\'s widening round past triage\'s files is the person\'s scope question, not a fix try', j([wide?.call, /^review gaps only you can settle: PERSON'S CALL: AC2 reads wider than the title \("Show the avatar on the people list"\)/.test(wide?.why ?? '')]), j(['stuck', true]));
   const inside = applied(drive(snap([[wideTk, green]]), { feedback: wideFb, reads: wideReads([]) }))[0]?.call;
-  t('inside triage\'s files it is not', inside?.why?.startsWith('review gaps only you can settle'), false);
+  t('inside triage\'s files it is not: the gap at its new file:line gets its try', j([inside?.call, (inside?.why ?? '').startsWith('review gaps only you can settle')]), j(['requeue', false]));
   const moved = drive(snap([[tk(), green]]), { feedback: { ...fb, head: 'd'.repeat(40) } });
   t('threads read at another head make no try', applied(moved).length, 0);
   const worked = { head: HEAD, left: [{ id: 'TH1', text: 'a thread' }], decision: null, review: null, payload: {} };
@@ -264,6 +264,35 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const staleClear = outage(passed, { staleOf, was: first.hold, now: T0 + 13 * 60 * 1000 });
   t('#1327 as a hold they were in clears, their stale runs are not re-run', j(staleClear.reruns.map((a) => a.pr)), '[]');
   t('#1327 nor are they owed a re-run, so their fix tries update them', j(staleClear.held?.rerun ?? []), '[]');
+  // DS-1183: a PR into a feature base, or into the default branch while it is recorded red, waits on its
+  // base's repair: it neither starts nor joins a hold.
+  const into = (e, base) => ({ ...e, s: { ...e.s, base } });
+  const onFeature = outage(three.map((e) => into(e, 'feat/DS-691-desk-app')), { base: 'main' });
+  t('DS-1183 AC1 PRs into a feature base red with one line start no hold and say no OUTAGE line', `${onFeature.held?.held?.size ?? 0} ${lines(onFeature.as, 'report').filter((l) => /OUTAGE/.test(l)).length}`, '0 0');
+  const inBatch = outage(three.map((e) => into(e, 'feat/DS-691-desk-app')), { base: 'feat/DS-691-desk-app', repoDefault: 'main', baseRed: false });
+  t('DS-1183 AC1 nor do they in a feature batch, whose base is that feature branch and is green', inBatch.held?.held?.size ?? 0, 0);
+  t('DS-1183 AC3 while PRs into main in a batch on main still start it', outage(three.map((e) => into(e, 'main')), { base: 'main', repoDefault: 'main', baseRed: false }).held.held.size, 1);
+  t('DS-1183 AC1 nor does one into main beside one into a feature base',outage([into(three[0], 'main'), into(three[1], 'feat/x')], { base: 'main' }).held?.held?.size ?? 0, 0);
+  t('DS-1183 AC2 PRs into main while main is recorded red start no hold', outage(three.map((e) => into(e, 'main')), { base: 'main', baseRed: true }).held?.held?.size ?? 0, 0);
+  const redLater = outage(three.map((e) => into(e, 'main')), { base: 'main', baseRed: true, was: first.hold, now: T0 + 60 * 1000 });
+  t('DS-1183 AC2 a hold that began before main went red is lifted', j([redLater.held.held.size, redLater.hold, redLater.reruns.length]), j([0, {}, 0]));
+  t('DS-1183 AC3 PRs into a green main start the hold as today', j(outage(three.map((e) => into(e, 'main')), { base: 'main', baseRed: false }).held.held.get('Deploy preview')?.prs), j([701, 702, 703]));
+  // DS-1183 AC4: the hold re-runs one run at one head at most §3b "Outage re-runs per run" times.
+  const spentOn = (counts, head = HEAD) => ({ 'Deploy preview': { ...first.hold['Deploy preview'], reruns: counts.flatMap(([n, k]) => Array.from({ length: k }, () => ({ pr: n, head, run: String(900 + n), at: '2026-11-22T10:00:00.000Z', ok: true }))) } });
+  const due = T0 + 31 * 60 * 1000;
+  t('DS-1183 AC4 a run re-run twice at its head is re-run again', j(outage(three, { was: spentOn([[701, 2]]), now: due }).reruns.map((a) => [a.pr, a.run])), j([[701, '1601']]));
+  const spent = outage(three, { was: spentOn([[701, 3]]), now: due });
+  t('DS-1183 AC4 once one run is re-run 3 times at its head it re-runs no more, on any PR', spent.reruns.length, 0);
+  const spentSaid = lines(spent.as, 'report').filter((l) => /OUTAGE/.test(l));
+  t('DS-1183 AC4 and raises one item naming the check and the run', spentSaid.length === 1 && spentSaid[0].includes('"Deploy preview"') && spentSaid[0].includes('re-run 3 times at the same head (run 1601 on PR #701)') && !/next re-run/.test(spentSaid[0]), true);
+  const refusedOn = { 'Deploy preview': { ...first.hold['Deploy preview'], reruns: Array.from({ length: 3 }, () => ({ pr: 701, head: HEAD, run: '1601', at: '2026-11-22T10:00:00.000Z', ok: false })) } };
+  t('DS-1183 AC4 re-runs GitHub refused do not count toward the cap', j(outage(three, { was: refusedOn, now: T0 + 31 * 60 * 1000 }).reruns.map((a) => a.pr)), j([701]));
+  t('DS-1183 AC4 the same count at an older head does not stop it',outage(three, { was: spentOn([[701, 3]], 'f'.repeat(40)), now: due }).reruns.length, 1);
+  t('DS-1183 AC4 the row sets the cap', j([['1', 1], ['4', 3]].map(([m, k]) => outage(three, { was: spentOn([[701, k]]), now: due, rerunsMax: m }).reruns.map((a) => a.pr))), j([[], [701]]));
+  t('DS-1183 AC5 the row unset, blank or not a whole number reads as 3', j([undefined, null, '', 'TODO', '2.5', ' 5 '].map(outageRerunsMax)), j([3, 3, 3, 3, 3, 5]));
+  t('DS-1183 AC5 and the hold reads it so: with no row a run re-run 3 times is not re-run again', outage(three, { was: spentOn([[701, 3]]), now: due, rerunsMax: undefined }).reruns.length, 0);
+  const escalated = lines(outage(three, { was: spentOn([[701, 3]]), now: T0 + 3 * 3600e3 }).as, 'report').filter((l) => /PLATFORM OUTAGE/.test(l));
+  t('DS-1183 AC4 the escalation past the deadline says the re-runs stopped at the cap, not that none can run', escalated.length === 1 && /re-run as often as config §3b "Outage re-runs per run" allows/.test(escalated[0]) && !/keeps re-running|no Actions run reports it/.test(escalated[0]), true);
   // AC2: one line, naming the check and the error line, and no STUCK line.
   const said = lines(first.as, 'report');
   t('AC2 the pass says it once, naming the check and the error line', said.length === 1 && said[0].startsWith(`OUTAGE — the deploy platform is failing for every PR: "Deploy preview" is red on 3 open PRs (#701, #702, #703) with the same error, "${LINE}", so no fix try is spent on it and none of them is stuck.`), true);
@@ -464,6 +493,12 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1669 AC1 it is neither parked nor reported apart from the try', j(types(tried).filter((x) => x === 'park' || x === 'report')), '[]');
   const parkedTry = rDrive(rSnap([[parkedT, conflicting, { parked: true }]]));
   t('issue-1669 AC1 a ticket the advance step parked is requeued for the try', j(applied(parkedTry).map((x) => x.parked)), '[true]');
+  // issue-1743: GitHub calls it MERGEABLE, merge-tree against the base finds the conflict (pass.mjs reads
+  // the resume's status through confirmMergeable, as the advance step's conflict read does): the parked
+  // ticket goes to its conflict try, not back to a Stage 7 that would park it again.
+  const treeDirty = confirmMergeable({ ...mergeable, base_head: 'c'.repeat(40) }, null, () => ['src/a.ts']);
+  const treeTry = rDrive(rSnap([[parkedT, treeDirty, { parked: true }]]));
+  t('issue-1743 a parked Stage 7 ticket whose PR only merge-tree finds in conflict goes to its conflict try', j(applied(treeTry).map((x) => [x.call?.fix?.kind, x.parked])), j([['conflict', true]]));
   // A §3 row that is not yes: parked, not resumed and not sent; its files are never read.
   const rowPark = rDrive(rSnap([[seven, conflicting]], { conflictRows: ask }));
   const pk = rowPark.find((x) => x.type === 'park');

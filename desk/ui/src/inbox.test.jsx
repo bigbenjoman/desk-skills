@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Inbox, KIND_TIPS, recordCommand, Tabs } from './inbox.jsx';
@@ -35,7 +36,11 @@ const listOf = (items, more = {}) => ({ v: 1, generated_at: new Date(2026, 10, 2
 function server(list = listOf(ITEMS)) {
   const s = { list, calls: [], posts: [], answer: { exit: 0, stdout: 'recorded\n', stderr: '' }, status: 200 };
   s.get = vi.fn((url, o) => {
-    if (o?.method === 'POST') { s.posts.push({ url, body: JSON.parse(o.body) }); return s.write ?? Promise.resolve(json(s.answer, s.status)); }
+    if (o?.method === 'POST') {
+      const body = JSON.parse(o.body);
+      s.posts.push({ url, body });
+      return s.answerFor?.(url, body, s.posts.length) ?? s.write ?? Promise.resolve(json(s.answer, s.status));
+    }
     s.calls.push(url);
     return s.hold ?? Promise.resolve(json(s.list));
   });
@@ -93,6 +98,26 @@ describe('the Inbox list', () => {
     expect(rows()[0].dataset.item).toBe(broken.id);
     expect(rows()[0].className).toContain('bg-fail-bg');
     expect(await screen.findByRole('article', { name: 'SV-4021 detail' })).toBeTruthy();
+  });
+
+  it('DS-736 AC2 a clicked notification\'s route opens on that ticket\'s item, then the path goes back to /inbox', async () => {
+    const s = server(listOf(ITEMS));
+    const go = vi.fn();
+    window.innerWidth = 1440;
+    render(<Inbox get={s.get} snapshot={snapshot()} go={go} path="/inbox/studia__studia-web/SV-4007/parked" />);
+    expect(await screen.findByRole('article', { name: 'SV-4007 detail' })).toBeTruthy();
+    expect(row('SV-4007').getAttribute('aria-selected')).toBe('true');
+    expect(go).toHaveBeenCalledWith('/inbox');
+  });
+
+  it('DS-736 a route naming a ticket not in the list opens the Inbox as it is', async () => {
+    const s = server(listOf(ITEMS));
+    const go = vi.fn();
+    window.innerWidth = 1440;
+    render(<Inbox get={s.get} snapshot={snapshot()} go={go} path="/inbox/studia__studia-web/SV-9999/parked" />);
+    await waitFor(() => expect(go).toHaveBeenCalledWith('/inbox'));
+    expect(screen.getByText(/Choose an item to read its question/)).toBeTruthy();
+    expect(screen.queryByRole('article')).toBeNull();
   });
 
   it('AC9 with nothing to answer it says so, with the running workers, the next pass and the next check-in', async () => {
@@ -459,14 +484,281 @@ describe('answering from the Inbox', () => {
     fireEvent.keyDown(field, { key: 'Enter', metaKey: true });
     await waitFor(() => expect(s.posts.map((p) => p.body)).toEqual([{ action: 'resume', text: 'go on', batch: 'studia-web' }]));
   });
+});
 
-  it('drop is not recorded here: its button is off and points at the needs-you command', async () => {
-    await open();
-    fireEvent.click(row('SV-3844'));
-    fireEvent.click(radio(/^drop/));
-    const b = button(/^Record "drop"/);
-    expect([b.disabled, b.closest('[title]')?.getAttribute('title')]).toEqual([true, "Desk can't record this one yet. Copy the needs-you command and run it in Terminal."]);
-    expect(button('Copy needs-you command').disabled).toBe(false);
+describe('drop, in two steps', () => {
+  const SV3957 = item('SV-3957', 'studia-web', 2, { kind: 'stopped', question: 'SV-3957 stopped: its worker ended', actions: [
+    { action: 'requeue', recommended: true, why: 'its worker ended cleanly', note: null, needs_text: false },
+    { action: 'drop', recommended: false, why: null, note: 'removes it from the batch', needs_text: false }] });
+  const SV3880 = item('SV-3880', 'studia-web', 18, { kind: 'worktree', question: 'SV-3880 worktree in use by another session', actions: [
+    { action: 'start', recommended: true, why: null, note: null, needs_text: false }, { action: 'drop', recommended: false, why: null, note: null, needs_text: false }] });
+  const CONFIRM = "Drop SV-3957? This deletes it from the batch and removes its worktree. It can't be undone. To bring it back, run /desk-admit.";
+  const openDrop = async (s) => {
+    await open({ s });
+    fireEvent.click(row('SV-3957'));
+    const d = within(detail());
+    fireEvent.click(d.getByRole('radio', { name: /^drop/ }));
+    return d;
+  };
+
+  it('AC6 choosing drop runs nothing and the primary button reads "Drop SV-3957…"', async () => {
+    const s = server(listOf([SV3957, ...ITEMS.slice(0, 2)]));
+    const d = await openDrop(s);
+    expect(d.getByRole('button', { name: /^Drop SV-3957…/ }).disabled).toBe(false);
+    expect(s.posts).toEqual([]);
+    expect(detail().querySelector('[data-confirm]')).toBeNull();
+  });
+
+  it('AC6 drop\'s number key only chooses it', async () => {
+    const s = server(listOf([SV3957, ...ITEMS.slice(0, 2)]));
+    await open({ s });
+    fireEvent.click(row('SV-3957'));
+    key('2');
+    expect(within(detail()).getByRole('radio', { name: /^drop/ }).checked).toBe(true);
+    expect([s.posts, detail().querySelector('[data-confirm]')]).toEqual([[], null]);
+  });
+
+  it('AC7 pressing "Drop SV-3957…" swaps the action bar in place for the confirm, with Keep SV-3957 focused', async () => {
+    const s = server(listOf([SV3957, ...ITEMS.slice(0, 2)]));
+    const d = await openDrop(s);
+    fireEvent.click(d.getByRole('button', { name: /^Drop SV-3957…/ }));
+    const c = detail().querySelector('[data-confirm="drop"]');
+    expect(c.querySelector('p').textContent).toBe(CONFIRM);
+    expect(detail().querySelector('[data-actions]')).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(within(c).getAllByRole('button').map((b) => b.textContent)).toEqual(['Keep SV-3957', 'Drop SV-3957']);
+    await waitFor(() => expect(document.activeElement.textContent).toBe('Keep SV-3957'));
+    expect(s.posts).toEqual([]);
+  });
+
+  it('AC8 Esc in the confirm drops nothing and puts the focus back on the drop option', async () => {
+    const s = server(listOf([SV3957, ...ITEMS.slice(0, 2)]));
+    const d = await openDrop(s);
+    fireEvent.click(d.getByRole('button', { name: /^Drop SV-3957…/ }));
+    await waitFor(() => expect(document.activeElement.textContent).toBe('Keep SV-3957'));
+    fireEvent.keyDown(document.activeElement, { key: 'Escape' });
+    await waitFor(() => expect(document.activeElement).toBe(d.getByRole('radio', { name: /^drop/ })));
+    expect([s.posts, detail().querySelector('[data-confirm]'), !!screen.queryByRole('article', { name: 'SV-3957 detail' })]).toEqual([[], null, true]);
+    // Esc with the focus anywhere else keeps it too, and leaves the item open.
+    fireEvent.click(d.getByRole('button', { name: /^Drop SV-3957…/ }));
+    document.activeElement.blur();
+    key('Escape');
+    expect([s.posts, detail().querySelector('[data-confirm]'), !!screen.queryByRole('article', { name: 'SV-3957 detail' })]).toEqual([[], null, true]);
+  });
+
+  it('AC9 Drop SV-3957 runs the drop and, on exit 0, says it was dropped with the command\'s output and no undo', async () => {
+    const s = server(listOf([SV3957, ...ITEMS.slice(0, 2)]));
+    let finish;
+    s.write = new Promise((r) => { finish = r; });
+    const d = await openDrop(s);
+    fireEvent.click(d.getByRole('button', { name: /^Drop SV-3957…/ }));
+    fireEvent.click(within(detail().querySelector('[data-confirm]')).getByRole('button', { name: 'Drop SV-3957' }));
+    await waitFor(() => expect(s.posts).toEqual([{ url: '/api/repos/acme__studia-web/tickets/SV-3957/record', body: { action: 'drop', batch: 'studia-web' } }]));
+    expect(within(detail()).getByText('Dropping SV-3957…')).toBeTruthy();
+    await act(async () => { finish(json({ exit: 0, stdout: 'studia-web SV-3957: dropped SV-3957 (queue.mjs drop); Jira is left as it is.\n', stderr: '' })); });
+    const at = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    const done = await waitFor(() => { const n = detail().querySelector('[data-recorded]'); expect(n).toBeTruthy(); return n; });
+    expect(within(done).getByText(`Dropped SV-3957 at ${at}. Its worktree was removed. /desk-admit brings it back.`)).toBeTruthy();
+    expect(done.querySelector('[data-record-line]').textContent).toBe('studia-web SV-3957: dropped SV-3957 (queue.mjs drop); Jira is left as it is.');
+    expect(within(detail()).queryByRole('button', { name: /undo/i })).toBeNull();
+    expect(document.querySelector('[data-toast]')).toBeNull();
+    expect(row('SV-3957')).toBeUndefined();
+  });
+
+  it('AC10 a drop refused because the worktree holds unpushed commits shows the refusal as written and SV-3880 stays listed', async () => {
+    const REFUSAL = "studia-web SV-3880: drop refused: SV-3880's worktree ~/studia/studia-web/.worktrees/SV-3880 holds work origin does not have (3 commit(s) not pushed: a1b2c3d): push or discard it, then drop SV-3880 again. Nothing was dropped";
+    const s = server(listOf([SV3880, ...ITEMS.slice(0, 2)]));
+    s.answer = { exit: 11, stdout: `${REFUSAL}\n`, stderr: '' };
+    s.status = 409;
+    await open({ s });
+    fireEvent.click(row('SV-3880'));
+    const d = within(detail());
+    fireEvent.click(d.getByRole('radio', { name: /^drop/ }));
+    fireEvent.click(d.getByRole('button', { name: /^Drop SV-3880…/ }));
+    fireEvent.click(within(detail().querySelector('[data-confirm]')).getByRole('button', { name: 'Drop SV-3880' }));
+    const alert = await waitFor(() => { const n = detail().querySelector('[data-outcome="refused"]'); expect(n).toBeTruthy(); return n; });
+    expect(alert.querySelector('pre').textContent).toBe(REFUSAL);
+    expect(row('SV-3880')).toBeTruthy();
+    expect(detail().querySelector('[data-confirm]')).toBeNull();
+  });
+
+  it('AC11 # does nothing in the Inbox', async () => {
+    const s = server(listOf([SV3957, ...ITEMS.slice(0, 2)]));
+    const d = await openDrop(s);
+    const before = document.body.innerHTML;
+    key('#');
+    expect([s.posts, document.body.innerHTML === before, d.getByRole('radio', { name: /^drop/ }).checked]).toEqual([[], true, true]);
+  });
+});
+
+describe('a group with one cause', () => {
+  const CAUSE = 'acme__studia-web:approval:Review gate needs an agent-pullbot review';
+  const PRS = ['SV-3952', 'SV-3960', 'SV-3961', 'SV-3962', 'SV-3963', 'SV-3964', 'SV-3965', 'SV-3966', 'SV-3967'];
+  const member = (k, n, more = {}) => item(k, 'studia-web', 24 - n, { id: `studia-web:${k}:pr`, kind: 'pr', cause: CAUSE, pr: 3113 - n,
+    question: `${k} #${3113 - n} needs agent-pullbot's review before it merges`, actions: [
+      { action: 'done', recommended: true, why: 'the review is posted', note: null, needs_text: false },
+      { action: 'not-now', recommended: false, why: null, note: null, needs_text: false },
+      { action: 'drop', recommended: false, why: null, note: null, needs_text: false }], ...more });
+  const GROUP = PRS.map((k, n) => member(k, n));
+  const openGroup = async (s, n = 9) => {
+    await open({ s });
+    fireEvent.click(screen.getByRole('button', { name: `Apply to all ${n}` }));
+    return within(detail());
+  };
+
+  it('AC1 Apply to all 9 opens the shared cause as the question and all 9 members, each checked and each showing its own text', async () => {
+    const s = server(listOf([...GROUP, ...ITEMS.slice(0, 2)]));
+    await open({ s });
+    const g = document.querySelector('[data-group]');
+    expect(g.textContent).toContain('Review gate needs an agent-pullbot review · 9 PRs · studia-web · oldest 1d 0h');
+    // Nine members: folded by default, so the list shows the group row and not its rows.
+    expect(row('SV-3960')).toBeUndefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Apply to all 9' }));
+    const d = within(detail());
+    expect(detail().querySelector('[data-question]').textContent).toBe('Review gate needs an agent-pullbot review');
+    const boxes = d.getAllByRole('checkbox');
+    expect(boxes.map((b) => [b.getAttribute('aria-label'), b.checked])).toEqual(PRS.map((k) => [`Include ${k}`, true]));
+    fireEvent.click(d.getByRole('button', { name: "Show SV-3960's question" }));
+    expect(detail().querySelector('[data-member="studia-web:SV-3960:pr"] [data-member-question]').textContent).toBe(GROUP[1].question);
+  });
+
+  it('a group of five or fewer is open in the list, its members indented under it', async () => {
+    await open({ list: listOf([...GROUP.slice(0, 3), ...ITEMS.slice(0, 2)]) });
+    expect(row('SV-3960').className).toContain('pl-[46px]');
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse the group' }));
+    expect(row('SV-3960')).toBeUndefined();
+  });
+
+  it('AC2 with SV-3960 unchecked, Record "done" for 8 runs the record once for each of the 8, in turn, and never for SV-3960', async () => {
+    const s = server(listOf([...GROUP, ...ITEMS.slice(0, 2)]));
+    const d = await openGroup(s);
+    fireEvent.click(d.getByRole('checkbox', { name: 'Include SV-3960' }));
+    fireEvent.click(d.getByRole('radio', { name: /^done/ }));
+    fireEvent.click(d.getByRole('button', { name: /^Record "done" for 8/ }));
+    await waitFor(() => expect(s.posts.length).toBe(8));
+    expect(s.posts.map((p) => [p.url.split('/')[5], p.body])).toEqual(PRS.filter((k) => k !== 'SV-3960').map((k) => [k, { action: 'done', batch: 'studia-web' }]));
+    await waitFor(() => expect(detail().querySelector('[data-group-outcome="done"]')).toBeTruthy());
+    expect(rows().map((r) => r.dataset.item)).toEqual(['studia-web:SV-3960:pr', ...ITEMS.slice(0, 2).map((i) => i.id)]);
+  });
+
+  it('AC3 the third of 5 refused: 1 and 2 stay recorded, 3 to 5 are listed as not applied with 3\'s refusal as written', async () => {
+    const REFUSED = 'studia-web SV-3961: done refused: PR #3111 still has no agent-pullbot review';
+    const s = server(listOf([...GROUP.slice(0, 5), ...ITEMS.slice(0, 2)]));
+    s.answerFor = (url) => (url.includes('/SV-3961/') ? Promise.resolve(json({ exit: 11, stdout: `${REFUSED}\n`, stderr: '' }, 409)) : null);
+    const d = await openGroup(s, 5);
+    fireEvent.click(d.getByRole('radio', { name: /^done/ }));
+    fireEvent.click(d.getByRole('button', { name: /^Record "done" for 5/ }));
+    const alert = await waitFor(() => { const n = detail().querySelector('[data-group-outcome="stopped"]'); expect(n).toBeTruthy(); return n; });
+    expect(s.posts.map((p) => p.url.split('/')[5])).toEqual(['SV-3952', 'SV-3960', 'SV-3961']);
+    expect(within(alert).getByText('2 recorded, 3 not applied')).toBeTruthy();
+    expect(alert.querySelector('pre').textContent).toBe(REFUSED);
+    expect(alert.querySelector('[data-not-applied]').textContent).toBe('Not applied: SV-3961, SV-3962, SV-3963');
+    expect(rows().map((r) => r.dataset.item).filter((id) => id.endsWith(':pr'))).toEqual(['studia-web:SV-3961:pr', 'studia-web:SV-3962:pr', 'studia-web:SV-3963:pr']);
+    // Once it has stopped, ⏎ and a number key record nothing more: the rest wait for Ben.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      later();
+      key('2');
+      key('Enter');
+      await act(async () => {});
+      expect(s.posts.length).toBe(3);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('a member recorded for a live session\'s batch shows its MESSAGE to pass on, beside its ✓', async () => {
+    const s = server(listOf([...GROUP.slice(0, 2), ...ITEMS.slice(0, 2)]));
+    s.answerFor = (url) => (url.includes('/SV-3960/')
+      ? Promise.resolve(json({ exit: 0, stdout: 'studia-web SV-3960: done recorded\nMESSAGE desk-autopilot-web: SV-3960 done\n', stderr: '' })) : null);
+    const d = await openGroup(s, 2);
+    fireEvent.click(d.getByRole('radio', { name: /^done/ }));
+    fireEvent.click(d.getByRole('button', { name: /^Record "done" for 2/ }));
+    await waitFor(() => expect(detail().querySelector('[data-group-outcome="done"]')).toBeTruthy());
+    expect(detail().querySelector('[data-member="studia-web:SV-3952:pr"] [data-message]')).toBeNull();
+    const m = detail().querySelector('[data-member="studia-web:SV-3960:pr"] [data-message]');
+    expect(m.querySelector('pre').textContent).toBe('MESSAGE desk-autopilot-web: SV-3960 done');
+  });
+
+  it('the group detail answers the members its row counts: a production-broken one with the same cause is not among them', async () => {
+    const broken = member('SV-3990', 10, { production_broken: true });
+    const s = server(listOf([broken, ...GROUP.slice(0, 2), ...ITEMS.slice(0, 2)]));
+    const d = await openGroup(s, 2);
+    expect(d.getAllByRole('checkbox').map((b) => b.getAttribute('aria-label'))).toEqual(['Include SV-3952', 'Include SV-3960']);
+    fireEvent.click(d.getByRole('radio', { name: /^done/ }));
+    fireEvent.click(d.getByRole('button', { name: /^Record "done" for 2/ }));
+    await waitFor(() => expect(s.posts.length).toBe(2));
+    expect(s.posts.map((p) => p.url.split('/')[5])).toEqual(['SV-3952', 'SV-3960']);
+  });
+
+  it('an open group whose other member leaves on a refresh stays open, keeping what Ben typed', async () => {
+    const resume = { action: 'resume', recommended: true, why: 'a worker finishes it once it has your answer', note: null, needs_text: true };
+    const two = GROUP.slice(0, 2).map((m) => ({ ...m, actions: [resume, notNow] }));
+    const s = server(listOf([...two, ...ITEMS.slice(0, 2)]));
+    window.innerWidth = 1440;
+    const { rerender } = render(<Inbox get={s.get} snapshot={snapshot()} />);
+    await waitFor(() => expect(document.querySelector('[data-skeleton]')).toBeNull());
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply to all 2' }));
+    fireEvent.click(within(detail()).getByRole('radio', { name: /^resume/ }));
+    const typed = 'Post the review, then merge.';
+    fireEvent.change(within(detail()).getByRole('textbox'), { target: { value: typed } });
+    s.list = listOf([two[0], ...ITEMS.slice(0, 2)]);
+    rerender(<Inbox get={s.get} snapshot={snapshot({ needs_you: { count: 3 } })} />);
+    await waitFor(() => expect(s.calls.length).toBe(2));
+    await waitFor(() => expect(within(detail()).getAllByRole('checkbox').map((b) => b.getAttribute('aria-label'))).toEqual(['Include SV-3952']));
+    expect(detail().querySelector('[data-group-detail]')).toBeTruthy();
+    expect(within(detail()).getByRole('textbox').value).toBe(typed);
+  });
+
+  it('AC4 while it runs the detail reads "Recording 4 of 9…" with ✓ or ✕ beside each member done so far', async () => {
+    const s = server(listOf([...GROUP, ...ITEMS.slice(0, 2)]));
+    const waiting = [];
+    s.answerFor = () => new Promise((r) => waiting.push(r));
+    const d = await openGroup(s);
+    fireEvent.click(d.getByRole('radio', { name: /^done/ }));
+    fireEvent.click(d.getByRole('button', { name: /^Record "done" for 9/ }));
+    for (let n = 0; n < 3; n++) {
+      await waitFor(() => expect(waiting.length).toBe(n + 1));
+      // One at a time: the next record waits for this one to finish.
+      expect(s.posts.length).toBe(n + 1);
+      await act(async () => { waiting[n](json({ exit: 0, stdout: `recorded ${PRS[n]}\n`, stderr: '' })); });
+    }
+    await waitFor(() => expect(waiting.length).toBe(4));
+    expect(d.getAllByText('Recording 4 of 9…').length).toBeGreaterThan(0);
+    const marks = PRS.map((k) => detail().querySelector(`[data-member="studia-web:${k}:pr"] [aria-label]:not(input):not(button)`)?.textContent ?? '');
+    expect(marks).toEqual(['✓', '✓', '✓', '', '', '', '', '', '']);
+    // Esc while it runs leaves the group open.
+    key('Escape');
+    expect(detail().querySelector('[data-group-detail]')).toBeTruthy();
+  });
+
+  it('AC5 only the answers every member offers are shown, and drop is never one', async () => {
+    const odd = member('SV-3970', 9, { actions: [{ action: 'done', recommended: true, why: 'the review is posted', note: null, needs_text: false },
+      { action: 'requeue', recommended: false, why: null, note: null, needs_text: false }, { action: 'drop', recommended: false, why: null, note: null, needs_text: false }] });
+    const s = server(listOf([...GROUP.slice(0, 2), odd, ...ITEMS.slice(0, 2)]));
+    const d = await openGroup(s, 3);
+    expect(d.getAllByRole('radio').map((r) => r.value)).toEqual(['done']);
+  });
+
+  it('a group of usage holds offers no done, which its members\' own details never show', async () => {
+    const hold = (k, n) => item(k, 'desk-skills', 0.7 + n, { id: `desk-skills:${k}:usage`, kind: 'usage', ticket: null, cause: 'acme__desk-skills:usage',
+      question: `${k} held on the weekly usage limit`, actions: [{ action: 'done', recommended: true, why: 'it lifts by itself', note: null, needs_text: false }, notNow] });
+    const s = server(listOf([hold('usage-a', 0), hold('usage-b', 1), ...ITEMS.slice(0, 2)]));
+    const d = await openGroup(s, 2);
+    expect(d.getAllByRole('radio').map((r) => r.value)).toEqual(['not-now']);
+  });
+
+  it('a group apply waits a second after opening before ⏎ records', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const s = server(listOf([...GROUP.slice(0, 2), ...ITEMS.slice(0, 2)]));
+      const d = await openGroup(s, 2);
+      fireEvent.click(d.getByRole('radio', { name: /^done/ }));
+      key('Enter');
+      expect(s.posts).toEqual([]);
+      expect(detail().querySelector('[data-hint]').textContent).toBe('Read the question first, then press ⏎.');
+      later();
+      key('Enter');
+      await waitFor(() => expect(s.posts.length).toBe(2));
+    } finally { vi.useRealTimers(); }
   });
 });
 
@@ -656,10 +948,11 @@ describe('items that answer differently', () => {
       held: ['start', 'not-now'], stopped: ['requeue', 'drop'], pr: ['done', 'not-now'], worktree: ['start', 'drop'], usage: ['done', 'not-now'], 'base-push': ['approve', 'not-now'],
       config: ['done', 'not-now'], templates: ['done', 'not-now'], unset: ['done', 'not-now'], reviewer: ['done', 'not-now'], step: ['done', 'not-now'], lever: ['keep', 'drop'],
       // The kinds needs-you emits beyond the tips, each with its constructor's actions (a session ask's are its own choices).
-      artifacts: ['done', 'not-now'], 'plan-first': ['open', 'not-now'], follow: ['done', 'not-now'], 'base-red': ['done', 'not-now'], duplicate: ['drop', 'not-now'],
+      artifacts: ['done', 'not-now'], 'plan-first': ['open', 'not-now'], follow: ['done', 'not-now'], 'base-red': ['done', 'not-now'], 'base-no-ci': ['done', 'not-now'], duplicate: ['drop', 'not-now'],
       'browser-signin': ['done', 'not-now'], 'upload-page': ['done', 'not-now'], 'lease-trial': ['done', 'not-now'], ask: ['Plan2', 'A', 'done', 'not-now'],
       proposal: ['promote', 'reject', 'not-now'], 'ci-red': ['done', 'not-now'], ticketless: ['done', 'not-now'], 'cloud-archive': ['done', 'not-now'], stalled: ['done', 'not-now'],
-      'subscription-off': ['done', 'not-now'], 'base-sync': ['done', 'not-now'], 'base-fix-start': ['done', 'not-now'], 'login-trust': ['done', 'not-now'] };
+      'subscription-off': ['done', 'not-now'], 'base-sync': ['done', 'not-now'], 'base-fix-start': ['done', 'not-now'], 'login-trust': ['done', 'not-now'],
+      'person-use-hold': ['done', 'not-now'] };
     // Every kind needs-you.mjs sets, as a literal or through its named constant, has a fixture here.
     // Vitest runs in desk/ui, and jsdom's import.meta.url is not a file URL.
     const src = readFileSync(`${process.cwd()}/../bin/needs-you.mjs`, 'utf8');
@@ -686,5 +979,195 @@ describe('items that answer differently', () => {
         expect(detail().querySelector('[data-runs]').textContent).toBe(`Runs: node ~/.claude/desk/bin/needs-you.mjs record studia-web ${f.key} ${a}${field ? " 'go on'" : ''}`);
       }
     }
+  });
+});
+
+// ---- A parked write approved as written, and a batch grant behind a typed confirmation
+const GATE_TEXT = 'The fix is in PR #12.\nIt ships with the next release.';
+const SV3844_GATE = item('SV-3844', 'studia-web', 2, { question: 'SV-3844 parked before posting to Jira: approve this exact text.',
+  approve: { kind: 'jira-comment', target: 'SV-3844', body: GATE_TEXT } });
+const SV3901 = item('base-push', 'studia-web', 6, { id: 'studia-web:base-push:base-push', kind: 'base-push', ticket: null,
+  question: 'epic/SV-3890 is behind main, and config §3 batch-base-push is "ask", so no pass merges main into it: approve it once for this batch',
+  actions: [{ action: 'approve', recommended: true, why: 'it is only code: the next pass merges main into epic/SV-3890 and pushes it', note: null, needs_text: false, confirm: 'typed' }, notNow] });
+const green = (n) => item(`SV-${3950 + n}`, 'studia-web', 10 - n, { kind: 'pr', id: `studia-web:SV-${3950 + n}:pr`, pr: 3110 + n, cause: 'acme__studia-web:pr-green:',
+  question: `#${3110 + n} has all 14 checks green, and desk may not merge in this repo. Merge it on GitHub; the ticket is then done.`,
+  actions: [{ action: 'done', recommended: true, why: 'once it has merged', note: null, needs_text: false }, notNow] });
+const GREENS = Array.from({ length: 9 }, (_, n) => green(n));
+const dialog = () => screen.queryByRole('dialog');
+
+describe('approving a parked write', () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(at(10, 14)); });
+  afterEach(() => { vi.useRealTimers(); });
+  // The lone item opens in the detail once the list has read; wait for its gate before pressing it.
+  const openGate = async () => {
+    const s = await open({ list: listOf([SV3844_GATE]) });
+    await waitFor(() => expect(detail().querySelector('[data-gate]')).toBeTruthy());
+    return s;
+  };
+
+  it('AC1 the block shows verbatim in mono with Copy, the caption, Approve this Jira comment ⏎ and Answer instead…', async () => {
+    await openGate();
+    const gate = detail().querySelector('[data-gate]');
+    expect([gate.querySelector('pre').textContent, gate.querySelector('pre').className.includes('font-mono')]).toEqual([GATE_TEXT, true]);
+    expect(within(gate).getByRole('button', { name: 'Copy the exact text' })).toBeTruthy();
+    expect(within(gate).getByText('This is the exact text that will be posted.')).toBeTruthy();
+    const primary = button(/^Approve this Jira comment/);
+    expect([primary.textContent, primary.className.includes('bg-primary')]).toEqual(['Approve this Jira comment⏎', true]);
+    expect(button('Answer instead…').className).toContain('bg-background');
+    expect(within(detail()).queryAllByRole('radio')).toEqual([]);
+    fireEvent.click(button('Answer instead…'));
+    expect(within(detail()).getAllByRole('radio').map((r) => r.value)).toEqual(['resume', 'not-now']);
+  });
+
+  it('AC2 Approve runs answer.mjs --approve for SV-3844, reads "Approving…", and locks the block and buttons until it exits', async () => {
+    const s = await openGate();
+    let exit;
+    s.write = new Promise((r) => { exit = r; });
+    fireEvent.click(button(/^Approve this Jira comment/));
+    // The approval names the text by its SHA-256, so a write of any length fits the route's body cap.
+    const digest = createHash('sha256').update(GATE_TEXT).digest('hex');
+    await waitFor(() => expect(s.posts).toEqual([{ url: '/api/repos/acme__studia-web/tickets/SV-3844/answer', body: { text: 'Approved. Post it exactly as shown.', approve: true, digest } }]));
+    expect(detail().querySelector('[data-runs]').textContent).toBe("Runs: node ~/.claude/desk/bin/answer.mjs SV-3844 --approve 'Approved. Post it exactly as shown.'");
+    expect(button(/Approving…/).disabled).toBe(true);
+    expect([button('Copy the exact text').disabled, button('Answer instead…').disabled]).toEqual([true, true]);
+    await act(async () => { exit(json({ exit: 0, stdout: 'SV-3844: answer recorded\n', stderr: '' })); });
+  });
+
+  it('AC3 exit 0 reads "✓ Approved at 10:14. The worker posts exactly this text at its next pass." and the block stays, read only', async () => {
+    const s = await open({ list: listOf([SV3844_GATE, ...ITEMS.slice(1, 2)]) });
+    const stillParked = 'SV-3844: answer recorded in its briefing. It is STILL PARKED — the orchestrator decides whether it resumes.';
+    s.answer = { exit: 0, stdout: `${stillParked}\n`, stderr: '' };
+    fireEvent.click(row('SV-3844'));
+    fireEvent.click(button(/^Approve this Jira comment/));
+    const done = await waitFor(() => { const n = detail().querySelector('[data-approved] [role="status"]'); expect(n).toBeTruthy(); return n; });
+    expect(done.textContent).toBe('✓Approved at 10:14. The worker posts exactly this text at its next pass.');
+    // answer.mjs's own line says the ticket stays parked: it shows as written, under the status.
+    expect(detail().querySelector('[data-approved] [data-record-line]').textContent).toBe(stillParked);
+    expect(detail().querySelector('[data-gate] pre').textContent).toBe(GATE_TEXT);
+    expect([within(detail()).queryByRole('button', { name: /^Approve this/ }), within(detail()).queryByRole('button', { name: 'Answer instead…' })]).toEqual([null, null]);
+  });
+
+  it('AC4 exit 11 shows the stdout as written in an alert, the block stays, and Choose another answer focuses the options', async () => {
+    const s = await openGate();
+    const refusal = "SV-3844's park changed at 10:13: its worker rewrote the comment. Read the new text, then approve it.";
+    s.answer = { exit: 11, stdout: `${refusal}\n`, stderr: '' };
+    s.status = 409;
+    fireEvent.click(button(/^Approve this Jira comment/));
+    const alert = await within(detail()).findByRole('alert');
+    expect([alert.querySelector('pre').textContent, within(alert).getByText("Desk didn't record that. Nothing was posted.") != null]).toEqual([refusal, true]);
+    expect(detail().querySelector('[data-gate] pre').textContent).toBe(GATE_TEXT);
+    fireEvent.click(within(alert).getByRole('button', { name: 'Choose another answer' }));
+    await waitFor(() => expect(document.activeElement).toBe(radio(/resume/)));
+  });
+
+  it('a text the park no longer holds is refused, and the list is read again so the new text shows', async () => {
+    const s = await openGate();
+    const rewritten = `${GATE_TEXT}\nOne more line the worker added.`;
+    s.list = listOf([{ ...SV3844_GATE, approve: { ...SV3844_GATE.approve, body: rewritten } }]);
+    s.answer = { error: { code: 'approve', message: "studia-web SV-3844's text awaiting approval changed since it was shown. Read the new text, then approve it." } };
+    s.status = 409;
+    const reads = s.calls.length;
+    fireEvent.click(button(/^Approve this Jira comment/));
+    await waitFor(() => expect(s.calls.length).toBe(reads + 1));
+    expect(s.calls.at(-1)).toBe('/api/inbox?settle=0');
+    await waitFor(() => expect(detail().querySelector('[data-gate] pre').textContent).toBe(rewritten));
+  });
+});
+
+describe('a grant for a whole batch', () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(at(10, 14)); });
+  afterEach(() => { vi.useRealTimers(); });
+  const grants = { 'studia-web': { merge: 'ask' } };
+  const openGrant = async (more = {}) => {
+    const s = await open({ list: listOf(GREENS, { grants, ...more }) });
+    // Nine greens share one cause, so they fold into one group row: open it to reach SV-3950's own row.
+    fireEvent.click(screen.getByRole('button', { name: 'Expand the group' }));
+    fireEvent.click(row('SV-3950'));
+    fireEvent.click(radio(/^grant merging for this batch/));
+    const b = button(/^Grant merging for this batch…/);
+    b.focus();
+    fireEvent.click(b);
+    return { s, opener: b };
+  };
+
+  it('AC5 the base push SV-3901 runs needs-you\'s approve for its batch once studia-web is typed, under the same states', async () => {
+    const s = await open({ list: listOf([SV3901, ...ITEMS.slice(1, 2)]) });
+    fireEvent.click(row('base-push'));
+    fireEvent.click(radio(/^approve for this batch/));
+    expect(detail().querySelector('[data-runs]').textContent).toBe('Runs: node ~/.claude/desk/bin/needs-you.mjs record studia-web base-push approve');
+    fireEvent.click(button(/^Approve for this batch…/));
+    expect(within(dialog()).getByRole('heading').textContent).toBe("Let studia-web's batch push its base without asking?");
+    fireEvent.change(within(dialog()).getByLabelText('Type studia-web to confirm'), { target: { value: 'studia-web' } });
+    let exit;
+    s.write = new Promise((r) => { exit = r; });
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Approve for this batch' }));
+    expect(s.posts).toEqual([{ url: '/api/repos/acme__studia-web/tickets/base-push/record', body: { action: 'approve', batch: 'studia-web', confirm: 'studia-web' } }]);
+    expect([dialog(), button(/Approving…/).disabled]).toEqual([null, true]);
+    const line = 'studia-web base-push: base sync approved for the batch (approved.base_push on its queue): the next pass merges the base up to date, and every later sync runs without asking.';
+    await act(async () => { exit(json({ exit: 0, stdout: `${line}\n`, stderr: '' })); });
+    const done = detail().querySelector('[data-approved]');
+    expect([done.querySelector('[role="status"]').textContent, done.querySelector('[data-record-line]').textContent]).toEqual(['✓Approved at 10:14.', line]);
+  });
+
+  it('AC6 granting merging opens the dialog with its title, 9 PRs, the field, Keep asking each time focused and Grant for this batch off', async () => {
+    await openGrant();
+    const d = dialog();
+    expect([d.getAttribute('aria-modal'), within(d).getByRole('heading').textContent]).toEqual(['true', "Let desk merge every green PR in studia-web's batch?"]);
+    expect(within(d).getByText('9 PRs now, and any that turn green later in this batch.')).toBeTruthy();
+    expect(within(d).getByLabelText('Type studia-web to confirm').value).toBe('');
+    expect(document.activeElement).toBe(within(d).getByRole('button', { name: 'Keep asking each time' }));
+    expect(within(d).getByRole('button', { name: 'Grant for this batch' }).disabled).toBe(true);
+  });
+
+  it('a green PR in a batch whose merge no grant would allow offers no grant', async () => {
+    await open({ list: listOf(GREENS, { grants: { 'studia-web': { merge: 'off' } } }) });
+    fireEvent.click(screen.getByRole('button', { name: 'Expand the group' }));
+    fireEvent.click(row('SV-3950'));
+    expect(within(detail()).queryByRole('radio', { name: /^grant merging/ })).toBeNull();
+  });
+
+  it('AC7 Grant for this batch is enabled only once studia-web is typed exactly', async () => {
+    await openGrant();
+    const field = within(dialog()).getByLabelText('Type studia-web to confirm');
+    const go = () => within(dialog()).getByRole('button', { name: 'Grant for this batch' }).disabled;
+    fireEvent.change(field, { target: { value: 'studia-we' } });
+    expect(go()).toBe(true);
+    fireEvent.change(field, { target: { value: 'Studia-web' } });
+    expect(go()).toBe(true);
+    fireEvent.change(field, { target: { value: 'studia-web' } });
+    expect(go()).toBe(false);
+  });
+
+  it('AC8 Grant for this batch runs queue.mjs set-batch approved.merge for studia-web\'s batch and shows its output as written', async () => {
+    const { s } = await openGrant();
+    s.answer = { exit: 0, stdout: 'batch: approved.merge=true\n', stderr: '' };
+    fireEvent.change(within(dialog()).getByLabelText('Type studia-web to confirm'), { target: { value: 'studia-web' } });
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Grant for this batch' }));
+    expect(s.posts).toEqual([{ url: '/api/repos/acme__studia-web/batch/approve', body: { grant: 'merge', confirm: 'studia-web', batch: 'studia-web' } }]);
+    const done = await waitFor(() => { const n = detail().querySelector('[data-granted]'); expect(n).toBeTruthy(); return n; });
+    expect([done.querySelector('span').textContent, done.querySelector('pre').textContent]).toEqual(["✓Merging granted for studia-web's batch at 10:14.", 'batch: approved.merge=true']);
+    expect(row('SV-3950')).toBeTruthy();
+  });
+
+  it('a grant the server refuses shows its message in the alert', async () => {
+    const { s } = await openGrant();
+    s.answer = { error: { code: 'confirm', message: 'Type studia-web exactly to confirm. Nothing ran.' } };
+    s.status = 400;
+    fireEvent.change(within(dialog()).getByLabelText('Type studia-web to confirm'), { target: { value: 'studia-web' } });
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Grant for this batch' }));
+    const alert = await within(detail()).findByRole('alert');
+    expect(alert.querySelector('pre').textContent).toBe('Type studia-web exactly to confirm. Nothing ran.');
+  });
+
+  it('AC10 Esc or Keep asking each time closes the dialog, runs nothing and gives the focus back to the control that opened it', async () => {
+    const { s, opener } = await openGrant();
+    fireEvent.change(within(dialog()).getByLabelText('Type studia-web to confirm'), { target: { value: 'studia-web' } });
+    fireEvent.keyDown(within(dialog()).getByLabelText('Type studia-web to confirm'), { key: 'Escape' });
+    expect([dialog(), s.posts, document.activeElement === opener]).toEqual([null, [], true]);
+    expect(screen.getByRole('article', { name: 'SV-3950 detail' })).toBeTruthy();
+    opener.focus();
+    fireEvent.click(opener);
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Keep asking each time' }));
+    expect([dialog(), s.posts, document.activeElement === opener]).toEqual([null, [], true]);
   });
 });

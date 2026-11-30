@@ -25,7 +25,7 @@ import { dirname, join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { namedBatches } from './batches.mjs';
-import { supervisorLabel, backend, systemctl } from './run-by.mjs';
+import { agentLoaded, supervisorLabel, backend, systemctl } from './run-by.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const AGENTS = join(E.HOME, 'Library', 'LaunchAgents');
@@ -300,7 +300,7 @@ function startDriver({ argv, env, root, dir, lock, pid }) {
   try {
     mkdirSync(dir, { recursive: true });
     fd = openSync(join(dir, 'merge-driver.log'), 'a');
-    const child = spawn(join(HERE, 'merge-driver.sh'), argv, { cwd: root, env, detached: true, stdio: ['ignore', fd, fd] });
+    const child = spawn(E.installedDriver(HERE), argv, { cwd: root, env, detached: true, stdio: ['ignore', fd, fd] });
     child.on('error', () => {});
     child.unref();
   } catch (e) { return e.message; }
@@ -383,7 +383,7 @@ function loadedAgents(dir, units) {
     if (!AGENT.test(f)) continue;
     const p = readPlist(readFileSync(join(dir, f), 'utf8'));
     const label = p.label ?? f.replace(/\.plist$/, '');
-    if (spawnSync('launchctl', ['print', `gui/${process.getuid()}/${label}`]).status !== 0) continue;
+    if (!agentLoaded(label)) continue;
     found.push({ ...p, label });
   }
   return found;

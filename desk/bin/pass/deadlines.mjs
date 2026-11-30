@@ -25,19 +25,26 @@
 //                 deadline and is said as waiting for a slot, not to the person; its clock starts at the
 //                 first pass that finds a slot free. While a running ticket's files hold it back
 //                 (`collision`, [{ file, with }]) it is likewise said as held by that collision, with no
-//                 deadline, its clock starting at the first pass that finds the file free
-//   progress      a running worker's time since its last progress: a stage change, a new commit on its
+//                 deadline, its clock starting at the first pass that finds the file free. Past its
+//                 deadline with config §3b "Requeue an unstarted handoff" on and no memory, usage, lock or
+//                 maintenance hold open (`hold`), it is requeued once from its handoff stage (`requeued`,
+//                 with a fresh deadline from then), and a second miss is escalated to the person; one a
+//                 hold keeps waits for it to lift. With the row off it is escalated with the requeue to run.
+//   progress     a running worker's time since its last progress: a stage change, a new commit on its
 //                 worktree's HEAD or a push to its branch (progress_at, which the advance step keeps).
 //                 Log growth is not progress: a hung call's heartbeat grows the log. Progress closes the
 //                 wait, and the next pass with none opens a new one from it. While the advance step holds a suite wait (suite_wait_since) the wait
 //                 is that step's: under SUITE_WAIT_CEILING_MS its clock is paused (the advance step moves
-//                 progress_at on by the wait once it ends), and past it the ceiling's own report is made.
+//                 progress_at on by the wait once it ends), and past it the ceiling's own report is made, or,
+//                 for a wait still held past suiteHoldMs, the clock runs again with the hold added to its deadline.
 //
 // The snapshot: { tickets (the queue's, as the pass read them for this step), at (the pass's time, ISO),
 // dry, slotHeld ({ <key>: [the tickets holding the slots] } for each pending handoff the spawn loop
 // left for want of a slot), collisionHeld ({ <key>: [{ file, with }] } for each pending handoff a
-// running ticket's files hold back) }. The actions are the shared `set` and `report` (pass/shared.mjs).
-import { set, say } from './shared.mjs';
+// running ticket's files hold back), handoffRequeue (config §3b "Requeue an unstarted handoff" on; unset
+// is off), handoffHolds ({ <key>: why } for each pending handoff a memory, usage, lock or maintenance hold
+// keeps this pass) }. The actions are the shared `set` and `report` (pass/shared.mjs), and `requeue`.
+import { set, say, SUITE_WAIT_CEILING_MS } from './shared.mjs';
 import { toHandoff } from './eligibility.mjs';
 import { prStatusOf, slotWaitWords, collisionWaitWords } from '../batch-state.mjs';
 import { UNKNOWN_LIMIT_MS, unknownSpell, freshMergeRef } from '../undraft.mjs';
@@ -53,7 +60,10 @@ export const WAITS = Object.freeze({
 });
 // Stage 5 alone has the longer progress deadline: one build turn there can run long with no commit.
 export const EVIDENCE_PROGRESS_MS = 90 * MIN;
-const progressMs = (stage) => (parseInt(stage, 10) === 5 ? EVIDENCE_PROGRESS_MS : WAITS.progress.ms);
+export const progressMs = (stage) => (parseInt(stage, 10) === 5 ? EVIDENCE_PROGRESS_MS : WAITS.progress.ms);
+// How long a held suite wait pauses the progress clock: the suite-wait ceiling, or the stage's progress
+// deadline where that is longer, so a worker that only waits is never flagged within its deadline.
+export const suiteHoldMs = (stage) => Math.max(SUITE_WAIT_CEILING_MS, progressMs(stage));
 
 const MERGE_REF = /^merge ref: (.+)$/;
 
@@ -83,8 +93,13 @@ export function waitsOf(t, at, heldBy = null, collision = null) {
     // the wait follows progress_at until it is escalated. A usage hold opens none: the clock starts again
     // when it lifts.
     const stage = String(t.stage ?? '?');
+    // A suite wait held past its hold no longer owns the wait: the clock runs again, the hold paused.
     const read = t.progress_sha && typeof t.progress_sha === 'object' ? t.progress_sha : {};
-    now.progress = { id: { stage, head: read.head ?? null, pushed: read.pushed ?? null }, since: t.progress_at, follows: true, ms: progressMs(stage), owner: t.suite_wait_since != null, said: null };
+    const held = t.suite_wait_since != null;
+    const hold = suiteHoldMs(stage);
+    const pastHold = held && Date.parse(at) - t.suite_wait_since > hold;
+    now.progress = { id: { stage, head: read.head ?? null, pushed: read.pushed ?? null }, since: t.progress_at, follows: true,
+      ms: progressMs(stage) + (pastHold ? hold : 0), owner: held && !pastHold, said: null };
   }
   return now;
 }
@@ -104,9 +119,17 @@ function escalation(t, on, w, said, at) {
     return `${t.key}: NOT PROGRESSING — its worker at Stage ${w.stage} has made no stage change, commit or push for ${mins} minutes, since ${w.since}, past its ${limit}-minute deadline, ` +
       'though its log may still grow (a hung call heartbeats into it). Desk leaves it running: read its log to see what it is doing';
   }
+  if (w.requeued) {
+    return `${t.key}: HANDOFF NOT STARTED — its Stage ${w.stage} session has not started ${mins} minutes after its handoff, since ${w.since}, ` +
+      `though desk requeued it at ${w.requeued} with nothing holding it, and it is past its deadline again: it is not requeued twice. ` +
+      `Read why its session does not start (its log and stop record), then requeue it yourself: queue.mjs requeue ${t.key}`;
+  }
   return `${t.key}: HANDOFF NOT STARTED — its Stage ${w.stage} session has not started ${mins} minutes after its handoff, since ${w.since}, past its ${limit}-minute deadline. ` +
     `If nothing in this report holds it back (a slot, memory, a usage limit), requeue it: queue.mjs requeue ${t.key}`;
 }
+// The line for ticket `t`'s handoff wait `w`, requeued at `at` past its deadline with nothing holding it.
+const requeuedLine = (t, w, at) => `${t.key}: handoff not started — its Stage ${w.stage} session had not started ${minsSince(w.since, at)} minutes after its handoff, ` +
+  `since ${w.since}, past its ${WAITS.handoff.ms / MIN}-minute deadline, with no slot, memory, usage, lock or collision hold open: requeued from Stage ${w.stage}, once`;
 
 // The line for ticket `t`'s handoff wait `w` while full slots hold it: nothing for the person to do.
 const slotLine = (t, w) => `${t.key}: ${slotWaitWords(w.held_by)} — its Stage ${w.stage} session starts once one frees, ` +
@@ -121,31 +144,44 @@ const collisionLine = (t, w) => `${t.key}: ${collisionWaitWords(w.collision)} �
 // wait on another PR or stage is a new one. One past its deadline, or made the person's by its owner, is
 // escalated once, and its line said while it stays open. A wait held by full slots or a collision has no
 // deadline while held, and starts afresh, unescalated, at the first pass that finds nothing holding it.
-// `heldBy` and `collision` are pass.mjs's slotHeld and collisionHeld for t.
-export function nextWaits(t, at, heldBy = null, collision = null) {
+// `heldBy` and `collision` are pass.mjs's slotHeld and collisionHeld for t. With `requeue` on, a handoff
+// past its deadline is requeued once instead (`requeues`, its line, and `requeued` kept on the wait across
+// any slot or collision hold, so a handoff is requeued once however often it is held), unless `hold` (why
+// a memory, usage, lock or maintenance hold keeps it this pass) is set: then it waits, unescalated.
+export function nextWaits(t, at, heldBy = null, collision = null, { requeue = false, hold = null } = {}) {
   const was = t.waits && typeof t.waits === 'object' ? t.waits : {};
   const next = {};
   const lines = [];
   const held = [];
+  const requeues = [];
   for (const [on, { id, since: first, follows = false, ms = WAITS[on].ms, owner, said, held: by = null, collision: col = null }] of Object.entries(waitsOf(t, at, heldBy, collision))) {
     const matched = was[on] && Object.entries(id).every(([k, v]) => was[on][k] === v) ? was[on] : null;
+    const kept = matched?.requeued ? { requeued: matched.requeued } : {};
     // A wait that follows its start keeps it only once escalated: until then its start and deadline move with it.
     // One held by full slots or a collision stays open only while still held, and one held no longer starts again.
     const open = matched && !(follows && !matched.escalated) && !(matched.held_by || matched.collision) === !(by || col) ? matched : null;
     if (by || col) {
-      next[on] = { since: open?.since ?? at, escalate_to: WAITS[on].escalate_to, ...id, ...(by ? { held_by: by } : { collision: col }) };
+      next[on] = { since: open?.since ?? at, escalate_to: WAITS[on].escalate_to, ...id, ...(by ? { held_by: by } : { collision: col }), ...kept };
       held.push(by ? slotLine(t, next[on]) : collisionLine(t, next[on]));
       continue;
     }
     const since = open?.since ?? (Number.isFinite(Date.parse(first)) ? first : at);
-    let w = open ?? { since, deadline: new Date(Date.parse(since) + ms).toISOString(), escalate_to: WAITS[on].escalate_to, ...id };
+    let w = open ?? { since, deadline: new Date(Date.parse(since) + ms).toISOString(), escalate_to: WAITS[on].escalate_to, ...id, ...kept };
     const due = said != null || (!owner && Date.parse(at) >= Date.parse(w.deadline));
+    if (requeue && WAITS[on].escalate_to === 'requeue' && due && !w.escalated && (hold || !w.requeued)) {
+      if (!hold) {
+        w = { ...w, deadline: new Date(Date.parse(at) + ms).toISOString(), requeued: at };
+        requeues.push(requeuedLine(t, w, at));
+      }
+      next[on] = w;
+      continue;
+    }
     if (!w.escalated && due) w = { ...w, escalated: at };
     const line = w.escalated ? escalation(t, on, w, said, at) : null;
     if (line) lines.push(line);
     next[on] = w;
   }
-  return { waits: next, lines, held };
+  return { waits: next, lines, held, requeues };
 }
 
 // The red base under a batch (pass/base-gate.mjs decideBaseRed) is a wait of the batch's, kept as the
@@ -170,21 +206,30 @@ export const baseRedWait = (rec, at) => batchWait(rec, at, (w, mins, limit) =>
 // in between. -> { rec, line }, as baseRedWait: escalated to the person once past its deadline, its line
 // said while it lasts, led by the base and its class so the decider keys it as one item. `runnable`:
 // an Actions run reports a held check, so the pass re-runs it; otherwise nothing desk re-runs turns it green.
+// `spent`: its runs have been re-run §3b "Outage re-runs per run" times at their head, so the pass stopped.
 export const OUTAGE_MS = 120 * MIN;
-export const outageWait = (rec, at, base, { runnable = true } = {}) => batchWait(rec, at, (w, mins, limit) =>
+export const outageWait = (rec, at, base, { runnable = true, spent = false } = {}) => batchWait(rec, at, (w, mins, limit) =>
   `${base}: PLATFORM OUTAGE — ${w.check} has been red on every open PR with a run of it for ${mins} minutes, since ${w.since}, ` +
   `past its ${limit}-minute deadline: no fix try is spent on it${runnable
     ? ' and the pass keeps re-running it, so check the deploy platform\'s status, and once it is back redeploy or re-run it on one PR'
-    : ', and no Actions run reports it, so nothing desk re-runs turns it green: check the deploy platform\'s status, and once it is back redeploy there or push to the PRs'}`);
+    : spent
+      ? ', and its run has been re-run as often as config §3b "Outage re-runs per run" allows and stayed red, so the pass re-runs it no more: check the deploy platform\'s status, and once it is back re-run it or push to the PRs'
+      : ', and no Actions run reports it, so nothing desk re-runs turns it green: check the deploy platform\'s status, and once it is back redeploy there or push to the PRs'}`);
 
 export function decideDeadlines(snap) {
   const actions = [];
   for (const t of Object.values(snap.tickets)) {
-    const { waits, lines, held } = nextWaits(t, snap.at, snap.slotHeld?.[t.key] ?? null, snap.collisionHeld?.[t.key] ?? null);
+    const { waits, lines, held, requeues } = nextWaits(t, snap.at, snap.slotHeld?.[t.key] ?? null, snap.collisionHeld?.[t.key] ?? null,
+      { requeue: snap.handoffRequeue === true, hold: snap.handoffHolds?.[t.key] ?? null });
     for (const line of lines) actions.push(say(t.key, 'waiting', line));
     for (const line of held) actions.push(say(t.key, 'waits', line));
     const open = Object.keys(waits).length ? waits : null;
-    if (!snap.dry && JSON.stringify(open) !== JSON.stringify(t.waits ?? null)) actions.push(set(t.key, `waits=${JSON.stringify(open)}`));
+    const write = !snap.dry && JSON.stringify(open) !== JSON.stringify(t.waits ?? null) ? set(t.key, `waits=${JSON.stringify(open)}`) : null;
+    // The requeue, its line said and its wait written (`then`) by its handler only once it is made, so a
+    // refused one leaves the wait as it was, to be tried again next pass. A dry run makes none, and says so.
+    if (requeues.length && !snap.dry) { actions.push({ type: 'requeue', key: t.key, line: requeues.join('\n'), then: write }); continue; }
+    for (const line of requeues) actions.push(say(t.key, 'recovered', `${line} (dry run: not requeued)`));
+    if (write) actions.push(write);
   }
   return actions;
 }

@@ -156,14 +156,13 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
       if (!summary) return { ...s, repos: repos.filter((r) => r.slug !== slug) };
       return { ...s, repos: at < 0 ? [...repos, summary] : repos.map((r, i) => (i === at ? summary : r)) };
     }));
-    // `tickets` is the repo's rows that moved: each upsert replaces its key's row (or joins the end),
-    // each removed key leaves.
+    // `tickets` is one repo's rows that moved: each in `upsert` replaces the row with its key, or joins
+    // the end, and each key in `remove` leaves.
     es.addEventListener('tickets', (e) => onto(e, (s, { slug, upsert = [], remove = [] }) => {
-      const by = new Map(upsert.map((t) => [t.key, t]));
-      const gone = new Set(remove);
       const was = s.tickets?.[slug] ?? [];
-      const had = new Set(was.map((t) => t.key));
-      const rows = [...was.filter((t) => !gone.has(t.key)).map((t) => by.get(t.key) ?? t), ...upsert.filter((t) => !had.has(t.key))];
+      const moved = new Map(upsert.map((t) => [t.key, t]));
+      const gone = new Set(remove);
+      const rows = [...was.filter((t) => !gone.has(t.key)).map((t) => moved.get(t.key) ?? t), ...upsert.filter((t) => !was.some((w) => w.key === t.key))];
       return { ...s, tickets: { ...s.tickets, [slug]: rows } };
     }));
     es.onerror = () => {

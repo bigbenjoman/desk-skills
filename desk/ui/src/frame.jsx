@@ -2,7 +2,7 @@
 // or the 56 px rail in Compact), the banner slot and the 28 px status bar, all read from the live snapshot.
 import { useEffect, useState } from 'react';
 import { Icon } from './icons.jsx';
-import { SCREENS, ticketPath } from './routes.js';
+import { SCREENS, shownScreens, ticketPath } from './routes.js';
 import { plural } from './words.js';
 
 export const SERVER = '127.0.0.1:4823';
@@ -50,6 +50,10 @@ export const shortName = (name) => (name.length > NAME_MAX ? `${name.slice(0, NA
 export const fullName = (slug) => slug.replace('__', '/');
 // Whether a key press is typing into a field, which a single-key shortcut leaves alone.
 export const typing = (e) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? '') || !!e.target?.isContentEditable;
+
+export function Kbd({ children }) {
+  return <kbd className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded border border-border bg-subtle px-1 font-mono text-[11px] font-medium text-muted-fg">{children}</kbd>;
+}
 
 // The link rule (§1.6): ⌘-click, or the ↗ that follows the key on hover and focus, opens the ticket's
 // Jira page in the Mac's browser and leaves the window where it was. `browse` is the repo's
@@ -156,7 +160,22 @@ export function machineLine(m) {
     .filter(Boolean).join(' · ');
 }
 
-function TitleBar({ title, snapshot, compact, routes, go }) {
+export const SEARCH = 'Search tickets, PRs, commands';
+
+// The title bar's way into the command palette: 360 px with its placeholder, or the icon alone in Compact.
+function Search({ compact, open }) {
+  const cls = 'flex h-7 items-center rounded-md border border-border bg-background text-[13px] text-muted-fg shadow-sm hover:bg-subtle';
+  if (compact) {
+    return <button type="button" onClick={open} aria-label={SEARCH} title={`${SEARCH} ⌘K`} style={noDrag} className={`${cls} w-7 justify-center`}><Icon name="search" size={14} /></button>;
+  }
+  return (
+    <button type="button" onClick={open} aria-label={SEARCH} style={noDrag} className={`${cls} w-90 gap-2 pr-1 pl-2.5`}>
+      <Icon name="search" size={14} /><span className="flex-1 text-left whitespace-nowrap">{SEARCH}</span><Kbd>⌘K</Kbd>
+    </button>
+  );
+}
+
+function TitleBar({ title, snapshot, compact, routes, go, search }) {
   const broken = (snapshot?.repos ?? []).some((r) => r.production_broken?.length);
   const m = snapshot?.machine;
   return (
@@ -168,7 +187,7 @@ function TitleBar({ title, snapshot, compact, routes, go }) {
         </span>
         {title && <span className="truncate border-l border-border pl-2.5 text-[13px] text-muted-fg" data-page-title="">{title}</span>}
       </div>
-      <div />
+      {search ? <Search compact={compact} open={search} /> : <div />}
       <div className="flex min-w-0 items-center justify-end gap-2.5">
         {compact && m && <span title={machineLine(m)} className="inline-flex h-6 items-center gap-1.5 px-2 text-xs font-medium text-muted-fg tabular-nums"><span className="size-[7px] rounded-full bg-run" />{m.running}</span>}
         <Pill needs={snapshot?.needs_you} broken={broken} onClick={routes.inbox ? () => go('/inbox') : null} />
@@ -204,7 +223,7 @@ function RepoRow({ name, title, running, needs, under = null, open, on }) {
 // What the sidebar and the rail both draw: the shipped screens in order, Settings apart (or null
 // until it ships), and each screen's badge count.
 const navOf = (snapshot, routes) => ({
-  screens: SCREENS.filter((s) => routes[s.id] && s.id !== 'settings'),
+  screens: shownScreens(routes),
   settings: routes.settings ? SCREENS.find((s) => s.id === 'settings') : null,
   badge: { inbox: snapshot?.needs_you?.count, workers: snapshot?.machine?.running },
 });
@@ -290,8 +309,9 @@ function StatusBar({ snapshot, live }) {
   );
 }
 
-// `path` is the screen showing, `go` opens another, and `routes` holds the screens that exist.
-export function Frame({ snapshot, live, path, go, routes, title, banners = [], children }) {
+// `path` is the screen showing, `go` opens another, `routes` holds the screens that exist, `banners`
+// the app's own banners, and `search` opens the command palette (none: the title bar has no search).
+export function Frame({ snapshot, live, path, go, routes, title, banners = [], search = null, children }) {
   const width = useWidth();
   const online = useOnline();
   const [hidden, setHidden] = useState(false);
@@ -311,7 +331,7 @@ export function Frame({ snapshot, live, path, go, routes, title, banners = [], c
   const side = { snapshot, path, routes, go, nav: navOf(snapshot, routes) };
   return (
     <div className="flex h-full flex-col bg-background text-foreground">
-      <TitleBar title={title} snapshot={snapshot} compact={compact} routes={routes} go={go} />
+      <TitleBar title={title} snapshot={snapshot} compact={compact} routes={routes} go={go} search={search} />
       <div className="flex min-h-0 flex-1">
         {!hidden && (compact ? <Rail {...side} /> : <Sidebar {...side} />)}
         <div className="relative flex min-w-0 flex-1 flex-col">
