@@ -731,8 +731,8 @@ import {
   notOwnPr,
   ownsSpecsOf,
   phaseSnapshot,
-  pinnedLocal,
   placedFront,
+  placeTicket,
   priorityPool,
   rebootReady as rebootReadyOf,
   registryView,
@@ -747,6 +747,7 @@ import {
   subscriptionOffWrite,
   tryNo,
   tryWhat,
+  unpushedIn,
   verdictHandle,
 } from './pass/shared.mjs';
 import {
@@ -4565,21 +4566,14 @@ const LOCAL_SPARE = fresh.local_free_at != null && !PERSON.on;
 // A conflict try on a PR built here goes to a new cloud session only with nothing in its worktree that
 // origin lacks (issue-1865: pass/shared.mjs localConflictCloud), read once a pass and only when asked.
 const cloudFixOf = (t) => cloudFixRoute(t, { effort: leverFor('effort', t), unpushed: () => worktreeUnpushed(t) });
-// The commits in ticket t's worktree not on any origin ref, with its uncommitted files, or null where git
-// could not say. No worktree holds none. Counted against every origin ref, as a park's note counts them:
-// a stale ref only counts more, which keeps the try local.
+// What ticket t's worktree holds that origin lacks (pass/shared.mjs unpushedIn), read once a pass.
 const unpushedSeen = new Map();
 function worktreeUnpushed(t) {
-  if (unpushedSeen.has(t.key)) return unpushedSeen.get(t.key);
-  const wt = t.worktree && existsSync(t.worktree) ? t.worktree : join(WORKTREES, t.key);
-  let n = 0;
-  if (existsSync(wt)) {
-    const ahead = shOut('git', ['-C', wt, 'rev-list', '--count', 'HEAD', '--not', '--remotes=origin']);
-    const dirty = shOut('git', ['-C', wt, 'status', '--porcelain']);
-    n = ahead.ok && dirty.ok ? Number(ahead.out) + dirty.out.split('\n').filter(Boolean).length : null;
+  if (!unpushedSeen.has(t.key)) {
+    const wt = t.worktree && existsSync(t.worktree) ? t.worktree : join(WORKTREES, t.key);
+    unpushedSeen.set(t.key, unpushedIn(wt, { exists: existsSync, git: (args) => shOut('git', ['-C', wt, ...args]) }));
   }
-  unpushedSeen.set(t.key, n);
-  return n;
+  return unpushedSeen.get(t.key);
 }
 // The tickets that may start in a cloud session (pass/shared.mjs startsInCloud, and a fix try whose
 // session is gone), and those that would take a local slot: the rest, and the cloud-able ones too where
@@ -6676,20 +6670,8 @@ const SPAWN_HANDLERS = {
   // Its place at start: location says where it runs from here on (cloud_ok keeps that it could run in
   // the cloud, for a requeue), and start_place what desk-q shows, with why.
   place: (a, s) => {
-    const cloudOk = startsInCloud(s.t);
-    // A conflict try on a PR built here, placed in the cloud (issue-1865): from here the ticket is that
-    // PR's cloud ticket (pr_at, so cloudPrHere and fromCloudPr: a start that stops before its session
-    // runs is never a fresh cloud start, and a later local try works from the pushed branch), kept as
-    // `cloud.local_pr` so its PR's later tries other than a conflict's stay local (pass/shared.mjs cloudFixRoute).
-    const localPr = a.where === 'cloud' && s.cloudFix === 'new' && !cloudPrHere(s.t);
-    if (localPr) s.t.cloud = { ...(s.t.cloud ?? {}), pr_at: s.t.cloud?.pr_at ?? PASS_AT, local_pr: true };
-    // A pin to this computer (pinnedLocal) stays until the person clears it with location=auto.
-    s.t.location = a.where === 'cloud' ? 'cloud' : (cloudPrHere(s.t) || pinnedLocal(s.t) ? s.t.location : null);
-    if (cloudOk) s.t.cloud_ok = true;
-    const place = { where: a.where, why: localPr ? `${a.why}; a conflict-only try, from PR #${s.t.fix.pr}'s pushed branch` : a.why, at: PASS_AT };
-    s.t.start_place = place;
-    if (!DRY) q('set', a.key, `location=${s.t.location ?? 'auto'}`, ...(cloudOk ? ['cloud_ok=true'] : []), `start_place=${JSON.stringify(place)}`,
-      ...(localPr ? [`cloud=${JSON.stringify(s.t.cloud)}`] : []));
+    const fields = placeTicket(s.t, { where: a.where, why: a.why, cloudFix: s.cloudFix, at: PASS_AT });
+    if (!DRY) q('set', a.key, ...fields);
   },
   setup: (a, s) => setUpWorktree(s.t),
   'remote-hung': (a) => { markRemoteHung(a.why); },
