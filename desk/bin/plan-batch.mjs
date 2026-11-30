@@ -700,7 +700,7 @@ if (Object.keys(mergeOrder).length) {
   for (const [t] of Object.entries(mergeOrder)) say(`  ${t} merges after ${mergesAfter(t)}`);
 }
 const unkinded = here.filter((r) => laneOk(r) && !kindOf(r)).map((r) => r.ticket);
-if (unkinded.length) say(`\n! no change kind on ${unkinded.length} ticket(s): ${unkinded.join(', ')} — ordered as surface work; re-run triage.sh to record one`);
+if (unkinded.length) say(`\n! no change kind on ${unkinded.length} ticket(s): ${unkinded.join(', ')} — ordered as surface work; re-run triage.sh --force to record one`);
 const unsized = here.filter((r) => laneOk(r) && !r.size).map((r) => r.ticket);
 if (unsized.length) say(`\n! no size on ${unsized.length} ticket(s): ${unsized.join(', ')} — they run on their lane; size them (desk-jira's scale) so anything L or bigger is split`);
 if (otherLinks) say(`\n! ${otherLinks} Jira link(s) of another type ignored — only Blocks ("is blocked by") is honoured`);
