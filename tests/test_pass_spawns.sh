@@ -1842,7 +1842,7 @@ q add MX-3; q set MX-3 state=triaged branch=fix/MX-3
 out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 ml=$(tail -n 1 "$T/state-mx/passes.jsonl" 2>/dev/null)
 check "DS-758 AC1 a pass appends one metrics line with its time, repo, batch, counts, spawns, duration and queue-write failures" \
-  '[ "$(wc -l < "$T/state-mx/passes.jsonl")" -eq 1 ] && echo "$ml" | jq -e ".at and (.repo | type == \"string\") and has(\"batch\") and .running == 1 and .eligible == 1 and .spawned == 0 and (.duration_ms | type == \"number\") and .queue_write_failures == 0 and (.held | keys) == [\"collision\",\"lock\",\"memory\",\"usage\"]" >/dev/null'
+  '[ "$(wc -l < "$T/state-mx/passes.jsonl")" -eq 1 ] && echo "$ml" | jq -e ".at and (.repo | type == \"string\") and has(\"batch\") and .running == 1 and .eligible == 1 and .spawned == 0 and (.duration_ms | type == \"number\") and .queue_write_failures == 0 and (.held | keys) == [\"collision\",\"lock\",\"memory\",\"priority\",\"usage\"]" >/dev/null'
 check "DS-758 AC2 a ticket held for memory counts under memory, not collision" \
   'echo "$ml" | jq -e ".held.memory == 1 and .held.collision == 1" >/dev/null'
 check "DS-758 the line names the held ticket, the running one holding it and the file" \
@@ -1865,6 +1865,26 @@ rm -f "$T/state-mx/passes.jsonl"; mkdir -p "$T/state-mx/passes.jsonl"
 out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1); code=$?
 check "DS-758 AC3 a metrics file that cannot be written: the pass completes and its report says so" \
   'echo "$out" | grep -q "metrics: this pass.s metrics line was not written to $T/state-mx/passes.jsonl" && echo "$out" | grep -q "^memory: vmmem=" && [ "$code" -ne 1 ] && [ "$(jq -r .pass.at "$DESK_QUEUE")" != null ]'
+
+# DS-1181: at strict priority, PR-3 (low) is held behind PR-2 (high), which cannot start as it collides
+# with the running PR-1. The hold waits on PR-2, not on the person.
+{ cat "$T/config-mx.md"; printf '| Queue order: priority | x | `strict` |\n'; } > "$T/config-pr.md"
+export DESK_CONFIG="$T/config-pr.md" DESK_QUEUE="$T/queue-pr.json" DESK_AUTOPILOT_STATE="$T/state-pr"; mkdir -p "$T/state-pr/logs" "$T/state-pr/triage"
+printf '{"files_in_scope":["src/a.ts"]}\n' > "$T/state-pr/triage/PR-1.json"
+printf '{"files_in_scope":["src/a.ts"],"priority":"high"}\n' > "$T/state-pr/triage/PR-2.json"
+printf '{"files_in_scope":["src/c.ts"],"priority":"low"}\n' > "$T/state-pr/triage/PR-3.json"
+q init pr; q set-batch concurrency=5 concurrency_by=user
+q add PR-1; q set PR-1 state=running branch=fix/PR-1 session_id=live-1
+q add PR-2; q set PR-2 state=triaged branch=fix/PR-2 collides_with=PR-1
+q add PR-3; q set PR-3 state=triaged branch=fix/PR-3
+out=$(DESK_MEM_AVAIL_GB=64 node "$B/pass.mjs" 2>&1)
+ml=$(tail -n 1 "$T/state-pr/passes.jsonl" 2>/dev/null)
+check "DS-1181 AC1 the pass lists a priority hold under waiting with nothing for you to do, not WAITING ON YOU" \
+  'echo "$out" | grep -A5 "^waiting, nothing for you to do:" | grep -q "^  PR-3: waits for PR-2, a higher priority" && ! echo "$out" | grep -A5 "^WAITING ON YOU:" | grep -q "PR-3"'
+check "DS-1181 AC2 and prints no NOTIFY for it" '! echo "$out" | grep -q "NOTIFY"'
+check "DS-1181 AC4 passes.jsonl records it as priority in held_by and held, with the higher key" \
+  'echo "$ml" | jq -e ".held_by[\"PR-3\"] == \"priority\" and .held.priority == 1 and .priority == {\"PR-3\":\"PR-2\"}" >/dev/null'
+check "DS-1181 AC5 the pass stamps the held ticket waiting, from this pass's holds" '[ "$(field PR-3 group.g)" = "\"waiting\"" ]'
 
 # ---- a cloud ticket's tracker steps: made by the pass, since the session has no tracker access ------
 # The fake desk-jira logs each call: C-1 and C-2 are In Progress with a transition to In Review, C-3 is

@@ -338,9 +338,12 @@ export const holdsWriteGuard = (t) => {
   return (x) => (x.added_at ?? null) === read[0] && (x.requeued_at ?? null) === read[1];
 };
 
+// The words for a ticket priorityHold holds behind `higher`: the pass report and desk-q both say it so.
+export const priorityWaitWords = (higher) => `waits for ${higher}, a higher priority`;
+
 // The pass's line for a hold timedPriorityHold released.
 export const priorityLapseLine = (key, lapse, maxH, row = 'Queue order: priority hold limit (hours)') =>
-  `${key}: no longer waits for ${lapse.key}, a higher priority: held ${lapse.hours.toFixed(1)} h, past §3b "${row}" (${maxH} h)`;
+  `${key}: no longer ${priorityWaitWords(lapse.key)}: held ${lapse.hours.toFixed(1)} h, past §3b "${row}" (${maxH} h)`;
 
 // The pass's spawn loop order: `list`, with each entry deferred while it is read pushed onto the end
 // and read again there. Yields { item, ahead, deferred, defer } per entry: `ahead` the entries not
@@ -365,6 +368,6 @@ export function* deferringOrder(list, keyOf = (x) => x, cap = list.length) {
   }
 }
 
-// The pass's line for a ticket priorityHold holds.
+// The pass's line for a ticket priorityHold holds. It waits on that ticket, not on the person.
 export const priorityHoldLine = (key, hold, mode, row = 'Queue order: priority') =>
-  `${key}: waits for ${hold.key}, a higher priority (§3b "${row}" ${mode}: ${hold.why})`;
+  `${key}: ${priorityWaitWords(hold.key)} (§3b "${row}" ${mode}: ${hold.why})`;
