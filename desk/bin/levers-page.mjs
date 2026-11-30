@@ -1,7 +1,7 @@
 // The Levers pages: a short set of self-contained HTML files rendered from the Levers view model, each
 // from its own slice (levers-slices.mjs, changes-slices.mjs), that open from file:// with the network
 // off. index.html is the Overview, levers.html every lever, lever-<name>.html one lever, trends.html the
-// trend charts and changes.html (with changes-<n>.html for older weeks) the change log. They word
+// trend charts and changes.html (with changes-<n>.html for older pages) the change log. They word
 // nothing the view does not: every figure is the view's, and a page only lays it out. Each page inlines
 // a small head (build time, time zone, supervisor heartbeats) as JSON, and a small script ages the page
 // when it is opened, switches the charts' range and keeps that choice for the next visit.
@@ -834,11 +834,12 @@ function changesBody(page, pages, nowMs) {
   const today = page.to_day;
   const chips = [['', 'All', page.counts.all], ['lever', 'Lever', page.counts.lever], ['pr', 'PR', page.counts.pr], ['settings', 'Settings', page.counts.settings], ['claude', 'Claude version', page.counts.claude]]
     .filter(([k, , n]) => k === '' || n).map(([k, l, n], i) => `<button type="button" data-pick-kind="${k}" aria-pressed="${i === 0}">${l}${k ? ` <span class="c">${n}</span>` : ''}</button>`).join('');
-  const range = `${dayLabel(page.from_day)} to ${dayLabel(page.to_day)}`;
+  // A busy week split across pages (changes-slices.mjs PAGE_ENTRIES) names which part this page is.
+  const range = `${dayLabel(page.from_day)} to ${dayLabel(page.to_day)}${page.parts > 1 ? `, part ${page.part} of ${page.parts}` : ''}`;
   const head = `<div class="thead"><div class="seg" role="group" aria-label="Kind of change">${chips}</div><label class="chk"><input type="checkbox" data-only-ba> Only changes with a before-and-after</label><span class="note end">${plural(page.counts.all, 'change')} · ${esc(range)} · newest first</span></div>`
     + '<p class="note">A before-and-after is not a test: other changes landed in the same days.</p>';
   const days = page.days.map((d) => {
-    const label = d.day === today && page.page === 1 ? `Today, ${dayLabel(d.day)}` : dayLong(d.day);
+    const label = d.day === today && (page.week ?? page.page) === 1 ? `Today, ${dayLabel(d.day)}` : dayLong(d.day);
     const many = d.entries.length > SHOWN_PER_DAY;
     const prs = d.counts?.pr ?? 0;
     const sub = many ? ` <span class="note">· ${d.entries.length} changes${prs ? `, ${prs} of them PRs` : ''}</span>` : '';
@@ -1247,7 +1248,7 @@ ${body}
 
 // Every page for a view model, aged as of `now` (the build's own time unless given), by file name:
 // index.html, levers.html, lever-<name>.html for each lever, trends.html, changes.html and
-// changes-<n>.html for each older week. Each page is rendered from its own slice.
+// changes-<n>.html for each older page. Each page is rendered from its own slice.
 export function renderPages(view, { now = Date.parse(view.generated_at) } = {}) {
   const built = Number.isNaN(Date.parse(view.generated_at)) ? now : Date.parse(view.generated_at);
   const ov = overviewSlice(view);

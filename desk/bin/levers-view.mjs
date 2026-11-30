@@ -994,7 +994,7 @@ export function writePages(dir, pages) {
 }
 
 // Renders the Levers pages from the view.json in `dir` beside it: index.html (the Overview), levers.html,
-// a lever-<name>.html per lever, trends.html and changes.html with changes-<n>.html for older weeks.
+// a lever-<name>.html per lever, trends.html and changes.html with changes-<n>.html for older pages.
 // -> { file (index.html), files, view }
 export function render({ dir = leversDir() } = {}) {
   const src = join(dir, 'view.json');
