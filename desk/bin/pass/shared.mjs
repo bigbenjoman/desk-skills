@@ -5,6 +5,7 @@ import { isNone, CONFIG_ROWS } from '../desk-env.mjs';
 import { resetText, limitName } from '../usage-limit.mjs';
 import { HANDOFF_STAGES } from '../handoff.mjs';
 import { FOLLOW_ON_MAX } from '../harvest.mjs';
+import { FINISHED } from '../queue-states.mjs';
 import { ownedIds } from '../spine-check.mjs';
 import { evaluateGate, stateFailing, loginIn } from '../gate.mjs';
 import { LIVE_READ_FORMS } from '../config-schema.mjs';
@@ -313,6 +314,59 @@ export const placedFront = (t) => !!t?.placed && readyToStart(t) && !toHandoff(t
 // What spawn eligibility (pass/eligibility.mjs) reads off a ticket's own record before its collision
 // check: triaged, with no open question and no blocker cycle to settle.
 export const readyToStart = (t) => t?.state === 'triaged' && (t.open_questions ?? 0) === 0 && keysOf(t.cycle_link).length === 0;
+// A new start moved to the front of the spawn order: queue.mjs front, or a requeue, marks it `fronted`
+// until it starts (queue-writer.mjs toFront), and nothing of its own record holds it. A person's placing
+// alone (`move`, `order --placed`) does not mark it, as that can put a ticket anywhere in the order.
+const frontedStart = (t) => !!t?.fronted && placedFront({ ...t, placed: true });
+// A fronted start held for a free local slot at this many passes in a row (its `front_waits`) goes ahead
+// of every pending resume and handoff from the next pass, which wait a pass with their worktrees kept:
+// else resumes that take every freed slot in turn starve it.
+export const FRONT_WAITS_FIRST = 2;
+export const frontFirst = (t) => frontedStart(t) && (Number(t.front_waits) || 0) >= FRONT_WAITS_FIRST;
+// What a pass writes of a fronted start's waits, once its spawn loop is done: `started` its worker runs,
+// `tried` the loop picked it to start, `slotHeld` it was held for a free local slot, `everyHeld` a hold
+// on every spawn held the pass. A start, or a ticket running or finished, clears the mark and the count;
+// a slot hold adds one; a start the loop tried and could not make (a preflight refused, its memory share
+// refused) and a pass that held every spawn leave it; any other pass starts the count again, as does a
+// park or a question. -> { sets, waits } where `waits` is the new count of a slot hold, else null.
+export function frontWaitsAfter(t, { started = false, tried = false, slotHeld = false, everyHeld = false } = {}) {
+  if (!t?.fronted && t?.front_waits == null) return { sets: [], waits: null };
+  if (started || t.state === 'running' || FINISHED.includes(t.state)) return { sets: ['fronted=null', 'front_waits=null'], waits: null };
+  const again = t.front_waits != null ? ['front_waits=null'] : [];
+  if (!frontedStart(t)) return { sets: again, waits: null };
+  if (tried) return { sets: [], waits: null };
+  if (slotHeld) {
+    const waits = (Number(t.front_waits) || 0) + 1;
+    return { sets: [`front_waits=${waits}`], waits };
+  }
+  return { sets: everyHeld ? [] : again, waits: null };
+}
+// The writes and report lines a pass makes of its fronted starts once its spawn loop is done, over the
+// queue's `tickets` as the loop began: `spawnable` its candidates in order, `slotStopAt` where in them it
+// stopped for want of a local slot (null for none), `slotsHeld` whether that stop held them for slots
+// (every slot it took became a running worker), `everyHeld` a hold on every spawn, `running` the keys
+// running once it is done, `tried` those it picked to start, `holders` what fills the slots, as said.
+//   -> { writes: [{ key, sets }], lines }: one line for each fronted start held for a slot, with its count,
+//      and one for each that went ahead of pending resumes and handoffs and started, naming them.
+export function frontWaitsPass(tickets, { spawnable = [], slotStopAt = null, slotsHeld = false, everyHeld = false, running = new Set(), tried = new Set(), holders = '' }) {
+  const held = new Set(slotsHeld && !everyHeld && slotStopAt != null ? spawnable.slice(slotStopAt).map((t) => t.key) : []);
+  const behind = spawnable.filter((t) => (toResume(t) || toHandoff(t)) && !running.has(t.key)).map((t) => t.key);
+  const ahead = behind.length ? `the pending resume or handoff of ${behind.join(', ')}` : 'any pending resume or handoff';
+  const writes = [];
+  const lines = [];
+  for (const t of Object.values(tickets)) {
+    const started = running.has(t.key) && t.state !== 'running';
+    const { sets, waits } = frontWaitsAfter(t, { started, tried: tried.has(t.key), slotHeld: held.has(t.key), everyHeld });
+    if (sets.length) writes.push({ key: t.key, sets });
+    if (started && frontFirst(t) && behind.length) {
+      lines.push(`${t.key}: took a free local slot ahead of ${ahead} after ${t.front_waits} passes held at the front of the spawn order; they wait a pass with their worktrees kept`);
+    }
+    if (waits == null) continue;
+    const goes = `it takes the next free local slot ahead of ${ahead}`;
+    lines.push(`${t.key}: at the front of the spawn order, held for a free local slot ${waits} pass${waits === 1 ? '' : 'es'} in a row (${holders} hold the slots); ${waits >= FRONT_WAITS_FIRST ? goes : `from ${FRONT_WAITS_FIRST} in a row ${goes}`}`);
+  }
+  return { writes, lines };
+}
 // A ticket that can run in a cloud session: its triage record needs nothing this computer has (admission
 // writes cloud_ok; a ticket admitted before that carries location=cloud), no PR of its is read yet, and
 // it has not started on this computer (its work is then in a local worktree, and stays there). Where it
@@ -320,6 +374,23 @@ export const readyToStart = (t) => t?.state === 'triaged' && (t.open_questions ?
 // (pinnedLocal) is not, whatever triage's `runs:` said, until `location=auto` clears the pin.
 export const cloudAble = (t) => (t?.cloud_ok === true || t?.location === 'cloud') && !cloudPrHere(t)
   && !pinnedLocal(t) && t.cloud?.pr_at == null && t.result?.pr == null && t.start_place?.where !== 'local';
+// ---- trust pins ----
+// The reason a pin to this computer carries when it was made only because `login` (the one cloud
+// sessions start on) had not trusted this checkout: queue.mjs local <KEY> --reason login-trust:<name>.
+export const trustPinReason = (login) => (login?.name ? `login-trust:${login.name}` : null);
+// Not started: waiting or parked, with no session, no cloud record and no start placement (a requeued
+// ticket that ran before keeps its start_place, so it stays where it is).
+export const unstartedForPin = (t) => ['queued', 'triaged', 'parked'].includes(t?.state) && !t.session_id && !t.cloud && !t.start_place;
+// A pin the pass clears once `reason`'s login trusts the checkout.
+export const trustPinned = (t, reason) => !!reason && t?.pinned === reason && t.location === 'local' && unstartedForPin(t);
+// The guard on that clear (`set <KEY> location=auto pinned=null`), which queue-writer.mjs checks on
+// the ticket before the clear and again, with it applied, under the lock: before, the trust pin;
+// after, still unstarted with exactly the clear's own values (pinned null, no location). Another
+// writer's pin since keeps its own value through the merge (queue-store.mjs mergeFields), and fails
+// it: a pin with no reason leaves pinned absent, not null; another reason or location differs.
+export const trustPinClearHolds = (reason) => (t) => trustPinned(t, reason)
+  || (unstartedForPin(t) && t.pinned === null && t.location == null);
+
 // A ticket the spawn loop may start in a cloud session, taking one of §3b "Cloud sessions at once" and
 // no local slot: a resume or handoff of one runs here.
 export const startsInCloud = (t) => cloudAble(t) && !toResume(t) && !toHandoff(t);
