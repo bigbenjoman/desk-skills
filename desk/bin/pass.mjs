@@ -648,7 +648,10 @@ import {
   queueCommand,
   refusedLine,
 } from './pass/ctx.mjs';
-import { decideDeadlines } from './pass/deadlines.mjs';
+import {
+  decideDeadlines,
+  mergeRecheck,
+} from './pass/deadlines.mjs';
 import {
   PACE_HELD,
   decideEligibility,
@@ -9426,14 +9429,29 @@ const handoffHoldOf = (key) => (held === PACE_HELD && spawnable.some((r) => r.ke
     : USAGE_HOLD || usageStop ? 'a usage limit holds every spawn and resume'
     : lowMemory || memStop ? 'available memory holds new workers'
     : handoffMemHeld.get(key) ?? (repoUnlocked ? repoLine : lockQueueHeld.includes(key) ? 'the test-lock queue holds it for the next pass' : null));
+// GitHub's mergeability answer for PR n read again now, { mergeable, mergeState }, or null where the
+// read fails: a mergeability wait about to be said, or said already, is read again first, as this
+// pass's read of the PR can be an UNKNOWN GitHub has answered since (pass/deadlines.mjs mergeRecheck).
+// Fresh, as the PR status step's read of the same fields is kept for the pass (PR_READS).
+function readMergeAnswer(n) {
+  let v;
+  try { v = JSON.parse(sh('gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'mergeable,mergeStateStatus'], { tolerant: true, fresh: true, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return null; }
+  return v && typeof v === 'object' ? { mergeable: v.mergeable ?? null, mergeState: v.mergeStateStatus ?? null } : null;
+}
 runPhase({
   name: 'deadlines',
   snapshot: () => {
     const tickets = queue().tickets;
+    const mergeAnswers = {};
+    for (const t of Object.values(tickets)) {
+      const n = mergeRecheck(t, PASS_AT);
+      const answer = n == null ? null : readMergeAnswer(n);
+      if (answer) mergeAnswers[t.key] = answer;
+    }
     const pending = Object.values(tickets).filter((t) => t.state === 'triaged' && toHandoff(t));
     const collisionHeld = Object.fromEntries(pending.map((t) => [t.key, collisionHolds(t)]).filter(([, c]) => c));
     const handoffHolds = Object.fromEntries(pending.map((t) => [t.key, handoffHoldOf(t.key)]).filter(([, why]) => why));
-    return { tickets, at: PASS_AT, dry: DRY, slotHeld: SLOT_HELD, collisionHeld, handoffRequeue: HANDOFF_REQUEUE, handoffHolds };
+    return { tickets, at: PASS_AT, dry: DRY, slotHeld: SLOT_HELD, collisionHeld, handoffRequeue: HANDOFF_REQUEUE, handoffHolds, mergeAnswers };
   },
   decide: decideDeadlines,
   handlers: {
