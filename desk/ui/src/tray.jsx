@@ -10,7 +10,7 @@ import { Icon } from './icons.jsx';
 import { ageTone, brokenFirst, hoursOf, waitedText } from './inbox.jsx';
 import { kept } from './kept.js';
 import { CACHE, SNAPSHOT } from './snapshot.js';
-import { Button, clock } from './system.jsx';
+import { Button, clock, dayTime } from './system.jsx';
 import { plural } from './words.js';
 
 export const TOP = 3;
@@ -19,8 +19,6 @@ export const OFFLINE_SINCE = 'desk:offline-since';
 
 // Where a row and Answer next open Desk's window: that item in the Inbox.
 export const itemRoute = (item) => `/inbox/${encodeURIComponent(item.id)}`;
-// A time as a weekday and a clock, Tue 08:00.
-const dayTime = (ms) => `${new Date(ms).toLocaleDateString('en-GB', { weekday: 'short' })} ${clock(ms)}`;
 
 // The first TOP items as the Inbox orders them.
 export const topItems = (items = []) => brokenFirst(items).slice(0, TOP);
