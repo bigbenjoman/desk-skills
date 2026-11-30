@@ -180,6 +180,17 @@ queue('studia__desk-skills', 3, { login_fallback: { ...switched, resets_at: at(2
 s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
 t('a moved repo whose default\'s 7-day limit lifts first goes back to the default at that reset',
   s.waiting, [{ email: 'ben@studia.example', name: 'personal', type: 'seven_day', at: at(27, 12, 0) * 1000, repos: [{ name: 'desk-skills', ready: 3 }], back: true, via: 'ben@personal.example' }]);
+// Another batch holding the default at its 5-hour limit, while the default's 7-day window is full until
+// later: at the 5-hour reset the moved repo's pass still finds the default full on its reading, so the
+// repo goes back only at the 7-day reset.
+queue('studia__studia-web', 0, { usage_hold: { type: 'five_hour', resets_at: at(26, 13, 10), login_dir: PERSONAL } });
+queue('studia__desk-skills', 3, { login_fallback: { ...switched, type: 'five_hour', resets_at: at(26, 13, 10) } });
+s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
+t('a held 5-hour limit on the default does not hide its full 7-day window: the moved repo goes back at the 7-day reset',
+  s.waiting.filter((w) => w.repos.some((r) => r.name === 'desk-skills')),
+  [{ email: 'ben@studia.example', name: 'personal', type: 'seven_day', at: at(27, 12, 0) * 1000, repos: [{ name: 'desk-skills', ready: 3 }], back: true, via: 'ben@personal.example' }]);
+rmSync(join(env.DESK_HOME, 'repos', 'studia__studia-web'), { recursive: true, force: true });
+queue('studia__desk-skills', 3, { login_fallback: { ...switched, resets_at: at(27, 12, 0) } });
 claudeReading('personal', [0.32, at(26, 13, 10)], [0.88, at(1 + 30, 8, 0)]);
 rmSync(join(env.DESK_USAGE_DIR, 'probe.spare.log'));
 // A switch made at the default's pacing headroom: the default has room, so no limit and why 'pace'.

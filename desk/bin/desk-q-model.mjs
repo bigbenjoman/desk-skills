@@ -5843,13 +5843,20 @@ export function subscriptionsJson(repos, { now = Date.now() } = {}) {
   // (fallback-login.mjs defaultFull, on the repo's own pacing row, judged at the lift as the pass judges
   // it, so a 7-day reading that resets then holds nothing) keeps new work on the fallback, so it waits on
   // the fallback.
+  // The default's limit lifts for a moved repo only once its pass finds it with room: a held limit (a
+  // batch's usage hold, which may be another repo's) can lift while the default's reading still has a
+  // window full, and that repo's pass, reading the default (fallback-login.mjs defaultFull), keeps its new
+  // work on the fallback until that window resets too. So the lift is that window's reset, where the
+  // reading has one full past the held limit's.
   const lifts = (l) => l.at ?? Infinity;
-  const paced = (r) => ((p) => p.hold && !p.bad)(usagePace({ setting: pacingSetting(repoConfigValue(r.slug, 'usage-pacing')), usage: def.reading?.seven_day ?? null, now: def.limit.at * 1000 }));
+  const defLift = def?.limit?.at == null ? def?.limit ?? null
+    : ((f) => (f ? { type: f.type, at: f.resetsAt } : def.limit))(fullWindow(def.reading, def.limit.at * 1000));
+  const paced = (r) => ((p) => p.hold && !p.bad)(usagePace({ setting: pacingSetting(repoConfigValue(r.slug, 'usage-pacing')), usage: def.reading?.seven_day ?? null, now: defLift.at * 1000 }));
   const waiting = waitingFor(u, runsOn, null).flatMap((w) => {
-    const back = w.x === fb && def?.limit && lifts(def.limit) < lifts(w.limit) ? w.repos.filter((r) => moved.has(r.slug) && !paced(r)) : [];
+    const back = w.x === fb && defLift && lifts(defLift) < lifts(w.limit) ? w.repos.filter((r) => moved.has(r.slug) && !paced(r)) : [];
     if (!back.length) return [entry(w)];
     const stay = w.repos.filter((r) => !back.includes(r));
-    return [...(stay.length ? [entry({ ...w, repos: stay })] : []), entry({ x: def, limit: def.limit, repos: back }, email(fb) ?? loginLabel(fb.login))];
+    return [...(stay.length ? [entry({ ...w, repos: stay })] : []), entry({ x: def, limit: defLift, repos: back }, email(fb) ?? loginLabel(fb.login))];
   }).sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
   return {
     claude: u.claude.map(sub),
