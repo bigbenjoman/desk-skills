@@ -230,6 +230,7 @@ import {
   saidDone,
   tailText,
 } from './harvest.mjs';
+import { failingChecks } from './health.mjs';
 import {
   agentVersion,
   lockVersion,
@@ -306,6 +307,7 @@ import {
   unpushedIn,
 } from './pass/shared.mjs';
 import {
+  PERSON_OFF,
   modeHolds,
   modeLine as personModeLine,
   personUseRows,
@@ -2796,7 +2798,8 @@ function lastPass(r, now) {
   if (supervisorOff(r)) return [`✕ supervisor off${age == null ? '' : ` · ${since(age)}`}`, FAIL];
   if (r.live && r.stall?.sessionToo) return ['▲ supervisor + session', WARN];
   const stuck = (r.batches ?? [r]).filter((b) => b.live && b.stall?.noProgress != null && !throttleOf(b));
-  if (r.live && stuck.length) return [`▲ no progress ${since(Math.max(...stuck.map((b) => b.stall.noProgress)))}`, WARN];
+  // Held only by the person using this computer, it says so rather than "no progress".
+  if (r.live && stuck.length) return [`▲ ${stuck.every(personHoldOf) ? 'person-use' : 'no progress'} ${since(Math.max(...stuck.map((b) => b.stall.noProgress)))}`, WARN];
   if (r.live && r.stall?.idle) return [`● idle${r.stall.idle.since == null ? '' : ` since ${calendarDays(r.stall.idle.since, now) === 0 ? clock(r.stall.idle.since) : when(r.stall.idle.since, now)}`}`, GREY];
   if (r.live) return [`${handsOver(r) ? '▲' : '●'} ${r.run?.by ?? 'session'} · ${ago(age)}`, handsOver(r) ? WARN : STATE_SGR.running];
   if (r.last == null) return ['■ never', WARN];
@@ -2892,14 +2895,16 @@ const LEVERS_ARROW = ' ↗';
 const agoShort = (ms) => { const m = Math.floor(ms / 60000); return m < 60 ? `${m}m` : m < 48 * 60 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
 // What stops the page updating, in words: build.json's failure, else a page built with a broken line.
 const leversFault = (p) => p.failed?.where ?? (p.view?.line?.state === 'broken' ? whereOf(p.view.line.error, p.view.repos) : null);
-function leversLine(p, now, width = null) {
+// With `personHeld` (a shown repo's passes run but the person using this computer holds them), a stale
+// page says nothing of the supervisor: the passes show it running, and the repo's note says what holds it.
+function leversLine(p, now, width = null, { personHeld: held = false } = {}) {
   const link = (text) => [BAR, [`${text}${LEVERS_ARROW}`, UNDERLINE]];
   const fig = (label, n) => [[label, GREY], [String(n), BOLD]];
   const fault = leversFault(p);
   let segs;
   if (fault) segs = [["● Levers couldn't update", HUE.red], BAR, [fault, GREY], ...link(p.page ? 'Open the last good page' : 'Try again')];
   else if (!p.page) segs = [['○ Levers page not built yet', GREY], ...link('Build and open')];
-  else if (p.stale) segs = [[`● Levers page built ${agoShort(Math.max(0, now - p.builtAt))} ago`, WARN], BAR, ['the supervisor may be stopped', GREY], ...link('Rebuild and open')];
+  else if (p.stale) segs = [[`● Levers page built ${agoShort(Math.max(0, now - p.builtAt))} ago`, WARN], ...(held ? [] : [BAR, ['the supervisor may be stopped', GREY]]), ...link('Rebuild and open')];
   else {
     const l = p.view.line;
     const needs = l.needs_you ? [[' · ', GREY], [`${l.needs_you} need${l.needs_you === 1 ? 's' : ''} you`, YOU_BOLD]] : [];
@@ -2922,8 +2927,8 @@ function leversLine(p, now, width = null) {
   return { ...segLine(fitRuns(segs, width)), link: 'levers' };
 }
 // The Levers line as plain text, less its arrow.
-/** @type {(p: any, now: number) => string} */
-const leversText = (p, now) => leversLine(p, now).line.replace(new RegExp(`${LEVERS_ARROW}$`), '');
+/** @type {(p: any, now: number, opts?: { personHeld?: boolean }) => string} */
+const leversText = (p, now, opts) => leversLine(p, now, null, opts).line.replace(new RegExp(`${LEVERS_ARROW}$`), '');
 
 // What opening the page says, once any rebuild has ended: `p` as it is now, `before` the page's build
 // time before the rebuild (undefined when none ran). Opens the page where there is one.
@@ -3570,10 +3575,18 @@ const tildeOf = (s) => { const h = process.env.HOME || homedir(); return String(
 // batches, one repo's held for the same reason, and a fix to run names each of them.
 //   -> { what, grey, then }
 const NOTHING = 'Nothing to do: new workers start as running ones finish.';
-function holdCopy(h, g) {
+function holdCopy(h, g, now = Date.now()) {
   const r = g[0], each = (f) => g.map(f).join(', then ');
   const gb = (v) => (Number.isFinite(v) ? `${Math.round(v * 10) / 10} GB` : null);
   switch (h?.cause) {
+    // The person is using this computer (person-use.mjs): it lifts once they step away, or at once with
+    // the row off, so it is grey with that command in it.
+    case 'person': {
+      const n = h.numbers ?? {}, at = timeOf(n.since);
+      const held = at == null ? '' : ` since ${clock(at)} (${since(Math.max(0, now - at))})`;
+      return { what: `you're using this computer${held}, so its local cap is ${n.floor ?? 1} and this batch's local workers fill it.`, grey: true,
+        then: `Workers start once you step away. To start them now, run: ${PERSON_OFF}` };
+    }
     case 'machine': return { what: 'every worker this computer allows is running.', grey: true, then: NOTHING };
     case 'repo-cap': return { what: 'this repo is running as many workers as its cap allows.', grey: true, then: NOTHING };
     case 'memory': {
@@ -3619,6 +3632,10 @@ const holderItems = (h) => (h?.holders ?? []).map((x) => `${x.repo ? `${String(x
 // The test lock is the one hold every repo's passes share: a batch's pass held by it, as its record's
 // structured hold says, or null.
 const throttleOf = (r) => ((h) => (h?.cause === 'test-lock' && h.scope === 'machine' ? h : null))(r.stall?.hold);
+// A batch's last pass held by the person using this computer (pass/report.mjs holdOf), and a repo whose
+// live passes one of its batches' are.
+const personHoldOf = (b) => b.stall?.hold?.cause === 'person';
+const personHeld = (r) => !r.error && !!r.live && (r.batches ?? [r]).some((b) => b.live && personHoldOf(b));
 // The test-lock note's mark, which each WAIT cell it explains carries too.
 const THROTTLE_MARK = '⧗';
 // A hold note's hide key: its cause and scope, so holders and queue counts moving on keep it hidden.
@@ -3631,7 +3648,7 @@ const structured = (h) => !!(h?.cause && h.scope);
 // of those: every such batch, whatever its repo, is one grey note, `shared`, and `marked` holds the
 // slugs of the repos it names. Each note says what holdCopy says of its hold.
 //   -> { notes: Map(batch -> { text, grey, fix, hide }), shared, marked }
-function quietNotes(shown) {
+function quietNotes(shown, now = Date.now()) {
   const groups = new Map(), throttled = [];
   for (const r of shown) {
     if (r.stall?.noProgress == null || usageHoldOf(r)) continue;
@@ -3647,7 +3664,7 @@ function quietNotes(shown) {
     // stalling for another reason adds those, and must not show a hidden note again. A hold on a batch
     // (its base) is that batch's, so its key names the batches it holds whatever the text says.
     const hide = !structured(h) ? null : h.scope === 'batch' ? `${andList(g.map(batchName))} ${holdHide(h)}` : holdHide(h);
-    const c = holdCopy(structured(h) ? h : null, g);
+    const c = holdCopy(structured(h) ? h : null, g, now);
     const quiet = `${named}nothing started or merged for ${since(Math.min(...g.map((r) => r.stall.noProgress)))}`;
     const text = `${quiet}${c.what ? `: ${c.what}` : '.'} ${c.grey ? c.then : ''}`.trimEnd();
     return [g[0], { text: c.grey ? text : `${text} `, grey: c.grey, fix: c.grey ? null : c.then, hide, detail: [...new Set(g.flatMap((r) => holdDetail(r.stall)))] }];
@@ -3769,7 +3786,7 @@ function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
     // A pass with no ticket to start records no structured hold, so the fix's own reason, where it is
     // such a hold's words, is read as that hold.
     const spawnHold = (x) => (structured(x) && SPAWN_HOLDS.has(x.cause) ? x : null);
-    const h = ((x) => (x ? holdCopy(x, [r]) : null))(spawnHold(s.hold) ?? (/^memory( harm)?:/.test(why) ? null : spawnHold(heldHoldOf(why))));
+    const h = ((x) => (x ? holdCopy(x, [r], now) : null))(spawnHold(s.hold) ?? (/^memory( harm)?:/.test(why) ? null : spawnHold(heldHoldOf(why))));
     // Below START_TRIES_MAX failed starts the pass tries again by itself; from it, the fix is the person's.
     if ((bs.failed ?? 0) >= START_TRIES_MAX) out.push(note(`${what}: its worker failed to start. `, 'Run /desk-needs-you in a Claude session.'));
     else if (/^no Claude login/.test(why)) out.push(note(`${what}: no signed-in Claude login may start it. `, 'Press 6 to switch subscription.'));
@@ -4012,13 +4029,13 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   // RUNS ON's cell, empty while the column is not shown.
   const runs = (r) => (!lay.runsW ? ['', null] : ((t) => [pad(t, lay.runsW), t === '—' ? GREY : null])(runsOn(r.slug)));
   const head = [
-    ...overviewHead(repos, shown, { now, solid: interactive && !process.env.NO_COLOR, avail, cap, gate, perWorker, pinUsage, levers: leversLine(pageState({ now }), now, width), count: needOf }),
+    ...overviewHead(repos, shown, { now, solid: interactive && !process.env.NO_COLOR, avail, cap, gate, perWorker, pinUsage, levers: leversLine(pageState({ now }), now, width, { personHeld: shown.some(personHeld) }), count: needOf }),
     '',
     bold(cutLine([`  ${pad('REPO', w)}`, lay.runsW ? pad('RUNS ON', lay.runsW) : '', pad('LAST PASS', lay.lastW), ...lay.cols.map(([h, , cw]) => rpad(h, cw)), `  ${pad('ALL DONE BY', lay.qdW)}`, '  WORKERS'], width)),
   ];
   const rows = [], foot = [];
   const row = (r, line) => rows.push({ id: r.id, line, open: { kind: 'repo', slug: r.id } });
-  const readable = shown.filter((r) => !r.error), quiet = quietNotes(readable), old = oldCodeNotes(readable);
+  const readable = shown.filter((r) => !r.error), quiet = quietNotes(readable, now), old = oldCodeNotes(readable);
   // The test-lock note's mark shows only while the note does: hidden with h, nothing would explain it.
   const marks = quiet.shared && !hidden?.has(noteKey(quiet.shared));
   for (const r of list) {
@@ -4928,10 +4945,12 @@ export function stateKey(ks, width, { personMerges = false } = {}) {
   return keyLine(keyLabels(ks).map((k) => [[LABEL[k], STATE_SGR[k]], [`: ${k === 'merging' && personMerges ? MERGING_HELD : MEANS[k]}`, GREY]]), width);
 }
 
-// The person using this computer (personMode): the local cap it dropped to, and cloud first.
+// The person using this computer (personMode): the local cap it dropped to, and cloud first while
+// cloud-able tickets wait to start.
 const personHead = (r) => {
   const p = personMode(r);
-  return p ? [`${personModeLine(p.floor ?? 1)}${p.since ? ` · since ${p.since.slice(11, 16)}` : ''}`] : [];
+  const cloud = (r.batches ?? [r]).some((b) => (b.rows ?? []).some((x) => ['ready', 'queued'].includes(x.k) && startsInCloud(x.t)));
+  return p ? [`${personModeLine(p.floor ?? 1, { cloud })}${p.since ? ` · since ${p.since.slice(11, 16)}` : ''}`] : [];
 };
 
 // The worker cap's last change from measured data (worker-cap.mjs), with its figures and when it was
@@ -5591,7 +5610,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
  */
 /** @typedef {{ utilization: number, resetsAt: number }} UsageWindow */
 /** @typedef {{ five_hour: UsageWindow | null, seven_day: UsageWindow | null, at: number | null, none: string[] }} UsageReading */
-/** @typedef {{ reading: UsageReading, running: number, held: boolean, held_by: string[] }} UsageFigures */
+/** @typedef {{ reading: UsageReading, running: number, held: boolean, held_by: string[], pct: { five_hour: number | null, seven_day: number | null } | null }} UsageFigures */
 /** @typedef {{ id: string, slug: string, name: string }} RepoIdentity */
 /**
  * A repo row (repoRow) as homeJson and repoFigures read it: only the fields their JSON copies, so a
@@ -5620,6 +5639,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
  * @typedef {JsonEnvelope<'home', { queues: QueueAge[], usage: InputAge, levers: InputAge, memory: InputAge }> & {
  *   needs_you: { count: number, put_off: number, after_merge: number, oldest_at: string | null },
  *   machine: { running: number, cap: number | null, room: number, avail_gib: number },
+ *   health: { failing: string[] },
  *   levers: LeversFigures, usage: UsageFigures, repos: (RepoFigures | RepoFault)[], no_batch: string[] }} HomeView
  */
 /**
@@ -5734,17 +5754,31 @@ export function jiraBrowseOf(slug) {
 }
 
 // The Levers line's figures: `state` is the line's (`fault`, `unbuilt`, `stale`, else the view's own),
-// `figures` the view.json line it reads, `text` the line as home shows it.
+// `figures` the view.json line it reads, `text` the line as home shows it (`opts` as leversLine's).
 /** @returns {LeversFigures} */
-export function leversJson(p, now) {
+export function leversJson(p, now, opts) {
   const fault = leversFault(p);
   const state = fault ? 'fault' : !p.page ? 'unbuilt' : p.stale ? 'stale' : p.view.line.state;
-  return { state, text: leversText(p, now), fault: fault ?? null,
+  return { state, text: leversText(p, now, opts), fault: fault ?? null,
     page: p.page ? p.file : null, built: inputAge(p.builtAt, now), figures: p.view?.line ?? null };
 }
 
-/** @type {(u: ReturnType<typeof usageOf>) => UsageFigures} */
-const usageJson = (u) => ({ reading: u.reading, running: u.running, held: u.held, held_by: u.heldBy });
+// The health watchdog's checks failing in any shown batch, by id, as each batch's last health run
+// recorded them.
+/** @type {(list: any[]) => { failing: string[] }} */
+function healthJson(list) {
+  const failing = new Set(list.flatMap((r) => r.batches ?? [r]).filter((b) => b.stateDir).flatMap((b) => failingChecks(b.stateDir)));
+  return { failing: [...failing].sort() };
+}
+
+// `pct`: each window's use at `now`, null for one the reading has none of, and null with no reading.
+/** @type {(u: ReturnType<typeof usageOf>, now: number) => UsageFigures} */
+const usageJson = (u, now) => {
+  const r = u.reading;
+  const pct = r?.at == null ? null : { five_hour: null, seven_day: null };
+  for (const k of pct ? Object.keys(pct) : []) if (r[k] && !r.none?.includes(k)) pct[k] = windowUse(r[k], now).pct;
+  return { reading: r, running: u.running, held: u.held, held_by: u.heldBy, pct };
+};
 
 /**
  * @param {Batch[]} repos
@@ -5769,8 +5803,9 @@ export function homeJson(repos, { all = false, now = Date.now(), avail = availab
       const w = weightedRoom(headroom({ running, cap, avail, gate, perWorker }), mem);
       return { running, cap: cap ?? null, room: w.room, avail_gib: avail, ...(mem ? { gb_used: mem.used, gb_ceiling: mem.ceiling, room_light: w.light } : {}) };
     })(),
-    levers: leversJson(levers, now),
-    usage: usageJson(usage),
+    health: healthJson(ok),
+    levers: leversJson(levers, now, { personHeld: shown.some(personHeld) }),
+    usage: usageJson(usage, now),
     repos: list.map((r) => repoFigures(r, needs.get(r), now, checkin)),
     no_batch: none.map((r) => r.name),
   }, parts);
@@ -5792,7 +5827,7 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false } = {}) {
     tickets.push({ key: row.id, group, state: x?.k ?? null, pos: x?.pos ?? null, placed: !!x?.t.placed, lane: x ? rowLane(x.b ?? r, x.t) : null, pr: pr?.number ?? null, pr_url: pr?.url ?? null, line: row.line });
   }
   const repo = r.error || !r.q ? { id: r.id, slug: r.slug, name: r.name, error: r.error ?? null } : repoFigures(r, needsCount(r), now, checkin);
-  return envelope('repo', now, { queues: queueAges([r], now), usage: inputAge(usage.reading?.at, now) }, { repo, tickets, usage: usageJson(usage) }, parts);
+  return envelope('repo', now, { queues: queueAges([r], now), usage: inputAge(usage.reading?.at, now) }, { repo, tickets, usage: usageJson(usage, now) }, parts);
 }
 
 // What the desk app's Queue reads (desk-ui GET /api/repos/<id>): the repo's or batch's home figures, who

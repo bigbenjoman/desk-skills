@@ -317,6 +317,23 @@ check "DS-398 AC4 a symlinked --wt: git -C by the link or the real path" '[ $rc 
 triage
 check "triage's allow-list is unchanged: no echo or printf"   'no "echo x" "printf %s x"'
 check "AC10 triage: the token is not readable either"      '[ $rc -eq 0 ] && no "cat $CREDS/atlassian-token" "cat \${HOME}/.config/desk/repos/acme__widgets/x" && [ "$(readable "$CREDS/atlassian-token")" = refused ]'
+check "DS-1179 AC2 triage: the main checkout's .env is not readable" '[ "$(readable "$T/repo/.env")" = refused ] && no "cat $T/repo/.env" "grep -c KEY= $T/repo/.env"'
+check "DS-1179 AC2 triage: no shell read that names no env file reaches one, and git reads tracked files only" \
+  'no "grep -rn KEY ." "rg KEY" "cat .e*" "head -5 .e?v" "tail .e*" "jq . .e*" "cut -c1- .e*" "diff .e* /dev/null" "file -f .e*" "wc --files0-from .e*" "du --files0-from .e*" "ls .e*" \
+     "git grep --untracked KEY" "git grep --u KEY" "git grep --no-exclude-standard --untracked KEY" "git grep --no-i KEY -- .env" "git diff /dev/null .env" "git diff --stat /dev/null .e*" "git diff ~/x .env" "git diff ../x .env" "git diff .env ../x" \
+     "git blame --contents .env a.txt" "git blame --con .env a.txt" "git blame -S .env a.txt" "git blame --ignore-revs-file .env a.txt" "git cat-file --batch-check < .env" \
+     "desk-jira md2wiki .env" "desk-jira lint .env" \
+   && ok "git grep -n KEY" "git show HEAD:a.txt" "git diff origin/main...HEAD -- a.txt" "git diff HEAD~1" "desk-jira get DS-1"'
+unreadable(){ local f; for f in "$@"; do [ "$(readable "$f")" = refused ] || { out="readable: $f"; return 1; }; done; }
+settings '`bash tests/run.sh`' '| Env files | `.env` `config/app.secrets` |'
+check "DS-1179 AC2 the .env files in the worktree and main checkout are refused to the Read tool (by this suite's matcher)" \
+  'unreadable "$T/repo/.env" "$T/repo/.env.local" "$T/repo/apps/web/.env.local" "$T/repo/apps/web/.env.development.local" "$T/repo/.env.production" "$T/repo/config/app.secrets"'
+check "DS-1179 AC2 an env file anywhere else is denied to the Read tool" 'grep -qF "\"Read(//**/.env)\"" "$T/ws.json" && grep -qF "\"Read(//**/.env.*.local)\"" "$T/ws.json"'
+check "DS-1179 AC2 an example env file stays readable"     '[ "$(readable "$T/repo/.env.example")" = allow ]'
+check "DS-1179 AC2 the read commands are refused an argument naming an env file (by this suite's matcher)" \
+  'no "cat .env" "cat $T/repo/.env" "grep -c PATRICK_AI_GATEWAY_API_KEY=. $T/repo/.env" "grep -o ^[A-Z_]*= .env" "rg KEY apps/web/.env.local" "head -5 ./.env" "cat \".env\"" "tail config/app.secrets" "rg --file=.env x"'
+check "DS-1179 AC2 git diff --no-index, which prints any file, is refused" 'no "git diff --no-index .env /dev/null" "git diff --stat --no-index a b"'
+check "DS-1179 AC2 code that names process.env is still searchable" 'ok "grep -rn process.env src" "rg process.env.FOO src/a.ts" "cat src/env.ts"'
 settings '`bash tests/run.sh`' '' "$(perm3 yes)"
 check "AC6 jira-transition yes: both allowed"             'ok "desk-jira transitions DS-1" "desk-jira transition DS-1 Done"'
 check "jira-create unset: create and create-batch refused" 'no "desk-jira create Story s b.md" "desk-jira create-batch t.tsv"'

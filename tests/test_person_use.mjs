@@ -1,14 +1,15 @@
 // suite: person in use (the rows and their defaults, input idle time per OS, what processes other than desk's hold, the mode switching on and off, placement at start)
 // layer: L1
-// covers: desk/bin/person-use.mjs desk/bin/machine.mjs desk/bin/pass/shared.mjs
+// covers: desk/bin/person-use.mjs desk/bin/machine.mjs desk/bin/pass/shared.mjs desk/bin/pass/report.mjs
 // person-use.mjs on fixture `ps` output and a fixed clock; the machine profile's row checks; the
-// placement rule by itself (desk-q's line and place are in test_desk_q_eta.mjs, the pass's in
-// test_pass_spawns.sh).
+// placement rule by itself, and the pass's hold it records (desk-q's line and place are in
+// test_desk_q_eta.mjs, the pass's in test_pass_spawns.sh).
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { personUseRows, parsePs, othersHold, overThreshold, nextMode, modeHolds, readProcs, modeLine, parseIdle, idleSources, readIdle, sampleBaseline, baselineOf, baselineFormulaLine } from '../desk/bin/person-use.mjs';
 import { benchSettingError, benchWhy } from '../desk/bin/machine.mjs';
 import { placeAtStart, cloudAble, startsInCloud, fromCloudPr } from '../desk/bin/pass/shared.mjs';
+import { heldText, holdOf } from '../desk/bin/pass/report.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -165,6 +166,27 @@ const PS = [
   t('issue-1587 AC1 local-only: a local slot or a wait for one', [placeAtStart({ able: false, cloudRoom: true, localRoom: true }).where, placeAtStart({ able: false, cloudRoom: true, localRoom: false }).full], ['local', 'local']);
 }
 
+t('issue-1587 AC4 / DS-1064 AC4 the mode line, with cloud-able tickets waiting', modeLine(1, { cloud: true }), 'you\'re using this computer: local cap 1, cloud first');
+t('DS-1064 AC3 with none waiting, it does not say cloud first', modeLine(1), 'you\'re using this computer: local cap 1');
+{
+  // The pass's hold once the batch's own local workers fill the floor while it still had ticket slots.
+  const s = (person, more = {}) => ({ spawned: 0, eligible: 1, machine: { room: 1 }, repo: { room: 1 }, concurrency: 3, person, ...more });
+  const held = holdOf(s({ floor: 1, used: 1, since: '2026-11-28T08:00:00.000Z', slots: 2 }));
+  t('DS-1064 AC1 the pass records the person using this computer as the hold, since when, and the command that lifts it',
+    [held?.cause, held?.scope, held?.numbers, held?.action?.cmd, heldText(held)],
+    ['person', 'batch', { floor: 1, used: 1, since: '2026-11-28T08:00:00.000Z' }, 'desk-env machine set person-use=off',
+      'you\'re using this computer: its local cap of 1 is held by this batch\'s 1 local worker(s)']);
+  t('DS-1064 not with room under the floor, nor with the mode off', [holdOf(s({ floor: 2, used: 1, slots: 2 })), holdOf(s(null))], [null, null]);
+  // Turning the mode off would start nothing here, so the hold that binds is said instead.
+  t('DS-1064 not with no ticket slot left before the floor, and not over a full machine or repo cap',
+    [holdOf(s({ floor: 1, used: 3, slots: 0 })), holdOf(s({ floor: 1, used: 1, slots: 2 }, { machine: { room: 0, line: 'm' } }))?.cause,
+      holdOf(s({ floor: 1, used: 1, slots: 2 }, { repo: { room: 0, line: 'r' } }))?.cause].map(String), ['null', 'machine', 'repo-cap']);
+  // An audit counts toward the floor but not the batch's own count (as does a borrowed slot over it): the
+  // slots the pass gave decide, not the worker count.
+  t('DS-1064 a worker count of 2 with a ticket and an audit running and a slot left: still the person hold',
+    holdOf(s({ floor: 1, used: 2, slots: 1 }, { concurrency: 2 }))?.cause, 'person');
+}
+
 // DS-1063 person-use-max-h: past it, the mode stays on from its `since` but is lifted, so the cap returns.
 {
   const rows = (o = {}) => personUseRows((k) => ({ 'person-use': 'on', ...o })[k] ?? null);
@@ -183,8 +205,6 @@ const PS = [
   const away = nextMode(past, null, rows(), at(2.2), 600);
   t('DS-1063 once the mode goes off, the lift goes with it, and the next on starts the count again', [away.on, away.lifted, nextMode(away, null, rows(), at(2.3), 10).lifted], [false, false, false]);
 }
-
-t('issue-1587 AC4 the mode line', modeLine(1), 'you\'re using this computer: local cap 1, cloud first');
 
 // DS-1062 measuring the baseline: readings on a fake clock, input seen part way, no idle time.
 {

@@ -161,10 +161,12 @@ const messageOf = (stdout) => {
 const recordLines = (stdout) => String(stdout ?? '').split('\n').filter((l) => l && !l.startsWith('MESSAGE ')).join('\n');
 
 // How long an item has waited, and whether that is past 3 days (amber) or 7 (red).
-const hoursOf = (item) => (item.since ? (Date.now() - Date.parse(item.since)) / 3_600_000 : (item.waited_s ?? 0) / 3600);
+export const hoursOf = (item) => (item.since ? (Date.now() - Date.parse(item.since)) / 3_600_000 : (item.waited_s ?? 0) / 3600);
 const oldestOf = (items) => items.reduce((a, b) => (hoursOf(b) > hoursOf(a) ? b : a));
-const ageTone = (h) => (h >= 7 * 24 ? 'text-fail' : h >= 3 * 24 ? 'text-needs' : 'text-muted-fg');
-const waitedText = (item) => (item.since ? waited(item.since) : item.waited_s != null ? waited(new Date(Date.now() - item.waited_s * 1000).toISOString()) : '');
+export const ageTone = (h) => (h >= 7 * 24 ? 'text-fail' : h >= 3 * 24 ? 'text-needs' : 'text-muted-fg');
+export const waitedText = (item) => (item.since ? waited(item.since) : item.waited_s != null ? waited(new Date(Date.now() - item.waited_s * 1000).toISOString()) : '');
+// The Inbox's order: production broken first, then the list's own.
+export const brokenFirst = (items) => [...items.filter((i) => i.production_broken), ...items.filter((i) => !i.production_broken)];
 
 // A repo's snapshot row, by the name needs-you gives it.
 const repoOf = (snapshot, name) => (snapshot?.repos ?? []).find((r) => r.name === name) ?? null;
@@ -962,8 +964,9 @@ async function resultOf(r) {
 }
 
 // `get` is the window's fetch, `snapshot` the live one: a change to its needs-you figures reads the list
-// again. `go` opens another screen, and `path` is the route it was opened on.
-export function Inbox({ get, snapshot, go, path }) {
+// again. `go` opens another screen, and `path` is the route it was opened on: /inbox/<item id>
+// (Desk.app's popover) opens that item.
+export function Inbox({ get, snapshot, go, path = '/inbox' }) {
   const [data, setData] = useState(null);
   const [results, setResults] = useState({});
   const [toast, setToast] = useState(null);
@@ -1012,7 +1015,7 @@ export function Inbox({ get, snapshot, go, path }) {
     let out = items.filter((i) => (!repoF || i.repo === repoF) && (!kindF || i.kind === kindF));
     if (sort === 'held') out = [...out].sort((a, b) => (b.behind ?? 0) - (a.behind ?? 0));
     if (sort === 'repo') out = [...out].sort((a, b) => a.repo.localeCompare(b.repo));
-    return [...out.filter((i) => i.production_broken), ...out.filter((i) => !i.production_broken)];
+    return brokenFirst(out);
   }, [items, repoF, kindF, sort]);
   const broken = shown.filter((i) => i.production_broken);
   const rest = shown.filter((i) => !i.production_broken);
@@ -1083,6 +1086,19 @@ export function Inbox({ get, snapshot, go, path }) {
     setSel(id);
     if (focus) requestAnimationFrame(() => rows.current.get(id)?.focus());
   };
+  // /inbox/<item id>, the popover's row, opens that item, then the route goes back to the Inbox's own.
+  useEffect(() => {
+    const m = /^\/inbox\/([^/]+)$/.exec(path ?? '');
+    if (!m) return;
+    let id = null;
+    try { id = decodeURIComponent(m[1]); } catch { id = null; }
+    go?.('/inbox');
+    if (!id) return;
+    select(id, true);
+    // The popover read the list afresh; this window's copy may predate the item (a red main moves no
+    // snapshot figure, so nothing re-read it), so read again and the selection resolves once it lists it.
+    if (data && !data.items?.some((i) => i.id === id)) load(false);
+  }, [path]);
   // /inbox/<repo>/<KEY>/<kind>, a desk:// link or a clicked notification's route, opens that ticket's
   // item once the list is read: a production break first, then one of that kind, then any of the
   // ticket's. <repo> is the repo's slug or its name.
