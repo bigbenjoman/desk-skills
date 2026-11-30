@@ -1,7 +1,7 @@
 // The Changes page's slices, written beside the view as view/changes-<n>.json: the change log
 // (desk-changes.mjs: merged PRs, settings rows, Claude Code versions) and the lever changes, as pages of
 // 7 calendar days in the view's time zone, page 1 ending today, each newest first; a week of more than
-// PAGE_ENTRIES changes takes several pages.
+// PAGE_BYTES of changes takes several pages.
 //
 // Only changes with an effect: a settings row whose value reads the same either side (`none` and no row
 // read as empty) is left out, and several edits to one row in the same minute are one row with their
@@ -13,13 +13,15 @@ import { createHash } from 'node:crypto';
 import { localDay } from './desk-env.mjs';
 import { addDays, keyMs } from './day-keys.mjs';
 import { ROWS, norm } from './config-schema.mjs';
-import { changeWhat, claudeTitle } from './levers-page.mjs';
+import { changeBytes, changeWhat, claudeTitle } from './levers-page.mjs';
 
 const VERSION = 1;
 const PAGE_DAYS = 7;
-// The most changes one page holds: a week with more is split across pages, so the busiest page stays
-// well under the 300 KB a browser opens comfortably (levers-page.mjs renders each at about 1 KB).
-export const PAGE_ENTRIES = 150;
+// The most bytes of changes one page holds, as levers-page.mjs renders them (changeBytes): a week with
+// more is split across pages, so with the page's own ~35 KB of styles, script and headings the busiest
+// page stays under the 300 KB a browser opens comfortably. A change is never split, so one bigger than
+// this has a page to itself.
+export const PAGE_BYTES = 200 * 1024;
 const DAY_MS = 86_400_000;
 // A time as the slices write it: to the second.
 const secs = (iso) => String(iso).replace(/\.\d{3}Z$/, 'Z');
@@ -191,14 +193,21 @@ export function changesSlices(view, { now = Date.now() } = {}) {
   const weeks = Math.max(1, ...placed.map(([w]) => w));
   const all = placed.map(([, e]) => e);
   const errors = [...(log.errors ?? []), ...(levers.errors ?? [])];
-  // Each week is one page, or several of at most PAGE_ENTRIES changes each, newest first, so a busy
+  // Each week is one page, or several of at most PAGE_BYTES of changes each, newest first, so a busy
   // week never makes a page too big to open: `week` is the week's number, `part` of `parts` the page's
   // place in it.
   const chunks = [];
   for (let week = 1; week <= weeks; week++) {
-    const mine = placed.filter(([w]) => w === week).map(([, e]) => e);
-    const parts = Math.max(1, Math.ceil(mine.length / PAGE_ENTRIES));
-    for (let part = 1; part <= parts; part++) chunks.push({ week, part, parts, mine: mine.slice((part - 1) * PAGE_ENTRIES, part * PAGE_ENTRIES) });
+    const parts = [[]];
+    let bytes = 0;
+    for (const [w, e] of placed) {
+      if (w !== week) continue;
+      const b = changeBytes(e, tz, now);
+      if (parts.at(-1).length && bytes + b > PAGE_BYTES) { parts.push([]); bytes = 0; }
+      parts.at(-1).push(e);
+      bytes += b;
+    }
+    parts.forEach((mine, i) => chunks.push({ week, part: i + 1, parts: parts.length, mine }));
   }
   return chunks.map(({ week, part, parts, mine }, i) => {
     const days = [];

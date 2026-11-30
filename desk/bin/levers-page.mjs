@@ -829,12 +829,16 @@ function entryHtml(e, page, nowMs) {
   return `<details class="ce" id="change-${esc(e.id)}" data-kind="${esc(e.kind)}"${ba ? ' data-ba' : ''}><summary><span class="w num">${esc(clock(e.at, tz))}</span><span class="kind">${esc(KIND_LABEL[e.kind] ?? 'Change')}</span><span class="note repo">${esc(e.repo ?? '')}</span><span class="t">${esc(e.title)}</span><span class="r">${right}</span></summary><div class="cd">${detail}</div></details>`;
 }
 
+// The bytes one change takes on a Changes page in time zone `tz` as of `nowMs`: changes-slices.mjs
+// splits a busy week by it.
+export const changeBytes = (e, tz, nowMs) => Buffer.byteLength(entryHtml(e, { tz, window_days: 7 }, nowMs));
+
 const SHOWN_PER_DAY = 5;
 function changesBody(page, pages, nowMs) {
   const today = page.to_day;
   const chips = [['', 'All', page.counts.all], ['lever', 'Lever', page.counts.lever], ['pr', 'PR', page.counts.pr], ['settings', 'Settings', page.counts.settings], ['claude', 'Claude version', page.counts.claude]]
     .filter(([k, , n]) => k === '' || n).map(([k, l, n], i) => `<button type="button" data-pick-kind="${k}" aria-pressed="${i === 0}">${l}${k ? ` <span class="c">${n}</span>` : ''}</button>`).join('');
-  // A busy week split across pages (changes-slices.mjs PAGE_ENTRIES) names which part this page is.
+  // A busy week split across pages (changes-slices.mjs PAGE_BYTES) names which part this page is.
   const range = `${dayLabel(page.from_day)} to ${dayLabel(page.to_day)}${page.parts > 1 ? `, part ${page.part} of ${page.parts}` : ''}`;
   const head = `<div class="thead"><div class="seg" role="group" aria-label="Kind of change">${chips}</div><label class="chk"><input type="checkbox" data-only-ba> Only changes with a before-and-after</label><span class="note end">${plural(page.counts.all, 'change')} · ${esc(range)} · newest first</span></div>`
     + '<p class="note">A before-and-after is not a test: other changes landed in the same days.</p>';

@@ -863,34 +863,48 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t(`Verification the slices for a live-sized log are under 300 KB together (${Math.round(kb)} KB)`, kb < 300, true);
 }
 
-// DS-1069 AC1: a busy week of 420 changes is split across pages of at most PAGE_ENTRIES, newest first,
-// each page under 300 KB, and an older week keeps a page of its own after them.
+// DS-1069 AC1: a busy week is split across pages of at most PAGE_BYTES of rendered changes, newest
+// first, each page under 300 KB, and an older week keeps a page of its own after them. Two weeks: one of
+// 420 PRs, and one of 121 PRs with 30 settings edits of six long list rows each.
 {
   const P = await import('../desk/bin/levers-page.mjs');
-  const { PAGE_ENTRIES } = await import('../desk/bin/changes-slices.mjs');
+  const { PAGE_BYTES } = await import('../desk/bin/changes-slices.mjs');
   const side = (n) => ({ accepted: n, costed: n, median_usd: 15.37, audited: 3, p0: 0, p1: 0.33, p2: 1.67 });
-  const entries = [];
-  for (let i = 0; i < 420; i++) {
-    entries.push({ kind: 'pr', at: iso(i * 20 * MIN), pr: 2000 + i, ticket: `DS-${2000 + i}`, title: `fix(levers-view): #${2000 + i} DS-${2000 + i} a busy week's change with a long title that fills its row in plain words`,
-      summary: null, sha: 'ef'.repeat(20), paths: Array.from({ length: 6 }, (_, k) => `desk/bin/worker-file-${k}.mjs`), before: side(180), after: side(170) });
+  const pr = (i, at) => ({ kind: 'pr', at, pr: 2000 + i, ticket: `DS-${2000 + i}`, title: `fix(levers-view): #${2000 + i} DS-${2000 + i} a busy week's change with a long title that fills its row in plain words`,
+    summary: null, sha: 'ef'.repeat(20), paths: Array.from({ length: 6 }, (_, k) => `desk/bin/worker-file-${k}.mjs`), before: side(180), after: side(170) });
+  const older = { kind: 'pr', at: iso(9 * DAY), pr: 1999, ticket: 'DS-1999', title: 'fix: an older week', summary: null, sha: 'ab'.repeat(20), paths: [], before: side(1), after: side(1) };
+  const list = (n, tag) => Array.from({ length: 20 }, (_, k) => `${tag}-value-${n}-${k}-with-a-long-name`);
+  const weeks = {
+    prs: Array.from({ length: 420 }, (_, i) => pr(i, iso(i * 20 * MIN))),
+    settings: [
+      ...Array.from({ length: 121 }, (_, i) => pr(i, iso(i * 60 * MIN))),
+      ...Array.from({ length: 30 }, (_, g) => Array.from({ length: 6 }, (_, r) => ({ kind: 'config', at: iso(g * 4 * HOUR + 30 * MIN + r * 1000), row: `§3b Long list row ${r}`, from: list(g, 'old'), to: list(g, 'new'), before: side(180), after: side(170) }))).flat(),
+    ],
+  };
+  for (const [name, week] of Object.entries(weeks)) {
+    const m = machine();
+    const out = join(m.out, `busy-${name}`);
+    const changeLogs = (r) => (r.slug === DS ? { log: { v: 1, window_days: 7, entries: [...week, older] }, error: null } : { log: null, error: null });
+    const { view, files } = V.build({ root: m.root, configRoot: m.configRoot, now: NOW, tz: 'UTC', out, changeLogs });
+    const pages = files.changes.map((f) => JSON.parse(readFileSync(f, 'utf8')));
+    const n = pages.length - 1;
+    const ids = (p) => p.days.flatMap((d) => d.entries.map((e) => e.id));
+    t(`DS-1069 AC1 ${name}: a busy week takes several pages, then the older week its own`, j([n > 1, pages.map((p) => [p.page, p.pages, p.week, p.part, p.parts])]),
+      j([true, [...Array.from({ length: n }, (_, i) => [i + 1, n + 1, 1, i + 1, n]), [n + 1, n + 1, 2, 1, 1]]]));
+    const all = pages.slice(0, n).flatMap(ids);
+    const at = new Map(pages.flatMap((p) => p.days.flatMap((d) => d.entries)).map((e) => [e.id, Date.parse(e.at)]));
+    t(`DS-1069 AC1 ${name}: the split pages run newest first with every change once`, j([new Set(all).size, all.length, pages.slice(0, n).reduce((k, p) => k + p.counts.all, 0), all.every((id, i) => !i || at.get(all[i - 1]) >= at.get(id))]), j([all.length, all.length, all.length, true]));
+    t(`DS-1069 AC1 ${name}: each split page holds at most PAGE_BYTES of changes`, pages.every((p) => p.days.flatMap((d) => d.entries).reduce((b, e) => b + P.changeBytes(e, 'UTC', NOW), 0) <= PAGE_BYTES), true);
+    t(`DS-1069 AC1 ${name}: each split page names its week`, j(pages.map((p) => [p.from_day, p.to_day])), j([...Array(n).fill(['2026-11-09', '2026-11-15']), ['2026-11-02', '2026-11-08']]));
+    // The pages are aged from the view's build time, so the view is built as of the fixture's clock.
+    const html = P.renderPages({ ...view, generated_at: new Date(NOW).toISOString() });
+    const files_ = Object.keys(html).filter((f) => f.startsWith('changes'));
+    t(`DS-1069 AC1 ${name}: the pages hold the slices' split`, files_.length, n + 1);
+    const big = files_.map((f) => [f, Math.round(Buffer.byteLength(html[f]) / 1024)]);
+    t(`DS-1069 AC1 ${name}: every Changes page of a busy week is under 300 KB (${j(big)})`, j(big.filter(([, kb]) => kb >= 300)), '[]');
+    t(`DS-1069 AC1 ${name}: a split page says which part of its week it is`, html['changes-2.html'].includes(`part 2 of ${n}`) && !html[`changes-${n + 1}.html`].includes(' part '), true);
+    t(`DS-1069 AC1 ${name}: only the first part of this week labels today`, [html['changes.html'].includes('Today, '), html['changes-2.html'].includes('Today, ')].join(), 'true,false');
   }
-  entries.push({ kind: 'pr', at: iso(9 * DAY), pr: 1999, ticket: 'DS-1999', title: 'fix: an older week', summary: null, sha: 'ab'.repeat(20), paths: [], before: side(1), after: side(1) });
-  const m = machine();
-  const out = join(m.out, 'busy');
-  const changeLogs = (r) => (r.slug === DS ? { log: { v: 1, window_days: 7, entries }, error: null } : { log: null, error: null });
-  const { view, files } = V.build({ root: m.root, configRoot: m.configRoot, now: NOW, tz: 'UTC', out, changeLogs });
-  const pages = files.changes.map((f) => JSON.parse(readFileSync(f, 'utf8')));
-  const prs = (p) => p.days.flatMap((d) => d.entries.map((e) => e.pr));
-  t('DS-1069 AC1 a busy week takes several pages, then the older week its own', j(pages.map((p) => [p.page, p.pages, p.week, p.part, p.parts, p.counts.all])), j([[1, 4, 1, 1, 3, PAGE_ENTRIES], [2, 4, 1, 2, 3, PAGE_ENTRIES], [3, 4, 1, 3, 3, 420 - 2 * PAGE_ENTRIES], [4, 4, 2, 1, 1, 1]]));
-  t('DS-1069 AC1 the split pages run newest first with every change once', j(pages.slice(0, 3).flatMap(prs)), j(Array.from({ length: 420 }, (_, i) => 2000 + i)));
-  t('DS-1069 AC1 each split page names its week', j(pages.map((p) => [p.from_day, p.to_day])), j([...Array(3).fill(['2026-11-09', '2026-11-15']), ['2026-11-02', '2026-11-08']]));
-  // The pages are aged from the view's build time, so the view is built as of the fixture's clock.
-  const html = P.renderPages({ ...view, generated_at: new Date(NOW).toISOString() });
-  t('DS-1069 AC1 the pages hold the slices\' split', Object.keys(html).filter((f) => f.startsWith('changes')).sort().join(), 'changes-2.html,changes-3.html,changes-4.html,changes.html');
-  const big = Object.entries(html).filter(([f]) => f.startsWith('changes')).map(([f, h]) => [f, Math.round(Buffer.byteLength(h) / 1024)]);
-  t(`DS-1069 AC1 every Changes page of a busy week is under 300 KB (${j(big)})`, j(big.filter(([, kb]) => kb >= 300)), '[]');
-  t('DS-1069 AC1 a split page says which part of its week it is', html['changes-2.html'].includes('part 2 of 3') && !html['changes-4.html'].includes(' part '), true);
-  t('DS-1069 AC1 only the first part of this week labels today', [html['changes.html'].includes('Today, '), html['changes-2.html'].includes('Today, ')].join(), 'true,false');
 }
 
 {
