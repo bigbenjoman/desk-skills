@@ -176,6 +176,29 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   const R = world({ tickets: { ...tickets, 'SH-8': resumed(8) }, line: { held_by: {}, cap: CAP, running: 8 }, agents, machine: '8 / 8' });
   logs(R, { ...fresh, 'SH-8': 150_000 });
   t('issue-1855 AC3 a row that went finishing as the pass ran audits clean', ((r) => `${/SH-8\s+◑ finishing/.test(R.run('shop', '--plain').out)} ${r.code} ${r.out.trim()}`)(R.run('audit', 'shop')), 'true 0 desk-q audit: shop clean');
+  // A named batch beside the standing one: the repo's audit holds each batch against its own pass's
+  // line, the named one included; a pass auditing itself (--own-batch) holds only its own.
+  const N = world({ tickets, line: { held_by: {}, cap: CAP, running: 7 }, agents, machine: '8 / 8' });
+  logs(N, fresh);
+  const named = (running) => {
+    const nq = join(N.env.DESK_HOME, 'repos', 'acme__shop', 'batches', 'fast', 'queue.json');
+    mkdirSync(dirname(nq), { recursive: true });
+    writeFileSync(nq, JSON.stringify({ version: 1, batch: 'fast', concurrency: 1, tickets: { 'FA-1': { key: 'FA-1', ...resumed(9) } } }));
+    const ns = join(N.state, 'batches', 'fast');
+    mkdirSync(join(ns, 'logs'), { recursive: true });
+    writeFileSync(join(ns, 'logs', 'FA-1.log'), `${JSON.stringify({ type: 'desk_spawn', session: 'sid-9', stage: '4b', at: minsAgo(1) })}\n`);
+    writeFileSync(join(ns, 'passes.jsonl'), `${JSON.stringify({ at: minsAgo(1), repo: 'acme__shop', batch: 'fast', held_by: {}, cap: CAP, running })}\n`);
+  };
+  named(1);
+  t('issue-1855 AC3 a named batch matching its own pass\'s running audits clean at the repo', ((r) => `${r.code} ${r.out.trim()}`)(N.run('audit', 'shop')), '0 desk-q audit: shop clean');
+  named(2);
+  t('issue-1855 AC3 a named batch unlike its own pass\'s running breaks pass-running at the repo', ((r) => `${r.code} ${r.out.trim()}`)(N.run('audit', 'shop')),
+    '1 pass-running: shop · fast shows 1 local worker running, but its last pass counted 2 running');
+  t('issue-1855 AC3 and with no repo named', ((r) => `${r.code} ${r.out.trim()}`)(N.run('audit')),
+    '1 pass-running: shop · fast shows 1 local worker running, but its last pass counted 2 running');
+  t('issue-1855 AC3 the standing batch\'s pass (--own-batch) holds only its own line', ((r) => `${r.code} ${r.out.trim()}`)(N.run('audit', 'shop', '--own-batch')), '0 desk-q audit: shop clean');
+  t('issue-1855 AC3 the named batch\'s own audit breaks on its line', N.run('audit', 'shop:fast', '--own-batch').out.trim(),
+    'pass-running: shop · fast shows 1 local worker running, but its last pass counted 2 running');
   // A worker whose log ended (its session's last `result`) 5 seconds ago holds no worker, fresh or not:
   // the pass harvests it rather than leaving it running, so the screen and the workers check both
   // leave it out, and the pass that counted it before it ended is matched by the raced row.

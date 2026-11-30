@@ -9506,7 +9506,7 @@ if (!DRY) {
   // cannot run (desk-q-audit.mjs auditOutcome) is said and the pass goes on.
   {
     const id = batch ? `${SLUG}:${batch}` : SLUG;
-    const a = spawnSync('node', [join(BIN, 'desk-q.mjs'), 'audit', id], { encoding: 'utf8', timeout: AUDIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
+    const a = spawnSync('node', [join(BIN, 'desk-q.mjs'), 'audit', id, '--own-batch'], { encoding: 'utf8', timeout: AUDIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
     const { why, breaks = [] } = auditOutcome(a, AUDIT_TIMEOUT_MS);
     if (why) {
       lines.push(`desk-q audit: did not run for ${id} (${why})`);

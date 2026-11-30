@@ -5506,9 +5506,10 @@ export const VIEWS = [['queue', 'Queue'], ['timeline', 'Timeline'], ['days', 'By
 // the screens draw from. Each view renders as the interactive screen builds it (its usage lines pinned
 // below, home's head as a terminal draws it), and the lines the screen adds around a view, its
 // breadcrumb, tab line, parked note and pinned usage lines, are checked for width too. `liveSids` is
-// the registry's session ids, null when it cannot be read.
+// the registry's session ids, null when it cannot be read. `ownBatch` holds only the batch whose id is
+// the place's against its pass's line, as a pass auditing itself does.
 export const AUDIT_WIDTH = 175;
-export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH, liveSids = null, homeChecks = true } = {}) {
+export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH, liveSids = null, homeChecks = true, ownBatch = false } = {}) {
   const renders = [], lines = [];
   const fail = (view, e) => { renders.push({ view, error: String(e?.message ?? e).split('\n')[0] }); return null; };
   const add = (view, ls) => { for (const l of ls) if (l != null) lines.push({ view, text: textOf(l) }); };
@@ -5560,12 +5561,13 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
     queueRows: queue ? queue.rows.map(textOf) : null,
     repoJson: repoJ,
     workers: place.q ? { local: workersRunning(place), cloud: cloudRunning(place) } : null,
-    // The audited batch's local workers shown running, the count its header gives, beside its last
-    // pass's `running` (pass/shared.mjs runningHere at the pass's end). A pass audits only its own batch,
-    // so a sibling batch's older line is not held against it. A row that went finishing since the pass
-    // began (its log written then, or within FRESH_LOG_MS before, when the pass still left it running)
-    // was counted by that pass, so it counts here too.
-    passRunning: batches.filter((b) => b.q && b.id === place.id).map((b) => {
+    // Each audited batch's local workers shown running, the count its header gives, beside its own last
+    // pass's `running` (pass/shared.mjs runningHere at the pass's end): every batch of a repo's place,
+    // named ones included. A pass audits only its own batch (`ownBatch`, desk-q audit --own-batch), so a
+    // sibling batch's line, perhaps from a pass still spawning, is not held against it. A row that went
+    // finishing since the pass began (its log written then, or within FRESH_LOG_MS before, when the pass
+    // still left it running) was counted by that pass, so it counts here too.
+    passRunning: batches.filter((b) => b.q && (!ownBatch || b.id === place.id)).map((b) => {
       const from = Date.parse(b.passLine?.at ?? '') - FRESH_LOG_MS;
       const raced = (x) => x.k === 'finishing' && (logWrittenAt(b.stateDir, x.t.key) ?? -Infinity) >= from;
       return { name: b.name, pass: b.passLine?.running ?? null, shown: all.filter((x) => of(x) === b && runningHere(x.t) && (groupOf(x.k) === 'running' || raced(x))).length };
@@ -5597,8 +5599,11 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
 // `desk-q audit [<repo>]`: each break on its own line, "<invariant>: <text>", and exit 1 on any; one
 // clean line and exit 0 with none. With no repo, every place with a batch. An unread registry is said
 // either way, on a line of its own after the breaks, which names no invariant (parseBreaks skips it).
+// With --own-batch (a pass auditing itself), only the named batch's header is held against its pass's
+// line; otherwise every batch of each place is held against its own.
 export function auditCommand(argv, now) {
   const word = argv.filter((a) => !a.startsWith('--'))[1] ?? null;
+  const ownBatch = argv.includes('--own-batch');
   const repos = loadOrRefuse(now, word);
   const places = word ? [repoPlace(repos, resolveRepo(repos, word).id)] : byRepo(repos.filter(hasBatch));
   // The same read the screens counted their running workers by (workerGone).
@@ -5606,7 +5611,7 @@ export function auditCommand(argv, now) {
   const liveSids = liveSessions();
   const out = [];
   for (const [i, place] of places.entries()) {
-    const breaks = auditViews(auditInput(repos, place, { now, liveSids, homeChecks: i === 0 }));
+    const breaks = auditViews(auditInput(repos, place, { now, liveSids, homeChecks: i === 0, ownBatch }));
     out.push(...breaks.map((b) => `${b.invariant}: ${places.length > 1 ? `${place.word}: ` : ''}${b.text}`));
   }
   const why = liveSids ? null : `workers not checked: ${reg.why ?? 'the session registry did not read'}`;
