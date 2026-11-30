@@ -419,8 +419,8 @@ const unmergedBlockers = (q, t, keys) => {
 // A done ticket's PR that is still open, as the pass last read it (pr_status.state is GitHub's OPEN,
 // CLOSED or MERGED; a PR never read counts as open): its number, else null. Its PR is result.pr, else
 // draft_pr, even after an earlier PR of its merged (merged_at stays set through a rework, so ownPr would
-// drop the new one): only a PR the ticket kept as merged (merged_pr), or result.pr where merged_at has
-// no merged_pr beside it (the PR that merged), is not open. A ticket with a fix try queued and not
+// drop the new one): only a PR of this repo the ticket kept as merged (merged_pr), or result.pr where
+// merged_at has no merged_pr beside it (the PR that merged), is not open. A ticket with a fix try queued and not
 // finished (needs-you's fix or resume, a pass's recovery: they set `fix`, then requeue) is that try being
 // sent, not a restart, so it is null too. So is an adopted PR, which no worker takes at all: requeue's
 // own refusal says what settles it.
@@ -429,9 +429,15 @@ function doneOnOpenPr(t) {
   const pr = [t.result?.pr, t.draft_pr].find((n) => n != null);
   if (pr == null) return null;
   const n = Number(pr);
-  const kept = mergedPrs(t).map((x) => x.pr);
-  if (kept.includes(n) || (t.merged_at && !kept.length && Number(t.result?.pr) === n)) return null;
-  const st = Number(t.pr_status?.pr) === n ? t.pr_status.state : null;
+  // A kept PR with another repo's url (needs-you's elsewhereDone) is that repo's, not this repo's PR of the
+  // same number: judged by the url GitHub gave this PR where its status names one, else by this repo, as
+  // the pass's own reads judge it (pass.mjs foreign).
+  const ownStatus = Number(t.pr_status?.pr) === n ? t.pr_status : null;
+  const here = ownStatus?.url ? repoOfPr(ownStatus.url) : hereRepo() ? repoOfPr(`https://github.com/${hereRepo()}/pull/`) : null;
+  const kept = mergedPrs(t);
+  const keptHere = kept.some((x) => x.pr === n && (!x.url || !here || repoOfPr(x.url) === here));
+  if (keptHere || (t.merged_at && !kept.length && Number(t.result?.pr) === n)) return null;
+  const st = ownStatus?.state ?? null;
   return st === 'MERGED' || st === 'CLOSED' ? null : n;
 }
 
@@ -453,7 +459,7 @@ function openPrRefusal(t, key, pr) {
 function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   const t = ticket(q, key);
   // A done ticket on an open PR requeued restarts from Stage 0 with a new worker, paying for the whole
-  // ticket again (issue-1832): what it wants is a fix or review try on that PR. Only --fresh restarts it.
+  // ticket again: what it wants is a fix or review try on that PR. Only --fresh restarts it.
   const openPr = doneOnOpenPr(t);
   if (openPr != null && !fresh) throw new Error(openPrRefusal(t, key, openPr));
   // Recorded parked as a pass's harvest records it, with the round a fresh spawn may resume and the

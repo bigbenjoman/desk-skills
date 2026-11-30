@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# suite: queue requeue of a done ticket whose PR is still open (issue-1832)
+# suite: queue requeue of a done ticket whose PR is still open
 # layer: L2
 # queue.mjs requeue on a done ticket with its own PR open refuses, naming the fix-try and review-try
 # commands for that PR, and changes nothing; with --fresh it requeues as before and says the ticket
@@ -87,9 +87,21 @@ check "a done ticket with a fix try queued is requeued for it"            '[ $rc
 done_on D-4 1901 'pr_status={"pr":1901,"state":"CLOSED"}'
 q requeue D-4
 check "a done ticket whose PR closed is requeued"                         '[ $rc -eq 0 ] && [ "$(f D-4 state)" = "\"triaged\"" ]'
-done_on D-5 1902 'pr_status={"pr":1902,"state":"MERGED"}' merged_at=2026-11-29T01:00:00Z
+# Each way a PR reads as merged, alone: its status read MERGED (no merged_at yet), merged_at with no
+# merged_pr beside it (no status read), and a kept merged_pr of this repo.
+done_on D-5 1902 'pr_status={"pr":1902,"state":"MERGED"}'
 q requeue D-5
-check "a done ticket whose PR merged is requeued"                         '[ $rc -eq 0 ] && [ "$(f D-5 state)" = "\"triaged\"" ]'
+check "a done ticket whose PR status reads MERGED is requeued"            '[ $rc -eq 0 ] && [ "$(f D-5 state)" = "\"triaged\"" ]'
+done_on D-11 1903 merged_at=2026-11-29T01:00:00Z
+q requeue D-11
+check "a done ticket merged on its PR, with no status read, is requeued"  '[ $rc -eq 0 ] && [ "$(f D-11 state)" = "\"triaged\"" ]'
+# A kept merged PR of another repo with the same number (needs-you's elsewhereDone) is not this repo's.
+done_on D-12 1970 'pr_status={"pr":1970,"state":"OPEN","url":"https://github.com/acme/widgets/pull/1970"}' merged_at=2026-11-20T01:00:00Z 'merged_pr=[{"pr":1970,"url":"https://github.com/acme/other/pull/1970"}]'
+before=$(sum); q requeue D-12
+check "another repo's merged PR of the same number does not hide an open one" '[ $rc -ne 0 ] && [[ "$out" == *"D-12 is done on PR #1970, which is still open"* ]] && [ "$(sum)" = "$before" ]'
+done_on D-13 1971 'pr_status={"pr":1971,"state":"OPEN","url":"https://github.com/acme/widgets/pull/1971"}' merged_at=2026-11-20T01:00:00Z 'merged_pr=[{"pr":1971,"url":"https://github.com/acme/widgets/pull/1971"}]'
+q requeue D-13
+check "this repo's kept merged PR of that number is merged"               '[ $rc -eq 0 ] && [ "$(f D-13 state)" = "\"triaged\"" ]'
 q add D-6; q set D-6 state=triaged lane=A; q set D-6 state=done stage=9/9
 q requeue D-6
 check "a done ticket with no PR is requeued"                              '[ $rc -eq 0 ] && [ "$(f D-6 state)" = "\"triaged\"" ]'
