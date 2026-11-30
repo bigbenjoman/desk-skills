@@ -4,6 +4,8 @@ import { driftCandidates, decideDrift, decideReportOpening, blockedOf, decidePut
 import { lockGate, lockQueue } from '../desk/bin/suite-wait.mjs';
 import { inputsHash, questionKey, lookup } from '../desk/bin/not-now.mjs';
 import { HELD_PREFIX } from '../desk/bin/batch-state.mjs';
+import { deciderItems } from '../desk/bin/decider.mjs';
+import { priorityHoldLine } from '../desk/bin/spawn-order.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -197,6 +199,18 @@ const vsnap = (tickets, fields = {}) => {
     j(['waiting, nothing for you to do:\n  held for the next pass, not a stall (A, B): …\n  H: waiting for a slot (held by A, B) — …']));
   const v = vsnap([{ key: 'R-1', state: 'running' }], { report });
   t('issue-1491 AC5 and set off no NOTIFY', j([verdictOf(v).needsYou, verdictOf(v).status, decideVerdict(v)]), j([[], 'nothing_yet', []]));
+}
+// DS-1181: a ticket held by the priority rule waits on the higher ticket. The pass lists its line with
+// what needs nobody (pass.mjs's spawn loop), so it is in no WAITING ON YOU, NOTIFY or decider item.
+{
+  const held = priorityHoldLine('LO', { key: 'HI', why: 'strict: a lower priority never starts first' }, 'strict');
+  const report = { ...emptyReport(), waits: [held] };
+  t('DS-1181 AC1 a priority hold is listed under waiting with nothing for you to do, not WAITING ON YOU', j(lines(decideReportLines(after({ report })))),
+    j([`waiting, nothing for you to do:\n  ${held}`]));
+  const v = vsnap([{ key: 'HI', state: 'triaged' }, { key: 'LO', state: 'triaged' }], { report });
+  t('DS-1181 AC2 a pass whose only waits are priority holds prints no NOTIFY and is not show_person',
+    j([verdictOf(v).needsYou, verdictOf(v).status, decideVerdict(v)]), j([[], 'nothing_yet', []]));
+  t('DS-1181 AC3 and the decider is given no item for it', j(deciderItems(verdictOf(v), v.queue)), '[]');
 }
 {
   const tickets = [

@@ -365,6 +365,8 @@ export function* deferringOrder(list, keyOf = (x) => x, cap = list.length) {
   }
 }
 
-// The pass's line for a ticket priorityHold holds.
+// The words for a ticket priorityHold holds behind `higher`: the pass report and desk-q both say it so.
+export const priorityWaitWords = (higher) => `waits for ${higher}, a higher priority`;
+// The pass's line for a ticket priorityHold holds. It waits on that ticket, not on the person.
 export const priorityHoldLine = (key, hold, mode, row = 'Queue order: priority') =>
-  `${key}: waits for ${hold.key}, a higher priority (§3b "${row}" ${mode}: ${hold.why})`;
+  `${key}: ${priorityWaitWords(hold.key)} (§3b "${row}" ${mode}: ${hold.why})`;
