@@ -2933,9 +2933,10 @@ if [ "\$3" = preflight ]; then
   if [ "\$1" = WM-2 ] && [ -n "\${AUTOPILOT_MODEL:-}" ]; then echo "[preflight] \$1"; echo "  MODEL  FAIL     (no check answered on --model \$AUTOPILOT_MODEL)"; echo "[preflight] drawn-only: every failure is a model a lever drew"; exit 1; fi
   echo "[preflight] pass"; exit 0
 fi
-echo "\$1 model=\${AUTOPILOT_MODEL:-} fallback=\${AUTOPILOT_MODEL_FALLBACK:-}\${AUTOPILOT_FINDER_FALLBACK:+ finder_fallback=\$AUTOPILOT_FINDER_FALLBACK}" >> "$T/wm-spawns"; echo "[spawn] ticket=\$1"
+echo "\$1 model=\${AUTOPILOT_MODEL:-} fallback=\${AUTOPILOT_MODEL_FALLBACK:-}\${AUTOPILOT_FINDER_FALLBACK:+ finder_fallback=\$AUTOPILOT_FINDER_FALLBACK}" >> "$T/wm-spawns"
+echo "\$1 why=\${AUTOPILOT_MODEL_FALLBACK_WHY:-}" >> "$T/wm-whys"; echo "[spawn] ticket=\$1"
 EOF
-: > "$T/wm-spawns"; : > "$T/wm-preflights"
+: > "$T/wm-spawns"; : > "$T/wm-preflights"; : > "$T/wm-whys"
 # The repo's worker cap is 3 and X-1's running X-9 holds one: free it, so WM-1 to WM-3 all start, and
 # start WM-4 in a pass of its own once they are done.
 DESK_QUEUE="$X1Q" q set X-9 state=done session_id=null
@@ -2961,5 +2962,12 @@ check "DS-1036 AC5 a drawn finder model the CLI cannot start on: proved beside t
   'grep -qx "WM-4 model= drawn= finder= drawn_finder=haiku" "$T/wm-preflights" && [ "$(grep -c "^WM-4 model= drawn= finder= drawn_finder=$" "$T/wm-preflights")" = 1 ] && grep -qx "WM-4 model= fallback= finder_fallback=haiku" "$T/wm-spawns" && [ "$(field WM-4 finder_fallback)" = "\"haiku\"" ] && [ "$(field WM-1 finder_fallback)" = null ] && echo "$out" | grep -q "WM-4 .*the finder-model lever drew haiku, which the CLI could not start on"'
 check "DS-1036 a drawn finder model failing beside another check is no fallback: the preflight's failure stands and nothing starts" \
   '[ "$(grep -c "^WM-5 " "$T/wm-preflights")" = 1 ] && ! grep -q "^WM-5 " "$T/wm-spawns" && [ "$(field WM-5 state)" != "\"running\"" ] && [ "$(field WM-5 finder_fallback)" = null ]'
+# DS-1200: an endpoint value whose endpoint cannot be used (no providers file in this scratch HOME, so
+# no key file) is refused before any preflight on it, and the start runs on the row's model.
+for k in WM-4 WM-5; do q set "$k" state=done session_id=null; done
+q add WM-6; q set WM-6 state=triaged lane=A branch=feat/WM-6 "$(wm_pin opencode-go/kimi-k3.1-pro '"worker-model"')"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1200 AC3 an endpoint value its endpoint refuses: the start runs on the row's model, never preflighted on the endpoint, and its start record says why" \
+  'grep -qx "WM-6 model= fallback=opencode-go/kimi-k3.1-pro" "$T/wm-spawns" && ! grep -q "^WM-6 model=opencode-go" "$T/wm-preflights" && [ "$(field WM-6 model_fallback)" = "\"opencode-go/kimi-k3.1-pro\"" ] && grep -q "^WM-6 why=there is no providers file at " "$T/wm-whys" && echo "$out" | grep -q "WM-6 .*model=default (the worker-model lever drew opencode-go/kimi-k3.1-pro, whose endpoint refused the start: there is no providers file at "'
 
 echo "pass: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

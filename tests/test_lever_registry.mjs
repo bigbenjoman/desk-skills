@@ -80,7 +80,7 @@ t('DS-1000 AC4 an unreadable row does not make it ineligible', preconditions('fi
 
 // The worker-model lever: every start on its model against the row's.
 const wm = lever('worker-model');
-t('DS-1036 AC1 worker-model is a quality-risk lever with values and a baseline, on trial', `${wm.layer} ${wm.model} ${wm.values.join(',')} ${wm.baseline} ${wm.trialled}`, 'quality-risk worker config,sonnet config true');
+t('DS-1036 AC1 worker-model is a quality-risk lever with values and a baseline, on trial', `${wm.layer} ${wm.model} ${wm.values.join(',')} ${wm.baseline} ${wm.trialled}`, 'quality-risk worker config,sonnet,opencode-go/kimi-k3.1-pro config true');
 t('DS-1036 AC1 a quality-risk lever with values loads', loadError({ ...ENTRIES, codex: { ...ENTRIES.codex, values: ['a', 'b'], baseline: 'a' } }), 'loaded');
 t('DS-1036 weighed on dollars per ticket, its code pass.mjs startModel', `${wm.mechanism.metric} ${wm.mechanism.minimum} | ${JSON.stringify(wm.code)}`, 'dollars per ticket null | [{"path":"desk/bin/pass.mjs","part":"startModel"}]');
 t('DS-1036 trips: post-merge revert and a blind-audit P0', wm.trips.map((x) => x.id).join(' '), 'post-merge-revert audit-p0');
@@ -129,7 +129,8 @@ const wmWith = (values) => ({ ...ENTRIES, 'worker-model': { ...ENTRIES['worker-m
 t('DS-1038 a worker model lever may name an endpoint model, <provider>/<model>', loadRegistry(wmWith(['config', 'sonnet', 'opencode-go/kimi-k3.1-pro']))['worker-model'].values.at(-1), 'opencode-go/kimi-k3.1-pro');
 t('DS-1038 an endpoint model in capitals fails loading', /has value "OpenCode-Go\/kimi"/.test(loadError(wmWith(['config', 'OpenCode-Go/kimi']))), true);
 t('DS-1038 a lever that is not a worker model lever may not name one', /has value "opencode-go\/kimi"/.test(loadError(valued(['a', 'opencode-go/kimi'], 'a'))), true);
-t('DS-1038 no endpoint model is registered until a worker can run on one', Object.values(REGISTRY).some((l) => l.values?.some((v) => v.includes('/'))), false);
+t('DS-1200 AC7 the registry loads with its first endpoint value, on the worker-model lever only',
+  Object.entries(REGISTRY).filter(([, l]) => l.values?.some((v) => v.includes('/'))).map(([n, l]) => `${n} ${l.values.filter((v) => v.includes('/'))}`).join(' | '), 'worker-model opencode-go/kimi-k3.1-pro');
 
 // Question handling: three arms, batched the baseline, on trial.
 const qh = lever('question-handling');

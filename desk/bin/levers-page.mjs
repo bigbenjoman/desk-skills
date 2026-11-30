@@ -601,7 +601,7 @@ function benchByModel(v) {
   if (!p || (!p.reports?.length && !p.waiting?.length)) return '';
   const gate = (a) => (!a.gate ? DASH : a.gate.passed ? 'Passed: can be drawn' : `<span title="${esc(a.gate.why)}">Not passed</span>`);
   const rows = (r) => r.arms.map((a) => [esc(a.arm === r.baseline ? `${a.model ?? a.arm} (baseline)` : a.model ?? a.arm), gbpCell(a),
-    a.pass_rate == null ? DASH : `${share(a.pass_rate)} (${a.accepted} of ${a.accepted + a.rejected})`,
+    a.pass_rate == null ? DASH : `${share(a.pass_rate)} (${a.accepted} of ${a.accepted + a.rejected + (a.failed ?? 0)})`,
     a.score == null ? DASH : `${a.score.toFixed(2)} (${a.score_n} scored)`, gate(a)]);
   const groups = p.reports.map((r) => ({ head: `Bench report ${String(r.at).slice(0, 10)} · ${r.report ?? DASH}`, rows: rows(r),
     note: r.baseline ? null : `No baseline arm: ${r.baseline_why ?? 'none recorded'}, so no endpoint model in it can pass.` }));
