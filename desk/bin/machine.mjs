@@ -110,7 +110,7 @@ export const SIZING_KEYS = Object.freeze(Object.keys(SIZING_RULES));
 const EXPRESS_LANE_KEY = 'light-express-lane';
 // A Sizing row that is a lever, on or off, checked as text.
 const ON_OFF = Object.freeze(['on', 'off']);
-const onOffRule = (key, why) => ({ text: true, problem: (v) => (ON_OFF.includes(v) ? null : `\`${key}\` is "${v}": want on or off`), why });
+const onOffRule = (key, why) => ({ text: true, onOff: true, problem: (v) => (ON_OFF.includes(v) ? null : `\`${key}\` is "${v}": want on or off`), why });
 // The job-token lever: with it on, each suite tests/run.sh starts holds one token from a machine-wide
 // budget of test-lock-slots x test-cap (leases.mjs's job pool). Off unless the row is exactly `on`.
 export const JOB_TOKENS_KEY = 'job-tokens';
@@ -197,6 +197,9 @@ const BENCH_RULES = Object.freeze({
   [CLOUD_WINDOW_KEY]: { ok: (n) => n > 0, want: 'a number of minutes over 0',
     why: 'minutes every cloud signal must stay good before the cloud cap rises, and between changes; 60 when unset' },
 });
+// The on/off lever rows, each a machine row of the behaviour registry (behaviours.mjs; test_behaviours
+// fails on one that is not).
+export const ON_OFF_KEYS = Object.freeze(Object.keys(BENCH_RULES).filter((k) => BENCH_RULES[k].onOff));
 // The lever rows profileProblems checks, each with what reads as off when its row is wrong.
 const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], ['vmmem-reclaim', 'the WSL reclaim stays off']]);
 
