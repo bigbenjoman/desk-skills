@@ -20,7 +20,8 @@ const repo = (name, email, more = {}) => ({ slug: `studia__${name}`, name, email
 // ben@studia.example the default at 88%; studia-web and ai-agents pinned to ops@studia.example (work-2).
 // With `fallback`, spare@studia.example (work-4) is Claude's fallback; with `moved` too (by default, while
 // `limited`), the last pass of each repo following the default started its new local work there.
-// `why` is why the pass moved (the server's fallback.why): at a limit, or past the pacing headroom.
+// `why` is why the pass moved (the server's fallback.why): at a limit, past the switch share, or past the
+// pacing headroom.
 function subscriptions({ d7 = 88, limited = false, at = NOW - MIN, fallback = false, moved = fallback && limited, why = limited ? 'limit' : 'pace' } = {}) {
   const def = sub('default', 'ben@studia.example', { plan: 'Max 20x', folder: '~/.claude', badge: 'Default', is_default: true, reading: reading(d7, at),
     limit: limited ? { type: 'seven_day', at: RESET } : null });
@@ -227,6 +228,17 @@ describe('Usage & costs', () => {
     const fbCard = screen.getByRole('article', { name: 'spare@studia.example' });
     expect(within(fbCard).getByText("The default is past its usage pacing headroom, so new local work of repos that aren't pinned starts here until it's back under it.")).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/The default is full|Full: new local work/);
+  });
+
+  it('new local work moved at the switch share keeps the default\'s real figure and says it is past the switch, never Limit reached', () => {
+    draw(subscriptions({ d7: 82, fallback: true, moved: true, why: 'share' }));
+    expect(document.querySelector('[data-limit]')).toBe(null);
+    expect(document.querySelector('[data-hero-line]').textContent).toContain('7d 82%');
+    expect(document.querySelector('[data-fallback]').textContent)
+      .toBe('The default is past the share where desk switches to the fallback, so new local work of repos that follow it starts on spare@studia.example, the fallback, until the default is back under it.');
+    const defCard = screen.getAllByRole('article', { name: 'ben@studia.example' })[0];
+    expect(within(defCard).getByText("Past the switch to the fallback: new local work of repos that aren't pinned starts on spare@studia.example, the fallback, until it's back under it.")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/Limit reached|The default is full|Full: new local work/);
   });
 
   it('a moved repo whose fallback is full too waits for the default when its limit lifts first, and says it goes back', () => {
