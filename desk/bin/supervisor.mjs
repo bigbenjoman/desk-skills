@@ -1057,7 +1057,7 @@ function watchOrStart(state) {
     let fd;
     try {
       fd = openSync(driverLog(state), 'a');
-      const child = spawn(join(HERE, 'merge-driver.sh'), ['--all-batches', '--log'], { cwd: process.cwd(), env, detached: true, stdio: ['ignore', fd, fd] });
+      const child = spawn(E.installedDriver(HERE), ['--all-batches', '--log'], { cwd: process.cwd(), env, detached: true, stdio: ['ignore', fd, fd] });
       child.on('error', () => {});
       child.unref();
       s.driver = { failures: 0, notified: false, ...s.driver, pid: child.pid, started: new Date().toISOString(), from };
