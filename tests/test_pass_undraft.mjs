@@ -41,7 +41,7 @@ const undraftSnap = (drafts, fields = {}) => ({
 // The runner with stub handlers: each read answers from `answers` (a value, or a function of the action).
 const READS = { 'pr-close': { ok: true, out: '' }, 'pr-reopen': { ok: true, out: '' }, fetch: true, 'child-renames': [], events: { hold: null }, 'pr-view': null, 'pr-files': [], 'conflict-files': null, 'base-at': null, ready: { ok: true, out: '' }, comment: { ok: true, out: '' }, 'update-branch': { ok: true, out: '' } };
 const RECS = ['cancel', 'build', 'rebuilt', 'evidence'];
-const WRITES = ['set', 'report', 'out', 'set-batch', 'apply-fix', 'take', 'gate-hold', 'upload', 'rerun-draft', 'carried', 'record-carry', 'verdict-read', 'note', 'undraft-error', 'evidence-failures'];
+const WRITES = ['set', 'report', 'out', 'set-batch', 'apply-fix', 'take', 'gate-hold', 'upload', 'rerun-draft', 'carried', 'record-carry', 'verdict-read', 'note', 'undraft-error', 'evidence-failures', 'health-push'];
 function drive(decide, s, answers = {}) {
   const handlers = Object.fromEntries([...Object.keys(READS), ...RECS, ...WRITES].map((type) => [type, (a) => {
     if (Object.hasOwn(answers, type)) return typeof answers[type] === 'function' ? answers[type](a) : answers[type];
@@ -64,6 +64,27 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   const { actions } = drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status() }]), { 'pr-view': view([review(marker(ALL_ZERO))]) });
   t('a clean green draft is undrafted and commented on', j(acts(actions)), '["ready","comment"]');
   t('and its record reads ready', JSON.parse(sets(actions).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}').call, 'ready');
+}
+
+// DS-1124: a non-UI draft whose screenshot upload crashed on both tries leaves draft, keeps the upload as
+// a follow-on step under §3 pr-edit, and raises one machine push; a UI one, or a repo with §4 Evidence
+// workflow set, stays draft.
+{
+  const crashed = (fields = {}) => ticket('A', { upload_crash: { pr: 701, dir: '/state/images/A', tries: 2, log: '/state/images/A.upload.log' }, ...fields });
+  const nonUi = (yes) => ({ reads: { ...undraftSnap([]).reads, nonUi: () => yes } });
+  const run = (tk, fields) => drive(decideUndraft, undraftSnap([{ t: tk, s: status() }], fields), { 'pr-view': view([review(marker(ALL_ZERO))], { body: 'x _drag a.png_' }) }).actions;
+  const out = run(crashed(), nonUi(true));
+  t('DS-1124 AC1 a non-UI draft whose upload crashed twice is undrafted', j(acts(out)), '["ready","comment"]');
+  const follow = JSON.parse(sets(out).find((f) => f.startsWith('follow_on='))?.slice(10) ?? '[]');
+  t('DS-1124 AC1 with a follow-on step under §3 pr-edit', j(follow.map((x) => [x.step.startsWith("put the screenshots desk's upload crashed on into #701's body"), x.row])), j([[true, 'pr-edit']]));
+  t('DS-1124 AC1 and one machine health:upload push', j(out.filter((a) => a.type === 'health-push').map((a) => a.push.key)), '["health:upload"]');
+  const had = run(crashed({ follow_on: [{ step: 'an earlier step', row: null }], follow_on_done: AT }), nonUi(true));
+  t('DS-1124 an earlier follow-on step is kept, and a settled list is opened again', j(sets(had).filter((f) => /^follow_on/.test(f)).map((f) => f.split('=')[0])), '["follow_on","follow_on_done"]');
+  t('DS-1124 AC2 a repo whose §4 Evidence workflow is set keeps it draft', acts(run(crashed(), { ...nonUi(true), cfg: { ...undraftSnap([]).cfg, evidence: { workflow: 'pr-evidence.yml' } } })).includes('ready'), false);
+  t('DS-1124 AC4 a draft that changes UI stays draft', acts(run(crashed(), nonUi(false))).includes('ready'), false);
+  t('DS-1124 AC4 no triage read (no nonUi reader) stays draft', acts(run(crashed())).includes('ready'), false);
+  const first = run(crashed({ upload_crash: { pr: 701, dir: '/state/images/A', tries: 1, log: 'l' } }), nonUi(true));
+  t('DS-1124 AC3 the first crash waits on its retry, with no push', `${acts(first).includes('ready')} ${types(first).includes('health-push')}`, 'false false');
 }
 
 // issue-1556: a cloud ticket's draft PR with the verdict its session posted at its current head goes

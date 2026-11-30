@@ -37,10 +37,12 @@
 //   note {line}                        a batch-notes line
 //   undraft-error {line}               a gh pr ready that failed, for the pass record
 //   evidence-failures {items}          settle the drafts whose evidence run failed, together
+//   health-push {push}                 a { key, text } for the pass's pushes, sent once per key
 import { undraftCall, undraftComment, personHold, repairSaid, verdictReadAt } from '../undraft.mjs';
 import { reviewFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, prInConflict, treeConflicting } from '../fix-tries.mjs';
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { dragCells, dragFiles } from '../evidence.mjs';
+import { FOLLOW_ON_MAX } from '../harvest.mjs';
 import { set, say, cloudHead, verdictHandle } from './shared.mjs';
 
 const out = (line) => ({ type: 'out', line });
@@ -157,7 +159,8 @@ export function* decideRenames(snap) {
 //                 waived(n, head, checks, names) (the merge driver waives these red checks: pass.mjs waivedAt),
 //                 evidenceHold(n) (why PR n, having a preview database, takes no evidence run, or null:
 //                 preview-db.mjs evidenceHold), uploadHold(n, t, shots) (why those files in t's
-//                 screenshot directory may not be uploaded to PR n, or null: preview-db.mjs uploadHold)
+//                 screenshot directory may not be uploaded to PR n, or null: preview-db.mjs uploadHold),
+//                 nonUi(t) (t's triage record is there and its `renders` is not true: it changes no UI)
 export function* decideUndraft(snap) {
   const { cfg, reads } = snap;
   if (!snap.drafts.length) return;
@@ -191,6 +194,8 @@ export function* decideUndraft(snap) {
         // A PR with a preview database never takes an evidence run: its cells are filled from a worker's own
         // shots that passed the error-page check, or go to a capture worker, which runs that check.
         ...(reads.evidenceHold?.(n) ? { evidence: null } : {}),
+        // Read against the repo's own §4 Evidence workflow, before a preview database's hold above unsets it.
+        nonUi: !cfg.evidence?.workflow && reads.nonUi?.(t) === true,
         waived: (names) => s.head === head && !!reads.waived?.(n, head, s.checks, names) });
     if (!c) continue;
     // A verdict carried to this head is recorded there (findings.mjs recordCarry), with no round run.
@@ -312,6 +317,7 @@ export function* decideUndraft(snap) {
         // Said here, the merge driver need not say the carry again at this head.
         else if (c.range) yield { type: 'carried', key: t.key, pr: n, head };
         if (c.note) yield { type: 'note', line: c.note };
+        if (c.past) yield* crashedPast(t, n, c.past, snap.repo);
       } else {
         const why = lastLine(r.out);
         yield { type: 'undraft-error', line: `${t.key}: gh pr ready ${n} failed: ${why}` };
@@ -323,6 +329,19 @@ export function* decideUndraft(snap) {
     if (w) yield w;
   }
   if (evidenceFailed.length) yield { type: 'evidence-failures', items: evidenceFailed };
+}
+
+// A PR that changes no UI left draft with the cells its upload crashed on every try (undraftCall
+// `past`): putting them in is kept as a follow-on step under §3 pr-edit, which needs-you lists once it
+// merges, and the crash is told once for the machine as `health:upload`, since the uploader is desk's
+// and not the PR's.
+export const UPLOAD_HEALTH_KEY = 'health:upload';
+function* crashedPast(t, n, past, repo) {
+  const step = { step: `put the screenshots desk's upload crashed on into #${n}'s body: ${past.action}`.slice(0, FOLLOW_ON_MAX), row: 'pr-edit' };
+  const have = Array.isArray(t.follow_on) ? t.follow_on : [];
+  if (!have.some((h) => h?.step === step.step)) yield set(t.key, `follow_on=${JSON.stringify([...have, step])}`, ...(t.follow_on_done ? ['follow_on_done=null'] : []));
+  yield out(`undraft: PR #${n} (${t.key}) changes no UI, so it left draft without the screenshots desk's upload crashed on (${past.why}); putting them in is a follow-on step for after it merges`);
+  yield { type: 'health-push', push: { key: UPLOAD_HEALTH_KEY, text: `desk: the screenshot upload crashed on every try for PR #${n} (${t.key}) in ${repo}, which changes no UI, so it left draft without them and putting them in is a step for after it merges. Its output is saved in ${past.log}` } };
 }
 
 // ---- person undraft release ------------------------------------------------

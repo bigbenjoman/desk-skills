@@ -597,6 +597,18 @@ for (const rerun of ['ask', 'no']) t(`DS-402 AC3 ci-rerun ${rerun}, so the pass 
   t('KAN-629 a file still missing goes to capture first', shotDraft({}, two, { evidence: null, ...have(['a.png']), ...up })?.call, 'capture');
   t('KAN-629 a crash with a retry to come still waits on it', shotDraft({ upload_crash: { pr: 740, dir: '/d', tries: 1, log: 'l' } }, two, { evidence: null, ...have(['a.png', 'b.png']), ...up })?.call, 'wait');
   t('KAN-629 a spent crash still goes to the person, never a third upload', shotDraft({ upload_crash: { pr: 740, dir: '/d', tries: 2, log: 'l' } }, two, { evidence: null, ...have(['a.png', 'b.png']), ...up })?.call, 'person');
+  // DS-1124: a spent crash on a PR that changes no UI leaves draft, carrying its cells for a follow-on step.
+  const spentCrash = { upload_crash: { pr: 740, dir: '/d', tries: 2, log: 'l' } };
+  const noUi = { evidence: null, ...have(['a.png', 'b.png']), ...up, nonUi: true };
+  const past = shotDraft(spentCrash, two, noUi);
+  t('DS-1124 AC1 a non-UI PR whose upload crashed twice is undrafted', `${past?.call} ${past?.past?.log}`, 'ready l');
+  t('DS-1124 AC1 and it carries what puts the cells in', past?.past?.action.startsWith('read that output, then put them in with `node ~/.claude/desk/bin/upload-images.mjs 740 /d`'), true);
+  t('DS-1124 AC2 a repo whose §4 Evidence workflow is set keeps it draft', shotDraft(spentCrash, two, { ...noUi, evidence: { workflow: 'pr-evidence.yml' } })?.call, 'person');
+  t('DS-1124 AC3 the first crash still waits on its retry', shotDraft({ upload_crash: { pr: 740, dir: '/d', tries: 1, log: 'l' } }, two, noUi)?.call, 'wait');
+  t('DS-1124 AC4 a PR that changes UI stays draft', shotDraft(spentCrash, two, { ...noUi, nonUi: false })?.call, 'person');
+  const askPast = shotDraft(spentCrash, two, { ...noUi, perm: 'ask', permKey: 'pr-ready' });
+  t('DS-1124 under §3 pr-ready ask the person undrafts it, told the cells are for after the merge', `${askPast?.call} ${askPast?.why.includes("crashed on 2 tries; its output is saved in l, so edit the body of #740")}`, 'person true');
+  t('DS-1124 done says the cell waits for after the merge', plan(spentCrash, '_drag a.png_', { evidence: null, ...have(['a.png']), nonUi: true }), "a.png: desk's upload of it crashed on every try (its output is in l), so the PR leaves draft without it and putting it in is a step for after the merge");
   t('KAN-629 held for approval, the approval stays the person\'s', shotDraft({ images_reported: true }, two, { evidence: null, ...have(['a.png', 'b.png']), ...up })?.unapproved, true);
   t('KAN-629 cells an evidence run left with their files held are uploaded, not put to the person', shotDraft({}, EVB, { ...ranSome, ...have(['a-before.png', 'a-after.png']), ...up })?.call, 'upload');
   t('KAN-629 and done says desk uploads them', plan({}, two, { evidence: null, ...have(['a.png', 'b.png']), ...up }), 'a.png: desk holds its file and uploads it at the next pass; b.png: desk holds its file and uploads it at the next pass');
