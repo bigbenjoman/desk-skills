@@ -5786,9 +5786,6 @@ export const repoSubJson = (r) => ({ slug: r.slug, name: r.name, email: subLabel
   on: r.sub?.login?.name ?? null, off: r.sub?.off ? loginLabel(r.sub.off) : null, workers: r.workers, ready: r.ready });
 export function subscriptionsJson(repos, { now = Date.now() } = {}) {
   const u = usageTable(repos, now);
-  // A limit the pass keeps in login_fallback alone, once new work moved to the fallback, is the default's
-  // limit here too (loginLimit), so the screen and the waiting list read the limit the pass honours.
-  for (const x of u.claude) x.limit ??= fallbackOut(repos, x.login, now);
   const email = (x) => accountOf(x.login).email ?? x.login.account ?? null;
   const use = (x) => ({ default: !!x.use?.isDefault, off: x.login.rule === 'off', fallback: !!x.use?.isFallback, pinned: x.use?.pinned ?? [] });
   const sub = (x) => ({ name: x.login.name, email: email(x), label: loginLabel(x.login), plan: x.plan ?? null, folder: x.login.folder ?? null, badge: badgeOf(use(x)),
@@ -5799,6 +5796,12 @@ export function subscriptionsJson(repos, { now = Date.now() } = {}) {
   // The repos following the default whose last pass started new local work on the fallback (onFallback):
   // what the pass did, never what it might do, so a fallback it could not use is never shown as taking work.
   const moved = new Set(fb ? u.repos.filter((r) => r.sub?.source === 'default' && onFallback(repos, r.slug, now) === fb.login.name).map((r) => r.slug) : []);
+  // While work is on the fallback, a limit the pass keeps in login_fallback alone (usage_hold cleared by
+  // the switch) is the default's limit here too (loginLimit), so the screen reads the limit the pass
+  // honours. A record left for a login that is no longer the fallback is none.
+  if (def && moved.size) def.limit ??= fallbackOut(repos, def.login, now);
+  // A repo whose new work moved waits on the fallback, should that reach its own limit, never the default.
+  const runsOn = u.repos.map((r) => (moved.has(r.slug) ? { ...r, sub: { ...r.sub, login: fb.login } } : r));
   return {
     claude: u.claude.map(sub),
     codex: u.codex.map(sub),
@@ -5806,7 +5809,7 @@ export function subscriptionsJson(repos, { now = Date.now() } = {}) {
     // Claude's fallback, `active` while any repo's new local work starts on it.
     fallback: fb ? { name: fb.login.name, email: email(fb) ?? loginLabel(fb.login), active: moved.size > 0 } : null,
     repos: u.repos.map((r) => ({ ...repoSubJson(r), on_fallback: moved.has(r.slug) })),
-    waiting: waitingFor(u, u.repos.filter((r) => !moved.has(r.slug)), null).map((w) => ({ email: email(w.x) ?? loginLabel(w.x.login), name: w.x.login.name, type: w.limit.type, at: secMs(w.limit.at),
+    waiting: waitingFor(u, runsOn, null).map((w) => ({ email: email(w.x) ?? loginLabel(w.x.login), name: w.x.login.name, type: w.limit.type, at: secMs(w.limit.at),
       repos: w.repos.map((r) => ({ name: r.name, ready: r.ready })) })),
     probe_every_ms: PROBE_EVERY_MS,
   };

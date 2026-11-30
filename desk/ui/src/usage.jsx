@@ -153,8 +153,11 @@ function cardNote(s, codex, subs) {
   if (s.is_default && fb) return `Full: new local work of repos that aren't pinned starts on ${fb.email ?? fb.label}, the fallback, until it has room.`;
   if (s.is_fallback) {
     const pins = s.pinned.length ? ` Pinned by ${andList(s.pinned)}.` : '';
+    // At its limit with nothing moved here, the pass could not use this login (signed out, say).
+    const held = !fb && defaultSub(subs)?.limit;
     return `${fb === s ? "The default is full, so new local work of repos that aren't pinned starts here until it has room."
-      : "New local work of repos that aren't pinned starts here while the default is full."}${pins}`;
+      : held ? "The default is full, but desk couldn't start new work here, so repos that aren't pinned wait for the default."
+        : "New local work of repos that aren't pinned starts here while the default is full, when desk can use it."}${pins}`;
   }
   if (s.pinned.length) return `Pinned by ${andList(s.pinned)}`;
   return s.is_default ? "Repos that aren't pinned run here." : 'No repo runs on it.';
@@ -299,7 +302,7 @@ export function Usage({ snapshot, path = '/usage' }) {
           <section aria-labelledby="subscriptions" className="flex flex-col gap-3">
             <SectionHead id="subscriptions" title="Subscriptions">
               {subs.fallback
-                ? `Each repo runs on this computer's default, or on the one it's pinned to. While the default is full, new local work of the repos that follow it starts on ${subs.fallback.email}, the fallback.`
+                ? `Each repo runs on this computer's default, or on the one it's pinned to. While the default is full, new local work of the repos that follow it starts on ${subs.fallback.email}, the fallback, when desk can use it.`
                 : "Each repo runs on this computer's default, or on the one it's pinned to. desk never switches subscriptions on its own."}
             </SectionHead>
             <span className="text-xs font-medium text-muted-fg">{`Claude · ${subs.claude.length}`}</span>

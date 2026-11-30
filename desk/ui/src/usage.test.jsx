@@ -209,6 +209,9 @@ describe('Usage & costs', () => {
     expect(document.querySelector('[data-repo="desk-skills"]').children[1].textContent).toBe('Default (ben@studia.example)');
     expect(document.querySelector('[data-wait="desk-skills"]').textContent).toBe("desk-skills waits for ben@studia.example's 7-day reset · 12 ready · starts Tue 08:00");
     expect(document.querySelector('[data-limit]').textContent).toBe("Limit reached. Repos on ben@studia.example wait until Tue 08:00. desk doesn't move them.");
+    const fbCard = screen.getByRole('article', { name: 'spare@studia.example' });
+    expect(within(fbCard).getByText("The default is full, but desk couldn't start new work here, so repos that aren't pinned wait for the default.")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/starts here while/);
   });
 
   it('new local work moved to the fallback with no limit to show (pacing) says so under the hero', () => {
@@ -221,11 +224,11 @@ describe('Usage & costs', () => {
   it('a fallback not in use says when work would start on it, and the repos stay on the default', () => {
     draw(subscriptions({ fallback: true }));
     const fbCard = screen.getByRole('article', { name: 'spare@studia.example' });
-    expect(within(fbCard).getByText("New local work of repos that aren't pinned starts here while the default is full.")).toBeTruthy();
+    expect(within(fbCard).getByText("New local work of repos that aren't pinned starts here while the default is full, when desk can use it.")).toBeTruthy();
     expect(document.querySelector('[data-repo="desk-skills"]').children[1].textContent).toBe('Default (ben@studia.example)');
     expect(document.querySelector('[data-fallback]')).toBe(null);
     expect(screen.getByRole('heading', { name: 'Subscriptions' }).nextElementSibling.textContent)
-      .toBe("Each repo runs on this computer's default, or on the one it's pinned to. While the default is full, new local work of the repos that follow it starts on spare@studia.example, the fallback.");
+      .toBe("Each repo runs on this computer's default, or on the one it's pinned to. While the default is full, new local work of the repos that follow it starts on spare@studia.example, the fallback, when desk can use it.");
   });
 
   it('subscriptions the server could not read say so, and draw no figures', () => {

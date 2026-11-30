@@ -130,6 +130,21 @@ t('a limit the switch record alone keeps (usage_hold cleared) is still the defau
 queue('studia__desk-skills', 3, { login_fallback: { ...switched, resets_at: at(26, 9, 0) } });
 s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
 t('a switch whose limit has lifted holds nothing', [s.fallback.active, byEmail(s.claude, 'ben@studia.example').limit], [false, null]);
+queue('studia__desk-skills', 3, { login_fallback: switched });
+claudeReading('spare', [0.2, at(26, 14, 0)], [1, at(28, 9, 0)]);
+s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
+t('a repo moved to the fallback waits for the fallback once that reaches its own limit',
+  s.waiting, [{ email: 'ben@personal.example', name: 'spare', type: 'seven_day', at: at(28, 9, 0) * 1000, repos: [{ name: 'desk-skills', ready: 3 }] }]);
+rmSync(join(env.DESK_USAGE_DIR, 'probe.spare.log'));
+subscriptions([['claude', 'personal', '~/.claude-logins/personal', 'ben@studia.example', 'default'],
+  ['claude', 'work', '~/.claude-logins/work', 'ops@studia.example', 'unused'],
+  ['claude', 'spare', '~/.claude-logins/spare', 'ben@personal.example', 'unused']]);
+s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
+t('a switch record left once spare is no longer the fallback moves nothing and is no limit on the default',
+  [s.fallback, s.repos.find((r) => r.name === 'desk-skills').on_fallback, byEmail(s.claude, 'ben@studia.example').limit, s.waiting], [null, false, null, []]);
+subscriptions([['claude', 'personal', '~/.claude-logins/personal', 'ben@studia.example', 'default'],
+  ['claude', 'work', '~/.claude-logins/work', 'ops@studia.example', 'unused'],
+  ['claude', 'spare', '~/.claude-logins/spare', 'ben@personal.example', 'fallback']]);
 queue('studia__desk-skills', 3);
 const settingsRows = S.subscriptionsView(Q.usageViewJson(Q.loadRepos(FIXED), { now: FIXED }).logins).rows;
 t('Settings badges the fallback the same way', settingsRows.find((r) => r.email === 'ben@personal.example')?.badge, 'Fallback');
