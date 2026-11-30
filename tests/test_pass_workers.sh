@@ -141,6 +141,8 @@ out=$(node "$B/pass.mjs" 2>&1)
 gone=no; for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$SPID" 2>/dev/null || { gone=yes; break; }; sleep 0.2; done
 check "a DONE log with a live session records the ticket done" '[ "$(field T-10 state)" = "\"done\"" ] && [ "$(field T-10 result.pr)" = 10 ]'
 check "the finished worker's hung session is stopped"   '[ "$gone" = yes ] && echo "$out" | grep -q "T-10: review read from the PR: [^;]*; its worker said: pr=10 jira=none (session still live after DONE — stopped pid $SPID)" && ! echo "$out" | grep -q "T-10: review read from the PR: unread ("'
+check "DS-1099 AC3 the reaper writes the stop row of the session it killed: done by its marker, reaped" \
+  'jq -e ".session == \"hung-1\" and .stop.class == \"done\" and .stop.end_marker_inferred == false and .stop.marker == \"AUTOPILOT_DONE\" and .stop.reaped == true and .stop.host_action == \"record-done\" and .stop.owner == \"desk\"" "$T/state/workers/T-10.exit.json" >/dev/null'
 kill "$SPID" 2>/dev/null
 
 # P-1: a live worker that opens its draft PR at Stage 7 and carries on. The stub gh has it open.
@@ -164,6 +166,20 @@ q set T-12 state=running branch=fix/T-12 session_id=live-1 idle_passes=5 "log_by
 out=$(node "$B/pass.mjs" 2>&1)
 check "the stall killer does not park a ticket whose log has DONE" '[ "$(field T-11 state)" = "\"done\"" ] && [ "$(field T-11 result.pr)" = 11 ] && ! echo "$out" | grep -q "T-11: no output"'
 check "the stall killer still parks a quiet ticket with no DONE" '[ "$(field T-12 state)" = "\"parked\"" ] && field T-12 park | grep -q wedged'
+check "DS-1099 AC1 each ended session's exit file holds its stop row: T-11 done, T-12 failed with no marker, parked" \
+  'jq -e ".stop.class == \"done\" and .stop.host_action == \"record-done\"" "$T/state/workers/T-11.exit.json" >/dev/null && jq -e ".session == \"live-1\" and .stop.class == \"failed\" and .stop.end_marker_inferred == true and .stop.reaped == false and .stop.left_running == true and .stop.host_action == \"park\" and .stop.owner == \"person\"" "$T/state/workers/T-12.exit.json" >/dev/null'
+# W-1: quiet with no marker, as T-12, but its session has a pid: the stall killer ends it.
+WPID=$( (sleep 300 >/dev/null 2>&1 & echo $!) )
+printf '#!/bin/sh\necho %s\n' "'[{\"sessionId\": \"live-1\"}, {\"sessionId\": \"hung-w1\", \"pid\": $WPID}]'" > "$T/stub/claude"
+q add W-1; say "AUTOPILOT_STAGE: 3/9 implement" > "$T/state/logs/W-1.log"
+q set W-1 state=running branch=fix/W-1 session_id=hung-w1 idle_passes=5 "log_bytes=$(wc -c < "$T/state/logs/W-1.log" | tr -d ' ')"
+out=$(node "$B/pass.mjs" 2>&1)
+wgone=no; for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$WPID" 2>/dev/null || { wgone=yes; break; }; sleep 0.2; done
+check "DS-1099 AC3 a session the stall killer ends leaves a killed stop row, written by the reaper" \
+  '[ "$wgone" = yes ] && [ "$(field W-1 state)" = "\"parked\"" ] && jq -e ".session == \"hung-w1\" and .stop.class == \"killed\" and .stop.end_marker_inferred == true and .stop.reaped == true and .stop.left_running == false and .stop.host_action == \"park\"" "$T/state/workers/W-1.exit.json" >/dev/null && jq -se "map(.session) | index(\"hung-w1\") != null" "$T/state/workers/W-1.stops.jsonl" >/dev/null'
+kill "$WPID" 2>/dev/null
+printf '#!/bin/sh\necho %s\n' "'[{\"sessionId\": \"live-1\"}, {\"sessionId\": \"hung-1\", \"pid\": $SPID}]'" > "$T/stub/claude"
+q set W-1 state=done
 
 # T-13: an earlier round grepped for the marker, so AUTOPILOT_DONE: sits in a tool call and its
 # result but the worker never printed it: it respawns. T-14's worker printed it: it does not.
@@ -760,6 +776,10 @@ check "DS-554 AC1 a worker that ended after its preflight is failed naming that 
   '[ "$(field K-11 state)" = "\"failed\"" ] && field K-11 failed.why | grep -q "ended after its preflight with no output, exit code 1" && echo "$out" | grep -q "K-11: killed before it finished .*ended after its preflight with no output, exit code 1).* — check "'
 check "DS-554 AC1 the status table gives the reason" 'node "$B/queue.mjs" render | grep "K-11" | grep -q "FAILED .*ended after its preflight with no output, exit code 1"'
 check "DS-554 an exit code another session recorded is not quoted" 'field K-12 failed.why | grep -q "ended after its preflight with no output, exit code not recorded"'
+check "DS-1099 AC2 a session that died with no marker leaves an inferred killed row, its exit code kept" \
+  'jq -e ".session == \"sess-k11\" and .code == 1 and .stop.class == \"killed\" and .stop.end_marker_inferred == true and .stop.host_action == \"mark-failed\" and .stop.owner == \"person\"" "$T/state-k/workers/K-11.exit.json" >/dev/null'
+check "DS-1099 an earlier session's exit record is replaced by this session's stop row" \
+  'jq -e ".session == \"sess-k12\" and (has(\"code\") | not) and .stop.class == \"killed\"" "$T/state-k/workers/K-12.exit.json" >/dev/null'
 out=$(DESK_CONFIG="$T/config-k0.md" node "$B/pass.mjs" 2>&1)
 check "DS-554 AC3 a later pass's waiting line quotes the recorded reason" 'echo "$out" | grep -q "K-11: FAILED (killed before it finished .*ended after its preflight with no output, exit code 1"'
 q set K-11 state=done; q set K-12 state=done

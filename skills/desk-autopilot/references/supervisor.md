@@ -91,6 +91,12 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
   GitHub whether a held ticket's outside blockers landed at most once in that interval, busy batch or
   idle.
 
+On macOS, while any of the repo's batches has a running worker, a handed-over batch is not yet idle,
+or the merge driver runs, each tick holds idle system sleep off with a timed `caffeinate -i` (the
+display may still sleep), renewed before it lapses and recorded in `<repo state>/keep-awake.json`. A
+tick that finds none of those stops it; a supervisor that stops lets it lapse by itself. Linux is
+unchanged.
+
 A batch not handed over gets no pass, so the supervisor never runs one before Stage 3 has asked; the
 log says so once per batch.
 Handing over does not hand over the person's side: answers (Stage 5), relaying a gate (Stage 6c),

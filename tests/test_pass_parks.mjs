@@ -82,6 +82,21 @@ const BASE_CONTAINS = 'base-contains';
   const refused = clears(s, { check: { holds: true }, requeue: { ok: false, out: 'locked\nqueue busy' } });
   t('a refused requeue leaves it parked', j([sets(refused), lines(refused)]), j([[], ['A: "PR #41 merged" holds, but the requeue was refused (queue busy): left parked']]));
 }
+// issue-1724: a park the person answered since it parked is requeued though its check does not hold,
+// since the check usually measures what the answered worker does; with no answer it waits as before.
+{
+  const CHECK = { kind: 'checks-pass', pr: 1144, checks: ['Backend tests'] };
+  const s = (more = {}) => clearsSnap(byKey(parked('A', CHECK, more)), { answered: new Set(['A']) });
+  const failing = { check: { holds: false, note: 'Backend tests is failure at c587e75dc' } };
+  const as = clears(s(), failing);
+  t('issue-1724 AC1 an answered park on a failing check is requeued, with no cleared record', j([types(settles(as)), sets(as)]), j([['requeue'], []]));
+  t('issue-1724 AC1 and says why, not "left parked"', j(lines(as)), j([`A: answered since its park, so ""Backend tests" passing on PR #1144's head", which does not hold yet (Backend tests is failure at c587e75dc), no longer holds it: requeued`]));
+  t('issue-1724 AC2 with no answer it stays parked, waited on', j([settles(clears(clearsSnap(byKey(parked('A', CHECK))), failing)), lines(clears(clearsSnap(byKey(parked('A', CHECK))), failing)).length]), j([[], 1]));
+  t('issue-1724 an answered park whose check could not run is requeued too', types(clears(s(), { check: { error: 'gh down' } })).includes('requeue'), true);
+  t('issue-1724 an answered lane C park is left for a person', types(clears(s({ lane: 'C' }), failing)).includes('requeue'), false);
+  const refused = clears(s(), { ...failing, requeue: { ok: false, out: 'queue busy' } });
+  t('issue-1724 a refused requeue leaves it parked, and says so', lines(refused)[0].endsWith('but the requeue was refused (queue busy): left parked'), true);
+}
 // A fix try parked before its worker started is dropped when the park clears, and the PR is read again.
 {
   const tryOf = (kind, more = {}) => ({ try: 1, of: 2, kind, pr: 46, head: 'a'.repeat(40), what: 'x', at: 'T0', ...more });

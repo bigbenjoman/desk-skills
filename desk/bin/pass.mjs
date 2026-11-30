@@ -181,6 +181,7 @@ import {
   claimLive,
   claimQuestion,
   claimWorktree,
+  clearsWhenMaxMs,
   transcriptOf,
   uncommitted,
 } from './claims.mjs';
@@ -250,6 +251,7 @@ import {
   deskReviewEnabled,
   findCloudPr,
   handOver,
+  noVerdictReason,
   ranInCloud,
   readArchived,
   readPending,
@@ -291,6 +293,7 @@ import {
 } from './conflict-record.mjs';
 import {
   answered,
+  answers,
   samePark,
 } from './decider.mjs';
 import {
@@ -384,6 +387,7 @@ import {
 import {
   defaultFull,
   fallbackCall,
+  fallbackPast,
 } from './fallback-login.mjs';
 import {
   latestPrFindings,
@@ -478,6 +482,7 @@ import {
 } from './harvest.mjs';
 import {
   MISMATCH_WORDS,
+  ghLimitResetNow,
   health,
   markFailed as markHealthFailed,
   refusedIn,
@@ -594,6 +599,7 @@ import {
   writeHoldAsks,
 } from './new-holds.mjs';
 import {
+  NOT_NOW,
   clearPutOff,
   lookup,
   parseInputs,
@@ -613,6 +619,7 @@ import {
 import {
   decideAdvance,
   decideUsageLimit,
+  logMarkers,
 } from './pass/advance.mjs';
 import {
   decideBaseGate,
@@ -728,6 +735,7 @@ import {
   failedField,
   fixTryQuote,
   fromCloudPr,
+  frontWaitsPass,
   gateListsOf,
   isSpineOf,
   linksLine,
@@ -749,7 +757,11 @@ import {
   runsInCloud,
   sameLogin,
   startsInCloud,
+  startsSoon as startsSoonOf,
   subscriptionOffWrite,
+  trustPinClearHolds,
+  trustPinReason,
+  trustPinned,
   tryNo,
   tryWhat,
   verdictHandle,
@@ -768,6 +780,7 @@ import {
   undraftWrite,
 } from './pass/undraft.mjs';
 import {
+  baselineFormulaLine,
   modeLine as personModeLine,
   nextMode,
   othersHold,
@@ -896,6 +909,7 @@ import {
 import {
   FALLBACK_SLOT_HOURS,
   deferringOrder,
+  holdsWriteGuard,
   inheritedRank,
   moveThresholdMin,
   movesPlaced,
@@ -904,14 +918,17 @@ import {
   placedMoveText,
   placedMoves,
   plannedFiles,
-  priorityHold,
   priorityHoldLine,
+  priorityHoldMaxH,
+  priorityLapseLine,
   priorityMode,
   priorityRank,
   projectedFinish,
   reach,
+  releasedHolds,
   resortLine,
   resortQueue,
+  timedPriorityHold,
   unstarted,
 } from './spawn-order.mjs';
 import {
@@ -936,6 +953,7 @@ import {
   undoOf,
   undoSets,
 } from './step-label.mjs';
+import { recordSessionStop } from './stop-row.mjs';
 import * as ST from './stuck-time.mjs';
 import {
   dirUsers,
@@ -1285,6 +1303,8 @@ const Q = CTX.Q;
 const rows = Object.values(Q.tickets);
 // Desk defects met this pass, for the findings log (desk-findings.mjs): workers' DESK_FINDING lines and the pass's own.
 const deskFindings = [];
+// The repos whose "cloud self-review is off" reason a done line has said this pass (noVerdictReason).
+const selfReviewOffSaid = new Set();
 // The handlers every phase's actions share (pass/run-phase.mjs): a queue write and a report line.
 const PHASE_HANDLERS = {
   set: (a) => q('set', a.key, ...a.fields),
@@ -1360,7 +1380,13 @@ const loginReading = (login, recent) => newestReading({ files: [loginProbeLog(us
 // while the default is full (fallback-login.mjs), and on the default once it has room. The switch is
 // kept in the queue's login_fallback, with the limit it was for, so it holds until that limit lifts.
 const FALLBACK_LOGIN = !INHERITS && DEFAULT_LOGIN ? REPO_SUB.fallback ?? null : null;
+// The share of a window at which the switch happens (config §3b "Switch to the fallback login at %").
+const SWITCH_AT = FALLBACK_LOGIN ? E.fallbackAt() : { pct: 100, bad: null };
+if (SWITCH_AT.bad) report.waits.push(`fallback login: ${SWITCH_AT.bad}`);
 let FALLBACK_CHECK = null;
+// `login`'s first-run prompts still to answer for this checkout, from its .claude.json, as
+// { why, fix }, or null with none (or no login).
+const cloudUntrusted = (login) => (login ? untrustedRepos(login, [{ checkout: MAIN }])[0] : null) ?? null;
 const FALLBACK = (() => {
   const record = queue().login_fallback ?? null;
   if (!FALLBACK_LOGIN) return fallbackCall({ fallback: null, record });
@@ -1374,23 +1400,28 @@ const FALLBACK = (() => {
   let reading = loginReading(DEFAULT_LOGIN);
   // While new work runs on the fallback no worker starts on the default, so only a probe reads it again.
   if (record && !hold && probeDue({ running: 0, reading, now: Date.now() }) && probeOnce(DEFAULT_LOGIN).ok) reading = loginReading(DEFAULT_LOGIN);
-  const full = defaultFull({ hold, reading, pace: usagePace({ usage: reading.seven_day }) });
-  return fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable: full.full ? fallbackUsable() : null, record });
+  const full = defaultFull({ hold, reading, pace: usagePace({ usage: reading.seven_day }), at: SWITCH_AT.pct });
+  return fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable: full.full ? fallbackUsable(full) : null, record });
 })();
 // Why the fallback login cannot take new work, or null (fallbackCall's `usable`). A fallback signed in to
-// the default's own account shares its limits, so it has no room to give.
-function fallbackUsable() {
+// the default's own account shares its limits, so it has no room to give, and one at or past the switch
+// share itself would only be switched away from. `full` is defaultFull's answer: where the default only
+// reached the switch share (`full.share`) and so still has room, a fallback with first-run prompts
+// unanswered for this checkout takes no work either, as its workers would stall on them.
+function fallbackUsable(full = null) {
   FALLBACK_CHECK = checkLogin(FALLBACK_LOGIN);
   const no = loginUnusable(FALLBACK_LOGIN, FALLBACK_CHECK);
   const live = liveEmail(FALLBACK_CHECK);
   const sameAccount = !no && live && live === (DEFAULT_LOGIN.account ?? liveEmail(checkLogin(DEFAULT_LOGIN)));
   return no?.kind === 'signed out' ? `is signed out (sign it in, in another terminal: ${signInCommand(FALLBACK_LOGIN)})`
     : no ? `is signed in to ${no.live} instead of ${FALLBACK_LOGIN.account}`
-      : sameAccount ? `is signed in to ${live}, the default's own account, so it shares the default's limits` : null;
+      : sameAccount ? `is signed in to ${live}, the default's own account, so it shares the default's limits`
+        : untrustedAtShare(full) ?? fallbackPast({ reading: loginReading(FALLBACK_LOGIN), at: SWITCH_AT.pct });
 }
-// `login`'s first-run prompts still to answer for this checkout, from its .claude.json, as
-// { why, fix }, or null with none (or no login).
-const cloudUntrusted = (login) => (login ? untrustedRepos(login, [{ checkout: MAIN }])[0] : null) ?? null;
+function untrustedAtShare(full) {
+  const gap = full?.share ? cloudUntrusted(FALLBACK_LOGIN) : null;
+  return gap ? `has not answered ${gap.names} for this checkout (run this once in a terminal: ${gap.fix})` : null;
+}
 // What fallbackCall decided, said and kept in the queue's login_fallback. A move to the fallback says
 // what that login has still to answer for this checkout.
 function recordFallback(call) {
@@ -1621,7 +1652,8 @@ function againstRegister(t, question, log, cond) {
 // is kept as unreadable too, naming why. An after time further off than AFTER_CAP_MS is recorded that far
 // from now (capAfter). With none given, or one no form reads, a park that only waits out a usage reset
 // or a CI run (transientClear) is recorded as that timer, so a pass settles it rather than the person or
-// the decider. Not a run the last park already cleared on: its worker parked on it again, so it is theirs.
+// the decider; a GitHub rate limit naming no reset waits out the one gh api rate_limit reads. Not a run
+// the last park already cleared on: its worker parked on it again, so it is theirs.
 function clearsWhenOf(t, log, question) {
   const raw = afterLastPark(log, 'AUTOPILOT_PARK_CLEARS_WHEN');
   const parsed = parseClearsWhen(raw, { here: GH_REPO });
@@ -1640,7 +1672,7 @@ function clearsWhenOf(t, log, question) {
     if (capped !== p.cond) report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" is more than a day away: recorded as ${describeCond(capped)}`);
     return capped;
   }
-  const timer = transientClear(question, now);
+  const timer = transientClear(question, now, { ghReset: () => ghLimitResetNow() });
   const prev = t.prev_park?.clears_when;
   if (timer && !(timer.kind === 'run-completed' && prev?.kind === timer.kind && prev.run === timer.run)) {
     report.clears.push(`${t.key}: its park waits only on ${describeCond(timer)}: recorded as its clears-when, so a pass settles it`);
@@ -2079,7 +2111,9 @@ function advanceCloud(t) {
     const label = tryLabel(c.fix);
     q('set', t.key, 'state=done', 'handoff_stage=null', `branch=${pr.headRefName}`, `cloud=${JSON.stringify(cloud)}`,
       `result.pr=${pr.number}`, `result.summary=cloud session pushed its ${label} to PR #${pr.number}`);
-    report.done.push(`${t.key}: ${prVerdict(pr.number, { ...t, location: 'cloud', cloud })}; cloud session ${where} pushed its ${label} to PR #${pr.number} (${CLOUD_COST_UNKNOWN})`);
+    const fixVerdict = prVerdict(pr.number, { ...t, location: 'cloud', cloud });
+    const fixOff = noVerdictReason({ line: fixVerdict, enabled: () => deskReviewEnabled(cloudSettings()), repo: GH_REPO, said: selfReviewOffSaid });
+    report.done.push(`${t.key}: ${fixVerdict}${fixOff}; cloud session ${where} pushed its ${label} to PR #${pr.number} (${CLOUD_COST_UNKNOWN})`);
     closesOnPr(t, pr.number, view.body);
     return;
   }
@@ -2101,7 +2135,9 @@ function advanceCloud(t) {
   if (view.author?.login) cloud.opener = view.author.login;
   q('set', t.key, 'state=done', 'handoff_stage=null', `branch=${pr.headRefName}`, `cloud=${JSON.stringify(cloud)}`,
     `result.pr=${pr.number}`, `result.summary=cloud session opened PR #${pr.number} in ${wall}`, 'tracker_steps=due', ...(ask ? ['images_reported=true'] : []));
-  report.done.push(`${t.key}: ${prVerdict(pr.number, { ...t, location: 'cloud', cloud })}; PR #${pr.number} from cloud session ${where} in ${wall} (${CLOUD_COST_UNKNOWN}: no tokens or cost are reported for a cloud session; its tracker steps are made by the pass)`);
+  const verdictLine = prVerdict(pr.number, { ...t, location: 'cloud', cloud });
+  const off = noVerdictReason({ line: verdictLine, enabled: () => deskReviewEnabled(cloudSettings()), repo: GH_REPO, said: selfReviewOffSaid });
+  report.done.push(`${t.key}: ${verdictLine}${off}; PR #${pr.number} from cloud session ${where} in ${wall} (${CLOUD_COST_UNKNOWN}: no tokens or cost are reported for a cloud session; its tracker steps are made by the pass)`);
   closesOnPr(t, pr.number, view.body);
   cloudDesk(t, pr.number, view.body);
 }
@@ -2603,11 +2639,28 @@ function advanceLog(t) {
   return { path, h, raw, text: raw.toString(), size, mtimeMs };
 }
 const UPLOAD_GRANT = { perm: uploadPerm, key: E.permissionKey('pr-images'), command: join(SHOWN_BIN, 'upload-images.mjs') };
+// The stop row of a session this pass ended or found ended (stop-row.mjs), in its exit file: the
+// reaper's record of why it stopped. A ticket still running, or a cloud one, gets none; one the pass
+// moved on while its session lives with no pid to end gets one marked left_running.
+function recordStopRow(t, log, actions) {
+  if (DRY || !log || !t.session_id) return;
+  try {
+    recordSessionStop(STATE, t.key, t.session_id, {
+      actions,
+      markers: logMarkers(log.h, t),
+      after: queue().tickets[t.key],
+      live: !!(REGISTRY.read && REGISTRY.liveSids.has(t.session_id)),
+    });
+  } catch (e) {
+    report.recovered.push(`${t.key}: its stop row was not written (${String(e?.message ?? e).split('\n')[0]})`);
+  }
+}
 for (const t of rows.filter((r) => r.state === 'running')) {
-  runSteps({
+  let log = null;
+  const actions = runSteps({
     name: 'advance',
     snapshot: () => {
-      const log = advanceLog(t);
+      log = advanceLog(t);
       return { t, log, registry: REGISTRY, now: Date.now(), woken: WOKEN, stateDir: STATE, resume: RESUME, bootMs, budget: WORKER_BUDGET,
         upload: { allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, ...UPLOAD_GRANT },
         read: { branch: READ_BRANCH, checkout: READ_CHECKOUT }, logins: conflictHandle, lockAware: leverFor('liveness-lock-aware', t) };
@@ -2616,6 +2669,7 @@ for (const t of rows.filter((r) => r.state === 'running')) {
     handlers: ADVANCE_HANDLERS,
     report,
   });
+  recordStopRow(t, log, actions);
 }
 
 // ---- crashed uploads -----------------------------------------------------
@@ -3061,11 +3115,19 @@ const CLEARS_HANDLERS = {
   requeue: (a) => qRun(['requeue', a.key]),
   'lift-put-off': (a) => clearPutOff(a.question, STATE),
 };
+// A park whose briefing holds an answer saved since it parked (needs-you record, answer.mjs), other
+// than a "not now", which puts it off rather than answering it. Read only for a park a pass would
+// check, so the briefings of every other ticket are never opened.
+const answeredPark = (t) => {
+  if (t.state !== 'parked' || !t.park?.since || !recorded(t.park.clears_when)) return false;
+  try { return answers(STATE, { ticket: t.key, at: t.park.since }).some((a) => !NOT_NOW.test(a.text)); } catch { return false; }
+};
 const runClears = (onBase) => runSteps({
   name: onBase ? 'parks waiting on the base' : 'parks whose condition cleared',
   snapshot: () => {
     const { tickets } = queue();
-    return { tickets, onBase, dry: DRY, passAt: PASS_AT, putOff: new Set(Object.values(tickets).filter(putOff).map((t) => t.key)) };
+    return { tickets, onBase, dry: DRY, passAt: PASS_AT, putOff: new Set(Object.values(tickets).filter(putOff).map((t) => t.key)),
+      answered: new Set(Object.values(tickets).filter(answeredPark).map((t) => t.key)) };
   },
   decide: decideClears,
   handlers: CLEARS_HANDLERS,
@@ -3441,20 +3503,28 @@ const MAINT = await maintenance({
   // This pass's view, so a handoff harvested above and not yet written still holds the release.
   selfView: queue(),
   running: runningWorkers(queue()),
-  stop: (t) => stopForWindow(t, {
-    live: registryOk ? live : null,
-    kill: (pid) => sh('kill', [String(pid)], { tolerant: true }),
-    setQueue: (key, fields) => {
-      const before = report.failed.length;
-      q('set', key, ...fields);
-      return report.failed.length === before ? { ok: true } : { ok: false, why: report.failed.at(-1) };
-    },
-    setBaseFix: () => {
-      const before = report.failed.length;
-      q('set-batch', `base_fix=${JSON.stringify({ ...queue().base_fix, resume: 'maintenance' })}`);
-      return report.failed.length === before ? { ok: true } : { ok: false, why: report.failed.at(-1) };
-    },
-  }),
+  // A ticket's worker it stopped leaves its stop row, as one the advance loop kills does: the resume
+  // deletes the exit file. One with no log yet printed no marker.
+  stop: (t) => {
+    const r = stopForWindow(t, {
+      live: registryOk ? live : null,
+      kill: (pid) => sh('kill', [String(pid)], { tolerant: true }),
+      setQueue: (key, fields) => {
+        const before = report.failed.length;
+        q('set', key, ...fields);
+        return report.failed.length === before ? { ok: true } : { ok: false, why: report.failed.at(-1) };
+      },
+      setBaseFix: () => {
+        const before = report.failed.length;
+        q('set-batch', `base_fix=${JSON.stringify({ ...queue().base_fix, resume: 'maintenance' })}`);
+        return report.failed.length === before ? { ok: true } : { ok: false, why: report.failed.at(-1) };
+      },
+    });
+    // One already gone, with no pid to end, died: it reads as killed. A base conflict fix is no ticket,
+    // so it has no queue row to record a stop against.
+    if (r.ok && !t.base_fix) recordStopRow(t, advanceLog(t) ?? { h: '' }, [r.pid ? { type: 'kill', key: t.key, pid: r.pid } : { type: 'stop', key: t.key, killed: true }]);
+    return r;
+  },
 });
 
 const dateLines = [];
@@ -3832,6 +3902,43 @@ runSteps({
   });
 }
 
+// ---- trust pins ----------------------------------------------------------
+// A pin to this computer made because the login cloud sessions start on had not trusted this checkout
+// carries `pinned: login-trust:<login>` (queue.mjs local <KEY> --reason login-trust:<login>). Once that
+// login trusts it (logins.mjs untrustedRepos, the check `desk-env logins check` runs), every such pin
+// on a ticket that has not started is cleared (location=auto), and the pass says so in one line. A pin
+// with no reason or another one is left, and so is a ticket that has started: running, finished, or
+// one with a session, a cloud record or a start placement (a requeued ticket keeps its place).
+{
+  const reason = trustPinReason(DEFAULT_LOGIN);
+  const pins = reason ? Object.values(queue().tickets).filter((t) => trustPinned(t, reason)) : [];
+  if (pins.length && !cloudUntrusted(DEFAULT_LOGIN)) {
+    // Each clear holds only while the ticket is still that pin, unstarted (pass/shared.mjs
+    // trustPinClearHolds), now and under the lock; it is written at once, so the line names only the
+    // pins the write cleared, and says which were left because another writer changed them first.
+    let cleared = pins.map((t) => t.key); let left = [];
+    if (!DRY) {
+      const applied = [];
+      for (const k of cleared) {
+        const args = ['set', k, 'location=auto', 'pinned=null'];
+        const w = QW.apply(args, { when: trustPinClearHolds(reason) });
+        if (!w.ok) report.failed.push(refusedLine(args, 'not recorded', w.why));
+        else if (w.skipped) left.push(k);
+        else applied.push(k);
+      }
+      const f = applied.length ? flushQueue() : null;
+      cleared = f?.ok ? applied.filter((k) => !f.skipped.includes(k)) : [];
+      left = [...left, ...(f?.ok ? applied.filter((k) => f.skipped.includes(k)) : [])];
+    }
+    const s = (n) => (n === 1 ? '' : 's');
+    const parts = [
+      ...(cleared.length ? [`${DRY ? 'would clear' : 'cleared'} the local pin${s(cleared.length)} it made on ${cleared.join(', ')}; placement at start decides where ${cleared.length === 1 ? 'it runs' : 'they run'}`] : []),
+      ...(left.length ? [`left the pin${s(left.length)} on ${left.join(', ')}, changed by another writer since this pass read ${left.length === 1 ? 'it' : 'them'}`] : []),
+    ];
+    if (parts.length) report.advanced.push(`cloud trust: claude ${DEFAULT_LOGIN.name} now trusts this checkout, so ${parts.join('; ')}`);
+  }
+}
+
 // ---- spawn ---------------------------------------------------------------
 const fresh = CTX.fresh;
 const all = Object.values(fresh.tickets);
@@ -4153,6 +4260,8 @@ const budgetFiles = (key) => {
 // (spawn-order.mjs priorityHold).
 const PRIORITY_ROW = E.CONFIG_ROWS['queue-priority'].row;
 const PRIORITY = priorityMode(E.configValue('queue-priority'), PRIORITY_ROW);
+const PRIORITY_MAX_ROW = E.CONFIG_ROWS['priority-hold-max-h'].row;
+const PRIORITY_MAX = priorityHoldMaxH(E.configValue('priority-hold-max-h'), PRIORITY_MAX_ROW);
 let priorityOrder = [];
 try { priorityOrder = priorityOf(E.configValues('jira-priority')).order; } catch { /* no readable §4 Priority: every ticket ranks the same */ }
 const rankOfKey = new Map();
@@ -4305,6 +4414,7 @@ const RESORT = movesPlaced(configOr('placed-order')) ? (() => {
 })() : { ...resortQueue(Object.values(fresh.tickets), resortOpts), placedMoved: [] };
 const orderLines = [];
 if (PRIORITY.bad) orderLines.push(PRIORITY.bad);
+if (PRIORITY.mode === 'soft' && PRIORITY_MAX.bad) orderLines.push(PRIORITY_MAX.bad);
 if (RESORT.changed) {
   const placedNow = new Set(RESORT.placedMoved.map((m) => m.key));
   for (const m of RESORT.placedMoved) {
@@ -4501,6 +4611,12 @@ const PERSON = (() => {
   const rows = personUseRows((k) => E.machineValue(k));
   for (const p of rows.problems) report.waits.push(`person in use: ${p} (machine profile)`);
   if (!rows.on) return { on: false, rows, prev, next: null };
+  // A baseline still the formula is said once a batch, when it is first seen.
+  const formula = baselineFormulaLine((k) => E.machineValue(k));
+  if (formula && !fresh.person_baseline_told) {
+    report.waits.push(formula);
+    if (!DRY) q('set-batch', `person_baseline_told=${PASS_AT}`);
+  }
   const idle = readIdle(process.env, { wsl: (() => { try { return E.isWSL(); } catch { return false; } })() });
   const procs = idle ? null : readProcs();
   const held = procs ? othersHold(procs, { marks: [SHOWN_BIN, BIN, WORKTREES].filter(Boolean), self: process.pid }) : null;
@@ -5690,9 +5806,10 @@ function cloudReviewRows() {
 // else null, and the brief is as before. `post` is this repo's §3 `pr-self-review-comment` read as
 // `yes`: DESK_CONFIG_FILE carries no §3 row, so the brief tells the session whether to post. `ask` reads
 // as no, since nobody answers a cloud session.
+// The default branch's committed `.claude/settings.json`, as a cloud session clones it ('' with none).
+function cloudSettings() { return sh('git', ['-C', MAIN, 'show', `origin/${DEFAULT_BRANCH}:.claude/settings.json`], { tolerant: true }); }
 function cloudReview() {
-  const settings = sh('git', ['-C', MAIN, 'show', `origin/${DEFAULT_BRANCH}:.claude/settings.json`], { tolerant: true });
-  if (!deskReviewEnabled(settings)) return null;
+  if (!deskReviewEnabled(cloudSettings())) return null;
   let post = false;
   try { post = E.permission('pr-self-review-comment') === 'yes'; } catch { /* unread: no */ }
   return { config: cloudReviewRows(), post };
@@ -6694,6 +6811,28 @@ for (const x of Object.values(fresh.tickets)) for (const p of blockersOf(x)) (bl
 const firstFor = {};
 for (const { t, h } of handoffFronts()) for (const k of h.front) (firstFor[k] ??= new Set()).add(t.key);
 const heldBehind = (x, handoffs) => budgetHolds(x).some((h) => h.handoff.some((k) => handoffs.has(k)));
+// A higher ticket held anyway holds a lower one for a shared file only while it may start soon.
+const startsSoon = (k) => startsSoonOf(fresh.tickets[k], collidesWithRunning);
+// Each ticket's recorded holds (priority_holds, spawn-order.mjs timedPriorityHold), less those whose
+// higher ticket has started or left the queue since.
+const holdsLive = (t) => Object.fromEntries(Object.entries(t.priority_holds ?? {})
+  .filter(([h]) => fresh.tickets[h] && unstarted(fresh.tickets[h]) && !startedNow.has(h)));
+// Each value is worked out from the pass's snapshot, so it is written only while the ticket has not been
+// requeued since (holdsWriteGuard): checked when it is applied and again under the lock, so a requeue
+// landing either side of the set keeps its null.
+const setHolds = (t, rec) => {
+  const next = Object.keys(rec).length ? rec : null;
+  if (JSON.stringify(next) === JSON.stringify(t.priority_holds ?? null)) return;
+  t.priority_holds = next;
+  if (DRY) return;
+  const args = ['set', t.key, `priority_holds=${next ? JSON.stringify(next) : 'null'}`];
+  const w = QW.apply(args, { when: holdsWriteGuard(t) });
+  if (!w.ok) report.failed.push(refusedLine(args, 'not recorded', w.why));
+};
+for (const x of Object.values(fresh.tickets)) if (x.priority_holds) setHolds(x, holdsLive(x));
+// The tickets timedPriorityHold weighed this pass: every other one keeps only its released pairs (after
+// the loop), so time spent out of the loop never counts toward a hold's limit.
+const weighed = new Set();
 const priorityHeldBy = (t, ahead) => {
   if (PRIORITY.mode === 'off' || !unstarted(t) || toResume(t) || toHandoff(t)) return null;
   const mine = firstFor[t.key];
@@ -6703,8 +6842,12 @@ const priorityHeldBy = (t, ahead) => {
   const pool = priorityPool(t, ahead, { local: (memStop ? 0 : localSlots) - attempts, cloud: cloudSlots - cloudAttempts,
     localSpare: LOCAL_SPARE, personUse: PERSON.on, able: cloudStartable, slotless });
   if (!pool) return null;
-  return priorityHold(t.key, { mode: PRIORITY.mode, rank: heldRankOf, waiting, pending: pool.pending, free: pool.free, files: budgetFiles,
-    blocks: (a, b) => reach(a, blockerSucc[a] ?? [], blockerSucc).has(b) });
+  const { hold, holds, lapsed } = timedPriorityHold(t.key, { mode: PRIORITY.mode, rank: heldRankOf, waiting, pending: pool.pending, free: pool.free, files: budgetFiles,
+    blocks: (a, b) => reach(a, blockerSucc[a] ?? [], blockerSucc).has(b), soon: startsSoon }, { holds: holdsLive(t), now: PASS_AT, maxH: PRIORITY_MAX.hours });
+  weighed.add(t.key);
+  setHolds(t, holds);
+  for (const l of lapsed) report.waits.push(priorityLapseLine(t.key, l, PRIORITY_MAX.hours, PRIORITY_MAX_ROW));
+  return hold;
 };
 for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const t = step.item;
@@ -6889,6 +7032,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (reviewOnlyTry(t)) reviewKeys.add(t.key);
   actedOn(t);
 }
+for (const x of Object.values(fresh.tickets)) if (x.priority_holds && !weighed.has(x.key)) setHolds(x, releasedHolds(x.priority_holds));
 // The pending handoffs the loop left for want of a slot, by key, each with what holds the slots: the
 // batch's own workers, and where they leave some of its number free, the cap that bound the pass's
 // slots (the machine's workers or memory reservations, or the repo's), which other repos' or batches'
@@ -6906,8 +7050,17 @@ const capHolder = localNow.length + (baseFixLive ? 1 : 0) >= concurrency ? null
 const slotHolders = [...localNow, ...(baseFixLive ? ['the base conflict fix'] : []), ...(capHolder ? [capHolder] : [])];
 const slotsAllStarted = localNow.length - loopFrom.running >= attempts - loopFrom.attempts;
 const slotsHeld = slotStopAt != null && slotsAllStarted && (capHolder != null || localNow.length + (baseFixLive ? 1 : 0) >= concurrency);
-const SLOT_HELD = !slotsHeld || spawnHeld || lowMemory || MAINT.hold || repoUnlocked ? {}
+// A hold on every spawn is its own report, so a stop on slots under one holds nothing for a slot.
+const everyHeld = !!(spawnHeld || lowMemory || MAINT.hold || repoUnlocked);
+const SLOT_HELD = !slotsHeld || everyHeld ? {}
   : Object.fromEntries(spawnable.slice(slotStopAt).filter(toHandoff).map((t) => [t.key, slotHolders]));
+// A fronted start counts the passes in a row it was held for a free local slot (`front_waits`), which
+// the eligibility order reads to put it ahead of pending resumes and handoffs (pass/shared.mjs).
+if (!DRY) {
+  const front = frontWaitsPass(fresh.tickets, { spawnable, slotStopAt, slotsHeld, everyHeld, running: runningKeys, tried: startedNow, holders: andList(slotHolders) });
+  for (const w of front.writes) q('set', w.key, ...w.sets);
+  report.waits.push(...front.lines);
+}
 const LOCK_HELD = lockHeldLine({ gate: LOCK_QUEUE, held: lockQueueHeld, running: localNow.length, concurrency });
 if (LOCK_HELD) report[LOCK_HELD.stall ? 'stalled' : 'waits'].push(LOCK_HELD.line);
 // A worktree held at an earlier pass and not this one: dropped once it is clean, or the ticket has
@@ -9236,6 +9389,7 @@ const qEnd = queue();
 const verdictSnap = {
   ...baseSnapshot(), tickets: qEnd.tickets, queue: qEnd, report, blocked, putOff: new Set(Object.values(qEnd.tickets).filter(putOff).map((t) => t.key)),
   parkNotes, prStates, gatePending, epicPending, promotionPending, followPending, previewDbPending, spawned: report.spawned.length,
+  clearsWhenMaxMs: clearsWhenMaxMs(),
 };
 const { waiting, parked, idle, status } = verdictOf(verdictSnap);
 const lines = [];
