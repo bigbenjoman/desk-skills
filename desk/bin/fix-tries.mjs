@@ -172,18 +172,17 @@ export const baseHeldAt = (t, head) => {
   const at = head && t?.base_red?.head === head ? t.base_red : null;
   return new Set([...(at?.checks ?? []), ...(at?.cleared ?? [])]);
 };
-// Of the named red checks, those red on the base where the PR branched that have passed on the base
-// since: held at this head and passed on the base's latest run, or red at the merge base and passed
-// since. read: failure-class.mjs baseSplit's reads.
+// Of the named red checks, those red at the PR's merge base that have passed on the base since. A check
+// its base red hold names at this head is never one: once it passes on the base it is the PR's own and
+// goes to a fix try at that head. read: failure-class.mjs baseSplit's reads.
 export function staleChecks(t, head, names, read) {
   const held = baseHeldAt(t, head);
-  return names.filter((n) => (held.has(n) ? read.latestOnBase(n, { held: true }) === 'pass'
-    : read.atMergeBase(n) === 'fail' && read.latestOnBase(n) === 'pass'));
+  return names.filter((n) => !held.has(n) && read.atMergeBase(n) === 'fail' && read.latestOnBase(n) === 'pass');
 }
-// A PR red on a check that was red on the base where it branched (at its merge base, or held as base
-// red at this head, failure-class.mjs baseSplit) and has passed on the base since is red on the base it
-// was built on, not on its own change: a re-run replays the same merge commit and fails the same way, and
-// a fix try has nothing of its own to fix. It gets its branch updated from the base instead (`refresh`),
+// A PR red on a check that was red on the base where it branched (staleChecks) and has passed on the base
+// since is red on the base it was built on, not on its own change: a re-run replays the same merge commit
+// and fails the same way, and a fix try has nothing of its own to fix. It gets its branch updated from the
+// base instead (`refresh`),
 // so its checks run on the green base, ahead of any outage hold, re-run or fix try. Once per head: the
 // update, made by the pass (pass.mjs refreshBranch) or the merge driver (merge-driver.sh stale_base), is
 // recorded on the ticket as `base_refresh` { head, at, ok }. One that went through holds the PR at that
@@ -631,7 +630,10 @@ export function fixCall(t, s, ctx) {
     split = { ...split, mine, notMine };
     // Only the merge driver reruns a red check, and only where §3 ci-rerun lets it: with nothing to rerun
     // it (ctx.rerunsRun false), the try goes now rather than wait on reruns that never come (issue-1747).
-    if (ctx.rerunsRun !== false && (!ctx.cooledDown || mine.some((f) => (ctx.reruns?.(f.name) ?? 0) < RERUNS_MAX))) {
+    // A check held as base red at this head owes no rerun: one that has since passed on the base goes
+    // to its fix try now.
+    const heldAt = baseHeldAt(t, s.head);
+    if (ctx.rerunsRun !== false && (!ctx.cooledDown || mine.some((f) => !heldAt.has(f.name) && (ctx.reruns?.(f.name) ?? 0) < RERUNS_MAX))) {
       if (!noTryLeft) return null;
       waiting = true;
     }

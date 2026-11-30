@@ -124,6 +124,18 @@ export function baseSplit(failing, head, held, read) {
   return { red, latest, unknown, mine, record };
 }
 
+// A base red hold ({ checks, cleared, latest, held }) read again for `head`, the PR's own: each held
+// check whose job's latest completed run on the base passes moves to `cleared`, and the hold ends with
+// the last. -> the new record, or null where it names no check at this head or none has passed.
+export function releasedHold(was, head, read) {
+  if (!head || was?.head !== head) return null;
+  const passed = (was.checks ?? []).filter((n) => read.latestOnBase(n, { held: true }) === 'pass');
+  if (!passed.length) return null;
+  const { latest, ...rest } = was;
+  const checks = was.checks.filter((n) => !passed.includes(n)), late = (latest ?? []).filter((n) => checks.includes(n));
+  return { ...rest, checks, cleared: [...(was.cleared ?? []), ...passed], held: was.held === true && checks.length > 0, ...(late.length ? { latest: late } : {}) };
+}
+
 // The base runs a check red at the merge base is compared with. A PR's run tests its head merged onto
 // the base as it stood then, so a test the base broke after the merge base fails there too: the job's
 // latest run on the base is read beside the merge base's while it fails. With that run passing, the

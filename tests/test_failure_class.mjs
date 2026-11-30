@@ -1,6 +1,6 @@
 // suite: failure class (every park and fix try records one class; a red check is read against the base)
 // layer: L1
-import { CLASSES, WAITING_CLASSES, PARK_RULES, parkClass, FIX_RULES, fixClass, runsState, baseSplit, keptHold, failingTestNames } from '../desk/bin/failure-class.mjs';
+import { CLASSES, WAITING_CLASSES, PARK_RULES, parkClass, FIX_RULES, fixClass, runsState, baseSplit, keptHold, releasedHold, failingTestNames } from '../desk/bin/failure-class.mjs';
 import { makeBaseReads } from '../desk/bin/base-reads.mjs';
 import { fixCall, fixBrief, draftChecksFix, parseOperatorChecks, staleCall } from '../desk/bin/fix-tries.mjs';
 let fails = 0;
@@ -315,23 +315,34 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
 // base, where §3 pr-update-branch lets the pass, rather than re-run or given a fix try.
 {
   const up = (o = {}) => ctx({ refreshBase: true, ...o });
-  const rf = fixCall(tk, pr([ok('tests'), red('Lint')]), up({ baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }));
-  t('#1327 a held check that has passed on the base since: its branch is updated, with no fix try', `${rf?.call} ${JSON.stringify(rf?.checks)} ${rf?.fix}`, 'refresh ["Lint"] undefined');
+  const bare = { key: 'T-1' };
+  const rf = fixCall(bare, pr([ok('tests'), red('Lint')]), up({ baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }));
+  t('#1327 a check red at the merge base and passed on the base since: its branch is updated, with no fix try', `${rf?.call} ${JSON.stringify(rf?.checks)} ${rf?.fix}`, 'refresh ["Lint"] undefined');
   t('#1327 and says why', rf?.why, 'Lint was red on main too and has passed on main since, so its branch is updated from main for a run on the green base, with no re-run and no fix try');
-  t('#1327 so is one red at the merge base and green since, with no hold yet', fixCall({ key: 'T-1' }, pr([ok('tests'), red('Lint')]), up({ baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'refresh');
-  t('#1327 and one held as red on the base\'s latest run, now green', fixCall(lateTk, pr([ok('tests'), red('Size')]), up({ baseRead: read({ Size: 'pass' }, { Size: 'pass' }) }))?.call, 'refresh');
-  t('#1327 before the driver\'s reruns are spent, so no rerun replays the red merge', fixCall(tk, pr([ok('tests'), red('Lint')]), up({ cooledDown: false, reruns: () => 0, baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'refresh');
+  t('#1327 before the driver\'s reruns are spent, so no rerun replays the red merge', fixCall(bare, pr([ok('tests'), red('Lint')]), up({ cooledDown: false, reruns: () => 0, baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'refresh');
   const outage = new Map([['Lint', { line: 'x', text: 'x', prs: [700, 702], runnable: true }]]);
-  t('#1327 and before an outage hold that names it', fixCall(tk, pr([ok('tests'), red('Lint')]), up({ outage, baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'refresh');
+  t('#1327 and before an outage hold that names it', fixCall(bare, pr([ok('tests'), red('Lint')]), up({ outage, baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'refresh');
+  // DS-1206 AC1: a held check that passes on the base is the PR's own, and gets its fix try at that head.
+  const own = fixCall(tk, pr([ok('tests'), red('Lint')]), up({ baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }));
+  t('DS-1206 AC1 a held check that has passed on the base since: a fix try at the same head, with no branch update', `${own?.call} ${own?.fix?.head === HEAD} ${JSON.stringify(own?.base_red?.cleared)}`, 'requeue true ["Lint"]');
+  t('DS-1206 AC1 so is one held as red on the base\'s latest run', fixCall(lateTk, pr([ok('tests'), red('Size')]), up({ baseRead: read({ Size: 'pass' }, { Size: 'pass' }) }))?.call, 'requeue');
+  t('DS-1206 AC1 and it waits for no rerun of that check', fixCall(tk, pr([ok('tests'), red('Lint')]), up({ reruns: () => 0, baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'requeue');
+  t('DS-1206 AC1 a draft held on it gets the try too', draftChecksFix(tk, { pr: 701, head: HEAD, failing: [red('Lint')] }, up({ baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'requeue');
+  const record = { class: 'base red', head: HEAD, merge_base: MB, checks: ['Lint', 'Size'], cleared: [], latest: ['Size'], since: '2026-11-23T10:00:00Z', held: true };
+  const some = releasedHold(record, HEAD, read({}, { Lint: 'fail', Size: 'pass' }));
+  t('DS-1206 AC1 a released hold keeps only the checks still red on the base', JSON.stringify([some?.checks, some?.cleared, some?.held, 'latest' in some, some?.since]), JSON.stringify([['Lint'], ['Size'], true, false, '2026-11-23T10:00:00Z']));
+  const all = releasedHold(record, HEAD, read({}, { Lint: 'pass', Size: 'pass' }));
+  t('DS-1206 AC1 and ends with the last', JSON.stringify([all?.checks, all?.cleared, all?.held]), JSON.stringify([[], ['Lint', 'Size'], false]));
+  t('DS-1206 AC1 nothing passed, unread, or another head: the record stays', [releasedHold(record, HEAD, read({}, { Lint: 'fail' })), releasedHold(record, 'c'.repeat(40), read({}, { Lint: 'pass' })), releasedHold(null, HEAD, read({}))].join(), ',,');
   t('#1327 still red on the base: held as before', fixCall(tk, pr([ok('tests'), red('Lint')]), up({ baseRead: read({ Lint: 'fail' }, { Lint: 'fail' }) }))?.call, 'held');
   t('#1327 green at the merge base: the PR\'s own, a fix try as before', fixCall({ key: 'T-1' }, pr([ok('tests'), red('Lint')]), up({ baseRead: read({ Lint: 'pass' }, { Lint: 'pass' }) }))?.call, 'requeue');
-  t('#1327 once per head: updated at this head already, a fix try as before', fixCall({ ...tk, base_refresh: { head: HEAD, ok: false } }, pr([ok('tests'), red('Lint')]), up({ baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'requeue');
-  t('#1327 with §3 pr-update-branch not yes, a fix try as before', fixCall(tk, pr([ok('tests'), red('Lint')]), ctx({ baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'requeue');
+  t('#1327 once per head: updated at this head already, no second update: held on its merge base, which the next pass releases', fixCall({ ...bare, base_refresh: { head: HEAD, ok: false } }, pr([ok('tests'), red('Lint')]), up({ baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'held');
+  t('#1327 with §3 pr-update-branch not yes, the same with no update', fixCall(bare, pr([ok('tests'), red('Lint')]), ctx({ baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'held');
   const NOW = Date.parse('2026-11-23T12:00:00Z');
-  const done = (at, ok = true) => ({ ...tk, base_refresh: { head: HEAD, at, ok } });
+  const done = (at, ok = true) => ({ ...bare, base_refresh: { head: HEAD, at, ok } });
   const waits = fixCall(done('2026-11-23T11:50:00Z'), pr([ok('tests'), red('Lint')]), up({ now: NOW, baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }));
   t('#1330 updated at this head minutes ago (by the pass or the merge driver): it waits for the new head, no fix try', `${waits?.call} ${/updated from main at 2026-11-23 11:50 UTC.*waits for the run at its new head/.test(waits?.why ?? '')}`, 'wait true');
-  t('#1330 past the wait, a fix try as before', fixCall(done('2026-11-23T11:00:00Z'), pr([ok('tests'), red('Lint')]), up({ now: NOW, baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'requeue');
+  t('#1330 past the wait, it goes its usual way', fixCall(done('2026-11-23T11:00:00Z'), pr([ok('tests'), red('Lint')]), up({ now: NOW, baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'held');
   t('#1330 the wait is the merge driver\'s too (stale-base.mjs reads staleCall)', staleCall(done('2026-11-23T11:50:00Z'), HEAD, ['Lint'], read({ Lint: 'fail' }, { Lint: 'pass' }), { base: 'main', now: NOW })?.call, 'wait');
   t('#1330 and so is the refresh', JSON.stringify(staleCall({ key: 'T-1' }, HEAD, ['Lint'], read({ Lint: 'fail' }, { Lint: 'pass' }), { base: 'main' })?.checks), '["Lint"]');
   const d = draftChecksFix({ key: 'T-1' }, { pr: 701, head: HEAD, failing: [red('Lint')] }, { repo: 'acme/widgets', base: 'main', refreshBase: true, baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) });

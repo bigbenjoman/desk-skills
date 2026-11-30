@@ -163,6 +163,12 @@ another kind of check keeps that check's route. desk-q shows each ticket's try a
 what it is fixing. Usage pacing never holds a fix try: while 7-day usage is ahead of pace, new
 tickets wait and fix tries still start, within the batch's worker count.
 
+A PR held as base red is read against the base again on every pass, at the head its hold read. Once a
+held check passes on the base, the pass releases it and it goes to a fix try at that head: it waits for
+no rerun, and its branch is not updated from the base, which stays for a check red at the merge base
+that was never held. desk-needs-you lists the base red item only for checks that do not pass on the
+base now, and `done` on it reads the base again and says why the item stays.
+
 Before any of these, on every pass, each open child is compared with its base: a migration the base
 has renumbered since the child left it, that the child's own changed files still name by the old
 filename, sends the child to a worker with the old and new names (`migration-renames.mjs`, kind
