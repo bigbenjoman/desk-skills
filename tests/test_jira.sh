@@ -403,6 +403,32 @@ out=$(cd "$C" && "$J" edit KAN-20 customfield_10207=P0 --approved="the user: liv
 check "edit to a top priority with --approved= goes and is recorded" '[ $rc -eq 0 ] && [ "$(puts)" -eq $((p0 + 2)) ] && [ "$(comments_sent)" -eq $((c0 + 2)) ] &&
   last_comment | grep -qxF "customfield_10207 set to P0 by Me: the user: live harm"'
 
+# The hold count a raise prints (raise-holds.mjs has its own suite), from a stubbed helper: its line is
+# printed before the write, a failing one is said and the write goes on, and edit --check sends nothing.
+cat > "$T/raise-ok.mjs" <<'EOF'
+process.stdout.write(`hold count: ${process.argv[2]} at ${process.argv[3]} would hold 2 ready tickets\n`);
+EOF
+cat > "$T/raise-bad.mjs" <<'EOF'
+process.stderr.write('no queue to read\n'); process.exit(1);
+EOF
+p0=$(puts); c0=$(comments_sent)
+out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/raise-ok.mjs" "$J" edit KAN-20 customfield_10207=P1 --approved "the user: launch" 2>&1); rc=$?
+check "a raise prints the helper's hold count before the write" '[ $rc -eq 0 ] && [ "$(puts)" -eq $((p0 + 1)) ] &&
+  [ "$(printf "%s\n" "$out" | head -n1)" = "hold count: KAN-20 at P1 would hold 2 ready tickets" ]'
+out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/raise-ok.mjs" "$J" edit KAN-20 customfield_10207=P0 --approved "the user: launch" --check 2>&1); rc=$?
+check "edit --check prints the hold count and sends nothing" '[ $rc -eq 0 ] && [ "$(puts)" -eq $((p0 + 1)) ] && [ "$(comments_sent)" -eq $((c0 + 1)) ] &&
+  printf "%s" "$out" | grep -qxF "hold count: KAN-20 at P0 would hold 2 ready tickets" && printf "%s" "$out" | grep -qxF "ok: the edit of KAN-20 passes every check (nothing sent)"'
+err=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/raise-ok.mjs" "$J" edit KAN-20 customfield_10207=P0 --check 2>&1); rc=$?
+check "a raise the rules refuse still shows what it would hold" '[ $rc -ne 0 ] && [ "$(puts)" -eq $((p0 + 1)) ] &&
+  printf "%s" "$err" | grep -qxF "hold count: KAN-20 at P0 would hold 2 ready tickets" && printf "%s" "$err" | grep -q -- "--approved"'
+out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/raise-bad.mjs" "$J" edit KAN-20 customfield_10207=P2 2>&1); rc=$?
+check "a count that cannot be read is said, and the write goes on" '[ $rc -eq 0 ] && [ "$(puts)" -eq $((p0 + 2)) ] &&
+  printf "%s" "$out" | grep -qxF "hold count: could not be read (no queue to read), so which ready tickets KAN-20 at P2 would hold is not known; the raise goes on"'
+out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/no-such.mjs" "$J" edit KAN-20 customfield_10207=P2 --check 2>&1); rc=$?
+check "and so is a helper that is not installed" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "^hold count: could not be read (it needs node and $T/no-such.mjs: re-run install.sh)"'
+out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/raise-ok.mjs" "$J" edit KAN-20 customfield_10208=M 2>&1); rc=$?
+check "an edit that sets no priority prints no hold count" '[ $rc -eq 0 ] && ! printf "%s" "$out" | grep -q "hold count"'
+
 # With the built-in priority, Jira reads an option's name, so a decoy value beside it must not pass.
 SLUG_D=$(mkrepo d "https://github.com/acme/delta" jira "http://127.0.0.1:$PORT"); D="$T/repos/d"
 printf '| Priorities only you set | `Highest` `High` |\n' >> "$DESK_CONFIG_ROOT/repos/$SLUG_D/config.md"

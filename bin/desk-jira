@@ -998,6 +998,25 @@ desc_errors() {  # description text
 # The ticket checks (desk/bin/ticket-lint.mjs, beside desk-env.mjs) behind lint and create.
 LINT_MJS="${DESK_TICKET_LINT_MJS:-$(dirname "$DESK_ENV_MJS")/ticket-lint.mjs}"
 
+# What a raise to one of §4 Priority's two highest values would hold (desk/bin/raise-holds.mjs, beside
+# desk-env.mjs): its one line, printed before the write, or nothing for an edit that raises nothing. A
+# count that cannot be read is said, and the write goes on. <key> <fields json>
+RAISE_MJS="${DESK_RAISE_HOLDS_MJS:-$(dirname "$DESK_ENV_MJS")/raise-holds.mjs}"
+hold_count() {
+  local v out='' why
+  v=$(printf '%s' "$2" | jq -r --arg pf "$PRIORITY_KEY" "$JQ_BLANK"' .[$pf] | if type == "string" then . elif byname then (.value // .name // empty) else empty end' 2>/dev/null) || return 0
+  [[ -n "$v" ]] || return 0
+  if [[ ! -r "$RAISE_MJS" ]] || ! command -v node >/dev/null 2>&1; then
+    why="it needs node and $RAISE_MJS: re-run install.sh"
+  elif out=$(node "$RAISE_MJS" "$1" "$v" 2>&1); then
+    [[ -z "$out" ]] || printf '%s\n' "$out"
+    return 0
+  else
+    why=$(printf '%s' "$out" | head -n1); why="${why:-raise-holds.mjs failed}"
+  fi
+  printf 'hold count: could not be read (%s), so which ready tickets %s at %s would hold is not known; the raise goes on\n' "$why" "$1" "$v"
+}
+
 # The size field's id: config §4 Size field, else the one field named Size that fits the project.
 # Takes the names map of a get with expand=names when there is one (an issue carries only its own
 # project's fields), else reads the site's field list, which holds every project's fields: there it
@@ -1114,8 +1133,11 @@ desk-jira <command> [args]
                                   one refused row creates nothing. Sent in order; the first failure
                                   stops it, naming what was created and what was not sent. A row
                                   with --route or a reporter needs --route on the command too
-  edit <KEY> <field=value ...> [--approved <text>]
-                                  prints each field read back from Jira after the write
+  edit <KEY> <field=value ...> [--approved <text>] [--check]
+                                  prints each field read back from Jira after the write; a raise
+                                  to one of §4 Priority's two highest values first prints the
+                                  ready tickets it would hold and for how long; --check runs every
+                                  check and sends nothing
   assign <KEY> <accountId|me> [--route]
                                   sets the assignee and reads it back, failing when it did not stick;
                                   anyone but you needs --route (§3 jira-route)
@@ -1637,12 +1659,16 @@ case "$cmd" in
     ;;
 
   edit)
-    [[ $# -ge 2 ]] || die 'usage: desk-jira edit <KEY> <field=value ...> [--approved <text>]'
+    [[ $# -ge 2 ]] || die 'usage: desk-jira edit <KEY> <field=value ...> [--approved <text>] [--check]'
     key="$1"; shift
     [[ "$key" =~ ^[A-Z][A-Z0-9]*-[0-9]+$ ]] || die "desk-jira: not an issue key: $key"
     split_approved "$@"
-    [[ ${#REST[@]} -ge 1 ]] || die 'usage: desk-jira edit <KEY> <field=value ...> [--approved <text>]'
-    f=$(fields_from_args "${REST[@]}") || exit 2
+    check=0; pairs=()
+    for a in ${REST[@]+"${REST[@]}"}; do if [[ "$a" == --check ]]; then check=1; else pairs+=("$a"); fi; done
+    [[ ${#pairs[@]} -ge 1 ]] || die 'usage: desk-jira edit <KEY> <field=value ...> [--approved <text>] [--check]'
+    f=$(fields_from_args "${pairs[@]}") || exit 2
+    # Said before the rules, so a raise they refuse still shows what it would hold.
+    hold_count "$key" "$f"
     # The rules depend on the issue type, so read it unless the edit sets it (by name) itself.
     type=$(printf '%s' "$f" | jq -r 'if has("issuetype") then
       (.issuetype | if type == "object" and keys == ["name"] and (.name | type) == "string" and .name != "" then .name else "?" end) else empty end')
@@ -1658,6 +1684,7 @@ case "$cmd" in
       errs=$(desc_errors "$(printf '%s' "$f" | jq -r '.description')") || die "desk-jira: could not check the description"
       [[ -z "$errs" ]] || die "$errs"
     fi
+    if (( check )); then echo "ok: the edit of $key passes every check (nothing sent)"; exit 0; fi
     payload=$(jq -n --argjson f "$f" '{fields:$f}')
     json PUT "api/2/issue/$key" -d "$payload" >/dev/null
     # A 204 is not proof the value landed (a bare accountId can no-op), so read it back.
