@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseMac, parseLinux, propose, renderProfile, parseProfile, hardwareChanges, sizingChanges, countCpuList, rewrittenSizing, sizesProposed, sizingOverrides, isOverride, sizingSettingError, sizingWarnings, profileProblems } from '../desk/bin/machine.mjs';
+import { parseMac, parseLinux, propose, renderProfile, parseProfile, hardwareChanges, sizingChanges, countCpuList, rewrittenSizing, sizesProposed, sizingOverrides, isOverride, sizingSettingError, sizingWarnings, profileProblems, localDay, readProfile } from '../desk/bin/machine.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -339,6 +339,32 @@ const onProfile = join(T, 'admission-on.md');
 writeFileSync(onProfile, renderProfile(eighteen, propose(eighteen).map((s) => (s.key === 'lock-admission' ? { ...s, value: 'on' } : s.key === 'light-lock-max' ? { ...s, value: '3' } : s)), '2026-11-23'));
 t('DS-987 AC14 a machine profile with lock-admission on passes the profile check', `${parseProfile(readFileSync(onProfile, 'utf8')).sizing['lock-admission']?.value} [${profileProblems(parseProfile(readFileSync(onProfile, 'utf8'))).join(' | ')}]`, 'on []');
 t('DS-987 AC14 and machine detect names no admission row', /lock-admission|light-lock|admit-/.test(env(['machine', 'detect'], absent, onProfile).split('\n').filter((l) => /want /.test(l)).join('\n')), false);
+
+// DS-1062 desk-env machine calibrate on fixture readings: AC4 writes nothing, AC1 writes both rows, dated.
+{
+  const calMachine = join(T, 'machine-cal.md');
+  const start = '# Machine profile\n\n## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `person-use` | `on` | test |\n';
+  writeFileSync(calMachine, start);
+  const ps = join(T, 'ps-cal.txt');
+  // An IDE and a browser (3 GB, 1 core between them), as `ps -axo pid,ppid,rss,%cpu,command` prints them.
+  writeFileSync(ps, ['  100     1 2097152 40.0 /Applications/IDE.app/ide', '  101     1 1048576 60.0 /usr/bin/browser --tab'].join('\n'));
+  const idle = join(T, 'idle-cal.txt');
+  const cal = (...args) => {
+    try { return { code: 0, out: execFileSync('node', [BIN, 'machine', 'calibrate', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, DESK_CONFIG: absent, DESK_MACHINE: calMachine, HOME: T, AUTOPILOT_PERSON_USE_PS: ps, AUTOPILOT_PERSON_IDLE: idle } }) }; }
+    catch (e) { return { code: e.status, out: `${e.stdout}${e.stderr}` }; }
+  };
+  writeFileSync(idle, 'none\n');
+  const blind = cal('--minutes', '0.001', '--every', '0.01');
+  t('DS-1062 AC4 no idle time: the command says so, exits 3 and writes nothing',
+    JSON.stringify([blind.code, /nothing written: cannot tell idle time/.test(blind.out), readFileSync(calMachine, 'utf8') === start]), JSON.stringify([3, true, true]));
+  writeFileSync(idle, '600\n');
+  const ok = cal('--minutes', '0.001', '--every', '0.01');
+  const sizing = readProfile(calMachine).sizing;
+  t('DS-1062 AC1 the command writes both rows from the median plus the margin, with today\'s date',
+    JSON.stringify([ok.code, sizing['person-baseline-gb']?.value, sizing['person-baseline-cpu']?.value, sizing['person-baseline-gb']?.why.startsWith(`calibrated ${localDay()}: median 3 GB of `), sizing['person-use']?.value]),
+    JSON.stringify([0, '3.5', '1.3', true, 'on']));
+  t('DS-1062 a bad flag is refused before sampling', cal('--margin', '100').code, 2);
+}
 rmSync(T, { recursive: true, force: true });
 
 console.log(fails ? `${fails} FAILED` : 'machine: all checks passed');
