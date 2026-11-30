@@ -735,8 +735,13 @@ export function cellCall(t, pr, cfg) {
     return { call: 'wait', why: `${left}: desk's upload of them ${how}, and the next pass tries it again; its output is saved in ${crash.log}`, crashed: crash };
   }
   if (crash) {
-    return { ...person(`${left}, and desk's upload of them crashed on ${crash.tries} ${crash.tries === 1 ? 'try' : 'tries'}; its output is saved in ${crash.log}`,
-      `read that output, then put them in with \`node ~/.claude/desk/bin/upload-images.mjs ${n} ${crash.dir}\` or ${noCellsLeft(n)}`), crashed: crash };
+    const said = `${left}, and desk's upload of them crashed on ${crash.tries} ${crash.tries === 1 ? 'try' : 'tries'}; its output is saved in ${crash.log}`;
+    const fix = `read that output, then put them in with \`node ~/.claude/desk/bin/upload-images.mjs ${n} ${crash.dir}\` or ${noCellsLeft(n)}`;
+    // A PR that changes no UI (cfg.nonUi: its triage record's `renders` is not true), in a repo whose §4
+    // Evidence workflow is unset, does not wait in draft on its screenshots: `past` lets undraftCall go on
+    // to undraft it, and the pass keeps their upload as a follow-on step (pass/undraft.mjs).
+    if (cfg.nonUi === true && !cfg.evidence?.workflow) return { call: 'past', why: said, action: fix, crashed: crash };
+    return { ...person(said, fix), crashed: crash };
   }
   if (t.images_reported === true && t.images_uploaded !== true) {
     return { ...person(`${left}, whose files are saved, but config §3 pr-images leaves their upload to you`, `approve it with \`DESK_UPLOAD_APPROVED=1 node ~/.claude/desk/bin/upload-images.mjs ${n} <its screenshot directory>\``), unapproved: true };
@@ -766,6 +771,7 @@ export function cellPlan(t, pr, cfg) {
   const spent = c.call === 'capture' && captureTry(t, { pr: pr.number, head: pr.head, files: c.files })?.call === 'stuck';
   const doing = (file) => {
     if (c.crashed?.throttled && c.call === 'wait') return `GitHub's rate limit throttled desk's upload of it, and a pass${typeof c.crashed.throttled === 'string' ? ` after ${c.crashed.throttled}` : ''} tries it again`;
+    if (c.call === 'past') return `desk's upload of it crashed on every try (its output is in ${c.crashed.log}), so the PR leaves draft without it and putting it in is a step for after the merge`;
     if (c.crashed) return c.call === 'wait' ? `desk's upload of it ${c.crashed.busy ? 'found the shared browser profile in use' : 'crashed'}, and the next pass tries it again` : `desk's upload of it crashed on every try (its output is in ${c.crashed.log})`;
     if (c.call === 'evidence') return `${wf} takes it at the next pass`;
     if (c.call === 'wait') return `${wf} is taking it now`;
@@ -827,7 +833,8 @@ export function personHold(t, n, redrafts = []) {
 // check build recorded at that head, behind(head) -> the base's name when the head is behind it, evidence (§4 Evidence workflow, parsed), evidenceRun(head) -> the
 // evidence run recorded at that head, missingShots(body) -> the files its `_drag <file>_` cells name that
 // the ticket's screenshot directory does not hold, upload (§3 pr-images, `yes` where the pass may
-// upload) and shotDir (that directory) for cellCall's `upload` call, conflictUnreviewed, conflictReviewed (§3
+// upload) and shotDir (that directory) for cellCall's `upload` call, nonUi (the PR changes no UI, so cells
+// its upload crashed on every try leave draft with it: cellCall `past`), conflictUnreviewed, conflictReviewed (§3
 // pr-conflict-unreviewed and -reviewed), untriggered(base, head, branch) -> gate.mjs untriggeredChecks's map
 // for a required check that never reported, stale(base, head, branch, baseHead) -> staleTriggers's
 // { behind, reopen } for one the pass's base sync or reopen starts, runOf(runId), cancels(name) and now
@@ -973,14 +980,20 @@ export function undraftCall(t, pr, cfg) {
     return withCarried({ ...person(why, `review #${n} at its head`), call: 'review' });
   }
   const shots = cellCall(t, pr, cfg);
-  if (shots) return shots;
-  if (skipped) return person(SKIPPED_ON_DRAFT, `undraft #${n}`);
+  if (shots && shots.call !== 'past') return shots;
+  // Cells a crashed upload left on a PR that changes no UI go with it out of draft (cellCall `past`):
+  // `past` carries them, on the ready call and the person's alike, for the pass to keep as a follow-on step.
+  const past = shots ? { past: { why: shots.why, action: shots.action, log: shots.crashed.log } } : {};
+  // Worded apart from cellCall's crash text (UPLOAD_CRASHED) and with no "screenshot": needs-you reads
+  // those as a draft waiting on its cells, and this one waits only on the person's undraft.
+  const cells = shots ? `; the cells desk's upload could not put in (its output is saved in ${shots.crashed.log}) are a follow-on step for after it merges` : '';
+  if (skipped) return { ...person(`${SKIPPED_ON_DRAFT}${cells}`, `undraft #${n}`), ...past };
   const read = plain ? v.verdict : verdict;
-  if (cfg.perm === 'yes') return withCarried({ call: 'ready', why: null, note: null, verdict: read });
+  if (cfg.perm === 'yes') return withCarried({ call: 'ready', why: null, note: null, verdict: read, ...past });
   if (cfg.perm === 'ask' && cfg.approved) {
-    return withCarried({ call: 'ready', why: null, verdict: read, note: `- [${t.key}] undrafted #${n} at ${pr.head}: §3 ${cfg.permKey} is ask, batch approval given at Stage 3` });
+    return withCarried({ call: 'ready', why: null, verdict: read, note: `- [${t.key}] undrafted #${n} at ${pr.head}: §3 ${cfg.permKey} is ask, batch approval given at Stage 3`, ...past });
   }
   const state = waived ? `clean, red only on §4 Known flaky checks the merge driver waives (${[...new Set(codeRed.map((f) => f.name))].join(', ')})`
     : red ? `clean, red only on §4 State checks (${stateRed.join(', ')})` : 'clean and green';
-  return withCarried(person(`it is ${state}, and config §3 ${cfg.permKey} is "${cfg.perm}"${cfg.perm === 'ask' ? ' with no batch approval' : ''}`, `undraft #${n}`));
+  return withCarried({ ...person(`it is ${state}, and config §3 ${cfg.permKey} is "${cfg.perm}"${cfg.perm === 'ask' ? ' with no batch approval' : ''}${cells}`, `undraft #${n}`), ...past });
 }
