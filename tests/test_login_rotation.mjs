@@ -549,9 +549,11 @@ got = calling(env);
 t('issue-1961 with the default held at its limit the calls run on the fallback, and the decider starts', `${got.triage} ${got.decider} ${got.wait}`, `${dirOf('c')} ${dirOf('c')} null`);
 // A fallback that could take no new work: the calls stay on the default, as workers do.
 env = world(FB, {}, { switchAt: '95' });
+trustC();
 signOut(dirOf('c'));
 t('issue-1961 a signed-out fallback takes no call', calling(env).triage, dirOf('b'));
 env = world(FB, {}, { switchAt: '95' });
+trustC();
 writeFileSync(join(dirOf('c'), '.account'), 'b');
 t('issue-1961 a fallback on the default\'s own account takes no call', calling(env).triage, dirOf('b'));
 env = world([['b', 'default', 98, 10], ['c', 'fallback', 97, 14]], {}, { switchAt: '95' });
