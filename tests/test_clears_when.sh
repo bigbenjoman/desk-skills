@@ -278,6 +278,7 @@ console.log([
   ownDraftWhy({ kind: 'checks-pass', pr: 10, checks: ['tests'] }, t, { unpushed: () => 2 }),
   ownDraftWhy({ kind: 'commit-on', sha: 'abc1234', branch: 'feat/K-1' }, t),
   line('check \"db / Schema mirror\" on pr 874 passes', { preMerge }),
+  line('check \"ci / Lint / Schema mirror\" on pr 874 passes', { checks: [{ name: 'Lint / Schema mirror', workflow: 'ci' }], preMerge }),
 ].join('|'));
 ")
 check "DS-1171 AC1 checkLine refuses a check the PR does not have, naming the PR's real checks" \
@@ -285,6 +286,7 @@ check "DS-1171 AC1 checkLine refuses a check the PR does not have, naming the PR
 check "DS-1171 AC2 checkLine refuses a §4 Pre-merge step, naming its host action, case aside" \
   'grep -qF "\"ok\":false" <<< "$(cut -d"|" -f3 <<< "$r")" && grep -qF "Schema mirror\\\" is a §4 Pre-merge step: it goes green only once a person does its host action, apply the PR'"'"'s migrations to staging first" <<< "$(cut -d"|" -f3 <<< "$r")"'
 check "DS-1171 AC2 and a pre-merge step written as workflow / name" 'grep -qF "is a §4 Pre-merge step" <<< "$(cut -d"|" -f15 <<< "$r")"'
+check "DS-1171 AC2 but not another job whose own name ends that way" 'grep -qF "\"ok\":true" <<< "$(cut -d"|" -f16 <<< "$r")"'
 check "DS-1171 AC1 with the checks unread, or none on the PR yet, nothing is refused; a workflow / name and a real name read" \
   '[ "$(cut -d"|" -f4,5 <<< "$r")" = "{\"ok\":true,\"text\":\"reads as: \\\"Nope\\\" passing on PR #874'"'"'s head\"}|{\"ok\":true,\"text\":\"reads as: \\\"Nope\\\" passing on PR #874'"'"'s head\"}" ] && grep -qF "\"ok\":true" <<< "$(cut -d"|" -f6 <<< "$r")"'
 check "DS-1171 AC3 a commit on the ticket's own branch not on origin is an own-draft wait" \
