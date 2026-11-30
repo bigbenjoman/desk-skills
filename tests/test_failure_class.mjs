@@ -256,6 +256,16 @@ t('#805 ci-rerun not yes: no rerun, and the item says so', draftOf([red('Integra
 const runnerToo = draftOf([red('Lint', '9')], [spaced('Lint', '9')], crun({ changed: CHANGED }));
 t('#805 with the lever on, a runner fault keeps its words and reruns only the failed jobs', `${runnerToo?.why} | ${runnerToo?.gate?.full}`, `${once.why} | undefined`);
 t('#805 with the lever off, a runner fault naming no changed file is re-run as such a check', draftOf([red('Lint', '9')], [spaced('Lint', '9')], off805())?.gate?.full, true);
+
+// issue-1899: a page-level check names the route it failed on, not a file (SV-4820's PR #3908 Accessibility run).
+const SV4820 = ['packages/studia-web/src/server/repositories/calendar-agenda.ts', 'packages/studia-web/src/server/repositories/calendar-agenda.spec.ts'];
+const a11y = flaky('Accessibility', '9', ['/legal/cookie-notice @ mobile (scrollable-region-focusable)']);
+const routeOnly = draftOf([red('Accessibility', '9')], [ok('tests'), a11y], off805({ changed: SV4820 }));
+t('issue-1899 AC1 a route-only failure on a server-only diff is re-run, with no fix try', `${routeOnly?.call} ${routeOnly?.fix} ${routeOnly?.gate?.failedRuns}`, 'rerun undefined 9');
+t('issue-1899 AC1 so is one on a tooling-only diff', draftOf([red('Accessibility', '9')], [a11y], off805({ changed: ['scripts/release.mjs', '.github/workflows/ci.yml'] }))?.call, 'rerun');
+t('issue-1899 AC2 a route-only failure on a diff touching a page goes to a fix try', draftOf([red('Accessibility', '9')], [a11y], off805({ changed: ['packages/studia-web/src/app/legal/cookie-notice/page.tsx'] }))?.call, 'requeue');
+t('issue-1899 AC2 so does one on a diff touching a component\'s styles', draftOf([red('Accessibility', '9')], [a11y], off805({ changed: ['packages/ui/src/components/notice.module.css'] }))?.call, 'requeue');
+t('issue-1899 a failure naming a file beside the route is read by its files, as #805', draftOf([red('Accessibility', '9')], [flaky('Accessibility', '9', ['e2e/a11y.spec.ts:12 /legal/cookie-notice @ mobile (scrollable-region-focusable)'])], off805({ changed: ['packages/studia-web/src/app/legal/page.tsx'] }))?.call, 'rerun');
 }
 
 // ---- Every path the failed log names is matched against the PR's files, not only its first five error
