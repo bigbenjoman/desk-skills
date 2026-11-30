@@ -2188,7 +2188,7 @@ function cloudFixPr(t, c, where) {
   // a local worker as placement says. The head it was abandoned at is kept, so a push from it after this
   // is seen when the next writer starts (lateCloudPush).
   const done = abandonCloud(t, null, ['state=triaged', `result.pr=${f.pr}`], f.head);
-  const outside = c.env ? ` (if it ends "wrong cloud environment", it started outside cloud environment ${c.env}: set the claude.ai/code environment selector to Auto)` : '';
+  const outside = c.env ? ` (if it ends "wrong cloud environment", it started outside cloud environment ${c.env}: save it as the login's default with /remote-env; cloud-env.mjs default-env names any login without one)` : '';
   report.stalled.push(`${t.key}: its ${label} out to cloud session ${where} has ${quiet}${outside}, past the ${wallTime(given)} a sent fix is given, so ${done}. The next pass starts the try in a new cloud session, or a local worker where placement says local`);
   return null;
 }

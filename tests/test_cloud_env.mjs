@@ -8,7 +8,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, versionOf, REGISTRY_MIRROR, SMOKE_FILE, SHARED_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD } from '../desk/bin/cloud-env.mjs';
+import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, versionOf, REGISTRY_MIRROR, SMOKE_FILE, SHARED_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD, NO_SETUP_LINE, defaultEnvironmentOf, defaultEnvCheck } from '../desk/bin/cloud-env.mjs';
 import { CLOUD_ENV_VAR } from '../desk/bin/cloud-worker.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { scratch } from './scratch.mjs';
@@ -142,12 +142,37 @@ t('AC5 the browser test signs in as the §4 Test sign-in user', checks.at(-1).ho
 const prompt = smokePrompt({ repo: 'acme/mono', base: 'main', branch: 'desk/cloud-smoke-1', checks });
 t('AC5 the prompt sends the results to the scratch branch, and only that file', prompt.includes('`desk/cloud-smoke-1`') && prompt.includes(SMOKE_FILE) && prompt.includes('open no pull request'), true);
 const asked = checks.map((c) => c.name);
-const all = (status) => JSON.stringify({ checks: asked.map((name) => ({ name, status, detail: 'd' })) });
+const all = (status) => JSON.stringify({ checks: asked.map((name) => ({ name, status, detail: 'd', ...(name === 'environment' ? { setup: ['desk setup: acme/mono in /home/user/mono'] } : {}) })) });
 t('AC5 every check passing passes', smokeVerdict(all('pass'), asked).ok, true);
 t('AC5 a fail fails, and is named', (() => { const o = JSON.parse(all('pass')); o.checks[3].status = 'fail'; const v = smokeVerdict(JSON.stringify(o), asked); return [v.ok, v.lines[3]]; })(), [false, 'FAIL migrate (fail) — d']);
 t('AC5 any status but pass fails (skip, missing)', [smokeVerdict(all('skip'), asked).ok, smokeVerdict(JSON.stringify({ checks: [{ name: 'environment' }] }), asked).ok], [false, false]);
 t('AC5 a check the file lacks fails', smokeVerdict(JSON.stringify({ checks: [] }), ['environment']).lines, ['FAIL environment: the session did not report it']);
 t('AC5 a file that is not JSON fails', smokeVerdict('nope', asked).ok, false);
+// issue-1905 AC3: a session that saw no "desk setup:" line ran without the setup script (the Default
+// environment), so its environment check fails even where the session called it a pass.
+const noSetup = (setup, detail = 'checkout in /home/user/mono') => smokeVerdict(JSON.stringify({ checks: [{ name: 'environment', status: 'pass', detail, ...(setup ? { setup } : {}) }] }), ['environment']);
+t('issue-1905 AC3 an environment pass with no "desk setup:" line fails the environment check, not ok', [noSetup([]).ok, noSetup([]).lines], [false, [NO_SETUP_LINE]]);
+t('issue-1905 AC3 so is one with no setup list at all, or only other lines in it', [noSetup(null).lines[0], noSetup(['node v22.1.0']).lines[0]], [NO_SETUP_LINE, NO_SETUP_LINE]);
+t('issue-1905 AC3 its line names the Default environment and the check to run', NO_SETUP_LINE.startsWith('FAIL environment: no "desk setup:" line') && NO_SETUP_LINE.includes('Default environment') && NO_SETUP_LINE.includes('default-env'), true);
+t('issue-1905 AC3 a "desk setup:" line in the list, or in the detail, passes', [noSetup(['desk setup: acme/mono in /x']).ok, noSetup(null, 'desk setup: acme/mono in /x').ok], [true, true]);
+t('issue-1905 AC3 the prompt asks for the setup lines in the environment entry', checks[0].how.includes('`setup` list') && prompt.includes('"setup": ["<each desk setup: line>"]'), true);
+
+// ---- issue-1905 AC2: each cloud login's saved default environment --------------------------------
+const loginDir = (name, settings) => { const d = join(S, 'logins', name); mkdirSync(d, { recursive: true }); if (settings != null) writeFileSync(join(d, 'settings.json'), typeof settings === 'string' ? settings : JSON.stringify(settings)); return d; };
+const asLogin = (dir, role, who) => ({ role, who, settings: join(dir, 'settings.json'), shell: `CLAUDE_CONFIG_DIR=${dir} claude` });
+t('issue-1905 AC2 defaultEnvironmentOf reads remote.defaultEnvironmentId',
+  [defaultEnvironmentOf('{"remote":{"defaultEnvironmentId":"env_01abc"}}'), defaultEnvironmentOf('{"remote":{}}'), defaultEnvironmentOf('{"remote":{"defaultEnvironmentId":" "}}'), defaultEnvironmentOf('not json'), defaultEnvironmentOf(null)],
+  ['env_01abc', null, null, null, null]);
+const saved = loginDir('studia', { model: 'x', remote: { defaultEnvironmentId: 'env_01studia' } });
+const unsaved = loginDir('gmail', { model: 'x' });
+const noFile = loginDir('fresh', null);
+const envCheck = defaultEnvCheck([asLogin(saved, 'Subscription login', 'claude studia'), asLogin(unsaved, 'fallback login', 'claude gmail'), asLogin(noFile, 'fallback login', 'claude fresh')]);
+t('issue-1905 AC2 a login that saved one is OK, with its id', envCheck.lines[0], 'OK claude studia (Subscription login): cloud sessions start in environment env_01studia');
+t('issue-1905 AC2 a login without one is named, saying its cloud sessions run in Default, and how to save one',
+  [envCheck.ok, envCheck.lines[1].startsWith('MISSING claude gmail (fallback login): '), envCheck.lines[1].includes('will run in the Default environment'), envCheck.lines[1].includes(`CLAUDE_CONFIG_DIR=${unsaved} claude\`, then /remote-env`)],
+  [false, true, true, true]);
+t('issue-1905 AC2 a login with no settings.json is missing too', envCheck.lines[2].startsWith('MISSING claude fresh (fallback login): '), true);
+t('issue-1905 AC2 every login saved: ok', defaultEnvCheck([asLogin(saved, 'Subscription login', 'claude studia')]).ok, true);
 // cloud-smoke.mjs is the smoke's own entry point: in a checkout with no GitHub origin it stops at the
 // repo lookup, before any login or cloud start, with runSmoke's message and exit 1.
 const noOrigin = repo({ 'README.md': '' });
