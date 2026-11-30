@@ -129,11 +129,10 @@ export function baseSplit(failing, head, held, read) {
 // the last. -> the new record, or null where it names no check at this head or none has passed.
 export function releasedHold(was, head, read) {
   if (!head || was?.head !== head) return null;
-  const passed = (was.checks ?? []).filter((n) => read.latestOnBase(n, { held: true }) === 'pass');
-  if (!passed.length) return null;
+  const { record } = baseSplit((was.checks ?? []).map((name) => ({ name })), head, was, read);
+  if (!record || record.cleared.length === (was.cleared ?? []).length) return null;
   const { latest, ...rest } = was;
-  const checks = was.checks.filter((n) => !passed.includes(n)), late = (latest ?? []).filter((n) => checks.includes(n));
-  return { ...rest, checks, cleared: [...(was.cleared ?? []), ...passed], held: was.held === true && checks.length > 0, ...(late.length ? { latest: late } : {}) };
+  return { ...rest, ...record, held: was.held === true && record.checks.length > 0 };
 }
 
 // The base runs a check red at the merge base is compared with. A PR's run tests its head merged onto

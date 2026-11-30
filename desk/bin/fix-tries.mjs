@@ -172,6 +172,12 @@ export const baseHeldAt = (t, head) => {
   const at = head && t?.base_red?.head === head ? t.base_red : null;
   return new Set([...(at?.checks ?? []), ...(at?.cleared ?? [])]);
 };
+// Whether a split (againstBase) leaves a fix try a check the hold names at this head: it has passed on
+// the base, so the try is owed now, with no rerun first.
+const releasedIn = (t, head, split) => {
+  const held = baseHeldAt(t, head);
+  return !!split?.mine.some((f) => held.has(f.name));
+};
 // Of the named red checks, those red at the PR's merge base that have passed on the base since. A check
 // its base red hold names at this head is never one: once it passes on the base it is the PR's own and
 // goes to a fix try at that head. read: failure-class.mjs baseSplit's reads.
@@ -630,14 +636,14 @@ export function fixCall(t, s, ctx) {
     split = { ...split, mine, notMine };
     // Only the merge driver reruns a red check, and only where §3 ci-rerun lets it: with nothing to rerun
     // it (ctx.rerunsRun false), the try goes now rather than wait on reruns that never come (issue-1747).
-    // A check held as base red at this head owes no rerun: one that has since passed on the base goes
-    // to its fix try now.
-    const heldAt = baseHeldAt(t, s.head);
-    if (ctx.rerunsRun !== false && (!ctx.cooledDown || mine.some((f) => !heldAt.has(f.name) && (ctx.reruns?.(f.name) ?? 0) < RERUNS_MAX))) {
+    // Nor is one waited on beside a released check (releasedIn): rerun.sh reruns none of a PR's checks
+    // once any has had its reruns, so that wait might never end.
+    base = baseHeldAt(t, s.head).size ? againstBase(t, s.head, mine, notMine, ctx) : null;
+    if (!releasedIn(t, s.head, base) && ctx.rerunsRun !== false && (!ctx.cooledDown || mine.some((f) => (ctx.reruns?.(f.name) ?? 0) < RERUNS_MAX))) {
       if (!noTryLeft) return null;
       waiting = true;
     }
-    base = againstBase(t, s.head, mine, notMine, ctx);
+    base ??= againstBase(t, s.head, mine, notMine, ctx);
     if (base?.held) return waiting ? null : base.held;
     fix = checksFix(base?.mine ?? mine, notMine, ctx.repo, base);
     if (base) split = { mine: base.mine, notMine: base.notMine, record: base.record };
@@ -1786,7 +1792,7 @@ export function draftChecksFix(t, { pr, head, failing, checks }, ctx) {
   notMine = [...notMine, ...outageNotMine(held)];
   const base = againstBase(t, head, mine, notMine, ctx);
   if (base?.held) return base.held;
-  const classed = classedRerun(base?.mine ?? mine, checks, ctx);
+  const classed = releasedIn(t, head, base) ? null : classedRerun(base?.mine ?? mine, checks, ctx);
   if (classed?.call) return withRecord(classed, base?.record);
   const done = t.fix_tries ?? [];
   const fix = { ...checksFix(base?.mine ?? mine, notMine, ctx.repo, base), draft: true };

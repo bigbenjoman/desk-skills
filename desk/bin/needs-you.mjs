@@ -1648,17 +1648,21 @@ function baseRedItems(r, baseState = null) {
     if (states.get(name) !== 'fail') states.set(name, state);
     return true;
   };
-  const held = tickets.map((t) => ({ t, live: liveOf(t).filter((name) => unpassed(t, name)) })).filter((x) => x.live.length);
+  const recorded = tickets.map((t) => ({ t, live: liveOf(t) })).filter((x) => x.live.length);
+  const held = recorded.map(({ t, live }) => ({ t, live: live.filter((name) => unpassed(t, name)) })).filter((x) => x.live.length);
   if (!held.length) return [];
   const base = r.q.base ?? 'the default branch';
-  const checks = [...new Set(held.flatMap((x) => x.live))].sort();
+  const checksOf = (xs) => [...new Set(xs.flatMap((x) => x.live))].sort();
+  const checks = checksOf(held);
   const prOf = (t) => (t.result?.pr != null ? `#${t.result.pr} (${t.key})` : t.key);
   const merges = tickets.filter((t) => t.merged_at).sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at)).slice(0, MERGES_SHOWN)
     .map((t) => `${prOf(t)} on ${dayAndTime(t.merged_at)}`);
   const last = merges.length ? `. The last merges desk made: ${andList(merges)}` : '';
+  const needOf = (xs) => `${base} is red on ${andList(checksOf(xs).map((c) => `"${c}"`))}, so ${andList(xs.map((x) => prOf(x.t)))} ${xs.length === 1 ? 'holds' : 'hold'} with no fix try and no worker repairs ${base}${last}. Fix it on ${base}, or revert the merge that turned it red, then say done`;
+  // A put-off is keyed on what the record holds (putOffNeed), so the list, which reads the base, and
+  // desk-q's count, which does not, find the same one.
   return [{ r, t: { key: `${BASE_RED}${r.q.base ?? 'default'}` }, behind: held.length,
-    item: { kind: 'base-red', repoLevel: true, checks,
-      need: `${base} is red on ${andList(checks.map((c) => `"${c}"`))}, so ${andList(held.map((x) => prOf(x.t)))} ${held.length === 1 ? 'holds' : 'hold'} with no fix try and no worker repairs ${base}${last}. Fix it on ${base}, or revert the merge that turned it red, then say done`,
+    item: { kind: 'base-red', repoLevel: true, checks, need: needOf(held), putOffNeed: needOf(recorded),
       stays: checks.map((c) => (states.get(c) === 'fail' ? `"${c}" still fails on its latest run on ${base}` : `no passing run of "${c}" on ${base} could be read`)),
       actions: [['done', 'reads the base again now and says why this item stays; it goes once each check passes there'], ['not-now']],
       since: timeOf(held.map((x) => x.t.base_red.since).filter(Boolean).sort()[0]) } }];
@@ -1668,7 +1672,7 @@ function baseRedItems(r, baseState = null) {
 // there, else the line says why it stays.
 function baseRedDone(i, reads, say) {
   const base = i.r.q.base ?? 'the default branch', [still] = baseRedItems(i.r, reads.baseState ?? null);
-  if (!still) return say(true, `${base} was read again and every check it named passes there, so it is off your list; the next pass releases the holds.`);
+  if (!still) return say(true, `${base} was read again and every check it named passes there, so it is off your list; the next pass releases the holds, and desk-q counts it until then.`);
   return say(false, `${base} was read again and the item stays: ${andList(still.item.stays)}. A hold clears once its check passes there; done records nothing.`);
 }
 

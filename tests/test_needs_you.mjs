@@ -4370,9 +4370,12 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     'false red756 base-red:default: the default branch was read again and the item stays: no passing run of "lint" on the default branch could be read and "tests" still fails on its latest run on the default branch. A hold clears once its check passes there; done records nothing.');
   const green = base({ e2e: 'pass', lint: 'pass', tests: 'pass' });
   const gone = N.record({ word: 'red756', ticket: 'base-red:default', action: 'done', reads: green });
-  t('DS-1206 AC3 done on a base now green takes it off the list', `${gone.ok} ${/every check it named passes there/.test(gone.line)} ${N.collect({ word: 'red756', reads: green }).items.filter((i) => i.kind === 'base-red').length}`, 'true true 0');
-  const off = N.record({ word: 'red756', ticket: 'base-red:default', action: 'not-now', reads: base({ tests: 'fail' }) });
-  t('#756 not-now puts it off', `${off.ok} ${listed({ tests: 'fail' }).length}`, 'true 0');
+  t('DS-1206 AC3 done on a base now green says it is off the list', `${gone.ok} ${/every check it named passes there/.test(gone.line)}`, 'true true');
+  const counted = () => N.needsCount(loadRepos(Date.now(), 'red756').find((r) => r.slug === 'acme__red756' && r.batch == null)).items.filter((i) => i.item.kind === 'base-red').length;
+  t('#756 neither done records anything: a base still red on one check lists it', `${listed({ tests: 'fail' }).length} ${counted()}`, '1 1');
+  // The put-off is made on the list's narrower item, and desk-q, which reads no base, finds it too.
+  const off = N.record({ word: 'red756', ticket: 'base-red:default', action: 'not-now', reads: base({ tests: 'fail', e2e: 'pass', lint: 'pass' }) });
+  t('#756 not-now puts it off, in the list and in desk-q\'s count', `${off.ok} ${listed({ tests: 'fail', e2e: 'pass', lint: 'pass' }).length} ${counted()}`, 'true 0 0');
   put('green756', { port: 4757, beat: 1, tickets: { 'G-1': { state: 'done', result: { pr: 40 } }, 'G-2': { state: 'done', result: { pr: 41 }, merged_at: '2026-11-20T18:00:00.000Z', base_red: hold(['tests'], minsAgo(5)) },
     'G-3': ticket(42, hold(['tests'], minsAgo(5)), { pr_status: st(42, []) }) } });
   t('#756 no PR held now, no item: a merged one, or one green at the head its hold read', N.collect({ word: 'green756' }).items.filter((i) => i.kind === 'base-red').length, 0);

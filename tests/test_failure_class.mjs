@@ -328,6 +328,12 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   t('DS-1206 AC1 so is one held as red on the base\'s latest run', fixCall(lateTk, pr([ok('tests'), red('Size')]), up({ baseRead: read({ Size: 'pass' }, { Size: 'pass' }) }))?.call, 'requeue');
   t('DS-1206 AC1 and it waits for no rerun of that check', fixCall(tk, pr([ok('tests'), red('Lint')]), up({ reruns: () => 0, baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'requeue');
   t('DS-1206 AC1 a draft held on it gets the try too', draftChecksFix(tk, { pr: 701, head: HEAD, failing: [red('Lint')] }, up({ baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'requeue');
+  const classRerun = { perm: 'yes', changed: ['src/a.ts'], reruns: () => 0, rerunsOk: () => 0 };
+  const draftOf = (t0) => draftChecksFix(t0, { pr: 701, head: HEAD, failing: [red('Lint')], checks: [red('Lint')] }, up({ classRerun, baseRead: read({ Lint: 'pass' }, { Lint: 'pass' }) }))?.call;
+  t('DS-1206 AC1 nor is a released draft check re-run first, as one never held would be', `${draftOf(tk)} ${draftOf(bare)}`, 'requeue rerun');
+  const beside = (reruns) => fixCall(tk, pr([ok('tests'), red('Lint'), red('Size')]), up({ cooledDown: false, reruns, baseRead: read({ Lint: 'fail', Size: 'pass' }, { Lint: 'pass', Size: 'pass' }) }))?.call ?? null;
+  t('DS-1206 AC1 beside a released check no rerun or cooldown is waited on, so a spent one cannot strand the PR', beside((n) => (n === 'Lint' ? 2 : 0)), 'requeue');
+  t('DS-1206 AC1 a check still red on the base releases nothing, so its hold stands while reruns cool', fixCall(tk, pr([ok('tests'), red('Lint')]), up({ cooledDown: false, baseRead: read({ Lint: 'fail' }, { Lint: 'fail' }) })), null);
   const record = { class: 'base red', head: HEAD, merge_base: MB, checks: ['Lint', 'Size'], cleared: [], latest: ['Size'], since: '2026-11-23T10:00:00Z', held: true };
   const some = releasedHold(record, HEAD, read({}, { Lint: 'fail', Size: 'pass' }));
   t('DS-1206 AC1 a released hold keeps only the checks still red on the base', JSON.stringify([some?.checks, some?.cleared, some?.held, 'latest' in some, some?.since]), JSON.stringify([['Lint'], ['Size'], true, false, '2026-11-23T10:00:00Z']));
