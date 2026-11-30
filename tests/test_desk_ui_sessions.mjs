@@ -358,7 +358,7 @@ git('add', 'a.txt');
 git('commit', '-q', '-m', 'a');
 const ORIGIN = 'https://github.com/acme/studia-web.git';
 git('remote', 'add', 'origin', ORIGIN);
-const SW =join(DH, 'repos', 'acme__studia-web', 'queue.json');
+const SW = join(DH, 'repos', 'acme__studia-web', 'queue.json');
 const swBefore = readFileSync(SW, 'utf8');
 const swState = (state) => writeFileSync(SW, JSON.stringify({ ...JSON.parse(swBefore), tickets: { 'SV-3844': { key: 'SV-3844', state, ...(state === 'parked' ? { park: { question: 'Which colour?' } } : {}) } } }));
 const real = (p) => { try { return realpathSync(p); } catch { return p; } };
