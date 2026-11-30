@@ -73,6 +73,7 @@ import { dirname, join, resolve } from 'node:path';
 import { platform } from 'node:os';
 import * as E from './desk-env.mjs';
 import { grantPush } from './batch-state.mjs';
+import { ENV_FILE_NAMES } from './env-secrets.mjs';
 import { baseRefspec } from './base-fix.mjs';
 import { wrappersFile } from './desk-lines.mjs';
 import { parseEvidenceRow } from './evidence.mjs';
@@ -245,6 +246,20 @@ const READ_DENY = [
 const CREDS = E.credsDir();
 const credForms = !CREDS ? [] : [CREDS, ...(tilde(CREDS) ? [tilde(CREDS), ...['$HOME', '${HOME}', '"$HOME"'].map((h) => `${h}${CREDS.slice(E.HOME.length)}`)] : [])];
 const CREDS_DENY = !CREDS ? [] : [`Read(${abs(CREDS)}/*token*)`, ...READS.flatMap((b) => bash(b, ...credForms.map((c) => ` *${c}*`)))];
+// The product's env files, where its keys live in the main checkout: the dotenv names that hold them
+// and each §4 Env files path, denied to the Read tool (and so to Grep and Glob) in the main checkout,
+// in the given worktrees and anywhere, and to every read command by an argument naming one. A
+// worktree's copy holds no key already (copy-env.sh). A Bash read outside the directories a worker is
+// granted, the main checkout included, is refused by Claude Code itself, a recursive one too.
+// `.env.example` and the like stay readable to the Read tool: they hold no values.
+const ENV_FILES = cfgList('env-files').map((p) => p.trim().replace(/^(\.\/)+/, '')).filter((p) => p && !p.includes('..') && !p.startsWith('/'));
+const envDeny = (dirs) => [
+  ...ENV_FILE_NAMES.flatMap((n) => [`Read(${abs(`/**/${n}`)})`, ...dirs.flatMap((d) => [`Read(${abs(`${d}/${n}`)})`, `Read(${abs(`${d}/**/${n}`)})`])]),
+  ...ENV_FILES.flatMap((rel) => dirs.map((d) => `Read(${abs(`${d}/${rel}`)})`)),
+  ...READS.flatMap((b) => bash(b, ' */.env*', ' .env*', ' * .env*', ' *".env*', " *'.env*", ' *=.env*',
+    ...[...new Set(ENV_FILES.map((p) => p.split('/').pop()))].filter((n) => !n.startsWith('.env')).map((n) => ` *${n}*`))),
+];
+const MAIN_ROOT = (() => { try { return E.repoRoot(); } catch { return null; } })();
 
 // git subcommands that read, or write only inside this worktree. Anything else, including an alias,
 // matches no allow rule and is refused. `branch` is a writer with listing modes: `--show-current` and
@@ -268,6 +283,10 @@ const GIT_DENY = [
   ' stash', ' worktree add', ' worktree remove', ' worktree move', ' submodule', ' filter-branch', ' update-ref',
   ' * --upload-pack*', ' * --receive-pack*', ' *--exec=*', ' rebase *--exec*', ...shortFlag(' rebase', '-x'),
   ' *--output*', ' grep *--open-files-in-pager*', ...shortFlag(' grep', '-O'),
+  // `git diff --no-index` prints any two files, an env file included; `--no-i` is its shortest prefix.
+  // A path that climbs out of the tree (`git diff ../x .env`) implies it. `git blame --contents <file>`
+  // prints any file too (`--con` is its shortest prefix).
+  ' *--no-i*', ' diff *../*', ' blame *--con*',
   // git takes any unique prefix of a long option, so `--har` is `--hard` and `--me` is `--merge`.
   ' reset *--h*', ' reset *--me*',
 ];
@@ -292,18 +311,30 @@ const JIRA_NEVER = [' link', ' unlink'];
 
 if (mode === 'triage') {
   // Read-only by construction: no Edit, Write only to this ticket's triage records.
+  // A triage pass runs in the main checkout, beside the real env files, where a recursive search
+  // (`grep -rn KEY .`), a glob (`cat .e*`) or a list file (`file -f .e*`) names no env file for a
+  // deny rule to match, and the working-directory check allows it. So it gets no shell read command
+  // and no desk-jira command that reads a local file (`md2wiki`, `lint`): it reads files with the
+  // Read, Grep and Glob tools, which the env-file Read rules cover, and with git, which reads only
+  // tracked files: `--no-index` (and `git diff` given a path outside the tree, which implies it),
+  // `--untracked`, `--no-exclude-standard`, blame's revision and contents files, and input redirects
+  // are denied.
   allow.push(
     ...bash('git', ...GIT_READ), ...GIT_READ_EXACT.flatMap((t) => exact('git', t)),
-    ...READS.flatMap((b) => bash(b)),
     ...bash('desk-jira', ...JIRA_READ),
     ...bash('gh', ' pr list', ' pr view', ' issue view'),
     `Edit(${abs(STATE)}/triage/${T}.json)`, `Edit(${abs(STATE)}/triage/${T}.challenge.json)`,
   );
   deny.push(
-    ...READ_DENY, ...CREDS_DENY,
-    ...bash('git', ...GIT_DENY, ...GIT_LOCAL, ' rebase', ' push', ' worktree'),
+    ...READ_DENY, ...CREDS_DENY, ...envDeny([MAIN_ROOT].filter(Boolean)),
+    ...READS.flatMap((b) => bash(b)),
+    // git takes any unique prefix of a long option: `--u` is `--untracked`, `--no-e` `--no-exclude-standard`.
+    ...bash('git', ...GIT_DENY, ...GIT_LOCAL, ' rebase', ' push', ' worktree', ' grep *--u*', ' grep *--no-e*',
+      ' diff /*', ' diff * /*', ' diff ~/*', ' diff * ~/*', ' blame *-S*', ' blame *--ignore-rev*'),
+    // Input read from a file (`git cat-file --batch-check < .env` echoes each line): no redirect at all.
+    'Bash(*<*)',
     ...bash('gh', ...GH_DENY, ' pr create', ' pr edit', ' pr comment', ' pr review', ' issue comment', ' run rerun'),
-    ...bash('desk-jira', ' edit', ' comment', ' create', ' attach', ' labels', ...JIRA_NEVER), ...JIRA_TRANSITION_DENY,
+    ...bash('desk-jira', ' edit', ' comment', ' create', ' attach', ' labels', ' md2wiki', ' lint', ...JIRA_NEVER), ...JIRA_TRANSITION_DENY,
     ...[...new Set([PM, ...FORBIDDEN])].filter(Boolean).flatMap((b) => bash(b)),
   );
 } else {
@@ -796,7 +827,7 @@ if (mode === 'triage') {
   // stay unreadable: the directory is never granted, and CREDS_DENY covers the spellings it lists.
   const configPath = E.configPathOrNull();
   if (configPath && existsSync(configPath)) allow.push(`Read(${abs(configPath)})`);
-  deny.push(...CREDS_DENY);
+  deny.push(...CREDS_DENY, ...envDeny([...new Set([MAIN_ROOT, ...WTS].filter(Boolean))]));
   // The user's subagent definitions, which workers list and read when a skill names an agent.
   const agents = join(E.HOME, '.claude', 'agents');
   if (existsSync(agents)) dirs.add(agents);
@@ -823,7 +854,8 @@ if (mode === 'triage') {
   // worker, written beside its settings: what it may read, and how it runs one test file.
   if (E.leverOn('wrappers')) {
     opt.wrappers = {
-      worktree: WTS, dirs: [...WTS, ...dirs], creds: CREDS || null, lock: `${BIN_FORMS[BIN_FORMS.length - 1]}/with-lock.sh`,
+      worktree: WTS, dirs: [...WTS, ...dirs], creds: CREDS || null,
+      envFiles: [...new Set([MAIN_ROOT, ...WTS].filter(Boolean))].flatMap((d) => ENV_FILES.map((rel) => join(d, rel))), lock: `${BIN_FORMS[BIN_FORMS.length - 1]}/with-lock.sh`,
       tests: items.filter((i) => i.id === 'test-cmd').map((i) => ({ dir: i.dir, cmd: `${PREFIX ? `${PREFIX} ` : ''}${i.cmd}` })),
     };
   }
