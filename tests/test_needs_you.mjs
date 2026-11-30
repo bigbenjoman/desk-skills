@@ -1931,6 +1931,59 @@ const setNow = N.record({ word: 'nu', ticket: 'unset:worker-web-read', action: '
 t('DS-389 AC3 once it is set, done requeues every ticket parked on it, and only those', `${setNow.ok} ${['N-1', 'N-2', 'N-3'].map((k) => queueOf('nu').tickets[k].state).join()}`, 'true triaged,triaged,parked');
 t('DS-389 AC3 and the item leaves the list', nu().some((i) => i.kind === 'config'), false);
 
+// ---- DS-1134: parks on one refused §3 row the config has but not at yes are one item proposing the row
+put('gp', { port: 5301, beat: 1, supervised: true, rows: { 'worker-local-services': 'no', 'ci-rerun': 'no' }, tickets: {
+  'G-1': parked('A', 40, 'CONFIG_DENIED: worker-local-services (no): I need the typesense service started. Not reached: the PR'),
+  'G-2': parked('A', 30, 'worker-local-services is `no`, so I could not start mailpit, awaiting approval'),
+  'G-3': parked('A', 20, 'Starting the queue service was refused: it needs worker-local-services'),
+  'G-4': parked('A', 10, 'CONFIG_DENIED: ci-rerun (no): rerun the flaky e2e check'),
+  'G-5': parked('A', 5, 'Which copy? worker-local-services is not relevant here'),
+} });
+const gp = () => N.collect({ word: 'gp' }).items;
+const CG = await import('../desk/bin/config-gaps.mjs');
+const gpRow = () => gp().find((i) => i.gap);
+const GP_LINE = '| `worker-local-services` | Let a worker start a §4 Local services entry in the main checkout\'s compose project (`docker compose -f <main checkout>/compose.yaml up -d --no-recreate --no-deps <service>`); stopping, removing or recreating one stays refused | `ask` | `yes` |';
+t('DS-1134 AC1 three parks on one refused row are one item; one alone, or one only naming the row, stays its own',
+  gp().map((i) => `${i.t.key} ${i.kind}`).sort().join(), 'G-4 parked,G-5 parked,gap:worker-local-services config');
+t('DS-1134 AC1 the item lists the three tickets and the exact row proposed',
+  `${gpRow()?.need.startsWith("3 tickets (G-1, G-2 and G-3) parked on the same refused step: gp's desk config has §3 worker-local-services at \"no\"")} ${gpRow()?.need.includes(`Proposed row: ${GP_LINE}.`)} ${gpRow()?.actions.map((x) => x[0]).join()}`,
+  'true true approve,done,not-now');
+t('DS-1134 the signature is the refused step and its row; a step no row unlocks, or a force-push, has none',
+  JSON.stringify([CG.gapSignature('CONFIG_DENIED: worker-local-services (no)', () => 'no'), CG.gapSignature('curl was refused; worker-local-services is `no`', () => 'no'),
+    CG.gapSignature('force-push refused under git-force-with-lease (no)', () => 'no'), CG.gapSignature('CONFIG_DENIED: worker-local-services (no)', () => 'yes')]),
+  '[{"step":"worker-local-services","row":"worker-local-services"},null,null,null]');
+t('DS-1134 the list shows it as one line', here('list', 'gp').out.split('\n').filter((l) => l.startsWith('gp gap:worker-local-services config')).length, 1);
+
+const gpConfig = join(env.DESK_CONFIG_ROOT, 'repos', 'acme__gp', 'config.md');
+const gpBefore = readFileSync(gpConfig, 'utf8');
+const gpApprove = N.record({ word: 'gp', ticket: 'gap:worker-local-services', action: 'approve' });
+const gpQueued = CG.queuedRows('acme__gp');
+t('DS-1134 AC3 approve queues the proposed row for the next /desk-setup, naming its tickets',
+  `${gpApprove.ok} ${gpQueued.length} ${gpQueued[0]?.row} ${gpQueued[0]?.value} ${gpQueued[0]?.line === GP_LINE} ${gpQueued[0]?.tickets.join()}`, 'true 1 worker-local-services yes true G-1,G-2,G-3');
+t('DS-1134 AC3 and the pass writes nothing to the config', readFileSync(gpConfig, 'utf8') === gpBefore, true);
+t('DS-1134 AC3 the item then says it is queued, and offers no second approve',
+  `${/It is queued for your next \/desk-setup/.test(gpRow()?.need)} ${gpRow()?.actions.map((x) => x[0]).join()}`, 'true done,not-now');
+N.record({ word: 'gp', ticket: 'gap:worker-local-services', action: 'approve' });
+t('DS-1134 AC3 approving again queues it once', CG.queuedRows('acme__gp').length, 1);
+const gpCli = spawnSync(process.execPath, [join(REAL_BIN, 'config-gaps.mjs'), 'queued', 'acme__gp'], { env: process.env, encoding: 'utf8' });
+t('DS-1134 desk-setup reads the queue', `${gpCli.status} ${JSON.parse(gpCli.stdout)[0]?.row}`, '0 worker-local-services');
+const gpStill = N.record({ word: 'gp', ticket: 'gap:worker-local-services', action: 'done' });
+t('DS-1134 AC2 done while the row is still no arms nothing',
+  `${gpStill.ok} ${/still "no"/.test(gpStill.line)} ${queueOf('gp').tickets['G-1'].park.clears_when ?? 'none'}`, 'false true none');
+writeFileSync(gpConfig, gpBefore.replace('| `worker-local-services` | worker-local-services | `ask` | `no` |', '| `worker-local-services` | worker-local-services | `ask` | `yes` |'));
+const gpDone = N.record({ word: 'gp', ticket: 'gap:worker-local-services', action: 'done' });
+const gpCw = ['G-1', 'G-2', 'G-3', 'G-4'].map((k) => JSON.stringify(queueOf('gp').tickets[k].park.clears_when ?? null));
+t('DS-1134 AC2 once the row says yes, done arms each of the three to clear on it, and only those',
+  `${gpDone.ok} ${gpCw.join(' ')}`, 'true {"kind":"row-granted","row":"worker-local-services"} {"kind":"row-granted","row":"worker-local-services"} {"kind":"row-granted","row":"worker-local-services"} null');
+t('DS-1134 AC2 and the item leaves the list for the next pass to settle', gp().map((i) => i.t.key).sort().join(), 'G-4,G-5');
+const CW = await import('../desk/bin/clears-when.mjs');
+const rowCond = CW.parseClearsWhen('row worker-local-services yes').cond;
+t('DS-1134 AC2 the next pass reads the row again: it holds once the config says yes',
+  JSON.stringify([CW.checkCond(rowCond, { row: () => 'no' }), CW.checkCond(rowCond, { row: () => 'yes' }), CW.describeCond(rowCond)]),
+  '[{"holds":false,"note":"§3 worker-local-services is still no"},{"holds":true},"config §3 worker-local-services reads yes"]');
+CG.clearRow('acme__gp', 'worker-local-services');
+t('DS-1134 desk-setup clears a row once written', CG.queuedRows('acme__gp').length, 0);
+
 // ---- DS-389 AC7: committed copies of desk's templates the supervisor found behind are one repo item
 const nuTemplates = join(env.HOME, '.desk-autopilot', 'acme__nu', 'templates.json');
 writeFileSync(nuTemplates, JSON.stringify({ at: minsAgo(5), installed: null, ref: 'origin/main', root: join(T, 'repos', 'nu'), files: [

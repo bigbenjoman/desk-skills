@@ -46,7 +46,9 @@
 //                           the repo (queue.mjs transfer), its next worker on that batch's base; a batch
 //                           not running is refused, naming those that are
 //       approve | reject "<note>"   a feature spine's specs (queue.mjs approve or reject); approve on a
-//                           batch's `base-push` item records approved.base_push on its queue
+//                           batch's `base-push` item records approved.base_push on its queue; approve
+//                           on a `gap:` item queues its proposed §3 row for the next /desk-setup
+//                           (config-gaps.mjs), and its done arms its tickets to requeue once the row is yes
 //       override <id> "<choice>"    a decision its worker took (digest.mjs override)
 //       not-now             put it off (the not-now register), asked again once its inputs change
 //       waiting             a PR held only by a person's approval: put off the same way, with the PR's head
@@ -213,6 +215,17 @@ import {
   transcriptOf,
 } from './claims.mjs';
 import { describeCond } from './clears-when.mjs';
+import {
+  GAP,
+  ROW_KEYS,
+  gapKey,
+  gapSignature,
+  namesRow,
+  proposedRow,
+  queueRow,
+  queuedPath,
+  queuedRows,
+} from './config-gaps.mjs';
 import {
   cloudArchiveAsks,
   finishedCloud,
@@ -1127,9 +1140,6 @@ const countedBatchRows = (r) => (r.batches ?? [r]).flatMap((b) => [baseSyncRow(b
 // on it. The row is answered once (/desk-update asks each row the config lacks), so the tickets parked
 // naming it are one item, `unset:<key>`, and its done requeues them all.
 const UNSET = 'unset:';
-const FIXED_ROWS = new Set(['slack-send', 'merge-bypass', 'others-prs', 'product-calls', 'legal-content']);
-const ROW_KEYS = Object.keys(PERMISSION_KEYS).filter((k) => !FIXED_ROWS.has(k));
-const namesRow = (text, key) => new RegExp(`(^|[^a-z0-9-])${key}([^a-z0-9-]|$)`).test(text);
 const rootOf = (r) => repoConfigValue(r.slug, 'repo-root') ?? r.repo;
 const finite = (n) => (Number.isFinite(n) ? n : null);
 function unsetRowOf(r, t, unsetIn) {
@@ -1142,6 +1152,38 @@ function unsetItem(g) {
   return { kind: 'config', repoLevel: true, parked: g.parked,
     need: `${n === 1 ? 'A ticket' : `${n} tickets`} (${andList(keys)}) parked because ${g.r.repo}'s desk config does not say whether workers may ${GRANT_WORDS[g.key] ?? 'take the step they need'}, so they can't. Answer it once with /desk-update in ${rootOf(g.r)}, then say done and ${n === 1 ? 'it goes' : 'each goes'} back to a worker`,
     actions: [['done', `once you have answered it, done sends ${n === 1 ? 'the ticket' : `all ${n} tickets`} parked on it back to a worker`], ['not-now']] };
+}
+// Parks naming a §3 row the config has but not at `yes`, on the same refused-command signature
+// (config-gaps.mjs), are one item, `gap:<signature>`, once two or more share it: one alone stays its own
+// park, whose answer can approve its one write. Approve queues the proposed row for the next interactive
+// /desk-setup; done arms each park to clear once the row reads `yes`, so the next pass requeues them.
+const GAP_MIN = 2;
+function gapItem(g) {
+  const keys = g.parked.map((p) => p.t.key);
+  const n = keys.length;
+  const proposed = proposedRow(g.row);
+  let queued = false;
+  try { queued = queuedRows(g.r.slug).some((x) => x.row === g.row); } catch { /* unreadable: approve queues it again */ }
+  return { kind: 'config', gap: true, repoLevel: true, parked: g.parked, row: g.row, step: g.step, proposed,
+    need: `${n} tickets (${andList(keys)}) parked on the same refused step: ${g.r.repo}'s desk config has §3 ${g.row} at "${g.setting}", so workers may not ${GRANT_WORDS[g.row] ?? 'take the step they need'}. Proposed row: ${proposed}. ${queued ? `It is queued for your next /desk-setup in ${rootOf(g.r)}` : `Approve queues it for your next /desk-setup in ${rootOf(g.r)}, which writes it`}; once the row says yes, say done and the next pass sends all ${n} back to a worker`,
+    actions: [...(queued ? [] : [['approve', 'queues the proposed row for your next interactive /desk-setup; desk does not write your config itself']]),
+      ['done', `once §3 ${g.row} says yes, the next pass reads your config again and sends all ${n} tickets back to a worker`], ['not-now']] };
+}
+function gapAnswer(i, verb, now, say) {
+  const keys = i.parked.map((p) => p.t.key);
+  if (verb === 'approve') {
+    try { queueRow(i.r.slug, { row: i.row, line: i.proposed, tickets: keys, at: new Date(now).toISOString() }); } catch (e) { return say(false, `queueing it was refused (${one(e.message)}), so nothing was recorded.`); }
+    return say(true, `queued ${i.proposed} for your next interactive /desk-setup in ${rootOf(i.r)} (${queuedPath(i.r.slug)}); your config is unchanged until you run it. Once it is set, say done and the next pass sends ${andList(keys)} back to a worker.`);
+  }
+  const v = repoPermission(i.r.slug, i.row);
+  if (v !== 'yes') return say(false, `§3 ${i.row} is still "${v}" in ${i.r.repo}'s config, so nothing was armed. Set it with /desk-setup in ${rootOf(i.r)} first${i.actions.some(([a]) => a === 'approve') ? ' (approve queues the proposed row for it)' : ''}.`);
+  const armed = [], refused = [];
+  for (const p of i.parked) {
+    const q = queueCmd(p.r, ['clears-when', p.t.key, `row ${i.row} yes`]);
+    if (q.ok) armed.push(p.t.key); else refused.push(`${p.t.key} (${q.out})`);
+  }
+  return say(!refused.length, [...(armed.length ? [`§3 ${i.row} says yes: the next pass reads it again and requeues ${andList(armed)}`] : []),
+    ...(refused.length ? [`arming the requeue was refused for ${andList(refused)}`] : [])].join('; ') + '.');
 }
 // A ticket admitted headless whose claude.ai artifact (a design, a spec page) no session has read parks
 // on it (batch-state designPark): only a session that can answer the platform's prompt to read one made
@@ -2635,6 +2677,10 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   const seen = new Map();
   const unsetIn = (slug, k) => { const id = `${slug}\t${k}`; if (!seen.has(id)) seen.set(id, repoPermissionUnset(slug, k)); return seen.get(id); };
   const groups = new Map();
+  // Tickets parked on a §3 row set but not at `yes`, by repo and refused-command signature (gapItem).
+  const settings = new Map();
+  const settingIn = (slug, k) => { const id = `${slug}\t${k}`; if (!settings.has(id)) settings.set(id, repoPermission(slug, k)); return settings.get(id); };
+  const gaps = new Map();
   // Tickets parked on a claude.ai artifact no session has read, by repo: one item each (artifactsItem).
   const unread = new Map();
   // The repo-level and step items, put off under their own key as any other item is.
@@ -2667,6 +2713,13 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
         const id = `${r.slug}\t${row}`;
         if (!groups.has(id)) groups.set(id, { r: standingOf(repos, r), key: row, parked: [] });
         groups.get(id).parked.push({ r, t: x.t, since });
+        continue;
+      }
+      const sig = item.kind === 'parked' && !PRODUCTION_BROKEN.test(x.t.park?.question ?? '') ? gapSignature(x.t.park?.question, (k) => settingIn(r.slug, k)) : null;
+      if (sig) {
+        const id = `${r.slug}\t${gapKey(sig)}`;
+        if (!gaps.has(id)) gaps.set(id, { r: standingOf(repos, r), ...sig, setting: settingIn(r.slug, sig.row), parked: [] });
+        gaps.get(id).parked.push({ r, t: x.t, since, item, l });
         continue;
       }
       const urls = item.kind === 'parked' && !item.personOnly ? designParkUrls(x.t.park?.question) : null;
@@ -2718,6 +2771,13 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   // Unscoped, every configured repo: a quiet repo, which the home screen does not show, is where a lane goes stale.
   if (ciRed) for (const s of ciRedItems(repos, word ? scope : repos, ciRed)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const g of groups.values()) repoItem(g.r, { key: `${UNSET}${g.key}` }, unsetItem(g), finite(Math.min(...g.parked.map((p) => p.since ?? Infinity))), g.r.stateDir, heldBehindAll(g.parked.map((p) => [p.r, p.t.key])));
+  for (const g of gaps.values()) {
+    if (g.parked.length >= GAP_MIN) { repoItem(g.r, { key: gapKey(g) }, gapItem(g), finite(Math.min(...g.parked.map((p) => p.since ?? Infinity))), g.r.stateDir, heldBehindAll(g.parked.map((p) => [p.r, p.t.key]))); continue; }
+    for (const { r, t, since, item, l } of g.parked) {
+      if (l.status === 'changed') item.need = `${item.need} (${l.line})`;
+      items.push({ r, t, ...item, since, broken: PRODUCTION_BROKEN.test(t.park?.question ?? '') });
+    }
+  }
   for (const g of unread.values()) repoItem(g.r, { key: ARTIFACTS }, artifactsItem(g), finite(Math.min(...g.parked.map((p) => p.since ?? Infinity))), g.r.stateDir, heldBehindAll(g.parked.map((p) => [p.r, p.t.key])));
   const slugs = new Set((word ? scope : repos).map((x) => x.slug));
   for (const slug of slugs) {
@@ -2906,7 +2966,7 @@ const ASK_ANSWERS = ['answer', 'resume', 'approve', 'reject', 'done', 'requeue']
 
 // Records one answer: { ok, line, message } where `message` is what a live session must be sent.
 export function record({ word, ticket, action, text = '', now = Date.now(), repos = loadRepos(now, word), reads = READS }) {
-  if (ticket.startsWith(UNSET) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === PERSON_HOLD || ticket === PAGE || ticket === LEASE_TRIAL || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(PROPOSAL)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
+  if (ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === PERSON_HOLD || ticket === PAGE || ticket === LEASE_TRIAL || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(PROPOSAL)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
   // A ticket is in one batch at most, so the batch named that holds it is the one its answer goes to.
   const { named, scope } = batchesNamed(repos, word);
   const r = scope.find((b) => b.q?.tickets?.[ticket]) ?? named;
@@ -3367,6 +3427,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   if (i.kind === PAGE) return say(true, 'noted: once desk is installed again, the next upload checks the page; once it finds the composer this item goes and the upload queue resumes.');
   if (i.kind === 'step') return say(true, `noted: the next pass that reads ${i.step} from Jira lifts the hold on what waits for it once it is Done${i.r.ctx?.merges ? ', and desk then merges them' : ''}.`);
   if (i.kind === ARTIFACTS) return artifactsDone(i, say);
+  if (i.gap) return gapAnswer(i, verb, now, say);
   if (i.kind === TEMPLATES) {
     let rec;
     try { rec = templatesCheck({ slug: i.r.slug, force: true, now }).record; } catch (e) { return say(false, `could not check the copies again (${one(e.message)}), so it stays on your list.`); }

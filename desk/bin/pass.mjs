@@ -2968,6 +2968,8 @@ const clearsRead = {
   variable: (name) => cached('variables', () => JSON.parse(readOrThrow('gh variable list', 'gh', ['variable', 'list', '--repo', GH_REPO, '--json', 'name'])))
     .some((v) => v?.name === name),
   run: (id) => cached(`run:${id}`, () => JSON.parse(readOrThrow(`gh run view ${id}`, 'gh', ['run', 'view', String(id), '--repo', GH_REPO, '--json', 'status,conclusion']))),
+  // The config file as it is now, so a row /desk-setup has just set is read by this pass.
+  row: (key) => E.permission(key),
   // Read after the base sync ("parks waiting on the base"), from origin as fetched now. With no batch base, the
   // default branch is the base.
   baseContains: (branch) => {
