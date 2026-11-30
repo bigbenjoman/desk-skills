@@ -26,10 +26,11 @@ process.env.NO_COLOR = '1';
 mkdirSync(env.DESK_LOCK_DIR, { recursive: true });
 writeFileSync(env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
 
-// Two releases, as install.sh leaves them: relA live, relB installed later.
+// Releases as install.sh leaves them: relA live, relB installed later, relA2 a reinstall of relA's
+// commit (a dirty tree) into a new folder.
 const A = 'a'.repeat(40), B = 'b'.repeat(40);
 const H = env.DESK_HOME;
-for (const [name, commit] of [['relA', A], ['relB', B]]) {
+for (const [name, commit] of [['relA', A], ['relB', B], ['relA2', A]]) {
   const bin = join(H, 'releases', name, 'bin');
   mkdirSync(bin, { recursive: true });
   for (const f of readdirSync(BIN)) {
@@ -63,7 +64,7 @@ const RELA = join(H, 'releases', 'relA', 'bin', 'desk-q.mjs');
 const Q = await import(RELA);
 const BANNER = `desk updated to bbbbbbb since this desk-q started: press r to restart`;
 
-t('a desk-q loaded from relA started on relA', Q.startedRelease(), A);
+t('a desk-q loaded from relA started on relA', Q.startedRelease(), 'relA');
 t('one run from a checkout has no release, so never reads as old', `${Q.startedRelease(BIN)} ${Q.newerRelease(Q.startedRelease(BIN))}`, 'null null');
 
 const REFRESH = 40;
@@ -99,6 +100,11 @@ t('AC1 under the summary lines, above the table', machine >= 0 && machine < at &
 install('relA', A);
 await sleep(REFRESH * 3);
 t('back on relA the note is gone', last().some((l) => l.includes('desk updated')), false);
+
+// A reinstall of the same commit into a new folder is still another release: its files may differ.
+install('relA2', A);
+await sleep(REFRESH * 3);
+t('a same-commit reinstall into a new folder shows the note', last().some((l) => l.includes('desk updated to aaaaaaa since this desk-q started: press r to restart')), true);
 
 // --plain from relA, with relB installed, says the same first.
 install('relB', B);

@@ -73,9 +73,8 @@ import {
   subscriptionsPath,
 } from './desk-env.mjs';
 import {
-  oldCode,
+  currentRelease,
   readInstalled,
-  runningVersion,
 } from './installed.mjs';
 import {
   BAND,
@@ -200,6 +199,7 @@ import {
   realpathSync,
 } from 'node:fs';
 import {
+  basename,
   dirname,
   join,
 } from 'node:path';
@@ -281,14 +281,16 @@ function rebuildLevers(done) {
   p.on('error', end);
   p.on('close', end);
 }
-// The release this desk-q runs from (issue-1918): its own folder's, so one left open across an install
-// reads as old. One run from a checkout, outside any release folder, has none and never reads as old.
+// The release folder this desk-q runs from, so one left open across an install reads as old, a
+// reinstall of the same commit into a new folder included. One run from a checkout, outside any
+// release folder, has none and never reads as old.
 const HERE = dirname(fileURLToPath(import.meta.url));
-export const startedRelease = (bin = HERE) => (releaseDirOf(bin) ? runningVersion(undefined, bin) : null);
-// The installed commit while it is not the release `started`, else null.
+export const startedRelease = (bin = HERE) => { const dir = releaseDirOf(bin); return dir ? basename(dir) : null; };
+// The installed commit (else the installed folder's name) while ~/.claude/desk resolves to another
+// release folder than `started`, else null.
 export function newerRelease(started) {
-  const installed = readInstalled();
-  return started && oldCode(started, installed) ? installed.commit : null;
+  const now = started ? currentRelease() : null;
+  return now && now !== started ? (readInstalled()?.commit ?? now) : null;
 }
 // r on an old desk-q: the installed one started in this terminal with the same arguments, this one
 // ending with its code once it ends.

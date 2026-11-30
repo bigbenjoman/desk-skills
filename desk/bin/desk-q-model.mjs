@@ -3691,7 +3691,7 @@ const OLD_CODE = [
     (repos) => `the merge drivers of ${repos} run old desk code. Nothing to do: each moves to the installed code when it next waits between loops.`, null],
 ];
 const greyNote = (tag, text) => ({ tag: `· ${tag}`, sgr: GREY, text: [[text, null]] });
-// The note desk-q shows while desk is installed at another release than the one it started on (issue-1918):
+// The note desk-q shows while desk is installed at another release than the one it started on:
 // its code, and so its figures and rules, stay that release's until it starts again. `installed` is the
 // installed commit, shortened when it is a sha; `plain`, for text that has no r key.  -> note lines
 const STALE_TAG = '▲ desk';
