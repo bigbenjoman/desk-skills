@@ -145,11 +145,11 @@ conflict; pass; live; limit_event "$(( $(date +%s) + 3600 ))"; pass
 check "DS-344 a base fix worker at the limit is paused, never stopped, whatever the retired row says" \
   '[ ! -s "$T/kills" ] && [ $rc -ne 11 ] && [ "$(jq -r .base_fix.running "$DESK_QUEUE")" != null ] && [[ "$out" == *"base-feat-x on the 5-hour usage limit until "* ]] && [[ "$out" != *"by hand"* ]]'
 rm -f "$T/agents.json"
-# A probe call that succeeds lifts the limit before its reset (a subscription switch): the exited
-# worker is resumed then, not at the reset.
+# A limit that names no reset time lifts once a probe call succeeds: the exited worker is resumed then.
+# DS-1127: one with a known reset is never probed before it, so this one carries none.
 : > "$T/spawns"; fresh bprobe; feature; fixrow yes
-conflict; pass; sid=$(jq -r .base_fix.running "$DESK_QUEUE"); limit_event "$(( $(date +%s) + 86400 ))"; age_log; probe_ok; pass; probe_off
-check "DS-344 a probe call that succeeds resumes an exited base fix worker before its reset" \
+conflict; pass; sid=$(jq -r .base_fix.running "$DESK_QUEUE"); limit_event 0; age_log; probe_ok; pass; probe_off
+check "DS-344 a probe call that succeeds resumes an exited base fix worker at a limit with no reset time" \
   'grep -q "^base-feat-x .*RESUME session=$sid " "$T/spawns" && [[ "$out" == *"which lifted (a probe call succeeded)"* ]]'
 # A base fix whose preflight the usage limit refused: no try is spent, nothing else spawns, and the
 # batch holds on the limit rather than failing the try.

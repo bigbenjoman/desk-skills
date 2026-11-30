@@ -65,7 +65,8 @@ resolves the files git lists, verifies the merged tree and pushes the base under
 budget, and every batch counts it and its port as a running worker's. A session still live after its
 worker parked or finished is stopped, as is one quiet for six passes (wedged); either ends the try.
 One that reaches a usage limit is never stopped or failed for it: it is paused, and resumed in its
-own session as the same try once the limit lifts (its reset passes or a probe call succeeds), as a
+own session as the same try once the limit lifts (its reset passes, or, for a limit naming no reset,
+a probe call succeeds; a known reset is never probed before it), as a
 ticket's worker is. It is never moved to another login or subscription, however much room another
 has (an epic PR review try too). A preflight the limit refuses spends no try and holds the batch. It
 wants its slot under the repo's shared §3b cap even with no ticket to spawn. A try that is due and does
