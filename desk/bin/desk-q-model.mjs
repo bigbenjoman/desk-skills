@@ -5826,7 +5826,7 @@ export function subscriptionsJson(repos, { now = Date.now() } = {}) {
   const fb = u.claude.find((x) => x.use?.isFallback) ?? null;
   // The repos following the default whose last pass started new local work on the fallback (onFallback):
   // what the pass did, never what it might do, so a fallback it could not use is never shown as taking work.
-  const switches = new Map(fb ? u.repos.filter((r) => r.sub?.source === 'default').map((r) => [r.slug, onFallback(repos, r.slug, now, fb.login.name)]).filter(([, f]) => f) : []);
+  const switches = new Map(fb ? u.repos.filter((r) => r.sub?.source === 'default').map((r) => /** @type {[string, ReturnType<typeof onFallback>]} */ ([r.slug, onFallback(repos, r.slug, now, fb.login.name)])).filter(([, f]) => f) : []);
   const moved = new Set(switches.keys());
   // While work is on the fallback, a limit the pass keeps in login_fallback alone (usage_hold cleared by
   // the switch) is the default's limit here too (loginLimit), so the screen reads the limit the pass
