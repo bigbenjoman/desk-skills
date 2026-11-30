@@ -751,6 +751,9 @@ import {
   startsInCloud,
   startsSoon as startsSoonOf,
   subscriptionOffWrite,
+  trustPinClearHolds,
+  trustPinReason,
+  trustPinned,
   tryNo,
   tryWhat,
   verdictHandle,
@@ -3898,6 +3901,43 @@ runSteps({
       apply: (a) => applyFix(resumeOf(a.key).t, a.pr, a.head, a.call, { requeue: a.parked, fields: { handoff: null, handoff_stage: null }, instead: `${a.parked ? 'finishing' : 'resuming at'} Stage 7` }) === 'requeued',
     },
   });
+}
+
+// ---- trust pins ----------------------------------------------------------
+// A pin to this computer made because the login cloud sessions start on had not trusted this checkout
+// carries `pinned: login-trust:<login>` (queue.mjs local <KEY> --reason login-trust:<login>). Once that
+// login trusts it (logins.mjs untrustedRepos, the check `desk-env logins check` runs), every such pin
+// on a ticket that has not started is cleared (location=auto), and the pass says so in one line. A pin
+// with no reason or another one is left, and so is a ticket that has started: running, finished, or
+// one with a session, a cloud record or a start placement (a requeued ticket keeps its place).
+{
+  const reason = trustPinReason(DEFAULT_LOGIN);
+  const pins = reason ? Object.values(queue().tickets).filter((t) => trustPinned(t, reason)) : [];
+  if (pins.length && !cloudUntrusted(DEFAULT_LOGIN)) {
+    // Each clear holds only while the ticket is still that pin, unstarted (pass/shared.mjs
+    // trustPinClearHolds), now and under the lock; it is written at once, so the line names only the
+    // pins the write cleared, and says which were left because another writer changed them first.
+    let cleared = pins.map((t) => t.key); let left = [];
+    if (!DRY) {
+      const applied = [];
+      for (const k of cleared) {
+        const args = ['set', k, 'location=auto', 'pinned=null'];
+        const w = QW.apply(args, { when: trustPinClearHolds(reason) });
+        if (!w.ok) report.failed.push(refusedLine(args, 'not recorded', w.why));
+        else if (w.skipped) left.push(k);
+        else applied.push(k);
+      }
+      const f = applied.length ? flushQueue() : null;
+      cleared = f?.ok ? applied.filter((k) => !f.skipped.includes(k)) : [];
+      left = [...left, ...(f?.ok ? applied.filter((k) => f.skipped.includes(k)) : [])];
+    }
+    const s = (n) => (n === 1 ? '' : 's');
+    const parts = [
+      ...(cleared.length ? [`${DRY ? 'would clear' : 'cleared'} the local pin${s(cleared.length)} it made on ${cleared.join(', ')}; placement at start decides where ${cleared.length === 1 ? 'it runs' : 'they run'}`] : []),
+      ...(left.length ? [`left the pin${s(left.length)} on ${left.join(', ')}, changed by another writer since this pass read ${left.length === 1 ? 'it' : 'them'}`] : []),
+    ];
+    if (parts.length) report.advanced.push(`cloud trust: claude ${DEFAULT_LOGIN.name} now trusts this checkout, so ${parts.join('; ')}`);
+  }
 }
 
 // ---- spawn ---------------------------------------------------------------
