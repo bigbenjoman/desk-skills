@@ -4670,7 +4670,8 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const pq = join(env.DESK_HOME, 'repos', 'acme__pu1063', 'batches', 'PU-2', 'queue.json');
   mkdirSync(dirname(pq), { recursive: true });
   mkdirSync(join(env.HOME, '.desk-autopilot', 'acme__pu1063', 'batches', 'PU-2'), { recursive: true });
-  writeFileSync(pq, JSON.stringify({ version: 1, batch: 'pu2-batch', concurrency: 1, person_use: lifted, tickets: {} }));
+  // The named batch went on at a later pass than the standing one, so its record has its own since.
+  writeFileSync(pq, JSON.stringify({ version: 1, batch: 'pu2-batch', concurrency: 1, person_use: { ...lifted, since: minsAgo(140) }, tickets: {} }));
   t('DS-1063 two lifted batches of one repo: one item, counted once in left',
     `${N.needsCount(loadRepos().find((r) => r.slug === 'acme__pu1063' && !r.batch)).items.some((s) => s.item.kind === 'person-use-hold')} ${holds('pu1063').length} ${counted() === one}`, 'true 1 true');
   const done = N.record({ word: 'pu1063', ticket: 'person-use-hold', action: 'done' });
@@ -4678,9 +4679,23 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   delete sizing['person-use'];
   t('DS-1063 with person-use off on this machine, a stale lifted record raises nothing', holds('pu1063').length, 0);
   sizing['person-use'] = { value: 'on', why: 'x' };
-  N.record({ word: 'pu1063', ticket: 'person-use-hold', action: 'not-now' });
-  t('DS-1063 not-now holds while the hours tick on, in the repo\'s list and its named batch\'s, and left counts it put off',
-    `${holds('pu1063', NOW + 30 * 60000).length} ${holds('pu1063:PU-2', NOW + 30 * 60000).length} ${Number(counted()) === Number(one) - 1}`, '0 0 true');
+  const putOff = (w) => Number(N.leftText({ word: w, repos: loadRepos() }).match(/ (\d+) put off with not-now/)?.[1] ?? 0);
+  const off = putOff('pu1063');
+  N.record({ word: 'pu1063:PU-2', ticket: 'person-use-hold', action: 'not-now' });
+  t('DS-1063 not-now in the named batch holds while the hours tick on, there and in the repo\'s list, and left counts it put off once',
+    `${holds('pu1063', NOW + 30 * 60000).length} ${holds('pu1063:PU-2', NOW + 30 * 60000).length} ${Number(counted()) === Number(one) - 1} ${putOff('pu1063') - off}`, '0 0 true 1');
+  // The reverse: not-now in the repo's list, whose record is the standing batch's, holds in the named batch.
+  const pv = { ...lifted, since: minsAgo(160) };
+  put('pv1063', { port: 5932, beat: 1, supervised: true, batch: { person_use: pv }, tickets: { 'P-1': { state: 'triaged', lane: 'A' } } });
+  const vq = join(env.DESK_HOME, 'repos', 'acme__pv1063', 'batches', 'PV-3', 'queue.json');
+  mkdirSync(dirname(vq), { recursive: true });
+  mkdirSync(join(env.HOME, '.desk-autopilot', 'acme__pv1063', 'batches', 'PV-3'), { recursive: true });
+  writeFileSync(vq, JSON.stringify({ version: 1, batch: 'pv3-batch', concurrency: 1, person_use: { ...pv, since: minsAgo(140) }, tickets: {} }));
+  const pvOff = putOff('pv1063');
+  t('DS-1063 the repo with two batches of different since lists the hold in both scopes', `${holds('pv1063').length} ${holds('pv1063:PV-3').length}`, '1 1');
+  N.record({ word: 'pv1063', ticket: 'person-use-hold', action: 'not-now' });
+  t('DS-1063 not-now in the repo\'s list holds in its named batch, put off once',
+    `${holds('pv1063').length} ${holds('pv1063:PV-3').length} ${putOff('pv1063') - pvOff}`, '0 0 1');
   delete sizing['person-use'];
 }
 

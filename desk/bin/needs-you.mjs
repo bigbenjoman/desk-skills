@@ -2220,9 +2220,21 @@ const stalledItems = (batches, now = Date.now()) => batches
 // the repo is not stalled unseen; this item says so, the hours from the mode's `since`, and the two
 // ways out. It is listed from the repo's lifted record that went on first, only while this machine's
 // profile has person-use on; done records nothing: the pass drops the record once the mode goes off.
-// not-now holds for the episode (its `since`), not the hours, which change every few minutes, and is
-// kept in the standing batch's state folder, so every scope and every batch's count read one register.
+// not-now holds for the episode, not the hours, which change every few minutes, and is kept in the
+// standing batch's state folder, so every scope and every batch's count read one register. The episode
+// is the earliest `since` of every lifted batch of the repo, read from the queues on disk (as waitingOn
+// does), so a named batch's scope and the repo's build one key whichever batches they were passed.
 const PERSON_HOLD = 'person-use-hold';
+const liftedSince = (q) => (q?.person_use?.on && q.person_use.lifted && q.person_use.since && !Number.isNaN(Date.parse(q.person_use.since)) ? q.person_use.since : null);
+function episodeOf(slug, live) {
+  const onDisk = (() => {
+    try {
+      return listBatches(slug).map((b) => { try { return liftedSince(readQueue(b.queue)); } catch { return null; /* no queue there */ } });
+    } catch { return []; /* no batches to list */ }
+  })();
+  return [...onDisk, ...live.map((b) => liftedSince(b.q))].filter(Boolean)
+    .sort((a, c) => Date.parse(a) - Date.parse(c))[0];
+}
 function personHoldItems(batches, now = Date.now()) {
   let on;
   try { on = personUseRows((k) => machineValue(k)).on; } catch { return []; }
@@ -2235,7 +2247,7 @@ function personHoldItems(batches, now = Date.now()) {
     const h = Math.round(((now - Date.parse(p.since)) / 3_600_000) * 10) / 10;
     return { r, dir: standingDir(r), t: { key: PERSON_HOLD }, item: { kind: PERSON_HOLD, repoLevel: true,
       need: `"you're using this computer" held ${r.repo ?? slug}'s local cap at ${p.floor ?? 1} for ${h} h, past person-use-max-h ${p.max_h ?? 2}, so desk has put the cap back: ${one(p.why ?? 'the mode stayed on')}. Where memory and CPU decide and this computer is this busy with nobody at it, raise its baseline (desk-env machine set person-baseline-gb=<GB> person-baseline-cpu=<cores>), or turn the mode off (desk-env machine set person-use=off)`,
-      putOffNeed: `"you're using this computer" on since ${p.since}, past person-use-max-h`,
+      putOffNeed: `"you're using this computer" on since ${episodeOf(slug, live.filter((b) => b.slug === slug)) ?? p.since}, past person-use-max-h`,
       note: 'The floor comes back once the mode has gone off and on again.',
       actions: [['done', 'once the baseline is raised or the mode is off, the next pass reads it again and drops this item; done records nothing'], ['not-now']],
       since: Date.parse(p.since) } };
