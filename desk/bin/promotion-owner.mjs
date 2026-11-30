@@ -30,6 +30,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as E from './desk-env.mjs';
 import { lock, unlock } from './dir-lock.mjs';
+import { execGit } from './remote-git.mjs';
 import { lastPromotionRecorded } from './batches.mjs';
 import { normaliseRollup, parseStateChecks } from './gate.mjs';
 import { baseGateRed } from './pass/base-gate.mjs';
@@ -137,8 +138,11 @@ export const ownerWords = (owner) => (owner === 'driver' ? 'the merge driver' : 
 export const staleLine = (r, base, source, now = Date.now()) => `#${r.pr} promotion PR (${base} → ${source}) STALE: its owner, ${ownerWords(r.owner)}, has not moved it for ${Math.floor((now - Date.parse(r.since)) / HOUR)} hours; next: ${r.next} — needs-you lists it`;
 
 // ---- the driver's look ---------------------------------------------------------------------------
+// A gh call's limit, so a hung GitHub cannot hold the driver's loop; a git call that reaches the remote
+// is bounded by remote-git.mjs execGit.
+const GH_MS = 30_000;
 const sh = (cmd, args, opts = {}) => {
-  try { return { ok: true, out: execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trim() }; }
+  try { return { ok: true, out: String(execGit(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...(cmd === 'gh' ? { timeout: GH_MS } : {}), ...opts })).trim() }; }
   catch (e) { return { ok: false, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() || e.message }; }
 };
 const firstLine = (s) => String(s).split('\n').map((l) => l.trim()).find(Boolean) ?? '';
@@ -171,7 +175,7 @@ export function promotionChecks(pr, repo, view = null) {
   const { checks: stateChecks, errors } = parseStateChecks(E.configValues('state-checks'));
   if (errors.length) return { why: `config §4 State checks does not parse (${errors.join(', ')}), so PR #${pr}'s checks were not read: run /desk-setup` };
   try {
-    const v = view ?? JSON.parse(execFileSync('gh', ['pr', 'view', String(pr), '--repo', repo, '--json', 'isDraft,statusCheckRollup'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+    const v = view ?? JSON.parse(execFileSync('gh', ['pr', 'view', String(pr), '--repo', repo, '--json', 'isDraft,statusCheckRollup'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: GH_MS }));
     return promotionRed(v, { required: list('required-checks'), stateChecks });
   } catch (e) {
     return { why: `PR #${pr}'s checks could not be read (${lastLine(e)}), so it was left as it is: gh pr checks ${pr}` };
@@ -184,7 +188,7 @@ export function readyPromotion(pr, repo) {
   const perm = E.permission('pr-ready');
   if (perm !== 'yes') return { ready: false, note: `config §3 ${E.permissionKey('pr-ready')} is "${perm}": undraft PR #${pr} yourself (gh pr ready ${pr} --repo ${repo})` };
   try {
-    execFileSync('gh', ['pr', 'ready', String(pr), '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync('gh', ['pr', 'ready', String(pr), '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'], timeout: GH_MS });
     return { ready: true, note: null };
   } catch (e) {
     return { ready: false, note: `PR #${pr} could not leave draft (${lastLine(e)}): gh pr ready ${pr} --repo ${repo}` };
@@ -221,8 +225,9 @@ async function drive(out = console.log) {
   const checks = promotionChecks(p.pr, repo, view);
   const green = !checks.why && checks.red.length === 0;
   const { childDone } = await import('./batch-state.mjs');
-  sh('git', ['-C', root, 'fetch', '-q', 'origin', `refs/heads/${base}:refs/remotes/origin/${base}`, `refs/heads/${source}:refs/remotes/origin/${source}`]);
-  const log = sh('git', ['-C', root, 'log', '--first-parent', '--format=%ct', `origin/${base}..origin/${source}`]);
+  // A fetch that failed or ran out leaves the lag unread, so no sync is taken on stale refs.
+  const fetched = sh('git', ['-C', root, 'fetch', '-q', 'origin', `refs/heads/${base}:refs/remotes/origin/${base}`, `refs/heads/${source}:refs/remotes/origin/${source}`]);
+  const log = fetched.ok ? sh('git', ['-C', root, 'log', '--first-parent', '--format=%ct', `origin/${base}..origin/${source}`]) : fetched;
   const now = Date.now();
   const bf = q.base_fix ?? null;
   const s = {
