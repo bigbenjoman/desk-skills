@@ -282,6 +282,38 @@ export function clerkHost(value) {
   return /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host) ? host : null;
 }
 
+// The index just past the quote that closes a value opened with `q`, searching `s` from `from`, or -1.
+// Inside double quotes a backslash escapes the next character, as dotenv reads them.
+const closeAt = (s, q, from) => {
+  for (let i = from; i < s.length; i++) {
+    if (q === '"' && s[i] === '\\') { i++; continue; }
+    if (s[i] === q) return i + 1;
+  }
+  return -1;
+};
+
+// An env file's assignments, in order: each `NAME=` (or `export NAME=`) line's name and raw value. A
+// quoted value left open at the end of its line runs on to the line that closes it, and those lines
+// are the value's (a PEM key's body, say), never names of their own. -> [{ name, raw }]
+export function envEntries(text) {
+  const out = [];
+  let open = null;
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    if (open) {
+      open.entry.raw += `\n${line}`;
+      if (closeAt(line, open.q, 0) >= 0) open = null;
+      continue;
+    }
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+    if (!m) continue;
+    const entry = { name: m[1], raw: m[2] };
+    out.push(entry);
+    const q = /^["'`]/.exec(m[2])?.[0];
+    if (q && closeAt(m[2], q, 1) < 0) open = { q, entry };
+  }
+  return out;
+}
+
 // From env file texts ({ file: text }): every variable name, and every non-local host a value points
 // at with the names that point there. Values are read only to find hosts and are never returned.
 //   -> { names: [name], hosts: [{ host, vars: [name] }] }
@@ -290,12 +322,9 @@ export function envHosts(texts) {
   const hosts = new Map();
   const add = (host, name) => { host = host.toLowerCase(); if (LOCAL.test(host)) return; if (!hosts.has(host)) hosts.set(host, new Set()); hosts.get(host).add(name); };
   for (const text of Object.values(texts)) {
-    for (const line of String(text ?? '').split('\n')) {
-      const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
-      if (!m) continue;
-      const [, name, raw] = m;
+    for (const { name, raw } of envEntries(text)) {
       names.add(name);
-      const value = raw.replace(/\s+#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2');
+      const value = raw.replace(/\s+#.*$/, '').trim().replace(/^(['"`])([\s\S]*)\1$/, '$2');
       for (const u of value.matchAll(/[a-z][a-z0-9+.-]*:\/\/(?:[^@/\s]*@)?([A-Za-z0-9.-]+)/gi)) add(u[1], name);
       const ch = clerkHost(value);
       if (ch) add(ch, name);

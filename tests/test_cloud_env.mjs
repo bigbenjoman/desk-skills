@@ -131,6 +131,26 @@ t('AC3 a lookalike of a local name is a real host; true local names are left out
 t('AC3 each host names the variables that point there', eh.hosts.find((h) => h.host === 'api.clerk.com').vars, ['CLERK_SECRET_KEY']);
 t('AC3 every variable name, and no value', [eh.names, JSON.stringify(eh).includes('sk_test_abc'), JSON.stringify(eh).includes('u:p')],
   [['API_URL', 'CLERK_SECRET_KEY', 'DATABASE_URL', 'EMPTY', 'NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY', 'SENTRY_DSN'], false, false]);
+// issue-1904: a quoted value left open on its line runs on until its closing quote, and none of those
+// lines is a name: here a dummy PEM key whose body has lines shaped like NAME=, one with an escaped
+// quote, and single-quoted and backtick values that open, run on and close.
+const pem = '"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC=AKcwggSjAgEAAoIBAQC\n  export FAKE_EXPORT=dGVzdA\nAbCdEfGhIjKlMnOpQrStUvW=\n-----END PRIVATE KEY-----"';
+const pemEnv = `# keys\nAPP_URL=https://app.acme.dev\nPRIVATE_KEY=${pem}\nAFTER_KEY=1\nESCAPED="a \\" quote\nINSIDE_ESCAPED=x\nstill open"\nSINGLE='line one\nINSIDE_SINGLE=y\n'\nTICKS=\`one\nINSIDE_TICKS=z\`\nexport LAST="closed on its line"\n`;
+const pemNames = ['AFTER_KEY', 'APP_URL', 'ESCAPED', 'LAST', 'PRIVATE_KEY', 'SINGLE', 'TICKS'];
+t('issue-1904 AC1 AC2 the names are the assignments\' only, nothing from inside a multi-line quoted value', envHosts({ '.env': pemEnv }).names, pemNames);
+t('issue-1904 AC1 a CRLF file reads the same', envHosts({ '.env': pemEnv.replace(/\n/g, '\r\n') }).names, pemNames);
+t('issue-1904 AC1 a value\'s hosts are still read', envHosts({ '.env': pemEnv }).hosts, [{ host: 'app.acme.dev', vars: ['APP_URL'] }]);
+// AC3: `cloud-env.mjs hosts` in a checkout with that .env: its VARS line lists only the real names.
+const pemRepo = repo({ 'package.json': {}, '.env': pemEnv });
+spawnSync('git', ['init', '-q'], { cwd: pemRepo });
+spawnSync('git', ['remote', 'add', 'origin', 'https://github.com/acme/pem.git'], { cwd: pemRepo });
+const pemEnvVars = { ...process.env, HOME: pemRepo };
+for (const k of Object.keys(pemEnvVars)) if (k.startsWith('DESK_')) delete pemEnvVars[k];
+r = spawnSync(process.execPath, [join(dirname(new URL(import.meta.url).pathname), '../desk/bin/cloud-env.mjs'), 'hosts'], { cwd: pemRepo, encoding: 'utf8', env: pemEnvVars });
+const varsLine = r.stdout.split('\n').find((l) => l.startsWith('VARS '));
+t('issue-1904 AC3 hosts\' VARS lists only the real names, nothing from inside the key', [r.status, varsLine], [0, `VARS ${pemNames.join(' ')}`]);
+t('issue-1904 AC3 no part of the key is printed', /MIIE|AbCd|dGVzdA|FAKE_EXPORT|INSIDE_/.test(r.stdout + r.stderr), false);
+
 const envRepo = repo({ '.env.example': 'A=1\n', 'apps/web/package.json': {}, 'apps/web/.env.local': 'B=2\n', 'docs/.env': 'C=3\n', 'custom/vars.env': 'D=4\n' });
 t('AC3 env files: the row\'s, then the usual names at root and beside a package.json', envFilesOf(envRepo, ['custom/vars.env', 'missing.env']), ['custom/vars.env', '.env.example', 'apps/web/.env.local']);
 
