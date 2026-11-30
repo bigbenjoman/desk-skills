@@ -75,6 +75,8 @@ t('stall-sentinel unset or unknown is shadow; on and off are read', [stallMode(u
   const r = replay(series({ 'A-1': 'memory', 'A-2': 'priority', 'A-3': 'usage', 'A-4': 'collision' }, 62), { mode: 'on' });
   t('AC5 the release passes over the hard holds to the highest ranked soft one', r.events.filter((e) => e.kind === 'release').map((e) => [e.key, e.reason]), [['A-2', 'priority']]);
   t('AC5 a collision is soft, under its row', rowOf('collision'), '§3b "Per-file collision budget"');
+  const spent = replay(series({ 'A-1': 'memory', 'A-2': 'priority' }, 64), { mode: 'on' });
+  t('AC6 a release that did not move it names the hard rule beside it too, once', [spent.pushes.length, spent.pushes[0]?.text.includes(`held by ${rowOf('priority')} and ${rowOf('memory')}: A-1, A-2; releasing A-2 did not move it`)], [1, true]);
   const hard = replay(series({ 'B-1': 'memory', 'B-2': 'usage', 'B-3': 'other' }, 62), { mode: 'on' });
   t('AC5 only hard holds: nothing is released', hard.events.filter((e) => /release/.test(e.kind)).length, 0);
   t('AC6 only hard holds: one push at once, naming each rule and the tickets', hard.pushes.map((p) => p.at), [at(180)]);

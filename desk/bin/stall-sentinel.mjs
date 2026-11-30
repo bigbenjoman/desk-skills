@@ -144,7 +144,8 @@ export function sentinelStep(prev, lines, { now, hours = DEFAULT_HOURS, mode = D
   const spent = !!next.release && after >= RELEASE_PASSES;
   let rules = [], keys = [];
   if (spent) {
-    rules = [next.release.rule];
+    // The rule relaxed, and any hard rule holding beside it, since the release did not get past those.
+    rules = [...new Set([next.release.rule, ...hardHolds.map((x) => x.row).sort()])];
     keys = d.holds.map((x) => x.key);
   } else if (!softHolds.length && hardHolds.length) {
     rules = [...new Set(hardHolds.map((x) => x.row))].sort();
