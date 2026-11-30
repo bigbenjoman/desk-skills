@@ -1,0 +1,373 @@
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import App from './App.jsx';
+import { ROUTES, SCREENS } from './routes.js';
+import { TicketPage } from './ticket.jsx';
+import { NO_LOG_YET, NO_STOP, Workers, idleLine } from './workers.jsx';
+
+const NOW = new Date(2026, 10, 28, 10, 2, 0).getTime();
+const iso = (msAgo) => new Date(NOW - msAgo).toISOString();
+const at = (h, m) => new Date(2026, 10, 28, h, m).toISOString();
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+const SLUG = 'bigbenjoman__desk-skills';
+const SNAP = { at: iso(0), rev: 1, machine: { running: 7, cap: 30, room: 7, avail_gib: 27.5 }, needs_you: { count: 0 },
+  repos: [{ id: SLUG, slug: SLUG, name: 'desk-skills', error: null, running: 7, needs_you: 0, batches: [], production_broken: [], jira_browse: null }], no_batch: [], tickets: {} };
+
+// A running worker as GET /api/workers gives it.
+const worker = (key, more = {}) => ({ slug: SLUG, repo: 'desk-skills', key, title: `${key} title`, stage: { label: '3/9 implement', at: iso(15 * 60e3) },
+  spawned_at: iso(134 * 60e3), model: 'claude-opus-5-5', effort: 'high', subscription: 'ben@studia.example', idle_passes: 0, fix_try: null,
+  log_at: iso(4000), log: `~/.desk-autopilot/${SLUG}/logs/${key}.log`, port: 4831, ...more });
+const SEVEN = ['DS-676', 'DS-677', 'DS-678', 'DS-679', 'DS-680', 'DS-681', 'DS-682'].map((k) => worker(k));
+
+// The server: `read` is GET /api/workers; `streams` each EventSource the window opened, and `send` a frame on all of them.
+function server(read = { workers: SEVEN, ready: [], next_pass_at: null }, more = {}) {
+  const s = { streams: [] };
+  s.get = vi.fn(async (url) => {
+    if (url === '/api/workers') return json(read);
+    if (url === '/api/setup') return json({ installed: true, checkout: '~/studia/desk-skills', repos: 1, found: [] });
+    if (url === '/api/snapshot') return json(SNAP);
+    for (const [k, v] of Object.entries(more)) if (url.startsWith(k)) return json(v);
+    return json({ error: { code: 'not_found', message: 'No such route.' } }, 404);
+  });
+  s.Events = class {
+    constructor(url) { this.url = url; this.on = {}; s.streams.push(this); }
+    addEventListener(name, f) { this.on[name] = f; }
+    close() { this.closed = true; }
+  };
+  s.send = (event, data) => act(() => { for (const es of s.streams) if (!es.closed) es.on[event]?.({ data: JSON.stringify(data) }); });
+  // Many frames in one act, as a burst the stream reads at once: each is still applied in turn, in one render.
+  s.sendAll = (event, list) => act(() => { for (const data of list) for (const es of s.streams) if (!es.closed) es.on[event]?.({ data: JSON.stringify(data) }); });
+  return s;
+}
+const ID = `${SLUG}/DS-676`;
+const tool = (id, name, summary, ago = 60e3) => ({ kind: 'tool', id, name, summary, at: iso(ago) });
+// A line of the worker's text: a kept event with no button, so a window of 2000 stays quick to query in jsdom.
+const said = (text, ago = 60e3) => ({ kind: 'text', text, at: iso(ago) });
+
+function grid(read) {
+  const s = server(read);
+  const go = vi.fn();
+  render(<Workers path="/workers" go={go} snapshot={SNAP} get={s.get} Events={s.Events} />);
+  return { ...s, go };
+}
+function focused(read = { workers: [worker('DS-676')], ready: [], next_pass_at: null }, more = {}) {
+  const s = server(read, more);
+  const go = vi.fn();
+  render(<Workers path="/workers/desk-skills/DS-676" go={go} snapshot={SNAP} get={s.get} Events={s.Events} />);
+  return { ...s, go };
+}
+
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(NOW); });
+afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+describe('the Workers grid', () => {
+  it('AC1: the header counts the running workers against the cap, and each has a tile with its key, repo, stage and time in stage', async () => {
+    grid();
+    await screen.findByText('DS-682');
+    expect(screen.getByRole('heading', { name: 'Workers' })).toBeTruthy();
+    expect(document.querySelector('[data-header-line]').textContent).toBe('7 running · machine cap 30 · 27.5 GiB free');
+    const tiles = [...document.querySelectorAll('[data-worker]')];
+    expect(tiles.map((t) => t.dataset.worker)).toEqual(SEVEN.map((w) => w.key));
+    const t = within(tiles[0]);
+    expect(t.getByText('desk-skills')).toBeTruthy();
+    expect(t.getByText('3/9 Implement')).toBeTruthy();
+    expect(t.getByText('15m in stage · 2h 14m total')).toBeTruthy();
+  });
+
+  it('the grid watches every running worker\'s log on one stream', async () => {
+    const s = grid();
+    await screen.findByText('DS-682');
+    expect(s.streams).toHaveLength(1);
+    expect(s.streams[0].url).toBe(`/api/events?watch=${SEVEN.map((w) => encodeURIComponent(`${SLUG}/${w.key}`)).join(',')}`);
+  });
+
+  it('AC2: DS-676\'s tile shows its last four lines of activity, its last activity from its log, and its model, effort and subscription', async () => {
+    const s = grid();
+    await screen.findByText('DS-682');
+    s.send('backfill', { key: ID, round: 1, log_at: iso(4000), events: [
+      tool('a', 'Read', '/w/a.mjs', 90e3), { kind: 'output', id: 'a', lines: 40, error: false, offset: 1, round: 1, at: iso(89e3) },
+      { kind: 'text', text: 'Now the stitcher.\nmore', at: iso(80e3) }, tool('b', 'Edit', 'skills/desk-pr/scripts/stitch.mjs', 70e3),
+      { kind: 'output', id: 'b', lines: 3, error: true, offset: 2, round: 1, at: iso(60e3) },
+    ] });
+    const tile = within(document.querySelector('[data-worker="DS-676"]'));
+    const lines = [...document.querySelector('[data-worker="DS-676"] [data-tlog]').children].map((d) => d.textContent);
+    expect(lines).toEqual(['  ✓ 40 lines of output', 'Now the stitcher.', '▸ Edit  skills/desk-pr/scripts/stitch.mjs', '  ✕ 3 lines of output']);
+    expect(tile.getByText('last activity 4 s ago')).toBeTruthy();
+    expect(tile.getByText('· opus · high · ben@studia.example')).toBeTruthy();
+  });
+
+  it('AC3: a worker with no activity for over 10 minutes and two idle passes has an amber border, says it may be stuck, and offers Look closer', async () => {
+    const { go } = grid({ workers: [worker('DS-676', { idle_passes: 2, log_at: iso(14 * 60e3 + 5000) })], ready: [], next_pass_at: null });
+    const tile = await screen.findByText('DS-676').then((el) => el.closest('[data-worker]'));
+    expect(tile.hasAttribute('data-stuck')).toBe(true);
+    expect(tile.className).toContain('border-needs-bd');
+    expect(within(tile).getByText(/No activity for/).textContent).toBe('No activity for 14 min. It may be stuck.');
+    fireEvent.click(within(tile).getByRole('button', { name: 'Look closer' }));
+    expect(go).toHaveBeenCalledWith('/workers/desk-skills/DS-676');
+  });
+
+  it('a quiet worker the passes have not seen idle twice is not called stuck', async () => {
+    grid({ workers: [worker('DS-676', { idle_passes: 1, log_at: iso(30 * 60e3) })], ready: [], next_pass_at: null });
+    const tile = await screen.findByText('DS-676').then((el) => el.closest('[data-worker]'));
+    expect(tile.hasAttribute('data-stuck')).toBe(false);
+  });
+
+  it('AC10: with no worker running it counts the ready tickets and says when the next pass is', async () => {
+    grid({ workers: [], ready: [{ slug: SLUG, repo: 'desk-skills', count: 17 }], next_pass_at: at(10, 11) });
+    expect((await screen.findByText(/^No worker is running/)).textContent).toBe('No worker is running. 17 tickets are ready in desk-skills, and the next pass is at 10:11.');
+  });
+
+  it('AC10: the idle line\'s other forms', () => {
+    expect(idleLine({ ready: [], next_pass_at: null })).toBe('No worker is running. Nothing is ready to start.');
+    expect(idleLine({ ready: [{ repo: 'desk-skills', count: 1 }, { repo: 'studia-web', count: 3 }], next_pass_at: null }))
+      .toBe('No worker is running. 1 ticket is ready in desk-skills and 3 in studia-web.');
+  });
+
+  it('AC13: the grid has no Stop button and says how to stop a worker', async () => {
+    grid();
+    await screen.findByText('DS-682');
+    expect(screen.queryByRole('button', { name: /stop/i })).toBeNull();
+    expect(screen.getByText(NO_STOP).textContent).toBe('To stop a worker, use /desk-reboot or the terminal. Desk has no safe stop button yet.');
+  });
+});
+
+describe('a worker\'s live view', () => {
+  const backfill = (s, events, more = {}) => s.send('backfill', { key: ID, round: 1, log_at: iso(4000), events, ...more });
+
+  it('AC4: a tool call the worker writes shows as a card naming the tool and its input', async () => {
+    const s = focused();
+    await screen.findByText('Reading its log…');
+    expect(s.streams[0].url).toBe(`/api/events?watch=${encodeURIComponent(ID)}`);
+    backfill(s, [{ kind: 'stage', label: '3/9 implement', at: iso(15 * 60e3) }]);
+    s.send('worker', { key: ID, ...tool('t1', 'Bash', 'bash tests/run.sh test_desk_ui_worker.mjs', 1000) });
+    const card = document.querySelector('[data-tool="Bash"]');
+    expect(card.textContent).toContain('Bashbash tests/run.sh test_desk_ui_worker.mjs');
+    expect(document.querySelector('[data-hero]').textContent).toMatch(/^Implementing: running bash tests\/run\.sh test_desk_ui_worker\.mjs/);
+  });
+
+  it('AC5: a tool result\'s body is read from the server only when its card is opened', async () => {
+    const s = focused(undefined, { [`/api/repos/${SLUG}/tickets/DS-676/log`]: { results: [{ id: 't1', text: 'PASS 1\nPASS 2', lines: 2, truncated: false, error: false }] } });
+    await screen.findByText('Reading its log…');
+    backfill(s, [tool('t1', 'Bash', 'bash tests/run.sh'), { kind: 'output', id: 't1', offset: 812, round: 1, bytes: 90, lines: 2, error: false, at: iso(50e3) }]);
+    const logReads = () => s.get.mock.calls.filter(([u]) => u.includes('/log?'));
+    expect(logReads()).toHaveLength(0);
+    expect(screen.queryByText(/PASS 1/)).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /bash tests\/run\.sh/ })); });
+    expect(logReads().map(([u]) => u)).toEqual([`/api/repos/${SLUG}/tickets/DS-676/log?at=812&round=1`]);
+    expect((await screen.findByText(/PASS 1/)).textContent).toBe('PASS 1\nPASS 2');
+  });
+
+  it('AC6: tool calls the server merged show as one line', async () => {
+    const s = focused();
+    await screen.findByText('Reading its log…');
+    backfill(s, []);
+    s.send('worker', { key: ID, kind: 'tools', n: 80, names: ['Grep', 'Read'], at: iso(1000) });
+    expect(document.querySelector('[data-tools]').textContent).toBe('▸ +80 tool calls (Grep, Read)');
+  });
+
+  it('AC8: scrolling up turns Follow off, and new events show Jump to latest with their count', async () => {
+    const s = focused();
+    await screen.findByText('Reading its log…');
+    backfill(s, [tool('t0', 'Read', '/w/a.mjs')]);
+    const box = document.querySelector('[data-stream]');
+    Object.defineProperty(box, 'scrollHeight', { configurable: true, get: () => 2000 });
+    Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 400 });
+    box.scrollTop = 200;
+    fireEvent.scroll(box);
+    expect(screen.getByRole('button', { name: /Follow/ }).getAttribute('aria-pressed')).toBe('false');
+    for (let i = 1; i <= 12; i += 1) s.send('worker', { key: ID, ...tool(`n${i}`, 'Grep', `p${i}`, 1000) });
+    const jump = screen.getByRole('button', { name: /Jump to latest/ });
+    expect(jump.textContent).toBe('Jump to latest ↓ (12 new)');
+    fireEvent.click(jump);
+    expect(screen.getByRole('button', { name: /Follow/ }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.queryByRole('button', { name: /Jump to latest/ })).toBeNull();
+  });
+
+  it('AC8: turning Follow off with its button counts only the events that arrive after', async () => {
+    const s = focused();
+    await screen.findByText('Reading its log…');
+    backfill(s, [tool('t0', 'Read', '/w/a.mjs'), tool('t1', 'Read', '/w/b.mjs')]);
+    fireEvent.click(screen.getByRole('button', { name: /Follow/ }));
+    expect(screen.getByRole('button', { name: /Follow/ }).getAttribute('aria-pressed')).toBe('false');
+    expect(screen.queryByRole('button', { name: /Jump to latest/ })).toBeNull();
+    for (let i = 1; i <= 3; i += 1) s.send('worker', { key: ID, ...tool(`n${i}`, 'Grep', `p${i}`, 1000) });
+    s.send('worker', { key: ID, kind: 'output', id: 'n3', offset: 9, round: 1, lines: 1, error: false, at: iso(500) });
+    expect(screen.getByRole('button', { name: /Jump to latest/ }).textContent).toBe('Jump to latest ↓ (3 new)');
+  });
+
+  it('AC8: the new count keeps growing once the window keeps only its last 2000 events', async () => {
+    const s = focused();
+    await screen.findByText('Reading its log…');
+    backfill(s, Array.from({ length: 2000 }, (_, i) => said(`q${i}`)));
+    fireEvent.click(screen.getByRole('button', { name: /Follow/ }));
+    for (let i = 1; i <= 12; i += 1) s.send('worker', { key: ID, ...tool(`n${i}`, 'Grep', `p${i}`, 1000) });
+    expect(screen.getByRole('button', { name: /Jump to latest/ }).textContent).toBe('Jump to latest ↓ (12 new)');
+  });
+
+  it('AC9: a backfill holding a rotation files the round before it as round 1, which Show round 1 shows', async () => {
+    const s = focused({ workers: [worker('DS-676', { fix_try: 1 })], ready: [], next_pass_at: null });
+    await screen.findByText('Reading its log…');
+    backfill(s, [tool('t0', 'Read', '/w/round-one.mjs'), { kind: 'rotated', round: 2, at: at(11, 20) }, tool('t1', 'Read', '/w/round-two.mjs')], { round: 2 });
+    const divider = [...document.querySelectorAll('[data-marker]')].find((d) => d.textContent.startsWith('Round 2'));
+    expect(divider.textContent).toBe('Round 2 · fix try 1 started 11:20 · Show round 1');
+    expect(screen.queryByText('/w/round-one.mjs')).toBeNull();
+    fireEvent.click(within(divider).getByRole('button', { name: 'Show round 1' }));
+    expect(screen.getByText('/w/round-one.mjs')).toBeTruthy();
+    expect(s.get.mock.calls.filter(([u]) => u.includes('/rounds/'))).toHaveLength(0);
+  });
+
+  it('AC9: a window opening on round 2 shows its divider, and Show round 1 reads round 1 from the server', async () => {
+    const s = focused({ workers: [worker('DS-676', { fix_try: 1 })], ready: [], next_pass_at: null },
+      { [`/api/repos/${SLUG}/tickets/DS-676/rounds/1`]: { round: 1, events: [tool('t0', 'Read', '/w/round-one.mjs')] } });
+    await screen.findByText('Reading its log…');
+    backfill(s, [{ kind: 'rotated', round: 2, at: at(11, 20) }, tool('t1', 'Read', '/w/round-two.mjs')], { round: 2 });
+    const divider = [...document.querySelectorAll('[data-marker]')].find((d) => d.textContent.startsWith('Round 2'));
+    expect(divider.textContent).toBe('Round 2 · fix try 1 started 11:20 · Show round 1');
+    await act(async () => { fireEvent.click(within(divider).getByRole('button', { name: 'Show round 1' })); });
+    expect(s.get.mock.calls.map(([u]) => u).filter((u) => u.includes('/rounds/'))).toEqual([`/api/repos/${SLUG}/tickets/DS-676/rounds/1`]);
+    expect(await screen.findByText('/w/round-one.mjs')).toBeTruthy();
+  });
+
+  it('AC9: opening another worker shows none of the last one\'s earlier rounds, and reads its own from the server', async () => {
+    const two = { workers: [worker('DS-676', { fix_try: 1 }), worker('DS-677', { fix_try: 1 })], ready: [], next_pass_at: null };
+    const s = server(two, { [`/api/repos/${SLUG}/tickets/DS-676/rounds/1`]: { round: 1, events: [tool('t0', 'Read', '/w/676-round-one.mjs')] },
+      [`/api/repos/${SLUG}/tickets/DS-677/rounds/1`]: { round: 1, events: [tool('u0', 'Read', '/w/677-round-one.mjs')] } });
+    const view = (key) => <Workers path={`/workers/desk-skills/${key}`} go={vi.fn()} snapshot={SNAP} get={s.get} Events={s.Events} />;
+    const divider = () => [...document.querySelectorAll('[data-marker]')].find((d) => d.textContent.startsWith('Round 2'));
+    const { rerender } = render(view('DS-676'));
+    await screen.findByText('Reading its log…');
+    backfill(s, [{ kind: 'rotated', round: 2, at: at(11, 20) }, tool('t1', 'Read', '/w/676-round-two.mjs')], { round: 2 });
+    await act(async () => { fireEvent.click(within(divider()).getByRole('button', { name: 'Show round 1' })); });
+    expect(await screen.findByText('/w/676-round-one.mjs')).toBeTruthy();
+    rerender(view('DS-677'));
+    await screen.findByText('Reading its log…');
+    s.send('backfill', { key: `${SLUG}/DS-677`, round: 2, log_at: iso(4000), events: [{ kind: 'rotated', round: 2, at: at(11, 20) }, tool('u1', 'Read', '/w/677-round-two.mjs')] });
+    expect(screen.queryByText('/w/676-round-one.mjs')).toBeNull();
+    await act(async () => { fireEvent.click(within(divider()).getByRole('button', { name: 'Show round 1' })); });
+    expect(await screen.findByText('/w/677-round-one.mjs')).toBeTruthy();
+    expect(screen.queryByText('/w/676-round-one.mjs')).toBeNull();
+  });
+
+  it('AC9: a log rotated to a new round shows the round\'s divider, and Show round 1 shows the round before', async () => {
+    const s = focused({ workers: [worker('DS-676', { fix_try: 1 })], ready: [], next_pass_at: null });
+    await screen.findByText('Reading its log…');
+    backfill(s, [tool('t0', 'Read', '/w/round-one.mjs')]);
+    s.send('worker', { key: ID, kind: 'rotated', round: 2, at: at(11, 20) });
+    await screen.findByText(/fix try 1/);
+    const divider = [...document.querySelectorAll('[data-marker]')].find((d) => d.textContent.startsWith('Round 2'));
+    expect(divider.textContent).toBe('Round 2 · fix try 1 started 11:20 · Show round 1');
+    expect(screen.queryByText('/w/round-one.mjs')).toBeNull();
+    fireEvent.click(within(divider).getByRole('button', { name: 'Show round 1' }));
+    expect(screen.getByText('/w/round-one.mjs')).toBeTruthy();
+    expect(within(divider).getByRole('button', { name: 'Hide round 1' })).toBeTruthy();
+  });
+
+  it('AC9: Show round 1 stays once the round\'s divider is past the last 2000 events kept', async () => {
+    const s = focused({ workers: [worker('DS-676', { fix_try: 1 })], ready: [], next_pass_at: null });
+    await screen.findByText('Reading its log…');
+    backfill(s, [tool('t0', 'Read', '/w/round-one.mjs')]);
+    s.send('worker', { key: ID, kind: 'rotated', round: 2, at: at(11, 20) });
+    s.sendAll('worker', Array.from({ length: 2001 }, (_, i) => ({ key: ID, ...said(`p${i}`, 1000) })));
+    const divider = [...document.querySelectorAll('[data-marker]')].find((d) => d.textContent.startsWith('Round 2'));
+    expect(divider.textContent).toBe('Round 2 · fix try 1 started 11:20 · Show round 1');
+    fireEvent.click(within(divider).getByRole('button', { name: 'Show round 1' }));
+    expect(screen.getByText('/w/round-one.mjs')).toBeTruthy();
+  });
+
+  it('AC9: a round shown from memory that a reconnect\'s backfill drops is read from the server', async () => {
+    const s = focused({ workers: [worker('DS-676', { fix_try: 1 })], ready: [], next_pass_at: null },
+      { [`/api/repos/${SLUG}/tickets/DS-676/rounds/1`]: { round: 1, events: [tool('t9', 'Read', '/w/round-one-kept.mjs')] } });
+    await screen.findByText('Reading its log…');
+    backfill(s, [tool('t0', 'Read', '/w/round-one.mjs'), { kind: 'rotated', round: 2, at: at(11, 20) }], { round: 2 });
+    const divider = () => [...document.querySelectorAll('[data-marker]')].find((d) => d.textContent.startsWith('Round 2'));
+    fireEvent.click(within(divider()).getByRole('button', { name: 'Show round 1' }));
+    expect(screen.getByText('/w/round-one.mjs')).toBeTruthy();
+    await act(async () => { backfill(s, [{ kind: 'rotated', round: 2, at: at(11, 20) }], { round: 2 }); });
+    expect(s.get.mock.calls.map(([u]) => u).filter((u) => u.includes('/rounds/'))).toEqual([`/api/repos/${SLUG}/tickets/DS-676/rounds/1`]);
+    expect(await screen.findByText('/w/round-one-kept.mjs')).toBeTruthy();
+    expect(screen.queryByText(/Reading round 1/)).toBeNull();
+  });
+
+  it('AC11: a log the server cannot read says so and gives the command to tail it', async () => {
+    const s = focused();
+    await screen.findByText('Reading its log…');
+    backfill(s, [{ kind: 'error', file: 'DS-676.log', code: 'EACCES', reason: 'permission denied', path: `~/.desk-autopilot/${SLUG}/logs/DS-676.log` }]);
+    const alert = screen.getByRole('alert');
+    expect(within(alert).getByText(/^Can't read/).textContent).toBe("Can't read DS-676.log (permission denied). Open it in Terminal:");
+    expect(alert.querySelector('code').textContent).toBe(`tail -f ~/.desk-autopilot/${SLUG}/logs/DS-676.log`);
+  });
+
+  it('a worker with no log yet says it is in preflight', async () => {
+    const s = focused();
+    await screen.findByText('Reading its log…');
+    backfill(s, [{ kind: 'waiting' }], { log_at: null });
+    expect(screen.getByText(NO_LOG_YET)).toBeTruthy();
+  });
+
+  it('AC13: the live view has no Stop button and says how to stop a worker', async () => {
+    focused();
+    await screen.findByText('Reading its log…');
+    expect(screen.queryByRole('button', { name: /stop/i })).toBeNull();
+    expect(screen.getByText(NO_STOP)).toBeTruthy();
+  });
+});
+
+describe('the ticket page\'s Live tab', () => {
+  it('AC12: DS-676\'s Live tab shows the same stream', async () => {
+    const ticket = { key: 'DS-676', repo: 'desk-skills', state: 'running', group: 'running', title: 'DS-676 title', stage: { label: '3/9 implement', at: iso(15 * 60e3) },
+      passes: { live: true }, behind: [], collides: [], blocks: [], files: [], schedule: [], worker: null, pr: null };
+    const s = server(undefined, { [`/api/repos/${SLUG}/tickets/DS-676`]: ticket });
+    render(<TicketPage path="/t/desk-skills/DS-676/live" go={vi.fn()} snapshot={SNAP} get={s.get} Events={s.Events} />);
+    await screen.findByRole('heading', { name: 'DS-676 title' }).catch(() => screen.findAllByText('DS-676 title'));
+    expect(screen.getByRole('button', { name: 'Live' }).getAttribute('aria-current') ?? screen.getByRole('button', { name: 'Live' }).getAttribute('aria-selected')).toBeTruthy();
+    expect(s.streams.map((e) => e.url)).toEqual([`/api/events?watch=${encodeURIComponent(ID)}`]);
+    s.send('backfill', { key: ID, round: 1, log_at: iso(4000), events: [tool('t1', 'Edit', 'skills/desk-pr/scripts/stitch.mjs')] });
+    expect(document.querySelector('[data-tool="Edit"]').textContent).toContain('skills/desk-pr/scripts/stitch.mjs');
+    expect(screen.getByText(NO_STOP)).toBeTruthy();
+  });
+
+  it('AC12: the same key\'s Live tab in another repo shows none of the first repo\'s earlier rounds', async () => {
+    const OTHER = 'acme__other';
+    const snap = { ...SNAP, repos: [...SNAP.repos, { ...SNAP.repos[0], id: OTHER, slug: OTHER, name: 'other' }] };
+    const ticket = (repo) => ({ key: 'DS-676', repo, state: 'running', group: 'running', title: `${repo} DS-676`, stage: { label: '3/9 implement', at: iso(15 * 60e3) },
+      passes: { live: true }, behind: [], collides: [], blocks: [], files: [], schedule: [], worker: null, pr: null });
+    const s = server({ workers: [worker('DS-676', { fix_try: 1 }), worker('DS-676', { slug: OTHER, repo: 'other', fix_try: 1 })], ready: [], next_pass_at: null }, {
+      [`/api/repos/${SLUG}/tickets/DS-676/rounds/1`]: { round: 1, events: [tool('t0', 'Read', '/w/skills-round-one.mjs')] },
+      [`/api/repos/${OTHER}/tickets/DS-676/rounds/1`]: { round: 1, events: [tool('u0', 'Read', '/w/other-round-one.mjs')] },
+      [`/api/repos/${SLUG}/tickets/DS-676`]: ticket('desk-skills'),
+      [`/api/repos/${OTHER}/tickets/DS-676`]: ticket('other') });
+    const view = (repo) => <TicketPage path={`/t/${repo}/DS-676/live`} go={vi.fn()} snapshot={snap} get={s.get} Events={s.Events} />;
+    const divider = () => [...document.querySelectorAll('[data-marker]')].find((d) => d.textContent.startsWith('Round 2'));
+    const { rerender } = render(view('desk-skills'));
+    await screen.findByText('Reading its log…');
+    s.send('backfill', { key: ID, round: 2, log_at: iso(4000), events: [{ kind: 'rotated', round: 2, at: at(11, 20) }, tool('t1', 'Read', '/w/skills-round-two.mjs')] });
+    await act(async () => { fireEvent.click(within(divider()).getByRole('button', { name: 'Show round 1' })); });
+    expect(await screen.findByText('/w/skills-round-one.mjs')).toBeTruthy();
+    rerender(view('other'));
+    await screen.findByText('Reading its log…');
+    s.send('backfill', { key: `${OTHER}/DS-676`, round: 2, log_at: iso(4000), events: [{ kind: 'rotated', round: 2, at: at(11, 20) }, tool('u1', 'Read', '/w/other-round-two.mjs')] });
+    expect(screen.getByText('/w/other-round-two.mjs')).toBeTruthy();
+    expect(screen.queryByText('/w/skills-round-one.mjs')).toBeNull();
+    await act(async () => { fireEvent.click(within(divider()).getByRole('button', { name: 'Show round 1' })); });
+    expect(await screen.findByText('/w/other-round-one.mjs')).toBeTruthy();
+    expect(screen.queryByText('/w/skills-round-one.mjs')).toBeNull();
+  });
+});
+
+describe('the sidebar', () => {
+  it('AC15: lists Workers ⌘3 with its running count, and ⌘3 opens it from any screen', async () => {
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    window.innerWidth = 1440;
+    expect(SCREENS.find((x) => x.id === 'workers')).toMatchObject({ key: '3', path: '/workers', label: 'Workers' });
+    expect(ROUTES.workers).toBe(Workers);
+    const s = server();
+    render(<App deps={{ get: s.get, Events: s.Events, store: undefined, routes: ROUTES }} />);
+    await screen.findByText(/^As of /);
+    const nav = screen.getByRole('navigation', { name: 'Desk' });
+    const item = within(nav).getByTitle('Workers ⌘3');
+    expect(item.querySelector('[data-badge="workers"]').textContent).toBe('7');
+    act(() => { fireEvent.keyDown(window, { key: '3', metaKey: true }); });
+    expect(await screen.findByRole('heading', { name: 'Workers' })).toBeTruthy();
+    expect(await screen.findByText('DS-682')).toBeTruthy();
+  });
+});

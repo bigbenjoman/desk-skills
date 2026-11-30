@@ -5842,10 +5842,10 @@ export function prVerdictJson(r, key, ps, { now = Date.now() } = {}) {
   return { tone: 'ok', text: `Ready to merge: ${which}${ps.reviewDecision === 'APPROVED' ? ' and approved' : ''}.${when}` };
 }
 // The email a repo's new workers start on (its §3 Subscription row, `default` the computer's), or null.
-function subscriptionEmail(slug) {
+export function subscriptionEmail(slug) {
   try { return repoSubscription(readSubscriptions(subscriptionsPath()), { value: repoConfigValue(slug, 'subscription'), source: 'row' }).email ?? null; } catch { return null; }
 }
-const isoOrNull = (t) => (t == null ? null : isoOf(t));
+export const isoOrNull = (t) => (t == null ? null : isoOf(t));
 // When ticket `t`'s PR #`pr` merged, or null. merged_at keeps a first PR's merge once a ticket is requeued,
 // so it is not read for a later PR. The PR's own status (`ps`, prStatusOf) gives GitHub's time once a pass
 // has read it merged; before that, the merge driver's record (queue.mjs merged) of that PR, whose time can be
