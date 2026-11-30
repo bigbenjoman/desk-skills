@@ -579,7 +579,7 @@ function choiceCard(lever, a, { choice, command }) {
     return choice === 'trial' ? choiceHtml(choice, 'Test it again', `Starts a new trial of ${levers} together in ${a.repo}.`, command)
       : choiceHtml(choice, 'Leave it ended', `${cap(levers)} stay on, each alone, in ${a.repo}.`, command);
   }
-  if (choice === 'accept-reset') return choiceHtml(choice, 'Count it on today’s code', `Keeps testing ${lever} in ${a.repo}, its tickets counted again on the code each ran on from now.`, command);
+  if (choice === 'accept-reset') return choiceHtml(choice, 'Count it on today’s code', `Keeps testing ${lever} in ${a.repo}, its tickets counted again on the code each ran on from now. It answers every recount waiting on you, in every repo, not only this one.`, command);
   if (choice === 'off') return choiceHtml(choice, 'Keep it off', `${OFF[lever] ?? `${cap(lever)} stays off`} in ${a.repo}. You can test it again whenever you like.`, command);
   if (choice === 'trial') {
     const times = a.reverts === 1 ? ' This is the first time desk turned it off.' : a.reverts > 1 ? ` desk has turned it off ${a.reverts} times.` : '';

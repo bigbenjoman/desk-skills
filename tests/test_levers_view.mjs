@@ -346,7 +346,7 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   t('DS-1069 AC5 a trial recount offers the accept-reset command and turning it off', j(item?.choices), j([{ choice: 'accept-reset', command: 'node ~/.claude/desk/bin/levers-evaluate.mjs --recount --accept-reset' }, { choice: 'off', command: 'levers decide desk-skills codex off' }]));
   const html = P.renderPages(v);
   t('DS-1069 AC5 the Overview line names both commands and not trial', [html['index.html'].includes('levers-evaluate.mjs --recount --accept-reset'), html['index.html'].includes('levers decide desk-skills codex off'), html['index.html'].includes('codex trial')].join(), 'true,true,false');
-  t('DS-1069 AC5 the lever page offers counting it on today’s code', (html['lever-codex.html'] ?? '').includes('Count it on today’s code'), true);
+  t('DS-1069 AC5 the lever page offers counting it on today’s code', [(html['lever-codex.html'] ?? '').includes('Count it on today’s code'), (html['lever-codex.html'] ?? '').includes('It answers every recount waiting on you, in every repo')].join(), 'true,true');
 }
 
 // An auto repo whose lever log cannot be read as far as the assignment's item is one item saying the
