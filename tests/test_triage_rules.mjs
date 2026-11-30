@@ -1,0 +1,72 @@
+// suite: triage rules (the checks that settle a ticket, or set its lane, before the model reads it)
+// layer: L1
+import { rulesVerdict, hardLane, rulesMode, rulesPath, RULES_EXIT } from '../desk/bin/triage-rules.mjs';
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+
+// The mode: off, shadow or on; unset or anything else is shadow.
+t('mode unset, empty, TODO or a word is shadow', [rulesMode(undefined), rulesMode(''), rulesMode('TODO'), rulesMode('soon')], ['shadow', 'shadow', 'shadow', 'shadow']);
+t('mode on, off and shadow are read, any case', [rulesMode('on'), rulesMode(' OFF '), rulesMode('Shadow')], ['on', 'off', 'shadow']);
+t('the record sits beside the triage record', rulesPath('/s', 'DS-1'), '/s/triage/DS-1.rules.json');
+t('a settled verdict exits 4', RULES_EXIT, 4);
+
+const other = { slug: 'o__other', ghRepo: 'o/other', root: '/r/other' };
+const placement = (r) => (r === 'o/other' ? other : r === 'o/nowhere' ? { unknown: true } : r === 'o/twice' ? { unknown: true, slugs: ['a__x', 'b__x'] } : null);
+
+// AC1: a Repository field naming another set-up repo routes there.
+t('AC1 another set-up repo routes there', rulesVerdict({ repository: 'o/other' }, { placement }),
+  { verdict: 'route', why: 'its Repository field names o/other', repo: other });
+t('AC1 the route wins over blocking lint and open blockers', rulesVerdict({ repository: 'o/other', lint: [{ severity: 'blocking', rule: 'criteria', message: 'no criteria' }], blockers: [{ key: 'X-1', category: 'new' }] }, { placement })?.verdict, 'route');
+t('AC1 this repo, or no Repository field, settles nothing', [rulesVerdict({ repository: 'o/here' }, { placement }), rulesVerdict({}, { placement })], [null, null]);
+
+// AC2: a repo not set up is refused, in one line.
+const nowhere = rulesVerdict({ repository: 'o/nowhere' }, { placement });
+t('AC2 a repo not set up is refused', nowhere?.verdict, 'refuse');
+t('AC2 its reason is one line naming the repo', [nowhere.why.includes('o/nowhere'), nowhere.why.includes('\n')], [true, false]);
+t('AC2 a repo several configs claim names them', rulesVerdict({ repository: 'o/twice' }, { placement }).why.includes('several are (a__x, b__x)'), true);
+
+// AC4: a blocking lint finding refuses with its line.
+const lint = (rule, message, severity = 'blocking') => ({ severity, rule, message });
+t('AC4 a blocking finding refuses with its line', rulesVerdict({ lint: [lint('criteria', 'no acceptance criteria')] }),
+  { verdict: 'refuse', why: 'lint (blocking): no acceptance criteria' });
+t('AC4 two findings are both named', rulesVerdict({ lint: [lint('criteria', 'a'), lint('size', 'b')] }).why, 'lint (blocking): a; lint (blocking): b');
+t('AC4 a warning settles nothing', rulesVerdict({ lint: [lint('criteria', 'meh', 'warning')] }), null);
+t('AC4 a design finding on a canvas no worker can read is admitted parked, not refused',
+  rulesVerdict({ lint: [lint('design', 'design https://c/1 not saved')], design: { canvases: [{ url: 'https://c/1' }] } }), null);
+t('AC4 a design finding on a saved canvas still refuses',
+  rulesVerdict({ lint: [lint('design', 'design https://c/1 not saved')], design: { canvases: [{ url: 'https://c/1', saved: true }] } })?.verdict, 'refuse');
+t('AC4 an issue or ticket file has its criteria and design filled by /desk-admit',
+  ['issue', 'work-id', 'slug', 'tracker'].map((kind) => rulesVerdict({ lint: [lint('criteria', 'none'), lint('design', 'none')] }, { kind })?.verdict ?? null),
+  [null, null, null, 'refuse']);
+t('AC4 an issue still refuses on other blocking rules', rulesVerdict({ lint: [lint('size', 'no size')] }, { kind: 'issue' })?.verdict, 'refuse');
+t('unread facts or lint settle nothing', [rulesVerdict({ facts_error: 'x', lint: [lint('c', 'm')] }), rulesVerdict({ lint_error: 'x', lint: [lint('c', 'm')] })], [null, null]);
+const step = { stepLabels: ['ben-step'], inputLabels: ['ben-input'] };
+t("a ticket labelled as the person's step is admitted parked whatever its lint", rulesVerdict({ labels: ['Ben-Step'], lint: [lint('c', 'm')] }, step), null);
+t("the person's step label still routes", rulesVerdict({ labels: ['ben-step'], repository: 'o/other' }, { ...step, placement })?.verdict, 'route');
+
+// AC5: a Blocks link to a ticket not landed holds on it.
+const b = (key, category = 'new', extra = {}) => ({ key, category, summary: `do ${key}`, type: 'Story', ...extra });
+t('AC5 an open blocker outside any batch holds', rulesVerdict({ blockers: [b('X-1')] }),
+  { verdict: 'hold', until: ['X-1'], why: 'blocked by X-1, outside any batch, not yet landed: held until it lands' });
+t('AC5 a Done blocker not on the base holds', rulesVerdict({ blockers: [b('X-1', 'done')] }, { landed: () => false })?.until, ['X-1']);
+t('AC5 a Done blocker on the base settles nothing', rulesVerdict({ blockers: [b('X-1', 'done')] }, { landed: () => true }), null);
+t('AC5 a Done blocker whose landing cannot be read settles nothing', rulesVerdict({ blockers: [b('X-1', 'done'), b('X-2')] }, { landed: () => null }), null);
+t('AC5 two blockers are both named', rulesVerdict({ blockers: [b('X-1'), b('X-2', 'done')] }, { landed: () => false }).why, 'blocked by X-1, X-2, outside any batch, not yet landed: held until each lands');
+t('AC5 a blocker in this admission or a live batch waits there, not here',
+  [rulesVerdict({ blockers: [b('X-1')] }, { peers: ['X-1'] }), rulesVerdict({ blockers: [b('X-1')] }, { inBatch: (k) => k === 'X-1' })], [null, null]);
+t("AC5 a blocker that is the person's step settles nothing", [
+  rulesVerdict({ blockers: [b('X-1', 'new', { labels: ['ben-step'] })] }, step),
+  rulesVerdict({ blockers: [b('X-1', 'new', { type: 'Task', summary: 'Apply the migration' })] }),
+], [null, null]);
+t('AC5 blocking lint refuses before a hold', rulesVerdict({ lint: [lint('c', 'm')], blockers: [b('X-1')] })?.verdict, 'refuse');
+t('no record settles nothing', [rulesVerdict(null), rulesVerdict('x')], [null, null]);
+
+// AC6: a hard lane rule sets lane C.
+t('AC6 size L and XL are lane C', [hardLane({ size: 'L' })?.lane, hardLane({ size: 'xl' })?.lane], ['C', 'C']);
+t('AC6 the size reason names it', hardLane({ size: 'XL' }).why.startsWith('size XL: '), true);
+t('AC6 a pending priority proposal is lane C, naming its value', hardLane({ size: 'S', priority_proposal: { to: 'P1' } }),
+  { lane: 'C', why: 'a pending priority proposal (to P1) on it, which a person settles before a worker takes it' });
+t('AC6 size S or M with no proposal sets nothing', [hardLane({ size: 'S' }), hardLane({ size: 'M', priority_proposal: null }), hardLane(null)], [null, null, null]);
+
+if (fails) { console.log(`${fails} failed`); process.exit(1); }
+console.log('all passed');

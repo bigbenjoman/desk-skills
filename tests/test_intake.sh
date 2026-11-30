@@ -121,6 +121,8 @@ sh "$T/gate.sh" "$T/gates/\$1\${DESK_BATCH:+@\$DESK_BATCH}"
 [ -f "$T/recs/\$1.badrec" ] && { mkdir -p "\$DESK_AUTOPILOT_STATE/triage"; cp "$T/recs/\$1.json" "\$DESK_AUTOPILOT_STATE/triage/\$1.json"; echo "FAIL: \$1 triage record is malformed" >&2; exit 1; }
 [ -f "$T/recs/\$1.limit" ] && { echo "[triage] reading \$1" >&2; echo "USAGE LIMIT: \$1 \$(cat "$T/recs/\$1.limit") (log: \$DESK_AUTOPILOT_STATE/triage/\$1.log)" >&2; exit 3; }
 [ -n "\${DESK_BATCH:-}" ] && [ -f "$T/recs/\$1.batchlimit" ] && { echo "USAGE LIMIT: \$1 \$(cat "$T/recs/\$1.batchlimit") (log: \$DESK_AUTOPILOT_STATE/triage/\$1.log)" >&2; exit 3; }
+echo "\$1 \${DESK_TRIAGE_ADMISSION:-unset} \${DESK_TRIAGE_PEERS:-}" >> "$T/triage.admission"
+[ -f "$T/recs/\$1.rules.json" ] && { mkdir -p "\$DESK_AUTOPILOT_STATE/triage"; cp "$T/recs/\$1.rules.json" "\$DESK_AUTOPILOT_STATE/triage/\$1.rules.json"; echo "SETTLED BY RULE: \$1" >&2; exit 4; }
 mkdir -p "\$DESK_AUTOPILOT_STATE/triage"; cp "$T/recs/\$1.json" "\$DESK_AUTOPILOT_STATE/triage/\$1.json"
 EOF
 cat > "$T/bin/pass.mjs" <<EOF
@@ -1733,6 +1735,43 @@ check "#1591 AC4 at gh-issue-edit yes, an unassigned GitHub issue is assigned wi
 issues_cfg no; rm -f "$T/assign.calls"; issue_body 82; echo '{"assignees":[]}' > "$T/issues/82.assignees"; rec issue-82 A '"renders":false'
 out=$(DESK_GITHUB_HANDLE=me admit issue-82 --session); rc=$?
 check "#1591 AC4 at gh-issue-edit no, it is admitted unassigned and gh is not asked to assign it" '[ ! -f "$T/assign.calls" ] && grep -qx "issue-82 is unassigned and config §3 gh-issue-edit is not \"yes\": admitted unassigned, so its tracker steps run under §3 jira-others" <<< "$out" && grep -q "^admitted issue-82 by hand" <<< "$out"'
+
+# ---- DS-1136: a ticket a rule settles before any model call (triage.sh exit 4) --------------------
+# rules <KEY> <verdict> <why> [extra json fields]: the rules record the fake triage leaves, exiting 4.
+rules(){ printf '{"ticket":"%s","mode":"on","verdict":"%s","why":"%s","settles":true,"hard_lane":null,"model_calls":0%s}\n' "$1" "$2" "$3" "${4:+,$4}" > "$T/recs/$1.rules.json"; }
+config yes; keyrow; running_batch; ungate; rm -f "$T/triage.admission"
+rules RR-1 refuse 'lint (blocking): no acceptance criteria'
+rules RH-1 hold 'blocked by X-9, outside any batch, not yet landed: held until it lands' '"until":["X-9"]'
+rules RT-1 route 'its Repository field names acme/other' "\"repository\":\"acme/other\",\"repo\":{\"slug\":\"acme__other\",\"ghRepo\":\"acme/other\",\"root\":\"$T/no-such-checkout\"}"
+rec RA-1 A '"model_calls":2'
+search RR-1 RH-1 RT-1 RA-1
+out=$(intake)
+check "DS-1136 AC4: a ticket a rule refuses is handed to the digest with the rule's line, and is not admitted" \
+  '[ "$(handed RR-1)" = "handed: lint (blocking): no acceptance criteria (settled by rule: no model call)" ] && [ "$(qget tickets.RR-1)" = undefined ]'
+check "DS-1136 AC5: a ticket a rule holds is held in the register until its blocker lands, and not admitted" \
+  '[ "$(jget "$T/state/intake.json" tickets.RH-1.outcome)" = held ] && [ "$(jget "$T/state/intake.json" tickets.RH-1.until)" = "[\"X-9\"]" ] && [ "$(qget tickets.RH-1)" = undefined ] && grep -q "intake: RH-1 held until X-9 lands: no model call" <<< "$out"'
+check "DS-1136 AC1: a route whose repo cannot take it is handed on naming the command that admits it there" \
+  '[[ "$(handed RT-1)" == "handed: its Repository field names acme/other, so it runs there, but it was not admitted there: acme/other'"'"'s checkout (its config §2 Primary repo root) is not at $T/no-such-checkout. Admit it there: "* ]] && [ "$(qget tickets.RT-1)" = undefined ]'
+check "DS-1136 AC7: every admission logs its model calls: none for a rule, the record's count for a model triage" \
+  'grep -q "triage: RR-1 made 0 model calls (settled by rule: refuse)" <<< "$out" && grep -q "triage: RH-1 made 0 model calls (settled by rule: hold)" <<< "$out" && grep -q "triage: RA-1 made 2 model calls" <<< "$out" && [ "$(qget tickets.RA-1.state)" = triaged ]'
+check "DS-1136: intake triages as an admission, naming this run's keys as peers" \
+  'grep -q "^RR-1 1 .*RR-1" "$T/triage.admission" && grep -q "^RA-1 1 .*RH-1" "$T/triage.admission"'
+n=$(grep -cx RH-1 "$T/triage.calls")
+out=$(intake)
+check "DS-1136 AC5: a held ticket is settled again by the next intake" '[ "$(grep -cx RH-1 "$T/triage.calls")" = $((n + 1)) ] && [ "$(jget "$T/state/intake.json" tickets.RH-1.outcome)" = held ]'
+rm -f "$T/recs/RH-1.rules.json"; rec RH-1 A
+out=$(intake)
+check "DS-1136 AC5: once nothing holds it, the held ticket is admitted" '[ "$(qget tickets.RH-1.state)" = triaged ]'
+rules RH-2 hold 'blocked by X-9, outside any batch, not yet landed: held until it lands' '"until":["X-9"]'
+out=$(push RH-2); rc=$?
+check "DS-1136 push: a held ticket exits 10, nothing admitted yet" '[ $rc -eq 10 ] && [ "$(jget "$T/state/intake.json" tickets.RH-2.outcome)" = held ] && grep -q "triage: RH-2 made 0 model calls" <<< "$out"'
+rules RR-2 refuse 'lint (blocking): no acceptance criteria'
+out=$(push RR-2); rc=$?
+check "DS-1136 push: a refused ticket exits 11 with the rule's line" '[ $rc -eq 11 ] && [[ "$(handed RR-2)" == "handed: lint (blocking): no acceptance criteria"* ]]'
+rules RH-3 hold 'blocked by X-9, outside any batch, not yet landed: held until it lands' '"until":["X-9"]'
+out=$(admit RH-3 --by ben); rc=$?
+check "DS-1136 by hand: a held ticket is refused, to admit again once its blocker lands" \
+  '[ $rc -eq 11 ] && grep -q "RH-3.*blocked by X-9.*run /desk-admit RH-3 again once it has landed" <<< "$out" && [ "$(qget tickets.RH-3)" = undefined ] && grep -q "triage: RH-3 made 0 model calls" <<< "$out"'
 
 out=$(cat "$T/gate.timeouts" 2>/dev/null)
 check "no triage gate timed out: each case ran in the order its gates set" '[ -z "$out" ]'
