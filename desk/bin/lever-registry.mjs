@@ -72,7 +72,9 @@ const ownStepError = (step) => Object.freeze({ id: 'own-step-error', step, when:
 
 // The models each model lever tries against its baseline.
 const FINDER_MODELS = Object.freeze(['sonnet', 'haiku']);
-const WORKER_MODELS = Object.freeze(['sonnet']);
+// An endpoint model (`<provider>/<model>`) among them is drawn only once its bench row passes and while
+// its allowance has room (bench-gate.mjs), and its workers run through the endpoint (worker-endpoint.mjs).
+const WORKER_MODELS = Object.freeze(['sonnet', 'opencode-go/kimi-k3.1-pro']);
 const MODEL_KINDS = Object.freeze(['finder', 'worker']);
 
 // A lever's code: a whole file, or with `part` only the lines its file marks for that part (partBlocks),
@@ -153,7 +155,8 @@ export const ENTRIES = Object.freeze({
   },
   // Every start of a ticket on each model in place of §3b Worker models' standard and high models
   // (`config`), its Stage 7 text model and its finders' left as they are (pass.mjs startModel). A model
-  // the CLI cannot start on runs the start on the row's model instead, recorded as model_fallback.
+  // the CLI cannot start on, or an endpoint model whose endpoint refuses the start, runs the start on the
+  // row's model instead, recorded as model_fallback.
   'worker-model': {
     layer: 'quality-risk', trialled: true, model: 'worker', values: [MODEL_BASELINE, ...WORKER_MODELS], baseline: MODEL_BASELINE,
     mechanism: metric('dollars per ticket', null),
@@ -161,7 +164,7 @@ export const ENTRIES = Object.freeze({
     code: [code('desk/bin/pass.mjs', 'startModel')],
     preconditions: [
       Object.freeze({ id: 'worker-location', want: 'local', status: 'needs local workers', why: 'the model is set on the local claude launch; a cloud worker never takes it' }),
-      Object.freeze({ id: 'worker-model', not: WORKER_MODELS, status: `workers already on ${WORKER_MODELS.join('/')}`, why: `§3b Worker models already runs its standard workers on one of ${WORKER_MODELS.join(', ')}, so that value would be the baseline` }),
+      Object.freeze({ id: 'worker-model', not: WORKER_MODELS, status: 'workers already on a tried model', why: `§3b Worker models already runs its standard workers on one of ${WORKER_MODELS.join(', ')}, so that value would be the baseline` }),
     ],
   },
   // How a parked ticket's question reaches the person (question-arms.mjs): `batched` waits for the
@@ -205,6 +208,15 @@ export const ENTRIES = Object.freeze({
     mechanism: metric('queue.json restores from the log per pass', null),
     trips: [POST_MERGE_REVERT, ownStepError('queue-ledger.mjs')],
     code: [code('desk/bin/queue-ledger.mjs'), code('desk/bin/queue-store.mjs')],
+    preconditions: [],
+  },
+  // A worker that only waits on its suite or the test lock is not flagged NOT PROGRESSING. Off, the pass
+  // reports where it would not have flagged one, and the lever is pinned on from those lines, never trialled.
+  'liveness-lock-aware': {
+    layer: 'low-risk', trialled: false,
+    mechanism: metric('NOT PROGRESSING flags per ticket', null),
+    trips: [POST_MERGE_REVERT, ownStepError('the pass')],
+    code: [code('desk/bin/pass/advance.mjs'), code('desk/bin/worker-cost.mjs')],
     preconditions: [],
   },
 });
@@ -271,6 +283,8 @@ export class LeverRegistryError extends Error {}
 // A valued lever's arm name: one word, as DESK_LEVER_VALUES carries it, and none of the names the
 // on/off arms and the holdback use.
 const VALUE = /^[a-z0-9][a-z0-9._-]*$/;
+// A worker model lever may also name an endpoint model, `<provider>/<model>` (bench-gate.mjs).
+const ENDPOINT_VALUE = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
 const RESERVED_ARMS = Object.freeze(['on', 'off', 'adopted', 'holdback']);
 // A valued lever's `values` and `baseline`, checked: {} for a lever with neither.
 function valuesOf(name, e) {
@@ -278,7 +292,8 @@ function valuesOf(name, e) {
   const bad = (why) => new LeverRegistryError(`lever-registry: lever "${name}" ${why}`);
   const v = e.values;
   if (!Array.isArray(v) || v.length < 2 || new Set(v).size !== v.length) throw bad('has "values" that are not two or more distinct arm names');
-  const wrong = v.find((x) => typeof x !== 'string' || !VALUE.test(x) || RESERVED_ARMS.includes(x));
+  const word = (x) => VALUE.test(x) || (e.model === 'worker' && ENDPOINT_VALUE.test(x));
+  const wrong = v.find((x) => typeof x !== 'string' || !word(x) || RESERVED_ARMS.includes(x));
   if (wrong !== undefined) throw bad(`has value "${wrong}"; want a lower-case word other than ${RESERVED_ARMS.join(', ')}`);
   if (!v.includes(e.baseline)) throw bad(`has baseline "${e.baseline}"; want one of its values (${v.join(', ')})`);
   if ('model' in e) {

@@ -1,7 +1,7 @@
 // Helpers for a ticket's briefing ($DESK_STATE/briefings/<TICKET>.md), shared by pass.mjs, answer.mjs,
 // needs-you.mjs and their tests. Pure, apart from saveAnswer.
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 export const ANSWER_HEAD = '## Answer from the user';
 
@@ -28,20 +28,32 @@ export const capBriefing = (brief, max = MAX_BRIEF) => (brief.length > max ? `${
 export const MAX_NOTES = 16000;
 const ENTRY = /^- \[/;
 
-// Batch notes cut to `max`: every line that is not an entry (`- [<who>] …`, one per line) is the
-// header and stays where it is; the oldest entries go first, and a last line names the full file.
+const bytes = (s) => Buffer.byteLength(s);
+// `s` cut to at most `n` UTF-8 bytes, never inside a character.
+const cutBytes = (s, n) => {
+  const b = Buffer.from(s);
+  if (b.length <= n) return s;
+  let end = Math.max(0, n);
+  while (end > 0 && (b[end] & 0xc0) === 0x80) end--;
+  return b.subarray(0, end).toString();
+};
+
+// Batch notes cut to `max` UTF-8 bytes (what the argv limit counts): every line that is not an
+// entry (`- [<who>] …`, one per line) is the header and stays where it is; the oldest entries go
+// first, and a last line names the full file. It names it by its name in the batch directory, not
+// its absolute path, so where the state directory sits never changes what fits.
 export function capNotes(txt, path, max = MAX_NOTES) {
-  if (txt.length <= max) return txt;
+  if (bytes(txt) <= max) return txt;
   const lines = txt.replace(/\n+$/, '').split('\n');
-  const note = `\n[older notes cut to fit the briefing; every note is in ${path}: grep it]\n`;
-  let size = lines.reduce((n, l) => n + l.length + 1, 0);
+  const note = `\n[older notes cut to fit the briefing; every note is in ${basename(path)} in the batch's state directory (desk-env paths prints it as DESK_STATE): grep it]\n`;
+  let size = lines.reduce((n, l) => n + bytes(l) + 1, 0);
   const drop = new Set();
   for (const [i, l] of lines.entries()) {
-    if (size + note.length <= max) break;
-    if (ENTRY.test(l)) { drop.add(i); size -= l.length + 1; }
+    if (size + bytes(note) <= max) break;
+    if (ENTRY.test(l)) { drop.add(i); size -= bytes(l) + 1; }
   }
   const kept = lines.filter((_, i) => !drop.has(i)).join('\n');
-  return `${kept.slice(0, max - note.length - 1)}\n${note}`;
+  return `${cutBytes(kept, max - bytes(note) - 1)}\n${note}`;
 }
 
 // Every "## Answer from the user" section in a briefing, wherever it sits, joined in order.

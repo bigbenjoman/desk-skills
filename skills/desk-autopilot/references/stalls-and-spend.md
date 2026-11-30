@@ -135,7 +135,9 @@ ticket records where it started and why (`start_place`), which desk-q's ticket s
 minutes, 5 unset), the local cap drops to `person-use-floor` (1 unset), for local-only tickets, and
 cloud-able tickets go only to the cloud. The floor is each batch's: only that batch's own local
 workers count against it, so another repo's or batch's running workers never hold it. No running
-worker is stopped. Input idle for longer turns the
+worker is stopped. The floor holds no resume, handoff or base sync fix try: each still waits on
+every other hold (the machine and repo caps, memory, the test lock), and counts against the floor
+once it runs. Input idle for longer turns the
 mode off at once, whatever memory and CPU read. The idle time comes from `ioreg` on macOS,
 GetLastInputInfo through PowerShell on Windows and WSL, and `xprintidle` or logind on Linux. Only where
 none of those gives a reading does the fallback decide, and the line says so: processes that are not
@@ -169,7 +171,11 @@ check results; with no push an hour after that, a second; and an hour after the 
 push, it is moved to this computer: pinned local and requeued, a local worker carrying on from the
 PR's branch, and the pass names the session URL. A push starts the count over. **A pin to this
 computer**: `queue.mjs set <KEY> location=local` (or `queue.mjs local <KEY>`) keeps a ticket off the
-cloud whatever its `runs:` line said, until `location=auto` clears it; `location=null` is refused, and so
+cloud whatever its `runs:` line said, until `location=auto` clears it. A pin made only because the
+repo's login has not trusted the checkout says so: `queue.mjs local <KEY> --reason login-trust:<login>`
+(`pinned=login-trust:<login>` on a `set`); once that login trusts it, the next pass clears every such
+pin on a ticket that has not started and says so in one line. A pin with no reason or any other is
+left for you to clear. `location=null` is refused, and so
 is a pin on a ticket still running in a cloud session (`queue.mjs stop` it first, then pin and requeue). The session starts on the login a local worker for the repo would get, its §3b
 Subscription row and never the fallback, and the spawn line and the desk-q row name its account.
 A start that fails parks with the CLI's error and is never run locally without asking; one that does
@@ -224,13 +230,39 @@ ticket) the pass ends it: it sends the closing follow-up (`claude -p "The ticket
 make no more commits or pushes" --cloud <id>`), or runs `claude archive <id>` where `claude --help`
 lists one, and records it as ended in the repo's `cloud-archived.json` with its branch's head on
 origin then. desk-q's Costs view lists the sessions ended in the last week, each `ended`, `end
-failed` or `pushed after`. A pass that sees the branch move past that head within the week records
-the push. The batch's desk-needs-you item lists only the sessions the person must archive by hand:
+failed`, `pushed after` or `abandoned`. A pass that sees the branch move past that head within the week records
+the push. A session recorded abandoned while a fix try's new writer works its PR is watched the
+same way from the head that writer started at, and a move that is not the writer's is recorded as
+its push: one no writer of the PR since has made or claimed within 30 minutes (a local worker's
+worktree made its commits, or a cloud session's PR comment opening `desk:pushed <sha> <id>` names it,
+or it is the pass's own rewrite), or one a cloud session says refused its lease
+(`desk:lease-refused <head> <id>`). `<id>` is the `w-` id desk gave that session when it told it to
+claim its pushes: a line naming no id, or one posted by a session desk had already given up on or
+ended, is no writer's. A merged ticket's session on that watch with no push is ended as any. The batch's desk-needs-you item lists only the sessions the person must archive by hand:
 one whose end failed (it is not retried), one that pushed after it, and one recorded abandoned
 (`queue.mjs stop`, a fix try's restart), which the pass leaves alone because a new session may be
 working the same branch. A done one not yet ended waits for the next pass, which says why it could
-not end it. Its done records them so none is asked about twice. A clean end is kept 30 days, then
+not end it. Its done records them so none is asked about twice. The item is regrouped every pass,
+so its not-now marks each session it names rather than the item, and `needs-you.mjs record <repo>
+cloud-archive:<id> drop <session>` (its id, URL or name) takes one session that still answers off it
+while the rest stay; both marks are kept per session in `cloud-archived.json` (`kept`) and hold until
+that session is listed for a new reason, such as a push after it. A clean end is kept 30 days, then
 recorded as archived, so no pass ends that session again.
+
+**The person-use mode lets go after `person-use-max-h` hours** (2 unset). Once "you're using this
+computer" has been on for longer than that, the local cap comes back anyway, so a repo is never held
+back unseen: the mode stays on, counting from when it went on, and `/desk-needs-you` lists one item
+for the repo naming the hours held, the reason, and the ways out (raise `person-baseline-gb` and
+`person-baseline-cpu` where memory and CPU decide, or `desk-env machine set person-use=off`). The
+floor returns once the mode has gone off and on again.
+
+**`desk-env machine calibrate` measures the person-use baseline** rather than leaving it a formula of
+memory size. It reads what processes other than desk's hold every 10 seconds for 5 minutes with no
+keyboard or mouse input, starting again (and saying so) whenever input is seen, then sets
+`person-baseline-gb` and `person-baseline-cpu` to the median plus 10% of it, at least 0.5 GB and 0.25
+cores, with the date in each row's Why. `--minutes`, `--every` and `--margin` change those figures.
+Where no idle time can be read it says so and writes nothing. While person-use is on and either row is
+unset, the pass says once per batch that the baseline is a formula and names the command.
 
 **A ticket admitted mid-batch is placed the same way.** `queue.mjs admit`, which every mid-batch
 route admits through (intake, `/desk-admit`, an approved epic plan's children, a ticket handed over

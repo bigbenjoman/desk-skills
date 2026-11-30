@@ -175,6 +175,15 @@ if (isMain) {
 }
 
 // null when the session can start in this worktree on this branch, else what is missing.
+// The head worktree `wt` was left at, as a ticket's worker_head ({ sha, at }), or null when git cannot
+// read it or it is `was`'s (the record already kept). pass.mjs records it when it finds a worker exited,
+// and queue.mjs requeue when it ends a paused worker live.
+export function workerHeadRecord(wt, was, at = new Date().toISOString()) {
+  let sha;
+  try { sha = execFileSync('git', ['-C', wt, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; }
+  return /^[0-9a-f]{40}$/.test(sha) && sha !== was?.sha ? { sha, at } : null;
+}
+
 export function handoffTarget({ worktree, branch }) {
   if (!worktree || !existsSync(worktree)) return `its worktree ${worktree ?? '(none recorded)'} no longer exists`;
   if (!branch) return 'no branch is recorded for it';

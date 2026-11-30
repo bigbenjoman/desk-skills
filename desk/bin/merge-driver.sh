@@ -133,7 +133,10 @@
 #                                            run merges as before, logging that its state is unknown.
 #                                            A §4 Required check with no run at all on those commits
 #                                            (one that runs only on PRs, such as a review gate) is
-#                                            left out, so the base reads by the checks that run there
+#                                            left out, so the base reads by the checks that run there.
+#                                            A feature base is read by §4 Base checks where that
+#                                            row names any; one with no run of them on its tip 30
+#                                            minutes on merges as before, logging that it has no CI
 # The one red that merges is a written waiver: every failing check is named in §4 Known flaky checks,
 # none is a §4 Required check (merging past one is a bypass, and §3 merge-bypass is never), the PR's
 # files touch none of the paths the row gives for it, each is still red after two reruns the driver
@@ -672,6 +675,29 @@ lease_take(){
   while IFS= read -r l; do [ -n "$l" ] && log "#$1 $l"; done < <(printf '%s' "$res" | jq -r --arg skip "$skip" '.lines[] | select($skip == "" or (startswith("leases were unreadable") | not))')
   [ "$rc" -eq 3 ] && back_off "$1"
   [ "$rc" -eq 0 ]
+}
+# A merge into a batch base is a push to it, so it starts the base's preview build: base_unit <n> <base>
+# takes the base's preview-build unit first (preview-slot.mjs, labelled as the base sync's is: by the PR
+# GitHub has open from the base, which preview-slot.mjs looks up only where a unit is taken, else
+# <repo>@<base>) -> 0 to merge, with PSLOT the unit taken, 1 to wait for a later loop. A lease the
+# broker cannot give is logged and the merge goes ahead without one, as rerun.sh preview_unit does.
+# unit_done <kept> renews the unit for the build the merge started (kept=1), else gives it back:
+# nothing merged, no build.
+PSLOT=""
+base_unit(){
+  local rc
+  PSLOT=$(node "$DESK_RUN_BIN/preview-slot.mjs" take "$REPO" "$2" </dev/null 2>/dev/null); rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    3) log "#$1 the merge into $2 waits for the preview-build slot ($(printf '%s' "$PSLOT" | jq -r '.wait // "refused" | sub("^waits on the preview build for "; "")' 2>/dev/null)) — not merging it this loop"; PSLOT=""; return 1 ;;
+    *) log "#$1 could not take a preview-build lease for $2 (preview-slot.mjs exit $rc) — merging without it"; PSLOT=""; return 0 ;;
+  esac
+}
+unit_done(){
+  [ -n "$PSLOT" ] || return 0
+  if [ "$1" = 1 ]; then node "$DESK_RUN_BIN/preview-slot.mjs" keep "$PSLOT" "$REPO" </dev/null >/dev/null 2>&1
+  else node "$DESK_RUN_BIN/preview-slot.mjs" free "$PSLOT" </dev/null >/dev/null 2>&1; fi
+  PSLOT=""
 }
 lease_free(){ # lease_free <n>
   [ -n "$MLEASE" ] || return 0
@@ -1477,11 +1503,17 @@ EOF_RESOLVE
   fi
   # Read again here: the reads above and a routine can take minutes, and the person may answer in them.
   instruction_held "$n" "$key" "$g" && return 1
+  # A batch base's preview build; a merge into §0 Default branch starts its production build, which
+  # the preview-build lease does not cover, and the epic PR merges there.
+  PSLOT=""
+  if [ -z "$EPIC_KEY" ] && [ "$want" != "$(printf '%s' "$g" | jq -r '.defaultBranch // empty')" ]; then
+    base_unit "$n" "$want" || return 1
+  fi
   if [ -n "$waived" ]; then log "#$n WAIVED $waived at ${sha:0:9}: §4 Known flaky checks, still red after 2 reruns, no listed path touched — merging (pinned to that commit)"
   else log "#$n gate GREEN at ${sha:0:9} — merging (pinned to that commit)"; fi
   # The ledger check, the merge and its record happen inside one merge lease hold for this base.
   blocked_clear "$key" "merge unconfirmed:"
-  lease_take "$n" "$sha" "$want" || return 1
+  lease_take "$n" "$sha" "$want" || { unit_done 0; return 1; }
   # With the kind on, the merge call is bounded (desk_timeout: 124, or 137 where it outlived the TERM),
   # so the hold is too; in shadow it runs as before.
   local mcall=() mrc msecs="$MERGE_SECS" outside
@@ -1489,21 +1521,22 @@ EOF_RESOLVE
   # Claimed in the machine-wide merge log first (merge-log.mjs), so a session merging the same PR, or
   # one that already did, stops this merge instead of racing it, and who merged it is recorded.
   if ! claimed=$(node "$DESK_RUN_BIN/merge-log.mjs" claim "$n" "$sha" --by "$MERGER" --repo "$REPO" 2>&1); then
-    lease_free "$n"
+    lease_free "$n"; unit_done 0
     log "#$n NOT merged: ${claimed#merge-log: } — backing off 10m"; back_off "$n"; return 1
   fi
   # Already merged on GitHub since the gate read it: someone else merged it, so the merge log names them
   # as GitHub does (`github <login>`, `unknown` where it names none) at the head GitHub merged, and
   # nothing is merged here (merge-log.mjs outside). Unmerged or unread, it merges as before.
   if outside=$(${mcall[@]+"${mcall[@]}"} node "$DESK_RUN_BIN/merge-log.mjs" outside "$n" "$sha" ${key:+--ticket "$key"} --repo "$REPO" 2>/dev/null); then
-    lease_free "$n"; rm -f "$SD/green-$n"
+    lease_free "$n"; unit_done 0; rm -f "$SD/green-$n"
     log "#$n $outside — not merged by this driver"
     return 1
   fi
   out=$(${mcall[@]+"${mcall[@]}"} gh pr merge "$n" --repo "$REPO" "--$MERGE_METHOD" --match-head-commit "$sha" 2>&1); mrc=$?
   if [ -n "$MLEASE_ENFORCED" ] && { [ "$mrc" -eq 124 ] || [ "$mrc" -eq 137 ]; }; then
-    # Its claim stays in the merge log, so no other merger takes the PR before GitHub is read again.
-    lease_free "$n"
+    # Its claim stays in the merge log, so no other merger takes the PR before GitHub is read again. It
+    # may have merged, so a base's preview unit is kept for the build that would start.
+    lease_free "$n"; unit_done 1
     log "#$n merge UNCONFIRMED: gh pr merge did not return in ${msecs}s at ${sha:0:9} — the merge lease is released; the next pass reads from GitHub whether it merged"
     queue_note "$key" "merge unconfirmed: gh pr merge did not return in ${msecs}s at ${sha:0:9}; the next pass reads from GitHub whether it merged"
     back_off "$n"; return 1
@@ -1511,7 +1544,7 @@ EOF_RESOLVE
   if [ "$mrc" -eq 0 ]; then
     # merge-log.mjs reads the login GitHub names as the merger onto the line (`unknown` where it names none).
     node "$DESK_RUN_BIN/merge-log.mjs" record "$n" "$sha" --by "$MERGER" --event merged ${key:+--ticket "$key"} --repo "$REPO" >/dev/null 2>&1 || log "#$n merge not written to the merge log"
-    log "#$n MERGED ($key)"; rm -f "$SD/green-$n"
+    log "#$n MERGED ($key)"; rm -f "$SD/green-$n"; unit_done 1
     # A hold it merged past goes with the ticket to the base's own PR into the default branch (pass.mjs).
     if [ -n "$carried" ]; then
       if node "$Q" set "$key" "promotion_hold=$carried" >/dev/null 2>&1; then log "#$n §4 Merge holds recorded for $BASE_BRANCH's own PR: $carried"
@@ -1548,7 +1581,7 @@ EOF_RESOLVE
     return 0
   fi
   node "$DESK_RUN_BIN/merge-log.mjs" record "$n" "$sha" --by "$MERGER" --event failed ${key:+--ticket "$key"} --why "$(printf '%s' "$out" | tail -1)" --repo "$REPO" >/dev/null 2>&1
-  lease_free "$n"
+  lease_free "$n"; unit_done 0
   if printf '%s' "$out" | grep -qiE 'not up to date|behind|out of date|update the branch'; then behind "$n" "$sha" "$key"
   else log "#$n merge refused: $(printf '%s' "$out" | tail -1) — backing off 10m, the rest carry on"; back_off "$n"; fi
   return 1
@@ -1603,6 +1636,7 @@ while true; do
         fixkey=$(printf '%s' "$base_state" | jq -r '(.repairs // [.repair_key]) | join(" ")') ;;
       green|none) ;;
       unknown) log "base state unknown on $BASE_BRANCH ($(printf '%s' "$base_state" | jq -r '.why // "unread"' 2>/dev/null)) — merging as before" ;;
+      no_ci) log "base has no CI on $BASE_BRANCH ($(printf '%s' "$base_state" | jq -r '.why // "no run on its tip"' 2>/dev/null)) — merging as before; needs-you lists it" ;;
       *)
         unread=$(printf '%s' "$base_state" | jq -r '.why // empty' 2>/dev/null)
         log "base unreadable on $BASE_BRANCH (${unread:-base-red.mjs gave no state}) — holding merges until it can be read"

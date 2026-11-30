@@ -10,6 +10,10 @@ Verification section. `tests/test_cloud_worker.mjs` reads them.
 - `send-json.json`: `claude -p "<msg>" --cloud <session-id> --output-format json`. It queues the
   message and does not wait for the reply.
 - `stream-json-refused.txt`: `claude -p "<msg>" --cloud <session-id> --output-format stream-json`.
+- `send-ended.txt` (issue-1743): `claude -p "<msg>" --cloud <session-id> --output-format json` sent
+  on 2026-11-28 to the ended issue-1743 session, as the orchestrator recorded it: stdout's JSON with
+  `ok` false and an empty `error`, then stderr's `Error: failed to send message to cloud session
+  <id>:` with an empty reason. An ended session answers this way, not with "not found" or a 404.
 - `created-no-tty.txt`: `claude --cloud "<description>"` started exactly as `startCloud` does on
   macOS (`script -q /dev/null claude --cloud …`, stdin closed, no TTY of its own). Recorded by
   Ben's session on 2026-10-30 with Claude Code 2.1.314, raw bytes as `script` returned them. Two

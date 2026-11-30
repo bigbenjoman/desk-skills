@@ -15,11 +15,18 @@ const shellPath = (p) => {
 };
 // A snapshot's time as the window shows it, 10:06.
 export const clock =(at) => new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+// A time with its day, 3 Nov 10:06; today's as `today` then the clock, `today 10:06` by default.
+export const dayClock = (at, today = 'today ') => {
+  const d = new Date(at);
+  return new Date().toDateString() === d.toDateString() ? `${today}${clock(at)}`
+    : `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${clock(at)}`;
+};
 
 const BUTTON = {
   primary: 'border-primary bg-primary text-primary-fg',
   outline: 'border-border bg-background text-foreground',
   secondary: 'border-border bg-secondary text-secondary-fg',
+  destructive: 'border-destructive bg-destructive text-destructive-fg',
 };
 export function Button({ variant = 'secondary', className = '', ...props }) {
   return (
@@ -160,6 +167,53 @@ export function FirstRun({ found, open }) {
         <p className="text-[13px] text-muted-fg">Desk only acts in repos you set up.</p>
       </section>
     </main>
+  );
+}
+
+// The app's one dialog (screen-spec §9.4): a change for a whole batch or repo goes ahead only once
+// `word` is typed exactly. The safe button has the focus, Esc or it closes with nothing run, and the
+// focus goes back to whatever had it when the dialog opened. Keys pressed inside go no further, so the
+// screen's own shortcuts stay off while it is open.
+export function TypedConfirm({ title, body, word, keep, confirm, runs, onConfirm, onClose }) {
+  const [typed, setTyped] = useState('');
+  const safe = useRef(null);
+  const box = useRef(null);
+  const opener = useRef(document.activeElement);
+  useEffect(() => {
+    safe.current?.focus();
+    const back = opener.current;
+    return () => back?.focus?.();
+  }, []);
+  const ok = typed === word;
+  const key = (e) => {
+    e.stopPropagation();
+    if (e.key === 'Escape') { e.preventDefault(); onClose(); return; }
+    if (e.key === 'Enter' && e.target?.tagName === 'INPUT') { e.preventDefault(); if (ok) onConfirm(typed); return; }
+    if (e.key !== 'Tab') return;
+    const all = [...(box.current?.querySelectorAll('button:not(:disabled), input') ?? [])];
+    const i = all.indexOf(document.activeElement);
+    const to = e.shiftKey ? (i <= 0 ? all.at(-1) : null) : (i === all.length - 1 ? all[0] : null);
+    if (to) { e.preventDefault(); to.focus(); }
+  };
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay" onKeyDown={key}
+      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div ref={box} role="dialog" aria-modal="true" aria-labelledby="typed-confirm-title" aria-describedby="typed-confirm-body"
+        className="flex w-[480px] flex-col gap-3.5 rounded-[10px] border border-border bg-popover px-6 pt-5.5 pb-5 text-foreground shadow-lg">
+        <h2 id="typed-confirm-title" className="text-base font-semibold tracking-tight">{title}</h2>
+        <p id="typed-confirm-body" className="text-sm leading-[21px] text-muted-fg">{body}</p>
+        <label className="flex flex-col gap-1.5">
+          <span className="text-xs font-medium">Type {word} to confirm</span>
+          <input type="text" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" spellCheck={false}
+            className="h-9 rounded-md border border-input bg-background px-2.5 font-mono text-[13px]" />
+        </label>
+        {runs && <div className="truncate font-mono text-[11.5px] leading-4 text-muted-fg" title={runs}>Runs: {runs}</div>}
+        <div className="flex justify-end gap-2">
+          <Button ref={safe} variant="outline" onClick={onClose}>{keep}</Button>
+          <WriteButton variant="primary" disabled={!ok} onClick={() => onConfirm(typed)}>{confirm}</WriteButton>
+        </div>
+      </div>
+    </div>
   );
 }
 

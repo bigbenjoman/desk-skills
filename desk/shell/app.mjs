@@ -8,9 +8,11 @@
 // The window is sandboxed with no Node, never leaves the server, opens no other window, and the page
 // can ask only for the preload's badge, notify, openExternal, onDeepLink, startServer and the app's
 // own preferences (prefs, setPref).
+// A desk:// link opens the window on its route, whether Desk was running or not: the route waits here
+// until the server's page asks for it, so a link that arrives while the window starts or signs in is kept.
 import { request } from 'node:http';
 import { execFile } from 'node:child_process';
-import { mkdirSync, readFileSync, renameSync, watchFile, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, statSync, watchFile, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -127,21 +129,64 @@ export async function externalUrl(raw, sites = async () => []) {
 // state, and written by no desk command. The window owns the choices and their defaults
 // (desk/ui/src/color-scheme.js): this file keeps a known key's one-word value, and a missing or
 // unreadable file reads as nothing, which the window shows as the defaults, with no error.
-export const PREF_KEYS = ['theme', 'density'];
+// Settings · Notifications is kept the same way, as the window sends it: an object, whose fields its
+// readers (the window, and the supervisor's desk/bin/notify-sender.mjs) check for themselves.
+export const PREF_KEYS = ['theme', 'density', 'notifications'];
 const word = (v) => typeof v === 'string' && /^[a-z][a-z-]{0,31}$/.test(v);
-const pick = (raw) => Object.fromEntries(PREF_KEYS.filter((k) => word(raw?.[k])).map((k) => [k, raw[k]]));
+const NOTIFY_MAX = 16 * 1024;
+// Settings · Notifications -> the value kept, or null for one that is not a small plain object.
+function notifyPref(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  try { const s = JSON.stringify(v); return s.length <= NOTIFY_MAX ? JSON.parse(s) : null; } catch { return null; }
+}
+const valueOf = (k, v) => (k === 'notifications' ? notifyPref(v) : word(v) ? v : null);
+const pick = (raw) => Object.fromEntries(PREF_KEYS.map((k) => [k, valueOf(k, raw?.[k])]).filter(([, v]) => v != null));
 export function readPrefs(file) {
   try { return pick(JSON.parse(readFileSync(file, 'utf8'))); } catch { return {}; }
 }
-// One choice changed -> the preferences as saved, or null for a key it does not keep or a value that is not a word.
+// One choice changed -> the preferences as saved, or null for a key it does not keep or a value not of its shape.
 export function writePrefs(file, change) {
   const keys = change && typeof change === 'object' && !Array.isArray(change) ? Object.keys(change) : [];
-  if (!keys.length || keys.some((k) => !PREF_KEYS.includes(k) || !word(change[k]))) return null;
-  const next = { ...readPrefs(file), ...Object.fromEntries(keys.map((k) => [k, change[k]])) };
+  if (!keys.length || keys.some((k) => !PREF_KEYS.includes(k) || valueOf(k, change[k]) == null)) return null;
+  const next = { ...readPrefs(file), ...Object.fromEntries(keys.map((k) => [k, valueOf(k, change[k])])) };
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(`${file}.tmp`, `${JSON.stringify(next, null, 2)}\n`);
   renameSync(`${file}.tmp`, file);
   return next;
+}
+
+// Desk as the notifier (desktop architecture §8): while it runs it writes notifier.json, { pid, at,
+// read }, every BEAT_MS, and shows each line the supervisor appends to notify-outbox.jsonl, { key,
+// title, body, route, at }, as a native notification whose click opens the window on `route`. `read` is
+// how far into the outbox it has shown. On quit the heartbeat says so; then, or once a crashed Desk's
+// heartbeat is stale, the supervisor shows what Desk had not read and the next ones itself, and records
+// in outbox-taken.json how far it took the outbox, which Desk starts from when it is back.
+export const BEAT_MS = 30 * 1000;
+export const OUTBOX_POLL_MS = 2000;
+// The whole lines of the outbox from byte `from` on -> { entries, end }; a shorter file starts again at 0.
+export function readOutbox(dir, from = 0) {
+  let buf;
+  try { buf = readFileSync(join(dir, 'notify-outbox.jsonl')); } catch { return { entries: [], end: 0 }; }
+  const start = from > buf.length ? 0 : from;
+  const last = buf.lastIndexOf(0x0a);
+  if (last < start) return { entries: [], end: start };
+  const entries = buf.subarray(start, last).toString('utf8').split('\n').flatMap((l) => {
+    try { const e = JSON.parse(l); return e && typeof e === 'object' ? [e] : []; } catch { return []; }
+  });
+  return { entries, end: last + 1 };
+}
+const outboxSize = (dir) => { try { return statSync(join(dir, 'notify-outbox.jsonl')).size; } catch { return 0; } };
+const processAlive = (p) => { try { process.kill(p, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+// Whether a supervisor is taking the outbox now: outbox-taken.lock exists and the pid in it is running,
+// or it has no pid yet and was made under a minute ago (desk/bin/dir-lock.mjs's rule). A lock a dead
+// supervisor left is not held: the next supervisor to take it clears it, and Desk reads meanwhile.
+export function outboxTaken(dir, isAlive = processAlive, wallNow = Date.now()) {
+  const lock = join(dir, 'outbox-taken.lock');
+  let made;
+  try { made = statSync(lock).mtimeMs; } catch { return false; }
+  let pid = null;
+  try { pid = Number(readFileSync(join(lock, 'pid'), 'utf8').trim()) || null; } catch { /* not written yet */ }
+  return pid ? isAlive(pid) : wallNow - made < 60_000;
 }
 
 // Starts the desk-ui server's launchd job if it is not running; a running one is left alone.
@@ -149,6 +194,41 @@ export const startJob = () => new Promise((resolve) => {
   execFile('launchctl', ['kickstart', `gui/${process.getuid()}/${UI_JOB}`], { timeout: 5000 }, () => resolve());
 });
 const text = (s, max) => (typeof s === 'string' && s.trim() ? s.trim().slice(0, max) : null);
+
+// ---- desk:// links ------------------------------------------------------------------------------
+// A link is desk:// followed by one of the app's routes (desktop-architecture.md §10). Anything else,
+// or a ticket key that is not shaped like one, opens the Inbox and nothing else.
+const SCHEME = 'desk';
+const LINK = new RegExp(`^${SCHEME}://([^?#]*)`, 'i');
+const INBOX = '/inbox';
+// A repo, or a ticket key as the server's ticket page reads one: any id a queue admits (a tracker key,
+// a work id, audit.DS-676, a slug), with no `..`.
+const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+const id = (s) => ID.test(s) && !s.includes('..');
+const KIND = /^[a-z][a-z0-9-]{0,39}$/;
+const kind = (s) => KIND.test(s);
+const oneOf = (...xs) => (s) => xs.includes(s);
+// Each screen's segments after its name, as [test per segment] alternatives; [] is the screen alone.
+const ROUTE_TABLE = {
+  inbox: [[], [id, id, kind]],
+  repos: [[], [id], [id, oneOf('queue', 'timeline', 'decisions', 'settings')]],
+  t: [[id, id], [id, id, oneOf('overview', 'live', 'pr', 'jira', 'cost', 'history')]],
+  workers: [[], [id, id]],
+  usage: [[]], levers: [[]], health: [[]], decisions: [[]],
+  conversations: [[], [id]],
+  // Settings' sections (desk/ui/src/settings.jsx sectionOf).
+  settings: [[], [oneOf('app', 'subscriptions', 'install')], [oneOf('repos'), id]],
+};
+// desk://<route> -> the route it opens.
+export function deepLinkRoute(url) {
+  const m = LINK.exec(typeof url === 'string' ? url : '');
+  const [name, ...rest] = (m?.[1] ?? '').replace(/\/+$/, '').split('/');
+  const shapes = Object.hasOwn(ROUTE_TABLE, name) ? ROUTE_TABLE[name] : [];
+  const fits = shapes.some((s) => s.length === rest.length && s.every((ok, i) => ok(rest[i])));
+  return fits ? `/${[name, ...rest].join('/')}` : INBOX;
+}
+// The desk:// link among a launch's arguments, or null: how a link reaches Desk off macOS.
+const linkIn = (argv) => [].concat(argv ?? []).find((a) => typeof a === 'string' && LINK.test(a)) ?? null;
 
 const quiet = (p) => { Promise.resolve(p).catch(() => {}); }; // a load another one replaced; did-fail-load reports real failures
 
@@ -158,6 +238,7 @@ export function createShell(electron, {
   watch = (fn) => watchFile(tokenFile(paths), { interval: 2000 }, (cur, prev) => { if (cur.mtimeMs !== prev.mtimeMs) fn(); }),
   retryMs = RETRY_MS, setTimer = setTimeout, clearTimer = clearTimeout,
   prefsFile = () => join(electron.app.getPath('userData'), 'preferences.json'),
+  notifierDir = null, every = setInterval, now = Date.now, pid = process.pid, isAlive = processAlive,
 } = {}) {
   const { BrowserWindow, session, ipcMain, app, Notification } = electron;
   const ses = session.fromPartition(PARTITION);
@@ -166,6 +247,8 @@ export function createShell(electron, {
   let cardBoot = null;     // the run of the server the not-signed-in card is for: a new run gets one more try
   let signedBoot = null;   // the run of the server the window signed in to
   let fresh = false;       // signed in, and nothing from the server has succeeded since
+  let route = null;        // the route a desk:// link opens, until the server's page takes it
+  let listening = false;   // the page now in the window has asked for deep links
 
   const fromServer = (url) => { try { return new URL(url).origin === origin; } catch { return false; } };
   const ours = (e) => !!win && e?.sender === win.webContents;
@@ -193,6 +276,19 @@ export function createShell(electron, {
     if (!fromPage(e)) return false;
     try { return writePrefs(prefsFile(), change) ?? false; } catch { return false; }
   });
+  // The server's page asks for deep links once it can open a route: it takes the one waiting, if any,
+  // and later links are sent to it.
+  ipcMain.handle('desk:deep-link', (e) => {
+    if (!fromPage(e) || view !== 'app') return null;
+    listening = true;
+    const r = route; route = null;
+    return r;
+  });
+  function deliver() {
+    if (!route || !listening || view !== 'app' || !win) return;
+    win.webContents.send('desk:deep-link', route);
+    route = null;
+  }
   // The unreachable card's Try now: start the server's job if it is down, and connect at once.
   ipcMain.handle('desk:start-server', async (e) => {
     if (!ours(e) || view !== 'unreachable') return false;
@@ -223,8 +319,57 @@ export function createShell(electron, {
   ses.setPermissionCheckHandler((_wc, perm) => allowed(perm));
 
   function show(state, extra = {}) {
-    view = state;
+    view = state; listening = false;
     if (win) quiet(win.loadFile(page, { query: { state, ...extra } }));
+  }
+  // A clicked notification opens its route as the desk:// link to it does: checked by the same table,
+  // so one that is not an app route opens the Inbox.
+  const goTo = (to) => navigate(deepLinkRoute(`${SCHEME}://${String(to ?? '').replace(/^\/+/, '')}`));
+  const kept = new Set(); // a notification is held until clicked or closed, or its click is lost
+  function showNative(e) {
+    const title = text(e?.title, 120);
+    if (!title || !Notification?.isSupported?.()) return;
+    const n = new Notification({ title, body: text(e.body, 500) ?? '' });
+    kept.add(n);
+    n.on?.('click', () => { kept.delete(n); goTo(e.route); });
+    n.on?.('close', () => kept.delete(n));
+    n.show();
+  }
+  if (notifierDir) {
+    let read = null;
+    try { const b = JSON.parse(readFileSync(join(notifierDir, 'notifier.json'), 'utf8')); if (Number.isSafeInteger(b?.read) && b.read >= 0) read = b.read; } catch { /* first run */ }
+    read ??= outboxSize(notifierDir);
+    let beatAt = -Infinity;
+    const beat = (quit = false) => {
+      beatAt = now();
+      try {
+        mkdirSync(notifierDir, { recursive: true });
+        const file = join(notifierDir, 'notifier.json');
+        writeFileSync(`${file}.tmp`, `${JSON.stringify({ pid, at: new Date(now()).toISOString(), read, ...(quit ? { quit: true } : {}) })}\n`);
+        renameSync(`${file}.tmp`, file);
+      } catch { /* the supervisor finds it stale and shows its own */ }
+    };
+    // How far the supervisor showed what Desk had not, while its heartbeat was stale (desk/bin/notify-sender.mjs flushUnread).
+    const taken = () => { try { const n = JSON.parse(readFileSync(join(notifierDir, 'outbox-taken.json'), 'utf8'))?.end; return Number.isSafeInteger(n) ? n : 0; } catch { return 0; } };
+    // A fresh heartbeat first, and nothing read while a live supervisor holds outbox-taken.lock: so the
+    // supervisor either sees Desk is back or Desk waits for it, and one line is shown by one of them.
+    // Every unread line shows, however old: one the supervisor has not taken is one nobody showed.
+    const drain = () => {
+      if (now() - beatAt >= BEAT_MS) beat();
+      if (outboxTaken(notifierDir, isAlive)) return;
+      const t = taken();
+      if (t > read && t <= outboxSize(notifierDir)) read = t;
+      const { entries, end } = readOutbox(notifierDir, read);
+      if (end === read) return;
+      read = end;
+      for (const e of entries) showNative(e);
+      beat();
+    };
+    beat();
+    drain();
+    every(beat, BEAT_MS);
+    every(drain, OUTBOX_POLL_MS);
+    app?.on?.('will-quit', () => beat(true));
   }
   function unreachable() {
     refusedToken = null; // the server that comes back is a new one: its refusal is worth one more try
@@ -253,8 +398,9 @@ export function createShell(electron, {
   }
 
   let busy = null;
+  // Every connect ends in a new page or a card, so a link from now on waits for that page to ask.
   function connect() {
-    clearTimer(timer); timer = null;
+    clearTimer(timer); timer = null; listening = false;
     busy ??= (async () => {
       const t = token();
       if (!t || t === refusedToken) {
@@ -301,23 +447,44 @@ export function createShell(electron, {
     win.webContents.on('will-navigate', stay);
     win.webContents.on('will-redirect', stay);
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    // A new document from the server (a reload included) has not asked for links yet: one arriving now
+    // waits for it. A navigation elsewhere is cancelled by `stay` below, so the page stays and listens.
+    win.webContents.on('did-start-navigation', (d, url, inPlace, isMain) => {
+      if ((d?.isMainFrame ?? isMain) && !(d?.isSameDocument ?? inPlace) && fromServer(d?.url ?? url)) listening = false;
+    });
     // -3 is a load that another navigation replaced, not a failure.
     win.webContents.on('did-fail-load', (_e, code, _desc, url, isMain) => { if (isMain && code !== -3 && fromServer(url)) unreachable(); });
-    win.on('closed', () => { win = null; view = null; clearTimer(timer); timer = null; });
+    win.on('closed', () => { win = null; view = null; listening = false; clearTimer(timer); timer = null; });
     connect();
     return win;
   }
-  return { open, connect, get view() { return view; } };
+  // A desk:// link: the window comes to the front, and opens the route once the server's page is up.
+  function navigate(to) {
+    route = to;
+    open();
+    deliver();
+    return win;
+  }
+  return { open, connect, navigate, get view() { return view; } };
 }
 
-// One copy only: a second launch hands over to the first, whose window comes to the front.
-export function run(electron, opts) {
+// One copy only: a second launch hands over to the first, whose window comes to the front. A desk://
+// link reaches the running copy as open-url on macOS (from before the app is ready when it starts
+// Desk), or as the second launch's arguments elsewhere.
+export function run(electron, opts, argv = process.argv) {
   const { app } = electron;
   if (!app.requestSingleInstanceLock()) { app.quit(); return null; }
-  let shell = null;
+  let shell = null, pending = linkIn(argv) ? deepLinkRoute(linkIn(argv)) : null;
   const open = () => shell?.open();
-  app.on('second-instance', open);
+  const link = (url) => { const to = deepLinkRoute(url); if (shell) shell.navigate(to); else pending = to; };
+  app.on('open-url', (e, url) => { e?.preventDefault?.(); link(url); });
+  app.on('second-instance', (_e, args) => { const url = linkIn(args); if (url) link(url); else open(); });
   app.on('activate', open);
-  app.whenReady().then(() => { shell = createShell(electron, opts); shell.open(); });
+  app.whenReady().then(() => {
+    if (app.isPackaged) app.setAsDefaultProtocolClient(SCHEME);
+    shell = createShell(electron, opts);
+    if (pending) shell.navigate(pending); else shell.open();
+    pending = null;
+  });
   return { get shell() { return shell; } };
 }

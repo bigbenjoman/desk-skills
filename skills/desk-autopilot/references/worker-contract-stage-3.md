@@ -190,11 +190,11 @@ also run; it never stands in for that one.
 
 **The named agents are already synced: confirm, do not assume.** Where the repo gitignores its
 generated `.claude/agents/*.md`, a hand-made worktree starts empty and every named agent silently
-resolves to `general-purpose`, while the report still reads as a full fleet run. `setup-worktree.sh`
-runs §4 Project subagents sync (`desk-env cmds agents-sync`) and hard-fails the spawn if the directory is still empty. `ls
-.claude/agents/` to confirm, and only if it is genuinely empty run §4 Project subagents sync yourself;
-if that fails (or the row is `none` and the directory is empty), say so in `AUTOPILOT_DONE`. Never
-let a general-purpose-only review pass as a fleet one.
+resolves to `general-purpose`, while the report reads as a full fleet run. `setup-worktree.sh` runs
+§4 Project subagents sync (`desk-env cmds agents-sync`) and fails the spawn if it is still empty. They
+also come through `--agents`, so no `.claude/agents/` is expected: confirm each role is an agent type
+you are offered; for one not, run the sync, and if it fails (or the row is `none`) say so in
+`AUTOPILOT_DONE`. Never let a general-purpose-only review pass as a fleet one.
 
 **Dispatch every finder read-only, and check the tree after each round.** Finders inherit Edit and
 Write, and one will sometimes implement a fix mid-round, so the refutations confirm findings about
