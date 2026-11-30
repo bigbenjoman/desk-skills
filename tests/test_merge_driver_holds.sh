@@ -271,4 +271,19 @@ check "DS-419 AC10: held a second loop, its feedback is recorded for the fix wor
 aloop
 check "DS-433: confirmed green on the next loop, it merges, pinned to its head, with no approval asked" '[ "$(merged)" = 171 ] && grep -qx "171 main $SHA71" "$T/merges.log" && [ "$(qf T-71 .merge_blocked)" = null ]'
 
+# ---- DS-1129: a missing self-hosted runner the health check recorded pauses every merge -----------
+SHA81=e811111111111111111111111111111111111111
+jq --arg s "$SHA81" '. + { "181": { "head": "fix/T-81", "base": "main", "sha": $s, "state": "open", "draft": false, "files": ["src/a.ts"], "checks": [["test", "SUCCESS"]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+q init merge-runner-missing
+q add T-81 Bug A; q set T-81 branch=fix/T-81 state=done result.pr=181
+: > "$T/merges.log"
+printf '%s\n' '{"at":"2026-11-30T10:00:00.000Z","results":{},"failing":[],"runner":{"ok":false,"runner":"ci-1 (offline)","why":"job \"test\" has waited 40 min for a self-hosted runner labelled self-hosted, linux, and none is online: ci-1 (offline)"}}' > "$T/state/health.json"
+rloop(){ out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-81 2>&1); }
+rloop; rloop
+check "DS-1129 AC1: a green PR does not merge while the health check records a missing runner" '[ ! -s "$T/merges.log" ] && echo "$out" | grep -qF "merges paused: job \"test\" has waited 40 min for a self-hosted runner labelled self-hosted, linux, and none is online: ci-1 (offline)"'
+printf '%s\n' '{"at":"2026-11-30T10:15:00.000Z","results":{},"failing":[],"runner":{"ok":true}}' > "$T/state/health.json"
+rloop; rloop
+check "DS-1129 AC2: once a check finds the runner online, merges resume" '[ "$(merged)" = 181 ] && ! echo "$out" | grep -q "merges paused"'
+rm -f "$T/state/health.json"
+
 finish holds

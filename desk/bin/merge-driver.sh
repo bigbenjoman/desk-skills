@@ -147,6 +147,10 @@
 #                                            A feature base is read by §4 Base checks where that
 #                                            row names any; one with no run of them on its tip 30
 #                                            minutes on merges as before, logging that it has no CI
+#   - a self-hosted runner is missing        the pass's health check (health.mjs runner) recorded a job
+#                                            queued 15 minutes with no online runner for it in
+#                                            <state>/health.json: nothing merges, logged as "merges
+#                                            paused: …", until a later check finds one online
 # The one red that merges is a written waiver: every failing check is named in §4 Known flaky checks,
 # none is a §4 Required check (merging past one is a bypass, and §3 merge-bypass is never), the PR's
 # files touch none of the paths the row gives for it, each is still red after two reruns the driver
@@ -416,7 +420,7 @@ log(){
     *$'\n'*) ;;
     '#'[0-9]*' '*) key="${msg%% *}"; key="${key#\#}" ;;
     'epic PR #'[0-9]*' '*) key="${msg#epic PR \#}"; key="${key%% *}" ;;
-    'draft (still reviewing): '*|'no ready batch PRs'*|'HOLDING on red '*|'base state unknown on '*|'base unreadable on '*) key=loop ;;
+    'draft (still reviewing): '*|'no ready batch PRs'*|'HOLDING on red '*|'base state unknown on '*|'base unreadable on '*|'merges paused: '*) key=loop ;;
   esac
   case "$key" in loop) ;; *[!0-9]*) key="" ;; esac
   if [ -n "$key" ] && [ -n "$SAID" ] && said "$key" "$msg"; then return 0; fi
@@ -1752,6 +1756,10 @@ while true; do
   IDLE_RUN=0; outcome 11
 
   if [ -n "$unread" ]; then pause 120; continue; fi
+  # A missing self-hosted runner the pass's health check recorded (health.mjs runner) pauses every merge
+  # here until a later check finds one online.
+  runner_out=$(jq -r 'select(.runner.ok == false) | .runner.why // "a self-hosted runner is missing"' "$DESK_STATE/health.json" 2>/dev/null)
+  if [ -n "$runner_out" ]; then log "merges paused: $runner_out (health check; they resume once a runner is online)"; pause 120; continue; fi
   if [ -n "$fixkey" ]; then
     ready=$(printf '%s\n' "$ready" | awk -F'\t' -v ks="$fixkey" 'BEGIN { n = split(ks, a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1 } $2 in ok')
     if [ -z "$ready" ]; then pause 120; continue; fi
