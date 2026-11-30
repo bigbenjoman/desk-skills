@@ -9,7 +9,7 @@
 // for (identity, so the body can be read). Claude Code keeps no field of a response it does not know,
 // and Go reports a request's allowance only in its response, so with an allowance file, after each 2xx
 // POST to /v1/messages, the file is rewritten as a JSON list, one value per response in order: its
-// `opencode.allowance`, or null where it carries none. Nothing about a request (its headers, its key)
+// `usage.opencode.allowance`, or null where it carries none. Nothing about a request (its headers, its key)
 // is written anywhere. Sent SIGTERM (the caller's timeout), it ends the command's process group too.
 import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
@@ -18,9 +18,14 @@ import http from 'node:http';
 import https from 'node:https';
 import { fileURLToPath } from 'node:url';
 
-// The allowance a response body reports: a JSON body's own `opencode`, or in a stream the last event
-// carrying one, on the event or on its message. undefined where none does.
-const own = (d) => (d && typeof d === 'object' ? (d.opencode ?? d.message?.opencode)?.allowance : undefined);
+// The allowance a response body reports. Go puts it beside the usage the API already returns
+// (opencode.ai/docs/console/api/inference, "Cost"): `usage.opencode.allowance` on a JSON body, and in
+// a Messages stream on the `message_delta` event that carries the final usage, as recorded from Go on
+// 2026-11-30 (tests/fixtures/opencode-go-responses.json). A stream's last event carrying one wins. An
+// `opencode` beside `usage`, on the body or its message, is still read where `usage` carries none.
+// undefined where none does.
+const opencodeOf = (d) => d.usage?.opencode ?? d.message?.usage?.opencode ?? d.opencode ?? d.message?.opencode;
+const own = (d) => (d && typeof d === 'object' ? opencodeOf(d)?.allowance : undefined);
 export function bodyAllowance(text, contentType = '') {
   if (!/event-stream/i.test(contentType)) {
     try { return own(JSON.parse(text)); } catch { return undefined; }

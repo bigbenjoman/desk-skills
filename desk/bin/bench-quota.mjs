@@ -17,7 +17,7 @@
 //
 // OpenCode Go has no meter: the guard keeps the bench's own allowance ledger per model instead (below).
 // Any other provider with neither is refused unless the machine profile gives it a run limit.
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -382,6 +382,32 @@ function goEnd({ account, ledger, before, entry, label, result, now }) {
   return { quota, line: goLine(account, goUse(readLedger(ledger), account, before.limit, now)) };
 }
 
+// A Go run whose allowance was never recorded holds its model's runs for 30 days, since what it spent
+// is unknown. Settling it states the dollars it counted: from the OpenCode console, or an upper bound,
+// Go's usage meter's monthly percent of the allowance times the model's monthly limit, which counts all
+// use of the plan this period, the run's included. The settled line is appended, so it stands as the
+// run's last, and keeps the dollars, the reason given and why the run was unknown.
+//   node bench-quota.mjs settle <run id, or a part of it naming one unsettled Go run> <usd> [why...]
+//   -> { entry } | { why }
+export function settleGo({ ledger = ledgerPath(), run, usd: dollars, why = '', now = Date.now() }) {
+  const n = Number(dollars);
+  if (String(dollars ?? '').trim() === '' || !Number.isFinite(n) || n < 0) return { why: `${JSON.stringify(dollars ?? null)} is not a finite non-negative number of dollars` };
+  const open = readLedger(ledger).filter((e) => String(e.account).startsWith(`${GO}:`) && !Number.isFinite(e.allowance));
+  const exact = open.filter((e) => e.id === run);
+  const hits = exact.length ? exact : open.filter((e) => run && e.id.includes(run));
+  if (hits.length !== 1) {
+    const which = hits.length ? `${hits.length} unsettled OpenCode Go runs match` : 'no unsettled OpenCode Go run matches';
+    return { why: `${which} ${JSON.stringify(run ?? '')}${open.length ? `; unsettled: ${open.map((e) => e.id).join(', ')}` : ''}` };
+  }
+  const { why: was, ...e } = hits[0];
+  if (!(e.limit > 0)) return { why: `run ${e.id} has no monthly limit recorded, so its share cannot be counted` };
+  const share = Object.fromEntries(GO_WINDOWS.map((w) => [w.name, round1((n / (e.limit * w.share)) * 100)]));
+  const at = new Date(now).toISOString();
+  const entry = { ...e, ended: e.ended ?? at, allowance: n, points: share, settled: { at, why: String(why || 'settled by hand'), was: was ?? 'it never finished' } };
+  record(entry, ledger);
+  return { entry };
+}
+
 // ---- a provider with no meter and no ledger: a run limit, or no run --------------------------------
 // The machine profile's Sizing row `bench-run-limit-<provider>` is the most runs the bench may start on
 // that provider in a rolling week. Unset, an arm on it is refused rather than run unmetered.
@@ -403,4 +429,15 @@ function limitStart({ account, ledger, id, fields, now }) {
   const entry = { id, account: account.key, name: account.name, ...fields, limit, at: new Date(now).toISOString() };
   record(entry, ledger);
   return { line, before: null, entry };
+}
+
+const isMain = (() => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+})();
+if (isMain) {
+  const [cmd, run, dollars, ...why] = process.argv.slice(2);
+  if (cmd !== 'settle') { console.error('usage: node bench-quota.mjs settle <run id> <usd> [why...]'); process.exit(2); }
+  const r = settleGo({ run, usd: dollars, why: why.join(' ') });
+  if (r.why) { console.error(`not settled: ${r.why}`); process.exit(1); }
+  console.log(`settled ${r.entry.id}: $${r.entry.allowance} counted against ${r.entry.name} (${GO_WINDOWS.map((w) => `${w.name} ${r.entry.points[w.name]}%`).join(', ')})`);
 }

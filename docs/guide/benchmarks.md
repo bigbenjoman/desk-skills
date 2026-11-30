@@ -76,8 +76,9 @@ for once per computer and stores with `desk-env machine set`, which starts a pro
 start.
 
 An arm on OpenCode Go (model `opencode-go/<model>`) has no meter to read: each Go response
-reports only `opencode.allowance`, the dollars that request counted against the model's monthly
-limit. So the guard adds up the allowance the bench's own runs on that model recorded over rolling
+reports `usage.opencode.allowance`, the dollars that request counted against the model's monthly
+limit (in a stream, on the `message_delta` event that carries the final usage; an `opencode` beside
+`usage` is still read as a fallback). So the guard adds up the allowance the bench's own runs on that model recorded over rolling
 windows of 5 hours, 7 days and 30 days. It measures each window against the model's monthly limit in
 the plan table (below; `--plans <file>`, default `<out>/plans.json`), read from the longest `usd`
 window on the row serving the model. The 5-hour window is 20% of that limit, the week 50% and the
@@ -87,7 +88,12 @@ for Go says it counts the bench's own use only, since use of the plan outside th
 to it. The bench stops before the next run on that model, naming the model and the reason, when a
 response's allowance is missing, is not a finite non-negative number or has a shape it does not know,
 or when no plan table row gives the model a monthly limit. A run whose allowance was never recorded
-holds that model's runs until the run is 30 days old. An arm on any other `<provider>/<model>` has no
+holds that model's runs until the run is 30 days old, or until it is settled with
+`node bench-quota.mjs settle <run id, or a unique part of it> <usd> [why]`, which appends the run's
+line with those dollars as its allowance and the reason given. State what the run counted, from the
+OpenCode console, or an upper bound: the monthly `percent` from Go's usage meter
+(`GET https://opencode.ai/inference/go/v1/usage`) times the model's monthly limit, which counts all
+use of the plan this period, the run's included. Never delete the run's line by hand. An arm on any other `<provider>/<model>` has no
 meter and no ledger, so it is refused unless the machine profile gives that provider a run limit,
 the most runs a week the bench may start on it: `desk-env machine set bench-run-limit-<provider>=<runs>`.
 Either kind of arm also needs a runner that sends its runs to that provider, and a Go one that records
@@ -115,7 +121,7 @@ settings deny the key file and its folder to every tool, by absolute path and by
 fresh empty folder, checked again just before it starts, so the run cannot bill a Claude login. Its
 tokens come from the session's own log. Its USD figure is claude's pricing at Anthropic's rates, so it
 is kept as `claude_priced_usd`, its `cost` is null, and it spends none of `--total-budget-usd`. On
-OpenCode Go, the proxy also records each response's `opencode.allowance` for the guard.
+OpenCode Go, the proxy also records each response's `usage.opencode.allowance` for the guard.
 
 **`bench-build.mjs`** writes that task set from merged PRs. For each one it records the base and
 merge commits and the ticket its title or branch names. It keeps the ticket's key, size, summary and
