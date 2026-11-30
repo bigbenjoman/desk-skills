@@ -361,6 +361,12 @@ import {
   readState as readCapState,
 } from './worker-cap.mjs';
 import {
+  newRows,
+  optIn,
+  readSeen,
+  withValues,
+} from './whats-new.mjs';
+import {
   execFileSync,
   spawn,
 } from 'node:child_process';
@@ -3405,6 +3411,42 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
   return { head, rows, foot: blocks.flatMap((b) => ['', ...b]), following, drop: d };
 }
 
+// ---- What's new ------------------------------------------------------------------------------
+// The behaviour settings shipped since the view was last opened (whats-new.mjs), as a table of SETTING,
+// WHAT IT DOES, SHIPPED and HERE, on or off on this computer. `list` is withValues' rows, `since` the
+// day the view was opened before, null the first time. With no `width` (plain text), WHAT IT DOES is
+// never cut.
+const W_NAME = 22, W_SHIPPED = 12, W_HERE = 4;
+const whatW = (list, width) => (width == null ? Math.max(14, ...list.map((r) => r.what.length + 2)) : Math.max(14, width - 2 - W_NAME - W_SHIPPED - W_HERE));
+export function whatsNewParts(list, { width = null, since = null } = {}) {
+  const foot = ['', dim('  desk-env diff lists every setting whose value here differs from its default.')];
+  if (!list.length) return { head: [dim(since ? `Nothing new since you last looked, on ${since}.` : 'desk has no behaviour settings yet.'), ''], rows: [], foot };
+  const ww = whatW(list, width);
+  const row = (r) => {
+    const segs = [['  ', null], ...fitCell([[cut(r.name, W_NAME - 1), null]], W_NAME), ...fitCell([[cut(r.what, ww - 1), null]], ww),
+      ...fitCell([[r.shipped, GREY]], W_SHIPPED), ...fitCell([[r.value, r.value === 'on' ? GOOD : GREY]], W_HERE)];
+    return { id: `setting ${r.name}`, segs: segs.filter(([s]) => s), line: segText(segs), setting: r };
+  };
+  const head = [segLine([[since ? `Behaviour settings shipped since you last looked, on ${since}.` : 'Every behaviour setting desk has. Each is off unless you turn it on.', null]]), ''];
+  return { head, rows: [bold(`  ${pad('SETTING', W_NAME)}${pad('WHAT IT DOES', ww)}${pad('SHIPPED', W_SHIPPED)}HERE`), ...list.map(row)], foot };
+}
+
+// `desk-q whats-new`: the view's table under a What's new heading, as /desk-update shows it, leaving
+// the view's own record alone. `desk-q whats-new on <setting>` turns one on. -> { code, text }
+export function whatsNewCommand(args) {
+  const words = args.filter((a) => a !== '--plain');
+  if (!words.length) {
+    const s = readSeen();
+    const p = whatsNewParts(withValues(newRows(s)), { since: s.opened });
+    return { code: 0, text: ["What's new", '', ...[...p.head, ...p.rows, ...p.foot].map(textOf)].join('\n').replace(/\n+$/, '') };
+  }
+  if (words[0] === 'on' && words.length === 2) {
+    const r = optIn(words[1]);
+    return { code: r.ok ? 0 : 1, text: r.said };
+  }
+  return { code: 2, text: 'usage: desk-q whats-new [--plain] | desk-q whats-new on <setting>' };
+}
+
 // With accounts pinned, the lines under the key: that desk's sign-ins are its own, the selected
 // Claude row's folder, and ~/.claude's account when no row is pinned to it, which a adds: removed, and
 // when, where the file's Removed table names ~/.claude.
@@ -5436,7 +5478,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
     + '       desk-q <repo> up|down|top|bottom <KEY> | desk-q <repo> move <KEY> <n> | desk-q <repo> workers <n>\n'
     + '       desk-q <repo> supervisor [on|off] | desk-q levers [--plain] | desk-q rollback <commit> | desk-q rollback --unpin\n'
     + '       desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]\n'
-    + '       desk-q audit [<repo>]';
+    + '       desk-q audit [<repo>] | desk-q whats-new [--plain] | desk-q whats-new on <setting>';
   checkFlags(argv);
   const word = scopeWord(argv);
   const repos = loadOrRefuse(now, word);
@@ -5598,7 +5640,7 @@ function jsonCommand(repos, argv, now, costWith = startRefresh) {
 // The views every place but a ticket has, in the order Tab and the number keys take them. An epic
 // has every one but Epics, Costs and Usage, and a name whose repo isn't set up here has only Costs.
 // Usage is this computer's, the same on every place that has it.
-export const VIEWS = [['queue', 'Queue'], ['timeline', 'Timeline'], ['days', 'By day'], ['epics', 'Epics'], ['costs', 'Costs'], ['usage', 'Usage']];
+export const VIEWS = [['queue', 'Queue'], ['timeline', 'Timeline'], ['days', 'By day'], ['epics', 'Epics'], ['costs', 'Costs'], ['usage', 'Usage'], ['whatsnew', "What's new"]];
 
 // ---- desk-q audit ------------------------------------------------------------------------------
 // What desk-q-audit.mjs's checks read for one place (a repo, or one of its batches): every view it
@@ -5640,6 +5682,7 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
   for (const [view, parts] of [['timeline', timelineParts], ['days', daysParts], ['epics', epicsParts]]) text(view, () => parts(repos, place.id, { now, width, pinUsage: true }));
   text('costs', () => costsParts(repos, { now, width, pinUsage: true }));
   text('usage', () => usageParts(repos, { now, width }));
+  text('whatsnew', () => { const s = readSeen(); return whatsNewParts(withValues(newRows(s)), { width, since: s.opened }); });
   json('home', () => homeJson(repos, { now }));
   const repoJ = json('repo', () => repoJson(repos, place, { now }));
   json('usage', () => usageViewJson(repos, { now }));

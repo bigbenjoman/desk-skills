@@ -1,0 +1,218 @@
+// Graduation: a new behaviour setting of the registry (behaviours.mjs, `isNew: true`, default off) that
+// has read on for GRADUATE_DAYS on an early machine, with no `serious` desk-skills issue whose body names
+// it, gets a pull request flipping its default to on. The PR carries the `behaviour-change` label and a
+// CHANGELOG.md line, as the behaviour-change check wants, and its body names the evidence. A machine or
+// repo that set the setting where it lives keeps that value: only the unset default moves.
+//
+// Each early machine records, in <desk home>/behaviour-on.json, the day each new setting first read on
+// there and the day it last did:
+//   { "host": "<hostname>", "settings": { "<setting>": { "since": "YYYY-MM-DD", "last": "YYYY-MM-DD" } } }
+// A setting read off, or a machine off the early channel, loses its entry. /desk-update runs `check` on
+// the machine, which records first.
+//
+//   node graduation.mjs record                        record what each new setting reads here today
+//   node graduation.mjs check --repo <owner/name> [--json]
+//                                                     record, then list each setting due (GRADUATE) and
+//                                                     each one on here but not yet due (HELD); exit 3
+//                                                     when the serious issues cannot be read
+//   node graduation.mjs open <setting> --root <desk-skills checkout> --repo <owner/name> [--dry-run]
+//                                                     the flip committed on feat/graduate-<setting>, cut
+//                                                     from origin/main in a worktree of its own; then,
+//                                                     without --dry-run, pushed and opened as a PR
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { BEHAVIOURS, registryProblems } from './behaviours.mjs';
+import { CHANGELOG_PATH, LABEL, REGISTRY_PATH, rowsOf } from './behaviour-change.mjs';
+import { deskHome, machineBehaviour, releaseChannel } from './desk-env.mjs';
+import { writeJsonAtomic } from './dir-lock.mjs';
+import { localDay } from './machine.mjs';
+
+export const GRADUATE_DAYS = 7;
+export const SERIOUS = 'serious';
+export const onRecordFile = () => join(deskHome(), 'behaviour-on.json');
+
+export function readRecord(file = onRecordFile()) {
+  let j = null;
+  try { j = JSON.parse(readFileSync(file, 'utf8')); } catch { /* none yet */ }
+  return { host: typeof j?.host === 'string' ? j.host : null, settings: j?.settings && typeof j.settings === 'object' ? j.settings : {} };
+}
+
+// The record after today's reading. `values` maps each new setting to what it reads here; only an early
+// machine keeps entries. -> record
+export function observe(record, values, { channel, day, host }) {
+  if (channel !== 'early') return { host, settings: {} };
+  const settings = {};
+  for (const [name, value] of Object.entries(values)) {
+    if (value !== 'on') continue;
+    const was = record.settings?.[name];
+    settings[name] = { since: was?.since ?? day, last: day };
+  }
+  return { host, settings };
+}
+
+// Whole days from one YYYY-MM-DD to another.
+export const daysBetween = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
+
+// The serious issues whose body names `name` as a whole word (a hyphen joins words, so job-tokens does
+// not name tokens). `issues` as gh issue list --json number,body,labels,url gives them.
+export function seriousNaming(issues, name) {
+  const named = new RegExp(`(^|[^A-Za-z0-9-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^A-Za-z0-9-])`);
+  return issues.filter((i) => (i.labels ?? []).some((l) => (l?.name ?? l) === SERIOUS) && named.test(String(i.body ?? '')));
+}
+
+// Which new settings are due: on here since GRADUATE_DAYS or more ago and still on today, with no serious
+// issue naming them. -> { due: [{ name, since, days, row }], held: [{ name, why }] }
+export function graduation(record, issues, { day, rows = BEHAVIOURS } = {}) {
+  const due = [], held = [];
+  for (const row of rows.filter((r) => r.isNew && r.default === 'off')) {
+    const e = record.settings?.[row.name];
+    if (!e) continue;
+    const days = daysBetween(e.since, day);
+    const serious = seriousNaming(issues, row.name);
+    if (e.last !== day) held.push({ name: row.name, why: `not read on today (last on ${e.last})` });
+    else if (serious.length) held.push({ name: row.name, why: `serious ${serious.length === 1 ? 'issue' : 'issues'} ${serious.map((i) => `#${i.number}`).join(', ')} ${serious.length === 1 ? 'names' : 'name'} it` });
+    else if (days < GRADUATE_DAYS) held.push({ name: row.name, why: `on for ${days} of ${GRADUATE_DAYS} days, since ${e.since}` });
+    else due.push({ name: row.name, since: e.since, days, row });
+  }
+  return { due, held };
+}
+
+// The registry's text with `name`'s row on by default and no longer new. Throws where the row is not a
+// new one written as the registry writes its rows.
+export function flipRegistry(text, name) {
+  const at = text.indexOf(`{ name: '${name}',`);
+  if (at < 0) throw new Error(`${REGISTRY_PATH} has no row named ${name}`);
+  const end = text.indexOf('}', at);
+  const row = text.slice(at, end);
+  if (!row.includes("default: 'off'") || !row.includes('isNew: true')) throw new Error(`${name} is not a new setting that ships off in ${REGISTRY_PATH}`);
+  return text.slice(0, at) + row.replace("default: 'off'", "default: 'on'").replace('isNew: true', 'isNew: false') + text.slice(end);
+}
+
+export const changelogLine = (row, day) => `- ${day} \`${row.name}\`: now on by default, after ${GRADUATE_DAYS} days on an early machine; ${row.what}. A machine or repo that sets it off keeps it off.`;
+// CHANGELOG.md with `line` as its newest entry: above the first entry, else at the end.
+export function addChangelog(text, line) {
+  const lines = String(text ?? '').replace(/\n+$/, '').split('\n');
+  const i = lines.findIndex((l) => /^\s*[-*]\s+\S/.test(l));
+  if (i < 0) return `${lines.join('\n')}\n\n${line}\n`;
+  return `${[...lines.slice(0, i), line, ...lines.slice(i)].join('\n')}\n`;
+}
+
+export const branchFor = (name) => `feat/graduate-${name}`;
+export const prTitle = (name) => `feat(behaviours): ${name} on by default`;
+export function prBody(c, { host, repo, day }) {
+  return [
+    `Graduates \`${c.name}\` from opt-in to on by default: ${c.row.what}.`,
+    '',
+    '## Evidence',
+    '',
+    `- On since ${c.since} (${c.days} days, ${GRADUATE_DAYS} needed) on ${host ?? 'this machine'}, an early-channel machine, and still on on ${day} (\`<desk home>/behaviour-on.json\`).`,
+    `- No issue labelled \`${SERIOUS}\` in ${repo}, open or closed, names \`${c.name}\` in its body.`,
+    '',
+    '## What changes',
+    '',
+    `- \`${REGISTRY_PATH}\`: \`${c.name}\` reads \`default: 'on'\` and \`isNew: false\`.`,
+    `- \`${CHANGELOG_PATH}\`: one line for it.`,
+    '- A machine or repo that set it where it lives keeps that value, so one that pinned it off stays off. A stable machine that left it unset reads on from its next update.',
+  ].join('\n');
+}
+
+const git = (root, args, opts = {}) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts });
+
+// The flip as a branch of `root`, made in a temporary worktree from origin/<base>; pushed and opened as a
+// PR unless `dryRun`. -> { code, lines }
+export async function openFlip(name, { root, repo, base = 'main', dryRun = false, day = localDay(), record = readRecord(), issues = [], gh = 'gh' }) {
+  const out = [];
+  if (git(root, ['status', '--porcelain']).trim()) return { code: 1, lines: [`${root} has uncommitted changes: commit or set them aside first. Nothing made.`] };
+  git(root, ['fetch', '-q', 'origin']);
+  const branch = branchFor(name);
+  const local = (() => { try { git(root, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`]); return true; } catch { return false; } })();
+  const remote = git(root, ['ls-remote', '--heads', 'origin', branch]).trim() !== '';
+  if (local || remote) return { code: 1, lines: [`${branch} already exists${local ? ' here' : ''}${local && remote ? ' and' : ''}${remote ? ' on origin' : ''}: its PR is the one to merge. Nothing made.`] };
+  const text = git(root, ['show', `origin/${base}:${REGISTRY_PATH}`]);
+  const now = await rowsOf(text);
+  const c = graduation(record, issues, { day, rows: now }).due.find((d) => d.name === name);
+  if (!c) return { code: 1, lines: [`${name} is not due on origin/${base}: graduation.mjs check lists what is. Nothing made.`] };
+  const flipped = flipRegistry(text, name);
+  const after = await rowsOf(flipped);
+  const row = after.find((r) => r.name === name);
+  const bad = registryProblems(after);
+  if (row?.default !== 'on' || row?.isNew !== false || bad.length) return { code: 1, lines: [`the flipped registry does not read: ${bad.join('; ') || `${name} reads default ${row?.default}, isNew ${row?.isNew}`}. Nothing made.`] };
+  const tmp = mkdtempSync(join(tmpdir(), 'desk-graduate-'));
+  try {
+    git(root, ['worktree', 'add', '-q', '-b', branch, tmp, `origin/${base}`]);
+    writeFileSync(join(tmp, REGISTRY_PATH), flipped);
+    const log = join(tmp, CHANGELOG_PATH);
+    writeFileSync(log, addChangelog(existsSync(log) ? readFileSync(log, 'utf8') : '# Changelog\n', changelogLine(c.row, day)));
+    git(tmp, ['add', REGISTRY_PATH, CHANGELOG_PATH]);
+    git(tmp, ['commit', '-q', '-m', prTitle(name)]);
+    out.push(`committed ${prTitle(name)} on ${branch}`);
+  } finally {
+    try { git(root, ['worktree', 'remove', '--force', tmp]); } catch { rmSync(tmp, { recursive: true, force: true }); }
+  }
+  const body = prBody(c, { host: record.host, repo, day });
+  if (dryRun) return { code: 0, lines: [...out, `not pushed (--dry-run). The PR body would be:`, '', body] };
+  git(root, ['push', '-q', '-u', 'origin', branch]);
+  out.push(`pushed ${branch}`);
+  const url = execFileSync(gh, ['pr', 'create', '--repo', repo, '--base', base, '--head', branch, '--title', prTitle(name), '--label', LABEL, '--body', body],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  out.push(`opened ${url}`);
+  return { code: 0, lines: out };
+}
+
+// The serious issues of `repo`, open and closed, or { error }.
+export function seriousIssues(repo, gh = 'gh') {
+  try {
+    return { issues: JSON.parse(execFileSync(gh, ['issue', 'list', '--repo', repo, '--label', SERIOUS, '--state', 'all', '--limit', '1000', '--json', 'number,body,labels,url'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) };
+  } catch (e) { return { error: String(e.stderr || e.message).trim().split('\n').at(-1) }; }
+}
+
+// Today's reading of every new setting on this machine, written to the record. -> record
+export function recordToday({ file = onRecordFile(), day = localDay() } = {}) {
+  const values = Object.fromEntries(BEHAVIOURS.filter((r) => r.isNew).map((r) => [r.name, machineBehaviour(r.name).value]));
+  const next = observe(readRecord(file), values, { channel: releaseChannel().channel, day, host: hostname() });
+  writeJsonAtomic(file, next);
+  return next;
+}
+
+const isMain = (() => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+})();
+if (isMain) {
+  const argv = process.argv.slice(2);
+  const usage = () => { console.error('usage: graduation.mjs record | check --repo <owner/name> [--json] | open <setting> --root <checkout> --repo <owner/name> [--dry-run]'); process.exit(2); };
+  const flag = (f) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] ?? null : null; };
+  const day = localDay();
+  const [cmd, name] = argv;
+  if (cmd === 'record') {
+    const r = recordToday({ day });
+    const n = Object.keys(r.settings).length;
+    console.log(releaseChannel().channel !== 'early' ? 'this computer is not on the early channel, so it records nothing for graduation'
+      : `${n} new setting${n === 1 ? '' : 's'} on here: ${Object.keys(r.settings).join(', ') || 'none'}`);
+  } else if (cmd === 'check') {
+    const repo = flag('--repo');
+    if (!repo) usage();
+    const record = recordToday({ day });
+    const channel = releaseChannel().channel;
+    const s = seriousIssues(repo);
+    if (s.error) { console.error(`the serious issues of ${repo} could not be read (${s.error}), so nothing is listed as due`); process.exit(3); }
+    const g = graduation(record, s.issues, { day });
+    if (argv.includes('--json')) console.log(JSON.stringify({ channel, host: record.host, day, due: g.due.map(({ row, ...d }) => d), held: g.held }, null, 2));
+    else if (channel !== 'early') console.log('this computer is not on the early channel, so nothing graduates from it');
+    else if (!g.due.length && !g.held.length) console.log('no new setting is on here, so nothing graduates from this computer');
+    else for (const l of [...g.due.map((d) => `GRADUATE  ${d.name}  on since ${d.since} (${d.days} days) on ${record.host}; no serious issue names it`), ...g.held.map((h) => `HELD      ${h.name}  ${h.why}`)]) console.log(l);
+  } else if (cmd === 'open' && name && !name.startsWith('--')) {
+    const root = flag('--root'), repo = flag('--repo');
+    if (!root || !repo) usage();
+    const s = seriousIssues(repo);
+    if (s.error) { console.error(`the serious issues of ${repo} could not be read (${s.error}), so nothing is made`); process.exit(3); }
+    try {
+      const r = await openFlip(name, { root, repo, dryRun: argv.includes('--dry-run'), day, record: recordToday({ day }), issues: s.issues });
+      (r.code ? console.error : console.log)(r.lines.join('\n'));
+      process.exit(r.code);
+    } catch (e) { console.error(`graduation: ${String(e.stderr || e.message).trim()}`); process.exit(1); }
+  } else usage();
+}
