@@ -266,14 +266,15 @@ if [ "$name" = light ] && [ "$(node "$here/job-token.mjs" lever 2>/dev/null)" = 
   token="$(node "$here/job-token.mjs" take --pid "$$" --worktree "$(pwd -P)" --as with-lock.sh ${timeout:+--timeout "$timeout"} -- "$*" </dev/null)"
   case $? in
     0) if [ -n "$token" ]; then
-         export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$((SECONDS - t0))" DESK_RUN_POOL=job
+         export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$((SECONDS - t0))"
          # Given back before run.sh's suites ask for theirs. A release that fails leaves it held by this
          # pid, run.sh once it execs, where a suite could wait on it until run.sh ends: so run.sh then
-         # takes none, and runs in the light slot below, as with the row off.
+         # takes none, and runs in the light slot below, as with the row off. Its record is in the job
+         # pool only on the paths that run on job tokens.
          watch_caller
-         [ -n "$per_suite" ] && node "$here/job-token.mjs" release "$token" --pid "$$" >/dev/null </dev/null && run_cmd "$@"
+         [ -n "$per_suite" ] && node "$here/job-token.mjs" release "$token" --pid "$$" >/dev/null </dev/null && { export DESK_RUN_POOL=job; run_cmd "$@"; }
          export TEST_JOB_TOKENS=held
-         [ -n "$per_suite" ] || run_cmd "$@"
+         [ -n "$per_suite" ] || { export DESK_RUN_POOL=job; run_cmd "$@"; }
        fi ;;
     # The line every lock's give-up prints, which the pre-push hook reads as the box being busy.
     75) echo "with-lock.sh: gave up waiting for the $name lock after ${timeout}s (no job token came free)" >&2; exit 75 ;;
@@ -560,6 +561,7 @@ held
 # Run the command as a child (explicit <&0: a background job would otherwise get /dev/null) and
 # record its pid beside ours, so the lock counts as held while either is alive — a SIGKILLed wrapper
 # must not free the lock under a suite that is still running.
+[ -z "$lane" ] || export DESK_RUN_POOL="$lane"
 ${measure[@]+"${measure[@]}"} "$@" <&0 &
 child=$!
 echo "$$ $child" > "$ldir/pid"

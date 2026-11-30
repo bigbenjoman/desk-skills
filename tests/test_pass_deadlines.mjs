@@ -387,7 +387,7 @@ t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
   t('AC4 and the line is said once', pass([k], 140, { testRuns: [queued('41-1', 5), holder] }).waits.length, 0);
   const lightWait = (holderPool) => waitsOf(running('K'), at(10), null, null, [queued('41-1', 5, { cls: 'light', pool: 'light' }),
     runningRec('8-1', 0, { ticket: 'E', worktree: '/w/E', pid: 8, cls: 'light', pool: holderPool })]).lock_wait.holders;
-  t('AC4 a run in another pool of its class (the express lane, a job token) is not named as holding its lock', [lightWait('light'), lightWait('express'), lightWait('job')], [['E (light, pid 8)'], [], []]);
+  t('AC4 a run in another pool of its class (the express lane, a job token) is not named as holding its lock', j([lightWait('light'), lightWait('express'), lightWait('job')]), j([['E (light, pid 8)'], [], []]));
   t('AC4 with no run record holding the lock, the line says so', /held by no run with a run record/.test(pass([running('L')], 130, { testRuns: [queued('5-1', 5, { ticket: 'L' })] }).waits[0]), true);
 
   const granted = pass([k], 141, { testRuns: [runningRec('41-1', 141), holder] });

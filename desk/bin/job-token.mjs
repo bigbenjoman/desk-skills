@@ -42,6 +42,7 @@ function take(pid, worktree, suite, { timeout = Infinity, as = 'run.sh', report 
   const record = as === 'with-lock.sh';
   let waited = false;
   const t0 = Date.now();
+  const endWait = () => { if (record && waited) TR.gaveUp({ cls: 'light', pid, secs: Math.round((Date.now() - t0) / 1000) }); };
   try {
     const p = poolOf('slot', 'job', capacities(E));
     const r = acquire({ kind: 'slot', key: 'job', units: 1, ttl: TTL_S, label: `job ${suite} in ${tilde(worktree)}`, pid, wait: timeout,
@@ -54,14 +55,16 @@ function take(pid, worktree, suite, { timeout = Infinity, as = 'run.sh', report 
       },
     });
     if (r.lease) console.log(r.lease.id);
+    // A wait that ends with no token is closed: the wrapper gives up, or waits for a light slot afresh.
+    if (r.code !== EXIT_OK) endWait();
     // A timeout of 0 is one try, which the broker calls refused rather than given up.
     if (r.code === EXIT_GAVE_UP || r.code === EXIT_REFUSED) {
-      if (record && waited) TR.gaveUp({ cls: 'light', pid, secs: Math.round((Date.now() - t0) / 1000) });
       say(`${suite} gave up waiting for ${p.one} after ${timeout}s`);
       return EXIT_GAVE_UP;
     }
     return r.code;
   } catch (e) {
+    endWait();
     if (e instanceof LeaseStoreError) { say(`leases were unreadable (${e.message}), so ${suite} runs without a job token`); return EXIT_UNREADABLE; }
     say(`the lease broker failed (${e.message}), so ${suite} runs without a job token`);
     return 1;
