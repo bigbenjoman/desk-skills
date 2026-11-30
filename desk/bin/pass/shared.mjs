@@ -126,7 +126,16 @@ export const UPLOAD_STEP = "put the screenshots desk's upload crashed on into #"
 // The follow-on steps desk made itself (link and upload steps): a worker's own steps are added to them,
 // never in place of them, and they are not the worker declaring steps of its own.
 export const deskStep = (s) => [LINK_STEP, UPLOAD_STEP].some((p) => String(s?.step ?? '').startsWith(p));
-export const deskSteps = (steps) => (Array.isArray(steps) ? steps : []).filter(deskStep);
+// The PR an upload step names, or null for any other step.
+export const uploadPr = (s) => {
+  const step = String(s?.step ?? '');
+  const m = step.startsWith(UPLOAD_STEP) ? /^\d+/.exec(step.slice(UPLOAD_STEP.length)) : null;
+  return m ? Number(m[0]) : null;
+};
+// An upload step for a PR other than `pr` (one closed unmerged, its ticket since finished on another).
+export const staleUpload = (s, pr) => pr != null && uploadPr(s) != null && uploadPr(s) !== Number(pr);
+// Desk's own steps, less any upload step for a PR other than `pr` where it is given.
+export const deskSteps = (steps, pr = null) => (Array.isArray(steps) ? steps : []).filter((s) => deskStep(s) && !staleUpload(s, pr));
 // A park's own words, kept as the one follow-on step a merge-only park leaves for after its merge, after
 // any steps desk made in an earlier round (`had`, the ticket's follow_on).
 export const parkFollowOn = (park, had) => `follow_on=${JSON.stringify([...deskSteps(had), { step: park.trim().slice(0, FOLLOW_ON_MAX), row: null }])}`;

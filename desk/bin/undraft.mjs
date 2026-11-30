@@ -971,7 +971,10 @@ export function undraftCall(t, pr, cfg) {
   // Cells a crashed upload left on a PR that changes no UI go with it out of draft (cellCall `past`):
   // `past` carries them, on the ready call and the person's alike, for the pass to keep as a follow-on step.
   const past = shots ? { past: { why: shots.why, action: shots.action, log: shots.crashed.log } } : {};
-  if (skipped) return person(SKIPPED_ON_DRAFT, `undraft #${n}`);
+  // Worded apart from cellCall's crash text (UPLOAD_CRASHED) and with no "screenshot": needs-you reads
+  // those as a draft waiting on its cells, and this one waits only on the person's undraft.
+  const cells = shots ? `; the cells desk's upload could not put in (its output is saved in ${shots.crashed.log}) are a follow-on step for after it merges` : '';
+  if (skipped) return { ...person(`${SKIPPED_ON_DRAFT}${cells}`, `undraft #${n}`), ...past };
   const read = plain ? v.verdict : verdict;
   if (cfg.perm === 'yes') return withCarried({ call: 'ready', why: null, note: null, verdict: read, ...past });
   if (cfg.perm === 'ask' && cfg.approved) {
@@ -979,6 +982,5 @@ export function undraftCall(t, pr, cfg) {
   }
   const state = waived ? `clean, red only on §4 Known flaky checks the merge driver waives (${[...new Set(codeRed.map((f) => f.name))].join(', ')})`
     : red ? `clean, red only on §4 State checks (${stateRed.join(', ')})` : 'clean and green';
-  const cells = shots ? `; ${shots.why}, so ${noCellsLeft(n)} once it merges` : '';
   return withCarried({ ...person(`it is ${state}, and config §3 ${cfg.permKey} is "${cfg.perm}"${cfg.perm === 'ask' ? ' with no batch approval' : ''}${cells}`, `undraft #${n}`), ...past });
 }

@@ -37,13 +37,12 @@
 //   note {line}                        a batch-notes line
 //   undraft-error {line}               a gh pr ready that failed, for the pass record
 //   evidence-failures {items}          settle the drafts whose evidence run failed, together
-//   health-push {push}                 a { key, text } for the pass's pushes, sent once per key
 import { undraftCall, undraftComment, personHold, repairSaid, verdictReadAt } from '../undraft.mjs';
 import { reviewFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, prInConflict, treeConflicting } from '../fix-tries.mjs';
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { dragCells, dragFiles } from '../evidence.mjs';
 import { FOLLOW_ON_MAX } from '../harvest.mjs';
-import { set, say, cloudHead, verdictHandle, UPLOAD_STEP } from './shared.mjs';
+import { set, say, cloudHead, verdictHandle, UPLOAD_STEP, uploadPr } from './shared.mjs';
 
 const out = (line) => ({ type: 'out', line });
 const waiting = (line) => say(null, 'waiting', line);
@@ -310,7 +309,7 @@ export function* decideUndraft(snap) {
       yield waiting(`${t.key}: DRAFT — PR #${n} stays draft: ${c.why}${carried}. ${cap(c.action)}`);
       // Left to the person to undraft (§3 pr-ready not yes): the step and the push are kept now, as they
       // would be had desk undrafted it, since the person is told the cells are for after the merge.
-      if (c.past && !snap.dry) yield* crashedPast(t, n, c.past, snap.repo, false);
+      if (c.past && !snap.dry) yield* crashedPast(t, n, c.past, false);
     }
     else if (snap.dry) yield out(`undraft (dry run): would mark PR #${n} (${t.key}) ready at ${String(head).slice(0, 12)}${carried}`);
     else {
@@ -322,7 +321,7 @@ export function* decideUndraft(snap) {
         // Said here, the merge driver need not say the carry again at this head.
         else if (c.range) yield { type: 'carried', key: t.key, pr: n, head };
         if (c.note) yield { type: 'note', line: c.note };
-        if (c.past) yield* crashedPast(t, n, c.past, snap.repo, true);
+        if (c.past) yield* crashedPast(t, n, c.past, true);
       } else {
         const why = lastLine(r.out);
         yield { type: 'undraft-error', line: `${t.key}: gh pr ready ${n} failed: ${why}` };
@@ -338,18 +337,28 @@ export function* decideUndraft(snap) {
 
 // A PR that changes no UI left draft with the cells its upload crashed on every try (undraftCall
 // `past`): putting them in is kept as a follow-on step under §3 pr-edit, which needs-you lists once it
-// merges, and the crash is told once for the machine as `health:upload`, since the uploader is desk's
-// and not the PR's. `left` is whether desk undrafted it (else the person is asked to). The push is sent
-// once, with the step: a draft the person has not undrafted yet comes back every pass.
-export const UPLOAD_HEALTH_KEY = 'health:upload';
-function* crashedPast(t, n, past, repo, left) {
+// merges. `left` is whether desk undrafted it (else the person is asked to). Kept once: a draft the
+// person has not undrafted yet comes back every pass.
+function* crashedPast(t, n, past, left) {
   const step = { step: `${UPLOAD_STEP}${n}'s body: ${past.action}`.slice(0, FOLLOW_ON_MAX), row: 'pr-edit' };
-  const have = Array.isArray(t.follow_on) ? t.follow_on : [];
-  if (have.some((h) => h?.step === step.step)) return;
+  const all = Array.isArray(t.follow_on) ? t.follow_on : [];
+  if (all.some((h) => h?.step === step.step)) return;
+  // Steps a settled list (follow_on_done) holds were run: only the new one is left to do, as pr-status keeps it.
+  const have = t.follow_on_done ? [] : all;
   yield set(t.key, `follow_on=${JSON.stringify([...have, step])}`, ...(t.follow_on_done ? ['follow_on_done=null'] : []));
   const how = left ? 'it left draft without them' : 'it may leave draft without them';
   yield out(`undraft: PR #${n} (${t.key}) changes no UI, so ${how} (the screenshots desk's upload crashed on: ${past.why}); putting them in is a follow-on step for after it merges`);
-  yield { type: 'health-push', push: { key: UPLOAD_HEALTH_KEY, text: `desk: the screenshot upload crashed on every try for PR #${n} (${t.key}) in ${repo}, which changes no UI, so ${how} and putting them in is a step for after it merges. Its output is saved in ${past.log}` } };
+}
+
+// The crash is told for the machine as one `health:upload` push, since the uploader is desk's and not
+// the PR's, raised every pass while any ticket holds an upload step not yet run: the supervisor sends a
+// key once while it stays raised, and again after a notification that failed.
+export const UPLOAD_HEALTH_KEY = 'health:upload';
+export function uploadPush(tickets, repo) {
+  const held = Object.values(tickets ?? {}).filter((t) => !t?.follow_on_done && Array.isArray(t?.follow_on))
+    .flatMap((t) => t.follow_on.map(uploadPr).filter((n) => n != null).map((n) => `PR #${n} (${t.key})`));
+  if (!held.length) return [];
+  return [{ key: UPLOAD_HEALTH_KEY, text: `desk: the screenshot upload crashed on every try for ${held.join(', ')} in ${repo}, which change${held.length === 1 ? 's' : ''} no UI, so ${held.length === 1 ? 'it leaves' : 'they leave'} draft without them and putting them in is a follow-on step for after the merge. desk-needs-you lists it, with the command and the upload's saved output` }];
 }
 
 // ---- person undraft release ------------------------------------------------

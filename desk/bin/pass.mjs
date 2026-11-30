@@ -781,6 +781,7 @@ import {
   decideReopen,
   decideUndraft,
   undraftWrite,
+  uploadPush,
 } from './pass/undraft.mjs';
 import {
   baselineFormulaLine,
@@ -8100,11 +8101,7 @@ const UNDRAFT_HANDLERS = {
   },
   'undraft-error': (a) => { undraftErrors.push(a.line); },
   'evidence-failures': (a) => settleEvidenceFailures(a.items),
-  // Two drafts the same crash let out this pass are one push: the first one's text stands.
-  'health-push': (a) => { if (!undraftPush.some((p) => p.key === a.push.key)) undraftPush.push(a.push); },
 };
-// The pushes the undraft step raised (pass/undraft.mjs `health-push`), sent with the pass's own.
-const undraftPush = [];
 // A deploy or preview platform failing for every PR at once is one outage for the batch
 // (pass/fix-tries.mjs decideOutage): its hold is kept in OUTAGE_FILE from pass to pass, and the undraft
 // and fix tries steps hold each PR it covers. Its reruns are `gh run rerun --failed`, under §3 ci-rerun
@@ -9491,7 +9488,7 @@ if (CHECKIN.ok && !DRY) {
   askLines.push(...(d.ledger ?? []));
 }
 lines.push(...askLines);
-push.push(...HEALTH.push, ...claimPush, ...undraftPush);
+push.push(...HEALTH.push, ...claimPush, ...uploadPush(qEnd.tickets, GH_REPO));
 push.push(...(MAINT.push ?? []));
 // The status table, filled in once this pass's last queue write has been made.
 let tableAt = -1;
