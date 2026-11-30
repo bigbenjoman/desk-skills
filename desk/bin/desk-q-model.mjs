@@ -289,6 +289,7 @@ import {
   runsInCloud,
   startsInCloud,
   toHandoff,
+  unpushedIn,
 } from './pass/shared.mjs';
 import {
   modeLine as personModeLine,
@@ -4213,13 +4214,18 @@ function startHold(r, t) {
 // The cloud session ticket `t` waits on the person archiving, or null, as the pass's archiveWaitOf: a
 // fix try the pass sends to its live session (cloudFixRoute 'send') waits on no archive. The effort
 // lever is read as the pass's leverFor reads it: the ticket's pin, else its repo's row; an unreadable
-// pin or row reads as off. An unreadable archive list reads as none archived.
-function archiveSession(r, t) {
+// pin or row reads as off. An unreadable archive list reads as none archived. Its worktree is read as
+// the pass reads it (unpushedIn), so a conflict-only try the pass sends to its live session on a PR
+// built here is not shown waiting on that session's archive.
+const worktreeHolds = (t) => unpushedIn(t.worktree, { exists: existsSync, git: (args) => {
+  try { return { ok: true, out: execFileSync('git', ['-C', t.worktree, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() }; } catch { return { ok: false, out: '' }; }
+} });
+export function archiveSession(r, t) {
   let row = { on: [] };
   try { row = parseLevers(repoConfigValues(r.slug, 'levers')); } catch { /* an unreadable row reads as off */ }
   let effort = false;
   try { effort = leverOnFor('effort', t, row); } catch { /* an unreadable pin reads as off */ }
-  if (cloudFixRoute(t, { effort }) === 'send') return null;
+  if (cloudFixRoute(t, { effort, unpushed: () => worktreeHolds(t) }) === 'send') return null;
   let archived = new Set();
   try { archived = r.stateDir ? readArchived(r.stateDir) : archived; } catch { /* none read as archived */ }
   return cloudArchiveWait(t, archived);

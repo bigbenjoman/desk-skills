@@ -280,7 +280,7 @@ export function cloudArchiveWait(t, archived) {
 // wait on the archive and its session be abandoned with nothing sent; sent, it is given up on only once
 // its window passes or the send fails (`abandoned_after_send`), and then runs here as before.
 // A ticket on a PR built on this computer (no cloud PR) whose unfinished fix try is a conflict try
-// goes 'new' too where localConflictCloud holds (issue-1865), `unpushed` its worktree's read. One that
+// goes 'new' too where localConflictCloud holds, `unpushed` its worktree's read. One that
 // conflict try put on the cloud (`cloud.local_pr`) sends only a conflict try there again, on the same
 // test: its review, checks and feedback tries stay a local worker's, as on any locally built PR.
 export function cloudFixRoute(t, { effort = false, unpushed = () => null } = {}) {
@@ -292,7 +292,7 @@ export function cloudFixRoute(t, { effort = false, unpushed = () => null } = {})
   if (!cloudTakes(f) || toResume(t) || toHandoff(t) || effort) return null;
   return cloudSessionLive(t) ? 'send' : 'new';
 }
-// A conflict-only fix try (issue-1865): a conflict try a cloud session takes (cloudTakes: not one the
+// A conflict-only fix try: a conflict try a cloud session takes (cloudTakes: not one the
 // §4 Merged-tree check holds), on a PR whose last read (pr_status) shows no change requested by a review
 // and no check failed (gate.mjs FAILED, the gate's own set, on the conclusions readPrStatus normalised).
 // A conflict try is chosen whenever the PR conflicts, so a red check or a review asking for changes
@@ -303,7 +303,7 @@ export const conflictOnly = (t) => {
   if (s?.reviewDecision === 'CHANGES_REQUESTED') return false;
   return !(s?.checks ?? []).some((c) => c?.status === 'completed' && FAILED.has(c.conclusion));
 };
-// What worktree `wt` holds that origin lacks (issue-1865): its commits on no origin ref, counted as a
+// What worktree `wt` holds that origin lacks: its commits on no origin ref, counted as a
 // park's note counts them, so a stale ref only counts more and keeps the try local, plus its uncommitted
 // files. `git(args)` -> { ok, out }, run in wt; `exists(wt)`. No worktree holds none; null where git
 // could not say.
@@ -317,7 +317,7 @@ export function unpushedIn(wt, { git, exists }) {
 // location says where it runs from here on (a pin to this computer, pinnedLocal, stays until location=auto
 // clears it), cloud_ok keeps that it could run in the cloud, for a requeue, and start_place what desk-q
 // shows, with why. A conflict try on a PR built here placed in the cloud (cloudFix 'new' on a ticket with
-// no cloud PR, issue-1865) makes the ticket that PR's cloud ticket: `cloud.pr_at`, so cloudPrHere and
+// no cloud PR) makes the ticket that PR's cloud ticket: `cloud.pr_at`, so cloudPrHere and
 // fromCloudPr hold (a start that stops before its session runs is never a fresh cloud start, and a later
 // local try works from the pushed branch), and `cloud.local_pr`, so its PR's later tries other than a
 // conflict's stay local (cloudFixRoute). -> the `queue.mjs set` fields to write.
@@ -332,9 +332,9 @@ export function placeTicket(t, { where, why, cloudFix, at }) {
     ...(localPr ? [`cloud=${JSON.stringify(t.cloud)}`] : [])];
 }
 // A conflict-only try on a PR built on this computer that may run in a new cloud session, from the PR's
-// pushed branch (issue-1865): the ticket may run in the cloud by its triage record (cloud_ok, written at
+// pushed branch: the ticket may run in the cloud by its triage record (cloud_ok, written at
 // admission under §3b "Worker location" `cloud`), is not pinned here, has no cloud PR of its own and was
-// never moved here from one (cloud.pr_at: issue-1689, it never goes back), is no resume or handoff
+// never moved here from one (cloud.pr_at: such a ticket never goes back), is no resume or handoff
 // (which run here), and its worktree holds nothing origin lacks: `unpushed()` -> the count of its
 // commits not on origin and files not committed, or null where that could not be read. Anything else in
 // that worktree would be forked, so the try stays local.

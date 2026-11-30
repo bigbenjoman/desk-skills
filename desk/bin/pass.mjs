@@ -4589,7 +4589,7 @@ const LOCAL_SPARE = fresh.local_free_at != null && !PERSON.on;
 // takes no slot, a new cloud session where it is gone, or null for a local worker. The effort lever is
 // the ticket's pin's (leverFor).
 // A conflict try on a PR built here goes to a new cloud session only with nothing in its worktree that
-// origin lacks (issue-1865: pass/shared.mjs localConflictCloud), read once a pass and only when asked.
+// origin lacks (pass/shared.mjs localConflictCloud), read once a pass and only when asked.
 const cloudFixOf = (t) => cloudFixRoute(t, { effort: leverFor('effort', t), unpushed: () => worktreeUnpushed(t) });
 // What ticket t's worktree holds that origin lacks (pass/shared.mjs unpushedIn), read once a pass.
 const unpushedSeen = new Map();
