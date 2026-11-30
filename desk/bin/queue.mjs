@@ -29,6 +29,9 @@ import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mj
 import { logMarkersOf, recordSessionStop } from './stop-row.mjs';
 import { writeQueueFile, versionOf, archivePath, isArchived, archivedOf, keepPrs, recordedPr } from './queue-store.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
+import { execGit, REMOTE_GIT_MS } from './remote-git.mjs';
+import { isNone } from './config-schema.mjs';
+import { takePreviewSlot, freePreviewSlot, keepPreviewSlot } from './preview-slot.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { LEDGER_BY_ENV, queueDifference, ledgerOn, ledgerTarget } from './queue-ledger.mjs';
 import { isSha, append as ledgerAppend } from './ticket-ledger.mjs';
@@ -550,7 +553,10 @@ function requeue(q, key, { handedBack = false } = {}) {
   if (parkedStop) stopRow(t, parkedStop.sid, p.text, [], parkedStop.after, 'requeue');
   if (pausedStop) stopRow(t, pausedStop.sid, pausedStop.text, pausedStop.actions, t, 'requeue');
   if (pausedWip?.error) process.exitCode = EXIT.SHOW_PERSON;
-  const wip = !pausedWip ? '' : `; its worker, ${resumeWaited ? 'waiting to resume after a usage limit' : 'paused at a usage limit, was gone'}: its work so far is ${keptText(pausedWip)}, and a new worker starts on whichever login the next spawn picks`;
+  // Pushed after the save, which lets the queue lock go before a call to the remote. The pass lock is
+  // still held, so no pass spawns into the worktree meanwhile.
+  const pushed = pausedWip?.sha ? pushWip(t.worktree ?? join(worktreesDir(), key), pausedWip, t.branch, ownPr(t)) : '';
+  const wip = !pausedWip ? '' : `; its worker, ${resumeWaited ? 'waiting to resume after a usage limit' : 'paused at a usage limit, was gone'}: its work so far is ${keptText(pausedWip)}${pushed}, and a new worker starts on whichever login the next spawn picks`;
   return `${key} requeued: ${placed}${wip}${harvested}${repointed}${pending.length ? `; held behind ${pending.join(', ')} until they merge` : ''}${fromStage ? `; it starts again at Stage ${fromStage}, where its last session was handed off` : ''}${bumped}${moved.length ? `; moved aside: ${moved.join(', ')}` : ''}${undrafted}`;
 }
 
@@ -680,6 +686,53 @@ function commitStopped(wt, key, branch, why = 'queue.mjs stop ended its worker')
     return { sha: git('rev-parse', 'HEAD'), branch: git('rev-parse', '--abbrev-ref', 'HEAD') || branch };
   } catch (e) {
     return { error: `committing in ${wt} failed (${String(e.stderr || e.message).trim().split('\n').pop()}): its changes are left in place` };
+  }
+}
+
+// The commit keepPaused made (commitStopped's result `c`), pushed to origin, so the next spawn finds its
+// branch level with origin: one ahead of it is held as work origin lacks (pass.mjs busyWorktree,
+// batch-state gitHold), and the ticket stalls until a person pushes. Only that commit, only to the
+// ticket's own branch (`branch`, the one its worker's push grant names), and only where origin's copy
+// of that branch is the commit's parent: one never pushed holds nothing back (its next worker pushes
+// it), and earlier commits origin lacks are its worker's, never published here. The push is a
+// fast-forward by one commit, leased on that parent, so a branch origin deleted or moved since the
+// last fetch is refused rather than recreated or overwritten, and left to that check; no tags follow
+// it. After config §3 git-push and the preview-build slot, as the pass's own pushes. --no-verify, as the commit was: a
+// save point of unfinished work is not what the pre-push checks are for, its next worker's push runs
+// them, and a hook taking minutes would hold the pass's login move (pass.mjs move-login) that long.
+// Bounded at the remote-read limit for the same reason. A commit touching a config §4 Env files path
+// (copied in by copy-env.sh, which may hold credentials, and committed here only because git does not
+// ignore it) stays local. A push that got no answer may have landed and started a build, so its slot
+// is kept to expire rather than freed. `pr`, the ticket's recorded PR, labels the slot. Never throws:
+// the requeue is saved by now. -> what is added to keptText's words.
+function pushWip(wt, c, branch, pr) {
+  const left = `push ${branch} from ${wt}, or its next worker's spawn holds on it as unpushed`;
+  try {
+    if (!branch || c.branch !== branch) return `; not pushed, as it is on ${c.branch}, not the ticket's branch ${branch ?? '(none recorded)'}`;
+    const git = (...a) => String(execGit('git', ['-C', wt, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: REMOTE_GIT_MS })).trim();
+    let up;
+    try { up = git('rev-parse', '--verify', '-q', `refs/remotes/origin/${branch}`); } catch { return `; not pushed, as ${branch} is not on origin yet: its next worker pushes it`; }
+    const parent = git('rev-parse', `${c.sha}^`);
+    if (up !== parent) return `; not pushed, as origin/${branch} is not its parent (${branch} holds earlier commits origin lacks, or origin has moved): ${left}`;
+    const env = [].concat(configValues('env-files') ?? []).map((v) => String(v).trim()).filter((v) => v && !isNone(v));
+    const touched = new Set(git('diff-tree', '--no-commit-id', '--name-only', '-r', c.sha).split('\n').filter(Boolean));
+    const secret = env.filter((f) => touched.has(f.replace(/^\.\//, '')));
+    if (secret.length) return `; not pushed, as it changes ${secret.join(', ')}, named in config §4 Env files: check it holds no credentials, then ${left}`;
+    const may = permission('git-push');
+    if (may !== 'yes') return `; not pushed, as config §3 git-push is "${may}": ${left}`;
+    const slot = takePreviewSlot(branch, { repo: hereRepo(), openPr: () => pr });
+    if (slot.wait) return `; not pushed: the push ${slot.wait}. Once it is free, ${left}`;
+    try {
+      git('push', '-q', '--no-verify', '--no-follow-tags', `--force-with-lease=refs/heads/${branch}:${parent}`, 'origin', `${c.sha}:refs/heads/${branch}`);
+    } catch (e) {
+      if (e.unreached) return `; not known to be pushed (${e.message}): check origin/${branch}, and ${left}`;
+      freePreviewSlot(slot);
+      return `; not pushed: git push origin ${branch} was refused (${String(e.stderr || e.message).trim().split('\n').pop()}). ${left[0].toUpperCase()}${left.slice(1)}`;
+    }
+    keepPreviewSlot(slot, { repo: hereRepo(), pr });
+    return ' and pushed to origin';
+  } catch (e) {
+    return `; not pushed, or not known to be (${String(e.message).split('\n')[0]}): ${left}`;
   }
 }
 
