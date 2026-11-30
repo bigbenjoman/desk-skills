@@ -1,5 +1,5 @@
 // suite: desk-ui worker streams (the running workers, a log followed only while watched, the rate cap, rotation, tool output on demand)
-// layer: L1
+// layer: L2
 // covers: desk/bin/desk-ui-worker.mjs desk/bin/desk-ui.mjs
 // The server in this process on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT and a free port, with
 // fixture worker logs in the batch's state folder that the test appends to, renames and locks while a
