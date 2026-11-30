@@ -149,6 +149,9 @@ const BENCH_RULES = Object.freeze({
   // (leases.mjs) reads, 1 when unset.
   'preview-build-slots': { ok: (n) => Number.isInteger(n) && n >= 1, want: 'a whole number of preview builds at once per Vercel team, 1 or more',
     why: 'preview builds one Vercel team may run at once, read by desk-env lease; set by its user' },
+  // Config §3b "Switch to the fallback login at %"'s machine-wide figure, for a repo whose row is unset.
+  'fallback-login-pct': { ok: (n) => Number.isInteger(n) && n >= 1 && n <= 100, want: 'a whole percentage from 1 to 100',
+    why: 'share of the default login\'s 5-hour or 7-day window at which new work moves to the fallback login; 100 when unset' },
   // The lease broker's per-kind lever, read as text rather than a number.
   'lease-kinds': { text: true, problem: (v) => leaseKindsProblem(v),
     why: 'off, shadow or on for each lease kind desk-env lease decides; a kind not named is shadow' },
