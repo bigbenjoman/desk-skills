@@ -15,10 +15,11 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import * as E from './desk-env.mjs';
-import { batchConcurrency, describeCrash, isHeld, readJsonOrRefuse } from './batch-state.mjs';
+import { batchConcurrency, describeCrash, readJsonOrRefuse } from './batch-state.mjs';
 import { namedBatches } from './batches.mjs';
 import { whole } from './leases.mjs';
-import { runningHere, startsInCloud } from './pass/shared.mjs';
+import { latestLine } from './pass-metrics.mjs';
+import { readyToStart, runningHere, startsInCloud } from './pass/shared.mjs';
 
 // A heartbeat fresher than this is a live batch: queue.mjs init, desk-q and borrowing all use it,
 // desk-q and borrowing through liveBeat, which also counts a recorded next pass still to come.
@@ -247,9 +248,11 @@ export function machineSpawnedLine(line, { all, spawned }) {
   return `${line}; ${all + spawned} running after this pass started ${workers(spawned)}`;
 }
 
-// A ticket another batch could start now on a local slot: triaged, with no question open, not held, and
-// not one that starts in a cloud session, which takes none of these slots.
-const isReady = (t) => t?.state === 'triaged' && (t.open_questions ?? 0) === 0 && !isHeld(t) && !startsInCloud(t);
+// A ticket another batch could start now on a local slot: one its own pass's spawn eligibility admits by
+// its record (pass/shared.mjs readyToStart: triaged, no question open, no blocker cycle), not one that
+// starts in a cloud session, which takes none of these slots, and not one that batch's last pass held on
+// a running ticket's files (`held`, its metrics line's held_by), which waits for that ticket to finish.
+const isReady = (t, held) => readyToStart(t) && !startsInCloud(t) && held?.[t.key] !== 'collision';
 
 export const batchLabel = (b) => (b == null ? 'the standing batch' : `batch ${b}`);
 
@@ -309,12 +312,13 @@ export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stat
   return queues.map(({ slug, batch = null, path, q, error }) => {
     if (error) return { slug, batch, error };
     const tickets = Object.values(q.tickets ?? {});
+    const held = latestLine(join(stateRoot, slug, ...(batch ? [E.BATCHES_DIR, batch] : [])))?.held_by;
     return {
       slug,
       batch,
       live: queueLive({ slug, batch, path }, { now, stateRoot }),
       running: runningIn(q),
-      ready: tickets.filter(isReady).length,
+      ready: tickets.filter((t) => isReady(t, held)).length,
       share: batchConcurrency(q, E.concurrencyLimits(E.repoConfigValue(slug, 'concurrency'))).n,
       last: q.last_start ?? null,
     };

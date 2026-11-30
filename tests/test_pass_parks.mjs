@@ -2,7 +2,7 @@
 // layer: L1
 import { runPhase, runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideLapsedRestates, decideClears, decidePersonSteps, decidePersonInputs, decideDateHolds, decideOutsideBlockers, decideOutsideHolds,
-  decideMergeHolds, decideMergeOrder } from '../desk/bin/pass/parks.mjs';
+  decideMergeHolds, decideMergeOrder, decideClaimRelease } from '../desk/bin/pass/parks.mjs';
 import { HELD_PREFIX, STOPPED_PREFIX, badLabelText, IDLE_RECHECK_MS, isHeld, parkKind, personStepPark } from '../desk/bin/batch-state.mjs';
 import { newPark, applySet } from '../desk/bin/queue-writer.mjs';
 import { shownState } from '../desk/bin/desk-q.mjs';
@@ -404,6 +404,41 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
   t('DS-1031 and still holds once that round is done on an unmerged PR', j(reopened), '[]');
   const dry = drive(decideMergeOrder, { ...s({ key: 'A', merged_at: 'x' }, null), dry: true }, {}, false);
   t('DS-1031 a dry run writes nothing', j(sets(dry)), '[]');
+}
+
+// ---- DS-1161: a parked ticket's file claims ----
+// AC1: a ticket parked past §3b's hours stops holding back the tickets it shares files with.
+{
+  const H = 3600e3;
+  const hoursAgo = (h) => new Date(NOW - h * H).toISOString();
+  const holder = (h, fields = {}) => ({ key: 'P', state: 'parked', park: { question: 'which colour?', since: hoursAgo(h) }, collides_with: 'B|C', ...fields });
+  const later = { key: 'B', state: 'done', result: { pr: 12 }, collides_with: 'P', merge_order: 'P|A' };
+  const startHeld = held('C', 'P|A', { collides_with: 'P' });
+  const snap = (p, more = {}) => ({ tickets: byKey(p, later, startHeld, { key: 'A', state: 'running' }), triage: {}, feature: false, releaseMs: 12 * H, now: NOW, dry: false, ...more });
+  const run = (s) => drive(decideClaimRelease, s, {}, false);
+  const fresh = run(snap(holder(11)));
+  t('DS-1161 AC1 a ticket parked under the hours keeps its file claims', j(fresh), '[]');
+  const old = run(snap(holder(13)));
+  t('DS-1161 AC1 one parked past them frees the merge order and the start hold on it, others kept',
+    j(old.filter((a) => a.type === 'set').map((a) => [a.key, a.fields])), j([['B', ['merge_order=A']], ['C', ['held_by=A']]]));
+  t('DS-1161 AC1 and each release is logged', j(lines(old, 'out')), j([
+    'file claims released: B no longer waits on P (parked 13 h) for the files they share, parked past §3b\'s 12 h',
+    'file claims released: C no longer waits on P (parked 13 h) for the files they share, parked past §3b\'s 12 h']));
+  const jira = run(snap(holder(13), { triage: { B: { blockers: [{ key: 'P', category: 'indeterminate' }] } } }));
+  t('DS-1161 AC1 a Jira blocker is no file claim, so it still holds', j(jira.filter((a) => a.type === 'set').map((a) => a.key)), '["C"]');
+  const noShare = run({ ...snap(holder(13)), tickets: byKey(holder(13), { ...later, collides_with: null }) });
+  t('DS-1161 AC1 a merge order on a ticket it shares no file with is left', j(noShare), '[]');
+  const feature = run(snap(holder(13), { feature: true }));
+  t('DS-1161 AC1 in a feature batch a start hold stays, the plan may order it, the merge order goes', j(feature.filter((a) => a.type === 'set').map((a) => [a.key, a.fields])), j([['B', ['merge_order=A']]]));
+  const claimed = run(snap(holder(13, { park: { question: 'q', since: hoursAgo(13), claim: { session: 's-1', at: hoursAgo(1) } } })));
+  t('DS-1161 AC1 a park a session has claimed is being worked, so it keeps its claims', j(claimed), '[]');
+  t('DS-1161 AC1 at 0 hours nothing is ever released', j(run(snap(holder(1000), { releaseMs: 0 }))), '[]');
+  t('DS-1161 AC1 a dry run writes nothing and says what it would free', j([sets(run(snap(holder(13), { dry: true }))), lines(run(snap(holder(13), { dry: true })), 'out').length]), j([[], 2]));
+  t('DS-1161 AC1 a park with no time recorded is not released', j(run(snap(holder(13, { park: { question: 'q' } })))), '[]');
+  // AC2: once released, a resumed holder claims nothing back: the freed ticket's merge order is not
+  // restored, and the holder's branch meets what merged as any conflict does.
+  const resumed = run({ ...snap(holder(13)), tickets: byKey({ ...holder(13), state: 'running', park: null }, { ...later, merge_order: 'A' }, held('C', 'A', { collides_with: 'P' })) });
+  t('DS-1161 AC2 a resumed holder takes no released claim back', j(resumed), '[]');
 }
 
 // ---- DS-895: a park's kind ----

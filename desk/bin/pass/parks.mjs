@@ -574,6 +574,45 @@ export function decideMergeOrder(s) {
   return out;
 }
 
+// ---- a parked ticket's file claims -------------------------------------------
+// A ticket parked longer than config §3b "Release a parked ticket's file claims after (hours)"
+// (`releaseMs`, 0 never) stops holding back the tickets it shares files with (collides_with): each one
+// merge-ordered behind it (merge_order), or held behind it to start (held_by, at §3b "Overlap holds"
+// `start`), is freed of it. A key that is the other ticket's Jira blocker in its triage record stays, as
+// does a start hold in a feature batch, where the feature plan may order the pair too. A park a session
+// has claimed is being worked, so it keeps its claims. Once it resumes, its branch meets what the others
+// merged as any conflict does, and the conflict fix covers the overlap.
+//
+// The snapshot: tickets, triage, feature, releaseMs, now, dry.
+export function decideClaimRelease(s) {
+  const out = [];
+  if (!(s.releaseMs > 0)) return out;
+  const since = (p) => Date.parse(p.park?.since);
+  const stale = new Set(Object.values(s.tickets).filter((p) => p.state === 'parked' && !p.park?.claim?.session
+    && s.now - since(p) > s.releaseMs).map((p) => p.key));
+  if (!stale.size) return out;
+  const hours = (k) => Math.floor((s.now - since(s.tickets[k])) / 3600e3);
+  for (const t of Object.values(s.tickets)) {
+    const shares = keysOf(t.collides_with);
+    const jira = new Set((Array.isArray(s.triage[t.key]?.blockers) ? s.triage[t.key].blockers : []).map((b) => b?.key));
+    const claim = (p) => p !== t.key && stale.has(p) && shares.includes(p) && !jira.has(p);
+    const order = keysOf(t.merge_order);
+    const by = blockersOf(t);
+    const offOrder = order.filter(claim);
+    const offHold = s.feature ? [] : by.filter(claim);
+    if (!offOrder.length && !offHold.length) continue;
+    const freed = [...new Set([...offOrder, ...offHold])];
+    const what = `${t.key} no longer waits on ${freed.map((p) => `${p} (parked ${hours(p)} h)`).join(', ')} for the files they share`;
+    if (s.dry) { out.push({ type: 'out', line: `file claims (dry run): ${what}` }); continue; }
+    const fields = [
+      ...(offOrder.length ? [`merge_order=${order.filter((p) => !offOrder.includes(p)).join('|') || 'null'}`] : []),
+      ...(offHold.length ? [`held_by=${by.filter((p) => !offHold.includes(p)).join('|') || 'null'}`] : []),
+    ];
+    out.push(set(t.key, ...fields), { type: 'out', line: `file claims released: ${what}, parked past §3b's ${s.releaseMs / 3600e3} h` });
+  }
+  return out;
+}
+
 // The report's date-hold and epic lists.
 const dateLine = (line) => ({ type: 'date-line', line });
 const epicLine = (line) => ({ type: 'epic-line', line });

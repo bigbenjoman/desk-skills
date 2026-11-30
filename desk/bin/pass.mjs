@@ -183,6 +183,7 @@ import {
   claimQuestion,
   claimWorktree,
   clearsWhenMaxMs,
+  fileClaimReleaseMs,
   transcriptOf,
   uncommitted,
 } from './claims.mjs';
@@ -668,6 +669,7 @@ import {
   followAwaits,
 } from './pass/follow-steps.mjs';
 import {
+  decideClaimRelease,
   decideClears,
   decideDateHolds,
   decideLapsedRestates,
@@ -7647,6 +7649,16 @@ runPhase({
     unreadableQueues: [...unreadableQueues], portLeaseLines: [...portLeaseLines], concurrency, eligible: eligible.length, queueBin: join(SHOWN_BIN, 'queue.mjs'),
   }),
   decide: decideReportOpening,
+  handlers: OUT_HANDLERS,
+  report,
+});
+// ---- a parked ticket's file claims -----------------------------------------
+// The decision is pass/parks.mjs decideClaimRelease. Before the held tickets are read, so a hold it
+// leaves with no blocker is released this pass.
+runPhase({
+  name: 'file claims',
+  snapshot: () => holdsSnapshot({ feature: queue().feature === true, releaseMs: fileClaimReleaseMs(), now: PASS_MS }),
+  decide: decideClaimRelease,
   handlers: OUT_HANDLERS,
   report,
 });
