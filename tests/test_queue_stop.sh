@@ -299,6 +299,11 @@ check "a push origin refuses leaves the commit local, says so, and the requeue s
 running P-4; q set P-4 "$PAUSED"; echo x > "$T/wt/P-4/x.txt"
 q requeue P-4
 check "a branch not on origin yet is committed, not pushed" '[ $rc -eq 0 ] && [ -z "$(origin_has fix/P-4)" ] && [[ "$out" == *"not pushed, as fix/P-4 is not on origin yet"* ]]'
+# A worktree switched off the ticket's branch: its commit is never pushed to the branch it is on, which
+# its worker's push grant does not name.
+onorigin P-5; git -C "$T/wt/P-5" checkout -q -b other-P-5; git -C "$T/wt/P-5" push -q origin other-P-5
+q requeue P-5
+check "a worktree on another branch than its ticket's is committed there, not pushed" '[ $rc -eq 0 ] && [ "$(origin_has other-P-5)" != "$(git -C "$T/wt/P-5" rev-parse HEAD)" ] && [[ "$out" == *"not pushed, as it is on other-P-5, not the ticket"* ]]'
 # Running and not paused: refused, its worker live or not (the pass records how a gone one ended).
 running U-3; worker U-3
 before=$(sum); q requeue U-3
