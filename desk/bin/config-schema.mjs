@@ -751,7 +751,7 @@ export const ROWS = Object.freeze([
   v('triage-concurrency', '3b', 'Triage concurrency', 'whole', '1', dflt('1')),
   v('slot-candidates', '3b', 'Propose candidates for a free slot', 'on-off', 'off', behaviour('slot-candidates')),
   v('admit-candidates', '3b', 'Admit candidates for a free slot', 'on-off', 'off', behaviour('admit-candidates')),
-  v('queue-priority', '3b', 'Queue order: priority', 'queue-priority', 'soft', dflt('soft')),
+  v('queue-priority', '3b', 'Queue order: priority', 'queue-priority', 'soft', dflt('off')),
   v('priority-hold-max-h', '3b', 'Queue order: priority hold limit (hours)', 'number', '2', dflt('2')),
   v('sweep-files', '3b', 'Sweep: files in scope', 'whole', '25', dflt('25')),
   v('sweep-wait-max-h', '3b', 'Sweep: wait limit (hours)', 'number', '6', dflt('6')),
