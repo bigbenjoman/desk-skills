@@ -401,23 +401,25 @@ export const frontFirst = (t) => frontedStart(t) && (Number(t.front_waits) || 0)
 // start past the floor is a distinct pending resume's or handoff's, and the floor never carries more than
 // it does when every pending resume and handoff starts. Which of them the swap displaces is the first
 // one read, whether or not it would have started: the loop cannot know that before it reads it.
+// A resume or handoff that takes no local slot (`slotless`: in the pass, a fix try sent to its live cloud
+// session, or one waiting on that session's archive) neither backs a swap nor spends one.
 //   slots(t, ahead, {ticketSlots, localSlots, attempts}) -> the slots decideSpawn reads for t
 //   priorityExempt(t)  whether a priority hold may hold t: never a resume, a handoff or a fronted start
 //   verdict(t, v)      record the loop's verdict on t: a fronted start not started is passed over
 //   settle(running)    once the ticket last given a local start verdict is running (in `running`): the
 //                      lines naming each fronted start passed over before it, and they are cleared; one
 //                      that never ran (a preflight or its memory share refused) leaves them for the next
-export function frontSlotLedger() {
+export function frontSlotLedger({ slotless = () => false } = {}) {
   let swaps = 0;
   let swapping = false;
   const passed = new Map();
   let taker = null;
-  const pendingAhead = (t, ahead) => ahead.filter((x) => x.key !== t.key && (toResume(x) || toHandoff(x))).length;
+  const pendingAhead = (t, ahead) => ahead.filter((x) => x.key !== t.key && (toResume(x) || toHandoff(x)) && !slotless(x)).length;
   return {
     slots(t, ahead, { ticketSlots, localSlots, attempts }) {
       swapping = false;
       if (toResume(t) || toHandoff(t)) {
-        if (swaps === 0) return ticketSlots;
+        if (swaps === 0 || slotless(t)) return ticketSlots;
         swaps -= 1;
         return localSlots;
       }

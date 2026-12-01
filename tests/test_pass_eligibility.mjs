@@ -377,7 +377,7 @@ const linesOf = (p, key) => p.lines.filter((l) => l.startsWith(`${key}: `));
 // preflight or memory share refusal leaves it. `reads` answers decideSpawn's reads per ticket.
 function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSlots = 0, personUse = false, reads = {}, refused = [] } = {}) {
   const order = eligibility(snap(tickets)).spawnable;
-  const ledger = frontSlotLedger();
+  const ledger = frontSlotLedger({ slotless: (x) => x.cloudFix === 'send' || !!x.archiveWait });
   const running = new Set();
   const started = [];
   const lines = [];
@@ -391,7 +391,7 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
     const ahead = order.slice(i + 1);
     const s = { t: tk, at: 'now', dry: true, stop: false, attempts, slots: ledger.slots(tk, ahead, { ticketSlots, localSlots, attempts }),
       cloudAttempts, cloudSlots, personUse, rerun: false, resume: toResume(tk), handoff: toHandoff(tk), dbDown: false, dbUp: true, fetchLimit: '60',
-      ...(tk.cloudFix ? { cloudFix: tk.cloudFix } : {}) };
+      ...(tk.cloudFix ? { cloudFix: tk.cloudFix } : {}), ...(tk.archiveWait ? { archiveWait: tk.archiveWait } : {}) };
     const answer = { ...base, ...(reads[tk.key] ?? {}) };
     const handlers = Object.fromEntries([...Object.keys(answer), 'set', 'report', 'busy-held', 'lock-queue-held', 'place', 'skip', 'start', 'park']
       .map((type) => [type, () => answer[type]]));
@@ -418,6 +418,13 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
     j(spawnPass(byKey(F(), triaged('A', { handoff: 'pending' }), triaged('B', { handoff: 'pending' })), { ticketSlots: 3, localSlots: 0, reads: { A: { busy: 'x' } } }).started), j(['F', 'B']));
   t('issue-1975 AC1 a fronted start placed in a cloud session swaps nothing: the handoff keeps its local slot',
     j(spawnPass(byKey(F('F', { cloud_ok: true }), triaged('H', { handoff: 'pending' })), { ticketSlots: 1, localSlots: 0, cloudSlots: 1, personUse: true }).started), j(['F', 'H']));
+  const sendA = () => triaged('A', { handoff: 'pending', cloudFix: 'send', fix: { pr: 9, kind: 'conflict' } });
+  t('issue-1975 AC1 a handoff whose fix try is sent to its cloud session backs no swap and spends none: F and it start, the next handoff waits',
+    j(spawnPass(byKey(F(), sendA(), triaged('B', { handoff: 'pending' })), { ticketSlots: 3, localSlots: 0 }).started), j(['F', 'A']));
+  t('issue-1975 AC1 with only a slotless handoff behind it, the floor caps a fronted start',
+    j(spawnPass(byKey(F(), sendA()), { ticketSlots: 3, localSlots: 0 }).started), j(['A']));
+  t('issue-1975 AC1 a resume waiting on its cloud session\'s archive backs no swap and spends none',
+    j(spawnPass(byKey(F(), triaged('A', { resume: 'pending', archiveWait: 'sess-1', fix: { pr: 9 } }), triaged('B', { handoff: 'pending' })), { ticketSlots: 3, localSlots: 0 }).started), j(['F']));
   t('issue-1975 AC1 two fronted starts cannot both swap with one handoff', j(spawnPass(byKey(triaged('H', { handoff: 'pending' }), F('F1'), F('F2')), { ticketSlots: 3, localSlots: 0 }).started), j(['F1']));
   t('issue-1975 AC1 with no pending resume or handoff behind it the floor still caps a fronted start', j(spawnPass(byKey(F()), { ticketSlots: 1, localSlots: 0 }).started), j([]));
   t('issue-1975 AC1 below the threshold the floor caps it as any new ticket, and the handoff goes first',
