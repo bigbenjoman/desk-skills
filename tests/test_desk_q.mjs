@@ -1326,14 +1326,14 @@ NYs.ui.finish(0);
 {
   const merged1936 = (pr, step) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, follow_on: [{ step, row: null }] });
   const F = world({ voicepa: null, 'pr-ninja': null, pranicuk: null, 'desk-skills': null, splitq: { port: 3710, conc: '2 / 3', beat: 1, perms: { 'autopilot-merge': 'yes' }, queue: { batch: 'sq', concurrency: 2, tickets: {
-    'SQ-1': merged1936(81, 'check the invoice totals look right'), 'SQ-2': merged1936(82, "check PR #82's checks cover the export"),
+    'SQ-1': merged1936(81, 'check the invoice totals look right'), 'SQ-2': merged1936(82, 'check `node desk/bin/export.mjs` writes the export'),
   } } } });
   const ov1936 = unbanded(F.run('--plain').out);
   t('issue-1936 AC2 the headline counts the person\'s follow item and names the session\'s apart', ov1936[0], '◆ 1 ticket needs you · 1 check for a session │ splitq 1');
   const q1936 = lines(F.run('--plain', 'splitq').out);
   const needsAt = q1936.findIndex((l) => /^ {2}Needs you · 1$/.test(l)), sessionAt = q1936.findIndex((l) => /^ {2}For a session · 1$/.test(l));
   t('issue-1936 AC1 the person\'s follow item is under Needs you, the session\'s under For a session below it',
-    `${needsAt > 0} ${sessionAt > needsAt} ${/SQ-1 .*invoice totals/.test(q1936[needsAt + 1] ?? '')} ${/SQ-2 .*PR #82's checks/.test(q1936[sessionAt + 1] ?? '')}`, 'true true true true');
+    `${needsAt > 0} ${sessionAt > needsAt} ${/SQ-1 .*invoice totals/.test(q1936[needsAt + 1] ?? '')} ${/SQ-2 .*export\.mjs/.test(q1936[sessionAt + 1] ?? '')}`, 'true true true true');
 }
 
 // mixed's queue order is not its group order: needs you, ready, blocked, running, ready, waiting.

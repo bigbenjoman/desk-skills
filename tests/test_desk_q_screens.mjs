@@ -80,7 +80,7 @@ repo('screens', {
     // no longer waits for the session's archive, so it would take S-6's free slot.
     'S-5': { state: 'triaged', location: 'cloud', result: { pr: 905 }, cloud: { session: 'session_5', url: 'https://claude.ai/code/session_5', pr_at: iso(NOW - 3 * HOUR) }, fix: conflict(905) },
     'S-9': { state: 'parked', park: { question: 'which copy?', since: iso(NOW - HOUR) } },
-    'S-10': { state: 'done', lane: 'A', result: { pr: 910 }, merged_at: iso(NOW - 5 * MIN), pr_status: { pr: 910, state: 'MERGED', merged_at: iso(NOW - 5 * MIN) }, follow_on: [{ step: "check PR #910's checks cover the invoice totals", row: null }] },
+    'S-10': { state: 'done', lane: 'A', result: { pr: 910 }, merged_at: iso(NOW - 5 * MIN), pr_status: { pr: 910, state: 'MERGED', merged_at: iso(NOW - 5 * MIN) }, follow_on: [{ step: 'check `node desk/bin/totals.mjs` prints the invoice totals', row: null }] },
   },
   files: {
     'logs/S-3.log': `${JSON.stringify({ type: 'desk_spawn', session: 's3', stage: 'task', at: iso(NOW - 40 * MIN) })}\n${said('AUTOPILOT_DONE: pr=903 jira=none')}\n`,

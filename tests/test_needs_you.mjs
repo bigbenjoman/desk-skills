@@ -2521,15 +2521,40 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('DS-509 AC5 done records it run and takes it off the list', `${done509.ok} ${typeof queueOf('upsilon509').tickets['F-1'].follow_on_done} ${fi().length}`, 'true string 0');
 }
 
+// issue-1936 AC1 AC3: needs-you list puts the person's follow item first, then a For a session line and
+// the item a session can do; with only a session's item it says Nothing needs you, then For a session.
+{
+  const merged = (pr, step) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, follow_on: [{ step, row: null }] });
+  put('split1936', { port: 4936, beat: 1, supervised: true, merge: 'yes', tickets: {
+    'S-1': merged(81, 'check `node desk/bin/export.mjs` writes the export'),
+    'S-2': merged(82, 'check the invoice totals look right'),
+  } });
+  const c = N.collect({ word: 'split1936' });
+  t('issue-1936 AC1 each follow item records who can do it',
+    c.items.filter((i) => i.kind === 'follow').map((i) => `${i.t.key} ${i.who}`).sort().join(), 'follow:S-1 agent,follow:S-2 person');
+  const ls = N.listText(c).split('\n');
+  const personAt = ls.findIndex((l) => /follow:S-2 .*invoice totals/.test(l)), sessionAt = ls.findIndex((l) => l.startsWith('For a session: 1 check ')),
+    agentAt = ls.findIndex((l) => /follow:S-1 .*export\.mjs/.test(l)), countAt = ls.findIndex((l) => /^1 item in 1 repo\./.test(l));
+  t('issue-1936 AC1 the person\'s item, its count, then the For a session line and the session\'s item',
+    `${personAt >= 0} ${countAt > personAt} ${sessionAt > countAt} ${agentAt > sessionAt}`, 'true true true true');
+  const json = N.listItems({ word: 'split1936', reads: null });
+  t('issue-1936 AC1 list --json gives who and the for_session count',
+    `${json.count} ${json.for_session} ${json.items.filter((i) => i.kind === 'follow').map((i) => `${i.key} ${i.who}`).sort().join()}`, '2 1 follow:S-1 agent,follow:S-2 person');
+  put('solo1936', { port: 4937, beat: 1, supervised: true, merge: 'yes', tickets: { 'S-1': merged(81, 'check `node desk/bin/export.mjs` writes the export') } });
+  const solo = N.listText(N.collect({ word: 'solo1936' })).split('\n');
+  t('issue-1936 AC1 only a session\'s item: Nothing needs you, then For a session and the item',
+    `${solo[0]} | ${solo[1]?.startsWith('For a session: 1 check after merge a session can run or read;')} ${/follow:S-1 /.test(solo[2] ?? '')}`, 'Nothing needs you in solo1936. | true true');
+}
+
 // Every item desk-q counts has a Queue row, even when every ticket is done.
 {
   const merged = (pr, more = {}) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, ...more });
   put('phi934', { port: 4410, beat: 1, supervised: true, merge: 'yes', tickets: {
-    'P-1': merged(71, { follow_on: [{ step: "check PR #71's checks cover the invoice totals", row: null }] }),
+    'P-1': merged(71, { follow_on: [{ step: 'check `node desk/bin/totals.mjs` prints the invoice totals', row: null }] }),
   } });
   const scr = () => strip(repoScreen(loadRepos().find((r) => r.slug === 'acme__phi934')));
   t('DS-934 issue-1687 AC1 every ticket done: the follow item is a For a session row, not counted as needing you, and the Queue does not say there is nothing',
-    `${N.needsCount(loadRepos().find((r) => r.slug === 'acme__phi934')).shown} ${/For a session · 1\b/.test(scr())} ${/Needs you ·/.test(scr())} ${/P-1 +▹ check +(\d+[dhm]( \d+[hm])? +)?Check: check PR #71's checks cover the invoice totals/.test(scr())} ${scr().includes('No unfinished tickets')}`, '0 true false true false');
+    `${N.needsCount(loadRepos().find((r) => r.slug === 'acme__phi934')).shown} ${/For a session · 1\b/.test(scr())} ${/Needs you ·/.test(scr())} ${/P-1 +▹ check +(\d+[dhm]( \d+[hm])? +)?Check: check `?node desk\/bin\/totals/.test(scr())} ${scr().includes('No unfinished tickets')}`, '0 true false true false');
   N.record({ word: 'phi934', ticket: 'follow:P-1', action: 'not-now' });
   t('DS-934 put off, it is a grey Put off row, and the Queue still does not say there is nothing',
     `${/Put off · 1\b/.test(scr())} ${/P-1 +◇ put off/.test(scr())} ${/Needs you ·/.test(scr())} ${scr().includes('No unfinished tickets')}`, 'true true false false');
@@ -2538,10 +2563,10 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('issue-1419 AC3 a put-off follow check drops by the ticket key its Put off row shows',
     `${dropP1.ok} ${/^\S+ follow:P-1: dropped \(.*not-now\.jsonl\)/.test(dropP1.line)} ${/Put off/.test(scr())} ${phiCount().offItems.length} ${phiCount().shown}`, 'true true false 0 0');
   put('phi934', { port: 4410, beat: 1, supervised: true, merge: 'yes', tickets: {
-    'P-1': merged(71, { follow_on: [{ step: "check PR #71's checks cover the refund totals", row: null }] }),
+    'P-1': merged(71, { follow_on: [{ step: 'check `node desk/bin/refunds.mjs` prints the refund totals', row: null }] }),
   } });
   t('issue-1419 a dropped item comes back once what it keys to changes, as a put-off one does',
-    `${phiCount().follows.length} ${/P-1 +▹ check .*Check: check PR #71's checks cover the refund totals/.test(scr())}`, '1 true');
+    `${phiCount().follows.length} ${/P-1 +▹ check .*Check: check `?node desk\/bin\/refunds/.test(scr())}`, '1 true');
   // issue-1687 AC2: a session takes the check on (claim <item> --by <session>): it shows as checking
   // (<session>), counted in `checking`, not `follows`; it lapses once the session's transcript is gone or
   // idle past §3b Release idle claims after (12 hours unset), and done clears it.
@@ -2561,7 +2586,7 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('issue-1687 AC2 claimed, it is in checking, not follows, and not shown',
     `${phiCount().shown} ${phiCount().follows.length} ${phiCount().checking.map((f) => `${f.t.key} ${f.item.claim.session}`).join()}`, '0 0 follow:P-1 sess-1687');
   t('issue-1687 AC2 its Queue row says checking (<session>), still under For a session',
-    `${/For a session · 1\b/.test(scr())}${/P-1 +▹ check .*checking \(sess-1687\) · Check: /.test(scr())}`, 'true true');
+    `${/For a session · 1\b/.test(scr())} ${/P-1 +▹ check .*checking \(sess-1687\) · Check: /.test(scr())}`, 'true true');
   const listed1687 = here('list', 'phi934');
   t('issue-1687 AC2 needs-you list leaves a claimed check out of the items and names who is checking it',
     `${N.collect({ word: 'phi934' }).items.some((i) => i.t.key === 'follow:P-1')} ${/Checking \(sess-1687\): follow:P-1/.test(listed1687.out)}`, 'false true');

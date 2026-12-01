@@ -4,7 +4,7 @@
 // Pure functions, plus scratch output files under a throwaway directory.
 import { writeFileSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { followKind, followDelayMs, followDueAt, followDueSince, owedSteps, checkOf, readFollow, failedRun, followComment, followSettings, followPrompt, followFilesUnknown, settled, FOLLOW_RESULT_MARK, FOLLOW_TIMEOUT_MS, FOLLOW_RETRY_MS, FOLLOW_WAIT_MS, FOLLOW_BROKEN_RETRY_MS } from '../desk/bin/follow-steps.mjs';
+import { followKind, followWho, followDelayMs, followDueAt, followDueSince, owedSteps, checkOf, readFollow, failedRun, followComment, followSettings, followPrompt, followFilesUnknown, settled, FOLLOW_RESULT_MARK, FOLLOW_TIMEOUT_MS, FOLLOW_RETRY_MS, FOLLOW_WAIT_MS, FOLLOW_BROKEN_RETRY_MS } from '../desk/bin/follow-steps.mjs';
 import { decideFollowSteps, followAwaits } from '../desk/bin/pass/follow-steps.mjs';
 import { followGrants } from '../desk/bin/follow-tools.mjs';
 import { readVerdict, readRoots } from '../desk/bin/follow-read.mjs';
@@ -46,6 +46,29 @@ t('AC3 a step carrying a person-step label is the person\'s', kind('needs-ben: r
 t('DS-1159 a step from a criterion typed ops or person is the person\'s, however it reads',
   ['ops', 'person'].map((type) => kind('the release manager reviews the GitHub Actions run on main and signs off', { type })).join(), 'person,person');
 t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for the cost', {}, ['needs-ben']), 'runnable');
+// issue-1936 AC1 AC3: who can do a follow item. A session where every step names a command, a record or
+// a PR's checks; a person where any step needs a sign-in, a judgement, a row or a person-step label.
+{
+  const who = (steps, labels = []) => followWho(steps.map((s) => (typeof s === 'string' ? { step: s, row: null } : s)), labels);
+  const AGENT = [
+    'run `node desk/bin/totals.mjs` and check it prints the invoice totals',
+    "check PR #81's checks cover the export",
+    'read audit.jsonl for the worker\'s cost on its next run',
+  ];
+  for (const s of AGENT) t(`issue-1936 agent: ${s}`, who([s]), 'agent');
+  t('issue-1936 agent: every step a session can do', who(AGENT), 'agent');
+  const PERSON = [
+    'sign in to the portal and check the new menu',
+    'check the invoice totals look right',
+    'decide whether the copy reads well',
+  ];
+  for (const s of PERSON) t(`issue-1936 person: ${s}`, who([s]), 'person');
+  t('issue-1936 person: one person step among session steps makes the item the person\'s', who([...AGENT, PERSON[0]]), 'person');
+  t('issue-1936 person: a step naming a §3 row', who([{ step: 'read audit.jsonl for the cost', row: 'staging-write' }]), 'person');
+  t('issue-1936 person: a step a review typed person', who([{ step: 'the CI run on main is green', row: null, type: 'person' }]), 'person');
+  t('issue-1936 person: a step carrying a person-step label', who(['needs-ben: read audit.jsonl for the cost'], ['needs-ben']), 'person');
+  t('issue-1936 person: no steps at all', who([]), 'person');
+}
 {
   const STEP = "two weeks after the merge, compare ps + tail + TaskStop calls per session (phase0-report --per-ticket's wait_calls) and CI-red fix tries per ticket across the two weeks before and after, in DS-692's report.";
   t('DS-966 AC1 a step reading a desk report with a --flag is runnable', kind(STEP), 'runnable');
