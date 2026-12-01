@@ -114,8 +114,15 @@
 #   - not green                             "green" is desk-config.md's one definition, evaluated by
 #                                            gate.mjs (shared with desk-clearance); a head must stay
 #                                            green across two loops before it merges, so a check that
-#                                            passes before the rest of CI has even queued cannot land it
-#   - waits on the person's step             its ticket's merge_after names blockers in no batch that are
+#                                            passes before the rest of CI has even queued cannot land it.
+#                                            A check no §4 row names that has sat queued, never started,
+#                                            on a self-hosted runner for 20 minutes is logged "<check>
+#                                            queued on an offline runner since <time>" and still holds
+#                                            the PR, but not the red base's repair, whose required checks
+#                                            are green; each loop keeps those runners, with the runs
+#                                            queued on them, in <state>/offline-runners.json, one
+#                                            needs-you item per runner (gate.mjs offlineQueued)
+#   - waits on the person's step            its ticket's merge_after names blockers in no batch that are
 #                                            steps only the person takes: held, green or not, until
 #                                            pass.mjs reads each Done in Jira and lifts it
 #   - merges after another ticket's PR       its ticket's merge_order names tickets in the batch it shares
@@ -1420,6 +1427,8 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless] -> 0 when it merged
     return 1
   fi
   sha=$(printf '%s' "$g" | jq -r .sha); ms=$(printf '%s' "$g" | jq -r .mergeState); state=$(printf '%s' "$g" | jq -r .gate.state)
+  # Checks queued on an offline self-hosted runner, for the loop's record of those runners (offline_record).
+  printf '%s' "$g" | jq -c --argjson n "$n" '.gate.offline[]? | . + {pr: $n}' >> "$SD/offline-seen" 2>/dev/null
   # The epic PR merges the batch base into §0 Default branch.
   [ -n "$EPIC_KEY" ] && want=$(printf '%s' "$g" | jq -r .defaultBranch)
   [ "$(printf '%s' "$g" | jq -r .base)" = "$want" ] || { log "#$n is not based on $want — not the batch's to merge"; return 1; }
@@ -1545,6 +1554,16 @@ EOF_RESOLVE
     rm -f "$SD/green-$n"
     log "#$n at ${sha:0:9} needs an approving review (review decision REVIEW_REQUIRED) — not merging until a person approves it"
     queue_note "$key" "approval: an approving review is required at ${sha:0:9}: a person approves it before desk merges it"
+  fi
+
+  # A red base's repair, its required checks green, is not held by a check the base does not require
+  # that sits queued on an offline self-hosted runner (gate.mjs offlineQueued); any other PR still is,
+  # under that reason, unless §4 Advisory checks names the check.
+  if [ "$state" = pending ] && [ -n "${fixkey:-}" ] && [ "$(printf '%s' "$g" | jq -r '.gate.repairState // empty')" = pass ]; then
+    case " $fixkey " in *" $key "*)
+      log "#$n is the red base's repair and its required checks are green at ${sha:0:9}; not held by $(printf '%s' "$g" | jq -r '[.gate.reasons[] | select(test("queued on an offline runner"))] | join("; ")')"
+      state=pass ;;
+    esac
   fi
 
   waived=""
@@ -1791,6 +1810,10 @@ if [ -n "${MERGE_DRIVER_RELEASE_ONLY:-}" ]; then release_chain </dev/null; exit 
 # end of a one-loop run. In a sweep, the loop's exit says what it did: SWEEP_RC is 10 after a merge, 11 with ready PRs left.
 SWEEP_RC=0
 outcome(){ if [ -n "${MERGE_DRIVER_SWEEP:-}" ]; then SWEEP_RC="$1"; fi; }
+# The self-hosted runners this loop's PRs wait on, kept in <state>/offline-runners.json for needs-you's
+# one item per runner (gate.mjs offline-record); a loop that read every ready PR and found none removes
+# it. offline_record --keep, for a loop that read only some, adds what it found to what is kept.
+offline_record(){ node "$GATE" offline-record "$DESK_STATE" "$SD/offline-seen" "$@" >/dev/null 2>&1 || true; }
 pause(){
   if [ -n "${MERGE_DRIVER_ONE_LOOP:-}" ]; then exit "${2:-$SWEEP_RC}"; fi
   pause_for "$1"
@@ -1804,6 +1827,7 @@ while true; do
   LOOP=$((LOOP + 1))
   touch "$LOOP_MARK"
   reopen_log
+  : > "$SD/offline-seen"
   join_queue_tickets
   release_chain
 
@@ -1853,15 +1877,18 @@ while true; do
     elsewhere=$(PRS_BASE='' prs open </dev/null | awk -F'\t' -v b="$BASE_BRANCH" '$4 != b { printf "%s#%s (%s) on %s", s, $1, $3, $4; s = ", " }')
     if [ -n "$elsewhere" ]; then log "no ready batch PRs on $BASE_BRANCH, the only base this driver watches; batch PRs open on another base: $elsewhere"
     else log "no ready batch PRs"; fi
+    offline_record
     idle_pause "$LOOP_MARK" loop "${DESK_EXITS_DIR:-$SD/no-exits}" "$SD/wake"; continue
   fi
   # shellcheck disable=SC2034  # IDLE_RUN is read by idle_pause in merge-driver-lib.sh
   IDLE_RUN=0; outcome 11
 
-  if [ -n "$unread" ]; then pause 120; continue; fi
+  # A loop that reads no PR (the base unreadable, or red with no repair ready) keeps the offline-runner
+  # record live as it stands, so its needs-you item does not lapse while those PRs go unread.
+  if [ -n "$unread" ]; then offline_record --keep; pause 120; continue; fi
   if [ -n "$fixkey" ]; then
     ready=$(printf '%s\n' "$ready" | awk -F'\t' -v ks="$fixkey" 'BEGIN { n = split(ks, a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1 } $2 in ok')
-    if [ -z "$ready" ]; then pause 120; continue; fi
+    if [ -z "$ready" ]; then offline_record --keep; pause 120; continue; fi
   fi
 
   REPAIRS=$(repaired_prs "$(printf '%s\n' "$list" | cut -f1 | paste -sd ' ' -)" </dev/null)
@@ -1874,6 +1901,11 @@ while true; do
   done <<EOF_READY
 $ready
 EOF_READY
+  # A merge ends the loop before the PRs after it are read, and a red base reads its repair alone, so
+  # either adds what it read to the record rather than replacing it.
+  if [ -n "$merged" ]; then offline_record --keep --drop "$n"
+  elif [ -n "$fixkey" ]; then offline_record --keep
+  else offline_record; fi
   if [ -n "$merged" ]; then outcome 10; pause 30
   elif [ -n "$CONFIRM_DUE" ]; then
     # A PR left confirming is looked at again as its hold ends, not after the full idle pause. In a
