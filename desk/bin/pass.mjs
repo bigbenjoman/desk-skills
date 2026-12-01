@@ -409,6 +409,7 @@ import {
   emptySevenTry,
   failedSteps,
   feedbackReply,
+  diffHunks,
   fixBrief,
   fixStartStage,
   fixTask,
@@ -8659,6 +8660,7 @@ const externalSeen = [], externalWaits = [];
       conflictRows: Object.fromEntries(['pr-conflict-reviewed', 'pr-conflict-unreviewed'].map((r) => [r, { perm: E.permission(r), key: E.permissionKey(r) }])),
       feedbackFirst: E.permissionOrUnset('merge-feedback-first') !== 'no',
       judgement: E.permission('autopilot-judgement'), workerMay: (row) => E.permission(row) === 'yes',
+      prReply: E.permission('pr-reply'),
       outage: outageHeld, outageRerun,
     }),
     decide: decideFixTries,
@@ -8672,6 +8674,8 @@ const externalSeen = [], externalWaits = [];
       reads: (a) => { const { t, s } = fixTicket(a.key); return fixReads(t, s, a.dirty, a.dirtyFiles); },
       feedback: (a) => readFeedback(a.pr, a.gate, fixTicket(a.key)?.t ?? null),
       'settle-worked': (a) => settleWorked(fixTicket(a.key).t, a.pr, a.head, a.worked),
+      'fix-commits': (a) => fixCommits(a.branch, a.from, a.to),
+      'answer-addressed': (a) => answerAddressed(fixTicket(a.key).t, a.pr, a.head, a.threads, a.resolve),
       'check-build': (a) => {
         const { t } = fixTicket(a.key);
         return a.call.call === 'build' ? startCheckBuild(t, a.pr, a.head, a.call, null, true) : rerunBuilt(t, a.pr, a.head, a.call, null, true);
@@ -8759,6 +8763,45 @@ function settleWorked(t, n, head, worked) {
   const now = worked.filter((x) => resolved.includes(x.id));
   if (now.length) out.push(`fix tries: PR #${n} (${t.key}): replied on and resolved ${now.length} thread(s) fix try ${t.fix.try} worked, now at ${String(head).slice(0, 12)}`);
   return now.map((x) => x.id);
+}
+// The commits from..to on PR branch `branch`, its own line only (merges, and what they brought in from
+// the base, left out), oldest first, each with the hunks it changes (fix-tries.mjs diffHunks):
+// [{ commit, subject, files }], or null where git cannot read them.
+function fixCommits(branch, from, to) {
+  if (!branch || !shOut('git', ['-C', MAIN, 'fetch', '-q', 'origin', branch]).ok) return null;
+  const log = shOut('git', ['-C', MAIN, 'log', '--first-parent', '--no-merges', '--reverse', '--format=%H%x09%s', `${from}..${to}`]);
+  if (!log.ok) return null;
+  const commits = [];
+  for (const row of log.out.split('\n').filter(Boolean)) {
+    const [commit, ...rest] = row.split('\t');
+    const r = shOut('git', ['-C', MAIN, 'show', '-U0', '--no-color', '--no-ext-diff', '--format=', commit]);
+    if (!r.ok) return null;
+    commits.push({ commit, subject: rest.join('\t'), files: diffHunks(r.out) });
+  }
+  return commits;
+}
+// Replies on each thread a fix try's commit addressed, resolving it where `resolve` (§3 pr-reply
+// yes): -> the [{ id, commit, at }] replied on now. Recorded on the try (fix.answered), and fix.answer_done
+// once every one is replied on, so a pass neither replies twice nor reads the commits again.
+function answerAddressed(t, n, head, threads, resolve) {
+  if (DRY) { if (threads.length) out.push(`fix tries (dry run): would reply on ${threads.length} thread(s) fix try ${t.fix.try}'s commit addressed on PR #${n} (${t.key})${resolve ? ' and resolve them' : ''}`); return null; }
+  const REPLY_MUTATION = 'mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}';
+  const RESOLVE_MUTATION = 'mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}';
+  const now = [];
+  let all = true;
+  for (const x of threads) {
+    const r = shOut('gh', ['api', 'graphql', '-f', `query=${REPLY_MUTATION}`, '-f', `id=${x.id}`, '-f', `body=${x.body}`]);
+    if (!r.ok) { all = false; out.push(`fix tries: PR #${n} (${t.key}): thread ${x.text} could not be replied on (${r.out.split('\n').pop()}); the next pass tries again`); continue; }
+    now.push({ id: x.id, commit: x.commit, at: new Date().toISOString() });
+    if (!resolve) continue;
+    const v = shOut('gh', ['api', 'graphql', '-f', `query=${RESOLVE_MUTATION}`, '-f', `id=${x.id}`, '--jq', '.data.resolveReviewThread.thread.isResolved']);
+    if (!(v.ok && v.out === 'true')) out.push(`fix tries: PR #${n} (${t.key}): thread ${x.text} was replied on but could not be resolved (${v.out.split('\n').pop()}); it waits on its reviewer`);
+  }
+  const answered = [...(t.fix.answered ?? []), ...now];
+  q('set', t.key, `fix.answered=${JSON.stringify(answered)}`, ...(all ? ['fix.answer_done=true'] : []));
+  t.fix = { ...t.fix, answered, ...(all ? { answer_done: true } : {}) };
+  if (now.length) out.push(`fix tries: PR #${n} (${t.key}): replied on ${now.length} thread(s) fix try ${t.fix.try}'s commit addressed${resolve ? ' and resolved them' : ', left open for their reviewer (§3 pr-reply is not yes)'}, now at ${String(head).slice(0, 12)}`);
+  return now;
 }
 // A PR red only where its base was red when it branched, the base green since (fix-tries.mjs staleBase):
 // its branch is updated from the base, under its preview-build unit as a push is, so its checks run
