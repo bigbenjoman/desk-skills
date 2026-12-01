@@ -714,6 +714,7 @@ export const ROWS = Object.freeze([
   v('harm-vmmem', '3b', 'WSL VM share of its grant that holds spawns (%)', 'whole', '90', dflt('90')),
   v('file-budget', '3b', 'Per-file collision budget', 'file-budget', '3 over 1000 lines, else 2; serial: none', dflt('3 over 1000 lines, else 2; serial: none')),
   v('overlap-holds', '3b', 'Overlap holds', 'overlap-holds', 'merge', dflt('merge')),
+  v('epic-sibling-sync', '3b', 'Epic sibling sync', 'yes-no', 'no', dflt('no')),
   v('test-cap', '3b', 'Test worker cap under the test lock', 'whole', '4', { machine: 'test-cap' }),
   v('light-lock-slots', '3b', 'Light lock slots', 'whole', '2', dflt('1', { machine: 'light-lock-slots' })),
   v('worker-budget', '3b', 'Autopilot per-worker budget (USD)', 'budget', '25', dflt('25')),

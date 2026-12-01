@@ -1067,8 +1067,11 @@ function carryAnswers(key, to) {
 // Move `key` from this queue `q` (whose lock is held) to the running batch `to` (`standing` for the
 // standing batch), under that batch's queue lock too. It joins from this batch's triage record with its
 // answers, held behind its blockers there, the unfinished tickets it collides with and the holds it had
-// here, and its next worker is cut from that batch's base.
-function transfer(q, key, to) {
+// here, and its next worker is cut from that batch's base. `sibling` (plan-batch at §3b "Epic sibling
+// sync" yes) lets a child of a running feature batch join another epic's batch, but only one holding an
+// open Jira blocker of it: there it is held behind that blocker on the same base, rather than waiting
+// for the blocker to reach this base through the default branch.
+function transfer(q, key, to, { sibling = false } = {}) {
   const t = ticket(q, key);
   if (t.state === 'running') throw new Error(`${key} is running: stop its worker first. Nothing was moved`);
   if (t.result?.pr != null && t.pr_status?.state !== 'CLOSED') throw new Error(`${key} has PR #${t.result.pr} against this batch's base: close it first. Nothing was moved`);
@@ -1087,12 +1090,17 @@ function transfer(q, key, to) {
   if (!existsSync(recFile)) throw new Error(`no triage record for ${key}: run triage.sh ${key} first. Nothing was moved`);
   const r = readTriage(stateDir(), key);
   const epic = r.epic?.key;
-  if (epic && epic !== name && running.some((b) => b.name === epic)) throw new Error(`${key} is a child of epic ${epic}, whose feature batch ${epic} is running: it joins that batch, never another. Nothing was moved`);
+  const epicHeld = epic && epic !== name && running.some((b) => b.name === epic);
+  if (epicHeld && !sibling) throw new Error(`${key} is a child of epic ${epic}, whose feature batch ${epic} is running: it joins that batch, never another. Nothing was moved`);
   lock(`${dest.queue}.lock`);
   const tq = readQueue(dest.queue);
   if (finished(tq)) throw new Error(`${batchWord(dest)} finished meanwhile. Nothing was moved`);
   if (tq.tickets && Object.hasOwn(tq.tickets, key)) throw new Error(`${key} is already in ${batchWord(dest)} (${tq.tickets[key].state}). Nothing was moved`);
   tq.tickets ??= {};
+  if (sibling && !tq.epic) throw new Error(`${batchWord(dest)} names no epic, so it is no sibling epic's batch: move ${key} without --sibling. Nothing was moved`);
+  if (sibling && !(Array.isArray(r.blockers) ? r.blockers : []).some((b) => b?.category !== 'done' && Object.hasOwn(tq.tickets, b.key))) {
+    throw new Error(`${batchWord(dest)} holds no open Jira blocker of ${key}, so --sibling does not apply${epicHeld ? `: ${key} is a child of epic ${epic}, whose feature batch ${epic} is running, and joins that batch` : ''}. Nothing was moved`);
+  }
   // Admitted in memory first, so a refusal from either step leaves the worktree and both queues as they were.
   // Its merge holds on the person's steps go with it; a blocker in that batch is held behind there instead,
   // unless it is parked there as the person's step (labelPark), which nothing builds: it merges after that.
@@ -1464,9 +1472,9 @@ switch (cmd) {
   // Move one ticket from this batch to another running batch in the repo (one admitted to the wrong
   // base), holding both queue locks: out of this queue, and into that one from its triage record.
   case 'transfer': {
-    const [key, to] = args;
-    if (!key || !to) throw new Error('usage: queue.mjs transfer <TICKET> <batch | standing>');
-    console.log(transfer(q, key, to));
+    const [key, to] = args.filter((a) => a !== '--sibling');
+    if (!key || !to) throw new Error('usage: queue.mjs transfer <TICKET> <batch | standing> [--sibling]');
+    console.log(transfer(q, key, to, { sibling: args.includes('--sibling') }));
     break;
   }
 

@@ -23,7 +23,7 @@ import { decisionEntry, appendDecisions } from './decisions.mjs';
 import { liveChange } from './triage-inputs.mjs';
 import { placement, featureRole, runsText } from './cloud-worker.mjs';
 import { SIZES, queueEpic } from './desk-q-eta.mjs';
-import { belongsElsewhere } from './batches.mjs';
+import { belongsElsewhere, siblingEpicBatch } from './batches.mjs';
 import { ownRow, ownPerm, rowUnset, ownTicket, ownPlan, unownedLine, askLine } from './own-ticket.mjs';
 import { perTicketDb } from './health.mjs';
 import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
@@ -236,6 +236,31 @@ const outsideHolds = {};  // ticket -> blockers in no batch it is held behind
 const mergeAfter = {};    // ticket -> the person's steps it merges after (merge_after), built meanwhile
 const taken = [];         // {ticket, decision}: calls plan-batch takes on triage's judgement
 const judgement = permission('autopilot-judgement') === 'yes';
+// Config §3b "Epic sibling sync": an open blocker queued in another epic's live batch (batches.mjs
+// siblingEpicBatch) merges to that epic's base, so a hold on it here clears only once it reaches this
+// base through the default branch. At yes the ticket joins that batch instead (the moves, below); at no,
+// or where it cannot go, it is held as any blocker in no batch is, and the hold names the row.
+const SIBLING_SYNC = (() => { try { return String(configValue('epic-sibling-sync') ?? '').trim().replace(/^`|`$/g, '').toLowerCase() === 'yes'; } catch { return false; } })();
+const siblings = {};      // ticket -> [{ k, b, sib }]: its open blockers in a sibling epic's batch, at yes
+const siblingSays = (sib, stays) => `; ${sib.blocker} is in batch ${sib.name} (epic ${sib.epic}), which reaches this base only through the default branch: config §3b "Epic sibling sync" is ${stays ? `yes, but it stays here: ${stays}` : 'no'}`;
+// An open blocker in no batch of this plan, judged as intake judges it (blockerHold): the person's step
+// and triage's call, the one that holds more winning, on its own link only (see outsideHolds, above).
+// `also` is added to what the plan and the hold say about it.
+function outsideBlocker(t, r, b, k, also = '') {
+  const status = b.category === 'indeterminate' ? 'in progress' : 'not started';
+  const hold = r.blockers.some((x) => x?.key === k) ? blockerHold(b, r, STEP_LABELS, INPUT_LABELS) : null;
+  const said = hold?.by === 'triage' ? `triage: ${hold.why}` : hold?.why;
+  if (hold?.needs === 'build') {
+    (outsideHolds[t] ??= []).push(k);
+    (holdWhy[t] ??= {})[k] = `${status}, not in this batch; ${said}${also}`;
+  } else if (hold?.needs === 'merge') {
+    (mergeAfter[t] ??= []).push(k);
+    note(t, `${hold.by === 'step' ? `built now, merged only once ${k} (your step) is Done` : `built now, merged only once ${k} is Done (${said})`}${also}`);
+  } else if (hold && judgement) {
+    note(t, `starts without blocker ${k} (${status}, not in this batch): triage found it is not needed (${hold.why})${also}`);
+    taken.push({ ticket: t, decision: startWithout(t, k, status, hold.why) });
+  } else ask(t, `${t} is blocked by ${k} (${status}), which is not in this batch: add ${k} to the batch, or confirm ${t} can start without it${also}`);
+}
 
 for (const r of planned) {
   const t = r.ticket;
@@ -277,21 +302,15 @@ for (const r of planned) {
         ask(t, `${t} is blocked by ${k}, which this batch will not build (${why}): finish ${k} first, or confirm ${t} can start without it`);
       } else if (b.category === 'done') note(t, `blocker ${k} is done`);
       else {
-        // In no batch, judged as intake judges it (blockerHold): the person's step and triage's call, the
-        // one that holds more winning. On its own link only, as above.
-        const status = b.category === 'indeterminate' ? 'in progress' : 'not started';
-        const hold = r.blockers.some((x) => x?.key === k) ? blockerHold(b, r, STEP_LABELS, INPUT_LABELS) : null;
-        const said = hold?.by === 'triage' ? `triage: ${hold.why}` : hold?.why;
-        if (hold?.needs === 'build') {
-          (outsideHolds[t] ??= []).push(k);
-          (holdWhy[t] ??= {})[k] = `${status}, not in this batch; ${said}`;
-        } else if (hold?.needs === 'merge') {
-          (mergeAfter[t] ??= []).push(k);
-          note(t, hold.by === 'step' ? `built now, merged only once ${k} (your step) is Done` : `built now, merged only once ${k} is Done (${said})`);
-        } else if (hold && judgement) {
-          note(t, `starts without blocker ${k} (${status}, not in this batch): triage found it is not needed (${hold.why})`);
-          taken.push({ ticket: t, decision: startWithout(t, k, status, hold.why) });
-        } else ask(t, `${t} is blocked by ${k} (${status}), which is not in this batch: add ${k} to the batch, or confirm ${t} can start without it`);
+        // In no batch of this plan. One queued in a sibling epic's batch, on the ticket's own link, is a
+        // move at "Epic sibling sync" yes, settled once every hold is known (the moves, below), unless
+        // triage found it not needed and the ticket starts without it anyway.
+        const sib = siblingEpicBatch(k);
+        const ownLink = r.blockers.some((x) => x?.key === k);
+        const hold = ownLink ? blockerHold(b, r, STEP_LABELS, INPUT_LABELS) : null;
+        const notNeeded = hold && !['build', 'merge'].includes(hold.needs) && judgement;
+        if (sib && SIBLING_SYNC && ownLink && !notNeeded) (siblings[t] ??= []).push({ k, b, sib: { ...sib, blocker: k } });
+        else outsideBlocker(t, r, b, k, sib ? siblingSays({ ...sib, blocker: k }, SIBLING_SYNC ? (ownLink ? 'triage found it is not needed' : `${t} inherits the link from its container story`) : null) : '');
       }
     }
   }
@@ -405,6 +424,85 @@ for (const holds of [preds, mergeOrder]) {
   }
 }
 admitted = admitted.filter((r) => !onCycle.has(r.ticket));
+
+// The moves, at §3b "Epic sibling sync" yes. A ticket whose open blockers in sibling epics' batches are
+// all in one batch joins it (queue.mjs transfer --sibling, when the queue is seeded), and is held there
+// behind them on the same base. A ticket in this plan held behind one that moves goes with it, so the
+// chain stays on one base. One that cannot go is held as at no, the plan saying why: parked for its
+// own reason (a park is settled where it was planned), a child of a batch in feature mode (its spine
+// and specs are here), blocked from two such batches, on a cycle, or held behind a ticket that stays,
+// since a hold across two epics' bases clears only through the default branch either way.
+const moves = {};      // ticket -> the batch it joins
+const moveWhy = {};    // ticket -> what takes it there, for the plan
+const stayWhy = {};    // ticket -> why a ticket with a blocker in a sibling batch stays
+const liveNow = new Set(admitted.map((r) => r.ticket));
+const cannotMove = (r) => (onCycle.has(r.ticket) ? `it is on a dependency cycle (${onCycle.get(r.ticket)})`
+  : ownPark(r) ? `it is parked (${ownPark(r)})`
+  : !liveNow.has(r.ticket) ? `it is not admitted (lane ${r.lane})`
+  : feature?.on ? `it is a child of epic ${batchEpic}, whose batch runs in feature mode`
+  : null);
+const ownLinkTo = (t, p) => (byKey[t]?.blockers ?? []).some((x) => x?.key === p);
+for (const [t, list] of Object.entries(siblings)) {
+  const names = [...new Set(list.map((s) => s.sib.name))];
+  const why = cannotMove(byKey[t]) ?? (names.length > 1 ? `its blockers are in ${names.length} sibling batches (${names.join(', ')})` : null);
+  if (why) stayWhy[t] = why;
+  else { moves[t] = names[0]; moveWhy[t] = `its blocker${list.length > 1 ? 's' : ''} ${list.map((s) => s.k).join(', ')} ${list.length > 1 ? 'are' : 'is'} there`; }
+}
+for (let grew = true; grew;) {
+  grew = false;
+  for (const r of planned) {
+    const t = r.ticket;
+    if (moves[t] || stayWhy[t] || cannotMove(r)) continue;
+    const via = (preds[t] ?? []).filter((p) => moves[p]);
+    const to = [...new Set(via.map((p) => moves[p]))];
+    if (to.length !== 1) continue;
+    moves[t] = to[0];
+    moveWhy[t] = `with ${via.join(', ')}, which it is held behind`;
+    grew = true;
+  }
+}
+// Pruned until none is left held behind a ticket that does not join the same batch, or behind one by a
+// link it does not have of its own (transfer carries only its own Jira blockers).
+for (let shrank = true; shrank;) {
+  shrank = false;
+  for (const t of Object.keys(moves)) {
+    const bad = (preds[t] ?? []).find((p) => moves[p] !== moves[t] || !ownLinkTo(t, p));
+    if (!bad) continue;
+    stayWhy[t] = moves[bad] === moves[t] ? `${t} inherits its link to ${bad}, which joins batch ${moves[t]}, from its container story`
+      : `it is held behind ${bad}, which stays in this batch`;
+    delete moves[t];
+    delete moveWhy[t];
+    shrank = true;
+  }
+}
+// A ticket that stays keeps every hold on a blocker in a sibling batch as at no, the plan naming why.
+for (const [t, list] of Object.entries(siblings)) {
+  if (moves[t]) continue;
+  for (const { k, b, sib } of list) outsideBlocker(t, byKey[t], b, k, siblingSays(sib, stayWhy[t]));
+}
+// A ticket that stays, held behind one that moves, now waits on a blocker in a sibling batch: held until
+// it is Done and on this base (held_outside), or, where triage judged it needs only to merge, its merge
+// held (merge_after). A link it inherits from its container story is asked, as for any blocker outside.
+for (const r of planned) {
+  const t = r.ticket;
+  if (moves[t]) continue;
+  for (const p of (preds[t] ?? []).filter((x) => moves[x])) {
+    preds[t] = preds[t].filter((x) => x !== p);
+    const also = `; ${p} joins batch ${moves[p]} with this plan, which reaches this base only through the default branch`;
+    if (ownLinkTo(t, p)) { (outsideHolds[t] ??= []).push(p); holdWhy[t][p] = `${holdWhy[t][p]}${also}`; }
+    else { delete holdWhy[t][p]; ask(t, `${t} is blocked by ${p}, which joins batch ${moves[p]} with this plan: finish ${p} first, or confirm ${t} can start without it`); }
+  }
+  for (const p of (mergeOrder[t] ?? []).filter((x) => moves[x])) {
+    mergeOrder[t] = mergeOrder[t].filter((x) => x !== p);
+    (mergeAfter[t] ??= []).push(p);
+    note(t, `built now, merged only once ${p} is Done and on this base (${holdWhy[t][p]}; ${p} joins batch ${moves[p]} with this plan)`);
+  }
+  if (preds[t] && !preds[t].length) delete preds[t];
+  if (mergeOrder[t] && !mergeOrder[t].length) delete mergeOrder[t];
+}
+for (const t of Object.keys(moves)) note(t, `joins batch ${moves[t]} when the queue is seeded, ${moveWhy[t]} (config §3b "Epic sibling sync" yes): held there behind its blockers on that epic's base`);
+admitted = admitted.filter((r) => !moves[r.ticket]);
+for (let i = collisions.length - 1; i >= 0; i--) if (moves[collisions[i].a] || moves[collisions[i].b]) collisions.splice(i, 1);
 
 // The merge chain. Two tickets that share files merge one after the other, the larger blast radius
 // first; two of a kind, the smaller ticket first so only one of them pays, then the order they were
@@ -564,6 +662,7 @@ if (notOurs.length) {
 const ticketVerdict = (r) => (elsewhere(r)?.unknown ? `NOT ADMITTED (${awayWhy(r)} — where does it run?)`
   : elsewhere(r) ? `ELSEWHERE (${elsewhere(r).otherName ? elsewhere(r).ghRepo.split('/').pop() : elsewhere(r).repository})`
   : stepParked(r) ? `PARK (${stepPark(r)})`
+  : moves[r.ticket] ? `MOVES (into batch ${moves[r.ticket]}, ${moveWhy[r.ticket]})`
   : ownPark(r) && held(r.ticket) ? `HELD (blocked by ${holdsOf(r.ticket).join(', ')} — until ${heldUntil(r.ticket)}, and parked: ${ownPark(r)})`
   : ownPark(r) ? `PARK (${ownPark(r)})`
   : onCycle.has(r.ticket) ? `PARK (dependency cycle: ${onCycle.get(r.ticket)})`
@@ -752,6 +851,8 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
   let queued = {};
   try { queued = JSON.parse(readFileSync(queueFile(), 'utf8')).tickets ?? {}; } catch { /* no queue to take it out of */ }
   const takenOut = [];
+  const movedOut = [];  // tickets moved into a sibling epic's batch
+  if (Object.keys(moves).length) say('\nSIBLING EPICS — joining the batch their blocker is in (config §3b "Epic sibling sync" yes):');
   for (const r of order) {
     const t = r.ticket;
     if (elsewhere(r)) {
@@ -785,10 +886,18 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
       : held(t) ? `held by orchestrator: blocked by ${heldBy(t)} — starts once ${heldUntil(t)}`
       : null);
     if (park) execFileSync('node', [QUEUE, 'park', t, park], { stdio: 'ignore' });
+    // Moved now, before anything it blocks here is seeded behind it, so the move finds nothing held on it.
+    if (moves[t]) {
+      const mv = spawnSync('node', [QUEUE, 'transfer', t, moves[t], '--sibling'], { encoding: 'utf8', env: process.env });
+      if (mv.status === 0) { movedOut.push(t); say(`  ${(mv.stdout ?? '').trim()}`); continue; }
+      const why = `${mv.stderr ?? ''}${mv.stdout ?? ''}`.trim().split('\n').pop() || `exit ${mv.status}`;
+      execFileSync('node', [QUEUE, 'park', t, `could not join batch ${moves[t]} (${why}): move it with queue.mjs transfer ${t} ${moves[t]} --sibling, or hold it here`], { stdio: 'ignore' });
+      handFailed.push({ ticket: t, why: 'question', detail: `${t} was not moved into batch ${moves[t]} (${why}): move it with queue.mjs transfer ${t} ${moves[t]} --sibling, or hold it here` });
+    }
   }
   // add leaves a ticket already queued (an epic's admitted children) where it was, so the order is laid over them too.
   // With --keep-order the user named the order, so each ticket is placed and the pass's re-sort keeps it.
-  execFileSync('node', [QUEUE, 'order', ...order.filter((r) => !elsewhere(r)).map((r) => r.ticket), ...(KEEP_ORDER ? ['--placed'] : [])], { stdio: 'ignore' });
+  execFileSync('node', [QUEUE, 'order', ...order.filter((r) => !elsewhere(r) && !movedOut.includes(r.ticket)).map((r) => r.ticket), ...(KEEP_ORDER ? ['--placed'] : [])], { stdio: 'ignore' });
   // Seeding admits the batch, so the calls taken on triage's judgement are logged now, as intake logs
   // a record's calls when it admits the ticket.
   if (taken.length) {

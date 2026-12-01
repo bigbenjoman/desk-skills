@@ -886,6 +886,66 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   tj('#1591 AC1 an assignment that does not read back refuses the seed, naming why', [s.code, s.seeded, s.msg.includes('OT-1: desk-jira assign ran, but it reads back as unassigned: the assignment did not stick')], [11, '', true]);
 }
 
+// DS-1142: a blocker queued in a sibling epic's live batch. At §3b "Epic sibling sync" yes the dependant
+// joins that batch, held behind the blocker on its base, and what it blocks in the plan goes with it; at
+// no it is held as today and the hold names the row.
+{
+  const seCfg = (row) => {
+    const f = join(T, `se-config-${row}.md`);
+    writeFileSync(f, `${readFileSync(base.DESK_CONFIG, 'utf8')}\n## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Epic sibling sync | \`no\` | \`${row}\` |\n\n## 4. Tracker\n\n| Field | Value |\n|---|---|\n| Tracker | \`jira\` |\n| Ticket key pattern | \`SE-[0-9]+\` |\n| Local database | \`none\` |\n`);
+    return f;
+  };
+  const needsBuild = (k) => ({ [k]: { needs: 'build', why: 'it calls what that adds' } });
+  const recs = {
+    'SE-11': { blockers: [{ key: 'SE-21', category: 'new' }], blocker_needs: needsBuild('SE-21') },
+    'SE-12': { blockers: [{ key: 'SE-11', category: 'new' }], blocker_needs: needsBuild('SE-11') },
+    'SE-13': { blockers: [] },
+    'SE-14': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-13', category: 'new' }], blocker_needs: { ...needsBuild('SE-21'), ...needsBuild('SE-13') } },
+  };
+  const setUp = () => {
+    for (const n of ['SE-1', 'SE-2']) { rmSync(dirname(namedQ(n)), { recursive: true, force: true }); rmSync(namedS(n), { recursive: true, force: true }); }
+    writeQ('SE-1', { epic: 'SE-1', base: 'feat/se-1', tickets: {} });
+    writeQ('SE-2', { epic: 'SE-2', base: 'feat/se-2', tickets: { 'SE-21': { key: 'SE-21', state: 'running', lane: 'A' } } });
+    mkdirSync(join(namedS('SE-1'), 'triage'), { recursive: true });
+    for (const [k, rec] of Object.entries(recs)) {
+      writeFileSync(join(namedS('SE-1'), 'triage', `${k}.json`), JSON.stringify({ ticket: k, type: 'Task', lane: 'A', lane_reason: 'r', summary: 's', size: 'S', change_kind: 'surface',
+        branch: `feat/${k}`, files_in_scope: [`src/${k}.ts`], unknowns: [], epic: { key: 'SE-1' }, ...rec }));
+    }
+  };
+  const sePlan = (row, keys) => {
+    setUp();
+    const x = cli('plan-batch.mjs', ['--json', '--batch', 'SE-1', ...keys], { DESK_CONFIG: seCfg(row), AUTOPILOT_WRITE_QUEUE: '1' });
+    let msg = x.out;
+    try { msg = String(JSON.parse(x.out).message); } catch { /* the raw output, to show what failed */ }
+    return { code: x.code, msg, here: readQ('SE-1').tickets ?? {}, there: readQ('SE-2').tickets ?? {} };
+  };
+
+  let p = sePlan('yes', ['SE-11', 'SE-12', 'SE-13']);
+  t('DS-1142 AC1 at yes the dependant joins the sibling epic\'s batch, held behind its blocker there',
+    `${p.code} ${'SE-11' in p.here} ${p.there['SE-11']?.state} ${p.there['SE-11']?.held_by} ${p.there['SE-11']?.held_outside ?? null}`, '0 false parked SE-21 null');
+  t('DS-1142 AC1 a ticket in the plan held behind it goes with it, held behind it there',
+    `${'SE-12' in p.here} ${p.there['SE-12']?.held_by}`, 'false SE-11');
+  t('DS-1142 AC1 a ticket with no blocker there stays', `${p.here['SE-13']?.state} ${'SE-13' in p.there}`, 'triaged false');
+  t('DS-1142 AC1 the plan says each moves, naming the row', `${p.msg.includes('MOVES (into batch SE-2, its blocker SE-21 is there)')} ${p.msg.includes('MOVES (into batch SE-2, with SE-11, which it is held behind)')} ${p.msg.includes('SIBLING EPICS — joining the batch their blocker is in (config §3b "Epic sibling sync" yes)')}`, 'true true true');
+  t('DS-1142 AC1 its triage record goes with it', existsSync(join(namedS('SE-2'), 'triage', 'SE-11.json')), true);
+
+  p = sePlan('yes', ['SE-13', 'SE-14']);
+  t('DS-1142 at yes a dependant also held behind a ticket that stays is held here, saying why',
+    `${p.code} ${p.here['SE-14']?.held_by} ${p.here['SE-14']?.held_outside} ${'SE-14' in p.there} ${String(p.here['SE-14']?.park?.question).includes('config §3b "Epic sibling sync" is yes, but it stays here: it is held behind SE-13, which stays in this batch')}`,
+    '0 SE-13|SE-21 SE-21 false true');
+
+  p = sePlan('no', ['SE-11', 'SE-12']);
+  t('DS-1142 AC2 at no it is held as today, outside the batch', `${p.code} ${p.here['SE-11']?.state} ${p.here['SE-11']?.held_outside} ${'SE-11' in p.there} ${p.here['SE-12']?.held_by}`, '0 parked SE-21 false SE-11');
+  t('DS-1142 AC2 the hold line names the row', String(p.here['SE-11']?.park?.question).includes('SE-21 is in batch SE-2 (epic SE-2), which reaches this base only through the default branch: config §3b "Epic sibling sync" is no'), true);
+
+  // transfer --sibling only into a batch holding an open blocker of the ticket.
+  setUp();
+  writeQ('SE-1', { epic: 'SE-1', base: 'feat/se-1', tickets: { 'SE-13': { key: 'SE-13', state: 'triaged', lane: 'A' } } });
+  r = cli('queue.mjs', ['--batch', 'SE-1', 'transfer', 'SE-13', 'SE-2', '--sibling']);
+  t('DS-1142 transfer --sibling refuses a batch holding no open blocker of the ticket', r.code !== 0 && r.out.includes('batch SE-2 holds no open Jira blocker of SE-13, so --sibling does not apply') && 'SE-13' in readQ('SE-1').tickets, true);
+  for (const n of ['SE-1', 'SE-2']) { rmSync(dirname(namedQ(n)), { recursive: true, force: true }); rmSync(namedS(n), { recursive: true, force: true }); }
+}
+
 // The standing batch is never archived, even with a promotion that would archive a named one.
 writeFileSync(standingQ, JSON.stringify({ version: 1, batch: 's1', promotion: { pr: 9 }, tickets: {} }));
 t('the standing batch is never archived', res(run(`console.log(JSON.stringify(A.archiveCheck(B.listBatches()[0], { state: () => 'MERGED', mergedAt: () => '${MERGED_AT}' })))`)).archived === false && existsSync(standingQ), true);
