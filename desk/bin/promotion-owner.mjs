@@ -31,7 +31,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { lock, unlock } from './dir-lock.mjs';
 import { execGit } from './remote-git.mjs';
-import { lastPromotionRecorded } from './batches.mjs';
+import { lastPromotionRecorded, orchestratorHolder } from './batches.mjs';
 import { normaliseRollup, parseStateChecks } from './gate.mjs';
 import { baseGateRed } from './pass/base-gate.mjs';
 
@@ -161,12 +161,15 @@ export function withBaseSyncLock(state, base, fn, { waitMs = 300_000 } = {}) {
   try { return fn(); } finally { unlock(dir); }
 }
 
-// Why the driver must leave the base worktree alone now, from the queue as read under the base-sync
-// lock, or null. A base gate syncs under that lock, then runs its checks in the same worktree after
-// releasing it, so a gate the pass started after this loop first read the queue is only seen here.
-export function baseBusy(q) {
+// Why the driver must leave the base worktree alone now, read under the base-sync lock, or null. A base
+// gate syncs under that lock, then runs its checks in the same worktree after releasing it, so a gate
+// the pass started after this loop first read the queue is only seen here. A pass holding its
+// orchestrator lock (`passPid`, live) may be between its own sync and recording the base fix it spawns
+// to work in that worktree, so the driver waits for the pass to finish.
+export function baseBusy(q, passPid = null) {
   if (q?.gate?.state === 'running') return 'the base gate is running in the base worktree';
   if (q?.base_fix?.running || q?.base_fix?.start) return 'a base conflict fix is open';
+  if (passPid) return `a pass (pid ${passPid}) is running, and may start a base fix in the base worktree`;
   return null;
 }
 
@@ -289,7 +292,7 @@ async function syncStep({ state, root, base, source, repo, r, lag, capH, out, se
   const res = withBaseSyncLock(state, base, () => {
     let q = null;
     try { q = JSON.parse(readFileSync(process.env.DESK_QUEUE, 'utf8')); } catch { return { ok: false, reason: 'error', why: 'the queue could not be read under the base-sync lock' }; }
-    const busy = baseBusy(q);
+    const busy = baseBusy(q, orchestratorHolder(state));
     if (busy) return { ok: false, reason: 'busy', why: busy };
     const was = process.env.DESK_EXIT_KEY;
     process.env.DESK_EXIT_KEY = E.baseFixKey(base);

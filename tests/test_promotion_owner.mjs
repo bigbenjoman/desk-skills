@@ -122,5 +122,6 @@ t('lock: free again after', withBaseSyncLock(state, 'feat/x', () => 'again', { w
 t('DS-1151 AC3 a running gate seen under the lock keeps the driver out', baseBusy({ gate: { state: 'running' } }), 'the base gate is running in the base worktree');
 t('DS-1151 AC3 an open base fix seen under the lock keeps the driver out', baseBusy({ base_fix: { running: true } }), 'a base conflict fix is open');
 t('DS-1151 AC3 a finished gate leaves the worktree free', baseBusy({ gate: { state: 'passed' }, base_fix: null }), null);
+t('DS-1151 AC3 a live pass, which may be spawning a base fix, keeps the driver out', baseBusy({ gate: { state: 'passed' } }, 4242), 'a pass (pid 4242) is running, and may start a base fix in the base worktree');
 
 process.exit(fails ? 1 : 0);
