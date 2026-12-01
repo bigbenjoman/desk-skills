@@ -313,9 +313,12 @@ export function heldGreenPushes(queue, slug, isRepair = () => false) {
   const recs = Object.values(queue?.tickets ?? {})
     .filter((t) => held(t?.hold_green, t?.merge_blocked) && !t.merged_at && !FINAL.has(t.pr_status?.state))
     .map((t) => ({ id: t.key, g: t.hold_green, hold: t.merge_blocked }));
+  // The epic PR's hold is its own note, or the one its children carried, which only hold_green names. An
+  // epic PR's merge is `merged_at`; a feature batch's promotion PR's, an entry in `merged`.
   const p = queue?.promotion;
-  if (held(p?.hold_green, p?.merge_blocked) && p.pr === p.hold_green.pr && !(p.merged ?? []).some((m) => m.pr === p.pr)) {
-    recs.push({ id: 'epic', g: p.hold_green, hold: p.merge_blocked });
+  const epicHold = String(p?.merge_blocked ?? '').startsWith('merge hold: ') ? p.merge_blocked : p?.hold_green?.hold;
+  if (held(p?.hold_green, epicHold) && p.pr === p.hold_green.pr && !p.merged_at && !(p.merged ?? []).some((m) => m.pr === p.pr)) {
+    recs.push({ id: 'epic', g: p.hold_green, hold: epicHold });
   }
   const open = new Set((queue?.ticketless_prs ?? []).map((x) => Number(x.pr)));
   for (const g of Object.values(queue?.ticketless_hold_green ?? {})) {

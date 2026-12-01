@@ -526,7 +526,12 @@ const vsnap = (tickets, fields = {}) => {
   const epic = { pr: 70, merge_blocked: hold, hold_green: { pr: 70, head: 'e1e1e1e1e1e1' } };
   t('DS-1157 AC4 the epic PR held for a person and green is one push for its head', j(heldGreenPushes({ tickets: {}, promotion: epic }, 'acme__w')),
     j([{ key: 'hold:acme__w:epic:e1e1e1e1e1e1', text: `The epic PR: PR #70 is green at e1e1e1e1e and waits on you to merge it, under its ${hold}` }]));
-  t('DS-1157 AC4 an epic PR already merged, or a record for an earlier one, is not pushed', j(heldGreenPushes({ tickets: {}, promotion: { ...epic, merged: [{ pr: 70 }] } }, 'acme__w').concat(heldGreenPushes({ tickets: {}, promotion: { ...epic, pr: 71 } }, 'acme__w'))), '[]');
+  t('DS-1157 AC4 an epic PR already merged (merged_at), a promotion PR in merged, or a record for an earlier PR, is not pushed',
+    j([{ ...epic, merged_at: '2026-12-01T11:00:00Z' }, { ...epic, merged: [{ pr: 70 }] }, { ...epic, pr: 71 }].flatMap((promotion) => heldGreenPushes({ tickets: {}, promotion }, 'acme__w'))), '[]');
+  const carriedHold = 'merge hold: its children carried §4 Merge holds into feat/epic';
+  t('DS-1157 AC4 an epic PR held by its children\'s carried holds, with no note of its own, is pushed under that hold',
+    heldGreenPushes({ tickets: {}, promotion: { pr: 70, hold_green: { pr: 70, head: 'e1e1e1e1e1e1', hold: carriedHold } } }, 'acme__w')[0]?.text,
+    `The epic PR: PR #70 is green at e1e1e1e1e and waits on you to merge it, under its ${carriedHold}`);
   const tl = { ticketless_hold_green: { 80: { pr: 80, head: 'abababababab', hold }, 81: { pr: 81, head: 'cdcdcdcd', hold } }, ticketless_prs: [{ pr: 80 }] };
   t('DS-1157 AC4 a desk PR no ticket owns, held and green, is one push while it is still open', j(heldGreenPushes({ tickets: {}, ...tl }, 'acme__w')),
     j([{ key: 'hold:acme__w:pr-80:abababababab', text: `A desk PR no ticket owns: PR #80 is green at ababababa and waits on you to merge it, under its ${hold}` }]));
