@@ -1,7 +1,7 @@
 // suite: promotion-owner (every open promotion PR has one owner and next step; the driver owns a feature's)
 // layer: L1
 // covers: desk/bin/promotion-owner.mjs
-import { ownerMode, lagCapHours, baseLag, decideOwner, staleOwner, staleLine, withBaseSyncLock, promotionFinished, promotionRed, conflictStep, OWNER_STALE_H } from '../desk/bin/promotion-owner.mjs';
+import { ownerMode, lagCapHours, baseLag, decideOwner, staleOwner, staleLine, withBaseSyncLock, promotionFinished, promotionRed, conflictStep, OWNER_STALE_H, baseBusy } from '../desk/bin/promotion-owner.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : `: ${JSON.stringify(got)} (want ${JSON.stringify(want)})`}`); };
@@ -116,5 +116,11 @@ const outer = withBaseSyncLock(state, 'feat/x', () => { inner = withBaseSyncLock
 t('lock: the holder runs', outer, 'outer');
 t('lock: a second sync meanwhile does not run', inner?.reason, 'error');
 t('lock: free again after', withBaseSyncLock(state, 'feat/x', () => 'again', { waitMs: 0 }), 'again');
+
+// Read again under the lock: a gate started after the loop's first read, which tests after it lets the
+// lock go, keeps the driver out of the base worktree.
+t('DS-1151 AC3 a running gate seen under the lock keeps the driver out', baseBusy({ gate: { state: 'running' } }), 'the base gate is running in the base worktree');
+t('DS-1151 AC3 an open base fix seen under the lock keeps the driver out', baseBusy({ base_fix: { running: true } }), 'a base conflict fix is open');
+t('DS-1151 AC3 a finished gate leaves the worktree free', baseBusy({ gate: { state: 'passed' }, base_fix: null }), null);
 
 process.exit(fails ? 1 : 0);

@@ -161,6 +161,15 @@ export function withBaseSyncLock(state, base, fn, { waitMs = 300_000 } = {}) {
   try { return fn(); } finally { unlock(dir); }
 }
 
+// Why the driver must leave the base worktree alone now, from the queue as read under the base-sync
+// lock, or null. A base gate syncs under that lock, then runs its checks in the same worktree after
+// releasing it, so a gate the pass started after this loop first read the queue is only seen here.
+export function baseBusy(q) {
+  if (q?.gate?.state === 'running') return 'the base gate is running in the base worktree';
+  if (q?.base_fix?.running || q?.base_fix?.start) return 'a base conflict fix is open';
+  return null;
+}
+
 // ---- the promotion PR's checks and its undraft: the base gate's (base-gate.mjs finish) and the driver's
 const lastLine = (e) => String(e.stderr ?? e.message).trim().split('\n').pop();
 
@@ -278,6 +287,10 @@ async function syncStep({ state, root, base, source, repo, r, lag, capH, out, se
   // The sync runs as the base's repair caller (lock-priority.mjs REPAIR_KEY), as the base's fix worker
   // does, so any lock it takes, the test lock's included, ranks it a base-sync caller.
   const res = withBaseSyncLock(state, base, () => {
+    let q = null;
+    try { q = JSON.parse(readFileSync(process.env.DESK_QUEUE, 'utf8')); } catch { return { ok: false, reason: 'error', why: 'the queue could not be read under the base-sync lock' }; }
+    const busy = baseBusy(q);
+    if (busy) return { ok: false, reason: 'busy', why: busy };
     const was = process.env.DESK_EXIT_KEY;
     process.env.DESK_EXIT_KEY = E.baseFixKey(base);
     try {
