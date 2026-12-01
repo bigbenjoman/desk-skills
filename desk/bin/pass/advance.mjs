@@ -73,7 +73,7 @@ import { crashOf } from '../undraft.mjs';
 import { ticketShotDir } from '../evidence.mjs';
 import { SUITE_WAIT_TEXT } from '../suite-wait.mjs';
 import { STAGE7_CONFLICT } from '../fix-tries.mjs';
-import { QUIET_PASSES, WEDGE_PASSES, SUITE_WAIT_CEILING_MS, FRESH_LOG_MS, TOOL_CALL_CEILING_MS, BUDGET_RESUME_USD, WORKER_BUDGET_ROW, sameLogin, liftedHow, untilText, pausedOn, linksLine, deskSteps, staleUpload, parkFollowOn, resumeRefusal, set, say, runsInCloud, notOwnPr, foreignQuestion } from './shared.mjs';
+import { QUIET_PASSES, WEDGE_PASSES, SUITE_WAIT_CEILING_MS, FRESH_LOG_MS, TOOL_CALL_CEILING_MS, BUDGET_RESUME_USD, WORKER_BUDGET_ROW, sameLogin, liftedHow, untilText, pausedOn, linksLine, deskSteps, staleUpload, parkFollowOn, resumeRefusal, set, say, waitOn, runsInCloud, notOwnPr, foreignQuestion } from './shared.mjs';
 
 // A ticket recorded done on PR `pr` drops any upload step kept for an earlier PR of it (one closed
 // unmerged before a requeue): that PR will never merge, so its step would never be due.
@@ -214,7 +214,7 @@ export function* decideAdvance(s) {
   } else if (wrote) {
     // Only where the lever, on, would still hold it: up to its hold past the deadline.
     if (lockHeld && sinceProgress >= progressMs(t.stage) && sinceProgress < progressMs(t.stage) + suiteHoldMs(t.stage)) {
-      yield say(t.key, 'waits', `${t.key}: liveness-lock-aware (shadow) would not flag it NOT PROGRESSING: its only output since the last pass is waiting, ${SUITE_WAIT_TEXT[lockWait]}`);
+      yield waitOn(t.key, 'test-lock', `${t.key}: liveness-lock-aware (shadow) would not flag it NOT PROGRESSING: its only output since the last pass is waiting, ${SUITE_WAIT_TEXT[lockWait]}`);
     }
     if (t.suite_wait_since != null) suitePaused = Math.min(Math.max(0, s.now - t.suite_wait_since), pauseCap);
     yield set(t.key, `log_bytes=${log.size}`, 'idle_passes=0', ...(t.suite_wait_since != null ? ['suite_wait_since=null'] : []));
@@ -297,7 +297,8 @@ export function* decideAdvance(s) {
       // runUpload `passed`); the cells it leaves go to the undraft step, which sends them to a capture worker.
       yield { type: 'upload', key: t.key, pr: prNo, dir: imgDir };
     } else if (!t.images_reported) {
-      yield* setAndSay(t.key, ['images_reported=true'], 'waiting', `${t.key}: screenshots for PR #${prNo} are in ${imgDir} — config §3 ${s.upload.key} is "${s.upload.perm}". ` +
+      yield set(t.key, 'images_reported=true');
+      yield waitOn(t.key, 'grant', `${t.key}: screenshots for PR #${prNo} are in ${imgDir} — config §3 ${s.upload.key} is "${s.upload.perm}". ` +
         `Ask, then: DESK_UPLOAD_APPROVED=1 node ${s.upload.command} ${prNo} ${imgDir}`);
     }
   }
@@ -315,7 +316,7 @@ export function* decideAdvance(s) {
   } else if (live) {
     // A worker sitting on an unanswered question is waiting, not working.
     const asked = yield { type: 'open-question', key: t.key };
-    if (asked) yield say(t.key, 'waiting', `${t.key}: ${asked}`);
+    if (asked) yield waitOn(t.key, 'answer', `${t.key}: ${asked}`);
     return;
   }
   if (!registry.read) return; // cannot tell — leave it alone rather than guess
