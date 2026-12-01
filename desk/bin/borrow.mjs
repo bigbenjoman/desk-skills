@@ -225,9 +225,12 @@ export const runningIn = (q) => Object.values(q.tickets ?? {}).filter(runningHer
 //   ceiling   the machine's memory ceiling (machineCeiling), or null: with one, each running worker
 //             counts its repo's weight against it as well as one against the cap, and both must hold
 //   weight    this repo's workerWeight; weightOf another repo's GB per worker by its slug
+//   sideOf    another repo's running blind audits and shadow reviews by its slug, which belong to no
+//             batch's queue: counted once per repo (none where `running` covers it, `slug` this repo's,
+//             or where a queue of it cannot be read and its cap already stands for all it runs)
 // -> { room, line }   room is Infinity with no machine total
 export const repoCap = (slug) => E.concurrencyLimits(E.repoConfigValue(slug, 'concurrency')).cap;
-export function machineBudget({ running, wanted = 0, machine = machineCap(), queues = [], profiled, capOf = repoCap, ceiling = null, weight = null, weightOf = null }) {
+export function machineBudget({ running, wanted = 0, machine = machineCap(), queues = [], profiled, capOf = repoCap, ceiling = null, weight = null, weightOf = null, sideOf = () => 0, slug = null }) {
   if (machine == null) {
     const why = (profiled ?? E.machineProfile() != null) ? 'the machine profile has no autopilot-concurrency' : 'no machine profile';
     return { room: Infinity, line: `machine budget: none — ${why}, so this repo uses its own §3b rows` };
@@ -241,7 +244,12 @@ export function machineBudget({ running, wanted = 0, machine = machineCap(), que
     if (o.error) why += `; ${queueName(o)}'s queue cannot be read (${o.error}), so it counts at its cap of ${workers(n)}`;
     counts.push([o.slug, n]);
   }
-  const all = running + counts.reduce((a, [, n]) => a + n, 0);
+  for (const s of new Set(queues.map((o) => o.slug))) {
+    if (s === slug || queues.some((o) => o.slug === s && o.error)) continue;
+    const n = sideOf(s) ?? 0;
+    if (n > 0) counts.push([s, n]);
+  }
+  const all =running + counts.reduce((a, [, n]) => a + n, 0);
   const used = weighed ? running * weight.gb + weighedGB(counts, each) : 0;
   const byCount = Math.max(0, machine - all);
   const byMemory = weighed ? memoryRoom(ceiling, used, weight.gb) : Infinity;
@@ -407,7 +415,10 @@ export function borrowPlan({ on, share, cap, running, wanted, others = [], machi
   if (share <= 0) return { slots: base, own: base, borrow: 0, line: null };
   const bad = others.filter((o) => o.error);
   const counted = !bad.length && machine != null && !lock;
-  const runningAll = running + elsewhere + (counted ? others.reduce((n, o) => n + o.running, 0) : 0);
+  // Every other batch's workers, and each other repo's audits and shadow reviews once (this repo's are
+  // in `elsewhere`), as machineBudget counts them.
+  const sides = [...new Map(others.filter((o) => o.slug !== slug).map((o) => [o.slug, o.repoSide ?? 0])).values()];
+  const runningAll = running + elsewhere + (counted ? others.reduce((n, o) => n + o.running, 0) + sides.reduce((a, n) => a + n, 0) : 0);
   // The other live batches' first claims, a higher Batch priority first.
   const claims = repoCapped(counted ? others : [], { slug, running: running + elsewhere })
     .filter((o) => o.claim > 0).sort((a, b) => rankOf(b.priority) - rankOf(a.priority));

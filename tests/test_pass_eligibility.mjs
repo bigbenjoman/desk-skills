@@ -220,6 +220,14 @@ function slots(s) {
     'machine budget: 3 of the machine\'s 4 worker(s) running across every repo; o/r\'s queue cannot be read (bad JSON), so it counts at its cap of 3 workers: starting at most 1');
   t('AC5 and the slots are what is left of the machine', s.slots, 1);
 }
+// issue-1938: another repo's blind audits and shadow reviews (repoSides) count against the machine's cap.
+{
+  const e = eligibility(snap(byKey(triaged('A'), triaged('B'))));
+  const other = { slug: 'o__r', batch: null, q: { tickets: { 'R-1': { key: 'R-1', state: 'running' } } } };
+  const s = slots(slotsSnap(e, { machineCap: 3, machineProfiled: true, otherRepos: [other], repoSides: { o__r: 1 } }));
+  t('issue-1938 another repo\'s running ticket and audit leave 1 of the machine\'s 3', s.slots, 1);
+  t('issue-1938 and the machine line counts both', s.machineLine.startsWith('machine budget: 2 of the machine\'s 3'), true);
+}
 {
   const e = eligibility(snap(byKey(triaged('A'), triaged('B'))));
   t('with no machine profile, the repo uses its own rows', slots(slotsSnap(e)).machineLine, 'machine budget: none — no machine profile, so this repo uses its own §3b rows');

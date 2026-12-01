@@ -153,7 +153,24 @@ t('issue-1938 AC3 borrowing off with nothing to start, a high claim filling the 
   t('issue-1938 this batch\'s own workers count against the cap a claim from its own repo shares',
     capped([{ ...hi('X-1', 0, 2), slug: 'acme__a', priority: 'normal' }], { on: true, share: 2, cap: 2, running: 2, wanted: 1, slug: 'acme__a' }).claimed, 0);
   t('issue-1938 a high repo\'s running audit or shadow review counts against its cap, so its claim leaves the normal batch its own 2',
-    capped([{ ...hi(null, 1, 0), repoSide: 1 }, { ...hi('X-1', 0, 2), repoSide: 1 }], { machine: 3 }).slots, 2);
+    capped([{ ...hi(null, 1, 0), repoSide: 1 }, { ...hi('X-1', 0, 2), repoSide: 1 }], { machine: 4 }).slots, 2);
+  // The machine-wide count takes every other repo's audits and shadow reviews too, once per repo: on a
+  // machine of 3, another repo running 1 ticket and 1 audit leaves this batch 1, not 2.
+  t('issue-1938 another repo\'s audit counts against the machine\'s cap', capped([{ ...hi(null, 1, 0), repoSide: 1 }], { on: true, machine: 3 }).slots, 1);
+  t('issue-1938 and the machine count names it', capped([{ ...hi(null, 1, 0), repoSide: 1 }], { on: true, machine: 3 }).count, 'machine 3: 2 running, 0 claimed by other batches');
+  t('issue-1938 a repo\'s audits count once, not once per batch',
+    capped([{ ...hi(null, 1, 0), repoSide: 1 }, { ...hi('X-1', 0, 0), repoSide: 1 }], { on: true, machine: 4 }).slots, 2);
+  t('issue-1938 this repo\'s own audits are left to `elsewhere`, not counted again from a sibling batch',
+    capped([{ ...hi('X-1', 0, 0), slug: 'acme__a', priority: 'normal', repoSide: 1 }], { on: true, machine: 2, slug: 'acme__a' }).slots, 2);
+  const mq = (slug, extra = {}) => ({ slug, batch: null, q: { tickets: { 'R-1': { key: 'R-1', state: 'running' } } }, ...extra });
+  const mb = (queues, extra = {}) => B.machineBudget({ running: 1, wanted: 2, machine: 3, queues, profiled: true, sideOf: () => 1, ...extra });
+  t('issue-1938 machineBudget counts another repo\'s audits and shadow reviews', mb([mq('o__r')]).all, 3);
+  t('issue-1938 so nothing starts on the machine of 3', mb([mq('o__r')]).room, 0);
+  t('issue-1938 machineBudget counts them once per repo', mb([mq('o__r'), mq('o__r', { batch: 'X-1' })]).all, 4);
+  t('issue-1938 and not for this repo, whose own the pass counts in `running`', mb([mq('acme__a')], { slug: 'acme__a' }).all, 2);
+  t('issue-1938 nor for a repo with an unreadable queue, whose cap already stands for all it runs',
+    mb([{ slug: 'o__r', batch: null, error: 'bad JSON' }], { capOf: () => 2 }).all, 3);
+  t('issue-1938 and with no sideOf, as none', B.machineBudget({ running: 1, machine: 3, queues: [mq('o__r')], profiled: true }).all, 2);
   repo('acme__hi', { share: 2, ready: 2, priority: 'high' });
   t('issue-1938 otherBatches counts each repo\'s audits and shadow reviews with the sideOf it is given',
     B.otherBatches({ self: queuePath('acme__a'), now: NOW, sideOf: (s) => (s === 'acme__hi' ? 1 : 0) }).map((o) => o.repoSide).join(), '1');
