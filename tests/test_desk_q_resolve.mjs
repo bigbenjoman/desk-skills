@@ -1,0 +1,279 @@
+// suite: desk-q resolves a needs-you item (r, the options strip, the answer line, :resolve, desk-q resolve)
+// layer: L1
+// desk-q's interactive screen, in process, against a fixed queue under a throwaway HOME, DESK_HOME and
+// DESK_CONFIG_ROOT. needs-you.mjs is a stub that returns a fixed `list --json` and records each call, so
+// each option kind is checked against the exact needs-you.mjs record arguments /desk-needs-you runs;
+// one case runs the real needs-you.mjs list and record end to end.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { scratch } from './scratch.mjs';
+
+let fails = 0;
+const t = (name, got, want) => {
+  const ok = JSON.stringify(got) === JSON.stringify(want);
+  if (!ok) fails++;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`);
+};
+
+const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
+const T = scratch('desk-q-resolve-');
+const H = join(T, 'home');
+const env = { HOME: H, DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'), DESK_PLATFORM: 'none',
+  DESK_LOCK_DIR: join(T, 'locks'), DESK_USAGE_DIR: join(T, 'usage'), DESK_SUBSCRIPTIONS: join(T, 'subscriptions.md'), DESK_SKILLS_DIR: join(T, 'skills'), NO_COLOR: '1' };
+for (const k of ['DESK_REPO_OVERRIDE', 'DESK_SLUG', 'DESK_STATE', 'DESK_REPO_DIR', 'DESK_REPO_ROOT', 'DESK_WORKTREES_DIR', 'DESK_DEFAULT_BRANCH', 'DESK_BATCH', 'DESK_QUEUE',
+  'DESK_AUTOPILOT_STATE', 'DESK_CONFIG', 'DESK_SUBSCRIPTION', 'COLORFGBG', 'COLORTERM', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'DESK_AUTOPILOT_WORKER', 'AUTOPILOT_MIN_AVAIL_GB',
+  'DESK_ASK_BY', 'CLAUDE_CODE_SESSION_ID']) delete process.env[k];
+Object.assign(process.env, env);
+for (const d of [env.DESK_LOCK_DIR, env.DESK_USAGE_DIR, join(H, '.claude')]) mkdirSync(d, { recursive: true });
+writeFileSync(env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `2 / 7` | x |\n');
+
+const NOW = Date.now();
+const iso = (ms) => new Date(ms).toISOString();
+const HOUR = 3_600_000;
+
+// One repo, `res`: a parked ticket, a triaged one, and a session's ask, so its Queue has a ticket row
+// and an item row under Needs you.
+const slug = 'acme__res';
+mkdirSync(join(env.DESK_CONFIG_ROOT, 'repos', slug), { recursive: true });
+writeFileSync(join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'),
+  '## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | `3000` | `3300` |\n| Autopilot worker concurrency | `2 / 3` | `2 / 3` |\n');
+const qp = join(env.DESK_HOME, 'repos', slug, 'queue.json');
+mkdirSync(dirname(qp), { recursive: true });
+writeFileSync(qp, JSON.stringify({ version: 1, batch: 'res', concurrency: 2, tickets: {
+  'R-1': { key: 'R-1', state: 'parked', park: { question: 'which copy, A or B?', since: iso(NOW - HOUR) } },
+  'R-2': { key: 'R-2', state: 'triaged' },
+} }));
+const state = join(H, '.desk-autopilot', slug);
+for (const d of ['triage', 'orchestrators', 'logs']) mkdirSync(join(state, d), { recursive: true });
+for (const k of ['R-1', 'R-2']) writeFileSync(join(state, 'triage', `${k}.json`), JSON.stringify({ ticket: k, summary: `${k} title`, size: 'M', epic: null }));
+writeFileSync(join(state, 'asks.json'), JSON.stringify({ next: 2, asks: [{ id: 1, text: 'sign in to the staging dashboard', at: iso(NOW - HOUR) }] }));
+
+// What the stub's list --json gives: a parked question, a PR item, a triage question, an ask, and a
+// park offering an override.
+const act = (action, recommended = false) => ({ action, recommended, why: recommended ? 'because' : null, note: null });
+const item = (key, kind, actions, question = `${key} needs you`) => ({ id: `res:${key}:${kind}`, kind, repo: 'res', batch: 'res', key, ticket: key.includes(':') ? null : key, question, actions });
+const LIST = { v: 1, items: [
+  item('R-1', 'parked', [act('resume', true), act('drop'), act('not-now'), act('override d-1')], 'which copy, A or B?'),
+  item('R-2', 'pr', [act('fix', true), act('resume'), act('done'), act('not-now')]),
+  item('R-3', 'triage', [act('answer', true), act('not-now')]),
+  item('ask:1', 'ask', [act('done', true), act('not-now')]),
+] };
+
+const Q = await import(join(BIN, 'desk-q.mjs'));
+const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+const plain = (s) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+
+// A screen on `start` whose needs-you.mjs is the stub: `calls` holds each run's arguments, `reply(args)`
+// what a record run returns.
+function screen(start, { reply = () => ({ code: 0, out: 'res R-1: recorded.\n', err: '' }), list = LIST } = {}) {
+  const input = new PassThrough();
+  Object.assign(input, { isTTY: true, setRawMode() {} });
+  const output = { buf: '', columns: 160, rows: 60, write(s) { this.buf += s; }, on() {}, removeListener() {} };
+  const calls = [];
+  const needsYouWith = (args, done) => {
+    calls.push(args);
+    setImmediate(() => done(args[0] === 'list' ? { code: 0, out: JSON.stringify(list), err: '' } : reply(args)));
+  };
+  const ui = Q.interactive({ input, output, start, exit() {}, refreshMs: 600000, clock: () => NOW, probeMs: 600000,
+    probeWith: async () => ({ ran: false }), loginsWith: (args, done) => setImmediate(() => done({ code: 0, out: '{"logins":[]}', err: '' })), needsYouWith });
+  const frame = () => plain(output.buf.split('\x1b[H').at(-1)).split('\r\n');
+  const type = async (...keys) => { for (const k of keys) { input.write(k); await sleep(40); } };
+  return { ui, calls, frame, type, last: () => frame().filter((l) => l.trim()).at(-1) ?? '', text: () => frame().join('\n') };
+}
+const ESC = '\x1b', TAB = '\t', ENTER = '\r', DOWN = '\x1b[B';
+const ticket = (key) => ({ kind: 'ticket', slug, key });
+const records = (calls) => calls.filter((c) => c[0] === 'record');
+
+// An open question: r opens the answer line, and the answer is recorded as a resume.
+{
+  const s = screen(ticket('R-1'));
+  await s.type('r');
+  t('r reads the item\'s options from needs-you.mjs list --json, unsettled', s.calls[0], ['list', '--json', '--no-settle', 'res']);
+  t('a parked question opens the answer line', s.last(), 'answer: _  enter record · tab options · esc cancel');
+  t('its question shows above it', s.text().includes('R-1: which copy, A or B?'), true);
+  await s.type(ENTER);
+  t('enter on an empty answer records nothing', records(s.calls), []);
+  t('and asks for the answer', s.text().includes('Type the answer first, or esc to cancel.'), true);
+  await s.type(...'use B');
+  t('the answer shows as it is typed', s.last(), 'answer: use B_  enter record · tab options · esc cancel');
+  await s.type(ENTER);
+  t('the free-text answer is recorded as needs-you.mjs record … resume', records(s.calls), [['record', 'res', 'R-1', 'resume', 'use B']]);
+  t('record\'s line is the result shown', s.text().includes('res R-1: recorded.'), true);
+  s.ui.finish(0);
+}
+
+// The options strip: tab from the answer line, then a digit picks an option with no text.
+{
+  const s = screen(ticket('R-1'));
+  await s.type('r', TAB);
+  t('tab opens the options strip, numbered as list gives them', s.last(), 'R-1: 1 resume (recommended) · 2 drop · 3 not-now · 4 override d-1  tab answer · esc cancel');
+  await s.type('2');
+  t('a picked option with no text is recorded at once', records(s.calls), [['record', 'res', 'R-1', 'drop']]);
+  s.ui.finish(0);
+}
+{
+  const s = screen(ticket('R-1'));
+  await s.type('r', TAB, '3');
+  t('not-now is recorded as the skill records it', records(s.calls), [['record', 'res', 'R-1', 'not-now']]);
+  s.ui.finish(0);
+}
+// An override names its decision id before the choice.
+{
+  const s = screen(ticket('R-1'));
+  await s.type('r', TAB, '4');
+  t('an option that records text opens a line named for it', s.last(), 'override: _  enter record · esc cancel');
+  await s.type(...'keep A', ENTER);
+  t('an override records its id, then the choice', records(s.calls), [['record', 'res', 'R-1', 'override', 'd-1', 'keep A']]);
+  s.ui.finish(0);
+}
+// esc cancels and records nothing.
+{
+  const s = screen(ticket('R-1'));
+  await s.type('r', TAB, ESC);
+  t('esc closes the strip', s.last().includes('r resolve'), true);
+  t('and records nothing', records(s.calls), []);
+  s.ui.finish(0);
+}
+
+// An item that is not a question opens the strip first; its resume takes an instruction.
+{
+  const s = screen(ticket('R-2'));
+  await s.type('r');
+  t('a PR item opens the options strip', s.last(), 'R-2: 1 fix (recommended) · 2 resume · 3 done · 4 not-now  esc cancel');
+  await s.type('2');
+  t('resume on it opens its text line', s.last(), 'resume: _  enter record · esc cancel');
+  await s.type(...'rebase it', ENTER);
+  t('and records the instruction', records(s.calls), [['record', 'res', 'R-2', 'resume', 'rebase it']]);
+  s.ui.finish(0);
+}
+{
+  const s = screen(ticket('R-2'));
+  await s.type('r', '1');
+  t('fix is recorded at once', records(s.calls), [['record', 'res', 'R-2', 'fix']]);
+  s.ui.finish(0);
+}
+// A triage question offers no resume, so its answer is recorded as an answer.
+{
+  const s = screen(ticket('R-3'));
+  await s.type('r', ...'yes, ship it', ENTER);
+  t('a triage question is recorded as needs-you.mjs record … answer', records(s.calls), [['record', 'res', 'R-3', 'answer', 'yes, ship it']]);
+  s.ui.finish(0);
+}
+
+// A Needs you row that is no ticket (a session's ask) is selectable on the Queue and resolves by its key.
+{
+  const s = screen({ kind: 'repo', slug });
+  await s.type('1');
+  t('the ask is a row under Needs you', s.frame().some((l) => /\bask:1\b/.test(l)), true);
+  for (let i = 0; i < 4 && !s.frame().some((l) => l.startsWith('›') && l.includes('ask:1')); i++) await s.type(DOWN);
+  t('the selection reaches it', s.frame().some((l) => l.startsWith('›') && l.includes('ask:1')), true);
+  await s.type('r');
+  t('r on it lists the repo by its batch name', s.calls[0], ['list', '--json', '--no-settle', 'res']);
+  t('and opens its options', s.last(), 'ask:1: 1 done (recommended) · 2 not-now  esc cancel');
+  await s.type('1');
+  t('done on the ask is recorded by its key', records(s.calls), [['record', 'res', 'ask:1', 'done']]);
+  s.ui.finish(0);
+}
+{
+  const s = screen({ kind: 'repo', slug });
+  await s.type('1');
+  for (let i = 0; i < 4 && !s.frame().some((l) => l.startsWith('›') && l.includes('ask:1')); i++) await s.type(DOWN);
+  await s.type('t');
+  t('t on an item row moves nothing and says nothing about a ticket', s.text().includes('ask:1 is done'), false);
+  s.ui.finish(0);
+}
+// A row that needs nothing has no options.
+{
+  const s = screen(ticket('R-2'), { list: { v: 1, items: [] } });
+  await s.type('r');
+  t('an item not on the list says so', s.text().includes('R-2 is not on the needs-you list, so it has no options to pick.'), true);
+  t('and records nothing', records(s.calls), []);
+  s.ui.finish(0);
+}
+
+// What record said is shown whole: a refusal, and a live session's message.
+{
+  const s = screen(ticket('R-1'), { reply: () => ({ code: 11, out: 'res R-1: drop refused: its worktree holds unpushed work\n', err: '' }) });
+  await s.type('r', TAB, '2');
+  t('a refusal is shown', s.text().includes('res R-1: drop refused: its worktree holds unpushed work'), true);
+  s.ui.finish(0);
+}
+{
+  const s = screen(ticket('R-1'), { reply: () => ({ code: 0, out: 'res R-1: answered.\nMESSAGE res-orch: R-1 was answered; requeue it\n', err: '' }) });
+  await s.type('r', ...'B', ENTER);
+  t('a MESSAGE line says which session to send it to', s.text().includes('Send session res-orch this: R-1 was answered; requeue it'), true);
+  s.ui.finish(0);
+}
+
+// :resolve <repo> <id> <option> [<text>]
+{
+  const s = screen({ kind: 'repo', slug });
+  await s.type(':', ...'resolve res R-1 3', ENTER);
+  t(':resolve by number records that option', records(s.calls), [['record', 'res', 'R-1', 'not-now']]);
+  s.ui.finish(0);
+}
+{
+  const s = screen({ kind: 'repo', slug });
+  await s.type(':', ...'resolve res R-1 resume "use A"', ENTER);
+  t(':resolve by name records its text, the quotes taken off', records(s.calls), [['record', 'res', 'R-1', 'resume', 'use A']]);
+  s.ui.finish(0);
+}
+{
+  const s = screen({ kind: 'repo', slug });
+  await s.type(':', ...'resolve res R-2 resume', ENTER);
+  t(':resolve naming an option that records text opens its line', s.last(), 'resume: _  enter record · esc cancel');
+  s.ui.finish(0);
+}
+{
+  const s = screen({ kind: 'repo', slug });
+  await s.type(':', ...'resolve res R-1 9', ENTER);
+  t(':resolve with an option the item lacks says which it has', s.text().includes('9 is not one of R-1\'s options: 1 resume (recommended) · 2 drop · 3 not-now · 4 override d-1.'), true);
+  t('and records nothing', records(s.calls), []);
+  s.ui.finish(0);
+}
+{
+  const s = screen({ kind: 'repo', slug });
+  await s.type(':', ...'resolve res R-9 drop', ENTER);
+  t(':resolve on an item the list does not name goes to record by name', records(s.calls), [['record', 'res', 'R-9', 'drop']]);
+  s.ui.finish(0);
+}
+
+// desk-q resolve typed in the shell.
+{
+  const calls = [];
+  const needsYou = (args) => { calls.push(args); return args[0] === 'list' ? { code: 0, out: JSON.stringify(LIST), err: '' } : { code: 0, out: 'res R-1: put off.\n', err: '' }; };
+  t('desk-q resolve prints what record said', Q.run(['resolve', 'res', 'R-1', 'not-now'], { needsYou }), 'res R-1: put off.');
+  t('after listing the repo, then recording', calls, [['list', '--json', '--no-settle', 'res'], ['record', 'res', 'R-1', 'not-now']]);
+  let said = '';
+  try { Q.run(['resolve', 'res', 'R-1', 'resume'], { needsYou }); } catch (e) { said = e.message; }
+  t('desk-q resolve without the text an option records says how to give it', said, 'resume records your text: desk-q resolve res R-1 resume "<text>".');
+  try { Q.run(['resolve', 'res', 'R-1'], { needsYou }); } catch (e) { said = e.message; }
+  t('desk-q resolve without an option says what it takes', said.startsWith('Which item, and which option?'), true);
+  t('desk-q resolve is a command, not a screen', Q.isCommand(Q.target(Q.loadRepos(NOW), ['resolve', 'res', 'R-1', 'drop'])), true);
+}
+
+// The answer is the person's: the child never inherits a default's DESK_ASK_BY.
+t('needs-you.mjs runs without DESK_ASK_BY', 'DESK_ASK_BY' in Q.needsYouEnv({ DESK_ASK_BY: 'default', HOME: H }), false);
+
+// End to end: the real needs-you.mjs lists R-1, and not-now is recorded on it in the not-now register.
+{
+  const input = new PassThrough();
+  Object.assign(input, { isTTY: true, setRawMode() {} });
+  const output = { buf: '', columns: 160, rows: 60, write(x) { this.buf += x; }, on() {}, removeListener() {} };
+  const ui = Q.interactive({ input, output, start: { kind: 'repo', slug }, exit() {}, refreshMs: 600000, clock: () => NOW, probeMs: 600000,
+    probeWith: async () => ({ ran: false }), loginsWith: (args, done) => setImmediate(() => done({ code: 0, out: '{"logins":[]}', err: '' })) });
+  const text = () => plain(output.buf.split('\x1b[H').at(-1));
+  input.write(':');
+  for (const c of 'resolve res R-1 not-now') input.write(c);
+  input.write(ENTER);
+  for (let i = 0; i < 150 && !/put off/.test(text()) && !/refused|Could not/.test(text()); i++) await sleep(100);
+  t('the real record puts R-1 off', /res R-1: put off/.test(text()), true);
+  const register = join(state, 'not-now.jsonl');
+  t('in the repo\'s not-now register', existsSync(register) && readFileSync(register, 'utf8').includes('R-1'), true);
+  ui.finish(0);
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nall passed');
+process.exit(fails ? 1 : 0);
