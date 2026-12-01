@@ -1263,12 +1263,16 @@ export const awaitsAcceptance = (t) => t?.result?.pr != null && t.pr_status?.sta
   && (draftHasGaps(t) || personGapsIn(t.stuck?.why).some(acceptOnly));
 // Whether a PR is held on review gaps the person settles: a draft whose review has gaps, or a ready PR
 // whose `stuck` (the record as it holds at the PR's head) names tagged gaps. needs-you offers its call
-// on such a PR from this (needs-you.mjs prItem).
+// on such a PR from this (needs-you.mjs itemOf).
 export const reviewGapsHeld = (t, stuck) => draftHasGaps(t) || (t?.pr_status?.isDraft === false && personGapsIn(stuck?.why).length > 0);
-// A stuck record that names no checks, as it holds at the PR's head: one written at another head no
-// longer does (desk-q-model.mjs stuckOf).
-const stuckAtHead = (t) => {
-  const s = t?.stuck, head = t?.pr_status?.head;
+// The ticket's pr_status where it is PR `pr`'s (by default the ticket's current PR, result.pr), else
+// null: a status kept from an earlier PR says nothing of this one (batch-state.mjs prStatusOf).
+const statusOf = (t, pr = t?.result?.pr) => (pr != null && t?.pr_status?.pr != null && Number(t.pr_status.pr) === Number(pr) ? t.pr_status : null);
+// A stuck record that names no checks, as it holds at the head of PR `pr` (by default the ticket's
+// current PR): one written at another head no longer does (desk-q-model.mjs stuckOf). A status for
+// another PR names no head, so it drops nothing.
+export const stuckAtHead = (t, pr) => {
+  const s = t?.stuck, head = statusOf(t, pr)?.head;
   return !s || Array.isArray(s.checks) || (s.head && head && s.head !== head) ? null : s;
 };
 // How a ticket done on an open PR held on such gaps takes the person's call, as needs-you offers it:
@@ -1276,8 +1280,12 @@ const stuckAtHead = (t) => {
 // { route: 'answer', draft } (a draft's gaps are on the PR, so whether they all are is not known here).
 // null when the PR is not held on them. answer.mjs and queue.mjs requeue name the route (accept-gaps.mjs
 // gapsRoute).
+// A pr_status for another PR (the ticket moved to a new one) is read as none: nothing is known of this
+// PR's state yet, so it is not held on it.
 export function gapsOnOpenPr(t) {
-  if (t?.state !== 'done' || t.result?.pr == null || t.pr_status?.state === 'MERGED' || t.pr_status?.state === 'CLOSED') return null;
+  if (t?.state !== 'done' || t.result?.pr == null) return null;
+  t = { ...t, pr_status: statusOf(t) };
+  if (t.pr_status?.state === 'MERGED' || t.pr_status?.state === 'CLOSED') return null;
   const stuck = stuckAtHead(t);
   if (!reviewGapsHeld(t, stuck)) return null;
   const tagged = draftHasGaps(t) ? [] : personGapsIn(stuck?.why);
