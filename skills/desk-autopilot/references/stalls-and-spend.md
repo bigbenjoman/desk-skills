@@ -137,7 +137,8 @@ database, or names a §4 Local service in `needs_services`, unless config §3b "
 says its environment provides it (`db`, `browser`, `services:<names>`). It also stays local when the
 record names in `needs_local` anything else only this computer has (stub binaries, a clone of another
 repo), and when the record predates `needs_local`; with the row set, a `needs_local` from before
-`needs_services` says to re-run triage.sh. Admission records only that a ticket can run in
+`needs_services` says to re-run `triage.sh --force` (an unchanged ticket is not triaged again
+without it). Admission records only that a ticket can run in
 the cloud (`cloud_ok: true` on the queue); the pass places it when it starts. Cloud first: a cloud-able
 ticket goes to a cloud session while "Cloud sessions at once" has room. Local slots go first to
 local-only tickets: a cloud-able one takes a local slot only with the cloud full, a local slot left free

@@ -74,6 +74,9 @@ export function baseFixCall(rec, c) {
 
 // How many times a due merge try's spawn may fail or be refused before the conflict is the person's.
 export const START_TRIES_MAX = 3;
+// A merge try kept as `start` that the pass will try to start again: none running, and fewer than
+// START_TRIES_MAX failed starts (from there it is the person's, needs-you.mjs).
+export const startDue = (rec) => rec?.start != null && !rec.running && (rec.start.failed ?? 0) < START_TRIES_MAX;
 // base_fix `rec` once merge try `fix` was due this pass and did not start, for `why`; `failed` where
 // its spawn failed or was refused rather than waited. `at` is when the pass began.
 export function notStarted(rec, fix, why, { failed = false, at }) {

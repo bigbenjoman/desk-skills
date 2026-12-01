@@ -16,7 +16,7 @@
 //                                          back as the inputs now: decidePutOffRefresh)
 //   { type: 'park-inputs', key, question, inputs }  a put-off park's refreshed inputs, written only
 //                                          while the ticket is still parked on `question`
-import { isHeld, batchIdle, waitingOnRead, settlesByScript, agedPark, ageingText } from '../batch-state.mjs';
+import { isHeld, batchIdle, waitingOnRead, settlesByScript, agedPark, ageingText, heldBehindOf } from '../batch-state.mjs';
 import { DEFAULT_CLEARS_WHEN_MAX_HOURS } from '../claims.mjs';
 import { restating } from '../clears-when.mjs';
 import { promotionHolds } from '../gate.mjs';
@@ -25,6 +25,8 @@ import { PERSON_OFF } from '../person-use.mjs';
 import { urgentParks } from '../digest.mjs';
 import { batchScopeTotals } from '../scope-report.mjs';
 import { queueLine } from '../suite-wait.mjs';
+import { causeByLine, listOf, yoursText } from './causes.mjs';
+import { waitOn } from './shared.mjs';
 
 const out = (line) => ({ type: 'out', line });
 const line = (l) => ({ type: 'line', line: l });
@@ -147,8 +149,10 @@ export function* decidePutOffRefresh(s) {
 //   baseRed                 the red base's one line for the batch (base-red.mjs batchLine), or null
 export function decideReportLines(s) {
   const acts = [];
-  const waiting = [...s.report.waiting];
-  const wait = (l, key) => { waiting.push(l); acts.push({ type: 'report', ...(key ? { key } : {}), list: 'waiting', line: l }); };
+  // Both lines here are a person's step: a merge only they make, and work to redo to their new choice.
+  // Each is a report action said through its cause when it runs, and listed below by that cause.
+  const said = [];
+  const wait = (l, key) => { const a = waitOn(key ?? null, 'step', l); said.push(a); acts.push(a); };
   const hold = promotionHoldLine(s);
   if (hold) wait(hold);
   const fresh = [];
@@ -164,7 +168,12 @@ export function decideReportLines(s) {
   }
   // A red base is the batch's, not one of the person's own steps, so it is listed apart from them.
   if (s.baseRed) acts.push(out(`RED BASE:\n  ${s.baseRed}`));
-  if (waiting.length) acts.push(out(`WAITING ON YOU:\n  ${waiting.join('\n  ')}`));
+  // Each says why it is the person's, from its cause (pass/causes.mjs).
+  const causeOf = causeByLine(s.report);
+  const mine = said.filter((a) => listOf(a.cause) === 'waiting');
+  for (const a of mine) causeOf.set(a.line, a.cause);
+  const waiting = [...s.report.waiting, ...mine.map((a) => a.line)];
+  if (waiting.length) acts.push(out(`WAITING ON YOU:\n  ${waiting.map((l) => `${l} ${yoursText(causeOf.get(l))}`).join('\n  ')}`));
   // What waits on a slot or the next pass moves without the person, so it is listed apart and never in the verdict.
   if (s.report.waits?.length) acts.push(out(`waiting, nothing for you to do:\n  ${s.report.waits.join('\n  ')}`));
 
@@ -279,6 +288,19 @@ export function crashVerdict(message, report) {
   return { message: `${message}\n${lines.join('\n')}`, fields: Object.fromEntries(did.map(([, field, v]) => [field, v])) };
 }
 
+// Each item the verdict says needs the person (verdictOf's needsYou), once, with the held tickets of the
+// queue `q` that wait behind it (heldBehindOf): a root holding three tickets is one item, not four, and
+// not one beside three nobody counts. -> [{ key, behind: Set }]
+export const heldRoots = (q, needsYou) => [...new Set(needsYou)].map((key) => ({ key, behind: heldBehindOf(q, key) }));
+
+// The NOTIFY line naming each item that needs the person, and the held tickets behind them.
+function notifyLine(q, needsYou) {
+  const roots = heldRoots(q, needsYou);
+  const held = new Set(roots.flatMap((r) => [...r.behind]));
+  const named = roots.map((r) => (r.behind.size ? `${r.key} (holding ${r.behind.size})` : r.key));
+  return `NOTIFY: ${roots.length} item(s) need you${held.size ? `, holding ${held.size} ticket(s)` : ''} — ${named.join(', ')}`;
+}
+
 // The verdict's opening line, and the parks that are pushed now rather than shown in the session (a
 // park reading production broken, whatever it waits on), given the snapshot verdictOf takes plus `slug`.
 // An idle batch still holding a park a pass settles is not finished: the line says how many wait.
@@ -286,7 +308,7 @@ export function decideVerdict(s) {
   const v = verdictOf(s);
   const acts = [];
   const waits = Object.values(s.queue.tickets).filter((t) => passChecks(t) || waitingOnRead(t)).length;
-  if (v.needsYou.length) acts.push(line(`NOTIFY: ${v.needsYou.length} item(s) need you — ${[...new Set(v.needsYou)].join(', ')}`));
+  if (v.needsYou.length) acts.push(line(notifyLine(s.queue, v.needsYou)));
   else if (v.idle && waits) acts.push(line(`NOTIFY: nothing needs you — ${waits} park(s) wait on a condition a pass checks, and are requeued once it holds`));
   else if (v.idle) acts.push(line('NOTIFY: the batch is finished — nothing left to run'));
   for (const p of urgentParks(ownParks(s).map(({ p }) => p), s.slug)) acts.push({ type: 'push', push: p });
@@ -486,3 +508,62 @@ export function heldText(hold) {
     default: return hold.detail;
   }
 }
+
+// ---- why idle ------------------------------------------------------------------
+// Why a pass that had eligible work spawned nothing, or null where it spawned or left no eligible ticket
+// unstarted (each one it started a try on and parked or failed has its own line). The snapshot:
+//   spawned       how many tickets this pass spawned
+//   unspawned     the eligible keys still triaged as the pass ends
+//   hold          holdOf's hold, or null; a test-lock hold names only the tickets it held (`lockQueue`)
+//   usage, mem    the usage limit met mid-pass, or a local start refused its memory share, after `hold`
+//   login         { why, keys }: why the repo had no login to start a new session on (pass.mjs
+//                 noLoginWhy), and the keys the spawn loop stopped at its login step; or null
+//   priority      { key: the higher key } the spawn loop held behind a higher priority
+//   archive       keys waiting for the person to archive their cloud PR's session
+//   lockQueue     keys the test-lock queue held
+//   collisions    keys held on a file's budget beside a running ticket (the report's held-back line)
+//   cloud         keys placed in the cloud whose cloud starts were full or shut off this pass
+//   slotted       keys the spawn loop refused a local slot, deferred retries included
+//   slotsStarted  false where some of those slots went to starts that never came up
+//   said          the pass's report lines (report.waiting, report.waits, report.stalled)
+//   running, concurrency   the batch's workers running, and its cap
+// -> { line, unexplained }: `unexplained` the keys no hold, wait or line of the pass accounts for, which
+// the line says have no reason recorded.
+const keyed = (said, key) => said.some((l) => String(l).startsWith(`${key}: `));
+export function whyIdle(s) {
+  if (s.spawned || !s.unspawned?.length) return null;
+  const n = s.unspawned.length;
+  const lead = `why idle: ${n} eligible ticket(s) spawned nothing`;
+  const whole = (s.hold?.cause === 'test-lock' ? null : heldText(s.hold))
+    ?? (s.usage ? 'the usage limit was met this pass' : s.mem ? 'a local start was refused its memory share, so no other local ticket started' : null);
+  if (whole) return { line: `${lead} — ${whole}`, unexplained: [] };
+  const groups = new Map();
+  const add = (why, key) => groups.set(why, [...(groups.get(why) ?? []), key]);
+  const unexplained = [];
+  const slots = s.slotsStarted === false
+    ? `this pass's start slots went to starts that did not come up: ${s.running ?? 0} worker(s) running against the batch's cap of ${s.concurrency ?? 0}`
+    : `every slot is taken: ${s.running ?? 0} worker(s) running against the batch's cap of ${s.concurrency ?? 0}`;
+  for (const key of s.unspawned) {
+    if (s.priority?.[key]) add(`behind ${s.priority[key]} by priority`, key);
+    else if (s.archive?.includes(key)) add('waiting for the person to archive its cloud PR\'s session', key);
+    else if (s.lockQueue?.includes(key)) add('held by the test lock queue', key);
+    else if (s.collisions?.includes(key)) add('held on a file\'s budget beside a running ticket', key);
+    else if (s.cloud?.includes(key)) add('placed in the cloud, where no session could start this pass', key);
+    else if (s.login?.keys.includes(key)) add(`no login could start a new session: ${s.login.why}`, key);
+    else if (keyed(s.said ?? [], key)) add('its own line above says why', key);
+    else if (s.slotted?.includes(key)) add(slots, key);
+    else unexplained.push(key);
+  }
+  const parts = [...groups].map(([why, keys]) => `${keys.join(', ')}: ${why}`);
+  if (unexplained.length) parts.push(`${unexplained.join(', ')}: no reason recorded`);
+  return { line: `${lead} — ${parts.join('; ')}`, unexplained };
+}
+
+// The desk finding for eligible tickets a pass left unspawned with no reason recorded (whyIdle's
+// `unexplained`), as desk-findings.mjs findingEntry takes it. The same tickets give the same finding,
+// so a pass that meets them again logs nothing new.
+export const unexplainedFinding = (keys) => ({
+  what: `a pass left ${keys.length} eligible ticket(s) unspawned with no hold, wait or line of its own saying why`,
+  evidence: [`unspawned with no reason recorded: ${keys.join(', ')}`, 'desk/bin/pass/report.mjs whyIdle'],
+  fix: 'Find the spawn-loop path that skips these tickets silently and have it record why (a hold, a wait line, or a slot stop).',
+});
