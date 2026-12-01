@@ -195,8 +195,11 @@ import {
 import { writeJsonAtomic } from './dir-lock.mjs';
 import {
   FIX_TRIES_MAX,
+  PROGRESS_CEILING,
   RERUNS_MAX,
   RERUN_COOLDOWN_S,
+  budgetOn,
+  budgetTries,
   conflictSpent,
   conflictTriesMade,
   personCall,
@@ -748,7 +751,9 @@ export function stuckOf(t, ctx = NOBODY) {
 
 const segText = (segs) => segs.map((s) => s[0]).join('');
 const checksFailed = (n) => `${n} check${n === 1 ? '' : 's'} failed`;
-const tryOf = (t) => `try ${triesMade(t.fix_tries) + 1} of ${FIX_TRIES_MAX}`;
+// Under the progress budget (fix-tries.mjs budgetSpent) a ticket's tries run to PROGRESS_CEILING; whether
+// its last made progress is the pass's to judge, and a stuck record says so once it has.
+const tryOf = (t) => (budgetOn(t) ? `try ${budgetTries(t.fix_tries).length + 1} of ${PROGRESS_CEILING}` : `try ${triesMade(t.fix_tries) + 1} of ${FIX_TRIES_MAX}`);
 
 // What a done ticket's unmerged PR needs, as { k, segs }: `merging` while it moves without the user
 // (checks running, green where something merges it, a draft the pass is undrafting, a red check or a
@@ -805,7 +810,7 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   if (hold && !hold.routine && !holdNeedsPerson(hold.why)) return needs({ code: 'hold', ...hold }, [`merge hold with no routine for its check: ${hold.why}`, WARN], [' · give the hold a routine (/desk-update)', null]);
   if (hold) return needs({ code: 'hold', ...hold }, [`${PERSON_MERGES}: ${hold.why}`, WARN], [hold.routine ? ` · run ${hold.routine}, then merge it` : ' · take that step, then merge it', null]);
   // With both fix tries made the pass puts it to the person (fixCall), so it is theirs already.
-  const triesLeft = triesMade(t.fix_tries) < FIX_TRIES_MAX;
+  const triesLeft = budgetOn(t) ? budgetTries(t.fix_tries).length < PROGRESS_CEILING : triesMade(t.fix_tries) < FIX_TRIES_MAX;
   // It records a PR it has held for unresolved review threads on two loops, green or red, naming the
   // first: the pass sends that to a fix worker (feedbackFix) while a try is left.
   const fb = /^review feedback: (.+)$/.exec(String(t.merge_blocked ?? ''));

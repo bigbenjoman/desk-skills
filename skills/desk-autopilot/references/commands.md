@@ -90,6 +90,8 @@ node ~/.claude/desk/bin/queue.mjs set-batch concurrency=4 concurrency_by=user
 
 The keys above can be any of the three kinds: a tracker key, an §4 Other work id patterns id, or (Tracker `none`) `issue-<n>` or the slug stated at Stage 2.
 
+With Tracker `jira`, an `issue-<n>` or slug from before the row changed is still one (`desk-env ticket-kind` says so): one this repo's batches hold, or an issue still open.
+
 For an epic's batch, every command above takes `--batch <EPIC>` (*An epic as a batch*); without it
 a command acts on the standing batch.
 
