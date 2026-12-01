@@ -20,6 +20,7 @@ t('a bare workflow parses with no inputs', JSON.stringify(parseWorkflowItem('nig
 t('another flag is not an item', /is not/.test(parseWorkflowItem('deploy.yml --ref main').error ?? ''), true);
 t('a shell substitution is not a literal', /is not/.test(parseWorkflowItem('smoke.yml -f url=$(id)').error ?? ''), true);
 t('a regex that does not compile is named', /input suite a regex that does not compile/.test(parseWorkflowItem('e2e.yml -f suite=~(all').error ?? ''), true);
+t('a regex that would close the anchor group early is refused', ['smoke)|(.*', 'staging)|(?:prod'].map((s) => /does not compile/.test(parseWorkflowItem(`e2e.yml -f suite=~${s}`).error ?? '')).join(), 'true,true');
 t('an empty regex is refused', /empty regex/.test(parseWorkflowItem('e2e.yml -f suite=~').error ?? ''), true);
 t('an input named twice is refused', /twice/.test(parseWorkflowItem('e2e.yml -f a=1 -f a=~2').error ?? ''), true);
 

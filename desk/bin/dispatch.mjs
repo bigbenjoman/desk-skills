@@ -14,12 +14,11 @@
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { batchBase, configValues, defaultBranch, ghRepo, isNone, permission } from './desk-env.mjs';
+import { BRANCH_NAME, batchBase, configValues, defaultBranch, ghRepo, isNone, permission } from './desk-env.mjs';
 
 const WORKFLOW = /^[A-Za-z0-9._-]+\.ya?ml$/;
 const KEY = /^[A-Za-z0-9_-]+$/;
 const ITEM = /^([A-Za-z0-9._-]+\.ya?ml)((?: -f [A-Za-z0-9_-]+=(?:~\S*|[A-Za-z0-9._:/-]+))*)$/;
-const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 
 // One §4 Worker workflows item as { workflow, inputs: [{ key, literal } | { key, regex, source }] },
 // or { error } saying why it is not one.
@@ -32,7 +31,8 @@ export function parseWorkflowItem(raw) {
     if (!value.startsWith('~')) { inputs.push({ key, literal: value }); continue; }
     const source = value.slice(1);
     if (!source) return { error: `gives input ${key} an empty regex` };
-    try { inputs.push({ key, regex: new RegExp(`^(?:${source})$`, 'u'), source }); }
+    // Compiled alone first: an unbalanced `)` would otherwise close the anchoring group early.
+    try { new RegExp(source, 'u'); inputs.push({ key, regex: new RegExp(`^(?:${source})$`, 'u'), source }); }
     catch (e) { return { error: `gives input ${key} a regex that does not compile (${e.message})` }; }
   }
   return { workflow: m[1], inputs };
@@ -64,7 +64,7 @@ export function dispatchCall({ argv, items, repo, defaultBranch: def, batchBase:
   if (!branch || !workflow) return { refused: 'usage: dispatch.mjs <branch> <file>.yml [-f key=value…]' };
   if (!allowed) return { refused: '§3 worker-workflow-dispatch is not yes' };
   if (!repo) return { refused: 'no §0 GitHub repo' };
-  if (!BRANCH.test(branch) || branch.includes('..') || branch.endsWith('.lock')) return { refused: `"${branch}" is not a branch name` };
+  if (!BRANCH_NAME.test(branch) || branch.includes('..') || branch.endsWith('.lock')) return { refused: `"${branch}" is not a branch name` };
   if (branch === def || (base && branch === base)) return { refused: `${branch} is ${branch === def ? 'the default branch' : 'the batch base'}, which no worker dispatches on` };
   if (!WORKFLOW.test(workflow)) return { refused: `"${workflow}" is not a workflow file name` };
   const given = [];
