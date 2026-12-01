@@ -238,6 +238,7 @@ import {
   fullMatch,
   isNone,
   machineValue,
+  mergeGrant,
   parseLevers,
   personInputLabels,
   personStepLabels,
@@ -324,6 +325,7 @@ import {
   personGapsIn,
   personReviewFix,
   reviewGaps as reviewGapLines,
+  reviewGapsHeld,
   stuckFindings,
   verdictReviewAt,
 } from './fix-tries.mjs';
@@ -506,10 +508,6 @@ const STEP_WHY = "a worker can't run the step you approved, so it needs you: run
 const STEP_DONE = ['done', null, 'once you have run the step, done sends the ticket back to a worker with it recorded as done'];
 const STEP_ANSWER = ['answer', null, 'if you did not mean to approve running it, answer again: an answer approving no step makes it an ordinary park you can resume'];
 const digestList = (r) => [{ slug: r.slug, batch: r.batch ?? null, state: r.stateDir, queue: r.queuePath }];
-// A draft the pass left for the person because the review verdict at its head has gaps (undraft.mjs
-// verdictAt's `not clean (… gaps=N …)`), whatever its call: one whose fix tries ran out keeps `findings`.
-// A PR out of draft has no such record: the pass marks it stuck on the gaps only its person can settle.
-const reviewGaps = (t, stuck) => draftHasGaps(t) || (t.pr_status?.isDraft === false && personGapsIn(stuck?.why).length > 0);
 // The requirement gaps a draft's review lists (fix-tries.mjs reviewGaps), read from GitHub: the latest
 // of desk's own reviews whose verdict is the one its undraft record names (`verdict at <sha>`). null
 // when the PR, that review, or a gap under its gaps heading cannot be read.
@@ -1956,7 +1954,7 @@ function pageItems(batches, { home = false } = {}) {
   const r = first(live.filter((b) => isRepo(b, p.repo))) ?? (home ? null : first(live.filter((b) => jobs.some((j) => isRepo(b, j.repo)))));
   if (!r) return [];
   return [{ r, dir: deskHome(), t: { key: PAGE }, item: { kind: PAGE, repoLevel: true,
-    need: `desk's screenshot uploader is broken by a GitHub page change (${one(p.why)}), so no repo's screenshot upload runs and ${prs.length} PR(s) wait in draft for their screenshots. ${PAGE_RESUMES}`,
+    need: `desk's screenshot uploader is broken by a GitHub page change (${one(p.why)}), so no repo's screenshot upload runs and ${prs.length} PR(s) wait for their screenshots. ${PAGE_RESUMES}`,
     note: prs.length ? `Waiting in the upload queue: ${andList(prs)}.` : 'No upload waits on it yet.',
     actions: [['done', 'once desk is installed again with a fix, the next pass uploads what waits and drops this item'], ['not-now']],
     since: timeOf(p.at) } }];
@@ -2135,19 +2133,35 @@ const ciRedItems = (repos, scope, read) => [...new Set(scope.filter((b) => !b.er
     since: timeOf(i.createdAt) } }));
 });
 
-// ---- a PR a desk session opened that no ticket owns (pass.mjs ticketless_prs): one item a PR -------
-// The merge driver merges only a ticket's PR, so a PR a desk session opened into a batch's base with no
-// ticket waits until a person merges or closes it. Each one a pass records is one item, listed once for
-// its repo however many of its batches record it, on the standing batch where that one does. done
-// records nothing: the next pass that finds the PR merged or closed drops it.
+// ---- a PR under the handle that no ticket owns (pass.mjs ticketless_prs): one item a PR -------------
+// One a desk session opened (its body fence) the merge driver merges once green and clean-reviewed at
+// its head, unless §3 does not grant merging outright, or it goes into §0 Default branch and §4 Main
+// deploys production is not `no`: then, as one without the fence (`fence: false`), it waits until a
+// person merges or closes it. Each one a
+// pass records is one item, listed once for its repo however many of its batches record it, on the
+// standing batch where that one does. done records nothing: the next pass that finds the PR merged or
+// closed drops it.
 const TICKETLESS = 'ticketless:';
+function ticketlessNeed(r, p) {
+  const base = r.q.base ?? defaultOf(r);
+  if (p.fence === false) return 'has no desk fence, and no ticket owns it, so nothing will merge it: review it, then merge or close it yourself';
+  // A batch's Stage 3 approval covers its own PRs only: the driver merges this one only under §3's own grant.
+  let granted = false;
+  try { granted = mergeGrant(r.q, (id) => repoPermission(r.slug, id)).by === 'config'; } catch { /* a grant that cannot be read is none */ }
+  if (!granted) return 'was opened by a desk session, and no ticket owns it, but config §3 autopilot-merge and pr-merge-green are not both yes, so desk does not merge it: review it, then merge or close it yourself';
+  const prod = base === defaultOf(r) ? String(repoConfigValue(r.slug, 'main-deploys-prod') ?? '').trim().toLowerCase().split(/\s+/)[0] : 'no';
+  if (prod !== 'no') {
+    return `was opened by a desk session, and no ticket owns it, but merging it into ${base} deploys production (§4 Main deploys production is ${prod || 'unset'}), so desk does not merge it: review it, then merge or close it yourself${prod ? '' : `; if a merge into ${base} deploys nothing, set the row to no with /desk-setup`}`;
+  }
+  return 'was opened by a desk session, and no ticket owns it: the merge driver merges it once it is green and clean-reviewed at its head, outside §4 Merge holds; until then, review it, or merge or close it yourself';
+}
 function ticketlessItems(batches) {
   const seen = new Set();
   return [...batches].sort((a, b) => (a.batch == null ? 0 : 1) - (b.batch == null ? 0 : 1))
     .filter((r) => !r.error && Array.isArray(r.q?.ticketless_prs))
     .flatMap((r) => r.q.ticketless_prs.filter((p) => p?.pr != null && !seen.has(`${r.slug}#${p.pr}`) && seen.add(`${r.slug}#${p.pr}`))
       .map((p) => ({ r, dir: r.stateDir, t: { key: `${TICKETLESS}${p.pr}` }, item: { kind: 'ticketless', repoLevel: true, pr: p.pr,
-        need: `PR #${p.pr}${p.title ? ` ("${one(p.title)}")` : ''} from ${p.branch} into ${r.q.base ?? defaultOf(r)} was opened by a desk session, and no ticket owns it, so nothing will merge it: review it, then merge or close it yourself`,
+        need: `PR #${p.pr}${p.title ? ` ("${one(p.title)}")` : ''} from ${p.branch} into ${r.q.base ?? defaultOf(r)} ${ticketlessNeed(r, p)}`,
         actions: [['done', 'once it is merged or closed, the next pass drops this item; done records nothing'], ['not-now']],
         since: timeOf(p.since) } })));
 }
@@ -2322,10 +2336,10 @@ function itemOf(r, x, reads = null, finds = reads) {
     // the person's own comment accepts take no answer desk would post: the need gives the ready comment,
     // and the pass reads it from the PR once it is there.
     const tagged = draftHasGaps(t) ? gapLines ?? [] : personGapsIn(stuck?.why);
-    if (reviewGaps(t, stuck) && tagged.length && tagged.every(acceptOnly)) {
+    if (reviewGapsHeld(t, stuck) && tagged.length && tagged.every(acceptOnly)) {
       return { kind: 'pr', need, note, actions: [['not-now', 'post the ready comment from your own GitHub account: not-now keeps it off this list, and the next pass reads your comment and sends the PR to a worker that records the acceptance'], ...(stuck && personReviewFix(t, { why: stuck.why }) ? [['fix', 'its findings are in the code: fix sends it to a worker on the PR for one more try, and leaves the gaps for your comment']] : []), SEND_BACK] };
     }
-    if (reviewGaps(t, stuck)) return openPr(['answer', 'say how to settle its review gaps; it is posted on the PR and a worker on the PR carries it out'], ...(stuck && personReviewFix(t, { why: stuck.why }) ? [['fix', 'its findings are in the code: fix sends it to a worker on the PR for one more try, and leaves the gaps for your answer']] : []), ['done']);
+    if (reviewGapsHeld(t, stuck)) return openPr(['answer', 'say how to settle its review gaps; it is posted on the PR and a worker on the PR carries it out'], ...(stuck && personReviewFix(t, { why: stuck.why }) ? [['fix', 'its findings are in the code: fix sends it to a worker on the PR for one more try, and leaves the gaps for your answer']] : []), ['done']);
     // Held by nothing but a person's approval: once asked for, there is nothing to do but wait for it.
     const ask = approvalAsk(t, prWhy(r, t) ?? {});
     if (ask && !ask.left.length) return { ...openPr(['waiting', 'once the approval is asked for, waiting keeps it off this list until it gets one or its head moves'], ['done']), approval: true };
@@ -2863,7 +2877,7 @@ function answerClearsPark(r, t, text, now) {
     const asked = ok ? askAnswered(r.queuePath, { key: ticket, since: t.park.since, by: 'person', session: process.env.CLAUDE_CODE_SESSION_ID ?? null, at: now }, { on: ledgerOnIn(r.slug), by: 'needs-you' }).map((l) => ` ${l}`).join('') : '';
     return { ok, line: `${r.name} ${ticket}: ${line}${ok ? tail : ''}${copied}${asked}`, message };
   };
-  const a = answer({ slug: r.slug, ticket, text, list: digestList(r), now: new Date(now) });
+  const a = answer({ slug: r.slug, ticket, text, list: digestList(r), via: 'needs-you', now: new Date(now) });
   if (!a.ok) return say(false, `${a.why}; it stays parked on ${cond}.`);
   return requeueAnswered(r, ticket, w, say, now, cond);
 }
@@ -2955,7 +2969,7 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
   // A file the answer names is copied where the ticket's next worker reads it, before any requeue.
   if (['answer', 'resume'].includes(verb)) copiedNote = namedFixturesText(r, ticket, text);
   if (verb === 'move' && !text.trim()) return say(false, 'move needs the batch to move it to.');
-  const ans = (decision = false) => answer({ slug: r.slug, ticket, text, decision, list: digestList(r), now: new Date(now) });
+  const ans = (decision = false) => answer({ slug: r.slug, ticket, text, decision, list: digestList(r), via: 'needs-you', now: new Date(now) });
   const putOff = () => addPutOff(putOffEntry({ ...putOffKey(r, x.t, item), ticket, at: new Date(now).toISOString(), actions: verbsOf(item) }), r.stateDir);
   // A fix for the ticket's next worker, then the requeue that spawns it: written first so the spawn
   // reads it, and taken back if the requeue is refused. null once both are made, else what refused.
@@ -3156,7 +3170,7 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
       if (dup && x !== dup) addPutOff(putOffEntry({ ...putOffKey(r, dup.t, dup.dup), ticket, at: new Date(now).toISOString(), actions: verbsOf(dup.dup) }), r.stateDir);
       const still = stillListed(r, ticket);
       if (PARK_KINDS.includes(item.kind)) {
-        const a = answer({ slug: r.slug, ticket, text: 'not now', list: digestList(r), now: new Date(now) });
+        const a = answer({ slug: r.slug, ticket, text: 'not now', list: digestList(r), via: 'needs-you', now: new Date(now) });
         if (!a.ok) return say(false, a.why);
         stampItem(r, x, item);
         return say(true, `put off (not-now register).${still}`);

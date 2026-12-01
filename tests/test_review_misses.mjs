@@ -4,7 +4,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { scratch } from './scratch.mjs';
 import * as RM from '../desk/bin/review-misses.mjs';
-import { renderPage } from '../desk/bin/levers-page.mjs';
+import { renderPages } from '../desk/bin/levers-page.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -103,12 +103,13 @@ t('#1375 AC4 a wait inside a reviewer outage is left out of the approval median,
   j(RM.beforeAfter([st(3, H(15, 0), 1, 20, 0), out], H(14, 0)).after), j({ prs: 2, rereviews: 0, approval: 20 }));
 t('#1375 AC4 with no learned bar there is no comparison', RM.beforeAfter([st(1, H(9, 0), 1, 1, 0)], null), null);
 const view = (repos) => ({ v: 1, generated_at: H(13, 0), tz: 'UTC', repos: [], baseline: null, line: { state: 'today' },
-  panels: { status: {}, waiting: { items: [] }, cost: {}, guardrails: {}, board: { levers: [] }, changes: {}, overhead: {}, data_quality: {}, trends: { metrics: {} }, merge_stages: { repos } } });
+  panels: { status: {}, waiting: { items: [] }, cost: {}, guardrails: {}, board: { levers: [] }, changes: {}, change_log: { entries: [] }, overhead: {}, data_quality: {}, trends: { metrics: {} }, merge_stages: { repos } } });
 const stages = { desk: { n: 0 }, undraft: { n: 0 }, external_wait: { n: 0 }, external_rereviews: { n: 0 }, merge: { n: 0 } };
-let page = '';
-try { page = renderPage(view([{ name: 'desk-skills', prs: 4, stages, outage: 0, learned: ba }])); } catch (err) { page = `threw: ${err.message}`; }
-t('#1375 AC4 the levers report shows re-reviews per PR and undraft to approval before and after the learned bar',
-  j([/learned review bar since 2026-11-24/.test(page), /<th scope="row" class="td">Before<\/th><td class="td n">2<\/td><td class="td n">1.5<\/td><td class="td n">2h<\/td>/.test(page), /<th scope="row" class="td">After<\/th><td class="td n">2<\/td><td class="td n">0.5<\/td><td class="td n">40m<\/td>/.test(page)]), j([true, true, true]));
+// DS-1069 AC9: the Levers pages leave the learned bar's before and after to desk-q.
+let pages = {};
+try { pages = renderPages(view([{ name: 'desk-skills', prs: 4, stages, outage: 0, learned: ba }])); } catch (err) { pages = { threw: err.message }; }
+t('DS-1069 AC9 with a learned bar recorded, the Levers pages render and none shows its before and after',
+  j([Object.keys(pages).includes('index.html'), Object.values(pages).some((h) => /learned review bar|Learned review bar/.test(h))]), j([true, false]));
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
 console.log('all passed');

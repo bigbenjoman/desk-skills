@@ -178,7 +178,7 @@ q park T-1 "which helper should the spec use?"
 pj
 check "DS-332 AC1: behind a parked blocker, every dependant waits on its park" '[ $rc -eq 11 ] && [ "$(js ".on_park | join(\",\")")" = T-2,T-3 ] && [ "$(js ".stuck | length")" = 0 ] && js .message | grep -q "T-3 (T-1)"'
 check "DS-332 AC2: the park is the one question; the dependants are not under waiting or parked" '[ "$(js "[.parked[].key] | join(\",\")")" = T-1 ] && ! js ".waiting[]" | grep -q "^T-[23]"'
-check "DS-332 AC2: NOTIFY counts the park once"                  'js .message | grep -q "^NOTIFY: 1 item(s) need you — T-1$"'
+check "DS-332 AC2: NOTIFY counts the park once, with the tickets it holds" 'js .message | grep -q "^NOTIFY: 1 item(s) need you, holding 2 ticket(s) — T-1 (holding 2)$"'
 # A blocker that can no longer merge and that nobody is asked about leaves its held tickets stuck.
 q set T-1 state=done park=null
 pj
