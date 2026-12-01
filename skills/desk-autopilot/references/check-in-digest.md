@@ -21,8 +21,8 @@ database in §4 Local database's container. A worktree setup that cannot reach t
 its ticket queued, not parked, and fails the database check, holding spawns from that pass. When the
 database check fails a second pass in a row and Docker still answers, the pass runs `docker start`
 on the container and checks again, so spawns resume that pass once it answers. It restarts the
-container at most twice a local calendar day. After that the hold stays, and one item,
-`health:<slug>:database-restarts`, says so. A check with no answer in 20 seconds fails as `timed out`; a remote check that
+container at most twice a local calendar day, counted for the repo across its batches, and never on
+a dry run. After that the hold stays, and the database check's one item says the limit was reached. A check with no answer in 20 seconds fails as `timed out`; a remote check that
 times out or cannot reach its host is run once more before it counts. Results are reused for 15
 minutes while every check passes, and a failing run is checked again on the next pass. The report
 always carries one `health:` line. A failing required check holds every new spawn (running workers

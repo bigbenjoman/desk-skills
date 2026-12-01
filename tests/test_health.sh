@@ -612,20 +612,26 @@ q set H-40 state=done
 mode docker down; pj; pj
 check "DS-1128 a second stop the same day: the second restart"    '[ "$(starts)" = 2 ] && grep -qF "restart 2 of 2 today" <<< "$out"'
 q add H-41; q set H-41 state=triaged branch=fix/H-41
-mode docker down; pj; pj
+mode docker down; pj
+check "DS-1128 AC2 past the limit, a new stop's first failing run says so" '[ "$(starts)" = 2 ] && [ "$(field H-41 state)" = triaged ] && [[ "$(pushes)" =~ ^health:[^[:space:]]+:database$ ]] && grep -qF "restarts it again no sooner than tomorrow" <<< "$out"'
+pj
 check "DS-1128 AC2 two restarts already today: no third, held"   '[ "$(starts)" = 2 ] && [ "$(field H-41 state)" = triaged ] && grep -q "health: 1 check(s) failing — database — holding new spawns (.*restarted 2 times today, its limit" <<< "$out"'
-check "DS-1128 AC2 one health item is raised"                    '[ "$(pushes | tr " " "\n" | grep -c ":database-restarts$")" = 1 ] && grep -qF "restarts it again no sooner than tomorrow" <<< "$out"'
-node -e 'const f = process.argv[1]; const h = JSON.parse(require("fs").readFileSync(f, "utf8")); h.db_restarts.day = "2000-01-01"; require("fs").writeFileSync(f, JSON.stringify(h))' "$T/state/health.json"
+check "DS-1128 AC2 one health item is raised"                    '[[ "$(pushes)" =~ ^health:[^[:space:]]+:database$ ]] && grep -qF "restarts it again no sooner than tomorrow" <<< "$out"'
+check "DS-1128 the day's restarts are kept in the repo's state, for every batch" '[ -f "$T/state/db-restarts.json" ] && ! grep -q db_restarts "$T/state/health.json"'
+node -e 'const f = process.argv[1]; const h = JSON.parse(require("fs").readFileSync(f, "utf8")); h.day = "2000-01-01"; require("fs").writeFileSync(f, JSON.stringify(h))' "$T/state/db-restarts.json"
 pj
 check "DS-1128 the next local day starts it again"               '[ "$(starts)" = 3 ] && [ "$(field H-41 state)" = running ]'
 q set H-41 state=done
-rm -f "$T/state/health.json"
+rm -f "$T/state/health.json" "$T/state/db-restarts.json"
 q add H-42; q set H-42 state=triaged branch=fix/H-42
+mode docker down; pj; AUTOPILOT_DRY_RUN=1 pj
+check "DS-1128 a dry-run pass starts nothing"                     '[ "$(starts)" = 3 ] && [ ! -f "$T/state/db-restarts.json" ]'
+rm -f "$T/state/health.json"
 mode docker stuck; pj; pj
 check "DS-1128 started but not answering: still held"            '[ "$(starts)" = 4 ] && [ "$(field H-42 state)" = triaged ] && grep -qF "started the container acme-pg, restart 1 of 2 today; it is not answering yet" <<< "$out"'
 mode docker ok; pj
 q set H-42 state=done
-rm -f "$T/state/health.json"
+rm -f "$T/state/health.json" "$T/state/db-restarts.json"
 
 # AC3/AC4: health passes, then setup itself fails.
 q add H-8; q set H-8 state=triaged branch=fix/H-8
