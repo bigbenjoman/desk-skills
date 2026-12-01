@@ -2531,10 +2531,14 @@ function fixTaskText(t, review = null) {
       'Change no code and do not edit the PR body: the pass uploads them and fills its cells. ' +
       `Open no new PR, leave the PR in draft, and leave the ticket's Jira as it is. End with AUTOPILOT_DONE: pr=${f.pr} jira=<its status> said=<all taken, or for each screen you could not take, <file>: <why>>.`;
   }
-  // A review fix or diagnosis try pushes without a review of its own: the pass waits for CI on the new
+  // A draft's review fix or diagnosis try pushes without a review of its own: the pass waits for CI on the new
   // head, sends a red one back as a failed try before any model reads it, and has a green one reviewed by
   // a review try that runs the saved checks first (savedChecksBrief).
-  const ciFirst = `Then verify what you changed (desk-ticket Stage 4), and push to the same branch with git push origin <your branch>. Skip Stage 4b and post no review of the new head yourself: the pass waits for CI on it, sends a red head back as a failed try before any model review, and has a green one reviewed by a review try that runs each finding's saved check first.`;
+  // Only a draft's: a ready PR's green head is reviewed again only where a merge grant has the merge driver
+  // wait on a verdict (driverReviewTry), so out of draft the worker still reviews its own new head.
+  const ciFirst = f.ready
+    ? `Then verify what you changed (desk-ticket Stage 4) and self-review it (Stage 4b), and push to the same branch with git push origin <your branch>${afterReview}. ${pushNothing(false)}`
+    : `Then verify what you changed (desk-ticket Stage 4), and push to the same branch with git push origin <your branch>. Skip Stage 4b and post no review of the new head yourself: the pass waits for CI on it, sends a red head back as a failed try before any model review, and has a green one reviewed by a review try that runs each finding's saved check first.`;
   if (f.kind === 'diagnosis') {
     return `Follow the autopilot worker contract in your system prompt exactly. Your ticket is $TICKET. Your worktree is $WT. Your dev-server port is $PORT. ` +
       `Your task is the diagnosis try on PR #${f.pr}, already open on your branch: its review fix tries are spent, and the "Diagnosis try" section of your briefing says what is still open. ` +

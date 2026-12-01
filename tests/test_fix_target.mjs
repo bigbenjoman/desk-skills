@@ -166,6 +166,12 @@ t('DS-1133 nor a file outside it through a link', (() => { try { symlinkSync(joi
 // ---- AC4: the fix worker pushes with no review of its own, so a red head fails before any model review
 const task = fixTask({ key: 'T-1', fix: try1.fix });
 t('DS-1133 AC4 a review fix try posts no review of its own', task.includes('Skip Stage 4b and post no review of the new head yourself'), true);
+// Out of draft only a merge grant has the green head reviewed again (driverReviewTry), so a ready PR's
+// review fix and diagnosis try still review their own new head.
+const readyTask = fixTask({ key: 'T-1', fix: { ...try1.fix, ready: true } });
+t('DS-1133 a ready PR\'s review fix try reviews its own new head', `${readyTask.includes('self-review it (Stage 4b)')} ${readyTask.includes('review the new head')} ${readyTask.includes('Skip Stage 4b')}`, 'true true false');
+const readyDiag = fixTask({ key: 'T-1', fix: { try: 1, of: 1, pr: 9, head: HEAD, kind: 'diagnosis', what: 'w', stuck_why: 'w', left: [], ready: true } });
+t('DS-1133 so does a ready PR\'s diagnosis try', `${readyDiag.includes('self-review it (Stage 4b)')} ${readyDiag.includes('Skip Stage 4b')}`, 'true false');
 t('DS-1133 AC4 the person\'s own try still self-reviews', fixTask({ key: 'T-1', fix: { ...try1.fix, person: true } }).includes('self-review it (Stage 4b)'), true);
 const cfg = { localReview: '/desk-review', clean: 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0', handle: 'me', required: ['tests'] };
 const pr = (conclusion) => ({ number: 9, head: H1, mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', reviews: [], checks: [{ name: 'tests', status: 'completed', conclusion, runId: 5 }] });

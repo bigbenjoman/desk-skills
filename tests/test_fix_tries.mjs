@@ -932,7 +932,7 @@ t('DS-419 the reply names the try and the head', feedbackReply(fb1.fix, 'd'.repe
 // AC2: a ready PR's review fix says it is out of draft, and leaves it there.
 const rfReady = { ...reviewFix(tk(), { pr: 2289, head: HEAD, verdict: { p0: '1', p1: '0' }, body: '### P0 (1)\n- src/clerk.ts:12 signature changed on main' }).fix, ready: true };
 t('DS-419 AC2 a ready PR\'s review fix brief says it is out of draft', fixBrief(tk({ fix: rfReady })).includes('Your PR #2289 is open and out of draft'), true);
-t('DS-419 AC2 its task leaves it out of draft and has the new head reviewed once CI is green (DS-1133 AC4)', /post no review of the new head yourself.*leave the PR out of draft/.test(fixTask(tk({ fix: rfReady }))), true);
+t('DS-419 AC2 its task leaves it out of draft and reviews the new head itself, as nothing else reviews a ready head without a merge grant', /self-review it \(Stage 4b\).*review the new head.*leave the PR out of draft/.test(fixTask(tk({ fix: rfReady }))), true);
 
 // DS-422: a §4 State check reads the PR's state, so the driver never reruns it and no fix worker fixes it.
 const STATE = [{ name: '🌿 Local Adversarial Code Review', kind: 'verdict' }, { name: '🔐 Review gate', kind: 'approval' }, { name: '🏁 CI gate', kind: null }];
