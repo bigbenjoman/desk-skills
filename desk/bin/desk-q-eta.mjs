@@ -23,6 +23,8 @@ export const HISTORY_FILE = 'eta-history.jsonl';
 export const WINDOW_DAYS = 30;
 // The ticket size scale, smallest first: triage, planning and the history all read sizes against it.
 export const SIZES = ['XS', 'S', 'M', 'L', 'XL'];
+// The id of a Jira issue's Size field (named Size or T-shirt Size), from `desk-jira get --json`'s names.
+export const sizeFieldOf = (issue) => Object.entries(issue?.names ?? {}).find(([, n]) => /^(t-shirt )?size$/i.test(String(n).trim()))?.[0];
 const SPAWN_STAMP = /"timestamp":"([^"]+)"/;
 
 export const historyPath = (state) => join(state, HISTORY_FILE);
