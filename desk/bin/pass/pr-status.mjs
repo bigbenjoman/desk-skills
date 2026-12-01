@@ -249,8 +249,11 @@ export function* decidePrStatus(s) {
     yield* fold();
     // merged_at on the ticket and its eta-history line (queue.mjs merged keeps the first merge time and
     // appends a key once), with who merged it, which the ledger records as one merged event. The merge log
-    // is read again here, after the PR's read: a merger records its line only once it has merged.
-    if (st.state === 'MERGED' && !t.merged_at && !s.dry) {
+    // is read again here, after the PR's read: a merger records its line only once it has merged. A
+    // reworked ticket keeps its first merged_at, so a later PR of its own merged is recorded too, where its
+    // merge names another PR: that record is the one that owes the ticket its tracker Done step.
+    const laterPr = !!t.merged_at && t.merge?.pr != null && Number(t.merge.pr) !== Number(n);
+    if (st.state === 'MERGED' && (!t.merged_at || laterPr) && !s.dry) {
       const own = s.ledger && ownRepoPr(s, t, n);
       const log = own ? ((yield { type: 'merge-log' }) ?? { events: s.mergeLog }).events : null;
       const merge = own ? mergerOf(s, n, st, log) : null;

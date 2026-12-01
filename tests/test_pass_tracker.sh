@@ -1127,11 +1127,15 @@ q add DD-6; q set DD-6 state=done result.pr=916
 q merged DD-6 2026-12-01T02:40:00Z --pr 916 --by "merge-driver acme__widgets"
 q merged DD-6 2026-12-01T03:10:00Z --pr 926 --by "session orchestrator"
 check "DS-1216 a later merge outside the driver, after the driver merged the first PR, owes the Done step" '[ "$(field DD-6 tracker_done)" = "\"due\"" ] && [ "$(field DD-6 merge.pr)" = 926 ]'
+# DD-7 was reworked after the driver merged its first PR (907): its later PR, 917, is merged by hand, which
+# only the pass sees on GitHub. It keeps the first merged_at.
+q add DD-7; q merged DD-7 2026-12-01T01:00:00Z --pr 907 --by "merge-driver acme__widgets"; q set DD-7 state=done result.pr=917
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1216 AC1/AC3 a hand-merged tracker ticket is moved to Done on the next pass, with a comment naming the PR and merge commit" \
   'grep -qx "transition DD-1 31" "$T/dd-calls" && grep -qF "PR #911 merged: https://github.com/acme/widgets/pull/911, merge commit $MC" "$T/dd-said-DD-1" && echo "$out" | grep -qF "DD-1 PR #911 merged → tracker: moved it from In Progress to Done, and commented the PR and merge commit (§3 jira-close-own-merged)" && [ "$(field DD-1 tracker_done)" != "\"due\"" ] || { echo "     calls: $(tr "\n" "," < "$T/dd-calls") said: $(cat "$T/dd-said-DD-1" 2>/dev/null)"; false; }'
 check "DS-1216 AC1/AC3 so is one whose merge a session relayed" 'grep -qx "transition DD-2 31" "$T/dd-calls" && grep -qF "PR #912 merged" "$T/dd-said-DD-2"'
 check "DS-1216 and so is one whose last PR a session merged after the driver merged its first" 'grep -qx "transition DD-6 31" "$T/dd-calls" && grep -qF "PR #926 merged" "$T/dd-said-DD-6"'
+check "DS-1216 and one whose later PR was merged by hand after a rework, seen only by the pass" 'grep -qx "transition DD-7 31" "$T/dd-calls" && grep -qF "PR #917 merged: https://github.com/acme/widgets/pull/917, merge commit $MC" "$T/dd-said-DD-7" && [ "$(field DD-7 merged_at)" = "\"2026-12-01T01:00:00.000Z\"" ]'
 check "DS-1216 the merge driver's own merge is left to the driver" '! grep -qE "^(get|transitions|transition|comment|comments) DD-3" "$T/dd-calls"'
 check "DS-1216 a ticket with another PR open on its key is not moved, and stays due" '! grep -q "^transition DD-5" "$T/dd-calls" && echo "$out" | grep -qF "DD-5: PR #915 merged, left in In Progress: #925 still open on the key" && [ "$(field DD-5 tracker_done)" = "\"due\"" ]'
 check "DS-1216 a moved ticket's linked GitHub issues are closed as the driver closes them" 'echo "$out" | grep -q "^DD-1 linked-issues"'
