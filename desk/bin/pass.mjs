@@ -6320,8 +6320,10 @@ async function sharedRoom() {
   borrowLock = l;
   process.on('exit', l.release);
   const queues = otherQueues({ self: QUEUE_FILE });
+  // The other batches' claims are read afresh too: SLOTS_SNAP's `others` is empty when the slots were
+  // counted without the lock, and a higher Batch priority's claim must still hold this worker back.
   const [again] = decideSlots({
-    ...SLOTS_SNAP, lockWhy: null, baseWanted: true, otherRepos: queues,
+    ...SLOTS_SNAP, lockWhy: null, baseWanted: true, otherRepos: queues, others: otherBatches({ self: QUEUE_FILE, queues }),
     repoCaps: MACHINE_CAP == null ? {} : Object.fromEntries(queues.filter((o) => o.error).map((o) => [o.slug, repoCap(o.slug)])),
     repoBatches: otherBatches({ self: QUEUE_FILE, queues: queues.filter((o) => o.slug === REPO_SLUG) }),
   });

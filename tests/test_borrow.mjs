@@ -153,6 +153,16 @@ t('issue-1938 AC3 borrowing off with nothing to start, a high claim filling the 
   const q = JSON.parse(readFileSync(hq, 'utf8'));
   writeFileSync(hq, JSON.stringify({ ...q, pass: null, tickets: { ...q.tickets, 'Y-2': { ...q.tickets['Y-2'], cycle_link: ['Y-1'] } } }));
   t('a ticket linked in a cycle is not counted ready', B.otherBatches({ self: queuePath('acme__a'), now: NOW })[0].ready, 1);
+  // issue-1938: a ticket stopped for a planned reboot claims no slot while its own pass holds it
+  // (resume=reboot, no restart since its stop, inside the drain limit), and does once it may resume.
+  const boot = (stopMins, bootMins) => {
+    const q2 = JSON.parse(readFileSync(hq, 'utf8'));
+    writeFileSync(hq, JSON.stringify({ ...q2, tickets: { 'Y-1': { ...q2.tickets['Y-1'], resume: 'reboot', reboot_stop_at: minsAgo(stopMins) } } }));
+    return B.otherBatches({ self: queuePath('acme__a'), now: NOW, bootMs: NOW - bootMins * 60000 })[0].ready;
+  };
+  t('issue-1938 a ticket waiting for the reboot claims no slot', boot(5, 600), 0);
+  t('issue-1938 one whose computer restarted after its stop claims its slot', boot(5, 1), 1);
+  t('issue-1938 one past its repo\'s drain limit with no restart claims its slot', boot(600, 6000), 1);
 }
 fresh();
 repo('acme__a', { share: 2, running: 1, ready: 1 });

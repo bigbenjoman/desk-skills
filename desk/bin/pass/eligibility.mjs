@@ -148,9 +148,13 @@ export function* decideEligibility(s) {
 }
 
 // The borrow plan (borrow.mjs borrowPlan) for `workers` running, under decideSlots's snapshot `s`.
-const planOf =(s, workers, on = s.borrowOn) => borrowPlan({
+// `baseFix` is how many of `workers` are the batch's base conflict fix; the rest of the repo's workers
+// on the machine (that fix where `workers` leaves it out, its audits and shadow reviews) are `elsewhere`,
+// so a higher Batch priority's claim is taken from the machine's room as machineBudget counts it.
+const planOf =(s, workers, on = s.borrowOn, baseFix = 0) => borrowPlan({
   on, share: s.concurrency, cap: s.cap, running: workers, wanted: s.spawnable,
   others: s.others, machine: s.machineCap, memory: s.memory, held: s.spawnHeld, lock: s.lockWhy, priority: s.priority,
+  elsewhere: Math.max(0, (s.ownBaseFix ?? 0) - baseFix) + (s.auditWorkers ?? 0),
 });
 
 // How many workers this pass may start: up to the batch's own number, and with config §3b "Borrow idle
@@ -210,6 +214,6 @@ export function decideSlots(s) {
 //   -> {workers, plan, slots}
 export function ticketSlotsOf(s, slots, { baseFixLive, baseFixOn }) {
   const workers = s.running + (baseFixLive ? 1 : 0);
-  const plan = planOf(s, workers, s.borrowOn && !((baseFixLive || baseFixOn) && s.concurrency === 1));
+  const plan = planOf(s, workers, s.borrowOn && !((baseFixLive || baseFixOn) && s.concurrency === 1), baseFixLive ? 1 : 0);
   return { workers, plan, slots: Math.min(slots, plan.slots) };
 }
