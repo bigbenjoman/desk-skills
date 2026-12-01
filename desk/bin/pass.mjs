@@ -406,6 +406,7 @@ import {
   adoptedCall,
   awaitsAcceptance,
   baseSpells,
+  ciReviewOwed,
   confirmMergeable,
   emptySevenTry,
   failedSteps,
@@ -8661,12 +8662,16 @@ function fixReads(t, s, dirty, dirtyFiles) {
     // The verdict at the head, read whatever waits on it, and recorded nowhere: what tells a head that merges
     // from the base alone moved since its last clean verdict, with no §4 Local review or merge grant too.
     verdict: (payload, carry, scope) => readVerdict(payload, { handle: verdictHandle(t, n, conflictHandle), clean: E.configValue('clean-verdict'), carry, scope, cloudHead: cloudHead(t) }),
+    // Read where the merge driver waits on a verdict, or where a fix try pushed the head CI-first and so owes
+    // it a review (ciReviewOwed), merge grant or none: `owed` marks the latter.
     atHead: (payload, carry, scope) => {
-      if (!localReviewSet(E.configValue('local-review')) || !E.mergeGrant(queue()).by) return null;
+      if (!localReviewSet(E.configValue('local-review'))) return null;
+      const owed = !E.mergeGrant(queue()).by && ciReviewOwed(t, s.head);
+      if (!owed && !E.mergeGrant(queue()).by) return null;
       const r = readVerdict(payload, { handle: verdictHandle(t, n, conflictHandle), clean: E.configValue('clean-verdict'), carry, scope, cloudHead: cloudHead(t) });
       if (r?.location) recordVerdict(t.key, n, r.head, r.location);
       if (r?.location === 'cloud') enrollShadow(t.key, n, r.head, payload?.data?.repository?.pullRequest?.reviews?.nodes, verdictHandle(t, n, conflictHandle));
-      return r;
+      return r && owed ? { ...r, owed: true } : r;
     },
   };
 }

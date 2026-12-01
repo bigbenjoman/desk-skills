@@ -1926,7 +1926,23 @@ export function driverReviewTry(t, s, ctx) {
   if (!at || at.clean) return null;
   if (at.settle || at.person) return { call: 'stuck', why: at.why };
   const c = reviewTry(t, { pr: s.pr, head: s.head, why: at.why, base: ctx.base, baseMerge: ctx.baseMerge, targeted: at.targeted, mergeOnly: !!ctx.mergeOnly?.() });
-  return c?.call === 'requeue' ? { ...c, fix: { ...c.fix, ready: true, held: true } } : c;
+  // A head a ready review fix or diagnosis try pushed CI-first (ciReviewOwed) is reviewed whether or not a
+  // merge driver waits on its verdict, so the brief says that, not that the driver holds it.
+  return c?.call === 'requeue' ? { ...c, fix: { ...c.fix, ready: true, ...(at.owed ? { owed: true } : { held: true }) } } : c;
+}
+
+// Whether a ready PR's head at `head` owes a desk review because a fix try pushed it CI-first: the
+// ticket's last try is a ready review fix (not one the person sent) or diagnosis try whose worker
+// finished and pushed past the head it was given, or the review try that followed one, at the same head.
+// Out of draft, as in draft, those tries push with no review of their own (fixTask's ciFirst), so a red
+// head goes to fixCall before any model reads it, and a green one with no clean verdict gets a review
+// try here (driverReviewTry) even where no merge grant has the driver wait on a verdict.
+export function ciReviewOwed(t, head) {
+  const f = t?.fix;
+  if (!f || !head || f.ready !== true) return false;
+  if (f.kind === 'rereview') return f.owed === true && f.head === head;
+  const pushed = (f.kind === 'review' && !f.person) || f.kind === 'diagnosis';
+  return pushed && workerFinished(f) && !!f.head && f.head !== head;
 }
 
 // A ready PR held by a red check whose error lines (pr_status checks[].errors, which the pass reads)
@@ -2301,7 +2317,9 @@ export function fixBrief(t, review = null) {
   }
   if (f.kind === 'rereview') {
     return [`## Review try ${f.try} of ${f.of}: PR #${f.pr}`, '',
-      f.held
+      f.owed
+        ? `Your PR #${f.pr} is open and out of draft on this branch, and the fix try before this one pushed its head ${String(f.head).slice(0, 12)} with no review of its own; CI is green on it, so you review it here: ${f.what.replace(/^review its head[^:]*: /, '')}.`
+        : f.held
         ? `Your PR #${f.pr} is open and out of draft on this branch, and the merge driver will not merge it without a clean review at its head ${String(f.head).slice(0, 12)}: ${f.what.replace(/^review its head[^:]*: /, '')}.`
         : f.ready
         ? `Your PR #${f.pr} is open and out of draft on this branch, and the merge driver will not rerun the check that reads its review at its head ${String(f.head).slice(0, 12)}: ${f.what.replace(/^review its head[^:]*: /, '')}.`
@@ -2531,14 +2549,11 @@ function fixTaskText(t, review = null) {
       'Change no code and do not edit the PR body: the pass uploads them and fills its cells. ' +
       `Open no new PR, leave the PR in draft, and leave the ticket's Jira as it is. End with AUTOPILOT_DONE: pr=${f.pr} jira=<its status> said=<all taken, or for each screen you could not take, <file>: <why>>.`;
   }
-  // A draft's review fix or diagnosis try pushes without a review of its own: the pass waits for CI on the new
-  // head, sends a red one back as a failed try before any model reads it, and has a green one reviewed by
-  // a review try that runs the saved checks first (savedChecksBrief).
-  // Only a draft's: a ready PR's green head is reviewed again only where a merge grant has the merge driver
-  // wait on a verdict (driverReviewTry), so out of draft the worker still reviews its own new head.
-  const ciFirst = f.ready
-    ? `Then verify what you changed (desk-ticket Stage 4) and self-review it (Stage 4b), and push to the same branch with git push origin <your branch>${afterReview}. ${pushNothing(false)}`
-    : `Then verify what you changed (desk-ticket Stage 4), and push to the same branch with git push origin <your branch>. Skip Stage 4b and post no review of the new head yourself: the pass waits for CI on it, sends a red head back as a failed try before any model review, and has a green one reviewed by a review try that runs each finding's saved check first.`;
+  // A review fix or diagnosis try pushes without a review of its own, in draft or out: the pass waits for
+  // CI on the new head, sends a red one back as a failed try before any model reads it, and has a green one
+  // reviewed by a review try that runs the saved checks first (savedChecksBrief). Out of draft that review
+  // try goes whether or not a merge grant has the driver wait on a verdict (ciReviewOwed).
+  const ciFirst = `Then verify what you changed (desk-ticket Stage 4), and push to the same branch with git push origin <your branch>. Skip Stage 4b and post no review of the new head yourself: the pass waits for CI on it, sends a red head back as a failed try before any model review, and has a green one reviewed by a review try that runs each finding's saved check first.`;
   if (f.kind === 'diagnosis') {
     return `Follow the autopilot worker contract in your system prompt exactly. Your ticket is $TICKET. Your worktree is $WT. Your dev-server port is $PORT. ` +
       `Your task is the diagnosis try on PR #${f.pr}, already open on your branch: its review fix tries are spent, and the "Diagnosis try" section of your briefing says what is still open. ` +

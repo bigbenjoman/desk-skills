@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { render, VerdictError } from '../skills/desk-review/bin/verdict.mjs';
-import { reviewChecks, withChecks, checkKind, reviewFix, reviewTry, fixTarget, verifyTarget, worktreeFile, regressionsBrief, fixBrief, fixTask, triesMade, draftChecksFix, budgetTries, FIX_TRIES_MAX } from '../desk/bin/fix-tries.mjs';
+import { reviewChecks, withChecks, checkKind, reviewFix, reviewTry, fixTarget, verifyTarget, worktreeFile, regressionsBrief, fixBrief, fixTask, triesMade, draftChecksFix, budgetTries, ciReviewOwed, verdictTry, FIX_TRIES_MAX } from '../desk/bin/fix-tries.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { undraftCall } from '../desk/bin/undraft.mjs';
 import { scratch } from './scratch.mjs';
@@ -166,12 +166,28 @@ t('DS-1133 nor a file outside it through a link', (() => { try { symlinkSync(joi
 // ---- AC4: the fix worker pushes with no review of its own, so a red head fails before any model review
 const task = fixTask({ key: 'T-1', fix: try1.fix });
 t('DS-1133 AC4 a review fix try posts no review of its own', task.includes('Skip Stage 4b and post no review of the new head yourself'), true);
-// Out of draft only a merge grant has the green head reviewed again (driverReviewTry), so a ready PR's
-// review fix and diagnosis try still review their own new head.
+// Out of draft too: a ready PR's review fix and diagnosis try push CI-first, with no review of their own.
 const readyTask = fixTask({ key: 'T-1', fix: { ...try1.fix, ready: true } });
-t('DS-1133 a ready PR\'s review fix try reviews its own new head', `${readyTask.includes('self-review it (Stage 4b)')} ${readyTask.includes('review the new head')} ${readyTask.includes('Skip Stage 4b')}`, 'true true false');
-const readyDiag = fixTask({ key: 'T-1', fix: { try: 1, of: 1, pr: 9, head: HEAD, kind: 'diagnosis', what: 'w', stuck_why: 'w', left: [], ready: true } });
-t('DS-1133 so does a ready PR\'s diagnosis try', `${readyDiag.includes('self-review it (Stage 4b)')} ${readyDiag.includes('Skip Stage 4b')}`, 'true false');
+t('DS-1133 AC4 a ready PR\'s review fix try posts no review of its own either', `${readyTask.includes('Skip Stage 4b')} ${readyTask.includes('self-review it (Stage 4b)')} ${readyTask.includes('leave the PR out of draft')}`, 'true false true');
+const readyDiagFix = { try: 1, of: 1, pr: 9, head: HEAD, kind: 'diagnosis', what: 'w', stuck_why: 'w', left: [], ready: true };
+t('DS-1133 AC4 nor does a ready PR\'s diagnosis try', `${fixTask({ key: 'T-1', fix: readyDiagFix }).includes('Skip Stage 4b')} ${fixTask({ key: 'T-1', fix: readyDiagFix }).includes('self-review it (Stage 4b)')}`, 'true false');
+// Its green head is then owed a review try with no merge grant (ciReviewOwed, read by the pass's atHead),
+// and its red head goes to fixCall: verdictTry reaches driverReviewTry only on a green head.
+const done = (fix) => ({ ...fix, finished: '2026-12-01T00:00:00Z' });
+t('DS-1133 AC4 a finished ready review fix try that pushed owes its new head a review', ciReviewOwed({ fix: done({ ...try1.fix, ready: true }) }, H2), true);
+t('DS-1133 AC4 so does a ready diagnosis try', ciReviewOwed({ fix: done(readyDiagFix) }, H2), true);
+t('DS-1133 AC4 not one that pushed nothing', ciReviewOwed({ fix: done({ ...try1.fix, ready: true }) }, try1.fix.head), false);
+t('DS-1133 AC4 nor one still running', ciReviewOwed({ fix: { ...try1.fix, ready: true } }, H2), false);
+t('DS-1133 AC4 nor a draft\'s (undraft reviews that)', ciReviewOwed({ fix: done(try1.fix) }, H2), false);
+t('DS-1133 AC4 nor the person\'s own try, which reviews itself', ciReviewOwed({ fix: done({ ...try1.fix, ready: true, person: true }) }, H2), false);
+const greenReady = { pr: 9, state: 'OPEN', isDraft: false, head: H2, checks: [{ name: 'tests', status: 'completed', conclusion: 'success' }] };
+const owedAt = { head: H2, clean: false, why: 'no desk-review verdict at the head', settle: false, person: false, owed: true };
+const rv = verdictTry({ key: 'T-1', fix: done({ ...try1.fix, ready: true }), fix_tries: [try1.fix] }, greenReady, { required: ['tests'], atHead: () => owedAt });
+t('DS-1133 AC4 a ready PR\'s green owed head goes to a review try, marked owed, not held', `${rv?.call} ${rv?.fix?.kind} ${rv?.fix?.owed} ${rv?.fix?.held} ${rv?.fix?.ready}`, 'requeue rereview true undefined true');
+t('DS-1133 AC4 its brief says the fix try pushed it with no review', fixBrief({ key: 'T-1', fix: rv.fix }).includes('pushed its head'), true);
+t('DS-1133 AC4 that review try keeps the head owed, for its second try there', ciReviewOwed({ fix: done(rv.fix) }, H2), true);
+const redReady = { ...greenReady, checks: [{ name: 'tests', status: 'completed', conclusion: 'failure' }] };
+t('DS-1133 AC4 a red one gets no review try', verdictTry({ key: 'T-1', fix: done({ ...try1.fix, ready: true }) }, redReady, { required: ['tests'], atHead: () => owedAt }), null);
 t('DS-1133 AC4 the person\'s own try still self-reviews', fixTask({ key: 'T-1', fix: { ...try1.fix, person: true } }).includes('self-review it (Stage 4b)'), true);
 const cfg = { localReview: '/desk-review', clean: 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0', handle: 'me', required: ['tests'] };
 const pr = (conclusion) => ({ number: 9, head: H1, mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', reviews: [], checks: [{ name: 'tests', status: 'completed', conclusion, runId: 5 }] });
