@@ -117,9 +117,11 @@
 //   node desk-env.mjs unset [--json]          the config's rows that still need an answer (unsetRows), one
 //                                             `§<section><TAB><label>` line each; --json: {config, rows:
 //                                             [{id, section, label}]}. Exit 3 with no config
-//   node desk-env.mjs drift [--all]           rows the template has that the config lacks (MISSING), set rows
+//   node desk-env.mjs drift [--all] [--rows]  rows the template has that the config lacks (MISSING), set rows
 //                                             whose value does not fit the schema's type (INVALID), `ask` rows
-//                                             an unattended batch parks on (STALLS), §4 command items no worker
+//                                             an unattended batch parks on (STALLS), a §3 grant at yes or ask whose
+//                                             GitHub setting is off, read with gh (GRANT: pr-auto-merge and
+//                                             auto-merge), §4 command items no worker
 //                                             may run or, with worker-local-services yes, a Local services
 //                                             item with no service name (UNLISTED), an app directory other command rows
 //                                             name with no Dev server item (NODEV), a §4 Unit tests or Typecheck
@@ -128,7 +130,9 @@
 //                                             keyed to a job of several steps (JOBKEY), a §2 handoff row a fresh
 //                                             worker session's measured start-up use already reaches (STARTUP),
 //                                             a dontAsk settings file (DONTASK);
-//                                             "no drift" and exit 0, else exit 1. --all: every repo
+//                                             "no drift" and exit 0, else exit 1. --all: every repo. --rows: then
+//                                             every §3 row with the asks its setting brings (ASKS), which is
+//                                             not drift and leaves the exit code as it was
 //   node desk-env.mjs drift --app <dir>       every §4 row that app needs to run for screenshots and lacks,
 //                                             with the value to add: Dev server (NODEV) and the .env* files
 //                                             its primary-checkout directory holds (NOENV), and a Test sign-in
@@ -245,7 +249,7 @@ import { quantile } from './quantile.mjs';
 import { ticketIssue, withCloses } from './closing-keywords.mjs';
 import {
   PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
-  permValues, permValue, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
+  permValues, permValue, permMatch, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
   EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, spawnGateOf,
   fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, forcedRows,
   signinPermissionsOf,
@@ -1790,8 +1794,8 @@ export function repoQueueFiles({ archived = true } = {}) {
   return archived ? files.flatMap((f) => [f, f.replace(/\.json$/, '.archive.json')]) : files;
 }
 // The tickets queue (or archive) file `file` holds, read again only once it changes; {} when it cannot be read.
+const queueSeen = new Map();
 function queueTickets(file) {
-  const queueSeen = (queueTickets.seen ??= new Map());
   let st;
   try { st = statSync(file); } catch { return {}; }
   const stamp = `${st.mtimeMs}:${st.size}`;
@@ -1805,8 +1809,8 @@ function queueTickets(file) {
 // Whether one of this repo's batches holds `key`, live or archived.
 export const inRepoBatch = (key) => repoQueueFiles().some((f) => Object.hasOwn(queueTickets(f), key));
 // Whether GitHub issue `n` of §0 GitHub repo is open: asked once a process, and false where gh cannot say.
+const issueStates = new Map();
 function issueOpen(n) {
-  const issueStates = (issueOpen.states ??= new Map());
   if (!issueStates.has(n)) {
     let repo = null;
     try { repo = ghRepo(); } catch { /* no repo: no issue to read */ }
@@ -2342,6 +2346,59 @@ export const STALLING_ROWS = Object.freeze({
 // Unprotected, nothing on GitHub stops a red merge, so these stay recommended at `ask` (desk-setup §2).
 const MERGE_ROWS = new Set(['pr-merge-green', 'autopilot-merge']);
 
+// §3 grants that do anything only where a GitHub repository setting is on: the setting's field in
+// GET repos/<owner>/<name>, and its name in GitHub's settings.
+export const GITHUB_GRANTS = Object.freeze({
+  'pr-auto-merge': { field: 'allow_auto_merge', setting: 'auto-merge' },
+});
+// Each GITHUB_GRANTS row at yes or ask while GitHub has its setting off: -> [{ key, value, setting, field, repo }].
+// `read(repo)` returns GET repos/<repo>, or null where it cannot be read (no gh, no access), which
+// reads as unknown, not off. It is called only for a row at yes or ask, and once.
+export function githubGrantDrift(parsed, read) {
+  const s3 = parsed.sections?.['3']?.byKey ?? {};
+  let repo = null;
+  try { repo = configValueIn(parsed, 'gh-repo'); } catch { /* unset or unreadable */ }
+  if (unset(repo) || isNone(repo)) return [];
+  const out = [];
+  let settings;
+  for (const [key, { field, setting }] of Object.entries(GITHUB_GRANTS)) {
+    const v = s3[norm(key)]?.value;
+    const value = unset(v) ? 'no' : permValue(key, v);
+    if (value !== 'yes' && value !== 'ask') continue;
+    if (settings === undefined) { try { settings = read(repo) ?? null; } catch { settings = null; } }
+    if (settings?.[field] === false) out.push({ key, value, setting, field, repo });
+  }
+  return out;
+}
+// GET repos/<repo> through gh, or null where gh cannot read it.
+export function ghRepoSettings(repo) {
+  try { return JSON.parse(execFileSync('gh', ['api', `repos/${repo}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000 })); } catch { return null; }
+}
+
+// The asks a §3 row's setting brings, as `drift --rows` lists them: yes, no and never ask nothing;
+// ask asks on each use, which with autopilot-workers yes stalls the worker that reached it; stop
+// writes the case up and waits on each use; branch-delete's merged deletes merged branches unasked.
+export function askVolume(value, workers) {
+  if (value === 'ask') return `one ask per use${workers ? ', each one stalling a worker until you answer' : ''}`;
+  if (value === 'stop') return 'one stop per use: desk writes it up and waits for you';
+  if (value === 'yes') return 'no asks: done without asking';
+  if (value === 'merged') return 'no asks: done without asking, for merged branches only';
+  return value === 'unset' ? 'no asks: reads as no, so never done' : 'no asks: never done';
+}
+// Each §3 row the config has, in file order, with its expected asks: -> [{ key, value, volume }]. A
+// blank or TODO row is `unset`; a row whose value is not a permission (Worker permission mode) is left out.
+export function askRows(parsed) {
+  const s3 = parsed.sections?.['3']?.byKey ?? {};
+  const workers = /^yes\b/i.test(String(s3['autopilot-workers']?.value ?? '').trim());
+  const out = [];
+  for (const [key, { value: v }] of Object.entries(s3)) {
+    const value = unset(v) ? 'unset' : permMatch(key, v);
+    if (value) out.push({ key, value, volume: askVolume(value, workers) });
+  }
+  return out;
+}
+export const askLines = (rows) => rows.map((r) => `ASKS     §3 ${r.key} ${r.value}: ${r.volume}`);
+
 // -> { missing: [{section, label}], stalls: [{key, reason}], unlisted, invalid, conflicts, noDev, weight, dontAsk: file | null }
 // A row's items for drift's own checks, or null where configValuesIn refuses the row (`none` beside
 // other items): invalidRows names that row INVALID, so drift reports it and goes on to the next repo.
@@ -2659,12 +2716,13 @@ const jobKeyedLine = (j) => {
 const startupLine = (s) => `STARTUP  §2 ${s.row} is ${s.pct}, but a fresh session's start-up already uses ${s.share.toFixed(0)}% of its ${s.window.toLocaleString('en-US')}-token window ` +
   `(the median of its last ${s.n} session${s.n === 1 ? '' : 's'}), so its sessions hand off as soon as they start: set it above ${Math.ceil(s.share)}`;
 
-export function driftLines({ missing, stalls, unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], weight = null, jobKeyed = [], startup = [], dontAsk }) {
+export function driftLines({ missing, stalls, grants = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], weight = null, jobKeyed = [], startup = [], dontAsk }) {
   const lines = [
     ...missing.map((m) => `MISSING  §${m.section} ${m.label}: the template has this row, the config does not`),
     ...invalid.map(invalidLine),
     ...conflicts.map(conflictLine),
     ...stalls.map((s) => `STALLS   §3 ${s.key} is ask with autopilot-workers yes: ${s.reason}`),
+    ...grants.map((g) => `GRANT    §3 ${g.key} is ${g.value}, but ${g.setting} is off in ${g.repo}'s GitHub settings (${g.field} false), so the grant does nothing: set the row to no, or turn ${g.setting} on in GitHub`),
     ...unlisted.map((u) => `UNLISTED §4 ${u.row} item "${u.item}" ${u.why}: every worker is refused it`),
     ...unbound.map((u) => `UNBOUND  §4 ${u.row} item "${u.item}" ${u.why}, so one locked run can take the whole machine: set it to \`${u.bounded}\``),
     ...noDev.map((g) => `NODEV    §4 Dev server has no item for ${g.dir}, which §4 ${g.rows.join(', ')} name${g.rows.length > 1 ? '' : 's'} and whose package.json has a dev script: a worker on a ticket there cannot run its dev server`),
@@ -2683,6 +2741,15 @@ const tableRows = (text) => tableLines(text).rows.filter((r) => r.declared).map(
 function joinRow(cells) {
   const esc = (c) => { let tick = false; return [...c].map((ch) => { if (ch === '`') tick = !tick; return ch === '|' && !tick ? '\\|' : ch; }).join(''); };
   return `| ${cells.map(esc).join(' | ')} |`;
+}
+// A template row as a table line with `cell` in its setting column.
+const withSetting = (t, cell) => { const cells = t.cells.slice(); cells[settingCol(t.header)] = cell; return joinRow(cells); };
+// The template's §<section> <row> as a table line with `value` set, or null where the template has no such row.
+export function templateRowLine({ section, row, value, template = templatePath() }) {
+  const sec = String(section).replace(/^§/, '').toLowerCase();
+  const id = norm(String(row));
+  const t = tableRows(readFileSync(template, 'utf8')).find((r) => r.section === sec && r.id === id);
+  return t ? withSetting(t, `\`${value}\``) : null;
 }
 
 // Adds §<section> <row> (a §3 key, else the row's name) to the config as the template has it, with
@@ -2703,16 +2770,13 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
   const cRows = tableRows(text);
   const at = (r) => cRows.find((c) => c.section === r.section && c.id === r.id);
   if (at(t)) throw new DeskConfigError(`desk-env add-row: the config already has §${sec} ${t.label}; change it with /desk-setup`);
-  const col = settingCol(t.header);
   // A §3 row whose Recommended value is a permission takes a permission: a typo would read as `no`.
   if (sec === '3' && t.header[0] === 'key') {
     const rec = cellItems(t.cells[t.header.indexOf('recommended')] ?? '')[0] ?? '';
     const takes = permValues(t.label);
     if (takes.includes(rec.split(/[\s(]/)[0].toLowerCase()) && !takes.includes(v.split(/[\s(]/)[0])) throw new DeskConfigError(`desk-env add-row: §3 ${t.label} takes ${takes.slice(0, -1).join(', ')} or ${takes.at(-1)}, not "${v}"`);
   }
-  const cells = t.cells.slice();
-  cells[col] = `\`${v}\`${note.trim() ? ` (${note.trim().replace(/\n/g, ' ')})` : ''}`;
-  const line = joinRow(cells);
+  const line = withSetting(t, `\`${v}\`${note.trim() ? ` (${note.trim().replace(/\n/g, ' ')})` : ''}`);
   const peers = tRows.filter((r) => r.table === t.table);
   const k = peers.indexOf(t);
   const above = peers.slice(0, k).reverse().map(at).find(Boolean);
@@ -3539,8 +3603,10 @@ if (isMain) {
           const root = configRepoRoot(parsed, { cwd: !slug });
           const premerge = driftValues(parsed, 'pre-merge-steps');
           const jobKeyed = root && premerge && !isNone(premerge) ? jobKeyedPremerge(premerge, root) : [];
-          const lines = driftLines({ ...configDrift({ config, root }), jobKeyed });
+          const lines = driftLines({ ...configDrift({ config, root }), grants: githubGrantDrift(parsed, ghRepoSettings), jobKeyed });
           if (lines[0] !== 'no drift') drift = true;
+          // --rows: every §3 row with the asks it brings, which is not drift and leaves the exit code.
+          if (args.includes('--rows')) lines.push(...askLines(askRows(parsed)));
           if (slug) console.log(`== ${slug}`);
           for (const l of lines) console.log(slug ? `  ${l}` : l);
         }

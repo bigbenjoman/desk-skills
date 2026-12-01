@@ -1682,6 +1682,26 @@ t('DS-215 AC16 (DS-279 AC14) at 104 columns home drops DONE and MERGING, no line
 t('DS-215 AC16 (DS-279 AC14) at 120 columns the done column comes back, no line wider; at 160 the row says it has a ready ticket with no free slot',
   `${cols215(f120)} ${wider(f120, 120)} | ${f160.find((l) => l.startsWith('  mixed '))?.endsWith(' of 2 · cap 3 · 1 ready with no free slot')}`,
   'REPO|LAST PASS|RUN|READY|MERGING|WAIT|NEEDS YOU|DONE|ALL DONE BY|WORKERS 0 | true');
+// DS-1192 AC6: a repo's row counts the lines its last pass listed under WAITING ON YOU (passes.jsonl
+// waiting_on_you), apart from NEEDS YOU, which counts tickets.
+put(I.T, I.env, 'onyou', { port: 5400, conc: '2 / 3', beat: 1, queue: { batch: 'onyou', concurrency: 2, tickets: { 'OY-1': { state: 'triaged', open_questions: 0 } } } });
+writeFileSync(join(I.env.HOME, '.desk-autopilot', 'acme__onyou', 'passes.jsonl'), `${JSON.stringify({ at: new Date(NOW - 60e3).toISOString(), repo: 'acme__onyou', waiting_on_you: 3 })}\n`);
+const ov1192 = lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.name === 'onyou'), { now: NOW, avail: 30 }));
+t('DS-1192 AC6 the repo row gives its last pass\'s WAITING ON YOU count, and NEEDS YOU still counts tickets',
+  (() => {
+    const row = ov1192.find((l) => l.startsWith('  onyou ')) ?? '', at = (ov1192.find((l) => l.startsWith('  REPO ')) ?? '').indexOf('NEEDS YOU');
+    return `${row.includes(' · 3 waiting on you')} ${row.slice(at, at + 'NEEDS YOU'.length).trim()}`;
+  })(), 'true 0');
+{
+  const narrow = lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.name === 'onyou'), { now: NOW, avail: 30, width: 96 }));
+  const row = narrow.find((l) => l.startsWith('  onyou ')) ?? '';
+  t('DS-1192 AC6 too narrow for the count, the compact WORKERS cell leaves it out rather than be cut away whole',
+    `${wider(narrow, 96)} ${/cap 3$/.test(row)} ${row.includes('waiting on you')}`, '0 true false');
+}
+t('DS-1192 AC6 a repo\'s batches add up, and a pass line without the count adds nothing',
+  Q.waitingOnYou({ batches: [{ passLine: { waiting_on_you: 2 } }, { passLine: { waiting_on_you: 1 } }, { passLine: { running: 1 } }] }), 3);
+t('DS-1192 AC6 with no pass line recording it there is no count, and the row says nothing of it',
+  `${Q.waitingOnYou({ passLine: null })} ${Q.waitingOnYou({ passLine: { waiting_on_you: 0 } })}`, 'null 0');
 put(I.T, I.env, 'capped', { port: 5300, conc: '12 / 12', beat: 1, queue: { batch: 'capped', concurrency: 12,
   tickets: Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`CA-${i + 1}`, { state: 'running', stage: '4/9' }])) } });
 const repos990 = Q.loadRepos(NOW).filter((r) => r.name === 'capped');
@@ -3891,10 +3911,14 @@ try {
   const busy = { 'BF-1': { state: 'running', open_questions: 0 } };
   put(I.T, I.env, 'bfixb', { port: 5943, conc: '2 / 3', beat: 1, queue: { batch: 'bfixb', base: 'feat/x', concurrency: 2, base_fix: fixOf(3, null, { why: 'the batch budget holds every spawn' }), tickets: busy,
     pass: { at: minsAgo(1), by: 'session', held: null, hold: null, errors: 0, progress_at: minsAgo(185) } } });
-  const bfix = ['bfix3', 'bfix2', 'bfixr', 'bfixf', 'bfixg', 'bfixl', 'bfixm', 'bfixh', 'bfixu', 'bfixb'];
+  // voicepa VPL-489, 28 Nov: the repo's shared cap was full or kept for its other batches.
+  put(I.T, I.env, 'bfixc', { port: 5944, conc: '2 / 3', beat: 1, queue: { batch: 'bfixc', base: 'feat/x', concurrency: 2, base_fix: fixOf(3, null, { why: 'repo workers: 6 of the §3b cap of 7 running — batch bfixc (this pass) 0, the standing batch 2; 1 kept for batch VPL-970, which has 1 ready and 0 running: nothing starts this pass' }), tickets } });
+  // The no-lock hold (pass/eligibility.mjs) also opens "repo workers:", but it is not the cap.
+  put(I.T, I.env, 'bfixk', { port: 5945, conc: '2 / 3', beat: 1, queue: { batch: 'bfixk', base: 'feat/x', concurrency: 2, base_fix: fixOf(3, null, { why: "repo workers: nothing starts this pass: the repo's batches share its §3b cap, and the borrow lock is held by pid 7 (waited 120s)" }), tickets } });
+  const bfix = ['bfix3', 'bfix2', 'bfixr', 'bfixf', 'bfixg', 'bfixl', 'bfixm', 'bfixh', 'bfixu', 'bfixb', 'bfixc', 'bfixk'];
   const ov1034 = lines(Q.overview(Q.loadRepos(NOW).filter((r) => bfix.includes(r.repo)), { now: NOW, avail: 30 }));
   t('DS-1034 AC3 DS-1049 AC1 three passes waiting for a worker: a grey note says the conflict fix waits, why, and that nothing is to do', greyIn(ov1034, 'bfix3').join(' / '),
-    `feat/x's conflict fix has waited to start since ${at}: every worker it may use is busy. Nothing to do: it starts once one is free.`);
+    `feat/x's conflict fix has waited to start since ${at}: this repo's worker cap was full or kept for its other batches at the last pass. Nothing to do: it starts once a slot is free.`);
   t('DS-1034 AC3 two passes, or a fix worker running: no note', `${notesIn(ov1034, 'bfix2').length + greyIn(ov1034, 'bfix2').length} ${notesIn(ov1034, 'bfixr').length + greyIn(ov1034, 'bfixr').length}`, '0 0');
   t('DS-1049 AC1 a base fix whose worker failed to start fewer times than the pass allows is grey: the next pass tries again',
     `${notesIn(ov1034, 'bfixg').length} ${greyIn(ov1034, 'bfixg').join(' / ')}`,
@@ -3910,6 +3934,10 @@ try {
   t('DS-1049 AC2 a base fix a spent budget keeps waiting, with no ticket ready to start, is amber with where to raise the budget, never grey',
     `${notesIn(ov1034, 'bfixb').filter((l) => l.includes('conflict fix')).join(' / ')} // ${greyIn(ov1034, 'bfixb').filter((l) => l.includes('conflict fix')).length}`,
     `feat/x's conflict fix has waited to start since ${at}: the batch has spent its budget. Run /desk-autopilot in bfixb to raise the default batch's budget. // 0`);
+  t('VPL-489 a base fix the repo\'s shared cap keeps waiting says so, grey, not that every worker is busy', greyIn(ov1034, 'bfixc').join(' / '),
+    `feat/x's conflict fix has waited to start since ${at}: this repo's worker cap was full or kept for its other batches at the last pass. Nothing to do: it starts once a slot is free.`);
+  t('VPL-489 a base fix the borrow lock held is not said to wait on the repo cap', greyIn(ov1034, 'bfixk').join(' / '),
+    `feat/x's conflict fix has waited to start since ${at}: every worker it may use is busy. Nothing to do: it starts once one is free.`);
   t('DS-1049 AC5 no base-fix note shows the pass\'s own reason', noteBlock(ov1034).filter((l) => banned1049.test(l) || /preflight|ceiling|§3b/.test(l)).join(' // '), '');
 }
 

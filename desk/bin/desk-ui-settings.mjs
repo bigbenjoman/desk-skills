@@ -78,10 +78,13 @@ export function repoSettings(slug, root = E.deskConfigRoot()) {
 
 // ---- subscriptions (§9.5) -----------------------------------------------------------------------
 
-// The badge rule, here and in Usage & costs: Default, else Off, else Pinned · N repos, else Unused.
+// The badge rule, here and in Usage & costs: Default, else Off, else Fallback (Claude's fallback, which
+// new work of the repos following the default starts on while it is at its limit), else Pinned · N
+// repos, else Unused.
 export function badgeOf(l) {
   if (l.default) return 'Default';
   if (l.off) return 'Off';
+  if (l.fallback) return 'Fallback';
   const n = l.pinned?.length ?? 0;
   return n ? `Pinned · ${n} repo${n === 1 ? '' : 's'}` : 'Unused';
 }
@@ -143,7 +146,11 @@ export function stateLine({ installed, head, check, release = {}, windowOpen = f
 export async function installView({ check = null, release = null, updates = null } = {}) {
   const M = await import('./maintenance.mjs');
   const inst = readInstalled();
-  const src = (typeof inst?.from === 'string' && inst.from) || M.sourceCheckout();
+  // The checkout the auto-release fetches GitHub main into: the clean clone where there is one
+  // (maintenance.mjs releaseSource), so a rollback to a release installed from the checkout itself never
+  // reads that checkout's stale origin/main.
+  const clone = M.installClone();
+  const src = existsSync(join(clone, '.git')) ? clone : (typeof inst?.from === 'string' && inst.from) || M.sourceCheckout();
   const rel = release ?? M.readRelease(M.maintDir());
   const head = src && existsSync(src) ? git(src, 'rev-parse', '--verify', '-q', 'refs/remotes/origin/main') : null;
   const installed = inst?.commit ?? null;

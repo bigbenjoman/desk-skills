@@ -69,13 +69,13 @@
 //                                             cloud session), cloud or local; a local one carries its
 //                                             place ({where, why}), recorded once it runs
 
-import { set, say, runsInCloud, startsInCloud, placeAtStart } from './shared.mjs';
+import { set, say, waitOn, runsInCloud, startsInCloud, placeAtStart } from './shared.mjs';
 
 export function* decideSpawn(s) {
   const { t } = s;
   const key = t.key;
   const skip = { type: 'skip', key };
-  const wait = (line) => say(key, 'waiting', `${key}: ${line}`);
+  const wait = (cause, line) => waitOn(key, cause, `${key}: ${line}`);
   if (s.stop) return yield { ...skip, stop: true };
   // A fix try on a cloud PR sent to its live session takes no slot of either kind: that session is
   // running already. The checks that stop any fix try's spawn stop the send too.
@@ -97,7 +97,7 @@ export function* decideSpawn(s) {
   if (s.archiveWait) {
     if (yield { type: 'fix-try-stale', key }) return yield skip;
     const done = yield { type: 'cloud-archive-wait', key };
-    yield wait(`its fix try on PR #${t.fix.pr} writes to the PR's branch, which cloud session ${s.archiveWait} may still push to: ${done}. It starts once that session is archived (needs-you: done on its cloud-archive item)`);
+    yield wait('step', `its fix try on PR #${t.fix.pr} writes to the PR's branch, which cloud session ${s.archiveWait} may still push to: ${done}. It starts once that session is archived (needs-you: done on its cloud-archive item)`);
     return yield skip;
   }
   // Where it starts is decided now, not at admission (pass/shared.mjs placeAtStart): a cloud-able ticket
@@ -117,7 +117,7 @@ export function* decideSpawn(s) {
   });
   if (place.where == null) {
     // Held by a hold on every spawn, the pass says that hold; only the limit itself is said here.
-    if (place.full === 'cloud' && !s.cloudHeld && s.cloudLimit != null) yield say(key, 'waits', `${key}: ${place.why}. The next pass looks again`);
+    if (place.full === 'cloud' && !s.cloudHeld && s.cloudLimit != null) yield waitOn(key, 'slot', `${key}: ${place.why}. The next pass looks again`);
     return yield { ...skip, full: true, ...(place.full === 'cloud' ? { cloud: true } : {}) };
   }
   const cloud = place.where === 'cloud';
@@ -141,12 +141,13 @@ export function* decideSpawn(s) {
   // A row it needs that the config lacks is asked for now, not after its PR opens, without taking a slot.
   const needs = fresh ? yield { type: 'rows-needed', key } : null;
   if (needs) return yield { type: 'park-ask', key, line: needs };
-  // Held without taking a slot: another ticket may spawn in its place.
+  // Held without taking a slot: another ticket may spawn in its place. `busy` is { why, cause }: the hold,
+  // and whose it is (pass.mjs busyWorktree).
   const busy = yield { type: 'busy', key };
   if (busy) {
     yield { type: 'busy-held', key };
-    if (!s.dry && t.worktree_busy?.why !== busy) yield set(key, `worktree_busy=${JSON.stringify({ why: busy, at: s.at })}`);
-    yield wait(`WORKTREE IN USE — ${busy}, so no worker was spawned. The next pass looks again`);
+    if (!s.dry && t.worktree_busy?.why !== busy.why) yield set(key, `worktree_busy=${JSON.stringify({ why: busy.why, at: s.at })}`);
+    yield wait(busy.cause, `WORKTREE IN USE — ${busy.why}, so no worker was spawned. The next pass looks again`);
     return yield skip;
   }
   // Held without taking a slot: a resume at a stage that runs no suite may still start in its place.
@@ -161,12 +162,12 @@ export function* decideSpawn(s) {
   if (!s.resume && !s.handoff && !offHere) {
     const claim = yield { type: 'claim-upload', key };
     if (!claim.ok) {
-      yield wait(`the machine's upload queue could not be read to drop its last round's upload (${claim.why}), so no worker was spawned. The next pass looks again`);
+      yield wait('rerun', `the machine's upload queue could not be read to drop its last round's upload (${claim.why}), so no worker was spawned. The next pass looks again`);
       return yield skip;
     }
     // Nothing for the person to do: it waits for the next pass, so it notifies nobody.
     if (claim.up) {
-      yield say(key, 'waits', `${key}: its last round's upload to PR #${claim.up.pr} is running in the machine's upload queue, so its next round's worker waits for it to end. The next pass looks again`);
+      yield waitOn(key, 'slot', `${key}: its last round's upload to PR #${claim.up.pr} is running in the machine's upload queue, so its next round's worker waits for it to end. The next pass looks again`);
       return yield skip;
     }
   }
@@ -176,7 +177,7 @@ export function* decideSpawn(s) {
       const failure = `read-only repo could not be refreshed, so no worker was spawned to read a stale copy — ${failures.map((f) => `${f.repo}: ${f.why}`).join('; ')}`;
       // A requeue starts a parked ticket's session afresh, so a killed worker's waits for the next pass.
       if (s.resume) {
-        yield wait(`${failure}. Its session is kept, and the next pass tries again`);
+        yield wait('rerun', `${failure}. Its session is kept, and the next pass tries again`);
         return yield skip;
       }
       // Takes the slot its worker would have: a bad refresh parks no more tickets than the pass would have started.
@@ -202,7 +203,7 @@ export function* decideSpawn(s) {
   if (cloud) return yield { type: 'start', key, how: 'cloud', pick };
   // An earlier setup in this pass found the local database down: no other worktree is set up on it.
   if (s.dbDown) {
-    yield wait('held, the local database is not answering (health); it spawns on the first pass it answers');
+    yield wait('rerun', 'held, the local database is not answering (health); it spawns on the first pass it answers');
     return yield skip;
   }
   return yield* afterSetup(s, pick, yield { type: 'setup', key }, placed);
@@ -214,7 +215,7 @@ function* afterSetup(s, pick, setup, placed) {
   const key = t.key;
   const skip = { type: 'skip', key };
   // A remote that did not answer is the machine's, not the ticket's: it stays queued for the next pass.
-  const remoteDown = (why) => say(key, 'waiting', `${key}: held, origin did not answer (${why}); it spawns on a pass origin answers`);
+  const remoteDown = (why) => waitOn(key, 'rerun',`${key}: held, origin did not answer (${why}); it spawns on a pass origin answers`);
   if (setup.hung) {
     yield remoteDown(setup.hung);
     return yield skip;
@@ -237,7 +238,7 @@ function* afterSetup(s, pick, setup, placed) {
     if (setup.exitOk === false && pgDown && !(s.dbUp && t.db_wait)) {
       if (!s.dry) yield set(key, `db_wait=${s.at}`);
       yield { type: 'db-down', why: pgDown.replace(/^.*?FAIL: /, '').trim() };
-      yield say(key, 'waiting', `${key}: worktree setup could not reach the local database, so it stays queued and spawns on the first pass the database answers`);
+      yield waitOn(key, 'rerun', `${key}: worktree setup could not reach the local database, so it stays queued and spawns on the first pass the database answers`);
       return yield skip;
     }
     const answered = pgDown ? ' (the local database check passes, so waiting for it will not clear this)' : '';
