@@ -385,6 +385,7 @@ import {
   WAITING_CLASSES,
   fixClass,
   keptHold,
+  releasedHold,
 } from './failure-class.mjs';
 import {
   defaultFull,
@@ -663,6 +664,7 @@ import {
 } from './pass/eligibility.mjs';
 import { decideEvidenceFailures } from './pass/evidence-failures.mjs';
 import {
+  decideBaseRelease,
   decideFixTries,
   decideOutage,
   decideRefunds,
@@ -8218,6 +8220,20 @@ runSteps({
   report,
 });
 runSteps({
+  name: 'base red release',
+  snapshot: () => ({ prs: [...drafts, ...undrafted], dry: DRY }),
+  decide: decideBaseRelease,
+  handlers: {
+    ...OUT_HANDLERS,
+    'base-release': (a) => releasedHold([...drafts, ...undrafted].find((e) => e.t.key === a.key).t.base_red, a.head, BASE_READS.forHead(a.head)),
+    'base-red': (a) => {
+      q('set', a.key, `base_red=${JSON.stringify(a.record)}`);
+      for (const e of [...drafts, ...undrafted]) if (e.t.key === a.key) e.t.base_red = a.record;
+    },
+  },
+  report,
+});
+runSteps({
   name: 'outage',
   snapshot: () => ({ prs: [...drafts, ...undrafted], gate: gateLists(), stateChecks: stateRow.checks, was: readOutageHold(), now: Date.now(), unread: prUnread, dry: DRY, rowErrors: fixRowErrors, recorded: queue().platform_outage ?? null, base: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT,
     baseRed: !!BASE_RED || (!!queue().base_red && (queue().base_red.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH), rerunsMax: configOr('outage-reruns-max'),
@@ -9364,8 +9380,8 @@ runSteps({
 });
 
 // ---- ticketless PRs --------------------------------------------------------
-// The open PRs into the base that a desk session opened and no ticket in any of the repo's batches owns:
-// pass/ticketless-prs.mjs decideTicketless, recorded as `ticketless_prs` for needs-you.
+// The open PRs into the base under §1's handle that no ticket in any of the repo's batches owns:
+// pass/ticketless-prs.mjs decideTicketless, recorded as `ticketless_prs` for needs-you and the merge driver.
 runPhase({
   name: 'ticketless PRs',
   snapshot: () => {

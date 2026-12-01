@@ -112,6 +112,7 @@ function put(name, r) {
     (r.project ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Jira project | \`${r.project}\` |\n` : '') +
     (r.owner ? `\n## 1. Who you are\n\n| Field | Value |\n|---|---|\n| Jira display name | \`${r.owner}\` |\n` : '') +
     (r.promotionRef ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Promotion ref | \`${r.promotionRef}\` |\n` : '') +
+    (r.deploysProd ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Main deploys production | \`${r.deploysProd}\` |\n` : '') +
     (r.inputLabels ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Person-input labels | \`${r.inputLabels}\` |\n` : '') +
     (r.stepLabels ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Person-step labels | \`${r.stepLabels}\` |\n` : '') +
     (r.people ? `\n## 4. Repo\n\n### People, by role\n\n| Role | Currently | Confirmed |\n|---|---|---|\n${Object.entries(r.people).map(([k, v]) => `| ${k} | \`${v}\` | \`yes\` |`).join('\n')}\n` : ''));
@@ -4359,10 +4360,23 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     `the default branch is red on "e2e", "lint" and "tests", so #31 (B-1), #32 (B-2), #37 (B-3) and #38 (B-4) hold with no fix try and no worker repairs the default branch. The last merges desk made: #30 (M-2) on ${dayAndTime('2026-11-20T18:10:00.000Z')} and #29 (M-1) on ${dayAndTime('2026-11-20T17:58:00.000Z')}. Fix it on the default branch, or revert the merge that turned it red, then say done`);
   t('#756 it is aged from the earliest open hold', s[0]?.since, Date.parse(minsAgo(40)));
   t('#756 desk-q\'s count lists it', N.needsCount(loadRepos(Date.now(), 'red756').find((r) => r.slug === 'acme__red756' && r.batch == null)).items.some((i) => i.item.kind === 'base-red'), true);
-  const done = N.record({ word: 'red756', ticket: 'base-red:default', action: 'done' });
-  t('#756 done records nothing and says what clears it', `${done.ok} ${reds().length}`, 'true 1');
-  const off = N.record({ word: 'red756', ticket: 'base-red:default', action: 'not-now' });
-  t('#756 not-now puts it off', `${off.ok} ${reds().length}`, 'true 0');
+  // DS-1206: the base as it reads now, per check name; one that passes there is not the base's any more.
+  const base = (now) => ({ ...STUB, baseState: () => (head, name) => now[name] ?? null });
+  const listed = (now) => N.collect({ word: 'red756', reads: base(now) }).items.filter((i) => i.kind === 'base-red');
+  t('DS-1206 AC2 a base green on every check it names: no item', listed({ e2e: 'pass', lint: 'pass', tests: 'pass' }).length, 0);
+  const part = listed({ e2e: 'pass', lint: 'pass', tests: 'fail' })[0];
+  t('DS-1206 AC2 one green on some names only the others, and the PRs held on them', `${JSON.stringify(part?.checks)} ${/red on "tests", so #31 \(B-1\), #32 \(B-2\) and #37 \(B-3\) hold/.test(part?.need ?? '')}`, '["tests"] true');
+  const done = N.record({ word: 'red756', ticket: 'base-red:default', action: 'done', reads: base({ tests: 'fail', e2e: 'pass' }) });
+  t('DS-1206 AC3 done reads the base again and says why the item stays', `${done.ok} ${done.line}`,
+    'false red756 base-red:default: the default branch was read again and the item stays: no passing run of "lint" on the default branch could be read and "tests" still fails on its latest run on the default branch. A hold clears once its check passes there; done records nothing.');
+  const green = base({ e2e: 'pass', lint: 'pass', tests: 'pass' });
+  const gone = N.record({ word: 'red756', ticket: 'base-red:default', action: 'done', reads: green });
+  t('DS-1206 AC3 done on a base now green says it is off the list', `${gone.ok} ${/every check it named passes there/.test(gone.line)}`, 'true true');
+  const counted = () => N.needsCount(loadRepos(Date.now(), 'red756').find((r) => r.slug === 'acme__red756' && r.batch == null)).items.filter((i) => i.item.kind === 'base-red').length;
+  t('#756 neither done records anything: a base still red on one check lists it', `${listed({ tests: 'fail' }).length} ${counted()}`, '1 1');
+  // The put-off is made on the list's narrower item, and desk-q, which reads no base, finds it too.
+  const off = N.record({ word: 'red756', ticket: 'base-red:default', action: 'not-now', reads: base({ tests: 'fail', e2e: 'pass', lint: 'pass' }) });
+  t('#756 not-now puts it off, in the list and in desk-q\'s count', `${off.ok} ${listed({ tests: 'fail', e2e: 'pass', lint: 'pass' }).length} ${counted()}`, 'true 0 0');
   put('green756', { port: 4757, beat: 1, tickets: { 'G-1': { state: 'done', result: { pr: 40 } }, 'G-2': { state: 'done', result: { pr: 41 }, merged_at: '2026-11-20T18:00:00.000Z', base_red: hold(['tests'], minsAgo(5)) },
     'G-3': ticket(42, hold(['tests'], minsAgo(5)), { pr_status: st(42, []) }) } });
   t('#756 no PR held now, no item: a merged one, or one green at the head its hold read', N.collect({ word: 'green756' }).items.filter((i) => i.kind === 'base-red').length, 0);
@@ -4452,7 +4466,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
 // ---- DS-836: a PR a desk session opened that no ticket owns is one item, listed once for its repo
 {
   const rec = { pr: 77, title: 'fix(tests): steady the flaky upload spec', branch: 'fix/flaky-upload', since: minsAgo(90) };
-  put('stray836', { port: 4836, beat: 1, batch: { ticketless_prs: [rec] }, tickets: { 'S-1': { state: 'triaged', lane: 'A' } } });
+  put('stray836', { port: 4836, beat: 1, merge: 'yes', deploysProd: 'no', batch: { ticketless_prs: [rec] }, tickets: { 'S-1': { state: 'triaged', lane: 'A' } } });
   // A named batch of the same repo that records the same PR: still one item, on the standing batch.
   const nq = join(env.DESK_HOME, 'repos', 'acme__stray836', 'batches', 'N-1', 'queue.json');
   mkdirSync(dirname(nq), { recursive: true });
@@ -4461,8 +4475,21 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const strays = () => N.collect({ word: 'stray836' }).items.filter((i) => i.kind === 'ticketless');
   const s = strays();
   t('DS-836 AC1/AC5 one item a PR, on the standing batch, however many batches record it', s.map((i) => `${i.t.key} ${i.r.batch ?? 'standing'}`).join(), 'ticketless:77 standing');
-  t('DS-836 AC1 its need names the PR and that no ticket owns it, so nothing will merge it', s[0]?.need,
-    'PR #77 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it, so nothing will merge it: review it, then merge or close it yourself');
+  t('DS-836 AC1 its need names the PR, that no ticket owns it, and that the merge driver merges it once green and clean-reviewed', s[0]?.need,
+    'PR #77 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it: the merge driver merges it once it is green and clean-reviewed at its head, outside §4 Merge holds; until then, review it, or merge or close it yourself');
+  put('bare1121', { port: 4838, beat: 1, batch: { ticketless_prs: [{ ...rec, pr: 78, fence: false }] }, tickets: { 'B-1': { state: 'triaged', lane: 'A' } } });
+  t('DS-1121 AC2 a PR with no desk fence is listed, saying nothing will merge it', N.collect({ word: 'bare1121' }).items.find((i) => i.kind === 'ticketless')?.need,
+    'PR #78 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main has no desk fence, and no ticket owns it, so nothing will merge it: review it, then merge or close it yourself');
+  const need1121 = (name, port, r) => {
+    put(name, { port, beat: 1, ...r, batch: { ticketless_prs: [{ ...rec, pr: 79 }] }, tickets: { 'P-1': { state: 'triaged', lane: 'A' } } });
+    return N.collect({ word: name }).items.filter((i) => i.kind === 'ticketless').map((i) => i.need);
+  };
+  t('DS-1121 AC3 into main with Main deploys production yes, its one item says desk does not merge it, as production deploys', need1121('prod1121', 7121, { merge: 'yes', deploysProd: 'yes' }).join(' | '),
+    'PR #79 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it, but merging it into main deploys production (§4 Main deploys production is yes), so desk does not merge it: review it, then merge or close it yourself');
+  t('DS-1121 AC3 with the row unset it is held the same way, saying how to set the row', need1121('unset1121', 7122, { merge: 'yes' }).join(' | '),
+    'PR #79 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it, but merging it into main deploys production (§4 Main deploys production is unset), so desk does not merge it: review it, then merge or close it yourself; if a merge into main deploys nothing, set the row to no with /desk-setup');
+  t('DS-1121 with §3 merging only by a batch approval, its item says desk does not merge it', need1121('ask1121', 7123, { merge: 'ask', deploysProd: 'no' }).join(' | '),
+    'PR #79 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it, but config §3 autopilot-merge and pr-merge-green are not both yes, so desk does not merge it: review it, then merge or close it yourself');
   t('DS-836 AC1 it is aged from when the PR was opened, and offers done and not-now', `${s[0]?.since === Date.parse(rec.since)} ${s[0]?.actions.map((a) => a[0]).join()}`, 'true done,not-now');
   t('DS-836 AC1 desk-q\'s count lists it once', N.needsCount(loadRepos(Date.now(), 'stray836').find((r) => r.slug === 'acme__stray836' && r.batch == null)).items.filter((i) => i.item.kind === 'ticketless').length, 1);
   const done = N.record({ word: 'stray836', ticket: 'ticketless:77', action: 'done' });
