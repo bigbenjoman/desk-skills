@@ -29,7 +29,7 @@ export const BEHAVIOURS = Object.freeze([
     what: 'a pass lists what could be admitted while the standing batch has a slot free and nothing ready, so the slot is not left idle unnoticed' },
   { name: 'admit-candidates', where: 'repo', shipped: '2026-11-28', default: 'off', isNew: false,
     what: 'with slot-candidates on, a pass admits one checked candidate itself, so a free slot fills without a person' },
-  { name: 'handoff-requeue', where: 'repo', shipped: '2026-11-29', default: 'on', isNew: false,
+  { name: 'handoff-requeue', where: 'repo', shipped: '2026-11-29', default: 'off', isNew: false,
     what: 'a handoff whose next session has not started 15 minutes after it is requeued once, so a lost session does not strand its ticket' },
   { name: 'light-express-lane', where: 'machine', shipped: '2026-11-23', default: 'off', isNew: false,
     what: 'a small light run takes one light lock slot of its own, so a quick related-suite run never queues behind a long one' },

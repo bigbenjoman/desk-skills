@@ -125,12 +125,10 @@ subscriptions(CLAUDE);
 repos('ben@voicepa.ai', 'ben@studia.io');
 const AC1 = `Claude  ben.lavender@me.com  ${BARS}  │ default · 2 repos pinned`;
 t('AC1 the Claude line names the default, its bars, then │ default · 2 repos pinned', lines()[0], AC1);
-// issue-1842: each login a repo is pinned to has a line under it, the names padded alike.
+// #1929: a login a repo is pinned to has no line of its own; the default's line counts the repos.
 const W = 'ben.lavender@me.com'.length;
-const WORK_BARS = '5h █████····· 50% 13:20 · 7d ███████··· 70% Mon 09:00', SPARE_BARS = '5h ·········· 0% 15:00 · 7d ·········· 4% Thu 22:00';
-t('issue-1842 two repos pinned to two other logins: a line for each, under the default\'s', lines().join('\n'), [AC1,
-  `        ${'ben@studia.io'.padEnd(W)}  ${SPARE_BARS}  │ new work runs here · 1 repo pinned`,
-  `        ${'ben@voicepa.ai'.padEnd(W)}  ${WORK_BARS}  │ new work runs here · 1 repo pinned`].join('\n'));
+const SPARE_BARS = '5h ·········· 0% 15:00 · 7d ·········· 4% Thu 22:00';
+t('#1929 AC2 two repos pinned to two other logins, no fallback configured: the default\'s line alone', lines().join('\n'), AC1);
 t('AC1 drawn at 120 columns under NO_COLOR, uncut', (await drawn())[0], AC1);
 const segs1 = Q.usageLines(Q.usageOf(Q.loadRepos(FIXED), FIXED), { now: FIXED, solid: true })[0].segs;
 t('AC1 the label and the default segment are grey, the name in the text colour',
@@ -209,11 +207,14 @@ t('issue-1842 AC1/AC4 nothing pinned: one line, at 175 columns', await at175(), 
 t('issue-1842 AC1/AC3 nothing pinned: one line, plain, on home and on the repo tab', [lines(), tabLines()].map((x) => x.join('\n')).join('\n'), [AC3, AC3].join('\n'));
 // AC2: two repos pinned to one other login.
 repos('ben@voicepa.ai', 'ben@voicepa.ai');
-const PINNED2 = [`Claude  ben.lavender@me.com  ${BARS}  │ default · 2 repos pinned`,
-  `        ${'ben@voicepa.ai'.padEnd(W)}  ${WORK_BARS}  │ new work runs here · 2 repos pinned`].join('\n');
-t('issue-1842 AC2/AC4 two repos pinned to another login: two lines, at 175 columns', await at175(), PINNED2);
-t('issue-1842 AC3 two repos pinned: the same two lines in plain output on home', lines().join('\n'), PINNED2);
-t('issue-1842 AC3 and on the tab of a repo following the default', tabLines().join('\n'), PINNED2);
+const PINNED2 = `Claude  ben.lavender@me.com  ${BARS}  │ default · 2 repos pinned`;
+t('#1929 AC3 two repos pinned to another login, no fallback configured: one line, at 175 columns', await at175(), PINNED2);
+t('#1929 AC3 the same one line in plain output on home', lines().join('\n'), PINNED2);
+t('#1929 AC3 and on the tab of a repo following the default', tabLines().join('\n'), PINNED2);
+// A configured fallback new work has not been switched to has no line either.
+subscriptions([CLAUDE[0], CLAUDE[1], ['claude', 'spare', '~/.claude-logins/spare', 'fallback']]);
+repos();
+t('#1929 AC3 a fallback configured but not taking new work: one line', lines().length, 1);
 // AC2: the fallback taking new work: the default is at its 5-hour limit until 14:05 and a pass here
 // switched new work to the fallback (its queue's login_fallback, until that limit resets).
 subscriptions([CLAUDE[0], CLAUDE[1], ['claude', 'spare', '~/.claude-logins/spare', 'fallback']]);

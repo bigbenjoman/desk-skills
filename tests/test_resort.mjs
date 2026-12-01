@@ -291,11 +291,14 @@ t('#1623 a chain is named for the file, or its folder for a SKILL.md', `${chainN
 }
 {
   t('#1624 AC1 AC5 the row reads strict, soft and off', ['strict', 'soft', 'off', '`Strict`'].map((v) => priorityMode(v).mode).join(' '), 'strict soft off strict');
-  t('#1624 AC5 a missing or TODO row is soft, said nowhere', [undefined, null, '', 'TODO'].map((v) => `${priorityMode(v).mode}/${priorityMode(v).bad}`).join(' '), 'soft/null soft/null soft/null soft/null');
+  t('#1929 AC3 a missing or TODO row is off, as before priority was read, said nowhere', [undefined, null, '', 'TODO'].map((v) => `${priorityMode(v).mode}/${priorityMode(v).bad}`).join(' '), 'off/null off/null off/null off/null');
   const bad = priorityMode('high');
-  t('#1624 AC5 an invalid row is read as soft, and said', `${bad.mode} ${bad.bad}`, 'soft config §3b "Queue order: priority" is "high" — want `strict`, `soft` or `off`; read as soft');
+  t('#1624 AC5 an invalid row is read as off, and said', `${bad.mode} ${bad.bad}`, 'off config §3b "Queue order: priority" is "high" — want `strict`, `soft` or `off`; read as off');
+  const files = { LO: ['a'], HI: ['a'] };
+  const unset = priorityHold('LO', { mode: priorityMode(undefined).mode, rank: (x) => (x === 'HI' ? 0 : 1), files: (x) => files[x] ?? [], waiting: ['HI', 'LO'], pending: new Set(['HI']), free: 2, soon: () => true });
+  t('#1929 AC3 with the row unset, a lower ticket sharing a file with a waiting higher one is not held', unset, null);
   const row = ROWS.find((e) => e.id === 'queue-priority');
-  t('#1624 AC1 the schema has the §3b row, default soft', `${row?.section} ${row?.label} ${row?.default}`, '3b Queue order: priority soft');
+  t('#1929 AC3 the schema has the §3b row, default off', `${row?.section} ${row?.label} ${row?.default}`, '3b Queue order: priority off');
   const tmpl = readFileSync(new URL('../desk-config.md', import.meta.url), 'utf8').split('\n').find((l) => l.startsWith('| Queue order: priority |'));
   t('#1624 AC1 the template\'s row recommends soft', tmpl?.split('|')[2].trim(), '`soft`');
 }

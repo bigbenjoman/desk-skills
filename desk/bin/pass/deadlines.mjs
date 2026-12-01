@@ -70,6 +70,9 @@ export const progressMs = (stage) => (parseInt(stage, 10) === 5 ? EVIDENCE_PROGR
 // deadline where that is longer, so a worker that only waits is never flagged within its deadline.
 export const suiteHoldMs = (stage) => Math.max(SUITE_WAIT_CEILING_MS, progressMs(stage));
 
+// Config §3b "Requeue an unstarted handoff" as read: on only where the row says `on`.
+export const handoffRequeueOn = (v) => String(v ?? '').trim().replace(/^`|`$/g, '').toLowerCase() === 'on';
+
 const MERGE_REF = /^merge ref: (.+)$/;
 
 // What ticket `t` waits on at `at`: { <on>: { id (what identifies that wait), since (where another step

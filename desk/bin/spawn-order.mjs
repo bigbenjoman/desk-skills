@@ -217,13 +217,13 @@ export const resortLine = (r) => (r.changed
 
 // ---- priority: §3b "Queue order: priority" ----------------------------------------------------------
 export const PRIORITY_MODES = ['strict', 'soft', 'off'];
-// The row as read: `strict`, `soft` or `off`. Unset (missing, blank, TODO) is `soft`, the template's
-// default; anything else is said and read as `soft`. -> { mode, bad: null | message }
+// The row as read: `strict`, `soft` or `off`. Unset (missing, blank, TODO) is `off`, so priority holds
+// nothing until the row is set; anything else is said and read as `off`. -> { mode, bad: null | message }
 export function priorityMode(raw, row = 'Queue order: priority') {
   const v = String(raw ?? '').trim().replace(/^`|`$/g, '').toLowerCase();
   if (PRIORITY_MODES.includes(v)) return { mode: v, bad: null };
-  if (v === '' || /^todo\b/.test(v)) return { mode: 'soft', bad: null };
-  return { mode: 'soft', bad: `config §3b "${row}" is "${raw}" — want \`strict\`, \`soft\` or \`off\`; read as soft` };
+  if (v === '' || /^todo\b/.test(v)) return { mode: 'off', bad: null };
+  return { mode: 'off', bad: `config §3b "${row}" is "${raw}" — want \`strict\`, \`soft\` or \`off\`; read as off` };
 }
 
 // Where a triage record's tracker priority (`priority`, ticket-facts.mjs) sits in `order`, §4 Priority's

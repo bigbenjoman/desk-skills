@@ -1,7 +1,7 @@
 // suite: pass phase: deadlines (each wait a ticket is in, with its deadline, escalated once past it)
 // layer: L1
 import { runPhase } from '../desk/bin/pass/run-phase.mjs';
-import { decideDeadlines, mergeRecheck, nextWaits, waitsOf, WAITS, EVIDENCE_PROGRESS_MS, BASE_RED_MS, baseRedWait, OUTAGE_MS, outageWait } from '../desk/bin/pass/deadlines.mjs';
+import { decideDeadlines, mergeRecheck, nextWaits, waitsOf, WAITS, EVIDENCE_PROGRESS_MS, BASE_RED_MS, baseRedWait, OUTAGE_MS, outageWait, handoffRequeueOn } from '../desk/bin/pass/deadlines.mjs';
 import { SUITE_WAIT_CEILING_MS } from '../desk/bin/pass/shared.mjs';
 import { deciderItems } from '../desk/bin/decider.mjs';
 import { UNKNOWN_LIMIT_MS } from '../desk/bin/undraft.mjs';
@@ -268,6 +268,13 @@ t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
   pass([off], 0, { handoffRequeue: false });
   const advised = pass([off], 16, { handoffRequeue: false });
   t('DS-1185 with the row off nothing is requeued, and the advisory line is said', j([advised.requeued, advised.lines[0]?.endsWith('requeue it: queue.mjs requeue O')]), j([[], true]));
+
+  // An unset row reads as off, so the first miss goes to the person as it did before the requeue.
+  t('#1929 AC3 the row reads on only where it says on', j([undefined, null, '', 'TODO', 'off', 'maybe', 'on', '`On`'].map(handoffRequeueOn)), j([false, false, false, false, false, false, true, true]));
+  const u = handedOff('U');
+  pass([u], 0, { handoffRequeue: handoffRequeueOn(undefined) });
+  const unset = pass([u], 16, { handoffRequeue: handoffRequeueOn(undefined) });
+  t('#1929 AC3 with the row unset nothing is requeued, and the advisory line is said', j([unset.requeued, unset.lines[0]?.endsWith('requeue it: queue.mjs requeue U')]), j([[], true]));
 }
 
 // A handoff full slots hold waits for a slot, naming the holders, with no deadline until one frees.
