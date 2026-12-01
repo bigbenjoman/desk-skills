@@ -1597,8 +1597,13 @@ function followItem(r, t, { gate, ready, waiting }) {
   };
   // A step's own closing period gives way to the line's; any other last character (a command's `.`) is kept.
   const stop = (x) => `${x}${x.endsWith('.') ? '' : '.'}`;
+  // A step made from a review's criterion names the criterion and the PR that left it.
+  const criterion = (s) => {
+    const pr = s.pr ?? t.result?.pr;
+    return s.gap ? `${one(s.gap)}${pr != null ? ` of PR #${pr}` : ''}: ` : '';
+  };
   const checks = ready.map(({ s, failed }) => {
-    const said = `${reviewStep(one(s.step)).trim().replace(/([^\s.])\.$/, '$1')}${rowSaid(s.row)}`;
+    const said = `${criterion(s)}${reviewStep(one(s.step)).trim().replace(/([^\s.])\.$/, '$1')}${rowSaid(s.row)}`;
     const ran = !failed ? '' : broken(failed) ? brokenWords(r, failed)
       : failed.result === 'unchecked' ? ` A follow-step checker could not check it, twice: ${one(failed.found).replace(/\.$/, '')} (tried: ${one(failed.tried ?? '').replace(/\.$/, '')}; evidence: ${one(failed.evidence)}).`
       : ` A follow-step checker ran it and it failed: ${one(failed.found).replace(/\.$/, '')} (evidence: ${one(failed.evidence)}).`;

@@ -86,7 +86,8 @@
 // the rest to run. A named batch whose epic's plan has been answered in /desk-needs-you is acted on
 // before its pass (epic-plan.mjs actOnPlan): started, started with the edit applied, asked again
 // naming what could not be applied, or discarded. Each named batch first gets its archive check (batch.mjs archiveCheck): once its
-// last promotion PR is merged, or its promotion PR closed, with no ticket running and no ticket PR open, it is moved under
+// last promotion PR is merged, or its promotion PR closed, or its base holds nothing to promote and nothing waits to run in it
+// a week on, with no ticket running and no ticket PR open, it is moved under
 // batches/.done/, logged in the standing batch's log, and not run. A merge driver still merging for such
 // a batch is stopped first (the repo's one driver, started again without it), and the batch is not run until a later tick archives it. An explicit DESK_BATCH, DESK_QUEUE or
 // DESK_AUTOPILOT_STATE names one batch, and a tick runs only that one, with no archive check.

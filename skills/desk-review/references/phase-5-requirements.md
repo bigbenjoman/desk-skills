@@ -155,7 +155,7 @@ list item holding the literal tag `POST-MERGE`, under neither gaps heading:
 POST-MERGE
 ticket: <KEY>
 criterion: <quoted>
-needs: production | staging | deployed | device | third-party
+needs: production | staging | deployed | device | third-party | ops | person
 step: <one line: what the person runs or looks at after the merge, and where>
 ```
 
@@ -187,7 +187,27 @@ merge` section, naming each criterion, what it needs and its step: it goes in th
 the report. Once the PR merges, the autopilot pass reads the line from the PR's last review and keeps
 each criterion as a follow-on step (`desk/bin/pass.mjs`), which `desk-needs-you` lists to the person
 as the ticket's follow item. Where the worker already declared follow-on steps of its own (any but
-kept link steps and an earlier PR's criteria still unrun), those stand and no criterion is added: the two word one check differently. A tagged criterion stays in `post_merge` on every later round.
+kept link steps and an earlier PR's criteria still unrun), those stand and no criterion is added: the two word one check differently (a criterion the ticket types
+ops or person is the exception, below). A tagged criterion stays in `post_merge` on every later round.
+
+### A criterion the ticket types ops or person
+
+A criterion written `AC<n> (ops):` or `AC<n> (person):` carries its own type: only an operator or a
+person can meet it, so no code in the PR can (`desk-jira lint` accepts the type, where it blocks the
+same words untyped). Bea does not judge whether a live system is needed: she posts it as
+`POST-MERGE` with `needs: ops` or `needs: person`, and the reviewer lists it in `post_merge` with
+that need, so it never holds the PR in draft. The step is what the operator or the person does, as
+the criterion says it. Once the PR merges, the follow-on step it becomes keeps its type and names the
+criterion and the PR (`desk-needs-you`, the check-in digest). It is added even where the worker
+declared follow-on steps of its own, which never stand in for an operator's or a person's step, and
+no follow-step checker runs it: it goes to the person.
+
+Two of the refusals above still hold for a typed criterion:
+
+- the diff does not yet do the part of the criterion code can do: that part is a `REQUIREMENT GAP`;
+- the criterion is **high-risk**, as above: it keeps its pre-merge `PERSON'S CALL`, whatever its type.
+
+An untyped criterion, or one typed anything else, is read as every other criterion is.
 
 ### A gap the person accepted
 
