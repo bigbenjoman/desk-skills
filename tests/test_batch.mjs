@@ -289,9 +289,13 @@ t('a merged promotion slice with a child merged after it: not archived', res(arc
   emptyQ({ tickets: doneTicket });
   t('DS-1153 a base with commits main lacks: kept', check({ 20: 'CLOSED' }, 2).archived, false);
   t('DS-1153 a base that cannot be read: kept', check({ 20: 'CLOSED' }, null).archived, false);
+  // Kept untouched: not parked, moved or handed on as a ticket left in a finished batch would be.
   for (const s of ['queued', 'triaged', 'running', 'parked']) {
     emptyQ({ tickets: { ...doneTicket, 'E-4': { key: 'E-4', state: s } } });
-    t(`DS-1153 a ${s} ticket (running or waiting to run): kept`, check({ 20: 'CLOSED' }, 0).archived, false);
+    const before = readFileSync(namedQ('E-1'), 'utf8');
+    a = check({ 20: 'CLOSED' }, 0);
+    t(`DS-1153 a ${s} ticket (running or waiting to run): kept, unchanged`, a.archived === false && readFileSync(namedQ('E-1'), 'utf8') === before
+      && !Object.values(handed('E-1')).some((e) => e.ticket === 'E-4'), true);
   }
   emptyQ({ started_at: ago(6), tickets: doneTicket });
   t('DS-1153 a batch under 7 days old: kept', check({ 20: 'CLOSED' }, 0).archived, false);
