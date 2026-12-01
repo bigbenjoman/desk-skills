@@ -117,6 +117,15 @@ function splitFailing(failing, ctx) {
   return { mine, notMine };
 }
 
+// A try for an adopted PR (queue.mjs adopt) with no ticket (`ticketless`, desk-env.mjs
+// adoptedTicketless): no worker takes one, so the call is the person's instead, naming what the try was
+// for. One adopted with its ticket keeps the call, as any batch PR does, and so does any other call.
+export function adoptedCall(pr, c, ticketless) {
+  if (!ticketless || c?.call !== 'requeue') return c;
+  const items = [...(c.fix?.findings ?? []).map((f) => `${f.sev}: ${String(f.text ?? '').replace(/^-\s*/, '')}`), ...(c.fix?.gaps ?? []).map(String)];
+  return { call: 'stuck', why: `PR #${pr} was adopted with no ticket, so no worker takes its fix try and it needs you: ${c.fix?.what ?? 'what its fix try was for'}${items.length ? ` — ${items.join('; ')}` : ''}. Fix it on the PR itself, and the merge driver merges it once it is green` };
+}
+
 // A stuck reason's text: `lead` and the checks a worker could not fix, each with the step it failed at
 // where its run reports one (or that it could not be read, for a check a person clears by its job),
 // then each check a person clears with what clears it.
@@ -295,21 +304,21 @@ export const triesSpent = (done, head) => spent(done, fixedAt(done, head));
 // and renames tries, withdrawn and refunded tries, and the person's own tries (gaps, instruction, a
 // review sent back by the person: PERSON_GAPS are theirs) count toward nothing. Conflict, sync and
 // feedback tries keep their own caps, but count toward the ceiling. With the lever off nothing here runs.
-export const PROGRESS_LEVER = 'progress-budget';
+const PROGRESS_LEVER = 'progress-budget';
 export const PROGRESS_CEILING = 6;
 let rowLevers = null;
-// Whether the lever is on for ticket `t`; a pin that cannot be read reads as off, as pass.mjs leverFor does.
-export const budgetOn = (t) => {
-  try { return leverOnFor(PROGRESS_LEVER, t, (rowLevers ??= levers())); } catch { return false; }
+// Whether the lever is on for ticket `t`: its pin, else `row` (its repo's levers, as parseLevers gives
+// them), else this process's (levers()). A pin that cannot be read reads as off, as pass.mjs leverFor does.
+export const budgetOn = (t, row = null) => {
+  try { return leverOnFor(PROGRESS_LEVER, t, row ?? (rowLevers ??= levers())); } catch { return false; }
 };
-const BUDGET_OWN = new Set(['rereview', 'capture', 'protected', 'renames']);
 const byPerson = (x) => x.kind === 'gaps' || x.kind === 'instruction' || x.person === true;
-export const budgetCounts = (x) => !x.withdrawn && !x.refunded && !BUDGET_OWN.has(x.kind) && !byPerson(x);
+const budgetCounts = (x) => !x.withdrawn && !x.refunded && !OWN_HEAD.has(x.kind) && !byPerson(x);
 export const budgetTries = (done) => (done ?? []).filter(budgetCounts);
 const P01 = new Set(['P0', 'P1']);
 // The state a try was sent at: its P0/P1 findings (a review try's, or one the person sent back) and the
 // failing checks the gate read (`failing`, kept under the lever), each null where it recorded none.
-export const trySnapshot = (x) => ({
+const trySnapshot = (x) => ({
   findings: x.kind === 'review' ? (x.findings ?? []).filter((f) => P01.has(f.sev)) : null,
   failing: Array.isArray(x.failing) ? x.failing : null,
 });
@@ -376,7 +385,7 @@ const stateAfter = (done, x, now) => {
   return next ? trySnapshot(next) : now;
 };
 // One entry per counted try: its number, kind and head, and what it changed.
-export function budgetReport(done, now) {
+function budgetReport(done, now) {
   return budgetTries(done).map((x, i) => `try ${i + 1} (${x.kind ?? 'fix'}${x.head ? ` at ${String(x.head).slice(0, 12)}` : ''}): ${progressOf(trySnapshot(x), stateAfter(done, x, now)).said}`).join(' | ');
 }
 // A budget reason as a stuck reason carries it: its lead, then each try's report in brackets.
