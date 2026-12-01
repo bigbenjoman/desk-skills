@@ -138,6 +138,7 @@ const run = (args, env) => new Promise((done) => {
   const dir = fresh();
   const env = { DESK_SPEND_DIR: dir, DESK_MACHINE: machine(dir, '10') };
   const ok = await run(['reserve', 'bigbenjoman__voicepa', 'V-1', '5'], env);
+  if (ok.code !== 0) { console.log(`FAIL CLI reserve exited ${ok.code}: ${ok.err}`); process.exit(1); }
   t('CLI reserve prints the grant', `${ok.code} ${JSON.parse(ok.out).cents} ${JSON.parse(ok.out).repo}`, '0 5 voicepa');
   const no = await run(['reserve', 'voicepa', 'V-1', '50'], env);
   t('CLI a refusal exits REFUSED_EXIT naming the limit', `${no.code} ${no.err.trim()}`, `${REFUSED_EXIT} desk-spend: refused: $0.50 is over voicepa's per-call limit of $0.10`);

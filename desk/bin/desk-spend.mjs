@@ -218,4 +218,6 @@ async function main(argv) {
 const isMain = () => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 };
-if (isMain()) process.exitCode = await main(process.argv.slice(2));
+// Not a top-level await: desk-env.mjs reaches this module again (config-schema.mjs, host-actions.mjs),
+// and a module still evaluating there never settles.
+if (isMain()) main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
