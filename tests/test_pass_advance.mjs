@@ -296,10 +296,13 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
     const tk = ticket(key, { stage, log_bytes: seen, idle_passes: 0, progress_at: new Date(NOW - mins * 60000).toISOString(), ...fields });
     return { ...snap(tk, log, { sessions: [{ sessionId: `sid-${key}`, pid: 93 }] }), lockAware };
   };
-  // The progress wait the deadlines step keeps after this pass's sets, as the next sweep reads it.
+  // The progress wait the deadlines step keeps after this pass's sets, as the next sweep reads it. A
+  // progress wait escalates to the log, so its NOT PROGRESSING line is in `logs`, said on the sweep
+  // that escalates it.
   const flagged = (s, as) => {
     const after = Object.fromEntries(sets(as).map((f) => f.split(/=(.*)/s).slice(0, 2)).map(([k, v]) => [k, /^\d+$/.test(v) ? Number(v) : v === 'null' ? null : v]));
-    return nextWaits({ ...s.t, ...after }, new Date(NOW).toISOString()).lines.some((l) => /NOT PROGRESSING/.test(l));
+    const { lines, logs } = nextWaits({ ...s.t, ...after }, new Date(NOW).toISOString());
+    return [...lines, ...logs.map((x) => x.line)].some((l) => /NOT PROGRESSING/.test(l));
   };
 
   t('DS-1091 waitOnly: heartbeats alone are waiting', waitOnly(Buffer.from(`${j(beat(30))}\n${j(beat(60))}\n`), 0), true);
