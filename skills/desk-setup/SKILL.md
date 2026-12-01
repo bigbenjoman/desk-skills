@@ -190,38 +190,34 @@ location: a path only, never the token.
 ## Re-running and revoking
 
 - **Read this repo's config first**; show current values as the starting point.
-- **Then run `desk-env drift --rows` and show its report before asking anything.** It names each row the
-  template has that the file lacks (`MISSING`, with its section), each `ask` row an unattended batch
-  can only park on while `autopilot-workers` is `yes` (`STALLS`), a §3 grant at `yes` or `ask` whose
-  GitHub setting is off, read with gh, so the grant does nothing (`GRANT`: `pr-auto-merge` while the
-  repo's auto-merge is off), and a settings file that starts sessions in `dontAsk` (`DONTASK`). Exit 0
-  prints `no drift`. `--rows` then lists every §3 row with the asks its setting brings (`ASKS`: none
-  at `yes` or `no`, one per use at `ask`, each stalling a worker while `autopilot-workers` is `yes`),
-  which is not drift. It changes nothing: the report is what the user decides from. A `GRANT` line is
-  offered as a change (the row to `no`, or the setting turned on in GitHub), never made without an
-  answer.
+- **Then run `desk-env drift --rows` and show its report before asking anything.** It names each
+  row the template has that the file lacks (`MISSING`, with its section), each `ask` row an
+  unattended batch can only park on while `autopilot-workers` is `yes` (`STALLS`), a §3 grant
+  GitHub's setting makes inert (`GRANT`: `pr-auto-merge` with auto-merge off), and a settings file
+  that starts sessions in `dontAsk` (`DONTASK`). Exit 0 prints `no drift`. `--rows` then lists each
+  §3 row's asks (`ASKS`), not drift. It changes nothing: the report is what the user decides from.
 - **An `UNLISTED` line from `desk-env drift` is blocking.** It names a §4 command item a worker's
   allow-list cannot hold (a `$(…)`, a pipe, `&&`, an env prefix, a bare shell), so every worker is
   refused it. Propose one plain command in its place, usually the logic moved into a repo script run
   as `bash <path>.sh`, and do not finish setup until the row has none. On §4 Local services it names
   an item with no compose service name first: write the name first (`search :8108`), not a script.
 - Ask what they want to change instead of re-interviewing. The `MISSING` rows are asked; a
-  `STALLS` or `DONTASK` line is offered as a change, never made without an answer; nothing else is
-  asked unless the user names it.
+  `STALLS`, `GRANT` or `DONTASK` line is offered as a change, never made without an answer;
+  nothing else is asked unless the user names it.
 - Each `desk-env drift` line below is offered whether or not the user asked to change the row.
-- An `UNBOUND` line from `desk-env drift` names a §4 Unit tests or Typecheck item that starts Jest
-  with no worker cap or `turbo run` with no `--concurrency`, so one locked run can take the whole
-  machine. Offer the bounded form it prints in its place.
-- A `NODEV` line from `desk-env drift` is offered as a §4 Dev server item for that directory, as
+- An `UNBOUND` line names a §4 Unit tests or Typecheck item with no worker cap (Jest) or no
+  `--concurrency` (`turbo run`), so one locked run can take the machine. Offer the bounded
+  form it prints.
+- A `NODEV` line is offered as a §4 Dev server item for that directory, as
   step 1's *Dev server* proposes it. Each app a
   §4 Dev server item names with no §4 Test sign-in item (`desk-env drift --app <dir>` prints
   `NOSIGNIN`) is asked for one, as step 1's *Test sign-in* proposes it.
-- An `INVALID` line from `desk-env drift` names a row whose value does not fit the form desk reads it
+- An `INVALID` line names a row whose value does not fit the form desk reads it
   in, with the item and the form expected. Offer a value in that form.
-- A `CONFLICT` line from `desk-env drift` names a row set against the value another row settles it
+- A `CONFLICT` line names a row set against the value another row settles it
   to (a Jira permission at `yes` with §4 Tracker `none`, say); `desk-env forced` lists every such
   rule this config triggers. Offer the settled value.
-- A `JOBKEY` line from `desk-env drift` names a §4 Pre-merge steps item keyed to a CI job that runs
+- A `JOBKEY` line names a §4 Pre-merge steps item keyed to a CI job that runs
   several steps. Offer the item it proposes, keyed to the step instead.
 - **A changed §4 Tracker**: run `desk-env tracker-change <old> <new>` before writing the row, as
   step 1's *Tracker* says.
