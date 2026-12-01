@@ -147,6 +147,9 @@ t('issue-1938 AC3 borrowing off with nothing to start, a high claim filling the 
   t('issue-1938 borrowing on too', capped([hi(null, 2, 0), hi('X-1', 0, 2)], { on: true }).slots, 2);
   t('issue-1938 a high repo with 1 under its cap claims only that 1', capped([hi(null, 1, 0), hi('X-1', 0, 2)], { machine: 3 }).slots, 1);
   t('issue-1938 two batches of one high repo share its cap\'s room between them', capped([hi(null, 0, 2), hi('X-1', 0, 2)], { machine: 4 }).slots, 2);
+  const spread = capped([hi(null, 0, 2), hi('X-1', 0, 2)], { machine: 4 }).priorityLine;
+  t('issue-1938 and the room is dealt one slot to each, as repoBudget deals it, so the line names both',
+    spread.includes('acme/hi (2 ready') && spread.includes('acme/hi batch X-1 (2 ready'), true);
   t('issue-1938 this batch\'s own workers count against the cap a claim from its own repo shares',
     capped([{ ...hi('X-1', 0, 2), slug: 'acme__a', priority: 'normal' }], { on: true, share: 2, cap: 2, running: 2, wanted: 1, slug: 'acme__a' }).claimed, 0);
   t('issue-1938 a claim with no cap given is not capped', capped([{ ...hi('X-1', 0, 2), cap: undefined }], { machine: 3 }).slots, 1);

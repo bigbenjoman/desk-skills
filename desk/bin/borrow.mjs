@@ -277,6 +277,21 @@ const startsNothing = (q) => { const h = q.pass?.hold; return !!h && typeof h ==
 
 export const batchLabel = (b) => (b == null ? 'the standing batch' : `batch ${b}`);
 
+// Deals `free` of a repo's §3b cap slots one at a time among `claims` ({ want, got, running, last,
+// batch, self }), each to the open claim running the fewest with what it has been dealt; ties go to the
+// oldest last start (none first), then a named batch before the standing one, then this batch. Adds to
+// each claim's `got`.
+function dealSlots(free, claims) {
+  const startedAt = (c) => (c.last ? Date.parse(c.last) || 0 : -Infinity);
+  const before = (a, b) => (a.running + a.got) - (b.running + b.got) || startedAt(a) - startedAt(b)
+    || (a.batch == null) - (b.batch == null) || (b.self ? 1 : 0) - (a.self ? 1 : 0);
+  for (let n = 0; n < free; n++) {
+    const open = claims.filter((c) => c.got < c.want);
+    if (!open.length) break;
+    open.sort(before)[0].got += 1;
+  }
+}
+
 // The repo's §3b cap is shared by its batches: a pass starts at most the cap less every batch's
 // running workers, less the slots kept for the others. The free slots are dealt one at a time among
 // this batch and each live batch with ready work below its own number, each to the one running the
@@ -309,15 +324,7 @@ export function repoBudget({ batch = null, running, wanted = 0, last = null, cap
     const want = Math.min(o.ready, Math.max(0, o.share - o.running));
     if (want > 0) claims.push({ ...o, want, got: 0 });
   }
-  const free = Math.max(0, cap - all);
-  const startedAt = (c) => (c.last ? Date.parse(c.last) || 0 : -Infinity);
-  const before = (a, b) => (a.running + a.got) - (b.running + b.got) || startedAt(a) - startedAt(b)
-    || (a.batch == null) - (b.batch == null) || (b.self ? 1 : 0) - (a.self ? 1 : 0);
-  for (let n = 0; n < free; n++) {
-    const open = claims.filter((c) => c.got < c.want);
-    if (!open.length) break;
-    open.sort(before)[0].got += 1;
-  }
+  dealSlots(Math.max(0, cap - all), claims);
   const room = self.got;
   const kept = claims.filter((c) => !c.self && c.got > 0)
     .map((c) => `${c.got} kept for ${batchLabel(c.batch)}, which has ${c.ready} ready and ${c.running} running`);
@@ -449,24 +456,17 @@ export function borrowPlan({ on, share, cap, running, wanted, others = [], machi
 // The other live batches' first claims, each `min(share - running, ready)` and no more than its repo's
 // §3b cap lets it start: that cap is shared by all the repo's batches, so their claims together take
 // at most the cap less every worker the repo's batches run (this batch's too, where `slug` is its repo).
-// The room is dealt as repoBudget deals it: the batch running fewest first, then the oldest last
-// start, then a named batch before the standing one. A batch with no `cap` is not capped.
+// The room is dealt as repoBudget deals it (dealSlots). A batch with no `cap` is not capped.
 //   others    otherBatches(), every one readable
 //   slug      this repo's slug, or null; running this batch's workers in that repo
 function repoCapped(others, { slug, running }) {
-  const startedAt = (c) => (c.last ? Date.parse(c.last) || 0 : -Infinity);
-  const left = new Map();
-  for (const o of others) {
-    if (o.cap == null || left.has(o.slug)) continue;
-    const used = others.filter((p) => p.slug === o.slug).reduce((n, p) => n + p.running, 0) + (o.slug === slug ? running : 0);
-    left.set(o.slug, Math.max(0, o.cap - used));
-  }
   const claims = others.filter((o) => o.live).map((o) => ({ ...o, claim: Math.min(Math.max(0, o.share - o.running), o.ready) }));
-  // Dealt in that order; returned in the order given.
-  for (const o of [...claims].sort((a, b) => a.running - b.running || startedAt(a) - startedAt(b) || (a.batch == null) - (b.batch == null))) {
-    if (!left.has(o.slug)) continue;
-    o.claim = Math.min(o.claim, left.get(o.slug));
-    left.set(o.slug, left.get(o.slug) - o.claim);
+  for (const repo of new Set(claims.filter((o) => o.cap != null).map((o) => o.slug))) {
+    const mine = claims.filter((o) => o.slug === repo);
+    const used = others.filter((p) => p.slug === repo).reduce((n, p) => n + p.running, 0) + (repo === slug ? running : 0);
+    const dealt = mine.map((o) => ({ ...o, want: o.claim, got: 0 }));
+    dealSlots(Math.max(0, mine[0].cap - used), dealt);
+    mine.forEach((o, i) => { o.claim = dealt[i].got; });
   }
   return claims;
 }
