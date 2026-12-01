@@ -965,7 +965,8 @@ const kNone = keyRed(null);
 t('DS-1212 AC3 with the row none, a title gate red on a missing key is stuck naming the cause in one line', `${kNone?.call} ${kNone?.why}`,
   'stuck red on "PR title", a PR-title gate wanting a ticket key or a waiver label, and §4 Ticketless PR label is none, so desk applies no waiver: set that row to the repo\'s waiver label (/desk-setup), or add the label to the PR by hand');
 t('DS-1212 AC3 the reason is one line', kNone?.why.includes('\n'), false);
-t('DS-1212 AC3 with the row set, it names the label the PR lacks', /lacks §4 Ticketless PR label no-jira: add it to the PR/.test(keyRed('no-jira')?.why ?? ''), true);
+t('DS-1212 AC3 with the row set, it names the label and how to re-trigger the gate', /with §4 Ticketless PR label no-jira: add it to the PR where it is missing .*push a new head or re-trigger the gate/.test(keyRed('no-jira')?.why ?? ''), true);
+t('DS-1212 AC3 a missing-key line after another error line is still read', /§4 Ticketless PR label is none/.test(fixCall(tk(), pr([ok('tests'), readRed({ errors: ['Validating the PR title', KEY_LINE], log_errors: [] })]), readCtx({ ticketlessLabel: null }))?.why ?? ''), true);
 const kDraft = draftChecksFix(tk(), { pr: 701, head: HEAD, failing: [readRed({ errors: [KEY_LINE], log_errors: [] })], checks: [ok('tests'), readRed({ errors: [KEY_LINE], log_errors: [] })] }, readCtx({ ticketlessLabel: null }));
 t('DS-1212 AC3 a draft red on it says the same', `${kDraft?.call} ${/^PR title · a PR-title gate wanting a ticket key or a waiver label, and §4 Ticketless PR label is none/.test(kDraft?.why ?? '')}`, 'stuck true');
 const quoted1435 = fixCall(tk(), pr([ok('tests'), readRed({ log_errors: ['No release type found in pull request title "Fix HTTP 502 on upload"'] })]), readCtx());

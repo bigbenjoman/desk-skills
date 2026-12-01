@@ -261,6 +261,8 @@ import {
   repoConfigValues,
   repoDirs,
   repoPermission,
+  ticketlessWaiver,
+  ticketlessTitle,
   repoPermissionUnset,
   repoPortClaims,
   repoVerdictLogins,
@@ -1905,8 +1907,10 @@ function promoteBase(i, say) {
   if (n == null) {
     const key = /[A-Z][A-Z0-9]+-\d+/.exec(u.branch)?.[0] ?? null;
     const body = `Promotes ${u.branch} into ${def}: ${i.waitsOn} merged into ${u.branch}, and ${i.ticket} is held until its code reaches ${def}.`;
+    // A branch with no key carries §4 Ticketless PR label (desk-env ticketlessWaiver), as a repair's PR does.
+    const waiver = key ? null : ticketlessWaiver(i.r.slug);
     let out;
-    try { out = gh(['pr', 'create', '--repo', repo, '--base', def, '--head', u.branch, '--title', promotionTitle(key, u.branch, def), '--body', body]); }
+    try { out = gh(['pr', 'create', '--repo', repo, '--base', def, '--head', u.branch, '--title', key ? promotionTitle(key, u.branch, def) : ticketlessTitle(`promote ${u.branch} to ${def}`, { type: 'feat', slug: i.r.slug }), '--body', body, ...(waiver?.label ? ['--label', waiver.label] : [])]); }
     catch (e) { return say(false, `gh pr create failed (${one(e.stderr || e.message)}), so nothing was opened.`); }
     n = Number(/\/pull\/(\d+)/.exec(out)?.[1]);
     if (!n) return say(false, `gh pr create printed no PR link (${one(out) || 'no output'}), so nothing was recorded.`);

@@ -611,6 +611,7 @@ async function runReview(args) {
     run('git', ['push', '--quiet', '--force-with-lease', '-u', 'origin', `${REVIEW_BRANCH}:${REVIEW_BRANCH}`]);
     const url = run('gh', ['pr', 'create', '--repo', ghRepo, '--base', base, '--head', REVIEW_BRANCH, '--draft',
       '--title', `chore(cloud): enable ${CLOUD_REVIEW_PLUGIN} for cloud self-review`,
+      ...(E.ticketlessWaiver()?.label ? ['--label', E.ticketlessWaiver().label] : []),
       '--body', `Enables the desk plugin in this repo's committed \`.claude/settings.json\`, so a cloud session reviews its own PR with desk-review, instead of every cloud PR needing a local review try.\n\nThe marketplace is a \`directory\` source at \`${CLOUD_MARKETPLACE_DIR}\`, which the cloud environment's setup script builds (desk-setup's *Cloud environment* step), not a path on any one computer.`]);
     console.log(`PR ${url}`);
     return 0;

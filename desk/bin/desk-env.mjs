@@ -968,20 +968,28 @@ export function ticketlessLabel() {
 // reads `key` as anything but a tracker key: a red-base repair, a slug, a work id): §4 Ticketless PR
 // label, under §3 pr-edit. -> null (a ticketed key, or no label set) | { label } | { label: null, why }.
 export function ticketlessLabelFor(key) {
-  if (ticketKind(key).kind === 'tracker') return null;
-  const label = ticketlessLabel();
+  return ticketKind(key).kind === 'tracker' ? null : ticketlessWaiver();
+}
+// §4 Ticketless PR label under §3 pr-edit, for a PR known to carry no key: this repo's, or repo `slug`'s.
+// -> null (row unset or none) | { label } | { label: null, why }.
+export function ticketlessWaiver(slug = null) {
+  let label = null, perm = 'no';
+  try {
+    const v = slug == null ? configValue('ticketless-label') : repoConfigValue(slug, 'ticketless-label');
+    label = v && !isNone(v) ? String(v).trim() : null;
+    if (label) perm = slug == null ? permission('pr-edit') : repoPermission(slug, 'pr-edit');
+  } catch { /* an unreadable row is unset */ }
   if (!label) return null;
-  const perm = permission('pr-edit');
   return perm === 'yes' ? { label } : { label: null, why: `config §3 ${permissionKey('pr-edit')} is "${perm}", so it opened without §4 Ticketless PR label ${label}` };
 }
 // A ticketless PR's title in the repo's conventional form: where §5 PR title is conventional commits
-// (`type(scope): …`), a subject that is not one takes `fix: ` before it.
+// (`type(scope): …`), a subject that is not one takes `<type>: ` before it. This repo's §5, or repo `slug`'s.
 const CONVENTIONAL = /^[a-z]+(\([a-z0-9./_-]+\))?!?: \S/;
-export function ticketlessTitle(subject) {
+export function ticketlessTitle(subject, { type = 'fix', slug = null } = {}) {
   let row = null;
-  try { row = configValue('pr-title'); } catch { /* unset */ }
+  try { row = slug == null ? configValue('pr-title') : repoConfigValue(slug, 'pr-title'); } catch { /* unset */ }
   const s = String(subject ?? '').trim();
-  return /type\(|conventional/i.test(row ?? '') && !CONVENTIONAL.test(s) ? `fix: ${s}` : s;
+  return /type\(|conventional/i.test(row ?? '') && !CONVENTIONAL.test(s) ? `${type}: ${s}` : s;
 }
 // §4 Priority proposal labels: patterns for a label proposing a new priority, which a person promotes or
 // rejects (priority-proposal.mjs), as written: a pattern is not lowercased, so its groups stay as given.
