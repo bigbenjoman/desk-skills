@@ -1043,12 +1043,12 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     } catch (e) { console.error(`desk-ui: costs: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's costs; see the server log."); }
   }
 
-  // Each top ticket with `open`: whether its ticket page resolves (one batch of its repo holds it, as
-  // ticketRead finds it). A ticket whose batch was archived, or a snapshot that cannot be read, has none.
+  // Each top ticket with `open`: whether its ticket page resolves (holding, as ticketRead finds it).
+  // A ticket whose batch was archived, or a snapshot that cannot be read, has none.
   async function withPages(top) {
     try {
-      const [{ all }, { holdersOf }] = await Promise.all([loadAll(), import('./batches.mjs')]);
-      return top.map((t) => ({ ...t, open: holdersOf(all.filter((r) => r.slug === t.repo).map((b) => ({ b, q: b.q ?? {} })), t.ticket).length === 1 }));
+      const { all } = await loadAll();
+      return await Promise.all(top.map(async (t) => ({ ...t, open: Boolean((await holding(all, t.repo, t.ticket)).r) })));
     } catch (e) {
       console.error(`desk-ui: costs: which tickets have a page: ${e.message}`);
       return top.map((t) => ({ ...t, open: false }));

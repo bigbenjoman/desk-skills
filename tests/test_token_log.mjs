@@ -93,7 +93,7 @@ t('a log of only preflights (the spawn was refused) records nothing', [rec('X-1'
 // Another repo's, so desk-skills' window below is unchanged: worker-cost counts an empty log as an unknown run.
 writeFileSync(join(STATE, 'logs', 'Y-1.log'), '');
 spawnSync(process.execPath, [join(HERE, '..', 'desk', 'bin', 'token-log.mjs'), 'record', '--state', STATE, '--ticket', 'Y-1', '--session', 's-y',
-  '--log', join(STATE, 'logs', 'Y-1.log'), '--repo', 'acme__other'], { encoding: 'utf8' });
+  '--log', join(STATE, 'logs', 'Y-1.log'), '--repo', 'acme__empty-log'], { encoding: 'utf8' });
 const y = TL.readTokenLog().find((r) => r.ticket === 'Y-1');
 t('an empty log records an unknown round, as worker-cost counts it', [y?.tokens, y?.usd, y?.ms, WC.ticketCost(STATE, { key: 'Y-1' })?.unknown ?? null], [null, null, null, 1]);
 
