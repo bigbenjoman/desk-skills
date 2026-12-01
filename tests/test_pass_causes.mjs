@@ -95,14 +95,20 @@ t('DS-1192 AC5 every waiting action written out by hand names a cause', j(hits(/
   t('DS-1192 AC5 the pass names causes where it says its waiting lines', named.length > 40, true);
   t('DS-1192 AC5 every cause the pass names is on the list', j([...new Set(named)].filter((c) => !Object.hasOwn(CAUSES, c))), '[]');
 }
-// A failed read or copy that no pass retries is the person's step, not a re-run: the fixtures copy
-// happens only at spawn or resume, and the Decisions check is not run again for the handed-off session.
+// A failed read, copy or write that no pass retries is the person's step, not a re-run: the fixtures
+// copy happens only at spawn or resume, the Decisions check is not run again for the handed-off
+// session, and an abandoned cloud session's head is dropped once its new writer starts, so no later
+// pass can put it on watch or record its late push again.
 {
   const causeOf = (re) => /sayWait\('([a-z-]+)'/.exec(src['pass.mjs'].split('\n').find((l) => re.test(l)) ?? '')?.[1] ?? null;
   t('DS-1192 a fixtures copy that throws is said as a step, since nothing copies them again',
     causeOf(/its fixtures could not be copied into/), 'step');
   t('DS-1192 an unread PR in the Decisions check is said as a step, since nothing compares them again',
     causeOf(/were not compared with its last review/), 'step');
+  t('DS-1192 an abandoned cloud session that could not be put on watch is said as a step, since its head is dropped once its new writer starts',
+    causeOf(/recorded abandoned, could not be put on watch/), 'step');
+  t('DS-1192 an abandoned cloud session\'s late push that could not be recorded is said as a step, for the same reason',
+    causeOf(/after it was recorded abandoned could not be recorded/), 'step');
 }
 // A time-class line pushed onto the person list, each way round the router, is caught by the same scan.
 {

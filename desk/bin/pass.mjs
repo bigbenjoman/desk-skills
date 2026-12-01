@@ -6111,7 +6111,7 @@ function lateCloudPush(t, head, { strip = true, writer = null } = {}) {
   if (head === was) {
     if (DRY || !c.url || !writer || !t.branch) return;
     try { recordEnded(STATE, [{ ...row, head, writer }]); } catch (e) {
-      sayWait('rerun', `${t.key}: cloud session ${where}, recorded abandoned, could not be put on watch for a push while its new writer works (${lastLine(String(e?.message ?? e))})`);
+      sayWait('step', `${t.key}: cloud session ${where}, recorded abandoned, could not be put on watch for a push while its new writer works (${lastLine(String(e?.message ?? e))})`);
     }
     return;
   }
@@ -6121,7 +6121,7 @@ function lateCloudPush(t, head, { strip = true, writer = null } = {}) {
   const at = new Date().toISOString();
   try {
     recordEnded(STATE, [{ ...row, head: was, pushed_at: at, pushed_head: head }]);
-  } catch (e) { sayWait('rerun', `${t.key}: the push from cloud session ${where} after it was recorded abandoned could not be recorded (${lastLine(String(e?.message ?? e))})`); }
+  } catch (e) { sayWait('step', `${t.key}: the push from cloud session ${where} after it was recorded abandoned could not be recorded (${lastLine(String(e?.message ?? e))})`); }
 }
 
 // Whether the move of watched abandoned session `e`'s branch to `head` (e.writer, lateCloudPush) is that
