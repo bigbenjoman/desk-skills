@@ -246,13 +246,12 @@ const STATUS = { 0: 200, 10: 202, 11: 409 };
 const SUB_STATUS = { 0: 200, 1: 409, 4: 409 };
 const SUB_FIELDS = new Set(['to']);
 const LOGIN_FIELDS = new Set(['op', 'tool', 'name', 'rule']);
-const LOGIN_TOOLS = new Set(['claude', 'codex']);
 // The rules Desk sets: off, and unused to turn one back on. The default has its own op.
 const LOGIN_RULES = new Set(['unused', 'off']);
 const LOGIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const SUB_EMAIL = /^[^\s@-][^\s@]{0,99}@[^\s@]{1,100}$/;
 // Every subscription write runs in this one lane: a pin and a turn off of the same subscription must not
-// pass each other, as desk refuses one against the other (DS-710).
+// pass each other, as desk refuses one against the other.
 const SUBS_LANE = ':subscriptions';
 // How long an added subscription's sign-in is waited for (screen-spec §11.4, the canvas's 10 min).
 export const ADD_WAIT_MS = 10 * 60 * 1000;
@@ -349,17 +348,16 @@ export const terminalArgs = (dir) => [
     'do script "cd " & quoted form of (item 1 of argv) & " && claude /desk-setup"', 'end tell', 'end run'].flatMap((l) => ['-e', l]),
   dir];
 // -> its exit code, null when it did not exit with one.
-const openTerminal = (dir) => new Promise((resolve) => {
-  execFile('osascript', terminalArgs(dir), { shell: false, timeout: 30_000 }, (err) => resolve(err ? (Number.isInteger(err.code) ? err.code : null) : 0));
+const osascript = (args) => new Promise((resolve) => {
+  execFile('osascript', args, { shell: false, timeout: 30_000 }, (err) => resolve(err ? (Number.isInteger(err.code) ? err.code : null) : 0));
 });
+const openTerminal = (dir) => osascript(terminalArgs(dir));
 // Terminal running a new subscription's sign-in command, which the server built (logins.mjs signInParts)
 // from the folder it chose: the command is osascript's one argument, never part of the script.
 export const signInArgs = (command) => [
   ...['on run argv', 'tell application "Terminal"', 'activate', 'do script (item 1 of argv)', 'end tell', 'end run'].flatMap((l) => ['-e', l]),
   command];
-const openSignIn = (command) => new Promise((resolve) => {
-  execFile('osascript', signInArgs(command), { shell: false, timeout: 30_000 }, (err) => resolve(err ? (Number.isInteger(err.code) ? err.code : null) : 0));
-});
+const openSignIn = (command) => osascript(signInArgs(command));
 
 // ---- conversations ---------------------------------------------------------------------------
 
@@ -752,7 +750,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return runDeskEnv(res, path, ['subscription', 'set', slug, to], { next_pass_at: next });
   }
 
-  // POST /api/logins {op, tool, name, rule?}: desk-env logins set|default|remove <tool> <name> [rule];
+  // POST /api/logins {op, tool, name, rule?}: desk-env logins set|default|remove claude <name> [rule];
   // {op: 'add', tool: 'claude'} opens Terminal on a new folder's sign-in, and {op: 'check', name} reads
   // whether it has signed in, adding it as unused once it has.
   async function loginWrite(req, res, path, query) {
@@ -762,7 +760,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (op === 'add') return addLogin(res, path, body);
     if (op === 'check') return checkAdded(res, path, body);
     if (!['set', 'default', 'remove'].includes(op)) return refuse(res, 400, 'op', 'op is set, default, remove, add or check.');
-    if (typeof tool !== 'string' || !LOGIN_TOOLS.has(tool)) return refuse(res, 400, 'tool', 'tool is claude or codex.');
+    if (tool !== 'claude') return refuse(res, 400, 'tool', 'Desk changes Claude subscriptions. Change a Codex one in desk-q view 6 (Usage).');
     if (typeof name !== 'string' || !LOGIN_NAME.test(name)) return refuse(res, 400, 'name', "name is a subscription's name, as Usage & costs lists it.");
     if (op === 'set' ? !(typeof rule === 'string' && LOGIN_RULES.has(rule)) : rule !== undefined) {
       return refuse(res, 400, 'rule', op === 'set' ? 'rule is unused or off.' : `Only set takes a rule, not ${op}.`);
@@ -796,24 +794,27 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (tool !== undefined || rule !== undefined) return refuse(res, 400, 'body', 'Send {op: "check", name} and nothing else.');
     const a = adding;
     if (!a || name !== a.name) return refuse(res, 400, 'name', 'No sign-in is being added under that name. Press Add subscription again.');
+    // Only this attempt is ended: an add made while its check ran has replaced it, and stays.
+    const end = () => { if (adding === a) adding = null; };
     const base = { name: a.name, folder: a.folder };
-    const checked = await run(join(binDir(), 'desk-env.mjs'), ['logins', 'check', '--json'], { env: E.otherRepoEnv() }, READ_TIMEOUT_MS);
+    // --folder lists the new folder whatever its check found, so a check that errors is shown, not waited on.
+    const checked = await run(join(binDir(), 'desk-env.mjs'), ['logins', 'check', '--json', '--folder', a.name], { env: E.otherRepoEnv() }, READ_TIMEOUT_MS);
     let list = null;
     try { list = JSON.parse(checked.stdout).logins; } catch { /* not JSON */ }
     if (checked.exit !== 0 || !Array.isArray(list)) {
-      adding = null;
+      end();
       return send(res, 200, { ...base, state: 'failed', why: 'check', exit: checked.exit, stdout: checked.stdout, stderr: checked.stderr });
     }
     const l = list.find((x) => x.tool === 'claude' && x.configDir === a.dir);
     const signedIn = l && (l.state === 'signed in' || (l.state === 'not set up' && l.liveEmail));
     if (!signedIn) {
-      if (l?.state === 'error') { adding = null; return send(res, 200, { ...base, state: 'failed', why: 'error', stderr: l.why ?? '' }); }
-      if (clock() - a.at >= ADD_WAIT_MS) { adding = null; return send(res, 200, { ...base, state: 'failed', why: 'timeout' }); }
+      if (l?.state === 'error') { end(); return send(res, 200, { ...base, state: 'failed', why: 'error', stderr: l.why ?? '' }); }
+      if (clock() - a.at >= ADD_WAIT_MS) { end(); return send(res, 200, { ...base, state: 'failed', why: 'timeout' }); }
       return send(res, 200, { ...base, state: 'waiting', since: a.at });
     }
-    if (l.sameAs) { adding = null; return send(res, 200, { ...base, state: 'failed', why: 'same', email: l.liveEmail ?? l.email, same_as: l.sameAs }); }
+    if (l.sameAs) { end(); return send(res, 200, { ...base, state: 'failed', why: 'same', email: l.liveEmail ?? l.email, same_as: l.sameAs }); }
     const write = l.pinnable ? ['logins', 'pin', 'claude', l.name] : l.rule === 'standby' ? null : ['logins', 'set', 'claude', l.name, 'unused'];
-    adding = null;
+    end();
     const done = { ...base, email: l.liveEmail ?? l.email, plan: l.plan ?? null, ran: write ? ['desk-env', ...write].join(' ') : null };
     if (!write) { feed.changed(); return send(res, 200, { ...done, state: 'signed-in' }); }
     let ran;

@@ -43,6 +43,7 @@ const dir = process.env.DESK_UI_STUB_DIR;
 let c = {};
 try { c = JSON.parse(readFileSync(dir + '/ctl.json', 'utf8'))[argv.slice(0, 2).join(' ')] ?? {}; } catch {}
 appendFileSync(dir + '/calls.jsonl', JSON.stringify(argv) + '\\n');
+if (c.sleep) await new Promise((r) => setTimeout(r, c.sleep));
 process.stdout.write(c.stdout ?? 'ok\\n');
 process.stderr.write(c.stderr ?? '');
 process.exit(c.exit ?? 0);
@@ -115,6 +116,7 @@ for (const [name, path, body] of [
   ['a field the route does not take', '/api/repos/acme__desk-skills/subscription', { to: 'default', slug: 'x' }],
   ['an op desk-env has but Desk does not offer', '/api/logins', { op: 'fee', tool: 'claude', name: 'work-2' }],
   ['a tool that is neither', '/api/logins', { op: 'remove', tool: 'gpt', name: 'work-2' }],
+  ['a Codex subscription, which Desk does not change', '/api/logins', { op: 'set', tool: 'codex', name: 'default', rule: 'off' }],
   ['a name that reads as a flag', '/api/logins', { op: 'remove', tool: 'claude', name: '--json' }],
   ['a rule Desk does not set', '/api/logins', { op: 'set', tool: 'claude', name: 'work-2', rule: 'fallback' }],
   ['a rule on default', '/api/logins', { op: 'default', tool: 'claude', name: 'work-2', rule: 'off' }],
@@ -133,7 +135,7 @@ const dir = join(HOME, '.claude-logins', 'login-2');
 const listing = (logins) => ({ 'logins check': { stdout: JSON.stringify({ file: 'x', exists: true, errors: [], logins, usable: [] }) } });
 ctl(listing([{ tool: 'claude', name: 'work-1', configDir: join(HOME, '.claude-logins', 'work-1'), state: 'signed in', liveEmail: 'ben@studia.example' }]));
 const w = await post('/api/logins', { op: 'check', name: 'login-2' });
-t('AC9 not signed in yet: waiting, read with desk-env logins check --json', [w.json?.state, calls().at(-1)], ['waiting', ['logins', 'check', '--json']]);
+t('AC9 not signed in yet: waiting, read with desk-env logins check --json --folder <it>', [w.json?.state, calls().at(-1)], ['waiting', ['logins', 'check', '--json', '--folder', 'login-2']]);
 ctl({ ...listing([{ tool: 'claude', name: 'login-2', configDir: dir, rule: 'standby', state: 'not set up', liveEmail: 'new@studia.example', email: 'new@studia.example', plan: 'Max 5x', pinnable: true, sameAs: null }]) });
 const b10 = builds;
 const s10 = await post('/api/logins', { op: 'check', name: 'login-2' });
@@ -157,6 +159,17 @@ await post('/api/logins', { op: 'add', tool: 'claude' });
 ctl({ 'logins check': { exit: 4, stdout: '', stderr: 'logins: the subscriptions file has rows desk cannot read\n' } });
 const bad = await post('/api/logins', { op: 'check', name: 'login-2' });
 t('AC11 a check that fails gives desk\'s output as written', [bad.json?.state, bad.json?.why, bad.json?.stderr], ['failed', 'check', 'logins: the subscriptions file has rows desk cannot read\n']);
+
+// AC11: the new folder's own check errors; and that check, ending its attempt, leaves an add made meanwhile.
+await post('/api/logins', { op: 'add', tool: 'claude' });
+ctl({ 'logins check': { ...listing([{ tool: 'claude', name: 'login-2', configDir: dir, state: 'error', why: 'claude did not answer within 20s' }])['logins check'], sleep: 300 } });
+const older = post('/api/logins', { op: 'check', name: 'login-2' });
+await new Promise((r) => setTimeout(r, 100));
+await post('/api/logins', { op: 'add', tool: 'claude' });
+const err = (await older).json;
+t('AC11 the new folder\'s check erroring fails with desk\'s text, not a wait', [err?.state, err?.why, err?.stderr], ['failed', 'error', 'claude did not answer within 20s']);
+ctl(listing([]));
+t('an older check ending its attempt leaves the add made while it ran', (await post('/api/logins', { op: 'check', name: 'login-2' })).json?.state, 'waiting');
 
 const audit = readFileSync(join(HOME, '.desk-autopilot', 'ui', 'audit.jsonl'), 'utf8');
 t('every command is in the audit log', ['"subscription","set"', '"logins","remove"', '"<sign-in>"', '"logins","pin"'].every((s) => audit.includes(s)), true);

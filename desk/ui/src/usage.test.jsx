@@ -57,7 +57,8 @@ async function open(subs = subscriptions()) {
 }
 const cmd = (key) => act(() => { fireEvent.keyDown(window, { key, metaKey: true }); });
 const banner = (id) => document.querySelector(`[data-banner="${id}"]`);
-const draw = (subs) => render(<Usage snapshot={snapshotOf(subs)} path="/usage" />);
+const noWrite = () => Promise.reject(new Error('no write in these tests'));
+const draw = (subs) => render(<Usage snapshot={snapshotOf(subs)} path="/usage" get={noWrite} />);
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -110,8 +111,7 @@ describe('Usage & costs', () => {
   it('AC5 a repo pinned to an account no subscription here is signed in to cannot start work', () => {
     draw(subscriptions());
     expect(document.querySelector('[data-unknown="studia-reports"]').textContent)
-      .toBe("✕ No subscription on this computer is signed in to old@studia.example, so studia-reports can't start work. Pick another subscription for it, or add one signed in to that account.");
-    expect(screen.queryByRole('button', { name: /Add subscription/ })).toBe(null);
+      .toBe("✕ No subscription on this computer is signed in to old@studia.example, so studia-reports can't start work. Pick another subscription for it, or add one signed in to that account.Add subscription");
   });
 
   it('a repo pinned to an account only a subscription set off is signed in to says to turn it back on', () => {
@@ -162,9 +162,8 @@ describe('Usage & costs', () => {
     expect(document.querySelector('[data-stamp]').textContent).toBe('Checked 19:59 · next 20:04');
   });
 
-  it('draws no subscription write: no add, default, off or remove control', () => {
+  it('has no Bills tab', () => {
     draw(subscriptions());
-    expect(screen.queryAllByRole('button')).toEqual([]);
     expect(screen.queryByRole('tab', { name: 'Bills' })).toBe(null);
   });
 

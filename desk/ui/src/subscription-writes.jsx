@@ -30,8 +30,8 @@ async function postJson(get, url, body) {
 }
 
 // The command line each write runs, as the screen shows it under the result.
-export const loginCommand = (op, name, rule) => `desk-env logins ${op} claude ${name}${rule ? ` ${rule}` : ''}`;
-export const subscriptionCommand = (slug, to) => `desk-env subscription set ${slug} ${to}`;
+const loginCommand = (op, name, rule) => `desk-env logins ${op} claude ${name}${rule ? ` ${rule}` : ''}`;
+const subscriptionCommand = (slug, to) => `desk-env subscription set ${slug} ${to}`;
 
 function Ran({ command, refused = false }) {
   return <div className="truncate font-mono text-[11.5px] leading-4 text-muted-fg" title={command} data-ran="">{`Ran: ${command}${refused ? ' · refused' : ''}`}</div>;
@@ -48,11 +48,15 @@ function Refusal({ title, children }) {
 
 // ---- a subscription card's actions ----
 
+// desk's refusal to take away a subscription repos run on (logins.mjs pinnedOn).
+const PINNED_ON = /\bruns? on claude \S+, by (?:their|its) config's Subscription row\b/;
+
 // What each card action says while it runs, once it is refused, and the command it runs.
 const ACTIONS = {
   default: { verb: 'make', title: (n) => `Couldn't make ${n} the default` },
   off: { verb: 'turn off', title: (n) => `Couldn't turn off ${n}` },
   unused: { verb: 'turn on', title: (n) => `Couldn't turn ${n} back on` },
+  on: { verb: 'turn on', title: (n) => `Couldn't turn ${n} back on` },
   remove: { verb: 'remove', title: (n) => `Couldn't remove ${n}` },
 };
 
@@ -88,14 +92,15 @@ function defaultBody(s, subs) {
 }
 
 // Make default · Turn off (Set to unused while off) · Remove…, under a Claude card. `write(op, rule)`
-// runs one and answers with its result.
+// runs one and answers with its result. The default set off is turned back on by making it the default
+// again, as desk refuses any other rule for the default.
 export function CardActions({ s, subs, write }) {
   const [asking, setAsking] = useState(null); // 'default' | 'remove'
   const [res, setRes] = useState(null); // { action, phase, message, command }
   const busy = res?.phase === 'busy';
   const go = async (action) => {
     setAsking(null);
-    const op = action === 'off' || action === 'unused' ? 'set' : action;
+    const op = action === 'off' || action === 'unused' ? 'set' : action === 'on' ? 'default' : action;
     const rule = op === 'set' ? action : undefined;
     const command = loginCommand(op, s.name, rule);
     setRes({ action, phase: 'busy', command });
@@ -106,7 +111,8 @@ export function CardActions({ s, subs, write }) {
     <div className="flex flex-col gap-2.5" data-card-actions={s.name}>
       <div className="flex flex-wrap gap-2">
         {!s.is_default && <WriteButton variant="outline" disabled={busy} onClick={() => setAsking('default')}>Make default</WriteButton>}
-        {s.off ? <WriteButton variant="outline" disabled={busy} onClick={() => go('unused')}>Set to unused</WriteButton>
+        {s.off && s.is_default ? <WriteButton variant="outline" disabled={busy} onClick={() => go('on')}>Turn on</WriteButton>
+          : s.off ? <WriteButton variant="outline" disabled={busy} onClick={() => go('unused')}>Set to unused</WriteButton>
           : <WriteButton variant="outline" disabled={busy} onClick={() => go('off')}>Turn off</WriteButton>}
         <WriteButton variant="outline" disabled={busy} onClick={() => setAsking('remove')}>Remove…</WriteButton>
       </div>
@@ -130,6 +136,7 @@ function CardResult({ s, res }) {
       <div className="flex flex-col gap-1" role="status">
         {res.action === 'off' && <p className="text-[12.5px]">{`✓ ${s.name} is off: desk won't pick it for new work.`}</p>}
         {res.action === 'unused' && <p className="text-[12.5px]">{`✓ ${s.name} is unused: desk can pick it again.`}</p>}
+        {res.action === 'on' && <p className="text-[12.5px]">{`✓ ${s.name} is on again as the default Claude subscription. New workers start on it from the next pass.`}</p>}
         {res.action === 'default' && <p className="text-[12.5px]">{`✓ ${s.name} is the default Claude subscription. New workers start on it from the next pass. Running and resumed workers stay on their current subscription.`}</p>}
         {res.action === 'remove' && <p className="text-[12.5px]">{`✓ ${s.name} is out of desk's list. Its folder and sign-in stay on this computer.`}</p>}
         <Ran command={res.command} />
@@ -137,8 +144,9 @@ function CardResult({ s, res }) {
     );
   }
   const title = ACTIONS[res.action].title(s.name);
-  // A subscription repos are pinned to is never removed (DS-710): said with the repos, as Usage shows them.
-  const pinned = res.phase === 'refused' && res.action === 'remove' && s.pinned.length;
+  // desk's refusal for a subscription repos are pinned to is said with the repos, as Usage shows them.
+  // Any other refusal (the default, the last usable one) is desk's text as written.
+  const pinned = res.phase === 'refused' && res.action === 'remove' && s.pinned.length && PINNED_ON.test(res.message);
   return (
     <div className="flex flex-col gap-1.5">
       <Refusal title={title}>
@@ -228,7 +236,8 @@ export function useRepoPicks(get) {
   useEffect(() => {
     if (!last) return undefined;
     const key = (e) => {
-      const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? '') || e.target?.isContentEditable;
+      // A select has no undo of its own, and the repo's menu keeps focus after a pick.
+      const typing = /^(INPUT|TEXTAREA)$/.test(e.target?.tagName ?? '') || e.target?.isContentEditable;
       if (e.key === 'z' && (e.metaKey || e.ctrlKey) && !e.shiftKey && !typing) { e.preventDefault(); undo(last); }
     };
     window.addEventListener('keydown', key);

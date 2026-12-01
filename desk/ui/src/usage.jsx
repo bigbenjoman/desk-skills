@@ -193,7 +193,7 @@ function SubCard({ s, codex = false, subs, now, write }) {
         <Meter label="7d" w={s.reading?.seven_day} off={off} tight={tight('seven_day')} now={now} />
       </div>
       <p className="text-[12.5px] leading-[18px] text-muted-fg">{cardNote(s, codex, subs)}</p>
-      {!codex && write && <CardActions s={s} subs={subs} write={write} />}
+      {!codex && <CardActions s={s} subs={subs} write={write} />}
     </article>
   );
 }
@@ -210,9 +210,9 @@ function RunsOn({ r, fb }) {
   return <span className="inline-flex items-center gap-1.5"><Icon name="pin" size={13} />{r.email}</span>;
 }
 
-// With `picks` (useRepoPicks) each repo's "Runs on" cell is its subscription menu, and a pick's result
+// Each repo's "Runs on" cell is its subscription menu (`picks`, useRepoPicks), and a pick's result
 // shows under its row; `onAdd` opens the Add subscription sheet.
-function ReposTable({ subs, picks = null, onAdd }) {
+function ReposTable({ subs, picks, onAdd }) {
   const def = defaultSub(subs);
   const fb = activeFallback(subs);
   const defaultOff = (subs.claude ?? []).some((s) => s.is_default && s.off);
@@ -234,14 +234,12 @@ function ReposTable({ subs, picks = null, onAdd }) {
     rows.push(
       <tr key={r.slug} className="h-10 border-t border-border" data-repo={r.name}>
         <td className="px-3 font-medium">{r.name}</td>
-        <td className="px-3">{picks
-          ? <RepoMenu r={r} subs={subs} pick={(to) => picks.pick(r, to)} onAdd={onAdd}><RunsOn r={r} fb={fb} /></RepoMenu>
-          : <RunsOn r={r} fb={fb} />}</td>
+        <td className="px-3"><RepoMenu r={r} subs={subs} pick={(to) => picks.pick(r, to)} onAdd={onAdd}><RunsOn r={r} fb={fb} /></RepoMenu></td>
         <td className={`px-3 text-right tabular-nums ${tone && tone !== 'done' ? TEXT[tone] : pct == null ? 'text-muted-fg' : ''}`}>{pct == null ? '—' : `${pct}%`}</td>
         <td className="px-3">{now_}</td>
       </tr>,
     );
-    const picked = picks?.results[r.slug];
+    const picked = picks.results[r.slug];
     if (picked) {
       rows.push(
         <tr key={`${r.slug} picked`} className="border-t border-border">
@@ -278,7 +276,7 @@ function ReposTable({ subs, picks = null, onAdd }) {
                 : r.off
                 ? `✕ The subscription on this computer signed in to ${r.email}, ${r.off}, is off, so ${r.name} can't start work. Turn ${r.off} back on, or pick another subscription for it.`
                 : `✕ No subscription on this computer is signed in to ${r.email}, so ${r.name} can't start work. Pick another subscription for it, or add one signed in to that account.`}</span>
-              {onAdd && r.source !== 'default' && !r.off && <Button variant="outline" className="ml-auto" onClick={onAdd}>Add subscription</Button>}
+              {r.source !== 'default' && !r.off && <Button variant="outline" className="ml-auto" onClick={onAdd}>Add subscription</Button>}
             </div>
           </td>
         </tr>,
@@ -308,15 +306,14 @@ function SectionHead({ id, title, children }) {
   );
 }
 
-// `get` is the window's fetch, through which every subscription write goes; without it the screen
-// draws no write control.
-export function Usage({ snapshot, path = '/usage', get = null }) {
+// `get` is the window's fetch, through which every subscription write goes.
+export function Usage({ snapshot, path = '/usage', get }) {
   const now = useNow();
   const subs = snapshot?.subscriptions ?? null;
   const picks = useRepoPicks(get);
   const [adding, setAdding] = useState(false);
-  const write = get ? (body) => postJson(get, '/api/logins', body) : null;
-  const onAdd = get ? () => setAdding(true) : undefined;
+  const write = (body) => postJson(get, '/api/logins', body);
+  const onAdd = () => setAdding(true);
   useEffect(() => {
     if (path === '/usage/subscriptions') document.getElementById('subscriptions')?.scrollIntoView?.({ block: 'start' });
   }, [path]);
@@ -343,7 +340,7 @@ export function Usage({ snapshot, path = '/usage', get = null }) {
                   ? `Each repo runs on this computer's default, or on the one it's pinned to. While the default is full, new local work of the repos that follow it starts on ${subs.fallback.email}, the fallback, when desk can use it.`
                   : "Each repo runs on this computer's default, or on the one it's pinned to. desk never switches subscriptions on its own."}
               </SectionHead>
-              {onAdd && <Button variant="primary" className="ml-auto" onClick={onAdd}>Add subscription</Button>}
+              <Button variant="primary" className="ml-auto" onClick={onAdd}>Add subscription</Button>
             </div>
             <span className="text-xs font-medium text-muted-fg">{`Claude · ${subs.claude.length}`}</span>
             <div className="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-3">{subs.claude.map((s) => <SubCard key={s.name} s={s} subs={subs} now={now} write={write} />)}</div>
@@ -356,9 +353,8 @@ export function Usage({ snapshot, path = '/usage', get = null }) {
           </section>
           <section aria-labelledby="repos-on-subs" className="flex flex-col gap-3">
             <SectionHead id="repos-on-subs" title="Repos on subscriptions">Each repo and the subscription its new workers start on.</SectionHead>
-            <ReposTable subs={subs} picks={get ? picks : null} onAdd={onAdd} />
-            <p className="text-[12.5px] text-muted-fg" data-footer="">{get ? "desk doesn't move a waiting repo to another subscription. Pinning it elsewhere is your choice, from its menu."
-              : "desk doesn't move a waiting repo to another subscription. Pinning it elsewhere is your choice."}</p>
+            <ReposTable subs={subs} picks={picks} onAdd={onAdd} />
+            <p className="text-[12.5px] text-muted-fg" data-footer="">desk doesn't move a waiting repo to another subscription. Pinning it elsewhere is your choice, from its menu.</p>
           </section>
         </div>
       )}

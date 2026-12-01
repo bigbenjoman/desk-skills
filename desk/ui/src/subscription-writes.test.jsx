@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Usage } from './usage.jsx';
 import { json } from './test-server.js';
 
-// DS-741: every subscription write from Usage & costs, through a stub server that records each request
-// and answers it as desk-env would (DS-710's refusals as written).
+// Every subscription write from Usage & costs, through a stub server that records each request and
+// answers it as desk-env would, its refusals as written.
 const NOW = new Date(2026, 10, 29, 10, 5).getTime();
 const NEXT = new Date(2026, 10, 29, 10, 11).toISOString();
 const RESET = new Date(2026, 11, 1, 8, 0).getTime();
@@ -78,9 +78,12 @@ describe('a repo\'s subscription menu', () => {
   it('AC2 ⌘Z sets desk-skills back to the default with the same command', async () => {
     const s = server(() => ok('x\n', { next_pass_at: NEXT }));
     draw(subscriptions(), s);
-    fireEvent.change(menu('desk-skills'), { target: { value: 'pin:ops@studia.example' } });
+    const m = menu('desk-skills');
+    m.focus();
+    fireEvent.change(m, { target: { value: 'pin:ops@studia.example' } });
     await flush();
-    fireEvent.keyDown(window, { key: 'z', metaKey: true });
+    // Focus stays on the menu after a pick, and ⌘Z there undoes it.
+    fireEvent.keyDown(m, { key: 'z', metaKey: true });
     await flush();
     expect(s.calls.map((c) => c[1])).toEqual([{ to: 'ops@studia.example' }, { to: 'default' }]);
     expect(s.calls[1][0]).toBe('/api/repos/studia__desk-skills/subscription');
@@ -175,6 +178,28 @@ describe('a subscription card', () => {
     expect(within(card('work-2')).getByRole('alert').textContent)
       .toBe("Couldn't remove work-2studia-web and ai-agents are pinned to it. Pin them to another subscription first, then remove it.");
     expect(card('work-2').querySelector('[data-ran]').textContent).toBe('Ran: desk-env logins remove claude work-2 · refused');
+  });
+
+  it('Remove… refused for another reason shows desk\'s refusal as written, even with repos pinned', async () => {
+    const DEFAULT = 'logins: claude work-2 is the Claude default: make another subscription the default first (desk-env logins default claude <name>)\n';
+    const s = server(() => refused(DEFAULT));
+    draw(subscriptions(), s);
+    fireEvent.click(within(card('work-2')).getByRole('button', { name: 'Remove…' }));
+    fireEvent.click(within(card('work-2')).getByRole('button', { name: 'Remove work-2' }));
+    await flush();
+    expect(within(card('work-2')).getByRole('alert').textContent).toBe(`Couldn't remove work-2${DEFAULT.trim()}`);
+  });
+
+  it('the default set off is turned back on by making it the default again', async () => {
+    const s = server(() => ok('claude default: default\n'));
+    const subs = subscriptions();
+    subs.claude[0] = { ...subs.claude[0], off: true, badge: 'Off' };
+    draw(subs, s);
+    expect(within(card('default')).queryByRole('button', { name: 'Set to unused' })).toBe(null);
+    fireEvent.click(within(card('default')).getByRole('button', { name: 'Turn on' }));
+    await flush();
+    expect(s.calls).toEqual([['/api/logins', { op: 'default', tool: 'claude', name: 'default' }]]);
+    expect(card('default').querySelector('[data-ran]').textContent).toBe('Ran: desk-env logins default claude default');
   });
 
   it('a Codex card has no write controls', () => {
