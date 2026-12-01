@@ -1942,8 +1942,11 @@ put('gp', { port: 5301, beat: 1, supervised: true, rows: { 'git-push': 'yes', 'w
   'G-4': parked('A', 10, 'CONFIG_DENIED: ci-rerun (no): rerun the flaky e2e check'),
   'G-5': parked('A', 5, 'Which copy? worker-local-services is not relevant here'),
   'G-6': harvested(parked('A', 3, 'PRODUCTION BROKEN: search is down; CONFIG_DENIED: worker-local-services (no) so I could not start typesense')),
+  'G-7': harvested(parked('A', 2, 'CONFIG_DENIED: worker-local-services (no): I need the redis service started')),
 } });
 const gp = () => N.collect({ word: 'gp' }).items;
+// G-7 parks on the same row, but the person puts it off: the list leaves it out before grouping.
+const gpOff = N.record({ word: 'gp', ticket: 'G-7', action: 'not-now' });
 const CG = await import('../desk/bin/config-gaps.mjs');
 const gpRow = () => gp().find((i) => i.gap);
 const GP_LINE = '| `worker-local-services` | Let a worker start a §4 Local services entry in the main checkout\'s compose project (`docker compose -f <main checkout>/compose.yaml up -d --no-recreate --no-deps <service>`); stopping, removing or recreating one stays refused | `ask` | `yes` |';
@@ -1978,9 +1981,9 @@ t('DS-1134 AC2 done while the row is still no arms nothing',
   `${gpStill.ok} ${/still "no"/.test(gpStill.line)} ${queueOf('gp').tickets['G-1'].park.clears_when?.kind ?? 'none'}`, 'false true none');
 writeFileSync(gpConfig, gpBefore.replace('| `worker-local-services` | worker-local-services | `ask` | `no` |', '| `worker-local-services` | worker-local-services | `ask` | `yes` |'));
 const gpDone = N.record({ word: 'gp', ticket: 'gap:worker-local-services', action: 'done' });
-const gpCw = ['G-1', 'G-2', 'G-3', 'G-4', 'G-6'].map((k) => JSON.stringify(queueOf('gp').tickets[k].park.clears_when ?? null));
-t('DS-1134 AC2 once the row says yes, done arms each of the three to clear on it, and only those, not the outage listed on its own',
-  `${gpDone.ok} ${gpCw.join(' ')}`, 'true {"kind":"row-granted","row":"worker-local-services"} {"kind":"row-granted","row":"worker-local-services"} {"kind":"row-granted","row":"worker-local-services"} null {"kind":"none"}');
+const gpCw = ['G-1', 'G-2', 'G-3', 'G-4', 'G-6', 'G-7'].map((k) => JSON.stringify(queueOf('gp').tickets[k].park.clears_when ?? null));
+t('DS-1134 AC2 once the row says yes, done arms each of the three to clear on it, and only those, not the outage listed on its own nor one put off',
+  `${gpOff.ok} ${gpDone.ok} ${gpCw.join(' ')}`, 'true true {"kind":"row-granted","row":"worker-local-services"} {"kind":"row-granted","row":"worker-local-services"} {"kind":"row-granted","row":"worker-local-services"} null {"kind":"none"} {"kind":"none"}');
 t('DS-1134 AC2 and the item leaves the list for the next pass to settle', gp().map((i) => i.t.key).sort().join(), 'G-4,G-5,G-6');
 const CW = await import('../desk/bin/clears-when.mjs');
 const rowCond = CW.parseClearsWhen('row worker-local-services yes').cond;

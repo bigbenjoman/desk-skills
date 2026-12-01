@@ -216,16 +216,6 @@ import {
 } from './claims.mjs';
 import { describeCond } from './clears-when.mjs';
 import {
-  GAP,
-  ROW_KEYS,
-  gapRow,
-  namesRow,
-  proposedRow,
-  queueRow,
-  queuedPath,
-  queuedRows,
-} from './config-gaps.mjs';
-import {
   cloudArchiveAsks,
   finishedCloud,
   keptOff,
@@ -236,6 +226,16 @@ import {
   recordArchived,
   recordKept,
 } from './cloud-worker.mjs';
+import {
+  GAP,
+  ROW_KEYS,
+  gapRow,
+  namesRow,
+  proposedRow,
+  queueRow,
+  queuedPath,
+  queuedRows,
+} from './config-gaps.mjs';
 import { settledCriteria } from './decisions-change.mjs';
 import {
   canonicalUrl,
@@ -3351,13 +3351,18 @@ function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = R
   }
   // So does a gap item's: once its row reads yes its parks no longer group, and done arms them then. A
   // park is read as it was grouped, its own row not yet yes, and only one waiting on the person
-  // (clears-when none) is taken: one already armed keeps its condition.
+  // (clears-when none) is taken: one already armed keeps its condition. One the person put off or
+  // dropped with not-now is left out, as the list leaves it out before grouping (judged).
   if (!i && ticket.startsWith(GAP) && c.named && action.split(/\s+/)[0] === 'done') {
     const row = ticket.slice(GAP.length);
     const r = standingOf(repos, c.named);
     const asGrouped = (k) => (k === row ? 'no' : repoPermission(r.slug, k));
+    const listed = (b, register, x) => !['put_off', 'dismissed'].includes(judged(b, x, register).l.status);
     const parked = repos.filter((b) => b.slug === c.named.slug && !b.error && b.q)
-      .flatMap((b) => needsRows(b).filter((x) => x.t.state === 'parked' && (x.t.park?.clears_when?.kind ?? 'none') === 'none' && gapOf(x.t.park?.question, asGrouped) === row).map((x) => ({ r: b, t: x.t })));
+      .flatMap((b) => {
+        const register = readRegister(b.stateDir);
+        return needsRows(b).filter((x) => x.t.state === 'parked' && (x.t.park?.clears_when?.kind ?? 'none') === 'none' && gapOf(x.t.park?.question, asGrouped) === row && listed(b, register, x)).map((x) => ({ r: b, t: x.t }));
+      });
     if (parked.length >= GAP_MIN) {
       i = { r, t: { key: ticket }, ...gapItem({ r, row, setting: repoPermission(r.slug, row), parked }) };
       i.putOffKey = putOffKey(i.r, i.t, i);
