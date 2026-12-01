@@ -2598,8 +2598,11 @@ function itemOf(r, x, reads = null, finds = reads) {
     if (sp === 'approval') return { kind: 'spine', need, note, actions: [['approve', 'its acceptance specs passed the spec check'], ['reject'], ['not-now']] };
     if (sp === 'specs') return { kind: 'spine', need, note, actions: [['reject', 'its acceptance specs failed the spec check, so it goes back with what to fix'], ['not-now']] };
     if (t.park?.session_step) return { kind: 'session', need: `you approved a step no worker can run: ${one(t.park.session_step.step)}`, note, actions: withDrop(r, t, [['open', STEP_WHY], STEP_DONE, STEP_ANSWER, ['not-now']]) };
-    if (sessionPark(parkText(r, t))) return { kind: 'session', need, note, actions: withDrop(r, t, [['open', sessionWhy(parkText(r, t))], ...handBack(r, t), SESSION_DONE, ['not-now']]) };
-    if (needsSession(t)) return { kind: 'session', need, note, actions: withDrop(r, t, [['open', SESSION_WHY], ...handBack(r, t), SESSION_DONE, ['not-now']]) };
+    // A session park that is a browser read or design snapshot (a lane D canvas not yet saved) is queued
+    // as well, since the digest and pushes skip it.
+    const queued = browserRead(parkText(r, t)) ? { queued: QUEUED_READ, need: `${QUEUED_WORDS}: ${need}` } : {};
+    if (sessionPark(parkText(r, t))) return { kind: 'session', need, note, ...queued, actions: withDrop(r, t, [['open', sessionWhy(parkText(r, t))], ...handBack(r, t), SESSION_DONE, ['not-now']]) };
+    if (needsSession(t)) return { kind: 'session', need, note, ...queued, actions: withDrop(r, t, [['open', SESSION_WHY], ...handBack(r, t), SESSION_DONE, ['not-now']]) };
     if (triagePark(t)) return { kind: 'session', need, note, actions: withDrop(r, t, [['open', "it needs splitting or its ticket links fixing, which a worker can't do, so it needs you"], SESSION_DONE, ['not-now']]) };
     // A browser read waits here for the next interactive session to take, and is never pushed (digest
     // openQuestions, question-arms duePushes); a design snapshot's is grouped as the artifacts item (collect).

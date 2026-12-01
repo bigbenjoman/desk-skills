@@ -2082,11 +2082,26 @@ t('DS-1170 a park asking for a page read in a browser is a read; one to click or
   [BR_READ, BR_WRITE, 'Use the long copy or the short one?', 'The browser profile needs you to sign in to GitHub again', 'Check the page in Chrome, then save the setting'].map((q) => BS.browserStep(q)).join(),
   'read,write,,write,write');
 t('DS-1170 a design snapshot park is a read', BS.browserStep(artPark([ART1])), 'read');
+t('DS-1170 AC3 it fails closed: a write in a sentence naming no browser, a setting, a confirmation, or no read word at all is not a read', [
+  'Open the Stripe dashboard in Chrome. Click Delete on the old webhook endpoint.',
+  'Open the Zendesk article in Chrome. May I publish it?',
+  'Open the GitHub settings in Chrome and add the deploy key.',
+  'Open Vercel in the browser and set the webhook secret.',
+  'Use the browser to confirm the plan upgrade on the billing page.',
+  'No worker has a browser, so it needs you.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'write,write,write,write,write,none');
+t('DS-1170 the not-reached tail is not read for write words', BS.browserStep('No worker has a browser: read the Zendesk ticket in Chrome and say what the customer asked. Not reached: the PR, post the review comment, the Jira transition.'), 'read');
+const laneDGap = { lane: 'D', lane_reason: 'a new screen', design: { ref: 'origin/main', canvases: [{ url: ART1, saved: null, snapshot: null }] } };
+t('DS-1170 AC1 a lane D park waiting only on its canvas being saved or snapshotted is a design snapshot; one asking to confirm its lane is not',
+  [BS.lanePark(laneDGap), BS.lanePark({ ...laneDGap, lane_challenge: { verdict: 'INCONCLUSIVE' } })].map((q) => BS.browserStep(q) ?? 'none').join(), 'read,none');
 put('br', { port: 5500, beat: 1, supervised: true, tickets: {
   'BR-1': parked('A', 40, BR_READ),
   'BR-2': parked('A', 30, BR_WRITE),
   'BR-3': parked('A', 20, artPark([ART1])),
+  'BR-4': parked('D', 10, BS.lanePark(laneDGap)),
 } });
+const brLaneD = N.collect({ word: 'br' }).items.find((i) => i.t.key === 'BR-4');
+t('DS-1170 AC1 the lane D canvas park stays a session item, and is queued', `${brLaneD?.kind} ${brLaneD?.queued} ${brLaneD?.need.startsWith('queued for your next interactive session')}`, 'session browser-read true');
 const br = () => N.collect({ word: 'br' }).items;
 const brRead = br().find((i) => i.t.key === 'BR-1');
 t('DS-1170 AC1 a browser read is queued for the next interactive session, its need says so, and resume takes it',

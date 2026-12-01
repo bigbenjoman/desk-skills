@@ -36,8 +36,9 @@ One script, registered by install.sh on six events; it reads `hook_event_name` f
                                  it as an instruction for the compaction summary (its path, and that
                                  its next step is what to carry on with).
   SessionEnd                     List the items queued for an interactive session (browser reads,
-                                 design snapshots a worker parked on) that no session has taken, as a
-                                 message to the user (needs-you.mjs queued); nothing with none.
+                                 design snapshots a worker parked on) that no session has taken, on
+                                 stderr with exit 2, the one SessionEnd output Claude Code shows the
+                                 user (needs-you.mjs queued); nothing with none.
 
 Compaction mode: with CLAUDE_AUTOCOMPACT_PCT_OVERRIDE set (1-100), Claude Code compacts this session
 on its own and carries on, so nobody is asked to /clear. Past the threshold the session is told to
@@ -914,19 +915,24 @@ def on_loop(event, data, session, root):
 
 def on_session_end(session, root):
     """SessionEnd in an interactive desk session: the items queued for an interactive session (browser
-    reads, design snapshots) that it did not take, listed to the user (needs-you.mjs queued)."""
+    reads, design snapshots) that it did not take, listed to the user (needs-you.mjs queued). Claude Code
+    drops a SessionEnd hook's JSON and stdout and shows only stderr on exit 2, within the hook's
+    registered timeout (15 s), so both lookups together stay under it."""
+    start = time.monotonic()
     slug = session_slug(load_state(session), root)
     if not slug:
         return
     script = os.path.join(DESK_HOME, "bin", "needs-you.mjs")
     try:
         p = subprocess.run(["node", script, "queued", slug], capture_output=True, text=True,
-                           timeout=12, cwd=root, env=dict(os.environ, DESK_REPO_DIR=root))
+                           timeout=max(1.0, 13 - (time.monotonic() - start)), cwd=root,
+                           env=dict(os.environ, DESK_REPO_DIR=root))
     except Exception:
         return
     text = p.stdout.strip() if p.returncode == 0 else ""
     if text:
-        print(json.dumps({"systemMessage": text}))
+        sys.stderr.write(text + "\n")
+        sys.exit(2)
 
 
 def recorded_handoff(state, session, root, source):

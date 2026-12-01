@@ -660,15 +660,15 @@ check "DS-1051 a session started fresh: the one that fits"     '[ $rc -eq 0 ] &&
 # A DESK_HOME whose needs-you.mjs prints QUEUED_OUT when asked `queued <slug>`, so only the hook is tested.
 D2="$T/desk-end"; mkdir -p "$D2/bin" "$D2/handoff"; ln -s "$SRC/desk/bin/desk-env.mjs" "$D2/bin/desk-env.mjs"
 printf 'const a = process.argv.slice(2).join(" ");\nconsole.log(a === "queued acme__demo" ? (process.env.QUEUED_OUT ?? "") : `wrong arguments: ${a}`);\nif (a !== "queued acme__demo") process.exitCode = 11;\n' > "$D2/bin/needs-you.mjs"
-send(){ out=$(printf '{"hook_event_name":"SessionEnd","session_id":"%s","cwd":"%s","reason":"prompt_input_exit"}' "$1" "$R/sub" \
-  | DESK_HOME="$D2" QUEUED_OUT="${2:-}" python3 "$HOOK" 2>&1); rc=$?; }
+# Claude Code shows a SessionEnd hook only its stderr on exit 2, and drops its stdout and JSON.
+send(){ err=$(printf '{"hook_event_name":"SessionEnd","session_id":"%s","cwd":"%s","reason":"prompt_input_exit"}' "$1" "$R/sub" \
+  | DESK_HOME="$D2" QUEUED_OUT="${2:-}" python3 "$HOOK" 2>&1 >"$T/se-stdout"); rc=$?; out=$(cat "$T/se-stdout"); }
 send se1 'desk: 1 item queued for an interactive session was not taken in this one
 - demo T-1: queued for your next interactive session, a browser read no worker can do: read the page'
-msg="$(printf '%s' "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin)["systemMessage"])' 2>/dev/null)"
-check "DS-1170 AC2: a session ending lists the queued items it did not take" '[ $rc -eq 0 ] && [[ "$msg" == "desk: 1 item queued"* ]] && [[ "$msg" == *"- demo T-1: queued for your next interactive session"* ]]'
+check "DS-1170 AC2: a session ending lists the queued items it did not take, on stderr with exit 2" '[ $rc -eq 2 ] && [ -z "$out" ] && [[ "$err" == "desk: 1 item queued"* ]] && [[ "$err" == *"- demo T-1: queued for your next interactive session"* ]]'
 send se2 ''
-check "DS-1170 AC2: with none queued, a session ending says nothing" '[ $rc -eq 0 ] && [ -z "$out" ]'
-out=$(printf '{"hook_event_name":"SessionEnd","session_id":"se3","cwd":"%s"}' "$P/sub" | DESK_HOME="$D2" QUEUED_OUT=x python3 "$HOOK" 2>&1)
-check "DS-1170 AC2: a refused queued command (exit 11) says nothing" '[ -z "$out" ]'
+check "DS-1170 AC2: with none queued, a session ending says nothing" '[ $rc -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+out=$(printf '{"hook_event_name":"SessionEnd","session_id":"se3","cwd":"%s"}' "$P/sub" | DESK_HOME="$D2" QUEUED_OUT=x python3 "$HOOK" 2>&1); rc=$?
+check "DS-1170 AC2: a refused queued command (exit 11) says nothing" '[ $rc -eq 0 ] && [ -z "$out" ]'
 
 echo "$PASS checks passed, $FAIL failed"; [ "$FAIL" -eq 0 ]
