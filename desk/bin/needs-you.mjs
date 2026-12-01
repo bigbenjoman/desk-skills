@@ -448,7 +448,16 @@ import { promotionTitle } from './pass/promotion-pr.mjs';
 import { personUseRows } from './person-use.mjs';
 import { landedPr } from './post-merge.mjs';
 import { evidenceHold } from './preview-db.mjs';
-import { clearRefused, goPromote, promotedAlready, promotionRef, readPromotionState, STANDING_ROW, standingOn, standingText } from './promotion.mjs';
+import {
+  STANDING_ROW,
+  clearRefused,
+  goPromote,
+  promotedAlready,
+  promotionRef,
+  readPromotionState,
+  standingOn,
+  standingText,
+} from './promotion.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { readArchive } from './queue-store.mjs';
 import { raiseLine } from './raise-holds.mjs';
