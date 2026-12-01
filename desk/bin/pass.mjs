@@ -499,7 +499,6 @@ import {
   ghLimitResetNow,
   health,
   markFailed as markHealthFailed,
-  refusedIn,
 } from './health.mjs';
 import {
   actionRecord,
@@ -806,6 +805,15 @@ import {
   decideSpawn,
   whyOf,
 } from './pass/spawn-loop.mjs';
+import {
+  loginVars,
+  preflight,
+  preflightHitLimit,
+  preflightNote,
+  refusedOf,
+  repoLogin,
+  signedOut,
+} from './pass/start-login.mjs';
 import { decideTicketless } from './pass/ticketless-prs.mjs';
 import { decideTrackerSteps } from './pass/tracker-steps.mjs';
 import {
@@ -1057,7 +1065,6 @@ import {
   withQueuedNote,
 } from './undraft.mjs';
 import * as UQ from './upload-queue.mjs';
-import { limitName } from './usage-limit.mjs';
 import {
   newestReading,
   paceAt,
@@ -1537,6 +1544,22 @@ function recordScope(t) {
 // A stall only the person can clear (a budget, a config row, a grant, a deliberate re-run), unlike low
 // memory, which drains by itself.
 const personStall = (line) => { report.stalled.push(line); report.personStalls.push(line); };
+// The logins and preflight state pass/start-login.mjs reads off the context, each read at the call, as
+// this pass sets some later or changes them as it runs.
+Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
+  inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, fallbackLogin: FALLBACK_LOGIN, bin: BIN,
+  checkLogin, personStall, shOut, probeOnce, onRepoLogin, fallBackMidPass,
+  get onFallback() { return ON_FALLBACK; },
+  get fallbackCheck() { return FALLBACK_CHECK; },
+  get health() { return HEALTH; },
+  get main() { return MAIN; },
+  get models() { return models; },
+  get logPreflight() { return logPreflight; },
+  get usageHold() { return USAGE_HOLD; },
+  set usageHold(v) { USAGE_HOLD = v; },
+  get usageStop() { return usageStop; },
+  set usageStop(v) { usageStop = v; },
+}));
 const uploadPerm = E.permission('pr-images');
 
 // A feature spine that finishes is checked, then parked for the person rather than left done: its PR
@@ -4136,7 +4159,7 @@ try { CHECKIN = checkinTimes(checkinRow()); } catch (e) { CHECKIN = { ok: false,
 const HEALTH = await health({ state: STATE });
 // Files the findings log as issues in desk's home repo, at most once a day, under config §3
 // desk-file-findings (desk-findings.mjs). After HEALTH: its model call skips a login the health check refuses.
-const FILING = DRY ? { lines: [] } : await findingsStep(STATE, { refused: refusedOf });
+const FILING = DRY ? { lines: [] } : await findingsStep(STATE, { refused: (login) => refusedOf(CTX, login) });
 // The reviewer check passing, or not required, lifts every PR hold it made (gate_hold, below).
 if (!HEALTH.reviewer && !DRY) for (const t of all.filter((x) => x.gate_hold)) { q('set', t.key, 'gate_hold=null'); t.gate_hold = null; }
 // Weekly usage pacing (usage-pace.mjs): new spawns hold while 7-day usage is ahead of an even pace by
@@ -5573,93 +5596,6 @@ function leaseToWorker(key, port, spawnOut) {
   if (why) portLeaseLines.add(`ports: ${key}'s lease on port ${port} stays with this pass, which frees it on exit: ${why}`);
 }
 
-const loginVars = (dir) => (dir === OWN_LOGIN.configDir ? {} : { AUTOPILOT_LOGIN_DIR: dir ?? '' });
-// The login a new session starts on, the repo's subscription, as { login, email, vars, row, line }: its
-// account where known, the variables its spawn takes, its queue field and its report text. Null, with the stall said once, when
-// the subscription names no login here, or one set off, or its login is signed out: nothing falls back
-// to another.
-// A login that could not be checked goes on to its preflight, which says what is wrong with it.
-// A cloud session starts on it too, the fallback included (its answer then carries `fallback: true`), so
-// none starts on a default past its switch share; where the fallback cannot start one, the
-// ticket runs here on the fallback (cloudGap, spawnCloud).
-let REPO_CHECK = null;
-let noLoginWhy = null;
-function repoLogin() {
-  if (INHERITS) return { login: OWN_LOGIN, email: OWN_LOGIN.account ?? null, vars: {}, row: 'login=null', line: '' };
-  if (ON_FALLBACK) {
-    const login = FALLBACK_LOGIN;
-    const refused = refusedOf(login);
-    if (refused) {
-      noLogin(`this repo's fallback login ${login.name} (${login.folder}) failed its health check, ${refused}, and the default is full, so nothing new starts for this repo`);
-      return null;
-    }
-    const email = login.account ?? FALLBACK_CHECK?.email?.toLowerCase() ?? null;
-    return { login, email, vars: loginVars(login.configDir), row: `login=${JSON.stringify({ name: login.name, config_dir: login.configDir, email, fallback: true })}`, line: ` login=${login.name} (fallback)`, fallback: true };
-  }
-  const login = REPO_SUB.login;
-  if (!login && REPO_SUB.off) {
-    const slug = E.repoSlug();
-    noLogin(`${slug}: ${REPO_SUB.from} names ${REPO_SUB.email}, which is off (claude ${REPO_SUB.off.name}), so nothing new starts for ${slug}; it never falls back to another. ${REPO_SUB.fix === 'the row' ? `Move ${slug} to another subscription with desk-env subscription set <slug> <default|email>` : `Change ${REPO_SUB.fix}`}, or set ${REPO_SUB.off.name} unused (desk-env logins set claude ${REPO_SUB.off.name} unused)`);
-    return null;
-  }
-  if (!login) {
-    noLogin(`${REPO_SUB.from} names ${REPO_SUB.email}, which is not one of this computer's subscriptions, so nothing new starts for this repo; it never falls back to another. Sign that account in and add it in desk-q view 6 (Usage), or change ${REPO_SUB.fix}`);
-    return null;
-  }
-  REPO_CHECK ??= checkLogin(login);
-  const email = REPO_SUB.email ?? REPO_CHECK.email ?? null;
-  const no = loginUnusable(login, REPO_CHECK);
-  if (no?.kind === 'signed out') {
-    noLogin(`this repo's subscription${email ? ` ${email}` : ''} (login ${login.name}, ${login.folder}) is signed out, so nothing new starts for this repo; it never falls back to another. Sign it in, in another terminal: ${signInCommand(login)}`);
-    return null;
-  }
-  if (no) {
-    noLogin(`this repo's subscription ${login.account} (login ${login.name}, ${login.folder}) is signed in to ${no.live} instead, so nothing new starts for this repo; it never falls back to another. Sign it back in to ${login.account}, in another terminal: ${signInCommand(login)}`);
-    return null;
-  }
-  const refused = refusedOf(login);
-  if (refused) {
-    noLogin(`this repo's subscription${email ? ` ${email}` : ''} (login ${login.name}, ${login.folder}) failed its health check, ${refused}, so nothing new starts for this repo; it never falls back to another`);
-    return null;
-  }
-  return { login, email, vars: loginVars(login.configDir), row: `login=${JSON.stringify({ name: login.name, config_dir: login.configDir, email })}`, line: ` login=${login.name}` };
-}
-function noLogin(why) {
-  if (noLoginWhy) return;
-  noLoginWhy = why;
-  personStall(`${why}. Resumes carry on on their own logins`);
-}
-// Why a session cannot resume on its login, or null. A login that could not be checked goes on to its
-// preflight, which says what is wrong with it.
-function signedOut(login) {
-  const refused = refusedOf(login);
-  if (refused) return `its login ${login.name} (${login.folder}) failed its health check, ${refused}, so its session was not resumed`;
-  if ((INHERITS && login.dir === OWN_LOGIN.dir) || checkLogin(login).state !== 'signed out') return null;
-  return `its login ${login.name} (${login.folder}) is signed out, so its session was not resumed. Sign it in, in another terminal: ${signInCommand(login)}`;
-}
-// Why this pass's health check found the API refusing a real call on `login`, or null. Its own health
-// item names the login and its fix, pushed once.
-function refusedOf(login) { return refusedIn(HEALTH, login, OWN_LOGIN); }
-
-// Prove the generated permissions behave before committing a worker to a ticket: `failure` is null on
-// a pass, else what failed. §3b Worker models' finder and text models are proved too, on every
-// preflight, so a value the CLI rejects stops the ticket before any worker of it runs. `cost` is the
-// preflight call's { usd, turns }, each null when it reported none, and `skipped` when spawn-worker.sh
-// made no call because a pass on the same fingerprint stands.
-// `drawnFinder`, the finder-model lever's drawn alias, is proved on its own line beside the row's.
-// `drawnOnly`: every failure was a model a lever drew (spawn-worker.sh's drawn-only line).
-function preflight(key, wt, workerEnv, drawnFinder = null) {
-  const pre = shOut('bash', [join(BIN, 'spawn-worker.sh'), key, wt, 'preflight'], {
-    cwd: MAIN,
-    env: { ...process.env, ...workerEnv, AUTOPILOT_FINDER_MODEL: models.finder ?? '', AUTOPILOT_FINDER_DRAWN: drawnFinder ?? '', AUTOPILOT_TEXT_MODEL: models.text ?? '', AUTOPILOT_PREFLIGHT: '1' },
-  }).out;
-  const m = /\[preflight\] cost=(\S+) turns=(\S+)/.exec(pre);
-  const num = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
-  const cost = { usd: num(m?.[1]), turns: num(m?.[2]), skipped: /^\[preflight\] skipped/m.test(pre) };
-  const failure = /\[preflight\] pass/.test(pre) ? null : `${pre.split('\n').filter((l) => /FAIL|!!/.test(l)).join('\n') || pre.slice(-300)}\n${preflightNote(cost)}`;
-  // A call refused at the usage limit (spawn-worker.sh says so): nothing about the worker failed.
-  return { failure, cost, limit: !!failure && /^\[preflight\] usage-limit/m.test(pre), drawnOnly: !!failure && /^\[preflight\] drawn-only/m.test(pre) };
-}
 // lever-part: startModel start
 // The model a ticket's start runs on: the model its pin's worker-model lever drew, other than the
 // baseline, else `base`, §3b Worker models' model for the start. A pin that cannot be read keeps `base`.
@@ -5690,10 +5626,10 @@ function preflightStart(t, wt, workerEnv, base) {
   let finder = startFinder(t);
   // On a drawn model, AUTOPILOT_MODEL_DRAWN tells spawn-worker.sh that a model the CLI rejects is the
   // worker-model lever's, retried below, so it is not recorded as the preflight lever's own step failing.
-  let pre = { ...preflight(t.key, wt, drawn ? { ...workerEnv, AUTOPILOT_MODEL_DRAWN: '1' } : workerEnv, finder), ...fell };
+  let pre = { ...preflight(CTX, t.key, wt, drawn ? { ...workerEnv, AUTOPILOT_MODEL_DRAWN: '1' } : workerEnv, finder), ...fell };
   const sum = (a, b) => (a == null || b == null ? null : a + b);
   const retry = (out) => {
-    const again = preflight(t.key, wt, workerEnv, finder);
+    const again = preflight(CTX,t.key, wt, workerEnv, finder);
     const cost = again.cost.skipped ? out.cost : { usd: sum(out.cost.usd, again.cost.usd), turns: sum(out.cost.turns, again.cost.turns), skipped: false };
     return { ...again, cost, fellBack: out.fellBack, fellBackWhy: out.fellBackWhy, finderFellBack: out.finderFellBack };
   };
@@ -5719,28 +5655,6 @@ function startFinder(t) {
   try { v = leverValueFor('finder-model', t); } catch { /* a mangled pin: the row's finder */ }
   return v && v !== E.MODEL_BASELINE && ALIAS.test(v) ? v : null;
 }
-// A preflight the usage limit refused on the repo's login holds the batch: the ticket keeps its place
-// and state, and nothing else spawns or preflights this pass. The probe names the limit where it can.
-// A resume refused on another login, the one its session started on, waits for that login alone. One
-// refused on the default, with a fallback that can take new work, moves new work there (fallBackMidPass)
-// and holds nothing: -> true, and a new session's caller starts it again on repoLogin().
-function preflightHitLimit(t, cost, login) {
-  logPreflight(t.key, cost);
-  if (!onRepoLogin(login)) {
-    report.paused.push(`${t.key}: its preflight was refused at the usage limit on its own login ${login.name}, so it waits for that login; this repo's subscription is another, and the batch goes on`);
-    return false;
-  }
-  const l = probeOnce(login).limit ?? { type: 'unknown', resetsAt: null };
-  if (fallBackMidPass(l)) return true;
-  USAGE_HOLD ??= { type: l.type, resetsAt: l.resetsAt, preflight: t.key };
-  USAGE_HOLD.preflight ??= t.key;
-  USAGE_HOLD.login ??= login;
-  usageStop = true;
-  report.stalled.push(`${t.key}: its preflight was refused at ${limitName(USAGE_HOLD.type)} — not failed, and nothing else spawns until the limit lifts`);
-  return false;
-}
-const preflightNote = ({ usd, turns, skipped }) => (skipped ? 'preflight skipped on a matching fingerprint'
-  : `preflight ${usd == null ? 'cost unknown' : `$${usd.toFixed(2)}`}, ${turns == null ? 'turns unknown' : `${turns} turn(s)`}`);
 // Into the log the worker is about to write, so the batch report counts it with that run; a failed
 // one goes into the log as it stands, and the next spawn moves it aside with that round. A skipped one
 // made no call, so it has no line. Returns the log's size, the stall check's starting point: the line
@@ -5794,7 +5708,7 @@ async function resumeKilled(t) {
   if (!t.worktree || !existsSync(t.worktree)) return fail(`its worktree ${t.worktree ?? '(none recorded)'} is gone. Requeue it for a fresh worker with queue.mjs requeue ${t.key}`);
   const loginDir = loginDirOf(t);
   const login = loginOf(loginDir);
-  const signedOutWhy = signedOut(login);
+  const signedOutWhy = signedOut(CTX, login);
   if (signedOutWhy) {
     const line = `${ended}: ${signedOutWhy}. Then requeue it with queue.mjs requeue ${t.key}, which starts a fresh session`;
     q('set', t.key, 'resume=null');
@@ -5810,10 +5724,10 @@ async function resumeKilled(t) {
   if (endpointWhy) { sayWait('rerun', `${t.key}: its session runs on ${model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
   const workerEnv = { AUTOPILOT_BRANCH: t.branch ?? '', AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: model,
     ...(t.model_fallback ? { AUTOPILOT_MODEL_FALLBACK: t.model_fallback } : {}),
-    ...(t.finder_fallback ? { AUTOPILOT_FINDER_FALLBACK: t.finder_fallback } : {}), ...loginVars(loginDir), ...handoffPctEnv(t) };
-  const pre = preflight(t.key, t.worktree, workerEnv);
+    ...(t.finder_fallback ? { AUTOPILOT_FINDER_FALLBACK: t.finder_fallback } : {}), ...loginVars(CTX, loginDir), ...handoffPctEnv(t) };
+  const pre = preflight(CTX,t.key, t.worktree, workerEnv);
   if (pre.limit) {
-    if (preflightHitLimit(t, pre.cost, login)) report.paused.push(`${t.key}: its preflight was refused at the usage limit on its own login ${login.name}, so it waits for that login`);
+    if (preflightHitLimit(CTX,t, pre.cost, login)) report.paused.push(`${t.key}: its preflight was refused at the usage limit on its own login ${login.name}, so it waits for that login`);
     return undefined;
   }
   if (pre.failure) { logPreflight(t.key, pre.cost); return fail(`preflight failed —\n${pre.failure}`); }
@@ -6462,7 +6376,7 @@ async function spawnHandoff(t, pick) {
   const model = workerEnv.AUTOPILOT_MODEL;
   if (pre.limit) {
     // Refused on the default, with new work moved to the fallback: the handoff starts there instead.
-    const again = preflightHitLimit(t, pre.cost, pick.login) ? repoLogin() : null;
+    const again = preflightHitLimit(CTX,t, pre.cost, pick.login) ? repoLogin(CTX) : null;
     return again ? spawnHandoff(t, again) : undefined;
   }
   if (pre.failure) { logPreflight(t.key, pre.cost); return fail(`preflight failed —\n${pre.failure}`); }
@@ -6534,7 +6448,7 @@ async function spawnBaseFix({ wt, fix: asked }) {
   if (takeLockRoom(['test', 'light'])) { out.push(`base ${tryWhat(fix)}: held, ${LOCK_QUEUE.line}`); waited(LOCK_QUEUE.line); return; }
   if (DRY) { out.push(`base ${tryWhat(fix)} (dry run): would start try ${fix.try} of ${fix.of} on ${BASE} in ${wt}`); return; }
   // No login to start on: no try is spent, and the next pass looks again.
-  const pick = repoLogin();
+  const pick = repoLogin(CTX);
   if (!pick) { waited('no Claude login this repo may start a worker on'); return; }
   const key = BASE_FIX_KEY;
   // The last merge try's kept merge is where this one starts, while origin's base and source are still
@@ -6581,9 +6495,9 @@ async function spawnBaseFix({ wt, fix: asked }) {
   const model = models.off ? '' : models[tierFor({ key })];
   const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...pick.vars };
   const briefPath = writeBrief({ key }, wt, texts.brief(ctx), { notes: true });
-  const pre = preflight(key, wt, workerEnv);
+  const pre = preflight(CTX,key, wt, workerEnv);
   // Refused at the usage limit: no try is spent, and the batch holds until the limit lifts.
-  if (pre.limit) { unstart(); preflightHitLimit({ key }, pre.cost, pick.login); return; }
+  if (pre.limit) { unstart(); preflightHitLimit(CTX,{ key }, pre.cost, pick.login); return; }
   if (pre.failure) { logPreflight(key, pre.cost); failed('failed its preflight', `preflight failed, not spawned —\n${pre.failure}`); return; }
   // No room under the memory ceiling: no try is spent, as at the usage limit, and the next pass looks again.
   const memWhy = memHeld(key);
@@ -6641,14 +6555,14 @@ async function resumeBaseFix({ wt, why, ended, clear }) {
   if (!wt) return fail(why ?? 'the base worktree is gone');
   const loginDir = loginDirOf({ key, login: bf.login });
   const login = loginOf(loginDir);
-  const signedOutWhy = signedOut(login);
+  const signedOutWhy = signedOut(CTX, login);
   if (signedOutWhy) return fail(signedOutWhy);
   const model = models.off ? '' : models[tierFor({ key })];
-  const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...loginVars(loginDir) };
-  const pre = preflight(key, wt, workerEnv);
+  const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...loginVars(CTX, loginDir) };
+  const pre = preflight(CTX,key, wt, workerEnv);
   // Refused at the usage limit: the try stays running, paused, and the batch holds, as a ticket's does.
   if (pre.limit) {
-    if (preflightHitLimit({ key }, pre.cost, login)) report.paused.push(`${key}: its preflight was refused at the usage limit on its own login ${login.name}, so it waits for that login`);
+    if (preflightHitLimit(CTX,{ key }, pre.cost, login)) report.paused.push(`${key}: its preflight was refused at the usage limit on its own login ${login.name}, so it waits for that login`);
     return undefined;
   }
   if (pre.failure) { logPreflight(key, pre.cost); return fail(`preflight failed —\n${pre.failure}`); }
@@ -7051,7 +6965,7 @@ const SPAWN_HANDLERS = {
   },
   'read-repos': () => (readRepoFailures ??= refreshReadRepos()),
   login: (a) => {
-    const pick = repoLogin();
+    const pick = repoLogin(CTX);
     if (!pick) loginRefused.push(a.key);
     return pick;
   },
@@ -7263,13 +7177,13 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // default, with new work moved to the fallback, this ticket starts there instead; otherwise the batch
   // holds.
   if (pre.limit) {
-    if (!preflightHitLimit(t, pre.cost, pick.login)) break;
-    pick = repoLogin();
+    if (!preflightHitLimit(CTX,t, pre.cost, pick.login)) break;
+    pick = repoLogin(CTX);
     if (!pick) continue;
     workerEnv = { ...baseEnv, ...pick.vars };
     pre = preflightStart(t, wt, workerEnv, base);
     if (pre.limit) {
-      preflightHitLimit(t, pre.cost, pick.login);
+      preflightHitLimit(CTX,t, pre.cost, pick.login);
       break;
     }
   }
@@ -8922,7 +8836,7 @@ if (!DRY) {
   }));
   // What the outside reviewer found after desk's clean verdict on each merged PR, and the review checks
   // learned from it (review-misses.mjs).
-  out.push(...RM.missesStep(E.repoStateOf(STATE), { tickets: queue().tickets, gql: (q) => repoGql(q), run: (p) => RM.runModel(p, { refused: refusedOf }), now: PASS_AT, repo: GH_REPO, ctx: { desk, external, clean } }));
+  out.push(...RM.missesStep(E.repoStateOf(STATE), { tickets: queue().tickets, gql: (q) => repoGql(q), run: (p) => RM.runModel(p, { refused: (login) => refusedOf(CTX, login) }), now: PASS_AT, repo: GH_REPO, ctx: { desk, external, clean } }));
 }
 // With `gate`, the read also holds `gateReview`: the latest desk-review a §4 Gate reviewer posted, where
 // it is at the head and not clean, read apart from desk's own so a later verdict of desk's cannot hide
@@ -9133,7 +9047,7 @@ if (!DRY) {
 // as worker audit.<TICKET> in a worktree detached at the merge commit, with every lever off.
 // `what` names the review in the spawn line; `fetch`, a refspec fetched where `sha` is not here (a PR's head).
 async function spawnAudit({ key, item, sha, model, task, brief, what = `blind audit of PR #${item.pr} at ${sha.slice(0, 12)}`, fetch = null }) {
-  const pick = repoLogin();
+  const pick = repoLogin(CTX);
   if (!pick) return { wait: 'no login', why: 'this repo has no signed-in login to start on' };
   const wt = join(WORKTREES, key);
   if (!existsSync(wt)) {
@@ -9146,10 +9060,10 @@ async function spawnAudit({ key, item, sha, model, task, brief, what = `blind au
   mkdirSync(join(STATE, 'briefings'), { recursive: true });
   const briefPath = join(STATE, 'briefings', `${key}.md`);
   writeFileSync(briefPath, brief);
-  const pre = preflight(key, wt, workerEnv);
+  const pre = preflight(CTX,key, wt, workerEnv);
   const preflight_usd = pre.cost.skipped ? null : pre.cost.usd;
   // Refused at the usage limit, it holds the batch as a ticket's would, and the audit waits untried.
-  if (pre.limit) { preflightHitLimit({ key }, pre.cost, pick.login); return { wait: 'window_tight', why: 'its preflight was refused at the usage limit', preflight_usd }; }
+  if (pre.limit) { preflightHitLimit(CTX,{ key }, pre.cost, pick.login); return { wait: 'window_tight', why: 'its preflight was refused at the usage limit', preflight_usd }; }
   if (pre.failure) { logPreflight(key, pre.cost); return { error: `preflight failed — ${pre.failure.split('\n')[0]}`, preflight_usd }; }
   const memWhy = memHeld(key);
   if (memWhy) { logPreflight(key, pre.cost); return { wait: 'memory', why: memWhy, preflight_usd }; }
@@ -9910,7 +9824,7 @@ const runningEnd = Object.values(qEnd.tickets).filter(runningHere);
 {
   const idleWhy = whyIdle({
     spawned: report.spawned.length, unspawned: unspawnedKeys,
-    hold: HOLD, usage: !!(USAGE_HOLD || usageStop), mem: memStop, login: noLoginWhy ? { why: noLoginWhy, keys: loginRefused } : null, priority: priorityHeld,
+    hold: HOLD, usage: !!(USAGE_HOLD || usageStop), mem: memStop, login: CTX.noLoginWhy ? { why: CTX.noLoginWhy, keys: loginRefused } : null, priority: priorityHeld,
     archive: eligible.filter((r) => archiveWaitOf(r)).map((r) => r.key), lockQueue: lockQueueHeld, collisions: heldBack.map((r) => r.key), cloud: cloudFull,
     slotted: slotFull, slotsStarted: slotsAllStarted,
     said: [...report.waiting, ...report.waits, ...report.stalled], running: runningEnd.length, concurrency,
