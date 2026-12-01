@@ -822,7 +822,8 @@ function update(stateDir, change) {
   try {
     let f = {};
     if (existsSync(file)) {
-      try { f = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { throw new Error(`${file} cannot be read (${e.message}); fix or remove it first`); }
+      // `unreadable`: no retry clears it, so a caller can say it as the person's step (pass.mjs).
+      try { f = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { throw Object.assign(new Error(`${file} cannot be read (${e.message}); fix or remove it first`), { unreadable: true }); }
     }
     f.sessions = Array.isArray(f.sessions) ? f.sessions : [];
     f.pending = Array.isArray(f.pending) ? f.pending : [];

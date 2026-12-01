@@ -428,12 +428,12 @@
         "path": "skills/fastapi-pro"
       },
       "pin": {
-        "commit": "c31a80c6b",
-        "date": "2026-09-05"
+        "commit": "a9113a42c",
+        "date": "2026-12-01"
       },
       "license": "MIT",
       "notes": "git blob of local SKILL.md == upstream blob at this commit (first commit introducing it; 8 versions checked); every local file in the skill dir is byte-identical upstream at this commit. upstream_newer_commits counts commits touching the skill dir after it (SKILL.md alone: 7). Installed via `npx ski",
-      "tree_sha256": "23d65b2f53b8439a9c976f33cd76e699c41c9b959462af79a5c61c7ef3cdc66c"
+      "tree_sha256": "7104d466879170ad098a3e8ac4bc015fa8a18271a3e7cd88da286e300ef5482e"
     },
     "frontend-design": {
       "source": {
