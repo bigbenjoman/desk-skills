@@ -1854,10 +1854,12 @@ while true; do
   # shellcheck disable=SC2034  # IDLE_RUN is read by idle_pause in merge-driver-lib.sh
   IDLE_RUN=0; outcome 11
 
-  if [ -n "$unread" ]; then pause 120; continue; fi
+  # A loop that reads no PR (the base unreadable, or red with no repair ready) keeps the offline-runner
+  # record live as it stands, so its needs-you item does not lapse while those PRs go unread.
+  if [ -n "$unread" ]; then offline_record --keep; pause 120; continue; fi
   if [ -n "$fixkey" ]; then
     ready=$(printf '%s\n' "$ready" | awk -F'\t' -v ks="$fixkey" 'BEGIN { n = split(ks, a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1 } $2 in ok')
-    if [ -z "$ready" ]; then pause 120; continue; fi
+    if [ -z "$ready" ]; then offline_record --keep; pause 120; continue; fi
   fi
 
   REPAIRS=$(repaired_prs "$(printf '%s\n' "$list" | cut -f1 | paste -sd ' ' -)" </dev/null)

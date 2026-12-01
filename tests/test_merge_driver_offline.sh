@@ -68,6 +68,18 @@ red_main; dloop
 check "DS-1213 AC2: a loop on a red base, reading only its repair, keeps the runner's record" \
   'echo "$out" | grep -q "#1304 red" && ! echo "$out" | grep -q "#1302 " && jq -e ".runners[0].runs[0].pr == 1302" "$T/state/offline-runners.json" >/dev/null'
 jq 'del(."1304")' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+# Red with no repair ready, the loop reads no PR: the record is kept, its time refreshed, so the
+# needs-you item stays live (an older `at` would let base-red's 30-minute expiry drop it).
+jq --arg a "$(ago 25)" '.at = $a' "$T/state/offline-runners.json" > "$T/rec.tmp" && mv "$T/rec.tmp" "$T/state/offline-runners.json"
+was_at=$(jq -r .at "$T/state/offline-runners.json")
+dloop
+check "DS-1213 AC2: a red base with no repair ready keeps the record live, its runs and a fresh time" \
+  '! echo "$out" | grep -q "#1302 " && jq -e --arg w "$was_at" ".at > \$w and .runners[0].runs[0].pr == 1302" "$T/state/offline-runners.json" >/dev/null'
+touch "$T/base.broken"; jq --arg a "$(ago 25)" '.at = $a' "$T/state/offline-runners.json" > "$T/rec.tmp" && mv "$T/rec.tmp" "$T/state/offline-runners.json"
+was_at=$(jq -r .at "$T/state/offline-runners.json")
+dloop; rm -f "$T/base.broken"
+check "DS-1213 AC2: a base that cannot be read keeps the record live as well" \
+  'echo "$out" | grep -q "base unreadable on main" && jq -e --arg w "$was_at" ".at > \$w and .runners[0].runs[0].pr == 1302" "$T/state/offline-runners.json" >/dev/null'
 green_main; rm -f "$T/state/base-red.json"
 
 # ---- AC1: §4 Advisory checks naming it, the ordinary PR merges ------------------------------------
