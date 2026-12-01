@@ -338,6 +338,33 @@ const other = (f, change) => { const q = read(f); change(q); q.version = version
   t('issue-1840 no reason, no trust pin', trustPinned(tk('F', { location: 'local' }), R), false);
 }
 
+// DS-1161: a parked ticket's file-claim release (pass/parks.mjs claimReleaseStands) is checked again under
+// the lock, where the ticket already holds the release, and a `queue.mjs hold` landing meanwhile wins.
+{
+  const { claimReleaseStands } = await import('../desk/bin/pass/parks.mjs');
+  const P = tk('P', { state: 'parked', park: { question: 'which colour?' } });
+  const C = tk('C', { state: 'parked', park: { question: 'held: blocked by P|A' }, held_by: 'P|A', overlap_held: 'P' });
+  const release = ['set', 'C', 'held_by=A', 'freed_from=P'];
+  const plain = fixture({ version: 1, batch: 'b', tickets: { P, C, A: tk('A', { state: 'running' }) } });
+  const w = queueWriter(plain);
+  w.apply(release, { when: claimReleaseStands(['P'], ['P']) });
+  const r = w.flush();
+  const q = read(plain);
+  t('DS-1161 a release with nothing written meanwhile is kept under the lock', `${q.tickets.C.held_by}|${q.tickets.C.freed_from}|${r.skipped.length}`, 'A|P|0');
+  const raced = fixture({ version: 1, batch: 'b', tickets: { P, C, A: tk('A', { state: 'running' }) } });
+  const w2 = queueWriter(raced);
+  w2.apply(release, { when: claimReleaseStands(['P'], ['P']) });
+  other(raced, (x) => { x.tickets.C.overlap_held = null; });
+  const r2 = w2.flush();
+  const q2 = read(raced);
+  t('DS-1161 a person\'s hold landing before the flush keeps its blocker, and nothing names it freed', `${q2.tickets.C.held_by}|${q2.tickets.C.freed_from ?? 'none'}|${r2.skipped.join(',')}`, 'P|A|none|C');
+  const resumed = fixture({ version: 1, batch: 'b', tickets: { P, C, A: tk('A', { state: 'running' }) } });
+  const w3 = queueWriter(resumed);
+  w3.apply(release, { when: claimReleaseStands(['P'], ['P']) });
+  other(resumed, (x) => { x.tickets.P.state = 'running'; x.tickets.P.park = null; });
+  t('DS-1161 nor is one kept when the parked ticket resumes before the flush', w3.flush().skipped.join(','), 'C');
+}
+
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} failed` : 'all checks passed');
 process.exit(fails ? 1 : 0);

@@ -7819,6 +7819,8 @@ const epicContainers = (epic) => {
     return x.parent === epic ? (x.containers ?? {}) : {};
   } catch { return {}; }
 };
+// A release's line (keyed) is said only once its guarded write is made and kept under the lock.
+const claimLines = new Map();
 runPhase({
   name: 'file claims',
   snapshot: () => {
@@ -7826,9 +7828,17 @@ runPhase({
     return { ...s, containers: epicContainers(s.epic) };
   },
   decide: decideClaimRelease,
-  handlers: OUT_HANDLERS,
+  handlers: {
+    ...OUT_HANDLERS,
+    set: (a) => { if (PHASE_HANDLERS.set(a)) claimLines.set(a.key, []); },
+    out: (a) => (a.key ? claimLines.get(a.key)?.push(a.line) : out.push(a.line)),
+  },
   report,
 });
+if (claimLines.size) {
+  const f = flushQueue();
+  for (const [k, ls] of claimLines) if (f.ok && !f.skipped.includes(k)) out.push(...ls);
+}
 // Held tickets. Each finished blocker's PR is looked up once per pass, so a hold behind a PR that was
 // closed unmerged, or a blocker that finished with no PR, surfaces instead of waiting for ever.
 const qNow = queue();

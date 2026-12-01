@@ -467,25 +467,28 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
   t('DS-1161 AC1 a ticket parked under the hours keeps its file claims', j(fresh), '[]');
   const old = run(snap(holder(13)));
   t('DS-1161 AC1 one parked past them frees the merge order and the start hold on it, others kept',
-    j(old.filter((a) => a.type === 'set').map((a) => [a.key, a.fields])), j([['B', ['merge_order=A', 'freed_from=P']], ['C', ['held_by=A', 'overlap_held=null', 'freed_from=P']]]));
+    j(old.filter((a) => a.type === 'set').map((a) => [a.key, a.fields])), j([['B', ['merge_order=A', 'freed_from=P']], ['C', ['held_by=A', 'freed_from=P']]]));
   const before = run({ ...snap(holder(13)), tickets: byKey(holder(13), { key: 'A', state: 'running' }, held('C', 'P|A', { collides_with: 'P', overlap_held: 'P|A', freed_from: 'Z' })) });
-  t('DS-1161 AC1 freed_from keeps what it named, so the merge driver\'s --deps skip the parked one too', j(before.find((a) => a.type === 'set')?.fields), j(['held_by=A', 'overlap_held=A', 'freed_from=Z|P']));
+  t('DS-1161 AC1 freed_from keeps what it named, so the merge driver\'s --deps skip the parked one too', j(before.find((a) => a.type === 'set')?.fields), j(['held_by=A', 'freed_from=Z|P']));
   // A start hold plan-batch did not record as a shared file's alone (overlap_held) may be a person's
   // `queue.mjs hold`, or one planned before the field: it stays.
   const explicit = run({ ...snap(holder(13)), tickets: byKey(holder(13), { key: 'A', state: 'running' }, held('C', 'P|A', { collides_with: 'P' })) });
   t('DS-1161 AC1 a start hold not named in overlap_held is kept, a person\'s queue.mjs hold included', j(explicit), '[]');
   // Each release is written only while the record it was decided on stands, checked again under the
   // queue lock: a `queue.mjs hold C P` landing meanwhile takes P out of overlap_held, held_by unchanged.
+  // The flush checks it against the ticket as the release leaves it (tests/test_queue_writer.mjs DS-1161).
   const guard = old.find((a) => a.type === 'set' && a.key === 'C')?.when;
   const cur = (c, p = holder(13)) => ({ tickets: byKey(p, c) });
-  t('DS-1161 AC1 a release carries its guard, which holds on the record it read', typeof guard === 'function' && guard(startHeld, cur(startHeld)), true);
-  const personHeld = { ...startHeld, overlap_held: null };
+  const releasedC = { ...startHeld, held_by: 'A', freed_from: 'P' };
+  t('DS-1161 AC1 a release carries its guard, which holds before and after its own write',
+    typeof guard === 'function' && guard(startHeld, cur(startHeld)) && guard(releasedC, cur(releasedC)), true);
+  const personHeld = { ...releasedC, overlap_held: null };
   t('DS-1161 AC1 a person\'s hold landing meanwhile keeps the release from being written', guard(personHeld, cur(personHeld)), false);
   const claimedNow = holder(13, { park: { question: 'q', since: hoursAgo(13), claim: { session: 's-1', at: hoursAgo(0) } } });
-  t('DS-1161 AC1 so does a session claiming the parked one meanwhile', guard(startHeld, cur(startHeld, claimedNow)), false);
-  t('DS-1161 AC1 and the parked one resuming meanwhile', guard(startHeld, cur(startHeld, { ...holder(13), state: 'running', park: null })), false);
-  t('DS-1161 AC1 the guard reads the fields as keys, so an empty value and none are the same',
-    claimReleaseStands({ key: 'X', held_by: 'P', overlap_held: '' }, ['P'])({ key: 'X', held_by: 'P' }, cur(startHeld)), true);
+  t('DS-1161 AC1 so does a session claiming the parked one meanwhile', guard(releasedC, cur(releasedC, claimedNow)), false);
+  t('DS-1161 AC1 and the parked one resuming meanwhile', guard(releasedC, cur(releasedC, { ...holder(13), state: 'running', park: null })), false);
+  t('DS-1161 AC1 a merge-order release alone guards only the parked one', claimReleaseStands([], ['P'])({ key: 'B', merge_order: 'A' }, cur(later)), true);
+  t('DS-1161 AC1 each release line names its ticket, so the pass says it only once its write is kept', j(old.filter((a) => a.type === 'out').map((a) => a.key)), j(['B', 'C']));
   t('DS-1161 AC1 and each release is logged', j(lines(old, 'out')), j([
     'file claims released: B no longer waits on P (parked 13 h) for the files they share, parked past §3b\'s 12 h',
     'file claims released: C no longer waits on P (parked 13 h) for the files they share, parked past §3b\'s 12 h']));
