@@ -15,8 +15,8 @@
 //                               puts ahead of the standing ones, is logged once, the order unchanged). A
 //                               lock run's grant line names the release that took it (`release`). With
 //                               lock-durable-requests on, a resumable place: keep (its owner left, and it
-//                               stays), resume (its resume took it back), offer, miss and requeue (the
-//                               handoff of a freed slot to its resume, below)
+//                               stays), resume (its resume took it back), offer, miss, requeue and idle
+//                               (the handoff of a freed slot to its resume, below)
 //
 // <dir> is DESK_LEASE_DIR, else ~/.desk-autopilot/machine. A lease's owner is a pid and that process's
 // start time, read inside the store lock, so a lease whose owner has exited, or whose pid now belongs
@@ -373,8 +373,9 @@ const ownerStarts = (store, env, more = []) => startTimes([...store.leases.flatM
 // behind it for lock-handoff-min minutes; a resume that has not started by then misses, and the want is
 // `passed`: it keeps its place while the next request takes that slot, and is offered the next slot a
 // grant in its pool and a later release free. One that has missed twice goes to the back then
-// (`requeued`, the time its place now counts from), and one that misses again after that is dropped, so
-// a request whose pass has stopped cannot hold slots for ever. The pass drops the away wants of tickets
+// (`requeued`, the time its place now counts from); one that misses again after that is `idle`: it keeps
+// its place for its resume but is offered no more slots, so a request whose pass has stopped cannot hold
+// slots for ever. The pass drops the away wants of tickets
 // that ended (dropRequests) and moves their handoffs on each run (advanceRequests), so its cadence plus a
 // resume's start-up must stay well under lock-handoff-min.
 const REJOIN_S = 120;
@@ -433,7 +434,7 @@ function poolOrder(store, p) {
 // ahead of those behind them, in order: every live one, and each away one offered or still waiting for
 // room. An away want room has freed for is offered it; one offered past `limit` ms misses and is passed;
 // a passed one is offered again once a slot frees after a grant (`refilled`), or after its second miss
-// goes to the back; a miss after that drops it.
+// goes to the back; after a miss there it is idle, counted by nobody and offered nothing.
 function advanceWants(store, log, p, held, t, limit) {
   const walk = () => {
     const counted = [];
@@ -448,13 +449,14 @@ function advanceWants(store, log, p, held, t, limit) {
         log({ event: 'miss', ...wantBrief(w), offered: w.offered, misses: w.misses, why: `its resume did not start within ${limit / 60_000} minutes of the slot freeing for it, so the slot goes to the next request` });
         delete w.offered;
         if (w.misses > MISSES_BEFORE_BACK) {
-          leaveQueue(store, w);
-          log({ event: 'drop', ...wantBrief(w), why: `its resume missed the handoff again after going to the back of the queue, ${w.misses} misses in all` });
+          w.idle = iso(t);
+          log({ event: 'idle', ...wantBrief(w), why: `its resume missed the handoff again after going to the back of the queue, ${w.misses} misses in all, so it keeps its place but is offered no more slots` });
           continue;
         }
         w.passed = iso(t);
         continue;
       }
+      if (w.idle != null) continue;
       if (w.passed != null) {
         if (!(room && w.refilled)) continue;
         delete w.passed; delete w.refilled;
@@ -493,7 +495,7 @@ function joinQueue(store, log, req, p, owner, t, durable) {
   const away = resumable && wants.find((w) => w.pool === p.pool && w.away != null && sameResume(w.resumable, resumable));
   if (away) {
     log({ event: 'resume', ...wantBrief(away), was: away.owner, away: away.away, ...(away.offered ? { offered: away.offered } : {}), owner });
-    for (const k of ['away', 'offered', 'passed', 'refilled', 'misses', 'priority', 'reorder', 'reorderLogged']) delete away[k];
+    for (const k of ['away', 'offered', 'passed', 'refilled', 'misses', 'idle', 'priority', 'reorder', 'reorderLogged']) delete away[k];
     return Object.assign(away, { owner, units: req.units, label: req.label, worktree: q.worktree, cmd: q.cmd, express: !!q.express, ...repairOf(q) });
   }
   const back = wants.filter((w) => w.pool === p.pool && w.left != null && w.worktree === q.worktree && w.cmd === q.cmd).sort(byArrival)[0];

@@ -977,9 +977,15 @@ try {
           [events(d, 'requeue').map((q) => q.owner.pid), !!ge.lease, store(d).wants.map((w) => w.owner.pid)], [[r.pid], true, [r.pid]]);
         freeD(d, { h: e, lease: ge.lease }, at(31));
         askD(d, z, { wt: '/w/z', now: at(32) });
-        t('DS-1178 a request that misses again after going to the back is dropped, so it cannot hold slots for ever',
-          [!!askD(d, z, { wt: '/w/z', now: at(43) }).lease, resumableRequests({ dir: d }), events(d, 'drop').filter((q) => q.owner.pid === r.pid).map((q) => q.why)],
-          [true, [], ['its resume missed the handoff again after going to the back of the queue, 3 misses in all']]);
+        const gz = askD(d, z, { wt: '/w/z', now: at(43) });
+        t('DS-1178 a request that misses again after going to the back keeps its place, idle, and the slot goes on',
+          [!!gz.lease, resumableRequests({ dir: d }).map((q) => [q.ticket, q.misses]), events(d, 'idle').map((q) => [q.owner.pid, q.why])],
+          [true, [['DS-2', 3]], [[r.pid, 'its resume missed the handoff again after going to the back of the queue, 3 misses in all, so it keeps its place but is offered no more slots']]]);
+        freeD(d, { h: z, lease: gz.lease }, at(44));
+        t('DS-1178 an idle request is offered no more slots, so it cannot hold them for ever: the next run is granted at once',
+          [!!askD(d, owner(), { wt: '/w/y', now: at(45) }).lease, events(d, 'offer').length], [true, 3]);
+        const r3 = owner();
+        t('DS-1178 its resume still takes its place back', [!!askD(d, r3, { wt: '/w/resume', resume: 'DS-2', now: at(46) }).at, events(d, 'resume').map((q) => q.owner.pid)], [true, [r3.pid]]);
       }
       // A resumable run that takes back a plain given-up place from its worktree and command is resumable.
       {
