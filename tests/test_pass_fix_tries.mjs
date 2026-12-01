@@ -805,6 +805,12 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1923 and on the next pass, the uphold recorded, it still does', j([nextPass?.call, nextPass?.fix?.upheld?.length]), j(['requeue', 1]));
   const escSame = applied(drive(snap([[sameHead, green]]), { feedback: fb, judge: sameRuling('escalate') }))[0]?.call;
   t('issue-1923 an escalation on a try that pushed nothing goes to the person', j([escSame?.call, /^DISPUTED — /.test(escSame?.why ?? '')]), j(['stuck', true]));
+  // The same, for a finding the review posted only inline: the body lists none of it.
+  const inlineFb = { ...fb, review: { ...fb.review, body: '### P1 (1)\n' } };
+  const inlineReads = () => reads({ reads: { comments: () => [{ path: 'src/a.ts', line: 12, body: 'P1: the loop never ends' }] } });
+  const inlineTicket = tk({ ...sameHead, fix_tries: [{ ...sameHead.fix_tries[0], findings: [{ sev: 'P1', text: 'src/a.ts:12 the loop never ends', at: 'src/a.ts:12' }] }] });
+  const upInline = drive(snap([[inlineTicket, green]]), { feedback: inlineFb, reads: inlineReads, judge: sameRuling('uphold') });
+  t('issue-1923 AC2 an inline-only finding disputed on a try that pushed nothing goes to the judge, and an uphold sends the next try', j([upInline.some((a) => a.type === 'judge'), applied(upInline)[0]?.call?.call, applied(upInline)[0]?.call?.fix?.upheld?.length]), j([true, 'requeue', 1]));
 }
 
 if (fails) { console.log(`${fails} failure(s)`); process.exit(1); }

@@ -1347,10 +1347,11 @@ export function reviewFix(t, review, opts = {}) {
     // the judge's ruling, not its own failure: the try the uphold sends is the one to judge.
     const disputedAll = (x) => isReviewTry(x) && x.head === review.head && p01.length > 0 && p01.every((f) => upheld(x, f));
     const b = budgetSpent(done, null, { findings: p01, failing: null }, disputedAll);
-    if (b) return { call: 'stuck', why: `${after}; ${budgetText(b)} — ${[...items.map((x) => x.item), ...personGaps].join('; ')}` };
+    if (b) return { call: 'stuck', why: `${after}; ${budgetText(b)} — ${[...items.map((x) => x.item), ...personGaps].join('; ')}`, listed: findings };
   }
+  // `listed`: the findings read, inline ones included, which judgeDisputes matches a dispute against.
   const spentItems = items.filter((x) => x.spent);
-  if (spentItems.length) return { call: 'stuck', why: `${after} — ${survivedLead(Math.max(...spentItems.map((x) => x.tries)))}${[...spentItems.map((x) => x.item), ...personGaps].join('; ')}` };
+  if (spentItems.length) return { call: 'stuck', why: `${after} — ${survivedLead(Math.max(...spentItems.map((x) => x.tries)))}${[...spentItems.map((x) => x.item), ...personGaps].join('; ')}`, listed: findings };
   const verdict = Object.entries(review.verdict).map(([k, x]) => `${k}=${x}`).join(' ');
   const itemTriesMade = items.map((x) => ({ item: x.item, try: x.tries + 1 }));
   if (budget) return budgetTry({ call: 'requeue', fix: { pr: review.pr, head: review.head, kind: 'review', what: `review not clean: ${what}`, verdict, findings, ...(gaps.length ? { gaps } : {}), ...(taken.length ? { taken } : {}), ...(personGaps.length ? { person_gaps: personGaps } : {}), item_tries: itemTriesMade } }, done, null);

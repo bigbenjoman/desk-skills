@@ -51,7 +51,8 @@ export const say = (key, list, line) => ({ type: 'report', ...(key ? { key } : {
 // sends the next try that must address them, not the person.
 export function* judgeDisputes(t, rf, { pr, head, body = '', gate = false, dry = false, refix = null }) {
   if (!rf || !(t?.disputes?.length || t?.rulings?.length)) return rf;
-  const listed = rf.call === 'requeue' ? rf.fix?.findings ?? [] : openFindings(body, ['P0', 'P1', 'P2']);
+  // A stuck answer's `listed` holds the inline findings reviewFix read too; else only the body's are known.
+  const listed = rf.call === 'requeue' ? rf.fix?.findings ?? [] : rf.listed ?? openFindings(body, ['P0', 'P1', 'P2']);
   const standing = standingRulings(t, listed);
   const open = pendingDisputes(t, listed);
   if (!open.length) return withRulings(rf, standing);
