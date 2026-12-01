@@ -198,8 +198,8 @@ export function promotionChecks(pr, repo, view = null) {
   }
 }
 
-// Take promotion PR <pr> out of draft where config §3 pr-ready allows it. -> { ready, note }: note says
-// why it was not, and what a person runs.
+// Take PR <pr> (a promotion PR, or an approved spine's: queue.mjs approve) out of draft where config §3
+// pr-ready allows it. -> { ready, note }: note says why it was not, and what a person runs.
 export function readyPromotion(pr, repo) {
   const perm = E.permission('pr-ready');
   if (perm !== 'yes') return { ready: false, note: `config §3 ${E.permissionKey('pr-ready')} is "${perm}": undraft PR #${pr} yourself (gh pr ready ${pr} --repo ${repo})` };
