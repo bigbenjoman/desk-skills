@@ -4474,6 +4474,38 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-925 not-now puts it off', `${off.ok} ${reds().length}`, 'true 0');
 }
 
+// ---- DS-1156: other authors' approved-and-clean or conflicting PRs are one item a repo, with ages
+{
+  const world = (others) => put('oth1156', { port: 5156, beat: 1, handle: 'Me', rows: { 'read-others': others }, tickets: { 'O-1': { state: 'triaged', lane: 'A' } } });
+  world('yes');
+  const pr = (number, login, mergeStateStatus, reviewDecision, mins) => ({ number, author: { login }, createdAt: minsAgo(mins), reviewDecision, mergeStateStatus });
+  let open = [pr(14, 'bob', 'DIRTY', '', 300), pr(12, 'alice', 'CLEAN', 'APPROVED', 3 * 1440), pr(15, 'me', 'DIRTY', '', 60),
+    pr(16, 'carol', 'CLEAN', 'REVIEW_REQUIRED', 60), pr(17, 'dan', 'BLOCKED', 'APPROVED', 60)];
+  const reads = { ...STUB, othersPrs: () => open };
+  const items = () => N.collect({ word: 'oth1156', reads }).items.filter((i) => i.kind === 'others-prs');
+  const s = items();
+  t('DS-1156 AC1/AC2 one item lists the approved-and-clean and the conflicting PR, each with its age, and no other', s.map((i) => i.need).join(' | '),
+    'other people\'s PRs in acme/oth1156 that are ready or stuck, for you to see (desk does not merge, push to or rebase them): #12 by alice, approved and clean, open 3 days; #14 by bob, in conflict with its base, open 5 hours');
+  t('DS-1156 it offers done and not-now, and silence leaves them', `${s[0]?.actions.map((a) => a[0]).join()} ${s[0]?.contract.if_silent}`, 'done,not-now desk leaves them as they are');
+  writeFileSync(GH_LOG, '');
+  N.needsCount(loadRepos(Date.now(), 'oth1156').find((r) => r.slug === 'acme__oth1156' && r.batch == null));
+  t('DS-1156 desk-q\'s count reads no gh', readFileSync(GH_LOG, 'utf8').includes('pr list'), false);
+  writeFileSync(GH_LOG, '');
+  N.collect({ word: 'oth1156', reads: { ...STUB, othersPrs: N.READS.othersPrs } });
+  t('DS-1156 listing reads the open PRs on every base', readFileSync(GH_LOG, 'utf8').includes('pr list --repo acme/oth1156 --state open --limit 200 --json number,author,createdAt,reviewDecision,mergeStateStatus'), true);
+  const done = N.record({ word: 'oth1156', ticket: 'others-prs', action: 'done', reads });
+  t('DS-1156 done records nothing', `${done.ok} ${items().length}`, 'true 1');
+  const off = N.record({ word: 'oth1156', ticket: 'others-prs', action: 'not-now', reads });
+  const later = N.collect({ word: 'oth1156', reads, now: Date.now() + 7 * 86400e3 }).items.filter((i) => i.kind === 'others-prs').length;
+  t('DS-1156 not-now holds as the PRs age', `${off.ok} ${items().length} ${later}`, 'true 0 0');
+  open = [...open, pr(18, 'erin', 'DIRTY', '', 10)];
+  t('DS-1156 a PR joining the list brings it back', items().length, 1);
+  let asked = 0;
+  world('ask');
+  N.collect({ word: 'oth1156', reads: { ...STUB, othersPrs: () => { asked++; return open; } } });
+  t('DS-1156 without §3 read-others yes, nothing is read', asked, 0);
+}
+
 // ---- #756: a base red under the batch's PRs is one item, naming the checks, the PRs held and the last merges
 {
   const hold = (checks, since, held = true) => ({ class: 'base red', head: 'h', merge_base: 'm', checks, cleared: [], since, held });
