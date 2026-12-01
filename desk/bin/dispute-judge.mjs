@@ -1,6 +1,7 @@
 // A review fix try that disputes a finding prints
 //   AUTOPILOT_DISPUTE: {"finding": "<the finding as its brief quotes it>", "reasoning": "<why it is wrong>"}
-// and the pass records each on the ticket (`disputes`, harvested with the worker's other markers). Once a
+// (a cloud session in a PR comment, commentMarkers) and the pass records each on the ticket (`disputes`,
+// harvested with the worker's other markers, or read off the PR once a cloud try pushes). Once a
 // review the pass reads still lists that finding, a judge on the other vendor from the one that raised it
 // rules on it: Codex for a Claude reviewer's finding, Claude for a Codex one. The judge reads the
 // finding, the dispute and the code at the PR's head, and has two outcomes only: `uphold` (the next fix
@@ -11,7 +12,7 @@
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { workerMarkers } from './harvest.mjs';
+import { markersIn, workerMarkers } from './harvest.mjs';
 
 export const OUTCOMES = Object.freeze(['uphold', 'escalate']);
 const FINDING_MAX = 2000;
@@ -50,6 +51,21 @@ export function markersSince(logText, since) {
     try { return Date.parse(JSON.parse(l).at) >= from; } catch { return false; }
   });
   return at < 0 ? [] : workerMarkers(lines.slice(at).join('\n'));
+}
+
+// A cloud session has no log here, so it disputes in a PR comment (cloud-worker.mjs fixAsks): the markers
+// the comments and reviews (gh pr view --json comments,reviews) posted after `since` (its fix try's
+// `sent_at`) hold, oldest first. With `opener` (cloud.opener, the login the session writes as) only its
+// own count; with none recorded, any. A body opening with an HTML marker is desk's own and holds none.
+export function commentMarkers({ comments = [], reviews = [], opener = null, since }) {
+  const from = Date.parse(since ?? '');
+  if (!Number.isFinite(from)) return [];
+  const own = opener ? String(opener).trim().toLowerCase() : null;
+  const bodies = [...(comments ?? []).map((c) => [c, c?.createdAt]), ...(reviews ?? []).map((r) => [r, r?.submittedAt])]
+    .map(([c, when]) => [c, Date.parse(when ?? '')])
+    .filter(([c, ms]) => ms > from && (!own || String(c?.author?.login ?? '').toLowerCase() === own) && !/^\s*<!--/.test(String(c?.body ?? '')))
+    .sort((x, y) => x[1] - y[1]).map(([c]) => String(c?.body ?? ''));
+  return markersIn(bodies);
 }
 
 // The disputes worker markers `markers` ([name, value] pairs) hold, for review fix try `fix`, added to

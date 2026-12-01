@@ -362,6 +362,7 @@ import {
   writeTextAtomic,
 } from './dir-lock.mjs';
 import {
+  commentMarkers,
   disputesOf,
   markersSince,
   raisedBy,
@@ -1608,34 +1609,58 @@ function recordDisputes(t, log) {
   if (t.fix?.kind !== 'review') return;
   let markers;
   try { markers = markersSince(readFileSync(log, 'utf8'), t.fix.at); } catch { return; }
-  const { disputes, added, unreadable } = disputesOf(markers, t.fix, t.disputes, PASS_AT);
+  addDisputes(t, markers, t.fix);
+}
+
+// The disputes markers `markers` hold for review fix try `fix`, added to ticket `t`'s once each.
+function addDisputes(t, markers, fix) {
+  const { disputes, added, unreadable } = disputesOf(markers, fix, t.disputes, PASS_AT);
   for (const u of unreadable) report.waiting.push(`${t.key}: unreadable AUTOPILOT_DISPUTE (${u.why}), nothing recorded: ${u.raw}`);
   if (!added.length || DRY) return;
   q('set', t.key, `disputes=${JSON.stringify(disputes)}`);
   t.disputes = disputes;
-  report.advanced.push(`${t.key}: fix try ${t.fix.try} disputed ${added.length} review finding(s); a judge rules once a review still lists ${added.length === 1 ? 'it' : 'them'}`);
+  report.advanced.push(`${t.key}: fix try ${fix.try} disputed ${added.length} review finding(s); a judge rules once a review still lists ${added.length === 1 ? 'it' : 'them'}`);
 }
 
 // The ruling on one disputed review finding (dispute-judge.mjs ruleOn), stamped with the pass's time.
-// The judge reads the ticket's own worktree, so a worktree not at the PR's head, or one this pass cannot
-// read, escalates with no judge called, as does a Codex judge config §3 codex-review does not grant.
+// The judge reads the ticket's own worktree where it is at the PR's head; otherwise (a cloud ticket, or a
+// worktree gone or moved on) a checkout detached at that head made for it (judgeCheckout) and removed
+// after. One that cannot be made escalates with no judge called, as does a Codex judge config §3
+// codex-review does not grant.
 function judgeDispute(a) {
   const t = queue().tickets[a.key] ?? {};
   let reviewer = null;
   try { reviewer = a.gate ? E.gateReviewers() : reviewRun(); } catch { /* unread: a Claude reviewer */ }
   const raised = raisedBy(reviewer ?? 'desk-review');
+  let cannot = raised !== 'codex' && E.permission('codex-review') !== 'yes' ? `config §3 codex-review is "${E.permission('codex-review')}", so no Codex judge may read the code` : null;
   const wt = t.worktree || join(WORKTREES, a.key);
   const at = runsInCloud(t) || !existsSync(wt) ? null : shOut('git', ['-C', wt, 'rev-parse', 'HEAD']);
-  const cannot = !at?.ok ? `the ticket has no local worktree to read the code at ${String(a.head).slice(0, 12)} in, so no judge was asked`
-    : at.out.trim() !== a.head ? `the ticket's worktree is at ${at.out.trim().slice(0, 12)}, not the PR's head ${String(a.head).slice(0, 12)}, so no judge was asked`
-    : raised !== 'codex' && E.permission('codex-review') !== 'yes' ? `config §3 codex-review is "${E.permission('codex-review')}", so no Codex judge may read the code`
-    : null;
+  let cwd = at?.ok && at.out.trim() === a.head ? wt : null;
+  let made = null;
+  if (!cannot && !cwd) {
+    const co = judgeCheckout(a.key, a.head, a.pr);
+    if (co.dir) cwd = made = co.dir; else cannot = co.why;
+  }
   let timeout = 600;
   try { timeout = E.codexReview().timeout ?? timeout; } catch { /* the default */ }
-  const r = ruleOn({ dispute: a.dispute, finding: a.finding, pr: a.pr, head: a.head, raised, cannot, cwd: wt, timeout, login: () => callLogin() });
+  let r;
+  try { r = ruleOn({ dispute: a.dispute, finding: a.finding, pr: a.pr, head: a.head, raised, cannot, cwd, timeout, login: () => callLogin() }); }
+  finally { if (made) dropJudgeCheckout(made); }
   out.push(`fix tries: PR #${a.pr} (${a.key}): the ${r.judge} judge's ruling on the disputed finding "${a.finding.sev}: ${String(a.finding.text).slice(0, 80)}" is ${r.outcome}${r.why ? ` (${r.why})` : ''}`);
   return { ...r, at: PASS_AT };
 }
+
+// A checkout of the main clone detached at PR #`pr`'s head `head`, for the judge on ticket `key`'s dispute
+// to read: -> { dir } or { why } it could not be made. The PR's head is fetched where it is not here.
+function judgeCheckout(key, head, pr) {
+  const dir = join(WORKTREES, `judge.${key}`);
+  const short = String(head).slice(0, 12);
+  if (existsSync(dir)) dropJudgeCheckout(dir);
+  if (!shOut('git', ['-C', MAIN, 'cat-file', '-e', `${head}^{commit}`]).ok) sh('git', ['-C', MAIN, 'fetch', '-q', 'origin', `refs/pull/${pr}/head`], { tolerant: true });
+  const add = shOut('git', ['-C', MAIN, 'worktree', 'add', '--detach', dir, head]);
+  return add.ok ? { dir } : { why: `no checkout at the PR's head ${short} could be made for the judge to read (${lastLine(add.out)}), so no judge was asked` };
+}
+const dropJudgeCheckout = (dir) => sh('git', ['-C', MAIN, 'worktree', 'remove', '--force', dir], { tolerant: true });
 
 // The value of marker `mark` printed after a worker's last park, read quietly, or null: none since that
 // park, or no log. Each caller reports one that does not read.
@@ -2286,7 +2311,11 @@ function cloudFixPr(t, c, where) {
     report.done.push(`${t.key}: PR #${f.pr} ${ended} while its ${label} was out to cloud session ${where}: done on it again`);
     return null;
   }
-  if (v.headRefOid !== f.head) return { number: v.number ?? f.pr, title: v.title, url: v.url, headRefName: v.headRefName, createdAt: v.createdAt };
+  if (v.headRefOid !== f.head) {
+    // A review try's disputes are in the session's PR comments (cloud-worker.mjs CLOUD_DISPUTE_LINE).
+    if (f.kind === 'review') addDisputes(t, commentMarkers({ comments: v.comments, reviews: v.reviews, opener: c.opener, since: f.sent_at }), f);
+    return { number: v.number ?? f.pr, title: v.title, url: v.url, headRefName: v.headRefName, createdAt: v.createdAt };
+  }
   const given = cloudFixWait(cloudEtaOf(t));
   const reply = cloudFixReply({ comments: v.comments, reviews: v.reviews, opener: c.opener, since: f.sent_at });
   const replied = reply ? `, its last reply at ${reply}` : '';

@@ -1,7 +1,7 @@
 // suite: dispute judge (a review fix try's disputed finding, ruled on by the other vendor: uphold or escalate only)
 // layer: L1
 // covers: desk/bin/dispute-judge.mjs desk/bin/fix-tries.mjs
-import { parseDispute, markersSince, disputesOf, findingOf, pendingDisputes, standingRulings, raisedBy, judgeFor, judgePrompt, readRuling, withRulings, ruleOn, callJudge, DISPUTED } from '../desk/bin/dispute-judge.mjs';
+import { parseDispute, markersSince, commentMarkers,disputesOf, findingOf, pendingDisputes, standingRulings, raisedBy, judgeFor, judgePrompt, readRuling, withRulings, ruleOn, callJudge, DISPUTED } from '../desk/bin/dispute-judge.mjs';
 import { fixBrief, fixTask, DISPUTE_LINE } from '../desk/bin/fix-tries.mjs';
 
 let fails = 0;
@@ -34,6 +34,19 @@ t('a review try\'s dispute is recorded with its try, PR and head', got.added, [d
 t('and a line that does not read is said', got.unreadable, [{ why: 'not JSON', raw: 'nope' }]);
 t('a dispute already recorded is not recorded again', disputesOf(marks, fix, got.disputes, AT).added, []);
 t('a try that is not a review fix records none', disputesOf(marks, { ...fix, kind: 'checks' }).added, []);
+
+// A cloud session disputes in a PR comment, read once its try pushes.
+const cmt = (login, createdAt, body) => ({ author: { login }, createdAt, body });
+const cloudMarks = commentMarkers({
+  comments: [cmt('bot', '2026-11-30T09:00:00Z', 'AUTOPILOT_DISPUTE: {"finding": "P1: earlier", "reasoning": "r"}'),
+    cmt('bot', '2026-11-30T10:30:00Z', 'Fixed the rest.\nAUTOPILOT_DISPUTE: {"finding": "P1: src/a.ts:12 the loop never ends", "reasoning": "it breaks at src/a.ts:15"}'),
+    cmt('someone', '2026-11-30T10:31:00Z', 'AUTOPILOT_DISPUTE: {"finding": "P1: other", "reasoning": "r"}'),
+    cmt('bot', '2026-11-30T10:32:00Z', '<!-- desk -->\nAUTOPILOT_DISPUTE: {"finding": "P1: quoted", "reasoning": "r"}')],
+  reviews: [{ author: { login: 'bot' }, submittedAt: '2026-11-30T10:20:00Z', body: 'AUTOPILOT_DISPUTE: {"finding": "P2: src/b.ts:3 x", "reasoning": "y"}' }],
+  opener: 'Bot', since: '2026-11-30T10:00:00Z' });
+t('issue-1923 AC1 a cloud try\'s disputes are its own PR comments since the send, oldest first, desk\'s own aside', cloudMarks.map(([, v]) => JSON.parse(v).finding), ['P2: src/b.ts:3 x', 'P1: src/a.ts:12 the loop never ends']);
+t('issue-1923 AC1 and they record as a local try\'s do', disputesOf(cloudMarks, { ...fix, at: undefined, sent_at: '2026-11-30T10:00:00Z' }, [], AT).added.map((d) => d.finding), ['P2: src/b.ts:3 x', 'P1: src/a.ts:12 the loop never ends']);
+t('issue-1923 AC1 with no send time none are read', commentMarkers({ comments: [cmt('bot', '2026-11-30T10:30:00Z', 'AUTOPILOT_DISPUTE: {}')], opener: 'bot' }), []);
 
 // The finding a dispute names.
 t('a dispute names the finding with its words, severity aside', findingOf('P1:  SRC/a.ts:12 the loop never ends', [finding]), finding);

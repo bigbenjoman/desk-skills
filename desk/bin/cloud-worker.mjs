@@ -608,6 +608,12 @@ export function cloudFixReply({ comments = [], reviews = [], opener = null, sinc
   return at.length ? new Date(Math.max(...at)).toISOString() : null;
 }
 
+// How a review fix try in a cloud session disputes a finding (dispute-judge.mjs): fix-tries.mjs
+// DISPUTE_LINE's marker, posted in a PR comment, since the session has no log desk reads.
+export const CLOUD_DISPUTE_LINE = 'A finding quoted here that you are sure is wrong is not changed for: dispute it instead, in a PR comment with one line per finding, each at the start of a line and outside any code fence, ' +
+  '`AUTOPILOT_DISPUTE: {"finding": "<the finding exactly as quoted above>", "reasoning": "<why it is wrong, naming the file:line you read>"}`, posted before your last push, and fix the rest. ' +
+  "A judge on another vendor's model then reads the finding, your reasoning and the code at your head. It can only uphold the finding, which the next try must then fix, or send it to the person with both sides: it never dismisses one, so never dispute a finding to save work.";
+
 // What the fix try `fix` (a ticket's `fix` record) asks of PR #`pr`, as lines, from the items
 // fix-tries.mjs fixItems reads off it for every fix brief: the findings and gaps of a review, the red
 // checks it is to fix and those it is to leave red, or the review threads and body findings.
@@ -619,6 +625,11 @@ function fixAsks(fix) {
   if (f.kind === 'review') {
     lines.push(`The review posted on its head ${String(f.head ?? '').slice(0, 12)} is not clean${f.verdict ? ` (\`${f.verdict}\`)` : ''}.`);
     list('Fix each finding it lists:', it.findings);
+    if (it.findings.length) lines.push('', CLOUD_DISPUTE_LINE);
+    if (f.upheld?.length) {
+      lines.push('', 'An earlier try disputed these findings, and a judge on another vendor\'s model read the code and upheld them, so each must be addressed in this try and may not be disputed again:', '');
+      for (const u of f.upheld) lines.push(`- ${u.finding}`, ...String(u.reasoning ?? '').split('\n').map((l) => `  > ${l}`));
+    }
     list('Close each requirement gap it lists, or, where the code should stand, say why in a PR comment:', f.gaps ?? []);
     list('Settle each of these as the review recommends:', (f.taken ?? []).map((g) => `${g.gap} Recommended: ${g.answer}`));
     list('These gaps are only the person\'s call, so they are not part of this try: change nothing for them.', f.person_gaps ?? []);
