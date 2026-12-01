@@ -188,7 +188,9 @@ ask_config; cp "$XQ" "$T/xq.json"; jq '.approved.merge = true' "$T/xq.json" > "$
 RV_CONFIG="$T/config-ask.md" rvsweep; RV_CONFIG="$T/config-ask.md" rvsweep
 check "DS-1154 AC2: with no standing grant, no light loop runs for a base no live batch owns" '! echo "$out" | grep -q "base=feat/z" && ! grep -q "^206 " "$T/merges.log"'
 cp "$T/xq.json" "$XQ"
-rvsweep; rvsweep
+# Both sweeps' lines: a head confirmed green on the sweeps above merges on the first of them.
+rvsweep; first="$out"; rvsweep; out="$first
+$out"
 check "DS-1154 AC1: a desk PR into a live batch's base merges in that batch's loop, onto that base" 'grep -qx "205 feat/x $SHA5" "$T/merges.log" && echo "$out" | grep -q "#205 MERGED (a desk PR no ticket owns)"'
 check "DS-1154 AC2: a desk PR into a base no live batch owns merges in a light loop under the standing grant" 'grep -qx "206 feat/z $SHA6" "$T/merges.log" && echo "$out" | grep -q "merge driver up: .*base=feat/z .*light loop"'
 check "DS-1154 AC2: the sweep names the bases its light loops run, and none for a live batch's base or main" 'echo "$out" | grep -q "bases no live batch owns, each run by a light loop: feat/z$" && ! echo "$out" | grep -q "base=feat/x .*light loop"'
