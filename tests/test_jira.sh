@@ -833,7 +833,6 @@ slint "$A" "$BPORT" KAN-50
 check "lint KEY: two Size fields on the issue are named, and neither is picked" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "more than one field named Size fits project KAN (customfield_10174, customfield_10208)"'
 slint "$C" "$BPORT" "$LD/clean.md" customfield_10208=M
 check "lint: a Size field row is used as it is, whatever the site holds" '[ $rc -eq 0 ] && [ "$out" = "ok: no findings" ]'
-echo "DEBUG-DS1136 rc=$rc out=$out"
 kill $SSTUB $BSTUB 2>/dev/null
 
 # Tickets read from Jira: KAN-45 is clean; KAN-46 has every advisory; KAN-47 links an unsaved
