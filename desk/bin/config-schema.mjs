@@ -114,7 +114,8 @@ export function gateReviewersOf(items) {
 const EXTRA_VALUES = { 'branch-delete': ['merged'] };
 export const permValues = (key) => ['yes', ...(EXTRA_VALUES[key] ?? []), 'ask', 'no'];
 const permWords = (key) => [...permValues(key), 'never', 'stop'];
-const permMatch = (key, v) => new RegExp(`^(${permWords(key).join('|')})\\b`, 'i').exec(String(v).trim())?.[1].toLowerCase() ?? null;
+// A §3 value's word, or null where the value holds none (a row whose value is not a permission).
+export const permMatch = (key, v) => new RegExp(`^(${permWords(key).join('|')})\\b`, 'i').exec(String(v).trim())?.[1].toLowerCase() ?? null;
 // A §3 value: one of permValues, or never or stop; anything else is a no.
 export const permValue = (key, v) => permMatch(key, v) ?? 'no';
 
