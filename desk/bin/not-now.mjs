@@ -108,17 +108,27 @@ export const migrationRecord = (at, entries) => ({ key: `migration:${at}`, clear
 // rolls out, appending without the register's lock and knowing an entry only by its question's key. So
 // no line of theirs is lost to a rewrite, each legacy line stays where an older reader finds it, and an
 // older release's later put-off is migrated by the next read that sees it.
+// A legacy line no newer than what this release already holds under its new key (a put-off, renewal or
+// lift, by its `at` or `cleared`) is left: that line has superseded it, wherever in the file it sits, and
+// a copy appended after it would otherwise win as the last line for the key.
+const when = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? t : -Infinity; };
 export function pendingMigration(parsed, at = new Date().toISOString()) {
   const lastClear = new Map();
   const done = new Set();
+  const newest = new Map();
   parsed.forEach((e, i) => {
     if (e.cleared && e.key) lastClear.set(e.key, i);
     if (e.migrated_from) done.add(legacyId(e.migrated_from, e.at));
+    if (e.key && !e.claim && !e.migrated && !e.by_key && !e.moved_to && !isLegacy(e)) {
+      const t = when(e.cleared ?? e.at);
+      if (t > (newest.get(e.key) ?? -Infinity)) newest.set(e.key, t);
+    }
   });
   const add = [];
   for (const [i, e] of parsed.entries()) {
     if (!isLegacy(e) || (lastClear.get(e.key) ?? -1) > i || done.has(legacyId(e.key, e.at))) continue;
     const parts = legacyParts(e);
+    if (newest.has(entryKey(parts)) && when(e.at) <= newest.get(entryKey(parts))) continue;
     const from = Number.isFinite(Date.parse(e.at)) ? e.at : at;
     add.push({ ...e, key: entryKey(parts), ...parts, deadline: deadlineOf(from), migrated_from: e.key });
   }
@@ -294,19 +304,35 @@ export function addPutOff(entry, dir = stateDir()) {
 }
 
 // `of` is what lookup takes: a ticket, cause and subject, or a park's ticket and question.
-// An entry migrated from a legacy line is cleared under its old key too, in the same write, so an older
-// release, which finds the put-off by that key, asks it again as well. That line names the key it was
-// written for (`by_key`), so this release clears nothing else with it: another ticket's put-off migrated
-// from the same question stays put off here, though an older release, keying by the words alone, asks
-// both again.
+// The old question keys an older release may still hold the put-off `key` under: the `migrated_from` of
+// any line under the key, and the key of every legacy line that maps to it, so a put-off renewed since its
+// migration (a line with no `migrated_from`) still has its old key.
+function oldKeysOf(parsed, key) {
+  const out = new Set();
+  for (const e of parsed) {
+    if (e.key === key && e.migrated_from) out.add(e.migrated_from);
+    if (e.key && (isLegacy(e) || e.moved_to) && entryKey(legacyParts(e)) === key) out.add(e.key);
+  }
+  return [...out];
+}
+
+// `of` is what lookup takes: a ticket, cause and subject, or a park's ticket and question.
+// A put-off an older release may hold under a question's old key (oldKeysOf) is cleared under each such
+// key too, in the same write, so an older release, which finds the put-off by that key, asks it again as
+// well. Each of those lines names the key it was written for (`by_key`), so this release clears nothing
+// else with it: another ticket's put-off migrated from the same question stays put off here, though an
+// older release, keying by the words alone, asks both again.
 export function clearPutOff(of, dir = stateDir(), at = new Date().toISOString()) {
   const key = entryKey(of);
   const reg = readRegister(dir);
   if (!reg.ok) return { ok: false, why: reg.why };
-  const entry = reg.entries.get(key);
-  if (!entry) return { ok: false, why: 'that question is not in the register' };
-  const lines = [{ key, cleared: at }, ...(entry.migrated_from ? [{ key: entry.migrated_from, cleared: at, by_key: key }] : [])];
-  locked(dir, () => appendFileSync(notNowPath(dir), lines.map((l) => `${JSON.stringify(l)}\n`).join('')));
+  if (!reg.entries.get(key)) return { ok: false, why: 'that question is not in the register' };
+  locked(dir, () => {
+    const p = parseRegister(readFileSync(notNowPath(dir), 'utf8'), notNowPath(dir));
+    const old = p.ok ? oldKeysOf(p.parsed, key) : [];
+    const lines = [{ key, cleared: at }, ...old.map((k) => ({ key: k, cleared: at, by_key: key }))];
+    appendFileSync(notNowPath(dir), lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
+  });
   return { ok: true, key };
 }
 

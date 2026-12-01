@@ -209,6 +209,46 @@ t('clearing what is not there is refused', clearPutOff({ ticket: 'V-7', question
   t('DS-1110 T1 the lift migrates nothing again', r.migrated, 0);
   rmSync(d, { recursive: true, force: true });
 }
+// DS-1110 round 5 C1: this release renews a put-off, then an older release appends a legacy line for the
+// same question with an older date (a rewrite of the line it holds). That line is not migrated over the
+// renewal; one the older release puts off later than the renewal still is.
+{
+  const d = scratch('desk-not-now-renew-then-legacy-');
+  const legacy = (question, ticket, at) => ({ key: questionKey(question), question, ticket, at, by: null, inputs: {}, hash: inputsHash({}) });
+  const L = legacy('Renewed?', 'K-1', '2026-11-20T10:00:00.000Z');
+  writeFileSync(notNowPath(d), `${JSON.stringify(L)}\n`);
+  const now = Date.parse('2026-11-30T12:00:00.000Z');
+  readRegister(d, { now });
+  addPutOff(putOffEntry({ question: 'Renewed?', ticket: 'K-1', inputs: {}, at: '2026-11-30T11:00:00.000Z' }), d);
+  appendFileSync(notNowPath(d), `${JSON.stringify({ ...L, actions: ['not-now'] })}\n`);
+  appendFileSync(notNowPath(d), `${JSON.stringify(legacy('Renewed?', 'K-1', '2026-11-19T10:00:00.000Z'))}\n`);
+  const r = readRegister(d, { now });
+  const k = entryKey({ ticket: 'K-1', question: 'Renewed?' });
+  t('DS-1110 C1 a legacy line no newer than the renewal is not migrated over it', `${r.migrated} ${r.entries.get(k)?.deadline}`, '0 2026-12-07T11:00:00.000Z');
+  appendFileSync(notNowPath(d), `${JSON.stringify(legacy('Renewed?', 'K-1', '2026-11-30T11:30:00.000Z'))}\n`);
+  const r2 = readRegister(d, { now });
+  t('DS-1110 C1 one an older release puts off after the renewal is migrated and wins', `${r2.migrated} ${r2.entries.get(k)?.deadline}`, '1 2026-12-07T11:30:00.000Z');
+  t('DS-1110 C1 this release lifts it', clearPutOff({ ticket: 'K-1', question: 'Renewed?' }, d).ok, true);
+  appendFileSync(notNowPath(d), `${JSON.stringify(legacy('Renewed?', 'K-1', '2026-11-30T11:45:00.000Z'))}\n`);
+  t('DS-1110 C1 a legacy line older than the lift does not bring it back', `${readRegister(d, { now }).migrated} ${lookup(readRegister(d, { now }), { ticket: 'K-1', question: 'Renewed?', inputs: {} }, now).status}`, '0 ask');
+  rmSync(d, { recursive: true, force: true });
+}
+// DS-1110 round 5 C2: migrate, renew, then lift. The renewal has no `migrated_from`, yet the lift still
+// clears the question's old key, so an older release asks it again too.
+{
+  const d = scratch('desk-not-now-renew-lift-');
+  const legacy = (question, ticket, at) => ({ key: questionKey(question), question, ticket, at, by: null, inputs: {}, hash: inputsHash({}) });
+  writeFileSync(notNowPath(d), `${JSON.stringify(legacy('Lift me?', 'R-1', '2026-11-25T10:00:00.000Z'))}\n`);
+  const now = Date.parse('2026-11-30T12:00:00.000Z');
+  readRegister(d, { now });
+  addPutOff(putOffEntry({ question: 'Lift me?', ticket: 'R-1', inputs: {}, at: '2026-11-30T11:00:00.000Z' }), d);
+  t('DS-1110 C2 before the lift an older reader holds the put-off', readRegisterBeforeDs1110(notNowPath(d)).entries.has(questionKey('Lift me?')), true);
+  t('DS-1110 C2 this release lifts the renewed put-off', clearPutOff({ ticket: 'R-1', question: 'Lift me?' }, d).ok, true);
+  const old = readRegisterBeforeDs1110(notNowPath(d));
+  t('DS-1110 C2 and an older reader no longer holds it', `${old.ok} ${old.entries.has(questionKey('Lift me?'))}`, 'true false');
+  t('DS-1110 C2 nor does this release', lookup(readRegister(d, { now }), { ticket: 'R-1', question: 'Lift me?', inputs: {} }, now).status, 'ask');
+  rmSync(d, { recursive: true, force: true });
+}
 // DS-1110 round 4 C4: a pass records an expiry from the entry it read. A put-off made since (a new
 // deadline) is not overwritten by that copy, and the expiry is not said.
 {
