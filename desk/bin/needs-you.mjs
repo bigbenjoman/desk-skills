@@ -3019,8 +3019,10 @@ const needsText = (i, action) => {
   const verb = action.split(' ')[0];
   return repoItem(i.t.key) ? !!i.proposal && verb === 'promote' && !i.to : NEEDS_TEXT.includes(verb);
 };
+// The ticket item `i` names: its own `ticket`, else its key, unless it is repo-level or a made-up key.
+export const itemTicket = (i) => i.ticket ?? (i.repoLevel || i.t.key.includes(':') ? null : i.t.key);
 function itemJson(i, now) {
-  const ticket = i.ticket ?? (i.repoLevel || i.t.key.includes(':') ? null : i.t.key);
+  const ticket = itemTicket(i);
   // A ticketless PR's item carries its PR as `pr`, and a promotion PR's as `promotion`: their tickets
   // are a key alone, with no result for ownPr to read.
   const pr = Number(i.pr ?? i.promotion ?? ownPr(i.t));
