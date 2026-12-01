@@ -1776,7 +1776,7 @@ out=$(intake)
 check "DS-1136 AC7: a failed triage logs the model calls it left in its calls file" 'grep -q "triage: RF-1 made 1 model call$" <<< "$out"'
 rm -f "$T/recs/RF-1.fails" "$T/recs/RF-1.calls"
 # Once X-9 is Done and no PR of it is left to land, the hold clears and RH-1 is triaged again.
-status X-9 Done done; rm -f "$T/recs/RH-1.rules.json"; rec RH-1 A
+status X-9 Done 'done'; rm -f "$T/recs/RH-1.rules.json"; rec RH-1 A
 search RH-1
 out=$(intake)
 check "DS-1136 AC5: once its blocker is done and landed, the held ticket is triaged again and admitted" '[ "$(grep -cx RH-1 "$T/triage.calls")" = $((n + 1)) ] && [ "$(qget tickets.RH-1.state)" = triaged ]'
