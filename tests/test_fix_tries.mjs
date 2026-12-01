@@ -1259,7 +1259,7 @@ t('DS-433 §4 Local review command: set, none, TODO, empty', [localReviewSet('/d
   t('DS-583 AC2 once the review tries at its head are spent, it is stuck naming the verdict step',
     gateTry(tk({ fix_tries: [r1.fix, r1.fix] }), pr([ok('tests'), gateRed(noReviewLine)]), APPROVAL)?.why,
     `no review verdict readable at its head after 2 review tries at it: its "${GATE}" check says: ${noReviewLine}`);
-  // DS-1205: the line studia-web's gate gives when the review must come from one account.
+  // The line studia-web's gate gives when the review must come from one account.
   const fromLine = 'No PullBot review from agent-pullbot at ee373afa2 yet. The Mac mini posts one by itself, or run /pullbot 3836 signed in as that account; a verdict posted from any other account does not count. This check re-runs when it lands.';
   t('DS-1205 AC1 a line saying no review from an account is at the head reads stale', staleVerdict(fromLine), true);
   const f1 = gateTry(tk(), pr([ok('tests'), gateRed(fromLine)]), APPROVAL);

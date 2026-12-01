@@ -275,7 +275,7 @@ ap 1583 "agent-pullbot|COMMENTED|2026-11-10T22:02:40Z|$SHA583|verdict"
 ap 1584 "tester|COMMENTED|2026-11-10T22:01:00Z|$SHA584"
 ap 1585 "tester|COMMENTED|2026-11-10T22:01:00Z|$SHA585"
 printf '{ %s, %s, %s }\n' "$(gate_pr 1583 "$SHA583" '🔐 Review gate' 9583 58301)" "$(gate_pr 1584 "$SHA584" '🔐 Review gate' 9584 58401)" "$(gate_pr 1585 "$SHA585" '🔐 Review gate' 9585 58501)" > "$T/prs.json"
-# DS-1205: 58501 is studia-web's line when the review must come from one account.
+# 58501 is studia-web's line when the review must come from one account.
 echo '{ "58301": "No PullBot review at d58300000 yet", "58401": "No PullBot review at d58400000 yet", "58501": "No PullBot review from agent-pullbot at d58500000 yet. The Mac mini posts one by itself, or run /pullbot 1585 signed in as that account; a verdict posted from any other account does not count. This check re-runs when it lands." }' > "$T/annotations.json"
 q init merge-verdict-step
 for k in T-583 T-584 T-585; do q add "$k" Bug A; q set "$k" "branch=fix/$k" state=done "result.pr=1${k#T-}"; done
