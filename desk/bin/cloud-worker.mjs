@@ -402,16 +402,17 @@ export function firstRunPrompt(out) {
 // starts under. `cwd` is the checkout it starts from, whose folder trust the login answers for. A start
 // that does not answer in `timeout` adds `timedOut: true`, and `waits` naming the first-run prompt its
 // captured output ends at (firstRunPrompt), when it shows one. `mode` is passed as `--permission-mode`;
-// a start refused with it is made once more without it, and one that then starts is marked
-// `modeRefused: true`. A start refused both ways returns the first refusal.
+// a start the CLI refuses with it (a non-zero exit) is made once more without it, marked
+// `modeRefused: true` unless that one is refused too, which returns the first refusal.
 //   -> parseCloudStart's result
 export function startCloud(prompt, { claude = 'claude', name = null, mode = null, platform = process.platform, timeout = 120_000, env = process.env, cwd } = {}) {
-  const got = startCloudOnce(prompt, { claude, name, mode, platform, timeout, env, cwd });
-  if (!mode || !got.error || got.timedOut) return got;
-  const again = startCloudOnce(prompt, { claude, name, mode: null, platform, timeout, env, cwd });
-  return again.error ? got : { ...again, modeRefused: true };
+  const [got, refused] = startCloudOnce(prompt, { claude, name, mode, platform, timeout, env, cwd });
+  if (!mode || !refused) return got;
+  const [again, refusedAgain] = startCloudOnce(prompt, { claude, name, mode: null, platform, timeout, env, cwd });
+  return refusedAgain ? got : { ...again, modeRefused: true };
 }
 
+// -> [parseCloudStart's result, whether the CLI refused the start: it ran and exited non-zero]
 function startCloudOnce(prompt, { claude, name, mode, platform, timeout, env, cwd }) {
   const args = platform === 'darwin' || platform.endsWith('bsd')
     ? ['-q', '/dev/null', claude, '--cloud', prompt, ...(name ? ['--name', name] : []), ...(mode ? ['--permission-mode', mode] : [])]
@@ -422,11 +423,11 @@ function startCloudOnce(prompt, { claude, name, mode, platform, timeout, env, cw
   });
   if (r.error?.code === 'ETIMEDOUT') {
     const waits = firstRunPrompt(`${r.stdout ?? ''}\n${r.stderr ?? ''}`);
-    return { error: `no answer in ${timeout / 1000}s`, timedOut: true, ...(waits ? { waits } : {}) };
+    return [{ error: `no answer in ${timeout / 1000}s`, timedOut: true, ...(waits ? { waits } : {}) }, false];
   }
-  if (r.error) return { error: r.error.message };
+  if (r.error) return [{ error: r.error.message }, false];
   const got = parseCloudStart(`${r.stdout ?? ''}\n${r.stderr ?? ''}`);
-  return got.error && r.status ? { error: `${got.error} (exit ${r.status})` } : got;
+  return got.error && r.status ? [{ error: `${got.error} (exit ${r.status})` }, true] : [got, false];
 }
 
 // The PR a cloud session opened, from `gh pr list --json number,title,url,headRefName,createdAt,state`

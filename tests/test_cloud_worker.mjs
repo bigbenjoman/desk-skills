@@ -304,6 +304,13 @@ const unmoded = startCloud(prompt, { claude: refusesMode, mode: 'auto', timeout:
 t('#1976 a start refused with the mode starts again without it, marked, whatever the refusal says', `${unmoded.session} ${unmoded.modeRefused}`, 'session_01Vy49H7Z4T3CSgAhSxsuhqj true');
 const refusedBoth = startCloud(prompt, { claude: refuses, mode: 'auto', timeout: 30_000 });
 t('#1976 a start refused without the mode too returns the first refusal, unmarked', `${refusedBoth.error?.startsWith('Error: --cloud cannot be combined with --print.')} ${refusedBoth.modeRefused}`, 'true undefined');
+const unparsed = fake('claude-unparsed', `printf x >> "${join(S, 'starts.txt')}"\necho 'Starting session...'`);
+rmSync(join(S, 'starts.txt'), { force: true });
+const once = startCloud(prompt, { claude: unparsed, mode: 'auto', timeout: 30_000 });
+t('#1976 a start that exits 0 with output it cannot read is not made again', `${!!once.error} ${readFileSync(join(S, 'starts.txt'), 'utf8')}`, 'true x');
+const modeThenTrust = fake('claude-mode-trust', `for a in "$@"; do [ "$a" = --permission-mode ] && { echo 'Error: unknown option --permission-mode' >&2; exit 1; }; done\ncat "${join(FIX, 'trust-dialog.txt')}"\nsleep 5`);
+const trustAfter = startCloud(prompt, { claude: modeThenTrust, mode: 'auto', timeout: 1_500 });
+t('#1976 a retry without the mode that times out at a first-run prompt says so', `${trustAfter.timedOut} ${trustAfter.waits} ${trustAfter.modeRefused}`, 'true trust true');
 // #1581: the session starts under the login whose env it is given, the repo's subscription's folder.
 const whose = fake('claude-whose', `printf '%s' "\${CLAUDE_CONFIG_DIR-unset}" > "${join(S, 'login.txt')}"\ncat "${join(FIX, 'created.txt')}"`);
 const loginOf = (env) => { rmSync(join(S, 'login.txt'), { force: true }); startCloud(prompt, { claude: whose, timeout: 30_000, env }); try { return readFileSync(join(S, 'login.txt'), 'utf8'); } catch { return 'not run'; } };
