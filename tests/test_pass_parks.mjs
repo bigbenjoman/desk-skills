@@ -487,6 +487,9 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
   const claimedNow = holder(13, { park: { question: 'q', since: hoursAgo(13), claim: { session: 's-1', at: hoursAgo(0) } } });
   t('DS-1161 AC1 so does a session claiming the parked one meanwhile', guard(releasedC, cur(releasedC, claimedNow)), false);
   t('DS-1161 AC1 and the parked one resuming meanwhile', guard(releasedC, cur(releasedC, { ...holder(13), state: 'running', park: null })), false);
+  const repark = { ...startHeld, park: { question: `${HELD_PREFIX}: blocked by P, A, Z` } };
+  t('DS-1161 AC1 and a person\'s hold naming another blocker meanwhile, which writes a new park', guard(repark, cur(repark)), false);
+  t('DS-1161 AC1 a release that frees its ticket leaves park null, which its guard holds for', guard({ ...releasedC, park: null }, cur(releasedC)), true);
   t('DS-1161 AC1 a merge-order release alone guards only the parked one', claimReleaseStands([], ['P'])({ key: 'B', merge_order: 'A' }, cur(later)), true);
   t('DS-1161 AC1 each release line names its ticket, so the pass says it only once its write is kept', j(old.filter((a) => a.type === 'out').map((a) => a.key)), j(['B', 'C']));
   t('DS-1161 AC1 and each release is logged', j(lines(old, 'out')), j([

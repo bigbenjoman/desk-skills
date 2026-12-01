@@ -613,12 +613,19 @@ export function decideMergeOrder(s) {
 // guard reads overlap_held and the parked tickets, none of which the release writes. Its line carries the
 // ticket's key: pass.mjs says it only once the write is made.
 //
+// A hold naming another blocker (`queue.mjs hold C Z`) leaves P in overlap_held but writes a new park,
+// and the merge keeps the person's held_by and park while the release's state=triaged still lands. So
+// the guard also reads the ticket's park: the one the release was decided on, or null, which is all a
+// release that frees the ticket (queue-writer.mjs applySet) leaves there.
+//
 // The snapshot: tickets, triage, containers, feature, releaseMs, now, dry.
-// The guard on a release freeing the parked `freed`, `offHold` of them from a start hold: each of
-// `offHold` still named in the ticket's overlap_held, and each of `freed` still parked with no session's
-// claim. -> (ticket, queue) => boolean
-export function claimReleaseStands(offHold, freed) {
+// The guard on a release freeing the parked `freed`, `offHold` of them from a start hold, decided on the
+// ticket's park `park`: each of `offHold` still named in the ticket's overlap_held, its park still
+// `park` or null, and each of `freed` still parked with no session's claim. -> (ticket, queue) => boolean
+export function claimReleaseStands(offHold, freed, park = null) {
+  const read = JSON.stringify(park ?? null);
   return (x, cur) => offHold.every((p) => keysOf(x.overlap_held).includes(p))
+    && (offHold.length === 0 || x.park == null || JSON.stringify(x.park) === read)
     && freed.every((p) => { const h = cur?.tickets?.[p]; return h?.state === 'parked' && !h.park?.claim?.session; });
 }
 export function decideClaimRelease(s) {
@@ -652,7 +659,7 @@ export function decideClaimRelease(s) {
       ...(offHold.length ? [`held_by=${by.filter((p) => !offHold.includes(p)).join('|') || 'null'}`] : []),
       `freed_from=${[...new Set([...keysOf(t.freed_from), ...freed])].join('|')}`,
     ];
-    out.push({ ...set(t.key, ...fields), when: claimReleaseStands(offHold, freed) }, { type: 'out', key: t.key, line: `file claims released: ${what}, parked past §3b's ${s.releaseMs / 3600e3} h` });
+    out.push({ ...set(t.key, ...fields), when: claimReleaseStands(offHold, freed, t.park) }, { type: 'out', key: t.key, line: `file claims released: ${what}, parked past §3b's ${s.releaseMs / 3600e3} h` });
   }
   return out;
 }
