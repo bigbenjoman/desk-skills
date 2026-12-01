@@ -256,6 +256,12 @@ How to turn what you find into rows:
   §4 Main deploys production. Say that the merge driver merges a green, clean-reviewed desk PR no
   ticket owns into the default branch only at `no`; at `yes`, or unset, it raises one needs-you item
   for each such PR and leaves the merge to the user.
+- **Dependabot merge.** Where `.github/dependabot.yml` exists, ask which Dependabot PRs the merge
+  driver may merge once green and clean-reviewed at their head, outside §4 Merge holds: `patch`,
+  `minor` (patch and minor), or `none`, the default; write the answer to §4 Dependabot merge. With no
+  Dependabot config, write `none` without asking. Say that the bump is read from the PR's title, so a
+  major bump or a grouped update is never merged, and that where §4 Main deploys production is not
+  `no` each such PR still waits on the user's one merge-or-leave tap in needs-you.
 - **Evidence workflow.** Look in the workflows for one that takes a PR's screenshots and writes them
   into its body (a `workflow_dispatch` with a `pr` input that replaces `_drag <file>_` cells, e.g.
   `pr-evidence.yml`). Where there is one, propose it for §4 Evidence workflow as `` `<file>.yml` ``;
