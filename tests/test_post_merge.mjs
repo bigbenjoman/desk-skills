@@ -214,6 +214,9 @@ t('a scan is due with no scan yet and a merge watched', postMergeDue({ state: jo
 t('a scan is not due within a day of the last', postMergeDue({ state, queue, now: NOW + 26 * H }), false);
 t('a scan is due a day after the last', postMergeDue({ state, queue, now: NOW + 50 * H }), true);
 t('a scan is not due once every merge is past the watch', postMergeDue({ state, queue, now: mergedA + 17 * 24 * H }), false);
+const childQ = (promotion) => ({ base: 'epic/x', ...(promotion ? { promotion } : {}), tickets: { 'T-C': { key: 'T-C', state: 'done', merged_at: iso(mergedA), result: { pr: 3 } } } });
+t('DS-1166: a batch child promoted late is watched from its promotion', postMergeDue({ state: join(tmp, 'state8c'), queue: childQ({ pr: 50, merged_at: iso(mergedA + 16 * 24 * H) }), now: mergedA + 20 * 24 * H }), true);
+t('DS-1166: and an unpromoted one past its merge\'s watch is not', postMergeDue({ state: join(tmp, 'state8d'), queue: childQ(null), now: mergedA + 20 * 24 * H }), false);
 
 // A merged ticket is archived within a pass of its merge (queue-store.mjs archiveDone): it is still watched.
 const { attachArchive, archiveDone } = await import('../desk/bin/queue-store.mjs');

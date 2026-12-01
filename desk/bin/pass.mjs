@@ -7491,13 +7491,18 @@ for (const t of Object.values(queue().tickets)) {
   report.advanced.push(`${t.key} follow-on for after PR #${pr} merges → ticket comment`);
 }
 
-// A ticket's status read, and a move by transition id or target state name, for the steps that move one.
+// A ticket's status read, its transitions with the state each leads to, and a move by transition id or
+// name, for the steps that move one.
 const JIRA_STATUS_HANDLERS = {
   status: (a) => {
     const r = shOut('desk-jira', ['get', a.key, '--json']);
     let status = null;
     try { status = JSON.parse(r.out)?.fields?.status?.name ?? null; } catch { /* unread */ }
     return { ok: r.ok, status, out: lastLine(r.out) };
+  },
+  transitions: (a) => {
+    const r = shOut('desk-jira', ['transitions', a.key]);
+    return { ok: r.ok, out: lastLine(r.out), list: r.ok ? r.out.split('\n').map((l) => l.split('\t')).filter((c) => c.length >= 3).map((c) => ({ id: c[0], to: c[2].replace(/^-> /, '').trim() })) : [] };
   },
   transition: (a) => { const r = shOut('desk-jira', ['transition', a.key, a.id]); return { ok: r.ok, out: lastLine(r.out) }; },
 };
@@ -7517,10 +7522,6 @@ runSteps({
   handlers: {
     ...PHASE_HANDLERS, ...JIRA_STATUS_HANDLERS,
     'post-once': (a) => postOnce(a.key, a.mark, a.body),
-    transitions: (a) => {
-      const r = shOut('desk-jira', ['transitions', a.key]);
-      return { ok: r.ok, out: lastLine(r.out), list: r.ok ? r.out.split('\n').map((l) => l.split('\t')).filter((c) => c.length >= 3).map((c) => ({ id: c[0], to: c[2].replace(/^-> /, '').trim() })) : [] };
-    },
   },
   report,
 });
@@ -9149,15 +9150,15 @@ if (!DRY && readHistory(STATE) === null) {
   const built = buildHistory({ state: STATE, queue: queue(), mergedPrs: () => ghMergedPrs(GH_REPO) });
   out.push(`eta history built: ${describeHistory(built).split('\n').join('; ')}`);
 }
-// Merged PRs are watched for reverts and a red default branch, once a day (post-merge.mjs).
-if (!DRY) { const pm = postMergeWatch({ state: STATE, queue: queue(), repo: GH_REPO, branch: DEFAULT_BRANCH, cwd: MAIN }); if (pm) out.push(pm); }
+// Merged PRs are watched for reverts and a red default branch, once a day (post-merge.mjs). The repo's
+// default branch, not a named batch's base: a child is read there once its promotion has merged.
+if (!DRY) { const pm = postMergeWatch({ state: STATE, queue: queue(), repo: GH_REPO, branch: REPO_DEFAULT, cwd: MAIN }); if (pm) out.push(pm); }
 // The Done move the merge driver held, once the merge reached the default branch or production
 // (pass/done-when.mjs decideDoneWhen).
 runSteps({
   name: 'done when',
   snapshot: () => {
     const qq = queue();
-    const trunk = E.configValue('default-branch') || DEFAULT_BRANCH;
     let records = null;
     const ships = (t) => shipTimes(records ??= readPostMerge(STATE), t.key, mergedPr(t));
     // Read wrong, a production hold could be moved at its merge, so an unread row moves nothing.
@@ -9168,12 +9169,22 @@ runSteps({
       tracker: new Set(Object.keys(qq.tickets).filter((k) => { const kind = E.ticketKind(k); return onJira && kind.ok && kind.kind === 'tracker'; })),
       close: E.permission('jira-close-own-merged'), closeRow: E.permissionKey('jira-close-own-merged'),
       done: String(E.configValue('done-state') ?? '').trim(),
-      child: !!qq.base && qq.base !== trunk, landed: (t) => promotionPr(qq, t), ships,
+      // The promotion after the merge of its current PR, not its first: a reworked child waits for its own.
+      child: !!qq.base && qq.base !== REPO_DEFAULT, landed: (t) => promotionPr(qq, { merged_at: t.merge?.at ?? t.pr_status?.merged_at ?? t.merged_at }), ships,
     };
   },
   decide: decideDoneWhen,
   handlers: {
     ...PHASE_HANDLERS, ...JIRA_STATUS_HANDLERS,
+    // Every author's open PRs on any base whose branch or title names the key, as the merge driver lists them.
+    'open-prs': (a) => {
+      const r = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'open', '--limit', '200', '--json', 'number,title,headRefName']);
+      let list = null;
+      try { list = JSON.parse(r.out); } catch { /* unread */ }
+      if (!r.ok || !Array.isArray(list) || list.length >= 200) return { ok: false, out: r.ok ? 'the list was not read whole' : lastLine(r.out) };
+      const re = new RegExp(keyPattern(a.key), 'i');
+      return { ok: true, open: list.filter((p) => Number(p.number) !== Number(a.pr) && (re.test(p.headRefName ?? '') || re.test(p.title ?? ''))).map((p) => p.number) };
+    },
     'linked-issues': (a) => {
       const r = shOut('node', [join(BIN, 'linked-issues.mjs'), a.key, '--repo', GH_REPO]);
       for (const l of r.out.split('\n').filter(Boolean)) out.push(`${a.key} ${l}`);

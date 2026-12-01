@@ -239,7 +239,9 @@ printf '%s\n' "\$*" >> "$T/jira-close.log"
 f="$T/jira-status/\$2"
 case "\$1" in
   get) st="In Progress"; [ -f "\$f" ] && st="\$(cat "\$f")"; jq -n --arg s "\$st" '{fields: {status: {name: \$s}}}' ;;
-  transition) printf '%s' "\$3" > "\$f"; echo "\$2 -> \$3" ;;
+  transitions) [ -f "$T/jira-transitions" ] || exit 1; cat "$T/jira-transitions" ;;
+  transition) to="\$3"; [ -f "$T/jira-transitions" ] && to="\$(awk -F'\t' -v w="\$3" '\$1 == w { sub(/^-> /, "", \$3); print \$3 }' "$T/jira-transitions")"; to="\${to:-\$3}"
+    printf '%s' "\$to" > "\$f"; echo "\$2 -> \$to" ;;
   api) k="\${2#api/2/issue/}"
     case "\$k" in
       *'?fields=status') k="\${k%%\?*}"; st="In Progress"; [ -f "$T/jira-status/\$k" ] && st="\$(cat "$T/jira-status/\$k")"

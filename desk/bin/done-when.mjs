@@ -9,8 +9,6 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { shipTargets } from './ship-times.mjs';
 
-export const DONE_WHEN = Object.freeze(['merge', 'production']);
-
 // The mode `value(id)` (a config reader) gives.
 export function doneWhen(value) {
   const row = String(value('done-when') ?? '').trim().replace(/^`|`$/g, '').toLowerCase();

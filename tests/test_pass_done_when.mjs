@@ -20,12 +20,14 @@ const snap = (tickets, fields = {}) => {
   };
 };
 // The runner with a fake Jira: statuses by key, a transition sets one (or is refused).
-function drive(s, { status = {}, refuse = false } = {}) {
+function drive(s, { status = {}, refuse = false, open = [], openUnread = false, transitions = [] } = {}) {
   const st = { ...status };
   const handlers = {
     set: () => {}, report: () => {}, 'linked-issues': () => {},
+    'open-prs': () => (openUnread ? { ok: false, out: 'HTTP 502' } : { ok: true, open }),
     status: (a) => ({ ok: true, status: st[a.key] ?? 'In Review' }),
-    transition: (a) => { if (refuse) return { ok: false, out: 'no such transition' }; st[a.key] = a.id; return { ok: true }; },
+    transitions: () => ({ ok: true, list: transitions }),
+    transition: (a) => { if (refuse) return { ok: false, out: 'no such transition' }; st[a.key] = transitions.find((x) => x.id === a.id)?.to ?? a.id; return { ok: true }; },
   };
   const report = { failed: [] };
   const actions = runSteps({ name: 'done when', snapshot: () => s, decide: decideDoneWhen, handlers, report });
@@ -68,6 +70,10 @@ const lines = (as, list) => as.filter((a) => a.type === 'report' && a.list === l
   const old = drive(snap([ticket('T-4', { merged_at: '2026-11-10T10:00:00Z' })]));
   t('DS-1166: a production hold past the watch with no evidence goes to the person once', [sets(old.actions), moves(old.actions)], [['T-4 done_when=expired'], []]);
   t('DS-1166: naming the command', lines(old.actions, 'waiting')[0]?.includes('desk-jira transition T-4 "Done"'), true);
+  const lateChild = drive(snap([ticket('T-11', { merged_at: '2026-11-01T10:00:00Z' })], { child: true, landed: () => ({ pr: 901, merged_at: '2026-11-30T09:00:00Z' }) }));
+  t('DS-1166: a child promoted late is still in its watch, counted from the promotion', [sets(lateChild.actions), moves(lateChild.actions)], [[], []]);
+  const staleChild = drive(snap([ticket('T-12', { merged_at: '2026-11-01T10:00:00Z' })], { child: true, landed: () => ({ pr: 902, merged_at: '2026-11-10T09:00:00Z' }) }));
+  t('DS-1166: a child whose promotion is past the watch goes to the person, naming the promotion', [sets(staleChild.actions), lines(staleChild.actions, 'waiting')[0]?.includes('promotion PR #902')], [['T-12 done_when=expired'], true]);
   const ask = drive(snap([ticket('T-5')], { close: 'ask', records: [shipped('T-5')] }));
   t('DS-1166: with jira-close-own-merged not yes, nothing moves and the person is asked once', [sets(ask.actions), moves(ask.actions)], [['T-5 done_when=asked'], []]);
   const refused = drive(snap([ticket('T-6')], { records: [shipped('T-6')] }), { refuse: true });
@@ -80,6 +86,12 @@ const lines = (as, list) => as.filter((a) => a.type === 'report' && a.list === l
   t('DS-1166: a ticket the tracker does not hold drops its hold', sets(notJira.actions), ['T-9 done_when=none']);
   const dry = drive(snap([ticket('T-10')], { dry: true, records: [shipped('T-10')] }));
   t('DS-1166: a dry run moves nothing', [moves(dry.actions), sets(dry.actions)], [[], []]);
+  const another = drive(snap([ticket('T-13')], { records: [shipped('T-13')] }), { open: [744] });
+  t('DS-1166: another PR open on the key holds the move, as at the merge', [moves(another.actions), sets(another.actions)], [[], []]);
+  const unlisted = drive(snap([ticket('T-14')], { records: [shipped('T-14')] }), { openUnread: true });
+  t('DS-1166: open PRs that cannot be listed hold it too, said and tried next pass', [moves(unlisted.actions), lines(unlisted.actions, 'failed').length], [[], 1]);
+  const byId = drive(snap([ticket('T-15')], { records: [shipped('T-15')] }), { transitions: [{ id: '21', to: 'In Review' }, { id: '31', to: 'Done' }] });
+  t('DS-1166: the move goes by the transition that leads to Done state', [moves(byId.actions), byId.st['T-15']], [['T-15 31'], 'Done']);
 }
 
 // The row: production only where §4 Production is set, otherwise merge.

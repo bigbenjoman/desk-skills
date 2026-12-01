@@ -3,9 +3,11 @@
 // the default branch (a batch child's promotion PR has merged), and, with §4 Done when at production
 // (done-when.mjs), once the post-merge watch has recorded it live on production from a deployment record
 // (ship-times.mjs shipTimes prod_at). A merge reachable from production with no deployment record is not
-// evidence. Read back after; a failed read or move is tried again next pass. One the watch stopped
-// reading (WATCH_DAYS after its merge) with no production time is put to the person once
-// (done_when=expired), as is one whose row is not yes (done_when=asked). A generator run by runSteps.
+// evidence. As at the merge, it waits while another PR on the key is open, by anyone. The move goes by
+// the transition that leads to Done state, read back after; a failed read or move is tried again next
+// pass. One the watch stopped reading (WATCH_DAYS after the merge that put it on the default branch) with
+// no production time is put to the person once (done_when=expired), as is one whose row is not yes
+// (done_when=asked). A generator run by runSteps.
 //
 // The snapshot:
 //   tickets      the queue's live tickets, by key
@@ -19,8 +21,10 @@
 //   dry, now     a dry run; the time, as an ISO string
 //
 // Actions, beside set and report, with what their handlers give back:
+//   { type: 'open-prs', key, pr }          → { ok, open: [<n>], out }: PRs on the key still open, pr left out
 //   { type: 'status', key }                → { ok, status, out }
-//   { type: 'transition', key, id }        → { ok, out }: id is the target state's name
+//   { type: 'transitions', key }           → { ok, list: [{ id, to }], out }
+//   { type: 'transition', key, id }        → { ok, out }: a transition's id, else the target state's name
 //   { type: 'linked-issues', key }         → nothing: the GitHub issues its web links name are closed
 import { set, say, waitOn } from './shared.mjs';
 import { isNone } from '../desk-env.mjs';
@@ -36,26 +40,35 @@ export function* decideDoneWhen(s) {
     // Requeued since: its next merge holds it again.
     const pr = mergedPr(t);
     if (t.state !== 'done' || !pr) continue;
-    if (s.child && !s.landed(t)) continue;
+    const landed = s.child ? s.landed(t) : null;
+    if (s.child && !landed) continue;
     const prod = s.mode === 'production' ? s.ships(t) : null;
     if (prod && !prod.prod_at) {
-      if (Date.parse(s.now) - Date.parse(t.merged_at) > (WATCH_DAYS + 1) * DAY_MS) {
+      // A child's watch runs from its promotion, the merge that put it on the default branch.
+      if (Date.parse(s.now) - Date.parse(landed?.merged_at ?? t.merged_at) > (WATCH_DAYS + 1) * DAY_MS) {
         yield set(t.key, 'done_when=expired');
-        yield waitOn(t.key, 'step', `${t.key}: PR #${pr} merged over ${WATCH_DAYS} days ago and no deployment record shows it live on production, so it is not moved to ${s.done} (config §4 Done when is production): once it is live, move it with desk-jira transition ${t.key} "${s.done}"`);
+        yield waitOn(t.key, 'step', `${t.key}: ${landed ? `promotion PR #${landed.pr}` : `PR #${pr}`} merged over ${WATCH_DAYS} days ago and no deployment record shows it live on production, so it is not moved to ${s.done} (config §4 Done when is production): once it is live, move it with desk-jira transition ${t.key} "${s.done}"`);
       }
       continue;
     }
-    const why = prod ? `live on production (${prod.prod_url})` : s.child ? `on the default branch by promotion PR #${s.landed(t).pr}` : 'merged';
+    const why = prod ? `live on production (${prod.prod_url})` : s.child ? `on the default branch by promotion PR #${landed.pr}` : 'merged';
     if (s.dry) { yield say(t.key, 'advanced', `${t.key} done when (dry run): would move it to ${s.done}, PR #${pr} is ${why}`); continue; }
     if (s.close !== 'yes') {
       yield set(t.key, 'done_when=asked');
       yield waitOn(t.key, 'grant', `${t.key}: PR #${pr} is ${why}, but config §3 ${s.closeRow} is "${s.close}": move it with desk-jira transition ${t.key} "${s.done}"`);
       continue;
     }
+    const open = yield { type: 'open-prs', key: t.key, pr };
+    if (!open?.ok) { yield say(t.key, 'failed', `${t.key}: not moved to ${s.done}, its open PRs could not be listed (${open?.out}): tried again next pass`); continue; }
+    // Its last PR's merge closes it, as the merge driver's does.
+    if (open.open?.length) continue;
     const st = yield { type: 'status', key: t.key };
     if (!st?.ok || !st.status) { yield say(t.key, 'failed', `${t.key}: not moved to ${s.done}, its status could not be read (${st?.out}): tried again next pass`); continue; }
     if (!same(st.status, s.done)) {
-      const r = yield { type: 'transition', key: t.key, id: s.done };
+      // By the transition that leads to Done state, where exactly one does; else by its name.
+      const ts = yield { type: 'transitions', key: t.key };
+      const to = (ts?.list ?? []).filter((x) => same(x.to, s.done));
+      const r = yield { type: 'transition', key: t.key, id: to.length === 1 ? to[0].id : s.done };
       const back = r?.ok ? yield { type: 'status', key: t.key } : null;
       if (!back?.ok || !same(back.status, s.done)) {
         yield say(t.key, 'failed', `${t.key}: not moved to ${s.done}, ${r?.ok ? `it reads ${back?.status ?? 'unreadable'} after the move` : `the move was refused (${r?.out})`}: tried again next pass`);

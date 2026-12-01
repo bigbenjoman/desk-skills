@@ -142,6 +142,16 @@ check "DS-1166: Done when at production with no §4 Production to read a deploym
 dcase 165 T-65 "$SHA65" feat/epics
 dloop "$T/config-merge.md" T-65; dloop "$T/config-merge.md" T-65
 check "DS-1166 AC5: a child merged into its epic's base is not moved to Done before the promotion" 'grep -qx "165 feat/epics $SHA65" "$T/merges.log" && ! grep -q "^transition T-65" "$T/jira-close.log" && [ "$(qf T-65 .done_when)" = due ] && echo "$out" | grep -q "#165 T-65 not moved to Done: it merged into feat/epics, so it is Done once the promotion PR takes it to the default branch"'
+# A workflow whose actions are not named after the states they lead to: each move goes by its transition's id.
+printf '21\tSend for review\t-> In Review\n31\tClose it\t-> Done\n' > "$T/jira-transitions"
+SHA66=c666666666666666666666666666666666666666; SHA67=c677777777777777777777777777777777777777
+dcase 166 T-66 "$SHA66" main
+dloop "$T/config-merge.md" T-66; dloop "$T/config-merge.md" T-66
+check "DS-1166: the Done move goes by the transition that leads to Done state, not a transition named Done" 'grep -qx "transition T-66 31" "$T/jira-close.log" && [ "$(cat "$T/jira-status/T-66")" = Done ] && echo "$out" | grep -q "#166 T-66 moved to Done (read back"'
+dcase 167 T-67 "$SHA67" main
+dloop "$T/config-prod.md" T-67; dloop "$T/config-prod.md" T-67
+check "DS-1166: and so does the Review move" 'grep -qx "transition T-67 21" "$T/jira-close.log" && [ "$(cat "$T/jira-status/T-67")" = "In Review" ]'
+rm -f "$T/jira-transitions"
 
 # ---- #1709: with Tracker none, a merged issue-<n> ticket's issue closes where its keyword did not ----
 awk '{ print } /^\| `pr-ready`/ { print "| `gh-issue-close` | Close a merged ticket issue | `yes` | `yes` |" }' "$T/config.md" > "$T/config-issue.md"
