@@ -16,6 +16,7 @@
 //
 // The page and its state live in ~/.desk-autopilot/digest/ (DESK_DIGEST_DIR overrides). Exits 0 once
 // recorded, 11 (show the person) on anything it refuses: EXIT in batch-state.mjs.
+import { ANSWER_VIA_ENV } from './accept-gaps.mjs';
 import {
   ASK_LEDGER_ENV,
   askId,
@@ -765,7 +766,8 @@ const who = () => {
 // Records an answer through the named repo's answer.mjs, as an answer given there would be. The page
 // lists a ticket once, its triage unknowns joined into one item, so the answer settles all of them.
 // `decision` marks it as the person's ruling (answer.mjs --decision) where it answers no open question.
-export function answer({ slug, ticket, text, decision = false, dir = digestDir(), list = repos(), bin = E.runBin(), now = new Date() }) {
+// `via` names the script it comes through (needs-you), which answer.mjs reads (accept-gaps.mjs ANSWER_VIA_ENV).
+export function answer({ slug, ticket, text, decision = false, via = null, dir = digestDir(), list = repos(), bin = E.runBin(), now = new Date() }) {
   const r = batchFor(list, slug, ticket);
   if (!r) return { ok: false, why: `no repo ${slug} in the digest (it has no queue and no decision log)` };
   const question = openQuestions(r).find((q) => q.ticket === ticket);
@@ -775,7 +777,7 @@ export function answer({ slug, ticket, text, decision = false, dir = digestDir()
   let out;
   try {
     out = execFileSync('node', [join(bin, 'answer.mjs'), ticket, '--all', ...(decision ? ['--decision'] : []), text], {
-      encoding: 'utf8', env: { ...process.env, DESK_AUTOPILOT_STATE: r.state, DESK_QUEUE: r.queue, [ASK_LEDGER_ENV]: ledgerOnIn(slug) ? 'on' : 'off', ...(existsSync(config) ? { DESK_CONFIG: config } : {}) }, stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8', env: { ...process.env, DESK_AUTOPILOT_STATE: r.state, DESK_QUEUE: r.queue, [ASK_LEDGER_ENV]: ledgerOnIn(slug) ? 'on' : 'off', ...(via ? { [ANSWER_VIA_ENV]: via } : {}), ...(existsSync(config) ? { DESK_CONFIG: config } : {}) }, stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (e) { return { ok: false, why: `answer.mjs refused: ${`${e.stdout ?? ''}${e.stderr ?? ''}`.trim()}` }; }
   // A "not now" is not settled: the register hides it, and ask-again must be able to bring it back.
