@@ -37,7 +37,7 @@
 // §4 Check builds check (ctx.build), it goes the draft's way instead (buildStep): built once nothing a
 // worker fixes is red or no try is left, synced by a fix worker when its build failed behind the base.
 import { readFileSync, realpathSync } from 'node:fs';
-import { basename, join, sep } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { evaluateGate, stateFailing, approvalFiles, staleVerdict, stepFailed, latestPerCheck, externalPassed, loginIn, PENDING_LIMIT_MS, FAILED } from './gate.mjs';
 import { baseSplit, runnerOrResource } from './failure-class.mjs';
@@ -49,6 +49,7 @@ import { GRANTED, acceptOnly, acceptanceOn, acceptedAnswer, evidenceIn, grantCom
 import { parseVerdict as markerOf, COUNTS } from '../templates/scripts/desk/review-gate.mjs';
 import { statesPhrase, leftOver } from './review-plain.mjs';
 import { pairs } from './desk-env.mjs';
+import { readRefusal, workerReads } from './desk-lines.mjs';
 
 export const FIX_TRIES_MAX = 2;
 // merge-driver.sh's own cap and gap: reruns per check per head, and the seconds between them.
@@ -1301,11 +1302,17 @@ export function fixTarget(t) {
 }
 
 // The real path of `p` where --verify may read it: inside the worktree `root` once symlinks resolve, and
-// not a dotenv file, which the worker's settings deny it (worker-settings.mjs envDeny). Throws ENOENT for
-// a missing file, EOUTSIDE otherwise.
-export function worktreeFile(root, p) {
+// not one a worker's reading tools are refused, judged by the same check as `desk-env lines`
+// (desk-lines.mjs readRefusal): no env file, by its dotenv name or as a §4 Env files path the worker's
+// settings deny it (worker-settings.mjs envDeny), and nothing in the credentials directory. `reads`
+// defaults to the worker's own (workerReads); a worker whose sidecar cannot be read reads nothing.
+// Throws ENOENT for a missing file, EOUTSIDE otherwise.
+export function worktreeFile(root, p, reads) {
   const real = realpathSync(p), base = realpathSync(root);
-  if ((real !== base && !real.startsWith(`${base}${sep}`)) || /^\.env/.test(basename(real))) throw Object.assign(new Error('not a worktree file --verify may read'), { code: 'EOUTSIDE' });
+  const refuse = () => Object.assign(new Error('not a worktree file --verify may read'), { code: 'EOUTSIDE' });
+  let r = reads;
+  if (r === undefined) { try { r = workerReads(); } catch { throw refuse(); } }
+  if (readRefusal(real, { creds: r?.creds ?? null, dirs: [base], envFiles: r?.envFiles ?? [] })) throw refuse();
   return real;
 }
 // A target's saved checks, settled in the worktree `cwd` before any model review: a finding whose check

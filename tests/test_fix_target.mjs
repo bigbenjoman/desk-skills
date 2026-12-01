@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { render, VerdictError } from '../skills/desk-review/bin/verdict.mjs';
-import { reviewChecks, withChecks, checkKind, reviewFix, reviewTry, fixTarget, verifyTarget, regressionsBrief, fixBrief, fixTask, triesMade, draftChecksFix, FIX_TRIES_MAX } from '../desk/bin/fix-tries.mjs';
+import { reviewChecks, withChecks, checkKind, reviewFix, reviewTry, fixTarget, verifyTarget, worktreeFile, regressionsBrief, fixBrief, fixTask, triesMade, draftChecksFix, FIX_TRIES_MAX } from '../desk/bin/fix-tries.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { undraftCall } from '../desk/bin/undraft.mjs';
 import { scratch } from './scratch.mjs';
@@ -121,6 +121,16 @@ const c2 = cli(join(outside, 'secret.json'));
 t('DS-1133 --verify refuses a target outside its worktree, quoting none of it', `${c2.status} ${c2.stderr.includes('sk_live')}`, '2 false');
 writeFileSync(join(dir, '.env.local'), 'KEY=abc');
 t('DS-1133 --verify never reads a dotenv file, even in its worktree', verifyTarget({ findings: [{ sev: 'P1', text: 'x:1', check: { file: '.env.local', absent: 'abc' } }] }, { cwd: dir }).semantic.length, 1);
+writeFileSync(join(dir, 'secrets.local'), 'KEY=abc');
+const envRefused = (reads) => { try { worktreeFile(dir, join(dir, 'secrets.local'), reads); return false; } catch (e) { return e.code === 'EOUTSIDE'; } };
+t('DS-1133 --verify refuses a §4 Env files path whose name is not a dotenv one, as desk-env lines does', envRefused({ dirs: [dir], creds: null, envFiles: [join(dir, 'secrets.local')] }), true);
+t('DS-1133 and reads it where it is no env file', envRefused({ dirs: [dir], creds: null, envFiles: [] }), false);
+t('DS-1133 --verify reads nothing in a worker whose sidecar cannot be read', spawnSync(process.execPath, [join(ROOT, 'desk', 'bin', 'fix-tries.mjs'), '--verify', 'desk-fix-target.json'], { cwd: dir, encoding: 'utf8', env: { ...process.env, DESK_AUTOPILOT_WORKER: '1', DESK_WORKER_SETTINGS: join(outside, 'none.json') } }).status, 2);
+const side = join(outside, 'w.json');
+writeFileSync(join(outside, 'w.wrappers.json'), JSON.stringify({ dirs: [dir], creds: null, envFiles: [join(dir, 'secrets.local')] }));
+writeFileSync(join(dir, 'env-target.json'), JSON.stringify({ findings: [{ sev: 'P1', text: 'x:1', check: { file: 'secrets.local', absent: 'abc' } }] }));
+const c3 = spawnSync(process.execPath, [join(ROOT, 'desk', 'bin', 'fix-tries.mjs'), '--verify', 'env-target.json'], { cwd: dir, encoding: 'utf8', env: { ...process.env, DESK_AUTOPILOT_WORKER: '1', DESK_WORKER_SETTINGS: side } });
+t('DS-1133 a worker\'s --verify leaves a check on its configured env file to the model, unread', (() => { try { return JSON.parse(c3.stdout).semantic.length; } catch { return `unreadable: ${c3.stdout} ${c3.stderr}`; } })(), 1);
 t('DS-1133 nor a file outside it through a link', (() => { try { symlinkSync(join(outside, 'secret.json'), join(dir, 'link.json')); } catch { return 'no link'; } return verifyTarget({ findings: [{ sev: 'P1', text: 'x:1', check: { file: 'link.json', present: 'TOKEN' } }] }, { cwd: dir }).semantic.length; })(), 1);
 
 // ---- AC4: the fix worker pushes with no review of its own, so a red head fails before any model review
