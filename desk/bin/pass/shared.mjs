@@ -395,9 +395,12 @@ export const frontFirst = (t) => frontedStart(t) && (Number(t.front_waits) || 0)
 // loop (issue-1975). A resume or handoff takes a slot past the person-use floor that caps a new ticket's
 // (`localSlots` against the batch's `ticketSlots`); a fronted start takes one of those in its place, a
 // swap: only where the floor alone would hold it, and only while a pending resume or handoff it has not
-// already swapped with is still to read (`ahead`). The first such one the loop then reads has its
-// exemption spent and waits a pass with its worktree kept, as the pass line promised, so the floor's load
-// is never higher than without the swap.
+// already swapped with is still to read (`ahead`). A swap counts once that start took a local slot (not a
+// cloud session), and the next pending resume or handoff the loop reads has its exemption spent: it is
+// capped as a new ticket and waits a pass with its worktree kept, as the pass line promised. So every
+// start past the floor is a distinct pending resume's or handoff's, and the floor never carries more than
+// it does when every pending resume and handoff starts. Which of them the swap displaces is the first
+// one read, whether or not it would have started: the loop cannot know that before it reads it.
 //   slots(t, ahead, {ticketSlots, localSlots, attempts}) -> the slots decideSpawn reads for t
 //   priorityExempt(t)  whether a priority hold may hold t: never a resume, a handoff or a fronted start
 //   verdict(t, v)      record the loop's verdict on t: a fronted start not started is passed over
@@ -426,10 +429,11 @@ export function frontSlotLedger() {
     },
     priorityExempt: (t) => toResume(t) || toHandoff(t) || frontFirst(t),
     verdict(t, v) {
-      if (v?.type === 'start' && swapping) swaps += 1;
+      const local = v?.type === 'start' && v.how !== 'cloud' && v.how !== 'send';
+      if (local && swapping) swaps += 1;
       swapping = false;
       if (frontFirst(t) && v?.type !== 'start') passed.set(t.key, { t, why: frontHeldWhy(v) });
-      if (v?.type === 'start' && v.how !== 'cloud' && v.how !== 'send') taker = t.key;
+      if (local) taker = t.key;
     },
     settle(running) {
       if (taker == null || !running.has(taker)) { taker = null; return []; }
