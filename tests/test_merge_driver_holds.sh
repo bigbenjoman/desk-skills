@@ -171,7 +171,8 @@ rloop config-routine-live.md T-94
 check "DS-791 AC2: merge-hold-routine revoked while the driver runs, the check is not run and the PR not merged" '[ ! -e "$T/gh.midloop" ] && [ "$(merged)" = 191 ] && ! grep -q " 194 " "$T/check.ran" && echo "$out" | grep -q "#194 HELD by §4 Merge holds — its check is not run, §3 merge-hold-routine is now no"'
 # AC5: a red-main repair PR under a check hold has its check run, and merges on its pass.
 RKEY=base-red-main-20261201120000; SHA96=d966666666666666666666666666666666666666
-jq --arg s "$SHA96" '. + { "196": { head: "fix/base-red-main-20261201120000", base: "main", sha: $s, state: "open", draft: false, files: ["db/fix.sql"], checks: [["test", "SUCCESS"]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+# #194, held above only by the revoked row, would merge first under config-routine.md and take this loop's merge.
+jq --arg s "$SHA96" '."194".state = "closed" | . + { "196": { head: "fix/base-red-main-20261201120000", base: "main", sha: $s, state: "open", draft: false, files: ["db/fix.sql"], checks: [["test", "SUCCESS"]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 q add "$RKEY" Bug A; q set "$RKEY" "branch=fix/$RKEY" state=done result.pr=196
 rloop config-routine.md "$RKEY"; rloop config-routine.md "$RKEY"
 check "DS-1157 AC5: a red-main repair PR under a check hold has its check run, and merges on its pass" 'grep -q "acme/widgets 196 $SHA96" "$T/check.ran" && grep -qx "196 main $SHA96" "$T/merges.log"'
