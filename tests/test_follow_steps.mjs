@@ -92,6 +92,9 @@ t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for th
     ['check the CI checks of the merge queue run on main are green', 'check the CI run on main is green, then add PR #81 to the merge queue'],
     ["check PR #81's checks show no merge conflicts", "check PR #81's checks, then resolve the merge conflicts"],
     ["check PR #81's checks show no merge conflicts on main", "check PR #81's checks, then merge conflict fixes into main"],
+    // A read name counts only after a determiner: without one, "merge" is the verb.
+    ['check the CI checks of the merge queue run on main are green', "check PR #81's checks, then merge queue's branch into main"],
+    ["check the merge commit's CI run on main is green", "check PR #81's checks, then merge commit's changes into main"],
     // Asking for a merge in the passive is a write too, so "merged" is one wherever no timing word leads it.
     ["check PR #81's checks all passed", 'run `gh pr checks 81`, then make sure PR #81 is merged'],
     ["check PR #81's checks all passed", "check PR #81's checks all passed; PR #81 must be merged"],
