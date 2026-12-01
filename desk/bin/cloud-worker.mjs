@@ -61,10 +61,10 @@ export function placement(rec, location, { feature = null, effort = false, env =
   if (missing.length) why.push(`it needs the local service${missing.length === 1 ? '' : 's'} ${missing.join(', ')}${env ? `, which cloud environment ${env.name} does not provide (config §3b "Cloud environment")` : ''}`);
   // A record triaged before needs_services may name the browser or a service in needs_local, which the
   // environment may now provide: re-triaging it splits that out.
-  const stale = env && rec && !('needs_services' in rec) ? ` (triaged before config §3b "Cloud environment": re-run triage.sh to place it against ${env.name})` : '';
+  const stale = env && rec && !('needs_services' in rec) ? ` (triaged before config §3b "Cloud environment": re-run triage.sh --force to place it against ${env.name})` : '';
   if (typeof rec?.needs_local === 'string' && rec.needs_local.trim()) why.push(`${rec.needs_local.trim()}${stale}`);
   else if (rec?.needs_local === true) why.push('triage says it needs this computer');
-  else if (!rec || !('needs_local' in rec)) why.push('its triage record does not say whether it needs this computer (re-run triage.sh to place it)');
+  else if (!rec || !('needs_local' in rec)) why.push('its triage record does not say whether it needs this computer (re-run triage.sh --force to place it)');
   return why.length ? { where: 'local', why: why.join('; ') } : { where: 'cloud', why: null };
 }
 

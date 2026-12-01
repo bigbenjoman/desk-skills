@@ -38,6 +38,9 @@ Otherwise it prints:
 `<repo>` is `<repo>:<batch>` for an item in a named batch (an epic's feature batch): pass it to
 `record` as printed.
 
+Indented lines under an item (`  <TICKET>: <need>`) share its root: ask once, naming each
+step; `record` each. `(it does not say …)` names what an ask lacks: supply it.
+
 `<kind>` is `parked` (lane A, B or E), `session` (lane C or D), `plan-first` (a batch's lane C
 work no session claimed, past §3b "Plan-first wait before needs-you (hours)", as one item), `spine` (feature specs), `plan` (an
 epic admitted with `/desk-admit` or by intake: its drafted plan, in the file the need names, waits
@@ -60,7 +63,7 @@ Call `AskUserQuestion` with **at most four questions**, taking items in list ord
 - **question**: `<repo> <TICKET>: <what is needed>`, in one line, as worded: add no lane letter,
   config key, stage or AC number.
 - **options**: the recommendation first, labelled `(Recommended)` with its reason as the
-  description, then the other actions. With none, label none and say what would settle it. At most four options; free-text "Other" is always added.
+  description, then the other actions. With none, label none and say what would settle it. At most four options; "Other" is always added.
 - For `resume`, `answer` and `reject`, the answer text is recorded. Where the question
   offers choices ("A or B?"), make each one an option (`Resume: A (Recommended)`). Otherwise
   the user types it in "Other". A `parked` item has no `answer`: a typed answer to it is a
@@ -71,7 +74,7 @@ Call `AskUserQuestion` with **at most four questions**, taking items in list ord
 - A `move` takes the batch's name (`standing` for the standing batch). Moving a ticket to another
   batch is a `move`, never a `resume`.
 
-Ask the next round only after recording this one.
+Record each round before asking the next.
 
 ## 3. Record each answer
 
@@ -84,32 +87,32 @@ Leave `"<text>"` off for every action but `answer`, `resume`, `reject`, `overrid
 `promote`. Each prints what it records.
 
 - **`MESSAGE <name>: <text>`** on the next line: a live session runs that batch, so the ticket was
-  answered but not requeued. `SendMessage` that text to the session named `<name>`. If that name is
-  unreachable, run `ListAgents` once and send to the one row for the same batch. If none does,
-  tell the user to give the message to that repo's session themselves.
+  answered but not requeued. `SendMessage` that text to the session named `<name>`. If it is unreachable,
+  run `ListAgents` once and send to the row for the same batch; else tell the user to pass it to
+  that repo's session.
 - **`drop`**: out of its batch, its clean worktree removed (`queue.mjs drop`).
 - **`open`** (lane C or D) and **`admit`**: record nothing; show the line naming the
-  `/desk-ticket` or `/desk-admit` to run.
+  `/desk-ticket` or `/desk-admit`.
 - **`not-now`**: puts it in the not-now register; `list` and `left` hide it until its
   question, blocker or PR head changes, it gains an action, or 3 or more held tickets wait behind
   it (listed first, saying how many).
 - **`waiting`**: as `not-now`, until the PR gets an approval or its head moves.
-- **A refusal** (exit 11): show the line, and offer to answer differently or skip it.
+- **A refusal** (exit 11): show the line; offer to answer differently or skip it.
 
 Never run `queue.mjs`, `answer.mjs` or `digest.mjs` yourself, or edit a queue: `record` does.
 
 ## 4. Until nothing is left
 
-Once every listed item is asked, run `list` again (with the same repo, if one was named): ask
-only tickets not asked yet this run. Stop when none are left.
+Then run `list` again (same repo, if named) and ask only tickets not yet asked this run, until
+none are left.
 
 ## 5. End
 
-Print one line per item with what was recorded (the `record` lines, in order). Then run:
+Print the `record` lines, in order. Then run:
 
 ```bash
 node ~/.claude/desk/bin/needs-you.mjs left
 node ~/.claude/desk/bin/needs-you.mjs left <repo>
 ```
 
-Print its output last: the desk-q count still left, then how to resume each stopped repo.
+Print its output last: the count still left, and how to resume each stopped repo.

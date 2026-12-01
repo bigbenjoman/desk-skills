@@ -8,6 +8,7 @@
 import { readAsks } from './asks.mjs';
 import { START_TRIES_MAX } from './base-fix.mjs';
 import {
+  HOST_ACTION,
   badLabelText,
   bareHold,
   bareHoldText,
@@ -169,6 +170,8 @@ import {
   auditViews,
   baseFixLive,
   homeNeedsOf,
+  logFresh,
+  logWrittenAt,
   workerLive,
 } from './desk-q-audit.mjs';
 import {
@@ -225,7 +228,6 @@ import {
 } from './gate.mjs';
 import {
   STAGE_TAIL,
-  endedNormally,
   logStage,
   saidDone,
   tailText,
@@ -280,6 +282,7 @@ import {
   shortSha,
 } from './merge-log.mjs';
 import * as MS from './merge-stages.mjs';
+import { andList } from './needs-you-contract.mjs';
 import {
   followCheckText,
   itemKey,
@@ -1109,16 +1112,6 @@ const liveSessions = () => {
   if (!Array.isArray(g?.live)) return null;
   if (!sidSets.has(g)) sidSets.set(g, new Set(g.live.map((a) => a.sessionId)));
   return sidSets.get(g);
-};
-// When ticket `key`'s worker log in `stateDir` was last written, in ms, or null with no log.
-const logWrittenAt = (stateDir, key) => { try { return statSync(join(stateDir, 'logs', `${key}.log`)).mtimeMs; } catch { return null; } };
-// Whether it was written in the last FRESH_LOG_MS and has not ended: the pass leaves such a worker
-// running whatever the registry lists, and harvests one whose log ended (pass/advance.mjs, its
-// `killed` test). Read against the clock, as the registry is read live; the text only when fresh.
-const logFresh = (stateDir, key, now = Date.now()) => {
-  const at = logWrittenAt(stateDir, key);
-  if (at == null || now - at >= FRESH_LOG_MS) return false;
-  try { return !endedNormally(readFileSync(join(stateDir, 'logs', `${key}.log`), 'utf8')); } catch { return false; }
 };
 // Whether running ticket `t`'s worker has gone before a pass records it, by the audit's own test
 // (desk-q-audit.mjs workerLive). With the registry unread, a local ticket is never gone, nor is one
@@ -2301,7 +2294,7 @@ function staleReads(x, now) {
     .map((r) => ({ ...r, days: -calendarDays(r.at, now), failedToday: r.failedAt != null && r.failedAt > r.at && calendarDays(r.failedAt, now) === 0 }))
     .sort((a, b) => b.days - a.days);
 }
-export const andList = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
+export { andList };
 
 // What a row's figure leaves out, one tag: a bill that can't be read, a figure not read today, use
 // AWS credits covered, a name with no repo, CI minutes GitHub discounted in full, a Neon org on the
@@ -3750,6 +3743,9 @@ function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
     else if (h) out.push(h.grey ? greyNote(r.repo, `${what}: ${h.what} ${h.then}`) : note(`${what}: ${h.what} `, h.then));
     else if (/^memory( harm)?:/.test(why)) out.push(greyNote(r.repo, `${what}: the computer is low on memory. Nothing to do: it starts once memory frees up.`));
     else if ((bs.failed ?? 0) > 0) out.push(greyNote(r.repo, `${what}: its worker has failed to start. Nothing to do: the next pass tries again.`));
+    // The repo's §3b cap, shared by its batches (borrow.mjs repoBudget, whose line opens with the count):
+    // say so, not that "every worker" is busy. The no-lock hold (pass/eligibility.mjs) is not the cap.
+    else if (/^repo workers: \d/.test(why)) out.push(greyNote(r.repo, `${what}: this repo's worker cap was full or kept for its other batches at the last pass. Nothing to do: it starts once a slot is free.`));
     else out.push(greyNote(r.repo, `${what}: every worker it may use is busy. Nothing to do: it starts once one is free.`));
     // Its detail is the pass's own words for why it waited.
     out.at(-1).detail = clauses(why).map(tildeOf);
@@ -4969,7 +4965,11 @@ function moveOf(r, row, k, t, h, now) {
     return { text: `Needs you. ${capital(h.text)}.`, ...(h.act ? { lead: `Run, in ${r.name}:`, cmds: h.act.split(/, then /) } : {}) };
   }
   if (answeredPark(t, r.ctx)) return { text: `Moves without you: ${answeredText(r.q)}, and a worker picks it up from there.` };
-  if (readPark(t, r.ctx)) return { text: `Moves without you: a pass runs its live read ${(t.park.clears_when.reads ?? []).join(', ')} on this computer, then requeues it with what it printed.` };
+  if (readPark(t, r.ctx)) {
+    const c = t.park.clears_when;
+    const what = c.kind === HOST_ACTION ? `desk's host action ${c.handler}` : `its live read ${(c.reads ?? []).join(', ')}`;
+    return { text: `Moves without you: a pass runs ${what} on this computer, then requeues it with what it printed.` };
+  }
   if (clearsPark(t, r.ctx)) return { text: `Moves without you: ${capital(clearsText(t))}.` };
   if (slotWait(t)) return { text: `Moves without you: ${slotWaitText(t)}. Its Stage ${t.handoff_stage ?? '?'} session starts once ${slotHeldBy(t) ? 'one frees' : 'that ticket stops running'}.` };
   if (higher) return { text: `Moves without you: ${priorityWaitWords(higher)} (config §3b "Queue order: priority"). A pass starts it once ${higher} has started or left the queue.` };

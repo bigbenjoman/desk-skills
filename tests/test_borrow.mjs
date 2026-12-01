@@ -307,12 +307,12 @@ t('#1564 AC1 the machine budget counts the local workers only, not the cloud ses
 // A repo's batches share its §3b cap. A named batch of `slug` with `running` and `ready` tickets and
 // a heartbeat `beat` minutes old in its own state directory, planning its next pass in `next` minutes.
 // `cloudReady` more ready tickets that start in a cloud session.
-function batchOf(slug, name, { share = 2, running = 0, ready = 0, cloudReady = 0, beat = 1, next, last } = {}) {
+function batchOf(slug, name, { share = 2, running = 0, ready = 0, cloudReady = 0, beat = 1, next, last, baseFix } = {}) {
   const tickets = {};
   for (let i = 1; i <= running; i++) tickets[`${name}-R${i}`] = { key: `${name}-R${i}`, state: 'running' };
   for (let i = 1; i <= ready; i++) tickets[`${name}-Y${i}`] = { key: `${name}-Y${i}`, state: 'triaged', open_questions: 0 };
   for (let i = 1; i <= cloudReady; i++) tickets[`${name}-C${i}`] = { key: `${name}-C${i}`, state: 'triaged', open_questions: 0, location: 'cloud' };
-  const q = named(slug, name, JSON.stringify({ version: 1, batch: name, concurrency: share, tickets, ...(last ? { last_start: last } : {}) }));
+  const q = named(slug, name, JSON.stringify({ version: 1, batch: name, concurrency: share, tickets, ...(last ? { last_start: last } : {}), ...(baseFix ? { base_fix: baseFix } : {}) }));
   if (beat != null) {
     const dir = join(env.HOME, '.desk-autopilot', slug, 'batches', name, 'orchestrators');
     mkdirSync(dir, { recursive: true });
@@ -338,6 +338,22 @@ t('DS-308 AC3 and says so', r.line, 'repo workers: 2 of the §3b cap of 3 runnin
 x1q = batchOf('acme__a', 'X-1', { cloudReady: 2 });
 t('#1564 AC1 a batch with only cloud tickets ready keeps no local slot', repoRoom(queuePath('acme__a'), { running: 2, wanted: 1 }).room, 1);
 x1q = batchOf('acme__a', 'X-1', { ready: 2 });
+// voicepa VPL-489, 28 Nov: a batch whose every ticket waits on its base conflict fix has 0 ready tickets.
+// The waiting fix is its ready work, so the other batches keep it a slot instead of taking them all.
+fresh();
+repo('acme__a', { conc: '2 / 3', share: 2, running: 2, ready: 1 });
+batchOf('acme__a', 'X-1', { baseFix: { start: { try: 1, passes: 3, since: minsAgo(60) }, running: null } });
+r = repoRoom(queuePath('acme__a'), { running: 2, wanted: 1 });
+t('VPL-489 a waiting base fix keeps its batch a slot', r.room, 0);
+t('VPL-489 and the line says it is kept', /1 kept for batch X-1, which has 1 ready and 0 running/.test(r.line), true);
+batchOf('acme__a', 'X-1', { baseFix: { start: { try: 1 }, running: { pid: 1 } } });
+t('VPL-489 a base fix already running keeps nothing more', repoRoom(queuePath('acme__a'), { running: 1, wanted: 1 }).room, 1);
+batchOf('acme__a', 'X-1', { baseFix: { tries: [], running: null } });
+t('VPL-489 a base fix record with no start keeps nothing', repoRoom(queuePath('acme__a'), { running: 2, wanted: 1 }).room, 1);
+batchOf('acme__a', 'X-1', { baseFix: { start: { try: 1, passes: 5, failed: 3 }, running: null } });
+t('VPL-489 a base fix past its failed starts is the person\'s and keeps nothing', repoRoom(queuePath('acme__a'), { running: 2, wanted: 1 }).room, 1);
+batchOf('acme__a', 'X-1', { baseFix: { start: { try: 1, passes: 3, failed: 2 }, running: null } });
+t('VPL-489 a base fix with a failed start left still keeps its slot', repoRoom(queuePath('acme__a'), { running: 2, wanted: 1 }).room, 0);
 fresh();
 repo('acme__a', { conc: '2 / 3', share: 2, running: 1, ready: 1 });
 x1q = batchOf('acme__a', 'X-1', { running: 1, ready: 1 });

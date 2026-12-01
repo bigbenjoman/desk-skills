@@ -16,6 +16,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { uptime } from 'node:os';
 import { join, resolve } from 'node:path';
 import * as E from './desk-env.mjs';
+import { startDue } from './base-fix.mjs';
 import { batchConcurrency, describeCrash, isHeld, readJsonOrRefuse } from './batch-state.mjs';
 import { namedBatches } from './batches.mjs';
 import { whole } from './leases.mjs';
@@ -282,6 +283,12 @@ const isReady = (t, reboot) => readyToStart(t) && !isHeld(t) && !startsInCloud(t
 // a batch held by any other (a budget, a grant, its base, the test lock) cannot take the slots it claims.
 export const CAP_HOLDS = new Set(['harm', 'memory', 'machine', 'repo-cap']);
 const startsNothing = (q) => { const h = q.pass?.hold; return !!h && typeof h === 'object' && !CAP_HOLDS.has(h.cause); };
+// A base conflict or failing-check fix the pass will start (base-fix.mjs startDue) is ready work for the
+// batch like a ticket, and the one its other tickets wait behind. Without it a batch whose every ticket
+// waits on its base counts 0 ready, keeps no slot, and its fix loses each pass to the batches that do.
+// One past its failed starts is the person's and wants no slot. A batch held on its base (cause base)
+// starts nothing else, but still starts the fix that clears that hold, so the fix counts through it.
+const baseFixDue = (q) => (startDue(q.base_fix) && (!startsNothing(q) || q.pass.hold.cause === 'base') ? 1 : 0);
 
 export const batchLabel = (b) => (b == null ? 'the standing batch' : `batch ${b}`);
 
@@ -364,7 +371,7 @@ export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stat
       batch,
       live: queueLive({ slug, batch, path }, { now, stateRoot }),
       running: runningIn(q),
-      ready: startsNothing(q) ? 0 : tickets.filter(ready).length,
+      ready: (startsNothing(q) ? 0 : tickets.filter(ready).length) + baseFixDue(q),
       share: batchConcurrency(q, limits).n,
       cap: limits.cap,
       repoSide: sideOf(slug),
