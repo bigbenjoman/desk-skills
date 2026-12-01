@@ -223,7 +223,7 @@ export function* decideUndraft(snap) {
       if (ev.unread != null) { yield out(`undraft: PR #${n} (${t.key}) stays draft for now: its events, which say whether a person put it back to draft, could not be read (${ev.unread}); the next pass tries again`); continue; }
       hold = ev.hold;
     }
-    let held = null;
+    let noteWait = null;
     let rec = hold ? { call: 'held', why: hold.why, action: hold.action, sha: head ?? null, carried_from: null, pr: n }
       : { call: c.call, why: outsideRerunWait(t, c, n, head ?? null) ?? c.why ?? null, action: c.action ?? null, sha: head ?? null, carried_from: c.carried ?? null, pr: n, ...(c.unknown_since ? { unknown_since: c.unknown_since } : {}), ...(c.unknown_repair ? { unknown_repair: c.unknown_repair } : {}) };
     // Red only on a verdict state check while the reviewer check fails: no review or checks fix worker,
@@ -322,9 +322,9 @@ export function* decideUndraft(snap) {
       if (c.past && !snap.dry) yield* pastStep(t, n, c.past, false);
     }
     else if (snap.dry) yield out(`undraft (dry run): would mark PR #${n} (${t.key}) ready at ${String(head).slice(0, 12)}${carried}`);
-    else if (c.past?.queued && (held = yield* queuedPast(t, n, c.past, true))) {
-      yield out(`undraft: PR #${n} (${t.key}) stays draft for now: ${held}`);
-      rec = { ...rec, call: 'wait', why: held, action: null };
+    else if (c.past?.queued && (noteWait = yield* queuedPast(t, n, c.past, true))) {
+      yield out(`undraft: PR #${n} (${t.key}) stays draft for now: ${noteWait}`);
+      rec = { ...rec, call: 'wait', why: noteWait, action: null };
     }
     else {
       const r = yield { type: 'ready', key: t.key, pr: n };
