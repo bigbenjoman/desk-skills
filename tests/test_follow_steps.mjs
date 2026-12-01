@@ -83,6 +83,7 @@ t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for th
     ['run `gh pr checks 81`', 'run `gh pr merge 81`'],
     ['run `git log --oneline -3` on main', 'run `git merge main`'],
     ["check PR #81's checks all passed", "check PR #81's checks all passed, then complete the merge"],
+    ["check the merge commit's CI run on main is green", "check PR #81's checks all passed, then merge commit abc123 into main"],
   ];
   // A step saying when it runs ("after the merge", "post-merge") is no write.
   t('issue-1936 agent: the merge and post-merge name when, not a write',
