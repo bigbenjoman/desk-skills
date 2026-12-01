@@ -62,7 +62,7 @@ import {
   oneBuild,
   remember,
 } from './build-memo.mjs';
-import { holdOn } from './call-login.mjs';
+import { holdOn, switchOn } from './call-login.mjs';
 import {
   ADMIT_FILE,
   admitText,
@@ -2923,12 +2923,12 @@ function claudeSide(repos, now, subs) {
 const pinnedTo = (uses, l) => uses.pinned.filter((s) => s.login.dir === l.dir);
 // The Claude logins other than the default `def` that new work runs on: each one a configured repo is
 // pinned to, and the fallback while a pass here has switched new work to it (its queue's login_fallback
-// names it, the call fallback-login.mjs made, and the limit it was for has not reset). Each is a side
-// { login, name, reading, pinned, fallback }, `pinned` how many repos are pinned to it; the most first.
+// names it, the call fallback-login.mjs made, and the limit it was for resets later: call-login.mjs
+// switchOn). Each is a side { login, name, reading, pinned, fallback }, `pinned` how many repos are
+// pinned to it; the most first.
 function othersOn(repos, now, def, uses) {
   const fb = uses.fallback;
-  const live = (rec) => rec?.login === fb.name && !(rec.resets_at != null && now >= rec.resets_at * 1000);
-  const switched = !!fb && fb.dir !== def.dir && withOthers(repos).some((r) => (r.batches ?? [r]).some((b) => live(b.q?.login_fallback)));
+  const switched = !!fb && fb.dir !== def.dir && withOthers(repos).some((r) => switchOn((r.batches ?? [r]).map((b) => b.q), fb, now));
   const logins = new Map([...uses.pinned.map((s) => s.login), ...(switched ? [fb] : [])].filter((l) => l.dir !== def.dir).map((l) => [l.dir, l]));
   const dirs = stateDirs({ self: usageDir() });
   return [...logins.values()].map((l) => ({ login: l, name: loginLabel(l), reading: readUsage({ dirs, login: l, now }), pinned: pinnedTo(uses, l).length, fallback: switched && l.dir === fb.dir }))

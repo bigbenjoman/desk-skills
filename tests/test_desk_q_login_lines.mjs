@@ -238,6 +238,10 @@ repos(null, null, { login: 'spare', type: 'seven_day', resets_at: at(27, 6, 0) }
 t('issue-1842 AC2 a switch the pass recorded keeps the fallback\'s line', lines()[1], `        ${'ben@studia.io'.padEnd(W)}  ${SPARE_BARS}  │ fallback · new work runs here`);
 repos(null, null, { login: 'spare', type: 'five_hour', resets_at: at(24, 8, 0) });
 t('issue-1842 AC1 a recorded switch whose limit has reset: one line', lines().join('\n'), AC3_FB);
+// DS-1209 AC2: othersOn reads the switch as call-login.mjs switchOn does: a pacing switch, with no reset
+// time, keeps no fallback line.
+repos(null, null, { login: 'spare', type: 'pace', resets_at: null });
+t('DS-1209 AC2 a recorded pacing switch with no reset time: one line', lines().join('\n'), AC3_FB);
 subscriptions(CLAUDE);
 repos();
 
