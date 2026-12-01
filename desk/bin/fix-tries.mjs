@@ -41,7 +41,7 @@ import { askCategoryIn } from './decisions.mjs';
 import { GRANTED, acceptOnly, acceptanceOn, acceptedAnswer, evidenceIn, grantComment, nameable, personsCall, recommendedOf, spokenFor } from './accept-gaps.mjs';
 import { parseVerdict as markerOf, COUNTS } from '../templates/scripts/desk/review-gate.mjs';
 import { statesPhrase, leftOver } from './review-plain.mjs';
-import { pairs, levers } from './desk-env.mjs';
+import { pairs, levers, ticketlessLabel } from './desk-env.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 
 export const FIX_TRIES_MAX = 2;
@@ -236,6 +236,18 @@ const stateClears = (kind) => (kind === 'verdict'
   ? 'a §4 State check, which reads the review verdict at the head and not the code, so only a review of a new head turns it green'
   : kind === 'external' ? 'a §4 State check, which reads an outside reviewer\'s review at the head and not the code, so only that reviewer\'s review of a new head turns it green'
   : 'a §4 State check, which reads the PR\'s reviews or approvals and not its code, so no fix try turns it green; a person clears what it reads');
+// A red state check of no kind whose error line says the PR title lacks a ticket key (a PR-title gate
+// wanting a key or a waiver label, e.g. "No Jira key found. Add one, or apply the 'no-jira' label"): what
+// clears it, in one line, naming §4 Ticketless PR label. `label` is that row (undefined reads the config).
+// null for any other line.
+const MISSING_KEY = /\b(?:no|missing|without|must (?:contain|include|have))\b[^.\n]{0,40}\b(?:key|ticket)\b/i;
+export function missingKeyClears(line, label) {
+  if (!MISSING_KEY.test(line ?? '')) return null;
+  const l = label === undefined ? ticketlessLabel() : label;
+  return l
+    ? `a PR-title gate wanting a ticket key or a waiver label, and the PR lacks §4 Ticketless PR label ${l}: add it to the PR (§3 pr-edit), then rerun the gate`
+    : 'a PR-title gate wanting a ticket key or a waiver label, and §4 Ticketless PR label is none, so desk applies no waiver: set that row to the repo\'s waiver label (/desk-setup), or add the label to the PR by hand';
+}
 // A red §4 State check whose error lines say a read from GitHub failed (evidence.mjs readError) failed
 // on that read, not on the state it reads, so its job is re-run once at the head before the PR is
 // called stuck, through rerun.sh, whose record (r.reruns, r.rerunsOk) counts it. r: { perm (§3
@@ -755,8 +767,12 @@ export function fixCall(t, s, ctx) {
       if (!state.length || state.some((x) => x.kind)) return null;
       const read = readErrorRerun(state, s.checks, { perm: ctx.rerunPerm, reruns: ctx.reruns, rerunsOk: ctx.rerunsOk });
       if (read.call) return gate.pending.length ? null : { ...read.call, ready: true };
-      const bare = [...new Set(state.filter((x) => !read.hit.some((h) => h.name === x.name)).map((x) => `"${x.name}"`))];
-      return { call: 'stuck', why: [...read.hit.map((f) => `red on "${f.name}", ${readClears(f, read.note)}`),
+      const rest = state.filter((x) => !read.hit.some((h) => h.name === x.name));
+      // One red on a missing ticket key says so (missingKeyClears), rather than leave the PR stuck unexplained.
+      const latest = latestPerCheck(s.checks ?? []);
+      const keyed = [...new Map(rest.map((x) => [x.name, missingKeyClears(checkLines(latest.find((c) => c.name === x.name))[0], ctx.ticketlessLabel)])).entries()].filter(([, w]) => w);
+      const bare = [...new Set(rest.filter((x) => !keyed.some(([n]) => n === x.name)).map((x) => `"${x.name}"`))];
+      return { call: 'stuck', why: [...read.hit.map((f) => `red on "${f.name}", ${readClears(f, read.note)}`), ...keyed.map(([n, w]) => `red on "${n}", ${w}`),
         ...(bare.length ? [`red on ${bare.join(', ')}, a §4 State check: it reads the PR's state, not its code, so no rerun or fix try turns it green; a person clears what it reads`] : [])].join('; ') };
     }
     if (ctx.waived?.(mine.map((f) => f.name))) return null;
@@ -1915,7 +1931,7 @@ export function draftChecksFix(t, { pr, head, failing, checks }, ctx) {
   const failingState = stateFailing(failing, ctx.stateChecks, lineOf);
   // One that failed on a read from GitHub is re-run once (readErrorRerun) where the answer would be stuck.
   const read = readErrorRerun(failingState, checks, ctx.classRerun);
-  const clears = (f) => { const h = !read.call && read.hit.find((x) => x.name === f.name); return h ? readClears(h, read.note) : stateClears(f.kind); };
+  const clears = (f) => { const h = !read.call && read.hit.find((x) => x.name === f.name); return h ? readClears(h, read.note) : (!f.kind && missingKeyClears(lineOf(f), ctx.ticketlessLabel)) || stateClears(f.kind); };
   const state = [...new Map(failingState.map((f) => [f.name, { name: f.name, runId: f.runId, state: true, command: clears(f) }])).values()];
   const split = splitFailing((failing ?? []).filter((f) => !state.some((x) => x.name === f.name)), ctx);
   let mine = split.mine, notMine = [...split.notMine, ...state];

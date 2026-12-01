@@ -3413,6 +3413,21 @@ function finishPush(t) {
   report.done.push(`${t.key}: ${prVerdict(r.pr, t)}; PR #${r.pr} pushed and opened as a draft by the pass from its worker's PR body; what else its park named is not done: ${shortQ(t.park.question)}`);
   return true;
 }
+// `gh <create>` with §4 Ticketless PR label added where `waiver` (desk-env ticketlessLabelFor) gives one.
+// A label the repo lacks fails the create: where `opened()` then finds no PR, it is tried once without
+// the label, so a misnamed row never keeps a repair from opening. A label left off is a report line.
+// -> shOut's answer for the create that stands.
+function labelledCreate(create, waiver, key, opened) {
+  if (waiver?.why) report.recovered.push(`${key}: ${waiver.why}`);
+  if (!waiver?.label) return shOut('gh', create);
+  const made = shOut('gh', [...create, '--label', waiver.label]);
+  if (made.ok) return made;
+  const was = opened();
+  if (was.ok && /\/pull\/\d+/.test(was.out)) return { ...was, ok: true };
+  const plain = shOut('gh', create);
+  if (plain.ok) report.recovered.push(`${key}: gh pr create refused §4 Ticketless PR label ${waiver.label} (${lastLine(made.out)}), so it opened without it: check the row names a label the repo has`);
+  return plain;
+}
 // A worker's committed branch pushed and opened as a draft PR into the default branch, recorded done on it
 // (doneOnPr, plus `fields`): finishPush's and pushRepairFix's one path. `refuse()` is a reason of the
 // caller's own not to, read after the §3 rows; `title` falls back to the branch's last commit subject.
@@ -3437,12 +3452,17 @@ function pushDraft(t, { title, body, summary, refuse = () => null, fields = [] }
     return { wait: slot.wait ? `the push ${slot.wait}` : (push.unreached ? `the push got no answer (${lastLine(push.out)})` : 'GitHub still answers 5xx') };
   }
   if (!push.ok) return { why: `git push origin ${t.branch} was refused (${lastLine(push.out)})` };
-  const subject = title || sh('git', ['-C', wt, 'log', '-1', '--format=%s', t.branch], { tolerant: true }) || `fix: ${t.key}`;
+  // A key with no ticket (a red-base repair, a slug) opens titled in the repo's conventional form and
+  // carrying §4 Ticketless PR label, so a PR-title gate wanting a key or that waiver passes unattended.
+  const waiver = E.ticketlessLabelFor(t.key);
+  const given = title || sh('git', ['-C', wt, 'log', '-1', '--format=%s', t.branch], { tolerant: true }) || `fix: ${t.key}`;
+  const subject = E.ticketKind(t.key).kind === 'tracker' ? given : E.ticketlessTitle(given);
   const bodyFile = join(STATE, 'pr-bodies', `${t.key}.md`);
   mkdirSync(join(STATE, 'pr-bodies'), { recursive: true });
   // A GitHub-issue ticket's PR closes its issue at merge (§4 Tracker none).
   writeFileSync(bodyFile, `${E.ticketPrBody(body, t.key)}\n`);
-  const made = shOut('gh', ['pr', 'create', '--repo', GH_REPO, '--draft', '--base', DEFAULT_BRANCH, '--head', t.branch, '--title', subject, '--body-file', bodyFile]);
+  const create = ['pr', 'create', '--repo', GH_REPO, '--draft', '--base', DEFAULT_BRANCH, '--head', t.branch, '--title', subject, '--body-file', bodyFile];
+  const made = labelledCreate(create, waiver, t.key, () => shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'open', '--json', 'url', '-q', '.[0].url']));
   const n = /\/pull\/(\d+)/.exec(made.out)?.[1];
   if (!made.ok || !n) return { why: `${t.branch} was pushed, but gh pr create failed (${lastLine(made.out)})` };
   keepSlot(slot, n);
@@ -5330,7 +5350,10 @@ function openPromotion(path, carry, title) {
     '',
     `It stays draft while the batch runs. Each time ${SLICE.size} children have merged into \`${BASE}\` since the last promotion, a child labelled \`milestone\` merges, or the last child merges, the base gate merges \`${SOURCE}\` in and runs every acceptance spec and the repo's Typecheck, Lint and Unit tests there, and marks it ready only when they pass. Merging it is a person's call; once it merges, the next promotion PR opens for the children still to come.`,
   ].join('\n');
-  const made = shOut('gh', ['pr', 'create', '--repo', GH_REPO, '--draft', '--base', SOURCE, '--head', BASE, '--title', title, '--body', body]);
+  // A promotion PR for no epic key carries §4 Ticketless PR label, as a repair does (pushDraft).
+  const made = labelledCreate(['pr', 'create', '--repo', GH_REPO, '--draft', '--base', SOURCE, '--head', BASE, '--title', title, '--body', body],
+    E.ticketlessLabelFor(epic ?? ''), label,
+    () => shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', BASE, '--base', SOURCE, '--state', 'open', '--json', 'url', '-q', '.[0].url']));
   const url = /https?:\/\/\S+\/pull\/\d+/.exec(made.out)?.[0];
   if (!made.ok || !url) { notOpened(`gh pr create failed: ${made.out.split('\n').filter(Boolean).pop() ?? 'no output'}`); return; }
   const n = Number(/\/pull\/(\d+)/.exec(url)[1]);

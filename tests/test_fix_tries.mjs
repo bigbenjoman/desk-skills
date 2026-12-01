@@ -958,6 +958,16 @@ const noPerm1435 = fixCall(tk(), pr([ok('tests'), readRed()]), readCtx({ rerunPe
 t('#1435 with §3 ci-rerun not granted it is stuck as a read error, saying so', `${noPerm1435?.call} ${/failing on a GitHub read error .*ci-rerun is "ask"/.test(noPerm1435?.why ?? '')}`, 'stuck true');
 const own1435 = fixCall(tk(), pr([ok('tests'), readRed({ log_errors: ['No release type found in pull request title "Fix things"'] })]), readCtx());
 t('#1435 AC3 a state check red on its own condition is stuck as before', `${own1435?.call} ${own1435?.why}`, 'stuck red on "PR title", a §4 State check: it reads the PR\'s state, not its code, so no rerun or fix try turns it green; a person clears what it reads');
+// DS-1212 AC3: a title gate red on a missing ticket key, with §4 Ticketless PR label none, names that cause in one line.
+const KEY_LINE = "No Jira key found. Add one, or apply the 'no-jira' label";
+const keyRed = (label) => fixCall(tk(), pr([ok('tests'), readRed({ errors: [KEY_LINE], log_errors: [] })]), readCtx({ ticketlessLabel: label }));
+const kNone = keyRed(null);
+t('DS-1212 AC3 with the row none, a title gate red on a missing key is stuck naming the cause in one line', `${kNone?.call} ${kNone?.why}`,
+  'stuck red on "PR title", a PR-title gate wanting a ticket key or a waiver label, and §4 Ticketless PR label is none, so desk applies no waiver: set that row to the repo\'s waiver label (/desk-setup), or add the label to the PR by hand');
+t('DS-1212 AC3 the reason is one line', kNone?.why.includes('\n'), false);
+t('DS-1212 AC3 with the row set, it names the label the PR lacks', /lacks §4 Ticketless PR label no-jira: add it to the PR/.test(keyRed('no-jira')?.why ?? ''), true);
+const kDraft = draftChecksFix(tk(), { pr: 701, head: HEAD, failing: [readRed({ errors: [KEY_LINE], log_errors: [] })], checks: [ok('tests'), readRed({ errors: [KEY_LINE], log_errors: [] })] }, readCtx({ ticketlessLabel: null }));
+t('DS-1212 AC3 a draft red on it says the same', `${kDraft?.call} ${/^PR title · a PR-title gate wanting a ticket key or a waiver label, and §4 Ticketless PR label is none/.test(kDraft?.why ?? '')}`, 'stuck true');
 const quoted1435 = fixCall(tk(), pr([ok('tests'), readRed({ log_errors: ['No release type found in pull request title "Fix HTTP 502 on upload"'] })]), readCtx());
 t('#1435 AC3 so is one whose quoted title reads like a read error', `${quoted1435?.call} ${quoted1435?.why}`, `${own1435?.call} ${own1435?.why}`);
 // A draft's: beside a red code check whose tries are spent, the read-error state check is re-run first.
