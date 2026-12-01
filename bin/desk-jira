@@ -1006,6 +1006,11 @@ hold_count() {
   local v out='' why
   v=$(printf '%s' "$2" | jq -r --arg pf "$PRIORITY_KEY" "$JQ_BLANK"' .[$pf] | if type == "string" then . elif byname then (.value // .name // empty) else empty end' 2>/dev/null) || return 0
   [[ -n "$v" ]] || return 0
+  # Only a raise is counted, so a helper that cannot run says so for a raise alone: the two highest
+  # values §4 Priority lists (candidates.mjs priorityOf), or Jira's own two with none listed.
+  cfg_list jira-priority | jq -e --arg v "$v" '[.[] | tostring | select(test("customfield_[0-9]+") | not)
+    | sub("\\s*=\\s*[0-9]+$"; "") | select(. != "" and (ascii_downcase | test("^todo\\b") | not)) | ascii_downcase]
+    | (if length == 0 then ["highest", "high"] else .[:2] end) | index($v | ascii_downcase | ltrimstr(" ") | rtrimstr(" ")) != null' >/dev/null 2>&1 || return 0
   if [[ ! -r "$RAISE_MJS" ]] || ! command -v node >/dev/null 2>&1; then
     why="it needs node and $RAISE_MJS: re-run install.sh"
   elif out=$(node "$RAISE_MJS" "$1" "$v" 2>&1); then

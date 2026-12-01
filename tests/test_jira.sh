@@ -252,7 +252,7 @@ check "create without assign-self sends no assignee" '[ $rc -eq 0 ] && [ "$(sent
 # Field rules from config §4: required fields per type, no XL outside an Epic, and the top
 # priorities only the user sets (never a headless autopilot worker), recorded on the ticket.
 SLUG_C=$(mkrepo c "https://github.com/acme/gamma" jira "http://127.0.0.1:$PORT"); C="$T/repos/c"
-printf '| Priority | `customfield_10207` |\n| Required fields | `Epic, Story, Task, Bug: customfield_10208, customfield_10207` |\n| Size field | `customfield_10208` |\n| Priorities only you set | `P0` `P1` |\n' \
+printf '| Priority | `customfield_10207` `P0=1` `P1=2` `P2=3` `P3=4` |\n| Required fields | `Epic, Story, Task, Bug: customfield_10208, customfield_10207` |\n| Size field | `customfield_10208` |\n| Priorities only you set | `P0` `P1` |\n' \
   >> "$DESK_CONFIG_ROOT/repos/$SLUG_C/config.md"
 printf good-token > "$DESK_CONFIG_ROOT/repos/$SLUG_C/atlassian-token"; chmod 600 "$DESK_CONFIG_ROOT/repos/$SLUG_C/atlassian-token"
 printf 'a body' > "$C/body.md"
@@ -421,11 +421,15 @@ check "edit --check prints the hold count and sends nothing" '[ $rc -eq 0 ] && [
 err=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/raise-ok.mjs" "$J" edit KAN-20 customfield_10207=P0 --check 2>&1); rc=$?
 check "a raise the rules refuse still shows what it would hold" '[ $rc -ne 0 ] && [ "$(puts)" -eq $((p0 + 1)) ] &&
   printf "%s" "$err" | grep -qxF "hold count: KAN-20 at P0 would hold 2 ready tickets" && printf "%s" "$err" | grep -q -- "--approved"'
-out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/raise-bad.mjs" "$J" edit KAN-20 customfield_10207=P2 2>&1); rc=$?
+out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/raise-bad.mjs" "$J" edit KAN-20 customfield_10207=P1 --approved "the user: launch" 2>&1); rc=$?
 check "a count that cannot be read is said, and the write goes on" '[ $rc -eq 0 ] && [ "$(puts)" -eq $((p0 + 2)) ] &&
-  printf "%s" "$out" | grep -qxF "hold count: could not be read (no queue to read), so which ready tickets KAN-20 at P2 would hold is not known; the raise goes on"'
-out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/no-such.mjs" "$J" edit KAN-20 customfield_10207=P2 --check 2>&1); rc=$?
+  printf "%s" "$out" | grep -qxF "hold count: could not be read (no queue to read), so which ready tickets KAN-20 at P1 would hold is not known; the raise goes on"'
+out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/no-such.mjs" "$J" edit KAN-20 customfield_10207=P0 --approved "the user: launch" --check 2>&1); rc=$?
 check "and so is a helper that is not installed" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "^hold count: could not be read (it needs node and $T/no-such.mjs: re-run install.sh)"'
+for h in raise-bad.mjs no-such.mjs; do
+  out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/$h" "$J" edit KAN-20 customfield_10207=P2 --check 2>&1); rc=$?
+  check "a value below the two highest is no raise, so $h says nothing" '[ $rc -eq 0 ] && ! printf "%s" "$out" | grep -q "hold count"'
+done
 out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/raise-ok.mjs" "$J" edit KAN-20 customfield_10208=M 2>&1); rc=$?
 check "an edit that sets no priority prints no hold count" '[ $rc -eq 0 ] && ! printf "%s" "$out" | grep -q "hold count"'
 

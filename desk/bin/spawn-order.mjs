@@ -369,14 +369,15 @@ export function* deferringOrder(list, keyOf = (x) => x, cap = list.length) {
 }
 
 // The tickets ready to start that priorityHold would hold behind `key` once raised, as a dry pass:
-// `key` waits held anyway and may start soon, and no hold of it has lapsed. At strict that is every
-// ready ticket it outranks; at soft, those of them sharing a file with it; at off, none. `rank` is the
-// rank after the raise, inherited (inheritedRank); `ready` the other keys ready to start; `files` and
-// `blocks` as priorityHold's. -> [{ key, why }]
-export function raiseHolds(key, { mode, rank, ready, files, blocks = () => false }) {
+// `key` counts as held anyway, never as pending for a slot. At strict that is every ready ticket it
+// outranks; at soft, those of them sharing a file with it while `key` may start soon, less any whose hold
+// behind it has lapsed; at off, none. `rank` is the rank after the raise, inherited (inheritedRank);
+// `ready` the other keys ready to start; `files`, `blocks` and `soon` as priorityHold's; `released(k, h)`
+// whether k's hold behind h has lapsed (its priority_holds). -> [{ key, why }]
+export function raiseHolds(key, { mode, rank, ready, files, blocks = () => false, soon = () => true, released = () => false }) {
   return ready.flatMap((k) => {
     if (k === key) return [];
-    const hold = priorityHold(k, { mode, rank, waiting: [key], files, blocks });
+    const hold = priorityHold(k, { mode, rank, waiting: [key], files, blocks, soon, released: (h) => released(k, h) });
     return hold ? [{ key: k, why: hold.why }] : [];
   });
 }
