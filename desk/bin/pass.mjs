@@ -513,6 +513,7 @@ import { readInstalled } from './installed.mjs';
 import {
   INTAKE_EVERY_MS,
   MAX_TRIAGE,
+  blockerTruth,
   holdsFor,
   isProgress,
   landedOn,
@@ -944,8 +945,8 @@ import {
 import {
   appendOnlyFrom,
   changedFiles,
+  collisionFiles,
   incidentalGlobs,
-  isTestFile,
   outOfScope,
   triagedScope,
 } from './scope-report.mjs';
@@ -4451,10 +4452,7 @@ const localKeys = () => [...runningKeys].filter((k) => !cloudKeys.has(k));
 const FILE_BUDGET = E.fileBudget();
 const budgetAppendOnly = appendOnlyFrom(() => E.configValues('append-only-paths')).globs.map(globToRegExp);
 const budgetSerial = FILE_BUDGET.serial.map(globToRegExp);
-const scopeFiles = (rec) => {
-  const files = rec?.files_in_scope;
-  return [...new Set(Array.isArray(files) ? files.map((f) => String(f).replace(/^\.\//, '')) : [])].filter((f) => f && !isTestFile(f) && !budgetAppendOnly.some((re) => re.test(f)));
-};
+const scopeFiles = (rec) => collisionFiles(rec, budgetAppendOnly);
 const scopeOf = new Map();
 const budgetFiles = (key) => {
   if (!scopeOf.has(key)) scopeOf.set(key, scopeFiles(triageRec(key)));
@@ -7676,7 +7674,7 @@ if (onJira && !E.batchName() && queue().supervised === true && running.length < 
 }
 
 // ---- outside holds -------------------------------------------------------
-// The decision is pass/parks.mjs decideOutsideHolds; whether a blocker landed (landedOn), is an epic
+// The decision is pass/parks.mjs decideOutsideHolds; whether a blocker landed (blockerTruth), is an epic
 // whose PR merged, or is in another repo, are the handlers below.
 // Whether epic `key`'s batch, `qO` itself or the repo's batch named for it, recorded its epic PR merged.
 // The supervisor archives a batch whose epic PR merged before its own pass runs, so a merge nothing
@@ -7721,7 +7719,7 @@ runSteps({
     ...EPIC_HANDLERS,
     'epic-merged': (a, s) => epicMerged(s.q, a.key),
     'other-repo': (a) => inOtherRepo(a.key),
-    landed: (a) => landedOn(a.key, DEFAULT_BRANCH, REPO_DEFAULT),
+    landed: (a) => blockerTruth(a.key, DEFAULT_BRANCH, REPO_DEFAULT),
     unpromoted: (a) => unpromotedBase(a.key, a.into),
   },
   report,
