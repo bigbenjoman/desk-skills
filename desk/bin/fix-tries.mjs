@@ -188,12 +188,15 @@ const releasedIn = (t, head, split) => {
   const held = baseHeldAt(t, head);
   return !!split?.mine?.some((f) => held.has(f.name));
 };
-// Of the named red checks, those red at the PR's merge base that have passed on the base since. A check
-// its base red hold names at this head is never one: once it passes on the base it is the PR's own and
-// goes to a fix try at that head. read: failure-class.mjs baseSplit's reads.
+// Of the named red checks, those red at the PR's merge base that have passed on the base since, and
+// those that went red on the base after the PR branched and passed again at a commit its head
+// lacks (read.repairedOnBase, base-reads.mjs): either way the PR is red on a base since repaired, whether
+// or not it was ever classed base red. A check its base red hold names at this head is never one: once it
+// passes on the base it is the PR's own and goes to a fix try at that head. read: failure-class.mjs
+// baseSplit's reads, with repairedOnBase(name) -> sha | null beside them.
 export function staleChecks(t, head, names, read) {
   const held = baseHeldAt(t, head);
-  return names.filter((n) => !held.has(n) && read.atMergeBase(n) === 'fail' && read.latestOnBase(n) === 'pass');
+  return names.filter((n) => !held.has(n) && ((read.atMergeBase(n) === 'fail' && read.latestOnBase(n) === 'pass') || !!read.repairedOnBase?.(n)));
 }
 // A PR red on a check that was red on the base where it branched (staleChecks) and has passed on the base
 // since is red on the base it was built on, not on its own change: a re-run replays the same merge commit

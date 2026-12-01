@@ -355,6 +355,41 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   t('#1327 a draft is updated the same way', `${d?.call} ${JSON.stringify(d?.checks)}`, 'refresh ["Lint"]');
 }
 
+// A PR that branched before its base went red, never classed base red, red on the check the base
+// has since repaired at a commit it lacks, is updated from the base rather than re-run or given a fix try.
+{
+  const up = (o = {}) => ctx({ refreshBase: true, ...o });
+  const R = 'acme/widgets', TIP = 'd'.repeat(40), REPAIR = 'e'.repeat(40), BROKE = 'f'.repeat(40);
+  const runs = (c) => JSON.stringify(c ? [{ status: 'completed', conclusion: c }] : []);
+  // main, newest first: TIP (green), REPAIR (green, the fix), BROKE (red), then the PR's merge base (green).
+  const reads = (states, line = [TIP, REPAIR, BROKE]) => {
+    const parents = [...line.slice(1), MB];
+    const answers = {
+      [`repos/${R}/compare/main...${HEAD}`]: `${TIP}\t${MB}`,
+      [`repos/${R}/compare/${MB}...main?per_page=100`]: line.map((c, i) => `${c}\t${parents[i]}`).join('\n'),
+    };
+    for (const [sha, c] of Object.entries(states)) answers[`repos/${R}/commits/${sha}/check-runs?check_name=verify&filter=latest&per_page=100`] = runs(c);
+    return makeBaseReads({ gh: (args) => (args[1] in answers ? { ok: true, out: answers[args[1]] } : { ok: false, out: '' }), repo: R, branch: 'main' }).forHead(HEAD);
+  };
+  const repaired = reads({ [TIP]: 'success', [REPAIR]: 'success', [BROKE]: 'failure', [MB]: 'success' });
+  t('DS-1215 the repair commit is the oldest of the newest green streak after a red run since the merge base', repaired.repairedOnBase('verify'), REPAIR);
+  t('DS-1215 the merge base itself was green, so the merge-base read alone saw nothing stale', `${repaired.atMergeBase('verify')} ${repaired.latestOnBase('verify')}`, 'pass pass');
+  const call = staleCall({ key: 'T-1' }, HEAD, ['verify'], repaired, { base: 'main' });
+  t('DS-1215 AC1/AC3 a PR never classed base red, red on the check the base repaired since, is updated, not re-run', `${call?.call} ${JSON.stringify(call?.checks)}`, 'refresh ["verify"]');
+  const viaFix = fixCall({ key: 'T-1' }, pr([ok('tests'), red('verify')]), up({ baseRead: repaired }));
+  t('DS-1215 AC1 the pass\'s fix tries update it too, with no fix try', `${viaFix?.call} ${JSON.stringify(viaFix?.checks)}`, 'refresh ["verify"]');
+  const neverRed = reads({ [TIP]: 'success', [REPAIR]: 'success', [BROKE]: 'success', [MB]: 'success' });
+  t('DS-1215 never red on the base since it branched: the PR\'s own, a fix try as before', `${neverRed.repairedOnBase('verify')} ${fixCall({ key: 'T-1' }, pr([ok('tests'), red('verify')]), up({ baseRead: neverRed }))?.call}`, 'null requeue');
+  const stillRed = reads({ [TIP]: 'failure', [REPAIR]: 'success', [BROKE]: 'failure', [MB]: 'success' });
+  t('DS-1215 still red on the base\'s newest run: no repair to update to', stillRed.repairedOnBase('verify'), null);
+  const skipped = reads({ [TIP]: null, [REPAIR]: 'success', [BROKE]: 'failure', [MB]: 'success' });
+  t('DS-1215 a commit with no completed run is passed over, not read as a break', skipped.repairedOnBase('verify'), REPAIR);
+  const unread = reads({ [TIP]: 'success', [MB]: 'success' });
+  t('DS-1215 a run that cannot be read: unknown, so nothing is updated on it', unread.repairedOnBase('verify'), null);
+  t('DS-1215 a check its base red hold names at this head goes the hold\'s way, not this one', staleCall({ key: 'T-1', base_red: { head: HEAD, checks: ['verify'], cleared: [] } }, HEAD, ['verify'], repaired, { base: 'main' }), null);
+  t('DS-1215 once per head: updated at this head already and past the wait, the usual way', staleCall({ key: 'T-1', base_refresh: { head: HEAD, at: '2026-11-01T00:00:00Z', ok: true } }, HEAD, ['verify'], repaired, { base: 'main' }), null);
+}
+
 // issue-1605: base red is judged by the failing tests inside a check, not by its name alone.
 {
   const tests = (prT, baseT) => ({ failingTests: (f) => prT[f.name] ?? null, baseTests: (n, where) => baseT[`${n}@${where}`] ?? null });

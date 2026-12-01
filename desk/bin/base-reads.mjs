@@ -67,6 +67,26 @@ export function makeBaseReads({ gh, repo, branch, cached = memo() }) {
     return state ? { state, sha: since } : null;
   };
   const latestOnBaseOf = (head, name, held = false) => latestRunOf(head, name, held)?.state ?? null;
+  // The commit that repaired a job on the base since the PR branched: the oldest commit of the
+  // newest passing streak of its runs, newest first over the BASE_WALK commits since the merge base (and
+  // the merge base itself where fewer came since), where an older run in that walk failed. The PR's head
+  // lacks it, as it lacks every commit since its merge base, so a PR red on that job is red on the base
+  // that commit fixed, whether its merge base was red or the base went red after it branched. Null when
+  // the newest run fails, no run in the walk failed, or a read fails. -> sha | null.
+  const repairOf = (head, name) => cached(`repair:${head}:${name}`, () => {
+    const since = mergeBaseOf(head), commits = since ? baseCommitsSince(since) : null;
+    if (!commits) return null;
+    const walk = [...commits.slice(0, BASE_WALK), ...(commits.length > BASE_WALK ? [] : [since])];
+    let fix = null;
+    for (const sha of walk) {
+      const runs = checkRunsAt(sha, name);
+      if (runs == null) return null;
+      const state = runsState(runs);
+      if (state === 'pass') fix = sha;
+      else if (state === 'fail') return fix;
+    }
+    return null;
+  });
   // A GitHub Actions job's failing tests (failure-class.mjs failingTestNames), by its job id; null unread.
   const jobTests = (id) => (id ? cached(`job-tests:${id}`, () => {
     const r = gh(['api', `repos/${repo}/actions/jobs/${id}/logs`]);
@@ -113,6 +133,7 @@ export function makeBaseReads({ gh, repo, branch, cached = memo() }) {
     mergeBase: () => mergeBaseOf(head),
     atMergeBase: (name) => { const sha = mergeBaseOf(head); return sha ? runsState(checkRunsAt(sha, name)) : null; },
     latestOnBase: (name, o) => latestOnBaseOf(head, name, o?.held === true),
+    repairedOnBase: (name) => repairOf(head, name),
     failingTests: (f) => prTests(f),
     baseTests: (name, where) => {
       const sha = where === 'latest' ? latestRunOf(head, name)?.sha : mergeBaseOf(head);
