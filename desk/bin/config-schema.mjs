@@ -312,6 +312,10 @@ export function parseCodexReview(items) {
   return out;
 }
 
+// The items of a path-glob row that are not a repo path glob: empty, holding a space, absolute, or with
+// a `..` segment. Shared by §4 Append-only paths and §3b Codex risky paths, which match globs alike.
+export const notRepoGlobs = (globs) => globs.filter((g) => !g || /\s/.test(g) || g.startsWith('/') || g.split('/').includes('..'));
+
 // Config §3b "Codex risky paths": path globs, one per span, a diff touching any of which runs the
 // codex finder at the Codex review row's `risky` effort. Unset or `none` names none. An item with a
 // space, an absolute path or a `..` is refused, naming it.
@@ -319,7 +323,7 @@ export function parseCodexReview(items) {
 export function parseCodexRiskyPaths(items) {
   if (items == null || isNone(items)) return [];
   const globs = items.map((s) => String(s).trim());
-  const wrong = globs.filter((g) => !g || /\s/.test(g) || g.startsWith('/') || g.split('/').includes('..'));
+  const wrong = notRepoGlobs(globs);
   if (wrong.length) throw new DeskConfigError(`desk: config §3b "Codex risky paths" has ${wrong.map((g) => `\`${g}\``).join(', ')}, which is not a repo path glob — want \`none\`, or one glob per span, e.g. \`src/billing/**\`. Refusing to guess.`);
   return globs;
 }

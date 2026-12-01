@@ -120,7 +120,7 @@ r = codex(['settings']);
 t('AC4 settings prints what each role runs at, for the review record', r.out, 'finder=m-find:medium refuter=m-ref:low timeout=2\n');
 t('DS-1218 AC3 with no risky paths, --base changes nothing and no diff is read', codex(['settings', '--base', 'no-such-ref']).out, 'finder=m-find:medium refuter=m-ref:low timeout=2\n');
 
-// DS-1218: with risky paths named, the finder's effort follows the diff from --base in --cd.
+// With risky paths named, the finder's effort follows the diff from --base in --cd.
 const repo = join(T, 'repo');
 mkdirSync(join(repo, 'src', 'billing'), { recursive: true });
 const git = (...a) => spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' });
