@@ -20,7 +20,7 @@ import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { repoStateOf, configValues, isNone } from './desk-env.mjs';
 import { parseCommandItem, parseServicePort } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
-import { FIRST_RUN } from './logins.mjs';
+import { FIRST_RUN, CLOUD_MODE_ARGS } from './logins.mjs';
 import { fixItems } from './fix-tries.mjs';
 import { ticketIssue } from './closing-keywords.mjs';
 import { answerEntriesSince } from './handoff.mjs';
@@ -394,17 +394,13 @@ export function firstRunPrompt(out) {
   return best;
 }
 
-// The permission mode every cloud session starts in (DS-1220): nobody watches one, so it starts in Auto,
-// whose own checks still block risky actions, rather than Accept edits, where the first tool that asks
-// stops the ticket until someone clicks Allow in claude.ai. The login's local `permissions.defaultMode`
-// does not reach a session `claude --cloud` starts, so the mode is passed on every start.
-export const CLOUD_MODE = 'auto';
-export const CLOUD_MODE_ARGS = ['--permission-mode', CLOUD_MODE];
+// The permission mode every cloud session starts in (logins.mjs CLOUD_MODE_ARGS).
+export { CLOUD_MODE_ARGS };
 
 // The line a start's output names the permission mode in as refused, as a Claude Code that does not
 // take it with --cloud would print it (`error: unknown option '--permission-mode'`, or an argument it
 // rejects), or null.
-export function modeRefusal(out) {
+function modeRefusal(out) {
   return clean(out).split('\n').map((l) => l.trim())
     .find((l) => /\berror\b/i.test(l) && /--permission-mode|permission[ -]mode/i.test(l)) ?? null;
 }

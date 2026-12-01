@@ -523,12 +523,17 @@ async function main(cmd, args) {
     const prompt = `desk-setup's first cloud start for ${ghRepo}: reply "ok" and stop. Change nothing.`;
     const name = `${ghRepo.split('/').pop()}-desk-first-start`;
     console.log(`starting claude --cloud as ${who}`);
-    // In Auto mode, as every cloud session starts (cloud-worker.mjs CLOUD_MODE_ARGS, DS-1220).
-    if (process.stdin.isTTY) return spawnSync('claude', ['--cloud', prompt, '--name', name, ...W.CLOUD_MODE_ARGS], { stdio: 'inherit', env }).status ?? 1;
+    const refusedHint = 'this Claude Code will not start a cloud session in Auto mode: update it (claude update), then run this again';
+    if (process.stdin.isTTY) {
+      // Its output goes to the terminal, unread here, so a failed start names the one refusal that has a fix.
+      const status = spawnSync('claude', ['--cloud', prompt, '--name', name, ...W.CLOUD_MODE_ARGS], { stdio: 'inherit', env }).status ?? 1;
+      if (status) console.log(`the start did not finish. If it refused ${W.CLOUD_MODE_ARGS.join(' ')}, ${refusedHint}`);
+      return status;
+    }
     const got = W.startCloud(prompt, { env, name });
     if (got.error) {
       console.log(`the start did not finish: ${got.error}`);
-      if (got.modeRefused) { console.log('this Claude Code will not start a cloud session in Auto mode: update it (claude update), then run this again'); return 1; }
+      if (got.modeRefused) { console.log(refusedHint); return 1; }
       console.log(`run it in your own terminal and answer what it asks:\n  ${configDir ? `CLAUDE_CONFIG_DIR=${q(configDir)} ` : ''}claude --cloud ${q(prompt)} ${W.CLOUD_MODE_ARGS.join(' ')}`);
       return 1;
     }

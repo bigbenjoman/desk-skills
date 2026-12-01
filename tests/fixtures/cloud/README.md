@@ -26,7 +26,7 @@ Verification section. `tests/test_cloud_worker.mjs` reads them.
   wording from the 27 Nov reports, for `firstRunPrompt` to read.
 
 - `mode-refused.txt` (DS-1220): what a Claude Code that does not take `--permission-mode` with
-  `--cloud` would print to stderr, for the refused-flag path (`modeRefusal`). Not a recording: written by hand in
+  `--cloud` would print to stderr, for the refused-flag path (`startCloud`'s `modeRefused`). Not a recording: written by hand in
   the form the CLI's option parser prints for an unknown option. The success path of a start passing `--permission-mode auto` reads `created.txt`.
 
 No route found gives a cloud session's tokens or cost: `claude --teleport <session-id>` replays the

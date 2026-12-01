@@ -51,9 +51,15 @@ export const loginsFolder = (tool) => TOOL[tool].logins();
 // tool it opens, or null.   -> { shell, then }
 export const signInParts = (login) => TOOL[login.tool].signIn(login);
 export const signInCommand = (login) => { const p = signInParts(login); return p.then ? `${p.shell}, then ${p.then}` : p.shell; };
+// The permission mode every cloud session starts in: nobody watches one, so it starts in Auto, whose own
+// checks still block risky actions, rather than Accept edits, where the first tool that asks stops the
+// ticket until someone clicks Allow in claude.ai. The login's local `permissions.defaultMode` does not
+// reach a session `claude --cloud` starts, so the mode is passed on every start.
+export const CLOUD_MODE_ARGS = Object.freeze(['--permission-mode', 'auto']);
 // The one cloud start a person runs on a Claude login in a terminal, to answer what a first start there
-// asks (whether the session may use the environment's variables), which no background start can.
-export const cloudStartCommand = (login) => `${signInParts(login).shell} --cloud "<any prompt>"`;
+// asks (whether the session may use the environment's variables), which no background start can. It
+// starts in Auto as every other does, so a prompt that mode asks on its first use is answered here too.
+export const cloudStartCommand = (login) => `${signInParts(login).shell} --cloud "<any prompt>" ${CLOUD_MODE_ARGS.join(' ')}`;
 
 // The first-run prompts a Claude Code start waits on, which nothing answers from a background process:
 // `name` is how a person is told which one, `seen` what of it the start's captured output shows, `key`

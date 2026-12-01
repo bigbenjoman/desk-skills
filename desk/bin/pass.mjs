@@ -6029,28 +6029,31 @@ function cloudReview() {
   try { post = E.permission('pr-self-review-comment') === 'yes'; } catch { /* unread: no */ }
   return { config: cloudReviewRows(), post };
 }
-// A first cloud session the fallback login failed to start: the ticket is not parked, and
-// not started in the cloud on the default, which is past its switch share. It goes back to waiting,
-// placed on this computer (start_place local, so placement never sends it to the cloud again), where a
-// local worker on the fallback takes it, and every cloud-eligible ticket after it this pass runs here
-// too (cloudGap).
-function fallbackCloudLocal(t, login, why) {
+// A cloud start that failed, run on this computer rather than parked: the ticket goes back to waiting,
+// placed here (start_place local, so placement never sends it to the cloud again), and every
+// cloud-eligible ticket after it this pass runs here too, by the gap the caller set (cloudGap). `pin`
+// pins it here as well (location=local), for a fix try on its cloud PR, which placement alone would send
+// to a new cloud session again: a local worker then takes the try from the PR's branch (fromCloudPr).
+function cloudStartLocal(t, { placeWhy, line, pin = false }) {
   const at = new Date().toISOString();
-  fallbackCloudFailed = { why: `a cloud start on claude ${login.name} failed (${why})`, fix: null };
-  q('set', t.key, 'state=triaged', 'stage=null', 'location=auto', `requeued_at=${at}`,
-    `start_place=${JSON.stringify({ where: 'local', why: `the fallback login ${login.name} could not start a cloud session`, at })}`);
-  report.advanced.push(`${t.key}: cloud worker did not start on fallback login ${login.name}, where new work runs: ${why}. It runs on this computer on ${login.name} instead, not in the cloud on the default`);
+  q('set', t.key, 'state=triaged', 'stage=null', `location=${pin ? 'local' : 'auto'}`, `requeued_at=${at}`,
+    `start_place=${JSON.stringify({ where: 'local', why: placeWhy, at })}`);
+  report.advanced.push(`${t.key}: ${line}`);
 }
-// A first cloud session whose start the CLI refused the Auto permission mode on (cloud-worker.mjs
-// startCloud's `modeRefused`, DS-1220): no session starts without it, since one would open in Accept
-// edits and wait on its first prompt. As fallbackCloudLocal does, the ticket goes back to waiting,
-// placed on this computer, and every cloud-eligible ticket after it this pass runs here too (cloudGap).
-function modeRefusedLocal(t, why) {
-  const at = new Date().toISOString();
+// A first cloud session the fallback login failed to start: not started in the cloud on the default
+// either, which is past its switch share, so a local worker on the fallback takes it.
+function fallbackCloudLocal(t, login, why) {
+  fallbackCloudFailed = { why: `a cloud start on claude ${login.name} failed (${why})`, fix: null };
+  cloudStartLocal(t, { placeWhy: `the fallback login ${login.name} could not start a cloud session`,
+    line: `cloud worker did not start on fallback login ${login.name}, where new work runs: ${why}. It runs on this computer on ${login.name} instead, not in the cloud on the default` });
+}
+// A cloud session whose start the CLI refused the Auto permission mode on (cloud-worker.mjs startCloud's
+// `modeRefused`), a first session's or a fix try's (`f`): no session starts without it, since one would
+// open in Accept edits and wait on its first prompt.
+function modeRefusedLocal(t, why, f) {
   cloudModeRefused = { why, fix: null };
-  q('set', t.key, 'state=triaged', 'stage=null', 'location=auto', `requeued_at=${at}`,
-    `start_place=${JSON.stringify({ where: 'local', why: 'claude --cloud refused the Auto permission mode', at })}`);
-  report.advanced.push(`${t.key}: cloud worker did not start: ${why}. It runs on this computer instead, not in a cloud session that would open in Accept edits`);
+  cloudStartLocal(t, { placeWhy: 'claude --cloud refused the Auto permission mode', pin: !!f,
+    line: `cloud worker did not start: ${why}. It runs on this computer instead${f ? `, its ${tryLabel(f)} from PR #${f.pr}'s branch, pinned here (queue.mjs set ${t.key} location=auto clears that)` : ''}, not in a cloud session that would open in Accept edits` });
 }
 function spawnCloud(t, pick) {
   // Its first words are what the cloud cap reads as a failed start (cloud-cap.mjs START_FAILED).
@@ -6122,7 +6125,7 @@ function spawnCloud(t, pick) {
   if (s.error) {
     q('set', t.key, `cloud=${t.cloud ? JSON.stringify(t.cloud) : 'null'}`);
     const why = cloudStartPark(s, { who, login, checkout: MAIN });
-    if (s.modeRefused && !f) { modeRefusedLocal(t, why); return; }
+    if (s.modeRefused) { modeRefusedLocal(t, why, f); return; }
     if (pick.fallback && !f) { fallbackCloudLocal(t, login, why); return; }
     park(why);
     return;

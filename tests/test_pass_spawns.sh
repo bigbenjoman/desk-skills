@@ -139,6 +139,7 @@ if [ "\$1" = --cloud ]; then
   printf '%s|%s\n' "\$3" "\$4" > "$T/cloud-name"
   printf '%s' "\${CLAUDE_CONFIG_DIR-unset}" > "$T/cloud-login"
   [ -e "$T/cloud-fail" ] && { cat "$S/fixtures/cloud/print-refused.txt" >&2; exit 1; }
+  [ -e "$T/cloud-mode-fail" ] && { cat "$S/fixtures/cloud/mode-refused.txt" >&2; exit 1; }
   # This test script holds the queue lock from the session's start, so the pass's writes after it are refused.
   if [ -e "$T/lock-after-cloud" ]; then mkdir "\$DESK_QUEUE.lock"; echo $$ > "\$DESK_QUEUE.lock/pid"; fi
   cat "$S/fixtures/cloud/created.txt"; exit 0
@@ -323,6 +324,15 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1552 AC2 once archived, the next pass starts the try in a new cloud session on the PR's branch" '[ "$(field CW-3 state)" = "\"running\"" ] && grep -qF "Work a fix try on PR #40 of ticket CW-3" "$T/cloud-prompt" && grep -qF "feat/CW-3" "$T/cloud-prompt" && [ "$(field CW-3 cloud.fix.pr)" = 40 ] && [ "$(field CW-3 cloud.pr_at)" = "\"2026-11-20T10:00:00Z\"" ] && [ "$(field CW-3 cloud.abandoned_at)" = null ] && [ ! -e "$T/cloud-sent" ]'
 check "issue-1779 a new session for the try is given every answer and note on the ticket" 'grep -qF "Keep the wrapper design." "$T/cloud-prompt" && grep -qF -- "- [CW-3] the helper lives in lib/save.mjs" "$T/cloud-prompt" && [ "$(field CW-3 cloud.relayed.at)" != null ]'
 q set CW-3 state=done; rm -f "$T/cloud-prompt"
+# DS-1220 AC4: a fix try on a cloud PR whose new session the CLI refuses Auto on is not parked: it is
+# pinned to this computer, so a local worker takes the try from the PR's branch.
+cloud_ticket CW-77; : > "$T/cloud-mode-fail"
+q set CW-77 result.pr=49 'fix={"try":1,"of":2,"pr":49,"kind":"checks","what":"red: Lint","head":"x","checks":[{"name":"Lint","runId":"7"}]}' 'cloud={"pr_at":"2026-11-20T10:00:00Z"}'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1220 AC4 a fix try whose new session is refused Auto is tried once in the cloud" '[ -e "$T/cloud-prompt" ] && grep -qF "Work a fix try on PR #49 of ticket CW-77" "$T/cloud-prompt"'
+check "DS-1220 AC4 it is not parked, and is pinned to this computer with its try and PR kept" '[ "$(field CW-77 state)" = "\"triaged\"" ] && [ "$(field CW-77 location)" = "\"local\"" ] && [ "$(field CW-77 start_place.where)" = "\"local\"" ] && [ "$(field CW-77 cloud.pr_at)" = "\"2026-11-20T10:00:00Z\"" ] && [ "$(field CW-77 fix.try)" = 1 ] && [ "$(field CW-77 park)" = null ]'
+check "DS-1220 AC4 its line names the refused flag and the PR the try works from" 'echo "$out" | grep -F "CW-77: cloud worker did not start: claude --cloud refused --permission-mode auto" | grep -qF "PR #49'"'"'s branch, pinned here"'
+rm -f "$T/cloud-mode-fail" "$T/cloud-prompt"; q set CW-77 state=done
 # DS-450: a ticket placed in the cloud before the effort lever went on. Nothing gives a cloud session
 # an effort, so it parks rather than run at the session default, and a malformed row names its value.
 # Placed before pins too, so the pass reads the row for it.
