@@ -772,13 +772,14 @@ check "DS-577 AC4 once the check passes the hold is lifted"               '[ "$(
 
 # ---- DS-1129: the repo's self-hosted runners and deploy workflows, from a runners fixture --------
 # gh api answers the Actions reads from $T/actions.<queued|jobs|runners|deploys>.json, logging each
-# path, or refuses them all while $T/mode.actions holds out.
+# path, or refuses them all while $T/mode.actions holds out. Runs other than 77 read their jobs from
+# $T/actions.jobs.other.json while it exists.
 cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 [ "\$1" = api ] || exit 0
 case "\$2" in
   */actions/runners*) f=runners ;;
-  */actions/runs/*/jobs*) f=jobs ;;
+  */actions/runs/*/jobs*) id=\${2#*/actions/runs/}; id=\${id%%/*}; f=jobs; [ "\$id" != 77 ] && [ -f "$T/actions.jobs.other.json" ] && f=jobs.other ;;
   *actions/runs?status=queued*) f=queued ;;
   *actions/runs?status=in_progress*) f=inprogress ;;
   *actions/runs?branch=*) f=deploys ;;
@@ -831,6 +832,17 @@ mode actions ok
 rm -f "$T/state/health.json"; mv "$T/actions.queued.json" "$T/actions.inprogress.json"; ha
 check "DS-1129 a job still queued in a run already in progress counts" '[[ "$keys" =~ :runner ]] && [ "$(runner_ok)" = false ]'
 mv "$T/actions.inprogress.json" "$T/actions.queued.json"; runners online
+
+# More runs waiting 15 minutes or more than the check reads jobs for: eleven older in-progress runs whose
+# jobs all started, and run 77, queued, holding the stuck job.
+node -e 'const at = new Date(Date.now() - 60 * 60000).toISOString(); console.log(JSON.stringify({ workflow_runs: Array.from({ length: 11 }, (_, i) => ({ id: i + 1, name: "Long", created_at: at })) }))' > "$T/actions.inprogress.json"
+printf '{"jobs":[{"name":"build","status":"in_progress","labels":["self-hosted","linux","arm64"],"created_at":"%s"}]}\n' "$(ago 60)" > "$T/actions.jobs.other.json"
+rm -f "$T/state/health.json"; runners offline; ha
+check "DS-1129 a queued run is read before older in-progress runs past the cut" '[[ "$keys" =~ :runner ]] && [ "$(runner_ok)" = false ] && [ "$(runner_rec)" = false ]'
+rec_before=$(cat "$T/state/runner.json")
+rm -f "$T/actions.queued.json"; ha
+check "DS-1129 a read cut short that finds no stuck job is unread, never ok, so the pause holds" '[ "$(runner_ok)" = false ] && [[ "$keys" =~ :runner ]] && [ "$(cat "$T/state/runner.json")" = "$rec_before" ] && grep -qF "read the jobs of only the oldest 10 of 11 runs waiting 15 minutes or more; keeping its last result" <<< "$out"'
+rm -f "$T/actions.inprogress.json" "$T/actions.jobs.other.json"; queued 40 '["self-hosted","linux","arm64"]'; runners online
 
 rm -f "$T/state/health.json"; runners none; ha
 check "DS-1129 no runner registered with the job'\''s labels is named as such" '[[ "$keys" =~ :runner ]] && grep -qF "none is online: no runner registered on acme/widgets with those labels" <<< "$out" && grep -qF "register a runner labelled self-hosted, linux, arm64 on acme/widgets" <<< "$out"'

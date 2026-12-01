@@ -417,14 +417,15 @@ const queuedAt = (x) => Date.parse(x?.created_at ?? x?.started_at ?? '');
 // says none is registered.
 async function runnerCheck(repo, now, timeoutMs) {
   // A run is in progress once any of its jobs started, while a later job still waits for its runner.
-  const live = [];
+  // A queued run has a job waiting by definition, so queued runs are read before in-progress ones.
+  const eligible = [];
   for (const status of ['queued', 'in_progress']) {
     const runs = await ghRead(`repos/${repo}/actions/runs?status=${status}&per_page=${PAGE}`, timeoutMs);
     if (runs.why) return { ok: null, why: runs.why };
-    live.push(...[].concat(runs.v.workflow_runs ?? []));
+    eligible.push(...[].concat(runs.v.workflow_runs ?? []).filter((r) => now - queuedAt(r) >= RUNNER_WAIT_MS)
+      .sort((a, b) => queuedAt(a) - queuedAt(b)));
   }
-  const old = live.filter((r) => now - queuedAt(r) >= RUNNER_WAIT_MS)
-    .sort((a, b) => queuedAt(a) - queuedAt(b)).slice(0, QUEUED_RUNS_READ);
+  const old = eligible.slice(0, QUEUED_RUNS_READ);
   const jobs = [];
   for (const run of old) {
     const j = await ghRead(`repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=${PAGE}`, timeoutMs);
@@ -434,13 +435,17 @@ async function runnerCheck(repo, now, timeoutMs) {
       if (job.status === 'queued' && now - queuedAt(job) >= RUNNER_WAIT_MS && selfHosted(labels)) jobs.push({ ...job, labels, workflow: run.name ?? job.workflow_name ?? null });
     }
   }
-  if (!jobs.length) return { ok: true };
+  // Runs left unread may hold the stuck job, so a cut read that found none is unread, never ok: an ok
+  // would lift a merge pause the jobs past the cut still need.
+  const cut = eligible.length > old.length
+    ? { ok: null, why: `read the jobs of only the oldest ${old.length} of ${eligible.length} runs waiting 15 minutes or more` } : null;
+  if (!jobs.length) return cut ?? { ok: true };
   const rr = await ghRead(`repos/${repo}/actions/runners?per_page=${PAGE}`, timeoutMs);
   if (rr.why) return { ok: null, why: rr.why };
   const runners = [].concat(rr.v.runners ?? []).map((r) => ({ name: r.name, status: r.status, labels: lowered(r.labels) }));
   const fits = (r, job) => job.labels.every((l) => r.labels.includes(l));
   const stuck = jobs.filter((job) => !runners.some((r) => r.status === 'online' && fits(r, job))).sort((a, b) => queuedAt(a) - queuedAt(b));
-  if (!stuck.length) return { ok: true };
+  if (!stuck.length) return cut ?? { ok: true };
   const job = stuck[0];
   const named = runners.filter((r) => fits(r, job));
   const runner = named.length ? named.map((r) => `${r.name} (${r.status})`).join(', ') : `no runner registered on ${repo} with those labels`;
