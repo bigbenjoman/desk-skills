@@ -1873,6 +1873,15 @@ export function ticketKind(key) {
   return { ok: false, error: `'${k}' is not ${want.join(', or ') || 'a ticket id this config accepts'}` };
 }
 
+// A PR taken in by queue.mjs adopt with no ticket of its own: no worker takes it. One adopted with
+// --filed (`adopted_ticket`), or under a tracker key or issue-<n> (a ticket, whether or not it was
+// adopted before adopt recorded --filed), takes fix and review tries on its PR's branch.
+export const ticketedKind = (k) => !!k?.ok && ['tracker', 'issue'].includes(k.kind);
+export function adoptedTicketless(t) {
+  if (!t?.adopted || t.adopted_ticket) return false;
+  return !ticketedKind(ticketKind(t.key));
+}
+
 // A ticket's PR body as desk opens it: an issue ticket's (whatever §4 Tracker says now) ends
 // `Closes #<n>` so GitHub closes its issue at merge; any other ticket's is left as written.
 export const ticketPrBody = (body, key) => (ticketKind(key).kind === 'issue' ? withCloses(body, key) : body);
