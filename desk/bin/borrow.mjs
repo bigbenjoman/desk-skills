@@ -15,6 +15,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import * as E from './desk-env.mjs';
+import { startDue } from './base-fix.mjs';
 import { batchConcurrency, describeCrash, readJsonOrRefuse } from './batch-state.mjs';
 import { namedBatches } from './batches.mjs';
 import { whole } from './leases.mjs';
@@ -252,10 +253,15 @@ export function machineSpawnedLine(line, { all, spawned }) {
 }
 
 // A ticket another batch could start now on a local slot: one its own pass's spawn eligibility admits by
-// its record (pass/shared.mjs readyToStart: triaged, no question open, no blocker cycle), not one that
-// starts in a cloud session, which takes none of these slots, and not one that batch's last pass held on
-// a running ticket's files (`held`, its metrics line's held_by), which waits for that ticket to finish.
+// its record (pass/shared.mjs readyToStart: triaged, so not held, no question open, no blocker cycle),
+// not one that starts in a cloud session, which takes none of these slots, and not one that batch's last
+// pass held on a running ticket's files (`held`, its metrics line's held_by), which waits for that ticket
+// to finish.
 const isReady = (t, held) => readyToStart(t) && !startsInCloud(t) && held?.[t.key] !== 'collision';
+// A base conflict or failing-check fix the pass will start (base-fix.mjs startDue) is ready work for the
+// batch like a ticket, and the one its other tickets wait behind. Without it a batch whose every ticket
+// waits on its base counts 0 ready, keeps no slot, and its fix loses each pass to the batches that do.
+// One past its failed starts is the person's and wants no slot.
 
 export const batchLabel = (b) => (b == null ? 'the standing batch' : `batch ${b}`);
 
@@ -321,7 +327,7 @@ export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stat
       batch,
       live: queueLive({ slug, batch, path }, { now, stateRoot }),
       running: runningIn(q),
-      ready: tickets.filter((t) => isReady(t, held)).length,
+      ready: tickets.filter((t) => isReady(t, held)).length + (startDue(q.base_fix) ? 1 : 0),
       share: batchConcurrency(q, E.concurrencyLimits(E.repoConfigValue(slug, 'concurrency'))).n,
       last: q.last_start ?? null,
     };

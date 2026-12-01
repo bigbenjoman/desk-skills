@@ -3882,10 +3882,14 @@ try {
   const busy = { 'BF-1': { state: 'running', open_questions: 0 } };
   put(I.T, I.env, 'bfixb', { port: 5943, conc: '2 / 3', beat: 1, queue: { batch: 'bfixb', base: 'feat/x', concurrency: 2, base_fix: fixOf(3, null, { why: 'the batch budget holds every spawn' }), tickets: busy,
     pass: { at: minsAgo(1), by: 'session', held: null, hold: null, errors: 0, progress_at: minsAgo(185) } } });
-  const bfix = ['bfix3', 'bfix2', 'bfixr', 'bfixf', 'bfixg', 'bfixl', 'bfixm', 'bfixh', 'bfixu', 'bfixb'];
+  // voicepa VPL-489, 28 Nov: the repo's shared cap was full or kept for its other batches.
+  put(I.T, I.env, 'bfixc', { port: 5944, conc: '2 / 3', beat: 1, queue: { batch: 'bfixc', base: 'feat/x', concurrency: 2, base_fix: fixOf(3, null, { why: 'repo workers: 6 of the §3b cap of 7 running — batch bfixc (this pass) 0, the standing batch 2; 1 kept for batch VPL-970, which has 1 ready and 0 running: nothing starts this pass' }), tickets } });
+  // The no-lock hold (pass/eligibility.mjs) also opens "repo workers:", but it is not the cap.
+  put(I.T, I.env, 'bfixk', { port: 5945, conc: '2 / 3', beat: 1, queue: { batch: 'bfixk', base: 'feat/x', concurrency: 2, base_fix: fixOf(3, null, { why: "repo workers: nothing starts this pass: the repo's batches share its §3b cap, and the borrow lock is held by pid 7 (waited 120s)" }), tickets } });
+  const bfix = ['bfix3', 'bfix2', 'bfixr', 'bfixf', 'bfixg', 'bfixl', 'bfixm', 'bfixh', 'bfixu', 'bfixb', 'bfixc', 'bfixk'];
   const ov1034 = lines(Q.overview(Q.loadRepos(NOW).filter((r) => bfix.includes(r.repo)), { now: NOW, avail: 30 }));
   t('DS-1034 AC3 DS-1049 AC1 three passes waiting for a worker: a grey note says the conflict fix waits, why, and that nothing is to do', greyIn(ov1034, 'bfix3').join(' / '),
-    `feat/x's conflict fix has waited to start since ${at}: every worker it may use is busy. Nothing to do: it starts once one is free.`);
+    `feat/x's conflict fix has waited to start since ${at}: this repo's worker cap was full or kept for its other batches at the last pass. Nothing to do: it starts once a slot is free.`);
   t('DS-1034 AC3 two passes, or a fix worker running: no note', `${notesIn(ov1034, 'bfix2').length + greyIn(ov1034, 'bfix2').length} ${notesIn(ov1034, 'bfixr').length + greyIn(ov1034, 'bfixr').length}`, '0 0');
   t('DS-1049 AC1 a base fix whose worker failed to start fewer times than the pass allows is grey: the next pass tries again',
     `${notesIn(ov1034, 'bfixg').length} ${greyIn(ov1034, 'bfixg').join(' / ')}`,
@@ -3901,6 +3905,10 @@ try {
   t('DS-1049 AC2 a base fix a spent budget keeps waiting, with no ticket ready to start, is amber with where to raise the budget, never grey',
     `${notesIn(ov1034, 'bfixb').filter((l) => l.includes('conflict fix')).join(' / ')} // ${greyIn(ov1034, 'bfixb').filter((l) => l.includes('conflict fix')).length}`,
     `feat/x's conflict fix has waited to start since ${at}: the batch has spent its budget. Run /desk-autopilot in bfixb to raise the default batch's budget. // 0`);
+  t('VPL-489 a base fix the repo\'s shared cap keeps waiting says so, grey, not that every worker is busy', greyIn(ov1034, 'bfixc').join(' / '),
+    `feat/x's conflict fix has waited to start since ${at}: this repo's worker cap was full or kept for its other batches at the last pass. Nothing to do: it starts once a slot is free.`);
+  t('VPL-489 a base fix the borrow lock held is not said to wait on the repo cap', greyIn(ov1034, 'bfixk').join(' / '),
+    `feat/x's conflict fix has waited to start since ${at}: every worker it may use is busy. Nothing to do: it starts once one is free.`);
   t('DS-1049 AC5 no base-fix note shows the pass\'s own reason', noteBlock(ov1034).filter((l) => banned1049.test(l) || /preflight|ceiling|§3b/.test(l)).join(' // '), '');
 }
 

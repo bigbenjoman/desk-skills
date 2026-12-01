@@ -72,12 +72,13 @@ const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // Whether `text` carries `label` whole: `needs-ben` is not carried by `needs-bento`.
 const carries = (text, label) => new RegExp(`(?<![\\w-])${escape(label)}(?![\\w-])`, 'i').test(text);
 
-// A follow step `s` ({ step, row, after }) as a checker would take it: 'person' where it carries one of
-// `labels` (the repo's §4 Person-step labels), 'runnable' where it only reads CI, desk's logs, desk's
-// state or desk's reports, and 'unknown' otherwise, a step naming a §3 row or gated on production included.
+// A follow step `s` ({ step, row, after, type }) as a checker would take it: 'person' where a review
+// criterion typed it ops or person (undraft.mjs postMergeSteps) or it carries one of `labels` (the
+// repo's §4 Person-step labels), 'runnable' where it only reads CI, desk's logs, desk's state or desk's
+// reports, and 'unknown' otherwise, a step naming a §3 row or gated on production included.
 export function followKind(s, labels = []) {
   const text = String(s?.step ?? '');
-  if (labels.some((l) => l && carries(text, l))) return 'person';
+  if (s?.type || labels.some((l) => l && carries(text, l))) return 'person';
   if (s?.row || (s?.after ?? 'merge') === 'production') return 'unknown';
   const report = namesReport(text);
   const rest = report ? withoutReports(text) : text;
