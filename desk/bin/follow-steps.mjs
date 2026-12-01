@@ -98,7 +98,7 @@ const HUMAN = /\b(?:log(?:ged)?[ -]?in|sign(?:ed)?[ -]?(?:in|off)|browser|screen
 // a step runs or what it reads: a timing word before it ("after the merge", "after this merge", "once
 // merged", "after merging", "post-merge", "pre-merge"), and the names of things read: "merge commit's",
 // `git merge-base`, "merge queue run" or "merge queue's", "merge conflicts" (resolving them is a write).
-const WRITE = /\b(?:revert|reset|push|force[ -]?push|(?<!\b(?:after|since|once|before|until|following|post|pre)[\s-]+(?:(?:the|this|its|it|pr|a)\s+)?)merg(?:e[sd]?|ing)(?![\s-]+(?:commit(?:['’]s|s['’])|base\b|queue(?:['’]s|\s+(?:runs?|checks?)\b)|conflicts?\b))|resolve|rebase|deploy\w*|migrat\w*|provision\w*|apply|delete|remove|rm|drop|insert|update|upsert|truncate|alter|create|edit|post(?![-\w])|send|close|move|release|install|dispatch|re-?run|restart|start|stop|psql|curl)\b|(?:^|\s)--(?:apply|write|fix|force|yes|commit|execute|live)\b/i;
+const WRITE = /\b(?:revert|reset|push|force[ -]?push|(?<!\b(?:after|since|once|before|until|following|post|pre)[\s-]+(?:(?:the|this|its|it|pr|a)\s+)?)merg(?:e[sd]?|ing)(?!-base\b|[\s-]+(?:commit(?:['’]s|s['’])|queue(?:['’]s|\s+(?:runs?|checks?)\b)|conflicts?\b))|resolve|rebase|deploy\w*|migrat\w*|provision\w*|apply|delete|remove|rm|drop|insert|update|upsert|truncate|alter|create|edit|post(?![-\w])|send|close|move|release|install|dispatch|re-?run|restart|start|stop|psql|curl)\b|(?:^|\s)--(?:apply|write|fix|force|yes|commit|execute|live)\b/i;
 // A command a session can run (a backtick span, a desk script, gh) or a record it can read.
 const COMMAND = /`[^`]+`|\b(?:node|bash|gh|git|desk-[\w-]+)\s+\S|\.(?:mjs|sh|py)\b/i;
 // Who can do follow item `steps`: 'agent' where every step names something desk or a session can run

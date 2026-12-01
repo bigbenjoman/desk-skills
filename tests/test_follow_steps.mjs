@@ -88,7 +88,8 @@ t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for th
     ["check PR #81's checks all passed", "check PR #81's checks all passed, then finish merging the pull request"],
     // A name a session only reads is no write, though acting on it is.
     ['check abc123 is on main: `git merge-base --is-ancestor abc123 origin/main`', 'run `git merge main` once `git merge-base --is-ancestor abc123 origin/main` passes'],
-    ['check the CI checks of the merge queue run on main are green','check the CI run on main is green, then add PR #81 to the merge queue'],
+    ['check abc123 is on main: `git merge-base --is-ancestor abc123 origin/main`', 'run `git merge base` on main'],
+    ['check the CI checks of the merge queue run on main are green', 'check the CI run on main is green, then add PR #81 to the merge queue'],
     ["check PR #81's checks show no merge conflicts", "check PR #81's checks, then resolve the merge conflicts"],
   ];
   // A step saying when it runs ("after the merge", "post-merge") is no write.
