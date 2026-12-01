@@ -456,5 +456,53 @@ out=$(HOME="$T/fresh-home" "${BASH:-bash}" "$C/install.sh" </dev/null 2>&1); rc=
 check "AC1: install.sh itself exits 3 on another branch and writes nothing to HOME" \
   '[ $rc -eq 3 ] && grep -q "^Nothing installed: $C is on feat, not main, and is 0 commit(s) behind origin/main\.$" <<< "$out" && [ ! -e "$T/fresh-home" ] && ! grep -q "^== Dependencies" <<< "$out"'
 
+# ---- install.sh installs from a clean clone, so uncommitted changes never reach the install ----------
+# cc <dir> [args] runs install.sh's clean clone step, taken from install.sh, as that checkout's
+# installer under the scratch HOME $T/cc-home: it prints IN PLACE where the step lets the checkout
+# itself install. The checkout's committed install.sh is a stub that says where it ran and what it read.
+CLONESH="$T/clone.sh"
+{ echo 'set -euo pipefail; SRC="$1"; shift; DESKDIR="$HOME/.claude/desk"; WARNINGS=0'
+  sed -n '/^YES=0$/,/^done$/p; /^has()  /p; /^warn()  /p; /^note()  /p; /^resolved() /p' "$SRCSH"
+  sed -n '/^CLONE="\$DESKDIR\/src"$/,/^fi$/p' "$SRCSH"
+  sed -n '/^# The clean clone: /,/^# end clean clone$/p' "$SRCSH"
+  echo 'echo "IN PLACE checkout=$CHECKOUT"'; } > "$CLONESH"
+cc(){ HOME="$T/cc-home" "${BASH:-bash}" "$CLONESH" "$@" 2>&1; }
+CL="$T/cc-home/.claude/desk/src"
+D="$T/dirty-src"; git clone -q "$O" "$D"
+mkdir -p "$D/desk/bin"; echo v1 > "$D/desk/bin/x.txt"
+printf '%s\n' '#!/usr/bin/env bash' 'h="$(cd "$(dirname "$0")" && pwd)"' 'echo "RAN $h checkout=${DESK_INSTALL_CHECKOUT:-} args=$* x=$(cat "$h/desk/bin/x.txt")"' > "$D/install.sh"
+gc "$D" add -A; gc "$D" commit -q -m stub
+echo v2 > "$D/desk/bin/x.txt"; echo "# edited" >> "$D/install.sh"
+out=$(cc "$D" --yes); rc=$?
+check "DS-1167 AC2: with uncommitted changes, it clones, re-runs from the clone with the same arguments, and the changes are not installed" \
+  '[ $rc -eq 0 ] && [ "$(tail -n 1 <<< "$out")" = "RAN $CL checkout=$D args=--yes x=v1" ] && grep -q "$D has uncommitted changes; they are not installed" <<< "$out" && [ "$(git -C "$CL" rev-parse HEAD)" = "$(git -C "$D" rev-parse HEAD)" ] && [ -z "$(git -C "$CL" status --porcelain)" ]'
+check "DS-1167 the clone is on the checkout's branch with the checkout's origin" \
+  '[ "$(git -C "$CL" branch --show-current)" = main ] && [ "$(git -C "$CL" remote get-url origin)" = "$O" ] && [ "$(git -C "$CL" rev-parse refs/remotes/origin/main)" = "$(git -C "$D" rev-parse refs/remotes/origin/main)" ]'
+gc "$D" commit -q -am v2
+out=$(cc "$D"); rc=$?
+check "DS-1167 once committed, the next install brings the existing clone to the new commit" \
+  '[ $rc -eq 0 ] && [ "$(tail -n 1 <<< "$out")" = "RAN $CL checkout=$D args= x=v2" ] && ! grep -q "uncommitted" <<< "$out"'
+mkdir -p "$T/cc-home/.claude/desk"; printf '%s\n' "$D" > "$T/cc-home/.claude/desk/source-checkout"
+out=$(cc "$CL" --any-branch); rc=$?
+check "DS-1167 the clone's own run (the auto-release) installs in place and keeps naming the person's checkout" \
+  '[ $rc -eq 0 ] && [ "$out" = "IN PLACE checkout=$D" ]'
+mv "$CL" "$T/cc-clone-kept"; mkdir -p "$CL"; echo mine > "$CL/notes.txt"
+out=$(cc "$D"); rc=$?
+check "DS-1167 a clone it cannot sync installs nothing, and names why and the flag" \
+  '[ $rc -eq 3 ] && grep -q "^Nothing installed: $CL is not a git clone\.$" <<< "$out" && grep -q "./install.sh --any-branch$" <<< "$out" && ! grep -qE "IN PLACE|RAN" <<< "$out"'
+out=$(cc "$D" --any-branch); rc=$?
+check "DS-1167 with --any-branch it warns and installs the checkout as it stands" \
+  '[ $rc -eq 0 ] && grep -q "WARN  installing this checkout as it stands (--any-branch): $CL is not a git clone" <<< "$out" && [ "$(tail -n 1 <<< "$out")" = "IN PLACE checkout=$D" ]'
+# The real installer, left uncommitted over a committed stub in a checkout on main level with origin:
+# its checkout guard passes, its clean clone step runs before any install section, and what runs is
+# the clone's committed stub, which reads the committed file, not the edited one.
+E2="$T/e2e-src"; git clone -q "$O" "$E2"
+mkdir -p "$E2/desk/bin"; echo v1 > "$E2/desk/bin/x.txt"; cp "$D/install.sh" "$E2/install.sh"
+gc "$E2" add -A; gc "$E2" commit -q -m stub; gc "$E2" push -q origin main
+cp "$SRCSH" "$E2/install.sh"; echo v2 > "$E2/desk/bin/x.txt"
+out=$(HOME="$T/e2e-home" "${BASH:-bash}" "$E2/install.sh" </dev/null 2>&1); rc=$?
+check "DS-1167 AC2: install.sh itself, with uncommitted changes, installs the clean clone's commit before any install section runs" \
+  '[ $rc -eq 0 ] && [ "$(tail -n 1 <<< "$out")" = "RAN $T/e2e-home/.claude/desk/src checkout=$E2 args= x=v1" ] && grep -q "$E2 has uncommitted changes; they are not installed" <<< "$out" && ! grep -q "^== " <<< "$out"'
+
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

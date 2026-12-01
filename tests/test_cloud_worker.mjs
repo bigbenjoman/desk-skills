@@ -64,7 +64,7 @@ t('issue-1550 AC1 a service it does not name stays local', atEnv(rec({ needs_ser
   'local: it needs the local service typesense, which cloud environment widgets does not provide (config §3b "Cloud environment")');
 t('issue-1550 AC1 needs_local still keeps it local', atEnv(rec({ renders: true, needs_local: 'stub binaries', needs_services: [] }), 'widgets: browser'), 'local: stub binaries');
 t('issue-1550 AC1 a needs_local triaged before needs_services says to re-triage against the environment', atEnv(rec({ needs_local: 'a local dev server and the browser' }), 'widgets: browser'),
-  'local: a local dev server and the browser (triaged before config §3b "Cloud environment": re-run triage.sh to place it against widgets)');
+  'local: a local dev server and the browser (triaged before config §3b "Cloud environment": re-run triage.sh --force to place it against widgets)');
 t('issue-1550 AC3 with the row unset that needs_local reads as before', at(rec({ needs_local: 'a local dev server' })), 'local: a local dev server');
 t('issue-1550 a lane D ticket needs the browser', cloudNeeds(rec({ lane: 'D' })).browser, true);
 

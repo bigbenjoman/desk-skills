@@ -284,12 +284,16 @@ running passes for every other ticket, and put the question where an answer come
 
 - **A step only the person takes** (file, sign in, merge by hand): record it at once with
   `needs-you.mjs ask <repo> "<the step, and your recommended default>"`, so desk-q and
-  desk-needs-you list it until the person says done. One that waits on tickets happening (`--until
+  desk-needs-you list it until the person says done. Add `--blocked "<what waits on it>" --why "<why
+  only they can>" --recommendation "<what you recommend>" --if-silent "<what desk does meanwhile>"`:
+  an ask missing any is refused, naming it. `--reversible`, for a step the work can go on without,
+  stands for `--if-silent` and says desk builds without it and wires it in once they answer. One that waits on tickets happening (`--until
   <TICKET>[,<TICKET>...]`) is dropped by the pass once they are all merged or done (`needs-you: ask
   <n> dropped`). Pass `--until` only for such a wait, never for a step the person still owes once
   they merge.
 - **A choice for the person** is an ask with options: `needs-you.mjs ask <repo> "<the question,
-  saying what each option does>" --options <a>|<b> --recommend <a>`. Each option is one word and an
+  saying what each option does>" --options <a>|<b> --recommend <a>`, with `--blocked`, `--why` and
+  `--if-silent` as above (`--recommend` is its recommendation). Each option is one word and an
   action the person taps, the recommended one first. Nobody choosing by the next §3b check-in (or
   `--apply-by <HH:MM|ISO>`), the pass applies the recommendation, logs it as a taken decision the
   check-in digest lists with how to reverse it, and `needs-you.mjs ask-status <repo> <id>` tells you
