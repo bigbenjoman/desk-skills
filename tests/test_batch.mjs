@@ -970,9 +970,13 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     `${p.here['SE-17']?.collides_with} ${String(p.here['SE-11']?.collides_with).includes('SE-17')} ${[p.here['SE-17']?.merge_order, p.here['SE-17']?.held_by, p.here['SE-11']?.merge_order].some((v) => String(v).includes('SE-1'))}`,
     'SE-11 true true');
 
-  // The file overlap is chained knowing SE-31's hold on SE-33, so the refused move giving it back closes
-  // no cycle: SE-31 merges after SE-32 (which SE-33 merges after), never SE-32 after SE-31.
-  p = sePlan('yes', ['SE-31', 'SE-32', 'SE-33'], { 'SE-19': { key: 'SE-19', state: 'parked', lane: 'A', held_by: 'SE-33' } });
+  // SE-31 stays (it has a PR here), so its hold on SE-33 is left behind while SE-33 is to move. The file
+  // overlap is chained knowing that hold, so the refused move giving it back closes no cycle: SE-31 merges
+  // after SE-32 (which SE-33 merges after), never SE-32 after SE-31.
+  p = sePlan('yes', ['SE-31', 'SE-32', 'SE-33'], {
+    'SE-19': { key: 'SE-19', state: 'parked', lane: 'A', held_by: 'SE-33' },
+    'SE-31': { key: 'SE-31', state: 'parked', lane: 'A', result: { pr: 78 } },
+  });
   t('DS-1142 a refused move closes no merge-order cycle with a pair chained while it was to go',
     `${'SE-33' in p.there} ${p.here['SE-31']?.held_by} ${p.here['SE-33']?.merge_order} ${String(p.here['SE-31']?.merge_order).includes('SE-32')} ${String(p.here['SE-32']?.merge_order).includes('SE-31')}`,
     'false SE-33 SE-32 true false');
