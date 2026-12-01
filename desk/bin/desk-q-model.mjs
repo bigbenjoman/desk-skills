@@ -210,6 +210,7 @@ import {
   personCall,
   prInConflict,
   stuckWhy,
+  treeConflicting,
   triesMade,
 } from './fix-tries.mjs';
 import {
@@ -960,10 +961,8 @@ export const conflictRecord = (u) => /merge conflict with its base/.test(String(
 // merge-tree (fix-tries.mjs confirmMergeable) found no conflict at that head; never where merge-tree
 // found one there.
 export function conflictGoneAt(ps) {
-  if (!ps?.head || prInConflict(ps)) return false;
-  const tree = ps.tree_merge?.head === ps.head ? ps.tree_merge : null;
-  if (tree?.files?.length) return false;
-  return ps.mergeable === 'MERGEABLE' || Array.isArray(tree?.files);
+  if (!ps?.head || prInConflict(ps) || treeConflicting(ps, ps.head)) return false;
+  return ps.mergeable === 'MERGEABLE' || (ps.tree_merge?.head === ps.head && ps.tree_merge.base_head === ps.base_head && Array.isArray(ps.tree_merge.files));
 }
 // A draft recorded in conflict whose conflict is gone: the person said done once GitHub read it
 // mergeable (needs-you.mjs prDone, call `resolved`), or its head has moved off the one the conflict was
@@ -1016,8 +1015,8 @@ function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   if (t.key === q?.spine) return needs({ code: 'spine' }, ['draft', null], [' · feature spine: approve its specs', null]);
   // A pass from before skippedOnly recorded skipped checks as not green: its checks say otherwise.
   if (u?.call === 'person' && /^its checks are not green/.test(u.why ?? '') && skippedOnly(prStatusOf(t)?.checks)) return needs({ code: 'skipped' }, ['draft', null], [` · ${SKIPPED_ON_DRAFT}: undraft #${t.result.pr}`, null]);
-  // A draft recorded in conflict (undraft.mjs undraftCall): gone once a try or the person resolved it
-  // (issue-1933), its next step a review try at the new head, which the pass gives on its own; and while
+  // A draft recorded in conflict (undraft.mjs undraftCall): gone once a try or the person resolved it,
+  // its next step a review try at the new head, which the pass gives on its own; and while
   // §3 lets a conflict try go (call `conflict`) and one is left, the pass sends it to that worker.
   if (conflictRecord(u)) {
     if (draftConflictGone(t)) return merging(['draft', null], [' · conflict resolved at its new head, a review try is next', null]);

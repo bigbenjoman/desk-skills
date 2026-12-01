@@ -350,10 +350,10 @@ import {
   personGapLines,
   personGapsIn,
   personReviewFix,
-  prInConflict,
   reviewGaps as reviewGapLines,
   reviewGapsHeld,
   stuckFindings,
+  treeConflicting,
   verdictReviewAt,
 } from './fix-tries.mjs';
 import {
@@ -581,7 +581,7 @@ function conflictFree(r, t, v) {
   if (!draft && !stuck && w.code !== 'conflict') return null;
   if (v.state !== 'OPEN' || v.mergeable !== 'MERGEABLE' || v.mergeStateStatus === 'DIRTY') return null;
   const head = v.headRefOid ?? ps.head ?? null;
-  if (head && ps.tree_merge?.head === head && ps.tree_merge.files?.length) return null;
+  if (treeConflicting(ps, head)) return null;
   const at = head ? String(head).slice(0, 12) : '';
   const sets = ['pr_status.mergeable=MERGEABLE', ...(v.mergeStateStatus ? [`pr_status.mergeState=${v.mergeStateStatus}`] : []), ...(head ? [`pr_status.head=${head}`] : []), ...(stuck ? ['stuck=null'] : [])];
   if (draft) sets.push(`undraft=${JSON.stringify({ ...t.undraft, call: 'resolved', why: `its merge conflict with its base is resolved${at ? ` at ${at}` : ''}`, action: null, sha: head })}`);
@@ -3238,7 +3238,7 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
       return say(true, `GitHub shows PR #${pr} out of draft, so it is released; the next pass takes it on from there.`);
     }
     // A conflict item asked only for the conflict to be gone: GitHub reading the PR mergeable is that step
-    // done, merged or not (issue-1933). Not where merge-tree found a conflict at that very head, which
+    // done, merged or not. Not where merge-tree found a conflict at that very head, which
     // GitHub can go on calling MERGEABLE (fix-tries.mjs confirmMergeable).
     const free = conflictFree(r, x.t, v);
     if (free) {

@@ -4932,9 +4932,11 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     // Out of draft and out of conflict tries.
     'C-5': { ...greenPr(195, { fix_tries: spent }), pr_status: { ...greenPr(195).pr_status, ...dirty } },
     // merge-tree found a conflict at the very head GitHub calls MERGEABLE.
-    'C-6': draftAt(196, 'h196', { call: 'person', why: conflicted, sha: 'h196' }, { pr_status: { ...dirty, tree_merge: { head: 'h196', base_head: 'b', files: ['a.js'] } } }),
+    'C-6': draftAt(196, 'h196', { call: 'person', why: conflicted, sha: 'h196' }, { pr_status: { ...dirty, base_head: 'b', tree_merge: { head: 'h196', base_head: 'b', files: ['a.js'] } } }),
     // Its conflict try spent, the head moved and still in conflict: the person's still.
     'C-7': draftAt(197, 'h197new', { call: 'conflict', why: conflicted, sha: 'h197' }, { pr_status: dirty, fix_tries: spent }),
+    // A try pushed a new head GitHub has no answer for yet, and merge-tree onto its base is clean there.
+    'C-8': draftAt(198, 'h198new', { call: 'conflict', why: conflicted, sha: 'h198' }, { pr_status: { mergeable: 'UNKNOWN', mergeState: 'UNKNOWN', base_head: 'b', tree_merge: { head: 'h198new', base_head: 'b', files: [] } }, fix_tries: [{ try: 1, of: 2, pr: 198, head: 'h198', kind: 'conflict' }] }),
   } });
   const c1933 = () => Object.fromEntries(N.collect({ word: 'c1933' }).items.map((i) => [i.t.key, i]));
   const listed = c1933();
@@ -4942,6 +4944,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const cr = loadRepos().find((x) => x.slug === 'acme__c1933');
   const row = (k) => { const x = [...cr.rows, ...cr.prs].find((y) => y.t.key === k); return `${x?.k} ${rowText(cr, x)}`; };
   t('issue-1933 AC1 desk-q shows it moving, a review try next', row('C-1'), 'merging #191 · draft · conflict resolved at its new head, a review try is next');
+  t('issue-1933 AC1 one whose new head merge-tree reads clean onto its base, GitHub not yet answering, is no item either', `${'C-8' in listed} ${row('C-8')}`, 'false merging #198 · draft · conflict resolved at its new head, a review try is next');
   t('issue-1933 AC2 a draft in conflict with a conflict try left and allowed is no item', 'C-2' in listed, false);
   t('issue-1933 AC2 desk-q shows the try going to a worker', row('C-2').startsWith('merging #192 · merge conflict with') && row('C-2').endsWith('the next pass sends it to a worker, try 1 of 2'), true);
   t('issue-1933 AC2 none of its items says only you can do this step for a conflict while a try is left',
