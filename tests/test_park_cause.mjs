@@ -57,6 +57,11 @@ const cause = (p) => parkCauseOf(typeof p === 'string' ? { question: p } : p).ca
   t('a worker row not granted, asked as allow-or-skip, is a human capability', j(made('Stage 5 needs worker-screenshots, which is not granted. Allow it, or skip the screenshots? Not reached: Stage 7 PR.')), j(['missing decision', HUMAN_CAPABILITY, '§3 worker-screenshots']));
   t('a sign-in lacked, asked with ?, is a human capability', j(made('gh is not logged in: can you run gh auth login?')), j(['missing decision', HUMAN_CAPABILITY, 'sign-in']));
   t('a secret missing, asked with ?, is a human capability', j(made('the STRIPE api key is missing from the env: can you add it?')), j(['missing decision', HUMAN_CAPABILITY, 'secrets']));
+  // A third-party credential lacked, then the person asked to supply it, names no tool or env of the worker's.
+  for (const [q, lacks] of [['the STRIPE api key is missing: can you add it?', 'secrets'], ['The Sentry auth token has expired: can you re-issue it?', 'sign-in'],
+    ['The Resend API key is missing, please add the key?', 'secrets']]) {
+    t(`a lacked credential the person is asked to supply is a human capability: ${q}`, j(made(q)), j(['missing decision', HUMAN_CAPABILITY, lacks]));
+  }
   // However the worker asks, a question naming its own side (a tool, its push, its env, an env var) is its capability.
   for (const [q, lacks] of [['gh is not logged in, can you sign in?', 'sign-in'], ['the STRIPE api key is missing from the env - can you add it?', 'secrets'],
     ['gh auth token has expired. Run gh auth login?', 'sign-in'], ['The push was refused by the branch rule; should I open a PR?', null],
@@ -71,7 +76,11 @@ const cause = (p) => parkCauseOf(typeof p === 'string' ? { question: p } : p).ca
     'Hide the API key field when there is no API key?', 'Show a banner when the session has expired?',
     'Could you hide the export for users with no API key?', 'Access is denied to guests. Can you show them the appeal button?',
     'Visitors who are not logged in see the pricing page. Could you confirm that stays?', 'The export shows for users with no API key. Could you confirm?',
-    'Users denied push notifications see a banner?']) {
+    'Users denied push notifications see a banner?',
+    // A tool, the push or an upper-case name the question holds, but not as the subject of the refusal or lack.
+    'Subscriptions in PAST_DUE are not allowed to export: hide the button or show it disabled?', 'Show the push notification prompt to visitors not logged in?',
+    'Could guests who are not allowed to deploy see the Vercel button?', 'NEXT_PUBLIC_BANNER_TEXT is empty: what copy should the banner show?',
+    'Users without an API key see an error: can you add a prompt to create one?']) {
     t(`a product question holding refusal or lack words is a product decision: ${q}`, j(made(q)), j(['missing decision', 'product decision', null]));
   }
   t('a product question with a Not reached tail is no human capability', made('Show the pricing page to visitors not logged in? Not reached: the PR, the Jira comment.')[1] === HUMAN_CAPABILITY, false);

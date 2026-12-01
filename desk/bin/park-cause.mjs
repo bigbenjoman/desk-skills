@@ -15,10 +15,14 @@ export const PARK_CAUSES = Object.freeze([HUMAN_CAPABILITY, 'product decision', 
 //   the park a human capability, even ahead of a call the person is asked for;
 // - `lack`: a secret, a sign-in or a session phrased as missing or expired, which counts as refusal
 //   words do: once the question asks for no call, in a statement, or in a question where the worker
-//   speaks of itself or names its own side (parkCauseOf);
+//   speaks of itself, names its own side as what is refused or lacking, or asks the person to supply
+//   what it lacks (parkCauseOf);
 // - `word`: the bare thing (a login, an API key), which a product question may hold too, so it makes
 //   one only where the park is not the person's call, or the worker speaks as above.
 const SECRET = String.raw`\b(?:secrets?|credentials?|api[- ]keys?|tokens?)\b`;
+// A secret-shaped environment variable (a key, token, secret or password) not set: never any upper-case
+// name, which a product question holds too ("Subscriptions in PAST_DUE …", "NEXT_PUBLIC_BANNER_TEXT is empty").
+const ENV_LACK = /\b[A-Z][A-Z0-9]*_[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)\b[^.\n]{0,30}?\b(?:not set|unset|missing|empty|blank)\b/;
 const LACKED = [
   [/\bgh workflow run\b/i, () => 'workflow dispatch (gh workflow run)', 'strong'],
   [/\bworkflow[- _]dispatch\b/i, () => 'workflow dispatch (gh workflow run)', 'word'],
@@ -27,7 +31,7 @@ const LACKED = [
   [/`([^`\n]{1,60})`[^.\n]{0,40}?\b(?:refused|denied|not (?:allowed|granted|permitted))\b/i, (m) => m[1].trim(), 'strong'],
   [/\b(?:refused|denied|not (?:allowed|granted|permitted))\b[^.\n`]{0,30}?`([^`\n]{1,60})`/i, (m) => m[1].trim(), 'strong'],
   [/\bpython3?\b[^.\n]{0,40}?\b(?:refused|denied|not (?:allowed|granted|permitted))\b|\b(?:refused|denied)\b[^.\n]{0,30}?\bpython3?\b/i, () => 'python', 'strong'],
-  [/\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b[^.\n]{0,30}?\b(?:not set|unset|missing|empty|blank)\b/, () => 'secrets', 'lack'],
+  [ENV_LACK, () => 'secrets', 'lack'],
   [new RegExp(`${SECRET}[^.\\n]{0,60}?\\b(?:missing|lacking|not set|refused|denied|unset)\\b|\\b(?:no|missing|lacks?|lacking|without)\\b[^.\\n]{0,20}?${SECRET}`, 'i'), () => 'secrets', 'lack'],
   [new RegExp(`${SECRET}[^.\\n]{0,60}?\\b(?:needed|needs|required)\\b|\\bneeds?\\b[^.\\n]{0,20}?${SECRET}`, 'i'), () => 'secrets', 'word'],
   [/\bnot (?:signed|logged) in\b|\bre-?auth(?:enticate)?\b|\bauth login\b|\b(?:session|login|token) (?:has )?expired\b/i, () => 'sign-in', 'lack'],
@@ -63,11 +67,28 @@ const CI = /\bCI\b|\bchecks? (?:pending|running|queued|still running)\b|\bwait(?
 // my or here, which a product question holds too ("Keep remember-me on the login page?").
 const WORKER = /\bI(?:'m|'ve| am| was| have| need| lack| cannot| can't| could not| couldn't| do not| don't)\b|\b(?:to|for) me\b|\bmy (?:env(?:ironment)?|worktree|permission mode|settings|session|shell|sandbox|host)\b|\bthis (?:host|machine|worktree|worker|session)\b/i;
 
-// The question names the worker's side as what is wrong: a tool it runs, its push, its worktree or env,
-// or an environment variable. A product question's subject is the product's users ("Access is denied
-// to guests. Can you show them the appeal button?"), never these, so how it asks does not matter.
-const SIDE = /\b(?:gh|git|docker|codex|pnpm|npm|yarn|bun|uv|pip|psql|aws|gcloud|vercel|desk-jira|desk-env)\b|\b(?:the push|pushing|the (?:worktree|runner|sandbox|shell|env(?:ironment)?(?: file)?))\b|(?:^|\s)\.env\b/i;
-const ENV_VAR = /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/;
+// A clause whose subject is the worker's side (a tool it runs, its push, its worktree or env), opening
+// the clause and then said to be refused or lacking: "gh is not logged in", "The push was refused",
+// "gh auth token has expired". Only as the clause's subject: a product question naming one elsewhere
+// ("Could guests who are not allowed to deploy see the Vercel button?", "Show the push notification
+// prompt to visitors not logged in?") is about the product's users, not the worker.
+const SIDE_LACK = new RegExp(String.raw`(?:^|[.:;,!?\n—–]|\s-\s)\s*(?:the |my |our |this )?` +
+  String.raw`(?:gh|git|docker|codex|pnpm|npm|yarn|bun|uv|pip|psql|aws|gcloud|vercel|desk-jira|desk-env|push(?!\s+notifications?\b)|pushing|worktree|runner|sandbox|shell|env(?:ironment)?(?: file)?|\.env)\b` +
+  String.raw`[^.:;,!?\n—–]{0,30}?\b(?:is|was|are|were|has|have|had|got|gets)(?: (?:been|still|now))*\s+` +
+  String.raw`(?:not (?:signed in|logged in|authenticated|granted|allowed|permitted|set)|refused|denied|missing|expired|unset|blank|empty)\b`, 'i');
+// After a lack (a secret or sign-in missing or expired), a later clause asking the person to supply it:
+// "the STRIPE api key is missing: can you add it?", "The Sentry auth token has expired: can you re-issue
+// it?". Only a verb that supplies a credential, with it or the credential as its object, or a sign-in:
+// a product question's request is for the product ("… no API key. Could you confirm?").
+const SUPPLY = new RegExp(String.raw`^[^.:;,!?\n—–]*?(?:[.:;,!?\n—–]|\s-\s)\s*(?:(?:can|could|would|will) you (?:please )?|please )?` +
+  String.raw`(?:(?:add|set|provide|grant|re-?issue|rotate|renew|refresh|regenerate|generate|create|share|paste|put|give me)\s+` +
+  String.raw`(?:it|one|them|that|a new one|(?:the|a|my|a new) (?:new )?(?:[\w-]+ ){0,2}(?:keys?|tokens?|secrets?|credentials?|passwords?))\b` +
+  String.raw`|(?:sign|log)(?: me)? (?:back )?in\b|re-?auth(?:enticate)?\b)`, 'i');
+const lackThenSupply = (q) => LACKED.some(([re, , level]) => {
+  if (level !== 'lack') return false;
+  const m = re.exec(q);
+  return m != null && SUPPLY.test(q.slice(m.index + m[0].length));
+});
 // A park's own words end at its tail of steps not reached.
 const NOT_REACHED = /\s*\bNot reached:[\s\S]*$/i;
 
@@ -77,8 +98,9 @@ const NOT_REACHED = /\s*\bNot reached:[\s\S]*$/i;
 // From the text alone, only a strong match (a refused command quoted, gh workflow run, a §3 key or
 // worker row) makes a human capability ahead of a call the person is asked for. Once the question asks
 // for no call, refusal words or a lack phrased as one make it a human capability in a statement, or in
-// a question (ending in ?, its Not reached tail aside) where the worker speaks of itself or names its
-// own side: never by the class, as parkClass classes any refusal and any question a missing decision.
+// a question (ending in ?, its Not reached tail aside) where the worker speaks of itself, opens a clause
+// with its own side refused or lacking, or follows a lack by asking the person to supply it: never by
+// the class, as parkClass classes any refusal and any question a missing decision.
 // So "Could guests who are not allowed to edit see the Edit button?" stays a product decision, and
 // "gh is not logged in, can you sign in?" is a human capability. A bare word (a login, an API key)
 // makes one only in a statement not classed a missing decision, or where the worker speaks as above.
@@ -86,7 +108,7 @@ export function parkCauseOf(park) {
   const q = String(park?.question ?? '');
   const own = typeof park?.lacks === 'string' && park.lacks.trim() ? park.lacks.trim() : null;
   const asked = /\?\s*$/.test(q.replace(NOT_REACHED, ''));
-  const speaks = WORKER.test(q) || SIDE.test(q) || ENV_VAR.test(q);
+  const speaks = WORKER.test(q) || SIDE_LACK.test(q) || ENV_LACK.test(q) || lackThenSupply(q);
   const weak = ((REFUSAL.test(q) || firstLacked(q, 'lack') != null) && (!asked || speaks))
     || (firstLacked(q, 'word') != null && (speaks || (!asked && park?.class !== 'missing decision')));
   const cause = own ? HUMAN_CAPABILITY
