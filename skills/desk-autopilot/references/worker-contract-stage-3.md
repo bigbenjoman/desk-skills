@@ -64,7 +64,7 @@ Your settings are an **allow-list**: anything not named here is refused.
   `desk-env cmds test-cmd`, `desk-env cmds integration-cmd`, `desk-env cmds typecheck-cmd`,
   `desk-env cmds e2e-cmd`, `desk-env cmds lint-cmd`, `desk-env cmds build-cmd`,
   `desk-env cmds codegen-cmd`, `desk-env cmds merged-tree-check-cmd` and `desk-env cmds dev-cmd`. Each §4 Pre-push checks item
-  (`desk-env cmds pre-push-checks`) runs the same way, one at a time, as well as through the pre-push script.
+  (`desk-env cmds pre-push-checks`) runs the same way, one at a time, and through the pre-push script.
   An environment prefix (`PORT=3008 <§4 Dev server>`) is refused; pass the port as an argument in
   whatever form the §4 Dev server row gives (e.g. `-- --port 3008`).
 - **The package manager** (`desk-env get package-manager`): only `<§4 Package manager> install` with no arguments, `<bin> --version`,
@@ -79,8 +79,7 @@ Your settings are an **allow-list**: anything not named here is refused.
   `node <worktree>/<script>` (a script at the root, or Playwright under `node_modules/`),
   `./node_modules/.bin/<playwright|storybook|test-storybook|storycap> …`, or
   `<python|python3|uv run python|.venv/bin/python> ./<script>.py`. Any worktree script that captures
-  a screenshot or generates an image runs this way, not only a browser capture (`… browser uv run
-  python ./make_picture.py`). Never a `..`. Otherwise parks naming the row.
+  a screenshot or generates an image runs this way. Never a `..`. Otherwise parks naming the row.
 - **Local services**: only where §3 `worker-local-services` is `yes`, and only
   `docker compose -f <main checkout>/<its compose file> [-f <its override file>] up -d --no-recreate
   --no-deps <service>` for a service §4 Local services (`desk-env list local-services`) names: the shared project, never one named
@@ -118,10 +117,10 @@ Your settings are an **allow-list**: anything not named here is refused.
   the orchestrator's. A read those do not cover (a GraphQL query, a REST GET) goes through
   `desk-gh read <endpoint> [gh api flags]`: it refuses the word `mutation` or `subscription` anywhere in a query, any method but GET, `--input`, a field read from a file and any unknown flag (exit 1). A REST field
   needs `-X GET`.
-- **`gh workflow run`**, only where §3 `worker-workflow-dispatch` is `yes`, and only exactly as
+- **`gh workflow run`**, only where §3 `worker-workflow-dispatch` is `yes`, and only as
   §4 Worker workflows (`desk-env list worker-workflows`) lists each entry: `gh workflow run <file>.yml --ref <your branch> -f …` (or
-  `--repo <§0 GitHub repo>` after the file), no input changed; all else is refused, `enable`/`disable`
-  too. With your draft PR open, §4 Evidence workflow (`desk-env list evidence-workflow`) only as
+  `--repo <§0 GitHub repo>` after the file), or `node ~/.claude/desk/bin/dispatch.mjs <your branch> <file>.yml -f …`,
+  the one form for a `~<regex>` input (a value it matches whole); all else is refused. With your draft PR open, §4 Evidence workflow (`desk-env list evidence-workflow`) only as
   `node ~/.claude/desk/bin/evidence.mjs dispatch <your branch> <your PR>`. The run id is in the
   `/actions/runs/<id>` URL printed (else `gh run list --workflow <file>.yml --branch <its --ref>
   --limit 1 --json databaseId`); park with `AUTOPILOT_PARK_CLEARS_WHEN: run <id> completed`, and
