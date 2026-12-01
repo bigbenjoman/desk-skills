@@ -587,7 +587,9 @@ import {
   untrustedRepos,
 } from './logins.mjs';
 import {
+  PAUSED_LOGIN_MOVE_KEY,
   overrideWhy,
+  pausedLoginMoveOn,
   setSizingRows,
 } from './machine.mjs';
 import {
@@ -669,6 +671,7 @@ import {
 } from './pass/ctx.mjs';
 import {
   decideDeadlines,
+  handoffRequeueOn,
   mergeRecheck,
 } from './pass/deadlines.mjs';
 import {
@@ -2859,7 +2862,7 @@ runSteps({
     const preLogin = stored?.preflight ? (stored.login_dir === undefined ? OWN_LOGIN : loginOf(stored.login_dir)) : null;
     const waiting = Object.values(tickets).filter((t) => t.state === 'triaged' && t.resume === 'usage' && t.session_id && !runsInCloud(t))
       .map((t) => ({ key: t.key, login: loginOf(loginDirOf(t)) }));
-    return { tickets, holds: [...usageHolds], waiting, moves: !FALLBACK_LOGIN, stored, preLogin, repoLogin: REPO_LOGIN, fallback: ON_FALLBACK ? FALLBACK_LOGIN.name : null, now: Date.now() };
+    return { tickets, holds: [...usageHolds], waiting, moves: !FALLBACK_LOGIN && pausedLoginMoveOn(E.machineValue(PAUSED_LOGIN_MOVE_KEY)), stored, preLogin, repoLogin: REPO_LOGIN, fallback: ON_FALLBACK ? FALLBACK_LOGIN.name : null, now: Date.now() };
   },
   decide: decideUsageLimit,
   handlers: {
@@ -9651,12 +9654,12 @@ runPhase({
 // Each wait a ticket is in, read once this pass's PR reads, undrafts and spawns are made, with its
 // deadline; one past it is escalated once (pass/deadlines.mjs). A pending handoff a running ticket's
 // files hold back waits on that collision, by name, with no deadline while it lasts. With config §3b
-// "Requeue an unstarted handoff" on (unset is on), one past its deadline that nothing holds is requeued
+// "Requeue an unstarted handoff" on (unset is off), one past its deadline that nothing holds is requeued
 // once: what holds it this pass is any hold on every spawn (eligibility's `held`: maintenance, a usage
 // limit or pacing, memory harm, the budget), the batch base holding every spawn, a usage limit met
 // mid-pass, low memory or its own memory share refused, the repo's shared cap unlocked, or the test-lock
 // queue holding it for the next pass.
-const HANDOFF_REQUEUE = (() => { try { return String(E.configValue('handoff-requeue') ?? 'on').trim().replace(/^`|`$/g, '').toLowerCase() !== 'off'; } catch { return true; } })();
+const HANDOFF_REQUEUE = (() => { try { return handoffRequeueOn(E.configValue('handoff-requeue')); } catch { return false; } })();
 // Pacing holds no fix try, which stays spawnable under it.
 const handoffHoldOf = (key) => (held === PACE_HELD && spawnable.some((r) => r.key === key) ? null : held)
   ?? (baseHold ? 'the batch base holds every spawn this pass'

@@ -273,8 +273,10 @@ import {
   untrustedRepos,
 } from './logins.mjs';
 import {
+  HOME_PINNED_LINES_KEY,
   LEASE_KINDS,
   RULES,
+  homePinnedLinesOn,
 } from './machine.mjs';
 import {
   latest as latestMerge,
@@ -2940,15 +2942,18 @@ function claudeSide(repos, now, subs) {
 }
 // The repo rows of loginUses' `uses` pinned to Claude login `l`.
 const pinnedTo = (uses, l) => uses.pinned.filter((s) => s.login.dir === l.dir);
-// The Claude logins other than the default `def` that new work runs on: each one a configured repo is
-// pinned to, and the fallback while a pass here has switched new work to it (its queue's login_fallback
-// names it, the call fallback-login.mjs made, and the limit it was for has not reset). Each is a side
+// The Claude logins other than the default `def` that home shows a line for: the configured fallback,
+// only while a pass here has switched new work to it (its queue's login_fallback names it, the call
+// fallback-login.mjs made, and the limit it was for has not reset), and, with the machine profile's
+// home-pinned-login-lines on, each login a repo is pinned to. Off, a pinned login gets no line: the
+// default's line counts those repos, and the Usage tab lists every login. Each is a side
 // { login, name, reading, pinned, fallback }, `pinned` how many repos are pinned to it; the most first.
 function othersOn(repos, now, def, uses) {
   const fb = uses.fallback;
   const live = (rec) => rec?.login === fb.name && !(rec.resets_at != null && now >= rec.resets_at * 1000);
   const switched = !!fb && fb.dir !== def.dir && withOthers(repos).some((r) => (r.batches ?? [r]).some((b) => live(b.q?.login_fallback)));
-  const logins = new Map([...uses.pinned.map((s) => s.login), ...(switched ? [fb] : [])].filter((l) => l.dir !== def.dir).map((l) => [l.dir, l]));
+  const pinned = homePinnedLinesOn(machineValue(HOME_PINNED_LINES_KEY)) ? uses.pinned.map((s) => s.login) : [];
+  const logins = new Map([...pinned, ...(switched ? [fb] : [])].filter((l) => l.dir !== def.dir).map((l) => [l.dir, l]));
   const dirs = stateDirs({ self: usageDir() });
   return [...logins.values()].map((l) => ({ login: l, name: loginLabel(l), reading: readUsage({ dirs, login: l, now }), pinned: pinnedTo(uses, l).length, fallback: switched && l.dir === fb.dir }))
     .sort((a, b) => b.pinned - a.pinned || a.name.localeCompare(b.name));
@@ -3010,9 +3015,9 @@ export function usageLine({ reading, running, held, heldBy }, { now, solid = fal
 // many repos are pinned elsewhere. The Codex line has no "as of" or pace note: its reading changes only
 // when Codex is used, which logs anew. The names take the longest one's width, so the two lines' bars
 // line up. Weekly pace is judged on desk-q's own login (usageOf), which need not be the one named, so a
-// hold is the note alone. Of the other Claude logins, only one new work runs on (claudeSide's `others`: a
-// repo pinned to it, or the fallback taking the default's new work) has a line, under the default's,
-// saying why it is shown; the Usage tab (view 6) lists every login.
+// hold is the note alone. Of the other Claude logins, only the fallback while it takes the default's new
+// work, and with home-pinned-login-lines on a login a repo is pinned to (claudeSide's `others`), has a
+// line, under the default's, saying why it is shown; the Usage tab (view 6) lists every login.
 const repoCount = (n) => `${n} repo${n === 1 ? '' : 's'} pinned`;
 function loginLine(tool, s, { now, solid = false, nameW = 0 }, { held = false, heldBy = [], running = null } = {}, why = null) {
   const r = s.reading;
@@ -3429,19 +3434,22 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
 // WHAT IT DOES, SHIPPED and HERE, on or off on this computer. `list` is withValues' rows, `since` the
 // day the view was opened before, null the first time. With no `width` (plain text), WHAT IT DOES is
 // never cut.
+// SETTING is never cut: it is what a person types after `whats-new on`, so it is as wide as the longest.
 const W_NAME = 22, W_SHIPPED = 12, W_HERE = 4;
-const whatW = (list, width) => (width == null ? Math.max(14, ...list.map((r) => r.what.length + 2)) : Math.max(14, width - 2 - W_NAME - W_SHIPPED - W_HERE));
+const nameW = (list) => Math.max(W_NAME, ...list.map((r) => r.name.length + 2));
+const whatW = (list, width) => (width == null ? Math.max(14, ...list.map((r) => r.what.length + 2)) : Math.max(14, width - 2 - nameW(list) - W_SHIPPED - W_HERE));
 export function whatsNewParts(list, { width = null, since = null } = {}) {
   const foot = ['', dim('  desk-env diff lists every setting whose value here differs from its default.')];
   if (!list.length) return { head: [dim(since ? `Nothing new since you last looked, on ${since}.` : 'desk has no behaviour settings yet.'), ''], rows: [], foot };
   const ww = whatW(list, width);
+  const nw = nameW(list);
   const row = (r) => {
-    const segs = [['  ', null], ...fitCell([[cut(r.name, W_NAME - 1), null]], W_NAME), ...fitCell([[cut(r.what, ww - 1), null]], ww),
+    const segs = [['  ', null], ...fitCell([[r.name, null]], nw), ...fitCell([[cut(r.what, ww - 1), null]], ww),
       ...fitCell([[r.shipped, GREY]], W_SHIPPED), ...fitCell([[r.value, r.value === 'on' ? GOOD : GREY]], W_HERE)];
     return { id: `setting ${r.name}`, segs: segs.filter(([s]) => s), line: segText(segs), setting: r };
   };
   const head = [segLine([[since ? `Behaviour settings shipped since you last looked, on ${since}.` : 'Every behaviour setting desk has. Each is off unless you turn it on.', null]]), ''];
-  return { head, rows: [bold(`  ${pad('SETTING', W_NAME)}${pad('WHAT IT DOES', ww)}${pad('SHIPPED', W_SHIPPED)}HERE`), ...list.map(row)], foot };
+  return { head, rows: [bold(`  ${pad('SETTING', nw)}${pad('WHAT IT DOES', ww)}${pad('SHIPPED', W_SHIPPED)}HERE`), ...list.map(row)], foot };
 }
 
 // `desk-q whats-new`: the view's table under a What's new heading, as /desk-update shows it, leaving
