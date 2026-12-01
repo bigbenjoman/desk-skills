@@ -80,13 +80,15 @@ db_config ac3 minor no; rvloop; rvloop
 check "DS-1155 AC3: a major bump is never merged, even at minor" '[ -z "$(merged)" ] && echo "$out" | grep -q "#403 a Dependabot major bump, or a title with no single plain \"from X to Y\": desk never merges it"'
 check "DS-1155 AC3: nor a grouped update" 'echo "$out" | grep -q "#402 a Dependabot major bump, or a title with no single plain"'
 
-# Retitled to a major bump after it was listed: the title at the gate decides.
+# Retitled to a major bump after the list read it as a patch: the title at the gate decides.
 db_prs retitle "401|$SHA401|false|SUCCESS|$PATCH_T"
-echo "jq '.[\"401\"].title = \"$MAJOR_T\"' '$T/prs.json' > '$T/prs.tmp' && mv '$T/prs.tmp' '$T/prs.json'" > "$T/gh.atlist"
-db_config retitle patch no
-out=$(DESK_CONFIG="$RV_CONFIG" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "$RV_TICKETS" 2>&1)
-rm -f "$T/gh.atlist"
-check "DS-1155 AC3: the title read at the gate decides, so one retitled to a major bump is not merged" '[ -z "$(merged)" ]'
+db_config retitle patch no; rvloop
+check "DS-1155 AC3: setup — listed as a patch bump and gated, green at its head" '[ -z "$(merged)" ] && [ -f "$SD/green-401" ]'
+echo "jq '.[\"401\"].title = \"$MAJOR_T\"' '$T/prs.json' > '$T/prs.tmp' && mv '$T/prs.tmp' '$T/prs.json'" > "$T/gh.afterdependabot"
+rvloop
+rm -f "$T/gh.afterdependabot"
+check "DS-1155 AC3: the title read at the gate decides, so one retitled to a major bump is not merged" \
+  '[ -z "$(merged)" ] && echo "$out" | grep -q "#401 a Dependabot major bump at d40111111: §4 Dependabot merge does not admit it"'
 
 db_prs none "401|$SHA401|false|SUCCESS|$PATCH_T"
 db_config none - no; rvloop; rvloop
@@ -125,6 +127,27 @@ check "DS-1155 AC4: with the row unset it is held behind the same one ask" '[ -z
 answer "$(ask_id 401)" leave
 rvloop; rvloop
 check "DS-1155 AC4: once the person chooses leave, it is never merged" '[ -z "$(merged)" ] && echo "$out" | grep -q "#401 green and clean-reviewed at d40111111, HELD: the person chose leave on ask:"'
+# asks.json keeps only its last answers: the choice the driver saw still reads once this one ages out.
+jq '.answered = []' "$T/state/asks.json" > "$T/asks.tmp" && mv "$T/asks.tmp" "$T/state/asks.json"
+rvloop
+check "DS-1155 AC4: a leave aged out of asks.json still holds it, as leave" '[ -z "$(merged)" ] && echo "$out" | grep -q "HELD: the person chose leave on ask:" && ! echo "$out" | grep -q "closed with no choice"'
+
+# An answer covers the update it named: retitled within the row after merge, it asks again.
+db_prs reask "401|$SHA401|false|SUCCESS|$PATCH_T"
+db_config reask patch yes; rvloop; rvloop
+first=$(ask_id 401)
+answer "$first" merge
+jq '.["401"].title = "Bump lodash from 4.17.20 to 4.17.22"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+rvloop
+check "DS-1155 AC4: a merge answered for one title does not merge the PR retitled to another patch bump" \
+  '[ -z "$(merged)" ] && echo "$out" | grep -q "#401 retitled since ask:$first named \"$PATCH_T\"" && [ "$(asks 401)" = 1 ] && [ "$(ask_id 401)" != "$first" ] && jq -e "[.asks[] | select(.text | contains(\"4.17.22\"))] | length == 1" "$T/state/asks.json" >/dev/null'
+
+# At none no Dependabot PR is tried, so the asks the driver raised go.
+db_prs offrow "401|$SHA401|false|SUCCESS|$PATCH_T"
+db_config offrow patch yes; rvloop; rvloop
+check "DS-1155: setup — the ask is raised at patch" '[ "$(asks 401)" = 1 ] && [ -f "$SD/dependabot-ask-401" ]'
+db_config offrow none yes; rvloop
+check "DS-1155: with §4 Dependabot merge back to none, its open asks go" '[ "$(asks 401)" = 0 ] && [ ! -f "$SD/dependabot-ask-401" ]'
 
 db_prs closed "401|$SHA401|false|SUCCESS|$PATCH_T"
 db_config closed patch yes; rvloop; rvloop
