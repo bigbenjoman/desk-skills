@@ -38,9 +38,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, re
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseGateItem } from './config-schema.mjs';
-
-export { parseGateItem };
+import { isNone, parseGateItem } from './config-schema.mjs';
 
 export const CONTEXT = 'desk/local-gate';
 export const DESCRIPTION_MAX = 140;
@@ -54,7 +52,7 @@ const MAX_WORKERS = /^--maxWorkers=\d+$/;
 // read (a row with a typo attests nothing rather than something it did not mean).
 export function gateItems(row) {
   const items = [].concat(row ?? []).map((x) => String(x).trim()).filter(Boolean);
-  if (!items.length || (items.length === 1 && /^none$/i.test(items[0]))) return [];
+  if (!items.length || isNone(items)) return [];
   const parsed = items.map(parseGateItem);
   return parsed.every(Boolean) ? parsed : [];
 }
@@ -66,7 +64,12 @@ export const itemKey = ({ dir, cmd }) => `${dir}: ${cmd}`;
 // line>'`, then §4 Command prefix in front. -> words
 function unwrap(words, prefix) {
   let ws = [...words];
-  if (ws.length === 3 && /^(?:ba|z|da)?sh$/.test(ws[0].split('/').pop()) && ws[1] === '-c') ws = ws[2].trim().split(/\s+/);
+  // Only a one-line script of plain words: a newline, `;`, `&`, `|`, a quote, `$`, a backtick, a
+  // bracket or a redirect would run something other than the words it splits into.
+  if (ws.length === 3 && /^(?:ba|z|da)?sh$/.test(ws[0].split('/').pop()) && ws[1] === '-c') {
+    if (/[^\S \t]|[;&|'"$`()<>\\]/.test(ws[2])) return null;
+    ws = ws[2].trim().split(/[ \t]+/);
+  }
   const pre = String(prefix ?? '').trim().split(/\s+/).filter(Boolean);
   if (pre.length && pre.every((w, i) => ws[i] === w)) ws = ws.slice(pre.length);
   return ws;
@@ -75,13 +78,15 @@ function unwrap(words, prefix) {
 // worktree root (`.` there), `words` the command as with-lock.sh was given it.
 export function matchRun({ items, dir, words, prefix = '' }) {
   let ws = unwrap(words.map(String), prefix);
+  // A word holding whitespace is one argument that reads as two once joined: never a match.
+  if (!ws || ws.some((w) => /\s/.test(w))) return null;
   // The worker test cap the contract has a worker append, alone or after a `--`: a full run still.
   if (ws.length && MAX_WORKERS.test(ws.at(-1))) {
     ws = ws.slice(0, -1);
     if (ws.at(-1) === '--') ws = ws.slice(0, -1);
   }
   const line = ws.join(' ');
-  const hit = items.find((it) => it.dir === dir && it.cmd === line);
+  const hit = items.find((it) => it.dir === dir && it.cmd.trim().split(/\s+/).join(' ') === line);
   return hit ? itemKey(hit) : null;
 }
 
@@ -129,15 +134,16 @@ export function ledgerPath(cwd = process.cwd()) {
 // The tree the worktree's files make, tracked and untracked but not ignored, as `git add -A` then
 // `git write-tree` would: through a copy of the index, so the real one is never touched. null on failure.
 export function worktreeTree(top) {
-  const tmp = mkdtempSync(join(tmpdir(), 'desk-local-gate-'));
+  let tmp = null;
   try {
+    tmp = mkdtempSync(join(tmpdir(), 'desk-local-gate-'));
     const index = join(tmp, 'index');
     const real = out(gitIn(top, ['rev-parse', '--path-format=absolute', '--git-path', 'index']));
     if (real && existsSync(real)) copyFileSync(real, index);
     const env = { ...process.env, GIT_INDEX_FILE: index };
     if (gitIn(top, ['add', '-A', '--', '.'], { env }).status !== 0) return null;
     return out(gitIn(top, ['write-tree'], { env }));
-  } catch { return null; } finally { rmSync(tmp, { recursive: true, force: true }); }
+  } catch { return null; } finally { try { if (tmp) rmSync(tmp, { recursive: true, force: true }); } catch { /* left in TMPDIR */ } }
 }
 export function readLedger(path) {
   try { return readFileSync(path, 'utf8').split('\n').flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } }); } catch { return []; }
@@ -164,9 +170,7 @@ function baseOf({ E, repo, branch, gh }) {
   const r = gh(['pr', 'list', '--repo', repo, '--head', branch, '--state', 'open', '--json', 'baseRefName', '-q', '.[0].baseRefName']);
   const pr = r.status === 0 ? r.stdout.trim() : '';
   if (pr) return pr;
-  try { const b = E?.batchBase(); if (b) return b; } catch { /* no queue */ }
-  try { const d = E?.configValue('default-branch'); if (d && !/^none$/i.test(d)) return String(d).trim(); } catch { /* unset */ }
-  return 'main';
+  try { return E?.batchBase() ?? E?.defaultBranch() ?? 'main'; } catch { return 'main'; }
 }
 // Before a push of `branch`: post the status where the row is set and the head's tree passed something.
 // -> { ref } the gate ref pushed (for after()), or {}. Says each step with say(); never throws.
@@ -226,7 +230,11 @@ async function main(argv) {
     if (!key || !words.length) { console.error('usage: local-gate.mjs run --key <key> -- <command...>'); return 2; }
     const top = worktreeTop();
     const before = top ? worktreeTree(top) : null;
-    const child = spawn(words[0], words.slice(1), { stdio: 'inherit' });
+    // with-lock.sh says when fd 9 is the lock it holds (DESK_GATE_FD9=1), as locked-run.mjs is told:
+    // the command is handed it, so it keeps the lock if this process is killed.
+    const fd9 = process.env.DESK_GATE_FD9 === '1';
+    delete process.env.DESK_GATE_FD9;
+    const child = spawn(words[0], words.slice(1), { stdio: ['inherit', 'inherit', 'inherit', ...(fd9 ? [null, null, null, null, null, null, 9] : [])] });
     const pass = (sig) => () => { try { child.kill(sig); } catch { /* gone */ } };
     for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, pass(sig));
     const [code, signal] = await new Promise((res) => { child.on('exit', (c, s) => res([c, s])); child.on('error', () => res([127, null])); });

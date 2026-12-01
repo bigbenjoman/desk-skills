@@ -6,7 +6,7 @@
 // (a full run is recorded, a partial, failing, tree-changing or lock-skipped one is not, a repo without
 // the row records nothing), and attest() against a scratch origin with gh stood in for.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONTEXT, DESCRIPTION_MAX, attest, attestedSuites, decide, describe, gateItems, itemKey, ledgerPath, matchRun, passedOn, readLedger, record } from '../desk/bin/local-gate.mjs';
@@ -55,6 +55,9 @@ t('a partial run: vitest related is not a full run', m('pnpm exec vitest related
 t('a partial run: test-like-ci.sh with arguments is not a full run', m('apps/data/scripts/test-like-ci.sh tests/unit'), null);
 t('the same command in another directory is not that item', m('pnpm --filter web test', 'apps/web'), null);
 t('a compound bash -c is not a full run', matchRun({ items, dir: '.', words: ['bash', '-c', 'pnpm --filter web test && rm -rf x'] }), null);
+t('one argument holding a space is not the two words it reads as', matchRun({ items, dir: '.', words: ['pnpm', '--filter', 'web test'] }), null);
+t('a bash -c of two lines is not a full run', matchRun({ items, dir: '.', words: ['bash', '-c', 'pnpm --filter\nweb test'] }), null);
+t('a bash -c with a quote or a substitution is not a full run', [matchRun({ items, dir: '.', words: ['bash', '-c', "pnpm --filter 'web' test"] }), matchRun({ items, dir: '.', words: ['bash', '-c', 'pnpm --filter $W test'] })], [null, null]);
 
 // ---- the base-tip check, and the description ----------------------------------------------------
 const TREE = 'a'.repeat(40), TIP = 'b'.repeat(40);
@@ -120,6 +123,26 @@ git(R, 'add', 'new.txt'); git(R, 'commit', '-q', '-m', 'new');
 t('a run on uncommitted work is recorded for the tree its commit then has', ledger().at(-1)?.tree, tree());
 t('the suites recorded for HEAD', attestedSuites(gateItems(['web = sh web.sh', 'typecheck = sub: sh tc.sh']), passedOn(ledger(), tree())), ['web']);
 
+// A TMPDIR the tree snapshot cannot use: the suite still runs and keeps its exit, and is not recorded.
+const n2 = ledger().length;
+r = lock(GATED, ['test', '--', 'sh', 'web.sh'], { TMPDIR: join(T, 'no-such-dir') });
+t('an unusable TMPDIR still runs the suite, keeps its exit and records nothing', [r.status, r.stdout.trim(), ledger().length], [0, 'web', n2]);
+// The lock's descriptor: told it holds fd 9 (with-lock.sh's DESK_GATE_FD9=1), run hands it to the suite.
+{
+  const fd = openSync(join(T, 'fd9'), 'a');
+  const probe = (extra) => spawnSync('node', [join(root, 'desk', 'bin', 'local-gate.mjs'), 'run', '--key', '.: x', '--', 'sh', '-c', '{ : >&9; } 2>/dev/null && echo has9 || echo no9'],
+    { cwd: R, env: { ...env(GATED), ...extra }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe', null, null, null, null, null, null, fd] });
+  t('a run told it holds the lock hands fd 9 to the suite; untold, it does not', [probe({ DESK_GATE_FD9: '1' }).stdout.trim(), probe({}).stdout.trim()], ['has9', 'no9']);
+  closeSync(fd);
+}
+// with-lock.sh's job-token admission sees through the wrapper to the command, so a gated run.sh
+// still gives back its admission token and takes one per suite.
+{
+  const fn = spawnSync('sed', ['-n', '/^script_of() {/,/^}/p', withLock], { encoding: 'utf8' }).stdout;
+  const so = (...a) => spawnSync('bash', ['-c', `${fn}\nscript_of "$@"`, 'x', ...a], { encoding: 'utf8' }).stdout.trim();
+  t('script_of sees through the local-gate wrapper', [so('node', '/d/desk/bin/local-gate.mjs', 'run', '--key', 'k', '--', 'bash', 'tests/run.sh', 'a'), so('bash', 'tests/run.sh')], ['tests/run.sh', 'tests/run.sh']);
+}
+
 // A suite the test lock skipped: the lock is held, the run gives up (exit 75) having run nothing.
 const go = join(T, 'go'); const held = join(T, 'held');
 const holder = spawn('bash', [withLock, 'test', 'sh', '-c', `: > '${held}'; while [ ! -e '${go}' ]; do sleep 0.05; done`], { cwd: R, env: env(cfg(null)), stdio: 'ignore' });
@@ -176,8 +199,13 @@ for (const [label, config] of [['no row', cfg(null)], ['none', cfg('`none`')]]) 
 // stand-in that answers nothing, so no call leaves the machine.
 mkdirSync(join(T, 'nogh'));
 writeFileSync(join(T, 'nogh', 'gh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-const pr = spawnSync('node', [join(root, 'desk', 'bin', 'push-retry.mjs'), 'origin', 'feat'], { cwd: R, env: { ...env(cfg(null)), PATH: `${join(T, 'nogh')}:${process.env.PATH}` }, encoding: 'utf8' });
+// The scratch origin is a local path, which names no owner/repo, so DESK_REPO_OVERRIDE gives push-retry
+// the repo it would read from a GitHub remote: the two runs then differ only in the row.
+const pushCli = (config) => spawnSync('node', [join(root, 'desk', 'bin', 'push-retry.mjs'), 'origin', 'feat'], { cwd: R, env: { ...env(config), DESK_REPO_OVERRIDE: 'acme/widgets', PATH: `${join(T, 'nogh')}:${process.env.PATH}` }, encoding: 'utf8' });
+let pr = pushCli(cfg(null));
 t('push-retry in a repo with no row pushes and says nothing of the gate', [pr.status, /^local-gate:/m.test(pr.stderr)], [0, false]);
+pr = pushCli(GATED);
+t('push-retry in a repo with the row reaches the gate, and still pushes', [pr.status, /^local-gate: not attesting/m.test(pr.stderr)], [0, true]);
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);

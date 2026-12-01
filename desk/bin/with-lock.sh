@@ -178,9 +178,12 @@ case "$name" in test|tsc)
   [ -n "$peak" ] || { grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null && peak=on; }
   [ "$peak" = on ] && measure=(node "$here/locked-run.mjs" run "$name" --) ;;
 esac
-# A measured run's locked-run.mjs hands fd 9 on to the command only when this shell holds it (flock).
+# A measured run's locked-run.mjs, and a gated run's local-gate.mjs, hand fd 9 on to the command only
+# when this shell holds it (flock), so the command keeps the lock if its wrapper is killed.
 run_cmd() {
-  if [ -n "${measure[*]+x}" ] && { : >&9; } 2>/dev/null; then export DESK_RUN_FD9=1; else unset DESK_RUN_FD9; fi
+  fd9=; { : >&9; } 2>/dev/null && fd9=1
+  if [ -n "${measure[*]+x}" ] && [ -n "$fd9" ]; then export DESK_RUN_FD9=1; else unset DESK_RUN_FD9; fi
+  if [ -n "$gate" ] && [ -n "$fd9" ]; then export DESK_GATE_FD9=1; else unset DESK_GATE_FD9; fi
   exec ${measure[@]+"${measure[@]}"} "$@"
 }
 # An autopilot worker's test run keeps its temporary files on disk, never in a tmpfs /tmp: its TMPDIR is
@@ -235,6 +238,11 @@ unset DESK_LIGHT_SMALL
 # failing broker) falls back to the light slot below, so a run is never left with neither.
 # The script a command runs: its first word past an `env`, VAR=value words and a shell's options.
 script_of() {
+  # A gated run's local-gate.mjs wrapper (above) is seen through to the command it runs.
+  if [ "${1##*/}" = node ] && [ "${2##*/}" = local-gate.mjs ]; then
+    while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+    [ "$#" -gt 0 ] && shift
+  fi
   [ "${1##*/}" = env ] && shift
   while [ "$#" -gt 0 ]; do case "$1" in [A-Za-z_]*=*) shift ;; *) break ;; esac; done
   case "${1##*/}" in
