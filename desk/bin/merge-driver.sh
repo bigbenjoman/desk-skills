@@ -148,8 +148,8 @@
 #                                            row names any; one with no run of them on its tip 30
 #                                            minutes on merges as before, logging that it has no CI
 #   - a self-hosted runner is missing        the pass's health check (health.mjs runner) recorded a job
-#                                            queued 15 minutes with no online runner for it in
-#                                            <state>/health.json: nothing merges, logged as "merges
+#                                            queued 15 minutes with no online runner for it in the
+#                                            repo's runner.json: nothing merges, logged as "merges
 #                                            paused: …", until a later check finds one online
 # The one red that merges is a written waiver: every failing check is named in §4 Known flaky checks,
 # none is a §4 Required check (merging past one is a bypass, and §3 merge-bypass is never), the PR's
@@ -1759,7 +1759,9 @@ while true; do
   # A missing self-hosted runner any batch's health check recorded in the repo's runner.json (health.mjs
   # runnerFile) pauses every merge here until a later check finds one online, or its last good read is
   # 30 minutes old (RUNNER_HOLD_MS).
-  runner_out=$(jq -r 'select(.ok == false and (now - ((.checked // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0)) < 1800) | .why // "a self-hosted runner is missing"' "${DESK_STATE%/batches/*}/runner.json" 2>/dev/null)
+  # The repo's state folder is the exits folder's parent (desk-env exitsDir, built on repoStateOf), so
+  # this reads the file health.mjs writes whatever the state folder's path holds.
+  runner_out=$(jq -r 'select(.ok == false and (now - ((.checked // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0)) < 1800) | .why // "a self-hosted runner is missing"' "$(dirname "${DESK_EXITS_DIR:-$DESK_STATE/exits}")/runner.json" 2>/dev/null)
   if [ -n "$runner_out" ]; then log "merges paused: $runner_out (health check; they resume once a runner is online)"; pause 120; continue; fi
   if [ -n "$fixkey" ]; then
     ready=$(printf '%s\n' "$ready" | awk -F'\t' -v ks="$fixkey" 'BEGIN { n = split(ks, a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1 } $2 in ok')

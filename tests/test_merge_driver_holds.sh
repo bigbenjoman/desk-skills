@@ -295,5 +295,16 @@ out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh
 out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-82 2>&1)
 check "DS-1129 a missing runner whose last good read is 31 minutes old no longer pauses merges" '[ "$(merged)" = 182 ] && ! echo "$out" | grep -q "merges paused"'
 rm -f "$T/state/runner.json"
+# A state folder override with a batches directory higher up its path: health.mjs writes runner.json in
+# that folder itself (repoStateOf strips only a trailing batches/<name>), and the driver reads it there.
+SHA83=e833333333333333333333333333333333333333
+jq --arg s "$SHA83" '. + { "183": { "head": "fix/T-83", "base": "main", "sha": $s, "state": "open", "draft": false, "files": ["src/c.ts"], "checks": [["test", "SUCCESS"]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+q add T-83 Bug C; q set T-83 branch=fix/T-83 state=done result.pr=183
+NESTED="$T/batches/team/run-1"; mkdir -p "$NESTED"
+: > "$T/merges.log"; runner_rec false 2; mv "$T/state/runner.json" "$NESTED/runner.json"
+out=$(DESK_AUTOPILOT_STATE="$NESTED" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-83 2>&1)
+out=$(DESK_AUTOPILOT_STATE="$NESTED" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-83 2>&1)
+check "DS-1129 a state folder under a batches directory reads the runner.json health writes there" '[ ! -s "$T/merges.log" ] && echo "$out" | grep -q "merges paused"'
+rm -f "$NESTED/runner.json"
 
 finish holds
