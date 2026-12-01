@@ -46,8 +46,10 @@
 //   external-seen {key, pr, head, login, reviewedAtHead, last}   an outside reviewer's review read on a ready PR
 //   external-wait {key, pr, head, login, line}   the PR waits on that reviewer: `line` is its report line, which
 //                                       the pass prints unless that reviewer reads as down (gate-reviewer.mjs)
+//   judge {key, pr, head, gate, dispute, finding}   -> the ruling on a disputed review finding
+//                                       (dispute-judge.mjs ruleOn), or null where none was made
 import { prInConflict, resumeConflict, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, resolvable, settleable, verdictTry, externalTry, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX } from '../fix-tries.mjs';
-import { reviewerGated, set, say } from './shared.mjs';
+import { reviewerGated, set, say, judgeDisputes } from './shared.mjs';
 import { OUTAGE_MS, outageWait } from './deadlines.mjs';
 import { externalReview } from '../review-threads.mjs';
 import { FAILED, externalPassed } from '../gate.mjs';
@@ -370,7 +372,7 @@ function* heldTry(t, p, s) {
   const fb = yield { type: 'feedback', key: t.key, pr: p.pr, gate: true };
   const atHead = !!fb && fb.head === p.head;
   const review = atHead ? fb.gateReview ?? fb.review : null;
-  const worked = review ? findingsFix(t, p, s, { ...fb, review }, reads) ?? personGapsCall(review, { judgement: s.judgement, workerMay: s.workerMay, settled: reads.settled }) : null;
+  const worked = review ? (yield* findingsFix(t, p, s, { ...fb, review }, reads, review === fb.gateReview)) ?? personGapsCall(review, { judgement: s.judgement, workerMay: s.workerMay, settled: reads.settled }) : null;
   // The hold is recorded, and listed, only where nothing goes to the PR's findings.
   yield { type: 'gate-hold', key: t.key, on: !worked };
   if (!atHead) return;
@@ -396,10 +398,13 @@ function mergeOnlyOf(fb, reads, { carry, scope, mergedOnly }) {
     return !!(v && !v.clean && !v.settle && !v.person && v.cleanAt && mergedOnly?.(v.cleanAt));
   })());
 }
-// The review fix a ready PR's review at its head that is not clean gets (reviewFix), marked ready.
-function findingsFix(t, p, s, fb, reads) {
+// The review fix a ready PR's review at its head that is not clean gets (reviewFix), marked ready, with
+// the disputes its last try made on findings the review still lists ruled on (judgeDisputes). `gate`
+// marks a §4 Gate reviewer's review.
+function* findingsFix(t, p, s, fb, reads, gate = false) {
   const comments = () => reads.comments(fb.review.id);
-  const rf = reviewFix(t, { pr: p.pr, head: p.head, verdict: fb.review.verdict, body: fb.review.body, comments }, { judgement: s.judgement, workerMay: s.workerMay, outside: reads.outside, title: reads.title, settled: reads.settled });
+  const reviewed = reviewFix(t, { pr: p.pr, head: p.head, verdict: fb.review.verdict, body: fb.review.body, comments }, { judgement: s.judgement, workerMay: s.workerMay, outside: reads.outside, title: reads.title, settled: reads.settled });
+  const rf = yield* judgeDisputes(t, reviewed, { pr: p.pr, head: p.head, body: fb.review.body, gate, dry: s.dry });
   return rf?.call === 'requeue' ? { ...rf, fix: { ...rf.fix, ready: true } } : rf;
 }
 
@@ -424,7 +429,7 @@ function* feedbackCall(t, p, s, waived, reads, settled = []) {
   for (const { login, r } of seen) yield { type: 'external-seen', key: t.key, pr: n, head: p.head, login, reviewedAtHead: !!r?.reviewed && r.head === p.head, last: r?.last ?? null };
   if (ext !== undefined) return ext;
   if (fb.review) {
-    const rf = findingsFix(t, p, s, fb, reads);
+    const rf = yield* findingsFix(t, p, s, fb, reads);
     if (rf) return rf;
   }
   const moves = reads.moves();

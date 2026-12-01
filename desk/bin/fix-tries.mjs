@@ -2169,6 +2169,12 @@ export function fixBrief(t, review = null) {
       lines.push(`Fix each ${findingKinds(f.findings)} finding it lists${f.findings.some((x) => x.sev === 'P2') ? ', or carry one in your next review where fixing it would mean another round (worker contract Stage 4)' : ''}:`, '');
       for (const x of fixItems(f).findings) lines.push(`- ${x}`);
       lines.push('');
+      lines.push(DISPUTE_LINE, '');
+    }
+    if (f.upheld?.length) {
+      lines.push(`Your last try disputed these findings, and a judge on another vendor's model read the code and upheld them, so each must be addressed in this try and may not be disputed again:`, '');
+      for (const u of f.upheld) lines.push(`- ${u.finding}`, ...String(u.reasoning ?? '').split('\n').map((l) => `  > ${l}`));
+      lines.push('');
     }
     if (f.gaps?.length) {
       lines.push('Close each requirement gap it lists. Config §3 autopilot-judgement is yes, so an engineering call a gap needs is yours to make: change the code so the criterion holds, or, where the code should stand as it is, say why. ' +
@@ -2260,6 +2266,10 @@ function targetedBrief(x) {
 }
 
 const findingKinds = (findings) => (findings?.some((x) => x.sev === 'P2') ? 'P2' : 'P0 and P1');
+// How a review fix try disputes a finding it is sure is wrong (dispute-judge.mjs).
+export const DISPUTE_LINE = 'A finding quoted here that you are sure is wrong is not changed for: dispute it instead, by printing, at the start of a line and outside any code fence, ' +
+  '`AUTOPILOT_DISPUTE: {"finding": "<the finding exactly as quoted above>", "reasoning": "<why it is wrong, naming the file:line you read>"}`, one line per finding, and fix the rest. ' +
+  "A judge on another vendor's model then reads the finding, your reasoning and the code at your head. It can only uphold the finding, which the next try must then fix, or send it to the person with both sides: it never dismisses one, so never dispute a finding to save work.";
 
 // The prompt a fix worker starts with (spawn-worker.sh's AUTOPILOT_TASK). `review` as reviewStep reads it.
 // The stage a fix try's worker starts at, so a requeued worker's row reads where it is from its spawn
@@ -2316,7 +2326,7 @@ function fixTaskText(t, review = null) {
     : instruction ? 'do what the instruction says, and nothing else'
       : f.kind === 'review' ? (f.gaps?.length || f.taken?.length
         ? `${f.findings?.length ? `fix each ${findingKinds(f.findings)} finding it quotes and ` : ''}${f.gaps?.length ? 'close each requirement gap it quotes by the call it needs' : 'carry out the recommendation it quotes for each gap marked the person\'s call'}, recorded as the briefing says, or park on a gap that needs a product or another person's ruling, and nothing else`
-        : `fix each ${findingKinds(f.findings)} finding it quotes${f.findings?.some((x) => x.sev === 'P2') ? ', or carry one in your review of the new head where fixing it would mean another round' : ''}, and nothing else`)
+        : `fix each ${findingKinds(f.findings)} finding it quotes${f.findings?.some((x) => x.sev === 'P2') ? ', or carry one in your review of the new head where fixing it would mean another round' : ''}, or dispute one you are sure is wrong as the briefing says, and nothing else`)
         : 'read each failing run (gh run view <run id> --log-failed) and fix the cause, never the check';
   // A review fix is reviewed again on its new head, so the pass reads a verdict there before it undrafts.
   // A worker that pushed nothing left the head the last review read, so another review there changes nothing.

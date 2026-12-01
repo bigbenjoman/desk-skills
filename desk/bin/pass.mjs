@@ -399,6 +399,13 @@ import {
   recordFindings,
 } from './findings.mjs';
 import {
+  disputesOf,
+  markersSince,
+  raisedBy,
+  ruleOn,
+} from './dispute-judge.mjs';
+import { callLogin } from './call-login.mjs';
+import {
   EMPTY_SEVEN_MAX,
   EMPTY_STAGES,
   RERUN_COOLDOWN_S,
@@ -1591,6 +1598,43 @@ function logDecisions(t, log, pr) {
   for (const u of unreadable) report.waiting.push(`${t.key}: unreadable ${u.what} (${u.why}), nothing logged: ${u.raw}`);
   if (entries.length) appendDecisions(entries, STATE);
   recordFindings(STATE, t.key, log, t.session_id ?? null);
+  recordDisputes(t, log);
+}
+
+// The review findings a review fix try's worker disputed (AUTOPILOT_DISPUTE) since that try spawned go
+// on the ticket's `disputes`, each once however often its log is read, for the judge
+// (dispute-judge.mjs). One that does not read waits on the person, raw.
+function recordDisputes(t, log) {
+  if (t.fix?.kind !== 'review') return;
+  let markers;
+  try { markers = markersSince(readFileSync(log, 'utf8'), t.fix.at); } catch { return; }
+  const { disputes, added, unreadable } = disputesOf(markers, t.fix, t.disputes, PASS_AT);
+  for (const u of unreadable) report.waiting.push(`${t.key}: unreadable AUTOPILOT_DISPUTE (${u.why}), nothing recorded: ${u.raw}`);
+  if (!added.length || DRY) return;
+  q('set', t.key, `disputes=${JSON.stringify(disputes)}`);
+  t.disputes = disputes;
+  report.advanced.push(`${t.key}: fix try ${t.fix.try} disputed ${added.length} review finding(s); a judge rules once a review still lists ${added.length === 1 ? 'it' : 'them'}`);
+}
+
+// The ruling on one disputed review finding (dispute-judge.mjs ruleOn), stamped with the pass's time.
+// The judge reads the ticket's own worktree, so a worktree not at the PR's head, or one this pass cannot
+// read, escalates with no judge called, as does a Codex judge config §3 codex-review does not grant.
+function judgeDispute(a) {
+  const t = queue().tickets[a.key] ?? {};
+  let reviewer = null;
+  try { reviewer = a.gate ? E.gateReviewers()?.join(',') : reviewRun(); } catch { /* unread: a Claude reviewer */ }
+  const raised = raisedBy(reviewer ?? 'desk-review');
+  const wt = t.worktree || join(WORKTREES, a.key);
+  const at = runsInCloud(t) || !existsSync(wt) ? null : shOut('git', ['-C', wt, 'rev-parse', 'HEAD']);
+  const cannot = !at?.ok ? `the ticket has no local worktree to read the code at ${String(a.head).slice(0, 12)} in, so no judge was asked`
+    : at.out.trim() !== a.head ? `the ticket's worktree is at ${at.out.trim().slice(0, 12)}, not the PR's head ${String(a.head).slice(0, 12)}, so no judge was asked`
+    : raised !== 'codex' && E.permission('codex-review') !== 'yes' ? `config §3 codex-review is "${E.permission('codex-review')}", so no Codex judge may read the code`
+    : null;
+  let timeout = 600;
+  try { timeout = E.codexReview().timeout ?? timeout; } catch { /* the default */ }
+  const r = ruleOn({ dispute: a.dispute, finding: a.finding, pr: a.pr, head: a.head, raised, cannot, cwd: wt, timeout, login: () => callLogin() });
+  out.push(`fix tries: PR #${a.pr} (${a.key}): the ${r.judge} judge's ruling on the disputed finding "${a.finding.sev}: ${String(a.finding.text).slice(0, 80)}" is ${r.outcome}${r.why ? ` (${r.why})` : ''}`);
+  return { ...r, at: PASS_AT };
 }
 
 // The value of marker `mark` printed after a worker's last park, read quietly, or null: none since that
@@ -8189,6 +8233,7 @@ const UNDRAFT_HANDLERS = {
   'child-renames': (a) => childRenames({ head: a.head, base: `origin/${DEFAULT_BRANCH}`, git }),
   events: (a) => draftHold(a.t, a.pr),
   'apply-fix': (a) => applyFix(a.t, a.pr, a.head, a.fix),
+  judge: judgeDispute,
   take: (a) => { const list = a.list === 'drafts' ? drafts : undrafted; list.splice(list.indexOf(a.entry), 1); },
   'pr-view': (a) => {
     const raw = sh('gh', ['pr', 'view', String(a.pr), '--repo', GH_REPO, '--json', 'headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,body,reviews,comments,statusCheckRollup'], { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -8702,6 +8747,7 @@ const externalSeen = [], externalWaits = [];
       apply: (a) => applyFix(fixTicket(a.key).t, a.pr, a.head, a.call),
       'external-seen': (a) => { externalSeen.push(a); },
       'external-wait': (a) => { externalWaits.push(a); },
+      judge: judgeDispute,
     },
   });
   // The tries held for a full disk or /tmp, by the undraft step and this one, in one line.

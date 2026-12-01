@@ -12,6 +12,8 @@ import { ownedIds } from '../spine-check.mjs';
 import { evaluateGate, stateFailing, loginIn, FAILED } from '../gate.mjs';
 import { LIVE_READ_FORMS } from '../config-schema.mjs';
 import { blockersOf } from '../queue-states.mjs';
+import { openFindings } from '../fix-tries.mjs';
+import { pendingDisputes, withRulings } from '../dispute-judge.mjs';
 
 // ---- the snapshot ---------------------------------------------------------
 // The session registry (claude-logins.mjs readRegistry) as a phase reads it. A failed read must never
@@ -36,6 +38,26 @@ export const phaseSnapshot = ({ tickets, registry, now }) => ({ tickets, registr
 // ticket, and a line for the pass's report list `list` (with no key where the line is the batch's).
 export const set = (key, ...fields) => ({ type: 'set', key, fields });
 export const say = (key, list, line) => ({ type: 'report', ...(key ? { key } : {}), list, line });
+
+// ---- disputed review findings --------------------------------------------------
+// A review fix answer `rf` (fix-tries.mjs reviewFix) for PR `pr` at `head`, with each dispute on the
+// ticket whose finding the review still lists ruled on (dispute-judge.mjs): the `judge` action -> the
+// ruling, recorded on the ticket's `rulings` and applied by withRulings. `body` is the review's, read
+// for its findings where `rf` is stuck; `gate` marks a §4 Gate reviewer's review. A dry run asks no judge.
+export function* judgeDisputes(t, rf, { pr, head, body = '', gate = false, dry = false }) {
+  if (!rf || !t?.disputes?.length) return rf;
+  const listed = rf.call === 'requeue' ? rf.fix?.findings ?? [] : openFindings(body, ['P0', 'P1', 'P2']);
+  const open = pendingDisputes(t, listed);
+  if (!open.length) return rf;
+  if (dry) { yield say(t.key, 'waiting', `${t.key} (dry run): would ask a judge on ${open.length} disputed review finding(s) on PR #${pr}`); return rf; }
+  const rulings = [];
+  for (const x of open) {
+    const r = yield { type: 'judge', key: t.key, pr, head, gate, dispute: x.dispute, finding: x.finding };
+    if (r) rulings.push(r);
+  }
+  if (rulings.length) yield set(t.key, `rulings=${JSON.stringify([...(t.rulings ?? []), ...rulings])}`);
+  return withRulings(rf, rulings);
+}
 
 // ---- logins, subscriptions and usage holds ----------------------------------
 // A paused worker whose session is still live is quiet, not wedged, until this long after the reset.

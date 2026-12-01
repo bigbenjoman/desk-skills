@@ -39,12 +39,13 @@
 //   note {line}                        a batch-notes line
 //   undraft-error {line}               a gh pr ready that failed, for the pass record
 //   evidence-failures {items}          settle the drafts whose evidence run failed, together
+//   judge {key, pr, head, gate, dispute, finding}   -> the ruling on a disputed review finding (pass/shared.mjs judgeDisputes)
 import { undraftCall, undraftComment, personHold, repairSaid, verdictReadAt, verdictAtHead } from '../undraft.mjs';
 import { reviewFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, prInConflict, treeConflicting } from '../fix-tries.mjs';
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { dragCells, dragFiles } from '../evidence.mjs';
 import { FOLLOW_ON_MAX } from '../harvest.mjs';
-import { set, say, cloudHead, verdictHandle, UPLOAD_STEP, uploadPr, staleUpload } from './shared.mjs';
+import { set, say, cloudHead, verdictHandle, UPLOAD_STEP, uploadPr, staleUpload, judgeDisputes } from './shared.mjs';
 
 const out = (line) => ({ type: 'out', line });
 const waiting = (line) => say(null, 'waiting', line);
@@ -247,7 +248,10 @@ export function* decideUndraft(snap) {
     let rf = null;
     if (hold || gated) rf = null;
     else if (gateFix) rf = gateFix;
-    else if (c.call === 'findings') rf = reviewFix(t, { pr: n, head, verdict: c.verdict, body: c.review, comments }, { judgement: cfg.judgement, workerMay: cfg.workerMay, outside: () => reads.outside?.(n, head, t.key) ?? null, title: () => reads.title?.(t.key) ?? null, settled: () => reads.settled?.(t.key) ?? [] });
+    else if (c.call === 'findings') {
+      const reviewed = reviewFix(t, { pr: n, head, verdict: c.verdict, body: c.review, comments }, { judgement: cfg.judgement, workerMay: cfg.workerMay, outside: () => reads.outside?.(n, head, t.key) ?? null, title: () => reads.title?.(t.key) ?? null, settled: () => reads.settled?.(t.key) ?? [] });
+      rf = yield* judgeDisputes(t, reviewed, { pr: n, head, body: c.review, dry: snap.dry });
+    }
     // A draft the outage step re-ran this pass, its hold cleared, waits for that run, as a ready PR does.
     else if (c.call === 'checks' && snap.outageRerun?.includes(n)) rf = null;
     else if (c.call === 'checks' && !snap.fixRowErrors.length) {

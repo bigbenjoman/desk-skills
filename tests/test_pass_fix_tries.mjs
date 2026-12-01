@@ -31,7 +31,7 @@ const reads = (o = {}) => ({ ctx: ctx(o.ctx), baseMerge: () => false, moves: () 
 // The runner with stub handlers: each read answers from `answers` (a value, or a function of the
 // action), else from what a quiet pass reads.
 const READS = { 'conflict-files': ['src/a.ts'], 'note-conflict': null, 'human-seen': false, reads: () => reads(), feedback: null, 'settle-worked': [], 'check-build': null };
-const WRITES = ['set', 'report', 'out', 'gate-hold', 'apply', 'external-seen', 'external-wait'];
+const WRITES = ['set', 'report', 'out', 'gate-hold', 'apply', 'external-seen', 'external-wait', 'judge'];
 function drive(s, answers = {}) {
   const handlers = Object.fromEntries([...Object.keys(READS), ...WRITES].map((type) => [type, (a) => {
     const v = Object.hasOwn(answers, type) ? answers[type] : READS[type];
@@ -758,6 +758,37 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1945 AC2 with no ticket it is stuck, not tried', none?.call, 'stuck');
   t('issue-1945 AC2 it says plainly it needs the person, naming the finding', none?.why, 'PR #697 was adopted with no ticket, so no worker takes its fix try and it needs you: review not clean: 1 P2 — P2: src/a.ts:4 the docblock narrates the incident. Fix it on the PR itself, and the merge driver merges it once it is green');
   t('issue-1945 any other call of a ticketless adopted PR is kept', adoptedCall(697, { call: 'held', why: 'x' }, true).call, 'held');
+}
+
+// issue-1923: a finding the last review fix try disputed, which the review still lists, goes to a judge
+// before the next try: an uphold rides on that try, and an escalation (or a dismissal, which no judge
+// may give) goes to the person with both sides. Each ruling is recorded on the ticket.
+{
+  const OLD = 'b'.repeat(40);
+  const green = pr([ok('tests')]);
+  const fb = { head: HEAD, left: [], decision: null, review: { id: 'R1', verdict: { p0: '0', p1: '1' }, body: '### P1 (1)\n- src/a.ts:12 the loop never ends' }, payload: {} };
+  const dispute = { try: 1, pr: 697, head: OLD, finding: 'P1: src/a.ts:12 the loop never ends', reasoning: 'the loop breaks at src/a.ts:15 once the cursor is empty' };
+  const disputed = tk({ fix_tries: [{ try: 1, head: OLD, kind: 'review', what: 'review not clean: 1 P1' }], disputes: [dispute] });
+  const ruling = (outcome, answered, reasoning) => ({ dispute, sev: 'P1', finding: 'src/a.ts:12 the loop never ends', pr: 697, head: HEAD, raised_by: 'claude', judge: 'codex', outcome, answered, reasoning, at: '2026-11-30T12:00:00.000Z' });
+  const run = (r) => drive(snap([[disputed, green]]), { feedback: fb, judge: r });
+  const up = run(ruling('uphold', 'uphold', 'src/a.ts:15 breaks only when the cursor is null, never when it is empty'));
+  const asked = up.find((a) => a.type === 'judge');
+  t('issue-1923 AC1 a disputed finding the review still lists goes to the judge, with the finding and the dispute', j([asked?.pr, asked?.head === HEAD, asked?.finding, asked?.dispute?.reasoning]), j([697, true, { sev: 'P1', text: 'src/a.ts:12 the loop never ends' }, dispute.reasoning]));
+  const upCall = applied(up)[0]?.call;
+  t('issue-1923 AC2 an uphold sends the next try, which carries the judge\'s reasoning', j([upCall?.call, upCall?.fix?.upheld]), j(['requeue', [{ finding: 'P1: src/a.ts:12 the loop never ends', reasoning: 'src/a.ts:15 breaks only when the cursor is null, never when it is empty', judge: 'codex' }]]));
+  const rec = (as) => { const s = as.find((a) => a.type === 'set' && a.fields[0].startsWith('rulings=')); return s ? JSON.parse(s.fields[0].slice('rulings='.length)) : null; };
+  t('issue-1923 AC3 the ruling is recorded on the ticket with the finding, the dispute, the outcome and the reasoning', j(rec(up)?.map((r) => [r.finding, r.dispute.reasoning, r.outcome, r.reasoning])), j([['src/a.ts:12 the loop never ends', dispute.reasoning, 'uphold', 'src/a.ts:15 breaks only when the cursor is null, never when it is empty']]));
+  const esc = applied(run(ruling('escalate', 'escalate', 'the break at src/a.ts:15 may well end it')))[0]?.call;
+  t('issue-1923 AC2 an escalation goes to the person, with both sides', j([esc?.call, /^DISPUTED — /.test(esc?.why ?? ''), (esc?.why ?? '').includes(dispute.reasoning), (esc?.why ?? '').includes('the break at src/a.ts:15 may well end it')]), j(['stuck', true, true, true]));
+  const dismissed = applied(run(ruling('escalate', 'dismiss', 'the finding is wrong')))[0]?.call;
+  t('issue-1923 AC2 an attempted dismissal is treated as an escalation', j([dismissed?.call, /answered "dismiss", which it may not, so it is escalated/.test(dismissed?.why ?? '')]), j(['stuck', true]));
+  const ruled = tk({ ...disputed, rulings: [ruling('uphold', 'uphold', 'x')] });
+  const again = drive(snap([[ruled, green]]), { feedback: fb, judge: () => { throw new Error('judged twice'); } });
+  t('issue-1923 a dispute already ruled on is not judged again', j([again.some((a) => a.type === 'judge'), applied(again)[0]?.call?.call]), j([false, 'requeue']));
+  const gone = drive(snap([[disputed, green]]), { feedback: { ...fb, review: { ...fb.review, body: '### P1 (1)\n- src/b.ts:3 another finding' } }, judge: () => { throw new Error('judged a finding no longer listed'); } });
+  t('issue-1923 a disputed finding the review no longer lists asks no judge', gone.some((a) => a.type === 'judge'), false);
+  const dry = drive(snap([[disputed, green]], { dry: true }), { feedback: fb, judge: () => { throw new Error('judged on a dry run'); } });
+  t('issue-1923 a dry run asks no judge', dry.some((a) => a.type === 'judge'), false);
 }
 
 if (fails) { console.log(`${fails} failure(s)`); process.exit(1); }
