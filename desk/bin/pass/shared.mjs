@@ -347,13 +347,14 @@ export function unpushedIn(wt, { git, exists }) {
 // fromCloudPr hold (a start that stops before its session runs is never a fresh cloud start, and a later
 // local try works from the pushed branch), and `cloud.local_pr`, so its PR's later tries other than a
 // conflict's stay local (cloudFixRoute). -> the `queue.mjs set` fields to write.
-export function placeTicket(t, { where, why, cloudFix, at }) {
+// A try placed there by the pushed-branch row (pushedCloud, `pushed`) already says why in `why`.
+export function placeTicket(t, { where, why, cloudFix, at, pushed = false }) {
   const cloudOk = startsInCloud(t);
   const localPr = where === 'cloud' && cloudFix === 'new' && !cloudPrHere(t);
   if (localPr) t.cloud = { ...(t.cloud ?? {}), pr_at: t.cloud?.pr_at ?? at, local_pr: true };
   t.location = where === 'cloud' ? 'cloud' : (cloudPrHere(t) || pinnedLocal(t) ? t.location : null);
   if (cloudOk) t.cloud_ok = true;
-  t.start_place = { where, why: localPr ? `${why}; a conflict-only try, from PR #${t.fix.pr}'s pushed branch` : why, at };
+  t.start_place = { where, why: localPr && !pushed ? `${why}; a conflict-only try, from PR #${t.fix.pr}'s pushed branch` : why, at };
   return [`location=${t.location ?? 'auto'}`, ...(cloudOk ? ['cloud_ok=true'] : []), `start_place=${JSON.stringify(t.start_place)}`,
     ...(localPr ? [`cloud=${JSON.stringify(t.cloud)}`] : [])];
 }
@@ -366,6 +367,50 @@ export function placeTicket(t, { where, why, cloudFix, at }) {
 // that worktree would be forked, so the try stays local.
 export const localConflictCloud = (t, unpushed = () => null) => t?.cloud_ok === true && !pinnedLocal(t) && !cloudPrHere(t)
   && t.cloud?.pr_at == null && t.fix?.pr != null && conflictOnly(t) && !toResume(t) && !toHandoff(t) && unpushed() === 0;
+// The §3b row that lets a handoff or a fix try of a ticket worked on this computer go to a cloud session
+// from its pushed branch while no local slot is free and a cloud session is (issue-1964). Off by default.
+export const PUSHED_CLOUD_ROW = 'pushed-cloud';
+// Whether ticket `t`'s next start is a handoff or a fix try that may run in a new cloud session from its
+// pushed branch, read before the spawn loop knows its slots (decideSpawn weighs those): -> null where the
+// row is off (`on`) or it is neither, else { kind: 'handoff' | 'fix', ok, why }, `ok` where it may and
+// `why` why not. A resume of a killed worker is neither: its session is on this computer. A fix try goes
+// so only where cloudFixRoute (`route`) gave it no cloud route of its own, its kind is one a cloud
+// session takes (cloudTakes), and its PR is one built here (one a cloud session opened is cloudFixRoute's).
+// A handoff goes so only with no PR yet (`pr()` -> its open PR's number, or null), since a new cloud
+// session opens its own and the pass adopts the PR opened after it started. Either needs a ticket the
+// triage record lets run in the cloud (cloud_ok), not pinned here (location=auto), with no effort lever
+// (no cloud session can be given an effort), and a worktree holding nothing origin lacks (`unpushed()`,
+// unpushedIn's count, or null where git could not say).
+export function pushedCloud(t, { on = false, route = null, effort = false, unpushed = () => null, pr = () => null } = {}) {
+  if (!on || !t || toResume(t)) return null;
+  const f = t.fix && !t.fix.finished ? t.fix : null;
+  const kind = toHandoff(t) ? 'handoff' : f && f.pr != null && !route && cloudTakes(f) && (!cloudPrHere(t) || t.cloud?.local_pr) ? 'fix' : null;
+  if (!kind) return null;
+  const no = (why) => ({ kind, ok: false, why });
+  if (t.cloud_ok !== true) return no('its triage record says it needs this computer');
+  if (pinnedLocal(t)) return no('it is pinned to this computer (location=local)');
+  if (effort) return no('the effort lever is on, and a cloud session cannot be given an effort');
+  if (!t.branch) return no('it has no branch recorded');
+  const n = unpushed();
+  if (n == null) return no('its worktree could not be read for work origin lacks');
+  if (n > 0) return no(`its worktree holds ${n} commit(s) or file(s) origin lacks`);
+  if (kind === 'handoff') {
+    const open = t.result?.pr ?? t.draft_pr ?? (t.cloud?.pr_at != null ? null : pr());
+    if (open != null || t.cloud?.pr_at != null) return no(`it has a PR already${open != null ? ` (#${open})` : ''}, which a new cloud session would not take over`);
+  }
+  return { kind, ok: true, why: null };
+}
+// Where a pushed-branch candidate (pushedCloud's `p`) starts, as decideSpawn reads its slots: -> the
+// placeAtStart place it keeps, with why the row did not move it said, or a cloud place. `place` is
+// placeAtStart's for it; `localRoom`, `cloudRoom` and `count` (the cloud count placeAtStart says) this pass's.
+export function pushedPlace(p, { place, localRoom, cloudRoom, untrusted = null, count = '', branch = null }) {
+  const what = p.kind === 'handoff' ? 'handoff' : 'fix try';
+  const row = `§3b "Cloud for pushed handoffs and fix tries"`;
+  if (localRoom) return { ...place, why: `a local slot is free, so its ${what} runs on this computer (${row} sends one to the cloud only while none is)` };
+  const stay = !p.ok ? p.why : untrusted ? untrusted : !cloudRoom ? `the cloud is full too${count}` : null;
+  if (stay) return { ...place, why: `${place.why}; not to the cloud (${row}): ${stay}` };
+  return { where: 'cloud', why: `no local slot is free and a cloud session is${count}, and ${branch ? `\`${branch}\`` : 'its branch'} is pushed with nothing unpushed, so its ${what} runs in a new cloud session from it (${row})` };
+}
 // Pinned to this computer (queue.mjs set <KEY> location=local, or `local <KEY>`; the pass pins a cloud
 // ticket whose session went idle on a WIP PR, pass.mjs cloudUnfinished): placement at start never
 // sends it to the cloud. Its work goes on from its cloud PR's branch where it has one (fromCloudPr).

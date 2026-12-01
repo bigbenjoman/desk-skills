@@ -31,6 +31,8 @@
 //              to its live session, 'new' for a new cloud session on the PR's branch, or null
 //   archiveWait the cloud session a local start must wait for the person to archive, or null
 //              (pass/shared.mjs cloudArchiveWait)
+//   pushed     pass/shared.mjs pushedCloud's read of a handoff or fix try that may run in a new cloud
+//              session from its pushed branch, or null (the §3b row off, or neither)
 //
 // Actions, beside the shared `set` and `report` ({ type, key, ... }; "->" is what the handler returns):
 //   file-budget {key}    -> true where a file it names is at its per-file budget, counting the tickets
@@ -65,11 +67,12 @@
 //   hand-away {key, placement}                admit it in the repo its code is in
 //   cloud-archive-wait {key} -> what was recorded: its cloud PR's session recorded abandoned and on
 //                        needs-you's archive list, where it is not already
-//   start {key, how, pick?, setup?, place?}   start it: `how` is resume, handoff, send (its fix try to its
-//                                             cloud session), cloud or local; a local one carries its
+//   start {key, how, pick?, setup?, place?}   start it: `how` is resume, handoff, cloud-handoff (a handoff
+//                                             in a new cloud session from its pushed branch), send (its fix
+//                                             try to its cloud session), cloud or local; a local one carries its
 //                                             place ({where, why}), recorded once it runs
 
-import { set, say, waitOn, runsInCloud, startsInCloud, placeAtStart } from './shared.mjs';
+import { set, say, waitOn, runsInCloud, startsInCloud, placeAtStart, pushedPlace } from './shared.mjs';
 
 // Why a skip verdict left the ticket unstarted (its `why`), which the pass names when a fronted start
 // promised the next free local slot is passed over for it (issue-1975).
@@ -117,14 +120,27 @@ export function* decideSpawn(s) {
   // With the cloud's login yet to trust the checkout (cloudUntrusted), a cloud-able one runs here.
   const conflictNew = s.cloudFix === 'new' && t.fix?.kind === 'conflict';
   const able = startsInCloud(t) || s.cloudFix === 'new';
-  const place = placeAtStart({
-    able: able && !s.cloudUntrusted, untrusted: able ? s.cloudUntrusted ?? null : null, cloudRoom: (s.cloudAttempts ?? 0) < (s.cloudSlots ?? 0), localRoom: s.attempts < s.slots,
+  const cloudRoom = (s.cloudAttempts ?? 0) < (s.cloudSlots ?? 0);
+  const localRoom = s.attempts < s.slots;
+  const counted = s.cloudLimit != null && !s.cloudHeld;
+  let place = placeAtStart({
+    able: able && !s.cloudUntrusted, untrusted: able ? s.cloudUntrusted ?? null : null, cloudRoom, localRoom,
     localSpare: !!s.localSpare || conflictNew, reserve: conflictNew ? 0 : s.reserve ?? 0, free: s.slots - s.attempts, personUse: !!s.personUse,
-    ...(s.cloudLimit != null && !s.cloudHeld ? { cloudRunning: s.cloudRunning, cloudLimit: s.cloudLimit, cloudAdjusted: !!s.cloudAdjusted } : {}),
+    ...(counted ? { cloudRunning: s.cloudRunning, cloudLimit: s.cloudLimit, cloudAdjusted: !!s.cloudAdjusted } : {}),
   });
+  // A handoff or fix try of a ticket worked here, with §3b "Cloud for pushed handoffs and fix tries" on
+  // (pass/shared.mjs pushedCloud): with no local slot free and a cloud session free, it runs in a new
+  // cloud session from its pushed branch; otherwise it is placed as before, and the line says why it
+  // stayed (issue-1964).
+  const pushed = s.pushed && !s.cloudFix && !able ? s.pushed : null;
+  if (pushed) {
+    const count = counted ? ` (${s.cloudRunning} of ${s.cloudLimit} running, ${s.cloudAdjusted ? 'the cloud cap, adjusted from data' : '§3b "Cloud sessions at once"'})` : '';
+    place = pushedPlace(pushed, { place, localRoom, cloudRoom, untrusted: s.cloudUntrusted ?? null, count, branch: t.branch ?? null });
+  }
   if (place.where == null) {
     // Held by a hold on every spawn, the pass says that hold; only the limit itself is said here.
     if (place.full === 'cloud' && !s.cloudHeld && s.cloudLimit != null) yield waitOn(key, 'slot', `${key}: ${place.why}. The next pass looks again`);
+    else if (pushed) yield waitOn(key, 'slot', `${key}: its ${pushed.kind === 'handoff' ? 'handoff' : 'fix try'} ${place.why}. The next pass looks again`);
     return yield { ...skip, full: true, why: place.why, ...(place.full === 'cloud' ? { cloud: true } : {}) };
   }
   const cloud = place.where === 'cloud';
@@ -202,11 +218,14 @@ export function* decideSpawn(s) {
   // once spawn-worker.sh has started the worker. A place 'local' ends its cloud eligibility
   // (shared.mjs cloudAble), so a start that stops before then (the database down, origin hung, the
   // memory share or the preflight refused) must leave the ticket as cloud-able as it was.
-  const placed = { where: place.where, why: s.resume || s.handoff ? 'a resumed or handed-off session runs on this computer' : place.why };
-  if (cloud || s.resume || s.handoff) yield { type: 'place', key, ...placed };
+  const placed = { where: place.where, why: (s.resume || s.handoff) && !pushed ? 'a resumed or handed-off session runs on this computer' : place.why };
+  // A fix try sent to the cloud from its pushed branch makes the ticket its PR's cloud ticket, as a
+  // conflict try's 'new' route does (pass/shared.mjs placeTicket).
+  const pushedFix = cloud && pushed?.kind === 'fix' ? { cloudFix: 'new', pushed: true } : {};
+  if (cloud || s.resume || s.handoff) yield { type: 'place', key, ...placed, ...pushedFix };
   yield { type: cloud ? 'take-cloud-slot' : 'take-slot', key };
   if (s.resume) return yield { type: 'start', key, how: 'resume' };
-  if (s.handoff) return yield { type: 'start', key, how: 'handoff', pick };
+  if (s.handoff) return yield { type: 'start', key, how: cloud ? 'cloud-handoff' : 'handoff', pick };
   if (cloud) return yield { type: 'start', key, how: 'cloud', pick };
   // An earlier setup in this pass found the local database down: no other worktree is set up on it.
   if (s.dbDown) {
