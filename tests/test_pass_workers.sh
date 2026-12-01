@@ -282,49 +282,49 @@ check "DS-115 AC6 raising back returns to the user's number" 'grep -q "When rais
 
 # DS-117: a pass skips the ports running workers hold in another repo's queue under DESK_HOME. Each
 # case is a fresh queue with one triaged ticket, spawning from a floor nothing here listens on.
-export DESK_CONFIG="$T/config.md" AUTOPILOT_PORT_FLOOR=47501; mkdir -p "$T/desk/repos/acme__other"
+export DESK_CONFIG="$T/config.md" AUTOPILOT_PORT_FLOOR=27501; mkdir -p "$T/desk/repos/acme__other"
 other(){ printf '%s\n' "$1" > "$T/desk/repos/acme__other/queue.json"; }
 spawn_one(){ export DESK_QUEUE="$T/queue-$1.json" DESK_AUTOPILOT_STATE="$T/state-$1"; mkdir -p "$T/state-$1/logs"
   q init "$1"; q add "$1"; q set "$1" state=triaged lane=A "branch=fix/$1"; out=$(node "$B/pass.mjs" 2>&1); }
-other '{"tickets":{"O-1":{"key":"O-1","state":"running","port":47501}}}'
+other '{"tickets":{"O-1":{"key":"O-1","state":"running","port":27501}}}'
 spawn_one P-171
-check "DS-117 AC1 a port another repo's running worker holds is skipped" '[ "$(field P-171 state)" = "\"running\"" ] && [ "$(field P-171 port)" = 47502 ]'
-other '{"tickets":{"O-1":{"key":"O-1","state":"done","port":47501}}}'
+check "DS-117 AC1 a port another repo's running worker holds is skipped" '[ "$(field P-171 state)" = "\"running\"" ] && [ "$(field P-171 port)" = 27502 ]'
+other '{"tickets":{"O-1":{"key":"O-1","state":"done","port":27501}}}'
 spawn_one P-172
-check "DS-117 AC2 a port only another repo's done ticket recorded is used" '[ "$(field P-172 state)" = "\"running\"" ] && [ "$(field P-172 port)" = 47501 ]'
+check "DS-117 AC2 a port only another repo's done ticket recorded is used" '[ "$(field P-172 state)" = "\"running\"" ] && [ "$(field P-172 port)" = 27501 ]'
 other '{"tickets": not json'
 spawn_one P-173
-check "DS-117 AC3 an unreadable queue does not stop the spawn, and the report names it" '[ "$(field P-173 state)" = "\"running\"" ] && [ "$(field P-173 port)" = 47501 ] && echo "$out" | grep -qF "ports: $T/desk/repos/acme__other/queue.json is not valid JSON ("'
+check "DS-117 AC3 an unreadable queue does not stop the spawn, and the report names it" '[ "$(field P-173 state)" = "\"running\"" ] && [ "$(field P-173 port)" = 27501 ] && echo "$out" | grep -qF "ports: $T/desk/repos/acme__other/queue.json is not valid JSON ("'
 # The same for a named batch's queue beside that repo's standing one.
 X1="$T/desk/repos/acme__other/batches/X-1"; mkdir -p "$X1"; other '{"tickets":{}}'
-printf '%s\n' '{"tickets":{"X-2":{"key":"X-2","state":"running","port":47501}}}' > "$X1/queue.json"
+printf '%s\n' '{"tickets":{"X-2":{"key":"X-2","state":"running","port":27501}}}' > "$X1/queue.json"
 spawn_one P-174
-check "DS-305 AC1 a port a named batch's running worker holds is skipped" '[ "$(field P-174 state)" = "\"running\"" ] && [ "$(field P-174 port)" = 47502 ]'
+check "DS-305 AC1 a port a named batch's running worker holds is skipped" '[ "$(field P-174 state)" = "\"running\"" ] && [ "$(field P-174 port)" = 27502 ]'
 printf '%s\n' '{"tickets": not json' > "$X1/queue.json"
 spawn_one P-175
-check "DS-305 AC4 an unreadable named batch's queue does not stop the spawn, and the report names it" '[ "$(field P-175 state)" = "\"running\"" ] && [ "$(field P-175 port)" = 47501 ] && echo "$out" | grep -qF "ports: $X1/queue.json is not valid JSON ("'
+check "DS-305 AC4 an unreadable named batch's queue does not stop the spawn, and the report names it" '[ "$(field P-175 state)" = "\"running\"" ] && [ "$(field P-175 port)" = 27501 ] && echo "$out" | grep -qF "ports: $X1/queue.json is not valid JSON ("'
 rm -rf "$T/desk/repos/acme__other/batches"; other '{"tickets": not json'
 # #823: ports a peer session claimed at handshake (port-claims.mjs) are skipped though nothing listens.
-node "$B/port-claims.mjs" claim 47501-47502 --by 'peer acme/shop' >/dev/null
+node "$B/port-claims.mjs" claim 27501-27502 --by 'peer acme/shop' >/dev/null
 spawn_one P-176
-check "#823 a port range a peer claimed is skipped, though its server is down" '[ "$(field P-176 state)" = "\"running\"" ] && [ "$(field P-176 port)" = 47503 ]'
+check "#823 a port range a peer claimed is skipped, though its server is down" '[ "$(field P-176 state)" = "\"running\"" ] && [ "$(field P-176 port)" = 27503 ]'
 node "$B/port-claims.mjs" release --by 'peer acme/shop' >/dev/null
 spawn_one P-177
-check "#823 once the peer releases it, the port is used again" '[ "$(field P-177 state)" = "\"running\"" ] && [ "$(field P-177 port)" = 47501 ]'
+check "#823 once the peer releases it, the port is used again" '[ "$(field P-177 state)" = "\"running\"" ] && [ "$(field P-177 port)" = 27501 ]'
 # DS-825: a claim that lapsed unrenewed (its peer's session gone) no longer blocks its ports, and the
 # pass says it dropped it, once; a claims file it cannot read is named, and the pass picks as before.
 claims="$HOME/.desk-autopilot/port-claims.jsonl"
-echo '{"at":"2026-01-01T00:00:00.000Z","by":"peer gone","event":"claim","from":47501,"to":47502,"until":"2026-01-01T12:00:00.000Z"}' >> "$claims"
+echo '{"at":"2026-01-01T00:00:00.000Z","by":"peer gone","event":"claim","from":27501,"to":27502,"until":"2026-01-01T12:00:00.000Z"}' >> "$claims"
 spawn_one P-178
-check "DS-825 AC3 a lapsed claim's ports are used, and the report says the stale claim was dropped" '[ "$(field P-178 port)" = 47501 ] && echo "$out" | grep -qF "ports: dropped peer gone'"'"'s claim on 47501-47502, which lapsed unrenewed at 2026-01-01T12:00:00.000Z"'
+check "DS-825 AC3 a lapsed claim's ports are used, and the report says the stale claim was dropped" '[ "$(field P-178 port)" = 27501 ] && echo "$out" | grep -qF "ports: dropped peer gone'"'"'s claim on 27501-27502, which lapsed unrenewed at 2026-01-01T12:00:00.000Z"'
 spawn_one P-179
-check "DS-825 AC3 a claim dropped once is not reported again" '[ "$(field P-179 port)" = 47501 ] && ! echo "$out" | grep -qF "peer gone"'
+check "DS-825 AC3 a claim dropped once is not reported again" '[ "$(field P-179 port)" = 27501 ] && ! echo "$out" | grep -qF "peer gone"'
 mv "$claims" "$claims.aside"; mkdir "$claims"
 spawn_one P-180
-check "DS-825 AC4 a claims file that cannot be read is named, and the pass picks as before" '[ "$(field P-180 state)" = "\"running\"" ] && [ "$(field P-180 port)" = 47501 ] && echo "$out" | grep -qF "ports: the port claims file $claims cannot be read (EISDIR)"'
+check "DS-825 AC4 a claims file that cannot be read is named, and the pass picks as before" '[ "$(field P-180 state)" = "\"running\"" ] && [ "$(field P-180 port)" = 27501 ] && echo "$out" | grep -qF "ports: the port claims file $claims cannot be read (EISDIR)"'
 rmdir "$claims"
 spawn_one P-181
-check "DS-825 AC4 a missing claims file is named, and the pass picks as before" '[ "$(field P-181 state)" = "\"running\"" ] && [ "$(field P-181 port)" = 47501 ] && echo "$out" | grep -qF "ports: there is no port claims file $claims, so no peer has claimed a port"'
+check "DS-825 AC4 a missing claims file is named, and the pass picks as before" '[ "$(field P-181 state)" = "\"running\"" ] && [ "$(field P-181 port)" = 27501 ] && echo "$out" | grep -qF "ports: there is no port claims file $claims, so no peer has claimed a port"'
 mv "$claims.aside" "$claims"
 # DS-910: with the port lease kind on, a pass skips a port a peer session leases, and hands each
 # worker's port lease to the pid spawn-worker.sh printed. The peer and the worker are sleep processes.
@@ -332,18 +332,18 @@ export DESK_LEASE_DIR="$T/leases" DESK_MACHINE="$T/machine-ports-on.md"
 printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `lease-kinds` | `port=on` | test |\n' > "$DESK_MACHINE"
 other '{"tickets":{}}'
 PEER=$( (sleep 300 >/dev/null 2>&1 & echo $!) ); WPID=$( (sleep 300 >/dev/null 2>&1 & echo $!) )
-node "$B/leases.mjs" acquire port 47501 --ttl 3600 --label 'peer session acme/shop' --pid "$PEER" >/dev/null
+node "$B/leases.mjs" acquire port 27501 --ttl 3600 --label 'peer session acme/shop' --pid "$PEER" >/dev/null
 cp "$T/desk/bin/spawn-worker.sh" "$T/spawn-worker.kept"
 printf 'if [ "$3" = preflight ]; then echo "[preflight] pass"; else echo "[spawn] ticket=$1 pid=%s port=$AUTOPILOT_PORT"; fi\n' "$WPID" > "$T/desk/bin/spawn-worker.sh"
 spawn_one P-910
-check "DS-910 AC1 a port a peer session leases is not given out, though nothing listens on it" '[ "$(field P-910 state)" = "\"running\"" ] && [ "$(field P-910 port)" = 47502 ]'
-check "DS-910 AC3 the lease list shows the worker's port held by its process, with its repo, batch and ticket" 'node "$B/leases.mjs" list --json | jq -e --argjson p "$WPID" "select(.key == \"47502\" and .owner.pid == \$p and .label == \"acme/widgets standing P-910\")" >/dev/null'
+check "DS-910 AC1 a port a peer session leases is not given out, though nothing listens on it" '[ "$(field P-910 state)" = "\"running\"" ] && [ "$(field P-910 port)" = 27502 ]'
+check "DS-910 AC3 the lease list shows the worker's port held by its process, with its repo, batch and ticket" 'node "$B/leases.mjs" list --json | jq -e --argjson p "$WPID" "select(.key == \"27502\" and .owner.pid == \$p and .label == \"acme/widgets standing P-910\")" >/dev/null'
 kill "$PEER"; while kill -0 "$PEER" 2>/dev/null; do sleep 0.1; done
 spawn_one P-911
-check "DS-910 AC6 a peer whose process exited no longer holds its port, and the report says so" '[ "$(field P-911 port)" = 47501 ] && echo "$out" | grep -qF "ports: dropped the stale lease on port 47501 held by peer session acme/shop (pid $PEER): owner exited"'
+check "DS-910 AC6 a peer whose process exited no longer holds its port, and the report says so" '[ "$(field P-911 port)" = 27501 ] && echo "$out" | grep -qF "ports: dropped the stale lease on port 27501 held by peer session acme/shop (pid $PEER): owner exited"'
 printf '{not json' > "$T/leases/leases.json"
 spawn_one P-912
-check "DS-910 AC9 an unreadable lease store picks by the legacy rule and the report says so" '[ "$(field P-912 state)" = "\"running\"" ] && [ "$(field P-912 port)" = 47501 ] && echo "$out" | grep -qF "ports: leases were unreadable ("'
+check "DS-910 AC9 an unreadable lease store picks by the legacy rule and the report says so" '[ "$(field P-912 state)" = "\"running\"" ] && [ "$(field P-912 port)" = 27501 ] && echo "$out" | grep -qF "ports: leases were unreadable ("'
 kill "$WPID" 2>/dev/null; mv "$T/spawn-worker.kept" "$T/desk/bin/spawn-worker.sh"; unset DESK_LEASE_DIR DESK_MACHINE
 
 # DS-916: memory reservations. A worker's share is the machine profile's 48 GB ceiling over its cap of
@@ -443,7 +443,7 @@ check "DS-916 AC11 with the kind off, it runs the Windows free memory Monitor as
 # DS-121: a worker at the 5-hour usage limit. The event is the rejection recorded from a real worker,
 # with its reset moved to suit each case. Each case is a running ticket whose log stopped growing
 # five passes ago, one pass from the stall killer.
-export DESK_QUEUE="$T/queue-u.json" DESK_AUTOPILOT_STATE="$T/state-u" AUTOPILOT_PORT_FLOOR=47601; mkdir -p "$T/state-u/logs"
+export DESK_QUEUE="$T/queue-u.json" DESK_AUTOPILOT_STATE="$T/state-u" AUTOPILOT_PORT_FLOOR=27601; mkdir -p "$T/state-u/logs"
 quiet_running(){ q add "$1"; q set "$1" state=running lane=A "branch=fix/$1" "session_id=$2" idle_passes=5 "log_bytes=$(wc -c < "$T/state-u/logs/$1.log" | tr -d ' ')"; }
 now=$(date +%s)
 q init u
