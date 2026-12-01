@@ -108,6 +108,16 @@ q set M-4 state=done stage=9/9 result.pr=3946 'pr_status={"pr":3946,"state":"MER
 a M-4 "AC3: 1.4s"
 check "a merged PR is not held on its gaps: answer.mjs records"           '[ $rc -eq 0 ] && [[ "$(brief M-4)" == *"AC3: 1.4s"* ]]'
 
+# #1996: a ticket moved to PR B (#3949) whose pr_status is still its old PR A's (#3948, a draft held on
+# gaps), with a gap on B: A's status says nothing of B, so neither refusal routes the person to B on it.
+q add M-6; q set M-6 state=triaged lane=A
+q set M-6 state=done stage=9/9 result.pr=3949 'pr_status={"pr":3948,"state":"OPEN","isDraft":true,"head":"a0a0a0a"}' \
+  'undraft={"why":"its review verdict at a0a0a0a is not clean (gaps=1)"}' "stuck={\"why\":\"review gaps only you can settle: $GAP\",\"pr\":3949,\"head\":\"b0b0b0b\"}"
+before=$(sum); a M-6 "AC3: 1.2s on PR B"
+check "#1996 a status for the old PR A: answer.mjs records the answer for B" '[ $rc -eq 0 ] && [[ "$(brief M-6)" == *"AC3: 1.2s on PR B"* ]] && [[ "$out" != *"held on review gaps"* ]]'
+q requeue M-6
+check "#1996 and requeue does not route PR B to gaps on A's status"     '[ $rc -ne 0 ] && [[ "$out" == *"M-6 is done on PR #3949"* ]] && [[ "$out" != *"held on review gaps"* ]]'
+
 rm -rf "$T"
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
