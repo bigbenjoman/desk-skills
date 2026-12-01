@@ -3082,6 +3082,9 @@ for (const t of Object.values(queue().tickets)) {
   if (actionRecord(HOST_DIR, t.key, c.head, c.handler)) { toPerson(`host action ${c.handler} already ran at ${String(c.head).slice(0, 9)}`); continue; }
   if (hostRow.errors.length) { report.clears.push(`${t.key}: host action ${c.handler} waits for config §4 Host actions to parse: left parked`); continue; }
   const r = handleRequest({ key: t.key, head: c.head, handler: c.handler, params: c.params }, { enabled: hostRow.ids, dir: HOST_DIR });
+  // A paid call the spend ledger refused stops here: one ask naming the budget, and desk never runs it
+  // again at this head (actionRecord above) or raises a budget on its own.
+  if (r.spend) { toPerson(`host action ${c.handler} stopped on the spend budget, so no paid call was made: ${r.spend}`); continue; }
   if (!r.ok) { toPerson(`host action ${c.handler} did not run to the end: ${r.error}`); continue; }
   requeueWithFixtures(t, [{ name: `host-${r.handler}`, file: r.outFile }], {
     ran: `host action ${r.handler} ran on this computer from desk's installed code`,

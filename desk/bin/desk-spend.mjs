@@ -1,0 +1,221 @@
+#!/usr/bin/env node
+// The spend ledger for paid test calls: a reservation is taken before each call and settled with its
+// actual cost after it, so no race and no command that makes several calls can spend past a budget.
+// Desk's own model usage (workers, decider, review) is not counted here.
+//
+//   desk-spend.mjs reserve <repo> <ticket> <cents>   grant a reservation: prints {"id", "cents", ...}
+//   desk-spend.mjs settle <id> <cents>               record a reservation's actual cost
+//   desk-spend.mjs status [<repo>]                   month-to-date and today's spend per repo
+//
+// A reservation is checked against, in order: a freeze on the repo for today, the repo's spend row
+// (a row with no daily brake is refused, naming it), a monthly budget of $0, the repo's per-call limit,
+// its daily brake, its monthly budget, and this computer's monthly ceiling (the machine profile's
+// `spend-ceiling-usd` row; unset is refused, naming it). Every check and the write run under one lock
+// on the ledger, so two reservations that together pass a limit cannot both be granted. A refusal
+// exits REFUSED_EXIT with one line on stderr starting `desk-spend: refused: `, naming the limit, which a
+// paid host action handler passes on (host-actions.mjs spendRefusal) so the work stops with one ask.
+//
+// The ledger is one file per computer, <dir>/ledger.jsonl (DESK_SPEND_DIR overrides
+// ~/.desk-autopilot/spend), one JSON line per event: reserve {id, repo, ticket, cents}, settle {id,
+// cents} and freeze {repo, day}. A settled reservation counts at its actual cost. One not settled within
+// UNSETTLED_MS counts at its reserved size until the daily provider check replaces it (DS-1177), and a
+// late settle never lowers it: an expiry can never free budget that was really spent. An actual cost
+// over FREEZE_RATIO times its reservation freezes the repo for the rest of the day. Days and months are
+// UTC, as provider usage is. Budgets are never raised by desk.
+import { appendFileSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { withDirLock } from './dir-lock.mjs';
+import { SPEND_CEILING_KEY, benchSettingError } from './machine.mjs';
+
+export const UNSETTLED_MS = 30 * 60 * 1000;
+export const FREEZE_RATIO = 1.5;
+export const REFUSED_EXIT = 3;
+export const REFUSED_PREFIX = 'desk-spend: refused: ';
+
+// Each repo's spend row, in cents: its monthly budget, its daily brake (a quarter of the budget,
+// Ben 2026-11-29) and its per-call limit. Plan D6: $44 a month across both computers, never raised by
+// desk. A repo not named here gets DEFAULT_ROW: no budget at all.
+const PER_CALL = 10;
+export const DEFAULT_ROW = Object.freeze({ monthly: 0, daily: 0, perCall: PER_CALL });
+export const SPEND_ROWS = Object.freeze({
+  voicepa: Object.freeze({ monthly: 2000, daily: 500, perCall: PER_CALL }),
+  'pr-ninja': Object.freeze({ monthly: 1200, daily: 300, perCall: PER_CALL }),
+  'ai-agents': Object.freeze({ monthly: 500, daily: 125, perCall: PER_CALL }),
+  'studia-zendesk': Object.freeze({ monthly: 300, daily: 75, perCall: 25 }),
+  'studia-web': Object.freeze({ monthly: 200, daily: 50, perCall: PER_CALL }),
+  'gygg-platform': Object.freeze({ monthly: 100, daily: 25, perCall: PER_CALL }),
+  forewatt: Object.freeze({ monthly: 100, daily: 25, perCall: PER_CALL }),
+  'desk-skills': DEFAULT_ROW,
+});
+
+// A repo as the rows name it: `owner__name` (a desk slug) or `owner/name` reads as `name`.
+export const repoName = (repo) => String(repo ?? '').trim().split(/__|\//).pop().toLowerCase();
+export const spendRow = (repo, rows = SPEND_ROWS) => rows[repoName(repo)] ?? DEFAULT_ROW;
+
+export const spendDir = () => process.env.DESK_SPEND_DIR || join(homedir(), '.desk-autopilot', 'spend');
+export const ledgerFile = (dir = spendDir()) => join(dir, 'ledger.jsonl');
+const lockDir = (dir) => join(dir, 'ledger.lock');
+
+export const utcDay = (d) => new Date(d).toISOString().slice(0, 10);
+export const utcMonth = (d) => new Date(d).toISOString().slice(0, 7);
+export const dollars = (cents) => `$${(cents / 100).toFixed(2)}`;
+
+export function readLedger(file = ledgerFile()) {
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+  return text.split('\n').filter((l) => l.trim()).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+}
+
+// Each reservation with what it counts at `now`: [{ id, repo, ticket, at, reserved, settled, counts,
+// state: settled | open | unsettled }]. Open is still inside UNSETTLED_MS; unsettled is past it.
+export function reservations(events, now = Date.now()) {
+  const byId = new Map();
+  for (const e of events) {
+    if (e.kind === 'reserve') byId.set(e.id, { id: e.id, repo: e.repo, ticket: e.ticket, at: e.at, reserved: e.cents, settled: null, settledAt: null });
+    else if (e.kind === 'settle' && byId.has(e.id) && byId.get(e.id).settled == null) Object.assign(byId.get(e.id), { settled: e.cents, settledAt: e.at });
+  }
+  return [...byId.values()].map((r) => {
+    const deadline = Date.parse(r.at) + UNSETTLED_MS;
+    const late = r.settled != null && Date.parse(r.settledAt) > deadline;
+    if (r.settled != null && !late) return { ...r, counts: r.settled, state: 'settled' };
+    if (r.settled != null) return { ...r, counts: Math.max(r.reserved, r.settled), state: 'unsettled' };
+    return { ...r, counts: r.reserved, state: now > deadline ? 'unsettled' : 'open' };
+  });
+}
+
+export const frozenToday = (events, repo, now = Date.now()) =>
+  events.some((e) => e.kind === 'freeze' && e.repo === repoName(repo) && e.day === utcDay(now));
+
+// What each repo has spent, in cents, this UTC month and today: { [repo]: { month, today, rows } }, and
+// the machine's month total.
+export function totals(events, now = Date.now()) {
+  const month = utcMonth(now);
+  const day = utcDay(now);
+  const repos = {};
+  let machine = 0;
+  for (const r of reservations(events, now)) {
+    if (utcMonth(r.at) !== month) continue;
+    const t = (repos[r.repo] ??= { month: 0, today: 0, rows: 0 });
+    t.month += r.counts;
+    t.rows += 1;
+    if (utcDay(r.at) === day) t.today += r.counts;
+    machine += r.counts;
+  }
+  return { repos, machine };
+}
+
+// This computer's monthly ceiling in cents from the profile value `raw`, or { why } when it is unset or
+// not a number of dollars.
+export function ceilingCents(raw) {
+  if (raw == null || String(raw).trim() === '') return { why: `the machine profile has no \`${SPEND_CEILING_KEY}\` row: set this computer's monthly ceiling with desk-env machine set ${SPEND_CEILING_KEY}=<dollars>` };
+  const bad = benchSettingError(SPEND_CEILING_KEY, raw);
+  if (bad) return { why: `the machine profile's ${bad}` };
+  return { cents: Math.round(Number(String(raw).trim()) * 100) };
+}
+
+// Whether a reservation of `cents` for `repo` may be granted against `events` at `now`: null, or the
+// refusal naming the limit it would pass.
+export function refusal({ repo, cents, events, now = Date.now(), rows = SPEND_ROWS, ceiling }) {
+  const name = repoName(repo);
+  const row = spendRow(name, rows);
+  if (frozenToday(events, name, now)) return `${name} is frozen for the rest of ${utcDay(now)} (UTC): a call cost over ${FREEZE_RATIO} times its reservation`;
+  if (row.daily == null) return `${name}'s spend row has no daily brake`;
+  if (row.monthly == null) return `${name}'s spend row has no monthly budget`;
+  if (row.monthly === 0) return `${name}'s monthly budget is $0`;
+  if (row.perCall != null && cents > row.perCall) return `${dollars(cents)} is over ${name}'s per-call limit of ${dollars(row.perCall)}`;
+  const { repos, machine } = totals(events, now);
+  const mine = repos[name] ?? { month: 0, today: 0 };
+  if (mine.today + cents > row.daily) return `${dollars(cents)} would pass ${name}'s daily brake: ${dollars(mine.today)} of ${dollars(row.daily)} spent today (UTC)`;
+  if (mine.month + cents > row.monthly) return `${dollars(cents)} would pass ${name}'s monthly budget: ${dollars(mine.month)} of ${dollars(row.monthly)} spent this month`;
+  const c = ceilingCents(ceiling);
+  if (c.why) return c.why;
+  if (machine + cents > c.cents) return `${dollars(cents)} would pass this computer's monthly ceiling: ${dollars(machine)} of ${dollars(c.cents)} spent this month`;
+  return null;
+}
+
+const append = (file, rec) => appendFileSync(file, `${JSON.stringify(rec)}\n`);
+const ceilingNow = async () => (await import('./desk-env.mjs')).machineValue(SPEND_CEILING_KEY);
+
+// Reserve `cents` for `ticket` in `repo`, under the ledger lock. -> { id, repo, ticket, cents } or
+// { refused }.
+export function reserve({ repo, ticket, cents, dir = spendDir(), now = () => Date.now(), rows = SPEND_ROWS, ceiling }) {
+  if (!Number.isSafeInteger(cents) || cents < 1) return { refused: `the size ${JSON.stringify(cents)} is not a whole number of cents, 1 or more` };
+  mkdirSync(dir, { recursive: true });
+  return withDirLock(lockDir(dir), () => {
+    const file = ledgerFile(dir);
+    const at = now();
+    const why = refusal({ repo, cents, events: readLedger(file), now: at, rows, ceiling });
+    if (why) return { refused: why };
+    const rec = { kind: 'reserve', id: `sp-${randomUUID()}`, repo: repoName(repo), ticket: String(ticket), cents, at: new Date(at).toISOString() };
+    append(file, rec);
+    return { id: rec.id, repo: rec.repo, ticket: rec.ticket, cents };
+  }, { waitMs: 30_000 });
+}
+
+// Settle reservation `id` at its actual `cents`, under the ledger lock; one over FREEZE_RATIO times its
+// reservation freezes the repo for the rest of the day. -> { id, cents, counts, frozen } or { error }.
+export function settle({ id, cents, dir = spendDir(), now = () => Date.now() }) {
+  if (typeof cents !== 'number' || !Number.isFinite(cents) || cents < 0) return { error: `the actual cost ${JSON.stringify(cents)} is not a number of cents, 0 or more` };
+  mkdirSync(dir, { recursive: true });
+  return withDirLock(lockDir(dir), () => {
+    const file = ledgerFile(dir);
+    const events = readLedger(file);
+    const r = reservations(events).find((x) => x.id === id);
+    if (!r) return { error: `no reservation ${id} in the ledger` };
+    if (r.settled != null) return { error: `reservation ${id} is already settled at ${r.settled} cents` };
+    const at = now();
+    append(file, { kind: 'settle', id, cents, at: new Date(at).toISOString() });
+    const frozen = cents > FREEZE_RATIO * r.reserved;
+    if (frozen && !frozenToday(events, r.repo, at)) append(file, { kind: 'freeze', repo: r.repo, day: utcDay(at), id, at: new Date(at).toISOString() });
+    const counts = reservations(readLedger(file), at).find((x) => x.id === id).counts;
+    return { id, cents, counts, frozen };
+  }, { waitMs: 30_000 });
+}
+
+// The digest's lines, one per repo with ledger rows this month: month-to-date against its monthly
+// budget and today against its daily brake.
+export function digestLines(events, now = Date.now(), rows = SPEND_ROWS) {
+  const { repos } = totals(events, now);
+  return Object.keys(repos).sort().map((name) => {
+    const t = repos[name];
+    const row = spendRow(name, rows);
+    const brake = row.daily == null ? 'no daily brake set' : dollars(row.daily);
+    return `${name}: ${dollars(t.month)} of ${dollars(row.monthly ?? 0)} this month; ${dollars(t.today)} of ${brake} today${frozenToday(events, name, now) ? ' (frozen today)' : ''}`;
+  });
+}
+
+async function main(argv) {
+  const [cmd, ...rest] = argv;
+  const usage = () => { console.error('usage: desk-spend.mjs reserve <repo> <ticket> <cents> | settle <id> <cents> | status [<repo>]'); return 2; };
+  if (cmd === 'reserve') {
+    if (rest.length !== 3) return usage();
+    const [repo, ticket, raw] = rest;
+    const r = reserve({ repo, ticket, cents: /^\d+$/.test(raw) ? Number(raw) : raw, ceiling: await ceilingNow() });
+    if (r.refused) { console.error(`${REFUSED_PREFIX}${r.refused}`); return REFUSED_EXIT; }
+    console.log(JSON.stringify(r));
+    return 0;
+  }
+  if (cmd === 'settle') {
+    if (rest.length !== 2) return usage();
+    const [id, raw] = rest;
+    const r = settle({ id, cents: /^\d+(\.\d+)?$/.test(raw) ? Number(raw) : raw });
+    if (r.error) { console.error(`desk-spend: ${r.error}`); return 1; }
+    console.log(JSON.stringify(r));
+    return 0;
+  }
+  if (cmd === 'status') {
+    if (rest.length > 1) return usage();
+    const lines = digestLines(readLedger()).filter((l) => !rest[0] || l.startsWith(`${repoName(rest[0])}:`));
+    console.log(lines.length ? lines.join('\n') : 'no paid test calls in the ledger this month');
+    return 0;
+  }
+  return usage();
+}
+
+const isMain = () => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+};
+if (isMain()) process.exitCode = await main(process.argv.slice(2));

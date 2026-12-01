@@ -60,6 +60,18 @@ listed or the person's session between its answers (approximate; an answer from 
 and the next round to its first stage marker, cache reads and writes apart. A step that cannot be read
 whole, a killed worker's, is marked incomplete, never 0.
 
+**Every paid test call takes a reservation first** (`desk-spend.mjs reserve <repo> <ticket> <cents>`,
+then `settle <id> <cents>` with its actual cost). One lock on this computer's ledger
+(`~/.desk-autopilot/spend/ledger.jsonl`) covers every check and the write, so no race or multi-call
+command spends past a limit. A reservation is refused, naming the limit, past the repo's per-call limit,
+its daily brake (a quarter of its budget), its monthly budget, or this computer's monthly ceiling (the
+machine profile's `spend-ceiling-usd`; unset refuses all). A repo with no budget gets $0. A reservation
+left unsettled for 30 minutes counts at its reserved size, and a call costing over 1.5 times its
+reservation freezes its repo for the rest of the UTC day. When a paid host action is refused, the pass
+hands the park to the person with one ask naming the budget, and never runs that action again at that
+head. The check-in digest shows each repo's month and day against its budget and brake. Desk never
+raises a budget, and its own model usage is not counted here.
+
 **Which model each worker runs on is config §3b "Worker models".** At `default` (also when the row
 is absent) no `--model` is passed and every worker runs on the session default. At
 `standard=<model> high=<model>`, `pass.mjs` picks a tier per ticket at spawn: a lane A or E ticket
