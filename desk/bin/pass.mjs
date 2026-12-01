@@ -3077,6 +3077,12 @@ const clearsRead = {
     const v = JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefOid,statusCheckRollup']));
     return { headRefOid: v?.headRefOid, checks: latestPerCheck(normaliseRollup(v?.statusCheckRollup)) };
   }),
+  // The attempt of the run a check's job ran in: statusCheckRollup carries no attempt, and lists only
+  // a re-run's latest. Null where it cannot be read, so the note leaves it out.
+  attempt: (job) => cached(`attempt:${job}`, () => {
+    const r = shOut('gh', ['api', `repos/${GH_REPO}/actions/jobs/${job}`, '--jq', '.run_attempt']);
+    return r.ok && /^\d+$/.test(r.out) ? Number(r.out) : null;
+  }),
   // From origin as fetched now. A commit not here after the fetch is on no branch this clone has.
   commitOn: (sha, branch) => {
     cached(`fetch:${branch}`, () => readOrThrow(`git fetch ${branch}`, 'git', ['-C', MAIN, 'fetch', '-q', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]));
