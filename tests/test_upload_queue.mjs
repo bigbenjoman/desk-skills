@@ -3,7 +3,7 @@
 // upload-queue.mjs with a fake uploader and a fake clock: nothing here opens a browser or calls GitHub.
 import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { enqueue, pump, takeResults, readUploadQueue, isQueued, pace, backoffAfter, claimForSpawn, inFlight, signedIn } from '../desk/bin/upload-queue.mjs';
+import { enqueue, pump, takeResults, readUploadQueue, isQueued, pace, backoffAfter, claimForSpawn, inFlight, signedIn, selfTest, uploadBroken } from '../desk/bin/upload-queue.mjs';
 import { tryLock, unlock } from '../desk/bin/dir-lock.mjs';
 import { uploadsBefore } from '../desk/bin/upload-log.mjs';
 import { UPLOAD_PACE } from '../desk/bin/desk-design.mjs';
@@ -260,6 +260,50 @@ function machine({ step = 5000 } = {}) {
   m.add('acme/b', 'b-1', 1, { state: '/state/b' });
   m.pump({ install: () => '/new', eligible: (j) => !!j.state });
   t('DS-550 a job naming its state dir runs past the refused one (negative control)', m.calls.map((c) => c.key).join(), 'b-1');
+}
+
+// ---- #1982: the self-test once per install, and a queued ticket's upload while the page is broken ----
+{
+  const m = machine();
+  const CHANGED = "[upload] GitHub's PR page changed: the comment composer took no file by its file input, add-files button, drop or paste";
+  let installed = '/desk/releases/aaa/bin';
+  const install = () => installed;
+  const tests = [];
+  let answer = { code: 0, out: '[upload] selftest: acme/a #1 signed in as octocat: files go in by the composer\'s file input; nothing was uploaded' };
+  const run = (job) => { tests.push(`${job.repo}#${job.pr}`); return answer; };
+  const st = (opts = {}) => selfTest({ run, file: m.file, now: m.now, install, login: () => ({ ok: true }), ...opts });
+  t('#1982 AC3 with the queue empty no self-test runs, and none is recorded', `${st()} ${tests.length} ${readUploadQueue(m.file).selftest}`, 'null 0 null');
+  m.add('acme/a', 'a-1', 1, { state: '/s/a' }); m.add('acme/b', 'b-1', 1, { state: '/s/b', pr: 9 });
+  const said = st({ eligible: (j) => j.key !== 'a-1' });
+  t('#1982 AC3 the self-test runs on the first job the pass can run', tests, ['acme/b#9']);
+  t('#1982 AC3 and is reported with its route', said.includes("acme/b #9 (exit 0): selftest: acme/a #1 signed in as octocat: files go in by the composer's file input"), true);
+  t('#1982 AC3 it runs once for an install', `${st()} ${tests.length} ${readUploadQueue(m.file).selftest?.install}`, `null 1 ${installed}`);
+  installed = '/desk/releases/bbb/bin';
+  answer = { code: EXIT_THROTTLED, out: CHANGED };
+  st();
+  const q1 = readUploadQueue(m.file);
+  t('#1982 AC3 after a new install it runs again; a page that takes no file pauses the queue under that install', `${tests.length} ${q1.page?.install} ${q1.page?.why} ${q1.jobs.length}`, `2 ${installed} ${CHANGED.slice('[upload] '.length)} 2`);
+  t('#1982 AC3 so the pump runs no upload under it', `${m.pump({ install }).ran.length} ${m.calls.length}`, '0 0');
+
+  // AC2: while this install's page is broken, each ticket whose job waits is told so, its files by path.
+  const shots = join(ROOT, 'shots-a'); mkdirSync(join(shots, 'desktop'), { recursive: true });
+  writeFileSync(join(shots, 'desktop', 'after-desktop.png'), 'png');
+  enqueue({ queue: '/q/acme/c.json', repo: 'acme/c', root: '/r', key: 'c-1', pr: 4, dir: shots, approved: false }, { file: m.file, now: m.now });
+  const b = uploadBroken('/q/acme/c.json', 'c-1', { names: ['after-desktop.png', 'before-desktop.png'], file: m.file, install });
+  t('#1982 AC2 a queued ticket under a broken install gets the page\'s why and each file by path', `${b?.why} | ${b?.files.join(' ')}`, `${CHANGED.slice('[upload] '.length)} | ${join(shots, 'desktop', 'after-desktop.png')} ${join(shots, 'before-desktop.png')}`);
+  t('#1982 AC2 a ticket with no queued job is not', uploadBroken('/q/acme/c.json', 'c-2', { file: m.file, install }), null);
+  t('#1982 AC2 nor under an install that has not met the page yet', uploadBroken('/q/acme/c.json', 'c-1', { file: m.file, install: () => '/desk/releases/ccc/bin' }), null);
+
+  // A release that finds a route again clears the pause.
+  installed = '/desk/releases/ccc/bin';
+  answer = { code: 0, out: '[upload] selftest: acme/b #9 signed in as octocat: files go in by a drop or paste on the textarea' };
+  st();
+  t('#1982 AC3 a self-test that finds a route clears the pause', readUploadQueue(m.file).page, null);
+  // The profile in use is no result: the next pass runs it.
+  installed = '/desk/releases/ddd/bin';
+  answer = { code: 2, out: '[upload] the shared profile is in use' };
+  const busy = st();
+  t('#1982 AC3 a self-test that found the profile in use is not recorded', `${busy.includes('in use')} ${readUploadQueue(m.file).selftest?.install}`, 'true /desk/releases/ccc/bin');
 }
 
 // ---- the lock: a dead holder's lock is cleared, a live one's is not --------------------------------

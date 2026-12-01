@@ -1,12 +1,12 @@
 // suite: fix tries (a red or conflicted ready PR goes back to a worker, twice)
 // layer: L1
 import { readFileSync } from 'node:fs';
-import { deniedRoute, triesMade, fixCall, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix, reviewGaps, reviewTry, verdictTry, draftChecksFix, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, resumeConflict, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting } from '../desk/bin/fix-tries.mjs';
+import { deniedRoute, triesMade, fixCall, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix, reviewGaps, reviewTry, verdictTry, draftChecksFix, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, PROGRESS_CEILING, budgetOn, budgetTries, sameFinding, matchFindings, progressOf, budgetSpent, stuckFindings, resumeConflict, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting } from '../desk/bin/fix-tries.mjs';
 import { externalPassed } from '../desk/bin/gate.mjs';
 import { askCategoryIn } from '../desk/bin/decisions.mjs';
 import { undraftCall, undraftComment, movedByBase, buildCall } from '../desk/bin/undraft.mjs';
 import { readVerdict, readThreads, localReviewSet, externalReview } from '../desk/bin/review-threads.mjs';
-import { verdictHandle } from '../desk/bin/pass/shared.mjs';
+import { verdictHandle, fixTryQuote } from '../desk/bin/pass/shared.mjs';
 import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
 import { pullbotRound, PULLBOT_SHA, PULLBOT_CLEAN_COUNTS } from './fixtures/pullbot-review.mjs';
 import { errorLinesIn, readError, pathsIn } from '../desk/bin/evidence.mjs';
@@ -1640,6 +1640,94 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('issue-1743 and is asked again next pass', confirmMergeable(now, unread, () => files).mergeState, 'DIRTY');
   t('issue-1743 a new head on the same base is a new pair, checked afresh', JSON.stringify(((x) => [x.mergeState, x.tree_merge.head])(confirmMergeable({ ...now, head: 'd'.repeat(40) }, s, () => []))), JSON.stringify(['BLOCKED', 'd'.repeat(40)]));
   t('issue-1743 a PR GitHub already calls CONFLICTING is not checked', confirmMergeable({ ...now, mergeable: 'CONFLICTING', mergeState: 'DIRTY' }, was, () => { throw new Error('read'); }).mergeState, 'DIRTY');
+}
+
+
+// ---- issue-1922: the progress budget, behind the progress-budget lever ----
+{
+  const ON = { levers: { set: ['progress-budget'] } };
+  const B = 'b'.repeat(40), C = 'c'.repeat(40), D = 'd'.repeat(40), E = 'e'.repeat(40), F = 'f'.repeat(40), G = '9'.repeat(40);
+  t('issue-1922 the lever reads from the ticket\'s pin, and off with none on it', `${budgetOn(tk(ON))} ${budgetOn(tk({ levers: { set: [] } }))} ${budgetOn(tk())}`, 'true false false');
+  t('issue-1922 the ceiling is 6', PROGRESS_CEILING, 6);
+  // AC1: findings matched by claim and symbol, not file:line.
+  const total10 = { sev: 'P1', text: '`src/cart.ts:10` `cartTotal` returns NaN for an empty cart' };
+  const total40 = { sev: 'P1', text: '`src/cart.ts:40` `cartTotal` returns NaN for an empty cart' };
+  const elsewhere = { sev: 'P1', text: '`src/pay.ts:7` `chargeCard` retries a declined card forever' };
+  const other = { sev: 'P0', text: '`src/tax.ts:3` `vatRate` reads the wrong country' };
+  t('issue-1922 AC1 a finding moved by a refactor is the same finding', sameFinding(total10, total40), true);
+  t('issue-1922 AC1 one on another symbol is not', sameFinding(total10, elsewhere), false);
+  // DS-1211 AC2: the symbol rule: naming the same symbol, a reworded claim sharing half its words is the
+  // same finding, and one sharing fewer is not; naming none, a reworded claim is not.
+  const reworded = { sev: 'P1', text: '`src/cart.ts:52` `cartTotal` returns NaN when the cart is empty' };
+  const another = { sev: 'P1', text: '`src/cart.ts:12` `cartTotal` drops the discount on gift cards' };
+  const bare = (f) => ({ ...f, text: f.text.replace(/ `cartTotal`/, '') });
+  t('DS-1211 AC2 naming the same symbol, a reworded claim sharing half its words is the same finding', sameFinding(total10, reworded), true);
+  t('DS-1211 AC2 naming the same symbol, a claim sharing under half its words is not', sameFinding(total10, another), false);
+  t('DS-1211 AC2 naming no symbol, the same reworded claim is not', sameFinding(bare(total10), bare(reworded)), false);
+  t('DS-1211 AC2 a reworded finding on the same symbol is matched as moved', JSON.stringify(Object.values(matchFindings([total10], [reworded])).map((x) => x.length)), JSON.stringify([0, 1, 0, 0]));
+  t('issue-1922 AC1 a moved finding is matched as moved, not fixed and new', JSON.stringify(Object.values(matchFindings([total10], [total40])).map((x) => x.length)), JSON.stringify([0, 1, 0, 0]));
+  t('issue-1922 AC1 a moved finding is no progress', progressOf({ findings: [total10] }, { findings: [total40] }).progress, false);
+  t('issue-1922 AC1 its report says it moved', progressOf({ findings: [total10] }, { findings: [total40] }).said.includes('moved: P1 carttotal returns nan'), true);
+  t('issue-1922 AC1 one fixed and a new one elsewhere is no progress', progressOf({ findings: [total10, other] }, { findings: [total40, elsewhere] }).progress, false);
+  t('issue-1922 AC1 a strict drop in P0/P1 findings is progress', progressOf({ findings: [total10, other] }, { findings: [total40] }).progress, true);
+  t('issue-1922 AC1 a strict drop in failing checks is progress', progressOf({ failing: ['tests', 'lint'] }, { failing: ['tests'] }).progress, true);
+  t('issue-1922 AC1 one check fixed and another gone red is not', progressOf({ failing: ['tests', 'lint'] }, { failing: ['tests', 'e2e'] }).progress, false);
+  t('issue-1922 AC1 nothing recorded on both sides is not judged', progressOf({ findings: null, failing: ['tests'] }, { findings: [total10], failing: null }).progress, null);
+  // AC2: red checks, lever on.
+  const chk = (head, failing) => ({ try: 1, head, kind: 'checks', what: `red: ${failing.join(', ')}`, checks: failing, failing });
+  const red2 = pr([red('tests', '901'), red('lint', '902')]);
+  const red1 = pr([ok('tests'), red('lint', '902')]);
+  const redSwap = pr([ok('tests'), red('lint', '902'), red('e2e', '903')]);
+  const cx = () => ctx({ required: ['tests', 'lint', 'e2e'] });
+  const progressed = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint', 'e2e']), chk(C, ['tests', 'lint'])] }), red1, cx());
+  t('issue-1922 AC2 a third red-checks try while each makes progress, numbered of 6, past FIX_TRIES_MAX', `${progressed?.call} ${progressed?.fix.try}/${progressed?.fix.of}`, 'requeue 3/6');
+  t('issue-1922 AC2 the try keeps the failing checks it is sent at', JSON.stringify(progressed?.fix.failing), JSON.stringify(['lint']));
+  const flat = fixCall(tk({ ...ON, fix_tries: [chk(B, ['lint', 'tests'])] }), redSwap, cx());
+  t('issue-1922 AC2 a try with no progress is stuck, saying so', `${flat?.call} ${/progress budget: fix try 1 made no progress, and no escalation step is left/.test(flat?.why)}`, 'stuck true');
+  t('issue-1922 AC2 with a report of each try and what it changed', flat?.why.includes(`[try 1 (checks at ${B.slice(0, 12)}): failing checks 2 → 2; fixed: tests; new: e2e]`), true);
+  t('issue-1922 AC2 the budget\'s reason is in the stuck record\'s lead too, which desk-q and needs-you rebuild the text from', `${flat?.lead.includes('fix try 1 made no progress')} ${stuckWhy({ lead: flat?.lead, checks: flat?.checks }) === flat?.why}`, 'true true');
+  t('issue-1922 AC2 a try\'s brief states the budget rule, not the fixed count', fixBrief(tk({ fix: progressed.fix })).includes('This is try 3 of 6 under the progress budget: another try follows only if fewer checks fail at your new head than now'), true);
+  const five = [B, C, D, E, F].map((h, i) => chk(h, ['tests', 'lint', 'e2e', 'a', 'b', 'c'].slice(0, 7 - i)));
+  const sixth = fixCall(tk({ ...ON, fix_tries: five }), red1, cx());
+  t('issue-1922 AC2 the sixth try is made while each made progress', `${sixth?.call} ${sixth?.fix.try}/${sixth?.fix.of}`, 'requeue 6/6');
+  const six = [...five, chk(G, ['tests', 'lint'])];
+  const ceiling = fixCall(tk({ ...ON, fix_tries: six }), red1, cx());
+  t('issue-1922 AC2 at the ceiling it is stuck, whatever the progress', `${ceiling?.call} ${ceiling?.why.includes('progress budget: its ceiling of 6 fix tries is reached')}`, 'stuck true');
+  t('issue-1922 AC2 the report names all six tries', (ceiling?.why.match(/try \d \(checks at/g) ?? []).length, 6);
+  const free = [...five, { try: 1, head: G, kind: 'rereview' }, { ...chk(G, ['tests', 'lint']), refunded: true }, { try: 2, head: G, kind: 'rereview', withdrawn: true }];
+  t('issue-1922 AC2 reviewer reruns and refunded tries do not count', fixCall(tk({ ...ON, fix_tries: free }), red1, cx())?.fix?.try, 6);
+  t('issue-1922 AC2 a try already made at this head is not made again', budgetSpent([chk(HEAD, ['tests'])], HEAD, { failing: ['tests'] })?.lead, 'progress budget: a fix try was already made at this head');
+  // AC2: lever off, today's caps unchanged.
+  const twoTries = [chk(B, ['tests', 'lint', 'e2e']), chk(C, ['tests', 'lint'])];
+  const off = fixCall(tk({ levers: { set: [] }, fix_tries: twoTries }), red1, cx());
+  t('issue-1922 AC2 lever off: two tries made, it is stuck as today, though the last made progress', `${off?.call} ${off?.why}`, 'stuck still red after 2 fix tries: lint');
+  t('issue-1922 AC2 lever off: the answer is as with no pin at all', JSON.stringify(off), JSON.stringify(fixCall(tk({ fix_tries: twoTries }), red1, cx())));
+  t('issue-1922 AC2 lever off: a first try is numbered of FIX_TRIES_MAX and keeps no failing', `${fixCall(tk(), red2, cx())?.fix.of} ${fixCall(tk(), red2, cx())?.fix.failing}`, `${FIX_TRIES_MAX} undefined`);
+  // AC2: review findings, lever on.
+  const at = (head, findings) => ({ try: 1, head, kind: 'review', what: 'review not clean', findings });
+  const body = (lines) => reviewBody(`p0=0 p1=${lines.length} p2=0`, lines.map((l) => `- **P1** ${l}`));
+  const moved = reviewFix(tk({ ...ON, fix_tries: [at(B, [total10])] }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: body(['`src/cart.ts:40` `cartTotal` returns NaN for an empty cart']) });
+  t('issue-1922 AC4 a review whose one finding only moved is stuck: no progress', `${moved?.call} ${moved?.why.includes('fix try 1 made no progress')}`, 'stuck true');
+  t('issue-1922 AC4 the stuck reason still names the finding for the person', JSON.stringify(stuckFindings(moved?.why).map((x) => x.sev)), JSON.stringify(['P1']));
+  const dropping = [at(B, [total40, other, elsewhere]), at(C, [total40, other])];
+  const fewer = reviewFix(tk({ ...ON, fix_tries: dropping }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: body(['`src/cart.ts:40` `cartTotal` returns NaN for an empty cart']) });
+  t('issue-1922 AC2 review findings that drop get a third try, of 6', `${fewer?.call} ${fewer?.fix.try}/${fewer?.fix.of}`, 'requeue 3/6');
+  t('issue-1922 AC2 a review try\'s brief states the budget rule, not a last try per finding', ((b) => b.includes('This is try 3 of 6 under the progress budget') && !b.includes('this is the last for'))(fixBrief(tk({ fix: fewer.fix }))), true);
+  const offReview = reviewFix(tk({ fix_tries: dropping }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: body(['`src/cart.ts:40` `cartTotal` returns NaN for an empty cart']) });
+  t('issue-1922 AC2 lever off: the same review is held to today\'s caps', `${offReview?.call} ${offReview?.why.startsWith('review not clean after 2 fix tries (2 review): 1 P1 — still open after 2 fix tries that quoted it')}`, 'stuck true');
+  // A draft's red checks take the same budget.
+  const dOk = draftChecksFix(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint', 'e2e']), chk(C, ['lint', 'e2e'])] }), { pr: 702, head: HEAD, failing: [red('lint', '9')] }, { repo: 'acme/widgets', operator });
+  t('issue-1922 AC2 a draft\'s third red-checks try while each makes progress', `${dOk?.call} ${dOk?.fix.try}/${dOk?.fix.of} ${dOk?.fix.draft}`, 'requeue 3/6 true');
+  const dFlat = draftChecksFix(tk({ ...ON, fix_tries: [chk(B, ['lint'])] }), { pr: 702, head: HEAD, failing: [red('lint', '9')] }, { repo: 'acme/widgets', operator });
+  t('issue-1922 AC2 a draft\'s try with no progress is stuck', `${dFlat?.call} ${dFlat?.why.includes('fix try 1 made no progress')}`, 'stuck true');
+  t('issue-1922 AC2 lever off: the draft keeps FIX_TRIES_MAX', draftChecksFix(tk({ fix_tries: [chk(B, ['tests', 'lint']), chk(C, ['lint', 'e2e'])] }), { pr: 702, head: HEAD, failing: [red('lint', '9')] }, { repo: 'acme/widgets', operator })?.call, 'stuck');
+  t('issue-1922 a try\'s record keeps the failing checks it was sent at', JSON.stringify(fixTryQuote(progressed.fix).failing), JSON.stringify(['lint']));
+  t('issue-1922 and keeps none with the lever off', 'failing' in fixTryQuote(fixCall(tk(), red2, cx()).fix), false);
+  // AC3: the person's tries count toward nothing and extend nothing.
+  const person = [{ try: 3, head: G, kind: 'gaps', what: 'review gaps: your call' }, { try: 3, head: G, kind: 'instruction' }, { try: 3, head: G, kind: 'review', person: true, findings: [total10] }];
+  t('issue-1922 AC3 the person\'s tries are not counted', budgetTries([...five, ...person]).length, 5);
+  t('issue-1922 AC3 a person\'s try after a try is what that try is judged against, so it is not credited to it',
+    budgetSpent([at(B, [total10]), { try: 2, head: C, kind: 'review', person: true, findings: [total40] }], HEAD, { findings: [] })?.lead, 'progress budget: fix try 1 made no progress, and no escalation step is left');
 }
 
 process.exit(fails ? 1 : 0);
