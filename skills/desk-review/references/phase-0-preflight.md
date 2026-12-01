@@ -52,7 +52,7 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
   and effort each role runs at (config §3b Codex review, `desk-env get codex-models`), and, where §3b
   Codex risky paths (`desk-env list codex-risky-paths`) names globs, `risky=<the file that chose the
   finder's effort>` or `risky=no`: record them in the results file's `codex` (the core's
-  *The verdict*). With more than one Codex login, each call and the probe run on this computer's Codex
+  *The verdict*), `risky` as `"risky": "<that file>"` or `"risky": "no"`. With more than one Codex login, each call and the probe run on this computer's Codex
   default and name it on stderr (`desk-codex: on Codex login <name>`); a default at its limit fails
   as a sole login does, and no call moves to another login. Where its calls printed that line, add `"login": "<name>"` to the results file's
   `codex`, or every name the run's calls printed, comma-separated (`"default, login-2"`). Exit 75 means no Codex login can take the call (the

@@ -101,7 +101,8 @@ head.
 **With the `codex` lever on** (Phase 0), the call is
 `desk-codex finder [--cd <the PR's worktree>] --base origin/<base> '<the same prompt>'` (Phase 1's
 `<base>`), under the same quoting rules, at the 600000 ms tool timeout. The base lets it read which
-files the diff touches: one under §3b Codex risky paths runs the finder at that row's risky effort.
+files the diff touches: one under §3b Codex risky paths (`desk-env list codex-risky-paths`) runs the
+finder at the Codex review row's `risky` effort.
 Its stdout is codex's final message alone. Exit 124 means it ran past
 the timeout in config §3b Codex review (`desk-env get codex-models`) and was ended: do not re-run it; the seat is
 `"status": "died", "reason": "timed out"`. Exit 75 means no Codex login could take the call, and
