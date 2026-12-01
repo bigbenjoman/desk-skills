@@ -1055,13 +1055,13 @@ function runPass(state, q, s, log, stamp, intake = []) {
   // ask handed on that its question-handling arm pushes goes out with it.
   // One a live interactive session has claimed is left out: that session is already answering it.
   const held = claimedBy(state, qAfter);
-  const duePlain = duePushes(state, qAfter, { queue: qf, slug });
-  const passPlain = toPush(v);
-  const due = pushList(duePlain, held);
-  const passPush = pushList(passPlain, held);
+  const due = pushList(duePushes(state, qAfter, { queue: qf, slug }), held);
+  const passPush = pushList(toPush(v), held);
   const asks = due.push;
-  // "Something new needs me" skips a ticket another push names, claimed or not, and a claimed one too.
-  const needsAll = v.status === 'error' || readNotifyPrefs().off.includes('needs') ? { pushes: [], covered: [] } : needsPushes(v, [...passPlain, ...duePlain]);
+  // "Something new needs me" skips a ticket a push going out names (recorded as told with it), and one a
+  // session has claimed, as the other pushes do; that one is not recorded, so it goes once the claim ends.
+  const told = [...passPush.push, ...asks];
+  const needsAll = v.status === 'error' || readNotifyPrefs().off.includes('needs') ? { pushes: [], covered: [] } : needsPushes(v, told);
   const needs = { ...pushList(needsAll.pushes, held), covered: needsAll.covered };
   const pushes = [...passPush.push, ...asks, ...needs.push];
   for (const l of [...passPush.left, ...due.left, ...needs.left]) out.push(`notification: ${l.key} left out, claimed by session ${l.session}`);
