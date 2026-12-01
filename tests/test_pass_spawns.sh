@@ -2642,10 +2642,13 @@ mkdir -p "$T/state-s/images/P-7"; : > "$T/state-s/images/P-7/p-7.png"; : > "$T/u
 say "AUTOPILOT_IMAGES: $T/state-s/images/P-7/" "AUTOPILOT_DONE: pr=777 jira=Done" > "$T/state-s/logs/P-7.log"
 : > "$T/uploads"; : > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-790 AC1 a page change spends no try and leaves the job in the queue" 'grep -q "^777 " "$T/uploads" && [ "$(field P-7 upload_crash)" = null ] && grep -qE "\"key\": ?\"P-7\"" "$T/desk/upload-queue.json"'
-check "DS-790 AC3 the PR stays in draft, waiting on the uploader, and is not put to the person" \
-  '! grep -q "^pr ready 777" "$T/gh-calls" && echo "$out" | grep -qF "P-7 images → #777 wait in the machine'"'"'s upload queue: desk'"'"'s screenshot uploader is broken: GitHub'"'"'s PR page changed" && ! echo "$out" | grep -q "P-7: DRAFT"'
+# #1982 AC2 reverses DS-790 AC3's hold: the PR leaves draft, saying its screenshots are queued with the
+# upload broken, while the job stays queued for an install with a fix. (config-s has no pr-edit, so the
+# body note is said as not written, for the next pass.)
+check "#1982 AC2 the PR leaves draft past the broken uploader, its job still queued, and is not put to the person" \
+  'grep -q "^pr ready 777" "$T/gh-calls" && echo "$out" | grep -qF "P-7 images → #777 wait in the machine'"'"'s upload queue: desk'"'"'s screenshot uploader is broken: GitHub'"'"'s PR page changed" && echo "$out" | grep -qF "undraft: PR #777 (P-7) left draft with its screenshots queued: upload broken (" && ! echo "$out" | grep -q "P-7: DRAFT"'
 : > "$T/uploads"; : > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
-check "DS-790 AC3 the next pass under the same install tries no upload and still leaves it in draft" '! grep -q "^777 " "$T/uploads" && ! grep -q "^pr ready 777" "$T/gh-calls" && [ "$(field P-7 upload_crash)" = null ]'
+check "DS-790 AC3 the next pass under the same install tries no upload and spends no try" '! grep -q "^777 " "$T/uploads" && [ "$(field P-7 upload_crash)" = null ] && grep -qE "\"key\": ?\"P-7\"" "$T/desk/upload-queue.json"'
 # desk installed again with the fix: the install the pause recorded is no longer the one installed.
 rm -f "$T/upload-page-777"; : > "$T/upload-fills"
 node -e 'const f = process.argv[1]; const q = JSON.parse(require("fs").readFileSync(f, "utf8")); q.page.install = "/an/earlier/release/bin"; require("fs").writeFileSync(f, JSON.stringify(q))' "$T/desk/upload-queue.json"
