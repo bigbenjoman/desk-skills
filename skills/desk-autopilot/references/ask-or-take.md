@@ -112,6 +112,14 @@ user. One whose inputs changed is asked, with a line saying what changed since i
   | `after <ISO time>` | `after 2026-12-01T10:00:00Z` |
   | `none` | `none` |
 
+  **Three waits that could never clear are refused as the pass harvests them** (`--check` refuses
+  the first two). A `check … passes` naming a check the PR does not have is kept for the decider to
+  restate, with the PR's real check names; with no check on the PR yet, or none read, it is not
+  refused. One naming a §4 Pre-merge steps item is recorded `none`, naming the step a person takes.
+  A `commit <sha> on <branch>` on the ticket's own branch, or a `check … passes` on its own PR with
+  commits its worktree has not pushed, waits on the ticket's own future commit (an own-draft wait)
+  and is recorded `none`.
+
   **A wait for a usage reset or a CI run is a timer, never a question for the person**: write
   `after <the reset time>` or `run <id> completed`. A park that names a usage or rate limit's reset
   time still ahead, or a CI run it waits on, and gives no condition a pass reads, is recorded with that

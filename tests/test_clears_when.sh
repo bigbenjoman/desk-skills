@@ -40,6 +40,11 @@ cat > "$T/config.md" <<EOF
 | \`autopilot-workers\` | Run detached headless workers | \`yes\` | \`yes\` |
 | \`git-push\` | Push the ticket's branch | \`yes\` | \`yes\` |
 | \`git-force-with-lease\` | Force-push with a lease | \`ask\` | \`ask\` |
+
+## 4. Tooling
+| Field | Value |
+|---|---|
+| Pre-merge steps | \`Schema mirror: apply the PR's migrations to staging first\` |
 EOF
 
 # shellcheck source=link_bin.sh
@@ -250,6 +255,50 @@ check "DS-563 AC2 only a check's latest run counts: a failure a later run passed
   '[ "$(cut -d"|" -f18,19 <<< "$r")" = "{\"holds\":true,\"note\":\"at abcdef123\"}|{\"holds\":false,\"note\":\"\\\"Flows image\\\" is failure at abcdef123\"}" ]'
 check "DS-563 AC1 a --repo with its host is the last two parts, and this repo's stores none" \
   '[ "$(cut -d"|" -f20,21 <<< "$r")" = "{\"kind\":\"pr-merged\",\"pr\":991,\"repo\":\"o/r\"}|{\"kind\":\"pr-merged\",\"pr\":991}" ]'
+# DS-1171: a checks-pass on a check the PR does not have, or on a §4 Pre-merge step, and a commit-on or
+# checks-pass waiting on the ticket's own commit not yet on origin.
+r=$(node --input-type=module -e "
+import { checkLine, ownDraftWhy } from '$B/clears-when.mjs';
+const checks = [{ name: 'Flows image', workflow: 'images' }, { name: 'tests', workflow: 'tests' }];
+const preMerge = [{ name: 'Schema mirror', command: 'apply the PR\'s migrations to staging first' }];
+const line = (s, o) => JSON.stringify(checkLine(s, o));
+const t = { key: 'K-1', branch: 'feat/K-1', draft_pr: 9 };
+const no = () => { throw new Error('git ls-remote: unreachable'); };
+console.log([
+  line('check \"Nope\" on pr 874 passes', { checks }), line('checks \"Nope\" and \"Also not\" on pr 874 pass', { checks }),
+  line('check \"schema mirror\" on pr 874 passes', { checks, preMerge }),
+  line('check \"Nope\" on pr 874 passes', { checks: null }), line('check \"Nope\" on pr 874 passes', { checks: [] }),
+  line('checks \"images / Flows image\" and \"tests\" on pr 874 pass', { checks, preMerge }),
+  ownDraftWhy({ kind: 'commit-on', sha: 'abc1234', branch: 'feat/K-1' }, t, { commitOn: () => ({ holds: false }) }),
+  ownDraftWhy({ kind: 'commit-on', sha: 'abc1234', branch: 'feat/K-1' }, t, { commitOn: () => ({ holds: true }) }),
+  ownDraftWhy({ kind: 'commit-on', sha: 'abc1234', branch: 'main' }, t, { commitOn: () => ({ holds: false }) }),
+  ownDraftWhy({ kind: 'commit-on', sha: 'abc1234', branch: 'feat/K-1' }, t, { commitOn: no }),
+  ownDraftWhy({ kind: 'checks-pass', pr: 9, checks: ['tests'] }, t, { unpushed: () => 2 }),
+  ownDraftWhy({ kind: 'checks-pass', pr: 9, checks: ['tests'] }, t, { unpushed: () => 0 }),
+  ownDraftWhy({ kind: 'checks-pass', pr: 10, checks: ['tests'] }, t, { unpushed: () => 2 }),
+  ownDraftWhy({ kind: 'commit-on', sha: 'abc1234', branch: 'feat/K-1' }, t),
+  line('check \"db / Schema mirror\" on pr 874 passes', { preMerge }),
+  line('check \"ci / Lint / Schema mirror\" on pr 874 passes', { checks: [{ name: 'Lint / Schema mirror', workflow: 'ci' }], preMerge }),
+].join('|'));
+")
+check "DS-1171 AC1 checkLine refuses a check the PR does not have, naming the PR's real checks" \
+  '[ "$(cut -d"|" -f1 <<< "$r")" = "{\"ok\":false,\"text\":\"\\\"Nope\\\" is not a check on PR #874: its checks are \\\"Flows image\\\", \\\"tests\\\". Name one of those\"}" ] && grep -qF "\\\"Nope\\\", \\\"Also not\\\" are not checks on PR #874" <<< "$(cut -d"|" -f2 <<< "$r")"'
+check "DS-1171 AC2 checkLine refuses a §4 Pre-merge step, naming its host action, case aside" \
+  'grep -qF "\"ok\":false" <<< "$(cut -d"|" -f3 <<< "$r")" && grep -qF "Schema mirror\\\" is a §4 Pre-merge step: it goes green only once a person does its host action, apply the PR'"'"'s migrations to staging first" <<< "$(cut -d"|" -f3 <<< "$r")"'
+check "DS-1171 AC2 and a pre-merge step written as workflow / name" 'grep -qF "is a §4 Pre-merge step" <<< "$(cut -d"|" -f15 <<< "$r")"'
+check "DS-1171 AC2 but not another job whose own name ends that way" 'grep -qF "\"ok\":true" <<< "$(cut -d"|" -f16 <<< "$r")"'
+check "DS-1171 AC1 with the checks unread, or none on the PR yet, nothing is refused; a workflow / name and a real name read" \
+  '[ "$(cut -d"|" -f4,5 <<< "$r")" = "{\"ok\":true,\"text\":\"reads as: \\\"Nope\\\" passing on PR #874'"'"'s head\"}|{\"ok\":true,\"text\":\"reads as: \\\"Nope\\\" passing on PR #874'"'"'s head\"}" ] && grep -qF "\"ok\":true" <<< "$(cut -d"|" -f6 <<< "$r")"'
+check "DS-1171 AC3 a commit on the ticket's own branch not on origin is an own-draft wait" \
+  'grep -qF "it waits on K-1'"'"'s own future commit (an own-draft wait): abc1234 is not on origin/feat/K-1, K-1'"'"'s own branch" <<< "$(cut -d"|" -f7 <<< "$r")"'
+check "DS-1171 AC3 one already there, one on another branch, or one that cannot be read is left as written" '[ "$(cut -d"|" -f8,9,10 <<< "$r")" = "||" ]'
+check "DS-1171 AC3 checks on its own PR with commits its worktree has not pushed are an own-draft wait" \
+  'grep -qF "it waits on K-1'"'"'s own future commit (an own-draft wait): PR #9 is K-1'"'"'s own, and its worktree holds 2 commit(s) not pushed" <<< "$(cut -d"|" -f11 <<< "$r")"'
+check "DS-1171 AC3 nothing unpushed, another PR, or no facts given is left as written" '[ "$(cut -d"|" -f12,13,14 <<< "$r")" = "||" ]'
+out=$(node "$B/clears-when.mjs" --check 'check "Nope" on pr 874 passes' 2>&1); rc=$?
+check "DS-1171 AC1 clears-when.mjs --check reads the PR's checks and refuses an unknown one" '[ $rc -eq 1 ] && grep -qF "\"Nope\" is not a check on PR #874: its checks are \"Flows image\"" <<< "$out"'
+out=$(node "$B/clears-when.mjs" --check 'check "Schema mirror" on pr 874 passes' 2>&1); rc=$?
+check "DS-1171 AC2 and refuses a §4 Pre-merge step from the config" '[ $rc -eq 1 ] && grep -qF "is a §4 Pre-merge step" <<< "$out"'
 # DS-542 AC5: a park waiting on main being merged into the batch base.
 parked B-1 A "requeue me once main has been merged into the base"
 out=$(node "$B/queue.mjs" clears-when B-1 "base contains main" 2>&1); rc=$?
@@ -421,6 +470,19 @@ check "DS-582 AC6 with no recorded PR it is accepted" '[ $rc -eq 0 ] && [ "$(fie
 q drop DR-1; q drop DR-2; q drop DR-3
 q add C-10 Story A; q set C-10 state=running branch=feat/C-10 session_id=gone; draft C-10 3085 true
 say "AUTOPILOT_PARK: the Review gate is red on #3085" "AUTOPILOT_PARK_CLEARS_WHEN: PR #3085 out of draft" > "$T/state/logs/C-10.log"
+# DS-1171: CK-1 waits on a check PR #874 does not have, CK-2 on a §4 Pre-merge step; CK-3 on a commit of
+# its own branch not on origin, CK-4 on checks of its own PR #875 with a commit its worktree has not
+# pushed, and CK-5 on its own PR #876 with nothing unpushed, which is recorded as written.
+for k in 1 2 3 4 5; do q add "CK-$k" Story A; q set "CK-$k" state=running "branch=feat/CK-$k" session_id=gone; done
+say "AUTOPILOT_PARK: waiting on the Nope build" 'AUTOPILOT_PARK_CLEARS_WHEN: check "Nope" on pr 874 passes' > "$T/state/logs/CK-1.log"
+say "AUTOPILOT_PARK: waiting on the schema mirror" 'AUTOPILOT_PARK_CLEARS_WHEN: check "Schema mirror" on pr 874 passes' > "$T/state/logs/CK-2.log"
+MAIN_SHA=$(git -C "$T/repo" rev-parse origin/main)
+for k in 3 4 5; do git -C "$T/repo" worktree add -q -b "feat/CK-$k" "$T/wt-CK-$k" origin/main; q set "CK-$k" "worktree=$T/wt-CK-$k"; done
+for k in 3 4; do git -C "$T/wt-CK-$k" commit -q --allow-empty -m unpushed; done
+say "AUTOPILOT_PARK: waiting on my fix to land" "AUTOPILOT_PARK_CLEARS_WHEN: commit $(git -C "$T/wt-CK-3" rev-parse --short HEAD) on feat/CK-3" > "$T/state/logs/CK-3.log"
+for k in 4 5; do q set "CK-$k" "draft_pr=87$((k + 1))"
+  say "AUTOPILOT_PARK: waiting on CI" "AUTOPILOT_PARK_CLEARS_WHEN: check \"tests\" on pr 87$((k + 1)) passes" > "$T/state/logs/CK-$k.log"
+  printf '{"headRefOid":"%s","statusCheckRollup":[{"name":"tests","status":"IN_PROGRESS","conclusion":""}]}\n' "$MAIN_SHA" > "$T/gh/checks-87$((k + 1)).json"; done
 # A park asking the person to save a file, recorded by queue.mjs and by a worker's lines.
 parked FP-1 A "Please run compare_pass.sh on the host and save its output to \$DESK_STATE/fixtures/FP-1/compare-pass.txt" "file fixtures/FP-1/compare-pass.txt exists"
 parked FP-2 A "Please save the capture to out/meet.json"
@@ -503,6 +565,16 @@ check "DS-563 AC2 a check line is recorded as that check passing, and waits whil
 check "DS-563 AC3 prose is kept for the decider, not checked and not none" '[ "$(field C-8 park.clears_when.kind)" = "\"unreadable\"" ] && [ "$(field C-8 state)" = "\"parked\"" ]'
 check "DS-582 AC3 a worker's line on its own draft leaving draft is recorded none, and the report names why" \
   '[ "$(field C-10 state)" = "\"parked\"" ] && [ "$(field C-10 park.clears_when)" = "{\"kind\":\"none\"}" ] && grep -q "C-10: clears-when \"PR #3085 out of draft\" recorded as none, for the person: PR #3085 is C-10.s own draft, and the park itself keeps it in draft" <<< "$out"'
+check "DS-1171 AC1 a worker's check the PR does not have is kept for the decider to restate, naming the PR's checks" \
+  '[ "$(field CK-1 park.clears_when.kind)" = "\"unreadable\"" ] && grep -qF "CK-1: unreadable clears-when (\"Nope\" is not a check on PR #874: its checks are \"Flows image\". Name one of those), kept for the decider to restate" <<< "$out"'
+check "DS-1171 AC2 a worker's check on a §4 Pre-merge step is recorded none, for the person, naming the host action" \
+  '[ "$(field CK-2 park.clears_when)" = "{\"kind\":\"none\"}" ] && grep -qF "CK-2: clears-when \"check \"Schema mirror\" on pr 874 passes\" recorded as none, for the person: \"Schema mirror\" is a §4 Pre-merge step: it goes green only once a person does its host action, apply the PR'"'"'s migrations to staging first" <<< "$out"'
+check "DS-1171 AC3 a commit of its own branch not on origin is recorded none, as an own-draft wait" \
+  '[ "$(field CK-3 park.clears_when)" = "{\"kind\":\"none\"}" ] && grep -qF "CK-3: clears-when \"commit" <<< "$out" && grep -qF "recorded as none, for the person: it waits on CK-3'"'"'s own future commit (an own-draft wait)" <<< "$out"'
+check "DS-1171 AC3 checks on its own PR with an unpushed commit are recorded none, as an own-draft wait" \
+  '[ "$(field CK-4 park.clears_when)" = "{\"kind\":\"none\"}" ] && grep -qF "CK-4: clears-when \"check \"tests\" on pr 875 passes\" recorded as none, for the person: it waits on CK-4'"'"'s own future commit (an own-draft wait): PR #875 is CK-4'"'"'s own, and its worktree holds 1 commit(s) not pushed" <<< "$out"'
+check "DS-1171 AC3 checks on its own PR with nothing unpushed are recorded as written" \
+  '[ "$(field CK-5 park.clears_when)" = "{\"kind\":\"checks-pass\",\"pr\":876,\"checks\":[\"tests\"]}" ]'
 r=$(node --input-type=module -e "
 import { settlesByScript } from '$B/batch-state.mjs';
 const q = JSON.parse((await import('node:fs')).readFileSync('$DESK_QUEUE', 'utf8'));

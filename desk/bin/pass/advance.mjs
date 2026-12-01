@@ -72,7 +72,12 @@ import { crashOf } from '../undraft.mjs';
 import { ticketShotDir } from '../evidence.mjs';
 import { SUITE_WAIT_TEXT } from '../suite-wait.mjs';
 import { STAGE7_CONFLICT } from '../fix-tries.mjs';
-import { QUIET_PASSES, WEDGE_PASSES, SUITE_WAIT_CEILING_MS, FRESH_LOG_MS, TOOL_CALL_CEILING_MS, BUDGET_RESUME_USD, WORKER_BUDGET_ROW, sameLogin, liftedHow, untilText, pausedOn, linksLine, linkSteps, parkFollowOn, resumeRefusal, set, say, runsInCloud, notOwnPr, foreignQuestion } from './shared.mjs';
+import { QUIET_PASSES, WEDGE_PASSES, SUITE_WAIT_CEILING_MS, FRESH_LOG_MS, TOOL_CALL_CEILING_MS, BUDGET_RESUME_USD, WORKER_BUDGET_ROW, sameLogin, liftedHow, untilText, pausedOn, linksLine, deskSteps, staleUpload, parkFollowOn, resumeRefusal, set, say, runsInCloud, notOwnPr, foreignQuestion } from './shared.mjs';
+
+// A ticket recorded done on PR `pr` drops any upload step kept for an earlier PR of it (one closed
+// unmerged before a requeue): that PR will never merge, so its step would never be due.
+const staleUploadsOff = (t, pr) => (pr && (t.follow_on ?? []).some((x) => staleUpload(x, pr))
+  ? [`follow_on=${JSON.stringify(t.follow_on.filter((x) => !staleUpload(x, pr)))}`] : []);
 
 // Why a worker that is not in the registry, and ended with no marker and no result, stopped.
 export const REBOOT = 'the computer restarted after its last log write';
@@ -454,7 +459,8 @@ export function* decideAdvance(s) {
     }
     yield { type: 'done', key: t.key, pr, summary: done.trim(), line: `${review ? `${review}; its worker said: ` : ''}${done.trim()}${stopped}`, sets: [
       ...(said ? [`result.done=${JSON.stringify({ said: said.slice(0, 2000) })}`] : []),
-      ...(follow.steps.length ? [`follow_on=${JSON.stringify([...linkSteps(t.follow_on), ...follow.steps])}`] : []),
+      // An upload step kept for an earlier PR of this ticket is dropped: it names a PR that will not merge.
+      ...(follow.steps.length ? [`follow_on=${JSON.stringify([...deskSteps(t.follow_on, pr), ...follow.steps])}`] : staleUploadsOff(t, pr)),
       ...unreadable,
     ] };
     yield* linksOnDone(t, pr);
@@ -519,7 +525,7 @@ export function* decideAdvance(s) {
     const held = !t.fix?.finished && ['instruction', 'renames'].includes(t.fix?.kind) ? t.fix.kind : null;
     if (prOpen && !held) {
       const review = yield { type: 'pr-verdict', key: t.key, pr };
-      yield { type: 'done', key: t.key, pr, summary: 'completed without printing a marker', line: `${review ? `${review}; ` : ''}PR #${pr} (no marker printed — PR exists on GitHub; verify its merge state)`, sets: [] };
+      yield { type: 'done', key: t.key, pr, summary: 'completed without printing a marker', line: `${review ? `${review}; ` : ''}PR #${pr} (no marker printed — PR exists on GitHub; verify its merge state)`, sets: staleUploadsOff(t, pr) };
     } else {
       yield { type: 'decisions', key: t.key, pr: null };
       if (prOpen) {

@@ -2,7 +2,7 @@
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideAdvance, decideUsageLimit, logMarkers, REBOOT } from '../desk/bin/pass/advance.mjs';
-import { registryView, BUDGET_RESUME_USD } from '../desk/bin/pass/shared.mjs';
+import { registryView, BUDGET_RESUME_USD, UPLOAD_STEP } from '../desk/bin/pass/shared.mjs';
 import { budgetStop } from '../desk/bin/harvest.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 import { parkApproval, parkFileFault } from '../desk/bin/batch-state.mjs';
@@ -129,6 +129,14 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
     j(['F-1: repaired follow_on on its DONE marker (not a JSON array, read as [{"step":"studia-web-peak-check","row":null}]): "studia-web-peak-check"']));
   const list = run('F-2', 'AUTOPILOT_DONE: pr=12 jira=none follow_on="a, b"');
   t('issue-1549 AC1 a comma-separated list is kept as a step a name', j(doneSets(list)), j(['follow_on=[{"step":"a","row":null},{"step":"b","row":null}]']));
+  // DS-1124: an upload step kept for an earlier PR of the ticket is dropped once it finishes on another.
+  const up = (n) => ({ step: `${UPLOAD_STEP}${n}'s body: run it`, row: 'pr-edit' });
+  const fresh = run('F-4', 'AUTOPILOT_DONE: pr=12 jira=none', { follow_on: [up(9), up(12), { step: 'other', row: null }] });
+  t('DS-1124 an upload step for an earlier PR is dropped on done, the rest kept', j(doneSets(fresh)), j([`follow_on=${j([up(12), { step: 'other', row: null }])}`]));
+  const declared = run('F-5', 'AUTOPILOT_DONE: pr=12 jira=none follow_on=[{"step":"mine","row":null}]', { follow_on: [up(9), up(12)] });
+  t('DS-1124 and beside the worker\'s own steps, only its own PR\'s upload step is kept', j(doneSets(declared)), j([`follow_on=${j([up(12), { step: 'mine', row: null }])}`]));
+  const silent = advance(snap(ticket('F-6', { follow_on: [up(9), { step: 'other', row: null }] }), logOf('F-6', '', [said('working'), RESULT])), { 'open-pr': '12' });
+  t('DS-1124 and so with no marker, done on the PR GitHub shows', j(silent.find((a) => a.type === 'done')?.sets), j([`follow_on=${j([{ step: 'other', row: null }])}`]));
   const obj = run('F-3', 'AUTOPILOT_DONE: pr=12 jira=none follow_on={} said=x');
   t('issue-1549 AC2 an object is recorded unreadable on the ticket, its raw text kept', j(doneSets(obj)),
     j([`result.done=${j({ said: 'x' })}`, `follow_on_unreadable=${j({ raw: '{}', error: 'not a JSON array', at: new Date(NOW).toISOString() })}`]));

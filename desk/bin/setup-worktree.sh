@@ -76,6 +76,13 @@ desk_take_batch "$@" || exit 2
 set -- ${DESK_ARGS[@]+"${DESK_ARGS[@]}"}
 FOR_WORKER=""
 if [ "${1:-}" = "--for-worker" ]; then FOR_WORKER=1; shift; fi
+# A worker's setup runs repo code (an install, a migrate, a seed) with no key in its environment but
+# the credentials an install runs on (env-secrets.mjs names --keep-runtime): never the AWS ones a
+# worker on Bedrock signs in with, which may be any account's.
+if [ -n "$FOR_WORKER" ]; then
+  KEYS="$(node "$DESK_ENV_DIR/env-secrets.mjs" names --keep-runtime </dev/null)" || { echo "FAIL: could not list the key variables to clear" >&2; exit 1; }
+  while IFS= read -r v; do [ -n "$v" ] && unset "$v"; done <<< "$KEYS"
+fi
 FROZEN=""; FROZEN_DIR=""
 if [ "${1:-}" = "--frozen" ]; then FROZEN="${2:?--frozen needs a commit and a directory}"; FROZEN_DIR="${3:?--frozen needs a commit and a directory}"; shift 3; fi
 TICKET="${1:?usage: setup-worktree.sh [--for-worker] [--frozen <commit> <dir>] [--batch <name>] <TICKET> <branch>}"
@@ -626,6 +633,11 @@ if [ -d "$WT" ] && [ ! -f "$MARKER" ]; then
   # existed has none), and re-apply the database rule, so the `database=` line below is true now.
   sync_local_settings; step_done settings
   sync_agents lenient; step_done agents
+  # An env copy made before keys were left out still holds them, and the migrate or seed below runs
+  # repo code that reads it: take them out of the files already there first (copy-env.sh --existing).
+  env_rc=0; ( cd "$WT" && bash "$DESK_ENV_DIR/copy-env.sh" --existing ) || env_rc=$?
+  [ "$env_rc" -ne 3 ] || fail "an env file in $WT may still hold a key — refusing to set it up"
+  step_done env
   databases; step_done databases
   remigrate_if_needed; step_done migrate
   finish
