@@ -189,14 +189,18 @@ const releasedIn = (t, head, split) => {
   return !!split?.mine?.some((f) => held.has(f.name));
 };
 // Of the named red checks, those red at the PR's merge base that have passed on the base since, and
-// those that went red on the base after the PR branched and passed again at a commit its head
-// lacks (read.repairedOnBase, base-reads.mjs): either way the PR is red on a base since repaired, whether
-// or not it was ever classed base red. A check its base red hold names at this head is never one: once it
-// passes on the base it is the PR's own and goes to a fix try at that head. read: failure-class.mjs
-// baseSplit's reads, with repairedOnBase(name) -> sha | null beside them.
+// those that went red on the base after the PR branched and passed again at a commit its head lacks
+// (read.repairedOnBase, base-reads.mjs): either way the PR is red on a base since repaired, whether or not
+// it was ever classed base red. The second reading ties no failing test to the base's, so it is taken once
+// per check on a ticket: a check an update from the base already went through for (`base_refresh`, at any
+// head) and that is red again is the PR's own, or the base's latest red, and goes its usual way, so a base
+// that flakes on it cannot hold its fix try off with update after update. A check its base red hold names
+// at this head is never one: once it passes on the base it is the PR's own and goes to a fix try at that
+// head. read: failure-class.mjs baseSplit's reads, with repairedOnBase(name) -> sha | null beside them.
 export function staleChecks(t, head, names, read) {
   const held = baseHeldAt(t, head);
-  return names.filter((n) => !held.has(n) && ((read.atMergeBase(n) === 'fail' && read.latestOnBase(n) === 'pass') || !!read.repairedOnBase?.(n)));
+  const updated = t?.base_refresh?.ok === true ? new Set(t.base_refresh.checks ?? []) : new Set();
+  return names.filter((n) => !held.has(n) && ((read.atMergeBase(n) === 'fail' && read.latestOnBase(n) === 'pass') || (!updated.has(n) && !!read.repairedOnBase?.(n))));
 }
 // A PR red on a check that was red on the base where it branched (staleChecks) and has passed on the base
 // since is red on the base it was built on, not on its own change: a re-run replays the same merge commit

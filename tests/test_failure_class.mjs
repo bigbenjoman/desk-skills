@@ -387,7 +387,14 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   const unread = reads({ [TIP]: 'success', [MB]: 'success' });
   t('DS-1215 a run that cannot be read: unknown, so nothing is updated on it', unread.repairedOnBase('verify'), null);
   t('DS-1215 a check its base red hold names at this head goes the hold\'s way, not this one', staleCall({ key: 'T-1', base_red: { head: HEAD, checks: ['verify'], cleared: [] } }, HEAD, ['verify'], repaired, { base: 'main' }), null);
-  t('DS-1215 once per head: updated at this head already and past the wait, the usual way', staleCall({ key: 'T-1', base_refresh: { head: HEAD, at: '2026-11-01T00:00:00Z', ok: true } }, HEAD, ['verify'], repaired, { base: 'main' }), null);
+  const before = { key: 'T-1', base_refresh: { head: 'c'.repeat(40), at: '2026-11-01T00:00:00Z', ok: true, checks: ['verify'] } };
+  t('DS-1215 P0 updated from the base for this check at an earlier head, red again on it after a base flake: no second update', staleCall(before, HEAD, ['verify'], repaired, { base: 'main' }), null);
+  t('DS-1215 P0 so it goes its usual way, a fix try, not update after update', fixCall(before, pr([ok('tests'), red('verify')]), up({ baseRead: repaired }))?.call, 'requeue');
+  t('DS-1215 P0 an earlier update for another check, or one refused, leaves this one its update', [
+    JSON.stringify(staleCall({ ...before, base_refresh: { ...before.base_refresh, checks: ['a11y'] } }, HEAD, ['verify'], repaired, { base: 'main' })?.checks),
+    JSON.stringify(staleCall({ ...before, base_refresh: { ...before.base_refresh, ok: false } }, HEAD, ['verify'], repaired, { base: 'main' })?.checks)].join(' '), '["verify"] ["verify"]');
+  t('DS-1215 P0 red at its merge base as before, an earlier update does not stop that reading', JSON.stringify(staleCall(before, HEAD, ['verify'], read({ verify: 'fail' }, { verify: 'pass' }), { base: 'main' })?.checks), '["verify"]');
+  t('DS-1215 once per head: updated at this head already and past the wait, the usual way',staleCall({ key: 'T-1', base_refresh: { head: HEAD, at: '2026-11-01T00:00:00Z', ok: true } }, HEAD, ['verify'], repaired, { base: 'main' }), null);
 }
 
 // issue-1605: base red is judged by the failing tests inside a check, not by its name alone.
