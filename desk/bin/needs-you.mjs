@@ -297,6 +297,7 @@ import {
   busyPark,
   capital,
   checkoutOf,
+  conflictRecord,
   gateHeldAt,
   ghRepoOf,
   heldAsks,
@@ -358,6 +359,7 @@ import {
   reviewGaps as reviewGapLines,
   reviewGapsHeld,
   stuckFindings,
+  treeConflicting,
   verdictReviewAt,
 } from './fix-tries.mjs';
 import {
@@ -586,6 +588,22 @@ const SEND_BACK = ['resume', null, 'resume "<instruction>" keeps it for the next
 // Why a PR in this state takes no instruction, or null for an open one.
 const prShut = (pr, state) => (state === 'MERGED' ? `PR #${pr} is merged, so no worker can carry out an instruction on it, and nothing was recorded.`
   : state === 'CLOSED' ? `PR #${pr} was closed without merging, so no worker can carry out an instruction on it, and nothing was recorded. Drop the ticket, or requeue it for a worker that opens a new PR.` : null);
+// Ticket t's PR item in batch r is a merge conflict (desk-q's prWhy: a draft recorded in conflict, one out of
+// conflict tries, or one stuck on its conflict), and v, GitHub's read of the PR now, shows it free of
+// one: the queue writes that record it (`sets`), the head it was read at, and what comes next; else null.
+function conflictFree(r, t, v) {
+  const ps = t.pr_status ?? {}, w = prWhy(r, t) ?? {};
+  const draft = w.code === 'draft' && conflictRecord(t.undraft);
+  const stuck = w.code === 'stuck' && !w.stuck.checks.length && /conflict/.test(String(w.stuck.why ?? ''));
+  if (!draft && !stuck && w.code !== 'conflict') return null;
+  if (v.state !== 'OPEN' || v.mergeable !== 'MERGEABLE' || v.mergeStateStatus === 'DIRTY') return null;
+  const head = v.headRefOid ?? ps.head ?? null;
+  if (treeConflicting(ps, head)) return null;
+  const at = head ? String(head).slice(0, 12) : '';
+  const sets = ['pr_status.mergeable=MERGEABLE', ...(v.mergeStateStatus ? [`pr_status.mergeState=${v.mergeStateStatus}`] : []), ...(head ? [`pr_status.head=${head}`] : []), ...(stuck ? ['stuck=null'] : [])];
+  if (draft) sets.push(`undraft=${JSON.stringify({ ...t.undraft, call: 'resolved', why: `its merge conflict with its base is resolved${at ? ` at ${at}` : ''}`, action: null, sha: head })}`);
+  return { sets, at, next: draft ? 'the next pass gives it a review try at its new head' : 'the next pass takes it on from there' };
+}
 // What GitHub shows of a PR that has not merged.
 const prShows = (v) => (v.state === 'CLOSED' ? 'closed without merging' : `unmerged${v.isDraft === true ? ', still a draft' : ''}`);
 
@@ -3241,7 +3259,7 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
   // as it does any merge) and leaves the list; anything else is said, and noted on the item.
   const prDone = () => {
     const pr = x.t.result.pr;
-    const { v, err, repo } = readPr(pr, ',body');
+    const { v, err, repo } = readPr(pr, ',body,mergeable,mergeStateStatus');
     if (!v?.state) return say(false, `could not read PR #${pr}'s state from GitHub${err ? ` (${err})` : ''}, so it is not marked done and stays on your list.`);
     if (v.state === 'MERGED') {
       const at = ghTime(v.mergedAt) ?? new Date(now).toISOString();
@@ -3254,6 +3272,15 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
       const m = queueCmd(r, ['set', ticket, 'pr_status.isDraft=false']);
       if (!m.ok) return say(false, `GitHub shows PR #${pr} out of draft, but recording it was refused: ${m.out}`);
       return say(true, `GitHub shows PR #${pr} out of draft, so it is released; the next pass takes it on from there.`);
+    }
+    // A conflict item asked only for the conflict to be gone: GitHub reading the PR mergeable is that step
+    // done, merged or not. Not where merge-tree found a conflict at that very head, which
+    // GitHub can go on calling MERGEABLE (fix-tries.mjs confirmMergeable).
+    const free = conflictFree(r, x.t, v);
+    if (free) {
+      const m = queueCmd(r, ['set', ticket, ...free.sets]);
+      if (!m.ok) return say(false, `GitHub reads PR #${pr} mergeable, but recording it was refused: ${m.out}`);
+      return say(true, `GitHub reads PR #${pr} mergeable${free.at ? ` at ${free.at}` : ''}, so its conflict is gone and it is off your list; ${free.next}.`);
     }
     // A draft's screenshot item asked only for its cells: taking it out of draft is desk's own step.
     const shots = v.state === 'OPEN' && v.isDraft === true && shotsItem(r, x.t);

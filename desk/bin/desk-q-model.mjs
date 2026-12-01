@@ -67,7 +67,10 @@ import {
   oneBuild,
   remember,
 } from './build-memo.mjs';
-import { holdOn } from './call-login.mjs';
+import {
+  holdOn,
+  switchOn,
+} from './call-login.mjs';
 import {
   ADMIT_FILE,
   admitText,
@@ -215,6 +218,7 @@ import {
   personCall,
   prInConflict,
   stuckWhy,
+  treeConflicting,
   triesMade,
 } from './fix-tries.mjs';
 import {
@@ -970,6 +974,25 @@ function pendingPast(checks, now) {
   return c && c.age >= PENDING_LIMIT_MS ? c : null;
 }
 
+// A draft's undraft record that says it has a merge conflict with its base (undraft.mjs undraftCall).
+export const conflictRecord = (u) => /merge conflict with its base/.test(String(u?.why ?? ''));
+// Whether PR status ps shows its head free of conflict with its base: GitHub reads it MERGEABLE, or
+// merge-tree (fix-tries.mjs confirmMergeable) found no conflict at that head; never where merge-tree
+// found one there.
+export function conflictGoneAt(ps) {
+  if (!ps?.head || prInConflict(ps) || treeConflicting(ps, ps.head)) return false;
+  return ps.mergeable === 'MERGEABLE' || (ps.tree_merge?.head === ps.head && ps.tree_merge.base_head === ps.base_head && Array.isArray(ps.tree_merge.files));
+}
+// A draft recorded in conflict whose conflict is gone: the person said done once GitHub read it
+// mergeable (needs-you.mjs prDone, call `resolved`), or its head has moved off the one the conflict was
+// recorded at and reads free of conflict.
+export function draftConflictGone(t) {
+  const u = t?.undraft, ps = prStatusOf(t);
+  if (!conflictRecord(u)) return false;
+  if (u.call === 'resolved') return u.sha && u.sha === ps?.head ? !prInConflict(ps) : conflictGoneAt(ps);
+  return !!u.sha && !!ps?.head && u.sha !== ps.head && conflictGoneAt(ps);
+}
+
 // A draft PR: merging while the pass takes it out of draft (checks still running, or out of draft at
 // its next pass), else what the person has to do first, as the pass recorded it (undraft.mjs).
 function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
@@ -1011,6 +1034,14 @@ function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   if (t.key === q?.spine) return needs({ code: 'spine' }, ['draft', null], [' · feature spine: approve its specs', null]);
   // A pass from before skippedOnly recorded skipped checks as not green: its checks say otherwise.
   if (u?.call === 'person' && /^its checks are not green/.test(u.why ?? '') && skippedOnly(prStatusOf(t)?.checks)) return needs({ code: 'skipped' }, ['draft', null], [` · ${SKIPPED_ON_DRAFT}: undraft #${t.result.pr}`, null]);
+  // A draft recorded in conflict (undraft.mjs undraftCall): gone once a try or the person resolved it,
+  // its next step a review try at the new head, which the pass gives on its own; and while
+  // §3 lets a conflict try go (call `conflict`) and one is left, the pass sends it to that worker.
+  if (conflictRecord(u)) {
+    if (draftConflictGone(t)) return merging(['draft', null], [' · conflict resolved at its new head, a review try is next', null]);
+    const made = conflictTriesMade(t.fix_tries);
+    if (u.call === 'conflict' && made < FIX_TRIES_MAX) return merging([`merge conflict with ${ctx.base ?? 'its base'}`, FAIL], [` · the next pass sends it to a worker, try ${made + 1} of ${FIX_TRIES_MAX}`, null]);
+  }
   return needs({ code: 'draft', undraft: u ?? null }, ['draft', null], [` · ${draftWhy(u)}`, null]);
 }
 
@@ -3029,14 +3060,13 @@ function claudeSide(repos, now, subs) {
 const pinnedTo = (uses, l) => uses.pinned.filter((s) => s.login.dir === l.dir);
 // The Claude logins other than the default `def` that home shows a line for: the configured fallback,
 // only while a pass here has switched new work to it (its queue's login_fallback names it, the call
-// fallback-login.mjs made, and the limit it was for has not reset), and, with the machine profile's
-// home-pinned-login-lines on, each login a repo is pinned to. Off, a pinned login gets no line: the
-// default's line counts those repos, and the Usage tab lists every login. Each is a side
+// fallback-login.mjs made, and the switch still stands: call-login.mjs switchOn), and, with the machine
+// profile's home-pinned-login-lines on, each login a repo is pinned to. Off, a pinned login gets no
+// line: the default's line counts those repos, and the Usage tab lists every login. Each is a side
 // { login, name, reading, pinned, fallback }, `pinned` how many repos are pinned to it; the most first.
 function othersOn(repos, now, def, uses) {
   const fb = uses.fallback;
-  const live = (rec) => rec?.login === fb.name && !(rec.resets_at != null && now >= rec.resets_at * 1000);
-  const switched = !!fb && fb.dir !== def.dir && withOthers(repos).some((r) => (r.batches ?? [r]).some((b) => live(b.q?.login_fallback)));
+  const switched = !!fb && fb.dir !== def.dir && withOthers(repos).some((r) => switchOn((r.batches ?? [r]).map((b) => b.q), fb, now));
   const pinned = homePinnedLinesOn(machineValue(HOME_PINNED_LINES_KEY)) ? uses.pinned.map((s) => s.login) : [];
   const logins = new Map([...pinned, ...(switched ? [fb] : [])].filter((l) => l.dir !== def.dir).map((l) => [l.dir, l]));
   const dirs = stateDirs({ self: usageDir() });
