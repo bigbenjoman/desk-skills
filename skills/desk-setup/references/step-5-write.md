@@ -62,6 +62,9 @@ Started from another repo (step 2's *Starting from another repo*), add one line 
 `copied yes: <key> · <key> … (from <owner/name>)`, naming every §3 and §3b row written `yes` from the
 start-point table without being asked one by one, or `none`.
 
+Each row step 2 asked from the needs-you queue (`config-gaps.mjs queued`) is cleared from it now
+that it is written, whatever the answer: `node ~/.claude/desk/bin/config-gaps.mjs clear <slug> <row>`.
+
 Every row appears, including the `no`s. Then say how to change it: re-run `/desk-setup` in this
 repo, `/desk-setup permissions`, or edit the file. No reinstall needed. Other repos are untouched.
 

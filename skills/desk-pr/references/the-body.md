@@ -93,7 +93,10 @@ Numbers, names and paths. "Tested and works" is not a Testing bullet.
 **What a person still has to check is an unchecked task item.** A step only a person can do after
 merge, on §4 Staging, goes in Testing as `- [ ] <what to look at, and where>`; checks that ran stay
 plain bullets. The autopilot's daily staging-check page lists each merged PR's unchecked items, and
-puts a PR with none under "Nothing to look at". A fix for a live production breakage opens its intro
+puts a PR with none under "Nothing to look at". A criterion the ticket types `AC<n> (ops):` or
+`AC<n> (person):` is one of these, written `- [ ] AC<n> (ops): <the step>`: the PR does not claim it
+met, and review leaves it for after the merge rather than holding the draft
+(`desk-review`'s `phase-5-requirements.md`). A fix for a live production breakage opens its intro
 with `PRODUCTION BROKEN: <what is broken>`, so its promotion question is asked as soon as it merges.
 
 **A step that closes an issue later names the issue first.** GitHub closes an issue at merge
@@ -103,7 +106,8 @@ closed after a week of clean main runs". Only an issue this PR closes, because i
 gets a closing keyword, on a line of its own: `Closes #<n>`. `opening.md`'s closing-keyword check
 holds every body to this, a task item (`- [ ] Close #<n>`) included: a box is a step for later.
 
-**With §4 Tracker `none`, the ticket is a GitHub issue, and its PR closes it.** An `issue-<n>` ticket's
+**With §4 Tracker `none`, the ticket is a GitHub issue, and its PR closes it.** So is an `issue-<n>`
+ticket from before §4 Tracker changed to `jira` (`desk-env ticket-kind` says `issue`). An `issue-<n>` ticket's
 body always carries `Closes #<n>` on a line of its own, so GitHub closes the issue at merge; nothing
 else does. A follow step left for after the merge does not keep the issue open: the step stays on
 needs-you, and the issue closes. Where the merge goes a way GitHub ignores the keyword (into a base

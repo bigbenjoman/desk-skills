@@ -85,6 +85,9 @@ check "DS-278 AC4 a running fix worker's PR is not requeued again" '[ "$(field F
 # F-1's worker pushes a new head that is still red after its reruns: try 2. F-2's left its head where it was.
 q set F-1 state=done session_id=null result.pr=697; fx 697 "$H2" MERGEABLE tests:SUCCESS Lint:FAILURE:906; reran 697 "$H2" Lint
 q set F-2 state=done session_id=null result.pr=704
+# F-4's worker is finished too. Left running, each later pass would read its log's age against the
+# clock (two minutes fresh, else resumed), so a slow run reads it differently from a fast one.
+q set F-4 state=done session_id=null result.pr=698
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-278 AC2 a new head still red after its reruns gets try 2" '[ "$(field F-1 fix.try)" = 2 ] && [ "$(field F-1 fix_tries | jq length)" = 2 ] && [ "$(field F-1 fix_tries | jq -r ".[1].head")" = "$H2" ]'
 check "DS-278 AC4 a try already made for this head is not made again: stuck" \
@@ -362,20 +365,28 @@ q drop base-red-main-20261123070000; rm -f "$T/state-fb/base-green.json"
 out=$(DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
 check "DS-850 AC6 once the driver reads main green, the pass drops the line" '! echo "$out" | grep -q "^RED BASE:" && echo "$out" | grep -q "FB-4: BASE RED"'
 runs "$MB5" Lint '[{"status":"completed","conclusion":"success"}]'
-# #1327: where §3 pr-update-branch is yes, a PR red only where its base was red, the base green since,
-# has its branch updated from the base instead: no re-run, no fix try. Once per head: the next pass,
-# at the same head, goes on as before.
 awk '{ print } /^\| `pr-conflict-unreviewed`/ { print "| `pr-update-branch` | Update branch | `yes` | `yes` |" }' "$T/config-f.md" > "$T/config-fu.md"
+# #1327: where §3 pr-update-branch is yes, a PR red only on a check that was red at its merge base, never
+# held, the base green since, has its branch updated from the base instead: no re-run, no fix try. Once
+# per head: the next pass, at the same head, goes on as before.
+held4=$(field FB-4 base_red)
+q set FB-4 base_red=null stuck=null; runs "$MB4" Lint '[{"status":"completed","conclusion":"failure"}]'
 : > "$T/gh-calls"; out=$(DESK_CONFIG="$T/config-fu.md" node "$B/pass.mjs" 2>&1)
-check "#1327 once its held check passes on the base, the PR's branch is updated from it, with no re-run and no fix try" \
+check "#1327 once a check red at its merge base passes on the base, the PR's branch is updated from it, with no re-run and no fix try" \
   '[ "$(grep -c "^pr update-branch 813 --repo acme/widgets$" "$T/gh-calls")" = 1 ] && ! grep -q "^run rerun" "$T/gh-calls" && [ "$(field FB-4 state)" = "\"done\"" ] && [ "$(field FB-4 fix)" = null ] && [ "$(field FB-4 fix_tries)" = null ] && [ "$(field FB-4 base_refresh | jq -c "[.head, .ok, .checks]")" = "[\"$H4\",true,[\"Lint\"]]" ]'
 check "#1327 and the pass says why" 'echo "$out" | grep -qF "fix tries: PR #813 (FB-4) had its branch updated from main (gh pr update-branch): Lint was red on main too and has passed on main since"'
 : > "$T/gh-calls"; out=$(DESK_CONFIG="$T/config-fu.md" node "$B/pass.mjs" 2>&1)
 check "#1330 a pass at the same head, its update made, waits for the new head: no second update and no fix try" \
   '! grep -q "^pr update-branch" "$T/gh-calls" && [ "$(field FB-4 fix)" = null ] && [ "$(field FB-4 fix_tries)" = null ] && echo "$out" | grep -qF "fix tries: PR #813 (FB-4) is out of draft: its branch was updated from main at" && echo "$out" | grep -qF "it waits for the run at its new head, with no re-run and no fix try"'
-out=$(DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
+# DS-1206: once a held check passes on the base, the pass releases the hold and sends a fix try at the
+# same head, even where §3 pr-update-branch is yes: no branch update.
+q set FB-4 base_refresh=null "base_red=$held4"; runs "$MB4" Lint '[{"status":"completed","conclusion":"success"}]'
+: > "$T/gh-calls"; out=$(DESK_CONFIG="$T/config-fu.md" node "$B/pass.mjs" 2>&1)
 check "DS-614 AC2 once the job passes on the base, the hold clears and a fix try proceeds as today" \
   '[ "$(field FB-4 state)" = "\"triaged\"" ] && [ "$(field FB-4 fix.what)" = "\"red: Lint\"" ] && [ "$(field FB-4 fix.class)" = "\"application defect\"" ] && [ "$(field FB-4 base_red | jq -c "[.checks, .cleared]")" = "[[],[\"Lint\"]]" ]'
+check "DS-1206 AC1 the try is at the same head, with no branch update, and the hold no longer holds the PR" \
+  '! grep -q "^pr update-branch 813 " "$T/gh-calls" && [ "$(field FB-4 fix.head)" = "\"$H4\"" ] && [ "$(field FB-4 base_red.held)" = false ]'
+check "DS-1206 AC1 and the pass says it released the hold" 'echo "$out" | grep -qF "base red: released PR #813 (FB-4) from its hold on \"Lint\", which has passed on its base since"'
 H9=8888888888888888888888888888888888888888; TIP9=9999999999999999999999999999999999999999
 api "repos/acme/widgets/compare/main...$H9" "$TIP9"$'\t'"$MB"
 q add FB-9; q set FB-9 state=done lane=A branch=fix/FB-9 result.pr=819; fx 819 "$H9" CONFLICTING tests:SUCCESS

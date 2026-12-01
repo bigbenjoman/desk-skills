@@ -37,8 +37,11 @@ const j = (x) => JSON.stringify(x);
   t('AC1 while the phases\' snapshot keeps the queue they began with', ctx.Q.tickets['ABC-1'].state, 'queued');
   t('AC1 the triage record reader reads the state directory', j(ctx.triageRec('ABC-1')), j({ lane: 'A', renders: false }));
   t('AC1 and reads a ticket with no record as null', ctx.triageRec('ABC-2'), null);
-  t('AC1 the report sinks are the pass\'s report lists', Object.keys(ctx.report).join(' '), 'advanced parked done failed spawned waiting waits quiet stalled personStalls outOfScope paused unrecognised putOff clears inputs recovered');
-  t('AC1 each empty', Object.values(ctx.report).every((l) => Array.isArray(l) && l.length === 0), true);
+  // DS-1192: the report also carries `say`, and the causes said through it (pass/causes.mjs causedReport).
+  const { say, ...lists } = ctx.report;
+  t('AC1 the report sinks are the pass\'s report lists', Object.keys(lists).join(' '), 'advanced parked done failed spawned waiting waits quiet stalled personStalls outOfScope paused unrecognised putOff clears inputs recovered causes unknownCauses');
+  t('AC1 each empty', Object.values(lists).every((l) => Array.isArray(l) && l.length === 0), true);
+  t('DS-1192 a waiting line is said through the report\'s say', typeof say, 'function');
   t('AC1 and its batch notes, empty', j(ctx.notes), '[]');
 }
 

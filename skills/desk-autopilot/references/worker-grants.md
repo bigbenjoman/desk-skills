@@ -35,7 +35,8 @@ a worker cannot:
   opens PRs only with a command beginning `gh pr create --draft` or
   `gh pr create --repo <§0 GitHub repo> --draft`;
 - run `gh workflow` beyond the exact §4 Worker workflows dispatches on its own branch, where §3
-  `worker-workflow-dispatch` is `yes`: no other workflow, input or ref, none in a dry run, and
+  `worker-workflow-dispatch` is `yes`: no other workflow, input or ref, no value a `~<regex>` input's
+  regex does not match whole (`node <bin>/dispatch.mjs <its branch> …` checks it), none in a dry run, and
   never `gh workflow enable` or `disable`. At `yes` it also starts the §4 Evidence workflow, only as
   `node <bin>/evidence.mjs dispatch <its branch> <n>`, its branch fixed by the rule: that refuses a
   `<n>` that is not digits or not its branch's own open PR, then runs `gh workflow run <file>.yml

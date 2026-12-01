@@ -33,9 +33,11 @@ export const phaseSnapshot = ({ tickets, registry, now }) => ({ tickets, registr
 
 // ---- the shared actions --------------------------------------------------------
 // The two actions every phase may return, each run by pass.mjs PHASE_HANDLERS: queue fields to set on a
-// ticket, and a line for the pass's report list `list` (with no key where the line is the batch's).
+// ticket, and a line for the pass's report list `list` (with no key where the line is the batch's). A
+// waiting line names its cause instead of a list (waitOn): pass/causes.mjs picks the list from it.
 export const set = (key, ...fields) => ({ type: 'set', key, fields });
 export const say = (key, list, line) => ({ type: 'report', ...(key ? { key } : {}), list, line });
+export const waitOn = (key, cause, line) => ({ type: 'report', ...(key ? { key } : {}), list: 'waiting', cause, line });
 
 // ---- logins, subscriptions and usage holds ----------------------------------
 // A paused worker whose session is still live is quiet, not wedged, until this long after the reset.
@@ -161,8 +163,11 @@ export function conflictFilesIn(o) {
 // it was read against; a red-checks try the checks it was sent for (and, as `own`, those failing tests
 // of the PR's own where the base is red too), and a feedback try on an outside
 // reviewer's review that reviewer, so a try failed while the base was red on those checks, or while that
-// reviewer was down, can be given back (fix-tries.mjs refundsFor).
-export const fixTryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(f.gaps?.length ? { gaps: f.gaps } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
+// reviewer was down, can be given back (fix-tries.mjs refundsFor). Under the progress budget a try also
+// keeps the failing checks it was sent at (`failing`), so the next try's can be compared with them
+// (fix-tries.mjs budgetSpent).
+export const fixTryQuote = (f) => ({ ...tryQuote(f), ...(Array.isArray(f.failing) ? { failing: f.failing } : {}) });
+const tryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(f.gaps?.length ? { gaps: f.gaps } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
   : f.kind === 'protected' ? { paths: f.paths } : f.kind === 'renames' ? { renames: f.renames }
     : f.kind === 'conflict' && f.base_sha ? { base_sha: f.base_sha, merge_base: f.merge_base }
       : f.kind === 'checks' && f.checks?.length ? { checks: f.checks.map((c) => c.name), ...(f.checks.some((c) => c.own_tests?.length) ? { own: f.checks.filter((c) => c.own_tests?.length).map((c) => c.name) } : {}) }
