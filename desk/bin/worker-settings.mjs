@@ -75,7 +75,7 @@ import * as E from './desk-env.mjs';
 import { grantPush } from './batch-state.mjs';
 import { ENV_FILE_NAMES } from './env-secrets.mjs';
 import { baseRefspec } from './base-fix.mjs';
-import { wrappersFile } from './desk-lines.mjs';
+import { envFileRels, wrappersFile } from './desk-lines.mjs';
 import { parseEvidenceRow } from './evidence.mjs';
 import { parseRecipe } from './preview-db.mjs';
 
@@ -252,7 +252,7 @@ const CREDS_DENY = !CREDS ? [] : [`Read(${abs(CREDS)}/*token*)`, ...READS.flatMa
 // worktree's copy holds no key already (copy-env.sh). A Bash read outside the directories a worker is
 // granted, the main checkout included, is refused by Claude Code itself, a recursive one too.
 // `.env.example` and the like stay readable to the Read tool: they hold no values.
-const ENV_FILES = cfgList('env-files').map((p) => p.trim().replace(/^(\.\/)+/, '')).filter((p) => p && !p.includes('..') && !p.startsWith('/'));
+const ENV_FILES = envFileRels(cfgList('env-files'));
 const envDeny = (dirs) => [
   ...ENV_FILE_NAMES.flatMap((n) => [`Read(${abs(`/**/${n}`)})`, ...dirs.flatMap((d) => [`Read(${abs(`${d}/${n}`)})`, `Read(${abs(`${d}/**/${n}`)})`])]),
   ...ENV_FILES.flatMap((rel) => dirs.map((d) => `Read(${abs(`${d}/${rel}`)})`)),

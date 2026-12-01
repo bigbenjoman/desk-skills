@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { render, VerdictError } from '../skills/desk-review/bin/verdict.mjs';
-import { reviewChecks, withChecks, checkKind, reviewFix, reviewTry, fixTarget, verifyTarget, worktreeFile, regressionsBrief, fixBrief, fixTask, triesMade, draftChecksFix, FIX_TRIES_MAX } from '../desk/bin/fix-tries.mjs';
+import { reviewChecks, withChecks, checkKind, reviewFix, reviewTry, fixTarget, verifyTarget, worktreeFile, regressionsBrief, fixBrief, fixTask, triesMade, draftChecksFix, budgetTries, FIX_TRIES_MAX } from '../desk/bin/fix-tries.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { undraftCall } from '../desk/bin/undraft.mjs';
 import { scratch } from './scratch.mjs';
@@ -125,7 +125,28 @@ writeFileSync(join(dir, 'secrets.local'), 'KEY=abc');
 const envRefused = (reads) => { try { worktreeFile(dir, join(dir, 'secrets.local'), reads); return false; } catch (e) { return e.code === 'EOUTSIDE'; } };
 t('DS-1133 --verify refuses a §4 Env files path whose name is not a dotenv one, as desk-env lines does', envRefused({ dirs: [dir], creds: null, envFiles: [join(dir, 'secrets.local')] }), true);
 t('DS-1133 and reads it where it is no env file', envRefused({ dirs: [dir], creds: null, envFiles: [] }), false);
-t('DS-1133 --verify reads nothing in a worker whose sidecar cannot be read', spawnSync(process.execPath, [join(ROOT, 'desk', 'bin', 'fix-tries.mjs'), '--verify', 'desk-fix-target.json'], { cwd: dir, encoding: 'utf8', env: { ...process.env, DESK_AUTOPILOT_WORKER: '1', DESK_WORKER_SETTINGS: join(outside, 'none.json') } }).status, 2);
+// A worker whose settings wrote no sidecar (the wrappers lever off) reads the same rows from its repo's
+// config, kept apart here from the caller's own HOME and desk environment.
+const home = scratch('fix-target-home-');
+const bare = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('DESK_')));
+const noSide = { ...bare, HOME: home, GIT_CONFIG_GLOBAL: join(home, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', DESK_HOME: join(ROOT, 'desk'), DESK_STATE: join(home, 'state'), DESK_AUTOPILOT_STATE: join(home, 'state'), DESK_LOCK_DIR: join(home, 'locks'), DESK_AUTOPILOT_WORKER: '1', DESK_WORKER_SETTINGS: join(outside, 'none.json') };
+writeFileSync(join(home, 'gitconfig'), '');
+const verifyIn = (cwd, file) => spawnSync(process.execPath, [join(ROOT, 'desk', 'bin', 'fix-tries.mjs'), '--verify', file], { cwd, encoding: 'utf8', env: noSide });
+t('DS-1133 --verify reads nothing in a worker with no sidecar whose config cannot be read', verifyIn(dir, 'desk-fix-target.json').status, 2);
+const repo = scratch('fix-target-repo-');
+const git = (...a) => spawnSync('git', ['-C', repo, '-c', 'user.email=t@e', '-c', 'user.name=t', ...a], { encoding: 'utf8', env: noSide });
+git('init', '-q', '-b', 'main'); git('commit', '-q', '--allow-empty', '-m', 'init'); git('remote', 'add', 'origin', 'https://github.com/acme/widgets.git');
+const creds = join(home, '.config', 'desk', 'repos', 'acme__widgets');
+mkdirSync(creds, { recursive: true });
+writeFileSync(join(creds, 'config.md'), ['## 0. Repo', '| Field | Value |', '|---|---|', '| GitHub repo | `acme/widgets` |', '| Default branch | `main` |', '',
+  '## 2. Paths', '| Field | Value |', '|---|---|', `| Primary repo root | \`${repo}\` |`, '',
+  '## 4. Toolchain', '| Field | Value |', '|---|---|', '| Tracker | `none` |', '| Package manager | `none` |', '| Command prefix | `none` |', '| Install | `none` |', '| Unit tests | `bash tests/run.sh` |', '| Env files | `config/app.secrets` |', ''].join('\n'));
+mkdirSync(join(repo, 'config'));
+writeFileSync(join(repo, 'config', 'app.secrets'), 'KEY=abc');
+writeFileSync(join(repo, 'c.ts'), 'ok\n');
+writeFileSync(join(repo, 'target.json'), JSON.stringify({ findings: [{ sev: 'P1', text: 'x:1', check: { file: 'config/app.secrets', absent: 'abc' } }, { sev: 'P1', text: 'y:1', check: { file: 'c.ts', absent: 'leak' } }] }));
+const c4 = verifyIn(repo, 'target.json');
+t('DS-1133 a worker with no sidecar still runs --verify, refusing its configured env file from config', (() => { try { const v = JSON.parse(c4.stdout); return `${v.semantic.map((f) => f.text)} ${v.closed.map((f) => f.text)}`; } catch { return `unreadable: ${c4.status} ${c4.stdout} ${c4.stderr}`; } })(), 'x:1 y:1');
 const side = join(outside, 'w.json');
 writeFileSync(join(outside, 'w.wrappers.json'), JSON.stringify({ dirs: [dir], creds: null, envFiles: [join(dir, 'secrets.local')] }));
 writeFileSync(join(dir, 'env-target.json'), JSON.stringify({ findings: [{ sev: 'P1', text: 'x:1', check: { file: 'secrets.local', absent: 'abc' } }] }));
@@ -168,6 +189,14 @@ t('DS-1133 AC5 it names the red check as still open', redSpent?.fix?.left?.join(
 const redAfter = draftChecksFix({ key: 'T-1', fix_tries: [...spent, { try: 1, head: H2, kind: 'diagnosis' }] }, { pr: 9, head: 'd'.repeat(40), failing: [{ name: 'tests', runId: 5 }] }, { repo: 'acme/widgets' });
 t('DS-1133 AC5 red after the diagnosis try: the person, saying it ran', `${redAfter?.call} ${String(redAfter?.why).endsWith('(after the diagnosis try)')}`, 'stuck true');
 t('DS-1133 checks tries alone, with no review fix try, go to the person as before', draftChecksFix({ key: 'T-1', fix_tries: [{ try: 1, head: HEAD, kind: 'checks' }, { try: 2, head: H1, kind: 'checks' }] }, { pr: 9, head: H2, failing: [{ name: 'tests', runId: 5 }] }, { repo: 'acme/widgets' })?.call, 'stuck');
+// Under the progress-budget lever the budget is the try cap, so its spent answers take the diagnosis try too.
+const ON = { levers: { set: ['progress-budget'] } };
+const bd = reviewFix({ key: 'T-1', ...ON, fix_tries: spent }, { pr: 9, head: H2, verdict: p1, body: p1Body });
+t('DS-1133 AC5 progress budget spent on a review: a diagnosis try, not the person', `${bd?.call} ${bd?.fix?.kind} ${String(bd?.fix?.stuck_why).includes('progress budget:')}`, 'requeue diagnosis true');
+const six = [1, 2, 3, 4, 5, 6].map((n) => ({ try: n, head: String(n).repeat(40), kind: 'review', findings: item }));
+const bRed = draftChecksFix({ key: 'T-1', ...ON, fix_tries: six }, { pr: 9, head: H2, failing: [{ name: 'tests', runId: 5 }] }, { repo: 'acme/widgets' });
+t('DS-1133 AC5 progress budget spent on a red draft: a diagnosis try, kept in draft', `${bRed?.call} ${bRed?.fix?.kind} ${bRed?.fix?.ready}`, 'requeue diagnosis undefined');
+t('DS-1133 AC5 the diagnosis try spends none of the progress budget', budgetTries([...spent, { try: 1, head: H2, kind: 'diagnosis' }]).length, 2);
 t('DS-1133 a withdrawn try at the head still goes straight to the person', reviewFix({ key: 'T-1', fix_tries: [{ try: 1, head: H2, kind: 'review', withdrawn: true }] }, { pr: 9, head: H2, verdict: p1, body: p1Body }).call, 'stuck');
 
 process.exit(fails ? 1 : 0);

@@ -48,9 +48,9 @@ import { askCategoryIn } from './decisions.mjs';
 import { GRANTED, acceptOnly, acceptanceOn, acceptedAnswer, evidenceIn, grantComment, nameable, personsCall, recommendedOf, spokenFor } from './accept-gaps.mjs';
 import { parseVerdict as markerOf, COUNTS } from '../templates/scripts/desk/review-gate.mjs';
 import { statesPhrase, leftOver } from './review-plain.mjs';
-import { pairs, levers } from './desk-env.mjs';
+import { pairs, levers, configValues, isNone, credsDir, repoRoot } from './desk-env.mjs';
 import { leverOnFor } from './lever-pin.mjs';
-import { readRefusal, workerReads } from './desk-lines.mjs';
+import { envFileRels, readRefusal, workerReads } from './desk-lines.mjs';
 
 export const FIX_TRIES_MAX = 2;
 // merge-driver.sh's own cap and gap: reruns per check per head, and the seconds between them.
@@ -313,7 +313,8 @@ export const budgetOn = (t, row = null) => {
   try { return leverOnFor(PROGRESS_LEVER, t, row ?? (rowLevers ??= levers())); } catch { return false; }
 };
 const byPerson = (x) => x.kind === 'gaps' || x.kind === 'instruction' || x.person === true;
-const budgetCounts = (x) => !x.withdrawn && !x.refunded && !OWN_HEAD.has(x.kind) && !byPerson(x);
+// The diagnosis try is no fix try, so it never spends the budget (as ownCount leaves it off the cap).
+const budgetCounts = (x) => !x.withdrawn && !x.refunded && !OWN_HEAD.has(x.kind) && x.kind !== 'diagnosis' && !byPerson(x);
 export const budgetTries = (done) => (done ?? []).filter(budgetCounts);
 const P01 = new Set(['P0', 'P1']);
 // The state a try was sent at: its P0/P1 findings (a review try's, or one the person sent back) and the
@@ -405,7 +406,8 @@ export function budgetSpent(done, head, now) {
 }
 // A PR still red once the budget is spent: stuck as stillRed has it, the budget's reason and report in
 // its lead too, so desk-q and needs-you, which rebuild the text from the lead and checks, keep them.
-const budgetStuck = (done, mine, notMine, ctx, checks, base, b) => withRecord(checksStuck(`still red after ${tries(done.filter((x) => !x.withdrawn).length)}; ${budgetText(b)}`, withLines(mine, checks), notMine, ctx), base?.record);
+// Once a review fix try ran, the one diagnosis try goes before it, as on the fixed cap (diagnoseRed).
+const budgetStuck = (done, mine, notMine, ctx, checks, base, b, at) => withRecord(diagnoseRed(done, checksStuck(`still red after ${tries(done.filter((x) => !x.withdrawn).length)}; ${budgetText(b)}`, withLines(mine, checks), notMine, ctx), at, mine), base?.record);
 const failingNames = (failing) => [...new Set((failing ?? []).map((f) => f.name))];
 // A requeue under the budget: numbered over the counted tries, of PROGRESS_CEILING, with the failing
 // checks it is sent at (`failing`) kept for the next comparison.
@@ -783,7 +785,7 @@ export function fixCall(t, s, ctx) {
   // head is final, so its build runs beside the stuck answer (besideStuck).
   const withBuilds = (c) => (built && c.call === 'requeue' ? { ...c, fix: { ...c.fix, builds: built.names } } : besideStuck(c, built));
   // Under the budget no extra try is given: the budget is the only bound, and its reason says what each try changed.
-  if (budget && budgetWhy) return withBuilds(budgetStuck(done, split.mine, split.notMine, ctx, s.checks, base, budgetWhy));
+  if (budget && budgetWhy) return withBuilds(budgetStuck(done, split.mine, split.notMine, ctx, s.checks, base, budgetWhy, { pr: s.pr, head: s.head }));
   if (!budget && spent(done, fixedAt(done, s.head))) {
     const c = spentOnRed(done, { pr: s.pr, head: s.head }, split.mine, split.notMine, ctx, s.checks, base);
     return waiting && c.call !== 'stuck' ? null : withBuilds(c);
@@ -1344,7 +1346,12 @@ export function reviewFix(t, review, opts = {}) {
   if (budget) {
     // The person's gaps are named, never counted: only the P0/P1 findings are the review's state.
     const b = budgetSpent(done, null, { findings: findings.filter((f) => P01.has(f.sev)), failing: null });
-    if (b) return { call: 'stuck', why: `${after}; ${budgetText(b)} — ${[...items.map((x) => x.item), ...personGaps].join('; ')}` };
+    if (b) {
+      const left = [...items.map((x) => x.item), ...personGaps];
+      const why = `${after}; ${budgetText(b)} — ${left.join('; ')}`;
+      // A spent budget is the try cap here: once a review fix try ran, the diagnosis try goes first.
+      return done.some(isReviewTry) ? stuckAfter(why, left, findings) : { call: 'stuck', why };
+    }
   }
   const spentItems = items.filter((x) => x.spent);
   if (spentItems.length) {
@@ -1445,15 +1452,24 @@ export function fixTarget(t) {
 // not one a worker's reading tools are refused, judged by the same check as `desk-env lines`
 // (desk-lines.mjs readRefusal): no env file, by its dotenv name or as a §4 Env files path the worker's
 // settings deny it (worker-settings.mjs envDeny), and nothing in the credentials directory. `reads`
-// defaults to the worker's own (workerReads); a worker whose sidecar cannot be read reads nothing.
-// Throws ENOENT for a missing file, EOUTSIDE otherwise.
+// defaults to the worker's own (verifyReads). Throws ENOENT for a missing file, EOUTSIDE otherwise.
 export function worktreeFile(root, p, reads) {
   const real = realpathSync(p), base = realpathSync(root);
   const refuse = () => Object.assign(new Error('not a worktree file --verify may read'), { code: 'EOUTSIDE' });
   let r = reads;
-  if (r === undefined) { try { r = workerReads(); } catch { throw refuse(); } }
+  if (r === undefined) { try { r = verifyReads(base); } catch { throw refuse(); } }
   if (readRefusal(real, { creds: r?.creds ?? null, dirs: [base], envFiles: r?.envFiles ?? [] })) throw refuse();
   return real;
+}
+// What a worker's reading tools are refused, for worktreeFile: its settings' sidecar (workerReads), or,
+// in a worker whose settings wrote none (the wrappers lever off), the same rows read from config: the
+// credentials directory and the §4 Env files paths in its worktree `root` and the main checkout. null
+// outside a worker. Throws where the config cannot be read, so nothing is read unchecked.
+function verifyReads(root) {
+  try { return workerReads(); } catch { /* no sidecar: read the rows it would hold */ }
+  const v = configValues('env-files');
+  const rels = v && !isNone(v) ? envFileRels(v) : [];
+  return { creds: credsDir(), envFiles: [...new Set([root, repoRoot()])].flatMap((d) => rels.map((rel) => join(d, rel))) };
 }
 // A target's saved checks, settled in the worktree `cwd` before any model review: a finding whose check
 // passes is closed, one whose check fails is still open and proved so (`failing`), and a semantic one
@@ -2089,7 +2105,7 @@ export function draftChecksFix(t, { pr, head, failing, checks }, ctx) {
   if (budgetOn(t)) {
     const failingNow = failingNames(failing);
     const why = budgetSpent(done, head, { findings: null, failing: failingNow });
-    const b = why ? budgetStuck(done, base?.mine ?? mine, base?.notMine ?? notMine, ctx, checks, base, why)
+    const b = why ? budgetStuck(done, base?.mine ?? mine, base?.notMine ?? notMine, ctx, checks, base, why, { pr, head, draft: true })
       : withRecord(budgetTry(nextTry(done, pr, head, fix), done, failingNow), base?.record);
     return unstated(classed ? withRerunNote(b, classed.note) : b);
   }
