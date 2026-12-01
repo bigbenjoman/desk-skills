@@ -6,6 +6,7 @@
 // detail lives here and only a summary reaches the conversation.
 import { gapParts } from './accept-gaps.mjs';
 import { liveWaiters } from './admit-ledger.mjs';
+import { diagnose } from './diagnose.mjs';
 import {
   ASK_BY_ENV,
   measure as measureAsks,
@@ -4741,6 +4742,8 @@ const LOCAL_SPARE = fresh.local_free_at != null && !PERSON.on;
 // origin lacks (pass/shared.mjs localConflictCloud), read once a pass and only when asked.
 // An escalation try (fix-tries.mjs escalationStep) runs on a local worker: its model, effort and Codex
 // diagnosis are set at a local start.
+// The Codex diagnosis of a Fable try (diagnose.mjs): one that throws is said as why, never ends the pass.
+const diagnosed = (f, wt) => { try { return diagnose(f, wt); } catch (e) { return { why: e.message }; } };
 const cloudFixOf = (t) => (t.fix && !t.fix.finished && t.fix.escalate ? null : cloudFixRoute(t, { effort: leverFor('effort', t), unpushed: () => worktreeUnpushed(t) }));
 // What ticket t's worktree holds that origin lacks (pass/shared.mjs unpushedIn), read once a pass.
 const unpushedSeen = new Map();
@@ -7083,7 +7086,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // carries a diagnose-only Codex run's root cause, made once here in its worktree and kept on the try.
   const fable = t.fix && !t.fix.finished && t.fix.escalate === 'fable' ? t.fix : null;
   if (fable && !fable.diagnosis) {
-    t.fix = { ...fable, diagnosis: DRY ? { why: 'dry run' } : diagnose(fable, wt) };
+    t.fix = { ...fable, diagnosis: DRY ? { why: 'dry run' } : diagnosed(fable, wt) };
     if (!DRY) q('set', t.key, `fix=${JSON.stringify(t.fix)}`);
   }
   const baseEnv = { AUTOPILOT_BRANCH: branch, AUTOPILOT_DATABASE: database, AUTOPILOT_MODEL: fable ? fable.model : startModel(t, base), ...(fable ? { AUTOPILOT_EFFORT: fable.effort } : {}) };
@@ -8871,7 +8874,9 @@ function applyFix(t, n, head, c0, { requeue = true, fields = {}, instead = null 
     if (!DRY) recordWait(STATE, t.key, { class: fc.class, waiting: fc.waiting, blockers: [...new Set(blockersOf(t))], pr: n, head }, PASS_AT);
     return;
   }
-  const f = { ...c.fix, class: fc.class, class_rule: fc.class_rule };
+  // An escalation try's rebuild and diagnosis read the PR's base (fix-tries.mjs rebuildSteps, diagnose.mjs):
+  // a review or red-check try carries none of its own, so it gets the PR's, as its last read gave it.
+  const f = { ...c.fix, class: fc.class, class_rule: fc.class_rule, ...(c.fix.escalate && !c.fix.base ? { base: t.pr_status?.base ?? DEFAULT_BRANCH } : {}) };
   const insteadOf = instead ? `, instead of ${instead}` : '';
   // One in place of a Stage 7 resume runs before the report's lines are opened (`out`), so it is said
   // in the report's recovered group.

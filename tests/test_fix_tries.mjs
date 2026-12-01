@@ -1781,8 +1781,8 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('issue-1924 AC2 the Fable brief carries the Codex diagnosis, quoted', fb.includes('> `cartTotal` sums before filtering empties.\n> Fix the reducer, not the caller.'), true);
   t('issue-1924 AC2 and names the model, effort and that the run was diagnose-only', ['runs on the fable model at high effort', 'diagnose-only Codex run (read-only, no edits)'].every((x) => fb.includes(x)), true);
   t('issue-1924 AC2 a diagnosis that failed is said, with why', fixBrief(tk({ fix: { ...fCheck.fix, diagnosis: { why: 'codex did not start' } } })).includes('gave none (codex did not start)'), true);
-  const prompt = diagnosisPrompt(fReview.fix);
-  t('issue-1924 AC2 the Codex prompt is diagnose-only, over the finding and the diff', ['Diagnose only: change no file', 'git diff $(git merge-base origin/HEAD HEAD) HEAD', 'The review findings an earlier fix try did not clear:\n- P1: ', '`src/cart.ts:40` `cartTotal` returns NaN'].every((x) => prompt.includes(x)), true);
+  const prompt = diagnosisPrompt({ ...fReview.fix, base: 'epic/x' });
+  t('issue-1924 AC2 the Codex prompt is diagnose-only, over the finding and the diff', ['Diagnose only: change no file', 'git diff $(git merge-base origin/epic/x HEAD) HEAD', 'The review findings an earlier fix try did not clear:\n- P1: ', '`src/cart.ts:40` `cartTotal` returns NaN'].every((x) => prompt.includes(x)), true);
   t('issue-1924 AC2 over a red check\'s failure too', diagnosisPrompt(fCheck.fix).includes('The checks still red after an earlier fix try:\n- tests'), true);
   let called;
   const got = diagnose(fCheck.fix, '/wt', { run: (cmd, args) => { called = args; return { status: 0, stdout: 'root cause\n' }; } });
@@ -1792,9 +1792,9 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const fabled = [chk(B, ['tests', 'lint']), chk(C, ['tests', 'lint'], { escalate: 'fable' })];
   const clean = fixCall(tk({ ...ON, fix_tries: fabled }), stillRed, cx());
   t('issue-1924 AC3 a Fable try with no progress is followed by a clean rebuild', `${clean?.call} ${clean?.fix.escalate} ${clean?.fix.model} ${clean?.fix.try}/${clean?.fix.of}`, 'requeue clean undefined 3/6');
-  const cb = fixBrief(tk({ fix: clean.fix }));
+  const cb = fixBrief(tk({ fix: { ...clean.fix, base: 'epic/x' } }));
   t('issue-1924 AC3 its brief rebuilds from the ticket on a clean branch from the base, keeping the tests and what earlier tries learned',
-    ['clean rebuild from the ticket', 'git switch -c rebuild-697 origin/HEAD', 'Keep the tests', 'what they learned', 'git commit-tree'].every((x) => cb.includes(x)), true);
+    ['clean rebuild from the ticket', 'git switch -c rebuild-697 origin/epic/x', '-p HEAD -p origin/epic/x', 'git log origin/epic/x..@{-1}', 'Keep the tests', 'what they learned', 'git commit-tree'].every((x) => cb.includes(x)), true);
   const cleanReview = reviewFix(tk({ ...ON, fix_tries: [rv(B, [f10]), rv(C, [f10], { escalate: 'fable' })] }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: body1 });
   t('issue-1924 AC3 so does a review\'s', cleanReview?.fix.escalate, 'clean');
   const done3 = [...fabled, chk(HEAD, ['tests', 'lint'], { escalate: 'clean' })];
@@ -1812,6 +1812,9 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('issue-1924 AC4 a conflict at the ceiling gets no rebuild', `${cCeil?.call} ${cCeil?.why.includes('its ceiling of 6 fix tries is reached')}`, 'stuck true');
   t('issue-1924 AC4 the pass line names the step', tryLabel(fCheck.fix), 'fix try 2 of 6 (escalated: Fable at high effort with a Codex diagnosis)');
   t('issue-1924 AC4 and its what says it too', fCheck.fix.what.startsWith('escalated: Fable at high effort with a Codex diagnosis; red: '), true);
+  // The pass makes the diagnosis as a Fable try's worker starts: diagnose is imported, and a throw is said as why.
+  const passSrc = readFileSync(new URL('../desk/bin/pass.mjs', import.meta.url), 'utf8');
+  t('issue-1924 AC2 the pass imports diagnose and runs it, guarded, for a Fable try, and stamps the PR\'s base on an escalation try', [/^import \{ diagnose \} from '\.\/diagnose\.mjs';$/m, /diagnosed\(fable, wt\)/, /try \{ return diagnose\(f, wt\); \} catch \(e\) \{ return \{ why: e\.message \}; \}/, /AUTOPILOT_EFFORT: fable\.effort/, /c\.fix\.escalate && !c\.fix\.base \? \{ base: t\.pr_status\?\.base \?\? DEFAULT_BRANCH \}/].every((r) => r.test(passSrc)), true);
   t('issue-1924 the try\'s record keeps its step', `${fixTryQuote(fCheck.fix).escalate} ${fixTryQuote(cOn.fix).escalate} ${'escalate' in fixTryQuote(progressing.fix)}`, 'fable rebuild false');
 }
 
