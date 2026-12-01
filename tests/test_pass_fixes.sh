@@ -85,6 +85,10 @@ check "DS-278 AC4 a running fix worker's PR is not requeued again" '[ "$(field F
 # F-1's worker pushes a new head that is still red after its reruns: try 2. F-2's left its head where it was.
 q set F-1 state=done session_id=null result.pr=697; fx 697 "$H2" MERGEABLE tests:SUCCESS Lint:FAILURE:906; reran 697 "$H2" Lint
 q set F-2 state=done session_id=null result.pr=704
+# F-4's worker finished too, its head unchanged. Left running, its row would read Running while its log
+# is under two minutes old and Waiting after (desk-q workerGone), so the group every later pass records
+# would hang on how fast the machine ran this suite (DS-1160: compare_pass's same-tree replay).
+q set F-4 state=done session_id=null result.pr=698
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-278 AC2 a new head still red after its reruns gets try 2" '[ "$(field F-1 fix.try)" = 2 ] && [ "$(field F-1 fix_tries | jq length)" = 2 ] && [ "$(field F-1 fix_tries | jq -r ".[1].head")" = "$H2" ]'
 check "DS-278 AC4 a try already made for this head is not made again: stuck" \
