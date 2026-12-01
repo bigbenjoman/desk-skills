@@ -110,6 +110,7 @@ import { postMergeDue } from './post-merge.mjs';
 import { revertFirstDue, revertFirstMode } from './revert-first.mjs';
 import { followDueSince } from './follow-steps.mjs';
 import { outAt } from './needs-you.mjs';
+import { baseFixLive } from './desk-q-audit.mjs';
 import { auditEnded } from './levers-audit.mjs';
 import { readInstalled, oldCode, lockVersion, AGENTS, plistPath, unitDir, unitPath, readUnit, restartDriver, installedInterval, DEFAULT_PASS_INTERVAL_S } from './installed.mjs';
 import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, platform } from './run-by.mjs';
@@ -950,11 +951,15 @@ function idleCheckin(state, s, log, stamp, { maintenance = true } = {}) {
 // <repo state>/unblock-pushed.json, not in a batch's notified list, which a pass's own pushes replace:
 // so an item is pushed once whichever batch is idle and however many passes run in between. Every batch
 // the repo holds is read for a running worker, the round's and the rest, so a tick pinned to one batch
-// still sees a worker in another.
+// still sees a worker in another. A batch's base conflict fix is a worker too, recorded on the batch, not
+// a ticket; with the registry unread, one recorded running counts as running.
 const UNBLOCK_KEEP = 200;
 const UNBLOCK_PUSHED = 'unblock-pushed.json';
 const workersRunning = () => [...roundBatches, ...listBatches()].some((b) => {
-  try { return Object.values(readQueue(b.queue).tickets ?? {}).some((t) => t.state === 'running'); } catch { return false; }
+  try {
+    const q = readQueue(b.queue);
+    return baseFixLive(q, null) !== false || Object.values(q.tickets ?? {}).some((t) => t.state === 'running');
+  } catch { return false; }
 });
 function idleUnblock(state, log, stamp) {
   if (workersRunning()) return;

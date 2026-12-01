@@ -2799,8 +2799,10 @@ export function causeOf(i) {
 
 // One item as data: what listText prints for it, with its key, its cause and how many held tickets wait
 // behind it. `id` is stable while the item is the same item: its batch, key and kind.
+// The ticket item `i` names: its own `ticket`, else its key, unless it is repo-level or a made-up key.
+export const itemTicket = (i) => i.ticket ?? (i.repoLevel || i.t.key.includes(':') ? null : i.t.key);
 function itemJson(i, now) {
-  const ticket = i.ticket ?? (i.repoLevel || i.t.key.includes(':') ? null : i.t.key);
+  const ticket = itemTicket(i);
   return { id: `${i.r.word}:${i.t.key}:${i.kind}`, cause: i.cause ?? null, kind: i.kind, repo: i.r.repo, batch: i.r.word, key: i.t.key, ticket,
     ...(({ as_of, age_s }) => ({ since: as_of, waited_s: age_s }))(inputAge(i.since, now)),
     question: i.need, note: i.note || null, behind: i.behind ?? 0, production_broken: !!i.broken, repo_level: !!i.repoLevel,

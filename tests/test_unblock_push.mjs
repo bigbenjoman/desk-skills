@@ -33,6 +33,8 @@ t('AC1 the push names the item, how many wait behind it and how long it has wait
 t('AC1 one ticket behind is said in the singular', unblockPush(items[3], now).text.includes('(1 ticket held behind it, waiting 30 h)'), true);
 t('AC1 an item nothing waits behind says so', unblockPush(item('Z-1', 0, 4 * H), now).text.includes('(no ticket held behind it, waiting 4 h)'), true);
 t('AC1 a repo-level item is not named as a ticket, and a base sync says it holds every spawn', unblockPush(sync, now).text, 'Nothing is running. Answer this first (every ticket waiting to spawn held behind it, waiting 3 h): the base sync failed');
+const planFirst = { r, t: { key: 'plan-first' }, kind: 'plan-first', ticket: 'K-1', behind: 4, since: now - 3 * H, need: 'plan-first: K-1, K-2' };
+t('AC1 an item carrying its ticket is named by that ticket, not by its key', unblockPush(planFirst, now).text.startsWith('Nothing is running. Answer K-1 first ('), true);
 t('AC1 a failed ticket says how long since it failed', unblockPush(failed(new Date(now - 3 * H).toISOString()), now).text.includes('waiting 3 h'), true);
 const long = unblockPush(item('L-1', 1, 3 * H, r, `x${'y'.repeat(400)}\nz`), now).text;
 t('a long question is cut to fit a notification', long.endsWith('…') && long.length < 300, true);

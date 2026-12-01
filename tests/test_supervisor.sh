@@ -527,6 +527,10 @@ SIB="$T/desk/repos/acme__widgets/batches/SIB-1"
 mkdir -p "$SIB" && printf '{"version":1,"batch":"SIB-1","supervised":true,"approved":{},"tickets":%s}\n' "$RUNNING" > "$SIB/queue.json"
 out=$(tick); out=$(tick)
 check "DS-1130 AC3: a tick pinned to an idle batch pushes nothing while another batch runs a worker" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && ! grep -q "unblock:widgets:C:parked" "$LOG"'
+# A base conflict fix is a worker too, recorded on its batch rather than as a running ticket.
+printf '{"version":1,"batch":"SIB-1","supervised":true,"approved":{},"base_fix":{"running":"sid-bf"},"tickets":%s}\n' "$DONE" > "$SIB/queue.json"
+out=$(tick); out=$(tick)
+check "DS-1130 AC3: nor while another batch's base conflict fix runs, with no ticket running" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && ! grep -q "unblock:widgets:C:parked" "$LOG"'
 rm -rf "$SIB"
 out=$(tick); out=$(tick)
 check "DS-1130 AC1: once that worker is gone, the same idle batch pushes" '[ "$(count "$T/notify.calls")" = $((notified + 2)) ] && grep -q "idle unblock: notification: sent for unblock:widgets:C:parked$" "$LOG"'

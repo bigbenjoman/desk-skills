@@ -8,7 +8,7 @@
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { collect } from './needs-you.mjs';
+import { collect, itemTicket } from './needs-you.mjs';
 
 export const UNBLOCK_AFTER_MS = 2 * 60 * 60 * 1000;
 const NEED_CHARS = 200;
@@ -43,7 +43,7 @@ export function unblockPush(i, now) {
     : behind ? `${behind} ticket${behind === 1 ? '' : 's'} held behind it` : 'no ticket held behind it';
   const need = String(i.need ?? '').replace(/\s+/g, ' ').trim();
   const cut = need.length > NEED_CHARS ? `${need.slice(0, NEED_CHARS - 1)}…` : need;
-  const ticket = i.repoLevel || i.t.key.includes(':') ? null : i.t.key;
+  const ticket = itemTicket(i);
   return {
     key: `unblock:${i.r.word}:${i.t.key}:${i.kind}:${since}`,
     text: `Nothing is running. Answer ${ticket ?? 'this'} first (${holds}, waiting ${hours} h): ${cut}`,
