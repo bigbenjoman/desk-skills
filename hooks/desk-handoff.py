@@ -559,7 +559,9 @@ def on_context(event, data, session, root):
         f"(`Read {rel} and continue from its next step.`). "
         f"{name_line(data.get('transcript_path') or '', root)}"
         "Record each action it leaves for the person (file this, merge that, run this) with "
-        "`node ~/.claude/desk/bin/needs-you.mjs ask <SLUG from desk-env where> \"<what to do>\"`, "
+        "`node ~/.claude/desk/bin/needs-you.mjs ask <SLUG from desk-env where> \"<what to do>\" "
+        "--blocked \"<what waits on it>\" --why \"<why only the person>\" --recommendation \"<what you recommend>\" "
+        "--if-silent \"<what desk does meanwhile>\"`, "
         f"so desk-q lists it. {tail}"))
     return True
 

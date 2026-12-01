@@ -33,7 +33,7 @@
 // least 90% on the baseline's, counting its flags not yet decided as false. Any of those that is too
 // few to judge, or that its undecided flags could still turn, makes the line too few to judge, never
 // a pass.
-import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
@@ -45,6 +45,7 @@ import { DEFAULT_PASS_INTERVAL_S, installedInterval } from './installed.mjs';
 import { leaseDir, logFile } from './leases.mjs';
 import { REPAIR_KEY } from './lock-priority.mjs';
 import { quantile } from './quantile.mjs';
+import { readStopRows } from './stop-review.mjs';
 import { runRepo } from './suite-wait.mjs';
 import { read as readLedger } from './ticket-ledger.mjs';
 
@@ -234,23 +235,7 @@ export function configuredRepoRecords() {
 }
 
 // Every stop row under the state folders `states`, each with its ticket as `key`.
-export function stopRows(states) {
-  const out = [];
-  for (const s of states) {
-    const dir = join(s, 'workers');
-    let names = [];
-    try { names = readdirSync(dir).filter((f) => f.endsWith('.stops.jsonl')); } catch { continue; }
-    for (const f of names) {
-      let text = '';
-      try { text = readFileSync(join(dir, f), 'utf8'); } catch { continue; }
-      const key = f.slice(0, -'.stops.jsonl'.length);
-      for (const line of text.split('\n')) {
-        try { const r = JSON.parse(line); if (r && typeof r === 'object') out.push({ ...r, key }); } catch { /* a cut line */ }
-      }
-    }
-  }
-  return out;
-}
+export const stopRows = (states) => states.flatMap((s) => readStopRows(s));
 
 // The records the report reads: { waits, flags, unread, ledgerFrom } with `unread` the repos whose
 // ledger has none, and `ledgerFrom` each read ledger's first event's time in ms, by repo.
