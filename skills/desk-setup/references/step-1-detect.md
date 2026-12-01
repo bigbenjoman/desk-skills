@@ -80,6 +80,11 @@ desk-jira fields size                                   # a Size field (XS-XL); 
 desk-jira meta                                          # per type, what Jira requires: propose §4 Required fields from it
                                                         # and the user's answer; the top priority values go in §4
                                                         # Priorities only you set only if the user says so
+# §4 Sentry: the org, project and environment the repo's own Sentry config names, never a DSN or token
+git ls-files | grep -iE '(^|/)(\.sentryclirc|sentry\.properties|sentry\.[a-z]+\.config\.[cm]?[jt]s|instrumentation[a-z-]*\.[jt]s|next\.config\.[cm]?[jt]s)$'
+git grep -nE '(^|[^a-z_])(defaults\.)?(org|project|environment)[[:space:]]*[:=]|withSentryConfig|SENTRY_(ORG|PROJECT|ENVIRONMENT)' \
+  -- '*.sentryclirc' '*sentry.properties' '*sentry.*.config.*' '*instrumentation*' 'next.config.*' '.github/workflows/*' \
+  | grep -viE 'dsn|token|auth' | head -20
 # §4 people
 gh api repos/{owner}/{repo}/collaborators --jq '.[].login' 2>/dev/null
 cat .github/CODEOWNERS CODEOWNERS 2>/dev/null | head -20
@@ -121,6 +126,27 @@ How to turn what you find into rows:
   Tokens: https://id.atlassian.com/manage-profile/security/api-tokens. The **Jira site** is asked
   (or taken from the start-point repo) before `whoami` can run: `desk-jira` reads it from the
   config, so write §4 Jira site first, then re-run `desk-jira where`.
+- **Sentry.** Ask once: does this repo report its production errors to Sentry? If not, write `none`
+  in the four §4 Sentry rows, write `no` for `sentry-read` and `investigator-run`, and skip round 9c
+  of the interview. If it does, propose each row from the Sentry scan and name the file it came from:
+  **Sentry org** and **Sentry projects** from a `.sentryclirc` or `sentry.properties` (`org`,
+  `project`, `defaults.org`, `defaults.project`), the `org` and `project` passed to
+  `withSentryConfig`, or a workflow's `SENTRY_ORG` / `SENTRY_PROJECT` (one backtick span per
+  project); **Sentry environment** from the `environment` the Sentry init passes for production,
+  else `production`. Ask for any the scan did not find; never guess a slug. **Sentry token file** is
+  `<CREDS>/sentry-token`. The token is the user's to write, as the Jira token is: tell them to create
+  a token with the `event:read` scope alone (a personal token, Sentry: User settings → Personal
+  Tokens), then, as their own action, and wait:
+
+  ```
+  ! mkdir -p <CREDS> && chmod 700 <CREDS>
+  ! printf %s '<sentry token>' > <CREDS>/sentry-token && chmod 600 <CREDS>/sentry-token
+  ```
+
+  Once the config is written (step 5), run `desk-env sentry` and show its `SENTRY=` line. Each
+  `desk-env sentry:` line it prints on stderr is a reason Sentry is off (the file missing, empty, not
+  theirs, or readable by others); say it, have the user fix it (`chmod 600` for a mode), and run it
+  again. Never read, print or copy the token yourself.
 - **How list rows are written.** Every row that holds a list (checks, env files, commands,
   database variables, patterns, holds, staging and Vercel apps) gets **one backtick span per item**:
   `` `Lint, Type Check & Build` `Verify script sign-off` ``. The scripts never split on commas, so a

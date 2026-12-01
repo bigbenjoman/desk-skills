@@ -83,6 +83,9 @@
 //   node desk-env.mjs identity                print GITHUB_HANDLE= and JIRA_NAME= (fails if unset)
 //   node desk-env.mjs git-author              print §1 Git author name / email as NAME<TAB>EMAIL (gitAuthor);
 //                                             exit 3 if unset or `none`, 4 if it is neither form
+//   node desk-env.mjs sentry [curl-config]    §4 Sentry as SENTRY=on|off and its rows (sentryConfig), each reason
+//                                             it is off on stderr, exit 3 when off; curl-config prints the token as
+//                                             a curl config for a pipe into `curl -K -`, exit 4 short of §3 sentry-read
 //   node desk-env.mjs mem <avail|used|rss|status>   status: on WSL a second line, the page-cache reclaim's
 //                                             state and its last run (vmmem-reclaim.mjs)
 //   node desk-env.mjs test-scope [--base <ref>]   what a worker tests before pushing: scope=related|full|none,
@@ -251,7 +254,7 @@ import {
   permValues, permValue, permMatch, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
   EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, spawnGateOf,
   fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, forcedRows,
-  signinPermissionsOf,
+  signinPermissionsOf, sentryRuleOf,
 } from './config-schema.mjs';
 
 export const HOME = process.env.HOME || homedir();
@@ -1369,6 +1372,48 @@ export function reviewAccount() {
     throw new DeskConfigError(`desk: config §${r.section} "${r.row}" (${v}) is not \`<login>: <gh config directory>\` or \`none\` in ${configPathHint()}. Refusing to guess.`);
   }
   return acct;
+}
+// §4 Sentry with the §3b rows that go with it. Sentry is on only where the org, projects, environment
+// and token file are all set and not `none`, and the token file is a non-empty regular file of yours
+// that nobody else can read. Each reason it is off is in problems, which never hold the token.
+//   -> { on, org, projects, environment, tokenFile, rule: { query, events, users } | null, perDay, labels, problems }
+export function sentryConfig() {
+  const problems = [];
+  const row = (id) => { const r = CONFIG_ROWS[id]; return `§${r.section} "${r.row}"`; };
+  const one = (id) => {
+    const v = configValue(id);
+    if (v == null || isNone(v)) { problems.push(`${row(id)} is ${v == null ? 'unset' : 'none'}`); return null; }
+    return v;
+  };
+  const org = one('sentry-org');
+  const environment = one('sentry-environment');
+  const listed = configValues('sentry-projects');
+  const projects = listed == null || isNone(listed) ? [] : listed;
+  if (!projects.length) problems.push(`${row('sentry-projects')} is ${listed == null ? 'unset' : 'none'}`);
+  const raw = one('sentry-token-file');
+  const tokenFile = raw ? expandHome(raw) : null;
+  if (tokenFile) {
+    let st = null;
+    try { st = statSync(tokenFile); } catch { problems.push(`the Sentry token file ${tokenFile} is missing`); }
+    if (st && !st.isFile()) problems.push(`the Sentry token file ${tokenFile} is not a file`);
+    else if (st && typeof process.getuid === 'function' && st.uid !== process.getuid()) problems.push(`the Sentry token file ${tokenFile} is not yours`);
+    else if (st && st.mode & 0o077) problems.push(`the Sentry token file ${tokenFile} is readable by others (mode ${(st.mode & 0o777).toString(8)}): chmod 600 ${tokenFile}`);
+    else if (st && st.size === 0) problems.push(`the Sentry token file ${tokenFile} is empty`);
+  }
+  const ruleRaw = configValue('sentry-anomaly-rule');
+  const rule = ruleRaw == null || isNone(ruleRaw) ? null : sentryRuleOf(ruleRaw);
+  const perDay = Number(configValue('investigations-per-day') ?? 0) || 0;
+  const labels = configValues('investigator-labels');
+  return { on: !problems.length, org, projects, environment, tokenFile, rule, perDay,
+    labels: labels == null || isNone(labels) ? [] : labels, problems };
+}
+// A curl config that sends the Sentry token as a bearer header, for `curl -K -` to read on stdin, so the
+// token is never on an argv. Throws where Sentry is off.
+export function sentryCurlConfig(s = sentryConfig()) {
+  if (!s.on) throw new DeskConfigError(`desk: Sentry is off: ${s.problems.join('; ')}`);
+  const tok = readFileSync(s.tokenFile, 'utf8').trim();
+  if (!tok || /\s/.test(tok)) throw new DeskConfigError(`desk: the Sentry token file ${s.tokenFile} does not hold one token`);
+  return `header = "Authorization: Bearer ${tok.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\n`;
 }
 // A §4 Review account value as { login, dir }, null where it is unset, a TODO or `none`, and
 // undefined where it is malformed.
@@ -3081,7 +3126,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // holds the switch below equal to it.
 export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
   'levers', 'lines', 'batch-base', 'ticket-kind', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
-  'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'mem', 'heavy', 'test-scope', 'workspace-test',
+  'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'sentry', 'mem', 'heavy', 'test-scope', 'workspace-test',
   'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status']);
 const deskEnvUsage = () => `usage: desk-env.mjs ${DESK_ENV_COMMANDS.join('|')}`;
 
@@ -3360,6 +3405,37 @@ if (isMain) {
         const a = gitAuthor();
         if (!a) process.exit(3);
         console.log(`${a.name}\t${a.email}`);
+        break;
+      }
+      case 'sentry': {
+        // `sentry` says what it read and exits 3 where Sentry is off; `sentry curl-config` prints the
+        // token as a curl config, for a pipe into `curl -K -` only.
+        if (args.length > 1 || (args[0] != null && args[0] !== 'curl-config')) { console.error('usage: desk-env.mjs sentry [curl-config]'); process.exit(2); }
+        const s = sentryConfig();
+        for (const p of s.problems) console.error(`desk-env sentry: ${p}`);
+        if (!args[0]) {
+          const q = (v) => `'${String(v ?? '').replace(/'/g, `'\\''`)}'`;
+          console.log(`SENTRY=${s.on ? 'on' : 'off'}`);
+          console.log(`ORG=${q(s.org)}`);
+          console.log(`PROJECTS=${q(s.projects.join(' '))}`);
+          console.log(`ENVIRONMENT=${q(s.environment)}`);
+          console.log(`TOKEN_FILE=${q(s.tokenFile)}`);
+          console.log(`RULE=${q(s.rule?.query)}`);
+          console.log(`MIN_EVENTS=${s.rule?.events ?? ''}`);
+          console.log(`MIN_USERS=${s.rule?.users ?? ''}`);
+          console.log(`PER_DAY=${s.perDay}`);
+          console.log(`LABELS=${q(s.labels.join(' '))}`);
+          if (!s.on) process.exit(3);
+          break;
+        }
+        if (!s.on) process.exit(3);
+        const grant = permission('sentry-read');
+        if (grant !== 'yes' && !(grant === 'ask' && process.env.DESK_AUTOPILOT_WORKER !== '1')) {
+          console.error(`desk-env sentry curl-config: refused: §3 sentry-read is ${grant}${grant === 'ask' ? ' and this is an autopilot worker' : ''}`);
+          process.exit(4);
+        }
+        if (process.stdout.isTTY) { console.error('desk-env sentry curl-config: refused: stdout is a terminal; pipe it into `curl -K -`'); process.exit(4); }
+        process.stdout.write(sentryCurlConfig(s));
         break;
       }
       case 'mem': {

@@ -29,6 +29,8 @@ pre-push  : checks <items / none> · pr-body <command / none> · hook <committed
             desk gate <committed in #<n> / declined / not offered> · protected <regex / none>
 services  : db <…/none> · db vars <names / none> · services <…/none> · staging <url/none> ·
             vercel <…/none> · slack <…/none> · check-out → <destination>
+sentry    : org <slug / none> · projects <slugs / none> · env <environment / none> · token <file, mode 600 / missing / readable by others> ·
+            read <a> · investigator <a> · rule <query; events >= n; users >= n / none> · per day <n> · labels <…/none>
 people    : reviewer <…> · infra/security <…> · product <…> · designer <…> · QA <…> · deletes <…>
 reading   : own-work <a> · local-git <a> · others <a> · slack-public <a> · figma <a> · vercel <a> ·
             confluence <a> · transcripts <a> · calendar <a> · slack-own <a>

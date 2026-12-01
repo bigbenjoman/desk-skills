@@ -125,6 +125,7 @@ a row changes, say which of these applies.
 | `spawn-worker.sh` | `autopilot-workers`, `codex-review` |
 | `upload-images.mjs` | `pr-images` |
 | `desk-ci.mjs protection` | `ci-protection` (unset is `ask`; `no` refuses every `--apply`) |
+| `desk-env sentry curl-config` | `sentry-read` (`yes`, or `ask` outside an autopilot worker; unset reads as `no`) |
 | `desk-jira create`, `create-batch` | `jira-assign-self` (a new ticket with no assignee given is assigned to you) |
 | `clearance-state.mjs` | `pr-merge-green`, `merge-feedback-first` |
 | `/desk-checkout`'s collectors (`github_activity.py`, `jira_activity.py`, `claude_activity.py`, `worklog_activity.py`) | `read-own-work`, `read-transcripts`, per repo; `read-others` for `github_activity.py`'s count of everyone's merged PRs (`ask` needs `--include-others <slug>`, not `--include`) |
@@ -132,7 +133,7 @@ a row changes, say which of these applies.
 Every other row is read by no script. It decides harness rules (most `read-*` rows, `git-commit`,
 `slack-draft`) or is enforced by the skills' own written rules (`autopilot-worker-mode`,
 `autopilot-judgement`, `autopilot-reclaim`, `skills-edit`, `vercel-env`, and the `never`/`stop`
-rows).
+rows). `investigator-run` is read by the Sentry watcher once it ships.
 
 ## Round 1 — your work, read
 
@@ -240,6 +241,16 @@ short of `yes`, unset included, is refused to the worker, which parks naming the
 | `worker-web-read` | ask | a ticket that needs a public fact (a published figure, a page, a site's robots.txt or terms) is looked up by its worker instead of parking for you, and the decider requeues such a park rather than handing it on | the worker sends search queries and fetches any URL on any host while you are away, so whatever it puts in a query or a URL (code, ticket text) leaves your machine, and a page it reads can try to steer it into doing that. Fetches are GETs with no domain limit, and a GET to some endpoints does more than read | yes · no | — (the script reads the row) |
 | `worker-workflow-dispatch` | ask | a ticket whose verification needs a manual CI run (an e2e suite against staging) starts it on its own branch instead of parking for you, then parks until the run finishes and is requeued with its conclusion (`run <id> completed`) | the workflow's jobs run with the repo's secrets, against whatever environment its inputs name, while you are away. Only the exact §4 Worker workflows entries, each with its inputs fixed (or, for a `-f key=~<regex>` input, held to values its regex matches whole) and `--ref` the worker's own branch: no other workflow or input, never the default branch or a batch base, and `gh workflow enable` or `disable` stays refused. The run uses the workflow file as it stands on that branch, which the worker can edit and push, so the fixed inputs bound the command, not the file: list only a workflow whose secrets and environments a pushed branch may already reach. At `yes` the worker may also start the §4 Evidence workflow for its own PR, exactly as the pass does (`--ref <default branch> -f pr=<n>`), through `evidence.mjs dispatch`, which runs it only for its branch's own open PR, so it runs the default branch's file, which no worker can change (skip, writing `no`, when the repo has no `workflow_dispatch` workflow a worker needs; ask for §4 Worker workflows at `yes`) | yes · no | — (the script reads the row) |
 | `worker-preview-db` | ask | a PR that adds a migration gets its evidence before merge without a park: its worker runs §4 Preview database (`preview-db.mjs up <its branch> <n>`), making a database branch named after the PR branch, applying the PR's migrations and seed, setting the override for that preview branch only and rebuilding that preview; the pass deletes both once the PR merges or closes, and logs what it removed | the recipe's commands run on your machine with your database host's and hosting provider's logins while you are away, and its `migrate` and `seed` run the PR's own code from the worker's worktree. Only for the worker's own open PR, only when it adds a file under a migrations directory, and only the recipe's commands, which name nothing but `{branch}`, `{db}` and `{pr}`: never a shared, staging or production database or variable (skip, writing `no`, when §4 Preview database is `none`; ask for that row at `yes`) | yes · no | — (the script reads the row) |
+
+## Round 9c — Sentry (skip, writing `no`, when §4 Sentry org is `none`)
+
+These write no harness rule. `desk-env sentry curl-config` reads `sentry-read` before it hands the
+token to curl; the investigator reads `investigator-run`.
+
+| Key | Recommended | Unlocks | Exposes | Other options | Rules |
+|---|---|---|---|---|---|
+| `sentry-read` | ask | Sentry issues and their events in §4 Sentry projects, read with the §4 Sentry token file (`event:read` scope only) through `desk-env sentry curl-config` piped into `curl -K -`, so the token is never on an argv | production error events, which can hold request data and user identifiers, enter the session | yes (an autopilot worker reads Sentry only at `yes`) · no | — |
+| `investigator-run` | ask | a Sentry issue matching §3b Sentry anomaly rule starts a headless investigator session, at most §3b Investigations per day, which reads the issue and may create a ticket carrying §3b Investigator labels | a headless session acting as you on production data with nobody watching, and tickets filed as you; needs `sentry-read` | yes · no | — |
 
 ## Round 10 — shared state
 

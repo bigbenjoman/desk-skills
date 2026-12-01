@@ -895,8 +895,15 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'batch-priority|3b|Batch priority', // #1938
     'main-deploys-prod|4|Main deploys production', // DS-1121
     'production|4|Production', // DS-1165: post-merge reads it
+    'sentry-anomaly-rule|3b|Sentry anomaly rule', // DS-210
+    'investigations-per-day|3b|Investigations per day', // DS-210
+    'investigator-labels|3b|Investigator labels', // DS-210
+    'sentry-org|4|Sentry org', // DS-210
+    'sentry-projects|4|Sentry projects', // DS-210
+    'sentry-environment|4|Sentry environment', // DS-210
+    'sentry-token-file|4|Sentry token file', // DS-210
   ];
-  const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings']; // DS-550, #1383, #1434, #1709, #1592
+  const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run']; // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210
   const sorted = (a) => [...a].sort().join('\n');
   const rowsNow = Object.entries(CONFIG_ROWS).map(([id, r]) => [id, r.section, r.row, ...(r.table ? ['table'] : [])].join('|'));
   t('DS-867 AC4 CONFIG_ROWS holds exactly the ids, sections and rows it held, and the ones added since', sorted(rowsNow), sorted([...BEFORE_ROWS, ...ADDED_ROWS]));
