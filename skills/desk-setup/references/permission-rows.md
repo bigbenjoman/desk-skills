@@ -125,7 +125,7 @@ a row changes, say which of these applies.
 | `spawn-worker.sh` | `autopilot-workers`, `codex-review` |
 | `upload-images.mjs` | `pr-images` |
 | `desk-ci.mjs protection` | `ci-protection` (unset is `ask`; `no` refuses every `--apply`) |
-| `desk-env sentry curl-config` | `sentry-read` (`yes`, or `ask` outside an autopilot worker; unset reads as `no`) |
+| `desk-env sentry api` | `sentry-read` (`yes`, or `ask` with `--approved` outside an autopilot worker; unset reads as `no`) |
 | `desk-jira create`, `create-batch` | `jira-assign-self` (a new ticket with no assignee given is assigned to you) |
 | `clearance-state.mjs` | `pr-merge-green`, `merge-feedback-first` |
 | `/desk-checkout`'s collectors (`github_activity.py`, `jira_activity.py`, `claude_activity.py`, `worklog_activity.py`) | `read-own-work`, `read-transcripts`, per repo; `read-others` for `github_activity.py`'s count of everyone's merged PRs (`ask` needs `--include-others <slug>`, not `--include`) |
@@ -244,12 +244,12 @@ short of `yes`, unset included, is refused to the worker, which parks naming the
 
 ## Round 9c — Sentry (skip, writing `no`, when §4 Sentry org is `none`)
 
-These write no harness rule. `desk-env sentry curl-config` reads `sentry-read` before it hands the
-token to curl; the investigator reads `investigator-run`.
+These write no harness rule. `desk-env sentry api` reads `sentry-read` before it hands the token to
+curl; the investigator reads `investigator-run`.
 
 | Key | Recommended | Unlocks | Exposes | Other options | Rules |
 |---|---|---|---|---|---|
-| `sentry-read` | ask | Sentry issues and their events in §4 Sentry projects, read with the §4 Sentry token file (`event:read` scope only) through `desk-env sentry curl-config` piped into `curl -K -`, so the token is never on an argv | production error events, which can hold request data and user identifiers, enter the session | yes (an autopilot worker reads Sentry only at `yes`) · no | — |
+| `sentry-read` | ask | Sentry issues and their events in §4 Sentry projects, read with the §4 Sentry token file (`event:read` scope only) through `desk-env sentry api <path>`, which runs curl with the token on its stdin, so the token is never on an argv or in its output | production error events, which can hold request data and user identifiers, enter the session | yes (an autopilot worker reads Sentry only at `yes`) · no | — |
 | `investigator-run` | ask | a Sentry issue matching §3b Sentry anomaly rule starts a headless investigator session, at most §3b Investigations per day, which reads the issue and may create a ticket carrying §3b Investigator labels | a headless session acting as you on production data with nobody watching, and tickets filed as you; needs `sentry-read` | yes · no | — |
 
 ## Round 10 — shared state

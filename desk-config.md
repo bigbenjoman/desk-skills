@@ -137,9 +137,9 @@ Per repo, because the email, Jira account and even the GitHub handle can differ 
 
 Declining `read-others` weakens the ownership guards: cleanup and clearance must read a PR to
 know it is *not* yours.
-`sentry-read` is read by `desk-env sentry curl-config`, which hands the token to curl at `yes`, and
-at `ask` only outside an autopilot worker, once you have said yes; unset or anything else reads as
-`no`. With §4 Sentry org `none` it is `no`.
+`sentry-read` is read by `desk-env sentry api <path>`, which hands the token to curl at `yes`, and
+at `ask` only outside an autopilot worker with `--approved`, passed once you have said yes; unset or
+anything else reads as `no`. With §4 Sentry org `none` it is `no`.
 
 ### Jira
 
@@ -505,7 +505,7 @@ what it read and why Sentry is off.
 | Sentry org | `TODO` (the organization slug, as in `https://<org>.sentry.io`, e.g. `acme`; or `none`: this repo has no Sentry) |
 | Sentry projects | `TODO` (project slugs, one span each, e.g. `` `voicepa-web` `voicepa-api` ``; or `none`) |
 | Sentry environment | `TODO` (the environment issues are read from, e.g. `production`; or `none`) |
-| Sentry token file | `TODO` (a file only you can read holding a Sentry auth token with the `event:read` scope alone, e.g. `~/.config/desk/repos/<slug>/sentry-token`: the path, never the token. A file that is missing, empty or readable by anyone else leaves Sentry off, and `desk-env sentry` says which. The token reaches curl only on stdin: `desk-env sentry curl-config` piped into `curl -K -`) |
+| Sentry token file | `TODO` (a file only you can read holding a Sentry auth token with the `event:read` scope alone, e.g. `~/.config/desk/repos/<slug>/sentry-token`: the path, never the token. A file that is missing, empty or readable by anyone else leaves Sentry off, and `desk-env sentry` says which. The token reaches curl only on stdin: `desk-env sentry api <path>` runs curl and hands it the token as a config on its stdin) |
 
 ### People, by role
 

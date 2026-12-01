@@ -54,19 +54,27 @@ t('AC3 investigations per day defaults to 0, so nothing runs unset', ROWS.find((
 
 // AC5 and AC6, end to end through the CLI.
 const tokenFile = join(T, 'sentry-token');
-const conf = ({ org = '`acme`', projects = '`voicepa-web` `voicepa-api`', env = '`production`', file = `\`${tokenFile}\``, read = '`yes`' } = {}) => {
+const conf = ({ org = '`acme`', projects = '`voicepa-web` `voicepa-api`', env = '`production`', file = `\`${tokenFile}\``, read = '`yes`', perDay = '`2`' } = {}) => {
   const c = join(T, 'config.md');
   writeFileSync(c, '## 3. Permissions\n\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n'
     + `| \`sentry-read\` | Read Sentry | \`ask\` | ${read} |\n\n`
     + '## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n'
     + '| Sentry anomaly rule | `none` | `is:unresolved level:error; events >= 20; users >= 3` |\n'
-    + '| Investigations per day | `3` | `2` |\n| Investigator labels | `sentry` | `sentry` `autopilot` |\n\n'
+    + `| Investigations per day | \`3\` | ${perDay} |\n`
+    + '| Investigator labels | `sentry` | `sentry` `autopilot` |\n\n'
     + '## 4. Tracker, tools and team\n\n### Sentry\n\n| Field | Value |\n|---|---|\n'
     + `| Sentry org | ${org} |\n| Sentry projects | ${projects} |\n| Sentry environment | ${env} |\n| Sentry token file | ${file} |\n`);
   return c;
 };
+// A stand-in for curl, first on PATH, records its argv and its stdin, so both ends are checked.
+const argvFile = join(T, 'argv');
+const stdinFile = join(T, 'stdin');
+writeFileSync(join(T, 'curl'), `#!/bin/sh\nprintf '%s\\n' "$@" > "${argvFile}"\ncat > "${stdinFile}"\necho '[]'\n`);
+chmodSync(join(T, 'curl'), 0o755);
+const curlRan = () => readFileSync(argvFile, 'utf8') !== '';
 const run = (args, { worker = false, config = conf(), input } = {}) => {
-  const env = { ...process.env, DESK_CONFIG: config, DESK_MACHINE: join(T, 'none.md'), HOME: T };
+  writeFileSync(argvFile, ''); writeFileSync(stdinFile, '');
+  const env = { ...process.env, DESK_CONFIG: config, DESK_MACHINE: join(T, 'none.md'), HOME: T, PATH: `${T}:${process.env.PATH}` };
   delete env.DESK_AUTOPILOT_WORKER;
   if (worker) env.DESK_AUTOPILOT_WORKER = '1';
   const r = spawnSync('node', [BIN, ...args], { encoding: 'utf8', env, input });
@@ -87,8 +95,8 @@ r = run(['sentry']);
 t('AC5 a token file others can read turns Sentry off', `${r.code} ${/^SENTRY=off$/m.test(r.out)}`, '3 true');
 t('AC5 and says so, naming the fix', /readable by others \(mode 644\): chmod 600 /.test(r.err), true);
 t('AC5 that report never holds the token', leaks(r), false);
-r = run(['sentry', 'curl-config']);
-t('AC5 curl-config refuses a token file others can read', `${r.code} ${r.out}`, '3 ');
+r = run(['sentry', 'api', 'organizations/acme/issues/']);
+t('AC5 api refuses a token file others can read, before curl runs', `${r.code} ${r.out} ${curlRan()}`, '3  false');
 chmodSync(tokenFile, 0o640);
 t('AC5 group-readable is readable by others too', run(['sentry']).code, 3);
 chmodSync(tokenFile, 0o600);
@@ -103,31 +111,32 @@ t('§4 Sentry org none is Sentry off', `${r.code} ${/"Sentry org" is none/.test(
 r = run(['sentry'], { config: conf({ projects: '`TODO` (project slugs)' }) });
 t('an unset Sentry projects row is Sentry off', `${r.code} ${/"Sentry projects" is unset/.test(r.err)}`, '3 true');
 
-// AC6: the token reaches curl as a config on stdin and nowhere else.
-r = run(['sentry', 'curl-config']);
-t('AC6 curl-config prints a curl config with the bearer header', `${r.code} ${r.out}`, `0 header = "Authorization: Bearer ${TOKEN}"\n`);
-t('AC6 and nothing on stderr', r.err, '');
-r = run(['sentry', 'curl-config'], { config: conf({ read: '`no`' }) });
-t('AC6 curl-config refuses at sentry-read no, without the token', `${r.code} ${leaks(r)} ${/sentry-read is no/.test(r.err)}`, '4 false true');
-r = run(['sentry', 'curl-config'], { config: conf({ read: '`TODO`' }) });
-t('AC6 an unset sentry-read reads as no', r.code, 4);
-r = run(['sentry', 'curl-config'], { config: conf({ read: '`ask`' }), worker: true });
-t('AC6 an autopilot worker needs sentry-read yes', `${r.code} ${leaks(r)}`, '4 false');
-r = run(['sentry', 'curl-config'], { config: conf({ read: '`ask`' }) });
-t('AC6 outside a worker, ask hands it over once the user said yes', r.code, 0);
-t('AC6 curl-config takes no other argument', run(['sentry', 'curl-config', TOKEN]).code, 2);
+r = run(['sentry'], { config: conf({ perDay: '`2.5`' }) });
+t('a daily cap that is not a whole number reads as 0', /^PER_DAY=0$/m.test(r.out), true);
 
-// A stand-in for curl records its argv and its stdin, so the pipe's two ends are both checked.
-const fake = join(T, 'curl');
-writeFileSync(fake, `#!/bin/sh\nprintf '%s\\n' "$@" > "${join(T, 'argv')}"\ncat > "${join(T, 'stdin')}"\n`);
-chmodSync(fake, 0o755);
-const env = { ...process.env, DESK_CONFIG: conf(), DESK_MACHINE: join(T, 'none.md'), HOME: T };
-delete env.DESK_AUTOPILOT_WORKER;
-const piped = spawnSync('sh', ['-c', `node "${BIN}" sentry curl-config | "${fake}" -sS -K - https://sentry.io/api/0/organizations/acme/issues/`], { encoding: 'utf8', env });
-t('AC6 the pipe into curl -K - runs', piped.status, 0);
-t('AC6 curl reads the token on stdin', readFileSync(join(T, 'stdin'), 'utf8').includes(`Bearer ${TOKEN}`), true);
-t('AC6 the token is on no argv', readFileSync(join(T, 'argv'), 'utf8').includes(TOKEN), false);
-t('AC6 nothing the pipe printed holds it', `${piped.stdout}${piped.stderr}`.includes(TOKEN), false);
+// AC6: desk-env runs curl itself and hands it the token as a config on stdin, and nowhere else.
+r = run(['sentry', 'api', 'organizations/acme/issues/?query=is%3Aunresolved']);
+t('AC6 api runs curl and prints only what curl prints', `${r.code} ${r.out}`, '0 []\n');
+t('AC6 curl reads the bearer header on stdin', readFileSync(stdinFile, 'utf8'), `header = "Authorization: Bearer ${TOKEN}"\n`);
+const argv = readFileSync(argvFile, 'utf8');
+t('AC6 curl reads its config from stdin, for the one Sentry URL', argv, '-sS\n--fail-with-body\n-K\n-\nhttps://sentry.io/api/0/organizations/acme/issues/?query=is%3Aunresolved\n');
+t('AC6 the token is on no argv', argv.includes(TOKEN), false);
+t('AC6 and in nothing desk-env printed', leaks(r), false);
+r = run(['sentry', 'api', 'organizations/acme/issues/'], { config: conf({ read: '`no`' }) });
+t('AC6 api refuses at sentry-read no, before curl runs', `${r.code} ${leaks(r)} ${/sentry-read is no/.test(r.err)} ${curlRan()}`, '4 false true false');
+r = run(['sentry', 'api', 'organizations/acme/issues/'], { config: conf({ read: '`TODO`' }) });
+t('AC6 an unset sentry-read reads as no', `${r.code} ${curlRan()}`, '4 false');
+r = run(['sentry', 'api', 'organizations/acme/issues/'], { config: conf({ read: '`ask`' }) });
+t('AC6 at ask, api refuses without --approved, naming it', `${r.code} ${/pass --approved/.test(r.err)} ${curlRan()}`, '4 true false');
+r = run(['sentry', 'api', '--approved', 'organizations/acme/issues/'], { config: conf({ read: '`ask`' }) });
+t('AC6 at ask, --approved once the user said yes runs it', `${r.code} ${curlRan()}`, '0 true');
+r = run(['sentry', 'api', '--approved', 'organizations/acme/issues/'], { config: conf({ read: '`ask`' }), worker: true });
+t('AC6 an autopilot worker needs sentry-read yes, --approved or not', `${r.code} ${leaks(r)} ${curlRan()}`, '4 false false');
+for (const p of ['/organizations/acme/', 'https://evil.example/x', 'organizations/../../x', '-K']) {
+  t(`AC6 api takes only a path under /api/0/, not ${p}`, `${run(['sentry', 'api', p]).code} ${curlRan()}`, '2 false');
+}
+t('AC6 the old curl-config form is gone', run(['sentry', 'curl-config']).code, 2);
+t('AC6 api takes one path', run(['sentry', 'api', 'a/', 'b/']).code, 2);
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');

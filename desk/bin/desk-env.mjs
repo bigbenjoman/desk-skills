@@ -83,9 +83,13 @@
 //   node desk-env.mjs identity                print GITHUB_HANDLE= and JIRA_NAME= (fails if unset)
 //   node desk-env.mjs git-author              print §1 Git author name / email as NAME<TAB>EMAIL (gitAuthor);
 //                                             exit 3 if unset or `none`, 4 if it is neither form
-//   node desk-env.mjs sentry [curl-config]    §4 Sentry as SENTRY=on|off and its rows (sentryConfig), each reason
-//                                             it is off on stderr, exit 3 when off; curl-config prints the token as
-//                                             a curl config for a pipe into `curl -K -`, exit 4 short of §3 sentry-read
+//   node desk-env.mjs sentry                  §4 Sentry as SENTRY=on|off and its rows (sentryConfig), each reason
+//                                             it is off on stderr, exit 3 when off
+//   node desk-env.mjs sentry api [--approved] <path>
+//                                             GET https://sentry.io/api/0/<path> with curl, the token handed to it
+//                                             as a config on its stdin (curl -K -), so it is on no argv and never
+//                                             printed; exit 4 short of §3 sentry-read (`ask`: --approved, never
+//                                             in an autopilot worker), else curl's own exit
 //   node desk-env.mjs mem <avail|used|rss|status>   status: on WSL a second line, the page-cache reclaim's
 //                                             state and its last run (vmmem-reclaim.mjs)
 //   node desk-env.mjs test-scope [--base <ref>]   what a worker tests before pushing: scope=related|full|none,
@@ -1377,7 +1381,7 @@ export function reviewAccount() {
 // and token file are all set and not `none`, and the token file is a non-empty regular file of yours
 // that nobody else can read. Each reason it is off is in problems, which never hold the token.
 //   -> { on, org, projects, environment, tokenFile, rule: { query, events, users } | null, perDay, labels, problems }
-export function sentryConfig() {
+function sentryConfig() {
   const problems = [];
   const row = (id) => { const r = CONFIG_ROWS[id]; return `§${r.section} "${r.row}"`; };
   const one = (id) => {
@@ -1402,14 +1406,16 @@ export function sentryConfig() {
   }
   const ruleRaw = configValue('sentry-anomaly-rule');
   const rule = ruleRaw == null || isNone(ruleRaw) ? null : sentryRuleOf(ruleRaw);
-  const perDay = Number(configValue('investigations-per-day') ?? 0) || 0;
+  const perDayRaw = configValue('investigations-per-day');
+  const perDayRow = perDayRaw == null ? null : checkRow(ROW_ENTRY.get('investigations-per-day'), [String(perDayRaw)]);
+  const perDay = perDayRow && !perDayRow.errors.length ? perDayRow.value : 0;
   const labels = configValues('investigator-labels');
   return { on: !problems.length, org, projects, environment, tokenFile, rule, perDay,
     labels: labels == null || isNone(labels) ? [] : labels, problems };
 }
 // A curl config that sends the Sentry token as a bearer header, for `curl -K -` to read on stdin, so the
 // token is never on an argv. Throws where Sentry is off.
-export function sentryCurlConfig(s = sentryConfig()) {
+function sentryCurlConfig(s = sentryConfig()) {
   if (!s.on) throw new DeskConfigError(`desk: Sentry is off: ${s.problems.join('; ')}`);
   const tok = readFileSync(s.tokenFile, 'utf8').trim();
   if (!tok || /\s/.test(tok)) throw new DeskConfigError(`desk: the Sentry token file ${s.tokenFile} does not hold one token`);
@@ -3408,13 +3414,16 @@ if (isMain) {
         break;
       }
       case 'sentry': {
-        // `sentry` says what it read and exits 3 where Sentry is off; `sentry curl-config` prints the
-        // token as a curl config, for a pipe into `curl -K -` only.
-        if (args.length > 1 || (args[0] != null && args[0] !== 'curl-config')) { console.error('usage: desk-env.mjs sentry [curl-config]'); process.exit(2); }
+        // `sentry` says what it read and exits 3 where Sentry is off; `sentry api <path>` runs curl on one
+        // Sentry API path, handing it the token on stdin, so only curl's output is printed.
+        const approved = args.includes('--approved');
+        const rest = args.filter((a) => a !== '--approved');
+        const isApi = rest[0] === 'api' && rest.length === 2 && /^(?![/-])(?!.*\.\.)(?!.*:\/\/)\S+$/.test(rest[1]);
+        if (rest.length ? !isApi : approved) { console.error('usage: desk-env.mjs sentry [api [--approved] <path under /api/0/>]'); process.exit(2); }
         const s = sentryConfig();
         for (const p of s.problems) console.error(`desk-env sentry: ${p}`);
-        if (!args[0]) {
-          const q = (v) => `'${String(v ?? '').replace(/'/g, `'\\''`)}'`;
+        if (!isApi) {
+          const q = (v) => shellQuote(v ?? '');
           console.log(`SENTRY=${s.on ? 'on' : 'off'}`);
           console.log(`ORG=${q(s.org)}`);
           console.log(`PROJECTS=${q(s.projects.join(' '))}`);
@@ -3430,12 +3439,16 @@ if (isMain) {
         }
         if (!s.on) process.exit(3);
         const grant = permission('sentry-read');
-        if (grant !== 'yes' && !(grant === 'ask' && process.env.DESK_AUTOPILOT_WORKER !== '1')) {
-          console.error(`desk-env sentry curl-config: refused: §3 sentry-read is ${grant}${grant === 'ask' ? ' and this is an autopilot worker' : ''}`);
+        const worker = process.env.DESK_AUTOPILOT_WORKER === '1';
+        if (!(grant === 'yes' || (grant === 'ask' && approved && !worker))) {
+          const why = grant !== 'ask' ? '' : worker ? ' and this is an autopilot worker' : ': pass --approved once the user has said yes to this read';
+          console.error(`desk-env sentry api: refused: §3 sentry-read is ${grant}${why}`);
           process.exit(4);
         }
-        if (process.stdout.isTTY) { console.error('desk-env sentry curl-config: refused: stdout is a terminal; pipe it into `curl -K -`'); process.exit(4); }
-        process.stdout.write(sentryCurlConfig(s));
+        const r = spawnSync('curl', ['-sS', '--fail-with-body', '-K', '-', `https://sentry.io/api/0/${rest[1]}`],
+          { input: sentryCurlConfig(s), stdio: ['pipe', 'inherit', 'inherit'] });
+        if (r.error) { console.error(`desk-env sentry api: could not run curl: ${r.error.code ?? r.error.message}`); process.exit(1); }
+        process.exit(r.status ?? 1);
         break;
       }
       case 'mem': {

@@ -136,11 +136,12 @@ How to turn what you find into rows:
   else `production`. Ask for any the scan did not find; never guess a slug. **Sentry token file** is
   `<CREDS>/sentry-token`. The token is the user's to write, as the Jira token is: tell them to create
   a token with the `event:read` scope alone (a personal token, Sentry: User settings → Personal
-  Tokens), then, as their own action, and wait:
+  Tokens), then write it **in their own terminal, never as a `!` line here**: a `!` command and its
+  output join this conversation and its transcript, token included. Give them this, which reads the
+  token at a hidden prompt and creates the file at mode 600, and wait:
 
   ```
-  ! mkdir -p <CREDS> && chmod 700 <CREDS>
-  ! printf %s '<sentry token>' > <CREDS>/sentry-token && chmod 600 <CREDS>/sentry-token
+  (umask 077; mkdir -p <CREDS>; IFS= read -rs t; printf %s "$t" > <CREDS>/sentry-token)
   ```
 
   Once the config is written (step 5), run `desk-env sentry` and show its `SENTRY=` line. Each

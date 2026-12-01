@@ -208,6 +208,10 @@ location: a path only, never the token.
 - Ask what they want to change instead of re-interviewing. The `MISSING` rows are asked; a
   `STALLS`, `GRANT` or `DONTASK` line is offered as a change, never made without an answer;
   nothing else is asked unless the user names it.
+- **A `MISSING` §4 Sentry row** is asked as a new setup asks it: follow the *Sentry* paragraph of
+  `references/step-1-detect.md` (the scan for the org and projects, the token file the user writes,
+  then `desk-env sentry`), and ask a `MISSING` `sentry-read` or `investigator-run` from round 9c of
+  `references/permission-rows.md`.
 - Each `desk-env drift` line below is offered whether or not the user asked to change the row.
 - An `UNBOUND` line names a §4 Unit tests or Typecheck item with no worker cap (Jest) or no
   `--concurrency` (`turbo run`), so one locked run can take the machine. Offer the bounded
