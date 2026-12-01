@@ -942,8 +942,8 @@ import {
 import {
   appendOnlyFrom,
   changedFiles,
+  collisionFiles,
   incidentalGlobs,
-  isTestFile,
   outOfScope,
   triagedScope,
 } from './scope-report.mjs';
@@ -4449,10 +4449,7 @@ const localKeys = () => [...runningKeys].filter((k) => !cloudKeys.has(k));
 const FILE_BUDGET = E.fileBudget();
 const budgetAppendOnly = appendOnlyFrom(() => E.configValues('append-only-paths')).globs.map(globToRegExp);
 const budgetSerial = FILE_BUDGET.serial.map(globToRegExp);
-const scopeFiles = (rec) => {
-  const files = rec?.files_in_scope;
-  return [...new Set(Array.isArray(files) ? files.map((f) => String(f).replace(/^\.\//, '')) : [])].filter((f) => f && !isTestFile(f) && !budgetAppendOnly.some((re) => re.test(f)));
-};
+const scopeFiles = (rec) => collisionFiles(rec, budgetAppendOnly);
 const scopeOf = new Map();
 const budgetFiles = (key) => {
   if (!scopeOf.has(key)) scopeOf.set(key, scopeFiles(triageRec(key)));

@@ -85,8 +85,12 @@ const jira = (fail = null) => ({ jira: (r, args) => {
   if (fail && args[0] === fail) throw Object.assign(new Error('desk-jira failed'), { stderr: 'desk-jira: HTTP 400' });
   return 'ok';
 } });
-const ans = NY.record({ word: 'prop', ticket: 'proposal:P-1', action: 'promote', reads: jira() });
+// The hold count, stubbed: raise-holds.mjs has its own suite.
+const raised = [];
+const HOLDS = 'hold count: P-1 at P1 would hold 1 ready ticket behind it: P-9';
+const ans = NY.record({ word: 'prop', ticket: 'proposal:P-1', action: 'promote', reads: { ...jira(), raiseHolds: (r, key, to) => { raised.push([r.slug, key, to]); return HOLDS; } } });
 t('promote is recorded', ans.ok, true);
+t('the answer carries the hold count of the raise', [raised, ans.line.endsWith(` ${HOLDS}`)], [[[slug, 'P-1', 'P1']], true]);
 t('it sets the priority field, with --approved for a value only the person sets', calls[0], ['edit', 'P-1', 'customfield_10300=P1', '--approved', 'promoted to P1 through desk-needs-you, answering the pending priority proposal']);
 t('it takes the label off with Jira\'s own remove, which leaves every other label as it is', calls[1], ['labels', 'P-1', 'remove', 'lp-proposed-p1']);
 t('it comments on the ticket', [calls[2]?.[0], calls[2]?.[1], /promoted: customfield_10300 set to P1, and the label lp-proposed-p1 taken off/.test(calls[2]?.[2] ?? '')], ['comment', 'P-1', true]);

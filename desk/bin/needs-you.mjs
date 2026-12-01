@@ -441,6 +441,7 @@ import { evidenceHold } from './preview-db.mjs';
 import { promotionRef } from './promotion.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { readArchive } from './queue-store.mjs';
+import { raiseLine } from './raise-holds.mjs';
 import { prsNaming } from './recoveries.mjs';
 import {
   check as templatesCheck,
@@ -579,6 +580,8 @@ const ghRepoOf = (r) => repoConfigValue(r.slug, 'gh-repo') ?? r.slug.replace('__
 const defaultOf = (r) => repoConfigValue(r.slug, 'default-branch') ?? 'main';
 const quiet = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
 export const READS = {
+  // The line saying what raising `key` to `to` holds in batch `r`'s repo, or null where it is no raise.
+  raiseHolds: (r, key, to) => raiseLine(r.slug, key, to),
   // The PR as GitHub has it now, which the queue's record may be a pass behind: { v, err }.
   pr: (r, pr, more = '') => {
     try { return { v: JSON.parse(execFileSync('gh', ['pr', 'view', String(pr), '--repo', ghRepoOf(r), '--json', `state,mergedAt,isDraft,headRefOid${more}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })), err: '' }; }
@@ -2237,6 +2240,12 @@ function proposalAnswer(i, verb, text, reads, now, say) {
   let no = to ? run(`setting ${field} to ${to}`, ['edit', i.ticket, `${field}=${to}`,
     ...(top.includes(to.toLowerCase()) ? ['--approved', `promoted to ${to} through desk-needs-you, answering the pending priority proposal`] : [])]) : null;
   if (no) return no;
+  // A raise to the top of §4 Priority says what it holds, as desk-jira edit prints it (raise-holds.mjs).
+  const holds = to ? reads.raiseHolds?.(i.r, i.ticket, to) ?? null : null;
+  if (holds) {
+    const said = say;
+    say = (ok, line) => said(ok, `${line} ${holds}`);
+  }
   if (i.label) {
     // Jira's own remove, which touches that label alone: a label added meanwhile is kept.
     no = run(`taking ${i.label} off`, ['labels', i.ticket, 'remove', i.label]);
