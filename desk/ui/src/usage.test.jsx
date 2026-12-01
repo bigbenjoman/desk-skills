@@ -164,7 +164,7 @@ describe('Usage & costs', () => {
 
   it('draws no subscription write: no add, default, off or remove control', () => {
     draw(subscriptions());
-    // The only buttons are the Usage and Bills tabs (DS-750).
+    // The only buttons are the Usage and Bills tabs.
     expect(screen.queryAllByRole('button').map((b) => b.textContent)).toEqual(['Usage', 'Bills']);
   });
 

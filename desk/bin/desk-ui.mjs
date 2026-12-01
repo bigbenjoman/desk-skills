@@ -63,7 +63,7 @@
 // GET …/<KEY>/cost is its rounds in the token log (token-log.mjs ticketRounds), for the Cost tab.
 //
 // Usage & costs: GET /api/costs?days=7|14&repo=<slug> is { tokens, infra }: the token log's window
-// (token-log.mjs tokensView) and this month's charges (desk-q-model.mjs billsJson), both read from disk.
+// (token-log.mjs tokensView, each top ticket's `open` saying whether its ticket page resolves) and this month's charges (desk-q-model.mjs billsJson), both read from disk.
 //
 // The Inbox: GET /api/inbox is needs-you.mjs list --json --no-settle, which writes nothing, with
 // `grants` ({ <batch as needs-you names it>: { merge: 'config' | 'batch' | 'ask' | 'off' } }: whether its
@@ -1037,8 +1037,22 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     try {
       const [{ tokensView }, { billsJson }] = await Promise.all([import('./token-log.mjs'), import('./desk-q-model.mjs')]);
       const now = clock();
-      return send(res, 200, { tokens: tokensView({ repo, days, now }), infra: billsJson({ now }) });
+      const tokens = tokensView({ repo, days, now });
+      tokens.top = await withPages(tokens.top);
+      return send(res, 200, { tokens, infra: billsJson({ now }) });
     } catch (e) { console.error(`desk-ui: costs: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's costs; see the server log."); }
+  }
+
+  // Each top ticket with `open`: whether its ticket page resolves (one batch of its repo holds it, as
+  // ticketRead finds it). A ticket whose batch was archived, or a snapshot that cannot be read, has none.
+  async function withPages(top) {
+    try {
+      const [{ all }, { holdersOf }] = await Promise.all([loadAll(), import('./batches.mjs')]);
+      return top.map((t) => ({ ...t, open: holdersOf(all.filter((r) => r.slug === t.repo).map((b) => ({ b, q: b.q ?? {} })), t.ticket).length === 1 }));
+    } catch (e) {
+      console.error(`desk-ui: costs: which tickets have a page: ${e.message}`);
+      return top.map((t) => ({ ...t, open: false }));
+    }
   }
 
   // GET /api/repos/<slug>/tickets/<KEY>/cost: the ticket's Cost tab, its rounds in the token log.

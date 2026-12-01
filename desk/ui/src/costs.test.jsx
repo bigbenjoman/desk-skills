@@ -5,7 +5,7 @@ import { json } from './test-server.js';
 import { TicketPage } from './ticket.jsx';
 import { Usage } from './usage.jsx';
 
-// DS-750. The server's reads as desk-ui.mjs gives them (token-log.mjs ticketRounds and tokensView,
+// The server's reads as desk-ui.mjs gives them (token-log.mjs ticketRounds and tokensView,
 // desk-q-model.mjs billsJson), for DS-606's two recorded rounds and the cost cache holding 1 to 14 November.
 const SLUG = 'bigbenjoman__desk-skills';
 const SNAP = { at: new Date(2026, 10, 15, 10, 8).toISOString(), repos: [{ id: SLUG, slug: SLUG, name: 'desk-skills', jira_browse: 'https://jira.example.net/browse/' }] };
@@ -60,6 +60,13 @@ describe('the Cost tab', () => {
     expect(screen.getByText('1 round of 2 ended without a result line, so the totals leave it out.')).toBeTruthy();
   });
 
+  it('AC4: with every round unknown, the totals read unknown to a screen reader too, never $0.00', async () => {
+    openCost(COST([round(1, null, null, null)]));
+    const totals = await screen.findByRole('group');
+    expect(totals.getAttribute('aria-label')).toBe('Tokens unknown · Notional unknown · Wall unknown');
+    expect(document.body.innerHTML).not.toContain('$0.00');
+  });
+
   it('a ticket with no round recorded says when one is', async () => {
     openCost(COST([]));
     expect((await screen.findByText(/No rounds recorded yet/)).textContent).toBe("No rounds recorded yet. A round's cost is recorded when its worker finishes.");
@@ -73,9 +80,9 @@ const DAYS = (n, totals) => Array.from({ length: n + 1 }, (_, i) => {
   return { day: `2026-11-${String(15 - n + i).padStart(2, '0')}`, tokens: t, rounds: sum ? 1 : 0, unknown: 0, total: sum, hit: sum ? t.cache_read / (sum - t.output) : null };
 });
 const TOP = [
-  { repo: SLUG, ticket: 'DS-606', rounds: 2, unknown: 0, total: 6100000, usd: 16.2 },
-  { repo: SLUG, ticket: 'DS-676', rounds: 1, unknown: 0, total: 4200000, usd: 11.4 },
-  { repo: SLUG, ticket: 'AIA-219', rounds: 1, unknown: 1, total: null, usd: null },
+  { repo: SLUG, ticket: 'DS-606', rounds: 2, unknown: 0, total: 6100000, usd: 16.2, open: true },
+  { repo: SLUG, ticket: 'DS-676', rounds: 1, unknown: 0, total: 4200000, usd: 11.4, open: true },
+  { repo: SLUG, ticket: 'AIA-219', rounds: 1, unknown: 1, total: null, usd: null, open: false },
 ];
 const WINDOW = (days, repo) => ({ empty: false, repo, days, since: '', until: '', top: TOP,
   total: { tokens: tokens(9000000, 800000, 400000, 100000), total: 10300000, usd: 27.6, ms: 0, rounds: 4, unknown: 1 }, by_day: DAYS(days, { 2: R1, 5: R2 }) });
@@ -86,9 +93,10 @@ const BILLS = { state: 'ok', header: 'Charged $676.23 in November, 1-14 · AWS $
   total_note: 'includes 14 bills from 3 days ago',
   stale: [{ supplier: 'vercel', figures: 14, days: 3, text: "Vercel hasn't answered since 12 Nov, so 14 figures are 3 days old." }] };
 
-function openUsage({ path = '/usage', empty = false } = {}) {
+function openUsage({ path = '/usage', empty = false, down = () => false } = {}) {
   const get = vi.fn(async (url) => {
     const u = new URL(url, 'http://desk');
+    if (down(u)) throw new TypeError('Failed to fetch');
     if (u.pathname !== '/api/costs') return json({ error: { code: 'not_found' } }, 404);
     const days = Number(u.searchParams.get('days'));
     return json({ tokens: empty ? { ...WINDOW(days, null), empty: true, top: [], total: total([]) } : WINDOW(days, u.searchParams.get('repo')), infra: BILLS });
@@ -118,6 +126,17 @@ describe('Usage: tokens by day and top tickets', () => {
     expect(rows).toEqual([['DS-606', '6.1M', '$16.20', '2 rounds'], ['DS-676', '4.2M', '$11.40', '1 round'], ['AIA-219', 'unknown', 'unknown', '1 round']]);
     fireEvent.click(screen.getByText('DS-676'));
     expect(go).toHaveBeenCalledWith('/t/desk-skills/DS-676');
+    fireEvent.click(screen.getByText('AIA-219'));
+    expect(go).not.toHaveBeenCalledWith('/t/desk-skills/AIA-219');
+  });
+
+  it('a window the server does not answer for shows the error, never the last window\'s figures under its label', async () => {
+    openUsage({ down: (u) => u.searchParams.get('repo') === SLUG });
+    await screen.findByText(/Tokens 10\.3M/);
+    fireEvent.change(screen.getByLabelText('Repo'), { target: { value: SLUG } });
+    expect((await screen.findByRole('alert')).textContent).toBe("The server didn't answer, so costs can't be read.");
+    expect(document.querySelector('[data-tokens-total]')).toBeNull();
+    expect(screen.queryByText('Top tickets by tokens')).toBeNull();
   });
 
   it('AC6: with no worker finished since the token log began, the chart says so', async () => {

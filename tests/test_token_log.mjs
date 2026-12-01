@@ -1,7 +1,7 @@
 // suite: the token log (token-log.mjs), what phase0-report and the desk app read from it, and the Bills figures
 // layer: L2
 // covers: desk/bin/token-log.mjs desk/bin/worker-cost.mjs desk/bin/phase0-report.mjs desk/bin/desk-q-model.mjs desk/bin/desk-ui.mjs desk/bin/spawn-worker.sh
-// DS-750. Fixture stream-json logs for DS-606's two rounds (and DS-676's one, and an AIA-219 round with
+// Fixture stream-json logs for DS-606's two rounds (and DS-676's one, and an AIA-219 round with
 // no result line) in a batch's state directory under a throwaway HOME: each round recorded into the
 // token log as spawn-worker.sh records it when a session ends, then checked against worker-cost.mjs
 // and phase0-report.mjs on the same logs. The Bills figures against tests/fixtures/costs-october on its
@@ -74,8 +74,15 @@ t('AC1 the line has its repo, ticket, batch, session, model and caller', [L2.rep
   [SLUG, 'DS-606', 'DS-691', 's-606-2', 'claude-opus-5-5', 'worker']);
 t('AC1 its tokens by kind, notional USD (and preflight) and wall time', [L2.tokens, L2.usd, L2.preflight_usd, L2.ms],
   [{ cache_read: 900000, cache_write: 90000, input: 70000, output: 40000 }, 3.08, 0.12, 1980000]);
+t('AC1 the line has its round: one more than the rounds moved aside beside the log', L2.round, 2);
 t('AC1 its round is 2 in the ticket\'s rounds', TL.ticketRounds(TL.readTokenLog(), { repo: SLUG, ticket: 'DS-606' }).rounds.map((r) => [r.round, r.session]),
   [[1, 's-606-1'], [2, 's-606-2']]);
+// A ticket two rounds in when the log began: its first recorded round is its third, gzipped asides counted.
+const LATE = join(T, 'late', 'logs');
+mkdirSync(LATE, { recursive: true });
+for (const f of ['L-1.log.round1.gz', 'L-1.log.round2', 'L-10.log.round1', 'L-1.log']) writeFileSync(join(LATE, f), '');
+t('a round recorded part-way through a ticket keeps its own number', [TL.logRoundOf(join(LATE, 'L-1.log')), TL.logRoundOf(join(LATE, 'L-10.log')), TL.logRoundOf(join(LATE, 'L-1.log.round2'))], [3, 2, null]);
+t('the Cost tab numbers rounds by the round each line recorded', TL.ticketRounds([{ repo: SLUG, ticket: 'L-1', session: 'x', at: new Date().toISOString(), round: 3, tokens: null, usd: null, ms: null }], { repo: SLUG, ticket: 'L-1' }).rounds[0].round, 3);
 rec('DS-676', 's-676-1', 'DS-676.log');
 rec('AIA-219', 's-219-1', 'AIA-219.log');
 // A session resumed into the same log records again: the last line stands, in its first place.
@@ -83,6 +90,12 @@ rec('DS-606', 's-606-1', 'DS-606.log.round1');
 t('a session recorded twice is one round, in its first place', TL.ticketRounds(TL.readTokenLog(), { repo: SLUG, ticket: 'DS-606' }).rounds.map((r) => r.session), ['s-606-1', 's-606-2']);
 writeFileSync(join(STATE, 'logs', 'X-1.log'), j({ type: 'desk_preflight', total_cost_usd: 0.1, num_turns: 1, at: new Date().toISOString() }));
 t('a log of only preflights (the spawn was refused) records nothing', [rec('X-1', 's-x', 'X-1.log').status, TL.readTokenLog().some((r) => r.ticket === 'X-1')], [0, false]);
+// Another repo's, so desk-skills' window below is unchanged: worker-cost counts an empty log as an unknown run.
+writeFileSync(join(STATE, 'logs', 'Y-1.log'), '');
+spawnSync(process.execPath, [join(HERE, '..', 'desk', 'bin', 'token-log.mjs'), 'record', '--state', STATE, '--ticket', 'Y-1', '--session', 's-y',
+  '--log', join(STATE, 'logs', 'Y-1.log'), '--repo', 'acme__other'], { encoding: 'utf8' });
+const y = TL.readTokenLog().find((r) => r.ticket === 'Y-1');
+t('an empty log records an unknown round, as worker-cost counts it', [y?.tokens, y?.usd, y?.ms, WC.ticketCost(STATE, { key: 'Y-1' })?.unknown ?? null], [null, null, null, 1]);
 
 // ---- AC3: the Cost tab's figures are worker-cost's for DS-606
 const rounds = TL.readTokenLog();
@@ -137,6 +150,9 @@ const charges = Q.costsJson([], {}, { now: FIXED }).charges;
 t('AC7 the same figures desk-q\'s Costs screen shows for that cache (desk-q --json costs)', [bills.total, bills.suppliers.map((s) => [s.supplier, s.total])],
   [charges.total, charges.suppliers.map((s) => [s.supplier, s.total])]);
 t('AC8 a supplier not read today says since when and how old its figures are', bills.stale.map((s) => s.text), ["AWS hasn't answered since 25 Oct, so 1 figure is 2 days old."]);
+const noFail = JSON.parse(readFileSync(join(FIX, 'cache.json'), 'utf8').replace(/"failed": \{[^}]*\}/g, '"failed": null'));
+t('with no failed reading recorded it says when the figure was last read, not that the supplier stopped answering',
+  Q.billsJson({ now: FIXED, cache: noFail }).stale.map((s) => s.text), ['AWS was last read on 25 Oct, so 1 figure is 2 days old.']);
 t('the rows are Costs\' rows, a stale one marked', bills.rows.filter((r) => ['forewatt', 'fansurge', 'shared', 'pranicuk'].includes(r.name)).map((r) => [r.name, r.total, r.note, r.stale]), [
   ['forewatt', 119.42, '◌ AWS last read 25 Oct, 2 days ago', true], ['fansurge', 55.19, 'AWS only, no repo in desk', false],
   ['pranicuk', null, "◌ can't read: billed to GitHub account pranichealinguk", false], ['shared', 19.61, 'Vercel Pro plan $17.05 · GitHub storage $2.56', false]]);
@@ -162,15 +178,35 @@ t('a window that is not 7 or 14 days is refused', (await get('/api/costs?days=30
 const c7 = (await get(`/api/costs?days=7&repo=${SLUG}`)).body;
 t('GET /api/costs gives the token window and the bills', [c7.tokens.days, c7.tokens.total.rounds, c7.tokens.total.total, c7.infra.header],
   [7, 2, 2000, 'Charged $899.97 in October, 1-26 · GitHub $620.52 · AWS $175.88 · Vercel $103.57']);
+t('a top ticket no batch holds has no ticket page to open', c7.tokens.top.map((x) => [x.ticket, x.open]), [['DS-606', false]]);
 const cost = await get(`/api/repos/${SLUG}/tickets/DS-606/cost`);
 t('GET …/<KEY>/cost gives its rounds and total', [cost.status, cost.body.key, cost.body.rounds.map((r) => r.round), cost.body.total.usd], [200, 'DS-606', [1, 2], 2]);
 t('a key that is not one is refused', (await get(`/api/repos/${SLUG}/tickets/DS..1/cost`)).status, 400);
 server.close();
 
-// ---- spawn-worker.sh records the round once claude exits, before the exit record
+// ---- spawn-worker.sh's exit wrapper, run as it is written there with a stub in claude's place: it
+// records the round when the worker exits, and when a stop signals its group
 const sw = readFileSync(join(HERE, '..', 'desk', 'bin', 'spawn-worker.sh'), 'utf8');
-const wrapper = sw.slice(sw.indexOf("desk_detach bash -c '"), sw.indexOf("exit \"$rc\"' desk-worker"));
-t('spawn-worker.sh records the round before writing the exit record', wrapper.indexOf('"$DESK_TOKEN_LOG_MJS" record') > 0 && wrapper.indexOf('"$DESK_TOKEN_LOG_MJS" record') < wrapper.indexOf('"$DESK_STOP_MJS" exit'), true);
+const from = sw.indexOf("desk_detach bash -c '") + "desk_detach bash -c '".length;
+const script = sw.slice(from, sw.indexOf("' desk-worker", from));
+const { spawn } = await import('node:child_process');
+const W = join(T, 'wrap');
+mkdirSync(join(W, 'logs'), { recursive: true });
+const wrapEnv = (key) => ({ ...process.env, DESK_REPO_OVERRIDE: 'bigbenjoman/desk-skills', DESK_TOKEN_LOG_MJS: join(HERE, '..', 'desk', 'bin', 'token-log.mjs'),
+  DESK_TOKEN_STATE: STATE, DESK_EXIT_KEY: key, DESK_EXIT_SID: `s-${key}`, DESK_WORKER_LOG: join(W, 'logs', `${key}.log`),
+  DESK_STOP_MJS: join(HERE, '..', 'desk', 'bin', 'worker-stop.mjs'), DESK_EXIT_FILE: join(W, `${key}.exit.json`), DESK_EXITS_DIR: join(W, 'exits') });
+const runWrapper = (key, cmd, stop = false) => new Promise((done) => {
+  writeFileSync(join(W, 'logs', `${key}.log`), roundLog({ session: `s-${key}`, result: R2 }));
+  const p = spawn('bash', ['-c', script, 'desk-worker', ...cmd], { env: wrapEnv(key), detached: true, stdio: 'ignore' });
+  if (stop) setTimeout(() => process.kill(-p.pid, 'SIGTERM'), 500);
+  p.on('exit', (code) => done(code));
+});
+const recorded = (key) => TL.readTokenLog().find((r) => r.ticket === key && r.session === `s-${key}`);
+const exited = await runWrapper('W-1', ['sh', '-c', 'exit 3']);
+t('the wrapper records the round as the worker exits, then the exit record, keeping its code',
+  [exited, recorded('W-1')?.usd, readFileSync(join(W, 'W-1.exit.json'), 'utf8').includes('"code":3')], [3, 3.08, true]);
+const stopped = await runWrapper('W-2', ['sleep', '30'], true);
+t('a stop that signals the wrapper\'s group still records the round', [stopped, recorded('W-2')?.usd], [143, 3.08]);
 
 console.log(fails ? `${fails} FAILED` : 'all passed');
 process.exit(fails ? 1 : 0);

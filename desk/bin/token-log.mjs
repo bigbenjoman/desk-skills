@@ -10,18 +10,18 @@
 //       appends the line for that session, from its log as it stands; prints nothing, exits 0 even
 //       when it cannot write, as a record never stops a worker's exit
 //
-// A line: { v, at, repo, batch, ticket, session, caller, model, tokens: { cache_read, cache_write,
+// A line: { v, at, repo, batch, ticket, session, round, caller, model, tokens: { cache_read, cache_write,
 // input, output } | null, usd | null, preflight_usd, ms | null }. `input` is fresh input only;
 // worker-cost's input column is input plus both cache kinds. `usd` is the session's total_cost_usd
 // (notional on a subscription), `preflight_usd` the permissions preflights logged before it, which
 // worker-cost adds to its cost column.
-import { appendFileSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { costDir } from './cost-cache.mjs';
 import { readLogFile } from './harvest.mjs';
-import { logUsage, logTokens, preflightOnly, preflightUsage } from './worker-cost.mjs';
+import { logUsage, logTokens, preflightOnly, preflightUsage, WORKER_LOG } from './worker-cost.mjs';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const tokenLogPath = (dir = costDir()) => join(dir, 'tokens.jsonl');
@@ -45,13 +45,25 @@ function modelOf(text) {
   return top?.[0] ?? null;
 }
 
-// One round's line from its log's text, or null for a log holding only preflights (no worker ran).
-export function roundLine({ text, repo, batch = null, ticket, session, caller = 'worker', at = new Date() }) {
-  if (preflightOnly(text)) return null;
+// The round a ticket's current log is: one more than the rounds moved aside beside it
+// (`<KEY>.log.round<n>`, gzipped or not), as worker-cost.mjs orders a ticket's logs; null for a log
+// not named as a current one.
+export function logRoundOf(log) {
+  const m = basename(log).match(WORKER_LOG);
+  if (!m || m[2]) return null;
+  let names = [];
+  try { names = readdirSync(dirname(log)); } catch { return 1; }
+  return names.filter((n) => { const k = n.match(WORKER_LOG); return k && k[1] === m[1] && k[2]; }).length + 1;
+}
+
+// One round's line from its log's text, or null for a log holding only preflights (no worker ran),
+// as worker-cost.mjs skips one; an empty or unreadable log is an unknown round, as it counts one.
+export function roundLine({ text, repo, batch = null, ticket, session, round = null, caller = 'worker', at = new Date() }) {
+  if (preflightUsage(text).n && preflightOnly(text)) return null;
   const u = logUsage(text);
   const t = u && logTokens(text);
   return {
-    v: 1, at: at.toISOString(), repo, batch, ticket, session, caller, model: modelOf(text),
+    v: 1, at: at.toISOString(), repo, batch, ticket, session, round, caller, model: modelOf(text),
     tokens: t ? { cache_read: t.cacheRead, cache_write: t.cacheWrite, input: t.uncached, output: t.output } : null,
     usd: u ? u.cost : null, preflight_usd: preflightUsage(text).cost, ms: u ? u.ms : null,
   };
@@ -61,7 +73,7 @@ export function roundLine({ text, repo, batch = null, ticket, session, caller = 
 export function record({ log, repo, batch = null, ticket, session, caller = 'worker', path = tokenLogPath(), now = new Date() }) {
   let text = '';
   try { text = readLogFile(log); } catch { /* unreadable: an unknown round */ }
-  const line = roundLine({ text, repo, batch, ticket, session, caller, at: now });
+  const line = roundLine({ text, repo, batch, ticket, session, round: logRoundOf(log), caller, at: now });
   if (!line) return null;
   mkdirSync(dirname(path), { recursive: true });
   appendFileSync(path, `${JSON.stringify(line)}\n`);
@@ -108,17 +120,16 @@ export function totalOf(rounds) {
 export const inWindow = (rounds, { repo = null, since = -Infinity, until = Infinity } = {}) =>
   rounds.filter((r) => (!repo || r.repo === repo) && Date.parse(r.at) >= since && Date.parse(r.at) < until);
 
-// One ticket's rounds, numbered in the order they ran, and their total.
+// One ticket's rounds, each with the round its line recorded (else its place in the order they ran),
+// and their total.
 export function ticketRounds(rounds, { repo, ticket }) {
   const mine = rounds.filter((r) => r.repo === repo && r.ticket === ticket);
   return {
-    rounds: mine.map((r, i) => ({ round: i + 1, batch: r.batch, session: r.session, caller: r.caller, model: r.model, at: r.at,
+    rounds: mine.map((r, i) => ({ round: Number.isInteger(r.round) ? r.round : i + 1, batch: r.batch, session: r.session, caller: r.caller, model: r.model, at: r.at,
       tokens: r.tokens, total: r.tokens ? tokenSum(r.tokens) : null, hit: r.tokens ? cacheHit(r.tokens) : null, usd: notional(r), ms: r.ms })),
     total: totalOf(mine),
   };
 }
-
-const dayKey = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
 // Each local day from the one `since` falls in to the one `now` does, with its tokens by kind, cache
 // hit and rounds. A window of whole 24-hour days from a time of day spans one day more than it has
@@ -127,13 +138,13 @@ export function byDay(rounds, { since, now = Date.now() }) {
   const out = [];
   const d = new Date(since);
   d.setHours(12, 0, 0, 0);
-  for (const last = dayKey(now); out.length < 400; d.setDate(d.getDate() + 1)) {
-    out.push({ day: dayKey(d.getTime()), tokens: noTokens(), rounds: 0, unknown: 0 });
+  for (const last = E.localDay(now); out.length < 400; d.setDate(d.getDate() + 1)) {
+    out.push({ day: E.localDay(d.getTime()), tokens: noTokens(), rounds: 0, unknown: 0 });
     if (out.at(-1).day === last) break;
   }
   const at = new Map(out.map((d) => [d.day, d]));
   for (const r of rounds) {
-    const d = at.get(dayKey(Date.parse(r.at)));
+    const d = at.get(E.localDay(Date.parse(r.at)));
     if (!d) continue;
     d.rounds += 1;
     if (!r.tokens) { d.unknown += 1; continue; }

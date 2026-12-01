@@ -46,7 +46,7 @@ export function CostTab({ ticket, get, base }) {
   }
   const t = read.total;
   const known = t.rounds - t.unknown;
-  const line = `Tokens ${mtok(t.total)} (${kindsLine(t.tokens)}) · Notional ${money(t.usd)} · Wall ${wall(t.ms)}`;
+  const line = known ? `Tokens ${mtok(t.total)} (${kindsLine(t.tokens)}) · Notional ${money(t.usd)} · Wall ${wall(t.ms)}` : 'Tokens unknown · Notional unknown · Wall unknown';
   return (
     <div className="flex max-w-[860px] min-w-0 flex-col gap-3.5 p-5">
       <div role="group" aria-label={line} data-cost-totals={line} className="flex gap-7">
@@ -175,7 +175,8 @@ export function TokensCard({ read, days, setDays, repo, setRepo, repos }) {
   );
 }
 
-// The window's tickets by tokens, highest first; one with an unrecorded run reads unknown.
+// The window's tickets by tokens, highest first; one with an unrecorded run reads unknown. A key opens
+// its ticket page only where the server found it in a batch (`open`), so an archived one never 404s.
 export function TopTickets({ read, repos, open }) {
   const top = read?.tokens?.top;
   if (!top || read.tokens.empty) return null;
@@ -189,7 +190,7 @@ export function TopTickets({ read, repos, open }) {
             {top.map((x) => (
               <tr key={`${x.repo} ${x.ticket}`} data-top={x.ticket} className="h-8 border-t border-border first:border-t-0">
                 <td className="px-4">
-                  <TicketLink ticket={x.ticket} browse={repoOf(x.repo)?.jira_browse} open={repoOf(x.repo) && open ? () => open(repoOf(x.repo).name, x.ticket) : null} />
+                  <TicketLink ticket={x.ticket} browse={repoOf(x.repo)?.jira_browse} open={x.open && repoOf(x.repo) && open ? () => open(repoOf(x.repo).name, x.ticket) : null} />
                 </td>
                 <td className="px-2 text-right tabular-nums">{x.total == null ? <Unknown /> : mtok(x.total)}</td>
                 <td className="px-2 text-right tabular-nums">{x.usd == null ? <Unknown muted /> : money(x.usd)}</td>
