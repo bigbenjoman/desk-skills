@@ -115,6 +115,34 @@ check "DS-336 AC3: with jira-close-own-merged not yes, a merge moves nothing" '[
 mpj "$T/config-close.md"
 check "DS-336 AC4: a ticket done with no PR merged (a triage already-fixed) is never closed" '! grep -q "T-33" "$T/jira-close.log" && [ "$(grep -c "^transition" "$T/jira-close.log")" = 1 ]'
 
+# ---- DS-1166: §4 Done when decides whether the merge or a production deployment makes a ticket Done ----
+awk '{ print } /^\| `pr-ready`/ { print "| `jira-transition` | Transition | `yes` | `yes` |" } /^\| Tracker/ { print "| Review state | `In Review` |"; print "| Done when | `production` |"; print "| Production | `https://example.com` |" }' "$T/config-close.md" > "$T/config-prod.md"
+grep -v '^| Production |' "$T/config-prod.md" > "$T/config-prod-unset.md"
+awk '{ print } /^\| Tracker/ { print "| Done when | `merge` |" }' "$T/config-close.md" > "$T/config-merge.md"
+SHA61=c611111111111111111111111111111111111111; SHA62=c622222222222222222222222222222222222222
+SHA63=c633333333333333333333333333333333333333; SHA65=c655555555555555555555555555555555555555
+dloop(){ out=$(DESK_CONFIG="$1" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "$2" 2>&1); rc=$?; }
+dcase(){ # dcase <n> <key> <sha> <base>: a queue holding one done ticket whose green PR #n is open on <base>
+  printf '{ "%s": { "head": "fix/%s", "base": "%s", "sha": "%s", "state": "open", "draft": false, "checks": [["test", "SUCCESS"]] } }\n' "$1" "$2" "$4" "$3" > "$T/prs.json"
+  q init "merge-done-when-$2"
+  [ "$4" = main ] || { jq --arg b "$4" '.base = $b' "$DESK_QUEUE" > "$T/q.tmp" && mv "$T/q.tmp" "$DESK_QUEUE"; }
+  q add "$2" Story A; q set "$2" "branch=fix/$2" state=done "result.pr=$1"
+  : > "$T/merges.log"; : > "$T/jira-close.log"
+}
+dcase 162 T-62 "$SHA62" main
+dloop "$T/config-merge.md" T-62; dloop "$T/config-merge.md" T-62
+check "DS-1166 AC1: with Done when at merge, the merged ticket is moved to Done as before" '[ "$(merged)" = 162 ] && grep -qx "transition T-62 Done" "$T/jira-close.log" && echo "$out" | grep -q "#162 T-62 moved to Done (read back; §3 jira-close-own-merged)" && [ "$(qf T-62 .done_when)" = null ]'
+dcase 161 T-61 "$SHA61" main
+dloop "$T/config-prod.md" T-61; dloop "$T/config-prod.md" T-61
+check "DS-1166 AC2: with Done when at production, the merge moves the ticket to Review state, read back" '[ "$(merged)" = 161 ] && grep -qx "transition T-61 In Review" "$T/jira-close.log" && [ "$(cat "$T/jira-status/T-61")" = "In Review" ] && echo "$out" | grep -q "#161 T-61 moved to In Review (read back; §4 Done when is production)"'
+check "DS-1166 AC2: and never to Done, the pass's move recorded as owed on the queue" '! grep -q "transition T-61 Done" "$T/jira-close.log" && [ "$(qf T-61 .done_when)" = due ] && echo "$out" | grep -q "#161 T-61 not moved to Done: config §4 Done when is production"'
+dcase 163 T-63 "$SHA63" main
+dloop "$T/config-prod-unset.md" T-63; dloop "$T/config-prod-unset.md" T-63
+check "DS-1166: Done when at production with no §4 Production to read a deployment from reads as merge" '[ "$(merged)" = 163 ] && grep -qx "transition T-63 Done" "$T/jira-close.log" && [ "$(qf T-63 .done_when)" = null ]'
+dcase 165 T-65 "$SHA65" feat/epics
+dloop "$T/config-merge.md" T-65; dloop "$T/config-merge.md" T-65
+check "DS-1166 AC5: a child merged into its epic's base is not moved to Done before the promotion" 'grep -qx "165 feat/epics $SHA65" "$T/merges.log" && ! grep -q "^transition T-65" "$T/jira-close.log" && [ "$(qf T-65 .done_when)" = due ] && echo "$out" | grep -q "#165 T-65 not moved to Done: it merged into feat/epics, so it is Done once the promotion PR takes it to the default branch"'
+
 # ---- #1709: with Tracker none, a merged issue-<n> ticket's issue closes where its keyword did not ----
 awk '{ print } /^\| `pr-ready`/ { print "| `gh-issue-close` | Close a merged ticket issue | `yes` | `yes` |" }' "$T/config.md" > "$T/config-issue.md"
 SHA41=d111111111111111111111111111111111111111; SHA42=d222222222222222222222222222222222222222

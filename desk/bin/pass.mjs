@@ -115,6 +115,7 @@ import {
   planFirst,
   planPark,
   prParkWaits,
+  promotionPr,
   prStatusOf,
   readQueue,
   readTriage,
@@ -824,6 +825,9 @@ import {
 } from './pass/start-login.mjs';
 import { decideTicketless } from './pass/ticketless-prs.mjs';
 import { decideTrackerSteps } from './pass/tracker-steps.mjs';
+import { decideDoneWhen } from './pass/done-when.mjs';
+import { doneWhen } from './done-when.mjs';
+import { shipTimes } from './ship-times.mjs';
 import {
   decideRelease,
   decideRenames,
@@ -849,7 +853,7 @@ import {
   spawnedPid,
   workerLabel,
 } from './port-lease.mjs';
-import { postMergeWatch } from './post-merge.mjs';
+import { mergedPr, postMergeWatch, readPostMerge } from './post-merge.mjs';
 import { prReads } from './pr-reads.mjs';
 import {
   DELETE_STEP_MS,
@@ -7487,6 +7491,17 @@ for (const t of Object.values(queue().tickets)) {
   report.advanced.push(`${t.key} follow-on for after PR #${pr} merges → ticket comment`);
 }
 
+// A ticket's status read, and a move by transition id or target state name, for the steps that move one.
+const JIRA_STATUS_HANDLERS = {
+  status: (a) => {
+    const r = shOut('desk-jira', ['get', a.key, '--json']);
+    let status = null;
+    try { status = JSON.parse(r.out)?.fields?.status?.name ?? null; } catch { /* unread */ }
+    return { ok: r.ok, status, out: lastLine(r.out) };
+  },
+  transition: (a) => { const r = shOut('desk-jira', ['transition', a.key, a.id]); return { ok: r.ok, out: lastLine(r.out) }; },
+};
+
 // ---- a cloud ticket's tracker steps ---------------------------------------
 // The decision is pass/tracker-steps.mjs decideTrackerSteps: the steps a cloud session could not make.
 runSteps({
@@ -7500,19 +7515,12 @@ runSteps({
   }),
   decide: decideTrackerSteps,
   handlers: {
-    ...PHASE_HANDLERS,
+    ...PHASE_HANDLERS, ...JIRA_STATUS_HANDLERS,
     'post-once': (a) => postOnce(a.key, a.mark, a.body),
-    status: (a) => {
-      const r = shOut('desk-jira', ['get', a.key, '--json']);
-      let status = null;
-      try { status = JSON.parse(r.out)?.fields?.status?.name ?? null; } catch { /* unread */ }
-      return { ok: r.ok, status, out: lastLine(r.out) };
-    },
     transitions: (a) => {
       const r = shOut('desk-jira', ['transitions', a.key]);
       return { ok: r.ok, out: lastLine(r.out), list: r.ok ? r.out.split('\n').map((l) => l.split('\t')).filter((c) => c.length >= 3).map((c) => ({ id: c[0], to: c[2].replace(/^-> /, '').trim() })) : [] };
     },
-    transition: (a) => { const r = shOut('desk-jira', ['transition', a.key, a.id]); return { ok: r.ok, out: lastLine(r.out) }; },
   },
   report,
 });
@@ -9143,6 +9151,36 @@ if (!DRY && readHistory(STATE) === null) {
 }
 // Merged PRs are watched for reverts and a red default branch, once a day (post-merge.mjs).
 if (!DRY) { const pm = postMergeWatch({ state: STATE, queue: queue(), repo: GH_REPO, branch: DEFAULT_BRANCH, cwd: MAIN }); if (pm) out.push(pm); }
+// The Done move the merge driver held, once the merge reached the default branch or production
+// (pass/done-when.mjs decideDoneWhen).
+runSteps({
+  name: 'done when',
+  snapshot: () => {
+    const qq = queue();
+    const trunk = E.configValue('default-branch') || DEFAULT_BRANCH;
+    let records = null;
+    const ships = (t) => shipTimes(records ??= readPostMerge(STATE), t.key, mergedPr(t));
+    // Read wrong, a production hold could be moved at its merge, so an unread row moves nothing.
+    let mode;
+    try { mode = doneWhen(E.configValue); } catch (e) { out.push(`done when: not run, config §4 Done when could not be read (${lastLine(String(e?.message ?? e))})`); return { tickets: {} }; }
+    return {
+      tickets: qq.tickets, dry: DRY, now: new Date().toISOString(), mode,
+      tracker: new Set(Object.keys(qq.tickets).filter((k) => { const kind = E.ticketKind(k); return onJira && kind.ok && kind.kind === 'tracker'; })),
+      close: E.permission('jira-close-own-merged'), closeRow: E.permissionKey('jira-close-own-merged'),
+      done: String(E.configValue('done-state') ?? '').trim(),
+      child: !!qq.base && qq.base !== trunk, landed: (t) => promotionPr(qq, t), ships,
+    };
+  },
+  decide: decideDoneWhen,
+  handlers: {
+    ...PHASE_HANDLERS, ...JIRA_STATUS_HANDLERS,
+    'linked-issues': (a) => {
+      const r = shOut('node', [join(BIN, 'linked-issues.mjs'), a.key, '--repo', GH_REPO]);
+      for (const l of r.out.split('\n').filter(Boolean)) out.push(`${a.key} ${l}`);
+    },
+  },
+  report,
+});
 // A merge red on a lane that runs only after merge is re-run once and judged for a revert (revert-first.mjs).
 if (!DRY) {
   try {

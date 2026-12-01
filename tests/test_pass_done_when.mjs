@@ -1,0 +1,94 @@
+// suite: pass phase: the Done move the merge driver held (§4 Done when)
+// layer: L1
+import { runSteps } from '../desk/bin/pass/run-phase.mjs';
+import { decideDoneWhen } from '../desk/bin/pass/done-when.mjs';
+import { doneWhen } from '../desk/bin/done-when.mjs';
+import { shipTimes } from '../desk/bin/ship-times.mjs';
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+
+const NOW = '2026-12-01T12:00:00.000Z';
+const MERGED = '2026-11-30T10:00:00Z';
+const ticket = (key, fields = {}) => ({ key, state: 'done', result: { pr: 701 }, merged_at: MERGED, done_when: 'due', ...fields });
+const shipped = (ticket, at = '2026-11-30T11:00:00Z') => ({ kind: 'shipped', target: 'prod', ticket, pr: 701, merged_at: MERGED, prod_at: at, url: 'https://github.com/o/r/deployments/9', deployment: { id: 9, environment: 'production', sha: 'a'.repeat(40) }, at: NOW });
+const snap = (tickets, fields = {}) => {
+  const records = fields.records ?? [];
+  return {
+    tickets: Object.fromEntries(tickets.map((x) => [x.key, x])), tracker: new Set(tickets.map((x) => x.key)), mode: 'production',
+    close: 'yes', closeRow: 'jira-close-own-merged', done: 'Done', child: false, landed: () => null,
+    ships: (x) => shipTimes(records, x.key, x.result.pr), dry: false, now: NOW, ...fields,
+  };
+};
+// The runner with a fake Jira: statuses by key, a transition sets one (or is refused).
+function drive(s, { status = {}, refuse = false } = {}) {
+  const st = { ...status };
+  const handlers = {
+    set: () => {}, report: () => {}, 'linked-issues': () => {},
+    status: (a) => ({ ok: true, status: st[a.key] ?? 'In Review' }),
+    transition: (a) => { if (refuse) return { ok: false, out: 'no such transition' }; st[a.key] = a.id; return { ok: true }; },
+  };
+  const report = { failed: [] };
+  const actions = runSteps({ name: 'done when', snapshot: () => s, decide: decideDoneWhen, handlers, report });
+  return { actions, st };
+}
+const moves = (as) => as.filter((a) => a.type === 'transition').map((a) => `${a.key} ${a.id}`);
+const sets = (as) => as.filter((a) => a.type === 'set').flatMap((a) => a.fields.map((f) => `${a.key} ${f}`));
+const lines = (as, list) => as.filter((a) => a.type === 'report' && a.list === list).map((a) => a.line);
+
+// AC3: production, with a prod_at a deployment record backs: moved to Done, read back, recorded.
+{
+  const { actions, st } = drive(snap([ticket('T-1')], { records: [shipped('T-1')] }));
+  t('DS-1166 AC3: a held ticket live on production by a deployment record is moved to Done', moves(actions), ['T-1 Done']);
+  t('DS-1166 AC3: and read back before it is recorded', [st['T-1'], actions.filter((a) => a.type === 'status').length], ['Done', 2]);
+  t('DS-1166 AC3: its hold is recorded done at the pass\'s time', sets(actions), [`T-1 done_when=${NOW}`]);
+  t('DS-1166 AC3: the line names the deployment', lines(actions, 'advanced'), ['T-1 → Done: PR #701 is live on production (https://github.com/o/r/deployments/9) (§3 jira-close-own-merged)']);
+}
+
+// AC4: production, the merge reachable from production but no deployment record: nothing moves.
+{
+  const { actions } = drive(snap([ticket('T-2')], { records: [] }));
+  t('DS-1166 AC4: with no deployment evidence, no Done move is made', [moves(actions), sets(actions)], [[], []]);
+  const rolled = drive(snap([ticket('T-2')], { records: [shipped('T-2'), { kind: 'rolled_back', target: 'prod', ticket: 'T-2', pr: 701, merged_at: MERGED, why: 'x', at: NOW }] }));
+  t('DS-1166 AC4: nor once a rollback has taken its production time away', moves(rolled.actions), []);
+}
+
+// AC5: a child of an epic not yet promoted, in either mode: nothing moves; once promoted, it does.
+{
+  for (const mode of ['merge', 'production']) {
+    const { actions } = drive(snap([ticket('T-3')], { mode, child: true, landed: () => null, records: [shipped('T-3')] }));
+    t(`DS-1166 AC5: a child not yet promoted is not moved to Done (${mode})`, [moves(actions), sets(actions)], [[], []]);
+  }
+  const { actions } = drive(snap([ticket('T-3')], { mode: 'merge', child: true, landed: () => ({ pr: 900, merged_at: '2026-12-01T09:00:00Z' }) }));
+  t('DS-1166 AC5: at merge, once its promotion PR has merged, it is moved to Done', moves(actions), ['T-3 Done']);
+  t('DS-1166 AC5: the line names the promotion PR', lines(actions, 'advanced'), ['T-3 → Done: PR #701 is on the default branch by promotion PR #900 (§3 jira-close-own-merged)']);
+}
+
+// Bounded: a hold the watch stopped reading, a row not yes, a refused move, and one requeued since.
+{
+  const old = drive(snap([ticket('T-4', { merged_at: '2026-11-10T10:00:00Z' })]));
+  t('DS-1166: a production hold past the watch with no evidence goes to the person once', [sets(old.actions), moves(old.actions)], [['T-4 done_when=expired'], []]);
+  t('DS-1166: naming the command', lines(old.actions, 'waiting')[0]?.includes('desk-jira transition T-4 "Done"'), true);
+  const ask = drive(snap([ticket('T-5')], { close: 'ask', records: [shipped('T-5')] }));
+  t('DS-1166: with jira-close-own-merged not yes, nothing moves and the person is asked once', [sets(ask.actions), moves(ask.actions)], [['T-5 done_when=asked'], []]);
+  const refused = drive(snap([ticket('T-6')], { records: [shipped('T-6')] }), { refuse: true });
+  t('DS-1166: a refused move stays due, tried again next pass', [sets(refused.actions), lines(refused.actions, 'failed').length], [[], 1]);
+  const done = drive(snap([ticket('T-7')], { records: [shipped('T-7')] }), { status: { 'T-7': 'Done' } });
+  t('DS-1166: one already Done is recorded without a move', [moves(done.actions), sets(done.actions)], [[], [`T-7 done_when=${NOW}`]]);
+  const requeued = drive(snap([ticket('T-8', { state: 'running' })], { records: [shipped('T-8')] }));
+  t('DS-1166: a ticket requeued since its merge is left for its next merge', requeued.actions.length, 0);
+  const notJira = drive({ ...snap([ticket('T-9')]), tracker: new Set() });
+  t('DS-1166: a ticket the tracker does not hold drops its hold', sets(notJira.actions), ['T-9 done_when=none']);
+  const dry = drive(snap([ticket('T-10')], { dry: true, records: [shipped('T-10')] }));
+  t('DS-1166: a dry run moves nothing', [moves(dry.actions), sets(dry.actions)], [[], []]);
+}
+
+// The row: production only where §4 Production is set, otherwise merge.
+{
+  const rows = (o) => (id) => o[id];
+  t('DS-1166: done-when unset reads as merge', doneWhen(rows({})), 'merge');
+  t('DS-1166: production with §4 Production set reads as production', doneWhen(rows({ 'done-when': 'production', production: 'https://example.com' })), 'production');
+  t('DS-1166: production with §4 Production none reads as merge', doneWhen(rows({ 'done-when': 'production', production: 'none' })), 'merge');
+}
+
+console.log(fails ? `${fails} failed` : 'all passed');
+process.exit(fails ? 1 : 0);

@@ -164,9 +164,11 @@ const lastScan = (have) => Math.max(-Infinity, ...have.filter((r) => r.kind === 
 const watched = (queue, now) => mergedTickets(queue).filter((m) => now - Date.parse(m.merged_at) <= (WATCH_DAYS + 1) * DAY_MS);
 
 // Whether a scan is due and has a merge to watch: the supervisor runs a pass for it on an idle batch,
-// which would otherwise run none, so the watch lasts its WATCH_DAYS after the batch's last merge.
+// which would otherwise run none, so the watch lasts its WATCH_DAYS after the batch's last merge. A
+// Done move the merge driver held (pass/done-when.mjs) counts too: only a pass makes it.
 export function postMergeDue({ state, queue, now = Date.now() }) {
-  return now - lastScan(readPostMerge(state)) >= SCAN_EVERY_MS && watched(queue, now).length > 0;
+  return now - lastScan(readPostMerge(state)) >= SCAN_EVERY_MS
+    && (watched(queue, now).length > 0 || Object.values(queue?.tickets ?? {}).some((t) => t?.done_when === 'due'));
 }
 
 // One scan, if one is due: `log(sinceIso)` gives the default branch's commits since then,

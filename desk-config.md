@@ -389,6 +389,7 @@ such thing.
 | In-progress state | `TODO` (what `jira-transition` moves to when work starts) |
 | Review state | `TODO` (what it moves to when the PR is open; `none` to skip) |
 | Done state | `TODO` (what `jira-close-own-merged` moves to) |
+| Done when | `merge` (`merge` or `production`. At `merge` a ticket goes to Done state as its PR merges onto the default branch. At `production` the merge moves it to Review state, and a pass moves it to Done state once a deployment record shows the merge live on production; that needs §4 Production set, and without it the row reads as `merge`. A batch child merged into its base is never Done before its promotion PR merges) |
 | Priority | `TODO` (built-in priority, or a custom field id and its values) |
 | Other fields | `TODO` (e.g. a Figma URL field id; `desk-jira fields <filter>` resolves the rest) |
 | Required fields | `TODO` (the fields each issue type must carry, one span per rule as `` `<Type>[, <Type>…]: <field id>[, <field id>…]` ``, e.g. `` `Epic, Story, Task, Bug: customfield_10208, customfield_10207` ``; or `none`. `desk-jira create` refuses a ticket missing one, and `edit` refuses clearing one. Include a field the team requires that Jira does not, a house rule a bot enforces after creation: desk reads this row, not Jira's, for created and drafted tickets alike) |
