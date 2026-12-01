@@ -247,6 +247,12 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const shared = [...gated.slice(0, 3).map((e, i) => entry(800 + i, [ok('tests'), waits(800 + i), deploy(800 + i)]))];
   t('#1250 the same deploy error on a check that is no gate still raises the outage', j(outage(shared, { gate: GATED, stateChecks: STATE }).held?.held?.get('Deploy preview')?.prs), j([800, 801, 802]));
 
+  // DS-1192: re-run by the pass, the outage waits on nobody; with §3 ci-rerun not yes, every re-run is refused, so it is the row's.
+  const causeOf = (o) => o.as.find((a) => a.type === 'report' && /OUTAGE/.test(a.line))?.cause;
+  const asked = outage(three, { ciRerun: 'ask' }, { 'outage-rerun': { ok: false, why: 'config §3 ci-rerun is "ask"' } });
+  t('DS-1192 an outage the pass re-runs is a rerun; with ci-rerun not granted it is a grant, and says the pass re-runs nothing',
+    `${causeOf(outage(three, { ciRerun: 'yes' }))} ${causeOf(asked)} ${/re-runs nothing while config §3 ci-rerun is "ask"/.test(asked.as.find((a) => a.cause === 'grant')?.line ?? '')}`, 'rerun grant true');
+
   // AC1: the same check red on three PRs with one platform line: no fix try for any.
   const first = outage(three);
   t('AC1 the check is held for the batch, with its three PRs', j(first.held.held.get('Deploy preview')?.prs), j([701, 702, 703]));

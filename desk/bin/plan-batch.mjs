@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Turn a set of triage records into a batch plan: admission, collisions, Jira dependencies, the merge
-// order by blast radius, and the one batch of questions to put to the user before any code is written. Offline: it reads only the
-// triage records (with the facts ticket-facts.mjs merged into them) and, for an epic batch,
+// order by blast radius, and the one batch of questions to put to the user before any code is written. It reads the
+// triage records (with the facts ticket-facts.mjs merged into them), the live ticket only for one it would park or ask
+// about (to triage it again first if it changed since), and, for an epic batch,
 // $DESK_STATE/expansion.json from expand-parent.mjs and the feature plan the orchestrator drafts into
 // $DESK_STATE/feature.json. Seeding the queue (AUTOPILOT_WRITE_QUEUE), it logs each call it took on
 // triage's judgement to the decision log (decisions.mjs), and admits each ticket whose Jira Repository
@@ -11,14 +12,15 @@
 // batch-state.mjs. With --json, stdout is one object: status (go_on | show_person | error), code,
 // message (the plan), needs_person ({ticket, why, detail}; why is question, lint,
 // challenge_inconclusive, challenge_not_run, parked or feature_plan) and notify.
-import { readFileSync, existsSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { readFileSync, existsSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse } from './batch-state.mjs';
 import { coveredPark } from './covered.mjs';
 import { stateDir, runBin, queueFile, jiraName, githubHandle, configValue, configValues, isNone, batchBase, permission, ticketKind, SAFE_ID, workerLocation, workerBudget, levers, ghRepo,
   cloudEnvironment, repoPlacement, admitInRepo, personStepLabels, personInputLabels } from './desk-env.mjs';
 import { decisionEntry, appendDecisions } from './decisions.mjs';
+import { liveChange } from './triage-inputs.mjs';
 import { placement, featureRole, runsText } from './cloud-worker.mjs';
 import { SIZES, queueEpic } from './desk-q-eta.mjs';
 import { belongsElsewhere } from './batches.mjs';
@@ -516,6 +518,38 @@ const rowLevers = levers();
 const effortFor = (k) => { try { return location === 'cloud' && leverOnFor('effort', pinned[k], rowLevers); } catch (e) { return refuse(e.message); } };
 const placed = Object.fromEntries(records.map((r) => [r.ticket, placement(r, location, { feature: featureRole(featureBatch, r.ticket), effort: effortFor(r.ticket), env: cloudEnv })]));
 
+// Before it parks or asks about a ticket, the plan reads the live ticket again (triage-inputs.mjs): one
+// whose inputs changed since its triage is triaged again (triage.sh, which runs a full pass on a changed
+// hash), and the plan is made afresh from the new records, once. A record with no inputs hash (triaged
+// before they were hashed) counts as changed; a ticket that cannot be read, or whose triage fails, is
+// planned on the record it had, said on stderr, so one ticket never stops the plan for the rest.
+if (!process.env.DESK_PLAN_REREAD) {
+  const asks = (r) => stepParked(r) || !!ownPark(r) || onCycle.has(r.ticket) || lintBlocking(r).length > 0 || !!r.lint_error
+    || !!elsewhere(r)?.unknown || (r.unknowns ?? []).length > 0 || (added[r.ticket] ?? []).length > 0;
+  const changed = [];
+  for (const r of ours.filter(asks)) {
+    let c;
+    try { c = liveChange(r, r.ticket, { state: STATE }); } catch (e) { c = { changed: false, why: e.message }; }
+    if (c.changed) changed.push(r.ticket);
+    else if (c.why) console.error(`[plan-batch] ${r.ticket}  not read again before asking: ${c.why}`);
+  }
+  let retriaged = 0;
+  for (const t of changed) {
+    console.error(`[plan-batch] ${t}  changed since its triage: triaging it again before asking`);
+    const file = join(STATE, 'triage', `${t}.json`);
+    const before = readFileSync(file, 'utf8');
+    const tr = spawnSync(join(runBin(), 'triage.sh'), [t], { encoding: 'utf8', env: process.env, maxBuffer: 64 << 20 });
+    if (tr.status === 0) { retriaged += 1; continue; }
+    // Its triage.sh run set the record aside, so the next one runs in full; the plan keeps the record it read.
+    writeFileSync(file, before);
+    console.error(`[plan-batch] ${t}  triaging it again failed (${`${tr.stderr ?? ''}${tr.stdout ?? ''}`.trim().split('\n').pop() || `exit ${tr.status}`}): planned on its earlier triage; run triage.sh ${t}, then plan again`);
+  }
+  if (retriaged) {
+    const again = spawnSync(process.execPath, process.argv.slice(1), { stdio: 'inherit', env: { ...process.env, DESK_PLAN_REREAD: '1' } });
+    process.exit(again.status ?? EXIT.SHOW_PERSON);
+  }
+}
+
 say(`\nBATCH PLAN — ${records.length} ticket(s)\n${'='.repeat(60)}`);
 if (location === 'cloud') {
   const n = admitted.filter((r) => placed[r.ticket].where === 'cloud').length;
@@ -673,7 +707,7 @@ if (Object.keys(mergeOrder).length) {
   for (const [t] of Object.entries(mergeOrder)) say(`  ${t} merges after ${mergesAfter(t)}`);
 }
 const unkinded = here.filter((r) => laneOk(r) && !kindOf(r)).map((r) => r.ticket);
-if (unkinded.length) say(`\n! no change kind on ${unkinded.length} ticket(s): ${unkinded.join(', ')} — ordered as surface work; re-run triage.sh to record one`);
+if (unkinded.length) say(`\n! no change kind on ${unkinded.length} ticket(s): ${unkinded.join(', ')} — ordered as surface work; re-run triage.sh --force to record one`);
 const unsized = here.filter((r) => laneOk(r) && !r.size).map((r) => r.ticket);
 if (unsized.length) say(`\n! no size on ${unsized.length} ticket(s): ${unsized.join(', ')} — they run on their lane; size them (desk-jira's scale) so anything L or bigger is split`);
 if (otherLinks) say(`\n! ${otherLinks} Jira link(s) of another type ignored — only Blocks ("is blocked by") is honoured`);

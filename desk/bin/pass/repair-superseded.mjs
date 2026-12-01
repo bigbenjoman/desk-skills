@@ -27,7 +27,7 @@
 //   write {key, fields}         -> whether the write went in
 //   drop-worktree {key}         -> what was said of the worktree, or null
 //   report (say)
-import { say } from './shared.mjs';
+import { say, waitOn } from './shared.mjs';
 import { doneByFields } from './parks.mjs';
 import { untestedChecks, untestedWords } from '../base-red.mjs';
 
@@ -74,13 +74,13 @@ export function* decideSupersededRepairs(s) {
     if (unpushedRepair(t, s) && !s.dry) {
       const p = yield { type: 'push-fix', key: t.key };
       if (p?.pr) { yield say(t.key, 'done', `${t.key}: its worker left an unpushed fix while ${s.base} is still red: pushed ${t.branch} and opened draft PR #${p.pr}`); continue; }
-      if (p?.why) { yield say(t.key, 'waiting', `${t.key}: its worker left a fix while ${s.base} is still red, but the pass did not push it: ${p.why}`); continue; }
+      if (p?.why) { yield waitOn(t.key, p.cause ?? 'step', `${t.key}: its worker left a fix while ${s.base} is still red, but the pass did not push it: ${p.why}`); continue; }
     }
     if (!repairCandidate(t, s.isRepair)) continue;
     const r = yield { type: 'superseded', key: t.key };
     if (!r) continue;
-    if (r.error) { yield say(t.key, 'waiting', `${t.key}: could not tell whether the red base it repairs is fixed elsewhere (${r.error}): left as it is`); continue; }
-    if (r.why === 'untested') { yield say(t.key, 'waiting', `${t.key}: kept open: ${r.words}`); continue; }
+    if (r.error) { yield waitOn(t.key, 'rerun',`${t.key}: could not tell whether the red base it repairs is fixed elsewhere (${r.error}): left as it is`); continue; }
+    if (r.why === 'untested') { yield waitOn(t.key, 'rerun',`${t.key}: kept open: ${r.words}`); continue; }
     const how = r.why === 'green' ? `${s.base} has gone green since it began${r.sha ? `, at ${short(r.sha)}` : ''}` : `its changes are all on ${s.base} already`;
     const by = r.by?.pr != null ? r.by : null;
     const fixed = by ? `PR #${by.pr} fixed ${s.base}` : `${s.base} was fixed by a change no PR could be named for`;
@@ -104,7 +104,7 @@ export function* decideSupersededRepairs(s) {
         yield say(t.key, 'done', `${t.key}: its PR #${pr} was merged outside desk${at ? ` at ${at}` : ''}: recorded done with that merge, nothing closed or merged again${wt ? `; ${wt}` : ''}`);
         continue;
       }
-      if (!c?.ok && st?.state !== 'CLOSED') { yield say(t.key, 'waiting', `${t.key}: ${how}, but its PR #${pr} could not be closed (${String(c?.out ?? '').split('\n').pop()}): left as it is; the next pass tries again`); continue; }
+      if (!c?.ok && st?.state !== 'CLOSED') { yield waitOn(t.key, 'rerun', `${t.key}: ${how}, but its PR #${pr} could not be closed (${String(c?.out ?? '').split('\n').pop()}): left as it is; the next pass tries again`); continue; }
     }
     const closedOwn = pr != null ? `; its PR #${pr} closed unmerged` : '';
     // A pending fix try is cleared too, so no worker is spawned on it.
