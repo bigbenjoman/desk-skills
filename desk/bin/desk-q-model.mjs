@@ -43,6 +43,7 @@ import {
 } from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
 import {
+  CAP_HOLDS,
   LIVE_MS,
   borrowPlan,
   borrowSetting,
@@ -55,6 +56,7 @@ import {
   machineCeiling,
   memoryRoom,
   otherBatches,
+  repoPriority,
   repoWeightRaw,
   repoWeights,
   stoppedAt,
@@ -4347,7 +4349,6 @@ const supervisorLogLine = (r) => tailLines(join(r.stateDir, 'supervisor.log')).a
 // While passes run, the last pass's hold on every spawn (low memory, a memory harm signal, the machine's
 // or the repo's shared budget) starts nothing more, so the cap is the workers running; the person using
 // this computer drops it to the floor that pass recorded (person-use.mjs).
-const CAP_HOLDS = new Set(['harm', 'memory', 'machine', 'repo-cap']);
 const harmWords = (detail) => /\(([A-Z-]+): (.*)\)$/.exec(String(detail ?? ''))?.[2] ?? String(detail ?? '').replace(/^memory harm: /, '');
 // The pass's own wording (heldText) for each but a harm signal, whose detail the pass logs raw.
 const capWhy = (h) => (h.cause === 'harm' ? `memory: ${harmWords(h.detail)}` : heldText(h));
@@ -4470,7 +4471,7 @@ function heldWords(r, key) {
 }
 // As { kind, text }: `slot` a worker or machine slot alone holds it, `cloud` a cloud session, `files` a
 // collision, `archive` a cloud session the person has to archive first, `config` a row or count of 0.
-function startHold(r, t) {
+export function startHold(r, t) {
   // A fix try that writes to a cloud PR's branch waits, whatever slot is free, until the person archives
   // that PR's session (spawn-loop's archiveWait).
   const session = archiveSession(r, t);
@@ -4496,7 +4497,9 @@ function startHold(r, t) {
   const ahead = localAhead(r, t);
   // Those ahead are named only where they, not the running workers, fill the slots.
   const more = (busy, of) => (ahead && busy < of ? `, ${ahead} ahead` : '');
-  const busy = workersRunning(r), slots = slotsOf(r);
+  const busy = workersRunning(r), { n: slots, yielded } = slotPlan(r);
+  // A batch of higher Batch priority taking the free machine slots first is named, not a full batch.
+  if (busy + ahead >= slots && yielded > 0) return { kind: 'slot', text: `waits for a machine slot (a batch of higher Batch priority takes the free ones first${more(busy, slots)})` };
   if (busy + ahead >= slots) return { kind: 'slot', text: `waits for a worker (${busy} of ${slots} busy${more(busy, slots)})` };
   // Every repo's workers count against the machine cap, so a batch with free slots can still wait. A
   // batch with no passes waits for those first, which readyWhy says.
@@ -4529,11 +4532,17 @@ const borrows = (r) => { try { return borrowSetting(repoConfigValue(r.slug, 'bor
 const othersOf = (r) => remember(['desk-q borrow others', r.slug, r.batch ?? null], () => {
   try { return otherBatches({ self: r.queuePath ?? batchPaths(r.slug, r.batch ?? null).queue }); } catch (e) { return [{ slug: r.slug, error: e.message }]; }
 });
-const slotsOf = (r) => {
-  if (!borrows(r) || r.cap == null) return Math.min(r.workers, capNow(r)?.n ?? Infinity);
+// With borrowing off too, a live batch of higher Batch priority below its own number with ready tickets
+// takes the free machine slots first, as the pass's plan yields them (`yielded`).
+//   -> { n, yielded }
+export const slotPlan = (r) => {
+  const on = borrows(r) && r.cap != null;
+  const machine = machineCap();
   const busy = workersRunning(r);
-  const plan = borrowPlan({ on: true, share: r.workers, cap: r.cap, running: busy, wanted: Infinity, others: othersOf(r), machine: machineCap() });
-  return Math.min(Math.max(r.workers, busy + plan.slots), capNow(r)?.n ?? Infinity);
+  const plan = borrowPlan({ on, share: r.workers, cap: r.cap, running: busy, wanted: Infinity, others: machine == null && !on ? [] : othersOf(r), machine, priority: repoPriority(r.slug), slug: r.slug });
+  const yielded = plan.yielded ?? 0;
+  const n = yielded > 0 ? busy + plan.slots : on ? Math.max(r.workers, busy + plan.slots) : r.workers;
+  return { n: Math.min(n, capNow(r)?.n ?? Infinity), yielded };
 };
 const localAhead = (r, t) => {
   const rows = r.rows ?? [], at = rows.findIndex((x) => x.t === t || x.t.key === t.key);
