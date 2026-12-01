@@ -118,6 +118,30 @@ o = await G.openFlip('job-tokens', { root, repo: 'acme/desk-skills', dryRun: tru
 t('a branch here with commits the open did not make is kept, and nothing made', [o.code, o.lines[0], git(root, 'rev-parse', 'feat/graduate-job-tokens').trim() === mine],
   [1, 'feat/graduate-job-tokens is here with commits the open did not make: push it, or delete it yourself if it is not wanted. Nothing made.', true]);
 git(root, 'branch', '-q', '-f', 'feat/graduate-job-tokens', 'feat/graduate-job-tokens~1');
+// The open's own flip from another day is still its leftover: made again.
+const amend = (path, edit) => {
+  git(root, 'checkout', '-q', 'feat/graduate-job-tokens');
+  writeFileSync(join(root, path), edit(readFileSync(join(root, path), 'utf8')));
+  git(root, 'commit', '-q', '-a', '--amend', '--no-edit');
+  git(root, 'checkout', '-q', 'main');
+  return git(root, 'rev-parse', 'feat/graduate-job-tokens').trim();
+};
+amend('CHANGELOG.md', (s) => s.replace(`- ${DAY} \`job-tokens\``, '- 2026-12-02 `job-tokens`'));
+o = await G.openFlip('job-tokens', { root, repo: 'acme/desk-skills', dryRun: true, day: DAY, record: due, issues: [] });
+t('a flip left by an open on another day is made again', [o.code, o.lines[0]], [0, 'feat/graduate-job-tokens was only here, left by an earlier open: made again']);
+// A hand edit to that one commit, same subject and same two files, is someone's work: kept.
+const good = git(root, 'rev-parse', 'feat/graduate-job-tokens').trim();
+for (const [what, path, edit] of [
+  ['the registry', 'desk/bin/behaviours.mjs', (s) => `${s}// my note\n`],
+  ['the CHANGELOG line', 'CHANGELOG.md', (s) => s.replace('A machine or repo that sets it off keeps it off.', 'Mine.')],
+  ['another CHANGELOG line', 'CHANGELOG.md', (s) => s.replace('- 2026-11-30 first', '- 2026-11-30 first, edited')],
+]) {
+  const edited = amend(path, edit);
+  o = await G.openFlip('job-tokens', { root, repo: 'acme/desk-skills', dryRun: true, day: DAY, record: due, issues: [] });
+  t(`a flip commit with ${what} edited by hand is kept, and nothing made`, [o.code, o.lines[0], git(root, 'rev-parse', 'feat/graduate-job-tokens').trim() === edited],
+    [1, 'feat/graduate-job-tokens is here with commits the open did not make: push it, or delete it yourself if it is not wanted. Nothing made.', true]);
+  git(root, 'branch', '-q', '-f', 'feat/graduate-job-tokens', good);
+}
 // A commit that fails leaves no branch: a pre-commit hook that refuses it, in a checkout of its own.
 const hooked = join(T, 'hooked');
 git(T, 'clone', '-q', origin, hooked);

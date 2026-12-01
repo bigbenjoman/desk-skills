@@ -143,10 +143,12 @@ export async function openFlip(name, { root, repo, base = 'main', dryRun = false
   const local = (() => { try { git(root, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`]); return true; } catch { return false; } })();
   if (local) {
     // Only the open's own leftover goes: one commit past origin/<base>, its flip, touching the registry
-    // and CHANGELOG alone. Anything else on it is someone's work, and stays.
+    // and CHANGELOG alone, holding exactly what the open writes on that commit's parent (on any day).
+    // Anything else on it, a hand edit to that commit included, is someone's work, and stays.
     const ahead = git(root, ['rev-list', `origin/${base}..${branch}`]).trim().split('\n').filter(Boolean);
     const ours = ahead.length === 1 && git(root, ['log', '-1', '--format=%s', ahead[0]]).trim() === prTitle(name)
-      && git(root, ['show', '--name-only', '--format=', ahead[0]]).trim().split('\n').sort().join(' ') === [CHANGELOG_PATH, REGISTRY_PATH].sort().join(' ');
+      && git(root, ['show', '--name-only', '--format=', ahead[0]]).trim().split('\n').sort().join(' ') === [CHANGELOG_PATH, REGISTRY_PATH].sort().join(' ')
+      && await ownFlip(root, ahead[0], name);
     if (!ours) return { code: 1, lines: [`${branch} is here with commits the open did not make: push it, or delete it yourself if it is not wanted. Nothing made.`] };
     git(root, ['branch', '-D', branch]);
     out.push(`${branch} was only here, left by an earlier open: made again`);
@@ -177,6 +179,21 @@ export async function openFlip(name, { root, repo, base = 'main', dryRun = false
   out.push(`pushed ${branch}`);
   out.push(`opened ${createPr(gh, { repo, base, branch, name, body })}`);
   return { code: 0, lines: out };
+}
+
+// Whether commit `sha` holds exactly the flip of `name` the open writes on its parent: the registry flipped
+// and CHANGELOG.md with that one line added, its day the only thing free.
+export async function ownFlip(root, sha, name) {
+  const at = (rev, path) => { try { return git(root, ['show', `${rev}:${path}`]); } catch { return null; } };
+  const reg = at(sha, REGISTRY_PATH), log = at(sha, CHANGELOG_PATH), parentReg = at(`${sha}^`, REGISTRY_PATH);
+  if (reg === null || log === null || parentReg === null) return false;
+  let flipped, row;
+  try { flipped = flipRegistry(parentReg, name); row = (await rowsOf(parentReg)).find((r) => r.name === name); } catch { return false; }
+  if (!row || reg !== flipped) return false;
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const day = log.match(new RegExp(`^- (\\d{4}-\\d{2}-\\d{2}) \`${esc}\`: now on by default`, 'm'))?.[1];
+  if (!day) return false;
+  return log === addChangelog(at(`${sha}^`, CHANGELOG_PATH) ?? '# Changelog\n', changelogLine(row, day));
 }
 
 const createPr = (gh, { repo, base, branch, name, body }) => execFileSync(gh, ['pr', 'create', '--repo', repo, '--base', base, '--head', branch, '--title', prTitle(name), '--label', LABEL, '--body', body],
