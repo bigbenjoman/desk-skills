@@ -155,7 +155,7 @@ const proto = { tasks: { x: { A: { arm: 'constructor', change: true } } } };
 t('an arm named like an object property joins', JSON.stringify(joinScores(proto, 'x,A,4\n').arms.constructor), '{"scores":[{"task":"x","score":4}]}');
 t('a task named like an object property is not in the export', joinScores(proto, 'toString,A,4\n').left_out[0].why, 'task toString is not in the export');
 
-// DS-1226: judge scores each sheet with codex, here a stub on PATH that logs every call it gets.
+// judge scores each sheet with codex, here a stub on PATH that logs every call it gets.
 const stubDir = join(dir, 'stub-bin');
 mkdirSync(stubDir, { recursive: true });
 writeFileSync(join(stubDir, 'codex'), `#!/usr/bin/env node
@@ -223,6 +223,12 @@ mkdirSync(emptyBin, { recursive: true });
 r = spawnSync(process.execPath, [SCRIPT, 'judge', '--tasks', judged.set, '--dest', missing], { cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: emptyBin } });
 t('DS-1226 AC3 codex not installed exits non-zero, naming it', r.status === 3 && /codex is not installed/.test(r.stderr), true);
 t('DS-1226 AC3 and writes no scores', readFileSync(join(missing, 'scores.csv'), 'utf8') === missBefore && !existsSync(join(missing, 'judge.json')), true);
+const malformed = exportTo('malformed');
+const badCsv = readFileSync(join(malformed, 'scores.csv'), 'utf8').replace(/\n(j1,[A-Z]),\n/, '\n$1,,stray\n');
+writeFileSync(join(malformed, 'scores.csv'), badCsv);
+r = judgeRun('malformed', {});
+t('DS-1226 a scores.csv line that is not task,letter,score is refused before any codex call', [r.status, /line \d+ of .*scores\.csv is not task,letter,score/.test(r.stderr), r.calls.length].join(), '2,true,0');
+t('DS-1226 and the file is left as it was, never repaired', readFileSync(join(malformed, 'scores.csv'), 'utf8') === badCsv && badCsv.includes(',,stray') && !existsSync(join(malformed, 'judge.json')), true);
 
 t('DS-1226 parseReply takes a fenced reply with a header', JSON.stringify([...parseReply('```\ntask,letter,score\nx,A,4\nx,B, 2\n```', 'x', ['A', 'B'])]), '[["A","4"],["B","2"]]');
 t('DS-1226 parseReply refuses a missing letter', parseReply('x,A,4\n', 'x', ['A', 'B']), null);

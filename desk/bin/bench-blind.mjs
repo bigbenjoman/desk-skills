@@ -30,7 +30,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readTasks } from './skill-eval.mjs';
-import { codexExec, execArgs } from './codex-exec.mjs';
+import { readOnlyCall } from './codex-exec.mjs';
 
 const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)));
 const USAGE = 'usage: bench-blind.mjs export|judge|join --tasks <file.json> [--out <dir>] [--dest <dir>] [--rubric <file>]';
@@ -168,27 +168,19 @@ export function codexVersion(env = process.env) {
   return v;
 }
 
-// One read-only codex session in `cd`, a folder made for it. -> codexExec's result
-async function codexCall(prompt, cd, timeout, env) {
-  const last = join(cd, '..', `${randomInt(1e9)}.last.txt`);
-  return codexExec({ args: execArgs({ sandbox: 'read-only', cd, last, prompt }), last, env, timeout });
-}
-
-// A fresh, empty folder for one session, removed afterwards: holding only what `files` gives it, it
-// gives codex nothing to read but those, and never key.json.
-async function inFreshFolder(files, fn) {
-  const root = mkdtempSync(join(tmpdir(), 'bench-judge-'));
-  const cd = join(root, 'sheet');
-  mkdirSync(cd);
+// One read-only codex session in a fresh, empty folder, removed afterwards: holding only what `files`
+// gives it, it gives codex nothing to read but those, and never key.json. -> readOnlyCall's result
+async function freshSession(files, prompt, timeout, env) {
+  const cd = mkdtempSync(join(tmpdir(), 'bench-judge-'));
   try {
     for (const [name, text] of Object.entries(files)) writeFileSync(join(cd, name), text);
-    return await fn(cd);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+    return await readOnlyCall({ prompt, cd, env, timeout });
+  } finally { rmSync(cd, { recursive: true, force: true }); }
 }
 
 // codex answers a real call: signed in, with usage left. Throws CodexMissing.
 export async function codexProbe(env = process.env) {
-  const r = await inFreshFolder({}, (cd) => codexCall(PROBE_PROMPT, cd, PROBE_TIMEOUT_S, env));
+  const r = await freshSession({}, PROBE_PROMPT, PROBE_TIMEOUT_S, env);
   if (r.code === 0 && r.message.includes('CODEX_OK')) return;
   const why = r.error ? `it did not start: ${r.error}` : r.timedOut ? `it timed out after ${PROBE_TIMEOUT_S}s` : `it ${r.code ? `exited ${r.code}` : 'did not answer CODEX_OK'}: ${lastLine(r.tail)}`;
   throw new CodexMissing(`codex is not signed in, or its seat has no usage left: a test call failed (${why}), so no sheet was scored`);
@@ -218,10 +210,16 @@ export function parseReply(text, task, letters) {
   return got.size === want.size ? got : null;
 }
 
-// scores.csv's rows, each [task, letter, score], in order, its header dropped.
-function csvRows(csv) {
-  return csv.split(/\r?\n/).filter((l, n) => l.trim() && !(n === 0 && /^\s*task\s*,/i.test(l)))
-    .map((l) => { const [task = '', letter = '', score = ''] = l.split(',').map((x) => x.trim()); return [task, letter, score]; });
+// scores.csv's rows, in order, its header and blank lines dropped: [{ n, task, letter, score, ok }],
+// `n` the line number and `ok` false for a line that is not task,letter,score.
+function scoreRows(csv) {
+  const rows = [];
+  for (const [i, line] of csv.split(/\r?\n/).entries()) {
+    if (!line.trim() || (i === 0 && /^\s*task\s*,/i.test(line))) continue;
+    const [task, letter, score, ...extra] = line.split(',').map((x) => x.trim());
+    rows.push({ n: i + 1, task, letter, score, ok: letter != null && !extra.length });
+  }
+  return rows;
 }
 
 // Scores every sheet with codex, one fresh session each, and writes scores.csv and judge.json.
@@ -230,7 +228,10 @@ export async function judgeBlind(o, { env = process.env, say = () => {}, timeout
   const csvFile = join(o.dest, 'scores.csv');
   let csv;
   try { csv = readFileSync(csvFile, 'utf8'); } catch (e) { throw new Error(`cannot read the scores ${csvFile}: ${e.message}. Run bench-blind.mjs export first`); }
-  const rows = csvRows(csv);
+  const parsed = scoreRows(csv);
+  const bad = parsed.find((r) => !r.ok);
+  if (bad) throw new Error(`line ${bad.n} of ${csvFile} is not task,letter,score, so no sheet was scored: fix it or export again`);
+  const rows = parsed.map((r) => [r.task, r.letter]);
   const order = [...new Set(rows.map(([task]) => task))];
   const sheets = new Map(order.map((task) => {
     const file = join(o.dest, 'sheets', `${task}.md`);
@@ -244,7 +245,7 @@ export async function judgeBlind(o, { env = process.env, say = () => {}, timeout
     const letters = rows.filter(([t]) => t === task).map(([, l]) => l);
     let why = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
-      const r = await inFreshFolder({ [SHEET_FILE]: sheets.get(task) }, (cd) => codexCall(judgePrompt(task, letters), cd, timeout, env));
+      const r = await freshSession({ [SHEET_FILE]: sheets.get(task) }, judgePrompt(task, letters), timeout, env);
       const got = r.code === 0 ? parseReply(r.message, task, letters) : null;
       if (got) { for (const [l, s] of got) scores.set(`${task},${l}`, s); why = null; break; }
       why = r.error ? `codex did not start: ${r.error}` : r.timedOut ? `codex timed out after ${timeout}s` : r.code ? `codex exited ${r.code}: ${lastLine(r.tail)}`
@@ -264,10 +265,8 @@ export function joinScores(key, csv) {
   const given = new Map();
   const problems = new Map();
   const note = (task, why) => problems.set(task, [...(problems.get(task) ?? []), why]);
-  for (const [n, line] of csv.split(/\r?\n/).entries()) {
-    if (!line.trim() || (n === 0 && /^\s*task\s*,/i.test(line))) continue;
-    const [task, letter, score, ...extra] = line.split(',').map((x) => x.trim());
-    if (letter == null || extra.length) { note(task || `line ${n + 1}`, `line ${n + 1} is not task,letter,score`); continue; }
+  for (const { n, task, letter, score, ok } of scoreRows(csv)) {
+    if (!ok) { note(task || `line ${n}`, `line ${n} is not task,letter,score`); continue; }
     const sheetKey = Object.hasOwn(key.tasks, task) ? key.tasks[task] : null;
     if (!sheetKey) { note(task, `task ${task} is not in the export`); continue; }
     if (!(Object.hasOwn(sheetKey, letter) && sheetKey[letter].change)) { note(task, `letter ${letter} has no change to score`); continue; }
