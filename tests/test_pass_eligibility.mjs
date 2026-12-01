@@ -526,8 +526,10 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
     expediteLine(one.expedite, { started: false, share: 2, cap: 3, why: 'its worktree is in use (x)' }).line,
     'X: expedited, its extra slot was kept for it but it did not start this pass (its worktree is in use (x)); no other ticket took the slot, and the next pass tries again');
   // A live base conflict fix holds one of the batch's own number, so it counts toward a full batch.
+  // decideSlots counts ticket workers only; ticketSlotsOf then takes the live fix's slot.
   const baseFix = full({ running: 1, ownBaseFix: 1 });
-  t('DS-208 AC4 a live base conflict fix fills the batch\'s own number with the running ticket', j([baseFix.slots, baseFix.expedite]), j([1, { key: 'X', extra: true, why: null }]));
+  const live = ticketSlotsOf(slotsSnap(e, { running: 1, ownBaseFix: 1, expedite: { key: 'X', paced: false } }), baseFix.slots, { baseFixLive: true, baseFixOn: true, plainSlots: baseFix.plainSlots });
+  t('DS-208 AC4 a live base conflict fix fills the batch\'s own number with the running ticket', j([baseFix.expedite, live.slots, live.plain]), j([{ key: 'X', extra: true, why: null }, 1, 0]));
   // A base fix the sync ended this pass frees an own slot: no extra one, so every ticket may take it.
   const before = full({ running: 1, ownBaseFix: 1, cap: 5 });
   const ended = ticketSlotsOf(slotsSnap(e, { running: 1, ownBaseFix: 1, cap: 5, expedite: { key: 'X', paced: false } }), before.slots, { baseFixLive: false, baseFixOn: false, plainSlots: before.plainSlots });
