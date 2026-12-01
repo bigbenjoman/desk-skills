@@ -48,7 +48,19 @@ const cause = (p) => parkCauseOf(typeof p === 'string' ? { question: p } : p).ca
   t('a product question about who is not allowed is a product decision', cause({ question: 'Should guests who are not allowed to edit see the Edit button?', class: 'missing decision' }), 'product decision');
   t('a could-question naming the login page is a product decision', cause({ question: 'Could the login page show the API key?', class: 'missing decision' }), 'product decision');
   t('a refusal of the worker\'s own, asked as a question, is a human capability', cause({ question: 'Pushing is denied to me here: can you push it?', class: 'missing decision' }), HUMAN_CAPABILITY);
-  t('a refusal in a park not classed a decision is a human capability', cause({ question: 'the push was refused by the branch rule', class: 'unclassified' }), HUMAN_CAPABILITY);
+  // Through newPark, which gives the class parkClass does: a missing decision for any refusal and any question ending in ?.
+  const made = (q) => { const p = newPark(q, D(30, 9)); return [p.class, p.cause, p.lacks ?? null]; };
+  t('an impersonal refusal, as newPark classes it, is a human capability', j(made('the push was refused by the branch rule')), j(['missing decision', HUMAN_CAPABILITY, null]));
+  t('a worker row not granted, as newPark classes it, is a human capability naming the row', j(made('worker-dependency-install is not granted')), j(['missing decision', HUMAN_CAPABILITY, '§3 worker-dependency-install']));
+  t('a worker row read (no) is a human capability naming the row', j(made('worker-local-services (no): postgres cannot start')), j(['unclassified', HUMAN_CAPABILITY, '§3 worker-local-services']));
+  t('the SV-4017 park is a human capability naming its row', made('K-10 needs two new Merl dependencies and worker-dependency-install is not granted. Please run `bun add --cwd apps/merl @aws-sdk/client-s3` and requeue.')[1], HUMAN_CAPABILITY);
+  t('a worker row not granted, asked as allow-or-skip, is a human capability', j(made('Stage 5 needs worker-screenshots, which is not granted. Allow it, or skip the screenshots? Not reached: Stage 7 PR.')), j(['missing decision', HUMAN_CAPABILITY, '§3 worker-screenshots']));
+  t('a sign-in lacked, asked with ?, is a human capability', j(made('gh is not logged in: can you run gh auth login?')), j(['missing decision', HUMAN_CAPABILITY, 'sign-in']));
+  t('a secret missing, asked with ?, is a human capability', j(made('the STRIPE api key is missing: can you add it?')), j(['missing decision', HUMAN_CAPABILITY, 'secrets']));
+  t('remember-me on the login page is a product decision', j(made('Keep remember-me on the login page?')), j(['missing decision', 'product decision', null]));
+  t('a login page question naming here is a product decision', j(made('Keep the login link here on the header?')), j(['missing decision', 'product decision', null]));
+  t('a bare I in a product question is no worker speaking', cause({ question: 'Can I see the API key on the login page?', class: 'missing decision' }), 'product decision');
+  t('a word the worker uses of itself is a human capability', cause({ question: 'I need a sign-in to the staging admin: can you add one?', class: 'missing decision' }), HUMAN_CAPABILITY);
   t('the bare word permission is no refusal', cause('the page shows a permission badge'), 'other');
   t('anything else is other', cause('the worker ended without a marker'), 'other');
   t('an empty park is other', cause({}), 'other');
