@@ -246,7 +246,6 @@ describe('the route', () => {
     act(() => { fireEvent.keyDown(window, { key: ',', metaKey: true }); });
     expect(await screen.findByRole('navigation', { name: 'Settings' })).toBeTruthy();
     expect(document.querySelector('[data-page-title]').textContent).toBe('Settings');
-    // DS-1007 AC4: ⌘1 opens the Inbox from Settings too.
     act(() => { fireEvent.keyDown(window, { key: '1', metaKey: true }); });
     expect(document.querySelector('[data-page-title]').textContent).toBe('Inbox');
   });
