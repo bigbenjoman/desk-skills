@@ -310,6 +310,7 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   t('DS-1057 AC1 AC2 the base no longer waits on it: the sync runs and a new try starts', j([state(moved).baseFixLive, types(moved).includes('sync'), state(moved).baseFix?.fix.try]), j([false, true, 1]));
   t('DS-1057 AC2 the report says it ended, spending no try, and that a new try starts', j([lines(moved)[0].endsWith('; it spends no try'), lines(moved).some((l) => l.includes('Conflict fix try 1 of 2 starts this pass'))]), '[true,true]');
   t('no usage hold or stop is raised for it', j(['usage-hold', 'usage-stop'].map((x) => types(moved).includes(x))), '[false,false]');
+  t('DS-1127 a try that ends for any other reason carries no limit to note', j(fin.find((a) => a.type === 'end-try')?.left ?? null), 'null');
   // On the repo's own login it still waits for its limit, holding the batch as before.
   const own = sync(snap({ base_fix: running }, { repoLogin: { dir: '/login-4', name: 'login-4' } }), { ...exitedLog, ...onL4 });
   t('DS-1057 AC4 one gone at a limit with no other login free waits for it', j([types(own).includes('end-try'), state(own).baseFixLive, types(own).includes('usage-stop')]), '[false,true,true]');
@@ -322,6 +323,7 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
     const rv = sync(snap({ base_fix: prTry }, { repoLogin: { dir: '/login-3', name: 'login-3' } }), { ...exitedLog, ...onL4, 'end-try': { ...prTry, tries: [{ ...prTry.tries[0], outcome: 'x', usage_moved: true }], running: null, port: null } });
     const rvEnd = rv.find((a) => a.type === 'end-try');
     t(`DS-1127 AC3 a ${kind} try gone at a limit on a login new work moved off has its try ended, spending none`, j([rvEnd?.extra, state(rv).baseFixLive, lines(rv).some((l) => l.endsWith('; it spends no try'))]), j([{ usage_moved: true }, false, true]));
+    t(`DS-1127 AC1 the ended ${kind} try carries its known reset for the login it left, for the pass to note`, j([rvEnd?.left?.login?.name, rvEnd?.left?.limit?.resetsAt]), j(['login-4', Math.floor(NOW / 1000) + 4 * 86400]));
     // On the repo's own login it waits, and with no fallback taking new work no other login does.
     const rvOwn = sync(snap({ base_fix: prTry }, { repoLogin: { dir: '/login-4', name: 'login-4' } }), { ...exitedLog, ...onL4 });
     t(`DS-1127 AC6 a ${kind} try on the repo's own login waits for its limit`, j([types(rvOwn).includes('end-try'), state(rvOwn).baseFixLive, lines(rvOwn).some((l) => l.includes(', and no other login takes new work'))]), '[false,true,true]');

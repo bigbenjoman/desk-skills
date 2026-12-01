@@ -194,7 +194,9 @@ export function* decideBaseSync(s) {
       const trying = bf.tries?.[bf.tries.length - 1];
       const landed = mergeTry(trying) && trying?.source ? (yield { type: 'landed', sha: trying.source }) === true : false;
       const extra = { ...(lockWait ? { lock_wait: true } : movedOff ? { usage_moved: true } : {}), ...(landed ? { landed: true } : {}) };
-      bf = yield { type: 'end-try', outcome, path: wt.ok ? wt.path : null, extra };
+      // A try moved off its login carries the limit it was paused at, which the pass notes for that login
+      // (usage-probe.mjs noteLimit), as for a ticket's worker moved off it.
+      bf = yield { type: 'end-try', outcome, path: wt.ok ? wt.path : null, extra, ...(movedOff ? { left: { login: from, limit: atLimit } } : {}) };
       const ended = bf.tries[bf.tries.length - 1];
       yield baseLine(`base ${tryWhat(ended)}: try ${tryNo(bf)} of ${tryOf(tryNo(bf))} on ${BASE} ${outcome}${pid ? ` (session still live, stopped pid ${pid})` : ''}${keptNote(ended)}${lockWait ? '; it waited only on the busy test lock, so it spends no try' : movedOff ? '; it spends no try' : ''}${landed ? `; its push landed on ${BASE}, so the next conflict starts its tries afresh` : ''}`);
     } else {
