@@ -37,7 +37,7 @@
 // §4 Check builds check (ctx.build), it goes the draft's way instead (buildStep): built once nothing a
 // worker fixes is red or no try is left, synced by a fix worker when its build failed behind the base.
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { evaluateGate, stateFailing, approvalFiles, staleVerdict, stepFailed, latestPerCheck, externalPassed, loginIn, PENDING_LIMIT_MS, FAILED } from './gate.mjs';
 import { baseSplit, runnerOrResource } from './failure-class.mjs';
@@ -778,7 +778,7 @@ export function fixCall(t, s, ctx) {
       waiting = true;
     }
     base = againstBase(t, s.head, mine, notMine, ctx);
-    if (base?.held) return waiting ? null : base.held;
+    if (base?.held) return waiting ? settling(s.head) : base.held;
     fix = checksFix(base?.mine ?? mine, notMine, ctx.repo, base);
     if (base) split = { mine: base.mine, notMine: base.notMine, record: base.record };
   }
@@ -790,14 +790,18 @@ export function fixCall(t, s, ctx) {
   if (budget && budgetWhy) {
     // Its diagnosis try, like the fixed cap's below, waits for the checks and reruns to settle.
     const c = budgetStuck(done, split.mine, split.notMine, ctx, s.checks, base, budgetWhy, { pr: s.pr, head: s.head });
-    return waiting && c.call !== 'stuck' ? null : withBuilds(c);
+    return waiting && c.call !== 'stuck' ? settling(s.head) : withBuilds(c);
   }
   if (!budget && spent(done, fixedAt(done, s.head))) {
     const c = spentOnRed(done, { pr: s.pr, head: s.head }, split.mine, split.notMine, ctx, s.checks, base);
-    return waiting && c.call !== 'stuck' ? null : withBuilds(c);
+    return waiting && c.call !== 'stuck' ? settling(s.head) : withBuilds(c);
   }
   return withBuilds(withRecord(budget ? budgetTry(nextTry(done, s.pr, s.head, fix), done, failingNow) : nextTry(done, s.pr, s.head, fix), split.record));
 }
+// A ready PR whose fix tries are spent waits, while its checks run or a rerun is due, for what comes
+// after them (the extra try, the diagnosis try, a hold): an explicit wait, not null, so the pass does not
+// read it as nothing on the checks path and send the review route's diagnosis try before CI settles.
+const settling = (head) => ({ call: 'wait', why: `its fix tries at ${String(head).slice(0, 7)} are spent and its checks are still running or due a re-run, so what comes next waits for them to settle` });
 // A platform outage: one check red on OUTAGE_PRS or more open PRs (ready or draft) with a completed run,
 // every one of them with the same error line once normalised (outageLine), is taken for its deploy or
 // preview platform failing (blocked, "retry later", a queue timing out), not for each PR's code. A line
@@ -1478,7 +1482,16 @@ function verifyReads(root) {
   if (!cfg || !existsSync(cfg)) throw new Error('no repo config to read the env files from');
   const v = configValues('env-files');
   const rels = v && !isNone(v) ? envFileRels(v) : [];
-  return { creds: credsDir(), envFiles: [...new Set([root, repoRoot()])].flatMap((d) => rels.map((rel) => join(d, rel))) };
+  return { creds: credsDir(), envFiles: [...new Set([topLevel(root), repoRoot()])].flatMap((d) => rels.map((rel) => join(d, rel))) };
+}
+// The worktree's top level above `dir`: the nearest directory holding `.git` (a worktree's is a file),
+// so a §4 Env files path is anchored where it is configured, whatever subdirectory --verify runs from.
+// `dir` itself where none is found.
+export function topLevel(dir) {
+  for (let d = dir; ; d = dirname(d)) {
+    if (existsSync(join(d, '.git'))) return d;
+    if (dirname(d) === d) return dir;
+  }
 }
 // A target's saved checks, settled in the worktree `cwd` before any model review: a finding whose check
 // passes is closed, one whose check fails is still open and proved so (`failing`), and a semantic one

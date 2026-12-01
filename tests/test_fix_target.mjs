@@ -147,6 +147,15 @@ writeFileSync(join(repo, 'c.ts'), 'ok\n');
 writeFileSync(join(repo, 'target.json'), JSON.stringify({ findings: [{ sev: 'P1', text: 'x:1', check: { file: 'config/app.secrets', absent: 'abc' } }, { sev: 'P1', text: 'y:1', check: { file: 'c.ts', absent: 'leak' } }] }));
 const c4 = verifyIn(repo, 'target.json');
 t('DS-1133 a worker with no sidecar still runs --verify, refusing its configured env file from config', (() => { try { const v = JSON.parse(c4.stdout); return `${v.semantic.map((f) => f.text)} ${v.closed.map((f) => f.text)}`; } catch { return `unreadable: ${c4.status} ${c4.stdout} ${c4.stderr}`; } })(), 'x:1 y:1');
+// Run from a subdirectory of a linked worktree, the configured env file is still found at its path from
+// the worktree's top level, not from the cwd, so it is refused there too.
+const wt = join(scratch('fix-target-wt-'), 'wt');
+git('worktree', 'add', '-q', wt);
+mkdirSync(join(wt, 'config'), { recursive: true });
+writeFileSync(join(wt, 'config', 'app.secrets'), 'KEY=abc');
+writeFileSync(join(wt, 'config', 'sub-target.json'), JSON.stringify({ findings: [{ sev: 'P1', text: 'x:1', check: { file: 'app.secrets', absent: 'abc' } }] }));
+const c5 = verifyIn(join(wt, 'config'), 'sub-target.json');
+t('DS-1133 --verify from a worktree subdirectory still refuses its configured env file', (() => { try { const v = JSON.parse(c5.stdout); return `${v.semantic.map((f) => f.text)} ${v.failing.length}`; } catch { return `unreadable: ${c5.status} ${c5.stdout} ${c5.stderr}`; } })(), 'x:1 0');
 const side = join(outside, 'w.json');
 writeFileSync(join(outside, 'w.wrappers.json'), JSON.stringify({ dirs: [dir], creds: null, envFiles: [join(dir, 'secrets.local')] }));
 writeFileSync(join(dir, 'env-target.json'), JSON.stringify({ findings: [{ sev: 'P1', text: 'x:1', check: { file: 'secrets.local', absent: 'abc' } }] }));

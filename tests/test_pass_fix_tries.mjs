@@ -743,5 +743,24 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1919 AC2 the step starts no process and writes nothing itself', j(withNoIo(() => types(refunds([[spent(), redPr()]], [BASE]))).calls), '[]');
 }
 
+// DS-1133: a ready PR whose review fix tries are spent, red with checks still running or a rerun due,
+// and an unclean review at its head: the diagnosis try waits for CI to settle on the checks path, and the
+// review route does not send it first.
+{
+  const item = [{ sev: 'P1', text: 'src/a.ts:12 the loop never ends' }];
+  const tried = [{ try: 1, head: 'b'.repeat(40), kind: 'review', findings: item }, { try: 2, head: 'c'.repeat(40), kind: 'review', findings: item }];
+  const fb = { head: HEAD, left: [], decision: null, review: { id: 'R1', verdict: { p0: '0', p1: '1' }, body: '### P1 (1)\n- src/a.ts:12 the loop never ends' }, payload: {} };
+  const running = pr([ok('tests'), red('Backend tests', '901'), { name: 'e2e', status: 'in_progress', conclusion: null }]);
+  const settles = (as) => j([applied(as).length, lines(as).some((l) => l.includes('waits for them to settle'))]);
+  // The budget's tries spent: six review tries with no progress.
+  const six = [1, 2, 3, 4, 5, 6].map((n) => ({ try: n, head: String(n).repeat(40), kind: 'review', findings: item }));
+  for (const [label, o] of [['the fixed cap', {}], ['the progress budget', { levers: { set: ['progress-budget'] }, fix_tries: six }]]) {
+    t(`DS-1133 ${label}: checks still running, no diagnosis try from the review route`, settles(drive(snap([[tk({ fix_tries: tried, ...o }), running]]), { feedback: fb })), j([0, true]));
+    t(`DS-1133 ${label}: a rerun due, no diagnosis try from the review route`, settles(drive(snap([[tk({ fix_tries: tried, ...o }), redPr()]]), { feedback: fb, reads: () => reads({ ctx: { reruns: () => 1 } }) })), j([0, true]));
+    const settled = applied(drive(snap([[tk({ fix_tries: tried, ...o }), redPr()]]), { feedback: fb }))[0]?.call;
+    t(`DS-1133 ${label}: once CI settles, the diagnosis try goes`, `${settled?.call} ${settled?.fix?.kind}`, 'requeue diagnosis');
+  }
+}
+
 if (fails) { console.log(`${fails} failure(s)`); process.exit(1); }
 console.log('all passed');
