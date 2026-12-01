@@ -3,7 +3,7 @@
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideFixTries, decideOutage, decideRefunds, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { reviewerGated, fixTryQuote } from '../desk/bin/pass/shared.mjs';
-import { adoptedCall, parseOperatorChecks, confirmMergeable, outageRerunsMax, hostFull, frozenLine, hostSpells, baseSpells, withFinish, heldSpell, captureTry, reviewTry, renamesFix, feedbackFix } from '../desk/bin/fix-tries.mjs';
+import { adoptedCall, parseOperatorChecks, confirmMergeable, outageRerunsMax, hostFull, frozenLine, hostSpells, baseSpells, withFinish, heldSpell, captureTry, reviewTry, renamesFix, feedbackFix, diffHunks, addressedThreads, answerable, answeredOpen, ANSWER_LEAD } from '../desk/bin/fix-tries.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -30,7 +30,7 @@ const reads = (o = {}) => ({ ctx: ctx(o.ctx), baseMerge: () => false, moves: () 
 
 // The runner with stub handlers: each read answers from `answers` (a value, or a function of the
 // action), else from what a quiet pass reads.
-const READS = { 'conflict-files': ['src/a.ts'], 'note-conflict': null, 'human-seen': false, reads: () => reads(), feedback: null, 'settle-worked': [], 'check-build': null };
+const READS = { 'conflict-files': ['src/a.ts'], 'note-conflict': null, 'human-seen': false, reads: () => reads(), feedback: null, 'settle-worked': [], 'fix-commits': [], 'answer-addressed': [], 'check-build': null };
 const WRITES = ['set', 'report', 'out', 'gate-hold', 'apply', 'external-seen', 'external-wait'];
 function drive(s, answers = {}) {
   const handlers = Object.fromEntries([...Object.keys(READS), ...WRITES].map((type) => [type, (a) => {
@@ -747,6 +747,54 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const dry = refunds([[spent(), redPr()]], [BASE], { dry: true });
   t('issue-1919 AC2 a dry run writes nothing and says it would', j([types(dry).includes('refund'), lines(dry)[0].startsWith('fix tries: (dry run) would give back fix try 1 of 2')]), j([false, true]));
   t('issue-1919 AC2 the step starts no process and writes nothing itself', j(withNoIo(() => types(refunds([[spent(), redPr()]], [BASE]))).calls), '[]');
+}
+
+// A fix try whose commit changes the line an open review thread is on answers that thread, and
+// the PR then waits on that reviewer's re-review at the head rather than reading STUCK on it.
+{
+  const OLD = 'b'.repeat(40), FIX = 'f'.repeat(40);
+  const SHOW = 'diff --git a/src/PlanLine.tsx b/src/PlanLine.tsx\n--- a/src/PlanLine.tsx\n+++ b/src/PlanLine.tsx\n@@ -42 +42,2 @@ export function PlanLine\n-  {plan.freeUntil && <Free/>}\n+  {inTrial(plan) && plan.freeUntil && <Free/>}\n+  {/* gated */}\ndiff --git a/src/PlanLine.spec.tsx b/src/PlanLine.spec.tsx\nnew file mode 100644\n--- /dev/null\n+++ b/src/PlanLine.spec.tsx\n@@ -0,0 +1,3 @@\n+a\n+b\n+c\n';
+  const hunks = diffHunks(SHOW);
+  t('DS-1210 diffHunks reads each file\'s hunks, old and new side', j(hunks), j({ 'src/PlanLine.tsx': [{ old: [42, 42], now: [42, 43] }], 'src/PlanLine.spec.tsx': [{ old: [0, 0], now: [1, 3] }] }));
+  const commits = [{ commit: FIX, subject: 'fix(plan): SV-4644 gate "Free until" on inTrial(plan)', files: hunks }];
+  const thread = (o = {}) => ({ id: 'PRRT_9', path: 'src/PlanLine.tsx', line: 42, first: '**P0** "Free until" shows outside a trial', by: 'agent-pullbot', text: 'src/PlanLine.tsx:42 "**P0** \\"Free until\\" shows outside a trial"', last: { login: 'agent-pullbot', at: '2026-12-01T09:00:00Z', first: '**P0** "Free until" shows outside a trial' }, ...o });
+  t('DS-1210 a thread on a line the commit changed is addressed, by that commit', j(addressedThreads([thread()], commits).map((x) => [x.id, x.commit === FIX])), j([['PRRT_9', true]]));
+  t('DS-1210 one on another line of the file is not', addressedThreads([thread({ line: 80 })], commits).length, 0);
+  t('DS-1210 a thread a review opened on the fix commit, or at the head, is not answered by it', [addressedThreads([thread({ on: FIX })], commits, HEAD).length, addressedThreads([thread({ on: HEAD })], commits, HEAD).length, addressedThreads([thread({ on: OLD })], commits, HEAD).length].join(), '0,0,1');
+  t('DS-1210 nor one on a file the commit left alone, nor a PR-level thread', addressedThreads([thread({ path: 'src/other.ts' }), thread({ path: '', line: null })], commits).length, 0);
+  // Fix try 2 of 2 (a review fix) finished and pushed FIX past its head OLD: no tries left.
+  const tries = [{ try: 1, of: 2, head: 'c'.repeat(40), kind: 'review', finished: true }, { try: 2, of: 2, head: OLD, kind: 'review', finished: true, what: 'review not clean' }];
+  const spentTk = (o = {}) => tk({ state: 'done', fix_tries: tries, fix: { ...tries[1], ...o }, stuck: { pr: 697, why: 'review feedback still open after 2 fix tries' } });
+  t('DS-1210 a finished review try that moved the head is read for threads its commit addressed', answerable(spentTk(), HEAD), true);
+  t('DS-1210 not a feedback try (the pass settles its threads already), nor one at its own head, nor one read already', [answerable(spentTk({ kind: 'feedback' }), HEAD), answerable(spentTk(), OLD), answerable(spentTk({ answer_done: true }), HEAD)].join(), 'false,false,false');
+  const fb = (left) => ({ decision: 'NONE', head: HEAD, verdict: null, review: null, resolve: [], left, payload: null });
+  const replied = (a) => a.threads.map((x) => ({ id: x.id, commit: x.commit, at: '2026-12-01T10:00:00Z' }));
+  // AC3: the fixture — the try's commit plus a thread on the same file and line.
+  const as = drive(snap([[spentTk(), pr([ok('tests')])]], { prReply: 'ask' }), { feedback: fb([thread()]), 'fix-commits': commits, 'answer-addressed': replied });
+  const ans = as.find((a) => a.type === 'answer-addressed');
+  t('DS-1210 AC1/AC3 the thread on the commit\'s line is replied on', j(ans?.threads.map((x) => x.id)), j(['PRRT_9']));
+  t('DS-1210 AC1 the reply names the commit and what changed', ans?.threads[0].body, `${ANSWER_LEAD} 2 of 2: commit ${FIX.slice(0, 12)} ("fix(plan): SV-4644 gate "Free until" on inTrial(plan)") changes src/PlanLine.tsx:42, the line this thread is on. Left open for agent-pullbot to re-review at the PR's head and resolve.`);
+  t('DS-1210 AC1 under §3 pr-reply other than yes it is replied on, not resolved', ans?.resolve, false);
+  t('DS-1210 AC1 the commits read are those since the try\'s head', j(as.filter((a) => a.type === 'fix-commits').map((a) => [a.from === OLD, a.to === HEAD])), j([[true, true]]));
+  t('DS-1210 AC3 no STUCK reason: nothing goes to the person, and the old stuck record is cleared', j([applied(as).length, as.some((a) => a.type === 'set' && a.fields?.includes('stuck=null'))]), j([0, true]));
+  t('DS-1210 AC2 it waits on that reviewer\'s re-review at the head', lines(as).some((l) => /PR #697 \(T-1\) is out of draft: its open thread .* was answered by fix try 2's commit, so it waits on agent-pullbot's re-review at a{12}$/.test(l)), true);
+  const yesAs = drive(snap([[spentTk(), pr([ok('tests')])]], { prReply: 'yes' }), { feedback: fb([thread()]), 'fix-commits': commits, 'answer-addressed': replied });
+  const ansYes = yesAs.find((a) => a.type === 'answer-addressed');
+  t('DS-1210 AC1 under §3 pr-reply yes the pass resolves it too', [ansYes?.resolve, ansYes?.threads[0].body.endsWith('Resolved; reopen this thread if it still stands.')].join(), 'true,true');
+  // A later pass: the thread is still open with the reply newest, so it still waits, and the commits are not read again.
+  const later = spentTk({ answered: [{ id: 'PRRT_9', commit: FIX, at: '2026-12-01T10:00:00Z' }], answer_done: true });
+  const mine = { login: 'me', at: '2026-12-01T10:00:01Z', first: `${ANSWER_LEAD} 2 of 2: commit ${FIX.slice(0, 12)}` };
+  const again = drive(snap([[later, pr([ok('tests')])]]), { feedback: fb([thread({ last: mine })]) });
+  t('DS-1210 AC2 on a later pass it still waits, with no try, no stuck reason and no second reply', j([applied(again).length, again.filter((a) => ['fix-commits', 'answer-addressed'].includes(a.type)).length, lines(again).some((l) => /waits on agent-pullbot's re-review/.test(l))]), j([0, 0, true]));
+  // The reviewer answers the reply: the thread is theirs again, and with no tries left it is the person's.
+  const back = drive(snap([[later, pr([ok('tests')])]]), { feedback: fb([thread({ last: { login: 'agent-pullbot', at: '2026-12-01T11:00:00Z', first: 'Still shows for a lapsed plan' } })]) });
+  t('DS-1210 a reviewer\'s reply after the answer puts the thread back on its usual route', applied(back)[0]?.call.call, 'stuck');
+  t('DS-1210 answeredOpen keeps a thread with nothing newer than the reply', answeredOpen(later, [thread()]).length, 1);
+  // Control: a commit that changed another line answers nothing, and the PR reads stuck as before.
+  const fresh = drive(snap([[spentTk(), pr([ok('tests')])]]), { feedback: fb([thread({ on: HEAD })]), 'fix-commits': commits, 'answer-addressed': replied });
+  t('DS-1210 a thread raised on the fix at its head gets no reply and goes its usual way', j([fresh.find((a) => a.type === 'answer-addressed')?.threads.length, applied(fresh)[0]?.call.call]), j([0, 'stuck']));
+  const other = drive(snap([[spentTk(), pr([ok('tests')])]]), { feedback: fb([thread({ line: 80 })]), 'fix-commits': commits, 'answer-addressed': replied });
+  t('DS-1210 a thread the commit did not touch gets no reply and stays the person\'s', j([other.find((a) => a.type === 'answer-addressed')?.threads.length, applied(other)[0]?.call.call]), j([0, 'stuck']));
 }
 
 // issue-1945: an adopted PR's review finding. Adopted with its ticket (--filed), a P2 at its head goes to a
