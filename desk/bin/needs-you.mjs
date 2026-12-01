@@ -297,6 +297,7 @@ import {
   busyPark,
   capital,
   checkoutOf,
+  conflictRecord,
   gateHeldAt,
   ghRepoOf,
   heldAsks,
@@ -358,6 +359,7 @@ import {
   reviewGaps as reviewGapLines,
   reviewGapsHeld,
   stuckFindings,
+  treeConflicting,
   verdictReviewAt,
 } from './fix-tries.mjs';
 import {
@@ -448,6 +450,7 @@ import { evidenceHold } from './preview-db.mjs';
 import { promotionRef } from './promotion.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { readArchive } from './queue-store.mjs';
+import { raiseLine } from './raise-holds.mjs';
 import { prsNaming } from './recoveries.mjs';
 import {
   check as templatesCheck,
@@ -585,6 +588,22 @@ const SEND_BACK = ['resume', null, 'resume "<instruction>" keeps it for the next
 // Why a PR in this state takes no instruction, or null for an open one.
 const prShut = (pr, state) => (state === 'MERGED' ? `PR #${pr} is merged, so no worker can carry out an instruction on it, and nothing was recorded.`
   : state === 'CLOSED' ? `PR #${pr} was closed without merging, so no worker can carry out an instruction on it, and nothing was recorded. Drop the ticket, or requeue it for a worker that opens a new PR.` : null);
+// Ticket t's PR item in batch r is a merge conflict (desk-q's prWhy: a draft recorded in conflict, one out of
+// conflict tries, or one stuck on its conflict), and v, GitHub's read of the PR now, shows it free of
+// one: the queue writes that record it (`sets`), the head it was read at, and what comes next; else null.
+function conflictFree(r, t, v) {
+  const ps = t.pr_status ?? {}, w = prWhy(r, t) ?? {};
+  const draft = w.code === 'draft' && conflictRecord(t.undraft);
+  const stuck = w.code === 'stuck' && !w.stuck.checks.length && /conflict/.test(String(w.stuck.why ?? ''));
+  if (!draft && !stuck && w.code !== 'conflict') return null;
+  if (v.state !== 'OPEN' || v.mergeable !== 'MERGEABLE' || v.mergeStateStatus === 'DIRTY') return null;
+  const head = v.headRefOid ?? ps.head ?? null;
+  if (treeConflicting(ps, head)) return null;
+  const at = head ? String(head).slice(0, 12) : '';
+  const sets = ['pr_status.mergeable=MERGEABLE', ...(v.mergeStateStatus ? [`pr_status.mergeState=${v.mergeStateStatus}`] : []), ...(head ? [`pr_status.head=${head}`] : []), ...(stuck ? ['stuck=null'] : [])];
+  if (draft) sets.push(`undraft=${JSON.stringify({ ...t.undraft, call: 'resolved', why: `its merge conflict with its base is resolved${at ? ` at ${at}` : ''}`, action: null, sha: head })}`);
+  return { sets, at, next: draft ? 'the next pass gives it a review try at its new head' : 'the next pass takes it on from there' };
+}
 // What GitHub shows of a PR that has not merged.
 const prShows = (v) => (v.state === 'CLOSED' ? 'closed without merging' : `unmerged${v.isDraft === true ? ', still a draft' : ''}`);
 
@@ -595,6 +614,8 @@ const prShows = (v) => (v.state === 'CLOSED' ? 'closed without merging' : `unmer
 const defaultOf = (r) => repoConfigValue(r.slug, 'default-branch') ?? 'main';
 const quiet = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
 export const READS = {
+  // The line saying what raising `key` to `to` holds in batch `r`'s repo, or null where it is no raise.
+  raiseHolds: (r, key, to) => raiseLine(r.slug, key, to),
   // The PR as GitHub has it now, which the queue's record may be a pass behind: { v, err }.
   pr: (r, pr, more = '') => {
     try { return { v: JSON.parse(execFileSync('gh', ['pr', 'view', String(pr), '--repo', ghRepoOf(r), '--json', `state,mergedAt,isDraft,headRefOid${more}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })), err: '' }; }
@@ -1825,16 +1846,19 @@ function duplicateItem(t, { o, mine }) {
   return { kind: 'duplicate', ticket: t.key, need, actions: [drop, ['not-now']], since: timeOf(t.added_at) };
 }
 
-// ---- links that no hold settles (pass.mjs wont_do_link, dropped_link, cycle_link) -----------------
+// ---- links that no hold settles (pass.mjs wont_do_link, dropped_link, cycle_link, open_blocker_pr) ---
 // A blocker Done under a resolution that ships nothing (Won't Do, Duplicate), in no batch or in this one
 // with its PR unmerged, never lands, a blocker dropped from the batch is released by nothing, and two
 // tickets linked as blocking each other cannot both wait: whatever waits on one waits for ever. Each such
 // link is one triage item, `link:<KEY>:<BLOCKER>`, asking whether it is still right; the ticket's own
 // item (a hold, a park) stays as it is. The pass clears the marker once the link no longer stands, and
 // the item leaves the list. A ticket done and waiting to merge on no step waits on nothing, and the pass
-// reads it no more, so it has none.
+// reads it no more, so it has none. A blocker outside the batch Done in Jira with a PR naming it still
+// open (pass.mjs open_blocker_pr) holds its ticket until that PR merges: one item names the PR.
 const LINK = 'link:';
-const LINK_KINDS = [['wont_do_link', 'wontDo'], ['dropped_link', 'dropped'], ['cycle_link', 'cycle']];
+const LINK_KINDS = [['wont_do_link', 'wontDo'], ['dropped_link', 'dropped'], ['cycle_link', 'cycle'], ['open_blocker_pr', 'openPr']];
+// The blockers ticket `t` records under link field `field`: open_blocker_pr is {BLOCKER: [PR numbers]}.
+const linkKeys = (t, field) => (field === 'open_blocker_pr' ? Object.keys(t[field] ?? {}).filter((b) => blockersOf(t).includes(b)) : keysOf(t[field]));
 function linkItems(r) {
   const copies = queuedCopies();
   return Object.values(r.q?.tickets ?? {}).filter((t) => !t.merged_at && !(t.state === 'done' && !keysOf(t.merge_after).length))
@@ -1842,7 +1866,7 @@ function linkItems(r) {
       // A hold on a ticket the other repo's copy has beside it is the duplicate's item (duplicateItems).
       const dup = duplicateOf(r, t, copies);
       const seen = new Set();
-      return LINK_KINDS.flatMap(([field, kind]) => keysOf(t[field]).filter((b) => !seen.has(b) && seen.add(b) && !(kind === 'dropped' && dup?.o.q.tickets?.[b]))
+      return LINK_KINDS.flatMap(([field, kind]) => linkKeys(t, field).filter((b) => !seen.has(b) && seen.add(b) && !(kind === 'dropped' && dup?.o.q.tickets?.[b]))
         .map((b) => ({ r, t: { key: `${LINK}${t.key}:${b}` }, item: linkItem(r, t, b, kind), behind: linkBehind(r, t, b, kind) })));
     });
 }
@@ -1891,6 +1915,14 @@ function linkItem(r, t, b, kind = 'wontDo') {
   const about = `${b}${rec?.summary ? ` ("${one(rec.summary)}")` : ''}`;
   const fixed = 'If not, remove it in Jira; the next pass that reads it lifts any hold and clears this';
   let need;
+  if (kind === 'openPr') {
+    const prs = (t.open_blocker_pr?.[b] ?? []).map((n) => `PR #${n}`);
+    const base = r.q?.base ?? defaultOf(r);
+    need = `${t.key} is held behind ${about}, which is Done in Jira, but ${andList(prs)} naming it ${prs.length === 1 ? 'is' : 'are'} still open, so its code is not on ${base} and ${t.key} does not start. Merge ${prs.length === 1 ? 'it' : 'them'}, or close ${prs.length === 1 ? 'it' : 'them'} if ${b} shipped without ${prs.length === 1 ? 'it' : 'them'}, or reopen ${b} in Jira if work remains`;
+    return { kind: 'triage', ticket: t.key, blocker: b, openPr: prs.join(', '), need,
+      actions: [['done', `once ${andList(prs)} ${prs.length === 1 ? 'merges or closes' : 'merge or close'}, the next pass that reads ${b} lifts the hold and clears this item`], ['not-now']],
+      since: timeOf(t.added_at) };
+  }
   if (kind === 'dropped') {
     need = `${t.key} is held behind ${about}, which is no longer in this batch, so nothing releases it. Is the link still right? If not, release ${t.key} from it (${freeCommand(t, b)}); if ${t.key} still needs that work, admit ${b} again (/desk-admit ${b}), and this clears`;
   } else if (kind === 'cycle') {
@@ -1935,11 +1967,12 @@ function linkItem(r, t, b, kind = 'wontDo') {
 // opens that PR (or names the open one) and leaves the ticket held until it merges; start lifts the
 // hold on that blocker alone. Once promote has named a PR, the item is listed again only if that PR
 // conflicts with its base, goes red or is no longer open: only a draft or open one (gate.mjs
-// promotionStatus) answers it.
+// promotionStatus) answers it. While the blocker also has a PR still open (open_blocker_pr), that PR's
+// item is the one asked, and this waits.
 const UNPROMOTED = 'unpromoted:';
 const promoteAnswered = (u) => u.promote != null && u.promote === u.pr && ['open', 'draft'].includes(u.state);
 function unpromotedItems(r) {
-  return Object.values(r.q?.tickets ?? {}).flatMap((t) => unpromotedHolds(t).filter(([, u]) => !promoteAnswered(u))
+  return Object.values(r.q?.tickets ?? {}).flatMap((t) => unpromotedHolds(t).filter(([b, u]) => !promoteAnswered(u) && !t.open_blocker_pr?.[b])
     .map(([b, u]) => ({ r, t: { key: `${UNPROMOTED}${t.key}:${b}` }, item: unpromotedItem(r, t, b, u), behind: heldBehindAll([[r, t.key]], true) })));
 }
 function unpromotedItem(r, t, b, u) {
@@ -2241,6 +2274,12 @@ function proposalAnswer(i, verb, text, reads, now, say) {
   let no = to ? run(`setting ${field} to ${to}`, ['edit', i.ticket, `${field}=${to}`,
     ...(top.includes(to.toLowerCase()) ? ['--approved', `promoted to ${to} through desk-needs-you, answering the pending priority proposal`] : [])]) : null;
   if (no) return no;
+  // A raise to the top of §4 Priority says what it holds, as desk-jira edit prints it (raise-holds.mjs).
+  const holds = to ? reads.raiseHolds?.(i.r, i.ticket, to) ?? null : null;
+  if (holds) {
+    const said = say;
+    say = (ok, line) => said(ok, `${line} ${holds}`);
+  }
   if (i.label) {
     // Jira's own remove, which touches that label alone: a label added meanwhile is kept.
     no = run(`taking ${i.label} off`, ['labels', i.ticket, 'remove', i.label]);
@@ -2604,7 +2643,8 @@ function putOffKey(r, t, item) {
   // A ticket newly held behind it brings it back.
   if (item.finished) return { question: `${t.key} finished`, inputs: { blocker: item.finished, waiting: item.waiting.join(', ') } };
   if (item.planFirst) return planFirstPutOff(item.planFirst);
-  if (item.blocker) return { question: `${t.key} link`, inputs: { ticket: item.ticket, blocker: item.blocker } };
+  // A blocker's open PR: another PR opened brings it back.
+  if (item.blocker) return { question: `${t.key} link`, inputs: { ticket: item.ticket, blocker: item.blocker, ...(item.openPr ? { prs: item.openPr } : {}) } };
   // A promotion PR opened, or one that changes state, brings it back.
   if (item.unpromoted) return { question: `${t.key} unpromoted`, inputs: { ticket: item.ticket, blocker: item.waitsOn, branch: item.unpromoted.branch, pr: String(item.unpromoted.pr ?? 'none'), state: item.unpromoted.state } };
   if (item.promotion != null) return { question: `${t.key} red`, inputs: { 'pr-head': item.head, checks: item.checks.join(', ') } };
@@ -2997,8 +3037,10 @@ const needsText = (i, action) => {
   const verb = action.split(' ')[0];
   return repoItem(i.t.key) ? !!i.proposal && verb === 'promote' && !i.to : NEEDS_TEXT.includes(verb);
 };
+// The ticket item `i` names: its own `ticket`, else its key, unless it is repo-level or a made-up key.
+export const itemTicket = (i) => i.ticket ?? (i.repoLevel || i.t.key.includes(':') ? null : i.t.key);
 function itemJson(i, now) {
-  const ticket = i.ticket ?? (i.repoLevel || i.t.key.includes(':') ? null : i.t.key);
+  const ticket = itemTicket(i);
   // A ticketless PR's item carries its PR as `pr`, and a promotion PR's as `promotion`: their tickets
   // are a key alone, with no result for ownPr to read.
   const pr = Number(i.pr ?? i.promotion ?? ownPr(i.t));
@@ -3152,7 +3194,11 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
   const allowed = [...item.actions.map(([a]) => a.split(' ')[0]), ...(MOVABLE.includes(item.kind) ? ['move'] : []), ...(putOffRow ? ['drop'] : [])];
   // A put-off ticket row takes no done: done means a step was taken, and drop dismisses the rest.
   if (verb === 'done' && putOffRow) return { ok: false, line: `${r.name} ${ticket}: ${putOffDoneRefusal(item.kind, allowed)}` };
-  if (!allowed.includes(verb)) return offDrop() ?? { ok: false, line: `${r.name} ${ticket}: ${verb} is not an action for a ${item.kind} item (${[...new Set(allowed)].join(', ')}).` };
+  // An instruction on a PR item is a resume: answer is taken only where its review left gaps, so a
+  // refused answer names the command that hands the instruction to a worker on the PR.
+  const toResume = verb === 'answer' && item.kind === 'pr' && allowed.includes('resume')
+    ? ` To hand it an instruction, use resume "<instruction>": needs-you.mjs record ${word} ${ticket} resume "<instruction>"` : '';
+  if (!allowed.includes(verb)) return offDrop() ?? { ok: false, line: `${r.name} ${ticket}: ${verb} is not an action for a ${item.kind} item (${[...new Set(allowed)].join(', ')}).${toResume}` };
   const w = runner(r);
   const tail = w.by === 'stopped' ? ` Passes are stopped in ${r.name}: nothing acts on it until they resume.` : '';
   let copiedNote = '';
@@ -3213,7 +3259,7 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
   // as it does any merge) and leaves the list; anything else is said, and noted on the item.
   const prDone = () => {
     const pr = x.t.result.pr;
-    const { v, err, repo } = readPr(pr, ',body');
+    const { v, err, repo } = readPr(pr, ',body,mergeable,mergeStateStatus');
     if (!v?.state) return say(false, `could not read PR #${pr}'s state from GitHub${err ? ` (${err})` : ''}, so it is not marked done and stays on your list.`);
     if (v.state === 'MERGED') {
       const at = ghTime(v.mergedAt) ?? new Date(now).toISOString();
@@ -3226,6 +3272,15 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
       const m = queueCmd(r, ['set', ticket, 'pr_status.isDraft=false']);
       if (!m.ok) return say(false, `GitHub shows PR #${pr} out of draft, but recording it was refused: ${m.out}`);
       return say(true, `GitHub shows PR #${pr} out of draft, so it is released; the next pass takes it on from there.`);
+    }
+    // A conflict item asked only for the conflict to be gone: GitHub reading the PR mergeable is that step
+    // done, merged or not. Not where merge-tree found a conflict at that very head, which
+    // GitHub can go on calling MERGEABLE (fix-tries.mjs confirmMergeable).
+    const free = conflictFree(r, x.t, v);
+    if (free) {
+      const m = queueCmd(r, ['set', ticket, ...free.sets]);
+      if (!m.ok) return say(false, `GitHub reads PR #${pr} mergeable, but recording it was refused: ${m.out}`);
+      return say(true, `GitHub reads PR #${pr} mergeable${free.at ? ` at ${free.at}` : ''}, so its conflict is gone and it is off your list; ${free.next}.`);
     }
     // A draft's screenshot item asked only for its cells: taking it out of draft is desk's own step.
     const shots = v.state === 'OPEN' && v.isDraft === true && shotsItem(r, x.t);
