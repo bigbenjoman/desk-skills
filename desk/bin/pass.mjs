@@ -9095,14 +9095,28 @@ if (!DRY) {
         readLedger: () => (LEDGER_ON ? shadowTrial(LEDGER_AT.repoDir) : null),
         cleanup: (item) => { if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); },
         room: reviewRoom,
-        // A PR merged with a P0/P1 its shadow review found: a follow-up issue linked to it, filed only
-        // where §3 gh-issue-create is `yes`; otherwise put to the person once, with its text.
+        // A PR merged with a P0/P1 its shadow review found: a follow-up linked to it, filed in the repo's
+        // tracker under that tracker's create grant (Jira: desk-jira under §3 jira-create, as the failure
+        // filer does; else a GitHub issue under §3 gh-issue-create); otherwise put to the person once, with its text.
         followUp: (item, findings, head) => {
           const { title, body } = shadowFollowUpIssue(item, findings, head);
-          const perm = E.permission('gh-issue-create');
+          const grantId = onJira ? 'jira-create' : 'gh-issue-create';
+          const perm = E.permission(grantId);
           if (perm !== 'yes') {
-            report.waiting.push(`${item.ticket}: FOLLOW-UP TO FILE — PR #${item.pr} merged with ${findings.length} P0/P1 its shadow review found, and config §3 ${E.permissionKey('gh-issue-create')} is "${perm}", so desk files no issue: open one titled "${title}" with this body:\n${body}`);
+            report.waiting.push(`${item.ticket}: FOLLOW-UP TO FILE — PR #${item.pr} merged with ${findings.length} P0/P1 its shadow review found, and config §3 ${E.permissionKey(grantId)} is "${perm}", so desk files no ${onJira ? 'Jira ticket' : 'issue'}: file one titled "${title}" with this body:\n${body}`);
             return { ok: true, put: true };
+          }
+          if (onJira) {
+            mkdirSync(EVIDENCE_DIR, { recursive: true });
+            const file = join(EVIDENCE_DIR, `shadow-follow-up-${item.pr}.md`);
+            const sized = E.jiraSized(body, 'S');
+            writeFileSync(file, sized.body);
+            // desk-jira sends a body only from inside $DESK_STATE (or the repo or a temp dir).
+            const r = shOut('desk-jira', ['create', 'Bug', title, file, ...sized.args], { env: { ...process.env, DESK_STATE: STATE } });
+            const key = E.createdJiraKey(r.out);
+            if (!r.ok || !key) return { ok: false, why: `desk-jira create was refused (${r.out.split('\n').map((l) => l.trim()).filter(Boolean).join(' / ').slice(0, 300)}); its body is ${file}` };
+            try { unlinkSync(file); } catch { /* a body file left behind is harmless */ }
+            return { ok: true, url: key };
           }
           const r = shOut('gh', ['issue', 'create', '--repo', GH_REPO, '--title', title, '--body', body]);
           return r.ok ? { ok: true, url: r.out.split('\n').pop().trim() || null } : { ok: false, why: r.out.split('\n').pop() };
