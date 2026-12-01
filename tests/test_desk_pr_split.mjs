@@ -61,6 +61,8 @@ const REWRITTEN = [
   ['DS-676', '| --- | --- | --- | --- |', 0],
   ['DS-676', 'Leave a blank line after `<summary>` and before', 1],
   ['DS-676', 'the exception: every breakpoint, collapsed', 1],
+  // a criterion typed (ops) or (person) is an unchecked item review leaves for after the merge
+  ['DS-1159', 'under "Nothing to look at". A fix for a live production', 1],
 ];
 checkSplit({ t, label: 'AC2', before, files, read, headings: 23, minRows: 35, rewritten: REWRITTEN });
 

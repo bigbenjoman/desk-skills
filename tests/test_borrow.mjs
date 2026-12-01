@@ -38,10 +38,10 @@ const runningIn = (slug) => runningAt(queuePath(slug));
 
 // One repo: its config's concurrency row, its queue (`running` and `ready` counts, or raw text) and
 // a heartbeat `beat` minutes old (none when null).
-function repo(slug, { conc = '2 / 4', share = 2, running = 0, ready = 0, beat = 1, raw = null } = {}) {
+function repo(slug, { conc = '2 / 4', share = 2, running = 0, ready = 0, beat = 1, raw = null, priority = null } = {}) {
   mkdirSync(join(env.DESK_CONFIG_ROOT, 'repos', slug), { recursive: true });
   writeFileSync(join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'),
-    `## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Autopilot worker concurrency | \`2 / 3\` | \`${conc}\` |\n`);
+    `## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Autopilot worker concurrency | \`2 / 3\` | \`${conc}\` |\n${priority ? `| Batch priority | \`normal\` | \`${priority}\` |\n` : ''}`);
   const q = queuePath(slug);
   mkdirSync(dirname(q), { recursive: true });
   const tickets = {};
@@ -80,9 +80,139 @@ repo('acme__a', { share: 2, running: 3, ready: 1 });
 repo('acme__b', { conc: '3 / 4', share: 3, ready: 3 });
 p = plan('acme__a', { share: 2, running: 3, wanted: 1 }, { machine: B.machineCap('3 / 6') });
 t('AC2 A starts nothing', p.slots, 0);
-t('AC2 its report says B has first claim on the free slots', /acme\/b has first claim on the free slots/.test(B.borrowedLine(p, { share: 2, running: 3, spawned: 0 })), true);
+t('AC2 its report says the free slots go first to B, and why', B.borrowedLine(p, { share: 2, running: 3, spawned: 0 }),
+  'borrowing: 1 above the batch\'s own number of 2, starting nothing new: the 3 free slots go first to acme/b (3 ready, 0 of its own 3 running), below its own number with ready tickets, so nothing is borrowed until it has started them (machine 6: 3 running, 3 claimed by other batches)');
 p = plan('acme__b', { share: 3, running: 0, wanted: 3 }, { machine: B.machineCap('3 / 6') });
 t('AC2 B starts 3', p.slots, 3);
+
+// issue-1938 AC1: the machine has more free slots than B claims, but while B's claim is open A borrows
+// none of them: borrowing waits until B has started its share.
+fresh();
+repo('acme__a', { share: 2, running: 3, ready: 1 });
+repo('acme__b', { conc: '1 / 4', share: 1, ready: 3 });
+p = plan('acme__a', { share: 2, running: 3, wanted: 1 }, { machine: B.machineCap('3 / 6') });
+t('issue-1938 AC1 with B\'s claim of 1 open and 3 slots free, A borrows nothing', p.slots, 0);
+t('issue-1938 AC2 and its line names B as where the free slots go, and why', /: the 3 free slots go first to acme\/b \(3 ready, 0 of its own 1 running\), below its own number with ready tickets, so nothing is borrowed until it has started them/.test(p.line), true);
+repo('acme__b', { conc: '1 / 4', share: 1, running: 1, ready: 2 });
+t('issue-1938 AC1 once B has started its share, A borrows again', plan('acme__a', { share: 2, running: 3, wanted: 1 }, { machine: B.machineCap('3 / 6') }).slots, 1);
+fresh();
+repo('acme__a', { share: 2, running: 4, ready: 1 });
+repo('acme__b', { conc: '2 / 4', share: 2, ready: 2 });
+p = plan('acme__a', { share: 2, running: 4, wanted: 1, cap: 6 }, { machine: B.machineCap('3 / 4') });
+t('issue-1938 AC2 a full machine: its line says the next slot to free goes to B', /no free machine slot, and the next to free goes first to acme\/b \(2 ready, 0 of its own 2 running\)/.test(p.line), true);
+
+// issue-1938 AC3: config §3b "Batch priority" breaks a tie between two batches each below their own
+// number: a high one's claim comes before a normal one's own number, borrowing on or off.
+fresh();
+repo('acme__a', { share: 2, running: 1, ready: 1 });
+repo('acme__hi', { share: 2, ready: 2, priority: 'high' });
+t('issue-1938 AC3 otherBatches reads each repo\'s Batch priority', B.otherBatches({ self: queuePath('acme__a'), now: NOW }).map((o) => `${o.slug}:${o.priority}`).join(), 'acme__hi:high');
+const tie = (mine, extra = {}) => plan('acme__a', { share: 2, running: 1, wanted: 1, ...mine }, { machine: B.machineCap('2 / 3'), ...extra });
+p = tie({}, { on: false });
+t('issue-1938 AC3 a normal batch leaves the 2 free slots to the high one\'s claim of 2, borrowing off', p.slots, 0);
+t('issue-1938 AC3 and its line names the high batch and why', p.line,
+  'batch priority: starting 0 of the 1 the batch\'s own number of 2 leaves room for: the 2 free slots go first to acme/hi (2 ready, 0 of its own 2 running, Batch priority high), below its own number with ready tickets, and the rest start once it has (machine 3: 1 running, 2 claimed by other batches)');
+t('issue-1938 AC3 borrowing on too', tie({}).slots, 0);
+t('issue-1938 AC3 a high batch facing a normal one starts its own number as before', tie({}, { priority: 'high', others: [{ ...B.otherBatches({ self: queuePath('acme__a'), now: NOW })[0], priority: 'normal' }] }).slots, 1);
+t('issue-1938 AC3 between equals each starts its own number as before', tie({ priority: 'high' }, { on: false }).slots, 1);
+// With no ticket to start, the slots borrowing off leaves are capped too, so an audit or a base worker
+// the pass adds to them does not take a slot the high batch claims.
+p = tie({ wanted: 0 }, { on: false });
+t('issue-1938 AC3 borrowing off with nothing to start, a high claim filling the room leaves no slot', `${p.slots} ${p.yielded}`, '0 1');
+// desk-q counts the slots as the pass does: on the machine of 10, a high batch's claim of 9 fills the 9
+// free slots, so the normal batch's ready ticket waits for a machine slot, not for the next pass.
+{
+  fresh();
+  repo('acme__a', { share: 2, running: 1, ready: 1 });
+  repo('acme__hi', { conc: '9 / 9', share: 9, ready: 9, priority: 'high' });
+  const Q = await import(join(BIN, 'desk-q-model.mjs'));
+  const qRow = { k: 'ready', t: { key: 'Y-1', state: 'triaged' } };
+  const qr = { slug: 'acme__a', batch: null, workers: 2, cap: 4, live: false, queuePath: queuePath('acme__a'), rows: [{ k: 'running', t: { key: 'R-1', state: 'running' } }, qRow] };
+  t('issue-1938 AC3 desk-q: the normal batch has no slot beyond its running worker while the high claim fills the machine', JSON.stringify(Q.slotPlan(qr)), '{"n":1,"yielded":1}');
+  t('issue-1938 AC3 desk-q: its ready ticket says a higher Batch priority batch takes the free slots first', Q.startHold(qr, qRow.t)?.text,
+    'waits for a machine slot (a batch of higher Batch priority takes the free ones first)');
+  repo('acme__hi', { conc: '9 / 9', share: 9, ready: 9 });
+  t('issue-1938 AC3 desk-q: with the other batch normal, its own number as before', JSON.stringify(Q.slotPlan(qr)), '{"n":2,"yielded":0}');
+  t('issue-1938 AC3 desk-q: and its ready ticket is not held', Q.startHold(qr, qRow.t), null);
+}
+// A high batch's claim is capped by its repo's §3b cap, which its batches share: with the high repo at
+// its cap of 2 (its standing batch running 2), its named batch's 2 ready claim nothing, so the normal
+// batch starts its own number rather than leaving its slots idle.
+{
+  fresh();
+  const hi = (batch, running, ready) => ({ slug: 'acme__hi', batch, live: true, running, ready, share: 2, cap: 2, last: null, priority: 'high' });
+  const capped = (others, extra = {}) => B.borrowPlan({ on: false, share: 2, cap: 4, running: 0, wanted: 2, machine: 10, memory: { avail: 32, start: 8 }, priority: 'normal', others, ...extra });
+  t('issue-1938 a high repo at its §3b cap claims nothing for its other batch, so the normal batch starts its own 2',
+    capped([hi(null, 2, 0), hi('X-1', 0, 2)]).slots, 2);
+  t('issue-1938 borrowing on too', capped([hi(null, 2, 0), hi('X-1', 0, 2)], { on: true }).slots, 2);
+  t('issue-1938 a high repo with 1 under its cap claims only that 1', capped([hi(null, 1, 0), hi('X-1', 0, 2)], { machine: 3 }).slots, 1);
+  t('issue-1938 two batches of one high repo share its cap\'s room between them', capped([hi(null, 0, 2), hi('X-1', 0, 2)], { machine: 4 }).slots, 2);
+  const spread = capped([hi(null, 0, 2), hi('X-1', 0, 2)], { machine: 4 }).priorityLine;
+  t('issue-1938 and the room is dealt one slot to each, as repoBudget deals it, so the line names both',
+    spread.includes('acme/hi (2 ready') && spread.includes('acme/hi batch X-1 (2 ready'), true);
+  t('issue-1938 this batch\'s own workers count against the cap a claim from its own repo shares',
+    capped([{ ...hi('X-1', 0, 2), slug: 'acme__a', priority: 'normal' }], { on: true, share: 2, cap: 2, running: 2, wanted: 1, slug: 'acme__a' }).claimed, 0);
+  t('issue-1938 a high repo\'s running audit or shadow review counts against its cap, so its claim leaves the normal batch its own 2',
+    capped([{ ...hi(null, 1, 0), repoSide: 1 }, { ...hi('X-1', 0, 2), repoSide: 1 }], { machine: 4 }).slots, 2);
+  // The machine-wide count takes every other repo's audits and shadow reviews too, once per repo: on a
+  // machine of 3, another repo running 1 ticket and 1 audit leaves this batch 1, not 2.
+  t('issue-1938 another repo\'s audit counts against the machine\'s cap', capped([{ ...hi(null, 1, 0), repoSide: 1 }], { on: true, machine: 3 }).slots, 1);
+  t('issue-1938 and the machine count names it', capped([{ ...hi(null, 1, 0), repoSide: 1 }], { on: true, machine: 3 }).count, 'machine 3: 2 running, 0 claimed by other batches');
+  t('issue-1938 a repo\'s audits count once, not once per batch',
+    capped([{ ...hi(null, 1, 0), repoSide: 1 }, { ...hi('X-1', 0, 0), repoSide: 1 }], { on: true, machine: 4 }).slots, 2);
+  t('issue-1938 this repo\'s own audits are left to `elsewhere`, not counted again from a sibling batch',
+    capped([{ ...hi('X-1', 0, 0), slug: 'acme__a', priority: 'normal', repoSide: 1 }], { on: true, machine: 2, slug: 'acme__a' }).slots, 2);
+  const mq = (slug, extra = {}) => ({ slug, batch: null, q: { tickets: { 'R-1': { key: 'R-1', state: 'running' } } }, ...extra });
+  const mb = (queues, extra = {}) => B.machineBudget({ running: 1, wanted: 2, machine: 3, queues, profiled: true, sideOf: () => 1, ...extra });
+  t('issue-1938 machineBudget counts another repo\'s audits and shadow reviews', mb([mq('o__r')]).all, 3);
+  t('issue-1938 so nothing starts on the machine of 3', mb([mq('o__r')]).room, 0);
+  t('issue-1938 machineBudget counts them once per repo', mb([mq('o__r'), mq('o__r', { batch: 'X-1' })]).all, 4);
+  t('issue-1938 and not for this repo, whose own the pass counts in `running`', mb([mq('acme__a')], { slug: 'acme__a' }).all, 2);
+  t('issue-1938 nor for a repo with an unreadable queue, whose cap already stands for all it runs',
+    mb([{ slug: 'o__r', batch: null, error: 'bad JSON' }], { capOf: () => 2 }).all, 3);
+  t('issue-1938 and with no sideOf, as none', B.machineBudget({ running: 1, machine: 3, queues: [mq('o__r')], profiled: true }).all, 2);
+  repo('acme__hi', { share: 2, ready: 2, priority: 'high' });
+  t('issue-1938 otherBatches counts each repo\'s audits and shadow reviews with the sideOf it is given',
+    B.otherBatches({ self: queuePath('acme__a'), now: NOW, sideOf: (s) => (s === 'acme__hi' ? 1 : 0) }).map((o) => o.repoSide).join(), '1');
+  t('issue-1938 and as none without one', B.otherBatches({ self: queuePath('acme__a'), now: NOW }).map((o) => o.repoSide).join(), '0');
+  t('issue-1938 a claim with no cap given is not capped', capped([{ ...hi('X-1', 0, 2), cap: undefined }], { machine: 3 }).slots, 1);
+}
+// otherBatches claims only what the other batch's pass can start: none while its last pass was held by
+// a cause no free slot lifts (a budget), its claim kept while slots or the machine held it, and never a
+// ticket linked in a cycle.
+{
+  fresh();
+  repo('acme__a', { share: 2, running: 1 });
+  const hq = repo('acme__held', { share: 2, ready: 2 });
+  const heldBy = (cause) => {
+    const q = JSON.parse(readFileSync(hq, 'utf8'));
+    writeFileSync(hq, JSON.stringify({ ...q, pass: { hold: { cause } } }));
+    return B.otherBatches({ self: queuePath('acme__a'), now: NOW })[0].ready;
+  };
+  t('a batch whose last pass a budget held claims no slot', heldBy('budget'), 0);
+  t('one the machine held keeps its claim', heldBy('machine'), 2);
+  t('one its repo cap held keeps its claim', heldBy('repo-cap'), 2);
+  const q = JSON.parse(readFileSync(hq, 'utf8'));
+  writeFileSync(hq, JSON.stringify({ ...q, pass: null, tickets: { ...q.tickets, 'Y-2': { ...q.tickets['Y-2'], cycle_link: ['Y-1'] } } }));
+  t('a ticket linked in a cycle is not counted ready', B.otherBatches({ self: queuePath('acme__a'), now: NOW })[0].ready, 1);
+  // issue-1938: a ticket stopped for a planned reboot claims no slot while its own pass holds it
+  // (resume=reboot, no restart since its stop, inside the drain limit), and does once it may resume.
+  const boot = (stopMins, bootMins) => {
+    const q2 = JSON.parse(readFileSync(hq, 'utf8'));
+    writeFileSync(hq, JSON.stringify({ ...q2, tickets: { 'Y-1': { ...q2.tickets['Y-1'], resume: 'reboot', reboot_stop_at: minsAgo(stopMins) } } }));
+    return B.otherBatches({ self: queuePath('acme__a'), now: NOW, bootMs: NOW - bootMins * 60000 })[0].ready;
+  };
+  t('issue-1938 a ticket waiting for the reboot claims no slot', boot(5, 600), 0);
+  t('issue-1938 one whose computer restarted after its stop claims its slot', boot(5, 1), 1);
+  t('issue-1938 one past its repo\'s drain limit with no restart claims its slot', boot(600, 6000), 1);
+}
+fresh();
+repo('acme__a', { share: 2, running: 1, ready: 1 });
+repo('acme__hi', { share: 2, ready: 2 });
+p = tie({}, { on: false });
+t('issue-1938 AC3 unset is normal: today\'s behaviour, its own number first and no line', `${p.slots} ${p.line}`, '1 null');
+t('issue-1938 AC3 the row reads normal or high, anything else said and read as normal',
+  [B.batchPriority(null).value, B.batchPriority('High').value, B.batchPriority('urgent').value, /Batch priority" is "urgent"/.test(B.batchPriority('urgent').bad)].join(), 'normal,high,normal,true');
 
 // The lender comes back to a full machine: it waits for slots to free rather than going over it.
 fresh();
@@ -177,12 +307,12 @@ t('#1564 AC1 the machine budget counts the local workers only, not the cloud ses
 // A repo's batches share its §3b cap. A named batch of `slug` with `running` and `ready` tickets and
 // a heartbeat `beat` minutes old in its own state directory, planning its next pass in `next` minutes.
 // `cloudReady` more ready tickets that start in a cloud session.
-function batchOf(slug, name, { share = 2, running = 0, ready = 0, cloudReady = 0, beat = 1, next, last } = {}) {
+function batchOf(slug, name, { share = 2, running = 0, ready = 0, cloudReady = 0, beat = 1, next, last, baseFix } = {}) {
   const tickets = {};
   for (let i = 1; i <= running; i++) tickets[`${name}-R${i}`] = { key: `${name}-R${i}`, state: 'running' };
   for (let i = 1; i <= ready; i++) tickets[`${name}-Y${i}`] = { key: `${name}-Y${i}`, state: 'triaged', open_questions: 0 };
   for (let i = 1; i <= cloudReady; i++) tickets[`${name}-C${i}`] = { key: `${name}-C${i}`, state: 'triaged', open_questions: 0, location: 'cloud' };
-  const q = named(slug, name, JSON.stringify({ version: 1, batch: name, concurrency: share, tickets, ...(last ? { last_start: last } : {}) }));
+  const q = named(slug, name, JSON.stringify({ version: 1, batch: name, concurrency: share, tickets, ...(last ? { last_start: last } : {}), ...(baseFix ? { base_fix: baseFix } : {}) }));
   if (beat != null) {
     const dir = join(env.HOME, '.desk-autopilot', slug, 'batches', name, 'orchestrators');
     mkdirSync(dir, { recursive: true });
@@ -208,6 +338,22 @@ t('DS-308 AC3 and says so', r.line, 'repo workers: 2 of the §3b cap of 3 runnin
 x1q = batchOf('acme__a', 'X-1', { cloudReady: 2 });
 t('#1564 AC1 a batch with only cloud tickets ready keeps no local slot', repoRoom(queuePath('acme__a'), { running: 2, wanted: 1 }).room, 1);
 x1q = batchOf('acme__a', 'X-1', { ready: 2 });
+// voicepa VPL-489, 28 Nov: a batch whose every ticket waits on its base conflict fix has 0 ready tickets.
+// The waiting fix is its ready work, so the other batches keep it a slot instead of taking them all.
+fresh();
+repo('acme__a', { conc: '2 / 3', share: 2, running: 2, ready: 1 });
+batchOf('acme__a', 'X-1', { baseFix: { start: { try: 1, passes: 3, since: minsAgo(60) }, running: null } });
+r = repoRoom(queuePath('acme__a'), { running: 2, wanted: 1 });
+t('VPL-489 a waiting base fix keeps its batch a slot', r.room, 0);
+t('VPL-489 and the line says it is kept', /1 kept for batch X-1, which has 1 ready and 0 running/.test(r.line), true);
+batchOf('acme__a', 'X-1', { baseFix: { start: { try: 1 }, running: { pid: 1 } } });
+t('VPL-489 a base fix already running keeps nothing more', repoRoom(queuePath('acme__a'), { running: 1, wanted: 1 }).room, 1);
+batchOf('acme__a', 'X-1', { baseFix: { tries: [], running: null } });
+t('VPL-489 a base fix record with no start keeps nothing', repoRoom(queuePath('acme__a'), { running: 2, wanted: 1 }).room, 1);
+batchOf('acme__a', 'X-1', { baseFix: { start: { try: 1, passes: 5, failed: 3 }, running: null } });
+t('VPL-489 a base fix past its failed starts is the person\'s and keeps nothing', repoRoom(queuePath('acme__a'), { running: 2, wanted: 1 }).room, 1);
+batchOf('acme__a', 'X-1', { baseFix: { start: { try: 1, passes: 3, failed: 2 }, running: null } });
+t('VPL-489 a base fix with a failed start left still keeps its slot', repoRoom(queuePath('acme__a'), { running: 2, wanted: 1 }).room, 0);
 fresh();
 repo('acme__a', { conc: '2 / 3', share: 2, running: 1, ready: 1 });
 x1q = batchOf('acme__a', 'X-1', { running: 1, ready: 1 });
@@ -319,7 +465,7 @@ function passWorld(machine) {
 // and `ready` tickets. With `batch`, the queue is that named batch's, and the repo is known by its
 // slug so its other batches are found; `machine: false` runs with no machine profile; `prefix` starts
 // the ticket keys. -> a function that runs one pass and resolves to its output.
-function passRepo(W, slug, { conc = '2 / 4', running = 2, ready = 3, borrow = 'on', minAvail = '0', floor, batch, machine = true, prefix = '', lockDir }) {
+function passRepo(W, slug, { conc = '2 / 4', running = 2, ready = 3, handoff = 0, borrow = 'on', minAvail = '0', floor, batch, machine = true, prefix = '', lockDir }) {
   const R = join(W, slug);
   const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: join(W, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
   writeFileSync(gitEnv.GIT_CONFIG_GLOBAL, '[user]\n  email = t@example.com\n  name = t\n');
@@ -342,6 +488,14 @@ function passRepo(W, slug, { conc = '2 / 4', running = 2, ready = 3, borrow = 'o
   const tickets = {};
   for (let i = 1; i <= running; i++) tickets[`${prefix}R-${i}`] = { key: `${prefix}R-${i}`, state: 'running', session_id: 'live-1', branch: `fix/${prefix}R-${i}` };
   for (let i = 1; i <= ready; i++) tickets[`${prefix}Y-${i}`] = { key: `${prefix}Y-${i}`, state: 'triaged', open_questions: 0, branch: `fix/${prefix}Y-${i}` };
+  // A ticket whose worker handed off at the end of Stage 4: its worktree on its branch, and its briefing.
+  for (let i = 1; i <= handoff; i++) {
+    const key = `${prefix}H-${i}`, wt = join(R, 'wt', key);
+    spawnSync('git', ['-C', join(R, 'repo'), 'worktree', 'add', '-q', '-b', `fix/${key}`, wt], { env: gitEnv });
+    mkdirSync(join(state, 'handoffs'), { recursive: true });
+    writeFileSync(join(state, 'handoffs', `${key}.json`), JSON.stringify({ ticket: key, criteria: ['AC1'], lane: 'B' }));
+    tickets[key] = { key, state: 'triaged', open_questions: 0, handoff: 'pending', handoff_stage: '4b', worktree: wt, branch: `fix/${key}`, session_id: 'old-1' };
+  }
   mkdirSync(dirname(q), { recursive: true });
   writeFileSync(q, JSON.stringify({ version: 1, batch: batch ?? slug, tickets }));
   const penv = { ...gitEnv, PATH: `${join(W, 'stub')}:${process.env.PATH}`, DESK_CONFIG: config, DESK_QUEUE: q,
@@ -388,6 +542,22 @@ const aq = JSON.parse(readFileSync(queuePath('acme__a'), 'utf8')).tickets;
 t('pass AC3: none of A\'s 4 workers is stopped', ['R-1', 'R-2', 'R-3', 'R-4'].every((k) => aq[k].state === 'running'), true);
 t('pass AC3: and it starts nothing new', ['Y-1', 'Y-2'].every((k) => aq[k].state === 'triaged'), true);
 t('pass AC3: its report says A is 2 above its own number and starting nothing new', /^borrowing: 2 above the batch's own number of 2, starting nothing new: no free machine slot/m.test(out), true);
+
+// issue-1938 AC1 and AC4: a handoff's next session above the batch's own number is a borrowed worker,
+// so it waits while another batch's claim is open. A at 1 / 3 runs 1 and has a ticket handed off at
+// Stage 4; B, live at 2, has 2 ready and nothing running; the machine of 4 has 3 free.
+W = passWorld(4);
+repo('acme__b', { conc: '2 / 4', share: 2, ready: 2 });
+out = await passRepo(W, 'acme__a', { conc: '1 / 3', running: 1, ready: 0, handoff: 1, floor: 45450 })();
+let hq = JSON.parse(readFileSync(queuePath('acme__a'), 'utf8')).tickets['H-1'];
+t('issue-1938 AC4 the handoff does not take a slot B has first claim on', `${hq.state} ${hq.handoff}`, 'triaged pending');
+t('issue-1938 AC2 the pass line names B as where the free slots go', /^borrowing: at 1 of the batch's own number of 1, starting nothing above it: the 3 free slots go first to acme\/b \(2 ready, 0 of its own 2 running\)/m.test(out), true);
+// The same with B's tickets started: no claim is open, so the handoff borrows a slot and starts.
+W = passWorld(4);
+repo('acme__b', { conc: '2 / 4', share: 2, running: 2 });
+out = await passRepo(W, 'acme__a', { conc: '1 / 3', running: 1, ready: 0, handoff: 1, floor: 45460 })();
+hq = JSON.parse(readFileSync(queuePath('acme__a'), 'utf8')).tickets['H-1'];
+t('issue-1938 AC4 with no claim open the handoff borrows a free slot and starts', hq.state, 'running');
 
 // AC4: one free machine slot; A and B each at 1 / 3 with 1 running and 1 ready, so each would start
 // its ticket above its own number; both passes at the same moment. Without the lock both count the

@@ -3,10 +3,13 @@
 import { runPhase, runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { PACE_HELD, decideEligibility, decideSlots, ticketSlotsOf, toResume, toHandoff } from '../desk/bin/pass/eligibility.mjs';
 import {
+  frontHeldWhy,
+  frontSlotLedger,
   frontWaitsAfter,
   frontWaitsPass,
   usageHeldText,
 } from '../desk/bin/pass/shared.mjs';
+import { decideSpawn } from '../desk/bin/pass/spawn-loop.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -220,6 +223,14 @@ function slots(s) {
     'machine budget: 3 of the machine\'s 4 worker(s) running across every repo; o/r\'s queue cannot be read (bad JSON), so it counts at its cap of 3 workers: starting at most 1');
   t('AC5 and the slots are what is left of the machine', s.slots, 1);
 }
+// issue-1938: another repo's blind audits and shadow reviews (repoSides) count against the machine's cap.
+{
+  const e = eligibility(snap(byKey(triaged('A'), triaged('B'))));
+  const other = { slug: 'o__r', batch: null, q: { tickets: { 'R-1': { key: 'R-1', state: 'running' } } } };
+  const s = slots(slotsSnap(e, { machineCap: 3, machineProfiled: true, otherRepos: [other], repoSides: { o__r: 1 } }));
+  t('issue-1938 another repo\'s running ticket and audit leave 1 of the machine\'s 3', s.slots, 1);
+  t('issue-1938 and the machine line counts both', s.machineLine.startsWith('machine budget: 2 of the machine\'s 3'), true);
+}
 {
   const e = eligibility(snap(byKey(triaged('A'), triaged('B'))));
   t('with no machine profile, the repo uses its own rows', slots(slotsSnap(e)).machineLine, 'machine budget: none — no machine profile, so this repo uses its own §3b rows');
@@ -250,6 +261,31 @@ function slots(s) {
   t('a live base conflict fix in a batch of 1 holds its one worker', j(ticketSlotsOf(s, 1, { baseFixLive: true, baseFixOn: true })), j({ workers: 1, plan: { slots: 0, own: 0, borrow: 0, line: null }, slots: 0 }));
   t('with none, a ticket takes the slot', ticketSlotsOf(s, 1, { baseFixLive: false, baseFixOn: false }).slots, 1);
   t('the ticket slots are never above the pass\'s', ticketSlotsOf(slotsSnap(e), 1, { baseFixLive: false, baseFixOn: false }).slots, 1);
+}
+// issue-1938: a higher Batch priority claim filling the machine's free slots leaves none for this
+// batch's audit or base worker either: the pass gates both on priorityRoom and says why on priorityLine.
+{
+  const high = { slug: 'acme__hi', batch: null, live: true, running: 0, share: 2, ready: 2, priority: 'high' };
+  const idle = eligibility(snap({}));
+  const behind = (more) => slots(slotsSnap(idle, { running: 1, machineCap: 3, machineProfiled: true, auditWanted: true, baseWanted: true, others: [high], ...more }));
+  const full = behind({});
+  t('issue-1938 behind a high claim filling the free slots, no room is left for an audit or base worker', j([full.slots, full.priorityRoom]), j([0, 0]));
+  t('issue-1938 and the line says which batch the slots go to',
+    full.priorityLine, 'batch priority: the 2 free slots go first to acme/hi (2 ready, 0 of its own 2 running, Batch priority high), below its own number with ready tickets (machine 3: 1 running, 2 claimed by other batches)');
+  t('issue-1938 a slot the claim leaves is room for one', behind({ machineCap: 4 }).priorityRoom, 1);
+  t('issue-1938 with borrowing on, the same', behind({ borrowOn: true }).priorityRoom, 0);
+  t('issue-1938 a normal claim leaves the room as before', behind({ others: [{ ...high, priority: 'normal' }] }).priorityRoom, Infinity);
+  t('issue-1938 so does a high batch behind no one', behind({ priority: 'high' }).priorityRoom, Infinity);
+  // The machine's room behind the claim counts this batch's base conflict fix and the repo's audits, as
+  // machineBudget does: on a machine of 4 with 1 ticket, a base fix and an audit running, the high claim
+  // of 2 is past the 1 free slot, so nothing is left for this batch.
+  const crowded = behind({ machineCap: 4, ownBaseFix: 1, auditWorkers: 1 });
+  t('issue-1938 a running base fix and audit leave the high claim no room to spare', j([crowded.slots, crowded.priorityRoom]), j([0, 0]));
+  t('issue-1938 and the line counts them as running', /machine 4: 3 running, 2 claimed/.test(crowded.priorityLine), true);
+  t('issue-1938 with only the audit, a slot is left over the claim', behind({ machineCap: 5, auditWorkers: 1 }).priorityRoom, 1);
+  // ticketSlotsOf counts a live base fix in its workers, so its plan does not count it again.
+  const tk = ticketSlotsOf(slotsSnap(idle, { running: 1, concurrency: 3, machineCap: 5, others: [high], ownBaseFix: 1 }), 3, { baseFixLive: true, baseFixOn: true });
+  t('issue-1938 ticketSlotsOf counts the live base fix once', j([tk.workers, tk.plan.priorityRoom]), j([2, 1]));
 }
 
 // DS-916: the memory reservations sit beside the machine's worker count, and the stricter decides.
@@ -365,6 +401,82 @@ const linesOf = (p, key) => p.lines.filter((l) => l.startsWith(`${key}: `));
   t('a running one is cleared', j(frontWaitsAfter(f({ state: 'running' }), {}).sets), j(['fronted=null', 'front_waits=null']));
   const every = frontWaitsPass(byKey(f()), { spawnable: [f()], slotStopAt: 0, slotsHeld: true, everyHeld: true });
   t('a stop on slots under a hold on every spawn counts nothing and says nothing', j(every), j({ writes: [], lines: [] }));
+}
+
+// ---- issue-1975: a fronted start promised the next free local slot takes it ----
+// The eligibility order, then the spawn loop over it as pass.mjs runs it, with the same ledger
+// (frontSlotLedger): settle before each candidate and after the last, its slots from the ledger, the real
+// decideSpawn, then the verdict recorded. A start runs (joins `running`) unless `refused` names it, as a
+// preflight or memory share refusal leaves it. `reads` answers decideSpawn's reads per ticket.
+function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSlots = 0, personUse = false, reads = {}, refused = [] } = {}) {
+  const order = eligibility(snap(tickets)).spawnable;
+  const ledger = frontSlotLedger({ slotless: (x) => x.cloudFix === 'send' || !!x.archiveWait });
+  const running = new Set();
+  const started = [];
+  const lines = [];
+  let attempts = 0;
+  let cloudAttempts = 0;
+  const base = { 'file-budget': false, 'fix-try-stale': false, shipped: null, fresh: false, busy: null, 'lock-queue': false,
+    'claim-upload': { ok: true, up: null }, 'read-repos': [], login: { login: { name: 'a' }, vars: {}, line: '' },
+    setup: { wt: '/wt', kept: true, renamed: '', ok: true, exitOk: true, out: '', retried: '' } };
+  order.forEach((tk, i) => {
+    lines.push(...ledger.settle(running));
+    const ahead = order.slice(i + 1);
+    const s = { t: tk, at: 'now', dry: true, stop: false, attempts, slots: ledger.slots(tk, ahead, { ticketSlots, localSlots, attempts }),
+      cloudAttempts, cloudSlots, personUse, rerun: false, resume: toResume(tk), handoff: toHandoff(tk), dbDown: false, dbUp: true, fetchLimit: '60',
+      ...(tk.cloudFix ? { cloudFix: tk.cloudFix } : {}), ...(tk.archiveWait ? { archiveWait: tk.archiveWait } : {}) };
+    const answer = { ...base, ...(reads[tk.key] ?? {}) };
+    const handlers = Object.fromEntries([...Object.keys(answer), 'set', 'report', 'busy-held', 'lock-queue-held', 'place', 'skip', 'start', 'park']
+      .map((type) => [type, () => answer[type]]));
+    handlers['take-slot'] = () => { attempts += 1; };
+    handlers['take-cloud-slot'] = () => { cloudAttempts += 1; };
+    const v = runSteps({ name: 'spawn loop', snapshot: () => s, decide: decideSpawn, handlers, report: { failed: [] } }).at(-1);
+    ledger.verdict(tk, v);
+    if (v.type === 'start' && !refused.includes(tk.key)) { started.push(tk.key); running.add(tk.key); }
+  });
+  lines.push(...ledger.settle(running));
+  return { started, lines };
+}
+{
+  const F = (key = 'F', more = {}) => triaged(key, { fronted: true, front_waits: 2, ...more });
+  const ticketsOf = () => byKey(triaged('H', { handoff: 'pending' }), F());
+  t('issue-1975 AC3 held 2 passes, a pending handoff and one free slot: the fronted start spawns, the handoff waits', j(spawnPass(ticketsOf())), j({ started: ['F'], lines: [] }));
+  // The person-use floor leaves new tickets no slot but a resume's or handoff's: the fronted start takes
+  // the handoff's in its place, so the load is the same and the handoff waits a pass.
+  t('issue-1975 AC1 under the person-use floor the fronted start takes the handoff\'s slot', j(spawnPass(ticketsOf(), { ticketSlots: 1, localSlots: 0 })), j({ started: ['F'], lines: [] }));
+  t('issue-1975 AC1 a swap, not a bypass: with room for 2 past the floor, still only one of them starts', j(spawnPass(ticketsOf(), { ticketSlots: 2, localSlots: 0 }).started), j(['F']));
+  // Every start past the floor is backed by a distinct pending resume or handoff: the swap displaces the
+  // first one read, A, here held by its worktree anyway, so B still starts: 2 past the floor, of 2 pending.
+  t('issue-1975 AC1 the swap displaces the first pending handoff read, so the floor never carries more than its pending resumes and handoffs',
+    j(spawnPass(byKey(F(), triaged('A', { handoff: 'pending' }), triaged('B', { handoff: 'pending' })), { ticketSlots: 3, localSlots: 0, reads: { A: { busy: { why: 'x', cause: 'step' } } } }).started), j(['F', 'B']));
+  t('issue-1975 AC1 a fronted start placed in a cloud session swaps nothing: the handoff keeps its local slot',
+    j(spawnPass(byKey(F('F', { cloud_ok: true }), triaged('H', { handoff: 'pending' })), { ticketSlots: 1, localSlots: 0, cloudSlots: 1, personUse: true }).started), j(['F', 'H']));
+  const sendA = () => triaged('A', { handoff: 'pending', cloudFix: 'send', fix: { pr: 9, kind: 'conflict' } });
+  t('issue-1975 AC1 a handoff whose fix try is sent to its cloud session backs no swap and spends none: F and it start, the next handoff waits',
+    j(spawnPass(byKey(F(), sendA(), triaged('B', { handoff: 'pending' })), { ticketSlots: 3, localSlots: 0 }).started), j(['F', 'A']));
+  t('issue-1975 AC1 with only a slotless handoff behind it, the floor caps a fronted start',
+    j(spawnPass(byKey(F(), sendA()), { ticketSlots: 3, localSlots: 0 }).started), j(['A']));
+  t('issue-1975 AC1 a resume waiting on its cloud session\'s archive backs no swap and spends none',
+    j(spawnPass(byKey(F(), triaged('A', { resume: 'pending', archiveWait: 'sess-1', fix: { pr: 9 } }), triaged('B', { handoff: 'pending' })), { ticketSlots: 3, localSlots: 0 }).started), j(['F']));
+  t('issue-1975 AC1 two fronted starts cannot both swap with one handoff', j(spawnPass(byKey(triaged('H', { handoff: 'pending' }), F('F1'), F('F2')), { ticketSlots: 3, localSlots: 0 }).started), j(['F1']));
+  t('issue-1975 AC1 with no pending resume or handoff behind it the floor still caps a fronted start', j(spawnPass(byKey(F()), { ticketSlots: 1, localSlots: 0 }).started), j([]));
+  t('issue-1975 AC1 below the threshold the floor caps it as any new ticket, and the handoff goes first',
+    j(spawnPass(byKey(triaged('H', { handoff: 'pending' }), F('F', { front_waits: 1 })), { ticketSlots: 1, localSlots: 0 }).started), j(['H']));
+  t('issue-1975 AC1 off the floor a pending handoff behind it still starts on a second slot', j(spawnPass(ticketsOf(), { ticketSlots: 2 }).started), j(['F', 'H']));
+  const L = frontSlotLedger();
+  t('issue-1975 AC1 a priority hold holds no fronted start promised the slot, as it holds no resume or handoff',
+    j([L.priorityExempt(F()), L.priorityExempt(triaged('H', { handoff: 'pending' })), L.priorityExempt(F('G', { front_waits: 1 }))]), j([true, true, false]));
+  const busy = spawnPass(ticketsOf(), { reads: { F: { busy: { why: 'its last worker is still pushing', cause: 'step' } } } });
+  t('issue-1975 AC2 when its worktree rules it out the handoff takes the slot, and the line says why it was passed over', j(busy),
+    j({ started: ['H'], lines: ['F: passed over for a free local slot after 2 passes held at the front of the spawn order (its worktree is in use (its last worker is still pushing)); H took it'] }));
+  t('issue-1975 AC2 a collision names the per-file budget', spawnPass(ticketsOf(), { reads: { F: { 'file-budget': true } } }).lines[0],
+    'F: passed over for a free local slot after 2 passes held at the front of the spawn order (a file it names is at its per-file budget); H took it');
+  t('issue-1975 AC2 a taker that never ran is not named, and nothing else took the slot', j(spawnPass(ticketsOf(), { reads: { F: { busy: { why: 'x', cause: 'step' } } }, refused: ['H'] })), j({ started: [], lines: [] }));
+  const later = spawnPass(byKey(F(), triaged('H', { handoff: 'pending' }), triaged('R', { resume: 'pending' })), { ticketSlots: 2, reads: { F: { busy: { why: 'x', cause: 'step' } } }, refused: ['H'] });
+  t('issue-1975 AC2 the line names the ticket that did run', j(later.lines), j(['F: passed over for a free local slot after 2 passes held at the front of the spawn order (its worktree is in use (x)); R took it']));
+  t('issue-1975 AC2 a fix try sent to its cloud session takes no local slot, so it is named as no taker',
+    j(spawnPass(byKey(F(), triaged('S', { cloudFix: 'send' })), { reads: { F: { busy: { why: 'x', cause: 'step' } } } })), j({ started: ['S'], lines: [] }));
+  t('issue-1975 AC2 a park is named as one', frontHeldWhy({ type: 'park', key: 'F', line: 'x' }), 'it was parked');
 }
 
 console.log(fails ? `${fails} FAILED` : 'all checks passed');

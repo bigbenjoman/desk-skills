@@ -58,10 +58,10 @@
 // keeps this pass), mergeAnswers ({ <key>: { mergeable, mergeState } }, GitHub's answer read again
 // this pass for each ticket mergeRecheck names; a read that failed is left out), testRuns (every open
 // run record, each with `alive`, test-runs.mjs openRuns) }. The actions are the shared `set` and
-// `report` (pass/shared.mjs), `requeue`, and `close-run` {key, run, line}: close the run record `run`
-// as orphaned, and say `line` only once it is closed.
+// `report` (pass/shared.mjs), `requeue`, and `close-run` {key, run, cause, line}: close the run record
+// `run` as orphaned, and say `line` with its `cause` (pass/causes.mjs) only once it is closed.
 import { basename } from 'node:path';
-import { set, say, SUITE_WAIT_CEILING_MS } from './shared.mjs';
+import { set, say, waitOn, SUITE_WAIT_CEILING_MS } from './shared.mjs';
 import { toHandoff } from './eligibility.mjs';
 import { prStatusOf, slotWaitWords, collisionWaitWords } from '../batch-state.mjs';
 import { UNKNOWN_LIMIT_MS, unknownSpell, freshMergeRef } from '../undraft.mjs';
@@ -80,15 +80,21 @@ export const WAITS = Object.freeze({
   lock_wait: { ms: QUEUE_DEFAULT_MS, escalate_to: 'log' },
   test_run: { ms: RUN_DEFAULT_MS, escalate_to: 'log' },
 });
-// The report list a wait escalated to `log` is said in, once: `waits` is nobody's, `stalled` a worker
-// that looks hung.
-const LOG_LIST = Object.freeze({ progress: 'waits', lock_wait: 'waits', test_run: 'stalled' });
+// Where a wait escalated to `log` is said, once: a nobody cause (pass/causes.mjs) puts it on `waits`,
+// as a worker with no progress that desk leaves running (a time to pass) and a run queued for the test
+// lock are; `stalled` is a worker that looks hung, a list of its own with no cause.
+const LOG_TO = Object.freeze({ progress: { cause: 'timer' }, lock_wait: { cause: 'test-lock' }, test_run: { list: 'stalled' } });
+// The cause an orphaned run record's line is said with: nobody's, a note on the test lock's records.
+const ORPHAN_CAUSE = 'test-lock';
 // Stage 5 alone has the longer progress deadline: one build turn there can run long with no commit.
 export const EVIDENCE_PROGRESS_MS = 90 * MIN;
 export const progressMs = (stage) => (parseInt(stage, 10) === 5 ? EVIDENCE_PROGRESS_MS : WAITS.progress.ms);
 // How long a held suite wait pauses the progress clock: the suite-wait ceiling, or the stage's progress
 // deadline where that is longer, so a worker that only waits is never flagged within its deadline.
 export const suiteHoldMs = (stage) => Math.max(SUITE_WAIT_CEILING_MS, progressMs(stage));
+
+// Config ยง3b "Requeue an unstarted handoff" as read: on only where the row says `on`.
+export const handoffRequeueOn = (v) => String(v ?? '').trim().replace(/^`|`$/g, '').toLowerCase() === 'on';
 
 const MERGE_REF = /^merge ref: (.+)$/;
 
@@ -224,8 +230,8 @@ const collisionLine = (t, w) => `${t.key}: ${collisionWaitWords(w.collision)} โ€
 // past its deadline is requeued once instead (`requeues`, its line, and `requeued` kept on the wait across
 // any slot or collision hold, so a handoff is requeued once however often it is held), unless `hold` (why
 // a memory, usage, lock or maintenance hold keeps it this pass) is set: then it waits, unescalated.
-// A wait escalated to `log` is said once, on the pass that escalates it, in `logs` ([{ list, line }]),
-// never under WAITING ON YOU. `runs` is every open run record (openRuns). `answer` is GitHub's
+// A wait escalated to `log` is said once, on the pass that escalates it, in `logs` ([{ cause or list, line }],
+// LOG_TO), never under WAITING ON YOU. `runs` is every open run record (openRuns). `answer` is GitHub's
 // mergeability read again for t this pass (waitsOf), or null.
 export function nextWaits(t, at, heldBy = null, collision = null, { requeue = false, hold = null, runs = [], answer = null } = {}) {
   const was = t.waits && typeof t.waits === 'object' ? t.waits : {};
@@ -259,7 +265,7 @@ export function nextWaits(t, at, heldBy = null, collision = null, { requeue = fa
     const logged = WAITS[on].escalate_to === 'log';
     if (!w.escalated && due) {
       w = { ...w, escalated: at };
-      if (logged) logs.push({ list: LOG_LIST[on], line: escalation(t, on, w, said, at, { holders, cmd }) });
+      if (logged) logs.push({ ...LOG_TO[on], line:escalation(t, on, w, said, at, { holders, cmd }) });
     }
     const line = w.escalated && !logged ? escalation(t, on, w, said, at) : null;
     if (line) lines.push(line);
@@ -308,15 +314,18 @@ export function decideDeadlines(snap) {
   const actions = [];
   const runs = snap.testRuns ?? [];
   for (const t of Object.values(snap.tickets)) {
-    // A record whose process has gone is closed as orphaned, and said once it is.
+    // A record whose process has gone is closed as orphaned, and said once it is: nobody's, a test lock note.
     for (const r of runsOf(t, runs).filter((x) => !x.alive)) {
-      actions.push(snap.dry ? say(t.key, 'waits', `${orphanLine(t, r)} (dry run: not closed)`) : { type: 'close-run', key: t.key, run: r, line: orphanLine(t, r) });
+      actions.push(snap.dry ? waitOn(t.key, ORPHAN_CAUSE, `${orphanLine(t, r)} (dry run: not closed)`)
+        : { type: 'close-run', key: t.key, run: r, cause: ORPHAN_CAUSE, line: orphanLine(t, r) });
     }
     const { waits, lines, held, requeues, logs } = nextWaits(t, snap.at, snap.slotHeld?.[t.key] ?? null, snap.collisionHeld?.[t.key] ?? null,
       { requeue: snap.handoffRequeue === true, hold: snap.handoffHolds?.[t.key] ?? null, runs, answer: snap.mergeAnswers?.[t.key] ?? null });
-    for (const line of lines) actions.push(say(t.key, 'waiting', line));
-    for (const line of held) actions.push(say(t.key, 'waits', line));
-    for (const { list, line } of logs) actions.push(say(t.key, list, line));
+    // An escalated wait is made the person's; one held by full slots or a file's budget waits on a slot.
+    for (const line of lines) actions.push(waitOn(t.key, 'step', line));
+    for (const line of held) actions.push(waitOn(t.key, 'slot', line));
+    // A wait escalated to the log goes where its cause says, or on its own list where it names none.
+    for (const { list, cause, line } of logs) actions.push(cause ? waitOn(t.key, cause, line) : say(t.key, list, line));
     const open = Object.keys(waits).length ? waits : null;
     const write = !snap.dry && JSON.stringify(open) !== JSON.stringify(t.waits ?? null) ? set(t.key, `waits=${JSON.stringify(open)}`) : null;
     // The requeue, its line said and its wait written (`then`) by its handler only once it is made, so a

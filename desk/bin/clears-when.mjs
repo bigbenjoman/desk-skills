@@ -39,19 +39,22 @@
 //                          the command a worker would run, read as pr <n> merged (in that repo)
 //   after <ISO time>       that time has passed: a timer, for a usage reset. The time names its zone
 //                          (`Z` or an offset); one harvest records is at most AFTER_CAP_MS away (capAfter)
+//   row <key> yes          the repo's config §3 row reads `yes`, read from the config again each pass:
+//                          what needs-you's done on a gap item arms (config-gaps.mjs)
 //   none                   nothing a script can read; the park waits for a person
 // Stored on the park as {kind, pr | ticket | name | run | branch | login | path | repo | at}: kind is
 // pr-merged (with repo: <owner/name> for another repo's PR), pr-ready, ticket-done, variable-set,
 // run-completed, push-ok (with lease: <sha> for a lease push), base-contains, pr-reviewed {pr, login},
 // file-exists {path, root: abs | worktree | state, person?}, ticket-queued {ticket, repo}, checks-pass
-// {pr, checks}, commit-on {sha, branch}, after {at: an ISO time in UTC} or none. A file-exists is read against its park's question as it
+// {pr, checks}, commit-on {sha, branch}, after {at: an ISO time in UTC}, row-granted {row} or none. A file-exists is read against its park's question as it
 // is recorded (withQuestion): it looks where the question says, and is person where the question asks
 // the person to make the file, so that park is still put to them (personClears) while a pass checks it.
 // A worker's line that reads as none of them is stored as unreadable {text, why, at}: the decider
 // restates it once (decider.mjs; in a batch a session runs, that session), and it waits for a person
 // only once the decider has seen it, or once RESTATE_MS has passed with no restate.
 // The pass records one more itself, live-read {reads, head}, for a park waiting on §4 Live reads it
-// runs (live-read.mjs), and settles it in its own section. And links-made {links, pr}, for a ticket that
+// runs (live-read.mjs), and settles it in its own section; host-action {handler, params, head} likewise
+// for a §4 Host actions request (host-actions.mjs). And links-made {links, pr}, for a ticket that
 // ended on DONE parked on issue links the pass did not make (pass.mjs parkLinks): it holds once each
 // {key, type, other} is on Jira, and the ticket goes back to done on PR `pr`. Only the person's step
 // makes that one hold, so its park is still put to them (personClears), not left to wait unseen.
@@ -97,6 +100,7 @@ const FORMS = [
     return { kind: 'pr-merged', pr: Number(m[1]), ...(repo && repo.toLowerCase() !== String(here ?? '').toLowerCase() ? { repo } : {}) };
   }],
   [new RegExp(`^after\\s+(${ISO_TIME})$`, 'i'), (m) => afterCond(m[1])],
+  [/^(?:config\s+)?(?:§3\s+)?row\s+`?([a-z][a-z0-9-]*)`?\s+(?:is\s+|reads\s+)?`?yes`?$/i, (m) => ({ kind: 'row-granted', row: m[1].toLowerCase() })],
   [/^none$/i, () => ({ kind: 'none' })],
 ];
 // Each form a pass reads, beside a line written in it: the one list of them. The table of forms in
@@ -309,9 +313,11 @@ export function queuedIn(ticket, repo, queues, live) {
 // park stored before the question was read this way is put to the person too. Any condition a pass checks
 // is the person's where the question waits on an approval or sign-off (waitsOnSignOff): a check that
 // passes only once they sign off, or a PR that merges only then, waits on them, though a pass still reads it.
+// A row-granted waits on no sign-off: the approval its park awaited is that row, which done arms it
+// only once the person has set.
 export const personClears = (c, question) => c?.kind === 'links-made'
   || (c?.kind === 'file-exists' && (c.person === true || answerFile(c) || asksStep(question)))
-  || (recorded(c) && waitsOnSignOff(question));
+  || (recorded(c) && c.kind !== 'row-granted' && waitsOnSignOff(question));
 // Whether a file-exists condition names a file under $DESK_STATE/answers/.
 const answerFile = (c) => c.root === 'state' && /^answers\//.test(c.path);
 
@@ -489,8 +495,10 @@ export function describeCond(c) {
     case 'checks-pass': return `${(c.checks ?? []).map((n) => `"${n}"`).join(' and ')} passing on PR #${c.pr}'s head`;
     case 'commit-on': return `commit ${c.sha} on origin/${c.branch}`;
     case 'after': return `${c.at} passed`;
+    case 'row-granted': return `config §3 ${c.row} reads yes`;
     case UNREADABLE: return `"${c.text}", for the decider to restate as a form a pass reads`;
     case 'live-read': return `live read ${(c.reads ?? []).join(', ')} finished`;
+    case 'host-action': return `host action ${c.handler} finished`;
     case 'links-made': return `issue links ${(c.links ?? []).map((l) => `${l.key} ${l.type} ${l.other}`).join(', ')} made`;
     default: return 'none';
   }
@@ -530,9 +538,12 @@ export function commitOnBranch(git, sha, branch, { merges = false } = {}) {
 //   reviews(n) → {headRefOid, reviews: [{author: {login}, commit: {oid}}]}
 //   file(c) → bool, the file condPath names is there
 //   queued(ticket, repo) → {holds, note?}, queuedIn over this computer's other queues
-//   checks(n) → {headRefOid, checks: [{name, workflow, status, conclusion}]}, the latest run of each
-//              check on the head (gate.mjs latestPerCheck over normaliseRollup)
+//   checks(n) → {headRefOid, checks: [{name, workflow, status, conclusion, runId, jobId}]}, the latest
+//              run of each check on the head (gate.mjs latestPerCheck over normaliseRollup)
+//   attempt?(jobId) → the run attempt that job belongs to, or null when it cannot be read: a passing
+//              checks-pass note names it beside the run id
 //   commitOn(sha, branch) → {holds, note?, never?}, having fetched origin's branch (commitOnBranch)
+//   row(key) → the repo's config §3 setting for that row, read from the config file now
 //   now?() → ms, the clock an after condition reads (Date.now where none is given)
 // A result with `never` can never hold: the pass gives the park to the person, saying why.
 export function checkCond(c, read) {
@@ -570,7 +581,12 @@ export function checkCond(c, read) {
           const bad = runs.find((r) => checkState(r) !== 'success');
           return bad ? [`"${name}" is ${checkState(bad)}`] : [];
         });
-        return behind.length ? { holds: false, note: `${behind.join(', ')} at ${head}` } : { holds: true, note: `at ${head}` };
+        if (behind.length) return { holds: false, note: `${behind.join(', ')} at ${head}` };
+        const by = (c.checks ?? []).flatMap((name) => (p.checks ?? []).filter((r) => sameCheck(r, name) && r.runId).map((r) => {
+          const n = r.jobId ? read.attempt?.(r.jobId) : null;
+          return `"${name}" run ${r.runId}${n ? ` attempt ${n}` : ''}`;
+        }));
+        return { holds: true, note: `at ${head}${by.length ? `, by ${by.join(', ')}` : ''}` };
       }
       case 'commit-on': return read.commitOn(c.sha, c.branch);
       case 'after': {
@@ -579,6 +595,7 @@ export function checkCond(c, read) {
         return { holds: (read.now?.() ?? Date.now()) >= at };
       }
       case 'links-made': return { holds: (c.links ?? []).length > 0 && c.links.every((l) => read.link(l) === true) };
+      case 'row-granted': { const v = read.row(c.row); return v === 'yes' ? { holds: true } : { holds: false, note: `§3 ${c.row} is still ${v}` }; }
       default: return { holds: false };
     }
   } catch (e) { return { error: String(e?.message ?? e).trim().split('\n').pop() || 'the check failed' }; }

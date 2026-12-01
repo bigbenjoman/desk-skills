@@ -86,7 +86,8 @@
 // the rest to run. A named batch whose epic's plan has been answered in /desk-needs-you is acted on
 // before its pass (epic-plan.mjs actOnPlan): started, started with the edit applied, asked again
 // naming what could not be applied, or discarded. Each named batch first gets its archive check (batch.mjs archiveCheck): once its
-// last promotion PR is merged, or its promotion PR closed, with no ticket running and no ticket PR open, it is moved under
+// last promotion PR is merged, or its promotion PR closed, or its base holds nothing to promote and nothing waits to run in it
+// a week on, with no ticket running and no ticket PR open, it is moved under
 // batches/.done/, logged in the standing batch's log, and not run. A merge driver still merging for such
 // a batch is stopped first (the repo's one driver, started again without it), and the batch is not run until a later tick archives it. An explicit DESK_BATCH, DESK_QUEUE or
 // DESK_AUTOPILOT_STATE names one batch, and a tick runs only that one, with no archive check.
@@ -99,7 +100,7 @@ import * as E from './desk-env.mjs';
 import { psRows } from './ps-rows.mjs';
 import { startTimes } from './leases.mjs';
 import { readQueue, describeCrash, isHeld, bareHold, spinePark, IDLE_RECHECK_MS, RUN_RECHECK_MS, waitingOnRun } from './batch-state.mjs';
-import { batchPinned, runBatches, alive, orchestratorHolder, supervisorHolder } from './batches.mjs';
+import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder } from './batches.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { archiveCheck } from './batch.mjs';
@@ -109,7 +110,9 @@ import { readCloseouts } from './closeout.mjs';
 import { postMergeDue } from './post-merge.mjs';
 import { revertFirstDue, revertFirstMode } from './revert-first.mjs';
 import { followDueSince } from './follow-steps.mjs';
-import { outAt } from './needs-you.mjs';
+import { outAt, pushClaim } from './needs-you.mjs';
+import { pushList } from './needs-you-contract.mjs';
+import { baseFixLive } from './desk-q-audit.mjs';
 import { auditEnded } from './levers-audit.mjs';
 import { readInstalled, oldCode, lockVersion, AGENTS, plistPath, unitDir, unitPath, readUnit, restartDriver, installedInterval, DEFAULT_PASS_INTERVAL_S } from './installed.mjs';
 import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, platform } from './run-by.mjs';
@@ -412,6 +415,9 @@ function toPush(v) {
   }
   return (Array.isArray(v.push) ? v.push : []).filter((p) => p?.key && p.text);
 }
+
+// The interactive session holding ticket `key` of batch `state`, or null (needs-you.mjs pushClaim).
+const claimedBy = (state, q) => pushClaim({ slug: E.repoSlug(), stateDir: state }, q);
 
 // One notification: -> { err, said }. `err` is why it failed, so the next tick tries again; `said` is
 // what the log says went out. A computer with no notifier that works shows none and the log is the
@@ -831,16 +837,20 @@ function batchInterval(intake) {
 // check forgets them all.
 const CONFIG_CHECK_MS = 60 * 1000;
 const CONFIG_KEY = 'config-invalid:';
-const configPushedFile = (state) => join(E.repoStateOf(state), 'config-pushed.json');
-function readConfigPushed(state) {
-  try { const k = JSON.parse(readFileSync(configPushedFile(state), 'utf8')).keys; return Array.isArray(k) ? k : []; } catch { return []; }
+// Keys pushed for the whole repo, kept in <repo state>/<name> as { keys }.
+const repoKeysFile = (state, name) => join(E.repoStateOf(state), name);
+function readRepoKeys(state, name) {
+  try { const k = JSON.parse(readFileSync(repoKeysFile(state, name), 'utf8')).keys; return Array.isArray(k) ? k : []; } catch { return []; }
 }
-function writeConfigPushed(state, keys) {
-  const had = readConfigPushed(state);
+function writeRepoKeys(state, name, keys) {
+  const had = readRepoKeys(state, name);
   if (had.length === keys.length && keys.every((k) => had.includes(k))) return;
   mkdirSync(E.repoStateOf(state), { recursive: true });
-  writeFileSync(configPushedFile(state), `${JSON.stringify({ keys }, null, 2)}\n`);
+  writeFileSync(repoKeysFile(state, name), `${JSON.stringify({ keys }, null, 2)}\n`);
 }
+const CONFIG_PUSHED = 'config-pushed.json';
+const readConfigPushed = (state) => readRepoKeys(state, CONFIG_PUSHED);
+const writeConfigPushed = (state, keys) => writeRepoKeys(state, CONFIG_PUSHED, keys);
 // Config keys an earlier version kept in a batch's own notified list: nothing reads them now.
 const forgetRows = (s) => { s.notified = s.notified.filter((k) => !k.startsWith(CONFIG_KEY)); };
 function configRefused(state, s, log, intake) {
@@ -931,6 +941,7 @@ function idleCheckin(state, s, log, stamp, { maintenance = true } = {}) {
   // The findings log is the batch's, so each idle batch's step runs (desk-findings.mjs, at most once a
   // day under config §3 desk-file-findings).
   if (maintenance && findingsDue(state)) idleStep(state, s, log, stamp, { script: 'desk-findings.mjs', what: 'findings', env: { ...process.env, DESK_AUTOPILOT_STATE: state } });
+  if (firstTime('unblock')) idleUnblock(state, log, stamp);
   if (!firstTime('checkin')) return;
   const r = spawnSync(process.execPath, [join(HERE, 'digest.mjs'), 'checkin'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: CHECKIN_TIMEOUT_MS, killSignal: 'SIGKILL' });
   if (r.error?.code === 'ETIMEDOUT') {
@@ -943,6 +954,38 @@ function idleCheckin(state, s, log, stamp, { maintenance = true } = {}) {
     return;
   }
   pushOnce(state, s, log, stamp, 'idle check-in', d.push);
+}
+
+// While no worker runs in any of the repo's batches, the item that frees the most, waiting 2 hours or
+// more (unblock-push.mjs step), is pushed once. Its key is recorded for the repo, in
+// <repo state>/unblock-pushed.json, not in a batch's notified list, which a pass's own pushes replace:
+// so an item is pushed once whichever batch is idle and however many passes run in between. Every batch
+// the repo holds is read for a running worker, the round's and the rest, so a tick pinned to one batch
+// still sees a worker in another. A batch's base conflict fix is a worker too, recorded on the batch, not
+// a ticket; with the registry unread, one recorded running counts as running.
+const UNBLOCK_KEEP = 200;
+const UNBLOCK_PUSHED = 'unblock-pushed.json';
+const workersRunning = () => [...roundBatches, ...listBatches()].some((b) => {
+  try {
+    const q = readQueue(b.queue);
+    return baseFixLive(q, null) !== false || Object.values(q.tickets ?? {}).some((t) => t.state === 'running');
+  } catch { return false; }
+});
+function idleUnblock(state, log, stamp) {
+  if (workersRunning()) return;
+  const r = spawnSync(process.execPath, [join(HERE, 'unblock-push.mjs'), 'step'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: CHECKIN_TIMEOUT_MS, killSignal: 'SIGKILL' });
+  let m;
+  try { m = JSON.parse(String(r.stdout ?? '').trim()); } catch {
+    log([`== ${stamp()} idle unblock: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); the next tick tries again`]);
+    return;
+  }
+  const p = m?.push;
+  if (!p?.key || !p.text) return;
+  const had = readRepoKeys(state, UNBLOCK_PUSHED);
+  const { sent, line } = pushFresh(state, { notified: had }, [p], () => p.key, 'tick');
+  if (!line || had.includes(p.key)) return;
+  log([`== ${stamp()} idle unblock: ${line}`]);
+  if (sent) writeRepoKeys(state, UNBLOCK_PUSHED, [...had, p.key].slice(-UNBLOCK_KEEP));
 }
 
 // Sends one push unless its key went out already, and records the key once it has.
@@ -1020,8 +1063,13 @@ function runPass(state, q, s, log, stamp, intake = []) {
 
   // A pass that crashed or hung gave no verdict, and needs the person as much as one that said so. An
   // ask handed on that its question-handling arm pushes goes out with it.
-  const asks = duePushes(state, qAfter, { queue: qf, slug });
-  const pushes = [...toPush(v), ...asks];
+  // One a live interactive session has claimed is left out: that session is already answering it.
+  const held = claimedBy(state, qAfter);
+  const due = pushList(duePushes(state, qAfter, { queue: qf, slug }), held);
+  const passPush = pushList(toPush(v), held);
+  const asks = due.push;
+  const pushes = [...passPush.push, ...asks];
+  for (const l of [...passPush.left, ...due.left]) out.push(`notification: ${l.key} left out, claimed by session ${l.session}`);
   const items = pushes.map((p) => p.key);
   const { sent, line } = pushFresh(state, s, pushes, (ps) => ps.map((p) => p.key).join(', '), 'pass');
   if (line) out.push(line);
@@ -1200,7 +1248,9 @@ function asksOf(items, q, steps) {
 function idleAskPushes(state, s, log, q) {
   if (takeLock(state)) return;
   try {
-    const due = duePushes(state, q, { queue: E.queueFile(), slug: E.repoSlug() });
+    // One a live interactive session has claimed is left out, as a pass leaves it out (runPass, which
+    // logs it; an idle tick comes too often to log each one again).
+    const due = pushList(duePushes(state, q, { queue: E.queueFile(), slug: E.repoSlug() }), claimedBy(state, q)).push;
     for (const p of due) pushOnce(state, s, log, stamp, 'ask', p);
     const lines = markPushed(state, due.filter((p) => s.notified.includes(p.key)), { queue: E.queueFile() });
     if (lines.length) log([`== ${stamp()} ${lines.join('\n')}`]);
