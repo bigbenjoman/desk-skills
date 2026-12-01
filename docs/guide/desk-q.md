@@ -4,7 +4,12 @@
 
 `desk-q` is a full-screen terminal view of every autopilot queue on the computer. It reads the queues
 straight from their files and changes nothing unless you ask it to (reorder a ticket, change the worker
-count, switch a supervisor), so it is fast and safe to leave open.
+count, switch a supervisor, answer a needs-you item), so it is fast and safe to leave open.
+
+On a Queue or a ticket's screen, `n` answers the selected needs-you item without leaving desk-q. It
+shows the same options `/desk-needs-you` gives, numbered. An open question opens a line where you
+type the answer, and `tab` switches between that line and the options. Your choice is recorded by
+the same `needs-you.mjs record` the skill uses, logged as yours.
 
 | Tab | Shows |
 |---|---|
@@ -22,6 +27,7 @@ desk-q whats-new                # What's new as plain text; `desk-q whats-new on
 desk-q storefront               # one repo, by any unique prefix of its name
 desk-q storefront top ABC-763   # move a ticket to the front of the spawn order
 desk-q storefront workers 4     # change the batch's worker count
+desk-q resolve storefront ABC-770 resume "use the short copy"   # answer a needs-you item
 desk-q --plain                  # plain text, for pipes
 desk-q --json home              # the same figures as JSON, for scripts
 ```
