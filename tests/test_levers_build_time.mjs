@@ -125,13 +125,15 @@ for (const r of REPOS) {
   const changeLogs = (r) => ({ log: { window_days: 7, entries: figured[r.slug] ?? [] }, error: null });
   const view = V.buildView({ root, configRoot, now: NOW, tz: 'Europe/London', generatedAt: NOW, changeLogs });
   const t2 = Date.now();
-  const html = P.renderPage(view);
+  const pages = P.renderPages(view);
   writeJsonAtomic(join(out, 'view.json'), view);
   writeSlices(out, view);
   V.writeChangesSlices(view, out, NOW);
-  writeTextAtomic(join(out, 'index.html'), html);
+  V.writePages(out, pages);
   const t3 = Date.now();
-  console.log(`     spend and figures ${t1 - t0} ms, view ${t2 - t1} ms, page and writes ${t3 - t2} ms, ${(html.length / 1e6).toFixed(1)} MB`);
+  const sizes = Object.values(pages).map((h) => Buffer.byteLength(h));
+  console.log(`     spend and figures ${t1 - t0} ms, view ${t2 - t1} ms, pages and writes ${t3 - t2} ms, ${sizes.length} pages, the largest ${(Math.max(...sizes) / 1024).toFixed(0)} KB`);
+  t('DS-1069 AC1 at this size every page is under 300 KB', Object.entries(pages).filter(([, h]) => Buffer.byteLength(h) >= 300 * 1024).map(([f]) => f).join(), '');
   const costed = Object.values(spent).flat().filter((x) => x.cost > 0).length;
   t('DS-1067 AC1 the fixture has 1,250 merged tickets with their logs, and 1,250 changes in 4 repos', `${costed} ${view.panels.change_log.entries.length} ${view.repos.length}`, '1250 1250 4');
   t('DS-1067 AC1 each change\'s figures come from the spend read', figured['bigbenjoman__desk-skills'][500].before.costed > 0, true);

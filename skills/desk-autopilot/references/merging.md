@@ -14,9 +14,17 @@ head, a whole fresh review and CI run. The cost is quadratic in how many you hol
 batch carried to all-open-before-any-merged pays a conflict resolution and a re-review for each PR
 ahead of it, none of which exist had each merged when it first went green.
 
-**A PR you open in the batch has a ticket.** The merge driver merges only the queue's tickets, so
-a PR opened with none (a fix for a flaky test the batch keeps hitting, say) has no owner: nothing
-merges it, and nothing lists it while it waits. Adopt it as you open it,
+**A PR you open in the batch has a ticket.** A PR opened with none (a fix for a flaky test the
+batch keeps hitting, say) has no owner. A pass records it as the queue's `ticketless_prs`, and
+needs-you lists it. Where its body carries desk's fence (`desk-pr` writes it), the merge driver puts it
+through the same gate as a ticket's PR once it is out of draft: green, a clean review at its head,
+no review feedback outstanding, outside §4 Merge holds, pinned to its head. Stricter in three ways: no
+§4 Known flaky checks waiver, no merge with no §4 Local review command to read a verdict from, and
+only under §3's own grant, never a batch's Stage 3 approval. No ticket means no fix or review worker,
+so a red check, a conflict or a missing review waits for a person. Into §0 Default branch it merges
+only where §4 Main deploys production is `no`: at `yes`, or unset, the driver holds it and its
+needs-you item says a person merges it. A PR without the fence is only listed. Better still,
+adopt it as you open it,
 `queue.mjs adopt <KEY> <PR>`: it is taken in as done on that PR, by its branch, so the driver merges
 it with the rest and the pass and desk-q show it. Its key is an id from §4 Other work id patterns
 (with no tracker, `issue-<n>` or a slug). Never make one up in the tracker's pattern: the driver
@@ -165,6 +173,12 @@ back, redeploy there or push to the PRs. A check red on the base too stays base 
 another kind of check keeps that check's route. desk-q shows each ticket's try and
 what it is fixing. Usage pacing never holds a fix try: while 7-day usage is ahead of pace, new
 tickets wait and fix tries still start, within the batch's worker count.
+
+A PR held as base red is read against the base again on every pass, at the head its hold read. Once a
+held check passes on the base, the pass releases it and it goes to a fix try at that head: it waits for
+no rerun, and its branch is not updated from the base, which stays for a check red at the merge base
+that was never held. desk-needs-you lists the base red item only for checks that do not pass on the
+base now, and `done` on it reads the base again and says why the item stays.
 
 Before any of these, on every pass, each open child is compared with its base: a migration the base
 has renumbered since the child left it, that the child's own changed files still name by the old
