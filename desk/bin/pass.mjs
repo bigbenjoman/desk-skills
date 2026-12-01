@@ -1396,9 +1396,10 @@ if (!DRY) {
 // A put-off past its deadline no longer hides its item, which is asked again where it stands: said once,
 // on the first pass after, and recorded on its entry (resurfaced_at). It holds nothing, so nothing is released.
 // An archive item's sessions stay hidden by their own marks (keptBySession), so its entry is not said to resurface.
+// One put off again, or recorded by another pass, since this pass read the register is not said either.
 if (!DRY) {
   for (const e of expiredUnsurfaced(REGISTER, Date.parse(PASS_AT)).filter((x) => !keptBySession(x))) {
-    try { markResurfaced(e, STATE, PASS_AT); } catch (err) { report.failed.push(`not-now register: ${e.ticket || '-'}'s resurfacing not recorded (${err.message})`); continue; }
+    try { if (!markResurfaced(e, STATE, PASS_AT)) continue; } catch (err) { report.failed.push(`not-now register: ${e.ticket || '-'}'s resurfacing not recorded (${err.message})`); continue; }
     report.waiting.push(`${e.ticket || '-'}: ${e.question} — ${expiredLine(e)} It is no longer put off.`);
   }
 }

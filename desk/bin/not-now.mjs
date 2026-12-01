@@ -19,7 +19,7 @@
 // inputs (refreshInputs), so those bring the question back when they change.
 // An unreadable register reads as empty, so the question is asked as it would be without one.
 // It also holds sessions' claims on needs-you items (addClaim), which `list` leaves out.
-import { readFileSync, appendFileSync, writeFileSync, renameSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { readFileSync, appendFileSync, writeFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -80,11 +80,12 @@ export function putOffEntry({ question, ticket, cause = null, subject = null, in
 }
 
 // An entry from before entries were keyed by ticket, cause and subject: keyed by its question text
-// alone, with no deadline. Claims, cleared lines, migration records and the copies a migration keeps
-// under the old key (`moved_to`) are not entries of that kind.
+// alone, with no deadline. Claims, cleared lines and migration records are not entries of that kind,
+// nor is a line an earlier build of this release rewrote in place, marked `moved_to` its new key.
 const isLegacy = (e) => !!e.key && !e.cleared && !e.claim && !e.migrated && !e.deadline && !e.moved_to;
-// A migration record written before records carried a key, which an older reader refuses.
-const keylessRecord = (e) => !!e.migrated && !e.key;
+// Which legacy line an entry came from: the old key and the date the line recorded, which a migrated
+// entry keeps as its own `at`.
+const legacyId = (key, at) => `${key}\0${at ?? ''}`;
 // A needs-you item was put off under the question `<ticket> <cause>`; anything else was a park.
 const ITEM_QUESTION = /^(\S+) ([a-z][a-z0-9_-]*)$/;
 function legacyParts(e) {
@@ -93,62 +94,41 @@ function legacyParts(e) {
   return m && (!e.ticket || m[1] === String(e.ticket)) ? { ticket: m[1], cause: m[2], subject: '' } : partsOf({ ticket: e.ticket, question: q });
 }
 
-// The register's entries in the current form, given its parsed lines in order: each legacy entry
-// re-keyed by its ticket, cause and subject, its deadline the default after its recorded date (or after
-// `at`, the migration's, where it recorded none). Ends with one line recording the migration.
-// -> { lines, migrated }
-// Older releases keep reading and writing the register while a new one rolls out, and know an entry only
-// by its question's key. So each legacy line stays too, marked with the key it moved to: an older reader
-// still finds the put-off, and this reader skips it. The record line has a key no entry has and reads as
-// cleared, as an older reader refuses a line with no key; one written without a key gets one here.
+// The migration's record line. It has a key no entry has and reads as cleared, as an older reader
+// refuses a line with no key and would otherwise hold it as an entry.
 export const migrationRecord = (at, entries) => ({ key: `migration:${at}`, cleared: at, migrated: at, entries, legacy: 'not-now.legacy.json' });
-export function migrateLines(parsed, at = new Date().toISOString()) {
-  const lines = [];
-  let migrated = 0;
-  for (const e of parsed) {
-    if (isLegacy(e)) {
-      const parts = legacyParts(e);
-      const key = entryKey(parts);
-      const from = Number.isFinite(Date.parse(e.at)) ? e.at : at;
-      lines.push({ ...e, moved_to: key });
-      lines.push({ ...e, key, ...parts, deadline: deadlineOf(from), migrated_from: e.key });
-      migrated++;
-    } else if (keylessRecord(e)) lines.push({ ...e, key: `migration:${e.migrated}`, cleared: e.migrated });
-    else lines.push(e);
-  }
-  if (migrated) lines.push(migrationRecord(at, migrated));
-  return { lines, migrated };
-}
 
-// Replaces the register with its migrated lines, keeping its old text in not-now.legacy.json. Under the
-// register's lock, so no append lands between the check and the swap; left as it is when another writer
-// added a line since it was read, and the next read migrates again. -> whether it was written.
-function writeMigration(dir, text, old, lines) {
-  const path = notNowPath(dir);
-  const tmp = `${path}.migrate-${process.pid}`;
-  return locked(dir, () => {
-    if (readFileSync(path, 'utf8') !== text) return false;
-    const legacy = legacyPath(dir);
-    const was = old.filter(isLegacy);
-    if (was.length && !existsSync(legacy)) writeFileSync(legacy, text);
-    else if (was.length) appendFileSync(legacy, was.map((l) => `${JSON.stringify(l)}\n`).join(''));
-    writeFileSync(tmp, lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
-    renameSync(tmp, path);
-    return true;
+// What migrating the register's parsed lines adds: { add, record }. Each legacy put-off not cleared
+// since (an older release keyed every ticket's park on the same words by one entry, so each line still
+// puts its own ticket off) that no line has migrated yet becomes an entry
+// re-keyed by its ticket, cause and subject, keeping its `at`, with a deadline the default after it (or
+// after `at`, the migration's, where it recorded none) and `migrated_from` its old key. `record` is the
+// line recording the migration, or null with nothing to add.
+// The migration only ever appends: older releases keep reading and writing the register while a new one
+// rolls out, appending without the register's lock and knowing an entry only by its question's key. So
+// no line of theirs is lost to a rewrite, each legacy line stays where an older reader finds it, and an
+// older release's later put-off is migrated by the next read that sees it.
+export function pendingMigration(parsed, at = new Date().toISOString()) {
+  const lastClear = new Map();
+  const done = new Set();
+  parsed.forEach((e, i) => {
+    if (e.cleared && e.key) lastClear.set(e.key, i);
+    if (e.migrated_from) done.add(legacyId(e.migrated_from, e.at));
   });
+  const add = [];
+  for (const [i, e] of parsed.entries()) {
+    if (!isLegacy(e) || (lastClear.get(e.key) ?? -1) > i || done.has(legacyId(e.key, e.at))) continue;
+    const parts = legacyParts(e);
+    const from = Number.isFinite(Date.parse(e.at)) ? e.at : at;
+    add.push({ ...e, key: entryKey(parts), ...parts, deadline: deadlineOf(from), migrated_from: e.key });
+  }
+  return { add, record: add.length ? migrationRecord(at, add.length) : null };
 }
 
-// {ok: true, entries: Map(key -> entry), migrated, written, unreported} or {ok: false, why}. The last line for a key wins,
-// and a cleared line removes it. A missing file is an empty register; a line that does not parse makes
-// the whole file unreadable, since a lost entry would be guessed at rather than asked. A register still
-// holding legacy entries is migrated on this read (migrateLines), and written back where `write` and the
-// state folder allow; a reader that cannot write reads the migrated entries all the same.
-export function readRegister(dir = stateDir(), { write = true, now = Date.now() } = {}) {
-  const path = notNowPath(dir);
-  if (!existsSync(path)) return { ok: true, entries: new Map(), migrated: 0, written: false, unreported: [] };
-  let text;
-  try { text = readFileSync(path, 'utf8'); } catch (e) { return { ok: false, why: `${path} could not be read (${e.code ?? e.message})` }; }
-  let parsed = [];
+// The register's lines from its text: {ok, parsed} or {ok: false, why}. A line that does not parse, or
+// has no key (bar a migration record from an earlier build of this release), makes it unreadable.
+function parseRegister(text, path) {
+  const parsed = [];
   const lines = text.split('\n');
   for (let i = 0; i < lines.length; i++) {
     if (!lines[i].trim()) continue;
@@ -157,33 +137,90 @@ export function readRegister(dir = stateDir(), { write = true, now = Date.now() 
     if (!e?.key && !e?.migrated) return { ok: false, why: `${path} line ${i + 1} has no key` };
     parsed.push(e);
   }
-  let migrated = 0, written = false, onDisk = parsed;
-  if (parsed.some((e) => isLegacy(e) || keylessRecord(e))) {
-    const m = migrateLines(parsed, new Date(now).toISOString());
-    if (write) { try { written = writeMigration(dir, text, parsed, m.lines); } catch { /* read-only here: migrated in memory */ } }
-    ({ migrated } = m);
-    parsed = m.lines;
-    if (written) onDisk = parsed;
+  return { ok: true, parsed };
+}
+
+// Appends the migration of what the register holds now, under its lock, so two readers of this release
+// never both migrate the same line. The register's text before its first migration is kept in
+// not-now.legacy.json. -> how many entries it migrated.
+function writeMigration(dir, at) {
+  const path = notNowPath(dir);
+  return locked(dir, () => {
+    const text = readFileSync(path, 'utf8');
+    const p = parseRegister(text, path);
+    if (!p.ok) return 0;
+    const { add, record } = pendingMigration(p.parsed, at);
+    if (!add.length) return 0;
+    if (!existsSync(legacyPath(dir))) writeFileSync(legacyPath(dir), text);
+    appendFileSync(path, [...add, record].map((l) => `${JSON.stringify(l)}\n`).join(''));
+    return add.length;
+  });
+}
+
+// {ok: true, entries: Map(key -> entry), migrated, written, unreported} or {ok: false, why}. The last line for a key wins,
+// and a cleared line removes it. A missing file is an empty register; a line that does not parse makes
+// the whole file unreadable, since a lost entry would be guessed at rather than asked. A register still
+// holding legacy put-offs is migrated on this read (pendingMigration), appended to the file where `write`
+// and the state folder allow; a reader that cannot write reads the migrated entries all the same.
+export function readRegister(dir = stateDir(), { write = true, now = Date.now() } = {}) {
+  const path = notNowPath(dir);
+  if (!existsSync(path)) return { ok: true, entries: new Map(), migrated: 0, written: false, unreported: [] };
+  const read = () => { try { return parseRegister(readFileSync(path, 'utf8'), path); } catch (e) { return { ok: false, why: `${path} could not be read (${e.code ?? e.message})` }; } };
+  const first = read();
+  if (!first.ok) return first;
+  let parsed = first.parsed;
+  const at = new Date(now).toISOString();
+  let pending = pendingMigration(parsed, at);
+  let migrated = 0, written = false;
+  if (pending.add.length && write) {
+    try {
+      migrated = writeMigration(dir, at);
+      written = migrated > 0;
+      const again = read();
+      if (again.ok) { parsed = again.parsed; pending = pendingMigration(parsed, at); }
+    } catch { /* read-only here, or the lock is held: migrated in memory below */ }
   }
   // Migrations written to the file that no pass has reported yet (markMigrationReported), whoever wrote them.
-  const reported = new Set(onDisk.filter((l) => l.migrated && l.reported).map((l) => l.migrated));
-  const unreported = onDisk.filter((l) => l.migrated && !l.reported && !reported.has(l.migrated));
-  // A cleared line under a question's old key, as an older release writes it, clears every entry that
-  // key moved to as well.
-  const entries = new Map();
-  const movedTo = new Map();
-  for (const e of parsed) {
-    if (!e.key || e.moved_to) continue;
-    if (e.cleared) {
-      entries.delete(e.key);
-      for (const k of movedTo.get(e.key) ?? []) entries.delete(k);
-    } else entries.set(e.key, e);
-    if (e.migrated_from && !e.cleared) movedTo.set(e.migrated_from, (movedTo.get(e.migrated_from) ?? new Set()).add(e.key));
+  const reported = new Set(parsed.filter((l) => l.migrated && l.reported).map((l) => l.migrated));
+  const unreported = parsed.filter((l) => l.migrated && !l.reported && !reported.has(l.migrated));
+  if (pending.add.length) {
+    if (!written) migrated = pending.add.length;
+    parsed = [...parsed, ...pending.add, pending.record];
   }
-  return { ok: true, entries, migrated, written, unreported };
+  return { ok: true, entries: entriesOf(parsed), migrated, written, unreported };
 }
-// Records that a pass reported the migration `rec` (a line readRegister's `unreported` gave).
-export const markMigrationReported = (rec, dir = stateDir(), at = new Date().toISOString()) => append(dir, { ...rec, reported: at });
+
+// The entries the register's lines leave, in order: the last line for a key wins and a cleared line
+// removes it. Legacy lines are read through the entries migrated from them.
+// A cleared line an older release writes under a question's old key clears every entry migrated from a
+// legacy line before it under that key, wherever in the file the migration appended that entry. One this
+// release writes beside its own clear (`by_key`) is there for older readers only, so it clears nothing
+// more here.
+function entriesOf(parsed) {
+  const legacyAt = new Map();
+  const oldClears = new Map();
+  parsed.forEach((e, i) => {
+    if (e.key && (isLegacy(e) || e.moved_to)) { const id = legacyId(e.key, e.at); if (!legacyAt.has(id)) legacyAt.set(id, i); }
+    if (e.key && e.cleared && !e.by_key) oldClears.set(e.key, i);
+  });
+  const entries = new Map();
+  const from = new Map();
+  parsed.forEach((e, i) => {
+    if (!e.key || e.moved_to || isLegacy(e)) return;
+    if (e.cleared) { entries.delete(e.key); return; }
+    entries.set(e.key, e);
+    if (e.migrated_from) from.set(e.key, legacyAt.get(legacyId(e.migrated_from, e.at)) ?? i);
+  });
+  for (const [k, e] of entries) {
+    if (e.migrated_from && (oldClears.get(e.migrated_from) ?? -1) > from.get(k)) entries.delete(k);
+  }
+  return entries;
+}
+// Records that a pass reported the migration `rec` (a line readRegister's `unreported` gave). A record
+// written without a key by an earlier build of this release is given one here, as an older reader
+// refuses a line with none.
+export const markMigrationReported = (rec, dir = stateDir(), at = new Date().toISOString()) =>
+  append(dir, { ...rec, key: rec.key ?? `migration:${rec.migrated}`, cleared: rec.cleared ?? rec.migrated, reported: at });
 
 const day = (iso) => String(iso ?? '').slice(0, 10);
 
@@ -223,8 +260,20 @@ export function expiredUnsurfaced(register, now = Date.now()) {
   return [...register.entries.values()].filter((e) => !e.claim && expired(e, now) && !e.resurfaced_at)
     .sort((a, b) => Date.parse(a.deadline) - Date.parse(b.deadline));
 }
-// Records that a pass said once that `entry` resurfaced at its deadline.
-export const markResurfaced = (entry, dir = stateDir(), at = new Date().toISOString()) => addPutOff({ ...entry, resurfaced_at: at }, dir);
+// Records that a pass said once that `entry` resurfaced at its deadline. Read again under the register's
+// lock, so a put-off made since the pass read `entry` (a new deadline) or another pass's record is never
+// overwritten by this copy. -> the line it wrote, or null where the entry has moved on.
+export function markResurfaced(entry, dir = stateDir(), at = new Date().toISOString()) {
+  mkdirSync(dir, { recursive: true });
+  return locked(dir, () => {
+    const reg = readRegister(dir, { write: false });
+    const cur = reg.ok ? reg.entries.get(entry.key) : null;
+    if (!cur || cur.resurfaced_at || cur.at !== entry.at || cur.deadline !== entry.deadline) return null;
+    const line = { ...cur, resurfaced_at: at };
+    appendFileSync(notNowPath(dir), `${JSON.stringify(line)}\n`);
+    return line;
+  });
+}
 
 // The inputs a pass can read again for itself: `config:<row id>` through read.config(id), and
 // `pr-head` through read.prHead(). A reader that answers null leaves the input as it was; any other
@@ -245,12 +294,19 @@ export function addPutOff(entry, dir = stateDir()) {
 }
 
 // `of` is what lookup takes: a ticket, cause and subject, or a park's ticket and question.
+// An entry migrated from a legacy line is cleared under its old key too, in the same write, so an older
+// release, which finds the put-off by that key, asks it again as well. That line names the key it was
+// written for (`by_key`), so this release clears nothing else with it: another ticket's put-off migrated
+// from the same question stays put off here, though an older release, keying by the words alone, asks
+// both again.
 export function clearPutOff(of, dir = stateDir(), at = new Date().toISOString()) {
   const key = entryKey(of);
   const reg = readRegister(dir);
   if (!reg.ok) return { ok: false, why: reg.why };
-  if (!reg.entries.has(key)) return { ok: false, why: 'that question is not in the register' };
-  append(dir, { key, cleared: at });
+  const entry = reg.entries.get(key);
+  if (!entry) return { ok: false, why: 'that question is not in the register' };
+  const lines = [{ key, cleared: at }, ...(entry.migrated_from ? [{ key: entry.migrated_from, cleared: at, by_key: key }] : [])];
+  locked(dir, () => appendFileSync(notNowPath(dir), lines.map((l) => `${JSON.stringify(l)}\n`).join('')));
   return { ok: true, key };
 }
 

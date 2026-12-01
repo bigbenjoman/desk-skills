@@ -181,9 +181,11 @@ node ~/.claude/desk/bin/not-now.mjs add <TICKET> "<question>" --inputs '{"ticket
   A register that cannot be read puts nothing off: every question is asked as it
   would be without one, and each pass reports it under `WAITING ON YOU`. A register from before
   entries were keyed by ticket is migrated on its first read, each entry put off until 7 days after
-  its recorded date, and the old file kept as `not-now.legacy.json`. Each old line stays in the
-  register too, marked with its new key, so a release from before the migration still finds the put-off;
-  `not-now.mjs migrate --dry-run --state <dir>` prints what it would move.
+  its recorded date, and the old file kept as `not-now.legacy.json`. The migration only appends to the
+  register, never rewrites it: each old line stays where it was, so a release from before the migration
+  still finds the put-off and no line it appends is lost, and a put-off it makes later is migrated by the
+  next read. Lifting a migrated put-off lifts it for those releases too. `not-now.mjs migrate --dry-run
+  --state <dir>` prints what it would move, and writes nothing.
 
 **Ask** only when it falls in one of the five ask categories (the id in brackets is the one
 `decisions.mjs` knows):

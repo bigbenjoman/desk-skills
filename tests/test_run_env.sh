@@ -96,7 +96,7 @@ EOF
 LIVE="$HOME/.desk-autopilot/acme__live"; mkdir -p "$LIVE"; echo '{"key":"abc","question":"Live?"}' > "$LIVE/not-now.jsonl"
 live_before=$(cd "$HOME/.desk-autopilot" && find . | LC_ALL=C sort; cat "$LIVE/not-now.jsonl")
 export PROBE_HOME="$T/probe.home"; : > "$PROBE_HOME"
-out=$(TEST_RUNS_LOG= DESK_AUTOPILOT_STATE="$LIVE" DESK_STATE="$LIVE" bash "$R/tests/run.sh" test_writer.sh 2>&1); rc=$?
+out=$(TEST_RUNS_LOG='' DESK_AUTOPILOT_STATE="$LIVE" DESK_STATE="$LIVE" bash "$R/tests/run.sh" test_writer.sh 2>&1); rc=$?
 check "DS-1110 run.sh with the writer suite passes" '[ $rc -eq 0 ]'
 check "DS-1110 the suite's HOME is not the caller's" '[ -s "$PROBE_HOME" ] && [ "$(cat "$PROBE_HOME")" != "$HOME" ]'
 live_after=$(cd "$HOME/.desk-autopilot" && find . | LC_ALL=C sort; cat "$LIVE/not-now.jsonl")

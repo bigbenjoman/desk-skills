@@ -118,9 +118,10 @@ t('clearing what is not there is refused', clearPutOff({ ticket: 'V-7', question
   writeFileSync(notNowPath(d), text);
   const now = Date.parse('2026-11-30T12:00:00.000Z');
   const dry = migrationCounts(d, { dry: true, now });
-  t('DS-1110 a dry run counts what would move and writes nothing', `${dry.migrated} ${dry.entries} ${dry.expired} ${dry.noTicket} ${readFileSync(notNowPath(d), 'utf8') === text} ${existsSync(legacyPath(d))}`, '6 5 1 0 true false');
+  t('DS-1110 a dry run counts what would move and writes nothing', `${dry.migrated} ${dry.entries} ${dry.expired} ${dry.noTicket} ${readFileSync(notNowPath(d), 'utf8') === text} ${existsSync(legacyPath(d))}`, '5 5 1 0 true false');
   const r = readRegister(d, { now });
-  t('DS-1110 AC4 the first read migrates the legacy entries', r.migrated, 6);
+  t('DS-1110 AC4 the first read migrates the legacy put-offs, not the one cleared', r.migrated, 5);
+  t('DS-1110 the migration only appends: every line an older release wrote is still there, in place', readFileSync(notNowPath(d), 'utf8').startsWith(text), true);
   const of = (ticket, question) => r.entries.get(entryKey({ ticket, question }));
   t('DS-1110 AC4 two tickets that shared one question key now have one entry each', `${of('PN-10', SHARED)?.ticket} ${of('PN-11', SHARED)?.ticket}`, 'PN-10 PN-11');
   t('DS-1110 AC4 each deadline is its recorded date plus 7 days', `${of('PN-10', SHARED)?.deadline} ${of('PN-11', SHARED)?.deadline}`, '2026-12-02T10:00:00.000Z 2026-12-03T10:00:00.000Z');
@@ -130,14 +131,14 @@ t('clearing what is not there is refused', clearPutOff({ ticket: 'V-7', question
   t('DS-1110 AC5 an entry with no recorded date has a deadline of the migration date plus 7 days', of('VPL-4', 'Undated question?')?.deadline, '2026-12-07T12:00:00.000Z');
   t('DS-1110 a claim is left as it was', claimOf(r, 'follow:VPL-1')?.session, 's1');
   const written = readFileSync(notNowPath(d), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  t('DS-1110 AC4 the migration is logged in the register, with the count', JSON.stringify(written.find((l) => l.migrated)), JSON.stringify({ key: 'migration:2026-11-30T12:00:00.000Z', cleared: '2026-11-30T12:00:00.000Z', migrated: '2026-11-30T12:00:00.000Z', entries: 6, legacy: 'not-now.legacy.json' }));
+  t('DS-1110 AC4 the migration is logged in the register, with the count', JSON.stringify(written.find((l) => l.migrated)), JSON.stringify({ key: 'migration:2026-11-30T12:00:00.000Z', cleared: '2026-11-30T12:00:00.000Z', migrated: '2026-11-30T12:00:00.000Z', entries: 5, legacy: 'not-now.legacy.json' }));
   // Older releases keep reading the register while a new one rolls out: main's reader before DS-1110
   // refused a line with no key, and read the whole register as unreadable.
   const old = readRegisterBeforeDs1110(notNowPath(d));
   t('DS-1110 the reader from before DS-1110 reads a migrated register as ok', `${old.ok} ${old.why ?? ''}`, 'true ');
   t('DS-1110 and holds no entry for the migration line', [...old.entries.keys()].some((k) => k.startsWith('migration:')), false);
   t('DS-1110 an older reader still finds each migrated put-off under its question key', `${old.entries.get(questionKey(SHARED))?.ticket} ${old.entries.get(questionKey('Undated question?'))?.ticket} ${old.entries.has(questionKey('Gone question?'))}`, 'PN-11 VPL-4 false');
-  t('DS-1110 the read that wrote it says so, and the migration is still to report', `${r.written} ${r.unreported.map((l) => l.entries).join()}`, 'true 6');
+  t('DS-1110 the read that wrote it says so, and the migration is still to report', `${r.written} ${r.unreported.map((l) => l.entries).join()}`, 'true 5');
   t('DS-1110 another reader sees the written migration still to report', readRegister(d, { now }).unreported.length, 1);
   markMigrationReported(readRegister(d, { now }).unreported[0], d, new Date(now).toISOString());
   t('DS-1110 once reported, no reader is told of it again', readRegister(d, { now }).unreported.length, 0);
@@ -172,17 +173,103 @@ t('clearing what is not there is refused', clearPutOff({ ticket: 'V-7', question
   t('DS-1110 and the older reader reads it cleared', readRegisterBeforeDs1110(notNowPath(d)).entries.has(questionKey('Ship it?')), false);
   rmSync(d, { recursive: true, force: true });
 }
-// DS-1110: a migration record written without a key, which an older reader refuses, gets one on the next read.
+// DS-1110 round 4 F1: an older release appends without the register's lock. The migration never rewrites
+// the file, so an older release's line written between this reader's read and its append is kept, and
+// is migrated by the next read.
 {
-  const d = scratch('desk-not-now-keyless-');
-  const entry = putOffEntry({ question: 'Q?', ticket: 'K-1', inputs: {}, at: '2026-11-30T10:00:00.000Z', days: LONG });
-  writeFileSync(notNowPath(d), `${JSON.stringify({ ...entry, migrated_from: questionKey('Q?') })}\n${JSON.stringify({ migrated: '2026-11-30T10:00:00.000Z', entries: 1, legacy: 'not-now.legacy.json' })}\n`);
-  t('DS-1110 an older reader refuses the keyless record', readRegisterBeforeDs1110(notNowPath(d)).ok, false);
-  const r = readRegister(d);
-  t('DS-1110 the next read gives it a key, moving no entry', `${r.written} ${r.migrated} ${lookup(r, { ticket: 'K-1', question: 'Q?', inputs: {} }).status}`, 'true 0 put_off');
-  t('DS-1110 and the older reader then reads the register as ok', readRegisterBeforeDs1110(notNowPath(d)).ok, true);
-  t('DS-1110 the repaired record is still one to report, and no legacy file is made', `${r.unreported.length} ${existsSync(legacyPath(d))}`, '1 false');
+  const d = scratch('desk-not-now-race-');
+  const legacy = (question, ticket, at) => ({ key: questionKey(question), question, ticket, at, by: null, inputs: {}, hash: inputsHash({}) });
+  writeFileSync(notNowPath(d), `${JSON.stringify(legacy('First?', 'F-1', '2026-11-29T10:00:00.000Z'))}\n`);
+  const now = Date.parse('2026-11-30T12:00:00.000Z');
+  // The older release's append lands while this reader is taking the lock to write its migration.
+  const lockDir = `${notNowPath(d)}.lock`;
+  const racer = legacy('Raced?', 'F-2', '2026-11-30T11:59:00.000Z');
+  const taken = readRegister(d, { write: false, now });
+  appendFileSync(notNowPath(d), `${JSON.stringify(racer)}\n`);
+  const r = readRegister(d, { now });
+  t('DS-1110 F1 the line an older release appended while a migration ran is kept', readFileSync(notNowPath(d), 'utf8').includes(JSON.stringify(racer)), true);
+  t('DS-1110 F1 and both put-offs are migrated, by the one read that wrote', `${taken.migrated} ${r.migrated} ${lookup(r, { ticket: 'F-1', question: 'First?', inputs: {} }, now).status} ${lookup(r, { ticket: 'F-2', question: 'Raced?', inputs: {} }, now).status}`, '1 2 put_off put_off');
+  t('DS-1110 F1 the register is never swapped: no temporary file and no lock left', `${existsSync(lockDir)} ${readFileSync(notNowPath(d), 'utf8').split('\n').filter(Boolean).length}`, 'false 5');
+  t('DS-1110 F1 a second reader of this release migrates nothing again', `${readRegister(d, { now }).migrated} ${readFileSync(notNowPath(d), 'utf8').split('\n').filter(Boolean).length}`, '0 5');
   rmSync(d, { recursive: true, force: true });
+}
+// DS-1110 round 4 T1: this release lifts a migrated put-off. An older release, finding it by its question
+// key, asks it again too; another ticket's put-off migrated from the same words stays put off here.
+{
+  const d = scratch('desk-not-now-lift-');
+  const legacy = (question, ticket, at) => ({ key: questionKey(question), question, ticket, at, by: null, inputs: {}, hash: inputsHash({}) });
+  writeFileSync(notNowPath(d), `${JSON.stringify(legacy('Same words?', 'S-1', '2026-11-29T10:00:00.000Z'))}\n${JSON.stringify(legacy('Same words?', 'S-2', '2026-11-29T11:00:00.000Z'))}\n`);
+  const now = Date.parse('2026-11-30T12:00:00.000Z');
+  readRegister(d, { now });
+  t('DS-1110 T1 before the lift an older reader holds the put-off', readRegisterBeforeDs1110(notNowPath(d)).entries.has(questionKey('Same words?')), true);
+  t('DS-1110 T1 this release lifts S-1\'s put-off', clearPutOff({ ticket: 'S-1', question: 'Same words?' }, d).ok, true);
+  t('DS-1110 T1 and an older reader no longer holds it', readRegisterBeforeDs1110(notNowPath(d)).entries.has(questionKey('Same words?')), false);
+  const r = readRegister(d, { now });
+  t('DS-1110 T1 S-1 is asked here, and S-2, put off on the same words, is still put off', `${lookup(r, { ticket: 'S-1', question: 'Same words?', inputs: {} }, now).status} ${lookup(r, { ticket: 'S-2', question: 'Same words?', inputs: {} }, now).status}`, 'ask put_off');
+  t('DS-1110 T1 the lift migrates nothing again', r.migrated, 0);
+  rmSync(d, { recursive: true, force: true });
+}
+// DS-1110 round 4 C4: a pass records an expiry from the entry it read. A put-off made since (a new
+// deadline) is not overwritten by that copy, and the expiry is not said.
+{
+  const d = scratch('desk-not-now-renewed-');
+  addPutOff(putOffEntry({ question: 'Renew?', ticket: 'N-1', inputs: {}, at: '2026-11-01T09:00:00.000Z' }), d);
+  const now = Date.parse('2026-11-30T12:00:00.000Z');
+  const stale = expiredUnsurfaced(readRegister(d), now)[0];
+  addPutOff(putOffEntry({ question: 'Renew?', ticket: 'N-1', inputs: {}, at: '2026-11-30T11:00:00.000Z' }), d);
+  t('DS-1110 C4 recording an expiry the person has since renewed writes nothing', markResurfaced(stale, d, new Date(now).toISOString()), null);
+  t('DS-1110 C4 and the renewal stands', lookup(readRegister(d), { ticket: 'N-1', question: 'Renew?', inputs: {} }, now).status, 'put_off');
+  const fresh = expiredUnsurfaced(readRegister(d), now + 8 * 86400000)[0];
+  t('DS-1110 C4 an expiry still in force is recorded once', `${!!markResurfaced(fresh, d, new Date(now).toISOString())} ${markResurfaced(fresh, d, new Date(now).toISOString())}`, 'true null');
+  rmSync(d, { recursive: true, force: true });
+}
+// DS-1110: real registers, ticket text scrubbed. tests/fixtures/not-now-legacy-real.jsonl is the head of
+// desk-skills' register as it was before any migration (from not-now.legacy.json); not-now-migrated-keyless-real.jsonl
+// is lines of the copy an earlier build of this branch migrated on 30 Nov (not-now.jsonl.broken-2026-11-30T2244),
+// ending in its keyless record. Questions, need and step text are scrubbed; keys, dates and hashes are as recorded.
+{
+  const FX = join(dirname(fileURLToPath(import.meta.url)), 'fixtures');
+  const now = Date.parse('2026-11-30T12:00:00.000Z');
+  const d = scratch('desk-not-now-real-legacy-');
+  const text = readFileSync(join(FX, 'not-now-legacy-real.jsonl'), 'utf8');
+  writeFileSync(notNowPath(d), text);
+  const before = readRegisterBeforeDs1110(notNowPath(d));
+  const r = readRegister(d, { now });
+  t('DS-1110 a real legacy register migrates every put-off not cleared since', `${r.migrated} ${r.entries.size}`, '21 18');
+  t('DS-1110 a real legacy register\'s lines are all still there, in place', readFileSync(notNowPath(d), 'utf8').startsWith(text), true);
+  const after = readRegisterBeforeDs1110(notNowPath(d));
+  t('DS-1110 main\'s reader reads the migrated real register as ok, holding each put-off it held before as it was',
+    `${after.ok} ${before.entries.size > 0 && [...before.entries].every(([key, v]) => JSON.stringify(after.entries.get(key)) === JSON.stringify(v))}`, 'true true');
+  t('DS-1110 a real put-off cleared and put off again is migrated from its later line', r.entries.get(entryKey({ ticket: 'ask:13', cause: 'ask', subject: '' }))?.at, '2026-11-22T14:50:30.490Z');
+  t('DS-1110 a real put-off cleared for good is not migrated', [...r.entries.values()].some((e) => ['DS-546', 'ask:8', 'follow:DS-943:main'].includes(e.ticket)), false);
+  t('DS-1110 a real park keeps the actions of its last line', r.entries.get(entryKey({ ticket: 'DS-768', question: 'Scrubbed park question for DS-768?' }))?.actions?.length, 5);
+  rmSync(d, { recursive: true, force: true });
+
+  // A register an earlier build migrated, ending in a record with no key. This reader reads it and writes
+  // nothing over it; main's reader refuses it, as it did on 30 Nov, and reporting the record adds a keyed line.
+  const k = scratch('desk-not-now-real-keyless-');
+  const ktext = readFileSync(join(FX, 'not-now-migrated-keyless-real.jsonl'), 'utf8');
+  writeFileSync(notNowPath(k), ktext);
+  const kr = readRegister(k, { now });
+  t('DS-1110 a register with a keyless record from an earlier build reads, migrating nothing', `${kr.ok} ${kr.migrated} ${kr.entries.size} ${readFileSync(notNowPath(k), 'utf8') === ktext}`, 'true 0 6 true');
+  t('DS-1110 its record is still to report', kr.unreported.length, 1);
+  markMigrationReported(kr.unreported[0], k, new Date(now).toISOString());
+  const rep = readFileSync(notNowPath(k), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).at(-1);
+  t('DS-1110 reporting it appends a line with a key, cleared', `${rep.key} ${rep.cleared} ${!!rep.reported}`, 'migration:2026-11-30T22:44:57.202Z 2026-11-30T22:44:57.202Z true');
+  t('DS-1110 once reported it is not reported again', readRegister(k, { now }).unreported.length, 0);
+  rmSync(k, { recursive: true, force: true });
+
+  // The dry run may read live state but never writes it: the folder is byte for byte as it was, with no
+  // lock, legacy copy or temporary file added.
+  const live = scratch('desk-not-now-dry-live-');
+  writeFileSync(notNowPath(live), text);
+  const snap = () => execFileSync('ls', ['-la', live], { encoding: 'utf8' }).split('\n').filter((l) => !/ \.\.?$/.test(l)).join('\n');
+  const was = snap();
+  const cliPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'not-now.mjs');
+  const dryOut = execFileSync('node', [cliPath, 'migrate', '--dry-run', '--state', live], { encoding: 'utf8', env: { ...process.env, HOME: join(live, 'not-this-one'), DESK_AUTOPILOT_STATE: join(live, 'not-this-one') } });
+  t('DS-1110 migrate --dry-run on a real register counts what would move', dryOut.startsWith('dry run: 21 legacy entries would move'), true);
+  t('DS-1110 and leaves the state folder exactly as it was', `${readFileSync(notNowPath(live), 'utf8') === text} ${snap() === was} ${existsSync(join(live, 'not-this-one'))}`, 'true true false');
+  rmSync(live, { recursive: true, force: true });
 }
 {
   // A reader that cannot write the state folder still reads the migrated entries.
