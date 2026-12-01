@@ -314,6 +314,10 @@ import {
   modeLine as personModeLine,
   personUseRows,
 } from './person-use.mjs';
+import {
+  mergedPr,
+  readPostMerge,
+} from './post-merge.mjs';
 import { blockersOf } from './queue-states.mjs';
 import {
   attachArchive,
@@ -329,6 +333,10 @@ import {
   supervisorState as readSupervisorState,
   turnOn,
 } from './run-by.mjs';
+import {
+  TARGETS,
+  shipTimes,
+} from './ship-times.mjs';
 import {
   gainText,
   priorityWaitWords,
@@ -5243,6 +5251,17 @@ function ticketParts(r, key, { width = null, jiraUrl = null, now = Date.now(), c
     let merge;
     try { merge = recordedMerge(t) ?? mergeOf(r, t, readMergeLog()); } catch (e) { merge = { text: `the merge log could not be read (${e.code ?? e.message})`, warn: true }; }
     if (merge) field('Merge', [[merge.text, merge.warn ? WARN : null]]);
+  }
+  // When the merged PR reached staging and production, each with the deployment that shows it, as the
+  // post-merge watch recorded them (ship-times.mjs). A link is kept whole, on its own line.
+  if (mergedPr(t) != null) {
+    try {
+      const ships = shipTimes(readPostMerge(r.stateDir), key, mergedPr(t));
+      ['staging', 'prod'].filter((target) => ships[`${target}_at`]).forEach((target, i) => {
+        field(i ? '' : 'Shipped', [[`${pad(TARGETS[target], 12)}${todayOrDay(Date.parse(ships[`${target}_at`]), now)}`, null]]);
+        out.push({ ...segLine([[pad('', FIELD_W), null], [printable(ships[`${target}_url`]), DIM]]), whole: true });
+      });
+    } catch (e) { field('Shipped', [[`the post-merge record could not be read (${e.code ?? e.message})`, WARN]]); }
   }
   // Where it started and why (the pass's placeAtStart), or, for a cloud-able ticket not yet started,
   // that it is placed when it starts.
