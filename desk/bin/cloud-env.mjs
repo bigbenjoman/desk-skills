@@ -452,8 +452,9 @@ export function smokeVerdict(text, asked) {
 // The smoke's line on the permission mode its session ran in, started with `--permission-mode auto`.
 export const MODE_DROPDOWN = 'pick Auto in the mode dropdown on the session\'s claude.ai/code page instead';
 export function smokeModeLine(mode) {
-  if (mode === 'auto') return 'ok   permission-mode — auto: claude --cloud honours --permission-mode auto';
-  if (!mode || mode === 'unknown') return 'NOTE permission-mode: the session did not say which mode it ran in; its claude.ai/code page shows it';
+  const m = mode?.toLowerCase();
+  if (m === 'auto') return 'ok   permission-mode — auto: claude --cloud honours --permission-mode auto';
+  if (!m || m === 'unknown') return 'NOTE permission-mode: the session did not say which mode it ran in; its claude.ai/code page shows it';
   return `NOTE permission-mode: the session ran in ${mode}, not auto, so claude --cloud ignores --permission-mode auto: ${MODE_DROPDOWN}`;
 }
 

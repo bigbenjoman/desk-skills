@@ -402,12 +402,14 @@ export function firstRunPrompt(out) {
 // starts under. `cwd` is the checkout it starts from, whose folder trust the login answers for. A start
 // that does not answer in `timeout` adds `timedOut: true`, and `waits` naming the first-run prompt its
 // captured output ends at (firstRunPrompt), when it shows one. `mode` is passed as `--permission-mode`;
-// a start the CLI refuses for naming it is made once more without it, marked `modeRefused: true`.
+// a start refused with it is made once more without it, and one that then starts is marked
+// `modeRefused: true`. A start refused both ways returns the first refusal.
 //   -> parseCloudStart's result
 export function startCloud(prompt, { claude = 'claude', name = null, mode = null, platform = process.platform, timeout = 120_000, env = process.env, cwd } = {}) {
   const got = startCloudOnce(prompt, { claude, name, mode, platform, timeout, env, cwd });
-  if (!mode || !got.error || got.timedOut || !/permission-mode/i.test(got.error)) return got;
-  return { ...startCloudOnce(prompt, { claude, name, mode: null, platform, timeout, env, cwd }), modeRefused: true };
+  if (!mode || !got.error || got.timedOut) return got;
+  const again = startCloudOnce(prompt, { claude, name, mode: null, platform, timeout, env, cwd });
+  return again.error ? got : { ...again, modeRefused: true };
 }
 
 function startCloudOnce(prompt, { claude, name, mode, platform, timeout, env, cwd }) {

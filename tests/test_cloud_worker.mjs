@@ -299,10 +299,11 @@ const startArgs = (row) => { rmSync(join(S, 'argv.txt'), { force: true }); const
 t('#1976 AC4 with the row on, the argv carries --permission-mode auto', startArgs('on'), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--permission-mode|auto|');
 t('#1976 AC4 unset, the row is on', startArgs(null), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--permission-mode|auto|');
 t('#1976 AC4 with the row off, the argv carries no permission mode', startArgs('off'), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|');
-const refusesMode = fake('claude-no-mode', `for a in "$@"; do [ "$a" = --permission-mode ] && { echo 'Error: --cloud cannot be combined with --permission-mode.' >&2; exit 1; }; done\ncat "${join(FIX, 'created.txt')}"`);
+const refusesMode = fake('claude-no-mode', `for a in "$@"; do [ "$a" = --permission-mode ] && { echo 'Error: Auto mode is not available for this account.' >&2; exit 1; }; done\ncat "${join(FIX, 'created.txt')}"`);
 const unmoded = startCloud(prompt, { claude: refusesMode, mode: 'auto', timeout: 30_000 });
-t('#1976 a start the CLI refuses for the mode starts again without it, marked', `${unmoded.session} ${unmoded.modeRefused}`, 'session_01Vy49H7Z4T3CSgAhSxsuhqj true');
-t('#1976 any other refusal is not retried', startCloud(prompt, { claude: refuses, mode: 'auto', timeout: 30_000 }).modeRefused, undefined);
+t('#1976 a start refused with the mode starts again without it, marked, whatever the refusal says', `${unmoded.session} ${unmoded.modeRefused}`, 'session_01Vy49H7Z4T3CSgAhSxsuhqj true');
+const refusedBoth = startCloud(prompt, { claude: refuses, mode: 'auto', timeout: 30_000 });
+t('#1976 a start refused without the mode too returns the first refusal, unmarked', `${refusedBoth.error?.startsWith('Error: --cloud cannot be combined with --print.')} ${refusedBoth.modeRefused}`, 'true undefined');
 // #1581: the session starts under the login whose env it is given, the repo's subscription's folder.
 const whose = fake('claude-whose', `printf '%s' "\${CLAUDE_CONFIG_DIR-unset}" > "${join(S, 'login.txt')}"\ncat "${join(FIX, 'created.txt')}"`);
 const loginOf = (env) => { rmSync(join(S, 'login.txt'), { force: true }); startCloud(prompt, { claude: whose, timeout: 30_000, env }); try { return readFileSync(join(S, 'login.txt'), 'utf8'); } catch { return 'not run'; } };

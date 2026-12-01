@@ -205,6 +205,7 @@ t('AC5 a file that is not JSON fails', smokeVerdict('nope', asked).ok, false);
 const moded = (mode) => { const o = JSON.parse(all('pass')); if (mode !== undefined) o.mode = mode; return smokeVerdict(JSON.stringify(o), asked); };
 t('#1976 AC2 the prompt asks the session for its permission mode', prompt.includes('"mode": "<permission mode>"') && prompt.includes('`auto`, `acceptEdits`'), true);
 t('#1976 AC2 a session in Auto reads as auto, and passes', [moded('auto').mode, moded('auto').ok, moded('auto').modeLine.startsWith('ok   permission-mode — auto')], ['auto', true, true]);
+t('#1976 AC2 Auto in any case reads as auto', moded(' Auto ').modeLine.startsWith('ok   permission-mode — auto'), true);
 t('#1976 AC3 one in another mode is named, the flag called ignored and the dropdown named, and still passes', [moded('acceptEdits').ok, moded('acceptEdits').modeLine], [true, `NOTE permission-mode: the session ran in acceptEdits, not auto, so claude --cloud ignores --permission-mode auto: ${MODE_DROPDOWN}`]);
 t('#1976 AC2 one that did not say, or said unknown, is not called ignored', [moded(undefined).mode, moded(undefined).modeLine, moded('unknown').modeLine.includes('ignores')], [null, 'NOTE permission-mode: the session did not say which mode it ran in; its claude.ai/code page shows it', false]);
 t('#1976 AC3 the dropdown line names claude.ai/code', MODE_DROPDOWN.includes('mode dropdown') && MODE_DROPDOWN.includes('claude.ai/code'), true);
