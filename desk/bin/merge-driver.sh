@@ -1102,13 +1102,14 @@ EOF_EPIC
   if [ "$carried" = held ]; then
     log "epic PR #$n HELD: its children carried §4 Merge holds into $BASE_BRANCH, so a person merges it" >&2
     # Held for the person all the same, so green at a head it gets their one push for that head, but only
-    # once it is out of draft: a draft is not yet theirs to merge, so its record is cleared, and the head
-    # it is green at when it leaves draft gets the push. A closed one gets none.
+    # once it is out of draft: a draft is not yet theirs to merge. Its record is left as it is in draft, so
+    # a head already pushed is not pushed again when it leaves draft once more. A closed one gets none.
     EPIC_KEY="$key"; TICKETLESS=""
     case "$st" in
       "OPEN false")
         g=$(node "$GATE" pr "$n" --repo "$REPO" --merger "$AUTHOR" --files-cache "$SD/pr-files.json" 2>/dev/null) || return 0
         held_green "$key" "$n" "$(printf '%s' "$g" | jq -r '.sha // empty')" "$(printf '%s' "$g" | jq -r '.gate.state // empty')" "merge hold: its children carried §4 Merge holds into $BASE_BRANCH" ;;
+      "OPEN true") ;;
       *) held_green "$key" "$n" "" "${st%% *}" ;;
     esac
     return 0
