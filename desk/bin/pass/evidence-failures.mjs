@@ -32,6 +32,7 @@
 //                                               back as the undraft record after it)
 //   { type: 'write-fixes', fixes }              the fixes, as the step leaves them
 import { firstErrorLine, failureKey, evidenceFixPlan } from '../evidence.mjs';
+import { waitOn } from './shared.mjs';
 
 const out = (line) => ({ type: 'out', line });
 const save = (t, rec) => ({ type: 'save-undraft', key: t.key, rec });
@@ -89,7 +90,7 @@ export function* decideEvidenceFailures(s) {
     const err = p.line ? `: "${p.line}"` : '';
     const person = (why) => {
       rec = { ...rec, call: 'person', why: `${c.why}${err}; ${why}`, action: c.action };
-      return { type: 'report', key: t.key, list: 'waiting', line: `${t.key}: DRAFT — PR #${n} stays draft: ${rec.why}. ${cap(c.action)}` };
+      return waitOn(t.key, 'step', `${t.key}: DRAFT — PR #${n} stays draft: ${rec.why}. ${cap(c.action)}`);
     };
     if (s.dry && p.call === 'file') { yield save(t, rec); continue; }
     if (p.call === 'person') yield person(p.why);
