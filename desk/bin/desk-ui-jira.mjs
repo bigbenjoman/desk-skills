@@ -101,7 +101,7 @@ export function sanitiseHtml(html, site = null) {
 
 // sanitiseHtml's output as plain text: a line per block, a list item as `- `, every tag gone and its
 // entities read.
-export function plainText(html) {
+function plainText(html) {
   return decode(String(html ?? '')
     .replace(/<br>/g, '\n').replace(/<hr>/g, '\n---\n').replace(/<li>/g, '\n- ')
     .replace(/<\/(?:p|div|li|tr|h[1-6]|pre|blockquote|dt|dd|table|caption|ul|ol|dl)>/g, '\n').replace(/<\/t[dh]>/g, ' ')

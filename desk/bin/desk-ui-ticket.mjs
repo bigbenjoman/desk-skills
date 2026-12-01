@@ -126,7 +126,7 @@ const shape = ({ pr, checks }, kinds, verdict) => ({ pr, checks: sorted(checks.m
 export function prQuote({ pr, checks, verdict, note }) {
   const facts = [pr.merged_at ? `merged ${pr.merged_at}` : pr.state && String(pr.state).toLowerCase(), pr.draft && 'draft',
     pr.review && `review ${String(pr.review).toLowerCase().replace(/_/g, ' ')}`, pr.approvals ? `${pr.approvals} approval${pr.approvals === 1 ? '' : 's'}` : null,
-    pr.branch && pr.base ? `${pr.branch} into ${pr.base}` : pr.base && `into ${pr.base}`, pr.head && `head ${pr.head.slice(0, 7)}`].filter(Boolean).join(' · ');
+    pr.merge_state && `mergeable ${String(pr.merge_state).toLowerCase()}`, pr.branch && pr.base ? `${pr.branch} into ${pr.base}` : pr.base && `into ${pr.base}`, pr.head && `head ${pr.head.slice(0, 7)}`].filter(Boolean).join(' · ');
   const rows = checks.map((c) => `- ${c.name}${c.kind ? ` (${c.kind})` : ''}: ${c.status}`);
   return [`PR #${pr.number}${pr.title ? `: ${pr.title}` : ''}`, facts, pr.url, verdict?.text, note,
     rows.length ? `Checks:\n${rows.join('\n')}` : 'No checks yet.'].filter(Boolean).join('\n\n');
