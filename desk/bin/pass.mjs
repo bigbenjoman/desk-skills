@@ -6667,7 +6667,7 @@ function conversationHold(wt) {
 function recordUnlessTalk(key, wt, record) {
   const dir = claimLock(E.HOME, wt);
   let talk = null, cause = 'step';
-  try { takeLock(dir); } catch (e) { talk = `${CONVERSATION_HOLD} ${wt}, or may: its claim lock is held (${e.message})`; cause = 'rerun'; }
+  try { takeLock(dir); } catch (e) { talk = `${CONVERSATION_HOLD} ${wt}, or may: its claim lock is held (${e.message})`; cause = claimCause(e); }
   if (!talk) {
     try {
       talk = conversationHold(wt);
@@ -6680,6 +6680,9 @@ function recordUnlessTalk(key, wt, record) {
 // `key` waits for the next pass: a Desk conversation holds, or may hold, its worktree (`talk`, the why).
 // A conversation that holds it is the person's step (they end it); a claim lock held only for now
 // clears by itself, so it waits on the next pass (rerun).
+// The cause of a claim lock not taken (dir-lock.mjs lock): its wait timing out, which carries no code,
+// clears by itself (rerun); a filesystem error (EACCES and the like) waits on the person (step).
+function claimCause(e) { return e?.code ? 'step' : 'rerun'; }
 function holdForTalk(key, talk, cause = 'step') {
   busyNow.add(key);
   if (!DRY) q('set', key, `worktree_busy=${JSON.stringify({ why: talk, at: PASS_AT })}`);
@@ -7009,7 +7012,7 @@ function setUpWorktree(t) {
   // and nothing is set up until it ends.
   const claim = claimLock(E.HOME, wt);
   let talk = null, talkCause = 'step';
-  try { takeLock(claim); } catch (e) { talk = `${CONVERSATION_HOLD} ${wt}, or may: its claim lock is held (${e.message})`; talkCause = 'rerun'; }
+  try { takeLock(claim); } catch (e) { talk = `${CONVERSATION_HOLD} ${wt}, or may: its claim lock is held (${e.message})`; talkCause = claimCause(e); }
   if (!talk && kept) talk = conversationHold(wt);
   if (talk) {
     dropLock(claim);
