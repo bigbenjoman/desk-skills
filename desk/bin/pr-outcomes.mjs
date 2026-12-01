@@ -23,6 +23,7 @@ import { readFileSync } from 'node:fs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { gh as ghRead } from './gate.mjs';
 import { findRecords, RED_HOURS, revertedPr, WATCH_DAYS } from './post-merge.mjs';
+import { firstLine } from './ship-times.mjs';
 
 const FOLLOW_UP_HOURS = 48;
 const HOUR_MS = 3_600_000;
@@ -41,7 +42,6 @@ const CANDIDATE = `... on PullRequest{number title body mergedAt baseRefName fil
 const readCache = (path) => {
   try { const d = JSON.parse(readFileSync(path, 'utf8')); return { prs: d?.prs ?? {}, missing: d?.missing ?? [] }; } catch { return { prs: {}, missing: [] }; }
 };
-const firstLine = (e) => String(e?.stderr || e?.message || e).trim().split('\n')[0];
 const after = (c) => (c ? `, after:${JSON.stringify(c)}` : '');
 
 // A GraphQL query's answer. GitHub answers a query in which an alias names no PR (an issue's number,
