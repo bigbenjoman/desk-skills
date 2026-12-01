@@ -1730,4 +1730,25 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
     budgetSpent([at(B, [total10]), { try: 2, head: C, kind: 'review', person: true, findings: [total40] }], HEAD, { findings: [] })?.lead, 'progress budget: fix try 1 made no progress, and no escalation step is left');
 }
 
+// ---- issue-1923: a try that disputed every finding pushed nothing, so the review is still at its head ----
+{
+  const ON = { levers: { set: ['progress-budget'] } };
+  const B = 'b'.repeat(40);
+  const loop = { sev: 'P1', text: '`src/a.ts:12` the loop never ends' };
+  const body = reviewBody('p0=0 p1=1 p2=0', ['- **P1** `src/a.ts:12` the loop never ends']);
+  const review = { pr: 703, head: HEAD, verdict: { p0: '0', p1: '1' }, body };
+  const tryAt = (n, head) => ({ try: n, head, kind: 'review', what: 'review not clean: 1 P1', findings: [loop] });
+  const ruling = (outcome, n = 1, head = HEAD) => ({ dispute: { try: n, head, finding: 'P1: src/a.ts:12 the loop never ends', reasoning: 'it ends' }, sev: 'P1', finding: '`src/a.ts:12` the loop never ends', outcome });
+  t('issue-1923 control: a try at this head with no ruling leaves the finding stuck', reviewFix(tk({ fix_tries: [tryAt(1, HEAD)] }), review)?.call, 'stuck');
+  const sent = reviewFix(tk({ fix_tries: [tryAt(1, HEAD)], rulings: [ruling('uphold')] }), review);
+  t('issue-1923 AC2 a try at this head that disputed the finding, upheld, sends the next try', `${sent?.call} ${sent?.fix?.try}/${sent?.fix?.of}`, 'requeue 2/3');
+  t('issue-1923 an escalation does not free it', reviewFix(tk({ fix_tries: [tryAt(1, HEAD)], rulings: [ruling('escalate')] }), review)?.call, 'stuck');
+  t('issue-1923 an uphold of another try\'s dispute does not free this head', reviewFix(tk({ fix_tries: [tryAt(1, B), tryAt(2, HEAD)], rulings: [ruling('uphold', 1, B)] }), review)?.call, 'stuck');
+  t('issue-1923 a finding whose tries are exhausted stays stuck, upheld or not', reviewFix(tk({ fix_tries: [tryAt(1, B), tryAt(2, HEAD)], rulings: [ruling('uphold', 2)] }), review)?.call, 'stuck');
+  t('issue-1923 the budget control: a try at this head with no ruling made no progress', /made no progress/.test(reviewFix(tk({ ...ON, fix_tries: [tryAt(1, HEAD)] }), review)?.why ?? ''), true);
+  const budgeted = reviewFix(tk({ ...ON, fix_tries: [tryAt(1, HEAD)], rulings: [ruling('uphold')] }), review);
+  t('issue-1923 AC2 under the budget, a try whose findings were all disputed and upheld is not no progress', `${budgeted?.call} ${budgeted?.fix?.try}/${budgeted?.fix?.of}`, 'requeue 2/6');
+  t('issue-1923 under the budget, the try the uphold sent pushing nothing is no progress', /made no progress/.test(reviewFix(tk({ ...ON, fix_tries: [tryAt(1, HEAD), tryAt(2, HEAD)], rulings: [ruling('uphold')] }), review)?.why ?? ''), true);
+}
+
 process.exit(fails ? 1 : 0);

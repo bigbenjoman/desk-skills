@@ -46,7 +46,10 @@ export const say = (key, list, line) => ({ type: 'report', ...(key ? { key } : {
 // finding the review still lists: those stand on every pass, so an escalation stays with the person
 // and an upheld finding's reasoning stays on the next try. `body` is the review's, read for its findings
 // where `rf` is stuck; `gate` marks a §4 Gate reviewer's review. A dry run asks no judge.
-export function* judgeDisputes(t, rf, { pr, head, body = '', gate = false, dry = false }) {
+// `refix(t)` reads the review fix again for the ticket with this pass's rulings on it (reviewFix): a try
+// that disputed every finding pushed nothing, so `rf` is stuck at its own head, and an all-uphold ruling
+// sends the next try that must address them, not the person.
+export function* judgeDisputes(t, rf, { pr, head, body = '', gate = false, dry = false, refix = null }) {
   if (!rf || !(t?.disputes?.length || t?.rulings?.length)) return rf;
   const listed = rf.call === 'requeue' ? rf.fix?.findings ?? [] : openFindings(body, ['P0', 'P1', 'P2']);
   const standing = standingRulings(t, listed);
@@ -58,8 +61,11 @@ export function* judgeDisputes(t, rf, { pr, head, body = '', gate = false, dry =
     const r = yield { type: 'judge', key: t.key, pr, head, gate, dispute: x.dispute, finding: x.finding };
     if (r) rulings.push(r);
   }
-  if (rulings.length) yield set(t.key, `rulings=${JSON.stringify([...(t.rulings ?? []), ...rulings])}`);
-  return withRulings(rf, [...standing, ...rulings]);
+  if (!rulings.length) return withRulings(rf, standing);
+  const all = [...(t.rulings ?? []), ...rulings];
+  yield set(t.key, `rulings=${JSON.stringify(all)}`);
+  const upheld = rf.call !== 'requeue' && refix && rulings.every((r) => r.outcome === 'uphold');
+  return withRulings((upheld && refix({ ...t, rulings: all })) || rf, [...standing, ...rulings]);
 }
 
 // ---- logins, subscriptions and usage holds ----------------------------------

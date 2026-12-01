@@ -795,6 +795,16 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1923 a disputed finding the review no longer lists asks no judge', gone.some((a) => a.type === 'judge'), false);
   const dry = drive(snap([[disputed, green]], { dry: true }), { feedback: fb, judge: () => { throw new Error('judged on a dry run'); } });
   t('issue-1923 a dry run asks no judge', dry.some((a) => a.type === 'judge'), false);
+  // A try that disputed every finding pushed nothing: the review is still at its own head.
+  const sameDispute = { ...dispute, head: HEAD };
+  const sameHead = tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'review', what: 'review not clean: 1 P1', findings: [{ sev: 'P1', text: 'src/a.ts:12 the loop never ends' }] }], disputes: [sameDispute] });
+  const sameRuling = (outcome) => ({ ...ruling(outcome, outcome, 'it loops'), dispute: sameDispute });
+  const upSame = applied(drive(snap([[sameHead, green]]), { feedback: fb, judge: sameRuling('uphold') }))[0]?.call;
+  t('issue-1923 AC2 an uphold on a try that pushed nothing sends the next try, not the person', j([upSame?.call, upSame?.fix?.upheld?.[0]?.reasoning]), j(['requeue', 'it loops']));
+  const nextPass = applied(drive(snap([[tk({ ...sameHead, rulings: [sameRuling('uphold')] }), green]]), { feedback: fb, judge: () => { throw new Error('judged twice'); } }))[0]?.call;
+  t('issue-1923 and on the next pass, the uphold recorded, it still does', j([nextPass?.call, nextPass?.fix?.upheld?.length]), j(['requeue', 1]));
+  const escSame = applied(drive(snap([[sameHead, green]]), { feedback: fb, judge: sameRuling('escalate') }))[0]?.call;
+  t('issue-1923 an escalation on a try that pushed nothing goes to the person', j([escSame?.call, /^DISPUTED — /.test(escSame?.why ?? '')]), j(['stuck', true]));
 }
 
 if (fails) { console.log(`${fails} failure(s)`); process.exit(1); }

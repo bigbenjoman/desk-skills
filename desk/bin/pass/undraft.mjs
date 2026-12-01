@@ -239,7 +239,10 @@ export function* decideUndraft(snap) {
     // fix worker, which reviews its new head again.
     // An interactive desk-review posts its P0s and P1s inline: unread, they leave only the body's.
     const unreadComments = [];
-    const comments = () => {
+    // Read once: reviewFix may run twice when a judge upholds a dispute (judgeDisputes' refix).
+    let commentsRead;
+    const comments = () => (commentsRead ??= { got: readComments() }).got;
+    const readComments = () => {
       const r = reads.reviewComments(c.reviewId);
       if (r.error) unreadComments.push(out(`undraft: PR #${n} (${t.key}): its review's inline comments could not be read (${r.error}), so only its body's findings count`));
       return r.comments;
@@ -249,8 +252,8 @@ export function* decideUndraft(snap) {
     if (hold || gated) rf = null;
     else if (gateFix) rf = gateFix;
     else if (c.call === 'findings') {
-      const reviewed = reviewFix(t, { pr: n, head, verdict: c.verdict, body: c.review, comments }, { judgement: cfg.judgement, workerMay: cfg.workerMay, outside: () => reads.outside?.(n, head, t.key) ?? null, title: () => reads.title?.(t.key) ?? null, settled: () => reads.settled?.(t.key) ?? [] });
-      rf = yield* judgeDisputes(t, reviewed, { pr: n, head, body: c.review, dry: snap.dry });
+      const fixFor = (tk) => reviewFix(tk, { pr: n, head, verdict: c.verdict, body: c.review, comments }, { judgement: cfg.judgement, workerMay: cfg.workerMay, outside: () => reads.outside?.(n, head, t.key) ?? null, title: () => reads.title?.(t.key) ?? null, settled: () => reads.settled?.(t.key) ?? [] });
+      rf = yield* judgeDisputes(t, fixFor(t), { pr: n, head, body: c.review, dry: snap.dry, refix: fixFor });
     }
     // A draft the outage step re-ran this pass, its hold cleared, waits for that run, as a ready PR does.
     else if (c.call === 'checks' && snap.outageRerun?.includes(n)) rf = null;
