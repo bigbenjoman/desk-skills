@@ -3,10 +3,14 @@
 import { runPhase, runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { PACE_HELD, decideEligibility, decideSlots, ticketSlotsOf, toResume, toHandoff } from '../desk/bin/pass/eligibility.mjs';
 import {
+  frontHeldWhy,
   frontWaitsAfter,
   frontWaitsPass,
+  passedOverLine,
+  takesResumeSlot,
   usageHeldText,
 } from '../desk/bin/pass/shared.mjs';
+import { decideSpawn } from '../desk/bin/pass/spawn-loop.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -365,6 +369,56 @@ const linesOf = (p, key) => p.lines.filter((l) => l.startsWith(`${key}: `));
   t('a running one is cleared', j(frontWaitsAfter(f({ state: 'running' }), {}).sets), j(['fronted=null', 'front_waits=null']));
   const every = frontWaitsPass(byKey(f()), { spawnable: [f()], slotStopAt: 0, slotsHeld: true, everyHeld: true });
   t('a stop on slots under a hold on every spawn counts nothing and says nothing', j(every), j({ writes: [], lines: [] }));
+}
+
+// ---- issue-1975: a fronted start promised the next free local slot takes it ----
+// The eligibility order, then the spawn loop over it as pass.mjs runs it: each candidate's slots are a
+// resume's (ticketSlots) where takesResumeSlot says so, else a new ticket's (localSlots, which the
+// person-use floor caps), and a fronted start promised the slot that the loop passes over is named by
+// the first ticket to take a local slot after it. `reads` answers decideSpawn's reads per ticket.
+function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, reads = {} } = {}) {
+  const order = eligibility(snap(tickets)).spawnable;
+  let attempts = 0;
+  const started = [];
+  const lines = [];
+  const passed = new Map();
+  const base = { 'file-budget': false, 'fix-try-stale': false, shipped: null, fresh: false, busy: null, 'lock-queue': false,
+    'claim-upload': { ok: true, up: null }, 'read-repos': [], login: { login: { name: 'a' }, vars: {}, line: '' },
+    setup: { wt: '/wt', kept: true, renamed: '', ok: true, exitOk: true, out: '', retried: '' } };
+  order.forEach((tk, i) => {
+    const ahead = order.slice(i + 1);
+    const s = { t: tk, at: 'now', dry: true, stop: false, attempts, slots: takesResumeSlot(tk, ahead) ? ticketSlots : localSlots,
+      cloudAttempts: 0, cloudSlots: 0, rerun: false, resume: toResume(tk), handoff: toHandoff(tk), dbDown: false, dbUp: true, fetchLimit: '60' };
+    const answer = { ...base, ...(reads[tk.key] ?? {}) };
+    const handlers = Object.fromEntries([...Object.keys(answer), 'set', 'report', 'busy-held', 'lock-queue-held', 'place', 'take-cloud-slot', 'skip', 'start', 'park']
+      .map((type) => [type, () => answer[type]]));
+    handlers['take-slot'] = () => { attempts += 1; };
+    const v = runSteps({ name: 'spawn loop', snapshot: () => s, decide: decideSpawn, handlers, report: { failed: [] } }).at(-1);
+    if (tk.fronted && tk.front_waits >= 2 && v.type !== 'start') passed.set(tk.key, { t: tk, why: frontHeldWhy(v) });
+    if (v.type === 'start') {
+      started.push(tk.key);
+      for (const [k, p] of passed) lines.push(passedOverLine(p.t, tk.key, p.why));
+      passed.clear();
+    }
+  });
+  return { started, lines };
+}
+{
+  const ticketsOf = () => byKey(triaged('H', { handoff: 'pending' }), triaged('F', { fronted: true, front_waits: 2 }));
+  const plain = spawnPass(ticketsOf());
+  t('issue-1975 AC3 held 2 passes, a pending handoff and one free slot: the fronted start spawns, the handoff waits', j(plain), j({ started: ['F'], lines: [] }));
+  // The person-use floor leaves new tickets no slot but a resume's or handoff's: the fronted start takes
+  // the one the handoff would have, so the load is the same, and the handoff waits a pass.
+  const floor = spawnPass(ticketsOf(), { ticketSlots: 1, localSlots: 0 });
+  t('issue-1975 AC1 under the person-use floor the fronted start still takes the handoff\'s slot', j(floor), j({ started: ['F'], lines: [] }));
+  t('issue-1975 AC1 with no pending resume or handoff behind it the floor still caps a fronted start', takesResumeSlot(triaged('F', { fronted: true, front_waits: 2 }), []), false);
+  t('issue-1975 AC1 below the threshold the floor caps it as any new ticket', takesResumeSlot(triaged('F', { fronted: true, front_waits: 1 }), [triaged('H', { handoff: 'pending' })]), false);
+  const busy = spawnPass(ticketsOf(), { reads: { F: { busy: 'its last worker is still pushing' } } });
+  t('issue-1975 AC2 when its worktree rules it out the handoff takes the slot, and the line says why it was passed over', j(busy),
+    j({ started: ['H'], lines: ['F: passed over for a free local slot after 2 passes held at the front of the spawn order (its worktree is in use (its last worker is still pushing)); H took it'] }));
+  const budget = spawnPass(ticketsOf(), { reads: { F: { 'file-budget': true } } });
+  t('issue-1975 AC2 a collision names the per-file budget', budget.lines[0], 'F: passed over for a free local slot after 2 passes held at the front of the spawn order (a file it names is at its per-file budget); H took it');
+  t('issue-1975 AC2 a park is named as one', frontHeldWhy({ type: 'park', key: 'F', line: 'x' }), 'it was parked');
 }
 
 console.log(fails ? `${fails} FAILED` : 'all checks passed');

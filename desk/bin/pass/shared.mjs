@@ -391,6 +391,22 @@ const frontedStart = (t) => !!t?.fronted && placedFront({ ...t, placed: true });
 // else resumes that take every freed slot in turn starve it.
 export const FRONT_WAITS_FIRST = 2;
 export const frontFirst = (t) => frontedStart(t) && (Number(t.front_waits) || 0) >= FRONT_WAITS_FIRST;
+// The spawn loop's view of a candidate it reads with `ahead` still to read (issue-1975): whether it takes
+// a slot the way a resume or handoff does, past the person-use floor that caps a new ticket's slots and
+// past a priority hold. A fronted start at FRONT_WAITS_FIRST does while a pending resume or handoff is
+// still to read: it takes the slot that one would have, so the floor's load is no higher than without
+// it, and the resume or handoff waits a pass with its worktree kept, as the pass line promised.
+export const takesResumeSlot = (t, ahead = []) => toResume(t) || toHandoff(t)
+  || (frontFirst(t) && ahead.some((x) => x.key !== t.key && (toResume(x) || toHandoff(x))));
+// The line a pass says when a fronted start promised the next free local slot (frontFirst) is passed
+// over and `taker` takes a local slot after it: `why` what held it (pass/spawn-loop.mjs skip's `why`).
+export const passedOverLine = (t, taker, why) =>
+  `${t.key}: passed over for a free local slot after ${t.front_waits} passes held at the front of the spawn order (${why ?? 'the spawn loop did not say why'}); ${taker} took it`;
+// What held a ticket the spawn loop gave a verdict other than `start` (pass/spawn-loop.mjs decideSpawn).
+export const frontHeldWhy = (v) => (v?.type === 'skip' ? v.why
+  : v?.type === 'park' ? 'it was parked' : v?.type === 'park-ask' ? 'it was parked with a question for you'
+  : v?.type === 'hand-away' ? 'it was handed to the repo its code is in'
+  : v?.type === 'record-done' ? 'it was recorded done, shipped outside its worker' : null);
 // What a pass writes of a fronted start's waits, once its spawn loop is done: `started` its worker runs,
 // `tried` the loop picked it to start, `slotHeld` it was held for a free local slot, `everyHeld` a hold
 // on every spawn held the pass. A start, or a ticket running or finished, clears the mark and the count;
