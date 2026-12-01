@@ -258,8 +258,14 @@ t('AC5 cloud-smoke.mjs runs the smoke (no origin: it says so and exits 1)', [r.s
   const modeRepo = repo({ 'README.md': '' });
   spawnSync('git', ['init', '-q'], { cwd: modeRepo });
   spawnSync('git', ['remote', 'add', 'origin', bare], { cwd: modeRepo });
-  const modeEnv = { ...process.env, HOME: modeRepo, PATH: `${bin}:${process.env.PATH}`, DESK_REPO_OVERRIDE: 'acme/mode', DESK_SUBSCRIPTION: 'default' };
-  for (const k of Object.keys(modeEnv)) if (k.startsWith('DESK_') && !['DESK_REPO_OVERRIDE', 'DESK_SUBSCRIPTION'].includes(k)) delete modeEnv[k];
+  // One Claude login, the default ~/.claude, which the repo's Subscription follows.
+  const subsFile = join(S, 'mode-subscriptions.md');
+  writeFileSync(subsFile, '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `default` | `~/.claude` | `default` |\n');
+  mkdirSync(join(modeRepo, '.claude'), { recursive: true });
+  const keep = { DESK_REPO_OVERRIDE: 'acme/mode', DESK_SUBSCRIPTION: 'default', DESK_SUBSCRIPTIONS: subsFile };
+  const modeEnv = { ...process.env, HOME: modeRepo, PATH: `${bin}:${process.env.PATH}` };
+  for (const k of Object.keys(modeEnv)) if (k.startsWith('DESK_') || k === 'CLAUDE_CONFIG_DIR') delete modeEnv[k];
+  Object.assign(modeEnv, keep);
   const binDir = join(dirname(new URL(import.meta.url).pathname), '../desk/bin');
   const run = (file, args) => { rmSync(argsFile, { force: true }); const res = spawnSync(process.execPath, [join(binDir, file), ...args], { cwd: modeRepo, encoding: 'utf8', env: modeEnv, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 }); let a = []; try { a = readFileSync(argsFile, 'utf8').split('\n').slice(0, -1); } catch { /* not run */ } return { ...res, args: a }; };
   stub(`cat "${join(FIXC, 'created.txt')}"`);
