@@ -232,8 +232,15 @@ export function stuckStep(state, { batch = null, batchState = null, parked = [],
   for (const e of open) {
     if (!want.has(pair(e.key, e.cause))) write({ key: e.key, batch, created, cause: e.cause, start: e.start, ...parkWhy(e), end: endOf(e), recorded: now });
   }
-  const opened = new Set(open.map((e) => pair(e.key, e.cause)));
-  for (const [k, w] of want) if (!opened.has(k)) write({ ...w, batch, created, end: null, recorded: now });
+  const opened = new Map(open.map((e) => [pair(e.key, e.cause), e]));
+  for (const [k, w] of want) {
+    const e = opened.get(k);
+    if (!e) { write({ ...w, batch, created, end: null, recorded: now }); continue; }
+    // An interval opened before its park carried a cause (or whose lacks the worker named since) takes
+    // them at its start: the same open interval again, so no ledger event (readAll keeps the last line).
+    if (!(w.park_cause && w.park_cause !== e.park_cause) && !(w.lacks && w.lacks !== e.lacks)) continue;
+    try { record(state, { ...e, batch, created, ...parkWhy(w), end: null, recorded: now }); } catch (err) { lines.push(`stuck time: ${e.key}'s ${e.cause} interval's park cause could not be recorded (${String(err?.message ?? err).split('\n')[0]})`); }
+  }
   try { writeJsonAtomic(passesFile(state), { ...readJson(passesFile(state)), [batchOf(batch, created)]: now }); } catch { /* the next pass notes it */ }
   return lines;
 }

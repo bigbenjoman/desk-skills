@@ -71,7 +71,7 @@ user. One whose inputs changed is asked, with a line saying what changed since i
   secret or a sign-in, as `{"question": "<one line>", "lacks": "gh workflow run"}`. The park record
   keeps it beside the park's cause (`park-cause.mjs`), and `desk-q parks` counts parks by cause and
   by what they lacked, so desk can grant it or run it itself. A park with no `lacks` has it read from
-  its question.
+  its question. A park awaiting approval of a write names that write as `approve`, not `lacks`.
 - **An input may be a list of plain values**, as `{"conflict-files": ["a.ts", "b.ts"]}`, stored
   joined (`a.ts, b.ts`); a nested object is not. Inputs that cannot be read are logged under the
   pass's `park inputs:` and read as none: the park is asked as usual, with no notice for the person to clear.

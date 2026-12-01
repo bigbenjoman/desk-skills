@@ -1,7 +1,7 @@
 // suite: park cause (each park's cause and, for a human-capability park, what the worker lacked; the parks-by-cause counts and hours desk-q parks shows)
 // layer: L1
 // covers: desk/bin/park-cause.mjs desk/bin/queue-writer.mjs desk/bin/stuck-time.mjs desk/bin/desk-q-model.mjs desk/bin/batch-state.mjs
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
 import { HUMAN_CAPABILITY, PARK_CAUSES, causeOfStuck, lackedOf, parkCauseOf } from '../desk/bin/park-cause.mjs';
@@ -37,6 +37,14 @@ const cause = (p) => parkCauseOf(typeof p === 'string' ? { question: p } : p).ca
   t('a hold is a dependency wait', cause({ question: 'held: behind ABC-3', kind: 'hold' }), 'dependency wait');
   t('a blocked-until date is a dependency wait', cause({ question: 'held: blocked until 2026-12-01', kind: 'date' }), 'dependency wait');
   t('a dependency-wait class is a dependency wait', cause({ question: 'waiting on PR #9', class: 'dependency wait' }), 'dependency wait');
+  t('a product question naming the login page is a product decision', cause({ question: 'Should the login page keep remember-me?', class: 'missing decision' }), 'product decision');
+  t('a product question naming the login page carries no lacks', parkCauseOf({ question: 'Should the login page keep remember-me?', class: 'missing decision' }).lacks, null);
+  t('a product question about user permissions is no human capability', cause({ question: 'Which roles get the export permission?', class: 'missing decision' }), 'product decision');
+  t('a product question naming CI is a product decision', cause({ question: 'Should CI run the e2e suite on every push?', class: 'missing decision' }), 'product decision');
+  t('a product question naming an API key is a product decision', cause('Should the settings page show the API key needed for the export?'), 'product decision');
+  t('a sign-in the worker needs, asked as a question, is still a human capability', cause({ question: 'gh is not logged in on this host: can you sign in?', class: 'missing decision' }), HUMAN_CAPABILITY);
+  t('a refusal asked as a should-question is still a human capability', cause({ question: 'Should I wait? `uv sync` is refused here', class: 'missing decision' }), HUMAN_CAPABILITY);
+  t('the bare word permission is no refusal', cause('the page shows a permission badge'), 'other');
   t('anything else is other', cause('the worker ended without a marker'), 'other');
   t('an empty park is other', cause({}), 'other');
   t('every cause it gives is one of PARK_CAUSES', ['x', 'refused', '?', 'ENOSPC'].every((q) => PARK_CAUSES.includes(cause(q))), true);
@@ -138,6 +146,24 @@ const intervalsFile = (S, rows) => writeFileSync(join(S, 'stuck-intervals.jsonl'
   t('a repo with no parks says so', out.includes('gamma · no parks in the last 7 days'), true);
   const one = parksScreen(repos, 'test-owner__park-cause-gamma', { now, days: 1 });
   t('a repo named keeps to that repo, and one day reads singular', j(one.split('\n')), j(['Parks by cause · last 1 day', '', 'gamma · no parks in the last 1 day']));
+}
+
+// ---- an interval opened before parks carried a cause takes it on the next pass ---------------------------------------
+{
+  const S = scratch('park-cause-open-');
+  const now = Date.parse(D(30, 12));
+  intervalsFile(S, [{ key: 'X', cause: 'park: question', start: D(30, 8), end: null }]);
+  const parked = [{ key: 'X', kind: 'question', class: null, since: D(30, 8), park_cause: HUMAN_CAPABILITY, lacks: 'secrets' }];
+  const events = [];
+  const lines = ST.stuckStep(S, { parked, ledger: (e) => events.push(e), now: D(30, 10) });
+  const s = ST.parksByCause(S, { now, days: 7 });
+  t('the open interval takes its park cause and lacks, keeping its start', j([s.causes, s.lacks]), j([[{ cause: HUMAN_CAPABILITY, parks: 1, hours: 4 }], [{ lacks: 'secrets', parks: 1, hours: 4 }]]));
+  t('taking them writes no ledger event and reports nothing', j([events.length, lines]), j([0, []]));
+  const size = readFileSync(join(S, 'stuck-intervals.jsonl'), 'utf8').length;
+  ST.stuckStep(S, { parked, ledger: (e) => events.push(e), now: D(30, 11) });
+  t('a pass after that writes nothing more', [readFileSync(join(S, 'stuck-intervals.jsonl'), 'utf8').length === size, events.length].join(), 'true,0');
+  ST.stuckStep(S, { parked: [{ key: 'X', kind: 'question', class: null, since: D(30, 8) }], now: D(30, 11) });
+  t('a park giving no cause leaves the recorded one', ST.parksByCause(S, { now, days: 7 }).causes[0].cause, HUMAN_CAPABILITY);
 }
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');
