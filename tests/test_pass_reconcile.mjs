@@ -138,7 +138,7 @@ const HEAD = { head: 'aaaaaaaaaaaa', base: 'bbbbbbbbbbbb' };
   t('AC9 with one would-do line each', r.settles.every((a) => a.would.startsWith('would ')), true);
   t('AC9 said once, not on each pass', run({ ...s, ledger: r.ledger }).settles.length, 0);
   const f = run(snap(failed('e1'), { modes: modes('shadow') }));
-  t('AC9 shadow leaves the pass\'s own FAILED line', f.failed.length, 0);
+  t('AC9 shadow leaves the pass\'s own failure line', f.failed.length, 0);
   t('off reads nothing', run(snap(tickets, { modes: modes('off') })).actions.length, 1);
 }
 
