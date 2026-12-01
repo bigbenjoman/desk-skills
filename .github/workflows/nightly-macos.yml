@@ -19,9 +19,9 @@ permissions:
   contents: read
 
 # Push runs share one group: the run in progress finishes, and a newer push replaces the one waiting,
-# which then tests every commit before it. Each push getting its own run asked for about 200 macOS
-# runner-hours a day against the 120 the repo's 5 runners give, and PR macOS checks queued behind
-# them for hours. A replaced run never started a shard, so tests/ci_main_red.mjs passes over it.
+# which then tests every commit before it. One run per push would ask for more macOS runner-hours a
+# day than the repo's 5 runners give, and PR macOS checks would queue behind them. A replaced run
+# never started a shard, so tests/ci_main_red.mjs passes over it.
 # Scheduled and dispatched runs queue behind each other in their own group.
 concurrency:
   group: macos-${{ github.event_name == 'push' && 'main' || 'nightly' }}

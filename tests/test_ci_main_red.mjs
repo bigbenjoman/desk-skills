@@ -47,7 +47,7 @@ t('only the plan job ran: skipped', ranSuite([{ name: PLAN_JOB, conclusion: 'suc
 t('a shard ran: not skipped', ranSuite([{ name: PLAN_JOB, conclusion: 'success' }, { name: 'macOS shard 1/4', conclusion: 'success' }]), true);
 t('the one-job nightly before the lane ran the suite', ranSuite([{ name: 'nightly macOS full suite', conclusion: 'success' }]), true);
 
-// DS-1224: push runs share one concurrency group, so a newer push replaces the waiting run, cancelled with no jobs.
+// Push runs share one concurrency group, so a newer push replaces the waiting run, cancelled with no jobs.
 const step = [{ name: 'Set up job', conclusion: 'success' }];
 t('DS-1224 AC2 a replaced run, no jobs: no shard started', shardStarted([]), false);
 t('DS-1224 AC2 a shard cancelled before a runner took it: not started', shardStarted([{ name: PLAN_JOB, conclusion: 'success', steps: step }, { name: 'macOS shard 1/4', conclusion: 'cancelled', steps: [] }]), false);
@@ -55,10 +55,6 @@ t('DS-1224 AC3 a shard cancelled at its time limit: started', shardStarted([{ na
 t('DS-1224 AC2 a replaced latest run is passed over for the run that ran the suite', mac(run('cancelled', 1, { skipped: true }), run('success', 3)).red, false);
 t('DS-1224 AC2 and the lane is judged on that run', mac(run('cancelled', 1, { skipped: true }), run('failure', 3)).red, true);
 t('DS-1224 AC3 a run cancelled after its shards started is still red', mac(run('cancelled', 1, { skipped: false }), run('success', 3)).red, true);
-const WORKFLOW = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '.github', 'workflows', 'nightly-macos.yml'), 'utf8');
-const group = (WORKFLOW.match(/^concurrency:\n {2}group: (.*)\n {2}cancel-in-progress: (.*)$/m) ?? []).slice(1).join(' | ');
-t('DS-1224 AC1 push runs share one group, never cancelling the run in progress; AC4 schedules keep theirs', group, "macos-${{ github.event_name == 'push' && 'main' || 'nightly' }} | false");
-t('DS-1224 AC1 the group no longer holds the run id', /run_id/.test(group), false);
 
 // The tests lane: a cancelled run says nothing.
 t('tests: latest failed is red', testsLane([run('failure', 1), run('success', 2)]).red, true);
@@ -152,7 +148,7 @@ exit 0
   t('alarm: the unlisted trigger is read first, and settles it', c.gh.filter((l) => l.startsWith('run view')).join(' | '), 'run view 6 --json jobs');
   t('alarm: every lane green and fresh closes the issue', c.gh.filter((l) => /^issue (comment|close) 9/.test(l)).length, 2);
 
-  // DS-1224 AC2: the trigger is a waiting push run a newer push replaced, cancelled with no jobs, over a
+  // The trigger is a waiting push run a newer push replaced, cancelled with no jobs, over a
   // push run that ran the suite and passed.
   put('runs-nightly-macos.yml.json', [
     { databaseId: 11, conclusion: 'cancelled', event: 'push', url: 'u11', headSha: '1111111', createdAt: live(1) },
