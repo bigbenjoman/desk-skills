@@ -250,6 +250,14 @@ and limits, so a change must never quietly change how someone else's desk behave
 - **Say what changed.** A PR that adds or changes a registry row carries the `behaviour-change`
   label and a one-line entry in [`CHANGELOG.md`](CHANGELOG.md), so anyone updating can see what's
   new and decide whether to opt in. The `behaviour change` check fails it without them.
+- **See what's new, and turn it on.** desk-q's What's new tab, and `/desk-update`'s report, list the
+  settings shipped since you last looked. `o` (or `desk-q whats-new on <setting>`) sets one `on` in
+  your machine profile, keeping the previous file as `.bak`. A repo setting set there holds for
+  every repo whose config leaves it unset.
+- **Proven settings graduate.** A new setting that has been on for 7 days on an early computer, with
+  no issue labelled `serious` naming it in its body, is due to be on by default: `/desk-update` on
+  that computer offers the PR that flips it (`desk/bin/graduation.mjs`), labelled and with its
+  CHANGELOG line. A computer or repo that set the setting itself keeps its value.
 
 For example, a new `quiet-merges` setting ships as
 `{ name: 'quiet-merges', where: 'repo', shipped: '2026-12-01', default: 'off', isNew: true, what: '…' }`
@@ -294,9 +302,11 @@ count, switch a supervisor), so it is fast and safe to leave open.
 | **Epics** | Each epic and the state of its children |
 | **Costs** | This month's charges per repo and supplier (GitHub, Vercel, AWS…) |
 | **Usage** | Every Claude and Codex login on the computer, its plan and how much is used |
+| **What's new** | The behaviour settings shipped since you last looked, what each does, and whether it is on here; `o` turns one on |
 
 ```bash
-desk-q                          # every batch; arrow keys, Enter, Esc, 1-6 for tabs
+desk-q                          # every batch; arrow keys, Enter, Esc, 1-7 for tabs
+desk-q whats-new                # What's new as plain text; `desk-q whats-new on <setting>` turns one on
 desk-q storefront               # one repo, by any unique prefix of its name
 desk-q storefront top ABC-763   # move a ticket to the front of the spawn order
 desk-q storefront workers 4     # change the batch's worker count

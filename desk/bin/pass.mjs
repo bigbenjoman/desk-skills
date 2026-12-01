@@ -197,6 +197,7 @@ import {
   UNREADABLE,
   capAfter,
   checkCond,
+  checksWhy,
   commitOnBranch,
   condPath,
   describeCond,
@@ -1027,6 +1028,7 @@ import {
   postMergeSteps,
   reviewCarries,
   reviewScope,
+  withQueuedNote,
 } from './undraft.mjs';
 import * as UQ from './upload-queue.mjs';
 import { limitName } from './usage-limit.mjs';
@@ -1679,13 +1681,46 @@ function againstRegister(t, question, log, cond) {
 // or a CI run (transientClear) is recorded as that timer, so a pass settles it rather than the person or
 // the decider; a GitHub rate limit naming no reset waits out the one gh api rate_limit reads. Not a run
 // the last park already cleared on: its worker parked on it again, so it is theirs.
+// A checks-pass is read against the PR's checks and §4 Pre-merge steps (checksWhy): one naming a pre-merge
+// step is recorded none, for the person, naming its host action, and one naming a check the PR does not
+// have is kept as unreadable, naming the PR's checks. A commit-on on the ticket's own branch, or a
+// checks-pass on its own PR with commits its worktree has not pushed, waits on its own future commit
+// (ownDraftWhy), and is recorded none too.
 function clearsWhenOf(t, log, question) {
   const raw = afterLastPark(log, 'AUTOPILOT_PARK_CLEARS_WHEN');
-  const parsed = parseClearsWhen(raw, { here: GH_REPO });
-  const circular = parsed.ok ? ownDraftWhy(parsed.cond, t) : null;
+  let parsed = parseClearsWhen(raw, { here: GH_REPO });
+  const prView = new Map();
+  const headOf = (n) => {
+    if (!prView.has(n)) prView.set(n, JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefOid,statusCheckRollup'])));
+    return prView.get(n);
+  };
+  const wt = t.worktree && existsSync(t.worktree) ? t.worktree : MAIN;
+  const own = {
+    commitOn: (sha, branch) => {
+      if (!readOrThrow(`git ls-remote ${branch}`, 'git', ['-C', wt, 'ls-remote', 'origin', `refs/heads/${branch}`])) return { holds: false };
+      readOrThrow(`git fetch ${branch}`, 'git', ['-C', wt, 'fetch', '-q', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
+      return commitOnBranch((args) => shOut('git', ['-C', wt, ...args]), sha, branch);
+    },
+    unpushed: (n) => {
+      const head = headOf(n)?.headRefOid;
+      if (!head || !t.worktree || !shOut('git', ['-C', t.worktree, 'cat-file', '-e', `${head}^{commit}`]).ok) return 0;
+      return Number(readOrThrow(`git rev-list ${head.slice(0, 9)}..HEAD`, 'git', ['-C', t.worktree, 'rev-list', '--count', `${head}..HEAD`]));
+    },
+  };
+  const circular = parsed.ok ? ownDraftWhy(parsed.cond, t, own) : null;
   if (circular) {
     report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" recorded as none, for the person: ${circular}`);
     return { kind: 'none' };
+  }
+  if (parsed.ok && parsed.cond.kind === 'checks-pass') {
+    let checks = null;
+    try { checks = latestPerCheck(normaliseRollup(headOf(parsed.cond.pr)?.statusCheckRollup)); } catch { /* unread: nothing is refused */ }
+    const bad = checksWhy(parsed.cond, { checks, preMerge: parseOperatorChecks(E.configValues('pre-merge-steps')).checks });
+    if (bad?.person) {
+      report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" recorded as none, for the person: ${bad.why}`);
+      return { kind: 'none' };
+    }
+    if (bad) parsed = { ok: false, why: bad.why };
   }
   const p = parsed.ok ? withQuestion(parsed.cond, question, { state: STATE }) : parsed;
   if (p.ok && (p.cond.path !== parsed.cond.path || p.cond.root !== parsed.cond.root)) {
@@ -1906,21 +1941,32 @@ function handedOff(t, said, { log, h, imgs, stopped }) {
 const uploadedThisPass = new Set();
 const pumpedThisPass = new Set();
 let uploadStop = null;
-function runUploadJob(job, max) {
+// The uploader run for `job` in its own repo, with `args` after the script (max given: the job's upload).
+function runUploader(job, args) {
   const own = job.queue === QUEUE_FILE;
   const env = { ...(own ? process.env : E.otherRepoEnv()) };
   if (job.approved) env.DESK_UPLOAD_APPROVED = '1';
   else delete env.DESK_UPLOAD_APPROVED;
-  // The job's own batch's state dir, where its PR's preview-database record is: another batch's job run
-  // here keeps this pass's DESK_BATCH and DESK_AUTOPILOT_STATE (otherRepoEnv), which name this batch. A
-  // job queued before jobs carried it is never run here (uploadable): it stays queued for its own pass.
-  const state = own ? STATE : job.state;
-  const run = shOut('node', [join(BIN, 'upload-images.mjs'), String(job.pr), job.dir, '--max', String(max), '--state', state], { env, ...(own ? {} : { cwd: job.root }) });
+  const run = shOut('node', [join(BIN, 'upload-images.mjs'), ...args], { env, ...(own ? {} : { cwd: job.root }) });
   return { code: run.ok ? 0 : run.code, out: run.out };
 }
+// The job's own batch's state dir, where its PR's preview-database record is: another batch's job run
+// here keeps this pass's DESK_BATCH and DESK_AUTOPILOT_STATE (otherRepoEnv), which name this batch. A
+// job queued before jobs carried it is never run here (uploadable): it stays queued for its own pass.
+const runUploadJob = (job, max) => runUploader(job, [String(job.pr), job.dir, '--max', String(max), '--state', job.queue === QUEUE_FILE ? STATE : job.state]);
 const uploadable = (job) => job.queue === QUEUE_FILE || !!job.state;
+let selfTested = false;
 function pumpUploads() {
   if (DRY) return;
+  // Once after each install, before any upload: the uploader's self-test on the first queued job's PR,
+  // which pauses the queue where GitHub's page takes no file and clears a pause where it does.
+  if (!selfTested) {
+    selfTested = true;
+    try {
+      const said = UQ.selfTest({ run: (job) => runUploader(job, ['--selftest', String(job.pr)]), eligible: uploadable });
+      if (said) report.advanced.push(said);
+    } catch (e) { report.failed.push(`the uploader's self-test did not run: ${e.message}; the next pass tries again`); }
+  }
   try {
     uploadStop = UQ.pump({ run: runUploadJob, tried: pumpedThisPass, eligible: uploadable }).stop;
   } catch (e) { report.failed.push(`the machine's upload queue did not run: ${e.message}; the next pass tries again`); }
@@ -8160,6 +8206,14 @@ const UNDRAFT_HANDLERS = {
   // The update is a new head, so a new preview build: it takes the branch's preview-build unit first.
   'update-branch': (a) => updateBranch(a.t, a.pr, a.branch),
   comment: (a) => shOut('gh', ['pr', 'comment', String(a.pr), '--repo', GH_REPO, '--body', a.body]),
+  'body-note': (a) => {
+    if (E.permission('pr-edit') !== 'yes') return { ok: false, denied: true, out: `config §3 ${E.permissionKey('pr-edit')} is "${E.permission('pr-edit')}"` };
+    const { body, why } = prBody(a.pr);
+    if (body == null) return { ok: false, out: why };
+    const next = withQueuedNote(body, a.queued);
+    if (next === body) return { ok: true, already: true };
+    return shOut('gh', ['pr', 'edit', String(a.pr), '--repo', GH_REPO, '--body-file', '-'], { input: next, stdio: ['pipe', 'pipe', 'pipe'] });
+  },
   'verdict-read': (a) => {
     recordVerdict(a.key, a.pr, a.head, a.location);
     if (a.location === 'cloud') enrollShadow(a.key, a.pr, a.head, a.reviews, a.handle ?? conflictHandle, a.base);
@@ -8291,6 +8345,7 @@ runSteps({
       uploadHold: (n, t, shots) => uploadHold(STATE, n, ticketShotDir(t, STATE), shots),
       missingShots: (body, t) => missingShots(body, ticketShots(t, STATE)), shotDir: (t) => ticketShotDir(t, STATE),
       nonUi: (t) => { const rec = triageRec(t.key); return !!rec && rec.renders !== true; },
+      uploadBroken: (t, names) => UQ.uploadBroken(QUEUE_FILE, t.key, { names }),
       baseReads, reviewComments,
     },
   }),
