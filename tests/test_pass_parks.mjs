@@ -378,6 +378,12 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
   const merged = drive(decideOutsideHolds, snap('indeterminate'), { landed: L(true) });
   t('DS-1107 AC1 a blocker still in progress in Jira whose PR is on the feature base lifts the hold', j(sets(merged)), j(released));
   t('DS-1107 AC1 and it says why', lines(merged, 'epic-line')[0], 'outside hold: A: X-1 merged and on feat/x, though not Done in Jira; RELEASED');
+  // An epic not Done: a merged slice promotion PR names it, so git would say it is on the base before its last child is.
+  const epicSnap = { ...snap('indeterminate'), triage: { A: { blockers: [{ key: 'X-1', category: 'indeterminate', type: 'Epic' }] } } };
+  const epicHeld = drive(decideOutsideHolds, epicSnap, { landed: () => { throw new Error('asked'); } });
+  t('DS-1107 an epic not Done in Jira is not lifted by git (a slice promotion names it): only its epic PR lands it', j(sets(epicHeld)), '[]');
+  t('DS-1107 and its epic PR merging still lifts it', lines(drive(decideOutsideHolds, epicSnap, { 'epic-merged': true, landed: () => { throw new Error('asked'); } }), 'epic-line')[0],
+    'outside hold: A: X-1 landed on main through its epic PR; RELEASED');
   const more = drive(decideOutsideHolds, snap('indeterminate'), { landed: L(false, [13], true) });
   t('DS-1107 one not Done with a PR still open beside the merged one still holds', j(sets(more)), j([`outside_read=${new Date(NOW).toISOString()}`]));
   const onMain = drive(decideOutsideHolds, snap('indeterminate'), { landed: L(false) });

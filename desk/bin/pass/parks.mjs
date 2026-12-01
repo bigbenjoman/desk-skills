@@ -36,7 +36,7 @@
 import { isHeld, spinePark, leftPark, needsSession, mergedTailPr, holdsKept, stoppedHold, dateHeld, dateHoldOf, badLabelText, UNPROMOTED_AFTER_MS, promotionWords,
   HELD_PREFIX, LIVE_READ, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent } from '../batch-state.mjs';
 import { describeCond, recorded, restateLapsed, RESTATE_MS } from '../clears-when.mjs';
-import { splitOwnEpic, closedUnlanded } from '../desk-q-eta.mjs';
+import { splitOwnEpic, closedUnlanded, isEpic } from '../desk-q-eta.mjs';
 import { keysOf } from '../desk-q-model.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { INTAKE_EVERY_MS } from '../intake.mjs';
@@ -452,6 +452,9 @@ export function* decideOutsideHolds(s) {
     const linked = (p) => (blockers ?? []).find((b) => b?.key === p);
     for (const p of outside) {
       if (tickets[p] || ownEpic.includes(p) || epicLanded.includes(p) || awayDone.includes(p) || !linked(p) || closedUnlanded(linked(p))) continue;
+      // An epic not Done lands only through its epic PR (epic-merged, above): each slice's promotion PR
+      // names it and merges into the base long before its last child does, so git's answer would lift it early.
+      if (!done.has(p) && isEpic({ name: linked(p).type })) continue;
       const truth = yield* ask('landed', p);
       // Not Done in Jira: git alone lifts it, once a PR naming it is on the base and none is still open.
       if (!done.has(p)) { if (truth?.onBase === true && !truth.open?.length) mergedNow.push(p); continue; }
