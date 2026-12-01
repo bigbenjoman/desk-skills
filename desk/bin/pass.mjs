@@ -7096,7 +7096,7 @@ const priorityHeldBy = (t, ahead) => {
 };
 for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // A fronted start passed over is named once the ticket that took a local slot after it runs.
-  report.waits.push(...FRONT_SLOTS.settle(runningKeys));
+  for (const l of FRONT_SLOTS.settle(runningKeys)) sayWait('slot', l);
   const t = step.item;
   const pHold = priorityHeldBy(t, step.ahead);
   if (pHold?.defer && step.defer()) continue;
@@ -7284,7 +7284,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (reviewOnlyTry(t)) reviewKeys.add(t.key);
   actedOn(t);
 }
-report.waits.push(...FRONT_SLOTS.settle(runningKeys));
+for (const l of FRONT_SLOTS.settle(runningKeys)) sayWait('slot', l);
 for (const x of Object.values(fresh.tickets)) if (x.priority_holds && !weighed.has(x.key)) setHolds(x, releasedHolds(x.priority_holds));
 // The pending handoffs the loop left for want of a slot, by key, each with what holds the slots: the
 // batch's own workers, and where they leave some of its number free, the cap that bound the pass's
