@@ -598,8 +598,8 @@ function* linksOnDone(t, pr) {
 //   tickets    the queue's tickets, by key
 //   holds      the workers the advance step found paused: { key, limit, was, login }
 //   waiting    the tickets that exited at a limit and wait to resume their own session: { key, login }
-//   moves      false in a repo with a fallback login: there nothing moves, each worker waiting on its
-//              own login as before, since the login new sessions start on may change mid-pass (a limit,
+//   moves      false unless the machine profile's paused-login-move is on, and false in a repo with a
+//              fallback login: there nothing moves, each worker waiting on its own login as before, since the login new sessions start on may change mid-pass (a limit,
 //              a pacing reading or a refused preflight on the default, pass.mjs fallBackMidPass) and a
 //              moved worker's fresh session could start back on the login it was moved off
 //   stored     the queue's usage_hold, or null

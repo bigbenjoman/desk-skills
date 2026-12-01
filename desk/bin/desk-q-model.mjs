@@ -43,6 +43,7 @@ import {
 } from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
 import {
+  CAP_HOLDS,
   LIVE_MS,
   borrowPlan,
   borrowSetting,
@@ -55,6 +56,7 @@ import {
   machineCeiling,
   memoryRoom,
   otherBatches,
+  repoPriority,
   repoWeightRaw,
   repoWeights,
   stoppedAt,
@@ -278,8 +280,10 @@ import {
   untrustedRepos,
 } from './logins.mjs';
 import {
+  HOME_PINNED_LINES_KEY,
   LEASE_KINDS,
   RULES,
+  homePinnedLinesOn,
 } from './machine.mjs';
 import {
   latest as latestMerge,
@@ -319,6 +323,10 @@ import {
   modeLine as personModeLine,
   personUseRows,
 } from './person-use.mjs';
+import {
+  mergedPr,
+  readPostMerge,
+} from './post-merge.mjs';
 import { PRODUCTION_BROKEN } from './promotion.mjs';
 import { blockersOf } from './queue-states.mjs';
 import {
@@ -336,6 +344,10 @@ import {
   supervisorState as readSupervisorState,
   turnOn,
 } from './run-by.mjs';
+import {
+  TARGETS,
+  shipTimes,
+} from './ship-times.mjs';
 import {
   gainText,
   priorityWaitWords,
@@ -3015,15 +3027,18 @@ function claudeSide(repos, now, subs) {
 }
 // The repo rows of loginUses' `uses` pinned to Claude login `l`.
 const pinnedTo = (uses, l) => uses.pinned.filter((s) => s.login.dir === l.dir);
-// The Claude logins other than the default `def` that new work runs on: each one a configured repo is
-// pinned to, and the fallback while a pass here has switched new work to it (its queue's login_fallback
-// names it, the call fallback-login.mjs made, and the limit it was for has not reset). Each is a side
+// The Claude logins other than the default `def` that home shows a line for: the configured fallback,
+// only while a pass here has switched new work to it (its queue's login_fallback names it, the call
+// fallback-login.mjs made, and the limit it was for has not reset), and, with the machine profile's
+// home-pinned-login-lines on, each login a repo is pinned to. Off, a pinned login gets no line: the
+// default's line counts those repos, and the Usage tab lists every login. Each is a side
 // { login, name, reading, pinned, fallback }, `pinned` how many repos are pinned to it; the most first.
 function othersOn(repos, now, def, uses) {
   const fb = uses.fallback;
   const live = (rec) => rec?.login === fb.name && !(rec.resets_at != null && now >= rec.resets_at * 1000);
   const switched = !!fb && fb.dir !== def.dir && withOthers(repos).some((r) => (r.batches ?? [r]).some((b) => live(b.q?.login_fallback)));
-  const logins = new Map([...uses.pinned.map((s) => s.login), ...(switched ? [fb] : [])].filter((l) => l.dir !== def.dir).map((l) => [l.dir, l]));
+  const pinned = homePinnedLinesOn(machineValue(HOME_PINNED_LINES_KEY)) ? uses.pinned.map((s) => s.login) : [];
+  const logins = new Map([...pinned, ...(switched ? [fb] : [])].filter((l) => l.dir !== def.dir).map((l) => [l.dir, l]));
   const dirs = stateDirs({ self: usageDir() });
   return [...logins.values()].map((l) => ({ login: l, name: loginLabel(l), reading: readUsage({ dirs, login: l, now }), pinned: pinnedTo(uses, l).length, fallback: switched && l.dir === fb.dir }))
     .sort((a, b) => b.pinned - a.pinned || a.name.localeCompare(b.name));
@@ -3085,9 +3100,9 @@ export function usageLine({ reading, running, held, heldBy }, { now, solid = fal
 // many repos are pinned elsewhere. The Codex line has no "as of" or pace note: its reading changes only
 // when Codex is used, which logs anew. The names take the longest one's width, so the two lines' bars
 // line up. Weekly pace is judged on desk-q's own login (usageOf), which need not be the one named, so a
-// hold is the note alone. Of the other Claude logins, only one new work runs on (claudeSide's `others`: a
-// repo pinned to it, or the fallback taking the default's new work) has a line, under the default's,
-// saying why it is shown; the Usage tab (view 6) lists every login.
+// hold is the note alone. Of the other Claude logins, only the fallback while it takes the default's new
+// work, and with home-pinned-login-lines on a login a repo is pinned to (claudeSide's `others`), has a
+// line, under the default's, saying why it is shown; the Usage tab (view 6) lists every login.
 const repoCount = (n) => `${n} repo${n === 1 ? '' : 's'} pinned`;
 function loginLine(tool, s, { now, solid = false, nameW = 0 }, { held = false, heldBy = [], running = null } = {}, why = null) {
   const r = s.reading;
@@ -3545,19 +3560,22 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
 // WHAT IT DOES, SHIPPED and HERE, on or off on this computer. `list` is withValues' rows, `since` the
 // day the view was opened before, null the first time. With no `width` (plain text), WHAT IT DOES is
 // never cut.
+// SETTING is never cut: it is what a person types after `whats-new on`, so it is as wide as the longest.
 const W_NAME = 22, W_SHIPPED = 12, W_HERE = 4;
-const whatW = (list, width) => (width == null ? Math.max(14, ...list.map((r) => r.what.length + 2)) : Math.max(14, width - 2 - W_NAME - W_SHIPPED - W_HERE));
+const nameW = (list) => Math.max(W_NAME, ...list.map((r) => r.name.length + 2));
+const whatW = (list, width) => (width == null ? Math.max(14, ...list.map((r) => r.what.length + 2)) : Math.max(14, width - 2 - nameW(list) - W_SHIPPED - W_HERE));
 export function whatsNewParts(list, { width = null, since = null } = {}) {
   const foot = ['', dim('  desk-env diff lists every setting whose value here differs from its default.')];
   if (!list.length) return { head: [dim(since ? `Nothing new since you last looked, on ${since}.` : 'desk has no behaviour settings yet.'), ''], rows: [], foot };
   const ww = whatW(list, width);
+  const nw = nameW(list);
   const row = (r) => {
-    const segs = [['  ', null], ...fitCell([[cut(r.name, W_NAME - 1), null]], W_NAME), ...fitCell([[cut(r.what, ww - 1), null]], ww),
+    const segs = [['  ', null], ...fitCell([[r.name, null]], nw), ...fitCell([[cut(r.what, ww - 1), null]], ww),
       ...fitCell([[r.shipped, GREY]], W_SHIPPED), ...fitCell([[r.value, r.value === 'on' ? GOOD : GREY]], W_HERE)];
     return { id: `setting ${r.name}`, segs: segs.filter(([s]) => s), line: segText(segs), setting: r };
   };
   const head = [segLine([[since ? `Behaviour settings shipped since you last looked, on ${since}.` : 'Every behaviour setting desk has. Each is off unless you turn it on.', null]]), ''];
-  return { head, rows: [bold(`  ${pad('SETTING', W_NAME)}${pad('WHAT IT DOES', ww)}${pad('SHIPPED', W_SHIPPED)}HERE`), ...list.map(row)], foot };
+  return { head, rows: [bold(`  ${pad('SETTING', nw)}${pad('WHAT IT DOES', ww)}${pad('SHIPPED', W_SHIPPED)}HERE`), ...list.map(row)], foot };
 }
 
 // `desk-q whats-new`: the view's table under a What's new heading, as /desk-update shows it, leaving
@@ -3808,6 +3826,15 @@ const OLD_CODE = [
     (repos) => `the merge drivers of ${repos} run old desk code. Nothing to do: each moves to the installed code when it next waits between loops.`, null],
 ];
 const greyNote = (tag, text) => ({ tag: `· ${tag}`, sgr: GREY, text: [[text, null]] });
+// The note desk-q shows while desk is installed at another release than the one it started on:
+// its code, and so its figures and rules, stay that release's until it starts again. `installed` is the
+// installed commit, shortened when it is a sha; `plain`, for text that has no r key.  -> note lines
+const STALE_TAG = '▲ desk';
+export function staleReleaseLines(installed, { width = null, plain = false } = {}) {
+  const c = String(installed);
+  const text = `desk updated to ${/^[0-9a-f]{40}$/.test(c) ? c.slice(0, 7) : c} since this desk-q started: `;
+  return noteLines([warnNote(STALE_TAG, text, plain ? 'run desk-q again' : 'press r to restart')], STALE_TAG.length, width);
+}
 function oldCodeNotes(shown) {
   const at = new Map();
   for (const [kind, one, many, fix] of OLD_CODE) {
@@ -4347,7 +4374,6 @@ const supervisorLogLine = (r) => tailLines(join(r.stateDir, 'supervisor.log')).a
 // While passes run, the last pass's hold on every spawn (low memory, a memory harm signal, the machine's
 // or the repo's shared budget) starts nothing more, so the cap is the workers running; the person using
 // this computer drops it to the floor that pass recorded (person-use.mjs).
-const CAP_HOLDS = new Set(['harm', 'memory', 'machine', 'repo-cap']);
 const harmWords = (detail) => /\(([A-Z-]+): (.*)\)$/.exec(String(detail ?? ''))?.[2] ?? String(detail ?? '').replace(/^memory harm: /, '');
 // The pass's own wording (heldText) for each but a harm signal, whose detail the pass logs raw.
 const capWhy = (h) => (h.cause === 'harm' ? `memory: ${harmWords(h.detail)}` : heldText(h));
@@ -4470,7 +4496,7 @@ function heldWords(r, key) {
 }
 // As { kind, text }: `slot` a worker or machine slot alone holds it, `cloud` a cloud session, `files` a
 // collision, `archive` a cloud session the person has to archive first, `config` a row or count of 0.
-function startHold(r, t) {
+export function startHold(r, t) {
   // A fix try that writes to a cloud PR's branch waits, whatever slot is free, until the person archives
   // that PR's session (spawn-loop's archiveWait).
   const session = archiveSession(r, t);
@@ -4496,7 +4522,9 @@ function startHold(r, t) {
   const ahead = localAhead(r, t);
   // Those ahead are named only where they, not the running workers, fill the slots.
   const more = (busy, of) => (ahead && busy < of ? `, ${ahead} ahead` : '');
-  const busy = workersRunning(r), slots = slotsOf(r);
+  const busy = workersRunning(r), { n: slots, yielded } = slotPlan(r);
+  // A batch of higher Batch priority taking the free machine slots first is named, not a full batch.
+  if (busy + ahead >= slots && yielded > 0) return { kind: 'slot', text: `waits for a machine slot (a batch of higher Batch priority takes the free ones first${more(busy, slots)})` };
   if (busy + ahead >= slots) return { kind: 'slot', text: `waits for a worker (${busy} of ${slots} busy${more(busy, slots)})` };
   // Every repo's workers count against the machine cap, so a batch with free slots can still wait. A
   // batch with no passes waits for those first, which readyWhy says.
@@ -4529,11 +4557,17 @@ const borrows = (r) => { try { return borrowSetting(repoConfigValue(r.slug, 'bor
 const othersOf = (r) => remember(['desk-q borrow others', r.slug, r.batch ?? null], () => {
   try { return otherBatches({ self: r.queuePath ?? batchPaths(r.slug, r.batch ?? null).queue }); } catch (e) { return [{ slug: r.slug, error: e.message }]; }
 });
-const slotsOf = (r) => {
-  if (!borrows(r) || r.cap == null) return Math.min(r.workers, capNow(r)?.n ?? Infinity);
+// With borrowing off too, a live batch of higher Batch priority below its own number with ready tickets
+// takes the free machine slots first, as the pass's plan yields them (`yielded`).
+//   -> { n, yielded }
+export const slotPlan = (r) => {
+  const on = borrows(r) && r.cap != null;
+  const machine = machineCap();
   const busy = workersRunning(r);
-  const plan = borrowPlan({ on: true, share: r.workers, cap: r.cap, running: busy, wanted: Infinity, others: othersOf(r), machine: machineCap() });
-  return Math.min(Math.max(r.workers, busy + plan.slots), capNow(r)?.n ?? Infinity);
+  const plan = borrowPlan({ on, share: r.workers, cap: r.cap, running: busy, wanted: Infinity, others: machine == null && !on ? [] : othersOf(r), machine, priority: repoPriority(r.slug), slug: r.slug });
+  const yielded = plan.yielded ?? 0;
+  const n = yielded > 0 ? busy + plan.slots : on ? Math.max(r.workers, busy + plan.slots) : r.workers;
+  return { n: Math.min(n, capNow(r)?.n ?? Infinity), yielded };
 };
 const localAhead = (r, t) => {
   const rows = r.rows ?? [], at = rows.findIndex((x) => x.t === t || x.t.key === t.key);
@@ -5371,6 +5405,17 @@ function ticketParts(r, key, { width = null, jiraUrl = null, now = Date.now(), c
     let merge;
     try { merge = recordedMerge(t) ?? mergeOf(r, t, readMergeLog()); } catch (e) { merge = { text: `the merge log could not be read (${e.code ?? e.message})`, warn: true }; }
     if (merge) field('Merge', [[merge.text, merge.warn ? WARN : null]]);
+  }
+  // When the merged PR reached staging and production, each with the deployment that shows it, as the
+  // post-merge watch recorded them (ship-times.mjs). A link is kept whole, on its own line.
+  if (mergedPr(t) != null) {
+    try {
+      const ships = shipTimes(readPostMerge(r.stateDir), key, mergedPr(t));
+      ['staging', 'prod'].filter((target) => ships[`${target}_at`]).forEach((target, i) => {
+        field(i ? '' : 'Shipped', [[`${pad(TARGETS[target], 12)}${todayOrDay(Date.parse(ships[`${target}_at`]), now)}`, null]]);
+        out.push({ ...segLine([[pad('', FIELD_W), null], [printable(ships[`${target}_url`]), DIM]]), whole: true });
+      });
+    } catch (e) { field('Shipped', [[`the post-merge record could not be read (${e.code ?? e.message})`, WARN]]); }
   }
   // Where it started and why (the pass's placeAtStart), or, for a cloud-able ticket not yet started,
   // that it is placed when it starts.

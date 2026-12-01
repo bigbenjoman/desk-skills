@@ -160,13 +160,22 @@ ep_q(){
   RV_TICKETS="T-31"
 }
 vp 301 "$SHA301" "$CLEAN"
-ep_q ready false; rvloop; rvloop
+ep_q ready false; MC301=f301111111111111111111111111111111111111
+jq --arg c "$MC301" '."301" += { mergedAt: "2026-11-06T11:00:00Z", mergeCommit: $c }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+rvloop; rvloop
+check "DS-1165: the epic PR's merge is recorded at GitHub's merge time, not this clock's, with its merge commit" '[ "$(jq -r .promotion.merged_at "$DESK_QUEUE")" = 2026-11-06T11:00:00Z ] && [ "$(jq -r .promotion.merge_commit "$DESK_QUEUE")" = "$MC301" ]'
 check "DS-508 AC2: a ready epic PR into main, green with a clean review at its head, is merged by the driver, pinned to its head" '[ "$(merged)" = 301 ] && grep -qx "301 main $SHA301" "$T/merges.log" && echo "$out" | grep -q "#301 MERGED (T-300)"'
 check "DS-508 AC2: and its merge is recorded on the queue's promotion, not as a ticket" '[ "$(jq -r .promotion.merged_at "$DESK_QUEUE")" != null ] && [ "$(jq -r ".tickets[\"T-300\"]" "$DESK_QUEUE")" = null ]'
 # GitHub shown as open again, so only the queue's promotion.merged_at can keep the driver off it.
 : > "$T/merges.log"; jq '."301".state = "open"' "$T/prs.json" > "$T/prs.json.new" && mv "$T/prs.json.new" "$T/prs.json"
 rvloop
 check "DS-508 AC2: a merged epic PR is not tried again" '[ -z "$(merged)" ] && ! echo "$out" | grep -q "#301"'
+# GitHub gives no merge time (none, then gh's unset one): a local stamp could postdate a child merged just
+# after, so nothing is recorded and the next pass reads the merge from GitHub.
+ep_q notime false; rvloop; rvloop
+check "DS-1165: with no merge time from GitHub, the driver records none and leaves it to the pass" '[ "$(merged)" = 301 ] && [ "$(jq -r .promotion.merged_at "$DESK_QUEUE")" = null ] && echo "$out" | grep -q "#301 epic PR merge not recorded on the queue"'
+ep_q zerotime false; jq '."301".mergedAt = "0001-01-01T00:00:00Z"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; rvloop; rvloop
+check "DS-1165: nor is gh's unset time recorded" '[ "$(merged)" = 301 ] && [ "$(jq -r .promotion.merged_at "$DESK_QUEUE")" = null ]'
 ep_q draft true; rvloop; rvloop
 check "DS-508 AC2: a draft epic PR is not merged" '[ -z "$(merged)" ] && echo "$out" | grep -q "epic PR #301 draft (still reviewing)"'
 vp 301 "$SHA301" -

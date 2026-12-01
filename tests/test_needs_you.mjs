@@ -747,6 +747,17 @@ t('DS-501 AC1 a PR with review gaps and a plain open PR both offer resume, with 
 t('DS-501 AC1 negative: a closed PR does not', sg0['SG-6']?.actions.map((a) => a[0]).join(), 'drop,requeue,not-now');
 t('DS-501 AC1 its listed line says what resume does', here('list', 'instr').out.split('\n').some((l) => l.startsWith('instr SG-2 pr') && /\d\. resume \(resume "<instruction>" keeps it for the next worker/.test(l)), true);
 
+// DS-1208: answer on a pr item that takes no answer is refused naming resume and the exact command.
+const answersPre1208 = answers().length;
+const sgAns = here('record', 'instr', 'SG-2', 'answer', 'Fix the issues');
+t('DS-1208 AC1 AC3 answer on a pr item exits naming resume "<instruction>" and its exact command',
+  `${sgAns.code} ${(sgAns.out + sgAns.err).includes('answer is not an action for a pr item (done, resume, not-now). To hand it an instruction, use resume "<instruction>": needs-you.mjs record instr SG-2 resume "<instruction>"')} ${answers().length === answersPre1208} ${sq()['SG-2'].state}`,
+  '11 true true done');
+const sgClosedAns = N.record({ word: 'instr', ticket: 'SG-6', action: 'answer', text: 'x' });
+t('DS-1208 negative: a closed PR, which takes no resume, is not pointed at one', `${sgClosedAns.ok} ${/answer is not an action for a pr item \(drop, requeue, not-now\)\.$/.test(sgClosedAns.line)}`, 'false true');
+t('DS-1208 AC2 every listed pr item that takes resume names its instruction form beside it',
+  here('list', 'instr').out.split('\n').filter((l) => / pr\b/.test(l.split(' | ')[0]) && /\d\. resume\b/.test(l)).every((l) => l.includes('resume "<instruction>"')), true);
+
 // AC2: GitHub is read first, then the instruction is kept and the ticket goes back on its branch.
 const loggedBefore = readFileSync(GH_LOG, 'utf8').length;
 const told = 'Fix the issues, then send it back\nand keep the title';
@@ -3140,6 +3151,23 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('DS-717 a ticket finished with no PR lists no link item, since nothing waits on the link', li().length, 0);
   q2.tickets['W-2'].merge_after = 'X-2'; writeFileSync(join(env.DESK_HOME, 'repos', 'acme__phi717', 'queue.json'), JSON.stringify(q2));
   t('DS-717 a done ticket whose merge waits on the link still lists it', li().map((i) => i.t.key).join(), 'link:W-2:X-2');
+}
+
+// DS-1107 AC4: a blocker in no batch Done in Jira with its PR still open (pass.mjs open_blocker_pr) is
+// one triage item naming that PR, while the ticket is still held behind it.
+{
+  const held = (b, more = {}) => ({ state: 'parked', lane: 'A', held_by: b, held_outside: b, park: { question: `held by orchestrator: blocked by ${b} — starts once ${b} is Done and on the base`, since: minsAgo(30) }, ...more });
+  put('omega1107', { port: 4107, beat: 1, supervised: true, pattern: 'U-[0-9]+', tickets: {
+    // An older PR of X-1's merged into another branch is recorded too: the open PR is what is asked.
+    'U-1': held('X-1', { open_blocker_pr: { 'X-1': [12] }, unpromoted: { 'X-1': { branch: 'feat/other', pr: null, state: 'none', since: minsAgo(3000) } } }),
+    // Released from X-2 by hand since: the record left behind lists nothing.
+    'U-2': { state: 'triaged', lane: 'A', open_blocker_pr: { 'X-2': [14] } },
+  }, triage: { 'U-1': { blockers: [{ key: 'X-1', category: 'done', status: 'Done', resolution: 'Done', summary: 'Add the flag' }] } } });
+  const all = N.collect({ word: 'omega1107' }).items;
+  const li = all.filter((i) => i.blocker);
+  t('DS-1107 AC4 one item, for the ticket still held behind it', li.map((i) => `${i.t.key} ${i.kind}`).join(), 'link:U-1:X-1 triage');
+  t('DS-1107 AC4 and no promote item beside it for the same blocker', all.filter((i) => i.t.key.startsWith('unpromoted:')).map((i) => i.t.key).join(), '');
+  t('DS-1107 AC4 it names the open PR', /^U-1 is held behind X-1 \("Add the flag"\), which is Done in Jira, but PR #12 naming it is still open, so its code is not on main and U-1 does not start\. Merge it/.test(li[0]?.need ?? ''), true);
 }
 
 // DS-811: a DS-705-shaped hold. The blocker is Done, and its PR merged into a feature base with no
