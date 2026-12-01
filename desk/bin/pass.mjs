@@ -4816,11 +4816,17 @@ if (((BORROW.on || MACHINE_CAP != null || SIBLINGS) && concurrency > 0 && lockWa
 }
 // Read under the lock when it was taken; without it the count may race another pass, and says so.
 const otherRepos = MACHINE_CAP != null || borrowLock || SIBLINGS ? otherQueues({ self: QUEUE_FILE }) : [];
+// A repo's blind audits and shadow reviews running: workers that belong to no batch's queue, which its
+// passes count against its §3b cap (borrow.mjs otherBatches' `sideOf`).
+function repoSideOf(slug) {
+  const n = (f) => { try { return f(slug); } catch { return 0; } };
+  return n(auditsRunning) + n(shadowsRunning);
+}
 // The per-file budget counts the other batches' running tickets from this read too, so a ticket another
 // batch started while this pass waited for the lock holds its files here.
 if (MACHINE_CAP != null || borrowLock || SIBLINGS) countElsewhere(otherRepos);
 // Borrowing off, they are read for a higher Batch priority's claim, which comes before this batch's own.
-if (borrowLock) others = otherBatches({ self: QUEUE_FILE, queues: otherRepos });
+if (borrowLock) others = otherBatches({ self: QUEUE_FILE, queues: otherRepos, sideOf: repoSideOf });
 const BATCH_PRIORITY = batchPriority();
 // Each repo's workers weigh config §3b "Worker memory weight (GB)" against the machine profile's memory
 // ceiling, the flat share (the ceiling over the worker cap) where a repo sets none (borrow.mjs).
@@ -4912,7 +4918,7 @@ const SLOTS_SNAP = {
   ownBaseFix: fresh.base_fix?.running ? 1 : 0,
   // So are the repo's blind audits (levers-audit.mjs), which belong to no batch's queue.
   // And its shadow reviews of cloud verdicts (shadow-review.mjs).
-  auditWorkers: (() => { try { return auditsRunning(REPO_SLUG); } catch { return 0; } })() + (() => { try { return shadowsRunning(REPO_SLUG); } catch { return 0; } })(),
+  auditWorkers: repoSideOf(REPO_SLUG),
   // A base conflict fix, epic review or promotion check try due with no ticket to spawn still wants its one slot.
   baseWanted: !!(gateFixDue || epicReviewDue || promotionChecksDue),
   auditWanted: auditDue,
@@ -6370,7 +6376,7 @@ async function sharedRoom() {
   // The other batches' claims are read afresh too: SLOTS_SNAP's `others` is empty when the slots were
   // counted without the lock, and a higher Batch priority's claim must still hold this worker back.
   const [again] = decideSlots({
-    ...SLOTS_SNAP, lockWhy: null, baseWanted: true, otherRepos: queues, others: otherBatches({ self: QUEUE_FILE, queues }),
+    ...SLOTS_SNAP, lockWhy: null, baseWanted: true, otherRepos: queues, others: otherBatches({ self: QUEUE_FILE, queues, sideOf: repoSideOf }),
     repoCaps: MACHINE_CAP == null ? {} : Object.fromEntries(queues.filter((o) => o.error).map((o) => [o.slug, repoCap(o.slug)])),
     repoBatches: otherBatches({ self: QUEUE_FILE, queues: queues.filter((o) => o.slug === REPO_SLUG) }),
   });

@@ -152,6 +152,12 @@ t('issue-1938 AC3 borrowing off with nothing to start, a high claim filling the 
     spread.includes('acme/hi (2 ready') && spread.includes('acme/hi batch X-1 (2 ready'), true);
   t('issue-1938 this batch\'s own workers count against the cap a claim from its own repo shares',
     capped([{ ...hi('X-1', 0, 2), slug: 'acme__a', priority: 'normal' }], { on: true, share: 2, cap: 2, running: 2, wanted: 1, slug: 'acme__a' }).claimed, 0);
+  t('issue-1938 a high repo\'s running audit or shadow review counts against its cap, so its claim leaves the normal batch its own 2',
+    capped([{ ...hi(null, 1, 0), repoSide: 1 }, { ...hi('X-1', 0, 2), repoSide: 1 }], { machine: 3 }).slots, 2);
+  repo('acme__hi', { share: 2, ready: 2, priority: 'high' });
+  t('issue-1938 otherBatches counts each repo\'s audits and shadow reviews with the sideOf it is given',
+    B.otherBatches({ self: queuePath('acme__a'), now: NOW, sideOf: (s) => (s === 'acme__hi' ? 1 : 0) }).map((o) => o.repoSide).join(), '1');
+  t('issue-1938 and as none without one', B.otherBatches({ self: queuePath('acme__a'), now: NOW }).map((o) => o.repoSide).join(), '0');
   t('issue-1938 a claim with no cap given is not capped', capped([{ ...hi('X-1', 0, 2), cap: undefined }], { machine: 3 }).slots, 1);
 }
 // otherBatches claims only what the other batch's pass can start: none while its last pass was held by

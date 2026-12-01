@@ -334,11 +334,15 @@ export function repoBudget({ batch = null, running, wanted = 0, last = null, cap
   return { room, line: head + held + tail };
 }
 
-// What borrowing needs from each other queue: { slug, batch, live, running, ready, share, cap, last, priority },
-// or { slug, batch, error }. `cap` is its repo's §3b cap, which all that repo's batches share. `priority` is its repo's Batch priority (repoPriority). `bootMs` is when
+// What borrowing needs from each other queue: { slug, batch, live, running, ready, share, cap, repoSide,
+// last, priority }, or { slug, batch, error }. `cap` is its repo's §3b cap, which all that repo's batches
+// share, and `repoSide` the repo's running blind audits and shadow reviews, which belong to no batch's
+// queue but which its own pass counts against that cap (pass/eligibility.mjs decideSlots). They are
+// counted by `sideOf(slug)`, which pass.mjs gives (levers-audit.mjs and shadow-review.mjs import too
+// much to import here without a cycle); without one they count as none. `priority` is its repo's Batch priority (repoPriority). `bootMs` is when
 // this computer last started (DESK_BOOT_TIME stands in for it, as in pass.mjs).
 export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stateRoot = join(E.HOME, '.desk-autopilot'), queues = otherQueues({ self, home }),
-  bootMs = bootTime(process.env.DESK_BOOT_TIME, Date.now(), uptime()) } = {}) {
+  bootMs = bootTime(process.env.DESK_BOOT_TIME, Date.now(), uptime()), sideOf = () => 0 } = {}) {
   return queues.map(({ slug, batch = null, path, q, error }) => {
     if (error) return { slug, batch, error };
     const tickets = Object.values(q.tickets ?? {});
@@ -355,6 +359,7 @@ export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stat
       ready: startsNothing(q) ? 0 : tickets.filter(ready).length,
       share: batchConcurrency(q, limits).n,
       cap: limits.cap,
+      repoSide: sideOf(slug),
       last: q.last_start ?? null,
       priority: repoPriority(slug),
     };
@@ -455,7 +460,8 @@ export function borrowPlan({ on, share, cap, running, wanted, others = [], machi
 
 // The other live batches' first claims, each `min(share - running, ready)` and no more than its repo's
 // §3b cap lets it start: that cap is shared by all the repo's batches, so their claims together take
-// at most the cap less every worker the repo's batches run (this batch's too, where `slug` is its repo).
+// at most the cap less every worker the repo's batches run and its audits and shadow reviews (this
+// batch's too, where `slug` is its repo).
 // The room is dealt as repoBudget deals it (dealSlots). A batch with no `cap` is not capped.
 //   others    otherBatches(), every one readable
 //   slug      this repo's slug, or null; running this batch's workers in that repo
@@ -463,7 +469,8 @@ function repoCapped(others, { slug, running }) {
   const claims = others.filter((o) => o.live).map((o) => ({ ...o, claim: Math.min(Math.max(0, o.share - o.running), o.ready) }));
   for (const repo of new Set(claims.filter((o) => o.cap != null).map((o) => o.slug))) {
     const mine = claims.filter((o) => o.slug === repo);
-    const used = others.filter((p) => p.slug === repo).reduce((n, p) => n + p.running, 0) + (repo === slug ? running : 0);
+    // This batch's `running` already holds its repo's audits and shadow reviews (`elsewhere`).
+    const used = others.filter((p) => p.slug === repo).reduce((n, p) => n + p.running, 0) + (repo === slug ? running : mine[0].repoSide ?? 0);
     const dealt = mine.map((o) => ({ ...o, want: o.claim, got: 0 }));
     dealSlots(Math.max(0, mine[0].cap - used), dealt);
     mine.forEach((o, i) => { o.claim = dealt[i].got; });
