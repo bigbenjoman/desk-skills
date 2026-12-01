@@ -18,7 +18,7 @@ import { costTable, ticketCost, preflightLine } from '../desk/bin/worker-cost.mj
 import { runningHere } from '../desk/bin/maintenance.mjs';
 import { ranInCloud, deskCommitOf, deskCommitStep, staleDesk, DESK_COMMIT_MARK, ticketNotes, relayFor, relaySection, MAX_RELAY } from '../desk/bin/cloud-worker.mjs';
 import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE, DOCKER_START } from '../desk/bin/cloud-worker.mjs';
-import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, CLOUD_END_MSG, LEASE_REFUSED, WRITER_PUSHED, writerSaid, claimedHead, madeHere, writerMade, writerId, goneClaims, carryGone } from '../desk/bin/cloud-worker.mjs';
+import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, endedAs, LEASE_REFUSED, WRITER_PUSHED, writerSaid, claimedHead, madeHere, writerMade, writerId, goneClaims, carryGone } from '../desk/bin/cloud-worker.mjs';
 import { cloudStartCommand, cloudStartPark, loginEnv, firstRunGaps, firstRunPark, externalImports, tilde } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -584,16 +584,15 @@ t('archived: records add up, once each', [...readArchived(dir)].sort().join(), '
   chmodSync(fake, 0o755);
   const sid = 'session_01Vy49H7Z4T3CSgAhSxsuhqj';
   const sent = endCloud(sid, { claude: fake });
-  t('issue-1621 AC1 with no archive command the session is sent the closing follow-up', `${JSON.stringify(sent)} ${readFileSync(join(d, 'args'), 'utf8').split('\n').slice(0, 4).join('|')}`,
-    `{"ok":true,"via":"follow-up"} -p|${CLOUD_END_MSG}|--cloud|${sid}`);
-  t('issue-1621 AC1 the closing follow-up says stop, no more commits or pushes', CLOUD_END_MSG, 'The ticket is finished: stop, make no more commits or pushes');
+  t('issue-1965 AC1 with no archive command a finished session is sent no message, and claude is not run',
+    `${JSON.stringify(sent)} ${existsSync(join(d, 'args'))}`, '{"ok":true,"via":"none"} false');
   const arch = endCloud(sid, { claude: fake, archive: true });
   t('issue-1621 AC3 with one it runs claude archive <session>', `${JSON.stringify(arch)} ${readFileSync(join(d, 'args'), 'utf8').trim().split('\n').join(' ')}`, `{"ok":true,"via":"archive"} archive ${sid}`);
   const failing = join(d, 'claude-fails');
   writeFileSync(failing, '#!/bin/sh\necho "Error: not authenticated" >&2\nexit 1\n');
   chmodSync(failing, 0o755);
   t('issue-1621 AC2 a failed archive says why', JSON.stringify(endCloud(sid, { claude: failing, archive: true })), '{"error":"Error: not authenticated (exit 1)","via":"archive"}');
-  t('issue-1621 AC2 a failed follow-up says why', endCloud(sid, { claude: failing }).via === 'follow-up' && !!endCloud(sid, { claude: failing }).error, true);
+  t('issue-1965 AC1 with no archive command nothing runs to fail, even on a login that cannot send', JSON.stringify(endCloud(sid, { claude: failing })), '{"ok":true,"via":"none"}');
   rmSync(d, { recursive: true, force: true });
 
   const rec = { key: 'A', session: 'session_a', branch: 'feat/a', head: 'aaa', at: '2026-11-02T11:00:00Z', via: 'follow-up' };
@@ -612,11 +611,16 @@ t('archived: records add up, once each', [...readArchived(dir)].sort().join(), '
     ['session_p', { session: 'session_p', branch: 'feat/p', pushed_at: 'z' }],
     ['session_k', { session: 'session_k', via: 'follow-up' }],
     ['session_y', { session: 'session_y', via: 'follow-up' }],
+    ['session_q', { session: 'session_q', branch: 'feat/q', via: 'none', pushed_at: 'z' }],
   ]);
   const asks = cloudArchiveAsks([row('f'), row('g'), row('p'), row('k'), row('n'), row('x', { done: undefined }), row('y', { done: undefined })], ended);
   t('issue-1621 AC2 needs-you asks only about a failed end, a push after it, and an abandoned one no pass ended; not one ended cleanly or a done one still to end',
     asks.map((d) => `${d.key}=${d.why}`).join(' | '),
     "F=desk's closing follow-up failed: no answer in 60s | G=desk could not archive it: denied (exit 1) | P=it pushed to feat/p after desk ended it | X=null");
+  t('issue-1965 a push after a finished session desk sent nothing says so, not that desk ended it',
+    cloudArchiveAsks([row('q')], ended).map((d) => d.why).join(), 'it pushed to feat/q after desk read it finished');
+  t('issue-1965 endedAs names each way a session was left', ['none', 'abandoned', 'archive', 'follow-up'].map((via) => endedAs({ via })).join(' | '),
+    'read it finished | recorded it abandoned | ended it | ended it');
 
   const ed = join(S, 'state-1621');
   mkdirSync(ed, { recursive: true });

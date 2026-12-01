@@ -252,10 +252,13 @@ usage pacing like a local one. Since a cloud session writes no usage reading her
 still makes its probe call while only cloud workers run.
 The session is named `<repo>-ticket-<KEY>` (`--name`) and stays open in claude.ai/code once its PR
 merges, since the CLI has no archive command. So once its PR merges (or the queue archives the
-ticket) the pass ends it: it sends the closing follow-up (`claude -p "The ticket is finished: stop,
-make no more commits or pushes" --cloud <id>`), or runs `claude archive <id>` where `claude --help`
-lists one, and records it as ended in the repo's `cloud-archived.json` with its branch's head on
-origin then. desk-q's Costs view lists the sessions ended in the last week, each `ended`, `end
+ticket) the pass ends it: it runs `claude archive <id>` where `claude --help` lists one, and otherwise
+sends it no message, since a session with nothing left to do needs no stop and a message would run on
+the login it started on, which new work may have moved off at its limit. Either way it records it as
+ended in the repo's `cloud-archived.json` with its branch's head on origin then. A fix try for a live
+session whose login is not the one new work starts on, and is at or past the switch to the fallback
+(its limit with no fallback), is not sent to it: the session is recorded abandoned, and the try goes to
+a new writer once it is archived. Each line for a message sent to a cloud session names its login. desk-q's Costs view lists the sessions ended in the last week, each `ended`, `end
 failed`, `pushed after` or `abandoned`. A pass that sees the branch move past that head within the week records
 the push. A session recorded abandoned while a fix try's new writer works its PR is watched the
 same way from the head that writer started at, and a move that is not the writer's is recorded as
@@ -329,7 +332,8 @@ parked or failed starts again at the stage that handoff named (`queue.mjs set <T
 handoff_stage=null` first starts it from Stage 0); one that finished, and is sent back for rework,
 starts from Stage 0.
 
-**A worker also hands off partway through a stage on context.** From Stage 3 on, once a worker's
+**A worker on the `handoff-threshold` lever also hands off partway through a stage on context**
+(with §3b Phase 0 levers unset, workers hand off only at a stage's end). From Stage 3 on, once a worker's
 context passes its threshold (the ticket's `handoff-threshold` value, else config §2's Handoff at
 context % rows) and has grown 30,000 tokens since the session started, `hooks/desk-handoff.py` has
 it commit, write a briefing with what is left of the stage, and print `AUTOPILOT_HANDOFF: <that

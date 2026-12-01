@@ -810,7 +810,9 @@ export const cloudWall = (cloud) => {
 
 // ---- finished cloud sessions, to end or archive ----------------------------------------------------
 // The CLI has no archive command (`claude stop` and `rm` act on local background sessions only), so the
-// pass ends a done ticket's session with a closing follow-up (endCloud) and records it in `ended`, with
+// pass ends a done ticket's session (endCloud): `claude archive` where the CLI lists one, else nothing is
+// sent, as a session whose PR has merged or closed has nothing left to do and a message would only run
+// it again, on whatever login it started on (issue-1965). Either way it is recorded in `ended`, with
 // its branch's head then, so a push after it is seen (cloudPushedAfter). needs-you asks the person to
 // archive a session only where that went wrong (cloudArchiveAsks), and its done records them (`sessions`)
 // in one file for the repo, in the standing batch's state folder, which archiving a named batch never
@@ -910,8 +912,6 @@ export function recordEnded(stateDir, rows, now = Date.now()) {
   });
 }
 
-// The closing follow-up a done ticket's session is sent, so it pushes nothing more to its branch.
-export const CLOUD_END_MSG = 'The ticket is finished: stop, make no more commits or pushes';
 // How long after it was ended a session's branch is watched for a push.
 export const CLOUD_END_WATCH_MS = 7 * 24 * 3_600_000;
 
@@ -924,13 +924,12 @@ export function claudeHelp({ claude = 'claude', timeout = 30_000, env = process.
   return r.error || r.status ? '' : String(r.stdout ?? '');
 }
 
-// Ends cloud session `session`: `claude archive <session>` where `archive` (archiveListed), else the
-// closing follow-up (CLOUD_END_MSG). -> { ok: true, via } or { error, via }, `via` 'archive' | 'follow-up'
+// Ends cloud session `session`: `claude archive <session>` where `archive` (archiveListed), else nothing:
+// no message is sent to a finished session (issue-1965), which is left idle and watched for a push.
+//   -> { ok: true, via } or { error, via }, `via` 'archive' | 'none'; records from before issue-1965
+//      may say 'follow-up', the closing message sent then
 export function endCloud(session, { archive = false, claude = 'claude', timeout = 60_000, env = process.env } = {}) {
-  if (!archive) {
-    const sent = sendCloud(session, CLOUD_END_MSG, { claude, timeout, env });
-    return sent.error ? { error: sent.error, via: 'follow-up' } : { ok: true, via: 'follow-up' };
-  }
+  if (!archive) return { ok: true, via: 'none' };
   if (!/^session_\w+$/.test(String(session ?? ''))) return { error: 'its session id was not recorded', via: 'archive' };
   const r = spawnSync(claude, ['archive', session], { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'], env });
   if (r.error) return { error: r.error.code === 'ETIMEDOUT' ? `no answer in ${timeout / 1000}s` : r.error.message, via: 'archive' };
@@ -1025,6 +1024,9 @@ export function madeHere(reflog) {
 // then the writer's. One commit it did not make there is the abandoned session's, merged in or not.
 export const writerMade = (commits, made) => commits.length > 0 && commits.every((c) => made.has(c));
 
+// What desk did to a session an `ended` record (readEnded's) is for, as "after desk <it>".
+export const endedAs = (e) => (e?.via === 'abandoned' ? 'recorded it abandoned' : e?.via === 'none' ? 'read it finished' : 'ended it');
+
 // Which finished sessions (finishedCloud rows) needs-you asks the person to archive, each with why:
 // one whose end failed, one that pushed after it was ended, and one recorded abandoned rather than
 // done, which no pass ends. A done one not yet ended waits for the pass, which reports why it could not.
@@ -1033,7 +1035,7 @@ export function cloudArchiveAsks(rows, ended) {
   return rows.flatMap((d) => {
     const e = ended.get(d.session);
     if (e?.error) return [{ ...d, why: e.via === 'archive' ? `desk could not archive it: ${e.error}` : `desk's closing follow-up failed: ${e.error}` }];
-    if (e?.pushed_at) return [{ ...d, why: `it pushed to ${e.branch} after desk ${e.via === 'abandoned' ? 'recorded it abandoned' : 'ended it'}` }];
+    if (e?.pushed_at) return [{ ...d, why: `it pushed to ${e.branch} after desk ${endedAs(e)}` }];
     // One recorded abandoned and watched while its new writer works (via 'abandoned', no push seen) is
     // asked about as an abandoned one with no record is.
     return (!e || e.via === 'abandoned') && !d.done ? [{ ...d, why: null }] : [];
