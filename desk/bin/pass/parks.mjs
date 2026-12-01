@@ -577,10 +577,12 @@ export function decideMergeOrder(s) {
 // ---- a parked ticket's file claims -------------------------------------------
 // A ticket parked longer than config §3b "Release a parked ticket's file claims after (hours)"
 // (`releaseMs`, 0 never) stops holding back the tickets it shares files with (collides_with): each one
-// merge-ordered behind it (merge_order), or held behind it to start (held_by, at §3b "Overlap holds"
-// `start`), is freed of it, and named in its freed_from so the merge driver's --deps skip it too. A key
-// that is the other ticket's Jira blocker stays: one in its triage record, or one its epic's container
-// story hands it (`containers`, expand-parent.mjs, as plan-batch.mjs reads them), a container blocker
+// merge-ordered behind it (merge_order), or held behind it to start for that shared file alone (held_by,
+// at §3b "Overlap holds" `start`, which plan-batch names in overlap_held), is freed of it, and named in
+// its freed_from so the merge driver's --deps skip it too. A start hold overlap_held does not name stays:
+// a person's `queue.mjs hold`, which takes its keys out of overlap_held, or one from a queue planned
+// before overlap_held was recorded. A key that is the other ticket's Jira blocker stays: one in its
+// triage record, or one its epic's container story hands it (`containers`, expand-parent.mjs, as plan-batch.mjs reads them), a container blocker
 // standing for each of its subtasks. So does a start hold in a feature batch, where the feature plan may
 // order the pair too. A park a session has claimed is being worked, so it keeps its claims. Once it
 // resumes, its branch meets what the others merged as any conflict does, and the conflict fix covers
@@ -608,14 +610,16 @@ export function decideClaimRelease(s) {
     const order = keysOf(t.merge_order);
     const by = blockersOf(t);
     const offOrder = order.filter(claim);
-    const offHold = s.feature ? [] : by.filter(claim);
+    const overlap = keysOf(t.overlap_held);
+    const offHold = s.feature ? [] : by.filter((p) => claim(p) && overlap.includes(p));
     if (!offOrder.length && !offHold.length) continue;
     const freed = [...new Set([...offOrder, ...offHold])];
     const what = `${t.key} no longer waits on ${freed.map((p) => `${p} (parked ${hours(p)} h)`).join(', ')} for the files they share`;
     if (s.dry) { out.push({ type: 'out', line: `file claims (dry run): ${what}` }); continue; }
     const fields = [
       ...(offOrder.length ? [`merge_order=${order.filter((p) => !offOrder.includes(p)).join('|') || 'null'}`] : []),
-      ...(offHold.length ? [`held_by=${by.filter((p) => !offHold.includes(p)).join('|') || 'null'}`] : []),
+      ...(offHold.length ? [`held_by=${by.filter((p) => !offHold.includes(p)).join('|') || 'null'}`,
+        `overlap_held=${overlap.filter((p) => !offHold.includes(p)).join('|') || 'null'}`] : []),
       `freed_from=${[...new Set([...keysOf(t.freed_from), ...freed])].join('|')}`,
     ];
     out.push(set(t.key, ...fields), { type: 'out', line: `file claims released: ${what}, parked past §3b's ${s.releaseMs / 3600e3} h` });

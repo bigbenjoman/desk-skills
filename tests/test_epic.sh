@@ -775,6 +775,9 @@ for k in KAN-801 KAN-802 KAN-803; do node "$B/queue.mjs" add $k Task A >/dev/nul
 node "$B/queue.mjs" hold KAN-803 KAN-801 >/dev/null; node "$B/queue.mjs" hold KAN-803 KAN-802 >/dev/null
 check "hold records every blocker (unioned) with the release prefix" \
   '[ "$(qg KAN-803 .held_by)" = "KAN-801|KAN-802" ] && [[ "$(qg KAN-803 .park.question)" == "held by orchestrator"* ]]'
+node "$B/queue.mjs" set KAN-803 'overlap_held=KAN-801|KAN-802' >/dev/null; node "$B/queue.mjs" hold KAN-803 KAN-802 >/dev/null
+check "DS-1161: a key hold names is the person's, so it leaves overlap_held and no file-claim release lifts it" \
+  '[ "$(qg KAN-803 .overlap_held)" = KAN-801 ] && [ "$(qg KAN-803 .held_by)" = "KAN-801|KAN-802" ]'
 node "$B/queue.mjs" park KAN-802 "lane C — needs a plan" >/dev/null
 out=$(node "$B/queue.mjs" hold KAN-802 KAN-801 2>&1); rc=$?
 check "DS-714: hold keeps a lane park, its blocker in held_by beside it" '[ $rc -eq 0 ] && [[ "$(qg KAN-802 .park.question)" == "lane C"* ]] && [ "$(qg KAN-802 .held_by)" = KAN-801 ]'

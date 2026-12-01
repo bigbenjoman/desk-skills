@@ -203,12 +203,17 @@ const notes = {};      // ticket -> plan lines
 const preds = {};      // ticket -> in-batch blockers it is held behind
 const mergeOrder = {}; // ticket -> in-batch tickets whose PRs it merges after, starting meanwhile (merge_order)
 const holdWhy = {};    // ticket -> blocker -> what makes it one (a Jira link, or the feature plan)
+// ticket -> the start holds it carries for a shared file alone (overlap_held): the only ones a parked
+// holder's file-claim release lifts (pass/parks.mjs decideClaimRelease). Any other reason for the pair
+// takes it out.
+const overlapHeld = {};
 const because = (t, p, why) => { const w = (holdWhy[t] ??= {}); w[p] = w[p] ? `${w[p]}; ${why}` : why; };
 // A start hold carries the merge order with it, so it replaces a merge-order hold on the same pair.
 const holdBehind = (t, p, why) => {
   if (t === p) return;
   if (!preds[t]?.includes(p)) (preds[t] ??= []).push(p);
   if (mergeOrder[t]?.includes(p)) mergeOrder[t] = mergeOrder[t].filter((x) => x !== p);
+  if (overlapHeld[t]?.includes(p)) overlapHeld[t] = overlapHeld[t].filter((x) => x !== p);
   because(t, p, why);
 };
 // Config §3b "Overlap holds": at `merge` (the default) a shared file, or an in-batch Jira blocker
@@ -435,7 +440,11 @@ for (const r of admitted) {
   }
 }
 const liveKeys = new Set(admitted.map((r) => r.ticket));
-const overlapBehind = OVERLAP_START ? holdBehind : mergeBehind;
+const overlapBehind = OVERLAP_START ? (t, p, why) => {
+  const fresh = t !== p && !preds[t]?.includes(p);
+  holdBehind(t, p, why);
+  if (fresh) (overlapHeld[t] ??= []).push(p);
+} : mergeBehind;
 // Each ticket is held behind every earlier one it shares a file with, not only the one just before it,
 // even where another hold already implies the order. The holds a person changes are one ticket's own:
 // with C sharing a file with A and B and held behind B alone, dropping B (queue.mjs drop) or freeing
@@ -734,6 +743,7 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
       // The questions plan-batch adds are printed and nowhere else: the decider reads them here.
       `plan_questions=${laneOk(r) && added[t]?.length ? JSON.stringify(added[t]) : 'null'}`,
       `held_by=${held(t) ? holdsOf(t).join('|') : 'null'}`,
+      `overlap_held=${overlapHeld[t]?.length ? overlapHeld[t].join('|') : 'null'}`,
       `held_outside=${outsideHolds[t]?.length ? outsideHolds[t].join('|') : 'null'}`,
       `merge_after=${mergeAfter[t]?.length ? mergeAfter[t].join('|') : 'null'}`,
       `merge_order=${mergeOrder[t]?.length ? mergeOrder[t].join('|') : 'null'}`,

@@ -1379,6 +1379,9 @@ switch (cmd) {
     if (dateHeld(t)) t.held_label = null;
     const all = [...new Set([...blockersOf(t), ...preds])];
     t.held_by = all.join('|');
+    // A hold named here is the person's, not a shared file's: a parked holder's file-claim release
+    // (pass/parks.mjs decideClaimRelease) lifts only the overlap_held ones.
+    if (t.overlap_held) t.overlap_held = String(t.overlap_held).split('|').filter((k) => k && !preds.includes(k)).join('|') || null;
     t.state = 'parked';
     if (!keeps) t.park = heldPark(all);
     t.updated_at = new Date().toISOString();

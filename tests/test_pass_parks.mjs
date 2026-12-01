@@ -413,16 +413,20 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
   const hoursAgo = (h) => new Date(NOW - h * H).toISOString();
   const holder = (h, fields = {}) => ({ key: 'P', state: 'parked', park: { question: 'which colour?', since: hoursAgo(h) }, collides_with: 'B|C', ...fields });
   const later = { key: 'B', state: 'done', result: { pr: 12 }, collides_with: 'P', merge_order: 'P|A' };
-  const startHeld = held('C', 'P|A', { collides_with: 'P' });
+  const startHeld = held('C', 'P|A', { collides_with: 'P', overlap_held: 'P' });
   const snap = (p, more = {}) => ({ tickets: byKey(p, later, startHeld, { key: 'A', state: 'running' }), triage: {}, feature: false, releaseMs: 12 * H, now: NOW, dry: false, ...more });
   const run = (s) => drive(decideClaimRelease, s, {}, false);
   const fresh = run(snap(holder(11)));
   t('DS-1161 AC1 a ticket parked under the hours keeps its file claims', j(fresh), '[]');
   const old = run(snap(holder(13)));
   t('DS-1161 AC1 one parked past them frees the merge order and the start hold on it, others kept',
-    j(old.filter((a) => a.type === 'set').map((a) => [a.key, a.fields])), j([['B', ['merge_order=A', 'freed_from=P']], ['C', ['held_by=A', 'freed_from=P']]]));
-  const before = run({ ...snap(holder(13)), tickets: byKey(holder(13), { key: 'A', state: 'running' }, held('C', 'P|A', { collides_with: 'P', freed_from: 'Z' })) });
-  t('DS-1161 AC1 freed_from keeps what it named, so the merge driver\'s --deps skip the parked one too', j(before.find((a) => a.type === 'set')?.fields), j(['held_by=A', 'freed_from=Z|P']));
+    j(old.filter((a) => a.type === 'set').map((a) => [a.key, a.fields])), j([['B', ['merge_order=A', 'freed_from=P']], ['C', ['held_by=A', 'overlap_held=null', 'freed_from=P']]]));
+  const before = run({ ...snap(holder(13)), tickets: byKey(holder(13), { key: 'A', state: 'running' }, held('C', 'P|A', { collides_with: 'P', overlap_held: 'P|A', freed_from: 'Z' })) });
+  t('DS-1161 AC1 freed_from keeps what it named, so the merge driver\'s --deps skip the parked one too', j(before.find((a) => a.type === 'set')?.fields), j(['held_by=A', 'overlap_held=A', 'freed_from=Z|P']));
+  // A start hold plan-batch did not record as a shared file's alone (overlap_held) may be a person's
+  // `queue.mjs hold`, or one planned before the field: it stays.
+  const explicit = run({ ...snap(holder(13)), tickets: byKey(holder(13), { key: 'A', state: 'running' }, held('C', 'P|A', { collides_with: 'P' })) });
+  t('DS-1161 AC1 a start hold not named in overlap_held is kept, a person\'s queue.mjs hold included', j(explicit), '[]');
   t('DS-1161 AC1 and each release is logged', j(lines(old, 'out')), j([
     'file claims released: B no longer waits on P (parked 13 h) for the files they share, parked past §3b\'s 12 h',
     'file claims released: C no longer waits on P (parked 13 h) for the files they share, parked past §3b\'s 12 h']));
@@ -443,7 +447,7 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
   t('DS-1161 AC1 a park with no time recorded is not released', j(run(snap(holder(13, { park: { question: 'q' } })))), '[]');
   // AC2: once released, a resumed holder claims nothing back: the freed ticket's merge order is not
   // restored, and the holder's branch meets what merged as any conflict does.
-  const resumed = run({ ...snap(holder(13)), tickets: byKey({ ...holder(13), state: 'running', park: null }, { ...later, merge_order: 'A' }, held('C', 'A', { collides_with: 'P' })) });
+  const resumed = run({ ...snap(holder(13)), tickets: byKey({ ...holder(13), state: 'running', park: null }, { ...later, merge_order: 'A' }, held('C', 'A', { collides_with: 'P', overlap_held: 'P' })) });
   t('DS-1161 AC2 a resumed holder takes no released claim back', j(resumed), '[]');
 }
 
