@@ -1028,10 +1028,10 @@ else process.exit(1);
     assert.equal(reads, 1);
     const rec = nextRecord(null, s, { branch: 'main', merges: [], at: '2026-12-01T10:00:00Z' });
     assert.deepEqual(rec.checks[0].jobs, ['types', 'shard 1/6']);
-    assert.deepEqual(failedOn(rec), ['types', 'shard 1/6']);
+    assert.deepEqual(failedOn(rec), ['tests', 'types', 'shard 1/6']);
     assert.deepEqual(failedOn({ checks: [{ name: 'Lint' }] }), ['Lint']);
-    assert.match(holdLine(rec), /"tests" \(run u\/runs\/7\/job\/3, on "types", "shard 1\/6"\)/);
-    assert.match(repairTicket(rec), /- tests: failed at a{12}, run u\/runs\/7\/job\/3, on types, shard 1\/6/);
+    assert.match(holdLine(rec), /"tests" \(run u\/runs\/7\/job\/3, failed jobs in its run: "types", "shard 1\/6"\)/);
+    assert.match(repairTicket(rec), /- tests: failed at a{12}, run u\/runs\/7\/job\/3, failed jobs in its run: types, shard 1\/6/);
   });
   test('AC4 ghRead names a run\'s failed jobs from the jobs API, leaving out the check\'s own job', () => {
     const calls = [];
@@ -1076,12 +1076,22 @@ else process.exit(1);
     const second = { key: k2, state: 'done', merged_at: iso(1) };
     const r = repairAfter(rec, { row: rows({ [rec.repair_key]: first, [k2]: second }), contains: contains(true), merged: [first, second], now: NOW });
     assert.equal(REPAIR_CAP, 2);
-    assert.deepEqual([r.key, r.cap.map((m) => m.key), r.last.key], [undefined, [rec.repair_key, k2], k2]);
+    assert.deepEqual([r.key, r.cap.map((m) => m.key), r.last.key], [k2, [rec.repair_key, k2], k2]);
     // The first merged more than a day ago: one in the window, so the third is admitted.
     const old = { ...first, merged_at: new Date(NOW - REPAIR_CAP_MS - 60e3).toISOString() };
     const k2b = E.baseRedKey('main', old.merged_at);
     const r2 = repairAfter(rec, { row: rows({ [rec.repair_key]: old, [k2b]: { ...second, key: k2b } }), contains: contains(true), merged: [old, { ...second, key: k2b }], now: NOW });
     assert.equal(r2.key, E.baseRedKey('main', second.merged_at));
+  });
+  test('AC3 a new spell after two repairs of the base merged within the day starts none: the cap holds across spells', () => {
+    const a = { key: 'base-red-main-20261130080000', state: 'done', merged_at: iso(6) };
+    const b = { key: 'base-red-main-20261201060000', state: 'done', merged_at: iso(2) };
+    const c = contains(true);
+    const r = repairAfter(rec, { row: rows({}), contains: c, merged: [a, b], now: NOW });
+    assert.deepEqual([r.key, r.cap.map((m) => m.key), r.last, r.after], [rec.repair_key, [a.key, b.key], null, undefined]);
+    assert.deepEqual(c.calls, []);
+    // Its own repair already admitted is worked on whatever the count.
+    assert.equal(repairAfter(rec, { row: rows({ [rec.repair_key]: { state: 'running' } }), contains: c, merged: [a, b], now: NOW }).after, null);
   });
   test('a spell whose repair has not merged, or has none yet, is on its own key, as before', () => {
     const c = contains(true);

@@ -319,7 +319,7 @@ out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.
 check "DS-1223 AC2 a merged repair, main's newest failed run from before its merge: no repair is admitted, and the line says it waits for a run that includes it" \
   '[ "$(field "$K1" state)" = null ] && echo "$red" | grep -qF "Repair ticket $K0 (PR #950) merged at $AT0" && echo "$red" | grep -qF "waiting for a run that includes the repair"'
 api "repos/acme/widgets/compare/$M0...$MB5" ahead
-q set-batch base_red=null
+# The same spell as the pass before, so its line is said again only because the repair it is on changed.
 out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1); red=$(printf '%s\n' "$out" | grep -A1 '^RED BASE:' | tail -1)
 check "DS-1223 AC1 a merged repair, main's newest failed run on a commit holding its merge: a repair with a new key is admitted, and the batch line names it" \
   '[ "$(field "$K1" state)" = "\"running\"" ] && echo "$out" | grep -q "$K1 port=" && echo "$red" | grep -qF "Repair ticket $K1 is admitted to start as a slot frees, after $K0 merged with main still red on a run that includes it" && grep -qF "An earlier repair of this red, $K0 (PR #950)" "$T/state-fb/tickets/$K1.md" && [ "$(field "$K0" state)" = "\"done\"" ]'

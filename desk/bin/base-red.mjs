@@ -184,10 +184,12 @@ export function lastMerges(events, repo, by = null, n = MERGES_SHOWN, after = nu
     .map((e) => ({ pr: Number(e.pr), ticket: e.ticket ?? null, sha: e.sha ?? null, at: e.at ?? null }));
 }
 
-const jobWords = (c) => (c.jobs?.length ? `, on ${c.jobs.map((j) => `"${j}"`).join(', ')}` : '');
+// A check's `jobs` are every other failed job of its run, which for a summary check are the ones under it,
+// so they are said beside the check, never in its place.
+const jobWords = (c) => (c.jobs?.length ? `, failed jobs in its run: ${c.jobs.map((j) => `"${j}"`).join(', ')}` : '');
 const checkWords = (r) => r.checks.map((c) => `"${c.name}"${c.url ? ` (run ${c.url}${jobWords(c)})` : ` at ${short(c.sha)}${jobWords(c)}`}`).join(', ');
-// What each red check failed on: the jobs under it where they were read, else the check itself.
-export const failedOn = (r) => [...new Set((r?.checks ?? []).flatMap((c) => (c.jobs?.length ? c.jobs : [c.name])))];
+// What each red check failed on: the check, then the failed jobs of its run where they were read.
+export const failedOn = (r) => [...new Set((r?.checks ?? []).flatMap((c) => [c.name, ...(c.jobs ?? [])]))];
 export const mergeWords = (r) => (r.merges?.length
   ? r.merges.map((m) => `#${m.pr}${m.ticket ? ` (${m.ticket})` : ''}`).join(', ')
   : 'none in the merge log');
@@ -217,7 +219,7 @@ export function repairTicket(r, after = null) {
     `# ${r.repair_key}`, '',
     `Source: the autopilot pass, which read ${r.branch} red on a §4 Required check after desk's merges`, '',
     `The latest run on ${r.branch} of each check below failed, so the merge driver merges no other PR into ${r.branch} until it passes there.`, '',
-    ...r.checks.map((c) => `- ${c.name}: failed at ${short(c.sha)}${c.url ? `, run ${c.url}` : ''}${c.jobs?.length ? `, on ${c.jobs.join(', ')}` : ''}`), '',
+    ...r.checks.map((c) => `- ${c.name}: failed at ${short(c.sha)}${c.url ? `, run ${c.url}` : ''}${c.jobs?.length ? `, failed jobs in its run: ${c.jobs.join(', ')}` : ''}`), '',
     ...(after ? [`An earlier repair of this red, ${after.key}${after.pr != null ? ` (PR #${after.pr})` : ''}, merged at ${after.merged_at}, and ${r.branch} failed again on a run that includes it: fix what still fails, not what it fixed.`, ''] : []),
     `The last merges desk made into ${r.branch}, newest first, the likeliest cause:`, '',
     ...(r.merges?.length ? r.merges.map((m) => `- PR #${m.pr}${m.ticket ? ` (${m.ticket})` : ''}${m.sha ? ` at ${short(m.sha)}` : ''}${m.at ? `, merged ${m.at}` : ''}`) : ['- none in the merge log']), '',
@@ -377,7 +379,8 @@ export function nextRecord(was, s, { branch, merges, at }) {
 // A red spell keeps its `since`, so its repair key, however its cause changes. A repair that merged with
 // the base still red is followed by one more, keyed from its merge time (baseRedKey(branch, merged_at)),
 // once a failed run on a commit that holds its merge shows the red outlived it; each repair merged keys
-// the next. Past REPAIR_CAP repairs of the base merged within REPAIR_CAP_MS, no further one starts.
+// the next. Past REPAIR_CAP repairs of the base merged within REPAIR_CAP_MS, any spell's, no further one
+// starts, the first of a new spell included.
 export const REPAIR_CAP = 2;
 export const REPAIR_CAP_MS = 24 * 3600e3;
 // The repair the spell of red record `r` is on. row(key): its queue row, null for none (or one closed
@@ -386,7 +389,7 @@ export const REPAIR_CAP_MS = 24 * 3600e3;
 // of this base merged, any spell's ([{ key, merged_at }]).
 // -> { key, after }  the repair to work on or admit (`after` the merged repair it follows: { key, row }, or null)
 //    { wait, last, merge?, why? }  no repair yet: the red run is from before `last` merged ('before'), or unread
-//    { cap, last }  no repair: `cap` the repairs merged within the window
+//    { cap, last, key }  no repair: `cap` the repairs merged within the window, `key` the one the line names
 export function repairAfter(r, { row, contains, merged = [], now = Date.now() }) {
   let key = r.repair_key, last = null;
   const seen = new Set();
@@ -395,11 +398,13 @@ export function repairAfter(r, { row, contains, merged = [], now = Date.now() })
     last = { key, row: w };
     key = E.baseRedKey(r.branch, w.merged_at);
   }
-  if (!last || row(key)) return { key, after: last };
-  const c = contains(last.row) ?? {};
-  if (c.holds !== true) return { wait: c.holds === false ? 'before' : 'unread', last, merge: c.merge ?? null, why: c.why ?? null };
+  if (row(key)) return { key, after: last };
+  if (last) {
+    const c = contains(last.row) ?? {};
+    if (c.holds !== true) return { wait: c.holds === false ? 'before' : 'unread', last, merge: c.merge ?? null, why: c.why ?? null };
+  }
   const cap = merged.filter((m) => now - Date.parse(m.merged_at) < REPAIR_CAP_MS);
-  if (cap.length >= REPAIR_CAP) return { cap, last };
+  if (cap.length >= REPAIR_CAP) return { cap, last, key: last?.key ?? key };
   return { key, after: last };
 }
 

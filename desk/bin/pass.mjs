@@ -3885,6 +3885,8 @@ const ghRun = (id, fields) => { const r = shOut('gh', ['run', 'view', String(id)
 let baseRedRepair = null;
 // The repair key the live spell is on (base-red.mjs repairAfter), which may follow the spell's own.
 let baseRedRepairKey = null;
+// That key and whether it waits or is capped, kept on the batch's base_red so a change mid-spell is said.
+let baseRedRepairMark = null;
 if (BASE_RED) {
   const qB = queue();
   // A PR the pass closed to reopen for its CI (reopening, naming that PR) is not closed for good; a marker
@@ -3897,12 +3899,15 @@ if (BASE_RED) {
   });
   const key = chain.key ?? chain.last.key;
   baseRedRepairKey = key;
+  baseRedRepairMark = `${key}${chain.wait ? ' waiting' : chain.cap ? ' capped' : ''}`;
   const was = qB.tickets[key] ?? null;
   const closed = closedRow(was);
   const had = was && !closed ? was : null;
   const merged = chain.last ? `Repair ticket ${chain.last.key}${chain.last.row.result?.pr != null ? ` (PR #${chain.last.row.result.pr})` : ''} merged at ${chain.last.row.merged_at}` : '';
   if (chain.wait === 'before') baseRedRepair = { key, line: `${merged}, and ${BASE_RED.branch}'s newest failed run is on a commit from before it (its merge commit ${String(chain.merge ?? '?').slice(0, 12)}), so no second repair starts: waiting for a run that includes the repair` };
   else if (chain.wait) baseRedRepair = { key, line: `${merged}, and whether ${BASE_RED.branch}'s newest failed run includes it could not be read${chain.why ? ` (${chain.why})` : ''}, so no second repair starts: waiting for a run that includes the repair` };
+  // An earlier spell's repair still open takes this red as a note, cap or not: none would be admitted beside it.
+  else if (chain.cap && openRepair(key, qB)) noteOnOpen(openRepair(key, qB), key);
   else if (chain.cap) baseRedRepair = { key, line: capRepairs(chain), needs: true };
   else if (had) baseRedRepair = { key, state: had.state };
   // An earlier spell's repair still open is told of this red whatever the push grant says: the grant
@@ -3933,10 +3938,10 @@ if (BASE_RED) {
 // Whether a red check's failed run is on a commit holding merged repair `w`'s merge commit (its kept
 // pr_status, else its PR read now), compared on GitHub: { holds: true | false | null, merge, why? }.
 function redRunHolds(w) {
-  let merge = /^[0-9a-f]{40}$/.test(String(w.pr_status?.merge_commit ?? '')) ? w.pr_status.merge_commit : null;
+  let merge = mergeOid({ mergeCommit: { oid: w.pr_status?.merge_commit } });
   if (!merge && w.result?.pr != null) {
     const r = shOut('gh', ['pr', 'view', String(w.result.pr), '--repo', GH_REPO, '--json', 'mergeCommit']);
-    try { merge = r.ok ? JSON.parse(r.out)?.mergeCommit?.oid ?? null : null; } catch { merge = null; }
+    try { merge = r.ok ? mergeOid(JSON.parse(r.out)) : null; } catch { merge = null; }
   }
   if (!merge) return { holds: null, merge: null, why: `the merge commit of ${w.key}'s PR could not be read` };
   let unread = null;
@@ -3950,20 +3955,21 @@ function redRunHolds(w) {
   return unread ? { holds: null, merge, why: unread } : { holds: false, merge };
 }
 // Past the cap on repairs, no further one starts: the person is asked once, on needs-you, naming what
-// still fails and the repairs that merged, and the ask is marked on the last merged repair's row
+// still fails and the repairs that merged, and the ask is marked on the newest merged repair's row
 // (cap_asked) so a later pass, or a done on it, does not raise it again. -> the batch line.
 function capRepairs(chain) {
   const repairs = chain.cap.map((m) => `${m.key}${m.result?.pr != null ? ` (PR #${m.result.pr})` : ''}`).join(', ');
   const jobs = failedOn(BASE_RED).map((j) => `"${j}"`).join(', ');
   const text = `${BASE_RED.branch} is still red on ${jobs} after ${chain.cap.length} repairs of it merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}), so desk starts no further repair: fix ${BASE_RED.branch} by hand, or requeue a repair once you know why it keeps failing`;
+  const newest = chain.cap.reduce((a, m) => (Date.parse(m.merged_at) > Date.parse(a.merged_at) ? m : a));
   let asked = '';
-  if (chain.last.row.cap_asked != null) asked = 'asked on needs-you';
+  if (newest.cap_asked != null) asked = 'asked on needs-you';
   else if (DRY) asked = 'to be asked on needs-you (dry run)';
   else {
     try {
       const { id } = addAsk(E.repoStateOf(STATE), text);
       // A row archived since cannot take the mark; the ask's text, the same while the red is, keeps it one item.
-      qTry(['set', chain.last.key, `cap_asked=${id}`]);
+      qTry(['set', newest.key, `cap_asked=${id}`]);
       asked = 'asked on needs-you';
     } catch (e) { asked = `it could not be put on needs-you (${lastLine(e.message)})`; }
   }
@@ -9787,6 +9793,7 @@ let baseRedNotice = null;
     snapshot: () => ({
       recorded: queue().base_red ?? null, red: BASE_RED, known: !!BASE_RED || !existsSync(baseRedPath(STATE)) || (kept != null && kept.branch !== DEFAULT_BRANCH),
       line: BASE_RED ? batchLine(BASE_RED, { held: baseRedHeld, repair: baseRedRepair }) : null,
+      repair: BASE_RED ? baseRedRepairMark : null,
       repairWait: BASE_RED && baseRedRepair?.needs ? `${BASE_RED.branch}: RED BASE REPAIR — ${baseRedRepair.off ?? baseRedRepair.line ?? `repair ticket ${baseRedRepair.key} is ${baseRedRepair.state}`}` : null,
       at: PASS_AT, dry: DRY,
     }),
