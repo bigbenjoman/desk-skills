@@ -3,7 +3,7 @@
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideFixTries, decideOutage, decideRefunds, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { reviewerGated, fixTryQuote } from '../desk/bin/pass/shared.mjs';
-import { parseOperatorChecks, confirmMergeable, outageRerunsMax, hostFull, frozenLine, hostSpells, baseSpells, withFinish, heldSpell, captureTry, reviewTry, renamesFix, feedbackFix } from '../desk/bin/fix-tries.mjs';
+import { adoptedCall, parseOperatorChecks, confirmMergeable, outageRerunsMax, hostFull, frozenLine, hostSpells, baseSpells, withFinish, heldSpell, captureTry, reviewTry, renamesFix, feedbackFix } from '../desk/bin/fix-tries.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -741,6 +741,23 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const dry = refunds([[spent(), redPr()]], [BASE], { dry: true });
   t('issue-1919 AC2 a dry run writes nothing and says it would', j([types(dry).includes('refund'), lines(dry)[0].startsWith('fix tries: (dry run) would give back fix try 1 of 2')]), j([false, true]));
   t('issue-1919 AC2 the step starts no process and writes nothing itself', j(withNoIo(() => types(refunds([[spent(), redPr()]], [BASE]))).calls), '[]');
+}
+
+// issue-1945: an adopted PR's review finding. Adopted with its ticket (--filed), a P2 at its head goes to a
+// review fix try on its own branch as any batch PR's does; adopted with none, it stays with the person,
+// the finding named (adoptedCall, as pass.mjs applyFix applies it).
+{
+  const green = pr([ok('tests')]);
+  const fb = { head: HEAD, left: [], decision: null, review: { id: 'R1', verdict: { p0: '0', p1: '0', p2: '1' }, body: '### P2 (1)\n- src/a.ts:4 the docblock narrates the incident' }, payload: {} };
+  const filed = tk({ key: 'SV-4823', branch: 'fix/sv-4823', adopted: true, adopted_ticket: true, lane: '?', state: 'done', result: { pr: '697' } });
+  const c = applied(drive(snap([[filed, green]]), { feedback: fb }))[0]?.call;
+  t('issue-1945 AC1 an adopted PR with a ticket and a P2 finding gets a review fix try', j([c?.call, c?.fix?.kind, c?.fix?.try, c?.fix?.pr]), j(['requeue', 'review', 1, 697]));
+  t('issue-1945 AC1 the finding is what the try is for', c?.fix?.findings?.[0]?.text, '- src/a.ts:4 the docblock narrates the incident');
+  t('issue-1945 AC1 with a ticket the try is kept as it is', adoptedCall(697, c, false), c);
+  const none = adoptedCall(697, c, true);
+  t('issue-1945 AC2 with no ticket it is stuck, not tried', none?.call, 'stuck');
+  t('issue-1945 AC2 it says plainly it needs the person, naming the finding', none?.why, 'PR #697 was adopted with no ticket, so no worker takes its fix try and it needs you: review not clean: 1 P2 — P2: src/a.ts:4 the docblock narrates the incident. Fix it on the PR itself, and the merge driver merges it once it is green');
+  t('issue-1945 any other call of a ticketless adopted PR is kept', adoptedCall(697, { call: 'held', why: 'x' }, true).call, 'held');
 }
 
 if (fails) { console.log(`${fails} failure(s)`); process.exit(1); }
