@@ -104,12 +104,16 @@ supervisor tick moves it on too (`maintenance.mjs step`).
 pass checks origin `main` (at most once every 5 minutes, under a machine-wide lock, so one repo's
 pass installs and any other running at once skips). It installs once origin/main has moved past the
 installed commit, main's `tests` check has passed on that commit, and no worker in any repo is at
-Stage 7. A Stage 7 worker it names makes it wait. While the head's check is pending, cancelled (read
+Stage 7. A Stage 7 worker it names makes it wait, unless nothing of it can still push: a row whose PR
+has merged, or a running one whose session is not in the session registry or whose pid has exited, is
+named as not waited on. While the head's check is pending, cancelled (read
 again on later passes, never re-run) or failed, it installs instead the newest commit on main's
 first-parent line between the installed one and the head whose check passed, and says why the head
-was not; with none, the installed version stays. It fast-forwards the checkout to exactly that commit
-and runs `install.sh`. Local commits on `main`, changed tracked files, or untracked files where the
-incoming commits write block it, and the reason is reported once per commit. A failed `tests` check
+was not; with none, the installed version stays. It fast-forwards the clean clone `install.sh` keeps
+in `~/.claude/desk/src` to exactly that commit and runs its `install.sh`, so nothing uncommitted in
+your own checkout is installed (a desk installed before the clone existed uses the checkout once,
+and that install makes the clone). Local commits on `main`, changed tracked files, or untracked files
+where the incoming commits write block it, and the reason is reported once per commit. A failed `tests` check
 on the head pushes `release-failed-<sha>` once, from the repo whose pass saw it first, until main
 moves; a cancelled one pushes nothing. Each move goes in `maintenance.log` as a `release:` line.
 
@@ -134,6 +138,16 @@ moves; a cancelled one pushes nothing. Each move goes in `maintenance.log` as a 
   slot ahead of this one, with tickets held behind it (counted through the whole chain), most held
   first, with the condition, when it parked and how many wait behind it. Counted in the push, since
   nothing else asks the person about a wait.
+- **The weekly stop review.** The first page of each week (Monday's first check-in, or the first
+  slot a pass saw after it) carries, per batch, `Why work stopped: this week against the week
+  before`: the stop rows its ended worker sessions left (`<state>/workers/<key>.stops.jsonl`) counted
+  by class (done, parked, handoff, killed, failed) over the seven days to that slot, each against the
+  seven before, and how many had no end marker to read. A week is Monday's slot time to the next
+  Monday's, by the local clock, so a clock change does not move it. A repo's standing batch also
+  counts its archived batches' stops (`batches/.done/`), so a batch archived in the fortnight is not
+  lost. A batch with no stop row in either week has none. Listed, never pushed.
+  `stop-review.mjs [--since <n>d|<n>h]` prints the same for this repo at any time, archived batches
+  listed apart.
 - **Collision warnings.** Each pass appends one JSON line to `<state>/passes.jsonl` (running,
   eligible, held by reason, spawned, duration, queue-write failures). After 10 passes in a row each
   holding a ticket on a collision while fewer than 25% of the batch's concurrency run, that pass's
