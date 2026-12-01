@@ -8710,7 +8710,9 @@ const sentNow = new Map();
       },
       apply: (a) => {
         const { t } = fixTicket(a.key);
-        const owed = a.call.call === 'stuck' && ciReviewOwed(t, a.head);
+        // Only a stuck call from the review route (reviewTry, driverReviewTry: `review`) is the owed review's:
+        // one from the feedback route waits on the reviewer, whatever the try history says.
+        const owed = a.call.call === 'stuck' && a.call.review === true && ciReviewOwed(t, a.head);
         const r = applyFix(t, a.pr, a.head, a.call);
         if (r === 'requeued') sentNow.set(a.key, a.call.fix?.kind === 'rereview' ? 'review' : 'fix');
         else if (owed) sentNow.set(a.key, 'stuck');
@@ -9189,7 +9191,7 @@ if (!merger.driver && undrafted.length) {
     }
     if (sentNow.has(t.key)) {
       report.waiting.push(sentNow.get(t.key) === 'stuck'
-        ? `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but a fix try pushed its head with no review of its own, and no review try could post one: do not merge it until a clean desk-review is posted at its head`
+        ? `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but a fix try pushed its head with no review of its own, and no clean review could be posted at it: do not merge it until a clean desk-review is posted at its head`
         : `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but this pass sent it a ${sentNow.get(t.key)} try: do not merge it yet; once that try is done, the pass puts it to you to merge`);
       continue;
     }

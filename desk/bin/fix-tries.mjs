@@ -1779,7 +1779,7 @@ export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, tar
   const done = t.fix_tries ?? [];
   const here = done.filter((x) => x.head === head && x.kind === 'rereview' && !x.refunded).length;
   if (here >= REVIEW_TRIES_PER_HEAD) {
-    return { call: 'stuck', why: `no review verdict readable at its head after ${reviewTries(here)} at it: ${why}${t.fix?.head === head ? lastSaid(t, 'rereview') : ''}` };
+    return { call: 'stuck', review: true, why: `no review verdict readable at its head after ${reviewTries(here)} at it: ${why}${t.fix?.head === head ? lastSaid(t, 'rereview') : ''}` };
   }
   const last = done.at(-1)?.head;
   const moved = !mergeOnly && !here && last && last !== head && baseMerge?.(last);
@@ -1924,7 +1924,7 @@ export function driverReviewTry(t, s, ctx) {
   if (externalPassed(s.checks, ctx.stateChecks)) return null;
   const at = ctx.atHead?.();
   if (!at || at.clean) return null;
-  if (at.settle || at.person) return { call: 'stuck', why: at.why };
+  if (at.settle || at.person) return { call: 'stuck', review: true, why: at.why };
   const c = reviewTry(t, { pr: s.pr, head: s.head, why: at.why, base: ctx.base, baseMerge: ctx.baseMerge, targeted: at.targeted, mergeOnly: !!ctx.mergeOnly?.() });
   // A head a ready review fix or diagnosis try pushed CI-first (ciReviewOwed) is reviewed whether or not a
   // merge driver waits on its verdict, so the brief says that, not that the driver holds it.

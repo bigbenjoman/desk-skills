@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { render, VerdictError } from '../skills/desk-review/bin/verdict.mjs';
-import { reviewChecks, withChecks, checkKind, reviewFix, reviewTry, fixTarget, verifyTarget, worktreeFile, regressionsBrief, fixBrief, fixTask, triesMade, draftChecksFix, budgetTries, ciReviewOwed, verdictTry, FIX_TRIES_MAX } from '../desk/bin/fix-tries.mjs';
+import { reviewChecks, withChecks, checkKind, reviewFix, reviewTry, fixTarget, verifyTarget, worktreeFile, regressionsBrief, fixBrief, fixTask, triesMade, draftChecksFix, budgetTries, ciReviewOwed, verdictTry, feedbackFix, FIX_TRIES_MAX } from '../desk/bin/fix-tries.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { undraftCall } from '../desk/bin/undraft.mjs';
 import { scratch } from './scratch.mjs';
@@ -197,6 +197,17 @@ t('DS-1133 AC4 once a review try has run at that head, a later head is not owed 
 // A review try dropped unrun because the head moved (unrunFields: no_worker, out of fix_tries) leaves
 // the new head owed the review that never ran.
 t('DS-1133 AC4 a review try dropped unrun leaves the moved head still owed', ciReviewOwed({ fix: { ...rv.fix, no_worker: true }, fix_tries: [rec(readyTry)] }, 'e'.repeat(40)), true);
+// The pass holds the merge report as an owed review ('stuck' in sentNow) only for a stuck call from the
+// review route (`review`): a feedback route's stuck call on an owed head waits on the reviewer instead.
+const fbDone = { try: 1, of: 2, pr: 9, head: H2, kind: 'feedback', what: 'review feedback: changes requested', finished: '2026-12-01T00:00:00Z' };
+const owedHist = { key: 'T-1', fix: fbDone, fix_tries: [rec(readyTry), rec(rv.fix), rec(fbDone)] };
+t('DS-1133 AC4 a finished feedback try after the head\'s review try leaves ciReviewOwed true at that head', ciReviewOwed(owedHist, H2), true);
+const fbStuck = feedbackFix(owedHist, { pr: 9, head: H2, decision: 'CHANGES_REQUESTED', threads: [] });
+t('DS-1133 AC4 so a changes-requested stuck call there is not marked the review route\'s', `${fbStuck?.call} ${fbStuck?.review}`, 'stuck undefined');
+const rvSpent = reviewTry({ key: 'T-1', fix_tries: [rec(readyTry), rec(rv.fix), rec(rv.fix)] }, { pr: 9, head: H2, why: 'no verdict' });
+t('DS-1133 AC4 a review try stuck at the owed head is marked the review route\'s', `${rvSpent?.call} ${rvSpent?.review}`, 'stuck true');
+const personAt = verdictTry({ key: 'T-1', fix: done(readyTry), fix_tries: [rec(readyTry)] }, greenReady, { required: ['tests'], atHead: () => ({ ...owedAt, person: true }) });
+t('DS-1133 AC4 so is the driver review route\'s stuck call for a review at the head only the person settles', `${personAt?.call} ${personAt?.review}`, 'stuck true');
 const redReady = { ...greenReady, checks: [{ name: 'tests', status: 'completed', conclusion: 'failure' }] };
 t('DS-1133 AC4 a red one gets no review try', verdictTry({ key: 'T-1', fix: done(readyTry), fix_tries: [rec(readyTry)] }, redReady, { required: ['tests'], atHead: () => owedAt }), null);
 t('DS-1133 AC4 the person\'s own try still self-reviews', fixTask({ key: 'T-1', fix: { ...try1.fix, person: true } }).includes('self-review it (Stage 4b)'), true);
