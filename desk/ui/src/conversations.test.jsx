@@ -208,7 +208,8 @@ describe('the Conversations list', () => {
     const base = s.get.getMockImplementation();
     s.get.mockImplementation(async (url, init) => (url === '/api/sessions' ? json({ items: ITEMS }) : base(url, init)));
     render(<App deps={{ get: s.get, Events: s.Events, store: undefined, routes: { inbox: () => <p>Inbox page</p>, conversations: Conversations } }} />);
-    await screen.findByText('Inbox page');
+    // The window opens on `/`, the frame's holder, as frame.test.jsx's do.
+    await screen.findByText(/^As of /);
     const item = screen.getByRole('button', { name: /^Conversations/ });
     expect(item.title).toBe('Conversations ⌘4');
     await act(async () => { fireEvent.keyDown(window, { key: '4', metaKey: true }); });
