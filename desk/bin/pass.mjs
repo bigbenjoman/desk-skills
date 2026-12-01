@@ -8710,9 +8710,9 @@ const sentNow = new Map();
       },
       apply: (a) => {
         const { t } = fixTicket(a.key);
-        // Only a stuck call from the review route (reviewTry, driverReviewTry: `review`) is the owed review's:
-        // one from the feedback route waits on the reviewer, whatever the try history says.
-        const owed = a.call.call === 'stuck' && a.call.review === true && ciReviewOwed(t, a.head);
+        // A stuck call from the feedback route (feedbackFix: `feedback`) waits on the reviewer, whatever the
+        // try history says, so it is reported as changes requested; any other on an owed head is the review's.
+        const owed = a.call.call === 'stuck' && a.call.feedback !== true && ciReviewOwed(t, a.head);
         const r = applyFix(t, a.pr, a.head, a.call);
         if (r === 'requeued') sentNow.set(a.key, a.call.fix?.kind === 'rereview' ? 'review' : 'fix');
         else if (owed) sentNow.set(a.key, 'stuck');

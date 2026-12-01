@@ -1149,7 +1149,7 @@ const askedNot = () => { throw new Error('asked'); };
 t('DS-433 checks still running: the head is not read yet', verdictTry(tk(), pr([{ name: 'tests', status: 'in_progress', conclusion: null }]), { required: ['tests'], atHead: askedNot }), null);
 t('DS-433 a red check is the fix tries\', not a review', verdictTry(tk(), pr([red('tests', '9')]), { required: ['tests'], stateChecks: STATE, atHead: askedNot }), null);
 t('DS-433 red only on a waived flake, the driver reaches its hold, so it goes for review', verdictTry(tk(), pr([ok('tests'), red('Flaky', '9')]), ctx433(stale, { waived: () => true }))?.fix.kind, 'rereview');
-t('DS-433 a review at the head that no fix worker took is the person\'s', JSON.stringify(verdictTry(tk(), green433, ctx433({ ...stale, why: 'its review verdict at aaaaaaaaa is not clean (p2=1)', settle: true }))), JSON.stringify({ call: 'stuck', review: true, why: 'its review verdict at aaaaaaaaa is not clean (p2=1)' }));
+t('DS-433 a review at the head that no fix worker took is the person\'s', JSON.stringify(verdictTry(tk(), green433, ctx433({ ...stale, why: 'its review verdict at aaaaaaaaa is not clean (p2=1)', settle: true }))), JSON.stringify({ call: 'stuck', why: 'its review verdict at aaaaaaaaa is not clean (p2=1)' }));
 t('DS-433 so is an unset row, which no worker can set', verdictTry(tk(), green433, ctx433({ ...stale, why: 'row', person: true }))?.call, 'stuck');
 
 // DS-449 AC1: a review try the pass narrowed names only the base's changed files and the PR's code using them.

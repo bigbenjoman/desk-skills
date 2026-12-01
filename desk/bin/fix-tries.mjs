@@ -1729,12 +1729,12 @@ export function feedbackFix(t, { pr, head, decision, threads, external = null })
   const done = t.fix_tries ?? [];
   // Changes requested with every thread resolved is the reviewer's to clear: no worker can.
   if (!left.length && done.some((x) => x.kind === 'feedback' && !x.refunded)) {
-    return { call: 'stuck', why: `review feedback still open after ${tries(triesMade(done))}: changes requested, which only the reviewer clears, by reviewing it again` };
+    return { call: 'stuck', feedback: true, why: `review feedback still open after ${tries(triesMade(done))}: changes requested, which only the reviewer clears, by reviewing it again` };
   }
   if (spent(done, fixedAt(done, head))) {
     // The body's own text is named as the body, not quoted: its findings are the items beside it.
     const named = left.map((x) => (x.whole ? `${external?.login ? `${external.login}'s` : 'the'} review body` : x.text)).join('; ');
-    return { call: 'stuck', why: `review feedback still open after ${tries(triesMade(done))}: ${what}${named ? ` — ${named}` : ''}` };
+    return { call: 'stuck', feedback: true, why: `review feedback still open after ${tries(triesMade(done))}: ${what}${named ? ` — ${named}` : ''}` };
   }
   return nextTry(done, pr, head, { kind: 'feedback', what: `review feedback: ${what}`, decision: decision ?? null, threads: left.map(({ id, text, last, body, whole, open_only }) => ({ id, text, ...(body ? { body: true } : {}), ...(whole ? { whole: true } : {}), ...(open_only ? { open_only: true } : {}), ...(last?.at ? { last_at: last.at } : {}) })), ...(external ? { external } : {}) });
 }
@@ -1779,7 +1779,7 @@ export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, tar
   const done = t.fix_tries ?? [];
   const here = done.filter((x) => x.head === head && x.kind === 'rereview' && !x.refunded).length;
   if (here >= REVIEW_TRIES_PER_HEAD) {
-    return { call: 'stuck', review: true, why: `no review verdict readable at its head after ${reviewTries(here)} at it: ${why}${t.fix?.head === head ? lastSaid(t, 'rereview') : ''}` };
+    return { call: 'stuck', why: `no review verdict readable at its head after ${reviewTries(here)} at it: ${why}${t.fix?.head === head ? lastSaid(t, 'rereview') : ''}` };
   }
   const last = done.at(-1)?.head;
   const moved = !mergeOnly && !here && last && last !== head && baseMerge?.(last);
@@ -1924,7 +1924,7 @@ export function driverReviewTry(t, s, ctx) {
   if (externalPassed(s.checks, ctx.stateChecks)) return null;
   const at = ctx.atHead?.();
   if (!at || at.clean) return null;
-  if (at.settle || at.person) return { call: 'stuck', review: true, why: at.why };
+  if (at.settle || at.person) return { call: 'stuck', why: at.why };
   const c = reviewTry(t, { pr: s.pr, head: s.head, why: at.why, base: ctx.base, baseMerge: ctx.baseMerge, targeted: at.targeted, mergeOnly: !!ctx.mergeOnly?.() });
   // A head a ready review fix or diagnosis try pushed CI-first (ciReviewOwed) is reviewed whether or not a
   // merge driver waits on its verdict, so the brief says that, not that the driver holds it.
