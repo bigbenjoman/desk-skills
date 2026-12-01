@@ -504,16 +504,28 @@ export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, e
   return out;
 }
 
+// Text as one Markdown code span on one line: a backtick in it becomes ', a line break a space.
+const codeSpan = (s) => `\`${String(s).replace(/`/g, "'").replace(/\s*\n\s*/g, ' ').trim()}\``;
+
 // The follow-up issue for a missed hold: PR `item.pr` merged at `head` with `findings` (its P0s and P1s
-// the shadow review found) not fixed. -> { title, body }.
+// the shadow review found) not fixed. -> { title, body }. The body carries an Acceptance criteria
+// section and a Design section reading "No UI.", which desk-jira's create lint (ticket-lint.mjs)
+// requires of every ticket, so the same body files on a Jira-tracked repo as on GitHub.
 export function followUpIssue(item, findings, head) {
+  const reviewed = item.hold?.head ?? item.head;
   return {
     title: `${item.ticket}: follow-up to #${item.pr}, ${findings.length} P0/P1 its shadow review found after it merged`,
     body: [
-      `PR #${item.pr} (${item.ticket}) merged at ${head} before desk's local cross-vendor review of its cloud verdict was logged, or with what that review found not fixed.`,
-      `That review, at ${item.hold?.head ?? item.head}, found:`, '',
-      ...findings.map((f) => `- ${f.sev} ${f.at ?? '(no file:line)'}${f.text && f.text !== f.at ? `: ${f.text}` : ''}`), '',
-      `Follow-up to #${item.pr}.`,
+      `PR #${item.pr} (${item.ticket}) merged at ${head} before desk's local cross-vendor review of its cloud verdict was logged, or with what that review found not fixed. Follow-up to #${item.pr}.`, '',
+      '## Findings',
+      `desk's local review at ${reviewed} found:`, '',
+      // Each finding's own words as a code span, so a word in them ("TBD", "decide") reads as quoted,
+      // not as a decision this ticket leaves open.
+      ...findings.map((f) => `- ${f.sev} ${f.at ?? '(no file:line)'}${f.text && f.text !== f.at ? `: ${codeSpan(f.text)}` : ''}`), '',
+      '## Acceptance criteria',
+      `1. AC1: Given the default branch after PR #${item.pr} merged, when each finding listed under Findings is checked there, then it is fixed, or shown not to apply with the reason written on this ticket.`, '',
+      '## Design',
+      'No UI.',
     ].join('\n'),
   };
 }

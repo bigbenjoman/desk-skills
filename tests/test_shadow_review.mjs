@@ -334,7 +334,9 @@ for (let n = 1; n <= 10; n++) {
   const r3 = await S.runShadows({ ...w2.deps, now: NOW + 3 * MIN });
   t('issue-1981 AC4 a missed P0 after merge files a follow-up, linked to the merged PR', [filed, r3.line.includes('follow-up filed (https://example.test/issues/90)')], [[{ pr: 1973, head: sha(1973), findings: ['P0 src/merge.ts:3 src/merge.ts:3 drops the hold'] }], true]);
   const issue = S.followUpIssue({ ticket: 'issue-1973', pr: 1973, head: sha(1973) }, [{ sev: 'P0', at: 'src/merge.ts:3', text: 'src/merge.ts:3 drops the hold' }], sha(1973));
-  t('issue-1981 AC3 the follow-up issue names the PR, the finding and links back', [issue.title, issue.body.includes('- P0 src/merge.ts:3: src/merge.ts:3 drops the hold'), issue.body.includes('Follow-up to #1973.')], ['issue-1973: follow-up to #1973, 1 P0/P1 its shadow review found after it merged', true, true]);
+  t('issue-1981 AC3 the follow-up issue names the PR, the finding and links back', [issue.title, issue.body.includes('- P0 src/merge.ts:3: `src/merge.ts:3 drops the hold`'), issue.body.includes('Follow-up to #1973.')], ['issue-1973: follow-up to #1973, 1 P0/P1 its shadow review found after it merged', true, true]);
+  t('issue-1981 the follow-up quotes each finding as a code span, so its words leave no decision open', S.followUpIssue({ ticket: 'a', pr: 1, head: sha(1) }, [{ sev: 'P1', at: 'x.ts:1', text: 'x.ts:1 TBD `y`\nz' }], sha(1)).body.includes("- P1 x.ts:1: `x.ts:1 TBD 'y' z`"), true);
+  t('issue-1981 the follow-up carries the sections the create lint requires: Acceptance criteria with an AC, and Design reading No UI.', [/^## Acceptance criteria\n1\. AC1: Given /m.test(issue.body), /^## Design\nNo UI\.$/m.test(issue.body)], [true, true]);
 }
 
 console.log(fails ? `${fails} failed` : 'all checks passed');

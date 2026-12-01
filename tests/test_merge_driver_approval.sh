@@ -62,7 +62,7 @@ SHADOW_DUE=$(printf '{"v":1,"items":{"T-21#121":{"ticket":"T-21","pr":121,"head"
 printf '%s\n' "$SHADOW_DUE" > "$SHADOW_F"
 : > "$T/gh.log"
 mpj "$T/config-ask.md"
-check "issue-1981: with §3 gh-issue-create not yes, the follow-up is put to the person and no issue is filed" 'js ".waiting[]" | grep -qF "T-21: FOLLOW-UP TO FILE — PR #121 merged with 1 P0/P1 its shadow review found" && js ".waiting[]" | grep -qF "P0 src/a.ts:3: src/a.ts:3 drops the write" && ! grep -q "^issue create" "$T/gh.log"'
+check "issue-1981: with §3 gh-issue-create not yes, the follow-up is put to the person and no issue is filed" 'js ".waiting[]" | grep -qF "T-21: FOLLOW-UP TO FILE — PR #121 merged with 1 P0/P1 its shadow review found" && js ".waiting[]" | grep -qF "P0 src/a.ts:3: \`src/a.ts:3 drops the write\`" && ! grep -q "^issue create" "$T/gh.log"'
 mpj "$T/config-ask.md"
 check "issue-1981: and put to the person once, not on every pass" '! js ".waiting[]" | grep -q "FOLLOW-UP TO FILE" && ! grep -q "^issue create" "$T/gh.log"'
 sed 's/^| `pr-ready` | Undraft | `yes` | `yes` |$/&\n| `gh-issue-create` | Open a GitHub issue | `ask` | `yes` |/' "$T/config-ask.md" > "$T/config-issue.md"
@@ -73,11 +73,19 @@ mpj "$T/config-issue.md"
 check "issue-1981: and not filed again on the next pass" '[ "$(grep -c "^issue create" "$T/gh.log")" = 1 ]'
 # issue-1981: on a Jira-tracked repo the follow-up goes to Jira, under §3 jira-create, never to a GitHub
 # issue: put to the person while jira-create is not yes, filed once with desk-jira create where it is.
+# The fake desk-jira's create lints the body as the real one does before it files anything: the body
+# file through desk-jira's own markdown-to-wiki conversion, then ticket-lint.mjs, refused on a blocking finding.
+awk '/^md_to_wiki\(\) \{/,/^}$/' "$SRC/bin/desk-jira" > "$T/md-to-wiki.sh"
 cat > "$T/stub/desk-jira" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$T/jira-create.log"
 case "\$1" in
-  create) echo "created T-900" ;;
+  create)
+    . "$T/md-to-wiki.sh"
+    wiki=\$(md_to_wiki < "\$4") || { echo "desk-jira: could not convert \$4" >&2; exit 2; }
+    findings=\$(jq -n --arg t "\$2" --arg text "\$wiki" '{key: "the new ticket", type: \$t, text: \$text, wiki: true, blocks: [], parent: null, siblings: [], facts: []}' | node "$B/ticket-lint.mjs") \
+      || { printf 'desk-jira: not created: the ticket has blocking findings (ticket-template.md):\n%s\n' "\$findings" >&2; exit 1; }
+    echo "created T-900" ;;
   search) echo '{"issues": []}' ;;
   *) exit 1 ;;
 esac
