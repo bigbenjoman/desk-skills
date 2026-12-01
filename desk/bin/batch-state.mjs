@@ -391,6 +391,11 @@ export function unreadCanvases(r) {
   return [...(r?.design?.canvases ?? []), ...(r?.design?.artifacts ?? [])].filter((c) => !c.saved && !c.snapshot).map((c) => c.url);
 }
 
+// triage-rules.mjs's exit for a ticket a rule settled, and its record beside the triage record. Here,
+// not there, so intake.mjs reads them without importing triage-rules.mjs, which imports intake.mjs.
+export const RULES_EXIT = 4;
+export const rulesPath = (state, key) => join(state, 'triage', `${key}.rules.json`);
+
 // The blocking lint findings that keep a ticket from a worker (intake.mjs, and triage-rules.mjs before the
 // model reads it). A canvas no worker can read is not a lint reason as well: the ticket is admitted
 // parked on it (designPark), which names it.

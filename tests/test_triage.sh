@@ -340,15 +340,17 @@ check "DS-1136 AC5: at on, an admission blocked by a ticket not landed is held o
 defaults_cfg(){ awk -v edit="$2" '{print} /^\| `autopilot-workers` \|/ && edit {print "| `jira-edit` | Edit tickets | `yes` | `yes` |"} /^\| Other work id patterns \|/{print "| Field defaults | `customfield_10209 = Tech Debt` |"}' "$T/config-jira-$1.md"; }
 defaults_cfg on 1 > "$T/config-jira-defaults.md"; defaults_cfg on '' > "$T/config-jira-defaults-noedit.md"
 rm -f "$T/fill.calls"
-jrules defaults A
+# FIX-1 is still blocked by X-1 (AC5 above), so the model's record carries its call.
+X1_CALL=',"blocker_needs":{"X-1":{"needs":"build","why":"builds on it"}}'
+jrules defaults A "$X1_CALL"
 check "DS-1136 AC3: at on with jira-edit yes, a blank required field is filled from §4 Field defaults before the model is called" \
   '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [ "$(cat "$T/fill.calls")" = "fill-defaults FIX-1 model-ran=no" ] && [[ "$out" == *"[rules] FIX-1 filled FIX-1 from §4 Field defaults"* ]]'
 rm -f "$T/fill.calls"
-jrules defaults-noedit A
+jrules defaults-noedit A "$X1_CALL"
 check "DS-1136 AC3: without jira-edit it is a dry run, said, and nothing is written" \
   '[ $rc -eq 0 ] && [ "$(cat "$T/fill.calls")" = "fill-defaults FIX-1 --dry-run model-ran=no" ]'
 rm -f "$T/fill.calls" "$T/config-jira-defaults.md" "$T/config-jira-defaults-noedit.md"
-jrules on A ',"blocker_needs":{"X-1":{"needs":"build","why":"builds on it"}}'
+jrules on A "$X1_CALL"
 check "DS-1136: at on, outside an admission, the model triages it and the rule's verdict is recorded" \
   '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [ "$(jq -r .rules.verdict "$FX")" = hold ] && [ "$(jq -r .model_calls "$FX")" = 1 ]'
 # AC4 on a ticket file: a line leaving a decision open is a blocking finding /desk-admit does not fill.

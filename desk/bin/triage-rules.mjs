@@ -40,11 +40,11 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { labelPark, personStep, lintBlocking, readQueue, sizePark } from './batch-state.mjs';
+import { labelPark, personStep, lintBlocking, readQueue, sizePark, RULES_EXIT, rulesPath } from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-export const RULES_EXIT = 4;
+export { RULES_EXIT, rulesPath };
 export const MODES = ['off', 'shadow', 'on'];
 
 // config §3b "Triage rules first": off, shadow or on; unset, TODO or anything else is shadow.
@@ -53,8 +53,6 @@ export function rulesMode(raw = (() => { try { return E.configValue('triage-rule
   return MODES.includes(v) ? v : 'shadow';
 }
 
-// The record's path beside the triage record.
-export const rulesPath = (state, key) => join(state, 'triage', `${key}.rules.json`);
 
 // The blocking lint findings that refuse a ticket before triage (batch-state.mjs lintBlocking), less the
 // ones /desk-admit fills from triage's draft for a GitHub issue or a ticket file (`kind`).
