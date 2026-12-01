@@ -96,7 +96,7 @@ export const GRANT_WORDS = {
   'autopilot-workers': 'run at all',
   'autopilot-worker-mode': 'run in that permission mode',
   'autopilot-merge': 'merge PRs',
-  'merge-hold-routine': 'merge routine changes under a merge hold',
+  'merge-hold-routine': 'merge a PR under a merge hold once its check passes',
   'autopilot-reclaim': 'reclaim stuck work',
   'worktree-remove': 'remove worktrees',
   'branch-delete': 'delete branches',

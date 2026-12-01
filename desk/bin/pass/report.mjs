@@ -301,9 +301,26 @@ function notifyLine(q, needsYou) {
   return `NOTIFY: ${roots.length} item(s) need you${held.size ? `, holding ${held.size} ticket(s)` : ''} — ${named.join(', ')}`;
 }
 
-// The verdict's opening line, and the parks that are pushed now rather than shown in the session (a
-// park reading production broken, whatever it waits on), given the snapshot verdictOf takes plus `slug`.
-// An idle batch still holding a park a pass settles is not finished: the line says how many wait.
+// A PR held for a person by a §4 Merge hold and green at the head its ticket records (hold_green, the
+// merge driver's), as one push keyed on that head: the supervisor sends a key once while it stays, so a
+// head is pushed once. A base-red repair's (`isRepair`) is urgent, since nothing else merges into the
+// red base before it.
+export function heldGreenPushes(tickets, slug, isRepair = () => false) {
+  return Object.values(tickets ?? {}).flatMap((t) => {
+    const g = t?.hold_green, hold = String(t?.merge_blocked ?? '');
+    if (!g?.head || !hold.startsWith('merge hold: ')) return [];
+    const urgent = isRepair(t.key);
+    return [{
+      key: `${urgent ? 'urgent-hold' : 'hold'}:${slug}:${t.key}:${g.head}`,
+      text: `${urgent ? 'URGENT: ' : ''}${t.key}: PR #${g.pr} is green at ${String(g.head).slice(0, 9)} and waits on you to merge it, under its ${hold}${urgent ? '. It repairs the red base, so nothing else merges until it does' : ''}`,
+    }];
+  });
+}
+
+// The verdict's opening line, and what is pushed now rather than shown in the session (a park reading
+// production broken, whatever it waits on, and heldGreenPushes), given the snapshot verdictOf takes
+// plus `slug` and `isRepair`. An idle batch still holding a park a pass settles is not finished: the
+// line says how many wait.
 export function decideVerdict(s) {
   const v = verdictOf(s);
   const acts = [];
@@ -312,6 +329,7 @@ export function decideVerdict(s) {
   else if (v.idle && waits) acts.push(line(`NOTIFY: nothing needs you — ${waits} park(s) wait on a condition a pass checks, and are requeued once it holds`));
   else if (v.idle) acts.push(line('NOTIFY: the batch is finished — nothing left to run'));
   for (const p of urgentParks(ownParks(s).map(({ p }) => p), s.slug)) acts.push({ type: 'push', push: p });
+  for (const p of heldGreenPushes(s.queue.tickets, s.slug, s.isRepair)) acts.push({ type: 'push', push: p });
   return acts;
 }
 

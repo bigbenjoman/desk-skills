@@ -1817,7 +1817,7 @@ function clearsWhenOf(t, log, question) {
 function stepLabelOf(t, question) {
   const was = parkKindOf(question);
   if (!['question', 'person-step'].includes(was)) return null;
-  const label = stepLabel(question, deskSteps(E.configValues, E.permission('merge-hold-routine')));
+  const label = stepLabel(question, deskSteps(E.configValues));
   if (!label) return null;
   const entry = decisionEntry({ decision: relabelCall(label, was, question), ticket: t.key, run: null, repo: GH_REPO, pr: null, source: 'pass' });
   if (relabelUndone(entry.id, readDecisions(STATE).overrides)) return null;
@@ -9915,12 +9915,13 @@ const { waiting, parked, idle, status } = verdictOf(verdictSnap);
 const lines = [];
 const LINE_HANDLERS = { ...PHASE_HANDLERS, line: (a) => lines.push(a.line) };
 // What is pushed now, as against shown in the session: the check-in digest once a slot has passed (one
-// pass on the machine builds it), and a park reading production broken. Nothing else interrupts.
+// pass on the machine builds it), a park reading production broken, and a PR held for a person by a
+// merge hold going green (once per head, report.mjs heldGreenPushes). Nothing else interrupts.
 const SLUG = E.repoSlug();
 const push = [];
 runPhase({
   name: 'verdict',
-  snapshot: () => ({ ...verdictSnap, slug: SLUG }),
+  snapshot: () => ({ ...verdictSnap, slug: SLUG, isRepair: (k) => [DEFAULT_BRANCH, BASE].some((b) => b && E.isBaseRedKey(k, b)) }),
   decide: decideVerdict,
   handlers: { ...LINE_HANDLERS, push: (a) => push.push(a.push) },
   report,

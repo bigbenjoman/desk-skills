@@ -1,6 +1,6 @@
 // suite: pass phase: report (base drift, the report's lines, the groups and the verdict)
 // layer: L1
-import { driftCandidates, decideDrift, decideReportOpening, blockedOf, decidePutOffRefresh, decideReportLines, decideGroups, verdictOf, decideVerdict, decideVerdictLines, holdOf, heldText, lockHeldLine, crashVerdict, mergeGaps, mergeGapLine, heldRoots, whyIdle, unexplainedFinding } from '../desk/bin/pass/report.mjs';
+import { driftCandidates, decideDrift, decideReportOpening, blockedOf, decidePutOffRefresh, decideReportLines, decideGroups, verdictOf, decideVerdict, decideVerdictLines, holdOf, heldText, lockHeldLine, crashVerdict, mergeGaps, mergeGapLine, heldRoots, whyIdle, unexplainedFinding, heldGreenPushes } from '../desk/bin/pass/report.mjs';
 import { parseFinding, findingEntry } from '../desk/bin/desk-findings.mjs';
 import { hoursMs } from '../desk/bin/claims.mjs';
 import { agedPark, leftToPass } from '../desk/bin/batch-state.mjs';
@@ -502,6 +502,28 @@ const vsnap = (tickets, fields = {}) => {
     whyIdle({ ...base, unspawned: ['E'], slotsStarted: false, running: 0, concurrency: 1 }).line,
     'why idle: 1 eligible ticket(s) spawned nothing — E: this pass\'s start slots went to starts that did not come up: 0 worker(s) running against the batch\'s cap of 1');
   t('DS-1132 a pass that spawned, or left nothing eligible unstarted, has no why-idle line', j([whyIdle({ ...base, spawned: 1 }), whyIdle({ ...base, unspawned: [] })]), '[null,null]');
+}
+
+// ---- DS-1157: a PR held for a person by a merge hold, green at the head the driver recorded, is pushed once per head
+{
+  const hold = 'merge hold: apply the migration first — db/**, 1 file(s), e.g. db/up.sql';
+  const tickets = {
+    'H-1': { key: 'H-1', state: 'done', merge_blocked: hold, hold_green: { pr: 41, head: 'a1b2c3d4e5f60718', at: '2026-12-01T10:00:00Z' } },
+    'H-2': { key: 'H-2', state: 'done', merge_blocked: hold },
+    'H-3': { key: 'H-3', state: 'done', merge_blocked: 'review feedback: 1 unresolved thread', hold_green: { pr: 43, head: 'ffff' } },
+    'base-red-main-20261201120000': { key: 'base-red-main-20261201120000', state: 'done', merge_blocked: hold, hold_green: { pr: 44, head: 'beefbeefbeef' } },
+  };
+  const isRepair = (k) => k.startsWith('base-red-main-');
+  const pushes = heldGreenPushes(tickets, 'acme__w', isRepair);
+  t('DS-1157 AC4 a held PR green at its recorded head is one push, keyed on that head', j(pushes[0]),
+    j({ key: 'hold:acme__w:H-1:a1b2c3d4e5f60718', text: `H-1: PR #41 is green at a1b2c3d4e and waits on you to merge it, under its ${hold}` }));
+  t('DS-1157 AC4 a held PR with no green head, or a green record under no merge hold, is not pushed', j(pushes.map((p) => p.key.split(':')[2])), j(['H-1', 'base-red-main-20261201120000']));
+  t('DS-1157 AC4 a new head is a new key, so it is pushed again once', heldGreenPushes({ 'H-1': { ...tickets['H-1'], hold_green: { pr: 41, head: '9999' } } }, 'acme__w')[0].key, 'hold:acme__w:H-1:9999');
+  t('DS-1157 AC5 a red-main repair held for a person is one urgent push', j(pushes[1]),
+    j({ key: 'urgent-hold:acme__w:base-red-main-20261201120000:beefbeefbeef', text: `URGENT: base-red-main-20261201120000: PR #44 is green at beefbeefb and waits on you to merge it, under its ${hold}. It repairs the red base, so nothing else merges until it does` }));
+  const vs = vsnap(Object.values(tickets), { slug: 'acme__w', isRepair });
+  t('DS-1157 decideVerdict pushes them', j(decideVerdict(vs).filter((a) => a.type === 'push').map((a) => a.push.key)),
+    j(['hold:acme__w:H-1:a1b2c3d4e5f60718', 'urgent-hold:acme__w:base-red-main-20261201120000:beefbeefbeef']));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

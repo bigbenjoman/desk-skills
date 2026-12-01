@@ -16,10 +16,17 @@
 //
 // The registry is this module's own, so it is the one in the installed desk release the pass runs
 // from, never a copy on a worker branch. Tests build their own with createRegistry.
+//
+// A handler marked `hold: true` is a merge hold check: a §4 Merge holds item names it
+// (`<glob>: <why>; desk checks: <id>`), and the merge driver runs it on a held PR that is otherwise
+// ready, with no request behind it. It takes only HOLD_PARAMS, which the driver fills from the PR.
+//   node host-actions.mjs hold-check <id> --repo <owner/name> --pr <n> --head <sha> --dir <run dir>
+//     -> exit 0 once the check passed; otherwise exit 1 with why on stdout. What it printed is in
+//        <run dir>/output.
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, realpathSync, statSync, writeFileSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, isAbsolute } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // The installed desk code this module belongs to: <release>/ for <release>/bin/host-actions.mjs.
 export const DESK_CODE = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -38,6 +45,13 @@ const ID = /^[a-z][a-z0-9-]*$/;
 const PARAM = /^[A-Za-z][A-Za-z0-9_]*$/;
 const TYPES = new Set(['string', 'integer', 'boolean']);
 
+// What a merge hold check handler may take, each as typed here: the PR the driver is merging.
+export const HOLD_PARAMS = Object.freeze({
+  repo: Object.freeze({ type: 'string', max: 200 }),
+  pr: Object.freeze({ type: 'integer', min: 1 }),
+  head: Object.freeze({ type: 'string', max: 64 }),
+});
+
 // Why handler definition `d` is not one desk can run, or null when it is.
 export function definitionError(d) {
   if (!d || typeof d !== 'object') return 'a handler is an object';
@@ -50,6 +64,7 @@ export function definitionError(d) {
   for (const [name, p] of Object.entries(d.params ?? {})) {
     if (!PARAM.test(name)) return `handler ${d.id} has a parameter named ${JSON.stringify(name)}`;
     if (!TYPES.has(p?.type)) return `handler ${d.id} parameter ${name} has type ${JSON.stringify(p?.type)}, not string, integer or boolean`;
+    if (d.hold && HOLD_PARAMS[name]?.type !== p.type) return `merge hold check ${d.id} takes ${name}, which is not one of ${Object.entries(HOLD_PARAMS).map(([k, v]) => `${k} (${v.type})`).join(', ')}`;
   }
   return null;
 }
@@ -67,7 +82,15 @@ export function createRegistry(defs) {
 }
 
 // The handlers desk ships. Each is added here, in desk's own code, never from config or a request.
-export const REGISTRY = createRegistry([]);
+const SHIPPED = [];
+// DESK_HOST_ACTIONS_REGISTRY, set only by desk's tests, names a module whose `handlers` stand in for
+// SHIPPED. It is read from the environment desk was started with, which no worker, request or config
+// row writes.
+const STUBS = process.env.DESK_HOST_ACTIONS_REGISTRY;
+export const REGISTRY = createRegistry(STUBS ? (await import(pathToFileURL(STUBS).href)).handlers : SHIPPED);
+
+// The merge hold check handlers `registry` holds, by id.
+export const holdCheckIds = (registry = REGISTRY) => registry.ids().filter((id) => registry.get(id).hold);
 
 // §4 Host actions items: one handler id per span. An id the registry does not hold, or an item carrying
 // anything but an id (a command, a path, arguments), is refused naming the item.
@@ -80,6 +103,7 @@ export function parseHostActions(items, registry = REGISTRY) {
     if (!x || /^none$/i.test(x)) continue;
     if (!ID.test(x)) { errors.push(`\`${x}\` (a host action is a handler id desk ships, never command text)`); continue; }
     if (!registry.get(x)) { errors.push(`\`${x}\` (desk has no host action handler of that id${registry.ids().length ? `: it has ${registry.ids().join(', ')}` : ''})`); continue; }
+    if (registry.get(x).hold) { errors.push(`\`${x}\` (a merge hold check, which the merge driver runs for the §4 Merge holds item naming it, never a worker)`); continue; }
     if (ids.includes(x)) { errors.push(`\`${x}\` (listed twice)`); continue; }
     ids.push(x);
   }
@@ -250,4 +274,37 @@ export function handleRequest(req, { enabled, dir, registry = REGISTRY, deskCode
   let outFile = null;
   if (ok) { outFile = join(runDir, 'stdout'); writeFileSync(outFile, r.out); }
   return { ok, handler: c.def.id, capability: c.def.capability, out: r.out, outFile, error: r.error };
+}
+
+// Runs merge hold check `id` for PR `pr` of `repo` at `head`, in `dir`, given those of the three its
+// schema names. -> runHandler's result; error set where `id` is no hold check or a value fails its schema.
+export function runHoldCheck(id, { repo, pr, head }, { dir, registry = REGISTRY, deskCode = DESK_CODE } = {}) {
+  const def = registry.get(id);
+  const no = (error) => ({ code: null, out: '', err: '', error });
+  if (!def?.hold) return no(`desk has no merge hold check ${id}`);
+  const given = { repo, pr, head };
+  const c = checkParams(def, Object.fromEntries(Object.keys(def.params ?? {}).map((k) => [k, given[k]])));
+  return c.error ? no(c.error) : runHandler(def, c.params, { dir, deskCode });
+}
+
+const isMain = (() => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
+  catch { return false; }
+})();
+
+if (isMain) {
+  const [cmd, id, ...rest] = process.argv.slice(2);
+  const opt = (name) => { const i = rest.indexOf(name); return i >= 0 ? rest[i + 1] ?? null : null; };
+  const pr = Number(opt('--pr'));
+  const dir = opt('--dir');
+  if (cmd !== 'hold-check' || !id || !opt('--repo') || !Number.isSafeInteger(pr) || !opt('--head') || !dir || !isAbsolute(dir)) {
+    console.error('usage: host-actions.mjs hold-check <id> --repo <owner/name> --pr <n> --head <sha> --dir <absolute run dir>');
+    process.exit(2);
+  }
+  const r = runHoldCheck(id, { repo: opt('--repo'), pr, head: opt('--head') }, { dir });
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'output'), `${r.out}${r.err}`);
+  if (r.code === 0 && !r.error) process.exit(0);
+  console.log(String(r.error ?? `handler ${id} failed`).replace(/\s+/g, ' ').slice(0, 300));
+  process.exit(1);
 }
