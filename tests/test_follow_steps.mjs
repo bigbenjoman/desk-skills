@@ -75,6 +75,13 @@ t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for th
     ["read audit.jsonl for the worker's cost", "read audit.jsonl for the worker's cost, then get Ben to sign off"],
     ["read audit.jsonl for the worker's cost", "read audit.jsonl for the worker's cost, then update the record"],
     ["check PR #81's checks all passed", "check PR #81's checks all passed, then merge PR #81"],
+    // Every way a step says to merge is a write, not just "merge PR …".
+    ["check PR #81's checks all passed", "check PR #81's checks all passed, then merge to main"],
+    ['check the CI run on main is green', 'check the CI run on main is green, then merge'],
+    ["check PR #81's checks all passed", "check PR #81's checks all passed, then merge the pull request"],
+    ["check PR #81's checks all passed", "check PR #81's checks all passed, then merge this branch"],
+    ['run `gh pr checks 81`', 'run `gh pr merge 81`'],
+    ['run `git log --oneline -3` on main', 'run `git merge main`'],
   ];
   // A step saying when it runs ("after the merge", "post-merge") is no write.
   t('issue-1936 agent: the merge and post-merge name when, not a write',

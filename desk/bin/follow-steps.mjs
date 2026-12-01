@@ -93,8 +93,10 @@ const HUMAN = /\b(?:log(?:ged)?[ -]?in|sign(?:ed)?[ -]?(?:in|off)|browser|screen
 // What changes something, which a session leaves to the person however it is run (references/follow.md:
 // a step with no row is run only where it only reads): a revert, a push, a write to a database or a
 // record, a deploy, a migration, or a script run with a flag that applies its change.
-// "The merge" and "post-merge" name when a step runs, not a write: only merging something is one.
-const WRITE = /\b(?:revert|reset|push|force[ -]?push|merge\s+(?:pr\b|#|it\b|them\b|the\s+(?:pr|branch)|branch)|rebase|deploy\w*|migrat\w*|provision\w*|apply|delete|remove|rm|drop|insert|update|upsert|truncate|alter|create|edit|post(?![-\w])|send|close|move|release|install|dispatch|re-?run|restart|start|stop|psql|curl)\b|(?:^|\s)--(?:apply|write|fix|force|yes|commit|execute|live)\b/i;
+// `merge` is a write wherever it is a verb ("then merge", "merge this branch", `gh pr merge 81`); only
+// the phrases naming when a step runs are not: "the merge", "after/since/once the merge", "post-merge",
+// "pre-merge", "merge commit".
+const WRITE = /\b(?:revert|reset|push|force[ -]?push|(?<!\b(?:the|post|pre)[\s-]+)merge(?![\s-]+commits?\b)|rebase|deploy\w*|migrat\w*|provision\w*|apply|delete|remove|rm|drop|insert|update|upsert|truncate|alter|create|edit|post(?![-\w])|send|close|move|release|install|dispatch|re-?run|restart|start|stop|psql|curl)\b|(?:^|\s)--(?:apply|write|fix|force|yes|commit|execute|live)\b/i;
 // A command a session can run (a backtick span, a desk script, gh) or a record it can read.
 const COMMAND = /`[^`]+`|\b(?:node|bash|gh|git|desk-[\w-]+)\s+\S|\.(?:mjs|sh|py)\b/i;
 // Who can do follow item `steps`: 'agent' where every step names something desk or a session can run
