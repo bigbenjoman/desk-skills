@@ -1,9 +1,11 @@
 // suite: pr-composer (finding a PR page's new-comment composer, React and classic)
 // layer: L2
 // findComposer against saved DOM fixtures (tests/fixtures/github-pr/) in desk's own headless
-// Chromium, skipped where that is not installed. Then upload-images.mjs end to end on a signed-in
-// page with no composer and on a signed-out one: against a fake Playwright, and, with desk's
-// Playwright, against the fixtures served in a real browser. No network, no real profile or GitHub.
+// Chromium, skipped where that is not installed: each route a file takes (file input, add-files
+// chooser, a drop or paste on the textarea) and markup with none. Then upload-images.mjs end to end
+// on a signed-in page with no composer, one with no route, and a signed-out one, and its --selftest:
+// against a fake Playwright, and, with desk's Playwright, against the fixtures served in a real
+// browser. No network, no real profile or GitHub.
 // DESK_COMPOSER_SMOKE=<owner/repo>#<pr> opts in to a run against that live PR in the signed-in
 // profile: it finds the composer and its file input or add-files button, and uploads nothing.
 // DESK_COMPOSER_CAPTURE=<file> with it saves that page, focused and stripped of its tokens, to build
@@ -11,7 +13,7 @@
 import { chmodSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findComposer, NO_COMPOSER } from '../desk/bin/pr-composer.mjs';
+import { findComposer, NO_COMPOSER, NO_FILE_ROUTE } from '../desk/bin/pr-composer.mjs';
 import { uploadSandbox } from './upload_harness.mjs';
 import { findPlaywright, importPlaywright, loadSessionCookies } from '../desk/bin/find-playwright.mjs';
 import { browserProfile, psRows } from '../desk/bin/desk-env.mjs';
@@ -28,7 +30,7 @@ const fixture = (name) => join(FIX, `${name}.html`);
 const T = scratch('desk-pr-composer-');
 
 // ---- upload-images.mjs on a stub gh, a scratch config and a saved login ------------------------
-const { images, fakes, upload } = uploadSandbox(T, { user: 'octocat' });
+const { images, fakes, deskHome, upload } = uploadSandbox(T, { user: 'octocat' });
 writeFileSync(join(images, 'after-desktop.png'), 'png');
 writeFileSync(join(fakes, 'gh'), '#!/bin/sh\necho "| _drag after-desktop.png_ |"\n');
 chmodSync(join(fakes, 'gh'), 0o755);
@@ -118,12 +120,52 @@ if (!pw.entry) {
   await c?.setFiles?.([join(T, 'three.png')]);
   const tags = c ? await c.textarea.inputValue() : '';
   t('current page: files set reach the composer as GitHub\'s image tags, each call a new chooser', `${(tags.match(/alt="(one|two|three)"/g) ?? []).join(' ')} ${await page.evaluate(() => window.chosen ?? 0)}`, 'alt="one" alt="two" alt="three" 2');
-  // A focused composer with no file input and no add-files button is still a page change.
+  // The add-files button known by its label, or by its paperclip alone, once its text is gone.
+  await open('react-current');
+  await page.waitForSelector('#_r_24_');
+  await page.evaluate(() => { const b = document.querySelector('.container__Sx9cv_ button'); window.clip = b.querySelector('.octicon-paperclip'); b.querySelector('[data-component=text]').remove(); window.clip.remove(); b.setAttribute('aria-label', 'Attach files'); });
+  c = await findComposer(page, opts);
+  t('#1982 AC1: an add-files button known only by its label still opens the chooser', c?.route ?? 'null', 'chooser');
+  await page.evaluate(() => document.querySelector('.container__Sx9cv_ button').removeAttribute('aria-label'));
+  c = await findComposer(page, opts);
+  t('#1982 AC1: negative control: with neither its label nor its icon it is not taken for one', c?.route ?? 'null', 'drop');
+  await page.evaluate(() => document.querySelector('.container__Sx9cv_ button').append(window.clip));
+  c = await findComposer(page, opts);
+  t('#1982 AC1: and one known only by its paperclip icon', c?.route ?? 'null', 'chooser');
+
+  // A focused composer with no file input and no add-files button falls back to a drop on its
+  // textarea; one that takes neither a drop nor a paste stops the run as a page change.
   await open('react-current');
   await page.waitForSelector('#_r_24_');
   await page.evaluate(() => document.querySelector('.container__Sx9cv_').remove());
   c = await findComposer(page, opts);
-  t('current page: with neither a file input nor the add-files button, no way to add files', c ? `${await which(c.textarea)} ${c.setFiles ? 'setFiles' : 'none'}` : 'null', 'new none');
+  t('#1982 AC4: old markup with neither a file input nor the add-files button gives the drop route', c ? `${await which(c.textarea)} ${c.route}` : 'null', 'new drop');
+  let stop = null;
+  try { await c?.setFiles?.([join(T, 'one.png')]); } catch (e) { stop = e; }
+  t('#1982 AC4: a textarea that takes neither a drop nor a paste stops as GitHub\'s page changing, not a stall', stop ? `${stop.code} ${stop.message}` : 'no stop', `7 ${NO_FILE_ROUTE}`);
+
+  // The page as the uploader met it once it broke (react-drop.html): no input and no button, and a
+  // textarea that takes files dropped or pasted on it.
+  await open('react-drop');
+  await page.waitForSelector('#_r_24_');
+  c = await findComposer(page, opts);
+  t('#1982 AC1/AC4: on the new markup the composer is found, with the drop route', c ? `${await which(c.textarea)} ${c.input} ${c.route}` : 'null', 'new null drop');
+  await c?.setFiles?.([join(T, 'one.png'), { name: 'two.png', mimeType: 'image/png', buffer: Buffer.from('png2') }]);
+  await page.waitForFunction(() => (window.taken ?? []).length >= 2, null, { timeout: 3000 }).catch(() => {});
+  t('#1982 AC1: the files dropped reach the composer, not the reply box, with their bytes', `${await page.evaluate(() => (window.taken ?? []).join(', '))} | ${await page.locator('#_r_9_').inputValue()}`, 'drop one.png 3, drop two.png 4 | ');
+  t('#1982 AC1: as the image tags GitHub writes', ((c ? await c.textarea.inputValue() : '').match(/alt="(one|two)"/g) ?? []).join(' '), 'alt="one" alt="two"');
+  // A textarea that takes a paste but not a drop: the drop changes nothing, the paste goes in, and
+  // the paste is kept for the next batch.
+  await open('react-drop');
+  await page.waitForSelector('#_r_24_');
+  await page.evaluate(() => { const ta = document.querySelector('#_r_24_'); const fresh = ta.cloneNode(); ta.replaceWith(fresh); fresh.addEventListener('paste', window.takes(fresh, 'paste')); window.taken = []; });
+  c = await findComposer(page, opts);
+  await c?.setFiles?.([join(T, 'one.png')]);
+  const t1 = Date.now();
+  await c?.setFiles?.([join(T, 'two.png')]);
+  const quick = Date.now() - t1 < opts.focus;
+  await page.waitForFunction(() => (window.taken ?? []).length >= 2, null, { timeout: 3000 }).catch(() => {});
+  t('#1982 AC1: with no drop taken, the files are pasted, and the next batch goes straight to the paste', `${await page.evaluate(() => (window.taken ?? []).join(', '))} ${quick}`, 'paste one.png 3, paste two.png 3 true');
 
   await open('no-composer');
   const t0 = Date.now();
@@ -145,7 +187,7 @@ export const chromium = { launchPersistentContext: async (_profile, opts) => {
   return ctx;
 } };
 `);
-  const served = (name) => upload({ DESK_PLAYWRIGHT: join(T, 'served-pw.mjs'), PLAYWRIGHT_BROWSERS_PATH: pw.browsers ?? process.env.PLAYWRIGHT_BROWSERS_PATH ?? '', FIXTURE: fixture(name) });
+  const served = (name, argv) => upload({ DESK_PLAYWRIGHT: join(T, 'served-pw.mjs'), PLAYWRIGHT_BROWSERS_PATH: pw.browsers ?? process.env.PLAYWRIGHT_BROWSERS_PATH ?? '', FIXTURE: name.includes('/') ? name : fixture(name) }, [], argv);
   r = served('no-composer');
   t('AC4: a signed-in page with no composer exits 7', `${r.status}`, '7');
   t('AC4: within 30 seconds', r.ms < 30000, true);
@@ -154,6 +196,27 @@ export const chromium = { launchPersistentContext: async (_profile, opts) => {
   r = served('signed-out');
   t('AC5: a signed-out page still exits 6', `${r.status}`, '6');
   t('AC5: with the sign-in message', r.stderr.includes(SIGN_IN), true);
+
+  // The self-test: the route on each page, nothing uploaded, and a page change said as one.
+  const SELFTEST = ['--selftest', '7'];
+  r = served('react-current', SELFTEST);
+  t('#1982 AC3: the self-test on the current page exits 0 naming the add-files chooser', `${r.status} ${/selftest: acme\/widgets #7 .*add-files button's file chooser; nothing was uploaded/.test(r.stdout)}`, '0 true');
+  r = served('react-drop', SELFTEST);
+  t('#1982 AC3: on the new markup it names the drop route, proven by a probe image', `${r.status} ${/selftest: .*a drop on the textarea, .*a one-pixel probe image proved it; nothing was posted/.test(r.stdout)}`, '0 true');
+  r = served('no-composer', SELFTEST);
+  t('#1982 AC3: with no composer it exits 7 saying GitHub\'s PR page changed', `${r.status} ${r.stderr.includes(`[upload] ${NO_COMPOSER}`)}`, '7 true');
+  r = upload({}, [], ['--selftest', '7', 'extra']);
+  t('#1982 AC3: the self-test takes a PR and nothing else', `${r.status} ${r.stderr.includes('--selftest <pr-number>')}`, '1 true');
+
+  // A page with no route at all: the run stops as a page change, with nothing logged as throttled.
+  const noRoute = join(T, 'no-route.html');
+  writeFileSync(noRoute, readFileSync(fixture('react-drop'), 'utf8').replace("document.querySelectorAll('textarea').forEach(wire);", ''));
+  r = served(noRoute);
+  t('#1982 AC4: markup that takes no file by any route exits 7 saying GitHub\'s PR page changed', `${r.status} ${r.stderr.includes(`[upload] ${NO_FILE_ROUTE}`)}`, '7 true');
+  r = served(noRoute, SELFTEST);
+  t('#1982 AC3: the self-test on markup that takes no probe by drop or paste exits 7 saying so', `${r.status} ${r.stderr.includes(`[upload] ${NO_FILE_ROUTE}`)} ${/selftest:/.test(r.stdout)}`, '7 true false');
+  let logged = ''; try { logged = readFileSync(join(deskHome, 'upload-log.jsonl'), 'utf8'); } catch { /* none written */ }
+  t('#1982 AC4: and it is not logged as GitHub\'s rate limit', /throttled/.test(logged), false);
 
   // End to end: on the current page one image is uploaded and its tag reaches the body.
   // This gh keeps the body it is given, so the run reads back what it wrote. Last: the run leaves
