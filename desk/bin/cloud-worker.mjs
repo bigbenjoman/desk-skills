@@ -21,7 +21,7 @@ import { repoStateOf, configValues, isNone } from './desk-env.mjs';
 import { parseCommandItem, parseServicePort } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
 import { FIRST_RUN } from './logins.mjs';
-import { fixItems } from './fix-tries.mjs';
+import { fixItems, checkText } from './fix-tries.mjs';
 import { ticketIssue } from './closing-keywords.mjs';
 import { answerEntriesSince } from './handoff.mjs';
 
@@ -622,6 +622,12 @@ function fixAsks(fix) {
     list('Close each requirement gap it lists, or, where the code should stand, say why in a PR comment:', f.gaps ?? []);
     list('Settle each of these as the review recommends:', (f.taken ?? []).map((g) => `${g.gap} Recommended: ${g.answer}`));
     list('These gaps are only the person\'s call, so they are not part of this try: change nothing for them.', f.person_gaps ?? []);
+  } else if (f.kind === 'diagnosis') {
+    // The PR's one diagnosis try (fix-tries.mjs diagnosisFix): its review fix tries are spent.
+    lines.push(`Its review fix tries are spent and its head ${String(f.head ?? '').slice(0, 12)} is still not clean${f.verdict ? ` (\`${f.verdict}\`)` : ''}. Before it goes to the person, find why the tries did not converge, with a context none of them had. What the person would be told:`, '', `> ${f.stuck_why ?? ''}`);
+    list('Still open, each with the check that proves it fixed:', (f.findings ?? []).map((x) => `${x.sev}: ${x.text} (${checkText(x)})`));
+    if (!f.findings?.length) list('Still open:', f.left ?? []);
+    lines.push('', 'Read the tries before yours (the branch\'s git log, and each review on the PR), find the cause they missed, and fix it at its root, making each saved check pass. Where a finding is wrong, change nothing for it and say why in a PR comment.');
   } else if (f.kind === 'checks') {
     lines.push(`These checks are red at ${String(f.head ?? '').slice(0, 12)}${f.draft ? ', so it cannot leave draft' : ''}.`);
     list('Fix each of them (read the failing log of each run):', (f.checks ?? []).map((c) => `${c.name}: ${c.url ?? 'no run URL reported'}${c.own_tests?.length ? `; it is red on the base too, but these failing tests are yours: ${c.own_tests.join(', ')}` : ''}`));

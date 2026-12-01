@@ -1,15 +1,15 @@
 // suite: fix target (DS-1133: a review fix try freezes its findings with a check each, and later tries run them first)
-// layer: L1
+// layer: L2
 // The review's checks line (desk-review verdict.mjs), the fix try's saved checks (fix-tries.mjs
-// reviewFix, fixTarget), the saved checks run before any model review (verifyTarget, --verify), the fix
+// reviewFix, fixTarget), the saved checks settled before any model review (verifyTarget, --verify), the fix
 // worker pushing with no review of its own so a red head fails first, and the diagnosis try before
 // the person. No GitHub and no codex.
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { render, VerdictError } from '../skills/desk-review/bin/verdict.mjs';
-import { reviewChecks, withChecks, checkKind, reviewFix, reviewTry, fixTarget, verifyTarget, regressionsBrief, fixBrief, fixTask, triesMade, FIX_TRIES_MAX } from '../desk/bin/fix-tries.mjs';
+import { reviewChecks, withChecks, checkKind, reviewFix, reviewTry, fixTarget, verifyTarget, regressionsBrief, fixBrief, fixTask, triesMade, draftChecksFix, FIX_TRIES_MAX } from '../desk/bin/fix-tries.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { undraftCall } from '../desk/bin/undraft.mjs';
 import { scratch } from './scratch.mjs';
@@ -41,7 +41,8 @@ t('DS-1133 AC1 no checks line reads as null', reviewChecks('<!-- desk-review:loc
 t('DS-1133 a check and semantic together are refused', refused(results([f({ check: TEST, semantic: true })])), 'finding F1: a finding has a check or is semantic, not both');
 t('DS-1133 a check of two kinds is refused', refused(results([f({ check: { test: 'a', command: 'b' } })])).startsWith('finding F1: check is { test }'), true);
 t('DS-1133 a multi-line command is refused', refused(results([f({ check: { command: 'a\nb' } })])), 'finding F1: check.command is one command on one line');
-t('DS-1133 a text check outside the repo is refused', refused(results([f({ check: { file: '/etc/passwd', absent: 'x' } })])), 'finding F1: check.file is a repo-relative path on one line');
+t('DS-1133 a text check outside the repo is refused', refused(results([f({ check: { file: '/etc/passwd', absent: 'x' } })])), 'finding F1: check.file is a repo-relative path on one line, with no ..');
+t('DS-1133 a text check climbing out of the repo is refused, as checkKind refuses it', refused(results([f({ check: { file: 'a/../../x', absent: 'x' } })])), 'finding F1: check.file is a repo-relative path on one line, with no ..');
 t('DS-1133 a checked finding needs no refuter', refused(results([f({ check: TEST, checked: true, refuted_by: undefined })])), 'accepted');
 t('DS-1133 a checked finding names its check', refused(results([f({ checked: true, refuted_by: undefined })])), 'finding F1: a checked finding was settled by its saved check, so it names that check');
 t('DS-1133 a checked finding has no refuted_by', refused(results([f({ check: TEST, checked: true })])), 'finding F1: a checked finding was settled by its check, not a refuter, so it has no refuted_by');
@@ -54,6 +55,10 @@ t('DS-1133 AC1 try 1 is drafted', try1?.call, 'requeue');
 t('DS-1133 AC1 try 1 saves each finding with its check or semantic', JSON.stringify(try1.fix.findings.map((x) => x.check ?? (x.semantic ? 'semantic' : 'none'))), JSON.stringify(['semantic', TEST, 'semantic']));
 t('DS-1133 AC1 a review with no checks line marks every finding semantic', reviewFix({ key: 'T-1' }, { pr: 9, head: HEAD, verdict, body: body.replace(/^<!-- desk-review:checks.*$/m, '') }).fix.findings.every((x) => x.semantic), true);
 t('DS-1133 AC1 a malformed check is semantic', withChecks([{ sev: 'P1', text: 'src/a.ts:12 x' }], [{ where: 'src/a.ts:12', severity: 'P1', check: { test: '' } }])[0].semantic, true);
+t('DS-1133 AC1 two findings at one line and severity cannot be told apart, so both are semantic',
+  withChecks([{ sev: 'P1', text: 'src/a.ts:12 x' }, { sev: 'P1', text: 'src/a.ts:12 y' }], [{ where: 'src/a.ts:12', severity: 'P1', check: TEST }, { where: 'src/a.ts:12', severity: 'P1', check: TEXT }]).every((x) => x.semantic && !x.check), true);
+t('DS-1133 AC1 two entries for one finding cannot be told apart either',
+  withChecks([{ sev: 'P1', text: 'src/a.ts:12 x' }], [{ where: 'src/a.ts:12', severity: 'P1', check: TEST }, { where: 'src/a.ts:12', check: TEXT }])[0].semantic, true);
 t('DS-1133 AC1 the try brief names each check', fixBrief({ key: 'T-1', fix: try1.fix }).includes('(saved check, a test: `node --test tests/a.test.mjs` passes once it is fixed)'), true);
 
 // ---- AC2 and AC3: a later review runs the saved checks first, and the model reads the rest
@@ -61,22 +66,31 @@ const done1 = [{ try: 1, head: HEAD, kind: 'review', findings: try1.fix.findings
 const target = fixTarget({ fix_tries: done1 });
 t('DS-1133 the target holds every finding try 1 froze, from its head', `${target.from === HEAD} ${target.findings.length}`, 'true 3');
 t('DS-1133 no review fix try quoting a finding, no target', fixTarget({ fix_tries: [{ try: 1, head: HEAD, kind: 'checks' }] }), null);
+const fa = { sev: 'P1', text: 'src/a.ts:12 the input is eval\'d' }, fb = { sev: 'P1', text: 'src/b.ts:4 the name reads wrong' };
+const later = fixTarget({ fix_tries: [{ try: 1, head: HEAD, kind: 'review', findings: [{ ...fa, check: TEST }, { ...fb, semantic: true }] }, { try: 2, head: H1, kind: 'review', findings: [{ ...fa, semantic: true }] }] });
+t('DS-1133 AC3 a finding a later review no longer raised is settled, so it leaves the target', later.findings.map((x) => x.text).join(), fa.text);
+t('DS-1133 AC3 a finding keeps the check it was first frozen with', JSON.stringify(later.findings[0].check), JSON.stringify(TEST));
+t('DS-1133 AC3 the range still starts at try 1\'s head', later.from, HEAD);
+t('DS-1133 AC3 try 1 with only gaps still starts the range', fixTarget({ fix_tries: [{ try: 1, head: HEAD, kind: 'review', gaps: ['AC1'] }, { try: 2, head: H1, kind: 'review', findings: [fa] }] }).from, HEAD);
 const tg = { from: HEAD, findings: [
-  { sev: 'P1', text: 'src/a.ts:12 passes', check: { command: 'pass' } },
-  { sev: 'P1', text: 'src/b.ts:4 fails', check: { test: 'fail' } },
+  { sev: 'P1', text: 'src/a.ts:12 a command', check: { command: 'pass' } },
+  { sev: 'P1', text: 'src/b.ts:4 a test', check: { test: 'fail' } },
   { sev: 'P0', text: 'src/c.ts:9 removed', check: { file: 'src/c.ts', absent: 'console.log(token)' } },
   { sev: 'P0', text: 'src/c.ts:20 still there', check: { file: 'src/c.ts', absent: 'leak()' } },
   { sev: 'P1', text: 'src/e.ts:2 the name reads wrong', semantic: true }] };
-const ran = [];
-const v = verifyTarget(tg, { cwd: '/w', run: (cmd) => { ran.push(cmd); return cmd === 'pass' ? 0 : 1; }, read: () => 'leak()\n' });
-t('DS-1133 AC2 each test and command check runs', ran.join(), 'pass,fail');
-t('DS-1133 AC2 a finding whose check passes is closed', v.closed.map((x) => x.text).join(' | '), 'src/a.ts:12 passes | src/c.ts:9 removed');
-t('DS-1133 AC2 one whose check fails stays open, with no model', v.failing.map((x) => x.text).join(' | '), 'src/b.ts:4 fails | src/c.ts:20 still there');
+const v = verifyTarget(tg, { cwd: '/w', read: () => 'leak()\n' });
+t('DS-1133 AC2 a test or command check is never run here: it is listed for the worker', v.run.map((x) => x.text).join(' | '), 'src/a.ts:12 a command | src/b.ts:4 a test');
+t('DS-1133 AC2 a finding whose text check passes is closed', v.closed.map((x) => x.text).join(' | '), 'src/c.ts:9 removed');
+t('DS-1133 AC2 one whose text check fails stays open, with no model', v.failing.map((x) => x.text).join(' | '), 'src/c.ts:20 still there');
 t('DS-1133 AC3 the model is left only the semantic ones', v.semantic.map((x) => x.text).join(), 'src/e.ts:2 the name reads wrong');
 const brief = regressionsBrief(v);
-t('DS-1133 AC3 the model reads the range since try 1', brief.includes(`the range ${HEAD}..HEAD for regressions, and nothing before it`), true);
-t('DS-1133 AC3 and only the semantic findings still open', brief.includes('- P1: src/e.ts:2 the name reads wrong') && !brief.includes('src/a.ts:12 passes'), true);
-t('DS-1133 a text check on a file now gone passes when absent', verifyTarget({ findings: [{ sev: 'P1', text: 'x:1', check: { file: 'gone.ts', absent: 'y' } }] }, { run: () => 1, read: () => { throw new Error('ENOENT'); } }).closed.length, 1);
+t('DS-1133 AC2 the brief has the worker run each listed check in a form its settings allow', brief.includes('Run each of these yourself, in a form your settings allow') && brief.includes('- P1: src/b.ts:4 a test — `fail`'), true);
+t('DS-1133 AC3 the model reads the range since try 1', brief.includes(`the range ${HEAD}..HEAD for regressions, and nothing before it, unless desk-review's fix-range rules say the range does not hold`), true);
+t('DS-1133 AC3 and only the semantic findings still open', brief.includes('- P1: src/e.ts:2 the name reads wrong') && !brief.includes('src/c.ts:9 removed'), true);
+const gone = Object.assign(new Error('no such file'), { code: 'ENOENT' }), denied = Object.assign(new Error('denied'), { code: 'EACCES' });
+const one = { findings: [{ sev: 'P1', text: 'x:1', check: { file: 'gone.ts', absent: 'y' } }] };
+t('DS-1133 a text check on a file now gone passes when absent', verifyTarget(one, { read: () => { throw gone; } }).closed.length, 1);
+t('DS-1133 a file that cannot be read for another reason is left to the model, never closed', `${verifyTarget(one, { read: () => { throw denied; } }).closed.length} ${verifyTarget(one, { read: () => { throw denied; } }).semantic.length}`, '0 1');
 const rr = reviewTry({ key: 'T-1', fix_tries: done1 }, { pr: 9, head: H1, why: 'no verdict at its head' });
 t('DS-1133 AC2 the review try of a later head carries the target', rr.fix.target?.from, HEAD);
 const rb = fixBrief({ key: 'T-1', fix: rr.fix });
@@ -84,20 +98,20 @@ t('DS-1133 AC2 its brief runs the saved checks before any finder', rb.includes('
 t('DS-1133 AC3 its brief reads the range since try 1', rb.includes(`\`${HEAD}..HEAD\``), true);
 t('DS-1133 a review try with no target says nothing of checks', fixBrief({ key: 'T-1', fix: reviewTry({ key: 'T-1' }, { pr: 9, head: H1, why: 'w' }).fix }).includes('Saved checks'), false);
 
-// The CLI, from a worktree root: its result on stdout, a check's own output on stderr.
+// The CLI, from a worktree root: its result on stdout, and no command a check names is run.
 const dir = scratch('fix-target-');
 mkdirSync(join(dir, 'src'));
 writeFileSync(join(dir, 'src', 'c.ts'), 'ok\n');
 writeFileSync(join(dir, 'desk-fix-target.json'), JSON.stringify({ from: HEAD, findings: [
-  { sev: 'P1', text: 'a:1', check: { command: 'echo noise; true' } }, { sev: 'P1', text: 'b:1', check: { command: 'false' } },
-  { sev: 'P0', text: 'c:1', check: { file: 'src/c.ts', absent: 'leak' } }, { sev: 'P1', text: 'd:1', semantic: true }] }));
-const cli = (...args) => spawnSync(process.execPath, [join(ROOT, 'desk', 'bin', 'fix-tries.mjs'), '--verify', ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, DESK_HOME: join(dir, 'none') } });
+  { sev: 'P1', text: 'a:1', check: { command: 'touch ran-a' } }, { sev: 'P1', text: 'b:1', check: { test: 'touch ran-b' } },
+  { sev: 'P0', text: 'c:1', check: { file: 'src/c.ts', absent: 'leak' } }, { sev: 'P0', text: 'e:1', check: { file: 'src/c.ts', present: 'fixed' } }, { sev: 'P1', text: 'd:1', semantic: true }] }));
+const cli = (...args) => spawnSync(process.execPath, [join(ROOT, 'desk', 'bin', 'fix-tries.mjs'), '--verify', ...args], { cwd: dir, encoding: 'utf8' });
 const c1 = cli('desk-fix-target.json');
 let parsed = null;
 try { parsed = JSON.parse(c1.stdout); } catch { parsed = null; }
-t('DS-1133 AC2 --verify prints the result as JSON on stdout', parsed ? [parsed.closed.length, parsed.failing.length, parsed.semantic.length].join() : `unreadable: ${c1.stdout} ${c1.stderr}`, '2,1,1');
-t('DS-1133 --verify sends a check\'s output to stderr', c1.stderr.includes('noise'), true);
-t('DS-1133 AC3 --regressions-only prints what the model reads', cli('desk-fix-target.json', '--regressions-only').stdout.startsWith('Saved checks: 2 closed (no model review), 1 still failing'), true);
+t('DS-1133 AC2 --verify prints the result as JSON on stdout', parsed ? [parsed.closed.length, parsed.failing.length, parsed.run.length, parsed.semantic.length].join() : `unreadable: ${c1.stdout} ${c1.stderr}`, '1,1,2,1');
+t('DS-1133 --verify runs no command a check names', existsSync(join(dir, 'ran-a')) || existsSync(join(dir, 'ran-b')), false);
+t('DS-1133 AC3 --regressions-only prints what the model reads', cli('desk-fix-target.json', '--regressions-only').stdout.startsWith('Saved checks: 1 closed (no model review), 1 still failing (open, CONFIRMED by their check), 2 for you to run, 1 semantic.'), true);
 t('DS-1133 --verify refuses a missing target', cli('nope.json').status, 2);
 
 // ---- AC4: the fix worker pushes with no review of its own, so a red head fails before any model review
@@ -127,6 +141,13 @@ t('DS-1133 AC5 once it ran, the ticket goes to the person', after.call, 'stuck')
 t('DS-1133 AC5 naming the diagnosis try', after.why.includes(`(after the diagnosis try at ${H2.slice(0, 12)})`), true);
 const ceiling = [1, 2, 3, 4].map((n) => ({ try: n, head: String(n).repeat(40), kind: 'review', findings: [{ sev: 'P1', text: `src/x.ts:${n} x` }] }));
 t('DS-1133 AC5 the ceiling reached: a diagnosis try too', reviewFix({ key: 'T-1', fix_tries: ceiling }, { pr: 9, head: H2, verdict: p1, body: p1Body }).fix?.kind, 'diagnosis');
+t('DS-1133 AC5 a diagnosis try given back leaves the diagnosis to make', reviewFix({ key: 'T-1', fix_tries: [...spent, { try: 1, head: H2, kind: 'diagnosis', refunded: '2026-11-30T00:00:00Z' }] }, { pr: 9, head: 'd'.repeat(40), verdict: p1, body: p1Body }).fix?.kind, 'diagnosis');
+const redSpent = draftChecksFix({ key: 'T-1', fix_tries: spent }, { pr: 9, head: H2, failing: [{ name: 'tests', runId: 5 }] }, { repo: 'acme/widgets' });
+t('DS-1133 AC5 the last review fix try left CI red: a diagnosis try too, not the person', `${redSpent?.call} ${redSpent?.fix?.kind} ${redSpent?.fix?.draft}`, 'requeue diagnosis true');
+t('DS-1133 AC5 it names the red check as still open', redSpent?.fix?.left?.join(), 'red check: tests');
+const redAfter = draftChecksFix({ key: 'T-1', fix_tries: [...spent, { try: 1, head: H2, kind: 'diagnosis' }] }, { pr: 9, head: 'd'.repeat(40), failing: [{ name: 'tests', runId: 5 }] }, { repo: 'acme/widgets' });
+t('DS-1133 AC5 red after the diagnosis try: the person, saying it ran', `${redAfter?.call} ${String(redAfter?.why).endsWith('(after the diagnosis try)')}`, 'stuck true');
+t('DS-1133 checks tries alone, with no review fix try, go to the person as before', draftChecksFix({ key: 'T-1', fix_tries: [{ try: 1, head: HEAD, kind: 'checks' }, { try: 2, head: H1, kind: 'checks' }] }, { pr: 9, head: H2, failing: [{ name: 'tests', runId: 5 }] }, { repo: 'acme/widgets' })?.call, 'stuck');
 t('DS-1133 a withdrawn try at the head still goes straight to the person', reviewFix({ key: 'T-1', fix_tries: [{ try: 1, head: H2, kind: 'review', withdrawn: true }] }, { pr: 9, head: H2, verdict: p1, body: p1Body }).call, 'stuck');
 
 process.exit(fails ? 1 : 0);

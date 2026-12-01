@@ -36,9 +36,7 @@
 // check a worker can fix it is named in the brief as not theirs. Out of draft, where the pass builds a
 // §4 Check builds check (ctx.build), it goes the draft's way instead (buildStep): built once nothing a
 // worker fixes is red or no try is left, synced by a fix worker when its build failed behind the base.
-import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { evaluateGate, stateFailing, approvalFiles, staleVerdict, stepFailed, latestPerCheck, externalPassed, loginIn, PENDING_LIMIT_MS, FAILED } from './gate.mjs';
@@ -271,7 +269,7 @@ const isLinesTry = (x) => x.extra && !x.refunded && x.kind === 'checks';
 function spentOnRed(done, { pr, head, draft }, mine, notMine, ctx, checks, base = null) {
   const quoting = withLines(mine, checks);
   const lines = quoting.flatMap((f) => f.lines.map((line) => ({ name: f.name, line })));
-  if (!lines.length || done.some(isLinesTry)) return withRecord(stillRed(done, quoting, notMine, ctx), base?.record);
+  if (!lines.length || done.some(isLinesTry)) return withRecord(diagnoseRed(done, stillRed(done, quoting, notMine, ctx), { pr, head, draft }, mine), base?.record);
   const others = base ? notMine.filter((n) => !base.red.some((r) => r.name === n.name)) : notMine;
   return withRecord({ call: 'requeue', fix: { try: triesMade(done), of: FIX_TRIES_MAX, extra: true, pr, head, ...checksFix(mine, others, ctx.repo, base), lines, ...(draft ? { draft: true } : {}) } }, base?.record);
 }
@@ -1180,7 +1178,7 @@ export function reviewFix(t, review, opts = {}) {
   const checks = reviewChecks(review.body);
   // Once the review fix tries are spent, one fresh-context worker diagnoses why before the person gets
   // the PR (diagnosisFix): once per PR, and after it the PR is stuck as before, saying it ran.
-  const diagnosed = done.find((x) => x.kind === 'diagnosis' && !x.withdrawn);
+  const diagnosed = diagnosedIn(done);
   const stuckAfter = (why, left, found) => (diagnosed
     ? { call: 'stuck', why: `${why}${diagnosed.head ? ` (after the diagnosis try at ${String(diagnosed.head).slice(0, 12)})` : ' (after the diagnosis try)'}${lastSaid(t, 'diagnosis')}` }
     : diagnosisFix(review, { why, left, findings: withChecks(found, checks), verdict: v }));
@@ -1249,14 +1247,16 @@ export function checkKind(c) {
 }
 // Each quoted finding ({ sev, text }) saved with its check, or `semantic: true` where the review gave it
 // none, gave one malformed, or has no checks line: matched to the checks line by its own file:line and
-// severity, each entry once.
+// severity. Where two findings or two entries share both, which check is whose cannot be told, so each
+// of them is semantic.
 export function withChecks(findings, checks) {
-  const used = new Set();
+  const key = (at, sev) => `${at} ${sev}`;
+  const quoted = new Map();
+  for (const f of findings ?? []) { const at = firstAt(f.text); if (at) quoted.set(key(at, f.sev), (quoted.get(key(at, f.sev)) ?? 0) + 1); }
   return (findings ?? []).map((f) => {
     const at = firstAt(f.text);
-    const i = at ? (checks ?? []).findIndex((c, j) => !used.has(j) && typeof c.where === 'string' && firstAt(c.where) === at && (!c.severity || c.severity === f.sev)) : -1;
-    if (i >= 0) used.add(i);
-    const check = i >= 0 && checkKind(checks[i].check) ? checks[i].check : null;
+    const hits = at ? (checks ?? []).filter((c) => typeof c.where === 'string' && firstAt(c.where) === at && (!c.severity || c.severity === f.sev)) : [];
+    const check = hits.length === 1 && quoted.get(key(at, f.sev)) === 1 && checkKind(hits[0].check) ? hits[0].check : null;
     return check ? { ...f, check } : { ...f, semantic: true };
   });
 }
@@ -1264,57 +1264,72 @@ export function withChecks(findings, checks) {
 // The diagnosis try: the review fix tries are spent and the last one failed, so one worker with a fresh
 // context reads why the tries did not converge, before the PR goes to the person. Once per PR; it is
 // not one of the fix tries. `why` is the stuck reason it stands in front of, `left` what is still open.
-function diagnosisFix(review, { why, left, findings, verdict }) {
+function diagnosisFix(review, { why, left, findings, verdict, draft }) {
   return { call: 'requeue', fix: { try: 1, of: 1, pr: review.pr, head: review.head, kind: 'diagnosis', what: `diagnose why the review fix tries did not converge: ${why}`,
-    verdict: verdictText(verdict), stuck_why: why, left, ...(findings.length ? { findings } : {}) } };
+    verdict: verdictText(verdict), stuck_why: why, left, ...(findings?.length ? { findings } : {}), ...(draft ? { draft: true } : {}) } };
+}
+// The PR's diagnosis try, once made: one withdrawn or given back (refundsFor) leaves it to make.
+const diagnosedIn = (done) => done.find((x) => x.kind === 'diagnosis' && !x.withdrawn && !x.refunded);
+// The diagnosis try a PR whose review fix tries ended on a red head gets too: its tries are spent with
+// checks still red, so the one diagnosis runs before the stuck answer `c` (spentOnRed), on a PR that
+// had review fix tries and has had no diagnosis yet. After it, the stuck answer says it ran.
+function diagnoseRed(done, c, { pr, head, draft }, mine) {
+  if (c?.call !== 'stuck' || !done.some(isReviewTry)) return c;
+  if (diagnosedIn(done)) return { ...c, why: `${c.why} (after the diagnosis try)` };
+  return diagnosisFix({ pr, head }, { why: c.why, left: mine.map((f) => `red check: ${f.name}`), draft });
 }
 
-// The findings the review fix tries froze, for a later review to settle by their saved checks before any
-// model reads them: every finding a review fix try quoted, once, with its check or semantic, and `from`,
-// the head try 1's review read, so the model review reads the range since try 1 for regressions. null
-// with no review fix try that quoted a finding.
+// The findings still open for a later review to settle by their saved checks before any model reads
+// them: those the latest review fix try quoted (a finding an earlier try quoted and a later review no
+// longer raised is settled), each with the check it was first frozen with, or semantic, and `from`, the
+// head try 1's review read, so the model review reads the range since try 1 for regressions. null with no
+// review fix try that quoted a finding.
 export function fixTarget(t) {
-  const tries = (t?.fix_tries ?? []).filter((x) => isReviewTry(x) && x.findings?.length);
-  if (!tries.length) return null;
+  const tries = (t?.fix_tries ?? []).filter(isReviewTry);
+  const last = tries.filter((x) => x.findings?.length).at(-1);
+  if (!last) return null;
+  const frozen = (f) => tries.flatMap((x) => x.findings ?? []).find((y) => sameItem(y, f) && checkKind(y.check));
   const findings = [];
-  for (const x of tries) {
-    for (const f of x.findings) {
-      if (findings.some((y) => sameItem(y, f))) continue;
-      findings.push({ sev: f.sev, text: f.text, ...(f.claim ? { claim: f.claim } : {}), ...(checkKind(f.check) ? { check: f.check } : { semantic: true }) });
-    }
+  for (const f of last.findings) {
+    if (findings.some((y) => sameItem(y, f))) continue;
+    const check = frozen(f)?.check ?? (checkKind(f.check) ? f.check : null);
+    findings.push({ sev: f.sev, text: f.text, ...(f.claim ? { claim: f.claim } : {}), ...(check ? { check } : { semantic: true }) });
   }
   return { from: tries[0].head ?? null, findings };
 }
 
-// A target's saved checks, run in the worktree `cwd` before any model review: a finding whose check
+// A target's saved checks, settled in the worktree `cwd` before any model review: a finding whose check
 // passes is closed, one whose check fails is still open and proved so (`failing`), and a semantic one
-// is left to the model review. A test or command passes on exit 0 (run(command) -> exit status); a
-// text assertion reads the file: `absent` passes while the file lacks the text (or is gone), `present`
-// once it holds it.
-export function verifyTarget(target, { cwd = process.cwd(), run, read = (p) => readFileSync(p, 'utf8') } = {}) {
-  const closed = [], failing = [], semantic = [];
+// is left to the model review. A text assertion is read here: `absent` passes while the file lacks the
+// text (or is gone), `present` once it holds it; a file that cannot be read for any other reason leaves
+// the finding to the model review. A test or command is never run here, since this runs on a worker's
+// say-so and its settings must judge every command: it is listed in `run`, for the worker to run in a
+// form its settings allow.
+export function verifyTarget(target, { cwd = process.cwd(), read = (p) => readFileSync(p, 'utf8') } = {}) {
+  const closed = [], failing = [], semantic = [], run = [];
   for (const f of target?.findings ?? []) {
     const kind = f.semantic ? null : checkKind(f.check);
     if (!kind) { semantic.push(f); continue; }
-    let passed;
-    if (kind === 'test' || kind === 'command') passed = run(f.check[kind]) === 0;
-    else {
-      let text = null;
-      try { text = read(join(cwd, f.check.file)); } catch { text = null; }
-      passed = kind === 'absent' ? text == null || !text.includes(f.check.absent) : text != null && text.includes(f.check.present);
+    if (kind === 'test' || kind === 'command') { run.push(f); continue; }
+    let text = null;
+    try { text = read(join(cwd, f.check.file)); } catch (e) {
+      if (e?.code !== 'ENOENT') { semantic.push(f); continue; }
     }
+    const passed = kind === 'absent' ? text == null || !text.includes(f.check.absent) : text != null && text.includes(f.check.present);
     (passed ? closed : failing).push(f);
   }
-  return { from: target?.from ?? null, closed, failing, semantic };
+  return { from: target?.from ?? null, closed, failing, run, semantic };
 }
 
 // What the model review reads after the saved checks ran: only the semantic findings still open, and
 // the range since try 1 for regressions. The findings whose checks still fail need no model to confirm.
 export function regressionsBrief(v) {
   const range = v.from ? `${v.from}..HEAD` : null;
+  const torun = v.run ?? [];
   return [
-    `Saved checks: ${v.closed.length} closed (no model review), ${v.failing.length} still failing (open, CONFIRMED by their check), ${v.semantic.length} semantic.`,
-    range ? `Model review reads the range ${range} for regressions, and nothing before it.` : 'Model review reads the whole branch for regressions: try 1\'s head is not recorded.',
+    `Saved checks: ${v.closed.length} closed (no model review), ${v.failing.length} still failing (open, CONFIRMED by their check), ${torun.length} for you to run, ${v.semantic.length} semantic.`,
+    ...(torun.length ? ['Run each of these yourself, in a form your settings allow (a §4 row under its lock, as the contract\'s Stage 3 file says). Exit 0 closes it; a non-zero exit from a check that ran leaves it still failing; one your settings refuse, or that cannot start, is semantic:', ...torun.map((f) => `- ${f.sev}: ${f.text} — \`${f.check.test ?? f.check.command}\``)] : []),
+    range ? `Model review reads the range ${range} for regressions, and nothing before it, unless desk-review's fix-range rules say the range does not hold (a partial verdict before it, a rebase, a base merge): then the whole branch.` : 'Model review reads the whole branch for regressions: try 1\'s head is not recorded.',
     ...(v.semantic.length ? ['Semantic findings still open, the only ones a model judges again:', ...v.semantic.map((f) => `- ${f.sev}: ${f.text}`)] : ['No semantic finding is open: the model reads the range for regressions only.']),
     ...(v.failing.length ? ['Still failing their saved check, so listed CONFIRMED with "checked": true and no model call:', ...v.failing.map((f) => `- ${f.sev}: ${f.text}`)] : []),
   ].join('\n');
@@ -2065,8 +2080,9 @@ export function fixBrief(t, review = null) {
   }
   if (f.kind === 'diagnosis') {
     return [`## Diagnosis try: PR #${f.pr}`, '',
-      `Your PR #${f.pr} is ${f.ready ? 'open and out of draft' : 'a draft'} on this branch, and its review fix tries are spent with the review at its head${f.head ? ` ${String(f.head).slice(0, 12)}` : ''} still not clean${f.verdict ? ` (\`${f.verdict}\`)` : ''}. Before it goes to the person, you diagnose why the tries did not converge, with a context none of them had.`, '',
+      `Your PR #${f.pr} is ${f.ready ? 'open and out of draft' : 'a draft'} on this branch, and its review fix tries are spent with its head${f.head ? ` ${String(f.head).slice(0, 12)}` : ''} still not clean${f.verdict ? ` (\`${f.verdict}\`)` : ''}. Before it goes to the person, you diagnose why the tries did not converge, with a context none of them had.`, '',
       'What the person would be told:', '', `> ${f.stuck_why}`, '',
+      ...(!f.findings?.length && f.left?.length ? ['Still open:', '', ...f.left.map((x) => `- ${x}`), ''] : []),
       ...(f.findings?.length ? ['Its findings, each with its saved check:', '', ...f.findings.flatMap((x) => [`- ${x.sev}: ${x.text}`, `  (${checkText(x)})`]), ''] : []),
       'Read the tries before yours (git log of the branch, and each try\'s review on the PR: gh pr view --json reviews), and find the cause they missed: a finding re-raised at a new line each round, a fix that moved the fault, a check that cannot pass as written, or a finding that is wrong. ' +
         'Where the cause is in the code, fix it at its root, run each saved check and make it pass, verify (desk-ticket Stage 4) and push. Where a finding is wrong, change nothing for it and say why.', '',
@@ -2250,12 +2266,12 @@ export const checkText = (f) => {
 function savedChecksBrief(x, other) {
   if (!x?.findings?.length || other) return [];
   return ['### Saved checks run first, before any model review', '',
-    `Earlier review fix tries froze these findings, each with the check that proves it fixed or marked semantic. Save this JSON as \`desk-fix-target.json\` at your worktree root (it is scratch: \`git clean -f desk-fix-target.json\` before you finish), and from that root run \`node ~/.claude/desk/bin/fix-tries.mjs --verify desk-fix-target.json --regressions-only\` before any finder or refuter is called:`, '',
+    `Earlier review fix tries froze these findings, each with the check that proves it fixed or marked semantic. Save this JSON as \`desk-fix-target.json\` at your worktree root (it is scratch: \`git clean -f desk-fix-target.json\` before you finish), and from that root run \`node ~/.claude/desk/bin/fix-tries.mjs --verify desk-fix-target.json --regressions-only\` before any finder or refuter is called. It settles each text assertion and runs no command: run each test or command check it lists yourself, as it says:`, '',
     '```json', JSON.stringify(x), '```', '',
     'Then review the head with desk-review as it says, and no wider:', '',
     '- A finding whose check passed is closed: no finder or refuter reads it, and it is not in your results file.',
     '- A finding whose check still fails is open with no model call: list it in your results file CONFIRMED, with its `check`, `"checked": true` and no `refuted_by`, under the correctness seat.',
-    `- The finders read only the semantic findings still open, to judge whether each still stands, and ${x.from ? `the range \`${String(x.from)}..HEAD\` (your round's \`since\` is \`${x.from}\`)` : 'the branch'} for regressions the fixes brought in. A new finding gets a check or is marked semantic, as any round's does.`,
+    `- The finders read only the semantic findings still open, to judge whether each still stands, and ${x.from ? `the range \`${String(x.from)}..HEAD\` (your round's \`since\` is \`${x.from}\`, unless desk-review's fix-range rules say the range does not hold: a partial verdict before it, a rebase or a base merge, when the round reads the whole branch)` : 'the branch'} for regressions the fixes brought in. A new finding gets a check or is marked semantic, as any round's does.`,
     '- Requirement gaps are read as any round reads them.', ''];
 }
 
@@ -2351,11 +2367,10 @@ function fixTaskText(t, review = null) {
 }
 
 // node fix-tries.mjs --verify <fix-target.json> [--regressions-only]
-// Runs a review try's saved checks in the worktree it is run from, before any model review: each test or
-// command under the test lock (with-lock.sh test, so it queues behind every other suite on the machine),
-// each text assertion by reading the file. Prints the result as JSON ({ from, closed, failing,
-// semantic }), or with --regressions-only what the model review is left to read (regressionsBrief).
-// Exit 2 on a target it cannot read.
+// Settles a review try's saved text assertions in the worktree it is run from, before any model review,
+// and lists each test or command check for the worker to run itself (verifyTarget): it runs nothing.
+// Prints the result as JSON ({ from, closed, failing, run, semantic }), or with --regressions-only what
+// the worker runs and the model review is left to read (regressionsBrief). Exit 2 on a target it cannot read.
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
@@ -2367,15 +2382,6 @@ if (isMain && process.argv[2] === '--verify') {
   let target;
   try { target = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { fail(`cannot read ${file}: ${e.message}`); }
   if (!target || !Array.isArray(target.findings)) fail(`${file} has no findings list`);
-  const lock = [join(process.env.DESK_HOME || join(homedir(), '.claude', 'desk'), 'bin', 'with-lock.sh'), fileURLToPath(new URL('./with-lock.sh', import.meta.url))].find((p) => existsSync(p));
-  const run = (cmd) => {
-    process.stderr.write(`fix-tries.mjs: running saved check: ${cmd}\n`);
-    // Its output goes to stderr, so stdout holds only the result.
-    const r = lock
-      ? spawnSync(lock, ['test', '--', 'sh', '-c', cmd], { stdio: ['ignore', 2, 2] })
-      : spawnSync('sh', ['-c', cmd], { stdio: ['ignore', 2, 2] });
-    return r.status;
-  };
-  const v = verifyTarget(target, { run });
+  const v = verifyTarget(target);
   process.stdout.write(`${brief ? regressionsBrief(v) : JSON.stringify(v, null, 2)}\n`);
 }

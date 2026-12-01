@@ -181,7 +181,7 @@ export function checkFault(c) {
   const keys = Object.keys(c).sort().join(',')
   if (keys === 'test' || keys === 'command') return ONE_LINE(c[keys]) ? null : `check.${keys} is one command on one line`
   if (keys === 'absent,file' || keys === 'file,present') {
-    if (!REPO_PATH(c.file)) return 'check.file is a repo-relative path on one line'
+    if (!REPO_PATH(c.file) || c.file.split('/').includes('..')) return 'check.file is a repo-relative path on one line, with no ..'
     const k = keys.includes('absent') ? 'absent' : 'present'
     return ONE_LINE(c[k]) ? null : `check.${k} is the text, on one line`
   }

@@ -1,7 +1,7 @@
 // suite: fix tries (a red or conflicted ready PR goes back to a worker, twice)
 // layer: L1
 import { readFileSync } from 'node:fs';
-import { deniedRoute, triesMade, fixCall, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix, reviewGaps, reviewTry, verdictTry, draftChecksFix, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, resumeConflict, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting } from '../desk/bin/fix-tries.mjs';
+import { deniedRoute, triesMade, fixCall as fixCallRaw, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix as reviewFixRaw, reviewGaps, reviewTry, verdictTry, draftChecksFix as draftChecksFixRaw, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, resumeConflict, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting } from '../desk/bin/fix-tries.mjs';
 import { externalPassed } from '../desk/bin/gate.mjs';
 import { askCategoryIn } from '../desk/bin/decisions.mjs';
 import { undraftCall, undraftComment, movedByBase, buildCall } from '../desk/bin/undraft.mjs';
@@ -11,6 +11,14 @@ import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/re
 import { pullbotRound, PULLBOT_SHA, PULLBOT_CLEAN_COUNTS } from './fixtures/pullbot-review.mjs';
 import { errorLinesIn, readError, pathsIn } from '../desk/bin/evidence.mjs';
 import { cloudFixMsg } from '../desk/bin/cloud-worker.mjs';
+
+// Since DS-1133 a PR whose review fix tries are spent gets one diagnosis try before the person, and its
+// `stuck_why` is the reason the person is then given. These suites test that reason, so they read it
+// from the diagnosis try (test_fix_target.mjs tests the diagnosis try itself).
+const throughDiagnosis = (c) => (c?.call === 'requeue' && c.fix?.kind === 'diagnosis' ? { call: 'stuck', why: c.fix.stuck_why } : c);
+const reviewFix = (...a) => throughDiagnosis(reviewFixRaw(...a));
+const fixCall = (...a) => throughDiagnosis(fixCallRaw(...a));
+const draftChecksFix = (...a) => throughDiagnosis(draftChecksFixRaw(...a));
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 
@@ -109,7 +117,7 @@ t('DS-281 AC1 found before red checks or a conflict', undraftCall(tk(), draft(p1
 t('DS-281 AC2 a P1 review of an older head is not this head\'s findings: the head goes to a review worker (DS-316)', undraftCall(tk(), draft(p1Body, { head: 'b'.repeat(40) }), ucfg)?.call, 'review');
 const r1 = reviewFix(tk(), { pr: 702, head: HEAD, verdict: u1.verdict, body: u1.review });
 t('DS-281 AC1 requeued for try 1 of 2, of kind review', `${r1?.call} ${r1?.fix.try}/${r1?.fix.of} ${r1?.fix.kind} ${r1?.fix.what}`, 'requeue 1/2 review review not clean: 1 P1');
-t('DS-281 AC1 the findings read are the P1 only, with its file:line', JSON.stringify(r1?.fix.findings), JSON.stringify([{ sev: 'P1', text: 'packages/core/src/money.ts:12         second currency formatter — packages/core/src/format.ts:8 is the original' }]));
+t('DS-281 AC1 the findings read are the P1 only, with its file:line', JSON.stringify(r1?.fix.findings), JSON.stringify([{ sev: 'P1', text: 'packages/core/src/money.ts:12         second currency formatter — packages/core/src/format.ts:8 is the original', semantic: true }]));
 const brief281 = fixBrief(tk({ fix: r1.fix }));
 t('DS-281 AC1 the brief quotes each P1 with its file and line', brief281.includes('- P1: packages/core/src/money.ts:12         second currency formatter — packages/core/src/format.ts:8 is the original'), true);
 t('DS-281 AC1 and not the P2 or the gap', !brief281.includes('Pager.tsx') && !brief281.includes('csv.ts'), true);
@@ -119,7 +127,7 @@ t('DS-281 AC1 findings that open with their own severity are read too', reviewFi
 t('DS-281 AC1 a capitalised file is a finding, and a capitals heading ends the run', reviewFindings('P1 (2)\n README.md:3  stale\nREQUIREMENT GAPS (1)  DS-9\n AC3: src/a.ts:4 gap').map((x) => x.text).join('|'), 'README.md:3  stale');
 t('DS-281 AC1 a review listing no P1 with its file:line, in its body or inline, is left for the person', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p1: '1' }, body: 'nothing here' }), null);
 const task281 = fixTask(tk({ fix: r1.fix }));
-t('DS-281 AC2 the task reviews the new head and posts it on the PR', task281.includes('review the new head with desk-review and post that review on the PR'), true);
+t('DS-281 AC2 the task pushes the new head for CI and a review try, posting no review itself (DS-1133 AC4)', task281.includes('Skip Stage 4b and post no review of the new head yourself'), true);
 t('DS-281 AC2 and leaves the PR in draft', task281.includes('leave the PR in draft'), true);
 const clean281 = undraftCall(tk(), draft(reviewBody('p0=0 p1=0 p2=0')), ucfg);
 t('DS-281 AC3 a clean re-review at the new head is undrafted with its verdict', `${clean281?.call} ${clean281?.verdict?.sha === HEAD}`, 'ready true');
@@ -130,7 +138,7 @@ const r3Body = ['<!-- desk-review:local -->', `<!-- desk-review:verdict v=1 sha=
   `**desk-review, round 3 (fix range ddddddd..aaaaaaa): 1 P1 at \`aaaaaaa\`** · codex read the diff cold`, `<!-- desk-review:carried v=1 p2=1 since=${'d'.repeat(40)} -->`, '', '- **P1** `src/b.ts:3` second formatter'].join('\n');
 const u335 = undraftCall(tk(), draft(r3Body), ucfg);
 const f335 = reviewFix(tk(), { pr: 702, head: HEAD, verdict: u335?.verdict, body: u335?.review });
-t('DS-335 AC1 a worker\'s round-3 review with a P1 at the head goes to a fix try with that finding', `${u335?.call} ${f335?.call} ${f335?.fix.try}/${f335?.fix.of} ${JSON.stringify(f335?.fix.findings)}`, 'findings requeue 1/2 [{"sev":"P1","text":"- **P1** `src/b.ts:3` second formatter"}]');
+t('DS-335 AC1 a worker\'s round-3 review with a P1 at the head goes to a fix try with that finding', `${u335?.call} ${f335?.call} ${f335?.fix.try}/${f335?.fix.of} ${JSON.stringify(f335?.fix.findings)}`, 'findings requeue 1/2 [{"sev":"P1","text":"- **P1** `src/b.ts:3` second formatter","semantic":true}]');
 const r335 = reviewFix(tk({ fix_tries: [{ try: 1, head: 'b'.repeat(40), kind: 'review' }, { try: 2, head: 'c'.repeat(40), kind: 'review' }] }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: p1Body });
 t('DS-335 AC2 once the tries are spent, the stuck text names each finding with its file:line', r335?.why, 'review not clean after 2 fix tries (2 review): 1 P1 — P1: packages/core/src/money.ts:12         second currency formatter — packages/core/src/format.ts:8 is the original');
 const p2only = undraftCall(tk(), draft(reviewBody('p0=0 p1=0 p2=2')), ucfg);
@@ -296,7 +304,7 @@ t('DS-319 AC2 the brief says the call is the worker\'s, recorded as a decision, 
 t('DS-319 AC3 the brief parks a gap that needs a product or another person\'s ruling', briefG.includes('needs a product ruling or another person\'s, as the worker contract\'s Ask or take sorts it') && briefG.includes('is not yours: park with that question (AUTOPILOT_PARK)'), true);
 t('DS-319 AC2 a call that leaves the code as it is is committed empty, so the fresh review has a new head', briefG.includes('commit it on its own with git commit --allow-empty, the call and its reason as the message'), true);
 const taskG = fixTask(tk({ fix: rg1.fix }));
-t('DS-319 AC2 the task closes each gap and reviews the new head again', taskG.includes('close each requirement gap it quotes') && taskG.includes('review the new head with desk-review and post that review on the PR'), true);
+t('DS-319 AC2 the task closes each gap and has the new head reviewed again (DS-1133 AC4: by a review try once CI is green)', taskG.includes('close each requirement gap it quotes') && taskG.includes('Skip Stage 4b and post no review of the new head yourself'), true);
 t('DS-319 AC2 and lets the worker comment on the ticket', taskG.includes('leave the ticket\'s Jira status as it is, apart from the comments recording your calls'), true);
 t('DS-319 AC4 without autopilot-judgement yes, gaps stay for the person', `${undraftCall(tk(), draft(g1Body), ucfg)?.call} ${reviewFix(tk(), { pr: 702, head: HEAD, verdict: g1.verdict, body: g1Body })}`, 'person null');
 t('DS-319 AC4 nor under ask', undraftCall(tk(), draft(g1Body), { ...ucfg, judgement: 'ask' })?.call, 'person');
@@ -528,7 +536,7 @@ const oldRecord = tk({ fix: { kind: 'gaps', pr: 702, head: HEAD, ready: false, a
 t('DS-889 AC1 a gaps call that accepts a gap without the word accept, or queued before, keeps the exception and the re-verdict section',
   [otherWords, oldRecord].map((x) => `${fixTask(x).includes(pushNothing(true))} ${fixBrief(x).includes('A gap the call accepts, with no code change')}`).join(' '), 'true true true true');
 const reviewTaskText = fixTask(tk({ fix: { try: 1, of: 2, kind: 'review', pr: 702, head: HEAD, ready: false, findings: [{ sev: 'P1', text: 'src/a.ts:1 dup' }] } }));
-t('DS-889 AC2 a review fix states the push-nothing rule as today, without the exception', `${reviewTaskText.includes(`. ${PUSH_NOTHING} Open no new PR`)} ${reviewTaskText.includes(PUSH_NOTHING_ACCEPTED)}`, 'true false');
+t('DS-889 AC2 a review fix posts no review at all since DS-1133 AC4, so neither push-nothing rule', `${reviewTaskText.includes(PUSH_NOTHING)} ${reviewTaskText.includes(PUSH_NOTHING_ACCEPTED)} ${reviewTaskText.includes('Skip Stage 4b')}`, 'false false true');
 const instructionTask = fixTask(tk({ fix: { kind: 'instruction', pr: 702, head: HEAD, ready: false, answer: 'accept it as it is' } }));
 t('DS-833 a person\'s instruction keeps the push-nothing line without the exception', `${instructionTask.includes(PUSH_NOTHING)} ${instructionTask.includes(PUSH_NOTHING_ACCEPTED)}`, 'true false');
 t('DS-319 the findings parser ends a P1 run at the same bold heading, and a bold finding with its file:line still counts', JSON.stringify(reviewFindings('P1 (2)\n**src/a.ts:4 — dup**\n**Requirement gaps**\n- AC1: src/b.ts:9 not done').map((x) => x.text)), JSON.stringify(['**src/a.ts:4 — dup**']));
@@ -924,7 +932,7 @@ t('DS-419 the reply names the try and the head', feedbackReply(fb1.fix, 'd'.repe
 // AC2: a ready PR's review fix says it is out of draft, and leaves it there.
 const rfReady = { ...reviewFix(tk(), { pr: 2289, head: HEAD, verdict: { p0: '1', p1: '0' }, body: '### P0 (1)\n- src/clerk.ts:12 signature changed on main' }).fix, ready: true };
 t('DS-419 AC2 a ready PR\'s review fix brief says it is out of draft', fixBrief(tk({ fix: rfReady })).includes('Your PR #2289 is open and out of draft'), true);
-t('DS-419 AC2 its task leaves it out of draft and reviews the new head', /review the new head with desk-review.*leave the PR out of draft/.test(fixTask(tk({ fix: rfReady }))), true);
+t('DS-419 AC2 its task leaves it out of draft and has the new head reviewed once CI is green (DS-1133 AC4)', /post no review of the new head yourself.*leave the PR out of draft/.test(fixTask(tk({ fix: rfReady }))), true);
 
 // DS-422: a §4 State check reads the PR's state, so the driver never reruns it and no fix worker fixes it.
 const STATE = [{ name: '🌿 Local Adversarial Code Review', kind: 'verdict' }, { name: '🔐 Review gate', kind: 'approval' }, { name: '🏁 CI gate', kind: null }];

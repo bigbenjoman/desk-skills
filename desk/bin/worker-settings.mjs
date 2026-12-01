@@ -442,8 +442,9 @@ if (mode === 'triage') {
     // canvases directory, so the worker commits it on its branch, and `copies` names where each linked
     // claude.ai artifact's copy is. Not `write`, which takes any folder.
     ...BIN_FORMS.flatMap((b) => [' save', ' status', ' check', ' copies'].flatMap((s) => [`Bash(${b}/desk-design.mjs${s}:*)`, `Bash(node ${b}/desk-design.mjs${s}:*)`])),
-    // A review try's saved finding checks (fix-tries.mjs --verify), run in this worktree before any
-    // model review: each test or command under the test lock, each text assertion read from the file.
+    // A review try's saved finding checks (fix-tries.mjs --verify), settled in this worktree before any
+    // model review: it reads each text assertion's file and runs no command, listing each test or command
+    // check for the worker to run in a form these rules allow.
     ...BIN_FORMS.map((b) => `Bash(node ${b}/fix-tries.mjs --verify:*)`),
     // Its own handoff briefing, written as JSON from flags, for this ticket only. Run bare, since
     // `node *..*` below refuses a criterion or a git range holding `..`.
