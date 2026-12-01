@@ -226,6 +226,28 @@ test('DS-1212 AC2 desk-env ticketless-label names the label a repair PR opens wi
   assert.equal(say('base-red-main', row('no-jira', 'ask')), '3  | desk: config §3 pr-edit is "ask", so it opened without §4 Ticketless PR label no-jira');
 });
 
+test('DS-1212 createLabelled: label at create, an opened PR found, a refused label retried, any other failure stands', () => {
+  const runner = (answers) => { const calls = []; return { calls, run: (a) => { calls.push(a.join(' ')); return answers.shift(); } }; };
+  const url = 'https://github.com/acme/widgets/pull/9';
+  let r = runner([{ ok: true, out: url }]);
+  let c = E.createLabelled(r.run, ['pr', 'create'], { label: 'no-jira' }, () => ({ ok: true, out: '' }));
+  assert.deepEqual([r.calls, c.made.out, c.note], [['pr create --label no-jira'], url, null]);
+  r = runner([{ ok: false, out: 'could not add label' }]);
+  c = E.createLabelled(r.run, ['pr', 'create'], { label: 'no-jira' }, () => ({ ok: true, out: url }));
+  assert.equal(c.made.ok && c.made.out === url && r.calls.length === 1, true);
+  assert.match(c.note, /failed \(could not add label\), but the PR is open: check it carries the label/);
+  r = runner([{ ok: false, out: "could not add label: 'no-jira' not found" }, { ok: true, out: url }]);
+  c = E.createLabelled(r.run, ['pr', 'create'], { label: 'no-jira' }, () => ({ ok: true, out: '' }));
+  assert.deepEqual([r.calls, c.made.out], [['pr create --label no-jira', 'pr create'], url]);
+  assert.match(c.note, /refused §4 Ticketless PR label no-jira .* so it opened without it/);
+  r = runner([{ ok: false, out: 'HTTP 502' }]);
+  c = E.createLabelled(r.run, ['pr', 'create'], { label: 'no-jira' }, () => ({ ok: true, out: '' }));
+  assert.deepEqual([r.calls.length, c.made.ok, c.note], [1, false, null]);
+  r = runner([{ ok: true, out: url }]);
+  c = E.createLabelled(r.run, ['pr', 'create'], { label: null, why: 'config §3 pr-edit is "ask"' }, () => ({ ok: true, out: '' }));
+  assert.deepEqual([r.calls, c.note], [['pr create'], 'config §3 pr-edit is "ask"']);
+});
+
 // DS-989: the walk through cachedRead, with every read the inner reader makes counted, and the cache
 // saved and reopened between loops as the driver's processes do.
 const { cachedRead, lsRemoteTip, originIs, RED_KEEP_MS } = await import('../desk/bin/base-red.mjs');

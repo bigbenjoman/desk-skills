@@ -961,8 +961,12 @@ export function personStepLabels(slug = null) { return labelsRow('person-step-la
 export function personInputLabels(slug = null) { return labelsRow('person-input-labels', slug); }
 // §4 Ticketless PR label: the label the repo's PR-title gate takes in place of a ticket key (a waiver,
 // e.g. `no-jira`), as written. null when the row is unset or `none`.
-export function ticketlessLabel() {
-  try { const v = configValue('ticketless-label'); return v && !isNone(v) ? String(v).trim() : null; } catch { return null; }
+// This repo's, or repo `slug`'s.
+export function ticketlessLabel(slug = null) {
+  try {
+    const v = slug == null ? configValue('ticketless-label') : repoConfigValue(slug, 'ticketless-label');
+    return v && !isNone(v) ? String(v).trim() : null;
+  } catch { return null; }
 }
 // What a PR desk opens for `key` carries at creation where its title holds no ticket key (ticketKind
 // reads `key` as anything but a tracker key: a red-base repair, a slug, a work id): §4 Ticketless PR
@@ -973,14 +977,27 @@ export function ticketlessLabelFor(key) {
 // §4 Ticketless PR label under §3 pr-edit, for a PR known to carry no key: this repo's, or repo `slug`'s.
 // -> null (row unset or none) | { label } | { label: null, why }.
 export function ticketlessWaiver(slug = null) {
-  let label = null, perm = 'no';
-  try {
-    const v = slug == null ? configValue('ticketless-label') : repoConfigValue(slug, 'ticketless-label');
-    label = v && !isNone(v) ? String(v).trim() : null;
-    if (label) perm = slug == null ? permission('pr-edit') : repoPermission(slug, 'pr-edit');
-  } catch { /* an unreadable row is unset */ }
+  const label = ticketlessLabel(slug);
   if (!label) return null;
+  let perm = 'no';
+  try { perm = slug == null ? permission('pr-edit') : repoPermission(slug, 'pr-edit'); } catch { /* unreadable is no */ }
   return perm === 'yes' ? { label } : { label: null, why: `config §3 ${permissionKey('pr-edit')} is "${perm}", so it opened without §4 Ticketless PR label ${label}` };
+}
+// `gh pr create` (`create`, its arguments) with `waiver`'s label added (ticketlessWaiver). `run(args)`
+// runs gh -> { ok, out }; `opened()` reads the open PR from the same head -> { ok, out }. A create that
+// fails is read for a PR it opened before its label step failed; one refused over the label itself is
+// tried once without it, so a misnamed row never keeps a PR from opening. Any other failure stands.
+// -> { made: run's answer for the create that stands, note: a line to report, or null }.
+export function createLabelled(run, create, waiver, opened) {
+  if (!waiver?.label) return { made: run(create), note: waiver?.why ?? null };
+  const made = run([...create, '--label', waiver.label]);
+  if (made.ok) return { made, note: null };
+  const last = String(made.out ?? '').trim().split('\n').pop();
+  const was = opened();
+  if (was.ok && /\/pull\/\d+/.test(was.out)) return { made: { ...was, ok: true }, note: `gh pr create with §4 Ticketless PR label ${waiver.label} failed (${last}), but the PR is open: check it carries the label` };
+  if (!/label/i.test(made.out ?? '')) return { made, note: null };
+  const plain = run(create);
+  return { made: plain, note: plain.ok ? `gh pr create refused §4 Ticketless PR label ${waiver.label} (${last}), so it opened without it: check the row names a label the repo has` : null };
 }
 // A ticketless PR's title in the repo's conventional form: where §5 PR title is conventional commits
 // (`type(scope): …`), a subject that is not one takes `<type>: ` before it. This repo's §5, or repo `slug`'s.

@@ -3413,20 +3413,13 @@ function finishPush(t) {
   report.done.push(`${t.key}: ${prVerdict(r.pr, t)}; PR #${r.pr} pushed and opened as a draft by the pass from its worker's PR body; what else its park named is not done: ${shortQ(t.park.question)}`);
   return true;
 }
-// `gh <create>` with §4 Ticketless PR label added where `waiver` (desk-env ticketlessLabelFor) gives one.
-// A label the repo lacks fails the create: where `opened()` then finds no PR, it is tried once without
-// the label, so a misnamed row never keeps a repair from opening. A label left off is a report line.
+// `gh <create>` with §4 Ticketless PR label added where `waiver` (desk-env ticketlessLabelFor) gives one,
+// through desk-env createLabelled; a label left off, and why, is a report line.
 // -> shOut's answer for the create that stands.
 function labelledCreate(create, waiver, key, opened) {
-  if (waiver?.why) report.recovered.push(`${key}: ${waiver.why}`);
-  if (!waiver?.label) return shOut('gh', create);
-  const made = shOut('gh', [...create, '--label', waiver.label]);
-  if (made.ok) return made;
-  const was = opened();
-  if (was.ok && /\/pull\/\d+/.test(was.out)) return { ...was, ok: true };
-  const plain = shOut('gh', create);
-  if (plain.ok) report.recovered.push(`${key}: gh pr create refused §4 Ticketless PR label ${waiver.label} (${lastLine(made.out)}), so it opened without it: check the row names a label the repo has`);
-  return plain;
+  const { made, note } = E.createLabelled((a) => shOut('gh', a), create, waiver, opened);
+  if (note) report.recovered.push(`${key}: ${note}`);
+  return made;
 }
 // A worker's committed branch pushed and opened as a draft PR into the default branch, recorded done on it
 // (doneOnPr, plus `fields`): finishPush's and pushRepairFix's one path. `refuse()` is a reason of the

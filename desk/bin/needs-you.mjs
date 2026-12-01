@@ -246,6 +246,7 @@ import {
 import {
   PERMISSION_KEYS,
   SAFE_ID,
+  createLabelled,
   deskHome,
   expandHome,
   fullMatch,
@@ -1903,18 +1904,21 @@ function promoteBase(i, say) {
   let open;
   try { open = JSON.parse(gh(['pr', 'list', '--repo', repo, '--state', 'open', '--head', u.branch, '--base', def, '--json', 'number,isDraft,mergeable,mergeStateStatus,statusCheckRollup']) || '[]'); }
   catch (e) { return say(false, `could not read ${u.branch}'s promotion PR from GitHub (${one(e.stderr || e.message)}), so nothing was opened.`); }
-  let n = Array.isArray(open) ? open[0]?.number : null, { state, failing } = promotionStatus(open?.[0]), how;
+  let n = Array.isArray(open) ? open[0]?.number : null, { state, failing } = promotionStatus(open?.[0]), how, labelNote = '';
   if (n == null) {
     const key = /[A-Z][A-Z0-9]+-\d+/.exec(u.branch)?.[0] ?? null;
     const body = `Promotes ${u.branch} into ${def}: ${i.waitsOn} merged into ${u.branch}, and ${i.ticket} is held until its code reaches ${def}.`;
     // A branch with no key carries §4 Ticketless PR label (desk-env ticketlessWaiver), as a repair's PR does.
     const waiver = key ? null : ticketlessWaiver(i.r.slug);
-    let out;
-    try { out = gh(['pr', 'create', '--repo', repo, '--base', def, '--head', u.branch, '--title', key ? promotionTitle(key, u.branch, def) : ticketlessTitle(`promote ${u.branch} to ${def}`, { type: 'feat', slug: i.r.slug }), '--body', body, ...(waiver?.label ? ['--label', waiver.label] : [])]); }
-    catch (e) { return say(false, `gh pr create failed (${one(e.stderr || e.message)}), so nothing was opened.`); }
+    const run = (a) => { try { return { ok: true, out: gh(a) }; } catch (e) { return { ok: false, out: String(e.stderr || e.message) }; } };
+    const { made, note } = createLabelled(run, ['pr', 'create', '--repo', repo, '--base', def, '--head', u.branch, '--title', key ? promotionTitle(key, u.branch, def) : ticketlessTitle(`promote ${u.branch} to ${def}`, { type: 'feat', slug: i.r.slug }), '--body', body],
+      waiver, () => run(['pr', 'list', '--repo', repo, '--head', u.branch, '--base', def, '--state', 'open', '--json', 'url', '--jq', '.[0].url']));
+    if (!made.ok) return say(false, `gh pr create failed (${one(made.out)}), so nothing was opened.`);
+    const out = made.out;
+    if (note) labelNote = `; ${note}`;
     n = Number(/\/pull\/(\d+)/.exec(out)?.[1]);
     if (!n) return say(false, `gh pr create printed no PR link (${one(out) || 'no output'}), so nothing was recorded.`);
-    how = `opened promotion PR #${n} (${u.branch} into ${def}), ready for review`;
+    how = `opened promotion PR #${n} (${u.branch} into ${def}), ready for review${labelNote}`;
   } else how = `promotion PR #${n} (${u.branch} into ${def}) is already open${state === 'draft' ? ', as a draft' : ['conflicting', 'red'].includes(state) ? `, and ${promotionState({ state, failing })}` : ''}`;
   const at = `unpromoted.${i.waitsOn}`;
   const m = queueCmd(i.r, ['set', i.ticket, `${at}.pr=${n}`, `${at}.state=${state}`, `${at}.failing=${failing ? JSON.stringify(failing) : 'null'}`, `${at}.promote=${n}`]);
