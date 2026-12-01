@@ -515,7 +515,8 @@ sync_clone() {
     if [ -e "$CLONE" ] && [ -n "$(ls -A "$CLONE" 2>/dev/null)" ]; then echo "$CLONE is not a git clone"; return 1; fi
     out="$(git clone -q --no-checkout "$SRC" "$CLONE" 2>&1)" || { echo "git clone into $CLONE failed: ${out##*$'\n'}"; return 1; }
   fi
-  if url="$(git -C "$SRC" remote get-url origin 2>/dev/null)"; then
+  # the origin URL as configured, so an insteadOf rewrite stays the checkout's own setting
+  if url="$(git -C "$SRC" config --get remote.origin.url 2>/dev/null)"; then
     git -C "$CLONE" remote set-url origin "$url" 2>/dev/null || git -C "$CLONE" remote add origin "$url" || { echo "could not set $CLONE's origin"; return 1; }
   fi
   out="$(git -C "$CLONE" fetch -q "$SRC" HEAD 2>&1)" || { echo "git fetch of $SRC's HEAD into $CLONE failed: ${out##*$'\n'}"; return 1; }
