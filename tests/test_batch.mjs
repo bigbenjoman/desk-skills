@@ -901,10 +901,12 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     'SE-12': { blockers: [{ key: 'SE-11', category: 'new' }], blocker_needs: needsBuild('SE-11') },
     'SE-13': { blockers: [] },
     'SE-14': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-13', category: 'new' }], blocker_needs: { ...needsBuild('SE-21'), ...needsBuild('SE-13') } },
+    'SE-15': { blockers: [{ key: 'SE-13', category: 'new' }, { key: 'SE-11', category: 'new' }], blocker_needs: { ...needsBuild('SE-13'), ...needsBuild('SE-11') } },
+    'SE-16': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-99', category: 'new' }], blocker_needs: needsBuild('SE-21') },
   };
-  const setUp = () => {
+  const setUp = (here = {}) => {
     for (const n of ['SE-1', 'SE-2']) { rmSync(dirname(namedQ(n)), { recursive: true, force: true }); rmSync(namedS(n), { recursive: true, force: true }); }
-    writeQ('SE-1', { epic: 'SE-1', base: 'feat/se-1', tickets: {} });
+    writeQ('SE-1', { epic: 'SE-1', base: 'feat/se-1', tickets: here });
     writeQ('SE-2', { epic: 'SE-2', base: 'feat/se-2', tickets: { 'SE-21': { key: 'SE-21', state: 'running', lane: 'A' } } });
     mkdirSync(join(namedS('SE-1'), 'triage'), { recursive: true });
     for (const [k, rec] of Object.entries(recs)) {
@@ -912,8 +914,8 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
         branch: `feat/${k}`, files_in_scope: [`src/${k}.ts`], unknowns: [], epic: { key: 'SE-1' }, ...rec }));
     }
   };
-  const sePlan = (row, keys) => {
-    setUp();
+  const sePlan = (row, keys, here) => {
+    setUp(here);
     const x = cli('plan-batch.mjs', ['--json', '--batch', 'SE-1', ...keys], { DESK_CONFIG: seCfg(row), AUTOPILOT_WRITE_QUEUE: '1' });
     let msg = x.out;
     try { msg = String(JSON.parse(x.out).message); } catch { /* the raw output, to show what failed */ }
@@ -928,6 +930,30 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   t('DS-1142 AC1 a ticket with no blocker there stays', `${p.here['SE-13']?.state} ${'SE-13' in p.there}`, 'triaged false');
   t('DS-1142 AC1 the plan says each moves, naming the row', `${p.msg.includes('MOVES (into batch SE-2, its blocker SE-21 is there)')} ${p.msg.includes('MOVES (into batch SE-2, with SE-11, which it is held behind)')} ${p.msg.includes('SIBLING EPICS — joining the batch their blocker is in (config §3b "Epic sibling sync" yes)')}`, 'true true true');
   t('DS-1142 AC1 its triage record goes with it', existsSync(join(namedS('SE-2'), 'triage', 'SE-11.json')), true);
+  // Planned in its new batch while its own epic's batch still runs, it is not refused as that epic's child.
+  r = cli('plan-batch.mjs', ['--json', '--batch', 'SE-2', 'SE-11'], { DESK_CONFIG: seCfg('yes') });
+  t('DS-1142 a ticket moved in as a sibling is planned in its new batch, not refused as its epic\'s child',
+    `${p.there['SE-11']?.moved_from?.sibling} ${r.out.includes('whose feature batch SE-1 is running')}`, 'true false');
+
+  // A ticket that stays, seeded first, is still seeded after the ticket it is held behind that moves.
+  setUp();
+  r = cli('plan-batch.mjs', ['--json', '--keep-order', '--batch', 'SE-1', 'SE-15', 'SE-13', 'SE-11'], { DESK_CONFIG: seCfg('yes'), AUTOPILOT_WRITE_QUEUE: '1' });
+  p = { code: r.code, here: readQ('SE-1').tickets ?? {}, there: readQ('SE-2').tickets ?? {} };
+  t('DS-1142 a ticket that stays never blocks the move of one it is held behind',
+    `${p.code} ${'SE-11' in p.there} ${'SE-11' in p.here} ${p.here['SE-15']?.held_by} ${p.here['SE-15']?.held_outside}`, '0 true false SE-13|SE-11 SE-11');
+
+  // A ticket the plan asks a question about stays, held as at no, so the question is not lost in the move.
+  p = sePlan('yes', ['SE-16']);
+  t('DS-1142 a ticket this plan asks about stays, held on its blocker in the sibling batch',
+    `${p.msg.includes('NEEDS YOU BEFORE STAGE 3')} ${'SE-16' in p.there} ${p.here['SE-16']?.held_outside} ${String(p.here['SE-16']?.park?.question).includes('it stays here: this plan asks about it')} ${String(p.here['SE-16']?.plan_questions).includes('SE-99')}`,
+    'true false SE-21 true true');
+
+  // A move refused when the queue is seeded leaves it held here as at no, and what was to go with it stays behind it.
+  p = sePlan('yes', ['SE-11', 'SE-12'], { 'SE-11': { key: 'SE-11', state: 'parked', lane: 'A', result: { pr: 77 } } });
+  t('DS-1142 a move refused at seeding holds it here on its blocker, and asks',
+    `${p.msg.includes('NEEDS YOU BEFORE STAGE 3')} ${'SE-11' in p.there} ${p.here['SE-11']?.held_by} ${p.here['SE-11']?.held_outside} ${String(p.here['SE-11']?.park?.question).includes('could not join batch SE-2') && String(p.here['SE-11']?.park?.question).includes('held meanwhile by SE-21')}`,
+    'true false SE-21 SE-21 true');
+  t('DS-1142 what was to go with a refused move stays, held behind it here', `${'SE-12' in p.there} ${p.here['SE-12']?.held_by}`, 'false SE-11');
 
   p = sePlan('yes', ['SE-13', 'SE-14']);
   t('DS-1142 at yes a dependant also held behind a ticket that stays is held here, saying why',

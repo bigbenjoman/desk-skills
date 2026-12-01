@@ -1170,7 +1170,8 @@ function transfer(q, key, to, { sibling = false } = {}) {
   copyFileSync(recFile, join(dest.state, 'triage', `${key}.json`));
   carryAnswers(key, dest.state);
   const from = listBatches(repoSlug()).find((b) => resolve(b.queue) === resolve(QUEUE)) ?? { name: q.batch };
-  tq.tickets[key].moved_from = { batch: from.name ?? null, base: baseOf(q), at: new Date().toISOString() };
+  // `sibling` marks a child of another epic placed here on purpose (batches.mjs belongsElsewhere).
+  tq.tickets[key].moved_from = { batch: from.name ?? null, base: baseOf(q), at: new Date().toISOString(), ...(sibling ? { sibling: true } : {}) };
   // In both queues for an instant rather than in neither: a crash between the writes leaves it in two,
   // which batchHolding refuses naming both.
   writeQueue(dest.queue, tq);
