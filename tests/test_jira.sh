@@ -46,7 +46,8 @@ cat > "$T/fixture.json" <<EOF
   "KAN-41": {"summary": "a parent with no repository"},
   "KAN-42": {"summary": "a parent with an empty repository", "customfield_10211": {"value": ""}},
   "KAN-43": {"summary": "a task filed bare", "issuetype": {"name": "Task"}, "parent": {"key": "KAN-40"}},
-  "KAN-44": {"summary": "a bare task with no parent", "issuetype": {"name": "Task"}}},
+  "KAN-44": {"summary": "a bare task with no parent", "issuetype": {"name": "Task"}},
+  "KAN-45": {"summary": "a task with a stored false", "issuetype": {"name": "Task"}, "parent": {"key": "KAN-40"}, "customfield_10209": false}},
  "fields": [{"id": "customfield_10207", "name": "Launch Priority", "custom": true, "schema": {"type": "option"}},
             {"id": "customfield_10208", "name": "Size", "custom": true, "schema": {"type": "option"}},
             {"id": "customfield_10209", "name": "Source", "custom": true, "schema": {"type": "option"}},
@@ -348,7 +349,10 @@ out=$(cd "$FD" && "$J" fill-defaults KAN-43 2>&1); rc=$?
 check "DS-1136 AC3 a ticket with nothing blank is left alone" '[ $rc -eq 0 ] && [ "$out" = "nothing to fill on KAN-43" ] && [ "$(puts)" -eq $((p0 + 1)) ]'
 out=$(cd "$FD" && "$J" fill-defaults KAN-44 --dry-run 2>&1); rc=$?
 check "DS-1136 AC3 a field taken from a parent the ticket lacks is named, the rest still filled" \
-  '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qx "  customfield_10209: Tech Debt" && printf "%s" "$out" | grep -qx "  customfield_10211: blank, and §4 Field defaults takes it from the parent, which KAN-44 has none of"'
+  '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qx "  customfield_10209: Tech Debt" && printf "%s" "$out" | grep -qx "  customfield_10211: §4 Field defaults takes it from the parent, and KAN-44 has none"'
+out=$(cd "$FD" && "$J" fill-defaults KAN-45 --dry-run 2>&1); rc=$?
+check "DS-1136 AC3 a field stored as false is set, not blank, and is not filled over" \
+  '[ $rc -eq 0 ] && ! printf "%s" "$out" | grep -q "customfield_10209" && printf "%s" "$out" | grep -q "^  customfield_10211: .*(from KAN-40)$"'
 err=$(cd "$FD" && "$J" fill-defaults KAN-44 --force 2>&1); rc=$?
 check "DS-1136 fill-defaults takes only --dry-run" '[ $rc -ne 0 ] && printf "%s" "$err" | grep -q "fill-defaults takes only --dry-run, got: --force"'
 out=$(cd "$C" && "$J" create Story dropped-labels body.md customfield_10208=M customfield_10207=P2 'labels=["a"]' --no-lint 2>&1); rc=$?

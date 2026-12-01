@@ -291,6 +291,7 @@ cat > "$T/jirastub/desk-jira" <<EOF
 case "\$1" in
   get) [ "\$2" = FIX-1 ] && cat "$T/fix-1.json" || printf '{"key":"%s","fields":{"labels":[]}}\n' "\$2" ;;
   lint) echo '[]' ;;
+  fill-defaults) echo "\$* model-ran=\$([ -f "\$STUB_LOG.0" ] && echo yes || echo no)" >> "$T/fill.calls"; echo "filled \$2 from §4 Field defaults - read back:" ;;
   *) echo '[]' ;;
 esac
 EOF
@@ -334,6 +335,19 @@ rm -f "$STUB_LOG".* "$FX" "$FXR"
 out=$(DESK_TRIAGE_ADMISSION=1 DESK_CONFIG="$T/config-jira-on.md" PATH="$T/jirastub:$PATH" bash "$B/triage.sh" FIX-1 2>&1); rc=$?
 check "DS-1136 AC5: at on, an admission blocked by a ticket not landed is held on it with no model call" \
   '[ $rc -eq 4 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$FX" ] && [ "$(jq -r .verdict "$FXR")" = hold ] && [ "$(jq -c .until "$FXR")" = "[\"X-1\"]" ] && [ "$(jq -r .model_calls "$FXR")" = 0 ] && [[ "$out" == *"SETTLED BY RULE: FIX-1 (hold): blocked by X-1"* ]]'
+# AC3: §4 Field defaults are filled before the model reads the ticket: written at on where §3 jira-edit
+# is yes, a dry run otherwise.
+defaults_cfg(){ awk -v edit="$2" '{print} /^\| `autopilot-workers` \|/ && edit {print "| `jira-edit` | Edit tickets | `yes` | `yes` |"} /^\| Other work id patterns \|/{print "| Field defaults | `customfield_10209 = Tech Debt` |"}' "$T/config-jira-$1.md"; }
+defaults_cfg on 1 > "$T/config-jira-defaults.md"; defaults_cfg on '' > "$T/config-jira-defaults-noedit.md"
+rm -f "$T/fill.calls"
+jrules defaults A
+check "DS-1136 AC3: at on with jira-edit yes, a blank required field is filled from §4 Field defaults before the model is called" \
+  '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [ "$(cat "$T/fill.calls")" = "fill-defaults FIX-1 model-ran=no" ] && [[ "$out" == *"[rules] FIX-1 filled FIX-1 from §4 Field defaults"* ]]'
+rm -f "$T/fill.calls"
+jrules defaults-noedit A
+check "DS-1136 AC3: without jira-edit it is a dry run, said, and nothing is written" \
+  '[ $rc -eq 0 ] && [ "$(cat "$T/fill.calls")" = "fill-defaults FIX-1 --dry-run model-ran=no" ]'
+rm -f "$T/fill.calls" "$T/config-jira-defaults.md" "$T/config-jira-defaults-noedit.md"
 jrules on A ',"blocker_needs":{"X-1":{"needs":"build","why":"builds on it"}}'
 check "DS-1136: at on, outside an admission, the model triages it and the rule's verdict is recorded" \
   '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [ "$(jq -r .rules.verdict "$FX")" = hold ] && [ "$(jq -r .model_calls "$FX")" = 1 ]'

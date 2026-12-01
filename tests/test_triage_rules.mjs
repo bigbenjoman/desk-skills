@@ -68,5 +68,27 @@ t('AC6 a pending priority proposal is lane C, naming its value', hardLane({ size
   { lane: 'C', why: 'a pending priority proposal (to P1) on it, which a person settles before a worker takes it' });
 t('AC6 size S or M with no proposal sets nothing', [hardLane({ size: 'S' }), hardLane({ size: 'M', priority_proposal: null }), hardLane(null)], [null, null, null]);
 
+// AC5: intake checks a held ticket's typed condition in code (holdStill), with no triage.
+const { holdStill, modelCalls, epicCallsLine } = await import('../desk/bin/intake.mjs');
+const cat = (m) => (k) => m[k] ?? null;
+const held = { outcome: 'held', until: ['X-1', 'X-2'], base: 'main' };
+t('AC5 a hold holds while a blocker is open in Jira', holdStill(held, 'main', { category: cat({ 'X-1': 'new', 'X-2': 'done' }), landed: () => true }),
+  { holds: true, why: 'X-1 is not done' });
+t('AC5 a hold holds while a Done blocker is not on the base', holdStill(held, 'main', { category: cat({ 'X-1': 'done', 'X-2': 'done' }), landed: (k) => k !== 'X-2' }),
+  { holds: true, why: 'X-2 is done but not on main yet' });
+t('AC5 a hold whose blocker cannot be read holds, to check again', [
+  holdStill(held, 'main', { category: () => null, landed: () => true }).holds,
+  holdStill(held, 'main', { category: () => 'done', landed: () => null }).holds,
+], [true, true]);
+t('AC5 a hold clears once each blocker is Done and on the base', holdStill(held, 'main', { category: () => 'done', landed: () => true }), { holds: false });
+t('AC5 the base the hold names is the one checked', (() => { let on = null; holdStill(held, 'feat/x', { category: () => 'done', landed: (k, b) => { on = b; return true; } }); return on; })(), 'feat/x');
+// AC7: every admission's model calls, a failed triage's included, and an epic's start.
+t('AC7 a rule makes none, a record says its own, a failed triage the count it left',
+  [modelCalls({ rule: {} }), modelCalls({ rec: { model_calls: 2 }, calls: 5 }), modelCalls({ why: 'failed', calls: 1 }), modelCalls({ why: 'failed', calls: null }), modelCalls({ rec: {} })],
+  [0, 2, 1, null, 0]);
+t("AC7 an epic's admission adds what starting its feature batch called",
+  [epicCallsLine('E-1', { rec: { model_calls: 1 } }, { model_calls: 3 }), epicCallsLine('E-1', { why: 'x', calls: null }, { model_calls: 2 })],
+  ["triage: epic E-1's admission made 4 model calls (3 starting its feature batch)", "triage: epic E-1's admission made an unknown number of model calls (2 starting its feature batch)"]);
+
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');

@@ -353,18 +353,27 @@ const headless = (claude, prompt, env) => {
   return c.refused ?? run(claude, headlessArgs(prompt), c.env, { timeout: DRAFT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
 };
 
-// One headless session drafts the plan: {plan} or {why}.
+// One headless session drafts the plan: {plan} or {why}, with `called` 1 when the model was called, else 0.
 async function draft({ epic, state, children, env, claude }) {
   const epicText = run('desk-jira', ['get', epic], env);
   const expansion = readJson(join(state, 'expansion.json'), {});
   const prompt = draftPrompt({ epic, epicText: epicText.status === 0 ? epicText.stdout : '', criteria: expansion.criteria, children, fields: fieldsSection(DRAFT_FIELDS, env) });
   writeFileSync(join(state, 'plan-draft.prompt.md'), prompt);
   const c = headlessCall(env);
+  const called = c.refused ? 0 : 1;
   const r = c.refused ?? await runLater(claude, headlessArgs(prompt), c.env, { timeout: DRAFT_TIMEOUT_MS });
-  if (r.error || r.status !== 0) return { why: `the plan drafter failed (${lastLine(r)})` };
+  if (r.error || r.status !== 0) return { why: `the plan drafter failed (${lastLine(r)})`, called };
   const p = readDraft(r.stdout);
-  return p.why ? p : { plan: { epic, spine: null, draft: p.draft, owners: p.owners, contributors: p.contributors, untestable: p.untestable }, cost: p.cost };
+  return p.why ? { ...p, called } : { plan: { epic, spine: null, draft: p.draft, owners: p.owners, contributors: p.contributors, untestable: p.untestable }, cost: p.cost, called };
 }
+
+// The model calls one triage.sh run of `key` made: what it left in <state>/triage/<key>.calls however it
+// exited, else its record's model_calls, else 0.
+const triageCallsOf = (state, key, rec) => {
+  let n = NaN;
+  try { n = Number.parseInt(readFileSync(join(state, 'triage', `${key}.calls`), 'utf8').trim(), 10); } catch { /* none left */ }
+  return Number.isInteger(n) && n >= 0 ? n : Number.isInteger(rec?.model_calls) ? rec.model_calls : 0;
+};
 
 // plan-batch's verdict on the children, in the batch: {message, needs_person} or {why}.
 function planOf(children, env) {
@@ -397,6 +406,8 @@ export const planQuestion = (epic, n, path, feature, ask = null) => `${FEATURE_P
 // its plan for the person. -> {batch, children, lines} or {why}; a `why` has left no batch behind, and
 // carries `limited`, the child's triage.sh run, when that triage stopped at a usage limit (exit 3).
 // `say` is called with each of `lines` as it happens, and as each child's triage starts and ends.
+// Either carries `model_calls`, the model calls it made (each child's triage, the plan draft), 0 or unset
+// when it made none.
 // A child whose triage fails is run once more after TRIAGE_RETRY_MS, and a second failure is refused
 // naming its triageErrorClass.
 export async function startEpic(key, rec, { by = 'hand', claude = 'claude', say = () => {} } = {}) {
@@ -413,10 +424,12 @@ export async function startEpic(key, rec, { by = 'hand', claude = 'claude', say 
   const lines = [];
   const tell = (line) => { lines.push(line); say(line); };
   tell(`started feature batch ${key} on ${branch}, beside the standing batch`);
+  // Every model call this start makes (each child's triage, the plan draft): `model_calls` on what it returns.
+  let calls = 0;
   // The children's triage records outlive the discard, so admitting the epic again triages only the rest.
   const discard = (why) => {
     const d = node('batch.mjs', ['discard', key, '--keep-triage'], env);
-    return { why: `${why}; batch ${key} ${d.status === 0 ? 'discarded' : `not discarded (${lastLine(d)})`}` };
+    return { why: `${why}; batch ${key} ${d.status === 0 ? 'discarded' : `not discarded (${lastLine(d)})`}`, model_calls: calls };
   };
 
   const ex = node('expand-parent.mjs', [key], env);
@@ -446,6 +459,7 @@ export async function startEpic(key, rec, { by = 'hand', claude = 'claude', say 
       // eslint-disable-next-line no-await-in-loop
       t = await triageRun(c, env);
       r = t.status === 0 ? readJson(recPath, null) : null;
+      calls += triageCallsOf(state, c, r);
       say(triageDone(c, r, Date.now() - began));
       // A usage limit does not lift in a minute, so it is never retried.
       if (r || t.status === 3 || tries > 1) break;
@@ -470,6 +484,7 @@ export async function startEpic(key, rec, { by = 'hand', claude = 'claude', say 
   let ask = null;
   if (wantsPlan) {
     const d = await draft({ epic: key, state, env, claude, children: children.map((c) => ({ key: c, summary: recs[c].summary, files: recs[c].files_in_scope })) });
+    calls += d.called ?? 0;
     if (d.why) return discard(d.why);
     writeFileSync(join(state, 'feature.json'), `${JSON.stringify(d.plan, null, 2)}\n`);
     tell(`drafted ${key}'s spine and owner table headless${d.cost != null ? ` ($${d.cost.toFixed(2)})` : ''}`);
@@ -492,7 +507,7 @@ export async function startEpic(key, rec, { by = 'hand', claude = 'claude', say 
   if (why) return discard(`its batch could not be written (${why})`);
   rmSync(join(state, START_MARK), { force: true });
   tell(`${key}'s ${children.length} ${children.length === 1 ? 'child is' : 'children are'} held behind it, and its plan waits for you in /desk-needs-you; the batch is handed to the supervisor`);
-  return { batch: key, children, lines };
+  return { batch: key, children, lines, model_calls: calls };
 }
 
 // ---- the person's answer to the plan -------------------------------------------------------------

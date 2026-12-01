@@ -11,7 +11,8 @@
 # each pass's output is kept at $DESK_STATE/triage/<TICKET>.log.
 # Exits 4 when a rule settled the ticket with no model call (triage-rules.mjs, at config §3b "Triage
 # rules first" `on`), its verdict in $DESK_STATE/triage/<TICKET>.rules.json and a SETTLED BY RULE line.
-# The record's model_calls says how many model calls the triage made.
+# The record's model_calls says how many model calls the triage made, and $DESK_STATE/triage/<TICKET>.calls
+# says it however the triage exits, a failed one included.
 #
 # Which ids are accepted, and where each one's text comes from (desk-env ticket-kind):
 #   a key matching §4 Ticket key pattern          read from the tracker with desk-jira
@@ -79,6 +80,12 @@ OUT="$STATE/triage/$TICKET.json"
 LOG="$STATE/triage/$TICKET.log"   # both passes' stream-json output: the first pass starts it afresh
 SETTINGS="$STATE/workers/$TICKET.triage.settings.json"   # per repo, like the worker's
 mkdir -p "$STATE/triage" "$STATE/workers"
+# Every model call this triage makes, recorded in the record as model_calls, and in $CALLS_FILE however
+# it exits, so a triage that fails or stops at a usage limit is counted too (intake.mjs modelCalls).
+CALLS=0
+CALLS_FILE="$STATE/triage/$TICKET.calls"
+rm -f "$CALLS_FILE"
+trap 'printf "%s\n" "$CALLS" > "$CALLS_FILE" 2>/dev/null || true' EXIT
 
 [ -f "$ROUTING" ] || { echo "FAIL: routing file missing at $ROUTING — is desk-ticket installed?" >&2; exit 1; }
 # Where each Claude Design artifact the ticket links is snapshotted, found by URL: an epic's child
@@ -360,8 +367,6 @@ case "$RULES_RC" in
 esac
 RULES_MODE=off
 [ ! -f "$RULES" ] || RULES_MODE="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).mode ?? "off")' "$RULES" 2>/dev/null || echo off)"
-# Every model call this triage makes, recorded in the record as model_calls.
-CALLS=0
 # An earlier triage's record would read as this pass's, and hide a pass that wrote nothing. The last
 # finished one goes aside until this pass succeeds; one already aside means $OUT is a failed pass's.
 # With none to set aside, a `null` goes there, so a record this pass leaves refused at $OUT is never

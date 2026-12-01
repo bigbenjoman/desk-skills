@@ -16,7 +16,8 @@
 // For a tracker key with §4 Field defaults set, `desk-jira fill-defaults` first fills each required
 // field the ticket has blank (a dry run in shadow, and where §3 jira-edit is not yes). Then the Jira
 // facts are read (ticket-facts.mjs --out) into $DESK_STATE/triage/<KEY>.rules.json, with:
-//   mode, verdict (route | refuse | hold | null), why, until (a hold's blockers), repo (a route's
+//   mode, verdict (route | refuse | hold | null), why, until and base (a hold's blockers, and the base
+//   each must land on: intake.mjs holdStill checks that in code), repo (a route's
 //   {slug, ghRepo, root}), hard_lane ({lane, why} or null), model_calls 0
 // and settles (whether the verdict acts), and one line, "[rules] <KEY> <mode>: <verdict or none>: <why>".
 // Exit 4 only when mode is on, a verdict is set and this is an admission; else 0. Facts that could not be read settle nothing: the model triages it.
@@ -39,7 +40,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { labelPark, personStep, unreadCanvases, readQueue, sizePark } from './batch-state.mjs';
+import { labelPark, personStep, lintBlocking, readQueue, sizePark } from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -55,14 +56,11 @@ export function rulesMode(raw = (() => { try { return E.configValue('triage-rule
 // The record's path beside the triage record.
 export const rulesPath = (state, key) => join(state, 'triage', `${key}.rules.json`);
 
-// The blocking lint findings that keep a ticket from a worker before triage, as intake.mjs lintBlocking
-// reads them, less the ones /desk-admit fills for a GitHub issue or a ticket file (`kind`).
+// The blocking lint findings that refuse a ticket before triage (batch-state.mjs lintBlocking), less the
+// ones /desk-admit fills from triage's draft for a GitHub issue or a ticket file (`kind`).
 function blockingLint(rec, kind) {
-  const unread = unreadCanvases(rec);
   const fills = kind === 'issue' || kind === 'work-id' || kind === 'slug';
-  return (Array.isArray(rec.lint) ? rec.lint : []).filter((f) => f?.severity === 'blocking'
-    && !(f.rule === 'design' && unread.some((u) => String(f.message ?? '').includes(u)))
-    && !(fills && (f.rule === 'criteria' || f.rule === 'design')));
+  return lintBlocking(rec).filter((f) => !(fills && (f.rule === 'criteria' || f.rule === 'design')));
 }
 
 // What the rules settle for the facts `rec` (ticket-facts.mjs's fields), or null for the model to triage:
@@ -175,7 +173,7 @@ if (isMain) {
   // Only an admission acts on a verdict (intake.mjs sets DESK_TRIAGE_ADMISSION): a session planning a
   // batch, and an epic's children, need the model's record whatever the rules say.
   const settles = mode === 'on' && !!v && process.env.DESK_TRIAGE_ADMISSION === '1';
-  const record = { ...rec, ticket: key, mode, verdict: v?.verdict ?? null, why: v?.why ?? null, ...(v?.until ? { until: v.until } : {}), ...(v?.repo ? { repo: v.repo } : {}),
+  const record = { ...rec, ticket: key, mode, verdict: v?.verdict ?? null, why: v?.why ?? null, ...(v?.until ? { until: v.until, base } : {}), ...(v?.repo ? { repo: v.repo } : {}),
     settles, hard_lane: lane, model_calls: 0, ...(notes.length ? { notes } : {}) };
   writeFileSync(out, `${JSON.stringify(record, null, 2)}\n`);
   for (const n of notes) console.log(`[rules] ${key} ${n}`);

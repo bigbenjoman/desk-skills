@@ -391,6 +391,15 @@ export function unreadCanvases(r) {
   return [...(r?.design?.canvases ?? []), ...(r?.design?.artifacts ?? [])].filter((c) => !c.saved && !c.snapshot).map((c) => c.url);
 }
 
+// The blocking lint findings that keep a ticket from a worker (intake.mjs, and triage-rules.mjs before the
+// model reads it). A canvas no worker can read is not a lint reason as well: the ticket is admitted
+// parked on it (designPark), which names it.
+export function lintBlocking(r) {
+  const unread = unreadCanvases(r);
+  return (Array.isArray(r?.lint) ? r.lint : []).filter((f) => f?.severity === 'blocking'
+    && !(f.rule === 'design' && unread.some((u) => String(f.message ?? '').includes(u))));
+}
+
 // The park for a ticket in any lane whose design no worker can read, or null: a session that can read
 // the artifact snapshots it, since a worker has no Artifact tool and would only park asking for it.
 const DESIGN_PARK_PREFIX = 'design not snapshotted: ';

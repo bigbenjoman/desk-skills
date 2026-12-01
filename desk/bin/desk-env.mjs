@@ -739,7 +739,8 @@ export function triagePlacement(rec, root = deskConfigRoot()) {
 }
 
 // Admits `key` into the other configured repo `p` (repoPlacement's answer) by intake.mjs admit, run in
-// that repo's checkout with nothing of this repo's in its environment: {ok, line} or {ok: false, why, cmd}.
+// that repo's checkout with nothing of this repo's in its environment: {ok, line} or {ok: false, why, cmd},
+// with `busy` true when that repo's intake was running, so nothing there refused it.
 export function admitInRepo(p, key, { by }) {
   const intake = join(runBin(), 'intake.mjs');
   // This repo's copy is dropped once the admit is made, so it does not refuse it (batches.mjs belongsElsewhere).
@@ -758,6 +759,8 @@ export function admitInRepo(p, key, { by }) {
   const there = mine.find((l) => l.startsWith(`${key} is already in batch `));
   if (x.status === 0 && there) return { ok: true, line: there };
   const why = out?.error ?? mine.at(-1) ?? (x.error?.message || String(x.stderr ?? '').trim().split('\n').pop() || `intake.mjs exited ${x.status}`);
+  // That repo's intake was busy (its lock held past the wait): nothing was refused, so it is tried again.
+  if (out?.ran === false && !out.error) return { ok: false, busy: true, why: (out.lines ?? []).at(-1) ?? `${p.ghRepo}'s intake is busy`, cmd };
   return { ok: false, why, cmd };
 }
 
