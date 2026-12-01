@@ -111,13 +111,15 @@ export const migrationRecord = (at, entries) => ({ key: `migration:${at}`, clear
 // A legacy line no newer than what this release already holds under its new key (a put-off, renewal or
 // lift, by its `at` or `cleared`) is left: that line has superseded it, wherever in the file it sits, and
 // a copy appended after it would otherwise win as the last line for the key.
+// A clear this release wrote under an old key for one entry (`by_key`) leaves every other ticket's legacy
+// line under that key alone: one an older release appended before it is still migrated.
 const when = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? t : -Infinity; };
 export function pendingMigration(parsed, at = new Date().toISOString()) {
   const lastClear = new Map();
   const done = new Set();
   const newest = new Map();
   parsed.forEach((e, i) => {
-    if (e.cleared && e.key) lastClear.set(e.key, i);
+    if (e.cleared && e.key) lastClear.set(e.by_key ? `${e.key}\0${e.by_key}` : e.key, i);
     if (e.migrated_from) done.add(legacyId(e.migrated_from, e.at));
     if (e.key && !e.claim && !e.migrated && !e.by_key && !e.moved_to && !isLegacy(e)) {
       const t = when(e.cleared ?? e.at);
@@ -128,9 +130,11 @@ export function pendingMigration(parsed, at = new Date().toISOString()) {
   for (const [i, e] of parsed.entries()) {
     if (!isLegacy(e) || (lastClear.get(e.key) ?? -1) > i || done.has(legacyId(e.key, e.at))) continue;
     const parts = legacyParts(e);
-    if (newest.has(entryKey(parts)) && when(e.at) <= newest.get(entryKey(parts))) continue;
+    const key = entryKey(parts);
+    if ((lastClear.get(`${e.key}\0${key}`) ?? -1) > i) continue;
+    if (newest.has(key) && when(e.at) <= newest.get(key)) continue;
     const from = Number.isFinite(Date.parse(e.at)) ? e.at : at;
-    add.push({ ...e, key: entryKey(parts), ...parts, deadline: deadlineOf(from), migrated_from: e.key });
+    add.push({ ...e, key, ...parts, deadline: deadlineOf(from), migrated_from: e.key });
   }
   return { add, record: add.length ? migrationRecord(at, add.length) : null };
 }

@@ -247,6 +247,17 @@ t('clearing what is not there is refused', clearPutOff({ ticket: 'V-7', question
   const old = readRegisterBeforeDs1110(notNowPath(d));
   t('DS-1110 C2 and an older reader no longer holds it', `${old.ok} ${old.entries.has(questionKey('Lift me?'))}`, 'true false');
   t('DS-1110 C2 nor does this release', lookup(readRegister(d, { now }), { ticket: 'R-1', question: 'Lift me?', inputs: {} }, now).status, 'ask');
+  // Round 6: an older release puts R-2 off on the same words between the lift's read and its write. The
+  // lift's old-key clear is R-1's alone, so R-2's line is still migrated and stays put off.
+  const p = scratch('desk-not-now-lift-race-');
+  writeFileSync(notNowPath(p), `${JSON.stringify(legacy('Lift me?', 'R-1', '2026-11-25T10:00:00.000Z'))}\n`);
+  readRegister(p, { now });
+  appendFileSync(notNowPath(p), `${JSON.stringify(legacy('Lift me?', 'R-2', '2026-11-30T11:00:00.000Z'))}\n`);
+  const r1 = entryKey({ ticket: 'R-1', question: 'Lift me?' });
+  appendFileSync(notNowPath(p), `${JSON.stringify({ key: r1, cleared: '2026-11-30T11:30:00.000Z' })}\n${JSON.stringify({ key: questionKey('Lift me?'), cleared: '2026-11-30T11:30:00.000Z', by_key: r1 })}\n`);
+  const pr = readRegister(p, { now });
+  t('DS-1110 round 6 a lift\'s old-key clear leaves another ticket\'s legacy line on the same words to migrate', `${pr.migrated} ${lookup(pr, { ticket: 'R-2', question: 'Lift me?', inputs: {} }, now).status} ${lookup(pr, { ticket: 'R-1', question: 'Lift me?', inputs: {} }, now).status}`, '1 put_off ask');
+  rmSync(p, { recursive: true, force: true });
   rmSync(d, { recursive: true, force: true });
 }
 // DS-1110 round 4 C4: a pass records an expiry from the entry it read. A put-off made since (a new
