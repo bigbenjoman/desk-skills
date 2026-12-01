@@ -1435,6 +1435,16 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless] -> 0 when it merged
   # First, so nothing updates or reruns a branch a worker is on, and an armed auto-merge is disarmed red or green.
   instruction_held "$n" "$key" "$g" && return 1
   unknown_age "$n" "$sha" "$key" "$ms"
+  # A red base's repair, its required checks green, is not held by a check the base does not require
+  # that sits queued on an offline self-hosted runner (gate.mjs offlineQueued); any other PR still is,
+  # under that reason, unless §4 Advisory checks names the check. Before the holds, so a repair held
+  # for a person records itself green for their push.
+  if [ "$state" = pending ] && [ -n "${fixkey:-}" ] && [ "$(printf '%s' "$g" | jq -r '.gate.repairState // empty')" = pass ]; then
+    case " $fixkey " in *" $key "*)
+      log "#$n is the red base's repair and its required checks are green at ${sha:0:9}; not held by $(printf '%s' "$g" | jq -r '[.gate.reasons[] | select(test("queued on an offline runner"))] | join("; ")')"
+      state=pass ;;
+    esac
+  fi
 
   holds=$(printf '%s' "$g" | jq -r '.holds[] | "\(.why) — \(.glob), \(.count) file(s), e.g. \(.files[0] // "?")"')
   met=$(printf '%s' "$g" | jq -r '(.holdsMet // [])[] | "\(.why) — \(.glob)"' | paste -sd ';' -)
@@ -1554,16 +1564,6 @@ EOF_RESOLVE
     rm -f "$SD/green-$n"
     log "#$n at ${sha:0:9} needs an approving review (review decision REVIEW_REQUIRED) — not merging until a person approves it"
     queue_note "$key" "approval: an approving review is required at ${sha:0:9}: a person approves it before desk merges it"
-  fi
-
-  # A red base's repair, its required checks green, is not held by a check the base does not require
-  # that sits queued on an offline self-hosted runner (gate.mjs offlineQueued); any other PR still is,
-  # under that reason, unless §4 Advisory checks names the check.
-  if [ "$state" = pending ] && [ -n "${fixkey:-}" ] && [ "$(printf '%s' "$g" | jq -r '.gate.repairState // empty')" = pass ]; then
-    case " $fixkey " in *" $key "*)
-      log "#$n is the red base's repair and its required checks are green at ${sha:0:9}; not held by $(printf '%s' "$g" | jq -r '[.gate.reasons[] | select(test("queued on an offline runner"))] | join("; ")')"
-      state=pass ;;
-    esac
   fi
 
   waived=""
