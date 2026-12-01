@@ -73,6 +73,27 @@ export function* decideFixTries(s) {
   }
 }
 
+// ---- base red holds released ---------------------------------------------------
+// A PR held on a base red check is read against the base again every pass, at the head its hold read,
+// whatever route the PR goes after: each held check that has passed there is released
+// (failure-class.mjs releasedHold), so it is the PR's own to the outage, undraft and fix tries steps,
+// which run after this one, and needs-you stops listing it.
+//
+// The snapshot: { prs (the pass's drafts and ready PRs, [{ t, s }]), dry }.
+// Actions: base-release {key, head} -> the released record, or null where nothing has passed; then `out`,
+// and base-red {key, record}: write the ticket's base_red so, and let the steps after this one read it
+// (none on a dry run).
+export function* decideBaseRelease(s) {
+  for (const { t, s: p } of s.prs ?? []) {
+    if (!p.head || t.base_red?.head !== p.head || !t.base_red.checks?.length) continue;
+    const record = yield { type: 'base-release', key: t.key, head: p.head };
+    if (!record) continue;
+    const passed = record.cleared.filter((n) => t.base_red.checks.includes(n));
+    yield out(`base red: ${s.dry ? '(dry run) would release' : 'released'} PR #${p.pr} (${t.key}) from its hold on ${passed.map((n) => `"${n}"`).join(', ')}, which ${passed.length === 1 ? 'has' : 'have'} passed on its base since, so ${passed.length === 1 ? 'it is' : 'they are'} the PR's own to fix`);
+    if (!s.dry) yield { type: 'base-red', key: t.key, record };
+  }
+}
+
 // ---- the outage hold ---------------------------------------------------------
 // A check red with the same platform line on several open PRs at once is one outage for the batch
 // (fix-tries.mjs outagePlan): said once as waiting, every PR red with it held from fix tries (fixCall,
@@ -98,9 +119,9 @@ export function* decideFixTries(s) {
 // A PR's checks its base red hold names at its head (held or cleared), and, where s.staleOf reads them
 // (§3 pr-update-branch yes), those red on its base where it branched and green on the base since
 // (fix-tries.mjs staleChecks), are red because its base was, not because a platform fails: the outage
-// reads the PR without them, so they neither start, join nor re-run a hold, and its fix tries update
-// its branch from the base (staleBase). So is every red check of a PR into a branch other than the
-// repo's default (s.repoDefault, §0 Default branch: a feature base, the batch's own base in a feature
+// reads the PR without them, so they neither start, join nor re-run a hold: its fix tries take a held
+// one the base passes since, and update its branch from the base for one never held (staleBase). So is
+// every red check of a PR into a branch other than the repo's default (s.repoDefault, §0 Default branch: a feature base, the batch's own base in a feature
 // batch), and of a PR into the base while that is recorded red (s.baseRed): such a PR waits on its
 // base's repair, not on a platform.
 const baseOut = ({ staleOf, base, repoDefault, baseRed }) => (e) => {
