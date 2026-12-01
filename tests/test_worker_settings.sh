@@ -86,6 +86,7 @@ check "DS-1089 AC2 the test lock probe is allowed exactly, in each spelling" \
 check "DS-1089 AC3 no rule runs any command under the test lock" \
   '! jq -e ".permissions.allow[] | select(test(\"with-lock\\\\.sh test( --cwd [^ ]+)?( --)?( \\\\*|:\\\\*|\\\\*)\\\\)$\"))" "$T/ws.json" >/dev/null'
 check "desk-review verdict.mjs allowed by path, not node"  'allows "Bash(node $HOME/.agents/skills/desk-review/bin/verdict.mjs:*)" && allows "Bash(node ~/.agents/skills/desk-review/bin/verdict.mjs:*)" && ! allows "Bash(node:*)"'
+check "desk-review review-range.mjs allowed by path"  'allows "Bash(node $HOME/.agents/skills/desk-review/bin/review-range.mjs:*)" && allows "Bash(node ~/.agents/skills/desk-review/bin/review-range.mjs:*)"'
 
 PMROW='`pnpm`' settings '`bash tests/run.sh`' '| Storybook | `apps/web: pnpm build-storybook` |'
 check "DS-382 AC3 a Storybook item in a package directory runs under the browser lock" \
@@ -477,6 +478,27 @@ printf '{"batch":"b","base":"feat/epic","tickets":{}}\n' > "$DESK_QUEUE"
 out=$(cd "$T/repo" && DESK_CONFIG="$CFG" node "$B/worker-settings.mjs" worker --ticket fix-thing --wt "$T/repo" --branch feat/epic --out "$T/ws.json" 2>&1); rc=$?
 check "DS-349 AC4 on the batch base: no rule, gh workflow denied" '[ $rc -eq 0 ] && [ "$(wf_rules)" = "[]" ] && denies "Bash(gh workflow:*)"'
 rm -f "$DESK_QUEUE"
+# DS-1148: a `-f key=~<regex>` input runs through dispatch.mjs, which holds it to the regex, with the
+# branch fixed by the rule; the literal-only entries keep their exact gh rules.
+DSP="node $B/dispatch.mjs fix/fix-thing"
+ds_rules(){ jq -c '[.permissions.allow[] | select(test("dispatch\\.mjs"))]' "$T/ws.json"; }
+settings '`bash tests/run.sh`' '| Worker workflows | `e2e-manual.yml -f environment=staging -f suite=~all|smoke|@[a-z-]+` `nightly.yml` |' "$(rows3 worker-workflow-dispatch=yes)"
+check "DS-1148 AC1 a regex entry: dispatch.mjs on its own branch, no warning" \
+  '[ $rc -eq 0 ] && [ "$(ds_rules)" = "[\"Bash($DSP *)\"]" ] && ok "$DSP e2e-manual.yml -f environment=staging -f suite=@checkout" && [[ "$out" != *"Worker workflows item"* ]] && [[ "$out" != *"no workflow is allowed"* ]]'
+check "DS-1148 AC1 the literal entry keeps its exact gh rules, the regex one has none" \
+  'ok "gh workflow run nightly.yml --ref fix/fix-thing" && [ "$(wf_rules | jq length)" = 2 ] && no "gh workflow run e2e-manual.yml --ref fix/fix-thing -f environment=staging -f suite=smoke"'
+check "DS-1148 dispatch.mjs on another branch is refused" 'no "node $B/dispatch.mjs main nightly.yml" "node $B/dispatch.mjs fix/other nightly.yml" "node $B/dispatch.mjs fix/fix-thing-2 nightly.yml"'
+settings '`bash tests/run.sh`' '| Worker workflows | `e2e-manual.yml -f suite=~smoke` |' "$(rows3 worker-workflow-dispatch=yes)"
+check "DS-1148 only regex entries: gh workflow itself stays denied" '[ $rc -eq 0 ] && [ "$(wf_rules)" = "[]" ] && denies "Bash(gh workflow:*)" && ok "$DSP e2e-manual.yml -f suite=smoke"'
+settings '`bash tests/run.sh`' '| Worker workflows | `e2e-manual.yml -f suite=~(smoke` |' "$(rows3 worker-workflow-dispatch=yes)"
+check "DS-1148 a regex that does not compile warns and allows nothing" '[ $rc -eq 0 ] && [[ "$out" == *"does not compile"* ]] && [ "$(ds_rules)" = "[]" ] && [[ "$out" == *"names no usable workflow"* ]]'
+settings '`bash tests/run.sh`' '| Worker workflows | `e2e-manual.yml -f suite=~smoke` |' "$(rows3 worker-workflow-dispatch=no)"
+check "DS-1148 dispatch no: no dispatch.mjs rule" '[ $rc -eq 0 ] && [ "$(ds_rules)" = "[]" ] && no "$DSP e2e-manual.yml -f suite=smoke"'
+settings '`bash tests/run.sh`' '| Worker workflows | `e2e-manual.yml -f suite=~smoke` |' "$(rows3 worker-workflow-dispatch=yes)"
+out=$(cd "$T/repo" && DESK_CONFIG="$CFG" node "$B/worker-settings.mjs" worker --ticket fix-thing --wt "$T/repo" --branch fix/fix-thing --out "$T/ws.json" --dry 2>&1); rc=$?
+check "DS-1148 a dry run dispatches nothing through dispatch.mjs" '[ $rc -eq 0 ] && no "$DSP e2e-manual.yml -f suite=smoke" && denies "Bash(node $B/dispatch.mjs:*)"'
+out=$(cd "$T/repo" && DESK_CONFIG="$CFG" node "$B/worker-settings.mjs" worker --ticket fix-thing --wt "$T/repo" --branch main --out "$T/ws.json" 2>&1); rc=$?
+check "DS-1148 on the default branch: no dispatch.mjs rule" '[ $rc -eq 0 ] && [ "$(ds_rules)" = "[]" ]'
 
 # ---- DS-549: §4 Evidence workflow, dispatched for the worker's own PR as the pass does it ----
 EV='| Evidence workflow | `pr-evidence.yml` |'

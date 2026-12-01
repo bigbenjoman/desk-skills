@@ -10,7 +10,8 @@
 // hard and is never relaxed: full worker slots, memory, the machine's shared cap, the usage limit, the
 // test-lock queue (the line's `test_lock`, which held_by counts under slots), a person's archive, and
 // `other` (a red base, maintenance, a harm signal). An unmerged blocker and a park keep a ticket out of
-// the pass's held tickets altogether. The pass has no other spawn hold to relax: no sweep holds a spawn.
+// the pass's held tickets altogether. A new sweep's wait for its files is recorded as `collision` but has
+// its own limit (§3b "Sweep: wait limit (hours)"), so a release picked for it does not start it.
 //
 //   stall-sentinel  off, shadow or on (§3b "Stall sentinel"): at shadow the pass logs the release it would
 //                   make and starts nothing; off reads nothing. Unset is shadow

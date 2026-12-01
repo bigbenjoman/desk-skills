@@ -1,6 +1,6 @@
 // suite: gate (one definition of green)
 // layer: L2
-import { evaluateGate, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, agentLast, NO_REASON } from '../desk/bin/gate.mjs';
+import { evaluateGate, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, agentLast, NO_REASON } from '../desk/bin/gate.mjs';
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -158,6 +158,12 @@ t('later failure still fails', G(regressed).state, 'fail');
 t('later failure runId', G(regressed).failing[0].runId, '2');
 const requeued = [run(req[0], 'SUCCESS', 2, '2026-10-09T05:57:01Z'), run(req[1], 'FAILURE', 1, '2026-10-09T05:54:55Z'), { name: req[1], status: 'QUEUED', conclusion: null, workflowName: 'Validate PRs', detailsUrl: 'https://github.com/o/r/actions/runs/3/job/1' }];
 t('queued rerun supersedes old failure', G(requeued).state, 'pending');
+// issue-1966: run A failed, run B (created later) passed, then A's attempt 2 failed after B. Ranked by
+// when the run was created, not when its latest attempt ran, B stands.
+const rerunOld = [run(req[0], 'SUCCESS', 46498092772, '2026-11-30T10:00:00Z'), run(req[1], 'FAILURE', 46494184344, '2026-11-30T09:00:00Z'), run(req[1], 'SUCCESS', 46498092772, '2026-11-30T10:00:00Z'), run(req[1], 'FAILURE', 46494184344, '2026-11-30T11:00:00Z')];
+t('issue-1966 AC1 a re-run attempt of an older run does not outrank a newer run', G(rerunOld).state, 'pass');
+t('issue-1966 AC1 the run created last is kept, not the attempt that ran last', latestPerCheck(normaliseRollup(rerunOld)).filter((c) => c.name === req[1]).map((c) => `${c.runId} ${c.conclusion}`).join(), '46498092772 success');
+t('issue-1966 within one run the later attempt wins', latestPerCheck(normaliseRollup([run('b', 'FAILURE', 5, '2026-11-30T09:00:00Z'), run('b', 'SUCCESS', 5, '2026-11-30T11:00:00Z')])).map((c) => c.conclusion).join(), 'success');
 t('same name, other workflow kept', latestPerCheck(normaliseRollup([run('build', 'SUCCESS', 1, '2026-10-09T05:00:00Z', 'A'), run('build', 'FAILURE', 2, '2026-10-09T05:01:00Z', 'B')])).length, 2);
 
 // A required check whose workflow never runs on the PR's base: ci.yml runs only on PRs into main and
@@ -694,5 +700,42 @@ rmSync(gtmp, { recursive: true, force: true });
   t('DS-1097 a fetch that fails is git failing: no diff against a base that may be stale', read(ghFailing(3), g).files, null);
   t('DS-1097 nameStatusFiles keeps both sides of a rename or copy, NUL-separated paths whole',
     JSON.stringify(nameStatusFiles('M\0a b.ts\0R087\0old/x.ts\0new/x.ts\0C100\0src.ts\0copy.ts\0D\0gone.ts\0')), JSON.stringify(['a b.ts', 'new/x.ts', 'old/x.ts', 'copy.ts', 'src.ts', 'gone.ts']));
+}
+// ---- DS-1213: a check queued on an offline self-hosted runner ---------------------------------------
+{
+  const now = Date.parse('2026-12-01T02:30:00Z');
+  const q = (name, run, job) => ({ name, status: 'QUEUED', conclusion: null, detailsUrl: `https://github.com/o/r/actions/runs/${run}/job/${job}` });
+  const ok = (name) => ({ name, status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/o/r/actions/runs/1/job/1' });
+  const jobs = {
+    11: { status: 'queued', labels: ['self-hosted', 'vera'], created_at: '2026-12-01T01:10:00Z' },
+    21: { status: 'queued', labels: ['ubuntu-latest'], created_at: '2026-12-01T01:10:00Z' },
+    31: { status: 'queued', labels: ['self-hosted', 'vera'], created_at: new Date(now - OFFLINE_RUNNER_MS + 60000).toISOString() },
+    41: { status: 'in_progress', labels: ['self-hosted', 'vera'], created_at: '2026-12-01T01:10:00Z' },
+  };
+  const nodes = [ok(req[0]), ok(req[1]), q('VERA walks the preview', 10, 11), q('hosted e2e', 20, 21), q('VERA fresh', 30, 31), q('VERA running', 40, 41)];
+  const checks = normaliseRollup(nodes);
+  const off = offlineQueued(checks, { required: req, jobOf: (id) => jobs[id] ?? null, now });
+  t('DS-1213 AC1 only the check queued past the limit on a self-hosted runner is offline: not a hosted one, a fresh one, or one its runner started',
+    JSON.stringify(off), JSON.stringify([{ name: 'VERA walks the preview', runId: '10', jobId: '11', labels: ['self-hosted', 'vera'], since: '2026-12-01T01:10:00.000Z' }]));
+  t('DS-1213 a job that cannot be read is not offline', offlineQueued(checks, { required: req, jobOf: () => null, now }).length, 0);
+  t('DS-1213 AC1 a required check is never offline, however long it queues', offlineQueued(normaliseRollup([q(req[0], 10, 11)]), { required: req, jobOf: (id) => jobs[id], now }).length, 0);
+  t('DS-1213 AC1 an advisory check is never offline: it holds nothing already', offlineQueued(checks, { required: req, advisory: ['VERA walks the preview'], jobOf: (id) => jobs[id], now }).length, 0);
+  const only = normaliseRollup([ok(req[0]), ok(req[1]), q('VERA walks the preview', 10, 11)]);
+  const runs = [{ databaseId: 10, name: 'vera', workflowName: 'vera', status: 'queued' }];
+  const g = evaluateGate(only, { required: req, runs, offline: off });
+  t('DS-1213 AC1 it still holds the PR, pending, under its own reason and not as running', `${g.state} ${g.running.length} ${g.reasons.join('; ')}`,
+    'pending 0 "VERA walks the preview" queued on an offline runner since 2026-12-01 01:10Z');
+  t('DS-1213 AC1 left out, the required checks are green: the repair state is pass', g.repairState, 'pass');
+  t('DS-1213 another run still in flight keeps the repair state pending',
+    evaluateGate(only, { required: req, runs: [...runs, { databaseId: 99, name: 'build', status: 'in_progress' }], offline: off }).repairState, 'pending');
+  t('DS-1213 a required check red keeps the repair state red',
+    evaluateGate(normaliseRollup([ok(req[0]), { ...ok(req[1]), conclusion: 'FAILURE' }, q('VERA walks the preview', 10, 11)]), { required: req, offline: off }).repairState, 'fail');
+  t('DS-1213 with no offline check the repair state is the state', JSON.stringify(evaluateGate(only, { required: req, runs }).repairState), '"pending"');
+  const rec = offlineRecord([{ ...off[0], pr: 3968 }, { ...off[0], pr: 3970, since: '2026-12-01T01:05:00.000Z' }, { ...off[0], pr: 3968 }], { at: 'X' });
+  t('DS-1213 AC2 one runner per label set, its runs listed once each, the earliest first',
+    JSON.stringify(rec), JSON.stringify({ at: 'X', runners: [{ labels: 'self-hosted, vera', runs: [
+      { pr: 3970, check: 'VERA walks the preview', runId: '10', since: '2026-12-01T01:05:00.000Z' },
+      { pr: 3968, check: 'VERA walks the preview', runId: '10', since: '2026-12-01T01:10:00.000Z' }], since: '2026-12-01T01:05:00.000Z' }] }));
+  t('DS-1213 AC2 no offline check, no record', offlineRecord([]), null);
 }
 process.exit(fails ? 1 : 0);

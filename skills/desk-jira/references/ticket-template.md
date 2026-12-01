@@ -9,7 +9,8 @@ a guess.
 §5 Ticket format `default` means this file. Where a repo's §5 Ticket format names its own sections,
 use those headings, but the substance below still goes in them: the rules, the criteria shape and
 the Bug's diagnosis. With §5 Ticket format still `TODO`, ask, and offer `/desk-setup`. The §4 rows
-below are `desk-env` reads: §4 Tracker `desk-env get tracker` and Staging `desk-env list staging`.
+below are `desk-env` reads: §4 Tracker `desk-env get tracker`, Staging `desk-env list staging` and
+Production `desk-env get production`.
 
 Write the body in markdown in a `.md` file. `desk-jira create` converts it to wiki markup (desk-jira
 *Transport*). Each section is one `##` heading, so the rendered ticket has one `<h2` per section.
@@ -27,7 +28,11 @@ That is the render check's count.
 - **Every acceptance criterion is one the worker who picks the ticket up can do and check**, in its
   branch and its PR. These are never acceptance criteria: creating or editing Jira links (the filer
   does that when filing), a live production measurement, a run only an operator can do, or someone's
-  sign-off. A human or device step belongs under Verification, with the person who does it.
+  sign-off. A human or device step belongs under Verification, with the person who does it. The
+  one exception is a criterion the ticket's outcome rests on that only an operator or a person can
+  meet after the merge (deleting a live record, a person's sign-off): type it `AC<n> (ops):` or
+  `AC<n> (person):`. Lint accepts it, and review makes it a follow-on step rather than a gap, so it
+  never holds the PR.
 - **The design is a URL in the Design section.** A web link or an attachment alone is not read by
   triage. With nothing to show, write `No UI.`, or `Terminal output only.` for a change that only
   prints to a terminal.

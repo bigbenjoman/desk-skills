@@ -14,9 +14,17 @@ head, a whole fresh review and CI run. The cost is quadratic in how many you hol
 batch carried to all-open-before-any-merged pays a conflict resolution and a re-review for each PR
 ahead of it, none of which exist had each merged when it first went green.
 
-**A PR you open in the batch has a ticket.** The merge driver merges only the queue's tickets, so
-a PR opened with none (a fix for a flaky test the batch keeps hitting, say) has no owner: nothing
-merges it, and nothing lists it while it waits. Adopt it as you open it,
+**A PR you open in the batch has a ticket.** A PR opened with none (a fix for a flaky test the
+batch keeps hitting, say) has no owner. A pass records it as the queue's `ticketless_prs`, and
+needs-you lists it. Where its body carries desk's fence (`desk-pr` writes it), the merge driver puts it
+through the same gate as a ticket's PR once it is out of draft: green, a clean review at its head,
+no review feedback outstanding, outside §4 Merge holds, pinned to its head. Stricter in three ways: no
+§4 Known flaky checks waiver, no merge with no §4 Local review command to read a verdict from, and
+only under §3's own grant, never a batch's Stage 3 approval. No ticket means no fix or review worker,
+so a red check, a conflict or a missing review waits for a person. Into §0 Default branch it merges
+only where §4 Main deploys production is `no`: at `yes`, or unset, the driver holds it and its
+needs-you item says a person merges it. A PR without the fence is only listed. Better still,
+adopt it as you open it,
 `queue.mjs adopt <KEY> <PR>`: it is taken in as done on that PR, by its branch, so the driver merges
 it with the rest and the pass and desk-q show it. Its key is an id from §4 Other work id patterns
 (with no tracker, `issue-<n>` or a slug). Never make one up in the tracker's pattern: the driver
@@ -54,7 +62,11 @@ it refuses (exit 11), do not merge or arm it, and report the line it printed. Wh
 path already merged, armed or claimed the PR, that line names who did it and at which head; any
 other refusal (a usage error, an unreadable repo) is not another merger, so do not say it is. After: `merge-log.mjs record <n> <head> --by
 "session <your session name>" --event merged` (`armed` for auto-merge, `disarmed` when you turn it off, `failed` when gh refuses).
-`merge-log.mjs show --pr <n>` says who did.
+`merge-log.mjs show --pr <n>` says who did. A PR merged with no line, such as one merged in GitHub's
+own UI, gets one from `stop-review.mjs backfill [--dry-run]`: a `merged` line dated when GitHub merged
+it, `--by hand` where GitHub's merged_by is §1 GitHub handle, `other` for anyone else, `why`
+`backfill`. A PR with any line in the log already (a claim, an arming or a failure included) gets
+none, so a PR is never given a second line.
 
 **Merge holds.** A PR into §0 Default branch whose diff touches any glob in §4 Merge holds (for a
 `<glob>#<key>` hold, changes that key of the file) is merged by a person, never by
@@ -165,6 +177,12 @@ back, redeploy there or push to the PRs. A check red on the base too stays base 
 another kind of check keeps that check's route. desk-q shows each ticket's try and
 what it is fixing. Usage pacing never holds a fix try: while 7-day usage is ahead of pace, new
 tickets wait and fix tries still start, within the batch's worker count.
+
+A PR held as base red is read against the base again on every pass, at the head its hold read. Once a
+held check passes on the base, the pass releases it and it goes to a fix try at that head: it waits for
+no rerun, and its branch is not updated from the base, which stays for a check red at the merge base
+that was never held. desk-needs-you lists the base red item only for checks that do not pass on the
+base now, and `done` on it reads the base again and says why the item stays.
 
 Before any of these, on every pass, each open child is compared with its base: a migration the base
 has renumbered since the child left it, that the child's own changed files still name by the old
@@ -379,8 +397,8 @@ forever) and **no preview build starts without its team's preview-build lease** 
   the person's (a draft's `DRAFT` line, or a ready PR's `merge ref:` note, said under WAITING ON YOU as
   `NO MERGE ANSWER`), or with neither acting on it, twice that limit after the pass first saw it; a handoff
   whose next session has not started 15 minutes after it, with no memory, usage, lock, base or maintenance
-  hold open, is requeued once from its handoff stage (config §3b "Requeue an unstarted handoff", on unless
-  set `off`), said in the report as `handoff not started … requeued` and listed in the check-in digest
+  hold open, is requeued once from its handoff stage (config §3b "Requeue an unstarted handoff", off unless
+  set `on`), said in the report as `handoff not started … requeued` and listed in the check-in digest
   under `Checked instead of asking`, and its next 15 minutes run from the requeue. A requeue the queue
   refuses is tried again next pass. Missing that deadline too, it is under WAITING ON YOU as `HANDOFF NOT STARTED`, not requeued
   again; with the row `off`, the first miss is, with the requeue to run. A hold open past the deadline

@@ -5,6 +5,7 @@ import {
   LEDGER_BY_ENV,
   MISSED_PREFIX,
 } from '../queue-ledger.mjs';
+import { causedReport } from './causes.mjs';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -26,8 +27,8 @@ export const queueCommand = (bin) => (args) => spawnSync('node', [join(bin, 'que
 // first time it is asked for.
 export function passCtx({ env = process.env, state, writer, run, flushLines }) {
   // The pass's report lists. `waiting` is WAITING ON YOU, the person's; `waits` is what waits on a slot or
-  // the next pass, nobody's.
-  const report = { advanced: [], parked: [], done: [], failed: [], spawned: [], waiting: [], waits: [], quiet: [], stalled: [], personStalls: [], outOfScope: [], paused: [], unrecognised: [], putOff: [], clears: [], inputs: [], recovered: [] };
+  // the next pass, nobody's. A line reaches either only through `report.say(cause, line)` (pass/causes.mjs).
+  const report = causedReport({ advanced: [], parked: [], done: [], failed: [], spawned: [], waiting: [], waits: [], quiet: [], stalled: [], personStalls: [], outOfScope: [], paused: [], unrecognised: [], putOff: [], clears: [], inputs: [], recovered: [] });
   const notes = [];
   const queue = () => writer().view();
   // Writes every change applied since the last write, in one locked write. A change another writer
@@ -66,8 +67,11 @@ export function passCtx({ env = process.env, state, writer, run, flushLines }) {
   const q = (...args) => qWrite(args);
   const triageRec = (key) => { try { return JSON.parse(readFileSync(join(state, 'triage', `${key}.json`), 'utf8')); } catch { return null; } };
   let Q, fresh;
+  // `repoCheck` is the repo login's sign-in check and `noLoginWhy` the stall said for it, each set once a
+  // pass by pass/start-login.mjs.
   return {
     state, dry: !!env.AUTOPILOT_DRY_RUN, report, notes, queue, flushQueue, qRun, qTry, qWrite, q, triageRec,
+    repoCheck: null, noLoginWhy: null,
     get Q() { return (Q ??= queue()); },
     get fresh() { return (fresh ??= queue()); },
   };

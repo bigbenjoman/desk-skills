@@ -211,6 +211,62 @@ t('AC5 and exits 1', d.code, 1);
 writeFileSync(join(repoDir, '.claude', 'settings.local.json'), JSON.stringify({ permissions: { defaultMode: 'acceptEdits' } }));
 t('another defaultMode is not drift', drift(conf()).out, 'no drift');
 
+// DS-1135 the doctor names a §3 grant GitHub's own settings make inert, and lists each §3 row's asks.
+const { githubGrantDrift, driftLines, askRows, askVolume } = await import('../desk/bin/desk-env.mjs');
+const P0 = '## 0. This repo\n\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/widgets` |\n\n';
+let grantN = 0;
+const grantCfg = (v, { repo = true } = {}) => { const c = join(T, `grant-${grantN++}.md`); writeFileSync(c, `${repo ? P0 : ''}${conf({ perms: { 'pr-auto-merge': v } })}`); return parseConfigFile(c); };
+let ghReads = [];
+const gh = (settings) => (repo) => { ghReads.push(repo); return settings; };
+const autoOff = { allow_auto_merge: false };
+const grantOut = (v, settings, opts) => driftLines({ missing: [], stalls: [], grants: githubGrantDrift(grantCfg(v, opts), gh(settings)) }).join('\n');
+t('DS-1135 AC1 pr-auto-merge yes with auto-merge off in GitHub is one GRANT line naming both values', grantOut('yes', autoOff),
+  "GRANT    §3 pr-auto-merge is yes, but auto-merge is off in acme/widgets's GitHub settings (allow_auto_merge false), so the grant does nothing: set the row to no, or turn auto-merge on in GitHub");
+t('DS-1135 AC1 and it reads the repo §0 names', ghReads.join(), 'acme/widgets');
+t('DS-1135 AC1 at ask it is inert too, and says ask', grantOut('ask', autoOff).startsWith('GRANT    §3 pr-auto-merge is ask, but auto-merge is off'), true);
+t('DS-1135 AC1 auto-merge on in GitHub is not drift', grantOut('yes', { allow_auto_merge: true }), 'no drift');
+t('DS-1135 AC1 settings gh cannot read are unknown, not off', grantOut('yes', null), 'no drift');
+ghReads = [];
+t('DS-1135 AC1 a row at no is not drift, and GitHub is not read', `${grantOut('no', autoOff)} ${ghReads.length}`, 'no drift 0');
+t('DS-1135 AC1 with no §0 GitHub repo, GitHub is not read', `${grantOut('yes', autoOff, { repo: false })} ${ghReads.length}`, 'no drift 0');
+// The command itself, reading GitHub through a gh first on PATH that answers repos/acme/widgets with
+// the given body, or fails.
+const ghDrift = (v, answer) => {
+  const bin = join(T, `gh-${grantN++}`);
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'gh'), `#!/bin/sh\nif [ "$1 $2" = "api repos/acme/widgets" ] && [ -n '${answer}' ]; then echo '${answer}'; exit 0; fi\nexit 1\n`, { mode: 0o755 });
+  const c = join(T, `grant-${grantN++}.md`);
+  writeFileSync(c, `${P0}${conf({ perms: { 'pr-auto-merge': v } })}`);
+  const r = spawnSync('node', [BIN, 'drift'], { encoding: 'utf8', env: driftEnv({ DESK_CONFIG: c, PATH: `${bin}:${process.env.PATH}` }) });
+  return { code: r.status, out: r.stdout.trim() };
+};
+d = ghDrift('yes', '{"allow_auto_merge":false}');
+t('DS-1135 AC1 desk-env drift reads GitHub with gh and names the inert grant', d.out.startsWith('GRANT    §3 pr-auto-merge is yes, but auto-merge is off in acme/widgets'), true);
+t('DS-1135 AC1 and exits 1', d.code, 1);
+t('DS-1135 AC1 desk-env drift with auto-merge on in GitHub is not drift', ghDrift('yes', '{"allow_auto_merge":true}').out, 'no drift');
+d = ghDrift('yes', '');
+t('DS-1135 AC1 desk-env drift where gh fails is not drift, and exits 0', `${d.out} ${d.code}`, 'no drift 0');
+
+t('DS-1135 AC3 a row at yes, no, never or unset asks nothing', ['yes', 'no', 'never', 'unset'].map((v) => askVolume(v, true)).join(' | '),
+  'no asks: done without asking | no asks: never done | no asks: never done | no asks: reads as no, so never done');
+t('DS-1135 AC3 a row at ask asks once per use, and stalls a worker only with autopilot-workers yes', `${askVolume('ask', true)} | ${askVolume('ask', false)}`,
+  'one ask per use, each one stalling a worker until you answer | one ask per use');
+t('DS-1135 AC3 a row at stop waits on each use', askVolume('stop', true), 'one stop per use: desk writes it up and waits for you');
+t('DS-1135 AC3 branch-delete at merged deletes merged branches unasked', askVolume('merged', true), 'no asks: done without asking, for merged branches only');
+const rowsCfg = join(T, 'rows.md');
+writeFileSync(rowsCfg, conf({ perms: { 'batch-base-push': 'ask', 'pr-ready': 'TODO', 'autopilot-worker-mode': 'dontAsk + generated allow-list', 'branch-delete': 'merged' } }));
+t('DS-1135 AC3 a TODO row is unset, a row\'s own extra value is kept, and a row holding no permission is left out', askRows(parseConfigFile(rowsCfg)).map((r) => `${r.key}=${r.value}`).join(' '),
+  'autopilot-workers=yes git-push=yes pr-ready=unset pr-merge-green=yes batch-base-push=ask branch-delete=merged');
+d = drift(conf({ perms: { 'batch-base-push': 'ask' } }), '--rows');
+t('DS-1135 AC3 drift --rows lists every §3 row with its expected asks after the drift report', d.out, ['no drift',
+  'ASKS     §3 autopilot-workers yes: no asks: done without asking',
+  'ASKS     §3 git-push yes: no asks: done without asking',
+  'ASKS     §3 pr-ready yes: no asks: done without asking',
+  'ASKS     §3 pr-merge-green yes: no asks: done without asking',
+  'ASKS     §3 batch-base-push ask: one ask per use, each one stalling a worker until you answer'].join('\n'));
+t('DS-1135 AC3 the listing is not drift: it exits 0', d.code, 0);
+t('DS-1135 AC3 without --rows there is no listing', drift(conf({ perms: { 'batch-base-push': 'ask' } })).out, 'no drift');
+
 // §4 Suite weight comes from the repo's committed settings (env.DESK_SUITE_WEIGHT in
 // .claude/settings.json) over the config's row, and drift names a row that disagrees.
 const settings = join(repoDir, '.claude', 'settings.json');
@@ -772,7 +828,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'acceptance-specs|4|Acceptance specs', 'pre-push-checks|4|Pre-push checks', 'merged-tree-check-cmd|4|Merged-tree check',
     'pr-description-checks|4|PR-description checks', 'seed-cmd|4|Seed', 'db-url-var|4|Database URL variable', 'db-migrate-cmd|4|Database migrate',
     'branch-protection|4|Branch protection', 'advisory-checks|4|Advisory checks', 'flaky-checks|4|Known flaky checks', 'state-checks|4|State checks',
-    "operator-checks|4|Checks workers can't fix", 'check-builds|4|Check builds', 'live-reads|4|Live reads', 'pre-merge-steps|4|Pre-merge steps',
+    "operator-checks|4|Checks workers can't fix", 'check-builds|4|Check builds', 'live-reads|4|Live reads', 'host-actions|4|Host actions', 'pre-merge-steps|4|Pre-merge steps',
     'evidence-workflow|4|Evidence workflow', 'worker-workflows|4|Worker workflows', 'worker-read-repos|4|Worker read-only repos',
     'worker-measure-cmds|4|Worker measuring commands', 'repo-merge-settings|4|Repo merge settings', 'vercel|4|Vercel',
     'staging-bypass|4|Staging bypass token location', 'slack-channels|4|Slack channels', 'review-asks|4|What review here consistently asks for|table',
@@ -821,6 +877,8 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'worker-memory|3b|Worker memory weight (GB)', // issue-1523
     'queue-priority|3b|Queue order: priority', // #1624
     'priority-hold-max-h|3b|Queue order: priority hold limit (hours)', // DS-1180
+    'sweep-files|3b|Sweep: files in scope', // DS-1193
+    'sweep-wait-max-h|3b|Sweep: wait limit (hours)', // DS-1193
     'placed-order|3b|Queue order: placed tickets', // #1625
     'move-threshold|3b|Queue order: move threshold', // #1625
     'clears-when-max-hours|3b|Show a park a pass checks after (hours)',
@@ -834,6 +892,9 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'handoff-requeue|3b|Requeue an unstarted handoff', // DS-1185
     'stall-sentinel|3b|Stall sentinel', // DS-1182
     'stall-hours|3b|Stall hours', // DS-1182
+    'batch-priority|3b|Batch priority', // #1938
+    'main-deploys-prod|4|Main deploys production', // DS-1121
+    'production|4|Production', // DS-1165: post-merge reads it
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings']; // DS-550, #1383, #1434, #1709, #1592
   const sorted = (a) => [...a].sort().join('\n');
@@ -878,7 +939,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['yes-no', 'no', 'maybe', false], ['on-off', 'on', 'yes', false], ['tracker', 'none', 'linear', false],
     ['merge-method', 'rebase', 'squash-merge', false], ['suite-weight', 'heavy', 'medium', false], ['status-table', 'quiet', 'loud', false], ['queue-priority', 'strict', 'high', false],
     ['placed-order', 'move-and-say', 'move', false], ['overlap-holds', 'start', 'starts', false], ['off-shadow-on', 'shadow', 'dry-run', false],
-    ['batches-run-by', 'session', 'cron', false], ['ai-attribution', 'allowed', 'sometimes', false], ['regex', 'KAN-[0-9]+', 'KAN-[0-9', false],
+    ['batches-run-by', 'session', 'cron', false], ['batch-priority', 'high', 'urgent', false], ['ai-attribution', 'allowed', 'sometimes', false], ['regex', 'KAN-[0-9]+', 'KAN-[0-9', false],
     ['command', 'apps/api: uv run pytest', null], ['test-signin', 'apps/portal: dev@example.test', 'apps/portal: hunter2', false], ['signin-permissions', 'apps/portal: HELP_ARTICLES, ADMIN', 'apps/portal: help articles', false],['preview-db', 'delete: neonctl branches delete {db}', 'delete: x {name}', false], ['service-port', 'search: 8108', 'Typesense on port 8108', false],
     ['required-fields', 'Bug: customfield_1', 'customfield_1', false], ['field-defaults', 'customfield_1 = from parent', 'customfield_1', false], ['lever', 'codex, effort', 'turbo', false],
     ['budget', '25', '25 USD', true], ['worker-models', 'default', 'fast', true], ['worker-effort', 'task=low', '4b=extreme', true],
@@ -888,6 +949,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['gate-reviewers', 'agent-pullbot', 'agent pullbot', true],
     ['flaky-check', 'e2e: e2e/** playwright.config.ts', 'e2e:', false], ['state-check', 'Review gate: approval', 'Review gate: external', false],
     ['operator-check', 'Flows image: ./build.sh', 'Flows image', false], ['live-read', 'gateway-models: ./fetch.sh', 'gateway/models: ./fetch.sh', false],
+    ['host-action', 'none', './fetch.sh staging', false],
     ['merge-hold', 'package.json#scripts: changes CI; desk runs: ./ci.sh', '', false],
   ];
   t('DS-869 a merge-hold item parses to parseHolds\' hold', JSON.stringify(TYPES['merge-hold'].parse('package.json#scripts: changes CI; desk runs: ./ci.sh').value),

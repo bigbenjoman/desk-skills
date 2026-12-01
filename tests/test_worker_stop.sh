@@ -110,12 +110,19 @@ out=$(cd "$T/repo" && env -u DESK_REPO_OVERRIDE -u DESK_SLUG -u DESK_REPO_DIR -u
   node "$SRC/desk/bin/worker-settings.mjs" worker --ticket fix-thing --wt "$T/repo" --branch fix/fix-thing --out "$T/ws.json" 2>&1); rc=$?
 check "worker-settings: Stop runs the installed hook"      '[ $rc -eq 0 ] && [ "$(jq -r ".hooks.Stop[0].hooks[0].command" "$T/ws.json")" = "python3 \"$HOME/.claude/hooks/desk-worker-stop.py\"" ]'
 
-# DS-1037: with the handoff hook installed, a worker's settings run it on PostToolUse, Stop and SessionStart.
+# DS-1037: with the handoff hook installed and the ticket on the handoff-threshold lever, a worker's
+# settings run it on PostToolUse, Stop and SessionStart. #1929: with Phase 0 levers unset it is not
+# registered, so a worker hands off only at a stage's end, as before the lever.
 : > "$HOME/.claude/hooks/desk-handoff.py"
-out=$(cd "$T/repo" && env -u DESK_REPO_OVERRIDE -u DESK_SLUG -u DESK_REPO_DIR -u DESK_DEFAULT_BRANCH -u DESK_SKILLS_DIR \
-  DESK_HOME="$SRC/desk" DESK_CONFIG="$T/config.md" DESK_AUTOPILOT_STATE="$T/state" DESK_STATE="$T/state" DESK_QUEUE="$T/queue.json" \
-  node "$SRC/desk/bin/worker-settings.mjs" worker --ticket fix-thing --wt "$T/repo" --branch fix/fix-thing --out "$T/ws.json" 2>&1); rc=$?
+ws(){ (cd "$T/repo" && env -u DESK_REPO_OVERRIDE -u DESK_SLUG -u DESK_REPO_DIR -u DESK_DEFAULT_BRANCH -u DESK_SKILLS_DIR -u DESK_LEVERS -u DESK_LEVER_VALUES \
+  DESK_HOME="$SRC/desk" DESK_CONFIG="$T/config.md" DESK_AUTOPILOT_STATE="$T/state" DESK_STATE="$T/state" DESK_QUEUE="$T/queue.json" "$@" \
+  node "$SRC/desk/bin/worker-settings.mjs" worker --ticket fix-thing --wt "$T/repo" --branch fix/fix-thing --out "$T/ws.json" 2>&1); }
 HO="python3 \"$HOME/.claude/hooks/desk-handoff.py\""
+out=$(ws); rc=$?
+check "#1929 AC3 worker-settings: with Phase 0 levers unset the handoff hook is not registered" '[ $rc -eq 0 ] && ! jq -r ".hooks[][].hooks[].command" "$T/ws.json" | grep -qxF "$HO"'
+out=$(ws DESK_LEVER_VALUES='handoff-threshold=30'); rc=$?
+check "#1929 a ticket drawn a handoff-threshold value registers it" '[ $rc -eq 0 ] && jq -r ".hooks.PostToolUse[].hooks[].command" "$T/ws.json" | grep -qxF "$HO"'
+out=$(ws DESK_LEVERS='handoff-threshold'); rc=$?
 check "DS-1037 worker-settings: the handoff hook runs on PostToolUse, Stop and SessionStart" '[ $rc -eq 0 ] && for e in PostToolUse Stop SessionStart; do jq -r ".hooks.$e[].hooks[].command" "$T/ws.json" | grep -qxF "$HO" || exit 1; done'
 check "DS-1037 and the worker Stop hook still runs first"   '[ "$(jq -r ".hooks.Stop[0].hooks[0].command" "$T/ws.json")" = "python3 \"$HOME/.claude/hooks/desk-worker-stop.py\"" ]'
 
