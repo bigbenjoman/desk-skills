@@ -90,28 +90,21 @@ export function recordSessionStop(state, key, sid, { actions, markers, after, li
 // that died, was wedged, ended with no marker or could not be resumed is mark-failed, and one stopped
 // for the maintenance window or exited at a usage limit it waits on is resume-<why>.
 // `outcome` is the try's outcome as pass.mjs endTry records it, `extra` its extra fields.
-export function baseStopAfter({ outcome = null, extra = {}, resume = null }) {
+function baseStopAfter({ outcome = null, extra = {}, resume = null }) {
   if (resume) return { state: 'triaged', resume };
   if (extra?.landed || /^finished:/.test(String(outcome))) return { state: 'done' };
   if (/^parked:/.test(String(outcome))) return { state: 'parked' };
   return { state: 'failed' };
 }
 
-// The markers stopRowOf reads, from a base fix log's [[marker, value]] pairs (harvest.mjs workerMarkers):
-// its last end marker only, as baseFixOutcome reads the last of DONE and PARK.
-const END_OF = { AUTOPILOT_DONE: 'done', AUTOPILOT_PARK: 'park', AUTOPILOT_HANDOFF: 'handoff', AUTOPILOT_REBOOT: 'reboot' };
-export function baseMarkersOf(pairs) {
-  const last = [...(pairs ?? [])].reverse().find(([k]) => END_OF[k]);
-  return last ? { [END_OF[last[0]]]: String(last[1] ?? '').trim() } : {};
-}
-
-// The stop row of base fix session `sid`: stopRowOf over baseStopAfter. `reaped` the pass ended its
-// processes, `killed` it was ended or died rather than exiting on its own (a maintenance stop, a resume
-// refused). A park made only to wait on the test lock, and a try ended because new work moved off its
-// login, are the pass's to follow with the next try, so owned by desk.
-export function baseStopRowOf({ outcome = null, extra = {}, resume = null, pairs = [], reaped = false, killed = false, live = false, at = new Date().toISOString() }) {
+// The stop row of base fix session `sid`: stopRowOf over baseStopAfter, its markers read from its log's
+// whole text `log` as a ticket's are (logMarkersOf). `reaped` the pass ended its processes, `killed` it
+// was ended or died rather than exiting on its own (a maintenance stop, a resume refused). A park made
+// only to wait on the test lock, and a try ended because new work moved off its login, are the pass's to
+// follow with the next try, so owned by desk.
+export function baseStopRowOf({ outcome = null, extra = {}, resume = null, log = '', reaped = false, killed = false, live = false, at = new Date().toISOString() }) {
   const actions = [...(reaped ? [{ type: 'kill' }] : []), ...(killed ? [{ type: 'stop', killed: true }] : [])];
-  const row = stopRowOf({ actions, markers: baseMarkersOf(pairs), after: baseStopAfter({ outcome, extra, resume }), live, at });
+  const row = stopRowOf({ actions, markers: logMarkersOf(log, {}), after: baseStopAfter({ outcome, extra, resume }), live, at });
   return extra?.lock_wait || extra?.usage_moved ? { ...row, owner: 'desk' } : row;
 }
 
