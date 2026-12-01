@@ -36,7 +36,7 @@
 //                promote it or reject it: priority-proposal.mjs), else null; needs-you lists it
 // or, when the read fails, facts_error instead (and no blockers), which plan-batch turns into a
 // question: an unread link list must never read as "no blockers".
-// A key that is not a tracker key gets links: "n/a".
+// A key that is not a tracker key gets links: "n/a", and a GitHub issue its labels' names too.
 // Every ticket also gets lint, desk-jira lint's findings [{severity, rule, message}] (a ticket file
 // or GitHub issue is linted here, with no size), or lint_error when the lint could not run; and
 // design, desk-design's designFact for its Design section read against the batch's base, or
@@ -200,6 +200,14 @@ const asSize = (v) => {
   const s = String((v && typeof v === 'object' ? v.value ?? v.name : v) ?? '').trim().toUpperCase();
   return SIZES.includes(s) ? s : null;
 };
+// A GitHub issue's label names, as the pass reads a tracker issue's (spawn-order.mjs isSweep): [] where
+// they cannot be read.
+const issueLabels = (n, repo) => {
+  try {
+    const names = JSON.parse(execFileSync('gh', ['issue', 'view', n, '--repo', repo, '--json', 'labels', '--jq', '[.labels[].name]'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+    return Array.isArray(names) ? names.map(String) : [];
+  } catch { return []; }
+};
 const fieldNamed = (issue, re) => Object.entries(issue.names ?? {}).find(([, n]) => re.test(String(n).trim()))?.[0];
 
 if (kind.kind !== 'tracker') {
@@ -208,9 +216,11 @@ if (kind.kind !== 'tracker') {
   const file = join(stateDir(), 'tickets', `${key}.md`);
   let text = null;
   if (kind.kind === 'issue') {
-    const b = issueBody(key.replace(/^issue-/, ''), ghRepo());
+    const n = key.replace(/^issue-/, '');
+    const b = issueBody(n, ghRepo());
     if (b.why) rec.lint_error = b.why;
     else text = b.text;
+    rec.labels = issueLabels(n, ghRepo());
   } else if (existsSync(file)) text = readFileSync(file, 'utf8');
   else rec.lint_error = `no ticket file at ${file}`;
   if (text !== null) { rec.lint = lintTicket({ key, text, wiki: false }, designRoot()); design(text); }

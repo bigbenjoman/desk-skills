@@ -21,11 +21,29 @@ export const plannedFiles = (rec) => (Array.isArray(rec?.files_in_scope) ? rec.f
 // holds no other ticket (by priority, by the per-file budget, or by the re-sort's gates) and its files fill
 // no place, but it starts only once none of its files is named by a running ticket, or once it has
 // waited past the wait limit.
-export const SWEEP_LABEL = 'sweep';
+const SWEEP_LABEL = 'sweep';
 const DEFAULT_SWEEP_FILES = 25;
 const DEFAULT_SWEEP_WAIT_H = 6;
 const rowValue = (raw) => String(raw ?? '').trim().replace(/^`|`$/g, '');
 const unsetRow = (v) => v === '' || /^todo\b/i.test(v);
+// An hours row as read: a number of hours, `0` meaning `zero`; unset is `dflt`, anything else is said
+// and read as `dflt`. -> { hours, bad: null | message }
+const hoursRow = (raw, row, dflt, zero) => {
+  const v = rowValue(raw);
+  if (unsetRow(v)) return { hours: dflt, bad: null };
+  if (/^\d+(\.\d+)?$/.test(v)) return { hours: Number(v), bad: null };
+  return { hours: dflt, bad: `config §3b "${row}" is "${raw}" — want a number of hours, or 0 to ${zero}; read as ${dflt}` };
+};
+// One step of a wait's clock, `entry` its record ({ since, released? }) or null: a wait with no clock
+// starts one at `now`; one older than `maxH` hours (0: never) is released.
+// -> { entry: the record as it should now be, lapsed: hours when released by this step, else null }
+const waitClock = (entry, now, maxH) => {
+  if (entry?.released) return { entry, lapsed: null };
+  if (!entry?.since) return { entry: { since: now }, lapsed: null };
+  const hours = (Date.parse(now) - Date.parse(entry.since)) / 3_600_000;
+  if (!(maxH > 0) || !(hours > maxH)) return { entry, lapsed: null };
+  return { entry: { since: entry.since, released: now }, lapsed: hours };
+};
 // The files row as read: a whole number, `0` turning sweeps off; unset is 25, and anything else is said
 // and read as 25. -> { files, bad: null | message }
 export function sweepFiles(raw, row = 'Sweep: files in scope') {
@@ -36,12 +54,7 @@ export function sweepFiles(raw, row = 'Sweep: files in scope') {
 }
 // The wait row as read: hours, `0` never starting a sweep early; unset is 6, anything else is said and
 // read as 6. -> { hours, bad: null | message }
-export function sweepWaitMaxH(raw, row = 'Sweep: wait limit (hours)') {
-  const v = rowValue(raw);
-  if (unsetRow(v)) return { hours: DEFAULT_SWEEP_WAIT_H, bad: null };
-  if (/^\d+(\.\d+)?$/.test(v)) return { hours: Number(v), bad: null };
-  return { hours: DEFAULT_SWEEP_WAIT_H, bad: `config §3b "${row}" is "${raw}" — want a number of hours, or 0 to never start a sweep early; read as ${DEFAULT_SWEEP_WAIT_H}` };
-}
+export const sweepWaitMaxH = (raw, row = 'Sweep: wait limit (hours)') => hoursRow(raw, row, DEFAULT_SWEEP_WAIT_H, 'never start a sweep early');
 // Whether a triage record is a sweep's, with `files` the files row as read (sweepFiles). At 0 none is.
 export const isSweep = (rec, files = DEFAULT_SWEEP_FILES) => files > 0
   && (plannedFiles(rec) > files || (Array.isArray(rec?.labels) && rec.labels.some((l) => String(l).trim().toLowerCase() === SWEEP_LABEL)));
@@ -49,21 +62,20 @@ export const isSweep = (rec, files = DEFAULT_SWEEP_FILES) => files > 0
 // A ready sweep's wait for its files, timed across passes. `holders` are the running tickets naming one
 // of its files now; `wait` its record (`sweep_wait`, { since, released? }). A wait starts its clock at
 // `now`; one older than `maxH` hours (0: never) is released, and stays so until the sweep starts or is
-// requeued. Files gone quiet drop an unreleased record.
+// requeued. Files quiet at a pass keep the clock, so a quiet moment the sweep did not get still counts.
 // -> { wait: the record as it should now be, go: whether it may start over its holders, lapsed: hours
 //    when released by this call, else null }
 export function timedSweepWait(holders, { wait = null, now, maxH = DEFAULT_SWEEP_WAIT_H }) {
   if (wait?.released) return { wait, go: true, lapsed: null };
-  if (!holders.length) return { wait: null, go: true, lapsed: null };
-  if (!wait?.since) return { wait: { since: now }, go: false, lapsed: null };
-  const hours = (Date.parse(now) - Date.parse(wait.since)) / 3_600_000;
-  if (!(maxH > 0) || !(hours > maxH)) return { wait, go: false, lapsed: null };
-  return { wait: { since: wait.since, released: now }, go: true, lapsed: hours };
+  if (!holders.length) return { wait, go: true, lapsed: null };
+  const { entry, lapsed } = waitClock(wait, now, maxH);
+  return { wait: entry, go: lapsed != null, lapsed };
 }
 
-// The pass's line for a sweep timedSweepWait released: what it waited for, and for how long.
+// The pass's line for a sweep timedSweepWait released: what it waited for, and for how long. It starts at
+// its next free slot.
 export const sweepLapseLine = (key, holders, hours, maxH, row = 'Sweep: wait limit (hours)') =>
-  `${key}: sweep starts without waiting for ${holders.join(', ')} to finish with its files: waited ${hours.toFixed(1)} h, past §3b "${row}" (${maxH} h)`;
+  `${key}: sweep stops waiting for ${holders.join(', ')} to finish with its files: waited ${hours.toFixed(1)} h, past §3b "${row}" (${maxH} h)`;
 
 // Every key reached from `from` through `succ` (key -> the keys it holds), `from` itself left out.
 export const reach = (key, from, succ) => {
@@ -271,9 +283,9 @@ export const PRIORITY_MODES = ['strict', 'soft', 'off'];
 // The row as read: `strict`, `soft` or `off`. Unset (missing, blank, TODO) is `soft`, the template's
 // default; anything else is said and read as `soft`. -> { mode, bad: null | message }
 export function priorityMode(raw, row = 'Queue order: priority') {
-  const v = String(raw ?? '').trim().replace(/^`|`$/g, '').toLowerCase();
+  const v = rowValue(raw).toLowerCase();
   if (PRIORITY_MODES.includes(v)) return { mode: v, bad: null };
-  if (v === '' || /^todo\b/.test(v)) return { mode: 'soft', bad: null };
+  if (unsetRow(v)) return { mode: 'soft', bad: null };
   return { mode: 'soft', bad: `config §3b "${row}" is "${raw}" — want \`strict\`, \`soft\` or \`off\`; read as soft` };
 }
 
@@ -343,12 +355,7 @@ export function priorityHold(key, { mode, rank, waiting, pending = new Set(), fr
 // ticket. A number of hours, as the row's schema type `number` reads it; `0` never lapses; unset (missing,
 // blank, TODO) is 2, and anything else is said and read as 2. -> { hours, bad: null | message }
 const DEFAULT_PRIORITY_HOLD_H = 2;
-export function priorityHoldMaxH(raw, row = 'Queue order: priority hold limit (hours)') {
-  const v = String(raw ?? '').trim().replace(/^`|`$/g, '');
-  if (v === '' || /^todo\b/i.test(v)) return { hours: DEFAULT_PRIORITY_HOLD_H, bad: null };
-  if (/^\d+(\.\d+)?$/.test(v)) return { hours: Number(v), bad: null };
-  return { hours: DEFAULT_PRIORITY_HOLD_H, bad: `config §3b "${row}" is "${raw}" — want a number of hours, or 0 to never lapse; read as ${DEFAULT_PRIORITY_HOLD_H}` };
-}
+export const priorityHoldMaxH = (raw, row = 'Queue order: priority hold limit (hours)') => hoursRow(raw, row, DEFAULT_PRIORITY_HOLD_H, 'never lapse');
 
 // priorityHold with a time bound, at soft. `holds` is the held ticket's record (`priority_holds`,
 // { [higher key]: { since, released? } }): a shared-file hold starts its entry at `now`, and one older
@@ -366,12 +373,10 @@ export function timedPriorityHold(key, opts, { holds = {}, now, maxH = DEFAULT_P
     // A hold that has ended drops its clock, so one that comes back is timed from its own start.
     for (const h of Object.keys(rec)) if (!rec[h].released && h !== hold?.key) delete rec[h];
     if (!hold) return { hold, holds: rec, lapsed };
-    const since = rec[hold.key]?.since;
-    if (!since) { rec[hold.key] = { since: now }; return { hold, holds: rec, lapsed }; }
-    const hours = (Date.parse(now) - Date.parse(since)) / 3_600_000;
-    if (!(maxH > 0) || !(hours > maxH)) return { hold, holds: rec, lapsed };
-    rec[hold.key] = { since, released: now };
-    lapsed.push({ key: hold.key, hours });
+    const step = waitClock(rec[hold.key], now, maxH);
+    rec[hold.key] = step.entry;
+    if (step.lapsed == null) return { hold, holds: rec, lapsed };
+    lapsed.push({ key: hold.key, hours: step.lapsed });
   }
 }
 

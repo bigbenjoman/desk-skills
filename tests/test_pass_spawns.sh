@@ -1926,14 +1926,28 @@ q add SW-1; q set SW-1 state=running branch=fix/SW-1 session_id=live-1
 q add SR-1; q set SR-1 state=running branch=fix/SR-1 session_id=live-2
 q add SA-2; q set SA-2 state=triaged branch=fix/SA-2
 q add SW-3; q set SW-3 state=triaged branch=fix/SW-3
+# SW-4, a sweep requeued after a start, keeps its first spawned_at and waits as a new one does. SH-5, a
+# sweep handed off between sessions and held by SR-1 on src/c.ts, keeps src/h.ts from SN-6.
+printf '{"files_in_scope":["src/c.ts","src/e.ts"],"labels":["sweep"]}\n' > "$T/state-sw/triage/SW-4.json"
+printf '{"files_in_scope":["src/c.ts","src/h.ts"],"labels":["sweep"]}\n' > "$T/state-sw/triage/SH-5.json"
+printf '{"files_in_scope":["src/h.ts"]}\n' > "$T/state-sw/triage/SN-6.json"
+mkdir -p "$T/state-sw/handoffs"; git -C "$T/repo" worktree add -q -b fix/SH-5 "$T/wt/SH-5"
+q add SW-4; q set SW-4 state=triaged branch=fix/SW-4 spawned_at=2026-11-01T10:00:00Z
+q add SH-5; q set SH-5 state=triaged lane=A branch=fix/SH-5 "worktree=$T/wt/SH-5" handoff=pending handoff_stage=4b; hfile SH-5 4b "typecheck: pass"
+q add SN-6; q set SN-6 state=triaged branch=fix/SN-6
 out=$(DESK_MEM_AVAIL_GB=64 node "$B/pass.mjs" 2>&1)
 check "DS-1193 AC3 a running sweep's files fill no place: SA-2 starts on src/a.ts beside it" '[ "$(field SA-2 state)" = "\"running\"" ]'
 check "DS-1193 AC1 AC4 the labelled sweep is marked one, and waits while SR-1 runs on its src/c.ts, its wait recorded" \
   '[ "$(field SW-3 state)" = "\"triaged\"" ] && [ "$(field SW-3 sweep)" = true ] && [ "$(field SW-3 sweep_wait.since)" != null ]'
+check "DS-1193 AC1 a running sweep is marked one too" '[ "$(field SW-1 sweep)" = true ]'
+check "DS-1193 AC4 AC5 a requeued sweep, with its first spawned_at, waits with its wait recorded" \
+  '[ "$(field SW-4 state)" = "\"triaged\"" ] && [ "$(field SW-4 sweep_wait.since)" != null ]'
+check "DS-1193 a handed-off sweep keeps its places: SN-6 waits on src/h.ts" \
+  '[ "$(field SH-5 handoff)" = "\"pending\"" ] && [ "$(field SN-6 state)" = "\"triaged\"" ]'
 q set SW-3 "sweep_wait={\"since\":\"$(node -e 'console.log(new Date(Date.now() - 7 * 3600e3).toISOString())')\"}"
 out=$(DESK_MEM_AVAIL_GB=64 node "$B/pass.mjs" 2>&1)
 check "DS-1193 AC5 past the wait limit it starts, and the pass says once what it waited for" \
-  '[ "$(field SW-3 state)" = "\"running\"" ] && [ "$(grep -c "SW-3: sweep starts without waiting for SR-1 to finish with its files: waited 7.0 h" <<<"$out")" = 1 ]'
+  '[ "$(field SW-3 state)" = "\"running\"" ] && [ "$(grep -c "SW-3: sweep stops waiting for SR-1 to finish with its files: waited 7.0 h" <<<"$out")" = 1 ]'
 
 # ---- a cloud ticket's tracker steps: made by the pass, since the session has no tracker access ------
 # The fake desk-jira logs each call: C-1 and C-2 are In Progress with a transition to In Review, C-3 is

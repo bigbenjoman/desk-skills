@@ -4542,9 +4542,9 @@ if (RESORT.changed && RESORT.placedMoved.length) {
   for (const m of placedSaid) orderLines.push(`placed ticket moved (§3b Queue order: placed tickets is move-and-say): ${m.key} ${placedMoveText(m)}`);
   for (const k of landed.unnote) q('set', k, 'placed_move=null');
 }
-// Each unstarted ticket says whether it is a sweep (`sweep`, which desk-q shows), from its triage record.
+// Each ticket says whether it is a sweep (`sweep`, which desk-q shows), from its triage record.
 for (const t of all) {
-  const sweep = unstarted(t) && isSweepKey(t.key);
+  const sweep = isSweepKey(t.key);
   if (sweep !== !!t.sweep) q('set', t.key, `sweep=${sweep ? 'true' : 'null'}`);
 }
 // A review try changes no file, so it neither waits on a file's places nor fills one.
@@ -4587,9 +4587,9 @@ const atFront = (t) => placedFront(t) && !runningKeys.has(t.key) && !alreadyFini
 // take the file first (`front`; for a handoff, each not itself held) and the repo's other batches'
 // (`elsewhere`, { key, batch, handoff? }). A front ticket counts handoffs above it alone, and a handoff
 // front tickets above it alone, so the two never hold each other.
-// A sweep (isSweepKey) fills no place for another ticket. A new sweep waits instead while any of its
-// files is named by anyone, sweeps included, each file having one place for it, until its wait is
-// released (sweepGo).
+// A running sweep (isSweepKey) fills no place for another ticket; a handed-off one keeps its places, as
+// any handoff does. A new sweep waits instead while any of its files is named by anyone, sweeps
+// included, each file having one place for it, until its wait is released (sweepGo).
 const budgetHolds = (r) => {
   const holds = [];
   if (reviewOnlyTry(r)) return holds;
@@ -4600,9 +4600,9 @@ const budgetHolds = (r) => {
   const placedNew = newTicket && atFront(r);
   for (const f of budgetFiles(r.key)) {
     const by = [...runningKeys].filter((k) => k !== r.key && !reviewKeys.has(k) && counts(k) && budgetFiles(k).includes(f));
-    const handoff = newTicket ? [...handedOffKeys].filter((k) => k !== r.key && !runningKeys.has(k) && counts(k) && budgetFiles(k).includes(f) && !(placedNew && above(r.key, k))) : [];
+    const handoff = newTicket ? [...handedOffKeys].filter((k) => k !== r.key && !runningKeys.has(k) && budgetFiles(k).includes(f) && !(placedNew && above(r.key, k))) : [];
     const front = newTicket ? [] : all.filter((t) => t.key !== r.key && atFront(t) && above(t.key, r.key) && counts(t.key) && budgetFiles(t.key).includes(f) && budgetHolds(t).length === 0).map((t) => t.key);
-    const elsewhere = elsewhereRunning.filter((o) => o.key !== r.key && !runningKeys.has(o.key) && (newTicket || !o.handoff) && (quiet || !o.sweep) && o.files.includes(f))
+    const elsewhere = elsewhereRunning.filter((o) => o.key !== r.key && !runningKeys.has(o.key) && (newTicket || !o.handoff) && (quiet || !o.sweep || o.handoff) && o.files.includes(f))
       .map(({ key, batch, handoff: h }) => ({ key, batch, ...(h ? { handoff: true } : {}) }));
     if (!by.length && !handoff.length && !front.length && !elsewhere.length) continue;
     const k = quiet ? 1 : placesFor(f);
@@ -4613,10 +4613,11 @@ const budgetHolds = (r) => {
 // Each ready sweep's wait for its files (sweep_wait, spawn-order.mjs timedSweepWait), timed from the
 // tickets running as the pass begins: those it releases start over their files (sweepGo), said once. A
 // sweep not ready to start keeps only a released wait, so time spent parked or behind a blocker never
-// counts toward the limit. Each write stands only for the record the pass read (holdsWriteGuard).
+// counts toward the limit. A requeued sweep, which keeps its first spawned_at, waits as a new one does.
+// Each write stands only for the record the pass read (holdsWriteGuard).
 const sweepGo = new Set();
 for (const t of all) {
-  if (!isSweepKey(t.key) || !unstarted(t) || toHandoff(t)) continue;
+  if (!isSweepKey(t.key) || !['queued', 'triaged', 'parked'].includes(t.state) || runningKeys.has(t.key) || toHandoff(t)) continue;
   const ready = readyToStart(t) && !blockersOf(t).length;
   const holders = ready ? [...new Set(budgetHolds(t).flatMap((h) => [...h.by, ...h.handoff, ...h.elsewhere.map((o) => `${o.key} in ${batchLabel(o.batch)}`)]))] : [];
   const r = ready ? timedSweepWait(holders, { wait: t.sweep_wait, now: PASS_AT, maxH: SWEEP_WAIT.hours })
@@ -4657,7 +4658,10 @@ const STALL = (() => {
 })();
 report.waits.push(...STALL.lines);
 const stallReleased = (k) => STALL.key != null && k === STALL.key;
-const holdsOnBudget = (r) => !stallReleased(r.key) && collidesWithRunning(r);
+// A new sweep's wait for its files has its own limit (§3b "Sweep: wait limit (hours)"), which the
+// sentinel's release does not cut short.
+const sweepWaits = (r) => !toHandoff(r) && isSweepKey(r.key) && !sweepGo.has(r.key);
+const holdsOnBudget = (r) => (!stallReleased(r.key) || sweepWaits(r)) && collidesWithRunning(r);
 
 // The candidates, in the order they start, and what holds every spawn (pass/eligibility.mjs). The
 // tickets are this section's own, so a candidate is the same object the rest of the pass reads.

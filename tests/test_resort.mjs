@@ -424,11 +424,13 @@ t('#1623 a chain is named for the file, or its folder for a SKILL.md', `${chainN
   const w = (holders, wait, maxH = 6) => timedSweepWait(holders, { wait, now: NOW, maxH });
   t('DS-1193 AC4 a sweep with a running ticket on its files waits, its clock starting now', JSON.stringify(w(['R']), null), `{"wait":{"since":"${NOW}"},"go":false,"lapsed":null}`);
   t('DS-1193 AC4 under the limit it still waits', `${w(['R'], { since: ago(5) }).go}`, 'false');
-  t('DS-1193 files gone quiet drop the clock and let it start', JSON.stringify(w([], { since: ago(5) })), '{"wait":null,"go":true,"lapsed":null}');
+  t('DS-1193 files quiet at a pass let it start, and keep the clock should it not get a slot', JSON.stringify(w([], { since: ago(5) })), `{"wait":{"since":"${ago(5)}"},"go":true,"lapsed":null}`);
+  t('DS-1193 a quiet pass with no clock starts none', JSON.stringify(w([], null)), '{"wait":null,"go":true,"lapsed":null}');
+  t('DS-1193 AC5 a clock kept through a quiet pass still lapses once its files are busy again', `${w(['R'], w([], { since: ago(7) }).wait).go}`, 'true');
   const lapse = w(['R', 'X in batch b'], { since: ago(7) });
   t('DS-1193 AC5 past the limit it starts, and the line names what it waited for',
     `${lapse.go} ${JSON.stringify(lapse.wait)} ${sweepLapseLine('S', ['R', 'X in batch b'], lapse.lapsed, 6)}`,
-    `true {"since":"${ago(7)}","released":"${NOW}"} S: sweep starts without waiting for R, X in batch b to finish with its files: waited 7.0 h, past §3b "Sweep: wait limit (hours)" (6 h)`);
+    `true {"since":"${ago(7)}","released":"${NOW}"} S: sweep stops waiting for R, X in batch b to finish with its files: waited 7.0 h, past §3b "Sweep: wait limit (hours)" (6 h)`);
   const again = w(['R'], lapse.wait);
   t('DS-1193 AC5 a released wait stays released and is not said again', `${again.go} ${again.lapsed}`, 'true null');
   t('DS-1193 a limit of 0 never starts it early', `${w(['R'], { since: ago(300) }, 0).go}`, 'false');
