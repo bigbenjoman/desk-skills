@@ -97,7 +97,9 @@ const cfg = (cell) => {
   return p;
 };
 const GATED = cfg('`web = sh web.sh` `typecheck = sub: sh tc.sh` `touch = sh touch.sh`');
-const env = (config, extra = {}) => ({ ...process.env, GIT_CONFIG_GLOBAL: join(T, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', DESK_CONFIG: config, DESK_LOCK_DIR: join(T, 'locks'), DESK_LEASE_DIR: join(T, 'locks'), DESK_TEST_LOCK_SLOTS: '1', DESK_MACHINE: join(T, 'no-machine.md'), ...extra });
+// Run inside an autopilot worker, its DESK_AUTOPILOT_WORKER and DESK_CACHE_DIR would have with-lock.sh
+// set a TMPDIR of its own: cleared, so every run here sees the TMPDIR its case gives.
+const env = (config, extra = {}) => ({ ...process.env, DESK_AUTOPILOT_WORKER: '', DESK_CACHE_DIR: '', GIT_CONFIG_GLOBAL: join(T, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', DESK_CONFIG: config, DESK_LOCK_DIR: join(T, 'locks'), DESK_LEASE_DIR: join(T, 'locks'), DESK_TEST_LOCK_SLOTS: '1', DESK_MACHINE: join(T, 'no-machine.md'), ...extra });
 mkdirSync(join(T, 'locks'));
 const lock = (config, args, extra) => spawnSync('bash', [withLock, ...args], { cwd: R, env: env(config, extra), encoding: 'utf8' });
 const ledger = () => readLedger(ledgerPath(R));
