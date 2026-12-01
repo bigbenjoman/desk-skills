@@ -3786,9 +3786,8 @@ const linkLines = [];
 // pass. BASE_GREEN_NOW says the read found it not red, so the batch's record is cleared too.
 const BASE_RED_KEPT = liveBaseRed(STATE, { branch: DEFAULT_BRANCH });
 const BASE_NOW = BASE_RED_KEPT ? (() => {
-  const names = (id) => [].concat(E.configValues(id) ?? []).filter((c) => c && !E.isNone(c));
   const cache = openCache(join(STATE, 'merge-driver', 'base-runs.json'));
-  const s = readBaseNow({ repo: GH_REPO, branch: DEFAULT_BRANCH, home: E.configValue('default-branch'), required: names('required-checks'), base: names('base-checks'), was: BASE_RED_KEPT, cache });
+  const s = readBaseNow({ repo: GH_REPO, branch: DEFAULT_BRANCH, was: BASE_RED_KEPT, cache });
   if (!DRY) try { cache.save(); } catch {}
   return s;
 })() : null;

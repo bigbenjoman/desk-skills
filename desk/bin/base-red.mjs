@@ -105,12 +105,11 @@ export const liveBaseRed = (state, o) => live(readBaseRed(state), o);
 const CLEARS = new Set(['green', 'unknown', 'no_ci']);
 export const redNow = (rec, now) => (rec && !CLEARS.has(now?.state) ? rec : null);
 // baseState for `branch` as the pass reads it before it reports a red base: by the checks the driver reads
-// it by (checksFor), through conditional reads kept in `cache` (condGet's ETags: an unchanged answer is a
-// 304, a changed one is read in full, so no answer is older than GitHub's), and no list kept by cachedRead,
-// whose red lists outlive a rerun. `was` is the driver's record (readBaseRed), so a pass that tested
-// nothing keeps a check red as the driver's own read does.
-export function readBaseNow({ repo, branch, home, required = [], base = [], was = null, cache = null, read = null }) {
-  const { checks } = checksFor(branch, { home, required, base });
+// it by (configChecks, unless `checks` is given), through conditional reads kept in `cache` (condGet's
+// ETags: an unchanged answer is a 304, a changed one is read in full, so no answer is older than GitHub's),
+// and no list kept by cachedRead, whose red lists outlive a rerun. `was` is the driver's record
+// (readBaseRed), so a pass that tested nothing keeps a check red as the driver's own read does.
+export function readBaseNow({ repo, branch, checks = configChecks(branch).checks, was = null, cache = null, read = null }) {
   return checks.length ? baseState({ required: checks, branch, read: read ?? ghRead(repo, { cache, branch }), was }) : { state: 'none' };
 }
 
@@ -350,6 +349,12 @@ export function checksFor(branch, { home, required = [], base = [] }) {
   const feature = home != null && branch !== home && base.length > 0;
   return { checks: feature ? base : required, feature };
 }
+// The checks `branch` is read by from this repo's config (checksFor over §0 Default branch, §4 Required
+// checks and §4 Base checks, `none` dropped): the driver's `check` and the pass's readBaseNow both read it.
+export function configChecks(branch) {
+  const names = (id) => [].concat(E.configValues(id) ?? []).filter((c) => c && !E.isNone(c));
+  return checksFor(branch, { home: E.configValue('default-branch'), required: names('required-checks'), base: names('base-checks') });
+}
 // When the driver first read `sha` as `branch`'s tip: `was` (the kept { branch, sha, at }) while the tip
 // is the same, else now.
 export const tipSeen = (was, branch, sha, at) => (was?.branch === branch && was.sha === sha && typeof was.at === 'string' ? was : { branch, sha, at });
@@ -544,8 +549,7 @@ if (isMain) {
   const branch = flag('--branch');
   const repo = flag('--repo') ?? E.ghRepo();
   const state = flag('--state') ?? E.stateDir();
-  const names = (id) => [].concat(E.configValues(id) ?? []).filter((c) => c && !E.isNone(c));
-  const { checks: required, feature } = checksFor(branch, { home: E.configValue('default-branch'), required: names('required-checks'), base: names('base-checks') });
+  const { checks: required, feature } = configChecks(branch);
   // A cache shared across repos would answer one repo's SHA from another's, so its keys are repo-scoped
   // by living in the repo's own state directory, which the driver passes.
   const cache = openCache(flag('--cache') || null);

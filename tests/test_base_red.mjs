@@ -1024,7 +1024,7 @@ else process.exit(1);
     since: '2026-12-01T00:24:34Z', at: '2026-12-01T02:20:00Z' };
   const recorded = { branch: 'main', check: 'CI gate', checks: ['CI gate'], since: kept.since, deadline: '2026-12-01T01:24:34Z', merges: [], escalated: '2026-12-01T01:25:00Z' };
   const at = '2026-12-01T02:24:00Z';
-  const now = (commits) => readBaseNow({ repo: 'o/r', branch: 'main', home: 'main', required: ['CI gate'], was: kept, read: reader(commits) });
+  const now = (commits) => readBaseNow({ repo: 'o/r', branch: 'main', checks: ['CI gate'], was: kept, read: reader(commits) });
   test('DS-1214 AC3 a required gate that turns green between cache and pass shows no RED BASE line', () => {
     // The repair commit's gate passed after the driver's last red read.
     const s = now({ [sha('b')]: { parent: sha('a'), runs: [run('CI gate', 'success', 'u/2')] }, [sha('a')]: { parent: null, runs: [run('CI gate', 'failure', 'u/1')] } });
@@ -1046,7 +1046,7 @@ else process.exit(1);
     for (const state of ['green', 'unknown', 'no_ci']) assert.equal(redNow(kept, { state }), null, state);
     assert.equal(redNow(kept, { state: 'none' }), kept);
     assert.equal(redNow(null, { state: 'red' }), null);
-    assert.equal(readBaseNow({ repo: 'o/r', branch: 'main', home: 'main', required: [], read: reader({}) }).state, 'none');
+    assert.equal(readBaseNow({ repo: 'o/r', branch: 'main', checks: [], read: reader({}) }).state, 'none');
     const going = now({ [sha('b')]: { parent: null, runs: [{ name: 'CI gate', status: 'in_progress', conclusion: null }] } });
     assert.equal(going.state, 'unknown');
   });
