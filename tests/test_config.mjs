@@ -834,6 +834,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'handoff-requeue|3b|Requeue an unstarted handoff', // DS-1185
     'stall-sentinel|3b|Stall sentinel', // DS-1182
     'stall-hours|3b|Stall hours', // DS-1182
+    'main-deploys-prod|4|Main deploys production', // DS-1121
     'ask-gate|3b|Ask gate', // DS-1101
     'test-call-limit|3b|Test call limit (USD)', // DS-1101
     'test-spend-month|3b|Test spend monthly budget (USD)', // DS-1101
