@@ -192,6 +192,7 @@ import {
   promotionPr,
   promotionState,
   readQueue,
+  sessionClaim,
   sessionPark,
   settlesByScript,
   shippedSet,
@@ -200,7 +201,6 @@ import {
   triageGate,
   triagePark as parkedAtTriage,
   unpromotedHolds,
-  sessionClaim,
 } from './batch-state.mjs';
 import {
   batchHolding,

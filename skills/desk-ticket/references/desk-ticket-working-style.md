@@ -152,6 +152,14 @@ People run several sessions at once and need to know where each one is without a
   you're waiting on.
 - Keep each update to a line or two. This is a running commentary, not a report: brevity is what
   makes it readable while they are doing something else.
+- **A step you hand the person is recorded with `needs-you.mjs ask`.** It states what is blocked,
+  why only they can do it, your recommendation and what desk does meanwhile, or it is refused;
+  `--reversible`, for a step the work can go on without, says desk builds without it and wires it
+  in once they answer:
+
+  ```
+  node ~/.claude/desk/bin/needs-you.mjs ask <repo> "<what to do>" --blocked "<what waits on it>" --why "<why only they can>" --recommendation "<what you recommend>" --if-silent "<what desk does meanwhile>"
+  ```
 
 ## Jira comments
 

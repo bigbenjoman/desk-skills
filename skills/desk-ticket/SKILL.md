@@ -105,14 +105,9 @@ them rather than saving them for the end. People run several sessions at once; g
 problem. Full rule in `references/desk-ticket-working-style.md`.
 
 **An action you hand the person is recorded, not only said.** Whenever your reply leaves them a step
-to take (file this issue, merge that PR, sign in, run a command), record it as well, so
-`/desk-needs-you` and desk-q list it until they say done. It states what is blocked, why only they
-can do it, your recommendation and what desk does meanwhile, or it is refused; `--reversible`, for a
-step the work can go on without, says desk builds without it and wires it in once they answer:
-
-```
-node ~/.claude/desk/bin/needs-you.mjs ask <repo> "<what to do>" --blocked "<what waits on it>" --why "<why only they can>" --recommendation "<what you recommend>" --if-silent "<what desk does meanwhile>"
-```
+to take (file this issue, merge that PR, sign in, run a command), record it with
+`needs-you.mjs ask` as the working-style reference gives it, so `/desk-needs-you` and desk-q list
+it until they say done.
 
 **Ask or take.** Before asking anything, sort it. Ask only in the five ask categories: money, legal
 or regulatory, production data or credentials, customer copy where length means cost, and facts
