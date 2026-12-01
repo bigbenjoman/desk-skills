@@ -28,7 +28,8 @@ const openFolder = (get) => (folder) => get('/api/terminal', {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder }),
 });
 
-// The card a system state shows in place of the frame, or null once the frame shows.
+// The card a system state shows in place of the frame (the server-down card sits inside it: Body), or
+// null once the frame shows.
 function systemView(c, get) {
   if (c.view === 'unreachable') return <Unreachable snapshot={c.snapshot} attempt={c.attempt} left={c.left} onRetry={c.retry} />;
   if (c.view === 'signed-out') return <SignedOut checkout={c.checkout} />;
