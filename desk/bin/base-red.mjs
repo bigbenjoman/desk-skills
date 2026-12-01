@@ -34,7 +34,7 @@ import { runsState, FAILED } from './failure-class.mjs';
 import { readLog } from './merge-log.mjs';
 import { execGit } from './remote-git.mjs';
 import { openCache } from './read-cache.mjs';
-import { stepFailed, runnerFault } from './gate.mjs';
+import { stepFailed, runnerFault, OFFLINE_FILE } from './gate.mjs';
 import { runIdFrom } from './evidence.mjs';
 
 export const FILE = 'base-red.json';
@@ -374,6 +374,12 @@ export function noCi(s, { checks, tipRuns, seen, now = Date.now() }) {
     why: `no run of ${checks.map((c) => `"${c}"`).join(', ')} on the tip ${short(seen.sha)} since it was first read at ${seen.at}` };
 }
 // The no-CI record while it is current (live); else null.
+// The driver's record of offline self-hosted runners (gate.mjs offlineRecord) while it is current; else null.
+export function liveOffline(state, o) {
+  let r;
+  try { r = JSON.parse(readFileSync(join(state, OFFLINE_FILE), 'utf8')); } catch { return null; }
+  return r && Array.isArray(r.runners) ? live(r, o) : null;
+}
 export function liveNoCi(state, o) {
   let r;
   try { r = JSON.parse(readFileSync(join(state, NO_CI_FILE), 'utf8')); } catch { return null; }

@@ -4568,6 +4568,27 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1184 done records nothing and says what clears it', `${done.ok} ${done.line.includes('this item goes once its head has a run')} ${noCi('noci1184', 4184, rec).length}`, 'true true 1');
 }
 
+// ---- DS-1213 AC2: a self-hosted runner that takes no job is one item, with the runs queued on it
+{
+  const offline = (word, port, rec) => {
+    put(word, { port, beat: 1, tickets: { 'V-1': { state: 'running', lane: 'A', stage: '3/9' } } });
+    if (rec) writeFileSync(join(env.HOME, '.desk-autopilot', `acme__${word}`, 'offline-runners.json'), JSON.stringify(rec));
+    return N.collect({ word }).items.filter((i) => i.kind === 'offline-runner');
+  };
+  const a = minsAgo(80), b = minsAgo(50);
+  const rec = { at: minsAgo(1), runners: [{ labels: 'self-hosted, vera', since: a, runs: [
+    { pr: 3968, check: 'VERA walks the preview', runId: '77', since: a }, { pr: 3970, check: 'VERA walks the preview', runId: null, since: b }] }] };
+  const s = offline('vera1213', 4213, rec);
+  t('DS-1213 AC2 one item for the runner, keyed by its labels', s.map((i) => i.t.key).join(), 'offline-runner:self-hosted, vera');
+  const m = (x) => `${x.slice(0, 16).replace('T', ' ')}Z`;
+  t('DS-1213 AC2 its need names the runner once, with the runs queued on it', s[0]?.need,
+    `the self-hosted runner labelled self-hosted, vera has started none of the jobs queued on it since ${m(a)}: "VERA walks the preview" on #3968 (run 77), queued since ${m(a)} and "VERA walks the preview" on #3970, queued since ${m(b)}. Whoever runs that runner brings it back online, or the workflow stops asking for it; each of those PRs holds until then, but the red base's repair. Then say done`);
+  t('DS-1213 AC2 it is aged from the earliest run queued there', s[0]?.since, Date.parse(a));
+  t('DS-1213 a stale record, or none, is no item', [offline('vera1213b', 4214, { ...rec, at: minsAgo(40) }), offline('vera1213c', 4215, null)].map((x) => x.length).join(), '0,0');
+  const done = N.record({ word: 'vera1213', ticket: 'offline-runner:self-hosted, vera', action: 'done' });
+  t('DS-1213 done records nothing and says what clears it', `${done.ok} ${done.line.includes('this item goes once none waits on that runner')} ${offline('vera1213', 4213, rec).length}`, 'true true 1');
+}
+
 // ---- DS-959 AC9: the end of the lease trial is one machine item, whose answer sets lease-kinds
 {
   const DAY = 86_400_000;
