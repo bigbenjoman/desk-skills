@@ -35,9 +35,11 @@ export const phaseSnapshot = ({ tickets, registry, now }) => ({ tickets, registr
 
 // ---- the shared actions --------------------------------------------------------
 // The two actions every phase may return, each run by pass.mjs PHASE_HANDLERS: queue fields to set on a
-// ticket, and a line for the pass's report list `list` (with no key where the line is the batch's).
+// ticket, and a line for the pass's report list `list` (with no key where the line is the batch's). A
+// waiting line names its cause instead of a list (waitOn): pass/causes.mjs picks the list from it.
 export const set = (key, ...fields) => ({ type: 'set', key, fields });
 export const say = (key, list, line) => ({ type: 'report', ...(key ? { key } : {}), list, line });
+export const waitOn = (key, cause, line) => ({ type: 'report', ...(key ? { key } : {}), list: 'waiting', cause, line });
 
 // ---- disputed review findings --------------------------------------------------
 // A review fix answer `rf` (fix-tries.mjs reviewFix) for PR `pr` at `head`, with each dispute on the
@@ -56,7 +58,7 @@ export function* judgeDisputes(t, rf, { pr, head, body = '', gate = false, dry =
   const standing = standingRulings(t, listed);
   const open = pendingDisputes(t, listed);
   if (!open.length) return withRulings(rf, standing);
-  if (dry) { yield say(t.key, 'waiting', `${t.key} (dry run): would ask a judge on ${open.length} disputed review finding(s) on PR #${pr}`); return withRulings(rf, standing); }
+  if (dry) { yield waitOn(t.key, 'rerun', `${t.key} (dry run): would ask a judge on ${open.length} disputed review finding(s) on PR #${pr}`); return withRulings(rf, standing); }
   const rulings = [];
   for (const x of open) {
     const r = yield { type: 'judge', key: t.key, pr, head, gate, dispute: x.dispute, finding: x.finding };

@@ -59,6 +59,15 @@ srchead(){ git -C "$T/desk-src" rev-parse HEAD; }
 printf '#!/bin/sh\necho "$1" >> "%s/check.calls"\nif [ -f "%s/check.$1" ]; then cat "%s/check.$1"; else cat "%s/check.state"; fi\n' "$T" "$T" "$T" "$T" > "$T/check.sh"
 echo pending > "$T/check.state"
 
+# The session registry (claude agents --json) and PR states (gh pr view <n> ... --json state,...) the
+# Stage 7 wait reads: $T/agents.json, unreadable while $T/registry.down exists, and $T/pr.<n>, else
+# OPEN. A Stage 7 row runs in session s-live, whose pid is this shell's, unless a case says otherwise.
+mkdir -p "$T/bin" "$HOME/.claude"
+printf '#!/bin/sh\n[ "$1 $2" = "agents --json" ] || exit 1\n[ -f "%s/registry.down" ] && exit 1\ncat "%s/agents.json"\n' "$T" "$T" > "$T/bin/claude"
+printf '#!/bin/sh\n[ "$1 $2" = "pr view" ] || exit 1\ns=$(cat "%s/pr.$3" 2>/dev/null || echo OPEN)\nprintf '"'"'{"state":"%%s"}\\n'"'"' "$s"\n' "$T" > "$T/bin/gh"
+chmod +x "$T/bin/claude" "$T/bin/gh"; export PATH="$T/bin:$PATH"
+printf '[{"sessionId":"s-live","pid":%s}]\n' "$$" > "$T/agents.json"
+
 export DESK_CONFIG="$T/config.md" DESK_HOME="$T/desk" DESK_AUTOPILOT_STATE="$T/state" DESK_QUEUE="$T/queue.json" \
   DESK_SOURCE_CHECKOUT="$T/desk-src" DESK_RELEASE_CHECK_CMD="sh $T/check.sh" DESK_MAINT_DIR="$T/maint"
 printf '{"version":1,"batch":"r","tickets":{}}\n' > "$T/queue.json"
@@ -72,6 +81,8 @@ pushes(){ node -e 'console.log(JSON.parse(process.argv[1]).push.length)' "$out";
 waiting(){ node -e 'try { const w = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).waiting; console.log(w == null ? "" : process.argv[2] === "passes" ? Math.max(...Object.values(w.passes)) : w[process.argv[2]]) } catch { console.log("") }' "$T/maint/release.json" "$1"; }
 # unwait: forgets the wait, so a case that holds the install starts its count afresh.
 unwait(){ node -e 'const f = process.argv[1], fs = require("fs"); const s = JSON.parse(fs.readFileSync(f, "utf8")); delete s.waiting; fs.writeFileSync(f, JSON.stringify(s))' "$T/maint/release.json"; }
+# refetch: forgets when origin was last fetched, so the next step fetches whatever its time.
+refetch(){ node -e 'const f = process.argv[1], fs = require("fs"); const s = JSON.parse(fs.readFileSync(f, "utf8")); delete s.fetched_at; fs.writeFileSync(f, JSON.stringify(s))' "$T/maint/release.json"; }
 # One step at the given time: $out is its JSON.
 step(){ out=$(DESK_MAINT_NOW="$1" node "$B/maintenance.mjs" step 2>&1); }
 
@@ -109,13 +120,13 @@ kill "$(cat "$T/holder")"; rm -r "$T/maint/release.lock.d"
 # ---- AC4: a worker at Stage 7 ------------------------------------------------------------------
 upstream three; new=$(originhead); echo success > "$T/check.state"
 mkdir -p "$T/desk/repos/other"
-printf '{"version":1,"batch":"o","tickets":{"O-1":{"key":"O-1","state":"running","stage":"7/9"},"O-2":{"key":"O-2","state":"running","stage":"4/9"}}}\n' > "$T/desk/repos/other/queue.json"
+printf '{"version":1,"batch":"o","tickets":{"O-1":{"key":"O-1","state":"running","stage":"7/9","session_id":"s-live"},"O-2":{"key":"O-2","state":"running","stage":"4/9"}}}\n' > "$T/desk/repos/other/queue.json"
 step 2026-10-27T09:15:00Z
 check "AC4 the install waits"                               '[ "$(srchead)" = "$old" ] && [ "$(calls install)" = 0 ]'
 check "AC3 once origin/main moves past the failed commit its push stops" '[ "$(pushes)" = 0 ]'
 check "AC4 the report names the worker, and only it"        'grep -q "waiting to install it for other O-1 at Stage 7 (waited" <<< "$out"'
 rm -r "$T/desk/repos"
-printf '{"version":1,"batch":"r","tickets":{"R-1":{"key":"R-1","state":"running","stage":null,"handoff_stage":7}}}\n' > "$T/queue.json"
+printf '{"version":1,"batch":"r","tickets":{"R-1":{"key":"R-1","state":"running","stage":null,"handoff_stage":7,"session_id":"s-live"}}}\n' > "$T/queue.json"
 step 2026-10-27T09:16:00Z
 check "AC4 a worker started at Stage 7 in this repo's queue holds it too" '[ "$(calls install)" = 0 ] && grep -q "R-1 at Stage 7" <<< "$out"'
 # #773: a ticket handed off to Stage 7 is triaged with its handoff pending until its session starts,
@@ -222,7 +233,7 @@ check "DS-754 AC5 a pending head installs the earlier passing commit" '[ "$(inst
 
 echo cancelled > "$T/check.state"; inst=$(calls install)
 upstream g4; g4=$(originhead); pass "$g4"; upstream head4; c=$(originhead)
-printf '{"version":1,"batch":"r","tickets":{"R-9":{"key":"R-9","state":"running","stage":"7/9"}}}\n' > "$T/queue.json"
+printf '{"version":1,"batch":"r","tickets":{"R-9":{"key":"R-9","state":"running","stage":"7/9","session_id":"s-live"}}}\n' > "$T/queue.json"
 step 2026-10-27T10:05:00Z
 check "DS-754 AC7 a worker at Stage 7 holds the earlier commit's install too" '[ "$(calls install)" = "$inst" ] && [ "$(installed)" = "$g3" ] && grep -q "desk-skills main ${g4:0:12} passed its tests check; main'"'"'s head ${c:0:12} was not installed: .*; waiting to install it for .*R-9 at Stage 7" <<< "$out"'
 printf '{"version":1,"batch":"r","tickets":{}}\n' > "$T/queue.json"
@@ -240,7 +251,7 @@ check "a merge-commit history counts main's own commits, not each merged branch'
 inst=$(calls install)
 
 # ---- the wait on Stage 7 sessions is bounded: 2 passes or 3 pending merges -----------------------
-printf '{"version":1,"batch":"r","tickets":{"R-7":{"key":"R-7","state":"running","stage":"7/9"}}}\n' > "$T/queue.json"
+printf '{"version":1,"batch":"r","tickets":{"R-7":{"key":"R-7","state":"running","stage":"7/9","session_id":"s-live"}}}\n' > "$T/queue.json"
 was=$(installed); upstream b1; b1=$(originhead)
 step 2026-10-27T10:15:00Z
 check "#1467 AC1 the first wait records when it started and the merges pending" '[ "$(calls install)" = "$inst" ] && [ "$(waiting since)" = 2026-10-27T10:15:00.000Z ] && [ "$(waiting merges)" = 1 ] && [ "$(waiting passes)" = 1 ] && grep -q "waiting to install it for .*R-7 at Stage 7 (waited 0m over 1 pass(es), 1 merge(s) pending; installs anyway past 2 passes or 3 pending merges)" <<< "$out"'
@@ -260,6 +271,50 @@ rm "$T/desk-src/waitblock.txt"
 step 2026-10-27T10:50:00Z
 check "#1467 AC2 the next pass installs at once, the wait counted from its start" '[ "$(installed)" = "$w1" ] && grep -q "installed past the Stage 7 wait (waited 15m over 3 pass(es), 1 merge(s) pending)" <<< "$out" && [ -z "$(waiting since)" ]'
 printf '{"version":1,"batch":"r","tickets":{}}\n' > "$T/queue.json"
+inst=$(calls install)
+
+# ---- DS-1167 AC1: a Stage 7 row nothing can still push from is not waited on ----------------------
+# A running row whose session is not in the registry, one whose session's pid has exited, and one
+# waiting on its Stage 7 session whose PR has merged: the install goes ahead at once, naming each.
+sh -c 'exit 0' & dead=$!; wait "$dead"
+printf '[{"sessionId":"s-live","pid":%s},{"sessionId":"s-dead","pid":%s}]\n' "$$" "$dead" > "$T/agents.json"
+echo MERGED > "$T/pr.41"
+printf '{"version":1,"batch":"r","tickets":{"R-10":{"key":"R-10","state":"running","stage":"7/9","session_id":"s-gone"},"R-11":{"key":"R-11","state":"running","stage":"7/9","session_id":"s-dead"},"R-12":{"key":"R-12","state":"triaged","stage":"6/9","handoff":"pending","handoff_stage":"7","draft_pr":41}}}\n' > "$T/queue.json"
+upstream d1; d1=$(originhead)
+step 2026-10-27T10:55:00Z
+check "DS-1167 AC1 rows with no live process or a merged PR do not hold the install, and each is named" \
+  '[ "$(installed)" = "$d1" ] && [ "$(calls install)" = $((inst + 1)) ] && [ -z "$(waiting since)" ] && grep -q "installed, main.s tests check passed on it; not waited on, as nothing of theirs can still push: [^ ]* R-10 (no live session), [^ ]* R-11 (session pid $dead exited), [^ ]* R-12 (PR #41 merged)" <<< "$out" && ! grep -q "waiting to install" <<< "$out"'
+inst=$(calls install)
+printf '{"version":1,"batch":"r","tickets":{"R-13":{"key":"R-13","state":"running","stage":"7/9","session_id":"s-live","draft_pr":42},"R-12":{"key":"R-12","state":"triaged","stage":"6/9","handoff":"pending","handoff_stage":"7","draft_pr":41}}}\n' > "$T/queue.json"
+upstream d2; refetch
+step 2026-10-27T10:56:00Z
+check "DS-1167 AC1 a live session with an open PR still holds it, and the merged one is named as not waited on" \
+  '[ "$(calls install)" = "$inst" ] && grep -q "waiting to install it for [^ ]* R-13 at Stage 7 (waited 0m over 1 pass(es), 1 merge(s) pending; installs anyway past 2 passes or 3 pending merges); not waited on, as nothing of theirs can still push: [^ ]* R-12 (PR #41 merged)" <<< "$out"'
+unwait; touch "$T/registry.down"
+printf '{"version":1,"batch":"r","tickets":{"R-14":{"key":"R-14","state":"running","stage":"7/9","session_id":"s-gone"}}}\n' > "$T/queue.json"
+step 2026-10-27T10:57:00Z
+check "DS-1167 AC1 a registry that cannot be read keeps a running row" '[ "$(calls install)" = "$inst" ] && grep -q "waiting to install it for [^ ]* R-14 at Stage 7" <<< "$out" && ! grep -q "not waited on" <<< "$out"'
+rm "$T/registry.down"; unwait
+# A worker the registry does not list yet but whose log is still being written, and one with no session
+# recorded, hold a worker by desk-q's own rule (workerLive), so the release waits on both.
+mkdir -p "$T/state/logs"; echo working > "$T/state/logs/R-15.log"
+printf '{"version":1,"batch":"r","tickets":{"R-15":{"key":"R-15","state":"running","stage":"7/9","session_id":"s-new"},"R-16":{"key":"R-16","state":"running","stage":"7/9"}}}\n' > "$T/queue.json"
+step 2026-10-27T10:57:30Z
+check "DS-1167 AC1 a just-started worker the registry does not list yet, and a row with no session, still hold it" \
+  '[ "$(calls install)" = "$inst" ] && grep -q "waiting to install it for [^ ]* R-15 at Stage 7, [^ ]* R-16 at Stage 7" <<< "$out" && ! grep -q "not waited on" <<< "$out"'
+rm "$T/state/logs/R-15.log"; unwait
+printf '{"version":1,"batch":"r","tickets":{}}\n' > "$T/queue.json"
+
+# ---- DS-1167 AC2: the release installs the clean clone, never the source checkout ------------------
+# With a clean clone in <desk home>/src, the release fetches, fast-forwards and installs it, and the
+# source checkout, dirty or not, is left as it is.
+git clone -q -b main "$T/origin.git" "$T/desk/src"; git -C "$T/desk/src" reset -q --hard "$(installed)"
+echo changed >> "$T/desk-src/install.sh"; src_was=$(srchead)
+refetch; step 2026-10-27T10:58:00Z
+d2=$(originhead)
+check "DS-1167 AC2 the clone is fast-forwarded and installed while the source checkout has uncommitted changes" \
+  '[ "$(installed)" = "$d2" ] && [ "$(git -C "$T/desk/src" rev-parse HEAD)" = "$d2" ] && [ "$(calls install)" = $((inst + 1)) ] && [ "$(srchead)" = "$src_was" ] && grep -q "^changed$" "$T/desk-src/install.sh"'
+git -C "$T/desk-src" checkout -q -- install.sh
 inst=$(calls install)
 
 # ---- AC8: the maintenance window open ----------------------------------------------------------

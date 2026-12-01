@@ -50,7 +50,7 @@ import { priorityOf } from './candidates.mjs';
 import { lintTicket, designRoot, SIZE_LINE } from './ticket-lint.mjs';
 import { issueBody } from './ticket-fill.mjs';
 import { baseRef, designFact } from './desk-design.mjs';
-import { SIZES, epicFact, blockersFact, splitOwnEpic, queueEpic } from './desk-q-eta.mjs';
+import { SIZES, sizeFieldOf, epicFact, blockersFact, splitOwnEpic, queueEpic } from './desk-q-eta.mjs';
 import { jiraSearch, keySearch } from './jira-search.mjs';
 
 const lastLine = (e) => String(e.stderr ?? e.message ?? e).trim().split('\n').pop();
@@ -225,7 +225,7 @@ if (kind.kind !== 'tracker') {
     const links = issue.fields?.issuelinks ?? [];
     setBlockers(rec, issue);
     rec.other_links = links.filter((l) => !/block/i.test(l.type?.name ?? '') && !/^relates$/i.test(l.type?.name ?? '')).length;
-    const sizeField = fieldNamed(issue, /^(t-shirt )?size$/i);
+    const sizeField = sizeFieldOf(issue);
     const firstLine = String(issue.fields?.description ?? '').split('\n').find((l) => l.trim()) ?? '';
     rec.size = (sizeField && asSize(issue.fields?.[sizeField]))
       ?? asSize(SIZE_LINE.exec(firstLine)?.[1]);
