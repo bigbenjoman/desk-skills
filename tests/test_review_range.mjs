@@ -75,7 +75,8 @@ function repo() {
   t('rebase, no patch changed: empty', [got.kind, got.since === r.head()], ['empty', true])
 }
 
-// AC2: a rebase that modified a patch in the middle: that patch and everything after it are read.
+// AC2: a rebase that modified a patch in the middle, keeping its reviewed lines and adding one: that
+// patch and everything after it are read.
 {
   const r = repo()
   const f1 = r.commit('a.txt', 'a\n'); r.commit('b.txt', 'b\n'); const A = r.commit('c.txt', 'c\n')
@@ -83,7 +84,7 @@ function repo() {
   r.git('checkout', '-q', '-B', 'feat', 'main')
   r.git('cherry-pick', f1)
   const f1New = r.head()
-  r.commit('b.txt', 'b changed in the rebase\n', 'b.txt')
+  r.commit('b.txt', 'b\nb more\n', 'b.txt')
   r.commit('c.txt', 'c\n')
   const got = r.range(A)
   t('AC2 modified patch: kind rebase', got.kind, 'rebase')
@@ -122,22 +123,34 @@ function repo() {
   r.git('cherry-pick', f1)
   r.commit('fix.txt', 'fix\n')
   const got = r.range(A)
-  t('rebase dropped a reviewed commit, then a fix: whole', [got.kind, /reviewed change to guard\.txt is in no commit this round reads/.test(got.why)], ['whole', true])
+  t('rebase dropped a reviewed commit, then a fix: whole', [got.kind, /a line a reviewed commit changed in guard\.txt is in no commit this round reads/.test(got.why)], ['whole', true])
 }
 
-// A rebase that changed only the whitespace of a reviewed patch: that patch is read, not skipped.
+// A rebase that dropped a reviewed fix to a file and added a commit editing another line of the same
+// file: the file is in this round's diff, but the reviewed line is not, so the whole branch is read.
+{
+  const r = repo()
+  const f1 = r.commit('foo.txt', '1\n2\n3\n'); const A = r.commit('foo.txt', '1\ntwo\n3\n', 'fix line 2')
+  r.onMain('upstream.txt', 'u\n')
+  r.git('checkout', '-q', '-B', 'feat', 'main')
+  r.git('cherry-pick', f1)
+  r.commit('foo.txt', '1\n2\nthree\n', 'edit line 3')
+  const got = r.range(A)
+  t('rebase dropped a reviewed fix, a later commit edits the same file: whole', [got.kind, /in foo\.txt is in no commit/.test(got.why)], ['whole', true])
+}
+
+// A rebase that changed only the whitespace of a reviewed patch: the reviewed line is gone, so the
+// whole branch is read, never an empty round.
 {
   const r = repo()
   const f1 = r.commit('a.txt', 'a\n'); r.commit('b.py', 'if x:\n    run()\n'); const A = r.commit('c.txt', 'c\n')
   r.onMain('upstream.txt', 'u\n')
   r.git('checkout', '-q', '-B', 'feat', 'main')
   r.git('cherry-pick', f1)
-  const f1New = r.head()
   r.commit('b.py', 'if x:\n  run()\n', 'b.py')
   r.commit('c.txt', 'c\n')
   const got = r.range(A)
-  t('whitespace-only change: kind rebase', got.kind, 'rebase')
-  t('whitespace-only change: the re-indented patch is read', [got.since === f1New, r.files(got.since)], [true, ['b.py', 'c.txt']])
+  t('whitespace-only change: whole, not empty', [got.kind, got.since === r.git('merge-base', 'main', 'HEAD')], ['whole', true])
 }
 
 // A clean merge from the base, then a fix: only the fix is read, never the base's commits.

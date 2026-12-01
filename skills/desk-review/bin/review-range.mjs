@@ -94,16 +94,37 @@ export function reviewRange({ previous, base, partial = false, cwd = process.cwd
     return { since: tip, kind: 'empty', why: `the branch was rebased onto ${base} with every patch unchanged since ${short(previous)}` }
   }
   const since = now[same - 1][0]
-  // A reviewed commit the rebase dropped shows in no later commit, yet the code it took away was
-  // reviewed beside the matched ones. So every file the unmatched reviewed commits changed must be in
-  // this round's diff, where a modified patch puts it; one that is not reads the whole branch.
+  // A reviewed change the rebase dropped or trimmed shows in no later commit, yet the matched commits
+  // were reviewed beside it. So every line the unmatched reviewed commits added or removed must still
+  // be added or removed, in the same file, in this round's diff; one that is not reads the whole branch.
   if (same < before.length) {
-    const names = (from, to) => out(['diff', '--name-only', '--no-renames', from, to], 'cannot list changed files').split('\n').filter(Boolean)
-    const read = new Set(names(since, tip))
-    const unread = names(before[same - 1][0], previous).filter((f) => !read.has(f))
-    if (unread.length) return whole(`the branch was rebased and a reviewed change to ${unread.slice(0, 3).join(', ')}${unread.length > 3 ? ` and ${unread.length - 3} more` : ''} is in no commit this round reads, so it may have been dropped`)
+    const lost = missingLines(changedLines(before[same - 1][0], previous, out), changedLines(since, tip, out))
+    if (lost) return whole(`the branch was rebased and a line a reviewed commit changed in ${lost} is in no commit this round reads, so a reviewed change was dropped or undone`)
   }
   return { since, kind: 'rebase', why: `rebased onto ${base}: the first ${plural(same, 'commit')} are the patches read at ${short(previous)}, so this round reads the ${plural(now.length - same, 'changed or new commit')} after ${short(since)}` }
+}
+
+// Every added and removed line of `from..to`, counted per file and sign. Binary files read as text, so
+// none slips past as "Binary files differ".
+function changedLines(from, to, out) {
+  const text = out(['diff', '--no-color', '--no-ext-diff', '--no-renames', '--text', '-U0', from, to], 'cannot read a diff')
+  const lines = new Map()
+  let file = ''
+  let header = false
+  for (const l of text.split('\n')) {
+    if (l.startsWith('diff --git ')) { file = l; header = true; continue }
+    if (l.startsWith('@@')) { header = false; continue }
+    if (header || !(l.startsWith('+') || l.startsWith('-'))) continue
+    const key = `${file}\n${l}`
+    lines.set(key, (lines.get(key) ?? 0) + 1)
+  }
+  return lines
+}
+
+// The first file with a changed line `want` has more often than `have`, or null.
+function missingLines(want, have) {
+  for (const [key, n] of want) if ((have.get(key) ?? 0) < n) return key.split('\n')[0].replace(/^diff --git a\/(.*) b\/.*$/, '$1')
+  return null
 }
 
 // Each commit's patch id, whitespace included (--verbatim), or none for a commit with no diff. Throws

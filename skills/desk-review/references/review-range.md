@@ -21,8 +21,9 @@ so this round reads the whole branch. The kinds:
 - **`rebase`**: the branch was rebased, and its first commits are the same patches (`git patch-id
   --verbatim`, whitespace included), in the same order, as the reviewed branch's. `since` is the last
   of them, so every modified patch (what `git range-diff` shows as changed) and every new commit is
-  read, as one range. Every file the unmatched reviewed commits changed must be in that range, or a
-  dropped commit could hide there, and the round reads the whole branch.
+  read, as one range. Every line the unmatched reviewed commits added or removed must still be added
+  or removed, in the same file, in that range; otherwise a dropped or trimmed reviewed change could
+  hide there, and the round reads the whole branch.
 - **`merge`**: only clean merges of the base (no conflict resolved, checked with `git merge-tree`)
   sit straight after the previous head, so `since` is the last of them and the fixes after it are
   read, never the base commits the merge brought in.
