@@ -235,6 +235,9 @@ t('fallback the switch is recorded and the default\'s hold no longer holds the b
 rmSync(LIMITED);
 // As a pass minutes later: the last probe of b is not one started under a minute ago, so it is not shared.
 rmSync(join(process.env.DESK_USAGE_DIR, 'probe.b.at'), { force: true });
+// And after b's reset: the limit the pass noted for b (noteLimit) and the one b's last probe was rejected
+// at have both passed, so b is probed again (usage-probe.mjs holds no probe before a known reset).
+for (const f of ['probe.b.until', 'probe.b.log']) rmSync(join(process.env.DESK_USAGE_DIR, f), { force: true });
 addTicket('Y-3');
 out = pass(env);
 t('fallback AC2 once the default has room the next worker starts on it', `${row('Y-3').state} ${on('Y-3')} ${loginArg(calls('Y-3').at(-1))}`, `running b ${dirOf('b')}`);

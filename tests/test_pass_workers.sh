@@ -940,8 +940,9 @@ check "DS-344 AC1 the batch holds every spawn on it, with no probe made before i
 probe_says ok
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1127 AC1 a limit with a known reset is not probed before it, and the worker stays paused" '[ ! -s "$T/probes" ] && [ "$(field W-1 usage_paused.type)" = "\"seven_day\"" ] && ! spawned_for W-1 && [ "$(field W-2 state)" = "\"triaged\"" ]'
-# AC3: the same limit naming no reset time lifts once a probe succeeds.
-usage_exit W-1 0 seven_day
+# AC3: the same limit naming no reset time lifts once a probe succeeds. The earlier cases' probes were
+# rejected at limits with resets still ahead, so this stands for a pass after them.
+resets_passed; usage_exit W-1 0 seven_day
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-344 AC3 once a probe succeeds on a limit with no reset time, the paused worker resumes in its own session on its model" 'echo "$out" | grep -q "W-1 exited at the weekly usage limit, which lifted (a probe call succeeded): queued to resume in its own session" && spawned_for W-1 | grep -q "^W-1 sess-w1 .*resume=yes$" && [ "$(field W-1 model_tier)" = "\"standard\"" ] && [ "$(field W-1 model)" = "\"sonnet\"" ] && [ "$(field W-1 usage_paused)" = null ]'
 check "its resumed session starts its progress clock again: no earlier progress time, and nothing reported not progressing" '[ "$(field W-1 progress_at)" = null ] && ! echo "$out" | grep -q "W-1: NOT PROGRESSING"'
@@ -977,7 +978,7 @@ cp "$T/claude.saved" "$T/stub/claude"
 # batch holds until a probe succeeds; then both spawn. AC4: P-3's preflight fails for another reason.
 # The probe's limit names no reset time, so the hold lifts on a probe (DS-1127: a known reset is not
 # probed before it).
-probe_says limited 0 seven_day; : > "$T/preflights"
+resets_passed; probe_says limited 0 seven_day; : > "$T/preflights"
 echo P-1 > "$T/limit-preflight"
 for k in P-1 P-2; do q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k"; done
 out=$(node "$B/pass.mjs" 2>&1)
