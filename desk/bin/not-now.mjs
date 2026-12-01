@@ -80,8 +80,11 @@ export function putOffEntry({ question, ticket, cause = null, subject = null, in
 }
 
 // An entry from before entries were keyed by ticket, cause and subject: keyed by its question text
-// alone, with no deadline. Claims, cleared lines and migration records are not entries of that kind.
-const isLegacy = (e) => !!e.key && !e.cleared && !e.claim && !e.migrated && !e.deadline;
+// alone, with no deadline. Claims, cleared lines, migration records and the copies a migration keeps
+// under the old key (`moved_to`) are not entries of that kind.
+const isLegacy = (e) => !!e.key && !e.cleared && !e.claim && !e.migrated && !e.deadline && !e.moved_to;
+// A migration record written before records carried a key, which an older reader refuses.
+const keylessRecord = (e) => !!e.migrated && !e.key;
 // A needs-you item was put off under the question `<ticket> <cause>`; anything else was a park.
 const ITEM_QUESTION = /^(\S+) ([a-z][a-z0-9_-]*)$/;
 function legacyParts(e) {
@@ -92,28 +95,26 @@ function legacyParts(e) {
 
 // The register's entries in the current form, given its parsed lines in order: each legacy entry
 // re-keyed by its ticket, cause and subject, its deadline the default after its recorded date (or after
-// `at`, the migration's, where it recorded none), and a legacy cleared line clearing every entry its
-// question was moved to. Ends with one line recording the migration. -> { lines, migrated, keys }
-// That line has a key no entry has and reads as cleared, so a reader from before DS-1110, which refuses a
-// line with no key and still runs on older releases mid-rollout, reads it as clearing nothing.
+// `at`, the migration's, where it recorded none). Ends with one line recording the migration.
+// -> { lines, migrated }
+// Older releases keep reading and writing the register while a new one rolls out, and know an entry only
+// by its question's key. So each legacy line stays too, marked with the key it moved to: an older reader
+// still finds the put-off, and this reader skips it. The record line has a key no entry has and reads as
+// cleared, as an older reader refuses a line with no key; one written without a key gets one here.
 export const migrationRecord = (at, entries) => ({ key: `migration:${at}`, cleared: at, migrated: at, entries, legacy: 'not-now.legacy.json' });
 export function migrateLines(parsed, at = new Date().toISOString()) {
-  const moved = new Map();
   const lines = [];
   let migrated = 0;
   for (const e of parsed) {
-    if (e.cleared && moved.has(e.key)) {
-      for (const k of moved.get(e.key)) lines.push({ key: k, cleared: e.cleared });
-      moved.delete(e.key);
-    } else if (isLegacy(e)) {
+    if (isLegacy(e)) {
       const parts = legacyParts(e);
       const key = entryKey(parts);
       const from = Number.isFinite(Date.parse(e.at)) ? e.at : at;
+      lines.push({ ...e, moved_to: key });
       lines.push({ ...e, key, ...parts, deadline: deadlineOf(from), migrated_from: e.key });
-      if (!moved.has(e.key)) moved.set(e.key, new Set());
-      moved.get(e.key).add(key);
       migrated++;
-    } else lines.push(e);
+    } else if (keylessRecord(e)) lines.push({ ...e, key: `migration:${e.migrated}`, cleared: e.migrated });
+    else lines.push(e);
   }
   if (migrated) lines.push(migrationRecord(at, migrated));
   return { lines, migrated };
@@ -128,8 +129,9 @@ function writeMigration(dir, text, old, lines) {
   return locked(dir, () => {
     if (readFileSync(path, 'utf8') !== text) return false;
     const legacy = legacyPath(dir);
-    if (!existsSync(legacy)) writeFileSync(legacy, text);
-    else appendFileSync(legacy, old.filter(isLegacy).map((l) => `${JSON.stringify(l)}\n`).join(''));
+    const was = old.filter(isLegacy);
+    if (was.length && !existsSync(legacy)) writeFileSync(legacy, text);
+    else if (was.length) appendFileSync(legacy, was.map((l) => `${JSON.stringify(l)}\n`).join(''));
     writeFileSync(tmp, lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
     renameSync(tmp, path);
     return true;
@@ -156,7 +158,7 @@ export function readRegister(dir = stateDir(), { write = true, now = Date.now() 
     parsed.push(e);
   }
   let migrated = 0, written = false, onDisk = parsed;
-  if (parsed.some(isLegacy)) {
+  if (parsed.some((e) => isLegacy(e) || keylessRecord(e))) {
     const m = migrateLines(parsed, new Date(now).toISOString());
     if (write) { try { written = writeMigration(dir, text, parsed, m.lines); } catch { /* read-only here: migrated in memory */ } }
     ({ migrated } = m);
@@ -166,11 +168,17 @@ export function readRegister(dir = stateDir(), { write = true, now = Date.now() 
   // Migrations written to the file that no pass has reported yet (markMigrationReported), whoever wrote them.
   const reported = new Set(onDisk.filter((l) => l.migrated && l.reported).map((l) => l.migrated));
   const unreported = onDisk.filter((l) => l.migrated && !l.reported && !reported.has(l.migrated));
+  // A cleared line under a question's old key, as an older release writes it, clears every entry that
+  // key moved to as well.
   const entries = new Map();
+  const movedTo = new Map();
   for (const e of parsed) {
-    if (!e.key) continue;
-    if (e.cleared) entries.delete(e.key);
-    else entries.set(e.key, e);
+    if (!e.key || e.moved_to) continue;
+    if (e.cleared) {
+      entries.delete(e.key);
+      for (const k of movedTo.get(e.key) ?? []) entries.delete(k);
+    } else entries.set(e.key, e);
+    if (e.migrated_from && !e.cleared) movedTo.set(e.migrated_from, (movedTo.get(e.migrated_from) ?? new Set()).add(e.key));
   }
   return { ok: true, entries, migrated, written, unreported };
 }

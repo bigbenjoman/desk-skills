@@ -1,6 +1,6 @@
 // suite: not-now register (put-off questions, keyed by ticket, cause and subject, matched on their inputs until a deadline)
 // layer: L2
-import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, appendFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -136,6 +136,7 @@ t('clearing what is not there is refused', clearPutOff({ ticket: 'V-7', question
   const old = readRegisterBeforeDs1110(notNowPath(d));
   t('DS-1110 the reader from before DS-1110 reads a migrated register as ok', `${old.ok} ${old.why ?? ''}`, 'true ');
   t('DS-1110 and holds no entry for the migration line', [...old.entries.keys()].some((k) => k.startsWith('migration:')), false);
+  t('DS-1110 an older reader still finds each migrated put-off under its question key', `${old.entries.get(questionKey(SHARED))?.ticket} ${old.entries.get(questionKey('Undated question?'))?.ticket} ${old.entries.has(questionKey('Gone question?'))}`, 'PN-11 VPL-4 false');
   t('DS-1110 the read that wrote it says so, and the migration is still to report', `${r.written} ${r.unreported.map((l) => l.entries).join()}`, 'true 6');
   t('DS-1110 another reader sees the written migration still to report', readRegister(d, { now }).unreported.length, 1);
   markMigrationReported(readRegister(d, { now }).unreported[0], d, new Date(now).toISOString());
@@ -152,6 +153,35 @@ t('clearing what is not there is refused', clearPutOff({ ticket: 'V-7', question
   t('DS-1110 AC6 and is the one the next pass resurfaces', expiredUnsurfaced(r2, now).map((x) => x.ticket).join(), 'VPL-5');
   markResurfaced(expiredUnsurfaced(r2, now)[0], d, new Date(now).toISOString());
   t('DS-1110 AC6 once', expiredUnsurfaced(readRegister(d, { now }), now + 3600000).length, 0);
+  rmSync(d, { recursive: true, force: true });
+}
+// DS-1110: an older release writing to a migrated register. Its "not now" is keyed by question alone and
+// its clear too; both still reach this reader, and its put-off stays visible to it after the next migration.
+{
+  const d = scratch('desk-not-now-mixed-');
+  const legacy = (question, ticket, at) => ({ key: questionKey(question), question, ticket, at, by: null, inputs: {}, hash: inputsHash({}) });
+  writeFileSync(notNowPath(d), `${JSON.stringify(legacy('Ship it?', 'M-1', '2026-11-29T10:00:00.000Z'))}\n`);
+  const now = Date.parse('2026-11-30T12:00:00.000Z');
+  readRegister(d, { now });
+  appendFileSync(notNowPath(d), `${JSON.stringify(legacy('Later?', 'M-2', '2026-11-30T11:00:00.000Z'))}\n`);
+  const r = readRegister(d, { now });
+  t('DS-1110 an older release\'s put-off after the migration is migrated on the next read', `${r.migrated} ${lookup(r, { ticket: 'M-2', question: 'Later?', inputs: {} }, now).status}`, '1 put_off');
+  t('DS-1110 and the older reader still finds it', readRegisterBeforeDs1110(notNowPath(d)).entries.get(questionKey('Later?'))?.ticket, 'M-2');
+  appendFileSync(notNowPath(d), `${JSON.stringify({ key: questionKey('Ship it?'), cleared: '2026-11-30T11:30:00.000Z' })}\n`);
+  t('DS-1110 an older release\'s clear under the question key clears the migrated entry', lookup(readRegister(d, { now }), { ticket: 'M-1', question: 'Ship it?', inputs: {} }, now).status, 'ask');
+  t('DS-1110 and the older reader reads it cleared', readRegisterBeforeDs1110(notNowPath(d)).entries.has(questionKey('Ship it?')), false);
+  rmSync(d, { recursive: true, force: true });
+}
+// DS-1110: a migration record written without a key, which an older reader refuses, gets one on the next read.
+{
+  const d = scratch('desk-not-now-keyless-');
+  const entry = putOffEntry({ question: 'Q?', ticket: 'K-1', inputs: {}, at: '2026-11-30T10:00:00.000Z', days: LONG });
+  writeFileSync(notNowPath(d), `${JSON.stringify({ ...entry, migrated_from: questionKey('Q?') })}\n${JSON.stringify({ migrated: '2026-11-30T10:00:00.000Z', entries: 1, legacy: 'not-now.legacy.json' })}\n`);
+  t('DS-1110 an older reader refuses the keyless record', readRegisterBeforeDs1110(notNowPath(d)).ok, false);
+  const r = readRegister(d);
+  t('DS-1110 the next read gives it a key, moving no entry', `${r.written} ${r.migrated} ${lookup(r, { ticket: 'K-1', question: 'Q?', inputs: {} }).status}`, 'true 0 put_off');
+  t('DS-1110 and the older reader then reads the register as ok', readRegisterBeforeDs1110(notNowPath(d)).ok, true);
+  t('DS-1110 the repaired record is still one to report, and no legacy file is made', `${r.unreported.length} ${existsSync(legacyPath(d))}`, '1 false');
   rmSync(d, { recursive: true, force: true });
 }
 {
