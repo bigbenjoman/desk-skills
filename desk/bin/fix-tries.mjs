@@ -462,17 +462,29 @@ function conflictEscalation(t, done, { pr, head, fix, now, stuck }) {
 // head) names the tries that counted and each escalation step among them, as budgetReport does, once a
 // step has been made: '' with the lever off, or with no step made.
 const budgetNamed = (t, done) => (budgetOn(t) && budgetTries(done).some((x) => x.escalate) ? `; ${budgetText({ lead: 'progress budget: the tries so far', report: budgetReport(done, null) })}` : '');
-// A rebuild try's worker (rebuildSteps) builds on the local branch REBUILD_REF names and pushes nothing;
-// once it has finished, the pass force-pushes that branch with lease to the PR's head branch, leased on
-// the head the try was made at, so a push by anyone else since refuses it. -> { cwd, args, reset } for git
-// in the ticket's worktree (`reset`: then point the worktree's branch at the rebuild), or null.
-export const REBUILD_REF = (pr) => `rebuild-${pr}`;
+// A rebuild try's worker (rebuildSteps) builds on the local branch REBUILD_REF names, one per try so a
+// later rebuild never meets an earlier one's branch, and pushes nothing. Once it has finished, the pass
+// force-pushes that branch with lease to the PR's head branch, leased on the head the try was made at, so
+// a push by anyone else since refuses it, then moves the worktree's branch onto it and deletes the
+// rebuild branch. -> { cwd, ref, push, reset, drop }: git args in the ticket's worktree, or null.
+export const REBUILD_REF = (f) => `rebuild-${f.pr}-${f.try}`;
 export function rebuildPush(t) {
   const f = t?.fix;
-  if (!f || (f.escalate !== 'rebuild' && f.escalate !== 'clean') || !t.worktree || !t.branch || !f.head || f.pr == null) return null;
-  const ref = `refs/heads/${REBUILD_REF(f.pr)}`;
-  return { cwd: t.worktree, ref, args: ['push', `--force-with-lease=refs/heads/${t.branch}:${f.head}`, 'origin', `${ref}:refs/heads/${t.branch}`],
-    reset: ['checkout', '-B', t.branch, ref] };
+  if (!f || (f.escalate !== 'rebuild' && f.escalate !== 'clean') || !t.worktree || !t.branch || !f.head || f.pr == null || f.try == null) return null;
+  const name = REBUILD_REF(f), ref = `refs/heads/${name}`;
+  return { cwd: t.worktree, ref, push: ['push', `--force-with-lease=refs/heads/${t.branch}:${f.head}`, 'origin', `${ref}:refs/heads/${t.branch}`],
+    reset: ['checkout', '-B', t.branch, ref], drop: ['branch', '-D', name] };
+}
+// Why the pass does not land a finished rebuild try, or null to push it: config §3 git-push or
+// git-force-with-lease not yes (`perm`: row -> its setting), no rebuild branch (`tip` null), or one that
+// holds nothing new: its tip is the try's head or behind it (`behind`, git merge-base --is-ancestor tip
+// head), which a force-push would only rewind the PR to.
+export function landingRefusal(f, { perm, tip, behind }) {
+  const rows = ['git-push', 'git-force-with-lease'].filter((k) => perm(k) !== 'yes');
+  if (rows.length) return `config §3 ${rows.map((k) => `${k} is "${perm(k) ?? 'unset'}"`).join(' and ')}, so the pass may not force-push it`;
+  if (!tip) return `its worker left no ${REBUILD_REF(f)} branch in its worktree`;
+  if (tip === f.head || behind) return `${REBUILD_REF(f)} holds nothing past the head the try was made at (${String(f.head).slice(0, 12)}), so pushing it would only rewind the PR`;
+  return null;
 }
 // A PR still red once the budget is spent: stuck as stillRed has it, the budget's reason and report in
 // its lead too, so desk-q and needs-you, which rebuild the text from the lead and checks, keep them.
@@ -2326,10 +2338,10 @@ export function fixBrief(t, review = null) {
 // the PR's head branch (rebuildPush), so the PR's head is the rebuild alone. `how` says what to build.
 function rebuildSteps(f, how) {
   const base = f.base ? `origin/${f.base}` : 'origin/HEAD';
-  return ['', `1. \`git fetch origin\`, then start a fresh branch from ${base} (the base, as it is now) beside yours: \`git switch -c ${REBUILD_REF(f.pr)} ${base}\`.`,
+  return ['', `1. \`git fetch origin\`, then start a fresh branch from ${base} (the base, as it is now) beside yours: \`git switch -c ${REBUILD_REF(f)} ${base}\`.`,
     `2. ${how}`,
-    `3. Run the repo's checks on it (desk-ticket Stage 4) and commit it on ${REBUILD_REF(f.pr)}, staying on that branch.`,
-    `4. Push nothing, and do not touch the PR's own branch: once you have finished, the pass force-pushes ${REBUILD_REF(f.pr)} with lease to the PR's head branch, so this PR carries the rebuild. Do not open a new PR.`, ''];
+    `3. Run the repo's checks on it (desk-ticket Stage 4) and commit it on ${REBUILD_REF(f)}, staying on that branch.`,
+    `4. Push nothing, and do not touch the PR's own branch: once you have finished, the pass force-pushes ${REBUILD_REF(f)} with lease to the PR's head branch, so this PR carries the rebuild. Do not open a new PR.`, ''];
 }
 // The section of a Fable or clean-rebuild escalation try's brief (escalationStep).
 function escalationLines(f) {

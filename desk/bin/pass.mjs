@@ -420,6 +420,7 @@ import {
   heldSpell,
   hostFull,
   hostSpells,
+  landingRefusal,
   parseOperatorChecks,
   prInConflict,
   rebuildPush,
@@ -7899,25 +7900,32 @@ const foldedNow = () => {
   } catch { return null; }
 };
 // A rebuild try's worker leaves the rebuild on its own local branch (fix-tries.mjs rebuildSteps): once it
-// has finished, the pass force-pushes that branch with lease to the PR's head branch, leased on the head
-// the try was made at, then points the worktree's branch at it. A refused push leaves the PR as it was,
-// and the next read of it judges the try as one that made no progress.
+// has finished, the pass force-pushes that branch with lease to the PR's head branch, as pushParked
+// pushes, under config §3 git-push and git-force-with-lease, through shOut and holding the branch's
+// preview slot, unless landingRefusal says why not. It then moves the worktree's branch onto the rebuild
+// and deletes the rebuild branch. Anything refused leaves the PR as it was, said in the report, and the
+// next read of the PR judges the try as one that made no progress.
 function landRebuild(t) {
   const p = rebuildPush(t);
   if (!p || DRY) return;
-  const g = (args) => spawnSync('git', ['-C', p.cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  const what = `${tryLabel(t.fix)} on PR #${t.fix.pr}`;
-  if (g(['rev-parse', '--verify', '-q', p.ref]).status !== 0) {
-    report.waiting.push(`${t.key}: its ${what} left no ${p.ref.replace('refs/heads/', '')} branch in its worktree, so nothing was pushed to the PR`);
+  const f = t.fix, what = `${tryLabel(f)} on PR #${f.pr}`;
+  const git = (args) => shOut('git', ['-C', p.cwd, ...args]);
+  const tip = existsSync(p.cwd) ? shOut('git', ['-C', p.cwd, 'rev-parse', '--verify', '-q', p.ref], { fresh: true }) : { ok: false };
+  const behind = tip.ok && shOut('git', ['-C', p.cwd, 'merge-base', '--is-ancestor', tip.out.trim(), f.head], { fresh: true }).ok;
+  const why = landingRefusal(f, { perm: (k) => E.permission(k), tip: tip.ok ? tip.out.trim() : null, behind });
+  if (why) { report.waiting.push(`${t.key}: its ${what} was not pushed to the PR: ${why}`); return; }
+  const slot = previewSlot(t, t.branch);
+  if (slot.wait) { report.waiting.push(`${t.key}: its ${what} was not pushed to the PR yet: it ${slot.wait}`); return; }
+  const push = git(p.push);
+  if (!push.ok) {
+    freeSlot(slot);
+    const said = String(push.out).split('\n').pop();
+    report.waiting.push(`${t.key}: its ${what} was not pushed to the PR: ${transientPush(push.out) ? `GitHub answered 5xx (${said})` : push.unreached || unreachedPush(push.out) ? `the push reached nothing (${said})` : `the force-push with lease was refused (${said})`}`);
     return;
   }
-  const push = g(p.args);
-  if (push.status !== 0) {
-    report.waiting.push(`${t.key}: its ${what} was not pushed to the PR: the force-push with lease was refused (${String(push.stderr).trim().split('\n').pop()})`);
-    return;
-  }
-  const reset = g(p.reset);
-  out.push(`${t.key}: ${what}: the rebuild was force-pushed with lease to ${t.branch}${reset.status === 0 ? '' : `, but its worktree was not moved onto it (${String(reset.stderr).trim().split('\n').pop()})`}`);
+  keepSlot(slot, f.pr);
+  const reset = git(p.reset), drop = reset.ok ? git(p.drop) : null;
+  out.push(`${t.key}: ${what}: the rebuild was force-pushed with lease to ${t.branch}${reset.ok ? (drop.ok ? '' : `, but its rebuild branch was not deleted (${String(drop.out).split('\n').pop()})`) : `, but its worktree was not moved onto it (${String(reset.out).split('\n').pop()})`}`);
 }
 let unknownMergers = 0;
 runSteps({
