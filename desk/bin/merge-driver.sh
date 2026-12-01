@@ -1385,7 +1385,7 @@ stale_base(){ # stale_base <n> <sha> <gate json> <key>
 CONFIRM_DUE=""; CONFIRM_PR=""
 confirm_due(){ if [ -z "$CONFIRM_DUE" ] || [ "$2" -lt "$CONFIRM_DUE" ]; then CONFIRM_DUE="$2"; CONFIRM_PR="$1"; fi; }
 try_pr(){ # try_pr <n> <key> [epic|ticketless] -> 0 when it merged
-  local n="$1" key="$2" g sha ms state holds met carried="" bare nbare bare_more routines="" fb decision unresolved held settled tid text green_at out waived label grant steps="" firsts="" review_required awaiting verdict carried_from carried_range want="$BASE_BRANCH" mat="" head="" pbase=""
+  local n="$1" key="$2" g sha ms state holds met carried="" bare nbare bare_more routines="" fb decision unresolved held settled tid text green_at out waived label grant steps="" firsts="" review_required awaiting verdict carried_from carried_range want="$BASE_BRANCH" view="" mat="" head="" pbase=""
   EPIC_KEY=""; [ "${3:-}" = epic ] && EPIC_KEY="$key"
   TICKETLESS=""; if [ "${3:-}" = ticketless ]; then TICKETLESS=1; key=""; fi
   backed_off "$n" && { log "#$n backed off after a refused merge — retrying later"; return 1; }
@@ -1720,10 +1720,15 @@ EOF_RESOLVE
     # promotion, which releases what waits on the epic). A failure here never undoes the merge.
     if [ -n "$EPIC_KEY" ]; then
       # Its merge commit gates its children's production steps (needs-you.mjs gateHeld), whatever the merge method.
-      moid=$(gh pr view "$n" --repo "$REPO" --json mergeCommit 2>/dev/null | jq -r '.mergeCommit.oid // empty' 2>/dev/null)
+      view=$(gh pr view "$n" --repo "$REPO" --json mergedAt,mergeCommit 2>/dev/null)
+      moid=$(printf '%s' "$view" | jq -r '.mergeCommit.oid // empty' 2>/dev/null)
       case "$moid" in *[!0-9a-f]*|'') moid= ;; esac
       [ "${#moid}" -eq 40 ] || moid=
-      if node "$Q" set-batch "promotion.merged_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" ${moid:+"promotion.merge_commit=$moid"} >/dev/null 2>&1; then log "#$n epic PR merged: recorded on the queue"
+      # GitHub's merge time, never this clock's: a stamp later than the merge would count a child merged
+      # into the base in between as carried by it (batch-state promotionPr). Unread, nothing is recorded.
+      mat=$(printf '%s' "$view" | jq -r '.mergedAt // empty' 2>/dev/null)
+      case "$mat" in 0001-*) mat= ;; [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*) ;; *) mat= ;; esac
+      if [ -n "$mat" ] && node "$Q" set-batch "promotion.merged_at=$mat" ${moid:+"promotion.merge_commit=$moid"} >/dev/null 2>&1; then log "#$n epic PR merged: recorded on the queue"
       else log "#$n epic PR merge not recorded on the queue — the next pass reads it from GitHub"; fi
     elif [ -n "$TICKETLESS" ]; then
       log "#$n no ticket to record the merge on: the next pass finds it merged and drops its ticketless_prs record"
