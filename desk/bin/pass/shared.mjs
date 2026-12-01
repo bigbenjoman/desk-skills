@@ -391,13 +391,55 @@ const frontedStart = (t) => !!t?.fronted && placedFront({ ...t, placed: true });
 // else resumes that take every freed slot in turn starve it.
 export const FRONT_WAITS_FIRST = 2;
 export const frontFirst = (t) => frontedStart(t) && (Number(t.front_waits) || 0) >= FRONT_WAITS_FIRST;
-// The spawn loop's view of a candidate it reads with `ahead` still to read (issue-1975): whether it takes
-// a slot the way a resume or handoff does, past the person-use floor that caps a new ticket's slots and
-// past a priority hold. A fronted start at FRONT_WAITS_FIRST does while a pending resume or handoff is
-// still to read: it takes the slot that one would have, so the floor's load is no higher than without
-// it, and the resume or handoff waits a pass with its worktree kept, as the pass line promised.
-export const takesResumeSlot = (t, ahead = []) => toResume(t) || toHandoff(t)
-  || (frontFirst(t) && ahead.some((x) => x.key !== t.key && (toResume(x) || toHandoff(x))));
+// The spawn loop's bookkeeping for fronted starts promised the next free local slot (frontFirst), one per
+// loop (issue-1975). A resume or handoff takes a slot past the person-use floor that caps a new ticket's
+// (`localSlots` against the batch's `ticketSlots`); a fronted start takes one of those in its place, a
+// swap: only where the floor alone would hold it, and only while a pending resume or handoff it has not
+// already swapped with is still to read (`ahead`). The first such one the loop then reads has its
+// exemption spent and waits a pass with its worktree kept, as the pass line promised, so the floor's load
+// is never higher than without the swap.
+//   slots(t, ahead, {ticketSlots, localSlots, attempts}) -> the slots decideSpawn reads for t
+//   priorityExempt(t)  whether a priority hold may hold t: never a resume, a handoff or a fronted start
+//   verdict(t, v)      record the loop's verdict on t: a fronted start not started is passed over
+//   settle(running)    once the ticket last given a local start verdict is running (in `running`): the
+//                      lines naming each fronted start passed over before it, and they are cleared; one
+//                      that never ran (a preflight or its memory share refused) leaves them for the next
+export function frontSlotLedger() {
+  let swaps = 0;
+  let swapping = false;
+  const passed = new Map();
+  let taker = null;
+  const pendingAhead = (t, ahead) => ahead.filter((x) => x.key !== t.key && (toResume(x) || toHandoff(x))).length;
+  return {
+    slots(t, ahead, { ticketSlots, localSlots, attempts }) {
+      swapping = false;
+      if (toResume(t) || toHandoff(t)) {
+        if (swaps === 0) return ticketSlots;
+        swaps -= 1;
+        return localSlots;
+      }
+      if (frontFirst(t) && attempts >= localSlots && attempts < ticketSlots && pendingAhead(t, ahead) > swaps) {
+        swapping = true;
+        return ticketSlots;
+      }
+      return localSlots;
+    },
+    priorityExempt: (t) => toResume(t) || toHandoff(t) || frontFirst(t),
+    verdict(t, v) {
+      if (v?.type === 'start' && swapping) swaps += 1;
+      swapping = false;
+      if (frontFirst(t) && v?.type !== 'start') passed.set(t.key, { t, why: frontHeldWhy(v) });
+      if (v?.type === 'start' && v.how !== 'cloud' && v.how !== 'send') taker = t.key;
+    },
+    settle(running) {
+      if (taker == null || !running.has(taker)) { taker = null; return []; }
+      const lines = [...passed.values()].filter((p) => p.t.key !== taker).map((p) => passedOverLine(p.t, taker, p.why));
+      passed.clear();
+      taker = null;
+      return lines;
+    },
+  };
+}
 // The line a pass says when a fronted start promised the next free local slot (frontFirst) is passed
 // over and `taker` takes a local slot after it: `why` what held it (pass/spawn-loop.mjs skip's `why`).
 export const passedOverLine = (t, taker, why) =>

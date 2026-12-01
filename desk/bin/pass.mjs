@@ -751,8 +751,7 @@ import {
   failedField,
   fixTryQuote,
   fromCloudPr,
-  frontFirst,
-  frontHeldWhy,
+  frontSlotLedger,
   frontWaitsPass,
   gateListsOf,
   isSpineOf,
@@ -761,7 +760,6 @@ import {
   mergeOid,
   notOwnPr,
   ownsSpecsOf,
-  passedOverLine,
   phaseSnapshot,
   placeTicket,
   placedFront,
@@ -778,7 +776,6 @@ import {
   startsInCloud,
   startsSoon as startsSoonOf,
   subscriptionOffWrite,
-  takesResumeSlot,
   trustPinClearHolds,
   trustPinReason,
   trustPinned,
@@ -5363,9 +5360,10 @@ const triageBrief = (t) => {
 // that.
 const { workers: ticketWorkers, plan: ticketPlan, slots: ticketSlots } = ticketSlotsOf(SLOTS_SNAP, slots, { baseFixLive, baseFixOn: baseFix != null });
 // The person-use floor (PERSON_ROOM, above) caps the ticket slots too, but not a resume's or a handoff's,
-// nor a fronted start's that takes a pending one's slot ahead of it (shared.mjs takesResumeSlot).
+// nor a fronted start's that takes a pending one's slot in its place (shared.mjs frontSlotLedger).
 const localSlots = Math.min(ticketSlots, PERSON_ROOM);
-const slotsFor = (t, ahead) => (takesResumeSlot(t, ahead) ? ticketSlots : localSlots);
+const FRONT_SLOTS = frontSlotLedger();
+const slotsFor = (t, ahead) => FRONT_SLOTS.slots(t, ahead, { ticketSlots, localSlots, attempts });
 let attempts = 0;
 // Ports held by running workers in every other batch's queue, this repo's other batches included. Two
 // batches' worker blocks can meet, and a worker's port is unbound until it starts a server, so probing
@@ -6971,9 +6969,6 @@ const handoffMemHeld = new Map();
 // may still start is the entries not reached yet, deferred retries included, so a deferred ticket still
 // holds a lower one behind it.
 const startedNow = new Set();
-// The fronted starts promised the next free local slot (frontFirst) that the loop read and did not start,
-// with what held them: the first ticket to take a local slot after one names it (issue-1975).
-const frontPassed = new Map();
 // The tickets this loop held behind a higher priority, { key: the higher key }: the metrics line
 // records them under `priority` (pass-metrics.mjs heldBy), and desk-q names the higher key from it.
 const priorityHeld = {};
@@ -7008,7 +7003,7 @@ for (const x of Object.values(fresh.tickets)) if (x.priority_holds) setHolds(x, 
 // the loop), so time spent out of the loop never counts toward a hold's limit.
 const weighed = new Set();
 const priorityHeldBy = (t, ahead) => {
-  if (PRIORITY.mode === 'off' || !unstarted(t) || toResume(t) || toHandoff(t) || frontFirst(t) || stallReleased(t.key)) return null;
+  if (PRIORITY.mode === 'off' || !unstarted(t) || FRONT_SLOTS.priorityExempt(t) || stallReleased(t.key)) return null;
   const mine = firstFor[t.key];
   const waiting = Object.values(fresh.tickets).filter((x) => unstarted(x) && !startedNow.has(x.key) && !(mine && heldBehind(x, mine))).map((x) => x.key);
   // The slot it would take, as decideSpawn places it: a cloud-able ticket with the cloud full may still
@@ -7024,6 +7019,8 @@ const priorityHeldBy = (t, ahead) => {
   return hold;
 };
 for (const step of deferringOrder(spawnable, (x) => x.key)) {
+  // A fronted start passed over is named once the ticket that took a local slot after it runs.
+  report.waits.push(...FRONT_SLOTS.settle(runningKeys));
   const t = step.item;
   const pHold = priorityHeldBy(t, step.ahead);
   if (pHold?.defer && step.defer()) continue;
@@ -7045,11 +7042,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     report,
   }).slice(-1);
   if (verdict?.type === 'skip' && verdict.stop) break;
-  if (frontFirst(t) && verdict?.type !== 'start') frontPassed.set(t.key, { t, why: frontHeldWhy(verdict) });
-  if (verdict?.type === 'start' && verdict.how !== 'cloud' && verdict.how !== 'send') {
-    for (const [k, p] of frontPassed) if (k !== t.key) report.waits.push(passedOverLine(p.t, t.key, p.why));
-    frontPassed.clear();
-  }
+  FRONT_SLOTS.verdict(t, verdict);
   // Its slots full: a later ticket that starts in a cloud session may still start, on its own limit.
   if (verdict?.type === 'skip' && verdict.full) {
     // A deferred retry comes after every ticket in spawnable: none is left behind it.
@@ -7214,6 +7207,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (reviewOnlyTry(t)) reviewKeys.add(t.key);
   actedOn(t);
 }
+report.waits.push(...FRONT_SLOTS.settle(runningKeys));
 for (const x of Object.values(fresh.tickets)) if (x.priority_holds && !weighed.has(x.key)) setHolds(x, releasedHolds(x.priority_holds));
 // The pending handoffs the loop left for want of a slot, by key, each with what holds the slots: the
 // batch's own workers, and where they leave some of its number free, the cap that bound the pass's

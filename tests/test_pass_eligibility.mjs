@@ -4,10 +4,9 @@ import { runPhase, runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { PACE_HELD, decideEligibility, decideSlots, ticketSlotsOf, toResume, toHandoff } from '../desk/bin/pass/eligibility.mjs';
 import {
   frontHeldWhy,
+  frontSlotLedger,
   frontWaitsAfter,
   frontWaitsPass,
-  passedOverLine,
-  takesResumeSlot,
   usageHeldText,
 } from '../desk/bin/pass/shared.mjs';
 import { decideSpawn } from '../desk/bin/pass/spawn-loop.mjs';
@@ -372,52 +371,63 @@ const linesOf = (p, key) => p.lines.filter((l) => l.startsWith(`${key}: `));
 }
 
 // ---- issue-1975: a fronted start promised the next free local slot takes it ----
-// The eligibility order, then the spawn loop over it as pass.mjs runs it: each candidate's slots are a
-// resume's (ticketSlots) where takesResumeSlot says so, else a new ticket's (localSlots, which the
-// person-use floor caps), and a fronted start promised the slot that the loop passes over is named by
-// the first ticket to take a local slot after it. `reads` answers decideSpawn's reads per ticket.
-function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, reads = {} } = {}) {
+// The eligibility order, then the spawn loop over it as pass.mjs runs it, with the same ledger
+// (frontSlotLedger): settle before each candidate and after the last, its slots from the ledger, the real
+// decideSpawn, then the verdict recorded. A start runs (joins `running`) unless `refused` names it, as a
+// preflight or memory share refusal leaves it. `reads` answers decideSpawn's reads per ticket.
+function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, reads = {}, refused = [] } = {}) {
   const order = eligibility(snap(tickets)).spawnable;
-  let attempts = 0;
+  const ledger = frontSlotLedger();
+  const running = new Set();
   const started = [];
   const lines = [];
-  const passed = new Map();
+  let attempts = 0;
   const base = { 'file-budget': false, 'fix-try-stale': false, shipped: null, fresh: false, busy: null, 'lock-queue': false,
     'claim-upload': { ok: true, up: null }, 'read-repos': [], login: { login: { name: 'a' }, vars: {}, line: '' },
     setup: { wt: '/wt', kept: true, renamed: '', ok: true, exitOk: true, out: '', retried: '' } };
   order.forEach((tk, i) => {
+    lines.push(...ledger.settle(running));
     const ahead = order.slice(i + 1);
-    const s = { t: tk, at: 'now', dry: true, stop: false, attempts, slots: takesResumeSlot(tk, ahead) ? ticketSlots : localSlots,
-      cloudAttempts: 0, cloudSlots: 0, rerun: false, resume: toResume(tk), handoff: toHandoff(tk), dbDown: false, dbUp: true, fetchLimit: '60' };
+    const s = { t: tk, at: 'now', dry: true, stop: false, attempts, slots: ledger.slots(tk, ahead, { ticketSlots, localSlots, attempts }),
+      cloudAttempts: 0, cloudSlots: 0, rerun: false, resume: toResume(tk), handoff: toHandoff(tk), dbDown: false, dbUp: true, fetchLimit: '60',
+      ...(tk.cloudFix ? { cloudFix: tk.cloudFix } : {}) };
     const answer = { ...base, ...(reads[tk.key] ?? {}) };
     const handlers = Object.fromEntries([...Object.keys(answer), 'set', 'report', 'busy-held', 'lock-queue-held', 'place', 'take-cloud-slot', 'skip', 'start', 'park']
       .map((type) => [type, () => answer[type]]));
     handlers['take-slot'] = () => { attempts += 1; };
     const v = runSteps({ name: 'spawn loop', snapshot: () => s, decide: decideSpawn, handlers, report: { failed: [] } }).at(-1);
-    if (tk.fronted && tk.front_waits >= 2 && v.type !== 'start') passed.set(tk.key, { t: tk, why: frontHeldWhy(v) });
-    if (v.type === 'start') {
-      started.push(tk.key);
-      for (const [k, p] of passed) lines.push(passedOverLine(p.t, tk.key, p.why));
-      passed.clear();
-    }
+    ledger.verdict(tk, v);
+    if (v.type === 'start' && !refused.includes(tk.key)) { started.push(tk.key); running.add(tk.key); }
   });
+  lines.push(...ledger.settle(running));
   return { started, lines };
 }
 {
-  const ticketsOf = () => byKey(triaged('H', { handoff: 'pending' }), triaged('F', { fronted: true, front_waits: 2 }));
-  const plain = spawnPass(ticketsOf());
-  t('issue-1975 AC3 held 2 passes, a pending handoff and one free slot: the fronted start spawns, the handoff waits', j(plain), j({ started: ['F'], lines: [] }));
+  const F = (key = 'F', more = {}) => triaged(key, { fronted: true, front_waits: 2, ...more });
+  const ticketsOf = () => byKey(triaged('H', { handoff: 'pending' }), F());
+  t('issue-1975 AC3 held 2 passes, a pending handoff and one free slot: the fronted start spawns, the handoff waits', j(spawnPass(ticketsOf())), j({ started: ['F'], lines: [] }));
   // The person-use floor leaves new tickets no slot but a resume's or handoff's: the fronted start takes
-  // the one the handoff would have, so the load is the same, and the handoff waits a pass.
-  const floor = spawnPass(ticketsOf(), { ticketSlots: 1, localSlots: 0 });
-  t('issue-1975 AC1 under the person-use floor the fronted start still takes the handoff\'s slot', j(floor), j({ started: ['F'], lines: [] }));
-  t('issue-1975 AC1 with no pending resume or handoff behind it the floor still caps a fronted start', takesResumeSlot(triaged('F', { fronted: true, front_waits: 2 }), []), false);
-  t('issue-1975 AC1 below the threshold the floor caps it as any new ticket', takesResumeSlot(triaged('F', { fronted: true, front_waits: 1 }), [triaged('H', { handoff: 'pending' })]), false);
+  // the handoff's in its place, so the load is the same and the handoff waits a pass.
+  t('issue-1975 AC1 under the person-use floor the fronted start takes the handoff\'s slot', j(spawnPass(ticketsOf(), { ticketSlots: 1, localSlots: 0 })), j({ started: ['F'], lines: [] }));
+  t('issue-1975 AC1 a swap, not a bypass: with room for 2 past the floor, still only one of them starts', j(spawnPass(ticketsOf(), { ticketSlots: 2, localSlots: 0 }).started), j(['F']));
+  t('issue-1975 AC1 two fronted starts cannot both swap with one handoff', j(spawnPass(byKey(triaged('H', { handoff: 'pending' }), F('F1'), F('F2')), { ticketSlots: 3, localSlots: 0 }).started), j(['F1']));
+  t('issue-1975 AC1 with no pending resume or handoff behind it the floor still caps a fronted start', j(spawnPass(byKey(F()), { ticketSlots: 1, localSlots: 0 }).started), j([]));
+  t('issue-1975 AC1 below the threshold the floor caps it as any new ticket, and the handoff goes first',
+    j(spawnPass(byKey(triaged('H', { handoff: 'pending' }), F('F', { front_waits: 1 })), { ticketSlots: 1, localSlots: 0 }).started), j(['H']));
+  t('issue-1975 AC1 off the floor a pending handoff behind it still starts on a second slot', j(spawnPass(ticketsOf(), { ticketSlots: 2 }).started), j(['F', 'H']));
+  const L = frontSlotLedger();
+  t('issue-1975 AC1 a priority hold holds no fronted start promised the slot, as it holds no resume or handoff',
+    j([L.priorityExempt(F()), L.priorityExempt(triaged('H', { handoff: 'pending' })), L.priorityExempt(F('G', { front_waits: 1 }))]), j([true, true, false]));
   const busy = spawnPass(ticketsOf(), { reads: { F: { busy: 'its last worker is still pushing' } } });
   t('issue-1975 AC2 when its worktree rules it out the handoff takes the slot, and the line says why it was passed over', j(busy),
     j({ started: ['H'], lines: ['F: passed over for a free local slot after 2 passes held at the front of the spawn order (its worktree is in use (its last worker is still pushing)); H took it'] }));
-  const budget = spawnPass(ticketsOf(), { reads: { F: { 'file-budget': true } } });
-  t('issue-1975 AC2 a collision names the per-file budget', budget.lines[0], 'F: passed over for a free local slot after 2 passes held at the front of the spawn order (a file it names is at its per-file budget); H took it');
+  t('issue-1975 AC2 a collision names the per-file budget', spawnPass(ticketsOf(), { reads: { F: { 'file-budget': true } } }).lines[0],
+    'F: passed over for a free local slot after 2 passes held at the front of the spawn order (a file it names is at its per-file budget); H took it');
+  t('issue-1975 AC2 a taker that never ran is not named, and nothing else took the slot', j(spawnPass(ticketsOf(), { reads: { F: { busy: 'x' } }, refused: ['H'] })), j({ started: [], lines: [] }));
+  const later = spawnPass(byKey(F(), triaged('H', { handoff: 'pending' }), triaged('R', { resume: 'pending' })), { ticketSlots: 2, reads: { F: { busy: 'x' } }, refused: ['H'] });
+  t('issue-1975 AC2 the line names the ticket that did run', j(later.lines), j(['F: passed over for a free local slot after 2 passes held at the front of the spawn order (its worktree is in use (x)); R took it']));
+  t('issue-1975 AC2 a fix try sent to its cloud session takes no local slot, so it is named as no taker',
+    j(spawnPass(byKey(F(), triaged('S', { cloudFix: 'send' })), { reads: { F: { busy: 'x' } } })), j({ started: ['S'], lines: [] }));
   t('issue-1975 AC2 a park is named as one', frontHeldWhy({ type: 'park', key: 'F', line: 'x' }), 'it was parked');
 }
 
