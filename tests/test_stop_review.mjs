@@ -1,11 +1,9 @@
 // suite: stop review (weekly stop-class comparison on the digest, and the merge log backfill)
-// layer: L2
+// layer: L1
 // covers: desk/bin/stop-review.mjs desk/bin/digest.mjs
 // readStopRows and compare count a batch's stop rows by class over a week against the week before;
 // the check-in digest's first page of each week carries it; backfill writes a merge log line for a
 // merged PR the log has no line for, as hand or other, and never a second one. Scratch directory only.
-// A clock change sits inside the windows, so they are set in a zone that has one, before any date is made.
-process.env.TZ = 'Europe/London';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +11,10 @@ import { backfill, backfillBy, classCounts, compare, parseSince, readStopRows, r
 import { checkin, DEFAULT_TIMES } from '../desk/bin/digest.mjs';
 import { readLog, record } from '../desk/bin/merge-log.mjs';
 import { scratch } from './scratch.mjs';
+
+// A clock change sits inside the windows, so they are set in a zone that has one, before any date is made.
+// (Imports are hoisted, so this line runs after them wherever it sits; none of them makes a date at load.)
+process.env.TZ = 'Europe/London';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : `: ${JSON.stringify(got)} (want ${JSON.stringify(want)})`}`); };

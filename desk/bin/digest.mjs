@@ -36,7 +36,10 @@ import {
   sessionClaim,
   settlesByScript,
 } from './batch-state.mjs';
-import { archivedBatches, namedBatches } from './batches.mjs';
+import {
+  archivedBatches,
+  namedBatches,
+} from './batches.mjs';
 import { takeBorrowLock } from './borrow.mjs';
 import {
   clearsWhenMaxMs,
@@ -133,7 +136,10 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { userInfo } from 'node:os';
-import { dirname, join } from 'node:path';
+import {
+  dirname,
+  join,
+} from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const DEFAULT_TIMES = ['08:00', '17:00'];
