@@ -100,8 +100,11 @@ function Body({ c, get, routes, reload, desk, Events }) {
   }, []);
   const [palette, setPalette] = useState(false);
   const recent = useRecent(path);
-  const read = useKeptReads(get);
   const down = c.view === 'unreachable';
+  // Each outage's end hands the screens a new `read`, so a page drawn from kept reads reads live again.
+  const [outages, setOutages] = useState(0);
+  useEffect(() => (down ? () => setOutages((n) => n + 1) : undefined), [down]);
+  const read = useKeptReads(get, outages);
   const { browsing, open, reach, server } = useServerDown(c, down, routes, path, go);
   opener.current = open;
   const card = systemView(c, get);
@@ -129,24 +132,26 @@ function Body({ c, get, routes, reload, desk, Events }) {
 // move between the screens it loaded while the server answered. Opening one swaps the card for that
 // screen drawn from the copy kept (the snapshot, and its own reads: useKeptReads), with the card's
 // state as a banner over it; a page never loaded has nothing kept, so it stays shut until the server is
-// back. Pages are told apart by path, so one ticket's page opening says nothing of another's. Each
-// outage starts on the card.
+// back. Pages are told apart by path, so one ticket's page opening says nothing of another's; a
+// screen's own path (its sidebar item) opens the last of its pages the window loaded. Each outage
+// starts on the card.
 //   browsing  a kept screen shows in place of the card
 //   open      go, refusing a page not loaded while the server is down
-//   reach     whether the page at `path` was loaded, while down (null while the server answers)
+//   reach     whether the page at `path` can open, while down (null while the server answers)
 //   server    the server-down banner over a kept screen, or null
 function useServerDown(c, down, routes, path, go) {
   const loaded = useRef(new Set());
+  const last = useRef(new Map());
   const [browsing, setBrowsing] = useState(false);
   useEffect(() => { if (!down) setBrowsing(false); }, [down]);
-  if (!down && c.view === 'app' && screenAt(path, routes)) loaded.current.add(path);
-  const reach = down ? (to) => loaded.current.has(to) : null;
+  const shown = screenAt(path, routes);
+  if (!down && c.view === 'app' && shown) { loaded.current.add(path); last.current.set(shown.path, path); }
+  const reach = down ? (to) => loaded.current.has(to) || last.current.has(to) : null;
   const open = (to) => {
-    if (down) {
-      if (screenAt(to, routes) && !reach(to)) return;
-      setBrowsing(true);
-    }
-    go(to);
+    if (!down) return go(to);
+    if (screenAt(to, routes) && !reach(to)) return undefined;
+    setBrowsing(true);
+    return go(loaded.current.has(to) ? to : last.current.get(to) ?? to);
   };
   const copy = copyFrom(c.snapshot);
   const server = down && browsing ? {
@@ -159,7 +164,7 @@ function useServerDown(c, down, routes, path, go) {
 // The last answer to each read a screen made while the server answered, so a page opened again while it
 // is down draws what it last read rather than a failed read. Only a read the server cannot be reached
 // for falls back to it; any answer the server gives is passed through, as the service worker does.
-function useKeptReads(get) {
+function useKeptReads(get, outages) {
   const kept = useRef(new Map());
   return useCallback(async (url, opts) => {
     const isRead = !opts?.method || opts.method === 'GET';
@@ -173,7 +178,7 @@ function useKeptReads(get) {
     }
     if (isRead && r.status === 200) kept.current.set(url, { body: await r.clone().text(), type: r.headers.get('Content-Type') ?? 'application/json' });
     return r;
-  }, [get]);
+  }, [get, outages]);
 }
 
 // `deps` stands in for fetch, EventSource, Cache Storage and the countdown's second (useConnection),

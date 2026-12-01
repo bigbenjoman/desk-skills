@@ -309,7 +309,8 @@ describe('DS-1009 the frame around the server-down card', () => {
 
   it('AC1 a page that reads the server opens again with what it last read, and a link to a page never loaded stays shut', async () => {
     const s = stubServer();
-    const get = async (url, opts) => (url === '/api/health' && s.mode !== 'down' ? json({ says: 'all well' }) : s.get(url, opts));
+    let says = 'all well';
+    const get = async (url, opts) => (url === '/api/health' && s.mode !== 'down' ? json({ says }) : s.get(url, opts));
     let link = null;
     const desk = { onDeepLink: (fn) => { link = fn; } };
     render(<App deps={{ ...s.deps, get, desk, routes: { ...PAGES, health: Reads } }} />);
@@ -327,5 +328,27 @@ describe('DS-1009 the frame around the server-down card', () => {
     act(() => link('/workers'));
     expect(screen.queryByText(/^Workers page/)).toBeNull();
     expect(screen.getByText('Health says all well')).toBeTruthy();
+
+    // Back up: the page reads live again, not the copy it was drawn from.
+    says = 'back';
+    s.mode = 'up';
+    fireEvent.click(screen.getByRole('button', { name: 'Try now' }));
+    expect(await screen.findByText('Health says back')).toBeTruthy();
+  });
+
+  it('AC1 a screen loaded only at one of its pages opens at that page from its sidebar item', async () => {
+    const s = stubServer();
+    let link = null;
+    render(<App deps={{ ...s.deps, desk: { onDeepLink: (fn) => { link = fn; } }, routes: PAGES }} />);
+    await screen.findByText('As of 10:06');
+    act(() => link('/workers/w1'));
+    expect(await screen.findByText('Workers page as of the copy')).toBeTruthy();
+
+    s.stop();
+    await screen.findByText(CARD);
+    expect(item('Workers').disabled).toBe(false);
+    fireEvent.click(item('Workers'));
+    expect(await screen.findByText('Workers page as of the copy')).toBeTruthy();
+    expect(item('Workers').getAttribute('aria-current')).toBe('page');
   });
 });
