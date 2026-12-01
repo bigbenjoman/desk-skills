@@ -877,6 +877,8 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'worker-memory|3b|Worker memory weight (GB)', // issue-1523
     'queue-priority|3b|Queue order: priority', // #1624
     'priority-hold-max-h|3b|Queue order: priority hold limit (hours)', // DS-1180
+    'sweep-files|3b|Sweep: files in scope', // DS-1193
+    'sweep-wait-max-h|3b|Sweep: wait limit (hours)', // DS-1193
     'placed-order|3b|Queue order: placed tickets', // #1625
     'move-threshold|3b|Queue order: move threshold', // #1625
     'clears-when-max-hours|3b|Show a park a pass checks after (hours)',
