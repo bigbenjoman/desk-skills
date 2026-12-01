@@ -565,6 +565,19 @@ tl_queue b836c ''
 out=$(tick); backdate 600
 out=$(DESK_IDLE_RECHECK_MS=300000 tick)
 check "DS-836 the same settled batch with no PR recorded runs no pass on the interval" '[ "$(count "$T/pass.calls")" = 1 ]'
+
+# ---- DS-1121: a batch idle on its tickets still starts the merge driver for a fenced PR no ticket owns
+n=$(started); tl_queue b1121 '"ticketless_prs":[{"pr":11,"title":"t","branch":"fix/y","since":null}],'
+out=$(tick); waitlines "$T/driver.calls" "$(started)"
+check "DS-1121 AC1 an idle batch recording a fenced PR no ticket owns starts the merge driver for it" '[ "$(started)" = $((n + 1)) ] && grep -q "is idle: a merge driver only for #11, which no ticket owns" "$LOG"'
+n=$(started); tl_queue b1121b '"ticketless_prs":[{"pr":12,"title":"t","branch":"fix/z","since":null,"fence":false}],'
+out=$(tick)
+check "DS-1121 AC2 one with no desk fence starts none" '[ "$(started)" = "$n" ]'
+config yes ask; n=$(started); tl_queue b1121c '"ticketless_prs":[{"pr":13,"title":"t","branch":"fix/w","since":null}],'
+sed -i.bak 's/"approved":{}/"approved":{"merge":true}/' "$DESK_QUEUE"
+out=$(tick)
+check "DS-1121 nor one desk may merge only by the batch's Stage 3 approval" '[ "$(started)" = "$n" ]'
+config yes yes
 queue true '{}' "$DONE" b836b
 
 # ---- DS-783 AC2: an idle batch whose blind audit has exited runs a pass, which records it -----------
