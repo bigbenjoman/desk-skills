@@ -288,6 +288,7 @@ import {
 import * as MS from './merge-stages.mjs';
 import { andList } from './needs-you-contract.mjs';
 import {
+  TEXT_ACTIONS,
   followCheckText,
   itemKey,
   leaseTrialCount,
@@ -5460,11 +5461,10 @@ function apply(repos, v) {
 // requeued and logged exactly as the skill's is, by the person.
 
 export const NEEDS_YOU_MJS = join(dirname(fileURLToPath(import.meta.url)), 'needs-you.mjs');
-// The actions recorded with the person's text; promote's text is optional.
-const TEXT_VERBS = ['answer', 'resume', 'reject', 'override', 'move', 'promote'];
+// The actions recorded with the person's text, as record takes them (TEXT_ACTIONS).
 export const verbOf = (action) => action.split(' ')[0];
-export const takesText = (action) => TEXT_VERBS.includes(verbOf(action));
-export const needsText = (action) => takesText(action) && verbOf(action) !== 'promote';
+export const takesText = (action) => Object.hasOwn(TEXT_ACTIONS, verbOf(action));
+export const needsText = (action) => TEXT_ACTIONS[verbOf(action)] === 'needs';
 // An open question (a park, triage questions, an epic's drafted plan) is answered in free text: as a
 // resume where the item offers one, so its ticket is requeued with the answer, else as an answer.
 const QUESTION_KINDS = ['parked', 'triage', 'plan'];
@@ -5474,9 +5474,12 @@ export function freeTextAction(item) {
 }
 // A needs-you.mjs child's environment: an answer from desk-q is the person's, never a default's take.
 export const needsYouEnv = (env = process.env) => { const e = { ...env }; delete e[ASK_BY_ENV]; return e; };
-// The item list --json names `key` by (its key or its ticket), preferring one in batch `word`, or null.
+// The item list --json names `key` by, preferring one in batch `word`, or null. Its own key wins over
+// an item only naming it as its ticket (a proposal:<KEY> beside the ticket's park).
 export function itemFor(list, key, word = null) {
-  const hits = (list?.items ?? []).filter((i) => i.key === key || i.ticket === key);
+  const items = list?.items ?? [];
+  const own = items.filter((i) => i.key === key);
+  const hits = own.length ? own : items.filter((i) => i.ticket === key);
   return hits.find((i) => i.batch === word) ?? hits[0] ?? null;
 }
 // The action `pick` names on `item`: its number as listed, its whole name, or a name only one action starts with.

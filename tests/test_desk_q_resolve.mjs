@@ -204,6 +204,37 @@ const records = (calls) => calls.filter((c) => c[0] === 'record');
   s.ui.finish(0);
 }
 
+// A choice ask's options are its numbered answers: a digit records the answer it names.
+{
+  const choice = item('ask:1', 'ask', [act('green', true), act('blue'), act('done'), act('not-now')], 'which colour?');
+  const s = screen({ kind: 'repo', slug }, { list: { v: 1, items: [choice] } });
+  await s.type('1');
+  for (let i = 0; i < 4 && !s.frame().some((l) => l.startsWith('›') && l.includes('ask:1')); i++) await s.type(DOWN);
+  await s.type('n');
+  t('a choice ask\'s strip numbers its answers', s.last(), 'ask:1: 1 green (recommended) · 2 blue · 3 done · 4 not-now  esc cancel');
+  await s.type('2');
+  t('a digit records the answer it numbers', records(s.calls), [['record', 'res', 'ask:1', 'blue']]);
+  s.ui.finish(0);
+}
+{
+  const choice = item('ask:2', 'ask', [act('green', true), act('blue'), act('done'), act('not-now')], 'which colour?');
+  const s = screen({ kind: 'repo', slug }, { list: { v: 1, items: [choice] } });
+  await s.type(':', ...'resolve res ask:2 2', ENTER);
+  t('a choice ask\'s numbered answer is recorded by its name', records(s.calls), [['record', 'res', 'ask:2', 'blue']]);
+  s.ui.finish(0);
+}
+
+// A ticket's own item wins over a proposal:<KEY> naming it as its ticket, even listed first.
+{
+  const proposal = { ...item('proposal:R-1', 'proposal', [act('promote', true), act('reject'), act('not-now')]), ticket: 'R-1' };
+  const s = screen(ticket('R-1'), { list: { v: 1, items: [proposal, ...LIST.items] } });
+  await s.type('n');
+  t('n on a ticket with a proposal opens its own question', s.last(), 'answer: _  enter record · tab options · esc cancel');
+  await s.type(...'use B', ENTER);
+  t('and records on the ticket, not the proposal', records(s.calls), [['record', 'res', 'R-1', 'resume', 'use B']]);
+  s.ui.finish(0);
+}
+
 // What record said is shown whole: a refusal, and a live session's message.
 {
   const s = screen(ticket('R-1'), { reply: () => ({ code: 11, out: 'res R-1: drop refused: its worktree holds unpushed work\n', err: '' }) });
@@ -312,6 +343,18 @@ t('needs-you.mjs runs without DESK_ASK_BY', 'DESK_ASK_BY' in Q.needsYouEnv({ DES
     .filter((e) => e.type === 'ask_answered' && e.key === 'R-4');
   t('AC4 the ledger logs the answer as the person\'s', answered.map((e) => [e.data.ask, e.data.by]), [[`R-4:${since}`, 'person']]);
   if (!answered.length) console.log(said);
+
+  // A choice ask answered by its number through the real record is the person's choice.
+  const asks = JSON.parse(readFileSync(join(state, 'asks.json'), 'utf8'));
+  asks.asks.push({ id: asks.next, text: 'which colour?', options: ['blue', 'green'], recommended: 'green', at: iso(NOW - HOUR) });
+  asks.next += 1;
+  writeFileSync(join(state, 'asks.json'), JSON.stringify(asks));
+  const id = asks.next - 1;
+  process.env.DESK_ASK_BY = 'default';
+  try { said = Q.run(['resolve', 'res', `ask:${id}`, '2']); } catch (e) { said = e.message; }
+  delete process.env.DESK_ASK_BY;
+  const chose = JSON.parse(readFileSync(join(state, 'asks.json'), 'utf8')).answered?.find((a) => a.id === id);
+  if (!t('AC4 a choice ask\'s numbered answer is recorded as the person\'s choice', [chose?.chose, chose?.by], ['blue', 'person'])) console.log(said);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nall passed');
