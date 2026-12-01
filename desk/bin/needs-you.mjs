@@ -1157,6 +1157,12 @@ function unsetItem(g) {
 // write. Approve queues the proposed row for the next interactive /desk-setup permissions; done arms each
 // park to clear once the row reads `yes`, so the next pass requeues them.
 const GAP_MIN = 2;
+// The row a park groups under, or null: a live outage, or a park on design links, is listed on its own,
+// and done must find the same parks the list grouped.
+const gapOf = (question, setting) => {
+  const q = question ?? '';
+  return PRODUCTION_BROKEN.test(q) || designParkUrls(q)?.length ? null : gapRow(q, setting);
+};
 function gapItem(g) {
   const keys = g.parked.map((p) => p.t.key);
   const n = keys.length;
@@ -2724,7 +2730,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
         unread.get(r.slug).parked.push({ r, t: x.t, since, urls });
         continue;
       }
-      const gap = item.kind === 'parked' && !PRODUCTION_BROKEN.test(x.t.park?.question ?? '') ? gapRow(x.t.park?.question, (k) => settingIn(r.slug, k)) : null;
+      const gap = item.kind === 'parked' ? gapOf(x.t.park?.question, (k) => settingIn(r.slug, k)) : null;
       if (gap) {
         const id = `${r.slug}\t${gap}`;
         if (!gaps.has(id)) gaps.set(id, { r: standingOf(repos, r), row: gap, setting: settingIn(r.slug, gap), parked: [] });
@@ -3351,7 +3357,7 @@ function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = R
     const r = standingOf(repos, c.named);
     const asGrouped = (k) => (k === row ? 'no' : repoPermission(r.slug, k));
     const parked = repos.filter((b) => b.slug === c.named.slug && !b.error && b.q)
-      .flatMap((b) => needsRows(b).filter((x) => x.t.state === 'parked' && (x.t.park?.clears_when?.kind ?? 'none') === 'none' && gapRow(x.t.park?.question, asGrouped) === row).map((x) => ({ r: b, t: x.t })));
+      .flatMap((b) => needsRows(b).filter((x) => x.t.state === 'parked' && (x.t.park?.clears_when?.kind ?? 'none') === 'none' && gapOf(x.t.park?.question, asGrouped) === row).map((x) => ({ r: b, t: x.t })));
     if (parked.length >= GAP_MIN) {
       i = { r, t: { key: ticket }, ...gapItem({ r, row, setting: repoPermission(r.slug, row), parked }) };
       i.putOffKey = putOffKey(i.r, i.t, i);
