@@ -230,16 +230,20 @@ export const landedOn = (key, base, via = base) => blockerTruth(key, base, via).
 // What git says of ticket `key`'s code on `base`, as landedOn reads it: { landed, onBase, open }.
 // `landed` is landedOn's answer. `onBase` is whether a PR naming it has its code on origin/<base> by
 // git alone, whatever Jira says: merged into `base`, its merge commit on origin/<base> or held there
-// (merging it into origin/<base> changes nothing: a squash or cherry-pick of it), or promoted as landedOn
-// promotes it; false when none is, null when GitHub cannot be read. `open` is the numbers of its open PRs.
+// (merging it into origin/<base> changes nothing: a squash or cherry-pick of it), promoted as landedOn
+// promotes it, or, whatever its state, its head on origin/<base> (a feature base that merged the PR's
+// branch before the PR merged into main, or without it); false when none is, null when GitHub cannot be
+// read. `open` is the numbers of its open PRs whose head origin/<base> does not already hold: one whose
+// head it holds has nothing left to bring there.
 export function blockerTruth(key, base, via = base) {
   const unread = { landed: null, onBase: null, open: [] };
   let repo, root;
   try { repo = E.ghRepo(); root = E.repoRoot(); } catch { return unread; }
-  const mine = prsNamingKey(repo, 'all', key, 'state,baseRefName,mergeCommit,mergedAt');
+  const mine = prsNamingKey(repo, 'all', key, 'state,baseRefName,headRefOid,mergeCommit,mergedAt');
   if (!mine) return unread;
-  const open = mine.filter((p) => p.state === 'OPEN').map((p) => p.number);
-  const onBase = mergedOn(repo, root, mine.filter((p) => p.state === 'MERGED'), base, via);
+  const headOn = (p) => !!p.headRefOid && spawnSync('git', ['-C', root, 'merge-base', '--is-ancestor', p.headRefOid, `origin/${base}`], { stdio: 'ignore' }).status === 0;
+  const open = mine.filter((p) => p.state === 'OPEN' && !headOn(p)).map((p) => p.number);
+  const onBase = mine.some(headOn) || mergedOn(repo, root, mine.filter((p) => p.state === 'MERGED'), base, via);
   const landed = onBase === false ? !mine.some((p) => p.state === 'OPEN' || p.state === 'MERGED') : onBase;
   return { landed, onBase, open };
 }

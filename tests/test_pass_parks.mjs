@@ -317,6 +317,14 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
   const fresh = drive(decideOutsideHolds, { ...s, tickets: byKey(readAt(60_000)), triage: { A: { blockers: [rec.blockers[0]] } } }, { ...gh, 'other-repo': (a) => a.key === 'X-1' });
   t('a blocker that needs no GitHub read still lifts within the interval', lines(fresh, 'epic-line')[0], 'outside hold: A: X-1 Done in Jira, in another repo; X-2 no longer linked as a blocker; RELEASED');
   t('and the release clears when they were read', sets(fresh).includes('outside_read=null'), true);
+  // #1942: a ticket moved into a feature batch, held outside on blockers not Done in Jira whose code is on
+  // that batch's base only (git's onBase, its PRs' heads there), is released at the next pass, read
+  // against that base, not main.
+  const moved = held('SV-4225', 'SV-4222|SV-4327', { held_outside: 'SV-4222|SV-4327', moved_from: { batch: null, base: 'main' } });
+  const feat = { ...s, tickets: byKey(moved), defaultBranch: 'feat/SV-4221-pause', triage: { 'SV-4225': { blockers: [{ key: 'SV-4222', category: 'indeterminate' }, { key: 'SV-4327', category: 'new' }] } } };
+  const featAs = drive(decideOutsideHolds, feat, { landed: L(true) });
+  t('#1942 AC1 blockers on the feature base only release a ticket moved into its batch', j(sets(featAs)), j(['state=triaged', 'park=null', 'held_by=null', 'held_outside=null', 'outside_read=null']));
+  t('#1942 AC1 and the line names that base', lines(featAs, 'epic-line')[0], 'outside hold: SV-4225: SV-4222, SV-4327 merged and on feat/SV-4221-pause, though not Done in Jira; RELEASED');
 }
 
 // DS-811: a DS-705-shaped hold. The blocker is Done, and its PR merged into a feature base that has no
