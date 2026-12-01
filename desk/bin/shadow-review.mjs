@@ -27,7 +27,7 @@
 // not. A PR that merges with its missed P0/P1 not held is logged as a missed hold (outcome `missed`).
 // A PR that merged before its review was logged is still reviewed: a missed hold's P0s and P1s are
 // filed as a follow-up issue linked to the merged PR (runShadows' followUp; the pass files it only
-// where §3 gh-issue-create is `yes`, else puts it to the person), retried each pass until filed. The pass lists a held PR as held, never as READY TO MERGE (heldLabel).
+// where §3 gh-issue-create is `yes`, else puts it to the person once), retried each pass until done. The pass lists a held PR as held, never as READY TO MERGE (heldLabel).
 // Once SHADOW_LIMIT PRs are logged the pass prints the summary once: what the local review found that
 // the cloud one missed, by severity, and any missed hold (summaryLines).
 //
@@ -283,8 +283,9 @@ function giveUp(i, why) {
 //   readLedger() -> the trial's record (trialFromLedger), or null with no ledger (the file stands in)
 //   cleanup(item)                          room() -> why no worker may start now, or null
 //   outFile(item) -> where the worker writes its body
-//   followUp(item, findings, head) -> { ok, url?, why? }: files a missed hold's P0s and P1s as an issue
-//     linked to the PR merged at `head` (followUpIssue); null files none
+//   followUp(item, findings, head) -> { ok, url?, put?, why? }: files a missed hold's P0s and P1s as an
+//     issue linked to the PR merged at `head` (followUpIssue), or puts it to the person once (`put`);
+//     null files none
 //   -> { logged: [item], held: [item], started: [item], failed: [text], summary: [line] | null, line }
 export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, ended, body, prHead, post, ledger, ledgerHold = () => true, readLedger = () => null, cleanup = () => {}, room = () => null, outFile, followUp = null }) {
   const file = shadowFile(slug);
@@ -436,10 +437,10 @@ export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, e
         const i = q.items[idOf(item)];
         if (!i?.hold?.follow_up_due) return;
         delete i.hold.filing_at;
-        if (r?.ok) { i.hold.follow_up = r.url ?? true; delete i.hold.follow_up_due; }
+        if (r?.ok) { i.hold.follow_up = r.url ?? (r.put ? 'put to the person' : true); delete i.hold.follow_up_due; }
       });
       out.notes.push(r?.ok
-        ? `${item.ticket} PR #${item.pr} merged with ${findings.length} P0/P1 its shadow review found: follow-up filed${r.url ? ` (${r.url})` : ''}`
+        ? `${item.ticket} PR #${item.pr} merged with ${findings.length} P0/P1 its shadow review found: follow-up ${r.put ? 'put to you to file' : `filed${r.url ? ` (${r.url})` : ''}`}`
         : `${item.ticket} PR #${item.pr} merged with ${findings.length} P0/P1 its shadow review found: follow-up not filed (${String(r?.why ?? 'no reason given').split('\n')[0]}), tried again next pass`);
     } catch (err) {
       out.failed.push(`${item.ticket} shadow follow-up not filed this pass: ${String(err?.message ?? err).split('\n')[0]}`);
