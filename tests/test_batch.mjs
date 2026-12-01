@@ -903,6 +903,7 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     'SE-14': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-13', category: 'new' }], blocker_needs: { ...needsBuild('SE-21'), ...needsBuild('SE-13') } },
     'SE-15': { blockers: [{ key: 'SE-13', category: 'new' }, { key: 'SE-11', category: 'new' }], blocker_needs: { ...needsBuild('SE-13'), ...needsBuild('SE-11') } },
     'SE-16': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-99', category: 'new' }], blocker_needs: needsBuild('SE-21') },
+    'SE-17': { blockers: [], files_in_scope: ['src/SE-11.ts'] },
   };
   const setUp = (here = {}) => {
     for (const n of ['SE-1', 'SE-2']) { rmSync(dirname(namedQ(n)), { recursive: true, force: true }); rmSync(namedS(n), { recursive: true, force: true }); }
@@ -948,12 +949,21 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     `${p.msg.includes('NEEDS YOU BEFORE STAGE 3')} ${'SE-16' in p.there} ${p.here['SE-16']?.held_outside} ${String(p.here['SE-16']?.park?.question).includes('it stays here: this plan asks about it')} ${String(p.here['SE-16']?.plan_questions).includes('SE-99')}`,
     'true false SE-21 true true');
 
-  // A move refused when the queue is seeded leaves it held here as at no, and what was to go with it stays behind it.
-  p = sePlan('yes', ['SE-11', 'SE-12'], { 'SE-11': { key: 'SE-11', state: 'parked', lane: 'A', result: { pr: 77 } } });
+  // One with a PR against this batch's base stays, as transfer would refuse it.
+  p = sePlan('yes', ['SE-11'], { 'SE-11': { key: 'SE-11', state: 'parked', lane: 'A', result: { pr: 77 } } });
+  t('DS-1142 a ticket with a PR here stays, held on its blocker in the sibling batch',
+    `${'SE-11' in p.there} ${p.here['SE-11']?.held_outside} ${String(p.here['SE-11']?.park?.question).includes('it stays here: it has PR #77 against this batch\'s base')}`, 'false SE-21 true');
+
+  // A move refused when the queue is seeded (a ticket outside the plan is held behind it) leaves it held
+  // here as at no, what was to go with it stays behind it, and a ticket sharing its files is chained again.
+  p = sePlan('yes', ['SE-11', 'SE-12', 'SE-17'], { 'SE-19': { key: 'SE-19', state: 'parked', lane: 'A', held_by: 'SE-11' } });
   t('DS-1142 a move refused at seeding holds it here on its blocker, and asks',
     `${p.msg.includes('NEEDS YOU BEFORE STAGE 3')} ${'SE-11' in p.there} ${p.here['SE-11']?.held_by} ${p.here['SE-11']?.held_outside} ${String(p.here['SE-11']?.park?.question).includes('could not join batch SE-2') && String(p.here['SE-11']?.park?.question).includes('held meanwhile by SE-21')}`,
     'true false SE-21 SE-21 true');
   t('DS-1142 what was to go with a refused move stays, held behind it here', `${'SE-12' in p.there} ${p.here['SE-12']?.held_by}`, 'false SE-11');
+  t('DS-1142 a refused move is chained again with a ticket sharing its files',
+    `${p.here['SE-17']?.collides_with} ${String(p.here['SE-11']?.collides_with).includes('SE-17')} ${[p.here['SE-17']?.merge_order, p.here['SE-17']?.held_by, p.here['SE-11']?.merge_order].some((v) => String(v).includes('SE-1'))}`,
+    'SE-11 true true');
 
   p = sePlan('yes', ['SE-13', 'SE-14']);
   t('DS-1142 at yes a dependant also held behind a ticket that stays is held here, saying why',

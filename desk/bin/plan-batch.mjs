@@ -437,8 +437,12 @@ const moves = {};      // ticket -> the batch it joins
 const moveWhy = {};    // ticket -> what takes it there, for the plan
 const stayWhy = {};    // ticket -> why a ticket with a blocker in a sibling batch stays
 const liveNow = new Set(admitted.map((r) => r.ticket));
+// Its row here already, as queue.mjs transfer reads it: one it would refuse to move stays.
+const rowNow = (() => { try { return JSON.parse(readFileSync(queueFile(), 'utf8')).tickets ?? {}; } catch { return {}; } })();
 const cannotMove = (r) => (onCycle.has(r.ticket) ? `it is on a dependency cycle (${onCycle.get(r.ticket)})`
   : ownPark(r) ? `it is parked (${ownPark(r)})`
+  : rowNow[r.ticket]?.state === 'running' ? 'its worker is running in this batch'
+  : rowNow[r.ticket]?.result?.pr != null && rowNow[r.ticket].pr_status?.state !== 'CLOSED' ? `it has PR #${rowNow[r.ticket].result.pr} against this batch's base`
   : added[r.ticket]?.length ? `this plan asks about it (${added[r.ticket][0]})`
   : !liveNow.has(r.ticket) ? `it is not admitted (lane ${r.lane})`
   : feature?.on ? `it is a child of epic ${batchEpic}, whose batch runs in feature mode`
@@ -522,25 +526,36 @@ function rejoin(t, p) {
   if (leftBehind[t]) leftBehind[t] = leftBehind[t].filter((x) => x.p !== p);
 }
 // A move refused when the queue is seeded: the ticket stays, held as at no, and so does every ticket
-// planned to go with it, each held behind it here again; a ticket staying here gets back its hold on each.
+// planned to go with it, each held behind it here again; a ticket staying here gets back its hold on each,
+// and each pair sharing files with one that stays is chained again. -> the tickets whose holds changed.
 function stayAtSeed(t, why) {
   const left = [t];
+  const changed = new Set(left);
   for (let i = 0; i < left.length; i++) {
     const x = left[i];
     delete moves[x]; delete moveWhy[x]; stayWhy[x] = why;
-    if (liveNow.has(x) && !admitted.includes(byKey[x])) admitted.push(byKey[x]);
+    if (liveNow.has(x) && !admitted.includes(byKey[x])) { admitted.push(byKey[x]); liveKeys.add(x); }
     for (const { k, b, sib } of siblings[x] ?? []) outsideBlocker(x, byKey[x], b, k, siblingSays(sib, why));
     leaveBehind(x);
     for (const r of planned) {
-      if (moves[r.ticket]) { if (preds[r.ticket]?.includes(x) && !left.includes(r.ticket)) left.push(r.ticket); }
-      else rejoin(r.ticket, x);
+      if (moves[r.ticket]) { if (preds[r.ticket]?.includes(x) && !left.includes(r.ticket)) { left.push(r.ticket); changed.add(r.ticket); } }
+      else if (leftBehind[r.ticket]?.some((h) => h.p === x)) { rejoin(r.ticket, x); changed.add(r.ticket); }
     }
   }
+  for (let i = movedPairs.length - 1; i >= 0; i--) {
+    const c = movedPairs[i];
+    if (moves[c.a] || moves[c.b]) continue;
+    collisions.push(...movedPairs.splice(i, 1));
+    chain(c);
+    changed.add(c.a).add(c.b);
+  }
+  return changed;
 }
 for (const r of planned) if (!moves[r.ticket]) leaveBehind(r.ticket);
 for (const t of Object.keys(moves)) note(t, `joins batch ${moves[t]} when the queue is seeded, ${moveWhy[t]} (config §3b "Epic sibling sync" yes): held there behind its blockers on that epic's base`);
 admitted = admitted.filter((r) => !moves[r.ticket]);
-for (let i = collisions.length - 1; i >= 0; i--) if (moves[collisions[i].a] || moves[collisions[i].b]) collisions.splice(i, 1);
+const movedPairs = [];  // collisions with a ticket that moves, chained again by stayAtSeed if it stays
+for (let i = collisions.length - 1; i >= 0; i--) if (moves[collisions[i].a] || moves[collisions[i].b]) movedPairs.push(...collisions.splice(i, 1));
 
 // The merge chain. Two tickets that share files merge one after the other, the larger blast radius
 // first; two of a kind, the smaller ticket first so only one of them pays, then the order they were
@@ -579,8 +594,8 @@ const overlapBehind = OVERLAP_START ? holdBehind : mergeBehind;
 // with C sharing a file with A and B and held behind B alone, dropping B (queue.mjs drop) or freeing
 // C from B (needs-you's free command) would let C start while A's PR is unmerged. The list's hold walk
 // reads each blocker once (desk-q-model.mjs blockerHold's memo), so a whole chain does not multiply its paths.
-for (const c of collisions) {
-  if (!liveKeys.has(c.a) || !liveKeys.has(c.b)) continue;
+function chain(c) {
+  if (!liveKeys.has(c.a) || !liveKeys.has(c.b)) return;
   const [a, b] = [byKey[c.a], byKey[c.b]];
   const files = `shares ${c.shared.join(', ')}`;
   if (waitsOn(c.a, c.b) || waitsOn(c.b, c.a)) {
@@ -589,7 +604,7 @@ for (const c of collisions) {
       contradicts(first, then, `they share files, and its dependencies already put ${first.ticket} first, which wins`);
       overlapBehind(then.ticket, first.ticket, `${files}; its other holds already put ${first.ticket} first`);
     }
-    continue;
+    return;
   }
   const [first, then] = mergesFirst(a, b) < 0 ? [a, b] : [b, a];
   const why = radius(first) !== radius(then) ? `${kindOf(first)} before ${kindLabel(then)}`
@@ -597,6 +612,7 @@ for (const c of collisions) {
       : `both ${kindLabel(first)}, ${first.ticket} named first`;
   overlapBehind(then.ticket, first.ticket, `${files}; ${why}`);
 }
+for (const c of collisions) chain(c);
 const mergesAfter = (t) => (mergeOrder[t] ?? []).map((p) => `${p} (${holdWhy[t][p]})`).join(', ');
 const holdsOf = (t) => [...(preds[t] ?? []), ...(outsideHolds[t] ?? [])];
 const held = (t) => holdsOf(t).length > 0;
@@ -892,6 +908,24 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
   const takenOut = [];
   const movedOut = [];  // tickets moved into a sibling epic's batch
   if (Object.keys(moves).length) say('\nSIBLING EPICS — joining the batch their blocker is in (config §3b "Epic sibling sync" yes):');
+  const holdSetsOf = (r) => [
+    `collides_with=${collidesWith(r.ticket).join('|') || 'null'}`,
+    `open_questions=${laneOk(r) ? qsOf(r).length : (r.unknowns ?? []).length}`,
+    // The questions plan-batch adds are printed and nowhere else: the decider reads them here.
+    `plan_questions=${laneOk(r) && added[r.ticket]?.length ? JSON.stringify(added[r.ticket]) : 'null'}`,
+    `held_by=${held(r.ticket) ? holdsOf(r.ticket).join('|') : 'null'}`,
+    `held_outside=${outsideHolds[r.ticket]?.length ? outsideHolds[r.ticket].join('|') : 'null'}`,
+    `merge_after=${mergeAfter[r.ticket]?.length ? mergeAfter[r.ticket].join('|') : 'null'}`,
+    `merge_order=${mergeOrder[r.ticket]?.length ? mergeOrder[r.ticket].join('|') : 'null'}`,
+  ];
+  const parkOf = (r) => stepPark(r) ?? lanePark(r)
+    ?? (sizeParked(r) ? sizePark(r.size)
+    : designParked(r) ? designPark(r)
+    : coveredParked(r) ? coveredPark(r, STATE)
+    : onCycle.has(r.ticket) ? `dependency cycle: ${onCycle.get(r.ticket)} — ${cycleFix(onCycle.get(r.ticket))}`
+    : held(r.ticket) ? `held by orchestrator: blocked by ${heldBy(r.ticket)} — starts once ${heldUntil(r.ticket)}`
+    : null);
+  const seeded = new Set();
   for (const r of order) {
     const t = r.ticket;
     if (elsewhere(r)) {
@@ -900,34 +934,19 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
     }
     execFileSync('node', [QUEUE, 'add', t, r.type ?? 'Bug', r.lane], { stdio: 'ignore' });
     const runnable = admitted.includes(r) && !held(t) && !designParked(r) && !coveredParked(r);
-    const holdSets = () => [
-      `open_questions=${laneOk(r) ? qsOf(r).length : (r.unknowns ?? []).length}`,
-      // The questions plan-batch adds are printed and nowhere else: the decider reads them here.
-      `plan_questions=${laneOk(r) && added[t]?.length ? JSON.stringify(added[t]) : 'null'}`,
-      `held_by=${held(t) ? holdsOf(t).join('|') : 'null'}`,
-      `held_outside=${outsideHolds[t]?.length ? outsideHolds[t].join('|') : 'null'}`,
-      `merge_after=${mergeAfter[t]?.length ? mergeAfter[t].join('|') : 'null'}`,
-      `merge_order=${mergeOrder[t]?.length ? mergeOrder[t].join('|') : 'null'}`,
-    ];
     const sets = [
       `lane=${r.lane}`, `branch=${r.branch}`,
       `state=${runnable ? 'triaged' : 'parked'}`,
-      `collides_with=${collidesWith(t).join('|') || 'null'}`,
-      ...holdSets(),
+      ...holdSetsOf(r),
       // Whether it can run in a cloud session; where it does is decided when it starts (pass/shared.mjs
       // placeAtStart). A pin to this computer (location=local) is the person's, kept until location=auto.
       ...(queued[t]?.location === 'local' ? [] : ['location=auto']),
       `cloud_ok=${placed[t].where === 'cloud' ? 'true' : 'null'}`,
     ];
     execFileSync('node', [QUEUE, 'set', t, ...sets], { stdio: 'ignore' });
-    const park = stepPark(r) ?? lanePark(r)
-      ?? (sizeParked(r) ? sizePark(r.size)
-      : designParked(r) ? designPark(r)
-      : coveredParked(r) ? coveredPark(r, STATE)
-      : onCycle.has(t) ? `dependency cycle: ${onCycle.get(t)} — ${cycleFix(onCycle.get(t))}`
-      : held(t) ? `held by orchestrator: blocked by ${heldBy(t)} — starts once ${heldUntil(t)}`
-      : null);
+    const park = parkOf(r);
     if (park) execFileSync('node', [QUEUE, 'park', t, park], { stdio: 'ignore' });
+    seeded.add(t);
     // Moved now, before anything it blocks here is seeded behind it (topo), so the move finds nothing
     // held on it. Refused, it stays held as at no on its blockers, and asks whether to move it by hand.
     if (moves[t]) {
@@ -935,8 +954,13 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
       const mv = spawnSync('node', [QUEUE, 'transfer', t, to, '--sibling'], { encoding: 'utf8', env: process.env });
       if (mv.status === 0) { movedOut.push(t); say(`  ${(mv.stdout ?? '').trim()}`); continue; }
       const why = `${mv.stderr ?? ''}${mv.stdout ?? ''}`.trim().split('\n').pop() || `exit ${mv.status}`;
-      stayAtSeed(t, `the move into batch ${to} was refused (${why})`);
-      execFileSync('node', [QUEUE, 'set', t, ...holdSets()], { stdio: 'ignore' });
+      // Each ticket seeded already whose holds that changed is written again, and parked if now held.
+      for (const k of stayAtSeed(t, `the move into batch ${to} was refused (${why})`)) {
+        if (!seeded.has(k)) continue;
+        const nowHeld = k !== t && parkOf(byKey[k])?.startsWith('held by orchestrator');
+        execFileSync('node', [QUEUE, 'set', k, ...holdSetsOf(byKey[k]), ...(nowHeld ? ['state=parked'] : [])], { stdio: 'ignore' });
+        if (nowHeld) execFileSync('node', [QUEUE, 'park', k, parkOf(byKey[k])], { stdio: 'ignore' });
+      }
       const holding = held(t) ? `; held meanwhile by ${heldBy(t)}` : '';
       execFileSync('node', [QUEUE, 'park', t, `could not join batch ${to} (${why}): move it with queue.mjs transfer ${t} ${to} --sibling, or hold it here${holding}`], { stdio: 'ignore' });
       handFailed.push({ ticket: t, why: 'question', detail: `${t} was not moved into batch ${to} (${why}): move it with queue.mjs transfer ${t} ${to} --sibling, or hold it here` });
