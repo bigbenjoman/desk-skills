@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<!-- GitHub's React PR page as the uploader met it once it broke: once focused, the composer shows no
+     input[type=file] and no add-files button, so neither route the finder knew finds anything. Its
+     textarea still takes files dropped or pasted on it, as the editor's own handlers do: "Uploading
+     <file>" at once, then the image tag GitHub writes. Built from react-current.html with the
+     add-files button taken out: GitHub's own markup for this page was not captured, which the
+     uploader's self-test (upload-images.mjs --selftest) reports on the live page. A reply box above
+     has the same handlers. -->
+<html>
+<head><meta name="user-login" content="octocat"><title>Fix the widget by octocat · Pull Request #7 · acme/widgets</title></head>
+<body>
+<main>
+  <div class="timeline" id="thread-root"></div>
+  <div id="composer-root"></div>
+</main>
+<script>
+(() => {
+const takes = (ta, kind) => (e) => {
+  const files = kind === 'drop' ? e.dataTransfer?.files : e.clipboardData?.files;
+  if (!files?.length) return;
+  e.preventDefault();
+  for (const f of files) {
+    const alt = f.name.replace(/\.[^.]+$/, '');
+    ta.value += `![Uploading ${f.name}…]()\n`;
+    setTimeout(() => {
+      ta.value = ta.value.replace(`![Uploading ${f.name}…]()`, `<img alt="${alt}" src="https://github.com/user-attachments/assets/${alt}-0001" />`);
+      window.taken = [...(window.taken ?? []), `${kind} ${f.name} ${f.size}`];
+    }, 50);
+  }
+};
+const wire = (ta) => {
+  ta.addEventListener('dragover', (e) => e.preventDefault());
+  ta.addEventListener('drop', takes(ta, 'drop'));
+  ta.addEventListener('paste', takes(ta, 'paste'));
+};
+setTimeout(() => {
+  document.getElementById('thread-root').innerHTML = '<div data-composer="reply"><textarea id="_r_9_" aria-label="Markdown value" placeholder="Reply"></textarea></div>';
+  document.getElementById('composer-root').innerHTML = `
+<form tabindex="-1" aria-label="Add comment form" data-composer="new"><fieldset aria-disabled="false">
+<legend class="sr-only">Add a comment</legend>
+<div role="tablist" aria-label="View mode"><button type="button" role="tab" aria-selected="true">Write</button><button type="button" role="tab" aria-selected="false">Preview</button></div>
+<span data-component="TextInput"><textarea data-component="Textarea" rows="5" id="_r_24_" placeholder="Leave a comment" aria-label="Markdown value"></textarea></span>
+<div data-testid="markdown-editor-footer"><button type="button" id="pull-request-state-button">Close pull request</button><button aria-disabled="true" type="button" data-variant="primary">Comment</button></div>
+</fieldset></form>`;
+  document.querySelectorAll('textarea').forEach(wire);
+}, 300);
+window.takes = takes;
+})();
+</script>
+</body>
+</html>
