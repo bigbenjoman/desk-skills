@@ -72,7 +72,7 @@
 //                                             try to its cloud session), cloud or local; a local one carries its
 //                                             place ({where, why}), recorded once it runs
 
-import { set, say, waitOn, runsInCloud, startsInCloud, placeAtStart, pushedPlace } from './shared.mjs';
+import { set, say, waitOn, runsInCloud, startsInCloud, placeAtStart, pushedPlace, cloudCount } from './shared.mjs';
 
 // Why a skip verdict left the ticket unstarted (its `why`), which the pass names when a fronted start
 // promised the next free local slot is passed over for it (issue-1975).
@@ -131,10 +131,10 @@ export function* decideSpawn(s) {
   // A handoff or fix try of a ticket worked here, with §3b "Cloud for pushed handoffs and fix tries" on
   // (pass/shared.mjs pushedCloud): with no local slot free and a cloud session free, it runs in a new
   // cloud session from its pushed branch; otherwise it is placed as before, and the line says why it
-  // stayed (issue-1964).
+  // stayed.
   const pushed = s.pushed && !s.cloudFix && !able ? s.pushed : null;
   if (pushed) {
-    const count = counted ? ` (${s.cloudRunning} of ${s.cloudLimit} running, ${s.cloudAdjusted ? 'the cloud cap, adjusted from data' : '§3b "Cloud sessions at once"'})` : '';
+    const count = counted ? cloudCount({ cloudRunning: s.cloudRunning, cloudLimit: s.cloudLimit, cloudAdjusted: !!s.cloudAdjusted }) : '';
     place = pushedPlace(pushed, { place, localRoom, cloudRoom, untrusted: s.cloudUntrusted ?? null, count, branch: t.branch ?? null });
   }
   if (place.where == null) {

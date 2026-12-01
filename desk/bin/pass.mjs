@@ -1856,6 +1856,15 @@ function refuseUnnamedLease(t, question) {
 // or names no criteria parks it, naming which, and spawns nothing. One that is not JSON is kept aside
 // and replaced by a briefing that has the session read the criteria from the ticket, and the report
 // names it: parking it would only park again on every requeue.
+// The stage ticket `t` was handed off to, and why no session may start there, or null where one may:
+// -> { stage, refused }. Both handoff starts read it (spawnHandoff, and spawnCloud's cloud-handoff).
+function handoffStart(t) {
+  // queue.mjs stores a stage of 7 as a number.
+  const stage = t.handoff_stage == null ? '' : String(t.handoff_stage);
+  if (!HANDOFF_STAGES[stage]) return { stage, refused: `handed off to "${stage}", which no session starts at, so no session was spawned. ${FROM_ZERO(t)}` };
+  // The worktree may have gone while it waited for a slot.
+  return { stage, refused: handoffRefusal(t, stage) };
+}
 function handoffRefusal(t, stage) {
   const missing = handoffTarget({ worktree: t.worktree, branch: t.branch });
   if (missing) return `handoff to Stage ${stage}: ${missing}, so no session was spawned. ${FROM_ZERO(t)}`;
@@ -4950,7 +4959,7 @@ const LOCAL_SPARE = fresh.local_free_at != null && !PERSON.on;
 // A conflict try on a PR built here goes to a new cloud session only with nothing in its worktree that
 // origin lacks (pass/shared.mjs localConflictCloud), read once a pass and only when asked.
 const cloudFixOf = (t) => cloudFixRoute(t, { effort: leverFor('effort', t), unpushed: () => worktreeUnpushed(t) });
-// §3b "Cloud for pushed handoffs and fix tries" (issue-1964): on, a handoff or fix try of a ticket
+// §3b "Cloud for pushed handoffs and fix tries": on, a handoff or fix try of a ticket
 // worked here may run in a new cloud session from its pushed branch while no local slot is free and a
 // cloud session is (pass/shared.mjs pushedCloud, decideSpawn). Off, or unreadable, is today's placement.
 const PUSHED_CLOUD = (() => { try { return /^on$/i.test(String(E.configValue(PUSHED_CLOUD_ROW) ?? '').trim().replace(/^`|`$/g, '')); } catch { return false; } })();
@@ -6126,8 +6135,7 @@ function spawnCloud(t, pick, { handoff = false } = {}) {
   // A handoff whose briefing cannot be read parks as a local one does (spawnHandoff), its handoff cleared.
   let handedOn = null;
   if (handoff) {
-    const stage = t.handoff_stage == null ? '' : String(t.handoff_stage);
-    const refused = HANDOFF_STAGES[stage] ? handoffRefusal(t, stage) : `handed off to "${stage}", which no session starts at, so no session was spawned. ${FROM_ZERO(t)}`;
+    const { stage, refused } = handoffStart(t);
     if (refused) { q('set', t.key, 'handoff=null'); q('park', t.key, refused); report.parked.push(`${t.key}: ${refused}`); return; }
     handedOn = renderHandoff({ key: t.key, stage, data: readHandoff(STATE, t.key).data, branch: t.branch, worktree: 'origin', base: `origin/${DEFAULT_BRANCH}`,
       commits: branchCommits(t.worktree, `origin/${DEFAULT_BRANCH}`), pr: null });
@@ -6189,7 +6197,9 @@ function spawnCloud(t, pick, { handoff = false } = {}) {
   if (s.error) {
     q('set', t.key, `cloud=${t.cloud ? JSON.stringify(t.cloud) : 'null'}`);
     const why = cloudStartPark(s, { who, login, checkout: MAIN });
-    if (pick.fallback && !f) { fallbackCloudLocal(t, login, why); return; }
+    // A handoff parks too: its handoff_stage is kept, so a requeue starts the handoff again, where the
+    // fallback's local start would begin the ticket afresh from Stage 0.
+    if (pick.fallback && !f && !handoff) { fallbackCloudLocal(t, login, why); return; }
     park(why);
     return;
   }
@@ -6441,12 +6451,8 @@ function sendCloudFix(t) {
 }
 
 async function spawnHandoff(t, pick) {
-  // queue.mjs stores a stage of 7 as a number.
-  const handedTo = t.handoff_stage == null ? '' : String(t.handoff_stage);
   const parkIt = (why) => { q('set', t.key, 'handoff=null'); q('park', t.key, why); report.parked.push(`${t.key}: ${why}`); };
-  if (!HANDOFF_STAGES[handedTo]) return parkIt(`handed off to "${handedTo}", which no session starts at, so no session was spawned. ${FROM_ZERO(t)}`);
-  // The worktree may have gone while it waited for a slot.
-  const refused = handoffRefusal(t, handedTo);
+  const { stage: handedTo, refused } = handoffStart(t);
   if (refused) return parkIt(refused);
   // A requeue after the ticket file's Decisions changed builds them from Stage 3, with the handoff kept
   // as what the sessions before it did.
@@ -7242,7 +7248,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     spawnCloud(t, verdict.pick);
     continue;
   }
-  // A handoff in a new cloud session from its pushed branch (issue-1964).
+  // A handoff in a new cloud session from its pushed branch.
   if (verdict.how === 'cloud-handoff') {
     spawnCloud(t, verdict.pick, { handoff: true });
     continue;

@@ -368,7 +368,7 @@ export function placeTicket(t, { where, why, cloudFix, at, pushed = false }) {
 export const localConflictCloud = (t, unpushed = () => null) => t?.cloud_ok === true && !pinnedLocal(t) && !cloudPrHere(t)
   && t.cloud?.pr_at == null && t.fix?.pr != null && conflictOnly(t) && !toResume(t) && !toHandoff(t) && unpushed() === 0;
 // The §3b row that lets a handoff or a fix try of a ticket worked on this computer go to a cloud session
-// from its pushed branch while no local slot is free and a cloud session is (issue-1964). Off by default.
+// from its pushed branch while no local slot is free and a cloud session is. Off by default.
 export const PUSHED_CLOUD_ROW = 'pushed-cloud';
 // Whether ticket `t`'s next start is a handoff or a fix try that may run in a new cloud session from its
 // pushed branch, read before the spawn loop knows its slots (decideSpawn weighs those): -> null where the
@@ -598,9 +598,12 @@ export const startsInCloud = (t) => cloudAble(t) && !toResume(t) && !toHandoff(t
 // local-only tickets: a cloud-able one takes one only with the cloud full, a local slot free for the
 // whole last pass, one free now beyond those the local-only tickets still to come want, and the person
 // not using the computer.
+// The cloud count a placement line says, ` (N of M running, <whose cap>)`, or '' with no limit read.
+export const cloudCount = ({ cloudRunning, cloudLimit = null, cloudAdjusted = false }) =>
+  (cloudLimit != null ? ` (${cloudRunning} of ${cloudLimit} running, ${cloudAdjusted ? 'the cloud cap, adjusted from data' : '§3b "Cloud sessions at once"'})` : '');
 export function placeAtStart({ able, untrusted = null, cloudRoom, localRoom, localSpare = false, reserve = 0, free = 0, personUse = false, cloudRunning = null, cloudLimit = null, cloudAdjusted = false }) {
   if (!able) return localRoom ? { where: 'local', why: untrusted ? `${untrusted}, so it runs on this computer` : 'it must run on this computer' } : { where: null, why: 'waits for a local slot', full: 'local' };
-  const count = cloudLimit != null ? ` (${cloudRunning} of ${cloudLimit} running, ${cloudAdjusted ? 'the cloud cap, adjusted from data' : '§3b "Cloud sessions at once"'})` : '';
+  const count = cloudCount({ cloudRunning, cloudLimit, cloudAdjusted });
   if (cloudRoom) return { where: 'cloud', why: `cloud first: a cloud session is free${count}` };
   if (personUse) return { where: null, why: `you're using this computer, so it goes only to the cloud, which is full${count}`, full: 'cloud' };
   if (localRoom && localSpare && free > reserve) return { where: 'local', why: `the cloud is full${count}, and a local slot stayed free all last pass` };

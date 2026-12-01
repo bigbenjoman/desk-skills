@@ -1,4 +1,4 @@
-// suite: issue-1964: a handoff or fix try of a ticket worked here runs in a new cloud session from its pushed branch while no local slot is free
+// suite: pushed cloud: a handoff or fix try of a ticket worked here runs in a new cloud session from its pushed branch while no local slot is free
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideSpawn } from '../desk/bin/pass/spawn-loop.mjs';

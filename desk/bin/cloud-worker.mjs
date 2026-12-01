@@ -334,7 +334,7 @@ const envCheck = (env) => (env ? [`Before anything else, check you are in the \`
 // config §3b "Cloud environment" (parseCloudEnv), or null; with one, the session first checks it runs
 // there, and `needs` (cloudNeeds), `setup` and `shots` (servicesSection) say how it starts what it needs.
 // `handoff` is the handoff briefing (handoff.mjs renderHandoff) of a ticket an earlier session on the
-// person's computer worked and pushed (issue-1964): the session builds on that branch rather than cutting
+// person's computer worked and pushed: the session builds on that branch rather than cutting
 // it afresh, and the briefing follows the ticket. Null leaves the brief as it was.
 export function cloudPrompt({ key, repo, base, branch, text, tests, rules, review = null, env = null, needs = null, setup = null, shots = shotsRef(branch, new Date().toISOString()), handoff = null }) {
   const run = tests?.length ? `Run ${tests.map((c) => `\`${c}\``).join(' and ')} before you push, and fix what fails.` : 'Run the repo\'s tests for what you change before you push, and fix what fails.';
