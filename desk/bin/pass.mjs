@@ -355,6 +355,7 @@ import {
   andList,
   groupsNow,
   keysOf,
+  prWhy,
 } from './desk-q-model.mjs';
 import {
   checkin,
@@ -9966,7 +9967,9 @@ runPhase({
 // The wait graph over every batch of every repo, report only: its roots against the NOTIFY line.
 try {
   const { batches: graphBatches, unread } = loadBatches({ own: { repo: SLUG, batch: E.batchName(), stateDir: STATE, q: qEnd } });
-  const l = compareLine(buildGraph(graphBatches, { person: E.configValue('jira-display-name') }), heldRoots(qEnd, needsYou), STATE);
+  let person = null;
+  try { person = E.jiraName(); } catch { /* no name set: an outside root assigned to the person shows their name */ }
+  const l = compareLine(buildGraph(graphBatches, { person, prWhy }), heldRoots(qEnd, needsYou), STATE);
   if (l) lines.push(`${l}${unread.length ? ` (${unread.length} queue(s) not read)` : ''}`);
 } catch (e) { lines.push(`wait graph: not built (${String(e?.message ?? e).split('\n')[0]})`); }
 // A park pushed now (a production breakage, digest.mjs urgentParks) is an ask presented by push, unless
