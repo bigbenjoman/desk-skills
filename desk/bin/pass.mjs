@@ -4733,7 +4733,7 @@ for (const t of all) {
   const r = ready ? timedSweepWait(holders, { wait: t.sweep_wait, now: PASS_AT, maxH: SWEEP_WAIT.hours })
     : { wait: t.sweep_wait?.released ? t.sweep_wait : null, go: !!t.sweep_wait?.released, lapsed: null };
   if (r.go && t.sweep_wait?.released) sweepGo.add(t.key);
-  if (r.lapsed != null) { sweepGo.add(t.key); report.waits.push(sweepLapseLine(t.key, holders, r.lapsed, SWEEP_WAIT.hours, SWEEP_WAIT_ROW)); }
+  if (r.lapsed != null) { sweepGo.add(t.key); sayWait('timer', sweepLapseLine(t.key, holders, r.lapsed, SWEEP_WAIT.hours, SWEEP_WAIT_ROW)); }
   if (JSON.stringify(r.wait) === JSON.stringify(t.sweep_wait ?? null)) continue;
   t.sweep_wait = r.wait;
   if (DRY) continue;
