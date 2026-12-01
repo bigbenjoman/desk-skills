@@ -728,6 +728,17 @@ t('DS-501 AC1 a PR with review gaps and a plain open PR both offer resume, with 
 t('DS-501 AC1 negative: a closed PR does not', sg0['SG-6']?.actions.map((a) => a[0]).join(), 'drop,requeue,not-now');
 t('DS-501 AC1 its listed line says what resume does', here('list', 'instr').out.split('\n').some((l) => l.startsWith('instr SG-2 pr') && /\d\. resume \(resume "<instruction>" keeps it for the next worker/.test(l)), true);
 
+// DS-1208: answer on a pr item that takes no answer is refused naming resume and the exact command.
+const answersPre1208 = answers().length;
+const sgAns = here('record', 'instr', 'SG-2', 'answer', 'Fix the issues');
+t('DS-1208 AC1 AC3 answer on a pr item exits naming resume "<instruction>" and its exact command',
+  `${sgAns.code} ${(sgAns.out + sgAns.err).includes('answer is not an action for a pr item (done, resume, not-now). To hand it an instruction, use resume "<instruction>": needs-you.mjs record instr SG-2 resume "<instruction>"')} ${answers().length === answersPre1208} ${sq()['SG-2'].state}`,
+  '11 true true done');
+const sgClosedAns = N.record({ word: 'instr', ticket: 'SG-6', action: 'answer', text: 'x' });
+t('DS-1208 negative: a closed PR, which takes no resume, is not pointed at one', `${sgClosedAns.ok} ${/answer is not an action for a pr item \(drop, requeue, not-now\)\.$/.test(sgClosedAns.line)}`, 'false true');
+t('DS-1208 AC2 every listed pr item that takes resume names its instruction form beside it',
+  here('list', 'instr').out.split('\n').filter((l) => / pr\b/.test(l.split(' | ')[0]) && /\d\. resume\b/.test(l)).every((l) => l.includes('resume "<instruction>"')), true);
+
 // AC2: GitHub is read first, then the instruction is kept and the ticket goes back on its branch.
 const loggedBefore = readFileSync(GH_LOG, 'utf8').length;
 const told = 'Fix the issues, then send it back\nand keep the title';
@@ -1950,6 +1961,68 @@ writeFileSync(nuConfig, readFileSync(nuConfig, 'utf8').replace(/(\| `pr-merge-gr
 const setNow = N.record({ word: 'nu', ticket: 'unset:worker-web-read', action: 'done' });
 t('DS-389 AC3 once it is set, done requeues every ticket parked on it, and only those', `${setNow.ok} ${['N-1', 'N-2', 'N-3'].map((k) => queueOf('nu').tickets[k].state).join()}`, 'true triaged,triaged,parked');
 t('DS-389 AC3 and the item leaves the list', nu().some((i) => i.kind === 'config'), false);
+
+// ---- DS-1134: parks on one refused §3 row the config has but not at yes are one item proposing the row
+// G-1 and G-2 carry the `none` clears-when harvest stores on a park with no condition (pass/advance.mjs);
+// G-2 also names git-push, a row already yes, so it groups under the row it was refused on.
+const harvested = (p) => ({ ...p, park: { ...p.park, clears_when: { kind: 'none' } } });
+put('gp', { port: 5301, beat: 1, supervised: true, rows: { 'git-push': 'yes', 'worker-local-services': 'no', 'ci-rerun': 'no' }, tickets: {
+  'G-1': harvested(parked('A', 40, 'CONFIG_DENIED: worker-local-services (no): I need the typesense service started. Not reached: the PR')),
+  'G-2': harvested(parked('A', 30, 'git-push is yes, but worker-local-services is `no`, so I could not start mailpit, awaiting approval')),
+  'G-3': parked('A', 20, 'Starting the queue service was refused: it needs worker-local-services'),
+  'G-4': parked('A', 10, 'CONFIG_DENIED: ci-rerun (no): rerun the flaky e2e check'),
+  'G-5': parked('A', 5, 'Which copy? worker-local-services is not relevant here'),
+  'G-6': harvested(parked('A', 3, 'PRODUCTION BROKEN: search is down; CONFIG_DENIED: worker-local-services (no) so I could not start typesense')),
+  'G-7': harvested(parked('A', 2, 'CONFIG_DENIED: worker-local-services (no): I need the redis service started')),
+} });
+const gp = () => N.collect({ word: 'gp' }).items;
+// G-7 parks on the same row, but the person puts it off: the list leaves it out before grouping.
+const gpOff = N.record({ word: 'gp', ticket: 'G-7', action: 'not-now' });
+const CG = await import('../desk/bin/config-gaps.mjs');
+const gpRow = () => gp().find((i) => i.gap);
+const GP_LINE = '| `worker-local-services` | Let a worker start a §4 Local services entry in the main checkout\'s compose project (`docker compose -f <main checkout>/compose.yaml up -d --no-recreate --no-deps <service>`); stopping, removing or recreating one stays refused | `ask` | `yes` |';
+t('DS-1134 AC1 three parks on one refused row are one item; one alone, one only naming the row, or a live outage, stays its own',
+  gp().map((i) => `${i.t.key} ${i.kind}`).sort().join(), 'G-4 parked,G-5 parked,G-6 parked,gap:worker-local-services config');
+t('DS-1134 AC1 the item lists the three tickets and the exact row proposed',
+  `${gpRow()?.need.startsWith("3 tickets (G-1, G-2 and G-3) parked on the same refused step: gp's desk config has §3 worker-local-services at \"no\"")} ${gpRow()?.need.includes(`Proposed row: ${GP_LINE}.`)} ${gpRow()?.actions.map((x) => x[0]).join()}`,
+  'true true approve,done,not-now');
+t('DS-1134 the signature is the refused §3 row; a step no row unlocks, a force-push, or a row already yes has none',
+  JSON.stringify([CG.gapRow('CONFIG_DENIED: worker-local-services (no)', () => 'no'), CG.gapRow('curl was refused; worker-local-services is `no`', () => 'no'),
+    CG.gapRow('force-push refused under git-force-with-lease (no)', () => 'no'), CG.gapRow('CONFIG_DENIED: worker-local-services (no)', () => 'yes')]),
+  '["worker-local-services",null,null,null]');
+t('DS-1134 the signature skips a row the config already has at yes',
+  CG.gapRow('git-push is yes, but worker-local-services is `no`', (k) => (k === 'git-push' ? 'yes' : 'no')), 'worker-local-services');
+t('DS-1134 the list shows it as one line', here('list', 'gp').out.split('\n').filter((l) => l.startsWith('gp gap:worker-local-services config')).length, 1);
+
+const gpConfig = join(env.DESK_CONFIG_ROOT, 'repos', 'acme__gp', 'config.md');
+const gpBefore = readFileSync(gpConfig, 'utf8');
+const gpApprove = N.record({ word: 'gp', ticket: 'gap:worker-local-services', action: 'approve' });
+const gpQueued = CG.queuedRows('acme__gp');
+t('DS-1134 AC3 approve queues the proposed row for the next /desk-setup, naming its tickets',
+  `${gpApprove.ok} ${gpQueued.length} ${gpQueued[0]?.row} ${gpQueued[0]?.value} ${gpQueued[0]?.line === GP_LINE} ${gpQueued[0]?.tickets.join()}`, 'true 1 worker-local-services yes true G-1,G-2,G-3');
+t('DS-1134 AC3 and the pass writes nothing to the config', readFileSync(gpConfig, 'utf8') === gpBefore, true);
+t('DS-1134 AC3 the item then says it is queued, and offers no second approve',
+  `${/It is queued for your next \/desk-setup/.test(gpRow()?.need)} ${gpRow()?.actions.map((x) => x[0]).join()}`, 'true done,not-now');
+N.record({ word: 'gp', ticket: 'gap:worker-local-services', action: 'approve' });
+t('DS-1134 AC3 approving again queues it once', CG.queuedRows('acme__gp').length, 1);
+const gpCli = spawnSync(process.execPath, [join(REAL_BIN, 'config-gaps.mjs'), 'queued', 'acme__gp'], { env: process.env, encoding: 'utf8' });
+t('DS-1134 desk-setup reads the queue', `${gpCli.status} ${JSON.parse(gpCli.stdout)[0]?.row}`, '0 worker-local-services');
+const gpStill = N.record({ word: 'gp', ticket: 'gap:worker-local-services', action: 'done' });
+t('DS-1134 AC2 done while the row is still no arms nothing',
+  `${gpStill.ok} ${/still "no"/.test(gpStill.line)} ${queueOf('gp').tickets['G-1'].park.clears_when?.kind ?? 'none'}`, 'false true none');
+writeFileSync(gpConfig, gpBefore.replace('| `worker-local-services` | worker-local-services | `ask` | `no` |', '| `worker-local-services` | worker-local-services | `ask` | `yes` |'));
+const gpDone = N.record({ word: 'gp', ticket: 'gap:worker-local-services', action: 'done' });
+const gpCw = ['G-1', 'G-2', 'G-3', 'G-4', 'G-6', 'G-7'].map((k) => JSON.stringify(queueOf('gp').tickets[k].park.clears_when ?? null));
+t('DS-1134 AC2 once the row says yes, done arms each of the three to clear on it, and only those, not the outage listed on its own nor one put off',
+  `${gpOff.ok} ${gpDone.ok} ${gpCw.join(' ')}`, 'true true {"kind":"row-granted","row":"worker-local-services"} {"kind":"row-granted","row":"worker-local-services"} {"kind":"row-granted","row":"worker-local-services"} null {"kind":"none"} {"kind":"none"}');
+t('DS-1134 AC2 and the item leaves the list for the next pass to settle', gp().map((i) => i.t.key).sort().join(), 'G-4,G-5,G-6');
+const CW = await import('../desk/bin/clears-when.mjs');
+const rowCond = CW.parseClearsWhen('row worker-local-services yes').cond;
+t('DS-1134 AC2 the next pass reads the row again: it holds once the config says yes',
+  JSON.stringify([CW.checkCond(rowCond, { row: () => 'no' }), CW.checkCond(rowCond, { row: () => 'yes' }), CW.describeCond(rowCond)]),
+  '[{"holds":false,"note":"§3 worker-local-services is still no"},{"holds":true},"config §3 worker-local-services reads yes"]');
+CG.clearRow('acme__gp', 'worker-local-services');
+t('DS-1134 desk-setup clears a row once written', CG.queuedRows('acme__gp').length, 0);
 
 // ---- DS-389 AC7: committed copies of desk's templates the supervisor found behind are one repo item
 const nuTemplates = join(env.HOME, '.desk-autopilot', 'acme__nu', 'templates.json');
